@@ -992,6 +992,8 @@
       "devicePairTooMany": "Nach dem Einlösen haben sich mehrere Geräte gemeldet. Der Verlauf wird deshalb nicht übergeben. Prüfe die Geräte auf dieser Seite: entziehe jedem, das du nicht kennst, den Zugang und nimm es aus der Zustellung.",
       "devicesUnnamed": "Unbenanntes Gerät",
       "deviceActive": "Online",
+      "deviceRevokedBadge": "Zugang widerrufen",
+      "deviceRemove": "Eintrag entfernen",
       "deviceLastActive": "Letzte Aktivität",
       "devicePairedAt": "Gekoppelt am"
     },
@@ -13588,7 +13590,10 @@
       "unbekanntTitel": "Seite nicht erreichbar",
       "unbekanntText": "{{host}} ließ sich nicht laden.",
       "schutzTitel": "Der Jugendschutz ist noch nicht bereit",
-      "schutzText": "Der Browser liest noch die Sperrlisten. Lade die Seite gleich noch einmal."
+      "schutzText": "Der Browser liest noch die Sperrlisten. Lade die Seite gleich noch einmal.",
+      "webviewUmgebungTitel": "Browserbereich konnte nicht gestartet werden",
+      "webviewUmgebungText": "Die Seitenansicht reagiert unter Windows gerade nicht. Lade die Seite neu oder starte Maunting Pontis neu.",
+      "neustarten": "Browser neu starten"
     },
     "suche": {
       "feld": "In der Seite suchen",

@@ -55,6 +55,7 @@ class PairedDevice(BaseModel):
     label: str
     paired_at: datetime | None = None
     is_active: bool = True
+    is_revoked: bool = False
     last_active_at: datetime | None = None
 
 

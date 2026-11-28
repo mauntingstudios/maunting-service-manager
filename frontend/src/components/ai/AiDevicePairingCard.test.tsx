@@ -294,4 +294,32 @@ describe('AiDevicePairingCard — nur eingerichtete Faktoren', () => {
       expect.objectContaining({ body: JSON.stringify({ label: '', otp_code: '123456' }) }),
     )
   })
+
+  it('kennzeichnet widerrufene Geräte eindeutig statt als Offline und erlaubt Entfernen', async () => {
+    const { api } = await import('@/api/client')
+    vi.mocked(api).mockImplementationOnce(async (pfad: string) => {
+      if (pfad === '/auth/devices') {
+        return [
+          {
+            family: 'fam-tot',
+            label: 'Alter Laptop',
+            paired_at: '2026-10-01T10:00:00Z',
+            is_active: false,
+            is_revoked: true,
+            last_active_at: null,
+          },
+        ]
+      }
+      return {}
+    })
+
+    render(<AiDevicePairingCard />)
+
+    expect(await screen.findByText('Alter Laptop')).toBeInTheDocument()
+    expect(screen.getByText(i18n.t('ai.profile.deviceRevokedBadge'))).toBeInTheDocument()
+    expect(screen.queryByText(i18n.t('common.offline'))).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('ai.profile.deviceRemove') }))
+    await waitFor(() => expect(entzogen).toContain('fam-tot'))
+  })
 })

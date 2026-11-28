@@ -366,7 +366,7 @@ async function doRefresh(): Promise<void> {
   }
 }
 
-async function refreshToken(): Promise<void> {
+async function runSingleFlightRefresh(): Promise<void> {
   if (refreshPromise) {
     return refreshPromise
   }
@@ -376,6 +376,28 @@ async function refreshToken(): Promise<void> {
   } finally {
     refreshPromise = null
   }
+}
+
+async function refreshToken(): Promise<void> {
+  if (refreshPromise) {
+    return refreshPromise
+  }
+  const locks = typeof navigator !== 'undefined' ? navigator.locks : undefined
+  if (locks && typeof locks.request === 'function') {
+    let lockEntered = false
+    try {
+      return await locks.request('msm:auth:refresh', () => {
+        lockEntered = true
+        return runSingleFlightRefresh()
+      })
+    } catch (err) {
+      // Fallback, wenn Web Locks im aktuellen Origin/WebView gesperrt sind
+      // (z. B. opaque origin -> SecurityError); echte Refresh-Fehler weiterwerfen.
+      if (lockEntered) throw err
+      return runSingleFlightRefresh()
+    }
+  }
+  return runSingleFlightRefresh()
 }
 
 export interface ApiOptions extends RequestInit {

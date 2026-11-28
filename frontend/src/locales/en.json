@@ -992,6 +992,8 @@
       "devicePairTooMany": "Several devices registered after the code was redeemed, so the history will not be handed over. Check the devices on this page: revoke access for any you do not recognise and remove it from delivery.",
       "devicesUnnamed": "Unnamed device",
       "deviceActive": "Online",
+      "deviceRevokedBadge": "Access revoked",
+      "deviceRemove": "Remove entry",
       "deviceLastActive": "Last activity",
       "devicePairedAt": "Paired on"
     },
@@ -13588,7 +13590,10 @@
       "unbekanntTitel": "Page unavailable",
       "unbekanntText": "{{host}} could not be loaded.",
       "schutzTitel": "Content protection isn’t ready yet",
-      "schutzText": "The browser is still reading the block lists. Reload the page in a moment."
+      "schutzText": "The browser is still reading the block lists. Reload the page in a moment.",
+      "webviewUmgebungTitel": "Browser view could not be started",
+      "webviewUmgebungText": "The page view is not responding right now. Reload the page or restart Maunting Pontis.",
+      "neustarten": "Restart browser"
     },
     "suche": {
       "feld": "Find in page",
