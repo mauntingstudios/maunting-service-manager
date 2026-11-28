@@ -51,6 +51,7 @@ import {
   DialogTitle,
   Dropdown,
   Input,
+  Kurzinfo,
   Spinner,
   Switch,
 } from '@maunting/ui'
@@ -751,86 +752,104 @@ export function SingraToolsView({
                 </div>
               ) : (
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  {mcpServers.map((srv) => (
-                    <div
-                      key={srv.id}
-                      className="flex flex-col justify-between rounded-2xl border border-outline-variant/25 bg-surface-container-low/40 p-4"
-                    >
-                      <div className="flex items-start justify-between gap-3">
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-2">
-                            <span className="font-semibold text-sm text-on-surface truncate">
-                              {srv.name}
-                            </span>
-                            <span className="rounded-full bg-primary/12 px-2 py-0.5 text-label-sm font-medium text-primary">
-                              {srv.is_global
-                                ? 'Global'
-                                : srv.team_id
-                                  ? 'Team'
-                                  : 'Persönlich'}
-                            </span>
-                          </div>
-                          {srv.description && (
-                            <p className="mt-1 text-xs text-on-surface-variant leading-relaxed">
-                              {srv.description}
-                            </p>
-                          )}
-                        </div>
-                        <Switch
-                          checked={srv.enabled}
-                          onCheckedChange={(val) => void handleToggleMcp(srv, val)}
-                          aria-label={`${srv.name} aktivieren`}
+                  {mcpServers.map((srv) => {
+                    const nurDesktopStdio = srv.transport === 'stdio' && !desktopApp
+                    const pruefenButton = (
+                      <button
+                        type="button"
+                        onClick={() => void handlePruefenMcp(srv)}
+                        disabled={pruefendMcp === srv.id || nurDesktopStdio}
+                        aria-label={
+                          nurDesktopStdio
+                            ? 'Prüfen (nur in der Desktop-App verfügbar)'
+                            : undefined
+                        }
+                        className="inline-flex items-center gap-1 text-xs text-on-surface-variant hover:text-primary transition-colors disabled:opacity-50"
+                      >
+                        <RefreshCw
+                          className={`h-3.5 w-3.5 ${pruefendMcp === srv.id ? 'animate-spin' : ''}`}
+                          aria-hidden="true"
                         />
-                      </div>
-                      <div className="mt-3 flex items-center justify-end gap-3 border-t border-outline-variant/15 pt-2">
-                        {srv.transport === 'stdio' && !desktopApp ? (
-                          <span
-                            className="mr-auto text-xs text-on-surface-variant"
-                            title="Lokale stdio-Programme können nur in der Desktop-App geprüft und ausgeführt werden."
-                          >
-                            Nur in der Desktop-App nutzbar
-                          </span>
-                        ) : srv.transport !== 'stdio' &&
-                          (srv.auth_mode === 'oauth' || !srv.auth_header_configured) ? (
+                        Prüfen
+                      </button>
+                    )
+                    return (
+                      <div
+                        key={srv.id}
+                        className="flex flex-col justify-between rounded-2xl border border-outline-variant/25 bg-surface-container-low/40 p-4"
+                      >
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2">
+                              <span className="font-semibold text-sm text-on-surface truncate">
+                                {srv.name}
+                              </span>
+                              <span className="rounded-full bg-primary/12 px-2 py-0.5 text-label-sm font-medium text-primary">
+                                {srv.is_global
+                                  ? 'Global'
+                                  : srv.team_id
+                                    ? 'Team'
+                                    : 'Persönlich'}
+                              </span>
+                            </div>
+                            {srv.description && (
+                              <p className="mt-1 text-xs text-on-surface-variant leading-relaxed">
+                                {srv.description}
+                              </p>
+                            )}
+                          </div>
+                          <Switch
+                            checked={srv.enabled}
+                            onCheckedChange={(val) => void handleToggleMcp(srv, val)}
+                            aria-label={`${srv.name} aktivieren`}
+                          />
+                        </div>
+                        <div className="mt-3 flex items-center justify-end gap-3 border-t border-outline-variant/15 pt-2">
+                          {nurDesktopStdio ? (
+                            <Kurzinfo
+                              text="Lokale stdio-Programme können nur in der Desktop-App geprüft und ausgeführt werden."
+                              lage="oben"
+                              seite="anfang"
+                              aussen="mr-auto"
+                            >
+                              <span className="text-xs text-on-surface-variant">
+                                Nur in der Desktop-App nutzbar
+                              </span>
+                            </Kurzinfo>
+                          ) : srv.transport !== 'stdio' &&
+                            (srv.auth_mode === 'oauth' || !srv.auth_header_configured) ? (
+                            <button
+                              type="button"
+                              onClick={() => void handleStartMcpOAuth(srv.id)}
+                              className="mr-auto inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
+                            >
+                              <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                              {srv.oauth_connected ? 'OAuth erneuern' : 'Mit Konto anmelden'}
+                            </button>
+                          ) : null}
+                          {nurDesktopStdio ? (
+                            <Kurzinfo
+                              text="Lokale stdio-Programme lassen sich nur in der Desktop-App prüfen."
+                              lage="oben"
+                              seite="ende"
+                            >
+                              {pruefenButton}
+                            </Kurzinfo>
+                          ) : (
+                            pruefenButton
+                          )}
                           <button
                             type="button"
-                            onClick={() => void handleStartMcpOAuth(srv.id)}
-                            className="mr-auto inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
+                            onClick={() => void handleDeleteMcp(srv)}
+                            className="inline-flex items-center gap-1 text-xs text-on-surface-variant hover:text-status-destructive transition-colors"
                           >
-                            <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
-                            {srv.oauth_connected ? 'OAuth erneuern' : 'Mit Konto anmelden'}
+                            <Trash2 className="h-3.5 w-3.5" />
+                            Trennen
                           </button>
-                        ) : null}
-                        <button
-                          type="button"
-                          onClick={() => void handlePruefenMcp(srv)}
-                          disabled={
-                            pruefendMcp === srv.id || (srv.transport === 'stdio' && !desktopApp)
-                          }
-                          title={
-                            srv.transport === 'stdio' && !desktopApp
-                              ? 'Lokale stdio-Programme lassen sich nur in der Desktop-App prüfen.'
-                              : undefined
-                          }
-                          className="inline-flex items-center gap-1 text-xs text-on-surface-variant hover:text-primary transition-colors disabled:opacity-50"
-                        >
-                          <RefreshCw
-                            className={`h-3.5 w-3.5 ${pruefendMcp === srv.id ? 'animate-spin' : ''}`}
-                            aria-hidden="true"
-                          />
-                          Prüfen
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleDeleteMcp(srv)}
-                          className="inline-flex items-center gap-1 text-xs text-on-surface-variant hover:text-status-destructive transition-colors"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                          Trennen
-                        </button>
+                        </div>
                       </div>
-                    </div>
-                  ))}
+                    )
+                  })}
                 </div>
               )}
             </div>

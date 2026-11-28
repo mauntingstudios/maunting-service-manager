@@ -1271,7 +1271,7 @@
           "free_first_global": "Exhausts all models marked as free across tiers before switching to paid APIs."
         }
       },
-      "weightsToggle": "Advanced: Quota weights",
+      "weightsToggle": "Advanced: quota weights",
       "weightsHint": "Multiplier for quota token accounting (10 = 1.0x, 20 = 2.0x). Actual USD costs are always recorded accurately.",
       "saved": "Router configuration saved.",
       "routedVia": "Singra Router → {{model}} · {{tier}}",
@@ -1296,7 +1296,7 @@
           "description": "Architecture design, deep debugging, code analysis and multi-step tasks."
         },
         "fallback": {
-          "title": "Soft-cap / Emergency fallback",
+          "title": "Soft-cap / emergency fallback",
           "short": "Fallback",
           "description": "Backup models used on 429/5xx failures or when a role reaches its 5h soft cap."
         }
@@ -1987,7 +1987,7 @@
         "knowledgeCardsTitle": "Knowledge cards",
         "knowledgeCardsSubtitle": "Stored in the workspace at {{path}}",
         "statusTitle": "Wiki status",
-        "searchPlaceholder": "Semantic wiki search...",
+        "searchPlaceholder": "Semantic wiki search …",
         "searchResults": "{{count}} matches in wiki",
         "noSearchResults": "No matching wiki sections found.",
         "emptyList": "No wiki pages yet.",
@@ -2028,7 +2028,7 @@
           "enableEmpty": "Enable empty",
           "generateNow": "Generate with AI",
           "newPage": "New page",
-          "editCollab": "Co-edit in Docs",
+          "editCollab": "Co-edit",
           "editMarkdown": "Edit Markdown",
           "syncAndFinish": "Apply & finish",
           "deletePage": "Delete page",

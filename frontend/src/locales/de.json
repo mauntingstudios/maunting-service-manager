@@ -1987,7 +1987,7 @@
         "knowledgeCardsTitle": "Wissenskarten",
         "knowledgeCardsSubtitle": "Gespeichert im Workspace unter {{path}}",
         "statusTitle": "Wiki-Status",
-        "searchPlaceholder": "Wiki semantisch durchsuchen...",
+        "searchPlaceholder": "Wiki semantisch durchsuchen …",
         "searchResults": "{{count}} Treffer im Wiki",
         "noSearchResults": "Keine passenden Wiki-Abschnitte gefunden.",
         "emptyList": "Noch keine Wiki-Seiten angelegt.",
