@@ -93,4 +93,28 @@ describe('SaisonLogo', () => {
     imgs[0].dispatchEvent(new Event('error'))
     expect(onError).toHaveBeenCalledTimes(1)
   })
+
+  it('rendert alle vier Singra-Saisonlogos und ignoriert MSM-Custom-Branding', () => {
+    usePublicSettingsStore.setState({
+      ...DEFAULT_PUBLIC_SETTINGS,
+      branding: {
+        ...DEFAULT_PUBLIC_SETTINGS.branding,
+        logo_mode: 'custom',
+        season_logo_mode: 'disabled',
+        logo_url: '/api/settings/public/branding/logo/default?v=9',
+      },
+    })
+
+    const { container } = render(
+      <SaisonLogo art="singra" standardSrc="/singra-logo.png" alt="Singra" />,
+    )
+
+    const imgs = Array.from(container.querySelectorAll('img'))
+    expect(imgs).toHaveLength(4)
+    expect(imgs[0].getAttribute('src')).toBe('/singra-logo.png')
+    expect(imgs[0].getAttribute('alt')).toBe('Singra')
+    expect(imgs[1].getAttribute('src')).toBe(SEASON_ASSETS.birthday.logoSingra)
+    expect(imgs[2].getAttribute('src')).toBe(SEASON_ASSETS.halloween.logoSingra)
+    expect(imgs[3].getAttribute('src')).toBe(SEASON_ASSETS.christmas.logoSingra)
+  })
 })

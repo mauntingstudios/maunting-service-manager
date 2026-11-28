@@ -14,6 +14,7 @@ import { AiActionProposalCard } from './AiActionProposalCard'
 import { AiMarkdown } from './AiMarkdown'
 import { AiQuestionCard } from './AiQuestionCard'
 import { AiReasoningBlock } from './AiReasoningBlock'
+import { SaisonLogo } from '@/season/SaisonLogo'
 import { still } from '@/lib/still'
 import type { Entry } from './useAiLauf'
 
@@ -237,11 +238,12 @@ export const AiAntwortblase = memo(function AiAntwortblase({
         </div>
       )}
       <div className="flex w-full items-start gap-2.5">
-        <span className="mt-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-primary/30 bg-black/60 shadow-[0_0_10px_rgba(56,189,248,0.35)] overflow-hidden">
-          <img
-            src="/singra-logo.png"
+        <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center">
+          <SaisonLogo
+            art="singra"
+            standardSrc="/singra-logo.png"
             alt="Singra"
-            className="h-full w-full object-contain rounded-full"
+            className="h-full w-full object-contain drop-shadow-[0_0_8px_rgba(56,189,248,0.35)]"
           />
         </span>
         <div className="flex min-w-0 flex-1 flex-col items-start">
