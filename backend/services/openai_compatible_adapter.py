@@ -2,9 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
+import hashlib
 import json
 import logging
+import math
+import re
 import time
 from typing import Any, AsyncIterator
 import uuid
@@ -28,6 +34,10 @@ MAX_TOOL_ARGUMENT_CHARS = 128_000
 # Nebenlaeufigkeitsplatz unbegrenzt besetzt: der Lesetimeout von httpx greift
 # nur je Chunk, nicht fuer die Gesamtdauer.
 MAX_STREAM_SECONDS = 300.0
+# Bis zum ersten echten SSE-Datenframe gilt eine kuerzere Frist. So haelt ein
+# stummer oder nur Keepalives sendender Anbieter (z. B. `: OPENROUTER PROCESSING`)
+# das Router-Failover nicht volle fuenf Minuten auf.
+MAX_FIRST_DATA_SECONDS = 45.0
 MAX_STREAM_FRAMES = 20_000
 # Fremdtext aus einem Fehler-Body. Bewusst knapp: er soll die Ursache benennen,
 # nicht eine fremde Seite in unsere Oberflaeche kopieren.
@@ -70,9 +80,16 @@ class AiProviderRequestError(RuntimeError):
     und `routers.ai_providers._stimmzugang_pruefen` halten sich beide daran.
     """
 
-    def __init__(self, code: str, detail: str | None = None) -> None:
+    def __init__(
+        self,
+        code: str,
+        detail: str | None = None,
+        *,
+        retry_after_seconds: int | None = None,
+    ) -> None:
         self.code = code
         self.detail = detail
+        self.retry_after_seconds = retry_after_seconds
         super().__init__(code)
 
 
@@ -346,7 +363,10 @@ def _denktext_aus_details(rohdaten: object) -> str:
 
 
 async def _iter_sse_lines(
-    response: httpx.Response, *, deadline: float
+    response: httpx.Response,
+    *,
+    deadline: float,
+    first_data_deadline: float | None = None,
 ) -> AsyncIterator[str]:
     """Zerlegt die Providerantwort in Zeilen mit harter Puffergrenze.
 
@@ -354,18 +374,36 @@ async def _iter_sse_lines(
     zurueckkommt. Ein Provider, der nie einen Zeilenumbruch sendet, koennte den
     Panel-Prozess damit in den Speicher treiben, ohne dass die nachgelagerte
     Laengenpruefung je erreicht wird. Deshalb wird hier selbst gepuffert und
-    sowohl die Puffergroesse als auch die Gesamtlaufzeit begrenzt.
+    sowohl die Puffergroesse als auch die Wartezeit bis zum ersten Datenframe
+    und die Gesamtlaufzeit begrenzt.
     """
+    if first_data_deadline is None:
+        first_data_deadline = min(deadline, time.monotonic() + MAX_FIRST_DATA_SECONDS)
     buffer = ""
-    async for chunk in response.aiter_text():
-        if time.monotonic() > deadline:
+    saw_data = False
+    aiter = response.aiter_text().__aiter__()
+    while True:
+        limit = deadline if saw_data else first_data_deadline
+        remaining = limit - time.monotonic()
+        if remaining <= 0:
+            raise AiProviderRequestError("AI_PROVIDER_STREAM_TIMEOUT")
+        try:
+            chunk = await asyncio.wait_for(aiter.__anext__(), timeout=remaining)
+        except StopAsyncIteration:
+            break
+        except asyncio.TimeoutError as exc:
+            raise AiProviderRequestError("AI_PROVIDER_STREAM_TIMEOUT") from exc
+        if time.monotonic() > limit:
             raise AiProviderRequestError("AI_PROVIDER_STREAM_TIMEOUT")
         buffer += chunk
         if len(buffer) > MAX_STREAM_LINE_CHARS:
             raise AiProviderRequestError("AI_PROVIDER_RESPONSE_TOO_LARGE")
         while "\n" in buffer:
             line, buffer = buffer.split("\n", 1)
-            yield line.rstrip("\r")
+            clean = line.rstrip("\r")
+            if clean.startswith("data:") and clean[5:].strip():
+                saw_data = True
+            yield clean
     if buffer:
         yield buffer.rstrip("\r")
 
@@ -524,6 +562,47 @@ async def _error_detail(response: httpx.Response) -> str | None:
     return (await _fehlerkoerper(response))[1]
 
 
+RETRY_AFTER_MIN_SECONDS = 15
+RETRY_AFTER_MAX_SECONDS = 900
+
+_MISTRAL_TOOL_ID_RE = re.compile(r"^[A-Za-z0-9]{9}$")
+_ANTHROPIC_TOOL_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+
+
+def parse_retry_after_seconds(response: httpx.Response) -> int | None:
+    """Liest den Retry-After-Header (Sekunden oder RFC-9110-HTTP-Datum, 15..900 s)."""
+    headers = getattr(response, "headers", None)
+    if headers is None:
+        return None
+    raw = headers.get("retry-after")
+    if not isinstance(raw, str):
+        return None
+    cleaned = raw.strip()
+    if not cleaned:
+        return None
+    seconds: float
+    try:
+        seconds = float(cleaned)
+    except ValueError:
+        try:
+            dt = parsedate_to_datetime(cleaned)
+        except (TypeError, ValueError):
+            return None
+        if dt is None:
+            return None
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        seconds = (dt.astimezone(timezone.utc) - datetime.now(timezone.utc)).total_seconds()
+    if not math.isfinite(seconds) or seconds <= 0:
+        return None
+    return max(RETRY_AFTER_MIN_SECONDS, min(RETRY_AFTER_MAX_SECONDS, math.ceil(seconds)))
+
+
+def retry_after_for_error(response: httpx.Response, code: str) -> int | None:
+    """Extrahiert Retry-After ausschliesslich bei Rate-Limit-Fehlern."""
+    return parse_retry_after_seconds(response) if code == "AI_PROVIDER_RATE_LIMITED" else None
+
+
 async def fehler_der_antwort(response: httpx.Response) -> tuple[str, str | None]:
     """Marke und Wortlaut zu einer Antwort mit Fehlerstatus.
 
@@ -648,6 +727,191 @@ def ensure_google_thought_signatures(messages: list[dict]) -> list[dict]:
                 msg_copy["extra_content"] = {"google": {"thought_signature": first_sig}}
         angepasst.append(msg_copy)
     return angepasst
+
+
+def strip_google_thought_signatures(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Entfernt Google-spezifische Signaturen vor nicht-Google-Zielen (ohne Mutation)."""
+    bereinigt: list[dict[str, Any]] = []
+    for msg in messages:
+        if not isinstance(msg, dict):
+            bereinigt.append(msg)
+            continue
+        msg_copy = {k: v for k, v in msg.items() if k not in ("thought_signature", "extra_content")}
+        tool_calls = msg_copy.get("tool_calls")
+        if isinstance(tool_calls, list):
+            neue_calls: list[Any] = []
+            for tc in tool_calls:
+                if not isinstance(tc, dict):
+                    neue_calls.append(tc)
+                    continue
+                tc_copy = {k: v for k, v in tc.items() if k not in ("thought_signature", "extra_content")}
+                func = tc_copy.get("function")
+                if isinstance(func, dict) and "thought_signature" in func:
+                    tc_copy["function"] = {k: v for k, v in func.items() if k != "thought_signature"}
+                neue_calls.append(tc_copy)
+            msg_copy["tool_calls"] = neue_calls
+        bereinigt.append(msg_copy)
+    return bereinigt
+
+
+def _extract_system_text(content: Any) -> str:
+    """Liest reinen Text aus dem ``content``-Feld einer Systemnachricht."""
+    if isinstance(content, str):
+        return content.strip()
+    if isinstance(content, list):
+        parts: list[str] = []
+        for block in content:
+            if isinstance(block, str):
+                text = block.strip()
+                if text:
+                    parts.append(text)
+            elif isinstance(block, dict):
+                text = block.get("text")
+                if isinstance(text, str) and text.strip():
+                    parts.append(text.strip())
+        return "\n".join(parts)
+    return ""
+
+
+def _frame_late_system_text(text: str) -> str:
+    if text.startswith("Lage (Auskunft des Panels"):
+        return text
+    return f"[Panel-Systemauskunft]\n{text}"
+
+
+def consolidate_system_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Fuehrt nur fuehrende ``system``-Nachrichten in eine fuehrende Systemnachricht zusammen.
+
+    OpenAI-kompatible Endpunkte wie Google Gemini (``/v1beta/openai/chat/completions``)
+    mappen jede ``role: "system"``-Nachricht auf ein einzelnes ``systemInstruction``-Feld
+    und ueberschreiben fruehere Systemnachrichten mit der letzten (z. B. dem Lageblock).
+    Gleichzeitig wuerde das Hochziehen minuetlicher Spaet-Systembloecke (Lage,
+    ``voice_output_checkpoint``) in ``messages[0]`` den Prefix-KV-Cache bei jedem Zug
+    ab Token 0 invalidieren.
+
+    Deshalb werden ausschliesslich **fuehrende** ``system``-Nachrichten (vor der ersten
+    Nicht-``system``-Nachricht) am Listenanfang zusammengefasst; spaete ``system``-
+    Nachrichten bleiben an ihrer chronologischen Position vor der letzten Frage und
+    werden als ``role: "user"`` mit klarer Panel-Rahmung uebertragen.
+    """
+    if not messages:
+        return messages
+
+    leading_end = 0
+    while leading_end < len(messages):
+        msg = messages[leading_end]
+        if isinstance(msg, dict) and msg.get("role") == "system":
+            leading_end += 1
+        else:
+            break
+
+    has_late_system = any(
+        isinstance(msg, dict) and msg.get("role") == "system"
+        for msg in messages[leading_end:]
+    )
+    if leading_end <= 1 and not has_late_system:
+        return messages
+
+    leading_parts: list[str] = []
+    for msg in messages[:leading_end]:
+        text = _extract_system_text(msg.get("content"))
+        if text:
+            leading_parts.append(text)
+
+    out: list[dict[str, Any]] = []
+    if leading_parts:
+        out.append({"role": "system", "content": "\n\n".join(leading_parts)})
+
+    for msg in messages[leading_end:]:
+        if isinstance(msg, dict) and msg.get("role") == "system":
+            text = _extract_system_text(msg.get("content"))
+            if text:
+                out.append({"role": "user", "content": _frame_late_system_text(text)})
+        else:
+            out.append(msg)
+    return out
+
+
+def _map_tool_id(
+    raw_id: object,
+    mapping: dict[str, str],
+    used: set[str],
+    pattern: re.Pattern[str],
+    *,
+    fixed_len: int | None = None,
+) -> str | None:
+    if not isinstance(raw_id, str) or not raw_id:
+        return None
+    if pattern.fullmatch(raw_id):
+        used.add(raw_id)
+        return raw_id
+    if raw_id in mapping:
+        return mapping[raw_id]
+    nonce = 0
+    while True:
+        seed = raw_id if nonce == 0 else f"{raw_id}:{nonce}"
+        digest = hashlib.sha256(seed.encode("utf-8")).hexdigest()
+        candidate = digest[:fixed_len] if fixed_len else f"tc_{digest[:20]}"
+        if candidate not in used:
+            used.add(candidate)
+            mapping[raw_id] = candidate
+            return candidate
+        nonce += 1
+
+
+def normalize_tool_call_ids(
+    messages: list[dict[str, Any]],
+    *,
+    pattern: re.Pattern[str] = _MISTRAL_TOOL_ID_RE,
+    fixed_len: int | None = 9,
+) -> list[dict[str, Any]]:
+    """Normalisiert inkompatible Tool-Call-IDs konsistent fuer strikte Anbieter (z. B. Mistral)."""
+    mapping: dict[str, str] = {}
+    used: set[str] = set()
+    for msg in messages:
+        if not isinstance(msg, dict):
+            continue
+        if isinstance(msg.get("tool_calls"), list):
+            for tc in msg["tool_calls"]:
+                if isinstance(tc, dict) and isinstance(tc.get("id"), str) and pattern.fullmatch(tc["id"]):
+                    used.add(tc["id"])
+        if isinstance(msg.get("tool_call_id"), str) and pattern.fullmatch(msg["tool_call_id"]):
+            used.add(msg["tool_call_id"])
+
+    out: list[dict[str, Any]] = []
+    for msg in messages:
+        if not isinstance(msg, dict):
+            out.append(msg)
+            continue
+        msg_copy = dict(msg)
+        if msg_copy.get("role") == "tool" and "tool_call_id" in msg_copy:
+            mapped = _map_tool_id(msg_copy.get("tool_call_id"), mapping, used, pattern, fixed_len=fixed_len)
+            if mapped is not None:
+                msg_copy["tool_call_id"] = mapped
+        if isinstance(msg_copy.get("tool_calls"), list):
+            neue_calls: list[Any] = []
+            for tc in msg_copy["tool_calls"]:
+                if not isinstance(tc, dict):
+                    neue_calls.append(tc)
+                    continue
+                tc_copy = dict(tc)
+                mapped = _map_tool_id(tc_copy.get("id"), mapping, used, pattern, fixed_len=fixed_len)
+                if mapped is not None:
+                    tc_copy["id"] = mapped
+                neue_calls.append(tc_copy)
+            msg_copy["tool_calls"] = neue_calls
+        out.append(msg_copy)
+    return out
+
+
+def normalize_mistral_tool_call_ids(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Erzwingt Mistrals 9-stelliges alphanumerisches Tool-Call-ID-Format."""
+    return normalize_tool_call_ids(messages, pattern=_MISTRAL_TOOL_ID_RE, fixed_len=9)
+
+
+def normalize_anthropic_tool_call_ids(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Erzwingt Anthropics ``^[a-zA-Z0-9_-]+$``-Format fuer Tool-IDs."""
+    return normalize_tool_call_ids(messages, pattern=_ANTHROPIC_TOOL_ID_RE, fixed_len=None)
 
 
 class _ThinkTagSplitter:
@@ -949,7 +1213,16 @@ async def stream_chat_completion(
         provider.provider_kind == "google"
         or "generativelanguage.googleapis.com" in target_base
     )
-    sende_nachrichten = ensure_google_thought_signatures(messages) if (is_google and messages) else messages
+    if is_google and messages:
+        sende_nachrichten = ensure_google_thought_signatures(messages)
+    elif messages:
+        sende_nachrichten = strip_google_thought_signatures(messages)
+    else:
+        sende_nachrichten = messages
+    if provider.provider_kind == "mistral" and sende_nachrichten:
+        sende_nachrichten = normalize_mistral_tool_call_ids(sende_nachrichten)
+    if sende_nachrichten:
+        sende_nachrichten = consolidate_system_messages(sende_nachrichten)
 
     request_body = {
         # ``model`` uebersteuert das Standardmodell des Zugangs. Es gibt genau
@@ -1032,7 +1305,11 @@ async def stream_chat_completion(
                     model or provider.default_model,
                     response.status_code,
                 )
-                raise AiProviderRequestError(marke, detail)
+                raise AiProviderRequestError(
+                    marke,
+                    detail,
+                    retry_after_seconds=retry_after_for_error(response, marke),
+                )
 
             # Ab hier ist die Anfrage beim Anbieter angekommen und wird von ihm
             # abgerechnet — auch wenn der Strom gleich abbricht. Gezaehlt wird

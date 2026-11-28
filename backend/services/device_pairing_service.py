@@ -222,6 +222,7 @@ def geraete_details(db: Session, user: User) -> list[dict]:
             "label": eintrag.label,
             "paired_at": eintrag.redeemed_at,
             "is_active": ist_online,
+            "is_revoked": not hat_gueltiges_token,
             "last_active_at": last_active_at,
         })
     return ergebnis

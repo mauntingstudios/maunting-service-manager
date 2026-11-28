@@ -394,6 +394,27 @@ export function VaultView({ mode = 'personal', team }: VaultViewProps = {}) {
   const [ansicht, setAnsicht] = useState<Ansicht>('uebersicht')
   const [filter, setFilter] = useState<TresorFilter>('alle')
   const [ordnerFilter, setOrdnerFilter] = useState<string | null>(null)
+  const [kopfVersteckt, setKopfVersteckt] = useState(false)
+  const letzteScrollY = useRef(0)
+
+  useEffect(() => {
+    setKopfVersteckt(false)
+    letzteScrollY.current = 0
+  }, [ansicht])
+
+  const beiInhaltScroll = (e: React.UIEvent<HTMLDivElement>) => {
+    const ziel = e.target
+    if (!(ziel instanceof HTMLElement)) return
+    const y = Math.max(0, ziel.scrollTop)
+    if (y <= 16) {
+      setKopfVersteckt(false)
+    } else if (y > letzteScrollY.current + 6 && y > 56) {
+      setKopfVersteckt(true)
+    } else if (y < letzteScrollY.current - 6) {
+      setKopfVersteckt(false)
+    }
+    letzteScrollY.current = y
+  }
   const [lokalOeffnen, setLokalOeffnen] = useState<TresorOeffnenAnfrage | null>(null)
   const offnenAnfrage = useTresorOeffnenAnfrage((s) => (isTeam ? null : s.anfrage))
   const aktivesOeffnenZiel = offnenAnfrage ?? lokalOeffnen
@@ -993,7 +1014,12 @@ export function VaultView({ mode = 'personal', team }: VaultViewProps = {}) {
         .sort((a, b) => a.service.localeCompare(b.service))
     }
     const sichtbar = bekannt.filter((item) => !item.trashedAt && !item.archivedAt)
-    const gefiltert = sichtbar.filter((item) => passtZumFilter(item, filter))
+    // Medien gehören in „Fotos“, lose Dateien in „Dateien“ — in „Tresor → Alle“ bleibt nur Text/Zugang.
+    const ohneMedienInTresor =
+      ansicht === 'tresor' && !ordnerFilter
+        ? sichtbar.filter((item) => !istMedium(item) && (filter !== 'alle' || item.category !== 'datei'))
+        : sichtbar
+    const gefiltert = ohneMedienInTresor.filter((item) => passtZumFilter(item, filter))
     if (ordnerFilter) {
       return gefiltert
         .filter((item) => item.id !== ordnerFilter && pfadVon(item.ordner, ordnerListe).some((ordner) => ordner.id === ordnerFilter))
@@ -1184,7 +1210,10 @@ export function VaultView({ mode = 'personal', team }: VaultViewProps = {}) {
         }
       />
 
-      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+      <div
+        onScrollCapture={beiInhaltScroll}
+        className="flex min-w-0 flex-1 flex-col overflow-hidden"
+      >
       <VaultHeaderBereich
         ansichtsTitel={ansichtsTitel}
         isTeam={isTeam}
@@ -1225,6 +1254,7 @@ export function VaultView({ mode = 'personal', team }: VaultViewProps = {}) {
         onSavingHintChange={setIsSavingHint}
         onSaveHint={activeSaveHint}
         onClearEditHintInput={() => setEditHintInput('')}
+        kopfVersteckt={kopfVersteckt}
       />
 
       {/* ÜBERSICHT / LISTE */}
@@ -1275,6 +1305,10 @@ export function VaultView({ mode = 'personal', team }: VaultViewProps = {}) {
           onAlleEintraege={() => {
             setAnsicht('tresor')
             setFilter('alle')
+            setOrdnerFilter(null)
+          }}
+          onAlleFotos={() => {
+            setAnsicht('fotos')
             setOrdnerFilter(null)
           }}
           onFilterAnsicht={(zielFilter) => {
@@ -1424,14 +1458,6 @@ export function VaultView({ mode = 'personal', team }: VaultViewProps = {}) {
             setAnsicht(naechste)
             if (naechste === 'tresor') setFilter('alle')
             if (naechste !== 'tresor') setOrdnerFilter(null)
-          }}
-          onNeuerEintrag={() => {
-            if (ansicht === 'tresor' && filter === 'notizen') {
-              setNotizBearbeitet(null)
-              setNotizDialogOffen(true)
-            } else {
-              openNewEntryModal()
-            }
           }}
           anzahlImPapierkorb={anzahlImPapierkorb}
           notizenAktiv={ansicht === 'tresor' && filter === 'notizen'}

@@ -1392,12 +1392,37 @@ else
     log "PostgreSQL bleibt bestehend — User/DB nicht neu angelegt."
 fi
 
-# pg_hba.conf & Connection-Pool-Dimensionierung sicherstellen (auch bei Re-Install)
+# pg_hba.conf & Connection-Pool-Dimensionierung + RAM-basiertes Tuning sicherstellen (auch bei Re-Install)
 PG_CONF_DIR=$(find /etc/postgresql -name "conf.d" -type d 2>/dev/null | head -1)
 if [[ -n "$PG_CONF_DIR" ]]; then
-    cat > "${PG_CONF_DIR}/99-msm.conf" <<'PGCONF'
-# Multi-Worker HA + Connection-Pool Reserve (Panel + Worker + Admin)
+    _pg_mem_kb=$(awk '/^MemTotal:/ {print $2; exit}' /proc/meminfo 2>/dev/null || echo 0)
+    _pg_mem_mb=$(( ${_pg_mem_kb:-0} / 1024 ))
+    _pg_shared_mb=$(( _pg_mem_mb * 15 / 100 ))
+    (( _pg_shared_mb < 256 )) && _pg_shared_mb=256
+    (( _pg_shared_mb > 2048 )) && _pg_shared_mb=2048
+    _pg_eff_cache_mb=$(( _pg_mem_mb * 50 / 100 ))
+    (( _pg_eff_cache_mb < 512 )) && _pg_eff_cache_mb=512
+    (( _pg_eff_cache_mb > 6144 )) && _pg_eff_cache_mb=6144
+    if (( _pg_mem_mb >= 8192 )); then
+        _pg_work_mem="16MB"
+        _pg_maint_mem="256MB"
+    else
+        _pg_work_mem="8MB"
+        _pg_maint_mem="128MB"
+    fi
+    cat > "${PG_CONF_DIR}/99-msm.conf" <<PGCONF
+# msm-pg-tuning-v1: Multi-Worker HA + SSD/NVMe- & RAM-skalierte Defaults
 max_connections = 250
+shared_buffers = ${_pg_shared_mb}MB
+effective_cache_size = ${_pg_eff_cache_mb}MB
+work_mem = ${_pg_work_mem}
+maintenance_work_mem = ${_pg_maint_mem}
+random_page_cost = 1.1
+effective_io_concurrency = 200
+checkpoint_completion_target = 0.9
+wal_buffers = 16MB
+log_min_duration_statement = 200
+idle_in_transaction_session_timeout = '60s'
 PGCONF
     chown postgres:postgres "${PG_CONF_DIR}/99-msm.conf" 2>/dev/null || true
     chmod 0644 "${PG_CONF_DIR}/99-msm.conf" 2>/dev/null || true
@@ -2038,7 +2063,7 @@ EOF
 # MSM API — managed by install.sh
 # Das Frontend wird extern ausgeliefert; diese Site veröffentlicht nur API/WS.
 $DOMAIN {
-    encode gzip
+    encode zstd gzip
 
     request_body {
         max_size 128MB
@@ -2093,7 +2118,7 @@ EOF
 $DOMAIN {
     root * /opt/msm/frontend/dist
 
-    encode gzip
+    encode zstd gzip
 
     request_body {
         max_size 128MB
@@ -2174,7 +2199,7 @@ EOF
 :80 {
     root * /opt/msm/frontend/dist
 
-    encode gzip
+    encode zstd gzip
 
     request_body {
         max_size 128MB
@@ -2530,10 +2555,11 @@ WorkingDirectory=/opt/msm/backend
 # Systemd-Units erben kein PATH vom Login-Shell. venv zuerst, danach System-Pfade.
 Environment="PATH=/opt/msm/backend/venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 Environment="MSM_WORKER_MODE=${PANEL_WORKER_MODE}"
-ExecStart=/opt/msm/backend/venv/bin/uvicorn main:app --host 127.0.0.1 --port 8000 --workers ${MSM_UVICORN_WORKERS} --proxy-headers --forwarded-allow-ips=127.0.0.1 --timeout-graceful-shutdown 5
+Environment="MSM_DRAIN_FLAG_FILE=${MSM_DIR}/.msm-draining.json"
+ExecStart=/opt/msm/backend/venv/bin/uvicorn main:app --host 127.0.0.1 --port 8000 --workers ${MSM_UVICORN_WORKERS} --proxy-headers --forwarded-allow-ips=127.0.0.1 --timeout-graceful-shutdown 30
 Restart=on-failure
 RestartSec=5
-TimeoutStopSec=10
+TimeoutStopSec=45
 StandardOutput=journal
 StandardError=journal
 
@@ -2548,7 +2574,7 @@ ReadWritePaths=/opt/msm -/etc/ufw -/var/lib/ufw -/run/ufw -/run/ufw.lock -/run/s
 WantedBy=multi-user.target
 EOF
 
-    cat > /etc/systemd/system/msm-worker.service <<'EOF'
+    cat > /etc/systemd/system/msm-worker.service <<EOF
 [Unit]
 Description=Maunting Service Manager Background Worker
 After=network.target postgresql.service redis-server.service msm-dis-sidecar.service msm-docs-sidecar.service
@@ -2564,10 +2590,11 @@ OOMScoreAdjust=-300
 WorkingDirectory=/opt/msm/backend
 Environment="PATH=/opt/msm/backend/venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 Environment="MSM_WORKER_MODE=worker"
+Environment="MSM_DRAIN_FLAG_FILE=${MSM_DIR}/.msm-draining.json"
 ExecStart=/opt/msm/backend/venv/bin/python -u worker.py
 Restart=on-failure
 RestartSec=5
-TimeoutStopSec=15
+TimeoutStopSec=45
 StandardOutput=journal
 StandardError=journal
 PrivateTmp=true

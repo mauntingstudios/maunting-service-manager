@@ -111,4 +111,12 @@ describe('Fragen einer Seite', () => {
     render(<SeitenDialoge />)
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
+
+  it('rendert Berechtigungsanfragen als nicht-modale schwebende Glaskarte mit data-ankerfenster', () => {
+    act(() => useRueckfragen.getState().aufnehmen({ art: 'recht', id: vorne, nr: 14, recht: 'standort', herkunft: 'https://karte.example/' }))
+    const { container } = render(<SeitenDialoge />)
+    const dialog = screen.getByRole('dialog', { name: 'Anfrage von karte.example' })
+    expect(dialog).toHaveAttribute('aria-modal', 'false')
+    expect(container.querySelector('[data-ankerfenster="true"]')).toBeInTheDocument()
+  })
 })

@@ -28,6 +28,7 @@ interface Geraet {
   label: string
   paired_at: string | null
   is_active?: boolean
+  is_revoked?: boolean
   last_active_at?: string | null
 }
 
@@ -461,7 +462,11 @@ export function AiDevicePairingCard() {
                   <span className="truncate text-sm font-medium text-on-surface">
                     {geraet.label || t('ai.profile.devicesUnnamed')}
                   </span>
-                  {geraet.is_active !== false ? (
+                  {geraet.is_revoked ? (
+                    <span className="inline-flex items-center gap-1.5 rounded-full bg-error/10 px-2 py-0.5 text-xs font-medium text-error border border-error/20">
+                      {t('ai.profile.deviceRevokedBadge')}
+                    </span>
+                  ) : geraet.is_active !== false ? (
                     <span className="inline-flex items-center gap-1.5 rounded-full bg-status-success/10 px-2 py-0.5 text-xs font-medium text-status-success border border-status-success/20">
                       <span className="h-1.5 w-1.5 rounded-full bg-status-success animate-pulse" />
                       {t('ai.profile.deviceActive')}
@@ -494,7 +499,7 @@ export function AiDevicePairingCard() {
                 className="self-start sm:self-auto text-error hover:text-error hover:bg-error/10"
               >
                 <Trash2 className="h-4 w-4" aria-hidden="true" />
-                {t('ai.profile.devicesRevoke')}
+                {geraet.is_revoked ? t('ai.profile.deviceRemove') : t('ai.profile.devicesRevoke')}
               </Button>
             </li>
           ))}

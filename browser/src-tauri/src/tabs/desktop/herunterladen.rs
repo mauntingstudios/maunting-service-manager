@@ -169,6 +169,19 @@ pub(super) fn verwerfen() {
     NUTZER_ABBRUCH.with(|n| n.borrow_mut().clear());
 }
 
+/// UI-Faden beim Beenden der App: schließt auch alle versteckten Download-Controller,
+/// damit WebView2 Cookies und Profildaten sauber auf die Platte schreibt.
+pub(super) unsafe fn alle_schliessen() {
+    let verborgene: Vec<ICoreWebView2Controller> =
+        VERBORGEN.with(|v| v.borrow_mut().drain().flat_map(|(_, l)| l).collect());
+    for controller in verborgene {
+        if let Err(e) = controller.Close() {
+            eprintln!("[MSB] Verborgener Download-Tab beim Beenden nicht geschlossen: {e}");
+        }
+    }
+    verwerfen();
+}
+
 /// Registriert einen offensichtlichen Dateidownload bereits bei `NavigationStarting`,
 /// damit langsame Server (25+ s TTFB bis zu den HTTP-Antwortheadern) sofort sichtbares
 /// Download-Feedback liefern.

@@ -4,7 +4,9 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from datetime import datetime, timezone
+import hashlib
 import json
 import logging
 import time
@@ -19,9 +21,12 @@ from models import AiRun, User
 from models.ai_run import BEENDET as AUSGELAUFEN
 import services.ai_stream as ai_stream
 from services import (
+    ai_context_window,
+    ai_limit_service,
     ai_meldestelle,
     ai_provider_service,
     ai_reasoning,
+    ai_router_service,
     ai_run_broker,
     ai_run_service,
     ai_worker_limits,
@@ -39,6 +44,7 @@ from services.ai_proposal_service import (
     execute_autonomously,
 )
 from services.ai_provider_service import resolve_api_key
+from services.dis_client import DisSidecarError
 from services.ai_guardrails import (
     build_prompt_fingerprints,
     scrub_prompt_leak,
@@ -99,9 +105,10 @@ from services.ai_usage_service import (
     complete_ai_usage,
     fail_ai_usage,
 )
-from services.dis_client import DisSidecarError
 from services.openai_compatible_adapter import (
     MAX_REASONING_CHARS,
+    RETRY_AFTER_MAX_SECONDS,
+    RETRY_AFTER_MIN_SECONDS,
     AiProviderRequestError,
     StreamUsage,
     stream_chat_completion,
@@ -323,8 +330,12 @@ async def _anbieter_runde_streamen(
     thoughts: list[str],
     denknaht: str,
     gedachte_zeichen: int,
+    ws_session: Any | None = None,
+    prompt_cache_key: str | None = None,
 ) -> tuple[str | None, str, int]:
     """Streamt genau eine Anbieterantwort und startet zulaessige Read-Tools fruehzeitig."""
+    from services.openai_responses_adapter import spricht_responses
+
     provider_started_at = time.perf_counter()
     first_provider_chunk = True
     stream_extra_kw: dict[str, Any] = {}
@@ -334,6 +345,11 @@ async def _anbieter_runde_streamen(
         stream_extra_kw["max_tokens"] = zustand["max_ausgabe_tokens"]
     if zustand.get("defer_tool_names"):
         stream_extra_kw["defer_tool_names"] = frozenset(zustand["defer_tool_names"])
+    if spricht_responses(vorbereitung.provider):
+        if ws_session is not None:
+            stream_extra_kw["ws_session"] = ws_session
+        if prompt_cache_key:
+            stream_extra_kw["prompt_cache_key"] = prompt_cache_key
 
     async for chunk in ai_stream.stream_chat_completion(
         client,
@@ -449,6 +465,178 @@ def _alle_aufrufe_autonom_erlaubt(user_id: int, tool_calls: list) -> bool:
         )
 
 
+_RETRYABLE_ROUTER_ERROR_CODES = frozenset({
+    "AI_PROVIDER_RATE_LIMITED",
+    "AI_PROVIDER_UNAVAILABLE",
+    "AI_PROVIDER_STREAM_TIMEOUT",
+    "AI_PROVIDER_STREAM_INCOMPLETE",
+    "AI_PROVIDER_ENDPOINT_NOT_FOUND",
+    "AI_PROVIDER_AUTH_FAILED",
+    "AI_PROVIDER_KEY_MISSING",
+    "AI_PROVIDER_PAYMENT_REQUIRED",
+    "AI_PROVIDER_REQUEST_REJECTED",
+    "AI_PROVIDER_PROTOCOL_ERROR",
+    "AI_PROVIDER_CONTEXT_EXCEEDED",
+})
+
+_PROVIDER_WIDE_COOLDOWN_ERROR_CODES = frozenset({
+    "AI_PROVIDER_AUTH_FAILED",
+    "AI_PROVIDER_KEY_MISSING",
+    "AI_PROVIDER_PAYMENT_REQUIRED",
+    "AI_PROVIDER_CONFIGURATION_ERROR",
+})
+
+_LONG_COOLDOWN_ERROR_CODES = _PROVIDER_WIDE_COOLDOWN_ERROR_CODES | frozenset({
+    "AI_PROVIDER_ENDPOINT_NOT_FOUND",
+})
+
+
+def _router_failover_schritt(
+    *,
+    run_id: str,
+    user_id: int,
+    message_id: str,
+    usage_event_id: int,
+    failed_provider_id: int,
+    failed_model: str,
+    zustand: dict,
+    error_code: str | None = None,
+    retry_after_seconds: int | None = None,
+) -> tuple[Any, str | None, dict] | None:
+    """Schaltet vor dem ersten Token der aktuellen Runde auf den naechsten Pool-Kandidaten um."""
+    routing = zustand.get("routing")
+    if not isinstance(routing, dict):
+        return None
+    candidates = routing.get("candidates")
+    if not isinstance(candidates, list) or not candidates:
+        return None
+    if error_code in _LONG_COOLDOWN_ERROR_CODES:
+        cooldown_sec = 300
+    elif isinstance(retry_after_seconds, int) and retry_after_seconds > 0:
+        cooldown_sec = max(
+            RETRY_AFTER_MIN_SECONDS,
+            min(RETRY_AFTER_MAX_SECONDS, retry_after_seconds),
+        )
+    else:
+        cooldown_sec = ai_router_service.COOLDOWN_SECONDS
+    provider_wide = error_code in _PROVIDER_WIDE_COOLDOWN_ERROR_CODES
+    if provider_wide:
+        ai_router_service.mark_provider_cooldown(
+            failed_provider_id, seconds=cooldown_sec
+        )
+    else:
+        ai_router_service.mark_model_cooldown(
+            failed_provider_id, failed_model, seconds=cooldown_sec
+        )
+    try:
+        idx = int(routing.get("candidate_index", 0))
+    except (TypeError, ValueError):
+        idx = 0
+
+    from models import AiMessage, AiProvider, AiUsageEvent
+
+    with SessionLocal() as db:
+        u_obj = db.get(User, user_id)
+        effective_allowed: dict[int, set[str]] | None = None
+        if u_obj is not None:
+            eff_limits = ai_limit_service.resolve_effective_limits(db, u_obj)
+            if not eff_limits.router_only:
+                effective_allowed = ai_limit_service.resolve_effective_allowed_models(db, u_obj)
+
+        for next_idx in range(idx + 1, len(candidates)):
+            cand = candidates[next_idx]
+            if not isinstance(cand, dict):
+                continue
+            pid = cand.get("provider_id")
+            model = str(cand.get("model") or "").strip()
+            if not pid or not model:
+                continue
+            if provider_wide and int(pid) == int(failed_provider_id):
+                continue
+            if effective_allowed is not None:
+                allowed_models = effective_allowed.get(int(pid))
+                if allowed_models is None or ("*" not in allowed_models and model not in allowed_models):
+                    continue
+            next_provider = db.get(AiProvider, int(pid))
+            if next_provider is None or not next_provider.enabled:
+                continue
+            try:
+                ai_provider_service.effective_spec(next_provider, mit_adresse=True)
+                api_key = resolve_api_key(db, next_provider, user_id)
+            except (AiProviderConfigurationError, KeyError, DisSidecarError):
+                continue
+            if next_provider.requires_api_key and not api_key:
+                continue
+
+            msg = db.get(AiMessage, message_id)
+            if msg is not None:
+                msg.provider_id = next_provider.id
+                msg.model = model
+                msg.routed_tier = str(cand.get("tier") or "")[:16] or None
+                msg.routed_model = model[:256]
+                msg.routed_provider_name = str(cand.get("provider_name") or next_provider.name)[:128]
+            usage_ev = db.get(AiUsageEvent, usage_event_id)
+            if usage_ev is not None:
+                usage_ev.provider_id = next_provider.id
+                usage_ev.model = model
+            run = db.get(AiRun, run_id)
+            if run is not None:
+                run.provider_id = next_provider.id
+
+            next_routing = dict(routing)
+            next_routing["candidate_index"] = next_idx
+            next_routing["tier"] = cand.get("tier")
+            next_routing["model"] = model
+            next_routing["provider_id"] = next_provider.id
+            next_routing["provider_name"] = cand.get("provider_name") or next_provider.name
+            next_routing["weight"] = cand.get("weight", 1.0)
+            zustand["routing"] = next_routing
+            zustand["requested_model"] = model
+            zustand.pop("last_response_id", None)
+            if run is not None:
+                ai_run_service.zustand_schreiben(run, zustand)
+            ceiling_tokens = (
+                ai_limit_service.resolve_context_ceiling(db, u_obj)
+                if u_obj is not None
+                else ai_context_window.ANFRAGE_DECKEL_TOKENS
+            )
+            db.commit()
+            db.refresh(next_provider)
+            db.expunge(next_provider)
+            next_routing["ceiling_chars"] = ceiling_tokens * ai_context_window.ZEICHEN_JE_TOKEN
+            return next_provider, api_key, next_routing
+    return None
+
+
+def _worker_frage_melden(
+    user_id: int,
+    worker: dict,
+    conversation_id: str,
+    gestellte_frage: dict,
+    run_id: str,
+) -> None:
+    try:
+        from services import ai_meldestelle
+
+        with SessionLocal() as db:
+            benutzer = db.get(User, user_id)
+            if benutzer is not None:
+                ai_meldestelle.melden(
+                    db,
+                    user=benutzer,
+                    text=str(gestellte_frage.get("question") or ""),
+                    art="frage",
+                    kanal=str(worker.get("kanal") or "chat"),
+                    worker_id=str(
+                        worker.get("conversation_id") or conversation_id
+                    ),
+                    worker_titel=str(worker.get("titel") or "") or None,
+                    question=gestellte_frage,
+                )
+    except Exception:
+        logger.warning("Worker-Frage nicht gemeldet run_id=%s", run_id)
+
+
 async def _segment_erfolgreich_abschliessen(
     *,
     run_id: str,
@@ -499,6 +687,8 @@ async def _segment_erfolgreich_abschliessen(
         reasoning="".join(thoughts),
         abschnitte=ai_run_broker.abschnitte(run_id),
         question=gestellte_frage,
+        token_weight=float((zustand.get("routing") or {}).get("weight") or 1.0),
+        vermerkte_gedaechtnis_ids=vorbereitung.vermerkte_gedaechtnis_ids,
     )
     if on_finalized is not None:
         on_finalized()
@@ -508,15 +698,25 @@ async def _segment_erfolgreich_abschliessen(
         schlusstext = "".join(chunks[rundenbeginn:]).strip()
         if schlusstext:
             provider_messages.append({"role": "assistant", "content": schlusstext})
-        ai_stream._lauf_abschliessen(
+        await asyncio.to_thread(
+            ai_stream._lauf_abschliessen,
             run_id,
             status="waiting_confirmation",
             stop_reason="awaiting_confirmation",
             zustand=zustand,
         )
+        pending_ids = list((zustand.get("pending") or {}).get("proposal_ids") or [])
+        await asyncio.to_thread(
+            ai_stream._freigabe_push_senden,
+            user_id,
+            conversation_id,
+            pending_ids,
+            worker=worker,
+        )
         return
     if wecker is not None:
-        ai_stream._lauf_abschliessen(
+        await asyncio.to_thread(
+            ai_stream._lauf_abschliessen,
             run_id,
             status="waiting_wake",
             stop_reason=parkgrund,
@@ -525,31 +725,23 @@ async def _segment_erfolgreich_abschliessen(
         )
         return
     if gestellte_frage is not None:
-        ai_stream._lauf_abschliessen(
-            run_id, status="waiting_user", stop_reason="question", zustand=zustand
+        await asyncio.to_thread(
+            ai_stream._lauf_abschliessen,
+            run_id,
+            status="waiting_user",
+            stop_reason="question",
+            zustand=zustand,
         )
         await _gedaechtnis_vormerken(conversation_id)
         if worker is not None:
-            try:
-                from services import ai_meldestelle
-
-                with SessionLocal() as db:
-                    benutzer = db.get(User, user_id)
-                    if benutzer is not None:
-                        ai_meldestelle.melden(
-                            db,
-                            user=benutzer,
-                            text=str(gestellte_frage.get("question") or ""),
-                            art="frage",
-                            kanal=str(worker.get("kanal") or "chat"),
-                            worker_id=str(
-                                worker.get("conversation_id") or conversation_id
-                            ),
-                            worker_titel=str(worker.get("titel") or "") or None,
-                            question=gestellte_frage,
-                        )
-            except Exception:
-                logger.warning("Worker-Frage nicht gemeldet run_id=%s", run_id)
+            await asyncio.to_thread(
+                _worker_frage_melden,
+                user_id,
+                worker,
+                conversation_id,
+                gestellte_frage,
+                run_id,
+            )
         return
 
     try:
@@ -569,7 +761,8 @@ async def _segment_erfolgreich_abschliessen(
     except Exception as exc:
         logger.info("AI-Kompression uebersprungen error=%s", type(exc).__name__)
 
-    ai_stream._lauf_abschliessen(
+    await asyncio.to_thread(
+        ai_stream._lauf_abschliessen,
         run_id,
         status="completed",
         stop_reason="budget" if budget_erschoepft else "done",
@@ -660,6 +853,7 @@ async def segment_ausfuehren(run_id: str, *, client: httpx.AsyncClient | None = 
     rundendeckel = _rundendeckel_fuer_rolle(rolle, run_id)
 
     ai_run_broker.neues_segment(run_id)
+    routing_info = zustand.get("routing") if isinstance(zustand.get("routing"), dict) else None
     ai_run_broker.veroeffentlichen(
         run_id,
         "message",
@@ -668,6 +862,16 @@ async def segment_ausfuehren(run_id: str, *, client: httpx.AsyncClient | None = 
             "request_id": vorbereitung.request_id,
             "run_id": run_id,
             "user_message_id": zustand.get("user_message_id"),
+            **(
+                {
+                    "routed_tier": routing_info.get("tier"),
+                    "routed_model": routing_info.get("model"),
+                    "routed_provider_name": routing_info.get("provider_name"),
+                    "routed_reason": routing_info.get("reason"),
+                }
+                if routing_info
+                else {}
+            ),
         },
     )
 
@@ -685,6 +889,23 @@ async def segment_ausfuehren(run_id: str, *, client: httpx.AsyncClient | None = 
     budget_erschoepft = False
     fruehe_leseaufgaben: dict[str, asyncio.Task] = {}
     last_response_id: str | None = zustand.get("last_response_id")
+    failover_locked_tokens = 0
+    failover_locked_cost_micro_usd = 0
+
+    def _effektiver_preis_fuer_abrechnung() -> int | None:
+        if failover_locked_tokens <= 0:
+            return vorbereitung.token_price_micro_usd_per_million
+        total_tokens = int(usage.total_tokens or 0)
+        if total_tokens <= 0:
+            return vorbereitung.token_price_micro_usd_per_million
+        rest_tokens = max(0, total_tokens - failover_locked_tokens)
+        rest_cost = (
+            rest_tokens * int(vorbereitung.token_price_micro_usd_per_million or 0)
+        ) // 1_000_000
+        total_cost = failover_locked_cost_micro_usd + rest_cost
+        if total_cost <= 0:
+            return 0
+        return (total_cost * 1_000_000 + total_tokens - 1) // total_tokens
 
     def _abbruch_abrechnen() -> None:
         """Der ehrliche Abschluss eines Laufs, der nicht zu Ende kam."""
@@ -699,77 +920,180 @@ async def segment_ausfuehren(run_id: str, *, client: httpx.AsyncClient | None = 
                 estimated_actual_tokens=0,
                 failed=True,
                 had_output=bool(chunks),
-                token_price_micro_usd_per_million=vorbereitung.token_price_micro_usd_per_million,
+                token_price_micro_usd_per_million=_effektiver_preis_fuer_abrechnung(),
                 reasoning="".join(thoughts),
                 abschnitte=ai_run_broker.abschnitte(run_id),
+                token_weight=float((zustand.get("routing") or {}).get("weight") or 1.0),
             )
         except Exception:
             logger.exception("Abrechnung des abgebrochenen AI-Laufs gescheitert run_id=%s", run_id)
 
+    from services.openai_responses_adapter import offene_ws_sitzung
+
+    ws_session = offene_ws_sitzung(vorbereitung.provider, vorbereitung.api_key)
+    prompt_cache_key = hashlib.sha256(f"msm:{conversation_id}".encode("utf-8")).hexdigest()[:32]
     try:
-        (
-            tools,
-            angebotene_werkzeuge,
-            cache_marke,
-            kontextgrenze,
-            denken,
-            denkstufe,
-            modellname,
-            provider_messages,
-            docs_nachricht,
-        ) = await _segment_katalog_und_modell_vorbereiten(
-            client=client,
-            vorbereitung=vorbereitung,
-            guardian=guardian,
-            aufgabe=aufgabe,
-            rolle=rolle,
-            herkunft=herkunft,
-            zustand=zustand,
-            provider_messages=provider_messages,
-            run_id=run_id,
-        )
+        modellname = _modell_fuer(vorbereitung.provider, rolle, zustand)
+        segment_prepared = False
         letzte_runde = False
         rundenbeginn = 0
+        runden_thoughts_beginn = 0
         current_usage = usage
         signaturen: dict[str, int] = dict(zustand.get("tool_signatures") or {})
 
         while True:
-            frueh_schloss = asyncio.Semaphore(ai_stream._werkzeug_nebenlaeufigkeit())
-            rundenbeginn = len(chunks)
-            provider_messages = auf_budget_kuerzen(provider_messages, kontextgrenze)
-            # **Direkt hinter der Kuerzung**, damit jeder Ausstieg den aktuellen Verlauf sichert.
-            zustand["provider_messages"] = provider_messages
-            anfrage_messages = (
-                [*provider_messages, docs_nachricht]
-                if docs_nachricht is not None
-                else provider_messages
-            )
-            last_response_id, denknaht, gedachte_zeichen = await _anbieter_runde_streamen(
-                client=client,
-                vorbereitung=vorbereitung,
-                anfrage_messages=anfrage_messages,
-                current_usage=current_usage,
-                usage=usage,
-                modellname=modellname,
-                tools=tools,
-                letzte_runde=letzte_runde,
-                denken=denken,
-                denkstufe=denkstufe,
-                cache_marke=cache_marke,
-                last_response_id=last_response_id,
-                run_id=run_id,
-                user_id=user_id,
-                conversation_id=conversation_id,
-                herkunft=herkunft,
-                zustand=zustand,
-                angebotene_werkzeuge=angebotene_werkzeuge,
-                fruehe_leseaufgaben=fruehe_leseaufgaben,
-                frueh_schloss=frueh_schloss,
-                chunks=chunks,
-                thoughts=thoughts,
-                denknaht=denknaht,
-                gedachte_zeichen=gedachte_zeichen,
-            )
+            try:
+                if not segment_prepared:
+                    (
+                        tools,
+                        angebotene_werkzeuge,
+                        cache_marke,
+                        kontextgrenze,
+                        denken,
+                        denkstufe,
+                        modellname,
+                        provider_messages,
+                        docs_nachricht,
+                    ) = await _segment_katalog_und_modell_vorbereiten(
+                        client=client,
+                        vorbereitung=vorbereitung,
+                        guardian=guardian,
+                        aufgabe=aufgabe,
+                        rolle=rolle,
+                        herkunft=herkunft,
+                        zustand=zustand,
+                        provider_messages=provider_messages,
+                        run_id=run_id,
+                    )
+                    segment_prepared = True
+                frueh_schloss = asyncio.Semaphore(ai_stream._werkzeug_nebenlaeufigkeit())
+                rundenbeginn = len(chunks)
+                runden_thoughts_beginn = len(thoughts)
+                provider_messages = auf_budget_kuerzen(provider_messages, kontextgrenze)
+                # **Direkt hinter der Kuerzung**, damit jeder Ausstieg den aktuellen Verlauf sichert.
+                zustand["provider_messages"] = provider_messages
+                anfrage_messages = (
+                    [*provider_messages, docs_nachricht]
+                    if docs_nachricht is not None
+                    else provider_messages
+                )
+                last_response_id, denknaht, gedachte_zeichen = await _anbieter_runde_streamen(
+                    client=client,
+                    vorbereitung=vorbereitung,
+                    anfrage_messages=anfrage_messages,
+                    current_usage=current_usage,
+                    usage=usage,
+                    modellname=modellname,
+                    tools=tools,
+                    letzte_runde=letzte_runde,
+                    denken=denken,
+                    denkstufe=denkstufe,
+                    cache_marke=cache_marke,
+                    last_response_id=last_response_id,
+                    run_id=run_id,
+                    user_id=user_id,
+                    conversation_id=conversation_id,
+                    herkunft=herkunft,
+                    zustand=zustand,
+                    angebotene_werkzeuge=angebotene_werkzeuge,
+                    fruehe_leseaufgaben=fruehe_leseaufgaben,
+                    frueh_schloss=frueh_schloss,
+                    chunks=chunks,
+                    thoughts=thoughts,
+                    denknaht=denknaht,
+                    gedachte_zeichen=gedachte_zeichen,
+                    ws_session=ws_session,
+                    prompt_cache_key=prompt_cache_key,
+                )
+            except (AiProviderRequestError, AiProviderConfigurationError) as exc:
+                retryable = isinstance(exc, AiProviderConfigurationError) or (
+                    exc.code in _RETRYABLE_ROUTER_ERROR_CODES
+                )
+                if (
+                    len(chunks) == rundenbeginn
+                    and len(thoughts) == runden_thoughts_beginn
+                    and not current_usage.tool_calls
+                    and retryable
+                    and isinstance(zustand.get("routing"), dict)
+                ):
+                    prev_weight = float((zustand.get("routing") or {}).get("weight") or 1.0)
+                    umgeschaltet = await asyncio.to_thread(
+                        _router_failover_schritt,
+                        run_id=run_id,
+                        user_id=user_id,
+                        message_id=message_id,
+                        usage_event_id=vorbereitung.usage_event_id,
+                        failed_provider_id=vorbereitung.provider.id,
+                        failed_model=modellname,
+                        zustand=zustand,
+                        error_code=(
+                            "AI_PROVIDER_CONFIGURATION_ERROR"
+                            if isinstance(exc, AiProviderConfigurationError)
+                            else exc.code
+                        ),
+                        retry_after_seconds=getattr(exc, "retry_after_seconds", None),
+                    )
+                    if umgeschaltet is not None:
+                        await _fruehe_leseaufgaben_verwerfen(fruehe_leseaufgaben)
+                        last_response_id = None
+                        zustand.pop("last_response_id", None)
+                        next_provider, next_api_key, next_routing = umgeschaltet
+                        spent_tokens = int(usage.total_tokens or 0)
+                        if spent_tokens > failover_locked_tokens:
+                            delta_tokens = spent_tokens - failover_locked_tokens
+                            failover_locked_tokens = spent_tokens
+                            failover_locked_cost_micro_usd += (
+                                delta_tokens
+                                * int(vorbereitung.token_price_micro_usd_per_million or 0)
+                            ) // 1_000_000
+                        if spent_tokens > 0:
+                            preserved_weight = max(
+                                prev_weight, float(next_routing.get("weight") or 1.0)
+                            )
+                            next_routing["weight"] = preserved_weight
+                            zustand["routing"]["weight"] = preserved_weight
+                        vorbereitung = replace(
+                            vorbereitung,
+                            provider=next_provider,
+                            api_key=next_api_key,
+                            token_price_micro_usd_per_million=next_provider.token_price_micro_usd_per_million,
+                        )
+                        ceiling_chars = next_routing.pop("ceiling_chars", None)
+                        fenster = await ai_context_window.ermitteln(
+                            client,
+                            next_provider,
+                            db=None,
+                            user_id=user_id,
+                            model_id=next_routing.get("model"),
+                            api_key=next_api_key,
+                        )
+                        if fenster.bekannt:
+                            zustand["context_chars"] = (
+                                min(fenster.zeichen, int(ceiling_chars))
+                                if ceiling_chars is not None
+                                else fenster.zeichen
+                            )
+                        else:
+                            zustand["context_chars"] = None
+                        modellname = str(next_routing.get("model") or modellname)
+                        segment_prepared = False
+                        ai_run_broker.veroeffentlichen(
+                            run_id,
+                            "message",
+                            {
+                                "message_id": message_id,
+                                "request_id": vorbereitung.request_id,
+                                "run_id": run_id,
+                                "user_message_id": zustand.get("user_message_id"),
+                                "routed_tier": next_routing.get("tier"),
+                                "routed_model": next_routing.get("model"),
+                                "routed_provider_name": next_routing.get("provider_name"),
+                                "routed_reason": next_routing.get("reason"),
+                            },
+                        )
+                        current_usage = StreamUsage()
+                        continue
+                raise
             if not current_usage.tool_calls:
                 await _fruehe_leseaufgaben_verwerfen(fruehe_leseaufgaben)
                 break
@@ -914,8 +1238,8 @@ async def segment_ausfuehren(run_id: str, *, client: httpx.AsyncClient | None = 
                 if filter_signal == "fertig":
                     await _fruehe_leseaufgaben_verwerfen(fruehe_leseaufgaben)
                     break
-                alle_autonom = _alle_aufrufe_autonom_erlaubt(
-                    user_id, current_usage.tool_calls
+                alle_autonom = await asyncio.to_thread(
+                    _alle_aufrufe_autonom_erlaubt, user_id, current_usage.tool_calls
                 )
             else:
                 deferred_calls = []
@@ -979,7 +1303,12 @@ async def segment_ausfuehren(run_id: str, *, client: httpx.AsyncClient | None = 
 
         if abgeloest:
             _abbruch_abrechnen()
-            ai_stream._lauf_abschliessen(run_id, status="cancelled", stop_reason="superseded")
+            await asyncio.to_thread(
+                ai_stream._lauf_abschliessen,
+                run_id,
+                status="cancelled",
+                stop_reason="superseded",
+            )
             return
 
         abgerechnet = True
@@ -995,7 +1324,10 @@ async def segment_ausfuehren(run_id: str, *, client: httpx.AsyncClient | None = 
                 user_id=user_id,
                 conversation_id=conversation_id,
                 client=client,
-                vorbereitung=vorbereitung,
+                vorbereitung=replace(
+                    vorbereitung,
+                    token_price_micro_usd_per_million=_effektiver_preis_fuer_abrechnung(),
+                ),
                 zustand=zustand,
                 provider_messages=provider_messages,
                 signaturen=signaturen,
@@ -1029,4 +1361,7 @@ async def segment_ausfuehren(run_id: str, *, client: httpx.AsyncClient | None = 
             abgerechnet=abgerechnet,
             abbruch_abrechnen=_abbruch_abrechnen,
         )
+    finally:
+        if ws_session is not None:
+            await ws_session.close()
 

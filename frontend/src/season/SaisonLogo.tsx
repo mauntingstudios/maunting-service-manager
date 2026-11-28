@@ -3,13 +3,19 @@ import { apiUrl } from '@/config/api'
 import { usePublicSettingsStore } from '@/stores/publicSettingsStore'
 
 interface SaisonLogoProps {
-  /** `msm` nutzt das Datenportal, `pontis` das Browser-Emblem. */
-  art: 'msm' | 'pontis'
+  /** `msm` nutzt das Datenportal, `pontis` das Browser-Emblem, `singra` den KI-Avatar. */
+  art: 'msm' | 'pontis' | 'singra'
   /** Das bestehende Standard-Logo; es wird nicht ersetzt, nur ausgeblendet. */
   standardSrc: string
   className?: string
   alt: string
   onError?: () => void
+}
+
+function seasonAssetFor(art: 'msm' | 'pontis' | 'singra', season: 'birthday' | 'halloween' | 'christmas'): string {
+  if (art === 'msm') return SEASON_ASSETS[season].logoMsm
+  if (art === 'pontis') return SEASON_ASSETS[season].logoPontis
+  return SEASON_ASSETS[season].logoSingra
 }
 
 /**
@@ -40,13 +46,13 @@ export function SaisonLogo({ art, standardSrc, className = '', alt, onError }: S
   const useCustomSeasons = art === 'msm' && branding?.season_logo_mode === 'custom'
   const birthday =
     (useCustomSeasons && branding?.season_logos?.birthday ? apiUrl(branding.season_logos.birthday) : '') ||
-    (art === 'msm' ? SEASON_ASSETS.birthday.logoMsm : SEASON_ASSETS.birthday.logoPontis)
+    seasonAssetFor(art, 'birthday')
   const halloween =
     (useCustomSeasons && branding?.season_logos?.halloween ? apiUrl(branding.season_logos.halloween) : '') ||
-    (art === 'msm' ? SEASON_ASSETS.halloween.logoMsm : SEASON_ASSETS.halloween.logoPontis)
+    seasonAssetFor(art, 'halloween')
   const christmas =
     (useCustomSeasons && branding?.season_logos?.christmas ? apiUrl(branding.season_logos.christmas) : '') ||
-    (art === 'msm' ? SEASON_ASSETS.christmas.logoMsm : SEASON_ASSETS.christmas.logoPontis)
+    seasonAssetFor(art, 'christmas')
 
   return (
     <>

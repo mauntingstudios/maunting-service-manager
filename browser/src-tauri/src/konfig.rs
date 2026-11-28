@@ -103,6 +103,25 @@ pub fn laden(app: &AppHandle) -> Konfig {
     konfig
 }
 
+/// Liest `hardwarebeschleunigung` vor dem Aufbau der Tauri-Fenster aus dem
+/// Plattform-Konfigurationsordner, damit `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`
+/// schon für `main` und `kontextmenue` konsistent gesetzt ist.
+#[cfg(windows)]
+pub fn hardwarebeschleunigung_vor_start(identifier: &str) -> bool {
+    let Some(basis) = std::env::var_os("APPDATA").filter(|v| !v.is_empty()) else {
+        return true;
+    };
+    hardwarebeschleunigung_aus_datei(&PathBuf::from(basis).join(identifier).join(DATEI))
+}
+
+#[cfg(any(windows, test))]
+fn hardwarebeschleunigung_aus_datei(pfad: &std::path::Path) -> bool {
+    let Some(roh) = fs::read_to_string(pfad).ok().and_then(|i| serde_json::from_str::<serde_json::Value>(&i).ok()) else {
+        return true;
+    };
+    aus_wert(&roh).hardwarebeschleunigung
+}
+
 fn hat_fremde_felder(roh: &serde_json::Value) -> bool {
     let bekannt = serde_json::to_value(Konfig::default()).unwrap_or_default();
     match (roh.as_object(), bekannt.as_object()) {
@@ -273,5 +292,15 @@ mod tests {
 
         let hoch = felder_einmischen(&neu, json!({"audio_ducking_prozent": 120})).unwrap();
         assert_eq!(hoch.audio_ducking_prozent, 90);
+    }
+
+    #[test]
+    fn liest_hardwarebeschleunigung_vor_start_mit_standard_true() {
+        let pfad = std::env::temp_dir().join(format!("msb-konfig-gpu-{}.json", std::process::id()));
+        let _ = fs::remove_file(&pfad);
+        assert!(hardwarebeschleunigung_aus_datei(&pfad));
+        fs::write(&pfad, r#"{"hardwarebeschleunigung":false}"#).unwrap();
+        assert!(!hardwarebeschleunigung_aus_datei(&pfad));
+        let _ = fs::remove_file(&pfad);
     }
 }

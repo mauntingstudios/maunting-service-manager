@@ -507,7 +507,7 @@ export function SingraPreviewTab({
                   srcDoc={previewSrcDoc ?? undefined}
                   title="Projekt-Vorschau"
                   className="w-full flex-1 border-0 min-h-[400px] bg-white"
-                  sandbox="allow-scripts allow-forms allow-modals allow-same-origin"
+                  sandbox="allow-scripts allow-forms allow-modals"
                 />
               )}
               {previewError && !previewErrorDismissed && (

@@ -41,6 +41,7 @@ class AiLimitsBase(BaseModel):
     """Vollständiges Limit-Set; ``None`` bedeutet in jedem Feld explizit
     unbegrenzt."""
 
+    five_hour_token_limit: TokenLimit = None
     daily_token_limit: TokenLimit
     weekly_token_limit: TokenLimit
     monthly_token_limit: TokenLimit
@@ -77,6 +78,8 @@ class AiRoleLimitsUpdate(AiLimitsBase):
     """Ersetzt die KI-Limits genau einer Rolle."""
 
     allow_all_models: bool | None = None
+    router_only: bool | None = None
+    soft_cap_downgrade: bool | None = None
     model_access: list[RoleAiModelAccessItem] | None = None
     # Steht bewusst nicht in ``AiLimitsBase``: dort heißt ``None`` in jedem Feld
     # „unbegrenzt“, hier heißt es „Standard“. Fehlt das Feld im Rumpf, bleibt
@@ -91,6 +94,8 @@ class AiRoleLimitsResponse(AiLimitsBase):
     role_name: str
     configured: bool
     allow_all_models: bool = True
+    router_only: bool = False
+    soft_cap_downgrade: bool = False
     model_access: list[RoleAiModelAccessResponse] = Field(default_factory=list)
     updated_at: datetime | None = None
     max_context_tokens: ContextCeiling = None
@@ -100,6 +105,8 @@ class EffectiveAiLimitsResponse(AiLimitsBase):
     """Backendseitig aufgelöste Grenzen des aktuellen Benutzers."""
 
     role_ids: list[int] = Field(default_factory=list)
+    router_only: bool = False
+    soft_cap_downgrade: bool = False
 
 
 class AiWebSearchKeyUpdate(BaseModel):
@@ -306,6 +313,7 @@ class AiUsageEntry(BaseModel):
 
     user_id: int
     username: str
+    tokens_5h: int = 0
     tokens_today: int
     tokens_week: int
     tokens_month: int
@@ -391,6 +399,10 @@ class AiUsageMine(AiUsageEntry):
 
     limits: EffectiveAiLimitsResponse
     cost_policy: AiCostPolicyStatus
+    reset_5h_at: datetime | None = None
+    reset_today_at: datetime | None = None
+    reset_week_at: datetime | None = None
+    reset_month_at: datetime | None = None
 
 
 class AiLearningPolicyStatus(BaseModel):

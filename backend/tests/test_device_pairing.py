@@ -301,8 +301,16 @@ class TestGeraeteliste:
         assert liste[0]["label"] == "Arbeitsrechner"
         assert liste[0]["family"]
         # Kein Token, kein Code — die Liste ist eine Anzeige, kein Tresor.
-        assert set(liste[0]) == {"family", "label", "paired_at", "is_active", "last_active_at"}
+        assert set(liste[0]) == {
+            "family",
+            "label",
+            "paired_at",
+            "is_active",
+            "is_revoked",
+            "last_active_at",
+        }
         assert liste[0]["is_active"] is True
+        assert liste[0]["is_revoked"] is False
         assert liste[0]["last_active_at"] is not None
 
     def test_inaktives_geraet_wird_als_inaktiv_erkannt(
@@ -326,6 +334,7 @@ class TestGeraeteliste:
         liste = client.get("/api/auth/devices", cookies=user_cookies).json()
         assert len(liste) == 1
         assert liste[0]["is_active"] is False
+        assert liste[0]["is_revoked"] is True
 
     def test_device_heartbeat_aktualisiert_aktivitaet(
         self, client: TestClient, db: Session, regular_user: User, user_cookies: dict
@@ -397,7 +406,7 @@ class TestGeraeteliste:
     def test_wiederverwendung_ausserhalb_grace_period_revoziert_familie(
         self, client: TestClient, db: Session, regular_user: User, user_cookies: dict
     ):
-        """Replay-Schutz (RFC 6749 BCP): Wird ein altes Token nach Ablauf der Grace Period wiederverwendet, wird die Familie revoziert."""
+        """Replay-Schutz (RFC 6749 BCP): Wird ein altes Token nach Ablauf des Wiederherstellungsfensters wiederverwendet, wird die Familie revoziert."""
         _mit_chatrecht(db, regular_user)
         code = _code_erzeugen(client, user_cookies, label="ReplayGeraet")["code"]
         redeem_res = client.post("/api/auth/devices/redeem", json={"code": code}).json()
@@ -408,20 +417,70 @@ class TestGeraeteliste:
         assert rot1.status_code == 200
         rot1_refresh = rot1.json()["refresh_token"]
 
-        # Künstlich used_at auf 60 Sekunden in die Vergangenheit setzen (außerhalb der 30s Grace Period)
+        # Künstlich used_at deutlich außerhalb des 300s-Wiederherstellungsfensters setzen
         token_hash = AuthService._hash_token(initial_refresh)
         rt_db = db.query(RefreshToken).filter(RefreshToken.token_hash == token_hash).first()
         assert rt_db is not None
-        rt_db.used_at = datetime.now(timezone.utc) - timedelta(seconds=60)
+        rt_db.used_at = datetime.now(timezone.utc) - timedelta(seconds=600)
         db.commit()
 
-        # Replay-Versuch mit initial_refresh außerhalb der Grace Period
+        # Replay-Versuch mit initial_refresh außerhalb des Recovery-Fensters
         replay = client.post("/api/auth/refresh", json={"refresh_token": initial_refresh})
         assert replay.status_code == 401
 
         # Nun muss die GESAMTE Familie revoziert sein — auch das legitime rot1_refresh ist jetzt ungültig!
         rot2 = client.post("/api/auth/refresh", json={"refresh_token": rot1_refresh})
         assert rot2.status_code == 401
+
+    def test_verlorene_antwort_gekoppeltes_geraet_erholt_sich_nach_neustart_delay(
+        self, client: TestClient, db: Session, regular_user: User, user_cookies: dict
+    ):
+        """Verlorene Antwort bei gekoppeltem Gerät (z. B. Neustart/Standby): Nachfolger unbenutzt nach 90s -> kein Widerruf."""
+        _mit_chatrecht(db, regular_user)
+        code = _code_erzeugen(client, user_cookies, label="NeustartDelayGeraet")["code"]
+        redeem_res = client.post("/api/auth/devices/redeem", json={"code": code}).json()
+        initial_refresh = redeem_res["refresh_token"]
+
+        rot1 = client.post("/api/auth/refresh", json={"refresh_token": initial_refresh})
+        assert rot1.status_code == 200
+        rot1_refresh = rot1.json()["refresh_token"]
+
+        # Nachfolger rot1_refresh bleibt unbenutzt; Client wiederholt initial_refresh nach 90s (> 30s, < 300s)
+        token_hash = AuthService._hash_token(initial_refresh)
+        rt_db = db.query(RefreshToken).filter(RefreshToken.token_hash == token_hash).first()
+        assert rt_db is not None
+        rt_db.used_at = datetime.now(timezone.utc) - timedelta(seconds=90)
+        db.commit()
+
+        retry = client.post("/api/auth/refresh", json={"refresh_token": initial_refresh})
+        assert retry.status_code == 200
+        assert retry.json()["refresh_token"] == rot1_refresh
+
+        # Folge-Rotation mit dem ausgelieferten Nachfolger funktioniert weiterhin
+        rot2 = client.post("/api/auth/refresh", json={"refresh_token": rot1_refresh})
+        assert rot2.status_code == 200
+
+    def test_wiederverwendung_nach_weiterrotation_ausserhalb_kurzfrist_revoziert_familie(
+        self, client: TestClient, db: Session, regular_user: User, user_cookies: dict
+    ):
+        """Ist der Nachfolger schon weiterrotiert und taucht R_0 nach > 30s auf, schlägt der Replay-Schutz fail-closed zu."""
+        _mit_chatrecht(db, regular_user)
+        code = _code_erzeugen(client, user_cookies, label="TheftGeraet")["code"]
+        redeem_res = client.post("/api/auth/devices/redeem", json={"code": code}).json()
+        initial_refresh = redeem_res["refresh_token"]
+
+        rot1_refresh = client.post("/api/auth/refresh", json={"refresh_token": initial_refresh}).json()["refresh_token"]
+        rot2_refresh = client.post("/api/auth/refresh", json={"refresh_token": rot1_refresh}).json()["refresh_token"]
+
+        token_hash = AuthService._hash_token(initial_refresh)
+        rt_db = db.query(RefreshToken).filter(RefreshToken.token_hash == token_hash).first()
+        assert rt_db is not None
+        rt_db.used_at = datetime.now(timezone.utc) - timedelta(seconds=60)
+        db.commit()
+
+        replay = client.post("/api/auth/refresh", json={"refresh_token": initial_refresh})
+        assert replay.status_code == 401
+        assert client.post("/api/auth/refresh", json={"refresh_token": rot2_refresh}).status_code == 401
 
     def test_logout_mit_abgelaufenem_access_token_und_refresh_token(
         self, client: TestClient, db: Session, regular_user: User, user_cookies: dict

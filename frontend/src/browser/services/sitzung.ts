@@ -54,13 +54,13 @@ const HERZSCHLAG_MS = 45_000
 const NACHFRAGEN_MS = 20_000
 
 async function anmeldenMitFrist(): Promise<SitzungsStand> {
-  const ergebnis = await stillAnmeldenDetail(5000)
+  const ergebnis = await stillAnmeldenDetail()
   if (ergebnis.status === 'offline') return 'offline'
   if (ergebnis.status === 'abgelehnt') return ergebnis.grund === 'kein_token' ? 'aus' : 'abgelehnt'
   try {
     await Promise.race([
       useAuthStore.getState().checkAuth(),
-      new Promise((_, ablehnen) => setTimeout(() => ablehnen(new Error('timeout')), 5000)),
+      new Promise((_, ablehnen) => setTimeout(() => ablehnen(new Error('timeout')), 15_000)),
     ])
     void usePublicSettingsStore.getState().refresh()
     return 'an'

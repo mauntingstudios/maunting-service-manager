@@ -191,6 +191,9 @@ async def ermitteln(
     db=None,
     user_id: int | None = None,
     model_id: str | None = None,
+    api_key: str | None = None,
+    modell: ai_model_catalog.Modell | None = None,
+    deckel_tokens: int | None = None,
 ) -> Fenster:
     """Das Fenster des eingestellten Modells dieses Providers.
 
@@ -223,13 +226,53 @@ async def ermitteln(
     Chat anhalten.
     """
     try:
+        if provider.provider_kind == "singra_router":
+            if db is None:
+                return unbekannt()
+            from services import ai_router_service
+
+            candidates = ai_router_service.resolve_candidates(db, tier="standard")
+            seen_pairs: set[tuple[int, str]] = set()
+            known_windows: list[Fenster] = []
+            for cand in candidates:
+                pid = int(cand["provider_id"])
+                cname = str(cand["model"] or "").strip()
+                if (pid, cname) in seen_pairs:
+                    continue
+                seen_pairs.add((pid, cname))
+                target = db.get(AiProvider, pid)
+                if target is None or not target.enabled:
+                    continue
+                res = await ermitteln(
+                    client, target, db=db, user_id=user_id, model_id=cname
+                )
+                if res.bekannt:
+                    known_windows.append(res)
+                if len(seen_pairs) >= 6:
+                    break
+            if not known_windows:
+                return unbekannt()
+            min_fenster = min(w.fenster_tokens for w in known_windows)
+            min_nutzbar = min(w.nutzbar_tokens for w in known_windows)
+            sieht_vals = [w.sieht for w in known_windows if w.sieht is not None]
+            return Fenster(
+                bekannt=True,
+                fenster_tokens=min_fenster,
+                nutzbar_tokens=min_nutzbar,
+                zeichen=min_nutzbar * ZEICHEN_JE_TOKEN,
+                sieht=any(sieht_vals) if sieht_vals else None,
+            )
+
         ziel_modell = (model_id or "").strip() or None
         if db is not None and user_id is not None:
-            fuer_kwargs = {"model_id": ziel_modell} if ziel_modell else {}
-            modell = await ai_model_catalog.fuer_provider(
-                client, db, provider, user_id=user_id, **fuer_kwargs
-            )
-        else:
+            if modell is None:
+                fuer_kwargs: dict[str, object] = {"model_id": ziel_modell} if ziel_modell else {}
+                if api_key:
+                    fuer_kwargs["schluessel"] = api_key
+                modell = await ai_model_catalog.fuer_provider(
+                    client, db, provider, user_id=user_id, **fuer_kwargs
+                )
+        elif modell is None:
             kind = provider.provider_kind
             finde_kwargs: dict[str, object] = (
                 {"provider": provider}
@@ -237,6 +280,8 @@ async def ermitteln(
                 and ai_provider_registry.anbieter(kind).adresse_eintragbar
                 else {}
             )
+            if api_key:
+                finde_kwargs["schluessel"] = api_key
             modell = await ai_model_catalog.finde(
                 client,
                 kind,
@@ -248,7 +293,8 @@ async def ermitteln(
         # ist unerwartet. Es darf trotzdem keinen Chat anhalten.
         logger.warning("Kontextfenster nicht ermittelbar error=%s", type(exc).__name__)
         return unbekannt()
-    return aus_modell(modell, _deckel_der_rolle(db, user_id))
+    deckel = deckel_tokens if deckel_tokens is not None else _deckel_der_rolle(db, user_id)
+    return aus_modell(modell, deckel)
 
 
 def _deckel_der_rolle(db, user_id: int | None) -> int | None:

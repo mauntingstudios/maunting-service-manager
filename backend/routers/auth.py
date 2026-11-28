@@ -979,14 +979,38 @@ def refresh(
     dieselbe Wiederverwendungserkennung. Wer das Token im Body schickt, bekommt
     die neuen Tokens auch im Body zurueck (Cookies kann er nicht lesen).
 
-    Der Nachfolger ist aus dem alten Token abgeleitet
-    (`AuthService.nachfolger_token`). Kommt dasselbe Token binnen 30 Sekunden
-    noch einmal (Verbindungsabbruch, zwei App-Fenster zugleich), bekommt die
-    Wiederholung denselben Nachfolger, auch nach einem Neustart des Panels.
-    Bis 5.0.1 kannte nur ein Merker im Prozess die Antwort; nach einem
-    Neustart bekam die Wiederholung 401, und der naechste Versuch sperrte als
-    Wiederverwendung das ganze gekoppelte Geraet.
+    Der Nachfolger ist aus dem alten Token abgeleitet (`AuthService.nachfolger_token`).
+    Zwei Fehlerfaelle muessen sauber getrennt bleiben (RFC 6749 BCP):
+    1. Gleichzeitige Tabs/Fenster binnen 30s (`MULTI_TAB_GRACE_SECONDS`):
+       Ist der Nachfolger noch unbenutzt, liefert der Server ihn idempotent.
+       Wurde er bereits weiterrotiert, kommt 401 ("Refresh-Token bereits weiterrotiert")
+       ohne die Familie zu sperren, damit Geschwisterfenster den neuen Stand laden koennen.
+    2. Verlorene Antwort auf einem gekoppelten Geraet (z. B. Restart von `msm-panel.service`,
+       Netzabbruch oder Standby nach DB-Commit): Ist der Nachfolger bis zu 300s
+       (`COUPLED_RECOVERY_WINDOW_SECONDS`) noch unbenutzt, gibt die Wiederholung
+       denselben Nachfolger zurueck. Wurde der Nachfolger hingegen bereits weiterrotiert
+       oder liegt die Verwendung ueber diesem Fenster, wird fail-closed die gesamte
+       Familie widerrufen (Schutz vor gestohlenen Refresh-Tokens).
     """
+    MULTI_TAB_GRACE_SECONDS = 30
+    COUPLED_RECOVERY_WINDOW_SECONDS = 300
+
+    def _ist_gekoppelt_fuer_wiederholung(rt_eintrag) -> bool:
+        return (
+            not body_token
+            or rt_eintrag.geraet in GEKOPPELTE_GERAETE
+            or device_pairing_service.ist_gekoppelt(db, rt_eintrag.family)
+        )
+
+    def _ausgeben(family: str, geraet: str, refresh_tok: str, user: User):
+        device_pairing_service.aktivitaet_vermerken(family)
+        tokens = issue_session(
+            response, db, user, family=family, geraet=geraet, refresh_token=refresh_tok
+        )
+        if body_token:
+            return _native_token_body(tokens)
+        return {"message": "Token refreshed"}
+
     body_token = req.refresh_token if req else None
     refresh_value = body_token or lies_refresh_token(request.cookies)
     if not refresh_value:
@@ -999,46 +1023,41 @@ def refresh(
         user = AuthService.get_user_by_id(db, rt.user_id)
         if not user or not user.is_active:
             raise HTTPException(status_code=401, detail="User nicht gefunden oder inaktiv")
-        family, geraet = rt.family, rt.geraet
         if AuthService.rotieren(db, rt, nachfolger):
-            device_pairing_service.aktivitaet_vermerken(family)
-            # Die Rotation stellt eine vollwertige Sitzung aus und geht deshalb
-            # ueber denselben Weg wie jeder Login. Vorher baute sie die drei
-            # Token selbst — und liess dabei die `jti` weg. Folge: ab dem ersten
-            # Refresh konnte der Logout das Access-Token nicht mehr auf die
-            # Blacklist setzen. Die Familie wird weitergereicht, damit die
-            # Wiederverwendungserkennung nicht abreisst — und das Geraet mit
-            # ihr, sonst waere eine gekoppelte Sitzung nach dem ersten Erneuern
-            # eine gewoehnliche Panel-Sitzung und verloere die Werkzeuge fuer
-            # den Rechner des Benutzers.
-            tokens = issue_session(
-                response, db, user, family=family, geraet=geraet, refresh_token=nachfolger
-            )
-            if body_token:
-                return _native_token_body(tokens)
-            return {"message": "Token refreshed"}
-        # Eine gleichzeitige Anfrage hat dieses Token eben rotiert: dann ist
-        # dies eine Wiederholung und bekommt denselben Nachfolger.
+            return _ausgeben(rt.family, rt.geraet, nachfolger, user)
+        # Eine gleichzeitige Anfrage hat dieses Token eben rotiert: dann greift
+        # der Wiederholungspfad darunter und liefert denselben Nachfolger.
 
-    recent_rt = AuthService.find_recently_used_refresh_token(db, refresh_value, max_age_seconds=30)
-    if recent_rt and (not body_token or recent_rt.geraet in GEKOPPELTE_GERAETE or device_pairing_service.ist_gekoppelt(db, recent_rt.family)):
+    recent_rt = AuthService.find_recently_used_refresh_token(
+        db, refresh_value, max_age_seconds=MULTI_TAB_GRACE_SECONDS
+    )
+    if recent_rt and _ist_gekoppelt_fuer_wiederholung(recent_rt):
         user = AuthService.get_user_by_id(db, recent_rt.user_id)
         if user and user.is_active:
             # Wurde der Nachfolger selbst schon weiterrotiert, ist das keine
-            # Wiederholung mehr. Die Familie bleibt stehen: auch zwei Fenster
-            # derselben App koennen so hintereinander landen.
+            # Wiederholung mehr. Die Familie bleibt binnen 30s stehen, damit
+            # parallele Tabs/Fenster den frischeren Stand nachladen koennen.
             if not AuthService.validate_refresh_token(db, nachfolger):
                 raise HTTPException(status_code=401, detail="Refresh-Token bereits weiterrotiert")
-            device_pairing_service.aktivitaet_vermerken(recent_rt.family)
-            tokens = issue_session(
-                response, db, user,
-                family=recent_rt.family, geraet=recent_rt.geraet, refresh_token=nachfolger,
-            )
-            if body_token:
-                return _native_token_body(tokens)
-            return {"message": "Token refreshed"}
+            return _ausgeben(recent_rt.family, recent_rt.geraet, nachfolger, user)
 
-    # Replay-Schutz: Wurde das Token bereits verwendet oder widerrufen,
+    # Verzoegerte Wiederholung nach abgebrochener Antwort / Service-Neustart / Standby:
+    # Nur fuer gekoppelte Geraete und NUR solange der deterministische Nachfolger
+    # noch unbenutzt vorliegt (kein Dritter hat ihn weiterrotiert).
+    delayed_rt = AuthService.find_recently_used_refresh_token(
+        db, refresh_value, max_age_seconds=COUPLED_RECOVERY_WINDOW_SECONDS
+    )
+    if delayed_rt and (
+        delayed_rt.geraet in GEKOPPELTE_GERAETE
+        or device_pairing_service.ist_gekoppelt(db, delayed_rt.family)
+    ):
+        if AuthService.validate_refresh_token(db, nachfolger):
+            user = AuthService.get_user_by_id(db, delayed_rt.user_id)
+            if user and user.is_active:
+                return _ausgeben(delayed_rt.family, delayed_rt.geraet, nachfolger, user)
+
+    # Replay-Schutz: Wurde das Token bereits verwendet (nach Ablauf der Grace-/
+    # Recovery-Frist oder nach bereits erfolgter Weiterrotation) bzw. widerrufen,
     # wird die gesamte Familie unverzüglich revoziert (RFC 6749 BCP).
     used_rt = AuthService.find_any_refresh_token(db, refresh_value)
     if used_rt and (used_rt.used_at is not None or used_rt.revoked_at is not None):
@@ -1614,7 +1633,11 @@ def setup_2fa(
         secret, aad=f"msm:user:{user.id}:2fa"
     )
     db.commit()
-    uri = DisClient.build_totp_uri("Maunting Service Manager", user.email, secret)
+    from services import branding_service
+
+    uri = DisClient.build_totp_uri(
+        branding_service.get_effective_brand_name(db=db), user.email, secret
+    )
     # Der QR-Code entsteht hier und nicht im Browser: die Antwort traegt das
     # Geheimnis ohnehin, ein zusaetzliches Bild verraet also nichts Neues — im
     # Gegensatz zum frueheren Weg ueber einen fremden Bilddienst, der es aus dem

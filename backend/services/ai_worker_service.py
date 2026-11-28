@@ -43,6 +43,7 @@ from models import AiActionProposal, AiConversation, AiProject, AiRun, User
 # zurueck. Beide Listen sind heute gleich; das ist kein Vertrag, sondern Zufall.
 from models.ai_meldung import KANAELE
 from models.ai_run import BEENDET
+from services.ai_latency_metrics import measure
 
 logger = logging.getLogger(__name__)
 
@@ -143,6 +144,7 @@ def worker_start(
     db: Session, *, user: User, arguments: dict, herkunft: str = "panel",
     familie: str | None = None, docs_document_uid: str | None = None,
     docs_team_id: int | None = None, conversation_id: str | None = None,
+    project_id: str | None = None,
 ) -> dict:
     """Deklariert einen Auftrag: eigenes Fenster, eigener Lauf, sofort zurueck.
 
@@ -178,6 +180,26 @@ def worker_start(
     **einzige** Stelle, an der ein Worker-Fenster sie je bekommt: fehlte sie
     hier, bliebe sie in jeder Fortsetzung des Auftrags leer.
     """
+    with measure("ai_worker", "worker_start"):
+        return _worker_start_impl(
+            db,
+            user=user,
+            arguments=arguments,
+            herkunft=herkunft,
+            familie=familie,
+            docs_document_uid=docs_document_uid,
+            docs_team_id=docs_team_id,
+            conversation_id=conversation_id,
+            project_id=project_id,
+        )
+
+
+def _worker_start_impl(
+    db: Session, *, user: User, arguments: dict, herkunft: str = "panel",
+    familie: str | None = None, docs_document_uid: str | None = None,
+    docs_team_id: int | None = None, conversation_id: str | None = None,
+    project_id: str | None = None,
+) -> dict:
     from services import ai_run_service, ai_worker_limits, permission_service
     from services.ai_action_service import AiActionValidationError
 
@@ -216,10 +238,34 @@ def worker_start(
             ),
         }
 
-    from services import ai_chat_service, ai_provider_service
+    from services import ai_chat_service, ai_context_window, ai_limit_service, ai_model_catalog, ai_provider_service, ai_router_service
 
     anbieter = ai_provider_service.worker_anbieter(db, user)
-    if anbieter is None:
+    effective_limits = ai_limit_service.resolve_effective_limits(db, user)
+    is_router_anbieter = ai_router_service.is_router_provider(anbieter)
+    parent_routed = False
+    if conversation_id and not is_router_anbieter and not effective_limits.router_only:
+        parent_run = (
+            db.query(AiRun)
+            .filter(AiRun.conversation_id == conversation_id)
+            .order_by(AiRun.created_at.desc(), AiRun.id.desc())
+            .first()
+        )
+        if parent_run is not None:
+            parent_routed = isinstance(
+                ai_run_service.zustand_lesen(parent_run).get("routing"), dict
+            )
+
+    should_route = (
+        parent_routed
+        or is_router_anbieter
+        or bool(effective_limits.router_only)
+    )
+
+    worker_requested_model: str | None = None
+    worker_routing_meta: dict | None = None
+
+    if anbieter is None and not should_route:
         return {
             "started": False,
             "reason": "kein_anbieter",
@@ -230,6 +276,33 @@ def worker_start(
             ),
         }
 
+    # Das Projekt erbt der Auftrag vom aufrufenden Lauf — wie Herkunft und
+    # Familie, und ebenso aus dem Laufzustand statt aus den Argumenten. Die
+    # Kennung kommt aus der Unterhaltung, nicht aus dem Modell: was ein Modell
+    # schreiben kann, ist keine Tatsache über die Welt, aus der es spricht.
+    project_id = project_id or _projekt_des_laufs(db, user, conversation_id)
+
+    if should_route:
+        stufe_vorab = anbieter.worker_reasoning_effort if anbieter is not None else None
+        routed = ai_router_service.resolve_route_for_text(
+            db,
+            user=user,
+            text=auftrag,
+            has_images=False,
+            reasoning=bool(stufe_vorab),
+            history_len=0,
+        )
+        if routed is None:
+            return {
+                "started": False,
+                "reason": "kein_anbieter",
+                "detail": (
+                    "Der Singra KI-Router hat derzeit kein verfügbares Zielmodell "
+                    "für diesen Auftrag."
+                ),
+            }
+        anbieter, worker_requested_model, worker_routing_meta = routed
+
     # Der Auftrag behaelt den gewaehlten Anbieter. Ohne Worker-Modell
     # verwendet der Sendepfad dessen default_model.
     if anbieter.requires_api_key and not anbieter.operator_api_key_encrypted:
@@ -239,11 +312,6 @@ def worker_start(
             "detail": "Am KI-Zugang fehlt der Schlüssel des Betreibers.",
         }
 
-    # Das Projekt erbt der Auftrag vom aufrufenden Lauf — wie Herkunft und
-    # Familie, und ebenso aus dem Laufzustand statt aus den Argumenten. Die
-    # Kennung kommt aus der Unterhaltung, nicht aus dem Modell: was ein Modell
-    # schreiben kann, ist keine Tatsache über die Welt, aus der es spricht.
-    project_id = _projekt_des_laufs(db, user, conversation_id)
     if project_id:
         # Die Projektzeile sperren, bevor geprueft wird: zwei gleichzeitige
         # Starts — auch von zwei Teammitgliedern — saehen sonst beide keinen
@@ -314,6 +382,29 @@ def worker_start(
     # unbeaufsichtigten Lauf. Geklemmt wird sie je Segment gegen das dann
     # geltende Modell (nie teurer, nie unbekannt), nicht hier.
     stufe = anbieter.worker_reasoning_effort
+    worker_context_chars: int | None = None
+    worker_modell_sieht: bool | None = None
+    try:
+        ziel_modell_id = (
+            worker_requested_model
+            or getattr(anbieter, "worker_model", None)
+            or anbieter.default_model
+            or ""
+        )
+        cached_modell = ai_model_catalog.cached_finde(
+            anbieter.provider_kind,
+            ziel_modell_id,
+            provider=anbieter,
+        )
+        if cached_modell is not None:
+            deckel_tokens = ai_limit_service.resolve_context_ceiling(db, user)
+            fenster_cached = ai_context_window.aus_modell(cached_modell, deckel_tokens)
+            if fenster_cached.bekannt:
+                worker_context_chars = fenster_cached.zeichen
+            worker_modell_sieht = fenster_cached.sieht
+    except Exception:
+        pass
+
     run, fehler = lauf_beginnen(
         db,
         user=user,
@@ -323,10 +414,7 @@ def worker_start(
         content=auftrag,
         reasoning=bool(stufe),
         reasoning_effort=stufe,
-        # Das Fenster des Worker-Modells ist hier nicht ermittelbar (der
-        # Katalog ist ein async-Abruf, dieser Handler ein Thread). ``None``
-        # heisst „unbekannt" und faellt auf den bewaehrten Rueckfall zurueck.
-        context_chars=None,
+        context_chars=worker_context_chars,
         herkunft=herkunft,
         familie=familie,
         # Eine Vorfallsmeldung gehoert ins Gespraech mit dem Menschen, nicht
@@ -336,6 +424,14 @@ def worker_start(
         unbeaufsichtigt=True,
         docs_document_uid=docs_document_uid,
         docs_team_id=docs_team_id,
+        modell_sieht=worker_modell_sieht,
+        requested_model=worker_requested_model,
+        routing_meta=worker_routing_meta,
+        worker_rahmen={
+            "conversation_id": fenster.id,
+            "titel": titel,
+            "kanal": kanal,
+        },
     )
     if run is None:
         # Das eben angelegte Fenster wieder wegraeumen: ohne Lauf ist es in
@@ -354,19 +450,6 @@ def worker_start(
                 "Auftrag gerade nicht laufen kann."
             ),
         }
-
-    # **Der Rahmen erst jetzt — nach allem, was noch zurueckrollen kann.**
-    # Ginge er bei einem Rollback verloren, liefe der Lauf als gewoehnlicher
-    # Chatlauf weiter: voller Werkzeugsatz, `ask_user` erlaubt, und niemand,
-    # der je antwortet (dieselbe Reihenfolge wie bei Guardian und Aufgaben).
-    zustand = ai_run_service.zustand_lesen(run)
-    zustand["worker"] = {
-        "conversation_id": fenster.id,
-        "titel": titel,
-        "kanal": kanal,
-    }
-    ai_run_service.zustand_schreiben(run, zustand)
-    db.commit()
 
     if not ai_run_service.anlauf(db, run):
         return {
@@ -442,14 +525,49 @@ def worker_antwort(db: Session, *, user: User, arguments: dict) -> dict:
     # Der Auftrag bleibt auf seinem Zugang. Erst wenn der zwischenzeitlich
     # weg oder abgeschaltet ist, gilt der Erbweg von `worker_start`.
     from models import AiProvider
-    from services import ai_provider_service
+    from services import ai_limit_service, ai_provider_service, ai_router_service
 
     anbieter = (
         db.get(AiProvider, juengster.provider_id) if juengster.provider_id else None
     )
     if anbieter is None or not anbieter.enabled:
         anbieter = ai_provider_service.worker_anbieter(db, user)
-    if anbieter is None:
+
+    alter_zustand = ai_run_service.zustand_lesen(juengster)
+    effective_limits = ai_limit_service.resolve_effective_limits(db, user)
+    should_route = (
+        isinstance(alter_zustand.get("routing"), dict)
+        or ai_router_service.is_router_provider(anbieter)
+        or bool(effective_limits.router_only)
+    )
+
+    worker_requested_model: str | None = None
+    worker_routing: dict | None = None
+    if should_route:
+        stufe_vorab = anbieter.worker_reasoning_effort if anbieter is not None else None
+        prev_tier = (
+            alter_zustand["routing"].get("tier")
+            if isinstance(alter_zustand.get("routing"), dict)
+            else None
+        )
+        routed = ai_router_service.resolve_route_for_text(
+            db,
+            user=user,
+            text=antwort,
+            has_images=False,
+            reasoning=bool(stufe_vorab),
+            history_len=0,
+            min_tier=prev_tier,
+        )
+        if routed is None:
+            return {
+                "delivered": False,
+                "worker_id": fenster.id,
+                "reason": "kein_anbieter",
+                "detail": "Der Singra KI-Router hat derzeit kein verfügbares Zielmodell.",
+            }
+        anbieter, worker_requested_model, worker_routing = routed
+    elif anbieter is None:
         return {
             "delivered": False,
             "worker_id": fenster.id,
@@ -457,9 +575,16 @@ def worker_antwort(db: Session, *, user: User, arguments: dict) -> dict:
             "detail": "Es ist kein KI-Zugang bestimmbar, der die Antwort tragen könnte.",
         }
 
+    if anbieter.requires_api_key and not anbieter.operator_api_key_encrypted:
+        return {
+            "delivered": False,
+            "worker_id": fenster.id,
+            "reason": "kein_schluessel",
+            "detail": "Am KI-Zugang fehlt der Schlüssel des Betreibers.",
+        }
+
     # Der Rahmen des Vorgaengers traegt Kanal und Titel — die Antwort aendert
     # daran nichts.
-    alter_zustand = ai_run_service.zustand_lesen(juengster)
     alter_rahmen = alter_zustand.get("worker")
     if not isinstance(alter_rahmen, dict):
         alter_rahmen = {}
@@ -499,6 +624,8 @@ def worker_antwort(db: Session, *, user: User, arguments: dict) -> dict:
         familie=familie,
         guardian_briefing_unterdruecken=True,
         unbeaufsichtigt=True,
+        requested_model=worker_requested_model,
+        routing_meta=worker_routing,
     )
     if run is None:
         return {

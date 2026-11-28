@@ -49,9 +49,11 @@ export type AnmeldeErgebnis = {
  *   Das Token im Tresor bleibt erhalten, damit die App offline starten und bei
  *   Wiederverbindung nahtlos synchronisieren kann.
  */
+export const REFRESH_TIMEOUT_MS = 15_000
+
 let refreshPromise: Promise<AnmeldeErgebnis> | null = null
 
-export function stillAnmeldenDetail(timeoutMs = 5000): Promise<AnmeldeErgebnis> {
+export function stillAnmeldenDetail(timeoutMs = REFRESH_TIMEOUT_MS): Promise<AnmeldeErgebnis> {
   if (refreshPromise) {
     return refreshPromise
   }
@@ -63,6 +65,41 @@ export function stillAnmeldenDetail(timeoutMs = 5000): Promise<AnmeldeErgebnis> 
     }
   })()
   return refreshPromise
+}
+
+type RefreshAntwort =
+  | { stand: 'ok'; tokens: { access_token: string; refresh_token: string } }
+  | { stand: 'verweigert' }
+  | { stand: 'offline' }
+
+async function _sendeRefresh(token: string, timeoutMs: number): Promise<RefreshAntwort> {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  try {
+    const antwort = await fetch(apiUrl('/auth/refresh'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refresh_token: token }),
+      signal: controller.signal,
+    })
+    clearTimeout(timer)
+
+    if (antwort.status === 401 || antwort.status === 403) {
+      return { stand: 'verweigert' }
+    }
+    if (!antwort.ok) {
+      return { stand: 'offline' }
+    }
+    try {
+      const tokens = (await antwort.json()) as { access_token: string; refresh_token: string }
+      return { stand: 'ok', tokens }
+    } catch {
+      return { stand: 'offline' }
+    }
+  } catch {
+    clearTimeout(timer)
+    return { stand: 'offline' }
+  }
 }
 
 async function _stillAnmeldenDetailIntern(timeoutMs: number): Promise<AnmeldeErgebnis> {
@@ -77,47 +114,37 @@ async function _stillAnmeldenDetailIntern(timeoutMs: number): Promise<AnmeldeErg
     return { status: 'abgelehnt', grund: 'kein_token' }
   }
 
-  const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  let res = await _sendeRefresh(refresh, timeoutMs)
 
-  try {
-    const antwort = await fetch(apiUrl('/auth/refresh'), {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ refresh_token: refresh }),
-      signal: controller.signal,
-    })
-    clearTimeout(timer)
-
-    if (antwort.status === 401 || antwort.status === 403) {
-      // Abgelehnte Rotation im Hintergrund: refresh_token_loeschen darf hier NIEMALS
-      // automatisch aufgerufen werden, damit gekoppelte Geräte dauerhaft gekoppelt
-      // bleiben. refresh_token_loeschen wird ausschließlich beim expliziten
-      // Abmelden (abmelden()) aufgerufen.
-      return { status: 'abgelehnt', grund: 'verweigert' }
-    }
-
-    if (!antwort.ok) {
-      // 502/503/504 Proxy-Fehler oder Backend temporär down: Token im Tresor lassen!
-      return { status: 'offline' }
-    }
-
-    let tokens: { access_token: string; refresh_token: string }
+  // Hat inzwischen ein Geschwisterfenster (Hauptfenster / Overlay / Browser) das
+  // gemeinsame Schluesselfach-Token weiterrotiert, einmal mit dem neueren Token
+  // nachziehen, statt das Geraet vorschnell auf `abgelehnt` zu setzen.
+  if (res.stand === 'verweigert') {
     try {
-      tokens = (await antwort.json()) as { access_token: string; refresh_token: string }
+      const aktueller = await invoke<string | null>('refresh_token_laden')
+      if (aktueller && aktueller !== refresh) {
+        res = await _sendeRefresh(aktueller, timeoutMs)
+      }
     } catch {
-      // Falsche Antwort oder Captive Portal -> offline werten
-      return { status: 'offline' }
+      // Schluesselfach nicht lesbar: unten als verweigert behandeln.
     }
+  }
 
-    accessToken = tokens.access_token
-    await invoke('refresh_token_speichern', { token: tokens.refresh_token })
-    return { status: 'erfolg' }
-  } catch {
-    clearTimeout(timer)
-    // Netzwerkfehler, DNS-Fehler oder Timeout -> offline
+  if (res.stand === 'verweigert') {
+    // Abgelehnte Rotation im Hintergrund: refresh_token_loeschen darf hier NIEMALS
+    // automatisch aufgerufen werden, damit gekoppelte Geräte dauerhaft gekoppelt
+    // bleiben. refresh_token_loeschen wird ausschließlich beim expliziten
+    // Abmelden (abmelden()) aufgerufen.
+    return { status: 'abgelehnt', grund: 'verweigert' }
+  }
+
+  if (res.stand === 'offline') {
     return { status: 'offline' }
   }
+
+  accessToken = res.tokens.access_token
+  await invoke('refresh_token_speichern', { token: res.tokens.refresh_token })
+  return { status: 'erfolg' }
 }
 
 /**
@@ -125,7 +152,7 @@ async function _stillAnmeldenDetailIntern(timeoutMs: number): Promise<AnmeldeErg
  * Rotation zurück.
  */
 export async function stillAnmelden(): Promise<boolean> {
-  const res = await stillAnmeldenDetail(5000)
+  const res = await stillAnmeldenDetail(REFRESH_TIMEOUT_MS)
   return res.status === 'erfolg'
 }
 
@@ -134,7 +161,7 @@ export function transportEinrichten(): void {
   registriereNativeSitzung({
     token: () => accessToken,
     erneuern: async () => {
-      const res = await stillAnmeldenDetail(5000)
+      const res = await stillAnmeldenDetail(REFRESH_TIMEOUT_MS)
       if (res.status === 'abgelehnt') {
         throw new AuthExpiredError('Session abgelaufen')
       }

@@ -14,6 +14,7 @@ import { AiActionProposalCard } from './AiActionProposalCard'
 import { AiMarkdown } from './AiMarkdown'
 import { AiQuestionCard } from './AiQuestionCard'
 import { AiReasoningBlock } from './AiReasoningBlock'
+import { SaisonLogo } from '@/season/SaisonLogo'
 import { still } from '@/lib/still'
 import type { Entry } from './useAiLauf'
 
@@ -211,6 +212,10 @@ export const AiAntwortblase = memo(function AiAntwortblase({
   const teile = message.sections?.length
     ? gruppiert(message.sections)
     : null
+  const hatWerkzeuge = Boolean(teile?.some((t) => t.art === 'tools'))
+  const bubbleWidthClass = isStreaming || hatWerkzeuge
+    ? 'w-full max-w-[92%] md:max-w-[85%]'
+    : 'w-full sm:w-fit sm:min-w-[22rem] md:min-w-[28rem] max-w-[92%] md:max-w-[85%]'
   return (
     <article
       className={`group flex flex-col items-start transition-colors ${
@@ -233,16 +238,17 @@ export const AiAntwortblase = memo(function AiAntwortblase({
         </div>
       )}
       <div className="flex w-full items-start gap-2.5">
-        <span className="mt-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-primary/30 bg-black/60 shadow-[0_0_10px_rgba(56,189,248,0.35)] overflow-hidden">
-          <img
-            src="/singra-logo.png"
+        <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center">
+          <SaisonLogo
+            art="singra"
+            standardSrc="/singra-logo.png"
             alt="Singra"
-            className="h-full w-full object-contain rounded-full"
+            className="h-full w-full object-contain drop-shadow-[0_0_8px_rgba(56,189,248,0.35)]"
           />
         </span>
         <div className="flex min-w-0 flex-1 flex-col items-start">
           <div
-            className={`w-fit max-w-[92%] md:max-w-[85%] rounded-2xl transition-all ${
+            className={`${bubbleWidthClass} rounded-2xl transition-colors ${
               isSelected ? 'ring-2 ring-primary bg-primary/15 p-0.5' : ''
             }`}
           >
@@ -320,14 +326,29 @@ export const AiAntwortblase = memo(function AiAntwortblase({
           </ChatBubbleSurface>
           </div>
           {!isStreaming && (
-            <ChatMessageMetaRow
-              align="end"
-              isStarred={isStarred}
-              starredLabel="Markiert"
-              onOpenMenu={onOpenMenu ? () => onOpenMenu(message) : undefined}
-              menuLabel="Nachrichtenaktionen"
-              timestamp={message.created_at ? formatMessageTime(message.created_at) : null}
-            />
+            <div className="flex flex-wrap items-center gap-3">
+              <ChatMessageMetaRow
+                align="end"
+                isStarred={isStarred}
+                starredLabel="Markiert"
+                onOpenMenu={onOpenMenu ? () => onOpenMenu(message) : undefined}
+                menuLabel="Nachrichtenaktionen"
+                timestamp={message.created_at ? formatMessageTime(message.created_at) : null}
+              />
+              {message.routed_model && (
+                <span
+                  className="pointer-events-none select-none text-label-sm text-on-surface-variant/80 opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100"
+                  data-testid="routed-model-hint"
+                >
+                  {t('ai.router.routedVia', {
+                    model: message.routed_model,
+                    tier: t(`ai.router.tiers.${message.routed_tier || 'standard'}.short`, {
+                      defaultValue: message.routed_tier || 'standard',
+                    }),
+                  })}
+                </span>
+              )}
+            </div>
           )}
         </div>
       </div>
@@ -350,7 +371,7 @@ export function AiProjectHandoffCard({
 }) {
   const { t } = useTranslation()
   return (
-    <div className="mt-2.5 max-w-md rounded-2xl border border-white/10 bg-surface-container-high/80 p-3.5 shadow-lg backdrop-blur-md transition-all hover:border-primary/40">
+    <div className="mt-2.5 max-w-md rounded-2xl border border-white/10 bg-surface-container-high/80 p-3.5 shadow-lg backdrop-blur-md transition-colors hover:border-primary/40">
       <div className="flex items-start gap-3">
         <div className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-primary/15 text-primary">
           <FolderGit2 className="h-5 w-5" aria-hidden="true" />
@@ -778,10 +799,16 @@ function AiWartezeile({ aufrufe }: { aufrufe: AiToolPlanAufruf[] }) {
 
   if (namen.length === 0) {
     return (
-      <p className="flex items-center gap-2 text-sm text-on-surface-variant">
-        <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" aria-hidden="true" />
-        {t('ai.chat.thinking')}
-      </p>
+      <div
+        className="space-y-2 py-1"
+        role="status"
+        aria-label={t('ai.chat.thinking')}
+        data-testid="ai-shimmer-wait"
+      >
+        <div className="singra-shimmer-bar w-48 max-w-full" />
+        <div className="singra-shimmer-bar w-64 max-w-full opacity-80" />
+        <div className="singra-shimmer-bar w-36 max-w-full opacity-60" />
+      </div>
     )
   }
   return (
@@ -813,12 +840,10 @@ function AiWartezeile({ aufrufe }: { aufrufe: AiToolPlanAufruf[] }) {
  * genau dort, wo er steht. Wer gerade im Panel sitzt, soll nicht auf die
  * E-Mail warten müssen.
  */
-export function AiVerlauf({ entries, laufendeWerkzeuge, onProposalChange, nurAnsicht = false }: {
+export function AiVerlauf({ entries, laufendeWerkzeuge, onProposalChange }: {
   entries: Entry[]
   laufendeWerkzeuge: AiToolPlanAufruf[]
   onProposalChange: (proposal: AiActionProposal) => void
-  /** Karten ohne Knöpfe — das Worker-Fenster (`AiActionProposalCard`). */
-  nurAnsicht?: boolean
 }) {
   const { t } = useTranslation()
   return (
@@ -839,7 +864,6 @@ export function AiVerlauf({ entries, laufendeWerkzeuge, onProposalChange, nurAns
               key={entry.id}
               proposal={entry.proposal}
               onChange={onProposalChange}
-              nurAnsicht={nurAnsicht}
             />
           )
         }

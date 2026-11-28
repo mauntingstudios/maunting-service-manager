@@ -662,6 +662,30 @@ Verbrauchsübersicht):
 Ohne eingerichteten KI-Zugang passiert nichts; die Umstellung beginnt, sobald
 einer da ist.
 
+## Schonende Updates ohne harte Unterbrechung (`update.sh`)
+
+`update.sh` baut Frontend und Abhängigkeiten, während das laufende Panel weiter
+erreichbar bleibt, und tauscht bzw. startet Dienste erst am Ende gezielt neu:
+
+- **Gestaffelter Frontend-Tausch:** `frontend/dist` wird nicht vor dem Build
+  gelöscht, sondern in `frontend/dist.next` gebaut und erst nach erfolgreichem
+  Build per kurzem Verzeichnis-Tausch (`mv` mit Fallback-Wiederherstellung)
+  aktiviert. Reine Frontend-Updates laufen damit ohne Backend-Neustart und
+  ohne spürbare Ausfallzeit.
+- **Gezielte Dienst-Neustarts (`git diff`):** Anhand der geänderten Pfade werden
+  nur tatsächlich betroffene Dienste (`msm-panel`, `msm-worker`, `msm-agent`,
+  Sidecars) neu gestartet; Caddy wird per `systemctl reload caddy` ohne
+  Verbindungsabbruch neu geladen. `--restart-all` erzwingt bei Bedarf einen
+  vollständigen Neustart.
+- **Graceful Drain für KI-Läufe & Sandbox-Builds:** Steht ein Backend-Neustart
+  an, setzt `update.sh` das Drain-Flag (`MSM_DRAIN_FLAG_FILE`, Standard
+  `/opt/msm/.msm-draining.json`), blockiert neue lange Aufgaben mit HTTP `503`
+  (`panel_draining`, `Retry-After: 5`) und wartet bis zu
+  `MSM_UPDATE_DRAIN_TIMEOUT` Sekunden (Standard `60`, mit `--no-drain`
+  überspringbar), bis laufende KI-Streams (`AiRun`) und Sandbox-Builds
+  (`FrontendDeployment`) sauber beendet sind. Systemd- und Uvicorn-Stop-Fristen
+  liegen bei `30s` / `45s`.
+
 ## Tresor-Cloud: Dateien im Tresor
 
 Die App legt im Tresor auch Dateien ab: Fotos, Videos, Dokumente. Sie werden
@@ -2158,6 +2182,14 @@ Rendern und Strukturlesen laufen in höchstens zwei Worker-Threads, jeweils mit
 einer Frist von zehn Sekunden. Im Panel-Tarball liegt der Sidecar unter
 `docs-sidecar/` (`server.mjs`, `package.json`, `package-lock.json`); die
 Release-Pipeline prüft das bei jedem Build.
+
+Das optionale **Projekt-Wiki** in Singra-Projekten (`ai.projects.wiki`,
+standardmäßig je Projekt deaktiviert) nutzt denselben `docs-sidecar`, wenn
+Benutzer eine Wissenskarte gleichzeitig im Team bearbeiten (`docs_enabled` vorausgesetzt).
+Ohne `docs-sidecar` bleiben Speicherung im Workspace (`.singra/wiki/`), Markdown-Bearbeitung,
+Mermaid-Diagramme, Worker-Generierung und rein semantische Suche über `ai_embedding_service`
+(lokales Modell zuerst, optional konfigurierter Ersatzanbieter nur bei fehlendem Lokalmodell)
+vollständig nutzbar.
 
 ## Messenger: Sprach-, Video- und Gruppenanrufe
 

@@ -958,7 +958,7 @@ describe('AiChat', () => {
     fireEvent.change(screen.getByLabelText('Nachricht'), { target: { value: 'Was ist los?' } })
     fireEvent.click(screen.getByRole('button', { name: 'Senden' }))
 
-    await screen.findByText('Antwort wird erstellt …')
+    await screen.findByRole('status', { name: 'Antwort wird erstellt …' })
     expect(screen.queryByText('Denkt nach …')).not.toBeInTheDocument()
   })
 
@@ -979,7 +979,7 @@ describe('AiChat', () => {
 
     // Solange nichts bekannt ist, steht der allgemeine Hinweis da — genau
     // einer, und kein Kasten daneben.
-    await screen.findByText('Antwort wird erstellt …')
+    await screen.findByRole('status', { name: 'Antwort wird erstellt …' })
     expect(screen.queryByText('Denkt nach …')).not.toBeInTheDocument()
   })
 
@@ -1071,8 +1071,8 @@ describe('AiChat', () => {
     // und darunter genau eine Wartezeile, nicht zwei.
     await screen.findByText('Logs gelesen')
     expect(screen.queryByText('Ich lese die Logs')).not.toBeInTheDocument()
-    await screen.findByText('Antwort wird erstellt …')
-    expect(screen.getAllByText('Antwort wird erstellt …')).toHaveLength(1)
+    await screen.findByRole('status', { name: 'Antwort wird erstellt …' })
+    expect(screen.getAllByRole('status', { name: 'Antwort wird erstellt …' })).toHaveLength(1)
   })
 
   it('zeigt die Gedanken einer alten Nachricht weiterhin an', async () => {
@@ -1213,7 +1213,7 @@ describe('AiChat', () => {
 
     fireEvent.change(screen.getByLabelText('Nachricht'), { target: { value: 'Was ist los?' } })
     fireEvent.click(screen.getByRole('button', { name: 'Senden' }))
-    await screen.findByText('Antwort wird erstellt …')
+    await screen.findByRole('status', { name: 'Antwort wird erstellt …' })
 
     // Der Benutzer blättert zurück.
     kasten.scrollTop = 100
@@ -1242,7 +1242,7 @@ describe('AiChat', () => {
 
     fireEvent.change(screen.getByLabelText('Nachricht'), { target: { value: 'Was ist los?' } })
     fireEvent.click(screen.getByRole('button', { name: 'Senden' }))
-    await screen.findByText('Antwort wird erstellt …')
+    await screen.findByRole('status', { name: 'Antwort wird erstellt …' })
 
     // Fast unten heißt unten — dieselben 50 Pixel Spielraum wie in der Konsole.
     kasten.scrollTop = 1680

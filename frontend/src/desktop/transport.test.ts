@@ -175,4 +175,52 @@ describe('native Sitzung', () => {
     // Nur ein einziger HTTP-Refresh-Request darf ausgelöst werden!
     expect(fetchCount).toBe(1)
   })
+
+  it('nutzt einen belastbaren 15s-Standardtimeout fuer stille Anmeldung', async () => {
+    const { REFRESH_TIMEOUT_MS } = await import('./transport')
+    expect(REFRESH_TIMEOUT_MS).toBe(15_000)
+  })
+
+  it('zieht bei 401 ein zwischenzeitlich vom Geschwisterfenster rotiertes Token aus dem Schluesselfach nach', async () => {
+    invokeMock.mockReset()
+    invokeMock
+      .mockResolvedValueOnce('rt-alt')
+      .mockResolvedValueOnce('rt-geschwister-neu')
+      .mockResolvedValueOnce(undefined)
+
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(antwort(401, { detail: 'Refresh-Token bereits weiterrotiert' }))
+      .mockResolvedValueOnce(antwort(200, { access_token: 'acc-neu', refresh_token: 'rt-ganz-neu' }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const { stillAnmeldenDetail } = await import('./transport')
+    const ergebnis = await stillAnmeldenDetail()
+
+    expect(ergebnis).toEqual({ status: 'erfolg' })
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(fetchMock.mock.calls[0][1]?.body).toBe(JSON.stringify({ refresh_token: 'rt-alt' }))
+    expect(fetchMock.mock.calls[1][1]?.body).toBe(
+      JSON.stringify({ refresh_token: 'rt-geschwister-neu' }),
+    )
+    expect(invokeMock).toHaveBeenLastCalledWith('refresh_token_speichern', {
+      token: 'rt-ganz-neu',
+    })
+  })
+
+  it('liefert abgelehnt wenn das Schluesselfach nach 401 kein neueres Token enthaelt', async () => {
+    invokeMock.mockReset()
+    invokeMock.mockResolvedValueOnce('rt-alt').mockResolvedValueOnce('rt-alt')
+
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(antwort(401, { detail: 'Ungültiges Refresh-Token' }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const { stillAnmeldenDetail } = await import('./transport')
+    const ergebnis = await stillAnmeldenDetail()
+
+    expect(ergebnis).toEqual({ status: 'abgelehnt', grund: 'verweigert' })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
 })

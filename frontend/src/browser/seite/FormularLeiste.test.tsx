@@ -122,4 +122,12 @@ describe('Leiste für Anmeldungen', () => {
     await act(() => Promise.resolve())
     expect(screen.queryByRole('button', { name: 'Speichern' })).not.toBeInTheDocument()
   })
+
+  it('rendert die Formularleiste als schwebende Glaskarte mit data-ankerfenster', () => {
+    act(() => useFormulare.setState({ feld: { [tab]: { url: 'https://example.com/login', neu: false } } }))
+    const { container } = leiste()
+    const anker = container.querySelector('[data-ankerfenster="true"]')
+    expect(anker).toBeInTheDocument()
+    expect(anker).toContainElement(screen.getByRole('region'))
+  })
 })

@@ -185,6 +185,58 @@ describe('api client', () => {
       expect(fetchSpy.mock.calls[2][0]).toBe('/api/test')
     })
 
+    it('nutzt navigator.locks.request bei 401-Refresh wenn verfuegbar', async () => {
+      const lockSpy = vi.fn(async (_name: string, cb: () => Promise<unknown>) => cb())
+      const originalLocks = (navigator as Navigator & { locks?: unknown }).locks
+      Object.defineProperty(navigator, 'locks', {
+        configurable: true,
+        value: { request: lockSpy },
+      })
+
+      try {
+        fetchSpy
+          .mockReturnValueOnce(mockResponse(401, { detail: 'expired' }))
+          .mockReturnValueOnce(mockResponse(200, { message: 'Token refreshed' }))
+          .mockReturnValueOnce(mockResponse(200, { ok: true }))
+
+        const result = await api<{ ok: boolean }>('/locked-refresh-test')
+        expect(result).toEqual({ ok: true })
+        expect(lockSpy).toHaveBeenCalledWith('msm:auth:refresh', expect.any(Function))
+      } finally {
+        Object.defineProperty(navigator, 'locks', {
+          configurable: true,
+          value: originalLocks,
+        })
+      }
+    })
+
+    it('faellt auf Single-Flight zurueck wenn navigator.locks einen Fehler wirft', async () => {
+      const lockSpy = vi.fn(async () => {
+        throw new DOMException('Locks disabled', 'SecurityError')
+      })
+      const originalLocks = (navigator as Navigator & { locks?: unknown }).locks
+      Object.defineProperty(navigator, 'locks', {
+        configurable: true,
+        value: { request: lockSpy },
+      })
+
+      try {
+        fetchSpy
+          .mockReturnValueOnce(mockResponse(401, { detail: 'expired' }))
+          .mockReturnValueOnce(mockResponse(200, { message: 'Token refreshed' }))
+          .mockReturnValueOnce(mockResponse(200, { ok: true }))
+
+        const result = await api<{ ok: boolean }>('/locked-fallback-test')
+        expect(result).toEqual({ ok: true })
+        expect(lockSpy).toHaveBeenCalledTimes(1)
+      } finally {
+        Object.defineProperty(navigator, 'locks', {
+          configurable: true,
+          value: originalLocks,
+        })
+      }
+    })
+
     it('should throw localized SESSION_EXPIRED message when refresh fails', async () => {
       fetchSpy
         .mockReturnValueOnce(mockResponse(401, { detail: 'Unauthorized' }))

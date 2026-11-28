@@ -235,7 +235,7 @@ export function DesktopApp() {
       setIsOffline((prev) => {
         if (!prev) return false
         void (async () => {
-          const res = await stillAnmeldenDetail(5000)
+          const res = await stillAnmeldenDetail()
           if (res.status === 'erfolg') {
             void useAuthStore.getState().checkAuth()
           }
@@ -275,8 +275,8 @@ export function DesktopApp() {
           return
         }
 
-        // Stille Anmeldung über OS-Tresor mit 5s Timeout
-        const anmeldung = await stillAnmeldenDetail(5000)
+        // Stille Anmeldung über OS-Tresor mit gemeinsamem Standard-Timeout (15s)
+        const anmeldung = await stillAnmeldenDetail()
         if (anmeldung.status === 'abgelehnt') {
           setPhase('kopplung')
           return
@@ -298,11 +298,11 @@ export function DesktopApp() {
           void konfigAendern({ eingerichtet: true }).then(setKonfig).catch(() => {})
         }
 
-        // checkAuth mit Timeout absichern
+        // checkAuth mit Timeout absichern (analog 15s-Standardtimeout in transport.ts)
         try {
           await Promise.race([
             useAuthStore.getState().checkAuth(),
-            new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 5000)),
+            new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 15_000)),
           ])
         } catch {
           setIsOffline(true)
@@ -375,7 +375,7 @@ export function DesktopApp() {
     let aktiv = true
 
     const nachfragen = async () => {
-      const pruefung = await stillAnmeldenDetail(8000)
+      const pruefung = await stillAnmeldenDetail()
       if (!aktiv || pruefung.status === 'offline') return
       if (pruefung.grund === 'kein_token') {
         // Abgemeldet: kein Token, auf das ein naechster Takt hoffen koennte.
@@ -405,7 +405,7 @@ export function DesktopApp() {
       // Fehler abfangen: Statt sofort zur Neukopplung zu zwingen, in den Offline-Modus
       // wechseln, damit Tresor, Kalender und Notizen lokal benutzbar bleiben.
       void (async () => {
-        const pruefung = await stillAnmeldenDetail(3000)
+        const pruefung = await stillAnmeldenDetail()
         if (pruefung.grund === 'kein_token') {
           // Nach dem Abmelden ist der Tresor leer: zurueck zur Kopplung, sofort.
           // Bis 5.0.3 landete die App hier im Offline-Modus und kam erst nach

@@ -526,6 +526,47 @@ pub fn cookies_erneuern(app: &AppHandle) {
     plattform::cookies_erneuern(app);
 }
 
+/// Schließt alle offenen Tab-Webviews geordnet auf dem UI-Faden (direkt aus
+/// `CloseRequested` aufrufen, niemals über `auf_ui`).
+pub fn beim_schliessen_auf_ui(app: &AppHandle) {
+    #[cfg(windows)]
+    {
+        desktop::alle_schliessen_auf_ui(app);
+    }
+    #[cfg(not(windows))]
+    {
+        let mut z = app.state::<Tabs>().0.lock().unwrap();
+        z.tabs.clear();
+        z.aktiv = None;
+        z.split = None;
+        z.vollbild = None;
+        z.panel = None;
+    }
+}
+
+/// Schließt alle offenen Tab-Webviews von einem Hintergrundfaden aus
+/// (z. B. nach `browserdaten::loeschen` bei `vergessen_beim_schliessen`).
+pub fn beim_schliessen_aus_hintergrund(app: &AppHandle) {
+    #[cfg(windows)]
+    {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let app2 = app.clone();
+        if app
+            .run_on_main_thread(move || {
+                desktop::alle_schliessen_auf_ui(&app2);
+                let _ = tx.send(());
+            })
+            .is_ok()
+        {
+            let _ = rx.recv_timeout(std::time::Duration::from_secs(2));
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        beim_schliessen_auf_ui(app);
+    }
+}
+
 /// Einstellungen → Design: Seiten bevorzugt dunkel rendern. Windows setzt das
 /// Farbschema des WebView2-Profils, Android erlaubt das algorithmische
 /// Abdunkeln der WebView. Eine Einstellung, beide Plattformen.

@@ -186,12 +186,14 @@ export function useAiLauf({
   const machVerarbeiter = useCallback((
     optimistischeId: string | null,
     optimistischeBenutzerId: string | null = null,
+    mitAnhaengen = false,
   ) => {
     let aktuell: string | null = optimistischeId
     let offeneOptimistische = optimistischeId !== null
     let offeneBenutzerblase = optimistischeBenutzerId
     let gescheitert = false
     let benutzerGelesen = false
+    const ersteStueckGesendet = new Set<string>()
 
     const markiereBenutzerGelesen = () => {
       if (benutzerGelesen) return
@@ -240,8 +242,14 @@ export function useAiLauf({
     }
     const sammle = (id: string, art: 'text' | 'denken', inhalt: string) => {
       if (gesammelt && gesammelt.id !== id) spuele()
+      const warLeer = !ersteStueckGesendet.has(id)
       gesammelt ??= { id, stuecke: [] }
       gesammelt.stuecke.push({ art, inhalt })
+      if (warLeer) {
+        ersteStueckGesendet.add(id)
+        spuele()
+        return
+      }
       rahmen ??= requestAnimationFrame(spuele)
     }
 
@@ -309,6 +317,14 @@ export function useAiLauf({
               reasoning: data.reasoning || null,
               question: data.question,
               status: laeuft ? 'streaming' : 'complete',
+              ...(data.routed_model
+                ? {
+                    routed_tier: data.routed_tier ?? null,
+                    routed_model: data.routed_model,
+                    routed_provider_name: data.routed_provider_name ?? null,
+                    routed_reason: data.routed_reason ?? null,
+                  }
+                : {}),
             })
             if (vorhanden) {
               return current.map((entry) => (
@@ -370,7 +386,7 @@ export function useAiLauf({
           offeneBenutzerblase = null
           // Jetzt tragen die Anhänge eine Nachricht — nachladen, damit sie aus
           // der Chipleiste in ihre Blase wandern.
-          if (canAttach) {
+          if (canAttach && mitAnhaengen) {
             void api.listAttachments()
               .then((rows) => { if (mountedRef.current) setAttachments(rows) })
               .catch(() => undefined)
@@ -381,10 +397,40 @@ export function useAiLauf({
           const neueId = data.message_id
           setEntries((current) => current.map((entry) => (
             entry.kind === 'message' && entry.id === optimistischeId
-              ? { ...entry, id: neueId, message: { ...entry.message, id: neueId } }
+              ? {
+                  ...entry,
+                  id: neueId,
+                  message: {
+                    ...entry.message,
+                    id: neueId,
+                    ...(data.routed_model
+                      ? {
+                          routed_tier: data.routed_tier ?? null,
+                          routed_model: data.routed_model,
+                          routed_provider_name: data.routed_provider_name ?? null,
+                          routed_reason: data.routed_reason ?? null,
+                        }
+                      : {}),
+                  },
+                }
               : entry
           )))
           offeneOptimistische = false
+        } else if (aktuell === data.message_id && data.routed_model) {
+          setEntries((current) => current.map((entry) => (
+            entry.kind === 'message' && entry.id === data.message_id
+              ? {
+                  ...entry,
+                  message: {
+                    ...entry.message,
+                    routed_tier: data.routed_tier ?? null,
+                    routed_model: data.routed_model,
+                    routed_provider_name: data.routed_provider_name ?? null,
+                    routed_reason: data.routed_reason ?? null,
+                  },
+                }
+              : entry
+          )))
         } else {
           const id = data.message_id
           setEntries((current) => (
@@ -396,6 +442,10 @@ export function useAiLauf({
                   message: {
                     id, role: 'assistant', content: '', reasoning: null, question: null,
                     status: 'streaming', provider_id: providerId, model: null,
+                    routed_tier: data.routed_tier ?? null,
+                    routed_model: data.routed_model ?? null,
+                    routed_provider_name: data.routed_provider_name ?? null,
+                    routed_reason: data.routed_reason ?? null,
                     created_at: new Date().toISOString(),
                   },
                 }]
@@ -511,10 +561,11 @@ export function useAiLauf({
     beginne: (verarbeite: (event: AiStreamEvent) => void, signal: AbortSignal) => Promise<void>,
     optimistischeId: string | null,
     optimistischeBenutzerId: string | null = null,
+    mitAnhaengen = false,
   ) => {
     const controller = new AbortController()
     abortRef.current = controller
-    const { verarbeite, spuele, istGescheitert } = machVerarbeiter(optimistischeId, optimistischeBenutzerId)
+    const { verarbeite, spuele, istGescheitert } = machVerarbeiter(optimistischeId, optimistischeBenutzerId, mitAnhaengen)
     // Zwei Wege enden im selben Bild: der Wurf aus dem Strom und der
     // `error`-Rahmen, hinter dem der Strom regulär ausläuft. In beiden Fällen
     // behauptet die halb geschriebene Blase sonst eine Antwort, die nie fertig
@@ -642,6 +693,7 @@ export function useAiLauf({
         }),
         assistantId,
         optimisticUser.id,
+        mitAnhaengen,
       )
     } finally {
       streamingRef.current = false

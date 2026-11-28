@@ -246,11 +246,11 @@
     "today": "Heute",
     "gestern": "Gestern",
     "range": {
-      "label": "Zeitraum",
       "1": "Letzte 24 Stunden",
       "7": "Letzte 7 Tage",
       "30": "Letzte 30 Tage",
-      "90": "Letzte 90 Tage"
+      "90": "Letzte 90 Tage",
+      "label": "Zeitraum"
     },
     "stats": {
       "label": "Kennzahlen",
@@ -667,6 +667,8 @@
     "selectRole": "Rolle",
     "notConfigured": "Nicht konfiguriert",
     "notConfiguredHint": "Für diese Rolle ist noch kein Kontingent gespeichert. Solange keine Rolle eines Benutzers konfiguriert ist, gilt unbegrenzt. Beim Speichern werden die aktuellen Werte übernommen.",
+    "fiveHourTokens": "Tokenlimit je 5 Stunden",
+    "fiveHourTokensHint": "Optionaler Spitzenschutz gegen Dauerfeuer oder lange Agent-Schleifen.",
     "dailyTokens": "Tokenlimit je 24 Stunden",
     "weeklyTokens": "Tokenlimit je 7 Tage",
     "monthlyTokens": "Tokenlimit je 30 Tage",
@@ -690,6 +692,10 @@
     "maxContextTokensHint": "Obergrenze für eine Anfrage in Token, auch wenn das Modell mehr kann. Ohne Eintrag gelten 44.000. Das Fenster des Modells bleibt zusätzlich die harte Grenze; älterer Verlauf wird darüber hinaus zusammengefasst.",
     "allowAllModels": "Alle globalen Modelle für diese Rolle erlauben",
     "allowAllModelsHint": "Wenn aktiv, darf diese Rolle alle global eingerichteten KI-Provider und Modelle nutzen. Wenn deaktiviert, können freigegebene Provider und spezifische Modelle für diese Rolle eingegrenzt werden.",
+    "routerOnly": "Nur Singra Router erlauben",
+    "routerOnlyHint": "Mitglieder dieser Rolle nutzen im Chat ausschließlich den Singra Router und können keine Einzelmodelle direkt wählen.",
+    "softCapDowngrade": "Soft-Cap bei 5h-Limit",
+    "softCapDowngradeHint": "Ist das 5-Stunden-Kontingent erschöpft, weicht der Router auf Fallback- und Eco-Modelle aus, solange Tages- und Monatslimits noch offen sind.",
     "providerModelAccess": "Provider- & Modell-Freigaben",
     "providerModelAccessDesc": "Bestimmt, welche der global eingerichteten KI-Provider und Modelle Benutzern dieser Rolle zur Verfügung stehen.",
     "providerAccessBlocked": "Gesperrt",
@@ -986,6 +992,8 @@
       "devicePairTooMany": "Nach dem Einlösen haben sich mehrere Geräte gemeldet. Der Verlauf wird deshalb nicht übergeben. Prüfe die Geräte auf dieser Seite: entziehe jedem, das du nicht kennst, den Zugang und nimm es aus der Zustellung.",
       "devicesUnnamed": "Unbenanntes Gerät",
       "deviceActive": "Online",
+      "deviceRevokedBadge": "Zugang widerrufen",
+      "deviceRemove": "Eintrag entfernen",
       "deviceLastActive": "Letzte Aktivität",
       "devicePairedAt": "Gekoppelt am"
     },
@@ -1192,7 +1200,11 @@
       "personalDescription": "Deine eigenen Vorgehensweisen. Niemand sonst sieht sie, und die KI liest sie nur in deinen Gesprächen.",
       "directoryTitle": "Skills von Singra",
       "directoryDescription": "Aktuell wirksame Skills: integriert, panelweit, persönlich und aus deinen Teams.",
-      "directoryManageHint": "Geändert wird ein Skill dort, wo er gilt: persönliche Skills im Profil unter KI, Team-Skills unter Teams, panelweite in den Einstellungen."
+      "directoryManageHint": "Geändert wird ein Skill dort, wo er gilt: persönliche Skills im Profil unter KI, Team-Skills unter Teams, panelweite in den Einstellungen.",
+      "alwaysActive": "Immer im Kontext aktiv",
+      "alwaysActiveHint": "Fügt die Anleitung dauerhaft in jedes Gespräch ein (maximal 5 gleichzeitig). Geeignet für Schreibstil- oder Arbeitsregeln; Fachwissen besser bei Bedarf laden.",
+      "alwaysActiveBadge": "Immer aktiv",
+      "onDemandBadge": "Bei Bedarf"
     },
     "attachments": {
       "add": "Datei oder Bild anhängen",
@@ -1227,6 +1239,68 @@
       "deleteConfirmMessage": "Möchtest du diese Datei wirklich aus dem KI-Speicher entfernen?",
       "deleteAlsoFromVault": "Auch aus meinem persönlichen Tresor löschen",
       "totalSize": "Gesamtgröße"
+    },
+    "router": {
+      "title": "Singra Router",
+      "description": "Verteilt Chat-Anfragen automatisch auf deine bereits konfigurierten Modelle. Es ist kein zusätzlicher API-Schlüssel und kein vorgeschaltetes Modell nötig.",
+      "enableToggle": "Singra Router aktivieren",
+      "statusActive": "Aktiv",
+      "statusNoModels": "Aktiv, aber noch kein Modell im Pool",
+      "statusOff": "Aus",
+      "noConfiguredProviders": "Richte zuerst mindestens einen aktiven Chat-Provider ein, damit Modelle hier zugewiesen werden können.",
+      "emptyPool": "Noch kein Modell zugewiesen.",
+      "unavailable": "Provider inaktiv",
+      "moveUp": "Priorität erhöhen",
+      "moveDown": "Priorität verringern",
+      "removeModel": "Modell entfernen",
+      "addModelPlaceholder": "Modell hinzufügen …",
+      "allModelsAdded": "Alle konfigurierten Modelle bereits zugewiesen",
+      "freeBadge": "Kostenlos",
+      "paidBadge": "Bezahlt",
+      "toggleFreeAria": "Kostenlos-Markierung für {{model}} umschalten",
+      "routingMode": {
+        "label": "Routing-Strategie",
+        "options": {
+          "quality": "Qualität zuerst (Standard)",
+          "free_first_tier": "Kostenlos in der Stufe zuerst",
+          "free_first_global": "Immer erst kostenlose Modelle"
+        },
+        "hints": {
+          "quality": "Wählt immer das Modell mit der höchsten Priorität in der passenden Qualitätsstufe.",
+          "free_first_tier": "Nutzt in der gewählten Stufe zuerst kostenlose Modelle und wechselt bei Rate-Limits auf bezahlte Modelle derselben Stufe.",
+          "free_first_global": "Braucht erst alle als kostenlos markierten Modelle über die Stufen hinweg auf, bevor bezahlte APIs genutzt werden."
+        }
+      },
+      "weightsToggle": "Erweitert: Kontingent-Gewichtung",
+      "weightsHint": "Multiplikator für die Token-Anrechnung im Rollenlimit (10 = 1,0x, 20 = 2,0x). Echte USD-Kosten werden immer exakt verbucht.",
+      "saved": "Router-Konfiguration gespeichert.",
+      "routedVia": "Singra Router → {{model}} · {{tier}}",
+      "errors": {
+        "load": "Router-Konfiguration konnte nicht geladen werden.",
+        "save": "Router-Konfiguration konnte nicht gespeichert werden."
+      },
+      "tiers": {
+        "eco": {
+          "title": "Leicht (Eco)",
+          "short": "Leicht",
+          "description": "Kurze Fragen, Begrüßungen und einfache Textaufgaben ohne Code- oder Projektkontext."
+        },
+        "standard": {
+          "title": "Mittel (Standard)",
+          "short": "Mittel",
+          "description": "Normale Arbeitsaufgaben, Server-Checks, kleine Skripte und Konfigurationshilfen."
+        },
+        "flagship": {
+          "title": "Schwer (Flaggschiff)",
+          "short": "Schwer",
+          "description": "Architekturfragen, tiefes Debugging, Code-Analysen und mehrstufige Aufgaben."
+        },
+        "fallback": {
+          "title": "Soft-Cap / Notfall-Fallback",
+          "short": "Fallback",
+          "description": "Ersatzmodelle bei 429/5xx-Ausfällen oder wenn eine Rolle im 5h-Soft-Cap läuft."
+        }
+      }
     },
     "chat": {
       "title": "Singra",
@@ -1393,6 +1467,7 @@
         "propose_calendar_event_delete": "Kalendertermin löschen",
         "propose_popup_set": "Pop-up-Ankündigung speichern",
         "propose_news_upsert": "News-Beitrag speichern",
+        "propose_skill_import": "Skill importieren",
         "propose_shop_plan_upsert": "Shop-Tarif speichern",
         "propose_shop_coupon_upsert": "Shop-Gutschein speichern",
         "propose_shop_addon_upsert": "Shop-Add-on speichern",
@@ -1479,6 +1554,7 @@
         "propose_calendar_event_delete": "Diesen Termin aus dem Kalender löschen? Das lässt sich nicht rückgängig machen.",
         "propose_popup_set": "Diese Pop-up-Ankündigung für das Panel speichern?",
         "propose_news_upsert": "Diesen News-Beitrag speichern?",
+        "propose_skill_import": "Diesen externen Skill unter Wissen speichern?",
         "propose_shop_plan_upsert": "Die vorgeschlagenen Shop-Tarife im Katalog speichern?",
         "propose_shop_coupon_upsert": "Diesen Gutschein bzw. diese Aktion im Shop speichern?",
         "propose_shop_addon_upsert": "Dieses Shop-Add-on im Katalog speichern?",
@@ -1531,6 +1607,11 @@
         "role_permissions": "Rechte dieser Rolle",
         "service_user": "Dienstbenutzer",
         "skill_key": "Skill",
+        "scope_label": "Bereich",
+        "mode_label": "Modus",
+        "source_url": "GitHub-Quelle",
+        "disable_always_active_key": "Ersetzt Immer-aktiv-Platz von",
+        "body_preview": "Vorschau der Anleitung",
         "slug": "Kurzname",
         "startup_after": "Neue Startzeile",
         "startup_before": "Bisherige Startzeile",
@@ -1565,9 +1646,12 @@
       },
       "reasonLabel": "Begründung der KI",
       "effectLabel": "Erwartete Wirkung",
-      "nurAnsicht": "Bestätigen im Chat oder in der Sprachansicht.",
       "autonomousBadge": "Automatisch ausgeführt",
-      "autonomousHint": "Diese Aktion lief ohne Rückfrage, weil du den autonomen Modus für diesen Bereich freigegeben hast. Berechtigungen wurden unverändert geprüft; der Vorgang steht vollständig im Audit-Log."
+      "autonomousHint": "Diese Aktion lief ohne Rückfrage, weil du den autonomen Modus für diesen Bereich freigegeben hast. Berechtigungen wurden unverändert geprüft; der Vorgang steht vollständig im Audit-Log.",
+      "details": "Details",
+      "lessDetails": "Weniger",
+      "showDiff": "Diff",
+      "hideDiff": "Diff ausblenden"
     },
     "autonomy": {
       "title": "Autonomer Modus",
@@ -1612,6 +1696,7 @@
       "desktop_artifact": "Software/Mod verwaltet",
       "forget_skill": "Skill gelöscht.",
       "learn_skill": "Skill gelernt",
+      "fetch_github_skill": "GitHub-Skill gelesen",
       "list_blueprints": "Verfügbare Servertypen gelesen",
       "list_my_servers": "Serverliste gelesen",
       "frontend_read": "Frontend-Deployments gelesen",
@@ -1667,6 +1752,7 @@
       "propose_calendar_event_delete": "Terminlöschung vorbereitet",
       "propose_popup_set": "Pop-up vorbereitet",
       "propose_news_upsert": "News-Beitrag vorbereitet",
+      "propose_skill_import": "Skill-Import vorbereitet",
       "propose_server_lifecycle": "Serveraktion vorbereitet",
       "propose_server_create": "Servererstellung vorbereitet",
       "propose_server_delete": "Serverlöschung vorbereitet",
@@ -1757,6 +1843,7 @@
       "desktop_artifact": "Ich verarbeite das Artefakt",
       "forget_skill": "Ich lösche den Skill",
       "learn_skill": "Ich lerne den Skill",
+      "fetch_github_skill": "Ich lese den Skill von GitHub",
       "list_blueprints": "Ich sehe mir die verfügbaren Servertypen an",
       "list_my_servers": "Ich sehe mir deine Serverliste an",
       "list_server_files": "Ich sehe mir die Dateien an",
@@ -1796,6 +1883,7 @@
       "propose_calendar_event_delete": "Ich bereite das Löschen des Kalendertermins vor",
       "propose_popup_set": "Ich bereite die Pop-up-Ankündigung vor",
       "propose_news_upsert": "Ich bereite den News-Beitrag vor",
+      "propose_skill_import": "Ich bereite den Skill-Import vor",
       "read_shop_catalog": "Ich lese Blueprints und den Shop-Katalog",
       "propose_shop_plan_upsert": "Ich bereite die Shop-Tarife vor",
       "propose_shop_coupon_upsert": "Ich bereite den Shop-Gutschein vor",
@@ -1893,7 +1981,91 @@
     },
     "projects": {
       "statusReady": "Projekt bereit",
-      "openProject": "Projekt öffnen"
+      "openProject": "Projekt öffnen",
+      "wiki": {
+        "overviewTitle": "Übersicht",
+        "knowledgeCardsTitle": "Wissenskarten",
+        "knowledgeCardsSubtitle": "Gespeichert im Workspace unter {{path}}",
+        "statusTitle": "Wiki-Status",
+        "searchPlaceholder": "Wiki semantisch durchsuchen …",
+        "searchResults": "{{count}} Treffer im Wiki",
+        "noSearchResults": "Keine passenden Wiki-Abschnitte gefunden.",
+        "emptyList": "Noch keine Wiki-Seiten angelegt.",
+        "emptyPage": "Diese Seite enthält noch keinen Text.",
+        "emptyStateTitle": "Noch keine Wissenskarten vorhanden",
+        "emptyStateHint": "Erzeuge ein erstes Wiki aus dem Projektcode oder lege eine eigene Seite an.",
+        "docsCollabActive": "Gemeinsame Echtzeit-Bearbeitung über Maunting Docs aktiv",
+        "confirmDelete": "Wiki-Seite „{{title}}“ wirklich löschen?",
+        "outlineTitle": "Gliederung",
+        "linkedSources": "Verknüpfte Quelldateien",
+        "sourceFileCount": "{{count}} Quellen",
+        "disabled": {
+          "title": "Projekt-Wiki ist für dieses Projekt deaktiviert",
+          "description": "Das Wiki speichert kompakte Wissenskarten als Markdown direkt im Projektverzeichnis (.singra/wiki/), lässt sich semantisch durchsuchen und gemeinsam über Maunting Docs bearbeiten."
+        },
+        "autoUpdate": {
+          "label": "Bei Code-Änderungen automatisch aktualisieren",
+          "shortLabel": "Auto-Update",
+          "hint": "Aktualisiert betroffene Wiki-Karten zeitverzögert im Hintergrund über einen Singra-Worker, wenn Projektdateien geändert werden."
+        },
+        "status": {
+          "idle": "Bereit",
+          "generating": "Wird erzeugt",
+          "updating": "Aktualisiert",
+          "error": "Fehler"
+        },
+        "categories": {
+          "overview": "Überblick",
+          "architecture": "Architektur",
+          "module": "Module",
+          "api": "Schnittstellen",
+          "data": "Datenmodell",
+          "workflow": "Abläufe",
+          "pitfalls": "Stolperfallen"
+        },
+        "actions": {
+          "enableAndGenerate": "Wiki aktivieren und erstellen",
+          "enableEmpty": "Leer aktivieren",
+          "generateNow": "Jetzt per KI erstellen",
+          "newPage": "Neue Seite",
+          "editCollab": "Gemeinsam bearbeiten",
+          "editMarkdown": "Markdown bearbeiten",
+          "syncAndFinish": "Übernehmen & beenden",
+          "deletePage": "Seite löschen",
+          "refreshWithAi": "Per KI aktualisieren",
+          "syncWorkspace": "Aus Workspace laden",
+          "commitWiki": "Wiki committen"
+        },
+        "fields": {
+          "title": "Titel",
+          "category": "Kategorie",
+          "slug": "Slug",
+          "summary": "Kurzbeschreibung",
+          "sourceFiles": "Verknüpfte Quelldateien (kommagetrennt)",
+          "content": "Inhalt (Markdown & Mermaid)"
+        },
+        "messages": {
+          "workerStarted": "Wiki-Worker wurde gestartet und baut die Wissenskarten im Hintergrund auf.",
+          "workerSkipped": "Es läuft bereits ein Wiki-Auftrag für dieses Projekt.",
+          "syncedFromDoc": "Änderungen aus Maunting Docs übernommen und im Workspace gespeichert.",
+          "saved": "Wiki-Seite gespeichert.",
+          "deleted": "Wiki-Seite gelöscht.",
+          "workspaceSynced": "{{count}} von {{total}} Wiki-Dateien aus dem Workspace abgeglichen.",
+          "committed": "Wiki-Änderungen im Projekt-Repository committed."
+        },
+        "errors": {
+          "loadFailed": "Projekt-Wiki konnte nicht geladen werden.",
+          "pageLoadFailed": "Wiki-Seite konnte nicht geladen werden.",
+          "settingsFailed": "Wiki-Einstellungen konnten nicht gespeichert werden.",
+          "generateFailed": "Wiki-Worker konnte nicht gestartet werden.",
+          "searchFailed": "Semantische Wiki-Suche ist fehlgeschlagen.",
+          "syncFailed": "Wiki-Synchronisation ist fehlgeschlagen.",
+          "titleRequired": "Bitte gib einen gültigen Titel an.",
+          "saveFailed": "Wiki-Seite konnte nicht gespeichert werden.",
+          "deleteFailed": "Wiki-Seite konnte nicht gelöscht werden.",
+          "commitFailed": "Wiki konnte nicht committed werden."
+        }
+      }
     },
     "errors": {
       "codes": {
@@ -1923,6 +2095,7 @@
         "AI_ATTACHMENT_IMAGE_TOO_LARGE": "Das Bild ist für die Verarbeitung zu groß. Speichere es kleiner und versuche es erneut.",
         "AI_ATTACHMENT_IMAGE_FORMAT_UNSUPPORTED": "Dieses Bildformat kann auf diesem Server nicht gelesen werden. Speichere es als JPEG oder PNG.",
         "AI_ATTACHMENT_DOCUMENT_INVALID": "Das Dokument ist beschädigt, verschlüsselt oder nicht lesbar.",
+        "AI_QUOTA_FIVE_HOUR_TOKEN_LIMIT": "Das 5-Stunden-Tokenkontingent ist ausgeschöpft. Es wird automatisch wieder frei, sobald ältere Anfragen aus dem 5-Stunden-Fenster fallen.",
         "AI_QUOTA_DAILY_TOKEN_LIMIT": "Das Tokenkontingent der letzten 24 Stunden ist ausgeschöpft. Es wird frei, sobald ältere Anfragen aus dem Zeitraum fallen.",
         "AI_QUOTA_WEEKLY_TOKEN_LIMIT": "Das Tokenkontingent der letzten 7 Tage ist ausgeschöpft.",
         "AI_QUOTA_MONTHLY_TOKEN_LIMIT": "Das Tokenkontingent der letzten 30 Tage ist ausgeschöpft.",
@@ -2306,6 +2479,7 @@
       "description": "Übersicht über den Token- und Kostenverbrauch. Abgebrochene Anfragen werden nicht berechnet.",
       "empty": "In diesem Zeitraum hat noch niemand die KI genutzt.",
       "user": "Benutzer",
+      "fiveHours": "5 Stunden",
       "today": "24 Stunden",
       "week": "7 Tage",
       "month": "30 Tage",
@@ -2316,6 +2490,8 @@
       "mineTitle": "Dein KI-Kontingent",
       "mineDescription": "Persönlicher Verbrauch und Kontingentgrenzen deiner Rollen.",
       "noLimit": "Keine Grenze hinterlegt",
+      "availableAt": "Wieder verfügbar ab {{time}}",
+      "nextRefillAt": "Nächster Teil frei ab {{time}}",
       "blocked": "Gesperrt: Für diesen Zeitraum ist kein Kontingent freigegeben.",
       "mineCost": "Letzte 30 Tage: {{requests}} Anfragen, {{cost}} Kosten.",
       "voiceMinutes": "Sprachminuten · 30 Tage",
@@ -4232,7 +4408,14 @@
     "curseforgeModId": "CurseForge Mod- oder Modpack-ID",
     "typeMods": "Mods",
     "typeModpacks": "Modpacks",
+    "typePlugins": "Plugins",
+    "typeDatapacks": "Datapacks",
+    "providerSwitcher": "Mod-Quelle auswählen",
+    "searchPlaceholderModrinth": "Modrinth nach Mods, Plugins oder URL durchsuchen …",
+    "searchPlaceholderThunderstore": "Thunderstore nach Paketen oder URL durchsuchen …",
     "viewInCurseForge": "Auf CurseForge anzeigen",
+    "viewInModrinth": "Auf Modrinth anzeigen",
+    "viewInThunderstore": "Auf Thunderstore anzeigen",
     "noMods": "Keine Mods installiert",
     "noModsHint": "Füge die erste Mod aus dem Workshop oder Dateisystem hinzu.",
     "noSearchResults": "Keine Mods gefunden",
@@ -4784,6 +4967,17 @@
     "curseforgeDeleteKey": "Schlüssel entfernen",
     "curseforgeRemoved": "CurseForge API-Key entfernt",
     "curseforgeTest": "Verbindung testen",
+    "modrinthApiKey": "Modrinth API-Token",
+    "modrinthOptionalNote": "Modrinth funktioniert auch ohne Token. Ein optionaler Personal Access Token erhöht das Rate-Limit und ermöglicht den Zugriff auf private Projekte.",
+    "modrinthTokenLabel": "Modrinth Personal Access Token (optional)",
+    "modrinthConfigured": "Token hinterlegt",
+    "modrinthPublicMode": "Öffentlicher Modus (kein Token nötig)",
+    "modrinthKeyHint": "Personal Access Token verwalten unter:",
+    "modrinthSaveKey": "Einstellungen speichern",
+    "modrinthSaved": "Modrinth API-Token gespeichert",
+    "modrinthDeleteKey": "Token entfernen",
+    "modrinthRemoved": "Modrinth API-Token entfernt",
+    "modrinthTest": "Verbindung testen",
     "saved": "Einstellungen gespeichert",
     "updatesAutomatic": "Automatische Updates",
     "updatesAutomaticHint": "Panel und Remote-Nodes aktualisieren sich bei neuem GitHub-Commit automatisch.",
@@ -5309,6 +5503,7 @@
       "email": "E-Mail",
       "steam": "Steam",
       "curseforge": "CurseForge",
+      "modrinth": "Modrinth",
       "gameIntegrations": "Spiele-APIs",
       "github": "GitHub",
       "oauth": "OAuth / Social Login",
@@ -5493,6 +5688,21 @@
         "twitter": "Twitter / X",
         "gitlab": "GitLab",
         "twitch": "Twitch",
+        "openai": "ChatGPT (OpenAI)",
+        "huggingface": "Hugging Face",
+        "slack": "Slack",
+        "linkedin": "LinkedIn",
+        "spotify": "Spotify",
+        "bitbucket": "Bitbucket",
+        "patreon": "Patreon",
+        "reddit": "Reddit",
+        "facebook": "Facebook (Meta)",
+        "zoom": "Zoom",
+        "atlassian": "Atlassian",
+        "figma": "Figma",
+        "yahoo": "Yahoo",
+        "paypal": "PayPal",
+        "vercel": "Vercel",
         "custom_oidc": "Custom OIDC (Authentik, Keycloak, Zitadel …)",
         "custom_oauth2": "Custom OAuth 2.0"
       },
@@ -5969,6 +6179,7 @@
     "RATE_LIMITED": "Zu viele Anfragen. Bitte warte einen Moment.",
     "SESSION_EXPIRED": "Sitzung abgelaufen. Bitte melde dich erneut an.",
     "REQUEST_TIMEOUT": "Zeitüberschreitung der Anfrage. Bitte versuche es erneut.",
+    "panel_draining": "Das Panel wird gerade aktualisiert. Bitte versuche es in einigen Sekunden erneut.",
     "install_update_already_running": "Es läuft bereits eine Installation oder Aktualisierung. Bitte warte, bis dieser Job abgeschlossen ist.",
     "steam_search_failed": "Steam-Suche fehlgeschlagen.",
     "steam_load_failed": "Steam-Daten konnten nicht geladen werden.",
@@ -6457,7 +6668,8 @@
       "commandLabel": "Öffentlicher Bootstrap",
       "copy": "Befehl kopieren",
       "releaseNote": "Der Bootstrap bevorzugt das getestete msm-panel-Artefakt des neuesten GitHub-Releases. install.sh bleibt für Bootstrap, Simple- und interaktiven Modus der zentrale Installer: Er installiert auf Minimal-Systemen alle benötigten Basispakete und repariert eine unvollständige Caddy-Paketquelle sicher, ohne eine vorhandene Caddyfile zu ersetzen.",
-      "caddyUpdate": "Seit 09/2026 schreibt install.sh Cache-Regeln in die Caddy-Site: Die gehashten Assets bleiben ein Jahr im Browser, die Seite selbst lädt bei jedem Aufruf neu, und ein fehlender Chunk bleibt ein 404. Zusätzlich begrenzt install.sh HTTP-Anfragen in Caddy auf 128 MB (request_body { max_size 128MB }), während das Backend engere Grenzen je Route prüft. update.sh schreibt eine vorhandene Site nicht neu, sondern meldet fehlende Cache-Regeln oder ein fehlendes request_body-Limit. Dann install.sh erneut ausführen: Es übernimmt die vorhandenen Einstellungen und schreibt die Site neu."
+      "caddyUpdate": "Seit 09/2026 schreibt install.sh Cache-Regeln in die Caddy-Site: Die gehashten Assets bleiben ein Jahr im Browser, die Seite selbst lädt bei jedem Aufruf neu, und ein fehlender Chunk bleibt ein 404. Zusätzlich begrenzt install.sh HTTP-Anfragen in Caddy auf 128 MB (request_body { max_size 128MB }), während das Backend engere Grenzen je Route prüft. update.sh schreibt eine vorhandene Site nicht neu, sondern meldet fehlende Cache-Regeln oder ein fehlendes request_body-Limit. Dann install.sh erneut ausführen: Es übernimmt die vorhandenen Einstellungen und schreibt die Site neu.",
+      "gracefulUpdate": "update.sh baut das Frontend in frontend/dist.next, tauscht frontend/dist erst am Ende atomar und startet nur geänderte Dienste neu (Caddy wird per reload ohne Verbindungsabbruch aktualisiert). Vor einem Backend-Neustart aktiviert der Updater den Graceful-Drain-Modus und wartet bis zu MSM_UPDATE_DRAIN_TIMEOUT Sekunden (Standard 60s), damit laufende KI-Streams und Sandbox-Builds sauber abschließen."
     },
     "topology": {
       "title": "Beispiel-Topologie: 20 Hosts",
@@ -6827,7 +7039,7 @@
       "intro": "Gemeinsames Bearbeiten in Echtzeit trägt ein eigener Node-Prozess: docs-sidecar hält den geteilten Dokumentzustand (Yjs über Hocuspocus-WebSocket), nimmt KI-Bearbeitungen entgegen und rendert Exporte. Ohne ihn bleibt das Modul dunkel.",
       "zweck": {
         "title": "Zweck",
-        "body": "Der Sidecar hält den geteilten Dokumentzustand, prüft Collab-Tokens gegen das Backend und rendert Markdown- und HTML-Exporte. Das Backend verweigert ohne ihn Collab-Tokens, die Oberfläche zeigt ein Banner statt des Editors."
+        "body": "Der Sidecar hält den geteilten Dokumentzustand, prüft Collab-Tokens gegen das Backend und rendert Markdown- und HTML-Exporte. Auch das optionale Projekt-Wiki in KI-Projekten nutzt ihn für die gemeinsame Team-Bearbeitung von Wissenskarten. Das Backend verweigert ohne ihn Collab-Tokens, die Oberfläche zeigt ein Banner statt des Editors bzw. fällt im Projekt-Wiki auf den Markdown-Editor zurück."
       },
       "ports": {
         "title": "Ports",
@@ -7065,6 +7277,21 @@
       "twitter": "OAuth 2.0 mit PKCE, User-ID und Username. Erfordert App im Twitter Developer Portal.",
       "gitlab": "OpenID Connect über gitlab.com, E-Mail, Username und Profilbild. Erfordert eine OAuth-Anwendung in den GitLab-Einstellungen.",
       "twitch": "OAuth 2.0, Twitch-Konto mit E-Mail. Erfordert eine App in der Twitch Developer Console; die Client-ID geht zusätzlich als Kopf an die Helix-API.",
+      "openai": "OpenID Connect über auth.openai.com (Sign in with ChatGPT), E-Mail und Profil. Erfordert einen OAuth-Client im OpenAI Developer Portal.",
+      "huggingface": "OpenID Connect über huggingface.co, E-Mail, Username und Profilbild. Erfordert eine OAuth-App in den Hugging-Face-Einstellungen.",
+      "slack": "OpenID Connect über slack.com, E-Mail und Profil. Erfordert Sign in with Slack in api.slack.com/apps.",
+      "linkedin": "OpenID Connect, E-Mail und Profil. Erfordert eine App im LinkedIn Developer Portal mit dem Produkt „Sign In with LinkedIn using OpenID Connect“.",
+      "spotify": "OAuth 2.0, Spotify-Konto mit E-Mail und Anzeigename. Erfordert eine App im Spotify Developer Dashboard.",
+      "bitbucket": "OAuth 2.0, Bitbucket-Account mit Username und Avatar. Erfordert einen OAuth-Consumer in den Bitbucket Workspace Settings.",
+      "patreon": "OAuth 2.0, Patreon-Konto mit E-Mail, Name und Avatar. Erfordert einen OAuth-Client im Patreon Developer Portal.",
+      "reddit": "OAuth 2.0, Reddit-Username und Avatar (ohne E-Mail). Erfordert eine Web-App unter reddit.com/prefs/apps.",
+      "facebook": "OAuth 2.0, Meta-/Facebook-Konto mit E-Mail, Name und Profilbild. Erfordert Facebook Login in developers.facebook.com.",
+      "zoom": "OAuth 2.0, Zoom-Konto mit E-Mail und Anzeigename. Erfordert eine General-OAuth-App im Zoom App Marketplace.",
+      "atlassian": "OAuth 2.0 (3LO), Atlassian-Konto mit E-Mail und Profil. Erfordert eine OAuth-2.0-App in der Atlassian Developer Console.",
+      "figma": "OAuth 2.0, Figma-Konto mit E-Mail, Handle und Avatar. Erfordert eine OAuth-App in den Figma-Entwicklereinstellungen.",
+      "yahoo": "OpenID Connect, Yahoo-Konto mit E-Mail und Profil. Erfordert eine App im Yahoo Developer Network.",
+      "paypal": "OpenID Connect, PayPal-Konto mit E-Mail und Name. Erfordert eine App im PayPal Developer Dashboard mit „Log in with PayPal“.",
+      "vercel": "OpenID Connect, Vercel-Konto mit E-Mail, Username und Profilbild. Erfordert Sign in with Vercel in den Team-Einstellungen.",
       "custom_oidc": "Generischer OIDC-Client: Issuer reicht, Endpoints werden via /.well-known/openid-configuration entdeckt. Geeignet für Authentik, Keycloak, Zitadel, Auth0, Okta.",
       "custom_oauth2": "Generischer OAuth-2.0-Client: Endpoints müssen manuell gesetzt werden. Für nicht-OIDC-konforme Provider."
     },
@@ -7908,7 +8135,8 @@
           "tasks": "Ein im Chat oder in der Aufgabenliste angelegter stehender Auftrag („KI-Aufgabe“) speichert Name, Auftragstext, Zeitplan, Zeitzone und Zustellweg und löst zum vereinbarten Zeitpunkt eine Verarbeitung aus, ohne dass der Nutzer anwesend ist. Sie läuft im Hintergrund mit den Rechten und dem Kontingent des Anlegenden; bei jedem fälligen Lauf werden Auftragstext und die abgerufenen Serverdaten an den gewählten Modellanbieter übertragen. Auf Wunsch geht das Ergebnis zusätzlich per E-Mail an die hinterlegte Adresse und enthält modellerzeugten Text. Aufträge sind im Chat und in der Aufgabenliste jederzeit auflistbar, pausierbar und löschbar.",
           "mailboxes": "Verknüpfte E-Mail-Postfächer (IMAP / SMTP): Hinterlegte Zugangsdaten (Passwörter, App-Passwörter oder OAuth-Tokens) werden mit DIS AES-256-GCM verschlüsselt gespeichert und verlassen das Panel niemals im Klartext. E-Mails werden ausschließlich auf Ihre Anweisung hin durchsucht oder gelesen. Singra sendet niemals eigenständig E-Mails: Jeder E-Mail-Versand wird im Chat als Vorschlagskarte mit Betreff, Empfänger und Inhalt vorgelegt und erst nach Ihrer ausdrücklichen manuellen Bestätigung versendet.",
           "calendars": "Integrierter & verknüpfter Kalender: Termine des nativen Kalenders verbleiben in der lokalen Panel-Datenbank unter voller Datenhoheit des Nutzers. Bei externen CalDAV-Konten werden Zugangsdaten über DIS AES-256-GCM verschlüsselt abgelegt. Die KI liest Termine nur auf konkrete Anfrage. Das Erstellen, Ändern oder Löschen von Terminen erzeugt eine verbindliche Vorschlagskarte im Chat und wird erst nach Prüfung durch den Nutzer ausgeführt (im autonomen Modus automatisch protokolliert).",
-          "customProviders": "Frei konfigurierbare lokale oder selbst betriebene Endpunkte (etwa Ollama, LM Studio, llama.cpp, vLLM oder ein eigener GPU- und Whisper-Server): Anfragen gehen ausschließlich vom Panel-Backend an die vom Betreiber eingetragene Basis-URL. Browser und Desktop-Clients bauen keine Direktverbindung auf und geben ihre IP-Adresse an den Modellserver nicht weiter. Übertragen werden derselbe minimierte Gesprächskontext beziehungsweise bei Whisper-Transkription nur der jeweilige Sprachmitschnitt; optionale API-Schlüssel liegen DIS-verschlüsselt im Panel und werden bei einer URL-Änderung automatisch gelöscht. Standort, Protokollierung und Speicherung auf dem Zielsystem verantwortet der Betreiber."
+          "customProviders": "Frei konfigurierbare lokale oder selbst betriebene Endpunkte (etwa Ollama, LM Studio, llama.cpp, vLLM oder ein eigener GPU- und Whisper-Server): Anfragen gehen ausschließlich vom Panel-Backend an die vom Betreiber eingetragene Basis-URL. Browser und Desktop-Clients bauen keine Direktverbindung auf und geben ihre IP-Adresse an den Modellserver nicht weiter. Übertragen werden derselbe minimierte Gesprächskontext beziehungsweise bei Whisper-Transkription nur der jeweilige Sprachmitschnitt; optionale API-Schlüssel liegen DIS-verschlüsselt im Panel und werden bei einer URL-Änderung automatisch gelöscht. Standort, Protokollierung und Speicherung auf dem Zielsystem verantwortet der Betreiber.",
+          "projectWiki": "Projekt-Wiki in KI-Projekten (standardmäßig aus): Ist die Berechtigung „ai.projects.wiki“ erteilt und das Wiki für ein Projekt aktiviert, legt das Panel Wissenskarten als Markdown-Dateien im Projekt-Workspace (Standard: .singra/wiki/) und indiziert deren Abschnitte als Bedeutungsvektoren in der Panel-Datenbank. Für die Vektorsuche nutzt das Panel denselben Weg wie bei der Gedächtnissuche: zuerst das lokale Embedding-Modell, nur bei dessen Fehlen einen ausdrücklich eingerichteten Ersatzanbieter. Für die gleichzeitige Bearbeitung im Team überträgt das Panel den Seiteninhalt vorübergehend in Maunting Docs. Wird der Aufbau oder das Auto-Update per KI-Worker ausgelöst, gehen relevante Projektdateien und Wiki-Seiten über das Kontingent des auslösenden Kontos an den gewählten Modellanbieter."
         }
       },
       "desktopApp": {
@@ -9974,7 +10202,9 @@
           "archiv_other": "{{count}} Einträge ließen sich nicht archivieren.",
           "albumPapierkorb": "Das Album ließ sich nicht in den Papierkorb legen.",
           "rueckgaengig": "Rückgängig machen hat nicht geklappt. Die Einträge findest du im Papierkorb oder im Archiv."
-        }
+        },
+        "vorschauFehlt": "Vorschau laden",
+        "vorschauFehltLabel": "Vorschau für {{name}} erneut laden"
       },
       "bearbeiten": {
         "titel": "{{name}} bearbeiten",
@@ -10101,6 +10331,10 @@
           "visa": "Visa",
           "mastercard": "Mastercard",
           "amex": "American Express"
+        },
+        "art": {
+          "karte": "Karte",
+          "konto": "Konto"
         }
       },
       "autoSperreHinweis": "Sperrt nach Inaktivität automatisch alle privaten und Team-Tresore.",
@@ -10234,7 +10468,12 @@
           "importLeer": "Keine neuen Einträge in der Datei gefunden.",
           "importFehler": "Die Datei konnte nicht gelesen werden.",
           "exportErfolg": "Tresor-Export wurde heruntergeladen."
-        }
+        },
+        "sucheOeffnen": "Suche einblenden",
+        "sucheSchliessen": "Suche ausblenden",
+        "letzteFotos": "Letzte Fotos",
+        "sicherheitKurz": "Sicherheit",
+        "datenlecksKurz": "Lecks"
       },
       "generator": {
         "titel": "Passwort generieren",
@@ -13351,7 +13590,10 @@
       "unbekanntTitel": "Seite nicht erreichbar",
       "unbekanntText": "{{host}} ließ sich nicht laden.",
       "schutzTitel": "Der Jugendschutz ist noch nicht bereit",
-      "schutzText": "Der Browser liest noch die Sperrlisten. Lade die Seite gleich noch einmal."
+      "schutzText": "Der Browser liest noch die Sperrlisten. Lade die Seite gleich noch einmal.",
+      "webviewUmgebungTitel": "Browserbereich konnte nicht gestartet werden",
+      "webviewUmgebungText": "Die Seitenansicht reagiert unter Windows gerade nicht. Lade die Seite neu oder starte Maunting Pontis neu.",
+      "neustarten": "Browser neu starten"
     },
     "suche": {
       "feld": "In der Seite suchen",

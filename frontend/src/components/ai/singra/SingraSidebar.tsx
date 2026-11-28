@@ -17,6 +17,7 @@ import {
 } from 'lucide-react'
 import { type AiConversationSummary } from '@/api/ai'
 import { Avatar } from '@/components/app/Avatar'
+import { SaisonLogo } from '@/season/SaisonLogo'
 import { useAuthStore } from '@/stores/authStore'
 import { AiGenerationBadge } from './AiGenerationBadge'
 
@@ -104,11 +105,12 @@ function SidebarContent({
       <div className="flex flex-col gap-3 px-3.5 pt-4 pb-2">
         <div className="flex items-center justify-between gap-2 px-1">
           <div className="flex items-center gap-3 min-w-0">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-primary/35 bg-black/60 shadow-[0_0_16px_rgba(56,189,248,0.3)] overflow-hidden">
-              <img
-                src="/singra-logo.png"
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center">
+              <SaisonLogo
+                art="singra"
+                standardSrc="/singra-logo.png"
                 alt="Singra Logo"
-                className="h-full w-full object-contain rounded-full"
+                className="h-full w-full object-contain drop-shadow-[0_0_10px_rgba(56,189,248,0.35)]"
               />
             </div>
             <div className="min-w-0">

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import {
   Activity,
   ArrowRight,
@@ -51,6 +51,7 @@ import {
   DialogTitle,
   Dropdown,
   Input,
+  Kurzinfo,
   Spinner,
   Switch,
 } from '@maunting/ui'
@@ -201,6 +202,7 @@ export function SingraToolsView({
   const [showTechnicalMcp, setShowTechnicalMcp] = useState(false)
   const [savingMcp, setSavingMcp] = useState(false)
   const [pruefendMcp, setPruefendMcp] = useState<string | null>(null)
+  const [searchParams, setSearchParams] = useSearchParams()
   const [mcpDraft, setMcpDraft] = useState<
     AiMcpServerWrite & { name: string; scopeChoice: string }
   >({
@@ -341,6 +343,36 @@ export function SingraToolsView({
     setMcpModalOpen(true)
   }
 
+  useEffect(() => {
+    const oauthStatus = searchParams.get('mcp_oauth')
+    if (!oauthStatus) return
+    if (oauthStatus === '1') {
+      toast.success('MCP-Konto erfolgreich per OAuth verbunden.')
+      void loadToolsData()
+    } else if (oauthStatus === 'error') {
+      const reason = searchParams.get('reason') || 'unbekannt'
+      toast.error(`MCP-OAuth fehlgeschlagen: ${reason}`)
+    }
+    const next = new URLSearchParams(searchParams)
+    next.delete('mcp_oauth')
+    next.delete('reason')
+    next.delete('server_id')
+    setSearchParams(next, { replace: true })
+  }, [searchParams, setSearchParams, loadToolsData])
+
+  const handleStartMcpOAuth = async (serverId: string) => {
+    try {
+      const { authorize_url } = await aiApi.startMcpOAuth(serverId)
+      window.location.assign(authorize_url)
+    } catch (err: unknown) {
+      toast.error(
+        err instanceof SanitizedApiError
+          ? err.message
+          : 'OAuth-Anmeldung konnte nicht gestartet werden.',
+      )
+    }
+  }
+
   const handleCreateMcp = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!mcpDraft.name.trim() || savingMcp) return
@@ -355,22 +387,32 @@ export function SingraToolsView({
         .split(/\s+/)
         .map((s) => s.trim())
         .filter(Boolean)
+      const transport = mcpDraft.transport ?? 'http'
+      const authMode: 'none' | 'token' | 'oauth' =
+        selectedPreset?.authType === 'oauth' && transport !== 'stdio'
+          ? 'oauth'
+          : selectedPreset?.authType === 'none'
+          ? 'none'
+          : 'token'
 
       const created = await aiApi.createMcpServer({
         name: mcpDraft.name.trim(),
         description: mcpDraft.description?.trim() || null,
-        transport: mcpDraft.transport ?? 'http',
+        transport,
         endpoint_url:
-          mcpDraft.transport === 'stdio'
+          transport === 'stdio'
             ? null
             : mcpDraft.endpoint_url?.trim() || null,
         command:
-          mcpDraft.transport === 'stdio' ? mcpDraft.command?.trim() || null : null,
-        args: mcpDraft.transport === 'stdio' ? parsedArgs : [],
+          transport === 'stdio' ? mcpDraft.command?.trim() || null : null,
+        args: transport === 'stdio' ? parsedArgs : [],
         auth_header:
-          selectedPreset?.authType === 'none' || selectedPreset?.authType === 'connection_string'
+          authMode === 'oauth' ||
+          selectedPreset?.authType === 'none' ||
+          selectedPreset?.authType === 'connection_string'
             ? null
             : mcpDraft.auth_header?.trim() || null,
+        auth_mode: authMode,
         team_id: teamId,
         is_global: isGlobal,
         enabled: true,
@@ -378,6 +420,10 @@ export function SingraToolsView({
       setMcpServers((prev) => [created, ...prev])
       setMcpModalOpen(false)
       setSelectedPreset(null)
+      if (authMode === 'oauth' && transport !== 'stdio') {
+        await handleStartMcpOAuth(created.id)
+        return
+      }
       toast.success('Integration verbunden.')
     } catch (err: unknown) {
       toast.error(
@@ -706,61 +752,104 @@ export function SingraToolsView({
                 </div>
               ) : (
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  {mcpServers.map((srv) => (
-                    <div
-                      key={srv.id}
-                      className="flex flex-col justify-between rounded-2xl border border-outline-variant/25 bg-surface-container-low/40 p-4"
-                    >
-                      <div className="flex items-start justify-between gap-3">
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-2">
-                            <span className="font-semibold text-sm text-on-surface truncate">
-                              {srv.name}
-                            </span>
-                            <span className="rounded-full bg-primary/12 px-2 py-0.5 text-label-sm font-medium text-primary">
-                              {srv.is_global
-                                ? 'Global'
-                                : srv.team_id
-                                  ? 'Team'
-                                  : 'Persönlich'}
-                            </span>
-                          </div>
-                          {srv.description && (
-                            <p className="mt-1 text-xs text-on-surface-variant leading-relaxed">
-                              {srv.description}
-                            </p>
-                          )}
-                        </div>
-                        <Switch
-                          checked={srv.enabled}
-                          onCheckedChange={(val) => void handleToggleMcp(srv, val)}
-                          aria-label={`${srv.name} aktivieren`}
+                  {mcpServers.map((srv) => {
+                    const nurDesktopStdio = srv.transport === 'stdio' && !desktopApp
+                    const pruefenButton = (
+                      <button
+                        type="button"
+                        onClick={() => void handlePruefenMcp(srv)}
+                        disabled={pruefendMcp === srv.id || nurDesktopStdio}
+                        aria-label={
+                          nurDesktopStdio
+                            ? 'Prüfen (nur in der Desktop-App verfügbar)'
+                            : undefined
+                        }
+                        className="inline-flex items-center gap-1 text-xs text-on-surface-variant hover:text-primary transition-colors disabled:opacity-50"
+                      >
+                        <RefreshCw
+                          className={`h-3.5 w-3.5 ${pruefendMcp === srv.id ? 'animate-spin' : ''}`}
+                          aria-hidden="true"
                         />
-                      </div>
-                      <div className="mt-3 flex items-center justify-end gap-3 border-t border-outline-variant/15 pt-2">
-                        <button
-                          type="button"
-                          onClick={() => void handlePruefenMcp(srv)}
-                          disabled={pruefendMcp === srv.id}
-                          className="inline-flex items-center gap-1 text-xs text-on-surface-variant hover:text-primary transition-colors disabled:opacity-50"
-                        >
-                          <RefreshCw
-                            className={`h-3.5 w-3.5 ${pruefendMcp === srv.id ? 'animate-spin' : ''}`}
-                            aria-hidden="true"
+                        Prüfen
+                      </button>
+                    )
+                    return (
+                      <div
+                        key={srv.id}
+                        className="flex flex-col justify-between rounded-2xl border border-outline-variant/25 bg-surface-container-low/40 p-4"
+                      >
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2">
+                              <span className="font-semibold text-sm text-on-surface truncate">
+                                {srv.name}
+                              </span>
+                              <span className="rounded-full bg-primary/12 px-2 py-0.5 text-label-sm font-medium text-primary">
+                                {srv.is_global
+                                  ? 'Global'
+                                  : srv.team_id
+                                    ? 'Team'
+                                    : 'Persönlich'}
+                              </span>
+                            </div>
+                            {srv.description && (
+                              <p className="mt-1 text-xs text-on-surface-variant leading-relaxed">
+                                {srv.description}
+                              </p>
+                            )}
+                          </div>
+                          <Switch
+                            checked={srv.enabled}
+                            onCheckedChange={(val) => void handleToggleMcp(srv, val)}
+                            aria-label={`${srv.name} aktivieren`}
                           />
-                          Prüfen
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleDeleteMcp(srv)}
-                          className="inline-flex items-center gap-1 text-xs text-on-surface-variant hover:text-status-destructive transition-colors"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                          Trennen
-                        </button>
+                        </div>
+                        <div className="mt-3 flex items-center justify-end gap-3 border-t border-outline-variant/15 pt-2">
+                          {nurDesktopStdio ? (
+                            <Kurzinfo
+                              text="Lokale stdio-Programme können nur in der Desktop-App geprüft und ausgeführt werden."
+                              lage="oben"
+                              seite="anfang"
+                              aussen="mr-auto"
+                            >
+                              <span className="text-xs text-on-surface-variant">
+                                Nur in der Desktop-App nutzbar
+                              </span>
+                            </Kurzinfo>
+                          ) : srv.transport !== 'stdio' &&
+                            (srv.auth_mode === 'oauth' || !srv.auth_header_configured) ? (
+                            <button
+                              type="button"
+                              onClick={() => void handleStartMcpOAuth(srv.id)}
+                              className="mr-auto inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
+                            >
+                              <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                              {srv.oauth_connected ? 'OAuth erneuern' : 'Mit Konto anmelden'}
+                            </button>
+                          ) : null}
+                          {nurDesktopStdio ? (
+                            <Kurzinfo
+                              text="Lokale stdio-Programme lassen sich nur in der Desktop-App prüfen."
+                              lage="oben"
+                              seite="ende"
+                            >
+                              {pruefenButton}
+                            </Kurzinfo>
+                          ) : (
+                            pruefenButton
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteMcp(srv)}
+                            className="inline-flex items-center gap-1 text-xs text-on-surface-variant hover:text-status-destructive transition-colors"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                            Trennen
+                          </button>
+                        </div>
                       </div>
-                    </div>
-                  ))}
+                    )
+                  })}
                 </div>
               )}
             </div>
@@ -873,7 +962,14 @@ export function SingraToolsView({
                           {preset.description}
                         </p>
                       </div>
-                      <div className="mt-3 flex justify-end pt-2 border-t border-outline-variant/15">
+                      <div className="mt-3 flex items-center justify-between gap-2 pt-2 border-t border-outline-variant/15">
+                        {preset.transport === 'stdio' && !desktopApp ? (
+                          <span className="text-label-sm text-on-surface-variant">
+                            Desktop-App
+                          </span>
+                        ) : (
+                          <span />
+                        )}
                         <Button
                           type="button"
                           size="sm"
@@ -1034,6 +1130,13 @@ export function SingraToolsView({
             </DialogDescription>
           </DialogHeader>
           <form onSubmit={handleCreateMcp} className="space-y-4 px-6 pb-6 pt-5">
+            {isPresetModal && mcpDraft.transport === 'stdio' && !desktopApp && (
+              <div className="rounded-xl border border-status-warning/35 bg-status-warning/10 p-3 text-xs text-on-surface">
+                Dieses Preset startet ein lokales Programm und läuft nur in der Desktop-App
+                (Windows, macOS, Linux). Im Browser oder auf dem Handy funktionieren nur
+                Remote-MCP-Server über HTTP oder SSE.
+              </div>
+            )}
             {!isPresetModal && (
               <div>
                 <label className="block text-xs font-medium text-on-surface-variant mb-1">
@@ -1087,6 +1190,10 @@ export function SingraToolsView({
                 {selectedPreset?.authType === 'none' ? (
                   <div className="flex h-10 items-center rounded-xl border border-outline-variant/30 bg-surface-container-high/40 px-3 text-xs text-on-surface-variant">
                     Kein Zugangsschlüssel nötig (Lokales Werkzeug)
+                  </div>
+                ) : selectedPreset?.authType === 'oauth' ? (
+                  <div className="flex h-10 items-center rounded-xl border border-primary/30 bg-primary/8 px-3 text-xs text-primary">
+                    Weiterleitung zur OAuth-Anmeldung beim Speichern
                   </div>
                 ) : (
                   <Input

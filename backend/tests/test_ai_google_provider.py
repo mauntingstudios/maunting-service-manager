@@ -58,7 +58,7 @@ def test_google_catalog_gemini_models() -> None:
     assert m25.model_id == "gemini-2.5-flash"
     assert m25.sieht is True
     assert m25.denkt is True
-    assert m25.stufen == ("low", "medium", "high")
+    assert m25.stufen == ("none", "low", "medium", "high")
     assert m25.standard_stufe == "medium"
     assert m25.kontext_tokens == 1_048_576
 
@@ -67,7 +67,7 @@ def test_google_catalog_gemini_models() -> None:
     assert m20_think is not None
     assert m20_think.sieht is True
     assert m20_think.denkt is True
-    assert m20_think.stufen == ("low", "medium", "high")
+    assert m20_think.stufen == ("none", "low", "medium", "high")
 
     # Gemini 1.5 Flash (ohne Thinking)
     m15 = katalog_lesen({"id": "gemini-1.5-flash", "thinking": False})
@@ -693,7 +693,7 @@ def test_google_catalog_models_prefix_and_native_limits() -> None:
     assert m.kontext_tokens == 1_000_000
     assert m.max_ausgabe_tokens == 8_192
     assert m.denkt is True
-    assert m.stufen == ("low", "medium", "high")
+    assert m.stufen == ("none", "low", "medium", "high")
     assert m.standard_stufe == "medium"
 
 
@@ -715,7 +715,7 @@ def test_google_catalog_gemini_4_dynamic() -> None:
     assert m.kontext_tokens == 2_097_152
     assert m.max_ausgabe_tokens == 65_536
     assert m.denkt is True
-    assert m.stufen == ("low", "medium", "high")
+    assert m.stufen == ("none", "low", "medium", "high")
     assert m.standard_stufe == "medium"
     assert m.sieht is True
 
@@ -1577,3 +1577,104 @@ def test_embedding_antwort_ordnet_texte_eindeutig_zu(indices):
         assert result[1][:2] == [0.0, 1.0]
     else:
         assert result is None
+
+
+def test_consolidate_system_messages_preserves_single_and_empty() -> None:
+    from services.openai_compatible_adapter import consolidate_system_messages
+
+    no_sys = [{"role": "user", "content": "Hallo"}]
+    assert consolidate_system_messages(no_sys) is no_sys
+
+    single_leading = [
+        {"role": "system", "content": "Du bist Singra."},
+        {"role": "user", "content": "Hallo"},
+    ]
+    assert consolidate_system_messages(single_leading) is single_leading
+
+
+def test_consolidate_system_messages_merges_multiple_in_order_without_mutation() -> None:
+    from services.openai_compatible_adapter import consolidate_system_messages
+
+    original = [
+        {"role": "system", "content": "ROLLE: Du bist Singra."},
+        {"role": "system", "content": "Werkzeugverzeichnis: list_my_servers"},
+        {"role": "user", "content": "Hallo"},
+        {"role": "assistant", "content": "Hi"},
+        {"role": "system", "content": "Lage (Auskunft des Panels): 03:50 Uhr"},
+        {"role": "user", "content": "Wer bist du?"},
+    ]
+    snapshot = [dict(m) for m in original]
+
+    merged = consolidate_system_messages(original)
+
+    assert original == snapshot
+    assert [m["role"] for m in merged] == ["system", "user", "assistant", "user", "user"]
+    assert merged[0]["content"] == (
+        "ROLLE: Du bist Singra.\n\n"
+        "Werkzeugverzeichnis: list_my_servers"
+    )
+    assert merged[1:] == [
+        {"role": "user", "content": "Hallo"},
+        {"role": "assistant", "content": "Hi"},
+        {"role": "user", "content": "Lage (Auskunft des Panels): 03:50 Uhr"},
+        {"role": "user", "content": "Wer bist du?"},
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider_kind", ["google", "openrouter"])
+async def test_stream_chat_completion_consolidates_system_messages_for_chat_endpoints(
+    provider_kind: str,
+) -> None:
+    """Stellt sicher, dass Google (und andere chat_completions-Ziele) nur fuehrende Systembloecke an Index 0 konsolidieren."""
+    from services.openai_compatible_adapter import StreamUsage, stream_chat_completion
+
+    captured_request_json: dict = {}
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal captured_request_json
+        captured_request_json = json.loads(request.content.decode("utf-8"))
+        return httpx.Response(
+            200,
+            text='data: {"choices":[{"delta":{"content":"Ich bin Singra."}}]}\n\ndata: [DONE]\n\n',
+            headers={"content-type": "text/event-stream"},
+        )
+
+    provider = AiProvider(
+        id=101,
+        name=f"Test-{provider_kind}",
+        provider_kind=provider_kind,
+        default_model="gemini-2.5-flash" if provider_kind == "google" else "openai/gpt-4o-mini",
+        enabled=True,
+        requires_api_key=True,
+    )
+    outgoing_messages = [
+        {"role": "system", "content": "Du bist Singra im Maunting Service Manager (MSM)."},
+        {"role": "system", "content": "Werkzeugverzeichnis: list_my_servers"},
+        {"role": "user", "content": "Frühere Frage"},
+        {"role": "assistant", "content": "Frühere Antwort"},
+        {"role": "system", "content": "Lage (Auskunft des Panels): 03:55"},
+        {"role": "user", "content": "Welches KI-Modell bist du?"},
+    ]
+
+    usage = StreamUsage()
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http_client:
+        async for _ in stream_chat_completion(
+            http_client,
+            provider=provider,
+            api_key="test-api-key",
+            messages=outgoing_messages,
+            usage=usage,
+        ):
+            pass
+
+    sent_messages = captured_request_json["messages"]
+    system_msgs = [m for m in sent_messages if m.get("role") == "system"]
+    assert len(system_msgs) == 1
+    assert sent_messages[0]["role"] == "system"
+    assert "Du bist Singra im Maunting Service Manager (MSM)." in sent_messages[0]["content"]
+    assert "Werkzeugverzeichnis: list_my_servers" in sent_messages[0]["content"]
+    assert "Lage (Auskunft des Panels): 03:55" not in sent_messages[0]["content"]
+    assert [m["role"] for m in sent_messages] == ["system", "user", "assistant", "user", "user"]
+    assert sent_messages[-2]["content"] == "Lage (Auskunft des Panels): 03:55"
+    assert sent_messages[-1]["content"] == "Welches KI-Modell bist du?"

@@ -4,7 +4,7 @@
 // Assets aendern (neue JS-Bundles, neue Icons, ...). Sonst liefert der SW
 // nach einem Deploy die alten Bundles aus dem Cache und der Browser sieht
 // den neuen Code nicht.
-const CACHE_NAME = 'msm-v8';
+const CACHE_NAME = 'msm-v10';
 const STATIC_ASSETS = [
   '/',
   '/manifest.json',
@@ -51,60 +51,72 @@ self.addEventListener('fetch', (event) => {
     event.request.headers.get('accept')?.includes('text/html');
 
   if (isHashedAsset) {
-    // Network-First fuer Vite-Hashes: nach Deploy referenziert index.html neue
-    // Chunk-Namen; Cache-First lieferte alte Chunks oder HTML-Fallback als JS.
+    // Cache-First fuer unveraenderliche Vite-Hash-Assets (/assets/*).
+    // Nur echte 200er ohne text/html werden gespeichert (Schutz gegen HTML-Fallback-als-JS).
     event.respondWith(
-      fetch(event.request)
-        .then((response) => {
-          if (response && response.status === 200) {
-            const responseClone = response.clone();
-            caches.open(CACHE_NAME).then((cache) => {
-              cache.put(event.request, responseClone);
-            });
-          }
-          return response;
-        })
-        .catch(() =>
-          caches.match(event.request).then(
-            (cached) =>
-              cached ||
+      caches.match(event.request).then((cached) => {
+        if (cached) return cached;
+        return fetch(event.request)
+          .then((response) => {
+            const contentType = (response.headers.get('content-type') || '').toLowerCase();
+            if (
+              response &&
+              response.ok &&
+              response.status === 200 &&
+              !contentType.includes('text/html')
+            ) {
+              const responseClone = response.clone();
+              caches.open(CACHE_NAME).then((cache) => {
+                cache.put(event.request, responseClone);
+              });
+            }
+            return response;
+          })
+          .catch(
+            () =>
               new Response('Asset offline', {
                 status: 503,
                 statusText: 'Offline',
                 headers: { 'Content-Type': 'text/plain' },
               }),
-          ),
-        ),
+          );
+      }),
     );
     return;
   }
 
   if (isHtmlRequest) {
     event.respondWith(
-      fetch(event.request)
-        .then((response) => {
-          if (response && response.status === 200) {
-            const responseClone = response.clone();
-            caches.open(CACHE_NAME).then((cache) => {
-              cache.put(event.request, responseClone);
-            });
-          }
-          return response;
-        })
-        .catch(() =>
-          caches
-            .match(event.request)
-            .then((response) => response || caches.match('/'))
-            .then(
-              (response) =>
-                response ||
-                new Response('Offline', {
-                  status: 503,
-                  statusText: 'Offline',
-                  headers: { 'Content-Type': 'text/plain' },
-                }),
-            ),
-        ),
+      (() => {
+        const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        const timer = controller ? setTimeout(() => controller.abort(), 4000) : null;
+        return fetch(event.request, controller ? { signal: controller.signal } : undefined)
+          .then((response) => {
+            if (timer) clearTimeout(timer);
+            if (response && response.ok && response.status === 200) {
+              const responseClone = response.clone();
+              caches.open(CACHE_NAME).then((cache) => {
+                cache.put(event.request, responseClone);
+              });
+            }
+            return response;
+          })
+          .catch(() => {
+            if (timer) clearTimeout(timer);
+            return caches
+              .match(event.request)
+              .then((response) => response || caches.match('/'))
+              .then(
+                (response) =>
+                  response ||
+                  new Response('Offline', {
+                    status: 503,
+                    statusText: 'Offline',
+                    headers: { 'Content-Type': 'text/plain' },
+                  }),
+              );
+          });
+      })(),
     );
   } else {
     event.respondWith(
@@ -232,21 +244,57 @@ self.addEventListener('push', (event) => {
   );
 });
 
+function sichereZielUrl(rawUrl) {
+  try {
+    const parsed = new URL(String(rawUrl || '/messenger'), self.location.origin);
+    if (
+      parsed.origin === self.location.origin &&
+      (parsed.protocol === 'http:' || parsed.protocol === 'https:')
+    ) {
+      return `${parsed.pathname}${parsed.search}${parsed.hash}`;
+    }
+  } catch {
+    // Ungültige URL fällt auf den sicheren Standardpfad zurück
+  }
+  return '/messenger';
+}
+
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
-  const targetUrl = event.notification.data?.url || '/messenger';
+  const targetPath = sichereZielUrl(event.notification.data?.url);
 
   event.waitUntil(
-    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
-      // Existierendes Fenster in den Vordergrund bringen
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(async (clientList) => {
+      // Tab, der bereits exakt auf der Ziel-URL steht, ohne Reload fokussieren
       for (const client of clientList) {
-        if ('focus' in client && typeof client.focus === 'function') {
-          return client.focus();
+        try {
+          const clientUrl = new URL(client.url);
+          if (`${clientUrl.pathname}${clientUrl.search}${clientUrl.hash}` === targetPath) {
+            if ('focus' in client && typeof client.focus === 'function') {
+              return client.focus();
+            }
+          }
+        } catch {
+          // URL nicht lesbar
+        }
+      }
+      // Andernfalls ein bestehendes Fenster zur Ziel-URL navigieren und fokussieren
+      for (const client of clientList) {
+        let targetClient = client;
+        if ('navigate' in client && typeof client.navigate === 'function') {
+          try {
+            targetClient = (await client.navigate(targetPath)) || client;
+          } catch {
+            // Navigation nicht möglich
+          }
+        }
+        if ('focus' in targetClient && typeof targetClient.focus === 'function') {
+          return targetClient.focus();
         }
       }
       // Falls kein Fenster offen ist, neues Fenster öffnen
       if (self.clients.openWindow) {
-        return self.clients.openWindow(targetUrl);
+        return self.clients.openWindow(targetPath);
       }
     }),
   );

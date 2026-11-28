@@ -246,11 +246,11 @@
     "today": "Today",
     "gestern": "Yesterday",
     "range": {
-      "label": "Time range",
       "1": "Last 24 hours",
       "7": "Last 7 days",
       "30": "Last 30 days",
-      "90": "Last 90 days"
+      "90": "Last 90 days",
+      "label": "Time range"
     },
     "stats": {
       "label": "Key figures",
@@ -667,6 +667,8 @@
     "selectRole": "Role",
     "notConfigured": "Not configured",
     "notConfiguredHint": "No quota stored for this role yet. Usage is unlimited by default. Saving writes the values shown here.",
+    "fiveHourTokens": "Token limit per 5 hours",
+    "fiveHourTokensHint": "Optional burst cap to protect against spikes or long agent loops.",
     "dailyTokens": "Token limit per 24 hours",
     "weeklyTokens": "Token limit per 7 days",
     "monthlyTokens": "Token limit per 30 days",
@@ -690,6 +692,10 @@
     "maxContextTokensHint": "Upper limit for one request in tokens, even if the model supports more. Without an entry, 44,000 applies. The model's window stays an additional hard limit, and older history beyond it is summarized.",
     "allowAllModels": "Allow all global models for this role",
     "allowAllModelsHint": "When enabled, this role can use all globally configured AI providers and models. When disabled, allowed providers and specific models can be restricted.",
+    "routerOnly": "Require Singra Router only",
+    "routerOnlyHint": "Members of this role only use Singra Router in chat and cannot select individual provider models directly.",
+    "softCapDowngrade": "Soft-cap on 5h limit",
+    "softCapDowngradeHint": "When the 5-hour quota is reached, the router switches to fallback and eco models instead of blocking while daily and monthly limits allow it.",
     "providerModelAccess": "Provider & model access",
     "providerModelAccessDesc": "Controls which globally configured AI providers and models are available to users of this role.",
     "providerAccessBlocked": "Blocked",
@@ -986,6 +992,8 @@
       "devicePairTooMany": "Several devices registered after the code was redeemed, so the history will not be handed over. Check the devices on this page: revoke access for any you do not recognise and remove it from delivery.",
       "devicesUnnamed": "Unnamed device",
       "deviceActive": "Online",
+      "deviceRevokedBadge": "Access revoked",
+      "deviceRemove": "Remove entry",
       "deviceLastActive": "Last activity",
       "devicePairedAt": "Paired on"
     },
@@ -1192,7 +1200,11 @@
       "personalDescription": "Your own procedures. Nobody else sees them, and the AI reads them only in your conversations.",
       "directoryTitle": "Singra’s skills",
       "directoryDescription": "Currently active skills: built-in, panel-wide, personal, and from your teams.",
-      "directoryManageHint": "A skill is edited where it applies: personal skills in Profile under AI, team skills under Teams, panel-wide ones in Settings."
+      "directoryManageHint": "A skill is edited where it applies: personal skills in Profile under AI, team skills under Teams, panel-wide ones in Settings.",
+      "alwaysActive": "Always active in context",
+      "alwaysActiveHint": "Injects this guide into every conversation (max. 5 at once). Best for style or workflow rules; keep domain knowledge on demand.",
+      "alwaysActiveBadge": "Always active",
+      "onDemandBadge": "On demand"
     },
     "attachments": {
       "add": "Attach file or image",
@@ -1227,6 +1239,68 @@
       "deleteConfirmMessage": "Do you really want to remove this file from AI storage?",
       "deleteAlsoFromVault": "Also delete from my personal vault",
       "totalSize": "Total size"
+    },
+    "router": {
+      "title": "Singra Router",
+      "description": "Routes chat requests automatically across your already configured models. No extra API key or pre-routing LLM is needed.",
+      "enableToggle": "Enable Singra Router",
+      "statusActive": "Active",
+      "statusNoModels": "Active, no model assigned yet",
+      "statusOff": "Off",
+      "noConfiguredProviders": "Configure at least one active chat provider first so models appear here.",
+      "emptyPool": "No models assigned yet.",
+      "unavailable": "Provider inactive",
+      "moveUp": "Move priority up",
+      "moveDown": "Move priority down",
+      "removeModel": "Remove model",
+      "addModelPlaceholder": "Add model …",
+      "allModelsAdded": "All configured models assigned",
+      "freeBadge": "Free",
+      "paidBadge": "Paid",
+      "toggleFreeAria": "Toggle free tier marker for {{model}}",
+      "routingMode": {
+        "label": "Routing strategy",
+        "options": {
+          "quality": "Quality first (default)",
+          "free_first_tier": "Free models in tier first",
+          "free_first_global": "All free models first"
+        },
+        "hints": {
+          "quality": "Always picks the highest-priority model in the matched quality tier.",
+          "free_first_tier": "Uses free models in the matched tier first and falls back to paid models in that tier on rate limits.",
+          "free_first_global": "Exhausts all models marked as free across tiers before switching to paid APIs."
+        }
+      },
+      "weightsToggle": "Advanced: quota weights",
+      "weightsHint": "Multiplier for quota token accounting (10 = 1.0x, 20 = 2.0x). Actual USD costs are always recorded accurately.",
+      "saved": "Router configuration saved.",
+      "routedVia": "Singra Router → {{model}} · {{tier}}",
+      "errors": {
+        "load": "Could not load router configuration.",
+        "save": "Could not save router configuration."
+      },
+      "tiers": {
+        "eco": {
+          "title": "Light (Eco)",
+          "short": "Light",
+          "description": "Short questions, greetings and straightforward text tasks without code or project context."
+        },
+        "standard": {
+          "title": "Medium (Standard)",
+          "short": "Medium",
+          "description": "Everyday support, status checks, small scripts and configuration help."
+        },
+        "flagship": {
+          "title": "Heavy (Flagship)",
+          "short": "Heavy",
+          "description": "Architecture design, deep debugging, code analysis and multi-step tasks."
+        },
+        "fallback": {
+          "title": "Soft-cap / emergency fallback",
+          "short": "Fallback",
+          "description": "Backup models used on 429/5xx failures or when a role reaches its 5h soft cap."
+        }
+      }
     },
     "chat": {
       "title": "Singra",
@@ -1393,6 +1467,7 @@
         "propose_calendar_event_delete": "Delete calendar event",
         "propose_popup_set": "Save pop-up announcement",
         "propose_news_upsert": "Save news article",
+        "propose_skill_import": "Import skill",
         "propose_shop_plan_upsert": "Save shop plan",
         "propose_shop_coupon_upsert": "Save shop coupon",
         "propose_shop_addon_upsert": "Save shop add-on",
@@ -1479,6 +1554,7 @@
         "propose_calendar_event_delete": "Delete this event from your calendar? This cannot be undone.",
         "propose_popup_set": "Save this pop-up announcement for the panel now?",
         "propose_news_upsert": "Save this news article now?",
+        "propose_skill_import": "Save this external skill under Knowledge?",
         "propose_shop_plan_upsert": "Save the proposed shop plans in the catalog?",
         "propose_shop_coupon_upsert": "Save this coupon or promotion in the shop?",
         "propose_shop_addon_upsert": "Save this shop add-on in the catalog?",
@@ -1531,6 +1607,11 @@
         "role_permissions": "Permissions of this role",
         "service_user": "Service user",
         "skill_key": "Skill",
+        "scope_label": "Scope",
+        "mode_label": "Mode",
+        "source_url": "GitHub source",
+        "disable_always_active_key": "Replaces always-active slot of",
+        "body_preview": "Procedure preview",
         "slug": "Slug",
         "startup_after": "New start command",
         "startup_before": "Current start command",
@@ -1565,9 +1646,12 @@
       },
       "reasonLabel": "AI reasoning",
       "effectLabel": "Expected effect",
-      "nurAnsicht": "Confirm in the chat or in the voice view.",
       "autonomousBadge": "Executed automatically",
-      "autonomousHint": "This action ran without asking because you enabled autonomous mode for this scope. Permissions were checked unchanged; the operation is fully recorded in the audit log."
+      "autonomousHint": "This action ran without asking because you enabled autonomous mode for this scope. Permissions were checked unchanged; the operation is fully recorded in the audit log.",
+      "details": "Details",
+      "lessDetails": "Less",
+      "showDiff": "Diff",
+      "hideDiff": "Hide diff"
     },
     "autonomy": {
       "title": "Autonomous mode",
@@ -1612,6 +1696,7 @@
       "desktop_artifact": "Managed software/mod",
       "forget_skill": "Skill deleted.",
       "learn_skill": "Learned a skill",
+      "fetch_github_skill": "Read GitHub skill",
       "list_blueprints": "Read available server types",
       "list_my_servers": "Read server list",
       "frontend_read": "Read frontend deployments",
@@ -1664,6 +1749,7 @@
       "propose_calendar_event_delete": "Calendar event deletion prepared",
       "propose_popup_set": "Pop-up prepared",
       "propose_news_upsert": "News article prepared",
+      "propose_skill_import": "Skill import prepared",
       "propose_server_lifecycle": "Server action prepared",
       "propose_server_create": "Server creation prepared",
       "propose_server_delete": "Server deletion prepared",
@@ -1757,6 +1843,7 @@
       "desktop_artifact": "I am processing the artifact",
       "forget_skill": "Deleting the skill",
       "learn_skill": "Learning the skill",
+      "fetch_github_skill": "Reading the skill from GitHub",
       "list_blueprints": "Looking at the available server types",
       "list_my_servers": "Looking at your server list",
       "list_server_files": "Looking at the files",
@@ -1796,6 +1883,7 @@
       "propose_calendar_event_delete": "Preparing to delete the calendar event",
       "propose_popup_set": "Preparing the pop-up announcement",
       "propose_news_upsert": "Preparing the news article",
+      "propose_skill_import": "Preparing the skill import",
       "read_shop_catalog": "Reading blueprints and shop catalog",
       "propose_shop_plan_upsert": "Preparing the shop plans",
       "propose_shop_coupon_upsert": "Preparing the shop coupon",
@@ -1893,7 +1981,91 @@
     },
     "projects": {
       "statusReady": "Project ready",
-      "openProject": "Open project"
+      "openProject": "Open project",
+      "wiki": {
+        "overviewTitle": "Overview",
+        "knowledgeCardsTitle": "Knowledge cards",
+        "knowledgeCardsSubtitle": "Stored in the workspace at {{path}}",
+        "statusTitle": "Wiki status",
+        "searchPlaceholder": "Semantic wiki search …",
+        "searchResults": "{{count}} matches in wiki",
+        "noSearchResults": "No matching wiki sections found.",
+        "emptyList": "No wiki pages yet.",
+        "emptyPage": "This page has no content yet.",
+        "emptyStateTitle": "No knowledge cards yet",
+        "emptyStateHint": "Generate an initial wiki from the project code or create a page manually.",
+        "docsCollabActive": "Live team collaboration via Maunting Docs active",
+        "confirmDelete": "Delete wiki page \"{{title}}\"?",
+        "outlineTitle": "Outline",
+        "linkedSources": "Linked source files",
+        "sourceFileCount": "{{count}} sources",
+        "disabled": {
+          "title": "Project wiki is disabled for this project",
+          "description": "The wiki stores structured knowledge cards as Markdown inside the project directory (.singra/wiki/), supports semantic search, and lets teams co-edit pages via Maunting Docs."
+        },
+        "autoUpdate": {
+          "label": "Update automatically on code changes",
+          "shortLabel": "Auto-update",
+          "hint": "Schedules a debounced Singra worker in the background to update affected wiki cards when project files change."
+        },
+        "status": {
+          "idle": "Ready",
+          "generating": "Generating",
+          "updating": "Updating",
+          "error": "Error"
+        },
+        "categories": {
+          "overview": "Overview",
+          "architecture": "Architecture",
+          "module": "Modules",
+          "api": "APIs",
+          "data": "Data model",
+          "workflow": "Workflows",
+          "pitfalls": "Pitfalls"
+        },
+        "actions": {
+          "enableAndGenerate": "Enable & generate wiki",
+          "enableEmpty": "Enable empty",
+          "generateNow": "Generate with AI",
+          "newPage": "New page",
+          "editCollab": "Co-edit",
+          "editMarkdown": "Edit Markdown",
+          "syncAndFinish": "Apply & finish",
+          "deletePage": "Delete page",
+          "refreshWithAi": "Refresh with AI",
+          "syncWorkspace": "Sync from workspace",
+          "commitWiki": "Commit wiki"
+        },
+        "fields": {
+          "title": "Title",
+          "category": "Category",
+          "slug": "Slug",
+          "summary": "Summary",
+          "sourceFiles": "Linked source files (comma-separated)",
+          "content": "Content (Markdown & Mermaid)"
+        },
+        "messages": {
+          "workerStarted": "Wiki worker started and is building the knowledge cards in the background.",
+          "workerSkipped": "A wiki job is already running for this project.",
+          "syncedFromDoc": "Changes imported from Maunting Docs and saved to the workspace.",
+          "saved": "Wiki page saved.",
+          "deleted": "Wiki page deleted.",
+          "workspaceSynced": "Synced {{count}} of {{total}} wiki files from the workspace.",
+          "committed": "Wiki changes committed to the project repository."
+        },
+        "errors": {
+          "loadFailed": "Could not load project wiki.",
+          "pageLoadFailed": "Could not load wiki page.",
+          "settingsFailed": "Could not save wiki settings.",
+          "generateFailed": "Could not start wiki worker.",
+          "searchFailed": "Semantic wiki search failed.",
+          "syncFailed": "Wiki synchronization failed.",
+          "titleRequired": "Please enter a valid title.",
+          "saveFailed": "Could not save wiki page.",
+          "deleteFailed": "Could not delete wiki page.",
+          "commitFailed": "Could not commit wiki changes."
+        }
+      }
     },
     "errors": {
       "codes": {
@@ -1923,6 +2095,7 @@
         "AI_ATTACHMENT_IMAGE_TOO_LARGE": "The image is too large to process. Save it smaller and try again.",
         "AI_ATTACHMENT_IMAGE_FORMAT_UNSUPPORTED": "This image format cannot be read on this server. Save it as JPEG or PNG.",
         "AI_ATTACHMENT_DOCUMENT_INVALID": "The document is damaged, encrypted, or unreadable.",
+        "AI_QUOTA_FIVE_HOUR_TOKEN_LIMIT": "The 5-hour token allowance is used up. It frees up automatically as older requests drop out of the 5-hour window.",
         "AI_QUOTA_DAILY_TOKEN_LIMIT": "The token allowance for the last 24 hours is used up. It frees up as older requests drop out of the period.",
         "AI_QUOTA_WEEKLY_TOKEN_LIMIT": "The token allowance for the last 7 days is used up.",
         "AI_QUOTA_MONTHLY_TOKEN_LIMIT": "The token allowance for the last 30 days is used up.",
@@ -2306,6 +2479,7 @@
       "description": "Overview of token usage and costs. Aborted requests are not billed.",
       "empty": "Nobody has used the AI in this period yet.",
       "user": "User",
+      "fiveHours": "5 hours",
       "today": "24 hours",
       "week": "7 days",
       "month": "30 days",
@@ -2316,6 +2490,8 @@
       "mineTitle": "Your AI quota",
       "mineDescription": "Personal consumption and quota limits for your assigned roles.",
       "noLimit": "No limit configured",
+      "availableAt": "Available again at {{time}}",
+      "nextRefillAt": "Next refill at {{time}}",
       "blocked": "Blocked: no quota is granted for this period.",
       "mineCost": "Last 30 days: {{requests}} requests, {{cost}} in cost.",
       "voiceMinutes": "Voice minutes · 30 days",
@@ -4232,7 +4408,14 @@
     "curseforgeModId": "CurseForge mod or modpack ID",
     "typeMods": "Mods",
     "typeModpacks": "Modpacks",
+    "typePlugins": "Plugins",
+    "typeDatapacks": "Datapacks",
+    "providerSwitcher": "Select mod source",
+    "searchPlaceholderModrinth": "Search Modrinth for mods, plugins, or URL …",
+    "searchPlaceholderThunderstore": "Search Thunderstore for packages or URL …",
     "viewInCurseForge": "View on CurseForge",
+    "viewInModrinth": "View on Modrinth",
+    "viewInThunderstore": "View on Thunderstore",
     "noMods": "No mods installed",
     "noModsHint": "Add your first mod from the workshop or file system.",
     "noSearchResults": "No mods found",
@@ -4784,6 +4967,17 @@
     "curseforgeDeleteKey": "Remove key",
     "curseforgeRemoved": "CurseForge API key removed",
     "curseforgeTest": "Test connection",
+    "modrinthApiKey": "Modrinth API Token",
+    "modrinthOptionalNote": "Modrinth works without a token. An optional Personal Access Token increases rate limits and grants access to private projects.",
+    "modrinthTokenLabel": "Modrinth Personal Access Token (optional)",
+    "modrinthConfigured": "Token configured",
+    "modrinthPublicMode": "Public mode (no token required)",
+    "modrinthKeyHint": "Manage Personal Access Tokens at:",
+    "modrinthSaveKey": "Save settings",
+    "modrinthSaved": "Modrinth API token saved",
+    "modrinthDeleteKey": "Remove token",
+    "modrinthRemoved": "Modrinth API token removed",
+    "modrinthTest": "Test connection",
     "saved": "Settings saved",
     "updatesAutomatic": "Automatic updates",
     "updatesAutomaticHint": "Panel and remote nodes auto-update on each new GitHub commit.",
@@ -5309,6 +5503,7 @@
       "email": "Email",
       "steam": "Steam",
       "curseforge": "CurseForge",
+      "modrinth": "Modrinth",
       "gameIntegrations": "Game APIs",
       "github": "GitHub",
       "oauth": "OAuth / social login",
@@ -5493,6 +5688,21 @@
         "twitter": "Twitter / X",
         "gitlab": "GitLab",
         "twitch": "Twitch",
+        "openai": "ChatGPT (OpenAI)",
+        "huggingface": "Hugging Face",
+        "slack": "Slack",
+        "linkedin": "LinkedIn",
+        "spotify": "Spotify",
+        "bitbucket": "Bitbucket",
+        "patreon": "Patreon",
+        "reddit": "Reddit",
+        "facebook": "Facebook (Meta)",
+        "zoom": "Zoom",
+        "atlassian": "Atlassian",
+        "figma": "Figma",
+        "yahoo": "Yahoo",
+        "paypal": "PayPal",
+        "vercel": "Vercel",
         "custom_oidc": "Custom OIDC (Authentik, Keycloak, Zitadel …)",
         "custom_oauth2": "Custom OAuth 2.0"
       },
@@ -5969,6 +6179,7 @@
     "RATE_LIMITED": "Too many requests. Please wait a moment.",
     "SESSION_EXPIRED": "Session expired. Please sign in again.",
     "REQUEST_TIMEOUT": "Request timeout. Please try again.",
+    "panel_draining": "The panel is currently updating. Please try again in a few seconds.",
     "install_update_already_running": "An installation or update is already running. Please wait until that job has finished.",
     "steam_search_failed": "Steam search failed.",
     "steam_load_failed": "Steam data could not be loaded.",
@@ -6457,7 +6668,8 @@
       "commandLabel": "Public bootstrap",
       "copy": "Copy command",
       "releaseNote": "The bootstrap prefers the tested msm-panel artifact from the latest GitHub release. install.sh remains the central installer for bootstrap, simple and interactive modes: on minimal systems it installs every required base package and safely repairs an incomplete Caddy repository without replacing an existing Caddyfile.",
-      "caddyUpdate": "Since 09/2026 install.sh writes cache rules into the Caddy site: hashed assets stay in the browser for a year, the page itself reloads on every visit, and a missing chunk stays a 404. In addition, install.sh caps HTTP request bodies in Caddy at 128 MB (request_body { max_size 128MB }), while the backend enforces tighter per-route limits. update.sh does not rewrite an existing site; it reports missing cache rules or a missing request_body limit. Run install.sh again in that case: it keeps the existing settings and rewrites the site."
+      "caddyUpdate": "Since 09/2026 install.sh writes cache rules into the Caddy site: hashed assets stay in the browser for a year, the page itself reloads on every visit, and a missing chunk stays a 404. In addition, install.sh caps HTTP request bodies in Caddy at 128 MB (request_body { max_size 128MB }), while the backend enforces tighter per-route limits. update.sh does not rewrite an existing site; it reports missing cache rules or a missing request_body limit. Run install.sh again in that case: it keeps the existing settings and rewrites the site.",
+      "gracefulUpdate": "update.sh stages the frontend build in frontend/dist.next, swaps frontend/dist atomically at the end, and restarts only changed services (Caddy uses reload to preserve active connections). Before restarting the backend, the updater enables graceful drain and waits up to MSM_UPDATE_DRAIN_TIMEOUT seconds (default 60s) so active AI streams and sandbox builds can finish cleanly."
     },
     "topology": {
       "title": "Example topology: 20 hosts",
@@ -6827,7 +7039,7 @@
       "intro": "Realtime co-editing is carried by its own Node process: docs-sidecar holds the shared document state (Yjs over Hocuspocus WebSocket), accepts AI edits and renders exports. Without it the module stays dark.",
       "zweck": {
         "title": "Purpose",
-        "body": "The sidecar holds the shared document state, validates collab tokens against the backend and renders Markdown and HTML exports. Without it the backend refuses collab tokens and the UI shows a banner instead of the editor."
+        "body": "The sidecar holds the shared document state, validates collab tokens against the backend and renders Markdown and HTML exports. The optional project wiki in AI projects also uses it for simultaneous team editing of knowledge cards. Without it the backend refuses collab tokens and the UI shows a banner instead of the editor (or falls back to the Markdown editor in the project wiki)."
       },
       "ports": {
         "title": "Ports",
@@ -7065,6 +7277,21 @@
       "twitter": "OAuth 2.0 with PKCE, user ID and username. Requires an app in the Twitter Developer Portal.",
       "gitlab": "OpenID Connect on gitlab.com, email, username and avatar. Requires an OAuth application in the GitLab settings.",
       "twitch": "OAuth 2.0, Twitch account with email. Requires an app in the Twitch developer console; the client ID is also sent as a header to the Helix API.",
+      "openai": "OpenID Connect via auth.openai.com (Sign in with ChatGPT), email and profile. Requires an OAuth client in the OpenAI Developer Portal.",
+      "huggingface": "OpenID Connect via huggingface.co, email, username and avatar. Requires an OAuth app in your Hugging Face settings.",
+      "slack": "OpenID Connect via slack.com, email and profile. Requires Sign in with Slack in api.slack.com/apps.",
+      "linkedin": "OpenID Connect, email and profile. Requires an app in the LinkedIn Developer Portal with the \"Sign In with LinkedIn using OpenID Connect\" product.",
+      "spotify": "OAuth 2.0, Spotify account with email and display name. Requires an app in the Spotify Developer Dashboard.",
+      "bitbucket": "OAuth 2.0, Bitbucket account with username and avatar. Requires an OAuth consumer in Bitbucket Workspace Settings.",
+      "patreon": "OAuth 2.0, Patreon account with email, name and avatar. Requires an OAuth client in the Patreon Developer Portal.",
+      "reddit": "OAuth 2.0, Reddit username and avatar (no email). Requires a web app at reddit.com/prefs/apps.",
+      "facebook": "OAuth 2.0, Meta / Facebook account with email, name and profile picture. Requires Facebook Login at developers.facebook.com.",
+      "zoom": "OAuth 2.0, Zoom account with email and display name. Requires a General OAuth app in the Zoom App Marketplace.",
+      "atlassian": "OAuth 2.0 (3LO), Atlassian account with email and profile. Requires an OAuth 2.0 app in the Atlassian Developer Console.",
+      "figma": "OAuth 2.0, Figma account with email, handle and avatar. Requires an OAuth app in the Figma developer settings.",
+      "yahoo": "OpenID Connect, Yahoo account with email and profile. Requires an app in the Yahoo Developer Network.",
+      "paypal": "OpenID Connect, PayPal account with email and name. Requires an app in the PayPal Developer Dashboard with \"Log in with PayPal\".",
+      "vercel": "OpenID Connect, Vercel account with email, username and avatar. Requires Sign in with Vercel in your team settings.",
       "custom_oidc": "Generic OIDC client: only the issuer is required, endpoints are discovered via /.well-known/openid-configuration. Suitable for Authentik, Keycloak, Zitadel, Auth0, Okta.",
       "custom_oauth2": "Generic OAuth 2.0 client: endpoints must be set manually. For providers that do not fully implement OIDC."
     },
@@ -7908,7 +8135,8 @@
           "tasks": "A standing task created in chat or in the task list (“AI task”) stores its name, instruction, schedule, time zone and delivery channel, and triggers processing at the agreed time while the user is not present. It runs in the background with the permissions and quota of whoever created it; on each due run the instruction and the server data it retrieves are transmitted to the selected model provider. On request the result is additionally sent by email to the stored address and contains model-generated text. Tasks can be listed, paused and deleted from the chat and the task list at any time.",
           "mailboxes": "Linked email mailboxes (IMAP / SMTP): Stored credentials (passwords, app passwords, or OAuth tokens) are encrypted with DIS AES-256-GCM and never leave the panel in plaintext. Emails are searched or read solely upon your explicit instruction. Singra never sends emails autonomously: every email transmission is presented in the chat as an action proposal card with subject, recipient, and content, and is only sent after your explicit confirmation.",
           "calendars": "Integrated & linked calendar: Events of the native calendar remain within the local panel database under full user data sovereignty. For external CalDAV accounts, credentials are encrypted with DIS AES-256-GCM. The AI only reads events upon specific request. Creating, modifying, or deleting events produces an action proposal card in the chat and is executed only after user confirmation (or logged automatically when autonomous mode is enabled).",
-          "customProviders": "Operator-configured local or self-hosted endpoints (such as Ollama, LM Studio, llama.cpp, vLLM, or a dedicated GPU or Whisper server): Requests are sent solely by the panel backend to the operator's configured base URL. Browsers and desktop clients never connect directly to the model host and do not expose their IP addresses to it. Only the same minimized conversation context (or the recorded audio clip for Whisper transcription) is transmitted; optional API keys are DIS-encrypted in the panel and cleared automatically if the base URL changes. Location, logging, and retention on the target host remain the operator's responsibility."
+          "customProviders": "Operator-configured local or self-hosted endpoints (such as Ollama, LM Studio, llama.cpp, vLLM, or a dedicated GPU or Whisper server): Requests are sent solely by the panel backend to the operator's configured base URL. Browsers and desktop clients never connect directly to the model host and do not expose their IP addresses to it. Only the same minimized conversation context (or the recorded audio clip for Whisper transcription) is transmitted; optional API keys are DIS-encrypted in the panel and cleared automatically if the base URL changes. Location, logging, and retention on the target host remain the operator's responsibility.",
+          "projectWiki": "Project wiki in AI projects (off by default): When the permission “ai.projects.wiki” is granted and the wiki is enabled for a project, the panel stores knowledge cards as Markdown files inside the project workspace (default: .singra/wiki/) and indexes their sections as meaning vectors in the panel database. Semantic search follows the same path as memory search: the local embedding model runs first, and an explicitly configured fallback provider is only contacted if the local model is missing. For simultaneous team editing, the panel temporarily bridges page content into Maunting Docs. When wiki generation or auto-update runs via a background AI worker, relevant project files and wiki pages are sent to the selected model provider under the triggering account's quota."
         }
       },
       "desktopApp": {
@@ -9974,7 +10202,9 @@
           "archiv_other": "{{count}} items could not be archived.",
           "albumPapierkorb": "The album could not be moved to the trash.",
           "rueckgaengig": "Undo did not work. You will find the items in the trash or the archive."
-        }
+        },
+        "vorschauFehlt": "Load preview",
+        "vorschauFehltLabel": "Reload preview for {{name}}"
       },
       "bearbeiten": {
         "titel": "Edit {{name}}",
@@ -10101,6 +10331,10 @@
           "visa": "Visa",
           "mastercard": "Mastercard",
           "amex": "American Express"
+        },
+        "art": {
+          "karte": "Card",
+          "konto": "Account"
         }
       },
       "autoSperreHinweis": "Automatically locks all personal and team vaults after inactivity.",
@@ -10234,7 +10468,12 @@
           "importLeer": "No new entries found in the file.",
           "importFehler": "The file could not be read.",
           "exportErfolg": "Vault export downloaded."
-        }
+        },
+        "sucheOeffnen": "Show search",
+        "sucheSchliessen": "Hide search",
+        "letzteFotos": "Recent photos",
+        "sicherheitKurz": "Security",
+        "datenlecksKurz": "Leaks"
       },
       "generator": {
         "titel": "Generate password",
@@ -13351,7 +13590,10 @@
       "unbekanntTitel": "Page unavailable",
       "unbekanntText": "{{host}} could not be loaded.",
       "schutzTitel": "Content protection isn’t ready yet",
-      "schutzText": "The browser is still reading the block lists. Reload the page in a moment."
+      "schutzText": "The browser is still reading the block lists. Reload the page in a moment.",
+      "webviewUmgebungTitel": "Browser view could not be started",
+      "webviewUmgebungText": "The page view is not responding right now. Reload the page or restart Maunting Pontis.",
+      "neustarten": "Restart browser"
     },
     "suche": {
       "feld": "Find in page",
