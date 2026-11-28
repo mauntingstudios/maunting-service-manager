@@ -56,7 +56,14 @@ from sqlalchemy.orm import Session, defer
 from database import SessionLocal
 from models import AiConversation, AiMemoryEntry, AiMessage, AiProvider, AiRun, Server, Team, User
 from models.dis_text import vorab_entschluesselt
-from services import ai_lage, ai_limit_service, ai_memory_service, ai_reasoning, permission_service
+from services import (
+    ai_lage,
+    ai_limit_service,
+    ai_memory_service,
+    ai_provider_service,
+    ai_reasoning,
+    permission_service,
+)
 from services.ai_provider_errors import AiProviderConfigurationError
 from services.ai_provider_service import (
     anbieter_ohne_auswahl,

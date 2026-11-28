@@ -535,7 +535,8 @@ pub fn beim_schliessen_auf_ui(app: &AppHandle) {
     }
     #[cfg(not(windows))]
     {
-        let mut z = app.state::<Tabs>().0.lock().unwrap();
+        let tabs = app.state::<Tabs>();
+        let mut z = tabs.0.lock().unwrap();
         z.tabs.clear();
         z.aktiv = None;
         z.split = None;
