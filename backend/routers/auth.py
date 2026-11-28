@@ -1518,8 +1518,15 @@ def delete_account(
     )
     # Der Index kann schon im Prozess liegen; dann fragt die Zeile oben den
     # Sidecar nicht. Die Adresse braucht die Loeschung danach in jedem Fall.
+    # `_predecrypted_email_pair` darf diesen Gegencheck nicht umgehen, sonst
+    # konsumiert ein fehlender Sidecar bei gecachtem User den Passkey-Nachweis.
     try:
-        _ = user.email
+        if user.email_encrypted:
+            from models.user import email_chiffrat_fuer_dis
+
+            DisClient.decrypt(email_chiffrat_fuer_dis(user.email_encrypted), aad="msm:user:email")
+        else:
+            _ = user.email
     except DisSidecarError as exc:
         raise HTTPException(
             status_code=503, detail="Die Verschlüsselung ist gerade nicht erreichbar. Bitte später erneut versuchen."

@@ -3909,6 +3909,10 @@
       "title": "Launch live preview in AI projects",
       "desc": "Start the isolated dev sandbox and live preview inside the project editor."
     },
+    "ai_projects_wiki": {
+      "title": "Use project wiki in AI projects",
+      "desc": "Create, edit, synchronize, and search wiki pages inside the project editor."
+    },
     "ai_mcp_manage": {
       "title": "Manage custom MCP servers",
       "desc": "Connect custom MCP servers (Model Context Protocol) and custom AI tools."

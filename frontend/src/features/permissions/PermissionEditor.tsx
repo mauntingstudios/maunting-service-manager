@@ -95,6 +95,7 @@ const SUBGROUPS = [
       'ai.coding.use',
       'ai.projects.manage',
       'ai.projects.preview',
+      'ai.projects.wiki',
       'ai.mcp.manage',
       'ai.docs.use',
       'ai.popups.manage',

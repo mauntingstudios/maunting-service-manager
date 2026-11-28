@@ -3909,6 +3909,10 @@
       "title": "Live-Vorschau in KI-Projekten starten",
       "desc": "Erlaubt das Starten der isolierten Dev-Sandbox und Live-Vorschau im Projekt-Editor."
     },
+    "ai_projects_wiki": {
+      "title": "Projekt-Wiki in KI-Projekten nutzen",
+      "desc": "Erlaubt das Anlegen, Bearbeiten, Synchronisieren und Durchsuchen von Wiki-Seiten im Projekt-Editor."
+    },
     "ai_mcp_manage": {
       "title": "Eigene MCP-Server verwalten",
       "desc": "Erlaubt das Einbinden benutzerdefinierter MCP-Server (Model Context Protocol) und eigener KI-Werkzeuge."

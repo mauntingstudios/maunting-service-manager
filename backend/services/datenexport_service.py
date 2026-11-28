@@ -48,6 +48,7 @@ FORMAT = "msm-datenexport-v1"
 OHNE_KONTOBEZUG: dict[str, str] = {
     "ai_memory_pflege": "Betriebsstand der naechtlichen Pflege: Bereichskennung und zwei Zeitpunkte, kein Inhalt",
     "ai_providers": "Panel-Einstellung",
+    "ai_router_configs": "Panel-Einstellung",
     "backups": "Server-Daten",
     "frontend_deployments": "Server-Daten: Build- und Deploy-Verlauf eines Frontend-Servers",
     "frontend_settings": "Server-Daten: Git-, Domain- und Build-Einstellungen eines Frontend-Servers",
@@ -138,6 +139,8 @@ AUSGESCHLOSSEN: dict[str, str] = {
     "ai_memory_themen.name_index": "Suchindex (HMAC) zum Thema",
     "ai_memory_entries.embedding_bytes": "Suchvektor, aus dem Eintrag berechnet",
     "ai_skills.embedding_json": "Suchvektor, aus dem Eintrag berechnet",
+    "ai_project_wiki_pages.content_hash": "Interner Hash",
+    "ai_project_wiki_chunks.embedding": "Suchvektor, aus dem Eintrag berechnet",
     "chat_media.ciphertext_blob": "Ende-zu-Ende verschluesselt, der Schluessel steht nur in der Nachricht",
     "vault_blobs.delete_verifier": "Hash eines Loeschschluessels",
     "hoster_identities.external_subject_hash": "Hash der Kundenkennung beim Hoster",
@@ -177,6 +180,8 @@ UNBEDENKLICH: dict[str, str] = {
     "vault_user_settings.pending_salt": "Salz einer geplanten Tresor-Umstellung, ohne Master-Passwort wertlos",
     "vault_user_settings.old_salt": "Salz der frueheren Tresor-Ableitung, ohne Master-Passwort wertlos",
     "ai_mcp_servers.auth_token_hint": "Maske, verraet das Token nicht",
+    "ai_mcp_servers.auth_mode": "Art der Anmeldung am MCP-Server, kein Geheimnis",
+    "ai_mcp_servers.oauth_token_endpoint": "OAuth-Token-Endpunkt des MCP-Servers, kein Geheimnis",
     "ai_projects.git_credential_id": "Verweis auf user_credentials",
     "chat_group_configs.blob": "Gruppenzustand, mit dem Gruppenschluessel verschluesselt",
     "chat_group_infos.blob": "Gruppeninfo, mit dem Gruppenschluessel verschluesselt",
@@ -185,6 +190,7 @@ UNBEDENKLICH: dict[str, str] = {
     "desktop_jobs.device_family": "Welches Geraet den Auftrag bekam",
     "ai_memory_entries.embedding_model": "Name des Modells",
     "ai_skills.embedding_model": "Name des Modells",
+    "ai_project_wiki_chunks.embedding_model": "Name des Modells",
 }
 
 #: Verschluesselte Text-Spalten mit AAD je Zeile. Die AAD steht ueberall so,
