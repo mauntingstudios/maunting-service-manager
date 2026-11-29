@@ -4,7 +4,7 @@
 // Assets aendern (neue JS-Bundles, neue Icons, ...). Sonst liefert der SW
 // nach einem Deploy die alten Bundles aus dem Cache und der Browser sieht
 // den neuen Code nicht.
-const CACHE_NAME = 'msm-v10';
+const CACHE_NAME = 'msm-v11';
 const STATIC_ASSETS = [
   '/',
   '/manifest.json',
