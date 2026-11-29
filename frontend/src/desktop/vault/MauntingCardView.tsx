@@ -333,10 +333,10 @@ export function MauntingCard({
             <div
               className="absolute aspect-square flex items-center justify-center pointer-events-none"
               style={{
-                left: '14.98%',
-                top: '45.96%',
+                left: '14.90%',
+                top: '46.10%',
                 transform: 'translate(-50%, -50%)',
-                width: '17.5%',
+                width: '17.4%',
               }}
             >
               <Avatar
@@ -351,11 +351,11 @@ export function MauntingCard({
             <div
               className="absolute flex items-center justify-center px-2 text-center pointer-events-none"
               style={{
-                left: '24.75%',
-                top: '70.00%',
+                left: '24.76%',
+                top: '69.95%',
                 transform: 'translate(-50%, -50%)',
                 width: '39.0%',
-                height: '8.5%',
+                height: '8.4%',
               }}
             >
               <span className="font-sans text-xs sm:text-sm md:text-base font-bold tracking-wider text-white truncate drop-shadow-[0_1px_3px_rgba(0,0,0,0.9)]">
@@ -401,14 +401,14 @@ export function MauntingCard({
             <div
               className="absolute flex items-center justify-center text-center pointer-events-none px-4"
               style={{
-                left: '51.55%',
-                top: '45.00%',
+                left: '51.46%',
+                top: '44.95%',
                 transform: 'translate(-50%, -50%)',
-                width: '52.5%',
-                height: '14.5%',
+                width: '51.5%',
+                height: '14.0%',
               }}
             >
-              <span className="font-mono text-xs sm:text-[13px] md:text-[14px] font-bold tracking-normal sm:tracking-wide text-black drop-shadow-[0_1px_2px_rgba(255,255,255,0.7)] leading-none whitespace-nowrap select-all">
+              <span className="font-mono text-xs sm:text-[13px] md:text-[14px] font-bold tracking-normal sm:tracking-wide text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.85)] leading-none whitespace-nowrap select-all">
                 {cardNumber}
               </span>
             </div>
