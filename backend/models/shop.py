@@ -185,6 +185,11 @@ class ShopOrder(Base):
             "billing_mode IN ('prepaid', 'subscription', 'lifetime')",
             name="ck_shop_orders_billing_mode",
         ),
+        UniqueConstraint(
+            "user_id",
+            "idempotency_key",
+            name="uq_shop_orders_user_idempotency",
+        ),
         Index("ix_shop_orders_user_created", "user_id", "created_at"),
     )
 
@@ -242,6 +247,7 @@ class ShopOrder(Base):
         String(24), default="demo", nullable=False
     )
     payment_reference: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    idempotency_key: Mapped[str | None] = mapped_column(String(128), nullable=True)
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_now, nullable=False
@@ -568,7 +574,7 @@ class ShopEntitlement(Base):
             name="ck_shop_entitlements_provisioning_status",
         ),
         CheckConstraint(
-            "purge_reason IS NULL OR purge_reason IN ('voluntary_cancel', 'unpaid', 'refund')",
+            "purge_reason IS NULL OR purge_reason IN ('voluntary_cancel', 'unpaid', 'refund', 'dispute_lost')",
             name="ck_shop_entitlements_purge_reason",
         ),
         CheckConstraint(
@@ -672,6 +678,9 @@ class ShopInvoice(Base):
     __tablename__ = "shop_invoices"
     __table_args__ = (
         UniqueConstraint("number", name="uq_shop_invoices_number"),
+        UniqueConstraint(
+            "stripe_invoice_id", name="uq_shop_invoices_stripe_invoice_id"
+        ),
         CheckConstraint(
             "type IN ('invoice', 'credit_note')", name="ck_shop_invoices_type"
         ),
@@ -687,6 +696,9 @@ class ShopInvoice(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     number: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    stripe_invoice_id: Mapped[str | None] = mapped_column(
+        String(128), nullable=True
+    )
     order_id: Mapped[int] = mapped_column(
         Integer,
         ForeignKey("shop_orders.id", ondelete="RESTRICT"),

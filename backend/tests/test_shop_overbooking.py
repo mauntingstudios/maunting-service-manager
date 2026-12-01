@@ -6,19 +6,21 @@ import itertools
 import logging
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
 from config import settings
-from models import Node, Server, ShopEntitlement, ShopPlan, User
+from models import Node, Server, ShopEntitlement, ShopOrder, ShopPlan, ShopSubscription, User
 from services import (
     node_placement_service,
     shop_catalog_service,
     shop_fulfillment_service,
     shop_lifecycle_settings_service,
+    shop_order_service,
+    stripe_settings_service,
 )
 from schemas.shop import ShopPlanWrite
 
@@ -290,3 +292,170 @@ def test_sync_order_entitlements_provisions_server_with_overbooking_enabled(
 
     server = db.query(Server).filter(Server.id == ent.server_id).one()
     assert server.node_id == full_node.id
+
+
+def test_reserved_shop_resources_prevent_capacity_overbooking(
+    client: TestClient,
+    db: Session,
+    owner_user: User,
+    user_cookies: dict,
+    monkeypatch,
+    tmp_path: Path,
+) -> None:
+    """Offene/bezahlte unprovisionierte Shop-Reservierungen zaehlen in evaluate_node_capacity mit."""
+    _patch_provisioning_runtime(monkeypatch, tmp_path)
+    shop_lifecycle_settings_service.update({"shop_allow_overbooking": False}, db=db)
+
+    node = Node(
+        name=f"Reserve-Node-{uuid4().hex[:6]}",
+        host="10.10.0.2",
+        auth_token_enc="dummy-token",
+        is_local=True,
+        status="online",
+        ram_total=6144,
+        cpu_total=4.0,
+        shop_enabled=True,
+    )
+    db.add(node)
+    db.commit()
+    db.refresh(node)
+
+    plan = shop_catalog_service.create_plan(
+        db,
+        ShopPlanWrite(
+            game_type="palworld",
+            name=f"Reserve Plan {uuid4().hex[:6]}",
+            price_cents=999,
+            currency="EUR",
+            billing_interval="month",
+            tax_rate_percent=19,
+            ram_included_mb=3072,
+            ram_max_mb=4096,
+            ram_step_mb=1024,
+            price_per_ram_step_cents=100,
+            cpu_included=2,
+            cpu_max=4,
+            cpu_step=1,
+            price_per_cpu_step_cents=100,
+            slots_included=8,
+            slots_max=32,
+            slots_step=1,
+            price_per_slot_step_cents=20,
+            node_id=node.id,
+            artwork_mode="none",
+            active=True,
+        ),
+        actor_id=owner_user.id,
+    )
+
+    first_res = client.post(
+        "/api/shop/orders",
+        json={"plan_id": plan.id, "ram_mb": 3072, "cpu": 2, "slots": 8, "months": 1},
+        cookies=user_cookies,
+        headers=_csrf_headers(user_cookies),
+    )
+    assert first_res.status_code == 200, first_res.text
+    first_order = db.query(ShopOrder).filter(ShopOrder.id == first_res.json()["id"]).one()
+    first_order.payment_provider = "stripe"
+    first_order.payment_reference = f"cs_res_{uuid4().hex[:8]}"
+    db.commit()
+
+    cap = node_placement_service.evaluate_node_capacity(
+        db, node, ram_mb=3072, cpu_percent=200
+    )
+    assert cap.fits is False
+    assert cap.reason == "insufficient_node_ram"
+
+
+def test_external_fulfillment_hard_capacity_failure_auto_refunds_and_cancels(
+    client: TestClient,
+    db: Session,
+    owner_user: User,
+    user_cookies: dict,
+    monkeypatch,
+    tmp_path: Path,
+) -> None:
+    """Scheitert Provisionierung nach Stripe-Zahlung hart an Kapazitaet, wird erstattet und Abo gekuendigt."""
+    _patch_provisioning_runtime(monkeypatch, tmp_path)
+    shop_lifecycle_settings_service.update({"shop_allow_overbooking": True}, db=db)
+    stripe_settings_service.set_secret_key("sk_test_overbook_refund")
+
+    node = Node(
+        name=f"Full-Node-{uuid4().hex[:6]}",
+        host="10.10.0.3",
+        auth_token_enc="dummy-token",
+        is_local=True,
+        status="online",
+        ram_total=1024,
+        cpu_total=1.0,
+        shop_enabled=True,
+    )
+    db.add(node)
+    db.commit()
+    db.refresh(node)
+
+    plan = shop_catalog_service.create_plan(
+        db,
+        ShopPlanWrite(
+            game_type="palworld",
+            name=f"NoCap Plan {uuid4().hex[:6]}",
+            price_cents=999,
+            currency="EUR",
+            billing_interval="month",
+            tax_rate_percent=19,
+            ram_included_mb=2048,
+            ram_max_mb=4096,
+            ram_step_mb=1024,
+            price_per_ram_step_cents=100,
+            cpu_included=2,
+            cpu_max=4,
+            cpu_step=1,
+            price_per_cpu_step_cents=100,
+            slots_included=8,
+            slots_max=32,
+            slots_step=1,
+            price_per_slot_step_cents=20,
+            node_id=None,
+            artwork_mode="none",
+            active=True,
+        ),
+        actor_id=owner_user.id,
+    )
+
+    order_res = client.post(
+        "/api/shop/orders",
+        json={"plan_id": plan.id, "ram_mb": 2048, "cpu": 2, "slots": 8, "months": 1},
+        cookies=user_cookies,
+        headers=_csrf_headers(user_cookies),
+    )
+    assert order_res.status_code == 200, order_res.text
+    order = db.query(ShopOrder).filter(ShopOrder.id == order_res.json()["id"]).one()
+    shop_order_service.apply_payment(
+        db, order, provider="stripe", reference="pi_cap_fail_1", origin="external"
+    )
+    sub = db.query(ShopSubscription).filter(ShopSubscription.order_id == order.id).one()
+    sub.provider_reference = "sub_cap_fail_1"
+    db.commit()
+
+    shop_lifecycle_settings_service.update({"shop_allow_overbooking": False}, db=db)
+
+    refund_calls: list[dict] = []
+    cancel_calls: list[str] = []
+
+    with (
+        patch(
+            "services.stripe_service.create_refund",
+            side_effect=lambda pi, **kw: refund_calls.append({"pi": pi, **kw}) or {"id": "re_cap_1"},
+        ),
+        patch(
+            "services.stripe_service.cancel_subscription_immediately",
+            side_effect=lambda sub_id: cancel_calls.append(sub_id) or {"id": sub_id, "status": "canceled"},
+        ),
+    ):
+        shop_fulfillment_service.sync_order_entitlements(db, order.id, origin="external")
+
+    db.expire_all()
+    refreshed = db.query(ShopOrder).filter(ShopOrder.id == order.id).one()
+    assert refund_calls and refund_calls[0]["pi"] == "pi_cap_fail_1"
+    assert cancel_calls == ["sub_cap_fail_1"]
+    assert refreshed.status == "refunded"

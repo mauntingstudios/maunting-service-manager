@@ -155,7 +155,9 @@ def _buyer_complete(order: ShopOrder) -> bool:
     )
 
 
-def _lines_from_order(db: Session, order: ShopOrder) -> list[ShopInvoiceLine]:
+def _lines_from_order(
+    db: Session, order: ShopOrder, *, small_business: bool = False
+) -> list[ShopInvoiceLine]:
     artikel = (
         db.query(ShopOrderItem)
         .filter(ShopOrderItem.order_id == order.id)
@@ -164,8 +166,9 @@ def _lines_from_order(db: Session, order: ShopOrder) -> list[ShopInvoiceLine]:
     )
     order_days = getattr(order, "duration_days", None)
     zeilen: list[ShopInvoiceLine] = []
+    target_net_total = order.gross_cents if small_business else order.net_cents
     for position, item in enumerate(artikel, start=1):
-        satz = item.tax_rate_percent
+        satz = 0 if small_business else item.tax_rate_percent
         netto = (
             round(item.gross_cents * 100 / (100 + satz)) if satz else item.gross_cents
         )
@@ -185,41 +188,36 @@ def _lines_from_order(db: Session, order: ShopOrder) -> list[ShopInvoiceLine]:
             )
         )
     summe = sum(zeile.line_net_cents for zeile in zeilen)
-    if zeilen and summe != order.net_cents:
+    if zeilen and summe != target_net_total:
         # Rundungsrest dem letzten Posten zuordnen, damit die Belegsumme
         # exakt dem belasteten Betrag entspricht.
         letzte = zeilen[-1]
-        letzte.line_net_cents += order.net_cents - summe
+        letzte.line_net_cents += target_net_total - summe
     return zeilen
 
 
-def ensure_invoice_for_order(db: Session, order: ShopOrder) -> ShopInvoice | None:
-    """Stellt die Rechnung einmalig aus; None, wenn Angaben fehlen."""
-    locked_order = (
-        db.query(ShopOrder)
-        .filter(ShopOrder.id == order.id)
-        .with_for_update()
-        .first()
-    )
-    if locked_order is not None:
-        order = locked_order
-    vorhanden = (
-        db.query(ShopInvoice).filter(ShopInvoice.order_id == order.id).first()
-    )
-    if vorhanden is not None:
-        return vorhanden
-    if not shop_seller_settings_service.is_complete():
-        return None
-    if not _buyer_complete(order):
-        return None
-
-    seller = shop_seller_settings_service.read()
+def _build_and_store_invoice(
+    db: Session,
+    *,
+    order: ShopOrder,
+    seller: dict,
+    net_cents: int,
+    tax_cents: int,
+    gross_cents: int,
+    zeilen: list[ShopInvoiceLine],
+    stripe_invoice_id: str | None = None,
+) -> ShopInvoice:
     jetzt = _now()
     tage = int(seller["payment_terms_days"])
     nummer = _naechste_nummer(db, jetzt.year, str(seller["invoice_prefix"]))
+    small_business = bool(seller["small_business"])
+    if small_business:
+        net_cents = gross_cents
+        tax_cents = 0
 
     rechnung = ShopInvoice(
         number=nummer,
+        stripe_invoice_id=stripe_invoice_id,
         order_id=order.id,
         user_id=order.user_id,
         type="invoice",
@@ -239,23 +237,21 @@ def ensure_invoice_for_order(db: Session, order: ShopOrder) -> ShopInvoice | Non
         seller_tax_number=str(seller["tax_number"]) or None,
         seller_iban=str(seller["iban"]) or None,
         seller_bic=str(seller["bic"]) or None,
-        small_business=bool(seller["small_business"]),
+        small_business=small_business,
         buyer_name=order.buyer_name or "",
         buyer_street=order.buyer_street or "",
         buyer_postal_code=order.buyer_postal_code or "",
         buyer_city=order.buyer_city or "",
         buyer_country=order.buyer_country or "",
         buyer_email=order.buyer_email or "",
-        net_cents=order.net_cents,
-        tax_cents=order.tax_cents,
-        gross_cents=order.gross_cents,
+        net_cents=net_cents,
+        tax_cents=tax_cents,
+        gross_cents=gross_cents,
         xml_text="",
         xml_sha256="",
         pdf_bytes=b"",
         pdf_sha256="",
     )
-
-    zeilen = _lines_from_order(db, order)
 
     xml_text = shop_invoice_xml.build_xrechnung_xml(rechnung, zeilen)
     rechnung.xml_text = xml_text
@@ -273,6 +269,106 @@ def ensure_invoice_for_order(db: Session, order: ShopOrder) -> ShopInvoice | Non
     db.flush()
     _queue_invoice_email_after_commit(db, rechnung, order.number)
     return rechnung
+
+
+def ensure_invoice_for_order(db: Session, order: ShopOrder) -> ShopInvoice | None:
+    """Stellt die Erstrechnung einmalig aus; None, wenn Angaben fehlen."""
+    locked_order = (
+        db.query(ShopOrder)
+        .filter(ShopOrder.id == order.id)
+        .with_for_update()
+        .first()
+    )
+    if locked_order is not None:
+        order = locked_order
+    vorhanden = (
+        db.query(ShopInvoice)
+        .filter(
+            ShopInvoice.order_id == order.id,
+            ShopInvoice.type == "invoice",
+            ShopInvoice.stripe_invoice_id.is_(None),
+        )
+        .first()
+    )
+    if vorhanden is not None:
+        return vorhanden
+    if not shop_seller_settings_service.is_complete():
+        return None
+    if not _buyer_complete(order):
+        return None
+
+    seller = shop_seller_settings_service.read()
+    small_business = bool(seller["small_business"])
+    zeilen = _lines_from_order(db, order, small_business=small_business)
+    return _build_and_store_invoice(
+        db,
+        order=order,
+        seller=seller,
+        net_cents=order.net_cents,
+        tax_cents=order.tax_cents,
+        gross_cents=order.gross_cents,
+        zeilen=zeilen,
+    )
+
+
+def ensure_renewal_invoice_for_stripe_invoice(
+    db: Session, order: ShopOrder, stripe_invoice: dict
+) -> ShopInvoice | None:
+    """Stellt fuer eine bezahlte Stripe-Abo-Folgerechnung einmalig eine Rechnung aus."""
+    stripe_inv_id = str(stripe_invoice.get("id") or "").strip()
+    if not stripe_inv_id:
+        return None
+    vorhanden = (
+        db.query(ShopInvoice)
+        .filter(ShopInvoice.stripe_invoice_id == stripe_inv_id)
+        .first()
+    )
+    if vorhanden is not None:
+        return vorhanden
+    if not shop_seller_settings_service.is_complete():
+        return None
+    if not _buyer_complete(order):
+        return None
+
+    raw_paid = stripe_invoice.get("amount_paid")
+    gross_cents = int(raw_paid) if isinstance(raw_paid, int) and raw_paid > 0 else order.gross_cents
+    if gross_cents <= 0:
+        return None
+
+    seller = shop_seller_settings_service.read()
+    small_business = bool(seller["small_business"])
+    item0 = (
+        db.query(ShopOrderItem)
+        .filter(ShopOrderItem.order_id == order.id)
+        .order_by(ShopOrderItem.id.asc())
+        .first()
+    )
+    tax_rate = 0 if small_business else (int(item0.tax_rate_percent) if item0 is not None else 19)
+    net_cents = round(gross_cents * 100 / (100 + tax_rate)) if tax_rate else gross_cents
+    tax_cents = gross_cents - net_cents
+    desc = f"{item0.name} (Abo-Verlaengerung)" if item0 is not None else f"{order.number} (Abo-Verlaengerung)"
+    zeilen = [
+        ShopInvoiceLine(
+            position=1,
+            description=desc[:255],
+            quantity=1,
+            unit_code="C62",
+            unit_price_cents=net_cents,
+            line_net_cents=net_cents,
+            tax_rate_percent=tax_rate,
+            tax_category="E" if tax_rate == 0 else "S",
+        )
+    ]
+    return _build_and_store_invoice(
+        db,
+        order=order,
+        seller=seller,
+        net_cents=net_cents,
+        tax_cents=tax_cents,
+        gross_cents=gross_cents,
+        zeilen=zeilen,
+        stripe_invoice_id=stripe_inv_id[:128],
+    )
 
 
 def _queue_invoice_email_after_commit(

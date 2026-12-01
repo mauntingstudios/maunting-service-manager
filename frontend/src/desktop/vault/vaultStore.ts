@@ -1459,6 +1459,7 @@ export const useVaultStore = create<VaultState>((set, get) => {
 
       // KDF-Salt und Bucket lokal sichern
       if (typeof localStorage !== 'undefined') {
+        if (konto !== null) localStorage.setItem(VAULT_KONTO_KEY, String(konto))
         localStorage.setItem(VAULT_SERVER_BUCKET_KEY, bucketId)
         localStorage.setItem(VAULT_SETUP_DONE_KEY, 'true')
         localStorage.setItem(VAULT_KDF_VERSION_KEY, String(kdfVersion))
@@ -2823,7 +2824,6 @@ export async function kennungenDesKontos(konto: number | null): Promise<void> {
   if (konto === null || typeof localStorage === 'undefined') return
   const inhaber = localStorage.getItem(VAULT_KONTO_KEY)
   if (inhaber === String(konto)) return
-  sitzungsEpoche += 1
   const lokalerBucket = localStorage.getItem(VAULT_SERVER_BUCKET_KEY)
   const hatAngaben = lokalerBucket !== null
     || localStorage.getItem(VAULT_SALT_KEY) !== null
@@ -2846,6 +2846,7 @@ export async function kennungenDesKontos(konto: number | null): Promise<void> {
   }
   localStorage.setItem(VAULT_KONTO_KEY, String(konto))
   if (fremd || !lokalerBucket) {
+    sitzungsEpoche += 1
     lokaleKennungenLoeschen()
     useVaultStore.getState().lock()
     useVaultStore.setState({ isInitialized: false, isBiometricsEnabled: false, failedUnlockAttempts: 0, lockedUntilMs: 0, kdfVersion: 1 })

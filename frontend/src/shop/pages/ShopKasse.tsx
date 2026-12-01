@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { ArrowLeft, ExternalLink, LogIn, ShieldCheck, UserPlus } from 'lucide-react'
 import { Badge, Button, Dropdown, Spinner, Zustandsflaeche } from '@maunting/ui'
 import {
+  createIdempotencyKey,
   shopCatalogApi,
   shopOrderApi,
   type ShopCouponPreviewResponse,
@@ -64,6 +65,7 @@ export function ShopKasse() {
   const [fehler, setFehler] = useState('')
   const [busy, setBusy] = useState(false)
   const submittingRef = useRef(false)
+  const orderIdempotencyKeyRef = useRef<string | null>(null)
   const [erfolg, setErfolg] = useState<string | null>(null)
   const [publicPolicy, setPublicPolicy] = useState<ShopPublicPolicyDto | null>(null)
   const [captchaToken, setCaptchaToken] = useState('')
@@ -142,6 +144,24 @@ export function ShopKasse() {
       aktiv = false
     }
   }, [queryCoupon, basisSumme, istAddon, ausgewaehlt?.plan.id, t])
+
+  useEffect(() => {
+    orderIdempotencyKeyRef.current = null
+  }, [
+    istAddon,
+    addon?.id,
+    addonMonate,
+    ausgewaehlt?.plan.id,
+    konfiguration?.ramGb,
+    konfiguration?.cpu,
+    konfiguration?.slots,
+    konfiguration?.diskGb,
+    konfiguration?.laufzeitMonate,
+    konfiguration?.laufzeitTage,
+    konfiguration?.abrechnungsModus,
+    konfiguration?.preferredNodeId,
+    gutscheinVorschau?.code,
+  ])
 
   const hatProdukt = istAddon ? Boolean(addon) : Boolean(spiel && konfiguration)
 
@@ -230,8 +250,10 @@ export function ShopKasse() {
     submittingRef.current = true
     setFehler('')
     setBusy(true)
+    let redirected = false
 
     try {
+      const idempotencyKey = (orderIdempotencyKeyRef.current ??= createIdempotencyKey())
       const billingMode = istAddon ? 'prepaid' : (konfiguration!.abrechnungsModus ?? 'prepaid')
       const hatKurzzeit =
         !istAddon &&
@@ -272,6 +294,7 @@ export function ShopKasse() {
                 ? { preferred_node_id: konfiguration!.preferredNodeId }
                 : {}),
             },
+        { idempotencyKey },
       )
 
       try {
@@ -282,6 +305,7 @@ export function ShopKasse() {
         if (!isSafeHttpUrl(stripe.checkout_url)) {
           throw new SanitizedApiError(t('shop.kasse.fehler'), { status: 502 })
         }
+        redirected = true
         window.location.assign(stripe.checkout_url)
         return
       } catch (error) {
@@ -290,6 +314,7 @@ export function ShopKasse() {
         }
       }
       const bezahlt = await shopOrderApi.payDemo(order.id)
+      orderIdempotencyKeyRef.current = null
       setErfolg(bezahlt.number)
     } catch (err) {
       still(err, 'shopKasse.absenden')
@@ -299,8 +324,10 @@ export function ShopKasse() {
       }
       setFehler(err instanceof SanitizedApiError ? err.message : t('shop.kasse.fehler'))
     } finally {
-      submittingRef.current = false
-      setBusy(false)
+      if (!redirected) {
+        submittingRef.current = false
+        setBusy(false)
+      }
     }
   }
 

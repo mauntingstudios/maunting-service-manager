@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
+from sqlalchemy.orm import Session
+
+from models import ShopCoupon, ShopOrder, ShopSubscription
+from services import lifecycle_purge_service, shop_coupon_service, stripe_service
 
 
 def _plan_payload(**overrides) -> dict:
@@ -201,3 +206,146 @@ class TestShopOrders:
 
         fremde = client.get("/api/shop/orders", cookies=owner_cookies).json()
         assert fremde == []
+
+    def test_billing_mode_validation_and_manual_prepaid_expiry(
+        self, client: TestClient, db: Session, owner_cookies: dict, csrf_token: str,
+        user_cookies: dict, user_csrf_token: str,
+    ):
+        plan = _create_plan(client, owner_cookies, csrf_token)
+
+        # Explizites subscription mit > 1 Monat wird abgelehnt (422).
+        bad = _order(
+            client, user_cookies, user_csrf_token, plan["id"],
+            months=3, billing_mode="subscription",
+        )
+        assert bad.status_code == 422
+
+        # Weggelassenes billing_mode bei months=3 normalisiert auf prepaid.
+        norm = _order(
+            client, user_cookies, user_csrf_token, plan["id"], months=3,
+        )
+        assert norm.status_code == 200, norm.text
+        assert norm.json()["billing_mode"] == "prepaid"
+        user_id = db.query(ShopOrder).filter(ShopOrder.id == norm.json()["id"]).one().user_id
+
+        # Manuelle Admin-Bestellung legt Prepaid-Abo an und laeuft nach Fristablauf aus.
+        manual = client.post(
+            "/api/shop/admin/orders",
+            cookies=owner_cookies,
+            headers={"X-CSRF-Token": csrf_token},
+            json={
+                "user_id": user_id,
+                "plan_id": plan["id"],
+                "months": 1,
+                "mark_paid": True,
+            },
+        )
+        assert manual.status_code == 200, manual.text
+        m_data = manual.json()
+        assert m_data["billing_mode"] == "prepaid"
+        sub = db.query(ShopSubscription).filter(ShopSubscription.order_id == m_data["id"]).one()
+        assert sub.billing_mode == "prepaid"
+        assert sub.provider_reference is None
+        sub.current_period_end = datetime.now(timezone.utc) - timedelta(minutes=5)
+        db.commit()
+
+        expired = lifecycle_purge_service.expire_due_prepaid_subscriptions(db)
+        assert expired >= 1
+        db.expire_all()
+        assert db.query(ShopSubscription).filter(ShopSubscription.id == sub.id).one().status == "cancelled"
+
+    def test_extend_idempotency_key_and_provisioning_status(
+        self, client: TestClient, owner_cookies: dict, csrf_token: str,
+        user_cookies: dict, user_csrf_token: str,
+    ):
+        plan = _create_plan(client, owner_cookies, csrf_token)
+        order = client.post(
+            "/api/shop/orders",
+            cookies=user_cookies,
+            headers={"X-CSRF-Token": user_csrf_token, "Idempotency-Key": "ord-idem-1"},
+            json={"plan_id": plan["id"], "months": 1, "billing_mode": "prepaid"},
+        )
+        assert order.status_code == 200, order.text
+        paid = client.post(
+            f"/api/shop/orders/{order.json()['id']}/demo-pay",
+            cookies=user_cookies,
+            headers={"X-CSRF-Token": user_csrf_token},
+        )
+        assert paid.status_code == 200
+        assert "provisioning_status" in paid.json()
+
+        sub_id = client.get("/api/shop/subscriptions", cookies=user_cookies).json()[0]["id"]
+        ext1 = client.post(
+            f"/api/shop/subscriptions/{sub_id}/extend",
+            cookies=user_cookies,
+            headers={"X-CSRF-Token": user_csrf_token, "Idempotency-Key": "ext-idem-1"},
+            json={"months": 1},
+        )
+        ext2 = client.post(
+            f"/api/shop/subscriptions/{sub_id}/extend",
+            cookies=user_cookies,
+            headers={"X-CSRF-Token": user_csrf_token, "Idempotency-Key": "ext-idem-1"},
+            json={"months": 1},
+        )
+        assert ext1.status_code == 200 and ext2.status_code == 200
+        assert ext1.json()["id"] == ext2.json()["id"]
+
+    def test_coupon_half_up_rounding_pending_reservation_and_stripe_resync(
+        self, client: TestClient, db: Session, owner_cookies: dict, csrf_token: str,
+        user_cookies: dict, user_csrf_token: str,
+    ):
+        # 990 * 15% = 148.5 -> Half-Up 149 Cent (nicht 148 Banker's Rounding).
+        plan = _create_plan(client, owner_cookies, csrf_token, price_cents=990)
+        coupon_res = client.post(
+            "/api/shop/coupons",
+            cookies=owner_cookies,
+            headers={"X-CSRF-Token": csrf_token},
+            json={
+                "code": "HALFUP15",
+                "name": "Half Up",
+                "discount_type": "percent",
+                "discount_value": 15,
+                "max_redemptions": 1,
+            },
+        )
+        assert coupon_res.status_code == 200, coupon_res.text
+        cid = coupon_res.json()["id"]
+
+        o1 = _order(client, user_cookies, user_csrf_token, plan["id"], coupon_code="HALFUP15")
+        assert o1.status_code == 200, o1.text
+        assert o1.json()["coupon_discount_cents"] == 149
+
+        # Offene Bestellung reserviert den letzten Einloese-Slot (max_redemptions=1).
+        o2 = _order(client, user_cookies, user_csrf_token, plan["id"], coupon_code="HALFUP15")
+        assert o2.status_code == 422
+
+        # Coupon-Aenderung re-synct zu Stripe, wenn ein Promotion Code existiert.
+        coupon_row = db.query(ShopCoupon).filter(ShopCoupon.id == cid).one()
+        coupon_row.stripe_promotion_code_id = "promo_old_1"
+        coupon_row.stripe_coupon_id = "coup_old_1"
+        db.commit()
+
+        called: list[str] = []
+
+        def fake_post(path, form, secret, **_kwargs):
+            called.append(path)
+            if path == "/coupons":
+                return {"id": "coup_new_2"}
+            if path == "/promotion_codes":
+                return {"id": "promo_new_2"}
+            return {"id": "promo_old_1", "active": False}
+
+        from services import stripe_settings_service
+        from unittest.mock import patch
+
+        stripe_settings_service.set_secret_key("sk_test_coupon_resync")
+        with patch("services.stripe_service._post_form", side_effect=fake_post):
+            upd = client.patch(
+                f"/api/shop/coupons/{cid}",
+                cookies=owner_cookies,
+                headers={"X-CSRF-Token": csrf_token},
+                json={"discount_value": 20},
+            )
+        assert upd.status_code == 200, upd.text
+        assert upd.json()["stripe_promotion_code_id"] == "promo_new_2"
+        assert "/coupons" in called and "/promotion_codes" in called

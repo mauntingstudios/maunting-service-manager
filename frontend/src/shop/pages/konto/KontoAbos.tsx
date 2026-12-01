@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import {
@@ -15,6 +15,7 @@ import {
 } from '@maunting/ui'
 import { SanitizedApiError } from '@/api/client'
 import {
+  createIdempotencyKey,
   shopCatalogApi,
   type ShortDurationDays,
   type ShopPublicPolicyDto,
@@ -41,6 +42,8 @@ export function KontoAbos() {
   const [purgeConfirmName, setPurgeConfirmName] = useState('')
   const [laufendPurgeId, setLaufendPurgeId] = useState<string | null>(null)
   const [extendingAboId, setExtendingAboId] = useState<string | null>(null)
+  const extendingRef = useRef(false)
+  const extendKeyRef = useRef<{ sig: string; key: string } | null>(null)
   const [extendDialogAboId, setExtendDialogAboId] = useState<string | null>(null)
   const [publicPolicy, setPublicPolicy] = useState<ShopPublicPolicyDto | null>(null)
   const [verlaengertInfo, setVerlaengertInfo] = useState<string | null>(null)
@@ -94,22 +97,34 @@ export function KontoAbos() {
     months: 1 | 3 | 12 = 1,
     durationDays?: ShortDurationDays | null,
   ) {
-    if (!shopApi.extendSubscription || extendingAboId) return
+    if (!shopApi.extendSubscription || extendingRef.current || extendingAboId) return
+    extendingRef.current = true
     setFehler(null)
     setVerlaengertInfo(null)
     setExtendingAboId(abo.id)
+    let redirected = false
     try {
-      const ergebnis =
-        durationDays != null
-          ? await shopApi.extendSubscription(abo.id, 1, durationDays)
-          : await shopApi.extendSubscription(abo.id, months)
+      const effectiveMonths = durationDays != null ? 1 : months
+      const sig = `${abo.id}:${effectiveMonths}:${durationDays ?? ''}`
+      if (extendKeyRef.current?.sig !== sig) {
+        extendKeyRef.current = { sig, key: createIdempotencyKey() }
+      }
+      const idempotencyKey = extendKeyRef.current.key
+      const ergebnis = await shopApi.extendSubscription(
+        abo.id,
+        effectiveMonths,
+        durationDays ?? undefined,
+        { idempotencyKey },
+      )
       if (ergebnis.checkoutUrl) {
         if (!isSafeHttpUrl(ergebnis.checkoutUrl)) {
           throw new SanitizedApiError(t('shop.konto.abos.verlaengernFehler'), { status: 502 })
         }
+        redirected = true
         window.location.assign(ergebnis.checkoutUrl)
         return
       }
+      extendKeyRef.current = null
       await neuladen()
       setExtendDialogAboId(null)
       setVerlaengertInfo(
@@ -124,7 +139,10 @@ export function KontoAbos() {
           : t('shop.konto.abos.verlaengernFehler'),
       )
     } finally {
-      setExtendingAboId(null)
+      if (!redirected) {
+        extendingRef.current = false
+        setExtendingAboId(null)
+      }
     }
   }
 

@@ -228,7 +228,14 @@ describe('lokaleVersiegelung', () => {
             if (platte.has(schluessel)) {
               req.error = Object.assign(new Error('ConstraintError'), { name: 'ConstraintError' })
               let prevented = false
-              req.onerror?.({ preventDefault: () => { prevented = true } })
+              let stopped = false
+              req.onerror?.({
+                preventDefault: () => { prevented = true },
+                stopPropagation: () => { stopped = true },
+              })
+              if (!stopped) {
+                tx.onerror?.()
+              }
               if (prevented) tx.oncomplete?.()
               else tx.onabort?.()
             } else {

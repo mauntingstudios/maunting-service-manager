@@ -18,6 +18,7 @@ from services.node_capacity import (
     sum_allocated_cpu_percent,
     sum_allocated_disk_gb,
     sum_allocated_ram_mb,
+    sum_reserved_shop_resources,
 )
 
 OFFLINE_NODE_STATUSES = frozenset(
@@ -82,13 +83,14 @@ def evaluate_node_capacity(
             headroom_score=0.0,
         )
 
+    res_ram, res_cpu, res_disk = sum_reserved_shop_resources(db, node.id)
     ratios: list[float] = []
 
     remaining_ram: int | None = None
     total_ram = normalize_ram_mb(node.ram_total)
     if total_ram is not None:
         max_allocatable_ram = max(0, total_ram - _reserved_ram_mb())
-        used_ram = sum_allocated_ram_mb(db, node.id)
+        used_ram = sum_allocated_ram_mb(db, node.id) + res_ram
         remaining_ram = max(0, max_allocatable_ram - max(0, used_ram))
         if max_allocatable_ram > 0:
             ratios.append(remaining_ram / max_allocatable_ram)
@@ -98,7 +100,7 @@ def evaluate_node_capacity(
     remaining_cpu: int | None = None
     if node.cpu_total is not None and float(node.cpu_total) > 0:
         effective_cpu_overcommit = node_cpu_overcommit_factor(node, cpu_overcommit_factor)
-        used_cpu = sum_allocated_cpu_percent(db, node.id)
+        used_cpu = sum_allocated_cpu_percent(db, node.id) + res_cpu
         remaining_cpu = allocatable_cpu_percent(
             node, used_cpu, overcommit_factor=effective_cpu_overcommit
         )
@@ -110,7 +112,7 @@ def evaluate_node_capacity(
 
     remaining_disk: int | None = None
     if node.disk_total is not None:
-        used_disk = sum_allocated_disk_gb(db, node.id)
+        used_disk = sum_allocated_disk_gb(db, node.id) + res_disk
         remaining_disk = allocatable_disk_gb(node, used_disk)
         try:
             total_disk_gb = max(0, int(node.disk_total) // 1024)

@@ -217,15 +217,19 @@ async function ladeOderErzeugeWebSiegelSchluessel(kontoId: number, erzeugen: boo
       const tx = db.transaction(IDB_GERAETE_SIEGEL_STORE, 'readwrite')
       let warKollision = false
       const req = tx.objectStore(IDB_GERAETE_SIEGEL_STORE).add({ id: eintragId, key })
-      req.onerror = (event: { preventDefault?: () => void }) => {
+      req.onerror = (event: { preventDefault?: () => void; stopPropagation?: () => void }) => {
         if (req.error?.name === 'ConstraintError') {
           event?.preventDefault?.()
+          event?.stopPropagation?.()
           warKollision = true
         }
       }
       tx.oncomplete = () => resolve(warKollision)
       tx.onabort = () => reject(tx.error ?? req.error ?? new Error('Web-Gerätesiegel-Transaktion abgebrochen.'))
-      tx.onerror = () => reject(tx.error ?? req.error ?? new Error('Web-Gerätesiegel-Transaktion fehlgeschlagen.'))
+      tx.onerror = () => {
+        if (warKollision) return
+        reject(tx.error ?? req.error ?? new Error('Web-Gerätesiegel-Transaktion fehlgeschlagen.'))
+      }
     })
     if (kollision) {
       const parallel = await leseWebSiegelEintrag(db, eintragId)
@@ -396,8 +400,8 @@ export async function versiegleGeraeteZeile<T extends Record<string, any>>(
   klarFelder: readonly string[],
   aad: string,
 ): Promise<Record<string, unknown>> {
+  if (angemeldetesKonto() !== kontoId) throw new MessengerVerschlossenError()
   if (siegelAktivFuer(kontoId)) {
-    if (angemeldetesKonto() !== kontoId) throw new MessengerVerschlossenError()
     return await versiegleZeile(datensatz, klarFelder, aad)
   }
   const key = await geraeteSiegelSchluessel(kontoId, true)

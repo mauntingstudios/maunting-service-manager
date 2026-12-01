@@ -1063,7 +1063,7 @@ def test_vault_kdf_version_migration_roundtrip(pg_wegwerf):
     engine = create_engine(db_url)
     try:
         script = ScriptDirectory.from_config(config)
-        assert script.get_heads() == ["20261201_01"]
+        assert len(script.get_heads()) == 1
 
         Base.metadata.create_all(engine)
         command.stamp(config, "head")
@@ -1081,13 +1081,114 @@ def test_vault_kdf_version_migration_roundtrip(pg_wegwerf):
                 {"k": "a" * 64, "b": "b" * 64, "s": "c" * 32},
             )
 
-        command.upgrade(config, "head")
+        command.upgrade(config, "20261201_01")
         spalten_neu = {c["name"] for c in inspect(engine).get_columns("vault_user_settings")}
         assert {"kdf_version", "pending_kdf_version", "old_kdf_version"}.issubset(spalten_neu)
 
         with engine.connect() as conn:
             wert = conn.execute(text("SELECT kdf_version FROM vault_user_settings WHERE konto_index = :k"), {"k": "a" * 64}).scalar_one()
         assert wert == 1
+    finally:
+        engine.dispose()
+        settings.database_url = vorher
+
+
+def test_shop_payment_hardening_migration_roundtrip(pg_wegwerf):
+    """Migration 20261202_01 ergaenzt Idempotency-/Stripe-Invoice-Spalten und dispute_lost."""
+    from pathlib import Path
+
+    from alembic import command
+    from alembic.script import ScriptDirectory
+    from sqlalchemy import create_engine, inspect, text
+    from sqlalchemy.exc import IntegrityError
+    from sqlalchemy.orm import Session
+
+    import models  # noqa: F401
+    from config import settings
+    from database import Base
+    from models import ShopEntitlement, ShopOrder, ShopOrderItem, User
+
+    db_url = pg_wegwerf("shop-hardening")
+    vorher = settings.database_url
+    settings.database_url = db_url
+    backend_dir = Path(__file__).resolve().parent.parent
+    config = _memory_migration_config(backend_dir)
+    engine = create_engine(db_url)
+    try:
+        script = ScriptDirectory.from_config(config)
+        assert script.get_heads() == ["20261202_01"]
+
+        Base.metadata.create_all(engine)
+        command.stamp(config, "head")
+        command.downgrade(config, "20261201_01")
+
+        insp_down = inspect(engine)
+        assert "idempotency_key" not in {c["name"] for c in insp_down.get_columns("shop_orders")}
+        assert "stripe_invoice_id" not in {c["name"] for c in insp_down.get_columns("shop_invoices")}
+
+        command.upgrade(config, "head")
+        insp_up = inspect(engine)
+        assert "idempotency_key" in {c["name"] for c in insp_up.get_columns("shop_orders")}
+        assert "stripe_invoice_id" in {c["name"] for c in insp_up.get_columns("shop_invoices")}
+        order_indexes = {idx["name"] for idx in insp_up.get_indexes("shop_orders")}
+        invoice_indexes = {idx["name"] for idx in insp_up.get_indexes("shop_invoices")}
+        assert "uq_shop_orders_user_idempotency" in order_indexes
+        assert "uq_shop_invoices_stripe_invoice_id" in invoice_indexes
+
+        with Session(engine) as session:
+            u = User(username="shopmig", password_hash="msm-pw-v1:x:y:v2")
+            session.add(u)
+            session.flush()
+            o = ShopOrder(
+                number="MSM-2026-999001",
+                user_id=u.id,
+                status="refunded",
+                currency="EUR",
+                billing_interval="month",
+                billing_mode="prepaid",
+                months=1,
+                net_cents=100,
+                tax_cents=19,
+                gross_cents=119,
+                payment_provider="stripe",
+                idempotency_key="idem-mig-1",
+            )
+            session.add(o)
+            session.flush()
+            oi = ShopOrderItem(
+                order_id=o.id,
+                kind="plan",
+                game_type="palworld",
+                name="Test",
+                quantity=1,
+                unit_price_cents=119,
+                tax_rate_percent=19,
+                net_cents=100,
+                tax_cents=19,
+                gross_cents=119,
+            )
+            session.add(oi)
+            session.flush()
+            ent = ShopEntitlement(
+                user_id=u.id,
+                order_id=o.id,
+                order_item_id=oi.id,
+                kind="server",
+                label="Test",
+                status="revoked",
+                provisioning_status="revoked",
+                purge_reason="dispute_lost",
+            )
+            session.add(ent)
+            session.commit()
+            ent_id = ent.id
+
+        with pytest.raises(IntegrityError):
+            with engine.begin() as conn:
+                conn.execute(
+                    text("UPDATE shop_entitlements SET purge_reason = 'invalid_reason' WHERE id = :id"),
+                    {"id": ent_id},
+                )
     finally:
         engine.dispose()
         settings.database_url = vorher

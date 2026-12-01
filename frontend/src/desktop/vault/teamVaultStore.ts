@@ -552,7 +552,7 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
           keyVersion: slot.key_version,
           recipientUserId: konto,
           issuerUserId,
-          erlaubeLegacyV1: anker?.hasSeenV2 ? false : true,
+          erlaubeLegacyV1: Boolean(bestaetigterFp) || !anker?.hasSeenV2,
         },
         pruefFn,
       )
@@ -585,7 +585,7 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
         ankerSchreiben(konto, teamId, {
           lastBucketId: stand.bucketId,
           lastKeyVersion: slot.key_version,
-          hasSeenV2: huelleVersion === 2 || Boolean(anker?.hasSeenV2),
+          hasSeenV2: huelleVersion === 2 || (!bestaetigterFp && Boolean(anker?.hasSeenV2)),
           ownerUserId: ausgepackt.issuerUserId ?? issuerUserId,
           ...(huelleVersion === 2 && gepinnterSignaturSchluessel
             ? { ownerSigningPublicKey: gepinnterSignaturSchluessel }

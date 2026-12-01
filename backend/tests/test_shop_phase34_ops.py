@@ -451,7 +451,7 @@ class TestShopCouponsAndPromos:
             assert unconf.status_code == 409
 
         # With mocked Stripe API responses -> stores IDs on coupon
-        def _fake_post_form(path: str, form: list[tuple[str, str]], secret_key: str) -> dict:
+        def _fake_post_form(path: str, form: list[tuple[str, str]], secret_key: str, **_kwargs) -> dict:
             assert secret_key == "sk_test_mocked"
             form_map = dict(form)
             if path == "/coupons":

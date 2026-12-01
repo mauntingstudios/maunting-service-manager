@@ -212,21 +212,24 @@ describe('ShopKasse', () => {
     fuelleFormular()
 
     expect(await screen.findByText('MSM-2026-000042')).toBeInTheDocument()
-    expect(hoisted.createOrder).toHaveBeenCalledWith({
-      plan_id: 7,
-      months: 1,
-      billing_mode: 'prepaid',
-      ram_mb: 8192,
-      cpu: 2,
-      slots: 8,
-      coupon_code: 'SAVE10',
-      buyer_name: 'Max Testkunde',
-      buyer_street: 'Kundenweg 7',
-      buyer_postal_code: '54321',
-      buyer_city: 'Kundenstadt',
-      buyer_country: 'DE',
-      buyer_email: 'kunde@example.com',
-    })
+    expect(hoisted.createOrder).toHaveBeenCalledWith(
+      {
+        plan_id: 7,
+        months: 1,
+        billing_mode: 'prepaid',
+        ram_mb: 8192,
+        cpu: 2,
+        slots: 8,
+        coupon_code: 'SAVE10',
+        buyer_name: 'Max Testkunde',
+        buyer_street: 'Kundenweg 7',
+        buyer_postal_code: '54321',
+        buyer_city: 'Kundenstadt',
+        buyer_country: 'DE',
+        buyer_email: 'kunde@example.com',
+      },
+      { idempotencyKey: expect.any(String) },
+    )
     expect(hoisted.checkout).toHaveBeenCalledWith(42, {
       return_url: 'maunting://checkout/done',
     })
@@ -261,6 +264,7 @@ describe('ShopKasse', () => {
         addon_id: 12,
         months: 1,
       }),
+      { idempotencyKey: expect.any(String) },
     )
   })
 
@@ -301,6 +305,7 @@ describe('ShopKasse', () => {
         plan_id: 7,
         captcha_token: 'pow-token-7',
       }),
+      { idempotencyKey: expect.any(String) },
     )
   })
 
@@ -360,6 +365,7 @@ describe('ShopKasse', () => {
         plan_id: 7,
         preferred_node_id: 5,
       }),
+      { idempotencyKey: expect.any(String) },
     )
   })
 
@@ -383,5 +389,94 @@ describe('ShopKasse', () => {
 
     expect(await screen.findByText('Gutschein zwischenzeitlich abgelaufen')).toBeInTheDocument()
     expect(hoisted.payDemo).not.toHaveBeenCalled()
+  })
+
+  it('verhindert Doppel-Absenden und haelt den Button nach Stripe-Redirect gesperrt', async () => {
+    const assignMock = vi.fn()
+    const origLocation = window.location
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: { ...origLocation, assign: assignMock },
+    })
+    try {
+      hoisted.createOrder.mockResolvedValue({ id: 112, number: 'MSM-2026-000112' })
+      hoisted.checkout.mockResolvedValue({ checkout_url: 'https://checkout.stripe.test/112' })
+      useAuthStore.setState({
+        isAuthenticated: true,
+        user: { id: 1, username: 'kunde', is_owner: false } as never,
+        isLoading: false,
+      })
+
+      zeige('/shop/palworld/kasse')
+      expect(await screen.findByText('Palworld API')).toBeInTheDocument()
+
+      fireEvent.change(screen.getByLabelText(i18n.t('shop.kasse.email')), {
+        target: { value: 'kunde@example.com' },
+      })
+      fireEvent.change(screen.getByLabelText(i18n.t('shop.kasse.name')), {
+        target: { value: 'Max Testkunde' },
+      })
+      fireEvent.change(screen.getByLabelText(i18n.t('shop.kasse.strasse')), {
+        target: { value: 'Kundenweg 7' },
+      })
+      fireEvent.change(screen.getByLabelText(i18n.t('shop.kasse.plz')), {
+        target: { value: '54321' },
+      })
+      fireEvent.change(screen.getByLabelText(i18n.t('shop.kasse.stadt')), {
+        target: { value: 'Kundenstadt' },
+      })
+
+      const submitBtn = screen.getByRole('button', { name: i18n.t('shop.kasse.zahlen') })
+      fireEvent.click(submitBtn)
+      fireEvent.click(submitBtn)
+
+      await vi.waitFor(() => {
+        expect(assignMock).toHaveBeenCalledWith('https://checkout.stripe.test/112')
+      })
+      expect(hoisted.createOrder).toHaveBeenCalledTimes(1)
+      expect(submitBtn).toBeDisabled()
+    } finally {
+      Object.defineProperty(window, 'location', {
+        configurable: true,
+        value: origLocation,
+      })
+    }
+  })
+
+  it('verwendet denselben Idempotency-Key beim erneuten Versuch nach Checkout-Fehler', async () => {
+    hoisted.createOrder.mockResolvedValue({ id: 113, number: 'MSM-2026-000113' })
+    hoisted.checkout.mockRejectedValueOnce(
+      new SanitizedApiError('Stripe voruebergehend nicht erreichbar', {
+        status: 502,
+        code: 'stripe_unavailable',
+      }),
+    )
+    hoisted.checkout.mockRejectedValueOnce(
+      new SanitizedApiError('Stripe ist nicht konfiguriert', {
+        status: 409,
+        code: 'stripe_not_configured',
+      }),
+    )
+    hoisted.payDemo.mockResolvedValue({ id: 113, number: 'MSM-2026-000113' })
+    useAuthStore.setState({
+      isAuthenticated: true,
+      user: { id: 1, username: 'kunde', is_owner: false } as never,
+      isLoading: false,
+    })
+
+    zeige('/shop/palworld/kasse')
+    expect(await screen.findByText('Palworld API')).toBeInTheDocument()
+    fuelleFormular()
+
+    expect(
+      await screen.findByText('Stripe voruebergehend nicht erreichbar'),
+    ).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('shop.kasse.zahlen') }))
+
+    expect(await screen.findByText('MSM-2026-000113')).toBeInTheDocument()
+    expect(hoisted.createOrder).toHaveBeenCalledTimes(2)
+    const firstOpts = hoisted.createOrder.mock.calls[0][1] as { idempotencyKey: string }
+    const secondOpts = hoisted.createOrder.mock.calls[1][1] as { idempotencyKey: string }
+    expect(firstOpts.idempotencyKey).toBe(secondOpts.idempotencyKey)
   })
 })

@@ -335,9 +335,16 @@ describe('KontoAbos', () => {
     expect(await screen.findByText('Prepaid')).toBeInTheDocument()
     const extendBtn = screen.getByRole('button', { name: 'Um 1 Monat verlängern' })
     fireEvent.click(extendBtn)
+    fireEvent.click(extendBtn)
 
     await waitFor(() => {
-      expect(extendSubscriptionMock).toHaveBeenCalledWith('1', 1)
+      expect(extendSubscriptionMock).toHaveBeenCalledTimes(1)
+      expect(extendSubscriptionMock).toHaveBeenCalledWith(
+        '1',
+        1,
+        undefined,
+        expect.objectContaining({ idempotencyKey: expect.any(String) }),
+      )
     })
     expect(await screen.findByText('Laufzeit erfolgreich um 1 Monat verlängert.')).toBeInTheDocument()
 

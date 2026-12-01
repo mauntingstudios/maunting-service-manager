@@ -6,13 +6,16 @@ import hashlib
 import hmac
 import json
 import time
+from unittest.mock import patch
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
+import pytest
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from models import ShopEntitlement, ShopSubscription
-from services import stripe_service, stripe_settings_service
+from models import ShopEntitlement, ShopInvoice, ShopOrder, ShopPaymentEvent, ShopSubscription, User
+from services import shop_order_service, shop_seller_settings_service, stripe_service, stripe_settings_service
 
 WEBHOOK_SECRET = "whsec_test_secret_not_real"
 
@@ -186,7 +189,7 @@ class TestStripeCheckout:
 
         aufrufe: list[list[tuple[str, str]]] = []
 
-        def fake_post(path, data, secret):
+        def fake_post(path, data, secret, **_kwargs):
             aufrufe.append(list(data))
             assert secret == "sk_test_placeholder_not_real"
             return {"id": "cs_test_999", "url": "https://checkout.stripe.test/999"}
@@ -405,7 +408,7 @@ class TestStripeBilling:
         order = _order(client, user_cookies, user_csrf_token, plan["id"], months=months)
         aufrufe: list[list[tuple[str, str]]] = []
 
-        def fake_post(path, data, secret):
+        def fake_post(path, data, secret, **_kwargs):
             aufrufe.append(list(data))
             return {"id": "cs_test_999", "url": "https://checkout.stripe.test/999"}
 
@@ -528,3 +531,207 @@ class TestStripeBilling:
         db.expire_all()
         assert db.query(ShopSubscription).first().status == "cancelled"
         assert db.query(ShopEntitlement).first().status == "revoked"
+
+
+class TestStripeHardening:
+    def test_order_idempotency_key_and_checkout_session_reuse(
+        self, client: TestClient, owner_cookies: dict, csrf_token: str,
+        user_cookies: dict, user_csrf_token: str, monkeypatch,
+    ):
+        _configure()
+        plan = _plan(client, owner_cookies, csrf_token)
+
+        r1 = client.post(
+            "/api/shop/orders",
+            cookies=user_cookies,
+            headers={"X-CSRF-Token": user_csrf_token, "Idempotency-Key": "checkout-key-1"},
+            json={"plan_id": plan["id"], "months": 1},
+        )
+        r2 = client.post(
+            "/api/shop/orders",
+            cookies=user_cookies,
+            headers={"X-CSRF-Token": user_csrf_token, "Idempotency-Key": "checkout-key-1"},
+            json={"plan_id": plan["id"], "months": 1},
+        )
+        assert r1.status_code == 200 and r2.status_code == 200
+        assert r1.json()["id"] == r2.json()["id"]
+
+        stripe_calls: list[str] = []
+
+        def fake_post(path, data, secret, **_kwargs):
+            stripe_calls.append(path)
+            return {"id": "cs_reuse_1", "url": "https://checkout.stripe.test/reuse1"}
+
+        def fake_get(path, secret):
+            return {"id": "cs_reuse_1", "status": "open", "url": "https://checkout.stripe.test/reuse1"}
+
+        monkeypatch.setattr(stripe_service, "_post_form", fake_post)
+        monkeypatch.setattr(stripe_service, "_get_json", fake_get)
+
+        c1 = client.post(
+            f"/api/shop/orders/{r1.json()['id']}/checkout",
+            cookies=user_cookies,
+            headers={"X-CSRF-Token": user_csrf_token},
+        )
+        c2 = client.post(
+            f"/api/shop/orders/{r1.json()['id']}/checkout",
+            cookies=user_cookies,
+            headers={"X-CSRF-Token": user_csrf_token},
+        )
+        assert c1.status_code == 200 and c2.status_code == 200
+        assert c1.json()["checkout_url"] == c2.json()["checkout_url"]
+        assert len(stripe_calls) == 1
+
+    def test_duplicate_checkout_payment_auto_refunds_second_pi(
+        self, client: TestClient, db: Session, owner_cookies: dict, csrf_token: str,
+        user_cookies: dict, user_csrf_token: str, monkeypatch,
+    ):
+        _configure()
+        plan = _plan(client, owner_cookies, csrf_token)
+        order = _order(client, user_cookies, user_csrf_token, plan["id"])
+
+        def _cs_event(event_id: str, cs_id: str, pi_id: str) -> bytes:
+            return json.dumps({
+                "id": event_id,
+                "type": "checkout.session.completed",
+                "data": {
+                    "object": {
+                        "id": cs_id,
+                        "payment_intent": pi_id,
+                        "payment_status": "paid",
+                        "currency": "eur",
+                        "amount_total": order["gross_cents"],
+                        "metadata": {"order_id": str(order["id"])},
+                    }
+                },
+            }).encode()
+
+        p1 = _cs_event("evt_first_pay", "cs_first_1", "pi_first_1")
+        assert client.post("/api/shop/stripe/webhook", content=p1, headers={"Stripe-Signature": _sign(p1)}).status_code == 200
+
+        refund_calls: list[dict] = []
+        monkeypatch.setattr(
+            stripe_service,
+            "create_refund",
+            lambda pi, **kw: refund_calls.append({"pi": pi, **kw}) or {"id": "re_dup_2"},
+        )
+        p2 = _cs_event("evt_second_pay", "cs_second_2", "pi_second_2")
+        res2 = client.post("/api/shop/stripe/webhook", content=p2, headers={"Stripe-Signature": _sign(p2)})
+        assert res2.status_code == 200
+        assert len(refund_calls) == 1
+        assert refund_calls[0]["pi"] == "pi_second_2"
+
+    def test_out_of_order_webhook_defers_503_and_non_dup_integrity_error_raises(
+        self, client: TestClient, db: Session, owner_cookies: dict, csrf_token: str,
+        user_cookies: dict, user_csrf_token: str, monkeypatch,
+    ):
+        _configure()
+        # Out-of-order invoice.paid vor checkout.session.completed -> 503 und kein ShopPaymentEvent.
+        defer_payload = json.dumps({
+            "id": "evt_out_of_order_inv",
+            "type": "invoice.paid",
+            "data": {"object": {"subscription": "sub_not_yet_created", "lines": {"data": []}}},
+        }).encode()
+        res_defer = client.post(
+            "/api/shop/stripe/webhook",
+            content=defer_payload,
+            headers={"Stripe-Signature": _sign(defer_payload)},
+        )
+        assert res_defer.status_code == 503
+        assert (
+            db.query(ShopPaymentEvent)
+            .filter(ShopPaymentEvent.event_id == "evt_out_of_order_inv")
+            .first()
+            is None
+        )
+
+        # Unbekanntes Event -> 200 ignored.
+        unk_payload = json.dumps({"id": "evt_unknown_noop", "type": "account.updated", "data": {"object": {}}}).encode()
+        res_unk = client.post(
+            "/api/shop/stripe/webhook",
+            content=unk_payload,
+            headers={"Stripe-Signature": _sign(unk_payload)},
+        )
+        assert res_unk.status_code == 200
+
+        # Nicht-Duplikat IntegrityError innerhalb der Event-Verarbeitung wird NICHT als duplicate verschluckt.
+        monkeypatch.setattr(
+            shop_order_service,
+            "_handle_invoice_paid",
+            lambda *_a, **_kw: (_ for _ in ()).throw(
+                IntegrityError("INSERT", {}, Exception("violates check constraint"))
+            ),
+        )
+        with pytest.raises(IntegrityError):
+            shop_order_service.handle_payment_event(
+                db,
+                {
+                    "id": "evt_real_integrity_err",
+                    "type": "invoice.paid",
+                    "data": {"object": {"subscription": "sub_x"}},
+                },
+            )
+        db.rollback()
+
+    def test_renewal_invoice_created_and_counted_in_admin_stats(
+        self, client: TestClient, db: Session, owner_cookies: dict, csrf_token: str,
+        user_cookies: dict, user_csrf_token: str,
+    ):
+        _configure()
+        shop_seller_settings_service.update({
+            "name": "Maunting Test",
+            "street": "Str 1",
+            "postal_code": "12345",
+            "city": "Berlin",
+            "country": "DE",
+            "email": "re@example.invalid",
+            "vat_id": "DE123456789",
+            "small_business": False,
+        })
+        plan = _plan(client, owner_cookies, csrf_token)
+        order_res = client.post(
+            "/api/shop/orders",
+            cookies=user_cookies,
+            headers={"X-CSRF-Token": user_csrf_token},
+            json={
+                "plan_id": plan["id"],
+                "months": 1,
+                "buyer_name": "Max Testkunde",
+                "buyer_street": "Kundenweg 7",
+                "buyer_postal_code": "54321",
+                "buyer_city": "Kundenstadt",
+                "buyer_country": "DE",
+                "buyer_email": "kunde@example.invalid",
+            },
+        )
+        assert order_res.status_code == 200, order_res.text
+        order = order_res.json()
+        p_init = json.dumps(_event(order["id"], event_id="evt_ren_init", subscription="sub_ren_1")).encode()
+        assert client.post("/api/shop/stripe/webhook", content=p_init, headers={"Stripe-Signature": _sign(p_init)}).status_code == 200
+
+        end_ts = int(time.time()) + 60 * 86400
+        p_ren = json.dumps({
+            "id": "evt_ren_inv_1",
+            "type": "invoice.paid",
+            "data": {
+                "object": {
+                    "id": "in_renew_1",
+                    "subscription": "sub_ren_1",
+                    "billing_reason": "subscription_cycle",
+                    "amount_paid": 699,
+                    "currency": "eur",
+                    "lines": {"data": [{"period": {"end": end_ts}}]},
+                }
+            },
+        }).encode()
+        res_ren = client.post("/api/shop/stripe/webhook", content=p_ren, headers={"Stripe-Signature": _sign(p_ren)})
+        assert res_ren.status_code == 200, res_ren.text
+
+        db.expire_all()
+        ren_invs = db.query(ShopInvoice).filter(ShopInvoice.stripe_invoice_id == "in_renew_1").all()
+        assert len(ren_invs) == 1
+        assert ren_invs[0].gross_cents == 699
+
+        stats = client.get("/api/shop/admin/stats", cookies=owner_cookies)
+        assert stats.status_code == 200, stats.text
+        assert stats.json()["paid_gross_cents"] >= order["gross_cents"] + 699

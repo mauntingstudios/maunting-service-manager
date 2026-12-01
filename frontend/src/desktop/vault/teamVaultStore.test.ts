@@ -6,9 +6,9 @@ import { erzeugeSignaturPaar, pruefe, signiere } from '@/services/absenderSignat
 import { useTeamVaultStore } from './teamVaultStore'
 import { useVaultStore } from './vaultStore'
 import { ensureAccountKeys, kontoOeffentlichViele } from '@/services/accountKeys'
-import { generateLocalE2eeKeyPair } from '@/services/e2eeCrypto'
-import { encryptVaultEntry } from './vaultCrypto'
-import { teamFingerprint, teamSchluesselAuspacken, teamSchluesselVerpacken } from './teamVaultKeys'
+import { generateLocalE2eeKeyPair, encryptE2eeHybrid } from '@/services/e2eeCrypto'
+import { bytesToBase64, encryptVaultEntry } from './vaultCrypto'
+import { erzeugeTeamSchluessel, teamFingerprint, teamSchluesselAuspacken, teamSchluesselVerpacken } from './teamVaultKeys'
 import { VAULT_TOMBSTONE_MARKER } from './vaultEintrag'
 
 const sigState = vi.hoisted(() => ({
@@ -1123,5 +1123,59 @@ describe('teamVaultStore', () => {
     expect(teamsApi.rotationAbort).not.toHaveBeenCalled()
     expect(teamsApi.rotationPrepare).not.toHaveBeenCalled()
     expect(teamsApi.rotationCommit).not.toHaveBeenCalled()
+  })
+
+  it('entsperrt ein von v2 auf v1 zurückgerolltes Team nach ankerBestaetigen dauerhaft (setzt hasSeenV2 zurück)', async () => {
+    setzeAngemeldetesKonto(7)
+    const team = await erzeugeTeamSchluessel()
+    const bucketV1 = team.bucketId
+    // Legacy-v1-Keyslot ohne Signatur
+    const huelleV1 = await encryptE2eeHybrid(
+      JSON.stringify({ v: 1, dek: bytesToBase64(team.dek) }),
+      besitzer.publicKeyJwk,
+    )
+    team.dek.fill(0)
+
+    const ankerKey = 'mss:team_vault_anchor:konto:7:team:42'
+    localStorage.setItem(
+      ankerKey,
+      JSON.stringify({
+        lastBucketId: 'f'.repeat(64),
+        lastKeyVersion: 2,
+        hasSeenV2: true,
+        ownerUserId: 7,
+        ownerSigningPublicKey: besitzerSig.publicKeyJwk,
+      }),
+    )
+
+    vi.mocked(teamsApi.getVaultStatus).mockResolvedValue({
+      is_setup: true,
+      bucket_id: bucketV1,
+      key_version: 1,
+      needs_rotation: false,
+      is_owner: false,
+      can_access_vault: true,
+    })
+    vi.mocked(teamsApi.getOwnKeyslot).mockResolvedValue({ key_version: 1, wrapped_dek: huelleV1 })
+    vi.mocked(teamsApi.get).mockResolvedValue({
+      owner_user_id: 7,
+      members: [{ user_id: 7, username: 'gruen', role: 'owner', can_access_vault: true }],
+    } as never)
+    vi.mocked(teamsApi.syncVault).mockResolvedValue({ server_revision: 0, entries: [], has_more: false })
+
+    // 1. Erster Unlock meldet Anker-Konflikt (Rollback v2 -> v1)
+    expect(await useTeamVaultStore.getState().unlock(42)).toBe(false)
+    expect(useTeamVaultStore.getState().anchorConflictFingerprint).toBe(await teamFingerprint(42, bucketV1))
+
+    // 2. Explizites ankerBestaetigen muss Legacy-v1 entsperren und hasSeenV2 zurücksetzen
+    expect(await useTeamVaultStore.getState().ankerBestaetigen(42)).toBe(true)
+    expect(useTeamVaultStore.getState().isUnlocked).toBe(true)
+    const aktualisierterAnker = JSON.parse(localStorage.getItem(ankerKey)!)
+    expect(aktualisierterAnker.hasSeenV2).toBe(false)
+
+    // 3. Nach erneutem Sperren klappt auch der nächste reguläre Unlock
+    useTeamVaultStore.getState().lock()
+    expect(await useTeamVaultStore.getState().unlock(42)).toBe(true)
+    expect(useTeamVaultStore.getState().isUnlocked).toBe(true)
   })
 })

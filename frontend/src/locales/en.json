@@ -7883,6 +7883,8 @@
         "schrittErstellt": "Order placed",
         "schrittBezahlt": "Payment confirmed",
         "schrittBereitgestellt": "Provisioned",
+        "schrittBereitstellungLaeuft": "Provisioning in progress",
+        "schrittFehlgeschlagen": "Provisioning failed",
         "standortAufpreis": "incl. location surcharge {{preis}}",
         "rabattHinweis": "Included term/subscription discount: {{prozent}}%",
         "zuAbos": "Go to subscriptions & servers"

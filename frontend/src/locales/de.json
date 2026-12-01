@@ -7883,6 +7883,8 @@
         "schrittErstellt": "Bestellung erfasst",
         "schrittBezahlt": "Zahlung bestätigt",
         "schrittBereitgestellt": "Bereitgestellt",
+        "schrittBereitstellungLaeuft": "Bereitstellung läuft",
+        "schrittFehlgeschlagen": "Bereitstellung fehlgeschlagen",
         "standortAufpreis": "inkl. Standort-Aufpreis {{preis}}",
         "rabattHinweis": "Enthaltener Laufzeit-/Abo-Rabatt: {{prozent}} %",
         "zuAbos": "Zu meinen Abos & Servern"

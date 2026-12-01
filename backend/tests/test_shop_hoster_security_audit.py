@@ -637,3 +637,119 @@ def test_expire_due_prepaid_subscriptions_expires_prepaid_only(db: Session) -> N
     assert db.query(ShopEntitlement).filter(ShopEntitlement.id == pre_ent.id).one().status == "suspended"
     assert db.query(ShopSubscription).filter(ShopSubscription.id == life_sub.id).one().status == "active"
     assert db.query(ShopEntitlement).filter(ShopEntitlement.id == life_ent.id).one().status == "active"
+
+
+def test_dispute_lost_and_subscription_charge_refunded_on_postgres(
+    client: TestClient,
+    db: Session,
+    owner_cookies: dict,
+    csrf_token: str,
+    user_cookies: dict,
+    user_csrf_token: str,
+) -> None:
+    """Verlorener Dispute schreibt `purge_reason='dispute_lost'`; `charge.refunded` loest auch Abo-Bestellungen auf."""
+    stripe_settings_service.set_secret_key("sk_test_placeholder_not_real")
+    stripe_settings_service.set_webhook_secret(WEBHOOK_SECRET)
+    plan = _create_plan(client, owner_cookies, csrf_token)
+
+    def _buy_and_complete(pi_id: str, cs_id: str, sub_id: str | None = None) -> int:
+        res = client.post(
+            "/api/shop/orders",
+            cookies=user_cookies,
+            headers={"X-CSRF-Token": user_csrf_token},
+            json={"plan_id": plan["id"], "months": 1},
+        )
+        assert res.status_code == 200, res.text
+        oid = res.json()["id"]
+        obj: dict = {
+            "id": cs_id,
+            "payment_intent": pi_id,
+            "payment_status": "paid",
+            "currency": "eur",
+            "amount_total": res.json()["gross_cents"],
+            "metadata": {"order_id": str(oid)},
+        }
+        if sub_id:
+            obj["subscription"] = sub_id
+        payload = json.dumps(
+            {"id": f"evt_setup_{cs_id}", "type": "checkout.session.completed", "data": {"object": obj}}
+        ).encode()
+        with (
+            patch("services.server_provisioning_service.provision_server", _fake_provision()),
+            patch("services.server_dns_service.provision_server_subdomain"),
+        ):
+            wh = client.post(
+                "/api/shop/stripe/webhook",
+                content=payload,
+                headers={"Stripe-Signature": _sign_stripe(payload)},
+            )
+            assert wh.status_code == 200, wh.text
+        return oid
+
+    order_lost_id = _buy_and_complete("pi_disp_lost_1", "cs_disp_lost_1")
+    lost_payload = json.dumps(
+        {
+            "id": "evt_disp_lost_1",
+            "type": "charge.dispute.closed",
+            "data": {"object": {"id": "dp_lost_1", "payment_intent": "pi_disp_lost_1", "status": "lost"}},
+        }
+    ).encode()
+    with patch(
+        "services.server_action_service.request_lifecycle_operation",
+        return_value={"status": "queued", "operation": "stop", "task_id": "t-stop"},
+    ):
+        lost_res = client.post(
+            "/api/shop/stripe/webhook",
+            content=lost_payload,
+            headers={"Stripe-Signature": _sign_stripe(lost_payload)},
+        )
+        assert lost_res.status_code == 200, lost_res.text
+
+    db.expire_all()
+    lost_order = db.query(ShopOrder).filter(ShopOrder.id == order_lost_id).one()
+    lost_ent = db.query(ShopEntitlement).filter(ShopEntitlement.order_id == order_lost_id).one()
+    assert lost_order.status == "refunded"
+    assert lost_ent.status == "revoked"
+    assert lost_ent.purge_reason == "dispute_lost"
+
+    # Abo-Bestellung: charge.refunded enthaelt weder order_id noch sub_id, muss ueber pi: + Cancel aufgeloest werden.
+    sub_order_id = _buy_and_complete("pi_sub_refund_1", "cs_sub_refund_1", sub_id="sub_charge_ref_1")
+    refund_payload = json.dumps(
+        {
+            "id": "evt_sub_charge_refund_1",
+            "type": "charge.refunded",
+            "data": {
+                "object": {
+                    "id": "ch_sub_ref_1",
+                    "payment_intent": "pi_sub_refund_1",
+                    "amount": 699,
+                    "amount_refunded": 699,
+                    "refunded": True,
+                    "metadata": {},
+                }
+            },
+        }
+    ).encode()
+    cancel_calls: list[str] = []
+    with (
+        patch(
+            "services.server_action_service.request_lifecycle_operation",
+            return_value={"status": "queued", "operation": "stop", "task_id": "t-stop"},
+        ),
+        patch(
+            "services.stripe_service.cancel_subscription_immediately",
+            side_effect=lambda s: cancel_calls.append(s) or {"id": s, "status": "canceled"},
+        ),
+    ):
+        ref_res = client.post(
+            "/api/shop/stripe/webhook",
+            content=refund_payload,
+            headers={"Stripe-Signature": _sign_stripe(refund_payload)},
+        )
+        assert ref_res.status_code == 200, ref_res.text
+
+    db.expire_all()
+    assert cancel_calls == ["sub_charge_ref_1"]
+    assert db.query(ShopOrder).filter(ShopOrder.id == sub_order_id).one().status == "refunded"
+    assert db.query(ShopSubscription).filter(ShopSubscription.order_id == sub_order_id).one().status == "cancelled"
+    assert db.query(ShopEntitlement).filter(ShopEntitlement.order_id == sub_order_id).one().status == "revoked"

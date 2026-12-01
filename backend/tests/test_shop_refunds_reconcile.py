@@ -1021,3 +1021,151 @@ class TestShopReconciliation:
         assert report["orders_marked_paid"] == 1
         assert report["pending_orders_remaining"] == 1
         assert report["errors"] == [f"order:{o_err['id']}:stripe_reconcile_failed"]
+
+    def test_refund_order_fails_closed_without_stripe_payment_intent(
+        self,
+        client: TestClient,
+        db: Session,
+        owner_cookies: dict,
+        csrf_token: str,
+        user_cookies: dict,
+        user_csrf_token: str,
+    ):
+        """Stripe-Bestellung ohne aufloesbaren PaymentIntent darf nicht lokal als erstattet markiert werden."""
+        stripe_settings_service.set_secret_key("sk_test_placeholder_not_real")
+        plan = _create_plan(client, owner_cookies, csrf_token)
+        order = _create_order(client, user_cookies, user_csrf_token, plan["id"])
+        row = db.query(ShopOrder).filter(ShopOrder.id == order["id"]).one()
+        row.status = "paid"
+        row.payment_provider = "stripe"
+        row.payment_reference = "cs_no_pi_1"
+        db.commit()
+
+        with patch(
+            "services.stripe_service.get_checkout_session",
+            return_value={"id": "cs_no_pi_1", "payment_intent": None},
+        ):
+            res = client.post(
+                f"/api/shop/orders/{order['id']}/refund",
+                cookies=owner_cookies,
+                headers={"X-CSRF-Token": csrf_token},
+                json={"reason": "Kundenstorno ohne PI"},
+            )
+        assert res.status_code == 409
+        db.expire_all()
+        assert db.query(ShopOrder).filter(ShopOrder.id == order["id"]).one().status == "paid"
+
+    def test_extension_refund_reverts_subscription_period(
+        self,
+        client: TestClient,
+        db: Session,
+        owner_cookies: dict,
+        csrf_token: str,
+        user_cookies: dict,
+        user_csrf_token: str,
+    ):
+        """Refund einer Verlaengerungs-Order zieht die verlaengerte Laufzeit wieder ab."""
+        stripe_settings_service.set_secret_key("")
+        stripe_settings_service.set_webhook_secret("")
+        plan = _create_plan(client, owner_cookies, csrf_token)
+        base_res = client.post(
+            "/api/shop/orders",
+            cookies=user_cookies,
+            headers={"X-CSRF-Token": user_csrf_token},
+            json={"plan_id": plan["id"], "months": 1, "billing_mode": "prepaid"},
+        )
+        assert base_res.status_code == 200, base_res.text
+        base_order = base_res.json()
+        with patch(
+            "services.server_provisioning_service.provision_server",
+            _fake_provision(),
+        ), patch("services.server_dns_service.provision_server_subdomain"):
+            assert (
+                client.post(
+                    f"/api/shop/orders/{base_order['id']}/demo-pay",
+                    cookies=user_cookies,
+                    headers={"X-CSRF-Token": user_csrf_token},
+                ).status_code
+                == 200
+            )
+            ext_res = client.post(
+                f"/api/shop/subscriptions/{db.query(ShopSubscription).filter(ShopSubscription.order_id == base_order['id']).one().id}/extend",
+                cookies=user_cookies,
+                headers={"X-CSRF-Token": user_csrf_token},
+                json={"months": 1},
+            )
+            assert ext_res.status_code == 200, ext_res.text
+            ext_order_id = ext_res.json()["id"]
+
+        db.expire_all()
+        sub = db.query(ShopSubscription).filter(ShopSubscription.order_id == base_order["id"]).one()
+        sub.billing_mode = "prepaid"
+        sub.provider_reference = None
+        orig_end = sub.current_period_end
+        db.commit()
+
+        assert (
+            client.post(
+                f"/api/shop/orders/{ext_order_id}/demo-pay",
+                cookies=user_cookies,
+                headers={"X-CSRF-Token": user_csrf_token},
+            ).status_code
+            == 200
+        )
+        db.expire_all()
+        extended_end = db.query(ShopSubscription).filter(ShopSubscription.id == sub.id).one().current_period_end
+        assert extended_end > orig_end
+
+        refund_res = client.post(
+            f"/api/shop/orders/{ext_order_id}/refund",
+            cookies=owner_cookies,
+            headers={"X-CSRF-Token": csrf_token},
+            json={"reason": "Verlaengerung storniert"},
+        )
+        assert refund_res.status_code == 200, refund_res.text
+        db.expire_all()
+        reverted_sub = db.query(ShopSubscription).filter(ShopSubscription.id == sub.id).one()
+        assert reverted_sub.current_period_end == orig_end
+        assert reverted_sub.status == "active"
+
+    def test_reconcile_accepts_no_payment_required_session(
+        self,
+        client: TestClient,
+        db: Session,
+        owner_cookies: dict,
+        csrf_token: str,
+        user_cookies: dict,
+        user_csrf_token: str,
+        monkeypatch,
+    ):
+        stripe_settings_service.set_secret_key("sk_test_placeholder_not_real")
+        plan = _create_plan(client, owner_cookies, csrf_token)
+        order = _create_order(client, user_cookies, user_csrf_token, plan["id"])
+        row = db.query(ShopOrder).filter(ShopOrder.id == order["id"]).one()
+        row.payment_provider = "stripe"
+        row.payment_reference = "cs_free_1"
+        db.commit()
+
+        monkeypatch.setattr(
+            stripe_service,
+            "_get_json",
+            lambda path, secret: {
+                "id": "cs_free_1",
+                "status": "complete",
+                "payment_status": "no_payment_required",
+                "currency": "eur",
+                "amount_total": order["gross_cents"],
+            },
+        )
+        with patch(
+            "services.server_provisioning_service.provision_server",
+            _fake_provision(),
+        ), patch("services.server_dns_service.provision_server_subdomain"):
+            res = client.post(
+                "/api/shop/reconcile",
+                cookies=owner_cookies,
+                headers={"X-CSRF-Token": csrf_token},
+            )
+        assert res.status_code == 200, res.text
+        db.expire_all()
+        assert db.query(ShopOrder).filter(ShopOrder.id == order["id"]).one().status == "paid"

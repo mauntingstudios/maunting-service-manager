@@ -53,19 +53,49 @@ def reconcile_shop(
             ref = order.payment_reference or ""
             try:
                 session_obj = stripe_service.get_checkout_session(ref)
-                if session_obj.get("payment_status") == "paid":
+                locked = (
+                    db.query(ShopOrder)
+                    .filter(ShopOrder.id == order.id)
+                    .with_for_update()
+                    .first()
+                )
+                if (
+                    locked is None
+                    or locked.status != "pending_payment"
+                    or locked.payment_reference != ref
+                ):
+                    db.rollback()
+                    continue
+
+                if session_obj.get("payment_status") in ("paid", "no_payment_required"):
+                    sess_currency = session_obj.get("currency")
+                    if (
+                        isinstance(sess_currency, str)
+                        and sess_currency.strip()
+                        and sess_currency.strip().lower() != locked.currency.lower()
+                    ):
+                        raise shop_order_service.ShopOrderError("Waehrungsabweichung")
+                    amount_total = session_obj.get("amount_total")
+                    if isinstance(amount_total, int) and amount_total < locked.gross_cents:
+                        raise shop_order_service.ShopOrderError("Betragsabweichung")
+
                     shop_order_service.apply_payment(
                         db,
-                        order,
+                        locked,
                         provider="stripe",
                         reference=ref,
                         origin="system",
+                    )
+                    shop_order_service._record_payment_mapping(
+                        db,
+                        locked.id,
+                        payment_intent=session_obj.get("payment_intent"),
                     )
                     sub_ref = session_obj.get("subscription")
                     if isinstance(sub_ref, str) and sub_ref:
                         abo = (
                             db.query(ShopSubscription)
-                            .filter(ShopSubscription.order_id == order.id)
+                            .filter(ShopSubscription.order_id == locked.id)
                             .order_by(ShopSubscription.id.desc())
                             .first()
                         )
@@ -73,14 +103,16 @@ def reconcile_shop(
                             abo.provider_reference = sub_ref
                     db.commit()
                     shop_fulfillment_service.sync_order_entitlements(
-                        db, order.id, origin="system"
+                        db, locked.id, origin="system"
                     )
-                    synced_order_ids.add(order.id)
+                    synced_order_ids.add(locked.id)
                     orders_marked_paid += 1
                 elif session_obj.get("status") == "expired":
-                    order.status = "cancelled"
+                    locked.status = "cancelled"
                     db.commit()
                     orders_expired += 1
+                else:
+                    db.rollback()
             except (stripe_service.StripeError, shop_order_service.ShopOrderError):
                 db.rollback()
                 errors.append(f"order:{order.id}:stripe_reconcile_failed")

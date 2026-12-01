@@ -160,7 +160,7 @@ def test_checkout_stripe_promotion_code_and_redirect_validation(
     )
 
     # 1) Sync coupon to Stripe so stripe_promotion_code_id is stored
-    def _fake_post_form_sync(path: str, form: list[tuple[str, str]], secret_key: str) -> dict:
+    def _fake_post_form_sync(path: str, form: list[tuple[str, str]], secret_key: str, **_kwargs) -> dict:
         if path == "/coupons":
             return {"id": "coup_p4"}
         if path == "/promotion_codes":
@@ -191,7 +191,7 @@ def test_checkout_stripe_promotion_code_and_redirect_validation(
 
     captured_with_coupon: list[tuple[str, str]] = []
 
-    def _capture_checkout(path: str, form: list[tuple[str, str]], secret_key: str) -> dict:
+    def _capture_checkout(path: str, form: list[tuple[str, str]], secret_key: str, **_kwargs) -> dict:
         captured_with_coupon.clear()
         captured_with_coupon.extend(form)
         return {"id": "cs_p4_coupon", "url": "https://checkout.stripe.test/c"}

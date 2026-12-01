@@ -16,6 +16,7 @@ import calendar
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from models import (
@@ -62,6 +63,10 @@ class ShopDurationValidationError(ShopOrderError):
     """Ungueltige oder nicht freigeschaltete Kurzzeit-Laufzeit (HTTP 422)."""
 
 
+class ShopWebhookDeferredError(RuntimeError):
+    """Out-of-Order-Webhook: Zielbestellung/-abo existiert noch nicht (HTTP 503)."""
+
+
 def calc_short_duration_gross_cents(
     monthly_cents: int, *, price_factor_percent: int, min_price_cents: int
 ) -> int:
@@ -75,9 +80,9 @@ def _now() -> datetime:
 
 
 def _add_months(value: datetime, months: int) -> datetime:
-    month_index = value.month - 1 + months
-    year = value.year + month_index // 12
-    month = month_index % 12 + 1
+    total = value.year * 12 + (value.month - 1) + months
+    year, month_zero = divmod(total, 12)
+    month = month_zero + 1
     day = min(value.day, calendar.monthrange(year, month)[1])
     return value.replace(year=year, month=month, day=day)
 
@@ -285,13 +290,70 @@ def _resolve_addon_spec(db: Session, payload: ShopOrderCreate) -> dict[str, obje
     }
 
 
+def _lookup_order_by_idempotency_key(
+    db: Session, user_id: int, clean_idem: str | None
+) -> ShopOrder | None:
+    if clean_idem is None:
+        return None
+    return (
+        db.query(ShopOrder)
+        .filter(
+            ShopOrder.user_id == user_id,
+            ShopOrder.idempotency_key == clean_idem,
+        )
+        .first()
+    )
+
+
+def _flush_new_order_or_existing(
+    db: Session, order: ShopOrder, *, user_id: int, clean_idem: str | None
+) -> ShopOrder | None:
+    """Flusht eine neue Bestellung; liefert bei Idempotency-Rennen den bestehenden Datensatz."""
+    db.add(order)
+    try:
+        db.flush()
+        return None
+    except IntegrityError:
+        db.rollback()
+        existing = _lookup_order_by_idempotency_key(db, user_id, clean_idem)
+        if existing is not None:
+            return existing
+        raise
+
+
+def _cancel_stripe_subscriptions(
+    abos: list[ShopSubscription],
+    *,
+    require_secret: bool = True,
+    raise_on_error: bool = False,
+) -> None:
+    """Kuendigt zugehoerige Stripe-Abos sofort, sofern Stripe konfiguriert ist."""
+    from services import stripe_service, stripe_settings_service
+
+    if require_secret and not stripe_settings_service.resolve_secret_key():
+        return
+    for abo in abos:
+        if abo.provider_reference and abo.status != "cancelled":
+            try:
+                stripe_service.cancel_subscription_immediately(abo.provider_reference)
+            except stripe_service.StripeError:
+                if raise_on_error:
+                    raise
+
+
 def create_order(
     db: Session,
     user: User,
     payload: ShopOrderCreate,
     *,
     check_capacity: bool = True,
+    idempotency_key: str | None = None,
 ) -> ShopOrder:
+    clean_idem = (idempotency_key or "").strip()[:128] or None
+    vorhanden = _lookup_order_by_idempotency_key(db, user.id, clean_idem)
+    if vorhanden is not None:
+        return vorhanden
+
     spec = (
         _resolve_plan_spec(db, payload, check_capacity=check_capacity)
         if payload.plan_id is not None
@@ -322,6 +384,8 @@ def create_order(
             raise ShopOrderError("Diese Kurzzeit-Laufzeit ist derzeit nicht aktiviert")
 
     months = 1 if (billing_mode == "lifetime" or duration_days is not None) else payload.months
+    if billing_mode == "subscription" and months != 1:
+        raise ShopOrderError("Wiederkehrende Abos sind nur fuer 1 Monat Laufzeit verfuegbar")
     discount = (
         0
         if (billing_mode == "lifetime" or duration_days is not None)
@@ -332,23 +396,26 @@ def create_order(
         if sub_disc > 0:
             discount = min(50, discount + sub_disc)
     monatlich = int(spec["monatlich"])  # type: ignore[arg-type]
-    tax_rate_percent = int(spec["tax_rate_percent"])  # type: ignore[arg-type]
+    from services import shop_coupon_service, shop_seller_settings_service
+
+    small_business = bool(shop_seller_settings_service.read().get("small_business"))
+    tax_rate_percent = 0 if small_business else int(spec["tax_rate_percent"])  # type: ignore[arg-type]
     if short_tier is not None and duration_days is not None:
         brutto_vor_gutschein = calc_short_duration_gross_cents(
             monatlich,
             price_factor_percent=int(short_tier["price_factor_percent"]),  # type: ignore[arg-type]
             min_price_cents=int(short_tier["min_price_cents"]),  # type: ignore[arg-type]
         )
+    elif billing_mode == "lifetime":
+        brutto_vor_gutschein = monatlich
     else:
-        brutto_vor_gutschein = (
-            monatlich
-            if billing_mode == "lifetime"
-            else round(monatlich * months * (1 - discount / 100))
+        basis_gesamt = monatlich * months
+        brutto_vor_gutschein = basis_gesamt - shop_coupon_service.round_half_up_percent(
+            basis_gesamt, discount
         )
     coupon_code: str | None = None
     coupon_discount_cents = 0
     if payload.coupon_code and payload.coupon_code.strip():
-        from services import shop_coupon_service
         from services.shop_catalog_service import ShopConfigurationError
 
         try:
@@ -364,7 +431,7 @@ def create_order(
             raise ShopOrderError(str(exc)) from exc
 
     brutto = max(0, brutto_vor_gutschein - coupon_discount_cents)
-    netto = round(brutto * 100 / (100 + tax_rate_percent))
+    netto = round(brutto * 100 / (100 + tax_rate_percent)) if tax_rate_percent else brutto
     steuer = brutto - netto
 
     order = ShopOrder(
@@ -389,9 +456,13 @@ def create_order(
         tax_cents=steuer,
         gross_cents=brutto,
         payment_provider="demo",
+        idempotency_key=clean_idem,
     )
-    db.add(order)
-    db.flush()
+    existing = _flush_new_order_or_existing(
+        db, order, user_id=user.id, clean_idem=clean_idem
+    )
+    if existing is not None:
+        return existing
     order.number = f"MSM-{_now().year}-{order.id:06d}"
 
     item_name = (
@@ -523,6 +594,7 @@ def _apply_subscription_extension(
             ShopSubscription.id == order.extend_subscription_id,
             ShopSubscription.user_id == order.user_id,
         )
+        .with_for_update()
         .first()
     )
     if target_sub is None:
@@ -537,6 +609,19 @@ def _apply_subscription_extension(
         raise ShopOrderError(
             "Server wurde bereits endgueltig geloescht und kann nicht verlaengert werden"
         )
+
+    if target_sub.provider_reference:
+        from services import stripe_service, stripe_settings_service
+
+        if stripe_settings_service.resolve_secret_key():
+            try:
+                stripe_service.cancel_subscription_immediately(
+                    target_sub.provider_reference
+                )
+            except stripe_service.StripeError:
+                pass
+        target_sub.provider_reference = None
+        target_sub.billing_mode = "prepaid"
 
     end = target_sub.current_period_end
     if end.tzinfo is None:
@@ -825,6 +910,63 @@ def _map_subscription_status(value: object) -> str | None:
     return None
 
 
+def _record_payment_mapping(
+    db: Session,
+    order_id: int,
+    *,
+    payment_intent: object = None,
+    charge: object = None,
+) -> None:
+    """Speichert pi:/ch:-Schluessel fuer spaetere Charge-/Dispute-Zuordnung."""
+    pairs: list[tuple[str, str]] = []
+    if isinstance(payment_intent, str) and payment_intent.strip():
+        pairs.append((f"pi:{payment_intent.strip()}"[:128], "payment_intent_map"))
+    if isinstance(charge, str) and charge.strip():
+        pairs.append((f"ch:{charge.strip()}"[:128], "charge_map"))
+    for key, ev_type in pairs:
+        if (
+            db.query(ShopPaymentEvent.id)
+            .filter(ShopPaymentEvent.event_id == key)
+            .first()
+            is not None
+        ):
+            continue
+        try:
+            with db.begin_nested():
+                db.add(
+                    ShopPaymentEvent(
+                        event_id=key,
+                        event_type=ev_type,
+                        order_id=order_id,
+                        status="processed",
+                    )
+                )
+                db.flush()
+        except IntegrityError:
+            pass
+
+
+def _resolve_session_payment_intent(session_obj: dict) -> str | None:
+    from services import stripe_service
+
+    raw_pi = session_obj.get("payment_intent")
+    if isinstance(raw_pi, str) and raw_pi.strip():
+        return raw_pi.strip()
+    raw_inv = session_obj.get("invoice")
+    if isinstance(raw_inv, str) and raw_inv.strip():
+        inv_obj = stripe_service.get_invoice(raw_inv.strip())
+        inv_pi = stripe_service.extract_invoice_payment_intent(inv_obj)
+        if inv_pi:
+            return inv_pi
+        inv_ch = stripe_service.extract_invoice_charge(inv_obj)
+        if inv_ch:
+            ch_obj = stripe_service.get_charge(inv_ch)
+            ch_pi = ch_obj.get("payment_intent")
+            if isinstance(ch_pi, str) and ch_pi.strip():
+                return ch_pi.strip()
+    return None
+
+
 def _handle_checkout_completed(db: Session, event_id: str, session: dict) -> int | None:
     order_id = _order_id_from_metadata(session.get("metadata"))
     if order_id is None:
@@ -850,10 +992,52 @@ def _handle_checkout_completed(db: Session, event_id: str, session: dict) -> int
     amount_total = session.get("amount_total")
     if isinstance(amount_total, int) and amount_total < order.gross_cents:
         raise ShopOrderError("Zahlungsbetrag weicht von Bestellung ab")
+    if isinstance(amount_total, int) and amount_total > order.gross_cents:
+        audit_service.record_privileged_action(
+            db,
+            user_id=order.user_id,
+            action="shop.order.overpayment_detected",
+            target_type="shop_order",
+            target_id=order.id,
+            details={
+                "expected_gross_cents": order.gross_cents,
+                "stripe_amount_total": amount_total,
+            },
+            origin="external",
+        )
 
     session_ref = str(session.get("id") or event_id)
     if order.status == "paid":
         if order.payment_reference and order.payment_reference != session_ref:
+            from services import stripe_service, stripe_settings_service
+
+            auto_refund_status = "skipped"
+            if stripe_settings_service.resolve_secret_key():
+                dup_sub = session.get("subscription")
+                if isinstance(dup_sub, str) and dup_sub.strip():
+                    known_subs = {
+                        row[0]
+                        for row in db.query(ShopSubscription.provider_reference)
+                        .filter(ShopSubscription.order_id == order.id)
+                        .all()
+                        if row[0]
+                    }
+                    if dup_sub.strip() not in known_subs:
+                        try:
+                            stripe_service.cancel_subscription_immediately(dup_sub.strip())
+                        except stripe_service.StripeError:
+                            pass
+                try:
+                    dup_pi = _resolve_session_payment_intent(session)
+                    if dup_pi:
+                        stripe_service.create_refund(
+                            dup_pi,
+                            idempotency_key=f"shop-dup-refund-{order.id}-{session_ref}"[:200],
+                            reason="duplicate",
+                        )
+                        auto_refund_status = "refunded"
+                except stripe_service.StripeError as exc:
+                    auto_refund_status = f"failed:{type(exc).__name__}"
             audit_service.record_privileged_action(
                 db,
                 user_id=order.user_id,
@@ -863,6 +1047,7 @@ def _handle_checkout_completed(db: Session, event_id: str, session: dict) -> int
                 details={
                     "existing_reference": order.payment_reference,
                     "duplicate_session_id": session_ref,
+                    "auto_refund_status": auto_refund_status,
                 },
                 origin="external",
             )
@@ -875,23 +1060,11 @@ def _handle_checkout_completed(db: Session, event_id: str, session: dict) -> int
         reference=session_ref,
         origin="external",
     )
-    pi = session.get("payment_intent")
-    if isinstance(pi, str) and pi.strip():
-        pi_key = f"pi:{pi.strip()}"[:128]
-        if (
-            db.query(ShopPaymentEvent.id)
-            .filter(ShopPaymentEvent.event_id == pi_key)
-            .first()
-            is None
-        ):
-            db.add(
-                ShopPaymentEvent(
-                    event_id=pi_key,
-                    event_type="payment_intent_map",
-                    order_id=order.id,
-                    status="processed",
-                )
-            )
+    _record_payment_mapping(
+        db,
+        order.id,
+        payment_intent=session.get("payment_intent"),
+    )
     referenz = session.get("subscription")
     if isinstance(referenz, str) and referenz:
         abo = (
@@ -916,11 +1089,26 @@ def _handle_invoice_paid(db: Session, invoice: dict) -> int | None:
         return None
     if _is_order_refunded(db, abo.order_id):
         return abo.order_id
+    from services import shop_invoice_service, stripe_service
+
+    _record_payment_mapping(
+        db,
+        abo.order_id,
+        payment_intent=stripe_service.extract_invoice_payment_intent(invoice),
+        charge=stripe_service.extract_invoice_charge(invoice),
+    )
     abo.status = "active"
     ende = _invoice_period_end(invoice)
     if ende is not None and ende > abo.current_period_end:
         abo.current_period_end = ende
     _set_entitlements_status(db, abo, "active")
+
+    if invoice.get("billing_reason") == "subscription_cycle":
+        order = db.query(ShopOrder).filter(ShopOrder.id == abo.order_id).first()
+        if order is not None:
+            shop_invoice_service.ensure_renewal_invoice_for_stripe_invoice(
+                db, order, invoice
+            )
     return abo.order_id
 
 
@@ -965,7 +1153,9 @@ def _handle_subscription_changed(db: Session, obj: dict, deleted: bool) -> int |
     return abo.order_id
 
 
-def _order_from_charge(db: Session, charge: dict) -> ShopOrder | None:
+def _order_from_charge(
+    db: Session, charge: dict, *, _allow_charge_lookup: bool = True
+) -> ShopOrder | None:
     order_id = _order_id_from_metadata(charge.get("metadata"))
     if order_id is not None:
         order = db.query(ShopOrder).filter(ShopOrder.id == order_id).first()
@@ -988,12 +1178,94 @@ def _order_from_charge(db: Session, charge: dict) -> ShopOrder | None:
             order = db.query(ShopOrder).filter(ShopOrder.id == mapped[0]).first()
             if order is not None:
                 return order
+    ch_id = charge.get("charge") if isinstance(charge.get("charge"), str) else charge.get("id")
+    if isinstance(ch_id, str) and ch_id.startswith("ch_"):
+        mapped_ch = (
+            db.query(ShopPaymentEvent.order_id)
+            .filter(
+                ShopPaymentEvent.event_id == f"ch:{ch_id}"[:128],
+                ShopPaymentEvent.order_id.isnot(None),
+            )
+            .first()
+        )
+        if mapped_ch is not None:
+            order = db.query(ShopOrder).filter(ShopOrder.id == mapped_ch[0]).first()
+            if order is not None:
+                return order
     inv_id = charge.get("invoice")
     if isinstance(inv_id, str) and inv_id:
         abo = _subscription_for_invoice(db, {"subscription": charge.get("subscription")})
         if abo is not None:
             return db.query(ShopOrder).filter(ShopOrder.id == abo.order_id).first()
+        from services import stripe_service, stripe_settings_service
+
+        if stripe_settings_service.resolve_secret_key():
+            try:
+                inv_obj = stripe_service.get_invoice(inv_id)
+                abo = _subscription_for_invoice(db, inv_obj)
+                if abo is not None:
+                    return (
+                        db.query(ShopOrder)
+                        .filter(ShopOrder.id == abo.order_id)
+                        .first()
+                    )
+            except stripe_service.StripeError:
+                pass
+    dispute_charge = charge.get("charge")
+    if (
+        _allow_charge_lookup
+        and isinstance(dispute_charge, str)
+        and dispute_charge.startswith("ch_")
+    ):
+        from services import stripe_service, stripe_settings_service
+
+        if stripe_settings_service.resolve_secret_key():
+            try:
+                ch_obj = stripe_service.get_charge(dispute_charge)
+                return _order_from_charge(db, ch_obj, _allow_charge_lookup=False)
+            except stripe_service.StripeError:
+                pass
     return None
+
+
+def _revert_extension_on_refund_or_dispute(
+    db: Session,
+    order: ShopOrder,
+    *,
+    reason: str,
+    now: datetime,
+) -> int | None:
+    """Nimmt eine bezahlte Prepaid-Verlaengerung bei Refund/Chargeback zurueck."""
+    ext_sub_id = getattr(order, "extend_subscription_id", None)
+    if ext_sub_id is None:
+        return None
+    target_sub = (
+        db.query(ShopSubscription)
+        .filter(ShopSubscription.id == ext_sub_id)
+        .with_for_update()
+        .first()
+    )
+    if target_sub is None:
+        return None
+    end = target_sub.current_period_end
+    if end.tzinfo is None:
+        end = end.replace(tzinfo=timezone.utc)
+    started = target_sub.started_at
+    if started.tzinfo is None:
+        started = started.replace(tzinfo=timezone.utc)
+    order_days = getattr(order, "duration_days", None)
+    if order_days is not None and int(order_days) > 0:
+        reverted_end = end - timedelta(days=int(order_days))
+    else:
+        reverted_end = _add_months(end, -int(order.months or 1))
+    if reverted_end < started:
+        reverted_end = started
+    target_sub.current_period_end = reverted_end
+    if reverted_end <= now:
+        target_sub.status = "cancelled"
+        target_sub.cancel_at_period_end = True
+        _set_entitlements_status(db, target_sub, "revoked", reason=reason)
+    return target_sub.order_id
 
 
 def _handle_charge_refunded(db: Session, charge: dict) -> int | None:
@@ -1080,9 +1352,41 @@ def _handle_dispute_event(db: Session, dispute: dict, *, closed: bool) -> int | 
 
     status_val = str(dispute.get("status") or "")
     if status_val == "lost":
+        jetzt = _now()
+        from services import shop_invoice_service
+
+        _cancel_stripe_subscriptions(abos)
         for abo in abos:
             abo.status = "cancelled"
+            abo.cancel_at_period_end = True
             _set_entitlements_status(db, abo, "revoked", reason="dispute_lost")
+        _revert_extension_on_refund_or_dispute(
+            db, order, reason="dispute_lost", now=jetzt
+        )
+        if order.status == "paid":
+            order.status = "refunded"
+            rechnung = (
+                db.query(ShopInvoice)
+                .filter(
+                    ShopInvoice.order_id == order.id,
+                    ShopInvoice.type == "invoice",
+                    ShopInvoice.status == "issued",
+                )
+                .first()
+            )
+            if rechnung is not None:
+                shop_invoice_service.credit_invoice(
+                    db, rechnung, "Chargeback verloren"
+                )
+        audit_service.record_privileged_action(
+            db,
+            user_id=order.user_id,
+            action="shop.order.dispute_lost",
+            target_type="shop_order",
+            target_id=order.id,
+            details={"dispute_id": str(dispute.get("id") or "")[:64]},
+            origin="external",
+        )
     elif status_val == "won" and order.status == "paid":
         for abo in abos:
             abo.status = "active"
@@ -1090,12 +1394,23 @@ def _handle_dispute_event(db: Session, dispute: dict, *, closed: bool) -> int | 
     return order.id
 
 
+_DEFER_IF_UNRESOLVED_EVENTS = frozenset(
+    {
+        "invoice.paid",
+        "invoice.payment_failed",
+        "customer.subscription.updated",
+        "customer.subscription.deleted",
+        "charge.refunded",
+        "charge.dispute.created",
+        "charge.dispute.closed",
+    }
+)
+
+
 def handle_payment_event(db: Session, event: dict) -> tuple[str, int | None]:
     """Verarbeitet ein signaturgeprueftes Stripe-Ereignis, idempotent.
 
     Committet nicht selbst. Liefert ("processed"|"duplicate", order_id).
-    Unbekannte Ereignistypen werden nur festgehalten, damit Retries sauber
-    als Duplikat erkannt werden.
     """
     event_id = str(event.get("id") or "").strip()
     if not event_id:
@@ -1109,6 +1424,24 @@ def handle_payment_event(db: Session, event: dict) -> tuple[str, int | None]:
         return "duplicate", vorhanden.order_id
 
     typ = str(event.get("type") or "")
+    ev_row = ShopPaymentEvent(
+        event_id=event_id,
+        event_type=typ[:64],
+        order_id=None,
+        status="processed",
+    )
+    try:
+        with db.begin_nested():
+            db.add(ev_row)
+            db.flush()
+    except IntegrityError:
+        dup = (
+            db.query(ShopPaymentEvent)
+            .filter(ShopPaymentEvent.event_id == event_id)
+            .first()
+        )
+        return "duplicate", dup.order_id if dup is not None else None
+
     obj = (event.get("data") or {}).get("object") or {}
     order_id: int | None = None
     if typ in ("checkout.session.completed", "checkout.session.async_payment_succeeded"):
@@ -1130,14 +1463,10 @@ def handle_payment_event(db: Session, event: dict) -> tuple[str, int | None]:
     elif typ == "charge.dispute.closed":
         order_id = _handle_dispute_event(db, obj, closed=True)
 
-    db.add(
-        ShopPaymentEvent(
-            event_id=event_id,
-            event_type=typ[:64],
-            order_id=order_id,
-            status="processed",
-        )
-    )
+    if order_id is None and typ in _DEFER_IF_UNRESOLVED_EVENTS:
+        raise ShopWebhookDeferredError("Ziel-Bestellung fuer Webhook existiert noch nicht")
+
+    ev_row.order_id = order_id
     return "processed", order_id
 
 
@@ -1290,8 +1619,14 @@ def extend_subscription(
     *,
     months: int = 1,
     duration_days: int | None = None,
+    idempotency_key: str | None = None,
 ) -> ShopOrder:
     """Erstellt eine Prepaid-Verlaengerungsbestellung ohne Datenverlust."""
+    clean_idem = (idempotency_key or "").strip()[:128] or None
+    vorhanden = _lookup_order_by_idempotency_key(db, user.id, clean_idem)
+    if vorhanden is not None:
+        return vorhanden
+
     short_tier: dict[str, object] | None = None
     if duration_days is not None:
         if subscription.addon_id is not None:
@@ -1361,10 +1696,17 @@ def extend_subscription(
             if orig_item is not None
             else int(subscription.monthly_gross_cents)
         )
+    from services import shop_coupon_service, shop_seller_settings_service
+
+    small_business = bool(shop_seller_settings_service.read().get("small_business"))
     tax_rate = (
-        int(orig_item.tax_rate_percent)
-        if orig_item is not None
-        else int(subscription.tax_rate_percent)
+        0
+        if small_business
+        else (
+            int(orig_item.tax_rate_percent)
+            if orig_item is not None
+            else int(subscription.tax_rate_percent)
+        )
     )
     if short_tier is not None and duration_days is not None:
         eff_months = 1
@@ -1378,9 +1720,13 @@ def extend_subscription(
     else:
         eff_months = months
         discount = DURATION_DISCOUNTS[eff_months]
-        brutto = max(0, round(monatlich * eff_months * (1 - discount / 100)))
+        basis_gesamt = monatlich * eff_months
+        brutto = max(
+            0,
+            basis_gesamt - shop_coupon_service.round_half_up_percent(basis_gesamt, discount),
+        )
         verlaengerung_name = f"{subscription.name} (+{eff_months} Mon.)"
-    netto = round(brutto * 100 / (100 + tax_rate))
+    netto = round(brutto * 100 / (100 + tax_rate)) if tax_rate else brutto
     steuer = brutto - netto
 
     order = ShopOrder(
@@ -1408,9 +1754,13 @@ def extend_subscription(
         tax_cents=steuer,
         gross_cents=brutto,
         payment_provider="demo",
+        idempotency_key=clean_idem,
     )
-    db.add(order)
-    db.flush()
+    existing = _flush_new_order_or_existing(
+        db, order, user_id=user.id, clean_idem=clean_idem
+    )
+    if existing is not None:
+        return existing
     order.number = f"MSM-{_now().year}-{order.id:06d}"
 
     item_kind = orig_item.kind if orig_item is not None else ("addon" if subscription.addon_id else "plan")
@@ -1453,6 +1803,15 @@ def refund_order(
     Committet nicht selbst; der Aufrufer entscheidet ueber Transaktion und
     anschliessendes Fulfillment-Sync.
     """
+    locked_order = (
+        db.query(ShopOrder)
+        .filter(ShopOrder.id == order.id)
+        .with_for_update()
+        .first()
+    )
+    if locked_order is None:
+        raise ShopOrderError("Bestellung nicht gefunden")
+    order = locked_order
     if order.status == "refunded":
         raise ShopOrderError("Bestellung wurde bereits erstattet")
     if order.status != "paid":
@@ -1464,39 +1823,44 @@ def refund_order(
         .all()
     )
 
-    if call_stripe and order.payment_provider == "stripe" and order.payment_reference:
+    if order.payment_provider == "stripe":
         from services import stripe_service
 
         payment_intent: str | None = None
-        if order.payment_reference.startswith("pi_"):
-            payment_intent = order.payment_reference
-        elif order.payment_reference.startswith("cs_"):
-            session_obj = stripe_service.get_checkout_session(order.payment_reference)
-            raw_pi = session_obj.get("payment_intent")
-            if isinstance(raw_pi, str) and raw_pi:
-                payment_intent = raw_pi
-            else:
-                raw_inv = session_obj.get("invoice")
-                if isinstance(raw_inv, str) and raw_inv:
-                    inv_obj = stripe_service.get_invoice(raw_inv)
-                    inv_pi = inv_obj.get("payment_intent")
-                    if isinstance(inv_pi, str) and inv_pi:
-                        payment_intent = inv_pi
-
-        if payment_intent:
-            stripe_service.create_refund(
-                payment_intent,
-                idempotency_key=f"shop-refund-order-{order.id}",
-            )
-        for abo in abos:
-            if abo.provider_reference and abo.status != "cancelled":
-                try:
-                    stripe_service.cancel_subscription_immediately(
-                        abo.provider_reference
+        if call_stripe:
+            if order.payment_reference and order.payment_reference.startswith("pi_"):
+                payment_intent = order.payment_reference
+            elif order.payment_reference and order.payment_reference.startswith("cs_"):
+                session_obj = stripe_service.get_checkout_session(order.payment_reference)
+                payment_intent = _resolve_session_payment_intent(session_obj)
+            if not payment_intent:
+                mapped_pi = (
+                    db.query(ShopPaymentEvent.event_id)
+                    .filter(
+                        ShopPaymentEvent.order_id == order.id,
+                        ShopPaymentEvent.event_id.like("pi:%"),
                     )
-                except stripe_service.StripeError:
-                    if not payment_intent:
-                        raise
+                    .first()
+                )
+                if mapped_pi is not None:
+                    payment_intent = mapped_pi[0][3:]
+
+            if order.gross_cents > 0 and not payment_intent:
+                raise ShopOrderError(
+                    "Stripe-Zahlung konnte fuer die Rueckerstattung nicht aufgeloest werden"
+                )
+
+            if payment_intent:
+                stripe_service.create_refund(
+                    payment_intent,
+                    idempotency_key=f"shop-refund-order-{order.id}",
+                )
+
+        _cancel_stripe_subscriptions(
+            abos,
+            require_secret=not call_stripe,
+            raise_on_error=bool(call_stripe and not payment_intent),
+        )
 
     jetzt = _now()
     order.status = "refunded"
@@ -1515,6 +1879,10 @@ def refund_order(
         lifecycle_purge_service.mark_entitlement_revoked(
             ent, reason="refund", now=jetzt
         )
+
+    _revert_extension_on_refund_or_dispute(
+        db, order, reason="refund", now=jetzt
+    )
 
     from services import shop_invoice_service
 
@@ -1593,6 +1961,7 @@ def create_manual_order(
             plan_id=payload.plan_id,
             addon_id=payload.addon_id,
             months=payload.months,
+            billing_mode="prepaid",
             ram_mb=payload.ram_mb,
             cpu=payload.cpu,
             slots=payload.slots,
@@ -1641,6 +2010,28 @@ def create_manual_order(
     return order
 
 
+def _aggregate_order_provisioning_status(
+    db: Session, order_id: int
+) -> str | None:
+    statuses = [
+        row[0]
+        for row in db.query(ShopEntitlement.provisioning_status)
+        .filter(ShopEntitlement.order_id == order_id)
+        .all()
+    ]
+    if not statuses:
+        return None
+    if any(s == "failed" for s in statuses):
+        return "failed"
+    if all(s == "ready" for s in statuses):
+        return "ready"
+    if any(s in ("revoked", "purged") for s in statuses):
+        return "revoked"
+    if any(s == "suspended" for s in statuses):
+        return "suspended"
+    return "pending"
+
+
 def order_response(db: Session, order: ShopOrder) -> ShopOrderResponse:
     return ShopOrderResponse(
         id=order.id,
@@ -1660,6 +2051,7 @@ def order_response(db: Session, order: ShopOrder) -> ShopOrderResponse:
         gross_cents=order.gross_cents,
         payment_provider=order.payment_provider,
         payment_reference=order.payment_reference,
+        provisioning_status=_aggregate_order_provisioning_status(db, order.id),
         created_at=order.created_at,
         paid_at=order.paid_at,
         items=[

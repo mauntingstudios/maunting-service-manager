@@ -1049,4 +1049,117 @@ describe('e2eeGeraet', () => {
       )
     })
   })
+
+  describe('Schutz vor Überschreiben bestehender Geräteidentität', () => {
+    it('überschreibt bei Session-Cleanup während des Entsiegelns niemals die bestehende Gerätezeile', async () => {
+      installiereLocalStorage()
+      const { runSessionCleanups } = await import('@/stores/sessionCleanupRegistry')
+      const { versiegleGeraeteZeile } = await import('./lokaleVersiegelung')
+
+      setzeAngemeldetesKonto(60)
+      setzeSiegelAktiv(false)
+      setzeInhaltsSchluessel(null)
+      platte.clear()
+
+      const ursprung = await eigenesGeraet()
+      const idbVorher = platte.get('devices:konto:60')
+      expect(idbVorher?.v).toBe(SIEGEL_GERAET_VERSION)
+
+      clearGeraeteMemory()
+      // Simuliere einen Fehler/Abbruch beim Entsiegelungslesen (z. B. korrupter oder vorübergehend nicht lesbarer Key)
+      const kaputteZeile = await versiegleGeraeteZeile(
+        60,
+        { id: 'konto:60', kennung: ursprung.kennung, publicKeyJwk: ursprung.paar.publicKeyJwk, privateKeyJwk: ursprung.paar.privateKeyJwk },
+        ['id'],
+        'falsche-aad',
+      )
+      platte.set('devices:konto:60', kaputteZeile)
+
+      await expect(eigenesGeraet()).rejects.toThrow()
+      expect(platte.get('devices:konto:60')).toEqual(kaputteZeile)
+
+      // Auch wenn während eines laufenden eigenesGeraet() abgemeldet wird, darf kein Neubau überschreiben.
+      platte.set('devices:konto:60', idbVorher)
+      clearGeraeteMemory()
+      const geraetLauf = eigenesGeraet()
+      runSessionCleanups()
+      setzeAngemeldetesKonto(null)
+      await expect(geraetLauf).rejects.toThrow()
+      setzeAngemeldetesKonto(60)
+      expect(platte.get('devices:konto:60')).toEqual(idbVorher)
+    })
+
+    it('adoptiert bei Zwei-Tab-Migration die inzwischen versiegelte v2-Zeile statt neu zu erzeugen', async () => {
+      installiereLocalStorage()
+      const { markiereGeraetMigriert, versiegleGeraeteZeile } = await import('./lokaleVersiegelung')
+      setzeAngemeldetesKonto(61)
+      setzeSiegelAktiv(false)
+      setzeInhaltsSchluessel(null)
+      platte.clear()
+
+      const alt = await eigenesGeraet()
+      const versiegelt = await versiegleGeraeteZeile(
+        61,
+        {
+          id: 'konto:61',
+          kennung: alt.kennung,
+          publicKeyJwk: alt.paar.publicKeyJwk,
+          privateKeyJwk: alt.paar.privateKeyJwk,
+          signPublicKeyJwk: alt.signaturPaar.publicKeyJwk,
+          signPrivateKeyJwk: alt.signaturPaar.privateKeyJwk,
+          sitzungenUebernommen: true,
+        },
+        ['id'],
+        'msm-geraet:konto:61',
+      )
+      clearGeraeteMemory()
+
+      // Tab B liest zuerst eine Klartextzeile, während Tab A gerade den Migrationsmarker + v2 geschrieben hat.
+      const klartextAlt = {
+        id: 'konto:61',
+        kennung: alt.kennung,
+        publicKeyJwk: alt.paar.publicKeyJwk,
+        privateKeyJwk: alt.paar.privateKeyJwk,
+        signPublicKeyJwk: alt.signaturPaar.publicKeyJwk,
+        signPrivateKeyJwk: alt.signaturPaar.privateKeyJwk,
+        sitzungenUebernommen: true,
+      }
+      let ersterGet = true
+      const origOpen = (globalThis as any).indexedDB.open
+      ;(globalThis as any).indexedDB.open = () => {
+        const req = origOpen()
+        const origOnSuccess = req.onsuccess
+        queueMicrotask(() => {
+          const db = req.result
+          const origTx = db.transaction.bind(db)
+          db.transaction = (name: string) => {
+            const tx = origTx(name)
+            const origObj = tx.objectStore.bind(tx)
+            tx.objectStore = () => {
+              const s = origObj()
+              const origGet = s.get.bind(s)
+              s.get = (schluessel: string) => {
+                if (schluessel === 'konto:61' && ersterGet) {
+                  ersterGet = false
+                  markiereGeraetMigriert(61)
+                  platte.set('devices:konto:61', versiegelt)
+                  const r: any = { onsuccess: null, onerror: null, result: klartextAlt }
+                  queueMicrotask(() => r.onsuccess?.())
+                  return r
+                }
+                return origGet(schluessel)
+              }
+              return s
+            }
+            return tx
+          }
+          origOnSuccess?.()
+        })
+        return req
+      }
+
+      const geladen = await eigenesGeraet()
+      expect(geladen.kennung).toBe(alt.kennung)
+    })
+  })
 })

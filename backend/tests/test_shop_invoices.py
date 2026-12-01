@@ -199,6 +199,29 @@ class TestInvoiceLedger:
         )
         assert client.get("/api/shop/invoices", cookies=user_cookies).json() == []
 
+    def test_small_business_forces_zero_tax_and_exempt_category(
+        self, client: TestClient, owner_cookies: dict, csrf_token: str,
+        user_cookies: dict, user_csrf_token: str,
+    ):
+        _configure_seller(small_business=True, vat_id="", tax_number="12/345/67890")
+        order = _buy_and_pay(
+            client, owner_cookies, csrf_token, user_cookies, user_csrf_token
+        )
+        assert order["tax_cents"] == 0
+        assert order["net_cents"] == order["gross_cents"]
+
+        invs = client.get("/api/shop/invoices", cookies=user_cookies).json()
+        assert len(invs) == 1
+        assert invs[0]["tax_cents"] == 0
+        assert invs[0]["net_cents"] == order["gross_cents"]
+
+        xml_res = client.get(
+            f"/api/shop/invoices/{invs[0]['id']}/xml", cookies=user_cookies
+        )
+        assert xml_res.status_code == 200
+        assert "<cbc:ID>E</cbc:ID>" in xml_res.text
+        assert "<cbc:Percent>0.00</cbc:Percent>" in xml_res.text
+
     def test_foreign_invoice_is_invisible(
         self, client: TestClient, owner_cookies: dict, csrf_token: str,
         user_cookies: dict, user_csrf_token: str,

@@ -23,12 +23,22 @@ import { erzeugeSignaturPaar, type SignaturPaar } from '../absenderSignatur'
 import { generateLocalE2eeKeyPair, type LocalE2eeKeyPair } from '../e2eeCrypto'
 import {
   MessengerVerschlossenError,
+  SIEGEL_GERAET_VERSION,
+  SIEGEL_VERSION,
   bestaetigeGeraeteZeileGespeichert,
   entsiegleGeraeteZeile,
   entsiegleZeile,
+  istGeraetMigriert,
   istOffen,
   versiegleGeraeteZeile,
 } from '../lokaleVersiegelung'
+
+export class GeraeteAblageUnlesbarError extends Error {
+  constructor(message = 'Vorhandener Geräteausweis konnte nicht entsiegelt werden.') {
+    super(message)
+    this.name = 'GeraeteAblageUnlesbarError'
+  }
+}
 
 /** 16 Bytes hex. Bedeutungsfrei — die Kennung steht im Klartext in jedem Umschlag. */
 const KENNUNG_BYTES = 16
@@ -197,32 +207,50 @@ async function zuZeile(
   )
 }
 
+async function leseRohzeile(db: IDBDatabase, kontoId: number): Promise<Record<string, any> | null> {
+  return await new Promise<Record<string, any> | null>((resolve, reject) => {
+    const tx = db.transaction(IDB_GERAETE_STORE, 'readonly')
+    const req = tx.objectStore(IDB_GERAETE_STORE).get(ablageSchluessel(kontoId))
+    req.onsuccess = () => resolve(req.result ?? null)
+    req.onerror = () => reject(req.error)
+  })
+}
+
 async function lies(kontoId: number, autoMigrieren = true): Promise<GeraeteZeile | null> {
-  try {
-    const db = await oeffneDatenbank()
-    const roh = await new Promise<Record<string, any> | null>((resolve, reject) => {
-      const tx = db.transaction(IDB_GERAETE_STORE, 'readonly')
-      const req = tx.objectStore(IDB_GERAETE_STORE).get(ablageSchluessel(kontoId))
-      req.onsuccess = () => resolve(req.result ?? null)
-      req.onerror = () => reject(req.error)
-    })
-    const geoeffnet = await entsiegleGeraeteZeile(kontoId, roh, geraetAad(kontoId))
-    if (!geoeffnet) return null
-    const zeile = ausZeile(geoeffnet.daten)
-    if (!zeile) return null
-    if (autoMigrieren && geoeffnet.mussMigrieren && istOffen()) {
-      try {
-        const voll = await vollstaendig(zeile)
-        await schreibe(kontoId, voll, zeile.sitzungenUebernommen)
-        zeile.signaturPaar = voll.signaturPaar
-      } catch (err) {
-        still(err, 'geraeteAblage:autoMigriere')
-      }
+  const db = await oeffneDatenbank()
+  let roh = await leseRohzeile(db, kontoId)
+  if (!roh) return null
+
+  let geoeffnet = await entsiegleGeraeteZeile(kontoId, roh, geraetAad(kontoId))
+  if (
+    !geoeffnet &&
+    roh.v !== SIEGEL_VERSION &&
+    roh.v !== SIEGEL_GERAET_VERSION &&
+    istGeraetMigriert(kontoId)
+  ) {
+    // Zwei-Tab-Migrations-Race: Tab A hat ggf. gerade die versiegelte v2-Zeile geschrieben.
+    roh = await leseRohzeile(db, kontoId)
+    if (roh) {
+      geoeffnet = await entsiegleGeraeteZeile(kontoId, roh, geraetAad(kontoId))
     }
-    return zeile
-  } catch {
-    return null
   }
+  if (!geoeffnet) {
+    throw new GeraeteAblageUnlesbarError()
+  }
+  const zeile = ausZeile(geoeffnet.daten)
+  if (!zeile) {
+    throw new GeraeteAblageUnlesbarError()
+  }
+  if (autoMigrieren && geoeffnet.mussMigrieren && istOffen()) {
+    try {
+      const voll = await vollstaendig(zeile)
+      await schreibe(kontoId, voll, zeile.sitzungenUebernommen)
+      zeile.signaturPaar = voll.signaturPaar
+    } catch (err) {
+      still(err, 'geraeteAblage:autoMigriere')
+    }
+  }
+  return zeile
 }
 
 async function schreibe(
@@ -431,11 +459,17 @@ export async function eigenesGeraet(): Promise<EigenesGeraet> {
     if (!zeile) zeile = await uebernimmAltbestand(konto)
     if (zeile) {
       const geraet = await vollstaendig(zeile)
+      if (angemeldetesKonto() !== konto) {
+        throw new Error(i18n.t('chat.errors.noE2eeIdentity'))
+      }
       // Ein nachgewachsenes Signaturpaar muss auf die Platte, bevor irgendwer
       // damit signiert: sonst prüfte die Gegenstelle gegen einen Schlüssel,
       // den der nächste Start nicht mehr kennt.
       if (!zeile.signaturPaar) {
         await schreibe(konto, geraet, zeile.sitzungenUebernommen)
+      }
+      if (angemeldetesKonto() !== konto) {
+        throw new Error(i18n.t('chat.errors.noE2eeIdentity'))
       }
       geraetImRam = { konto, geraet }
       return geraet
@@ -445,10 +479,16 @@ export async function eigenesGeraet(): Promise<EigenesGeraet> {
       paar: await generateLocalE2eeKeyPair(),
       signaturPaar: await erzeugeSignaturPaar(),
     }
+    if (angemeldetesKonto() !== konto) {
+      throw new Error(i18n.t('chat.errors.noE2eeIdentity'))
+    }
     // Ein frisches Gerät hat nichts zu übernehmen: der Haken steht sofort.
     // Wichtig für ein **zweites** Konto in diesem Browser — die Sitzungen des
     // ersten gehören ihm nicht.
     await schreibe(konto, frisch, true)
+    if (angemeldetesKonto() !== konto) {
+      throw new Error(i18n.t('chat.errors.noE2eeIdentity'))
+    }
     geraetImRam = { konto, geraet: frisch }
     return frisch
   })()
@@ -457,7 +497,7 @@ export async function eigenesGeraet(): Promise<EigenesGeraet> {
   try {
     return await lauf
   } finally {
-    aufbau = null
+    if (aufbau?.lauf === lauf) aufbau = null
   }
 }
 

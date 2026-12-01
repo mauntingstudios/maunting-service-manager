@@ -1412,5 +1412,50 @@ describe('Sitzungsepoche beim Entsperren', () => {
       fetchSpy.mockRestore()
     }
   })
+
+  it('friert isUnlocking nicht ein, wenn kennungenDesKontos bei ungesetztem VAULT_KONTO_KEY parallel zu unlock läuft', async () => {
+    const { setzeAngemeldetesKonto } = await import('@/lib/angemeldetesKonto')
+    const { deriveVaultKeys, encryptVaultEntry, bytesToBase64 } = await import('./vaultCrypto')
+    const { kennungenDesKontos } = await import('./vaultStore')
+    setzeAngemeldetesKonto(88)
+    const salt = new Uint8Array(32).fill(0x44)
+    const derived = await deriveVaultKeys('starkes-passwort-88', salt, 1)
+    const canary = await encryptVaultEntry({ canary: 'ok' }, derived.userKey, 'vault-canary')
+    localStorage.removeItem('mss:vault_konto')
+    localStorage.setItem('mss:vault_salt', bytesToBase64(salt))
+    localStorage.setItem('mss:vault_server_bucket', derived.bucketId)
+    localStorage.setItem('mss:vault_canary', canary)
+    localStorage.setItem('mss:vault_setup_done', 'true')
+    useVaultStore.setState({ isInitialized: true, isUnlocked: false, isUnlocking: false })
+
+    let ausgeloesst = false
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+      if (String(url).includes('/api/vault/salt')) {
+        if (!ausgeloesst) {
+          ausgeloesst = true
+          await kennungenDesKontos(88)
+        }
+        return new Response(
+          JSON.stringify({ kdf_salt: bytesToBase64(salt), kdf_version: 1, bucket_id: derived.bucketId, has_vault: true }),
+          { status: 200 },
+        )
+      }
+      if (String(url).includes('/api/vault/sync') && (!init?.method || init.method === 'GET')) {
+        return new Response(JSON.stringify({ server_revision: 0, entries: [], has_more: false }), { status: 200 })
+      }
+      return new Response(JSON.stringify({ server_revision: 0, entries: [] }), { status: 200 })
+    })
+
+    try {
+      const unlockLauf = useVaultStore.getState().unlock('starkes-passwort-88')
+      await kennungenDesKontos(88)
+      const ok = await unlockLauf
+      expect(ok).toBe(true)
+      expect(useVaultStore.getState().isUnlocked).toBe(true)
+      expect(useVaultStore.getState().isUnlocking).toBe(false)
+    } finally {
+      fetchSpy.mockRestore()
+    }
+  }, 30_000)
 })
 
