@@ -120,43 +120,7 @@ export async function leseBackupBytes(
   const key = await backupKey(passwort, base64ToBytes(saltB64))
   const contextHash = istV2 ? await sha256Bytes(kopfBytes) : null
   const teile: Uint8Array[] = []
-  let ab = zeilenende + 1
-  if (istV2) {
-    if (!hasMagicV2(daten, ab)) throw new Error('Ungültiges Backup-Format')
-    ab += STREAM_MAGIC_V2.length
-  }
-  const maxFrameLen = NONCE_LEN + (istV2 ? FRAME_KLARTEXT_V2 : FRAME_KLARTEXT_V1) + TAG_LEN + 64
-  const sicht = new DataView(daten.buffer, daten.byteOffset, daten.byteLength)
-  let frameIndex = 0
-  let sawFinal = false
-  while (ab < daten.length) {
-    if (sawFinal) throw new Error('Ungültiges Backup-Format')
-    if (ab + 4 > daten.length) throw new Error('Ungültiges Backup-Format')
-    const laenge = sicht.getUint32(ab)
-    ab += 4
-    if (laenge < NONCE_LEN + TAG_LEN || laenge > maxFrameLen || ab + laenge > daten.length) {
-      throw new Error('Ungültiges Backup-Format')
-    }
-    const nonce = daten.subarray(ab, ab + NONCE_LEN)
-    const chiffrat = daten.subarray(ab + NONCE_LEN, ab + laenge)
-    if (!istV2) {
-      teile.push(await aesGcmDecrypt(key, nonce, chiffrat))
-    } else {
-      let plain: Uint8Array
-      try {
-        plain = await aesGcmDecrypt(key, nonce, chiffrat, buildFrameAad(frameIndex, false, contextHash!))
-      } catch {
-        plain = await aesGcmDecrypt(key, nonce, chiffrat, buildFrameAad(frameIndex, true, contextHash!))
-        sawFinal = true
-      }
-      frameIndex += 1
-      teile.push(plain)
-    }
-    ab += laenge
-  }
-  if (istV2 && !sawFinal) throw new Error('Ungültiges Backup-Format')
-  const gesamt = teile.reduce((n, t) => n + t.length, 0)
-  const klartext = new Uint8Array(gesamt)
+  let klartext: Uint8Array | null = null
   let parsed: {
     art?: unknown
     version?: unknown
@@ -164,6 +128,43 @@ export async function leseBackupBytes(
     eintraege?: Record<string, unknown>[]
   }
   try {
+    let ab = zeilenende + 1
+    if (istV2) {
+      if (!hasMagicV2(daten, ab)) throw new Error('Ungültiges Backup-Format')
+      ab += STREAM_MAGIC_V2.length
+    }
+    const maxFrameLen = NONCE_LEN + (istV2 ? FRAME_KLARTEXT_V2 : FRAME_KLARTEXT_V1) + TAG_LEN + 64
+    const sicht = new DataView(daten.buffer, daten.byteOffset, daten.byteLength)
+    let frameIndex = 0
+    let sawFinal = false
+    while (ab < daten.length) {
+      if (sawFinal) throw new Error('Ungültiges Backup-Format')
+      if (ab + 4 > daten.length) throw new Error('Ungültiges Backup-Format')
+      const laenge = sicht.getUint32(ab)
+      ab += 4
+      if (laenge < NONCE_LEN + TAG_LEN || laenge > maxFrameLen || ab + laenge > daten.length) {
+        throw new Error('Ungültiges Backup-Format')
+      }
+      const nonce = daten.subarray(ab, ab + NONCE_LEN)
+      const chiffrat = daten.subarray(ab + NONCE_LEN, ab + laenge)
+      if (!istV2) {
+        teile.push(await aesGcmDecrypt(key, nonce, chiffrat))
+      } else {
+        let plain: Uint8Array
+        try {
+          plain = await aesGcmDecrypt(key, nonce, chiffrat, buildFrameAad(frameIndex, false, contextHash!))
+        } catch {
+          plain = await aesGcmDecrypt(key, nonce, chiffrat, buildFrameAad(frameIndex, true, contextHash!))
+          sawFinal = true
+        }
+        frameIndex += 1
+        teile.push(plain)
+      }
+      ab += laenge
+    }
+    if (istV2 && !sawFinal) throw new Error('Ungültiges Backup-Format')
+    const gesamt = teile.reduce((n, t) => n + t.length, 0)
+    klartext = new Uint8Array(gesamt)
     let pos = 0
     for (const t of teile) {
       klartext.set(t, pos)
@@ -173,7 +174,7 @@ export async function leseBackupBytes(
     parsed = JSON.parse(new TextDecoder().decode(klartext)) as typeof parsed
   } finally {
     for (const t of teile) t.fill(0)
-    klartext.fill(0)
+    klartext?.fill(0)
   }
   const erwartet = istV2 ? 2 : 1
   // Wie in der Recovery-App: der innere Kopf entscheidet, was das ist.

@@ -141,9 +141,11 @@ export function VaultView({ mode = 'personal', team }: VaultViewProps = {}) {
       needsRotation: s.needsRotation,
       keyVersion: s.keyVersion,
       fingerprint: s.fingerprint,
+      anchorConflictFingerprint: s.anchorConflictFingerprint,
       loadStatus: s.loadStatus,
       setup: s.setup,
       unlock: s.unlock,
+      ankerBestaetigen: s.ankerBestaetigen,
       rotateVault: s.rotateVault,
       rotationState: s.rotationState,
       abortRotation: s.abortRotation,
@@ -1132,6 +1134,8 @@ export function VaultView({ mode = 'personal', team }: VaultViewProps = {}) {
         teamUnlock={teamStore.unlock}
         teamLoadStatus={teamStore.loadStatus}
         teamNeedsSlot={teamStore.needsSlot}
+        teamAnchorConflictFingerprint={teamStore.anchorConflictFingerprint}
+        onTeamConfirmAnchor={teamStore.ankerBestaetigen}
         isBiometricsEnabled={isBiometricsEnabled}
         isBiometricsSupported={isBiometricsSupported}
         isDeviceAuthorized={isDeviceAuthorized}

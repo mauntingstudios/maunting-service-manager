@@ -1072,7 +1072,7 @@ export const useVaultStore = create<VaultState>((set, get) => {
   },
 
   unlockWithBiometrics: async () => {
-    const epoche = sitzungsEpoche
+    const epoche = (sitzungsEpoche += 1)
     const konto = angemeldetesKonto()
     const istAbgebrochen = () => sitzungsEpoche !== epoche || angemeldetesKonto() !== konto
     const abbrechen = (): false => {
@@ -1259,6 +1259,7 @@ export const useVaultStore = create<VaultState>((set, get) => {
         neuerKey,
         neueBucketId,
         neuesSalt,
+        istAbgebrochen,
         backup: async () => {
           const bytes = await erstelleBackupBytes(items as unknown as Record<string, unknown>[], currentPassword)
           await speichereBackupImAppOrdner(bytes, backupDateiname('privat'))
@@ -1383,7 +1384,7 @@ export const useVaultStore = create<VaultState>((set, get) => {
   },
 
   initializeVault: async (masterPassword: string) => {
-    const epoche = sitzungsEpoche
+    const epoche = (sitzungsEpoche += 1)
     const konto = angemeldetesKonto()
     const istAbgebrochen = () => sitzungsEpoche !== epoche || angemeldetesKonto() !== konto
     const abbrechen = (): false => {
@@ -1498,14 +1499,6 @@ export const useVaultStore = create<VaultState>((set, get) => {
   },
 
   authorizeDevice: async (masterPassword: string) => {
-    const epoche = sitzungsEpoche
-    const konto = angemeldetesKonto()
-    const istAbgebrochen = () => sitzungsEpoche !== epoche || angemeldetesKonto() !== konto
-    const abbrechen = (): false => {
-      if (sitzungsEpoche === epoche) set({ isUnlocking: false })
-      return false
-    }
-
     // 1. Client-seitiger Brute-Force-Schutz (SEC-07): Sperrfrist prüfen
     const now = Date.now()
     const { lockedUntilMs, failedUnlockAttempts } = get()
@@ -1513,6 +1506,14 @@ export const useVaultStore = create<VaultState>((set, get) => {
       const waitSeconds = Math.ceil((lockedUntilMs - now) / 1000)
       const errorMsg = `Zu viele Fehlversuche. Bitte warte noch ${waitSeconds} Sekunde(n).`
       set({ isUnlocking: false, unlockError: errorMsg })
+      return false
+    }
+
+    const epoche = (sitzungsEpoche += 1)
+    const konto = angemeldetesKonto()
+    const istAbgebrochen = () => sitzungsEpoche !== epoche || angemeldetesKonto() !== konto
+    const abbrechen = (): false => {
+      if (sitzungsEpoche === epoche) set({ isUnlocking: false })
       return false
     }
 
@@ -1677,14 +1678,6 @@ export const useVaultStore = create<VaultState>((set, get) => {
   },
 
   unlock: async (masterPassword: string) => {
-    const epoche = sitzungsEpoche
-    const konto = angemeldetesKonto()
-    const istAbgebrochen = () => sitzungsEpoche !== epoche || angemeldetesKonto() !== konto
-    const abbrechen = (): false => {
-      if (sitzungsEpoche === epoche) set({ isUnlocking: false })
-      return false
-    }
-
     // 1. Client-seitiger Brute-Force-Schutz (SEC-07): Sperrfrist prüfen
     const now = Date.now()
     const { lockedUntilMs, failedUnlockAttempts } = get()
@@ -1692,6 +1685,14 @@ export const useVaultStore = create<VaultState>((set, get) => {
       const waitSeconds = Math.ceil((lockedUntilMs - now) / 1000)
       const errorMsg = `Zu viele Fehlversuche. Bitte warte noch ${waitSeconds} Sekunde(n).`
       set({ isUnlocking: false, unlockError: errorMsg })
+      return false
+    }
+
+    const epoche = (sitzungsEpoche += 1)
+    const konto = angemeldetesKonto()
+    const istAbgebrochen = () => sitzungsEpoche !== epoche || angemeldetesKonto() !== konto
+    const abbrechen = (): false => {
+      if (sitzungsEpoche === epoche) set({ isUnlocking: false })
       return false
     }
 
@@ -2023,7 +2024,7 @@ export const useVaultStore = create<VaultState>((set, get) => {
   },
 
   unlockWithTransferredKey: async ({ keyBase64, bucketId, bucketAuthToken }) => {
-    const epoche = sitzungsEpoche
+    const epoche = (sitzungsEpoche += 1)
     const konto = angemeldetesKonto()
     const istAbgebrochen = () => sitzungsEpoche !== epoche || angemeldetesKonto() !== konto
     const abbrechen = (): false => {

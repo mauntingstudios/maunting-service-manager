@@ -192,5 +192,21 @@ describe('vaultBackup', () => {
     // 7. manipulate anzahl
     const badAnzahl = await baueTresorBackupV2([{ id: 'x' }], pw, { anzahl: 2 });
     await expect(entschluesseleTresorBackup(badAnzahl, pw)).rejects.toThrow(/count mismatch/);
+
+    // 8. Bei Fehler im 2. Frame werden bereits entschlüsselte Frame-Puffer im finally gewischt.
+    const badSecondFrame = daten.slice();
+    badSecondFrame[f1Start + 4 + 12 + 2] ^= 0xff;
+    const wipedLengths: number[] = [];
+    const origFill = Uint8Array.prototype.fill;
+    Uint8Array.prototype.fill = function (this: Uint8Array, value: number, ...rest: number[]) {
+      if (value === 0 && this.length > 100) wipedLengths.push(this.length);
+      return origFill.apply(this, [value, ...rest] as [number, number?, number?]);
+    } as typeof Uint8Array.prototype.fill;
+    try {
+      await expect(entschluesseleTresorBackup(badSecondFrame, pw)).rejects.toThrow();
+    } finally {
+      Uint8Array.prototype.fill = origFill;
+    }
+    expect(wipedLengths.some((n) => n === 64 * 1024)).toBe(true);
   });
 });

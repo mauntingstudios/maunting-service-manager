@@ -560,7 +560,9 @@ def tresor_speicher(
     db.commit()
     daten = vault_blob_service.speicher(db, current_user, bucket)
     try:
-        daten["belegt"] = vault_blob_service.owner_belegt_gesamt(db, current_user, extra_bucket=bucket)
+        daten["belegt"] = vault_blob_service.owner_belegt_gesamt(
+            db, current_user, extra_bucket=bucket, owner_konto=konto
+        )
     except DisSidecarError as exc:
         raise HTTPException(status_code=503, detail="Der Tresor ist gerade nicht erreichbar.") from exc
     return VaultSpeicher(**daten)

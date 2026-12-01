@@ -286,6 +286,7 @@ def owner_belegt_gesamt(
     owner: User,
     *,
     extra_bucket: str | None = None,
+    owner_konto: object | None = None,
 ) -> int:
     """Gesamtbelegung eines Owners ueber seinen privaten Tresor und alle seine Teams.
 
@@ -305,7 +306,8 @@ def owner_belegt_gesamt(
         if team_bucket:
             buckets.add(team_bucket.lower())
 
-    einstellung = vault_service.einstellung(db, vault_service.tresor_konto(owner.id))
+    konto = owner_konto if owner_konto is not None else vault_service.tresor_konto(owner.id)
+    einstellung = vault_service.einstellung(db, konto)
     if einstellung is not None and einstellung.bucket_id:
         buckets.add(einstellung.bucket_id.lower())
 
@@ -324,12 +326,16 @@ def anlegen(
     *, quota_owner: User | None = None,
 ) -> VaultBlob:
     """Legt einen Blob unter Owner-Quota- und Bucket-Sperre an."""
+    from services import vault_service
+
     if not ist_blob_id(blob_id) or not _HEX64.match(delete_verifier or ""):
         raise BlobUngueltig("Ungueltige Kennung.")
     if not _groesse_passt(chunk_count, bytes_total):
         raise BlobUngueltig("Chunkzahl und Groesse passen nicht zusammen.")
 
     owner = quota_owner or user
+    # DIS-Aufloesung vor dem Advisory-Lock, damit kein Lock waehrend eines HTTP-Calls steht.
+    owner_konto = vault_service.tresor_konto(owner.id)
     sperre_owner_quota(db, owner.id)
     sperre_bucket(db, bucket_id)
     # Erst unter der Sperre: ein Zuruecksetzen, das gerade laeuft, ist dann durch.
@@ -342,7 +348,7 @@ def anlegen(
         raise ZuVieleDateien("Zu viele Dateien in diesem Tresor.")
     effektive_groesse = bytes_total + chunk_count * BLOCK_OVERHEAD
     quote = quote_fuer(db, owner)
-    belegt_wert = owner_belegt_gesamt(db, owner, extra_bucket=bucket_id)
+    belegt_wert = owner_belegt_gesamt(db, owner, extra_bucket=bucket_id, owner_konto=owner_konto)
     if quote <= 0 or belegt_wert + effektive_groesse > quote:
         raise SpeicherVoll("Der Speicher dieses Kontos ist voll.")
 
@@ -587,6 +593,9 @@ def eingang_ablegen(db: Session, user: User, bucket_id: str, eingang_id: str, ci
     Unter Owner-Quota- und Bucket-Sperre wie das Anlegen eines Blobs: Grabstein,
     Zahl und Owner-Kontingent gelten erst darunter (AGENTS.md Punkt 96).
     """
+    from services import vault_service
+
+    owner_konto = vault_service.tresor_konto(user.id)
     sperre_owner_quota(db, user.id)
     sperre_bucket(db, bucket_id)
     if ist_beerdigt(db, bucket_id):
@@ -603,7 +612,7 @@ def eingang_ablegen(db: Session, user: User, bucket_id: str, eingang_id: str, ci
     if anzahl >= EINGANG_HOECHSTENS:
         raise EingangVoll("Der Posteingang dieses Tresors ist voll.")
     quote = quote_fuer(db, user)
-    belegt_wert = owner_belegt_gesamt(db, user, extra_bucket=bucket_id)
+    belegt_wert = owner_belegt_gesamt(db, user, extra_bucket=bucket_id, owner_konto=owner_konto)
     if quote <= 0 or belegt_wert + len(ciphertext) > quote:
         raise SpeicherVoll("Der Speicher dieses Kontos ist voll.")
     db.add(VaultEingang(id=eingang_id, bucket_id=bucket_id, ciphertext=ciphertext, created_at=_jetzt()))

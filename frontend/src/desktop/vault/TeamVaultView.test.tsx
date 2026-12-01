@@ -32,12 +32,14 @@ describe('TeamVaultView', () => {
       isUnlocked: false,
       needsRotation: false,
       needsSlot: false,
+      anchorConflictFingerprint: null,
       isOwner: true,
       canAccessVault: true,
       items: [],
       loadStatus: vi.fn(),
       setup: vi.fn(),
       unlock: vi.fn(),
+      ankerBestaetigen: vi.fn(),
       rotateVault: vi.fn(),
       lock: vi.fn(),
       saveItem: vi.fn(),
@@ -179,5 +181,27 @@ describe('TeamVaultView', () => {
     expect(screen.getByText(i18n.t('teams.vaultAccessDeniedDesc'))).toBeInTheDocument()
     // Sicherstellen, dass kein Entsperr-Button gerendert wird
     expect(screen.queryByRole('button', { name: new RegExp(i18n.t('mss.vault.entsperren')) })).not.toBeInTheDocument()
+  })
+
+  it('zeigt bei Anker-Konflikt den Prüfwert und ruft ankerBestaetigen erst nach Bestätigung im Dialog auf', async () => {
+    const ankerBestaetigen = vi.fn().mockResolvedValue(true)
+    useTeamVaultStore.setState({
+      isInitialized: true,
+      isUnlocked: false,
+      error: i18n.t('teams.vaultAnkerKonflikt'),
+      anchorConflictFingerprint: 'ABCD-1234-EF56',
+      ankerBestaetigen,
+    })
+    useVaultStore.setState({ isDeviceAuthorized: true })
+
+    render(<TeamVaultView team={mockTeam} />)
+
+    expect(screen.getByText(/ABCD-1234-EF56/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('teams.vaultAnkerNeuBestaetigen') }))
+    expect(ankerBestaetigen).not.toHaveBeenCalled()
+
+    expect(screen.getByText(i18n.t('teams.vaultAnkerNeuBestaetigenHinweis'))).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('teams.vaultAnkerNeuBestaetigenKnopf') }))
+    await waitFor(() => expect(ankerBestaetigen).toHaveBeenCalledWith(42))
   })
 })

@@ -56,5 +56,22 @@ describe('tresorBackup', () => {
     const trailing = new Uint8Array(bytes.length + 8)
     trailing.set(bytes, 0)
     await expect(leseBackupBytes(trailing, pw)).rejects.toThrow()
+
+    // Bei manipuliertem 2. Frame werden bereits entschlüsselte Frame-Puffer im finally genullt.
+    const badSecondFrame = bytes.slice()
+    badSecondFrame[f1 + 4 + 12 + 2] ^= 0xff
+    const gewischteLaengen: number[] = []
+    const origFill = Uint8Array.prototype.fill
+    const fillSpy = function (this: Uint8Array, value: number, ...rest: number[]) {
+      if (value === 0 && this.length > 100) gewischteLaengen.push(this.length)
+      return origFill.apply(this, [value, ...rest] as [number, number?, number?])
+    }
+    Uint8Array.prototype.fill = fillSpy as typeof Uint8Array.prototype.fill
+    try {
+      await expect(leseBackupBytes(badSecondFrame, pw)).rejects.toThrow()
+    } finally {
+      Uint8Array.prototype.fill = origFill
+    }
+    expect(gewischteLaengen.some((n) => n === 64 * 1024)).toBe(true)
   }, 60_000)
 })

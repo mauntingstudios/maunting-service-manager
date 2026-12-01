@@ -78,7 +78,7 @@ let inhaltsSchluessel: CryptoKey | null = null
 
 /** Gerätesiegel-Schlüssel (`v: 2`) pro Konto im Arbeitsspeicher. */
 const geraeteSiegelCache = new Map<number, { key: CryptoKey; osGebunden: boolean }>()
-const geraeteSiegelLaufend = new Map<number, Promise<CryptoKey>>()
+const geraeteSiegelLaufend = new Map<number, { promise: Promise<CryptoKey>; erzeugen: boolean }>()
 let siegelEpoche = 0
 
 /** Wird gerufen, wenn ein Lesezugriff auf eine Zeile trifft, die zu ist. */
@@ -214,7 +214,7 @@ export async function geraeteSiegelSchluessel(kontoId: number, erzeugen = true):
     return gecached.key
   }
   const aktiv = geraeteSiegelLaufend.get(kontoId)
-  if (aktiv) return aktiv
+  if (aktiv && (aktiv.erzeugen || !erzeugen)) return aktiv.promise
 
   const epoche = siegelEpoche
   const lauf = (async (): Promise<CryptoKey> => {
@@ -260,12 +260,12 @@ export async function geraeteSiegelSchluessel(kontoId: number, erzeugen = true):
     }
     return webKey
   })().finally(() => {
-    if (geraeteSiegelLaufend.get(kontoId) === lauf) {
+    if (geraeteSiegelLaufend.get(kontoId)?.promise === lauf) {
       geraeteSiegelLaufend.delete(kontoId)
     }
   })
 
-  geraeteSiegelLaufend.set(kontoId, lauf)
+  geraeteSiegelLaufend.set(kontoId, { promise: lauf, erzeugen })
   return lauf
 }
 

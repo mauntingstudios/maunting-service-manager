@@ -26,6 +26,7 @@ import {
   entsiegleGeraeteZeile,
   entsiegleZeile,
   entsiegleZeilen,
+  geraeteSiegelSchluessel,
   irgendeinKontoNutztOsGeraeteSiegel,
   istGeraetMigriert,
   istOffen,
@@ -394,6 +395,30 @@ describe('lokaleVersiegelung', () => {
       await lauf
       expect(irgendeinKontoNutztOsGeraeteSiegel()).toBe(true) // nur Konto 81
       expect(localStorage.getItem('mss:geraet_siegel_os_gebunden:konto:82')).toBeNull()
+    })
+
+    it('teilt kein erzeugen=false-Promise an einen parallelen erzeugen=true-Aufruf', async () => {
+      installiereNodeUmgebung()
+      runSessionCleanups()
+      setzeAngemeldetesKonto(83)
+      setzeSiegelAktiv(false)
+      let osSecret: Uint8Array | null = null
+      fachMock.schluesselfachVerfuegbar.mockResolvedValue(true)
+      let loeseLese!: (v: Uint8Array | null) => void
+      fachMock.geraeteGeheimnis
+        .mockImplementationOnce(() => new Promise<Uint8Array | null>((r) => { loeseLese = r }))
+        .mockImplementationOnce(async (erzeugen?: boolean) => {
+          if (!osSecret && erzeugen) osSecret = new Uint8Array(32).fill(0x61)
+          return osSecret ? osSecret.slice() : null
+        })
+
+      const nurLesen = geraeteSiegelSchluessel(83, false)
+      await vi.waitFor(() => expect(loeseLese).toBeTypeOf('function'))
+      const mitErzeugen = geraeteSiegelSchluessel(83, true)
+
+      loeseLese(null)
+      await expect(nurLesen).rejects.toThrow(/nicht erreichbar/)
+      await expect(mitErzeugen).resolves.toBeDefined()
     })
   })
 })

@@ -788,4 +788,120 @@ describe('teamVaultStore', () => {
     expect(useTeamVaultStore.getState().isUnlocking).toBe(false)
     expect(useTeamVaultStore.getState().isUnlocked).toBe(true)
   })
+
+  it('setzt anchorConflictFingerprint bei Anker-Konflikt (Rollback, Bucket-Tausch, Signing-Key-Wechsel) und entsperrt nach ankerBestaetigen', async () => {
+    vi.mocked(teamsApi.setupVault).mockResolvedValue({ status: 'ok' })
+    await useTeamVaultStore.getState().setup(42)
+    const huelleV1 = vi.mocked(teamsApi.uploadKeyslots).mock.calls[0][1].slots.find((s) => s.user_id === 7)!
+    const bucketV1 = useTeamVaultStore.getState().bucketId!
+    useTeamVaultStore.getState().lock()
+
+    // Auf v2 rotieren, sodass lokaler Anker v2 + gepinnten Signing-Key hält.
+    vi.mocked(teamsApi.getVaultStatus).mockResolvedValue({
+      is_setup: true,
+      bucket_id: bucketV1,
+      key_version: 1,
+      needs_rotation: false,
+      is_owner: true,
+      can_access_vault: true,
+    })
+    vi.mocked(teamsApi.getOwnKeyslot).mockResolvedValue({ key_version: 1, wrapped_dek: huelleV1.wrapped_dek })
+    vi.mocked(teamsApi.syncVault).mockResolvedValue({ server_revision: 0, entries: [], has_more: false })
+    expect(await useTeamVaultStore.getState().unlock(42)).toBe(true)
+
+    vi.mocked(teamsApi.rotationAbort).mockResolvedValue({ status: 'ok' })
+    vi.mocked(teamsApi.rotationPrepare).mockResolvedValue({ status: 'ok' })
+    vi.mocked(teamsApi.rotationCommit).mockResolvedValue({ status: 'ok' })
+    expect(await useTeamVaultStore.getState().rotateVault(42, { password: 'pw' })).toBe(true)
+    const bucketV2 = useTeamVaultStore.getState().bucketId!
+    useTeamVaultStore.getState().lock()
+
+    // 1. Versions-Rückschritt (z. B. nach Owner-Rollback auf v1): blockiert mit Prüfwert von v1.
+    vi.mocked(teamsApi.getVaultStatus).mockResolvedValue({
+      is_setup: true,
+      bucket_id: bucketV1,
+      key_version: 1,
+      needs_rotation: false,
+      is_owner: true,
+      can_access_vault: true,
+    })
+    vi.mocked(teamsApi.getOwnKeyslot).mockResolvedValue({ key_version: 1, wrapped_dek: huelleV1.wrapped_dek })
+    expect(await useTeamVaultStore.getState().unlock(42)).toBe(false)
+    expect(useTeamVaultStore.getState().anchorConflictFingerprint).toBe(await teamFingerprint(42, bucketV1))
+
+    // 2. Gleiche Version (2), aber fremder/zurückgesetzter Bucket: blockiert mit Prüfwert des neuen Buckets.
+    const andererBucket = 'f'.repeat(64)
+    vi.mocked(teamsApi.getVaultStatus).mockResolvedValue({
+      is_setup: true,
+      bucket_id: andererBucket,
+      key_version: 2,
+      needs_rotation: false,
+      is_owner: true,
+      can_access_vault: true,
+    })
+    vi.mocked(teamsApi.getOwnKeyslot).mockResolvedValue({ key_version: 2, wrapped_dek: huelleV1.wrapped_dek })
+    expect(await useTeamVaultStore.getState().unlock(42)).toBe(false)
+    expect(useTeamVaultStore.getState().anchorConflictFingerprint).toBe(await teamFingerprint(42, andererBucket))
+
+    // 3. Signing-Key-Wechsel beim Owner (gleicher Bucket v2, neue Signatur): blockiert mit Prüfwert von v2.
+    const neuerOwnerSig = await erzeugeSignaturPaar()
+    const { dek: v2Dek } = await teamSchluesselAuspacken(
+      vi.mocked(teamsApi.uploadKeyslots).mock.calls[1][1].slots.find((s) => s.user_id === 7)!.wrapped_dek,
+      besitzer.privateKeyJwk,
+      { teamId: 42, bucketId: bucketV2, keyVersion: 2, recipientUserId: 7, issuerUserId: 7 },
+      async (d, s) => pruefe(d, s, besitzerSig.publicKeyJwk),
+    )
+    const neuSigniert = await teamSchluesselVerpacken(
+      v2Dek,
+      besitzer.publicKeyJwk,
+      { teamId: 42, bucketId: bucketV2, keyVersion: 2, recipientUserId: 7, issuerUserId: 7 },
+      async (d) => signiere(d, neuerOwnerSig.privateKeyJwk),
+    )
+    v2Dek.fill(0)
+    vi.mocked(teamsApi.getVaultStatus).mockResolvedValue({
+      is_setup: true,
+      bucket_id: bucketV2,
+      key_version: 2,
+      needs_rotation: false,
+      is_owner: true,
+      can_access_vault: true,
+    })
+    vi.mocked(teamsApi.getOwnKeyslot).mockResolvedValue({ key_version: 2, wrapped_dek: neuSigniert })
+    vi.mocked(kontoOeffentlichViele).mockResolvedValue(
+      new Map([[7, { user_id: 7, public_key: besitzer.publicKeyJwk, signing_public_key: neuerOwnerSig.publicKeyJwk }]]) as never,
+    )
+    expect(await useTeamVaultStore.getState().unlock(42)).toBe(false)
+    expect(useTeamVaultStore.getState().anchorConflictFingerprint).toBe(await teamFingerprint(42, bucketV2))
+
+    // Nach expliziter Bestätigung über ankerBestaetigen() wird der neue Stand akzeptiert und gepinnt.
+    expect(await useTeamVaultStore.getState().ankerBestaetigen(42)).toBe(true)
+    expect(useTeamVaultStore.getState().isUnlocked).toBe(true)
+    expect(useTeamVaultStore.getState().anchorConflictFingerprint).toBeNull()
+  })
+
+  it('lehnt v2-Schlüsselhülle fail-closed ab, wenn kein Signaturschlüssel geladen werden kann', async () => {
+    vi.mocked(teamsApi.setupVault).mockResolvedValue({ status: 'ok' })
+    await useTeamVaultStore.getState().setup(42)
+    const huelle = vi.mocked(teamsApi.uploadKeyslots).mock.calls[0][1].slots.find((s) => s.user_id === 7)!
+    const bucketId = useTeamVaultStore.getState().bucketId!
+    useTeamVaultStore.getState().lock()
+    localStorage.removeItem('mss:team_vault_anchor:konto:7:team:42')
+
+    vi.mocked(teamsApi.getVaultStatus).mockResolvedValue({
+      is_setup: true,
+      bucket_id: bucketId,
+      key_version: 1,
+      needs_rotation: false,
+      is_owner: true,
+      can_access_vault: true,
+    })
+    vi.mocked(teamsApi.getOwnKeyslot).mockResolvedValue({ key_version: 1, wrapped_dek: huelle.wrapped_dek })
+    // Server liefert keinen signing_public_key -> darf NICHT ungepinnt auf pruefeKonto zurückfallen.
+    vi.mocked(kontoOeffentlichViele).mockResolvedValueOnce(
+      new Map([[7, { user_id: 7, public_key: besitzer.publicKeyJwk, signing_public_key: '' }]]) as never,
+    )
+
+    expect(await useTeamVaultStore.getState().unlock(42)).toBe(false)
+    expect(useTeamVaultStore.getState().isUnlocked).toBe(false)
+  })
 })

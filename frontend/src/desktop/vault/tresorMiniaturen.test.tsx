@@ -1,8 +1,10 @@
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { beimLeeren } from '@/services/klartextSpeicher'
 import { ansichtenSchliessen } from './tresorDateien'
+import { useTeamVaultStore } from './teamVaultStore'
 import { useVaultStore } from './vaultStore'
-import { useMiniaturStatus } from './tresorMiniaturen'
+import { miniaturenFuerSchluesselLeeren, useMiniaturStatus } from './tresorMiniaturen'
 
 const miniaturenLesenMock = vi.hoisted(() => vi.fn())
 const ansichtOeffnenMock = vi.hoisted(() => vi.fn(() => 'blob:mini-1'))
@@ -123,5 +125,50 @@ describe('useMiniaturStatus', () => {
       await vi.advanceTimersByTimeAsync(20)
     })
     expect(miniaturenLesenMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('ansichtenSchliessen löscht keine fremden klartextSpeicher-Listener und miniaturenFuerSchluesselLeeren räumt gezielt nach Schlüssel', async () => {
+    const fremderListener = vi.fn()
+    beimLeeren.add(fremderListener)
+    try {
+      const teamKey = { id: 'team-key' } as unknown as CryptoKey
+      const privatKey = { id: 'privat-key' } as unknown as CryptoKey
+      useVaultStore.setState({ userKey: privatKey })
+      useTeamVaultStore.setState({ userKey: teamKey })
+
+      // 1. Miniatur unter privatKey laden
+      ansichtOeffnenMock.mockReturnValueOnce('blob:privat-1')
+      miniaturenLesenMock.mockResolvedValueOnce(new Map([['blob-p', new Uint8Array([1])]]))
+      const pAnsicht = render(<Probe id="ep" kopfId="blob-p" />)
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(20)
+      })
+      expect(screen.getByTestId('url')).toHaveTextContent('blob:privat-1')
+      pAnsicht.unmount()
+
+      // 2. Miniatur unter teamKey laden
+      useVaultStore.setState({ userKey: null })
+      ansichtOeffnenMock.mockReturnValueOnce('blob:team-1')
+      miniaturenLesenMock.mockResolvedValueOnce(new Map([['blob-t', new Uint8Array([2])]]))
+      const tAnsicht = render(<Probe id="et" kopfId="blob-t" />)
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(20)
+      })
+      expect(screen.getByTestId('url')).toHaveTextContent('blob:team-1')
+      tAnsicht.unmount()
+
+      // Team-Schlüssel gezielt räumen: nur blob:team-1 wird geschlossen, blob:privat-1 bleibt erhalten.
+      miniaturenFuerSchluesselLeeren(teamKey)
+      expect(ansichtSchliessenMock).toHaveBeenCalledWith('blob:team-1')
+      expect(ansichtSchliessenMock).not.toHaveBeenCalledWith('blob:privat-1')
+
+      // ansichtenSchliessen() darf keinen fremden klartextSpeicher.beimLeeren-Listener auslösen.
+      ansichtenSchliessen()
+      expect(fremderListener).not.toHaveBeenCalled()
+    } finally {
+      beimLeeren.delete(fremderListener)
+      useTeamVaultStore.setState({ userKey: null })
+      useVaultStore.setState({ userKey: null })
+    }
   })
 })

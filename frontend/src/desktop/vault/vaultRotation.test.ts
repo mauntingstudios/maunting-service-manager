@@ -122,6 +122,32 @@ describe('rotateVaultCore', () => {
     ).rejects.toThrow('kein Platz')
     expect(calls).toEqual([])
   })
+
+  it('bricht vor Commit per abort ab, wenn istAbgebrochen während Staging/Verify true wird', async () => {
+    const neu = await deriveVaultKeys('neues-passwort-123', SALT)
+    const { transport, calls } = fakeTransport()
+    let abgebrochen = false
+    const origSync = transport.sync
+    transport.sync = async (b, m) => {
+      const res = await origSync(b, m)
+      abgebrochen = true
+      return res
+    }
+    await expect(
+      rotateVaultCore({
+        scope: 'test-abort',
+        items: [item('a')],
+        neuerKey: neu.userKey,
+        neueBucketId: neu.bucketId,
+        neuesSalt: bytesToBase64(SALT),
+        transport,
+        backup: async () => {},
+        istAbgebrochen: () => abgebrochen,
+      }),
+    ).rejects.toThrow('Rotation abgebrochen')
+    expect(calls).toContain('abort')
+    expect(calls).not.toContain('commit')
+  })
 })
 
 describe('tresorBackup', () => {

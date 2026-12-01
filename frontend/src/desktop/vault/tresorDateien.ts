@@ -928,6 +928,9 @@ export function ansichtSchliessen(url: string): void {
   if (ansichten.delete(url)) URL.revokeObjectURL(url)
 }
 
+/** Tresor-interne Aufräumer beim Sperren oder Abmelden (keine Messenger-Stores). */
+export const beimTresorLeeren = new Set<() => void>()
+
 /**
  * Beim Sperren des Tresors und beim Abmelden: keine entschlüsselte Datei
  * bleibt erreichbar. Der Upload-Fortschritt fällt mit; er gehört zur Sitzung,
@@ -938,9 +941,7 @@ export function ansichtenSchliessen(): void {
   for (const url of ansichten) URL.revokeObjectURL(url)
   ansichten.clear()
   useTresorUploads.setState({ je: {} })
-  for (const leere of beimLeeren) {
-    if (leere !== ansichtenSchliessen) leere()
-  }
+  for (const leere of beimTresorLeeren) leere()
 }
 
 beimLeeren.add(ansichtenSchliessen)

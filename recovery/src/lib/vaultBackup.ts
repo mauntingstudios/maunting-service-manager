@@ -40,15 +40,7 @@ export async function entschluesseleTresorBackup(
   }
   const key = await deriveKey(passwort, base64ToBytes(saltB64));
   const teile: Uint8Array[] = [];
-  let gesamt = 0;
-  const frameOptions = isV2
-    ? { contextHash: await sha256Bytes(headerBytes), requireV2: true }
-    : { maxFramePayload: LEGACY_FRAME_MAX_PAYLOAD };
-  for await (const teil of decryptFrames(daten.subarray(zeilenende + 1), key, undefined, frameOptions)) {
-    teile.push(teil);
-    gesamt += teil.length;
-  }
-  const klartext = new Uint8Array(gesamt);
+  let klartext: Uint8Array | null = null;
   let parsed: {
     art?: unknown;
     version?: unknown;
@@ -56,6 +48,15 @@ export async function entschluesseleTresorBackup(
     eintraege?: Record<string, unknown>[];
   };
   try {
+    let gesamt = 0;
+    const frameOptions = isV2
+      ? { contextHash: await sha256Bytes(headerBytes), requireV2: true }
+      : { maxFramePayload: LEGACY_FRAME_MAX_PAYLOAD };
+    for await (const teil of decryptFrames(daten.subarray(zeilenende + 1), key, undefined, frameOptions)) {
+      teile.push(teil);
+      gesamt += teil.length;
+    }
+    klartext = new Uint8Array(gesamt);
     let pos = 0;
     for (const teil of teile) {
       klartext.set(teil, pos);
@@ -65,7 +66,7 @@ export async function entschluesseleTresorBackup(
     parsed = JSON.parse(new TextDecoder().decode(klartext)) as typeof parsed;
   } finally {
     for (const teil of teile) teil.fill(0);
-    klartext.fill(0);
+    klartext?.fill(0);
   }
   const erwarteteVersion = isV2 ? 2 : 1;
   // Der innere Kopf entscheidet, was das ist: ein fremdes JSON mit

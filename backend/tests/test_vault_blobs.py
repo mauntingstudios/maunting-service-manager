@@ -875,3 +875,31 @@ def test_get_vault_speicher_meldet_owner_gesamtbelegung(als, konten, db, blob_di
     vault_service._KONTO_INDEX.pop(eins.id, None)
     monkeypatch.setattr(DisClient, "blind_index", staticmethod(lambda _v: (_ for _ in ()).throw(DisSidecarError("down"))))
     assert client.get("/api/vault/speicher").status_code == 503
+
+
+def test_anlegen_und_eingang_loesen_tresor_konto_vor_owner_lock(db, konten, blob_dir, monkeypatch):
+    """P2-6: Dis-Kontoaufloesung geschieht vor dem PostgreSQL-Advisory-Lock."""
+    from services import vault_service
+
+    eins, _ = konten
+    reihenfolge: list[str] = []
+    orig_konto = vault_service.tresor_konto
+    orig_lock = vault_blob_service.sperre_owner_quota
+
+    def track_konto(uid: int):
+        reihenfolge.append("tresor_konto")
+        return orig_konto(uid)
+
+    def track_lock(session, uid: int):
+        reihenfolge.append("sperre_owner_quota")
+        return orig_lock(session, uid)
+
+    monkeypatch.setattr(vault_service, "tresor_konto", track_konto)
+    monkeypatch.setattr(vault_blob_service, "sperre_owner_quota", track_lock)
+
+    vault_blob_service.anlegen(db, eins, BUCKET[eins.id], _neue_id(), 1, 100, "0" * 64)
+    assert reihenfolge == ["tresor_konto", "sperre_owner_quota"]
+
+    reihenfolge.clear()
+    vault_blob_service.eingang_ablegen(db, eins, BUCKET[eins.id], _neue_id(), "sv-vault-v1:abc")
+    assert reihenfolge == ["tresor_konto", "sperre_owner_quota"]

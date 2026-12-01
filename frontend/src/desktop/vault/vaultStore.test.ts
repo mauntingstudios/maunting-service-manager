@@ -1092,5 +1092,36 @@ describe('Sitzungsepoche beim Entsperren', () => {
     expect(useVaultStore.getState().isDeviceAuthorized).toBe(false)
     expect(localStorage.getItem('mss:vault_device_authorized')).toBeNull()
   })
+
+  it('trennt zwei überlappende unlock-Aufrufe per eigener Epoche, sodass alter Fehlschlag den neueren nicht überschreibt', async () => {
+    localStorage.clear()
+    const salt = new Uint8Array(32).fill(9)
+    const saltHex = Array.from(salt).map((b) => b.toString(16).padStart(2, '0')).join('')
+    localStorage.setItem('mss:vault_salt', saltHex)
+    let loeseAltFetch!: (val: Response) => void
+    let loeseNeuFetch!: (val: Response) => void
+    const fetchSpy = vi.spyOn(globalThis, 'fetch')
+      .mockImplementationOnce(() => new Promise<Response>((r) => { loeseAltFetch = r }))
+      .mockImplementationOnce(() => new Promise<Response>((r) => { loeseNeuFetch = r }))
+    useVaultStore.setState({ isInitialized: true, isUnlocked: false, isUnlocking: false, unlockError: null, kdfVersion: 1 })
+
+    try {
+      const altLauf = useVaultStore.getState().unlock('pw-1')
+      await vi.waitFor(() => expect(loeseAltFetch).toBeTypeOf('function'))
+      const neuLauf = useVaultStore.getState().unlock('pw-2')
+      await vi.waitFor(() => expect(loeseNeuFetch).toBeTypeOf('function'))
+
+      loeseAltFetch(new Response(JSON.stringify({ detail: 'kaputt' }), { status: 500 }))
+      expect(await altLauf).toBe(false)
+      expect(useVaultStore.getState().isUnlocking).toBe(true)
+      expect(useVaultStore.getState().unlockError).toBeNull()
+
+      loeseNeuFetch(new Response(JSON.stringify({ detail: 'nicht gefunden' }), { status: 401 }))
+      expect(await neuLauf).toBe(false)
+      expect(useVaultStore.getState().isUnlocking).toBe(false)
+    } finally {
+      fetchSpy.mockRestore()
+    }
+  })
 })
 

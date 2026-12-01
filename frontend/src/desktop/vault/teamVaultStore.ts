@@ -52,6 +52,7 @@ import { bildAngaben } from './tresorBilder'
 import { blobBasisSetzen, blobLoeschen, teamFuerBucketMerken } from './tresorBlobApi'
 import { ablageLaden, blobsLesen, blobsSchreiben } from './tresorAblage'
 import { blobSchluesselNeuWickeln, istBlobKopf } from './tresorDatei'
+import { miniaturenFuerSchluesselLeeren } from './tresorMiniaturen'
 
 export interface TeamVaultRotationNachweis {
   password?: string | null
@@ -79,6 +80,7 @@ export interface TeamVaultState {
   serverRevision: number
   syncStatus: 'idle' | 'syncing' | 'error'
   error: string | null
+  anchorConflictFingerprint: string | null
   rotationState: string | null
   pendingBucketId: string | null
   lastActivityTime: number
@@ -89,6 +91,7 @@ export interface TeamVaultState {
 
   setup: (teamId: number) => Promise<boolean>
   unlock: (teamId: number) => Promise<boolean>
+  ankerBestaetigen: (teamId: number) => Promise<boolean>
   /**
    * Verpackt den DEK für alle Mitglieder mit Tresor-Zugriff (Upsert).
    * Gibt zurück, für wen verpackt und wer übersprungen wurde (noch keine
@@ -220,6 +223,7 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
   serverRevision: 0,
   syncStatus: 'idle',
   error: null,
+  anchorConflictFingerprint: null,
   rotationState: null,
   pendingBucketId: null,
   lastActivityTime: Date.now(),
@@ -254,6 +258,10 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
       if (res.bucket_id) teamFuerBucketMerken(res.bucket_id, teamId)
       if (res.pending_bucket_id) teamFuerBucketMerken(res.pending_bucket_id, teamId)
       altlastenAufraeumen(teamId)
+      const vorher = get()
+      if (vorher.teamId !== teamId && vorher.userKey) {
+        miniaturenFuerSchluesselLeeren(vorher.userKey)
+      }
       set((state) => ({
         teamId,
         isInitialized: res.is_setup,
@@ -269,7 +277,7 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
         rotationState: res.rotation_state ?? null,
         pendingBucketId: res.pending_bucket_id ?? null,
         // Wenn das Team wechselt und vorher ein anderer Tresor offen war:
-        ...(state.teamId !== teamId ? { fingerprint: null, isUnlocked: false, userKey: null, items: [], serverRevision: 0, needsSlot: false } : {}),
+        ...(state.teamId !== teamId ? { fingerprint: null, anchorConflictFingerprint: null, isUnlocked: false, userKey: null, items: [], serverRevision: 0, needsSlot: false } : {}),
       }))
       return res
     } catch (err: unknown) {
@@ -425,7 +433,9 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
       if (teamSitzungsEpoche === epoche) set({ isUnlocking: false })
       return false
     }
-    set({ isUnlocking: true, error: null, needsSlot: false })
+    set({ isUnlocking: true, error: null, needsSlot: false, anchorConflictFingerprint: null })
+    let hatteGepinntenSignaturSchluessel = false
+    let konfliktBucketId: string | null = null
     try {
       await get().loadStatus(teamId)
       if (istAbgebrochen()) return abbrechen()
@@ -434,6 +444,7 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
         set({ isUnlocking: false, error: 'Team-Tresor ist noch nicht eingerichtet' })
         return false
       }
+      konfliktBucketId = stand.bucketId
       if (!stand.canAccessVault) {
         set({ isUnlocking: false, error: i18n.t('teams.vaultKeinZugriff') })
         return false
@@ -463,7 +474,13 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
           (anker.lastKeyVersion === slot.key_version &&
             anker.lastBucketId.toLowerCase() !== stand.bucketId.toLowerCase()))
       ) {
-        set({ isUnlocking: false, error: i18n.t('teams.vaultAnkerKonflikt') })
+        const konfliktFp = await teamFingerprint(teamId, stand.bucketId)
+        if (istAbgebrochen()) return abbrechen()
+        set({
+          isUnlocking: false,
+          error: i18n.t('teams.vaultAnkerKonflikt'),
+          anchorConflictFingerprint: konfliktFp,
+        })
         return false
       }
       let geraet: Awaited<ReturnType<typeof ensureAccountKeys>>
@@ -493,23 +510,18 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
         return false
       }
 
+      hatteGepinntenSignaturSchluessel = Boolean(anker?.ownerSigningPublicKey)
       let gepinnterSignaturSchluessel = anker?.ownerSigningPublicKey
-      let pruefFn: ((daten: string, signatur: string, userId: number) => Promise<boolean>) | undefined
-      if (gepinnterSignaturSchluessel) {
-        const schluessel = gepinnterSignaturSchluessel
-        pruefFn = async (daten, signatur, userId) =>
-          userId === issuerUserId ? pruefe(daten, signatur, schluessel) : false
-      } else {
+      if (!gepinnterSignaturSchluessel) {
         const geladen = await kontoOeffentlichViele([issuerUserId]).catch(() => null)
         if (istAbgebrochen()) return abbrechen()
-        const eintrag = geladen?.get(issuerUserId)
-        if (eintrag?.signing_public_key) {
-          gepinnterSignaturSchluessel = eintrag.signing_public_key
-          const schluessel = gepinnterSignaturSchluessel
-          pruefFn = async (daten, signatur, userId) =>
-            userId === issuerUserId ? pruefe(daten, signatur, schluessel) : false
-        }
+        gepinnterSignaturSchluessel = geladen?.get(issuerUserId)?.signing_public_key
       }
+      // Fail-closed: kein Signaturschlüssel geladen -> v2-Hüllen niemals ungepinnt annehmen.
+      const pruefFn = gepinnterSignaturSchluessel
+        ? (daten: string, signatur: string, userId: number) =>
+            userId === issuerUserId ? pruefe(daten, signatur, gepinnterSignaturSchluessel) : Promise.resolve(false)
+        : async () => false
 
       const ausgepackt = await teamSchluesselAuspacken(
         slot.wrapped_dek,
@@ -587,9 +599,31 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
       }
     } catch (err: unknown) {
       if (istAbgebrochen()) return abbrechen()
-      set({ isUnlocking: false, error: err instanceof Error ? err.message : 'Fehler beim Entsperren des Team-Tresors' })
+      let anchorConflictFingerprint: string | null = null
+      if (
+        hatteGepinntenSignaturSchluessel &&
+        konfliktBucketId &&
+        err instanceof Error &&
+        err.message === 'Signatur der Schlüsselhülle ist ungültig.'
+      ) {
+        anchorConflictFingerprint = await teamFingerprint(teamId, konfliktBucketId)
+        if (istAbgebrochen()) return abbrechen()
+      }
+      set({
+        isUnlocking: false,
+        error: err instanceof Error ? err.message : 'Fehler beim Entsperren des Team-Tresors',
+        anchorConflictFingerprint,
+      })
       return false
     }
+  },
+
+  ankerBestaetigen: async (teamId: number) => {
+    const konto = angemeldetesKonto()
+    if (konto === null) return false
+    ankerLoeschen(konto, teamId)
+    set({ anchorConflictFingerprint: null, error: null })
+    return await get().unlock(teamId)
   },
 
   rotateVault: async (teamId: number, nachweis: TeamVaultRotationNachweis = {}) => {
@@ -624,6 +658,7 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
           items,
           neuerKey: neu.schluessel,
           neueBucketId: neu.bucketId,
+          istAbgebrochen,
           // Kein Salt (kein KDF-Produkt), kein Datei-Backup (Rollback-Fenster genügt).
           transformItem: async (item) => {
             // Blob-Schluessel auf den neuen Team-Schluessel umwickeln; Chunks bleiben.
@@ -703,6 +738,7 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
           ...(ownerSigningPublicKey ? { ownerSigningPublicKey } : {}),
         })
 
+        miniaturenFuerSchluesselLeeren(userKey)
         set({
           bucketId: neu.bucketId,
           keyVersion: naechsterStand,
@@ -739,12 +775,14 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
     try {
       await teamsApi.rotationRollback(teamId, nachweis)
       teamSitzungsEpoche += 1
+      miniaturenFuerSchluesselLeeren(get().userKey)
       ankerLoeschen(angemeldetesKonto(), teamId)
       blobBasisSetzen(null)
       set({
         rotationState: null,
         pendingBucketId: null,
         fingerprint: null,
+        anchorConflictFingerprint: null,
         isUnlocked: false,
         userKey: null,
         items: [],
@@ -764,6 +802,7 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
       confirmation: bestaetigung,
     })
     teamSitzungsEpoche += 1
+    miniaturenFuerSchluesselLeeren(get().userKey)
     ankerLoeschen(konto, teamId)
     blobBasisSetzen(null)
     set({
@@ -773,6 +812,7 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
       bucketId: null,
       keyVersion: null,
       fingerprint: null,
+      anchorConflictFingerprint: null,
       needsRotation: false,
       needsSlot: false,
       items: [],
@@ -783,11 +823,13 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
 
   lock: () => {
     teamSitzungsEpoche += 1
+    miniaturenFuerSchluesselLeeren(get().userKey)
     blobBasisSetzen(null)
     set({
       isUnlocked: false,
       isUnlocking: false,
       fingerprint: null,
+      anchorConflictFingerprint: null,
       userKey: null,
       items: [],
       serverRevision: 0,
@@ -1196,12 +1238,14 @@ export const teamTresorAutoSperrQuelle: AutoSperrQuelle = {
 
 function teamTresorZuruecksetzen(): void {
   teamSitzungsEpoche += 1
+  miniaturenFuerSchluesselLeeren(useTeamVaultStore.getState().userKey)
   blobBasisSetzen(null)
   useTeamVaultStore.setState({
     teamId: null,
     bucketId: null,
     keyVersion: null,
     fingerprint: null,
+    anchorConflictFingerprint: null,
     isInitialized: false,
     isUnlocked: false,
     isUnlocking: false,
