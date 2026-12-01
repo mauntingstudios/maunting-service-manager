@@ -114,7 +114,7 @@ async function inWarteschlangeLegen(datei: File): Promise<void> {
     warteschlange.eintraege.push(eintrag)
     warteschlange.gesamtBytes += roh.byteLength
   } catch (err) {
-    console.error('Fehler beim Ablegen in die KI-Spiegel-Warteschlange:', err)
+    still(err, 'kiAnhangSpiegelung:inWarteschlangeLegen')
   }
 }
 
@@ -160,7 +160,7 @@ export async function spiegleAnhangInTresor(datei: File): Promise<void> {
       const ordnerId = await findeOderErstelleKiOrdner()
       await store.dateiHinzufuegen(datei, ordnerId)
     } catch (err) {
-      console.warn('Fehler beim direkten Spiegeln in den Tresor, lege in Warteschlange:', err)
+      still(err, 'kiAnhangSpiegelung:direktSpiegeln')
       await inWarteschlangeLegen(datei)
     }
   } else {
@@ -201,7 +201,7 @@ export async function spiegelWarteschlangeAbarbeiten(): Promise<void> {
         })
         await aktuell.dateiHinzufuegen(file, ordnerId)
       } catch (err) {
-        console.error('Fehler beim Abarbeiten der KI-Spiegel-Warteschlange:', err)
+        still(err, 'kiAnhangSpiegelung:warteschlangeDatei')
       } finally {
         eintrag.daten.fill(0)
       }
@@ -210,7 +210,7 @@ export async function spiegelWarteschlangeAbarbeiten(): Promise<void> {
     for (const eintrag of zuVerarbeiten) {
       eintrag.daten.fill(0)
     }
-    console.error('KI-Ordner konnte für Warteschlange nicht erstellt werden:', err)
+    still(err, 'kiAnhangSpiegelung:ordnerErstellen')
   }
 }
 
