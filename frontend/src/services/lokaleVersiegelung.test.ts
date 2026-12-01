@@ -15,14 +15,21 @@ import { setzeAngemeldetesKonto } from '@/lib/angemeldetesKonto'
 
 import {
   MessengerVerschlossenError,
+  SIEGEL_GERAET_VERSION,
+  SIEGEL_VERSION,
+  entsiegleGeraeteZeile,
   entsiegleZeile,
   entsiegleZeilen,
+  istGeraetMigriert,
   istOffen,
+  markiereGeraetMigriert,
   setzeInhaltsSchluessel,
   setzeSiegelAktiv,
   siegelAktiv,
+  versiegleGeraeteZeile,
   versiegleZeile,
 } from './lokaleVersiegelung'
+import { runSessionCleanups } from '@/stores/sessionCleanupRegistry'
 
 const KLARFELDER = ['blindMailboxId', 'id'] as const
 const AAD = 'msm-nachricht:mailbox-a:7'
@@ -172,6 +179,100 @@ describe('lokaleVersiegelung', () => {
     it('behauptet ohne angemeldetes Konto nichts', () => {
       setzeAngemeldetesKonto(null)
       expect(siegelAktiv()).toBe(false)
+    })
+  })
+
+  describe('Gerätesiegel (v2 ohne PIN)', () => {
+    function installiereNodeUmgebung() {
+      const speicher = new Map<string, string>()
+      ;(globalThis as any).localStorage = {
+        getItem: (k: string) => speicher.get(k) ?? null,
+        setItem: (k: string, v: string) => speicher.set(k, v),
+        removeItem: (k: string) => speicher.delete(k),
+        clear: () => speicher.clear(),
+      }
+      const platte = new Map<string, any>()
+      const store = (name: string) => ({
+        get: (schluessel: string) => {
+          const req: any = { onsuccess: null, onerror: null, result: platte.get(`${name}:${schluessel}`) }
+          queueMicrotask(() => req.onsuccess?.())
+          return req
+        },
+        put: (wert: any) => {
+          platte.set(`${name}:${wert.id}`, wert)
+          const req: any = { onsuccess: null, onerror: null }
+          queueMicrotask(() => req.onsuccess?.())
+          return req
+        },
+      })
+      ;(globalThis as any).indexedDB = {
+        open: () => {
+          const db = {
+            objectStoreNames: { contains: () => false },
+            createObjectStore: () => {},
+            transaction: (name: string) => ({
+              objectStore: () => store(name),
+              oncomplete: null,
+              onerror: null,
+              onabort: null,
+            }),
+          }
+          const req: any = { onsuccess: null, onerror: null, onupgradeneeded: null, result: db }
+          queueMicrotask(() => {
+            req.onupgradeneeded?.()
+            req.onsuccess?.()
+          })
+          return req
+        },
+      }
+      return { speicher, platte }
+    }
+
+    it('versiegelt Gerätezeilen automatisch mit v2 ohne PIN und lehnt Klartext nach Migration ab', async () => {
+      const { platte } = installiereNodeUmgebung()
+      runSessionCleanups()
+      setzeAngemeldetesKonto(77)
+      setzeSiegelAktiv(false)
+      expect(istGeraetMigriert(77)).toBe(false)
+
+      const altZeile = { id: 'konto:77', kennung: 'k1', privateKeyJwk: '{"kty":"RSA","d":"secret"}' }
+      const vorMigration = await entsiegleGeraeteZeile(77, altZeile, 'msm-geraet:konto:77')
+      expect(vorMigration).toEqual({ daten: altZeile, mussMigrieren: true })
+
+      const versiegelt = await versiegleGeraeteZeile(77, altZeile, ['id'], 'msm-geraet:konto:77')
+      expect(versiegelt.v).toBe(SIEGEL_GERAET_VERSION)
+      expect(versiegelt.id).toBe('konto:77')
+      expect(versiegelt.privateKeyJwk).toBeUndefined()
+      expect(versiegelt.kennung).toBeUndefined()
+      expect(JSON.stringify(versiegelt)).not.toContain('secret')
+      expect(istGeraetMigriert(77)).toBe(true)
+      expect(platte.has('device_seal_keys:konto:77')).toBe(true)
+
+      const geoeffnet = await entsiegleGeraeteZeile(77, versiegelt, 'msm-geraet:konto:77')
+      expect(geoeffnet).toEqual({ daten: altZeile, mussMigrieren: false })
+
+      // Fremde AAD schlägt fehl.
+      expect(await entsiegleGeraeteZeile(77, versiegelt, 'msm-geraet:konto:78')).toBeNull()
+
+      // Injizierter Klartext wird nach abgeschlossener Migration abgewiesen.
+      expect(await entsiegleGeraeteZeile(77, altZeile, 'msm-geraet:konto:77')).toBeNull()
+    })
+
+    it('verwendet v1 mit Inhalts-Schlüssel sobald ein Messenger-PIN aktiv ist', async () => {
+      installiereNodeUmgebung()
+      runSessionCleanups()
+      setzeAngemeldetesKonto(78)
+      setzeInhaltsSchluessel(await generateAesGcmKey())
+      setzeSiegelAktiv(true)
+      markiereGeraetMigriert(78)
+
+      const daten = { id: 'konto:78', privateKeyJwk: '{"d":"pin-geheim"}' }
+      const zeile = await versiegleGeraeteZeile(78, daten, ['id'], 'msm-geraet:konto:78')
+      expect(zeile.v).toBe(SIEGEL_VERSION)
+      expect(await entsiegleGeraeteZeile(78, zeile, 'msm-geraet:konto:78')).toEqual({
+        daten,
+        mussMigrieren: false,
+      })
     })
   })
 })

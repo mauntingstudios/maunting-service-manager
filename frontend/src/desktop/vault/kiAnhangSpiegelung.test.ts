@@ -1,8 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { setzeAngemeldetesKonto } from '@/lib/angemeldetesKonto'
+import { runSessionCleanups } from '@/stores/sessionCleanupRegistry'
 import {
   KI_ORDNER_NAME,
   KI_SPIEGELUNG_KEY,
   kiSpiegelungAktiv,
+  leereSpiegelWarteschlange,
+  MAX_WARTENDE_DATEIEN,
   setKiSpiegelungAktiv,
   spiegleAnhangInTresor,
   spiegelWarteschlangeAbarbeiten,
@@ -13,6 +17,8 @@ describe('kiAnhangSpiegelung', () => {
   beforeEach(() => {
     localStorage.clear()
     vi.clearAllMocks()
+    leereSpiegelWarteschlange()
+    setzeAngemeldetesKonto(10)
     useVaultStore.setState({
       isUnlocked: false,
       userKey: null,
@@ -82,5 +88,42 @@ describe('kiAnhangSpiegelung', () => {
 
     expect(useVaultStore.getState().ordnerAnlegen).not.toHaveBeenCalled()
     expect(useVaultStore.getState().dateiHinzufuegen).toHaveBeenCalledWith(file, 'existierender-ordner-id')
+  })
+
+  it('puffert Anhänge bei gesperrtem Tresor nur flüchtig im RAM und spiegelt beim Entsperren', async () => {
+    setKiSpiegelungAktiv(true)
+    const file = new File(['geheim-ram'], 'notfall.txt', { type: 'text/plain' })
+    await spiegleAnhangInTresor(file)
+    expect(useVaultStore.getState().dateiHinzufuegen).not.toHaveBeenCalled()
+
+    useVaultStore.setState({ isUnlocked: true, userKey: {} as CryptoKey })
+    await vi.waitFor(() => {
+      expect(useVaultStore.getState().dateiHinzufuegen).toHaveBeenCalledWith(
+        expect.objectContaining({ name: 'notfall.txt' }),
+        'ordner-uuid-1',
+      )
+    })
+  })
+
+  it('begrenzt die RAM-Warteschlange und leert sie bei Kontowechsel oder Session-Cleanup', async () => {
+    setKiSpiegelungAktiv(true)
+    for (let i = 0; i < MAX_WARTENDE_DATEIEN + 3; i++) {
+      await spiegleAnhangInTresor(new File([`inhalt-${i}`], `doc-${i}.txt`, { type: 'text/plain' }))
+    }
+
+    // Kontowechsel verwirft fremde RAM-Warteschlange komplett.
+    setzeAngemeldetesKonto(11)
+    useVaultStore.setState({ isUnlocked: true, userKey: {} as CryptoKey })
+    await spiegelWarteschlangeAbarbeiten()
+    expect(useVaultStore.getState().dateiHinzufuegen).not.toHaveBeenCalled()
+
+    // Zurück auf Konto 10 mit neuem Anhang, dann Session-Cleanup -> leer.
+    useVaultStore.setState({ isUnlocked: false, userKey: null })
+    setzeAngemeldetesKonto(10)
+    await spiegleAnhangInTresor(new File(['abc'], 'cleanup.txt', { type: 'text/plain' }))
+    runSessionCleanups()
+    useVaultStore.setState({ isUnlocked: true, userKey: {} as CryptoKey })
+    await spiegelWarteschlangeAbarbeiten()
+    expect(useVaultStore.getState().dateiHinzufuegen).not.toHaveBeenCalled()
   })
 })

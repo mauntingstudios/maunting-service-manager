@@ -15,7 +15,7 @@
 
 import { generateAesGcmKey } from '@msdis/shield/aead'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { setzeInhaltsSchluessel, setzeSiegelAktiv } from './lokaleVersiegelung'
+import { entsiegleGeraeteZeile, setzeInhaltsSchluessel, setzeSiegelAktiv, SIEGEL_GERAET_VERSION } from './lokaleVersiegelung'
 
 /** Ein localStorage im Arbeitsspeicher — der Siegelschalter liegt dort. */
 function installiereLocalStorage() {
@@ -404,7 +404,12 @@ describe('e2eeGeraet', () => {
       const uebernahme = await eigenesGeraet()
       expect(uebernahme.kennung).toBe('altbestand0000')
       expect(platte.has('devices:self')).toBe(false)
-      expect(platte.get('devices:konto:10')?.kennung).toBe('altbestand0000')
+      const rohZeile = platte.get('devices:konto:10')
+      expect(rohZeile?.v).toBe(SIEGEL_GERAET_VERSION)
+      expect(rohZeile?.kennung).toBeUndefined()
+      expect(rohZeile?.privateKeyJwk).toBeUndefined()
+      const entsiegelt = await entsiegleGeraeteZeile<Record<string, unknown>>(10, rohZeile, 'msm-geraet:konto:10')
+      expect(entsiegelt?.daten.kennung).toBe('altbestand0000')
 
       // Das zweite Konto erbt nichts, sondern legt frisch an.
       clearGeraeteMemory()
@@ -434,7 +439,11 @@ describe('e2eeGeraet', () => {
       // Sitzungen des ersten an sich.
       platte.clear()
       await eigenesGeraet()
-      expect(platte.get('devices:konto:10')?.sitzungenUebernommen).toBe(true)
+      const roh = platte.get('devices:konto:10')
+      expect(roh?.v).toBe(SIEGEL_GERAET_VERSION)
+      expect(roh?.sitzungenUebernommen).toBeUndefined()
+      const geoeffnet = await entsiegleGeraeteZeile<Record<string, unknown>>(10, roh, 'msm-geraet:konto:10')
+      expect(geoeffnet?.daten.sitzungenUebernommen).toBe(true)
     }, 60_000)
 
     it('verweigert die Auskunft ohne angemeldetes Konto', async () => {

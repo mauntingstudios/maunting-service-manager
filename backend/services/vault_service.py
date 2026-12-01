@@ -789,15 +789,17 @@ def get_vault_salt(db: Session, konto: TresorKonto) -> VaultSaltResponse:
     db.commit()
     has_hint = bool(hint_obj and hint_obj.hint)
     if not setting:
-        return VaultSaltResponse(kdf_salt=None, bucket_id=None, has_vault=False, has_hint=has_hint)
+        return VaultSaltResponse(kdf_salt=None, kdf_version=1, bucket_id=None, has_vault=False, has_hint=has_hint)
     return VaultSaltResponse(
         kdf_salt=setting.kdf_salt,
+        kdf_version=setting.kdf_version or 1,
         bucket_id=setting.bucket_id,
         has_vault=bool(setting.bucket_id or setting.kdf_salt),
         has_hint=has_hint,
         rotation_state=setting.rotation_state,
         pending_bucket_id=setting.pending_bucket_id,
         pending_salt=setting.pending_salt,
+        pending_kdf_version=setting.pending_kdf_version,
         vault_canary=canary_entry.ciphertext if canary_entry else None,
         vault_keys_rotated_at=setting.updated_at.isoformat() if setting and setting.updated_at else None,
     )
@@ -810,6 +812,7 @@ def set_vault_salt(
     kdf_salt: str,
     bucket_id: str,
     auth_token: str | None = None,
+    kdf_version: int = 1,
 ) -> VaultSaltResponse:
     """Hinterlegt den initialen KDF-Salt und Bucket-ID für Multi-Device Synchronisation.
 
@@ -861,22 +864,29 @@ def set_vault_salt(
             konto_index=konto.index,
             bucket_id=clean_bucket,
             kdf_salt=clean_salt,
+            kdf_version=kdf_version,
             created_at=_now(),
             updated_at=_now(),
         )
         db.add(setting)
     else:
+        hatte_salz = bool(setting.kdf_salt)
         if setting.bucket_id and setting.bucket_id != clean_bucket:
             raise VaultBucketAccessDenied("Der Tresor-Bucket kann nicht nachträglich geändert werden.")
         if setting.kdf_salt and setting.kdf_salt != clean_salt:
             raise VaultSalzGesetzt("Für diesen Tresor ist schon ein anderes Salz hinterlegt.")
+        if hatte_salz and kdf_version != (setting.kdf_version or 1):
+            raise VaultSalzGesetzt("Für diesen Tresor ist bereits eine andere KDF-Version hinterlegt.")
         setting.bucket_id = clean_bucket
         setting.kdf_salt = clean_salt
+        if not hatte_salz:
+            setting.kdf_version = kdf_version
         setting.updated_at = _now()
 
     db.commit()
     return VaultSaltResponse(
         kdf_salt=setting.kdf_salt,
+        kdf_version=setting.kdf_version or 1,
         bucket_id=setting.bucket_id,
         has_vault=True,
         vault_keys_rotated_at=setting.updated_at.isoformat() if setting and setting.updated_at else None,
@@ -1582,12 +1592,20 @@ def sync_team_vault(db: Session, team: Team, user: User, request: VaultSyncReque
 # ─── Private Rotation (gleiches Protokoll wie Team) ──────────────────────────
 
 
-def rotation_vorbereiten_privat(db: Session, konto: TresorKonto, bucket_id: str, salt: str) -> None:
+def rotation_vorbereiten_privat(
+    db: Session,
+    konto: TresorKonto,
+    bucket_id: str,
+    salt: str,
+    kdf_version: int = 1,
+) -> None:
     setting = db.scalar(
         select(VaultUserSetting).where(VaultUserSetting.konto_index == konto.index).with_for_update()
     ) or einstellung(db, konto)
     if setting is None or not setting.bucket_id:
         raise HTTPException(status_code=400, detail="Tresor ist noch nicht eingerichtet.")
+    if kdf_version < (setting.kdf_version or 1):
+        raise HTTPException(status_code=400, detail="KDF-Version darf bei einer Rotation nicht herabgestuft werden.")
     neu = bucket_id.lower()
     if neu == setting.bucket_id.lower():
         raise HTTPException(status_code=400, detail="Neuer Bucket entspricht dem aktiven Bucket.")
@@ -1598,6 +1616,7 @@ def rotation_vorbereiten_privat(db: Session, konto: TresorKonto, bucket_id: str,
         _staging_loeschen(db, setting.pending_bucket_id)
     setting.pending_bucket_id = neu
     setting.pending_salt = salt
+    setting.pending_kdf_version = kdf_version
     setting.rotation_state = "prepared"
     setting.updated_at = _now()
     db.commit()
@@ -1609,14 +1628,16 @@ def rotation_commit_privat(db: Session, konto: TresorKonto) -> None:
     ) or einstellung(db, konto)
     if setting is None or not setting.pending_bucket_id or not setting.bucket_id:
         raise HTTPException(status_code=409, detail="Keine vorbereitete Rotation vorhanden.")
-    alt, alt_salt = setting.bucket_id, setting.kdf_salt
+    alt, alt_salt, alt_kdf = setting.bucket_id, setting.kdf_salt, (setting.kdf_version or 1)
     neu, neu_salt = setting.pending_bucket_id, setting.pending_salt
+    neu_kdf = setting.pending_kdf_version or alt_kdf
     _blobs_umhaengen(db, alt, neu)
-    setting.bucket_id, setting.kdf_salt = neu, neu_salt
-    setting.old_bucket_id, setting.old_salt = alt, alt_salt
+    setting.bucket_id, setting.kdf_salt, setting.kdf_version = neu, neu_salt, neu_kdf
+    setting.old_bucket_id, setting.old_salt, setting.old_kdf_version = alt, alt_salt, alt_kdf
     setting.rotation_cleanup_after = _now() + ROTATION_HALTEFRIST
     setting.pending_bucket_id = None
     setting.pending_salt = None
+    setting.pending_kdf_version = None
     setting.rotation_state = "committed"
     setting.updated_at = _now()
     db.commit()
@@ -1632,6 +1653,7 @@ def rotation_abbrechen_privat(db: Session, konto: TresorKonto) -> None:
         _staging_loeschen(db, setting.pending_bucket_id)
     setting.pending_bucket_id = None
     setting.pending_salt = None
+    setting.pending_kdf_version = None
     setting.rotation_state = None
     setting.updated_at = _now()
     db.commit()
@@ -1646,8 +1668,11 @@ def rotation_rollback_privat(db: Session, konto: TresorKonto) -> None:
     if aktuell:
         _staging_loeschen(db, aktuell)
     setting.bucket_id, setting.kdf_salt = setting.old_bucket_id, setting.old_salt
+    if setting.old_kdf_version is not None:
+        setting.kdf_version = setting.old_kdf_version
     setting.old_bucket_id = None
     setting.old_salt = None
+    setting.old_kdf_version = None
     setting.rotation_cleanup_after = None
     setting.rotation_state = None
     setting.updated_at = _now()
@@ -1682,6 +1707,7 @@ def bereinige_faellige_rotationen(db: Session) -> int:
         _bucket_entfernen(db, setting.old_bucket_id)
         setting.old_bucket_id = None
         setting.old_salt = None
+        setting.old_kdf_version = None
         setting.rotation_cleanup_after = None
         setting.rotation_state = None
         geloescht += 1

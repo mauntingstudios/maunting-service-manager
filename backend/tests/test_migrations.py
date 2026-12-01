@@ -1041,3 +1041,53 @@ def test_team_server_roles_backfill_preserves_existing_strict_teams(pg_wegwerf):
     finally:
         engine.dispose()
         settings.database_url = vorher
+
+
+def test_vault_kdf_version_migration_roundtrip(pg_wegwerf):
+    """Migration 20261201_01 ergaenzt kdf_version mit Default 1 fuer Bestandszeilen."""
+    from pathlib import Path
+
+    from alembic import command
+    from alembic.script import ScriptDirectory
+    from sqlalchemy import create_engine, inspect, text
+
+    import models  # noqa: F401
+    from config import settings
+    from database import Base
+
+    db_url = pg_wegwerf("vault-kdf-v2")
+    vorher = settings.database_url
+    settings.database_url = db_url
+    backend_dir = Path(__file__).resolve().parent.parent
+    config = _memory_migration_config(backend_dir)
+    engine = create_engine(db_url)
+    try:
+        script = ScriptDirectory.from_config(config)
+        assert script.get_heads() == ["20261201_01"]
+
+        Base.metadata.create_all(engine)
+        command.stamp(config, "head")
+        command.downgrade(config, "20261128_01")
+
+        spalten = {c["name"] for c in inspect(engine).get_columns("vault_user_settings")}
+        assert "kdf_version" not in spalten
+
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "INSERT INTO vault_user_settings (konto_index, bucket_id, kdf_salt, created_at, updated_at) "
+                    "VALUES (:k, :b, :s, NOW(), NOW())"
+                ),
+                {"k": "a" * 64, "b": "b" * 64, "s": "c" * 32},
+            )
+
+        command.upgrade(config, "head")
+        spalten_neu = {c["name"] for c in inspect(engine).get_columns("vault_user_settings")}
+        assert {"kdf_version", "pending_kdf_version", "old_kdf_version"}.issubset(spalten_neu)
+
+        with engine.connect() as conn:
+            wert = conn.execute(text("SELECT kdf_version FROM vault_user_settings WHERE konto_index = :k"), {"k": "a" * 64}).scalar_one()
+        assert wert == 1
+    finally:
+        engine.dispose()
+        settings.database_url = vorher

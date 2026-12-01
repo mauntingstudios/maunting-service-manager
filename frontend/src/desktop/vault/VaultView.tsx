@@ -140,6 +140,7 @@ export function VaultView({ mode = 'personal', team }: VaultViewProps = {}) {
       needsSlot: s.needsSlot,
       needsRotation: s.needsRotation,
       keyVersion: s.keyVersion,
+      fingerprint: s.fingerprint,
       loadStatus: s.loadStatus,
       setup: s.setup,
       unlock: s.unlock,
@@ -1218,6 +1219,7 @@ export function VaultView({ mode = 'personal', team }: VaultViewProps = {}) {
         ansichtsTitel={ansichtsTitel}
         isTeam={isTeam}
         teamName={team?.name}
+        teamFingerprint={isTeam ? teamStore.fingerprint : null}
         ansicht={ansicht}
         filter={filter}
         onFilterChange={setFilter}

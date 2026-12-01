@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { ansichtenSchliessen } from './tresorDateien'
 import { useVaultStore } from './vaultStore'
 import { useMiniaturStatus } from './tresorMiniaturen'
 
@@ -100,5 +101,27 @@ describe('useMiniaturStatus', () => {
     })
     expect(screen.getByTestId('status')).toHaveTextContent('bereit')
     expect(screen.getByTestId('url')).toHaveTextContent('blob:mini-1')
+  })
+
+  it('leert gehaltene Miniaturen bei ansichtenSchliessen', async () => {
+    miniaturenLesenMock.mockResolvedValue(new Map([['blob-clear', new Uint8Array([4, 5])]]))
+    const ansicht = render(<Probe id="e3" kopfId="blob-clear" />)
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(20)
+    })
+    expect(screen.getByTestId('url')).toHaveTextContent('blob:mini-1')
+    expect(miniaturenLesenMock).toHaveBeenCalledTimes(1)
+
+    ansicht.unmount()
+    await act(async () => {
+      ansichtenSchliessen()
+    })
+
+    render(<Probe id="e3" kopfId="blob-clear" />)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(20)
+    })
+    expect(miniaturenLesenMock).toHaveBeenCalledTimes(2)
   })
 })

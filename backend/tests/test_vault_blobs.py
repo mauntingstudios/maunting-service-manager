@@ -728,3 +728,80 @@ def test_status_liest_das_verzeichnis_einmal(blob_dir, monkeypatch):
     monkeypatch.setattr(os, "stat", gezaehlt)
     assert vault_blob_service.vorhandene_chunks(blob) == [3]
     assert aufrufe["stat"] < 10
+
+
+def test_owner_quota_parallel_privat_und_team_kein_ueberlauf(db, konten, blob_dir):
+    """Befund #6: Parallele Uploads in privaten Bucket und Team-Bucket teilen denselben Owner-Lock."""
+    from models.team import Team, TeamMember
+
+    eins, _ = konten
+    # Quota reicht exakt fuer einen 100-Byte-Blob (100 + 4096 = 4196), nicht fuer zwei (8392).
+    _speicher_der_rolle(db, eins, 5000)
+
+    team_bucket = "c" * 64
+    team = Team(name="Quota Team", owner_user_id=eins.id, vault_bucket_id=team_bucket)
+    db.add(team)
+    db.flush()
+    db.add(TeamMember(team_id=team.id, user_id=eins.id, role="owner"))
+    db.commit()
+
+    engine = create_engine(db_module.engine.url, poolclass=NullPool)
+    sitzung = sessionmaker(bind=engine)
+    barriere = threading.Barrier(2)
+    ergebnisse: list[str] = []
+    lock = threading.Lock()
+
+    def arbeiter(bucket_ziel: str, team_modus: bool) -> None:
+        s = sitzung()
+        try:
+            u = s.get(User, eins.id)
+            barriere.wait(timeout=5)
+            vault_blob_service.anlegen(
+                s,
+                u,
+                bucket_ziel,
+                _neue_id(),
+                1,
+                100,
+                "0" * 64,
+                quota_owner=u if team_modus else None,
+            )
+            with lock:
+                ergebnisse.append("ok")
+        except vault_blob_service.SpeicherVoll:
+            s.rollback()
+            with lock:
+                ergebnisse.append("voll")
+        finally:
+            s.close()
+
+    try:
+        t1 = threading.Thread(target=arbeiter, args=(BUCKET[eins.id], False))
+        t2 = threading.Thread(target=arbeiter, args=(team_bucket, True))
+        t1.start()
+        t2.start()
+        t1.join(timeout=10)
+        t2.join(timeout=10)
+    finally:
+        engine.dispose()
+
+    assert sorted(ergebnisse) == ["ok", "voll"]
+    assert vault_blob_service.owner_belegt_gesamt(db, eins) == 100 + vault_blob_service.BLOCK_OVERHEAD
+
+
+def test_owner_quota_sidecar_fehler_fail_closed(db, konten, blob_dir, monkeypatch):
+    """Befund #6: Sidecar-Ausfall bei der Owner-Quota-Ermittlung schlaegt fail-closed fehl."""
+    from services.dis_client import DisClient, DisSidecarError
+    from services import vault_service
+
+    eins, _ = konten
+    vault_service._KONTO_INDEX.pop(eins.id, None)
+
+    def kaputt(_werte):
+        raise DisSidecarError("sidecar down")
+
+    monkeypatch.setattr(DisClient, "blind_index", staticmethod(kaputt))
+    with pytest.raises(DisSidecarError):
+        vault_blob_service.anlegen(db, eins, BUCKET[eins.id], _neue_id(), 1, 100, "0" * 64)
+    db.rollback()
+    assert db.query(VaultBlob).count() == 0

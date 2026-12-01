@@ -938,6 +938,9 @@ export function ansichtenSchliessen(): void {
   for (const url of ansichten) URL.revokeObjectURL(url)
   ansichten.clear()
   useTresorUploads.setState({ je: {} })
+  for (const leere of beimLeeren) {
+    if (leere !== ansichtenSchliessen) leere()
+  }
 }
 
 beimLeeren.add(ansichtenSchliessen)

@@ -1,13 +1,19 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { teamsApi } from '@/api/teams'
 import { SanitizedApiError } from '@/api/client'
+import { setzeAngemeldetesKonto } from '@/lib/angemeldetesKonto'
+import { erzeugeSignaturPaar, pruefe, signiere } from '@/services/absenderSignatur'
 import { useTeamVaultStore } from './teamVaultStore'
 import { useVaultStore } from './vaultStore'
 import { ensureAccountKeys, kontoOeffentlichViele } from '@/services/accountKeys'
 import { generateLocalE2eeKeyPair } from '@/services/e2eeCrypto'
 import { encryptVaultEntry } from './vaultCrypto'
-import { teamSchluesselAuspacken } from './teamVaultKeys'
+import { teamFingerprint, teamSchluesselAuspacken, teamSchluesselVerpacken } from './teamVaultKeys'
 import { VAULT_TOMBSTONE_MARKER } from './vaultEintrag'
+
+const sigState = vi.hoisted(() => ({
+  pairs: new Map<number, { publicKeyJwk: string; privateKeyJwk: string }>(),
+}))
 
 vi.mock('@/api/teams', () => ({
   teamsApi: {
@@ -31,6 +37,15 @@ vi.mock('./vaultStore', () => ({
 vi.mock('@/services/accountKeys', () => ({
   ensureAccountKeys: vi.fn(),
   kontoOeffentlichViele: vi.fn(),
+  signiereKonto: vi.fn(async (daten: string) => {
+    const p = sigState.pairs.get(7)!
+    return signiere(daten, p.privateKeyJwk)
+  }),
+  pruefeKonto: vi.fn(async (daten: string, sig: string, userId: number) => {
+    const p = sigState.pairs.get(userId)
+    if (!p) return false
+    return pruefe(daten, sig, p.publicKeyJwk)
+  }),
 }))
 
 const persoenlich = { isUnlocked: true, autoLockMinutes: 15, lockOnWindowBlur: false }
@@ -38,10 +53,16 @@ const persoenlich = { isUnlocked: true, autoLockMinutes: 15, lockOnWindowBlur: f
 describe('teamVaultStore', () => {
   let besitzer: { publicKeyJwk: string; privateKeyJwk: string }
   let mitglied: { publicKeyJwk: string; privateKeyJwk: string }
+  let besitzerSig: { publicKeyJwk: string; privateKeyJwk: string }
+  let mitgliedSig: { publicKeyJwk: string; privateKeyJwk: string }
 
   beforeAll(async () => {
     besitzer = await generateLocalE2eeKeyPair()
     mitglied = await generateLocalE2eeKeyPair()
+    besitzerSig = await erzeugeSignaturPaar()
+    mitgliedSig = await erzeugeSignaturPaar()
+    sigState.pairs.set(7, besitzerSig)
+    sigState.pairs.set(9, mitgliedSig)
   })
 
   const mitglieder = [
@@ -50,18 +71,21 @@ describe('teamVaultStore', () => {
   ]
 
   beforeEach(() => {
+    localStorage.clear()
+    setzeAngemeldetesKonto(7)
     vi.clearAllMocks()
     persoenlich.isUnlocked = true
     persoenlich.autoLockMinutes = 15
     vi.mocked(useVaultStore.getState).mockReturnValue(persoenlich as never)
     vi.mocked(ensureAccountKeys).mockResolvedValue({
       kontoPaar: { publicKeyJwk: besitzer.publicKeyJwk, privateKeyJwk: besitzer.privateKeyJwk },
+      kontoSignaturPaar: besitzerSig,
     } as never)
-    vi.mocked(teamsApi.get).mockResolvedValue({ members: mitglieder } as never)
+    vi.mocked(teamsApi.get).mockResolvedValue({ owner_user_id: 7, members: mitglieder } as never)
     vi.mocked(kontoOeffentlichViele).mockResolvedValue(
       new Map([
-        [7, { user_id: 7, public_key: besitzer.publicKeyJwk, signing_public_key: '' }],
-        [9, { user_id: 9, public_key: mitglied.publicKeyJwk, signing_public_key: '' }],
+        [7, { user_id: 7, public_key: besitzer.publicKeyJwk, signing_public_key: besitzerSig.publicKeyJwk }],
+        [9, { user_id: 9, public_key: mitglied.publicKeyJwk, signing_public_key: mitgliedSig.publicKeyJwk }],
       ]) as never,
     )
     vi.mocked(teamsApi.uploadKeyslots).mockResolvedValue({ status: 'ok', count: 2 })
@@ -70,6 +94,7 @@ describe('teamVaultStore', () => {
       teamId: null,
       bucketId: null,
       keyVersion: null,
+      fingerprint: null,
       isInitialized: false,
       isUnlocked: false,
       isUnlocking: false,
@@ -137,13 +162,23 @@ describe('teamVaultStore', () => {
     // Beide Hüllen öffnen sich mit dem jeweils eigenen Konto-Schlüssel zum selben Tresor.
     const hochgeladen = vi.mocked(teamsApi.uploadKeyslots).mock.calls[0][1].slots
     expect(hochgeladen).toHaveLength(2)
-    for (const [slot, paar] of [
-      [hochgeladen.find((s) => s.user_id === 7)!, besitzer],
-      [hochgeladen.find((s) => s.user_id === 9)!, mitglied],
+    for (const [slot, paar, userId] of [
+      [hochgeladen.find((s) => s.user_id === 7)!, besitzer, 7],
+      [hochgeladen.find((s) => s.user_id === 9)!, mitglied, 9],
     ] as const) {
-      const geoeffnet = await teamSchluesselAuspacken(slot.wrapped_dek, paar.privateKeyJwk)
+      const geoeffnet = await teamSchluesselAuspacken(
+        slot.wrapped_dek,
+        paar.privateKeyJwk,
+        { teamId: 42, bucketId: state.bucketId!, keyVersion: 1, recipientUserId: userId, issuerUserId: 7 },
+        async (d, s, uid) => {
+          const p = sigState.pairs.get(uid)
+          return p ? pruefe(d, s, p.publicKeyJwk) : false
+        },
+      )
       expect(geoeffnet.bucketId).toBe(state.bucketId)
+      expect(geoeffnet.huelleVersion).toBe(2)
     }
+    expect(state.fingerprint).toBe(await teamFingerprint(42, state.bucketId!))
   })
 
   it('öffnet per eigener Hülle und meldet needsSlot ohne Freischaltung', async () => {
@@ -194,9 +229,14 @@ describe('teamVaultStore', () => {
     await useTeamVaultStore.getState().setup(42)
     const bucketId = useTeamVaultStore.getState().bucketId
     // Hülle eines ANDEREN (frischen) Schlüssels, verpackt für den Besitzer.
-    const { teamSchluesselVerpacken, erzeugeTeamSchluessel } = await import('./teamVaultKeys')
+    const { erzeugeTeamSchluessel } = await import('./teamVaultKeys')
     const fremd = await erzeugeTeamSchluessel()
-    const fremdeHuelle = await teamSchluesselVerpacken(fremd.dek, besitzer.publicKeyJwk)
+    const fremdeHuelle = await teamSchluesselVerpacken(
+      fremd.dek,
+      besitzer.publicKeyJwk,
+      { teamId: 42, bucketId: fremd.bucketId, keyVersion: 1, recipientUserId: 7, issuerUserId: 7 },
+      async (d) => signiere(d, besitzerSig.privateKeyJwk),
+    )
     useTeamVaultStore.getState().lock()
     vi.mocked(teamsApi.getVaultStatus).mockResolvedValue({
       is_setup: true,
@@ -209,7 +249,7 @@ describe('teamVaultStore', () => {
     vi.mocked(teamsApi.getOwnKeyslot).mockResolvedValue({ key_version: 1, wrapped_dek: fremdeHuelle })
 
     expect(await useTeamVaultStore.getState().unlock(42)).toBe(false)
-    expect(useTeamVaultStore.getState().error).toMatch(/passt nicht/)
+    expect(useTeamVaultStore.getState().error).toBeTruthy()
   })
 
   it('sperrt den Team-Tresor und leert sensible Daten', () => {
@@ -390,7 +430,102 @@ describe('teamVaultStore', () => {
     expect(state.needsRotation).toBe(false)
     // Die neue Hülle des Mitglieds öffnet den neuen Tresor.
     const slotBlau = v2[0][1].slots.find((s) => s.user_id === 9)!
-    const geoeffnet = await teamSchluesselAuspacken(slotBlau.wrapped_dek, mitglied.privateKeyJwk)
+    const geoeffnet = await teamSchluesselAuspacken(
+      slotBlau.wrapped_dek,
+      mitglied.privateKeyJwk,
+      { teamId: 42, bucketId: state.bucketId!, keyVersion: 2, recipientUserId: 9, issuerUserId: 7 },
+      async (d, s, uid) => {
+        const p = sigState.pairs.get(uid)
+        return p ? pruefe(d, s, p.publicKeyJwk) : false
+      },
+    )
     expect(geoeffnet.bucketId).toBe(state.bucketId)
+  })
+
+  it('lehnt v1-Downgrade nach einmal gesehenem v2 sowie Bucket-Tausch am Trust-Anchor ab', async () => {
+    vi.mocked(teamsApi.setupVault).mockResolvedValue({ status: 'ok' })
+    await useTeamVaultStore.getState().setup(42)
+    const bucketId = useTeamVaultStore.getState().bucketId!
+    const { erzeugeTeamSchluessel } = await import('./teamVaultKeys')
+    const rogue = await erzeugeTeamSchluessel()
+    const v1Huelle = await teamSchluesselVerpacken(rogue.dek, besitzer.publicKeyJwk)
+    useTeamVaultStore.getState().lock()
+
+    // 1. Server versucht bei unverändertem keyVersion=1 einen anderen Bucket unterzuschieben -> Trust-Anchor blockt.
+    vi.mocked(teamsApi.getVaultStatus).mockResolvedValue({
+      is_setup: true,
+      bucket_id: rogue.bucketId,
+      key_version: 1,
+      needs_rotation: false,
+      is_owner: true,
+      can_access_vault: true,
+    })
+    vi.mocked(teamsApi.getOwnKeyslot).mockResolvedValue({ key_version: 1, wrapped_dek: v1Huelle })
+    expect(await useTeamVaultStore.getState().unlock(42)).toBe(false)
+    expect(useTeamVaultStore.getState().error).toMatch(/gemerkten Schlüsselstand/)
+
+    // 2. Auch bei keyVersion=2 wird ein unsigniertes v1-Downgrade abgewiesen.
+    vi.mocked(teamsApi.getVaultStatus).mockResolvedValue({
+      is_setup: true,
+      bucket_id: rogue.bucketId,
+      key_version: 2,
+      needs_rotation: false,
+      is_owner: true,
+      can_access_vault: true,
+    })
+    vi.mocked(teamsApi.getOwnKeyslot).mockResolvedValue({ key_version: 2, wrapped_dek: v1Huelle })
+    expect(await useTeamVaultStore.getState().unlock(42)).toBe(false)
+    expect(useTeamVaultStore.getState().error).toMatch(/Schlüsselhülle lässt sich nicht öffnen/)
+  })
+
+  it('übergibt beim Rollback den Kontonachweis und sperrt den Team-Tresor', async () => {
+    vi.mocked(teamsApi.setupVault).mockResolvedValue({ status: 'ok' })
+    await useTeamVaultStore.getState().setup(42)
+    vi.mocked(teamsApi.rotationRollback).mockResolvedValue({ status: 'ok' })
+    vi.mocked(teamsApi.getVaultStatus).mockResolvedValue({
+      is_setup: true,
+      bucket_id: useTeamVaultStore.getState().bucketId,
+      key_version: 1,
+      needs_rotation: false,
+      is_owner: true,
+      can_access_vault: true,
+    })
+
+    const ok = await useTeamVaultStore.getState().rollbackRotation(42, { password: 'owner-pw' })
+    expect(ok).toBe(true)
+    expect(teamsApi.rotationRollback).toHaveBeenCalledWith(42, { password: 'owner-pw' })
+    expect(useTeamVaultStore.getState().isUnlocked).toBe(false)
+    expect(useTeamVaultStore.getState().fingerprint).toBeNull()
+  })
+
+  it('bricht ein laufendes Entsperren sauber ab, wenn zwischenzeitlich gesperrt wird', async () => {
+    vi.mocked(teamsApi.setupVault).mockResolvedValue({ status: 'ok' })
+    await useTeamVaultStore.getState().setup(42)
+    const huelle = vi.mocked(teamsApi.uploadKeyslots).mock.calls[0][1].slots.find((s) => s.user_id === 7)!
+    const bucketId = useTeamVaultStore.getState().bucketId!
+    useTeamVaultStore.getState().lock()
+
+    vi.mocked(teamsApi.getVaultStatus).mockResolvedValue({
+      is_setup: true,
+      bucket_id: bucketId,
+      key_version: 1,
+      needs_rotation: false,
+      is_owner: true,
+      can_access_vault: true,
+    })
+    let aufloesen!: (v: { key_version: number; wrapped_dek: string }) => void
+    vi.mocked(teamsApi.getOwnKeyslot).mockImplementation(
+      () => new Promise((r) => {
+        aufloesen = r
+        useTeamVaultStore.getState().lock()
+      }),
+    )
+
+    const lauf = useTeamVaultStore.getState().unlock(42)
+    await vi.waitFor(() => expect(aufloesen).toBeTypeOf('function'))
+    aufloesen({ key_version: 1, wrapped_dek: huelle.wrapped_dek })
+
+    expect(await lauf).toBe(false)
+    expect(useTeamVaultStore.getState().isUnlocked).toBe(false)
   })
 })

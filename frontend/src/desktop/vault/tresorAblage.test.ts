@@ -245,4 +245,14 @@ describe('Tresor-Ablage in IndexedDB', () => {
 
     expect(blobsLesen(BUCKET)).toEqual([])
   })
+
+  it('verwirft ein spätes ablageLaden, wenn ablageSchliessen dazwischenkam', async () => {
+    altAblegen([eintrag('a')], [], 3)
+    const lauf = ablageLaden(BUCKET)
+    ablageSchliessen()
+    await lauf
+
+    // Da ablageSchliessen die Epoche erhöht hat, wurde kein altes Fach geöffnet.
+    expect(ablageInIndexedDb(BUCKET)).toBe(false)
+  })
 })

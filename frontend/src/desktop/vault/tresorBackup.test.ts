@@ -1,0 +1,60 @@
+// @vitest-environment node
+import { describe, expect, it } from 'vitest'
+import { base64ToBytes } from '@msdis/shield/core'
+import { BACKUP_MAGIC_V2, erstelleBackupBytes, leseBackupBytes } from './tresorBackup'
+
+describe('tresorBackup', () => {
+  it('schreibt und liest mehrteilige v2-Backups (>64 KiB) fehlerfrei', async () => {
+    const eintraege = Array.from({ length: 420 }, (_, i) => ({
+      id: `id-${i}`,
+      service: `Dienst ${i}`,
+      notes: 'Z'.repeat(240),
+    }))
+    const bytes = await erstelleBackupBytes(eintraege, 'altes-master-passwort')
+    const header = new TextDecoder().decode(bytes.subarray(0, bytes.indexOf(0x0a)))
+    expect(header.startsWith(`${BACKUP_MAGIC_V2} `)).toBe(true)
+
+    const gelesen = await leseBackupBytes(bytes, 'altes-master-passwort')
+    expect(gelesen).toEqual(eintraege)
+  }, 60_000)
+
+  it('liest Legacy-v1-Backups weiterhin abwärtskompatibel', async () => {
+    const vectorB64 =
+      'TVNNLVZBVUxULUJBQ0tVUC12MSBJYUM0YnpDaHpEdUJJcUphYllsd2cvcDZkUFFUWXh2OUFicEVGQzhER0pvPQoAAACVb27w64zYj7wLvA0hMo5nPcFjKeIqtc1BJESJCwQsAYBjhQv6L13xZjqSi74cZI3GdLzt+B/4l58DGGtl4mhSC7DvljHBE3LzHY0T9cZbjjqDmmTzrpqGtZeAPgktRqv2jSDgsxORjh5fHC3e9S/jFyk389gtIxnCZ1UlhSF/5iZYnKprQgM+a3rpZ1RIai7qYO9LAL8='
+    const eintraege = await leseBackupBytes(base64ToBytes(vectorB64), 'altes-passwort-123')
+    expect(eintraege).toEqual([{ id: 'a', service: 'Mail' }])
+  }, 60_000)
+
+  it('lehnt manipulierte Header, getauschte/duplizierte/gekürzte Frames und Anhang ab', async () => {
+    const eintraege = Array.from({ length: 360 }, (_, i) => ({ id: `x-${i}`, pad: 'A'.repeat(250) }))
+    const pw = 'starkes-backup-pw'
+    const bytes = await erstelleBackupBytes(eintraege, pw)
+    const nl = bytes.indexOf(0x0a)
+    const f0 = nl + 1 + 8
+    const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+    const f0Len = 4 + dv.getUint32(f0)
+    const f1 = f0 + f0Len
+    const f1Len = 4 + dv.getUint32(f1)
+
+    const badHdr = bytes.slice()
+    badHdr[25] ^= 1
+    await expect(leseBackupBytes(badHdr, pw)).rejects.toThrow()
+
+    const swapped = bytes.slice()
+    swapped.set(bytes.subarray(f1, f1 + f1Len), f0)
+    swapped.set(bytes.subarray(f0, f0 + f0Len), f0 + f1Len)
+    await expect(leseBackupBytes(swapped, pw)).rejects.toThrow()
+
+    const dup = new Uint8Array(bytes.length + f0Len)
+    dup.set(bytes.subarray(0, f1), 0)
+    dup.set(bytes.subarray(f0, f1), f1)
+    dup.set(bytes.subarray(f1), f1 + f0Len)
+    await expect(leseBackupBytes(dup, pw)).rejects.toThrow()
+
+    await expect(leseBackupBytes(bytes.subarray(0, f1), pw)).rejects.toThrow()
+
+    const trailing = new Uint8Array(bytes.length + 8)
+    trailing.set(bytes, 0)
+    await expect(leseBackupBytes(trailing, pw)).rejects.toThrow()
+  }, 60_000)
+})

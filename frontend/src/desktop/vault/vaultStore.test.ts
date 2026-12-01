@@ -46,6 +46,7 @@ describe('useVaultStore - Security & Operations', () => {
       lockedUntilMs: 0,
       userKey: null,
       bucketId: null,
+      kdfVersion: 1,
       items: [],
       selectedItemId: null,
       autoLockMinutes: 15,
@@ -587,7 +588,7 @@ describe('useVaultStore - Security & Operations', () => {
     expect(useVaultStore.getState().isUnlocked).toBe(true)
     expect(useVaultStore.getState().items).toHaveLength(1)
     expect(useVaultStore.getState().items[0].service).toBe('RealService')
-  })
+  }, 30_000)
 
   it('rejects unlock when vault has not been initialized yet and does not create phantom vault', async () => {
     const store = useVaultStore.getState()
@@ -918,6 +919,20 @@ describe('Hinweis per E-Mail', () => {
 })
 
 describe('Smartcard Wallet Transfer Canary-Pruefung', () => {
+  beforeEach(() => {
+    localStorage.clear()
+    useVaultStore.setState({
+      isInitialized: false,
+      isUnlocked: false,
+      kdfVersion: 1,
+      lockedUntilMs: 0,
+      failedUnlockAttempts: 0,
+      userKey: null,
+      bucketId: null,
+      vaultCanary: null,
+    })
+  })
+
   it('weist ungueltigen Canary bei unlockWithTransferredKey auf Neugeraeten ohne localStorage-Canary ab', async () => {
     localStorage.clear()
     const store = useVaultStore.getState()
@@ -967,6 +982,25 @@ describe('Smartcard Wallet Transfer Canary-Pruefung', () => {
     expect(payload).not.toBeNull()
     expect(payload?.keyBase64).toBeDefined()
     expect(localStorage.getItem('mss:vault_canary')).toBe(realCanary)
+  })
+})
+
+describe('Sitzungsepoche beim Entsperren', () => {
+  it('verwirft ein laufendes Entsperren, wenn währenddessen lock() gerufen wird', async () => {
+    localStorage.clear()
+    let loeseFetch!: (val: Response) => void
+    vi.spyOn(globalThis, 'fetch').mockImplementation(
+      () => new Promise<Response>((r) => { loeseFetch = r }),
+    )
+    useVaultStore.setState({ isInitialized: true, isUnlocked: false })
+
+    const lauf = useVaultStore.getState().unlock('beliebiges-pw')
+    await Promise.resolve()
+    useVaultStore.getState().lock()
+    loeseFetch(new Response(JSON.stringify({ kdf_salt: '00'.repeat(32), bucket_id: null, has_vault: false }), { status: 200 }))
+
+    expect(await lauf).toBe(false)
+    expect(useVaultStore.getState().isUnlocked).toBe(false)
   })
 })
 

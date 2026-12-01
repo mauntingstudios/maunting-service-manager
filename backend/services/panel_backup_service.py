@@ -195,8 +195,7 @@ def create_panel_backup(db: Session, *, name: str | None = None) -> "PanelBackup
                 os.chmod(tar_path, 0o600)
             except OSError:
                 pass
-            # tar.gz via DIS zu .enc verschluesseln (VAL-FIX-001)
-            # Best-Effort: bei DIS-Fehler Fall back zu plaintext tar.gz
+            # tar.gz via DIS zu .enc verschluesseln (VAL-FIX-001) — fail-closed
             enc_filename = f"panel_{timestamp}.enc"
             enc_path = os.path.join(backup_dir, enc_filename)
             try:
@@ -208,18 +207,18 @@ def create_panel_backup(db: Session, *, name: str | None = None) -> "PanelBackup
                     pass
                 local_path = enc_path
             except Exception as enc_exc:
-                # DIS nicht erreichbar: lokales Backup als plaintext (Best-Effort).
-                logger.warning(
-                    "Lokale Verschluesselung fehlgeschlagen (%s) — Panel-Backup als plaintext (backward compat)",
+                # Fail-closed: kein Plaintext-Backup schreiben und partielle .enc entfernen.
+                logger.error(
+                    "Lokale Panel-Backup-Verschluesselung fehlgeschlagen (%s) — Abbruch (fail-closed).",
                     type(enc_exc).__name__,
                 )
-                # tar.gz in backup_dir verschieben
-                plain_path = os.path.join(backup_dir, f"panel_{timestamp}.tar.gz")
-                try:
-                    shutil.move(tar_path, plain_path)
-                except OSError:
-                    pass
-                local_path = plain_path
+                for p in (enc_path, tar_path):
+                    try:
+                        if os.path.exists(p):
+                            os.remove(p)
+                    except OSError:
+                        pass
+                raise RuntimeError("Lokale Panel-Backup-Verschluesselung fehlgeschlagen.") from enc_exc
         else:
             local_path = tar_path
 

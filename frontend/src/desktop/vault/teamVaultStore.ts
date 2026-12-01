@@ -11,8 +11,11 @@
  */
 
 import { create } from 'zustand'
+import { sha256Hex } from '@msdis/shield/integrity'
 import i18n from '@/i18n'
 import { still } from '@/lib/still'
+import { angemeldetesKonto, beiKontowechsel } from '@/lib/angemeldetesKonto'
+import { registerSessionCleanup } from '@/stores/sessionCleanupRegistry'
 import { teamsApi, type TeamVaultMutationItem, type TeamVaultStatusResponse, type TeamVaultSyncResult } from '@/api/teams'
 import { SanitizedApiError } from '@/api/client'
 import {
@@ -25,8 +28,10 @@ import { useVaultStore } from './vaultStore'
 import { ensureAccountKeys, kontoOeffentlichViele, KontoSchluesselNichtUebertragenError } from '@/services/accountKeys'
 import {
   erzeugeTeamSchluessel,
+  teamFingerprint,
   teamSchluesselAuspacken,
   teamSchluesselVerpacken,
+  type TeamHuelleKontext,
 } from './teamVaultKeys'
 import type { AutoSperrQuelle } from '@/services/autoSperre'
 import { ALBUM_HOECHSTENS, VAULT_TOMBSTONE_MARKER, type VaultItem } from './vaultEintrag'
@@ -58,6 +63,8 @@ export interface TeamVaultState {
   bucketId: string | null
   /** Aktiver Schlüsselstand des DEK (steigt mit jeder Rotation). */
   keyVersion: number | null
+  /** Kurzer Prüfwert des Team-Schlüssels für Out-of-Band-Abgleich. */
+  fingerprint: string | null
   isInitialized: boolean
   isUnlocked: boolean
   isUnlocking: boolean
@@ -89,7 +96,7 @@ export interface TeamVaultState {
   huellenHinterlegen: (teamId: number, dek: Uint8Array, keyVersion: number) => Promise<{ verpackt: number; uebersprungen: string[] }>
   rotateVault: (teamId: number, nachweis?: TeamVaultRotationNachweis) => Promise<boolean>
   abortRotation: (teamId: number) => Promise<void>
-  rollbackRotation: (teamId: number) => Promise<boolean>
+  rollbackRotation: (teamId: number, nachweis?: TeamVaultRotationNachweis) => Promise<boolean>
   resetVault: (teamId: number, nachweis: Record<string, unknown>, bestaetigung: string) => Promise<void>
   lock: () => void
   syncWithServer: (teamId: number) => Promise<void>
@@ -112,6 +119,59 @@ export interface TeamVaultState {
 }
 
 const migrierendeDateien = new Set<string>()
+let teamSitzungsEpoche = 0
+const ANKER_PRAEFIX = 'mss:team_vault_anchor:konto:'
+
+interface TeamAnker {
+  lastBucketId: string
+  lastKeyVersion: number
+  hasSeenV2: boolean
+  ownerUserId?: number
+}
+
+function ankerSchluessel(konto: number | null, teamId: number): string | null {
+  if (konto === null || typeof localStorage === 'undefined') return null
+  return `${ANKER_PRAEFIX}${konto}:team:${teamId}`
+}
+
+function ankerLesen(konto: number | null, teamId: number): TeamAnker | null {
+  const schluessel = ankerSchluessel(konto, teamId)
+  if (!schluessel) return null
+  try {
+    const roh = localStorage.getItem(schluessel)
+    if (!roh) return null
+    const parsed = JSON.parse(roh) as Partial<TeamAnker>
+    if (typeof parsed.lastBucketId !== 'string' || typeof parsed.lastKeyVersion !== 'number') return null
+    return {
+      lastBucketId: parsed.lastBucketId,
+      lastKeyVersion: parsed.lastKeyVersion,
+      hasSeenV2: parsed.hasSeenV2 === true,
+      ...(typeof parsed.ownerUserId === 'number' ? { ownerUserId: parsed.ownerUserId } : {}),
+    }
+  } catch {
+    return null
+  }
+}
+
+function ankerSchreiben(konto: number | null, teamId: number, anker: TeamAnker): void {
+  const schluessel = ankerSchluessel(konto, teamId)
+  if (!schluessel) return
+  try {
+    localStorage.setItem(schluessel, JSON.stringify(anker))
+  } catch {
+    // Quota-Fehler darf Entsperren nicht blockieren.
+  }
+}
+
+function ankerLoeschen(konto: number | null, teamId: number): void {
+  const schluessel = ankerSchluessel(konto, teamId)
+  if (!schluessel) return
+  try {
+    localStorage.removeItem(schluessel)
+  } catch (err) {
+    still(err, 'teamVaultStore:ankerLoeschen')
+  }
+}
 
 /**
  * Räumt die Reste des geteilten Team-Passworts weg: eigene Sperrfrist,
@@ -142,6 +202,7 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
   teamId: null,
   bucketId: null,
   keyVersion: null,
+  fingerprint: null,
   isInitialized: false,
   isUnlocked: false,
   isUnlocking: false,
@@ -180,8 +241,11 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
   },
 
   loadStatus: async (teamId: number) => {
+    const epoche = teamSitzungsEpoche
+    const konto = angemeldetesKonto()
     try {
       const res = await teamsApi.getVaultStatus(teamId)
+      if (teamSitzungsEpoche !== epoche || angemeldetesKonto() !== konto) return null
       if (res.bucket_id) teamFuerBucketMerken(res.bucket_id, teamId)
       if (res.pending_bucket_id) teamFuerBucketMerken(res.pending_bucket_id, teamId)
       altlastenAufraeumen(teamId)
@@ -200,20 +264,28 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
         rotationState: res.rotation_state ?? null,
         pendingBucketId: res.pending_bucket_id ?? null,
         // Wenn das Team wechselt und vorher ein anderer Tresor offen war:
-        ...(state.teamId !== teamId ? { isUnlocked: false, userKey: null, items: [], serverRevision: 0, needsSlot: false } : {}),
+        ...(state.teamId !== teamId ? { fingerprint: null, isUnlocked: false, userKey: null, items: [], serverRevision: 0, needsSlot: false } : {}),
       }))
       return res
     } catch (err: unknown) {
+      if (teamSitzungsEpoche !== epoche || angemeldetesKonto() !== konto) return null
       set({ error: err instanceof Error ? err.message : 'Fehler beim Laden des Team-Tresors' })
       return null
     }
   },
 
   setup: async (teamId: number) => {
+    const epoche = teamSitzungsEpoche
+    const konto = angemeldetesKonto()
+    const istAbgebrochen = () => teamSitzungsEpoche !== epoche || angemeldetesKonto() !== konto || !useVaultStore.getState().isUnlocked
     try {
       // Die Karte steckt: Ohne offenen privaten Tresor gibt es keinen Team-Tresor.
       if (!useVaultStore.getState().isUnlocked) {
         set({ error: i18n.t('teams.vaultBrauchtKarte') })
+        return false
+      }
+      if (konto === null) {
+        set({ error: i18n.t('teams.vaultKeinKonto') })
         return false
       }
       let geraet: Awaited<ReturnType<typeof ensureAccountKeys>>
@@ -226,15 +298,19 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
         }
         throw err
       }
+      if (istAbgebrochen()) return false
       if (!geraet.kontoPaar) {
         set({ error: i18n.t('messenger.accountKeyMissing') })
         return false
       }
       const { dek, schluessel, bucketId } = await erzeugeTeamSchluessel()
       try {
+        if (istAbgebrochen()) return false
         await teamsApi.setupVault(teamId, { bucket_id: bucketId })
+        if (istAbgebrochen()) return false
         teamFuerBucketMerken(bucketId, teamId)
         await get().huellenHinterlegen(teamId, dek, 1)
+        if (istAbgebrochen()) return false
         try {
           await teamsApi.getOwnKeyslot(teamId)
         } catch {
@@ -244,10 +320,20 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
           set({ error: i18n.t('teams.vaultSetupUnvollstaendig') })
           return false
         }
+        if (istAbgebrochen()) return false
+        const fp = await teamFingerprint(teamId, bucketId)
+        if (istAbgebrochen()) return false
+        ankerSchreiben(konto, teamId, {
+          lastBucketId: bucketId,
+          lastKeyVersion: 1,
+          hasSeenV2: true,
+          ownerUserId: konto,
+        })
         set({
           teamId,
           bucketId,
           keyVersion: 1,
+          fingerprint: fp,
           isInitialized: true,
           isUnlocked: true,
           needsRotation: false,
@@ -264,6 +350,7 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
         dek.fill(0)
       }
     } catch (err: unknown) {
+      if (istAbgebrochen()) return false
       set({ error: err instanceof Error ? err.message : 'Fehler beim Einrichten des Team-Tresors' })
       return false
     }
@@ -275,6 +362,14 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
     // Dafür ist eine spätere Rechtevergabe sofort wirksam, ohne Rotation.
     const detail = await teamsApi.get(teamId)
     const mitglieder = detail.members ?? []
+    const issuerUserId =
+      detail.owner_user_id ??
+      mitglieder.find((m) => m.role === 'owner')?.user_id ??
+      angemeldetesKonto()
+    if (issuerUserId == null) {
+      throw new Error(i18n.t('teams.vaultKeinKonto'))
+    }
+    const bucketId = await sha256Hex(dek)
     const oeffentlich = await kontoOeffentlichViele(mitglieder.map((m) => m.user_id))
     const slots: { user_id: number; wrapped_dek: string }[] = []
     const uebersprungen: string[] = []
@@ -286,7 +381,14 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
         uebersprungen.push(m.username)
         continue
       }
-      slots.push({ user_id: m.user_id, wrapped_dek: await teamSchluesselVerpacken(dek, konto.public_key) })
+      const kontext: TeamHuelleKontext = {
+        teamId,
+        bucketId,
+        keyVersion,
+        recipientUserId: m.user_id,
+        issuerUserId,
+      }
+      slots.push({ user_id: m.user_id, wrapped_dek: await teamSchluesselVerpacken(dek, konto.public_key, kontext) })
     }
     if (slots.length > 0) {
       await teamsApi.uploadKeyslots(teamId, { key_version: keyVersion, slots })
@@ -300,9 +402,20 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
       set({ error: i18n.t('teams.vaultBrauchtKarte') })
       return false
     }
+    const konto = angemeldetesKonto()
+    if (konto === null) {
+      set({ error: i18n.t('teams.vaultKeinKonto') })
+      return false
+    }
+    const epoche = teamSitzungsEpoche
+    const istAbgebrochen = () => teamSitzungsEpoche !== epoche || angemeldetesKonto() !== konto || !useVaultStore.getState().isUnlocked
     set({ isUnlocking: true, error: null, needsSlot: false })
     try {
       await get().loadStatus(teamId)
+      if (istAbgebrochen()) {
+        set({ isUnlocking: false })
+        return false
+      }
       const stand = get()
       if (!stand.isInitialized || !stand.bucketId) {
         set({ isUnlocking: false, error: 'Team-Tresor ist noch nicht eingerichtet' })
@@ -316,6 +429,10 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
       try {
         slot = await teamsApi.getOwnKeyslot(teamId)
       } catch (err) {
+        if (istAbgebrochen()) {
+          set({ isUnlocking: false })
+          return false
+        }
         // Nur 404 heißt „noch nicht freigeschaltet“ — alles andere (Netz,
         // Server) ist ein echter Fehler und läuft in die äußere Behandlung.
         if (err instanceof SanitizedApiError && err.status === 404) {
@@ -324,60 +441,130 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
         }
         throw err
       }
+      if (istAbgebrochen()) {
+        set({ isUnlocking: false })
+        return false
+      }
+      const anker = ankerLesen(konto, teamId)
+      if (anker && anker.lastKeyVersion === slot.key_version && anker.lastBucketId.toLowerCase() !== stand.bucketId.toLowerCase()) {
+        set({ isUnlocking: false, error: i18n.t('teams.vaultAnkerKonflikt') })
+        return false
+      }
       let geraet: Awaited<ReturnType<typeof ensureAccountKeys>>
       try {
         geraet = await ensureAccountKeys()
       } catch (err) {
+        if (istAbgebrochen()) {
+          set({ isUnlocking: false })
+          return false
+        }
         if (err instanceof KontoSchluesselNichtUebertragenError) {
           set({ isUnlocking: false, error: i18n.t('teams.vaultBrauchtSchluesselUebertragung') })
           return false
         }
         throw err
       }
+      if (istAbgebrochen()) {
+        set({ isUnlocking: false })
+        return false
+      }
       if (!geraet.kontoPaar) {
         set({ isUnlocking: false, error: i18n.t('messenger.accountKeyMissing') })
         return false
       }
-      const { schluessel, bucketId: abgeleitet } = await teamSchluesselAuspacken(
-        slot.wrapped_dek,
-        geraet.kontoPaar.privateKeyJwk,
-      )
-      if (abgeleitet.toLowerCase() !== stand.bucketId.toLowerCase()) {
-        set({ isUnlocking: false, error: i18n.t('teams.vaultHuellePasstNicht') })
+      const detail = await teamsApi.get(teamId).catch(() => null)
+      if (istAbgebrochen()) {
+        set({ isUnlocking: false })
         return false
       }
+      const issuerUserId =
+        anker?.ownerUserId ??
+        detail?.owner_user_id ??
+        detail?.members?.find((m) => m.role === 'owner')?.user_id
+      const ausgepackt = await teamSchluesselAuspacken(
+        slot.wrapped_dek,
+        geraet.kontoPaar.privateKeyJwk,
+        {
+          teamId,
+          bucketId: stand.bucketId,
+          keyVersion: slot.key_version,
+          recipientUserId: konto,
+          ...(issuerUserId !== undefined ? { issuerUserId } : {}),
+          erlaubeLegacyV1: anker?.hasSeenV2 ? false : true,
+        },
+      )
+      const { dek, schluessel, bucketId: abgeleitet, huelleVersion } = ausgepackt
+      try {
+        if (istAbgebrochen()) {
+          set({ isUnlocking: false })
+          return false
+        }
+        if (abgeleitet.toLowerCase() !== stand.bucketId.toLowerCase()) {
+          set({ isUnlocking: false, error: i18n.t('teams.vaultHuellePasstNicht') })
+          return false
+        }
 
-      teamFuerBucketMerken(stand.bucketId, teamId)
+        const fp = await teamFingerprint(teamId, stand.bucketId)
+        if (istAbgebrochen()) {
+          set({ isUnlocking: false })
+          return false
+        }
 
-      // Cached Blobs vorab entschlüsseln für sofortige Anzeige
-      const gespeicherte = blobsLesen(stand.bucketId)
-      const vorabItems: VaultItem[] = []
-      for (const b of gespeicherte) {
-        if (b.is_deleted) continue
-        try {
-          const dec = await decryptVaultEntry(b.ciphertext, schluessel, b.id)
-          if (dec && dec[VAULT_TOMBSTONE_MARKER] !== true) {
-            vorabItems.push({ ...(dec as unknown as VaultItem), id: b.id, revision: b.revision })
+        teamFuerBucketMerken(stand.bucketId, teamId)
+
+        // Cached Blobs vorab entschlüsseln für sofortige Anzeige
+        const gespeicherte = blobsLesen(stand.bucketId)
+        const vorabItems: VaultItem[] = []
+        for (const b of gespeicherte) {
+          if (b.is_deleted) continue
+          try {
+            const dec = await decryptVaultEntry(b.ciphertext, schluessel, b.id)
+            if (istAbgebrochen()) {
+              set({ isUnlocking: false })
+              return false
+            }
+            if (dec && dec[VAULT_TOMBSTONE_MARKER] !== true) {
+              vorabItems.push({ ...(dec as unknown as VaultItem), id: b.id, revision: b.revision })
+            }
+          } catch (err) {
+            still(err, 'teamVaultStore:vorabDecrypt')
           }
-        } catch {}
-      }
+        }
 
-      set({
-        teamId,
-        userKey: schluessel,
-        keyVersion: slot.key_version,
-        bucketId: stand.bucketId,
-        isUnlocked: true,
-        isUnlocking: false,
-        needsSlot: false,
-        items: vorabItems,
-        error: null,
-      })
-      blobBasisSetzen(teamId)
-      await ablageLaden(stand.bucketId).catch(() => {})
-      await get().syncWithServer(teamId)
-      return true
+        ankerSchreiben(konto, teamId, {
+          lastBucketId: stand.bucketId,
+          lastKeyVersion: slot.key_version,
+          hasSeenV2: huelleVersion === 2 || Boolean(anker?.hasSeenV2),
+          ...(ausgepackt.issuerUserId !== undefined || issuerUserId !== undefined
+            ? { ownerUserId: ausgepackt.issuerUserId ?? issuerUserId }
+            : {}),
+        })
+
+        set({
+          teamId,
+          userKey: schluessel,
+          keyVersion: slot.key_version,
+          bucketId: stand.bucketId,
+          fingerprint: fp,
+          isUnlocked: true,
+          isUnlocking: false,
+          needsSlot: false,
+          items: vorabItems,
+          error: null,
+        })
+        blobBasisSetzen(teamId)
+        await ablageLaden(stand.bucketId).catch(() => {})
+        if (istAbgebrochen()) return false
+        await get().syncWithServer(teamId)
+        return !istAbgebrochen()
+      } finally {
+        dek.fill(0)
+      }
     } catch (err: unknown) {
+      if (istAbgebrochen()) {
+        set({ isUnlocking: false })
+        return false
+      }
       set({ isUnlocking: false, error: err instanceof Error ? err.message : 'Fehler beim Entsperren des Team-Tresors' })
       return false
     }
@@ -386,19 +573,29 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
   rotateVault: async (teamId: number, nachweis: TeamVaultRotationNachweis = {}) => {
     const { items, userKey, bucketId } = get()
     if (!userKey || !bucketId || !useVaultStore.getState().isUnlocked) return false
+    const epoche = teamSitzungsEpoche
+    const konto = angemeldetesKonto()
+    const istAbgebrochen = () =>
+      teamSitzungsEpoche !== epoche ||
+      angemeldetesKonto() !== konto ||
+      get().userKey !== userKey ||
+      !useVaultStore.getState().isUnlocked
 
     try {
       // Eine hängende Vorbereitung (z. B. nach Absturz) trägt einen verlorenen
       // Schlüssel: Der DEK liegt nirgends, also Abbruch und von vorn. Der
       // Abbruch ohne Vorbereitung ist ein harmloser Nullauf.
       await teamsApi.rotationAbort(teamId).catch(() => {})
+      if (istAbgebrochen()) return false
       const { rotationJournalSchreiben } = await import('./vaultRotation')
       rotationJournalSchreiben(`team-${teamId}`, null)
 
       const status = await teamsApi.getVaultStatus(teamId)
+      if (istAbgebrochen()) return false
       const naechsterStand = (status.key_version ?? 1) + 1
       const neu = await erzeugeTeamSchluessel()
       try {
+        if (istAbgebrochen()) return false
         const { rotateVaultCore } = await import('./vaultRotation')
         await rotateVaultCore({
           scope: `team-${teamId}`,
@@ -464,12 +661,26 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
           },
         })
 
+        if (istAbgebrochen()) return false
+        const fp = await teamFingerprint(teamId, neu.bucketId)
+        if (istAbgebrochen()) return false
+
         teamFuerBucketMerken(neu.bucketId, teamId)
         try { await ablageLaden(neu.bucketId) } catch (err) { still(err, 'teamVaultStore:ablageLaden') }
+        if (istAbgebrochen()) return false
+
+        const vorherAnker = ankerLesen(konto, teamId)
+        ankerSchreiben(konto, teamId, {
+          lastBucketId: neu.bucketId,
+          lastKeyVersion: naechsterStand,
+          hasSeenV2: true,
+          ownerUserId: konto ?? vorherAnker?.ownerUserId,
+        })
 
         set({
           bucketId: neu.bucketId,
           keyVersion: naechsterStand,
+          fingerprint: fp,
           userKey: neu.schluessel,
           needsRotation: false,
           rotationState: 'committed',
@@ -483,6 +694,7 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
         neu.dek.fill(0)
       }
     } catch (err: unknown) {
+      if (istAbgebrochen()) return false
       set({ error: err instanceof Error ? err.message : 'Fehler beim Erneuern des Team-Schlüssels' })
       return false
     }
@@ -497,10 +709,21 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
     }
   },
 
-  rollbackRotation: async (teamId: number) => {
+  rollbackRotation: async (teamId: number, nachweis: TeamVaultRotationNachweis = {}) => {
     try {
-      await teamsApi.rotationRollback(teamId)
-      set({ rotationState: null, pendingBucketId: null, isUnlocked: false, userKey: null, items: [] })
+      await teamsApi.rotationRollback(teamId, nachweis)
+      teamSitzungsEpoche += 1
+      ankerLoeschen(angemeldetesKonto(), teamId)
+      blobBasisSetzen(null)
+      set({
+        rotationState: null,
+        pendingBucketId: null,
+        fingerprint: null,
+        isUnlocked: false,
+        userKey: null,
+        items: [],
+        serverRevision: 0,
+      })
       await get().loadStatus(teamId)
       return true
     } catch {
@@ -509,6 +732,8 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
   },
 
   resetVault: async (teamId: number, nachweis: Record<string, unknown>, bestaetigung: string) => {
+    teamSitzungsEpoche += 1
+    ankerLoeschen(angemeldetesKonto(), teamId)
     blobBasisSetzen(null)
     await teamsApi.resetVault(teamId, {
       ...nachweis,
@@ -520,6 +745,7 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
       userKey: null,
       bucketId: null,
       keyVersion: null,
+      fingerprint: null,
       needsRotation: false,
       needsSlot: false,
       items: [],
@@ -529,9 +755,12 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
   },
 
   lock: () => {
+    teamSitzungsEpoche += 1
     blobBasisSetzen(null)
     set({
       isUnlocked: false,
+      isUnlocking: false,
+      fingerprint: null,
       userKey: null,
       items: [],
       serverRevision: 0,
@@ -542,6 +771,12 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
   syncWithServer: async (teamId: number) => {
     const { bucketId, userKey, serverRevision } = get()
     if (!bucketId || !userKey) return
+    const epoche = teamSitzungsEpoche
+    const konto = angemeldetesKonto()
+    const istAbgebrochen = () =>
+      teamSitzungsEpoche !== epoche ||
+      angemeldetesKonto() !== konto ||
+      get().userKey !== userKey
 
     set({ syncStatus: 'syncing' })
     try {
@@ -555,6 +790,7 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
           bucket_id: bucketId,
           since_revision: aktuelleRevision,
         })
+        if (istAbgebrochen()) return
 
         for (const entry of res.entries) {
           // Revisions-Rückschritt: ein älterer Serverstand ersetzt keinen neueren.
@@ -570,6 +806,7 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
           } catch {
             entschluesselt = null
           }
+          if (istAbgebrochen()) return
           const istGrab = entschluesselt?.[VAULT_TOMBSTONE_MARKER] === true
           if (entry.is_deleted || istGrab) {
             if (istGrab) {
@@ -603,6 +840,7 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
         hasMore = !!res.has_more
       }
 
+      if (istAbgebrochen()) return
       blobsSchreiben(bucketId, Array.from(gespeicherte.values()))
 
       set({
@@ -611,6 +849,7 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
         syncStatus: 'idle',
       })
     } catch (err: unknown) {
+      if (istAbgebrochen()) return
       set({ syncStatus: 'error', error: err instanceof Error ? err.message : 'Sync-Fehler' })
     }
   },
@@ -927,4 +1166,34 @@ export const teamTresorAutoSperrQuelle: AutoSperrQuelle = {
   },
   sperre: () => useTeamVaultStore.getState().lock(),
 }
+
+function teamTresorZuruecksetzen(): void {
+  teamSitzungsEpoche += 1
+  blobBasisSetzen(null)
+  useTeamVaultStore.setState({
+    teamId: null,
+    bucketId: null,
+    keyVersion: null,
+    fingerprint: null,
+    isInitialized: false,
+    isUnlocked: false,
+    isUnlocking: false,
+    needsRotation: false,
+    needsSlot: false,
+    isOwner: false,
+    canAccessVault: true,
+    userKey: null,
+    items: [],
+    serverRevision: 0,
+    syncStatus: 'idle',
+    error: null,
+    rotationState: null,
+    pendingBucketId: null,
+  })
+}
+
+registerSessionCleanup(teamTresorZuruecksetzen)
+beiKontowechsel(() => {
+  teamTresorZuruecksetzen()
+})
 

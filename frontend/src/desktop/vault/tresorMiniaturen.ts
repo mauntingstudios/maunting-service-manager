@@ -12,6 +12,7 @@
  */
 
 import { useCallback, useEffect, useState } from 'react'
+import { beimLeeren } from '@/services/klartextSpeicher'
 import { useVaultStore } from './vaultStore'
 import { useTeamVaultStore } from './teamVaultStore'
 import { ansichtOeffnen, ansichtSchliessen, miniaturenLesen } from './tresorDateien'
@@ -41,6 +42,11 @@ const frei = new Set<string>()
 const laufend = new Map<string, Promise<string | null>>()
 let wartend: Anforderung[] = []
 let geplant = false
+
+beimLeeren.add(() => {
+  gehalten.clear()
+  frei.clear()
+})
 
 function sitzungGilt(userKey: CryptoKey): boolean {
   return useVaultStore.getState().userKey === userKey || useTeamVaultStore.getState().userKey === userKey

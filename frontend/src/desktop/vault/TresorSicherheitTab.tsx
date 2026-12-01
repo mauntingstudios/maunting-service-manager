@@ -51,9 +51,10 @@ export function TresorSicherheitTab({ offline = false }: { offline?: boolean }) 
     rotationState,
     abortRotation,
     rollbackRotation,
+    kdfVersion,
   } = useVaultStore(
     // Nur diese Felder: `lastActivityTime` ändert sich bei jeder Mausbewegung.
-    useShallow((s) => ({ isInitialized: s.isInitialized, isUnlocked: s.isUnlocked, autoLockMinutes: s.autoLockMinutes, lockOnWindowBlur: s.lockOnWindowBlur, isBiometricsSupported: s.isBiometricsSupported, isBiometricsEnabled: s.isBiometricsEnabled, setAutoLockMinutes: s.setAutoLockMinutes, setLockOnWindowBlur: s.setLockOnWindowBlur, enableBiometrics: s.enableBiometrics, disableBiometrics: s.disableBiometrics, checkBiometricsSupport: s.checkBiometricsSupport, rotatePassword: s.rotatePassword, rotationState: s.rotationState, abortRotation: s.abortRotation, rollbackRotation: s.rollbackRotation })),
+    useShallow((s) => ({ isInitialized: s.isInitialized, isUnlocked: s.isUnlocked, autoLockMinutes: s.autoLockMinutes, lockOnWindowBlur: s.lockOnWindowBlur, isBiometricsSupported: s.isBiometricsSupported, isBiometricsEnabled: s.isBiometricsEnabled, setAutoLockMinutes: s.setAutoLockMinutes, setLockOnWindowBlur: s.setLockOnWindowBlur, enableBiometrics: s.enableBiometrics, disableBiometrics: s.disableBiometrics, checkBiometricsSupport: s.checkBiometricsSupport, rotatePassword: s.rotatePassword, rotationState: s.rotationState, abortRotation: s.abortRotation, rollbackRotation: s.rollbackRotation, kdfVersion: s.kdfVersion })),
   )
 
   const [rotationOpen, setRotationOpen] = useState(false)
@@ -62,12 +63,37 @@ export function TresorSicherheitTab({ offline = false }: { offline?: boolean }) 
   const [rotWiederholung, setRotWiederholung] = useState('')
   const [rotKontoPasswort, setRotKontoPasswort] = useState('')
   const [rotBusy, setRotBusy] = useState(false)
+  const [rollbackOpen, setRollbackOpen] = useState(false)
+  const [rbKontoPasswort, setRbKontoPasswort] = useState('')
+  const [rbBusy, setRbBusy] = useState(false)
   // Frischer Kontonachweis: das Master-Passwort kennt der Server nicht, also
-  // belegt das Konto-Passwort oder der zweite Faktor, wer rotieren darf.
+  // belegt das Konto-Passwort oder der zweite Faktor, wer rotieren/zurückrollen darf.
   const benutzer = useAuthStore((s) => s.user)
   const rotFaktor = useZweitfaktor()
+  const rbFaktor = useZweitfaktor()
   const rotBrauchtPasswort = benutzer?.has_password !== false
   const rotHatNachweis = rotBrauchtPasswort || rotFaktor.methoden.length > 0
+
+  const handleRollback = async (e: React.FormEvent) => {
+    e.preventDefault()
+    setRbBusy(true)
+    try {
+      const zweiter = await rbFaktor.nachweis('vault_rotation')
+      const ok = await rollbackRotation({
+        password: rotBrauchtPasswort ? rbKontoPasswort : null,
+        ...zweiter,
+      })
+      if (ok) {
+        toast.success(t('mss.vault.rotationRollbackErfolg'))
+        setRollbackOpen(false)
+        setRbKontoPasswort('')
+      } else {
+        toast.error(t('mss.vault.rotationRollbackFehler'))
+      }
+    } finally {
+      setRbBusy(false)
+    }
+  }
 
   const handleRotation = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -297,12 +323,55 @@ export function TresorSicherheitTab({ offline = false }: { offline?: boolean }) 
             </Button>
           )}
           {rotationState === 'committed' && (
-            <Button type="button" size="sm" variant="ghost" onClick={() => void rollbackRotation()}>
+            <Button type="button" size="sm" variant="ghost" onClick={() => setRollbackOpen(true)}>
               {t('mss.vault.rotationRollback')}
             </Button>
           )}
         </div>
+        {isInitialized && isUnlocked && kdfVersion < 2 && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-status-warning/40 bg-status-warning/10 p-3 text-xs text-on-surface">
+            <span className="min-w-0 flex-1">{t('mss.vault.kdfUpgradeHinweis')}</span>
+            <Button type="button" size="sm" variant="secondary" onClick={() => setRotationOpen(true)}>
+              {t('mss.vault.kdfUpgradeKnopf')}
+            </Button>
+          </div>
+        )}
       </div>
+
+      <Dialog open={rollbackOpen} onOpenChange={(open) => {
+        setRollbackOpen(open)
+        if (!open) setRbKontoPasswort('')
+      }}>
+        <DialogContent className="max-w-sm p-5 space-y-4">
+          <h3 className="text-sm font-semibold text-on-surface">{t('mss.vault.rotationRollbackTitel')}</h3>
+          <p className="text-xs text-on-surface-variant">{t('mss.vault.rotationRollbackHinweis')}</p>
+          <form onSubmit={handleRollback} className="space-y-3">
+            {rotHatNachweis ? (
+              <>
+                {rotBrauchtPasswort && (
+                  <PasswordInput
+                    value={rbKontoPasswort}
+                    onChange={(e) => setRbKontoPasswort(e.target.value)}
+                    label={t('mss.vault.rotationKontoPasswort')}
+                    autoComplete="current-password"
+                    required
+                    disabled={rbBusy}
+                  />
+                )}
+                <ZweitfaktorFeld faktor={rbFaktor} id="rollback-otp" disabled={rbBusy} />
+              </>
+            ) : (
+              <p className="text-xs text-status-warning">{t('mss.vault.rotationKeinNachweis')}</p>
+            )}
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <Button type="button" variant="ghost" onClick={() => setRollbackOpen(false)} disabled={rbBusy}>{t('common.cancel')}</Button>
+              <Button type="submit" disabled={rbBusy || !rotHatNachweis || !rbFaktor.bereit || (rotBrauchtPasswort && !rbKontoPasswort)}>
+                {rbBusy ? t('mss.vault.rotationLaeuft') : t('mss.vault.rotationRollback')}
+              </Button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={rotationOpen} onOpenChange={setRotationOpen}>
         <DialogContent className="max-w-sm p-5 space-y-4">

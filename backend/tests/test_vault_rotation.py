@@ -127,6 +127,7 @@ def test_team_rotation_commit_und_rollback(db, client, owner_user, owner_cookies
     # Rollback stellt den alten Stand wieder her.
     assert client.post(
         f"/api/teams/{team.id}/vault/rotation/rollback",
+        json={"password": OWNER_PASSWORT},
         cookies=owner_cookies, headers=_headers(owner_cookies),
     ).status_code == 200
     status = client.get(f"/api/teams/{team.id}/vault/status", cookies=owner_cookies).json()
@@ -256,6 +257,7 @@ def test_team_rotation_unberechtigt_und_ungueltige_zustaende(
 
     assert client.post(
         f"/api/teams/{team.id}/vault/rotation/rollback",
+        json={"password": NUTZER_PASSWORT},
         cookies=user_cookies, headers=u_h,
     ).status_code == 403
 
@@ -271,6 +273,7 @@ def test_team_rotation_unberechtigt_und_ungueltige_zustaende(
     # Rollback ohne vorherigen Commit (409)
     assert client.post(
         f"/api/teams/{team.id}/vault/rotation/rollback",
+        json={"password": OWNER_PASSWORT},
         cookies=owner_cookies, headers=o_h,
     ).status_code == 409
 
@@ -308,7 +311,11 @@ def test_private_rotation_ungueltige_zustaende(client, owner_cookies):
     ).status_code == 409
 
     # Rollback ohne Commit wirft 409
-    assert client.post("/api/vault/rotation/rollback", cookies=owner_cookies, headers=h).status_code == 409
+    assert client.post(
+        "/api/vault/rotation/rollback",
+        json={"password": OWNER_PASSWORT},
+        cookies=owner_cookies, headers=h,
+    ).status_code == 409
 
     # Prepare mit demselben Bucket wirft 400
     assert client.post(
@@ -515,6 +522,7 @@ def test_team_abort_nach_commit_409_und_rollback_bleibt(db, client, owner_user, 
     # Der Rollback lebt noch: der Abbruch hat den committed-Stand nicht angeruehrt.
     assert client.post(
         f"/api/teams/{team.id}/vault/rotation/rollback",
+        json={"password": OWNER_PASSWORT},
         cookies=owner_cookies, headers=o_h,
     ).status_code == 200
     status = client.get(f"/api/teams/{team.id}/vault/status", cookies=owner_cookies).json()
@@ -523,6 +531,7 @@ def test_team_abort_nach_commit_409_und_rollback_bleibt(db, client, owner_user, 
     # Danach ist Schluss: Rollback ohne Commit ist 409, Abbruch ohne Rotation ok.
     assert client.post(
         f"/api/teams/{team.id}/vault/rotation/rollback",
+        json={"password": OWNER_PASSWORT},
         cookies=owner_cookies, headers=o_h,
     ).status_code == 409
     assert client.post(
@@ -550,10 +559,54 @@ def test_privat_abort_nach_commit_409(client, owner_cookies):
     assert client.post(
         "/api/vault/rotation/abort", cookies=owner_cookies, headers=h
     ).status_code == 409
+    # Ohne frischen Nachweis darf Rollback den aktuellen Bucket nicht verwerfen (Befund #5)
     assert client.post(
-        "/api/vault/rotation/rollback", cookies=owner_cookies, headers=h
+        "/api/vault/rotation/rollback", json={}, cookies=owner_cookies, headers=h
+    ).status_code == 403
+    assert client.get("/api/vault/salt", cookies=owner_cookies).json()["bucket_id"] == neu
+    assert client.post(
+        "/api/vault/rotation/rollback",
+        json={"password": OWNER_PASSWORT},
+        cookies=owner_cookies, headers=h,
     ).status_code == 200
     assert client.get("/api/vault/salt", cookies=owner_cookies).json()["bucket_id"] == alt
+
+
+def test_rollback_ohne_frischen_nachweis_403(db, client, owner_user, owner_cookies, regular_user):
+    """Befund #5: Weder privates noch Team-Rollback laeuft ohne frischen Kontonachweis."""
+    h = _headers(owner_cookies)
+    alt_p, neu_p = _bucket(), _bucket()
+    _privat_einrichten(client, owner_cookies, alt_p)
+    assert client.post(
+        "/api/vault/rotation/prepare",
+        json={"bucket_id": neu_p, "salt": "bmV1c2FsdDEyMzQ1Njc4OTA=", "password": OWNER_PASSWORT},
+        cookies=owner_cookies, headers=h,
+    ).status_code == 200
+    assert client.post(
+        "/api/vault/rotation/commit",
+        json={"password": OWNER_PASSWORT},
+        cookies=owner_cookies, headers=h,
+    ).status_code == 200
+
+    assert client.post("/api/vault/rotation/rollback", json={}, cookies=owner_cookies, headers=h).status_code == 403
+    assert client.post(
+        "/api/vault/rotation/rollback", json={"password": "FalschesPasswort99!"}, cookies=owner_cookies, headers=h
+    ).status_code == 403
+    assert client.get("/api/vault/salt", cookies=owner_cookies).json()["bucket_id"] == neu_p
+
+    team = _team_mit_tresor(db, owner_user, regular_user)
+    alt_t, neu_t = _bucket(), _bucket()
+    _team_rotation_bis_commit(client, team.id, owner_cookies, alt_t, neu_t)
+
+    assert client.post(
+        f"/api/teams/{team.id}/vault/rotation/rollback", json={}, cookies=owner_cookies, headers=h
+    ).status_code == 403
+    assert client.post(
+        f"/api/teams/{team.id}/vault/rotation/rollback",
+        json={"password": "FalschesPasswort99!"},
+        cookies=owner_cookies, headers=h,
+    ).status_code == 403
+    assert client.get(f"/api/teams/{team.id}/vault/status", cookies=owner_cookies).json()["bucket_id"] == neu_t
 
 
 def test_commit_gegen_abort_nur_einer_gewinnt(db, client, owner_user, owner_cookies):
@@ -666,3 +719,62 @@ def test_abort_raeumt_staging_blobs_ab(db, client, owner_user, owner_cookies, tm
     assert vault_blob_service.aufraeumen(db)["entfernt"] == 1
     assert db.get(VaultBlob, blob_id) is None
     assert not verzeichnis.exists()
+
+
+def test_kdf_version_default_upgrade_rollback_und_downgrade_schutz(client, owner_cookies):
+    """Befund #10: kdf_version standardmaessig 1, v1->v2 Rotation/Rollback, kein Downgrade."""
+    alt, neu, v2_init = _bucket(), _bucket(), _bucket()
+    h = _headers(owner_cookies)
+
+    # 1. Altes Setup ohne kdf_version -> Server setzt kdf_version=1.
+    r1 = client.post(
+        "/api/vault/salt",
+        json={"kdf_salt": "YWx0c2FsdDEyMzQ1Njc4OTA=", "bucket_id": alt},
+        cookies=owner_cookies, headers=h,
+    )
+    assert r1.status_code == 200
+    assert r1.json()["kdf_version"] == 1
+
+    # 2. Relabeling auf kdf_version=2 ohne Rotation wird abgewiesen (409).
+    r_relabel = client.post(
+        "/api/vault/salt",
+        json={"kdf_salt": "YWx0c2FsdDEyMzQ1Njc4OTA=", "bucket_id": alt, "kdf_version": 2},
+        cookies=owner_cookies, headers=h,
+    )
+    assert r_relabel.status_code == 409
+
+    # 3. Rotation v1 -> v2 (prepare -> commit -> status -> rollback)
+    assert client.post(
+        "/api/vault/rotation/prepare",
+        json={"bucket_id": neu, "salt": "bmV1c2FsdDEyMzQ1Njc4OTA=", "kdf_version": 2, "password": OWNER_PASSWORT},
+        cookies=owner_cookies, headers=h,
+    ).status_code == 200
+    prep_status = client.get("/api/vault/salt", cookies=owner_cookies).json()
+    assert prep_status["kdf_version"] == 1
+    assert prep_status["pending_kdf_version"] == 2
+
+    assert client.post(
+        "/api/vault/rotation/commit",
+        json={"password": OWNER_PASSWORT},
+        cookies=owner_cookies, headers=h,
+    ).status_code == 200
+    comm_status = client.get("/api/vault/salt", cookies=owner_cookies).json()
+    assert comm_status["kdf_version"] == 2
+    assert comm_status["pending_kdf_version"] is None
+
+    # 4. Downgrade v2 -> v1 bei Rotation wird abgelehnt (400).
+    assert client.post(
+        "/api/vault/rotation/prepare",
+        json={"bucket_id": v2_init, "salt": "bmV1c2FsdDEyMzQ1Njc4OTAx", "kdf_version": 1, "password": OWNER_PASSWORT},
+        cookies=owner_cookies, headers=h,
+    ).status_code == 400
+
+    # 5. Rollback stellt kdf_version=1 wieder her.
+    assert client.post(
+        "/api/vault/rotation/rollback",
+        json={"password": OWNER_PASSWORT},
+        cookies=owner_cookies, headers=h,
+    ).status_code == 200
+    rb_status = client.get("/api/vault/salt", cookies=owner_cookies).json()
+    assert rb_status["kdf_version"] == 1
+    assert rb_status["bucket_id"] == alt

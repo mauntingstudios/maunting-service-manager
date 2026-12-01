@@ -16,15 +16,17 @@
 import { randomBytes } from '@msdis/shield/random'
 import { bytesToHex } from '@msdis/shield/core'
 import i18n from '@/i18n'
+import { still } from '@/lib/still'
 
 import { angemeldetesKonto } from '@/lib/angemeldetesKonto'
 import { erzeugeSignaturPaar, type SignaturPaar } from '../absenderSignatur'
 import { generateLocalE2eeKeyPair, type LocalE2eeKeyPair } from '../e2eeCrypto'
 import {
   MessengerVerschlossenError,
+  entsiegleGeraeteZeile,
   entsiegleZeile,
   istOffen,
-  versiegleZeile,
+  versiegleGeraeteZeile,
 } from '../lokaleVersiegelung'
 
 /** 16 Bytes hex. Bedeutungsfrei — die Kennung steht im Klartext in jedem Umschlag. */
@@ -163,7 +165,8 @@ async function zuZeile(
   geraet: EigenesGeraet,
   sitzungenUebernommen: boolean,
 ): Promise<Record<string, unknown>> {
-  return await versiegleZeile(
+  return await versiegleGeraeteZeile(
+    kontoId,
     {
       id: ablageSchluessel(kontoId),
       kennung: geraet.kennung,
@@ -202,7 +205,18 @@ async function lies(kontoId: number): Promise<GeraeteZeile | null> {
       req.onsuccess = () => resolve(req.result ?? null)
       req.onerror = () => reject(req.error)
     })
-    return ausZeile(await entsiegleZeile(roh, geraetAad(kontoId)))
+    const geoeffnet = await entsiegleGeraeteZeile(kontoId, roh, geraetAad(kontoId))
+    if (!geoeffnet) return null
+    const zeile = ausZeile(geoeffnet.daten)
+    if (!zeile) return null
+    if (geoeffnet.mussMigrieren && istOffen()) {
+      try {
+        await schreibe(kontoId, await vollstaendig(zeile), zeile.sitzungenUebernommen)
+      } catch (err) {
+        still(err, 'geraeteAblage:autoMigriere')
+      }
+    }
+    return zeile
   } catch {
     return null
   }

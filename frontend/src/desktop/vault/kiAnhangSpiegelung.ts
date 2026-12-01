@@ -6,107 +6,103 @@
  * Tresor abgelegt. Nur der Haupt-Chat spiegelt — der Maunting-Docs-Chat
  * ruft die Spiegelung nicht auf.
  *
- * Ist der Tresor gerade gesperrt, wandert die Datei in eine lokale Warteschlange
- * (IndexedDB). Sobald der Tresor entsperrt wird, werden die wartenden Dateien
- * automatisch in den Tresor übernommen und die Warteschlange geleert.
+ * Ist der Tresor gerade gesperrt, bleiben die Anhänge ausschließlich flüchtig
+ * und kontogebunden im Arbeitsspeicher (keine Klartext-IndexedDB-Ablage).
+ * Bei Sperre, Abmeldung oder Kontowechsel wird die Warteschlange geleert und
+ * vorhandene Bytes genullt.
  */
 
+import { angemeldetesKonto, beiKontowechsel } from '@/lib/angemeldetesKonto'
+import { still } from '@/lib/still'
+import { registerSessionCleanup } from '@/stores/sessionCleanupRegistry'
 import { useVaultStore } from './vaultStore'
 
 export const KI_SPIEGELUNG_KEY = 'msm_vault_mirror_chat_attachments'
 export const KI_ORDNER_NAME = 'KI-Anhänge'
 
-const DB_NAME = 'msm_ki_spiegelung_db'
-const STORE_NAME = 'warteschlange'
+const ALT_DB_NAME = 'msm_ki_spiegelung_db'
+export const MAX_WARTENDE_DATEIEN = 20
+export const MAX_WARTENDE_BYTES = 50 * 1024 * 1024
 
 interface WartendeDatei {
   id: string
   name: string
   type: string
   lastModified: number
-  daten: ArrayBuffer
+  daten: Uint8Array
   erstelltAm: number
 }
 
-function oeffneDb(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
-    if (typeof indexedDB === 'undefined') {
-      reject(new Error('IndexedDB nicht verfügbar'))
-      return
-    }
-    const anfrage = indexedDB.open(DB_NAME, 1)
-    anfrage.onupgradeneeded = () => {
-      const db = anfrage.result
-      if (!db.objectStoreNames.contains(STORE_NAME)) {
-        db.createObjectStore(STORE_NAME, { keyPath: 'id' })
-      }
-    }
-    anfrage.onsuccess = () => resolve(anfrage.result)
-    anfrage.onerror = () => reject(anfrage.error)
-  })
+let warteschlange: { kontoId: number | null; eintraege: WartendeDatei[]; gesamtBytes: number } = {
+  kontoId: null,
+  eintraege: [],
+  gesamtBytes: 0,
 }
 
-async function inWarteschlangeLegen(datei: File): Promise<void> {
+let altDbBereinigt = false
+
+function loescheAlteKlartextDb(): void {
+  if (altDbBereinigt) return
+  altDbBereinigt = true
   try {
-    const db = await oeffneDb()
-    const daten = await datei.arrayBuffer()
+    if (typeof indexedDB !== 'undefined' && typeof indexedDB.deleteDatabase === 'function') {
+      indexedDB.deleteDatabase(ALT_DB_NAME)
+    }
+  } catch (err) {
+    still(err, 'kiAnhangSpiegelung:altDbLoeschen')
+  }
+}
+
+export function leereSpiegelWarteschlange(): void {
+  for (const eintrag of warteschlange.eintraege) {
+    try {
+      eintrag.daten.fill(0)
+    } catch (err) {
+      still(err, 'kiAnhangSpiegelung:wischeBytes')
+    }
+  }
+  warteschlange = { kontoId: null, eintraege: [], gesamtBytes: 0 }
+}
+
+registerSessionCleanup(leereSpiegelWarteschlange)
+beiKontowechsel(() => {
+  leereSpiegelWarteschlange()
+})
+
+async function inWarteschlangeLegen(datei: File): Promise<void> {
+  loescheAlteKlartextDb()
+  const konto = angemeldetesKonto()
+  if (warteschlange.kontoId !== konto) {
+    leereSpiegelWarteschlange()
+    warteschlange.kontoId = konto
+  }
+  if (datei.size > MAX_WARTENDE_BYTES) return
+  try {
+    const roh = new Uint8Array(await datei.arrayBuffer())
+    while (
+      warteschlange.eintraege.length >= MAX_WARTENDE_DATEIEN ||
+      (warteschlange.eintraege.length > 0 && warteschlange.gesamtBytes + roh.byteLength > MAX_WARTENDE_BYTES)
+    ) {
+      const aelteste = warteschlange.eintraege.shift()
+      if (aelteste) {
+        warteschlange.gesamtBytes = Math.max(0, warteschlange.gesamtBytes - aelteste.daten.byteLength)
+        aelteste.daten.fill(0)
+      }
+    }
     const eintrag: WartendeDatei = {
-      id: crypto.randomUUID(),
+      id: typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `${Date.now()}-${Math.random()}`,
       name: datei.name,
       type: datei.type,
       lastModified: datei.lastModified,
-      daten,
+      daten: roh,
       erstelltAm: Date.now(),
     }
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, 'readwrite')
-      tx.objectStore(STORE_NAME).put(eintrag)
-      tx.oncomplete = () => resolve()
-      tx.onerror = () => reject(tx.error)
-    })
-    db.close()
+    warteschlange.eintraege.push(eintrag)
+    warteschlange.gesamtBytes += roh.byteLength
   } catch (err) {
     console.error('Fehler beim Ablegen in die KI-Spiegel-Warteschlange:', err)
-  }
-}
-
-async function warteschlangeLesen(): Promise<WartendeDatei[]> {
-  try {
-    const db = await oeffneDb()
-    return await new Promise<WartendeDatei[]>((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, 'readonly')
-      const anfrage = tx.objectStore(STORE_NAME).getAll()
-      tx.oncomplete = () => {
-        db.close()
-        resolve(anfrage.result as WartendeDatei[])
-      }
-      tx.onerror = () => {
-        db.close()
-        reject(tx.error)
-      }
-    })
-  } catch {
-    return []
-  }
-}
-
-async function ausWarteschlangeLoeschen(id: string): Promise<void> {
-  try {
-    const db = await oeffneDb()
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, 'readwrite')
-      tx.objectStore(STORE_NAME).delete(id)
-      tx.oncomplete = () => {
-        db.close()
-        resolve()
-      }
-      tx.onerror = () => {
-        db.close()
-        reject(tx.error)
-      }
-    })
-  } catch (err) {
-    console.error('Fehler beim Löschen aus der KI-Spiegel-Warteschlange:', err)
   }
 }
 
@@ -121,8 +117,8 @@ export function kiSpiegelungAktiv(): boolean {
 export function setKiSpiegelungAktiv(aktiv: boolean): void {
   try {
     localStorage.setItem(KI_SPIEGELUNG_KEY, aktiv ? 'true' : 'false')
-  } catch {
-    // ignorieren
+  } catch (err) {
+    still(err, 'kiAnhangSpiegelung:setAktiv')
   }
 }
 
@@ -143,6 +139,7 @@ async function findeOderErstelleKiOrdner(): Promise<string> {
  * Blockiert den Chat-Upload niemals und wirft bei Fehlern keine blockierenden Exceptions.
  */
 export async function spiegleAnhangInTresor(datei: File): Promise<void> {
+  loescheAlteKlartextDb()
   if (!kiSpiegelungAktiv()) return
 
   const store = useVaultStore.getState()
@@ -160,39 +157,55 @@ export async function spiegleAnhangInTresor(datei: File): Promise<void> {
 }
 
 /**
- * Arbeitet die Warteschlange ab, sobald der Tresor entsperrt ist.
+ * Arbeitet die flüchtige Warteschlange ab, sobald der Tresor entsperrt ist.
  */
 export async function spiegelWarteschlangeAbarbeiten(): Promise<void> {
+  loescheAlteKlartextDb()
   const store = useVaultStore.getState()
   if (!store.isUnlocked || !store.userKey) return
 
-  const wartend = await warteschlangeLesen()
-  if (wartend.length === 0) return
+  const konto = angemeldetesKonto()
+  if (warteschlange.kontoId !== konto) {
+    leereSpiegelWarteschlange()
+    return
+  }
+  if (warteschlange.eintraege.length === 0) return
+
+  const zuVerarbeiten = warteschlange.eintraege.splice(0, warteschlange.eintraege.length)
+  warteschlange.gesamtBytes = 0
 
   try {
     const ordnerId = await findeOderErstelleKiOrdner()
-    for (const eintrag of wartend) {
+    for (const eintrag of zuVerarbeiten) {
+      const aktuell = useVaultStore.getState()
+      if (!aktuell.isUnlocked || !aktuell.userKey || angemeldetesKonto() !== konto) {
+        eintrag.daten.fill(0)
+        continue
+      }
       try {
-        const file = new File([eintrag.daten], eintrag.name, {
+        const file = new File([eintrag.daten as BlobPart], eintrag.name, {
           type: eintrag.type,
           lastModified: eintrag.lastModified,
         })
-        await store.dateiHinzufuegen(file, ordnerId)
-        await ausWarteschlangeLoeschen(eintrag.id)
+        await aktuell.dateiHinzufuegen(file, ordnerId)
       } catch (err) {
-        console.error(`Fehler beim Abarbeiten von ${eintrag.name}:`, err)
+        console.error('Fehler beim Abarbeiten der KI-Spiegel-Warteschlange:', err)
+      } finally {
+        eintrag.daten.fill(0)
       }
     }
   } catch (err) {
-    console.error('Fehler beim Abarbeiten der KI-Spiegel-Warteschlange:', err)
+    for (const eintrag of zuVerarbeiten) {
+      eintrag.daten.fill(0)
+    }
+    console.error('KI-Ordner konnte für Warteschlange nicht erstellt werden:', err)
   }
 }
 
-// Beobachter: Sobald der Tresor entsperrt wird, Warteschlange abarbeiten
-if (typeof window !== 'undefined') {
-  useVaultStore.subscribe((state, prevState) => {
-    if (state.isUnlocked && !prevState?.isUnlocked) {
-      void spiegelWarteschlangeAbarbeiten().catch(() => {})
-    }
-  })
-}
+useVaultStore.subscribe((state, prevState) => {
+  if (state.isUnlocked && !prevState.isUnlocked) {
+    void spiegelWarteschlangeAbarbeiten().catch(() => {})
+  } else if (!state.isUnlocked && prevState.isUnlocked) {
+    leereSpiegelWarteschlange()
+  }
+})

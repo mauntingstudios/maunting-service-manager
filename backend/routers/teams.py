@@ -1101,14 +1101,16 @@ def abort_team_vault_rotation(
     return {"status": "ok"}
 
 
-@router.post("/{team_id}/vault/rotation/rollback", dependencies=[Depends(verify_csrf)])
+@router.post("/{team_id}/vault/rotation/rollback", dependencies=[Depends(auth_rate_limit), Depends(verify_csrf)])
 def rollback_team_vault_rotation(
     team_id: int,
+    payload: TeamVaultRotationCommitRequest,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> dict[str, str]:
     team = team_service.get_team_for_member(db, team_id, user)
     team_service.assert_team_owner(db, team, user)
+    _team_rotationsnachweis(db, user, payload)
     vault_service.rotation_rollback_team(db, team)
     audit_service.record_privileged_action(
         db,
@@ -1128,13 +1130,18 @@ def sync_team_vault(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> VaultSyncResponse:
-    """Fuehrt Revisions-Sync fuer den Team-Tresor durch (alle Team-Mitglieder)."""
+    """Fuehrt Revisions-Sync fuer den Team-Tresor durch (Lesen: vault.read, Schreiben: vault.write)."""
     team = team_service.get_team_for_member(db, team_id, user)
     if not user.is_owner and team.owner_user_id != user.id:
         if not team_service.has_team_permission(db, team.id, user, "vault.read"):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Zutritt zum Team-Tresor verweigert: Deine Team-Rolle hat keinen Tresor-Zugriff.",
+            )
+        if payload.mutations and not team_service.has_team_permission(db, team.id, user, "vault.write"):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Schreibzugriff auf den Team-Tresor verweigert: Deine Team-Rolle hat kein Schreibrecht.",
             )
     try:
         return vault_service.sync_team_vault(db, team, user, payload)
@@ -1187,15 +1194,21 @@ def reset_team_vault(
 # ─── Team-Tresor Dateien (Blob-Cloud, Owner-Quota) ───────────────────────────
 
 
-def _team_bucket(db: Session, team_id: int, user: User) -> tuple[Team, str]:
+def _team_bucket(
+    db: Session,
+    team_id: int,
+    user: User,
+    *,
+    permission: str = "vault.read",
+) -> tuple[Team, str]:
     team = team_service.get_team_for_member(db, team_id, user)
     if not team.vault_bucket_id:
         raise HTTPException(status_code=400, detail="Team-Tresor ist noch nicht eingerichtet.")
     if not user.is_owner and team.owner_user_id != user.id:
-        if not team_service.has_team_permission(db, team.id, user, "vault.read"):
+        if not team_service.has_team_permission(db, team.id, user, permission):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail="Zutritt zum Team-Tresor verweigert: Deine Team-Rolle hat keinen Tresor-Zugriff.",
+                detail="Zutritt zum Team-Tresor verweigert: Fehlende Berechtigung.",
             )
     return team, team.vault_bucket_id
 
@@ -1206,19 +1219,16 @@ def _blob_fehler_team(exc: vault_blob_service.BlobFehler) -> HTTPException:
 
 def _owner_speicher(db: Session, team: Team) -> tuple[User, int, int]:
     """Owner, seine Rollen-Quota und seine Gesamt-Belegung (privat + seine Teams)."""
+    from services.dis_client import DisSidecarError
+
     owner = db.get(User, team.owner_user_id)
     if owner is None:
         raise HTTPException(status_code=404, detail="Team-Owner nicht gefunden")
     quota = vault_blob_service.quote_fuer(db, owner)
-    belegt_gesamt = 0
-    for anderes in db.query(Team).filter(Team.owner_user_id == owner.id, Team.vault_bucket_id.isnot(None)).all():
-        belegt_gesamt += vault_blob_service.belegt(db, anderes.vault_bucket_id)
     try:
-        einstellung = vault_service.einstellung(db, vault_service.tresor_konto(owner.id))
-        if einstellung is not None and einstellung.bucket_id:
-            belegt_gesamt += vault_blob_service.belegt(db, einstellung.bucket_id)
-    except Exception:
-        pass
+        belegt_gesamt = vault_blob_service.owner_belegt_gesamt(db, owner)
+    except DisSidecarError as exc:
+        raise HTTPException(status_code=503, detail="Der Tresor ist gerade nicht erreichbar.") from exc
     return owner, quota, belegt_gesamt
 
 
@@ -1228,7 +1238,7 @@ def team_vault_speicher(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> VaultSpeicher:
-    team, bucket = _team_bucket(db, team_id, user)
+    team, bucket = _team_bucket(db, team_id, user, permission="vault.read")
     owner, quota, belegt_gesamt = _owner_speicher(db, team)
     daten = vault_blob_service.speicher(db, owner, bucket)
     daten["quote"] = quota
@@ -1243,20 +1253,32 @@ def team_blob_anlegen(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> dict[str, str]:
-    _team, bucket = _team_bucket(db, team_id, user)
-    owner, quota, belegt_gesamt = _owner_speicher(db, _team)
-    if quota <= 0:
+    from services.dis_client import DisSidecarError
+
+    _team, bucket = _team_bucket(db, team_id, user, permission="vault.files")
+    owner = db.get(User, _team.owner_user_id)
+    if owner is None:
+        raise HTTPException(status_code=404, detail="Team-Owner nicht gefunden")
+    if vault_blob_service.quote_fuer(db, owner) <= 0:
         raise HTTPException(
             status_code=507,
             detail="Der Team-Owner hat keinen Tresorspeicher (Rolle ohne Speicher in den Panel-Einstellungen).",
         )
     try:
         vault_blob_service.anlegen(
-            db, user, bucket, payload.id, payload.chunk_count, payload.bytes_total,
-            payload.delete_verifier, quota_override=quota, belegt_override=belegt_gesamt,
+            db,
+            user,
+            bucket,
+            payload.id,
+            payload.chunk_count,
+            payload.bytes_total,
+            payload.delete_verifier,
+            quota_owner=owner,
         )
     except vault_blob_service.BlobFehler as exc:
         raise _blob_fehler_team(exc) from exc
+    except DisSidecarError as exc:
+        raise HTTPException(status_code=503, detail="Der Tresor ist gerade nicht erreichbar.") from exc
     return {"id": payload.id}
 
 
@@ -1271,7 +1293,7 @@ async def team_blob_chunk_hochladen(
 ) -> Response:
     from routers import vault_chunks
 
-    _team, bucket = _team_bucket(db, team_id, user)
+    _team, bucket = _team_bucket(db, team_id, user, permission="vault.files")
     return await vault_chunks.chunk_annehmen(request, db, bucket, blob_id, index, _blob_fehler_team)
 
 
@@ -1282,7 +1304,7 @@ def team_blob_status(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> VaultBlobStatus:
-    _team, bucket = _team_bucket(db, team_id, user)
+    _team, bucket = _team_bucket(db, team_id, user, permission="vault.read")
     try:
         blob = vault_blob_service.eigener_blob(db, bucket, blob_id)
     except vault_blob_service.BlobFehler as exc:
@@ -1297,7 +1319,7 @@ def team_blob_fertig(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> dict[str, str]:
-    _team, bucket = _team_bucket(db, team_id, user)
+    _team, bucket = _team_bucket(db, team_id, user, permission="vault.files")
     try:
         vault_blob_service.fertigstellen(db, bucket, blob_id)
     except vault_blob_service.BlobFehler as exc:
@@ -1313,7 +1335,7 @@ def team_blob_chunk_lesen(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> FileResponse:
-    _team, bucket = _team_bucket(db, team_id, user)
+    _team, bucket = _team_bucket(db, team_id, user, permission="vault.read")
     try:
         pfad = vault_blob_service.chunk_pfad(db, bucket, blob_id, index)
     except vault_blob_service.BlobFehler as exc:
@@ -1328,7 +1350,7 @@ def team_blobs_klein(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> Response:
-    _team, bucket = _team_bucket(db, team_id, user)
+    _team, bucket = _team_bucket(db, team_id, user, permission="vault.read")
     inhalt = vault_blob_service.kleine_lesen(db, bucket, payload.ids)
     return Response(content=inhalt, media_type="application/octet-stream")
 
@@ -1341,7 +1363,7 @@ def team_blob_loeschen(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> dict[str, str]:
-    _team, bucket = _team_bucket(db, team_id, user)
+    _team, bucket = _team_bucket(db, team_id, user, permission="vault.files")
     try:
         vault_blob_service.loeschen(db, bucket, blob_id, payload.schluessel)
     except vault_blob_service.BlobFehler as exc:

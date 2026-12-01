@@ -1,10 +1,14 @@
 import { describe, it, expect, vi } from 'vitest'
 import i18n from '@/i18n'
 import {
+  AKTUELLE_KDF_VERSION,
+  KDF_PROFIL_V1,
+  KDF_PROFIL_V2,
   SecureBuffer,
   bytesToBase64,
   base64ToBytes,
   deriveVaultKeys,
+  deriveVaultTransferMaterial,
   encryptVaultEntry,
   decryptVaultEntry,
   generateSecurePassword,
@@ -282,4 +286,22 @@ describe('vaultCrypto', () => {
     expect(decrypted.service).toBe('OldService')
     expect(decrypted.password).toBe('old-password')
   })
+
+  it('KDF v1 und v2 verwenden erwartete Parameter und erzeugen deterministische, klar getrennte Schlüssel', async () => {
+    expect(AKTUELLE_KDF_VERSION).toBe(2)
+    expect(KDF_PROFIL_V1).toEqual({ memorySize: 65536, iterations: 3, parallelism: 4, hashLength: 64 })
+    expect(KDF_PROFIL_V2).toEqual({ memorySize: 131072, iterations: 4, parallelism: 4, hashLength: 64 })
+
+    const salt = new Uint8Array(32).fill(5)
+    const v1Default = await deriveVaultKeys('kat-passwort-2026', salt)
+    const v1Explicit = await deriveVaultKeys('kat-passwort-2026', salt, 1)
+    const v2 = await deriveVaultKeys('kat-passwort-2026', salt, 2)
+    const v2Transfer = await deriveVaultTransferMaterial('kat-passwort-2026', salt, 2)
+
+    expect(v1Explicit.bucketId).toBe(v1Default.bucketId)
+    expect(v1Explicit.bucketAuthToken).toBe(v1Default.bucketAuthToken)
+    expect(v2.bucketId).not.toBe(v1Explicit.bucketId)
+    expect(v2Transfer.bucketId).toBe(v2.bucketId)
+    expect(v2Transfer.bucketAuthToken).toBe(v2.bucketAuthToken)
+  }, 30_000)
 })

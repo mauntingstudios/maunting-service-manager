@@ -287,6 +287,7 @@ def set_vault_salt(
             payload.kdf_salt,
             payload.bucket_id,
             payload.auth_token,
+            payload.kdf_version,
         )
     except vault_service.VaultZurueckgesetzt as exc:
         raise _mit_code(status.HTTP_410_GONE, "VAULT_ZURUECKGESETZT") from exc
@@ -338,7 +339,13 @@ def rotation_prepare(
     __=Depends(verify_csrf),
 ) -> dict[str, str]:
     _rotationsnachweis(db, current_user, payload)
-    vault_service.rotation_vorbereiten_privat(db, konto, payload.bucket_id, payload.salt)
+    vault_service.rotation_vorbereiten_privat(
+        db,
+        konto,
+        payload.bucket_id,
+        payload.salt,
+        payload.kdf_version,
+    )
     audit_service.record_privileged_action(
         db,
         user_id=current_user.id,
@@ -390,13 +397,15 @@ def rotation_abort(
     return {"status": "ok"}
 
 
-@router.post("/rotation/rollback")
+@router.post("/rotation/rollback", dependencies=[Depends(auth_rate_limit)])
 def rotation_rollback(
+    payload: VaultRotationCommitRequest,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
     konto: vault_service.TresorKonto = Depends(_tresor_konto),
     __=Depends(verify_csrf),
 ) -> dict[str, str]:
+    _rotationsnachweis(db, current_user, payload)
     vault_service.rotation_rollback_privat(db, konto)
     audit_service.record_privileged_action(
         db,
@@ -567,6 +576,8 @@ def blob_anlegen(
         )
     except vault_blob_service.BlobFehler as exc:
         raise _blob_fehler(exc) from exc
+    except DisSidecarError as exc:
+        raise HTTPException(status_code=503, detail="Der Tresor ist gerade nicht erreichbar.") from exc
     return {"id": payload.id}
 
 
@@ -811,6 +822,8 @@ def sicherung_blob_anlegen(
         )
     except vault_blob_service.BlobFehler as exc:
         raise _blob_fehler(exc) from exc
+    except DisSidecarError as exc:
+        raise HTTPException(status_code=503, detail="Der Tresor ist gerade nicht erreichbar.") from exc
     return {"id": payload.id}
 
 

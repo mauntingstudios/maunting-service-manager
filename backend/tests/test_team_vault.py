@@ -26,7 +26,12 @@ def _headers(cookies: dict) -> dict[str, str]:
 
 
 def _mitglied_mit_tresor_anlegen(
-    db: Session, team_id: int, user_id: int, *, darf_tresor: bool
+    db: Session,
+    team_id: int,
+    user_id: int,
+    *,
+    darf_tresor: bool,
+    permissions: tuple[str, ...] | None = None,
 ) -> TeamRole:
     rolle = TeamRole(
         team_id=team_id,
@@ -36,8 +41,9 @@ def _mitglied_mit_tresor_anlegen(
     )
     db.add(rolle)
     db.flush()
-    if darf_tresor:
-        db.add(TeamRolePermission(role_id=rolle.id, permission_key="vault.read"))
+    perms = permissions if permissions is not None else (("vault.read", "vault.write", "vault.files") if darf_tresor else ())
+    for perm in perms:
+        db.add(TeamRolePermission(role_id=rolle.id, permission_key=perm))
     mitglied = TeamMember(
         team_id=team_id, user_id=user_id, role="member", team_role_id=rolle.id
     )
@@ -359,9 +365,10 @@ def test_team_vault_keyslots_lifecycle(
     # Vorgaengerhuelle bleibt fuers Rollback-Fenster
     assert db.query(TeamVaultKey).filter_by(team_id=team.id, key_version=1).count() == 1
 
-    # 9. Rollback stellt Stand 1 wieder her und verwirft Stand 2
+    # 9. Rollback stellt Stand 1 wieder her und verwirft Stand 2 (mit frischem Nachweis)
     assert client.post(
         f"/api/teams/{team.id}/vault/rotation/rollback",
+        json={"password": "OwnerPass123!"},
         cookies=owner_cookies,
         headers=_headers(owner_cookies),
     ).status_code == 200
@@ -598,6 +605,7 @@ def test_team_vault_access_barrier_when_disabled(
     db.add(rolle_mit_tresor)
     db.flush()
     db.add(TeamRolePermission(role_id=rolle_mit_tresor.id, permission_key="vault.read"))
+    db.add(TeamRolePermission(role_id=rolle_mit_tresor.id, permission_key="vault.write"))
     db.commit()
 
     # 2. Owner richtet Tresor ein
@@ -864,4 +872,145 @@ def test_n2_team_reset_passwortlos_braucht_email_code(
         json={"confirmation": "delete", "email_code": code},
         cookies=owner_cookies,
         headers=_headers(owner_cookies),
+    ).status_code == 200
+
+
+def test_team_vault_berechtigungen_read_write_files(
+    db: Session,
+    client,
+    owner_user: User,
+    owner_cookies: dict,
+    regular_user: User,
+    user_cookies: dict,
+    tmp_path,
+    monkeypatch,
+) -> None:
+    """Befund #1: Gast/Leser (vault.read) darf nur lesen; Schreiben braucht vault.write; Dateien brauchen vault.files."""
+    from config import settings
+
+    monkeypatch.setattr(settings, "vault_blob_dir", str(tmp_path / "vault-blobs-perms"))
+
+    team = Team(name="Rechte Team", owner_user_id=owner_user.id)
+    db.add(team)
+    db.flush()
+    db.add(TeamMember(team_id=team.id, user_id=owner_user.id, role="owner"))
+    rolle = _mitglied_mit_tresor_anlegen(
+        db, team.id, regular_user.id, darf_tresor=True, permissions=("vault.read",)
+    )
+    db.commit()
+
+    bucket_id = _valid_bucket_id()
+    assert client.post(
+        f"/api/teams/{team.id}/vault/setup",
+        json={"bucket_id": bucket_id},
+        cookies=owner_cookies,
+        headers=_headers(owner_cookies),
+    ).status_code == 200
+
+    # 1. Reiner Leser (vault.read): leerer Sync 200, Mutation 403, Blob-Operationen 403
+    read_sync = client.post(
+        f"/api/teams/{team.id}/vault/sync",
+        json={"bucket_id": bucket_id, "since_revision": 0, "mutations": []},
+        cookies=user_cookies,
+        headers=_headers(user_cookies),
+    )
+    assert read_sync.status_code == 200
+
+    write_sync = client.post(
+        f"/api/teams/{team.id}/vault/sync",
+        json={
+            "bucket_id": bucket_id,
+            "since_revision": 0,
+            "mutations": [
+                {"id": "gast-versuch", "ciphertext": "sv-vault-v2:dGVzdA==", "revision": 0, "is_deleted": False}
+            ],
+        },
+        cookies=user_cookies,
+        headers=_headers(user_cookies),
+    )
+    assert write_sync.status_code == 403
+
+    import hashlib
+
+    blob_id = secrets.token_hex(16)
+    delete_secret = "a" * 64
+    delete_verifier = hashlib.sha256(bytes.fromhex(delete_secret)).hexdigest()
+    blob_payload = {"id": blob_id, "chunk_count": 1, "bytes_total": 32, "delete_verifier": delete_verifier}
+    assert client.post(
+        f"/api/teams/{team.id}/vault/blobs",
+        json=blob_payload,
+        cookies=user_cookies,
+        headers=_headers(user_cookies),
+    ).status_code == 403
+    assert client.get(f"/api/teams/{team.id}/vault/speicher", cookies=user_cookies).status_code == 200
+
+    # 2. Schreiber (vault.read + vault.write): Sync-Mutation 200, Blob-Anlage weiterhin 403
+    db.add(TeamRolePermission(role_id=rolle.id, permission_key="vault.write"))
+    db.commit()
+
+    assert client.post(
+        f"/api/teams/{team.id}/vault/sync",
+        json={
+            "bucket_id": bucket_id,
+            "since_revision": 0,
+            "mutations": [
+                {"id": "schreiber-1", "ciphertext": "sv-vault-v2:dGVzdA==", "revision": 0, "is_deleted": False}
+            ],
+        },
+        cookies=user_cookies,
+        headers=_headers(user_cookies),
+    ).status_code == 200
+    assert client.post(
+        f"/api/teams/{team.id}/vault/blobs",
+        json=blob_payload,
+        cookies=user_cookies,
+        headers=_headers(user_cookies),
+    ).status_code == 403
+
+    # Owner legt Blob an -> reiner Schreiber ohne vault.files darf weder Chunk hochladen noch fertigstellen noch loeschen
+    assert client.post(
+        f"/api/teams/{team.id}/vault/blobs",
+        json=blob_payload,
+        cookies=owner_cookies,
+        headers=_headers(owner_cookies),
+    ).status_code == 201
+    assert client.put(
+        f"/api/teams/{team.id}/vault/blobs/{blob_id}/chunks/0",
+        content=b"x" * 32,
+        cookies=user_cookies,
+        headers={**_headers(user_cookies), "Content-Type": "application/octet-stream"},
+    ).status_code == 403
+    assert client.post(
+        f"/api/teams/{team.id}/vault/blobs/{blob_id}/fertig",
+        cookies=user_cookies,
+        headers=_headers(user_cookies),
+    ).status_code == 403
+    assert client.request(
+        "DELETE",
+        f"/api/teams/{team.id}/vault/blobs/{blob_id}",
+        json={"schluessel": "a" * 64},
+        cookies=user_cookies,
+        headers=_headers(user_cookies),
+    ).status_code == 403
+
+    # 3. Dateirecht (vault.files): Chunk hochladen, fertigstellen und loeschen erlaubt
+    db.add(TeamRolePermission(role_id=rolle.id, permission_key="vault.files"))
+    db.commit()
+    assert client.put(
+        f"/api/teams/{team.id}/vault/blobs/{blob_id}/chunks/0",
+        content=b"x" * 32,
+        cookies=user_cookies,
+        headers={**_headers(user_cookies), "Content-Type": "application/octet-stream"},
+    ).status_code == 204
+    assert client.post(
+        f"/api/teams/{team.id}/vault/blobs/{blob_id}/fertig",
+        cookies=user_cookies,
+        headers=_headers(user_cookies),
+    ).status_code == 200
+    assert client.request(
+        "DELETE",
+        f"/api/teams/{team.id}/vault/blobs/{blob_id}",
+        json={"schluessel": "a" * 64},
+        cookies=user_cookies,
+        headers=_headers(user_cookies),
     ).status_code == 200

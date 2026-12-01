@@ -82,6 +82,30 @@ describe('rotateVaultCore', () => {
     expect(calls).not.toContain('commit')
   })
 
+  it('migriert KDF v1 -> v2 bei der Rotation und entschlüsselt Einträge unter v2', async () => {
+    const { encryptVaultEntry, decryptVaultEntry } = await import('./vaultCrypto')
+    const alt = await deriveVaultKeys('altes-passwort-123', SALT, 1)
+    const neu = await deriveVaultKeys('neues-passwort-123', SALT, 2)
+    expect(neu.bucketId).not.toBe(alt.bucketId)
+    const { transport, staging } = fakeTransport()
+
+    await rotateVaultCore({
+      scope: 'test-kdf-v2',
+      items: [item('k1')],
+      neuerKey: neu.userKey,
+      neueBucketId: neu.bucketId,
+      neuesSalt: bytesToBase64(SALT),
+      transport,
+      backup: async () => {
+        await encryptVaultEntry({ ok: true }, alt.userKey, 'check')
+      },
+    })
+
+    const eintrag = staging.get('k1')!
+    const klar = await decryptVaultEntry(eintrag.ciphertext, neu.userKey, 'k1')
+    expect(klar.service).toBe('svc-k1')
+  }, 30_000)
+
   it('Backup-Fehler startet die Rotation gar nicht', async () => {
     const neu = await deriveVaultKeys('neues-passwort-123', SALT)
     const { transport, calls } = fakeTransport()

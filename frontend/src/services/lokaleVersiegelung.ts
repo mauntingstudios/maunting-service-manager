@@ -25,9 +25,13 @@
  */
 
 import { decryptString, encryptString } from '@msdis/shield/aead'
+import { subtle } from '@msdis/shield/core'
+import { SecureBuffer } from '@msdis/shield/secure-memory'
 
 import { angemeldetesKonto } from '@/lib/angemeldetesKonto'
+import { still } from '@/lib/still'
 import { registerSessionCleanup } from '@/stores/sessionCleanupRegistry'
+import { geraeteGeheimnis } from './geraeteSchluesselfach'
 
 /**
  * Merker im localStorage, ob für dieses Konto auf diesem Gerät ein PIN
@@ -51,6 +55,12 @@ function siegelAktivKey(): string | null {
 /** Kennzeichnet eine versiegelte Zeile. Unversiegelte Zeilen haben kein `v`. */
 export const SIEGEL_VERSION = 1
 
+/** Kennzeichnet eine automatisch versiegelte Gerätezeile ohne Messenger-PIN. */
+export const SIEGEL_GERAET_VERSION = 2
+
+const IDB_GERAETE_SIEGEL_DB = 'msm_e2ee_seal_keys'
+const IDB_GERAETE_SIEGEL_STORE = 'device_seal_keys'
+
 /** Die Form, in der eine versiegelte Zeile in der IndexedDB liegt. */
 export interface VersiegelteZeile {
   v: typeof SIEGEL_VERSION
@@ -66,6 +76,10 @@ export interface VersiegelteZeile {
  */
 let inhaltsSchluessel: CryptoKey | null = null
 
+/** Gerätesiegel-Schlüssel (`v: 2`) pro Konto im Arbeitsspeicher. */
+const geraeteSiegelCache = new Map<number, CryptoKey>()
+const geraeteSiegelLaufend = new Map<number, Promise<CryptoKey>>()
+
 /** Wird gerufen, wenn ein Lesezugriff auf eine Zeile trifft, die zu ist. */
 let beiVerschlossenemZugriff: (() => void) | null = null
 
@@ -74,7 +88,133 @@ export function setzeInhaltsSchluessel(schluessel: CryptoKey | null): void {
 }
 registerSessionCleanup(() => {
   setzeInhaltsSchluessel(null)
+  geraeteSiegelCache.clear()
+  geraeteSiegelLaufend.clear()
 })
+
+function geraetMigriertKey(kontoId: number): string {
+  return `mss:geraet_migriert_v2:konto:${kontoId}`
+}
+
+export function istGeraetMigriert(kontoId: number): boolean {
+  try {
+    if (typeof localStorage === 'undefined') return false
+    return localStorage.getItem(geraetMigriertKey(kontoId)) === 'true'
+  } catch {
+    return false
+  }
+}
+
+export function markiereGeraetMigriert(kontoId: number): void {
+  try {
+    if (typeof localStorage === 'undefined') return
+    localStorage.setItem(geraetMigriertKey(kontoId), 'true')
+  } catch (err) {
+    still(err, 'lokaleVersiegelung:markiereGeraetMigriert')
+  }
+}
+
+function oeffneSiegelDb(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    if (typeof indexedDB === 'undefined') {
+      return reject(new Error('IndexedDB für Gerätesiegel nicht verfügbar.'))
+    }
+    const req = indexedDB.open(IDB_GERAETE_SIEGEL_DB, 1)
+    req.onupgradeneeded = () => {
+      const db = req.result
+      if (!db.objectStoreNames.contains(IDB_GERAETE_SIEGEL_STORE)) {
+        db.createObjectStore(IDB_GERAETE_SIEGEL_STORE, { keyPath: 'id' })
+      }
+    }
+    req.onsuccess = () => resolve(req.result)
+    req.onerror = () => reject(req.error)
+  })
+}
+
+async function ladeOderErzeugeWebSiegelSchluessel(kontoId: number): Promise<CryptoKey> {
+  const db = await oeffneSiegelDb()
+  const eintragId = `konto:${kontoId}`
+  const vorhanden = await new Promise<{ id: string; key: CryptoKey } | null>((resolve, reject) => {
+    const tx = db.transaction(IDB_GERAETE_SIEGEL_STORE, 'readonly')
+    const req = tx.objectStore(IDB_GERAETE_SIEGEL_STORE).get(eintragId)
+    req.onsuccess = () => resolve((req.result as { id: string; key: CryptoKey } | undefined) ?? null)
+    req.onerror = () => reject(req.error)
+  })
+  if (vorhanden?.key) return vorhanden.key
+
+  const key = await subtle().generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt'])
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(IDB_GERAETE_SIEGEL_STORE, 'readwrite')
+    const req = tx.objectStore(IDB_GERAETE_SIEGEL_STORE).put({ id: eintragId, key })
+    req.onsuccess = () => resolve()
+    req.onerror = () => reject(req.error)
+  })
+  return key
+}
+
+/**
+ * Liefert den nicht-extrahierbaren Gerätesiegel-Schlüssel (`v: 2`) für dieses Konto:
+ * - Tauri/Native: HKDF-SHA256 aus dem OS-Keystore-Gerätegeheimnis.
+ * - Web/Fallback: nicht-extrahierbarer WebCrypto-CryptoKey aus eigener IndexedDB.
+ */
+export async function geraeteSiegelSchluessel(kontoId: number): Promise<CryptoKey> {
+  const gecached = geraeteSiegelCache.get(kontoId)
+  if (gecached) return gecached
+  const aktiv = geraeteSiegelLaufend.get(kontoId)
+  if (aktiv) return aktiv
+
+  const lauf = (async (): Promise<CryptoKey> => {
+    const rohesGeheimnis = await geraeteGeheimnis(true).catch(() => null)
+    if (rohesGeheimnis) {
+      const safe = SecureBuffer.fromBytes(rohesGeheimnis)
+      rohesGeheimnis.fill(0)
+      try {
+        const key = await safe.useAsync(async (bytes) => {
+          const basis = await subtle().importKey('raw', bytes as unknown as BufferSource, 'HKDF', false, ['deriveKey'])
+          const enc = new TextEncoder()
+          return await subtle().deriveKey(
+            {
+              name: 'HKDF',
+              hash: 'SHA-256',
+              salt: enc.encode(`msm:e2ee-geraete-siegel-v2:konto:${kontoId}`),
+              info: enc.encode('aes-256-gcm'),
+            },
+            basis,
+            { name: 'AES-GCM', length: 256 },
+            false,
+            ['encrypt', 'decrypt'],
+          )
+        })
+        geraeteSiegelCache.set(kontoId, key)
+        return key
+      } finally {
+        safe.destroy()
+      }
+    }
+
+    const webKey = await ladeOderErzeugeWebSiegelSchluessel(kontoId)
+    geraeteSiegelCache.set(kontoId, webKey)
+    return webKey
+  })().finally(() => {
+    geraeteSiegelLaufend.delete(kontoId)
+  })
+
+  geraeteSiegelLaufend.set(kontoId, lauf)
+  return lauf
+}
+
+function teileKlarUndGeheim<T extends Record<string, any>>(
+  datensatz: T,
+  klarFelder: readonly string[],
+): { klar: Record<string, unknown>; geheim: Record<string, unknown> } {
+  const klar: Record<string, unknown> = {}
+  const geheim: Record<string, unknown> = {}
+  for (const [feld, wert] of Object.entries(datensatz)) {
+    if (klarFelder.includes(feld)) klar[feld] = wert
+    else geheim[feld] = wert
+  }
+  return { klar, geheim }
+}
 
 /**
  * Meldet der Sperre, dass jemand an eine verschlossene Zeile geraten ist.
@@ -144,15 +284,31 @@ export async function versiegleZeile<T extends Record<string, any>>(
   if (!siegelAktiv()) return { ...datensatz }
   if (!inhaltsSchluessel) throw new MessengerVerschlossenError()
 
-  const klar: Record<string, unknown> = {}
-  const geheim: Record<string, unknown> = {}
-  for (const [feld, wert] of Object.entries(datensatz)) {
-    if (klarFelder.includes(feld)) klar[feld] = wert
-    else geheim[feld] = wert
-  }
-
+  const { klar, geheim } = teileKlarUndGeheim(datensatz, klarFelder)
   const blob = await encryptString(JSON.stringify(geheim), inhaltsSchluessel, aad)
   return { ...klar, v: SIEGEL_VERSION, blob }
+}
+
+/**
+ * Versiegelt eine Gerätezeile auch ohne aktiven Messenger-PIN (`v: 2`).
+ * Ist ein PIN eingerichtet, gilt weiterhin das strengere PIN-Siegel (`v: 1`).
+ */
+export async function versiegleGeraeteZeile<T extends Record<string, any>>(
+  kontoId: number,
+  datensatz: T,
+  klarFelder: readonly string[],
+  aad: string,
+): Promise<Record<string, unknown>> {
+  if (siegelAktiv()) {
+    const zeile = await versiegleZeile(datensatz, klarFelder, aad)
+    markiereGeraetMigriert(kontoId)
+    return zeile
+  }
+  const key = await geraeteSiegelSchluessel(kontoId)
+  const { klar, geheim } = teileKlarUndGeheim(datensatz, klarFelder)
+  const blob = await encryptString(JSON.stringify(geheim), key, aad)
+  markiereGeraetMigriert(kontoId)
+  return { ...klar, v: SIEGEL_GERAET_VERSION, blob }
 }
 
 /**
@@ -191,6 +347,42 @@ export async function entsiegleZeile<T extends Record<string, any>>(
   } catch {
     return null
   }
+}
+
+/**
+ * Öffnet eine Gerätezeile (`v: 1` mit PIN, `v: 2` mit Gerätesiegel oder
+ * einmalig unversiegelter Altbestand bis zum Setzen des Migrationsmarkers).
+ */
+export async function entsiegleGeraeteZeile<T extends Record<string, any>>(
+  kontoId: number,
+  zeile: Record<string, any> | null | undefined,
+  aad: string,
+): Promise<{ daten: T; mussMigrieren: boolean } | null> {
+  if (!zeile) return null
+
+  if (zeile.v === SIEGEL_VERSION && typeof zeile.blob === 'string') {
+    const daten = await entsiegleZeile<T>(zeile, aad)
+    if (!daten) return null
+    return { daten, mussMigrieren: !siegelAktiv() }
+  }
+
+  if (zeile.v === SIEGEL_GERAET_VERSION && typeof zeile.blob === 'string') {
+    try {
+      const key = await geraeteSiegelSchluessel(kontoId)
+      const { v: _v, blob, ...klar } = zeile
+      const geheim = JSON.parse(await decryptString(blob, key, aad))
+      markiereGeraetMigriert(kontoId)
+      return { daten: { ...klar, ...geheim } as T, mussMigrieren: siegelAktiv() }
+    } catch {
+      return null
+    }
+  }
+
+  // Unversiegelte Altzeile: nach erfolgter Migration niemals mehr akzeptieren.
+  if (istGeraetMigriert(kontoId)) {
+    return null
+  }
+  return { daten: zeile as T, mussMigrieren: true }
 }
 
 /** Öffnet mehrere Zeilen und lässt die aus, die nicht aufgehen. */

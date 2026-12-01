@@ -254,6 +254,20 @@ def belegt(db: Session, bucket_id: str) -> int:
     return int(blobs or 0) + int(eingang or 0)
 
 
+def sperre_owner_quota(db: Session, owner_id: int) -> None:
+    """Owner-weite Sperre fuer die gesamte Quota-Rechnung (privat + alle Teams).
+
+    Muss bei jedem Lock-Erwerb **vor** ``sperre_bucket`` genommen werden,
+    damit parallele Uploads auf privaten und Team-Buckets nie verklemmt sind.
+    """
+    schluessel = int.from_bytes(
+        hashlib.sha256(f"vault-owner-quota:{owner_id}".encode()).digest()[:8],
+        "big",
+        signed=True,
+    )
+    db.execute(text("SELECT pg_advisory_xact_lock(:schluessel)"), {"schluessel": schluessel})
+
+
 def sperre_bucket(db: Session, bucket_id: str) -> None:
     """Die eine Sperre je Bucket, bis zum Ende der Transaktion.
 
@@ -267,20 +281,56 @@ def sperre_bucket(db: Session, bucket_id: str) -> None:
     db.execute(text("SELECT pg_advisory_xact_lock(:schluessel)"), {"schluessel": schluessel})
 
 
+def owner_belegt_gesamt(
+    db: Session,
+    owner: User,
+    *,
+    extra_bucket: str | None = None,
+) -> int:
+    """Gesamtbelegung eines Owners ueber seinen privaten Tresor und alle seine Teams.
+
+    Schlaegt der DIS-Sidecar fuer die Aufloesung des privaten Kontos fehl, wird
+    ``DisSidecarError`` explizit weitergereicht (fail-closed).
+    """
+    from models.team import Team
+    from services import vault_service
+
+    buckets: set[str] = set()
+    for team_bucket in db.scalars(
+        select(Team.vault_bucket_id).where(
+            Team.owner_user_id == owner.id,
+            Team.vault_bucket_id.isnot(None),
+        )
+    ).all():
+        if team_bucket:
+            buckets.add(team_bucket.lower())
+
+    einstellung = vault_service.einstellung(db, vault_service.tresor_konto(owner.id))
+    if einstellung is not None and einstellung.bucket_id:
+        buckets.add(einstellung.bucket_id.lower())
+
+    if extra_bucket:
+        buckets.add(extra_bucket.lower())
+
+    return sum(belegt(db, b) for b in buckets)
+
+
 def ist_beerdigt(db: Session, bucket_id: str) -> bool:
     return db.get(VaultBucketTombstone, bucket_id, populate_existing=True) is not None
 
 
 def anlegen(
     db: Session, user: User, bucket_id: str, blob_id: str, chunk_count: int, bytes_total: int, delete_verifier: str,
-    *, quota_override: int | None = None, belegt_override: int | None = None,
+    *, quota_owner: User | None = None,
 ) -> VaultBlob:
-    """``quota_override``/``belegt_override``: Team-Dateien rechnen auf den Owner."""
+    """Legt einen Blob unter Owner-Quota- und Bucket-Sperre an."""
     if not ist_blob_id(blob_id) or not _HEX64.match(delete_verifier or ""):
         raise BlobUngueltig("Ungueltige Kennung.")
     if not _groesse_passt(chunk_count, bytes_total):
         raise BlobUngueltig("Chunkzahl und Groesse passen nicht zusammen.")
 
+    owner = quota_owner or user
+    sperre_owner_quota(db, owner.id)
     sperre_bucket(db, bucket_id)
     # Erst unter der Sperre: ein Zuruecksetzen, das gerade laeuft, ist dann durch.
     if ist_beerdigt(db, bucket_id):
@@ -291,9 +341,9 @@ def anlegen(
     if anzahl >= MAX_BLOBS_JE_BUCKET:
         raise ZuVieleDateien("Zu viele Dateien in diesem Tresor.")
     effektive_groesse = bytes_total + chunk_count * BLOCK_OVERHEAD
-    quote = quota_override if quota_override is not None else quote_fuer(db, user)
-    belegt_wert = belegt_override if belegt_override is not None else belegt(db, bucket_id)
-    if belegt_wert + effektive_groesse > quote:
+    quote = quote_fuer(db, owner)
+    belegt_wert = owner_belegt_gesamt(db, owner, extra_bucket=bucket_id)
+    if quote <= 0 or belegt_wert + effektive_groesse > quote:
         raise SpeicherVoll("Der Speicher dieses Kontos ist voll.")
 
     basis = _basis()

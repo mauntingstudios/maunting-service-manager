@@ -9,6 +9,7 @@ import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import i18n from '@/i18n'
+import { useAuthStore } from '@/stores/authStore'
 import { TresorSicherheitTab } from './TresorSicherheitTab'
 import { checkPasswordLeak, VAULT_LEAK_CHECK_ENABLED_KEY } from './leakChecker'
 import { useVaultStore } from './vaultStore'
@@ -191,6 +192,61 @@ describe('Tresor-Sicherheit: Leck-Prüfung', () => {
     )
     expect(screen.queryByText(i18n.t('mss.vault.zuruecksetzen.titel'))).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: i18n.t('mss.vault.zuruecksetzen.link') })).not.toBeInTheDocument()
+  })
+
+  it('fragt vor Rollback nach Kontopasswort und übermittelt den Nachweis', async () => {
+    const rollbackRotation = vi.fn().mockResolvedValue(true)
+    useAuthStore.setState({ user: { id: 1, username: 'u', has_password: true, totp_enabled: false, passkeys_count: 0 } as never })
+    useVaultStore.setState({
+      isInitialized: true,
+      isUnlocked: true,
+      rotationState: 'committed',
+      rollbackRotation,
+    })
+
+    render(
+      <MemoryRouter>
+        <TresorSicherheitTab />
+      </MemoryRouter>,
+    )
+
+    const openBtn = screen.getByRole('button', { name: i18n.t('mss.vault.rotationRollback') })
+    await act(async () => {
+      fireEvent.click(openBtn)
+    })
+
+    const pwInput = await screen.findByLabelText(i18n.t('mss.vault.rotationKontoPasswort'))
+    await act(async () => {
+      fireEvent.change(pwInput, { target: { value: 'mein-konto-pw' } })
+    })
+
+    const confirmBtns = screen.getAllByRole('button', { name: i18n.t('mss.vault.rotationRollback') })
+    await act(async () => {
+      fireEvent.click(confirmBtns[confirmBtns.length - 1])
+    })
+
+    expect(rollbackRotation).toHaveBeenCalledWith({ password: 'mein-konto-pw' })
+  })
+
+  it('zeigt den Profil-v2-Upgrade-Hinweis bei KDF v1 und blendet ihn bei v2 aus', () => {
+    useVaultStore.setState({ isInitialized: true, isUnlocked: true, kdfVersion: 1 })
+    const { rerender } = render(
+      <MemoryRouter>
+        <TresorSicherheitTab />
+      </MemoryRouter>,
+    )
+    expect(screen.getByText(i18n.t('mss.vault.kdfUpgradeHinweis'))).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: i18n.t('mss.vault.kdfUpgradeKnopf') })).toBeInTheDocument()
+
+    act(() => {
+      useVaultStore.setState({ kdfVersion: 2 })
+    })
+    rerender(
+      <MemoryRouter>
+        <TresorSicherheitTab />
+      </MemoryRouter>,
+    )
+    expect(screen.queryByText(i18n.t('mss.vault.kdfUpgradeHinweis'))).not.toBeInTheDocument()
   })
 })
 
