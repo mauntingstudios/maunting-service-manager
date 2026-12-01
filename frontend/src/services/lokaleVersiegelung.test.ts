@@ -275,6 +275,14 @@ describe('lokaleVersiegelung', () => {
       expect(versiegelt.privateKeyJwk).toBeUndefined()
       expect(versiegelt.kennung).toBeUndefined()
       expect(JSON.stringify(versiegelt)).not.toContain('secret')
+      // Vor erfolgreicher IDB-Persistenz bleibt der Altbestand noch lesbar,
+      // damit ein fehlgeschlagener Schreibvorgang das Gerät nicht aussperrt.
+      expect(istGeraetMigriert(77)).toBe(false)
+      expect(await entsiegleGeraeteZeile(77, altZeile, 'msm-geraet:konto:77')).toEqual({
+        daten: altZeile,
+        mussMigrieren: true,
+      })
+      bestaetigeGeraeteZeileGespeichert(77, versiegelt.v)
       expect(istGeraetMigriert(77)).toBe(true)
       expect(platte.has('device_seal_keys:konto:77')).toBe(true)
       expect(closeSpy).toHaveBeenCalledTimes(1)

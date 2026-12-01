@@ -1410,7 +1410,11 @@ export const useVaultStore = create<VaultState>((set, get) => {
       if (typeof localStorage !== 'undefined') {
         localStorage.removeItem(VAULT_CANARY_KEY)
         if (vorherBucket) localStorage.removeItem(`${VAULT_CANARY_PREFIX}${vorherBucket}`)
+        localStorage.removeItem(VAULT_SALT_KEY)
+        localStorage.removeItem(VAULT_SERVER_BUCKET_KEY)
+        localStorage.removeItem(VAULT_KDF_VERSION_KEY)
       }
+      set({ kdfVersion: 1 })
       await get().fetchVaultSalt()
       return true
     } catch {

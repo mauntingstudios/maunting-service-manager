@@ -385,22 +385,22 @@ export async function versiegleGeraeteZeile<T extends Record<string, any>>(
   aad: string,
 ): Promise<Record<string, unknown>> {
   if (siegelAktiv()) {
-    const zeile = await versiegleZeile(datensatz, klarFelder, aad)
-    markiereGeraetMigriert(kontoId)
-    return zeile
+    return await versiegleZeile(datensatz, klarFelder, aad)
   }
   const key = await geraeteSiegelSchluessel(kontoId, true)
   const { klar, geheim } = teileKlarUndGeheim(datensatz, klarFelder)
   const blob = await encryptString(JSON.stringify(geheim), key, aad)
-  markiereGeraetMigriert(kontoId)
   return { ...klar, v: SIEGEL_GERAET_VERSION, blob }
 }
 
 /**
- * Bereinigt Cache und OS-Gerätesiegel-Marker erst, nachdem eine v1-Zeile
- * (mit Messenger-PIN) tatsächlich in IndexedDB persistiert wurde.
+ * Setzt den Migrationsmarker und bereinigt Cache/OS-Marker erst, nachdem die
+ * versiegelte Zeile tatsächlich in IndexedDB persistiert wurde.
  */
 export function bestaetigeGeraeteZeileGespeichert(kontoId: number, version: unknown): void {
+  if (version === SIEGEL_VERSION || version === SIEGEL_GERAET_VERSION) {
+    markiereGeraetMigriert(kontoId)
+  }
   if (version === SIEGEL_VERSION) {
     geraeteSiegelCache.delete(kontoId)
     setzeOsGeraeteSiegel(kontoId, false)

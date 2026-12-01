@@ -644,13 +644,14 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
   },
 
   rotateVault: async (teamId: number, nachweis: TeamVaultRotationNachweis = {}) => {
-    const { items, userKey, bucketId } = get()
-    if (!userKey || !bucketId || !useVaultStore.getState().isUnlocked) return false
+    const { teamId: aktivesTeam, items, userKey, bucketId } = get()
+    if (aktivesTeam !== teamId || !userKey || !bucketId || !useVaultStore.getState().isUnlocked) return false
     const epoche = teamSitzungsEpoche
     const konto = angemeldetesKonto()
     const istAbgebrochen = () =>
       teamSitzungsEpoche !== epoche ||
       angemeldetesKonto() !== konto ||
+      get().teamId !== teamId ||
       get().userKey !== userKey ||
       !useVaultStore.getState().isUnlocked
 

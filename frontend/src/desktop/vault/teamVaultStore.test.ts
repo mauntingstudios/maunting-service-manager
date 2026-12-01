@@ -1113,4 +1113,15 @@ describe('teamVaultStore', () => {
     expect(useTeamVaultStore.getState().teamId).toBe(88)
     expect(useTeamVaultStore.getState().isUnlocked).toBe(true)
   })
+
+  it('lehnt rotateVault für ein anderes Team ab, ohne Rotations-Endpunkte aufzurufen', async () => {
+    setzeAngemeldetesKonto(7)
+    vi.mocked(teamsApi.setupVault).mockResolvedValue({ status: 'ok' })
+    await useTeamVaultStore.getState().setup(42)
+
+    expect(await useTeamVaultStore.getState().rotateVault(99, { password: 'pw' })).toBe(false)
+    expect(teamsApi.rotationAbort).not.toHaveBeenCalled()
+    expect(teamsApi.rotationPrepare).not.toHaveBeenCalled()
+    expect(teamsApi.rotationCommit).not.toHaveBeenCalled()
+  })
 })

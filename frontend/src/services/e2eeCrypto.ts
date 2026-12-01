@@ -671,6 +671,9 @@ export async function decryptE2eeHybrid(
       return await secureKey.useAsync(async (keyBytes) => {
         const symKey = await importAesGcmRawKey(keyBytes, ['decrypt'])
         if (isLegacyJsonArray) {
+          if (extraAad) {
+            throw new DisDecryptionError('Legacy-Hybrid-Umschlag unterstützt keine Kontext-AAD')
+          }
           return await decryptString(ciphertext, symKey, 'msm:hybrid:aad')
         }
         // Decrypt with wrappedKeys (and optional context AAD) bound in AAD (anti-tamper / anti-session-swap)

@@ -4,7 +4,6 @@ import { useTranslation } from 'react-i18next'
 
 import { aiApi, type AiAttachment } from '@/api/ai'
 import { SanitizedApiError } from '@/api/client'
-import { spiegleAnhangInTresor } from '@/desktop/vault/kiAnhangSpiegelung'
 import { bereiteAiAnhangAuf } from '@/lib/aiAnhangAufbereitung'
 import { istVorschauFaehig } from '@/lib/aiAnhangTypen'
 
@@ -122,7 +121,11 @@ export function useAnhangUpload({
         try {
           const vorbereitet = await bereiteAiAnhangAuf(datei)
           const created = await uploadAttachment(vorbereitet)
-          void spiegleAnhangInTresor(datei).catch(() => {})
+          if (!(import.meta.env.MODE !== 'test' && typeof __MSM_APP__ === 'string' && __MSM_APP__ === 'web')) {
+            void import('@/desktop/vault/kiAnhangSpiegelung')
+              .then((m) => m.spiegleAnhangInTresor(datei))
+              .catch(() => {})
+          }
           if (!mountedRef.current) continue
           merkeVorschau(created.id, datei)
           // Nach Kennung einsetzen statt anhaengen: das Nachladen nach dem

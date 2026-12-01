@@ -212,7 +212,9 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     //
     // Die Push-Adresse haengt am Konto; mit der Sitzung faellt sie.
     await kuendige()
-    await import('@/desktop/vault/kameraSicherung').then((k) => k.kameraBeimAbmelden()).catch(() => {})
+    if (!(import.meta.env.MODE !== 'test' && typeof __MSM_APP__ === 'string' && __MSM_APP__ === 'web')) {
+      await import('@/desktop/vault/kameraSicherung').then((k) => k.kameraBeimAbmelden()).catch(() => {})
+    }
     // Der Android-Dienst und die lokale Ablage gehören zur Sitzung. Beides
     // vor dem Logout, solange die Sitzung den Kanal noch widerrufen darf.
     await import('@/services/hintergrunddienst').then((m) => m.ausschalten()).catch(() => {})

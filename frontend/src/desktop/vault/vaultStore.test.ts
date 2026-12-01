@@ -1270,5 +1270,37 @@ describe('Sitzungsepoche beim Entsperren', () => {
       fetchSpy.mockRestore()
     }
   })
+
+  it('löscht lokale Salt-, Bucket- und KDF-Kennungen bei rollbackRotation vor fetchVaultSalt', async () => {
+    const { setzeAngemeldetesKonto } = await import('@/lib/angemeldetesKonto')
+    setzeAngemeldetesKonto(43)
+    localStorage.setItem('mss:vault_salt', 'altes-salt')
+    localStorage.setItem('mss:vault_server_bucket', 'b'.repeat(64))
+    localStorage.setItem('mss:vault_kdf_version', '2')
+    useVaultStore.setState({
+      isInitialized: true,
+      isUnlocked: true,
+      bucketId: 'b'.repeat(64),
+      kdfVersion: 2,
+      rotationState: 'committed',
+    })
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
+      if (String(url).includes('/api/vault/rotation/rollback')) {
+        return new Response(JSON.stringify({ status: 'ok' }), { status: 200 })
+      }
+      throw new Error('offline')
+    })
+
+    try {
+      expect(await useVaultStore.getState().rollbackRotation({ password: 'pw' })).toBe(true)
+      expect(localStorage.getItem('mss:vault_salt')).toBeNull()
+      expect(localStorage.getItem('mss:vault_server_bucket')).toBeNull()
+      expect(localStorage.getItem('mss:vault_kdf_version')).toBeNull()
+      expect(useVaultStore.getState().kdfVersion).toBe(1)
+    } finally {
+      fetchSpy.mockRestore()
+    }
+  })
 })
 
