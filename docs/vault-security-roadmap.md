@@ -16,6 +16,12 @@ Konsolidierte Arbeitsliste aus dem verifizierten Sicherheits-Audit (10 Befunde) 
 - [x] **9. Panel- und Server-Backups fail-closed:** Klartext-`.tar.gz`-Fallback bei DIS-Verschlüsselungsfehlern in [`panel_backup_service.py`](file:///e:/Github-Projekte/maunting-server-manager/backend/services/panel_backup_service.py) und [`backup_service.py`](file:///e:/Github-Projekte/maunting-server-manager/backend/services/backup_service.py) entfernt.
 - [x] **10. KDF-Profil v2 & Doku-Präzisierung:** Argon2id v2 (128 MiB, 4 Iterationen) samt Migration [`20261201_01_vault_kdf_version.py`](file:///e:/Github-Projekte/maunting-server-manager/backend/migrations/versions/20261201_01_vault_kdf_version.py), Upgrade-Hinweis in [`TresorSicherheitTab.tsx`](file:///e:/Github-Projekte/maunting-server-manager/frontend/src/desktop/vault/TresorSicherheitTab.tsx) und sachlicher Überarbeitung von [`vault-architecture.md`](file:///e:/Github-Projekte/maunting-server-manager/docs/vault-architecture.md).
 
+### Offene Restpunkte (Folge-Tasks außerhalb der 10 Kernbefunde)
+
+- [ ] **1.4 Web-Bundle & Native-Only-Route-Gate:** Statischen `TeamVaultView`-Import in `Teams.tsx` / `/wallet` im Web-Bundle sowie serverseitige `session_herkunft`-Beschränkung auf native Tokens nachziehen.
+- [ ] **2.5 Rust-RAM-Hygiene (`crates/schluesselfach`):** `zeroize::Zeroizing` für `key_bytes`, `pt_bytes` und entschlüsselte Geheimnisse in `crates/schluesselfach/src/biometrie.rs` einführen.
+- [ ] **3.3 MSS-Tauri-CSP:** In `smart-system/src-tauri/tauri.conf.json` prüfen, ob `'unsafe-eval'` entfallen kann und `object-src 'none'`, `base-uri 'self'`, `form-action 'none'` angleichen.
+
 ---
 
 ## Einordnung vorab

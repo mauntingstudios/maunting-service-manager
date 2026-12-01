@@ -337,17 +337,17 @@ MSM extends zero-knowledge guarantees to organizations and multi-user environmen
 * **Vault Backups v2 ([`tresorBackup.ts`](file:///e:/Github-Projekte/maunting-server-manager/frontend/src/desktop/vault/tresorBackup.ts), [`vaultBackup.ts`](file:///e:/Github-Projekte/maunting-server-manager/recovery/src/lib/vaultBackup.ts)):** Rotation `.msmvault` backups use `MSM-VAULT-BACKUP-v2` with `MSMBKP2\n` 64 KiB framed streams, 41-byte AAD binding frame index, final flag, and SHA-256 of the salt header line, while retaining read support for legacy v1 backups.
 * **Argon2id KDF Versioning ([`vaultCrypto.ts`](file:///e:/Github-Projekte/maunting-server-manager/frontend/src/desktop/vault/vaultCrypto.ts)):** New vaults and master-password rotations derive keys with KDF profile v2 (`128 MiB`, `4` iterations, `4` parallelism, `64` bytes), tracked per account in `vault_user_settings.kdf_version`; legacy v1 vaults (`64 MiB`, `3` iterations) remain unlockable and show an upgrade prompt.
 
-### B. Smartcard Hardware & Visual Token Metaphor
+### C. Smartcard Hardware & Visual Token Metaphor
 The vault integrates with the **Maunting Smartcard** architecture:
 * Users can unlock their desktop vault sessions through their smartphone camera by scanning a short-lived QR code.
 * The smartphone transfers the derived session key via an ephemeral end-to-end encrypted relay, completely bypassing manual password entry on public or untrusted workstations.
 
-### C. Quotas & Storage Management ([`RoleVaultQuota`](file:///e:/Github-Projekte/maunting-server-manager/backend/models/role_vault_quota.py))
+### D. Quotas & Storage Management ([`RoleVaultQuota`](file:///e:/Github-Projekte/maunting-server-manager/backend/models/role_vault_quota.py))
 Administrators can allocate storage quotas per user role (e.g., 20 GB for standard users, 200 GB for team leads):
 * Quotas are enforced based on the server's blind accounting of chunk bytes.
 * Even though the server cannot inspect what is stored, it accurately tracks aggregate allocated bytes per bucket index (`konto_index`).
 
-### D. Cryptographic Recycle Bin & Key Rotation ([`vaultRotation.ts`](file:///e:/Github-Projekte/maunting-server-manager/frontend/src/desktop/vault/vaultRotation.ts))
+### E. Cryptographic Recycle Bin & Key Rotation ([`vaultRotation.ts`](file:///e:/Github-Projekte/maunting-server-manager/frontend/src/desktop/vault/vaultRotation.ts))
 * **Recycle Bin (`Papierkorb`):** Deleted items enter a tombstone state. They remain encrypted and can be restored until explicitly purged.
 * **Master Password & Key Rotation ([`vaultRotation.ts`](file:///e:/Github-Projekte/maunting-server-manager/frontend/src/desktop/vault/vaultRotation.ts)):** Changing the master password re-derives `userKey`, re-wraps entry manifests, and updates keyslots without requiring large media blobs to be downloaded or re-encrypted.
 

@@ -310,13 +310,14 @@ def _rotationsnachweis(
     current_user: User,
     payload: VaultRotationPrepareRequest | VaultRotationCommitRequest,
 ) -> None:
-    """Frischer Kontonachweis vor prepare/commit: das Sitzungs-Token allein genuegt nicht.
+    """Frischer Kontonachweis vor prepare/commit/rollback: das Sitzungs-Token allein genuegt nicht.
 
     Das Master-Passwort kennt der Server nicht; der Nachweis ist deshalb das
-    Kontopasswort oder ein eingerichteter zweiter Faktor. Beide Schritte
-    brauchen ihn: sonst vollendet ein gestohlenes Token eine vorbereitete
-    Rotation. Abort/Rollback stellen nur den alten Stand wieder her und laufen
-    ohne Nachweis — aber mit Sperre (Befund 44) und Audit.
+    Kontopasswort oder ein eingerichteter zweiter Faktor. Alle drei Schritte
+    brauchen ihn, damit ein gestohlenes Token keine vorbereitete Rotation
+    abschliessen oder einen bereits aktivierten Stand zurueckrollen kann.
+    Nur Abort bricht ein unvollendetes Staging ohne Nachweis ab (mit Sperre
+    und Audit).
     """
     fehlt = passkey_service.frischer_nachweis_fehlt(
         db,
