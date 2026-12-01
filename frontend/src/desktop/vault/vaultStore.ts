@@ -1071,23 +1071,21 @@ export const useVaultStore = create<VaultState>((set, get) => {
     const epoche = sitzungsEpoche
     const konto = angemeldetesKonto()
     const istAbgebrochen = () => sitzungsEpoche !== epoche || angemeldetesKonto() !== konto
+    const abbrechen = (): false => {
+      if (sitzungsEpoche === epoche) set({ isUnlocking: false })
+      return false
+    }
     set({ isUnlocking: true, unlockError: null })
     try {
       const isAvailable = await isBiometricsAvailable()
-      if (istAbgebrochen()) {
-        set({ isUnlocking: false })
-        return false
-      }
+      if (istAbgebrochen()) return abbrechen()
       if (!isAvailable) {
         throw new TresorFehler(i18n.t('mss.vault.errors.biometricsNotSupportedShort'))
       }
 
       // Primär: Native Windows Hello Verifikation & Freigabe aus dem geschützten Credential Store
       const masterPassword = await biometrieEntsperren(i18n.t('mss.vault.entsperrenGrund'), FACH_TRESOR)
-      if (istAbgebrochen()) {
-        set({ isUnlocking: false })
-        return false
-      }
+      if (istAbgebrochen()) return abbrechen()
       if (!masterPassword) {
         throw new TresorFehler(i18n.t('mss.vault.errors.biometricsKeyLoadFailed'))
       }
@@ -1095,10 +1093,7 @@ export const useVaultStore = create<VaultState>((set, get) => {
       const success = await get().unlock(masterPassword)
       return success
     } catch (err: unknown) {
-      if (istAbgebrochen()) {
-        set({ isUnlocking: false })
-        return false
-      }
+      if (istAbgebrochen()) return abbrechen()
       const msg = err instanceof Error ? err.message : i18n.t('mss.vault.errors.biometricsUnlockFailed')
       set({ isUnlocking: false, unlockError: msg })
       return false
@@ -1387,6 +1382,10 @@ export const useVaultStore = create<VaultState>((set, get) => {
     const epoche = sitzungsEpoche
     const konto = angemeldetesKonto()
     const istAbgebrochen = () => sitzungsEpoche !== epoche || angemeldetesKonto() !== konto
+    const abbrechen = (): false => {
+      if (sitzungsEpoche === epoche) set({ isUnlocking: false })
+      return false
+    }
     runBiometricsMigration()
     set({ isUnlocking: true, unlockError: null })
     try {
@@ -1394,16 +1393,10 @@ export const useVaultStore = create<VaultState>((set, get) => {
       const saltHex = Array.from(salt).map((b) => b.toString(16).padStart(2, '0')).join('')
       const kdfVersion = AKTUELLE_KDF_VERSION
       const { userKey, bucketId, bucketAuthToken } = await deriveVaultKeys(masterPassword, salt, kdfVersion)
-      if (istAbgebrochen()) {
-        set({ isUnlocking: false })
-        return false
-      }
+      if (istAbgebrochen()) return abbrechen()
 
       await ablageLaden(bucketId)
-      if (istAbgebrochen()) {
-        set({ isUnlocking: false })
-        return false
-      }
+      if (istAbgebrochen()) return abbrechen()
       blobBasisSetzen(null)
 
       // KDF-Salt und Bucket lokal sichern
@@ -1422,10 +1415,7 @@ export const useVaultStore = create<VaultState>((set, get) => {
           body: JSON.stringify({ kdf_salt: saltHex, bucket_id: bucketId, auth_token: bucketAuthToken, kdf_version: kdfVersion }),
         })
       } catch {}
-      if (istAbgebrochen()) {
-        set({ isUnlocking: false })
-        return false
-      }
+      if (istAbgebrochen()) return abbrechen()
 
       // Canary-Prüfblock verschlüsseln und lokal speichern
       const canaryCiphertext = await encryptVaultEntry(
@@ -1433,10 +1423,7 @@ export const useVaultStore = create<VaultState>((set, get) => {
         userKey,
         'vault-canary',
       )
-      if (istAbgebrochen()) {
-        set({ isUnlocking: false })
-        return false
-      }
+      if (istAbgebrochen()) return abbrechen()
       if (typeof localStorage !== 'undefined') {
         localStorage.setItem(VAULT_CANARY_KEY, canaryCiphertext)
         localStorage.setItem(`${VAULT_CANARY_PREFIX}${bucketId}`, canaryCiphertext)
@@ -1463,10 +1450,7 @@ export const useVaultStore = create<VaultState>((set, get) => {
         if (blob.is_deleted || blob.id === 'vault-canary') continue
         try {
           const payload = await decryptVaultEntry(blob.ciphertext, userKey, blob.id)
-          if (istAbgebrochen()) {
-            set({ isUnlocking: false })
-            return false
-          }
+          if (istAbgebrochen()) return abbrechen()
           if (payload?.[VAULT_TOMBSTONE_MARKER] === true) continue
           decryptedItems.push(itemAusUmschlag(blob.id, blob.revision, payload))
         } catch {
@@ -1474,10 +1458,7 @@ export const useVaultStore = create<VaultState>((set, get) => {
         }
       }
 
-      if (istAbgebrochen()) {
-        set({ isUnlocking: false })
-        return false
-      }
+      if (istAbgebrochen()) return abbrechen()
 
       set({
         isInitialized: true,
@@ -1505,10 +1486,7 @@ export const useVaultStore = create<VaultState>((set, get) => {
 
       return true
     } catch (err: unknown) {
-      if (istAbgebrochen()) {
-        set({ isUnlocking: false })
-        return false
-      }
+      if (istAbgebrochen()) return abbrechen()
       const msg = err instanceof Error ? err.message : i18n.t('mss.vault.errors.setupFailed')
       set({ isUnlocking: false, unlockError: msg })
       return false
@@ -1679,6 +1657,10 @@ export const useVaultStore = create<VaultState>((set, get) => {
     const epoche = sitzungsEpoche
     const konto = angemeldetesKonto()
     const istAbgebrochen = () => sitzungsEpoche !== epoche || angemeldetesKonto() !== konto
+    const abbrechen = (): false => {
+      if (sitzungsEpoche === epoche) set({ isUnlocking: false })
+      return false
+    }
 
     // 1. Client-seitiger Brute-Force-Schutz (SEC-07): Sperrfrist prüfen
     const now = Date.now()
@@ -1696,10 +1678,7 @@ export const useVaultStore = create<VaultState>((set, get) => {
       let salt = getLocalVaultSalt()
       if (!salt) {
         await get().fetchVaultSalt()
-        if (istAbgebrochen()) {
-          set({ isUnlocking: false })
-          return false
-        }
+        if (istAbgebrochen()) return abbrechen()
         salt = getLocalVaultSalt()
       }
 
@@ -1722,10 +1701,7 @@ export const useVaultStore = create<VaultState>((set, get) => {
 
       const kdfVersion = get().kdfVersion
       const { userKey, bucketId, bucketAuthToken } = await deriveVaultKeys(masterPassword, salt, kdfVersion)
-      if (istAbgebrochen()) {
-        set({ isUnlocking: false })
-        return false
-      }
+      if (istAbgebrochen()) return abbrechen()
 
       // Bei hinterlegtem Server-Bucket muss der abgeleitete Bucket exakt übereinstimmen
       const serverBucket = typeof localStorage !== 'undefined' ? localStorage.getItem(VAULT_SERVER_BUCKET_KEY) : null
@@ -1744,20 +1720,14 @@ export const useVaultStore = create<VaultState>((set, get) => {
       if (canaryCiphertext) {
         try {
           await decryptVaultEntry(canaryCiphertext, userKey, 'vault-canary')
-          if (istAbgebrochen()) {
-            set({ isUnlocking: false })
-            return false
-          }
+          if (istAbgebrochen()) return abbrechen()
           matchedCanary = true
           if (typeof localStorage !== 'undefined') {
             localStorage.setItem(VAULT_CANARY_KEY, canaryCiphertext)
             localStorage.setItem(`${VAULT_CANARY_PREFIX}${bucketId}`, canaryCiphertext)
           }
         } catch {
-          if (istAbgebrochen()) {
-            set({ isUnlocking: false })
-            return false
-          }
+          if (istAbgebrochen()) return abbrechen()
           throw new TresorFehler(i18n.t('mss.vault.errors.wrongMasterPassword'))
         }
       } else if (typeof localStorage !== 'undefined') {
@@ -1785,10 +1755,7 @@ export const useVaultStore = create<VaultState>((set, get) => {
             if (!cipher) continue
             try {
               await decryptVaultEntry(cipher, userKey, 'vault-canary')
-              if (istAbgebrochen()) {
-                set({ isUnlocking: false })
-                return false
-              }
+              if (istAbgebrochen()) return abbrechen()
               canaryCiphertext = cipher
               decryptedSuccessfully = true
               matchedCanary = true
@@ -1816,16 +1783,10 @@ export const useVaultStore = create<VaultState>((set, get) => {
         try {
           passt = await blindVaultCheck(bucketId, bucketAuthToken)
         } catch {
-          if (istAbgebrochen()) {
-            set({ isUnlocking: false })
-            return false
-          }
+          if (istAbgebrochen()) return abbrechen()
           throw new TresorFehler(i18n.t('mss.vault.errors.serverCheckFailed'))
         }
-        if (istAbgebrochen()) {
-          set({ isUnlocking: false })
-          return false
-        }
+        if (istAbgebrochen()) return abbrechen()
         if (!passt) {
           throw new TresorFehler(i18n.t('mss.vault.errors.wrongMasterPassword'))
         }
@@ -1841,10 +1802,7 @@ export const useVaultStore = create<VaultState>((set, get) => {
 
       // 4. Lokale verschlüsselte Blobs aus dem Cache laden
       await ablageLaden(bucketId)
-      if (istAbgebrochen()) {
-        set({ isUnlocking: false })
-        return false
-      }
+      if (istAbgebrochen()) return abbrechen()
       const cachedBlobs = getStoredBlobs(bucketId)
 
       const decryptedItems: VaultItem[] = []
@@ -1852,10 +1810,7 @@ export const useVaultStore = create<VaultState>((set, get) => {
         if (blob.is_deleted || blob.id === 'vault-canary') continue
         try {
           const payload = await decryptVaultEntry(blob.ciphertext, userKey, blob.id)
-          if (istAbgebrochen()) {
-            set({ isUnlocking: false })
-            return false
-          }
+          if (istAbgebrochen()) return abbrechen()
           if (payload?.[VAULT_TOMBSTONE_MARKER] === true) continue
           decryptedItems.push(itemAusUmschlag(blob.id, blob.revision, payload))
         } catch (err) {
@@ -1870,10 +1825,7 @@ export const useVaultStore = create<VaultState>((set, get) => {
           userKey,
           'vault-canary',
         )
-        if (istAbgebrochen()) {
-          set({ isUnlocking: false })
-          return false
-        }
+        if (istAbgebrochen()) return abbrechen()
         if (typeof localStorage !== 'undefined') {
           localStorage.setItem(VAULT_CANARY_KEY, newCanary)
           localStorage.setItem(`${VAULT_CANARY_PREFIX}${bucketId}`, newCanary)
@@ -1888,10 +1840,7 @@ export const useVaultStore = create<VaultState>((set, get) => {
           }
         }
       }
-      if (istAbgebrochen()) {
-        set({ isUnlocking: false })
-        return false
-      }
+      if (istAbgebrochen()) return abbrechen()
       if (typeof localStorage !== 'undefined') {
         localStorage.setItem(VAULT_SETUP_DONE_KEY, 'true')
         localStorage.setItem(VAULT_SERVER_BUCKET_KEY, bucketId)
@@ -1922,10 +1871,7 @@ export const useVaultStore = create<VaultState>((set, get) => {
 
       return true
     } catch (err: unknown) {
-      if (istAbgebrochen()) {
-        set({ isUnlocking: false })
-        return false
-      }
+      if (istAbgebrochen()) return abbrechen()
       // Fehlversuchszähler mit exponentiellem Backoff (SEC-07)
       const attempts = failedUnlockAttempts + 1
       let backoffMs = 0
@@ -2057,6 +2003,10 @@ export const useVaultStore = create<VaultState>((set, get) => {
     const epoche = sitzungsEpoche
     const konto = angemeldetesKonto()
     const istAbgebrochen = () => sitzungsEpoche !== epoche || angemeldetesKonto() !== konto
+    const abbrechen = (): false => {
+      if (sitzungsEpoche === epoche) set({ isUnlocking: false })
+      return false
+    }
     set({ isUnlocking: true, unlockError: null })
     try {
       if (!keyBase64 || !bucketId || !bucketAuthToken) {
@@ -2064,10 +2014,7 @@ export const useVaultStore = create<VaultState>((set, get) => {
       }
 
       const userKey = await importVaultTransferKey(keyBase64)
-      if (istAbgebrochen()) {
-        set({ isUnlocking: false })
-        return false
-      }
+      if (istAbgebrochen()) return abbrechen()
 
       let canaryCiphertext =
         typeof localStorage !== 'undefined'
@@ -2080,38 +2027,26 @@ export const useVaultStore = create<VaultState>((set, get) => {
       if (canaryCiphertext) {
         try {
           await decryptVaultEntry(canaryCiphertext, userKey, 'vault-canary')
-          if (istAbgebrochen()) {
-            set({ isUnlocking: false })
-            return false
-          }
+          if (istAbgebrochen()) return abbrechen()
           if (typeof localStorage !== 'undefined') {
             localStorage.setItem(VAULT_CANARY_KEY, canaryCiphertext)
             localStorage.setItem(`${VAULT_CANARY_PREFIX}${bucketId}`, canaryCiphertext)
           }
         } catch {
-          if (istAbgebrochen()) {
-            set({ isUnlocking: false })
-            return false
-          }
+          if (istAbgebrochen()) return abbrechen()
           throw new TresorFehler(i18n.t('mss.vault.errors.wrongMasterPassword'))
         }
       }
 
       await ablageLaden(bucketId)
-      if (istAbgebrochen()) {
-        set({ isUnlocking: false })
-        return false
-      }
+      if (istAbgebrochen()) return abbrechen()
       const cachedBlobs = getStoredBlobs(bucketId)
       const decryptedItems: VaultItem[] = []
       for (const blob of cachedBlobs) {
         if (blob.is_deleted || blob.id === 'vault-canary') continue
         try {
           const payload = await decryptVaultEntry(blob.ciphertext, userKey, blob.id)
-          if (istAbgebrochen()) {
-            set({ isUnlocking: false })
-            return false
-          }
+          if (istAbgebrochen()) return abbrechen()
           if (payload?.[VAULT_TOMBSTONE_MARKER] === true) continue
           decryptedItems.push(itemAusUmschlag(blob.id, blob.revision, payload))
         } catch (err) {
@@ -2119,10 +2054,7 @@ export const useVaultStore = create<VaultState>((set, get) => {
         }
       }
 
-      if (istAbgebrochen()) {
-        set({ isUnlocking: false })
-        return false
-      }
+      if (istAbgebrochen()) return abbrechen()
 
       if (typeof localStorage !== 'undefined') {
         localStorage.setItem(VAULT_SETUP_DONE_KEY, 'true')
@@ -2149,10 +2081,7 @@ export const useVaultStore = create<VaultState>((set, get) => {
       void get().syncWithServer()
       return true
     } catch (err: unknown) {
-      if (istAbgebrochen()) {
-        set({ isUnlocking: false })
-        return false
-      }
+      if (istAbgebrochen()) return abbrechen()
       const msg = err instanceof Error ? err.message : i18n.t('mss.vault.errors.unlockFailed')
       set({ isUnlocking: false, unlockError: msg })
       return false

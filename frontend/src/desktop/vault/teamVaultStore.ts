@@ -421,13 +421,14 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
     }
     const epoche = teamSitzungsEpoche
     const istAbgebrochen = () => teamSitzungsEpoche !== epoche || angemeldetesKonto() !== konto || !useVaultStore.getState().isUnlocked
+    const abbrechen = (): false => {
+      if (teamSitzungsEpoche === epoche) set({ isUnlocking: false })
+      return false
+    }
     set({ isUnlocking: true, error: null, needsSlot: false })
     try {
       await get().loadStatus(teamId)
-      if (istAbgebrochen()) {
-        set({ isUnlocking: false })
-        return false
-      }
+      if (istAbgebrochen()) return abbrechen()
       const stand = get()
       if (!stand.isInitialized || !stand.bucketId) {
         set({ isUnlocking: false, error: 'Team-Tresor ist noch nicht eingerichtet' })
@@ -441,10 +442,7 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
       try {
         slot = await teamsApi.getOwnKeyslot(teamId)
       } catch (err) {
-        if (istAbgebrochen()) {
-          set({ isUnlocking: false })
-          return false
-        }
+        if (istAbgebrochen()) return abbrechen()
         // Nur 404 heißt „noch nicht freigeschaltet“ — alles andere (Netz,
         // Server) ist ein echter Fehler und läuft in die äußere Behandlung.
         if (err instanceof SanitizedApiError && err.status === 404) {
@@ -453,10 +451,7 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
         }
         throw err
       }
-      if (istAbgebrochen()) {
-        set({ isUnlocking: false })
-        return false
-      }
+      if (istAbgebrochen()) return abbrechen()
       if (stand.keyVersion !== null && slot.key_version !== stand.keyVersion) {
         set({ isUnlocking: false, error: i18n.t('teams.vaultAnkerKonflikt') })
         return false
@@ -475,29 +470,20 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
       try {
         geraet = await ensureAccountKeys()
       } catch (err) {
-        if (istAbgebrochen()) {
-          set({ isUnlocking: false })
-          return false
-        }
+        if (istAbgebrochen()) return abbrechen()
         if (err instanceof KontoSchluesselNichtUebertragenError) {
           set({ isUnlocking: false, error: i18n.t('teams.vaultBrauchtSchluesselUebertragung') })
           return false
         }
         throw err
       }
-      if (istAbgebrochen()) {
-        set({ isUnlocking: false })
-        return false
-      }
+      if (istAbgebrochen()) return abbrechen()
       if (!geraet.kontoPaar) {
         set({ isUnlocking: false, error: i18n.t('messenger.accountKeyMissing') })
         return false
       }
       const detail = await teamsApi.get(teamId).catch(() => null)
-      if (istAbgebrochen()) {
-        set({ isUnlocking: false })
-        return false
-      }
+      if (istAbgebrochen()) return abbrechen()
       const issuerUserId =
         anker?.ownerUserId ??
         detail?.owner_user_id ??
@@ -515,10 +501,7 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
           userId === issuerUserId ? pruefe(daten, signatur, schluessel) : false
       } else {
         const geladen = await kontoOeffentlichViele([issuerUserId]).catch(() => null)
-        if (istAbgebrochen()) {
-          set({ isUnlocking: false })
-          return false
-        }
+        if (istAbgebrochen()) return abbrechen()
         const eintrag = geladen?.get(issuerUserId)
         if (eintrag?.signing_public_key) {
           gepinnterSignaturSchluessel = eintrag.signing_public_key
@@ -543,20 +526,14 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
       )
       const { dek, schluessel, bucketId: abgeleitet, huelleVersion } = ausgepackt
       try {
-        if (istAbgebrochen()) {
-          set({ isUnlocking: false })
-          return false
-        }
+        if (istAbgebrochen()) return abbrechen()
         if (abgeleitet.toLowerCase() !== stand.bucketId.toLowerCase()) {
           set({ isUnlocking: false, error: i18n.t('teams.vaultHuellePasstNicht') })
           return false
         }
 
         const fp = await teamFingerprint(teamId, stand.bucketId)
-        if (istAbgebrochen()) {
-          set({ isUnlocking: false })
-          return false
-        }
+        if (istAbgebrochen()) return abbrechen()
 
         teamFuerBucketMerken(stand.bucketId, teamId)
 
@@ -567,10 +544,7 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
           if (b.is_deleted) continue
           try {
             const dec = await decryptVaultEntry(b.ciphertext, schluessel, b.id)
-            if (istAbgebrochen()) {
-              set({ isUnlocking: false })
-              return false
-            }
+            if (istAbgebrochen()) return abbrechen()
             if (dec && dec[VAULT_TOMBSTONE_MARKER] !== true) {
               vorabItems.push({ ...(dec as unknown as VaultItem), id: b.id, revision: b.revision })
             }
@@ -612,10 +586,7 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
         dek.fill(0)
       }
     } catch (err: unknown) {
-      if (istAbgebrochen()) {
-        set({ isUnlocking: false })
-        return false
-      }
+      if (istAbgebrochen()) return abbrechen()
       set({ isUnlocking: false, error: err instanceof Error ? err.message : 'Fehler beim Entsperren des Team-Tresors' })
       return false
     }

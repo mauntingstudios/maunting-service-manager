@@ -662,4 +662,52 @@ describe('teamVaultStore', () => {
       dek.fill(0)
     }
   })
+
+  it('überschreibt beim Abbruch einer alten Epoche nicht isUnlocking eines neueren Unlocks', async () => {
+    vi.mocked(teamsApi.setupVault).mockResolvedValue({ status: 'ok' })
+    await useTeamVaultStore.getState().setup(42)
+    const huelle = vi.mocked(teamsApi.uploadKeyslots).mock.calls[0][1].slots.find((s) => s.user_id === 7)!
+    const bucketId = useTeamVaultStore.getState().bucketId!
+    useTeamVaultStore.getState().lock()
+
+    let loeseAltStatus!: (v: any) => void
+    let loeseNeuStatus!: (v: any) => void
+    vi.mocked(teamsApi.getVaultStatus)
+      .mockImplementationOnce(() => new Promise((r) => { loeseAltStatus = r }))
+      .mockImplementationOnce(() => new Promise((r) => { loeseNeuStatus = r }))
+    vi.mocked(teamsApi.getOwnKeyslot).mockResolvedValue({ key_version: 1, wrapped_dek: huelle.wrapped_dek })
+    vi.mocked(teamsApi.syncVault).mockResolvedValue({ server_revision: 0, entries: [], has_more: false })
+
+    const altLauf = useTeamVaultStore.getState().unlock(42)
+    await vi.waitFor(() => expect(loeseAltStatus).toBeTypeOf('function'))
+    useTeamVaultStore.getState().lock()
+
+    const neuLauf = useTeamVaultStore.getState().unlock(42)
+    await vi.waitFor(() => expect(loeseNeuStatus).toBeTypeOf('function'))
+    expect(useTeamVaultStore.getState().isUnlocking).toBe(true)
+
+    loeseAltStatus({
+      is_setup: true,
+      bucket_id: bucketId,
+      key_version: 1,
+      needs_rotation: false,
+      is_owner: true,
+      can_access_vault: true,
+    })
+    expect(await altLauf).toBe(false)
+    // Der neuere laufende Unlock darf weiterhin isUnlocking=true behalten.
+    expect(useTeamVaultStore.getState().isUnlocking).toBe(true)
+
+    loeseNeuStatus({
+      is_setup: true,
+      bucket_id: bucketId,
+      key_version: 1,
+      needs_rotation: false,
+      is_owner: true,
+      can_access_vault: true,
+    })
+    expect(await neuLauf).toBe(true)
+    expect(useTeamVaultStore.getState().isUnlocking).toBe(false)
+    expect(useTeamVaultStore.getState().isUnlocked).toBe(true)
+  })
 })
