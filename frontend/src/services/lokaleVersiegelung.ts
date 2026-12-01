@@ -14,9 +14,11 @@
  *
  * Zwei Dinge sind hier Absicht:
  *
- * **Ohne Siegel ändert sich nichts.** Wer keinen PIN eingerichtet hat, schreibt
- * und liest wie vorher. Das Siegel ist ein Angebot, keine Pflicht, und ein
- * ausgeschaltetes darf nicht als halb eingeschaltetes durchscheinen.
+ * **Ohne PIN bleibt der Chat unversiegelt; Gerätezeilen sind immer versiegelt.**
+ * Nachrichten und Verläufe ohne Messenger-PIN bleiben unverändert.
+ * Gerätezeilen (`geraeteAblage.ts`) werden dagegen auch ohne PIN automatisch
+ * mit `SIEGEL_GERAET_VERSION = 2` (OS-Keystore-HKDF bzw. nicht-extrahierbarer
+ * WebCrypto-Schlüssel) versiegelt.
  *
  * **Zu heißt zu.** Ist das Siegel an und kein Schlüssel im Speicher, wirft jeder
  * Schreibweg und jeder Lesweg liefert nichts. Ein Schreibweg, der in diesem
@@ -177,25 +179,40 @@ function oeffneSiegelDb(): Promise<IDBDatabase> {
   })
 }
 
-async function ladeOderErzeugeWebSiegelSchluessel(kontoId: number): Promise<CryptoKey> {
+async function leseWebSiegelEintrag(db: IDBDatabase, eintragId: string): Promise<CryptoKey | null> {
+  const vorhanden = await new Promise<{ id: string; key: CryptoKey } | null>((resolve, reject) => {
+    const tx = db.transaction(IDB_GERAETE_SIEGEL_STORE, 'readonly')
+    const req = tx.objectStore(IDB_GERAETE_SIEGEL_STORE).get(eintragId)
+    req.onsuccess = () => resolve((req.result as { id: string; key: CryptoKey } | undefined) ?? null)
+    req.onerror = () => reject(req.error)
+  })
+  return vorhanden?.key ?? null
+}
+
+async function ladeOderErzeugeWebSiegelSchluessel(kontoId: number, erzeugen: boolean): Promise<CryptoKey> {
   const db = await oeffneSiegelDb()
   try {
     const eintragId = `konto:${kontoId}`
-    const vorhanden = await new Promise<{ id: string; key: CryptoKey } | null>((resolve, reject) => {
-      const tx = db.transaction(IDB_GERAETE_SIEGEL_STORE, 'readonly')
-      const req = tx.objectStore(IDB_GERAETE_SIEGEL_STORE).get(eintragId)
-      req.onsuccess = () => resolve((req.result as { id: string; key: CryptoKey } | undefined) ?? null)
-      req.onerror = () => reject(req.error)
-    })
-    if (vorhanden?.key) return vorhanden.key
+    const vorhanden = await leseWebSiegelEintrag(db, eintragId)
+    if (vorhanden) return vorhanden
+    if (!erzeugen) {
+      throw new Error('Web-Gerätesiegel-Schlüssel nicht vorhanden.')
+    }
 
     const key = await subtle().generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt'])
-    await new Promise<void>((resolve, reject) => {
+    const kollision = await new Promise<boolean>((resolve, reject) => {
       const tx = db.transaction(IDB_GERAETE_SIEGEL_STORE, 'readwrite')
-      const req = tx.objectStore(IDB_GERAETE_SIEGEL_STORE).put({ id: eintragId, key })
-      req.onsuccess = () => resolve()
-      req.onerror = () => reject(req.error)
+      const req = tx.objectStore(IDB_GERAETE_SIEGEL_STORE).add({ id: eintragId, key })
+      req.onsuccess = () => resolve(false)
+      req.onerror = () => {
+        if (req.error?.name === 'ConstraintError') resolve(true)
+        else reject(req.error)
+      }
     })
+    if (kollision) {
+      const parallel = await leseWebSiegelEintrag(db, eintragId)
+      if (parallel) return parallel
+    }
     return key
   } finally {
     db.close?.()
@@ -244,20 +261,22 @@ export async function geraeteSiegelSchluessel(kontoId: number, erzeugen = true):
             ['encrypt', 'decrypt'],
           )
         })
-        if (epoche === siegelEpoche) {
-          setzeOsGeraeteSiegel(kontoId, true)
-          geraeteSiegelCache.set(kontoId, { key, osGebunden: true })
+        if (epoche !== siegelEpoche) {
+          throw new Error('Gerätesiegel-Ableitung abgebrochen.')
         }
+        setzeOsGeraeteSiegel(kontoId, true)
+        geraeteSiegelCache.set(kontoId, { key, osGebunden: true })
         return key
       } finally {
         safe.destroy()
       }
     }
 
-    const webKey = await ladeOderErzeugeWebSiegelSchluessel(kontoId)
-    if (epoche === siegelEpoche) {
-      geraeteSiegelCache.set(kontoId, { key: webKey, osGebunden: false })
+    const webKey = await ladeOderErzeugeWebSiegelSchluessel(kontoId, erzeugen)
+    if (epoche !== siegelEpoche) {
+      throw new Error('Gerätesiegel-Ableitung abgebrochen.')
     }
+    geraeteSiegelCache.set(kontoId, { key: webKey, osGebunden: false })
     return webKey
   })().finally(() => {
     if (geraeteSiegelLaufend.get(kontoId)?.promise === lauf) {

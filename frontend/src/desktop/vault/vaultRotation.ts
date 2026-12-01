@@ -84,18 +84,20 @@ export async function rotateVaultCore(opts: {
     begonnen: Date.now(),
   })
 
-  pruefeAbbruch()
-  await transport.prepare(opts.neueBucketId, opts.neuesSalt)
-  pruefeAbbruch()
-  opts.onPhase?.('prepared')
-  rotationJournalSchreiben(opts.scope, {
-    phase: 'prepared',
-    bucketId: opts.neueBucketId,
-    salt: opts.neuesSalt,
-    begonnen: Date.now(),
-  })
-
+  let vorbereitet = false
   try {
+    pruefeAbbruch()
+    await transport.prepare(opts.neueBucketId, opts.neuesSalt)
+    vorbereitet = true
+    pruefeAbbruch()
+    opts.onPhase?.('prepared')
+    rotationJournalSchreiben(opts.scope, {
+      phase: 'prepared',
+      bucketId: opts.neueBucketId,
+      salt: opts.neuesSalt,
+      begonnen: Date.now(),
+    })
+
     // 2. Staging beschreiben (Pakete à 100, wie der normale Sync).
     const mutationen: RotationMutation[] = []
     for (const rohItem of opts.items) {
@@ -143,9 +145,13 @@ export async function rotateVaultCore(opts: {
     pruefeAbbruch()
   } catch (fehler) {
     // Abbruch: Staging verwerfen, aktiver Tresor bleibt unberührt.
-    await transport.abort().catch(() => {})
-    rotationJournalSchreiben(opts.scope, null)
-    opts.onPhase?.('abgebrochen')
+    if (vorbereitet) {
+      await transport.abort().catch(() => {})
+    }
+    if (!opts.istAbgebrochen?.()) {
+      rotationJournalSchreiben(opts.scope, null)
+      opts.onPhase?.('abgebrochen')
+    }
     throw fehler
   }
 

@@ -105,6 +105,20 @@ function installiereIdb(platte: Map<string, any>) {
       queueMicrotask(() => req.onsuccess?.())
       return req
     },
+    add: (wert: any) => {
+      const schluessel = `${name}:${wert.id}`
+      const req: any = { onsuccess: null, onerror: null, error: null }
+      queueMicrotask(() => {
+        if (platte.has(schluessel)) {
+          req.error = Object.assign(new Error('ConstraintError'), { name: 'ConstraintError' })
+          req.onerror?.()
+        } else {
+          platte.set(schluessel, wert)
+          req.onsuccess?.()
+        }
+      })
+      return req
+    },
     delete: (schluessel: string) => {
       platte.delete(`${name}:${schluessel}`)
       const req: any = { onsuccess: null, onerror: null }

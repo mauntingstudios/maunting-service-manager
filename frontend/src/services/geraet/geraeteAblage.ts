@@ -196,7 +196,7 @@ async function zuZeile(
   )
 }
 
-async function lies(kontoId: number): Promise<GeraeteZeile | null> {
+async function lies(kontoId: number, autoMigrieren = true): Promise<GeraeteZeile | null> {
   try {
     const db = await oeffneDatenbank()
     const roh = await new Promise<Record<string, any> | null>((resolve, reject) => {
@@ -209,7 +209,7 @@ async function lies(kontoId: number): Promise<GeraeteZeile | null> {
     if (!geoeffnet) return null
     const zeile = ausZeile(geoeffnet.daten)
     if (!zeile) return null
-    if (geoeffnet.mussMigrieren && istOffen()) {
+    if (autoMigrieren && geoeffnet.mussMigrieren && istOffen()) {
       try {
         const voll = await vollstaendig(zeile)
         await schreibe(kontoId, voll, zeile.sitzungenUebernommen)
@@ -244,7 +244,7 @@ async function schreibe(
  * den Geräteausweis. Siehe `schreibeNachrichtenBestandNeu`.
  */
 export async function schreibeGeraetBestandNeu(kontoId: number): Promise<boolean> {
-  const vorhanden = await lies(kontoId)
+  const vorhanden = await lies(kontoId, false)
   if (!vorhanden) return false
   await schreibe(kontoId, await vollstaendig(vorhanden), vorhanden.sitzungenUebernommen)
   return true

@@ -217,6 +217,20 @@ describe('lokaleVersiegelung', () => {
           queueMicrotask(() => req.onsuccess?.())
           return req
         },
+        add: (wert: any) => {
+          const schluessel = `${name}:${wert.id}`
+          const req: any = { onsuccess: null, onerror: null, error: null }
+          queueMicrotask(() => {
+            if (platte.has(schluessel)) {
+              req.error = Object.assign(new Error('ConstraintError'), { name: 'ConstraintError' })
+              req.onerror?.()
+            } else {
+              platte.set(schluessel, wert)
+              req.onsuccess?.()
+            }
+          })
+          return req
+        },
       })
       const closeSpy = vi.fn()
       ;(globalThis as any).indexedDB = {
@@ -381,7 +395,7 @@ describe('lokaleVersiegelung', () => {
       expect(wiederV2.v).toBe(SIEGEL_GERAET_VERSION)
       expect(irgendeinKontoNutztOsGeraeteSiegel()).toBe(true)
 
-      // 4. Session-Cleanup während laufender OS-Ableitung darf Cache/Marker nicht wieder befüllen
+      // 4. Session-Cleanup während laufender OS-Ableitung bricht fail-closed ab und befüllt Cache/Marker nicht
       runSessionCleanups()
       setzeAngemeldetesKonto(82)
       let loeseGeheimnis!: (v: Uint8Array | null) => void
@@ -392,9 +406,52 @@ describe('lokaleVersiegelung', () => {
       await vi.waitFor(() => expect(loeseGeheimnis).toBeTypeOf('function'))
       runSessionCleanups()
       loeseGeheimnis(osSecret.slice())
-      await lauf
+      await expect(lauf).rejects.toThrow(/abgebrochen/)
       expect(irgendeinKontoNutztOsGeraeteSiegel()).toBe(true) // nur Konto 81
       expect(localStorage.getItem('mss:geraet_siegel_os_gebunden:konto:82')).toBeNull()
+      expect(istGeraetMigriert(82)).toBe(false)
+    })
+
+    it('erzeugt bei geraeteSiegelSchluessel(..., false) keinen neuen Web-Key und übernimmt bei ConstraintError den vorhandenen Eintrag', async () => {
+      const { platte } = installiereNodeUmgebung()
+      runSessionCleanups()
+      fachMock.schluesselfachVerfuegbar.mockResolvedValue(false)
+      fachMock.geraeteGeheimnis.mockResolvedValue(null)
+      setzeAngemeldetesKonto(84)
+      setzeSiegelAktiv(false)
+
+      await expect(geraeteSiegelSchluessel(84, false)).rejects.toThrow(/nicht vorhanden/)
+      expect(platte.has('device_seal_keys:konto:84')).toBe(false)
+
+      // Simuliert paralleles Tab-add(): ein fremder Key wird genau vor dem add() eingetragen.
+      const siegerKey = await generateAesGcmKey()
+      const origOpen = (globalThis as any).indexedDB.open
+      ;(globalThis as any).indexedDB.open = () => {
+        const req = origOpen()
+        const origSuccess = () => {
+          const db = req.result
+          const origTx = db.transaction.bind(db)
+          db.transaction = (name: string) => {
+            const tx = origTx(name)
+            const origObj = tx.objectStore.bind(tx)
+            tx.objectStore = () => {
+              const s = origObj()
+              const origAdd = s.add.bind(s)
+              s.add = (wert: any) => {
+                platte.set(`${name}:${wert.id}`, { id: wert.id, key: siegerKey })
+                return origAdd(wert)
+              }
+              return s
+            }
+            return tx
+          }
+        }
+        queueMicrotask(origSuccess)
+        return req
+      }
+
+      const gewaehlterKey = await geraeteSiegelSchluessel(84, true)
+      expect(gewaehlterKey).toBe(siegerKey)
     })
 
     it('teilt kein erzeugen=false-Promise an einen parallelen erzeugen=true-Aufruf', async () => {

@@ -932,6 +932,8 @@ export const useVaultStore = create<VaultState>((set, get) => {
         kdfVersion,
       })
 
+      const bisherigerBucket =
+        typeof localStorage !== 'undefined' ? localStorage.getItem(VAULT_SERVER_BUCKET_KEY) : null
       if (res.kdf_salt && typeof localStorage !== 'undefined') {
         localStorage.setItem(VAULT_SALT_KEY, res.kdf_salt)
       }
@@ -940,6 +942,15 @@ export const useVaultStore = create<VaultState>((set, get) => {
       }
       if (res.bucket_id && typeof localStorage !== 'undefined') {
         localStorage.setItem(VAULT_SERVER_BUCKET_KEY, res.bucket_id)
+      }
+      if (typeof localStorage !== 'undefined') {
+        const bucketGewechselt = Boolean(res.bucket_id && bisherigerBucket && res.bucket_id !== bisherigerBucket)
+        if (res.vault_canary) {
+          localStorage.setItem(VAULT_CANARY_KEY, res.vault_canary)
+          if (res.bucket_id) localStorage.setItem(`${VAULT_CANARY_PREFIX}${res.bucket_id}`, res.vault_canary)
+        } else if (bucketGewechselt) {
+          localStorage.removeItem(VAULT_CANARY_KEY)
+        }
       }
       if (res.has_vault) {
         set({ isInitialized: true, bucketId: res.bucket_id ?? get().bucketId })
@@ -1297,7 +1308,10 @@ export const useVaultStore = create<VaultState>((set, get) => {
           },
           sync: syncTransport,
           commit: async () => { await api('/api/vault/rotation/commit', { method: 'POST', body: JSON.stringify(nachweis) }) },
-          abort: async () => { await api('/api/vault/rotation/abort', { method: 'POST' }) },
+          abort: async () => {
+            if (angemeldetesKonto() !== konto) return
+            await api('/api/vault/rotation/abort', { method: 'POST' })
+          },
         },
       })
       void rotationJournalSchreiben
@@ -1370,12 +1384,17 @@ export const useVaultStore = create<VaultState>((set, get) => {
   },
 
   rollbackRotation: async (nachweis: Record<string, unknown> = {}) => {
+    const vorherBucket = get().bucketId
     try {
       await api('/api/vault/rotation/rollback', {
         method: 'POST',
         body: JSON.stringify(nachweis),
       })
       get().lock()
+      if (typeof localStorage !== 'undefined') {
+        localStorage.removeItem(VAULT_CANARY_KEY)
+        if (vorherBucket) localStorage.removeItem(`${VAULT_CANARY_PREFIX}${vorherBucket}`)
+      }
       await get().fetchVaultSalt()
       return true
     } catch {

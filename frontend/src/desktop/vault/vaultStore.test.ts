@@ -1123,5 +1123,107 @@ describe('Sitzungsepoche beim Entsperren', () => {
       fetchSpy.mockRestore()
     }
   })
+
+  it('bereinigt veralteten VAULT_CANARY_KEY bei rollbackRotation + fetchVaultSalt, sodass altes Passwort wieder entsperrt', async () => {
+    const { deriveVaultKeys, encryptVaultEntry } = await import('./vaultCrypto')
+    const { setzeAngemeldetesKonto } = await import('@/lib/angemeldetesKonto')
+    setzeAngemeldetesKonto(21)
+
+    const altSalt = new Uint8Array(32).fill(4)
+    const altSaltHex = Array.from(altSalt).map((b) => b.toString(16).padStart(2, '0')).join('')
+    const altKeys = await deriveVaultKeys('altes-master-pw-1234', altSalt, 1)
+    const altCanary = await encryptVaultEntry({ canary: 'mss-vault-initialized-v1', createdAt: 1 }, altKeys.userKey, 'vault-canary')
+
+    const neuSalt = new Uint8Array(32).fill(5)
+    const neuKeys = await deriveVaultKeys('neues-master-pw-5678', neuSalt, 2)
+    const neuCanary = await encryptVaultEntry({ canary: 'mss-vault-initialized-v1', createdAt: 2 }, neuKeys.userKey, 'vault-canary')
+
+    localStorage.setItem('mss:vault_server_bucket', neuKeys.bucketId)
+    localStorage.setItem('mss:vault_canary', neuCanary)
+    localStorage.setItem(`mss:vault_canary_${neuKeys.bucketId}`, neuCanary)
+    localStorage.setItem('mss:vault_kdf_version', '2')
+    useVaultStore.setState({
+      isInitialized: true,
+      isUnlocked: true,
+      userKey: neuKeys.userKey,
+      bucketId: neuKeys.bucketId,
+      kdfVersion: 2,
+      rotationState: 'committed',
+    })
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
+      const u = String(url)
+      if (u.includes('/api/vault/rotation/rollback')) {
+        return new Response(JSON.stringify({ status: 'ok' }), { status: 200 })
+      }
+      if (u.includes('/api/vault/salt')) {
+        return new Response(
+          JSON.stringify({
+            kdf_salt: altSaltHex,
+            kdf_version: 1,
+            bucket_id: altKeys.bucketId,
+            has_vault: true,
+            vault_canary: altCanary,
+          }),
+          { status: 200 },
+        )
+      }
+      return new Response(JSON.stringify({ server_revision: 0, entries: [], has_more: false }), { status: 200 })
+    })
+
+    try {
+      expect(await useVaultStore.getState().rollbackRotation({ password: 'konto-pw' })).toBe(true)
+      expect(localStorage.getItem('mss:vault_canary')).toBe(altCanary)
+      expect(localStorage.getItem(`mss:vault_canary_${neuKeys.bucketId}`)).toBeNull()
+      expect(useVaultStore.getState().kdfVersion).toBe(1)
+
+      expect(await useVaultStore.getState().unlock('altes-master-pw-1234')).toBe(true)
+      expect(useVaultStore.getState().isUnlocked).toBe(true)
+    } finally {
+      fetchSpy.mockRestore()
+    }
+  })
+
+  it('sendet bei rotatePassword keinen /rotation/abort-Aufruf nach Kontowechsel', async () => {
+    const { deriveVaultKeys } = await import('./vaultCrypto')
+    const { setzeAngemeldetesKonto } = await import('@/lib/angemeldetesKonto')
+    setzeAngemeldetesKonto(31)
+
+    const altSalt = new Uint8Array(32).fill(6)
+    const altSaltHex = Array.from(altSalt).map((b) => b.toString(16).padStart(2, '0')).join('')
+    const altKeys = await deriveVaultKeys('altes-master-pw-1234', altSalt, 1)
+    localStorage.setItem('mss:vault_salt', altSaltHex)
+    localStorage.setItem('mss:vault_server_bucket', altKeys.bucketId)
+    useVaultStore.setState({
+      isInitialized: true,
+      isUnlocked: true,
+      userKey: altKeys.userKey,
+      bucketId: altKeys.bucketId,
+      kdfVersion: 1,
+      items: [{ id: 'i1', service: 'Mail', username: 'u', password: 'p', revision: 1, createdAt: 1, updatedAt: 1 } as any],
+    })
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
+      const u = String(url)
+      if (u.includes('/api/vault/salt')) {
+        return new Response(JSON.stringify({ rotation_state: null }), { status: 200 })
+      }
+      if (u.includes('/api/vault/rotation/prepare')) {
+        return new Response(JSON.stringify({ status: 'ok' }), { status: 200 })
+      }
+      if (u.includes('/api/vault/sync')) {
+        setzeAngemeldetesKonto(32)
+        return new Response(JSON.stringify({ server_revision: 1, entries: [] }), { status: 200 })
+      }
+      return new Response(JSON.stringify({ status: 'ok' }), { status: 200 })
+    })
+
+    try {
+      expect(await useVaultStore.getState().rotatePassword('altes-master-pw-1234', 'neues-master-pw-5678')).toBe(false)
+      expect(fetchSpy.mock.calls.some(([url]) => String(url).includes('/api/vault/rotation/abort'))).toBe(false)
+    } finally {
+      fetchSpy.mockRestore()
+    }
+  })
 })
 

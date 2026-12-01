@@ -189,6 +189,7 @@ export async function spiegelWarteschlangeAbarbeiten(): Promise<void> {
   }
   if (warteschlange.eintraege.length === 0) return
 
+  const epoche = warteschlangenEpoche
   const zuVerarbeiten = warteschlange.eintraege.splice(0, warteschlange.eintraege.length)
   warteschlange.gesamtBytes = 0
 
@@ -196,7 +197,12 @@ export async function spiegelWarteschlangeAbarbeiten(): Promise<void> {
     const ordnerId = await findeOderErstelleKiOrdner()
     for (const eintrag of zuVerarbeiten) {
       const aktuell = useVaultStore.getState()
-      if (!aktuell.isUnlocked || !aktuell.userKey || angemeldetesKonto() !== konto) {
+      if (
+        epoche !== warteschlangenEpoche ||
+        !aktuell.isUnlocked ||
+        !aktuell.userKey ||
+        angemeldetesKonto() !== konto
+      ) {
         eintrag.daten.fill(0)
         continue
       }

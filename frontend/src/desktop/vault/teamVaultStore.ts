@@ -30,6 +30,7 @@ import { pruefe } from '@/services/absenderSignatur'
 import {
   erzeugeTeamSchluessel,
   teamFingerprint,
+  TeamHuelleVertrauensFehler,
   teamSchluesselAuspacken,
   teamSchluesselVerpacken,
   type TeamHuelleKontext,
@@ -90,7 +91,7 @@ export interface TeamVaultState {
   checkAutoLock: () => void
 
   setup: (teamId: number) => Promise<boolean>
-  unlock: (teamId: number) => Promise<boolean>
+  unlock: (teamId: number, opts?: { bestaetigterFingerprint?: string }) => Promise<boolean>
   ankerBestaetigen: (teamId: number) => Promise<boolean>
   /**
    * Verpackt den DEK für alle Mitglieder mit Tresor-Zugriff (Upsert).
@@ -386,7 +387,7 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
       detail.owner_user_id ??
       mitglieder.find((m) => m.role === 'owner')?.user_id
     if (teamOwnerId === undefined || teamOwnerId !== aktuellesKonto) {
-      throw new Error('Nur der Team-Gründer kann signierte Schlüsselhüllen ausstellen.')
+      throw new Error(i18n.t('teams.vaultNurGruenderHuellen'))
     }
     const issuerUserId = aktuellesKonto
     const bucketId = await sha256Hex(dek)
@@ -416,7 +417,7 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
     return { verpackt: slots.length, uebersprungen }
   },
 
-  unlock: async (teamId: number) => {
+  unlock: async (teamId: number, opts?: { bestaetigterFingerprint?: string }) => {
     // Die Karte steckt: Ohne offenen privaten Tresor öffnet auch der Team-Tresor nicht.
     if (!useVaultStore.getState().isUnlocked) {
       set({ error: i18n.t('teams.vaultBrauchtKarte') })
@@ -433,8 +434,15 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
       if (teamSitzungsEpoche === epoche) set({ isUnlocking: false })
       return false
     }
-    set({ isUnlocking: true, error: null, needsSlot: false, anchorConflictFingerprint: null })
+    const bestaetigterFp = opts?.bestaetigterFingerprint
+    set({
+      isUnlocking: true,
+      error: null,
+      needsSlot: false,
+      ...(bestaetigterFp ? {} : { anchorConflictFingerprint: null }),
+    })
     let hatteGepinntenSignaturSchluessel = false
+    let hatteAnkerIssuer = false
     let konfliktBucketId: string | null = null
     try {
       await get().loadStatus(teamId)
@@ -467,19 +475,29 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
         set({ isUnlocking: false, error: i18n.t('teams.vaultAnkerKonflikt') })
         return false
       }
+      const aktuellerFp = await teamFingerprint(teamId, stand.bucketId)
+      if (istAbgebrochen()) return abbrechen()
+      if (bestaetigterFp && aktuellerFp !== bestaetigterFp) {
+        set({
+          isUnlocking: false,
+          error: i18n.t('teams.vaultAnkerKonflikt'),
+          anchorConflictFingerprint: null,
+        })
+        return false
+      }
       const anker = ankerLesen(konto, teamId)
+      hatteAnkerIssuer = anker?.ownerUserId !== undefined
       if (
+        !bestaetigterFp &&
         anker &&
         (slot.key_version < anker.lastKeyVersion ||
           (anker.lastKeyVersion === slot.key_version &&
             anker.lastBucketId.toLowerCase() !== stand.bucketId.toLowerCase()))
       ) {
-        const konfliktFp = await teamFingerprint(teamId, stand.bucketId)
-        if (istAbgebrochen()) return abbrechen()
         set({
           isUnlocking: false,
           error: i18n.t('teams.vaultAnkerKonflikt'),
-          anchorConflictFingerprint: konfliktFp,
+          anchorConflictFingerprint: aktuellerFp,
         })
         return false
       }
@@ -501,17 +519,15 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
       }
       const detail = await teamsApi.get(teamId).catch(() => null)
       if (istAbgebrochen()) return abbrechen()
-      const issuerUserId =
-        anker?.ownerUserId ??
-        detail?.owner_user_id ??
-        detail?.members?.find((m) => m.role === 'owner')?.user_id
+      const detailOwnerId = detail?.owner_user_id ?? detail?.members?.find((m) => m.role === 'owner')?.user_id
+      const issuerUserId = bestaetigterFp ? detailOwnerId : (anker?.ownerUserId ?? detailOwnerId)
       if (issuerUserId === undefined) {
         set({ isUnlocking: false, error: i18n.t('teams.vaultAnkerKonflikt') })
         return false
       }
 
       hatteGepinntenSignaturSchluessel = Boolean(anker?.ownerSigningPublicKey)
-      let gepinnterSignaturSchluessel = anker?.ownerSigningPublicKey
+      let gepinnterSignaturSchluessel = bestaetigterFp ? undefined : anker?.ownerSigningPublicKey
       if (!gepinnterSignaturSchluessel) {
         const geladen = await kontoOeffentlichViele([issuerUserId]).catch(() => null)
         if (istAbgebrochen()) return abbrechen()
@@ -544,9 +560,6 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
           return false
         }
 
-        const fp = await teamFingerprint(teamId, stand.bucketId)
-        if (istAbgebrochen()) return abbrechen()
-
         teamFuerBucketMerken(stand.bucketId, teamId)
 
         // Cached Blobs vorab entschlüsseln für sofortige Anzeige
@@ -572,7 +585,7 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
           ownerUserId: ausgepackt.issuerUserId ?? issuerUserId,
           ...(huelleVersion === 2 && gepinnterSignaturSchluessel
             ? { ownerSigningPublicKey: gepinnterSignaturSchluessel }
-            : anker?.ownerSigningPublicKey
+            : !bestaetigterFp && anker?.ownerSigningPublicKey
               ? { ownerSigningPublicKey: anker.ownerSigningPublicKey }
               : {}),
         })
@@ -582,7 +595,8 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
           userKey: schluessel,
           keyVersion: slot.key_version,
           bucketId: stand.bucketId,
-          fingerprint: fp,
+          fingerprint: aktuellerFp,
+          anchorConflictFingerprint: null,
           isUnlocked: true,
           isUnlocking: false,
           needsSlot: false,
@@ -601,10 +615,11 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
       if (istAbgebrochen()) return abbrechen()
       let anchorConflictFingerprint: string | null = null
       if (
-        hatteGepinntenSignaturSchluessel &&
+        !bestaetigterFp &&
         konfliktBucketId &&
-        err instanceof Error &&
-        err.message === 'Signatur der Schlüsselhülle ist ungültig.'
+        err instanceof TeamHuelleVertrauensFehler &&
+        ((err.grund === 'signatur' && hatteGepinntenSignaturSchluessel) ||
+          (err.grund === 'issuer' && hatteAnkerIssuer))
       ) {
         anchorConflictFingerprint = await teamFingerprint(teamId, konfliktBucketId)
         if (istAbgebrochen()) return abbrechen()
@@ -619,11 +634,9 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
   },
 
   ankerBestaetigen: async (teamId: number) => {
-    const konto = angemeldetesKonto()
-    if (konto === null) return false
-    ankerLoeschen(konto, teamId)
-    set({ anchorConflictFingerprint: null, error: null })
-    return await get().unlock(teamId)
+    const erwarteterFp = get().anchorConflictFingerprint
+    if (!erwarteterFp) return false
+    return await get().unlock(teamId, { bestaetigterFingerprint: erwarteterFp })
   },
 
   rotateVault: async (teamId: number, nachweis: TeamVaultRotationNachweis = {}) => {
@@ -713,6 +726,7 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
               await teamsApi.rotationCommit(teamId, nachweis)
             },
             abort: async () => {
+              if (angemeldetesKonto() !== konto) return
               await teamsApi.rotationAbort(teamId)
             },
           },
@@ -727,9 +741,9 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
         if (istAbgebrochen()) return false
 
         const vorherAnker = ankerLesen(konto, teamId)
-        const geraet = vorherAnker?.ownerSigningPublicKey ? null : await ensureAccountKeys().catch(() => null)
+        const geraet = await ensureAccountKeys().catch(() => null)
         if (istAbgebrochen()) return false
-        const ownerSigningPublicKey = vorherAnker?.ownerSigningPublicKey ?? geraet?.kontoSignaturPaar?.publicKeyJwk
+        const ownerSigningPublicKey = geraet?.kontoSignaturPaar?.publicKeyJwk ?? vorherAnker?.ownerSigningPublicKey
         ankerSchreiben(konto, teamId, {
           lastBucketId: neu.bucketId,
           lastKeyVersion: naechsterStand,

@@ -45,6 +45,16 @@ export interface TeamHuelleErwartung {
 export type SignierFn = (daten: string) => Promise<string>
 export type PruefFn = (daten: string, signatur: string, userId: number) => Promise<boolean>
 
+export class TeamHuelleVertrauensFehler extends Error {
+  readonly grund: 'issuer' | 'signatur'
+
+  constructor(grund: 'issuer' | 'signatur', message: string) {
+    super(message)
+    this.name = 'TeamHuelleVertrauensFehler'
+    this.grund = grund
+  }
+}
+
 export const HUELLE_VERSION_V1 = 1
 export const HUELLE_VERSION_V2 = 2
 export const TEAM_KEYSLOT_ZWECK = 'msm-team-vault-dek'
@@ -211,7 +221,7 @@ export async function teamSchluesselAuspacken(
       throw new Error('Schlüsselhülle passt nicht zu diesem Team oder Schlüsselstand.')
     }
     if (erwartet.issuerUserId !== undefined && nutzlast.issuerUserId !== erwartet.issuerUserId) {
-      throw new Error('Schlüsselhülle stammt von einem unerwarteten Aussteller.')
+      throw new TeamHuelleVertrauensFehler('issuer', 'Schlüsselhülle stammt von einem unerwarteten Aussteller.')
     }
     const sigText = teamHuelleSignaturText({
       teamId: nutzlast.teamId,
@@ -222,7 +232,7 @@ export async function teamSchluesselAuspacken(
     })
     const sigOk = await pruefeSignatur(sigText, nutzlast.issuerSig, nutzlast.issuerUserId)
     if (!sigOk) {
-      throw new Error('Signatur der Schlüsselhülle ist ungültig.')
+      throw new TeamHuelleVertrauensFehler('signatur', 'Signatur der Schlüsselhülle ist ungültig.')
     }
     const dek = base64ToBytes(nutzlast.dek)
     if (dek.length !== 32) {

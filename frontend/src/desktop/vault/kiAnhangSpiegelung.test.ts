@@ -194,4 +194,33 @@ describe('kiAnhangSpiegelung', () => {
     await spiegleAnhangInTresor(dateiNull)
     expect(bufSpy).not.toHaveBeenCalled()
   })
+
+  it('bricht laufenden Warteschlangen-Drain bei Lock+Re-Unlock während ordnerAnlegen ab und nullt Bytes', async () => {
+    setKiSpiegelungAktiv(true)
+    const datei = new File(['streng-geheim'], 'drain-race.txt', { type: 'text/plain' })
+    await spiegleAnhangInTresor(datei)
+
+    let loeseOrdner!: (id: string) => void
+    const spyDatei = vi.fn().mockResolvedValue('datei-uuid-x')
+    useVaultStore.setState({
+      isUnlocked: true,
+      userKey: {} as CryptoKey,
+      items: [],
+      ordnerAnlegen: vi.fn().mockImplementation(
+        () => new Promise<string>((r) => { loeseOrdner = r }),
+      ),
+      dateiHinzufuegen: spyDatei,
+    })
+
+    const lauf = spiegelWarteschlangeAbarbeiten()
+    await vi.waitFor(() => expect(loeseOrdner).toBeTypeOf('function'))
+
+    // Lock + sofortiges erneutes Entsperren während ordnerAnlegen noch läuft.
+    useVaultStore.setState({ isUnlocked: false, userKey: null })
+    useVaultStore.setState({ isUnlocked: true, userKey: {} as CryptoKey })
+    loeseOrdner('ordner-spaet')
+    await lauf
+
+    expect(spyDatei).not.toHaveBeenCalled()
+  })
 })

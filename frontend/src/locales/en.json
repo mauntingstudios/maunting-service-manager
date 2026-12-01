@@ -9538,6 +9538,7 @@
     "vaultSetupUnvollstaendig": "Setup incomplete: activation failed. Please reset the vault and set it up again.",
     "vaultKeinZugriff": "Your team role has no vault access.",
     "vaultHuellePasstNicht": "Your key slot does not match this vault. Please contact the founder.",
+    "vaultNurGruenderHuellen": "Only the team founder can issue signed key slots.",
     "vaultKeinKonto": "No active account is signed in.",
     "vaultAnkerKonflikt": "The team vault key does not match the locally remembered key state.",
     "vaultAnkerKonfliktHinweis": "If the team founder reset the vault, rolled back a rotation, or reissued their account keys, compare this fingerprint with them before accepting the new key state.",

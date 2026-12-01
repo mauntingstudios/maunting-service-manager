@@ -904,4 +904,151 @@ describe('teamVaultStore', () => {
     expect(await useTeamVaultStore.getState().unlock(42)).toBe(false)
     expect(useTeamVaultStore.getState().isUnlocked).toBe(false)
   })
+
+  it('pinnt ankerBestaetigen an den bestätigten Prüfwert, behält bei Fehler den alten Anker und erlaubt Re-Trust bei Issuer-Wechsel', async () => {
+    vi.mocked(teamsApi.setupVault).mockResolvedValue({ status: 'ok' })
+    await useTeamVaultStore.getState().setup(42)
+    const huelleAlt = vi.mocked(teamsApi.uploadKeyslots).mock.calls[0][1].slots.find((s) => s.user_id === 7)!
+    const bucketAlt = useTeamVaultStore.getState().bucketId!
+    useTeamVaultStore.getState().lock()
+
+    const ankerKey = 'mss:team_vault_anchor:konto:7:team:42'
+    const ankerVorher = localStorage.getItem(ankerKey)
+    expect(ankerVorher).toBeTruthy()
+
+    // Konflikt provozieren (z. B. Bucket-Tausch bei gleicher Version 1)
+    const { erzeugeTeamSchluessel } = await import('./teamVaultKeys')
+    const neu = await erzeugeTeamSchluessel()
+    const bucketNeu = neu.bucketId
+    const huelleNeu = await teamSchluesselVerpacken(
+      neu.dek,
+      besitzer.publicKeyJwk,
+      { teamId: 42, bucketId: bucketNeu, keyVersion: 1, recipientUserId: 7, issuerUserId: 9 },
+      async (d) => signiere(d, mitgliedSig.privateKeyJwk),
+    )
+    neu.dek.fill(0)
+
+    vi.mocked(teamsApi.getVaultStatus).mockResolvedValue({
+      is_setup: true,
+      bucket_id: bucketNeu,
+      key_version: 1,
+      needs_rotation: false,
+      is_owner: false,
+      can_access_vault: true,
+    })
+    vi.mocked(teamsApi.getOwnKeyslot).mockResolvedValue({ key_version: 1, wrapped_dek: huelleNeu })
+    expect(await useTeamVaultStore.getState().unlock(42)).toBe(false)
+    const erwarteterFp = await teamFingerprint(42, bucketNeu)
+    expect(useTeamVaultStore.getState().anchorConflictFingerprint).toBe(erwarteterFp)
+
+    // 1. Netzwerkfehler während ankerBestaetigen -> alter Anker bleibt unangetastet erhalten
+    vi.mocked(teamsApi.getOwnKeyslot).mockRejectedValueOnce(new Error('offline'))
+    expect(await useTeamVaultStore.getState().ankerBestaetigen(42)).toBe(false)
+    expect(localStorage.getItem(ankerKey)).toBe(ankerVorher)
+
+    // Konflikt erneut auslösen, damit ankerBestaetigen für den TOCTOU-Test aktiv ist.
+    expect(await useTeamVaultStore.getState().unlock(42)).toBe(false)
+    expect(useTeamVaultStore.getState().anchorConflictFingerprint).toBe(erwarteterFp)
+
+    // 2. TOCTOU: Server liefert beim Bestätigen plötzlich einen anderen Bucket -> blockiert, alter Anker bleibt
+    const fremdBucket = 'e'.repeat(64)
+    vi.mocked(teamsApi.getVaultStatus).mockResolvedValueOnce({
+      is_setup: true,
+      bucket_id: fremdBucket,
+      key_version: 1,
+      needs_rotation: false,
+      is_owner: false,
+      can_access_vault: true,
+    })
+    vi.mocked(teamsApi.getOwnKeyslot).mockResolvedValueOnce({ key_version: 1, wrapped_dek: huelleNeu })
+    expect(await useTeamVaultStore.getState().ankerBestaetigen(42)).toBe(false)
+    expect(useTeamVaultStore.getState().isUnlocked).toBe(false)
+    expect(useTeamVaultStore.getState().anchorConflictFingerprint).toBeNull()
+    expect(localStorage.getItem(ankerKey)).toBe(ankerVorher)
+
+    // 3. Re-Trust bei passendem Prüfwert + neuem Issuer (User 9 statt 7):
+    // Zunächst Konflikt erneut auslösen, um anchorConflictFingerprint wieder zu setzen.
+    vi.mocked(teamsApi.getVaultStatus).mockResolvedValue({
+      is_setup: true,
+      bucket_id: bucketNeu,
+      key_version: 1,
+      needs_rotation: false,
+      is_owner: false,
+      can_access_vault: true,
+    })
+    vi.mocked(teamsApi.getOwnKeyslot).mockResolvedValue({ key_version: 1, wrapped_dek: huelleNeu })
+    expect(await useTeamVaultStore.getState().unlock(42)).toBe(false)
+    expect(useTeamVaultStore.getState().anchorConflictFingerprint).toBe(erwarteterFp)
+
+    vi.mocked(teamsApi.get).mockResolvedValueOnce({
+      owner_user_id: 9,
+      members: [
+        { user_id: 7, username: 'gruen', role: 'member', can_access_vault: true },
+        { user_id: 9, username: 'blau', role: 'owner', can_access_vault: true },
+      ],
+    } as never)
+    vi.mocked(teamsApi.syncVault).mockResolvedValue({ server_revision: 0, entries: [], has_more: false })
+    expect(await useTeamVaultStore.getState().ankerBestaetigen(42)).toBe(true)
+    expect(useTeamVaultStore.getState().isUnlocked).toBe(true)
+    expect(useTeamVaultStore.getState().anchorConflictFingerprint).toBeNull()
+
+    const neuerAnker = JSON.parse(localStorage.getItem(ankerKey)!)
+    expect(neuerAnker.lastBucketId).toBe(bucketNeu)
+    expect(neuerAnker.ownerUserId).toBe(9)
+    expect(neuerAnker.ownerSigningPublicKey).toBe(mitgliedSig.publicKeyJwk)
+
+    // 4. Auch reiner Issuer-Wechsel auf demselben Bucket setzt anchorConflictFingerprint
+    useTeamVaultStore.getState().lock()
+    vi.mocked(teamsApi.getVaultStatus).mockResolvedValue({
+      is_setup: true,
+      bucket_id: bucketAlt,
+      key_version: 1,
+      needs_rotation: false,
+      is_owner: true,
+      can_access_vault: true,
+    })
+    localStorage.setItem(
+      ankerKey,
+      JSON.stringify({
+        lastBucketId: bucketAlt,
+        lastKeyVersion: 1,
+        hasSeenV2: true,
+        ownerUserId: 9,
+        ownerSigningPublicKey: mitgliedSig.publicKeyJwk,
+      }),
+    )
+    vi.mocked(teamsApi.getOwnKeyslot).mockResolvedValue({ key_version: 1, wrapped_dek: huelleAlt.wrapped_dek })
+    expect(await useTeamVaultStore.getState().unlock(42)).toBe(false)
+    expect(useTeamVaultStore.getState().anchorConflictFingerprint).toBe(await teamFingerprint(42, bucketAlt))
+  })
+
+  it('aktualisiert beim rotateVault den gepinnten Signing-Key auf das aktuelle Konto-Signaturpaar und abortet nicht fremd nach Kontowechsel', async () => {
+    vi.mocked(teamsApi.setupVault).mockResolvedValue({ status: 'ok' })
+    await useTeamVaultStore.getState().setup(42)
+    const neuerOwnerSig = await erzeugeSignaturPaar()
+    sigState.pairs.set(7, neuerOwnerSig)
+    vi.mocked(ensureAccountKeys).mockResolvedValue({
+      kontoPaar: { publicKeyJwk: besitzer.publicKeyJwk, privateKeyJwk: besitzer.privateKeyJwk },
+      kontoSignaturPaar: neuerOwnerSig,
+    } as never)
+    vi.mocked(teamsApi.rotationAbort).mockResolvedValue({ status: 'ok' })
+    vi.mocked(teamsApi.rotationPrepare).mockResolvedValue({ status: 'ok' })
+    vi.mocked(teamsApi.rotationCommit).mockResolvedValue({ status: 'ok' })
+    vi.mocked(teamsApi.syncVault).mockResolvedValue({ server_revision: 0, entries: [], has_more: false })
+
+    expect(await useTeamVaultStore.getState().rotateVault(42, { password: 'pw' })).toBe(true)
+    const anker = JSON.parse(localStorage.getItem('mss:team_vault_anchor:konto:7:team:42')!)
+    expect(anker.ownerSigningPublicKey).toBe(neuerOwnerSig.publicKeyJwk)
+    sigState.pairs.set(7, besitzerSig)
+
+    // Kontowechsel während Staging darf rotationAbort nicht im Namen von Konto 9 senden.
+    vi.mocked(teamsApi.rotationAbort).mockClear()
+    vi.mocked(teamsApi.syncVault).mockImplementationOnce(async () => {
+      setzeAngemeldetesKonto(9)
+      return { server_revision: 0, entries: [], has_more: false }
+    })
+    expect(await useTeamVaultStore.getState().rotateVault(42, { password: 'pw' })).toBe(false)
+    // Nur der initiale Cleanup-Abort vor prepare wurde (noch unter Konto 7) aufgerufen, kein Abort nach dem Kontowechsel.
+    expect(teamsApi.rotationAbort).toHaveBeenCalledTimes(1)
+  })
 })

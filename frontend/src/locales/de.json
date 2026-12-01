@@ -9538,6 +9538,7 @@
     "vaultSetupUnvollstaendig": "Einrichtung unvollständig: Die Freischaltung ist fehlgeschlagen. Bitte Tresor zurücksetzen und erneut einrichten.",
     "vaultKeinZugriff": "Deine Team-Rolle hat keinen Tresor-Zugriff.",
     "vaultHuellePasstNicht": "Deine Schlüsselhülle passt nicht zu diesem Tresor. Bitte wende dich an den Gründer.",
+    "vaultNurGruenderHuellen": "Nur der Team-Gründer kann signierte Schlüsselhüllen ausstellen.",
     "vaultKeinKonto": "Kein aktives Konto angemeldet.",
     "vaultAnkerKonflikt": "Der Team-Tresor-Schlüssel widerspricht dem lokal gemerkten Schlüsselstand.",
     "vaultAnkerKonfliktHinweis": "Wenn der Team-Gründer den Tresor zurückgesetzt, eine Rotation zurückgerollt oder sein Gerät neu eingerichtet hat, vergleiche diesen Prüfwert mit ihm, bevor du den neuen Stand übernimmst.",
