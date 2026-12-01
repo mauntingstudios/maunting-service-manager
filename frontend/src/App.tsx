@@ -9,14 +9,20 @@ import { ToastContainer } from '@/components/app/ToastContainer'
 import { ConfirmDialog } from '@/components/app/ConfirmDialog'
 import { PromptDialog } from '@/components/app/PromptDialog'
 import { Loader } from '@/components/app/Loader'
-const SmartcardWalletModal = lazy(() =>
-  import('./desktop/vault/SmartcardWalletModal').then((module) => ({
-    default: module.SmartcardWalletModal,
-  })),
-)
+const SmartcardWalletModal =
+  import.meta.env.MODE !== 'test' && typeof __MSM_APP__ === 'string' && __MSM_APP__ === 'web'
+    ? null
+    : lazy(() =>
+        import('./desktop/vault/SmartcardWalletModal').then((module) => ({
+          default: module.SmartcardWalletModal,
+        })),
+      )
 
 function WalletRoute() {
   const navigate = useNavigate()
+  if (!SmartcardWalletModal) {
+    return <Navigate to={PANEL_HOME} replace />
+  }
   return (
     <Suspense fallback={<Loader />}>
       <SmartcardWalletModal isOpen={true} onClose={() => navigate(-1)} />
@@ -395,7 +401,10 @@ function App() {
           />
           <Route path="ai" element={<RequirePermission routeKey="ai"><Ai /></RequirePermission>} />
           <Route path="teams" element={<Teams />} />
-          <Route path="wallet" element={<WalletRoute />} />
+          <Route
+            path="wallet"
+            element={SmartcardWalletModal ? <WalletRoute /> : <Navigate to={PANEL_HOME} replace />}
+          />
           <Route path="docs" element={<RequirePermission routeKey="docs"><Docs /></RequirePermission>} />
           <Route path="docs/blueprints" element={<RequirePermission routeKey="docs"><BlueprintsDocs /></RequirePermission>} />
           <Route path="docs/oauth" element={<RequirePermission routeKey="docs"><OAuthDocs /></RequirePermission>} />

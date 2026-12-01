@@ -239,13 +239,17 @@ export async function teamSchluesselAuspacken(
       dek.fill(0)
       throw new Error('Schlüsselhülle ist beschädigt.')
     }
-    const bucketId = await sha256Hex(dek)
-    if (bucketId.toLowerCase() !== erwartetBucket) {
+    try {
+      const bucketId = await sha256Hex(dek)
+      if (bucketId.toLowerCase() !== erwartetBucket) {
+        throw new Error('Schlüsselhülle ist beschädigt.')
+      }
+      const schluessel = await importAesGcmKey(dek)
+      return { dek, schluessel, bucketId, huelleVersion: 2, issuerUserId: nutzlast.issuerUserId }
+    } catch (err) {
       dek.fill(0)
-      throw new Error('Schlüsselhülle ist beschädigt.')
+      throw err
     }
-    const schluessel = await importAesGcmKey(dek)
-    return { dek, schluessel, bucketId, huelleVersion: 2, issuerUserId: nutzlast.issuerUserId }
   }
 
   if (!istHuellenNutzlastV1(nutzlast)) {
@@ -259,7 +263,12 @@ export async function teamSchluesselAuspacken(
     dek.fill(0)
     throw new Error('Schlüsselhülle ist beschädigt.')
   }
-  const schluessel = await importAesGcmKey(dek)
-  const bucketId = await sha256Hex(dek)
-  return { dek, schluessel, bucketId, huelleVersion: 1 }
+  try {
+    const schluessel = await importAesGcmKey(dek)
+    const bucketId = await sha256Hex(dek)
+    return { dek, schluessel, bucketId, huelleVersion: 1 }
+  } catch (err) {
+    dek.fill(0)
+    throw err
+  }
 }

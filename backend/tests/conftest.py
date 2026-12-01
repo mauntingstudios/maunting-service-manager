@@ -682,6 +682,31 @@ def user_csrf_token(user_cookies: dict) -> str | None:
     return user_cookies.get("__Secure-csrf_token")
 
 
+def native_cookies_for(db: Session, user: User, *, geraet: str | None = "desktop") -> dict[str, str]:
+    """Erstellt ein Cookie-Dict für eine gekoppelte native Sitzung (MSS='desktop' / Pontis='browser')."""
+    from fastapi import Response
+    from cookies import cookie_name
+    from services.session_service import issue_session
+
+    tokens = issue_session(Response(), db, user, geraet=geraet)
+    db.commit()
+    return {
+        cookie_name("__Secure-access_token"): tokens.access_token,
+        cookie_name("__Secure-refresh_token"): tokens.refresh_token,
+        cookie_name("__Secure-csrf_token"): tokens.csrf_token,
+    }
+
+
+@pytest.fixture
+def native_owner_cookies(db: Session, owner_user: User) -> dict:
+    return native_cookies_for(db, owner_user, geraet="desktop")
+
+
+@pytest.fixture
+def native_user_cookies(db: Session, regular_user: User) -> dict:
+    return native_cookies_for(db, regular_user, geraet="desktop")
+
+
 # ── Server fixture ──
 
 @pytest.fixture

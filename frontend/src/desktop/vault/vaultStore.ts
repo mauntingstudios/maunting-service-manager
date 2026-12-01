@@ -1385,11 +1385,27 @@ export const useVaultStore = create<VaultState>((set, get) => {
 
   rollbackRotation: async (nachweis: Record<string, unknown> = {}) => {
     const vorherBucket = get().bucketId
+    const konto = angemeldetesKonto()
+    const hatteBiometrie =
+      get().isBiometricsEnabled ||
+      (typeof localStorage !== 'undefined' && localStorage.getItem(VAULT_BIOMETRICS_ENABLED_KEY) === 'true')
     try {
       await api('/api/vault/rotation/rollback', {
         method: 'POST',
         body: JSON.stringify(nachweis),
       })
+      if (angemeldetesKonto() !== konto) return false
+      if (hatteBiometrie) {
+        try {
+          await biometrieLoeschen(FACH_TRESOR)
+        } catch (err) {
+          still(err, 'vaultStore:rollbackBiometrieLoeschen')
+        }
+        if (typeof localStorage !== 'undefined') {
+          localStorage.setItem(VAULT_BIOMETRICS_ENABLED_KEY, 'false')
+        }
+        set({ isBiometricsEnabled: false })
+      }
       get().lock()
       if (typeof localStorage !== 'undefined') {
         localStorage.removeItem(VAULT_CANARY_KEY)

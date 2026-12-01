@@ -445,9 +445,13 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
     let hatteAnkerIssuer = false
     let konfliktBucketId: string | null = null
     try {
-      await get().loadStatus(teamId)
+      const status = await get().loadStatus(teamId)
       if (istAbgebrochen()) return abbrechen()
       const stand = get()
+      if (!status || stand.teamId !== teamId) {
+        set({ isUnlocking: false })
+        return false
+      }
       if (!stand.isInitialized || !stand.bucketId) {
         set({ isUnlocking: false, error: 'Team-Tresor ist noch nicht eingerichtet' })
         return false
@@ -634,8 +638,8 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
   },
 
   ankerBestaetigen: async (teamId: number) => {
-    const erwarteterFp = get().anchorConflictFingerprint
-    if (!erwarteterFp) return false
+    const { teamId: aktuellesTeam, anchorConflictFingerprint: erwarteterFp } = get()
+    if (!erwarteterFp || aktuellesTeam !== teamId) return false
     return await get().unlock(teamId, { bestaetigterFingerprint: erwarteterFp })
   },
 
@@ -700,8 +704,16 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
               await teamsApi.rotationPrepare(teamId, { bucket_id: b, ...nachweis })
               // Erst weiter, wenn die Hüllen für den neuen Stand liegen —
               // sonst sperrt der Commit die Mitglieder aus. Scheitert das,
-              // bricht der Kern ab und raeumt das Staging wieder weg.
-              await get().huellenHinterlegen(teamId, neu.dek, naechsterStand)
+              // das Staging sofort wieder abräumen, weil rotateVaultCore
+              // erst nach Rückkehr aus prepare() als vorbereitet gilt.
+              try {
+                await get().huellenHinterlegen(teamId, neu.dek, naechsterStand)
+              } catch (err) {
+                if (angemeldetesKonto() === konto) {
+                  await teamsApi.rotationAbort(teamId).catch(() => {})
+                }
+                throw err
+              }
             },
             sync: async (b, mutationen) => {
               if (mutationen.length > 0) {
@@ -786,11 +798,13 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
   },
 
   rollbackRotation: async (teamId: number, nachweis: TeamVaultRotationNachweis = {}) => {
+    const konto = angemeldetesKonto()
     try {
       await teamsApi.rotationRollback(teamId, nachweis)
+      ankerLoeschen(konto, teamId)
+      if (angemeldetesKonto() !== konto) return true
       teamSitzungsEpoche += 1
       miniaturenFuerSchluesselLeeren(get().userKey)
-      ankerLoeschen(angemeldetesKonto(), teamId)
       blobBasisSetzen(null)
       set({
         rotationState: null,
@@ -815,9 +829,10 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
       ...nachweis,
       confirmation: bestaetigung,
     })
+    ankerLoeschen(konto, teamId)
+    if (angemeldetesKonto() !== konto) return
     teamSitzungsEpoche += 1
     miniaturenFuerSchluesselLeeren(get().userKey)
-    ankerLoeschen(konto, teamId)
     blobBasisSetzen(null)
     set({
       isInitialized: false,

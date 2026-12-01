@@ -1051,4 +1051,66 @@ describe('teamVaultStore', () => {
     // Nur der initiale Cleanup-Abort vor prepare wurde (noch unter Konto 7) aufgerufen, kein Abort nach dem Kontowechsel.
     expect(teamsApi.rotationAbort).toHaveBeenCalledTimes(1)
   })
+
+  it('bricht Rotation serverseitig ab, wenn huellenHinterlegen nach rotationPrepare fehlschlägt', async () => {
+    setzeAngemeldetesKonto(7)
+    vi.mocked(teamsApi.setupVault).mockResolvedValue({ status: 'ok' })
+    await useTeamVaultStore.getState().setup(42)
+
+    vi.mocked(teamsApi.rotationAbort).mockClear()
+    vi.mocked(teamsApi.rotationAbort).mockResolvedValue({ status: 'ok' })
+    vi.mocked(teamsApi.rotationPrepare).mockResolvedValue({ status: 'ok' })
+    vi.mocked(teamsApi.uploadKeyslots).mockRejectedValueOnce(new Error('Keyslot-Upload fehlgeschlagen'))
+
+    expect(await useTeamVaultStore.getState().rotateVault(42, { password: 'pw' })).toBe(false)
+    // 1x initialer Cleanup-Abort + 1x Abort nach fehlgeschlagenem huellenHinterlegen
+    expect(teamsApi.rotationAbort).toHaveBeenCalledTimes(2)
+  })
+
+  it('verwendet bei fehlgeschlagenem loadStatus(teamB) keinen Restzustand von teamA und blockt fremdes ankerBestaetigen', async () => {
+    setzeAngemeldetesKonto(7)
+    vi.mocked(teamsApi.setupVault).mockResolvedValue({ status: 'ok' })
+    await useTeamVaultStore.getState().setup(42)
+    useTeamVaultStore.getState().lock()
+    useTeamVaultStore.setState({ anchorConflictFingerprint: 'AAAA-BBBB-CCCC' })
+
+    // Team 99 anfordern, während Team 42 im Store liegt, aber loadStatus(99) fehlschlägt.
+    vi.mocked(teamsApi.getVaultStatus).mockRejectedValueOnce(new Error('Netzwerkfehler'))
+    expect(await useTeamVaultStore.getState().unlock(99)).toBe(false)
+    expect(useTeamVaultStore.getState().isUnlocked).toBe(false)
+    expect(useTeamVaultStore.getState().teamId).toBe(42)
+
+    // ankerBestaetigen für fremde teamId 99 lehnt ab.
+    expect(await useTeamVaultStore.getState().ankerBestaetigen(99)).toBe(false)
+  })
+
+  it('überschreibt nach Kontowechsel während rollbackRotation oder resetVault nicht das neue Konto', async () => {
+    setzeAngemeldetesKonto(7)
+    vi.mocked(teamsApi.setupVault).mockResolvedValue({ status: 'ok' })
+    await useTeamVaultStore.getState().setup(42)
+    const ankerKey7 = 'mss:team_vault_anchor:konto:7:team:42'
+    expect(localStorage.getItem(ankerKey7)).toBeTruthy()
+
+    vi.mocked(teamsApi.rotationRollback).mockImplementationOnce(async () => {
+      setzeAngemeldetesKonto(9)
+      useTeamVaultStore.setState({ teamId: 77, isUnlocked: true })
+      return { status: 'ok' }
+    })
+    expect(await useTeamVaultStore.getState().rollbackRotation(42, { password: 'pw' })).toBe(true)
+    expect(localStorage.getItem(ankerKey7)).toBeNull()
+    expect(useTeamVaultStore.getState().teamId).toBe(77)
+    expect(useTeamVaultStore.getState().isUnlocked).toBe(true)
+
+    setzeAngemeldetesKonto(7)
+    localStorage.setItem(ankerKey7, JSON.stringify({ lastBucketId: 'a'.repeat(64), lastKeyVersion: 1, hasSeenV2: true }))
+    vi.mocked(teamsApi.resetVault).mockImplementationOnce(async () => {
+      setzeAngemeldetesKonto(9)
+      useTeamVaultStore.setState({ teamId: 88, isUnlocked: true })
+      return { status: 'ok' }
+    })
+    await useTeamVaultStore.getState().resetVault(42, { password: 'pw' }, 'delete')
+    expect(localStorage.getItem(ankerKey7)).toBeNull()
+    expect(useTeamVaultStore.getState().teamId).toBe(88)
+    expect(useTeamVaultStore.getState().isUnlocked).toBe(true)
+  })
 })

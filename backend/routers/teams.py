@@ -13,7 +13,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from database import get_db
-from dependencies import get_current_user, verify_csrf
+from dependencies import get_current_user, require_native_client, verify_csrf
 from middleware.rate_limit import auth_rate_limit
 from models import (
     Server,
@@ -925,7 +925,7 @@ def assignable_servers(
 
 # ─── Team-Tresor (E2EE Zero-Knowledge) ────────────────────────────────────────
 
-@router.get("/{team_id}/vault/status", response_model=TeamVaultStatusResponse)
+@router.get("/{team_id}/vault/status", response_model=TeamVaultStatusResponse, dependencies=[Depends(require_native_client)])
 def get_team_vault_status(
     team_id: int,
     db: Session = Depends(get_db),
@@ -949,7 +949,7 @@ def get_team_vault_status(
     )
 
 
-@router.post("/{team_id}/vault/setup", dependencies=[Depends(verify_csrf)])
+@router.post("/{team_id}/vault/setup", dependencies=[Depends(require_native_client), Depends(verify_csrf)])
 def setup_team_vault(
     team_id: int,
     payload: TeamVaultSetupRequest,
@@ -972,7 +972,7 @@ def setup_team_vault(
     return {"status": "ok"}
 
 
-@router.post("/{team_id}/vault/keyslots", dependencies=[Depends(verify_csrf)])
+@router.post("/{team_id}/vault/keyslots", dependencies=[Depends(require_native_client), Depends(verify_csrf)])
 def upload_team_vault_keyslots(
     team_id: int,
     payload: TeamVaultKeyslotsRequest,
@@ -996,7 +996,7 @@ def upload_team_vault_keyslots(
     return {"status": "ok", "count": anzahl}
 
 
-@router.get("/{team_id}/vault/keyslot", response_model=TeamVaultKeyslotResponse)
+@router.get("/{team_id}/vault/keyslot", response_model=TeamVaultKeyslotResponse, dependencies=[Depends(require_native_client)])
 def get_own_team_vault_keyslot(
     team_id: int,
     db: Session = Depends(get_db),
@@ -1032,7 +1032,7 @@ def _team_rotationsnachweis(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=fehlt)
 
 
-@router.post("/{team_id}/vault/rotation/prepare", dependencies=[Depends(auth_rate_limit), Depends(verify_csrf)])
+@router.post("/{team_id}/vault/rotation/prepare", dependencies=[Depends(require_native_client), Depends(auth_rate_limit), Depends(verify_csrf)])
 def prepare_team_vault_rotation(
     team_id: int,
     payload: TeamVaultRotationPrepareRequest,
@@ -1059,7 +1059,7 @@ def prepare_team_vault_rotation(
     return {"status": "ok"}
 
 
-@router.post("/{team_id}/vault/rotation/commit", dependencies=[Depends(auth_rate_limit), Depends(verify_csrf)])
+@router.post("/{team_id}/vault/rotation/commit", dependencies=[Depends(require_native_client), Depends(auth_rate_limit), Depends(verify_csrf)])
 def commit_team_vault_rotation(
     team_id: int,
     payload: TeamVaultRotationCommitRequest,
@@ -1081,7 +1081,7 @@ def commit_team_vault_rotation(
     return {"status": "ok"}
 
 
-@router.post("/{team_id}/vault/rotation/abort", dependencies=[Depends(verify_csrf)])
+@router.post("/{team_id}/vault/rotation/abort", dependencies=[Depends(require_native_client), Depends(verify_csrf)])
 def abort_team_vault_rotation(
     team_id: int,
     db: Session = Depends(get_db),
@@ -1101,7 +1101,7 @@ def abort_team_vault_rotation(
     return {"status": "ok"}
 
 
-@router.post("/{team_id}/vault/rotation/rollback", dependencies=[Depends(auth_rate_limit), Depends(verify_csrf)])
+@router.post("/{team_id}/vault/rotation/rollback", dependencies=[Depends(require_native_client), Depends(auth_rate_limit), Depends(verify_csrf)])
 def rollback_team_vault_rotation(
     team_id: int,
     payload: TeamVaultRotationCommitRequest,
@@ -1123,7 +1123,7 @@ def rollback_team_vault_rotation(
     return {"status": "ok"}
 
 
-@router.post("/{team_id}/vault/sync", response_model=VaultSyncResponse, dependencies=[Depends(verify_csrf)])
+@router.post("/{team_id}/vault/sync", response_model=VaultSyncResponse, dependencies=[Depends(require_native_client), Depends(verify_csrf)])
 def sync_team_vault(
     team_id: int,
     payload: VaultSyncRequest,
@@ -1151,7 +1151,7 @@ def sync_team_vault(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
 
 
-@router.post("/{team_id}/vault/reset", dependencies=[Depends(auth_rate_limit), Depends(verify_csrf)])
+@router.post("/{team_id}/vault/reset", dependencies=[Depends(require_native_client), Depends(auth_rate_limit), Depends(verify_csrf)])
 def reset_team_vault(
     team_id: int,
     payload: VaultResetRequest,
@@ -1232,7 +1232,7 @@ def _owner_speicher(db: Session, team: Team) -> tuple[User, int, int]:
     return owner, quota, belegt_gesamt
 
 
-@router.get("/{team_id}/vault/speicher", response_model=VaultSpeicher)
+@router.get("/{team_id}/vault/speicher", response_model=VaultSpeicher, dependencies=[Depends(require_native_client)])
 def team_vault_speicher(
     team_id: int,
     db: Session = Depends(get_db),
@@ -1246,7 +1246,7 @@ def team_vault_speicher(
     return VaultSpeicher(**daten)
 
 
-@router.post("/{team_id}/vault/blobs", status_code=status.HTTP_201_CREATED, dependencies=[Depends(verify_csrf)])
+@router.post("/{team_id}/vault/blobs", status_code=status.HTTP_201_CREATED, dependencies=[Depends(require_native_client), Depends(verify_csrf)])
 def team_blob_anlegen(
     team_id: int,
     payload: VaultBlobAnlegen,
@@ -1282,7 +1282,7 @@ def team_blob_anlegen(
     return {"id": payload.id}
 
 
-@router.put("/{team_id}/vault/blobs/{blob_id}/chunks/{index}", status_code=status.HTTP_204_NO_CONTENT, dependencies=[Depends(verify_csrf)])
+@router.put("/{team_id}/vault/blobs/{blob_id}/chunks/{index}", status_code=status.HTTP_204_NO_CONTENT, dependencies=[Depends(require_native_client), Depends(verify_csrf)])
 async def team_blob_chunk_hochladen(
     team_id: int,
     blob_id: str,
@@ -1297,7 +1297,7 @@ async def team_blob_chunk_hochladen(
     return await vault_chunks.chunk_annehmen(request, db, bucket, blob_id, index, _blob_fehler_team)
 
 
-@router.get("/{team_id}/vault/blobs/{blob_id}/status", response_model=VaultBlobStatus)
+@router.get("/{team_id}/vault/blobs/{blob_id}/status", response_model=VaultBlobStatus, dependencies=[Depends(require_native_client)])
 def team_blob_status(
     team_id: int,
     blob_id: str,
@@ -1312,7 +1312,7 @@ def team_blob_status(
     return VaultBlobStatus(state=blob.state, chunk_count=blob.chunk_count, vorhanden=vault_blob_service.vorhandene_chunks(blob))
 
 
-@router.post("/{team_id}/vault/blobs/{blob_id}/fertig", dependencies=[Depends(verify_csrf)])
+@router.post("/{team_id}/vault/blobs/{blob_id}/fertig", dependencies=[Depends(require_native_client), Depends(verify_csrf)])
 def team_blob_fertig(
     team_id: int,
     blob_id: str,
@@ -1327,7 +1327,7 @@ def team_blob_fertig(
     return {"state": "fertig"}
 
 
-@router.get("/{team_id}/vault/blobs/{blob_id}/chunks/{index}")
+@router.get("/{team_id}/vault/blobs/{blob_id}/chunks/{index}", dependencies=[Depends(require_native_client)])
 def team_blob_chunk_lesen(
     team_id: int,
     blob_id: str,
@@ -1343,7 +1343,7 @@ def team_blob_chunk_lesen(
     return FileResponse(pfad, media_type="application/octet-stream")
 
 
-@router.post("/{team_id}/vault/blobs/klein", dependencies=[Depends(verify_csrf)])
+@router.post("/{team_id}/vault/blobs/klein", dependencies=[Depends(require_native_client), Depends(verify_csrf)])
 def team_blobs_klein(
     team_id: int,
     payload: VaultBlobsKlein,
@@ -1355,7 +1355,7 @@ def team_blobs_klein(
     return Response(content=inhalt, media_type="application/octet-stream")
 
 
-@router.delete("/{team_id}/vault/blobs/{blob_id}", dependencies=[Depends(verify_csrf)])
+@router.delete("/{team_id}/vault/blobs/{blob_id}", dependencies=[Depends(require_native_client), Depends(verify_csrf)])
 def team_blob_loeschen(
     team_id: int,
     blob_id: str,

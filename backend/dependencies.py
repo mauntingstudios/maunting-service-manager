@@ -307,6 +307,24 @@ def session_herkunft(request: Request) -> str:
     return "desktop" if payload.get("geraet") == "desktop" else "panel"
 
 
+def require_native_client(
+    request: Request,
+    _user: User = Depends(get_current_user),
+) -> str:
+    """Erlaubt ausschließlich native Clients (MSS ``"desktop"`` oder Maunting Pontis ``"browser"``)."""
+    from services.auth_service import GEKOPPELTE_GERAETE
+
+    token = _bearer_token(request) or lies_zugangstoken(request.cookies)
+    payload = AuthService.decode_token(token) if token else None
+    geraet = payload.get("geraet") if isinstance(payload, dict) else None
+    if geraet not in GEKOPPELTE_GERAETE:
+        raise HTTPException(
+            status_code=403,
+            detail="Der Tresor ist nur über die nativen Apps (MSS oder Maunting Pontis) erreichbar.",
+        )
+    return str(geraet)
+
+
 def session_familie(request: Request) -> str | None:
     """**Welches** Geraet fragt: die Refresh-Familie dieser Sitzung.
 

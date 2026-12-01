@@ -2,7 +2,7 @@
 
 import pytest
 from fastapi.testclient import TestClient
-from dependencies import get_current_user, get_db, verify_csrf
+from dependencies import get_current_user, get_db, require_native_client, verify_csrf
 from main import app
 from sqlalchemy import select
 
@@ -65,6 +65,7 @@ def client(test_db):
 
     app.dependency_overrides[get_db] = override_get_db
     app.dependency_overrides[get_current_user] = override_get_current_user
+    app.dependency_overrides[require_native_client] = lambda: "desktop"
     app.dependency_overrides[verify_csrf] = override_verify_csrf
 
     with TestClient(app) as test_client:
@@ -170,6 +171,7 @@ def test_vault_monotonic_multi_device_sync(test_db):
 
     app.dependency_overrides[get_db] = override_get_db
     app.dependency_overrides[get_current_user] = override_get_current_user
+    app.dependency_overrides[require_native_client] = lambda: "desktop"
     app.dependency_overrides[verify_csrf] = override_verify_csrf
 
     with TestClient(app) as test_client:
@@ -243,6 +245,7 @@ def test_vault_bucket_authorization_idor_protection(test_db):
     # User 1 initializes and syncs bucket 1
     app.dependency_overrides[get_db] = override_get_db
     app.dependency_overrides[get_current_user] = lambda: user1
+    app.dependency_overrides[require_native_client] = lambda: "desktop"
     app.dependency_overrides[verify_csrf] = override_verify_csrf
 
     with TestClient(app) as client1:
@@ -300,6 +303,7 @@ def test_vault_kdf_salt_endpoints(test_db):
 
     app.dependency_overrides[get_db] = override_get_db
     app.dependency_overrides[get_current_user] = lambda: user1
+    app.dependency_overrides[require_native_client] = lambda: "desktop"
     app.dependency_overrides[verify_csrf] = override_verify_csrf
 
     with TestClient(app) as client:
@@ -353,6 +357,7 @@ def test_vault_csrf_enforcement(test_db):
     # Note: Do NOT override verify_csrf so actual CSRF dependency is called
     app.dependency_overrides[get_db] = override_get_db
     app.dependency_overrides[get_current_user] = override_get_current_user
+    app.dependency_overrides[require_native_client] = lambda: "desktop"
 
     with TestClient(app) as client:
         # Request without CSRF token or cookie should fail with 403
@@ -1497,4 +1502,65 @@ def test_vault_salt_liefert_canary_fuer_neugeraete(client, test_db):
     res2 = client.get("/api/vault/salt").json()
     assert res2.get("vault_canary") == "sv-vault-v2:canary-pruefblock"
     assert res2.get("vault_keys_rotated_at") is not None
+
+
+def test_vault_routen_verlangen_natives_geraet(db, owner_user):
+    """Web-Panel-Sitzungen (geraet=None) werden auf authentifizierten Tresor-Routen mit 403 abgewiesen;
+    MSS ('desktop') und Maunting Pontis ('browser') sind zugelassen."""
+    from tests.conftest import native_cookies_for
+
+    def override_get_db():
+        yield db
+
+    app.dependency_overrides.clear()
+    app.dependency_overrides[get_db] = override_get_db
+    try:
+        with TestClient(app) as real_client:
+            # Web-Panel-Session (Standard-Login ohne geraet) -> 403
+            panel_cookies = native_cookies_for(db, owner_user, geraet=None)
+            assert real_client.get("/api/vault/salt", cookies=panel_cookies).status_code == 403
+            csrf_panel = next((v for k, v in panel_cookies.items() if k.endswith("csrf_token")), "")
+            assert (
+                real_client.post(
+                    "/api/vault/sync",
+                    json={"bucket_id": "a" * 64, "since_revision": 0, "mutations": []},
+                    cookies=panel_cookies,
+                    headers={"X-CSRF-Token": csrf_panel},
+                ).status_code
+                == 403
+            )
+            assert (
+                real_client.post(
+                    "/api/vault/reset-code",
+                    cookies=panel_cookies,
+                    headers={"X-CSRF-Token": csrf_panel},
+                ).status_code
+                == 403
+            )
+            assert (
+                real_client.post(
+                    "/api/vault/device-auth/session",
+                    json={"public_key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA0", "purpose": "authorize"},
+                    cookies=panel_cookies,
+                    headers={"X-CSRF-Token": csrf_panel},
+                ).status_code
+                == 403
+            )
+
+            # Beide nativen Clients (MSS='desktop' und Pontis='browser') erhalten Zugriff.
+            for geraet in ("desktop", "browser"):
+                cookies = native_cookies_for(db, owner_user, geraet=geraet)
+                assert real_client.get("/api/vault/salt", cookies=cookies).status_code == 200
+                csrf = next((v for k, v in cookies.items() if k.endswith("csrf_token")), "")
+                assert (
+                    real_client.post(
+                        "/api/vault/sync",
+                        json={"bucket_id": "a" * 64, "since_revision": 0, "mutations": []},
+                        cookies=cookies,
+                        headers={"X-CSRF-Token": csrf},
+                    ).status_code
+                    == 200
+                )
+    finally:
+        app.dependency_overrides.clear()
 

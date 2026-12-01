@@ -23,6 +23,7 @@ import {
   MessengerVerschlossenError,
   SIEGEL_GERAET_VERSION,
   SIEGEL_VERSION,
+  bestaetigeGeraeteZeileGespeichert,
   entsiegleGeraeteZeile,
   entsiegleZeile,
   entsiegleZeilen,
@@ -332,10 +333,13 @@ describe('lokaleVersiegelung', () => {
       expect(await entsiegleGeraeteZeile(79, zeile, 'msm-geraet:konto:79')).toBeNull()
       expect(platte.has('device_seal_keys:konto:79')).toBe(false)
 
-      // Wird auf PIN (v1) umgestellt, erlischt die OS-Gerätesiegel-Markierung für dieses Konto.
+      // Wird auf PIN (v1) umgestellt, bleibt der OS-Marker bis zur bestätigten Ablage erhalten
+      // und erlischt erst nach bestaetigeGeraeteZeileGespeichert(..., SIEGEL_VERSION).
       setzeInhaltsSchluessel(await generateAesGcmKey())
       setzeSiegelAktiv(true)
-      await versiegleGeraeteZeile(79, daten, ['id'], 'msm-geraet:konto:79')
+      const zeileV1 = await versiegleGeraeteZeile(79, daten, ['id'], 'msm-geraet:konto:79')
+      expect(irgendeinKontoNutztOsGeraeteSiegel()).toBe(true)
+      bestaetigeGeraeteZeileGespeichert(79, zeileV1.v)
       expect(irgendeinKontoNutztOsGeraeteSiegel()).toBe(false)
     })
 
@@ -382,10 +386,12 @@ describe('lokaleVersiegelung', () => {
       await versiegleGeraeteZeile(81, daten, ['id'], 'msm-geraet:konto:81')
       expect(irgendeinKontoNutztOsGeraeteSiegel()).toBe(true)
 
-      // 2. Wechsel auf PIN (v1) in derselben Sitzung: OS-Marker gelöscht
+      // 2. Wechsel auf PIN (v1) in derselben Sitzung: OS-Marker erst nach Bestätigung gelöscht
       setzeInhaltsSchluessel(await generateAesGcmKey())
       setzeSiegelAktiv(true)
-      await versiegleGeraeteZeile(81, daten, ['id'], 'msm-geraet:konto:81')
+      const zeileV1 = await versiegleGeraeteZeile(81, daten, ['id'], 'msm-geraet:konto:81')
+      expect(irgendeinKontoNutztOsGeraeteSiegel()).toBe(true)
+      bestaetigeGeraeteZeileGespeichert(81, zeileV1.v)
       expect(irgendeinKontoNutztOsGeraeteSiegel()).toBe(false)
 
       // 3. Rückwechsel auf v2 in derselben Sitzung (ohne Session-Cleanup): Marker muss wieder true sein

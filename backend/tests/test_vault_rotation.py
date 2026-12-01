@@ -5,10 +5,21 @@ from __future__ import annotations
 import secrets
 from datetime import timedelta
 
+import pytest
 from sqlalchemy.orm import Session
 
 from models import Team, TeamMember, User, VaultEntry
 from services import vault_service
+
+
+@pytest.fixture
+def owner_cookies(native_owner_cookies: dict) -> dict:
+    return native_owner_cookies
+
+
+@pytest.fixture
+def user_cookies(native_user_cookies: dict) -> dict:
+    return native_user_cookies
 
 
 def _bucket() -> str:

@@ -1073,4 +1073,20 @@ mod tests {
             assert_eq!(ohne_paket(msb), ohne_paket(mss));
         }
     }
+
+    #[test]
+    fn die_csp_erlaubt_kein_unsafe_eval_und_haertet_ziele() {
+        let konf: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let csp = konf["app"]["security"]["csp"].as_str().unwrap();
+        let direktiven: Vec<&str> = csp.split(';').map(str::trim).collect();
+        let script_src = direktiven
+            .iter()
+            .find(|d| d.starts_with("script-src"))
+            .unwrap();
+        assert!(!script_src.contains("'unsafe-eval'"));
+        assert!(direktiven.contains(&"object-src 'none'"));
+        assert!(direktiven.contains(&"base-uri 'self'"));
+        assert!(direktiven.contains(&"form-action 'none'"));
+    }
 }

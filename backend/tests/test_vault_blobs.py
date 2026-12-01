@@ -29,7 +29,7 @@ from sqlalchemy.pool import NullPool
 import database as db_module
 from config import settings
 from database import Base
-from dependencies import get_current_user, get_db, verify_csrf
+from dependencies import get_current_user, get_db, require_native_client, verify_csrf
 from main import app
 from models import Role, RoleVaultQuota, User, VaultBlob, VaultUserSetting
 from services import vault_blob_service, vault_service
@@ -82,6 +82,7 @@ def als(db, konten, blob_dir):
 
     app.dependency_overrides[get_db] = override_get_db
     app.dependency_overrides[get_current_user] = lambda: aktuell["user"]
+    app.dependency_overrides[require_native_client] = lambda: "desktop"
     app.dependency_overrides[verify_csrf] = lambda: None
     with TestClient(app) as client:
         def wechseln(user: User) -> TestClient:
@@ -217,6 +218,7 @@ def test_schreibende_blob_routen_brauchen_csrf(db, konten, blob_dir):
     eins, _ = konten
     app.dependency_overrides[get_db] = lambda: (yield db)
     app.dependency_overrides[get_current_user] = lambda: eins
+    app.dependency_overrides[require_native_client] = lambda: "desktop"
     blob_id = _neue_id()
     try:
         with TestClient(app) as client:

@@ -8,7 +8,7 @@ from starlette.concurrency import run_in_threadpool
 from sqlalchemy.orm import Session
 
 from database import get_db
-from dependencies import get_current_user, session_familie, verify_csrf
+from dependencies import get_current_user, require_native_client, session_familie, verify_csrf
 from middleware.rate_limit import auth_rate_limit, limiter
 from models.user import User
 from schemas.vault import (
@@ -68,10 +68,14 @@ def _check_vault_enabled() -> None:
 router = APIRouter(prefix="/api/vault", tags=["vault"], dependencies=[Depends(_check_vault_enabled)])
 
 
-def _tresor_konto(current_user: User = Depends(get_current_user)) -> vault_service.TresorKonto:
+def _tresor_konto(
+    current_user: User = Depends(get_current_user),
+    _: str = Depends(require_native_client),
+) -> vault_service.TresorKonto:
     """Das angemeldete Konto, wie die Tresortabellen es kennen (HMAC aus dem Sidecar).
 
     Ohne Sidecar gibt es keinen Index und damit keinen Tresor: 503 statt 500.
+    Nur native Clients (`require_native_client`) dürfen auf Tresor-Routen zugreifen.
     """
     return vault_service.tresor_konto_oder_503(current_user.id)
 
@@ -466,7 +470,7 @@ def reset_vault(
     return {"status": "ok"}
 
 
-@router.post("/reset-code")
+@router.post("/reset-code", dependencies=[Depends(require_native_client)])
 @limiter.limit("5/minute")
 async def send_vault_reset_code(
     request: Request,
@@ -929,7 +933,7 @@ def sicherung_eingang_loeschen(
 # ── Smartcard E2EE Device-Auth Relay ──────────────────────────────────────
 
 
-@router.post("/device-auth/session", status_code=status.HTTP_201_CREATED)
+@router.post("/device-auth/session", status_code=status.HTTP_201_CREATED, dependencies=[Depends(require_native_client)])
 @limiter.limit("60/minute")
 def create_device_auth_session(
     payload: VaultDeviceAuthSessionCreate,
@@ -955,7 +959,7 @@ def create_device_auth_session(
     }
 
 
-@router.get("/device-auth/session/{session_id}")
+@router.get("/device-auth/session/{session_id}", dependencies=[Depends(require_native_client)])
 @limiter.limit("300/minute")
 def get_device_auth_session_status(
     session_id: str,
@@ -979,7 +983,7 @@ def get_device_auth_session_status(
     return res
 
 
-@router.post("/device-auth/public-key")
+@router.post("/device-auth/public-key", dependencies=[Depends(require_native_client)])
 @limiter.limit("60/minute")
 def read_device_auth_public_key(
     payload: VaultDeviceAuthPublicKey,
@@ -1008,7 +1012,7 @@ def read_device_auth_public_key(
     return res
 
 
-@router.post("/device-auth/resolve")
+@router.post("/device-auth/resolve", dependencies=[Depends(require_native_client)])
 @limiter.limit("60/minute")
 def resolve_device_auth_session(
     payload: VaultDeviceAuthResolve,

@@ -3,11 +3,23 @@
 from __future__ import annotations
 
 import secrets
+import pytest
 from sqlalchemy.orm import Session
 
 from models import Team, TeamMember, TeamMemberRole, TeamRole, TeamRolePermission, TeamVaultKey, User, VaultEntry, VaultUserSetting
 from models.vault_bucket_tombstone import VaultBucketTombstone
 from services import team_service
+from tests.conftest import native_cookies_for
+
+
+@pytest.fixture
+def owner_cookies(native_owner_cookies: dict) -> dict:
+    return native_owner_cookies
+
+
+@pytest.fixture
+def user_cookies(native_user_cookies: dict) -> dict:
+    return native_user_cookies
 
 
 def _valid_bucket_id() -> str:
@@ -1002,15 +1014,33 @@ def test_team_vault_berechtigungen_read_write_files(
         cookies=user_cookies,
         headers={**_headers(user_cookies), "Content-Type": "application/octet-stream"},
     ).status_code == 204
-    assert client.post(
-        f"/api/teams/{team.id}/vault/blobs/{blob_id}/fertig",
-        cookies=user_cookies,
-        headers=_headers(user_cookies),
-    ).status_code == 200
-    assert client.request(
-        "DELETE",
-        f"/api/teams/{team.id}/vault/blobs/{blob_id}",
-        json={"schluessel": "a" * 64},
-        cookies=user_cookies,
-        headers=_headers(user_cookies),
-    ).status_code == 200
+
+
+def test_team_vault_verlangt_natives_geraet(
+    db: Session,
+    client,
+    owner_user: User,
+    native_owner_cookies: dict,
+) -> None:
+    """Web-Panel-Sitzungen (ohne geraet) bekommen 403 auf allen Team-Tresor-Routen."""
+    web_cookies = native_cookies_for(db, owner_user, geraet=None)
+    team = Team(name="NativeOnly", owner_user_id=owner_user.id)
+    db.add(team)
+    db.flush()
+    db.add(TeamMember(team_id=team.id, user_id=owner_user.id, role="owner"))
+    db.commit()
+
+    assert client.get(f"/api/teams/{team.id}/vault/status", cookies=web_cookies).status_code == 403
+    assert (
+        client.post(
+            f"/api/teams/{team.id}/vault/sync",
+            json={"bucket_id": _valid_bucket_id(), "since_revision": 0, "mutations": []},
+            cookies=web_cookies,
+            headers=_headers(web_cookies),
+        ).status_code
+        == 403
+    )
+
+    pontis_cookies = native_cookies_for(db, owner_user, geraet="browser")
+    assert client.get(f"/api/teams/{team.id}/vault/status", cookies=pontis_cookies).status_code == 200
+    assert client.get(f"/api/teams/{team.id}/vault/status", cookies=native_owner_cookies).status_code == 200

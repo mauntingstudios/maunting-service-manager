@@ -23,6 +23,7 @@ import { erzeugeSignaturPaar, type SignaturPaar } from '../absenderSignatur'
 import { generateLocalE2eeKeyPair, type LocalE2eeKeyPair } from '../e2eeCrypto'
 import {
   MessengerVerschlossenError,
+  bestaetigeGeraeteZeileGespeichert,
   entsiegleGeraeteZeile,
   entsiegleZeile,
   istOffen,
@@ -237,6 +238,7 @@ async function schreibe(
     req.onsuccess = () => resolve()
     req.onerror = () => reject(req.error)
   })
+  bestaetigeGeraeteZeileGespeichert(kontoId, zeile.v)
 }
 
 /**

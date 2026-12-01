@@ -1225,5 +1225,50 @@ describe('Sitzungsepoche beim Entsperren', () => {
       fetchSpy.mockRestore()
     }
   })
+
+  it('entfernt Biometrie bei rollbackRotation und ignoriert Antwort nach Kontowechsel', async () => {
+    const { setzeAngemeldetesKonto } = await import('@/lib/angemeldetesKonto')
+    const tauri = await import('../tauri')
+    setzeAngemeldetesKonto(41)
+    localStorage.setItem('mss:vault_biometrics_enabled', 'true')
+    useVaultStore.setState({
+      isInitialized: true,
+      isUnlocked: true,
+      isBiometricsEnabled: true,
+      bucketId: 'b'.repeat(64),
+      rotationState: 'committed',
+    })
+
+    const loeschSpy = vi.spyOn(tauri, 'biometrieLoeschen').mockResolvedValue(undefined)
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
+      const u = String(url)
+      if (u.includes('/api/vault/rotation/rollback')) {
+        return new Response(JSON.stringify({ status: 'ok' }), { status: 200 })
+      }
+      if (u.includes('/api/vault/salt')) {
+        return new Response(JSON.stringify({ kdf_salt: null, has_vault: false }), { status: 200 })
+      }
+      return new Response('{}', { status: 200 })
+    })
+
+    try {
+      expect(await useVaultStore.getState().rollbackRotation({ password: 'pw' })).toBe(true)
+      expect(loeschSpy).toHaveBeenCalled()
+      expect(localStorage.getItem('mss:vault_biometrics_enabled')).toBe('false')
+      expect(useVaultStore.getState().isBiometricsEnabled).toBe(false)
+
+      // Kontowechsel während rollbackRotation: darf neues Konto nicht sperren
+      useVaultStore.setState({ isUnlocked: true })
+      fetchSpy.mockImplementationOnce(async () => {
+        setzeAngemeldetesKonto(42)
+        return new Response(JSON.stringify({ status: 'ok' }), { status: 200 })
+      })
+      expect(await useVaultStore.getState().rollbackRotation({ password: 'pw' })).toBe(false)
+      expect(useVaultStore.getState().isUnlocked).toBe(true)
+    } finally {
+      loeschSpy.mockRestore()
+      fetchSpy.mockRestore()
+    }
+  })
 })
 

@@ -11,8 +11,20 @@ from __future__ import annotations
 
 from datetime import timedelta
 
+import pytest
+
 from models.login_challenge import LoginChallenge
 from services import vault_device_auth_service as relay
+
+
+@pytest.fixture
+def owner_cookies(native_owner_cookies: dict) -> dict:
+    return native_owner_cookies
+
+
+@pytest.fixture
+def user_cookies(native_user_cookies: dict) -> dict:
+    return native_user_cookies
 
 
 def _kopf(cookies: dict, geraet_token: str | None = None) -> dict[str, str]:
