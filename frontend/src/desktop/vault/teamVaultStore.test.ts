@@ -648,4 +648,18 @@ describe('teamVaultStore', () => {
     sigState.pairs.set(7, besitzerSig)
     sigState.pairs.delete(99)
   })
+
+  it('verhindert das Signieren von Team-Keyslots, wenn das angemeldete Konto nicht der Team-Gründer ist', async () => {
+    const { erzeugeTeamSchluessel } = await import('./teamVaultKeys')
+    const { dek } = await erzeugeTeamSchluessel()
+    try {
+      setzeAngemeldetesKonto(1) // z. B. Panel-Owner, aber Team-Owner ist user 7
+      await expect(useTeamVaultStore.getState().huellenHinterlegen(42, dek, 1)).rejects.toThrow(
+        /Nur der Team-Gründer/,
+      )
+      expect(teamsApi.uploadKeyslots).not.toHaveBeenCalled()
+    } finally {
+      dek.fill(0)
+    }
+  })
 })

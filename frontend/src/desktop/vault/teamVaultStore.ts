@@ -370,13 +370,17 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
     // Dafür ist eine spätere Rechtevergabe sofort wirksam, ohne Rotation.
     const detail = await teamsApi.get(teamId)
     const mitglieder = detail.members ?? []
-    const issuerUserId =
-      detail.owner_user_id ??
-      mitglieder.find((m) => m.role === 'owner')?.user_id ??
-      angemeldetesKonto()
-    if (issuerUserId == null) {
+    const aktuellesKonto = angemeldetesKonto()
+    if (aktuellesKonto == null) {
       throw new Error(i18n.t('teams.vaultKeinKonto'))
     }
+    const teamOwnerId =
+      detail.owner_user_id ??
+      mitglieder.find((m) => m.role === 'owner')?.user_id
+    if (teamOwnerId !== undefined && teamOwnerId !== aktuellesKonto) {
+      throw new Error('Nur der Team-Gründer kann signierte Schlüsselhüllen ausstellen.')
+    }
+    const issuerUserId = aktuellesKonto
     const bucketId = await sha256Hex(dek)
     const oeffentlich = await kontoOeffentlichViele(mitglieder.map((m) => m.user_id))
     const slots: { user_id: number; wrapped_dek: string }[] = []
