@@ -557,7 +557,12 @@ def tresor_speicher(
     einstellung = vault_service.einstellung(db, konto)
     bucket = einstellung.bucket_id if einstellung is not None else None
     db.commit()
-    return VaultSpeicher(**vault_blob_service.speicher(db, current_user, bucket))
+    daten = vault_blob_service.speicher(db, current_user, bucket)
+    try:
+        daten["belegt"] = vault_blob_service.owner_belegt_gesamt(db, current_user, extra_bucket=bucket)
+    except DisSidecarError as exc:
+        raise HTTPException(status_code=503, detail="Der Tresor ist gerade nicht erreichbar.") from exc
+    return VaultSpeicher(**daten)
 
 
 @router.post("/blobs", status_code=status.HTTP_201_CREATED)

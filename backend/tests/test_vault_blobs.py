@@ -849,3 +849,29 @@ def test_eingang_ablegen_zaehlt_team_belegung_und_dis_fail_closed(als, konten, d
         json={"id": str(uuid.uuid4()), "ciphertext": "sv-vault-v1:test"},
     )
     assert ausfall.status_code == 503
+
+
+def test_get_vault_speicher_meldet_owner_gesamtbelegung(als, konten, db, blob_dir, monkeypatch):
+    """P2-3: GET /api/vault/speicher meldet die kombinierte Owner-Belegung (privat + Teams)."""
+    from models.team import Team, TeamMember
+    from services.dis_client import DisClient, DisSidecarError
+
+    eins, _ = konten
+    team_bucket = "e" * 64
+    team = Team(name="Speicher Team", owner_user_id=eins.id, vault_bucket_id=team_bucket)
+    db.add(team)
+    db.flush()
+    db.add(TeamMember(team_id=team.id, user_id=eins.id, role="owner"))
+    db.commit()
+
+    vault_blob_service.anlegen(db, eins, BUCKET[eins.id], _neue_id(), 1, 100, "0" * 64)
+    vault_blob_service.anlegen(db, eins, team_bucket, _neue_id(), 1, 200, "0" * 64, quota_owner=eins)
+
+    client = als(eins)
+    res = client.get("/api/vault/speicher")
+    assert res.status_code == 200
+    assert res.json()["belegt"] == (100 + vault_blob_service.BLOCK_OVERHEAD) + (200 + vault_blob_service.BLOCK_OVERHEAD)
+
+    vault_service._KONTO_INDEX.pop(eins.id, None)
+    monkeypatch.setattr(DisClient, "blind_index", staticmethod(lambda _v: (_ for _ in ()).throw(DisSidecarError("down"))))
+    assert client.get("/api/vault/speicher").status_code == 503
