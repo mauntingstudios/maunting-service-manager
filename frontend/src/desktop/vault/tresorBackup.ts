@@ -74,21 +74,25 @@ export async function erstelleBackupBytes(
     }),
   )
   const teile: Uint8Array[] = [kopfBytes, STREAM_MAGIC_V2]
-  for (let ab = 0, idx = 0; ab < klartext.length || idx === 0; ab += FRAME_KLARTEXT_V2, idx += 1) {
-    const ende = Math.min(klartext.length, ab + FRAME_KLARTEXT_V2)
-    const isFinal = ende >= klartext.length
-    const nonce = new Uint8Array(NONCE_LEN)
-    fillRandom(nonce)
-    const chiffrat = await aesGcmEncrypt(
-      key,
-      nonce,
-      klartext.subarray(ab, ende),
-      buildFrameAad(idx, isFinal, contextHash),
-    )
-    const kopf = new Uint8Array(4)
-    new DataView(kopf.buffer).setUint32(0, nonce.length + chiffrat.length)
-    teile.push(kopf, nonce, chiffrat)
-    if (isFinal) break
+  try {
+    for (let ab = 0, idx = 0; ab < klartext.length || idx === 0; ab += FRAME_KLARTEXT_V2, idx += 1) {
+      const ende = Math.min(klartext.length, ab + FRAME_KLARTEXT_V2)
+      const isFinal = ende >= klartext.length
+      const nonce = new Uint8Array(NONCE_LEN)
+      fillRandom(nonce)
+      const chiffrat = await aesGcmEncrypt(
+        key,
+        nonce,
+        klartext.subarray(ab, ende),
+        buildFrameAad(idx, isFinal, contextHash),
+      )
+      const kopf = new Uint8Array(4)
+      new DataView(kopf.buffer).setUint32(0, nonce.length + chiffrat.length)
+      teile.push(kopf, nonce, chiffrat)
+      if (isFinal) break
+    }
+  } finally {
+    klartext.fill(0)
   }
   const gesamt = teile.reduce((n, t) => n + t.length, 0)
   const ergebnis = new Uint8Array(gesamt)
@@ -153,16 +157,23 @@ export async function leseBackupBytes(
   if (istV2 && !sawFinal) throw new Error('Ungültiges Backup-Format')
   const gesamt = teile.reduce((n, t) => n + t.length, 0)
   const klartext = new Uint8Array(gesamt)
-  let pos = 0
-  for (const t of teile) {
-    klartext.set(t, pos)
-    pos += t.length
-  }
-  const parsed = JSON.parse(new TextDecoder().decode(klartext)) as {
+  let parsed: {
     art?: unknown
     version?: unknown
     anzahl?: unknown
     eintraege?: Record<string, unknown>[]
+  }
+  try {
+    let pos = 0
+    for (const t of teile) {
+      klartext.set(t, pos)
+      pos += t.length
+      t.fill(0)
+    }
+    parsed = JSON.parse(new TextDecoder().decode(klartext)) as typeof parsed
+  } finally {
+    for (const t of teile) t.fill(0)
+    klartext.fill(0)
   }
   const erwartet = istV2 ? 2 : 1
   // Wie in der Recovery-App: der innere Kopf entscheidet, was das ist.

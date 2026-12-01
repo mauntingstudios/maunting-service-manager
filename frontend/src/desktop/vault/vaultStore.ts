@@ -903,6 +903,8 @@ export const useVaultStore = create<VaultState>((set, get) => {
   },
 
   fetchVaultSalt: async () => {
+    const epoche = sitzungsEpoche
+    const konto = angemeldetesKonto()
     try {
       const res = await api<{
         kdf_salt: string | null
@@ -917,6 +919,7 @@ export const useVaultStore = create<VaultState>((set, get) => {
         vault_canary?: string | null
         vault_keys_rotated_at?: string | null
       }>('/api/vault/salt')
+      if (sitzungsEpoche !== epoche || angemeldetesKonto() !== konto) return null
       if (res.has_hint !== undefined) {
         set({ hasHint: !!res.has_hint })
       }
@@ -949,7 +952,8 @@ export const useVaultStore = create<VaultState>((set, get) => {
           localStorage.removeItem(VAULT_CANARY_KEY)
           localStorage.removeItem(VAULT_SERVER_BUCKET_KEY)
           localStorage.removeItem(VAULT_SALT_KEY)
-  localStorage.removeItem(VAULT_DEVICE_AUTHORIZED_KEY)
+          localStorage.removeItem(VAULT_KDF_VERSION_KEY)
+          localStorage.removeItem(VAULT_DEVICE_AUTHORIZED_KEY)
         }
         set({ isInitialized: false })
       }
@@ -1494,6 +1498,14 @@ export const useVaultStore = create<VaultState>((set, get) => {
   },
 
   authorizeDevice: async (masterPassword: string) => {
+    const epoche = sitzungsEpoche
+    const konto = angemeldetesKonto()
+    const istAbgebrochen = () => sitzungsEpoche !== epoche || angemeldetesKonto() !== konto
+    const abbrechen = (): false => {
+      if (sitzungsEpoche === epoche) set({ isUnlocking: false })
+      return false
+    }
+
     // 1. Client-seitiger Brute-Force-Schutz (SEC-07): Sperrfrist prüfen
     const now = Date.now()
     const { lockedUntilMs, failedUnlockAttempts } = get()
@@ -1510,6 +1522,7 @@ export const useVaultStore = create<VaultState>((set, get) => {
       let salt = getLocalVaultSalt()
       if (!salt) {
         await get().fetchVaultSalt()
+        if (istAbgebrochen()) return abbrechen()
         salt = getLocalVaultSalt()
       }
 
@@ -1530,6 +1543,7 @@ export const useVaultStore = create<VaultState>((set, get) => {
       }
 
       const { userKey, bucketId, bucketAuthToken } = await deriveVaultKeys(masterPassword, salt, get().kdfVersion)
+      if (istAbgebrochen()) return abbrechen()
 
       const serverBucket = typeof localStorage !== 'undefined' ? localStorage.getItem(VAULT_SERVER_BUCKET_KEY) : null
       if (serverBucket && bucketId !== serverBucket) {
@@ -1547,12 +1561,14 @@ export const useVaultStore = create<VaultState>((set, get) => {
       if (canaryCiphertext) {
         try {
           await decryptVaultEntry(canaryCiphertext, userKey, 'vault-canary')
+          if (istAbgebrochen()) return abbrechen()
           matchedCanary = true
           if (typeof localStorage !== 'undefined') {
             localStorage.setItem(VAULT_CANARY_KEY, canaryCiphertext)
             localStorage.setItem(`${VAULT_CANARY_PREFIX}${bucketId}`, canaryCiphertext)
           }
         } catch {
+          if (istAbgebrochen()) return abbrechen()
           throw new TresorFehler(i18n.t('mss.vault.errors.wrongMasterPassword'))
         }
       } else if (typeof localStorage !== 'undefined') {
@@ -1579,6 +1595,7 @@ export const useVaultStore = create<VaultState>((set, get) => {
             if (!cipher) continue
             try {
               await decryptVaultEntry(cipher, userKey, 'vault-canary')
+              if (istAbgebrochen()) return abbrechen()
               canaryCiphertext = cipher
               decryptedSuccessfully = true
               matchedCanary = true
@@ -1586,6 +1603,7 @@ export const useVaultStore = create<VaultState>((set, get) => {
               localStorage.setItem(VAULT_SERVER_BUCKET_KEY, bucketId)
               break
             } catch (err) {
+              if (istAbgebrochen()) return abbrechen()
               still(err, 'vaultStore.authorizeDevice.canaryMatch')
             }
           }
@@ -1602,8 +1620,10 @@ export const useVaultStore = create<VaultState>((set, get) => {
         try {
           passt = await blindVaultCheck(bucketId, bucketAuthToken)
         } catch {
+          if (istAbgebrochen()) return abbrechen()
           throw new TresorFehler(i18n.t('mss.vault.errors.serverCheckFailed'))
         }
+        if (istAbgebrochen()) return abbrechen()
         if (!passt) {
           throw new TresorFehler(i18n.t('mss.vault.errors.wrongMasterPassword'))
         }
@@ -1614,6 +1634,8 @@ export const useVaultStore = create<VaultState>((set, get) => {
       if (!isVerified) {
         throw new TresorFehler(i18n.t('mss.vault.errors.wrongMasterPassword'))
       }
+
+      if (istAbgebrochen()) return abbrechen()
 
       // 4. Gerät als autorisiert markieren (Device Trust)
       if (typeof localStorage !== 'undefined') {
@@ -1636,6 +1658,7 @@ export const useVaultStore = create<VaultState>((set, get) => {
 
       return true
     } catch (err: unknown) {
+      if (istAbgebrochen()) return abbrechen()
       const attempts = failedUnlockAttempts + 1
       let backoffMs = 0
       if (attempts >= 3) {

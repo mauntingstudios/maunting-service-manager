@@ -248,5 +248,39 @@ describe('Tresor-Sicherheit: Leck-Prüfung', () => {
     )
     expect(screen.queryByText(i18n.t('mss.vault.kdfUpgradeHinweis'))).not.toBeInTheDocument()
   })
+
+  it('fängt fehlgeschlagenen Kontonachweis beim Rollback sauber ab und setzt rbBusy zurück', async () => {
+    const rollbackRotation = vi.fn().mockRejectedValue(new Error('Passkey abgebrochen'))
+    useAuthStore.setState({ user: { id: 1, username: 'u', has_password: true, totp_enabled: false, passkeys_count: 0 } as never })
+    useVaultStore.setState({
+      isInitialized: true,
+      isUnlocked: true,
+      rotationState: 'committed',
+      rollbackRotation,
+    })
+
+    render(
+      <MemoryRouter>
+        <TresorSicherheitTab />
+      </MemoryRouter>,
+    )
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: i18n.t('mss.vault.rotationRollback') }))
+    })
+    const pwInput = await screen.findByLabelText(i18n.t('mss.vault.rotationKontoPasswort'))
+    await act(async () => {
+      fireEvent.change(pwInput, { target: { value: 'mein-konto-pw' } })
+    })
+
+    const confirmBtns = screen.getAllByRole('button', { name: i18n.t('mss.vault.rotationRollback') })
+    const confirmBtn = confirmBtns[confirmBtns.length - 1]
+    await act(async () => {
+      fireEvent.click(confirmBtn)
+    })
+
+    expect(rollbackRotation).toHaveBeenCalled()
+    expect(confirmBtn).not.toBeDisabled()
+  })
 })
 

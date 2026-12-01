@@ -26,6 +26,7 @@ vi.mock('@/api/teams', () => ({
     rotationCommit: vi.fn(),
     rotationAbort: vi.fn(),
     rotationRollback: vi.fn(),
+    resetVault: vi.fn(),
     syncVault: vi.fn(),
   },
 }))
@@ -696,6 +697,83 @@ describe('teamVaultStore', () => {
     })
     expect(await altLauf).toBe(false)
     // Der neuere laufende Unlock darf weiterhin isUnlocking=true behalten.
+    expect(useTeamVaultStore.getState().isUnlocking).toBe(true)
+
+    loeseNeuStatus({
+      is_setup: true,
+      bucket_id: bucketId,
+      key_version: 1,
+      needs_rotation: false,
+      is_owner: true,
+      can_access_vault: true,
+    })
+    expect(await neuLauf).toBe(true)
+    expect(useTeamVaultStore.getState().isUnlocking).toBe(false)
+    expect(useTeamVaultStore.getState().isUnlocked).toBe(true)
+  })
+
+  it('behält den Trust-Anchor bei fehlgeschlagenem resetVault und löscht ihn erst nach Erfolg', async () => {
+    vi.mocked(teamsApi.setupVault).mockResolvedValue({ status: 'ok' })
+    await useTeamVaultStore.getState().setup(42)
+    const ankerKey = 'mss:team_vault_anchor:konto:7:team:42'
+    expect(localStorage.getItem(ankerKey)).not.toBeNull()
+
+    vi.mocked(teamsApi.resetVault).mockRejectedValueOnce(new Error('Falsches Passwort'))
+    await expect(
+      useTeamVaultStore.getState().resetVault(42, { password: 'falsch' }, 'RESET'),
+    ).rejects.toThrow('Falsches Passwort')
+    expect(localStorage.getItem(ankerKey)).not.toBeNull()
+
+    vi.mocked(teamsApi.resetVault).mockResolvedValueOnce({ status: 'ok' } as never)
+    await useTeamVaultStore.getState().resetVault(42, { password: 'richtig' }, 'RESET')
+    expect(localStorage.getItem(ankerKey)).toBeNull()
+  })
+
+  it('weist huellenHinterlegen fail-closed ab, wenn owner_user_id und owner-Rolle fehlen', async () => {
+    const { erzeugeTeamSchluessel } = await import('./teamVaultKeys')
+    const { dek } = await erzeugeTeamSchluessel()
+    try {
+      vi.mocked(teamsApi.get).mockResolvedValueOnce({
+        members: [{ user_id: 9, username: 'blau', role: 'member', can_access_vault: true }],
+      } as never)
+      await expect(useTeamVaultStore.getState().huellenHinterlegen(42, dek, 1)).rejects.toThrow(
+        /Nur der Team-Gründer/,
+      )
+      expect(teamsApi.uploadKeyslots).not.toHaveBeenCalled()
+    } finally {
+      dek.fill(0)
+    }
+  })
+
+  it('trennt zwei überlappende unlock-Aufrufe ohne lock() sauber per eigener Epoche', async () => {
+    vi.mocked(teamsApi.setupVault).mockResolvedValue({ status: 'ok' })
+    await useTeamVaultStore.getState().setup(42)
+    const huelle = vi.mocked(teamsApi.uploadKeyslots).mock.calls[0][1].slots.find((s) => s.user_id === 7)!
+    const bucketId = useTeamVaultStore.getState().bucketId!
+    useTeamVaultStore.getState().lock()
+
+    let loeseAltStatus!: (v: any) => void
+    let loeseNeuStatus!: (v: any) => void
+    vi.mocked(teamsApi.getVaultStatus)
+      .mockImplementationOnce(() => new Promise((r) => { loeseAltStatus = r }))
+      .mockImplementationOnce(() => new Promise((r) => { loeseNeuStatus = r }))
+    vi.mocked(teamsApi.getOwnKeyslot).mockResolvedValue({ key_version: 1, wrapped_dek: huelle.wrapped_dek })
+    vi.mocked(teamsApi.syncVault).mockResolvedValue({ server_revision: 0, entries: [], has_more: false })
+
+    const altLauf = useTeamVaultStore.getState().unlock(42)
+    await vi.waitFor(() => expect(loeseAltStatus).toBeTypeOf('function'))
+    const neuLauf = useTeamVaultStore.getState().unlock(42)
+    await vi.waitFor(() => expect(loeseNeuStatus).toBeTypeOf('function'))
+
+    loeseAltStatus({
+      is_setup: true,
+      bucket_id: bucketId,
+      key_version: 1,
+      needs_rotation: false,
+      is_owner: true,
+      can_access_vault: true,
+    })
+    expect(await altLauf).toBe(false)
     expect(useTeamVaultStore.getState().isUnlocking).toBe(true)
 
     loeseNeuStatus({

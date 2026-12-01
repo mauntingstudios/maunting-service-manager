@@ -211,7 +211,9 @@ async function lies(kontoId: number): Promise<GeraeteZeile | null> {
     if (!zeile) return null
     if (geoeffnet.mussMigrieren && istOffen()) {
       try {
-        await schreibe(kontoId, await vollstaendig(zeile), zeile.sitzungenUebernommen)
+        const voll = await vollstaendig(zeile)
+        await schreibe(kontoId, voll, zeile.sitzungenUebernommen)
+        zeile.signaturPaar = voll.signaturPaar
       } catch (err) {
         still(err, 'geraeteAblage:autoMigriere')
       }

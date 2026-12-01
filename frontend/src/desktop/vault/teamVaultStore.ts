@@ -377,7 +377,7 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
     const teamOwnerId =
       detail.owner_user_id ??
       mitglieder.find((m) => m.role === 'owner')?.user_id
-    if (teamOwnerId !== undefined && teamOwnerId !== aktuellesKonto) {
+    if (teamOwnerId === undefined || teamOwnerId !== aktuellesKonto) {
       throw new Error('Nur der Team-Gründer kann signierte Schlüsselhüllen ausstellen.')
     }
     const issuerUserId = aktuellesKonto
@@ -419,7 +419,7 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
       set({ error: i18n.t('teams.vaultKeinKonto') })
       return false
     }
-    const epoche = teamSitzungsEpoche
+    const epoche = (teamSitzungsEpoche += 1)
     const istAbgebrochen = () => teamSitzungsEpoche !== epoche || angemeldetesKonto() !== konto || !useVaultStore.getState().isUnlocked
     const abbrechen = (): false => {
       if (teamSitzungsEpoche === epoche) set({ isUnlocking: false })
@@ -758,13 +758,14 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
   },
 
   resetVault: async (teamId: number, nachweis: Record<string, unknown>, bestaetigung: string) => {
-    teamSitzungsEpoche += 1
-    ankerLoeschen(angemeldetesKonto(), teamId)
-    blobBasisSetzen(null)
+    const konto = angemeldetesKonto()
     await teamsApi.resetVault(teamId, {
       ...nachweis,
       confirmation: bestaetigung,
     })
+    teamSitzungsEpoche += 1
+    ankerLoeschen(konto, teamId)
+    blobBasisSetzen(null)
     set({
       isInitialized: false,
       isUnlocked: false,

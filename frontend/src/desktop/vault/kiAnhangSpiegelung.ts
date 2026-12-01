@@ -74,6 +74,7 @@ beiKontowechsel(() => {
 async function inWarteschlangeLegen(datei: File): Promise<void> {
   loescheAlteKlartextDb()
   const konto = angemeldetesKonto()
+  if (konto === null) return
   if (warteschlange.kontoId !== konto) {
     leereSpiegelWarteschlange()
     warteschlange.kontoId = konto
@@ -153,14 +154,19 @@ async function findeOderErstelleKiOrdner(): Promise<string> {
 export async function spiegleAnhangInTresor(datei: File): Promise<void> {
   loescheAlteKlartextDb()
   if (!kiSpiegelungAktiv()) return
+  const konto = angemeldetesKonto()
+  if (konto === null) return
+  const epoche = warteschlangenEpoche
 
   const store = useVaultStore.getState()
   if (store.isUnlocked && store.userKey) {
     try {
       const ordnerId = await findeOderErstelleKiOrdner()
+      if (epoche !== warteschlangenEpoche || angemeldetesKonto() !== konto) return
       await store.dateiHinzufuegen(datei, ordnerId)
     } catch (err) {
       still(err, 'kiAnhangSpiegelung:direktSpiegeln')
+      if (epoche !== warteschlangenEpoche || angemeldetesKonto() !== konto) return
       await inWarteschlangeLegen(datei)
     }
   } else {

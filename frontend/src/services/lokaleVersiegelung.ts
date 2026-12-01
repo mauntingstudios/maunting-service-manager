@@ -77,8 +77,9 @@ export interface VersiegelteZeile {
 let inhaltsSchluessel: CryptoKey | null = null
 
 /** Gerätesiegel-Schlüssel (`v: 2`) pro Konto im Arbeitsspeicher. */
-const geraeteSiegelCache = new Map<number, CryptoKey>()
+const geraeteSiegelCache = new Map<number, { key: CryptoKey; osGebunden: boolean }>()
 const geraeteSiegelLaufend = new Map<number, Promise<CryptoKey>>()
+let siegelEpoche = 0
 
 /** Wird gerufen, wenn ein Lesezugriff auf eine Zeile trifft, die zu ist. */
 let beiVerschlossenemZugriff: (() => void) | null = null
@@ -87,6 +88,7 @@ export function setzeInhaltsSchluessel(schluessel: CryptoKey | null): void {
   inhaltsSchluessel = schluessel
 }
 registerSessionCleanup(() => {
+  siegelEpoche += 1
   setzeInhaltsSchluessel(null)
   geraeteSiegelCache.clear()
   geraeteSiegelLaufend.clear()
@@ -207,10 +209,14 @@ async function ladeOderErzeugeWebSiegelSchluessel(kontoId: number): Promise<Cryp
  */
 export async function geraeteSiegelSchluessel(kontoId: number, erzeugen = true): Promise<CryptoKey> {
   const gecached = geraeteSiegelCache.get(kontoId)
-  if (gecached) return gecached
+  if (gecached) {
+    if (gecached.osGebunden) setzeOsGeraeteSiegel(kontoId, true)
+    return gecached.key
+  }
   const aktiv = geraeteSiegelLaufend.get(kontoId)
   if (aktiv) return aktiv
 
+  const epoche = siegelEpoche
   const lauf = (async (): Promise<CryptoKey> => {
     const osGebunden = hatOsGeraeteSiegel(kontoId)
     const osFachDa = osGebunden || (await schluesselfachVerfuegbar().catch(() => false))
@@ -238,8 +244,10 @@ export async function geraeteSiegelSchluessel(kontoId: number, erzeugen = true):
             ['encrypt', 'decrypt'],
           )
         })
-        setzeOsGeraeteSiegel(kontoId, true)
-        geraeteSiegelCache.set(kontoId, key)
+        if (epoche === siegelEpoche) {
+          setzeOsGeraeteSiegel(kontoId, true)
+          geraeteSiegelCache.set(kontoId, { key, osGebunden: true })
+        }
         return key
       } finally {
         safe.destroy()
@@ -247,10 +255,14 @@ export async function geraeteSiegelSchluessel(kontoId: number, erzeugen = true):
     }
 
     const webKey = await ladeOderErzeugeWebSiegelSchluessel(kontoId)
-    geraeteSiegelCache.set(kontoId, webKey)
+    if (epoche === siegelEpoche) {
+      geraeteSiegelCache.set(kontoId, { key: webKey, osGebunden: false })
+    }
     return webKey
   })().finally(() => {
-    geraeteSiegelLaufend.delete(kontoId)
+    if (geraeteSiegelLaufend.get(kontoId) === lauf) {
+      geraeteSiegelLaufend.delete(kontoId)
+    }
   })
 
   geraeteSiegelLaufend.set(kontoId, lauf)
@@ -355,6 +367,7 @@ export async function versiegleGeraeteZeile<T extends Record<string, any>>(
 ): Promise<Record<string, unknown>> {
   if (siegelAktiv()) {
     const zeile = await versiegleZeile(datensatz, klarFelder, aad)
+    geraeteSiegelCache.delete(kontoId)
     setzeOsGeraeteSiegel(kontoId, false)
     markiereGeraetMigriert(kontoId)
     return zeile

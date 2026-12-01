@@ -519,5 +519,35 @@ describe('messengerSperre', () => {
       },
       FRIST,
     )
+
+    it(
+      'behält das OS-Gerätegeheimnis bei v2 (warmer Cache) -> PIN einrichten -> PIN abschalten in derselben Sitzung',
+      async () => {
+        let imFach: Uint8Array | null = null
+        fach.schluesselfachVerfuegbar.mockResolvedValue(true)
+        fach.geraeteGeheimnis.mockImplementation(async (erzeugen?: boolean) => {
+          if (!imFach && erzeugen) imFach = new Uint8Array(32).fill(7)
+          return imFach ? imFach.slice() : null
+        })
+        fach.vergissGeraeteGeheimnis.mockImplementation(async () => {
+          imFach = null
+        })
+        const { versiegleGeraeteZeile } = await import('./lokaleVersiegelung')
+        const geraet = { id: 'konto:1', privateKeyJwk: '{"d":"k"}' }
+        await versiegleGeraeteZeile(1, geraet, ['id'], 'msm-geraet:konto:1')
+
+        const sperre = () => useMessengerSperre.getState()
+        umstellung.geraet.mockImplementation(async () => {
+          await versiegleGeraeteZeile(1, geraet, ['id'], 'msm-geraet:konto:1')
+          return true
+        })
+
+        await sperre().einrichten(PIN)
+        await sperre().abschalten(PIN)
+        expect(fach.vergissGeraeteGeheimnis).not.toHaveBeenCalled()
+        expect(imFach).not.toBeNull()
+      },
+      FRIST,
+    )
   })
 })

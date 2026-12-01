@@ -90,6 +90,8 @@ export function TresorSicherheitTab({ offline = false }: { offline?: boolean }) 
       } else {
         toast.error(t('mss.vault.rotationRollbackFehler'))
       }
+    } catch {
+      toast.error(t('mss.vault.rotationRollbackFehler'))
     } finally {
       setRbBusy(false)
     }

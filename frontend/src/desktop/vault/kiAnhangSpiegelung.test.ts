@@ -148,4 +148,50 @@ describe('kiAnhangSpiegelung', () => {
     expect(useVaultStore.getState().dateiHinzufuegen).not.toHaveBeenCalled()
     expect(daten.every((b) => b === 0)).toBe(true)
   })
+
+  it('puffert im catch nicht nach, wenn der Tresor gesperrt oder das Konto gewechselt wurde, und ignoriert konto=null', async () => {
+    setKiSpiegelungAktiv(true)
+
+    // 1. Sperre während dateiHinzufuegen -> Fehler landet nicht wieder in der Warteschlange
+    useVaultStore.setState({
+      isUnlocked: true,
+      userKey: {} as CryptoKey,
+      dateiHinzufuegen: vi.fn().mockImplementation(async () => {
+        useVaultStore.setState({ isUnlocked: false, userKey: null })
+        throw new Error('Tresor gesperrt')
+      }),
+    })
+    await spiegleAnhangInTresor(new File(['geheim-1'], 'gesperrt.pdf', { type: 'application/pdf' }))
+
+    const spyUnlock = vi.fn().mockResolvedValue('datei-uuid-2')
+    useVaultStore.setState({ isUnlocked: true, userKey: {} as CryptoKey, dateiHinzufuegen: spyUnlock })
+    await spiegelWarteschlangeAbarbeiten()
+    expect(spyUnlock).not.toHaveBeenCalled()
+
+    // 2. Kontowechsel (10 -> 11) während dateiHinzufuegen -> Anhang landet nicht bei Konto 11
+    setzeAngemeldetesKonto(10)
+    useVaultStore.setState({
+      isUnlocked: true,
+      userKey: {} as CryptoKey,
+      dateiHinzufuegen: vi.fn().mockImplementation(async () => {
+        setzeAngemeldetesKonto(11)
+        throw new Error('Konto gewechselt')
+      }),
+    })
+    await spiegleAnhangInTresor(new File(['geheim-2'], 'wechsel.pdf', { type: 'application/pdf' }))
+
+    const spyKonto11 = vi.fn().mockResolvedValue('datei-uuid-3')
+    useVaultStore.setState({ isUnlocked: true, userKey: {} as CryptoKey, dateiHinzufuegen: spyKonto11 })
+    await spiegelWarteschlangeAbarbeiten()
+    expect(spyKonto11).not.toHaveBeenCalled()
+
+    // 3. Ohne aktives Konto (null) wird nichts im RAM gepuffert
+    setzeAngemeldetesKonto(null)
+    useVaultStore.setState({ isUnlocked: false, userKey: null })
+    const datenNull = new TextEncoder().encode('abgemeldet')
+    const dateiNull = new File([datenNull], 'logout.txt', { type: 'text/plain' })
+    const bufSpy = vi.spyOn(dateiNull, 'arrayBuffer')
+    await spiegleAnhangInTresor(dateiNull)
+    expect(bufSpy).not.toHaveBeenCalled()
+  })
 })

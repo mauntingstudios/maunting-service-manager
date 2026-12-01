@@ -1035,5 +1035,62 @@ describe('Sitzungsepoche beim Entsperren', () => {
     expect(useVaultStore.getState().userKey).toBeNull()
     expect(localStorage.getItem('mss:vault_salt')).toBe(saltHex)
   })
+
+  it('entfernt mss:vault_kdf_version bei has_vault=false und verwirft verspätete fetchVaultSalt-Antworten nach lock()', async () => {
+    localStorage.clear()
+    localStorage.setItem('mss:vault_kdf_version', '2')
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(JSON.stringify({ kdf_salt: null, kdf_version: 1, bucket_id: null, has_vault: false }), { status: 200 }),
+    )
+    await useVaultStore.getState().fetchVaultSalt()
+    expect(localStorage.getItem('mss:vault_kdf_version')).toBeNull()
+
+    let loeseFetch!: (val: Response) => void
+    vi.spyOn(globalThis, 'fetch').mockImplementationOnce(
+      () => new Promise<Response>((r) => { loeseFetch = r }),
+    )
+    const lauf = useVaultStore.getState().fetchVaultSalt()
+    await vi.waitFor(() => expect(loeseFetch).toBeTypeOf('function'))
+    useVaultStore.getState().lock()
+    loeseFetch(
+      new Response(
+        JSON.stringify({
+          kdf_salt: 'aa'.repeat(32),
+          kdf_version: 2,
+          bucket_id: 'bb'.repeat(32),
+          has_vault: true,
+        }),
+        { status: 200 },
+      ),
+    )
+
+    expect(await lauf).toBeNull()
+    expect(useVaultStore.getState().isInitialized).toBe(false)
+    expect(localStorage.getItem('mss:vault_kdf_version')).toBeNull()
+    expect(localStorage.getItem('mss:vault_server_bucket')).toBeNull()
+  })
+
+  it('bricht authorizeDevice ab ohne isDeviceAuthorized zu setzen, wenn währenddessen lock() gerufen wird', async () => {
+    localStorage.clear()
+    let loeseFetch!: (val: Response) => void
+    vi.spyOn(globalThis, 'fetch').mockImplementation(
+      () => new Promise<Response>((r) => { loeseFetch = r }),
+    )
+    useVaultStore.setState({ isInitialized: true, isDeviceAuthorized: false })
+
+    const lauf = useVaultStore.getState().authorizeDevice('beliebiges-pw')
+    await vi.waitFor(() => expect(loeseFetch).toBeTypeOf('function'))
+    useVaultStore.getState().lock()
+    loeseFetch(
+      new Response(
+        JSON.stringify({ kdf_salt: '00'.repeat(32), kdf_version: 1, bucket_id: '11'.repeat(32), has_vault: true }),
+        { status: 200 },
+      ),
+    )
+
+    expect(await lauf).toBe(false)
+    expect(useVaultStore.getState().isDeviceAuthorized).toBe(false)
+    expect(localStorage.getItem('mss:vault_device_authorized')).toBeNull()
+  })
 })
 

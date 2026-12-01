@@ -49,17 +49,24 @@ export async function entschluesseleTresorBackup(
     gesamt += teil.length;
   }
   const klartext = new Uint8Array(gesamt);
-  let pos = 0;
-  for (const teil of teile) {
-    klartext.set(teil, pos);
-    pos += teil.length;
-  }
-  const parsed = JSON.parse(new TextDecoder().decode(klartext)) as {
+  let parsed: {
     art?: unknown;
     version?: unknown;
     anzahl?: unknown;
     eintraege?: Record<string, unknown>[];
   };
+  try {
+    let pos = 0;
+    for (const teil of teile) {
+      klartext.set(teil, pos);
+      pos += teil.length;
+      teil.fill(0);
+    }
+    parsed = JSON.parse(new TextDecoder().decode(klartext)) as typeof parsed;
+  } finally {
+    for (const teil of teile) teil.fill(0);
+    klartext.fill(0);
+  }
   const erwarteteVersion = isV2 ? 2 : 1;
   // Der innere Kopf entscheidet, was das ist: ein fremdes JSON mit
   // `eintraege`-Liste (falsche Art, unbekannte Version) ist kein Backup.

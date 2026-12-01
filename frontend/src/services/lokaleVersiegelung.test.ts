@@ -351,5 +351,49 @@ describe('lokaleVersiegelung', () => {
       })
       setzeVerschlussMelder(null)
     })
+
+    it('setzt den OS-Gerätesiegel-Marker bei v2 -> PIN -> v2 in derselben Sitzung wieder und respektiert Session-Cleanup', async () => {
+      installiereNodeUmgebung()
+      runSessionCleanups()
+      const osSecret = new Uint8Array(32).fill(0x5a)
+      fachMock.schluesselfachVerfuegbar.mockResolvedValue(true)
+      fachMock.geraeteGeheimnis.mockImplementation(async () => osSecret.slice())
+
+      setzeAngemeldetesKonto(81)
+      setzeSiegelAktiv(false)
+      const daten = { id: 'konto:81', privateKeyJwk: '{"d":"os-sitzung"}' }
+
+      // 1. Erstes v2-Versiegeln: OS-Marker gesetzt
+      await versiegleGeraeteZeile(81, daten, ['id'], 'msm-geraet:konto:81')
+      expect(irgendeinKontoNutztOsGeraeteSiegel()).toBe(true)
+
+      // 2. Wechsel auf PIN (v1) in derselben Sitzung: OS-Marker gelöscht
+      setzeInhaltsSchluessel(await generateAesGcmKey())
+      setzeSiegelAktiv(true)
+      await versiegleGeraeteZeile(81, daten, ['id'], 'msm-geraet:konto:81')
+      expect(irgendeinKontoNutztOsGeraeteSiegel()).toBe(false)
+
+      // 3. Rückwechsel auf v2 in derselben Sitzung (ohne Session-Cleanup): Marker muss wieder true sein
+      setzeSiegelAktiv(false)
+      setzeInhaltsSchluessel(null)
+      const wiederV2 = await versiegleGeraeteZeile(81, daten, ['id'], 'msm-geraet:konto:81')
+      expect(wiederV2.v).toBe(SIEGEL_GERAET_VERSION)
+      expect(irgendeinKontoNutztOsGeraeteSiegel()).toBe(true)
+
+      // 4. Session-Cleanup während laufender OS-Ableitung darf Cache/Marker nicht wieder befüllen
+      runSessionCleanups()
+      setzeAngemeldetesKonto(82)
+      let loeseGeheimnis!: (v: Uint8Array | null) => void
+      fachMock.geraeteGeheimnis.mockImplementationOnce(
+        () => new Promise<Uint8Array | null>((r) => { loeseGeheimnis = r }),
+      )
+      const lauf = versiegleGeraeteZeile(82, { id: 'konto:82', privateKeyJwk: '{"d":"race"}' }, ['id'], 'msm-geraet:konto:82')
+      await vi.waitFor(() => expect(loeseGeheimnis).toBeTypeOf('function'))
+      runSessionCleanups()
+      loeseGeheimnis(osSecret.slice())
+      await lauf
+      expect(irgendeinKontoNutztOsGeraeteSiegel()).toBe(true) // nur Konto 81
+      expect(localStorage.getItem('mss:geraet_siegel_os_gebunden:konto:82')).toBeNull()
+    })
   })
 })

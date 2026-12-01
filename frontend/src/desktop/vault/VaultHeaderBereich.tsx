@@ -112,10 +112,10 @@ export function VaultHeaderBereich({
             <p className="hidden truncate text-label-sm text-on-surface-variant sm:block">
               {isTeam ? (teamName ? `${teamName} · ${t('teams.vault')}` : t('teams.vault')) : t('mss.vault.titelManager')}
               {isTeam && teamFingerprint && (
-                <Kurzinfo text={t('teams.vaultFingerprintHinweis')}>
+                <Kurzinfo text={t('teams.vaultFingerprintHinweis')} portal>
                   <span
                     className="ml-2 font-mono text-label-sm text-on-surface-variant/80"
-                    aria-label={t('teams.vaultFingerprintHinweis')}
+                    aria-description={t('teams.vaultFingerprintHinweis')}
                   >
                     {t('teams.vaultFingerprint', { fp: teamFingerprint })}
                   </span>
