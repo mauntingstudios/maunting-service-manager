@@ -217,11 +217,13 @@ describe('lokaleVersiegelung', () => {
           return req
         },
       })
+      const closeSpy = vi.fn()
       ;(globalThis as any).indexedDB = {
         open: () => {
           const db = {
             objectStoreNames: { contains: () => false },
             createObjectStore: () => {},
+            close: closeSpy,
             transaction: (name: string) => ({
               objectStore: () => store(name),
               oncomplete: null,
@@ -237,11 +239,11 @@ describe('lokaleVersiegelung', () => {
           return req
         },
       }
-      return { speicher, platte }
+      return { speicher, platte, closeSpy }
     }
 
     it('versiegelt Gerätezeilen automatisch mit v2 ohne PIN und lehnt Klartext nach Migration ab', async () => {
-      const { platte } = installiereNodeUmgebung()
+      const { platte, closeSpy } = installiereNodeUmgebung()
       runSessionCleanups()
       setzeAngemeldetesKonto(77)
       setzeSiegelAktiv(false)
@@ -259,6 +261,7 @@ describe('lokaleVersiegelung', () => {
       expect(JSON.stringify(versiegelt)).not.toContain('secret')
       expect(istGeraetMigriert(77)).toBe(true)
       expect(platte.has('device_seal_keys:konto:77')).toBe(true)
+      expect(closeSpy).toHaveBeenCalledTimes(1)
 
       const geoeffnet = await entsiegleGeraeteZeile(77, versiegelt, 'msm-geraet:konto:77')
       expect(geoeffnet).toEqual({ daten: altZeile, mussMigrieren: false })

@@ -177,23 +177,27 @@ function oeffneSiegelDb(): Promise<IDBDatabase> {
 
 async function ladeOderErzeugeWebSiegelSchluessel(kontoId: number): Promise<CryptoKey> {
   const db = await oeffneSiegelDb()
-  const eintragId = `konto:${kontoId}`
-  const vorhanden = await new Promise<{ id: string; key: CryptoKey } | null>((resolve, reject) => {
-    const tx = db.transaction(IDB_GERAETE_SIEGEL_STORE, 'readonly')
-    const req = tx.objectStore(IDB_GERAETE_SIEGEL_STORE).get(eintragId)
-    req.onsuccess = () => resolve((req.result as { id: string; key: CryptoKey } | undefined) ?? null)
-    req.onerror = () => reject(req.error)
-  })
-  if (vorhanden?.key) return vorhanden.key
+  try {
+    const eintragId = `konto:${kontoId}`
+    const vorhanden = await new Promise<{ id: string; key: CryptoKey } | null>((resolve, reject) => {
+      const tx = db.transaction(IDB_GERAETE_SIEGEL_STORE, 'readonly')
+      const req = tx.objectStore(IDB_GERAETE_SIEGEL_STORE).get(eintragId)
+      req.onsuccess = () => resolve((req.result as { id: string; key: CryptoKey } | undefined) ?? null)
+      req.onerror = () => reject(req.error)
+    })
+    if (vorhanden?.key) return vorhanden.key
 
-  const key = await subtle().generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt'])
-  await new Promise<void>((resolve, reject) => {
-    const tx = db.transaction(IDB_GERAETE_SIEGEL_STORE, 'readwrite')
-    const req = tx.objectStore(IDB_GERAETE_SIEGEL_STORE).put({ id: eintragId, key })
-    req.onsuccess = () => resolve()
-    req.onerror = () => reject(req.error)
-  })
-  return key
+    const key = await subtle().generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt'])
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(IDB_GERAETE_SIEGEL_STORE, 'readwrite')
+      const req = tx.objectStore(IDB_GERAETE_SIEGEL_STORE).put({ id: eintragId, key })
+      req.onsuccess = () => resolve()
+      req.onerror = () => reject(req.error)
+    })
+    return key
+  } finally {
+    db.close?.()
+  }
 }
 
 /**
