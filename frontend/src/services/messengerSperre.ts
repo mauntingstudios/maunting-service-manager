@@ -80,6 +80,7 @@ import {
   schreibeStickerBestandNeu,
 } from './messengerLocalStore'
 import {
+  irgendeinKontoNutztOsGeraeteSiegel,
   setzeInhaltsSchluessel,
   setzeSiegelAktiv,
   setzeVerschlussMelder,
@@ -696,7 +697,9 @@ export const useMessengerSperre = create<MessengerSperrZustand>((set, get) => ({
       }
 
       await get().biometrieAusschalten()
-      if (!anderesKontoGebunden(kontoId)) await vergissGeraeteGeheimnis()
+      if (!anderesKontoGebunden(kontoId) && !irgendeinKontoNutztOsGeraeteSiegel()) {
+        await vergissGeraeteGeheimnis()
+      }
       schreibe(UMSCHLAG, null)
       schreibe(SALZ, null)
       schreibe(BINDUNG, null)

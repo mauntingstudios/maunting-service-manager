@@ -31,7 +31,7 @@ import { SecureBuffer } from '@msdis/shield/secure-memory'
 import { angemeldetesKonto } from '@/lib/angemeldetesKonto'
 import { still } from '@/lib/still'
 import { registerSessionCleanup } from '@/stores/sessionCleanupRegistry'
-import { geraeteGeheimnis } from './geraeteSchluesselfach'
+import { geraeteGeheimnis, schluesselfachVerfuegbar } from './geraeteSchluesselfach'
 
 /**
  * Merker im localStorage, ob für dieses Konto auf diesem Gerät ein PIN
@@ -92,8 +92,52 @@ registerSessionCleanup(() => {
   geraeteSiegelLaufend.clear()
 })
 
+const OS_GERAETE_SIEGEL_PRAEFIX = 'mss:geraet_siegel_os_gebunden:konto:'
+
 function geraetMigriertKey(kontoId: number): string {
   return `mss:geraet_migriert_v2:konto:${kontoId}`
+}
+
+function hatOsGeraeteSiegel(kontoId: number): boolean {
+  try {
+    if (typeof localStorage === 'undefined') return false
+    return localStorage.getItem(`${OS_GERAETE_SIEGEL_PRAEFIX}${kontoId}`) === 'true'
+  } catch {
+    return false
+  }
+}
+
+function setzeOsGeraeteSiegel(kontoId: number, aktiv: boolean): void {
+  try {
+    if (typeof localStorage === 'undefined') return
+    const key = `${OS_GERAETE_SIEGEL_PRAEFIX}${kontoId}`
+    if (aktiv) localStorage.setItem(key, 'true')
+    else localStorage.removeItem(key)
+  } catch (err) {
+    still(err, 'lokaleVersiegelung:setzeOsGeraeteSiegel')
+  }
+}
+
+/**
+ * Prüft, ob mindestens ein Konto auf diesem Gerät ein v2-Gerätesiegel besitzt,
+ * das aus dem OS-Schlüsselfach (`FACH_MESSENGER_GERAET`) abgeleitet wird.
+ *
+ * Im Zweifel `true` (fail-safe): ein liegen gebliebenes Gerätegeheimnis schadet
+ * nicht, ein vorzeitig gelöschtes zerstört alle v2-Gerätezeilen auf dem Gerät.
+ */
+export function irgendeinKontoNutztOsGeraeteSiegel(): boolean {
+  try {
+    if (typeof localStorage === 'undefined') return false
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i)
+      if (k && k.startsWith(OS_GERAETE_SIEGEL_PRAEFIX) && localStorage.getItem(k) === 'true') {
+        return true
+      }
+    }
+    return false
+  } catch {
+    return true
+  }
 }
 
 export function istGeraetMigriert(kontoId: number): boolean {
@@ -154,18 +198,23 @@ async function ladeOderErzeugeWebSiegelSchluessel(kontoId: number): Promise<Cryp
 
 /**
  * Liefert den nicht-extrahierbaren Gerätesiegel-Schlüssel (`v: 2`) für dieses Konto:
- * - Tauri/Native: HKDF-SHA256 aus dem OS-Keystore-Gerätegeheimnis.
+ * - Tauri/Native: HKDF-SHA256 aus dem OS-Keystore-Gerätegeheimnis (fail-closed bei Keystore-Fehler).
  * - Web/Fallback: nicht-extrahierbarer WebCrypto-CryptoKey aus eigener IndexedDB.
  */
-export async function geraeteSiegelSchluessel(kontoId: number): Promise<CryptoKey> {
+export async function geraeteSiegelSchluessel(kontoId: number, erzeugen = true): Promise<CryptoKey> {
   const gecached = geraeteSiegelCache.get(kontoId)
   if (gecached) return gecached
   const aktiv = geraeteSiegelLaufend.get(kontoId)
   if (aktiv) return aktiv
 
   const lauf = (async (): Promise<CryptoKey> => {
-    const rohesGeheimnis = await geraeteGeheimnis(true).catch(() => null)
-    if (rohesGeheimnis) {
+    const osGebunden = hatOsGeraeteSiegel(kontoId)
+    const osFachDa = osGebunden || (await schluesselfachVerfuegbar().catch(() => false))
+    if (osFachDa) {
+      const rohesGeheimnis = await geraeteGeheimnis(erzeugen && !osGebunden)
+      if (!rohesGeheimnis) {
+        throw new Error('Geräte-Schlüsselspeicher für Gerätesiegel nicht erreichbar.')
+      }
       const safe = SecureBuffer.fromBytes(rohesGeheimnis)
       rohesGeheimnis.fill(0)
       try {
@@ -185,6 +234,7 @@ export async function geraeteSiegelSchluessel(kontoId: number): Promise<CryptoKe
             ['encrypt', 'decrypt'],
           )
         })
+        setzeOsGeraeteSiegel(kontoId, true)
         geraeteSiegelCache.set(kontoId, key)
         return key
       } finally {
@@ -301,10 +351,11 @@ export async function versiegleGeraeteZeile<T extends Record<string, any>>(
 ): Promise<Record<string, unknown>> {
   if (siegelAktiv()) {
     const zeile = await versiegleZeile(datensatz, klarFelder, aad)
+    setzeOsGeraeteSiegel(kontoId, false)
     markiereGeraetMigriert(kontoId)
     return zeile
   }
-  const key = await geraeteSiegelSchluessel(kontoId)
+  const key = await geraeteSiegelSchluessel(kontoId, true)
   const { klar, geheim } = teileKlarUndGeheim(datensatz, klarFelder)
   const blob = await encryptString(JSON.stringify(geheim), key, aad)
   markiereGeraetMigriert(kontoId)
@@ -368,7 +419,7 @@ export async function entsiegleGeraeteZeile<T extends Record<string, any>>(
 
   if (zeile.v === SIEGEL_GERAET_VERSION && typeof zeile.blob === 'string') {
     try {
-      const key = await geraeteSiegelSchluessel(kontoId)
+      const key = await geraeteSiegelSchluessel(kontoId, false)
       const { v: _v, blob, ...klar } = zeile
       const geheim = JSON.parse(await decryptString(blob, key, aad))
       markiereGeraetMigriert(kontoId)

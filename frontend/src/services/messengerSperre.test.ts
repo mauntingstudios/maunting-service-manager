@@ -489,5 +489,35 @@ describe('messengerSperre', () => {
       },
       FRIST,
     )
+
+    it(
+      'lässt das Gerätegeheimnis liegen, wenn beim Abschalten ein OS-v2-Gerätesiegel existiert',
+      async () => {
+        let imFach: Uint8Array | null = null
+        fach.schluesselfachVerfuegbar.mockResolvedValue(true)
+        fach.geraeteGeheimnis.mockImplementation(async (erzeugen?: boolean) => {
+          if (!imFach && erzeugen) imFach = new Uint8Array(32).fill(9)
+          return imFach ? imFach.slice() : null
+        })
+        fach.vergissGeraeteGeheimnis.mockImplementation(async () => {
+          imFach = null
+        })
+        const sperre = () => useMessengerSperre.getState()
+
+        await sperre().einrichten(PIN)
+        // Simuliert, dass während abschalten() stelleBestandUm() die Gerätezeile auf v: 2
+        // über das OS-Keystore-Gerätesiegel versiegelt hat.
+        umstellung.geraet.mockImplementationOnce(async () => {
+          const { versiegleGeraeteZeile } = await import('./lokaleVersiegelung')
+          await versiegleGeraeteZeile(1, { id: 'konto:1', privateKeyJwk: '{"d":"k"}' }, ['id'], 'msm-geraet:konto:1')
+          return true
+        })
+
+        await sperre().abschalten(PIN)
+        expect(fach.vergissGeraeteGeheimnis).not.toHaveBeenCalled()
+        expect(imFach).not.toBeNull()
+      },
+      FRIST,
+    )
   })
 })

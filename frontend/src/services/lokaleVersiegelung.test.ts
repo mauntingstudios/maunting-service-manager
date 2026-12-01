@@ -9,9 +9,15 @@
  */
 
 import { generateAesGcmKey } from '@msdis/shield/aead'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { setzeAngemeldetesKonto } from '@/lib/angemeldetesKonto'
+
+const fachMock = vi.hoisted(() => ({
+  schluesselfachVerfuegbar: vi.fn(async () => false),
+  geraeteGeheimnis: vi.fn(async (_erzeugen?: boolean) => null as Uint8Array | null),
+}))
+vi.mock('./geraeteSchluesselfach', () => fachMock)
 
 import {
   MessengerVerschlossenError,
@@ -20,6 +26,7 @@ import {
   entsiegleGeraeteZeile,
   entsiegleZeile,
   entsiegleZeilen,
+  irgendeinKontoNutztOsGeraeteSiegel,
   istGeraetMigriert,
   istOffen,
   markiereGeraetMigriert,
@@ -190,6 +197,10 @@ describe('lokaleVersiegelung', () => {
         setItem: (k: string, v: string) => speicher.set(k, v),
         removeItem: (k: string) => speicher.delete(k),
         clear: () => speicher.clear(),
+        get length() {
+          return speicher.size
+        },
+        key: (i: number) => [...speicher.keys()][i] ?? null,
       }
       const platte = new Map<string, any>()
       const store = (name: string) => ({
@@ -261,6 +272,8 @@ describe('lokaleVersiegelung', () => {
     it('verwendet v1 mit Inhalts-Schlüssel sobald ein Messenger-PIN aktiv ist', async () => {
       installiereNodeUmgebung()
       runSessionCleanups()
+      fachMock.schluesselfachVerfuegbar.mockResolvedValue(false)
+      fachMock.geraeteGeheimnis.mockResolvedValue(null)
       setzeAngemeldetesKonto(78)
       setzeInhaltsSchluessel(await generateAesGcmKey())
       setzeSiegelAktiv(true)
@@ -273,6 +286,38 @@ describe('lokaleVersiegelung', () => {
         daten,
         mussMigrieren: false,
       })
+    })
+
+    it('schützt OS-Keystore-Gerätesiegel fail-closed und markiert aktives OS-Siegel', async () => {
+      const { platte } = installiereNodeUmgebung()
+      runSessionCleanups()
+      let osSecret: Uint8Array | null = null
+      fachMock.schluesselfachVerfuegbar.mockResolvedValue(true)
+      fachMock.geraeteGeheimnis.mockImplementation(async (erzeugen?: boolean) => {
+        if (!osSecret && erzeugen) osSecret = new Uint8Array(32).fill(0x42)
+        return osSecret ? osSecret.slice() : null
+      })
+
+      setzeAngemeldetesKonto(79)
+      setzeSiegelAktiv(false)
+      const daten = { id: 'konto:79', privateKeyJwk: '{"d":"os-geheim"}' }
+      const zeile = await versiegleGeraeteZeile(79, daten, ['id'], 'msm-geraet:konto:79')
+      expect(zeile.v).toBe(SIEGEL_GERAET_VERSION)
+      expect(irgendeinKontoNutztOsGeraeteSiegel()).toBe(true)
+      expect(platte.has('device_seal_keys:konto:79')).toBe(false)
+
+      // Nach Session-Cleanup wird bei nicht erreichbarem OS-Keystore fail-closed abgelehnt
+      // (kein stiller Rückfall auf WebCrypto-IDB!).
+      runSessionCleanups()
+      osSecret = null
+      expect(await entsiegleGeraeteZeile(79, zeile, 'msm-geraet:konto:79')).toBeNull()
+      expect(platte.has('device_seal_keys:konto:79')).toBe(false)
+
+      // Wird auf PIN (v1) umgestellt, erlischt die OS-Gerätesiegel-Markierung für dieses Konto.
+      setzeInhaltsSchluessel(await generateAesGcmKey())
+      setzeSiegelAktiv(true)
+      await versiegleGeraeteZeile(79, daten, ['id'], 'msm-geraet:konto:79')
+      expect(irgendeinKontoNutztOsGeraeteSiegel()).toBe(false)
     })
   })
 })
