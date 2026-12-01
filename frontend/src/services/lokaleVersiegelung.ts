@@ -418,6 +418,10 @@ export async function entsiegleGeraeteZeile<T extends Record<string, any>>(
   }
 
   if (zeile.v === SIEGEL_GERAET_VERSION && typeof zeile.blob === 'string') {
+    if (siegelAktiv() && !inhaltsSchluessel) {
+      beiVerschlossenemZugriff?.()
+      return null
+    }
     try {
       const key = await geraeteSiegelSchluessel(kontoId, false)
       const { v: _v, blob, ...klar } = zeile
@@ -429,6 +433,10 @@ export async function entsiegleGeraeteZeile<T extends Record<string, any>>(
     }
   }
 
+  if (siegelAktiv() && !inhaltsSchluessel) {
+    beiVerschlossenemZugriff?.()
+    return null
+  }
   // Unversiegelte Altzeile: nach erfolgter Migration niemals mehr akzeptieren.
   if (istGeraetMigriert(kontoId)) {
     return null

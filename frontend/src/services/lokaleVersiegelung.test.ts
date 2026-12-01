@@ -32,6 +32,7 @@ import {
   markiereGeraetMigriert,
   setzeInhaltsSchluessel,
   setzeSiegelAktiv,
+  setzeVerschlussMelder,
   siegelAktiv,
   versiegleGeraeteZeile,
   versiegleZeile,
@@ -318,6 +319,34 @@ describe('lokaleVersiegelung', () => {
       setzeSiegelAktiv(true)
       await versiegleGeraeteZeile(79, daten, ['id'], 'msm-geraet:konto:79')
       expect(irgendeinKontoNutztOsGeraeteSiegel()).toBe(false)
+    })
+
+    it('blockiert v2-Gerätezeilen wenn Messenger-PIN aktiv und gesperrt ist', async () => {
+      installiereNodeUmgebung()
+      runSessionCleanups()
+      fachMock.schluesselfachVerfuegbar.mockResolvedValue(false)
+      fachMock.geraeteGeheimnis.mockResolvedValue(null)
+      setzeAngemeldetesKonto(80)
+      setzeSiegelAktiv(false)
+
+      const daten = { id: 'konto:80', privateKeyJwk: '{"d":"geheim"}' }
+      const zeileV2 = await versiegleGeraeteZeile(80, daten, ['id'], 'msm-geraet:konto:80')
+      expect(zeileV2.v).toBe(SIEGEL_GERAET_VERSION)
+
+      const gemeldet = vi.fn()
+      setzeVerschlussMelder(gemeldet)
+      setzeSiegelAktiv(true)
+      setzeInhaltsSchluessel(null)
+
+      expect(await entsiegleGeraeteZeile(80, zeileV2, 'msm-geraet:konto:80')).toBeNull()
+      expect(gemeldet).toHaveBeenCalledTimes(1)
+
+      setzeInhaltsSchluessel(await generateAesGcmKey())
+      expect(await entsiegleGeraeteZeile(80, zeileV2, 'msm-geraet:konto:80')).toEqual({
+        daten,
+        mussMigrieren: true,
+      })
+      setzeVerschlussMelder(null)
     })
   })
 })
