@@ -11,7 +11,7 @@ import {
   WifiOff,
   X,
 } from 'lucide-react'
-import { Button, Input } from '@maunting/ui'
+import { Button, Input, Kurzinfo } from '@maunting/ui'
 import { toast } from '@/stores/toastStore'
 import type { VaultAnsicht } from './vaultAnsichten'
 import { TRESOR_FILTER, type TresorFilter } from './vaultKennzahlen'
@@ -112,9 +112,14 @@ export function VaultHeaderBereich({
             <p className="hidden truncate text-label-sm text-on-surface-variant sm:block">
               {isTeam ? (teamName ? `${teamName} · ${t('teams.vault')}` : t('teams.vault')) : t('mss.vault.titelManager')}
               {isTeam && teamFingerprint && (
-                <span className="ml-2 font-mono text-label-sm text-on-surface-variant/80" title={t('teams.vaultFingerprintHinweis')}>
-                  {t('teams.vaultFingerprint', { fp: teamFingerprint })}
-                </span>
+                <Kurzinfo text={t('teams.vaultFingerprintHinweis')}>
+                  <span
+                    className="ml-2 font-mono text-label-sm text-on-surface-variant/80"
+                    aria-label={t('teams.vaultFingerprintHinweis')}
+                  >
+                    {t('teams.vaultFingerprint', { fp: teamFingerprint })}
+                  </span>
+                </Kurzinfo>
               )}
             </p>
           </div>
