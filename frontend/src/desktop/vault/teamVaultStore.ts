@@ -26,6 +26,7 @@ import {
 import { biometrieLoeschen } from '../tauri'
 import { useVaultStore } from './vaultStore'
 import { ensureAccountKeys, kontoOeffentlichViele, KontoSchluesselNichtUebertragenError } from '@/services/accountKeys'
+import { pruefe } from '@/services/absenderSignatur'
 import {
   erzeugeTeamSchluessel,
   teamFingerprint,
@@ -127,6 +128,7 @@ interface TeamAnker {
   lastKeyVersion: number
   hasSeenV2: boolean
   ownerUserId?: number
+  ownerSigningPublicKey?: string
 }
 
 function ankerSchluessel(konto: number | null, teamId: number): string | null {
@@ -147,6 +149,9 @@ function ankerLesen(konto: number | null, teamId: number): TeamAnker | null {
       lastKeyVersion: parsed.lastKeyVersion,
       hasSeenV2: parsed.hasSeenV2 === true,
       ...(typeof parsed.ownerUserId === 'number' ? { ownerUserId: parsed.ownerUserId } : {}),
+      ...(typeof parsed.ownerSigningPublicKey === 'string' && parsed.ownerSigningPublicKey
+        ? { ownerSigningPublicKey: parsed.ownerSigningPublicKey }
+        : {}),
     }
   } catch {
     return null
@@ -328,6 +333,9 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
           lastKeyVersion: 1,
           hasSeenV2: true,
           ownerUserId: konto,
+          ...(geraet.kontoSignaturPaar?.publicKeyJwk
+            ? { ownerSigningPublicKey: geraet.kontoSignaturPaar.publicKeyJwk }
+            : {}),
         })
         set({
           teamId,
@@ -445,8 +453,17 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
         set({ isUnlocking: false })
         return false
       }
+      if (stand.keyVersion !== null && slot.key_version !== stand.keyVersion) {
+        set({ isUnlocking: false, error: i18n.t('teams.vaultAnkerKonflikt') })
+        return false
+      }
       const anker = ankerLesen(konto, teamId)
-      if (anker && anker.lastKeyVersion === slot.key_version && anker.lastBucketId.toLowerCase() !== stand.bucketId.toLowerCase()) {
+      if (
+        anker &&
+        (slot.key_version < anker.lastKeyVersion ||
+          (anker.lastKeyVersion === slot.key_version &&
+            anker.lastBucketId.toLowerCase() !== stand.bucketId.toLowerCase()))
+      ) {
         set({ isUnlocking: false, error: i18n.t('teams.vaultAnkerKonflikt') })
         return false
       }
@@ -481,6 +498,32 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
         anker?.ownerUserId ??
         detail?.owner_user_id ??
         detail?.members?.find((m) => m.role === 'owner')?.user_id
+      if (issuerUserId === undefined) {
+        set({ isUnlocking: false, error: i18n.t('teams.vaultAnkerKonflikt') })
+        return false
+      }
+
+      let gepinnterSignaturSchluessel = anker?.ownerSigningPublicKey
+      let pruefFn: ((daten: string, signatur: string, userId: number) => Promise<boolean>) | undefined
+      if (gepinnterSignaturSchluessel) {
+        const schluessel = gepinnterSignaturSchluessel
+        pruefFn = async (daten, signatur, userId) =>
+          userId === issuerUserId ? pruefe(daten, signatur, schluessel) : false
+      } else {
+        const geladen = await kontoOeffentlichViele([issuerUserId]).catch(() => null)
+        if (istAbgebrochen()) {
+          set({ isUnlocking: false })
+          return false
+        }
+        const eintrag = geladen?.get(issuerUserId)
+        if (eintrag?.signing_public_key) {
+          gepinnterSignaturSchluessel = eintrag.signing_public_key
+          const schluessel = gepinnterSignaturSchluessel
+          pruefFn = async (daten, signatur, userId) =>
+            userId === issuerUserId ? pruefe(daten, signatur, schluessel) : false
+        }
+      }
+
       const ausgepackt = await teamSchluesselAuspacken(
         slot.wrapped_dek,
         geraet.kontoPaar.privateKeyJwk,
@@ -489,9 +532,10 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
           bucketId: stand.bucketId,
           keyVersion: slot.key_version,
           recipientUserId: konto,
-          ...(issuerUserId !== undefined ? { issuerUserId } : {}),
+          issuerUserId,
           erlaubeLegacyV1: anker?.hasSeenV2 ? false : true,
         },
+        pruefFn,
       )
       const { dek, schluessel, bucketId: abgeleitet, huelleVersion } = ausgepackt
       try {
@@ -535,9 +579,12 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
           lastBucketId: stand.bucketId,
           lastKeyVersion: slot.key_version,
           hasSeenV2: huelleVersion === 2 || Boolean(anker?.hasSeenV2),
-          ...(ausgepackt.issuerUserId !== undefined || issuerUserId !== undefined
-            ? { ownerUserId: ausgepackt.issuerUserId ?? issuerUserId }
-            : {}),
+          ownerUserId: ausgepackt.issuerUserId ?? issuerUserId,
+          ...(huelleVersion === 2 && gepinnterSignaturSchluessel
+            ? { ownerSigningPublicKey: gepinnterSignaturSchluessel }
+            : anker?.ownerSigningPublicKey
+              ? { ownerSigningPublicKey: anker.ownerSigningPublicKey }
+              : {}),
         })
 
         set({
@@ -670,11 +717,15 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
         if (istAbgebrochen()) return false
 
         const vorherAnker = ankerLesen(konto, teamId)
+        const geraet = vorherAnker?.ownerSigningPublicKey ? null : await ensureAccountKeys().catch(() => null)
+        if (istAbgebrochen()) return false
+        const ownerSigningPublicKey = vorherAnker?.ownerSigningPublicKey ?? geraet?.kontoSignaturPaar?.publicKeyJwk
         ankerSchreiben(konto, teamId, {
           lastBucketId: neu.bucketId,
           lastKeyVersion: naechsterStand,
           hasSeenV2: true,
           ownerUserId: konto ?? vorherAnker?.ownerUserId,
+          ...(ownerSigningPublicKey ? { ownerSigningPublicKey } : {}),
         })
 
         set({

@@ -528,4 +528,124 @@ describe('teamVaultStore', () => {
     expect(await lauf).toBe(false)
     expect(useTeamVaultStore.getState().isUnlocked).toBe(false)
   })
+
+  it('schlägt fail-closed fehl wenn issuerUserId fehlt, weist Key-Version-Downgrade ab und pinnt Owner-Signaturschlüssel (TOFU)', async () => {
+    const { erzeugeTeamSchluessel } = await import('./teamVaultKeys')
+    const fremdSig = await erzeugeSignaturPaar()
+    sigState.pairs.set(99, fremdSig)
+
+    const k1 = await erzeugeTeamSchluessel()
+    const k2 = await erzeugeTeamSchluessel()
+    const angreiferHuelle = await teamSchluesselVerpacken(
+      k1.dek,
+      mitglied.publicKeyJwk,
+      { teamId: 42, bucketId: k1.bucketId, keyVersion: 1, recipientUserId: 9, issuerUserId: 99 },
+      async (d) => signiere(d, fremdSig.privateKeyJwk),
+    )
+
+    // Als Mitglied (user 9) ohne Trust-Anchor anmelden.
+    setzeAngemeldetesKonto(9)
+    vi.mocked(ensureAccountKeys).mockResolvedValue({
+      kontoPaar: { publicKeyJwk: mitglied.publicKeyJwk, privateKeyJwk: mitglied.privateKeyJwk },
+      kontoSignaturPaar: mitgliedSig,
+    } as never)
+
+    // 1. teamsApi.get schlägt beim ersten Unlock fehl -> issuerUserId unbekannt -> fail-closed (kein Pinning).
+    vi.mocked(teamsApi.get).mockRejectedValueOnce(new Error('network down'))
+    vi.mocked(teamsApi.getVaultStatus).mockResolvedValue({
+      is_setup: true,
+      bucket_id: k1.bucketId,
+      key_version: 1,
+      needs_rotation: false,
+      is_owner: false,
+      can_access_vault: true,
+    })
+    vi.mocked(teamsApi.getOwnKeyslot).mockResolvedValue({ key_version: 1, wrapped_dek: angreiferHuelle })
+    expect(await useTeamVaultStore.getState().unlock(42)).toBe(false)
+    expect(localStorage.getItem('mss:team_vault_anchor:konto:9:team:42')).toBeNull()
+
+    // 2. status.key_version != slot.key_version wird abgewiesen.
+    vi.mocked(teamsApi.getVaultStatus).mockResolvedValue({
+      is_setup: true,
+      bucket_id: k1.bucketId,
+      key_version: 2,
+      needs_rotation: false,
+      is_owner: false,
+      can_access_vault: true,
+    })
+    expect(await useTeamVaultStore.getState().unlock(42)).toBe(false)
+    expect(useTeamVaultStore.getState().error).toMatch(/gemerkten Schlüsselstand/)
+
+    // 3. Echter Owner (user 7) signiert v2 (keyVersion = 2) -> Erfolg & Signaturschlüssel wird gepinnt.
+    const echteHuelleV2 = await teamSchluesselVerpacken(
+      k2.dek,
+      mitglied.publicKeyJwk,
+      { teamId: 42, bucketId: k2.bucketId, keyVersion: 2, recipientUserId: 9, issuerUserId: 7 },
+      async (d) => signiere(d, besitzerSig.privateKeyJwk),
+    )
+    vi.mocked(teamsApi.getVaultStatus).mockResolvedValue({
+      is_setup: true,
+      bucket_id: k2.bucketId,
+      key_version: 2,
+      needs_rotation: false,
+      is_owner: false,
+      can_access_vault: true,
+    })
+    vi.mocked(teamsApi.getOwnKeyslot).mockResolvedValue({ key_version: 2, wrapped_dek: echteHuelleV2 })
+    vi.mocked(teamsApi.syncVault).mockResolvedValue({ server_revision: 0, entries: [], has_more: false })
+    expect(await useTeamVaultStore.getState().unlock(42)).toBe(true)
+
+    const anker = JSON.parse(localStorage.getItem('mss:team_vault_anchor:konto:9:team:42')!)
+    expect(anker.ownerSigningPublicKey).toBe(besitzerSig.publicKeyJwk)
+    useTeamVaultStore.getState().lock()
+
+    // 4. Key-Version-Downgrade (2 -> 1 mit altem gültigen v1-Slot) wird abgewiesen.
+    const echteHuelleV1 = await teamSchluesselVerpacken(
+      k1.dek,
+      mitglied.publicKeyJwk,
+      { teamId: 42, bucketId: k1.bucketId, keyVersion: 1, recipientUserId: 9, issuerUserId: 7 },
+      async (d) => signiere(d, besitzerSig.privateKeyJwk),
+    )
+    vi.mocked(teamsApi.getVaultStatus).mockResolvedValue({
+      is_setup: true,
+      bucket_id: k1.bucketId,
+      key_version: 1,
+      needs_rotation: false,
+      is_owner: false,
+      can_access_vault: true,
+    })
+    vi.mocked(teamsApi.getOwnKeyslot).mockResolvedValue({ key_version: 1, wrapped_dek: echteHuelleV1 })
+    expect(await useTeamVaultStore.getState().unlock(42)).toBe(false)
+    expect(useTeamVaultStore.getState().error).toMatch(/gemerkten Schlüsselstand/)
+
+    // 5. TOFU-Pinning: Server tauscht im Verzeichnis Owner-Public-Key aus und liefert v3 mit fremdem Signaturschlüssel -> abgelehnt!
+    const k3 = await erzeugeTeamSchluessel()
+    vi.mocked(kontoOeffentlichViele).mockResolvedValue(
+      new Map([
+        [7, { user_id: 7, public_key: besitzer.publicKeyJwk, signing_public_key: fremdSig.publicKeyJwk }],
+      ]) as never,
+    )
+    sigState.pairs.set(7, fremdSig)
+    const gefaelschteHuelleV3 = await teamSchluesselVerpacken(
+      k3.dek,
+      mitglied.publicKeyJwk,
+      { teamId: 42, bucketId: k3.bucketId, keyVersion: 3, recipientUserId: 9, issuerUserId: 7 },
+      async (d) => signiere(d, fremdSig.privateKeyJwk),
+    )
+    vi.mocked(teamsApi.getVaultStatus).mockResolvedValue({
+      is_setup: true,
+      bucket_id: k3.bucketId,
+      key_version: 3,
+      needs_rotation: false,
+      is_owner: false,
+      can_access_vault: true,
+    })
+    vi.mocked(teamsApi.getOwnKeyslot).mockResolvedValue({ key_version: 3, wrapped_dek: gefaelschteHuelleV3 })
+    expect(await useTeamVaultStore.getState().unlock(42)).toBe(false)
+    expect(useTeamVaultStore.getState().error).toMatch(/Signatur/)
+
+    // Cleanup sigState
+    sigState.pairs.set(7, besitzerSig)
+    sigState.pairs.delete(99)
+  })
 })
