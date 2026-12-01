@@ -1002,5 +1002,38 @@ describe('Sitzungsepoche beim Entsperren', () => {
     expect(await lauf).toBe(false)
     expect(useVaultStore.getState().isUnlocked).toBe(false)
   })
+
+  it('bricht rotatePassword ab ohne userKey oder localStorage zu setzen, wenn währenddessen lock() gerufen wird', async () => {
+    localStorage.clear()
+    const { deriveVaultKeys } = await import('./vaultCrypto')
+    const salt = new Uint8Array(32).fill(5)
+    const saltHex = Array.from(salt).map((b) => b.toString(16).padStart(2, '0')).join('')
+    const { userKey, bucketId } = await deriveVaultKeys('altes-pw-1234', salt, 1)
+    localStorage.setItem('mss:vault_salt', saltHex)
+    localStorage.setItem('mss:vault_server_bucket', bucketId)
+
+    let loeseStatus!: (val: Response) => void
+    vi.spyOn(globalThis, 'fetch').mockImplementation(
+      () => new Promise<Response>((r) => { loeseStatus = r }),
+    )
+    useVaultStore.setState({
+      isInitialized: true,
+      isUnlocked: true,
+      userKey,
+      bucketId,
+      kdfVersion: 1,
+      items: [],
+    })
+
+    const lauf = useVaultStore.getState().rotatePassword('altes-pw-1234', 'neues-pw-123456')
+    await vi.waitFor(() => expect(loeseStatus).toBeTypeOf('function'))
+    useVaultStore.getState().lock()
+    loeseStatus(new Response(JSON.stringify({ rotation_state: null }), { status: 200 }))
+
+    expect(await lauf).toBe(false)
+    expect(useVaultStore.getState().isUnlocked).toBe(false)
+    expect(useVaultStore.getState().userKey).toBeNull()
+    expect(localStorage.getItem('mss:vault_salt')).toBe(saltHex)
+  })
 })
 

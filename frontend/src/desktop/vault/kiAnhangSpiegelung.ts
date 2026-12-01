@@ -40,6 +40,7 @@ let warteschlange: { kontoId: number | null; eintraege: WartendeDatei[]; gesamtB
 }
 
 let altDbBereinigt = false
+let warteschlangenEpoche = 0
 
 function loescheAlteKlartextDb(): void {
   if (altDbBereinigt) return
@@ -54,6 +55,7 @@ function loescheAlteKlartextDb(): void {
 }
 
 export function leereSpiegelWarteschlange(): void {
+  warteschlangenEpoche += 1
   for (const eintrag of warteschlange.eintraege) {
     try {
       eintrag.daten.fill(0)
@@ -76,9 +78,19 @@ async function inWarteschlangeLegen(datei: File): Promise<void> {
     leereSpiegelWarteschlange()
     warteschlange.kontoId = konto
   }
+  const epoche = warteschlangenEpoche
   if (datei.size > MAX_WARTENDE_BYTES) return
   try {
     const roh = new Uint8Array(await datei.arrayBuffer())
+    if (
+      epoche !== warteschlangenEpoche ||
+      angemeldetesKonto() !== konto ||
+      warteschlange.kontoId !== konto ||
+      roh.byteLength > MAX_WARTENDE_BYTES
+    ) {
+      roh.fill(0)
+      return
+    }
     while (
       warteschlange.eintraege.length >= MAX_WARTENDE_DATEIEN ||
       (warteschlange.eintraege.length > 0 && warteschlange.gesamtBytes + roh.byteLength > MAX_WARTENDE_BYTES)

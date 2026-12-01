@@ -255,4 +255,16 @@ describe('Tresor-Ablage in IndexedDB', () => {
     // Da ablageSchliessen die Epoche erhöht hat, wurde kein altes Fach geöffnet.
     expect(ablageInIndexedDb(BUCKET)).toBe(false)
   })
+
+  it('bricht ablageUmziehen sauber ab, wenn ablageSchliessen während oeffnen() läuft', async () => {
+    altAblegen([eintrag('a')], [eintrag('m1')], 4)
+    await ablageLaden(BUCKET)
+    // Warteschlange leeren, damit ablageUmziehen starten darf.
+    warteschlangeSchreiben(BUCKET, [])
+    const lauf = ablageUmziehen()
+    ablageSchliessen()
+    await lauf
+
+    expect(ablageInIndexedDb(BUCKET)).toBe(false)
+  })
 })

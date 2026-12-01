@@ -1169,8 +1169,13 @@ export const useVaultStore = create<VaultState>((set, get) => {
     if (!userKey || !bucketId) return false
     const salt = getLocalVaultSalt()
     if (!salt) return false
+    const epoche = sitzungsEpoche
+    const konto = angemeldetesKonto()
+    const istAbgebrochen = () =>
+      sitzungsEpoche !== epoche || angemeldetesKonto() !== konto || get().userKey !== userKey
     try {
       const alt = await deriveVaultKeys(currentPassword, salt, kdfVersion)
+      if (istAbgebrochen()) return false
       if (alt.bucketId.toLowerCase() !== bucketId.toLowerCase()) {
         set({ unlockError: i18n.t('mss.vault.errors.wrongMasterPassword') })
         return false
@@ -1179,6 +1184,7 @@ export const useVaultStore = create<VaultState>((set, get) => {
       const { erstelleBackupBytes, speichereBackupImAppOrdner, backupDateiname } = await import('./tresorBackup')
       const { blobSchluesselNeuWickeln, istBlobKopf } = await import('./tresorDatei')
       const { fillRandom } = await import('@msdis/shield/random')
+      if (istAbgebrochen()) return false
 
       // Fortsetzen: serverseitig vorbereitete Rotation wiederverwenden.
       const status = await api<{
@@ -1187,6 +1193,7 @@ export const useVaultStore = create<VaultState>((set, get) => {
         pending_salt?: string | null
         pending_kdf_version?: number | null
       }>('/api/vault/salt')
+      if (istAbgebrochen()) return false
       const zielKdfVersion: KdfVersion =
         status.rotation_state === 'prepared'
           ? (status.pending_kdf_version === 2 ? 2 : 1)
@@ -1208,6 +1215,7 @@ export const useVaultStore = create<VaultState>((set, get) => {
           neuesSaltBytes = base64ToBytes(neuesSalt)
         }
         const abgeleitet = await deriveVaultKeys(newPassword, neuesSaltBytes, zielKdfVersion)
+        if (istAbgebrochen()) return false
         if (abgeleitet.bucketId.toLowerCase() !== status.pending_bucket_id.toLowerCase()) {
           set({ unlockError: i18n.t('mss.vault.errors.wrongMasterPassword') })
           return false
@@ -1220,6 +1228,7 @@ export const useVaultStore = create<VaultState>((set, get) => {
         fillRandom(neuesSaltBytes)
         neuesSalt = Array.from(neuesSaltBytes).map((b) => b.toString(16).padStart(2, '0')).join('')
         const abgeleitet = await deriveVaultKeys(newPassword, neuesSaltBytes, zielKdfVersion)
+        if (istAbgebrochen()) return false
         neueBucketId = abgeleitet.bucketId
         neuerKey = abgeleitet.userKey
         neuerAuthToken = abgeleitet.bucketAuthToken
@@ -1292,6 +1301,7 @@ export const useVaultStore = create<VaultState>((set, get) => {
         },
       })
       void rotationJournalSchreiben
+      if (istAbgebrochen()) return false
 
       // Canary fuer den neuen Bucket schreiben (lokal + als Eintrag synchronisieren).
       try {
@@ -1300,6 +1310,7 @@ export const useVaultStore = create<VaultState>((set, get) => {
           neuerKey,
           'vault-canary',
         )
+        if (istAbgebrochen()) return false
         if (typeof localStorage !== 'undefined') {
           localStorage.setItem(VAULT_CANARY_KEY, canaryCiphertext)
           localStorage.setItem(`${VAULT_CANARY_PREFIX}${neueBucketId}`, canaryCiphertext)
@@ -1308,6 +1319,7 @@ export const useVaultStore = create<VaultState>((set, get) => {
           { id: 'vault-canary', ciphertext: canaryCiphertext, revision: 1, is_deleted: false },
         ])
       } catch {}
+      if (istAbgebrochen()) return false
 
       // Lokale Kennungen auf den neuen Tresor umstellen.
       if (typeof localStorage !== 'undefined') {
@@ -1319,13 +1331,16 @@ export const useVaultStore = create<VaultState>((set, get) => {
       try {
         if (get().isBiometricsEnabled) await biometrieSpeichern(newPassword, FACH_TRESOR)
       } catch {
+        if (istAbgebrochen()) return false
         try { await biometrieLoeschen(FACH_TRESOR) } catch (err) { still(err, 'vaultStore:biometrieLoeschen') }
         if (typeof localStorage !== 'undefined') {
           localStorage.setItem(VAULT_BIOMETRICS_ENABLED_KEY, 'false')
         }
         set({ isBiometricsEnabled: false })
       }
+      if (istAbgebrochen()) return false
       try { await ablageLaden(neueBucketId) } catch (err) { still(err, 'vaultStore:ablageLaden') }
+      if (istAbgebrochen()) return false
       set({
         bucketId: neueBucketId,
         bucketAuthToken: neuerAuthToken,
@@ -1336,8 +1351,9 @@ export const useVaultStore = create<VaultState>((set, get) => {
         unlockError: null,
       })
       await get().syncWithServer()
-      return true
+      return !istAbgebrochen()
     } catch (err) {
+      if (istAbgebrochen()) return false
       set({ unlockError: err instanceof Error ? err.message : i18n.t('mss.vault.errors.cryptoUnavailable') })
       return false
     }

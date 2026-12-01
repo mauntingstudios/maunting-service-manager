@@ -371,11 +371,17 @@ async function umziehen(
 /** Nach einem vollständigen Abgleich: zieht um, falls noch nicht geschehen. */
 export async function ablageUmziehen(): Promise<void> {
   const aktuell = fach
+  const epoche = ladeEpoche
   const konto = angemeldetesKonto()
   if (!aktuell || aktuell.db || konto === null || typeof indexedDB === 'undefined') return
   if (aktuell.queue.length > 0) return
   try {
-    await umziehen(await oeffnen(konto))
+    const db = await oeffnen(konto)
+    if (epoche !== ladeEpoche || angemeldetesKonto() !== konto || fach !== aktuell) {
+      db.close()
+      return
+    }
+    await umziehen(db, false, epoche, konto)
   } catch (err) {
     console.warn('Tresor-Ablage: IndexedDB nicht nutzbar.', err)
   }

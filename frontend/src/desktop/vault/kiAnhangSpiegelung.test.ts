@@ -126,4 +126,26 @@ describe('kiAnhangSpiegelung', () => {
     await spiegelWarteschlangeAbarbeiten()
     expect(useVaultStore.getState().dateiHinzufuegen).not.toHaveBeenCalled()
   })
+
+  it('verwirft und nullt gelesene Bytes, wenn während arrayBuffer() abgemeldet oder gewechselt wird', async () => {
+    setKiSpiegelungAktiv(true)
+    const daten = new TextEncoder().encode('geheimes-pdf')
+    let loeseBuffer!: (buf: ArrayBuffer) => void
+    const datei = new File([daten], 'waehrend-logout.pdf', { type: 'application/pdf' })
+    vi.spyOn(datei, 'arrayBuffer').mockImplementation(
+      () => new Promise<ArrayBuffer>((r) => { loeseBuffer = r }),
+    )
+
+    const lauf = spiegleAnhangInTresor(datei)
+    await vi.waitFor(() => expect(loeseBuffer).toBeTypeOf('function'))
+    runSessionCleanups()
+    setzeAngemeldetesKonto(11)
+    loeseBuffer(daten.buffer)
+    await lauf
+
+    useVaultStore.setState({ isUnlocked: true, userKey: {} as CryptoKey })
+    await spiegelWarteschlangeAbarbeiten()
+    expect(useVaultStore.getState().dateiHinzufuegen).not.toHaveBeenCalled()
+    expect(daten.every((b) => b === 0)).toBe(true)
+  })
 })
