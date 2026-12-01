@@ -584,9 +584,10 @@ def alle_zur_loeschung(db: Session, bucket_id: str) -> None:
 def eingang_ablegen(db: Session, user: User, bucket_id: str, eingang_id: str, ciphertext: str) -> None:
     """Legt einen Datensatz in den Posteingang. Dieselbe Kennung mit demselben Inhalt ist kein Fehler.
 
-    Unter der Bucket-Sperre wie das Anlegen eines Blobs: Grabstein, Zahl und
-    Kontingent gelten erst darunter (AGENTS.md Punkt 96).
+    Unter Owner-Quota- und Bucket-Sperre wie das Anlegen eines Blobs: Grabstein,
+    Zahl und Owner-Kontingent gelten erst darunter (AGENTS.md Punkt 96).
     """
+    sperre_owner_quota(db, user.id)
     sperre_bucket(db, bucket_id)
     if ist_beerdigt(db, bucket_id):
         raise TresorZurueckgesetzt("Dieser Tresor wurde zurückgesetzt.")
@@ -601,7 +602,9 @@ def eingang_ablegen(db: Session, user: User, bucket_id: str, eingang_id: str, ci
     )
     if anzahl >= EINGANG_HOECHSTENS:
         raise EingangVoll("Der Posteingang dieses Tresors ist voll.")
-    if belegt(db, bucket_id) + len(ciphertext) > quote_fuer(db, user):
+    quote = quote_fuer(db, user)
+    belegt_wert = owner_belegt_gesamt(db, user, extra_bucket=bucket_id)
+    if quote <= 0 or belegt_wert + len(ciphertext) > quote:
         raise SpeicherVoll("Der Speicher dieses Kontos ist voll.")
     db.add(VaultEingang(id=eingang_id, bucket_id=bucket_id, ciphertext=ciphertext, created_at=_jetzt()))
     try:

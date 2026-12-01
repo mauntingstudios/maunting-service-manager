@@ -805,3 +805,47 @@ def test_owner_quota_sidecar_fehler_fail_closed(db, konten, blob_dir, monkeypatc
         vault_blob_service.anlegen(db, eins, BUCKET[eins.id], _neue_id(), 1, 100, "0" * 64)
     db.rollback()
     assert db.query(VaultBlob).count() == 0
+
+
+def test_eingang_ablegen_zaehlt_team_belegung_und_dis_fail_closed(als, konten, db, blob_dir, monkeypatch):
+    """P1-4: Posteingang rechnet Team-Tresor-Belegung auf die Owner-Quota und schlägt bei DIS-Fehler 503 fehl."""
+    import uuid
+    from models.team import Team, TeamMember
+    from services.dis_client import DisClient, DisSidecarError
+
+    eins, _ = konten
+    _speicher_der_rolle(db, eins, 4300)
+
+    team_bucket = "d" * 64
+    team = Team(name="Inbox Quota Team", owner_user_id=eins.id, vault_bucket_id=team_bucket)
+    db.add(team)
+    db.flush()
+    db.add(TeamMember(team_id=team.id, user_id=eins.id, role="owner"))
+    db.commit()
+
+    # Team-Blob verbraucht 100 + 4096 = 4196 Bytes; frei bleiben 104 Bytes.
+    vault_blob_service.anlegen(db, eins, team_bucket, _neue_id(), 1, 100, "0" * 64, quota_owner=eins)
+
+    client = als(eins)
+    # 200-Zeichen-Chiffrat im Posteingang ueberschreitet die Restquote -> 507.
+    voll = client.post(
+        "/api/vault/eingang",
+        json={"id": str(uuid.uuid4()), "ciphertext": "sv-vault-v1:" + "x" * 200},
+    )
+    assert voll.status_code == 507
+
+    # Kleiner Eintrag passt in die Restquote.
+    ok = client.post(
+        "/api/vault/eingang",
+        json={"id": str(uuid.uuid4()), "ciphertext": "sv-vault-v1:" + "x" * 16},
+    )
+    assert ok.status_code == 201
+
+    # Sidecar-Ausfall fuehrt bei /api/vault/eingang zu 503 (fail-closed).
+    vault_service._KONTO_INDEX.pop(eins.id, None)
+    monkeypatch.setattr(DisClient, "blind_index", staticmethod(lambda _v: (_ for _ in ()).throw(DisSidecarError("down"))))
+    ausfall = client.post(
+        "/api/vault/eingang",
+        json={"id": str(uuid.uuid4()), "ciphertext": "sv-vault-v1:test"},
+    )
+    assert ausfall.status_code == 503

@@ -701,6 +701,8 @@ def eingang_ablegen(
         vault_blob_service.eingang_ablegen(db, current_user, bucket, payload.id, payload.ciphertext)
     except vault_blob_service.BlobFehler as exc:
         raise _blob_fehler(exc) from exc
+    except DisSidecarError as exc:
+        raise HTTPException(status_code=503, detail="Der Tresor ist gerade nicht erreichbar.") from exc
     return {"id": payload.id}
 
 
@@ -898,6 +900,8 @@ def sicherung_eingang_ablegen(
         vault_blob_service.eingang_ablegen(db, sicherung.user, sicherung.bucket, payload.id, payload.ciphertext)
     except vault_blob_service.BlobFehler as exc:
         raise _blob_fehler(exc) from exc
+    except DisSidecarError as exc:
+        raise HTTPException(status_code=503, detail="Der Tresor ist gerade nicht erreichbar.") from exc
     return {"id": payload.id}
 
 
