@@ -7,6 +7,7 @@
  * Schlägt Verifikation fehl, wird das Staging abgebrochen und nichts gelöscht.
  */
 
+import { angemeldetesKonto } from '@/lib/angemeldetesKonto'
 import { decryptVaultEntry, encryptVaultEntry } from './vaultCrypto'
 import type { VaultItem } from './vaultEintrag'
 
@@ -69,6 +70,7 @@ export async function rotateVaultCore(opts: {
   istAbgebrochen?: () => boolean
 }): Promise<void> {
   const { transport } = opts
+  const konto = angemeldetesKonto()
   const pruefeAbbruch = () => {
     if (opts.istAbgebrochen?.()) throw new Error('Rotation abgebrochen')
   }
@@ -148,8 +150,10 @@ export async function rotateVaultCore(opts: {
     if (vorbereitet) {
       await transport.abort().catch(() => {})
     }
-    if (!opts.istAbgebrochen?.()) {
+    if (angemeldetesKonto() === konto) {
       rotationJournalSchreiben(opts.scope, null)
+    }
+    if (!opts.istAbgebrochen?.()) {
       opts.onPhase?.('abgebrochen')
     }
     throw fehler

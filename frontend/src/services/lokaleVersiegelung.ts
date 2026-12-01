@@ -49,9 +49,22 @@ import { geraeteGeheimnis, schluesselfachVerfuegbar } from './geraeteSchluesself
  * einem Rechner haben verschiedene PINs, und wer sich abmeldet und jemand
  * anderen anmeldet, darf dessen Messenger nicht für versiegelt halten.
  */
-function siegelAktivKey(): string | null {
-  const konto = angemeldetesKonto()
+function siegelAktivKeyFuer(konto: number | null): string | null {
   return konto === null ? null : `mss:messenger_siegel_aktiv:konto:${konto}`
+}
+
+function siegelAktivFuer(konto: number | null): boolean {
+  try {
+    if (typeof localStorage === 'undefined') return false
+    const key = siegelAktivKeyFuer(konto)
+    return key !== null && localStorage.getItem(key) === 'true'
+  } catch {
+    return false
+  }
+}
+
+function siegelAktivKey(): string | null {
+  return siegelAktivKeyFuer(angemeldetesKonto())
 }
 
 /** Kennzeichnet eine versiegelte Zeile. Unversiegelte Zeilen haben kein `v`. */
@@ -202,12 +215,17 @@ async function ladeOderErzeugeWebSiegelSchluessel(kontoId: number, erzeugen: boo
     const key = await subtle().generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt'])
     const kollision = await new Promise<boolean>((resolve, reject) => {
       const tx = db.transaction(IDB_GERAETE_SIEGEL_STORE, 'readwrite')
+      let warKollision = false
       const req = tx.objectStore(IDB_GERAETE_SIEGEL_STORE).add({ id: eintragId, key })
-      req.onsuccess = () => resolve(false)
-      req.onerror = () => {
-        if (req.error?.name === 'ConstraintError') resolve(true)
-        else reject(req.error)
+      req.onerror = (event: { preventDefault?: () => void }) => {
+        if (req.error?.name === 'ConstraintError') {
+          event?.preventDefault?.()
+          warKollision = true
+        }
       }
+      tx.oncomplete = () => resolve(warKollision)
+      tx.onabort = () => reject(tx.error ?? req.error ?? new Error('Web-Gerätesiegel-Transaktion abgebrochen.'))
+      tx.onerror = () => reject(tx.error ?? req.error ?? new Error('Web-Gerätesiegel-Transaktion fehlgeschlagen.'))
     })
     if (kollision) {
       const parallel = await leseWebSiegelEintrag(db, eintragId)
@@ -314,13 +332,7 @@ export function setzeVerschlussMelder(melder: (() => void) | null): void {
 
 /** Ist für das angemeldete Konto auf diesem Gerät ein PIN eingerichtet? */
 export function siegelAktiv(): boolean {
-  try {
-    if (typeof localStorage === 'undefined') return false
-    const key = siegelAktivKey()
-    return key !== null && localStorage.getItem(key) === 'true'
-  } catch {
-    return false
-  }
+  return siegelAktivFuer(angemeldetesKonto())
 }
 
 export function setzeSiegelAktiv(aktiv: boolean): void {
@@ -384,7 +396,8 @@ export async function versiegleGeraeteZeile<T extends Record<string, any>>(
   klarFelder: readonly string[],
   aad: string,
 ): Promise<Record<string, unknown>> {
-  if (siegelAktiv()) {
+  if (siegelAktivFuer(kontoId)) {
+    if (angemeldetesKonto() !== kontoId) throw new MessengerVerschlossenError()
     return await versiegleZeile(datensatz, klarFelder, aad)
   }
   const key = await geraeteSiegelSchluessel(kontoId, true)
@@ -456,14 +469,21 @@ export async function entsiegleGeraeteZeile<T extends Record<string, any>>(
 ): Promise<{ daten: T; mussMigrieren: boolean } | null> {
   if (!zeile) return null
 
+  const pinAktiv = siegelAktivFuer(kontoId)
+  const pinOffen = angemeldetesKonto() === kontoId && inhaltsSchluessel !== null
+
   if (zeile.v === SIEGEL_VERSION && typeof zeile.blob === 'string') {
+    if (angemeldetesKonto() !== kontoId) {
+      if (pinAktiv) beiVerschlossenemZugriff?.()
+      return null
+    }
     const daten = await entsiegleZeile<T>(zeile, aad)
     if (!daten) return null
-    return { daten, mussMigrieren: !siegelAktiv() }
+    return { daten, mussMigrieren: !pinAktiv }
   }
 
   if (zeile.v === SIEGEL_GERAET_VERSION && typeof zeile.blob === 'string') {
-    if (siegelAktiv() && !inhaltsSchluessel) {
+    if (pinAktiv && !pinOffen) {
       beiVerschlossenemZugriff?.()
       return null
     }
@@ -472,13 +492,13 @@ export async function entsiegleGeraeteZeile<T extends Record<string, any>>(
       const { v: _v, blob, ...klar } = zeile
       const geheim = JSON.parse(await decryptString(blob, key, aad))
       markiereGeraetMigriert(kontoId)
-      return { daten: { ...klar, ...geheim } as T, mussMigrieren: siegelAktiv() }
+      return { daten: { ...klar, ...geheim } as T, mussMigrieren: pinAktiv }
     } catch {
       return null
     }
   }
 
-  if (siegelAktiv() && !inhaltsSchluessel) {
+  if (pinAktiv && !pinOffen) {
     beiVerschlossenemZugriff?.()
     return null
   }

@@ -131,6 +131,7 @@ export function MauntingCard({
             keyBase64: payload.keyBase64,
             bucketId: payload.bucketId,
             bucketAuthToken: payload.bucketAuthToken,
+            kdfVersion: payload.kdfVersion === 2 ? 2 : payload.kdfVersion === 1 ? 1 : undefined,
           })
           if (!ok) {
             toast.error(t('mss.vault.errors.unlockFailed', 'Entsperren fehlgeschlagen.'))

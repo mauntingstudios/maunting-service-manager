@@ -152,6 +152,7 @@ export function SmartcardWalletModal({ isOpen, onClose }: SmartcardWalletModalPr
           bucketId: transfer.bucketId,
           bucketAuthToken: transfer.bucketAuthToken,
           keyBase64: transfer.keyBase64,
+          kdfVersion: useVaultStore.getState().kdfVersion,
           authorizedBy: user?.username || 'Mobile Smartcard',
           timestamp: Date.now(),
         }

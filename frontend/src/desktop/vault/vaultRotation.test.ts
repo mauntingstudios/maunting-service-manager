@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
+import { setzeAngemeldetesKonto } from '@/lib/angemeldetesKonto'
 import { deriveVaultKeys, bytesToBase64, base64ToBytes } from './vaultCrypto'
-import { rotateVaultCore, type RotationTransport } from './vaultRotation'
+import { rotateVaultCore, rotationJournalLesen, type RotationTransport } from './vaultRotation'
 import { erstelleBackupBytes, leseBackupBytes } from './tresorBackup'
 import type { VaultItem } from './vaultEintrag'
 
@@ -171,6 +172,35 @@ describe('rotateVaultCore', () => {
       }),
     ).rejects.toThrow('Rotation abgebrochen')
     expect(calls).toEqual(['prepare', 'abort'])
+    expect(rotationJournalLesen('test-prepare-abort')).toBeNull()
+  })
+
+  it('löscht das Rotations-Journal bei Abbruch im selben Konto, lässt es bei Kontowechsel aber stehen', async () => {
+    setzeAngemeldetesKonto(91)
+    const neu = await deriveVaultKeys('neues-passwort-123', SALT)
+    const { transport } = fakeTransport()
+    let abgebrochen = false
+    const origSync = transport.sync
+    transport.sync = async (b, m) => {
+      const res = await origSync(b, m)
+      setzeAngemeldetesKonto(92)
+      abgebrochen = true
+      return res
+    }
+    await expect(
+      rotateVaultCore({
+        scope: 'test-account-switch',
+        items: [item('a')],
+        neuerKey: neu.userKey,
+        neueBucketId: neu.bucketId,
+        neuesSalt: bytesToBase64(SALT),
+        transport,
+        backup: async () => {},
+        istAbgebrochen: () => abgebrochen,
+      }),
+    ).rejects.toThrow('Rotation abgebrochen')
+    expect(rotationJournalLesen('test-account-switch')).not.toBeNull()
+    localStorage.removeItem('mss_rotation_journal_test-account-switch')
   })
 })
 

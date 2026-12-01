@@ -206,7 +206,7 @@ describe('lokaleVersiegelung', () => {
         key: (i: number) => [...speicher.keys()][i] ?? null,
       }
       const platte = new Map<string, any>()
-      const store = (name: string) => ({
+      const store = (name: string, tx: any) => ({
         get: (schluessel: string) => {
           const req: any = { onsuccess: null, onerror: null, result: platte.get(`${name}:${schluessel}`) }
           queueMicrotask(() => req.onsuccess?.())
@@ -215,7 +215,10 @@ describe('lokaleVersiegelung', () => {
         put: (wert: any) => {
           platte.set(`${name}:${wert.id}`, wert)
           const req: any = { onsuccess: null, onerror: null }
-          queueMicrotask(() => req.onsuccess?.())
+          queueMicrotask(() => {
+            req.onsuccess?.()
+            tx.oncomplete?.()
+          })
           return req
         },
         add: (wert: any) => {
@@ -224,10 +227,14 @@ describe('lokaleVersiegelung', () => {
           queueMicrotask(() => {
             if (platte.has(schluessel)) {
               req.error = Object.assign(new Error('ConstraintError'), { name: 'ConstraintError' })
-              req.onerror?.()
+              let prevented = false
+              req.onerror?.({ preventDefault: () => { prevented = true } })
+              if (prevented) tx.oncomplete?.()
+              else tx.onabort?.()
             } else {
               platte.set(schluessel, wert)
               req.onsuccess?.()
+              tx.oncomplete?.()
             }
           })
           return req
@@ -240,12 +247,16 @@ describe('lokaleVersiegelung', () => {
             objectStoreNames: { contains: () => false },
             createObjectStore: () => {},
             close: closeSpy,
-            transaction: (name: string) => ({
-              objectStore: () => store(name),
-              oncomplete: null,
-              onerror: null,
-              onabort: null,
-            }),
+            transaction: (name: string) => {
+              const tx: any = {
+                oncomplete: null,
+                onerror: null,
+                onabort: null,
+                error: null,
+              }
+              tx.objectStore = () => store(name, tx)
+              return tx
+            },
           }
           const req: any = { onsuccess: null, onerror: null, onupgradeneeded: null, result: db }
           queueMicrotask(() => {
@@ -490,6 +501,64 @@ describe('lokaleVersiegelung', () => {
       loeseLese(null)
       await expect(nurLesen).rejects.toThrow(/nicht erreichbar/)
       await expect(mitErzeugen).resolves.toBeDefined()
+    })
+
+    it('verwirft Web-Gerätesiegel bei tx.onabort und prüft PIN-Status je kontoId statt angemeldetesKonto()', async () => {
+      const { platte } = installiereNodeUmgebung()
+      runSessionCleanups()
+      fachMock.schluesselfachVerfuegbar.mockResolvedValue(false)
+      fachMock.geraeteGeheimnis.mockResolvedValue(null)
+      setzeAngemeldetesKonto(85)
+      setzeSiegelAktiv(false)
+
+      const origOpen = (globalThis as any).indexedDB.open
+      ;(globalThis as any).indexedDB.open = () => {
+        const req = origOpen()
+        queueMicrotask(() => {
+          const db = req.result
+          const origTx = db.transaction.bind(db)
+          db.transaction = (name: string) => {
+            const tx = origTx(name)
+            const origObj = tx.objectStore.bind(tx)
+            tx.objectStore = () => {
+              const s = origObj()
+              s.add = (wert: any) => {
+                const addReq: any = { onsuccess: null, onerror: null }
+                queueMicrotask(() => {
+                  tx.error = new Error('QuotaExceededError')
+                  tx.onabort?.()
+                  expect(wert).toBeDefined()
+                })
+                return addReq
+              }
+              return s
+            }
+            return tx
+          }
+        })
+        return req
+      }
+
+      await expect(geraeteSiegelSchluessel(85, true)).rejects.toThrow(/QuotaExceededError/)
+      expect(platte.has('device_seal_keys:konto:85')).toBe(false)
+
+      // Konto 86 hat PIN aktiv, Konto 87 (angemeldet) hat keinen PIN:
+      // Gerätezeile von Konto 86 darf weder still v2 versiegeln noch als ungesichert entsiegeln.
+      installiereNodeUmgebung()
+      runSessionCleanups()
+      setzeAngemeldetesKonto(86)
+      setzeSiegelAktiv(true)
+      setzeInhaltsSchluessel(await generateAesGcmKey())
+      const zeile86 = await versiegleGeraeteZeile(86, { id: 'konto:86', privateKeyJwk: '{"d":"p"}' }, ['id'], 'msm-geraet:konto:86')
+      expect(zeile86.v).toBe(SIEGEL_VERSION)
+
+      setzeAngemeldetesKonto(87)
+      setzeSiegelAktiv(false)
+      setzeInhaltsSchluessel(null)
+      await expect(
+        versiegleGeraeteZeile(86, { id: 'konto:86', privateKeyJwk: '{"d":"p"}' }, ['id'], 'msm-geraet:konto:86'),
+      ).rejects.toBeInstanceOf(MessengerVerschlossenError)
+      expect(await entsiegleGeraeteZeile(86, zeile86, 'msm-geraet:konto:86')).toBeNull()
     })
   })
 })
