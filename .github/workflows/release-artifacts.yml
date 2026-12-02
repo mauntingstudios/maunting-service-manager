@@ -340,7 +340,7 @@ jobs:
           java-version: "17"
 
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
         with:
           # Standard ist "tools platform-tools". Das alte Paket `tools` fuehrt
           # der sdkmanager im Runner-Image (cmdline-tools 16.0) nicht mehr, und
