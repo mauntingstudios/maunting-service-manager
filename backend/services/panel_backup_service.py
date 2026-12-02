@@ -34,6 +34,7 @@ import io
 import json
 import logging
 import os
+import shlex
 import shutil
 import subprocess
 import tarfile
@@ -231,7 +232,7 @@ def create_panel_backup(db: Session, *, name: str | None = None) -> "PanelBackup
             local_path=local_path,
             size_mb=size_mb,
             db_type=db_type,
-            encrypted=False,
+            encrypted=local_path.endswith(".enc"),
         )
         db.add(backup)
         db.commit()
@@ -784,8 +785,8 @@ def _generate_restore_script(
     lines.append("")
     lines.append("set -euo pipefail")
     lines.append("")
-    lines.append(f'ARCHIVE_PATH="{archive_path}"')
-    lines.append(f'CONFIG_DIR="{config_dir}"')
+    lines.append(f"ARCHIVE_PATH={shlex.quote(archive_path)}")
+    lines.append(f"CONFIG_DIR={shlex.quote(config_dir)}")
     lines.append("")
     lines.append("# Temp directory for extraction (cleaned up on exit)")
     lines.append('RESTORE_DIR=$(mktemp -d)')
@@ -860,8 +861,11 @@ def _generate_restore_script(
     lines.append("")
     lines.append(f"# {_step_cfg}. Restore config files")
 
-    if config_list:
-        for name in config_list:
+    erlaubte_configs = frozenset(_CONFIG_FILES)
+    sichere_configs = [name for name in config_list if name in erlaubte_configs]
+    if sichere_configs:
+        lines.append('mkdir -p "$CONFIG_DIR/dis-sidecar" "$CONFIG_DIR/docs-sidecar"')
+        for name in sichere_configs:
             arc = f"{_ARC_CONFIG_PREFIX}/{name}"
             lines.append(f'cp "$RESTORE_DIR/{arc}" "$CONFIG_DIR/{name}"')
     else:

@@ -341,6 +341,8 @@ def anlegen(
     # Erst unter der Sperre: ein Zuruecksetzen, das gerade laeuft, ist dann durch.
     if ist_beerdigt(db, bucket_id):
         raise TresorZurueckgesetzt("Dieser Tresor wurde zurückgesetzt.")
+    if vault_service.ist_bucket_eingefroren(db, bucket_id):
+        raise BlobKonflikt("Rotation läuft: dieser Tresor-Bucket ist eingefroren.")
     if db.get(VaultBlob, blob_id) is not None:
         raise BlobKonflikt("Diese Kennung ist vergeben.")
     anzahl = int(db.scalar(select(func.count()).select_from(VaultBlob).where(VaultBlob.bucket_id == bucket_id)) or 0)
@@ -682,10 +684,12 @@ def aufraeumen(db: Session, jetzt: datetime | None = None) -> dict[str, int]:
     """
     jetzt = jetzt or _jetzt()
     faellig = db.scalars(
-        select(VaultBlob.id).where(
+        select(VaultBlob.id)
+        .where(
             ((VaultBlob.state == "offen") & (VaultBlob.created_at < jetzt - OFFEN_HOECHSTENS))
             | ((VaultBlob.state == "geloescht") & (VaultBlob.deleted_at < jetzt - LOESCHHALTUNG))
         )
+        .with_for_update(skip_locked=True)
     ).all()
     entfernt = 0
     for blob_id in faellig:

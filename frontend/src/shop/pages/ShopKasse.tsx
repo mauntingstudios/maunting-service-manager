@@ -161,6 +161,12 @@ export function ShopKasse() {
     konfiguration?.abrechnungsModus,
     konfiguration?.preferredNodeId,
     gutscheinVorschau?.code,
+    email,
+    name,
+    strasse,
+    plz,
+    stadt,
+    land,
   ])
 
   const hatProdukt = istAddon ? Boolean(addon) : Boolean(spiel && konfiguration)

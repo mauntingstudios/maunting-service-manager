@@ -1178,4 +1178,40 @@ describe('teamVaultStore', () => {
     expect(await useTeamVaultStore.getState().unlock(42)).toBe(true)
     expect(useTeamVaultStore.getState().isUnlocked).toBe(true)
   })
+
+  it('bricht deleteItem bei Server-Konflikt ab, laedt Serverstand neu und leert Blob-Cache bei resetVault', async () => {
+    const { erzeugeTeamSchluessel } = await import('./teamVaultKeys')
+    const { encryptVaultEntry } = await import('./vaultCrypto')
+    const { blobsLesen } = await import('./tresorAblage')
+    setzeAngemeldetesKonto(7)
+    const team = await erzeugeTeamSchluessel()
+    const eintragCipher = await encryptVaultEntry({ service: 'ServerStand', username: 'u', password: 'p' }, team.schluessel, 'item-1')
+
+    useTeamVaultStore.setState({
+      teamId: 42,
+      bucketId: team.bucketId,
+      keyVersion: 1,
+      userKey: team.schluessel,
+      isInitialized: true,
+      isUnlocked: true,
+      serverRevision: 1,
+      items: [{ id: 'item-1', service: 'Lokal', username: 'u', password: 'p', revision: 1, createdAt: 1, updatedAt: 1 }],
+    })
+
+    vi.mocked(teamsApi.syncVault)
+      .mockResolvedValueOnce({ server_revision: 2, entries: [], conflicts: ['item-1'], has_more: false })
+      .mockResolvedValueOnce({
+        server_revision: 2,
+        entries: [{ id: 'item-1', ciphertext: eintragCipher, revision: 2, is_deleted: false }],
+        has_more: false,
+      })
+
+    await expect(useTeamVaultStore.getState().deleteItem('item-1')).rejects.toThrow(/Konflikt/)
+    expect(useTeamVaultStore.getState().items.find((i) => i.id === 'item-1')?.service).toBe('ServerStand')
+    expect(blobsLesen(team.bucketId).length).toBe(1)
+
+    vi.mocked(teamsApi.resetVault).mockResolvedValue({ status: 'ok' })
+    await useTeamVaultStore.getState().resetVault(42, { password: 'pw' }, 'delete')
+    expect(blobsLesen(team.bucketId)).toEqual([])
+  })
 })

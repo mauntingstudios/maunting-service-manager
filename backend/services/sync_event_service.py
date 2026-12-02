@@ -152,6 +152,26 @@ class SyncEventService:
             pass
 
     @classmethod
+    def refresh_presence(cls, conn_id: str, user_id: int) -> None:
+        """Verlaengert die Redis-Praesenz-TTL beim SSE-Keepalive, damit stille Verbindungen sichtbar bleiben."""
+        sub = cls._subscribers.get(conn_id)
+        mailboxes = sorted(sub.mailboxes) if sub else []
+        from services import redis_backplane
+
+        client = redis_backplane.get_sync_redis()
+        if client is None:
+            return
+        try:
+            pipe = client.pipeline(transaction=False)
+            pipe.expire(f"msm:sync:conn:{conn_id}", 300)
+            pipe.expire(f"msm:sync:uconns:{user_id}", 300)
+            for mb in mailboxes:
+                pipe.expire(f"msm:sync:mbconns:{mb}", 300)
+            pipe.execute()
+        except Exception:
+            pass
+
+    @classmethod
     def _mirror_presence_remove(cls, conn_id: str, sub: _Subscriber | None = None) -> None:
         from services import redis_backplane
 

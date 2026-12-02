@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 from config import settings
 from database import get_db
 from dependencies import require_global, verify_csrf
-from models import AiMcpServer, TeamMember, User
+from models import AiMcpServer, Team, TeamMember, User
 from models.dis_text import vorab_entschluesselt
 from services import oauth_service, permission_service
 from services.mcp.client import McpFehler
@@ -227,10 +227,16 @@ def create_mcp_server(
     user: User = Depends(require_global("ai.chat.use")),
     _: None = Depends(verify_csrf),
 ) -> AiMcpServerResponse:
-    if payload.scope == "global":
+    scope = payload.scope
+    if payload.is_global is True:
+        scope = "global"
+    elif payload.team_id is not None and payload.scope == "user":
+        scope = "team"
+
+    if scope == "global":
         if not permission_service.has_global_permission(db, user, "panel.settings.write"):
             raise HTTPException(status_code=403, detail="Nur Administratoren koennen globale MCP-Server anlegen")
-    elif payload.scope == "team":
+    elif scope == "team":
         if not payload.team_id:
             raise HTTPException(status_code=400, detail="Team-ID erforderlich fuer Team-MCP-Server")
         member = (
@@ -240,15 +246,18 @@ def create_mcp_server(
         )
         if member is None:
             raise HTTPException(status_code=403, detail="Kein Zugriff auf dieses Team")
-    elif payload.scope == "user":
+        if payload.transport == "stdio":
+            team = db.get(Team, payload.team_id)
+            if (
+                team is None or team.owner_user_id != user.id
+            ) and not permission_service.has_global_permission(db, user, "panel.settings.write"):
+                raise HTTPException(
+                    status_code=403,
+                    detail="Nur Team-Inhaber oder Administratoren koennen Team-Stdio-MCP-Server anlegen",
+                )
+    elif scope == "user":
         if not permission_service.has_global_permission(db, user, "ai.mcp.manage"):
             raise HTTPException(status_code=403, detail="Keine Berechtigung zum Verwalten von MCP-Servern (ai.mcp.manage)")
-
-    scope = payload.scope
-    if payload.is_global is True:
-        scope = "global"
-    elif payload.team_id is not None and payload.scope == "user":
-        scope = "team"
     befehl = payload.command_json
     if not befehl and payload.command:
         befehl = json.dumps({"command": payload.command, "args": payload.args or []}, ensure_ascii=False)
@@ -297,14 +306,29 @@ def update_mcp_server(
     if "description" in values:
         row.description = (values["description"] or "").strip() or None
     if "transport" in values and values["transport"] is not None:
+        if values["transport"] == "stdio" and row.scope == "team":
+            team = db.get(Team, row.team_id) if row.team_id is not None else None
+            if (
+                team is None or team.owner_user_id != user.id
+            ) and not permission_service.has_global_permission(db, user, "panel.settings.write"):
+                raise HTTPException(
+                    status_code=403,
+                    detail="Nur Team-Inhaber oder Administratoren koennen Team-Stdio-MCP-Server nutzen",
+                )
         row.transport = values["transport"]
     if "endpoint_url" in values:
         row.endpoint_url = (values["endpoint_url"] or "").strip() or None
     if values.get("is_global") is True:
+        if not permission_service.has_global_permission(db, user, "panel.settings.write"):
+            raise HTTPException(status_code=403, detail="Nur Administratoren koennen MCP-Server global freigeben")
         row.scope = "global"
         row.user_id = None
     elif values.get("is_global") is False and row.scope == "global":
-        row.scope = "team" if row.team_id is not None else "user"
+        if row.team_id is not None:
+            row.scope = "team"
+        else:
+            row.scope = "user"
+            row.user_id = row.user_id or user.id
     befehl = values.get("command_json")
     if not befehl and values.get("command"):
         befehl = json.dumps({"command": values["command"], "args": values.get("args") or []}, ensure_ascii=False)

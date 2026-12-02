@@ -18,8 +18,8 @@ function scrubLegacyPlaintextStorage(): void {
             key.startsWith('msm_chat_') ||
             key.includes('_priv') ||
             key.includes('privateKey') ||
-            key === 'msm:gruppennamen' ||
-            key === 'msm:gespraeche')
+            key.startsWith('msm:gruppennamen') ||
+            key.startsWith('msm:gespraeche'))
         ) {
           keysToRemove.push(key)
         }

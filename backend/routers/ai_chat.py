@@ -51,6 +51,7 @@ from services import (
     ai_context_window,
     ai_limit_service,
     ai_model_catalog,
+    ai_project_service,
     ai_provider_service,
     ai_reasoning,
     ai_router_service,
@@ -61,6 +62,7 @@ from services import (
     permission_service,
 )
 from services.ai_latency_metrics import measure
+from services.ai_project_service import AiProjectError
 from services.ai_redaction import redact_sensitive_text
 # Das Fenster auf einen Lauf kommt vom Vermittler, die Arbeit von der Schleife.
 # Frueher kam beides aus `ai_stream_service` — der Umzug macht die
@@ -228,6 +230,11 @@ def create_conversation(
     _: None = Depends(verify_csrf),
 ) -> AiConversationDetail:
     """Legt eine neue Chat-Unterhaltung an (optional an ein Projekt gebunden)."""
+    if payload.project_id:
+        try:
+            ai_project_service.get_project(db, user, payload.project_id)
+        except AiProjectError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
     conversation = ai_chat_service.create_user_conversation(
         db, user, title=payload.title, project_id=payload.project_id
     )
@@ -248,6 +255,11 @@ def update_conversation_item(
     conversation = ai_chat_service.get_owned_conversation(db, conversation_id, user)
     if conversation is None or conversation.kind != "primary":
         raise HTTPException(status_code=404, detail="Unterhaltung nicht gefunden")
+    if payload.project_id and not payload.clear_project:
+        try:
+            ai_project_service.get_project(db, user, payload.project_id)
+        except AiProjectError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
     ai_chat_service.update_user_conversation(
         db,
         conversation,
@@ -919,7 +931,7 @@ async def stream_message(
                 raise HTTPException(status_code=409, detail="AI-Request-ID wurde widerspruechlich wiederverwendet")
             if existing.status == "complete":
                 conversation = db.get(AiConversation, existing.conversation_id)
-                if conversation is None:
+                if conversation is None or conversation.user_id != user.id:
                     raise HTTPException(status_code=404, detail="Unterhaltung nicht gefunden")
                 snapshot = _snapshot_message(existing)
                 conv_id = conversation.id
@@ -938,6 +950,12 @@ async def stream_message(
 
         drain_service.require_not_draining()
 
+        if payload.project_id:
+            try:
+                ai_project_service.get_project(db, user, payload.project_id)
+            except AiProjectError as exc:
+                raise HTTPException(status_code=404, detail=str(exc)) from exc
+
         conversation = None
         if payload.conversation_id:
             conversation = ai_chat_service.get_owned_conversation(
@@ -955,14 +973,15 @@ async def stream_message(
 
         # Automatischer Titel beim ersten Zug oder bei generischem Vor-Titel
         raw_content = payload.content.strip()
+        redacted_title_seed = redact_sensitive_text(raw_content).strip()
         is_generic_title = (
             conversation.title in ai_chat_service.GENERIC_TITLES
             or conversation.title.endswith(" Chat")
             or not conversation.title
         )
-        if is_generic_title and raw_content:
+        if is_generic_title and redacted_title_seed:
             # 1. Sofort-Heuristik (synchron): Bereinigt von Floskeln, sauber lesbar
-            conversation.title = ai_chat_service.clean_heuristic_title(raw_content)
+            conversation.title = ai_chat_service.clean_heuristic_title(redacted_title_seed)
         docs_document_uid: str | None = None
         docs_team_id: int | None = None
         docs_is_link_guest: bool = False
@@ -1055,14 +1074,15 @@ async def stream_message(
         if user is None or target_provider is None or not target_provider.enabled:
             raise HTTPException(status_code=404, detail="Provider nicht gefunden")
 
-        if is_generic_title and raw_content:
+        if is_generic_title and redacted_title_seed:
             # 2. Asynchrone Verfeinerung durch das aufgelöste Zielmodell im Hintergrund
             background_tasks.add_task(
                 ai_chat_service.generate_conversation_title_llm,
                 conversation_id,
-                raw_content,
+                redacted_title_seed,
                 target_provider.id,
                 requested_model,
+                user.id,
             )
 
         if not routed_api_key_aufgeloest:

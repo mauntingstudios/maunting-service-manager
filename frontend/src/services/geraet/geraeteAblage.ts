@@ -263,8 +263,10 @@ async function schreibe(
   await new Promise<void>((resolve, reject) => {
     const tx = db.transaction(IDB_GERAETE_STORE, 'readwrite')
     const req = tx.objectStore(IDB_GERAETE_STORE).put(zeile)
-    req.onsuccess = () => resolve()
     req.onerror = () => reject(req.error)
+    tx.oncomplete = () => resolve()
+    tx.onerror = () => reject(tx.error)
+    tx.onabort = () => reject(tx.error)
   })
   bestaetigeGeraeteZeileGespeichert(kontoId, zeile.v)
 }
@@ -530,4 +532,22 @@ export function ramGeraetFuer(kontoId: number): EigenesGeraet | null {
 export function leereGeraeteRam(): void {
   geraetImRam = null
   aufbau = null
+}
+
+/**
+ * Entfernt die versiegelte Gerätedatei direkt ohne vorherigen Leseversuch.
+ *
+ * Wird benötigt, wenn die Ablage unlesbar geworden ist (`GeraeteAblageUnlesbarError`)
+ * und ein Reset sonst an `lies()` scheitern würde.
+ */
+export async function loescheGeraeteAblage(kontoId: number): Promise<void> {
+  if (geraetImRam?.konto === kontoId) geraetImRam = null
+  const db = await oeffneDatenbank()
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(IDB_GERAETE_STORE, 'readwrite')
+    tx.objectStore(IDB_GERAETE_STORE).delete(kontoId)
+    tx.oncomplete = () => resolve()
+    tx.onerror = () => reject(tx.error)
+    tx.onabort = () => reject(tx.error)
+  })
 }

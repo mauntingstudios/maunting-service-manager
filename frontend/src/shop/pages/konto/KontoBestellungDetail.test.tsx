@@ -79,4 +79,60 @@ describe('KontoBestellungDetail', () => {
     expect(await screen.findByText('Bereitgestellt')).toBeInTheDocument()
     expect(screen.getByRole('link', { name: /Zu meinen Abos/i })).toBeInTheDocument()
   })
+
+  it('zeigt Fehlerzustand wenn die Bestellung nicht gefunden wird oder das Laden fehlschlaegt', async () => {
+    hoisted.getOrder.mockRejectedValueOnce(new Error('Netzwerkfehler'))
+
+    render(
+      <MemoryRouter initialEntries={['/konto/bestellungen/999']}>
+        <Routes>
+          <Route path="/konto/bestellungen/:id" element={<KontoBestellungDetail />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    expect(
+      await screen.findByText(i18n.t('shop.konto.bestellung.nichtGefunden')),
+    ).toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: /Zu meinen Abos/i })).not.toBeInTheDocument()
+  })
+
+  it('zeigt pending als laufend und ueberschreibt Bereitstellung bei status=refunded/cancelled ohne Abos-Link', async () => {
+    hoisted.getOrder.mockResolvedValueOnce(makeOrder({ status: 'paid', provisioningStatus: 'pending' }))
+    const { unmount } = render(
+      <MemoryRouter initialEntries={['/konto/bestellungen/42']}>
+        <Routes>
+          <Route path="/konto/bestellungen/:id" element={<KontoBestellungDetail />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+    expect(await screen.findByText(i18n.t('shop.konto.bestellung.schrittBereitstellungLaeuft'))).toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: /Zu meinen Abos/i })).not.toBeInTheDocument()
+    unmount()
+
+    for (const [st, key] of [['refunded', 'shop.konto.status.refunded'], ['cancelled', 'shop.konto.status.cancelled']] as const) {
+      hoisted.getOrder.mockResolvedValueOnce(makeOrder({ status: st, provisioningStatus: 'ready' }))
+      const r = render(
+        <MemoryRouter initialEntries={['/konto/bestellungen/42']}>
+          <Routes>
+            <Route path="/konto/bestellungen/:id" element={<KontoBestellungDetail />} />
+          </Routes>
+        </MemoryRouter>,
+      )
+      expect((await screen.findAllByText(i18n.t(key))).length).toBeGreaterThanOrEqual(2)
+      expect(screen.queryByRole('link', { name: /Zu meinen Abos/i })).not.toBeInTheDocument()
+      r.unmount()
+    }
+
+    // getOrder liefert undefined (404) -> Fehler-Zustandsflaeche
+    hoisted.getOrder.mockResolvedValueOnce(undefined as never)
+    render(
+      <MemoryRouter initialEntries={['/konto/bestellungen/404']}>
+        <Routes>
+          <Route path="/konto/bestellungen/:id" element={<KontoBestellungDetail />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+    expect(await screen.findByText(i18n.t('shop.konto.bestellung.nichtGefunden'))).toBeInTheDocument()
+  })
 })

@@ -1457,5 +1457,59 @@ describe('Sitzungsepoche beim Entsperren', () => {
       fetchSpy.mockRestore()
     }
   }, 30_000)
+
+  it('entsperrt Geraet B nach Passwort-Rotation auf Geraet A trotz veraltetem globalem VAULT_CANARY_KEY', async () => {
+    const { setzeAngemeldetesKonto } = await import('@/lib/angemeldetesKonto')
+    const { deriveVaultKeys, encryptVaultEntry, bytesToBase64 } = await import('./vaultCrypto')
+    setzeAngemeldetesKonto(91)
+    const oldSalt = new Uint8Array(32).fill(0x11)
+    const newSalt = new Uint8Array(32).fill(0x22)
+    const oldDerived = await deriveVaultKeys('altes-passwort-1', oldSalt, 2)
+    const newDerived = await deriveVaultKeys('neues-passwort-2', newSalt, 2)
+    const oldCanary = await encryptVaultEntry({ canary: 'old' }, oldDerived.userKey, 'vault-canary')
+    const newCanary = await encryptVaultEntry({ canary: 'new' }, newDerived.userKey, 'vault-canary')
+
+    // Geraet B hat lokal den alten globalen Canary (und alten Salt), Server meldet schon neuen Salt + Bucket.
+    localStorage.setItem('mss:vault_salt', bytesToBase64(oldSalt))
+    localStorage.setItem('mss:vault_server_bucket', oldDerived.bucketId)
+    localStorage.setItem('mss:vault_canary', oldCanary)
+    localStorage.setItem(`mss:vault_canary_${oldDerived.bucketId}`, oldCanary)
+    localStorage.setItem('mss:vault_setup_done', 'true')
+    useVaultStore.setState({ isInitialized: true, isUnlocked: false, isUnlocking: false, kdfVersion: 2 })
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+      if (String(url).includes('/api/vault/salt')) {
+        return new Response(
+          JSON.stringify({
+            kdf_salt: bytesToBase64(newSalt),
+            kdf_version: 2,
+            bucket_id: newDerived.bucketId,
+            has_vault: true,
+          }),
+          { status: 200 },
+        )
+      }
+      if (String(url).includes('/api/vault/sync') && init?.method === 'POST') {
+        return new Response(
+          JSON.stringify({
+            server_revision: 1,
+            entries: [{ id: 'vault-canary', ciphertext: newCanary, revision: 1, is_deleted: false }],
+            has_more: false,
+          }),
+          { status: 200 },
+        )
+      }
+      return new Response(JSON.stringify({ server_revision: 1, entries: [] }), { status: 200 })
+    })
+
+    try {
+      await useVaultStore.getState().fetchVaultSalt()
+      expect(await useVaultStore.getState().unlock('neues-passwort-2')).toBe(true)
+      expect(useVaultStore.getState().isUnlocked).toBe(true)
+      expect(useVaultStore.getState().bucketId).toBe(newDerived.bucketId)
+    } finally {
+      fetchSpy.mockRestore()
+    }
+  }, 30_000)
 })
 

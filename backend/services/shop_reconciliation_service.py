@@ -132,10 +132,14 @@ def reconcile_shop(
         .all()
     )
     for order in bezahlte_ohne_rechnung:
-        beleg = shop_invoice_service.ensure_invoice_for_order(db, order)
-        if beleg is not None:
-            db.commit()
-            invoices_issued += 1
+        try:
+            beleg = shop_invoice_service.ensure_invoice_for_order(db, order)
+            if beleg is not None:
+                db.commit()
+                invoices_issued += 1
+        except Exception:
+            db.rollback()
+            errors.append(f"order:{order.id}:invoice_issue_failed")
 
     # Bezahlte Bestellungen ohne Entitlements nachziehen.
     bezahlte_ohne_entitlements = (
@@ -151,10 +155,14 @@ def reconcile_shop(
         .all()
     )
     for order in bezahlte_ohne_entitlements:
-        shop_order_service._grant_entitlements(
-            db, order, order.paid_at or shop_order_service._now()
-        )
-        db.commit()
+        try:
+            shop_order_service._grant_entitlements(
+                db, order, order.paid_at or shop_order_service._now()
+            )
+            db.commit()
+        except Exception:
+            db.rollback()
+            errors.append(f"order:{order.id}:grant_entitlements_failed")
 
     # Unsynchronisierte bzw. fehlgeschlagene Entitlements abgleichen.
     aktiver_filter = [
@@ -184,11 +192,15 @@ def reconcile_shop(
     for (order_id,) in zu_syncen:
         if order_id in synced_order_ids:
             continue
-        shop_fulfillment_service.sync_order_entitlements(
-            db, order_id, origin="system"
-        )
-        synced_order_ids.add(order_id)
-        entitlements_synced += 1
+        try:
+            shop_fulfillment_service.sync_order_entitlements(
+                db, order_id, origin="system"
+            )
+            synced_order_ids.add(order_id)
+            entitlements_synced += 1
+        except Exception:
+            db.rollback()
+            errors.append(f"order:{order_id}:entitlement_sync_failed")
 
     pending_orders_remaining = (
         db.query(ShopOrder)

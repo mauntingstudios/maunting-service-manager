@@ -618,8 +618,20 @@ def _apply_subscription_extension(
                 stripe_service.cancel_subscription_immediately(
                     target_sub.provider_reference
                 )
-            except stripe_service.StripeError:
-                pass
+            except stripe_service.StripeError as exc:
+                audit_service.record_privileged_action(
+                    db,
+                    user_id=order.user_id,
+                    action="shop.subscription.stripe_cancel_failed_on_extend",
+                    target_type="shop_subscription",
+                    target_id=target_sub.id,
+                    details={
+                        "order_id": order.id,
+                        "provider_reference": target_sub.provider_reference,
+                        "error_type": type(exc).__name__,
+                    },
+                    origin="external",
+                )
         target_sub.provider_reference = None
         target_sub.billing_mode = "prepaid"
 
@@ -1030,6 +1042,26 @@ def _handle_checkout_completed(db: Session, event_id: str, session: dict) -> int
                 try:
                     dup_pi = _resolve_session_payment_intent(session)
                     if dup_pi:
+                        dup_key = f"dup_pi:{dup_pi}"[:128]
+                        if (
+                            db.query(ShopPaymentEvent.id)
+                            .filter(ShopPaymentEvent.event_id == dup_key)
+                            .first()
+                            is None
+                        ):
+                            try:
+                                with db.begin_nested():
+                                    db.add(
+                                        ShopPaymentEvent(
+                                            event_id=dup_key,
+                                            event_type="duplicate_pi",
+                                            order_id=order.id,
+                                            status="processed",
+                                        )
+                                    )
+                                    db.flush()
+                            except IntegrityError:
+                                pass
                         stripe_service.create_refund(
                             dup_pi,
                             idempotency_key=f"shop-dup-refund-{order.id}-{session_ref}"[:200],
@@ -1270,6 +1302,54 @@ def _revert_extension_on_refund_or_dispute(
 
 def _handle_charge_refunded(db: Session, charge: dict) -> int | None:
     order = _order_from_charge(db, charge)
+    charge_pi = charge.get("payment_intent")
+    if isinstance(charge_pi, str) and charge_pi.strip():
+        clean_pi = charge_pi.strip()
+        dup_ev = (
+            db.query(ShopPaymentEvent)
+            .filter(ShopPaymentEvent.event_id == f"dup_pi:{clean_pi}"[:128])
+            .first()
+        )
+        if dup_ev is not None:
+            target_order_id = order.id if order is not None else dup_ev.order_id
+            target_user_id = order.user_id if order is not None else None
+            audit_service.record_privileged_action(
+                db,
+                user_id=target_user_id,
+                action="shop.order.duplicate_refund_confirmed",
+                target_type="shop_order",
+                target_id=target_order_id,
+                details={"duplicate_payment_intent": clean_pi},
+                origin="external",
+            )
+            return target_order_id
+        if order is not None:
+            mapped_pi = (
+                db.query(ShopPaymentEvent.event_id)
+                .filter(
+                    ShopPaymentEvent.order_id == order.id,
+                    ShopPaymentEvent.event_type == "payment_intent_map",
+                )
+                .first()
+            )
+            if (
+                mapped_pi is not None
+                and mapped_pi[0] != f"pi:{clean_pi}"[:128]
+                and order.payment_reference != clean_pi
+            ):
+                audit_service.record_privileged_action(
+                    db,
+                    user_id=order.user_id,
+                    action="shop.order.duplicate_refund_confirmed",
+                    target_type="shop_order",
+                    target_id=order.id,
+                    details={
+                        "duplicate_payment_intent": clean_pi,
+                        "primary_payment_intent": mapped_pi[0],
+                    },
+                    origin="external",
+                )
+                return order.id
     amount = charge.get("amount")
     amount_refunded = charge.get("amount_refunded")
     voll_erstattet = bool(charge.get("refunded")) or (

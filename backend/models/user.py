@@ -221,6 +221,9 @@ class User(Base):
     notes_key_stand: Mapped[int | None] = mapped_column(Integer, nullable=True)
     notes_key_geraet: Mapped[str | None] = mapped_column(String(64), nullable=True)
     notes_key_signatur: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    notes_key_envelope: Mapped[str | None] = mapped_column(Text, nullable=True)
+    notes_key_envelope_device: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    notes_key_envelope_sig: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     email_notifications: Mapped[bool] = mapped_column(Boolean, default=True)
     # Meldungen der KI im Panel — getrennt von den E-Mails, weil es zwei

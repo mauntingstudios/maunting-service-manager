@@ -97,11 +97,8 @@ export function MauntingCard({
       if (typeof localStorage !== 'undefined') {
         localStorage.setItem('mss:vault_device_authorized', 'true')
         localStorage.setItem('mss:vault_setup_done', 'true')
-        localStorage.setItem('msm_vault_device_authorized', 'true')
-        localStorage.setItem('msm_vault_setup_done', 'true')
         if (typeof payload.bucketId === 'string' && payload.bucketId) {
           localStorage.setItem('mss:vault_server_bucket', payload.bucketId)
-          localStorage.setItem('msm_vault_server_bucket', payload.bucketId)
         }
       }
       useVaultStore.setState((prev) => ({

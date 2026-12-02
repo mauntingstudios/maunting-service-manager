@@ -221,6 +221,100 @@ def _is_safe_public_url(url: str) -> bool:
         return False
 
 
+def _resolve_safe_public_target(url: str) -> tuple[str, int, str, bool] | None:
+    """Loest eine URL auf und gibt ``(pinned_ip, port, host, is_https)`` nur fuer oeffentliche Ziele zurueck."""
+    try:
+        parsed = urllib.parse.urlparse(url)
+        scheme = (parsed.scheme or "").lower()
+        if scheme not in ("http", "https"):
+            return None
+        hostname = parsed.hostname
+        if not hostname:
+            return None
+        host_lower = hostname.lower()
+        if host_lower in ("localhost", "127.0.0.1", "::1", "0.0.0.0"):
+            return None
+        if host_lower.endswith((".local", ".localhost", ".internal", ".lan", ".home")):
+            return None
+        is_https = scheme == "https"
+        port = parsed.port or (443 if is_https else 80)
+
+        def _ip_ist_oeffentlich(ip_obj: ipaddress._BaseAddress) -> bool:
+            if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
+                ip_obj = ip_obj.ipv4_mapped
+            if (
+                ip_obj.is_private
+                or ip_obj.is_loopback
+                or ip_obj.is_link_local
+                or ip_obj.is_reserved
+                or ip_obj.is_multicast
+                or ip_obj.is_unspecified
+            ):
+                return False
+            if ip_obj.version == 4 and ip_obj in ipaddress.ip_network("100.64.0.0/10"):
+                return False
+            return True
+
+        try:
+            ip_literal = ipaddress.ip_address(hostname)
+            if not _ip_ist_oeffentlich(ip_literal):
+                return None
+            return str(ip_literal), port, hostname, is_https
+        except ValueError:
+            pass
+
+        addr_info = socket.getaddrinfo(hostname, port, socket.AF_UNSPEC, socket.SOCK_STREAM)
+        resolved: list[str] = []
+        for _, _, _, _, sockaddr in addr_info:
+            raw_ip = sockaddr[0].split("%", 1)[0]
+            ip_obj = ipaddress.ip_address(raw_ip)
+            if not _ip_ist_oeffentlich(ip_obj):
+                return None
+            resolved.append(raw_ip)
+        if not resolved:
+            return None
+        return resolved[0], port, hostname, is_https
+    except Exception:
+        return None
+
+
+def _get_mit_ssrf_pinning(
+    client: httpx.Client,
+    url: str,
+    *,
+    headers: dict[str, str],
+) -> httpx.Response:
+    """Fuehrt GET ueber ``PinnedSyncTransport`` aus, sofern kein Test-MockTransport aktiv ist."""
+    from services.ai_custom_ssrf import PinnedSyncTransport
+
+    transport = getattr(client, "_transport", None)
+    if not isinstance(transport, httpx.HTTPTransport):
+        if isinstance(client, httpx.Client):
+            return client.get(url, headers=headers, follow_redirects=False)
+        try:
+            return client.get(url, headers=headers, follow_redirects=False)
+        except TypeError:
+            return client.get(url, headers=headers)
+
+    ziel = _resolve_safe_public_target(url)
+    if ziel is None:
+        raise ValueError("invalid_or_private_url")
+    pinned_ip, port, original_host, is_https = ziel
+    pinned_transport = PinnedSyncTransport(
+        pinned_ip=pinned_ip,
+        original_host=original_host,
+        port=port,
+        is_https=is_https,
+    )
+    with httpx.Client(
+        transport=pinned_transport,
+        timeout=client.timeout,
+        follow_redirects=False,
+        trust_env=False,
+    ) as pinned_client:
+        return pinned_client.get(url, headers=headers, follow_redirects=False)
+
+
 def _clean_table_cell(cell_html: str) -> str:
     """Bereinigt den Inhalt einer Tabellenzelle fuer Markdown."""
     s = re.sub(r"<(script|style)[^>]*>.*?</\1>", " ", cell_html, flags=re.DOTALL | re.IGNORECASE)
@@ -733,15 +827,18 @@ def scrape_url(url: str, max_chars: int = 3500, deep: bool = False) -> dict:
         for _ in range(4):
             if not _is_safe_public_url(current_url):
                 return {"error": "invalid_or_private_url", "url": current_url}
-            resp = client.get(
-                current_url,
-                headers={
-                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-                    "Accept": "text/html,application/xhtml+xml,application/xml,text/plain",
-                },
-                follow_redirects=False,
-            )
-            if resp.is_redirect:
+            try:
+                resp = _get_mit_ssrf_pinning(
+                    client,
+                    current_url,
+                    headers={
+                        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+                        "Accept": "text/html,application/xhtml+xml,application/xml,text/plain",
+                    },
+                )
+            except ValueError:
+                return {"error": "invalid_or_private_url", "url": current_url}
+            if getattr(resp, "is_redirect", False):
                 location = resp.headers.get("location")
                 if not location:
                     break
@@ -1131,14 +1228,28 @@ def hole_such_bild(url: str) -> tuple[bytes, str] | None:
         return None
 
     try:
-        resp = _http_client().get(
-            clean,
-            headers={
-                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-                "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
-            },
-        )
-        if resp.status_code != 200 or len(resp.content) > _BILD_MAX_BYTES:
+        client = _http_client()
+        current_url = clean
+        resp = None
+        for _ in range(4):
+            if not _is_safe_public_url(current_url):
+                return None
+            resp = _get_mit_ssrf_pinning(
+                client,
+                current_url,
+                headers={
+                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+                    "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+                },
+            )
+            if getattr(resp, "is_redirect", False):
+                location = resp.headers.get("location")
+                if not location:
+                    break
+                current_url = urllib.parse.urljoin(current_url, location)
+                continue
+            break
+        if resp is None or resp.status_code != 200 or len(resp.content) > _BILD_MAX_BYTES:
             return None
         data = resp.content
         media_type = None

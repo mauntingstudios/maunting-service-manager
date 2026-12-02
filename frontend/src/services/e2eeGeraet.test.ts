@@ -672,13 +672,9 @@ describe('e2eeGeraet', () => {
       expect(ergebnis.map((g) => g.device_id)).toEqual(['pc', 'neu'])
     })
 
-    it('überbrückt eine signierte Freigabe eines serverseitig freigegebenen Geräts und warnt', async () => {
-      // Der gemeldete Fall: Pontis (B2) wurde auf dem Zweitgerät B1 freigegeben,
-      // nicht selbst. Client A kannte B1 nicht — die Kette riss, und A sendete
-      // still gar nichts an B2, während B2 den A wegen seines frischen
-      // Vertrauensstands erreichte. Die Unterschrift von B1 deckt Kennung und
-      // beide Schlüssel; fehlt nur die lokale Verankerung, wird B2 als Ziel
-      // aufgenommen **und sichtbar gewarnt**.
+    it('überbrückt ein von einem bekannten Gerät signiertes Gerät und warnt, lehnt aber unbestätigte R1->R2 Ketten ab', async () => {
+      // Hat der Freigeber keinen lokalen Vertrauensanker (R1 -> R2), darf der
+      // Server ihn nicht allein durch `is_approved: true` als Ziel einschleusen.
       const freigeber = await erzeugeSignaturPaar()
       const neu = await erzeugeSignaturPaar()
       await leereVertraute()
@@ -687,7 +683,7 @@ describe('e2eeGeraet', () => {
         await freigabeDaten(4007, 'neu', 'pk-neu', neu.publicKeyJwk),
         freigeber.privateKeyJwk,
       )
-      const liste = [
+      const unbestaetigteListe = [
         geraet('alt', 'pk-alt'),
         geraet('freigeber', 'pk-freigeber', freigeber.publicKeyJwk, {
           is_approved: true,
@@ -700,28 +696,53 @@ describe('e2eeGeraet', () => {
       ]
 
       await mitWarnungen(async (warnungen) => {
-        const ergebnis = await vertrauteGeraete(4007, liste)
-        expect(ergebnis.map((g) => g.device_id)).toEqual(['alt', 'neu'])
+        const ergebnis = await vertrauteGeraete(4007, unbestaetigteListe)
+        expect(ergebnis.map((g) => g.device_id)).toEqual(['alt'])
         expect(warnungen).toContainEqual({
           userId: 4007,
-          typ: 'freigabe_unbestaetigt',
-          geraete: ['neu'],
+          typ: 'unbestaetigt',
+          geraete: ['freigeber', 'neu'],
         })
       })
 
-      // Nicht in die Vertrauensliste geschrieben: beim nächsten Abruf wird erneut
-      // geprüft und erneut gewarnt, bis ein verankertes Gerät die Kette
-      // fortsetzt oder der Mensch die Sicherheitsnummer verglichen hat.
+      const freigeberSig = await signiere(
+        await freigabeDaten(4017, 'neu', 'pk-neu', neu.publicKeyJwk),
+        freigeber.privateKeyJwk,
+      )
+      // Mit lokal verankertem Freigeber wird die Signaturkette anerkannt.
+      await vertrauteGeraete(4017, [
+        geraet('alt', 'pk-alt'),
+        geraet('freigeber', 'pk-freigeber', freigeber.publicKeyJwk),
+      ])
       await mitWarnungen(async (warnungen) => {
-        expect((await vertrauteGeraete(4007, liste)).map((g) => g.device_id)).toEqual([
-          'alt',
-          'neu',
+        const ergebnis = await vertrauteGeraete(4017, [
+          geraet('alt', 'pk-alt'),
+          geraet('freigeber', 'pk-freigeber', freigeber.publicKeyJwk, {
+            is_approved: true,
+            approved_by: 'freigeber',
+          }),
+          geraet('neu', 'pk-neu', neu.publicKeyJwk, {
+            approved_by: 'freigeber',
+            approval_signature: freigeberSig,
+          }),
         ])
+        expect(ergebnis.map((g) => g.device_id)).toEqual(['alt', 'freigeber', 'neu'])
         expect(warnungen).toContainEqual({
-          userId: 4007,
-          typ: 'freigabe_unbestaetigt',
+          userId: 4017,
+          typ: 'neues_geraet',
           geraete: ['neu'],
         })
+      })
+    })
+
+    it('sperrt konto_neustart für das eigene Konto fail-closed mit Warnung', async () => {
+      const EIGEN = 10
+      setzeAngemeldetesKonto(EIGEN)
+      await vertrauteGeraete(EIGEN, [geraet('eigen-alt', 'pk-alt')])
+      await mitWarnungen(async (warnungen) => {
+        const ergebnis = await vertrauteGeraete(EIGEN, [geraet('fremd-neu', 'pk-neu')])
+        expect(ergebnis).toEqual([])
+        expect(warnungen).toEqual([{ userId: EIGEN, typ: 'konto_neustart', geraete: ['fremd-neu'] }])
       })
     })
 

@@ -106,7 +106,7 @@ describe('SmartcardWalletModal Component', () => {
     erkannterCode!(JSON.stringify({
       v: 2,
       sid: 'a1b2c3d4e5f67890',
-      pk: 'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA0abcdef1234567890',
+      pk: 'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA0abcdef123456789',
       p: 'authorize',
       uid: 1,
       rt: 'aufloese-token-aus-dem-qr-code',
@@ -122,7 +122,7 @@ describe('SmartcardWalletModal Component', () => {
   })
 
   it('holt bei einem kurzen v3-Code den Schluessel nach und loest auf', async () => {
-    const schluessel = 'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA0abcdef1234567890'
+    const schluessel = 'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA0abcdef123456789'
     const fp = await fingerprintPublicKey(schluessel)
     vi.mocked(fetchDeviceAuthPublicKey).mockResolvedValue({ public_key: schluessel, purpose: 'authorize' })
     vi.mocked(resolveDeviceAuthSession).mockResolvedValue({ success: true })
@@ -162,7 +162,8 @@ describe('SmartcardWalletModal Component', () => {
       'a1b2c3d4e5f67890',
       'authorize',
       'aufloese-token-aus-dem-qr-code',
-      'passtnie1',
+      'passtnie_0123456789abc',
+      'secret_0123456789abcdef',
     ))
 
     await waitFor(() => {
@@ -199,7 +200,7 @@ describe('SmartcardWalletModal Component', () => {
   })
 
   it('fragt bei Stufe-2-Entsperrung (unlock) ohne aktive Biometrie das Master-Passwort ab und überträgt den Schlüssel', async () => {
-    const schluessel = 'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA0abcdef1234567890'
+    const schluessel = 'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA0abcdef123456789'
     const fp = await fingerprintPublicKey(schluessel)
     const deriveWalletUnlockPayload = vi.fn().mockResolvedValue({
       keyBase64: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
@@ -255,7 +256,7 @@ describe('SmartcardWalletModal Component', () => {
   })
 
   it('fragt bei unbestätigtem Smartphone das Master-Passwort ab, um Smartphone und Zielgerät zu autorisieren', async () => {
-    const schluessel = 'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA0abcdef1234567890'
+    const schluessel = 'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA0abcdef123456789'
     const fp = await fingerprintPublicKey(schluessel)
     const unlockMock = vi.fn().mockResolvedValue(true)
     const deriveWalletUnlockPayload = vi.fn().mockResolvedValue({
@@ -311,7 +312,7 @@ describe('SmartcardWalletModal Component', () => {
   })
 
   it('meldet Server-Mismatch, wenn die Sitzung auf dem Server nicht gefunden wird (404)', async () => {
-    const schluessel = 'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA0abcdef1234567890'
+    const schluessel = 'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA0abcdef123456789'
     const fp = await fingerprintPublicKey(schluessel)
 
     const notFoundErr: any = new Error('Not found')

@@ -18,7 +18,7 @@ from schemas.note import (
     NoteResponse,
     NoteUpdate,
 )
-from services.notes_service import NotesService
+from services.notes_service import NotesConflictError, NotesService
 from services.panel_settings_service import PanelSettingsService
 
 router = APIRouter(prefix="/api/notes", tags=["notes"])
@@ -74,7 +74,7 @@ def put_kontoschluessel(
     """Setzt den Eintrag als naechsten Stand, unterschrieben von einem eigenen Geraet."""
     try:
         stand = NotesService.kontoschluessel_setzen(
-            db, user, req.abdruck, req.stand, req.geraet, req.signatur
+            db, user, req.abdruck, req.stand, req.geraet, req.signatur, envelope=req.envelope
         )
     except PermissionError as e:
         raise HTTPException(status_code=403, detail=str(e))
@@ -208,7 +208,10 @@ def update_note(
             is_archived=req.is_archived,
             note_type=req.note_type,
             team_id=req.team_id,
+            expected_updated_at=req.expected_updated_at,
         )
+    except NotesConflictError as e:
+        raise HTTPException(status_code=409, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 

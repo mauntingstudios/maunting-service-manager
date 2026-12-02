@@ -405,4 +405,30 @@ describe('ServerIncidentNotifier — Chat über den Hub', () => {
     expect(nachrichtenStore.chime).not.toHaveBeenCalled()
     expect(sendeGeraeteBenachrichtigung).not.toHaveBeenCalled()
   })
+
+  it('zeigt E2EE-Terminerinnerungen niemals als rohes sv-cal-v1-Chiffrat an', async () => {
+    useAuthStore.setState({
+      isAuthenticated: true,
+      user: { id: 5, username: 'alice', device_notifications: true } as any,
+    })
+    vi.mocked(api).mockImplementation(async (pfad: string) => {
+      if (pfad === '/calendar/due-reminders') {
+        return [
+          {
+            event_id: 'ev-enc-1',
+            title: 'sv-cal-v1:ungueltiges-chiffrat',
+            start: '02.12.2026 18:00',
+            location: '',
+            time_hint: 'in 1 Stunde',
+            key: '5_ev-enc-1_24h',
+          },
+        ] as any
+      }
+      return [] as any
+    })
+    render(<ServerIncidentNotifier />)
+    await waitFor(() => expect(sendeGeraeteBenachrichtigung).toHaveBeenCalled())
+    const callArg = vi.mocked(sendeGeraeteBenachrichtigung).mock.calls.at(-1)?.[0]
+    expect(callArg?.text).not.toContain('sv-cal-v1:')
+  })
 })

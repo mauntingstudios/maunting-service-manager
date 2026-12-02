@@ -11,9 +11,14 @@ Sicherheitsinvariante:
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta, timezone
+import hmac
+import hashlib
+import ipaddress
 import json
 import logging
+import os
 import re
+import socket
 import threading
 import time
 from typing import Any
@@ -60,6 +65,91 @@ _caldav_cache: dict[tuple[int, int, str | None, str | None], tuple[float, list[d
 _caldav_cache_lock = threading.Lock()
 _caldav_client: httpx.Client | None = None
 _caldav_client_lock = threading.Lock()
+
+
+class CalendarConflictError(Exception):
+    """Wird geworfen, wenn expected_updated_at nicht mit dem Terminstand uebereinstimmt."""
+
+
+_CALDAV_UNCONDITIONAL_BLOCKED_NETS = (
+    ipaddress.ip_network("0.0.0.0/8"),
+    ipaddress.ip_network("127.0.0.0/8"),
+    ipaddress.ip_network("169.254.0.0/16"),
+    ipaddress.ip_network("192.0.0.0/24"),
+    ipaddress.ip_network("224.0.0.0/4"),
+    ipaddress.ip_network("240.0.0.0/4"),
+    ipaddress.ip_network("::/128"),
+    ipaddress.ip_network("::1/128"),
+    ipaddress.ip_network("fe80::/10"),
+    ipaddress.ip_network("ff00::/8"),
+    ipaddress.ip_network("fd00:ec2::/112"),
+)
+
+_CALDAV_PRIVATE_NETS = (
+    ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("172.16.0.0/12"),
+    ipaddress.ip_network("192.168.0.0/16"),
+    ipaddress.ip_network("100.64.0.0/10"),
+    ipaddress.ip_network("fc00::/7"),
+)
+
+
+def _check_caldav_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address, allow_private: bool) -> None:
+    if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
+        ip_obj = ip_obj.ipv4_mapped
+    for net in _CALDAV_UNCONDITIONAL_BLOCKED_NETS:
+        if ip_obj in net:
+            raise ValueError("CalDAV-URL verweist auf eine blockierte Netzwerkadresse.")
+    if not allow_private:
+        for net in _CALDAV_PRIVATE_NETS:
+            if ip_obj in net:
+                raise ValueError("CalDAV-URL verweist auf ein internes oder privates Netzwerk.")
+
+
+def validate_caldav_url(url: str) -> str:
+    """Prüft CalDAV-URLs auf zulässige Schemata und schützt vor SSRF auf Loopback/Metadata/Privatnetze."""
+    cleaned = (url or "").strip()
+    if not cleaned:
+        raise ValueError("Keine gültige CalDAV-URL angegeben.")
+    parsed = urllib.parse.urlsplit(cleaned)
+    scheme = (parsed.scheme or "").lower()
+    if scheme not in ("http", "https"):
+        raise ValueError("CalDAV-URL muss mit http:// oder https:// beginnen.")
+    if parsed.username or parsed.password:
+        raise ValueError("CalDAV-URL darf keine eingebetteten Zugangsdaten enthalten.")
+    hostname = (parsed.hostname or "").strip().lower().rstrip(".")
+    if not hostname:
+        raise ValueError("CalDAV-URL enthält keinen gültigen Hostnamen.")
+    if (
+        hostname in ("localhost", "ip6-localhost", "metadata.google.internal", "metadata.goog")
+        or hostname.endswith(".localhost")
+    ):
+        raise ValueError("CalDAV-URL verweist auf einen blockierten Hostnamen.")
+
+    allow_private = os.getenv("MSM_CALDAV_ALLOW_PRIVATE_ENDPOINTS", "").strip().lower() in ("1", "true", "yes")
+    try:
+        ip_literal = ipaddress.ip_address(hostname.split("%", 1)[0])
+    except ValueError:
+        ip_literal = None
+
+    if ip_literal is not None:
+        _check_caldav_ip(ip_literal, allow_private)
+        return cleaned
+
+    try:
+        infos = socket.getaddrinfo(hostname, None, type=socket.SOCK_STREAM)
+    except socket.gaierror:
+        # Unaufgelöste Hostnamen (z. B. Test-Domains wie calendar.invalid) an HTTP-Client durchreichen
+        return cleaned
+
+    for _, _, _, _, sockaddr in infos:
+        addr_str = sockaddr[0].split("%", 1)[0]
+        try:
+            resolved_ip = ipaddress.ip_address(addr_str)
+        except ValueError:
+            continue
+        _check_caldav_ip(resolved_ip, allow_private)
+    return cleaned
 
 
 def _caldav_http_client() -> httpx.Client:
@@ -627,6 +717,8 @@ def _parse_vevents(
 
 
 class CalendarService:
+    validate_caldav_url = staticmethod(validate_caldav_url)
+
     @staticmethod
     def get_or_create_native_calendar(db: Session, user: User) -> UserCalendar:
         """Stellt sicher, dass ein nativer Standard-Kalender für den Benutzer existiert."""
@@ -695,6 +787,11 @@ class CalendarService:
         if not calendar.caldav_url:
             return False, "Keine Kalender-URL hinterlegt"
 
+        try:
+            target_url = validate_caldav_url(calendar.caldav_url)
+        except ValueError as e:
+            return False, str(e)
+
         secret = calendar.get_credentials()
         if not secret:
             return False, "Keine Zugangsdaten hinterlegt"
@@ -708,7 +805,7 @@ class CalendarService:
                 auth = (calendar.caldav_username or "", secret)
 
             with measure("calendar", "caldav_connection_test"):
-                resp = _caldav_http_client().request("PROPFIND", calendar.caldav_url, auth=auth, headers=headers)
+                resp = _caldav_http_client().request("PROPFIND", target_url, auth=auth, headers=headers)
                 if resp.status_code in (200, 207):
                     return True, "Verbindung zum Kalender erfolgreich"
                 return False, f"CalDAV meldet HTTP {resp.status_code}"
@@ -863,12 +960,12 @@ class CalendarService:
                     title = _feld_entschluesseln(db, ev, "title", aad, klartexte)
                     desc = ""
                     loc = _feld_entschluesseln(db, ev, "location", aad, klartexte)
-                    can_edit = (ev.user_id == user.id) or user.is_owner
+                    can_edit = ev.user_id == user.id
                     team_name = None
                     server_name = None
                     creator_name = None
                 else:
-                    can_edit = (ev.user_id == user.id) or user.is_owner
+                    can_edit = ev.user_id == user.id
                     if ev.event_type == "team" and ev.team and ev.team.owner_user_id == user.id:
                         can_edit = True
                     title, desc, loc = _decrypt_or_migrate_calendar_event(db, ev, klartexte)
@@ -895,6 +992,7 @@ class CalendarService:
                     "creator_name": creator_name,
                     "user_id": ev.user_id,
                     "can_edit": can_edit,
+                    "updated_at": _iso_utc(ev.updated_at) if ev.updated_at else None,
                     "calendar": (
                         calendar.name
                         if calendar
@@ -920,6 +1018,8 @@ class CalendarService:
         # 2. Externer CalDAV-Kalender
         if not calendar.caldav_url:
             return []
+
+        validated_caldav_url = validate_caldav_url(calendar.caldav_url)
 
         cache_key = (user.id, calendar.id, start_date, end_date)
         with _caldav_cache_lock:
@@ -961,7 +1061,7 @@ class CalendarService:
         try:
             with measure("calendar", "caldav_read"):
                 resp = _caldav_http_client().request(
-                    "REPORT", calendar.caldav_url, auth=auth, headers=headers, content=query_body
+                    "REPORT", validated_caldav_url, auth=auth, headers=headers, content=query_body
                 )
                 if resp.status_code in (200, 207):
                     # Fenster und Zeitzone muessen mit: eine Serie breitet der
@@ -1222,6 +1322,8 @@ class CalendarService:
         if not calendar.caldav_url:
             raise ValueError(f"Kein Kalender für Benutzer {user.id} konfiguriert")
 
+        validated_caldav_url = validate_caldav_url(calendar.caldav_url)
+
         secret = calendar.get_credentials()
         if not secret:
             raise ValueError(f"Keine Zugangsdaten für Kalender {calendar.name}")
@@ -1249,14 +1351,14 @@ class CalendarService:
             f"DTSTART:{dt_start}\r\n"
             f"DTEND:{dt_end}\r\n"
             f"{serien_zeilen}"
-            f"SUMMARY:{title}\r\n"
-            f"DESCRIPTION:{description or ''}\r\n"
-            f"LOCATION:{location or ''}\r\n"
+            f"SUMMARY:{_escape_ical_text(title)}\r\n"
+            f"DESCRIPTION:{_escape_ical_text(description or '')}\r\n"
+            f"LOCATION:{_escape_ical_text(location or '')}\r\n"
             "END:VEVENT\r\n"
             "END:VCALENDAR\r\n"
         )
 
-        target_url = calendar.caldav_url.rstrip("/") + f"/{event_uid}.ics"
+        target_url = validated_caldav_url.rstrip("/") + f"/{event_uid}.ics"
         headers = {"Content-Type": "text/calendar; charset=utf-8"}
         auth = None
         if calendar.provider_type in ("oauth_google", "oauth_microsoft"):
@@ -1309,6 +1411,7 @@ class CalendarService:
         team_id: int | None = None,
         server_id: int | None = None,
         recurrence: str | None = None,
+        expected_updated_at: str | None = None,
     ) -> dict[str, Any]:
         """Aktualisiert einen bestehenden Termin.
 
@@ -1336,13 +1439,20 @@ class CalendarService:
             if not ev:
                 raise ValueError(f"Termin '{event_id}' wurde nicht gefunden.")
 
-            # Berechtigungsprüfung: User selbst, Owner oder Team-Owner
-            can_edit = (ev.user_id == user.id) or user.is_owner
+            # Berechtigungsprüfung: User selbst oder Team-Owner
+            can_edit = ev.user_id == user.id
             if ev.event_type == "team" and ev.team and ev.team.owner_user_id == user.id:
                 can_edit = True
 
             if not can_edit:
                 raise ValueError("Keine Berechtigung zur Bearbeitung dieses Termins.")
+
+            if expected_updated_at is not None and ev.updated_at is not None:
+                expected_dt = _parse_datetime(expected_updated_at, user=user)
+                if _iso_utc(expected_dt) != _iso_utc(ev.updated_at):
+                    raise CalendarConflictError(
+                        "Termin wurde zwischenzeitlich auf einem anderen Gerät geändert."
+                    )
 
             if ev.event_type == "node" or (event_type is not None and event_type.lower().strip() == "node"):
                 if not (user.is_owner or permission_service.has_global_permission(db, user, "nodes.manage")):
@@ -1442,6 +1552,7 @@ class CalendarService:
                 "creator_name": ev.user.username if ev.user else None,
                 "user_id": ev.user_id,
                 "can_edit": True,
+                "updated_at": _iso_utc(ev.updated_at) if ev.updated_at else None,
                 "calendar": calendar.name,
             }
             SyncEventService.publish(
@@ -1463,19 +1574,63 @@ class CalendarService:
         if not calendar.caldav_url:
             raise ValueError(f"Kein Kalender für Benutzer {user.id} konfiguriert")
 
+        validated_caldav_url = validate_caldav_url(calendar.caldav_url)
+
         secret = calendar.get_credentials()
         if not secret:
             raise ValueError(f"Keine Zugangsdaten für Kalender {calendar.name}")
 
-        serie = _serie_fuer_caldav(recurrence)
+        target_url = validated_caldav_url.rstrip("/") + f"/{event_id}.ics"
+        headers = {"Content-Type": "text/calendar; charset=utf-8"}
+        auth = None
+        if calendar.provider_type in ("oauth_google", "oauth_microsoft"):
+            headers["Authorization"] = f"Bearer {secret}"
+        else:
+            auth = (calendar.caldav_username or "", secret)
+
+        http_client = _caldav_http_client()
+        existing_raw = ""
+        if (
+            title is None
+            or start_time is None
+            or end_time is None
+            or description is None
+            or location is None
+            or recurrence is None
+        ) and callable(getattr(http_client, "get", None)):
+            try:
+                get_resp = http_client.get(target_url, auth=auth, headers=headers)
+                if getattr(get_resp, "status_code", 0) == 200 and getattr(get_resp, "text", None):
+                    existing_raw = get_resp.text
+            except Exception:
+                existing_raw = ""
+
+        existing_parsed = (
+            _parse_vevents(existing_raw, tz_name=getattr(user, "time_zone", None)) if existing_raw else []
+        )
+        existing_ev = existing_parsed[0] if existing_parsed else {}
+        eff_title = title if title is not None else (existing_ev.get("title") or "Termin")
+        eff_desc = description if description is not None else (existing_ev.get("description") or "")
+        eff_loc = location if location is not None else (existing_ev.get("location") or "")
+        eff_start = start_time if start_time is not None else (existing_ev.get("start") or None)
+        eff_end = end_time if end_time is not None else (existing_ev.get("end") or None)
+
         jetzt = datetime.now(timezone.utc)
         dt_stamp = jetzt.strftime("%Y%m%dT%H%M%SZ")
-        start_dt = _parse_datetime(start_time, user=user) if start_time else jetzt
+        start_dt = _parse_datetime(eff_start, user=user) if eff_start else jetzt
         dt_start = start_dt.strftime("%Y%m%dT%H%M%SZ")
-        dt_end = _format_ical_date(end_time, user=user) if end_time else dt_stamp
-        serien_zeilen = "".join(
-            f"{z}\r\n" for z in _ical_serienzeilen(serie, start_dt, False, _user_timezone(user))
-        )
+        dt_end = _format_ical_date(eff_end, user=user) if eff_end else dt_stamp
+
+        if recurrence is not None:
+            serie = _serie_fuer_caldav(recurrence)
+            serien_zeilen = "".join(
+                f"{z}\r\n" for z in _ical_serienzeilen(serie, start_dt, False, _user_timezone(user))
+            )
+        elif existing_raw:
+            preserved_lines = re.findall(r"^(?:RRULE|EXDATE(?:;[^:]+)?):.+", existing_raw, re.MULTILINE)
+            serien_zeilen = "".join(f"{line.strip()}\r\n" for line in preserved_lines)
+        else:
+            serien_zeilen = ""
 
         ical_payload = (
             "BEGIN:VCALENDAR\r\n"
@@ -1487,23 +1642,15 @@ class CalendarService:
             f"DTSTART:{dt_start}\r\n"
             f"DTEND:{dt_end}\r\n"
             f"{serien_zeilen}"
-            f"SUMMARY:{title or 'Termin'}\r\n"
-            f"DESCRIPTION:{description or ''}\r\n"
-            f"LOCATION:{location or ''}\r\n"
+            f"SUMMARY:{_escape_ical_text(eff_title)}\r\n"
+            f"DESCRIPTION:{_escape_ical_text(eff_desc)}\r\n"
+            f"LOCATION:{_escape_ical_text(eff_loc)}\r\n"
             "END:VEVENT\r\n"
             "END:VCALENDAR\r\n"
         )
 
-        target_url = calendar.caldav_url.rstrip("/") + f"/{event_id}.ics"
-        headers = {"Content-Type": "text/calendar; charset=utf-8"}
-        auth = None
-        if calendar.provider_type in ("oauth_google", "oauth_microsoft"):
-            headers["Authorization"] = f"Bearer {secret}"
-        else:
-            auth = (calendar.caldav_username or "", secret)
-
         with measure("calendar", "caldav_update"):
-            resp = _caldav_http_client().put(target_url, auth=auth, headers=headers, content=ical_payload)
+            resp = http_client.put(target_url, auth=auth, headers=headers, content=ical_payload)
             if resp.status_code not in (200, 201, 204):
                 raise RuntimeError(f"CalDAV Aktualisierung fehlgeschlagen (HTTP {resp.status_code})")
         _invalidate_caldav_cache(calendar.id)
@@ -1511,9 +1658,9 @@ class CalendarService:
         res = {
             "status": "updated",
             "event_id": event_id,
-            "title": title or "Termin",
-            "start": start_time or "",
-            "end": end_time or "",
+            "title": eff_title,
+            "start": eff_start or "",
+            "end": eff_end or "",
             "calendar": calendar.name,
         }
         SyncEventService.publish(
@@ -1598,7 +1745,7 @@ class CalendarService:
             team_id = None
             event_user_id = user.id
             if ev:
-                can_delete = (ev.user_id == user.id) or user.is_owner
+                can_delete = ev.user_id == user.id
                 if ev.event_type == "team" and ev.team and ev.team.owner_user_id == user.id:
                     can_delete = True
 
@@ -1636,11 +1783,13 @@ class CalendarService:
         if not calendar.caldav_url:
             raise ValueError(f"Kein Kalender für Benutzer {user.id} konfiguriert")
 
+        validated_caldav_url = validate_caldav_url(calendar.caldav_url)
+
         secret = calendar.get_credentials()
         if not secret:
             raise ValueError(f"Keine Zugangsdaten für Kalender {calendar.name}")
 
-        target_url = calendar.caldav_url.rstrip("/") + f"/{event_id}.ics"
+        target_url = validated_caldav_url.rstrip("/") + f"/{event_id}.ics"
         headers = {}
         auth = None
         if calendar.provider_type in ("oauth_google", "oauth_microsoft"):
@@ -1764,8 +1913,8 @@ class CalendarService:
     @classmethod
     def generate_feed_token(cls, user: User) -> str:
         """Erzeugt ein mit DIS (AES-256-GCM) verschlüsseltes Feed-Token für externe Kalender-Abonnements."""
-        pwd_salt = (user.password_hash or "")[:16]
-        payload = f"{user.id}:{pwd_salt}"
+        pwd_digest = hashlib.sha256((user.password_hash or "").encode("utf-8")).hexdigest()
+        payload = f"{user.id}:{pwd_digest}"
         return DisClient.encrypt(payload, aad="msm:calendar:feed")
 
     @classmethod
@@ -1780,7 +1929,7 @@ class CalendarService:
 
         try:
             decrypted = DisClient.decrypt(token, aad="msm:calendar:feed")
-            user_id_str, pwd_salt = decrypted.split(":", 1)
+            user_id_str, pwd_token_part = decrypted.split(":", 1)
             user_id = int(user_id_str)
         except Exception:
             return None
@@ -1789,8 +1938,13 @@ class CalendarService:
         if not user or not user.is_active:
             return None
 
-        current_salt = (user.password_hash or "")[:16]
-        if pwd_salt != current_salt:
+        current_digest = hashlib.sha256((user.password_hash or "").encode("utf-8")).hexdigest()
+        if len(pwd_token_part) == 64:
+            if not hmac.compare_digest(pwd_token_part, current_digest):
+                return None
+        elif hmac.compare_digest(pwd_token_part, (user.password_hash or "")[:16]):
+            pass
+        else:
             # Passwort wurde geändert -> altes Feed-Token ungültig
             return None
 

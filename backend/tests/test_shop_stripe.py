@@ -735,3 +735,305 @@ class TestStripeHardening:
         stats = client.get("/api/shop/admin/stats", cookies=owner_cookies)
         assert stats.status_code == 200, stats.text
         assert stats.json()["paid_gross_cents"] >= order["gross_cents"] + 699
+
+    def test_checkout_fails_closed_on_stripe_error_and_detects_coupon_drift(
+        self,
+        client: TestClient,
+        db: Session,
+        owner_cookies: dict,
+        csrf_token: str,
+        user_cookies: dict,
+        user_csrf_token: str,
+        monkeypatch,
+    ):
+        from models import ShopCoupon
+
+        _configure()
+        plan = _plan(client, owner_cookies, csrf_token)
+        c_res = client.post(
+            "/api/shop/coupons",
+            cookies=owner_cookies,
+            headers={"X-CSRF-Token": csrf_token},
+            json={
+                "code": "DRIFT10",
+                "name": "Drift 10",
+                "discount_type": "percent",
+                "discount_value": 10,
+            },
+        )
+        assert c_res.status_code == 200
+        order_res = client.post(
+            "/api/shop/orders",
+            cookies=user_cookies,
+            headers={"X-CSRF-Token": user_csrf_token},
+            json={"plan_id": plan["id"], "months": 1, "coupon_code": "DRIFT10"},
+        )
+        assert order_res.status_code == 200
+        order_id = order_res.json()["id"]
+
+        # 1. Bestehende Session cs_ darf bei transientem StripeError KEINE zweite Session anlegen
+        row = db.query(ShopOrder).filter(ShopOrder.id == order_id).one()
+        row.payment_provider = "stripe"
+        row.payment_reference = "cs_existing_1"
+        db.commit()
+
+        monkeypatch.setattr(
+            stripe_service,
+            "get_checkout_session",
+            lambda _sid: (_ for _ in ()).throw(stripe_service.StripeError("Netzwerkfehler")),
+        )
+        r_fail = client.post(
+            f"/api/shop/orders/{order_id}/checkout",
+            cookies=user_cookies,
+            headers={"X-CSRF-Token": user_csrf_token},
+        )
+        assert r_fail.status_code == 502
+
+        # 2. Gutschein-Rabatt hat sich seit Bestellungsanlage geaendert -> 409
+        row.payment_reference = None
+        coupon = db.query(ShopCoupon).filter(ShopCoupon.code == "DRIFT10").one()
+        coupon.discount_value = 50
+        db.commit()
+
+        r_drift = client.post(
+            f"/api/shop/orders/{order_id}/checkout",
+            cookies=user_cookies,
+            headers={"X-CSRF-Token": user_csrf_token},
+        )
+        assert r_drift.status_code == 409
+
+    def test_duplicate_pi_refund_webhook_does_not_revoke_legitimate_paid_order(
+        self,
+        client: TestClient,
+        db: Session,
+        owner_cookies: dict,
+        csrf_token: str,
+        user_cookies: dict,
+        user_csrf_token: str,
+        monkeypatch,
+    ):
+        _configure()
+        plan = _plan(client, owner_cookies, csrf_token)
+        order = _order(client, user_cookies, user_csrf_token, plan["id"])
+
+        # Primaere Zahlung abgeschlossen
+        p1 = json.dumps(
+            _event(order["id"], event_id="evt_legit_1")
+        ).encode()
+        assert (
+            client.post(
+                "/api/shop/stripe/webhook",
+                content=p1,
+                headers={"Stripe-Signature": _sign(p1)},
+            ).status_code
+            == 200
+        )
+
+        # Zweite Doppelzahlung fuer dieselbe Bestellung loest Auto-Refund auf dup_pi aus
+        monkeypatch.setattr(
+            stripe_service,
+            "create_refund",
+            lambda *_a, **_kw: {"id": "re_dup_1"},
+        )
+        p_dup = json.dumps(
+            {
+                "id": "evt_dup_2",
+                "type": "checkout.session.completed",
+                "data": {
+                    "object": {
+                        "id": "cs_dup_2",
+                        "payment_status": "paid",
+                        "payment_intent": "pi_duplicate_99",
+                        "metadata": {"order_id": str(order["id"])},
+                    }
+                },
+            }
+        ).encode()
+        assert (
+            client.post(
+                "/api/shop/stripe/webhook",
+                content=p_dup,
+                headers={"Stripe-Signature": _sign(p_dup)},
+            ).status_code
+            == 200
+        )
+
+        # Spaetere charge.refunded-Meldung fuer die erstattete Doppelzahlung darf Order NICHT auf refunded setzen
+        p_ref = json.dumps(
+            {
+                "id": "evt_dup_refund_3",
+                "type": "charge.refunded",
+                "data": {
+                    "object": {
+                        "id": "ch_dup_99",
+                        "payment_intent": "pi_duplicate_99",
+                        "amount": order["gross_cents"],
+                        "amount_refunded": order["gross_cents"],
+                        "refunded": True,
+                        "metadata": {"order_id": str(order["id"])},
+                    }
+                },
+            }
+        ).encode()
+        res_ref = client.post(
+            "/api/shop/stripe/webhook",
+            content=p_ref,
+            headers={"Stripe-Signature": _sign(p_ref)},
+        )
+        assert res_ref.status_code == 200
+        db.expire_all()
+        assert db.query(ShopOrder).filter(ShopOrder.id == order["id"]).one().status == "paid"
+
+    def test_renewal_invoice_creation_is_idempotent_under_integrity_conflict(
+        self,
+        db: Session,
+        client: TestClient,
+        owner_cookies: dict,
+        csrf_token: str,
+        user_cookies: dict,
+        user_csrf_token: str,
+        monkeypatch,
+    ):
+        from services import shop_invoice_service
+
+        _configure()
+        shop_seller_settings_service.update({
+            "name": "Maunting Test",
+            "street": "Str 1",
+            "postal_code": "12345",
+            "city": "Berlin",
+            "country": "DE",
+            "email": "re@example.invalid",
+            "vat_id": "DE123456789",
+            "small_business": False,
+        })
+        plan = _plan(client, owner_cookies, csrf_token)
+        order_res = client.post(
+            "/api/shop/orders",
+            cookies=user_cookies,
+            headers={"X-CSRF-Token": user_csrf_token},
+            json={
+                "plan_id": plan["id"],
+                "months": 1,
+                "buyer_name": "Max",
+                "buyer_street": "Str 1",
+                "buyer_postal_code": "12345",
+                "buyer_city": "Berlin",
+                "buyer_country": "DE",
+                "buyer_email": "max@example.invalid",
+            },
+        )
+        order = db.query(ShopOrder).filter(ShopOrder.id == order_res.json()["id"]).one()
+        inv_dict = {"id": "in_race_1", "amount_paid": 699}
+        first = shop_invoice_service.ensure_renewal_invoice_for_stripe_invoice(db, order, inv_dict)
+        db.commit()
+        assert first is not None
+
+        # Simuliere parallelen Konflikt beim zweiten Aufruf trotz leerer Vorpruefung
+        orig = shop_invoice_service._build_and_store_invoice
+
+        def _conflict(*_a, **_kw):
+            raise IntegrityError("INSERT", {}, Exception("uq_shop_invoices_stripe_invoice_id"))
+
+        monkeypatch.setattr(shop_invoice_service, "_build_and_store_invoice", _conflict)
+        recovered = shop_invoice_service.ensure_renewal_invoice_for_stripe_invoice(db, order, inv_dict)
+        monkeypatch.setattr(shop_invoice_service, "_build_and_store_invoice", orig)
+        assert recovered is not None and recovered.id == first.id
+
+    def test_expired_session_replaced_same_pi_no_refund_concurrent_flush_and_deferrals(
+        self,
+        db: Session,
+        client: TestClient,
+        owner_cookies: dict,
+        csrf_token: str,
+        user_cookies: dict,
+        user_csrf_token: str,
+        monkeypatch,
+    ):
+        """Abgelaufene Session wird neu angelegt; gleiches PI bei zweitem Webhook erstattet nicht; Race beim Order-Flush liefert Bestand; Dispute/Refund out-of-order liefert 503."""
+        from services import shop_order_service
+
+        _configure()
+        plan = _plan(client, owner_cookies, csrf_token)
+
+        # 1. Abgelaufene Checkout-Session darf NICHT wiederverwendet werden
+        o_res = client.post(
+            "/api/shop/orders",
+            cookies=user_cookies,
+            headers={"X-CSRF-Token": user_csrf_token, "Idempotency-Key": "exp-sess-1"},
+            json={"plan_id": plan["id"], "months": 1},
+        )
+        assert o_res.status_code == 200
+        oid = o_res.json()["id"]
+        o_row = db.query(ShopOrder).filter(ShopOrder.id == oid).one()
+        o_row.payment_provider = "stripe"
+        o_row.payment_reference = "cs_expired_old"
+        db.commit()
+
+        created: list[int] = []
+        monkeypatch.setattr(stripe_service, "get_checkout_session", lambda _cs: {"id": _cs, "status": "expired"})
+        monkeypatch.setattr(
+            stripe_service,
+            "create_checkout_session",
+            lambda order, _item, **_kw: created.append(order.id) or ("cs_fresh_new", "https://checkout.stripe.com/c/pay/cs_fresh_new"),
+        )
+        chk = client.post(f"/api/shop/orders/{oid}/checkout", cookies=user_cookies, headers={"X-CSRF-Token": user_csrf_token})
+        assert chk.status_code == 200
+        assert chk.json()["checkout_url"].endswith("cs_fresh_new") and created == [oid]
+
+        # 2. Zweiter Webhook mit demselben payment_intent loest KEIN Auto-Refund aus
+        refunds: list[str] = []
+        monkeypatch.setattr(stripe_service, "create_refund", lambda pi, **_kw: refunds.append(pi) or {"id": "re_nope"})
+        p1 = json.dumps({
+            "id": "evt_same_pi_1",
+            "type": "checkout.session.completed",
+            "data": {"object": {"id": "cs_fresh_new", "payment_intent": "pi_same_ok", "payment_status": "paid", "currency": "eur", "amount_total": o_res.json()["gross_cents"], "metadata": {"order_id": str(oid)}}},
+        }).encode()
+        p2 = json.dumps({
+            "id": "evt_same_pi_2",
+            "type": "checkout.session.completed",
+            "data": {"object": {"id": "cs_fresh_new", "payment_intent": "pi_same_ok", "payment_status": "paid", "currency": "eur", "amount_total": o_res.json()["gross_cents"], "metadata": {"order_id": str(oid)}}},
+        }).encode()
+        with patch("services.server_provisioning_service.provision_server", lambda *_a, **_kw: 1), patch("services.server_dns_service.provision_server_subdomain"):
+            assert client.post("/api/shop/stripe/webhook", content=p1, headers={"Stripe-Signature": _sign(p1)}).status_code == 200
+            assert client.post("/api/shop/stripe/webhook", content=p2, headers={"Stripe-Signature": _sign(p2)}).status_code == 200
+        assert refunds == []
+
+        # 3. _flush_new_order_or_existing liefert bei IntegrityError bestehenden Datensatz
+        existing_row = db.query(ShopOrder).filter(ShopOrder.id == oid).one()
+        dup_order = ShopOrder(
+            number="MSM-2026-888111",
+            user_id=existing_row.user_id,
+            status="pending_payment",
+            currency="EUR",
+            billing_interval="month",
+            billing_mode="prepaid",
+            months=1,
+            net_cents=100,
+            tax_cents=19,
+            gross_cents=119,
+            idempotency_key="exp-sess-1",
+        )
+        winner = shop_order_service._flush_new_order_or_existing(
+            db, dup_order, user_id=existing_row.user_id, clean_idem="exp-sess-1"
+        )
+        assert winner is not None and winner.id == existing_row.id
+
+        # 4. Out-of-order charge.dispute.created, charge.dispute.closed & charge.refunded ohne Zielbestellung -> 503
+        for idx, typ in enumerate(("charge.dispute.created", "charge.dispute.closed", "charge.refunded")):
+            evt = json.dumps({
+                "id": f"evt_ooo_{idx}",
+                "type": typ,
+                "data": {"object": {"id": f"obj_{idx}", "payment_intent": "pi_unknown_future_1", "status": "lost", "refunded": True}},
+            }).encode()
+            assert client.post("/api/shop/stripe/webhook", content=evt, headers={"Stripe-Signature": _sign(evt)}).status_code == 503
+
+        # 5. subscription_create invoice.paid legt keine doppelte Verlaengerungsrechnung an
+        inv_cnt_before = db.query(ShopInvoice).filter(ShopInvoice.order_id == oid).count()
+        sub_create_evt = json.dumps({
+            "id": "evt_inv_sub_create",
+            "type": "invoice.paid",
+            "data": {"object": {"id": "in_first_create", "billing_reason": "subscription_create", "subscription": "sub_unknown_1", "amount_paid": o_res.json()["gross_cents"]}},
+        }).encode()
+        assert client.post("/api/shop/stripe/webhook", content=sub_create_evt, headers={"Stripe-Signature": _sign(sub_create_evt)}).status_code in (200, 503)
+        assert db.query(ShopInvoice).filter(ShopInvoice.order_id == oid).count() == inv_cnt_before

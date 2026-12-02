@@ -459,3 +459,256 @@ def test_external_fulfillment_hard_capacity_failure_auto_refunds_and_cancels(
     assert refund_calls and refund_calls[0]["pi"] == "pi_cap_fail_1"
     assert cancel_calls == ["sub_cap_fail_1"]
     assert refreshed.status == "refunded"
+
+
+def test_checkout_excludes_own_reservation_and_guards_multinode_unpinned_pool(
+    client: TestClient,
+    db: Session,
+    owner_cookies: dict,
+    csrf_token: str,
+    user_cookies: dict,
+    owner_user: User,
+    monkeypatch,
+) -> None:
+    """Eigene offene Bestellung zaehlt bei Checkout-Retry nicht doppelt; >1 Nodes pruefen den Gesamtpool."""
+    from services import stripe_service
+
+    stripe_settings_service.set_secret_key("sk_test_placeholder_not_real")
+    monkeypatch.setattr(settings, "host_reserved_ram_mb", 0)
+    monkeypatch.setattr(settings, "node_ram_headroom_mb", 1024)
+    node_a = Node(
+        name="pool-a",
+        host="198.51.100.31:8443",
+        auth_token_enc="tok",
+        status="online",
+        ram_total=5120,  # 5120 - 1024 headroom = 4096 MB frei
+        cpu_total=4.0,
+        disk_total=100 * 1024,
+        shop_enabled=True,
+        shop_surcharge_cents=0,
+    )
+    node_b = Node(
+        name="pool-b",
+        host="198.51.100.32:8443",
+        auth_token_enc="tok",
+        status="online",
+        ram_total=5120,  # 4096 MB frei -> Pool insgesamt 8192 MB frei
+        cpu_total=4.0,
+        disk_total=100 * 1024,
+        shop_enabled=True,
+        shop_surcharge_cents=0,
+    )
+    db.add_all([node_a, node_b])
+    db.commit()
+
+    plan = shop_catalog_service.create_plan(
+        db,
+        ShopPlanWrite(
+            game_type="palworld",
+            name=f"PoolPlan {uuid4().hex[:6]}",
+            price_cents=999,
+            currency="EUR",
+            billing_interval="month",
+            tax_rate_percent=19,
+            ram_included_mb=4096,
+            ram_max_mb=4096,
+            ram_step_mb=1024,
+            price_per_ram_step_cents=0,
+            cpu_included=2,
+            cpu_max=4,
+            cpu_step=1,
+            price_per_cpu_step_cents=0,
+            slots_included=8,
+            slots_max=32,
+            slots_step=1,
+            price_per_slot_step_cents=0,
+            node_id=None,
+            artwork_mode="none",
+            active=True,
+        ),
+        actor_id=owner_user.id,
+    )
+
+    monkeypatch.setattr(
+        stripe_service,
+        "create_checkout_session",
+        lambda order, item, **_kw: (f"cs_pool_{order.id}", f"https://stripe.test/{order.id}"),
+    )
+
+    # 1. Erste Bestellung + Checkout belegt 4096 MB des 8192-MB-Pools
+    o1 = client.post(
+        "/api/shop/orders",
+        json={"plan_id": plan.id, "ram_mb": 4096, "cpu": 2, "slots": 8, "months": 1},
+        cookies=user_cookies,
+        headers=_csrf_headers(user_cookies),
+    )
+    assert o1.status_code == 200, o1.text
+    r1 = client.post(
+        f"/api/shop/orders/{o1.json()['id']}/checkout",
+        cookies=user_cookies,
+        headers=_csrf_headers(user_cookies),
+    )
+    assert r1.status_code == 200, r1.text
+
+    # 2. Zweite Bestellung + Checkout belegt die verbleibenden 4096 MB im Pool
+    o2 = client.post(
+        "/api/shop/orders",
+        json={"plan_id": plan.id, "ram_mb": 4096, "cpu": 2, "slots": 8, "months": 1},
+        cookies=user_cookies,
+        headers=_csrf_headers(user_cookies),
+    )
+    assert o2.status_code == 200, o2.text
+    o2_id = o2.json()["id"]
+    r2 = client.post(
+        f"/api/shop/orders/{o2_id}/checkout",
+        cookies=user_cookies,
+        headers=_csrf_headers(user_cookies),
+    )
+    assert r2.status_code == 200, r2.text
+
+    # 3. Dritte Bestellung (4096 MB) sprengt den Multi-Node-Pool -> 409
+    o3 = client.post(
+        "/api/shop/orders",
+        json={"plan_id": plan.id, "ram_mb": 4096, "cpu": 2, "slots": 8, "months": 1},
+        cookies=user_cookies,
+        headers=_csrf_headers(user_cookies),
+    )
+    assert o3.status_code == 409, o3.text
+
+    # 4. Checkout-Retry auf o2 (bereits payment_provider="stripe", ohne session) darf o2 nicht doppelt zaehlen
+    o2_row = db.query(ShopOrder).filter(ShopOrder.id == o2_id).one()
+    o2_row.payment_reference = None
+    db.commit()
+    r_chk = client.post(
+        f"/api/shop/orders/{o2_id}/checkout",
+        cookies=user_cookies,
+        headers=_csrf_headers(user_cookies),
+    )
+    assert r_chk.status_code == 200, r_chk.text
+
+
+def test_overbooking_negative_origins_refund_error_non_capacity_and_cpu_exhaustion(
+    client: TestClient,
+    db: Session,
+    owner_cookies: dict,
+    csrf_token: str,
+    user_cookies: dict,
+    owner_user: User,
+    monkeypatch,
+) -> None:
+    """Negativfaelle: origin!='external', Verlaengerung, StripeError bei Auto-Refund, nicht-Kapazitaetsfehler und CPU-Erschoepfung."""
+    from services import node_placement_service, stripe_service
+
+    stripe_settings_service.set_secret_key("sk_test_placeholder_not_real")
+    monkeypatch.setattr(settings, "host_reserved_ram_mb", 0)
+    monkeypatch.setattr(settings, "node_ram_headroom_mb", 0)
+    node = Node(
+        name="neg-cap-node",
+        host="198.51.100.44:8443",
+        auth_token_enc="tok",
+        status="online",
+        ram_total=8192,
+        cpu_total=2.0,
+        disk_total=100 * 1024,
+        shop_enabled=True,
+        shop_surcharge_cents=0,
+    )
+    db.add(node)
+    db.commit()
+
+    plan = shop_catalog_service.create_plan(
+        db,
+        ShopPlanWrite(
+            game_type="palworld",
+            name=f"CapNeg {uuid4().hex[:6]}",
+            price_cents=999,
+            currency="EUR",
+            billing_interval="month",
+            tax_rate_percent=19,
+            ram_included_mb=2048,
+            ram_max_mb=8192,
+            ram_step_mb=1024,
+            price_per_ram_step_cents=0,
+            cpu_included=2,
+            cpu_max=4,
+            cpu_step=1,
+            price_per_cpu_step_cents=0,
+            slots_included=8,
+            slots_max=32,
+            slots_step=1,
+            price_per_slot_step_cents=0,
+            node_id=node.id,
+            artwork_mode="none",
+            active=True,
+        ),
+        actor_id=owner_user.id,
+    )
+
+    # 1. CPU-only Erschoepfung: erste Bestellung reserviert 2.0 CPU -> zweite mit 2.0 CPU scheitert mit insufficient_node_cpu
+    o1 = client.post(
+        "/api/shop/orders",
+        json={"plan_id": plan.id, "ram_mb": 2048, "cpu": 2, "slots": 8, "months": 1},
+        cookies=user_cookies,
+        headers=_csrf_headers(user_cookies),
+    )
+    assert o1.status_code == 200
+    monkeypatch.setattr(
+        stripe_service,
+        "create_checkout_session",
+        lambda order, _item, **_kw: (f"cs_cpu_{order.id}", "https://stripe.test/cpu"),
+    )
+    assert (
+        client.post(
+            f"/api/shop/orders/{o1.json()['id']}/checkout",
+            cookies=user_cookies,
+            headers=_csrf_headers(user_cookies),
+        ).status_code
+        == 200
+    )
+    cap_eval = node_placement_service.evaluate_node_capacity(db, node, ram_mb=2048, cpu_percent=200)
+    assert not cap_eval.fits and cap_eval.reason == "insufficient_node_cpu"
+
+    # Stornierte Bestellung gibt Reservierung sofort wieder frei
+    db.query(ShopOrder).filter(ShopOrder.id == o1.json()["id"]).one().status = "cancelled"
+    db.commit()
+    assert node_placement_service.evaluate_node_capacity(db, node, ram_mb=2048, cpu_percent=200).fits
+
+    # 2. Hard-Capacity mit origin="system" (nicht "external") -> KEIN Auto-Refund; non-capacity ebenfalls KEIN Auto-Refund
+    refund_calls: list[str] = []
+    monkeypatch.setattr(stripe_service, "create_refund", lambda pi, **_kw: refund_calls.append(pi) or {"id": "re_x"})
+    o2 = client.post(
+        "/api/shop/orders",
+        json={"plan_id": plan.id, "ram_mb": 2048, "cpu": 2, "slots": 8, "months": 1},
+        cookies=user_cookies,
+        headers=_csrf_headers(user_cookies),
+    ).json()
+    o2_row = db.query(ShopOrder).filter(ShopOrder.id == o2["id"]).one()
+    shop_order_service.apply_payment(db, o2_row, provider="stripe", reference="pi_nocap_sys", origin="external")
+    db.commit()
+
+    def _hard_cap_fail(*_a, **_kw):
+        raise HTTPException(status_code=409, detail={"code": "insufficient_node_ram"})
+
+    monkeypatch.setattr("services.server_provisioning_service.provision_server", _hard_cap_fail)
+    shop_fulfillment_service.sync_order_entitlements(db, o2["id"], origin="system")
+    assert refund_calls == []
+
+    # Nicht-Kapazitaetsfehler (500) selbst bei origin="external" -> KEIN Auto-Refund
+    def _generic_500(*_a, **_kw):
+        raise HTTPException(status_code=500, detail="agent timeout")
+
+    monkeypatch.setattr("services.server_provisioning_service.provision_server", _generic_500)
+    shop_fulfillment_service.sync_order_entitlements(db, o2["id"], origin="external")
+    assert refund_calls == []
+
+    # 3. Hard-Capacity + origin="external", aber create_refund wirft StripeError -> faengt sauber ab, Order bleibt paid
+    monkeypatch.setattr("services.server_provisioning_service.provision_server", _hard_cap_fail)
+    monkeypatch.setattr(
+        stripe_service,
+        "create_refund",
+        lambda *_a, **_kw: (_ for _ in ()).throw(stripe_service.StripeError("refund api down", 502)),
+    )
+    shop_fulfillment_service.sync_order_entitlements(db, o2["id"], origin="external")
+    db.expire_all()
+    assert db.query(ShopOrder).filter(ShopOrder.id == o2["id"]).one().status == "paid"
+    assert db.query(ShopEntitlement).filter(ShopEntitlement.order_id == o2["id"]).one().provisioning_status == "failed"

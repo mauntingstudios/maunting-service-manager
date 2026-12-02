@@ -204,4 +204,31 @@ describe('TeamVaultView', () => {
     fireEvent.click(screen.getByRole('button', { name: i18n.t('teams.vaultAnkerNeuBestaetigenKnopf') }))
     await waitFor(() => expect(ankerBestaetigen).toHaveBeenCalledWith(42))
   })
+
+  it('bricht den Anker-Dialog sauber ab und bleibt nach false/Fehler weiter bedienbar', async () => {
+    const ankerBestaetigen = vi.fn().mockResolvedValueOnce(false).mockRejectedValueOnce(new Error('Netz weg'))
+    useTeamVaultStore.setState({
+      isInitialized: true,
+      isUnlocked: false,
+      error: i18n.t('teams.vaultAnkerKonflikt'),
+      anchorConflictFingerprint: 'DEAD-BEEF-9999',
+      ankerBestaetigen,
+    })
+    useVaultStore.setState({ isDeviceAuthorized: true })
+
+    render(<TeamVaultView team={mockTeam} />)
+
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('teams.vaultAnkerNeuBestaetigen') }))
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('common.cancel') }))
+    expect(ankerBestaetigen).not.toHaveBeenCalled()
+    expect(screen.getByText(/DEAD-BEEF-9999/)).toBeInTheDocument()
+
+    // false-Antwort laesst Dialog wieder schließen & Knopf bleibt bedienbar; auch Rejection blockiert nicht
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('teams.vaultAnkerNeuBestaetigen') }))
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('teams.vaultAnkerNeuBestaetigenKnopf') }))
+    await waitFor(() =>
+      expect(screen.queryByText(i18n.t('teams.vaultAnkerNeuBestaetigenHinweis'))).not.toBeInTheDocument(),
+    )
+    expect(screen.getByRole('button', { name: i18n.t('teams.vaultAnkerNeuBestaetigen') })).not.toBeDisabled()
+  })
 })

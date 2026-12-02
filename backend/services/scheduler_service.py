@@ -1508,7 +1508,8 @@ def _ensure_singra_dev_idle_job() -> None:
 
 def _run_shop_reconcile_sync() -> None:
     from database import SessionLocal
-    from models import ShopEntitlement, ShopOrder, User
+    from sqlalchemy import or_
+    from models import ShopEntitlement, ShopInvoice, ShopOrder, User
     from services import shop_reconciliation_service
 
     db = SessionLocal()
@@ -1530,10 +1531,46 @@ def _run_shop_reconcile_sync() -> None:
             )
             .first()
             is not None
+            or db.query(ShopOrder.id)
+            .filter(
+                ShopOrder.status == "paid",
+                ~db.query(ShopInvoice.id)
+                .filter(
+                    ShopInvoice.order_id == ShopOrder.id,
+                    ShopInvoice.type == "invoice",
+                )
+                .exists(),
+            )
+            .first()
+            is not None
+            or db.query(ShopOrder.id)
+            .filter(
+                ShopOrder.status == "paid",
+                ShopOrder.extend_subscription_id.is_(None),
+                ~db.query(ShopEntitlement.id)
+                .filter(ShopEntitlement.order_id == ShopOrder.id)
+                .exists(),
+            )
+            .first()
+            is not None
             or db.query(ShopEntitlement.id)
             .filter(
-                ShopEntitlement.status == "active",
-                ShopEntitlement.provisioning_status.in_(("pending", "failed")),
+                or_(
+                    ShopEntitlement.provisioning_status.is_(None),
+                    ShopEntitlement.provisioning_status != "purged",
+                ),
+                or_(
+                    (ShopEntitlement.status == "active")
+                    & or_(
+                        ShopEntitlement.provisioning_status.is_(None),
+                        ShopEntitlement.provisioning_status.in_(("pending", "failed")),
+                    ),
+                    ShopEntitlement.status.in_(("suspended", "revoked"))
+                    & (
+                        ShopEntitlement.provisioning_status.is_(None)
+                        | (ShopEntitlement.provisioning_status != ShopEntitlement.status)
+                    ),
+                ),
             )
             .first()
             is not None

@@ -22,6 +22,7 @@ interface PendingTarget {
   rt: string
   publicKeyBase64: string
   purpose: 'authorize' | 'unlock'
+  qs?: string
 }
 
 /**
@@ -152,9 +153,10 @@ export function SmartcardWalletModal({ isOpen, onClose }: SmartcardWalletModalPr
           bucketId: transfer.bucketId,
           bucketAuthToken: transfer.bucketAuthToken,
           keyBase64: transfer.keyBase64,
-          kdfVersion: useVaultStore.getState().kdfVersion,
+          kdfVersion: (useVaultStore as { getState?: () => { kdfVersion?: number } }).getState?.()?.kdfVersion ?? 1,
           authorizedBy: user?.username || 'Mobile Smartcard',
           timestamp: Date.now(),
+          ...(target.qs ? { qrSecret: target.qs } : {}),
         }
         const encryptedPayload = await encryptAuthPayload(target.publicKeyBase64, payloadData)
         await resolveDeviceAuthSession(target.sid, encryptedPayload, target.rt)
@@ -165,6 +167,7 @@ export function SmartcardWalletModal({ isOpen, onClose }: SmartcardWalletModalPr
           bucketId: transfer.bucketId,
           authorizedBy: user?.username || 'Mobile Smartcard',
           timestamp: Date.now(),
+          ...(target.qs ? { qrSecret: target.qs } : {}),
         }
         const encryptedPayload = await encryptAuthPayload(target.publicKeyBase64, payloadData)
         await resolveDeviceAuthSession(target.sid, encryptedPayload, target.rt)
@@ -219,8 +222,13 @@ export function SmartcardWalletModal({ isOpen, onClose }: SmartcardWalletModalPr
         if (parsed.v === 3) {
           try {
             const key = await fetchDeviceAuthPublicKey(parsed.sid, parsed.rt)
-            const abdruck = await fingerprintPublicKey(key.public_key)
-            if (abdruck !== parsed.fp || key.purpose !== parsed.p) {
+            let abdruck: string
+            try {
+              abdruck = await fingerprintPublicKey(key.public_key)
+            } catch {
+              abdruck = ''
+            }
+            if (!abdruck || abdruck !== parsed.fp || key.purpose !== parsed.p) {
               throw new Error(t('mss.card.qrKeyMismatch', 'Sicherheitswarnung: Der Schlüssel passt nicht zum QR-Code.'))
             }
             publicKeyBase64 = key.public_key
@@ -251,6 +259,7 @@ export function SmartcardWalletModal({ isOpen, onClose }: SmartcardWalletModalPr
           rt: parsed.rt,
           publicKeyBase64,
           purpose: parsed.p,
+          qs: parsed.v === 3 ? parsed.qs : undefined,
         }
 
         // Stufe 2 (Tresor entsperren): Biometrie oder Master-Passwort verlangen,
@@ -311,6 +320,7 @@ export function SmartcardWalletModal({ isOpen, onClose }: SmartcardWalletModalPr
           bucketId: currentBucket || null,
           authorizedBy: user?.username || 'Mobile Smartcard',
           timestamp: Date.now(),
+          ...(parsed.v === 3 && parsed.qs ? { qrSecret: parsed.qs } : {}),
         }
 
         const encryptedPayload = await encryptAuthPayload(publicKeyBase64, payloadData)

@@ -138,6 +138,10 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   },
 
   finishLogin: async (user) => {
+    const vorherKonto = get().user?.id
+    if (vorherKonto && vorherKonto !== user.id) {
+      runSessionCleanups()
+    }
     saveCachedUser(user)
     set({ user, isAuthenticated: true, isLoading: false })
     void zeitzoneNachziehen(user, get)

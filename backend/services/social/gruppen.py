@@ -14,6 +14,7 @@ from models import (
     ChatGroupConfig,
     ChatGroupInfo,
     ChatGroupMember,
+    E2eeChatKey,
 )
 from models.chat_group import generate_invite_code
 from services.sync_event_service import SyncEventService
@@ -243,13 +244,8 @@ class GruppenMixin:
         cls.trage_mitglied_aus(db, group_id, user.id)
         db.commit()
         cls._melde_an_alle(
-            db,
-            group_id,
-            {
-                "type": "chat_group_member_left",
-                "group_id": group_id,
-                "user_id": user.id,
-            },
+            db, group_id,
+            {"type": "chat_group_member_left", "group_id": group_id, "user_id": user.id, "key_rotation_required": True},
         )
         cls._aus_gruppenanruf_nehmen(db, group_id, user.id)
 
@@ -310,6 +306,11 @@ class GruppenMixin:
         was_owner = group.owner_user_id == user_id or (member is not None and member.role == "owner")
         if member:
             db.delete(member)
+            db.query(E2eeChatKey).filter(
+                E2eeChatKey.chat_type == "group",
+                E2eeChatKey.chat_id == group_id,
+                E2eeChatKey.user_id == user_id,
+            ).delete(synchronize_session=False)
             db.flush()
 
         remaining = (
@@ -477,6 +478,9 @@ class GruppenMixin:
             raise HTTPException(status_code=404, detail="Gruppe nicht gefunden.")
 
         db.delete(target_mem)
+        db.query(E2eeChatKey).filter_by(
+            chat_type="group", chat_id=group_id, user_id=target_user_id
+        ).delete(synchronize_session=False)
         # Im selben Commit: ein Rauswurf ohne neuen Code wäre genau der Zustand,
         # den diese Stelle beenden soll.
         group.invite_code = generate_invite_code()
@@ -485,23 +489,14 @@ class GruppenMixin:
         db.refresh(group)
 
         SyncEventService.publish(
-            {
-                "type": "chat_group_member_kicked",
-                "group_id": group_id,
-                "user_id": target_user_id,
-            },
+            {"type": "chat_group_member_kicked", "group_id": group_id, "user_id": target_user_id},
             user_id=target_user_id,
         )
         # Die Verbliebenen sehen den Austritt ebenfalls, sonst bleibt die
         # Mitgliederliste der Einstellungsseite stehen.
         cls._melde_an_alle(
-            db,
-            group_id,
-            {
-                "type": "chat_group_member_left",
-                "group_id": group_id,
-                "user_id": target_user_id,
-            },
+            db, group_id,
+            {"type": "chat_group_member_left", "group_id": group_id, "user_id": target_user_id, "key_rotation_required": True},
         )
         cls._aus_gruppenanruf_nehmen(db, group_id, target_user_id)
         return group

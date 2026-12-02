@@ -31,6 +31,7 @@ interface WartendeDatei {
   lastModified: number
   daten: Uint8Array
   erstelltAm: number
+  versuche: number
 }
 
 let warteschlange: { kontoId: number | null; eintraege: WartendeDatei[]; gesamtBytes: number } = {
@@ -41,6 +42,11 @@ let warteschlange: { kontoId: number | null; eintraege: WartendeDatei[]; gesamtB
 
 let altDbBereinigt = false
 let warteschlangenEpoche = 0
+let ordnerAnlageLauf: Promise<string> | null = null
+
+function spiegelungSchluessel(kontoId: number | null): string {
+  return kontoId !== null ? `${KI_SPIEGELUNG_KEY}:konto:${kontoId}` : KI_SPIEGELUNG_KEY
+}
 
 function loescheAlteKlartextDb(): void {
   if (altDbBereinigt) return
@@ -111,6 +117,7 @@ async function inWarteschlangeLegen(datei: File): Promise<void> {
       lastModified: datei.lastModified,
       daten: roh,
       erstelltAm: Date.now(),
+      versuche: 0,
     }
     warteschlange.eintraege.push(eintrag)
     warteschlange.gesamtBytes += roh.byteLength
@@ -121,7 +128,8 @@ async function inWarteschlangeLegen(datei: File): Promise<void> {
 
 export function kiSpiegelungAktiv(): boolean {
   try {
-    return localStorage.getItem(KI_SPIEGELUNG_KEY) === 'true'
+    const konto = angemeldetesKonto()
+    return localStorage.getItem(spiegelungSchluessel(konto)) === 'true'
   } catch {
     return false
   }
@@ -129,7 +137,11 @@ export function kiSpiegelungAktiv(): boolean {
 
 export function setKiSpiegelungAktiv(aktiv: boolean): void {
   try {
-    localStorage.setItem(KI_SPIEGELUNG_KEY, aktiv ? 'true' : 'false')
+    const konto = angemeldetesKonto()
+    localStorage.setItem(spiegelungSchluessel(konto), aktiv ? 'true' : 'false')
+    if (konto !== null) {
+      localStorage.removeItem(KI_SPIEGELUNG_KEY)
+    }
   } catch (err) {
     still(err, 'kiAnhangSpiegelung:setAktiv')
   }
@@ -144,7 +156,11 @@ async function findeOderErstelleKiOrdner(): Promise<string> {
     (i) => i.category === 'ordner' && i.service === KI_ORDNER_NAME && !i.trashedAt,
   )
   if (ordner) return ordner.id
-  return await store.ordnerAnlegen(KI_ORDNER_NAME)
+  if (ordnerAnlageLauf) return ordnerAnlageLauf
+  ordnerAnlageLauf = store.ordnerAnlegen(KI_ORDNER_NAME).finally(() => {
+    ordnerAnlageLauf = null
+  })
+  return await ordnerAnlageLauf
 }
 
 /**
@@ -206,6 +222,7 @@ export async function spiegelWarteschlangeAbarbeiten(): Promise<void> {
         eintrag.daten.fill(0)
         continue
       }
+      let wiedereingereiht = false
       try {
         const file = new File([eintrag.daten as BlobPart], eintrag.name, {
           type: eintrag.type,
@@ -214,8 +231,26 @@ export async function spiegelWarteschlangeAbarbeiten(): Promise<void> {
         await aktuell.dateiHinzufuegen(file, ordnerId)
       } catch (err) {
         still(err, 'kiAnhangSpiegelung:warteschlangeDatei')
+        const nachher = useVaultStore.getState()
+        if (
+          epoche === warteschlangenEpoche &&
+          nachher.isUnlocked &&
+          nachher.userKey &&
+          angemeldetesKonto() === konto &&
+          eintrag.versuche < 2 &&
+          warteschlange.eintraege.length < MAX_WARTENDE_DATEIEN &&
+          warteschlange.gesamtBytes + eintrag.daten.byteLength <= MAX_WARTENDE_BYTES
+        ) {
+          if (warteschlange.kontoId === null) warteschlange.kontoId = konto
+          if (warteschlange.kontoId === konto) {
+            eintrag.versuche += 1
+            warteschlange.eintraege.push(eintrag)
+            warteschlange.gesamtBytes += eintrag.daten.byteLength
+            wiedereingereiht = true
+          }
+        }
       } finally {
-        eintrag.daten.fill(0)
+        if (!wiedereingereiht) eintrag.daten.fill(0)
       }
     }
   } catch (err) {

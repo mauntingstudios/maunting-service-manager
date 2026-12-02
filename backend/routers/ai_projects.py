@@ -753,6 +753,7 @@ def inspect_project_preview(
     payload: AiProjectPreviewInspectPayload | None = None,
     db: Session = Depends(get_db),
     user: User = Depends(require_global("ai.projects.manage")),
+    _: None = Depends(verify_csrf),
 ) -> dict[str, object]:
     try:
         vps = payload.viewports if payload else None
@@ -857,6 +858,11 @@ def list_project_test_runs(
 ) -> list[dict[str, object]]:
     from models.singra_test_run import SingraTestRun
     import json as _json
+
+    try:
+        ai_project_service.get_project(db, user, project_id)
+    except AiProjectError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
     runs = (
         db.query(SingraTestRun)
         .filter(SingraTestRun.project_id == project_id)
@@ -958,6 +964,11 @@ def list_project_deployments(
     from models.singra_deployment import SingraDeployment
     import json as _json
 
+    try:
+        ai_project_service.get_project(db, user, project_id)
+    except AiProjectError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
     deps = (
         db.query(SingraDeployment)
         .filter(SingraDeployment.project_id == project_id)
@@ -1000,6 +1011,11 @@ def get_project_deployment(
 ) -> dict[str, object]:
     from models.singra_deployment import SingraDeployment
     import json as _json
+
+    try:
+        ai_project_service.get_project(db, user, project_id)
+    except AiProjectError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     dep = db.get(SingraDeployment, deployment_id)
     if not dep or dep.project_id != project_id:

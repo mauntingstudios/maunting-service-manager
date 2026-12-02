@@ -66,7 +66,13 @@ def test_user_mailbox_crud(client: TestClient, db: Session, regular_user: User, 
     assert db.get(UserMailbox, mailbox_id) is None
 
 
-def test_user_calendar_crud(client: TestClient, db: Session, regular_user: User, user_cookies: dict):
+def test_user_calendar_crud(
+    client: TestClient,
+    db: Session,
+    regular_user: User,
+    user_cookies: dict,
+    user_csrf_token: str | None,
+):
     from models.role import Role
     from models.role_permission import RolePermission
     from services.role_service import set_user_roles
@@ -77,6 +83,8 @@ def test_user_calendar_crud(client: TestClient, db: Session, regular_user: User,
     db.commit()
     set_user_roles(db, regular_user, [role.id])
     db.commit()
+
+    csrf_headers = {"X-CSRF-Token": user_csrf_token or ""}
 
     # 1. List initially empty
     res = client.get("/api/user/integrations/calendars", cookies=user_cookies)
@@ -92,7 +100,11 @@ def test_user_calendar_crud(client: TestClient, db: Session, regular_user: User,
         "caldav_username": "testuser",
         "password_or_token": "caldav-secret-password",
     }
-    res = client.post("/api/user/integrations/calendars", json=payload, cookies=user_cookies)
+    # Ohne CSRF-Header muss die Aenderung scheitern (403)
+    res_no_csrf = client.post("/api/user/integrations/calendars", json=payload, cookies=user_cookies)
+    assert res_no_csrf.status_code == 403
+
+    res = client.post("/api/user/integrations/calendars", json=payload, cookies=user_cookies, headers=csrf_headers)
     assert res.status_code == 201
     data = res.json()
     calendar_id = data["id"]
@@ -108,8 +120,29 @@ def test_user_calendar_crud(client: TestClient, db: Session, regular_user: User,
     decrypted = DisClient.decrypt(row.credentials_encrypted, aad=f"msm:user_calendar:{regular_user.id}")
     assert decrypted == "caldav-secret-password"
 
-    # 4. Delete calendar
-    res = client.delete(f"/api/user/integrations/calendars/{calendar_id}", cookies=user_cookies)
+    # 4. SSRF-Schutz lehnt Loopback, IMDS und private Adressen ab
+    for bad_url in (
+        "http://127.0.0.1:8080/dav/",
+        "http://169.254.169.254/latest/meta-data/",
+        "http://10.0.0.1/dav/",
+        "http://[::1]:8080/dav/",
+        "http://localhost/dav/",
+        "file:///etc/passwd",
+    ):
+        bad_res = client.post(
+            "/api/user/integrations/calendars",
+            json={**payload, "caldav_url": bad_url},
+            cookies=user_cookies,
+            headers=csrf_headers,
+        )
+        assert bad_res.status_code == 400, f"Erwartet 400 fuer {bad_url}, bekam {bad_res.status_code}"
+
+    # 5. Delete calendar
+    res = client.delete(
+        f"/api/user/integrations/calendars/{calendar_id}",
+        cookies=user_cookies,
+        headers=csrf_headers,
+    )
     assert res.status_code == 204
     db.expire_all()
     assert db.get(UserCalendar, calendar_id) is None

@@ -469,6 +469,23 @@ def is_internal_release_path(rel_path: str) -> bool:
     return is_internal_release_dir(first)
 
 
+def _ist_sicherer_workspace_pfad(ws_root: Path, fpath: Path) -> bool:
+    """Prueft, dass weder Datei noch Zwischenordner ein Symlink nach aussen sind."""
+    try:
+        if fpath.is_symlink():
+            return False
+        root_resolved = ws_root.resolve(strict=True)
+        rel = fpath.relative_to(ws_root)
+        aktuell = ws_root
+        for part in rel.parts[:-1]:
+            aktuell = aktuell / part
+            if aktuell.is_symlink():
+                return False
+        return fpath.resolve(strict=True).is_relative_to(root_resolved)
+    except (OSError, ValueError):
+        return False
+
+
 def _should_purge_synced_path(rel_path: str) -> bool:
     return (
         ("/" in rel_path and posixpath.basename(rel_path).lower() in ("agents.md", "gemini.md"))
@@ -528,6 +545,8 @@ def _sync_workspace_files_to_db(
             if count >= 150:
                 break
             fpath = Path(root) / fname
+            if not _ist_sicherer_workspace_pfad(ws, fpath):
+                continue
             # Regelwerke gehören ausschließlich in das Root-Verzeichnis; Duplikate entfernen
             if fname.lower() in ("agents.md", "gemini.md") and fpath.parent != ws:
                 try:
@@ -897,7 +916,7 @@ def get_project_agents_rules(
     candidates = ("AGENTS.md", "agents.md", "GEMINI.md", "CLAUDE.md", ".cursorrules")
     for name in candidates:
         target = ws / name
-        if target.is_file():
+        if _ist_sicherer_workspace_pfad(ws, target) and target.is_file():
             try:
                 content = target.read_text(encoding="utf-8", errors="replace")
                 return {
@@ -1082,10 +1101,16 @@ def ensure_dev_database(
 
     node_id = local_node.id if local_node else None
 
-    dev_server_id = meta.get("dev_server_id")
+    from services import permission_service
+
+    dev_server_id = getattr(project, "bound_dev_server_id", None) or meta.get("dev_server_id")
     dev_server: Server | None = None
     if isinstance(dev_server_id, int) and dev_server_id > 0:
-        dev_server = db.get(Server, dev_server_id)
+        kandidat = db.get(Server, dev_server_id)
+        if kandidat is not None:
+            if not permission_service.has_server_permission(db, user, kandidat.id, "server.databases.read"):
+                raise AiProjectError("Kein Zugriff auf den angegebenen Entwicklungsserver.")
+            dev_server = kandidat
 
     if dev_server is None:
         dev_server = Server(
@@ -1132,6 +1157,9 @@ def ensure_dev_database(
 
     meta["dev_database_id"] = pg_db.id
     meta["dev_database_name"] = pg_db.name
+    project.bound_dev_server_id = dev_server.id
+    project.bound_dev_database_id = pg_db.id
+    db.commit()
     _save_env_metadata(ws, meta)
 
     migration_result = None

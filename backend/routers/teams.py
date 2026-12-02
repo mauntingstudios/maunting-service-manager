@@ -925,6 +925,26 @@ def assignable_servers(
 
 # ─── Team-Tresor (E2EE Zero-Knowledge) ────────────────────────────────────────
 
+
+def _team_vault_team_und_mitglied(
+    db: Session, team_id: int, user: User
+) -> tuple[Team, TeamMember | None]:
+    """Laedt das Team fuer E2EE-Vault-Endpunkte ohne globalen Admin-Bypass."""
+    team = db.get(Team, team_id)
+    if team is None:
+        raise HTTPException(status_code=404, detail="Team nicht gefunden")
+    member = team_service.membership(db, team_id, user.id)
+    if member is None and team.owner_user_id != user.id:
+        raise HTTPException(status_code=404, detail="Team nicht gefunden")
+    return team, member
+
+
+def _assert_team_vault_owner(db: Session, team: Team, user: User) -> None:
+    member = team_service.membership(db, team.id, user.id)
+    if team.owner_user_id != user.id and (member is None or member.role != "owner"):
+        raise HTTPException(status_code=403, detail="Nur der Teamgruender darf das")
+
+
 @router.get("/{team_id}/vault/status", response_model=TeamVaultStatusResponse, dependencies=[Depends(require_native_client)])
 def get_team_vault_status(
     team_id: int,
@@ -932,8 +952,8 @@ def get_team_vault_status(
     user: User = Depends(get_current_user),
 ) -> TeamVaultStatusResponse:
     """Liefert Bucket-Kennung und Schluesselstand des Team-Tresors."""
-    team = team_service.get_team_for_member(db, team_id, user)
-    is_owner = bool(user.is_owner or team.owner_user_id == user.id)
+    team, member = _team_vault_team_und_mitglied(db, team_id, user)
+    is_owner = bool(team.owner_user_id == user.id or (member is not None and member.role == "owner"))
     can_access = is_owner or team_service.has_team_permission(db, team.id, user, "vault.read")
 
     eingerichtet = team.vault_bucket_id is not None
@@ -961,8 +981,8 @@ def setup_team_vault(
     Danach hinterlegt der Client die Schluesselhuellen pro Mitglied; erst
     mit der eigenen Huelle kann ein Mitglied entsperren.
     """
-    team = team_service.get_team_for_member(db, team_id, user)
-    team_service.assert_team_owner(db, team, user)
+    team, _ = _team_vault_team_und_mitglied(db, team_id, user)
+    _assert_team_vault_owner(db, team, user)
     try:
         vault_service.setup_team_vault(db, team, user, payload.bucket_id)
     except vault_service.VaultZurueckgesetzt as exc:
@@ -985,8 +1005,8 @@ def upload_team_vault_keyslots(
     dessen E2EE-Konto-Identitaet; der Server sieht nur opake Huellen und
     gibt jedem Mitglied spaeter ausschliesslich dessen eigene heraus.
     """
-    team = team_service.get_team_for_member(db, team_id, user)
-    team_service.assert_team_owner(db, team, user)
+    team, _ = _team_vault_team_und_mitglied(db, team_id, user)
+    _assert_team_vault_owner(db, team, user)
     anzahl = vault_service.keyslots_hinterlegen_team(
         db,
         team,
@@ -1003,8 +1023,8 @@ def get_own_team_vault_keyslot(
     user: User = Depends(get_current_user),
 ) -> TeamVaultKeyslotResponse:
     """Liefert die eigene Schluesselhuelle zum aktiven Schluesselstand."""
-    team = team_service.get_team_for_member(db, team_id, user)
-    is_owner = bool(user.is_owner or team.owner_user_id == user.id)
+    team, member = _team_vault_team_und_mitglied(db, team_id, user)
+    is_owner = bool(team.owner_user_id == user.id or (member is not None and member.role == "owner"))
     if not is_owner and not team_service.has_team_permission(db, team.id, user, "vault.read"):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -1039,8 +1059,8 @@ def prepare_team_vault_rotation(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> dict[str, str]:
-    team = team_service.get_team_for_member(db, team_id, user)
-    team_service.assert_team_owner(db, team, user)
+    team, _ = _team_vault_team_und_mitglied(db, team_id, user)
+    _assert_team_vault_owner(db, team, user)
     _team_rotationsnachweis(db, user, payload)
     try:
         vault_service.rotation_vorbereiten_team(db, team, payload.bucket_id)
@@ -1066,8 +1086,8 @@ def commit_team_vault_rotation(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> dict[str, str]:
-    team = team_service.get_team_for_member(db, team_id, user)
-    team_service.assert_team_owner(db, team, user)
+    team, _ = _team_vault_team_und_mitglied(db, team_id, user)
+    _assert_team_vault_owner(db, team, user)
     _team_rotationsnachweis(db, user, payload)
     vault_service.rotation_commit_team(db, team)
     audit_service.record_privileged_action(
@@ -1087,8 +1107,8 @@ def abort_team_vault_rotation(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> dict[str, str]:
-    team = team_service.get_team_for_member(db, team_id, user)
-    team_service.assert_team_owner(db, team, user)
+    team, _ = _team_vault_team_und_mitglied(db, team_id, user)
+    _assert_team_vault_owner(db, team, user)
     vault_service.rotation_abbrechen_team(db, team)
     audit_service.record_privileged_action(
         db,
@@ -1108,8 +1128,8 @@ def rollback_team_vault_rotation(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> dict[str, str]:
-    team = team_service.get_team_for_member(db, team_id, user)
-    team_service.assert_team_owner(db, team, user)
+    team, _ = _team_vault_team_und_mitglied(db, team_id, user)
+    _assert_team_vault_owner(db, team, user)
     _team_rotationsnachweis(db, user, payload)
     vault_service.rotation_rollback_team(db, team)
     audit_service.record_privileged_action(
@@ -1131,8 +1151,9 @@ def sync_team_vault(
     user: User = Depends(get_current_user),
 ) -> VaultSyncResponse:
     """Fuehrt Revisions-Sync fuer den Team-Tresor durch (Lesen: vault.read, Schreiben: vault.write)."""
-    team = team_service.get_team_for_member(db, team_id, user)
-    if not user.is_owner and team.owner_user_id != user.id:
+    team, member = _team_vault_team_und_mitglied(db, team_id, user)
+    is_team_owner = team.owner_user_id == user.id or (member is not None and member.role == "owner")
+    if not is_team_owner:
         if not team_service.has_team_permission(db, team.id, user, "vault.read"):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
@@ -1159,8 +1180,8 @@ def reset_team_vault(
     user: User = Depends(get_current_user),
 ) -> dict[str, str]:
     """Loescht den Team-Tresor samt Schluesselhuellen unwiderruflich (nur Gruender)."""
-    team = team_service.get_team_for_member(db, team_id, user)
-    team_service.assert_team_owner(db, team, user)
+    team, _ = _team_vault_team_und_mitglied(db, team_id, user)
+    _assert_team_vault_owner(db, team, user)
 
     if (payload.confirmation or "").strip().lower() != "delete":
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Bestätigung delete erforderlich")
@@ -1201,10 +1222,11 @@ def _team_bucket(
     *,
     permission: str = "vault.read",
 ) -> tuple[Team, str]:
-    team = team_service.get_team_for_member(db, team_id, user)
+    team, member = _team_vault_team_und_mitglied(db, team_id, user)
     if not team.vault_bucket_id:
         raise HTTPException(status_code=400, detail="Team-Tresor ist noch nicht eingerichtet.")
-    if not user.is_owner and team.owner_user_id != user.id:
+    is_team_owner = team.owner_user_id == user.id or (member is not None and member.role == "owner")
+    if not is_team_owner:
         if not team_service.has_team_permission(db, team.id, user, permission):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,

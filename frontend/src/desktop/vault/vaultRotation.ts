@@ -9,7 +9,7 @@
 
 import { angemeldetesKonto } from '@/lib/angemeldetesKonto'
 import { decryptVaultEntry, encryptVaultEntry } from './vaultCrypto'
-import type { VaultItem } from './vaultEintrag'
+import { umschlagAusItem, type VaultItem } from './vaultEintrag'
 
 export interface RotationMutation {
   id: string
@@ -108,7 +108,7 @@ export async function rotateVaultCore(opts: {
       pruefeAbbruch()
       mutationen.push({
         id: item.id,
-        ciphertext: await encryptVaultEntry(item as unknown as Record<string, unknown>, opts.neuerKey, item.id),
+        ciphertext: await encryptVaultEntry(umschlagAusItem(item), opts.neuerKey, item.id),
         revision: item.revision ?? 0,
         // Papierkorb ist ein Flag im Umschlag, keine Server-Löschung.
         is_deleted: false,

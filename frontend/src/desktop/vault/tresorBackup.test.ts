@@ -74,4 +74,32 @@ describe('tresorBackup', () => {
     }
     expect(gewischteLaengen.some((n) => n === 64 * 1024)).toBe(true)
   }, 60_000)
+
+  it('lehnt falsches Passwort, leere Einträge im Randfall, fehlerhafte Header und v2->v1-Downgrade ab', async () => {
+    // Leeres Array [] als Grenzfall im v2-Format (genau ein Final-Frame)
+    const leerBytes = await erstelleBackupBytes([], 'randfall-pw')
+    expect(await leseBackupBytes(leerBytes, 'randfall-pw')).toEqual([])
+
+    // Falsches Passwort im v2-Format -> Fehler
+    await expect(leseBackupBytes(leerBytes, 'falsches-pw')).rejects.toThrow()
+
+    // Fehlerhafte Header (ohne Zeilenumbruch, falsche Magie, kaputtes Salt, Extra-Token)
+    const enc = new TextEncoder()
+    await expect(leseBackupBytes(enc.encode(`${BACKUP_MAGIC_V2} AAAA`), 'randfall-pw')).rejects.toThrow()
+    await expect(leseBackupBytes(enc.encode('MSM-VAULT-BACKUP-v99 AAAA\nMSMBKP2\n'), 'randfall-pw')).rejects.toThrow()
+    await expect(leseBackupBytes(enc.encode(`${BACKUP_MAGIC_V2} !!!\nMSMBKP2\n`), 'randfall-pw')).rejects.toThrow()
+    await expect(leseBackupBytes(enc.encode(`${BACKUP_MAGIC_V2} AAAA extra\nMSMBKP2\n`), 'randfall-pw')).rejects.toThrow()
+
+    // Downgrade: v2-Header, aber ohne MSMBKP2\n-Stream-Header
+    const nl = leerBytes.indexOf(0x0a)
+    const ohneStreamMagic = new Uint8Array(nl + 1 + 16)
+    ohneStreamMagic.set(leerBytes.subarray(0, nl + 1), 0)
+    ohneStreamMagic.set(new TextEncoder().encode('KEIN_V2_STREAM!!'), nl + 1)
+    await expect(leseBackupBytes(ohneStreamMagic, 'randfall-pw')).rejects.toThrow()
+
+    // Ungueltige Frame-Laenge (kleiner als NONCE_LEN + TAG_LEN = 28 Byte)
+    const zuKleinFrame = leerBytes.slice(0, nl + 1 + 8 + 4 + 10)
+    new DataView(zuKleinFrame.buffer, zuKleinFrame.byteOffset, zuKleinFrame.byteLength).setUint32(nl + 1 + 8, 10)
+    await expect(leseBackupBytes(zuKleinFrame, 'randfall-pw')).rejects.toThrow()
+  }, 60_000)
 })

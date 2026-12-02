@@ -16,6 +16,7 @@ import {
   ALT_BLOBS,
   ALT_REVISION,
   ALT_WARTESCHLANGE,
+  ablageGeladen,
   ablageInIndexedDb,
   ablageLaden,
   ablageLoeschen,
@@ -265,6 +266,32 @@ describe('Tresor-Ablage in IndexedDB', () => {
     ablageSchliessen()
     await lauf
 
+    expect(ablageInIndexedDb(BUCKET)).toBe(false)
+  })
+
+  it('überschreibt ein neues ablageLaden(B) nicht mit einem verspäteten ablageLaden(A) und verweigert Umzug bei offener Warteschlange', async () => {
+    const BUCKET_B = 'bucket-test-b'
+    altAblegen([eintrag('a')], [eintrag('m1')], 4)
+    const laufA = ablageLaden(BUCKET)
+    ablageSchliessen()
+    localStorage.setItem(`${ALT_BLOBS}${BUCKET_B}`, JSON.stringify([eintrag('b')]))
+    localStorage.setItem(`${ALT_WARTESCHLANGE}${BUCKET_B}`, JSON.stringify([]))
+    localStorage.setItem(`${ALT_REVISION}${BUCKET_B}`, '7')
+    const laufB = ablageLaden(BUCKET_B)
+    await Promise.all([laufA, laufB])
+
+    expect(ablageGeladen(BUCKET_B)).toBe(true)
+    expect(ablageGeladen(BUCKET)).toBe(false)
+    expect(ablageInIndexedDb(BUCKET_B)).toBe(true)
+    expect(blobsLesen(BUCKET_B).map((e) => e.id)).toEqual(['b'])
+
+    // ablageUmziehen startet nicht, solange Warteschlange nicht leer ist
+    ablageSchliessen()
+    localStorage.setItem(`${ALT_BLOBS}${BUCKET}`, JSON.stringify([eintrag('q1')]))
+    localStorage.setItem(`${ALT_WARTESCHLANGE}${BUCKET}`, JSON.stringify([eintrag('q1')]))
+    await ablageLaden(BUCKET)
+    expect(ablageInIndexedDb(BUCKET)).toBe(false)
+    await ablageUmziehen()
     expect(ablageInIndexedDb(BUCKET)).toBe(false)
   })
 })

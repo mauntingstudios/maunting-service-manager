@@ -17,10 +17,10 @@ class BootReceiver : BroadcastReceiver() {
             "android.intent.action.QUICKBOOT_POWERON" == action ||
             Intent.ACTION_MY_PACKAGE_REPLACED == action
         ) {
-            Erinnerungen.neuStellen(context)
+            runCatching { Erinnerungen.neuStellen(context) }
             // Nur wenn der Mensch ihn eingeschaltet hat — und nur dann, weil
             // ein Neustart ihn sonst gegen seinen Willen wieder anmachte.
-            Hintergrunddienst.nachNeustart(context)
+            runCatching { Hintergrunddienst.nachNeustart(context) }
         }
     }
 }

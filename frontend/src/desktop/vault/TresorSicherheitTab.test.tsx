@@ -282,5 +282,53 @@ describe('Tresor-Sicherheit: Leck-Prüfung', () => {
     expect(rollbackRotation).toHaveBeenCalled()
     expect(confirmBtn).not.toBeDisabled()
   })
+
+  it('blockiert leeres Kontopasswort beim Rollback, setzt rbBusy bei false zurück und erlaubt passwortloses Konto', async () => {
+    const rollbackRotation = vi.fn().mockResolvedValue(false)
+    useAuthStore.setState({ user: { id: 1, username: 'u', has_password: true, totp_enabled: false, passkeys_count: 0 } as never })
+    useVaultStore.setState({
+      isInitialized: true,
+      isUnlocked: true,
+      rotationState: 'committed',
+      rollbackRotation,
+    })
+
+    const { unmount } = render(
+      <MemoryRouter>
+        <TresorSicherheitTab />
+      </MemoryRouter>,
+    )
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: i18n.t('mss.vault.rotationRollback') }))
+    })
+    const confirmBtns = screen.getAllByRole('button', { name: i18n.t('mss.vault.rotationRollback') })
+    const confirmBtn = confirmBtns[confirmBtns.length - 1]
+    expect(confirmBtn).toBeDisabled()
+
+    const pwInput = await screen.findByLabelText(i18n.t('mss.vault.rotationKontoPasswort'))
+    await act(async () => {
+      fireEvent.change(pwInput, { target: { value: 'ok-pw' } })
+    })
+    expect(confirmBtn).not.toBeDisabled()
+    await act(async () => {
+      fireEvent.click(confirmBtn)
+    })
+    expect(rollbackRotation).toHaveBeenCalledWith({ password: 'ok-pw' })
+    expect(confirmBtn).not.toBeDisabled()
+    unmount()
+
+    // Passwortloses Konto zeigt Warnhinweis ohne Nachweis (has_password=false, totp=false, passkeys=0)
+    useAuthStore.setState({ user: { id: 1, username: 'u', has_password: false, totp_enabled: false, passkeys_count: 0 } as never })
+    render(
+      <MemoryRouter>
+        <TresorSicherheitTab />
+      </MemoryRouter>,
+    )
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: i18n.t('mss.vault.rotationRollback') }))
+    })
+    expect(screen.getByText(i18n.t('mss.vault.rotationKeinNachweis'))).toBeInTheDocument()
+  })
 })
 

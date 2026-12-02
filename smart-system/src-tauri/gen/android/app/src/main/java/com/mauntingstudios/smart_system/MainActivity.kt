@@ -135,6 +135,7 @@ class MainActivity : TauriActivity() {
     registriereWalletShortcut()
     pruefeWalletIntent(intent)
     pruefeVaultIntent(intent)
+    pruefeChatIntent(intent)
   }
 
   override fun onNewIntent(intent: Intent) {
@@ -142,6 +143,25 @@ class MainActivity : TauriActivity() {
     setIntent(intent)
     pruefeWalletIntent(intent)
     pruefeVaultIntent(intent)
+    pruefeChatIntent(intent)
+  }
+
+  private fun pruefeChatIntent(intent: Intent?) {
+    val route = intent?.getStringExtra("chat_route")
+    val chatType = intent?.getStringExtra("chat_type")
+    val chatId = intent?.getIntExtra("chat_id", 0) ?: 0
+    if (route.isNullOrEmpty() && chatType.isNullOrEmpty()) return
+    val detail = org.json.JSONObject().apply {
+      if (!route.isNullOrEmpty()) put("route", route)
+      if (!chatType.isNullOrEmpty()) put("chatType", chatType)
+      if (chatId > 0) put("chatId", chatId)
+    }.toString()
+    hauptWebView?.post {
+      hauptWebView?.evaluateJavascript(
+        "window.dispatchEvent(new CustomEvent('msm:open-chat', { detail: $detail }))",
+        null
+      )
+    }
   }
 
   private fun pruefeWalletIntent(intent: Intent?) {

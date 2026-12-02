@@ -171,18 +171,24 @@ export async function melde(lage: MeldungsLage, text: Meldungstext): Promise<Mel
   const plan = planeMeldung(lage)
   if (plan.grund) return { plan, system: null, doppelt: false }
 
-  if (text.schluessel && !beanspruche(text.schluessel, text.fristMs ?? 5000)) {
-    return { plan, system: null, doppelt: true }
-  }
+  const fristMs = text.fristMs ?? 5000
+  const erstMeldung = !text.schluessel || beanspruche(text.schluessel, fristMs)
+  const systemKey = text.schluessel ? `sys:${text.schluessel}` : null
+  const darfSystemHier = plan.system && (!systemKey || beanspruche(systemKey, fristMs))
 
-  if (plan.ton) playNotificationChime()
-  if (plan.toast) toast.success(text.toastText ?? text.titel, text.aktion)
+  if (erstMeldung) {
+    if (plan.ton) playNotificationChime()
+    if (plan.toast) toast.success(text.toastText ?? text.titel, text.aktion)
+  }
 
   let system: BenachrichtigungsErgebnis | null = null
   // Dieselbe Kennung teilt sich diese Seite mit dem Service Worker. Hat der
   // Push sie schon gezeigt, bleibt die Systemmeldung hier aus — Ton und
   // Einblendung bleiben, die gehören zum offenen Fenster.
-  const systemErlaubt = plan.system && (await ereignisIstNeu(text.schluessel ?? null))
+  const systemErlaubt = darfSystemHier && (await ereignisIstNeu(text.schluessel ?? null))
+  if (!erstMeldung && !systemErlaubt) {
+    return { plan, system: null, doppelt: true }
+  }
   if (systemErlaubt) {
     // Ein Weg, der wirft, darf die Meldung nicht mitnehmen: der Aufrufer ist
     // ein Ereignis-Handler, und eine unbehandelte Ablehnung dort ist im Log

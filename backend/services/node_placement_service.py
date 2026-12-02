@@ -19,6 +19,7 @@ from services.node_capacity import (
     sum_allocated_disk_gb,
     sum_allocated_ram_mb,
     sum_reserved_shop_resources,
+    sum_unpinned_reserved_shop_resources,
 )
 
 OFFLINE_NODE_STATUSES = frozenset(
@@ -70,6 +71,7 @@ def evaluate_node_capacity(
     cpu_percent: int | None = None,
     disk_gb: int | None = None,
     cpu_overcommit_factor: float | None = None,
+    exclude_order_id: int | None = None,
 ) -> NodeCapacityCheck:
     status = (node.status or "").strip().lower()
     if status in OFFLINE_NODE_STATUSES:
@@ -83,7 +85,9 @@ def evaluate_node_capacity(
             headroom_score=0.0,
         )
 
-    res_ram, res_cpu, res_disk = sum_reserved_shop_resources(db, node.id)
+    res_ram, res_cpu, res_disk = sum_reserved_shop_resources(
+        db, node.id, exclude_order_id=exclude_order_id
+    )
     ratios: list[float] = []
 
     remaining_ram: int | None = None
@@ -160,6 +164,7 @@ def find_candidate_nodes(
     cpu_overcommit_factor: float | None = None,
     shop_only: bool = False,
     allow_overbooking: bool = False,
+    exclude_order_id: int | None = None,
 ) -> tuple[list[Node], str | None]:
     """Liefert passende Nodes in optimaler Platzierungsreihenfolge (Least-Loaded zuerst).
 
@@ -180,6 +185,7 @@ def find_candidate_nodes(
             cpu_percent=cpu_percent,
             disk_gb=disk_gb,
             cpu_overcommit_factor=cpu_overcommit_factor,
+            exclude_order_id=exclude_order_id,
         )
         if check.fits or (allow_overbooking and check.reason != "node_offline"):
             return [node], None
@@ -212,6 +218,7 @@ def find_candidate_nodes(
             cpu_percent=cpu_percent,
             disk_gb=disk_gb,
             cpu_overcommit_factor=cpu_overcommit_factor,
+            exclude_order_id=exclude_order_id,
         )
         for n in nodes
     ]
@@ -246,6 +253,7 @@ def check_plan_availability(
     disk_gb: int | None = None,
     preferred_node_id: int | None = None,
     shop_only: bool = True,
+    exclude_order_id: int | None = None,
 ) -> PlanAvailability:
     if shop_only:
         from services import shop_lifecycle_settings_service
@@ -401,6 +409,7 @@ def check_plan_availability(
             ram_mb=eff_ram,
             cpu_percent=cpu_percent,
             disk_gb=eff_disk,
+            exclude_order_id=exclude_order_id,
         )
         for node in nodes
     ]
@@ -488,6 +497,49 @@ def check_plan_availability(
 
     fitting = [c for c in target_checks if c.fits]
     if fitting:
+        if (
+            plan.node_id is None
+            and preferred_node_id is None
+            and shop_only
+            and len(target_checks) > 1
+        ):
+            online_free = [c for c in target_checks if c.reason != "node_offline"]
+            unpinned_ram, unpinned_cpu, unpinned_disk = sum_unpinned_reserved_shop_resources(
+                db, exclude_order_id=exclude_order_id
+            )
+            pool_reason: str | None = None
+            if (
+                online_free
+                and all(c.remaining_ram_mb is not None for c in online_free)
+                and sum(c.remaining_ram_mb or 0 for c in online_free)
+                < unpinned_ram + int(eff_ram or 0)
+            ):
+                pool_reason = "insufficient_node_ram"
+            elif (
+                online_free
+                and all(c.remaining_cpu_percent is not None for c in online_free)
+                and sum(c.remaining_cpu_percent or 0 for c in online_free)
+                < unpinned_cpu + int(cpu_percent or 0)
+            ):
+                pool_reason = "insufficient_node_cpu"
+            elif (
+                online_free
+                and eff_disk is not None
+                and int(eff_disk) > 0
+                and all(c.remaining_disk_gb is not None for c in online_free)
+                and sum(c.remaining_disk_gb or 0 for c in online_free)
+                < unpinned_disk + int(eff_disk)
+            ):
+                pool_reason = "insufficient_node_disk"
+            if pool_reason is not None:
+                return PlanAvailability(
+                    available=False,
+                    reason=pool_reason,
+                    available_nodes=0,
+                    max_ram_mb=m_ram,
+                    max_cpu=m_cpu,
+                    nodes=node_entries,
+                )
         return PlanAvailability(
             available=True,
             reason=None,

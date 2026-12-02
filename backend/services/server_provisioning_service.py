@@ -334,6 +334,7 @@ def provision_server(
     strict_capacity: bool = False,
     shop_only: bool = False,
     allow_overbooking: bool = False,
+    exclude_order_id: int | None = None,
 ) -> ProvisioningResult:
     """Provisioniert über einen einzigen, backendseitig autorisierten Pfad.
 
@@ -437,6 +438,7 @@ def provision_server(
                 disk_gb=req.disk_limit_gb,
                 shop_only=shop_only,
                 allow_overbooking=allow_overbooking,
+                exclude_order_id=exclude_order_id,
             )
             if not candidates:
                 if reason is not None:

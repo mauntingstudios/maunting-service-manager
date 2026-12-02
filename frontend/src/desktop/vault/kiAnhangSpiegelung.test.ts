@@ -31,11 +31,17 @@ describe('kiAnhangSpiegelung', () => {
   it('liest und setzt den Schalter in localStorage', () => {
     expect(kiSpiegelungAktiv()).toBe(false)
     setKiSpiegelungAktiv(true)
-    expect(localStorage.getItem(KI_SPIEGELUNG_KEY)).toBe('true')
+    expect(localStorage.getItem(`${KI_SPIEGELUNG_KEY}:konto:10`)).toBe('true')
+    expect(kiSpiegelungAktiv()).toBe(true)
+
+    // Konto 11 hat eigene isolierte Einstellung
+    setzeAngemeldetesKonto(11)
+    expect(kiSpiegelungAktiv()).toBe(false)
+    setzeAngemeldetesKonto(10)
     expect(kiSpiegelungAktiv()).toBe(true)
 
     setKiSpiegelungAktiv(false)
-    expect(localStorage.getItem(KI_SPIEGELUNG_KEY)).toBe('false')
+    expect(localStorage.getItem(`${KI_SPIEGELUNG_KEY}:konto:10`)).toBe('false')
     expect(kiSpiegelungAktiv()).toBe(false)
   })
 
@@ -222,5 +228,25 @@ describe('kiAnhangSpiegelung', () => {
     await lauf
 
     expect(spyDatei).not.toHaveBeenCalled()
+  })
+
+  it('versucht transienten Upload-Fehler begrenzt erneut, statt die Bytes sofort zu verwerfen', async () => {
+    setKiSpiegelungAktiv(true)
+    const uploadSpy = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('Temporärer Netzfehler'))
+      .mockResolvedValueOnce('datei-uuid-ok')
+    useVaultStore.setState({
+      isUnlocked: true,
+      userKey: {} as CryptoKey,
+      items: [],
+      dateiHinzufuegen: uploadSpy,
+    })
+
+    await spiegleAnhangInTresor(new File(['wiederholen'], 'retry.txt', { type: 'text/plain' }))
+    expect(uploadSpy).toHaveBeenCalledTimes(1)
+
+    await spiegelWarteschlangeAbarbeiten()
+    expect(uploadSpy).toHaveBeenCalledTimes(2)
   })
 })

@@ -42,7 +42,7 @@ const laufend = new Map<string, Promise<string | null>>()
 let wartend: Anforderung[] = []
 let geplant = false
 
-beimTresorLeeren.add(() => {
+beimTresorLeeren?.add(() => {
   gehalten.clear()
   frei.clear()
 })

@@ -789,3 +789,99 @@ def test_kdf_version_default_upgrade_rollback_und_downgrade_schutz(client, owner
     rb_status = client.get("/api/vault/salt", cookies=owner_cookies).json()
     assert rb_status["kdf_version"] == 1
     assert rb_status["bucket_id"] == alt
+
+
+def test_frozen_active_bucket_blocks_private_blind_and_blob_writes_until_abort(
+    db, client, owner_user, owner_cookies, monkeypatch, tmp_path
+):
+    """Vorbereitete Rotation friert aktiven Bucket (inkl. blind-sync & blobs) mit 409 ein; Abbruch hebt Freeze auf."""
+    import hashlib
+    from datetime import timedelta
+    from config import settings
+    from models import RoleVaultQuota, Role, VaultBlindBucket, VaultUserSetting
+    from services import vault_service
+
+    monkeypatch.setattr(settings, "vault_blob_dir", str(tmp_path / "blobs"))
+    rolle = Role(name=f"VaultQuota-{secrets.token_hex(4)}", description=None, is_system=False)
+    db.add(rolle)
+    db.flush()
+    db.add(RoleVaultQuota(role_id=rolle.id, quota_bytes=50 * 1024 * 1024))
+    owner_user.role_id = rolle.id
+    db.commit()
+
+    h = _headers(owner_cookies)
+    alt, neu = _bucket(), _bucket()
+    auth_token = secrets.token_hex(32)
+    assert client.post(
+        "/api/vault/salt",
+        json={"kdf_salt": "YWx0c2FsdDEyMzQ1Njc4OTA=", "bucket_id": alt, "kdf_version": 2},
+        cookies=owner_cookies, headers=h,
+    ).status_code == 200
+    assert client.post(
+        "/api/vault/blind-register",
+        json={"bucket_id": alt, "auth_token": auth_token},
+        cookies=owner_cookies, headers=h,
+    ).status_code == 200
+    assert client.post(
+        "/api/vault/sync",
+        json={"bucket_id": alt, "since_revision": 0, "auth_token": auth_token, "mutations": [
+            {"id": "e1", "ciphertext": "sv-vault-v2:c1", "revision": 0, "is_deleted": False}]},
+        cookies=owner_cookies, headers=h,
+    ).status_code == 200
+
+    assert client.post(
+        "/api/vault/rotation/prepare",
+        json={"bucket_id": neu, "salt": "bmV1c2FsdDEyMzQ1Njc4OTA=", "kdf_version": 2, "password": OWNER_PASSWORT},
+        cookies=owner_cookies, headers=h,
+    ).status_code == 200
+
+    blind = db.get(VaultBlindBucket, alt)
+    assert blind is not None and blind.freeze_state == "frozen"
+
+    # Aktiver Bucket blockt Schreib-Sync (409), Blind-Sync (409) und Blob-Anlage (409)
+    assert client.post(
+        "/api/vault/sync",
+        json={"bucket_id": alt, "since_revision": 0, "auth_token": auth_token, "mutations": [
+            {"id": "e2", "ciphertext": "sv-vault-v2:c2", "revision": 0, "is_deleted": False}]},
+        cookies=owner_cookies, headers=h,
+    ).status_code == 409
+    assert client.post(
+        "/api/vault/blind-sync",
+        json={"bucket_id": alt, "auth_token": auth_token, "since_revision": 0, "mutations": [
+            {"id": "e2", "ciphertext": "sv-vault-v2:c2", "revision": 0, "is_deleted": False}]},
+    ).status_code == 409
+    assert client.post(
+        "/api/vault/blobs",
+        json={
+            "id": secrets.token_hex(16),
+            "chunk_count": 1,
+            "bytes_total": 128,
+            "delete_verifier": hashlib.sha256(b"k").hexdigest(),
+        },
+        cookies=owner_cookies, headers={**h, "X-MSM-Vault-Bucket": alt},
+    ).status_code == 409
+
+    # Nach Abbruch ist der aktive Bucket wieder beschreibbar
+    assert client.post("/api/vault/rotation/abort", cookies=owner_cookies, headers=h).status_code == 200
+    db.refresh(blind)
+    assert blind.freeze_state is None
+    assert client.post(
+        "/api/vault/blind-sync",
+        json={"bucket_id": alt, "auth_token": auth_token, "since_revision": 0, "mutations": [
+            {"id": "e2", "ciphertext": "sv-vault-v2:c2", "revision": 0, "is_deleted": False}]},
+    ).status_code == 200
+
+    # Verwaistes prepared Staging wird nach Haltefrist bereinigt
+    neu2 = _bucket()
+    assert client.post(
+        "/api/vault/rotation/prepare",
+        json={"bucket_id": neu2, "salt": "bmV1c2FsdDEyMzQ1Njc4OTEx", "kdf_version": 2, "password": OWNER_PASSWORT},
+        cookies=owner_cookies, headers=h,
+    ).status_code == 200
+    setting = db.query(VaultUserSetting).filter(VaultUserSetting.bucket_id == alt).one()
+    setting.updated_at = setting.updated_at - timedelta(days=8)
+    db.commit()
+    assert vault_service.bereinige_faellige_rotationen(db) >= 1
+    db.refresh(setting)
+    assert setting.rotation_state is None
+    assert setting.pending_bucket_id is None

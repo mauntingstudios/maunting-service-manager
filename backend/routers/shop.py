@@ -531,8 +531,8 @@ def start_my_order_checkout(
                 status_code=409,
                 detail={"code": "stripe_not_configured", "message": str(exc)},
             ) from exc
-        except stripe_service.StripeError:
-            existing_session = {}
+        except stripe_service.StripeError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
         if existing_session.get("payment_status") in ("paid", "no_payment_required"):
             raise HTTPException(
                 status_code=409, detail="Bestellung wurde bereits bezahlt"
@@ -562,6 +562,7 @@ def start_my_order_checkout(
                 disk_gb=getattr(item0, "disk_gb", None),
                 preferred_node_id=getattr(item0, "preferred_node_id", None),
                 shop_only=True,
+                exclude_order_id=order.id,
             )
             if not avail.available:
                 raise HTTPException(
@@ -591,7 +592,7 @@ def start_my_order_checkout(
         if coupon is None:
             raise HTTPException(status_code=409, detail="Gutscheincode existiert nicht mehr")
         try:
-            shop_coupon_service.validate_coupon_for_order(
+            _, current_discount = shop_coupon_service.validate_coupon_for_order(
                 db,
                 coupon.code,
                 kind=item0.kind,
@@ -601,6 +602,11 @@ def start_my_order_checkout(
             )
         except shop_catalog_service.ShopConfigurationError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
+        if current_discount != order.coupon_discount_cents:
+            raise HTTPException(
+                status_code=409,
+                detail="Gutscheinrabatt hat sich geaendert; bitte Bestellung neu anlegen",
+            )
         if (
             coupon.max_redemptions is not None
             and not coupon.stripe_promotion_code_id

@@ -42,11 +42,14 @@ export function useAnhangUpload({
   const vorschauenRef = useRef(new Map<string, string>())
   const mountedRef = useRef(true)
   const laufendRef = useRef(false)
+  const laufIdRef = useRef(0)
+  const abbruchRef = useRef<AbortController | null>(null)
 
   useEffect(() => {
     mountedRef.current = true
     return () => {
       mountedRef.current = false
+      abbruchRef.current?.abort()
       if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
         for (const url of vorschauenRef.current.values()) URL.revokeObjectURL(url)
       }
@@ -104,12 +107,15 @@ export function useAnhangUpload({
     const liste = Array.from(dateien ?? [])
     if (liste.length === 0 || gesperrt || laufendRef.current) return
     laufendRef.current = true
+    const meinLauf = (laufIdRef.current += 1)
+    const controller = new AbortController()
+    abbruchRef.current = controller
     setUploading(true)
-    // Timeout: Wenn ein Upload haengt, soll der Zustand nach 60s zurueckgesetzt
-    // werden. Der Browser-eigene TCP-Timeout liegt bei 2-5 Minuten — zu lang
-    // fuer eine responsive UI.
+    // Timeout: Wenn ein Upload haengt, wird der Lauf abgebrochen und der Zustand
+    // sauber zurueckgesetzt, damit spaetere Uploads nicht ueberlappen.
     const timeout = setTimeout(() => {
-      if (mountedRef.current && laufendRef.current) {
+      if (mountedRef.current && laufendRef.current && laufIdRef.current === meinLauf) {
+        controller.abort()
         onFehler(t('ai.attachments.timeout'))
         laufendRef.current = false
         setUploading(false)
@@ -117,10 +123,12 @@ export function useAnhangUpload({
     }, 60_000)
     try {
       for (const datei of liste) {
-        if (!mountedRef.current) break
+        if (!mountedRef.current || controller.signal.aborted || laufIdRef.current !== meinLauf) break
         try {
           const vorbereitet = await bereiteAiAnhangAuf(datei)
+          if (controller.signal.aborted || laufIdRef.current !== meinLauf) break
           const created = await uploadAttachment(vorbereitet)
+          if (controller.signal.aborted || laufIdRef.current !== meinLauf) break
           if (!(import.meta.env.MODE !== 'test' && typeof __MSM_APP__ === 'string' && __MSM_APP__ === 'web')) {
             void import('@/desktop/vault/kiAnhangSpiegelung')
               .then((m) => m.spiegleAnhangInTresor(datei))
@@ -135,13 +143,17 @@ export function useAnhangUpload({
             created,
           ])
         } catch (error: unknown) {
+          if (controller.signal.aborted || laufIdRef.current !== meinLauf) break
           onFehler(`${datei.name}: ${fehlerText(error)}`)
         }
       }
     } finally {
       clearTimeout(timeout)
-      laufendRef.current = false
-      if (mountedRef.current) setUploading(false)
+      if (laufIdRef.current === meinLauf) {
+        if (abbruchRef.current === controller) abbruchRef.current = null
+        laufendRef.current = false
+        if (mountedRef.current) setUploading(false)
+      }
     }
   }, [aktiv, deleteAttachment, fehlerText, gesperrt, merkeVorschau, onFehler, setAttachments, t, uploadAttachment])
 

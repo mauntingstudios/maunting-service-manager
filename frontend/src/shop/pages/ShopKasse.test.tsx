@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import i18n from '@/i18n'
@@ -478,5 +478,95 @@ describe('ShopKasse', () => {
     const firstOpts = hoisted.createOrder.mock.calls[0][1] as { idempotencyKey: string }
     const secondOpts = hoisted.createOrder.mock.calls[1][1] as { idempotencyKey: string }
     expect(firstOpts.idempotencyKey).toBe(secondOpts.idempotencyKey)
+  })
+
+  it('erzeugt bei geaenderter Rechnungsadresse einen neuen Idempotency-Key', async () => {
+    hoisted.createOrder.mockResolvedValue({ id: 114, number: 'MSM-2026-000114' })
+    hoisted.checkout.mockRejectedValueOnce(
+      new SanitizedApiError('Rechnungsadresse unvollstaendig', { status: 422, code: 'invalid_address' }),
+    )
+    hoisted.checkout.mockRejectedValueOnce(
+      new SanitizedApiError('Stripe ist nicht konfiguriert', { status: 409, code: 'stripe_not_configured' }),
+    )
+    hoisted.payDemo.mockResolvedValue({ id: 114, number: 'MSM-2026-000114' })
+    useAuthStore.setState({
+      isAuthenticated: true,
+      user: { id: 1, username: 'kunde', is_owner: false } as never,
+      isLoading: false,
+    })
+
+    zeige('/shop/palworld/kasse')
+    expect(await screen.findByText('Palworld API')).toBeInTheDocument()
+    fuelleFormular()
+
+    expect(await screen.findByText('Rechnungsadresse unvollstaendig')).toBeInTheDocument()
+
+    // Adresse korrigieren -> neuer Idempotency-Key noetig, sonst prallt Stripe/Backend auf den alten Fehler-Key.
+    fireEvent.change(screen.getByLabelText(i18n.t('shop.kasse.strasse')), {
+      target: { value: 'Neue-Adresse 9' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('shop.kasse.zahlen') }))
+
+    expect(await screen.findByText('MSM-2026-000114')).toBeInTheDocument()
+    const firstOpts = hoisted.createOrder.mock.calls[0][1] as { idempotencyKey: string }
+    const secondOpts = hoisted.createOrder.mock.calls[1][1] as { idempotencyKey: string }
+    expect(firstOpts.idempotencyKey).not.toBe(secondOpts.idempotencyKey)
+  })
+
+  it('blockiert Absenden bei fehlender Adresse oder ungueltiger E-Mail clientseitig', async () => {
+    useAuthStore.setState({
+      isAuthenticated: true,
+      user: { id: 1, username: 'kunde', is_owner: false } as never,
+      isLoading: false,
+    })
+
+    zeige('/shop/palworld/kasse')
+    expect(await screen.findByText('Palworld API')).toBeInTheDocument()
+
+    fireEvent.change(screen.getByLabelText(i18n.t('shop.kasse.email')), {
+      target: { value: 'keine-mail' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('shop.kasse.zahlen') }))
+    expect(await screen.findByText(i18n.t('shop.kasse.emailUngueltig'))).toBeInTheDocument()
+    expect(hoisted.createOrder).not.toHaveBeenCalled()
+  })
+
+  it('lehnt unsichere checkout_url ab und macht Button nach createOrder-Fehler wieder klickbar', async () => {
+    const assignMock = vi.fn()
+    const origLocation = window.location
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: { ...origLocation, assign: assignMock },
+    })
+    try {
+      useAuthStore.setState({
+        isAuthenticated: true,
+        user: { id: 1, username: 'kunde', is_owner: false } as never,
+        isLoading: false,
+      })
+
+      // 1. createOrder wirft 500 -> Button wird wieder frei
+      hoisted.createOrder.mockRejectedValueOnce(new SanitizedApiError('Serverfehler', { status: 500 }))
+      zeige('/shop/palworld/kasse')
+      expect(await screen.findByText('Palworld API')).toBeInTheDocument()
+      fuelleFormular()
+      expect(await screen.findByText('Serverfehler')).toBeInTheDocument()
+      const submitBtn = screen.getByRole('button', { name: i18n.t('shop.kasse.zahlen') })
+      expect(submitBtn).not.toBeDisabled()
+
+      // 2. Unsichere javascript:-checkout_url wird abgelehnt, kein Redirect, Button frei
+      hoisted.createOrder.mockResolvedValueOnce({ id: 201, number: 'MSM-2026-000201' })
+      hoisted.checkout.mockResolvedValueOnce({ checkout_url: 'javascript:alert(1)' })
+      fireEvent.click(submitBtn)
+      await waitFor(() => expect(hoisted.checkout).toHaveBeenCalledWith(201, undefined))
+      expect(assignMock).not.toHaveBeenCalled()
+      expect(await screen.findByText(i18n.t('shop.kasse.fehler'))).toBeInTheDocument()
+      expect(submitBtn).not.toBeDisabled()
+    } finally {
+      Object.defineProperty(window, 'location', {
+        configurable: true,
+        value: origLocation,
+      })
+    }
   })
 })

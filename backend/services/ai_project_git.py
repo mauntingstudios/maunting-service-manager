@@ -8,10 +8,12 @@ geholt, damit kein Importkreis entsteht.
 
 from __future__ import annotations
 
+import ipaddress
 import logging
 import os
 import re
 import shutil
+import socket
 import subprocess
 import tempfile
 from datetime import datetime, timezone
@@ -20,8 +22,15 @@ from urllib.parse import urlparse, urlunparse
 
 from sqlalchemy.orm import Session
 
+from config import settings
 from models import User
+from services.ai_custom_ssrf import (
+    _classify_ip,
+    _is_local_hostname,
+    _parse_ip_literal,
+)
 from services.ai_project_errors import AiProjectError
+from services.ai_provider_errors import AiProviderConfigurationError
 
 logger = logging.getLogger(__name__)
 
@@ -53,6 +62,53 @@ def _run_git(
         timeout=timeout,
     )
 
+def validate_git_remote_url(repo_url: str) -> None:
+    """Blockiert lokale, private, Link-Local- und Metadata-Ziele beim hostseitigen Git."""
+    parsed = urlparse((repo_url or "").strip())
+    if parsed.scheme not in ("https", "http") or not parsed.hostname:
+        raise AiProjectError("Nur HTTPS/HTTP Git-Repository-URLs werden unterstützt")
+    if parsed.username or parsed.password:
+        raise AiProjectError("Git-URLs dürfen keine eingebetteten Zugangsdaten enthalten")
+    host = parsed.hostname.strip()
+    if _is_local_hostname(host):
+        raise AiProjectError("Lokale oder interne Git-Ziele sind aus Sicherheitsgründen blockiert")
+    ip = _parse_ip_literal(host)
+    if ip is not None:
+        try:
+            is_private = _classify_ip(ip)
+        except AiProviderConfigurationError as exc:
+            raise AiProjectError(str(exc)) from exc
+        if is_private:
+            raise AiProjectError("Private oder Loopback-Git-Ziele sind nicht zulässig")
+        return
+    try:
+        infos = socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme == "https" else 80), type=socket.SOCK_STREAM)
+        for info in infos:
+            addr = ipaddress.ip_address(info[4][0])
+            if _classify_ip(addr):
+                raise AiProjectError("Git-Ziel löst auf ein privates oder lokales Netz auf")
+    except socket.gaierror:
+        return
+    except AiProviderConfigurationError as exc:
+        raise AiProjectError(str(exc)) from exc
+
+
+def url_erlaubt_git_token(repo_url: str, provider: str | None) -> bool:
+    """Gibt True zurück, wenn das gespeicherte PAT zur Ziel-Domain des Anbieters passt."""
+    parsed = urlparse((repo_url or "").strip())
+    host = (parsed.hostname or "").rstrip(".").lower()
+    if parsed.scheme != "https" or not host:
+        return False
+    eff_provider = (provider or "github").strip().lower()
+    if eff_provider == "github":
+        return host == "github.com" or host.endswith(".github.com")
+    if eff_provider == "gitlab":
+        gitlab_base = (getattr(settings, "OAUTH_GITLAB_BASE_URL", None) or "").strip()
+        gitlab_host = (urlparse(gitlab_base).hostname or "").rstrip(".").lower() if gitlab_base else ""
+        return host == "gitlab.com" or host.endswith(".gitlab.com") or (bool(gitlab_host) and host == gitlab_host)
+    return False
+
+
 def _clean_git_remote_url(repo_url: str, provider: str | None) -> str:
     """Erzeugt eine sichere HTTPS-URL mit Benutzer-Präfix aber ohne Passwort/Token."""
     parsed = urlparse(repo_url)
@@ -66,24 +122,26 @@ def _clean_git_remote_url(repo_url: str, provider: str | None) -> str:
 
 
 def _prepare_git_askpass_env(env: dict[str, str], token: str | None) -> tuple[dict[str, str], Path | None]:
-    """Konfiguriert GIT_ASKPASS und MSM_GIT_TOKEN, damit Tokens nie in argv oder procfs auftauchen."""
+    """Konfiguriert GIT_ASKPASS und MSM_GIT_TOKEN über eine private, einmalige Temp-Datei."""
     if not token or not token.strip():
         return env, None
     clean_token = token.strip()
     is_windows = os.name == "nt"
-    tmp_dir = Path(tempfile.gettempdir())
-    if is_windows:
-        helper = tmp_dir / "msm_git_askpass.cmd"
-        if not helper.exists():
-            helper.write_text("@echo %MSM_GIT_TOKEN%\n", encoding="utf-8")
-    else:
-        helper = tmp_dir / "msm_git_askpass.sh"
-        if not helper.exists():
-            helper.write_text("#!/bin/sh\necho \"$MSM_GIT_TOKEN\"\n", encoding="utf-8")
+    suffix = ".cmd" if is_windows else ".sh"
+    fd, raw_path = tempfile.mkstemp(prefix="msm-git-askpass-", suffix=suffix)
+    helper = Path(raw_path)
+    try:
+        script_body = "@echo %MSM_GIT_TOKEN%\n" if is_windows else "#!/bin/sh\necho \"$MSM_GIT_TOKEN\"\n"
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(script_body)
+        if not is_windows:
             try:
                 helper.chmod(0o700)
             except OSError:
                 pass
+    except Exception:
+        helper.unlink(missing_ok=True)
+        raise
 
     new_env = dict(env)
     new_env["GIT_ASKPASS"] = str(helper)
@@ -182,11 +240,10 @@ def git_clone_or_pull(
     target_url = project.git_repo_url
     if not target_url:
         raise AiProjectError("Keine Git-Repository-URL hinterlegt")
-    parsed = urlparse(target_url)
-    if parsed.scheme not in ("https", "http") or not parsed.hostname:
-        raise AiProjectError("Nur HTTPS/HTTP Git-Repository-URLs werden unterstützt")
+    validate_git_remote_url(target_url)
 
-    effective_token = token or resolve_git_token_for_user(db, user, project.git_provider)
+    raw_token = token or resolve_git_token_for_user(db, user, project.git_provider)
+    effective_token = raw_token if (raw_token and url_erlaubt_git_token(target_url, project.git_provider)) else None
     clean_auth_url = _clean_git_remote_url(target_url, project.git_provider) if effective_token else target_url
     ws = ensure_project_workspace(project)
     git_dir = ws / ".git"
@@ -194,48 +251,52 @@ def git_clone_or_pull(
         **os.environ,
         "GIT_TERMINAL_PROMPT": "0",
     }
-    env, _ = _prepare_git_askpass_env(base_env, effective_token)
+    env, askpass_helper = _prepare_git_askpass_env(base_env, effective_token)
     target_branch = project.git_branch or "main"
-    if not git_dir.exists():
-        # Klonen in ein temporäres Unterverzeichnis und Inhalt verschieben, falls ws bereits existiert
-        tmp_clone = ws.parent / f"clone_{project.id}_{int(datetime.now(timezone.utc).timestamp())}"
-        try:
-            res = _run_git(
-                ["clone", "--depth", "50", "--branch", target_branch, clean_auth_url, str(tmp_clone)],
-                env=env,
-                timeout=45,
-            )
-            if res.returncode != 0:
+    try:
+        if not git_dir.exists():
+            # Klonen in ein temporäres Unterverzeichnis und Inhalt verschieben, falls ws bereits existiert
+            tmp_clone = ws.parent / f"clone_{project.id}_{int(datetime.now(timezone.utc).timestamp())}"
+            try:
                 res = _run_git(
-                    ["clone", "--depth", "50", clean_auth_url, str(tmp_clone)],
+                    ["clone", "--depth", "50", "--branch", target_branch, clean_auth_url, str(tmp_clone)],
                     env=env,
                     timeout=45,
                 )
+                if res.returncode != 0:
+                    res = _run_git(
+                        ["clone", "--depth", "50", clean_auth_url, str(tmp_clone)],
+                        env=env,
+                        timeout=45,
+                    )
+                if res.returncode != 0:
+                    stderr_clean = (res.stderr or "")
+                    if effective_token:
+                        stderr_clean = stderr_clean.replace(effective_token, "***")
+                    raise AiProjectError(f"Git-Clone fehlgeschlagen: {stderr_clean[:400]}")
+                for item in tmp_clone.iterdir():
+                    dest = ws / item.name
+                    if dest.exists():
+                        if dest.is_dir():
+                            shutil.rmtree(dest, ignore_errors=True)
+                        else:
+                            dest.unlink(missing_ok=True)
+                    shutil.move(str(item), str(dest))
+                # Remote-URL immer sauber ohne Authentifizierungsteile hinterlegen
+                _run_git(["remote", "set-url", "origin", target_url], cwd=ws, text=False, timeout=10)
+            finally:
+                if tmp_clone.exists():
+                    shutil.rmtree(tmp_clone, ignore_errors=True)
+        else:
+            res = _run_git(["pull", clean_auth_url, target_branch], cwd=ws, env=env, timeout=45)
             if res.returncode != 0:
                 stderr_clean = (res.stderr or "")
                 if effective_token:
                     stderr_clean = stderr_clean.replace(effective_token, "***")
-                raise AiProjectError(f"Git-Clone fehlgeschlagen: {stderr_clean[:400]}")
-            for item in tmp_clone.iterdir():
-                dest = ws / item.name
-                if dest.exists():
-                    if dest.is_dir():
-                        shutil.rmtree(dest, ignore_errors=True)
-                    else:
-                        dest.unlink(missing_ok=True)
-                shutil.move(str(item), str(dest))
-            # Remote-URL immer sauber ohne Authentifizierungsteile hinterlegen
-            _run_git(["remote", "set-url", "origin", target_url], cwd=ws, text=False, timeout=10)
-        finally:
-            if tmp_clone.exists():
-                shutil.rmtree(tmp_clone, ignore_errors=True)
-    else:
-        res = _run_git(["pull", clean_auth_url, target_branch], cwd=ws, env=env, timeout=45)
-        if res.returncode != 0:
-            stderr_clean = (res.stderr or "")
-            if effective_token:
-                stderr_clean = stderr_clean.replace(effective_token, "***")
-            raise AiProjectError(f"Git-Pull fehlgeschlagen: {stderr_clean[:400]}")
+                raise AiProjectError(f"Git-Pull fehlgeschlagen: {stderr_clean[:400]}")
+    finally:
+        if askpass_helper is not None:
+            askpass_helper.unlink(missing_ok=True)
 
     _sync_workspace_files_to_db(db, project, ws, enforce_quota=True)
     return git_status(db, user, project.id)
@@ -260,7 +321,12 @@ def git_commit_and_push(
     _materialize_db_files_to_workspace(db, project, ws)
     git_dir = ws / ".git"
 
-    effective_token = token or resolve_git_token_for_user(db, user, project.git_provider)
+    raw_token = token or resolve_git_token_for_user(db, user, project.git_provider)
+    effective_token = (
+        raw_token
+        if (raw_token and project.git_repo_url and url_erlaubt_git_token(project.git_repo_url, project.git_provider))
+        else None
+    )
     base_env = {
         **os.environ,
         "GIT_TERMINAL_PROMPT": "0",
@@ -269,33 +335,37 @@ def git_commit_and_push(
         "GIT_COMMITTER_NAME": user.username or "Singra AI",
         "GIT_COMMITTER_EMAIL": user.email or "singra@mauntingstudios.de",
     }
-    env, _ = _prepare_git_askpass_env(base_env, effective_token)
+    env, askpass_helper = _prepare_git_askpass_env(base_env, effective_token)
+    try:
+        if not git_dir.exists():
+            _run_git(["init", "-b", project.git_branch or "main"], cwd=ws, env=env, text=False, timeout=10)
+            if project.git_repo_url:
+                _run_git(["remote", "add", "origin", project.git_repo_url], cwd=ws, env=env, text=False, timeout=10)
 
-    if not git_dir.exists():
-        _run_git(["init", "-b", project.git_branch or "main"], cwd=ws, env=env, text=False, timeout=10)
-        if project.git_repo_url:
-            _run_git(["remote", "add", "origin", project.git_repo_url], cwd=ws, env=env, text=False, timeout=10)
+        if paths:
+            add_args = ["add", "--", *[p for p in paths if p and not p.startswith("-")]]
+            _run_git(add_args, cwd=ws, env=env, text=False, timeout=15)
+        else:
+            _run_git(["add", "-A"], cwd=ws, env=env, text=False, timeout=15)
+        commit_res = _run_git(["-c", "commit.gpgsign=false", "commit", "-m", commit_msg], cwd=ws, env=env, timeout=15)
+        push_output = ""
+        if push and project.git_repo_url:
+            validate_git_remote_url(project.git_repo_url)
+            clean_auth_url = _clean_git_remote_url(project.git_repo_url, project.git_provider) if effective_token else project.git_repo_url
+            target_branch = project.git_branch or "main"
+            # Guard gegen direkten Push auf main (Feature-Branch-Pflicht)
+            if target_branch.lower() in ("main", "master"):
+                raise AiProjectError("Direkter Push auf den main-Branch ist untersagt. Bitte erstelle einen Feature-Branch mit 'git_branch' und nutze einen Pull Request.")
 
-    if paths:
-        add_args = ["add", "--", *[p for p in paths if p and not p.startswith("-")]]
-        _run_git(add_args, cwd=ws, env=env, text=False, timeout=15)
-    else:
-        _run_git(["add", "-A"], cwd=ws, env=env, text=False, timeout=15)
-    commit_res = _run_git(["-c", "commit.gpgsign=false", "commit", "-m", commit_msg], cwd=ws, env=env, timeout=15)
-    push_output = ""
-    if push and project.git_repo_url:
-        clean_auth_url = _clean_git_remote_url(project.git_repo_url, project.git_provider) if effective_token else project.git_repo_url
-        target_branch = project.git_branch or "main"
-        # Guard gegen direkten Push auf main (Feature-Branch-Pflicht)
-        if target_branch.lower() in ("main", "master"):
-            raise AiProjectError("Direkter Push auf den main-Branch ist untersagt. Bitte erstelle einen Feature-Branch mit 'git_branch' und nutze einen Pull Request.")
-
-        push_res = _run_git(["push", clean_auth_url, f"HEAD:{target_branch}"], cwd=ws, env=env, timeout=45)
-        push_output = ((push_res.stdout or "") + "\n" + (push_res.stderr or "")).strip()
-        if effective_token:
-            push_output = push_output.replace(effective_token, "***")
-        if push_res.returncode != 0:
-            raise AiProjectError(f"Git-Push fehlgeschlagen: {push_output[:400]}")
+            push_res = _run_git(["push", clean_auth_url, f"HEAD:{target_branch}"], cwd=ws, env=env, timeout=45)
+            push_output = ((push_res.stdout or "") + "\n" + (push_res.stderr or "")).strip()
+            if effective_token:
+                push_output = push_output.replace(effective_token, "***")
+            if push_res.returncode != 0:
+                raise AiProjectError(f"Git-Push fehlgeschlagen: {push_output[:400]}")
+    finally:
+        if askpass_helper is not None:
+            askpass_helper.unlink(missing_ok=True)
 
     status = git_status(db, user, project.id)
     commit_clean = ((commit_res.stdout or "") + "\n" + (commit_res.stderr or "")).strip()[:4000]

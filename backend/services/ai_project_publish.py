@@ -444,8 +444,20 @@ def publish_project_to_production(
                 "GIT_COMMITTER_NAME": user.username or f"{fallback_ai_name} AI",
                 "GIT_COMMITTER_EMAIL": user.email or fallback_ai_email,
             }
-            env, _ = _prepare_git_askpass_env(base_env, effective_token)
-            _run_git(["push", clean_auth_url, "HEAD:main"], cwd=ws, env=env, timeout=45)
+            from services.ai_project_git import (
+                url_erlaubt_git_token,
+                validate_git_remote_url,
+            )
+
+            validate_git_remote_url(project.git_repo_url)
+            push_token = effective_token if url_erlaubt_git_token(project.git_repo_url, project.git_provider) else None
+            push_url = _clean_git_remote_url(project.git_repo_url, project.git_provider) if push_token else project.git_repo_url
+            env, askpass_helper = _prepare_git_askpass_env(base_env, push_token)
+            try:
+                _run_git(["push", push_url, "HEAD:main"], cwd=ws, env=env, timeout=45)
+            finally:
+                if askpass_helper is not None:
+                    askpass_helper.unlink(missing_ok=True)
         except Exception as merge_err:
             logger.warning("Git-Push nach main fuer Projekt %s fehlgeschlagen: %s", project.id, merge_err)
 
@@ -544,7 +556,11 @@ def list_production_files(
     project_id: str,
 ) -> list[dict[str, object]]:
     """Liest den veröffentlichten Dateistand der Produktions-Umgebung für die Live-Vorschau."""
-    from services.ai_project_service import ensure_project_workspace, get_project
+    from services.ai_project_service import (
+        _ist_sicherer_workspace_pfad,
+        ensure_project_workspace,
+        get_project,
+    )
     project = get_project(db, user, project_id)
     ws = ensure_project_workspace(project)
     prod_dir = ws / "_prod_release"
@@ -554,6 +570,8 @@ def list_production_files(
     for root, _dirs, files in os.walk(prod_dir):
         for fname in files:
             fpath = Path(root) / fname
+            if not _ist_sicherer_workspace_pfad(prod_dir, fpath):
+                continue
             try:
                 rel = fpath.relative_to(prod_dir).as_posix()
                 content = fpath.read_text(encoding="utf-8", errors="replace")

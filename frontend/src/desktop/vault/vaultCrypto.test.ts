@@ -304,4 +304,26 @@ describe('vaultCrypto', () => {
     expect(v2Transfer.bucketId).toBe(v2.bucketId)
     expect(v2Transfer.bucketAuthToken).toBe(v2.bucketAuthToken)
   }, 30_000)
+
+  it('lehnt leeres Passwort oder kurzes Salt ab und trennt v1-/v2-UserKeys kryptographisch', async () => {
+    const salt = new Uint8Array(32).fill(8)
+    await expect(deriveVaultKeys('', salt, 2)).rejects.toThrow()
+    await expect(deriveVaultKeys('pw-ok', new Uint8Array(8), 2)).rejects.toThrow()
+
+    const { userKey: k1 } = await deriveVaultKeys('gleiches-pw', salt, 1)
+    const { userKey: k2 } = await deriveVaultKeys('gleiches-pw', salt, 2)
+    const enc = new TextEncoder()
+    const iv = new Uint8Array(12).fill(1)
+    const ct = await window.crypto.subtle.encrypt(
+      { name: 'AES-GCM', iv, additionalData: enc.encode('id-cross'), tagLength: 128 },
+      k1,
+      enc.encode('{"service":"S","password":"P"}'),
+    )
+    const combined = new Uint8Array(iv.length + ct.byteLength)
+    combined.set(iv, 0)
+    combined.set(new Uint8Array(ct), iv.length)
+    await expect(
+      decryptVaultEntry(`${VAULT_ENVELOPE_V1_PREFIX}${bytesToBase64(combined)}`, k2, 'id-cross'),
+    ).rejects.toThrow()
+  }, 30_000)
 })

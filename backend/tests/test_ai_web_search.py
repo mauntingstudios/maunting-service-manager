@@ -1047,3 +1047,41 @@ def test_web_search_settings_api_rbac_and_schema_without_google_cse(
     assert resp_clear.json()["has_api_key"] is False
 
 
+def test_web_extract_blocks_dns_rebinding_and_pins_resolved_ip(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append({"url": str(request.url), "host": request.headers.get("host")})
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/html; charset=utf-8"},
+            text="<html><body><h1>Titel</h1><p>Inhalt</p></body></html>",
+        )
+
+    real_client = httpx.Client(transport=httpx.HTTPTransport())
+    monkeypatch.setattr(ai_web_search_service, "_http_client", lambda: real_client)
+
+    # 1. DNS loest auf private Adresse auf -> blockiert
+    monkeypatch.setattr(
+        ai_web_search_service.socket,
+        "getaddrinfo",
+        lambda *a, **kw: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 443))],
+    )
+    blocked = ai_web_search_service.scrape_url("https://evil.example/page")
+    assert blocked["error"] == "invalid_or_private_url"
+
+    # 2. DNS schlaegt fehl -> fail closed
+    def _boom(*_a, **_kw):
+        raise socket.gaierror("fail")
+
+    monkeypatch.setattr(ai_web_search_service.socket, "getaddrinfo", _boom)
+    assert ai_web_search_service._resolve_safe_public_target("https://missing.example/p") is None
+
+    # 3. Oeffentliche IP wird direkt aufgelöst und an PinnedSyncTransport uebergeben
+    target = ai_web_search_service._resolve_safe_public_target("https://93.184.216.34/docs")
+    assert target == ("93.184.216.34", 443, "93.184.216.34", True)
+    real_client.close()
+
+

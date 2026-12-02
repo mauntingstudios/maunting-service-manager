@@ -37,6 +37,7 @@ def _require_chat(db: Session, user: User) -> None:
 async def upload_attachment(
     file: UploadFile = File(...),
     document_uid: str | None = Query(None, max_length=36),
+    conversation_id: str | None = Query(None, max_length=36),
     db: Session = Depends(get_db),
     user: User = Depends(require_global("ai.attachments.use")),
     _: None = Depends(verify_csrf),
@@ -46,6 +47,10 @@ async def upload_attachment(
         from services.ai_docs_chat_scope import resolve as docs_scope
 
         conversation, _, _ = docs_scope(db, user, document_uid)
+    elif conversation_id:
+        conversation = ai_chat_service.get_owned_conversation(db, conversation_id, user)
+        if conversation is None:
+            raise HTTPException(status_code=404, detail="Unterhaltung nicht gefunden")
     else:
         conversation = ai_chat_service.get_or_create_primary_conversation(db, user)
         db.commit()
@@ -83,6 +88,7 @@ async def upload_attachment(
 @router.get("/conversation/attachments", response_model=list[AiAttachmentResponse])
 def list_attachments(
     document_uid: str | None = Query(None, max_length=36),
+    conversation_id: str | None = Query(None, max_length=36),
     db: Session = Depends(get_db),
     user: User = Depends(require_global("ai.attachments.use")),
 ) -> list[AiAttachmentResponse]:
@@ -91,12 +97,30 @@ def list_attachments(
         from services.ai_docs_chat_scope import resolve as docs_scope
 
         conversation, _, _ = docs_scope(db, user, document_uid)
+    elif conversation_id:
+        conversation = ai_chat_service.get_owned_conversation(db, conversation_id, user)
+        if conversation is None:
+            raise HTTPException(status_code=404, detail="Unterhaltung nicht gefunden")
     else:
         conversation = ai_chat_service.get_or_create_primary_conversation(db, user)
         db.commit()
     return [_response(row) for row in ai_attachment_service.list_owned(
         db, user, conversation.id
     )]
+
+
+_UNSAFE_INLINE_MEDIA_TYPES = frozenset({
+    "text/html",
+    "image/svg+xml",
+    "application/xhtml+xml",
+})
+_UNSAFE_INLINE_EXTENSIONS = (".html", ".htm", ".svg", ".xhtml")
+
+
+def _sanitize_download_filename(name: str | None) -> str:
+    raw = str(name or "")
+    cleaned = "".join(ch for ch in raw if ch not in {'"', "\r", "\n", "/", "\\"} and ord(ch) >= 32).strip()
+    return cleaned or "attachment"
 
 
 @router.get("/attachments/{attachment_id}/content")
@@ -118,11 +142,20 @@ def get_attachment_content(
         raw_bytes = base64.b64decode(b64_str)
     except Exception as exc:
         raise HTTPException(status_code=500, detail="Entschlüsselung fehlgeschlagen") from exc
+    safe_name = _sanitize_download_filename(row.original_name)
+    raw_media = (row.media_type or "application/octet-stream").split(";", 1)[0].strip().lower()
+    is_unsafe_active = (
+        raw_media in _UNSAFE_INLINE_MEDIA_TYPES
+        or safe_name.lower().endswith(_UNSAFE_INLINE_EXTENSIONS)
+    )
+    media_type = "text/plain; charset=utf-8" if is_unsafe_active else (row.media_type or "application/octet-stream")
+    disposition = "attachment" if is_unsafe_active else "inline"
     return Response(
         content=raw_bytes,
-        media_type=row.media_type or "application/octet-stream",
+        media_type=media_type,
         headers={
-            "Content-Disposition": f'inline; filename="{row.original_name}"',
+            "Content-Disposition": f'{disposition}; filename="{safe_name}"',
+            "X-Content-Type-Options": "nosniff",
             "Cache-Control": "private, max-age=3600",
         },
     )

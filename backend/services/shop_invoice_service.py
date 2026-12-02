@@ -359,16 +359,26 @@ def ensure_renewal_invoice_for_stripe_invoice(
             tax_category="E" if tax_rate == 0 else "S",
         )
     ]
-    return _build_and_store_invoice(
-        db,
-        order=order,
-        seller=seller,
-        net_cents=net_cents,
-        tax_cents=tax_cents,
-        gross_cents=gross_cents,
-        zeilen=zeilen,
-        stripe_invoice_id=stripe_inv_id[:128],
-    )
+    from sqlalchemy.exc import IntegrityError
+
+    try:
+        with db.begin_nested():
+            return _build_and_store_invoice(
+                db,
+                order=order,
+                seller=seller,
+                net_cents=net_cents,
+                tax_cents=tax_cents,
+                gross_cents=gross_cents,
+                zeilen=zeilen,
+                stripe_invoice_id=stripe_inv_id[:128],
+            )
+    except IntegrityError:
+        return (
+            db.query(ShopInvoice)
+            .filter(ShopInvoice.stripe_invoice_id == stripe_inv_id[:128])
+            .first()
+        )
 
 
 def _queue_invoice_email_after_commit(

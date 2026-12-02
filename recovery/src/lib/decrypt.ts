@@ -95,9 +95,11 @@ export async function deriveKey(
     salt,
     ...KDF_PARAMS,
   });
-  const key = await importAesGcmKey(rawKey);
-  rawKey.fill(0); // wipe raw key material
-  return key;
+  try {
+    return await importAesGcmKey(rawKey);
+  } finally {
+    rawKey.fill(0); // wipe raw key material even if import throws
+  }
 }
 
 /**
@@ -236,23 +238,24 @@ export async function decryptBackup(
 
   const chunks: Uint8Array[] = [];
   let totalLength = 0;
-  for await (const chunk of decryptFrames(encryptedFile, key, (p) => {
-    onProgress?.({ stage: 'decrypting', progress: p });
-  })) {
-    chunks.push(chunk);
-    totalLength += chunk.length;
-  }
+  try {
+    for await (const chunk of decryptFrames(encryptedFile, key, (p) => {
+      onProgress?.({ stage: 'decrypting', progress: p });
+    })) {
+      chunks.push(chunk);
+      totalLength += chunk.length;
+    }
 
-  // Single-frame fast path: avoid copying when only one chunk was produced.
-  if (chunks.length === 1) {
-    return chunks[0];
+    const result = new Uint8Array(totalLength);
+    let offset = 0;
+    for (const chunk of chunks) {
+      result.set(chunk, offset);
+      offset += chunk.length;
+    }
+    return result;
+  } finally {
+    for (const chunk of chunks) {
+      chunk.fill(0);
+    }
   }
-
-  const result = new Uint8Array(totalLength);
-  let offset = 0;
-  for (const chunk of chunks) {
-    result.set(chunk, offset);
-    offset += chunk.length;
-  }
-  return result;
 }

@@ -800,6 +800,7 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
 
   rollbackRotation: async (teamId: number, nachweis: TeamVaultRotationNachweis = {}) => {
     const konto = angemeldetesKonto()
+    const bisherigerBucket = get().bucketId
     try {
       await teamsApi.rotationRollback(teamId, nachweis)
       ankerLoeschen(konto, teamId)
@@ -807,6 +808,7 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
       teamSitzungsEpoche += 1
       miniaturenFuerSchluesselLeeren(get().userKey)
       blobBasisSetzen(null)
+      if (bisherigerBucket) blobsSchreiben(bisherigerBucket, [])
       set({
         rotationState: null,
         pendingBucketId: null,
@@ -826,6 +828,7 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
 
   resetVault: async (teamId: number, nachweis: Record<string, unknown>, bestaetigung: string) => {
     const konto = angemeldetesKonto()
+    const bisherigerBucket = get().bucketId
     await teamsApi.resetVault(teamId, {
       ...nachweis,
       confirmation: bestaetigung,
@@ -835,6 +838,7 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
     teamSitzungsEpoche += 1
     miniaturenFuerSchluesselLeeren(get().userKey)
     blobBasisSetzen(null)
+    if (bisherigerBucket) blobsSchreiben(bisherigerBucket, [])
     set({
       isInitialized: false,
       isUnlocked: false,
@@ -1059,6 +1063,11 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
       mutations: [mutation],
     })
 
+    if (Array.isArray(res.conflicts) && res.conflicts.includes(id)) {
+      await get().syncWithServer(teamId)
+      throw new Error('Konflikt: Eintrag wurde zwischenzeitlich geändert. Neueste Fassung wurde geladen.')
+    }
+
     const aktuelleBlobs = blobsLesen(bucketId).filter((b) => b.id !== id)
     blobsSchreiben(bucketId, [...aktuelleBlobs, { id, ciphertext, revision: mutation.revision, is_deleted: true }])
 
@@ -1135,7 +1144,7 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
     } finally {
       vorbereitungAbschliessen(angaben)
     }
-    void uploadsFortsetzen(bucketId)
+    await uploadsFortsetzen(bucketId).catch(() => {})
     return id
   },
 
@@ -1190,7 +1199,7 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
     } finally {
       vorbereitungAbschliessen(neu)
     }
-    void uploadsFortsetzen(bucketId)
+    await uploadsFortsetzen(bucketId).catch(() => {})
   },
 
   fassungZurueckholen: async (id: string, originalId: string) => {

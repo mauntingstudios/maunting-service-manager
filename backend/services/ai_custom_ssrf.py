@@ -363,6 +363,61 @@ class PinnedAsyncTransport(httpx.AsyncHTTPTransport):
         return await super().handle_async_request(pinned_request)
 
 
+class PinnedSyncTransport(httpx.HTTPTransport):
+    """Synchroner HTTP-Transport mit fest gepinnter Ziel-IP gegen DNS-Rebinding."""
+
+    def __init__(
+        self,
+        *,
+        pinned_ip: str,
+        original_host: str,
+        port: int,
+        is_https: bool,
+        **kwargs,
+    ) -> None:
+        super().__init__(**kwargs)
+        self.pinned_ip = pinned_ip
+        self.original_host = original_host
+        self.port = port
+        self.scheme = "https" if is_https else "http"
+
+    def handle_request(self, request: httpx.Request) -> httpx.Response:
+        req_scheme = (request.url.scheme or "").lower()
+        req_host = (request.url.host or "").strip("[]").lower()
+        req_port = request.url.port or (443 if req_scheme == "https" else 80)
+        if (
+            req_scheme != self.scheme
+            or req_host != self.original_host.lower()
+            or req_port != self.port
+        ):
+            raise AiProviderConfigurationError("Anfrage verlaesst den gepinnten Zielhost")
+
+        ip_host = f"[{self.pinned_ip}]" if ":" in self.pinned_ip else self.pinned_ip
+        pinned_url = request.url.copy_with(host=ip_host)
+        default_port = 443 if self.scheme == "https" else 80
+        host_header_base = (
+            f"[{self.original_host}]" if ":" in self.original_host else self.original_host
+        )
+        host_header = (
+            f"{host_header_base}:{self.port}"
+            if self.port != default_port
+            else host_header_base
+        )
+        headers = request.headers.copy()
+        headers["host"] = host_header
+        extensions = dict(request.extensions)
+        if self.scheme == "https" and _parse_ip_literal(self.original_host) is None:
+            extensions["sni_hostname"] = self.original_host
+        pinned_request = httpx.Request(
+            method=request.method,
+            url=pinned_url,
+            headers=headers,
+            stream=request.stream,
+            extensions=extensions,
+        )
+        return super().handle_request(pinned_request)
+
+
 def pinned_http_client(
     base_client: httpx.AsyncClient | None,
     url: str,

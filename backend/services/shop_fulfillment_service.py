@@ -490,6 +490,8 @@ def _sync_server_entitlement(
                     prov_kwargs["shop_only"] = True
                 if "allow_overbooking" in prov_params:
                     prov_kwargs["allow_overbooking"] = allow_overbooking
+                if "exclude_order_id" in prov_params:
+                    prov_kwargs["exclude_order_id"] = ent.order_id
                 result = prov_fn(db, req, actor, **prov_kwargs)
                 permission_service.set_user_server_permissions(
                     db,

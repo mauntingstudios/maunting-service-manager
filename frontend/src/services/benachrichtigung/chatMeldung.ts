@@ -93,9 +93,7 @@ export function meldeChat(eingang: ChatMeldungEingang): void {
   const dedupKey =
     eingang.ereignis ||
     (logischeUuid ? `zaehlen:${mid}:${logischeUuid}` : `zaehlen:${mid}:zeit:${Math.floor(Date.now() / 2000)}`)
-  if (!beanspruche(dedupKey, 5000)) {
-    return
-  }
+  const ersterVersuch = beanspruche(dedupKey, 5000)
 
   let meta = store.mailboxDirectory[mid]
   if (!meta) {
@@ -130,6 +128,30 @@ export function meldeChat(eingang: ChatMeldungEingang): void {
   }
   const plan = planeMeldung(lage)
 
+  const senderOrChat = meta.name
+  const title = eingang.t('notifications.messageTitle', { name: senderOrChat })
+  const text = meta.isGroup
+    ? eingang.t('notifications.messageInGroup', { name: meta.name })
+    : eingang.t('notifications.messageFrom', { name: senderOrChat })
+  const schluessel =
+    eingang.ereignis ||
+    `chat:${mid}:${logischeUuid || ''}`
+
+  if (!ersterVersuch) {
+    // Kam die Nachricht kurz vorher ueber WS mit meldenErlaubt=false im Hintergrund,
+    // darf der direkt folgende SSE-Treffer (meldenErlaubt=true) die Systemmeldung nachholen.
+    if (!plan.system || !beanspruche(`sys:${dedupKey}`, 5000)) return
+    void melde(lage, {
+      schluessel,
+      titel: title,
+      text,
+      toastText: meta.isGroup
+        ? eingang.t('notifications.messageToastGroup', { name: meta.name })
+        : eingang.t('notifications.messageToastDirect', { name: senderOrChat }),
+    })
+    return
+  }
+
   /**
    * „Hier liegt etwas Neues" vor der Stummschaltung: die Erwähnungswache darf
    * auch in einem stummen Chat sehen, dass jemand einen gemeint hat.
@@ -144,19 +166,12 @@ export function meldeChat(eingang: ChatMeldungEingang): void {
   }
 
   if (plan.grund) return
-
-  const senderOrChat = meta.name
-  const title = eingang.t('notifications.messageTitle', { name: senderOrChat })
-  const text = meta.isGroup
-    ? eingang.t('notifications.messageInGroup', { name: meta.name })
-    : eingang.t('notifications.messageFrom', { name: senderOrChat })
+  if (plan.system) beanspruche(`sys:${dedupKey}`, 5000)
 
   if (plan.zaehlen) store.incrementUnread(mid)
 
   void melde(lage, {
-    schluessel:
-      eingang.ereignis ||
-      `chat:${mid}:${logischeUuid || ''}`,
+    schluessel,
     titel: title,
     text,
     toastText: meta.isGroup

@@ -679,6 +679,13 @@ def delete_team(db: Session, *, team: Team, user: User) -> None:
         db, user_id=user.id, action="team.deleted", target_type="team",
         target_id=team.id, details={"name": team.name}, origin="direct",
     )
+    from models import TeamVaultKey
+    from services import vault_service
+
+    for b_id in (team.vault_bucket_id, team.vault_pending_bucket_id, team.vault_old_bucket_id):
+        if b_id:
+            vault_service._bucket_entfernen(db, b_id)
+    db.query(TeamVaultKey).filter(TeamVaultKey.team_id == team.id).delete(synchronize_session=False)
     try:
         from models.doc import Document
         from services.docs_collab_service import DocsCollabService

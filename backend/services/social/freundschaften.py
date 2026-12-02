@@ -257,11 +257,12 @@ class FreundschaftenMixin:
                     {
                         "type": "friend_request",
                         "title": "Neue Freundschaftsanfrage",
-                        "body": f"{sender_name} möchte mit dir befreundet sein.",
+                        "body": "Du hast eine neue Freundschaftsanfrage erhalten.",
                         "tag": f"msm-friend-{req.id}",
                         "ereignis": ereignis,
                         "url": "/chat",
-                        "from_user_id": user_id,
+                        "is_e2ee": True,
+                        "privacy_filtered": True,
                     },
                 )
             except Exception:

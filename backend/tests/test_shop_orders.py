@@ -349,3 +349,123 @@ class TestShopOrders:
         assert upd.status_code == 200, upd.text
         assert upd.json()["stripe_promotion_code_id"] == "promo_new_2"
         assert "/coupons" in called and "/promotion_codes" in called
+
+    def test_idempotency_isolation_blank_key_reservation_expiry_and_extend_negatives(
+        self, client: TestClient, db: Session, owner_cookies: dict, csrf_token: str,
+        user_cookies: dict, user_csrf_token: str,
+    ):
+        from unittest.mock import patch
+        from services import stripe_service, stripe_settings_service
+
+        plan = _create_plan(client, owner_cookies, csrf_token, price_cents=1000)
+
+        # 1. Gleicher Idempotency-Key bei zwei unterschiedlichen Nutzern liefert getrennte Bestellungen
+        r_u = client.post(
+            "/api/shop/orders",
+            cookies=user_cookies,
+            headers={"X-CSRF-Token": user_csrf_token, "Idempotency-Key": "shared-idem-k"},
+            json={"plan_id": plan["id"], "months": 1},
+        )
+        r_o = client.post(
+            "/api/shop/orders",
+            cookies=owner_cookies,
+            headers={"X-CSRF-Token": csrf_token, "Idempotency-Key": "shared-idem-k"},
+            json={"plan_id": plan["id"], "months": 1},
+        )
+        assert r_u.status_code == 200 and r_o.status_code == 200
+        assert r_u.json()["id"] != r_o.json()["id"]
+
+        # 2. Leerzeichen-Idempotency-Key wird wie None behandelt (keine Kollision)
+        b1 = client.post(
+            "/api/shop/orders",
+            cookies=user_cookies,
+            headers={"X-CSRF-Token": user_csrf_token, "Idempotency-Key": "   "},
+            json={"plan_id": plan["id"], "months": 1},
+        )
+        b2 = client.post(
+            "/api/shop/orders",
+            cookies=user_cookies,
+            headers={"X-CSRF-Token": user_csrf_token, "Idempotency-Key": "   "},
+            json={"plan_id": plan["id"], "months": 1},
+        )
+        assert b1.status_code == 200 and b2.status_code == 200 and b1.json()["id"] != b2.json()["id"]
+
+        # 3. Coupon-Reservierung >30 Min alt oder storniert gibt Slot frei; StripeError beim PATCH wird abgefangen
+        c_res = client.post(
+            "/api/shop/coupons",
+            cookies=owner_cookies,
+            headers={"X-CSRF-Token": csrf_token},
+            json={"code": "EXPIRESLOT1", "name": "Expire", "discount_type": "percent", "discount_value": 10, "max_redemptions": 1},
+        )
+        assert c_res.status_code == 200
+        cid = c_res.json()["id"]
+        slot1 = _order(client, user_cookies, user_csrf_token, plan["id"], coupon_code="EXPIRESLOT1")
+        assert slot1.status_code == 200
+        assert _order(client, user_cookies, user_csrf_token, plan["id"], coupon_code="EXPIRESLOT1").status_code == 422
+
+        slot_row = db.query(ShopOrder).filter(ShopOrder.id == slot1.json()["id"]).one()
+        slot_row.created_at = datetime.now(timezone.utc) - timedelta(minutes=35)
+        db.commit()
+        slot2 = _order(client, user_cookies, user_csrf_token, plan["id"], coupon_code="EXPIRESLOT1")
+        assert slot2.status_code == 200
+
+        slot2_row = db.query(ShopOrder).filter(ShopOrder.id == slot2.json()["id"]).one()
+        slot2_row.status = "cancelled"
+        db.commit()
+        assert _order(client, user_cookies, user_csrf_token, plan["id"], coupon_code="EXPIRESLOT1").status_code == 200
+
+        c_row = db.query(ShopCoupon).filter(ShopCoupon.id == cid).one()
+        c_row.stripe_promotion_code_id = "promo_stale_1"
+        c_row.stripe_coupon_id = "coup_stale_1"
+        db.commit()
+        stripe_settings_service.set_secret_key("sk_test_coupon_fail")
+        with patch("services.stripe_service._post_form", side_effect=stripe_service.StripeError("down", 502)):
+            upd = client.patch(
+                f"/api/shop/coupons/{cid}",
+                cookies=owner_cookies,
+                headers={"X-CSRF-Token": csrf_token},
+                json={"discount_value": 15},
+            )
+        assert upd.status_code == 200
+        assert upd.json()["discount_value"] == 15
+        assert upd.json()["stripe_promotion_code_id"] is None
+
+        # 4. /subscriptions/{id}/extend Negativfaelle: fremdes Abo (404), aktives recurring Abo (400/422)
+        paid_sub = client.post(
+            f"/api/shop/orders/{r_u.json()['id']}/demo-pay",
+            cookies=user_cookies,
+            headers={"X-CSRF-Token": user_csrf_token},
+        )
+        assert paid_sub.status_code == 200
+        sub_id = client.get("/api/shop/subscriptions", cookies=user_cookies).json()[0]["id"]
+        assert (
+            client.post(
+                f"/api/shop/subscriptions/{sub_id}/extend",
+                cookies=owner_cookies,
+                headers={"X-CSRF-Token": csrf_token},
+                json={"months": 1},
+            ).status_code
+            == 404
+        )
+        assert (
+            client.post(
+                f"/api/shop/subscriptions/{sub_id}/extend",
+                cookies=user_cookies,
+                headers={"X-CSRF-Token": user_csrf_token},
+                json={"months": 1},
+            ).status_code
+            == 409
+        )
+        sub_row = db.query(ShopSubscription).filter(ShopSubscription.id == sub_id).one()
+        sub_row.billing_mode = "prepaid"
+        sub_row.status = "cancelled"
+        db.commit()
+        assert (
+            client.post(
+                f"/api/shop/subscriptions/{sub_id}/extend",
+                cookies=user_cookies,
+                headers={"X-CSRF-Token": user_csrf_token},
+                json={"months": -1},
+            ).status_code
+            == 422
+        )

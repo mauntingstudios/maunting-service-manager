@@ -670,15 +670,15 @@ def sende_an_konto(db: Session, user_id: int, nutzlast: dict[str, Any]) -> int:
     if not konto or not konto.is_active or not konto.device_notifications:
         return 0
 
-    abo = (
+    abos = (
         db.query(PushSubscription)
         .filter_by(user_id=user_id)
         .order_by(PushSubscription.id.desc())
-        .first()
+        .limit(10)
+        .all()
     )
-    if not abo:
+    if not abos:
         return 0
-    abos = [abo]
 
     paar = _paar(db)
     if not paar:

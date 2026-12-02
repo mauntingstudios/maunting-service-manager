@@ -28,6 +28,7 @@
  */
 
 import type { ChatGroupItem } from '@/api/social'
+import { angemeldetesKonto } from '@/lib/angemeldetesKonto'
 import { registerSessionCleanup } from '@/stores/sessionCleanupRegistry'
 import { entsiegleZeile, istOffen, versiegleZeile } from './lokaleVersiegelung'
 import {
@@ -39,6 +40,11 @@ import {
 import type { GruppenKontext } from './gruppenSchluessel'
 
 const ABLAGE_SCHLUESSEL = 'msm:gruppennamen'
+
+function ablageSchluessel(): string {
+  const konto = angemeldetesKonto()
+  return konto ? `${ABLAGE_SCHLUESSEL}:${konto}` : ABLAGE_SCHLUESSEL
+}
 
 /**
  * Bindet jede Zeile an ihre Gruppe.
@@ -66,6 +72,7 @@ export interface GruppenAnsicht {
  * der Gruppen gebraucht.
  */
 let stand: Map<number, GruppenAnsicht> | null = null
+let standKonto: number | null = null
 
 /**
  * War der Messenger beim letzten Laden verschlossen?
@@ -80,7 +87,7 @@ let standWarZu = false
 function leseRoh(): Record<string, unknown> | null {
   if (typeof localStorage === 'undefined') return null
   try {
-    const roh = localStorage.getItem(ABLAGE_SCHLUESSEL)
+    const roh = localStorage.getItem(ablageSchluessel())
     return roh ? (JSON.parse(roh) as Record<string, unknown>) : null
   } catch {
     return null
@@ -115,7 +122,8 @@ function alsAnsicht(roh: unknown): GruppenAnsicht | null {
  * der letzte Versuch fiel in eine verschlossene Ablage.
  */
 export async function ladeGruppenNamen(): Promise<Map<number, GruppenAnsicht>> {
-  if (stand && !(standWarZu && istOffen())) return stand
+  const aktuellKonto = angemeldetesKonto()
+  if (stand && standKonto === aktuellKonto && !(standWarZu && istOffen())) return stand
   const frisch = new Map<number, GruppenAnsicht>()
   const roh = leseRoh()
   if (roh && istOffen()) {
@@ -135,6 +143,7 @@ export async function ladeGruppenNamen(): Promise<Map<number, GruppenAnsicht>> {
     }
   }
   stand = frisch
+  standKonto = aktuellKonto
   standWarZu = !istOffen()
   return stand
 }
@@ -153,7 +162,7 @@ async function schreibeStand(): Promise<void> {
     }
   }
   try {
-    localStorage.setItem(ABLAGE_SCHLUESSEL, JSON.stringify(raus))
+    localStorage.setItem(ablageSchluessel(), JSON.stringify(raus))
   } catch {
     // Voller Speicher. Der Name steht im Block; beim nächsten Öffnen kommt er
     // von dort.
@@ -213,8 +222,10 @@ export async function vergissGruppenName(groupId: number): Promise<void> {
 /** Beim Abmelden. Der nächste Mensch an diesem Gerät erbt keine Gruppennamen. */
 export function leereGruppenNamen(): void {
   stand = null
+  standKonto = null
   standWarZu = false
   try {
+    localStorage?.removeItem(ablageSchluessel())
     localStorage?.removeItem(ABLAGE_SCHLUESSEL)
   } catch {
     /* nichts zu räumen */

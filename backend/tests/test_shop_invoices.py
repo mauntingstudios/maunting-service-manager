@@ -222,6 +222,76 @@ class TestInvoiceLedger:
         assert "<cbc:ID>E</cbc:ID>" in xml_res.text
         assert "<cbc:Percent>0.00</cbc:Percent>" in xml_res.text
 
+    def test_small_business_with_coupon_multi_month_100pct_and_renewal_invoices(
+        self, client: TestClient, db: Session, owner_cookies: dict, csrf_token: str,
+        user_cookies: dict, user_csrf_token: str,
+    ):
+        from models import ShopOrder
+        from services import shop_invoice_service
+
+        _configure_seller(small_business=True, vat_id="", tax_number="12/345/67890")
+        plan = _plan(client, owner_cookies, csrf_token, price_cents=1000)
+        c15 = client.post(
+            "/api/shop/coupons",
+            cookies=owner_cookies,
+            headers={"X-CSRF-Token": csrf_token},
+            json={"code": "KLEIN15", "name": "15%", "discount_type": "percent", "discount_value": 15},
+        )
+        assert c15.status_code == 200
+        o_disc = client.post(
+            "/api/shop/orders",
+            cookies=user_cookies,
+            headers={"X-CSRF-Token": user_csrf_token},
+            json={"plan_id": plan["id"], "months": 3, "coupon_code": "KLEIN15", **BUYER},
+        )
+        assert o_disc.status_code == 200, o_disc.text
+        assert o_disc.json()["tax_cents"] == 0
+        assert o_disc.json()["net_cents"] == o_disc.json()["gross_cents"]
+
+        # 100% Abzug via Festbetrag-Coupon unter Kleinunternehmer -> 0 Cent ohne Rundungsdrift
+        c100 = client.post(
+            "/api/shop/coupons",
+            cookies=owner_cookies,
+            headers={"X-CSRF-Token": csrf_token},
+            json={"code": "FREE100", "name": "Gratis", "discount_type": "fixed_cents", "discount_value": 10000},
+        )
+        assert c100.status_code == 200
+        o_free = client.post(
+            "/api/shop/orders",
+            cookies=user_cookies,
+            headers={"X-CSRF-Token": user_csrf_token},
+            json={"plan_id": plan["id"], "months": 1, "coupon_code": "FREE100", **BUYER},
+        )
+        assert o_free.status_code == 200
+        assert o_free.json()["gross_cents"] == 0 and o_free.json()["tax_cents"] == 0
+        assert (
+            client.post(
+                f"/api/shop/orders/{o_free.json()['id']}/demo-pay",
+                cookies=user_cookies,
+                headers={"X-CSRF-Token": user_csrf_token},
+            ).status_code
+            == 200
+        )
+
+        # Verlaengerungsrechnung unter Kleinunternehmer (0 Steuer) vs. Regelbesteuerung + Idempotenz
+        order_row = db.query(ShopOrder).filter(ShopOrder.id == o_disc.json()["id"]).one()
+        ren_sb = shop_invoice_service.ensure_renewal_invoice_for_stripe_invoice(
+            db, order_row, {"id": "in_sb_1", "amount_paid": 2423}
+        )
+        assert ren_sb is not None and ren_sb.tax_cents == 0 and ren_sb.net_cents == ren_sb.gross_cents == 2423
+        dup = shop_invoice_service.ensure_renewal_invoice_for_stripe_invoice(
+            db, order_row, {"id": "in_sb_1", "amount_paid": 2423}
+        )
+        assert dup is not None and dup.id == ren_sb.id
+
+        _configure_seller(small_business=False, vat_id="DE123456789")
+        o_vat = _buy_and_pay(client, owner_cookies, csrf_token, user_cookies, user_csrf_token)
+        order_vat_row = db.query(ShopOrder).filter(ShopOrder.id == o_vat["id"]).one()
+        ren_vat = shop_invoice_service.ensure_renewal_invoice_for_stripe_invoice(
+            db, order_vat_row, {"id": "in_vat_1", "amount_paid": 1190}
+        )
+        assert ren_vat is not None and ren_vat.gross_cents == 1190 and ren_vat.tax_cents > 0 and ren_vat.net_cents < 1190
+
     def test_foreign_invoice_is_invisible(
         self, client: TestClient, owner_cookies: dict, csrf_token: str,
         user_cookies: dict, user_csrf_token: str,

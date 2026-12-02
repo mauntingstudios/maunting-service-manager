@@ -315,10 +315,23 @@ fn lauf(anfrage: &StdioAnfrage) -> Result<StdioAntwort, String> {
     ergebnis.map(|antworten| StdioAntwort { antworten })
 }
 
+fn pruefe_computer_use(konfig: &crate::konfig::AppKonfig) -> Result<(), String> {
+    if !konfig.computer_use_aktiv {
+        return Err(
+            "Computer-Use ist in den Desktop-Einstellungen deaktiviert. Lokale MCP-Befehle sind gesperrt."
+                .into(),
+        );
+    }
+    Ok(())
+}
+
 /// Führt eine kurze MCP-Sitzung über stdin/stdout aus. Die Oberfläche ruft
 /// das nur in der Desktop-App auf; das Panel kennt diesen Weg nicht.
 #[tauri::command(async)]
-pub fn mcp_stdio(anfrage: StdioAnfrage) -> Result<StdioAntwort, String> {
+pub fn mcp_stdio(app: tauri::AppHandle, anfrage: StdioAnfrage) -> Result<StdioAntwort, String> {
+    let konfig = crate::konfig::laden(&app)
+        .map_err(|e| format!("Desktop-Einstellungen nicht lesbar: {e}"))?;
+    pruefe_computer_use(&konfig)?;
     lauf(&anfrage)
 }
 
@@ -453,5 +466,16 @@ mod tests {
         assert!(fehler.contains("Zeitüberschreitung"), "{fehler}");
         assert!(start.elapsed() < Duration::from_secs(10), "Frist griff nicht");
         let _ = std::fs::remove_file(skript);
+    }
+
+    #[test]
+    fn pruefe_computer_use_sperrt_wenn_deaktiviert() {
+        let mut konfig = crate::konfig::AppKonfig::default();
+        assert!(!konfig.computer_use_aktiv);
+        let err = pruefe_computer_use(&konfig).unwrap_err();
+        assert!(err.contains("Computer-Use"), "{err}");
+
+        konfig.computer_use_aktiv = true;
+        assert!(pruefe_computer_use(&konfig).is_ok());
     }
 }

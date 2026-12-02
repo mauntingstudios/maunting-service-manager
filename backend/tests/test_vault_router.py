@@ -1564,3 +1564,55 @@ def test_vault_routen_verlangen_natives_geraet(db, owner_user):
     finally:
         app.dependency_overrides.clear()
 
+
+def test_vault_routen_blocken_gespoofte_geraete_und_rest_routen(db, owner_user):
+    """Gespoofte geraet-Claims, nicht-natives Bearer-Token sowie /speicher, /eingang, /rotation/prepare werden mit 403 geblockt."""
+    from cookies import cookie_name
+    from tests.conftest import native_cookies_for
+
+    def override_get_db():
+        yield db
+
+    app.dependency_overrides.clear()
+    app.dependency_overrides[get_db] = override_get_db
+    try:
+        with TestClient(app) as real_client:
+            for spoofed in ("panel", "", "mobile"):
+                bad_cookies = native_cookies_for(db, owner_user, geraet=spoofed)
+                assert real_client.get("/api/vault/salt", cookies=bad_cookies).status_code == 403
+
+            # Bearer-Authentifizierung: native ("desktop") -> 200, nicht-native ("web") -> 403
+            acc_key = cookie_name("__Secure-access_token")
+            desktop_tok = native_cookies_for(db, owner_user, geraet="desktop")[acc_key]
+            web_tok = native_cookies_for(db, owner_user, geraet="web")[acc_key]
+            assert (
+                real_client.get("/api/vault/salt", headers={"Authorization": f"Bearer {desktop_tok}"}).status_code
+                == 200
+            )
+            assert (
+                real_client.get("/api/vault/salt", headers={"Authorization": f"Bearer {web_tok}"}).status_code
+                == 403
+            )
+
+            # Weitere geschuetzte Endpunkte (/speicher, /eingang, /rotation/prepare) -> 403 fuer Web-Session
+            panel_cookies = native_cookies_for(db, owner_user, geraet=None)
+            csrf_panel = next((v for k, v in panel_cookies.items() if k.endswith("csrf_token")), "")
+            assert real_client.get("/api/vault/speicher", cookies=panel_cookies).status_code == 403
+            assert real_client.get("/api/vault/eingang", cookies=panel_cookies).status_code == 403
+            assert (
+                real_client.post(
+                    "/api/vault/rotation/prepare",
+                    json={
+                        "alt_bucket_id": "a" * 64,
+                        "neu_bucket_id": "b" * 64,
+                        "neu_salt": "c" * 32,
+                        "neu_kdf_version": 2,
+                    },
+                    cookies=panel_cookies,
+                    headers={"X-CSRF-Token": csrf_panel},
+                ).status_code
+                == 403
+            )
+    finally:
+        app.dependency_overrides.clear()
+

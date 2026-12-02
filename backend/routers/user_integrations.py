@@ -11,7 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from database import get_db
-from dependencies import get_current_user
+from dependencies import get_current_user, verify_csrf
 from models.user import User
 from models.user_calendar import UserCalendar
 from models.user_mailbox import UserMailbox
@@ -349,8 +349,15 @@ def create_calendar(
     payload: CalendarCreate,
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
+    __=Depends(verify_csrf),
 ) -> CalendarOut:
     _require_calendar_permission(db, user)
+    validated_url = payload.caldav_url
+    if validated_url:
+        try:
+            validated_url = CalendarService.validate_caldav_url(validated_url)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
     if payload.is_default:
         db.query(UserCalendar).filter(UserCalendar.user_id == user.id).update({"is_default": False})
 
@@ -359,7 +366,7 @@ def create_calendar(
         name=payload.name,
         provider_type=payload.provider_type,
         is_default=payload.is_default,
-        caldav_url=payload.caldav_url,
+        caldav_url=validated_url,
         caldav_username=payload.caldav_username,
     )
     db.add(row)
@@ -391,6 +398,7 @@ def update_calendar(
     payload: CalendarUpdate,
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
+    __=Depends(verify_csrf),
 ) -> CalendarOut:
     _require_calendar_permission(db, user)
     row = db.scalar(
@@ -399,14 +407,21 @@ def update_calendar(
     if not row:
         raise HTTPException(status_code=404, detail="Kalender nicht gefunden")
 
+    validated_url = payload.caldav_url
+    if validated_url is not None and validated_url.strip():
+        try:
+            validated_url = CalendarService.validate_caldav_url(validated_url)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+
     if payload.is_default:
         db.query(UserCalendar).filter(UserCalendar.user_id == user.id).update({"is_default": False})
         row.is_default = True
 
     if payload.name is not None:
         row.name = payload.name
-    if payload.caldav_url is not None:
-        row.caldav_url = payload.caldav_url
+    if validated_url is not None:
+        row.caldav_url = validated_url
     if payload.caldav_username is not None:
         row.caldav_username = payload.caldav_username
     if payload.password_or_token:
@@ -433,6 +448,7 @@ def delete_calendar(
     calendar_id: int,
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
+    __=Depends(verify_csrf),
 ) -> Response:
     _require_calendar_permission(db, user)
     row = db.scalar(

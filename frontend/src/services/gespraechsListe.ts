@@ -30,10 +30,16 @@
  */
 
 import type { DirectChatItem } from '@/api/social'
+import { angemeldetesKonto } from '@/lib/angemeldetesKonto'
 import { registerSessionCleanup } from '@/stores/sessionCleanupRegistry'
 import { entsiegleZeile, istOffen, versiegleZeile } from './lokaleVersiegelung'
 
 const ABLAGE_SCHLUESSEL = 'msm:gespraeche'
+
+function ablageSchluessel(): string {
+  const konto = angemeldetesKonto()
+  return konto ? `${ABLAGE_SCHLUESSEL}:${konto}` : ABLAGE_SCHLUESSEL
+}
 
 /** Mehr als das passt nicht in eine Kontaktliste, die ein Mensch noch liest. */
 const DECKEL = 500
@@ -83,6 +89,7 @@ export interface Gespraech {
 }
 
 let stand: Map<number, Gespraech> | null = null
+let standKonto: number | null = null
 
 /** War beim letzten Laden zu? Siehe `standWarZu` in [[gruppenName.ts]]. */
 let standWarZu = false
@@ -90,7 +97,7 @@ let standWarZu = false
 function leseRoh(): Record<string, unknown> | null {
   if (typeof localStorage === 'undefined') return null
   try {
-    const roh = localStorage.getItem(ABLAGE_SCHLUESSEL)
+    const roh = localStorage.getItem(ablageSchluessel())
     return roh ? (JSON.parse(roh) as Record<string, unknown>) : null
   } catch {
     return null
@@ -117,7 +124,8 @@ function alsGespraech(userId: number, roh: unknown): Gespraech | null {
 
 /** Lädt den versiegelten Stand. Mehrfach aufrufbar; lädt nur einmal. */
 export async function ladeGespraeche(): Promise<Map<number, Gespraech>> {
-  if (stand && !(standWarZu && istOffen())) return stand
+  const aktuellKonto = angemeldetesKonto()
+  if (stand && standKonto === aktuellKonto && !(standWarZu && istOffen())) return stand
   const frisch = new Map<number, Gespraech>()
   const roh = leseRoh()
   if (roh && istOffen()) {
@@ -134,6 +142,7 @@ export async function ladeGespraeche(): Promise<Map<number, Gespraech>> {
     }
   }
   stand = frisch
+  standKonto = aktuellKonto
   standWarZu = !istOffen()
   return stand
 }
@@ -159,7 +168,7 @@ async function schreibeStand(): Promise<void> {
     }
   }
   try {
-    localStorage.setItem(ABLAGE_SCHLUESSEL, JSON.stringify(raus))
+    localStorage.setItem(ablageSchluessel(), JSON.stringify(raus))
   } catch {
     // Voller Speicher. Die Kontaktliste zeigt dann nur Freunde und öffentliche
     // Profile — unvollständig, aber nicht falsch.
@@ -295,8 +304,10 @@ export async function vergissGespraech(userId: number): Promise<void> {
 /** Beim Abmelden. Der nächste Mensch an diesem Gerät erbt keine Gespräche. */
 export function leereGespraeche(): void {
   stand = null
+  standKonto = null
   standWarZu = false
   try {
+    localStorage?.removeItem(ablageSchluessel())
     localStorage?.removeItem(ABLAGE_SCHLUESSEL)
   } catch {
     /* nichts zu räumen */

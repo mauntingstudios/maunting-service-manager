@@ -32,8 +32,11 @@ import {
   bytesToBase64,
 } from '@msdis/shield/core'
 import { signiere } from './absenderSignatur'
+import { decryptE2eeHybrid, encryptE2eeHybrid } from './e2eeCrypto'
+import { entsiegleZeile, istOffen, siegelAktiv, versiegleZeile } from './lokaleVersiegelung'
 import { registerSessionCleanup } from '@/stores/sessionCleanupRegistry'
 import { angemeldetesKonto } from '@/lib/angemeldetesKonto'
+import { still } from '@/lib/still'
 import { eigenesGeraet, pruefeGeraeteBeleg, type EigenesGeraet } from './e2eeGeraet'
 import { getE2eeGeraete } from '@/api/social'
 import {
@@ -160,6 +163,59 @@ if (typeof window !== 'undefined') {
   })
 }
 
+const NOTES_KEY_SEAL_PREFIX = 'sv-noteskey-sealed:'
+
+async function schreibeNotizSchluesselLokal(userId: number, rawBase64: string): Promise<void> {
+  rawKeyMemoryStore.set(userId, rawBase64)
+  const storageKey = `${STORAGE_KEY_PREFIX}${userId}`
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      if (siegelAktiv()) {
+        if (!istOffen()) return
+        const versiegelt = await versiegleZeile({ raw: rawBase64 }, [], `msm:notes-key:${userId}`)
+        window.localStorage.setItem(storageKey, NOTES_KEY_SEAL_PREFIX + JSON.stringify(versiegelt))
+      } else {
+        window.localStorage.setItem(storageKey, rawBase64)
+      }
+    }
+  } catch (err) { still(err, 'notesCalendarCrypto.localStorageWrite') }
+}
+
+async function liesNotizSchluesselLokal(userId: number): Promise<string | null> {
+  const imRam = rawKeyMemoryStore.get(userId)
+  if (imRam) return imRam
+
+  const storageKey = `${STORAGE_KEY_PREFIX}${userId}`
+  let stored: string | null = null
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      stored = window.localStorage.getItem(storageKey)
+    }
+  } catch (err) { still(err, 'notesCalendarCrypto.localStorageRead') }
+  if (!stored) return null
+
+  if (stored.startsWith(NOTES_KEY_SEAL_PREFIX)) {
+    if (!istOffen()) return null
+    try {
+      const zeile = JSON.parse(stored.slice(NOTES_KEY_SEAL_PREFIX.length)) as Record<string, any>
+      const entsiegelt = await entsiegleZeile<{ raw?: string }>(zeile, `msm:notes-key:${userId}`)
+      if (entsiegelt?.raw) {
+        rawKeyMemoryStore.set(userId, entsiegelt.raw)
+        return entsiegelt.raw
+      }
+    } catch {
+      return null
+    }
+    return null
+  }
+
+  rawKeyMemoryStore.set(userId, stored)
+  if (siegelAktiv() && istOffen()) {
+    await schreibeNotizSchluesselLokal(userId, stored).catch(() => {})
+  }
+  return stored
+}
+
 /**
  * Prüft synchron, ob für diesen Benutzer bereits ein lokaler Notizenschlüssel vorliegt.
  */
@@ -186,24 +242,13 @@ export async function getUserNotesKey(userId: number = 1): Promise<CryptoKey | n
     return cached
   }
 
-  const storageKey = `${STORAGE_KEY_PREFIX}${userId}`
-  let rawBase64: string | null = null
-
-  try {
-    if (typeof window !== 'undefined' && window.localStorage) {
-      rawBase64 = window.localStorage.getItem(storageKey)
-    }
-  } catch {}
-
-  if (!rawBase64) {
-    rawBase64 = rawKeyMemoryStore.get(userId) ?? null
-  }
+  let rawBase64 = await liesNotizSchluesselLokal(userId)
 
   if (!rawBase64) {
     try {
       const received = await checkAndReceiveDeviceNotesKey(userId)
       if (received) {
-        rawBase64 = exportUserNotesKey(userId)
+        rawBase64 = exportUserNotesKey(userId) ?? (await liesNotizSchluesselLokal(userId))
       }
     } catch {}
   }
@@ -245,27 +290,14 @@ export function getOrCreateUserNotesKey(userId: number = 1): Promise<CryptoKey> 
 const laufendesErzeugen = new Map<number, Promise<CryptoKey>>()
 
 async function holeOderErzeuge(userId: number): Promise<CryptoKey> {
-  const storageKey = `${STORAGE_KEY_PREFIX}${userId}`
-  let rawBase64: string | null = null
-
-  try {
-    if (typeof window !== 'undefined' && window.localStorage) {
-      rawBase64 = window.localStorage.getItem(storageKey)
-    }
-  } catch {
-    // LocalStorage ggf. gesperrt
-  }
-
-  if (!rawBase64) {
-    rawBase64 = rawKeyMemoryStore.get(userId) ?? null
-  }
+  let rawBase64 = await liesNotizSchluesselLokal(userId)
 
   // Falls der Schlüssel lokal noch fehlt, versuchen wir ihn aus der Geräte-Mailbox zu empfangen
   if (!rawBase64) {
     try {
       const received = await checkAndReceiveDeviceNotesKey(userId)
       if (received) {
-        const afterReceive = exportUserNotesKey(userId)
+        const afterReceive = exportUserNotesKey(userId) ?? (await liesNotizSchluesselLokal(userId))
         if (afterReceive) {
           rawBase64 = afterReceive
         }
@@ -297,12 +329,7 @@ async function holeOderErzeuge(userId: number): Promise<CryptoKey> {
       }
     }
     rawBase64 = bytesToBase64(randomBytes)
-    try {
-      if (typeof window !== 'undefined' && window.localStorage) {
-        window.localStorage.setItem(storageKey, rawBase64)
-      }
-    } catch {}
-    rawKeyMemoryStore.set(userId, rawBase64)
+    await schreibeNotizSchluesselLokal(userId, rawBase64)
 
     syncedInSession.add(userId)
     // Automatische Verteilung an andere bereits gekoppelte Geräte des Benutzers im Hintergrund
@@ -323,20 +350,14 @@ async function holeOderErzeuge(userId: number): Promise<CryptoKey> {
  * Triggert bei erfolgreichem Setzen ein globales 'msm:notes-key-updated' Event zur Nach-Entschlüsselung.
  */
 export async function setUserNotesKey(userId: number, rawBase64: string): Promise<CryptoKey> {
-  const storageKey = `${STORAGE_KEY_PREFIX}${userId}`
   // Ein ersetzter Schlüssel bleibt zum Lesen da — beim Übernehmen des
   // Kontoschlüssels wie beim Koppeln (`verlaufsUebergabe`). Sonst wäre alles,
   // was mit ihm geschrieben wurde, auf diesem Gerät verloren.
-  const bisher = exportUserNotesKey(userId)
+  const bisher = exportUserNotesKey(userId) ?? (await liesNotizSchluesselLokal(userId))
   if (bisher && bisher !== rawBase64) merkeNebenschluessel(userId, bisher)
   // Ein anderer Schlüssel: der letzte Abgleich sagt über ihn nichts.
   letzterAbgleich.delete(userId)
-  try {
-    if (typeof window !== 'undefined' && window.localStorage) {
-      window.localStorage.setItem(storageKey, rawBase64)
-    }
-  } catch {}
-  rawKeyMemoryStore.set(userId, rawBase64)
+  await schreibeNotizSchluesselLokal(userId, rawBase64)
 
   const rawBytes = base64ToBytes(rawBase64)
   const importedKey = await importAesGcmRawKey(rawBytes, ['encrypt', 'decrypt'])
@@ -355,14 +376,16 @@ export async function setUserNotesKey(userId: number, rawBase64: string): Promis
  * Exportiert den Schlüssel als Base64-String zur sicheren Übertragung an ein gekoppeltes Neugerät.
  */
 export function exportUserNotesKey(userId: number = 1): string | null {
+  const imRam = rawKeyMemoryStore.get(userId)
+  if (imRam) return imRam
   const storageKey = `${STORAGE_KEY_PREFIX}${userId}`
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
       const stored = window.localStorage.getItem(storageKey)
-      if (stored) return stored
+      if (stored && !stored.startsWith(NOTES_KEY_SEAL_PREFIX)) return stored
     }
   } catch {}
-  return rawKeyMemoryStore.get(userId) ?? null
+  return null
 }
 
 /**
@@ -577,6 +600,10 @@ async function pruefeStand(
   }
 }
 
+function notesKeyEnvelopeAad(userId: number, abdruck: string, stand: number): string {
+  return `msm:notes-key-envelope:v1:${userId}:${abdruck}:${stand}`
+}
+
 /**
  * Setzt den eigenen als Kontoschlüssel, unterschrieben von diesem Gerät, als
  * Stand `stand` (einer mehr als der geltende).
@@ -599,7 +626,27 @@ async function belegen(userId: number, eigen: string, stand: number): Promise<st
       kontoschluesselDaten(userId, eigen, stand, ich.kennung),
       ich.signaturPaar.privateKeyJwk,
     )
-    danach = await setzeKontoschluessel({ abdruck: eigen, stand, geraet: ich.kennung, signatur })
+    let envelope: string | undefined
+    const eigenRoh = exportUserNotesKey(userId)
+    if (eigenRoh && ich.kontoPaar?.publicKeyJwk) {
+      try {
+        envelope = await encryptE2eeHybrid(
+          eigenRoh,
+          ich.kontoPaar.publicKeyJwk,
+          undefined,
+          notesKeyEnvelopeAad(userId, eigen, stand),
+        )
+      } catch {
+        // Fallback ohne Envelope
+      }
+    }
+    danach = await setzeKontoschluessel({
+      abdruck: eigen,
+      stand,
+      geraet: ich.kennung,
+      signatur,
+      ...(envelope ? { envelope } : {}),
+    })
   } catch {
     return null
   }
@@ -699,6 +746,26 @@ async function abgleichen(userId: number): Promise<Abgleichstand> {
     if ((await abdruckVon(roh)) === marke) {
       await kontoschluesselUebernehmen(userId, roh)
       return 'uebernommen'
+    }
+  }
+
+  // Falls ein signierter Envelope hinterlegt ist, direkt ueber den Konto-Key entsperren.
+  if (stand.envelope && stand.abdruck === marke && stand.stand > 0) {
+    try {
+      const ich = await eigenesGeraet()
+      if (ich.kontoPaar?.privateKeyJwk) {
+        const roh = await decryptE2eeHybrid(
+          stand.envelope,
+          ich.kontoPaar.privateKeyJwk,
+          notesKeyEnvelopeAad(userId, marke, stand.stand),
+        )
+        if ((await abdruckVon(roh)) === marke) {
+          await kontoschluesselUebernehmen(userId, roh)
+          return 'uebernommen'
+        }
+      }
+    } catch {
+      // Fallback auf Bundle-Abruf
     }
   }
 
@@ -805,7 +872,7 @@ export async function encryptNoteTitle(
   if (title.startsWith(NOTE_CIPHERTEXT_PREFIX)) return title
 
   const resolvedKey = key ?? (await getOrCreateUserNotesKey(userId))
-  const aad = `msm:note:${noteUid}`
+  const aad = `msm:note:${noteUid}:personal`
   const ciphertextBase64 = await encryptString(title.trim(), resolvedKey, aad)
   return formatEnvelope(NOTE_ENVELOPE_SPEC, ciphertextBase64)
 }
@@ -820,7 +887,7 @@ export async function encryptNoteContent(
   if (content.startsWith(NOTE_CIPHERTEXT_PREFIX)) return content
 
   const resolvedKey = key ?? (await getOrCreateUserNotesKey(userId))
-  const aad = `msm:note:${noteUid}:content`
+  const aad = `msm:note:${noteUid}:content:personal`
   const ciphertextBase64 = await encryptString(content, resolvedKey, aad)
   return formatEnvelope(NOTE_ENVELOPE_SPEC, ciphertextBase64)
 }
@@ -843,16 +910,20 @@ export async function decryptNoteTitle(
   }
 
   const parsed = parseEnvelope(NOTE_ENVELOPE_SPEC, ciphertext)
-  const aad = `msm:note:${noteUid}`
+  const aadV2 = `msm:note:${noteUid}:personal`
+  const aadV1 = `msm:note:${noteUid}`
 
   try {
-    return await decryptString(parsed.payload, resolvedKey, aad)
-  } catch (err) {
-    // Fallback falls AAD-Format abweicht
+    return await decryptString(parsed.payload, resolvedKey, aadV2)
+  } catch {
     try {
-      return await decryptString(parsed.payload, resolvedKey)
+      return await decryptString(parsed.payload, resolvedKey, aadV1)
     } catch {
-      throw new DisDecryptionError(`Notiz-Titel für ${noteUid} konnte nicht entschlüsselt werden.`)
+      try {
+        return await decryptString(parsed.payload, resolvedKey)
+      } catch {
+        throw new DisDecryptionError(`Notiz-Titel für ${noteUid} konnte nicht entschlüsselt werden.`)
+      }
     }
   }
 }
@@ -874,15 +945,20 @@ export async function decryptNoteContent(
   }
 
   const parsed = parseEnvelope(NOTE_ENVELOPE_SPEC, ciphertext)
-  const aad = `msm:note:${noteUid}:content`
+  const aadV2 = `msm:note:${noteUid}:content:personal`
+  const aadV1 = `msm:note:${noteUid}:content`
 
   try {
-    return await decryptString(parsed.payload, resolvedKey, aad)
-  } catch (err) {
+    return await decryptString(parsed.payload, resolvedKey, aadV2)
+  } catch {
     try {
-      return await decryptString(parsed.payload, resolvedKey)
+      return await decryptString(parsed.payload, resolvedKey, aadV1)
     } catch {
-      throw new DisDecryptionError(`Notiz-Inhalt für ${noteUid} konnte nicht entschlüsselt werden.`)
+      try {
+        return await decryptString(parsed.payload, resolvedKey)
+      } catch {
+        throw new DisDecryptionError(`Notiz-Inhalt für ${noteUid} konnte nicht entschlüsselt werden.`)
+      }
     }
   }
 }
@@ -900,7 +976,7 @@ export async function encryptCalendarField(
   if (text.startsWith(CALENDAR_CIPHERTEXT_PREFIX)) return text
 
   const resolvedKey = key ?? (await getOrCreateUserNotesKey(userId))
-  const aad = `msm:cal:${eventUid}:${fieldName}`
+  const aad = `msm:cal:${eventUid}:${fieldName}:personal`
   const ciphertextBase64 = await encryptString(text, resolvedKey, aad)
   return formatEnvelope(CALENDAR_ENVELOPE_SPEC, ciphertextBase64)
 }
@@ -923,15 +999,20 @@ export async function decryptCalendarField(
   }
 
   const parsed = parseEnvelope(CALENDAR_ENVELOPE_SPEC, ciphertext)
-  const aad = `msm:cal:${eventUid}:${fieldName}`
+  const aadV2 = `msm:cal:${eventUid}:${fieldName}:personal`
+  const aadV1 = `msm:cal:${eventUid}:${fieldName}`
 
   try {
-    return await decryptString(parsed.payload, resolvedKey, aad)
-  } catch (err) {
+    return await decryptString(parsed.payload, resolvedKey, aadV2)
+  } catch {
     try {
-      return await decryptString(parsed.payload, resolvedKey)
+      return await decryptString(parsed.payload, resolvedKey, aadV1)
     } catch {
-      throw new DisDecryptionError(`Kalenderfeld ${fieldName} für ${eventUid} konnte nicht entschlüsselt werden.`)
+      try {
+        return await decryptString(parsed.payload, resolvedKey)
+      } catch {
+        throw new DisDecryptionError(`Kalenderfeld ${fieldName} für ${eventUid} konnte nicht entschlüsselt werden.`)
+      }
     }
   }
 }

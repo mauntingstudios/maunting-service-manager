@@ -402,11 +402,14 @@ class TestBackgroundBackupAndStatus:
         assert b_enc.encrypted is True
         assert b_enc.filename.endswith(".enc")
 
+        from models import Backup
+
         with patch("services.backup_service._backup_dir_for", return_value=str(backups_root)), \
              patch("services.backup_service._encrypt_local_backup", side_effect=RuntimeError("DIS down")):
-            b_plain = run_backup(srv.id, db, name="DisDown", encrypt_local=True, encrypted=True)
-        assert b_plain.encrypted is False
-        assert b_plain.filename.endswith(".tar.gz")
+            with pytest.raises(RuntimeError, match="Backup fehlgeschlagen"):
+                run_backup(srv.id, db, name="DisDown", encrypt_local=True, encrypted=True)
+        assert not list(backups_root.glob("*.tar.gz"))
+        assert db.query(Backup).filter(Backup.server_id == srv.id).count() == 1
 
     def test_status_endpoint_is_exempt_from_global_rate_limit(
         self, client: TestClient, owner_cookies: dict, db: Session, tmp_path: Path

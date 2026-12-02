@@ -1,10 +1,14 @@
 package com.mauntingstudios.secure_browser
 
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.view.Gravity
 import android.webkit.JavascriptInterface
@@ -84,6 +88,66 @@ class MainActivity : TauriActivity() {
     // dunkel auf dunkel.
     enableEdgeToEdge(SystemBarStyle.dark(Color.TRANSPARENT), SystemBarStyle.dark(Color.TRANSPARENT))
     super.onCreate(savedInstanceState)
+    createNotificationChannels()
+    pruefeChatIntent(intent)
+  }
+
+  override fun onNewIntent(intent: Intent) {
+    super.onNewIntent(intent)
+    setIntent(intent)
+    pruefeChatIntent(intent)
+  }
+
+  private fun pruefeChatIntent(intent: Intent?) {
+    val route = intent?.getStringExtra("chat_route")
+    val chatType = intent?.getStringExtra("chat_type")
+    val chatId = intent?.getIntExtra("chat_id", 0) ?: 0
+    if (route.isNullOrEmpty() && chatType.isNullOrEmpty()) return
+    val detail = org.json.JSONObject().apply {
+      if (!route.isNullOrEmpty()) put("route", route)
+      if (!chatType.isNullOrEmpty()) put("chatType", chatType)
+      if (chatId > 0) put("chatId", chatId)
+    }.toString()
+    window.decorView.post {
+      findViewById<android.view.ViewGroup>(android.R.id.content)?.let { root ->
+        fun findWv(v: android.view.View): WebView? = when (v) {
+          is WebView -> v
+          is android.view.ViewGroup -> (0 until v.childCount).firstNotNullOfOrNull { findWv(v.getChildAt(it)) }
+          else -> null
+        }
+        findWv(root)?.evaluateJavascript("window.dispatchEvent(new CustomEvent('msm:open-chat', { detail: $detail }))", null)
+      }
+    }
+  }
+
+  private fun createNotificationChannels() {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+      val notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+      val alertChannel = NotificationChannel(
+        "mss_alerts",
+        "Benachrichtigungen & Alarme",
+        NotificationManager.IMPORTANCE_HIGH,
+      ).apply {
+        description = "Erinnerungen für Termine und Systemmeldungen"
+        setShowBadge(true)
+        enableVibration(true)
+        enableLights(true)
+        lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+      }
+      val defaultChannel = NotificationChannel(
+        "default",
+        "Allgemeine Benachrichtigungen",
+        NotificationManager.IMPORTANCE_HIGH,
+      ).apply {
+        description = "Allgemeine Benachrichtigungen und Pop-up-Hinweise"
+        setShowBadge(true)
+        enableVibration(true)
+        enableLights(true)
+        lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+      }
+      notificationManager.createNotificationChannel(alertChannel)
+      notificationManager.createNotificationChannel(defaultChannel)
+    }
   }
 
   override fun onWebViewCreate(webView: WebView) {

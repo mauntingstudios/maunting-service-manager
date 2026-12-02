@@ -480,4 +480,104 @@ describe('KontoAbos', () => {
     })
     expect(await screen.findByText('Endgültig gelöscht')).toBeInTheDocument()
   })
+
+  it('zeigt Fehler bei fehlgeschlagener Kuendigung und behaelt Abo-Status bei', async () => {
+    cancelSubscriptionMock.mockRejectedValueOnce(
+      new SanitizedApiError('Stripe-Kuendigung fehlgeschlagen', {
+        status: 502,
+        code: 'stripe_error',
+      }),
+    )
+
+    render(
+      <MemoryRouter>
+        <KontoAbos />
+      </MemoryRouter>,
+    )
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Zum Laufzeitende kündigen' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Kündigung bestätigen' }))
+    expect(await screen.findByText('Stripe-Kuendigung fehlgeschlagen')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Zum Laufzeitende kündigen' })).toBeInTheDocument()
+  })
+
+  it('nutzt gleichen Idempotency-Key nach Extend-Fehler, dreht bei Laufzeitwechsel und blockiert unsichere checkoutUrl', async () => {
+    const assignMock = vi.fn()
+    const origLocation = window.location
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: { ...origLocation, assign: assignMock },
+    })
+    try {
+      listSubscriptionsMock.mockResolvedValueOnce([
+        {
+          id: 5,
+          game_type: 'palworld',
+          name: 'Palworld · Prepaid',
+          status: 'active',
+          billing_interval: 'month',
+          billing_mode: 'prepaid',
+          monthly_gross_cents: 699,
+          tax_rate_percent: 19,
+          started_at: '2026-11-21T10:00:00+00:00',
+          current_period_end: '2026-12-21T10:00:00+00:00',
+          cancel_at_period_end: false,
+        },
+        {
+          id: 6,
+          game_type: 'valheim',
+          name: 'Valheim · Prepaid',
+          status: 'active',
+          billing_interval: 'month',
+          billing_mode: 'prepaid',
+          monthly_gross_cents: 599,
+          tax_rate_percent: 19,
+          started_at: '2026-11-21T10:00:00+00:00',
+          current_period_end: '2026-12-21T10:00:00+00:00',
+          cancel_at_period_end: false,
+        },
+      ])
+      listEntitlementsMock.mockResolvedValueOnce([])
+      // 1. Extend-Fehler -> Retry behaelt Idempotency-Key
+      extendSubscriptionMock.mockRejectedValueOnce(new SanitizedApiError('Extend temporaer fehlgeschlagen', { status: 502 }))
+      // 2. Unsichere checkoutUrl -> kein Redirect, Fehler angezeigt, Button frei
+      extendSubscriptionMock.mockResolvedValueOnce({ id: 501, number: 'MSM-501' })
+      checkoutMock.mockResolvedValueOnce({ checkout_url: 'javascript:alert(1)' })
+      // 3. Zweites Abo (andere Signatur) -> neuer Idempotency-Key, Redirect & Button gesperrt
+      extendSubscriptionMock.mockResolvedValueOnce({ id: 502, number: 'MSM-502' })
+      checkoutMock.mockResolvedValueOnce({ checkout_url: 'https://checkout.stripe.test/ext-6' })
+
+      render(
+        <MemoryRouter>
+          <KontoAbos />
+        </MemoryRouter>,
+      )
+
+      const extendBtns = await screen.findAllByRole('button', { name: 'Um 1 Monat verlängern' })
+      expect(extendBtns).toHaveLength(2)
+      fireEvent.click(extendBtns[0])
+      expect(await screen.findByText('Extend temporaer fehlgeschlagen')).toBeInTheDocument()
+      expect(extendBtns[0]).not.toBeDisabled()
+
+      fireEvent.click(extendBtns[0])
+      await waitFor(() => expect(extendSubscriptionMock).toHaveBeenCalledTimes(2))
+      expect(assignMock).not.toHaveBeenCalled()
+      expect(await screen.findByText('Ungueltige Checkout-Adresse')).toBeInTheDocument()
+      expect(extendBtns[0]).not.toBeDisabled()
+      const k1 = (extendSubscriptionMock.mock.calls[0][3] as { idempotencyKey: string }).idempotencyKey
+      const k2 = (extendSubscriptionMock.mock.calls[1][3] as { idempotencyKey: string }).idempotencyKey
+      expect(k1).toBe(k2)
+
+      fireEvent.click(extendBtns[1])
+      await waitFor(() => expect(assignMock).toHaveBeenCalledWith('https://checkout.stripe.test/ext-6'))
+      const k3 = (extendSubscriptionMock.mock.calls[2][3] as { idempotencyKey: string }).idempotencyKey
+      expect(k3).not.toBe(k1)
+      expect(extendBtns[1]).toBeDisabled()
+    } finally {
+      Object.defineProperty(window, 'location', {
+        configurable: true,
+        value: origLocation,
+      })
+    }
+  })
 })

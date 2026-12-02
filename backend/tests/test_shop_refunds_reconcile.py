@@ -1169,3 +1169,192 @@ class TestShopReconciliation:
         assert res.status_code == 200, res.text
         db.expire_all()
         assert db.query(ShopOrder).filter(ShopOrder.id == order["id"]).one().status == "paid"
+
+    def test_scheduler_has_work_and_reconcile_isolates_per_order_failures(
+        self,
+        client: TestClient,
+        db: Session,
+        owner_cookies: dict,
+        csrf_token: str,
+        user_cookies: dict,
+        user_csrf_token: str,
+        owner_user: User,
+        monkeypatch,
+    ):
+        from services import scheduler_service, shop_invoice_service, shop_reconciliation_service
+
+        shop_seller_settings_service.update(SELLER)
+        plan = _create_plan(client, owner_cookies, csrf_token)
+        o1 = _create_order(client, user_cookies, user_csrf_token, plan["id"])
+        o2 = _create_order(client, user_cookies, user_csrf_token, plan["id"])
+        with patch("services.server_provisioning_service.provision_server", _fake_provision()), patch(
+            "services.server_dns_service.provision_server_subdomain"
+        ):
+            assert (
+                client.post(
+                    f"/api/shop/orders/{o1['id']}/demo-pay",
+                    cookies=user_cookies,
+                    headers={"X-CSRF-Token": user_csrf_token},
+                ).status_code
+                == 200
+            )
+            assert (
+                client.post(
+                    f"/api/shop/orders/{o2['id']}/demo-pay",
+                    cookies=user_cookies,
+                    headers={"X-CSRF-Token": user_csrf_token},
+                ).status_code
+                == 200
+            )
+
+        # Simuliere fehlende Rechnung + gescheiterte erste Rechnungsausstellung
+        db.query(ShopInvoice).filter(ShopInvoice.order_id.in_([o1["id"], o2["id"]])).delete(
+            synchronize_session=False
+        )
+        db.commit()
+
+        # Reconcile darf bei o1 nicht abbrechen, sondern muss o2 trotzdem ausstellen
+        orig_ensure = shop_invoice_service.ensure_invoice_for_order
+        called_orders: list[int] = []
+
+        def flaky_ensure(session: Session, order: ShopOrder):
+            called_orders.append(order.id)
+            if order.id == o1["id"]:
+                raise RuntimeError("kaputte Rechnung bei o1")
+            return orig_ensure(session, order)
+
+        monkeypatch.setattr(shop_invoice_service, "ensure_invoice_for_order", flaky_ensure)
+        report = shop_reconciliation_service.reconcile_shop(
+            db, actor_user_id=owner_user.id, check_stripe=False
+        )
+        assert f"order:{o1['id']}:invoice_issue_failed" in report["errors"]
+        assert report["invoices_issued"] >= 1
+        assert o2["id"] in called_orders
+
+        # Scheduler has_work erkennt auch fehlende Rechnungen ohne pending cs_-Orders
+        reconcile_calls: list[dict] = []
+        monkeypatch.setattr(
+            shop_reconciliation_service,
+            "reconcile_shop",
+            lambda _db, **kw: (reconcile_calls.append(kw), {"errors": []})[1],
+        )
+        scheduler_service._run_shop_reconcile_sync()
+        assert len(reconcile_calls) == 1
+
+    def test_reconcile_mismatch_underpayment_refund_errors_and_past_extension_boundary(
+        self,
+        client: TestClient,
+        db: Session,
+        owner_cookies: dict,
+        csrf_token: str,
+        user_cookies: dict,
+        user_csrf_token: str,
+        owner_user: User,
+        monkeypatch,
+    ):
+        """reconcile_shop lehnt Waehrungs-/Betragsabweichung ab; refund_order fail-closed bei StripeError & 409 bei Duplikat; Verlaengerung in Vergangenheit widerruft."""
+        from datetime import datetime, timedelta, timezone
+        from services import shop_order_service, shop_reconciliation_service
+
+        stripe_settings_service.set_secret_key("sk_test_placeholder_not_real")
+        plan = _create_plan(client, owner_cookies, csrf_token)
+
+        # 1. Waehrungsabweichung & Unterzahlung bei reconcile_shop
+        o_curr = _create_order(client, user_cookies, user_csrf_token, plan["id"])
+        row_c = db.query(ShopOrder).filter(ShopOrder.id == o_curr["id"]).one()
+        row_c.payment_provider = "stripe"
+        row_c.payment_reference = "cs_bad_curr"
+        o_under = _create_order(client, user_cookies, user_csrf_token, plan["id"])
+        row_u = db.query(ShopOrder).filter(ShopOrder.id == o_under["id"]).one()
+        row_u.payment_provider = "stripe"
+        row_u.payment_reference = "cs_under_paid"
+        db.commit()
+
+        def _fake_session(path: str, _secret: str):
+            if "cs_bad_curr" in path:
+                return {"id": "cs_bad_curr", "status": "complete", "payment_status": "paid", "currency": "usd", "amount_total": o_curr["gross_cents"]}
+            return {"id": "cs_under_paid", "status": "complete", "payment_status": "paid", "currency": "eur", "amount_total": max(1, o_under["gross_cents"] - 10)}
+
+        monkeypatch.setattr(stripe_service, "_get_json", _fake_session)
+        rep = shop_reconciliation_service.reconcile_shop(db, actor_user_id=owner_user.id, check_stripe=True)
+        assert f"order:{o_curr['id']}:stripe_reconcile_failed" in rep["errors"]
+        assert f"order:{o_under['id']}:stripe_reconcile_failed" in rep["errors"]
+        db.expire_all()
+        assert db.query(ShopOrder).filter(ShopOrder.id == o_curr["id"]).one().status == "pending_payment"
+        assert db.query(ShopOrder).filter(ShopOrder.id == o_under["id"]).one().status == "pending_payment"
+
+        # 2. refund_order fail-closed bei StripeError & 409 bei zweitem Refund
+        o_ref = _create_order(client, user_cookies, user_csrf_token, plan["id"])
+        ref_row = db.query(ShopOrder).filter(ShopOrder.id == o_ref["id"]).one()
+        ref_row.status = "paid"
+        ref_row.payment_provider = "stripe"
+        ref_row.payment_reference = "pi_err_ref"
+        db.commit()
+        with patch("services.stripe_service.create_refund", side_effect=stripe_service.StripeError("down", 502)):
+            err_res = client.post(
+                f"/api/shop/orders/{o_ref['id']}/refund",
+                cookies=owner_cookies,
+                headers={"X-CSRF-Token": csrf_token},
+                json={"reason": "Stripe Fehler"},
+            )
+            assert err_res.status_code in (409, 502)
+        db.expire_all()
+        assert db.query(ShopOrder).filter(ShopOrder.id == o_ref["id"]).one().status == "paid"
+
+        with patch("services.stripe_service.create_refund", return_value={"id": "re_ok_1"}):
+            ok_res = client.post(
+                f"/api/shop/orders/{o_ref['id']}/refund",
+                cookies=owner_cookies,
+                headers={"X-CSRF-Token": csrf_token},
+                json={"reason": "Erstattung ok"},
+            )
+            assert ok_res.status_code == 200
+            dup_res = client.post(
+                f"/api/shop/orders/{o_ref['id']}/refund",
+                cookies=owner_cookies,
+                headers={"X-CSRF-Token": csrf_token},
+                json={"reason": "Doppelt"},
+            )
+            assert dup_res.status_code == 409
+
+        # 3. Verlaengerungs-Refund dessen Zurueckrechnung in die Vergangenheit faellt -> Abo cancelled
+        o_base = _create_order(client, user_cookies, user_csrf_token, plan["id"], months=3)
+        with patch("services.server_provisioning_service.provision_server", _fake_provision()), patch(
+            "services.server_dns_service.provision_server_subdomain"
+        ):
+            assert (
+                client.post(
+                    f"/api/shop/orders/{o_base['id']}/demo-pay",
+                    cookies=user_cookies,
+                    headers={"X-CSRF-Token": user_csrf_token},
+                ).status_code
+                == 200
+            )
+        sub = db.query(ShopSubscription).filter(ShopSubscription.order_id == o_base["id"]).one()
+        sub.started_at = datetime.now(timezone.utc) - timedelta(days=90)
+        sub.current_period_end = datetime.now(timezone.utc) + timedelta(days=5)
+        db.commit()
+        ext_res = client.post(
+            f"/api/shop/subscriptions/{sub.id}/extend",
+            cookies=user_cookies,
+            headers={"X-CSRF-Token": user_csrf_token},
+            json={"months": 1},
+        )
+        assert ext_res.status_code == 200
+        ext_row = db.query(ShopOrder).filter(ShopOrder.id == ext_res.json()["id"]).one()
+        shop_order_service.apply_payment(db, ext_row, provider="demo", reference="demo-ext-past")
+        db.expire_all()
+        sub_after_pay = db.query(ShopSubscription).filter(ShopSubscription.id == sub.id).one()
+        sub_after_pay.current_period_end = datetime.now(timezone.utc) + timedelta(days=5)
+        db.commit()
+        assert (
+            client.post(
+                f"/api/shop/orders/{ext_row.id}/refund",
+                cookies=owner_cookies,
+                headers={"X-CSRF-Token": csrf_token},
+                json={"reason": "Vergangenheit"},
+            ).status_code
+            == 200
+        )
+        db.expire_all()
+        assert db.query(ShopSubscription).filter(ShopSubscription.id == sub.id).one().status == "cancelled"

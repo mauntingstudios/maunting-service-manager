@@ -63,7 +63,17 @@ export async function entferneAnhangAusTresor(originalName: string): Promise<voi
     const { useVaultStore } = await import('@/desktop/vault/vaultStore')
     const vaultStore = useVaultStore.getState()
     if (vaultStore.isUnlocked) {
-      const vaultItem = vaultStore.items.find((i) => i.service === originalName)
+      const kiOrdner = vaultStore.items.find(
+        (i) => i.category === 'ordner' && i.service === 'KI-Anhänge' && !i.trashedAt,
+      )
+      if (!kiOrdner) return
+      const vaultItem = vaultStore.items.find(
+        (i) =>
+          i.category === 'datei' &&
+          !i.trashedAt &&
+          i.ordner === kiOrdner.id &&
+          i.service === originalName,
+      )
       if (vaultItem) {
         await vaultStore.deleteItem(vaultItem.id)
       }

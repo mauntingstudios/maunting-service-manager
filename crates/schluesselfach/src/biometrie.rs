@@ -718,14 +718,30 @@ mod tests {
     #[test]
     fn hello_envelope_rejects_tampered_or_short() {
         assert!(parse_hello_envelope("plain-legacy-secret").is_err());
+        assert!(parse_hello_envelope("msm-hello-v2:AAAA").is_err());
         assert!(parse_hello_envelope("msm-hello-v1:AAAA").is_err());
         assert!(parse_hello_envelope("msm-hello-v1:!!!").is_err());
+        // Exakt 27 Byte (< NONCE_LEN + TAG_LEN = 28 Byte) -> Fehler
+        let zu_kurz = b64_encode(&[0u8; HELLO_NONCE_LEN + HELLO_TAG_LEN - 1]);
+        assert!(parse_hello_envelope(&format!("{HELLO_ENVELOPE_PREFIX}{zu_kurz}")).is_err());
+        // Exakt 28 Byte (leerer Ciphertext, aber gueltiger Nonce+Tag-Rahmen) -> parst mit leerem Ciphertext
+        let leer_ct = b64_encode(&[1u8; HELLO_NONCE_LEN + HELLO_TAG_LEN]);
+        let (n, ct, t) = parse_hello_envelope(&format!("{HELLO_ENVELOPE_PREFIX}{leer_ct}")).unwrap();
+        assert_eq!(n.len(), HELLO_NONCE_LEN);
+        assert!(ct.is_empty());
+        assert_eq!(t.len(), HELLO_TAG_LEN);
     }
 
     #[test]
     fn decode_utf8_secret_handles_valid_and_invalid_bytes() {
         let ok = Zeroizing::new(b"geheim-utf8".to_vec());
         assert_eq!(decode_utf8_secret(ok).unwrap(), "geheim-utf8");
+
+        let empty = Zeroizing::new(Vec::new());
+        assert_eq!(decode_utf8_secret(empty).unwrap(), "");
+
+        let truncated = Zeroizing::new(vec![0xE2, 0x82]);
+        assert!(decode_utf8_secret(truncated).is_err());
 
         let bad = Zeroizing::new(vec![0xff, 0xfe, 0xfd]);
         assert!(decode_utf8_secret(bad).is_err());

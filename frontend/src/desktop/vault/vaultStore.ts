@@ -341,6 +341,23 @@ function leseLokaleKdfVersion(): KdfVersion {
   return localStorage.getItem(VAULT_KDF_VERSION_KEY) === '2' ? 2 : 1
 }
 
+function pruefeUndLeseCanaryKandidat(
+  bucketId: string,
+  stateCanary: string | null,
+): { canaryCiphertext: string | null; ausBucketPrefixOderState: boolean } {
+  if (typeof localStorage === 'undefined') {
+    return { canaryCiphertext: stateCanary, ausBucketPrefixOderState: Boolean(stateCanary) }
+  }
+  const bucketCanary = localStorage.getItem(`${VAULT_CANARY_PREFIX}${bucketId}`)
+  if (bucketCanary) {
+    return { canaryCiphertext: bucketCanary, ausBucketPrefixOderState: true }
+  }
+  if (stateCanary) {
+    return { canaryCiphertext: stateCanary, ausBucketPrefixOderState: true }
+  }
+  return { canaryCiphertext: localStorage.getItem(VAULT_CANARY_KEY), ausBucketPrefixOderState: false }
+}
+
 /** Salz, Bucket, Canary und Biometrie-Merker; die Ablage in IndexedDB trägt ihr Konto selbst. */
 function lokaleKennungenLoeschen(): void {
   if (typeof localStorage === 'undefined') return
@@ -351,6 +368,9 @@ function lokaleKennungenLoeschen(): void {
   localStorage.removeItem(VAULT_SALT_KEY)
   localStorage.removeItem(VAULT_KDF_VERSION_KEY)
   localStorage.removeItem(VAULT_DEVICE_AUTHORIZED_KEY)
+  localStorage.removeItem('msm_vault_setup_done')
+  localStorage.removeItem('msm_vault_server_bucket')
+  localStorage.removeItem('msm_vault_device_authorized')
   const toRemove: string[] = []
   for (let i = 0; i < localStorage.length; i++) {
     const k = localStorage.key(i)
@@ -1189,7 +1209,7 @@ export const useVaultStore = create<VaultState>((set, get) => {
   },
 
   rotatePassword: async (currentPassword, newPassword, nachweis = {}) => {
-    const { items, userKey, bucketId, kdfVersion } = get()
+    const { userKey, bucketId, kdfVersion } = get()
     if (!userKey || !bucketId) return false
     const salt = getLocalVaultSalt()
     if (!salt) return false
@@ -1204,6 +1224,13 @@ export const useVaultStore = create<VaultState>((set, get) => {
         set({ unlockError: i18n.t('mss.vault.errors.wrongMasterPassword') })
         return false
       }
+      // Vor dem Einfrieren per Prepare noch einmal vom Server synchronisieren,
+      // damit auf anderen Geraeten angelegte Aenderungen in die Rotation eingehen.
+      if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+        await get().syncWithServer().catch(() => {})
+        if (istAbgebrochen()) return false
+      }
+      const rotierbareItems = get().items
       const { rotateVaultCore, rotationJournalSchreiben } = await import('./vaultRotation')
       const { erstelleBackupBytes, speichereBackupImAppOrdner, backupDateiname } = await import('./tresorBackup')
       const { blobSchluesselNeuWickeln, istBlobKopf } = await import('./tresorDatei')
@@ -1280,13 +1307,13 @@ export const useVaultStore = create<VaultState>((set, get) => {
 
       await rotateVaultCore({
         scope: 'privat',
-        items,
+        items: rotierbareItems,
         neuerKey,
         neueBucketId,
         neuesSalt,
         istAbgebrochen,
         backup: async () => {
-          const bytes = await erstelleBackupBytes(items as unknown as Record<string, unknown>[], currentPassword)
+          const bytes = await erstelleBackupBytes(rotierbareItems as unknown as Record<string, unknown>[], currentPassword)
           await speichereBackupImAppOrdner(bytes, backupDateiname('privat'))
         },
         transformItem: async (item) => {
@@ -1605,13 +1632,11 @@ export const useVaultStore = create<VaultState>((set, get) => {
         throw new TresorFehler(i18n.t('mss.vault.errors.wrongMasterPassword'))
       }
 
-      // 3. Canary prüfen
-      let canaryCiphertext = typeof localStorage !== 'undefined' ? localStorage.getItem(VAULT_CANARY_KEY) : null
+      // 3. Canary prüfen (Bucket-spezifisch vor Legacy, damit Multi-Device-Rotation nicht aussperrt)
+      const { canaryCiphertext: kandidatCanary, ausBucketPrefixOderState } =
+        pruefeUndLeseCanaryKandidat(bucketId, get().vaultCanary)
+      let canaryCiphertext = kandidatCanary
       let matchedCanary = false
-
-      if (!canaryCiphertext && get().vaultCanary) {
-        canaryCiphertext = get().vaultCanary
-      }
 
       if (canaryCiphertext) {
         try {
@@ -1624,9 +1649,17 @@ export const useVaultStore = create<VaultState>((set, get) => {
           }
         } catch {
           if (istAbgebrochen()) return abbrechen()
-          throw new TresorFehler(i18n.t('mss.vault.errors.wrongMasterPassword'))
+          if (!ausBucketPrefixOderState && serverBucket && serverBucket === bucketId && typeof localStorage !== 'undefined') {
+            // Veralteter globaler Canary nach Passwortwechsel auf anderem Geraet.
+            localStorage.removeItem(VAULT_CANARY_KEY)
+            canaryCiphertext = null
+          } else {
+            throw new TresorFehler(i18n.t('mss.vault.errors.wrongMasterPassword'))
+          }
         }
-      } else if (typeof localStorage !== 'undefined') {
+      }
+
+      if (!canaryCiphertext && typeof localStorage !== 'undefined') {
         const legacyCanaryKeys: string[] = []
         for (let i = 0; i < localStorage.length; i++) {
           const k = localStorage.key(i)
@@ -1663,7 +1696,7 @@ export const useVaultStore = create<VaultState>((set, get) => {
             }
           }
 
-          if (!decryptedSuccessfully) {
+          if (!decryptedSuccessfully && !(serverBucket && serverBucket === bucketId && !legacyCanaryKeys.includes(`${VAULT_CANARY_PREFIX}${bucketId}`))) {
             throw new TresorFehler(i18n.t('mss.vault.errors.wrongMasterPassword'))
           }
         }
@@ -1787,13 +1820,11 @@ export const useVaultStore = create<VaultState>((set, get) => {
         throw new TresorFehler(i18n.t('mss.vault.errors.wrongMasterPassword'))
       }
 
-      // 3. Canary prüfen
-      let canaryCiphertext = typeof localStorage !== 'undefined' ? localStorage.getItem(VAULT_CANARY_KEY) : null
+      // 3. Canary prüfen (Bucket-spezifisch vor Legacy, damit Multi-Device-Rotation nicht aussperrt)
+      const { canaryCiphertext: kandidatCanary, ausBucketPrefixOderState } =
+        pruefeUndLeseCanaryKandidat(bucketId, get().vaultCanary)
+      let canaryCiphertext = kandidatCanary
       let matchedCanary = false
-
-      if (!canaryCiphertext && get().vaultCanary) {
-        canaryCiphertext = get().vaultCanary
-      }
 
       if (canaryCiphertext) {
         try {
@@ -1806,9 +1837,17 @@ export const useVaultStore = create<VaultState>((set, get) => {
           }
         } catch {
           if (istAbgebrochen()) return abbrechen()
-          throw new TresorFehler(i18n.t('mss.vault.errors.wrongMasterPassword'))
+          if (!ausBucketPrefixOderState && serverBucket && serverBucket === bucketId && typeof localStorage !== 'undefined') {
+            // Veralteter globaler Canary nach Passwortwechsel auf anderem Geraet.
+            localStorage.removeItem(VAULT_CANARY_KEY)
+            canaryCiphertext = null
+          } else {
+            throw new TresorFehler(i18n.t('mss.vault.errors.wrongMasterPassword'))
+          }
         }
-      } else if (typeof localStorage !== 'undefined') {
+      }
+
+      if (!canaryCiphertext && typeof localStorage !== 'undefined') {
         const legacyCanaryKeys: string[] = []
         for (let i = 0; i < localStorage.length; i++) {
           const k = localStorage.key(i)
@@ -1845,7 +1884,7 @@ export const useVaultStore = create<VaultState>((set, get) => {
             }
           }
 
-          if (!decryptedSuccessfully) {
+          if (!decryptedSuccessfully && !(serverBucket && serverBucket === bucketId && !legacyCanaryKeys.includes(`${VAULT_CANARY_PREFIX}${bucketId}`))) {
             throw new TresorFehler(i18n.t('mss.vault.errors.wrongMasterPassword'))
           }
         }
@@ -2028,14 +2067,9 @@ export const useVaultStore = create<VaultState>((set, get) => {
         throw new TresorFehler(i18n.t('mss.vault.errors.wrongMasterPassword'))
       }
 
-      let canaryCiphertext =
-        typeof localStorage !== 'undefined'
-          ? localStorage.getItem(VAULT_CANARY_KEY) ||
-            localStorage.getItem(`${VAULT_CANARY_PREFIX}${bucketId}`)
-          : null
-      if (!canaryCiphertext && get().vaultCanary) {
-        canaryCiphertext = get().vaultCanary
-      }
+      const { canaryCiphertext: kandidatCanary, ausBucketPrefixOderState } =
+        pruefeUndLeseCanaryKandidat(bucketId, get().vaultCanary)
+      let canaryCiphertext = kandidatCanary
 
       let matchedCanary = false
       if (canaryCiphertext) {
@@ -2049,7 +2083,12 @@ export const useVaultStore = create<VaultState>((set, get) => {
           }
         } catch (err) {
           if (istAbgebrochen()) throw err
-          throw new TresorFehler(i18n.t('mss.vault.errors.wrongMasterPassword'))
+          if (!ausBucketPrefixOderState && knownBucket && knownBucket === bucketId && typeof localStorage !== 'undefined') {
+            localStorage.removeItem(VAULT_CANARY_KEY)
+            canaryCiphertext = null
+          } else {
+            throw new TresorFehler(i18n.t('mss.vault.errors.wrongMasterPassword'))
+          }
         }
       }
 
@@ -2106,14 +2145,8 @@ export const useVaultStore = create<VaultState>((set, get) => {
       const userKey = await importVaultTransferKey(keyBase64)
       if (istAbgebrochen()) return abbrechen()
 
-      let canaryCiphertext =
-        typeof localStorage !== 'undefined'
-          ? localStorage.getItem(VAULT_CANARY_KEY) ||
-            localStorage.getItem(`${VAULT_CANARY_PREFIX}${bucketId}`)
-          : null
-      if (!canaryCiphertext && get().vaultCanary) {
-        canaryCiphertext = get().vaultCanary
-      }
+      const { canaryCiphertext, ausBucketPrefixOderState } =
+        pruefeUndLeseCanaryKandidat(bucketId, get().vaultCanary)
       if (canaryCiphertext) {
         try {
           await decryptVaultEntry(canaryCiphertext, userKey, 'vault-canary')
@@ -2124,7 +2157,11 @@ export const useVaultStore = create<VaultState>((set, get) => {
           }
         } catch {
           if (istAbgebrochen()) return abbrechen()
-          throw new TresorFehler(i18n.t('mss.vault.errors.wrongMasterPassword'))
+          if (!ausBucketPrefixOderState && typeof localStorage !== 'undefined') {
+            localStorage.removeItem(VAULT_CANARY_KEY)
+          } else {
+            throw new TresorFehler(i18n.t('mss.vault.errors.wrongMasterPassword'))
+          }
         }
       }
 
@@ -2848,6 +2885,7 @@ export async function kennungenDesKontos(konto: number | null): Promise<void> {
   if (fremd || !lokalerBucket) {
     sitzungsEpoche += 1
     lokaleKennungenLoeschen()
+    void Promise.resolve(biometrieLoeschen(FACH_TRESOR)).catch(() => {})
     useVaultStore.getState().lock()
     useVaultStore.setState({ isInitialized: false, isBiometricsEnabled: false, failedUnlockAttempts: 0, lockedUntilMs: 0, kdfVersion: 1 })
     await useVaultStore.getState().fetchVaultSalt()

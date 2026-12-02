@@ -22,7 +22,7 @@ import { istGesperrt, useMessengerSperre } from '@/services/messengerSperre'
 import { meldeChat } from '@/services/benachrichtigung/chatMeldung'
 import { loadCalendarEventsOfflineFirst } from '@/lib/offlineSync'
 import { erinnerungenAus, PLAN_TAGE, type GeplanteErinnerung } from '@/lib/erinnerungsplan'
-import { CALENDAR_CIPHERTEXT_PREFIX } from '@/services/notesCalendarCrypto'
+import { CALENDAR_CIPHERTEXT_PREFIX, decryptCalendarField } from '@/services/notesCalendarCrypto'
 
 interface IncidentAlert {
   id: number
@@ -363,14 +363,23 @@ export function ServerIncidentNotifier() {
                 ? new Date(rem.start_iso).toLocaleString(i18n.language || 'de-DE', { dateStyle: 'short', timeStyle: 'short' })
                 : rem.start
 
+              let klarTitel = rem.title
+              if (typeof klarTitel === 'string' && klarTitel.startsWith(CALENDAR_CIPHERTEXT_PREFIX)) {
+                try {
+                  klarTitel = await decryptCalendarField(klarTitel, rem.event_id, 'title', undefined, user?.id)
+                } catch {
+                  klarTitel = t('calendar.encryptedEventFallback', 'Verschlüsselter Termin')
+                }
+              }
+
               // Push-Benachrichtigung (OS Windows / Android)
               void sendeGeraeteBenachrichtigung({
                 titel: t('notifications.reminderTitle', { wann: rem.time_hint }),
-                text: t('notifications.reminderText', { titel: rem.title, start: startText }),
+                text: t('notifications.reminderText', { titel: klarTitel, start: startText }),
               })
 
               // Pop-up Toast im Interface
-              toast.success(t('notifications.reminderToast', { wann: rem.time_hint, titel: rem.title }))
+              toast.success(t('notifications.reminderToast', { wann: rem.time_hint, titel: klarTitel }))
             }
           }
           if (updatedReminders) {

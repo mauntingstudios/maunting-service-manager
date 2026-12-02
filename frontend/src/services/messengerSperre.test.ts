@@ -549,5 +549,34 @@ describe('messengerSperre', () => {
       },
       FRIST,
     )
+
+    it(
+      'wirft bei falschem PIN beim Abschalten ohne Änderungen und löscht das Gerätegeheimnis wenn kein v2-Siegel existiert',
+      async () => {
+        let imFach: Uint8Array | null = null
+        fach.schluesselfachVerfuegbar.mockResolvedValue(true)
+        fach.geraeteGeheimnis.mockImplementation(async (erzeugen?: boolean) => {
+          if (!imFach && erzeugen) imFach = new Uint8Array(32).fill(5)
+          return imFach ? imFach.slice() : null
+        })
+        fach.vergissGeraeteGeheimnis.mockImplementation(async () => {
+          imFach = null
+        })
+        umstellung.geraet.mockResolvedValue(true)
+        const sperre = () => useMessengerSperre.getState()
+
+        await sperre().einrichten(PIN)
+        await expect(sperre().abschalten('falscher-pin')).rejects.toThrow()
+        expect(siegelAktiv()).toBe(true)
+        expect(fach.vergissGeraeteGeheimnis).not.toHaveBeenCalled()
+
+        // Ohne OS-v2-Siegel wird beim richtigen Abschalten auch vergissGeraeteGeheimnis aufgerufen
+        await sperre().abschalten(PIN)
+        expect(siegelAktiv()).toBe(false)
+        expect(fach.vergissGeraeteGeheimnis).toHaveBeenCalledTimes(1)
+        expect(imFach).toBeNull()
+      },
+      FRIST,
+    )
   })
 })
