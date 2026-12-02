@@ -497,13 +497,13 @@ def check_plan_availability(
 
     fitting = [c for c in target_checks if c.fits]
     if fitting:
+        online_free = [c for c in target_checks if c.reason != "node_offline"]
         if (
             plan.node_id is None
             and preferred_node_id is None
             and shop_only
-            and len(target_checks) > 1
+            and len(online_free) > 1
         ):
-            online_free = [c for c in target_checks if c.reason != "node_offline"]
             unpinned_ram, unpinned_cpu, unpinned_disk = sum_unpinned_reserved_shop_resources(
                 db, exclude_order_id=exclude_order_id
             )

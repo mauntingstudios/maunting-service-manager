@@ -1058,6 +1058,7 @@ export async function publishE2eeAccount(payload: {
   public_key: string
   signing_public_key: string
   encrypted_bundle: string
+  bundle_signature?: string
 }): Promise<E2eeAccountItem & { device_id: string }> {
   return api('/social/e2ee/account', { method: 'PUT', body: JSON.stringify(payload) })
 }

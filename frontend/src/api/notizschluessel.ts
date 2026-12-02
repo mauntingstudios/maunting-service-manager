@@ -50,6 +50,7 @@ export async function setzeKontoschluessel(neu: {
   geraet: string
   signatur: string
   envelope?: string | null
+  envelope_signature?: string | null
 }): Promise<KontoschluesselStand> {
   try {
     return stand(

@@ -1770,8 +1770,10 @@ describe('Offline Storage & Unified Real-Time SSE Sync Engine', () => {
 
       // Bei 409 Konflikt wird der Auftrag aus der Outbox geloescht und ein sync-error gemeldet
       const conflicts: any[] = []
+      const notesUpdated = vi.fn()
       const onErr = (e: Event) => conflicts.push((e as CustomEvent).detail)
       window.addEventListener('msm:sync-error', onErr)
+      window.addEventListener('msm:notes-updated', notesUpdated)
       vi.mocked(client.api).mockImplementation(async (_pfad, opts) => {
         if ((opts as any)?.method === 'PUT') {
           throw Object.assign(new Error('Conflict'), { status: 409 })
@@ -1784,8 +1786,10 @@ describe('Offline Storage & Unified Real-Time SSE Sync Engine', () => {
         expect(res.failed).toBe(1)
         expect(res.remaining).toBe(0)
         expect(conflicts.some((c) => c.grund === 'conflict' && c.entity === 'note')).toBe(true)
+        expect(notesUpdated).toHaveBeenCalled()
       } finally {
         window.removeEventListener('msm:sync-error', onErr)
+        window.removeEventListener('msm:notes-updated', notesUpdated)
       }
 
       // mergeCalendarWithServer mit fullSync=true entfernt serverseitig geloeschte Termine

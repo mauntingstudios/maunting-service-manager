@@ -11,6 +11,7 @@ from unittest.mock import MagicMock, patch
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec, utils
 from fastapi.testclient import TestClient
+import httpx
 import pytest
 from sqlalchemy.orm import Session
 
@@ -160,9 +161,18 @@ def test_notes_key_envelope_persists_and_clears_on_reset(db: Session, clean_db):
 
     sig = _unterschreibe(priv, NotesService.kontoschluessel_daten(user.id, "abdruck-1", 1, "web-env-0001"))
     stand = NotesService.kontoschluessel_setzen(
-        db, user, "abdruck-1", 1, "web-env-0001", sig, envelope="sv-e2ee-v1:sealed-notes-key"
+        db,
+        user,
+        "abdruck-1",
+        1,
+        "web-env-0001",
+        sig,
+        envelope="sv-e2ee-v1:sealed-notes-key",
+        envelope_signature="env-sig-1",
     )
     assert stand["envelope"] == "sv-e2ee-v1:sealed-notes-key"
+    assert stand["envelope_signature"] == "env-sig-1"
+    assert stand["envelope_signer_device_id"] == "web-env-0001"
 
     with pytest.raises(PermissionError):
         NotesService.kontoschluessel_setzen(
@@ -248,6 +258,105 @@ def test_caldav_ssrf_guard_and_ical_escaping_and_partial_merge(db: Session, clea
     assert "DESCRIPTION:Wichtige Notiz" in sent_ics
     assert "LOCATION:Raum 42" in sent_ics
     assert "RRULE:FREQ=WEEKLY;COUNT=4" in sent_ics
+
+
+def test_caldav_ip_pinning_and_partial_update_unescaping(db: Session, clean_db, monkeypatch):
+    """CalDAV pinnt aufgeloeste Ziel-IPs und verhindert Doppel-Escaping sowie Serien-DTSTART-Verlust."""
+    import services.calendar_service as cal_mod
+
+    monkeypatch.delenv("MSM_CALDAV_ALLOW_PRIVATE_ENDPOINTS", raising=False)
+
+    # 1. DNS-Aufloesungsfehler schlaegt beim Verbinden fail-closed fehl (kein Durchreichen von .invalid)
+    with patch("services.calendar_service.socket.getaddrinfo", side_effect=cal_mod.socket.gaierror("nxdomain")):
+        with pytest.raises(ValueError):
+            cal_mod.resolve_caldav_target("https://calendar.invalid/dav/")
+
+    # 2. _caldav_request mit echtem HTTPTransport pinnt die aufgeloeste IP via PinnedSyncTransport
+    fake_addrinfo = [(2, 1, 6, "", ("93.184.216.34", 443))]
+    captured: dict = {}
+
+    class _FakePinnedClient:
+        def __init__(self, *, transport=None, timeout=None, follow_redirects=None, trust_env=None, **_kw):
+            captured["transport"] = transport
+            captured["follow_redirects"] = follow_redirects
+            captured["trust_env"] = trust_env
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def request(self, method, url, **kwargs):
+            captured["method"] = method
+            captured["url"] = url
+            return SimpleNamespace(status_code=207, text="")
+
+    real_base = httpx.Client(follow_redirects=False, trust_env=False)
+    try:
+        with (
+            patch("services.calendar_service.socket.getaddrinfo", return_value=fake_addrinfo),
+            patch("services.calendar_service._caldav_http_client", return_value=real_base),
+            patch("services.calendar_service.httpx.Client", _FakePinnedClient),
+        ):
+            resp = cal_mod._caldav_request("PROPFIND", "https://cal.example.com/dav/", headers={"Depth": "0"})
+            assert resp.status_code == 207
+            assert isinstance(captured["transport"], cal_mod.PinnedSyncTransport)
+            assert captured["transport"].pinned_ip == "93.184.216.34"
+            assert captured["transport"].original_host == "cal.example.com"
+            assert captured["follow_redirects"] is False
+            assert captured["trust_env"] is False
+    finally:
+        real_base.close()
+
+    # 3. Teil-Update eines CalDAV-Serientermins ohne Doppel-Escaping und mit rohem DTSTART/DTEND
+    user = _setup_user(db, "caldav_partial_user")
+    cal = UserCalendar(
+        user_id=user.id,
+        name="RemoteSeriesCal",
+        provider_type="caldav",
+        is_default=True,
+        caldav_url="https://calendar.invalid/dav/",
+        caldav_username="u",
+    )
+    cal.set_credentials("pw")
+    db.add(cal)
+    db.commit()
+    db.refresh(cal)
+
+    existing_ics = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n"
+        "UID:ev-series-1\r\n"
+        "DTSTART:20240115T090000Z\r\n"
+        "DTEND:20240115T103000Z\r\n"
+        "RRULE:FREQ=WEEKLY;COUNT=3\r\n"
+        "SUMMARY:Alt\\, Serie\r\n"
+        "DESCRIPTION:Zeile 1\\nZeile 2\\; Ende\r\n"
+        "LOCATION:Berlin\\, Raum 1\r\n"
+        "END:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    mock_client = MagicMock()
+    mock_client.get.return_value = SimpleNamespace(status_code=200, text=existing_ics)
+    mock_client.put.return_value = SimpleNamespace(status_code=200)
+
+    with patch("services.calendar_service._caldav_http_client", return_value=mock_client):
+        CalendarService.update_event(
+            db,
+            user,
+            "ev-series-1",
+            title="Neu, Serie",
+            calendar_id=cal.id,
+        )
+
+    sent_ics = mock_client.put.call_args.kwargs["content"]
+    assert "SUMMARY:Neu\\, Serie\r\n" in sent_ics
+    # Bestehende Escapes duerfen beim Erhalten nicht doppelt escaped werden (`\\n` -> `\\\\n`)
+    assert "DESCRIPTION:Zeile 1\\nZeile 2\\; Ende\r\n" in sent_ics
+    assert "\\\\n" not in sent_ics
+    assert "LOCATION:Berlin\\, Raum 1\r\n" in sent_ics
+    # Original-DTSTART/DTEND der Serie bleiben erhalten
+    assert "DTSTART:20240115T090000Z\r\n" in sent_ics
+    assert "DTEND:20240115T103000Z\r\n" in sent_ics
 
 
 def test_calendar_feed_token_invalidated_on_password_change_even_with_same_argon_prefix(db: Session, clean_db):

@@ -26,7 +26,10 @@ vi.mock('@/services/chatKrypto', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/services/chatKrypto')>()),
   ...krypto,
 }))
-vi.mock('@/lib/offlineSync', () => ({ loadCalendarEventsOfflineFirst: vi.fn().mockResolvedValue([]) }))
+vi.mock('@/lib/offlineSync', () => ({
+  loadCalendarEventsOfflineFirst: vi.fn().mockResolvedValue({ events: [], isOffline: false }),
+  loadNotesOfflineFirst: vi.fn().mockResolvedValue({ notes: [], isOffline: false }),
+}))
 const nachrichtenStore = vi.hoisted(() => ({
   chime: vi.fn(),
   zustand: {
@@ -430,5 +433,40 @@ describe('ServerIncidentNotifier — Chat über den Hub', () => {
     await waitFor(() => expect(sendeGeraeteBenachrichtigung).toHaveBeenCalled())
     const callArg = vi.mocked(sendeGeraeteBenachrichtigung).mock.calls.at(-1)?.[0]
     expect(callArg?.text).not.toContain('sv-cal-v1:')
+  })
+
+  it('meldet msm:sync-error bei Notiz- und Terminkonflikt als Toast und laedt Serverstand nach', async () => {
+    const offlineSyncMod = await import('@/lib/offlineSync')
+    const notesUpdated = vi.fn()
+    const calUpdated = vi.fn()
+    window.addEventListener('msm:notes-updated', notesUpdated)
+    window.addEventListener('msm:calendar-updated', calUpdated)
+    try {
+      render(<ServerIncidentNotifier />)
+      await act(async () => {
+        window.dispatchEvent(
+          new CustomEvent('msm:sync-error', {
+            detail: { entity: 'note', action: 'update', entityId: 'n-1', grund: 'conflict' },
+          }),
+        )
+        window.dispatchEvent(
+          new CustomEvent('msm:sync-error', {
+            detail: { entity: 'calendar', action: 'update', entityId: 'c-1', grund: 'conflict' },
+          }),
+        )
+      })
+      const toasts = useToastStore.getState().toasts
+      expect(toasts.some((t) => t.type === 'error' && t.message.includes('Notiz'))).toBe(true)
+      expect(toasts.some((t) => t.type === 'error' && t.message.includes('Termin'))).toBe(true)
+      expect(offlineSyncMod.loadNotesOfflineFirst).toHaveBeenCalled()
+      expect(offlineSyncMod.loadCalendarEventsOfflineFirst).toHaveBeenCalled()
+      await waitFor(() => {
+        expect(notesUpdated).toHaveBeenCalled()
+        expect(calUpdated).toHaveBeenCalled()
+      })
+    } finally {
+      window.removeEventListener('msm:notes-updated', notesUpdated)
+      window.removeEventListener('msm:calendar-updated', calUpdated)
+    }
   })
 })

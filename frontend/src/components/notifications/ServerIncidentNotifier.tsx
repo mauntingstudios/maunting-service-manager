@@ -20,7 +20,7 @@ import { abonniere, kuendige } from '@/services/pushAbo'
 import { useMessengerNotificationStore, chimeEntsperren } from '@/stores/messengerNotificationStore'
 import { istGesperrt, useMessengerSperre } from '@/services/messengerSperre'
 import { meldeChat } from '@/services/benachrichtigung/chatMeldung'
-import { loadCalendarEventsOfflineFirst } from '@/lib/offlineSync'
+import { loadCalendarEventsOfflineFirst, loadNotesOfflineFirst } from '@/lib/offlineSync'
 import { erinnerungenAus, PLAN_TAGE, type GeplanteErinnerung } from '@/lib/erinnerungsplan'
 import { CALENDAR_CIPHERTEXT_PREFIX, decryptCalendarField } from '@/services/notesCalendarCrypto'
 
@@ -477,7 +477,53 @@ export function ServerIncidentNotifier() {
       }
     }
 
+    const handleSyncError = (e: Event) => {
+      const detail = (e as CustomEvent<{ entity?: string; action?: string; entityId?: string; grund?: string }>).detail
+      if (!detail?.entity) return
+      if (detail.entity === 'note') {
+        toast.error(
+          detail.grund === 'conflict'
+            ? t('notifications.syncConflictNote')
+            : t('notifications.syncFailedGeneric'),
+        )
+        void loadNotesOfflineFirst({ userId: Number(user.id) })
+          .then(() => {
+            if (typeof window !== 'undefined') {
+              window.dispatchEvent(new CustomEvent('msm:notes-updated'))
+            }
+          })
+          .catch(() => {})
+        return
+      }
+      if (detail.entity === 'calendar') {
+        toast.error(
+          detail.grund === 'conflict'
+            ? t('notifications.syncConflictCalendar')
+            : t('notifications.syncFailedGeneric'),
+        )
+        const now = new Date()
+        const von = new Date(now.getTime() - 90 * 24 * 3600_000).toISOString()
+        const bis = new Date(now.getTime() + 365 * 24 * 3600_000).toISOString()
+        void loadCalendarEventsOfflineFirst(
+          von,
+          bis,
+          undefined,
+          Number(user.id),
+          (user as { time_zone?: string | null }).time_zone ?? null,
+        )
+          .then(() => {
+            if (typeof window !== 'undefined') {
+              window.dispatchEvent(new CustomEvent('msm:calendar-updated'))
+            }
+          })
+          .catch(() => {})
+        return
+      }
+      toast.error(t('notifications.syncFailedGeneric'))
+    }
+
     window.addEventListener('msm:sync-event', handleSyncEvent)
+    window.addEventListener('msm:sync-error', handleSyncError)
 
     return () => {
       clearInterval(incidentInterval)
@@ -486,6 +532,7 @@ export function ServerIncidentNotifier() {
         document.removeEventListener('visibilitychange', handleVisibilityChange)
       }
       window.removeEventListener('msm:sync-event', handleSyncEvent)
+      window.removeEventListener('msm:sync-error', handleSyncError)
     }
   }, [isAuthenticated, user?.id, user?.device_notifications])
 

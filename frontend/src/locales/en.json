@@ -6294,7 +6294,10 @@
     "whenOneDay": "in 1 day",
     "whenSoon": "soon",
     "reminderUntitled": "Event",
-    "reminderPublic": "An event is coming up"
+    "reminderPublic": "An event is coming up",
+    "syncConflictNote": "An offline change to a note was discarded because the note was edited on another device. Reloading the server version.",
+    "syncConflictCalendar": "An offline change to an event was discarded because the event was edited on another device. Reloading the server version.",
+    "syncFailedGeneric": "A pending change could not be synchronized and was discarded."
   },
   "updater": {
     "panelUpdateAvailable": "Panel update available",

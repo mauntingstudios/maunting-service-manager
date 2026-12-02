@@ -712,3 +712,121 @@ def test_overbooking_negative_origins_refund_error_non_capacity_and_cpu_exhausti
     db.expire_all()
     assert db.query(ShopOrder).filter(ShopOrder.id == o2["id"]).one().status == "paid"
     assert db.query(ShopEntitlement).filter(ShopEntitlement.order_id == o2["id"]).one().provisioning_status == "failed"
+
+
+def test_unpinned_shop_reservations_not_double_counted_with_offline_free_node(
+    client: TestClient,
+    db: Session,
+    owner_user: User,
+    user_cookies: dict,
+    monkeypatch,
+    tmp_path: Path,
+) -> None:
+    """1 Online-Free-Node + 1 Offline-Free-Node darf ungebundene Reservierungen nicht doppelt abziehen."""
+    from services import node_placement_service, stripe_service
+
+    _patch_provisioning_runtime(monkeypatch, tmp_path)
+    stripe_settings_service.set_secret_key("sk_test_placeholder_not_real")
+    monkeypatch.setattr(settings, "host_reserved_ram_mb", 0)
+    monkeypatch.setattr(settings, "node_ram_headroom_mb", 0)
+    shop_lifecycle_settings_service.update({"shop_allow_overbooking": False}, db=db)
+
+    node_online = Node(
+        name=f"Pool-Online-{uuid4().hex[:6]}",
+        host="10.10.1.1",
+        auth_token_enc="tok-1",
+        is_local=True,
+        status="online",
+        ram_total=4096,
+        cpu_total=4.0,
+        shop_enabled=True,
+        shop_surcharge_cents=0,
+    )
+    node_offline = Node(
+        name=f"Pool-Offline-{uuid4().hex[:6]}",
+        host="10.10.1.2",
+        auth_token_enc="tok-2",
+        is_local=False,
+        status="offline",
+        ram_total=4096,
+        cpu_total=4.0,
+        shop_enabled=True,
+        shop_surcharge_cents=0,
+    )
+    db.add_all([node_online, node_offline])
+    db.commit()
+    db.refresh(node_online)
+
+    plan = shop_catalog_service.create_plan(
+        db,
+        ShopPlanWrite(
+            game_type="palworld",
+            name=f"Pool Plan {uuid4().hex[:6]}",
+            price_cents=999,
+            currency="EUR",
+            billing_interval="month",
+            tax_rate_percent=19,
+            ram_included_mb=2048,
+            ram_max_mb=4096,
+            ram_step_mb=1024,
+            price_per_ram_step_cents=0,
+            cpu_included=1,
+            cpu_max=2,
+            cpu_step=1,
+            price_per_cpu_step_cents=0,
+            slots_included=8,
+            slots_max=16,
+            slots_step=1,
+            price_per_slot_step_cents=0,
+            node_id=None,
+            artwork_mode="none",
+            active=True,
+        ),
+        actor_id=owner_user.id,
+    )
+
+    # Bestellung 1 (unpinned, 2048 MB) im Checkout -> 2048 MB noch auf node_online frei
+    o1 = client.post(
+        "/api/shop/orders",
+        json={"plan_id": plan.id, "ram_mb": 2048, "cpu": 1, "slots": 8, "months": 1},
+        cookies=user_cookies,
+        headers=_csrf_headers(user_cookies),
+    )
+    assert o1.status_code == 200
+    monkeypatch.setattr(
+        stripe_service,
+        "create_checkout_session",
+        lambda order, _item, **_kw: (f"cs_pool_{order.id}", "https://stripe.test/pool"),
+    )
+    assert (
+        client.post(
+            f"/api/shop/orders/{o1.json()['id']}/checkout",
+            cookies=user_cookies,
+            headers=_csrf_headers(user_cookies),
+        ).status_code
+        == 200
+    )
+
+    # Genug Platz fuer genau eine zweite 2048-MB-Bestellung (2048 + 2048 <= 4096)
+    avail_ok = node_placement_service.check_plan_availability(db, plan, ram_mb=2048, cpu_cores=1)
+    assert avail_ok.available is True, avail_ok
+
+    # Bestellung 2 ebenfalls reservieren -> danach muss eine dritte 2048-MB-Anfrage scheitern
+    o2 = client.post(
+        "/api/shop/orders",
+        json={"plan_id": plan.id, "ram_mb": 2048, "cpu": 1, "slots": 8, "months": 1},
+        cookies=user_cookies,
+        headers=_csrf_headers(user_cookies),
+    )
+    assert o2.status_code == 200
+    assert (
+        client.post(
+            f"/api/shop/orders/{o2.json()['id']}/checkout",
+            cookies=user_cookies,
+            headers=_csrf_headers(user_cookies),
+        ).status_code
+        == 200
+    )
+    avail_full = node_placement_service.check_plan_availability(db, plan, ram_mb=2048, cpu_cores=1)
+    assert avail_full.available is False
+    assert avail_full.reason == "insufficient_node_ram"

@@ -6294,7 +6294,10 @@
     "whenOneDay": "in 1 Tag",
     "whenSoon": "in Kürze",
     "reminderUntitled": "Termin",
-    "reminderPublic": "Ein Termin steht an"
+    "reminderPublic": "Ein Termin steht an",
+    "syncConflictNote": "Eine Offline-Änderung an einer Notiz wurde verworfen, weil die Notiz auf einem anderen Gerät bearbeitet wurde. Der aktuelle Serverstand wird geladen.",
+    "syncConflictCalendar": "Eine Offline-Änderung an einem Termin wurde verworfen, weil der Termin auf einem anderen Gerät bearbeitet wurde. Der aktuelle Serverstand wird geladen.",
+    "syncFailedGeneric": "Eine ausstehende Änderung konnte nicht synchronisiert werden und wurde verworfen."
   },
   "updater": {
     "panelUpdateAvailable": "Panel-Aktualisierung verfügbar",

@@ -10,6 +10,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.os.Build
 import android.os.IBinder
@@ -151,6 +152,7 @@ class Hintergrunddienst : Service() {
 
     private var faden: Thread? = null
     private var netzCallback: ConnectivityManager.NetworkCallback? = null
+    private var aktuellesNetz: Network? = null
 
     @Volatile private var laeuft = false
     @Volatile private var verbindung: HttpURLConnection? = null
@@ -182,15 +184,26 @@ class Hintergrunddienst : Service() {
     private fun registriereNetzWechsel() {
         runCatching {
             val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            val request = NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .build()
             val cb = object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
-                    if (laeuft && verbindung != null) {
+                    val alt = aktuellesNetz
+                    aktuellesNetz = network
+                    if (alt != null && alt != network && laeuft && verbindung != null) {
                         neuVerbinden = true
                         runCatching { verbindung?.disconnect() }
                     }
                 }
+
+                override fun onLost(network: Network) {
+                    if (aktuellesNetz == network) {
+                        aktuellesNetz = null
+                    }
+                }
             }
-            cm.registerNetworkCallback(NetworkRequest.Builder().build(), cb)
+            cm.registerNetworkCallback(request, cb)
             netzCallback = cb
         }
     }
@@ -209,6 +222,7 @@ class Hintergrunddienst : Service() {
 
     override fun onDestroy() {
         laeuft = false
+        aktuellesNetz = null
         netzCallback?.let { cb ->
             runCatching {
                 val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
@@ -391,6 +405,7 @@ class Hintergrunddienst : Service() {
         }
 
         if (type == "direct_call_invitation" || type == "incoming_call") {
+            if (!json.optBoolean("melden", true)) return
             val tok = json.optString("signaling_token", "")
             if (tok.isNotEmpty() && schonGesehen("call:$tok")) return
             val callerName = json.optString("caller_username", "")
@@ -407,6 +422,7 @@ class Hintergrunddienst : Service() {
         }
 
         if (type == "group_call_started") {
+            if (!json.optBoolean("melden", true)) return
             val tok = json.optString("room_token", "")
             if (tok.isNotEmpty() && schonGesehen("gcall:$tok")) return
             val groupId = json.optInt("group_id", 0)
@@ -433,10 +449,12 @@ class Hintergrunddienst : Service() {
             val kennung = json.optString("ereignis", "")
             if (kennung.isNotEmpty() && schonGesehen(kennung)) return
 
+            val notifId = if (kennung.isNotEmpty()) ("blind:$kennung").hashCode() else 4723
             melden(
                 titel = "Neue Nachricht",
                 text = "Du hast eine neue verschlüsselte Nachricht erhalten.",
                 chatRoute = "/chat",
+                notifId = notifId,
             )
             return
         }

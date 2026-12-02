@@ -550,6 +550,7 @@ class NotesService:
         signatur: str,
         *,
         envelope: str | None = None,
+        envelope_signature: str | None = None,
     ) -> dict[str, Any]:
         """Setzt den Kontoschluessel-Eintrag als Stand ``stand`` — genau einer mehr als der geltende.
 
@@ -577,7 +578,7 @@ class NotesService:
         }
         if envelope is not None:
             updates[User.notes_key_envelope] = envelope
-            updates[User.notes_key_envelope_sig] = signatur
+            updates[User.notes_key_envelope_sig] = (envelope_signature or "").strip() or None
             updates[User.notes_key_envelope_device] = geraet
         geaendert = (
             db.query(User)

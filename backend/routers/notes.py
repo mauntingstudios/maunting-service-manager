@@ -74,7 +74,14 @@ def put_kontoschluessel(
     """Setzt den Eintrag als naechsten Stand, unterschrieben von einem eigenen Geraet."""
     try:
         stand = NotesService.kontoschluessel_setzen(
-            db, user, req.abdruck, req.stand, req.geraet, req.signatur, envelope=req.envelope
+            db,
+            user,
+            req.abdruck,
+            req.stand,
+            req.geraet,
+            req.signatur,
+            envelope=req.envelope,
+            envelope_signature=req.envelope_signature,
         )
     except PermissionError as e:
         raise HTTPException(status_code=403, detail=str(e))

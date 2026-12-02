@@ -35,6 +35,7 @@ from models.dis_text import gebuendelt_entschluesseln
 from models.user import User
 from models.user_calendar import UserCalendar
 from services.dis_client import DisClient, DisDecryptionError
+from services.ai_custom_ssrf import PinnedSyncTransport
 from services.email_service import EmailService
 from services.kalender_serie import (
     LEERE_SERIE,
@@ -152,6 +153,47 @@ def validate_caldav_url(url: str) -> str:
     return cleaned
 
 
+def resolve_caldav_target(url: str) -> tuple[str, str, int, str, bool]:
+    """Löst eine CalDAV-URL via DNS auf, prüft alle IPs gegen SSRF und liefert ``(url, ip, port, host, is_https)``."""
+    cleaned = validate_caldav_url(url)
+    parsed = urllib.parse.urlsplit(cleaned)
+    scheme = (parsed.scheme or "").lower()
+    is_https = scheme == "https"
+    hostname = (parsed.hostname or "").strip().lower().rstrip(".")
+    port = parsed.port or (443 if is_https else 80)
+    allow_private = os.getenv("MSM_CALDAV_ALLOW_PRIVATE_ENDPOINTS", "").strip().lower() in ("1", "true", "yes")
+
+    try:
+        ip_literal = ipaddress.ip_address(hostname.split("%", 1)[0])
+    except ValueError:
+        ip_literal = None
+    if ip_literal is not None:
+        _check_caldav_ip(ip_literal, allow_private)
+        return cleaned, str(ip_literal), port, hostname, is_https
+
+    try:
+        infos = socket.getaddrinfo(hostname, port, family=socket.AF_UNSPEC, type=socket.SOCK_STREAM)
+    except OSError as exc:
+        raise ValueError(f"CalDAV-Host '{hostname}' konnte nicht aufgelöst werden.") from exc
+
+    resolved: list[ipaddress.IPv4Address | ipaddress.IPv6Address] = []
+    seen: set[str] = set()
+    for _, _, _, _, sockaddr in infos:
+        addr_str = sockaddr[0].split("%", 1)[0]
+        if addr_str in seen:
+            continue
+        seen.add(addr_str)
+        try:
+            ip_obj = ipaddress.ip_address(addr_str)
+        except ValueError:
+            continue
+        _check_caldav_ip(ip_obj, allow_private)
+        resolved.append(ip_obj)
+    if not resolved:
+        raise ValueError(f"Keine gültige IP-Adresse für CalDAV-Host '{hostname}' gefunden.")
+    return cleaned, str(resolved[0]), port, hostname, is_https
+
+
 def _caldav_http_client() -> httpx.Client:
     """Langlebiger, TLS-prüfender Client für CalDAV-Rundreisen."""
     global _caldav_client
@@ -162,8 +204,43 @@ def _caldav_http_client() -> httpx.Client:
                 limits=httpx.Limits(max_connections=20, max_keepalive_connections=8),
                 verify=True,
                 follow_redirects=False,
+                trust_env=False,
             )
         return _caldav_client
+
+
+def _caldav_request(
+    method: str,
+    url: str,
+    *,
+    client: httpx.Client | None = None,
+    **kwargs: Any,
+) -> httpx.Response:
+    """Führt eine CalDAV-Anfrage aus und pinnt im Live-Betrieb auf die geprüfte Ziel-IP."""
+    base_client = client or _caldav_http_client()
+    transport = getattr(base_client, "_transport", None)
+    if type(transport) is not httpx.HTTPTransport:
+        method_lower = method.lower()
+        fn = getattr(base_client, method_lower, None)
+        if method_lower in ("get", "put", "delete") and callable(fn):
+            return fn(url, **kwargs)
+        return base_client.request(method, url, **kwargs)
+
+    cleaned, pinned_ip, port, original_host, is_https = resolve_caldav_target(url)
+    pinned_transport = PinnedSyncTransport(
+        pinned_ip=pinned_ip,
+        original_host=original_host,
+        port=port,
+        is_https=is_https,
+        verify=True,
+    )
+    with httpx.Client(
+        transport=pinned_transport,
+        timeout=base_client.timeout,
+        follow_redirects=False,
+        trust_env=False,
+    ) as pinned_client:
+        return pinned_client.request(method, cleaned, **kwargs)
 
 
 def shutdown_caldav_client() -> None:
@@ -458,6 +535,52 @@ def _escape_ical_text(text: str | None) -> str:
     return str(text).replace("\\", "\\\\").replace(";", "\\;").replace(",", "\\,").replace("\r\n", "\\n").replace("\n", "\\n")
 
 
+_ICAL_UNESCAPE_RE = re.compile(r"\\([\\;,nN])")
+
+
+def _unescape_ical_text(text: str | None) -> str:
+    """Entfernt RFC-5545-Escaping für iCalendar-Textfelder in einem Durchgang."""
+    if not text:
+        return ""
+    return _ICAL_UNESCAPE_RE.sub(
+        lambda m: "\n" if m.group(1) in ("n", "N") else m.group(1),
+        str(text),
+    )
+
+
+def _raw_vevent_start_end(
+    ical_text: str,
+    *,
+    user: User,
+) -> tuple[str | None, str | None, datetime | None, datetime | None]:
+    """Liest die ursprünglichen DTSTART/DTEND-Zeilen und Zeitpunkte eines rohen VEVENT-Blocks."""
+    block_m = re.search(r"BEGIN:VEVENT(.*?)END:VEVENT", ical_text, re.DOTALL)
+    block = block_m.group(1) if block_m else ical_text
+    dtstart_m = re.search(r"^(DTSTART(?:;[^:]+)?:.+)$", block, re.MULTILINE)
+    dtend_m = re.search(r"^(DTEND(?:;[^:]+)?:.+)$", block, re.MULTILINE)
+    tz = _user_timezone(user)
+    tz_name = getattr(user, "time_zone", None)
+
+    def _parse_line(line_match: re.Match[str] | None, tag: str) -> tuple[str | None, datetime | None]:
+        if not line_match:
+            return None, None
+        raw_line = line_match.group(1).strip()
+        parts = re.search(rf"^{tag}(;[^:]+)?:(.+)$", raw_line)
+        if not parts:
+            return raw_line, None
+        param, val = parts.group(1), parts.group(2).strip()
+        ganztaegig = (
+            _ical_parameter(param, "VALUE").upper() == "DATE"
+            or re.fullmatch(r"\d{8}", val) is not None
+        )
+        zone = tz if ganztaegig else zeitzone_von(_ical_zone(param, tz_name))
+        return raw_line, _ical_zeit_lesen(val, zone)
+
+    dtstart_line, start_dt = _parse_line(dtstart_m, "DTSTART")
+    dtend_line, ende_dt = _parse_line(dtend_m, "DTEND")
+    return dtstart_line, dtend_line, start_dt, ende_dt
+
+
 def _format_ical_date(dt_input: str | datetime, user: User | None = None) -> str:
     """Konvertiert Datums-Strings oder datetime in iCal UTC Format (YYYYMMDDTHHMMSSZ)."""
     dt = _parse_datetime(dt_input, user=user)
@@ -662,12 +785,12 @@ def _parse_vevents(
 
         grund = {
             "event_id": uid_m.group(1).strip() if uid_m else str(uuid.uuid4()),
-            "title": summary_m.group(1).strip() if summary_m else "Ohne Titel",
+            "title": _unescape_ical_text(summary_m.group(1).strip()) if summary_m else "Ohne Titel",
             "start": _iso_utc(start_dt) if start_dt is not None else start_roh,
             "end": _iso_utc(ende_dt) if ende_dt is not None else ende_roh,
             "all_day": ganztaegig,
-            "description": desc_m.group(1).strip() if desc_m else "",
-            "location": loc_m.group(1).strip() if loc_m else "",
+            "description": _unescape_ical_text(desc_m.group(1).strip()) if desc_m else "",
+            "location": _unescape_ical_text(loc_m.group(1).strip()) if loc_m else "",
         }
 
         if not rrule_m or start_dt is None:
@@ -805,7 +928,7 @@ class CalendarService:
                 auth = (calendar.caldav_username or "", secret)
 
             with measure("calendar", "caldav_connection_test"):
-                resp = _caldav_http_client().request("PROPFIND", target_url, auth=auth, headers=headers)
+                resp = _caldav_request("PROPFIND", target_url, auth=auth, headers=headers)
                 if resp.status_code in (200, 207):
                     return True, "Verbindung zum Kalender erfolgreich"
                 return False, f"CalDAV meldet HTTP {resp.status_code}"
@@ -1060,7 +1183,7 @@ class CalendarService:
 
         try:
             with measure("calendar", "caldav_read"):
-                resp = _caldav_http_client().request(
+                resp = _caldav_request(
                     "REPORT", validated_caldav_url, auth=auth, headers=headers, content=query_body
                 )
                 if resp.status_code in (200, 207):
@@ -1367,7 +1490,7 @@ class CalendarService:
             auth = (calendar.caldav_username or "", secret)
 
         with measure("calendar", "caldav_create"):
-            resp = _caldav_http_client().put(target_url, auth=auth, headers=headers, content=ical_payload)
+            resp = _caldav_request("PUT", target_url, auth=auth, headers=headers, content=ical_payload)
             if resp.status_code not in (200, 201, 204):
                 raise RuntimeError(f"CalDAV Erstellung fehlgeschlagen (HTTP {resp.status_code})")
         _invalidate_caldav_cache(calendar.id)
@@ -1599,7 +1722,7 @@ class CalendarService:
             or recurrence is None
         ) and callable(getattr(http_client, "get", None)):
             try:
-                get_resp = http_client.get(target_url, auth=auth, headers=headers)
+                get_resp = _caldav_request("GET", target_url, client=http_client, auth=auth, headers=headers)
                 if getattr(get_resp, "status_code", 0) == 200 and getattr(get_resp, "text", None):
                     existing_raw = get_resp.text
             except Exception:
@@ -1609,17 +1732,37 @@ class CalendarService:
             _parse_vevents(existing_raw, tz_name=getattr(user, "time_zone", None)) if existing_raw else []
         )
         existing_ev = existing_parsed[0] if existing_parsed else {}
+        raw_dtstart_line, raw_dtend_line, raw_start_dt, raw_end_dt = (
+            _raw_vevent_start_end(existing_raw, user=user) if existing_raw else (None, None, None, None)
+        )
         eff_title = title if title is not None else (existing_ev.get("title") or "Termin")
         eff_desc = description if description is not None else (existing_ev.get("description") or "")
         eff_loc = location if location is not None else (existing_ev.get("location") or "")
-        eff_start = start_time if start_time is not None else (existing_ev.get("start") or None)
-        eff_end = end_time if end_time is not None else (existing_ev.get("end") or None)
+        eff_start = start_time if start_time is not None else (
+            _iso_utc(raw_start_dt) if raw_start_dt is not None else (existing_ev.get("start") or None)
+        )
+        eff_end = end_time if end_time is not None else (
+            _iso_utc(raw_end_dt) if raw_end_dt is not None else (existing_ev.get("end") or None)
+        )
 
         jetzt = datetime.now(timezone.utc)
         dt_stamp = jetzt.strftime("%Y%m%dT%H%M%SZ")
-        start_dt = _parse_datetime(eff_start, user=user) if eff_start else jetzt
-        dt_start = start_dt.strftime("%Y%m%dT%H%M%SZ")
-        dt_end = _format_ical_date(eff_end, user=user) if eff_end else dt_stamp
+        if start_time is not None:
+            start_dt = _parse_datetime(start_time, user=user)
+            dtstart_line = f"DTSTART:{start_dt.strftime('%Y%m%dT%H%M%SZ')}"
+        elif raw_dtstart_line is not None:
+            start_dt = raw_start_dt or (_parse_datetime(eff_start, user=user) if eff_start else jetzt)
+            dtstart_line = raw_dtstart_line
+        else:
+            start_dt = _parse_datetime(eff_start, user=user) if eff_start else jetzt
+            dtstart_line = f"DTSTART:{start_dt.strftime('%Y%m%dT%H%M%SZ')}"
+
+        if end_time is not None:
+            dtend_line = f"DTEND:{_format_ical_date(end_time, user=user)}"
+        elif raw_dtend_line is not None:
+            dtend_line = raw_dtend_line
+        else:
+            dtend_line = f"DTEND:{_format_ical_date(eff_end, user=user) if eff_end else dt_stamp}"
 
         if recurrence is not None:
             serie = _serie_fuer_caldav(recurrence)
@@ -1639,8 +1782,8 @@ class CalendarService:
             "BEGIN:VEVENT\r\n"
             f"UID:{event_id}\r\n"
             f"DTSTAMP:{dt_stamp}\r\n"
-            f"DTSTART:{dt_start}\r\n"
-            f"DTEND:{dt_end}\r\n"
+            f"{dtstart_line}\r\n"
+            f"{dtend_line}\r\n"
             f"{serien_zeilen}"
             f"SUMMARY:{_escape_ical_text(eff_title)}\r\n"
             f"DESCRIPTION:{_escape_ical_text(eff_desc)}\r\n"
@@ -1650,7 +1793,7 @@ class CalendarService:
         )
 
         with measure("calendar", "caldav_update"):
-            resp = http_client.put(target_url, auth=auth, headers=headers, content=ical_payload)
+            resp = _caldav_request("PUT", target_url, client=http_client, auth=auth, headers=headers, content=ical_payload)
             if resp.status_code not in (200, 201, 204):
                 raise RuntimeError(f"CalDAV Aktualisierung fehlgeschlagen (HTTP {resp.status_code})")
         _invalidate_caldav_cache(calendar.id)
@@ -1798,7 +1941,7 @@ class CalendarService:
             auth = (calendar.caldav_username or "", secret)
 
         with measure("calendar", "caldav_delete"):
-            resp = _caldav_http_client().delete(target_url, auth=auth, headers=headers)
+            resp = _caldav_request("DELETE", target_url, auth=auth, headers=headers)
             if resp.status_code not in (200, 204, 404):
                 raise RuntimeError(f"CalDAV Löschung fehlgeschlagen (HTTP {resp.status_code})")
         _invalidate_caldav_cache(calendar.id)

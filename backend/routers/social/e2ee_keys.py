@@ -32,6 +32,7 @@ class AccountPublish(BaseModel):
     public_key: str = Field(..., min_length=16)
     signing_public_key: str = Field(..., min_length=16)
     encrypted_bundle: str = Field(..., min_length=1)
+    bundle_signature: str | None = Field(default=None, max_length=512)
 
 
 class AccountLookup(BaseModel):
@@ -96,6 +97,7 @@ def publish_account(
                 detail="Die Konto-Identitaet steht bereits. Ein Wechsel braucht einen ausdruecklichen Reset.",
             )
 
+    sig = (req.bundle_signature or "").strip() or None
     vault = (
         db.query(E2eeAccountKeyVault)
         .filter_by(user_id=current_user.id, device_id=device.device_id)
@@ -108,11 +110,13 @@ def publish_account(
                 device_id=device.device_id,
                 encrypted_bundle=req.encrypted_bundle,
                 sender_device_id=device.device_id,
+                bundle_signature=sig,
             )
         )
     else:
         vault.encrypted_bundle = req.encrypted_bundle
         vault.sender_device_id = device.device_id
+        vault.bundle_signature = sig
     try:
         db.commit()
     except IntegrityError as exc:

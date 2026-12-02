@@ -34,6 +34,8 @@ class MainActivity : TauriActivity() {
    * lib/gestenleiste.ts, Punkt 87).
    */
   @Volatile private var rand = mapOf("oben" to 0f, "links" to 0f, "rechts" to 0f, "unten" to 0f)
+  @Volatile private var chatRouteAngefordert: String? = null
+  private var hauptWebView: WebView? = null
 
   private data class RechteAuftrag(val rechte: Array<String>, val fertig: (Boolean) -> Unit)
   private val rechteWarteschlange = ArrayDeque<RechteAuftrag>()
@@ -98,25 +100,33 @@ class MainActivity : TauriActivity() {
     pruefeChatIntent(intent)
   }
 
+  private fun baueErlaubteChatRoute(intent: Intent?): String? {
+    val route = intent?.getStringExtra("chat_route")?.trim()
+    if (!route.isNullOrEmpty()) {
+      val gueltigeRoute = (route == "/chat" || route.startsWith("/chat?")) &&
+        !route.contains("://") &&
+        !route.contains('\\')
+      if (gueltigeRoute) return route
+    }
+    val chatType = intent?.getStringExtra("chat_type")?.trim()
+    if (chatType == "direct" || chatType == "group") {
+      val chatId = intent.getIntExtra("chat_id", 0)
+      return if (chatId > 0) "/chat?type=$chatType&id=$chatId" else "/chat"
+    }
+    return null
+  }
+
   private fun pruefeChatIntent(intent: Intent?) {
-    val route = intent?.getStringExtra("chat_route")
-    val chatType = intent?.getStringExtra("chat_type")
-    val chatId = intent?.getIntExtra("chat_id", 0) ?: 0
-    if (route.isNullOrEmpty() && chatType.isNullOrEmpty()) return
+    val zielRoute = baueErlaubteChatRoute(intent) ?: return
+    chatRouteAngefordert = zielRoute
     val detail = org.json.JSONObject().apply {
-      if (!route.isNullOrEmpty()) put("route", route)
-      if (!chatType.isNullOrEmpty()) put("chatType", chatType)
-      if (chatId > 0) put("chatId", chatId)
+      put("route", zielRoute)
     }.toString()
-    window.decorView.post {
-      findViewById<android.view.ViewGroup>(android.R.id.content)?.let { root ->
-        fun findWv(v: android.view.View): WebView? = when (v) {
-          is WebView -> v
-          is android.view.ViewGroup -> (0 until v.childCount).firstNotNullOfOrNull { findWv(v.getChildAt(it)) }
-          else -> null
-        }
-        findWv(root)?.evaluateJavascript("window.dispatchEvent(new CustomEvent('msm:open-chat', { detail: $detail }))", null)
-      }
+    hauptWebView?.post {
+      hauptWebView?.evaluateJavascript(
+        "window.dispatchEvent(new CustomEvent('msm:open-chat', { detail: $detail }))",
+        null,
+      )
     }
   }
 
@@ -152,6 +162,7 @@ class MainActivity : TauriActivity() {
 
   override fun onWebViewCreate(webView: WebView) {
     super.onWebViewCreate(webView)
+    hauptWebView = webView
     // Erst hier: Rust setzt die WebView nach onCreate als Inhalt und überdeckte
     // einen früher gesetzten Hinweis. `post` kommt nach diesem Setzen.
     val kennung = webView.settings.userAgentString.orEmpty()
@@ -164,6 +175,11 @@ class MainActivity : TauriActivity() {
       @JavascriptInterface fun oben(): Float = rand.getValue("oben")
       @JavascriptInterface fun links(): Float = rand.getValue("links")
       @JavascriptInterface fun rechts(): Float = rand.getValue("rechts")
+      @JavascriptInterface fun chatRouteAngefordertVerbrauchen(): String? {
+        val ziel = chatRouteAngefordert
+        chatRouteAngefordert = null
+        return ziel
+      }
     }, "MsmRand")
     // Nur lesen, kein eigener OnApplyWindowInsetsListener: der ersetzt den des
     // WebViews, und env(safe-area-inset-top) fiel auf 0 (Punkt 87).

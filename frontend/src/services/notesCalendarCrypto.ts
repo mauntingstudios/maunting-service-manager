@@ -627,16 +627,24 @@ async function belegen(userId: number, eigen: string, stand: number): Promise<st
       ich.signaturPaar.privateKeyJwk,
     )
     let envelope: string | undefined
+    let envelopeSignature: string | undefined
     const eigenRoh = exportUserNotesKey(userId)
     if (eigenRoh && ich.kontoPaar?.publicKeyJwk) {
       try {
+        const envAad = notesKeyEnvelopeAad(userId, eigen, stand)
         envelope = await encryptE2eeHybrid(
           eigenRoh,
           ich.kontoPaar.publicKeyJwk,
           undefined,
-          notesKeyEnvelopeAad(userId, eigen, stand),
+          envAad,
+        )
+        envelopeSignature = await signiere(
+          `${envAad}:${envelope}`,
+          ich.signaturPaar.privateKeyJwk,
         )
       } catch {
+        envelope = undefined
+        envelopeSignature = undefined
         // Fallback ohne Envelope
       }
     }
@@ -645,7 +653,9 @@ async function belegen(userId: number, eigen: string, stand: number): Promise<st
       stand,
       geraet: ich.kennung,
       signatur,
-      ...(envelope ? { envelope } : {}),
+      ...(envelope && envelopeSignature
+        ? { envelope, envelope_signature: envelopeSignature }
+        : {}),
     })
   } catch {
     return null
@@ -749,19 +759,32 @@ async function abgleichen(userId: number): Promise<Abgleichstand> {
     }
   }
 
-  // Falls ein signierter Envelope hinterlegt ist, direkt ueber den Konto-Key entsperren.
-  if (stand.envelope && stand.abdruck === marke && stand.stand > 0) {
+  // Falls ein signierter Envelope hinterlegt ist, zuerst seine Geraetesignatur
+  // pruefen und dann direkt ueber den Konto-Key entsperren.
+  if (stand.envelope && stand.envelope_signature && stand.abdruck === marke && stand.stand > 0) {
     try {
-      const ich = await eigenesGeraet()
-      if (ich.kontoPaar?.privateKeyJwk) {
-        const roh = await decryptE2eeHybrid(
-          stand.envelope,
-          ich.kontoPaar.privateKeyJwk,
-          notesKeyEnvelopeAad(userId, marke, stand.stand),
-        )
-        if ((await abdruckVon(roh)) === marke) {
-          await kontoschluesselUebernehmen(userId, roh)
-          return 'uebernommen'
+      const envAad = notesKeyEnvelopeAad(userId, marke, stand.stand)
+      const unterzeichner = stand.envelope_signer_device_id || stand.geraet
+      const beleg = unterzeichner
+        ? await pruefeGeraeteBeleg(
+            userId,
+            unterzeichner,
+            `${envAad}:${stand.envelope}`,
+            stand.envelope_signature,
+          )
+        : 'unbekannt'
+      if (beleg === 'echt') {
+        const ich = await eigenesGeraet()
+        if (ich.kontoPaar?.privateKeyJwk) {
+          const roh = await decryptE2eeHybrid(
+            stand.envelope,
+            ich.kontoPaar.privateKeyJwk,
+            envAad,
+          )
+          if ((await abdruckVon(roh)) === marke) {
+            await kontoschluesselUebernehmen(userId, roh)
+            return 'uebernommen'
+          }
         }
       }
     } catch {

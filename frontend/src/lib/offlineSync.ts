@@ -609,7 +609,7 @@ export async function replayOutbox(): Promise<{ processed: number; failed: numbe
 
     const remaining = getOutbox().length
     if (typeof window !== 'undefined') {
-      if (processed > 0) {
+      if (processed > 0 || failed > 0) {
         window.dispatchEvent(new CustomEvent('msm:notes-updated'))
         window.dispatchEvent(new CustomEvent('msm:calendar-updated'))
         window.dispatchEvent(new CustomEvent('msm:messages-updated'))

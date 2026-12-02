@@ -122,7 +122,7 @@ def test_e2ee_account_and_chat_keys_enforce_csrf_and_persist_signatures(db: Sess
         )
         assert res_no_csrf.status_code == 403
 
-        # Positiv: PUT /e2ee/account mit CSRF
+        # Positiv: PUT /e2ee/account mit CSRF und bundle_signature
         res_pub = client.put(
             "/api/social/e2ee/account",
             json={
@@ -130,11 +130,15 @@ def test_e2ee_account_and_chat_keys_enforce_csrf_and_persist_signatures(db: Sess
                 "public_key": acct_rsa,
                 "signing_public_key": acct_ecdsa,
                 "encrypted_bundle": "sv-e2ee-v1:bundle1",
+                "bundle_signature": "sig-self-1",
             },
             cookies=cookies,
             headers=csrf_headers,
         )
         assert res_pub.status_code == 200
+        self_vault = db.query(E2eeAccountKeyVault).filter_by(user_id=user.id, device_id="dev-00000001").first()
+        assert self_vault is not None
+        assert self_vault.bundle_signature == "sig-self-1"
 
         # Negativ: POST /e2ee/account/bundle/{target_device_id} ohne CSRF -> 403
         res_bundle_no_csrf = client.post(

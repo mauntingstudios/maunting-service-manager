@@ -46,6 +46,7 @@ class MainActivity : TauriActivity() {
   @Volatile private var walletAngefordert = false
   @Volatile private var vaultAngefordert = false
   @Volatile private var vaultAufnahmeUri: String? = null
+  @Volatile private var chatRouteAngefordert: String? = null
   private var hauptWebView: WebView? = null
 
   override fun onWebViewCreate(webView: WebView) {
@@ -87,6 +88,11 @@ class MainActivity : TauriActivity() {
         val uri = vaultAufnahmeUri
         vaultAufnahmeUri = null
         return uri
+      }
+      @JavascriptInterface fun chatRouteAngefordertVerbrauchen(): String? {
+        val ziel = chatRouteAngefordert
+        chatRouteAngefordert = null
+        return ziel
       }
       @JavascriptInterface fun kameraInstalliert(): Boolean = try {
         packageManager.getPackageInfo(kameraPaket(), 0)
@@ -146,15 +152,27 @@ class MainActivity : TauriActivity() {
     pruefeChatIntent(intent)
   }
 
+  private fun baueErlaubteChatRoute(intent: Intent?): String? {
+    val route = intent?.getStringExtra("chat_route")?.trim()
+    if (!route.isNullOrEmpty()) {
+      val gueltigeRoute = (route == "/chat" || route.startsWith("/chat?")) &&
+        !route.contains("://") &&
+        !route.contains('\\')
+      if (gueltigeRoute) return route
+    }
+    val chatType = intent?.getStringExtra("chat_type")?.trim()
+    if (chatType == "direct" || chatType == "group") {
+      val chatId = intent.getIntExtra("chat_id", 0)
+      return if (chatId > 0) "/chat?type=$chatType&id=$chatId" else "/chat"
+    }
+    return null
+  }
+
   private fun pruefeChatIntent(intent: Intent?) {
-    val route = intent?.getStringExtra("chat_route")
-    val chatType = intent?.getStringExtra("chat_type")
-    val chatId = intent?.getIntExtra("chat_id", 0) ?: 0
-    if (route.isNullOrEmpty() && chatType.isNullOrEmpty()) return
+    val zielRoute = baueErlaubteChatRoute(intent) ?: return
+    chatRouteAngefordert = zielRoute
     val detail = org.json.JSONObject().apply {
-      if (!route.isNullOrEmpty()) put("route", route)
-      if (!chatType.isNullOrEmpty()) put("chatType", chatType)
-      if (chatId > 0) put("chatId", chatId)
+      put("route", zielRoute)
     }.toString()
     hauptWebView?.post {
       hauptWebView?.evaluateJavascript(

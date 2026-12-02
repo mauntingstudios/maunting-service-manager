@@ -10,6 +10,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.os.Build
 import android.os.IBinder
@@ -24,6 +25,30 @@ import java.net.URL
 
 /**
  * Der Dauerdienst: hört zu, auch wenn die App geschlossen ist.
+ *
+ * ## Warum ein Vordergrunddienst mit eigener Verbindung
+ *
+ * Eine beendete App hat keine Verbindung. Auf einem Android-Gerät gibt es drei
+ * Wege, trotzdem etwas zu erfahren: über Google (FCM), über eine zweite App
+ * (UnifiedPush-Verteiler) oder über die App selbst, die eine Verbindung hält.
+ * Dieser Dienst ist der dritte Weg — kein Google, keine zweite Installation.
+ *
+ * Der Preis steht in der Benachrichtigung, die das System verlangt: „läuft im
+ * Hintergrund". Sie ist nicht abschaltbar, und ohne Akku-Ausnahme beenden
+ * Samsung und Xiaomi den Dienst nach Stunden. Beides ist ehrlicher als die
+ * Behauptung, es gehe ohne.
+ *
+ * ## Warum ein eigener Prozess
+ *
+ * `MainActivity` beendet beim Schließen absichtlich den Prozess, damit die
+ * Tauri-Umgebung beim nächsten Öffnen frisch startet. Ein Dienst im selben
+ * Prozess stürbe mit. Deshalb steht im Manifest `android:process=":dienst"`
+ * (Punkt 20 der Projektregeln: was offen ist, muss auch offen bleiben).
+ *
+ * Die Folge: zwei Prozesse teilen sich **keine** Ablage. Die Oberfläche
+ * schreibt, was der Mensch geschaltet hat (`PREFS`), der Dienst schreibt, was
+ * er zuletzt bekam (`PREFS_LAUF`). Prozessübergreifende Deaktivierung wird über
+ * eine Marker-Datei (`dienst_deaktiviert`) synchronisiert.
  */
 class Hintergrunddienst : Service() {
 
@@ -33,8 +58,12 @@ class Hintergrunddienst : Service() {
         const val KANAL_MELDUNG = "msm_meldungen"
         private const val ID_STATUS = 4711
 
+        /** Was der Mensch geschaltet hat. Geschrieben nur von der Oberfläche. */
         private const val PREFS = "msm_dienst"
+
+        /** Was der Dienst zuletzt bekam. Geschrieben nur vom Dienst. */
         private const val PREFS_LAUF = "msm_dienst_lauf"
+
         private const val MARKER_DEAKTIVIERT = "dienst_deaktiviert"
 
         private const val KEY_AKTIV = "aktiv"
@@ -49,6 +78,7 @@ class Hintergrunddienst : Service() {
         fun einstellungen(ctx: Context) =
             ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
+        /** Ablage des Dienstes. Nur aus dem Dienstprozess lesen und schreiben. */
         fun laufAblage(ctx: Context) =
             ctx.getSharedPreferences(PREFS_LAUF, Context.MODE_PRIVATE)
 
@@ -65,6 +95,7 @@ class Hintergrunddienst : Service() {
             }
         }
 
+        /** Hat der Mensch ihn eingeschaltet und liegt ein Ausweis vor? */
         fun istEingeschaltet(ctx: Context): Boolean {
             if (markerDatei(ctx).exists()) return false
             val prefs = einstellungen(ctx)
@@ -81,6 +112,9 @@ class Hintergrunddienst : Service() {
                 .apply()
         }
 
+        /**
+         * Startet den Dienst mit dem, was die Oberfläche hinterlegt hat.
+         */
         fun starten(ctx: Context) {
             val prefs = einstellungen(ctx)
             if (!istEingeschaltet(ctx)) return
@@ -90,12 +124,14 @@ class Hintergrunddienst : Service() {
             starte(ctx, absicht)
         }
 
+        /** Aus: Merker weg, Dienst weg. Der Ausweis wird woanders widerrufen. */
         fun stoppen(ctx: Context) {
             setzeMarkerDeaktiviert(ctx, true)
             einstellungen(ctx).edit().putBoolean(KEY_AKTIV, false).apply()
             ctx.stopService(Intent(ctx, Hintergrunddienst::class.java))
         }
 
+        /** Nach Neustart oder Update — nur, wenn er eingeschaltet war. */
         fun nachNeustart(ctx: Context) {
             if (istEingeschaltet(ctx)) starten(ctx)
         }
@@ -108,6 +144,7 @@ class Hintergrunddienst : Service() {
                     ctx.startService(absicht)
                 }
             } catch (e: Exception) {
+                // Auf Android 12+ kann Hintergrundstart bei App-Restriktion blockiert sein.
                 Log.w(TAG, "Dienststart durch System blockiert: ${e.message}")
             }
         }
@@ -115,6 +152,7 @@ class Hintergrunddienst : Service() {
 
     private var faden: Thread? = null
     private var netzCallback: ConnectivityManager.NetworkCallback? = null
+    private var aktuellesNetz: Network? = null
 
     @Volatile private var laeuft = false
     @Volatile private var verbindung: HttpURLConnection? = null
@@ -146,15 +184,26 @@ class Hintergrunddienst : Service() {
     private fun registriereNetzWechsel() {
         runCatching {
             val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            val request = NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .build()
             val cb = object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
-                    if (laeuft && verbindung != null) {
+                    val alt = aktuellesNetz
+                    aktuellesNetz = network
+                    if (alt != null && alt != network && laeuft && verbindung != null) {
                         neuVerbinden = true
                         runCatching { verbindung?.disconnect() }
                     }
                 }
+
+                override fun onLost(network: Network) {
+                    if (aktuellesNetz == network) {
+                        aktuellesNetz = null
+                    }
+                }
             }
-            cm.registerNetworkCallback(NetworkRequest.Builder().build(), cb)
+            cm.registerNetworkCallback(request, cb)
             netzCallback = cb
         }
     }
@@ -173,6 +222,7 @@ class Hintergrunddienst : Service() {
 
     override fun onDestroy() {
         laeuft = false
+        aktuellesNetz = null
         netzCallback?.let { cb ->
             runCatching {
                 val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
@@ -349,6 +399,7 @@ class Hintergrunddienst : Service() {
         }
 
         if (type == "direct_call_invitation" || type == "incoming_call") {
+            if (!json.optBoolean("melden", true)) return
             val tok = json.optString("signaling_token", "")
             if (tok.isNotEmpty() && schonGesehen("call:$tok")) return
             val callerName = json.optString("caller_username", "")
@@ -365,6 +416,7 @@ class Hintergrunddienst : Service() {
         }
 
         if (type == "group_call_started") {
+            if (!json.optBoolean("melden", true)) return
             val tok = json.optString("room_token", "")
             if (tok.isNotEmpty() && schonGesehen("gcall:$tok")) return
             val groupId = json.optInt("group_id", 0)
@@ -391,10 +443,12 @@ class Hintergrunddienst : Service() {
             val kennung = json.optString("ereignis", "")
             if (kennung.isNotEmpty() && schonGesehen(kennung)) return
 
+            val notifId = if (kennung.isNotEmpty()) ("blind:$kennung").hashCode() else 4723
             melden(
                 titel = "Neue Nachricht",
                 text = "Du hast eine neue verschlüsselte Nachricht erhalten.",
                 chatRoute = "/chat",
+                notifId = notifId,
             )
             return
         }
@@ -415,6 +469,9 @@ class Hintergrunddienst : Service() {
         return false
     }
 
+    /**
+     * Läuft die Oberfläche dieser App gerade im aktiven Vordergrund bei eingeschaltetem Display?
+     */
     private fun appSichtbar(): Boolean {
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
         if (!pm.isInteractive) return false

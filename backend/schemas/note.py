@@ -58,6 +58,7 @@ class KontoschluesselSetzen(BaseModel):
     geraet: str = Field(min_length=1, max_length=64)
     signatur: str = Field(min_length=1, max_length=128)
     envelope: str | None = Field(default=None, max_length=32768)
+    envelope_signature: str | None = Field(default=None, max_length=512)
 
 
 # Ein Chiffrat ist groesser als sein Klartext (Base64, Nonce, Tag). Die Grenze

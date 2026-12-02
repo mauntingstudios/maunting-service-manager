@@ -36,6 +36,7 @@ import { usePresenceAndActivity } from '@/hooks/usePresenceAndActivity'
 import { useAuthStore } from '@/stores/authStore'
 import { usePublicSettingsStore } from '@/stores/publicSettingsStore'
 import { useCallStore } from '@/stores/useCallStore'
+import { useAndroidChatOpen } from '@/lib/androidChatRoute'
 
 import { Adresszeile, type AdresszeileGriff } from './kopf/Adresszeile'
 import { HandyLeiste } from './kopf/HandyLeiste'
@@ -166,6 +167,7 @@ function Wurzel() {
   useTabWechselSperre()
   usePresenceAndActivity(angemeldet && social, angemeldet && social)
   useEffect(() => (gekoppelt ? eingangBeobachten() : undefined), [gekoppelt])
+  useAndroidChatOpen(gekoppelt && angemeldet, social, navigate)
 
   // Gerätebenachrichtigungen sind am Konto an: den Android-Dienst nach dem
   // Start sicherstellen. Er überlebt danach Neustart und Update.
