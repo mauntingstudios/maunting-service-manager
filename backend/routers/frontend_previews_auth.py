@@ -13,9 +13,10 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from sqlalchemy.orm import Session
 
 from config import settings
+from cookies import lies_zugangstoken
 from database import get_db
+from dependencies import _user_from_token
 from models import FrontendDeployment, FrontendSettings, Server, User
-from services.auth_service import AuthService
 from services.permission_service import has_server_permission
 
 router = APIRouter(prefix="/api/frontend-previews", tags=["frontend-previews"])
@@ -89,20 +90,13 @@ def _resolve_server_from_forwarded_host(db: Session, forwarded_host: str | None)
 
 
 def _current_user_from_panel_cookie(request: Request, db: Session) -> User | None:
-    for cookie_name in ("__Secure-access_token", "access_token"):
-        raw = request.cookies.get(cookie_name)
-        if not raw:
-            continue
-        payload = AuthService.decode_token(raw)
-        if not payload:
-            continue
-        uid = payload.get("user_id")
-        if not uid:
-            continue
-        user = db.get(User, int(uid))
-        if user is not None and getattr(user, "is_active", True):
-            return user
-    return None
+    token = lies_zugangstoken(request.cookies)
+    if not token:
+        return None
+    try:
+        return _user_from_token(token, db)
+    except HTTPException:
+        return None
 
 
 def _denied_html(title: str, message: str, status_code: int = 403) -> HTMLResponse:
@@ -139,7 +133,9 @@ def authorize_preview(
     if user is None:
         pv_uid = _verify_preview_token(request.cookies.get(PREVIEW_COOKIE_NAME), server.id)
         if pv_uid is not None:
-            user = db.get(User, pv_uid)
+            candidate = db.get(User, pv_uid)
+            if candidate is not None and getattr(candidate, "is_active", True):
+                user = candidate
 
     if user is None:
         panel_base = (getattr(settings, "panel_url", "") or "").rstrip("/")
@@ -200,8 +196,9 @@ def sso_preview_bounce(
 
     user = _current_user_from_panel_cookie(request, db)
     if user is None:
-        next_url = quote(str(request.url), safe="")
-        return RedirectResponse(url=f"/login?next={next_url}", status_code=302)
+        rel_sso = request.url.path + (f"?{request.url.query}" if request.url.query else "")
+        next_url = quote(rel_sso, safe="")
+        return RedirectResponse(url=f"/login?redirect={next_url}", status_code=302)
 
     if not has_server_permission(db, user, server_id, PREVIEW_PERMISSION):
         return _denied_html(

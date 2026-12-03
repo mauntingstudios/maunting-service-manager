@@ -15,7 +15,7 @@ import { CaptchaWidget, captchaSperrt, CaptchaStatus } from '@/components/app/Ca
 import { ArrowRight, KeyRound, Mail, Check, Fingerprint } from 'lucide-react'
 import { Button, buttonClasses, Input } from '@maunting/ui'
 import { Spinner } from '@maunting/ui'
-import { sicheresZiel } from '@/lib/sicheresZiel'
+import { abschliessenUndWeiterleiten, sicheresZiel } from '@/lib/sicheresZiel'
 import { PANEL_HOME } from '@/lib/panelWege'
 import { passkeyBestaetigen, type PasskeyBestaetigungsOptionen } from '@/services/passkeyService'
 export function Login() {
@@ -113,8 +113,7 @@ export function Login() {
       }
 
       const user = await api<User>('/auth/me')
-      await finishLogin(user)
-      navigate(zielNachLogin, { replace: true })
+      await abschliessenUndWeiterleiten(zielNachLogin, () => finishLogin(user), navigate)
     } catch (err: any) {
       setError(err.message || t('auth.loginFailed'))
       setSubmitting(false)
@@ -175,8 +174,7 @@ export function Login() {
         }),
       })
       const user = await api<User>('/auth/me')
-      await finishLogin(user)
-      navigate(zielNachLogin, { replace: true })
+      await abschliessenUndWeiterleiten(zielNachLogin, () => finishLogin(user), navigate)
     } catch (err: any) {
       setError(err.message || t('auth.loginFailed'))
       if (err?.status === 403) {
@@ -286,7 +284,11 @@ export function Login() {
             <Button size="lg"
               onClick={() => {
                 if (!pendingVerifiedUser) return
-                void finishLogin(pendingVerifiedUser).then(() => navigate(zielNachLogin, { replace: true }))
+                void abschliessenUndWeiterleiten(
+                  zielNachLogin,
+                  () => finishLogin(pendingVerifiedUser),
+                  navigate,
+                )
               }}
               className="inline-flex items-center gap-2"
             >

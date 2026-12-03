@@ -1127,7 +1127,7 @@ def test_shop_payment_hardening_migration_roundtrip(pg_wegwerf):
         assert "idempotency_key" not in {c["name"] for c in insp_down.get_columns("shop_orders")}
         assert "stripe_invoice_id" not in {c["name"] for c in insp_down.get_columns("shop_invoices")}
 
-        command.upgrade(config, "head")
+        command.upgrade(config, "20261202_02")
         insp_up = inspect(engine)
         assert "idempotency_key" in {c["name"] for c in insp_up.get_columns("shop_orders")}
         assert "stripe_invoice_id" in {c["name"] for c in insp_up.get_columns("shop_invoices")}
@@ -1276,7 +1276,6 @@ def test_security_e2ee_sync_hardening_migration_roundtrip(pg_wegwerf):
     from pathlib import Path
 
     from alembic import command
-    from alembic.script import ScriptDirectory
     from sqlalchemy import create_engine, inspect, text
 
     import models  # noqa: F401
@@ -1290,9 +1289,6 @@ def test_security_e2ee_sync_hardening_migration_roundtrip(pg_wegwerf):
     config = _memory_migration_config(backend_dir)
     engine = create_engine(db_url)
     try:
-        script = ScriptDirectory.from_config(config)
-        assert script.get_heads() == ["20261202_02"]
-
         Base.metadata.create_all(engine)
         command.stamp(config, "head")
         command.downgrade(config, "20261202_01")
@@ -1331,7 +1327,7 @@ def test_security_e2ee_sync_hardening_migration_roundtrip(pg_wegwerf):
                 {"uid": uid},
             )
 
-        command.upgrade(config, "head")
+        command.upgrade(config, "20261202_02")
         insp_up = inspect(engine)
         assert "freeze_state" in {c["name"] for c in insp_up.get_columns("vault_blind_buckets")}
         assert {"sender_device_id", "bundle_signature"} <= {c["name"] for c in insp_up.get_columns("e2ee_account_key_vault")}
@@ -1346,6 +1342,61 @@ def test_security_e2ee_sync_hardening_migration_roundtrip(pg_wegwerf):
 
         command.downgrade(config, "20261202_01")
         assert "freeze_state" not in {c["name"] for c in inspect(engine).get_columns("vault_blind_buckets")}
+        command.upgrade(config, "head")
+    finally:
+        engine.dispose()
+        settings.database_url = vorher
+
+
+def test_email_verification_attempts_migration_roundtrip(pg_wegwerf):
+    """Migration 20261202_03 ergaenzt attempts mit server_default=0 abwaertskompatibel."""
+    from pathlib import Path
+
+    from alembic import command
+    from alembic.script import ScriptDirectory
+    from sqlalchemy import create_engine, inspect, text
+
+    import models  # noqa: F401
+    from config import settings
+    from database import Base
+
+    db_url = pg_wegwerf("email-verify-attempts")
+    vorher = settings.database_url
+    settings.database_url = db_url
+    backend_dir = Path(__file__).resolve().parent.parent
+    config = _memory_migration_config(backend_dir)
+    engine = create_engine(db_url)
+    try:
+        script = ScriptDirectory.from_config(config)
+        assert script.get_heads() == ["20261202_03"]
+
+        Base.metadata.create_all(engine)
+        command.stamp(config, "head")
+        command.downgrade(config, "20261202_02")
+
+        assert "attempts" not in {c["name"] for c in inspect(engine).get_columns("email_verifications")}
+
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "INSERT INTO email_verifications "
+                    "(email_hash, code_hash, purpose, verified, expires_at, created_at) "
+                    "VALUES (:eh, :ch, 'register', false, NOW() + interval '10 minutes', NOW())"
+                ),
+                {"eh": "a" * 64, "ch": "b" * 64},
+            )
+
+        command.upgrade(config, "head")
+        assert "attempts" in {c["name"] for c in inspect(engine).get_columns("email_verifications")}
+        with engine.connect() as conn:
+            attempts_val = conn.execute(
+                text("SELECT attempts FROM email_verifications WHERE email_hash = :eh"),
+                {"eh": "a" * 64},
+            ).scalar_one()
+        assert attempts_val == 0
+
+        command.downgrade(config, "20261202_02")
+        assert "attempts" not in {c["name"] for c in inspect(engine).get_columns("email_verifications")}
         command.upgrade(config, "head")
     finally:
         engine.dispose()

@@ -1,5 +1,5 @@
 import { useState, useEffect, lazy, Suspense } from 'react'
-import { Routes, Route, Navigate, useLocation, useNavigate } from 'react-router-dom'
+import { Routes, Route, Navigate, useNavigate } from 'react-router-dom'
 import { Shell } from './components/layout/Shell'
 import { ProtectedRoute } from './components/ProtectedRoute'
 import { PublicOnlyRoute } from './components/PublicOnlyRoute'
@@ -106,19 +106,11 @@ function hasCachedSetupCompleted(): boolean {
 }
 
 function App() {
-  const location = useLocation()
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated)
-  const shopEnabled = usePublicSettingsStore((s) => s.shop_enabled)
   const calendarEnabled = usePublicSettingsStore((s) => s.calendar_enabled)
   const notesEnabled = usePublicSettingsStore((s) => s.notes_enabled)
   const docsEnabled = usePublicSettingsStore((s) => s.docs_enabled)
   const socialEnabled = usePublicSettingsStore((s) => s.social_enabled)
-  const isNewsPath = location.pathname === '/news' || location.pathname.startsWith('/news/')
-  const istShopRoute =
-    location.pathname === '/' ||
-    location.pathname.startsWith('/shop') ||
-    location.pathname.startsWith('/konto') ||
-    (shopEnabled && isNewsPath)
   const [setupRequired, setSetupRequired] = useState<boolean | null>(() =>
     hasCachedSetupCompleted() ? false : null,
   )
@@ -457,8 +449,8 @@ function App() {
       </Routes>
       </Suspense>
       </ErrorBoundary>
-      {!istShopRoute && <PrivacyAcknowledgementNotice onVisibilityChange={setPrivacyNoticeVisible} />}
-      <SupportWidgetLoader enabled={istShopRoute ? true : !privacyNoticeVisible} />
+      <PrivacyAcknowledgementNotice onVisibilityChange={setPrivacyNoticeVisible} />
+      <SupportWidgetLoader enabled={!privacyNoticeVisible} />
       <ToastContainer />
       <ConfirmDialog />
       <PromptDialog />

@@ -9,6 +9,11 @@
       "loading": "Loading …",
       "verificationRequired": "Please complete the security check",
       "waitAlert": "Security check running, one moment please"
+    },
+    "external": {
+      "notice": "This page uses {{provider}} for abuse protection. Loading it sends connection data to that provider.",
+      "loadButton": "Load security check",
+      "retryButton": "Try again"
     }
   },
   "nav": {

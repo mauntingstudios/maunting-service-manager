@@ -9,6 +9,11 @@
       "loading": "Lädt …",
       "verificationRequired": "Bitte die Sicherheitsprüfung bestätigen",
       "waitAlert": "Sicherheitsprüfung läuft, einen Moment bitte"
+    },
+    "external": {
+      "notice": "Zum Schutz vor Missbrauch bindet diese Seite {{provider}} ein. Beim Laden werden Verbindungsdaten an den Anbieter übertragen.",
+      "loadButton": "Sicherheitsabfrage laden",
+      "retryButton": "Erneut versuchen"
     }
   },
   "nav": {

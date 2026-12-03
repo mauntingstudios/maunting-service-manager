@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { Button } from '@maunting/ui'
 import { api } from '@/api/client'
 
 declare global {
@@ -47,9 +48,23 @@ interface CaptchaConfig {
   site_key: string
 }
 
+const EXTERNAL_PROVIDER_LABELS: Record<'turnstile' | 'hcaptcha' | 'recaptcha', string> = {
+  turnstile: 'Cloudflare Turnstile',
+  hcaptcha: 'hCaptcha',
+  recaptcha: 'Google reCAPTCHA',
+}
+
+function isExternalProvider(
+  provider?: CaptchaConfig['provider'] | null,
+): provider is 'turnstile' | 'hcaptcha' | 'recaptcha' {
+  return provider === 'turnstile' || provider === 'hcaptcha' || provider === 'recaptcha'
+}
+
 export function CaptchaWidget({ onVerify, onStatusChange, resetKey, scope }: CaptchaWidgetProps) {
   const { t, i18n } = useTranslation()
   const [config, setConfig] = useState<CaptchaConfig | null>(null)
+  const [consentedProvider, setConsentedProvider] = useState<string | null>(null)
+  const [retryCount, setRetryCount] = useState(0)
   // Ohne diesen Zustand endet ein geblocktes Anbieterskript in einem leeren
   // Kasten: der Benutzer sendet ohne Token, das Backend lehnt ab, und der
   // einzige Hinweis steht in der Browserkonsole.
@@ -66,15 +81,23 @@ export function CaptchaWidget({ onVerify, onStatusChange, resetKey, scope }: Cap
   const melde = (status: CaptchaStatus) => onStatusRef.current?.(status)
 
   const scopeQuery = scope === 'shop' ? '?scope=shop' : ''
+  const isExternal = isExternalProvider(config?.provider)
+  const hasConsent = !isExternal || consentedProvider === config?.provider
 
   useEffect(() => {
     let active = true
+    setLoadFailed(false)
+    widgetIdRef.current = null
     melde('loading')
     api<CaptchaConfig>(`/auth/captcha-config${scopeQuery}`)
       .then((data) => {
         if (!active) return
         setConfig(data)
-        if (!data.enabled || data.provider === 'none') melde('disabled')
+        if (!data.enabled || data.provider === 'none') {
+          melde('disabled')
+        } else if (isExternalProvider(data.provider)) {
+          melde('ready')
+        }
       })
       .catch((err) => {
         console.error('Failed to load CAPTCHA config:', err)
@@ -112,8 +135,8 @@ export function CaptchaWidget({ onVerify, onStatusChange, resetKey, scope }: Cap
           })
       }
     } else if (widgetIdRef.current !== null) {
-      if (config?.provider === 'turnstile' && window.turnstile?.remove) {
-        window.turnstile.reset?.(widgetIdRef.current)
+      if (config?.provider === 'turnstile' && window.turnstile?.reset) {
+        window.turnstile.reset(widgetIdRef.current)
         onVerifyRef.current('')
         melde('ready')
       } else if (config?.provider === 'hcaptcha' && window.hcaptcha?.reset) {
@@ -129,7 +152,7 @@ export function CaptchaWidget({ onVerify, onStatusChange, resetKey, scope }: Cap
   }, [resetKey, config?.provider, scopeQuery])
 
   useEffect(() => {
-    if (!config || !config.enabled || !containerRef.current) return
+    if (!config || !config.enabled || !containerRef.current || !hasConsent) return
 
     const provider = config.provider
     const siteKey = config.site_key
@@ -295,7 +318,15 @@ export function CaptchaWidget({ onVerify, onStatusChange, resetKey, scope }: Cap
       }
     }
 
+    let checkInterval: ReturnType<typeof setInterval> | null = null
+    let scriptEl: HTMLScriptElement | null = null
+    let scriptCreatedHere = false
+    let handleLoad: (() => void) | null = null
+
     const scheitern = () => {
+      if (scriptCreatedHere && scriptEl?.parentNode) {
+        scriptEl.remove()
+      }
       setLoadFailed(true)
       melde('failed')
     }
@@ -303,17 +334,18 @@ export function CaptchaWidget({ onVerify, onStatusChange, resetKey, scope }: Cap
     if ((window as any)[checkGlobal]) {
       initWidget()
     } else {
-      let script = document.querySelector(`script[src^="${scriptUrl.split('?')[0]}"]`) as HTMLScriptElement
-      if (!script) {
-        script = document.createElement('script')
-        script.src = scriptUrl
-        script.async = true
-        script.defer = true
-        document.head.appendChild(script)
+      const baseSrc = scriptUrl.split('?')[0]
+      scriptEl = document.querySelector(`script[src^="${baseSrc}"]`) as HTMLScriptElement | null
+      if (!scriptEl) {
+        scriptEl = document.createElement('script')
+        scriptEl.src = scriptUrl
+        scriptEl.async = true
+        scriptEl.defer = true
+        scriptCreatedHere = true
+        document.head.appendChild(scriptEl)
       }
 
-      let checkInterval: ReturnType<typeof setInterval> | null = null
-      const handleLoad = () => {
+      handleLoad = () => {
         let attempts = 0
         checkInterval = setInterval(() => {
           attempts++
@@ -329,16 +361,16 @@ export function CaptchaWidget({ onVerify, onStatusChange, resetKey, scope }: Cap
 
       // Wird das Skript geblockt, feuert `load` nie — ohne diesen Listener
       // liefe nicht einmal der Timeout oben, und es bliebe vollständig still.
-      script.addEventListener('load', handleLoad)
-      script.addEventListener('error', scheitern)
-      return () => {
-        if (checkInterval) clearInterval(checkInterval)
-        script.removeEventListener('load', handleLoad)
-        script.removeEventListener('error', scheitern)
-      }
+      scriptEl.addEventListener('load', handleLoad)
+      scriptEl.addEventListener('error', scheitern)
     }
 
     return () => {
+      if (checkInterval) clearInterval(checkInterval)
+      if (scriptEl && handleLoad) {
+        scriptEl.removeEventListener('load', handleLoad)
+        scriptEl.removeEventListener('error', scheitern)
+      }
       try {
         if (widgetIdRef.current !== null) {
           if (provider === 'turnstile' && window.turnstile) {
@@ -348,22 +380,60 @@ export function CaptchaWidget({ onVerify, onStatusChange, resetKey, scope }: Cap
           } else if (provider === 'recaptcha' && window.grecaptcha) {
             window.grecaptcha.reset(widgetIdRef.current)
           }
+          widgetIdRef.current = null
         }
       } catch (e) {
         // Ignore cleanup errors
       }
     }
-  }, [config])
+  }, [config, hasConsent, scopeQuery, retryCount])
+
+  const erlaubeExternesCaptcha = (provider: CaptchaConfig['provider'], retry = false) => {
+    setLoadFailed(false)
+    setConsentedProvider(provider)
+    if (retry) setRetryCount((c) => c + 1)
+  }
 
   if (loadFailed) {
     return (
-      <p role="alert" className="my-4 text-center font-body-md text-sm text-error">
-        {t('auth.captchaLoadFailed')}
-      </p>
+      <div className="my-4 flex flex-col items-center gap-2 text-center">
+        <p role="alert" className="font-body-md text-sm text-error">
+          {t('auth.captchaLoadFailed')}
+        </p>
+        {isExternal && (
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            onClick={() => erlaubeExternesCaptcha(config.provider, true)}
+          >
+            {t('captcha.external.retryButton')}
+          </Button>
+        )}
+      </div>
     )
   }
 
-  if (!config || !config.enabled) return null
+  if (!config || !config.enabled || config.provider === 'none') return null
+
+  if (isExternalProvider(config.provider) && consentedProvider !== config.provider) {
+    const providerLabel = EXTERNAL_PROVIDER_LABELS[config.provider]
+    return (
+      <div className="my-4 rounded-xl border border-outline-variant/35 bg-surface-container/70 p-3.5 text-center space-y-2.5">
+        <p className="font-body-md text-xs text-on-surface-variant leading-relaxed">
+          {t('captcha.external.notice', { provider: providerLabel })}
+        </p>
+        <Button
+          type="button"
+          variant="secondary"
+          size="sm"
+          onClick={() => erlaubeExternesCaptcha(config.provider)}
+        >
+          {t('captcha.external.loadButton')}
+        </Button>
+      </div>
+    )
+  }
 
   return (
     <div className="flex flex-col items-center justify-center my-4 gap-2">
