@@ -36,6 +36,8 @@ from services.ai_project_git import (
     git_status,
     merge_to_main,
     resolve_git_token_for_user,
+    validate_git_branch,
+    validate_git_remote_url,
 )
 from services.ai_project_command import (
     _ALLOWED_DEV_BINARIES,
@@ -82,6 +84,10 @@ def ensure_project_workspace(project: AiProject) -> Path:
     return ws
 
 
+_RESERVED_WORKSPACE_SEGMENTS = frozenset({".git", ".singra"})
+_RESERVED_WORKSPACE_FILES = frozenset({".singra-env.json"})
+
+
 def normalize_rel_path(rel_path: str) -> str:
     cleaned = (rel_path or "").replace("\\", "/").strip().lstrip("/")
     if not cleaned:
@@ -92,8 +98,14 @@ def normalize_rel_path(rel_path: str) -> str:
     if not _SAFE_REL_PATH_RE.match(norm):
         raise AiProjectError("Dateipfad enthält nicht unterstützte Sonderzeichen")
 
-    # Regelwerke gehören ausschließlich in das Stammverzeichnis
+    parts = [p for p in norm.split("/") if p]
+    if any(p.lower() in _RESERVED_WORKSPACE_SEGMENTS or is_internal_release_dir(p) for p in parts):
+        raise AiProjectError("Interne Git- und Singra-Verzeichnisse dürfen nicht direkt beschrieben werden")
     basename = posixpath.basename(norm).lower()
+    if basename in _RESERVED_WORKSPACE_FILES:
+        raise AiProjectError("Interne Singra-Metadatendateien dürfen nicht direkt beschrieben werden")
+
+    # Regelwerke gehören ausschließlich in das Stammverzeichnis
     if basename in ("agents.md", "gemini.md") and "/" in norm:
         return "AGENTS.md" if basename == "agents.md" else "GEMINI.md"
 
@@ -259,6 +271,11 @@ def create_project(
 
     eff_local = (local_path or local_directory or "").strip() or None
 
+    clean_repo_url = (git_repo_url or "").strip() or None
+    if clean_repo_url:
+        validate_git_remote_url(clean_repo_url)
+    clean_branch = validate_git_branch(git_branch)
+
     project = AiProject(
         id=str(uuid4()),
         user_id=user.id,
@@ -271,8 +288,8 @@ def create_project(
         workspace_mode=ws_mode,
         local_path=eff_local,
         git_provider=git_provider if git_provider in ("github", "gitlab", "custom", None) else None,
-        git_repo_url=(git_repo_url or "").strip() or None,
-        git_branch=(git_branch or "main").strip()[:120] or "main",
+        git_repo_url=clean_repo_url,
+        git_branch=clean_branch,
     )
     db.add(project)
     db.flush()
@@ -353,9 +370,12 @@ def update_project(
     if git_provider is not None:
         project.git_provider = git_provider if git_provider in ("github", "gitlab", "custom") else None
     if git_repo_url is not None:
-        project.git_repo_url = git_repo_url.strip() or None
+        clean_repo_url = git_repo_url.strip() or None
+        if clean_repo_url:
+            validate_git_remote_url(clean_repo_url)
+        project.git_repo_url = clean_repo_url
     if git_branch is not None:
-        project.git_branch = git_branch.strip()[:120] or "main"
+        project.git_branch = validate_git_branch(git_branch)
     if git_token and git_token.strip():
         try:
             from models.credential import KIND_GITHUB_TOKEN
@@ -487,9 +507,12 @@ def _ist_sicherer_workspace_pfad(ws_root: Path, fpath: Path) -> bool:
 
 
 def _should_purge_synced_path(rel_path: str) -> bool:
+    parts = [p.lower() for p in rel_path.replace("\\", "/").split("/") if p]
     return (
         ("/" in rel_path and posixpath.basename(rel_path).lower() in ("agents.md", "gemini.md"))
         or is_internal_release_path(rel_path)
+        or any(p in _RESERVED_WORKSPACE_SEGMENTS for p in parts)
+        or posixpath.basename(rel_path).lower() in _RESERVED_WORKSPACE_FILES
     )
 
 
@@ -1108,8 +1131,8 @@ def ensure_dev_database(
     if isinstance(dev_server_id, int) and dev_server_id > 0:
         kandidat = db.get(Server, dev_server_id)
         if kandidat is not None:
-            if not permission_service.has_server_permission(db, user, kandidat.id, "server.databases.read"):
-                raise AiProjectError("Kein Zugriff auf den angegebenen Entwicklungsserver.")
+            if not permission_service.has_server_permission(db, user, kandidat.id, "server.databases.write"):
+                raise AiProjectError("Schreibzugriff auf die Datenbank des Entwicklungsservers erforderlich.")
             dev_server = kandidat
 
     if dev_server is None:

@@ -1085,3 +1085,14 @@ def test_web_extract_blocks_dns_rebinding_and_pins_resolved_ip(
     real_client.close()
 
 
+def test_youtube_host_spoofing_and_is_safe_public_url_fail_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert ai_web_search_service._extract_youtube_video_id("https://youtube.com.evil.tld/watch?v=abc") is None
+    assert ai_web_search_service._extract_youtube_video_id("https://youtu.be.evil.tld/abc") is None
+    assert ai_web_search_service._ist_erlaubter_youtube_caption_url("https://evil.tld/api/timedtext") is False
+    assert ai_web_search_service._ist_erlaubter_youtube_caption_url("https://www.youtube.com/api/timedtext?v=1") is True
+
+    assert ai_web_search_service._is_safe_public_url("http://[::ffff:100.64.0.1]/") is False
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *_a, **_kw: (_ for _ in ()).throw(socket.gaierror("fail")))
+    assert ai_web_search_service._is_safe_public_url("https://unknown.example.invalid/") is False
+
+

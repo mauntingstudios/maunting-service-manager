@@ -18,8 +18,9 @@ from sqlalchemy.orm import Session
 
 from models import AiMcpServer, User
 from services import oauth_service
+from services.ai_custom_ssrf import PinnedSyncTransport
 from services.mcp.client import McpFehler
-from services.mcp.sicherheit import McpZielFehler, pruefe_endpunkt
+from services.mcp.sicherheit import McpZielFehler, aufgeloestes_ziel, pruefe_endpunkt
 
 MCP_OAUTH_STATE_COOKIE = "mcp_oauth_state"
 
@@ -44,14 +45,48 @@ def _extract_resource_metadata_url(www_auth: str | None) -> str | None:
     return m.group(1).strip() if m else None
 
 
-def _get_json(
-    client: httpx.Client,
+def _pinned_client(
     url: str,
     *,
+    transport: httpx.BaseTransport | None = None,
     erlaube_loopback: bool = False,
+    timeout: float = 15.0,
+) -> tuple[str, httpx.Client]:
+    """Oeffnet einen HTTP-Client mit IP-Pinning gegen DNS-Rebinding (sofern kein Test-Transport aktiv)."""
+    sicher_url, pinned_ip, port, original_host, is_https = aufgeloestes_ziel(
+        url, erlaube_loopback=erlaube_loopback
+    )
+    eff_transport = (
+        transport
+        if transport is not None
+        else PinnedSyncTransport(
+            pinned_ip=pinned_ip,
+            original_host=original_host,
+            port=port,
+            is_https=is_https,
+        )
+    )
+    client = httpx.Client(
+        timeout=httpx.Timeout(timeout, connect=min(10.0, timeout)),
+        follow_redirects=False,
+        trust_env=False,
+        transport=eff_transport,
+    )
+    return sicher_url, client
+
+
+def _get_json(
+    url: str,
+    *,
+    transport: httpx.BaseTransport | None = None,
+    erlaube_loopback: bool = False,
+    timeout: float = 15.0,
 ) -> dict[str, Any]:
-    sicher_url = pruefe_endpunkt(url, erlaube_loopback=erlaube_loopback)
-    resp = client.get(sicher_url, headers={"Accept": "application/json"})
+    sicher_url, client = _pinned_client(
+        url, transport=transport, erlaube_loopback=erlaube_loopback, timeout=timeout
+    )
+    with client:
+        resp = client.get(sicher_url, headers={"Accept": "application/json"})
     if resp.status_code >= 400:
         raise McpFehler(f"oauth_metadata_{resp.status_code}")
     daten = resp.json()
@@ -68,18 +103,19 @@ def discover_oauth_metadata(
     timeout: float = 15.0,
 ) -> McpOAuthMetadata:
     """Ermittelt OAuth-Endpunkte ueber RFC 9728 (Protected Resource) & RFC 8414 (AS Metadata)."""
-    sicher_endpoint = pruefe_endpunkt(endpoint_url, erlaube_loopback=erlaube_loopback)
+    sicher_endpoint, probe_client = _pinned_client(
+        endpoint_url,
+        transport=transport,
+        erlaube_loopback=erlaube_loopback,
+        timeout=timeout,
+    )
     basis = _origin(sicher_endpoint)
 
-    with httpx.Client(
-        timeout=httpx.Timeout(timeout, connect=min(10.0, timeout)),
-        follow_redirects=False,
-        transport=transport,
-    ) as client:
-        # 1. MCP-Endpunkt anfragen, um ggf. WWW-Authenticate resource_metadata zu erhalten
-        resource_meta_url: str | None = None
-        try:
-            probe = client.post(
+    # 1. MCP-Endpunkt anfragen, um ggf. WWW-Authenticate resource_metadata zu erhalten
+    resource_meta_url: str | None = None
+    try:
+        with probe_client:
+            probe = probe_client.post(
                 sicher_endpoint,
                 json={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
                 headers={"Accept": "application/json, text/event-stream"},
@@ -87,72 +123,78 @@ def discover_oauth_metadata(
             resource_meta_url = _extract_resource_metadata_url(
                 probe.headers.get("WWW-Authenticate")
             )
-        except httpx.HTTPError:
-            pass
+    except httpx.HTTPError:
+        pass
 
-        # 2. Protected Resource Metadata (RFC 9728)
-        auth_server_origin = basis
-        resource_scopes: tuple[str, ...] = ()
-        kandidaten = (
-            [urljoin(basis, resource_meta_url)]
-            if resource_meta_url
-            else [f"{basis}/.well-known/oauth-protected-resource"]
-        )
-        for url in kandidaten:
-            try:
-                prm = _get_json(client, url, erlaube_loopback=erlaube_loopback)
-                servers = prm.get("authorization_servers")
-                if isinstance(servers, list) and servers and isinstance(servers[0], str):
-                    auth_server_origin = servers[0].rstrip("/")
-                scopes = prm.get("scopes_supported")
-                if isinstance(scopes, list):
-                    resource_scopes = tuple(str(s) for s in scopes if isinstance(s, str))
-                break
-            except (McpFehler, McpZielFehler, httpx.HTTPError, ValueError):
-                continue
+    # 2. Protected Resource Metadata (RFC 9728)
+    auth_server_origin = basis
+    resource_scopes: tuple[str, ...] = ()
+    kandidaten = (
+        [urljoin(basis, resource_meta_url)]
+        if resource_meta_url
+        else [f"{basis}/.well-known/oauth-protected-resource"]
+    )
+    for url in kandidaten:
+        try:
+            prm = _get_json(
+                url,
+                transport=transport,
+                erlaube_loopback=erlaube_loopback,
+                timeout=timeout,
+            )
+            servers = prm.get("authorization_servers")
+            if isinstance(servers, list) and servers and isinstance(servers[0], str):
+                auth_server_origin = servers[0].rstrip("/")
+            scopes = prm.get("scopes_supported")
+            if isinstance(scopes, list):
+                resource_scopes = tuple(str(s) for s in scopes if isinstance(s, str))
+            break
+        except (McpFehler, McpZielFehler, httpx.HTTPError, ValueError):
+            continue
 
-        # 3. Authorization Server Metadata (RFC 8414 / OIDC Discovery)
-        as_meta: dict[str, Any] | None = None
-        for suffix in (
-            "/.well-known/oauth-authorization-server",
-            "/.well-known/openid-configuration",
-        ):
-            try:
-                as_meta = _get_json(
-                    client,
-                    f"{auth_server_origin}{suffix}",
-                    erlaube_loopback=erlaube_loopback,
-                )
-                break
-            except (McpFehler, McpZielFehler, httpx.HTTPError, ValueError):
-                continue
+    # 3. Authorization Server Metadata (RFC 8414 / OIDC Discovery)
+    as_meta: dict[str, Any] | None = None
+    for suffix in (
+        "/.well-known/oauth-authorization-server",
+        "/.well-known/openid-configuration",
+    ):
+        try:
+            as_meta = _get_json(
+                f"{auth_server_origin}{suffix}",
+                transport=transport,
+                erlaube_loopback=erlaube_loopback,
+                timeout=timeout,
+            )
+            break
+        except (McpFehler, McpZielFehler, httpx.HTTPError, ValueError):
+            continue
 
-        if not as_meta:
-            raise McpFehler("oauth_discovery_fehlgeschlagen")
+    if not as_meta:
+        raise McpFehler("oauth_discovery_fehlgeschlagen")
 
-        auth_ep = str(as_meta.get("authorization_endpoint") or "").strip()
-        token_ep = str(as_meta.get("token_endpoint") or "").strip()
-        reg_ep = str(as_meta.get("registration_endpoint") or "").strip() or None
-        if not auth_ep or not token_ep:
-            raise McpFehler("oauth_endpunkte_unvollstaendig")
+    auth_ep = str(as_meta.get("authorization_endpoint") or "").strip()
+    token_ep = str(as_meta.get("token_endpoint") or "").strip()
+    reg_ep = str(as_meta.get("registration_endpoint") or "").strip() or None
+    if not auth_ep or not token_ep:
+        raise McpFehler("oauth_endpunkte_unvollstaendig")
 
-        pruefe_endpunkt(auth_ep, erlaube_loopback=erlaube_loopback)
-        pruefe_endpunkt(token_ep, erlaube_loopback=erlaube_loopback)
-        if reg_ep:
-            pruefe_endpunkt(reg_ep, erlaube_loopback=erlaube_loopback)
+    pruefe_endpunkt(auth_ep, erlaube_loopback=erlaube_loopback)
+    pruefe_endpunkt(token_ep, erlaube_loopback=erlaube_loopback)
+    if reg_ep:
+        pruefe_endpunkt(reg_ep, erlaube_loopback=erlaube_loopback)
 
-        as_scopes = as_meta.get("scopes_supported")
-        scopes = resource_scopes or (
-            tuple(str(s) for s in as_scopes if isinstance(s, str))
-            if isinstance(as_scopes, list)
-            else ()
-        )
-        return McpOAuthMetadata(
-            authorization_endpoint=auth_ep,
-            token_endpoint=token_ep,
-            registration_endpoint=reg_ep,
-            scopes_supported=scopes,
-        )
+    as_scopes = as_meta.get("scopes_supported")
+    scopes = resource_scopes or (
+        tuple(str(s) for s in as_scopes if isinstance(s, str))
+        if isinstance(as_scopes, list)
+        else ()
+    )
+    return McpOAuthMetadata(
+        authorization_endpoint=auth_ep,
+        token_endpoint=token_ep,
+        registration_endpoint=reg_ep,
+        scopes_supported=scopes,
+    )
 
 
 def register_public_client(
@@ -164,7 +206,12 @@ def register_public_client(
     timeout: float = 15.0,
 ) -> str:
     """RFC 7591 Dynamic Client Registration fuer einen oeffentlichen PKCE-Client."""
-    sicher_url = pruefe_endpunkt(registration_endpoint, erlaube_loopback=erlaube_loopback)
+    sicher_url, client = _pinned_client(
+        registration_endpoint,
+        transport=transport,
+        erlaube_loopback=erlaube_loopback,
+        timeout=timeout,
+    )
     payload = {
         "client_name": "Maunting Service Manager",
         "redirect_uris": [redirect_uri],
@@ -172,11 +219,7 @@ def register_public_client(
         "response_types": ["code"],
         "token_endpoint_auth_method": "none",
     }
-    with httpx.Client(
-        timeout=httpx.Timeout(timeout, connect=min(10.0, timeout)),
-        follow_redirects=False,
-        transport=transport,
-    ) as client:
+    with client:
         resp = client.post(
             sicher_url,
             json=payload,
@@ -258,12 +301,13 @@ def _exchange_token(
     erlaube_loopback: bool = False,
     timeout: float = 15.0,
 ) -> dict[str, Any]:
-    sicher_url = pruefe_endpunkt(token_endpoint, erlaube_loopback=erlaube_loopback)
-    with httpx.Client(
-        timeout=httpx.Timeout(timeout, connect=min(10.0, timeout)),
-        follow_redirects=False,
+    sicher_url, client = _pinned_client(
+        token_endpoint,
         transport=transport,
-    ) as client:
+        erlaube_loopback=erlaube_loopback,
+        timeout=timeout,
+    )
+    with client:
         resp = client.post(
             sicher_url,
             data=data,

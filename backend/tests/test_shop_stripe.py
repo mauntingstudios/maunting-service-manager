@@ -1037,3 +1037,133 @@ class TestStripeHardening:
         }).encode()
         assert client.post("/api/shop/stripe/webhook", content=sub_create_evt, headers={"Stripe-Signature": _sign(sub_create_evt)}).status_code in (200, 503)
         assert db.query(ShopInvoice).filter(ShopInvoice.order_id == oid).count() == inv_cnt_before
+
+    def test_renewal_refund_credits_all_invoices_zero_renewal_and_unlimited_coupon(
+        self,
+        db: Session,
+        client: TestClient,
+        owner_cookies: dict,
+        csrf_token: str,
+        user_cookies: dict,
+        user_csrf_token: str,
+        monkeypatch,
+    ):
+        """Abo-Folgerefund storniert alle offenen Rechnungen; 0-Cent-Verlaengerung bleibt 0; unbegrenzter Coupon wird im Abo synchronisiert."""
+        from services import shop_invoice_service
+
+        _configure()
+        shop_seller_settings_service.update({
+            "name": "Maunting Test",
+            "street": "Str 1",
+            "postal_code": "12345",
+            "city": "Berlin",
+            "country": "DE",
+            "email": "re@example.invalid",
+            "vat_id": "DE123456789",
+            "small_business": False,
+        })
+        plan = _plan(client, owner_cookies, csrf_token)
+
+        # 1. Unbegrenzter nicht-synchronisierter Coupon muss im monatlichen Abo-Checkout synchronisiert werden
+        c_res = client.post(
+            "/api/shop/coupons",
+            cookies=owner_cookies,
+            headers={"X-CSRF-Token": csrf_token},
+            json={"code": "UNLIM20", "name": "20% unbegrenzt", "discount_type": "percent", "discount_value": 20},
+        )
+        assert c_res.status_code == 200
+        o_cup = client.post(
+            "/api/shop/orders",
+            cookies=user_cookies,
+            headers={"X-CSRF-Token": user_csrf_token, "Idempotency-Key": "unlim-cup-1"},
+            json={"plan_id": plan["id"], "months": 1, "coupon_code": "UNLIM20"},
+        )
+        assert o_cup.status_code == 200
+        monkeypatch.setattr(
+            stripe_service,
+            "create_coupon_and_promotion_code",
+            lambda **_kw: ("cp_unlim_1", "promo_unlim_1"),
+        )
+        monkeypatch.setattr(
+            stripe_service,
+            "create_checkout_session",
+            lambda *_a, **kw: (kw.get("stripe_promotion_code_id") == "promo_unlim_1") and ("cs_unlim_1", "https://checkout.stripe.com/c/pay/cs_unlim_1"),
+        )
+        chk_res = client.post(
+            f"/api/shop/orders/{o_cup.json()['id']}/checkout",
+            cookies=user_cookies,
+            headers={"X-CSRF-Token": user_csrf_token},
+        )
+        assert chk_res.status_code == 200, chk_res.text
+
+        # 2. Abo-Erstkauf + Monatsverlaengerung (2 Rechnungen, 2 payment_intent_map-Eintraege)
+        o_sub = client.post(
+            "/api/shop/orders",
+            cookies=user_cookies,
+            headers={"X-CSRF-Token": user_csrf_token, "Idempotency-Key": "sub-ren-ref-1"},
+            json={
+                "plan_id": plan["id"],
+                "months": 1,
+                "buyer_name": "Max Mustermann",
+                "buyer_street": "Musterstr. 1",
+                "buyer_postal_code": "12345",
+                "buyer_city": "Berlin",
+                "buyer_country": "DE",
+                "buyer_email": "max@example.invalid",
+            },
+        ).json()
+        sub_oid = o_sub["id"]
+        evt_pay = json.dumps({
+            "id": "evt_sub_init_1",
+            "type": "checkout.session.completed",
+            "data": {"object": {
+                "id": "cs_sub_init_1",
+                "subscription": "sub_ren_ref_1",
+                "payment_intent": "pi_month_1",
+                "payment_status": "paid",
+                "currency": "eur",
+                "amount_total": o_sub["gross_cents"],
+                "metadata": {"order_id": str(sub_oid)},
+            }},
+        }).encode()
+        assert client.post("/api/shop/stripe/webhook", content=evt_pay, headers={"Stripe-Signature": _sign(evt_pay)}).status_code == 200
+
+        # 0-Cent-Verlaengerung erzeugt KEINE Rechnung mit order.gross_cents
+        order_row = db.query(ShopOrder).filter(ShopOrder.id == sub_oid).one()
+        assert shop_invoice_service.ensure_renewal_invoice_for_stripe_invoice(
+            db, order_row, {"id": "in_zero_1", "amount_paid": 0}
+        ) is None
+
+        # Bezahlte Monatsverlaengerung (pi_month_2 + zweite Rechnung)
+        evt_ren = json.dumps({
+            "id": "evt_sub_ren_2",
+            "type": "invoice.paid",
+            "data": {"object": {
+                "id": "in_month_2",
+                "billing_reason": "subscription_cycle",
+                "subscription": "sub_ren_ref_1",
+                "payment_intent": "pi_month_2",
+                "amount_paid": o_sub["gross_cents"],
+            }},
+        }).encode()
+        assert client.post("/api/shop/stripe/webhook", content=evt_ren, headers={"Stripe-Signature": _sign(evt_ren)}).status_code == 200
+        assert db.query(ShopInvoice).filter(ShopInvoice.order_id == sub_oid, ShopInvoice.type == "invoice", ShopInvoice.status == "issued").count() == 2
+
+        # Refund auf pi_month_2 darf NICHT als Duplikat verworfen werden und schreibt BEIDE Rechnungen gut
+        monkeypatch.setattr(stripe_service, "cancel_subscription_immediately", lambda *_a, **_kw: None)
+        evt_ref2 = json.dumps({
+            "id": "evt_sub_ref_2",
+            "type": "charge.refunded",
+            "data": {"object": {
+                "id": "ch_month_2",
+                "payment_intent": "pi_month_2",
+                "refunded": True,
+                "amount": o_sub["gross_cents"],
+                "amount_refunded": o_sub["gross_cents"],
+            }},
+        }).encode()
+        assert client.post("/api/shop/stripe/webhook", content=evt_ref2, headers={"Stripe-Signature": _sign(evt_ref2)}).status_code == 200
+        db.expire_all()
+        assert db.query(ShopOrder).filter(ShopOrder.id == sub_oid).one().status == "refunded"
+        assert db.query(ShopInvoice).filter(ShopInvoice.order_id == sub_oid, ShopInvoice.type == "invoice", ShopInvoice.status == "issued").count() == 0
+        assert db.query(ShopInvoice).filter(ShopInvoice.order_id == sub_oid, ShopInvoice.type == "credit_note").count() == 2

@@ -1731,11 +1731,22 @@ def bereinige_faellige_rotationen(db: Session) -> int:
     """Loescht Alt-Buckets und verwaiste Staging-Buckets nach der 7-Tage-Haltefrist."""
     jetzt = _now()
     geloescht = 0
-    for team in db.query(Team).filter(
-        Team.vault_old_bucket_id.isnot(None),
-        Team.vault_rotation_cleanup_after.isnot(None),
-        Team.vault_rotation_cleanup_after <= jetzt,
-    ).all():
+    for team in (
+        db.query(Team)
+        .filter(
+            Team.vault_old_bucket_id.isnot(None),
+            Team.vault_rotation_cleanup_after.isnot(None),
+            Team.vault_rotation_cleanup_after <= jetzt,
+        )
+        .with_for_update(skip_locked=True)
+        .all()
+    ):
+        if (
+            not team.vault_old_bucket_id
+            or not team.vault_rotation_cleanup_after
+            or team.vault_rotation_state != "committed"
+        ):
+            continue
         _bucket_entfernen(db, team.vault_old_bucket_id)
         # Mit dem Alt-Bucket sterben die Huellen des Vorgaengerstands;
         # uebrig bleibt genau der aktive Stand.
@@ -1747,11 +1758,22 @@ def bereinige_faellige_rotationen(db: Session) -> int:
         team.vault_rotation_cleanup_after = None
         team.vault_rotation_state = None
         geloescht += 1
-    for setting in db.query(VaultUserSetting).filter(
-        VaultUserSetting.old_bucket_id.isnot(None),
-        VaultUserSetting.rotation_cleanup_after.isnot(None),
-        VaultUserSetting.rotation_cleanup_after <= jetzt,
-    ).all():
+    for setting in (
+        db.query(VaultUserSetting)
+        .filter(
+            VaultUserSetting.old_bucket_id.isnot(None),
+            VaultUserSetting.rotation_cleanup_after.isnot(None),
+            VaultUserSetting.rotation_cleanup_after <= jetzt,
+        )
+        .with_for_update(skip_locked=True)
+        .all()
+    ):
+        if (
+            not setting.old_bucket_id
+            or not setting.rotation_cleanup_after
+            or setting.rotation_state != "committed"
+        ):
+            continue
         _bucket_entfernen(db, setting.old_bucket_id)
         setting.old_bucket_id = None
         setting.old_salt = None
@@ -1760,11 +1782,18 @@ def bereinige_faellige_rotationen(db: Session) -> int:
         setting.rotation_state = None
         geloescht += 1
     # Verwaiste private Rotationen im Zustand 'prepared' nach Haltefrist abraeumen.
-    for setting in db.query(VaultUserSetting).filter(
-        VaultUserSetting.rotation_state == "prepared",
-        VaultUserSetting.pending_bucket_id.isnot(None),
-        VaultUserSetting.updated_at <= jetzt - ROTATION_HALTEFRIST,
-    ).all():
+    for setting in (
+        db.query(VaultUserSetting)
+        .filter(
+            VaultUserSetting.rotation_state == "prepared",
+            VaultUserSetting.pending_bucket_id.isnot(None),
+            VaultUserSetting.updated_at <= jetzt - ROTATION_HALTEFRIST,
+        )
+        .with_for_update(skip_locked=True)
+        .all()
+    ):
+        if setting.rotation_state != "prepared" or not setting.pending_bucket_id:
+            continue
         _staging_loeschen(db, setting.pending_bucket_id)
         _setze_bucket_freeze_state(db, setting.bucket_id, None)
         setting.pending_bucket_id = None

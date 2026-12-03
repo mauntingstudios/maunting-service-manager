@@ -885,3 +885,41 @@ def test_frozen_active_bucket_blocks_private_blind_and_blob_writes_until_abort(
     db.refresh(setting)
     assert setting.rotation_state is None
     assert setting.pending_bucket_id is None
+
+
+def test_bereinige_faellige_rotationen_rechecks_committed_state_and_skips_locked_row(
+    db, client, owner_cookies, tmp_path, monkeypatch
+):
+    """P1: Ein bereits uebernommener Staging-Bucket wird nach Commit niemals durch Cleanup geloescht."""
+    from config import settings
+    from models import VaultEntry, VaultUserSetting
+    from services import vault_service
+
+    monkeypatch.setattr(settings, "vault_blob_dir", str(tmp_path / "blobs"))
+    h = _headers(owner_cookies)
+    alt, neu = _bucket(), _bucket()
+    _privat_einrichten(client, owner_cookies, alt)
+    assert client.post(
+        "/api/vault/rotation/prepare",
+        json={"bucket_id": neu, "salt": "bmV1c2FsdDEyMzQ1Njc4OTk=", "kdf_version": 2, "password": OWNER_PASSWORT},
+        cookies=owner_cookies, headers=h,
+    ).status_code == 200
+    assert client.post(
+        "/api/vault/sync",
+        json={"bucket_id": neu, "since_revision": 0, "mutations": [
+            {"id": "keep-1", "ciphertext": "sv-vault-v2:keep", "revision": 0, "is_deleted": False}]},
+        cookies=owner_cookies, headers=h,
+    ).status_code == 200
+    assert client.post(
+        "/api/vault/rotation/commit",
+        json={"password": OWNER_PASSWORT},
+        cookies=owner_cookies, headers=h,
+    ).status_code == 200
+
+    setting = db.query(VaultUserSetting).filter(VaultUserSetting.bucket_id == neu).one()
+    setting.updated_at = setting.updated_at - timedelta(days=10)
+    setting.rotation_cleanup_after = setting.updated_at + timedelta(days=20)
+    db.commit()
+
+    assert vault_service.bereinige_faellige_rotationen(db) == 0
+    assert db.query(VaultEntry).filter(VaultEntry.bucket_id == neu).count() == 1

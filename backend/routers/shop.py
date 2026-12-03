@@ -607,14 +607,15 @@ def start_my_order_checkout(
                 status_code=409,
                 detail="Gutscheinrabatt hat sich geaendert; bitte Bestellung neu anlegen",
             )
+        is_abo = order.months == 1 and getattr(order, "billing_mode", "subscription") == "subscription"
         if (
-            coupon.max_redemptions is not None
+            (coupon.max_redemptions is not None or is_abo)
             and not coupon.stripe_promotion_code_id
             and stripe_settings_service.resolve_secret_key()
         ):
             try:
                 coupon = shop_coupon_service.sync_coupon_to_stripe(
-                    db, coupon, actor_id=user.id
+                    db, coupon, actor_id=user.id, commit=False
                 )
             except stripe_service.StripeError as exc:
                 raise HTTPException(status_code=502, detail=str(exc)) from exc

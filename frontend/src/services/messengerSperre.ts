@@ -89,6 +89,7 @@ import {
 import { schreibeNachrichtenBestandNeu } from './messengerLocalStore'
 import { schreibeGespraecheBestandNeu } from './gespraechsListe'
 import { schreibeGruppenNamenBestandNeu } from './gruppenName'
+import { schreibeNotizSchluesselBestandNeu } from './notesCalendarCrypto'
 // Der Ratchet-Bestand ist entfernt.
 import { meldeErrungenschaft } from '@/lib/errungenschaft'
 
@@ -339,6 +340,7 @@ async function stelleBestandUm(kontoId: number): Promise<void> {
   await schreibeOffeneNachrichtenBestandNeu()
   await schreibeGespraecheBestandNeu()
   await schreibeGruppenNamenBestandNeu()
+  await schreibeNotizSchluesselBestandNeu(kontoId)
 }
 
 // ==========================================

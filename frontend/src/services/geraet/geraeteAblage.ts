@@ -545,7 +545,7 @@ export async function loescheGeraeteAblage(kontoId: number): Promise<void> {
   const db = await oeffneDatenbank()
   await new Promise<void>((resolve, reject) => {
     const tx = db.transaction(IDB_GERAETE_STORE, 'readwrite')
-    tx.objectStore(IDB_GERAETE_STORE).delete(kontoId)
+    tx.objectStore(IDB_GERAETE_STORE).delete(ablageSchluessel(kontoId))
     tx.oncomplete = () => resolve()
     tx.onerror = () => reject(tx.error)
     tx.onabort = () => reject(tx.error)

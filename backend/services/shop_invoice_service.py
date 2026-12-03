@@ -331,7 +331,10 @@ def ensure_renewal_invoice_for_stripe_invoice(
         return None
 
     raw_paid = stripe_invoice.get("amount_paid")
-    gross_cents = int(raw_paid) if isinstance(raw_paid, int) and raw_paid > 0 else order.gross_cents
+    if isinstance(raw_paid, int) and not isinstance(raw_paid, bool):
+        gross_cents = raw_paid
+    else:
+        gross_cents = order.gross_cents
     if gross_cents <= 0:
         return None
 

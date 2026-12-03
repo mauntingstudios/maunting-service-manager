@@ -148,6 +148,27 @@ describe('Notizenschluessel', () => {
     expect(entschluesselt).toBeTruthy()
     expect(exportUserNotesKey(KONTO)).toBe(roh)
 
+    // Beim Abschalten der PIN wird der versiegelte Notizschluessel wieder entsiegelt
+    const { schreibeNotizSchluesselBestandNeu } = await import('./notesCalendarCrypto')
+    localStorage.removeItem(`mss:messenger_siegel_aktiv:konto:${KONTO}`)
+    await schreibeNotizSchluesselBestandNeu(KONTO)
+    expect(localStorage.getItem(`msm_e2ee_notes_key_${KONTO}`)).toBe(roh)
+    clearNotesKeyCache()
+    setzeInhaltsSchluessel(null)
+    expect(exportUserNotesKey(KONTO)).toBe(roh)
+
+    // Bei aktiver aber geschlossener PIN-Sperre wird auch ein unversiegelter Altschluessel blockiert
+    localStorage.setItem(`mss:messenger_siegel_aktiv:konto:${KONTO}`, 'true')
+    clearNotesKeyCache()
+    setzeInhaltsSchluessel(null)
+    expect(exportUserNotesKey(KONTO)).toBeNull()
+    expect(await getUserNotesKey(KONTO)).toBeNull()
+
+    // Beim Einrichten wird ein vorhandener unversiegelter Schluessel versiegelt
+    setzeInhaltsSchluessel(key)
+    await schreibeNotizSchluesselBestandNeu(KONTO)
+    expect(localStorage.getItem(`msm_e2ee_notes_key_${KONTO}`)?.startsWith('sv-noteskey-sealed:')).toBe(true)
+
     localStorage.removeItem(`mss:messenger_siegel_aktiv:konto:${KONTO}`)
   })
 })

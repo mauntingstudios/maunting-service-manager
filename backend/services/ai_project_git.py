@@ -38,7 +38,33 @@ _SAFE_GIT_FLAGS = (
     "-c", "core.hooksPath=/dev/null",
     "-c", "protocol.file.allow=never",
     "-c", "submodule.recurse=false",
+    "-c", "core.fsmonitor=false",
+    "-c", "core.sshCommand=false",
+    "-c", "http.followRedirects=false",
 )
+
+_SAFE_GIT_BRANCH_RE = re.compile(r"^[A-Za-z0-9._/\-]{1,120}$")
+
+
+def validate_git_branch(branch: str | None, *, default: str = "main") -> str:
+    """Validiert einen Git-Branch-Namen gegen Option-Injection und ungueltige Ref-Syntax."""
+    clean = (branch or "").strip()
+    if not clean:
+        return default
+    if (
+        len(clean) > 120
+        or clean.startswith("-")
+        or clean.startswith("/")
+        or clean.endswith("/")
+        or clean.endswith(".")
+        or clean.endswith(".lock")
+        or ".." in clean
+        or "//" in clean
+        or "@{" in clean
+        or not _SAFE_GIT_BRANCH_RE.match(clean)
+    ):
+        raise AiProjectError("Ungültiger Git-Branch-Name")
+    return clean
 
 
 def _run_git(
@@ -83,12 +109,15 @@ def validate_git_remote_url(repo_url: str) -> None:
         return
     try:
         infos = socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme == "https" else 80), type=socket.SOCK_STREAM)
+        if not infos:
+            raise AiProjectError("Git-Ziel konnte nicht aufgelöst werden")
         for info in infos:
-            addr = ipaddress.ip_address(info[4][0])
+            raw_ip = str(info[4][0]).split("%", 1)[0]
+            addr = ipaddress.ip_address(raw_ip)
             if _classify_ip(addr):
                 raise AiProjectError("Git-Ziel löst auf ein privates oder lokales Netz auf")
-    except socket.gaierror:
-        return
+    except socket.gaierror as exc:
+        raise AiProjectError("Git-Ziel konnte nicht aufgelöst werden") from exc
     except AiProviderConfigurationError as exc:
         raise AiProjectError(str(exc)) from exc
 
@@ -229,18 +258,21 @@ def git_clone_or_pull(
 ) -> dict[str, object]:
     from services.ai_project_service import ensure_project_workspace, get_project, _sync_workspace_files_to_db
     project = get_project(db, user, project_id)
+    next_url = (repo_url.strip() or None) if repo_url is not None else project.git_repo_url
+    if not next_url:
+        raise AiProjectError("Keine Git-Repository-URL hinterlegt")
+    validate_git_remote_url(next_url)
+
+    next_branch = validate_git_branch(branch) if branch is not None else validate_git_branch(project.git_branch)
     if repo_url is not None:
-        project.git_repo_url = repo_url.strip() or None
+        project.git_repo_url = next_url
     if branch is not None:
-        project.git_branch = branch.strip()[:120] or "main"
+        project.git_branch = next_branch
     if provider in ("github", "gitlab"):
         project.git_provider = provider
     db.commit()
 
-    target_url = project.git_repo_url
-    if not target_url:
-        raise AiProjectError("Keine Git-Repository-URL hinterlegt")
-    validate_git_remote_url(target_url)
+    target_url = next_url
 
     raw_token = token or resolve_git_token_for_user(db, user, project.git_provider)
     effective_token = raw_token if (raw_token and url_erlaubt_git_token(target_url, project.git_provider)) else None
@@ -288,7 +320,7 @@ def git_clone_or_pull(
                 if tmp_clone.exists():
                     shutil.rmtree(tmp_clone, ignore_errors=True)
         else:
-            res = _run_git(["pull", clean_auth_url, target_branch], cwd=ws, env=env, timeout=45)
+            res = _run_git(["pull", "--", clean_auth_url, target_branch], cwd=ws, env=env, timeout=45)
             if res.returncode != 0:
                 stderr_clean = (res.stderr or "")
                 if effective_token:
@@ -338,7 +370,8 @@ def git_commit_and_push(
     env, askpass_helper = _prepare_git_askpass_env(base_env, effective_token)
     try:
         if not git_dir.exists():
-            _run_git(["init", "-b", project.git_branch or "main"], cwd=ws, env=env, text=False, timeout=10)
+            init_branch = validate_git_branch(project.git_branch)
+            _run_git(["init", "-b", init_branch], cwd=ws, env=env, text=False, timeout=10)
             if project.git_repo_url:
                 _run_git(["remote", "add", "origin", project.git_repo_url], cwd=ws, env=env, text=False, timeout=10)
 
@@ -352,12 +385,12 @@ def git_commit_and_push(
         if push and project.git_repo_url:
             validate_git_remote_url(project.git_repo_url)
             clean_auth_url = _clean_git_remote_url(project.git_repo_url, project.git_provider) if effective_token else project.git_repo_url
-            target_branch = project.git_branch or "main"
+            target_branch = validate_git_branch(project.git_branch)
             # Guard gegen direkten Push auf main (Feature-Branch-Pflicht)
             if target_branch.lower() in ("main", "master"):
                 raise AiProjectError("Direkter Push auf den main-Branch ist untersagt. Bitte erstelle einen Feature-Branch mit 'git_branch' und nutze einen Pull Request.")
 
-            push_res = _run_git(["push", clean_auth_url, f"HEAD:{target_branch}"], cwd=ws, env=env, timeout=45)
+            push_res = _run_git(["push", "--", clean_auth_url, f"HEAD:{target_branch}"], cwd=ws, env=env, timeout=45)
             push_output = ((push_res.stdout or "") + "\n" + (push_res.stderr or "")).strip()
             if effective_token:
                 push_output = push_output.replace(effective_token, "***")
@@ -396,6 +429,7 @@ def git_branch(
         target_branch = f"singra/{clean_name}"
     else:
         target_branch = clean_name
+    target_branch = validate_git_branch(target_branch)
 
     git_dir = ws / ".git"
     if not git_dir.exists():
@@ -505,7 +539,7 @@ def merge_to_main(
 
     project = get_project(db, user, project_id)
     ws = ensure_project_workspace(project)
-    current_branch = project.git_branch or "dev"
+    current_branch = validate_git_branch(project.git_branch, default="dev")
     if current_branch in ("main", "master"):
         return {"ok": True, "message": "Bereits auf main", "branch": current_branch}
 
@@ -516,7 +550,7 @@ def merge_to_main(
         _run_git(["checkout", "-b", "main"], cwd=ws, text=False, timeout=10)
 
     res_merge = _run_git(
-        ["merge", current_branch, "--no-ff", "-m", f"Merge branch '{current_branch}' into main"],
+        ["merge", "--no-ff", "-m", f"Merge branch '{current_branch}' into main", "--", current_branch],
         cwd=ws,
         timeout=15,
     )
@@ -671,17 +705,21 @@ def git_create_remote_repository(
         "GIT_COMMITTER_NAME": user.username or "Singra AI",
         "GIT_COMMITTER_EMAIL": user.email or "singra@mauntingstudios.de",
     }
-    env, _ = _prepare_git_askpass_env(base_env, effective_token)
-    target_branch = project.git_branch or "main"
+    env, askpass_helper = _prepare_git_askpass_env(base_env, effective_token)
+    target_branch = validate_git_branch(project.git_branch)
 
-    if not git_dir.exists():
-        _run_git(["init", "-b", target_branch], cwd=ws, env=env, text=False, timeout=10)
-    _run_git(["remote", "remove", "origin"], cwd=ws, env=env, text=False, timeout=10)
-    _run_git(["remote", "add", "origin", clone_url], cwd=ws, env=env, text=False, timeout=10)
-    _run_git(["add", "-A"], cwd=ws, env=env, text=False, timeout=15)
-    _run_git(["commit", "-m", "Initial commit"], cwd=ws, env=env, timeout=15)
-    clean_auth_url = _clean_git_remote_url(clone_url, target_provider)
-    _run_git(["push", "-u", clean_auth_url, f"HEAD:{target_branch}"], cwd=ws, env=env, timeout=45)
+    try:
+        if not git_dir.exists():
+            _run_git(["init", "-b", target_branch], cwd=ws, env=env, text=False, timeout=10)
+        _run_git(["remote", "remove", "origin"], cwd=ws, env=env, text=False, timeout=10)
+        _run_git(["remote", "add", "origin", clone_url], cwd=ws, env=env, text=False, timeout=10)
+        _run_git(["add", "-A"], cwd=ws, env=env, text=False, timeout=15)
+        _run_git(["commit", "-m", "Initial commit"], cwd=ws, env=env, timeout=15)
+        clean_auth_url = _clean_git_remote_url(clone_url, target_provider)
+        _run_git(["push", "-u", "--", clean_auth_url, f"HEAD:{target_branch}"], cwd=ws, env=env, timeout=45)
+    finally:
+        if askpass_helper is not None:
+            askpass_helper.unlink(missing_ok=True)
 
     status = git_status(db, user, project.id)
     status["repo_url"] = clone_url

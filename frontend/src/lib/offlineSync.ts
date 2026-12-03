@@ -147,6 +147,7 @@ export function setOfflineCalendarEvents(events: CalendarEventItem[]): void {
       creator_name: ev.creator_name ?? null,
       user_id: ev.user_id ?? 0,
       can_edit: ev.can_edit ?? true,
+      ...(ev.updated_at !== undefined ? { updated_at: ev.updated_at } : {}),
     }))
     setStorageItem(STORAGE_KEYS.CALENDAR, JSON.stringify(sanitized))
   } catch {

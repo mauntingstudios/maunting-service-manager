@@ -1792,6 +1792,29 @@ describe('Offline Storage & Unified Real-Time SSE Sync Engine', () => {
         window.removeEventListener('msm:notes-updated', notesUpdated)
       }
 
+      // setOfflineCalendarEvents behaelt updated_at fuer expected_updated_at-Konfliktschutz
+      setOfflineCalendarEvents([
+        {
+          id: 2,
+          event_id: 'cal-conflict-1',
+          title: 'Termin',
+          start: '2026-06-01T10:00:00Z',
+          end: '2026-06-01T11:00:00Z',
+          updated_at: '2026-06-01T09:00:00Z',
+        },
+      ])
+      expect(getOfflineCalendarEvents()[0]?.updated_at).toBe('2026-06-01T09:00:00Z')
+      await saveCalendarEventOffline(
+        {
+          title: 'Geaendert',
+          start_time: '2026-06-01T10:00:00Z',
+          end_time: '2026-06-01T11:00:00Z',
+        },
+        'cal-conflict-1',
+      )
+      const calMut = getOutbox().find((m) => m.entity === 'calendar' && m.action === 'update' && m.entityId === 'cal-conflict-1')
+      expect((calMut?.payload as any)?.expected_updated_at).toBe('2026-06-01T09:00:00Z')
+
       // mergeCalendarWithServer mit fullSync=true entfernt serverseitig geloeschte Termine
       setOfflineCalendarEvents([
         {

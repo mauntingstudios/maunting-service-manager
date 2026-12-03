@@ -1182,5 +1182,20 @@ describe('e2eeGeraet', () => {
       const geladen = await eigenesGeraet()
       expect(geladen.kennung).toBe(alt.kennung)
     })
+
+    it('loescheGeraeteAblage entfernt den konto:<id>-Schluessel in der IDB', async () => {
+      installiereLocalStorage()
+      const { loescheGeraeteAblage } = await import('./geraet/geraeteAblage')
+      setzeAngemeldetesKonto(62)
+      setzeSiegelAktiv(false)
+      setzeInhaltsSchluessel(null)
+      platte.clear()
+
+      await eigenesGeraet()
+      expect(platte.has('devices:konto:62')).toBe(true)
+
+      await loescheGeraeteAblage(62)
+      expect(platte.has('devices:konto:62')).toBe(false)
+    })
   })
 })

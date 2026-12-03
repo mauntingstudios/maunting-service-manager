@@ -261,3 +261,33 @@ def test_mcp_client_pins_resolved_public_ip_and_blocks_private_dns(
     )
     with pytest.raises(McpZielFehler):
         McpClient("https://rebind.example/rpc")
+
+
+def test_mcp_oauth_uses_pinned_transport_and_blocks_private_dns(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from services.ai_custom_ssrf import PinnedSyncTransport
+    from services.mcp import oauth
+
+    monkeypatch.setattr(
+        sicherheit.socket,
+        "getaddrinfo",
+        lambda *a, **kw: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))],
+    )
+    url, client = oauth._pinned_client("https://oauth.example/token")
+    try:
+        assert url == "https://oauth.example/token"
+        assert isinstance(client._transport, PinnedSyncTransport)
+        assert client._transport.pinned_ip == "93.184.216.34"
+        assert client.trust_env is False
+        assert client.follow_redirects is False
+    finally:
+        client.close()
+
+    monkeypatch.setattr(
+        sicherheit.socket,
+        "getaddrinfo",
+        lambda *a, **kw: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 443))],
+    )
+    with pytest.raises(McpZielFehler):
+        oauth.discover_oauth_metadata("https://rebind-oauth.example/mcp")

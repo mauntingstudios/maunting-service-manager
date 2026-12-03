@@ -311,3 +311,106 @@ def test_command_newline_and_subshell_force_network_none_and_ignore_npm_scripts(
     ai_project_service._save_env_metadata(ws, meta)
     with pytest.raises(AiProjectError):
         ai_project_command.verify_project_sandbox(db, regular_user, proj.id)
+
+
+def test_write_project_file_blocks_git_singra_and_env_meta(
+    db: Session,
+    regular_user: User,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _grant_projects(db, regular_user)
+    proj, _ws = _project(db, regular_user, tmp_path, monkeypatch)
+
+    for forbidden in (".git/config", ".git/hooks/pre-commit", ".singra/state.json", ".singra-env.json", "_prod_release/app.js"):
+        with pytest.raises(AiProjectError):
+            ai_project_service.write_project_file(db, regular_user, proj.id, forbidden, "evil")
+
+
+def test_git_branch_option_injection_and_ssrf_fail_closed(
+    db: Session,
+    regular_user: User,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import socket as _socket
+
+    _grant_projects(db, regular_user)
+    proj, ws = _project(db, regular_user, tmp_path, monkeypatch)
+
+    assert "http.followRedirects=false" in ai_project_git._SAFE_GIT_FLAGS
+    assert "core.fsmonitor=false" in ai_project_git._SAFE_GIT_FLAGS
+    assert "core.sshCommand=false" in ai_project_git._SAFE_GIT_FLAGS
+
+    # DNS-Fehler muss fail-closed abgewiesen werden
+    monkeypatch.setattr(_socket, "getaddrinfo", lambda *_a, **_kw: (_ for _ in ()).throw(_socket.gaierror("fail")))
+    with pytest.raises(AiProjectError):
+        ai_project_git.validate_git_remote_url("https://unresolvable.example.invalid/repo.git")
+
+    # Option-Injection ueber Branch wird blockiert (ohne DB-Commit)
+    with pytest.raises(AiProjectError):
+        ai_project_git.git_clone_or_pull(
+            db,
+            regular_user,
+            proj.id,
+            repo_url="https://93.184.216.34/repo.git",
+            branch="--upload-pack=id",
+        )
+    db.refresh(proj)
+    assert proj.git_repo_url is None
+
+    # Gueltiger pull nutzt '--' vor Positionsargumenten
+    (ws / ".git").mkdir(parents=True, exist_ok=True)
+    seen: list[list[str]] = []
+    monkeypatch.setattr(
+        ai_project_git,
+        "_run_git",
+        lambda args, **_kw: (seen.append(list(args)), SimpleNamespace(returncode=0, stdout="", stderr=""))[1],
+    )
+    ai_project_git.git_clone_or_pull(
+        db,
+        regular_user,
+        proj.id,
+        repo_url="https://93.184.216.34/repo.git",
+        branch="feature/ok",
+    )
+    pull_calls = [c for c in seen if c and c[0] == "pull"]
+    assert pull_calls and pull_calls[0][1] == "--"
+
+
+def test_project_db_write_migrations_and_ensure_dev_require_write_permission(
+    db: Session,
+    regular_user: User,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _grant_projects(db, regular_user)
+    proj, ws = _project(db, regular_user, tmp_path, monkeypatch)
+
+    node = Node(name=f"n-{uuid4().hex[:6]}", host="198.51.100.20:9443", auth_token_enc="tok", status="online", is_local=True)
+    db.add(node)
+    db.flush()
+    srv = Server(name="DevSrvRO", game_type="node_backend", install_dir=str(ws), node_id=node.id, status="stopped")
+    db.add(srv)
+    db.flush()
+    pg = PostgresDatabase(
+        server_id=srv.id,
+        name="ro_db",
+        owner_role="ro_owner",
+        owner_password_encrypted=AuthService.encrypt_secret("secret123456", aad="msm:pg:db:owner"),
+    )
+    db.add(pg)
+    db.flush()
+    proj.bound_dev_server_id = srv.id
+    proj.bound_dev_database_id = pg.id
+    db.add(ServerPermission(user_id=regular_user.id, server_id=srv.id, permission_key="server.databases.read"))
+    db.commit()
+    ai_project_service.write_project_file(db, regular_user, proj.id, "schema.sql", "CREATE TABLE items(id int);")
+
+    # Read-only reicht weder fuer write=True noch Migrationen noch ensure_dev_database
+    with pytest.raises(AiDbMigrationError, match="Keine Berechtigung"):
+        ai_db_migration_service.execute_project_sql(db, regular_user, proj.id, "CREATE TABLE t(x int);", write=True)
+    with pytest.raises(AiDbMigrationError, match="Keine Berechtigung"):
+        ai_db_migration_service.apply_project_migrations(db, regular_user, proj.id)
+    with pytest.raises(AiProjectError, match="Schreibzugriff"):
+        ai_project_service.ensure_dev_database(db, regular_user, proj.id)

@@ -199,6 +199,8 @@ def _resolve_project_db_context(
     user_or_server_id: Any,
     project_id_or_database_id: Any,
     target_env: str = "dev",
+    *,
+    required_permission: str = "server.databases.read",
 ) -> tuple[int, int]:
     """Ermittelt (server_id, database_id) entweder direkt oder über User und Projekt."""
     if isinstance(user_or_server_id, int):
@@ -242,7 +244,7 @@ def _resolve_project_db_context(
         )
 
     target_srv_id = int(server_id)
-    if not permission_service.has_server_permission(db, user_or_server_id, target_srv_id, "server.databases.read"):
+    if not permission_service.has_server_permission(db, user_or_server_id, target_srv_id, required_permission):
         raise AiDbMigrationError("Keine Berechtigung für die hinterlegte Projekt-Datenbank.")
 
     pg_db = db.get(PostgresDatabase, int(database_id))
@@ -275,7 +277,11 @@ def execute_project_sql(
     effective_first = server_id if server_id is not None else user_or_server_id
     effective_second = database_id if database_id is not None else project_id_or_database_id
     res_server_id, res_database_id = _resolve_project_db_context(
-        db, effective_first, effective_second, target_env=target_env
+        db,
+        effective_first,
+        effective_second,
+        target_env=target_env,
+        required_permission="server.databases.write" if write else "server.databases.read",
     )
 
     if write and not isinstance(effective_first, int):
@@ -378,7 +384,13 @@ def apply_project_migrations(
 ) -> dict[str, Any]:
     """Wendet offene Migrationen für das angegebene Projekt an."""
     from services import ai_project_service
-    server_id, database_id = _resolve_project_db_context(db, user, project_id, target_env=target_env)
+    server_id, database_id = _resolve_project_db_context(
+        db,
+        user,
+        project_id,
+        target_env=target_env,
+        required_permission="server.databases.write",
+    )
     files = ai_project_service.list_project_files(db, user, project_id)
     return run_migrations_for_database(db, server_id, database_id, files, target_env=target_env)
 

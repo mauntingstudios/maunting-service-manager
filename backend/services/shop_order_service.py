@@ -1324,17 +1324,28 @@ def _handle_charge_refunded(db: Session, charge: dict) -> int | None:
             )
             return target_order_id
         if order is not None:
-            mapped_pi = (
+            pi_key = f"pi:{clean_pi}"[:128]
+            passender_pi = (
+                db.query(ShopPaymentEvent.id)
+                .filter(
+                    ShopPaymentEvent.order_id == order.id,
+                    ShopPaymentEvent.event_type == "payment_intent_map",
+                    ShopPaymentEvent.event_id == pi_key,
+                )
+                .first()
+            )
+            erster_pi = (
                 db.query(ShopPaymentEvent.event_id)
                 .filter(
                     ShopPaymentEvent.order_id == order.id,
                     ShopPaymentEvent.event_type == "payment_intent_map",
                 )
+                .order_by(ShopPaymentEvent.id.asc())
                 .first()
             )
             if (
-                mapped_pi is not None
-                and mapped_pi[0] != f"pi:{clean_pi}"[:128]
+                passender_pi is None
+                and erster_pi is not None
                 and order.payment_reference != clean_pi
             ):
                 audit_service.record_privileged_action(
@@ -1345,7 +1356,7 @@ def _handle_charge_refunded(db: Session, charge: dict) -> int | None:
                     target_id=order.id,
                     details={
                         "duplicate_payment_intent": clean_pi,
-                        "primary_payment_intent": mapped_pi[0],
+                        "primary_payment_intent": erster_pi[0],
                     },
                     origin="external",
                 )
@@ -1445,16 +1456,17 @@ def _handle_dispute_event(db: Session, dispute: dict, *, closed: bool) -> int | 
         )
         if order.status == "paid":
             order.status = "refunded"
-            rechnung = (
+            rechnungen = (
                 db.query(ShopInvoice)
                 .filter(
                     ShopInvoice.order_id == order.id,
                     ShopInvoice.type == "invoice",
                     ShopInvoice.status == "issued",
                 )
-                .first()
+                .order_by(ShopInvoice.id.asc())
+                .all()
             )
-            if rechnung is not None:
+            for rechnung in rechnungen:
                 shop_invoice_service.credit_invoice(
                     db, rechnung, "Chargeback verloren"
                 )
@@ -1966,18 +1978,23 @@ def refund_order(
 
     from services import shop_invoice_service
 
-    rechnung = (
+    rechnungen = (
         db.query(ShopInvoice)
         .filter(
             ShopInvoice.order_id == order.id,
             ShopInvoice.type == "invoice",
             ShopInvoice.status == "issued",
         )
-        .first()
+        .order_by(ShopInvoice.id.asc())
+        .all()
     )
     gutschrift: ShopInvoice | None = None
-    if rechnung is not None:
-        gutschrift = shop_invoice_service.credit_invoice(db, rechnung, reason)
+    gutschriften: list[str] = []
+    for rechnung in rechnungen:
+        erzeugt = shop_invoice_service.credit_invoice(db, rechnung, reason)
+        if gutschrift is None:
+            gutschrift = erzeugt
+        gutschriften.append(erzeugt.number)
 
     audit_service.record_privileged_action(
         db,
@@ -1990,6 +2007,7 @@ def refund_order(
             "gross_cents": order.gross_cents,
             "reason": reason[:200],
             **({"credit_note": gutschrift.number} if gutschrift is not None else {}),
+            **({"credit_notes": gutschriften} if len(gutschriften) > 1 else {}),
         },
         origin=origin,
     )

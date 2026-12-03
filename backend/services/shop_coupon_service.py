@@ -305,7 +305,7 @@ def delete_coupon(db: Session, coupon: ShopCoupon, *, actor_id: int) -> None:
 
 
 def sync_coupon_to_stripe(
-    db: Session, coupon: ShopCoupon, *, actor_id: int
+    db: Session, coupon: ShopCoupon, *, actor_id: int, commit: bool = True
 ) -> ShopCoupon:
     """Erstellt einen Coupon + Promotion-Code bei Stripe und speichert die IDs."""
     valid_until = _as_utc(coupon.valid_until)
@@ -335,8 +335,11 @@ def sync_coupon_to_stripe(
         target_id=coupon.id,
         details={"code": coupon.code, "stripe_coupon_id": stripe_coupon_id},
     )
-    db.commit()
-    db.refresh(coupon)
+    if commit:
+        db.commit()
+        db.refresh(coupon)
+    else:
+        db.flush()
     return coupon
 
 

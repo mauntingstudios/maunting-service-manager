@@ -187,38 +187,8 @@ def _cache_abrufen(schluessel: tuple, ttl: float, hole) -> tuple[bool, object | 
 
 
 def _is_safe_public_url(url: str) -> bool:
-    """Verhindert SSRF: Erlaubt nur oeffentliche http(s)-Ziele."""
-    try:
-        parsed = urllib.parse.urlparse(url)
-        if parsed.scheme not in ("http", "https"):
-            return False
-        hostname = parsed.hostname
-        if not hostname:
-            return False
-        host_lower = hostname.lower()
-        if host_lower in ("localhost", "127.0.0.1", "::1", "0.0.0.0"):
-            return False
-        if host_lower.endswith((".local", ".localhost", ".internal", ".lan", ".home")):
-            return False
-        try:
-            ip = ipaddress.ip_address(hostname)
-            if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_unspecified:
-                return False
-            return True
-        except ValueError:
-            pass
-
-        try:
-            addr_info = socket.getaddrinfo(hostname, None, socket.AF_UNSPEC, socket.SOCK_STREAM)
-            for _, _, _, _, sockaddr in addr_info:
-                ip = ipaddress.ip_address(sockaddr[0])
-                if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_unspecified:
-                    return False
-        except socket.gaierror:
-            pass
-        return True
-    except Exception:
-        return False
+    """Verhindert SSRF: Erlaubt nur oeffentliche http(s)-Ziele (Fail-Closed)."""
+    return _resolve_safe_public_target(url) is not None
 
 
 def _resolve_safe_public_target(url: str) -> tuple[str, int, str, bool] | None:
@@ -579,14 +549,43 @@ def _parse_xml_content(raw_text: str, max_chars: int = 8000) -> dict[str, str]:
     }
 
 
+_YOUTUBE_SHORT_HOSTS = frozenset({"youtu.be", "www.youtu.be"})
+_YOUTUBE_HOSTS = frozenset({
+    "youtube.com",
+    "www.youtube.com",
+    "m.youtube.com",
+    "music.youtube.com",
+    "youtube-nocookie.com",
+    "www.youtube-nocookie.com",
+})
+
+
+def _ist_erlaubter_youtube_caption_url(url: str) -> bool:
+    try:
+        parsed = urllib.parse.urlparse(url)
+        host = (parsed.hostname or "").rstrip(".").lower()
+        if parsed.scheme != "https" or not host:
+            return False
+        return (
+            host in _YOUTUBE_HOSTS
+            or host.endswith(".youtube.com")
+            or host == "googlevideo.com"
+            or host.endswith(".googlevideo.com")
+        )
+    except Exception:
+        return False
+
+
 def _extract_youtube_video_id(url: str) -> str | None:
     try:
         parsed = urllib.parse.urlparse(url)
-        host = (parsed.hostname or "").lower()
-        if "youtu.be" in host:
+        if parsed.scheme not in ("http", "https"):
+            return None
+        host = (parsed.hostname or "").rstrip(".").lower()
+        if host in _YOUTUBE_SHORT_HOSTS:
             path = parsed.path.strip("/").split("/")[0]
             return path if path else None
-        if "youtube.com" in host or "youtube-nocookie.com" in host:
+        if host in _YOUTUBE_HOSTS:
             if parsed.path.startswith("/watch"):
                 qs = urllib.parse.parse_qs(parsed.query)
                 v = qs.get("v")
@@ -624,9 +623,10 @@ def _extract_youtube_content(url: str, max_chars: int = 8000) -> dict:
     description = ""
     transcript_blocks: list[str] = []
 
-    # 1. HTML der YouTube-Watch-Seite abrufen
+    # 1. HTML der YouTube-Watch-Seite abrufen (mit SSRF-Pinning & Redirect-Sperre)
     try:
-        resp = client.get(
+        resp = _get_mit_ssrf_pinning(
+            client,
             canonical_url,
             headers={
                 "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
@@ -678,9 +678,13 @@ def _extract_youtube_content(url: str, max_chars: int = 8000) -> dict:
         if not chosen_track and caption_tracks:
             chosen_track = caption_tracks[0]
 
-        if chosen_track and chosen_track.get("baseUrl"):
+        if chosen_track and chosen_track.get("baseUrl") and _ist_erlaubter_youtube_caption_url(str(chosen_track["baseUrl"])):
             try:
-                cap_resp = client.get(chosen_track["baseUrl"], headers={"Accept": "text/xml,application/xml"})
+                cap_resp = _get_mit_ssrf_pinning(
+                    client,
+                    str(chosen_track["baseUrl"]),
+                    headers={"Accept": "text/xml,application/xml"},
+                )
                 if cap_resp.status_code == 200 and cap_resp.text:
                     import xml.etree.ElementTree as ET
                     parsed_captions = False
@@ -744,7 +748,11 @@ def _extract_youtube_content(url: str, max_chars: int = 8000) -> dict:
     if not title or not author:
         try:
             oembed_url = f"https://www.youtube.com/oembed?url={urllib.parse.quote(canonical_url)}&format=json"
-            oembed_resp = client.get(oembed_url)
+            oembed_resp = _get_mit_ssrf_pinning(
+                client,
+                oembed_url,
+                headers={"Accept": "application/json"},
+            )
             if oembed_resp.status_code == 200:
                 oe_data = oembed_resp.json()
                 if not title:
