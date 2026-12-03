@@ -13,9 +13,11 @@ Entitlements und bleiben eigene Schritte.
 from __future__ import annotations
 
 import calendar
+import logging
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
+from sqlalchemy import event
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -41,6 +43,8 @@ from schemas.shop import (
     ShopSubscriptionResponse,
 )
 from services import audit_service, lifecycle_purge_service, shop_lifecycle_settings_service
+
+_log = logging.getLogger("msm.shop.order")
 
 
 # Laufzeitrabatt in Prozent; muss zur Preisanzeige im Frontend passen.
@@ -610,30 +614,16 @@ def _apply_subscription_extension(
             "Server wurde bereits endgueltig geloescht und kann nicht verlaengert werden"
         )
 
-    if target_sub.provider_reference:
-        from services import stripe_service, stripe_settings_service
-
-        if stripe_settings_service.resolve_secret_key():
-            try:
-                stripe_service.cancel_subscription_immediately(
-                    target_sub.provider_reference
-                )
-            except stripe_service.StripeError as exc:
-                audit_service.record_privileged_action(
-                    db,
-                    user_id=order.user_id,
-                    action="shop.subscription.stripe_cancel_failed_on_extend",
-                    target_type="shop_subscription",
-                    target_id=target_sub.id,
-                    details={
-                        "order_id": order.id,
-                        "provider_reference": target_sub.provider_reference,
-                        "error_type": type(exc).__name__,
-                    },
-                    origin="external",
-                )
+    cancelled_sub_ref = (target_sub.provider_reference or "").strip()
+    if cancelled_sub_ref:
         target_sub.provider_reference = None
         target_sub.billing_mode = "prepaid"
+        _record_cancelled_subscription_mapping(
+            db, target_sub.order_id, subscription_ref=cancelled_sub_ref
+        )
+        _queue_stripe_subscription_cancel_after_commit(
+            db, subscription_ref=cancelled_sub_ref
+        )
 
     end = target_sub.current_period_end
     if end.tzinfo is None:
@@ -854,6 +844,7 @@ def _subscription_by_provider(db: Session, reference: str) -> ShopSubscription |
     return (
         db.query(ShopSubscription)
         .filter(ShopSubscription.provider_reference == reference)
+        .with_for_update()
         .first()
     )
 
@@ -920,6 +911,80 @@ def _map_subscription_status(value: object) -> str | None:
     if value == "canceled":
         return "cancelled"
     return None
+
+
+def _record_cancelled_subscription_mapping(
+    db: Session,
+    order_id: int,
+    *,
+    subscription_ref: str,
+) -> None:
+    """Merkt bewusst beendete Stripe-Abos fuer eingehende subscription.deleted-Webhooks vor."""
+    clean_sub = subscription_ref.strip()
+    if not clean_sub:
+        return
+    key = f"sub_cancelled:{clean_sub}"[:128]
+    if (
+        db.query(ShopPaymentEvent.id)
+        .filter(ShopPaymentEvent.event_id == key)
+        .first()
+        is not None
+    ):
+        return
+    try:
+        with db.begin_nested():
+            db.add(
+                ShopPaymentEvent(
+                    event_id=key,
+                    event_type="subscription_cancelled_map",
+                    order_id=order_id,
+                    status="processed",
+                )
+            )
+            db.flush()
+    except IntegrityError:
+        pass
+
+
+def _queue_stripe_subscription_cancel_after_commit(
+    db: Session,
+    *,
+    subscription_ref: str,
+) -> None:
+    """Beendet das alte Stripe-Abo erst nach Commit, um Webhook-Races gegen die Transaktion auszuschliessen."""
+    clean_sub = subscription_ref.strip()
+    if not clean_sub:
+        return
+    pending = db.info.setdefault("_pending_stripe_sub_cancels", [])
+    if clean_sub not in pending:
+        pending.append(clean_sub)
+    if db.info.get("_stripe_sub_cancel_hooks"):
+        return
+    db.info["_stripe_sub_cancel_hooks"] = True
+
+    def _on_after_commit(session: Session) -> None:
+        refs = list(session.info.pop("_pending_stripe_sub_cancels", []))
+        if not refs:
+            return
+        from services import stripe_service, stripe_settings_service
+
+        if not stripe_settings_service.resolve_secret_key():
+            return
+        for ref in refs:
+            try:
+                stripe_service.cancel_subscription_immediately(ref)
+            except stripe_service.StripeError as exc:
+                _log.warning(
+                    "Stripe-Abo %s konnte nach Commit nicht beendet werden: %s",
+                    ref,
+                    type(exc).__name__,
+                )
+
+    def _on_after_rollback(session: Session) -> None:
+        session.info.pop("_pending_stripe_sub_cancels", None)
+
+    event.listen(db, "after_commit", _on_after_commit)
+    event.listen(db, "after_rollback", _on_after_rollback)
 
 
 def _record_payment_mapping(
@@ -1009,11 +1074,28 @@ def _invoices_to_credit(
         ShopInvoice.status == "issued",
     )
     if stripe_invoice_id:
-        return (
-            base.filter(ShopInvoice.stripe_invoice_id == stripe_invoice_id)
+        matching = (
+            db.query(ShopInvoice)
+            .filter(
+                ShopInvoice.order_id == order_id,
+                ShopInvoice.type == "invoice",
+                ShopInvoice.stripe_invoice_id == stripe_invoice_id,
+            )
             .order_by(ShopInvoice.id.asc())
             .all()
         )
+        if matching:
+            return [r for r in matching if r.status == "issued"]
+        bekannte_zyklus_rechnung = (
+            db.query(ShopPaymentEvent.id)
+            .filter(
+                ShopPaymentEvent.order_id == order_id,
+                ShopPaymentEvent.event_type == f"inv:{stripe_invoice_id}"[:64],
+            )
+            .first()
+        )
+        if bekannte_zyklus_rechnung is not None:
+            return []
     initial = (
         base.filter(ShopInvoice.stripe_invoice_id.is_(None))
         .order_by(ShopInvoice.id.asc())
@@ -1102,10 +1184,12 @@ def _handle_checkout_completed(db: Session, event_id: str, session: dict) -> int
                         if row[0]
                     }
                     if dup_sub.strip() not in known_subs:
-                        try:
-                            stripe_service.cancel_subscription_immediately(dup_sub.strip())
-                        except stripe_service.StripeError:
-                            pass
+                        _record_cancelled_subscription_mapping(
+                            db, order.id, subscription_ref=dup_sub.strip()
+                        )
+                        _queue_stripe_subscription_cancel_after_commit(
+                            db, subscription_ref=dup_sub.strip()
+                        )
                 try:
                     dup_pi = _resolve_session_payment_intent(session)
                     if dup_pi:
@@ -1231,7 +1315,15 @@ def _handle_subscription_changed(db: Session, obj: dict, deleted: bool) -> int |
         return None
     abo = _subscription_by_provider(db, referenz)
     if abo is None:
-        return None
+        mapped = (
+            db.query(ShopPaymentEvent.order_id)
+            .filter(
+                ShopPaymentEvent.event_id == f"sub_cancelled:{referenz}"[:128],
+                ShopPaymentEvent.order_id.isnot(None),
+            )
+            .first()
+        )
+        return mapped[0] if mapped is not None else None
     if _is_order_refunded(db, abo.order_id):
         return abo.order_id
 

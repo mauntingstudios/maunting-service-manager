@@ -53,7 +53,7 @@ function siegelAktivKeyFuer(konto: number | null): string | null {
   return konto === null ? null : `mss:messenger_siegel_aktiv:konto:${konto}`
 }
 
-function siegelAktivFuer(konto: number | null): boolean {
+export function siegelAktivFuer(konto: number | null): boolean {
   try {
     if (typeof localStorage === 'undefined') return false
     const key = siegelAktivKeyFuer(konto)

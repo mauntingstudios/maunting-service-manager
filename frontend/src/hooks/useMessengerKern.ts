@@ -599,21 +599,25 @@ export function useMessengerKern({
     )
     if (!fertig) return
 
-    let geloeschteMedien: string[] = []
+    const bestehend = messagesRef.current.find(
+      (m) => (raw.client_uuid && m.clientUuid === raw.client_uuid) || (raw.id > 0 && m.id === raw.id),
+    )
+    const geloeschteMedien =
+      fertig.isDeleted && bestehend
+        ? [
+            bestehend.imageAttachment?.mediaId,
+            bestehend.audioAttachment?.mediaId,
+            bestehend.fileAttachment?.mediaId,
+            bestehend.videoNoteAttachment?.mediaId,
+          ].filter((id): id is string => typeof id === 'string' && id.length > 0)
+        : []
+
     setMessages((vorher) => {
       const index = vorher.findIndex(
         (m) => (raw.client_uuid && m.clientUuid === raw.client_uuid) || (raw.id > 0 && m.id === raw.id),
       )
       if (index < 0) return vorher
       const alt = vorher[index]
-      if (fertig.isDeleted) {
-        geloeschteMedien = [
-          alt.imageAttachment?.mediaId,
-          alt.audioAttachment?.mediaId,
-          alt.fileAttachment?.mediaId,
-          alt.videoNoteAttachment?.mediaId,
-        ].filter((id): id is string => typeof id === 'string' && id.length > 0)
-      }
       const neu = [...vorher]
       neu[index] = {
         ...alt,

@@ -236,6 +236,8 @@ class Hintergrunddienst : Service() {
         super.onDestroy()
     }
 
+    // ── Verbindung ─────────────────────────────────────────────────────────
+
     private fun schleife() {
         var wartezeit = 5_000L
         while (laeuft) {
@@ -315,6 +317,7 @@ class Hintergrunddienst : Service() {
                                     ausweisAbgelaufen()
                                     return
                                 }
+                                // Panel-Neustart / Rollout: Token behalten und sauber neu verbinden
                                 neuVerbinden = true
                                 return
                             }
@@ -325,6 +328,7 @@ class Hintergrunddienst : Service() {
         }
     }
 
+    /** Nach `ready`: sagen, wer wir sind und was wir hören wollen. */
     private fun stromBereit(basis: String, ausweis: String, inhalt: String) {
         val json = runCatching { JSONObject(inhalt) }.getOrNull() ?: return
         val connId = json.optString("conn_id", "")
@@ -353,6 +357,8 @@ class Hintergrunddienst : Service() {
             Log.w(TAG, "$pfad nicht erreichbar: ${e.message}")
         }
     }
+
+    // ── Meldung ────────────────────────────────────────────────────────────
 
     private fun verarbeiten(inhalt: String) {
         val json = runCatching { JSONObject(inhalt) }.getOrNull() ?: return

@@ -1173,3 +1173,211 @@ class TestStripeHardening:
         month2_inv = db.query(ShopInvoice).filter(ShopInvoice.order_id == sub_oid, ShopInvoice.stripe_invoice_id == "in_month_2").one()
         assert month2_inv.status == "void"
         assert credits[0].reference_invoice_id == month2_inv.id
+
+    def test_initial_subscription_refund_credits_initial_invoice_and_prepaid_extend_ignores_cancel_webhook(
+        self,
+        client: TestClient,
+        db: Session,
+        owner_cookies: dict,
+        csrf_token: str,
+        user_cookies: dict,
+        user_csrf_token: str,
+        monkeypatch,
+    ):
+        """Erstzahlungs-Refund eines Stripe-Abos schreibt Erstrechnung gut; Prepaid-Verlaengerung verarbeitet subscription.deleted mit 200 ohne Widerruf."""
+        from models import Server, ShopEntitlement, ShopInvoice, ShopOrder, ShopSubscription
+        from services import server_dns_service, server_provisioning_service, shop_seller_settings_service
+        from services.operation_task_service import TASK_SERVER_PROVISION, create_or_reuse_task
+        from services.server_provisioning_service import ProvisioningResult
+
+        stripe_settings_service.set_secret_key("sk_test_placeholder_not_real")
+        stripe_settings_service.set_webhook_secret(WEBHOOK_SECRET)
+        shop_seller_settings_service.update({
+            "name": "MauntingStudios GmbH",
+            "street": "Testweg 1",
+            "postal_code": "10115",
+            "city": "Berlin",
+            "country": "DE",
+            "email": "rechnungen@example.com",
+            "vat_id": "DE123456789",
+            "invoice_prefix": "MSINV",
+            "payment_terms_days": 14,
+            "small_business": False,
+        })
+        plan = _plan(client, owner_cookies, csrf_token)
+
+        def _fake_provision(session: Session, request, actor, *, idempotency_key=None, retry_of_id=None):
+            task, created = create_or_reuse_task(
+                session,
+                actor=actor,
+                task_type=TASK_SERVER_PROVISION,
+                request_hash=hashlib.sha256(json.dumps(request.model_dump(mode="json"), sort_keys=True).encode()).hexdigest(),
+                idempotency_key=idempotency_key,
+                retry_of_id=retry_of_id,
+            )
+            if not created:
+                srv = session.query(Server).filter(Server.id == task.server_id).first()
+                return ProvisioningResult(server=srv, task=task, postgres_credentials=[], reused=True)
+            srv = Server(
+                name=request.name,
+                game_type=request.game_type or "palworld",
+                install_dir=f"/tmp/shop-{uuid4().hex[:8]}",
+                container_name=f"msm-shop-{uuid4().hex[:8]}",
+                status="stopped",
+                cpu_limit_percent=request.cpu_limit_percent,
+                ram_limit_mb=request.ram_limit_mb,
+                node_id=request.node_id,
+            )
+            session.add(srv)
+            session.flush()
+            task.server_id = srv.id
+            task.status = "succeeded"
+            task.phase = "completed"
+            session.commit()
+            session.refresh(srv)
+            session.refresh(task)
+            return ProvisioningResult(server=srv, task=task, postgres_credentials=[])
+
+        monkeypatch.setattr(server_provisioning_service, "provision_server", _fake_provision)
+        monkeypatch.setattr(server_dns_service, "provision_server_subdomain", lambda *_a, **_kw: None)
+        buyer = {
+            "buyer_name": "Max Mustermann",
+            "buyer_street": "Musterstr. 1",
+            "buyer_postal_code": "12345",
+            "buyer_city": "Berlin",
+            "buyer_country": "DE",
+            "buyer_email": "max@example.invalid",
+        }
+
+        # Fall 1: Erstzahlung (billing_reason=subscription_create) mit Stripe-Charge-Refund -> Erstrechnung gutgeschrieben
+        o_init = client.post(
+            "/api/shop/orders",
+            json={"plan_id": plan["id"], "months": 1, "billing_mode": "subscription", **buyer},
+            cookies=user_cookies,
+            headers={"X-CSRF-Token": user_csrf_token},
+        ).json()
+        evt_init = json.dumps({
+            "id": "evt_init_sub_pay_1",
+            "type": "checkout.session.completed",
+            "data": {"object": {
+                "id": "cs_init_sub_1",
+                "subscription": "sub_init_ref_1",
+                "payment_intent": "pi_init_ref_1",
+                "payment_status": "paid",
+                "currency": "eur",
+                "amount_total": o_init["gross_cents"],
+                "metadata": {"order_id": str(o_init["id"])},
+            }},
+        }).encode()
+        assert client.post("/api/shop/stripe/webhook", content=evt_init, headers={"Stripe-Signature": _sign(evt_init)}).status_code == 200
+
+        evt_inv1 = json.dumps({
+            "id": "evt_init_inv_1",
+            "type": "invoice.paid",
+            "data": {"object": {
+                "id": "in_init_1",
+                "billing_reason": "subscription_create",
+                "subscription": "sub_init_ref_1",
+                "payment_intent": "pi_init_ref_1",
+                "amount_paid": o_init["gross_cents"],
+            }},
+        }).encode()
+        assert client.post("/api/shop/stripe/webhook", content=evt_inv1, headers={"Stripe-Signature": _sign(evt_inv1)}).status_code == 200
+
+        monkeypatch.setattr(stripe_service, "cancel_subscription_immediately", lambda *_a, **_kw: None)
+        evt_ref1 = json.dumps({
+            "id": "evt_init_ref_1",
+            "type": "charge.refunded",
+            "data": {"object": {
+                "id": "ch_init_1",
+                "invoice": "in_init_1",
+                "payment_intent": "pi_init_ref_1",
+                "refunded": True,
+                "amount": o_init["gross_cents"],
+                "amount_refunded": o_init["gross_cents"],
+            }},
+        }).encode()
+        assert client.post("/api/shop/stripe/webhook", content=evt_ref1, headers={"Stripe-Signature": _sign(evt_ref1)}).status_code == 200
+        db.expire_all()
+        init_inv = db.query(ShopInvoice).filter(ShopInvoice.order_id == o_init["id"], ShopInvoice.type == "invoice").one()
+        assert init_inv.status == "void"
+        init_credit = db.query(ShopInvoice).filter(ShopInvoice.order_id == o_init["id"], ShopInvoice.type == "credit_note").one()
+        assert init_credit.reference_invoice_id == init_inv.id
+
+        # Fall 2: Prepaid-Verlaengerung eines aktiven Stripe-Abos -> Webhook customer.subscription.deleted liefert 200 und laesst Abo aktiv
+        o_base = client.post(
+            "/api/shop/orders",
+            json={"plan_id": plan["id"], "months": 1, "billing_mode": "subscription", **buyer},
+            cookies=user_cookies,
+            headers={"X-CSRF-Token": user_csrf_token},
+        ).json()
+        evt_base = json.dumps({
+            "id": "evt_ext_base_1",
+            "type": "checkout.session.completed",
+            "data": {"object": {
+                "id": "cs_ext_base_1",
+                "subscription": "sub_ext_old_1",
+                "payment_intent": "pi_ext_base_1",
+                "payment_status": "paid",
+                "currency": "eur",
+                "amount_total": o_base["gross_cents"],
+                "metadata": {"order_id": str(o_base["id"])},
+            }},
+        }).encode()
+        assert client.post("/api/shop/stripe/webhook", content=evt_base, headers={"Stripe-Signature": _sign(evt_base)}).status_code == 200
+        sub_row = db.query(ShopSubscription).filter(ShopSubscription.order_id == o_base["id"]).one()
+        monkeypatch.setattr(
+            stripe_service,
+            "cancel_subscription_at_period_end",
+            lambda ref: {"id": ref, "cancel_at_period_end": True},
+        )
+        assert client.post(
+            f"/api/shop/subscriptions/{sub_row.id}/cancel",
+            cookies=user_cookies,
+            headers={"X-CSRF-Token": user_csrf_token},
+        ).status_code == 200
+
+        ext_res = client.post(
+            f"/api/shop/subscriptions/{sub_row.id}/extend",
+            cookies=user_cookies,
+            headers={"X-CSRF-Token": user_csrf_token},
+            json={"months": 3},
+        )
+        assert ext_res.status_code == 200, ext_res.text
+        ext_order = ext_res.json()
+
+        cancelled_refs: list[str] = []
+        monkeypatch.setattr(
+            stripe_service,
+            "cancel_subscription_immediately",
+            lambda ref: cancelled_refs.append(ref) or {"id": ref, "status": "canceled"},
+        )
+        evt_ext_pay = json.dumps({
+            "id": "evt_ext_pay_1",
+            "type": "checkout.session.completed",
+            "data": {"object": {
+                "id": "cs_ext_pay_1",
+                "payment_intent": "pi_ext_pay_1",
+                "payment_status": "paid",
+                "currency": "eur",
+                "amount_total": ext_order["gross_cents"],
+                "metadata": {"order_id": str(ext_order["id"])},
+            }},
+        }).encode()
+        assert client.post("/api/shop/stripe/webhook", content=evt_ext_pay, headers={"Stripe-Signature": _sign(evt_ext_pay)}).status_code == 200
+        assert cancelled_refs == ["sub_ext_old_1"]
+
+        evt_sub_del = json.dumps({
+            "id": "evt_ext_sub_del_1",
+            "type": "customer.subscription.deleted",
+            "data": {"object": {"id": "sub_ext_old_1", "status": "canceled"}},
+        }).encode()
+        del_res = client.post("/api/shop/stripe/webhook", content=evt_sub_del, headers={"Stripe-Signature": _sign(evt_sub_del)})
+        assert del_res.status_code == 200
+        db.expire_all()
+        sub_after = db.query(ShopSubscription).filter(ShopSubscription.id == sub_row.id).one()
+        ent_after = db.query(ShopEntitlement).filter(ShopEntitlement.order_id == o_base["id"]).one()
+        assert sub_after.status == "active"
+        assert sub_after.billing_mode == "prepaid"
+        assert sub_after.provider_reference is None
+        assert ent_after.status == "active"

@@ -1902,6 +1902,61 @@ describe('Offline Storage & Unified Real-Time SSE Sync Engine', () => {
       expect(getOfflineNotes().find((n) => n.note_uid === 'srv-note-1')?.updated_at).toBe('2026-07-01T09:00:02Z')
       expect(getOfflineCalendarEvents().find((e) => e.event_id === 'cal-seq-1')?.updated_at).toBe('2026-07-01T08:02:00Z')
     })
+
+    it('propagiert updated_at auch nach Offline-Pin und -Archivierung vor einem Notiz-Update', async () => {
+      vi.mocked(client.api).mockRejectedValue({ status: 0, message: 'Failed to fetch' })
+      setOfflineNotes([
+        {
+          id: 9,
+          note_uid: 'note-pin-1',
+          title: 'Alt',
+          content: 'Inhalt',
+          category: 'personal',
+          color: 'primary',
+          is_pinned: false,
+          is_archived: false,
+          note_type: 'personal',
+          user_id: 1,
+          team_id: null,
+          created_at: '2026-07-01T08:00:00Z',
+          updated_at: '2026-07-01T08:00:00Z',
+          can_edit: true,
+        },
+      ])
+
+      await toggleNotePinOffline(getOfflineNotes()[0])
+      await toggleNoteArchiveOffline(getOfflineNotes()[0])
+      await saveNoteOffline(
+        { title: 'Neu nach Pin', content: 'Inhalt 2' },
+        getOfflineNotes()[0],
+      )
+      await new Promise((r) => setTimeout(r, 0))
+      expect(getOutbox()).toHaveLength(3)
+
+      const gesehenErwartet: Array<string | undefined> = []
+      vi.mocked(client.api).mockImplementation(async (url: string, opts?: any) => {
+        if (url === '/notes/note-pin-1/pin' && opts?.method === 'POST') {
+          return { note_uid: 'note-pin-1', updated_at: '2026-07-01T08:00:01Z' }
+        }
+        if (url === '/notes/note-pin-1/archive' && opts?.method === 'POST') {
+          return { note_uid: 'note-pin-1', updated_at: '2026-07-01T08:00:02Z' }
+        }
+        if (url === '/notes/note-pin-1' && opts?.method === 'PUT') {
+          const body = opts?.body ? JSON.parse(opts.body) : {}
+          gesehenErwartet.push(body.expected_updated_at)
+          if (body.expected_updated_at !== '2026-07-01T08:00:02Z') {
+            throw { status: 409, message: 'conflict' }
+          }
+          return { note_uid: 'note-pin-1', updated_at: '2026-07-01T08:00:03Z' }
+        }
+        return {}
+      })
+
+      const res = await replayOutbox()
+      expect(res).toEqual({ processed: 3, failed: 0, remaining: 0 })
+      expect(gesehenErwartet).toEqual(['2026-07-01T08:00:02Z'])
+      expect(getOfflineNotes()[0].updated_at).toBe('2026-07-01T08:00:03Z')
+    })
   })
 })
 

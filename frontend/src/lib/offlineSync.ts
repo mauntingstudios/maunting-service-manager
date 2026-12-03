@@ -473,14 +473,19 @@ export async function replayOutbox(): Promise<{ processed: number; failed: numbe
             await api('/notes/' + encodeURIComponent(mutation.entityId), {
               method: 'DELETE',
             })
-          } else if (mutation.action === 'toggle_pin') {
-            await api('/notes/' + encodeURIComponent(mutation.entityId) + '/pin', {
+          } else if (mutation.action === 'toggle_pin' || mutation.action === 'toggle_archive') {
+            const suffix = mutation.action === 'toggle_pin' ? '/pin' : '/archive'
+            const res = await api<any>('/notes/' + encodeURIComponent(mutation.entityId) + suffix, {
               method: 'POST',
             })
-          } else if (mutation.action === 'toggle_archive') {
-            await api('/notes/' + encodeURIComponent(mutation.entityId) + '/archive', {
-              method: 'POST',
-            })
+            if (typeof res?.updated_at === 'string' && res.updated_at.length > 0) {
+              const notes = getOfflineNotes()
+              const updated = notes.map((n) =>
+                n.note_uid === mutation.entityId ? { ...n, updated_at: res.updated_at } : n
+              )
+              setOfflineNotes(updated)
+              propagiereUpdatedAt('note', mutation.entityId, res.updated_at, mutation.id)
+            }
           } else if (mutation.action === 'neu_verschluesseln') {
             await neuVerschluesseltSenden('/notes/neu-verschluesseln', mutation.payload)
           }

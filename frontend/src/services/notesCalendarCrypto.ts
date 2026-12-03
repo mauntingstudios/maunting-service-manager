@@ -37,7 +37,7 @@ import {
   MessengerVerschlossenError,
   entsiegleZeile,
   istOffen,
-  siegelAktiv,
+  siegelAktivFuer,
   versiegleZeile,
 } from './lokaleVersiegelung'
 import { registerSessionCleanup } from '@/stores/sessionCleanupRegistry'
@@ -172,15 +172,16 @@ if (typeof window !== 'undefined') {
 const NOTES_KEY_SEAL_PREFIX = 'sv-noteskey-sealed:'
 
 async function schreibeNotizSchluesselLokal(userId: number, rawBase64: string): Promise<void> {
-  if (siegelAktiv() && !istOffen()) {
+  const eigenesSiegel = siegelAktivFuer(userId)
+  const darfSiegel = angemeldetesKonto() === userId && istOffen()
+  if (eigenesSiegel && !darfSiegel) {
     throw new MessengerVerschlossenError()
   }
   rawKeyMemoryStore.set(userId, rawBase64)
   const storageKey = `${STORAGE_KEY_PREFIX}${userId}`
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
-      if (siegelAktiv()) {
-        if (!istOffen()) throw new MessengerVerschlossenError()
+      if (eigenesSiegel) {
         const versiegelt = await versiegleZeile({ raw: rawBase64 }, [], `msm:notes-key:${userId}`)
         window.localStorage.setItem(storageKey, NOTES_KEY_SEAL_PREFIX + JSON.stringify(versiegelt))
       } else {
@@ -191,7 +192,9 @@ async function schreibeNotizSchluesselLokal(userId: number, rawBase64: string): 
 }
 
 async function liesNotizSchluesselLokal(userId: number): Promise<string | null> {
-  if (siegelAktiv() && !istOffen()) return null
+  const eigenesSiegel = siegelAktivFuer(userId)
+  const darfSiegel = angemeldetesKonto() === userId && istOffen()
+  if (eigenesSiegel && !darfSiegel) return null
 
   const imRam = rawKeyMemoryStore.get(userId)
   if (imRam) return imRam
@@ -206,7 +209,7 @@ async function liesNotizSchluesselLokal(userId: number): Promise<string | null> 
   if (!stored) return null
 
   if (stored.startsWith(NOTES_KEY_SEAL_PREFIX)) {
-    if (!istOffen()) return null
+    if (!darfSiegel) return null
     try {
       const zeile = JSON.parse(stored.slice(NOTES_KEY_SEAL_PREFIX.length)) as Record<string, any>
       const entsiegelt = await entsiegleZeile<{ raw?: string }>(zeile, `msm:notes-key:${userId}`)
@@ -221,7 +224,7 @@ async function liesNotizSchluesselLokal(userId: number): Promise<string | null> 
   }
 
   rawKeyMemoryStore.set(userId, stored)
-  if (siegelAktiv() && istOffen()) {
+  if (eigenesSiegel && darfSiegel) {
     await schreibeNotizSchluesselLokal(userId, stored).catch(() => {})
   }
   return stored
@@ -236,8 +239,9 @@ export async function schreibeNotizSchluesselBestandNeu(kontoId: number): Promis
   const stored = window.localStorage.getItem(storageKey)
   if (!stored) return
 
-  if (siegelAktiv()) {
-    if (!istOffen()) {
+  const darfSiegel = angemeldetesKonto() === kontoId && istOffen()
+  if (siegelAktivFuer(kontoId)) {
+    if (!darfSiegel) {
       throw new Error('Siegel ist aktiv, aber nicht entsperrt')
     }
     if (stored.startsWith(NOTES_KEY_SEAL_PREFIX)) return
@@ -248,6 +252,9 @@ export async function schreibeNotizSchluesselBestandNeu(kontoId: number): Promis
   }
 
   if (stored.startsWith(NOTES_KEY_SEAL_PREFIX)) {
+    if (!darfSiegel) {
+      throw new Error('Notizschlüssel konnte nicht entsiegelt werden')
+    }
     const zeile = JSON.parse(stored.slice(NOTES_KEY_SEAL_PREFIX.length)) as Record<string, any>
     const entsiegelt = await entsiegleZeile<{ raw?: string }>(zeile, `msm:notes-key:${kontoId}`)
     if (!entsiegelt?.raw) {
@@ -332,7 +339,7 @@ export function getOrCreateUserNotesKey(userId: number = 1): Promise<CryptoKey> 
 const laufendesErzeugen = new Map<number, Promise<CryptoKey>>()
 
 async function holeOderErzeuge(userId: number): Promise<CryptoKey> {
-  if (siegelAktiv() && !istOffen()) {
+  if (siegelAktivFuer(userId) && (angemeldetesKonto() !== userId || !istOffen())) {
     throw new MessengerVerschlossenError()
   }
   let rawBase64 = await liesNotizSchluesselLokal(userId)
@@ -421,7 +428,7 @@ export async function setUserNotesKey(userId: number, rawBase64: string): Promis
  * Exportiert den Schlüssel als Base64-String zur sicheren Übertragung an ein gekoppeltes Neugerät.
  */
 export function exportUserNotesKey(userId: number = 1): string | null {
-  if (siegelAktiv() && !istOffen()) return null
+  if (siegelAktivFuer(userId) && (angemeldetesKonto() !== userId || !istOffen())) return null
   const imRam = rawKeyMemoryStore.get(userId)
   if (imRam) return imRam
   const storageKey = `${STORAGE_KEY_PREFIX}${userId}`

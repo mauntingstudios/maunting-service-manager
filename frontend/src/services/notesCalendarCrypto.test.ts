@@ -174,4 +174,34 @@ describe('Notizenschluessel', () => {
 
     localStorage.removeItem(`mss:messenger_siegel_aktiv:konto:${KONTO}`)
   })
+
+  it('versiegelt einen fremden Altschluessel (Konto 1) nie unter der Messenger-PIN eines anderen Kontos', async () => {
+    const { setzeInhaltsSchluessel } = await import('./lokaleVersiegelung')
+    const { altschluessel, getUserNotesKey } = await import('./notesCalendarCrypto')
+    const { importAesGcmRawKey } = await import('@msdis/shield/aead')
+
+    const konto1Roh = btoa(String.fromCharCode(...new Uint8Array(32).fill(4)))
+    localStorage.setItem('msm_e2ee_notes_key_1', konto1Roh)
+
+    // Konto 2 meldet sich an und hat eine aktive, entsperrte Messenger-PIN
+    setzeAngemeldetesKonto(2)
+    localStorage.setItem('mss:messenger_siegel_aktiv:konto:2', 'true')
+    const pin2Key = await importAesGcmRawKey(new Uint8Array(32).fill(8), ['encrypt', 'decrypt'])
+    setzeInhaltsSchluessel(pin2Key)
+
+    expect(await exportUserNotesKeyAsync(1)).toBe(konto1Roh)
+    expect(await altschluessel()).toBeTruthy()
+    // Konto 1s Eintrag darf weiterhin nicht mit Konto 2s PIN ueberschrieben sein
+    expect(localStorage.getItem('msm_e2ee_notes_key_1')).toBe(konto1Roh)
+
+    // Konto 1 meldet sich spaeter ohne eigene PIN an und kann seinen Schluessel weiter lesen
+    clearNotesKeyCache()
+    setzeInhaltsSchluessel(null)
+    setzeAngemeldetesKonto(1)
+    expect(await exportUserNotesKeyAsync(1)).toBe(konto1Roh)
+    expect(await getUserNotesKey(1)).toBeTruthy()
+
+    localStorage.removeItem('mss:messenger_siegel_aktiv:konto:2')
+    setzeAngemeldetesKonto(KONTO)
+  })
 })
