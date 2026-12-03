@@ -595,14 +595,7 @@ def oauth_callback(
             oauth_service.link_provider_to_user(db, provider, link_user, profile)
         except ValueError:
             return _redirect_profile_error("link_failed")
-        _audit(db, link_user.id, "oauth_user.linked", provider.id, f"slug={provider.slug}")
-
-        # Email via BackgroundTasks (reliable, runs after redirect response)
-        if EmailService.is_configured() and link_user.email_notifications:
-            background_tasks.add_task(
-                EmailService.send_oauth_linked_notification,
-                link_user.email, link_user.username, provider.name
-            )
+        _record_link_audit_and_notify(db, link_user, provider, background_tasks)
 
         resp = _redirect_profile_ok()
         _clear_oauth_state_cookie(resp)
@@ -610,6 +603,17 @@ def oauth_callback(
 
     # ── Login-Flow (anonym) ──
     return _handle_login_callback(db, provider, profile, payload, slug, background_tasks)
+
+
+def _record_link_audit_and_notify(
+    db: Session, user: User, provider: OAuthProvider, background_tasks: BackgroundTasks
+) -> None:
+    _audit(db, user.id, "oauth_user.linked", provider.id, f"slug={provider.slug}")
+    if EmailService.is_configured() and user.email_notifications:
+        background_tasks.add_task(
+            EmailService.send_oauth_linked_notification,
+            user.email, user.username, provider.name
+        )
 
 
 def _resolve_link_user(
@@ -644,6 +648,7 @@ def _resolve_link_user(
 def oauth_2fa(
     slug: str,
     body: dict,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
 ) -> Response:
     """Vervollstaendigt einen OAuth-Login, bei dem der User 2FA aktiv hat.
@@ -662,14 +667,16 @@ def oauth_2fa(
             passkey = PasskeyNachweis.model_validate(passkey_roh).model_dump()
         except ValidationError:
             raise HTTPException(status_code=400, detail="Ungueltige Anfrage")
-    completed = oauth_service.complete_2fa_challenge(
+    completed = oauth_service.complete_2fa_challenge_with_link(
         db, challenge, otp_code=otp_code, passkey=passkey
     )
     if completed is None:
         raise HTTPException(status_code=401, detail="Ungueltige oder abgelaufene Challenge / falscher Code")
-    user, provider = completed
+    user, provider, did_link = completed
     if provider.slug != slug:
         raise HTTPException(status_code=400, detail="Challenge-Provider stimmt nicht")
+    if did_link:
+        _record_link_audit_and_notify(db, user, provider, background_tasks)
     _audit(db, user.id, "oauth_login.2fa_success", provider.id, f"slug={provider.slug}")
     resp = _redirect_ok("/")
     _set_login_session(resp, db, user)
@@ -857,20 +864,24 @@ def _handle_login_callback(
         if result.user is None:
             return _redirect_login_error("oauth_link_invalid")
         user = result.user
+        if oauth_service.has_conflicting_link(db, provider.id, user.id, profile.subject):
+            return _redirect_login_error("oauth_link_failed")
+
+        post = oauth_service._post_resolve(user)  # type: ignore[attr-defined]
+        if post.action == "needs_2fa":
+            challenge = oauth_service.create_2fa_challenge(
+                db, user, provider, pending_link=profile
+            )
+            _audit(db, user.id, "oauth_login.2fa_required", provider.id, f"slug={provider.slug}")
+            return _redirect_oauth_2fa(slug, challenge)
+
         try:
             oauth_service.link_provider_to_user(db, provider, user, profile)
         except ValueError:
             return _redirect_login_error("oauth_link_failed")
-        _audit(db, user.id, "oauth_user.linked", provider.id, f"slug={provider.slug}")
+        _record_link_audit_and_notify(db, user, provider, background_tasks)
 
-        # Email-Benachrichtigung für Link (auch über Login-Flow) via BackgroundTasks
-        if EmailService.is_configured() and user.email_notifications:
-            background_tasks.add_task(
-                EmailService.send_oauth_linked_notification,
-                user.email, user.username, provider.name
-            )
-
-        result = oauth_service._post_resolve(user)  # type: ignore[attr-defined]
+        result = post
 
     if result.action == "needs_2fa" and result.user is not None:
         challenge = oauth_service.create_2fa_challenge(db, result.user, provider)

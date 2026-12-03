@@ -267,7 +267,7 @@ def test_stdio_wird_nur_fuer_desktop_angeboten_und_baut_auftrag(monkeypatch) -> 
     assert read_job["command"] == "npx"
     assert read_job["args"] == ["-y", "@discord/mcp-server"]
     assert read_job["env"] == {"MCP_AUTH_HEADER": "Bot secret-123", "MCP_AUTH_TOKEN": "secret-123"}
-    assert read_job["autonom"] is True
+    assert read_job["autonom"] is False
 
     write_job = ausfuehrung.stdio_auftrag_fuer_aufruf(
         None, SimpleNamespace(id=1), "mcp_11_send_msg", {"q": "hi"}

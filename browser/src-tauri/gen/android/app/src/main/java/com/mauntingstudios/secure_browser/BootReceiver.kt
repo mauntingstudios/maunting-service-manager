@@ -18,7 +18,7 @@ class BootReceiver : BroadcastReceiver() {
             "android.intent.action.QUICKBOOT_POWERON" == action ||
             Intent.ACTION_MY_PACKAGE_REPLACED == action
         ) {
-            Hintergrunddienst.nachNeustart(context)
+            runCatching { Hintergrunddienst.nachNeustart(context) }
         }
     }
 }

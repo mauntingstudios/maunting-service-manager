@@ -30,7 +30,13 @@ _log = logging.getLogger("msm.notes")
 NOTE_CIPHERTEXT_PREFIX = "sv-note-v1:"
 
 
-def _iso_utc(dt: datetime) -> str:
+class NotesConflictError(Exception):
+    """Wird geworfen, wenn expected_updated_at nicht mit dem aktuellen Stand uebereinstimmt."""
+
+
+def _iso_utc(dt: datetime | str) -> str:
+    if isinstance(dt, str):
+        dt = datetime.fromisoformat(dt.strip().replace("Z", "+00:00"))
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)
     return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -109,7 +115,7 @@ class NotesService:
         db: Session | None = None,
         klartexte: dict[tuple[str, str], str] | None = None,
     ) -> dict[str, Any]:
-        can_edit = (note.user_id == current_user.id) or current_user.is_owner
+        can_edit = note.user_id == current_user.id
         if note.note_type == "team" and note.team and note.team.owner_user_id == current_user.id:
             can_edit = True
 
@@ -242,7 +248,7 @@ class NotesService:
             raise ValueError(f"Notiz '{note_id_or_uid}' wurde nicht gefunden.")
 
         # Sichtbarkeitsprüfung
-        can_view = (note.user_id == user.id) or user.is_owner
+        can_view = note.user_id == user.id
         if note.note_type == "team" and note.team_id:
             user_teams = team_service.list_user_teams(db, user)
             if any(t.id == note.team_id for t in user_teams):
@@ -276,7 +282,7 @@ class NotesService:
         final_team_id = None
         if norm_type == "team" and team_id:
             user_teams = team_service.list_user_teams(db, user)
-            if not any(t.id == team_id for t in user_teams) and not user.is_owner:
+            if not any(t.id == team_id for t in user_teams):
                 raise ValueError(f"Sie sind kein Mitglied von Team {team_id}.")
             final_team_id = team_id
 
@@ -353,18 +359,25 @@ class NotesService:
         is_archived: bool | None = None,
         note_type: str | None = None,
         team_id: int | None = None,
+        expected_updated_at: datetime | None = None,
     ) -> dict[str, Any]:
         """Aktualisiert eine Notiz mit DIS-Verschluesselung."""
         note = cls._find_note(db, note_id_or_uid)
         if not note:
             raise ValueError(f"Notiz '{note_id_or_uid}' wurde nicht gefunden.")
 
-        can_edit = (note.user_id == user.id) or user.is_owner
+        can_edit = note.user_id == user.id
         if note.note_type == "team" and note.team and note.team.owner_user_id == user.id:
             can_edit = True
 
         if not can_edit:
             raise ValueError("Keine Berechtigung zur Bearbeitung dieser Notiz.")
+
+        if expected_updated_at is not None and note.updated_at is not None:
+            if _iso_utc(expected_updated_at) != _iso_utc(note.updated_at):
+                raise NotesConflictError(
+                    "Notiz wurde zwischenzeitlich auf einem anderen Gerät geändert."
+                )
 
         aad = _note_aad(note.user_id, note.note_uid)
 
@@ -402,10 +415,9 @@ class NotesService:
                 note.team_id = None
                 note.note_type = "personal"
             else:
-                if not user.is_owner:
-                    user_teams = team_service.list_user_teams(db, user)
-                    if not any(t.id == team_id for t in user_teams):
-                        raise ValueError(f"Sie sind kein Mitglied des Teams {team_id}.")
+                user_teams = team_service.list_user_teams(db, user)
+                if not any(t.id == team_id for t in user_teams):
+                    raise ValueError(f"Sie sind kein Mitglied des Teams {team_id}.")
                 note.team_id = team_id
                 note.note_type = "team"
 
@@ -434,7 +446,7 @@ class NotesService:
         if not note:
             raise ValueError(f"Notiz '{note_id_or_uid}' wurde nicht gefunden.")
 
-        can_delete = (note.user_id == user.id) or user.is_owner
+        can_delete = note.user_id == user.id
         if note.note_type == "team" and note.team and note.team.owner_user_id == user.id:
             can_delete = True
 
@@ -467,7 +479,7 @@ class NotesService:
         if not note:
             raise ValueError(f"Notiz '{note_id_or_uid}' wurde nicht gefunden.")
 
-        can_edit = (note.user_id == user.id) or user.is_owner
+        can_edit = note.user_id == user.id
         if note.note_type == "team" and note.team and note.team.owner_user_id == user.id:
             can_edit = True
 
@@ -495,16 +507,27 @@ class NotesService:
 
     @staticmethod
     def kontoschluessel_lesen(db: Session, user: User) -> dict[str, Any]:
-        """Der Kontoschluessel-Eintrag, frisch aus der Datenbank: Abdruck, Stand und Unterschrift."""
+        """Der Kontoschluessel-Eintrag, frisch aus der Datenbank: Abdruck, Stand, Unterschrift und optionaler Envelope."""
         zeile = db.execute(
             select(
                 User.notes_key_abdruck,
                 User.notes_key_stand,
                 User.notes_key_geraet,
                 User.notes_key_signatur,
+                User.notes_key_envelope,
+                User.notes_key_envelope_sig,
+                User.notes_key_envelope_device,
             ).where(User.id == user.id)
         ).one()
-        return {"abdruck": zeile[0], "stand": zeile[1] or 0, "geraet": zeile[2], "signatur": zeile[3]}
+        return {
+            "abdruck": zeile[0],
+            "stand": zeile[1] or 0,
+            "geraet": zeile[2],
+            "signatur": zeile[3],
+            "envelope": zeile[4],
+            "envelope_signature": zeile[5],
+            "envelope_signer_device_id": zeile[6],
+        }
 
     @staticmethod
     def kontoschluessel_daten(user_id: int, abdruck: str, stand: int, geraet: str) -> str:
@@ -519,7 +542,15 @@ class NotesService:
 
     @staticmethod
     def kontoschluessel_setzen(
-        db: Session, user: User, abdruck: str, stand: int, geraet: str, signatur: str
+        db: Session,
+        user: User,
+        abdruck: str,
+        stand: int,
+        geraet: str,
+        signatur: str,
+        *,
+        envelope: str | None = None,
+        envelope_signature: str | None = None,
     ) -> dict[str, Any]:
         """Setzt den Kontoschluessel-Eintrag als Stand ``stand`` — genau einer mehr als der geltende.
 
@@ -539,18 +570,20 @@ class NotesService:
             if stand == 1
             else User.notes_key_stand == stand - 1
         )
+        updates: dict[Any, Any] = {
+            User.notes_key_abdruck: abdruck,
+            User.notes_key_stand: stand,
+            User.notes_key_geraet: geraet,
+            User.notes_key_signatur: signatur,
+        }
+        if envelope is not None:
+            updates[User.notes_key_envelope] = envelope
+            updates[User.notes_key_envelope_sig] = (envelope_signature or "").strip() or None
+            updates[User.notes_key_envelope_device] = geraet
         geaendert = (
             db.query(User)
             .filter(User.id == user.id, bisher)
-            .update(
-                {
-                    User.notes_key_abdruck: abdruck,
-                    User.notes_key_stand: stand,
-                    User.notes_key_geraet: geraet,
-                    User.notes_key_signatur: signatur,
-                },
-                synchronize_session=False,
-            )
+            .update(updates, synchronize_session=False)
         )
         db.commit()
         if geaendert:
@@ -609,7 +642,7 @@ class NotesService:
         if not note:
             raise ValueError(f"Notiz '{note_id_or_uid}' wurde nicht gefunden.")
 
-        can_edit = (note.user_id == user.id) or user.is_owner
+        can_edit = note.user_id == user.id
         if note.note_type == "team" and note.team and note.team.owner_user_id == user.id:
             can_edit = True
 

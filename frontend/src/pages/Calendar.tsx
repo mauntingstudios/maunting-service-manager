@@ -76,6 +76,7 @@ export interface CalendarEventItem {
   creator_name?: string | null
   user_id?: number
   can_edit?: boolean
+  updated_at?: string
 }
 
 /**

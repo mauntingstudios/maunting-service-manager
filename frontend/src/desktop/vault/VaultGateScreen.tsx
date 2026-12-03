@@ -14,7 +14,17 @@ import {
   Unlock,
 } from 'lucide-react'
 import type { TeamDetail } from '@/api/teams'
-import { Button, Checkbox, Input, PasswordInput } from '@maunting/ui'
+import {
+  Button,
+  Checkbox,
+  Dialog,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  Input,
+  PasswordInput,
+} from '@maunting/ui'
 import { toast } from '@/stores/toastStore'
 import { MASTER_PASSWORT_MINDESTLAENGE } from './vaultCrypto'
 import { TresorZuruecksetzen } from './TresorZuruecksetzen'
@@ -45,6 +55,8 @@ export interface VaultGateScreenProps {
   teamUnlock: (teamId: number) => Promise<boolean>
   teamLoadStatus: (teamId: number) => Promise<unknown>
   teamNeedsSlot: boolean
+  teamAnchorConflictFingerprint?: string | null
+  onTeamConfirmAnchor?: (teamId: number) => Promise<boolean>
   isBiometricsEnabled: boolean
   isBiometricsSupported: boolean
   isDeviceAuthorized: boolean
@@ -78,6 +90,8 @@ export function VaultGateScreen({
   teamUnlock,
   teamLoadStatus,
   teamNeedsSlot,
+  teamAnchorConflictFingerprint,
+  onTeamConfirmAnchor,
   isBiometricsEnabled,
   isBiometricsSupported,
   isDeviceAuthorized,
@@ -92,6 +106,7 @@ export function VaultGateScreen({
   const [cardAuthorizeTrigger, setCardAuthorizeTrigger] = useState(false)
   const [skipHintSetup, setSkipHintSetup] = useState(false)
   const [zuruecksetzen, setZuruecksetzen] = useState(false)
+  const [anchorDialogOpen, setAnchorDialogOpen] = useState(false)
   const [masterPasswordInput, setMasterPasswordInput] = useState('')
   const [confirmPasswordInput, setConfirmPasswordInput] = useState('')
   const [hintInput, setHintInput] = useState('')
@@ -528,6 +543,64 @@ export function VaultGateScreen({
                 {unlockError && (
                   <div className="w-full rounded-xl bg-status-destructive/15 border border-status-destructive/30 p-2.5 text-xs text-status-destructive text-center">
                     {unlockError}
+                  </div>
+                )}
+
+                {isTeam && team?.id && teamAnchorConflictFingerprint && onTeamConfirmAnchor && (
+                  <div className="w-full rounded-xl border border-status-warning/40 bg-status-warning/10 p-3 space-y-2.5 text-center">
+                    <p className="text-xs font-mono font-semibold text-on-surface">
+                      {t('teams.vaultFingerprint', { fp: teamAnchorConflictFingerprint })}
+                    </p>
+                    <p className="text-xs text-on-surface-variant leading-relaxed">
+                      {t('teams.vaultAnkerKonfliktHinweis')}
+                    </p>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="secondary"
+                      disabled={teamBusy}
+                      onClick={() => setAnchorDialogOpen(true)}
+                    >
+                      {t('teams.vaultAnkerNeuBestaetigen')}
+                    </Button>
+                    <Dialog open={anchorDialogOpen} onOpenChange={setAnchorDialogOpen}>
+                      <DialogContent className="max-w-sm">
+                        <DialogHeader className="px-5 py-4">
+                          <DialogTitle className="text-sm">{t('teams.vaultAnkerNeuBestaetigenTitel')}</DialogTitle>
+                        </DialogHeader>
+                        <div className="space-y-3 px-5 pb-2 text-xs text-on-surface-variant">
+                          <p className="leading-relaxed">{t('teams.vaultAnkerNeuBestaetigenHinweis')}</p>
+                          <div className="rounded-lg border border-outline-variant/30 bg-surface-container-high px-3 py-2 text-center font-mono font-semibold text-on-surface">
+                            {t('teams.vaultFingerprint', { fp: teamAnchorConflictFingerprint })}
+                          </div>
+                        </div>
+                        <DialogFooter className="gap-2 px-5 py-4">
+                          <Button type="button" variant="ghost" size="sm" disabled={teamBusy} onClick={() => setAnchorDialogOpen(false)}>
+                            {t('common.cancel')}
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            disabled={teamBusy}
+                            onClick={async () => {
+                              if (teamBusy) return
+                              onTeamBusyChange(true)
+                              try {
+                                const ok = await onTeamConfirmAnchor(team.id)
+                                setAnchorDialogOpen(false)
+                                if (ok) {
+                                  toast.success(t('mss.vault.entsperrt'))
+                                }
+                              } finally {
+                                onTeamBusyChange(false)
+                              }
+                            }}
+                          >
+                            {t('teams.vaultAnkerNeuBestaetigenKnopf')}
+                          </Button>
+                        </DialogFooter>
+                      </DialogContent>
+                    </Dialog>
                   </div>
                 )}
 

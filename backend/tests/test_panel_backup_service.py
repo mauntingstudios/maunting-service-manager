@@ -271,14 +271,14 @@ class TestPanelBackupS3Upload:
             with patch.object(pbs, "_dump_database", return_value=_FAKE_DUMP):
                 backup = pbs.create_panel_backup(db)
 
-            # Lokales Backup existiert
+            # Lokales .enc-Backup existiert (Passwort gesetzt -> encrypted True)
             assert os.path.exists(backup.local_path)
-            # S3-Fehler: s3_key None, encrypted False
+            assert backup.local_path.endswith(".enc")
             assert backup.s3_key is None
-            assert backup.encrypted is False
+            assert backup.encrypted is True
 
     def test_dis_failure_does_not_block_local(self, db, tmp_path, monkeypatch):
-        """VAL-PANEL-BACKUP-008: DIS-Fehler blockiert nicht lokales Backup."""
+        """VAL-FIX-001: DIS-Fehler schlaegt fail-closed fehl (kein Plaintext-Backup)."""
         _prepare_dirs(tmp_path, monkeypatch)
         _write_config_files(tmp_path / "config", [".env"])
         _setup_s3_config()
@@ -286,16 +286,16 @@ class TestPanelBackupS3Upload:
 
         with mock_aws():
             _create_moto_bucket()
-            # DIS init_key schlaegt fehl
             from services.backup_crypto_service import BackupCryptoError
             with patch("services.backup_crypto_service.BackupCryptoService.init_key",
                        side_effect=BackupCryptoError("DIS down")):
                 with patch.object(pbs, "_dump_database", return_value=_FAKE_DUMP):
-                    backup = pbs.create_panel_backup(db)
+                    with pytest.raises(RuntimeError, match="Verschluesselung fehlgeschlagen"):
+                        pbs.create_panel_backup(db)
 
-            assert os.path.exists(backup.local_path)
-            assert backup.s3_key is None
-            assert backup.encrypted is False
+        backup_dir = tmp_path / "backups"
+        assert list(backup_dir.glob("*.tar.gz")) == []
+        assert list(backup_dir.glob("*.enc")) == []
 
     def test_no_s3_upload_when_not_configured(self, db, tmp_path, monkeypatch):
         """S3 nicht konfiguriert: nur lokales Backup."""
@@ -546,7 +546,7 @@ class TestPanelBackupRouter:
 
         assert resp.status_code == 201, resp.text
         data = resp.json()
-        assert data["encrypted"] is False
+        assert data["encrypted"] is True
 
 
 # ── No-Secrets in Logs ───────────────────────────────────────────────────
@@ -573,3 +573,50 @@ class TestPanelBackupNoSecrets:
         assert TEST_ACCESS_KEY not in log_text
         assert TEST_SECRET_KEY not in log_text
         assert TEST_PASSWORD not in log_text
+
+
+class TestPanelBackupSecurityRegression:
+    """Negative Tests fuer Restore-Skript-Quoting, Config-Whitelist und .enc-Flag."""
+
+    def test_generate_restore_script_quotes_paths_and_filters_config_list(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(pbs, "_get_backup_dir", lambda: str(tmp_path / "backups"))
+        monkeypatch.setattr(pbs, "_get_config_dir", lambda: "/opt/msm/bad dir 'test'")
+        script_path = pbs._generate_restore_script(
+            backup_id=7,
+            archive_path="/tmp/bad $(id); path.enc",
+            db_type="postgresql",
+            config_list=[
+                ".env",
+                "dis-sidecar/.env",
+                "../../etc/passwd",
+                ".env; rm -rf /",
+                "unknown.sh",
+            ],
+            timestamp="20261202_000000",
+            is_encrypted=True,
+        )
+        script = Path(script_path).read_text(encoding="utf-8")
+        assert "ARCHIVE_PATH='/tmp/bad $(id); path.enc'" in script
+        assert "CONFIG_DIR='/opt/msm/bad dir '\"'\"'test'\"'\"''" in script
+        assert 'cp "$RESTORE_DIR/configs/.env" "$CONFIG_DIR/.env"' in script
+        assert 'cp "$RESTORE_DIR/configs/dis-sidecar/.env" "$CONFIG_DIR/dis-sidecar/.env"' in script
+        assert "../../etc/passwd" not in script
+        assert ".env; rm -rf /" not in script
+        assert "unknown.sh" not in script
+
+    def test_encrypted_flag_set_when_local_enc_archive_created(self, db, tmp_path, monkeypatch):
+        from services.backup_config_service import BackupConfigService
+
+        config_dir, _ = _prepare_dirs(tmp_path, monkeypatch)
+        _write_config_files(config_dir, [".env"])
+
+        def _fake_encrypt(tar_path: str, enc_path: str) -> None:
+            Path(enc_path).write_bytes(b"ENC")
+
+        monkeypatch.setattr(BackupConfigService, "is_backup_password_set", staticmethod(lambda: True))
+        monkeypatch.setattr(pbs, "_encrypt_panel_local_backup", _fake_encrypt)
+        with patch.object(pbs, "_dump_database", return_value=_FAKE_DUMP):
+            backup = pbs.create_panel_backup(db)
+
+        assert backup.local_path.endswith(".enc")
+        assert backup.encrypted is True

@@ -22,6 +22,7 @@ import {
   type E2eeAccountItem,
 } from '@/api/social'
 import { angemeldetesKonto } from '@/lib/angemeldetesKonto'
+import { still } from '@/lib/still'
 
 export class KontoSchluesselFehltError extends Error {
   constructor() {
@@ -49,14 +50,67 @@ interface KontoBundle {
 const accountCache = new Map<number, { item: E2eeAccountItem; at: number }>()
 const ACCOUNT_CACHE_MS = 5 * 60_000
 const laufendeSicherstellungen = new Map<number, Promise<EigenesGeraet>>()
+const ACCOUNT_TOFU_PREFIX = 'msm_e2ee_account_tofu_'
+const geaenderteKontoKeys = new Set<number>()
+const kontoWechselListeners = new Set<(userId: number) => void>()
 
 function statusVon(fehler: unknown): number | null {
   const status = (fehler as { status?: unknown } | null)?.status
   return typeof status === 'number' ? status : null
 }
 
+function bundleAad(userId: number, targetDeviceId: string): string {
+  return `msm:account-bundle:v1:${userId}:${targetDeviceId}`
+}
+
+function pinSchluessel(userId: number): string {
+  const eigenes = angemeldetesKonto()
+  return `${ACCOUNT_TOFU_PREFIX}${eigenes ?? 'anon'}:${userId}`
+}
+
+function pruefeUndMerkeAccountTofu(item: E2eeAccountItem): void {
+  const fingerabdruck = `${item.public_key}|${item.signing_public_key}`
+  try {
+    if (typeof localStorage === 'undefined') return
+    const key = pinSchluessel(item.user_id)
+    const gespeichert = localStorage.getItem(key)
+    if (!gespeichert) {
+      localStorage.setItem(key, fingerabdruck)
+      return
+    }
+    if (gespeichert !== fingerabdruck) {
+      geaenderteKontoKeys.add(item.user_id)
+      for (const listener of kontoWechselListeners) {
+        try { listener(item.user_id) } catch (err) { still(err, 'accountKeys.tofuListener') }
+      }
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('msm:e2ee-account-key-changed', { detail: { userId: item.user_id } }))
+      }
+    }
+  } catch (err) { still(err, 'accountKeys.tofuCheck') }
+}
+
+export function onKontoKeyWechsel(listener: (userId: number) => void): () => void {
+  kontoWechselListeners.add(listener)
+  return () => { kontoWechselListeners.delete(listener) }
+}
+
+export function istKontoKeyGeaendert(userId: number): boolean {
+  return geaenderteKontoKeys.has(userId)
+}
+
+export function bestaetigeKontoKey(item: E2eeAccountItem): void {
+  geaenderteKontoKeys.delete(item.user_id)
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(pinSchluessel(item.user_id), `${item.public_key}|${item.signing_public_key}`)
+    }
+  } catch (err) { still(err, 'accountKeys.tofuConfirm') }
+}
+
 export function leereKontoCache(): void {
   accountCache.clear()
+  geaenderteKontoKeys.clear()
 }
 
 async function bundleAus(geraet: EigenesGeraet): Promise<KontoBundle> {
@@ -69,8 +123,8 @@ async function bundleAus(geraet: EigenesGeraet): Promise<KontoBundle> {
   let notesKey: string | undefined
   try {
     if (konto) {
-      const { exportUserNotesKey } = await import('./notesCalendarCrypto')
-      notesKey = exportUserNotesKey(Number(konto)) ?? undefined
+      const { exportUserNotesKeyAsync } = await import('./notesCalendarCrypto')
+      notesKey = (await exportUserNotesKeyAsync(Number(konto))) ?? undefined
     }
   } catch {
     // Ohne Notizenschluessel reist der Bund ohne ihn; das Geraet fragt spaeter.
@@ -84,11 +138,41 @@ async function bundleAus(geraet: EigenesGeraet): Promise<KontoBundle> {
   }
 }
 
-async function holeBundleVomServer(geraet: EigenesGeraet): Promise<EigenesGeraet> {
+async function verpackeUndSigniereBundle(
+  geraet: EigenesGeraet,
+  kontoId: number,
+  zielDeviceId: string,
+  zielPublicKey: string,
+): Promise<{ bundle: KontoBundle; verschluesselt: string; bundleSignature: string }> {
+  if (!geraet.kontoPaar || !geraet.kontoSignaturPaar) {
+    throw new KontoSchluesselNichtUebertragenError()
+  }
+  const bundle = await bundleAus(geraet)
+  const klartext = JSON.stringify(bundle)
+  const extraAad = bundleAad(kontoId, zielDeviceId)
+  const bundleSignature = await signiere(
+    `${extraAad}:${klartext}`,
+    geraet.kontoSignaturPaar.privateKeyJwk,
+  )
+  const verschluesselt = await encryptE2eeHybrid(klartext, zielPublicKey, undefined, extraAad)
+  return { bundle, verschluesselt, bundleSignature }
+}
+
+async function holeBundleVomServer(
+  geraet: EigenesGeraet,
+  erwartetesKonto?: E2eeAccountItem,
+): Promise<EigenesGeraet> {
   // Das Konto vor dem Netzabruf festhalten. Nach jedem await kann ein anderes
   // Konto angemeldet sein; dann gehoert dieser Bund nicht mehr hierher.
   const konto = Number(angemeldetesKonto())
   if (!Number.isFinite(konto) || konto <= 0) throw new KontoSchluesselFehltError()
+  const kontoIdentitaet = erwartetesKonto ?? (await getE2eeAccount(konto))
+  if (kontoIdentitaet.user_id !== konto) {
+    throw new KontoSchluesselNichtUebertragenError()
+  }
+  if (!erwartetesKonto) {
+    pruefeUndMerkeAccountTofu(kontoIdentitaet)
+  }
   let antwort
   try {
     antwort = await getOwnE2eeAccountBundle(geraet.kennung)
@@ -96,7 +180,19 @@ async function holeBundleVomServer(geraet: EigenesGeraet): Promise<EigenesGeraet
     if (statusVon(fehler) === 404) throw new KontoSchluesselNichtUebertragenError()
     throw fehler
   }
-  const klartext = await decryptE2eeHybrid(antwort.encrypted_bundle, geraet.paar.privateKeyJwk)
+  const extraAad = bundleAad(konto, geraet.kennung)
+  const fremdTransfer = Boolean(antwort.sender_device_id && antwort.sender_device_id !== geraet.kennung)
+  let klartext: string
+  let mitExtraAad = false
+  try {
+    klartext = await decryptE2eeHybrid(antwort.encrypted_bundle, geraet.paar.privateKeyJwk, extraAad)
+    mitExtraAad = true
+  } catch (err) {
+    // Signierte Pakete oder Transfers von einem Geschwistergeraet duerfen nicht
+    // still auf den unsignierten Legacy-Pfad ohne AAD zurueckfallen.
+    if (antwort.bundle_signature || fremdTransfer) throw err
+    klartext = await decryptE2eeHybrid(antwort.encrypted_bundle, geraet.paar.privateKeyJwk)
+  }
   const bundle = JSON.parse(klartext) as KontoBundle
   if (
     typeof bundle.publicKeyJwk !== 'string' ||
@@ -105,6 +201,27 @@ async function holeBundleVomServer(geraet: EigenesGeraet): Promise<EigenesGeraet
     typeof bundle.signingPrivateKeyJwk !== 'string'
   ) {
     throw new KontoSchluesselNichtUebertragenError()
+  }
+  if (
+    bundle.publicKeyJwk !== kontoIdentitaet.public_key ||
+    bundle.signingPublicKeyJwk !== kontoIdentitaet.signing_public_key
+  ) {
+    throw new KontoSchluesselNichtUebertragenError()
+  }
+  // v2-Bundles (extraAad) und Geschwister-Transfers muessen immer gueltig durch
+  // den Vertrauensanker (`kontoIdentitaet.signing_public_key`) signiert sein.
+  if (mitExtraAad || Boolean(antwort.bundle_signature) || fremdTransfer) {
+    if (!antwort.bundle_signature) {
+      throw new KontoSchluesselNichtUebertragenError()
+    }
+    const gueltig = await pruefe(
+      `${extraAad}:${klartext}`,
+      antwort.bundle_signature,
+      kontoIdentitaet.signing_public_key,
+    )
+    if (!gueltig) {
+      throw new KontoSchluesselNichtUebertragenError()
+    }
   }
   if (Number(angemeldetesKonto()) !== konto) {
     throw new KontoSchluesselNichtUebertragenError()
@@ -148,9 +265,10 @@ async function veroeffentlicheNeueKontoIdentitaet(
   const kontoSignatur = await erzeugeSignaturPaar()
   verlangeSelbesKonto(kontoId)
   const mitKonto = await speichereKontoPaar(kontoId, kontoPaar, kontoSignatur)
-  const bundle = await bundleAus(mitKonto)
-  const verschluesselt = await encryptE2eeHybrid(
-    JSON.stringify(bundle),
+  const { bundle, verschluesselt, bundleSignature } = await verpackeUndSigniereBundle(
+    mitKonto,
+    kontoId,
+    mitKonto.kennung,
     mitKonto.paar.publicKeyJwk,
   )
   verlangeSelbesKonto(kontoId)
@@ -159,13 +277,16 @@ async function veroeffentlicheNeueKontoIdentitaet(
     public_key: bundle.publicKeyJwk,
     signing_public_key: bundle.signingPublicKeyJwk,
     encrypted_bundle: verschluesselt,
+    bundle_signature: bundleSignature,
   })
+  const accountItem = {
+    user_id: kontoId,
+    public_key: bundle.publicKeyJwk,
+    signing_public_key: bundle.signingPublicKeyJwk,
+  }
+  pruefeUndMerkeAccountTofu(accountItem)
   accountCache.set(kontoId, {
-    item: {
-      user_id: kontoId,
-      public_key: bundle.publicKeyJwk,
-      signing_public_key: bundle.signingPublicKeyJwk,
-    },
+    item: accountItem,
     at: Date.now(),
   })
   verlangeSelbesKonto(kontoId)
@@ -190,9 +311,10 @@ async function tuSicherstellen(kontoId: number): Promise<EigenesGeraet> {
   // Gerät aktuell halten (nach einer Neuinstallation kann er fehlen).
   if (geraet.kontoPaar && geraet.kontoSignaturPaar) {
     try {
-      const bundle = await bundleAus(geraet)
-      const verschluesselt = await encryptE2eeHybrid(
-        JSON.stringify(bundle),
+      const { bundle, verschluesselt, bundleSignature } = await verpackeUndSigniereBundle(
+        geraet,
+        kontoId,
+        geraet.kennung,
         geraet.paar.publicKeyJwk,
       )
       verlangeSelbesKonto(kontoId)
@@ -201,15 +323,15 @@ async function tuSicherstellen(kontoId: number): Promise<EigenesGeraet> {
         public_key: bundle.publicKeyJwk,
         signing_public_key: bundle.signingPublicKeyJwk,
         encrypted_bundle: verschluesselt,
+        bundle_signature: bundleSignature,
       })
     } catch (fehler) {
       const status = statusVon(fehler)
-      if (status === 403) throw new KontoSchluesselNichtUebertragenError()
-      // 409 heißt: der Server hat eine andere Konto-Identitaet. Dann gilt
-      // seine, und dieses Gerät muss den Bund von einem Geschwister holen.
-      if (status !== 409) throw fehler
-      verlangeSelbesKonto(kontoId)
-      geraet = await holeBundleVomServer(geraet)
+      if (status === 403 || status === 409) {
+        // Bestehendes lokales Konto-Schluesselpaar nie still durch 409 vom Server ueberschreiben.
+        throw new KontoSchluesselNichtUebertragenError()
+      }
+      throw fehler
     }
     accountCache.clear()
     verlangeSelbesKonto(kontoId)
@@ -225,7 +347,8 @@ async function tuSicherstellen(kontoId: number): Promise<EigenesGeraet> {
   }
   verlangeSelbesKonto(kontoId)
   if (vorhanden) {
-    geraet = await holeBundleVomServer(geraet)
+    pruefeUndMerkeAccountTofu(vorhanden)
+    geraet = await holeBundleVomServer(geraet, vorhanden)
     accountCache.set(kontoId, { item: vorhanden, at: Date.now() })
     verlangeSelbesKonto(kontoId)
     return geraet
@@ -266,6 +389,7 @@ export async function kontoOeffentlich(userId: number): Promise<E2eeAccountItem>
   const cached = accountCache.get(userId)
   if (cached && jetzt - cached.at < ACCOUNT_CACHE_MS) return cached.item
   const item = await getE2eeAccount(userId)
+  pruefeUndMerkeAccountTofu(item)
   accountCache.set(userId, { item, at: jetzt })
   return item
 }
@@ -284,6 +408,7 @@ export async function kontoOeffentlichViele(userIds: number[]): Promise<Map<numb
   if (fehlend.length > 0) {
     const { accounts } = await lookupE2eeAccounts(fehlend)
     for (const account of accounts) {
+      pruefeUndMerkeAccountTofu(account)
       accountCache.set(account.user_id, { item: account, at: jetzt })
       out.set(account.user_id, account)
     }
@@ -323,10 +448,16 @@ export async function sendeKontoSchluesselAnGeraet(geraet: {
   public_key: string
 }): Promise<void> {
   const meins = await ensureAccountKeys()
-  const bundle = await bundleAus(meins)
-  const verschluesselt = await encryptE2eeHybrid(JSON.stringify(bundle), geraet.public_key)
+  const konto = angemeldetesKonto()
+  if (!konto) throw new KontoSchluesselFehltError()
+  const { verschluesselt, bundleSignature } = await verpackeUndSigniereBundle(
+    meins,
+    konto,
+    geraet.device_id,
+    geraet.public_key,
+  )
   try {
-    await transferE2eeAccountBundle(geraet.device_id, verschluesselt, meins.kennung)
+    await transferE2eeAccountBundle(geraet.device_id, verschluesselt, meins.kennung, bundleSignature)
   } catch (fehler) {
     // 409 heißt: das Ziel hat den Bund schon. Das ist ein Erfolg, kein Fehler.
     if (statusVon(fehler) === 409) return

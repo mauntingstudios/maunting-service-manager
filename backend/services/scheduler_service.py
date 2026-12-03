@@ -1506,6 +1506,111 @@ def _ensure_singra_dev_idle_job() -> None:
     )
 
 
+def _run_shop_reconcile_sync() -> None:
+    from database import SessionLocal
+    from sqlalchemy import or_
+    from models import ShopEntitlement, ShopInvoice, ShopOrder, User
+    from services import shop_reconciliation_service
+
+    db = SessionLocal()
+    try:
+        owner = (
+            db.query(User.id)
+            .filter(User.is_owner.is_(True), User.is_active.is_(True))
+            .order_by(User.id.asc())
+            .first()
+        )
+        if owner is None:
+            return
+        has_work = (
+            db.query(ShopOrder.id)
+            .filter(
+                ShopOrder.status == "pending_payment",
+                ShopOrder.payment_provider == "stripe",
+                ShopOrder.payment_reference.like("cs_%"),
+            )
+            .first()
+            is not None
+            or db.query(ShopOrder.id)
+            .filter(
+                ShopOrder.status == "paid",
+                ~db.query(ShopInvoice.id)
+                .filter(
+                    ShopInvoice.order_id == ShopOrder.id,
+                    ShopInvoice.type == "invoice",
+                )
+                .exists(),
+            )
+            .first()
+            is not None
+            or db.query(ShopOrder.id)
+            .filter(
+                ShopOrder.status == "paid",
+                ShopOrder.extend_subscription_id.is_(None),
+                ~db.query(ShopEntitlement.id)
+                .filter(ShopEntitlement.order_id == ShopOrder.id)
+                .exists(),
+            )
+            .first()
+            is not None
+            or db.query(ShopEntitlement.id)
+            .filter(
+                or_(
+                    ShopEntitlement.provisioning_status.is_(None),
+                    ShopEntitlement.provisioning_status != "purged",
+                ),
+                or_(
+                    (ShopEntitlement.status == "active")
+                    & or_(
+                        ShopEntitlement.provisioning_status.is_(None),
+                        ShopEntitlement.provisioning_status.in_(
+                            ("pending", "failed", "suspended", "revoked")
+                        ),
+                    ),
+                    ShopEntitlement.status.in_(("suspended", "revoked"))
+                    & (
+                        ShopEntitlement.provisioning_status.is_(None)
+                        | (ShopEntitlement.provisioning_status != ShopEntitlement.status)
+                    ),
+                ),
+            )
+            .first()
+            is not None
+        )
+        if not has_work:
+            return
+        shop_reconciliation_service.reconcile_shop(
+            db, actor_user_id=int(owner[0]), check_stripe=True, retry_failed_entitlements=True
+        )
+    except Exception as exc:
+        db.rollback()
+        logger.warning("Shop-Reconcile-Job fehlgeschlagen: %s", type(exc).__name__)
+    finally:
+        db.close()
+
+
+async def _shop_reconcile_task() -> None:
+    await asyncio.to_thread(_run_shop_reconcile_sync)
+
+
+def _ensure_shop_reconcile_job() -> None:
+    scheduler = get_scheduler()
+    job_id = "global_shop_reconcile"
+    try:
+        scheduler.remove_job(job_id)
+    except Exception:
+        pass
+    scheduler.add_job(
+        func=_shop_reconcile_task,
+        trigger=IntervalTrigger(seconds=300),
+        id=job_id,
+        name="Shop-Abgleich (offene Sessions und fehlgeschlagene Entitlements)",
+        replace_existing=True,
+        max_instances=1,
+        coalesce=True,
+    )
+
+
 def init_server_schedules(db):
     """Initialize schedules for all servers on startup."""
     from models import Server
@@ -1521,6 +1626,7 @@ def init_server_schedules(db):
     _ensure_calendar_reminder_job()
     _ensure_e2ee_envelope_cleanup_job()
     _ensure_singra_dev_idle_job()
+    _ensure_shop_reconcile_job()
 
     servers = db.query(Server).all()
     for server in servers:

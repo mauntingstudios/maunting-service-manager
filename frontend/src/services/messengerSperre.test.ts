@@ -489,5 +489,94 @@ describe('messengerSperre', () => {
       },
       FRIST,
     )
+
+    it(
+      'lässt das Gerätegeheimnis liegen, wenn beim Abschalten ein OS-v2-Gerätesiegel existiert',
+      async () => {
+        let imFach: Uint8Array | null = null
+        fach.schluesselfachVerfuegbar.mockResolvedValue(true)
+        fach.geraeteGeheimnis.mockImplementation(async (erzeugen?: boolean) => {
+          if (!imFach && erzeugen) imFach = new Uint8Array(32).fill(9)
+          return imFach ? imFach.slice() : null
+        })
+        fach.vergissGeraeteGeheimnis.mockImplementation(async () => {
+          imFach = null
+        })
+        const sperre = () => useMessengerSperre.getState()
+
+        await sperre().einrichten(PIN)
+        // Simuliert, dass während abschalten() stelleBestandUm() die Gerätezeile auf v: 2
+        // über das OS-Keystore-Gerätesiegel versiegelt hat.
+        umstellung.geraet.mockImplementationOnce(async () => {
+          const { versiegleGeraeteZeile } = await import('./lokaleVersiegelung')
+          await versiegleGeraeteZeile(1, { id: 'konto:1', privateKeyJwk: '{"d":"k"}' }, ['id'], 'msm-geraet:konto:1')
+          return true
+        })
+
+        await sperre().abschalten(PIN)
+        expect(fach.vergissGeraeteGeheimnis).not.toHaveBeenCalled()
+        expect(imFach).not.toBeNull()
+      },
+      FRIST,
+    )
+
+    it(
+      'behält das OS-Gerätegeheimnis bei v2 (warmer Cache) -> PIN einrichten -> PIN abschalten in derselben Sitzung',
+      async () => {
+        let imFach: Uint8Array | null = null
+        fach.schluesselfachVerfuegbar.mockResolvedValue(true)
+        fach.geraeteGeheimnis.mockImplementation(async (erzeugen?: boolean) => {
+          if (!imFach && erzeugen) imFach = new Uint8Array(32).fill(7)
+          return imFach ? imFach.slice() : null
+        })
+        fach.vergissGeraeteGeheimnis.mockImplementation(async () => {
+          imFach = null
+        })
+        const { versiegleGeraeteZeile } = await import('./lokaleVersiegelung')
+        const geraet = { id: 'konto:1', privateKeyJwk: '{"d":"k"}' }
+        await versiegleGeraeteZeile(1, geraet, ['id'], 'msm-geraet:konto:1')
+
+        const sperre = () => useMessengerSperre.getState()
+        umstellung.geraet.mockImplementation(async () => {
+          await versiegleGeraeteZeile(1, geraet, ['id'], 'msm-geraet:konto:1')
+          return true
+        })
+
+        await sperre().einrichten(PIN)
+        await sperre().abschalten(PIN)
+        expect(fach.vergissGeraeteGeheimnis).not.toHaveBeenCalled()
+        expect(imFach).not.toBeNull()
+      },
+      FRIST,
+    )
+
+    it(
+      'wirft bei falschem PIN beim Abschalten ohne Änderungen und löscht das Gerätegeheimnis wenn kein v2-Siegel existiert',
+      async () => {
+        let imFach: Uint8Array | null = null
+        fach.schluesselfachVerfuegbar.mockResolvedValue(true)
+        fach.geraeteGeheimnis.mockImplementation(async (erzeugen?: boolean) => {
+          if (!imFach && erzeugen) imFach = new Uint8Array(32).fill(5)
+          return imFach ? imFach.slice() : null
+        })
+        fach.vergissGeraeteGeheimnis.mockImplementation(async () => {
+          imFach = null
+        })
+        umstellung.geraet.mockResolvedValue(true)
+        const sperre = () => useMessengerSperre.getState()
+
+        await sperre().einrichten(PIN)
+        await expect(sperre().abschalten('falscher-pin')).rejects.toThrow()
+        expect(siegelAktiv()).toBe(true)
+        expect(fach.vergissGeraeteGeheimnis).not.toHaveBeenCalled()
+
+        // Ohne OS-v2-Siegel wird beim richtigen Abschalten auch vergissGeraeteGeheimnis aufgerufen
+        await sperre().abschalten(PIN)
+        expect(siegelAktiv()).toBe(false)
+        expect(fach.vergissGeraeteGeheimnis).toHaveBeenCalledTimes(1)
+        expect(imFach).toBeNull()
+      },
+      FRIST,
+    )
   })
 })

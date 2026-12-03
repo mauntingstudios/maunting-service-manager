@@ -1,10 +1,13 @@
 import hashlib
+import hmac
 import secrets
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy.orm import Session
 
 from models import EmailVerification
+
+MAX_VERIFICATION_ATTEMPTS = 5
 
 
 class EmailVerificationService:
@@ -61,36 +64,76 @@ class EmailVerificationService:
             EmailVerification.email_hash == email_h,
             EmailVerification.purpose.in_(purposes),
             EmailVerification.verified == False,
+            EmailVerification.attempts < MAX_VERIFICATION_ATTEMPTS,
             EmailVerification.expires_at > datetime.now(timezone.utc),
         ).first() is not None
 
     @staticmethod
     def verify_code_for_purposes(db: Session, email: str, purposes: list[str], code: str) -> bool:
-        """Prueft einen Code gegen mehrere erlaubte Zwecke."""
-        for purpose in purposes:
-            if EmailVerificationService.verify_code(db, email, purpose, code):
-                return True
-        return False
+        """Prueft einen Code atomar mit Fehlversuchslimit ueber einen oder mehrere Zwecke."""
+        if not purposes:
+            return False
+        now = datetime.now(timezone.utc)
+        code_hash = EmailVerificationService._hash_code(code)
+        email_h = EmailVerificationService._email_hash(email)
+
+        rows = (
+            db.query(EmailVerification)
+            .filter(
+                EmailVerification.email_hash == email_h,
+                EmailVerification.purpose.in_(purposes),
+                EmailVerification.verified == False,
+                EmailVerification.attempts < MAX_VERIFICATION_ATTEMPTS,
+                EmailVerification.expires_at > now,
+            )
+            .order_by(EmailVerification.created_at.desc(), EmailVerification.id.desc())
+            .all()
+        )
+        if not rows:
+            return False
+
+        # Erst atomar einen Versuch auf dem aktiven Datensatz belegen (Schutz gegen Parallel-Bruteforce).
+        target = rows[0]
+        claimed = (
+            db.query(EmailVerification)
+            .filter(
+                EmailVerification.id == target.id,
+                EmailVerification.verified == False,
+                EmailVerification.attempts < MAX_VERIFICATION_ATTEMPTS,
+                EmailVerification.expires_at > now,
+            )
+            .update({EmailVerification.attempts: EmailVerification.attempts + 1}, synchronize_session=False)
+        )
+        if claimed != 1:
+            db.rollback()
+            return False
+
+        matched = next(
+            (ev for ev in rows if hmac.compare_digest(ev.code_hash, code_hash)),
+            None,
+        )
+        if matched is None:
+            db.commit()
+            return False
+
+        done = (
+            db.query(EmailVerification)
+            .filter(
+                EmailVerification.id == matched.id,
+                EmailVerification.verified == False,
+            )
+            .update({EmailVerification.verified: True}, synchronize_session=False)
+        )
+        if done != 1:
+            db.rollback()
+            return False
+        db.commit()
+        return True
 
     @staticmethod
     def verify_code(db: Session, email: str, purpose: str, code: str) -> bool:
         """Prueft einen Verifikations-Code. Gibt True zurueck wenn gueltig."""
-        code_hash = EmailVerificationService._hash_code(code)
-        email_h = EmailVerificationService._email_hash(email)
-        ev = db.query(EmailVerification).filter(
-            EmailVerification.email_hash == email_h,
-            EmailVerification.purpose == purpose,
-            EmailVerification.code_hash == code_hash,
-            EmailVerification.verified == False,
-            EmailVerification.expires_at > datetime.now(timezone.utc),
-        ).first()
-
-        if not ev:
-            return False
-
-        ev.verified = True
-        db.commit()
-        return True
+        return EmailVerificationService.verify_code_for_purposes(db, email, [purpose], code)
 
     @staticmethod
     def cleanup_expired(db: Session) -> int:

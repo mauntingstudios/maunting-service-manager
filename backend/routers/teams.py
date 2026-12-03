@@ -13,7 +13,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from database import get_db
-from dependencies import get_current_user, verify_csrf
+from dependencies import get_current_user, require_native_client, verify_csrf
 from middleware.rate_limit import auth_rate_limit
 from models import (
     Server,
@@ -925,16 +925,36 @@ def assignable_servers(
 
 # ─── Team-Tresor (E2EE Zero-Knowledge) ────────────────────────────────────────
 
-@router.get("/{team_id}/vault/status", response_model=TeamVaultStatusResponse)
+
+def _team_vault_team_und_mitglied(
+    db: Session, team_id: int, user: User
+) -> tuple[Team, TeamMember | None]:
+    """Laedt das Team fuer E2EE-Vault-Endpunkte ohne globalen Admin-Bypass."""
+    team = db.get(Team, team_id)
+    if team is None:
+        raise HTTPException(status_code=404, detail="Team nicht gefunden")
+    member = team_service.membership(db, team_id, user.id)
+    if member is None and team.owner_user_id != user.id:
+        raise HTTPException(status_code=404, detail="Team nicht gefunden")
+    return team, member
+
+
+def _assert_team_vault_owner(db: Session, team: Team, user: User) -> None:
+    member = team_service.membership(db, team.id, user.id)
+    if team.owner_user_id != user.id and (member is None or member.role != "owner"):
+        raise HTTPException(status_code=403, detail="Nur der Teamgruender darf das")
+
+
+@router.get("/{team_id}/vault/status", response_model=TeamVaultStatusResponse, dependencies=[Depends(require_native_client)])
 def get_team_vault_status(
     team_id: int,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> TeamVaultStatusResponse:
     """Liefert Bucket-Kennung und Schluesselstand des Team-Tresors."""
-    team = team_service.get_team_for_member(db, team_id, user)
-    is_owner = bool(user.is_owner or team.owner_user_id == user.id)
-    can_access = is_owner or team_service.has_team_permission(db, team.id, user, "vault.read")
+    team, member = _team_vault_team_und_mitglied(db, team_id, user)
+    is_owner = bool(team.owner_user_id == user.id or (member is not None and member.role == "owner"))
+    can_access = is_owner or team_service.has_member_team_permission(db, member, "vault.read")
 
     eingerichtet = team.vault_bucket_id is not None
     return TeamVaultStatusResponse(
@@ -949,7 +969,7 @@ def get_team_vault_status(
     )
 
 
-@router.post("/{team_id}/vault/setup", dependencies=[Depends(verify_csrf)])
+@router.post("/{team_id}/vault/setup", dependencies=[Depends(require_native_client), Depends(verify_csrf)])
 def setup_team_vault(
     team_id: int,
     payload: TeamVaultSetupRequest,
@@ -961,8 +981,8 @@ def setup_team_vault(
     Danach hinterlegt der Client die Schluesselhuellen pro Mitglied; erst
     mit der eigenen Huelle kann ein Mitglied entsperren.
     """
-    team = team_service.get_team_for_member(db, team_id, user)
-    team_service.assert_team_owner(db, team, user)
+    team, _ = _team_vault_team_und_mitglied(db, team_id, user)
+    _assert_team_vault_owner(db, team, user)
     try:
         vault_service.setup_team_vault(db, team, user, payload.bucket_id)
     except vault_service.VaultZurueckgesetzt as exc:
@@ -972,7 +992,7 @@ def setup_team_vault(
     return {"status": "ok"}
 
 
-@router.post("/{team_id}/vault/keyslots", dependencies=[Depends(verify_csrf)])
+@router.post("/{team_id}/vault/keyslots", dependencies=[Depends(require_native_client), Depends(verify_csrf)])
 def upload_team_vault_keyslots(
     team_id: int,
     payload: TeamVaultKeyslotsRequest,
@@ -985,8 +1005,8 @@ def upload_team_vault_keyslots(
     dessen E2EE-Konto-Identitaet; der Server sieht nur opake Huellen und
     gibt jedem Mitglied spaeter ausschliesslich dessen eigene heraus.
     """
-    team = team_service.get_team_for_member(db, team_id, user)
-    team_service.assert_team_owner(db, team, user)
+    team, _ = _team_vault_team_und_mitglied(db, team_id, user)
+    _assert_team_vault_owner(db, team, user)
     anzahl = vault_service.keyslots_hinterlegen_team(
         db,
         team,
@@ -996,16 +1016,16 @@ def upload_team_vault_keyslots(
     return {"status": "ok", "count": anzahl}
 
 
-@router.get("/{team_id}/vault/keyslot", response_model=TeamVaultKeyslotResponse)
+@router.get("/{team_id}/vault/keyslot", response_model=TeamVaultKeyslotResponse, dependencies=[Depends(require_native_client)])
 def get_own_team_vault_keyslot(
     team_id: int,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> TeamVaultKeyslotResponse:
     """Liefert die eigene Schluesselhuelle zum aktiven Schluesselstand."""
-    team = team_service.get_team_for_member(db, team_id, user)
-    is_owner = bool(user.is_owner or team.owner_user_id == user.id)
-    if not is_owner and not team_service.has_team_permission(db, team.id, user, "vault.read"):
+    team, member = _team_vault_team_und_mitglied(db, team_id, user)
+    is_owner = bool(team.owner_user_id == user.id or (member is not None and member.role == "owner"))
+    if not is_owner and not team_service.has_member_team_permission(db, member, "vault.read"):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Zutritt zum Team-Tresor verweigert: Deine Team-Rolle hat keinen Tresor-Zugriff.",
@@ -1032,15 +1052,15 @@ def _team_rotationsnachweis(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=fehlt)
 
 
-@router.post("/{team_id}/vault/rotation/prepare", dependencies=[Depends(auth_rate_limit), Depends(verify_csrf)])
+@router.post("/{team_id}/vault/rotation/prepare", dependencies=[Depends(require_native_client), Depends(auth_rate_limit), Depends(verify_csrf)])
 def prepare_team_vault_rotation(
     team_id: int,
     payload: TeamVaultRotationPrepareRequest,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> dict[str, str]:
-    team = team_service.get_team_for_member(db, team_id, user)
-    team_service.assert_team_owner(db, team, user)
+    team, _ = _team_vault_team_und_mitglied(db, team_id, user)
+    _assert_team_vault_owner(db, team, user)
     _team_rotationsnachweis(db, user, payload)
     try:
         vault_service.rotation_vorbereiten_team(db, team, payload.bucket_id)
@@ -1059,15 +1079,15 @@ def prepare_team_vault_rotation(
     return {"status": "ok"}
 
 
-@router.post("/{team_id}/vault/rotation/commit", dependencies=[Depends(auth_rate_limit), Depends(verify_csrf)])
+@router.post("/{team_id}/vault/rotation/commit", dependencies=[Depends(require_native_client), Depends(auth_rate_limit), Depends(verify_csrf)])
 def commit_team_vault_rotation(
     team_id: int,
     payload: TeamVaultRotationCommitRequest,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> dict[str, str]:
-    team = team_service.get_team_for_member(db, team_id, user)
-    team_service.assert_team_owner(db, team, user)
+    team, _ = _team_vault_team_und_mitglied(db, team_id, user)
+    _assert_team_vault_owner(db, team, user)
     _team_rotationsnachweis(db, user, payload)
     vault_service.rotation_commit_team(db, team)
     audit_service.record_privileged_action(
@@ -1081,14 +1101,14 @@ def commit_team_vault_rotation(
     return {"status": "ok"}
 
 
-@router.post("/{team_id}/vault/rotation/abort", dependencies=[Depends(verify_csrf)])
+@router.post("/{team_id}/vault/rotation/abort", dependencies=[Depends(require_native_client), Depends(verify_csrf)])
 def abort_team_vault_rotation(
     team_id: int,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> dict[str, str]:
-    team = team_service.get_team_for_member(db, team_id, user)
-    team_service.assert_team_owner(db, team, user)
+    team, _ = _team_vault_team_und_mitglied(db, team_id, user)
+    _assert_team_vault_owner(db, team, user)
     vault_service.rotation_abbrechen_team(db, team)
     audit_service.record_privileged_action(
         db,
@@ -1101,14 +1121,16 @@ def abort_team_vault_rotation(
     return {"status": "ok"}
 
 
-@router.post("/{team_id}/vault/rotation/rollback", dependencies=[Depends(verify_csrf)])
+@router.post("/{team_id}/vault/rotation/rollback", dependencies=[Depends(require_native_client), Depends(auth_rate_limit), Depends(verify_csrf)])
 def rollback_team_vault_rotation(
     team_id: int,
+    payload: TeamVaultRotationCommitRequest,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> dict[str, str]:
-    team = team_service.get_team_for_member(db, team_id, user)
-    team_service.assert_team_owner(db, team, user)
+    team, _ = _team_vault_team_und_mitglied(db, team_id, user)
+    _assert_team_vault_owner(db, team, user)
+    _team_rotationsnachweis(db, user, payload)
     vault_service.rotation_rollback_team(db, team)
     audit_service.record_privileged_action(
         db,
@@ -1121,20 +1143,26 @@ def rollback_team_vault_rotation(
     return {"status": "ok"}
 
 
-@router.post("/{team_id}/vault/sync", response_model=VaultSyncResponse, dependencies=[Depends(verify_csrf)])
+@router.post("/{team_id}/vault/sync", response_model=VaultSyncResponse, dependencies=[Depends(require_native_client), Depends(verify_csrf)])
 def sync_team_vault(
     team_id: int,
     payload: VaultSyncRequest,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> VaultSyncResponse:
-    """Fuehrt Revisions-Sync fuer den Team-Tresor durch (alle Team-Mitglieder)."""
-    team = team_service.get_team_for_member(db, team_id, user)
-    if not user.is_owner and team.owner_user_id != user.id:
-        if not team_service.has_team_permission(db, team.id, user, "vault.read"):
+    """Fuehrt Revisions-Sync fuer den Team-Tresor durch (Lesen: vault.read, Schreiben: vault.write)."""
+    team, member = _team_vault_team_und_mitglied(db, team_id, user)
+    is_team_owner = team.owner_user_id == user.id or (member is not None and member.role == "owner")
+    if not is_team_owner:
+        if not team_service.has_member_team_permission(db, member, "vault.read"):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Zutritt zum Team-Tresor verweigert: Deine Team-Rolle hat keinen Tresor-Zugriff.",
+            )
+        if payload.mutations and not team_service.has_member_team_permission(db, member, "vault.write"):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Schreibzugriff auf den Team-Tresor verweigert: Deine Team-Rolle hat kein Schreibrecht.",
             )
     try:
         return vault_service.sync_team_vault(db, team, user, payload)
@@ -1144,7 +1172,7 @@ def sync_team_vault(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
 
 
-@router.post("/{team_id}/vault/reset", dependencies=[Depends(auth_rate_limit), Depends(verify_csrf)])
+@router.post("/{team_id}/vault/reset", dependencies=[Depends(require_native_client), Depends(auth_rate_limit), Depends(verify_csrf)])
 def reset_team_vault(
     team_id: int,
     payload: VaultResetRequest,
@@ -1152,8 +1180,8 @@ def reset_team_vault(
     user: User = Depends(get_current_user),
 ) -> dict[str, str]:
     """Loescht den Team-Tresor samt Schluesselhuellen unwiderruflich (nur Gruender)."""
-    team = team_service.get_team_for_member(db, team_id, user)
-    team_service.assert_team_owner(db, team, user)
+    team, _ = _team_vault_team_und_mitglied(db, team_id, user)
+    _assert_team_vault_owner(db, team, user)
 
     if (payload.confirmation or "").strip().lower() != "delete":
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Bestätigung delete erforderlich")
@@ -1187,15 +1215,22 @@ def reset_team_vault(
 # ─── Team-Tresor Dateien (Blob-Cloud, Owner-Quota) ───────────────────────────
 
 
-def _team_bucket(db: Session, team_id: int, user: User) -> tuple[Team, str]:
-    team = team_service.get_team_for_member(db, team_id, user)
+def _team_bucket(
+    db: Session,
+    team_id: int,
+    user: User,
+    *,
+    permission: str = "vault.read",
+) -> tuple[Team, str]:
+    team, member = _team_vault_team_und_mitglied(db, team_id, user)
     if not team.vault_bucket_id:
         raise HTTPException(status_code=400, detail="Team-Tresor ist noch nicht eingerichtet.")
-    if not user.is_owner and team.owner_user_id != user.id:
-        if not team_service.has_team_permission(db, team.id, user, "vault.read"):
+    is_team_owner = team.owner_user_id == user.id or (member is not None and member.role == "owner")
+    if not is_team_owner:
+        if not team_service.has_member_team_permission(db, member, permission):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail="Zutritt zum Team-Tresor verweigert: Deine Team-Rolle hat keinen Tresor-Zugriff.",
+                detail="Zutritt zum Team-Tresor verweigert: Fehlende Berechtigung.",
             )
     return team, team.vault_bucket_id
 
@@ -1206,29 +1241,26 @@ def _blob_fehler_team(exc: vault_blob_service.BlobFehler) -> HTTPException:
 
 def _owner_speicher(db: Session, team: Team) -> tuple[User, int, int]:
     """Owner, seine Rollen-Quota und seine Gesamt-Belegung (privat + seine Teams)."""
+    from services.dis_client import DisSidecarError
+
     owner = db.get(User, team.owner_user_id)
     if owner is None:
         raise HTTPException(status_code=404, detail="Team-Owner nicht gefunden")
     quota = vault_blob_service.quote_fuer(db, owner)
-    belegt_gesamt = 0
-    for anderes in db.query(Team).filter(Team.owner_user_id == owner.id, Team.vault_bucket_id.isnot(None)).all():
-        belegt_gesamt += vault_blob_service.belegt(db, anderes.vault_bucket_id)
     try:
-        einstellung = vault_service.einstellung(db, vault_service.tresor_konto(owner.id))
-        if einstellung is not None and einstellung.bucket_id:
-            belegt_gesamt += vault_blob_service.belegt(db, einstellung.bucket_id)
-    except Exception:
-        pass
+        belegt_gesamt = vault_blob_service.owner_belegt_gesamt(db, owner)
+    except DisSidecarError as exc:
+        raise HTTPException(status_code=503, detail="Der Tresor ist gerade nicht erreichbar.") from exc
     return owner, quota, belegt_gesamt
 
 
-@router.get("/{team_id}/vault/speicher", response_model=VaultSpeicher)
+@router.get("/{team_id}/vault/speicher", response_model=VaultSpeicher, dependencies=[Depends(require_native_client)])
 def team_vault_speicher(
     team_id: int,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> VaultSpeicher:
-    team, bucket = _team_bucket(db, team_id, user)
+    team, bucket = _team_bucket(db, team_id, user, permission="vault.read")
     owner, quota, belegt_gesamt = _owner_speicher(db, team)
     daten = vault_blob_service.speicher(db, owner, bucket)
     daten["quote"] = quota
@@ -1236,31 +1268,43 @@ def team_vault_speicher(
     return VaultSpeicher(**daten)
 
 
-@router.post("/{team_id}/vault/blobs", status_code=status.HTTP_201_CREATED, dependencies=[Depends(verify_csrf)])
+@router.post("/{team_id}/vault/blobs", status_code=status.HTTP_201_CREATED, dependencies=[Depends(require_native_client), Depends(verify_csrf)])
 def team_blob_anlegen(
     team_id: int,
     payload: VaultBlobAnlegen,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> dict[str, str]:
-    _team, bucket = _team_bucket(db, team_id, user)
-    owner, quota, belegt_gesamt = _owner_speicher(db, _team)
-    if quota <= 0:
+    from services.dis_client import DisSidecarError
+
+    _team, bucket = _team_bucket(db, team_id, user, permission="vault.files")
+    owner = db.get(User, _team.owner_user_id)
+    if owner is None:
+        raise HTTPException(status_code=404, detail="Team-Owner nicht gefunden")
+    if vault_blob_service.quote_fuer(db, owner) <= 0:
         raise HTTPException(
             status_code=507,
             detail="Der Team-Owner hat keinen Tresorspeicher (Rolle ohne Speicher in den Panel-Einstellungen).",
         )
     try:
         vault_blob_service.anlegen(
-            db, user, bucket, payload.id, payload.chunk_count, payload.bytes_total,
-            payload.delete_verifier, quota_override=quota, belegt_override=belegt_gesamt,
+            db,
+            user,
+            bucket,
+            payload.id,
+            payload.chunk_count,
+            payload.bytes_total,
+            payload.delete_verifier,
+            quota_owner=owner,
         )
     except vault_blob_service.BlobFehler as exc:
         raise _blob_fehler_team(exc) from exc
+    except DisSidecarError as exc:
+        raise HTTPException(status_code=503, detail="Der Tresor ist gerade nicht erreichbar.") from exc
     return {"id": payload.id}
 
 
-@router.put("/{team_id}/vault/blobs/{blob_id}/chunks/{index}", status_code=status.HTTP_204_NO_CONTENT, dependencies=[Depends(verify_csrf)])
+@router.put("/{team_id}/vault/blobs/{blob_id}/chunks/{index}", status_code=status.HTTP_204_NO_CONTENT, dependencies=[Depends(require_native_client), Depends(verify_csrf)])
 async def team_blob_chunk_hochladen(
     team_id: int,
     blob_id: str,
@@ -1271,18 +1315,18 @@ async def team_blob_chunk_hochladen(
 ) -> Response:
     from routers import vault_chunks
 
-    _team, bucket = _team_bucket(db, team_id, user)
+    _team, bucket = _team_bucket(db, team_id, user, permission="vault.files")
     return await vault_chunks.chunk_annehmen(request, db, bucket, blob_id, index, _blob_fehler_team)
 
 
-@router.get("/{team_id}/vault/blobs/{blob_id}/status", response_model=VaultBlobStatus)
+@router.get("/{team_id}/vault/blobs/{blob_id}/status", response_model=VaultBlobStatus, dependencies=[Depends(require_native_client)])
 def team_blob_status(
     team_id: int,
     blob_id: str,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> VaultBlobStatus:
-    _team, bucket = _team_bucket(db, team_id, user)
+    _team, bucket = _team_bucket(db, team_id, user, permission="vault.read")
     try:
         blob = vault_blob_service.eigener_blob(db, bucket, blob_id)
     except vault_blob_service.BlobFehler as exc:
@@ -1290,14 +1334,14 @@ def team_blob_status(
     return VaultBlobStatus(state=blob.state, chunk_count=blob.chunk_count, vorhanden=vault_blob_service.vorhandene_chunks(blob))
 
 
-@router.post("/{team_id}/vault/blobs/{blob_id}/fertig", dependencies=[Depends(verify_csrf)])
+@router.post("/{team_id}/vault/blobs/{blob_id}/fertig", dependencies=[Depends(require_native_client), Depends(verify_csrf)])
 def team_blob_fertig(
     team_id: int,
     blob_id: str,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> dict[str, str]:
-    _team, bucket = _team_bucket(db, team_id, user)
+    _team, bucket = _team_bucket(db, team_id, user, permission="vault.files")
     try:
         vault_blob_service.fertigstellen(db, bucket, blob_id)
     except vault_blob_service.BlobFehler as exc:
@@ -1305,7 +1349,7 @@ def team_blob_fertig(
     return {"state": "fertig"}
 
 
-@router.get("/{team_id}/vault/blobs/{blob_id}/chunks/{index}")
+@router.get("/{team_id}/vault/blobs/{blob_id}/chunks/{index}", dependencies=[Depends(require_native_client)])
 def team_blob_chunk_lesen(
     team_id: int,
     blob_id: str,
@@ -1313,7 +1357,7 @@ def team_blob_chunk_lesen(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> FileResponse:
-    _team, bucket = _team_bucket(db, team_id, user)
+    _team, bucket = _team_bucket(db, team_id, user, permission="vault.read")
     try:
         pfad = vault_blob_service.chunk_pfad(db, bucket, blob_id, index)
     except vault_blob_service.BlobFehler as exc:
@@ -1321,19 +1365,19 @@ def team_blob_chunk_lesen(
     return FileResponse(pfad, media_type="application/octet-stream")
 
 
-@router.post("/{team_id}/vault/blobs/klein", dependencies=[Depends(verify_csrf)])
+@router.post("/{team_id}/vault/blobs/klein", dependencies=[Depends(require_native_client), Depends(verify_csrf)])
 def team_blobs_klein(
     team_id: int,
     payload: VaultBlobsKlein,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> Response:
-    _team, bucket = _team_bucket(db, team_id, user)
+    _team, bucket = _team_bucket(db, team_id, user, permission="vault.read")
     inhalt = vault_blob_service.kleine_lesen(db, bucket, payload.ids)
     return Response(content=inhalt, media_type="application/octet-stream")
 
 
-@router.delete("/{team_id}/vault/blobs/{blob_id}", dependencies=[Depends(verify_csrf)])
+@router.delete("/{team_id}/vault/blobs/{blob_id}", dependencies=[Depends(require_native_client), Depends(verify_csrf)])
 def team_blob_loeschen(
     team_id: int,
     blob_id: str,
@@ -1341,7 +1385,7 @@ def team_blob_loeschen(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> dict[str, str]:
-    _team, bucket = _team_bucket(db, team_id, user)
+    _team, bucket = _team_bucket(db, team_id, user, permission="vault.files")
     try:
         vault_blob_service.loeschen(db, bucket, blob_id, payload.schluessel)
     except vault_blob_service.BlobFehler as exc:

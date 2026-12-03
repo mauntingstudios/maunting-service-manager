@@ -259,7 +259,19 @@ def _execute_phases(
             enable_db = any(f.path.lower().endswith(".sql") for f in files)
 
         db_creds = None
-        backend_server_id = meta.get(f"{environment}_backend_server_id") or meta.get(f"{environment}_server_id")
+        is_prod_env = environment.lower() in ("prod", "production")
+        if is_prod_env:
+            backend_server_id = (
+                getattr(project, "bound_prod_server_id", None)
+                or meta.get(f"{environment}_backend_server_id")
+                or meta.get(f"{environment}_server_id")
+            )
+        else:
+            backend_server_id = (
+                getattr(project, "bound_dev_server_id", None)
+                or meta.get(f"{environment}_backend_server_id")
+                or meta.get(f"{environment}_server_id")
+            )
         be_port = int(options.get("backend_port") or 27025)
 
         if (mode in ("backend", "fullstack_split") or enable_db) and not backend_server_id:
@@ -279,9 +291,17 @@ def _execute_phases(
             backend_server_id = new_be.id or 1
             db.add(ServerPort(server_id=backend_server_id, role="web", port=be_port, protocol="tcp"))
             meta[f"{environment}_backend_server_id"] = backend_server_id
+            if is_prod_env:
+                project.bound_prod_server_id = backend_server_id
+            else:
+                project.bound_dev_server_id = backend_server_id
             ai_project_service._save_env_metadata(ws, meta)
 
-        db_id = meta.get(f"{environment}_database_id")
+        db_id = (
+            getattr(project, "bound_prod_database_id", None)
+            if is_prod_env
+            else getattr(project, "bound_dev_database_id", None)
+        ) or meta.get(f"{environment}_database_id")
         if enable_db:
             if not db_id and backend_server_id:
                 db_name = f"singra_{project.id.replace('-', '_')[:20]}_{environment}"
@@ -294,6 +314,12 @@ def _execute_phases(
                     db_id = creds_res.get("database_id")
                     if db_id:
                         meta[f"{environment}_database_id"] = db_id
+                        if is_prod_env:
+                            project.bound_prod_server_id = int(backend_server_id)
+                            project.bound_prod_database_id = int(db_id)
+                        else:
+                            project.bound_dev_server_id = int(backend_server_id)
+                            project.bound_dev_database_id = int(db_id)
                         ai_project_service._save_env_metadata(ws, meta)
                         db_creds = {
                             "database": creds_res.get("database_name") or db_name,

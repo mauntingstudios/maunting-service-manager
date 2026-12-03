@@ -7,8 +7,9 @@
  * Schlägt Verifikation fehl, wird das Staging abgebrochen und nichts gelöscht.
  */
 
+import { angemeldetesKonto } from '@/lib/angemeldetesKonto'
 import { decryptVaultEntry, encryptVaultEntry } from './vaultCrypto'
-import type { VaultItem } from './vaultEintrag'
+import { umschlagAusItem, type VaultItem } from './vaultEintrag'
 
 export interface RotationMutation {
   id: string
@@ -66,10 +67,17 @@ export async function rotateVaultCore(opts: {
   backup?: () => Promise<void>
   transformItem?: (item: VaultItem) => Promise<VaultItem>
   onPhase?: (phase: RotationPhase) => void
+  istAbgebrochen?: () => boolean
 }): Promise<void> {
   const { transport } = opts
+  const konto = angemeldetesKonto()
+  const pruefeAbbruch = () => {
+    if (opts.istAbgebrochen?.()) throw new Error('Rotation abgebrochen')
+  }
+  pruefeAbbruch()
   // 1. Backup zuerst: schlägt es fehl, startet die Rotation gar nicht.
   await opts.backup?.()
+  pruefeAbbruch()
   opts.onPhase?.('backup')
   rotationJournalSchreiben(opts.scope, {
     phase: 'backup',
@@ -78,31 +86,39 @@ export async function rotateVaultCore(opts: {
     begonnen: Date.now(),
   })
 
-  await transport.prepare(opts.neueBucketId, opts.neuesSalt)
-  opts.onPhase?.('prepared')
-  rotationJournalSchreiben(opts.scope, {
-    phase: 'prepared',
-    bucketId: opts.neueBucketId,
-    salt: opts.neuesSalt,
-    begonnen: Date.now(),
-  })
-
+  let vorbereitet = false
   try {
+    pruefeAbbruch()
+    await transport.prepare(opts.neueBucketId, opts.neuesSalt)
+    vorbereitet = true
+    pruefeAbbruch()
+    opts.onPhase?.('prepared')
+    rotationJournalSchreiben(opts.scope, {
+      phase: 'prepared',
+      bucketId: opts.neueBucketId,
+      salt: opts.neuesSalt,
+      begonnen: Date.now(),
+    })
+
     // 2. Staging beschreiben (Pakete à 100, wie der normale Sync).
     const mutationen: RotationMutation[] = []
     for (const rohItem of opts.items) {
+      pruefeAbbruch()
       const item = opts.transformItem ? await opts.transformItem(rohItem) : rohItem
+      pruefeAbbruch()
       mutationen.push({
         id: item.id,
-        ciphertext: await encryptVaultEntry(item as unknown as Record<string, unknown>, opts.neuerKey, item.id),
+        ciphertext: await encryptVaultEntry(umschlagAusItem(item), opts.neuerKey, item.id),
         revision: item.revision ?? 0,
         // Papierkorb ist ein Flag im Umschlag, keine Server-Löschung.
         is_deleted: false,
       })
     }
     for (let ab = 0; ab < mutationen.length; ab += 100) {
+      pruefeAbbruch()
       await transport.sync(opts.neueBucketId, mutationen.slice(ab, ab + 100))
     }
+    pruefeAbbruch()
     opts.onPhase?.('staging')
 
     // 3. Verifizieren: alles zurücklesen und mit dem neuen Schlüssel öffnen.
@@ -110,6 +126,7 @@ export async function rotateVaultCore(opts: {
     const gesehen = new Set<string>()
     const res = await transport.sync(opts.neueBucketId, [])
     for (const eintrag of res.entries) {
+      pruefeAbbruch()
       if (eintrag.is_deleted) continue
       await decryptVaultEntry(eintrag.ciphertext, opts.neuerKey, eintrag.id)
       gesehen.add(eintrag.id)
@@ -119,6 +136,7 @@ export async function rotateVaultCore(opts: {
     for (const id of erwartet) {
       if (!gesehen.has(id)) throw new Error(`Rotation-Verifikation fehlgeschlagen: Eintrag ${id} fehlt im neuen Bucket.`)
     }
+    pruefeAbbruch()
     opts.onPhase?.('verifiziert')
     rotationJournalSchreiben(opts.scope, {
       phase: 'verifiziert',
@@ -126,11 +144,18 @@ export async function rotateVaultCore(opts: {
       salt: opts.neuesSalt,
       begonnen: Date.now(),
     })
+    pruefeAbbruch()
   } catch (fehler) {
     // Abbruch: Staging verwerfen, aktiver Tresor bleibt unberührt.
-    await transport.abort().catch(() => {})
-    rotationJournalSchreiben(opts.scope, null)
-    opts.onPhase?.('abgebrochen')
+    if (vorbereitet) {
+      await transport.abort().catch(() => {})
+    }
+    if (angemeldetesKonto() === konto) {
+      rotationJournalSchreiben(opts.scope, null)
+    }
+    if (!opts.istAbgebrochen?.()) {
+      opts.onPhase?.('abgebrochen')
+    }
     throw fehler
   }
 

@@ -300,22 +300,19 @@ def test_ein_inaktives_konto_bekommt_nichts(db: Session, owner_user: User, abgef
     assert webpush_service.sende_an_konto(db, owner_user.id, {"title": "Neue Nachricht"}) == 0
 
 
-def test_versand_geht_an_genau_ein_geraet(db: Session, owner_user: User, abgefangener_versand):
-    """Genau eine Adresse je Meldung.
-
-    Bis 10/2026 ging dieselbe Meldung an jede Zeile des Kontos: zwei Browser,
-    zwei Meldungen — und mit MSS und Pontis auf einem Gerät waren es mehr.
-    Welche Adresse klingelt, entscheidet die Reihenfolge (zuletzt angelegt),
-    nicht der Zufall.
-    """
+def test_versand_geht_an_alle_registrierten_geraete_bis_limit(db: Session, owner_user: User, abgefangener_versand):
+    """Alle registrierten Geraete eines Kontos erhalten WebPush (Multi-Device)."""
     _abo_anlegen(db, owner_user, "https://fcm.googleapis.com/fcm/send/telefon")
     _abo_anlegen(db, owner_user, "https://fcm.googleapis.com/fcm/send/rechner")
 
-    assert webpush_service.sende_an_konto(db, owner_user.id, {"title": "Neue Nachricht"}) == 1
+    assert webpush_service.sende_an_konto(db, owner_user.id, {"title": "Neue Nachricht"}) == 2
 
     ziele, koerper, _pem, _oeff, je_mailbox = abgefangener_versand[0]
-    assert len(ziele) == 1
-    assert ziele[0][1] == "https://fcm.googleapis.com/fcm/send/rechner"
+    assert len(ziele) == 2
+    assert {z[1] for z in ziele} == {
+        "https://fcm.googleapis.com/fcm/send/rechner",
+        "https://fcm.googleapis.com/fcm/send/telefon",
+    }
     assert json.loads(koerper)["title"] == "Neue Nachricht"
     # Der kontogebundene Weg raeumt in `push_subscriptions` auf, nie in
     # `e2ee_mailbox_push`. Beide reichen `id`-Werte in denselben Faden; stuende

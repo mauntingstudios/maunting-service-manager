@@ -12,7 +12,7 @@ import { Shield, ArrowRight, Check, Mail } from 'lucide-react'
 import { Button, Input } from '@maunting/ui'
 
 import { Spinner } from '@maunting/ui'
-import { sicheresZiel } from '@/lib/sicheresZiel'
+import { abschliessenUndWeiterleiten, sicheresZiel } from '@/lib/sicheresZiel'
 import { benutzernameFehler } from '@/lib/benutzername'
 export function Register() {
   const { t } = useTranslation()
@@ -119,7 +119,7 @@ export function Register() {
             type="button"
             onClick={() => {
               if (!pendingUser) return
-              void finishLogin(pendingUser).then(() => navigate(zielNachLogin))
+              void abschliessenUndWeiterleiten(zielNachLogin, () => finishLogin(pendingUser), navigate, false)
             }}
             className="inline-flex items-center gap-2"
           >

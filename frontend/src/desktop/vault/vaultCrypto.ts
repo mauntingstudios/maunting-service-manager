@@ -138,14 +138,36 @@ export function unpadPayload(padded: string): string {
   return padded
 }
 
-/**
- * Leitet den Inhaltsschlüssel (UserKey), die blinde Bucket-ID und den blinden Besitznachweis aus dem Master-Passwort ab.
- * Nutzt speicherhartes Argon2id via `@msdis/shield` und schützt Schlüsselmaterial im RAM per `SecureBuffer`.
- */
-export async function deriveVaultKeys(
+/** Argon2id-Profilversionen für persönliche Tresore. Bestehende Profile sind unveränderlich. */
+export type KdfVersion = 1 | 2
+
+export const KDF_PROFIL_V1 = {
+  memorySize: 65536, // 64 MiB
+  iterations: 3,
+  parallelism: 4,
+  hashLength: 64, // 32 Bytes UserKey + 32 Bytes Bucket-Seed
+} as const
+
+export const KDF_PROFIL_V2 = {
+  memorySize: 131072, // 128 MiB
+  iterations: 4,
+  parallelism: 4,
+  hashLength: 64, // 32 Bytes UserKey + 32 Bytes Bucket-Seed
+} as const
+
+/** Standardprofil für neue Tresore und Passwort-Rotationen. */
+export const AKTUELLE_KDF_VERSION: KdfVersion = 2
+
+function kdfProfilFuer(version: KdfVersion) {
+  return version === 2 ? KDF_PROFIL_V2 : KDF_PROFIL_V1
+}
+
+async function deriveVaultMaterial(
   masterPassword: string,
   saltBytes: Uint8Array,
-): Promise<{ userKey: CryptoKey; bucketId: string; bucketAuthToken: string }> {
+  kdfVersion: KdfVersion,
+  includeTransferKey: boolean,
+): Promise<{ userKey: CryptoKey; keyBase64?: string; bucketId: string; bucketAuthToken: string }> {
   if (!masterPassword || masterPassword.length === 0) {
     throw new Error(i18n.t('mss.vault.errors.emptyPassword'))
   }
@@ -153,14 +175,14 @@ export async function deriveVaultKeys(
     throw new Error(i18n.t('mss.vault.errors.invalidSalt'))
   }
 
-  // 1. 64 Bytes Schlüsselmaterial via speicherhartem Argon2id ableiten
+  const profil = kdfProfilFuer(kdfVersion)
   const rawBytes = await argon2idRaw({
     password: masterPassword,
     salt: saltBytes,
-    memorySize: 65536, // 64 MiB
-    iterations: 3,
-    parallelism: 4,
-    hashLength: 64, // 32 Bytes UserKey + 32 Bytes Bucket-Seed
+    memorySize: profil.memorySize,
+    iterations: profil.iterations,
+    parallelism: profil.parallelism,
+    hashLength: profil.hashLength,
   })
 
   const secureBuf = SecureBuffer.fromBytes(rawBytes)
@@ -171,26 +193,36 @@ export async function deriveVaultKeys(
       const keyBytes = bytes.slice(0, 32)
       const bucketSeed = bytes.slice(32, 64)
 
-      // 2. UserKey als nicht-extrahierbaren AES-GCM CryptoKey importieren
       const userKey = await importAesGcmKey(keyBytes)
-
-      // 3. Blinde Bucket-ID: SHA-256 Hash der zweiten 256 Bits
+      const keyBase64 = includeTransferKey ? bytesToBase64(keyBytes) : undefined
       const bucketId = await sha256Hex(bucketSeed)
 
-      // 4. Blinder Besitznachweis (bucketAuthToken): Deterministisch aus bucketSeed abgeleitet
-      const authSuffix = new TextEncoder().encode(':msm-vault-auth-v1')
-      const authMaterial = concatBytes(bucketSeed, authSuffix)
+      const authMaterial = concatBytes(bucketSeed, new TextEncoder().encode(':msm-vault-auth-v1'))
       const bucketAuthToken = await sha256Hex(authMaterial)
 
       keyBytes.fill(0)
       authMaterial.fill(0)
       bucketSeed.fill(0)
 
-      return { userKey, bucketId, bucketAuthToken }
+      return includeTransferKey
+        ? { userKey, keyBase64, bucketId, bucketAuthToken }
+        : { userKey, bucketId, bucketAuthToken }
     })
   } finally {
     secureBuf.destroy()
   }
+}
+
+/**
+ * Leitet den Inhaltsschlüssel (UserKey), die blinde Bucket-ID und den blinden Besitznachweis aus dem Master-Passwort ab.
+ * Nutzt speicherhartes Argon2id via `@msdis/shield` und schützt Schlüsselmaterial im RAM per `SecureBuffer`.
+ */
+export async function deriveVaultKeys(
+  masterPassword: string,
+  saltBytes: Uint8Array,
+  kdfVersion: KdfVersion = 1,
+): Promise<{ userKey: CryptoKey; bucketId: string; bucketAuthToken: string }> {
+  return await deriveVaultMaterial(masterPassword, saltBytes, kdfVersion, false)
 }
 
 /**
@@ -201,48 +233,10 @@ export async function deriveVaultKeys(
 export async function deriveVaultTransferMaterial(
   masterPassword: string,
   saltBytes: Uint8Array,
+  kdfVersion: KdfVersion = 1,
 ): Promise<{ userKey: CryptoKey; keyBase64: string; bucketId: string; bucketAuthToken: string }> {
-  if (!masterPassword || masterPassword.length === 0) {
-    throw new Error(i18n.t('mss.vault.errors.emptyPassword'))
-  }
-  if (!saltBytes || saltBytes.byteLength < 16) {
-    throw new Error(i18n.t('mss.vault.errors.invalidSalt'))
-  }
-
-  const rawBytes = await argon2idRaw({
-    password: masterPassword,
-    salt: saltBytes,
-    memorySize: 65536,
-    iterations: 3,
-    parallelism: 4,
-    hashLength: 64,
-  })
-
-  const secureBuf = SecureBuffer.fromBytes(rawBytes)
-  rawBytes.fill(0)
-
-  try {
-    return await secureBuf.useAsync(async (bytes) => {
-      const keyBytes = bytes.slice(0, 32)
-      const bucketSeed = bytes.slice(32, 64)
-
-      const userKey = await importAesGcmKey(keyBytes)
-      const keyBase64 = bytesToBase64(keyBytes)
-      const bucketId = await sha256Hex(bucketSeed)
-
-      const authSuffix = new TextEncoder().encode(':msm-vault-auth-v1')
-      const authMaterial = concatBytes(bucketSeed, authSuffix)
-      const bucketAuthToken = await sha256Hex(authMaterial)
-
-      keyBytes.fill(0)
-      authMaterial.fill(0)
-      bucketSeed.fill(0)
-
-      return { userKey, keyBase64, bucketId, bucketAuthToken }
-    })
-  } finally {
-    secureBuf.destroy()
-  }
+  const res = await deriveVaultMaterial(masterPassword, saltBytes, kdfVersion, true)
+  return { ...res, keyBase64: res.keyBase64! }
 }
 
 /**

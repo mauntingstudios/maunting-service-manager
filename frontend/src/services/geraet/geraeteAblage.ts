@@ -16,16 +16,30 @@
 import { randomBytes } from '@msdis/shield/random'
 import { bytesToHex } from '@msdis/shield/core'
 import i18n from '@/i18n'
+import { still } from '@/lib/still'
 
 import { angemeldetesKonto } from '@/lib/angemeldetesKonto'
 import { erzeugeSignaturPaar, type SignaturPaar } from '../absenderSignatur'
 import { generateLocalE2eeKeyPair, type LocalE2eeKeyPair } from '../e2eeCrypto'
 import {
   MessengerVerschlossenError,
+  SIEGEL_GERAET_VERSION,
+  SIEGEL_VERSION,
+  bestaetigeGeraeteZeileGespeichert,
+  entferneGeraeteSiegelStatus,
+  entsiegleGeraeteZeile,
   entsiegleZeile,
+  istGeraetMigriert,
   istOffen,
-  versiegleZeile,
+  versiegleGeraeteZeile,
 } from '../lokaleVersiegelung'
+
+export class GeraeteAblageUnlesbarError extends Error {
+  constructor(message = 'Vorhandener Geräteausweis konnte nicht entsiegelt werden.') {
+    super(message)
+    this.name = 'GeraeteAblageUnlesbarError'
+  }
+}
 
 /** 16 Bytes hex. Bedeutungsfrei — die Kennung steht im Klartext in jedem Umschlag. */
 const KENNUNG_BYTES = 16
@@ -163,7 +177,8 @@ async function zuZeile(
   geraet: EigenesGeraet,
   sitzungenUebernommen: boolean,
 ): Promise<Record<string, unknown>> {
-  return await versiegleZeile(
+  return await versiegleGeraeteZeile(
+    kontoId,
     {
       id: ablageSchluessel(kontoId),
       kennung: geraet.kennung,
@@ -193,19 +208,50 @@ async function zuZeile(
   )
 }
 
-async function lies(kontoId: number): Promise<GeraeteZeile | null> {
-  try {
-    const db = await oeffneDatenbank()
-    const roh = await new Promise<Record<string, any> | null>((resolve, reject) => {
-      const tx = db.transaction(IDB_GERAETE_STORE, 'readonly')
-      const req = tx.objectStore(IDB_GERAETE_STORE).get(ablageSchluessel(kontoId))
-      req.onsuccess = () => resolve(req.result ?? null)
-      req.onerror = () => reject(req.error)
-    })
-    return ausZeile(await entsiegleZeile(roh, geraetAad(kontoId)))
-  } catch {
-    return null
+async function leseRohzeile(db: IDBDatabase, kontoId: number): Promise<Record<string, any> | null> {
+  return await new Promise<Record<string, any> | null>((resolve, reject) => {
+    const tx = db.transaction(IDB_GERAETE_STORE, 'readonly')
+    const req = tx.objectStore(IDB_GERAETE_STORE).get(ablageSchluessel(kontoId))
+    req.onsuccess = () => resolve(req.result ?? null)
+    req.onerror = () => reject(req.error)
+  })
+}
+
+async function lies(kontoId: number, autoMigrieren = true): Promise<GeraeteZeile | null> {
+  const db = await oeffneDatenbank()
+  let roh = await leseRohzeile(db, kontoId)
+  if (!roh) return null
+
+  let geoeffnet = await entsiegleGeraeteZeile(kontoId, roh, geraetAad(kontoId))
+  if (
+    !geoeffnet &&
+    roh.v !== SIEGEL_VERSION &&
+    roh.v !== SIEGEL_GERAET_VERSION &&
+    istGeraetMigriert(kontoId)
+  ) {
+    // Zwei-Tab-Migrations-Race: Tab A hat ggf. gerade die versiegelte v2-Zeile geschrieben.
+    roh = await leseRohzeile(db, kontoId)
+    if (roh) {
+      geoeffnet = await entsiegleGeraeteZeile(kontoId, roh, geraetAad(kontoId))
+    }
   }
+  if (!geoeffnet) {
+    throw new GeraeteAblageUnlesbarError()
+  }
+  const zeile = ausZeile(geoeffnet.daten)
+  if (!zeile) {
+    throw new GeraeteAblageUnlesbarError()
+  }
+  if (autoMigrieren && geoeffnet.mussMigrieren && istOffen()) {
+    try {
+      const voll = await vollstaendig(zeile)
+      await schreibe(kontoId, voll, zeile.sitzungenUebernommen)
+      zeile.signaturPaar = voll.signaturPaar
+    } catch (err) {
+      still(err, 'geraeteAblage:autoMigriere')
+    }
+  }
+  return zeile
 }
 
 async function schreibe(
@@ -218,9 +264,12 @@ async function schreibe(
   await new Promise<void>((resolve, reject) => {
     const tx = db.transaction(IDB_GERAETE_STORE, 'readwrite')
     const req = tx.objectStore(IDB_GERAETE_STORE).put(zeile)
-    req.onsuccess = () => resolve()
     req.onerror = () => reject(req.error)
+    tx.oncomplete = () => resolve()
+    tx.onerror = () => reject(tx.error)
+    tx.onabort = () => reject(tx.error)
   })
+  bestaetigeGeraeteZeileGespeichert(kontoId, zeile.v)
 }
 
 /**
@@ -228,7 +277,7 @@ async function schreibe(
  * den Geräteausweis. Siehe `schreibeNachrichtenBestandNeu`.
  */
 export async function schreibeGeraetBestandNeu(kontoId: number): Promise<boolean> {
-  const vorhanden = await lies(kontoId)
+  const vorhanden = await lies(kontoId, false)
   if (!vorhanden) return false
   await schreibe(kontoId, await vollstaendig(vorhanden), vorhanden.sitzungenUebernommen)
   return true
@@ -413,11 +462,17 @@ export async function eigenesGeraet(): Promise<EigenesGeraet> {
     if (!zeile) zeile = await uebernimmAltbestand(konto)
     if (zeile) {
       const geraet = await vollstaendig(zeile)
+      if (angemeldetesKonto() !== konto) {
+        throw new Error(i18n.t('chat.errors.noE2eeIdentity'))
+      }
       // Ein nachgewachsenes Signaturpaar muss auf die Platte, bevor irgendwer
       // damit signiert: sonst prüfte die Gegenstelle gegen einen Schlüssel,
       // den der nächste Start nicht mehr kennt.
       if (!zeile.signaturPaar) {
         await schreibe(konto, geraet, zeile.sitzungenUebernommen)
+      }
+      if (angemeldetesKonto() !== konto) {
+        throw new Error(i18n.t('chat.errors.noE2eeIdentity'))
       }
       geraetImRam = { konto, geraet }
       return geraet
@@ -427,10 +482,16 @@ export async function eigenesGeraet(): Promise<EigenesGeraet> {
       paar: await generateLocalE2eeKeyPair(),
       signaturPaar: await erzeugeSignaturPaar(),
     }
+    if (angemeldetesKonto() !== konto) {
+      throw new Error(i18n.t('chat.errors.noE2eeIdentity'))
+    }
     // Ein frisches Gerät hat nichts zu übernehmen: der Haken steht sofort.
     // Wichtig für ein **zweites** Konto in diesem Browser — die Sitzungen des
     // ersten gehören ihm nicht.
     await schreibe(konto, frisch, true)
+    if (angemeldetesKonto() !== konto) {
+      throw new Error(i18n.t('chat.errors.noE2eeIdentity'))
+    }
     geraetImRam = { konto, geraet: frisch }
     return frisch
   })()
@@ -439,7 +500,7 @@ export async function eigenesGeraet(): Promise<EigenesGeraet> {
   try {
     return await lauf
   } finally {
-    aufbau = null
+    if (aufbau?.lauf === lauf) aufbau = null
   }
 }
 
@@ -472,4 +533,23 @@ export function ramGeraetFuer(kontoId: number): EigenesGeraet | null {
 export function leereGeraeteRam(): void {
   geraetImRam = null
   aufbau = null
+}
+
+/**
+ * Entfernt die versiegelte Gerätedatei direkt ohne vorherigen Leseversuch.
+ *
+ * Wird benötigt, wenn die Ablage unlesbar geworden ist (`GeraeteAblageUnlesbarError`)
+ * und ein Reset sonst an `lies()` scheitern würde.
+ */
+export async function loescheGeraeteAblage(kontoId: number): Promise<void> {
+  if (geraetImRam?.konto === kontoId) geraetImRam = null
+  const db = await oeffneDatenbank()
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(IDB_GERAETE_STORE, 'readwrite')
+    tx.objectStore(IDB_GERAETE_STORE).delete(ablageSchluessel(kontoId))
+    tx.oncomplete = () => resolve()
+    tx.onerror = () => reject(tx.error)
+    tx.onabort = () => reject(tx.error)
+  })
+  entferneGeraeteSiegelStatus(kontoId)
 }

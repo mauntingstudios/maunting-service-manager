@@ -3174,7 +3174,7 @@ dependencies = [
 
 [[package]]
 name = "maunting-smart-system"
-version = "8.1.1"
+version = "8.1.2"
 dependencies = [
  "audio_ducking",
  "aws-lc-rs",
@@ -4901,6 +4901,7 @@ dependencies = [
  "tauri",
  "tauri-plugin-biometric",
  "windows 0.62.2",
+ "zeroize",
 ]
 
 [[package]]

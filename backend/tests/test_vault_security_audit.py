@@ -15,7 +15,7 @@ Die Leitregel, aus der fast alle Faelle folgen:
 import hashlib
 import pytest
 from fastapi.testclient import TestClient
-from dependencies import get_current_user, get_db, verify_csrf
+from dependencies import get_current_user, get_db, require_native_client, verify_csrf
 from main import app
 from sqlalchemy import select
 
@@ -84,6 +84,7 @@ def _als(session, user):
 
     app.dependency_overrides[get_db] = override_get_db
     app.dependency_overrides[get_current_user] = lambda: user
+    app.dependency_overrides[require_native_client] = lambda: "desktop"
     app.dependency_overrides[verify_csrf] = lambda: None
     return TestClient(app)
 

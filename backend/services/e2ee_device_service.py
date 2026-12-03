@@ -950,6 +950,9 @@ def zuruecksetzen(db: Session, user: User, familie_behalten: str | None) -> dict
             User.notes_key_abdruck: None,
             User.notes_key_geraet: None,
             User.notes_key_signatur: None,
+            User.notes_key_envelope: None,
+            User.notes_key_envelope_sig: None,
+            User.notes_key_envelope_device: None,
             # `notes_key_stand` bleibt: auch nach dem Neubeginn passt keine
             # Unterschrift von vorher auf den naechsten Eintrag.
         },

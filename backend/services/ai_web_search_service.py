@@ -186,11 +186,30 @@ def _cache_abrufen(schluessel: tuple, ttl: float, hole) -> tuple[bool, object | 
     return True, wert
 
 
-def _is_safe_public_url(url: str) -> bool:
-    """Verhindert SSRF: Erlaubt nur oeffentliche http(s)-Ziele."""
+def _ip_ist_oeffentlich(ip_obj: ipaddress._BaseAddress) -> bool:
+    """Prueft, ob eine IP-Adresse oeffentlich routbar ist."""
+    if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
+        ip_obj = ip_obj.ipv4_mapped
+    if (
+        ip_obj.is_private
+        or ip_obj.is_loopback
+        or ip_obj.is_link_local
+        or ip_obj.is_reserved
+        or ip_obj.is_multicast
+        or ip_obj.is_unspecified
+    ):
+        return False
+    if ip_obj.version == 4 and ip_obj in ipaddress.ip_network("100.64.0.0/10"):
+        return False
+    return True
+
+
+def _ist_oeffentliche_anzeige_url(url: str) -> bool:
+    """Syntaktische Pruefung fuer Such- und Bild-Anzeige-URLs ohne blockierenden DNS-Lookup."""
     try:
         parsed = urllib.parse.urlparse(url)
-        if parsed.scheme not in ("http", "https"):
+        scheme = (parsed.scheme or "").lower()
+        if scheme not in ("http", "https"):
             return False
         hostname = parsed.hostname
         if not hostname:
@@ -201,24 +220,90 @@ def _is_safe_public_url(url: str) -> bool:
         if host_lower.endswith((".local", ".localhost", ".internal", ".lan", ".home")):
             return False
         try:
-            ip = ipaddress.ip_address(hostname)
-            if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_unspecified:
-                return False
+            ip_literal = ipaddress.ip_address(hostname)
+            return _ip_ist_oeffentlich(ip_literal)
+        except ValueError:
             return True
+    except Exception:
+        return False
+
+
+def _is_safe_public_url(url: str) -> bool:
+    """Verhindert SSRF: Erlaubt nur oeffentliche http(s)-Ziele (Fail-Closed)."""
+    return _resolve_safe_public_target(url) is not None
+
+
+def _resolve_safe_public_target(url: str) -> tuple[str, int, str, bool] | None:
+    """Loest eine URL auf und gibt ``(pinned_ip, port, host, is_https)`` nur fuer oeffentliche Ziele zurueck."""
+    try:
+        if not _ist_oeffentliche_anzeige_url(url):
+            return None
+        parsed = urllib.parse.urlparse(url)
+        scheme = (parsed.scheme or "").lower()
+        hostname = parsed.hostname
+        if not hostname:
+            return None
+        is_https = scheme == "https"
+        port = parsed.port or (443 if is_https else 80)
+
+        try:
+            ip_literal = ipaddress.ip_address(hostname)
+            if not _ip_ist_oeffentlich(ip_literal):
+                return None
+            return str(ip_literal), port, hostname, is_https
         except ValueError:
             pass
 
-        try:
-            addr_info = socket.getaddrinfo(hostname, None, socket.AF_UNSPEC, socket.SOCK_STREAM)
-            for _, _, _, _, sockaddr in addr_info:
-                ip = ipaddress.ip_address(sockaddr[0])
-                if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_unspecified:
-                    return False
-        except socket.gaierror:
-            pass
-        return True
+        addr_info = socket.getaddrinfo(hostname, port, socket.AF_UNSPEC, socket.SOCK_STREAM)
+        resolved: list[str] = []
+        for _, _, _, _, sockaddr in addr_info:
+            raw_ip = sockaddr[0].split("%", 1)[0]
+            ip_obj = ipaddress.ip_address(raw_ip)
+            if not _ip_ist_oeffentlich(ip_obj):
+                return None
+            resolved.append(raw_ip)
+        if not resolved:
+            return None
+        return resolved[0], port, hostname, is_https
     except Exception:
-        return False
+        return None
+
+
+def _get_mit_ssrf_pinning(
+    client: httpx.Client,
+    url: str,
+    *,
+    headers: dict[str, str],
+) -> httpx.Response:
+    """Fuehrt GET ueber ``PinnedSyncTransport`` aus, sofern kein Test-MockTransport aktiv ist."""
+    from services.ai_custom_ssrf import PinnedSyncTransport
+
+    transport = getattr(client, "_transport", None)
+    if not isinstance(transport, httpx.HTTPTransport):
+        if isinstance(client, httpx.Client):
+            return client.get(url, headers=headers, follow_redirects=False)
+        try:
+            return client.get(url, headers=headers, follow_redirects=False)
+        except TypeError:
+            return client.get(url, headers=headers)
+
+    ziel = _resolve_safe_public_target(url)
+    if ziel is None:
+        raise ValueError("invalid_or_private_url")
+    pinned_ip, port, original_host, is_https = ziel
+    pinned_transport = PinnedSyncTransport(
+        pinned_ip=pinned_ip,
+        original_host=original_host,
+        port=port,
+        is_https=is_https,
+    )
+    with httpx.Client(
+        transport=pinned_transport,
+        timeout=client.timeout,
+        follow_redirects=False,
+        trust_env=False,
+    ) as pinned_client:
+        return pinned_client.get(url, headers=headers, follow_redirects=False)
 
 
 def _clean_table_cell(cell_html: str) -> str:
@@ -485,14 +570,43 @@ def _parse_xml_content(raw_text: str, max_chars: int = 8000) -> dict[str, str]:
     }
 
 
+_YOUTUBE_SHORT_HOSTS = frozenset({"youtu.be", "www.youtu.be"})
+_YOUTUBE_HOSTS = frozenset({
+    "youtube.com",
+    "www.youtube.com",
+    "m.youtube.com",
+    "music.youtube.com",
+    "youtube-nocookie.com",
+    "www.youtube-nocookie.com",
+})
+
+
+def _ist_erlaubter_youtube_caption_url(url: str) -> bool:
+    try:
+        parsed = urllib.parse.urlparse(url)
+        host = (parsed.hostname or "").rstrip(".").lower()
+        if parsed.scheme != "https" or not host:
+            return False
+        return (
+            host in _YOUTUBE_HOSTS
+            or host.endswith(".youtube.com")
+            or host == "googlevideo.com"
+            or host.endswith(".googlevideo.com")
+        )
+    except Exception:
+        return False
+
+
 def _extract_youtube_video_id(url: str) -> str | None:
     try:
         parsed = urllib.parse.urlparse(url)
-        host = (parsed.hostname or "").lower()
-        if "youtu.be" in host:
+        if parsed.scheme not in ("http", "https"):
+            return None
+        host = (parsed.hostname or "").rstrip(".").lower()
+        if host in _YOUTUBE_SHORT_HOSTS:
             path = parsed.path.strip("/").split("/")[0]
             return path if path else None
-        if "youtube.com" in host or "youtube-nocookie.com" in host:
+        if host in _YOUTUBE_HOSTS:
             if parsed.path.startswith("/watch"):
                 qs = urllib.parse.parse_qs(parsed.query)
                 v = qs.get("v")
@@ -530,9 +644,10 @@ def _extract_youtube_content(url: str, max_chars: int = 8000) -> dict:
     description = ""
     transcript_blocks: list[str] = []
 
-    # 1. HTML der YouTube-Watch-Seite abrufen
+    # 1. HTML der YouTube-Watch-Seite abrufen (mit SSRF-Pinning & Redirect-Sperre)
     try:
-        resp = client.get(
+        resp = _get_mit_ssrf_pinning(
+            client,
             canonical_url,
             headers={
                 "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
@@ -584,9 +699,13 @@ def _extract_youtube_content(url: str, max_chars: int = 8000) -> dict:
         if not chosen_track and caption_tracks:
             chosen_track = caption_tracks[0]
 
-        if chosen_track and chosen_track.get("baseUrl"):
+        if chosen_track and chosen_track.get("baseUrl") and _ist_erlaubter_youtube_caption_url(str(chosen_track["baseUrl"])):
             try:
-                cap_resp = client.get(chosen_track["baseUrl"], headers={"Accept": "text/xml,application/xml"})
+                cap_resp = _get_mit_ssrf_pinning(
+                    client,
+                    str(chosen_track["baseUrl"]),
+                    headers={"Accept": "text/xml,application/xml"},
+                )
                 if cap_resp.status_code == 200 and cap_resp.text:
                     import xml.etree.ElementTree as ET
                     parsed_captions = False
@@ -650,7 +769,11 @@ def _extract_youtube_content(url: str, max_chars: int = 8000) -> dict:
     if not title or not author:
         try:
             oembed_url = f"https://www.youtube.com/oembed?url={urllib.parse.quote(canonical_url)}&format=json"
-            oembed_resp = client.get(oembed_url)
+            oembed_resp = _get_mit_ssrf_pinning(
+                client,
+                oembed_url,
+                headers={"Accept": "application/json"},
+            )
             if oembed_resp.status_code == 200:
                 oe_data = oembed_resp.json()
                 if not title:
@@ -733,15 +856,18 @@ def scrape_url(url: str, max_chars: int = 3500, deep: bool = False) -> dict:
         for _ in range(4):
             if not _is_safe_public_url(current_url):
                 return {"error": "invalid_or_private_url", "url": current_url}
-            resp = client.get(
-                current_url,
-                headers={
-                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-                    "Accept": "text/html,application/xhtml+xml,application/xml,text/plain",
-                },
-                follow_redirects=False,
-            )
-            if resp.is_redirect:
+            try:
+                resp = _get_mit_ssrf_pinning(
+                    client,
+                    current_url,
+                    headers={
+                        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+                        "Accept": "text/html,application/xhtml+xml,application/xml,text/plain",
+                    },
+                )
+            except ValueError:
+                return {"error": "invalid_or_private_url", "url": current_url}
+            if getattr(resp, "is_redirect", False):
                 location = resp.headers.get("location")
                 if not location:
                     break
@@ -1068,7 +1194,7 @@ def is_configured() -> bool:
 
 
 def _merke_bild_url(url: str) -> None:
-    if not url or not _is_safe_public_url(url):
+    if not url or not _ist_oeffentliche_anzeige_url(url):
         return
     jetzt = time.monotonic()
     with _bild_lock:
@@ -1131,14 +1257,28 @@ def hole_such_bild(url: str) -> tuple[bytes, str] | None:
         return None
 
     try:
-        resp = _http_client().get(
-            clean,
-            headers={
-                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-                "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
-            },
-        )
-        if resp.status_code != 200 or len(resp.content) > _BILD_MAX_BYTES:
+        client = _http_client()
+        current_url = clean
+        resp = None
+        for _ in range(4):
+            if not _is_safe_public_url(current_url):
+                return None
+            resp = _get_mit_ssrf_pinning(
+                client,
+                current_url,
+                headers={
+                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+                    "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+                },
+            )
+            if getattr(resp, "is_redirect", False):
+                location = resp.headers.get("location")
+                if not location:
+                    break
+                current_url = urllib.parse.urljoin(current_url, location)
+                continue
+            break
+        if resp is None or resp.status_code != 200 or len(resp.content) > _BILD_MAX_BYTES:
             return None
         data = resp.content
         media_type = None
@@ -1195,13 +1335,13 @@ def _parse_infobox(raw_boxes: object) -> dict | None:
             continue
         inhalt = redact_sensitive_text(str(box.get("content") or "")).strip()[:1200]
         id_url = str(box.get("id") or "").strip()
-        if id_url and (len(id_url) > MAX_URL_CHARS or not _is_safe_public_url(id_url)):
+        if id_url and (len(id_url) > MAX_URL_CHARS or not _ist_oeffentliche_anzeige_url(id_url)):
             id_url = ""
         if not inhalt and not id_url:
             continue
         titel = _infobox_titel(box, id_url)
         bild = str(box.get("img_src") or "").strip()
-        sicheres_bild = bild if (bild and len(bild) <= MAX_URL_CHARS and _is_safe_public_url(bild)) else None
+        sicheres_bild = bild if (bild and len(bild) <= MAX_URL_CHARS and _ist_oeffentliche_anzeige_url(bild)) else None
         if sicheres_bild:
             _merke_bild_url(sicheres_bild)
             _such_bild_vorwaermen(sicheres_bild)
@@ -1223,7 +1363,7 @@ def _parse_infobox(raw_boxes: object) -> dict | None:
                     continue
                 u_str = str(u_obj.get("url") or "").strip()
                 u_lbl = redact_sensitive_text(str(u_obj.get("title") or "")).strip()[:80]
-                if u_str and len(u_str) <= MAX_URL_CHARS and _is_safe_public_url(u_str):
+                if u_str and len(u_str) <= MAX_URL_CHARS and _ist_oeffentliche_anzeige_url(u_str):
                     urls.append({"title": u_lbl or u_str, "url": u_str})
         if id_url:
             host = (urllib.parse.urlsplit(id_url).hostname or "").replace("www.", "")
@@ -1889,10 +2029,10 @@ def _bild_felder_brave(entry: dict) -> dict:
     original = str(props.get("url") or "").strip() if isinstance(props, dict) else ""
     if not vorschau:
         vorschau = original
-    if vorschau and len(vorschau) <= MAX_URL_CHARS and _is_safe_public_url(vorschau):
+    if vorschau and len(vorschau) <= MAX_URL_CHARS and _ist_oeffentliche_anzeige_url(vorschau):
         felder["bild"] = vorschau
         _merke_bild_url(vorschau)
-    if original and len(original) <= MAX_URL_CHARS and _is_safe_public_url(original):
+    if original and len(original) <= MAX_URL_CHARS and _ist_oeffentliche_anzeige_url(original):
         felder["bildOriginal"] = original
     if breite and hoehe:
         felder["bildBreite"] = breite
@@ -1910,10 +2050,10 @@ def _bild_felder_searxng(entry: dict) -> dict:
     felder: dict = {}
     vorschau = str(entry.get("thumbnail") or entry.get("img_src") or "").strip()
     original = str(entry.get("img_src") or "").strip()
-    if vorschau and len(vorschau) <= MAX_URL_CHARS and _is_safe_public_url(vorschau):
+    if vorschau and len(vorschau) <= MAX_URL_CHARS and _ist_oeffentliche_anzeige_url(vorschau):
         felder["bild"] = vorschau
         _merke_bild_url(vorschau)
-    if original and len(original) <= MAX_URL_CHARS and _is_safe_public_url(original):
+    if original and len(original) <= MAX_URL_CHARS and _ist_oeffentliche_anzeige_url(original):
         felder["bildOriginal"] = original
     treffer = re.match(r"^(\d{1,5})\s*[x×]\s*(\d{1,5})$", str(entry.get("resolution") or "").strip())
     if treffer:
@@ -2000,7 +2140,7 @@ def _brave_kategorie_treffer(
         if len(hits) >= limit or not isinstance(entry, dict):
             continue
         url = str(entry.get("url") or entry.get("page_url") or "").strip()
-        if not url or len(url) > MAX_URL_CHARS or not _is_safe_public_url(url):
+        if not url or len(url) > MAX_URL_CHARS or not _ist_oeffentliche_anzeige_url(url):
             continue
         title = redact_sensitive_text(str(entry.get("title") or ""))[:MAX_TITLE_CHARS]
         snippet = redact_sensitive_text(
@@ -2021,7 +2161,7 @@ def _brave_kategorie_treffer(
                 img_url = str(thumb.get("src") or "").strip()
             elif isinstance(entry.get("thumbnail"), str):
                 img_url = str(entry.get("thumbnail") or "").strip()
-            if img_url and len(img_url) <= MAX_URL_CHARS and _is_safe_public_url(img_url):
+            if img_url and len(img_url) <= MAX_URL_CHARS and _ist_oeffentliche_anzeige_url(img_url):
                 hit["bild"] = img_url
                 _merke_bild_url(img_url)
 
@@ -2196,7 +2336,7 @@ def _searxng_ergebnis_berechnen(
                 if not isinstance(r, dict):
                     continue
                 u = str(r.get("url") or "")
-                if len(u) <= MAX_URL_CHARS and _is_safe_public_url(u):
+                if len(u) <= MAX_URL_CHARS and _ist_oeffentliche_anzeige_url(u):
                     hit = {
                         "title": redact_sensitive_text(str(r.get("title") or ""))[:MAX_TITLE_CHARS],
                         "url": u,
@@ -2206,7 +2346,7 @@ def _searxng_ergebnis_berechnen(
                         hit.update(_bild_felder_searxng(r))
                     else:
                         img = str(r.get("thumbnail") or r.get("img_src") or "")
-                        if img and len(img) <= MAX_URL_CHARS and _is_safe_public_url(img):
+                        if img and len(img) <= MAX_URL_CHARS and _ist_oeffentliche_anzeige_url(img):
                             hit["bild"] = img
                             _merke_bild_url(img)
                     published = _zeitpunkt(r.get("publishedDate"))
@@ -2425,7 +2565,7 @@ def _search_duckduckgo(query: str, limit: int = MAX_RESULTS) -> list[dict]:
                 m = re.search(r"uddg=([^&]+)", actual_url)
                 if m:
                     actual_url = urllib.parse.unquote(m.group(1))
-            if _is_safe_public_url(actual_url):
+            if _ist_oeffentliche_anzeige_url(actual_url):
                 hits.append({
                     "title": redact_sensitive_text(clean_snip[:MAX_TITLE_CHARS]),
                     "url": actual_url[:MAX_URL_CHARS],
@@ -2473,7 +2613,7 @@ def _direkt_web_fallback(
             if not title:
                 continue
             wiki_url = f"https://{lang}.wikipedia.org/wiki/{urllib.parse.quote(title.replace(' ', '_'))}"
-            if len(wiki_url) <= MAX_URL_CHARS and _is_safe_public_url(wiki_url):
+            if len(wiki_url) <= MAX_URL_CHARS and _ist_oeffentliche_anzeige_url(wiki_url):
                 hits.append({
                     "title": redact_sensitive_text(title)[:MAX_TITLE_CHARS],
                     "url": wiki_url,

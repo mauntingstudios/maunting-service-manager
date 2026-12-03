@@ -189,6 +189,31 @@ class TestLogin:
         assert response.json()["requires_verification"] is True
         send_code.assert_called_once()
 
+    def test_login_verify_locks_out_after_five_wrong_codes(self, client: TestClient, db: Session):
+        from services.auth_service import AuthService
+        from services.email_verification_service import EmailVerificationService
+
+        user = AuthService.create_user(db, "bruteuser", "brute@test.de", "BrutePass123!")
+        user.email_verified = False
+        db.commit()
+        code = EmailVerificationService.create_verification(db, user.email, "login")
+
+        for _ in range(5):
+            r_bad = client.post("/api/auth/login-verify", json={
+                "username": "bruteuser",
+                "password": "BrutePass123!",
+                "code": "000000",
+            })
+            assert r_bad.status_code == 400
+
+        # Nach 5 Fehlversuchen ist der Code auch mit echtem Wert unbrauchbar
+        r_locked = client.post("/api/auth/login-verify", json={
+            "username": "bruteuser",
+            "password": "BrutePass123!",
+            "code": code,
+        })
+        assert r_locked.status_code == 400
+
 
 class TestRegistrationVerification:
     def test_register_returns_minimal_verification_response_and_sends_code(self, client: TestClient):

@@ -329,4 +329,23 @@ describe('v1 legacy compatibility & v2 stream integrity negative tests', () => {
       /exceeds maximum/,
     );
   });
+
+  it('wipes raw KDF output even when importAesGcmKey throws', async () => {
+    const spy = vi.spyOn(crypto.subtle, 'importKey').mockRejectedValueOnce(new Error('import failed'));
+    const wipedLengths: number[] = [];
+    const origFill = Uint8Array.prototype.fill;
+    const fillSpy = vi.spyOn(Uint8Array.prototype, 'fill').mockImplementation(function (this: Uint8Array, value: number, start?: number, end?: number) {
+      if (value === 0 && this.byteLength === 32) {
+        wipedLengths.push(this.byteLength);
+      }
+      return origFill.call(this, value, start, end);
+    });
+    try {
+      await expect(deriveKey(PASSWORD, SALT)).rejects.toThrow('import failed');
+      expect(wipedLengths).toContain(32);
+    } finally {
+      spy.mockRestore();
+      fillSpy.mockRestore();
+    }
+  });
 });

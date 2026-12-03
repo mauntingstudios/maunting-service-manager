@@ -138,6 +138,7 @@ describe('Login — Sicherheitsabfrage sperrt auch den Social Login', () => {
   let optionen: Record<string, (token?: string) => void> = {}
 
   beforeEach(() => {
+    optionen = {}
     useAuthStore.setState({ user: null, isAuthenticated: false, isLoading: true })
     vi.mocked(client.api).mockReset()
     vi.mocked(client.api).mockImplementation(async (path: string) => {
@@ -158,13 +159,15 @@ describe('Login — Sicherheitsabfrage sperrt auch den Social Login', () => {
     }
   })
 
-  it('gibt Anmelden und Social Login erst nach bestandener Abfrage frei', async () => {
+  it('gibt Anmelden und Social Login erst nach Freigabe und bestandener Abfrage frei', async () => {
     const { container } = renderLogin()
     const social = await screen.findByRole('button', { name: /GitHub/ })
     expect(social).toBeDisabled()
     expect(container.querySelector('a[href*="/oauth/github/start"]')).toBeNull()
     expect(container.querySelector('button[type="submit"]')).toBeDisabled()
+    expect(optionen.callback).toBeUndefined()
 
+    fireEvent.click(await screen.findByRole('button', { name: i18n.t('captcha.external.loadButton') }))
     await waitFor(() => expect(optionen.callback).toBeTypeOf('function'))
     await act(async () => optionen.callback('token-abc'))
 

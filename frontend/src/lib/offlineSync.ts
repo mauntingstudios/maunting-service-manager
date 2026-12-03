@@ -147,6 +147,7 @@ export function setOfflineCalendarEvents(events: CalendarEventItem[]): void {
       creator_name: ev.creator_name ?? null,
       user_id: ev.user_id ?? 0,
       can_edit: ev.can_edit ?? true,
+      ...(ev.updated_at !== undefined ? { updated_at: ev.updated_at } : {}),
     }))
     setStorageItem(STORAGE_KEYS.CALENDAR, JSON.stringify(sanitized))
   } catch {
@@ -254,14 +255,21 @@ export function mergeNotesWithServer(serverNotes: NoteItem[]): NoteItem[] {
   return result
 }
 
-export function mergeCalendarWithServer(serverEvents: CalendarEventItem[]): CalendarEventItem[] {
+export function mergeCalendarWithServer(
+  serverEvents: CalendarEventItem[],
+  fullSync: boolean = false,
+): CalendarEventItem[] {
   const localEvents = getOfflineCalendarEvents()
   const outbox = getOutbox().filter((m) => m.entity === 'calendar')
 
-  // Start with existing cached local events so events outside current view range aren't lost
+  // Bei Bereichsabruf lokalen Bestand behalten; bei Vollabgleich (`holeGrundbestand`)
+  // nur noch Termine behalten, die auf dem Server stehen oder lokal neu erstellt warten.
   const eventMap = new Map<string, CalendarEventItem>()
+  const serverIds = new Set(serverEvents.map((se) => se.event_id))
   for (const le of localEvents) {
-    eventMap.set(le.event_id, le)
+    if (!fullSync || serverIds.has(le.event_id) || outbox.some((m) => m.action === 'create' && m.entityId === le.event_id)) {
+      eventMap.set(le.event_id, le)
+    }
   }
 
   // Update or insert server events
@@ -330,7 +338,21 @@ async function meldeEndgueltigGescheitert(
   mutation: OutboxMutation,
   grund: string,
 ): Promise<void> {
-  if (mutation.entity !== 'message') return
+  if (mutation.entity !== 'message') {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent('msm:sync-error', {
+          detail: {
+            entity: mutation.entity,
+            action: mutation.action,
+            entityId: mutation.entityId,
+            grund,
+          },
+        }),
+      )
+    }
+    return
+  }
   const mid = mutation.payload?.blind_mailbox_id
   const kennung = mutation.payload?.client_uuid || mutation.id
   if (!mid || !kennung) return
@@ -342,6 +364,31 @@ async function meldeEndgueltigGescheitert(
         detail: { client_uuid: clientUuid, blind_mailbox_id: mid, grund },
       }),
     )
+  }
+}
+
+function propagiereUpdatedAt(
+  entity: 'note' | 'calendar',
+  entityId: string,
+  updatedAt: unknown,
+  ausgenommenMutationId: string,
+): void {
+  if (typeof updatedAt !== 'string' || updatedAt.length === 0) return
+  const liveOutbox = getOutbox()
+  let changed = false
+  for (const m of liveOutbox) {
+    if (
+      m.id !== ausgenommenMutationId &&
+      m.entity === entity &&
+      m.entityId === entityId &&
+      m.action === 'update'
+    ) {
+      m.payload = { ...(m.payload || {}), expected_updated_at: updatedAt }
+      changed = true
+    }
+  }
+  if (changed) {
+    setOutbox(liveOutbox)
   }
 }
 
@@ -407,24 +454,38 @@ export async function replayOutbox(): Promise<{ processed: number; failed: numbe
                 }
                 setOutbox(liveOutbox)
               }
+              propagiereUpdatedAt('note', newUid, res.updated_at, mutation.id)
             }
           } else if (mutation.action === 'update') {
-            await api('/notes/' + encodeURIComponent(mutation.entityId), {
+            const res = await api<any>('/notes/' + encodeURIComponent(mutation.entityId), {
               method: 'PUT',
               body: JSON.stringify(mutation.payload),
             })
+            if (typeof res?.updated_at === 'string' && res.updated_at.length > 0) {
+              const notes = getOfflineNotes()
+              const updated = notes.map((n) =>
+                n.note_uid === mutation.entityId ? { ...n, updated_at: res.updated_at } : n
+              )
+              setOfflineNotes(updated)
+              propagiereUpdatedAt('note', mutation.entityId, res.updated_at, mutation.id)
+            }
           } else if (mutation.action === 'delete') {
             await api('/notes/' + encodeURIComponent(mutation.entityId), {
               method: 'DELETE',
             })
-          } else if (mutation.action === 'toggle_pin') {
-            await api('/notes/' + encodeURIComponent(mutation.entityId) + '/pin', {
+          } else if (mutation.action === 'toggle_pin' || mutation.action === 'toggle_archive') {
+            const suffix = mutation.action === 'toggle_pin' ? '/pin' : '/archive'
+            const res = await api<any>('/notes/' + encodeURIComponent(mutation.entityId) + suffix, {
               method: 'POST',
             })
-          } else if (mutation.action === 'toggle_archive') {
-            await api('/notes/' + encodeURIComponent(mutation.entityId) + '/archive', {
-              method: 'POST',
-            })
+            if (typeof res?.updated_at === 'string' && res.updated_at.length > 0) {
+              const notes = getOfflineNotes()
+              const updated = notes.map((n) =>
+                n.note_uid === mutation.entityId ? { ...n, updated_at: res.updated_at } : n
+              )
+              setOfflineNotes(updated)
+              propagiereUpdatedAt('note', mutation.entityId, res.updated_at, mutation.id)
+            }
           } else if (mutation.action === 'neu_verschluesseln') {
             await neuVerschluesseltSenden('/notes/neu-verschluesseln', mutation.payload)
           }
@@ -453,12 +514,21 @@ export async function replayOutbox(): Promise<{ processed: number; failed: numbe
                 }
                 setOutbox(liveOutbox)
               }
+              propagiereUpdatedAt('calendar', newUid, res.updated_at, mutation.id)
             }
           } else if (mutation.action === 'update') {
-            await api('/calendar/events/' + encodeURIComponent(mutation.entityId), {
+            const res = await api<any>('/calendar/events/' + encodeURIComponent(mutation.entityId), {
               method: 'PUT',
               body: JSON.stringify(mutation.payload),
             })
+            if (typeof res?.updated_at === 'string' && res.updated_at.length > 0) {
+              const events = getOfflineCalendarEvents()
+              const updated = events.map((e) =>
+                e.event_id === mutation.entityId ? { ...e, updated_at: res.updated_at } : e
+              )
+              setOfflineCalendarEvents(updated)
+              propagiereUpdatedAt('calendar', mutation.entityId, res.updated_at, mutation.id)
+            }
           } else if (mutation.action === 'delete') {
             await api('/calendar/events/' + encodeURIComponent(mutation.entityId), {
               method: 'DELETE',
@@ -526,9 +596,29 @@ export async function replayOutbox(): Promise<{ processed: number; failed: numbe
         // der gerade nicht kann: 5xx sagt nichts über den Auftrag aus.
         if (isNetworkErr || err?.status === 429 || (err?.status >= 500 && err?.status < 600)) {
           break
-        } else if (err?.status === 404 || err?.status === 400) {
-          // Endgültig abgewiesen: nicht still verschwinden lassen.
-          await meldeEndgueltigGescheitert(mutation, `http-${err.status}`)
+        } else if (
+          err?.status === 404 ||
+          err?.status === 400 ||
+          (err?.status === 409 &&
+            mutation.entity === 'note' &&
+            mutation.action === 'update') ||
+          (err?.status === 409 &&
+            mutation.entity === 'calendar' &&
+            mutation.action === 'update') ||
+          (err?.status === 409 &&
+            mutation.entity === 'message' &&
+            (err?.code === 'key_version_not_shared' ||
+              String(err?.message || '').includes('key_version_not_shared')))
+        ) {
+          // Endgültig abgewiesen (oder Konflikt / Empfänger fehlt im Schlüssel): nicht still verschwinden lassen.
+          await meldeEndgueltigGescheitert(
+            mutation,
+            err?.status === 409
+              ? mutation.entity === 'message'
+                ? 'key_version_not_shared'
+                : 'conflict'
+              : `http-${err.status}`,
+          )
           const afterErrOutbox = getOutbox()
           setOutbox(afterErrOutbox.filter((m) => m.id !== mutation.id))
           failed++
@@ -568,7 +658,7 @@ export async function replayOutbox(): Promise<{ processed: number; failed: numbe
 
     const remaining = getOutbox().length
     if (typeof window !== 'undefined') {
-      if (processed > 0) {
+      if (processed > 0 || failed > 0) {
         window.dispatchEvent(new CustomEvent('msm:notes-updated'))
         window.dispatchEvent(new CustomEvent('msm:calendar-updated'))
         window.dispatchEvent(new CustomEvent('msm:messages-updated'))
@@ -798,71 +888,8 @@ function notizIstGeteilt(n: { note_type?: string | null; team_id?: number | null
   return (n.note_type || (n.team_id ? 'team' : 'personal')) === 'team'
 }
 
-/**
- * Einträge, die in dieser Sitzung schon auf Klartext umgestellt wurden.
- *
- * Ohne diese Liste stellte jeder Ladevorgang denselben Eintrag erneut in die
- * Warteschlange, solange der Server die Änderung noch nicht bestätigt hat.
- */
-const aufKlartextUmgestellt = new Set<string>()
-
 function istUmschlag(wert: unknown, praefix: string): boolean {
   return typeof wert === 'string' && wert.startsWith(praefix)
-}
-
-/**
- * Stellt geteilte Termine aus der Zeit vor 09/2026 auf Klartext um.
- *
- * Nur der Verfasser kann das: nur er hat den Schlüssel, mit dem sie damals
- * verschlüsselt wurden. Umgestellt wird erst, wenn **jedes** Feld lesbar
- * war; sonst ginge ein Feld als Umschlag an den Server zurück und bliebe für
- * alle anderen so unlesbar wie vorher.
- */
-function geteilteTermineUmstellen(
-  roh: CalendarEventItem[],
-  lesbar: CalendarEventItem[],
-  effectiveUid: number,
-): void {
-  const felder = ['title', 'description', 'location', 'recurrence'] as const
-  roh.forEach((ev, i) => {
-    const klar = lesbar[i]
-    if (!klar || !terminIstGeteilt(ev) || ev.user_id !== effectiveUid) return
-    if (aufKlartextUmgestellt.has(ev.event_id)) return
-    if (!felder.some((f) => istUmschlag(ev[f], CALENDAR_CIPHERTEXT_PREFIX))) return
-    if (felder.some((f) => istUmschlag(klar[f], CALENDAR_CIPHERTEXT_PREFIX))) return
-    if (getOutbox().some((m) => m.entityId === ev.event_id)) return
-    aufKlartextUmgestellt.add(ev.event_id)
-    enqueueMutation({
-      entity: 'calendar',
-      action: 'update',
-      entityId: ev.event_id,
-      payload: {
-        title: klar.title,
-        description: klar.description ?? '',
-        location: klar.location ?? '',
-        recurrence: klar.recurrence || LEERES_DOKUMENT,
-      },
-    })
-  })
-}
-
-/** Dasselbe für Team-Notizen. */
-function geteilteNotizenUmstellen(roh: NoteItem[], lesbar: NoteItem[], effectiveUid: number): void {
-  roh.forEach((n, i) => {
-    const klar = lesbar[i]
-    if (!klar || !notizIstGeteilt(n) || n.user_id !== effectiveUid) return
-    if (aufKlartextUmgestellt.has(n.note_uid)) return
-    if (!istUmschlag(n.title, NOTE_CIPHERTEXT_PREFIX) && !istUmschlag(n.content, NOTE_CIPHERTEXT_PREFIX)) return
-    if (istUmschlag(klar.title, NOTE_CIPHERTEXT_PREFIX) || istUmschlag(klar.content, NOTE_CIPHERTEXT_PREFIX)) return
-    if (getOutbox().some((m) => m.entityId === n.note_uid)) return
-    aufKlartextUmgestellt.add(n.note_uid)
-    enqueueMutation({
-      entity: 'note',
-      action: 'update',
-      entityId: n.note_uid,
-      payload: { title: klar.title, content: klar.content ?? '' },
-    })
-  })
 }
 
 /**
@@ -1079,7 +1106,6 @@ export async function loadNotesOfflineFirst(_options?: {
         })
       )
       localNotes = mergeNotesWithServer(decryptedData)
-      geteilteNotizenUmstellen(data, decryptedData, effectiveUid)
       await veralteteNotizenNeuSchreiben(data, decryptedData, veraltet, effectiveUid)
     }
   } catch {
@@ -1166,7 +1192,10 @@ export async function saveNoteOffline(
       entity: 'note',
       action: 'update',
       entityId: editingNote.note_uid,
-      payload: wirePayload,
+      payload: {
+        ...wirePayload,
+        ...(editingNote.updated_at ? { expected_updated_at: editingNote.updated_at } : {}),
+      },
     })
   } else {
     resultNote = {
@@ -1179,7 +1208,7 @@ export async function saveNoteOffline(
       is_pinned: Boolean(payload.is_pinned),
       is_archived: false,
       note_type: payload.note_type || 'personal',
-      user_id: 1,
+      user_id: kennung,
       team_id: payload.team_id ?? null,
       created_at: now,
       updated_at: now,
@@ -1431,8 +1460,7 @@ async function holeGrundbestand(effectiveUid: number): Promise<CalendarEventItem
   const entschluesselt = await Promise.all(
     data.map((ev) => entschluesselterTermin(ev, ev.user_id || effectiveUid, veraltet)),
   )
-  const zusammengefuehrt = mergeCalendarWithServer(entschluesselt)
-  geteilteTermineUmstellen(data, entschluesselt, effectiveUid)
+  const zusammengefuehrt = mergeCalendarWithServer(entschluesselt, true)
   await veralteteTermineNeuSchreiben(data, entschluesselt, veraltet, effectiveUid)
   grundbestandGeholt = true
   return zusammengefuehrt
@@ -1547,7 +1575,6 @@ export async function loadCalendarEventsOfflineFirst(
         data.map((ev) => entschluesselterTermin(ev, ev.user_id || effectiveUid, veraltet)),
       )
       localEvents = mergeCalendarWithServer(decryptedData)
-      geteilteTermineUmstellen(data, decryptedData, effectiveUid)
       await veralteteTermineNeuSchreiben(data, decryptedData, veraltet, effectiveUid)
     }
   } catch {
@@ -1646,7 +1673,10 @@ export async function saveCalendarEventOffline(
       entity: 'calendar',
       action: 'update',
       entityId: formEventId,
-      payload: wirePayload,
+      payload: {
+        ...wirePayload,
+        ...(existing?.updated_at ? { expected_updated_at: existing.updated_at } : {}),
+      },
     })
   } else {
     resultEvent = {
@@ -1662,6 +1692,7 @@ export async function saveCalendarEventOffline(
       color: payload.color || 'primary',
       calendar: 'MSM Kalender',
       event_type: payload.event_type || 'personal',
+      user_id: kennung,
       team_id: payload.team_id ?? null,
       server_id: payload.server_id ?? null,
       can_edit: true,

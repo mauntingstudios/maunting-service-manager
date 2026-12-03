@@ -319,8 +319,18 @@ export const teamsApi = {
     }),
   rotationAbort: (teamId: number) =>
     api<{ status: string }>(`/teams/${teamId}/vault/rotation/abort`, { method: 'POST' }),
-  rotationRollback: (teamId: number) =>
-    api<{ status: string }>(`/teams/${teamId}/vault/rotation/rollback`, { method: 'POST' }),
+  rotationRollback: (
+    teamId: number,
+    payload: {
+      password?: string | null
+      otp_code?: string | null
+      passkey?: unknown | null
+    } = {},
+  ) =>
+    api<{ status: string }>(`/teams/${teamId}/vault/rotation/rollback`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
   syncVault: (teamId: number, payload: TeamVaultSyncPayload) =>
     api<TeamVaultSyncResult>(`/teams/${teamId}/vault/sync`, {
       method: 'POST',

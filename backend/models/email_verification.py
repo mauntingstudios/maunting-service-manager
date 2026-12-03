@@ -15,6 +15,7 @@ class EmailVerification(Base):
     code_hash: Mapped[str] = mapped_column(String(64), nullable=False)  # SHA256 des 6-stelligen Codes
     purpose: Mapped[str] = mapped_column(String(32), nullable=False)  # "setup" oder "register"
     verified: Mapped[bool] = mapped_column(default=False)
+    attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)

@@ -43,7 +43,14 @@ import { leereFreigabeRam } from './geraet/geraeteFreigabe'
 import { leereVertraute, setzeEigeneFreigabe } from './geraet/geraeteVertrauen'
 import { leereVerzeichnisRam } from './geraet/geraeteVerzeichnis'
 
-export { eigenesGeraet, meinKonto, schreibeGeraetBestandNeu, type EigenesGeraet } from './geraet/geraeteAblage'
+export {
+  eigenesGeraet,
+  GeraeteAblageUnlesbarError,
+  loescheGeraeteAblage,
+  meinKonto,
+  schreibeGeraetBestandNeu,
+  type EigenesGeraet,
+} from './geraet/geraeteAblage'
 
 export {
   E2eeKeinGeraetError,

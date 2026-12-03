@@ -584,9 +584,21 @@ export interface ShopOrderDto {
   gross_cents: number
   payment_provider: string
   payment_reference: string | null
+  provisioning_status?: string | null
   created_at: string
   paid_at: string | null
   items: ShopOrderItemDto[]
+}
+
+export interface ShopIdempotentRequestOptions {
+  idempotencyKey?: string
+}
+
+export function createIdempotencyKey(): string {
+  if (typeof globalThis.crypto?.randomUUID === 'function') {
+    return globalThis.crypto.randomUUID()
+  }
+  return `msm-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`
 }
 
 export interface ShopOrderCreate {
@@ -688,10 +700,13 @@ export interface ShopLifecycleSettingsDto {
 export const shopOrderApi = {
   listOrders: () => api<ShopOrderDto[]>('/shop/orders'),
   getOrder: (id: number | string) => api<ShopOrderDto>(`/shop/orders/${id}`),
-  createOrder: (payload: ShopOrderCreate) =>
+  createOrder: (payload: ShopOrderCreate, options?: ShopIdempotentRequestOptions) =>
     api<ShopOrderDto>('/shop/orders', {
       method: 'POST',
       body: JSON.stringify(payload),
+      ...(options?.idempotencyKey
+        ? { headers: { 'Idempotency-Key': options.idempotencyKey } }
+        : {}),
     }),
   payDemo: (id: number | string) =>
     api<ShopOrderDto>(`/shop/orders/${id}/demo-pay`, { method: 'POST' }),
@@ -723,12 +738,16 @@ export const shopOrderApi = {
     id: number | string,
     months: 1 | 3 | 12 = 1,
     durationDays?: ShortDurationDays | null,
+    options?: ShopIdempotentRequestOptions,
   ) =>
     api<ShopOrderDto>(`/shop/subscriptions/${id}/extend`, {
       method: 'POST',
       body: JSON.stringify(
         durationDays != null ? { months, duration_days: durationDays } : { months },
       ),
+      ...(options?.idempotencyKey
+        ? { headers: { 'Idempotency-Key': options.idempotencyKey } }
+        : {}),
     }),
   listEntitlements: () => api<ShopEntitlementDto[]>('/shop/entitlements'),
   listEntitlementBackups: (id: number | string) =>

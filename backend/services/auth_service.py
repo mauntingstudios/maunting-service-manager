@@ -316,10 +316,15 @@ class AuthService:
         trotzdem stehen; sie ist schon festgeschrieben.
         """
         # Lokale Importe: beide Dienste haengen mittelbar an diesem Modul.
-        from services import webpush_service
+        from services import notification_channel_service, webpush_service
         from services.sync_event_service import SyncEventService
 
         SyncEventService.trenne(user_id, family)
+        try:
+            notification_channel_service.widerrufen_familie(db, user_id, family)
+        except Exception:
+            db.rollback()
+            logger.warning("Benachrichtigungskanaele nach Sperre nicht widerrufen (User %s).", user_id)
         try:
             webpush_service.austragen_familie(db, user_id, family)
         except Exception:

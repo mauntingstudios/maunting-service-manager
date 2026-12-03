@@ -20,12 +20,12 @@ import {
   onSchluesselWarnung,
 } from '@/services/e2eeGeraet'
 import { messengerSocket } from '@/services/messengerSocket'
-import { ladeEntwurf, loadLocalMessages, sichereDauerhafteAblage, sortMessagesChronologically, updateMessageInLocalStore, type LocalStoredMessage } from '@/services/messengerLocalStore'
+import { ladeEntwurf, loadLocalMessages, loescheMedium, sichereDauerhafteAblage, sortMessagesChronologically, updateMessageInLocalStore, type LocalStoredMessage } from '@/services/messengerLocalStore'
 import { holeOffeneMedien } from '@/services/medienNachholen'
 import { stosseKontoBundNachholenAn } from '@/services/kontoBundNachholen'
 import { setzeLoeschMelder, stosseLoeschungenAn } from '@/services/loeschAuftraege'
 import { setzeSteuerOutboxMelder, stosseSteuerOutboxAn } from '@/services/steuerOutboxLauf'
-import { sessionChatCache } from '@/services/klartextSpeicher'
+import { chatMediaBlobCache, sessionChatCache } from '@/services/klartextSpeicher'
 import { partnerstand, quittungsstand } from '@/services/quittungsstand'
 import { verfallsfrist } from '@/services/nachrichtVerfall'
 // Der alte Steuer-Outbox-Lauf ist entfernt.
@@ -599,6 +599,19 @@ export function useMessengerKern({
     )
     if (!fertig) return
 
+    const bestehend = messagesRef.current.find(
+      (m) => (raw.client_uuid && m.clientUuid === raw.client_uuid) || (raw.id > 0 && m.id === raw.id),
+    )
+    const geloeschteMedien =
+      fertig.isDeleted && bestehend
+        ? [
+            bestehend.imageAttachment?.mediaId,
+            bestehend.audioAttachment?.mediaId,
+            bestehend.fileAttachment?.mediaId,
+            bestehend.videoNoteAttachment?.mediaId,
+          ].filter((id): id is string => typeof id === 'string' && id.length > 0)
+        : []
+
     setMessages((vorher) => {
       const index = vorher.findIndex(
         (m) => (raw.client_uuid && m.clientUuid === raw.client_uuid) || (raw.id > 0 && m.id === raw.id),
@@ -614,6 +627,10 @@ export function useMessengerKern({
       }
       return sortMessagesChronologically(neu)
     })
+    for (const mediaId of geloeschteMedien) {
+      chatMediaBlobCache.delete(mediaId)
+      void loescheMedium(mediaId).catch(() => {})
+    }
 
     // **Keine `undefined`-Werte in den Patch.** Frueher ueberschrieb eine
     // Bearbeitung ohne Anhangsfelder genau diese Felder mit `undefined`;
@@ -636,7 +653,7 @@ export function useMessengerKern({
         noteAttachment: fertig.noteAttachment,
         calendarAttachment: fertig.calendarAttachment,
         antwortAuf: fertig.antwortAuf,
-        reaktionen: fertig.reaktionen,
+        reaktionen: fertig.reaktionen ?? {},
         isPinned: fertig.isPinned,
         pinnedAt: fertig.pinnedAt,
       }).filter(([, wert]) => wert !== undefined),

@@ -369,7 +369,7 @@ describe('Tresor-Dateien', () => {
     await useVaultStore.getState().dateiHinzufuegen(foto(1000, 'b.jpg'))
     await allesErledigt()
 
-    expect(server.saltMeldungen).toEqual([{ kdf_salt: 'ab'.repeat(16), bucket_id: BUCKET, auth_token: null }])
+    expect(server.saltMeldungen).toEqual([{ kdf_salt: 'ab'.repeat(16), bucket_id: BUCKET, auth_token: null, kdf_version: 1 }])
     expect(server.blobs.size).toBe(6)
     expect([...server.blobs.values()].every((b) => b.state === 'fertig')).toBe(true)
   })

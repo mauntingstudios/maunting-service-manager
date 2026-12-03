@@ -115,6 +115,10 @@ class AiProject(Base):
     wiki_last_error: Mapped[str | None] = mapped_column(
         ai_text("ai_projects.wiki_last_error"), nullable=True
     )
+    bound_dev_server_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    bound_dev_database_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    bound_prod_server_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    bound_prod_database_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         default=lambda: datetime.now(timezone.utc),

@@ -143,6 +143,7 @@ export interface AntwortBezug {
 export interface ChatMessage {
   id: number
   clientUuid?: string
+  keyVersion?: number
   senderId: number
   senderName?: string
   text: string

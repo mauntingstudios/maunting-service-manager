@@ -25,11 +25,14 @@ import { chatIstOffen } from '@/lib/chatVollbild'
 import { istDashboardRoute } from '@/desktop/dashboard/dashboardWege'
 import { PANEL_HOME } from '@/lib/panelWege'
 
-const SmartcardWalletModal = lazy(() =>
-  import('@/desktop/vault/SmartcardWalletModal').then((m) => ({
-    default: m.SmartcardWalletModal,
-  })),
-)
+const SmartcardWalletModal =
+  import.meta.env.MODE !== 'test' && typeof __MSM_APP__ === 'string' && __MSM_APP__ === 'web'
+    ? null
+    : lazy(() =>
+        import('@/desktop/vault/SmartcardWalletModal').then((m) => ({
+          default: m.SmartcardWalletModal,
+        })),
+      )
 
 /** Was die Hülle ihren Seiten über den Outlet-Kontext mitteilt. */
 export interface ShellOutletKontext {
@@ -48,6 +51,7 @@ export function Shell() {
   const { status: presenceStatus, effectiveStatus: presenceEffektiv, changeStatus: handlePresenceChange } = usePresenceAndActivity(canAccessSocial, true)
 
   useEffect(() => {
+    if (!SmartcardWalletModal) return
     const handleOpenWallet = () => setWalletOpen(true)
     window.addEventListener('msm:open-wallet', handleOpenWallet)
     return () => window.removeEventListener('msm:open-wallet', handleOpenWallet)
@@ -188,7 +192,7 @@ export function Shell() {
       {canAccessSocial && <AnrufEbene />}
 
       {/* Vollbild Smartcard-Wallet-Modus für Mobilgeräte */}
-      {walletOpen && (
+      {walletOpen && SmartcardWalletModal && (
         <Suspense fallback={null}>
           <SmartcardWalletModal isOpen={true} onClose={() => setWalletOpen(false)} />
         </Suspense>

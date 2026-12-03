@@ -48,6 +48,7 @@ import { Messenger } from '@/pages/Messenger'
 import { MESSENGER_IS_BETA } from '@/components/social/MessengerBetaBanner'
 import { DOCS_IS_BETA } from '@/docs/DocsBetaBanner'
 import { chatIstOffen } from '@/lib/chatVollbild'
+import { useAndroidChatOpen } from '@/lib/androidChatRoute'
 import { Benutzerprofil } from '@/pages/Benutzerprofil'
 import { Calendar } from '@/pages/Calendar'
 import { DocsEmbedded } from '@/docs/DocsEmbedded'
@@ -822,6 +823,8 @@ function NavigationEmpfaenger({ isOffline }: { isOffline: boolean }) {
     }
     return () => window.removeEventListener('msm:open-vault', oeffneTresor)
   }, [navigate])
+
+  useAndroidChatOpen(true, publicSettings.social_enabled && canUseMessenger, navigate)
 
   useEffect(() => {
     const unlisten = listen<string>('mss:navigiere-zu', (event) => {

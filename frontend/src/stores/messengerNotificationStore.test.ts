@@ -90,4 +90,26 @@ describe('Messenger-Hinweise je Konto', () => {
 
     expect(rohAblage()).toBe('')
   })
+
+  it('registriert direct:peer und group Schlüssel bei syncMailboxDirectoryFromBackend', async () => {
+    await meldeAn(KONTO_A)
+    vi.mocked(client.api).mockImplementation(async (url: string) => {
+      if (url.includes('/social/friends')) {
+        return [{ user_id: 9, username: 'Bob', status: 'accepted' }]
+      }
+      if (url.includes('/social/groups')) {
+        return [{ id: 3, name: 'Teamchat' }]
+      }
+      if (url.includes('/social/profiles/public')) {
+        return []
+      }
+      return undefined
+    })
+
+    await useMessengerNotificationStore.getState().syncMailboxDirectoryFromBackend(KONTO_A.id)
+
+    const directory = useMessengerNotificationStore.getState().mailboxDirectory
+    expect(directory['direct:peer:9']?.userId).toBe(9)
+    expect(directory['group:3']?.name).toBe('Teamchat')
+  })
 })

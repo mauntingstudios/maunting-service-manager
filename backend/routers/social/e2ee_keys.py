@@ -14,7 +14,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from database import get_db
-from dependencies import get_current_user
+from dependencies import get_current_user, verify_csrf
 from models import E2eeAccount, E2eeAccountKeyVault, User, UserE2eeDevice
 from routers.social.basis import _require_messenger_access
 from schemas.social import validate_ecdsa_public_key_jwk, validate_rsa_public_key_jwk
@@ -32,6 +32,7 @@ class AccountPublish(BaseModel):
     public_key: str = Field(..., min_length=16)
     signing_public_key: str = Field(..., min_length=16)
     encrypted_bundle: str = Field(..., min_length=1)
+    bundle_signature: str | None = Field(default=None, max_length=512)
 
 
 class AccountLookup(BaseModel):
@@ -40,11 +41,13 @@ class AccountLookup(BaseModel):
 
 class BundleUpload(BaseModel):
     encrypted_bundle: str = Field(..., min_length=1)
+    bundle_signature: str | None = Field(default=None, max_length=512)
 
 
 class ChatKeyItem(BaseModel):
     user_id: int = Field(..., gt=0)
     encrypted_chat_key: str = Field(..., min_length=1)
+    key_signature: str | None = Field(default=None, max_length=512)
 
 
 class ChatKeysUpload(BaseModel):
@@ -67,7 +70,7 @@ def _device(db: Session, user: User, device_id: str, *, require_approved: bool =
     return row
 
 
-@router.put("/e2ee/account")
+@router.put("/e2ee/account", dependencies=[Depends(verify_csrf)])
 def publish_account(
     req: AccountPublish,
     db: Session = Depends(get_db),
@@ -94,6 +97,7 @@ def publish_account(
                 detail="Die Konto-Identitaet steht bereits. Ein Wechsel braucht einen ausdruecklichen Reset.",
             )
 
+    sig = (req.bundle_signature or "").strip() or None
     vault = (
         db.query(E2eeAccountKeyVault)
         .filter_by(user_id=current_user.id, device_id=device.device_id)
@@ -105,10 +109,14 @@ def publish_account(
                 user_id=current_user.id,
                 device_id=device.device_id,
                 encrypted_bundle=req.encrypted_bundle,
+                sender_device_id=device.device_id,
+                bundle_signature=sig,
             )
         )
     else:
         vault.encrypted_bundle = req.encrypted_bundle
+        vault.sender_device_id = device.device_id
+        vault.bundle_signature = sig
     try:
         db.commit()
     except IntegrityError as exc:
@@ -146,10 +154,12 @@ def own_bundle(
         "user_id": current_user.id,
         "device_id": row.device_id,
         "encrypted_bundle": row.encrypted_bundle,
+        "sender_device_id": row.sender_device_id,
+        "bundle_signature": row.bundle_signature,
     }
 
 
-@router.post("/e2ee/account/bundle/{target_device_id}")
+@router.post("/e2ee/account/bundle/{target_device_id}", dependencies=[Depends(verify_csrf)])
 def transfer_bundle(
     target_device_id: str,
     req: BundleUpload,
@@ -186,11 +196,14 @@ def transfer_bundle(
     )
     if row is not None:
         raise HTTPException(status_code=409, detail="Dieses Geraet hat bereits einen Konto-Schluessel.")
+    sig = (req.bundle_signature or "").strip() or None
     db.add(
         E2eeAccountKeyVault(
             user_id=current_user.id,
             device_id=target.device_id,
             encrypted_bundle=req.encrypted_bundle,
+            sender_device_id=device_id,
+            bundle_signature=sig,
         )
     )
     db.commit()
@@ -250,7 +263,7 @@ def get_chat_keys(
     }
 
 
-@router.put("/e2ee/chat-keys", dependencies=[Depends(_require_messenger_access)])
+@router.put("/e2ee/chat-keys", dependencies=[Depends(_require_messenger_access), Depends(verify_csrf)])
 def put_chat_keys(
     req: ChatKeysUpload,
     db: Session = Depends(get_db),
@@ -260,6 +273,7 @@ def put_chat_keys(
         {
             "user_id": item.user_id,
             "encrypted_chat_key": item.encrypted_chat_key,
+            "key_signature": item.key_signature,
         }
         for item in req.keys
     ]

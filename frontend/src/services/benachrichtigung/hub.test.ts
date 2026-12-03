@@ -213,4 +213,24 @@ describe('melde', () => {
     )
     expect(mocks.toast).toHaveBeenCalledWith('Neue Freundschaftsanfrage', aktion)
   })
+
+  it('laesst Systemmeldung nachholen, wenn WS zuerst meldenErlaubt=false lieferte und SSE direkt folgt', async () => {
+    const first = await melde(
+      lage({ meldenErlaubt: false, fensterImVordergrund: false }),
+      text({ schluessel: 'chat:mb-1:race-1' }),
+    )
+    expect(first.plan.system).toBe(false)
+    expect(mocks.chime).toHaveBeenCalledTimes(1)
+    expect(mocks.toast).toHaveBeenCalledTimes(1)
+    expect(mocks.system).not.toHaveBeenCalled()
+
+    const second = await melde(
+      lage({ meldenErlaubt: true, fensterImVordergrund: false }),
+      text({ schluessel: 'chat:mb-1:race-1' }),
+    )
+    expect(second.doppelt).toBe(false)
+    expect(mocks.chime).toHaveBeenCalledTimes(1)
+    expect(mocks.toast).toHaveBeenCalledTimes(1)
+    expect(mocks.system).toHaveBeenCalledTimes(1)
+  })
 })

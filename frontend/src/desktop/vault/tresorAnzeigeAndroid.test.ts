@@ -17,6 +17,7 @@ vi.mock('@/services/passkeyService', () => ({ inDerApp: () => true }))
 vi.mock('./tresorDateien', () => ({
   ansichtOeffnen: vi.fn(),
   ansichtSchliessen: vi.fn(),
+  beimTresorLeeren: new Set(),
   klartextTeile: async function* () {
     yield new TextEncoder().encode('Foto vom ')
     yield new TextEncoder().encode('Gipfel')

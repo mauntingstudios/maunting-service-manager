@@ -243,6 +243,7 @@ def test_paralleles_scraping_kappt_haengende_seiten_nach_timeout(monkeypatch: py
             time.sleep(0.5)
         return {"title": url, "url": url, "content": f"Inhalt {url}"}
 
+    monkeypatch.setattr(dienst, "_is_safe_public_url", lambda url: True)
     monkeypatch.setattr(dienst, "scrape_url", fake_scrape)
 
     t0 = time.monotonic()

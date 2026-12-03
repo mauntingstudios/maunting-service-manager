@@ -97,11 +97,8 @@ export function MauntingCard({
       if (typeof localStorage !== 'undefined') {
         localStorage.setItem('mss:vault_device_authorized', 'true')
         localStorage.setItem('mss:vault_setup_done', 'true')
-        localStorage.setItem('msm_vault_device_authorized', 'true')
-        localStorage.setItem('msm_vault_setup_done', 'true')
         if (typeof payload.bucketId === 'string' && payload.bucketId) {
           localStorage.setItem('mss:vault_server_bucket', payload.bucketId)
-          localStorage.setItem('msm_vault_server_bucket', payload.bucketId)
         }
       }
       useVaultStore.setState((prev) => ({
@@ -131,6 +128,7 @@ export function MauntingCard({
             keyBase64: payload.keyBase64,
             bucketId: payload.bucketId,
             bucketAuthToken: payload.bucketAuthToken,
+            kdfVersion: payload.kdfVersion === 2 ? 2 : payload.kdfVersion === 1 ? 1 : undefined,
           })
           if (!ok) {
             toast.error(t('mss.vault.errors.unlockFailed', 'Entsperren fehlgeschlagen.'))

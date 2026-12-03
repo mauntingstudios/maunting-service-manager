@@ -39,3 +39,67 @@ def test_email_verification_lifecycle():
 
     finally:
         db.close()
+
+
+def test_email_verification_locks_after_five_failed_attempts():
+    db = SessionLocal()
+    email = "attempts-limit@maunting.de"
+    try:
+        # 4 Fehlversuche lassen den 5. korrekten Versuch durch
+        code1 = EmailVerificationService.create_verification(db, email, "register")
+        for _ in range(4):
+            assert EmailVerificationService.verify_code(db, email, "register", "000000") is False
+        assert EmailVerificationService.has_active_verification(db, email, ["register"]) is True
+        assert EmailVerificationService.verify_code(db, email, "register", code1) is True
+
+        # Nach 5 Fehlversuchen ist selbst der echte Code dauerhaft gesperrt
+        code2 = EmailVerificationService.create_verification(db, email, "register")
+        for _ in range(5):
+            assert EmailVerificationService.verify_code(db, email, "register", "000000") is False
+        assert EmailVerificationService.has_active_verification(db, email, ["register"]) is False
+        assert EmailVerificationService.verify_code(db, email, "register", code2) is False
+    finally:
+        db.close()
+
+
+def test_verify_code_for_purposes_counts_single_attempt_and_blocks_wrong_purpose():
+    db = SessionLocal()
+    email = "multi-purpose@maunting.de"
+    try:
+        code = EmailVerificationService.create_verification(db, email, "login")
+        # Falscher Purpose darf nicht verifizieren
+        assert EmailVerificationService.verify_code(db, email, "setup", code) is False
+
+        # Multi-Purpose ("register", "login") zaehlt bei Fehlversuch genau 1x
+        assert EmailVerificationService.verify_code_for_purposes(
+            db, email, ["register", "login"], "000000"
+        ) is False
+        email_h = EmailVerificationService._email_hash(email)
+        row = (
+            db.query(EmailVerification)
+            .filter(EmailVerification.email_hash == email_h, EmailVerification.purpose == "login")
+            .first()
+        )
+        assert row is not None
+        assert row.attempts == 1
+
+        assert EmailVerificationService.verify_code_for_purposes(
+            db, email, ["register", "login"], code
+        ) is True
+    finally:
+        db.close()
+
+
+def test_concurrent_verification_attempts_respect_cap():
+    db1 = SessionLocal()
+    db2 = SessionLocal()
+    email = "concurrent-limit@maunting.de"
+    try:
+        code = EmailVerificationService.create_verification(db1, email, "register")
+        for idx in range(5):
+            target_db = db1 if idx % 2 == 0 else db2
+            assert EmailVerificationService.verify_code(target_db, email, "register", "999999") is False
+        assert EmailVerificationService.verify_code(db1, email, "register", code) is False
+    finally:
+        db1.close()
+        db2.close()

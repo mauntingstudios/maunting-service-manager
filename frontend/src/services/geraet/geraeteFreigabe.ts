@@ -20,7 +20,14 @@ import {
 } from '@/api/social'
 import { signiere } from '../absenderSignatur'
 import { STANDARD_BEZEICHNUNG, geraeteBezeichnung } from '../geraeteBezeichnung'
-import { eigenesGeraet, loescheKontoPaar, meinKonto, type EigenesGeraet } from './geraeteAblage'
+import {
+  eigenesGeraet,
+  GeraeteAblageUnlesbarError,
+  loescheGeraeteAblage,
+  loescheKontoPaar,
+  meinKonto,
+  type EigenesGeraet,
+} from './geraeteAblage'
 import { entfernenDaten, freigabeDaten, setzeEigeneFreigabe } from './geraeteVertrauen'
 import { vergessenGeraete } from './geraeteVerzeichnis'
 
@@ -204,11 +211,18 @@ export async function geraeteZuruecksetzen(
   await resetEigeneGeraete(input)
   veroeffentlichtAls = null
 
-  // Der Server hat Konto, Bunde und die eigenen Chat-Schluessel geloescht.
-  // Lokal muss derselbe Schnitt passieren: sonst veroeffentlicht
-  // `ensureAccountKeys` den alten Kontoschluessel wieder, und die neuen
-  // Chat-Schluessel waeren gegen ihn verpackt.
-  await loescheKontoPaar(konto)
+  // Der serverseitige Reset loescht Konto, Bunde und eigene Chat-Schluessel.
+  // Ist die lokale Geraeteablage unlesbar (`GeraeteAblageUnlesbarError`),
+  // raeumen wir sie direkt ab, statt in `lies()` festzufahren.
+  try {
+    await loescheKontoPaar(konto)
+  } catch (fehler) {
+    if (fehler instanceof GeraeteAblageUnlesbarError) {
+      await loescheGeraeteAblage(konto).catch(() => {})
+    } else {
+      throw fehler
+    }
+  }
   const { leereKontoCache, neueKontoIdentitaet } = await import('../accountKeys')
   leereKontoCache()
   const { leereChatSchluesselCache } = await import('../chatKrypto')

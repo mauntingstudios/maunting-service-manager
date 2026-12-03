@@ -1674,10 +1674,10 @@ describe('Offline Storage & Unified Real-Time SSE Sync Engine', () => {
 
   })
 
-  describe('Geteilte Eintraege aus der Zeit vor 09/2026', () => {
-    // Bis 09/2026 verschluesselte der Client auch Team-Eintraege mit dem
-    // Kontoschluessel des Verfassers. Lesen konnte sie nur er. Beim Laden
-    // stellt er sie jetzt auf Klartext um; der Server legt sie mit DIS ab.
+  describe('Geteilte Eintraege und Zero-Knowledge-Schutz', () => {
+    // Auch bei bestehenden Team-Eintraegen mit Chiffrat-Praefix darf der Client
+    // diese beim Laden NIEMALS stillschweigend entschluesseln und als Klartext
+    // zurueck an den Server hochladen.
     const KONTO = 2002
 
     beforeEach(() => {
@@ -1718,13 +1718,12 @@ describe('Offline Storage & Unified Real-Time SSE Sync Engine', () => {
         .map(([, o]) => JSON.parse(String((o as any).body)))
     }
 
-    it('stellt eigene Team-Termine auf Klartext um, fremde und persoenliche nicht', async () => {
+    it('laedt eigene Team-Termine ohne stillen Klartext-Downgrade an den Server', async () => {
       const eigenerTeam = await alterTermin('alt-team', KONTO, 'team')
       const eigenerPrivat = await alterTermin('alt-privat', KONTO, 'personal')
-      const fremderTeam = await alterTermin('alt-fremd', KONTO + 1, 'team')
       vi.mocked(client.api).mockImplementation(async (pfad: string) => {
         if (pfad.startsWith('/calendar/events')) {
-          return [eigenerTeam, eigenerPrivat, fremderTeam] as any
+          return [eigenerTeam, eigenerPrivat] as any
         }
         return {} as any
       })
@@ -1733,18 +1732,11 @@ describe('Offline Storage & Unified Real-Time SSE Sync Engine', () => {
         '2026-06-01T00:00:00.000Z', '2026-06-30T00:00:00.000Z', undefined, KONTO,
       )
 
-      await vi.waitFor(() => expect(geschriebenAn('/calendar/events/alt-team')).toHaveLength(1))
-      expect(geschriebenAn('/calendar/events/alt-team')[0]).toEqual({
-        title: 'Sprint Review',
-        description: 'Demo',
-        location: 'Raum 3',
-        recurrence: '{"rrule":"FREQ=WEEKLY"}',
-      })
+      expect(geschriebenAn('/calendar/events/alt-team')).toHaveLength(0)
       expect(geschriebenAn('/calendar/events/alt-privat')).toHaveLength(0)
-      expect(geschriebenAn('/calendar/events/alt-fremd')).toHaveLength(0)
     })
 
-    it('stellt eigene Team-Notizen auf Klartext um', async () => {
+    it('laedt eigene Team-Notizen ohne stillen Klartext-Downgrade an den Server', async () => {
       const notiz = {
         id: 1, note_uid: 'alt-notiz', category: 'personal', color: 'primary',
         is_pinned: false, is_archived: false, note_type: 'team', user_id: KONTO,
@@ -1758,12 +1750,212 @@ describe('Offline Storage & Unified Real-Time SSE Sync Engine', () => {
       })
 
       await loadNotesOfflineFirst({ userId: KONTO })
+      expect(geschriebenAn('/notes/alt-notiz')).toHaveLength(0)
+    })
 
-      await vi.waitFor(() => expect(geschriebenAn('/notes/alt-notiz')).toHaveLength(1))
-      expect(geschriebenAn('/notes/alt-notiz')[0]).toEqual({
-        title: 'Protokoll',
-        content: 'Beschluesse',
+    it('sendet expected_updated_at bei Updates und entfernt geloeschte Termine bei Full-Sync', async () => {
+      await getOrCreateUserNotesKey(KONTO)
+      // Offline halten waehrend saveNoteOffline, damit Outbox-Eintrag vor replayOutbox geprueft wird
+      vi.mocked(client.api).mockRejectedValue(Object.assign(new Error('Offline'), { status: 0 }))
+      const note = await saveNoteOffline({ title: 'Lokal erstellt', content: 'Inhalt' })
+      expect(note.note.user_id).toBe(KONTO)
+
+      const edited = await saveNoteOffline(
+        { title: 'Geaendert' },
+        { ...note.note, updated_at: '2026-10-01T10:00:00Z' },
+      )
+      expect(edited.note.title).toBe('Geaendert')
+      const outboxNote = getOutbox().find((m) => m.action === 'update' && m.entity === 'note')
+      expect(outboxNote?.payload?.expected_updated_at).toBe('2026-10-01T10:00:00Z')
+
+      // Bei 409 Konflikt wird der Auftrag aus der Outbox geloescht und ein sync-error gemeldet
+      const conflicts: any[] = []
+      const notesUpdated = vi.fn()
+      const onErr = (e: Event) => conflicts.push((e as CustomEvent).detail)
+      window.addEventListener('msm:sync-error', onErr)
+      window.addEventListener('msm:notes-updated', notesUpdated)
+      vi.mocked(client.api).mockImplementation(async (_pfad, opts) => {
+        if ((opts as any)?.method === 'PUT') {
+          throw Object.assign(new Error('Conflict'), { status: 409 })
+        }
+        return {} as any
       })
+      try {
+        setOutbox([outboxNote!])
+        const res = await replayOutbox()
+        expect(res.failed).toBe(1)
+        expect(res.remaining).toBe(0)
+        expect(conflicts.some((c) => c.grund === 'conflict' && c.entity === 'note')).toBe(true)
+        expect(notesUpdated).toHaveBeenCalled()
+      } finally {
+        window.removeEventListener('msm:sync-error', onErr)
+        window.removeEventListener('msm:notes-updated', notesUpdated)
+      }
+
+      // setOfflineCalendarEvents behaelt updated_at fuer expected_updated_at-Konfliktschutz
+      setOfflineCalendarEvents([
+        {
+          id: 2,
+          event_id: 'cal-conflict-1',
+          title: 'Termin',
+          start: '2026-06-01T10:00:00Z',
+          end: '2026-06-01T11:00:00Z',
+          updated_at: '2026-06-01T09:00:00Z',
+        },
+      ])
+      expect(getOfflineCalendarEvents()[0]?.updated_at).toBe('2026-06-01T09:00:00Z')
+      await saveCalendarEventOffline(
+        {
+          title: 'Geaendert',
+          start_time: '2026-06-01T10:00:00Z',
+          end_time: '2026-06-01T11:00:00Z',
+        },
+        'cal-conflict-1',
+      )
+      const calMut = getOutbox().find((m) => m.entity === 'calendar' && m.action === 'update' && m.entityId === 'cal-conflict-1')
+      expect((calMut?.payload as any)?.expected_updated_at).toBe('2026-06-01T09:00:00Z')
+
+      // mergeCalendarWithServer mit fullSync=true entfernt serverseitig geloeschte Termine
+      setOfflineCalendarEvents([
+        {
+          id: 1,
+          event_id: 'remote-deleted',
+          title: 'Alt',
+          start: '2026-06-01T10:00:00Z',
+          end: '2026-06-01T11:00:00Z',
+        },
+      ])
+      const synced = mergeCalendarWithServer([], true)
+      expect(synced).toEqual([])
+    })
+
+    it('propagiert serverseitige updated_at bei aufeinanderfolgenden Offline-Updates ohne 409-Verlust', async () => {
+      const userId = 17
+      setzeAngemeldetesKonto(userId)
+      useAuthStore.setState({ user: { id: userId, username: 'syncuser' } as any })
+      await setUserNotesKey(userId, btoa(String.fromCharCode(...new Uint8Array(32).fill(5))))
+      vi.mocked(client.api).mockRejectedValue({ status: 0, message: 'Failed to fetch' })
+
+      // 1. Notiz offline anlegen und direkt danach offline bearbeiten
+      const created = await saveNoteOffline({ title: 'Entwurf 1', content: 'Inhalt 1' })
+      await saveNoteOffline({ title: 'Entwurf 2', content: 'Inhalt 2' }, created.note)
+
+      // 2. Zwei aufeinanderfolgende Bearbeitungen eines bestehenden Kalendereintrags
+      setOfflineCalendarEvents([
+        {
+          id: 88,
+          event_id: 'cal-seq-1',
+          title: 'Start',
+          start: '2026-07-01T10:00:00Z',
+          end: '2026-07-01T11:00:00Z',
+          updated_at: '2026-07-01T08:00:00Z',
+        },
+      ])
+      await saveCalendarEventOffline(
+        { title: 'Edit A', start_time: '2026-07-01T10:00:00Z', end_time: '2026-07-01T11:00:00Z' },
+        'cal-seq-1',
+      )
+      await saveCalendarEventOffline(
+        { title: 'Edit B', start_time: '2026-07-01T10:00:00Z', end_time: '2026-07-01T11:00:00Z' },
+        'cal-seq-1',
+      )
+      await new Promise((r) => setTimeout(r, 0))
+      expect(getOutbox()).toHaveLength(4)
+
+      const gesehenErwartet: Array<{ url: string; expected?: string }> = []
+      vi.mocked(client.api).mockImplementation(async (url: string, opts?: any) => {
+        const body = opts?.body ? JSON.parse(opts.body) : {}
+        if (url === '/notes' && opts?.method === 'POST') {
+          return { note_uid: 'srv-note-1', updated_at: '2026-07-01T09:00:01Z' }
+        }
+        if (url === '/notes/srv-note-1' && opts?.method === 'PUT') {
+          gesehenErwartet.push({ url, expected: body.expected_updated_at })
+          if (body.expected_updated_at !== '2026-07-01T09:00:01Z') {
+            throw { status: 409, message: 'conflict' }
+          }
+          return { note_uid: 'srv-note-1', updated_at: '2026-07-01T09:00:02Z' }
+        }
+        if (url === '/calendar/events/cal-seq-1' && opts?.method === 'PUT') {
+          gesehenErwartet.push({ url, expected: body.expected_updated_at })
+          const anzahl = gesehenErwartet.filter((e) => e.url === url).length
+          if (anzahl === 1) {
+            if (body.expected_updated_at !== '2026-07-01T08:00:00Z') {
+              throw { status: 409, message: 'conflict-1' }
+            }
+            return { event_id: 'cal-seq-1', updated_at: '2026-07-01T08:01:00Z' }
+          }
+          if (body.expected_updated_at !== '2026-07-01T08:01:00Z') {
+            throw { status: 409, message: 'conflict-2' }
+          }
+          return { event_id: 'cal-seq-1', updated_at: '2026-07-01T08:02:00Z' }
+        }
+        return {}
+      })
+
+      const res = await replayOutbox()
+      expect(res).toEqual({ processed: 4, failed: 0, remaining: 0 })
+      expect(gesehenErwartet).toEqual([
+        { url: '/notes/srv-note-1', expected: '2026-07-01T09:00:01Z' },
+        { url: '/calendar/events/cal-seq-1', expected: '2026-07-01T08:00:00Z' },
+        { url: '/calendar/events/cal-seq-1', expected: '2026-07-01T08:01:00Z' },
+      ])
+      expect(getOfflineNotes().find((n) => n.note_uid === 'srv-note-1')?.updated_at).toBe('2026-07-01T09:00:02Z')
+      expect(getOfflineCalendarEvents().find((e) => e.event_id === 'cal-seq-1')?.updated_at).toBe('2026-07-01T08:02:00Z')
+    })
+
+    it('propagiert updated_at auch nach Offline-Pin und -Archivierung vor einem Notiz-Update', async () => {
+      vi.mocked(client.api).mockRejectedValue({ status: 0, message: 'Failed to fetch' })
+      setOfflineNotes([
+        {
+          id: 9,
+          note_uid: 'note-pin-1',
+          title: 'Alt',
+          content: 'Inhalt',
+          category: 'personal',
+          color: 'primary',
+          is_pinned: false,
+          is_archived: false,
+          note_type: 'personal',
+          user_id: 1,
+          team_id: null,
+          created_at: '2026-07-01T08:00:00Z',
+          updated_at: '2026-07-01T08:00:00Z',
+          can_edit: true,
+        },
+      ])
+
+      await toggleNotePinOffline(getOfflineNotes()[0])
+      await toggleNoteArchiveOffline(getOfflineNotes()[0])
+      await saveNoteOffline(
+        { title: 'Neu nach Pin', content: 'Inhalt 2' },
+        getOfflineNotes()[0],
+      )
+      await new Promise((r) => setTimeout(r, 0))
+      expect(getOutbox()).toHaveLength(3)
+
+      const gesehenErwartet: Array<string | undefined> = []
+      vi.mocked(client.api).mockImplementation(async (url: string, opts?: any) => {
+        if (url === '/notes/note-pin-1/pin' && opts?.method === 'POST') {
+          return { note_uid: 'note-pin-1', updated_at: '2026-07-01T08:00:01Z' }
+        }
+        if (url === '/notes/note-pin-1/archive' && opts?.method === 'POST') {
+          return { note_uid: 'note-pin-1', updated_at: '2026-07-01T08:00:02Z' }
+        }
+        if (url === '/notes/note-pin-1' && opts?.method === 'PUT') {
+          const body = opts?.body ? JSON.parse(opts.body) : {}
+          gesehenErwartet.push(body.expected_updated_at)
+          if (body.expected_updated_at !== '2026-07-01T08:00:02Z') {
+            throw { status: 409, message: 'conflict' }
+          }
+          return { note_uid: 'note-pin-1', updated_at: '2026-07-01T08:00:03Z' }
+        }
+        return {}
+      })
+
+      const res = await replayOutbox()
+      expect(res).toEqual({ processed: 3, failed: 0, remaining: 0 })
+      expect(gesehenErwartet).toEqual(['2026-07-01T08:00:02Z'])
+      expect(getOfflineNotes()[0].updated_at).toBe('2026-07-01T08:00:03Z')
     })
   })
 })

@@ -1041,3 +1041,363 @@ def test_team_server_roles_backfill_preserves_existing_strict_teams(pg_wegwerf):
     finally:
         engine.dispose()
         settings.database_url = vorher
+
+
+def test_vault_kdf_version_migration_roundtrip(pg_wegwerf):
+    """Migration 20261201_01 ergaenzt kdf_version mit Default 1 fuer Bestandszeilen."""
+    from pathlib import Path
+
+    from alembic import command
+    from alembic.script import ScriptDirectory
+    from sqlalchemy import create_engine, inspect, text
+
+    import models  # noqa: F401
+    from config import settings
+    from database import Base
+
+    db_url = pg_wegwerf("vault-kdf-v2")
+    vorher = settings.database_url
+    settings.database_url = db_url
+    backend_dir = Path(__file__).resolve().parent.parent
+    config = _memory_migration_config(backend_dir)
+    engine = create_engine(db_url)
+    try:
+        script = ScriptDirectory.from_config(config)
+        assert len(script.get_heads()) == 1
+
+        Base.metadata.create_all(engine)
+        command.stamp(config, "head")
+        command.downgrade(config, "20261128_01")
+
+        spalten = {c["name"] for c in inspect(engine).get_columns("vault_user_settings")}
+        assert "kdf_version" not in spalten
+
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "INSERT INTO vault_user_settings (konto_index, bucket_id, kdf_salt, created_at, updated_at) "
+                    "VALUES (:k, :b, :s, NOW(), NOW())"
+                ),
+                {"k": "a" * 64, "b": "b" * 64, "s": "c" * 32},
+            )
+
+        command.upgrade(config, "20261201_01")
+        spalten_neu = {c["name"] for c in inspect(engine).get_columns("vault_user_settings")}
+        assert {"kdf_version", "pending_kdf_version", "old_kdf_version"}.issubset(spalten_neu)
+
+        with engine.connect() as conn:
+            wert = conn.execute(text("SELECT kdf_version FROM vault_user_settings WHERE konto_index = :k"), {"k": "a" * 64}).scalar_one()
+        assert wert == 1
+    finally:
+        engine.dispose()
+        settings.database_url = vorher
+
+
+def test_shop_payment_hardening_migration_roundtrip(pg_wegwerf):
+    """Migration 20261202_01 ergaenzt Idempotency-/Stripe-Invoice-Spalten und dispute_lost."""
+    from pathlib import Path
+
+    from alembic import command
+    from alembic.script import ScriptDirectory
+    from sqlalchemy import create_engine, inspect, text
+    from sqlalchemy.exc import IntegrityError
+    from sqlalchemy.orm import Session
+
+    import models  # noqa: F401
+    from config import settings
+    from database import Base
+    from datetime import date
+    from models import ShopEntitlement, ShopInvoice, ShopOrder, ShopOrderItem, User
+
+    db_url = pg_wegwerf("shop-hardening")
+    vorher = settings.database_url
+    settings.database_url = db_url
+    backend_dir = Path(__file__).resolve().parent.parent
+    config = _memory_migration_config(backend_dir)
+    engine = create_engine(db_url)
+    try:
+        script = ScriptDirectory.from_config(config)
+        assert len(script.get_heads()) == 1
+
+        Base.metadata.create_all(engine)
+        command.stamp(config, "head")
+        command.downgrade(config, "20261201_01")
+
+        insp_down = inspect(engine)
+        assert "idempotency_key" not in {c["name"] for c in insp_down.get_columns("shop_orders")}
+        assert "stripe_invoice_id" not in {c["name"] for c in insp_down.get_columns("shop_invoices")}
+
+        command.upgrade(config, "20261202_02")
+        insp_up = inspect(engine)
+        assert "idempotency_key" in {c["name"] for c in insp_up.get_columns("shop_orders")}
+        assert "stripe_invoice_id" in {c["name"] for c in insp_up.get_columns("shop_invoices")}
+        order_indexes = {idx["name"] for idx in insp_up.get_indexes("shop_orders")}
+        invoice_indexes = {idx["name"] for idx in insp_up.get_indexes("shop_invoices")}
+        assert "uq_shop_orders_user_idempotency" in order_indexes
+        assert "uq_shop_invoices_stripe_invoice_id" in invoice_indexes
+
+        with Session(engine) as session:
+            u = User(username="shopmig", password_hash="msm-pw-v1:x:y:v2")
+            session.add(u)
+            session.flush()
+            o = ShopOrder(
+                number="MSM-2026-999001",
+                user_id=u.id,
+                status="refunded",
+                currency="EUR",
+                billing_interval="month",
+                billing_mode="prepaid",
+                months=1,
+                net_cents=100,
+                tax_cents=19,
+                gross_cents=119,
+                payment_provider="stripe",
+                idempotency_key="idem-mig-1",
+            )
+            session.add(o)
+            session.flush()
+            oi = ShopOrderItem(
+                order_id=o.id,
+                kind="plan",
+                game_type="palworld",
+                name="Test",
+                quantity=1,
+                unit_price_cents=119,
+                tax_rate_percent=19,
+                net_cents=100,
+                tax_cents=19,
+                gross_cents=119,
+            )
+            session.add(oi)
+            session.flush()
+            ent = ShopEntitlement(
+                user_id=u.id,
+                order_id=o.id,
+                order_item_id=oi.id,
+                kind="server",
+                label="Test",
+                status="revoked",
+                provisioning_status="revoked",
+                purge_reason="dispute_lost",
+            )
+            session.add(ent)
+            session.commit()
+            user_id = u.id
+            order_id = o.id
+            ent_id = ent.id
+
+        with pytest.raises(IntegrityError):
+            with engine.begin() as conn:
+                conn.execute(
+                    text("UPDATE shop_entitlements SET purge_reason = 'invalid_reason' WHERE id = :id"),
+                    {"id": ent_id},
+                )
+
+        # Negativ: doppelter (user_id, idempotency_key) in shop_orders verletzt Unique-Constraint.
+        with pytest.raises(IntegrityError):
+            with Session(engine) as session:
+                session.add(
+                    ShopOrder(
+                        number="MSM-2026-999002",
+                        user_id=user_id,
+                        status="pending_payment",
+                        currency="EUR",
+                        billing_interval="month",
+                        billing_mode="prepaid",
+                        months=1,
+                        net_cents=100,
+                        tax_cents=19,
+                        gross_cents=119,
+                        payment_provider="stripe",
+                        idempotency_key="idem-mig-1",
+                    )
+                )
+                session.commit()
+
+        # Positiv + Negativ: mehrere NULLs in stripe_invoice_id erlaubt, doppelte ID verboten.
+        def _inv(num: str, stripe_id: str | None) -> ShopInvoice:
+            return ShopInvoice(
+                number=num,
+                stripe_invoice_id=stripe_id,
+                order_id=order_id,
+                user_id=user_id,
+                type="invoice",
+                status="issued",
+                due_date=date(2026, 12, 31),
+                currency="EUR",
+                buyer_reference="REF",
+                seller_name="Seller",
+                seller_street="Str 1",
+                seller_postal_code="12345",
+                seller_city="Berlin",
+                seller_country="DE",
+                seller_email="s@example.test",
+                small_business=False,
+                buyer_name="Buyer",
+                buyer_street="Str 2",
+                buyer_postal_code="54321",
+                buyer_city="Hamburg",
+                buyer_country="DE",
+                buyer_email="b@example.test",
+                net_cents=100,
+                tax_cents=19,
+                gross_cents=119,
+                xml_text="<xml/>",
+                xml_sha256="a" * 64,
+                pdf_bytes=b"%PDF",
+                pdf_sha256="b" * 64,
+            )
+
+        with Session(engine) as session:
+            session.add_all([_inv("INV-MIG-1", None), _inv("INV-MIG-2", None), _inv("INV-MIG-3", "in_dup_1")])
+            session.commit()
+
+        with pytest.raises(IntegrityError):
+            with Session(engine) as session:
+                session.add(_inv("INV-MIG-4", "in_dup_1"))
+                session.commit()
+
+        # Downgrade mit bestehendem purge_reason='dispute_lost' muss sauber auf 'refund' umschreiben.
+        command.downgrade(config, "20261201_01")
+        with engine.connect() as conn:
+            reason_after_down = conn.execute(
+                text("SELECT purge_reason FROM shop_entitlements WHERE id = :id"),
+                {"id": ent_id},
+            ).scalar_one()
+        assert reason_after_down == "refund"
+        command.upgrade(config, "head")
+    finally:
+        engine.dispose()
+        settings.database_url = vorher
+
+
+def test_security_e2ee_sync_hardening_migration_roundtrip(pg_wegwerf):
+    """Migration 20261202_02 ergaenzt Freeze-, Signatur-, Notizumschlag- und KI-DB-Bindungsspalten abwaertskompatibel."""
+    from pathlib import Path
+
+    from alembic import command
+    from sqlalchemy import create_engine, inspect, text
+
+    import models  # noqa: F401
+    from config import settings
+    from database import Base
+
+    db_url = pg_wegwerf("sec-e2ee-sync")
+    vorher = settings.database_url
+    settings.database_url = db_url
+    backend_dir = Path(__file__).resolve().parent.parent
+    config = _memory_migration_config(backend_dir)
+    engine = create_engine(db_url)
+    try:
+        Base.metadata.create_all(engine)
+        command.stamp(config, "head")
+        command.downgrade(config, "20261202_01")
+
+        insp_down = inspect(engine)
+        assert "freeze_state" not in {c["name"] for c in insp_down.get_columns("vault_blind_buckets")}
+        assert "bundle_signature" not in {c["name"] for c in insp_down.get_columns("e2ee_account_key_vault")}
+        assert "key_signature" not in {c["name"] for c in insp_down.get_columns("e2ee_chat_keys")}
+        assert "key_version" not in {c["name"] for c in insp_down.get_columns("e2ee_message_reactions")}
+        assert "notes_key_envelope" not in {c["name"] for c in insp_down.get_columns("users")}
+        assert "bound_dev_database_id" not in {c["name"] for c in insp_down.get_columns("ai_projects")}
+
+        # Bestandsdaten auf Stand 20261202_01 einfuegen
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "INSERT INTO vault_blind_buckets (bucket_id, auth_verifier, created_at, updated_at) "
+                    "VALUES (:bid, :av, NOW(), NOW())"
+                ),
+                {"bid": "a" * 64, "av": "b" * 64},
+            )
+            uid = conn.execute(
+                text(
+                    "INSERT INTO users (username, username_gewaehlt, password_hash, has_password, is_owner, is_active, "
+                    "email_verified, two_factor_enabled, email_notifications, ai_notifications, device_notifications, "
+                    "location_sharing_enabled, ai_desktop_systembereich, social_privacy, created_at) "
+                    "VALUES ('miguser2', true, 'msm-pw-v1:x:y:v2', true, false, true, false, false, true, true, true, "
+                    "false, 'lesen', 'friends', NOW()) RETURNING id"
+                )
+            ).scalar_one()
+            conn.execute(
+                text(
+                    "INSERT INTO e2ee_chat_keys (chat_type, chat_id, user_id, key_version, encrypted_chat_key, created_at) "
+                    "VALUES ('direct', 77, :uid, 1, 'sv-e2ee-hybrid-v1:test', NOW())"
+                ),
+                {"uid": uid},
+            )
+
+        command.upgrade(config, "20261202_02")
+        insp_up = inspect(engine)
+        assert "freeze_state" in {c["name"] for c in insp_up.get_columns("vault_blind_buckets")}
+        assert {"sender_device_id", "bundle_signature"} <= {c["name"] for c in insp_up.get_columns("e2ee_account_key_vault")}
+        assert {"sender_user_id", "key_signature"} <= {c["name"] for c in insp_up.get_columns("e2ee_chat_keys")}
+        assert "key_version" in {c["name"] for c in insp_up.get_columns("e2ee_message_reactions")}
+        assert {"notes_key_envelope", "notes_key_envelope_device", "notes_key_envelope_sig"} <= {c["name"] for c in insp_up.get_columns("users")}
+        assert {"bound_dev_server_id", "bound_dev_database_id", "bound_prod_server_id", "bound_prod_database_id"} <= {c["name"] for c in insp_up.get_columns("ai_projects")}
+
+        with engine.connect() as conn:
+            assert conn.execute(text("SELECT freeze_state FROM vault_blind_buckets WHERE bucket_id = :b"), {"b": "a" * 64}).scalar_one() is None
+            assert conn.execute(text("SELECT key_signature FROM e2ee_chat_keys WHERE chat_id = 77")).scalar_one() is None
+
+        command.downgrade(config, "20261202_01")
+        assert "freeze_state" not in {c["name"] for c in inspect(engine).get_columns("vault_blind_buckets")}
+        command.upgrade(config, "head")
+    finally:
+        engine.dispose()
+        settings.database_url = vorher
+
+
+def test_email_verification_attempts_migration_roundtrip(pg_wegwerf):
+    """Migration 20261202_03 ergaenzt attempts mit server_default=0 abwaertskompatibel."""
+    from pathlib import Path
+
+    from alembic import command
+    from alembic.script import ScriptDirectory
+    from sqlalchemy import create_engine, inspect, text
+
+    import models  # noqa: F401
+    from config import settings
+    from database import Base
+
+    db_url = pg_wegwerf("email-verify-attempts")
+    vorher = settings.database_url
+    settings.database_url = db_url
+    backend_dir = Path(__file__).resolve().parent.parent
+    config = _memory_migration_config(backend_dir)
+    engine = create_engine(db_url)
+    try:
+        script = ScriptDirectory.from_config(config)
+        assert script.get_heads() == ["20261202_03"]
+
+        Base.metadata.create_all(engine)
+        command.stamp(config, "head")
+        command.downgrade(config, "20261202_02")
+
+        assert "attempts" not in {c["name"] for c in inspect(engine).get_columns("email_verifications")}
+
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "INSERT INTO email_verifications "
+                    "(email_hash, code_hash, purpose, verified, expires_at, created_at) "
+                    "VALUES (:eh, :ch, 'register', false, NOW() + interval '10 minutes', NOW())"
+                ),
+                {"eh": "a" * 64, "ch": "b" * 64},
+            )
+
+        command.upgrade(config, "head")
+        assert "attempts" in {c["name"] for c in inspect(engine).get_columns("email_verifications")}
+        with engine.connect() as conn:
+            attempts_val = conn.execute(
+                text("SELECT attempts FROM email_verifications WHERE email_hash = :eh"),
+                {"eh": "a" * 64},
+            ).scalar_one()
+        assert attempts_val == 0
+
+        command.downgrade(config, "20261202_02")
+        assert "attempts" not in {c["name"] for c in inspect(engine).get_columns("email_verifications")}
+        command.upgrade(config, "head")
+    finally:
+        engine.dispose()
+        settings.database_url = vorher

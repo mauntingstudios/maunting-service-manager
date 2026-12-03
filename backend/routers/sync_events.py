@@ -77,7 +77,8 @@ async def _event_stream(
                     break
                 yield SyncEventService.format_sse("sync", event_data)
             except asyncio.TimeoutError:
-                # Keepalive Ping gegen Verbindungstimeouts bei Proxies/Firewalls
+                # Keepalive Ping gegen Verbindungstimeouts und TTL-Refresh in Redis
+                SyncEventService.refresh_presence(conn_id, user_id)
                 yield SyncEventService.ping_sse()
             except asyncio.CancelledError:
                 break

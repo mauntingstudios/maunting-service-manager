@@ -2,6 +2,7 @@ from datetime import datetime, timezone
 import pytest
 from fastapi.testclient import TestClient
 
+from dependencies import verify_csrf
 from main import app
 from database import get_db
 from models import User
@@ -23,6 +24,7 @@ def override_deps(db):
 
     app.dependency_overrides[get_db] = lambda: db
     app.dependency_overrides[get_current_user] = lambda: user
+    app.dependency_overrides[verify_csrf] = lambda: None
     yield user
     app.dependency_overrides.clear()
 

@@ -15,7 +15,7 @@
 
 import { generateAesGcmKey } from '@msdis/shield/aead'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { setzeInhaltsSchluessel, setzeSiegelAktiv } from './lokaleVersiegelung'
+import { entsiegleGeraeteZeile, setzeInhaltsSchluessel, setzeSiegelAktiv, SIEGEL_GERAET_VERSION } from './lokaleVersiegelung'
 
 /** Ein localStorage im Arbeitsspeicher — der Siegelschalter liegt dort. */
 function installiereLocalStorage() {
@@ -103,6 +103,20 @@ function installiereIdb(platte: Map<string, any>) {
       platte.set(`${name}:${wert.id}`, wert)
       const req: any = { onsuccess: null, onerror: null }
       queueMicrotask(() => req.onsuccess?.())
+      return req
+    },
+    add: (wert: any) => {
+      const schluessel = `${name}:${wert.id}`
+      const req: any = { onsuccess: null, onerror: null, error: null }
+      queueMicrotask(() => {
+        if (platte.has(schluessel)) {
+          req.error = Object.assign(new Error('ConstraintError'), { name: 'ConstraintError' })
+          req.onerror?.()
+        } else {
+          platte.set(schluessel, wert)
+          req.onsuccess?.()
+        }
+      })
       return req
     },
     delete: (schluessel: string) => {
@@ -404,7 +418,12 @@ describe('e2eeGeraet', () => {
       const uebernahme = await eigenesGeraet()
       expect(uebernahme.kennung).toBe('altbestand0000')
       expect(platte.has('devices:self')).toBe(false)
-      expect(platte.get('devices:konto:10')?.kennung).toBe('altbestand0000')
+      const rohZeile = platte.get('devices:konto:10')
+      expect(rohZeile?.v).toBe(SIEGEL_GERAET_VERSION)
+      expect(rohZeile?.kennung).toBeUndefined()
+      expect(rohZeile?.privateKeyJwk).toBeUndefined()
+      const entsiegelt = await entsiegleGeraeteZeile<Record<string, unknown>>(10, rohZeile, 'msm-geraet:konto:10')
+      expect(entsiegelt?.daten.kennung).toBe('altbestand0000')
 
       // Das zweite Konto erbt nichts, sondern legt frisch an.
       clearGeraeteMemory()
@@ -434,7 +453,11 @@ describe('e2eeGeraet', () => {
       // Sitzungen des ersten an sich.
       platte.clear()
       await eigenesGeraet()
-      expect(platte.get('devices:konto:10')?.sitzungenUebernommen).toBe(true)
+      const roh = platte.get('devices:konto:10')
+      expect(roh?.v).toBe(SIEGEL_GERAET_VERSION)
+      expect(roh?.sitzungenUebernommen).toBeUndefined()
+      const geoeffnet = await entsiegleGeraeteZeile<Record<string, unknown>>(10, roh, 'msm-geraet:konto:10')
+      expect(geoeffnet?.daten.sitzungenUebernommen).toBe(true)
     }, 60_000)
 
     it('verweigert die Auskunft ohne angemeldetes Konto', async () => {
@@ -649,13 +672,9 @@ describe('e2eeGeraet', () => {
       expect(ergebnis.map((g) => g.device_id)).toEqual(['pc', 'neu'])
     })
 
-    it('überbrückt eine signierte Freigabe eines serverseitig freigegebenen Geräts und warnt', async () => {
-      // Der gemeldete Fall: Pontis (B2) wurde auf dem Zweitgerät B1 freigegeben,
-      // nicht selbst. Client A kannte B1 nicht — die Kette riss, und A sendete
-      // still gar nichts an B2, während B2 den A wegen seines frischen
-      // Vertrauensstands erreichte. Die Unterschrift von B1 deckt Kennung und
-      // beide Schlüssel; fehlt nur die lokale Verankerung, wird B2 als Ziel
-      // aufgenommen **und sichtbar gewarnt**.
+    it('überbrückt ein von einem bekannten Gerät signiertes Gerät und warnt, lehnt aber unbestätigte R1->R2 Ketten ab', async () => {
+      // Hat der Freigeber keinen lokalen Vertrauensanker (R1 -> R2), darf der
+      // Server ihn nicht allein durch `is_approved: true` als Ziel einschleusen.
       const freigeber = await erzeugeSignaturPaar()
       const neu = await erzeugeSignaturPaar()
       await leereVertraute()
@@ -664,7 +683,7 @@ describe('e2eeGeraet', () => {
         await freigabeDaten(4007, 'neu', 'pk-neu', neu.publicKeyJwk),
         freigeber.privateKeyJwk,
       )
-      const liste = [
+      const unbestaetigteListe = [
         geraet('alt', 'pk-alt'),
         geraet('freigeber', 'pk-freigeber', freigeber.publicKeyJwk, {
           is_approved: true,
@@ -677,28 +696,53 @@ describe('e2eeGeraet', () => {
       ]
 
       await mitWarnungen(async (warnungen) => {
-        const ergebnis = await vertrauteGeraete(4007, liste)
-        expect(ergebnis.map((g) => g.device_id)).toEqual(['alt', 'neu'])
+        const ergebnis = await vertrauteGeraete(4007, unbestaetigteListe)
+        expect(ergebnis.map((g) => g.device_id)).toEqual(['alt'])
         expect(warnungen).toContainEqual({
           userId: 4007,
-          typ: 'freigabe_unbestaetigt',
-          geraete: ['neu'],
+          typ: 'unbestaetigt',
+          geraete: ['freigeber', 'neu'],
         })
       })
 
-      // Nicht in die Vertrauensliste geschrieben: beim nächsten Abruf wird erneut
-      // geprüft und erneut gewarnt, bis ein verankertes Gerät die Kette
-      // fortsetzt oder der Mensch die Sicherheitsnummer verglichen hat.
+      const freigeberSig = await signiere(
+        await freigabeDaten(4017, 'neu', 'pk-neu', neu.publicKeyJwk),
+        freigeber.privateKeyJwk,
+      )
+      // Mit lokal verankertem Freigeber wird die Signaturkette anerkannt.
+      await vertrauteGeraete(4017, [
+        geraet('alt', 'pk-alt'),
+        geraet('freigeber', 'pk-freigeber', freigeber.publicKeyJwk),
+      ])
       await mitWarnungen(async (warnungen) => {
-        expect((await vertrauteGeraete(4007, liste)).map((g) => g.device_id)).toEqual([
-          'alt',
-          'neu',
+        const ergebnis = await vertrauteGeraete(4017, [
+          geraet('alt', 'pk-alt'),
+          geraet('freigeber', 'pk-freigeber', freigeber.publicKeyJwk, {
+            is_approved: true,
+            approved_by: 'freigeber',
+          }),
+          geraet('neu', 'pk-neu', neu.publicKeyJwk, {
+            approved_by: 'freigeber',
+            approval_signature: freigeberSig,
+          }),
         ])
+        expect(ergebnis.map((g) => g.device_id)).toEqual(['alt', 'freigeber', 'neu'])
         expect(warnungen).toContainEqual({
-          userId: 4007,
-          typ: 'freigabe_unbestaetigt',
+          userId: 4017,
+          typ: 'neues_geraet',
           geraete: ['neu'],
         })
+      })
+    })
+
+    it('sperrt konto_neustart für das eigene Konto fail-closed mit Warnung', async () => {
+      const EIGEN = 10
+      setzeAngemeldetesKonto(EIGEN)
+      await vertrauteGeraete(EIGEN, [geraet('eigen-alt', 'pk-alt')])
+      await mitWarnungen(async (warnungen) => {
+        const ergebnis = await vertrauteGeraete(EIGEN, [geraet('fremd-neu', 'pk-neu')])
+        expect(ergebnis).toEqual([])
+        expect(warnungen).toEqual([{ userId: EIGEN, typ: 'konto_neustart', geraete: ['fremd-neu'] }])
       })
     })
 
@@ -1024,6 +1068,142 @@ describe('e2eeGeraet', () => {
       expect(await sicherheitsnummer('{"e":"AQAB","n":"xyz","kty":"RSA","ext":true}')).toBe(
         await sicherheitsnummer('{"kty":"RSA","n":"xyz","e":"AQAB"}'),
       )
+    })
+  })
+
+  describe('Schutz vor Überschreiben bestehender Geräteidentität', () => {
+    it('überschreibt bei Session-Cleanup während des Entsiegelns niemals die bestehende Gerätezeile', async () => {
+      installiereLocalStorage()
+      const { runSessionCleanups } = await import('@/stores/sessionCleanupRegistry')
+      const { versiegleGeraeteZeile } = await import('./lokaleVersiegelung')
+
+      setzeAngemeldetesKonto(60)
+      setzeSiegelAktiv(false)
+      setzeInhaltsSchluessel(null)
+      platte.clear()
+
+      const ursprung = await eigenesGeraet()
+      const idbVorher = platte.get('devices:konto:60')
+      expect(idbVorher?.v).toBe(SIEGEL_GERAET_VERSION)
+
+      clearGeraeteMemory()
+      // Simuliere einen Fehler/Abbruch beim Entsiegelungslesen (z. B. korrupter oder vorübergehend nicht lesbarer Key)
+      const kaputteZeile = await versiegleGeraeteZeile(
+        60,
+        { id: 'konto:60', kennung: ursprung.kennung, publicKeyJwk: ursprung.paar.publicKeyJwk, privateKeyJwk: ursprung.paar.privateKeyJwk },
+        ['id'],
+        'falsche-aad',
+      )
+      platte.set('devices:konto:60', kaputteZeile)
+
+      await expect(eigenesGeraet()).rejects.toThrow()
+      expect(platte.get('devices:konto:60')).toEqual(kaputteZeile)
+
+      // Auch wenn während eines laufenden eigenesGeraet() abgemeldet wird, darf kein Neubau überschreiben.
+      platte.set('devices:konto:60', idbVorher)
+      clearGeraeteMemory()
+      const geraetLauf = eigenesGeraet()
+      runSessionCleanups()
+      setzeAngemeldetesKonto(null)
+      await expect(geraetLauf).rejects.toThrow()
+      setzeAngemeldetesKonto(60)
+      expect(platte.get('devices:konto:60')).toEqual(idbVorher)
+    })
+
+    it('adoptiert bei Zwei-Tab-Migration die inzwischen versiegelte v2-Zeile statt neu zu erzeugen', async () => {
+      installiereLocalStorage()
+      const { markiereGeraetMigriert, versiegleGeraeteZeile } = await import('./lokaleVersiegelung')
+      setzeAngemeldetesKonto(61)
+      setzeSiegelAktiv(false)
+      setzeInhaltsSchluessel(null)
+      platte.clear()
+
+      const alt = await eigenesGeraet()
+      const versiegelt = await versiegleGeraeteZeile(
+        61,
+        {
+          id: 'konto:61',
+          kennung: alt.kennung,
+          publicKeyJwk: alt.paar.publicKeyJwk,
+          privateKeyJwk: alt.paar.privateKeyJwk,
+          signPublicKeyJwk: alt.signaturPaar.publicKeyJwk,
+          signPrivateKeyJwk: alt.signaturPaar.privateKeyJwk,
+          sitzungenUebernommen: true,
+        },
+        ['id'],
+        'msm-geraet:konto:61',
+      )
+      clearGeraeteMemory()
+
+      // Tab B liest zuerst eine Klartextzeile, während Tab A gerade den Migrationsmarker + v2 geschrieben hat.
+      const klartextAlt = {
+        id: 'konto:61',
+        kennung: alt.kennung,
+        publicKeyJwk: alt.paar.publicKeyJwk,
+        privateKeyJwk: alt.paar.privateKeyJwk,
+        signPublicKeyJwk: alt.signaturPaar.publicKeyJwk,
+        signPrivateKeyJwk: alt.signaturPaar.privateKeyJwk,
+        sitzungenUebernommen: true,
+      }
+      let ersterGet = true
+      const origOpen = (globalThis as any).indexedDB.open
+      ;(globalThis as any).indexedDB.open = () => {
+        const req = origOpen()
+        const origOnSuccess = req.onsuccess
+        queueMicrotask(() => {
+          const db = req.result
+          const origTx = db.transaction.bind(db)
+          db.transaction = (name: string) => {
+            const tx = origTx(name)
+            const origObj = tx.objectStore.bind(tx)
+            tx.objectStore = () => {
+              const s = origObj()
+              const origGet = s.get.bind(s)
+              s.get = (schluessel: string) => {
+                if (schluessel === 'konto:61' && ersterGet) {
+                  ersterGet = false
+                  markiereGeraetMigriert(61)
+                  platte.set('devices:konto:61', versiegelt)
+                  const r: any = { onsuccess: null, onerror: null, result: klartextAlt }
+                  queueMicrotask(() => r.onsuccess?.())
+                  return r
+                }
+                return origGet(schluessel)
+              }
+              return s
+            }
+            return tx
+          }
+          origOnSuccess?.()
+        })
+        return req
+      }
+
+      const geladen = await eigenesGeraet()
+      expect(geladen.kennung).toBe(alt.kennung)
+    })
+
+    it('loescheGeraeteAblage entfernt den konto:<id>-Schluessel in der IDB und den Gerätesiegel-Status', async () => {
+      installiereLocalStorage()
+      const { loescheGeraeteAblage } = await import('./geraet/geraeteAblage')
+      setzeAngemeldetesKonto(62)
+      setzeSiegelAktiv(false)
+      setzeInhaltsSchluessel(null)
+      platte.clear()
+
+      await eigenesGeraet()
+      expect(platte.has('devices:konto:62')).toBe(true)
+      localStorage.setItem('mss:geraet_siegel_os_gebunden:konto:62', 'true')
+      localStorage.setItem('mss:geraet_migriert_v2:konto:62', 'true')
+
+      await loescheGeraeteAblage(62)
+      expect(platte.has('devices:konto:62')).toBe(false)
+      expect(localStorage.getItem('mss:geraet_siegel_os_gebunden:konto:62')).toBeNull()
+      expect(localStorage.getItem('mss:geraet_migriert_v2:konto:62')).toBeNull()
+
+      clearGeraeteMemory()
+      const neu = await eigenesGeraet()
+      expect(neu.kennung).toBeTruthy()
     })
   })
 })

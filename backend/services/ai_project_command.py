@@ -77,7 +77,7 @@ def _split_unquoted_command_segments(cmd: str) -> list[str]:
             in_double = not in_double
             current.append(ch)
             continue
-        if not in_single and not in_double and ch in (";", "&", "|"):
+        if not in_single and not in_double and ch in (";", "&", "|", "\n", "\r"):
             seg = "".join(current).strip()
             if seg:
                 segments.append(seg)
@@ -139,6 +139,9 @@ def _resolve_sandbox_network(cmd: str) -> str:
             "Paket-Installation und Code-/Test-Ausführung aus Sicherheitsgründen getrennt ausführen, "
             "damit Code im Offline-Container läuft."
         )
+    # Befehle mit Shell-Substitution oder Mehrzeilern laufen nie mit Paket-Netzwerk.
+    if any(tok in cmd for tok in ("$(", "`", "<(", ">(", "\n", "\r")):
+        return "none"
     if install_count > 0 and bool(getattr(settings, "coding_sandbox_allow_package_network", True)):
         return "msm-ephemeral-net"
     return "none"
@@ -218,6 +221,7 @@ def run_project_command(
         sandbox_env = {
             "HOME": "/tmp/sandbox_home",
             "npm_config_cache": "/tmp/npm_cache",
+            "npm_config_ignore_scripts": "true",
             "PIP_CACHE_DIR": "/tmp/pip_cache",
             "PYTHONDONTWRITEBYTECODE": "1",
             "GIT_TERMINAL_PROMPT": "0",
@@ -521,8 +525,26 @@ def verify_project_sandbox(
 
     browser_results = None
     dev_url = meta.get("dev_web_url")
-    if dev_url:
+    if isinstance(dev_url, str) and dev_url.strip():
+        from urllib.parse import urlparse
+        from services.ai_project_git import validate_git_remote_url
         from services.singra import browser
+
+        parsed_dev = urlparse(dev_url.strip())
+        erlaubte_ports = {
+            int(p)
+            for p in (meta.get("dev_port"), meta.get("dev_backend_port"), meta.get("dev_frontend_port"))
+            if isinstance(p, int) and p > 0
+        }
+        ist_eigene_vorschau = (
+            parsed_dev.scheme == "http"
+            and parsed_dev.hostname in ("127.0.0.1", "localhost")
+            and parsed_dev.port is not None
+            and parsed_dev.port in erlaubte_ports
+        )
+        if not ist_eigene_vorschau:
+            validate_git_remote_url(dev_url.strip())
+
         artifacts_dir = ws / "_test_artifacts" / release_checksum[:12]
         try:
             browser_results = browser.run_project_browser_tests(
