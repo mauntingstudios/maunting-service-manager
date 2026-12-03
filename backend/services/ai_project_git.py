@@ -138,6 +138,26 @@ def url_erlaubt_git_token(repo_url: str, provider: str | None) -> bool:
     return False
 
 
+def _resolve_effective_git_token(
+    db: Session,
+    user: User,
+    *,
+    explicit_token: str | None,
+    target_url: str | None,
+    provider: str | None,
+) -> str | None:
+    """Waehlt das Git-Token: explizite HTTPS-Request-Tokens auch fuer custom, Vault-PATs nur fuer passende Provider-Hosts."""
+    if not target_url:
+        return None
+    clean_explicit = (explicit_token or "").strip() or None
+    if clean_explicit:
+        return clean_explicit if urlparse(target_url.strip()).scheme == "https" else None
+    stored = resolve_git_token_for_user(db, user, provider)
+    if stored and url_erlaubt_git_token(target_url, provider):
+        return stored
+    return None
+
+
 def _clean_git_remote_url(repo_url: str, provider: str | None) -> str:
     """Erzeugt eine sichere HTTPS-URL mit Benutzer-Präfix aber ohne Passwort/Token."""
     parsed = urlparse(repo_url)
@@ -274,8 +294,13 @@ def git_clone_or_pull(
 
     target_url = next_url
 
-    raw_token = token or resolve_git_token_for_user(db, user, project.git_provider)
-    effective_token = raw_token if (raw_token and url_erlaubt_git_token(target_url, project.git_provider)) else None
+    effective_token = _resolve_effective_git_token(
+        db,
+        user,
+        explicit_token=token,
+        target_url=target_url,
+        provider=project.git_provider,
+    )
     clean_auth_url = _clean_git_remote_url(target_url, project.git_provider) if effective_token else target_url
     ws = ensure_project_workspace(project)
     git_dir = ws / ".git"
@@ -353,11 +378,12 @@ def git_commit_and_push(
     _materialize_db_files_to_workspace(db, project, ws)
     git_dir = ws / ".git"
 
-    raw_token = token or resolve_git_token_for_user(db, user, project.git_provider)
-    effective_token = (
-        raw_token
-        if (raw_token and project.git_repo_url and url_erlaubt_git_token(project.git_repo_url, project.git_provider))
-        else None
+    effective_token = _resolve_effective_git_token(
+        db,
+        user,
+        explicit_token=token,
+        target_url=project.git_repo_url,
+        provider=project.git_provider,
     )
     base_env = {
         **os.environ,

@@ -123,8 +123,8 @@ async function bundleAus(geraet: EigenesGeraet): Promise<KontoBundle> {
   let notesKey: string | undefined
   try {
     if (konto) {
-      const { exportUserNotesKey } = await import('./notesCalendarCrypto')
-      notesKey = exportUserNotesKey(Number(konto)) ?? undefined
+      const { exportUserNotesKeyAsync } = await import('./notesCalendarCrypto')
+      notesKey = (await exportUserNotesKeyAsync(Number(konto))) ?? undefined
     }
   } catch {
     // Ohne Notizenschluessel reist der Bund ohne ihn; das Geraet fragt spaeter.

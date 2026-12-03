@@ -830,3 +830,14 @@ def test_unpinned_shop_reservations_not_double_counted_with_offline_free_node(
     avail_full = node_placement_service.check_plan_availability(db, plan, ram_mb=2048, cpu_cores=1)
     assert avail_full.available is False
     assert avail_full.reason == "insufficient_node_ram"
+
+    # Unbezahlte Checkout-Bestellungen duerfen bezahltes Provisioning (include_pending_checkouts=False) nicht blockieren
+    cands, err = node_placement_service.find_candidate_nodes(
+        db,
+        ram_mb=2048,
+        cpu_percent=100,
+        shop_only=True,
+        include_pending_checkouts=False,
+    )
+    assert err is None
+    assert [n.id for n in cands] == [node_online.id]

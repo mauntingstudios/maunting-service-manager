@@ -326,6 +326,14 @@ def test_write_project_file_blocks_git_singra_and_env_meta(
         with pytest.raises(AiProjectError):
             ai_project_service.write_project_file(db, regular_user, proj.id, forbidden, "evil")
 
+    # Standard-Wiki unter .singra/wiki/* muss weiterhin beschreibbar und synchronisierbar bleiben
+    wiki_file = ai_project_service.write_project_file(
+        db, regular_user, proj.id, ".singra/wiki/guide.md", "# Guide", mime_type="text/markdown"
+    )
+    assert wiki_file.path == ".singra/wiki/guide.md"
+    assert ai_project_service._should_purge_synced_path(".singra/wiki/guide.md") is False
+    assert ai_project_service._should_purge_synced_path(".singra/state.json") is True
+
 
 def test_git_branch_option_injection_and_ssrf_fail_closed(
     db: Session,
@@ -414,3 +422,42 @@ def test_project_db_write_migrations_and_ensure_dev_require_write_permission(
         ai_db_migration_service.apply_project_migrations(db, regular_user, proj.id)
     with pytest.raises(AiProjectError, match="Schreibzugriff"):
         ai_project_service.ensure_dev_database(db, regular_user, proj.id)
+
+
+def test_custom_git_provider_keeps_explicit_request_token_while_blocking_stored_pat(
+    db: Session,
+    regular_user: User,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _grant_projects(db, regular_user)
+    proj, ws = _project(db, regular_user, tmp_path, monkeypatch)
+    proj.git_provider = "custom"
+    proj.git_repo_url = "https://93.184.216.34/org/repo.git"
+    db.commit()
+
+    monkeypatch.setattr(
+        ai_project_git,
+        "resolve_git_token_for_user",
+        lambda *_a, **_kw: "stored_pat_must_not_leak",
+    )
+    assert (
+        ai_project_git._resolve_effective_git_token(
+            db,
+            regular_user,
+            explicit_token=None,
+            target_url=proj.git_repo_url,
+            provider="custom",
+        )
+        is None
+    )
+    assert (
+        ai_project_git._resolve_effective_git_token(
+            db,
+            regular_user,
+            explicit_token="explicit_custom_tok",
+            target_url=proj.git_repo_url,
+            provider="custom",
+        )
+        == "explicit_custom_tok"
+    )

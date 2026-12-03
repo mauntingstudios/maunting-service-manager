@@ -367,6 +367,31 @@ async function meldeEndgueltigGescheitert(
   }
 }
 
+function propagiereUpdatedAt(
+  entity: 'note' | 'calendar',
+  entityId: string,
+  updatedAt: unknown,
+  ausgenommenMutationId: string,
+): void {
+  if (typeof updatedAt !== 'string' || updatedAt.length === 0) return
+  const liveOutbox = getOutbox()
+  let changed = false
+  for (const m of liveOutbox) {
+    if (
+      m.id !== ausgenommenMutationId &&
+      m.entity === entity &&
+      m.entityId === entityId &&
+      m.action === 'update'
+    ) {
+      m.payload = { ...(m.payload || {}), expected_updated_at: updatedAt }
+      changed = true
+    }
+  }
+  if (changed) {
+    setOutbox(liveOutbox)
+  }
+}
+
 export async function replayOutbox(): Promise<{ processed: number; failed: number; remaining: number }> {
   if (isReplaying) {
     return { processed: 0, failed: 0, remaining: getOutbox().length }
@@ -429,12 +454,21 @@ export async function replayOutbox(): Promise<{ processed: number; failed: numbe
                 }
                 setOutbox(liveOutbox)
               }
+              propagiereUpdatedAt('note', newUid, res.updated_at, mutation.id)
             }
           } else if (mutation.action === 'update') {
-            await api('/notes/' + encodeURIComponent(mutation.entityId), {
+            const res = await api<any>('/notes/' + encodeURIComponent(mutation.entityId), {
               method: 'PUT',
               body: JSON.stringify(mutation.payload),
             })
+            if (typeof res?.updated_at === 'string' && res.updated_at.length > 0) {
+              const notes = getOfflineNotes()
+              const updated = notes.map((n) =>
+                n.note_uid === mutation.entityId ? { ...n, updated_at: res.updated_at } : n
+              )
+              setOfflineNotes(updated)
+              propagiereUpdatedAt('note', mutation.entityId, res.updated_at, mutation.id)
+            }
           } else if (mutation.action === 'delete') {
             await api('/notes/' + encodeURIComponent(mutation.entityId), {
               method: 'DELETE',
@@ -475,12 +509,21 @@ export async function replayOutbox(): Promise<{ processed: number; failed: numbe
                 }
                 setOutbox(liveOutbox)
               }
+              propagiereUpdatedAt('calendar', newUid, res.updated_at, mutation.id)
             }
           } else if (mutation.action === 'update') {
-            await api('/calendar/events/' + encodeURIComponent(mutation.entityId), {
+            const res = await api<any>('/calendar/events/' + encodeURIComponent(mutation.entityId), {
               method: 'PUT',
               body: JSON.stringify(mutation.payload),
             })
+            if (typeof res?.updated_at === 'string' && res.updated_at.length > 0) {
+              const events = getOfflineCalendarEvents()
+              const updated = events.map((e) =>
+                e.event_id === mutation.entityId ? { ...e, updated_at: res.updated_at } : e
+              )
+              setOfflineCalendarEvents(updated)
+              propagiereUpdatedAt('calendar', mutation.entityId, res.updated_at, mutation.id)
+            }
           } else if (mutation.action === 'delete') {
             await api('/calendar/events/' + encodeURIComponent(mutation.entityId), {
               method: 'DELETE',

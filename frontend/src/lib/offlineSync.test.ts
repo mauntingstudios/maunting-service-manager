@@ -1828,6 +1828,80 @@ describe('Offline Storage & Unified Real-Time SSE Sync Engine', () => {
       const synced = mergeCalendarWithServer([], true)
       expect(synced).toEqual([])
     })
+
+    it('propagiert serverseitige updated_at bei aufeinanderfolgenden Offline-Updates ohne 409-Verlust', async () => {
+      const userId = 17
+      setzeAngemeldetesKonto(userId)
+      useAuthStore.setState({ user: { id: userId, username: 'syncuser' } as any })
+      await setUserNotesKey(userId, btoa(String.fromCharCode(...new Uint8Array(32).fill(5))))
+      vi.mocked(client.api).mockRejectedValue({ status: 0, message: 'Failed to fetch' })
+
+      // 1. Notiz offline anlegen und direkt danach offline bearbeiten
+      const created = await saveNoteOffline({ title: 'Entwurf 1', content: 'Inhalt 1' })
+      await saveNoteOffline({ title: 'Entwurf 2', content: 'Inhalt 2' }, created.note)
+
+      // 2. Zwei aufeinanderfolgende Bearbeitungen eines bestehenden Kalendereintrags
+      setOfflineCalendarEvents([
+        {
+          id: 88,
+          event_id: 'cal-seq-1',
+          title: 'Start',
+          start: '2026-07-01T10:00:00Z',
+          end: '2026-07-01T11:00:00Z',
+          updated_at: '2026-07-01T08:00:00Z',
+        },
+      ])
+      await saveCalendarEventOffline(
+        { title: 'Edit A', start_time: '2026-07-01T10:00:00Z', end_time: '2026-07-01T11:00:00Z' },
+        'cal-seq-1',
+      )
+      await saveCalendarEventOffline(
+        { title: 'Edit B', start_time: '2026-07-01T10:00:00Z', end_time: '2026-07-01T11:00:00Z' },
+        'cal-seq-1',
+      )
+      await new Promise((r) => setTimeout(r, 0))
+      expect(getOutbox()).toHaveLength(4)
+
+      const gesehenErwartet: Array<{ url: string; expected?: string }> = []
+      vi.mocked(client.api).mockImplementation(async (url: string, opts?: any) => {
+        const body = opts?.body ? JSON.parse(opts.body) : {}
+        if (url === '/notes' && opts?.method === 'POST') {
+          return { note_uid: 'srv-note-1', updated_at: '2026-07-01T09:00:01Z' }
+        }
+        if (url === '/notes/srv-note-1' && opts?.method === 'PUT') {
+          gesehenErwartet.push({ url, expected: body.expected_updated_at })
+          if (body.expected_updated_at !== '2026-07-01T09:00:01Z') {
+            throw { status: 409, message: 'conflict' }
+          }
+          return { note_uid: 'srv-note-1', updated_at: '2026-07-01T09:00:02Z' }
+        }
+        if (url === '/calendar/events/cal-seq-1' && opts?.method === 'PUT') {
+          gesehenErwartet.push({ url, expected: body.expected_updated_at })
+          const anzahl = gesehenErwartet.filter((e) => e.url === url).length
+          if (anzahl === 1) {
+            if (body.expected_updated_at !== '2026-07-01T08:00:00Z') {
+              throw { status: 409, message: 'conflict-1' }
+            }
+            return { event_id: 'cal-seq-1', updated_at: '2026-07-01T08:01:00Z' }
+          }
+          if (body.expected_updated_at !== '2026-07-01T08:01:00Z') {
+            throw { status: 409, message: 'conflict-2' }
+          }
+          return { event_id: 'cal-seq-1', updated_at: '2026-07-01T08:02:00Z' }
+        }
+        return {}
+      })
+
+      const res = await replayOutbox()
+      expect(res).toEqual({ processed: 4, failed: 0, remaining: 0 })
+      expect(gesehenErwartet).toEqual([
+        { url: '/notes/srv-note-1', expected: '2026-07-01T09:00:01Z' },
+        { url: '/calendar/events/cal-seq-1', expected: '2026-07-01T08:00:00Z' },
+        { url: '/calendar/events/cal-seq-1', expected: '2026-07-01T08:01:00Z' },
+      ])
+      expect(getOfflineNotes().find((n) => n.note_uid === 'srv-note-1')?.updated_at).toBe('2026-07-01T09:00:02Z')
+      expect(getOfflineCalendarEvents().find((e) => e.event_id === 'cal-seq-1')?.updated_at).toBe('2026-07-01T08:02:00Z')
+    })
   })
 })
 

@@ -84,20 +84,23 @@ def aufgeloestes_ziel(
         return url, str(ip_literal), port, host, is_https
 
     try:
-        adressen = {
-            eintrag[4][0].split("%", 1)[0]
-            for eintrag in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
-        }
+        adressen: list[str] = []
+        gesehen: set[str] = set()
+        for eintrag in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM):
+            ip_str = eintrag[4][0].split("%", 1)[0]
+            if ip_str not in gesehen:
+                gesehen.add(ip_str)
+                adressen.append(ip_str)
     except OSError as exc:
         raise McpZielFehler(f"MCP-Endpunkt nicht aufloesbar: {host}") from exc
     if not adressen:
         raise McpZielFehler(f"MCP-Endpunkt nicht aufloesbar: {host}")
-    for adresse in sorted(adressen):
+    for adresse in adressen:
         if erlaube_loopback and ipaddress.ip_address(adresse).is_loopback:
             continue
         if not _ist_oeffentlich(adresse):
             raise McpZielFehler("MCP-Endpunkt zeigt in ein privates oder reserviertes Netz")
-    return url, sorted(adressen)[0], port, host, is_https
+    return url, adressen[0], port, host, is_https
 
 
 def pruefe_endpunkt(url: str, *, erlaube_loopback: bool = False) -> str:

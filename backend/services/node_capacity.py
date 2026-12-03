@@ -499,6 +499,7 @@ def sum_reserved_shop_resources(
     node_id: int,
     *,
     exclude_order_id: int | None = None,
+    include_pending_checkouts: bool = True,
 ) -> tuple[int, int, int]:
     """Summiert reservierte Shop-Ressourcen (bezahlt ohne Server + frischer Checkout)."""
     cutoff = datetime.now(timezone.utc) - timedelta(minutes=30)
@@ -541,26 +542,28 @@ def sum_reserved_shop_resources(
         ent_q = ent_q.filter(ShopEntitlement.order_id != exclude_order_id)
     ent_rows = ent_q.all()
 
-    order_q = (
-        db.query(
-            ShopOrderItem.ram_mb,
-            ShopOrderItem.cpu,
-            ShopOrderItem.disk_gb,
+    order_rows: list[tuple[int | None, int | None, int | None]] = []
+    if include_pending_checkouts:
+        order_q = (
+            db.query(
+                ShopOrderItem.ram_mb,
+                ShopOrderItem.cpu,
+                ShopOrderItem.disk_gb,
+            )
+            .join(ShopOrder, ShopOrder.id == ShopOrderItem.order_id)
+            .outerjoin(ShopPlan, ShopPlan.id == ShopOrderItem.plan_id)
+            .filter(
+                ShopOrder.status == "pending_payment",
+                ShopOrder.payment_provider == "stripe",
+                ShopOrder.extend_subscription_id.is_(None),
+                ShopOrder.created_at >= cutoff,
+                ShopOrderItem.kind == "plan",
+                _node_match(ShopOrderItem.preferred_node_id, ShopPlan.node_id),
+            )
         )
-        .join(ShopOrder, ShopOrder.id == ShopOrderItem.order_id)
-        .outerjoin(ShopPlan, ShopPlan.id == ShopOrderItem.plan_id)
-        .filter(
-            ShopOrder.status == "pending_payment",
-            ShopOrder.payment_provider == "stripe",
-            ShopOrder.extend_subscription_id.is_(None),
-            ShopOrder.created_at >= cutoff,
-            ShopOrderItem.kind == "plan",
-            _node_match(ShopOrderItem.preferred_node_id, ShopPlan.node_id),
-        )
-    )
-    if exclude_order_id is not None:
-        order_q = order_q.filter(ShopOrder.id != exclude_order_id)
-    order_rows = order_q.all()
+        if exclude_order_id is not None:
+            order_q = order_q.filter(ShopOrder.id != exclude_order_id)
+        order_rows = order_q.all()
 
     return _sum_resource_rows([*ent_rows, *order_rows])
 

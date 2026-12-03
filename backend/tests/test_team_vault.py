@@ -467,12 +467,14 @@ def test_team_blobs_quota_und_lifecycle(
     blob_dir = tmp_path / "vault-blobs"
     monkeypatch.setattr(settings, "vault_blob_dir", str(blob_dir))
 
-    # Team anlegen (regular_user ist Team-Owner ohne Rolle -> Quote 0)
+    # Team anlegen (regular_user ist Team-Owner ohne Rolle -> Quote 0; owner_user hat Tresor-Rolle im Team)
     team = Team(name="Blob Team", owner_user_id=regular_user.id)
     db.add(team)
     db.flush()
     db.add(TeamMember(team_id=team.id, user_id=regular_user.id, role="owner"))
-    db.add(TeamMember(team_id=team.id, user_id=owner_user.id, role="member"))
+    _mitglied_mit_tresor_anlegen(
+        db, team.id, owner_user.id, darf_tresor=True, permissions=("vault.read", "vault.files")
+    )
     db.commit()
 
     team_bucket = _valid_bucket_id()
@@ -1199,3 +1201,37 @@ def test_team_vault_spoofed_geraet_und_rechte_matrix(
     dl = client.get(f"/api/teams/{team.id}/vault/blobs/{blob_id}/chunks/0", cookies=user_cookies)
     assert dl.status_code == 200
     assert dl.content == b"z" * 32
+
+
+def test_global_panel_owner_without_team_vault_permission_gets_403(
+    db: Session,
+    client,
+    owner_user: User,
+    owner_cookies: dict,
+    regular_user: User,
+    user_cookies: dict,
+) -> None:
+    """Globaler Panel-Owner als eingeschraenktes Team-Mitglied darf fremden Team-Tresor nicht umgehen."""
+    team = Team(name="ForeignOwnerRestrictedTeam", owner_user_id=regular_user.id)
+    db.add(team)
+    db.flush()
+    db.add(TeamMember(team_id=team.id, user_id=regular_user.id, role="owner"))
+    _mitglied_mit_tresor_anlegen(db, team.id, owner_user.id, darf_tresor=False)
+    db.commit()
+
+    bucket_id = _valid_bucket_id()
+    assert client.post(
+        f"/api/teams/{team.id}/vault/setup",
+        json={"bucket_id": bucket_id},
+        cookies=user_cookies,
+        headers=_headers(user_cookies),
+    ).status_code == 200
+
+    assert client.get(f"/api/teams/{team.id}/vault/keyslot", cookies=owner_cookies).status_code == 403
+    assert client.post(
+        f"/api/teams/{team.id}/vault/sync",
+        json={"bucket_id": bucket_id, "since_revision": 0, "mutations": []},
+        cookies=owner_cookies,
+        headers=_headers(owner_cookies),
+    ).status_code == 403
+    assert client.get(f"/api/teams/{team.id}/vault/speicher", cookies=owner_cookies).status_code == 403

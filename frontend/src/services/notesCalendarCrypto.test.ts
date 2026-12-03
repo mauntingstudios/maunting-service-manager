@@ -22,6 +22,7 @@ import {
   encryptNoteContent,
   encryptNoteTitle,
   exportUserNotesKey,
+  exportUserNotesKeyAsync,
   getOrCreateUserNotesKey,
   hasUserNotesKey,
   setUserNotesKey,
@@ -119,7 +120,7 @@ describe('Notizenschluessel', () => {
   })
 
   it('versiegelt lokalen Notizschluessel im Speicher bei aktivem Messenger-PIN und haelt gesperrt dicht', async () => {
-    const { setzeInhaltsSchluessel } = await import('./lokaleVersiegelung')
+    const { MessengerVerschlossenError, setzeInhaltsSchluessel } = await import('./lokaleVersiegelung')
     const { getUserNotesKey } = await import('./notesCalendarCrypto')
     const { importAesGcmRawKey } = await import('@msdis/shield/aead')
     const key = await importAesGcmRawKey(new Uint8Array(32).fill(9), ['encrypt', 'decrypt'])
@@ -133,17 +134,19 @@ describe('Notizenschluessel', () => {
     expect(stored?.startsWith('sv-noteskey-sealed:')).toBe(true)
     expect(stored).not.toContain(roh)
 
-    // Im gesperrten Zustand liefert getUserNotesKey null und versiegelte Ablage bleibt unantastbar
+    // Im gesperrten Zustand liefert getUserNotesKey null, getOrCreateUserNotesKey bricht fail-closed ab
     clearNotesKeyCache()
     setzeInhaltsSchluessel(null)
     expect(exportUserNotesKey(KONTO)).toBeNull()
+    expect(await exportUserNotesKeyAsync(KONTO)).toBeNull()
     expect(await getUserNotesKey(KONTO)).toBeNull()
-    await getOrCreateUserNotesKey(KONTO)
+    await expect(getOrCreateUserNotesKey(KONTO)).rejects.toBeInstanceOf(MessengerVerschlossenError)
     expect(localStorage.getItem(`msm_e2ee_notes_key_${KONTO}`)).toBe(stored)
 
-    // Nach Entsperren ist der urspruengliche Schluessel wiederhergestellt
-    clearNotesKeyCache()
+    // Nach Entsperren (ohne clearNotesKeyCache) ist der urspruengliche Schluessel wiederhergestellt
     setzeInhaltsSchluessel(key)
+    expect(await exportUserNotesKeyAsync(KONTO)).toBe(roh)
+    clearNotesKeyCache()
     const entschluesselt = await getUserNotesKey(KONTO)
     expect(entschluesselt).toBeTruthy()
     expect(exportUserNotesKey(KONTO)).toBe(roh)

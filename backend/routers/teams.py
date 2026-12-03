@@ -954,7 +954,7 @@ def get_team_vault_status(
     """Liefert Bucket-Kennung und Schluesselstand des Team-Tresors."""
     team, member = _team_vault_team_und_mitglied(db, team_id, user)
     is_owner = bool(team.owner_user_id == user.id or (member is not None and member.role == "owner"))
-    can_access = is_owner or team_service.has_team_permission(db, team.id, user, "vault.read")
+    can_access = is_owner or team_service.has_member_team_permission(db, member, "vault.read")
 
     eingerichtet = team.vault_bucket_id is not None
     return TeamVaultStatusResponse(
@@ -1025,7 +1025,7 @@ def get_own_team_vault_keyslot(
     """Liefert die eigene Schluesselhuelle zum aktiven Schluesselstand."""
     team, member = _team_vault_team_und_mitglied(db, team_id, user)
     is_owner = bool(team.owner_user_id == user.id or (member is not None and member.role == "owner"))
-    if not is_owner and not team_service.has_team_permission(db, team.id, user, "vault.read"):
+    if not is_owner and not team_service.has_member_team_permission(db, member, "vault.read"):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Zutritt zum Team-Tresor verweigert: Deine Team-Rolle hat keinen Tresor-Zugriff.",
@@ -1154,12 +1154,12 @@ def sync_team_vault(
     team, member = _team_vault_team_und_mitglied(db, team_id, user)
     is_team_owner = team.owner_user_id == user.id or (member is not None and member.role == "owner")
     if not is_team_owner:
-        if not team_service.has_team_permission(db, team.id, user, "vault.read"):
+        if not team_service.has_member_team_permission(db, member, "vault.read"):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Zutritt zum Team-Tresor verweigert: Deine Team-Rolle hat keinen Tresor-Zugriff.",
             )
-        if payload.mutations and not team_service.has_team_permission(db, team.id, user, "vault.write"):
+        if payload.mutations and not team_service.has_member_team_permission(db, member, "vault.write"):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Schreibzugriff auf den Team-Tresor verweigert: Deine Team-Rolle hat kein Schreibrecht.",
@@ -1227,7 +1227,7 @@ def _team_bucket(
         raise HTTPException(status_code=400, detail="Team-Tresor ist noch nicht eingerichtet.")
     is_team_owner = team.owner_user_id == user.id or (member is not None and member.role == "owner")
     if not is_team_owner:
-        if not team_service.has_team_permission(db, team.id, user, permission):
+        if not team_service.has_member_team_permission(db, member, permission):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Zutritt zum Team-Tresor verweigert: Fehlende Berechtigung.",

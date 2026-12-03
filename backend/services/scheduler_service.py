@@ -1563,7 +1563,9 @@ def _run_shop_reconcile_sync() -> None:
                     (ShopEntitlement.status == "active")
                     & or_(
                         ShopEntitlement.provisioning_status.is_(None),
-                        ShopEntitlement.provisioning_status.in_(("pending", "failed")),
+                        ShopEntitlement.provisioning_status.in_(
+                            ("pending", "failed", "suspended", "revoked")
+                        ),
                     ),
                     ShopEntitlement.status.in_(("suspended", "revoked"))
                     & (

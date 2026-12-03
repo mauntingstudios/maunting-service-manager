@@ -24,6 +24,7 @@ import {
   SIEGEL_GERAET_VERSION,
   SIEGEL_VERSION,
   bestaetigeGeraeteZeileGespeichert,
+  entferneGeraeteSiegelStatus,
   entsiegleGeraeteZeile,
   entsiegleZeile,
   entsiegleZeilen,
@@ -566,6 +567,29 @@ describe('lokaleVersiegelung', () => {
         versiegleGeraeteZeile(86, { id: 'konto:86', privateKeyJwk: '{"d":"p"}' }, ['id'], 'msm-geraet:konto:86'),
       ).rejects.toBeInstanceOf(MessengerVerschlossenError)
       expect(await entsiegleGeraeteZeile(86, zeile86, 'msm-geraet:konto:86')).toBeNull()
+    })
+
+    it('ermöglicht nach entferntem OS-Gerätesiegel-Status die Neuanlage bei verlorenem OS-Keystore', async () => {
+      installiereNodeUmgebung()
+      runSessionCleanups()
+      setzeAngemeldetesKonto(88)
+      setzeSiegelAktiv(false)
+      setzeInhaltsSchluessel(null)
+
+      localStorage.setItem('mss:geraet_siegel_os_gebunden:konto:88', 'true')
+      fachMock.schluesselfachVerfuegbar.mockResolvedValue(true)
+      fachMock.geraeteGeheimnis.mockImplementation(async (erzeugen = false) =>
+        erzeugen ? new Uint8Array(32).fill(4) : null,
+      )
+
+      // Ohne Reset wird kein neues Geheimnis erzeugt (fail-closed bei verlorenem Keystore)
+      await expect(geraeteSiegelSchluessel(88, true)).rejects.toThrow(/nicht erreichbar/)
+
+      // Nach entferneGeraeteSiegelStatus (Gerätereset) wird das neue Geheimnis angelegt
+      entferneGeraeteSiegelStatus(88)
+      const neu = await geraeteSiegelSchluessel(88, true)
+      expect(neu).toBeTruthy()
+      expect(localStorage.getItem('mss:geraet_siegel_os_gebunden:konto:88')).toBe('true')
     })
   })
 })

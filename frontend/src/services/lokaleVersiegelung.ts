@@ -136,6 +136,23 @@ function setzeOsGeraeteSiegel(kontoId: number, aktiv: boolean): void {
 }
 
 /**
+ * Entfernt den Gerätesiegel-Status und den RAM-Schlüsselcache für ein Konto,
+ * sodass nach einem Geräte-Reset ein neues Gerätesiegel angelegt werden kann.
+ */
+export function entferneGeraeteSiegelStatus(kontoId: number): void {
+  geraeteSiegelCache.delete(kontoId)
+  geraeteSiegelLaufend.delete(kontoId)
+  setzeOsGeraeteSiegel(kontoId, false)
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem(geraetMigriertKey(kontoId))
+    }
+  } catch (err) {
+    still(err, 'lokaleVersiegelung:entferneGeraeteSiegelStatus')
+  }
+}
+
+/**
  * Prüft, ob mindestens ein Konto auf diesem Gerät ein v2-Gerätesiegel besitzt,
  * das aus dem OS-Schlüsselfach (`FACH_MESSENGER_GERAET`) abgeleitet wird.
  *

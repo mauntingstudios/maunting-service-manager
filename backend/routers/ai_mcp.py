@@ -180,7 +180,15 @@ def _can_manage_mcp(db: Session, user: User, row: AiMcpServer) -> bool:
             .filter(TeamMember.team_id == row.team_id, TeamMember.user_id == user.id)
             .first()
         )
-        return member is not None
+        if member is None:
+            return False
+        if row.transport == "stdio":
+            team = db.get(Team, row.team_id)
+            return bool(
+                (team is not None and team.owner_user_id == user.id)
+                or permission_service.has_global_permission(db, user, "panel.settings.write")
+            )
+        return True
     return row.user_id == user.id and permission_service.has_global_permission(db, user, "ai.mcp.manage")
 
 

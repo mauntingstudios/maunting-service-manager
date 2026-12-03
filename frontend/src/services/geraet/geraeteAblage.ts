@@ -26,6 +26,7 @@ import {
   SIEGEL_GERAET_VERSION,
   SIEGEL_VERSION,
   bestaetigeGeraeteZeileGespeichert,
+  entferneGeraeteSiegelStatus,
   entsiegleGeraeteZeile,
   entsiegleZeile,
   istGeraetMigriert,
@@ -550,4 +551,5 @@ export async function loescheGeraeteAblage(kontoId: number): Promise<void> {
     tx.onerror = () => reject(tx.error)
     tx.onabort = () => reject(tx.error)
   })
+  entferneGeraeteSiegelStatus(kontoId)
 }

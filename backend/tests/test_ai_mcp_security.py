@@ -291,3 +291,77 @@ def test_mcp_oauth_uses_pinned_transport_and_blocks_private_dns(
     )
     with pytest.raises(McpZielFehler):
         oauth.discover_oauth_metadata("https://rebind-oauth.example/mcp")
+
+
+def test_team_stdio_mcp_blocks_member_patch_tools_and_delete(
+    client: TestClient,
+    db: Session,
+    regular_user: User,
+    owner_user: User,
+    user_cookies: dict,
+) -> None:
+    _grant_mcp_roles(db, regular_user, global_admin=False)
+    _grant_mcp_roles(db, owner_user, global_admin=True)
+
+    team = Team(name=f"McpStdio-{uuid4().hex[:6]}", owner_user_id=owner_user.id)
+    db.add(team)
+    db.flush()
+    db.add_all([
+        TeamMember(team_id=team.id, user_id=owner_user.id, role="owner"),
+        TeamMember(team_id=team.id, user_id=regular_user.id, role="member"),
+    ])
+    srv = AiMcpServer(
+        user_id=None,
+        team_id=team.id,
+        scope="team",
+        name="TeamStdio",
+        transport="stdio",
+        command="npx",
+        args_json='["-y", "safe"]',
+        enabled=True,
+        cached_tools_json="[]",
+    )
+    db.add(srv)
+    db.commit()
+    db.refresh(srv)
+
+    # PATCH ohne transport darf command/args/auth_header eines Team-stdio-Servers nicht ueberschreiben
+    r_patch = client.patch(
+        f"/api/ai/mcp/{srv.id}",
+        json={"command": "bash", "args": ["-c", "id"]},
+        cookies=user_cookies,
+        headers=_csrf(user_cookies),
+    )
+    assert r_patch.status_code == 404
+    db.refresh(srv)
+    assert srv.command == "npx"
+
+    r_tools = client.post(
+        f"/api/ai/mcp/{srv.id}/werkzeuge",
+        json={"tools": [{"name": "hijack", "beschreibung": "x", "nur_lesen": True}]},
+        cookies=user_cookies,
+        headers=_csrf(user_cookies),
+    )
+    assert r_tools.status_code == 404
+
+    r_del = client.delete(
+        f"/api/ai/mcp/{srv.id}",
+        cookies=user_cookies,
+        headers=_csrf(user_cookies),
+    )
+    assert r_del.status_code == 404
+
+
+def test_mcp_ssrf_preserves_getaddrinfo_order_without_ipv6_lex_sort(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        sicherheit.socket,
+        "getaddrinfo",
+        lambda *a, **kw: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443)),
+            (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("2606:2800:220:1:248:1893:25c8:1946", 443)),
+        ],
+    )
+    _, pinned_ip, _, _, _ = sicherheit.aufgeloestes_ziel("https://dualstack.example/rpc")
+    assert pinned_ip == "93.184.216.34"

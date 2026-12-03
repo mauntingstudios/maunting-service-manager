@@ -928,13 +928,25 @@ def _record_payment_mapping(
     *,
     payment_intent: object = None,
     charge: object = None,
+    stripe_invoice_id: object = None,
 ) -> None:
-    """Speichert pi:/ch:-Schluessel fuer spaetere Charge-/Dispute-Zuordnung."""
+    """Speichert pi:/ch:-Schluessel fuer spaetere Charge-/Dispute-/Invoice-Zuordnung."""
+    clean_pi = payment_intent.strip() if isinstance(payment_intent, str) and payment_intent.strip() else None
+    clean_ch = charge.strip() if isinstance(charge, str) and charge.strip() else None
+    clean_inv = (
+        stripe_invoice_id.strip()
+        if isinstance(stripe_invoice_id, str) and stripe_invoice_id.strip()
+        else None
+    )
     pairs: list[tuple[str, str]] = []
-    if isinstance(payment_intent, str) and payment_intent.strip():
-        pairs.append((f"pi:{payment_intent.strip()}"[:128], "payment_intent_map"))
-    if isinstance(charge, str) and charge.strip():
-        pairs.append((f"ch:{charge.strip()}"[:128], "charge_map"))
+    if clean_pi:
+        pairs.append((f"pi:{clean_pi}"[:128], "payment_intent_map"))
+        if clean_inv:
+            pairs.append((f"pi_inv:{clean_pi}"[:128], f"inv:{clean_inv}"[:64]))
+    if clean_ch:
+        pairs.append((f"ch:{clean_ch}"[:128], "charge_map"))
+        if clean_inv:
+            pairs.append((f"ch_inv:{clean_ch}"[:128], f"inv:{clean_inv}"[:64]))
     for key, ev_type in pairs:
         if (
             db.query(ShopPaymentEvent.id)
@@ -956,6 +968,61 @@ def _record_payment_mapping(
                 db.flush()
         except IntegrityError:
             pass
+
+
+def _resolve_refunded_stripe_invoice_id(db: Session, obj: dict) -> str | None:
+    """Ermittelt die zugehoerige Stripe-Invoice-ID einer Zahlung oder Anfechtung."""
+    direct_inv = obj.get("invoice")
+    if isinstance(direct_inv, str) and direct_inv.strip():
+        return direct_inv.strip()
+    pi = obj.get("payment_intent")
+    if isinstance(pi, str) and pi.strip():
+        row = (
+            db.query(ShopPaymentEvent.event_type)
+            .filter(ShopPaymentEvent.event_id == f"pi_inv:{pi.strip()}"[:128])
+            .first()
+        )
+        if row and isinstance(row[0], str) and row[0].startswith("inv:"):
+            return row[0][4:]
+    ch = obj.get("charge") if isinstance(obj.get("charge"), str) else obj.get("id")
+    if isinstance(ch, str) and ch.strip().startswith("ch_"):
+        row = (
+            db.query(ShopPaymentEvent.event_type)
+            .filter(ShopPaymentEvent.event_id == f"ch_inv:{ch.strip()}"[:128])
+            .first()
+        )
+        if row and isinstance(row[0], str) and row[0].startswith("inv:"):
+            return row[0][4:]
+    return None
+
+
+def _invoices_to_credit(
+    db: Session,
+    order_id: int,
+    *,
+    stripe_invoice_id: str | None = None,
+) -> list[ShopInvoice]:
+    """Waehlt genau die zu einer Erstattung/Anfechtung gehoerende offene Rechnung aus."""
+    base = db.query(ShopInvoice).filter(
+        ShopInvoice.order_id == order_id,
+        ShopInvoice.type == "invoice",
+        ShopInvoice.status == "issued",
+    )
+    if stripe_invoice_id:
+        return (
+            base.filter(ShopInvoice.stripe_invoice_id == stripe_invoice_id)
+            .order_by(ShopInvoice.id.asc())
+            .all()
+        )
+    initial = (
+        base.filter(ShopInvoice.stripe_invoice_id.is_(None))
+        .order_by(ShopInvoice.id.asc())
+        .first()
+    )
+    if initial is not None:
+        return [initial]
+    fallback = base.order_by(ShopInvoice.id.desc()).first()
+    return [fallback] if fallback is not None else []
 
 
 def _resolve_session_payment_intent(session_obj: dict) -> str | None:
@@ -1128,6 +1195,11 @@ def _handle_invoice_paid(db: Session, invoice: dict) -> int | None:
         abo.order_id,
         payment_intent=stripe_service.extract_invoice_payment_intent(invoice),
         charge=stripe_service.extract_invoice_charge(invoice),
+        stripe_invoice_id=(
+            invoice.get("id")
+            if invoice.get("billing_reason") == "subscription_cycle"
+            else None
+        ),
     )
     abo.status = "active"
     ende = _invoice_period_end(invoice)
@@ -1389,6 +1461,7 @@ def _handle_charge_refunded(db: Session, charge: dict) -> int | None:
     if order is None:
         return None
     if order.status == "paid":
+        refunded_inv_id = _resolve_refunded_stripe_invoice_id(db, charge)
         refund_order(
             db,
             order,
@@ -1396,6 +1469,7 @@ def _handle_charge_refunded(db: Session, charge: dict) -> int | None:
             actor_user_id=order.user_id,
             call_stripe=False,
             origin="external",
+            stripe_invoice_id=refunded_inv_id,
         )
     return order.id
 
@@ -1456,15 +1530,9 @@ def _handle_dispute_event(db: Session, dispute: dict, *, closed: bool) -> int | 
         )
         if order.status == "paid":
             order.status = "refunded"
-            rechnungen = (
-                db.query(ShopInvoice)
-                .filter(
-                    ShopInvoice.order_id == order.id,
-                    ShopInvoice.type == "invoice",
-                    ShopInvoice.status == "issued",
-                )
-                .order_by(ShopInvoice.id.asc())
-                .all()
+            disputed_inv_id = _resolve_refunded_stripe_invoice_id(db, dispute)
+            rechnungen = _invoices_to_credit(
+                db, order.id, stripe_invoice_id=disputed_inv_id
             )
             for rechnung in rechnungen:
                 shop_invoice_service.credit_invoice(
@@ -1889,6 +1957,7 @@ def refund_order(
     actor_user_id: int,
     call_stripe: bool = True,
     origin: str = "direct",
+    stripe_invoice_id: str | None = None,
 ) -> ShopInvoice | None:
     """Erstattet eine bezahlte Bestellung, storniert Abos und widerruft Ansprueche.
 
@@ -1978,15 +2047,8 @@ def refund_order(
 
     from services import shop_invoice_service
 
-    rechnungen = (
-        db.query(ShopInvoice)
-        .filter(
-            ShopInvoice.order_id == order.id,
-            ShopInvoice.type == "invoice",
-            ShopInvoice.status == "issued",
-        )
-        .order_by(ShopInvoice.id.asc())
-        .all()
+    rechnungen = _invoices_to_credit(
+        db, order.id, stripe_invoice_id=stripe_invoice_id
     )
     gutschrift: ShopInvoice | None = None
     gutschriften: list[str] = []

@@ -106,6 +106,13 @@ def reconcile_shop(
                         db, locked.id, origin="system"
                     )
                     synced_order_ids.add(locked.id)
+                    if getattr(locked, "extend_subscription_id", None) is not None:
+                        target_sub = db.get(ShopSubscription, locked.extend_subscription_id)
+                        if target_sub is not None and target_sub.order_id != locked.id:
+                            shop_fulfillment_service.sync_order_entitlements(
+                                db, target_sub.order_id, origin="system"
+                            )
+                            synced_order_ids.add(target_sub.order_id)
                     orders_marked_paid += 1
                 elif session_obj.get("status") == "expired":
                     locked.status = "cancelled"
@@ -167,7 +174,7 @@ def reconcile_shop(
     # Unsynchronisierte bzw. fehlgeschlagene Entitlements abgleichen.
     aktiver_filter = [
         ShopEntitlement.provisioning_status.is_(None),
-        ShopEntitlement.provisioning_status == "pending",
+        ShopEntitlement.provisioning_status.in_(("pending", "suspended", "revoked")),
     ]
     if retry_failed_entitlements:
         aktiver_filter.append(ShopEntitlement.provisioning_status == "failed")

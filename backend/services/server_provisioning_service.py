@@ -439,6 +439,7 @@ def provision_server(
                 shop_only=shop_only,
                 allow_overbooking=allow_overbooking,
                 exclude_order_id=exclude_order_id,
+                include_pending_checkouts=False,
             )
             if not candidates:
                 if reason is not None:

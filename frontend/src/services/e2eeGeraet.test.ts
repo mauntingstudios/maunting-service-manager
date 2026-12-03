@@ -1183,7 +1183,7 @@ describe('e2eeGeraet', () => {
       expect(geladen.kennung).toBe(alt.kennung)
     })
 
-    it('loescheGeraeteAblage entfernt den konto:<id>-Schluessel in der IDB', async () => {
+    it('loescheGeraeteAblage entfernt den konto:<id>-Schluessel in der IDB und den Gerätesiegel-Status', async () => {
       installiereLocalStorage()
       const { loescheGeraeteAblage } = await import('./geraet/geraeteAblage')
       setzeAngemeldetesKonto(62)
@@ -1193,9 +1193,17 @@ describe('e2eeGeraet', () => {
 
       await eigenesGeraet()
       expect(platte.has('devices:konto:62')).toBe(true)
+      localStorage.setItem('mss:geraet_siegel_os_gebunden:konto:62', 'true')
+      localStorage.setItem('mss:geraet_migriert_v2:konto:62', 'true')
 
       await loescheGeraeteAblage(62)
       expect(platte.has('devices:konto:62')).toBe(false)
+      expect(localStorage.getItem('mss:geraet_siegel_os_gebunden:konto:62')).toBeNull()
+      expect(localStorage.getItem('mss:geraet_migriert_v2:konto:62')).toBeNull()
+
+      clearGeraeteMemory()
+      const neu = await eigenesGeraet()
+      expect(neu.kennung).toBeTruthy()
     })
   })
 })

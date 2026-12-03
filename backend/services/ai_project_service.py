@@ -88,6 +88,24 @@ _RESERVED_WORKSPACE_SEGMENTS = frozenset({".git", ".singra"})
 _RESERVED_WORKSPACE_FILES = frozenset({".singra-env.json"})
 
 
+def _ist_reservierter_workspace_pfad(parts: list[str]) -> bool:
+    low = [p.lower() for p in parts if p]
+    if any(p == ".git" or is_internal_release_dir(p) for p in low):
+        return True
+    if ".singra" in low:
+        # Das Standard-Wiki (.singra/wiki/...) im Projekt-Wurzelverzeichnis bleibt beschreibbar;
+        # alle uebrigen .singra-Pfade (z. B. .singra/state.json oder verschachtelte .singra/) sind gesperrt.
+        if (
+            low[0] == ".singra"
+            and len(low) >= 3
+            and low[1] == "wiki"
+            and ".singra" not in low[1:]
+        ):
+            return False
+        return True
+    return False
+
+
 def normalize_rel_path(rel_path: str) -> str:
     cleaned = (rel_path or "").replace("\\", "/").strip().lstrip("/")
     if not cleaned:
@@ -99,7 +117,7 @@ def normalize_rel_path(rel_path: str) -> str:
         raise AiProjectError("Dateipfad enthält nicht unterstützte Sonderzeichen")
 
     parts = [p for p in norm.split("/") if p]
-    if any(p.lower() in _RESERVED_WORKSPACE_SEGMENTS or is_internal_release_dir(p) for p in parts):
+    if _ist_reservierter_workspace_pfad(parts):
         raise AiProjectError("Interne Git- und Singra-Verzeichnisse dürfen nicht direkt beschrieben werden")
     basename = posixpath.basename(norm).lower()
     if basename in _RESERVED_WORKSPACE_FILES:
@@ -507,11 +525,11 @@ def _ist_sicherer_workspace_pfad(ws_root: Path, fpath: Path) -> bool:
 
 
 def _should_purge_synced_path(rel_path: str) -> bool:
-    parts = [p.lower() for p in rel_path.replace("\\", "/").split("/") if p]
+    parts = [p for p in rel_path.replace("\\", "/").split("/") if p]
     return (
         ("/" in rel_path and posixpath.basename(rel_path).lower() in ("agents.md", "gemini.md"))
         or is_internal_release_path(rel_path)
-        or any(p in _RESERVED_WORKSPACE_SEGMENTS for p in parts)
+        or _ist_reservierter_workspace_pfad(parts)
         or posixpath.basename(rel_path).lower() in _RESERVED_WORKSPACE_FILES
     )
 

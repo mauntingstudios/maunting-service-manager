@@ -33,7 +33,13 @@ import {
 } from '@msdis/shield/core'
 import { signiere } from './absenderSignatur'
 import { decryptE2eeHybrid, encryptE2eeHybrid } from './e2eeCrypto'
-import { entsiegleZeile, istOffen, siegelAktiv, versiegleZeile } from './lokaleVersiegelung'
+import {
+  MessengerVerschlossenError,
+  entsiegleZeile,
+  istOffen,
+  siegelAktiv,
+  versiegleZeile,
+} from './lokaleVersiegelung'
 import { registerSessionCleanup } from '@/stores/sessionCleanupRegistry'
 import { angemeldetesKonto } from '@/lib/angemeldetesKonto'
 import { still } from '@/lib/still'
@@ -166,12 +172,15 @@ if (typeof window !== 'undefined') {
 const NOTES_KEY_SEAL_PREFIX = 'sv-noteskey-sealed:'
 
 async function schreibeNotizSchluesselLokal(userId: number, rawBase64: string): Promise<void> {
+  if (siegelAktiv() && !istOffen()) {
+    throw new MessengerVerschlossenError()
+  }
   rawKeyMemoryStore.set(userId, rawBase64)
   const storageKey = `${STORAGE_KEY_PREFIX}${userId}`
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
       if (siegelAktiv()) {
-        if (!istOffen()) return
+        if (!istOffen()) throw new MessengerVerschlossenError()
         const versiegelt = await versiegleZeile({ raw: rawBase64 }, [], `msm:notes-key:${userId}`)
         window.localStorage.setItem(storageKey, NOTES_KEY_SEAL_PREFIX + JSON.stringify(versiegelt))
       } else {
@@ -281,7 +290,7 @@ export async function getUserNotesKey(userId: number = 1): Promise<CryptoKey | n
     try {
       const received = await checkAndReceiveDeviceNotesKey(userId)
       if (received) {
-        rawBase64 = exportUserNotesKey(userId) ?? (await liesNotizSchluesselLokal(userId))
+        rawBase64 = await exportUserNotesKeyAsync(userId)
       }
     } catch {}
   }
@@ -323,6 +332,9 @@ export function getOrCreateUserNotesKey(userId: number = 1): Promise<CryptoKey> 
 const laufendesErzeugen = new Map<number, Promise<CryptoKey>>()
 
 async function holeOderErzeuge(userId: number): Promise<CryptoKey> {
+  if (siegelAktiv() && !istOffen()) {
+    throw new MessengerVerschlossenError()
+  }
   let rawBase64 = await liesNotizSchluesselLokal(userId)
 
   // Falls der Schlüssel lokal noch fehlt, versuchen wir ihn aus der Geräte-Mailbox zu empfangen
@@ -330,7 +342,7 @@ async function holeOderErzeuge(userId: number): Promise<CryptoKey> {
     try {
       const received = await checkAndReceiveDeviceNotesKey(userId)
       if (received) {
-        const afterReceive = exportUserNotesKey(userId) ?? (await liesNotizSchluesselLokal(userId))
+        const afterReceive = await exportUserNotesKeyAsync(userId)
         if (afterReceive) {
           rawBase64 = afterReceive
         }
@@ -386,7 +398,7 @@ export async function setUserNotesKey(userId: number, rawBase64: string): Promis
   // Ein ersetzter Schlüssel bleibt zum Lesen da — beim Übernehmen des
   // Kontoschlüssels wie beim Koppeln (`verlaufsUebergabe`). Sonst wäre alles,
   // was mit ihm geschrieben wurde, auf diesem Gerät verloren.
-  const bisher = exportUserNotesKey(userId) ?? (await liesNotizSchluesselLokal(userId))
+  const bisher = await exportUserNotesKeyAsync(userId)
   if (bisher && bisher !== rawBase64) merkeNebenschluessel(userId, bisher)
   // Ein anderer Schlüssel: der letzte Abgleich sagt über ihn nichts.
   letzterAbgleich.delete(userId)
@@ -423,6 +435,14 @@ export function exportUserNotesKey(userId: number = 1): string | null {
 }
 
 /**
+ * Asynchroner Export des Notizschlüssels; entsiegelt bei aktiver und geöffneter
+ * Messenger-PIN den lokal versiegelten Eintrag nach einem Neuladen.
+ */
+export async function exportUserNotesKeyAsync(userId: number = 1): Promise<string | null> {
+  return await liesNotizSchluesselLokal(userId)
+}
+
+/**
  * Liest den Altschlüssel (Kennung 1) — rein lokal, ohne Netz, ohne Erzeugung.
  *
  * Absichtlich getrennt von `getUserNotesKey`: dort hängt ein Mailbox-Abruf
@@ -435,7 +455,7 @@ export async function altschluessel(): Promise<CryptoKey | null> {
   const zwischengespeichert = keyCache.get(ALTSCHLUESSEL_KENNUNG)
   if (zwischengespeichert) return zwischengespeichert
 
-  const roh = exportUserNotesKey(ALTSCHLUESSEL_KENNUNG)
+  const roh = await exportUserNotesKeyAsync(ALTSCHLUESSEL_KENNUNG)
   if (!roh) return null
 
   try {
@@ -462,7 +482,7 @@ export async function altschluesselUebernehmen(userId: number): Promise<boolean>
   if (userId === ALTSCHLUESSEL_KENNUNG) return false
   if (hasUserNotesKey(userId)) return false
 
-  const roh = exportUserNotesKey(ALTSCHLUESSEL_KENNUNG)
+  const roh = await exportUserNotesKeyAsync(ALTSCHLUESSEL_KENNUNG)
   if (!roh) return false
 
   // `setUserNotesKey` legt ab, cached, und meldet `msm:notes-key-updated` —
@@ -522,7 +542,7 @@ function merkeNebenschluessel(userId: number, roh: string): boolean {
  * Übergabe unterschrieben ankam. Verschlüsselt wird damit nie.
  */
 export async function nebenschluessel(userId: number): Promise<CryptoKey[]> {
-  const aktuell = exportUserNotesKey(userId)
+  const aktuell = await exportUserNotesKeyAsync(userId)
   const schluessel: CryptoKey[] = []
   for (const roh of nebenschluesselRoh(userId)) {
     if (roh === aktuell) continue
@@ -542,7 +562,7 @@ export async function nebenschluessel(userId: number): Promise<CryptoKey[]> {
 
 /** Macht `roh` zum Schlüssel dieses Geräts; der bisherige wird Nebenschlüssel (`setUserNotesKey`). */
 async function kontoschluesselUebernehmen(userId: number, roh: string): Promise<void> {
-  if (exportUserNotesKey(userId) === roh) return
+  if ((await exportUserNotesKeyAsync(userId)) === roh) return
   // Meldet `msm:notes-key-updated`; `offlineSync` lädt daraufhin neu und
   // verschlüsselt, was nur der alte öffnete.
   await setUserNotesKey(userId, roh)
@@ -572,7 +592,7 @@ const neuBelegt = new Set<number>()
 
 /** Der Abdruck des Schlüssels, mit dem dieses Gerät schreibt, oder `null`. */
 export async function eigenerAbdruck(userId: number): Promise<string | null> {
-  const roh = exportUserNotesKey(userId)
+  const roh = await exportUserNotesKeyAsync(userId)
   return roh ? abdruckVon(roh) : null
 }
 
@@ -662,7 +682,7 @@ async function belegen(userId: number, eigen: string, stand: number): Promise<st
     )
     let envelope: string | undefined
     let envelopeSignature: string | undefined
-    const eigenRoh = exportUserNotesKey(userId)
+    const eigenRoh = await exportUserNotesKeyAsync(userId)
     if (eigenRoh && ich.kontoPaar?.publicKeyJwk) {
       try {
         const envAad = notesKeyEnvelopeAad(userId, eigen, stand)
@@ -845,7 +865,7 @@ async function abgleichen(userId: number): Promise<Abgleichstand> {
  */
 async function aufKontoschluesselWarten(userId: number): Promise<string | null> {
   if (!kontoAbdruck.has(userId)) return null
-  return exportUserNotesKey(userId)
+  return await exportUserNotesKeyAsync(userId)
 }
 
 
@@ -869,7 +889,7 @@ async function abdruckVon(rawKey: string): Promise<string> {
  * Geraete-Mailbox und keinen zweiten Uebergabeweg mehr.
  */
 export async function syncNotesKeyToPairedDevices(userId: number = 1): Promise<number> {
-  const roh = exportUserNotesKey(userId)
+  const roh = await exportUserNotesKeyAsync(userId)
   if (!roh || !angemeldetesKonto()) return 0
   try {
     const { ensureAccountKeys } = await import('./accountKeys')

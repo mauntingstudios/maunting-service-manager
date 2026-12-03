@@ -72,6 +72,7 @@ def evaluate_node_capacity(
     disk_gb: int | None = None,
     cpu_overcommit_factor: float | None = None,
     exclude_order_id: int | None = None,
+    include_pending_checkouts: bool = True,
 ) -> NodeCapacityCheck:
     status = (node.status or "").strip().lower()
     if status in OFFLINE_NODE_STATUSES:
@@ -86,7 +87,10 @@ def evaluate_node_capacity(
         )
 
     res_ram, res_cpu, res_disk = sum_reserved_shop_resources(
-        db, node.id, exclude_order_id=exclude_order_id
+        db,
+        node.id,
+        exclude_order_id=exclude_order_id,
+        include_pending_checkouts=include_pending_checkouts,
     )
     ratios: list[float] = []
 
@@ -165,6 +169,7 @@ def find_candidate_nodes(
     shop_only: bool = False,
     allow_overbooking: bool = False,
     exclude_order_id: int | None = None,
+    include_pending_checkouts: bool = True,
 ) -> tuple[list[Node], str | None]:
     """Liefert passende Nodes in optimaler Platzierungsreihenfolge (Least-Loaded zuerst).
 
@@ -186,6 +191,7 @@ def find_candidate_nodes(
             disk_gb=disk_gb,
             cpu_overcommit_factor=cpu_overcommit_factor,
             exclude_order_id=exclude_order_id,
+            include_pending_checkouts=include_pending_checkouts,
         )
         if check.fits or (allow_overbooking and check.reason != "node_offline"):
             return [node], None
@@ -219,6 +225,7 @@ def find_candidate_nodes(
             disk_gb=disk_gb,
             cpu_overcommit_factor=cpu_overcommit_factor,
             exclude_order_id=exclude_order_id,
+            include_pending_checkouts=include_pending_checkouts,
         )
         for n in nodes
     ]

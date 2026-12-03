@@ -1149,7 +1149,7 @@ class TestStripeHardening:
         assert client.post("/api/shop/stripe/webhook", content=evt_ren, headers={"Stripe-Signature": _sign(evt_ren)}).status_code == 200
         assert db.query(ShopInvoice).filter(ShopInvoice.order_id == sub_oid, ShopInvoice.type == "invoice", ShopInvoice.status == "issued").count() == 2
 
-        # Refund auf pi_month_2 darf NICHT als Duplikat verworfen werden und schreibt BEIDE Rechnungen gut
+        # Refund auf pi_month_2 darf NICHT als Duplikat verworfen werden und schreibt NUR die Monatsrechnung gut
         monkeypatch.setattr(stripe_service, "cancel_subscription_immediately", lambda *_a, **_kw: None)
         evt_ref2 = json.dumps({
             "id": "evt_sub_ref_2",
@@ -1165,5 +1165,11 @@ class TestStripeHardening:
         assert client.post("/api/shop/stripe/webhook", content=evt_ref2, headers={"Stripe-Signature": _sign(evt_ref2)}).status_code == 200
         db.expire_all()
         assert db.query(ShopOrder).filter(ShopOrder.id == sub_oid).one().status == "refunded"
-        assert db.query(ShopInvoice).filter(ShopInvoice.order_id == sub_oid, ShopInvoice.type == "invoice", ShopInvoice.status == "issued").count() == 0
-        assert db.query(ShopInvoice).filter(ShopInvoice.order_id == sub_oid, ShopInvoice.type == "credit_note").count() == 2
+        issued_left = db.query(ShopInvoice).filter(ShopInvoice.order_id == sub_oid, ShopInvoice.type == "invoice", ShopInvoice.status == "issued").all()
+        assert len(issued_left) == 1
+        assert issued_left[0].stripe_invoice_id is None
+        credits = db.query(ShopInvoice).filter(ShopInvoice.order_id == sub_oid, ShopInvoice.type == "credit_note").all()
+        assert len(credits) == 1
+        month2_inv = db.query(ShopInvoice).filter(ShopInvoice.order_id == sub_oid, ShopInvoice.stripe_invoice_id == "in_month_2").one()
+        assert month2_inv.status == "void"
+        assert credits[0].reference_invoice_id == month2_inv.id

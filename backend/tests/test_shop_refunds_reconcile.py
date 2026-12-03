@@ -1358,3 +1358,87 @@ class TestShopReconciliation:
         )
         db.expire_all()
         assert db.query(ShopSubscription).filter(ShopSubscription.id == sub.id).one().status == "cancelled"
+
+    def test_reconcile_reactivates_suspended_and_revoked_entitlements_including_extensions(
+        self,
+        db: Session,
+        client: TestClient,
+        owner_user: User,
+        owner_cookies: dict,
+        csrf_token: str,
+        user_cookies: dict,
+        user_csrf_token: str,
+        monkeypatch,
+    ):
+        """Reconciliation zieht verpasste Reaktivierungen (suspended/revoked -> active) und Verlaengerungs-Syncs nach."""
+        from services import shop_reconciliation_service
+
+        stripe_settings_service.set_secret_key("sk_test_placeholder_not_real")
+        plan = _create_plan(client, owner_cookies, csrf_token)
+        base_order = _create_order(client, user_cookies, user_csrf_token, plan["id"], months=1)
+        with patch("services.server_provisioning_service.provision_server", _fake_provision()), patch(
+            "services.server_dns_service.provision_server_subdomain"
+        ):
+            assert (
+                client.post(
+                    f"/api/shop/orders/{base_order['id']}/demo-pay",
+                    cookies=user_cookies,
+                    headers={"X-CSRF-Token": user_csrf_token},
+                ).status_code
+                == 200
+            )
+        sub = db.query(ShopSubscription).filter(ShopSubscription.order_id == base_order["id"]).one()
+        ent = db.query(ShopEntitlement).filter(ShopEntitlement.order_id == base_order["id"]).one()
+
+        # Fall 1: Entitlement wurde bereits wieder active gesetzt, haengt aber noch auf provisioning_status='suspended'
+        ent.status = "active"
+        ent.provisioning_status = "suspended"
+        db.commit()
+
+        rep1 = shop_reconciliation_service.reconcile_shop(
+            db, actor_user_id=owner_user.id, check_stripe=False
+        )
+        assert rep1["entitlements_synced"] >= 1
+        db.expire_all()
+        assert db.query(ShopEntitlement).filter(ShopEntitlement.id == ent.id).one().provisioning_status == "ready"
+
+        # Fall 2: Bezahlte Stripe-Verlaengerung fuer ein zuvor revoked-Abo wird ueber reconcile_shop nachgezogen
+        ent.status = "revoked"
+        ent.provisioning_status = "revoked"
+        sub.status = "cancelled"
+        db.commit()
+
+        ext_order = client.post(
+            f"/api/shop/subscriptions/{sub.id}/extend",
+            cookies=user_cookies,
+            headers={"X-CSRF-Token": user_csrf_token},
+            json={"months": 1},
+        ).json()
+        ext_row = db.query(ShopOrder).filter(ShopOrder.id == ext_order["id"]).one()
+        ext_row.payment_provider = "stripe"
+        ext_row.payment_reference = "cs_ext_reconcile_1"
+        db.commit()
+
+        monkeypatch.setattr(
+            stripe_service,
+            "_get_json",
+            lambda _path, _secret: {
+                "id": "cs_ext_reconcile_1",
+                "status": "complete",
+                "payment_status": "paid",
+                "payment_intent": "pi_ext_reconcile_1",
+                "currency": ext_row.currency.lower(),
+                "amount_total": ext_row.gross_cents,
+            },
+        )
+        with patch("services.server_provisioning_service.provision_server", _fake_provision()), patch(
+            "services.server_dns_service.provision_server_subdomain"
+        ):
+            rep2 = shop_reconciliation_service.reconcile_shop(
+                db, actor_user_id=owner_user.id, check_stripe=True
+            )
+        assert rep2["orders_marked_paid"] >= 1
+        db.expire_all()
+        refreshed_ent = db.query(ShopEntitlement).filter(ShopEntitlement.id == ent.id).one()
+        assert refreshed_ent.status == "active"
+        assert refreshed_ent.provisioning_status == "ready"
