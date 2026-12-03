@@ -186,6 +186,48 @@ def _cache_abrufen(schluessel: tuple, ttl: float, hole) -> tuple[bool, object | 
     return True, wert
 
 
+def _ip_ist_oeffentlich(ip_obj: ipaddress._BaseAddress) -> bool:
+    """Prueft, ob eine IP-Adresse oeffentlich routbar ist."""
+    if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
+        ip_obj = ip_obj.ipv4_mapped
+    if (
+        ip_obj.is_private
+        or ip_obj.is_loopback
+        or ip_obj.is_link_local
+        or ip_obj.is_reserved
+        or ip_obj.is_multicast
+        or ip_obj.is_unspecified
+    ):
+        return False
+    if ip_obj.version == 4 and ip_obj in ipaddress.ip_network("100.64.0.0/10"):
+        return False
+    return True
+
+
+def _ist_oeffentliche_anzeige_url(url: str) -> bool:
+    """Syntaktische Pruefung fuer Such- und Bild-Anzeige-URLs ohne blockierenden DNS-Lookup."""
+    try:
+        parsed = urllib.parse.urlparse(url)
+        scheme = (parsed.scheme or "").lower()
+        if scheme not in ("http", "https"):
+            return False
+        hostname = parsed.hostname
+        if not hostname:
+            return False
+        host_lower = hostname.lower()
+        if host_lower in ("localhost", "127.0.0.1", "::1", "0.0.0.0"):
+            return False
+        if host_lower.endswith((".local", ".localhost", ".internal", ".lan", ".home")):
+            return False
+        try:
+            ip_literal = ipaddress.ip_address(hostname)
+            return _ip_ist_oeffentlich(ip_literal)
+        except ValueError:
+            return True
+    except Exception:
+        return False
+
+
 def _is_safe_public_url(url: str) -> bool:
     """Verhindert SSRF: Erlaubt nur oeffentliche http(s)-Ziele (Fail-Closed)."""
     return _resolve_safe_public_target(url) is not None
@@ -194,36 +236,15 @@ def _is_safe_public_url(url: str) -> bool:
 def _resolve_safe_public_target(url: str) -> tuple[str, int, str, bool] | None:
     """Loest eine URL auf und gibt ``(pinned_ip, port, host, is_https)`` nur fuer oeffentliche Ziele zurueck."""
     try:
+        if not _ist_oeffentliche_anzeige_url(url):
+            return None
         parsed = urllib.parse.urlparse(url)
         scheme = (parsed.scheme or "").lower()
-        if scheme not in ("http", "https"):
-            return None
         hostname = parsed.hostname
         if not hostname:
             return None
-        host_lower = hostname.lower()
-        if host_lower in ("localhost", "127.0.0.1", "::1", "0.0.0.0"):
-            return None
-        if host_lower.endswith((".local", ".localhost", ".internal", ".lan", ".home")):
-            return None
         is_https = scheme == "https"
         port = parsed.port or (443 if is_https else 80)
-
-        def _ip_ist_oeffentlich(ip_obj: ipaddress._BaseAddress) -> bool:
-            if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
-                ip_obj = ip_obj.ipv4_mapped
-            if (
-                ip_obj.is_private
-                or ip_obj.is_loopback
-                or ip_obj.is_link_local
-                or ip_obj.is_reserved
-                or ip_obj.is_multicast
-                or ip_obj.is_unspecified
-            ):
-                return False
-            if ip_obj.version == 4 and ip_obj in ipaddress.ip_network("100.64.0.0/10"):
-                return False
-            return True
 
         try:
             ip_literal = ipaddress.ip_address(hostname)
@@ -1173,7 +1194,7 @@ def is_configured() -> bool:
 
 
 def _merke_bild_url(url: str) -> None:
-    if not url or not _is_safe_public_url(url):
+    if not url or not _ist_oeffentliche_anzeige_url(url):
         return
     jetzt = time.monotonic()
     with _bild_lock:
@@ -1314,13 +1335,13 @@ def _parse_infobox(raw_boxes: object) -> dict | None:
             continue
         inhalt = redact_sensitive_text(str(box.get("content") or "")).strip()[:1200]
         id_url = str(box.get("id") or "").strip()
-        if id_url and (len(id_url) > MAX_URL_CHARS or not _is_safe_public_url(id_url)):
+        if id_url and (len(id_url) > MAX_URL_CHARS or not _ist_oeffentliche_anzeige_url(id_url)):
             id_url = ""
         if not inhalt and not id_url:
             continue
         titel = _infobox_titel(box, id_url)
         bild = str(box.get("img_src") or "").strip()
-        sicheres_bild = bild if (bild and len(bild) <= MAX_URL_CHARS and _is_safe_public_url(bild)) else None
+        sicheres_bild = bild if (bild and len(bild) <= MAX_URL_CHARS and _ist_oeffentliche_anzeige_url(bild)) else None
         if sicheres_bild:
             _merke_bild_url(sicheres_bild)
             _such_bild_vorwaermen(sicheres_bild)
@@ -1342,7 +1363,7 @@ def _parse_infobox(raw_boxes: object) -> dict | None:
                     continue
                 u_str = str(u_obj.get("url") or "").strip()
                 u_lbl = redact_sensitive_text(str(u_obj.get("title") or "")).strip()[:80]
-                if u_str and len(u_str) <= MAX_URL_CHARS and _is_safe_public_url(u_str):
+                if u_str and len(u_str) <= MAX_URL_CHARS and _ist_oeffentliche_anzeige_url(u_str):
                     urls.append({"title": u_lbl or u_str, "url": u_str})
         if id_url:
             host = (urllib.parse.urlsplit(id_url).hostname or "").replace("www.", "")
@@ -2008,10 +2029,10 @@ def _bild_felder_brave(entry: dict) -> dict:
     original = str(props.get("url") or "").strip() if isinstance(props, dict) else ""
     if not vorschau:
         vorschau = original
-    if vorschau and len(vorschau) <= MAX_URL_CHARS and _is_safe_public_url(vorschau):
+    if vorschau and len(vorschau) <= MAX_URL_CHARS and _ist_oeffentliche_anzeige_url(vorschau):
         felder["bild"] = vorschau
         _merke_bild_url(vorschau)
-    if original and len(original) <= MAX_URL_CHARS and _is_safe_public_url(original):
+    if original and len(original) <= MAX_URL_CHARS and _ist_oeffentliche_anzeige_url(original):
         felder["bildOriginal"] = original
     if breite and hoehe:
         felder["bildBreite"] = breite
@@ -2029,10 +2050,10 @@ def _bild_felder_searxng(entry: dict) -> dict:
     felder: dict = {}
     vorschau = str(entry.get("thumbnail") or entry.get("img_src") or "").strip()
     original = str(entry.get("img_src") or "").strip()
-    if vorschau and len(vorschau) <= MAX_URL_CHARS and _is_safe_public_url(vorschau):
+    if vorschau and len(vorschau) <= MAX_URL_CHARS and _ist_oeffentliche_anzeige_url(vorschau):
         felder["bild"] = vorschau
         _merke_bild_url(vorschau)
-    if original and len(original) <= MAX_URL_CHARS and _is_safe_public_url(original):
+    if original and len(original) <= MAX_URL_CHARS and _ist_oeffentliche_anzeige_url(original):
         felder["bildOriginal"] = original
     treffer = re.match(r"^(\d{1,5})\s*[x×]\s*(\d{1,5})$", str(entry.get("resolution") or "").strip())
     if treffer:
@@ -2119,7 +2140,7 @@ def _brave_kategorie_treffer(
         if len(hits) >= limit or not isinstance(entry, dict):
             continue
         url = str(entry.get("url") or entry.get("page_url") or "").strip()
-        if not url or len(url) > MAX_URL_CHARS or not _is_safe_public_url(url):
+        if not url or len(url) > MAX_URL_CHARS or not _ist_oeffentliche_anzeige_url(url):
             continue
         title = redact_sensitive_text(str(entry.get("title") or ""))[:MAX_TITLE_CHARS]
         snippet = redact_sensitive_text(
@@ -2140,7 +2161,7 @@ def _brave_kategorie_treffer(
                 img_url = str(thumb.get("src") or "").strip()
             elif isinstance(entry.get("thumbnail"), str):
                 img_url = str(entry.get("thumbnail") or "").strip()
-            if img_url and len(img_url) <= MAX_URL_CHARS and _is_safe_public_url(img_url):
+            if img_url and len(img_url) <= MAX_URL_CHARS and _ist_oeffentliche_anzeige_url(img_url):
                 hit["bild"] = img_url
                 _merke_bild_url(img_url)
 
@@ -2315,7 +2336,7 @@ def _searxng_ergebnis_berechnen(
                 if not isinstance(r, dict):
                     continue
                 u = str(r.get("url") or "")
-                if len(u) <= MAX_URL_CHARS and _is_safe_public_url(u):
+                if len(u) <= MAX_URL_CHARS and _ist_oeffentliche_anzeige_url(u):
                     hit = {
                         "title": redact_sensitive_text(str(r.get("title") or ""))[:MAX_TITLE_CHARS],
                         "url": u,
@@ -2325,7 +2346,7 @@ def _searxng_ergebnis_berechnen(
                         hit.update(_bild_felder_searxng(r))
                     else:
                         img = str(r.get("thumbnail") or r.get("img_src") or "")
-                        if img and len(img) <= MAX_URL_CHARS and _is_safe_public_url(img):
+                        if img and len(img) <= MAX_URL_CHARS and _ist_oeffentliche_anzeige_url(img):
                             hit["bild"] = img
                             _merke_bild_url(img)
                     published = _zeitpunkt(r.get("publishedDate"))
@@ -2544,7 +2565,7 @@ def _search_duckduckgo(query: str, limit: int = MAX_RESULTS) -> list[dict]:
                 m = re.search(r"uddg=([^&]+)", actual_url)
                 if m:
                     actual_url = urllib.parse.unquote(m.group(1))
-            if _is_safe_public_url(actual_url):
+            if _ist_oeffentliche_anzeige_url(actual_url):
                 hits.append({
                     "title": redact_sensitive_text(clean_snip[:MAX_TITLE_CHARS]),
                     "url": actual_url[:MAX_URL_CHARS],
@@ -2592,7 +2613,7 @@ def _direkt_web_fallback(
             if not title:
                 continue
             wiki_url = f"https://{lang}.wikipedia.org/wiki/{urllib.parse.quote(title.replace(' ', '_'))}"
-            if len(wiki_url) <= MAX_URL_CHARS and _is_safe_public_url(wiki_url):
+            if len(wiki_url) <= MAX_URL_CHARS and _ist_oeffentliche_anzeige_url(wiki_url):
                 hits.append({
                     "title": redact_sensitive_text(title)[:MAX_TITLE_CHARS],
                     "url": wiki_url,
