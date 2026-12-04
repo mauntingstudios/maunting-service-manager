@@ -7,6 +7,8 @@ Simple, reliable, and extensible.
 
 import asyncio
 import logging
+import os
+import sys
 from typing import Optional
 from datetime import datetime, timedelta, timezone
 
@@ -73,6 +75,8 @@ def start_scheduler():
     scheduler = get_scheduler()
     if not scheduler.running:
         scheduler.start()
+    if os.getenv("MSM_TESTING") == "true" or "pytest" in sys.modules:
+        return
     # Globalen passiven Background-Update-Check-Job sicherstellen (auch hier,
     # damit der Job nach Scheduler-Restart/Neustart aktiv ist; KISS, idempotent).
     _ensure_background_update_check_job()
