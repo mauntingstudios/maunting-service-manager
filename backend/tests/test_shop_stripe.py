@@ -1303,6 +1303,7 @@ class TestStripeHardening:
         assert init_inv.status == "void"
         init_credit = db.query(ShopInvoice).filter(ShopInvoice.order_id == o_init["id"], ShopInvoice.type == "credit_note").one()
         assert init_credit.reference_invoice_id == init_inv.id
+        db.rollback()
 
         # Fall 2: Prepaid-Verlaengerung eines aktiven Stripe-Abos -> Webhook customer.subscription.deleted liefert 200 und laesst Abo aktiv
         o_base = client.post(
@@ -1326,19 +1327,21 @@ class TestStripeHardening:
         }).encode()
         assert client.post("/api/shop/stripe/webhook", content=evt_base, headers={"Stripe-Signature": _sign(evt_base)}).status_code == 200
         sub_row = db.query(ShopSubscription).filter(ShopSubscription.order_id == o_base["id"]).one()
+        sub_row_id = sub_row.id
+        db.rollback()
         monkeypatch.setattr(
             stripe_service,
             "cancel_subscription_at_period_end",
             lambda ref: {"id": ref, "cancel_at_period_end": True},
         )
         assert client.post(
-            f"/api/shop/subscriptions/{sub_row.id}/cancel",
+            f"/api/shop/subscriptions/{sub_row_id}/cancel",
             cookies=user_cookies,
             headers={"X-CSRF-Token": user_csrf_token},
         ).status_code == 200
 
         ext_res = client.post(
-            f"/api/shop/subscriptions/{sub_row.id}/extend",
+            f"/api/shop/subscriptions/{sub_row_id}/extend",
             cookies=user_cookies,
             headers={"X-CSRF-Token": user_csrf_token},
             json={"months": 3},
@@ -1375,7 +1378,7 @@ class TestStripeHardening:
         del_res = client.post("/api/shop/stripe/webhook", content=evt_sub_del, headers={"Stripe-Signature": _sign(evt_sub_del)})
         assert del_res.status_code == 200
         db.expire_all()
-        sub_after = db.query(ShopSubscription).filter(ShopSubscription.id == sub_row.id).one()
+        sub_after = db.query(ShopSubscription).filter(ShopSubscription.id == sub_row_id).one()
         ent_after = db.query(ShopEntitlement).filter(ShopEntitlement.order_id == o_base["id"]).one()
         assert sub_after.status == "active"
         assert sub_after.billing_mode == "prepaid"
