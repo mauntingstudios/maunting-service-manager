@@ -64,6 +64,9 @@ KERN = {
     # legt Bedeutungsvektoren des Gedaechtnisses im Klartext in die Datenbank.
     # Ein Rueckfall, der eine Schutzzusage still aufgibt, ist keiner.
     "cryptography",
+    # Seit FastAPI 0.163.1 harte Abhaengigkeit von fastapi.telemetry._api
+    # (in requirements.txt auf <1.46.0 gepinnt, da 1.46.0 _logs.get_logger bricht).
+    "opentelemetry-api",
 }
 
 
