@@ -1,10 +1,10 @@
-fastapi==0.163.1
+fastapi==0.165.0
 # opentelemetry-api 1.46.0 bricht fastapi 0.163.1 NativeTelemetry (_logs.get_logger Signatur)
 opentelemetry-api>=1.44.0,<1.46.0
-uvicorn[standard]==0.54.0
-sqlalchemy==2.1.8
+uvicorn[standard]==0.55.0
+sqlalchemy==2.1.9
 alembic==1.20.1
-pydantic==2.14.3
+pydantic==2.14.4
 pydantic-settings==2.16.3
 # jsonschema: prueft Werkzeugargumente gegen genau das Schema, das dem Modell
 # angeboten wurde. Die Schemas sind bereits JSON Schema; eine eigene Auslegung
@@ -17,11 +17,11 @@ PyJWT[crypto]==2.15.1
 # `jwt`, die Fehlerbasis `PyJWTError`. Die Krypto-Extra zieht cryptography.
 # Temporaer fuer Passwort-Migration (passlib -> DIS Argon2id).
 # Wird entfernt sobald alle User-Hashes im msm-pw-v1: Format vorliegen.
-passlib[argon2]==1.7.4
-python-multipart==0.0.33
+passlib[argon2]==1.9.5
+python-multipart==0.0.34
 aiosmtplib==5.1.3
 email-validator==2.4.0
-httpx==0.28.1
+httpx==0.29.0
 # LiveKit kommt bewusst ohne eigenes Paket aus: ein Zugangstoken ist ein
 # HS256-JWT (PyJWT oben), die Room-API spricht Twirp ueber JSON (httpx).
 # `livekit-api` wuerde aiohttp, protobuf und livekit-protocol nachziehen —
@@ -51,8 +51,8 @@ cryptography==50.0.2
 # gekapselt; fehlt eine, bleiben Text/JPEG/PNG und der Providerpfad nutzbar.
 # Bewertung und Exit-Plan: docs/agent-rules/dependencies.md.
 Pillow==13.0.0
-pillow-heif==1.8.1
-pypdf==7.1.1
+pillow-heif==1.9.0
+pypdf==7.2.0
 psycopg2-binary==2.9.13
 asyncpg==0.32.0
 docker==7.2.0
@@ -62,11 +62,11 @@ docker==7.2.0
 # als Fassade gekapselt (Single Source of Truth fuer alle S3-Operationen).
 # Beruehrt Storage und S3-Credentials (verschluesselt via DIS in panel_settings,
 # AAD="msm:backup:s3"). Offiziell AWS-Library, auditiert, weit verbreitet.
-# botocore wird transitiv durch boto3==1.44.3 gepinnt (gleiche Version).
+# botocore wird transitiv durch boto3==1.44.17 gepinnt (gleiche Version).
 # Dependency-Entscheidung dokumentiert in docs/agent-rules/dependencies.md
 # (Sektion: S3-Backup-Dependencies). Exit-Plan: S3Service-Fassade ermoeglicht
 # Austausch gegen alternative S3-Client-Library ohne Aenderung an Fachlogik.
-boto3==1.44.3
+boto3==1.44.17
 
 # --- Lokale Embeddings fuer das KI-Gedaechtnis ---
 # onnxruntime + tokenizers: das Satzmodell paraphrase-multilingual-MiniLM-L12-v2
@@ -125,18 +125,18 @@ websockets==17.4
 # Der Import ist in services/ai_voice/pipecat_pipeline.py gekapselt und weich,
 # damit ein defektes optionales Voice-Paket weder Anmeldung noch Serverbetrieb
 # blockiert. Sicherheitsentscheidung und Exit-Plan: docs/agent-rules/dependencies.md.
-pipecat-ai==1.16.0
+pipecat-ai==1.17.0
 # Transitiv durch onnxruntime und pipecat-ai, hier gepinnt, weil
 # ai_embedding_service direkt damit rechnet (Mittelung, Normalisierung,
 # Skalarprodukt).
-numpy==2.5.4
+numpy==2.5.5
 # Ebenfalls transitiv (huggingface_hub verlangt pyyaml>=5.1), hier gepinnt,
 # weil ai_skill_service direkt damit den Frontmatter der mitgelieferten
 # Skill-Dateien liest. Ein eigener Miniparser waere weniger Abhaengigkeit,
 # aber er wuerde bei Doppelpunkten, Anfuehrungszeichen und mehrzeiligen Werten
 # still das Falsche tun — und genau solche Zeichen stehen in
 # Skill-Beschreibungen. Gelesen wird ausschliesslich mit `safe_load`.
-pyyaml==6.0.3
+pyyaml==6.0.4
 # QR-Code fuer die 2FA-Einrichtung, erzeugt im Panel.
 # Zweck: Bis hierher liess die Oberflaeche das Bild von api.qrserver.com holen
 # und schickte die vollstaendige otpauth://-URI als Query-Parameter mit — also

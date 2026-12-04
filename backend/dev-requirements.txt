@@ -10,7 +10,7 @@
 # keine Netzwerk-/Storage-/SSH-/Auth-Beruehrung in Produktion).
 # Dependency-Entscheidung dokumentiert in docs/agent-rules/dependencies.md
 # (Sektion: S3-Backup-Dependencies).
-moto[s3]==5.2.5
+moto[s3]==5.2.6
 
 # Asyncio-Testausführung für echte Scheduler-, Streaming- und Multi-Node-Tests.
 # Test-only; keine Produktionseinbindung und kein Zugriff auf Runtime-Secrets.
@@ -36,4 +36,4 @@ pytest-timeout==2.4.0
 # still übersprungen — neun Tests, die Betriebsbedingungen erzwingen sollen,
 # wären wirkungslos geworden, ohne dass jemand es bemerkt.
 # Test-only; kein Produktionseinsatz.
-PyYAML==6.0.3
+PyYAML==6.0.4
