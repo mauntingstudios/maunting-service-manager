@@ -597,9 +597,13 @@ def db() -> Session:
 
 @pytest.fixture
 def client(db: Session) -> TestClient:
-    """FastAPI test client with DB override."""
+    """FastAPI test client with isolated per-request DB sessions on StaticPool."""
     def override_get_db():
-        yield db
+        session = db_module.SessionLocal()
+        try:
+            yield session
+        finally:
+            session.close()
 
     app.dependency_overrides[db_module.get_db] = override_get_db
     with TestClient(app) as c:

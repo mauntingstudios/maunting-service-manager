@@ -119,8 +119,7 @@ async def lifespan(app: FastAPI):
     seed_system_roles_and_migrate_legacy_permissions(engine)
     subscribe_remote_backplane(app, is_testing)
     init_local_agent_and_background_jobs(is_testing)
-    if not is_testing:
-        recover_scheduler_and_cleanup_expired()
+    recover_scheduler_and_cleanup_expired()
     await reconcile_ai_runs_on_startup()
 
     frontend_stop_event = None
