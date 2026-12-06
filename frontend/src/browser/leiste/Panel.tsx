@@ -19,7 +19,7 @@ import { Zustandsflaeche } from '@maunting/ui'
 import { ErrorBoundary } from '@/components/ErrorBoundary'
 
 import { useEinstellungenStore } from '../services/einstellungenStore'
-import { istGekoppelt, useSitzung } from '../services/sitzung'
+import { istGekoppelt, useSitzung, verbindeErneut } from '../services/sitzung'
 import { BROWSER_EINTRAEGE, ENTWICKLER_EINTRAG, KOPPELN_EINTRAG, MSM_EINTRAEGE, panelAusPfad, type PanelId } from './module'
 import { useSichtbareModule } from './eintraege'
 
@@ -60,7 +60,15 @@ function MitKopplung({ id, children }: { id: PanelId; children: ReactNode }) {
   if (stand === 'pruefen') return <Laedt />
   if (!istGekoppelt(stand)) return <KopplungPanel grund={id} />
   if (stand === 'offline' && !eintrag?.offline) {
-    return <Zustandsflaeche art="offline" titel={t('browser.panel.offlineTitel')} text={t('browser.panel.offlineText')} />
+    return (
+      <Zustandsflaeche
+        art="offline"
+        titel={t('browser.panel.offlineTitel')}
+        text={t('browser.panel.offlineText')}
+        erneutLabel={t('browser.kopplung.erneutVerbinden')}
+        onErneut={() => void verbindeErneut()}
+      />
+    )
   }
   return <>{children}</>
 }

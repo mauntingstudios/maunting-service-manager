@@ -210,7 +210,7 @@ describe('native Sitzung', () => {
 
   it('liefert abgelehnt wenn das Schluesselfach nach 401 kein neueres Token enthaelt', async () => {
     invokeMock.mockReset()
-    invokeMock.mockResolvedValueOnce('rt-alt').mockResolvedValueOnce('rt-alt')
+    invokeMock.mockResolvedValue('rt-alt')
 
     const fetchMock = vi
       .fn()
@@ -222,5 +222,76 @@ describe('native Sitzung', () => {
 
     expect(ergebnis).toEqual({ status: 'abgelehnt', grund: 'verweigert' })
     expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('wertet einen voruebergehenden Schluesselfach-Lesefehler als offline statt abgelehnt', async () => {
+    invokeMock.mockReset()
+    invokeMock.mockRejectedValueOnce(new Error('Credential Manager busy'))
+
+    const { stillAnmeldenDetail } = await import('./transport')
+    const ergebnis = await stillAnmeldenDetail()
+
+    expect(ergebnis).toEqual({ status: 'offline' })
+    expect(invokeMock).not.toHaveBeenCalledWith('refresh_token_loeschen')
+  })
+
+  it('zieht ein verzoegert vom Geschwisterfenster gespeichertes Token nach kurzer Wartezeit nach', async () => {
+    vi.useFakeTimers()
+    try {
+      invokeMock.mockReset()
+      invokeMock
+        .mockResolvedValueOnce('rt-alt')
+        .mockResolvedValueOnce('rt-alt') // erster sofortiger Read noch alt
+        .mockResolvedValueOnce('rt-geschwister-spaet') // nach kurzer Wartezeit aktualisiert
+        .mockResolvedValueOnce(undefined)
+
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(antwort(401, { detail: 'Refresh-Token bereits weiterrotiert' }))
+        .mockResolvedValueOnce(antwort(200, { access_token: 'acc-spaet', refresh_token: 'rt-ganz-spaet' }))
+      vi.stubGlobal('fetch', fetchMock)
+
+      const { stillAnmeldenDetail } = await import('./transport')
+      const promise = stillAnmeldenDetail()
+      await vi.advanceTimersByTimeAsync(500)
+      const ergebnis = await promise
+
+      expect(ergebnis).toEqual({ status: 'erfolg' })
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+      expect(fetchMock.mock.calls[1][1]?.body).toBe(
+        JSON.stringify({ refresh_token: 'rt-geschwister-spaet' }),
+      )
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('nutzt navigator.locks.request bei stillAnmeldenDetail fuer fensteruebergreifende Serialisierung', async () => {
+    invokeMock.mockImplementation((befehl: string) => {
+      if (befehl === 'refresh_token_laden') return Promise.resolve('rt-lock')
+      return Promise.resolve(null)
+    })
+    const requestSpy = vi.fn((_name: string, cb: () => Promise<unknown>) => cb())
+    const origLocks = navigator.locks
+    Object.defineProperty(navigator, 'locks', {
+      configurable: true,
+      value: { request: requestSpy },
+    })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => Promise.resolve(antwort(200, { access_token: 'acc', refresh_token: 'rt-neu' }))),
+    )
+
+    try {
+      const { stillAnmeldenDetail } = await import('./transport')
+      const ergebnis = await stillAnmeldenDetail()
+      expect(ergebnis).toEqual({ status: 'erfolg' })
+      expect(requestSpy).toHaveBeenCalledWith('msm:auth:refresh', expect.any(Function))
+    } finally {
+      Object.defineProperty(navigator, 'locks', {
+        configurable: true,
+        value: origLocks,
+      })
+    }
   })
 })

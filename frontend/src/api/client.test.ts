@@ -52,6 +52,59 @@ describe('api client', () => {
         window.removeEventListener('msm:network-offline', meldung)
       }
     })
+
+    it('meldet HTTP 502/503/504 auf internem Endpunkt als Offline und danach HTTP 200 wieder als Online', async () => {
+      const offlineMeldung = vi.fn()
+      const onlineMeldung = vi.fn()
+      window.addEventListener('msm:network-offline', offlineMeldung)
+      window.addEventListener('msm:network-online', onlineMeldung)
+      try {
+        // Zuerst sicherstellen, dass Ausgangsstand online ist
+        fetchSpy.mockReturnValueOnce(mockResponse(200, { ok: true }))
+        await api('/online-seed')
+        onlineMeldung.mockClear()
+        offlineMeldung.mockClear()
+
+        // 502 Bad Gateway -> msm:network-offline, kein msm:network-online
+        fetchSpy.mockReturnValueOnce(mockResponse(502, { detail: 'Bad Gateway' }))
+        await expect(api('/test-502')).rejects.toThrow()
+        expect(offlineMeldung).toHaveBeenCalledTimes(1)
+        expect(onlineMeldung).not.toHaveBeenCalled()
+
+        // 503 Service Unavailable im Offline-Zustand -> feuert NICHT msm:network-online
+        fetchSpy.mockReturnValueOnce(mockResponse(503, { detail: 'Service Unavailable' }))
+        await expect(api('/test-503')).rejects.toThrow()
+        expect(onlineMeldung).not.toHaveBeenCalled()
+
+        // Sobald wieder HTTP 200 kommt, feuert msm:network-online
+        fetchSpy.mockReturnValueOnce(mockResponse(200, { ok: true }))
+        await api('/test-200')
+        expect(onlineMeldung).toHaveBeenCalledTimes(1)
+      } finally {
+        window.removeEventListener('msm:network-offline', offlineMeldung)
+        window.removeEventListener('msm:network-online', onlineMeldung)
+      }
+    })
+
+    it('meldet HTTP 503 auch in apiStream als Offline', async () => {
+      const offlineMeldung = vi.fn()
+      window.addEventListener('msm:network-offline', offlineMeldung)
+      try {
+        fetchSpy.mockReturnValueOnce(mockResponse(200, { ok: true }))
+        await api('/online-seed-stream')
+        offlineMeldung.mockClear()
+
+        fetchSpy.mockReturnValueOnce(mockResponse(503, { detail: 'Unavailable' }))
+        await expect(apiStream('/events/live', { method: 'GET' })).rejects.toThrow()
+        expect(offlineMeldung).toHaveBeenCalledTimes(1)
+
+        // Zustand wieder auf online setzen
+        fetchSpy.mockReturnValueOnce(mockResponse(200, { ok: true }))
+        await api('/online-cleanup-stream')
+      } finally {
+        window.removeEventListener('msm:network-offline', offlineMeldung)
+      }
+    })
   })
 
   describe('CSRF header', () => {

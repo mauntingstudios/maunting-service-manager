@@ -12,7 +12,7 @@ import { confirm } from '@/stores/confirmStore'
 import { abmelden } from '@/desktop/auth'
 import { DevicesTab } from '@/pages/profile/DevicesTab'
 
-import { istGekoppelt, useSitzung } from '../services/sitzung'
+import { istGekoppelt, useSitzung, verbindeErneut } from '../services/sitzung'
 import { Abschnitt, Aktionszeile } from './bausteine'
 
 function Kopplung() {
@@ -48,9 +48,16 @@ function Kopplung() {
     <Aktionszeile
       name={stand === 'an' ? t('browser.einstellungen.gekoppeltMit', { adresse }) : t('browser.einstellungen.gekoppeltOffline', { adresse })}
     >
-      <Button variant="secondary" size="sm" onClick={() => void trennen()}>
-        {t('browser.einstellungen.trennen')}
-      </Button>
+      <div className="flex flex-wrap items-center gap-2">
+        {stand !== 'an' && (
+          <Button variant="secondary" size="sm" onClick={() => void verbindeErneut()}>
+            {t('browser.kopplung.erneutVerbinden')}
+          </Button>
+        )}
+        <Button variant="secondary" size="sm" onClick={() => void trennen()}>
+          {t('browser.einstellungen.trennen')}
+        </Button>
+      </div>
     </Aktionszeile>
   )
 }
