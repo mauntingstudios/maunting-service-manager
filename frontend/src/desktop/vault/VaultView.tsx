@@ -369,28 +369,31 @@ export function VaultView({ mode = 'personal', team }: VaultViewProps = {}) {
           void auth.checkAuth().catch(() => {})
         }
       }
+      const zeigeSyncHinweis = (davor: boolean, danachStatus: string) => {
+        if (!davor) return
+        if (danachStatus === 'offline') {
+          toast.info(t('mss.vault.offlineHinweis'))
+        } else if (danachStatus === 'error') {
+          toast.error(t('mss.vault.abgleichAbgelehnt'))
+        }
+      }
+      const davorOfflineOderFehler = syncStatus === 'offline' || syncStatus === 'error'
       if (isTeam) {
         if (team?.id) {
           if (useTeamVaultStore.getState().syncStatus === 'error') {
             useTeamVaultStore.setState({ syncStatus: 'idle', error: null })
           }
           await teamStore.syncWithServer(team.id)
+          zeigeSyncHinweis(davorOfflineOderFehler, useTeamVaultStore.getState().syncStatus)
         }
         return
       }
-      const davorOfflineOderFehler = syncStatus === 'offline' || syncStatus === 'error'
       if (useVaultStore.getState().syncStatus === 'error' && !useVaultStore.getState().zurueckgesetzt) {
         useVaultStore.setState({ syncStatus: 'offline' })
       }
       await personalStore.syncWithServer()
       const danach = useVaultStore.getState()
-      if (davorOfflineOderFehler && !danach.zurueckgesetzt) {
-        if (danach.syncStatus === 'offline') {
-          toast.info(t('mss.vault.offlineHinweis'))
-        } else if (danach.syncStatus === 'error') {
-          toast.error(t('mss.vault.abgleichAbgelehnt'))
-        }
-      }
+      zeigeSyncHinweis(davorOfflineOderFehler && !danach.zurueckgesetzt, danach.syncStatus)
     } finally {
       setIsReconnecting(false)
     }

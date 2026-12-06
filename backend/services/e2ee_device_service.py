@@ -822,6 +822,8 @@ def entfernen_beleg_gilt(
         return False
     if not eintrag.is_approved:
         return True
+    if (approver_device_id or "").strip() == eintrag.device_id:
+        return False
     return unterschrift_gilt(
         db,
         user,
@@ -937,6 +939,84 @@ def vergessen(
     _sperre_sitzung(db, user, familie)
     _verzeichnis_geaendert(user.id)
     return True
+
+
+def vergessen_batch(
+    db: Session,
+    user: User,
+    ziele: list[tuple[str, str | None, str | None]],
+    anfrage_familie: str | None = None,
+) -> tuple[list[str], list[str]]:
+    """Entfernt mehrere Geraete atomar unter einer Kontosperre in genau einem Commit."""
+    db.query(User.id).filter(User.id == user.id).with_for_update().one()
+
+    vorhandene: list[tuple[UserE2eeDevice, str | None, str | None]] = []
+    nicht_gefunden: list[str] = []
+    gesehen: set[str] = set()
+    for raw_id, approver_id, signature in ziele:
+        tid = (raw_id or "").strip()
+        if not tid or tid in gesehen:
+            continue
+        gesehen.add(tid)
+        eintrag = _geraet(db, user.id, tid)
+        if eintrag is None:
+            nicht_gefunden.append(tid)
+        else:
+            vorhandene.append((eintrag, approver_id, signature))
+
+    if not vorhandene:
+        db.rollback()
+        return [], nicht_gefunden
+
+    ziel_ids = {e.device_id for e, _, _ in vorhandene}
+
+    for eintrag, approver_id, _ in vorhandene:
+        if _ist_eigenes_geraet(eintrag, anfrage_familie) or (
+            (approver_id or "").strip() == eintrag.device_id
+        ):
+            db.rollback()
+            raise GeraeteaenderungAbgelehntError(
+                "Ein Gerät kann sich nicht selbst aus der Geräteliste entfernen."
+            )
+
+    for eintrag, approver_id, signature in vorhandene:
+        if not eintrag.is_approved:
+            continue
+        approver_clean = (approver_id or "").strip()
+        unterzeichner = None if approver_clean in ziel_ids else _unterzeichner(db, user, approver_clean)
+        daten = entfernen_daten(user.id, eintrag.device_id, eintrag.public_key_jwk)
+        if (
+            unterzeichner is None
+            or not signature
+            or not _pruefe_signatur(daten, unterzeichner.signing_public_key_jwk, signature)
+        ):
+            db.rollback()
+            raise GeraeteaenderungAbgelehntError(
+                "Ein freigegebenes Geraet entfernt nur ein freigegebenes Geraet."
+            )
+
+    halter = _freigegebene_schluesselhalter(db, user.id)
+    if halter and halter.issubset(ziel_ids):
+        db.rollback()
+        raise LetzterSchluesselhalterError(
+            "Die Auswahl umfasst alle freigegebenen Schluesselhalter. Entfernen "
+            "wuerde alle Nachrichten unlesbar machen. Setze das Konto neu auf."
+        )
+
+    entfernte_ids = [e.device_id for e, _, _ in vorhandene]
+    familien = {e.auth_family for e, _, _ in vorhandene if e.auth_family}
+    db.query(E2eeAccountKeyVault).filter(
+        E2eeAccountKeyVault.user_id == user.id,
+        E2eeAccountKeyVault.device_id.in_(entfernte_ids),
+    ).delete(synchronize_session=False)
+    for eintrag, _, _ in vorhandene:
+        db.delete(eintrag)
+    db.commit()
+
+    for fam in familien:
+        _sperre_sitzung(db, user, fam)
+    _verzeichnis_geaendert(user.id)
+    return entfernte_ids, nicht_gefunden
 
 
 def zuruecksetzen(db: Session, user: User, familie_behalten: str | None) -> dict:

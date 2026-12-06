@@ -111,7 +111,12 @@ export function useBildquelle(
   const schluessel = aufgeloest
   const [blob, setBlob] = useState<Blobstand | null>(null)
   const [nachfrage, setNachfrage] = useState<Nachfrage | null>(null)
-  const [neuLaden, setNeuLaden] = useState(0)
+  const [neuLaden, setNeuLaden] = useState<{ pfad: string; count: number } | null>(null)
+
+  const istSynthetisch = Boolean(
+    schluessel && (schluessel.startsWith('data:') || schluessel.startsWith('blob:')),
+  )
+  const ladeVersuch = neuLaden?.pfad === schluessel ? neuLaden.count : 0
 
   const hatFehlgeschlagen =
     Boolean(schluessel) &&
@@ -119,13 +124,16 @@ export function useBildquelle(
       (direkt && nachfrage?.pfad === schluessel && nachfrage.stand === 'fehlt'))
 
   useEffect(() => {
-    if (!schluessel || !hatFehlgeschlagen || typeof window === 'undefined') return
+    if (!schluessel || istSynthetisch || !hatFehlgeschlagen || typeof window === 'undefined') return
     const erneutVersuchen = () => {
       blobAnfragen.delete(schluessel)
       vorgeladeneAdressen.delete(schluessel)
       setNachfrage(null)
       setBlob((jetzt) => (jetzt?.pfad === schluessel ? { ...jetzt, fehlgeschlagen: false } : jetzt))
-      setNeuLaden((n) => n + 1)
+      setNeuLaden((vorher) => ({
+        pfad: schluessel,
+        count: vorher?.pfad === schluessel ? vorher.count + 1 : 1,
+      }))
     }
     window.addEventListener('online', erneutVersuchen)
     window.addEventListener('msm:network-online', erneutVersuchen)
@@ -154,7 +162,7 @@ export function useBildquelle(
       aktiv = false
       if (blobUrl) URL.revokeObjectURL(blobUrl)
     }
-  }, [schluessel, direkt, neuLaden])
+  }, [schluessel, direkt, ladeVersuch])
 
   const bildFehler = () => {
     if (!schluessel) return
@@ -189,7 +197,10 @@ export function useBildquelle(
     if (stand === 'fehlt') return { quelle: null, fehlgeschlagen: true, bildFehler }
     if (stand === 'fragt') return { quelle: null, fehlgeschlagen: false, bildFehler }
     return {
-      quelle: stand === 'wieder' || neuLaden > 0 ? zweiterAnlauf(schluessel, Math.max(2, neuLaden + 1)) : schluessel,
+      quelle:
+        !istSynthetisch && (stand === 'wieder' || ladeVersuch > 0)
+          ? zweiterAnlauf(schluessel, Math.max(2, ladeVersuch + 1))
+          : schluessel,
       fehlgeschlagen: false,
       bildFehler,
     }

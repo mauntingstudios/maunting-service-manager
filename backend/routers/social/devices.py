@@ -406,8 +406,17 @@ def remove_own_e2ee_devices_batch(
             },
         )
 
-    vorhandene_ziele = [z for z in eindeutig if z.device_id.strip() in set(vorhandene_ids)]
+    vorhandene_id_set = set(vorhandene_ids)
+    vorhandene_ziele = [z for z in eindeutig if z.device_id.strip() in vorhandene_id_set]
     for ziel in vorhandene_ziele:
+        if (
+            e2ee_device_service.eintrag_ist_freigegeben(db, user, ziel.device_id)
+            and (ziel.approver_device_id or "").strip() in vorhandene_id_set
+        ):
+            raise HTTPException(
+                status_code=403,
+                detail="Ein freigegebenes Gerät entfernt nur ein freigegebenes Gerät.",
+            )
         if not e2ee_device_service.entfernen_beleg_gilt(
             db, user, ziel.device_id, ziel.approver_device_id, ziel.signature
         ):
@@ -428,26 +437,22 @@ def remove_own_e2ee_devices_batch(
             passkey=req.passkey,
         )
 
-    removed: list[str] = []
-    for ziel in vorhandene_ziele:
-        try:
-            if e2ee_device_service.vergessen(
-                db,
-                user,
-                ziel.device_id,
-                approver_device_id=ziel.approver_device_id,
-                signature=ziel.signature,
-                anfrage_familie=familie,
-            ):
-                removed.append(ziel.device_id.strip())
-        except e2ee_device_service.LetzterSchluesselhalterError as e:
-            raise HTTPException(
-                status_code=409,
-                detail={"code": "last_key_holder", "message": str(e)},
-            )
-        except e2ee_device_service.GeraeteaenderungAbgelehntError as e:
-            raise HTTPException(status_code=403, detail=str(e))
-    return {"ok": True, "removed": removed, "not_found": nicht_gefunden}
+    try:
+        removed, batch_nicht_gefunden = e2ee_device_service.vergessen_batch(
+            db,
+            user,
+            [(z.device_id, z.approver_device_id, z.signature) for z in vorhandene_ziele],
+            anfrage_familie=familie,
+        )
+    except e2ee_device_service.LetzterSchluesselhalterError as e:
+        raise HTTPException(
+            status_code=409,
+            detail={"code": "last_key_holder", "message": str(e)},
+        )
+    except e2ee_device_service.GeraeteaenderungAbgelehntError as e:
+        raise HTTPException(status_code=403, detail=str(e))
+    alle_nicht_gefunden = list(dict.fromkeys([*nicht_gefunden, *batch_nicht_gefunden]))
+    return {"ok": True, "removed": removed, "not_found": alle_nicht_gefunden}
 
 
 @router.post("/e2ee/devices/self/reset", dependencies=[Depends(_check_social_enabled), Depends(verify_csrf), Depends(auth_rate_limit)])

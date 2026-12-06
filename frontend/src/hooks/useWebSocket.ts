@@ -116,6 +116,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketResult {
   const stableTimerRef = useRef<number | null>(null)
   const rejectedRef = useRef(false)
   const cancelledRef = useRef(false)
+  const connectEpochRef = useRef(0)
 
   // Options ueber Refs einfangen, damit der useEffect nur einmal pro
   // Mount laeuft. Sonst wuerde jede neue Closure (z. B. weil Consumer-State
@@ -143,6 +144,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketResult {
     cancelledRef.current = false
     rejectedRef.current = false
     reconnectAttemptRef.current = 0
+    connectEpochRef.current = 0
 
     const clearTimers = () => {
       if (reconnectTimerRef.current !== null) {
@@ -180,14 +182,28 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketResult {
       reconnectTimerRef.current = window.setTimeout(connect, delay)
     }
 
-    const openSocket = (protokolle?: string[]) => {
-      if (cancelledRef.current) return
+    const openSocket = (epoch: number, protokolle?: string[]) => {
+      if (cancelledRef.current || connectEpochRef.current !== epoch) return
+      if (wsRef.current) {
+        const alt = wsRef.current
+        alt.onopen = null
+        alt.onmessage = null
+        alt.onerror = null
+        alt.onclose = null
+        try {
+          alt.close()
+        } catch {
+          /* ignore */
+        }
+        wsRef.current = null
+      }
       // buildUrl may return a path (`/api/...`) or an absolute ws(s) URL.
       const url = wsUrl(buildUrlRef.current())
       const ws = protokolle ? new WebSocket(url, protokolle) : new WebSocket(url)
       wsRef.current = ws
 
       ws.onopen = () => {
+        if (cancelledRef.current || wsRef.current !== ws || connectEpochRef.current !== epoch) return
         setStatusAndNotify('live')
         // Flapping-Schutz: Reconnect-Zähler erst nach stabiler Verbindungsdauer zurücksetzen
         const cfg = reconnectRef.current
@@ -217,6 +233,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketResult {
       }
 
       ws.onmessage = (ev) => {
+        if (cancelledRef.current || wsRef.current !== ws || connectEpochRef.current !== epoch) return
         const raw = typeof ev.data === 'string' ? ev.data : ''
         if (raw) onMessageRef.current(raw)
       }
@@ -227,6 +244,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketResult {
       }
 
       ws.onclose = (ev) => {
+        if (cancelledRef.current || wsRef.current !== ws || connectEpochRef.current !== epoch) return
         if (stableTimerRef.current !== null) {
           window.clearTimeout(stableTimerRef.current)
           stableTimerRef.current = null
@@ -235,7 +253,6 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketResult {
           window.clearInterval(pingTimerRef.current)
           pingTimerRef.current = null
         }
-        if (cancelledRef.current) return
         // 1008 = policy violation (z. B. Origin nicht erlaubt, Auth fehlt).
         // Bei expliziter Abweisung warten wir, bis die Sitzung wieder steht (msm:session-restored).
         if (ev.code === 1008) {
@@ -250,14 +267,15 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketResult {
 
     const connect = () => {
       if (cancelledRef.current) return
+      const epoch = ++connectEpochRef.current
       setStatusAndNotify('connecting')
       if (!hatNativeSitzung()) {
-        openSocket()
+        openSocket(epoch)
         return
       }
       void wsProtokolle()
-        .then((protokolle) => openSocket(protokolle))
-        .catch(() => openSocket())
+        .then((protokolle) => openSocket(epoch, protokolle))
+        .catch(() => openSocket(epoch))
     }
 
     const reconnectNow = (allowAfterRejected: boolean) => {
@@ -285,6 +303,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketResult {
 
     return () => {
       cancelledRef.current = true
+      connectEpochRef.current += 1
       window.removeEventListener('online', handleNetworkOnline)
       window.removeEventListener('msm:network-online', handleNetworkOnline)
       window.removeEventListener('msm:session-restored', handleSessionRestored)

@@ -299,7 +299,10 @@ export function E2eeGeraeteCard() {
     <section
       className="msm-card space-y-4 p-4 sm:p-6"
       aria-labelledby="e2ee-devices-title"
-      onKeyDown={wahl.taste}
+      onKeyDown={(e) => {
+        if (zuEntfernen.length > 0) return
+        wahl.taste(e)
+      }}
     >
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2">

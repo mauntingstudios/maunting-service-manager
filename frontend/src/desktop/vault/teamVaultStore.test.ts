@@ -1214,4 +1214,54 @@ describe('teamVaultStore', () => {
     await useTeamVaultStore.getState().resetVault(42, { password: 'pw' }, 'delete')
     expect(blobsLesen(team.bucketId)).toEqual([])
   })
+
+  it('trennt Netzausfälle als offline von Auth-Fehlern und erholt sich per Netz-Event, 20s-Loop und msm:session-restored', async () => {
+    vi.useFakeTimers()
+    try {
+      setzeAngemeldetesKonto(7)
+      const team = await erzeugeTeamSchluessel()
+      useTeamVaultStore.setState({
+        teamId: 42,
+        bucketId: team.bucketId,
+        keyVersion: 1,
+        userKey: team.schluessel,
+        isInitialized: true,
+        isUnlocked: true,
+        serverRevision: 0,
+        syncStatus: 'idle',
+        error: null,
+      })
+
+      // 1) Netzwerkfehler -> syncStatus='offline' (nicht 'error')
+      vi.mocked(teamsApi.syncVault).mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      await useTeamVaultStore.getState().syncWithServer(42)
+      expect(useTeamVaultStore.getState().syncStatus).toBe('offline')
+
+      // 2) Periodischer 20s-Loop probiert weiter; beim Erfolg -> syncStatus='idle'
+      vi.mocked(teamsApi.syncVault).mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      await vi.advanceTimersByTimeAsync(20_000)
+      expect(useTeamVaultStore.getState().syncStatus).toBe('offline')
+
+      vi.mocked(teamsApi.syncVault).mockResolvedValueOnce({ server_revision: 1, entries: [], has_more: false })
+      await vi.advanceTimersByTimeAsync(20_000)
+      expect(useTeamVaultStore.getState().syncStatus).toBe('idle')
+
+      // 3) Echter Auth-Fehler -> syncStatus='error', wird durch online NICHT geheilt, wohl aber durch msm:session-restored
+      vi.mocked(teamsApi.syncVault).mockRejectedValueOnce(new SanitizedApiError('Unauthorized', { status: 401 }))
+      await useTeamVaultStore.getState().syncWithServer(42)
+      expect(useTeamVaultStore.getState().syncStatus).toBe('error')
+
+      const callsVorOnline = vi.mocked(teamsApi.syncVault).mock.calls.length
+      window.dispatchEvent(new CustomEvent('msm:network-online'))
+      expect(vi.mocked(teamsApi.syncVault).mock.calls.length).toBe(callsVorOnline)
+
+      vi.mocked(teamsApi.syncVault).mockResolvedValueOnce({ server_revision: 2, entries: [], has_more: false })
+      window.dispatchEvent(new CustomEvent('msm:session-restored'))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(useTeamVaultStore.getState().syncStatus).toBe('idle')
+    } finally {
+      useTeamVaultStore.getState().lock()
+      vi.useRealTimers()
+    }
+  })
 })

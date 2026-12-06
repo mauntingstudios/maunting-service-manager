@@ -7,19 +7,34 @@ import { useAuthStore } from '@/stores/authStore'
 import { sitzungNeuVerbinden } from '@/desktop/transport'
 
 const OFFLINE_PROBE_INTERVAL_MS = 15_000
+const OFFLINE_PROBE_TIMEOUT_MS = 8_000
 
 export function OfflineBanner() {
   const isOnline = useIsOnline()
   const { t } = useTranslation()
   const [retrying, setRetrying] = useState(false)
   const retryingRef = useRef(false)
+  const activeProbeRef = useRef<AbortController | null>(null)
+  const mountedRef = useRef(true)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      activeProbeRef.current?.abort()
+      activeProbeRef.current = null
+    }
+  }, [])
 
   const handleRetry = useCallback(async () => {
     if (typeof window === 'undefined' || retryingRef.current) return
     retryingRef.current = true
     setRetrying(true)
+    const ctrl = new AbortController()
+    activeProbeRef.current = ctrl
+    const timeoutId = window.setTimeout(() => ctrl.abort(), OFFLINE_PROBE_TIMEOUT_MS)
     try {
-      const res = await fetch(apiUrl('/health'), { cache: 'no-store' })
+      const res = await fetch(apiUrl('/health'), { cache: 'no-store', signal: ctrl.signal })
       if (res.ok) {
         window.dispatchEvent(new CustomEvent('msm:network-online'))
         const istTauri = '__TAURI_INTERNALS__' in window || '__TAURI__' in window
@@ -32,8 +47,14 @@ export function OfflineBanner() {
     } catch {
       // Weiter offline; Banner bleibt sichtbar.
     } finally {
+      window.clearTimeout(timeoutId)
+      if (activeProbeRef.current === ctrl) {
+        activeProbeRef.current = null
+      }
       retryingRef.current = false
-      setRetrying(false)
+      if (mountedRef.current) {
+        setRetrying(false)
+      }
     }
   }, [])
 

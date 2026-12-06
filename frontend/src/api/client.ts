@@ -489,7 +489,8 @@ function istGatewayAusfall(status: number): boolean {
 }
 
 function aktualisiereNetzwerkZustand(isInternal: boolean, status: number): void {
-  if (isInternal && istGatewayAusfall(status)) {
+  if (!isInternal) return
+  if (istGatewayAusfall(status)) {
     if (!isCurrentlyOffline) {
       isCurrentlyOffline = true
       if (typeof window !== 'undefined') {
@@ -676,6 +677,7 @@ export async function api<T>(path: string, options?: ApiOptions): Promise<T> {
       activeHeaders = newHeaders
       try {
         res = await doFetchWithTimeout(activeHeaders)
+        aktualisiereNetzwerkZustand(isInternal, res.status)
         captureCsrfFromResponse(res)
       } catch (retryErr) {
         // Ein Netzwerkfehler, Timeout oder AbortError beim wiederholten Request
@@ -691,6 +693,7 @@ export async function api<T>(path: string, options?: ApiOptions): Promise<T> {
       await waitWithSignal(shortRetryMs, options?.signal)
       try {
         res = await doFetchWithTimeout(activeHeaders)
+        aktualisiereNetzwerkZustand(isInternal, res.status)
         captureCsrfFromResponse(res)
       } catch (retryErr) {
         throwMappedFetchError(retryErr)
@@ -906,6 +909,7 @@ export async function apiStream(path: string, options: StreamOptions): Promise<R
       else delete retryHeaders['X-CSRF-Token']
       try {
         res = await fetch(url, { ...fetchOptions, headers: retryHeaders })
+        aktualisiereNetzwerkZustand(isInternal, res.status)
         captureCsrfFromResponse(res)
       } catch (retryErr) {
         throw retryErr

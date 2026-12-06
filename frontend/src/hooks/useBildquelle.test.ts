@@ -85,4 +85,50 @@ describe('useBildquelle', () => {
       expect(result.current.fehlgeschlagen).toBe(false)
     })
   })
+
+  it('bindet den Recovery-Zähler an den jeweiligen Pfad und verändert data:-/blob:-URLs niemals', async () => {
+    delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__
+    const resolveUrl = vi.fn((p: string) => p)
+    const pfadA = `/api/servers/1/wallpaper?v=1`
+    const pfadB = `/api/servers/2/wallpaper?v=9`
+
+    const { result, rerender } = renderHook(
+      ({ p }: { p: string }) => useBildquelle(p, resolveUrl),
+      { initialProps: { p: pfadA } },
+    )
+
+    act(() => {
+      result.current.bildFehler()
+    })
+    await vi.waitFor(() => {
+      expect(result.current.fehlgeschlagen).toBe(true)
+    })
+
+    act(() => {
+      window.dispatchEvent(new CustomEvent('msm:network-online'))
+    })
+    expect(result.current.quelle).toBe(`${pfadA}&versuch=2`)
+
+    // Pfadwechsel auf B darf kein ?versuch=2 von A erben
+    rerender({ p: pfadB })
+    expect(result.current.quelle).toBe(pfadB)
+
+    // data:- und blob:-URLs dürfen auch nach vorheriger Recovery oder nach Fehler + online kein ?versuch= erhalten
+    const dataUrl = 'data:image/png;base64,iVBORw0KGgo='
+    rerender({ p: dataUrl })
+    expect(result.current.quelle).toBe(dataUrl)
+
+    const blobUrl = 'blob:https://example.test/1234'
+    rerender({ p: blobUrl })
+    expect(result.current.quelle).toBe(blobUrl)
+
+    act(() => {
+      result.current.bildFehler()
+    })
+    expect(result.current.fehlgeschlagen).toBe(true)
+    act(() => {
+      window.dispatchEvent(new Event('online'))
+    })
+    expect(result.current.quelle).toBeNull()
+  })
 })

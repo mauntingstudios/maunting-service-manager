@@ -642,4 +642,28 @@ describe('E2eeGeraeteCard — Mehrfachauswahl', () => {
     fireEvent.change(within(dialog).getByLabelText('Passwort'), { target: { value: 'geheim' } })
     expect(within(dialog).getByRole('button', { name: /Entfernen/ })).toBeDisabled()
   })
+
+  it('schließt bei Escape nur den Bestätigungsdialog und behält die Mehrfachauswahl aktiv', async () => {
+    liste.inhalt = [
+      { device_id: 'dieses-geraet-0001', public_key: 'pub-1', label: '', has_account_key: true },
+      { device_id: 'fremd-01', public_key: 'pub-2', label: 'Laptop', has_account_key: false },
+    ]
+    render(<E2eeGeraeteCard />)
+
+    await screen.findByText('Laptop')
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('profile.e2eeDevices.select') }))
+    fireEvent.click(screen.getByLabelText('Laptop auswählen'))
+
+    const kopfLeiste = screen.getAllByRole('toolbar')[0]
+    fireEvent.click(
+      within(kopfLeiste).getByRole('button', { name: i18n.t('profile.e2eeDevices.removeSelected') }),
+    )
+
+    const dialog = await entfernenDialog()
+    fireEvent.keyDown(dialog, { key: 'Escape' })
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(screen.getByLabelText('Laptop auswählen')).toBeChecked()
+    expect(screen.getAllByRole('toolbar').length).toBeGreaterThan(0)
+  })
 })

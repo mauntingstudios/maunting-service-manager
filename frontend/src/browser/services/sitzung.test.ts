@@ -25,6 +25,7 @@ const mocks = vi.hoisted(() => {
     herzschlag: { ablehnen: null as null | ((e: unknown) => void) },
     stillAnmeldenErgebnis: { status: 'erfolg' } as { status: 'erfolg' } | { status: 'offline' } | { status: 'abgelehnt'; grund: 'kein_token' | 'verweigert' },
     konfigObj: { backend_url: 'https://panel.example', eingerichtet: true } as { backend_url: string; eingerichtet: boolean } | null,
+    konfigFehler: null as Error | null,
     listeners,
     authState,
     benachrichtigeSitzungWiederhergestellt: vi.fn(),
@@ -33,7 +34,13 @@ const mocks = vi.hoisted(() => {
 })
 
 vi.mock('@tauri-apps/api/core', () => ({
-  invoke: (befehl: string) => Promise.resolve(befehl === 'konfig_laden' ? mocks.konfigObj : null),
+  invoke: (befehl: string) => {
+    if (befehl === 'konfig_laden') {
+      if (mocks.konfigFehler) return Promise.reject(mocks.konfigFehler)
+      return Promise.resolve(mocks.konfigObj)
+    }
+    return Promise.resolve(null)
+  },
 }))
 vi.mock('@/api/client', () => ({
   api: () => new Promise((_, ablehnen) => (mocks.herzschlag.ablehnen = ablehnen)),
@@ -77,6 +84,7 @@ beforeEach(() => {
   mocks.herzschlag.ablehnen = null
   mocks.stillAnmeldenErgebnis = { status: 'erfolg' }
   mocks.konfigObj = { backend_url: 'https://panel.example', eingerichtet: true }
+  mocks.konfigFehler = null
   mocks.authState.user = { id: 'u1' }
   mocks.authState.isAuthenticated = true
   mocks.authState.checkAuthImpl = async () => {
@@ -183,5 +191,20 @@ describe('Sitzung', () => {
     const okAbgelehnt = await verbindeErneut!()
     expect(okAbgelehnt).toBe(true)
     expect(useSitzung.getState().stand).toBe('an')
+  })
+
+  it('entkoppelt bei vorübergehendem konfig_laden-Fehler nicht und feuert bei Erfolg auch aus stand=an msm:session-restored', async () => {
+    useSitzung.setState({ stand: 'offline', adresse: 'https://panel.example' })
+    mocks.konfigFehler = new Error('ipc timeout')
+    const okFehler = await verbindeErneut!()
+    expect(okFehler).toBe(false)
+    expect(useSitzung.getState().stand).toBe('offline')
+
+    mocks.konfigFehler = null
+    useSitzung.setState({ stand: 'an', adresse: 'https://panel.example' })
+    mocks.benachrichtigeSitzungWiederhergestellt.mockClear()
+    const okAn = await verbindeErneut!()
+    expect(okAn).toBe(true)
+    expect(mocks.benachrichtigeSitzungWiederhergestellt).toHaveBeenCalledTimes(1)
   })
 })

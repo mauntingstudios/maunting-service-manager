@@ -17,7 +17,8 @@ import { still } from '@/lib/still'
 import { angemeldetesKonto, beiKontowechsel } from '@/lib/angemeldetesKonto'
 import { registerSessionCleanup } from '@/stores/sessionCleanupRegistry'
 import { teamsApi, type TeamVaultMutationItem, type TeamVaultStatusResponse, type TeamVaultSyncResult } from '@/api/teams'
-import { SanitizedApiError } from '@/api/client'
+import { isNetworkOrOfflineError, SanitizedApiError } from '@/api/client'
+import { istZeitueberschreitung } from '@/lib/networkErrors'
 import {
   base64ToBytes,
   decryptVaultEntry,
@@ -79,7 +80,7 @@ export interface TeamVaultState {
   userKey: CryptoKey | null
   items: VaultItem[]
   serverRevision: number
-  syncStatus: 'idle' | 'syncing' | 'error'
+  syncStatus: 'idle' | 'syncing' | 'offline' | 'error'
   error: string | null
   anchorConflictFingerprint: string | null
   rotationState: string | null
@@ -125,6 +126,7 @@ export interface TeamVaultState {
 
 const migrierendeDateien = new Set<string>()
 let teamSitzungsEpoche = 0
+let aktiverTeamSync: { teamId: number; promise: Promise<void> } | null = null
 const ANKER_PRAEFIX = 'mss:team_vault_anchor:konto:'
 
 interface TeamAnker {
@@ -872,6 +874,9 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
   },
 
   syncWithServer: async (teamId: number) => {
+    if (aktiverTeamSync && aktiverTeamSync.teamId === teamId) {
+      return aktiverTeamSync.promise
+    }
     const { bucketId, userKey, serverRevision } = get()
     if (!bucketId || !userKey) return
     const epoche = teamSitzungsEpoche
@@ -882,79 +887,96 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
       get().userKey !== userKey
 
     set({ syncStatus: 'syncing' })
-    try {
-      const map = new Map(get().items.map((i) => [i.id, i]))
-      const gespeicherte = new Map(blobsLesen(bucketId).map((b) => [b.id, b]))
-      let aktuelleRevision = serverRevision
-      let hasMore = true
+    const lauf = (async () => {
+      try {
+        const map = new Map(get().items.map((i) => [i.id, i]))
+        const gespeicherte = new Map(blobsLesen(bucketId).map((b) => [b.id, b]))
+        let aktuelleRevision = serverRevision
+        let hasMore = true
 
-      while (hasMore) {
-        const res = await teamsApi.syncVault(teamId, {
-          bucket_id: bucketId,
-          since_revision: aktuelleRevision,
-        })
-        if (istAbgebrochen()) return
-
-        for (const entry of res.entries) {
-          // Revisions-Rückschritt: ein älterer Serverstand ersetzt keinen neueren.
-          const bekannt = map.get(entry.id)
-          if (bekannt && typeof bekannt.revision === 'number' && entry.revision < bekannt.revision) {
-            console.warn(`Team-Tresor-Sync: Revisions-Rückschritt für ${entry.id} ignoriert.`)
-            continue
-          }
-          // Löschungen nur mit Tombstone-Beweis im Umschlag (wie privat seit dem Audit).
-          let entschluesselt: Record<string, unknown> | null = null
-          try {
-            entschluesselt = await decryptVaultEntry(entry.ciphertext, userKey, entry.id)
-          } catch {
-            entschluesselt = null
-          }
+        while (hasMore) {
+          const res = await teamsApi.syncVault(teamId, {
+            bucket_id: bucketId,
+            since_revision: aktuelleRevision,
+          })
           if (istAbgebrochen()) return
-          const istGrab = entschluesselt?.[VAULT_TOMBSTONE_MARKER] === true
-          if (entry.is_deleted || istGrab) {
-            if (istGrab) {
-              map.delete(entry.id)
-            } else {
-              console.warn(`Team-Tresor-Sync: unbelegte Löschung für ${entry.id} ignoriert.`)
+
+          for (const entry of res.entries) {
+            // Revisions-Rückschritt: ein älterer Serverstand ersetzt keinen neueren.
+            const bekannt = map.get(entry.id)
+            if (bekannt && typeof bekannt.revision === 'number' && entry.revision < bekannt.revision) {
+              console.warn(`Team-Tresor-Sync: Revisions-Rückschritt für ${entry.id} ignoriert.`)
+              continue
             }
-            continue
+            // Löschungen nur mit Tombstone-Beweis im Umschlag (wie privat seit dem Audit).
+            let entschluesselt: Record<string, unknown> | null = null
+            try {
+              entschluesselt = await decryptVaultEntry(entry.ciphertext, userKey, entry.id)
+            } catch {
+              entschluesselt = null
+            }
+            if (istAbgebrochen()) return
+            const istGrab = entschluesselt?.[VAULT_TOMBSTONE_MARKER] === true
+            if (entry.is_deleted || istGrab) {
+              if (istGrab) {
+                map.delete(entry.id)
+              } else {
+                console.warn(`Team-Tresor-Sync: unbelegte Löschung für ${entry.id} ignoriert.`)
+              }
+              continue
+            }
+            if (!entschluesselt) {
+              console.error(`Konnte Team-Tresor Eintrag ${entry.id} nicht entschlüsseln.`)
+              continue
+            }
+            map.set(entry.id, {
+              ...(entschluesselt as unknown as VaultItem),
+              id: entry.id,
+              revision: entry.revision,
+            })
           }
-          if (!entschluesselt) {
-            console.error(`Konnte Team-Tresor Eintrag ${entry.id} nicht entschlüsseln.`)
-            continue
+
+          for (const entry of res.entries) {
+            gespeicherte.set(entry.id, {
+              id: entry.id,
+              ciphertext: entry.ciphertext,
+              revision: entry.revision,
+              is_deleted: entry.is_deleted,
+            })
           }
-          map.set(entry.id, {
-            ...(entschluesselt as unknown as VaultItem),
-            id: entry.id,
-            revision: entry.revision,
-          })
+
+          aktuelleRevision = res.server_revision
+          hasMore = !!res.has_more
         }
 
-        for (const entry of res.entries) {
-          gespeicherte.set(entry.id, {
-            id: entry.id,
-            ciphertext: entry.ciphertext,
-            revision: entry.revision,
-            is_deleted: entry.is_deleted,
-          })
-        }
+        if (istAbgebrochen()) return
+        blobsSchreiben(bucketId, Array.from(gespeicherte.values()))
 
-        aktuelleRevision = res.server_revision
-        hasMore = !!res.has_more
+        set({
+          items: Array.from(map.values()),
+          serverRevision: aktuelleRevision,
+          syncStatus: 'idle',
+          error: null,
+        })
+      } catch (err: unknown) {
+        if (istAbgebrochen()) return
+        const istNetzAusfall =
+          isNetworkOrOfflineError(err) ||
+          istZeitueberschreitung(err) ||
+          (err instanceof SanitizedApiError &&
+            (err.status === 502 || err.status === 503 || err.status === 504))
+        set({
+          syncStatus: istNetzAusfall ? 'offline' : 'error',
+          error: err instanceof Error ? err.message : 'Sync-Fehler',
+        })
       }
-
-      if (istAbgebrochen()) return
-      blobsSchreiben(bucketId, Array.from(gespeicherte.values()))
-
-      set({
-        items: Array.from(map.values()),
-        serverRevision: aktuelleRevision,
-        syncStatus: 'idle',
-      })
-    } catch (err: unknown) {
-      if (istAbgebrochen()) return
-      set({ syncStatus: 'error', error: err instanceof Error ? err.message : 'Sync-Fehler' })
-    }
+    })().finally(() => {
+      if (aktiverTeamSync?.promise === lauf) {
+        aktiverTeamSync = null
+      }
+    })
+    aktiverTeamSync = { teamId, promise: lauf }
+    return lauf
   },
 
   saveItem: async (item: Partial<VaultItem>) => {
@@ -1275,8 +1297,17 @@ export const teamTresorAutoSperrQuelle: AutoSperrQuelle = {
   sperre: () => useTeamVaultStore.getState().lock(),
 }
 
+let teamAbgleichNachholen = false
+let teamOfflineWiederholungTimer: ReturnType<typeof setInterval> | null = null
+const TEAM_OFFLINE_WIEDERHOLUNG_MS = 20_000
+
 function teamTresorZuruecksetzen(): void {
   teamSitzungsEpoche += 1
+  teamAbgleichNachholen = false
+  if (teamOfflineWiederholungTimer !== null) {
+    clearInterval(teamOfflineWiederholungTimer)
+    teamOfflineWiederholungTimer = null
+  }
   miniaturenFuerSchluesselLeeren(useTeamVaultStore.getState().userKey)
   blobBasisSetzen(null)
   useTeamVaultStore.setState({
@@ -1304,21 +1335,52 @@ function teamTresorZuruecksetzen(): void {
 
 registerSessionCleanup(teamTresorZuruecksetzen)
 
-function teamAbgleichAnstossen(anlass: 'netz' | 'sitzung'): void {
-  const { teamId, userKey, bucketId, syncStatus } = useTeamVaultStore.getState()
-  if (!teamId || !userKey || !bucketId) return
+function teamAbgleichAnstossen(anlass: 'netz' | 'vordergrund' | 'sitzung'): void {
+  const { isUnlocked, teamId, userKey, bucketId, syncStatus } = useTeamVaultStore.getState()
+  if (!isUnlocked || !teamId || !userKey || !bucketId) return
   if (syncStatus === 'error') {
     if (anlass !== 'sitzung') return
     useTeamVaultStore.setState({ syncStatus: 'idle', error: null })
   }
-  if (syncStatus === 'syncing') return
+  if (anlass === 'vordergrund' && syncStatus !== 'offline') return
+  if (syncStatus === 'syncing') {
+    teamAbgleichNachholen = true
+    return
+  }
   void useTeamVaultStore.getState().syncWithServer(teamId)
 }
+
+function teamOfflineWiederholungSteuern(): void {
+  if (typeof window === 'undefined') return
+  const { isUnlocked, teamId, userKey, bucketId, syncStatus } = useTeamVaultStore.getState()
+  const sollLaufen =
+    isUnlocked && Boolean(teamId) && Boolean(userKey) && Boolean(bucketId) && syncStatus === 'offline'
+  if (sollLaufen && teamOfflineWiederholungTimer === null) {
+    teamOfflineWiederholungTimer = setInterval(() => {
+      teamAbgleichAnstossen('netz')
+    }, TEAM_OFFLINE_WIEDERHOLUNG_MS)
+  } else if (!sollLaufen && teamOfflineWiederholungTimer !== null) {
+    clearInterval(teamOfflineWiederholungTimer)
+    teamOfflineWiederholungTimer = null
+  }
+}
+
+useTeamVaultStore.subscribe((jetzt, vorher) => {
+  teamOfflineWiederholungSteuern()
+  if (!teamAbgleichNachholen || vorher.syncStatus !== 'syncing' || jetzt.syncStatus === 'syncing') {
+    return
+  }
+  teamAbgleichNachholen = false
+  teamAbgleichAnstossen('netz')
+})
 
 if (typeof window !== 'undefined') {
   window.addEventListener('online', () => teamAbgleichAnstossen('netz'))
   window.addEventListener('msm:network-online', () => teamAbgleichAnstossen('netz'))
   window.addEventListener('msm:session-restored', () => teamAbgleichAnstossen('sitzung'))
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') teamAbgleichAnstossen('vordergrund')
+  })
 }
 beiKontowechsel(() => {
   teamTresorZuruecksetzen()

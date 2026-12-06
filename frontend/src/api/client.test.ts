@@ -105,6 +105,31 @@ describe('api client', () => {
         window.removeEventListener('msm:network-offline', offlineMeldung)
       }
     })
+
+    it('setzt bei Antworten externer URLs weder offline zurück noch msm:network-online ab', async () => {
+      const onlineMeldung = vi.fn()
+      window.addEventListener('msm:network-online', onlineMeldung)
+      try {
+        // Ausgangszustand sauber online, dann interner 502 -> offline
+        fetchSpy.mockReturnValueOnce(mockResponse(200, { ok: true }))
+        await api('/online-seed-ext')
+        fetchSpy.mockReturnValueOnce(mockResponse(502, { detail: 'Bad Gateway' }))
+        await expect(api('/intern-502')).rejects.toThrow()
+        onlineMeldung.mockClear()
+
+        // Externe URL liefert 200 -> darf msm:network-online NICHT auslösen
+        fetchSpy.mockReturnValueOnce(mockResponse(200, { external: true }))
+        await api('https://external.example/ping')
+        expect(onlineMeldung).not.toHaveBeenCalled()
+
+        // Erst interne 200-Antwort meldet msm:network-online
+        fetchSpy.mockReturnValueOnce(mockResponse(200, { ok: true }))
+        await api('/intern-recovered')
+        expect(onlineMeldung).toHaveBeenCalledTimes(1)
+      } finally {
+        window.removeEventListener('msm:network-online', onlineMeldung)
+      }
+    })
   })
 
   describe('CSRF header', () => {

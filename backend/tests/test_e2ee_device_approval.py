@@ -1172,3 +1172,73 @@ def test_batch_entfernen_schuetzt_eigenes_geraet_und_schluesselhalter(client: Te
     )
     assert letzter.status_code == 409
     assert len(e2ee_device_service.geraete(db, user.id)) == 2
+
+
+def test_batch_entfernen_lehnt_approver_in_zielmenge_ab_und_bleibt_atomar(client: TestClient, db: Session, clean_db):
+    """Ein Zielgeraet darf kein anderes Ziel im selben Batch signieren, und Fehler rollen atomar zurueck."""
+    from models import E2eeAccountKeyVault
+    import pytest
+
+    user = _konto(db, "batch3")
+    user.password_hash = AuthService.hash_password("richtig-genug-batch-3")
+    db.commit()
+
+    kopf, fam1 = _sitzung(db, user)
+    tel_priv, tel_ecdsa = _ecdsa_paar()
+    lap_priv, lap_ecdsa = _ecdsa_paar()
+    _, tab_ecdsa = _ecdsa_paar()
+    e2ee_device_service.veroeffentlichen(db, user, "telefon-0001", RSA_A, "Telefon", tel_ecdsa, familie=fam1)
+    _, fam2 = _sitzung(db, user)
+    e2ee_device_service.veroeffentlichen(db, user, "laptop-00002", RSA_B, "Laptop", lap_ecdsa, familie=fam2)
+    _, fam3 = _sitzung(db, user)
+    e2ee_device_service.veroeffentlichen(db, user, "tablet-00003", _rsa_jwk("C"), "Tablet", tab_ecdsa, familie=fam3)
+
+    assert e2ee_device_service.bestaetigen(
+        db, user, "laptop-00002", "telefon-0001", _freigabe(tel_priv, user.id, "laptop-00002", RSA_B, lap_ecdsa)
+    )
+    assert e2ee_device_service.bestaetigen(
+        db, user, "tablet-00003", "telefon-0001", _freigabe(tel_priv, user.id, "tablet-00003", _rsa_jwk("C"), tab_ecdsa)
+    )
+
+    # Laptop darf Tablet nicht signieren, wenn Laptop selbst im Batch entfernt wird
+    res = client.post(
+        "/api/social/e2ee/devices/self/remove-batch",
+        headers=kopf,
+        json={
+            "devices": [
+                {
+                    "device_id": "laptop-00002",
+                    "approver_device_id": "telefon-0001",
+                    "signature": _entfernen(tel_priv, user.id, "laptop-00002", RSA_B),
+                },
+                {
+                    "device_id": "tablet-00003",
+                    "approver_device_id": "laptop-00002",
+                    "signature": _entfernen(lap_priv, user.id, "tablet-00003", _rsa_jwk("C")),
+                },
+            ],
+            "password": "richtig-genug-batch-3",
+        },
+    )
+    assert res.status_code == 403
+    assert len(e2ee_device_service.geraete(db, user.id)) == 3
+
+    # Atomaritaet bei Schluesselhalter-Pruefung unter Lock (weder Laptop noch Tablet wird entfernt)
+    db.add(E2eeAccountKeyVault(user_id=user.id, device_id="tablet-00003", encrypted_bundle="sv:v1:blob"))
+    db.commit()
+
+    with pytest.raises(e2ee_device_service.LetzterSchluesselhalterError):
+        e2ee_device_service.vergessen_batch(
+            db,
+            user,
+            [
+                ("laptop-00002", "telefon-0001", _entfernen(tel_priv, user.id, "laptop-00002", RSA_B)),
+                ("tablet-00003", "telefon-0001", _entfernen(tel_priv, user.id, "tablet-00003", _rsa_jwk("C"))),
+            ],
+            anfrage_familie=fam1,
+        )
+    assert {g["device_id"] for g in e2ee_device_service.geraete(db, user.id)} == {
+        "telefon-0001",
+        "laptop-00002",
+        "tablet-00003",
+    }

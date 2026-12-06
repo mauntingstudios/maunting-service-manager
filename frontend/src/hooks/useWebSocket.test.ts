@@ -419,4 +419,55 @@ describe('useWebSocket', () => {
       vi.useRealTimers()
     }
   })
+
+  it('öffnet im nativen Modus bei mehreren aufeinanderfolgenden Reconnect-Events genau einen Socket (Epoch-Guard)', async () => {
+    let resolveRefresh!: () => void
+    let versuche = 0
+    const onMessage = vi.fn()
+    registriereNativeSitzung({
+      token: () => null,
+      erneuern: () =>
+        new Promise<boolean>((resolve) => {
+          versuche += 1
+          resolveRefresh = () => resolve(true)
+        }),
+    })
+    try {
+      renderHook(() =>
+        useWebSocket({
+          buildUrl: () => '/api/test/ws',
+          onMessage,
+        }),
+      )
+
+      expect(versuche).toBe(1)
+      expect(instances).toHaveLength(0)
+
+      // Während wsProtokolle() noch aussteht, feuern die Reconnect-Events hintereinander
+      const ersterResolve = resolveRefresh
+      act(() => {
+        window.dispatchEvent(new Event('online'))
+        window.dispatchEvent(new CustomEvent('msm:network-online'))
+        window.dispatchEvent(new CustomEvent('msm:session-restored'))
+      })
+      const letzterResolve = resolveRefresh
+      expect(versuche).toBe(4)
+
+      await act(async () => {
+        ersterResolve()
+        letzterResolve()
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+
+      expect(instances).toHaveLength(1)
+      act(() => {
+        instances[0].simulateOpen()
+        instances[0].simulateMessage('{"ok":1}')
+      })
+      expect(onMessage).toHaveBeenCalledTimes(1)
+    } finally {
+      registriereNativeSitzung(null)
+    }
+  })
 })

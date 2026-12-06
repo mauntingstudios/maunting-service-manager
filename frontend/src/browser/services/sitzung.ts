@@ -84,21 +84,23 @@ export async function verbindeErneut(): Promise<boolean> {
   aktiverReconnect = (async () => {
     const aktuellerStand = useSitzung.getState().stand
     if (aktuellerStand === 'aus') return false
-    const k = await konfig.laden().catch(() => null)
+    let k: Awaited<ReturnType<typeof konfig.laden>>
+    try {
+      k = await konfig.laden()
+    } catch {
+      return false
+    }
     if (useSitzung.getState().stand === 'aus') return false
     if (!k?.backend_url || !k.eingerichtet) {
       useSitzung.getState().setzen('aus')
       return false
     }
     useSitzung.getState().adresseSetzen(k.backend_url)
-    const vorherUnterbrochen = aktuellerStand === 'offline' || aktuellerStand === 'abgelehnt'
     const neu = await anmeldenMitFrist()
     if (useSitzung.getState().stand === 'aus') return false
     useSitzung.getState().setzen(neu)
     if (neu === 'an') {
-      if (vorherUnterbrochen) {
-        benachrichtigeSitzungWiederhergestellt()
-      }
+      benachrichtigeSitzungWiederhergestellt()
       return true
     }
     return false

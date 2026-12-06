@@ -297,7 +297,7 @@ export function AiDevicePairingCard() {
     if (ausgewaehlteGeraete.length === 0 || batchBusy) return
     const ok = await confirm({
       title: t('ai.profile.devicesRevokeBatchTitle', { count: ausgewaehlteGeraete.length }),
-      message: t('ai.profile.devicesRevokeBatchMessage'),
+      message: t('ai.profile.devicesRevokeBatchMessage', { count: ausgewaehlteGeraete.length }),
       confirmText: t('ai.profile.devicesRevokeSelected'),
       cancelText: t('common.cancel'),
       danger: true,
@@ -309,8 +309,11 @@ export function AiDevicePairingCard() {
         method: 'POST',
         body: JSON.stringify({ families: ausgewaehlteGeraete.map((g) => g.family) }),
       })
-      const anzahl = res.revoked.length || ausgewaehlteGeraete.length
-      toast.success(t('ai.profile.devicesRevokedBatch', { count: anzahl }))
+      if (res.revoked.length > 0) {
+        toast.success(t('ai.profile.devicesRevokedBatch', { count: res.revoked.length }))
+      } else {
+        toast.info(t('ai.profile.devicesRevokedBatchNone'))
+      }
       wahl.leeren()
       laden()
     } catch (err: any) {
