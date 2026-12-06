@@ -7,12 +7,18 @@ import { formatRelativeTime } from '@/utils/timeFormat'
 import { api } from '@/api/client'
 import { getE2eeGeraete } from '@/api/social'
 import { API_ORIGIN } from '@/config/api'
-import { Input } from '@maunting/ui'
-import { PasswordInput } from '@maunting/ui'
+import {
+  Auswahlleiste,
+  Button,
+  Checkbox,
+  Input,
+  PasswordInput,
+  useMehrfachauswahl,
+} from '@maunting/ui'
 import { SecretOnce } from '@/components/app/SecretOnce'
 import { angemeldetesKonto } from '@/lib/angemeldetesKonto'
 import { fehlerText } from '@/lib/fehlerText'
-import { Button } from '@maunting/ui'
+import { confirm } from '@/stores/confirmStore'
 import { entferneGeraet, gebeGeraetFrei, sicherheitsnummer } from '@/services/e2eeGeraet'
 import { FaktorWechsel, useZweitfaktor } from '@/components/auth/ZweitfaktorNachweis'
 import {
@@ -77,6 +83,11 @@ export function AiDevicePairingCard() {
   const [busy, setBusy] = useState(false)
   const [rueckfrage, setRueckfrage] = useState<Rueckfrage | null>(null)
   const [uebergibt, setUebergibt] = useState(false)
+  const [batchBusy, setBatchBusy] = useState(false)
+
+  const wahl = useMehrfachauswahl(geraete.map((g) => g.family))
+  const auswahlAktiv = wahl.auswahl !== null
+  const ausgewaehlteGeraete = geraete.filter((g) => wahl.auswahl?.has(g.family))
 
   const laden = () => {
     api<Geraet[]>('/auth/devices')
@@ -282,6 +293,33 @@ export function AiDevicePairingCard() {
     }
   }
 
+  const entziehenAuswahl = async () => {
+    if (ausgewaehlteGeraete.length === 0 || batchBusy) return
+    const ok = await confirm({
+      title: t('ai.profile.devicesRevokeBatchTitle', { count: ausgewaehlteGeraete.length }),
+      message: t('ai.profile.devicesRevokeBatchMessage'),
+      confirmText: t('ai.profile.devicesRevokeSelected'),
+      cancelText: t('common.cancel'),
+      danger: true,
+    })
+    if (!ok) return
+    setBatchBusy(true)
+    try {
+      const res = await api<{ revoked: string[]; not_found: string[] }>('/auth/devices/revoke-batch', {
+        method: 'POST',
+        body: JSON.stringify({ families: ausgewaehlteGeraete.map((g) => g.family) }),
+      })
+      const anzahl = res.revoked.length || ausgewaehlteGeraete.length
+      toast.success(t('ai.profile.devicesRevokedBatch', { count: anzahl }))
+      wahl.leeren()
+      laden()
+    } catch (err: any) {
+      toast.error(fehlerText(err, t('common.error')))
+    } finally {
+      setBatchBusy(false)
+    }
+  }
+
   const hostOnly = (() => {
     try {
       return API_ORIGIN.replace(/^https:\/\//i, '').replace(/\/+$/, '')
@@ -290,13 +328,43 @@ export function AiDevicePairingCard() {
     }
   })()
 
+  const auswahlProps = {
+    anzahlLabel: t('ai.profile.devicesSelectedCount', { count: ausgewaehlteGeraete.length }),
+    alleLabel: t('ai.profile.devicesSelectAll'),
+    onAlle: wahl.alle,
+    abbrechenLabel: t('common.cancel'),
+    onAbbrechen: wahl.leeren,
+    aktionen: [
+      {
+        key: 'revoke',
+        label: t('ai.profile.devicesRevokeSelected'),
+        kurz: t('ai.profile.devicesRevokeSelectedShort'),
+        icon: <Trash2 className="h-4 w-4" aria-hidden="true" />,
+        onSelect: () => void entziehenAuswahl(),
+        destructive: true,
+        disabled: ausgewaehlteGeraete.length === 0 || batchBusy,
+      },
+    ],
+  }
+
   return (
-    <section className="msm-card space-y-4 p-6" aria-labelledby="ai-devices-title">
-      <div className="flex items-center gap-2">
-        <MonitorSmartphone className="h-5 w-5 text-secondary" aria-hidden="true" />
-        <h2 id="ai-devices-title" className="font-headline text-title-lg font-semibold text-on-surface">
-          {t('ai.profile.devicesTitle')}
-        </h2>
+    <section
+      className="msm-card space-y-4 p-4 sm:p-6"
+      aria-labelledby="ai-devices-title"
+      onKeyDown={wahl.taste}
+    >
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <MonitorSmartphone className="h-5 w-5 text-secondary" aria-hidden="true" />
+          <h2 id="ai-devices-title" className="font-headline text-title-lg font-semibold text-on-surface">
+            {t('ai.profile.devicesTitle')}
+          </h2>
+        </div>
+        {geraete.length > 0 && !auswahlAktiv && (
+          <Button type="button" variant="secondary" size="sm" onClick={wahl.starten}>
+            {t('ai.profile.devicesSelect')}
+          </Button>
+        )}
       </div>
       <p className="max-w-3xl text-sm text-on-surface-variant">
         {t('ai.profile.devicesDescription')}
@@ -454,56 +522,97 @@ export function AiDevicePairingCard() {
       )}
 
       {geraete.length > 0 && (
-        <ul className="divide-y divide-outline-variant/30 border-t border-outline-variant/30 pt-2">
-          {geraete.map((geraet) => (
-            <li key={geraet.family} className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 py-3">
-              <div className="min-w-0 flex-1 space-y-1">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <span className="truncate text-sm font-medium text-on-surface">
-                    {geraet.label || t('ai.profile.devicesUnnamed')}
-                  </span>
-                  {geraet.is_revoked ? (
-                    <span className="inline-flex items-center gap-1.5 rounded-full bg-error/10 px-2 py-0.5 text-xs font-medium text-error border border-error/20">
-                      {t('ai.profile.deviceRevokedBadge')}
-                    </span>
-                  ) : geraet.is_active !== false ? (
-                    <span className="inline-flex items-center gap-1.5 rounded-full bg-status-success/10 px-2 py-0.5 text-xs font-medium text-status-success border border-status-success/20">
-                      <span className="h-1.5 w-1.5 rounded-full bg-status-success animate-pulse" />
-                      {t('ai.profile.deviceActive')}
-                    </span>
-                  ) : (
-                    <span className="inline-flex items-center gap-1.5 rounded-full bg-surface-container-high px-2 py-0.5 text-xs font-medium text-on-surface-variant border border-outline-variant/30">
-                      <span className="h-1.5 w-1.5 rounded-full bg-on-surface-variant/50" />
-                      {t('common.offline')}
-                    </span>
+        <div className="space-y-2 border-t border-outline-variant/30 pt-2">
+          {auswahlAktiv && (
+            <div className="flex items-center rounded-lg border border-outline-variant/30 bg-surface-container-low px-2 py-1.5 sm:px-3">
+              <Auswahlleiste
+                variante="kopf"
+                className="flex-wrap gap-y-1 [&>span]:shrink-0"
+                {...auswahlProps}
+              />
+            </div>
+          )}
+          <ul className="divide-y divide-outline-variant/30">
+            {geraete.map((geraet) => {
+              const nameAnzeige = geraet.label || t('ai.profile.devicesUnnamed')
+              const gewaehlt = wahl.auswahl?.has(geraet.family) === true
+              return (
+                <li
+                  key={geraet.family}
+                  onClick={(e) => {
+                    if ((e.target as HTMLElement).closest('button,input,label,a')) return
+                    wahl.klick(geraet.family, e)
+                  }}
+                  className={`flex flex-col sm:flex-row sm:items-center justify-between gap-4 py-3 ${
+                    auswahlAktiv ? 'cursor-pointer px-2 rounded-lg' : ''
+                  } ${gewaehlt ? 'bg-primary/5' : ''}`}
+                >
+                  <div className="flex min-w-0 flex-1 items-start sm:items-center gap-3">
+                    {auswahlAktiv && (
+                      <Checkbox
+                        checked={gewaehlt}
+                        onCheckedChange={() => wahl.umschalten(geraet.family)}
+                        aria-label={t('ai.profile.devicesSelectRow', { name: nameAnzeige })}
+                        className="mt-0.5 sm:mt-0"
+                      />
+                    )}
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="truncate text-sm font-medium text-on-surface">
+                          {nameAnzeige}
+                        </span>
+                        {geraet.is_revoked ? (
+                          <span className="inline-flex items-center gap-1.5 rounded-full bg-error/10 px-2 py-0.5 text-xs font-medium text-error border border-error/20">
+                            {t('ai.profile.deviceRevokedBadge')}
+                          </span>
+                        ) : geraet.is_active !== false ? (
+                          <span className="inline-flex items-center gap-1.5 rounded-full bg-status-success/10 px-2 py-0.5 text-xs font-medium text-status-success border border-status-success/20">
+                            <span className="h-1.5 w-1.5 rounded-full bg-status-success animate-pulse" />
+                            {t('ai.profile.deviceActive')}
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1.5 rounded-full bg-surface-container-high px-2 py-0.5 text-xs font-medium text-on-surface-variant border border-outline-variant/30">
+                            <span className="h-1.5 w-1.5 rounded-full bg-on-surface-variant/50" />
+                            {t('common.offline')}
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-on-surface-variant">
+                        {geraet.last_active_at && (
+                          <span>
+                            {t('ai.profile.deviceLastActive')}:{' '}
+                            {formatRelativeTime(geraet.last_active_at, t)}
+                          </span>
+                        )}
+                        {geraet.paired_at && (
+                          <span>
+                            {t('ai.profile.devicePairedAt')}:{' '}
+                            {new Date(geraet.paired_at).toLocaleDateString()}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                  {!auswahlAktiv && (
+                    <Button
+                      variant="secondary"
+                      onClick={() => void entziehen(geraet)}
+                      className="self-start sm:self-auto text-error hover:text-error hover:bg-error/10"
+                    >
+                      <Trash2 className="h-4 w-4" aria-hidden="true" />
+                      {geraet.is_revoked ? t('ai.profile.deviceRemove') : t('ai.profile.devicesRevoke')}
+                    </Button>
                   )}
-                </div>
-                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-on-surface-variant">
-                  {geraet.last_active_at && (
-                    <span>
-                      {t('ai.profile.deviceLastActive')}:{' '}
-                      {formatRelativeTime(geraet.last_active_at, t)}
-                    </span>
-                  )}
-                  {geraet.paired_at && (
-                    <span>
-                      {t('ai.profile.devicePairedAt')}:{' '}
-                      {new Date(geraet.paired_at).toLocaleDateString()}
-                    </span>
-                  )}
-                </div>
-              </div>
-              <Button
-                variant="secondary"
-                onClick={() => void entziehen(geraet)}
-                className="self-start sm:self-auto text-error hover:text-error hover:bg-error/10"
-              >
-                <Trash2 className="h-4 w-4" aria-hidden="true" />
-                {geraet.is_revoked ? t('ai.profile.deviceRemove') : t('ai.profile.devicesRevoke')}
-              </Button>
-            </li>
-          ))}
-        </ul>
+                </li>
+              )
+            })}
+          </ul>
+          {auswahlAktiv && (
+            <div className="overflow-hidden rounded-lg border border-outline-variant/30 md:hidden">
+              <Auswahlleiste variante="fuss" className="border-t-0" {...auswahlProps} />
+            </div>
+          )}
+        </div>
       )}
     </section>
   )

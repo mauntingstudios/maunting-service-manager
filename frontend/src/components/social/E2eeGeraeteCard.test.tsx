@@ -5,6 +5,7 @@ import i18n from '@/i18n'
 import { getE2eeGeraete } from '@/api/social'
 import {
   entferneGeraet,
+  entferneGeraete,
   gebeGeraetFrei,
   geraeteZuruecksetzen,
   gibMichSelbstFrei,
@@ -51,6 +52,7 @@ vi.mock('@/services/e2eeGeraet', () => ({
   })),
   sicherheitsnummer: vi.fn(async () => '11111 22222 33333 44444'),
   entferneGeraet: vi.fn(async () => undefined),
+  entferneGeraete: vi.fn(async () => ({ removed: [], not_found: [] })),
   gebeGeraetFrei: vi.fn(async () => ({ schluesselOffen: false })),
   geraeteZuruecksetzen: vi.fn(async () => undefined),
   gibMichSelbstFrei: vi.fn(async () => undefined),
@@ -560,5 +562,84 @@ describe('E2eeGeraeteCard — Kontoschlüssel', () => {
 
     expect(await screen.findByText(i18n.t('profile.e2eeDevices.noKeyHolderHelp'))).toBeInTheDocument()
     expect(screen.getByRole('button', { name: i18n.t('profile.e2eeDevices.resetButton') })).toBeInTheDocument()
+  })
+})
+
+describe('E2eeGeraeteCard — Mehrfachauswahl', () => {
+  beforeEach(async () => {
+    vi.clearAllMocks()
+    await i18n.changeLanguage('de')
+    liste.fehler = null
+    useAuthStore.setState({ user: { id: 10, username: 'anna' } as any })
+    vi.mocked(vertrauteGeraete).mockImplementation(async (_id: number, l: any[]) => l)
+  })
+
+  it('entfernt mehrere fremde Geräte mit einem Nachweis und schließt das eigene aus', async () => {
+    vi.mocked(entferneGeraete).mockResolvedValueOnce({
+      removed: ['fremd-01', 'fremd-02'],
+      not_found: [],
+    })
+    liste.inhalt = [
+      { device_id: 'dieses-geraet-0001', public_key: 'pub-1', label: '', has_account_key: true },
+      { device_id: 'fremd-01', public_key: 'pub-2', label: 'Laptop', has_account_key: true },
+      { device_id: 'fremd-02', public_key: 'pub-3', label: 'Pontis Browser', has_account_key: false },
+    ]
+    render(<E2eeGeraeteCard />)
+
+    await screen.findByText('Laptop')
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('profile.e2eeDevices.select') }))
+
+    // Eigenes Gerät bleibt nicht auswählbar, auch nicht bei "Alle auswählen".
+    expect(screen.getByLabelText('Web-Frontend auswählen')).toBeDisabled()
+    const kopfLeiste = screen.getAllByRole('toolbar')[0]
+    fireEvent.click(within(kopfLeiste).getByRole('button', { name: i18n.t('profile.e2eeDevices.selectAll') }))
+    expect(within(kopfLeiste).getByText('2 ausgewählt')).toBeInTheDocument()
+
+    fireEvent.click(
+      within(kopfLeiste).getByRole('button', { name: i18n.t('profile.e2eeDevices.removeSelected') }),
+    )
+
+    const dialog = await entfernenDialog()
+    expect(within(dialog).getByText('Laptop')).toBeInTheDocument()
+    expect(within(dialog).getByText('Pontis Browser')).toBeInTheDocument()
+
+    const knopf = within(dialog).getByRole('button', { name: /Entfernen/ })
+    expect(knopf).toBeDisabled()
+    fireEvent.change(within(dialog).getByLabelText('Passwort'), { target: { value: 'geheim' } })
+    fireEvent.click(knopf)
+
+    await waitFor(() =>
+      expect(entferneGeraete).toHaveBeenCalledWith(
+        [
+          expect.objectContaining({ device_id: 'fremd-01' }),
+          expect.objectContaining({ device_id: 'fremd-02' }),
+        ],
+        { password: 'geheim' },
+      ),
+    )
+  })
+
+  it('sperrt das Batch-Entfernen, wenn die Auswahl alle Schlüsselhalter umfasst', async () => {
+    liste.inhalt = [
+      { device_id: 'dieses-geraet-0001', public_key: 'pub-1', label: '', has_account_key: false },
+      { device_id: 'halter-01', public_key: 'pub-2', label: 'Halter Eins', has_account_key: true },
+      { device_id: 'halter-02', public_key: 'pub-3', label: 'Halter Zwei', has_account_key: true },
+    ]
+    render(<E2eeGeraeteCard />)
+
+    await screen.findByText('Halter Eins')
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('profile.e2eeDevices.select') }))
+    const kopfLeiste = screen.getAllByRole('toolbar')[0]
+    fireEvent.click(within(kopfLeiste).getByRole('button', { name: i18n.t('profile.e2eeDevices.selectAll') }))
+    fireEvent.click(
+      within(kopfLeiste).getByRole('button', { name: i18n.t('profile.e2eeDevices.removeSelected') }),
+    )
+
+    const dialog = await entfernenDialog()
+    expect(
+      within(dialog).getByText(i18n.t('profile.e2eeDevices.lastKeyHolderBatchWarning')),
+    ).toBeInTheDocument()
+    fireEvent.change(within(dialog).getByLabelText('Passwort'), { target: { value: 'geheim' } })
+    expect(within(dialog).getByRole('button', { name: /Entfernen/ })).toBeDisabled()
   })
 })

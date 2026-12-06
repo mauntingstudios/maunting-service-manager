@@ -4,23 +4,26 @@ import { Trash2 } from 'lucide-react'
 
 import type { E2eeGeraetItem, EntfernenNachweis } from '@/api/social'
 import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, PasswordInput } from '@maunting/ui'
-import { entferneGeraet } from '@/services/e2eeGeraet'
+import { entferneGeraet, entferneGeraete } from '@/services/e2eeGeraet'
 import { useZweitfaktor, ZweitfaktorFeld } from '@/components/auth/ZweitfaktorNachweis'
 import { useAuthStore } from '@/stores/authStore'
 import { toast } from '@/stores/toastStore'
 
 interface Props {
-  geraet: E2eeGeraetItem
+  geraet?: E2eeGeraetItem
+  geraete?: E2eeGeraetItem[]
   /** Die Vergleichszahl aus der Liste — sie steht auch auf dem Gerät selbst. */
   sicherheitsnummer?: string
-  /** Das Ziel ist der letzte freigegebene Träger des Kontoschlüssels. */
+  /** Vergleichszahlen für mehrere Geräte (per device_id). */
+  sicherheitsnummern?: Record<string, string>
+  /** Die Auswahl entfernt alle verbleibenden freigegebenen Träger des Kontoschlüssels. */
   letzterSchluesselhalter?: boolean
   onOpenChange: (offen: boolean) => void
   onEntfernt: () => Promise<void> | void
 }
 
 /**
- * Die Rückfrage vor dem Entfernen eines Geräts — mit Nachweis, nicht nur mit Klick.
+ * Die Rückfrage vor dem Entfernen eines oder mehrerer Geräte — mit Nachweis, nicht nur mit Klick.
  *
  * Bis 10/2026 genügte „Abbrechen / Entfernen“. Wer eine offene Sitzung vorfand,
  * warf damit jedes echte Gerät aus dem Verzeichnis, und danach war sein eigenes
@@ -37,12 +40,14 @@ interface Props {
  * gespeicherten Faktoren (`_entfernen_nachweis`) — was hier steht, ist Bedienung,
  * nicht Beweis.
  *
- * Die eigene Unterschrift (`entfernenDaten`) kommt aus `entferneGeraet`; ohne
- * sie nimmt der Server ein freigegebenes Gerät nicht an.
+ * Die eigene Unterschrift (`entfernenDaten`) kommt aus `entferneGeraet` bzw.
+ * `entferneGeraete`; ohne sie nimmt der Server ein freigegebenes Gerät nicht an.
  */
 export function GeraetEntfernenDialog({
   geraet,
+  geraete,
   sicherheitsnummer,
+  sicherheitsnummern,
   letzterSchluesselhalter = false,
   onOpenChange,
   onEntfernt,
@@ -56,10 +61,13 @@ export function GeraetEntfernenDialog({
   const textId = useId()
   const feldId = useId()
 
-  // Ein wartendes Gerät hat nie etwas bekommen. Der Server verlangt dafür
-  // keinen Nachweis, und die Kopplung mit falscher Sicherheitsnummer muss
-  // sofort abbrechbar bleiben — hier also kein Feld davor.
-  const wartet = geraet.is_approved === false
+  const ziele = geraete && geraete.length > 0 ? geraete : geraet ? [geraet] : []
+  if (ziele.length === 0) return null
+
+  const istMehrfach = ziele.length > 1
+  // Wartende Geräte haben nie etwas bekommen. Verlangt wird der Nachweis nur,
+  // sobald mindestens ein freigegebenes Gerät in der Auswahl liegt.
+  const wartet = ziele.every((g) => g.is_approved === false)
   const mitFaktor = !wartet && faktor.methoden.length > 0
   const mitPasswort = !wartet && !mitFaktor && user?.has_password !== false
   const bereit = mitFaktor ? faktor.bereit : mitPasswort ? passwort.length > 0 : true
@@ -73,8 +81,17 @@ export function GeraetEntfernenDialog({
   const bestaetigen = async () => {
     setLaeuft(true)
     try {
-      await entferneGeraet(geraet, await nachweis())
-      toast.success(t('profile.e2eeDevices.removed'))
+      if (istMehrfach) {
+        const res = await entferneGeraete(ziele, await nachweis())
+        toast.success(
+          t('profile.e2eeDevices.removedBatch', {
+            count: res.removed.length || ziele.length,
+          }),
+        )
+      } else {
+        await entferneGeraet(ziele[0], await nachweis())
+        toast.success(t('profile.e2eeDevices.removed'))
+      }
       await onEntfernt()
       onOpenChange(false)
     } catch (err: any) {
@@ -88,34 +105,67 @@ export function GeraetEntfernenDialog({
     <Dialog open onOpenChange={(offen) => !offen && onOpenChange(false)}>
       <DialogContent aria-labelledby={titelId} aria-describedby={textId}>
         <DialogHeader>
-          <DialogTitle id={titelId}>{t('profile.e2eeDevices.removeTitle')}</DialogTitle>
-          <DialogDescription id={textId}>{t('profile.e2eeDevices.removeMessage')}</DialogDescription>
+          <DialogTitle id={titelId}>
+            {istMehrfach
+              ? t('profile.e2eeDevices.removeBatchTitle', { count: ziele.length })
+              : t('profile.e2eeDevices.removeTitle')}
+          </DialogTitle>
+          <DialogDescription id={textId}>
+            {istMehrfach
+              ? t('profile.e2eeDevices.removeBatchMessage')
+              : t('profile.e2eeDevices.removeMessage')}
+          </DialogDescription>
         </DialogHeader>
 
         <div className="space-y-3 p-6">
-          <div className="space-y-1">
-            <p className="text-sm font-medium text-on-surface">
-              {geraet.label || t('profile.e2eeDevices.unnamed')}
-            </p>
-            {sicherheitsnummer && (
-              <p className="font-mono text-xs text-on-surface-variant">
-                {t('profile.e2eeDevices.safetyNumber')}: {sicherheitsnummer}
+          {istMehrfach ? (
+            <ul className="max-h-48 divide-y divide-outline-variant/20 overflow-y-auto rounded-lg border border-outline-variant/30 px-3">
+              {ziele.map((ziel) => {
+                const nr = sicherheitsnummern?.[ziel.device_id]
+                return (
+                  <li key={ziel.device_id} className="space-y-0.5 py-2">
+                    <p className="text-sm font-medium text-on-surface">
+                      {ziel.label || t('profile.e2eeDevices.unnamed')}
+                    </p>
+                    {nr && (
+                      <p className="font-mono text-xs text-on-surface-variant">
+                        {t('profile.e2eeDevices.safetyNumber')}: {nr}
+                      </p>
+                    )}
+                  </li>
+                )
+              })}
+            </ul>
+          ) : (
+            <div className="space-y-1">
+              <p className="text-sm font-medium text-on-surface">
+                {ziele[0].label || t('profile.e2eeDevices.unnamed')}
               </p>
-            )}
-          </div>
+              {(sicherheitsnummer ?? sicherheitsnummern?.[ziele[0].device_id]) && (
+                <p className="font-mono text-xs text-on-surface-variant">
+                  {t('profile.e2eeDevices.safetyNumber')}:{' '}
+                  {sicherheitsnummer ?? sicherheitsnummern?.[ziele[0].device_id]}
+                </p>
+              )}
+            </div>
+          )}
 
           {letzterSchluesselhalter && (
             <p
               role="alert"
               className="rounded-lg border border-error/30 bg-error/10 p-3 text-sm text-on-surface"
             >
-              {t('profile.e2eeDevices.lastKeyHolderRemoveWarning')}
+              {istMehrfach
+                ? t('profile.e2eeDevices.lastKeyHolderBatchWarning')
+                : t('profile.e2eeDevices.lastKeyHolderRemoveWarning')}
             </p>
           )}
 
           {wartet ? (
             <p className="text-sm text-on-surface-variant">
-              {t('profile.e2eeDevices.removePendingHelp')}
+              {istMehrfach
+                ? t('profile.e2eeDevices.removeBatchPendingHelp')
+                : t('profile.e2eeDevices.removePendingHelp')}
             </p>
           ) : mitFaktor ? (
             <>

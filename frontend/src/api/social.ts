@@ -430,6 +430,37 @@ export async function removeEigenesGeraet(
   })
 }
 
+export interface E2eeGeraetBatchZiel {
+  device_id: string
+  approver_device_id?: string
+  signature?: string
+}
+
+/**
+ * Entfernt mehrere gewählte Geräte in einem Schritt mit gemeinsamem Nachweis.
+ */
+export async function removeEigeneGeraeteBatch(
+  devices: E2eeGeraetBatchZiel[],
+  nachweis: EntfernenNachweis = {},
+): Promise<{ ok: boolean; removed: string[]; not_found: string[] }> {
+  return api<{ ok: boolean; removed: string[]; not_found: string[] }>(
+    '/social/e2ee/devices/self/remove-batch',
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        devices: devices.map((d) => ({
+          device_id: d.device_id,
+          approver_device_id: d.approver_device_id ?? '',
+          signature: d.signature ?? '',
+        })),
+        password: nachweis.password ?? null,
+        otp_code: nachweis.otp_code ?? null,
+        passkey: nachweis.passkey ?? null,
+      }),
+    },
+  )
+}
+
 export interface ResetEigeneGeraeteInput {
   password?: string | null
   confirmation?: string | null
