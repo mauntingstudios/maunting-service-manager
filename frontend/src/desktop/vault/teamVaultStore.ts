@@ -126,7 +126,14 @@ export interface TeamVaultState {
 
 const migrierendeDateien = new Set<string>()
 let teamSitzungsEpoche = 0
-let aktiverTeamSync: { teamId: number; promise: Promise<void> } | null = null
+let aktiverTeamSync: {
+  teamId: number
+  epoche: number
+  konto: number | null
+  userKey: CryptoKey
+  promise: Promise<void>
+} | null = null
+let teamAbgleichNachholen: 'netz' | 'sitzung' | null = null
 const ANKER_PRAEFIX = 'mss:team_vault_anchor:konto:'
 
 interface TeamAnker {
@@ -808,6 +815,8 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
       ankerLoeschen(konto, teamId)
       if (angemeldetesKonto() !== konto) return true
       teamSitzungsEpoche += 1
+      aktiverTeamSync = null
+      teamAbgleichNachholen = null
       miniaturenFuerSchluesselLeeren(get().userKey)
       blobBasisSetzen(null)
       if (bisherigerBucket) blobsSchreiben(bisherigerBucket, [])
@@ -820,6 +829,7 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
         userKey: null,
         items: [],
         serverRevision: 0,
+        syncStatus: 'idle',
       })
       await get().loadStatus(teamId)
       return true
@@ -838,6 +848,8 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
     ankerLoeschen(konto, teamId)
     if (angemeldetesKonto() !== konto) return
     teamSitzungsEpoche += 1
+    aktiverTeamSync = null
+    teamAbgleichNachholen = null
     miniaturenFuerSchluesselLeeren(get().userKey)
     blobBasisSetzen(null)
     if (bisherigerBucket) blobsSchreiben(bisherigerBucket, [])
@@ -853,12 +865,15 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
       needsSlot: false,
       items: [],
       serverRevision: 0,
+      syncStatus: 'idle',
       error: null,
     })
   },
 
   lock: () => {
     teamSitzungsEpoche += 1
+    aktiverTeamSync = null
+    teamAbgleichNachholen = null
     miniaturenFuerSchluesselLeeren(get().userKey)
     blobBasisSetzen(null)
     set({
@@ -869,18 +884,26 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
       userKey: null,
       items: [],
       serverRevision: 0,
+      syncStatus: 'idle',
       error: null,
     })
   },
 
   syncWithServer: async (teamId: number) => {
-    if (aktiverTeamSync && aktiverTeamSync.teamId === teamId) {
-      return aktiverTeamSync.promise
-    }
-    const { bucketId, userKey, serverRevision } = get()
-    if (!bucketId || !userKey) return
+    const { bucketId, userKey, serverRevision, syncStatus } = get()
     const epoche = teamSitzungsEpoche
     const konto = angemeldetesKonto()
+    if (
+      aktiverTeamSync &&
+      aktiverTeamSync.teamId === teamId &&
+      aktiverTeamSync.epoche === epoche &&
+      aktiverTeamSync.konto === konto &&
+      aktiverTeamSync.userKey === userKey &&
+      syncStatus === 'syncing'
+    ) {
+      return aktiverTeamSync.promise
+    }
+    if (!bucketId || !userKey) return
     const istAbgebrochen = () =>
       teamSitzungsEpoche !== epoche ||
       angemeldetesKonto() !== konto ||
@@ -975,7 +998,7 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
         aktiverTeamSync = null
       }
     })
-    aktiverTeamSync = { teamId, promise: lauf }
+    aktiverTeamSync = { teamId, epoche, konto, userKey, promise: lauf }
     return lauf
   },
 
@@ -1297,13 +1320,13 @@ export const teamTresorAutoSperrQuelle: AutoSperrQuelle = {
   sperre: () => useTeamVaultStore.getState().lock(),
 }
 
-let teamAbgleichNachholen = false
 let teamOfflineWiederholungTimer: ReturnType<typeof setInterval> | null = null
 const TEAM_OFFLINE_WIEDERHOLUNG_MS = 20_000
 
 function teamTresorZuruecksetzen(): void {
   teamSitzungsEpoche += 1
-  teamAbgleichNachholen = false
+  aktiverTeamSync = null
+  teamAbgleichNachholen = null
   if (teamOfflineWiederholungTimer !== null) {
     clearInterval(teamOfflineWiederholungTimer)
     teamOfflineWiederholungTimer = null
@@ -1344,7 +1367,8 @@ function teamAbgleichAnstossen(anlass: 'netz' | 'vordergrund' | 'sitzung'): void
   }
   if (anlass === 'vordergrund' && syncStatus !== 'offline') return
   if (syncStatus === 'syncing') {
-    teamAbgleichNachholen = true
+    teamAbgleichNachholen =
+      anlass === 'sitzung' || teamAbgleichNachholen === 'sitzung' ? 'sitzung' : 'netz'
     return
   }
   void useTeamVaultStore.getState().syncWithServer(teamId)
@@ -1370,8 +1394,9 @@ useTeamVaultStore.subscribe((jetzt, vorher) => {
   if (!teamAbgleichNachholen || vorher.syncStatus !== 'syncing' || jetzt.syncStatus === 'syncing') {
     return
   }
-  teamAbgleichNachholen = false
-  teamAbgleichAnstossen('netz')
+  const anlass = teamAbgleichNachholen
+  teamAbgleichNachholen = null
+  teamAbgleichAnstossen(anlass)
 })
 
 if (typeof window !== 'undefined') {

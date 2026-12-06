@@ -1264,4 +1264,118 @@ describe('teamVaultStore', () => {
       vi.useRealTimers()
     }
   })
+
+  it('teilt Single-Flight pro Sitzungsepoche, bricht alte Epochen bei lock() nicht ins neue Entsperren durch und holt msm:session-restored nach', async () => {
+    setzeAngemeldetesKonto(7)
+    const team = await erzeugeTeamSchluessel()
+    const visibilityDescriptor = Object.getOwnPropertyDescriptor(document, 'visibilityState')
+    try {
+      useTeamVaultStore.setState({
+        teamId: 42,
+        bucketId: team.bucketId,
+        keyVersion: 1,
+        userKey: team.schluessel,
+        isInitialized: true,
+        isUnlocked: true,
+        serverRevision: 0,
+        syncStatus: 'idle',
+        error: null,
+      })
+
+      // 1) Parallele Aufrufe in derselben Epoche teilen genau 1 syncVault-Request
+      let resolveErster!: (v: { server_revision: number; entries: []; has_more: boolean }) => void
+      vi.mocked(teamsApi.syncVault).mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveErster = resolve
+          }),
+      )
+      const callsVorParallel = vi.mocked(teamsApi.syncVault).mock.calls.length
+      const p1 = useTeamVaultStore.getState().syncWithServer(42)
+      const p2 = useTeamVaultStore.getState().syncWithServer(42)
+      expect(vi.mocked(teamsApi.syncVault).mock.calls.length).toBe(callsVorParallel + 1)
+
+      resolveErster({ server_revision: 3, entries: [], has_more: false })
+      await Promise.all([p1, p2])
+      expect(useTeamVaultStore.getState().serverRevision).toBe(3)
+      expect(useTeamVaultStore.getState().syncStatus).toBe('idle')
+
+      // 2) lock() während hängendem Sync: nächstes Entsperren startet neuen Request statt das alte Promise zu erben
+      let resolveAlt!: (v: { server_revision: number; entries: []; has_more: boolean }) => void
+      vi.mocked(teamsApi.syncVault).mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveAlt = resolve
+          }),
+      )
+      const altPromise = useTeamVaultStore.getState().syncWithServer(42)
+      expect(useTeamVaultStore.getState().syncStatus).toBe('syncing')
+
+      useTeamVaultStore.getState().lock()
+      expect(useTeamVaultStore.getState().syncStatus).toBe('idle')
+
+      useTeamVaultStore.setState({
+        teamId: 42,
+        bucketId: team.bucketId,
+        keyVersion: 1,
+        userKey: team.schluessel,
+        isInitialized: true,
+        isUnlocked: true,
+        serverRevision: 3,
+        syncStatus: 'idle',
+        error: null,
+      })
+      vi.mocked(teamsApi.syncVault).mockResolvedValueOnce({ server_revision: 4, entries: [], has_more: false })
+      const neuPromise = useTeamVaultStore.getState().syncWithServer(42)
+      expect(neuPromise).not.toBe(altPromise)
+      await neuPromise
+      expect(useTeamVaultStore.getState().serverRevision).toBe(4)
+
+      resolveAlt({ server_revision: 99, entries: [], has_more: false })
+      await altPromise
+      expect(useTeamVaultStore.getState().serverRevision).toBe(4)
+
+      // 3) msm:session-restored während laufendem Sync, der mit 401 endet -> Nachholen startet automatisch mit 'sitzung'
+      let rejectLaufend!: (e: unknown) => void
+      vi.mocked(teamsApi.syncVault)
+        .mockImplementationOnce(
+          () =>
+            new Promise((_, reject) => {
+              rejectLaufend = reject
+            }),
+        )
+        .mockResolvedValueOnce({ server_revision: 5, entries: [], has_more: false })
+
+      const fehlerSync = useTeamVaultStore.getState().syncWithServer(42)
+      window.dispatchEvent(new CustomEvent('msm:session-restored'))
+      rejectLaufend(new SanitizedApiError('Unauthorized', { status: 401 }))
+      await fehlerSync
+      await new Promise((r) => setTimeout(r, 0))
+      expect(useTeamVaultStore.getState().syncStatus).toBe('idle')
+      expect(useTeamVaultStore.getState().serverRevision).toBe(5)
+
+      // 4) Recovery aus 'offline' über msm:network-online sowie visibilitychange ('visible')
+      useTeamVaultStore.setState({ syncStatus: 'offline' })
+      vi.mocked(teamsApi.syncVault).mockResolvedValueOnce({ server_revision: 6, entries: [], has_more: false })
+      window.dispatchEvent(new CustomEvent('msm:network-online'))
+      await new Promise((r) => setTimeout(r, 0))
+      expect(useTeamVaultStore.getState().syncStatus).toBe('idle')
+      expect(useTeamVaultStore.getState().serverRevision).toBe(6)
+
+      useTeamVaultStore.setState({ syncStatus: 'offline' })
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+      vi.mocked(teamsApi.syncVault).mockResolvedValueOnce({ server_revision: 7, entries: [], has_more: false })
+      document.dispatchEvent(new Event('visibilitychange'))
+      await new Promise((r) => setTimeout(r, 0))
+      expect(useTeamVaultStore.getState().syncStatus).toBe('idle')
+      expect(useTeamVaultStore.getState().serverRevision).toBe(7)
+    } finally {
+      if (visibilityDescriptor) {
+        Object.defineProperty(document, 'visibilityState', visibilityDescriptor)
+      } else {
+        delete (document as unknown as Record<string, unknown>).visibilityState
+      }
+      useTeamVaultStore.getState().lock()
+    }
+  })
 })

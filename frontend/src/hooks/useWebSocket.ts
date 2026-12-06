@@ -144,7 +144,6 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketResult {
     cancelledRef.current = false
     rejectedRef.current = false
     reconnectAttemptRef.current = 0
-    connectEpochRef.current = 0
 
     const clearTimers = () => {
       if (reconnectTimerRef.current !== null) {
@@ -185,6 +184,14 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketResult {
     const openSocket = (epoch: number, protokolle?: string[]) => {
       if (cancelledRef.current || connectEpochRef.current !== epoch) return
       if (wsRef.current) {
+        if (stableTimerRef.current !== null) {
+          window.clearTimeout(stableTimerRef.current)
+          stableTimerRef.current = null
+        }
+        if (pingTimerRef.current !== null) {
+          window.clearInterval(pingTimerRef.current)
+          pingTimerRef.current = null
+        }
         const alt = wsRef.current
         alt.onopen = null
         alt.onmessage = null

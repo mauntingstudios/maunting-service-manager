@@ -12,6 +12,7 @@
  * - buildUrl() wird bei jedem Reconnect aufgerufen
  * - send() returnt false wenn nicht offen
  */
+import { StrictMode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, renderHook, waitFor } from '@testing-library/react'
 
@@ -468,6 +469,113 @@ describe('useWebSocket', () => {
       expect(onMessage).toHaveBeenCalledTimes(1)
     } finally {
       registriereNativeSitzung(null)
+    }
+  })
+
+  it('hält connectEpochRef über React StrictMode-Doppelmounts monoton und ignoriert verspätete Mount-1-Protokolle', async () => {
+    const resolves: Array<() => void> = []
+    const onMessage = vi.fn()
+    registriereNativeSitzung({
+      token: () => null,
+      erneuern: () =>
+        new Promise<boolean>((resolve) => {
+          resolves.push(() => resolve(true))
+        }),
+    })
+    try {
+      renderHook(
+        () =>
+          useWebSocket({
+            buildUrl: () => '/api/test/ws',
+            onMessage,
+          }),
+        { wrapper: StrictMode },
+      )
+
+      expect(resolves).toHaveLength(2)
+      expect(instances).toHaveLength(0)
+
+      // Mount 2 löst zuerst auf -> öffnet genau einen Socket
+      await act(async () => {
+        resolves[1]()
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+      expect(instances).toHaveLength(1)
+      act(() => {
+        instances[0].simulateOpen()
+      })
+
+      // Verspätetes Promise aus Mount 1 darf keinen zweiten Socket öffnen oder Mount 2 abräumen
+      await act(async () => {
+        resolves[0]()
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+      expect(instances).toHaveLength(1)
+      act(() => {
+        instances[0].simulateMessage('{"ok":"strict"}')
+      })
+      expect(onMessage).toHaveBeenCalledWith('{"ok":"strict"}')
+    } finally {
+      registriereNativeSitzung(null)
+    }
+  })
+
+  it('räumt stableTimerRef beim Verwerfen eines noch schließenden Vorgänger-Sockets ab', () => {
+    vi.useFakeTimers()
+    try {
+      const onError = vi.fn()
+      const { result } = renderHook(() =>
+        useWebSocket({
+          buildUrl: () => '/api/test/ws',
+          onMessage: vi.fn(),
+          onError,
+          reconnect: {
+            maxAttempts: 2,
+            baseDelayMs: 1000,
+            maxDelayMs: 4000,
+            jitterFactor: 0,
+            stableThresholdMs: 2500,
+          },
+        }),
+      )
+
+      // t=0: Erster Socket wird live -> startet stableTimer für t=2500
+      act(() => {
+        instances[0].simulateOpen()
+      })
+
+      // t=1000: Alter Socket geht in CLOSING (ohne onclose), online erzwingt neuen Socket
+      act(() => {
+        vi.advanceTimersByTime(1000)
+        instances[0].readyState = WebSocket.CLOSING
+        window.dispatchEvent(new Event('online'))
+      })
+      expect(instances).toHaveLength(2)
+
+      // t=1000: Neuer Socket schließt sofort -> Attempt 1, nächster Connect bei t=2000
+      act(() => {
+        instances[1].simulateClose(1006)
+        vi.advanceTimersByTime(1000)
+      })
+      expect(instances).toHaveLength(3)
+
+      // t=3000: Nach t=2500 (wo der alte stableTimer gefeuert hätte) -> Attempt 2, kein Reset!
+      act(() => {
+        vi.advanceTimersByTime(1000)
+        instances[2].simulateClose(1006)
+        vi.advanceTimersByTime(2000)
+      })
+      expect(instances).toHaveLength(4)
+
+      act(() => {
+        instances[3].simulateClose(1006)
+      })
+      expect(result.current.status).toBe('failed')
+      expect(onError).toHaveBeenCalledWith('failed', { attempts: 2 })
+    } finally {
+      vi.useRealTimers()
     }
   })
 })

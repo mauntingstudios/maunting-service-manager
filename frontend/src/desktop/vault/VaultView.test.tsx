@@ -811,49 +811,58 @@ describe('VaultView: Direktes Öffnen & Kamera-Vorschau', () => {
 
   it('zeigt auch im Team-Tresor bei anhaltendem Offline- oder Fehlerzustand nach manuellem Retry ein Toast', async () => {
     useToastStore.setState({ toasts: [] })
+    const originalTeamSync = useTeamVaultStore.getState().syncWithServer
     const teamSyncSpy = vi.fn(async () => {
       useTeamVaultStore.setState({ syncStatus: 'offline' })
     })
-    useTeamVaultStore.setState({
-      teamId: 42,
-      bucketId: 'b'.repeat(64),
-      isInitialized: true,
-      isUnlocked: true,
-      isUnlocking: false,
-      isOwner: true,
-      canAccessVault: true,
-      syncStatus: 'offline',
-      error: null,
-      items: [],
-      syncWithServer: teamSyncSpy,
-    })
+    try {
+      useTeamVaultStore.setState({
+        teamId: 42,
+        bucketId: 'b'.repeat(64),
+        isInitialized: true,
+        isUnlocked: true,
+        isUnlocking: false,
+        isOwner: true,
+        canAccessVault: true,
+        syncStatus: 'offline',
+        error: null,
+        items: [],
+        syncWithServer: teamSyncSpy,
+      })
 
-    render(
-      <VaultView
-        mode="team"
-        team={{
-          id: 42,
-          name: 'Team Test',
-          is_personal: false,
-          owner_user_id: 1,
-          is_owner: true,
-          can_manage_skills: true,
-          can_manage_memory: true,
-          member_count: 2,
-          created_at: '2026-10-31T00:00:00Z',
-          members: [],
-          servers: [],
-          invitations: [],
-        }}
-      />,
-    )
-    const retryBtn = screen.getByRole('button', { name: i18n.t('common.retry') })
-    await act(async () => {
-      fireEvent.click(retryBtn)
-    })
+      render(
+        <VaultView
+          mode="team"
+          team={{
+            id: 42,
+            name: 'Team Test',
+            is_personal: false,
+            owner_user_id: 1,
+            is_owner: true,
+            can_manage_skills: true,
+            can_manage_memory: true,
+            member_count: 2,
+            created_at: '2026-10-31T00:00:00Z',
+            members: [],
+            servers: [],
+            invitations: [],
+          }}
+        />,
+      )
+      const retryBtn = screen.getByRole('button', { name: i18n.t('common.retry') })
+      await act(async () => {
+        fireEvent.click(retryBtn)
+      })
 
-    expect(teamSyncSpy).toHaveBeenCalledWith(42)
-    expect(useToastStore.getState().toasts.some((toast) => toast.message === i18n.t('mss.vault.offlineHinweis'))).toBe(true)
-    useTeamVaultStore.setState({ teamId: null, isUnlocked: false, syncStatus: 'idle' })
+      expect(teamSyncSpy).toHaveBeenCalledWith(42)
+      expect(useToastStore.getState().toasts.some((toast) => toast.message === i18n.t('mss.vault.offlineHinweis'))).toBe(true)
+    } finally {
+      useTeamVaultStore.setState({
+        teamId: null,
+        isUnlocked: false,
+        syncStatus: 'idle',
+        syncWithServer: originalTeamSync,
+      })
+    }
   })
 })

@@ -948,7 +948,9 @@ def vergessen_batch(
     anfrage_familie: str | None = None,
 ) -> tuple[list[str], list[str]]:
     """Entfernt mehrere Geraete atomar unter einer Kontosperre in genau einem Commit."""
-    db.query(User.id).filter(User.id == user.id).with_for_update().one()
+    user_id = user.id
+    db.query(User.id).filter(User.id == user_id).with_for_update().one()
+    db.expire_all()
 
     vorhandene: list[tuple[UserE2eeDevice, str | None, str | None]] = []
     nicht_gefunden: list[str] = []
@@ -958,7 +960,7 @@ def vergessen_batch(
         if not tid or tid in gesehen:
             continue
         gesehen.add(tid)
-        eintrag = _geraet(db, user.id, tid)
+        eintrag = _geraet(db, user_id, tid)
         if eintrag is None:
             nicht_gefunden.append(tid)
         else:
