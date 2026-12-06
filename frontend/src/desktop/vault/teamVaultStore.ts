@@ -1303,6 +1303,23 @@ function teamTresorZuruecksetzen(): void {
 }
 
 registerSessionCleanup(teamTresorZuruecksetzen)
+
+function teamAbgleichAnstossen(anlass: 'netz' | 'sitzung'): void {
+  const { teamId, userKey, bucketId, syncStatus } = useTeamVaultStore.getState()
+  if (!teamId || !userKey || !bucketId) return
+  if (syncStatus === 'error') {
+    if (anlass !== 'sitzung') return
+    useTeamVaultStore.setState({ syncStatus: 'idle', error: null })
+  }
+  if (syncStatus === 'syncing') return
+  void useTeamVaultStore.getState().syncWithServer(teamId)
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('online', () => teamAbgleichAnstossen('netz'))
+  window.addEventListener('msm:network-online', () => teamAbgleichAnstossen('netz'))
+  window.addEventListener('msm:session-restored', () => teamAbgleichAnstossen('sitzung'))
+}
 beiKontowechsel(() => {
   teamTresorZuruecksetzen()
 })

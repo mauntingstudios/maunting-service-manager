@@ -37,6 +37,7 @@ import { begruessungSchluessel } from '@/lib/tageszeit'
 import { setzeTresorSchutz } from '../tauri'
 import { useShallow } from 'zustand/react/shallow'
 import { useMedienabfrage } from '@/hooks/useMedienabfrage'
+import { sitzungNeuVerbinden } from '@/desktop/transport'
 import { getLocalVaultSalt, useVaultStore } from './vaultStore'
 import { PAPIERKORB_TAGE, istBekannteKategorie, type VaultItem } from './vaultEintrag'
 import { fehlerText } from './tresorFehler'
@@ -228,6 +229,7 @@ export function VaultView({ mode = 'personal', team }: VaultViewProps = {}) {
 
   const [teamBusy, setTeamBusy] = useState(false)
   const [teamSearchQuery, setTeamSearchQuery] = useState('')
+  const [isReconnecting, setIsReconnecting] = useState(false)
 
   const isInitialized = isTeam ? teamStore.isInitialized : personalStore.isInitialized
   const isUnlocked = isTeam ? teamStore.isUnlocked : personalStore.isUnlocked
@@ -353,10 +355,44 @@ export function VaultView({ mode = 'personal', team }: VaultViewProps = {}) {
   const activeDateiHinzufuegen = isTeam ? teamStore.dateiHinzufuegen : personalStore.dateiHinzufuegen
 
   const activeSyncWithServer = async () => {
-    if (isTeam) {
-      if (team?.id) await teamStore.syncWithServer(team.id)
-    } else {
+    if (isReconnecting) return
+    setIsReconnecting(true)
+    try {
+      const istTauri = typeof window !== 'undefined' && ('__TAURI_INTERNALS__' in window || '__TAURI__' in window)
+      if (istTauri) {
+        await sitzungNeuVerbinden().catch(() => false)
+      } else {
+        const auth = useAuthStore.getState()
+        if (syncStatus === 'error') {
+          await auth.checkAuth().catch(() => {})
+        } else if (!auth.isAuthenticated) {
+          void auth.checkAuth().catch(() => {})
+        }
+      }
+      if (isTeam) {
+        if (team?.id) {
+          if (useTeamVaultStore.getState().syncStatus === 'error') {
+            useTeamVaultStore.setState({ syncStatus: 'idle', error: null })
+          }
+          await teamStore.syncWithServer(team.id)
+        }
+        return
+      }
+      const davorOfflineOderFehler = syncStatus === 'offline' || syncStatus === 'error'
+      if (useVaultStore.getState().syncStatus === 'error' && !useVaultStore.getState().zurueckgesetzt) {
+        useVaultStore.setState({ syncStatus: 'offline' })
+      }
       await personalStore.syncWithServer()
+      const danach = useVaultStore.getState()
+      if (davorOfflineOderFehler && !danach.zurueckgesetzt) {
+        if (danach.syncStatus === 'offline') {
+          toast.info(t('mss.vault.offlineHinweis'))
+        } else if (danach.syncStatus === 'error') {
+          toast.error(t('mss.vault.abgleichAbgelehnt'))
+        }
+      }
+    } finally {
+      setIsReconnecting(false)
     }
   }
 
@@ -1242,6 +1278,7 @@ export function VaultView({ mode = 'personal', team }: VaultViewProps = {}) {
           }
         }}
         syncStatus={syncStatus}
+        isReconnecting={isReconnecting}
         onSyncWithServer={activeSyncWithServer}
         showRotationPreparedBanner={isTeam && teamStore.rotationState === 'prepared'}
         showRotationNeededBanner={isTeam && teamStore.needsRotation && isOwner}

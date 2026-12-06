@@ -891,6 +891,45 @@ describe('Abgleich, wenn das Netz zurückkommt', () => {
     sichtbar()
     expect(sync).toHaveBeenCalledTimes(2)
   })
+
+  it('gleicht einen offline-Tresor bei msm:network-online automatisch ab', () => {
+    offen({ syncStatus: 'offline' })
+    window.dispatchEvent(new CustomEvent('msm:network-online'))
+    expect(sync).toHaveBeenCalledTimes(1)
+  })
+
+  it('heilt syncStatus error bei msm:session-restored und gleicht sofort ab (außer bei zurückgesetztem Tresor)', () => {
+    offen({ syncStatus: 'error', zurueckgesetzt: false })
+    window.dispatchEvent(new CustomEvent('msm:session-restored'))
+    expect(sync).toHaveBeenCalledTimes(1)
+    expect(useVaultStore.getState().syncStatus).not.toBe('error')
+
+    sync.mockClear()
+    offen({ syncStatus: 'error', zurueckgesetzt: true })
+    window.dispatchEvent(new CustomEvent('msm:session-restored'))
+    expect(sync).not.toHaveBeenCalled()
+  })
+
+  it('gleicht einen offline-Tresor trotz navigator.onLine=false periodisch endlos weiter ab, bis er synced ist', async () => {
+    vi.useFakeTimers()
+    const origOnLine = navigator.onLine
+    Object.defineProperty(navigator, 'onLine', { value: false, configurable: true })
+    try {
+      offen({ syncStatus: 'offline', zurueckgesetzt: false })
+      for (let i = 0; i < 12; i++) {
+        await vi.advanceTimersByTimeAsync(20_000)
+      }
+      expect(sync).toHaveBeenCalledTimes(12)
+
+      useVaultStore.setState({ syncStatus: 'synced' })
+      sync.mockClear()
+      await vi.advanceTimersByTimeAsync(20_000)
+      expect(sync).not.toHaveBeenCalled()
+    } finally {
+      Object.defineProperty(navigator, 'onLine', { value: origOnLine, configurable: true })
+      vi.useRealTimers()
+    }
+  })
 })
 
 describe('Hinweis per E-Mail', () => {

@@ -13,6 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { zurueckStapelLeeren } from '@maunting/ui'
 
 import i18n from '@/i18n'
+import * as transport from '@/desktop/transport'
 import { VaultView, restTageImPapierkorb } from './VaultView'
 import { extractMedienIdAusUri, useTresorOeffnenAnfrage } from './tresorOeffnenAnfrage'
 import { useKameraSicherung } from './kameraSicherung'
@@ -761,5 +762,49 @@ describe('VaultView: Direktes Öffnen & Kamera-Vorschau', () => {
     expect(suchKnopf).toHaveAttribute('aria-expanded', 'false')
     fireEvent.click(suchKnopf)
     expect(screen.getByRole('button', { name: i18n.t('mss.vault.dashboard.sucheSchliessen') })).toHaveAttribute('aria-expanded', 'true')
+  })
+
+  it('stellt beim Klick auf Erneut-versuchen zuerst die native Sitzung über sitzungNeuVerbinden wieder her', async () => {
+    ;(window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {}
+    const syncSpy = vi.fn(async () => undefined)
+    const reconnectSpy = vi.spyOn(transport, 'sitzungNeuVerbinden').mockResolvedValue(true)
+    useVaultStore.setState({
+      syncStatus: 'offline',
+      syncWithServer: syncSpy,
+    })
+
+    try {
+      render(<VaultView />)
+      const retryBtn = screen.getByRole('button', { name: i18n.t('common.retry') })
+      await act(async () => {
+        fireEvent.click(retryBtn)
+      })
+      expect(reconnectSpy).toHaveBeenCalledTimes(1)
+      expect(syncSpy).toHaveBeenCalledTimes(1)
+    } finally {
+      delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__
+      reconnectSpy.mockRestore()
+    }
+  })
+
+  it('setzt beim Klick auf Erneut-versuchen im Fehlerzustand (abgelehnt) den Abgleich fort und meldet bei anhaltendem Ausfall eine Rückmeldung', async () => {
+    useToastStore.setState({ toasts: [] })
+    const syncSpy = vi.fn(async () => {
+      useVaultStore.setState({ syncStatus: 'offline' })
+    })
+    useVaultStore.setState({
+      syncStatus: 'error',
+      zurueckgesetzt: false,
+      syncWithServer: syncSpy,
+    })
+
+    render(<VaultView />)
+    const retryBtn = screen.getByRole('button', { name: i18n.t('common.retry') })
+    await act(async () => {
+      fireEvent.click(retryBtn)
+    })
+
+    expect(syncSpy).toHaveBeenCalledTimes(1)
+    expect(useToastStore.getState().toasts.some((toast) => toast.message === i18n.t('mss.vault.offlineHinweis'))).toBe(true)
   })
 })
