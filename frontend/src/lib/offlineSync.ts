@@ -2161,12 +2161,16 @@ export function initOfflineSync(): () => void {
   }
 
   window.addEventListener('online', handleOnline)
+  window.addEventListener('msm:network-online', handleOnline)
+  window.addEventListener('msm:session-restored', handleOnline)
   document.addEventListener('visibilitychange', handleVisibilityChange)
 
   void replayOutbox()
 
   return () => {
     window.removeEventListener('online', handleOnline)
+    window.removeEventListener('msm:network-online', handleOnline)
+    window.removeEventListener('msm:session-restored', handleOnline)
     document.removeEventListener('visibilitychange', handleVisibilityChange)
     kontowechselAbmelden()
     abortLiveSync?.()

@@ -82,7 +82,7 @@ export interface UseWebSocketResult {
 
 export const DEFAULT_HEARTBEAT_INTERVAL_MS = 25_000
 export const DEFAULT_RECONNECT_DELAYS_MS = [1000, 2000, 5000, 10000]
-export const DEFAULT_MAX_RECONNECT_ATTEMPTS = 10
+export const DEFAULT_MAX_RECONNECT_ATTEMPTS = Number.POSITIVE_INFINITY
 export const DEFAULT_STABLE_THRESHOLD_MS = 2000
 
 /**
@@ -114,6 +114,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketResult {
   const pingTimerRef = useRef<number | null>(null)
   const reconnectAttemptRef = useRef(0)
   const stableTimerRef = useRef<number | null>(null)
+  const rejectedRef = useRef(false)
   const cancelledRef = useRef(false)
 
   // Options ueber Refs einfangen, damit der useEffect nur einmal pro
@@ -140,6 +141,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketResult {
 
   useEffect(() => {
     cancelledRef.current = false
+    rejectedRef.current = false
     reconnectAttemptRef.current = 0
 
     const clearTimers = () => {
@@ -235,8 +237,9 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketResult {
         }
         if (cancelledRef.current) return
         // 1008 = policy violation (z. B. Origin nicht erlaubt, Auth fehlt).
-        // In dem Fall ist Reconnect aussichtslos, direkt failed melden.
+        // Bei expliziter Abweisung warten wir, bis die Sitzung wieder steht (msm:session-restored).
         if (ev.code === 1008) {
+          rejectedRef.current = true
           setStatusAndNotify('failed')
           onErrorRef.current?.('rejected', { attempts: reconnectAttemptRef.current })
           return
@@ -257,10 +260,34 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketResult {
         .catch(() => openSocket())
     }
 
+    const reconnectNow = (allowAfterRejected: boolean) => {
+      if (cancelledRef.current) return
+      const ws = wsRef.current
+      if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return
+      if (!allowAfterRejected && rejectedRef.current) return
+      if (reconnectTimerRef.current !== null) {
+        window.clearTimeout(reconnectTimerRef.current)
+        reconnectTimerRef.current = null
+      }
+      rejectedRef.current = false
+      reconnectAttemptRef.current = 0
+      connect()
+    }
+
+    const handleNetworkOnline = () => reconnectNow(false)
+    const handleSessionRestored = () => reconnectNow(true)
+
+    window.addEventListener('online', handleNetworkOnline)
+    window.addEventListener('msm:network-online', handleNetworkOnline)
+    window.addEventListener('msm:session-restored', handleSessionRestored)
+
     connect()
 
     return () => {
       cancelledRef.current = true
+      window.removeEventListener('online', handleNetworkOnline)
+      window.removeEventListener('msm:network-online', handleNetworkOnline)
+      window.removeEventListener('msm:session-restored', handleSessionRestored)
       clearTimers()
       if (wsRef.current) {
         wsRef.current.onclose = null

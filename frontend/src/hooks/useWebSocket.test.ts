@@ -348,4 +348,75 @@ describe('useWebSocket', () => {
       registriereNativeSitzung(null)
     }
   })
+
+  it('versucht ohne explizites maxAttempts auch nach mehr als 10 Abbrüchen endlos weiter (kein failed)', async () => {
+    vi.useFakeTimers()
+    try {
+      const onError = vi.fn()
+      const { result } = renderHook(() =>
+        useWebSocket({
+          buildUrl: () => '/api/test/ws',
+          onMessage: () => {},
+          onError,
+          reconnect: { delaysMs: [50], jitter: false },
+        }),
+      )
+
+      for (let i = 0; i < 12; i++) {
+        act(() => {
+          instances[instances.length - 1].simulateClose(1006)
+        })
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(60)
+        })
+      }
+
+      expect(instances).toHaveLength(13)
+      expect(result.current.status).not.toBe('failed')
+      expect(onError).not.toHaveBeenCalledWith('failed', expect.anything())
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('startet bei msm:session-restored auch nach 1008-Abbruch oder im Reconnect-Backoff sofort neu', async () => {
+    vi.useFakeTimers()
+    try {
+      const { result } = renderHook(() =>
+        useWebSocket({
+          buildUrl: () => '/api/test/ws',
+          onMessage: () => {},
+          reconnect: { delaysMs: [10_000], jitter: false },
+        }),
+      )
+
+      // 1) Normaler Backoff: msm:session-restored umgeht verbleibende Wartezeit sofort.
+      act(() => {
+        instances[0].simulateClose(1006)
+      })
+      expect(result.current.status).toBe('reconnecting')
+      expect(instances).toHaveLength(1)
+
+      await act(async () => {
+        window.dispatchEvent(new CustomEvent('msm:session-restored'))
+        await vi.advanceTimersByTimeAsync(0)
+      })
+      expect(instances).toHaveLength(2)
+
+      // 2) Harte 1008-Abweisung: nach msm:session-restored wird ebenfalls neu verbunden.
+      act(() => {
+        instances[1].simulateClose(1008)
+      })
+      expect(result.current.status).toBe('failed')
+
+      await act(async () => {
+        window.dispatchEvent(new CustomEvent('msm:session-restored'))
+        await vi.advanceTimersByTimeAsync(0)
+      })
+      expect(instances).toHaveLength(3)
+      expect(result.current.status).toBe('connecting')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

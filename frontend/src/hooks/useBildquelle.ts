@@ -45,7 +45,7 @@ interface Nachfrage {
 }
 
 /** Ein zweiter Anlauf braucht eine neue Adresse; dieselbe hielte der Browser für erledigt. */
-const zweiterAnlauf = (pfad: string) => `${pfad}${pfad.includes('?') ? '&' : '?'}versuch=2`
+const zweiterAnlauf = (pfad: string, nr = 2) => `${pfad}${pfad.includes('?') ? '&' : '?'}versuch=${nr}`
 
 const VORLADE_MAX = 24
 const vorgeladeneAdressen = new Set<string>()
@@ -111,6 +111,31 @@ export function useBildquelle(
   const schluessel = aufgeloest
   const [blob, setBlob] = useState<Blobstand | null>(null)
   const [nachfrage, setNachfrage] = useState<Nachfrage | null>(null)
+  const [neuLaden, setNeuLaden] = useState(0)
+
+  const hatFehlgeschlagen =
+    Boolean(schluessel) &&
+    ((!direkt && blob?.pfad === schluessel && blob.fehlgeschlagen) ||
+      (direkt && nachfrage?.pfad === schluessel && nachfrage.stand === 'fehlt'))
+
+  useEffect(() => {
+    if (!schluessel || !hatFehlgeschlagen || typeof window === 'undefined') return
+    const erneutVersuchen = () => {
+      blobAnfragen.delete(schluessel)
+      vorgeladeneAdressen.delete(schluessel)
+      setNachfrage(null)
+      setBlob((jetzt) => (jetzt?.pfad === schluessel ? { ...jetzt, fehlgeschlagen: false } : jetzt))
+      setNeuLaden((n) => n + 1)
+    }
+    window.addEventListener('online', erneutVersuchen)
+    window.addEventListener('msm:network-online', erneutVersuchen)
+    window.addEventListener('msm:session-restored', erneutVersuchen)
+    return () => {
+      window.removeEventListener('online', erneutVersuchen)
+      window.removeEventListener('msm:network-online', erneutVersuchen)
+      window.removeEventListener('msm:session-restored', erneutVersuchen)
+    }
+  }, [schluessel, hatFehlgeschlagen])
 
   useEffect(() => {
     if (!schluessel || direkt) return
@@ -129,7 +154,7 @@ export function useBildquelle(
       aktiv = false
       if (blobUrl) URL.revokeObjectURL(blobUrl)
     }
-  }, [schluessel, direkt])
+  }, [schluessel, direkt, neuLaden])
 
   const bildFehler = () => {
     if (!schluessel) return
@@ -164,7 +189,7 @@ export function useBildquelle(
     if (stand === 'fehlt') return { quelle: null, fehlgeschlagen: true, bildFehler }
     if (stand === 'fragt') return { quelle: null, fehlgeschlagen: false, bildFehler }
     return {
-      quelle: stand === 'wieder' ? zweiterAnlauf(schluessel) : schluessel,
+      quelle: stand === 'wieder' || neuLaden > 0 ? zweiterAnlauf(schluessel, Math.max(2, neuLaden + 1)) : schluessel,
       fehlgeschlagen: false,
       bildFehler,
     }
