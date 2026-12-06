@@ -143,7 +143,7 @@ export function useBildquelle(
       window.removeEventListener('msm:network-online', erneutVersuchen)
       window.removeEventListener('msm:session-restored', erneutVersuchen)
     }
-  }, [schluessel, hatFehlgeschlagen])
+  }, [schluessel, istSynthetisch, hatFehlgeschlagen])
 
   useEffect(() => {
     if (!schluessel || direkt) return

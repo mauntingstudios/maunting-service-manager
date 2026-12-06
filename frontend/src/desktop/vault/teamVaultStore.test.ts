@@ -1378,4 +1378,52 @@ describe('teamVaultStore', () => {
       useTeamVaultStore.getState().lock()
     }
   })
+
+  it('setzt syncStatus bei Team-Wechsel in loadStatus zurück und lässt alten Sync Team 99 nicht überschreiben', async () => {
+    setzeAngemeldetesKonto(7)
+    const team = await erzeugeTeamSchluessel()
+    try {
+      useTeamVaultStore.setState({
+        teamId: 42,
+        bucketId: team.bucketId,
+        keyVersion: 1,
+        userKey: team.schluessel,
+        isInitialized: true,
+        isUnlocked: true,
+        serverRevision: 0,
+        syncStatus: 'idle',
+        error: null,
+      })
+
+      let resolveTeam42!: (v: { server_revision: number; entries: []; has_more: boolean }) => void
+      vi.mocked(teamsApi.syncVault).mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveTeam42 = resolve
+          }),
+      )
+      const sync42 = useTeamVaultStore.getState().syncWithServer(42)
+      expect(useTeamVaultStore.getState().syncStatus).toBe('syncing')
+
+      vi.mocked(teamsApi.getVaultStatus).mockResolvedValueOnce({
+        is_setup: true,
+        bucket_id: 'c'.repeat(64),
+        key_version: 1,
+        needs_rotation: false,
+        is_owner: true,
+      })
+      await useTeamVaultStore.getState().loadStatus(99)
+      expect(useTeamVaultStore.getState().teamId).toBe(99)
+      expect(useTeamVaultStore.getState().syncStatus).toBe('idle')
+      expect(useTeamVaultStore.getState().isUnlocked).toBe(false)
+
+      resolveTeam42({ server_revision: 12, entries: [], has_more: false })
+      await sync42
+      expect(useTeamVaultStore.getState().teamId).toBe(99)
+      expect(useTeamVaultStore.getState().syncStatus).toBe('idle')
+      expect(useTeamVaultStore.getState().serverRevision).toBe(0)
+    } finally {
+      useTeamVaultStore.getState().lock()
+    }
+  })
 })

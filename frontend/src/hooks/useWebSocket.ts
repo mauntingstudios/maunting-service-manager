@@ -145,11 +145,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketResult {
     rejectedRef.current = false
     reconnectAttemptRef.current = 0
 
-    const clearTimers = () => {
-      if (reconnectTimerRef.current !== null) {
-        window.clearTimeout(reconnectTimerRef.current)
-        reconnectTimerRef.current = null
-      }
+    const clearSocketTimers = () => {
       if (pingTimerRef.current !== null) {
         window.clearInterval(pingTimerRef.current)
         pingTimerRef.current = null
@@ -158,6 +154,14 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketResult {
         window.clearTimeout(stableTimerRef.current)
         stableTimerRef.current = null
       }
+    }
+
+    const clearTimers = () => {
+      if (reconnectTimerRef.current !== null) {
+        window.clearTimeout(reconnectTimerRef.current)
+        reconnectTimerRef.current = null
+      }
+      clearSocketTimers()
     }
 
     const scheduleReconnect = () => {
@@ -184,14 +188,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketResult {
     const openSocket = (epoch: number, protokolle?: string[]) => {
       if (cancelledRef.current || connectEpochRef.current !== epoch) return
       if (wsRef.current) {
-        if (stableTimerRef.current !== null) {
-          window.clearTimeout(stableTimerRef.current)
-          stableTimerRef.current = null
-        }
-        if (pingTimerRef.current !== null) {
-          window.clearInterval(pingTimerRef.current)
-          pingTimerRef.current = null
-        }
+        clearSocketTimers()
         const alt = wsRef.current
         alt.onopen = null
         alt.onmessage = null
@@ -252,14 +249,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketResult {
 
       ws.onclose = (ev) => {
         if (cancelledRef.current || wsRef.current !== ws || connectEpochRef.current !== epoch) return
-        if (stableTimerRef.current !== null) {
-          window.clearTimeout(stableTimerRef.current)
-          stableTimerRef.current = null
-        }
-        if (pingTimerRef.current !== null) {
-          window.clearInterval(pingTimerRef.current)
-          pingTimerRef.current = null
-        }
+        clearSocketTimers()
         // 1008 = policy violation (z. B. Origin nicht erlaubt, Auth fehlt).
         // Bei expliziter Abweisung warten wir, bis die Sitzung wieder steht (msm:session-restored).
         if (ev.code === 1008) {
@@ -274,6 +264,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketResult {
 
     const connect = () => {
       if (cancelledRef.current) return
+      clearSocketTimers()
       const epoch = ++connectEpochRef.current
       setStatusAndNotify('connecting')
       if (!hatNativeSitzung()) {

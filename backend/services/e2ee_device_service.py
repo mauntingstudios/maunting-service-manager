@@ -986,7 +986,7 @@ def vergessen_batch(
             continue
         approver_clean = (approver_id or "").strip()
         unterzeichner = None if approver_clean in ziel_ids else _unterzeichner(db, user, approver_clean)
-        daten = entfernen_daten(user.id, eintrag.device_id, eintrag.public_key_jwk)
+        daten = entfernen_daten(user_id, eintrag.device_id, eintrag.public_key_jwk)
         if (
             unterzeichner is None
             or not signature
@@ -997,7 +997,7 @@ def vergessen_batch(
                 "Ein freigegebenes Geraet entfernt nur ein freigegebenes Geraet."
             )
 
-    halter = _freigegebene_schluesselhalter(db, user.id)
+    halter = _freigegebene_schluesselhalter(db, user_id)
     if halter and halter.issubset(ziel_ids):
         db.rollback()
         raise LetzterSchluesselhalterError(
@@ -1008,7 +1008,7 @@ def vergessen_batch(
     entfernte_ids = [e.device_id for e, _, _ in vorhandene]
     familien = {e.auth_family for e, _, _ in vorhandene if e.auth_family}
     db.query(E2eeAccountKeyVault).filter(
-        E2eeAccountKeyVault.user_id == user.id,
+        E2eeAccountKeyVault.user_id == user_id,
         E2eeAccountKeyVault.device_id.in_(entfernte_ids),
     ).delete(synchronize_session=False)
     for eintrag, _, _ in vorhandene:
@@ -1017,7 +1017,7 @@ def vergessen_batch(
 
     for fam in familien:
         _sperre_sitzung(db, user, fam)
-    _verzeichnis_geaendert(user.id)
+    _verzeichnis_geaendert(user_id)
     return entfernte_ids, nicht_gefunden
 
 

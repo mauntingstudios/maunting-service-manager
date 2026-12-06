@@ -130,6 +130,85 @@ describe('api client', () => {
         window.removeEventListener('msm:network-online', onlineMeldung)
       }
     })
+
+    it('aktualisiert den Netzwerkzustand beim 401-Refresh-Retry in api()', async () => {
+      const offlineMeldung = vi.fn()
+      const onlineMeldung = vi.fn()
+      window.addEventListener('msm:network-offline', offlineMeldung)
+      window.addEventListener('msm:network-online', onlineMeldung)
+      try {
+        fetchSpy.mockReturnValueOnce(mockResponse(200, { ok: true }))
+        await api('/online-seed-401-retry')
+        offlineMeldung.mockClear()
+        onlineMeldung.mockClear()
+
+        fetchSpy
+          .mockReturnValueOnce(mockResponse(401, { detail: 'Unauthorized' }))
+          .mockReturnValueOnce(mockResponse(200, { message: 'refreshed' }))
+          .mockReturnValueOnce(mockResponse(502, { detail: 'Bad Gateway' }))
+
+        await expect(api('/retry-502-after-401')).rejects.toThrow()
+        expect(offlineMeldung).toHaveBeenCalledTimes(1)
+        expect(onlineMeldung).not.toHaveBeenCalled()
+
+        fetchSpy.mockReturnValueOnce(mockResponse(200, { ok: true }))
+        await api('/online-cleanup-401-retry')
+        expect(onlineMeldung).toHaveBeenCalledTimes(1)
+      } finally {
+        window.removeEventListener('msm:network-offline', offlineMeldung)
+        window.removeEventListener('msm:network-online', onlineMeldung)
+      }
+    })
+
+    it('aktualisiert den Netzwerkzustand beim 429-GET-Retry in api()', async () => {
+      vi.useFakeTimers()
+      const offlineMeldung = vi.fn()
+      window.addEventListener('msm:network-offline', offlineMeldung)
+      try {
+        fetchSpy.mockReturnValueOnce(mockResponse(200, { ok: true }))
+        await api('/online-seed-429-retry')
+        offlineMeldung.mockClear()
+
+        fetchSpy
+          .mockReturnValueOnce(mockResponse(429, { detail: 'Slow down' }, { 'Retry-After': '1' }))
+          .mockReturnValueOnce(mockResponse(502, { detail: 'Bad Gateway' }))
+
+        const lauf = api('/retry-502-after-429')
+        const abgefangen = expect(lauf).rejects.toThrow()
+        await vi.advanceTimersByTimeAsync(1_000)
+        await abgefangen
+        expect(offlineMeldung).toHaveBeenCalledTimes(1)
+
+        fetchSpy.mockReturnValueOnce(mockResponse(200, { ok: true }))
+        await api('/online-cleanup-429-retry')
+      } finally {
+        vi.useRealTimers()
+        window.removeEventListener('msm:network-offline', offlineMeldung)
+      }
+    })
+
+    it('aktualisiert den Netzwerkzustand beim 401-Refresh-Retry in apiStream()', async () => {
+      const offlineMeldung = vi.fn()
+      window.addEventListener('msm:network-offline', offlineMeldung)
+      try {
+        fetchSpy.mockReturnValueOnce(mockResponse(200, { ok: true }))
+        await api('/online-seed-stream-401')
+        offlineMeldung.mockClear()
+
+        fetchSpy
+          .mockReturnValueOnce(mockResponse(401, { detail: 'Unauthorized' }))
+          .mockReturnValueOnce(mockResponse(200, { message: 'refreshed' }))
+          .mockReturnValueOnce(mockResponse(502, { detail: 'Bad Gateway' }))
+
+        await expect(apiStream('/events/retry-502', { method: 'GET' })).rejects.toThrow()
+        expect(offlineMeldung).toHaveBeenCalledTimes(1)
+
+        fetchSpy.mockReturnValueOnce(mockResponse(200, { ok: true }))
+        await api('/online-cleanup-stream-401')
+      } finally {
+        window.removeEventListener('msm:network-offline', offlineMeldung)
+      }
+    })
   })
 
   describe('CSRF header', () => {

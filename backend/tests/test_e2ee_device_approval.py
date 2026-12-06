@@ -1307,3 +1307,44 @@ def test_batch_entfernen_laedt_unter_lock_frisch_und_prueft_approver_direkt(db: 
         )
     assert len(e2ee_device_service.geraete(db, user.id)) == 3
 
+
+def test_batch_entfernen_laedt_ziel_promotion_unter_lock_frisch(db: Session, clean_db):
+    """Wird ein wartendes Zielgeraet nach Vorpruefung parallel freigegeben, verlangt vergessen_batch eine Signatur."""
+    from database import SessionLocal
+    from models import UserE2eeDevice
+    import pytest
+
+    user = _konto(db, "batch5")
+    _, fam1 = _sitzung(db, user)
+    _, tel_ecdsa = _ecdsa_paar()
+    _, pend_ecdsa = _ecdsa_paar()
+    e2ee_device_service.veroeffentlichen(db, user, "telefon-0001", RSA_A, "Telefon", tel_ecdsa, familie=fam1)
+    _, fam2 = _sitzung(db, user)
+    e2ee_device_service.veroeffentlichen(db, user, "wartend-0002", RSA_B, "Wartend", pend_ecdsa, familie=fam2)
+
+    # Vorpruefung fuellt Identity Map mit is_approved=False
+    assert e2ee_device_service.eintrag_ist_freigegeben(db, user, "wartend-0002") is False
+    assert e2ee_device_service.entfernen_beleg_gilt(db, user, "wartend-0002", None, None) is True
+
+    # Parallele Session gibt das Zielgeraet frei vor dem Lock in vergessen_batch
+    db2 = SessionLocal()
+    try:
+        ziel = (
+            db2.query(UserE2eeDevice)
+            .filter(UserE2eeDevice.user_id == user.id, UserE2eeDevice.device_id == "wartend-0002")
+            .one()
+        )
+        ziel.is_approved = True
+        db2.commit()
+    finally:
+        db2.close()
+
+    with pytest.raises(e2ee_device_service.GeraeteaenderungAbgelehntError):
+        e2ee_device_service.vergessen_batch(
+            db,
+            user,
+            [("wartend-0002", None, None)],
+            anfrage_familie=fam1,
+        )
+    assert len(e2ee_device_service.geraete(db, user.id)) == 2
+

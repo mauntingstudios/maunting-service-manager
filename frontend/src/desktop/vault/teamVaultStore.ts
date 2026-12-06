@@ -130,6 +130,7 @@ let aktiverTeamSync: {
   teamId: number
   epoche: number
   konto: number | null
+  bucketId: string
   userKey: CryptoKey
   promise: Promise<void>
 } | null = null
@@ -269,8 +270,12 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
       if (res.pending_bucket_id) teamFuerBucketMerken(res.pending_bucket_id, teamId)
       altlastenAufraeumen(teamId)
       const vorher = get()
-      if (vorher.teamId !== teamId && vorher.userKey) {
-        miniaturenFuerSchluesselLeeren(vorher.userKey)
+      if (vorher.teamId !== teamId) {
+        if (vorher.userKey) {
+          miniaturenFuerSchluesselLeeren(vorher.userKey)
+        }
+        aktiverTeamSync = null
+        teamAbgleichNachholen = null
       }
       set((state) => ({
         teamId,
@@ -287,7 +292,18 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
         rotationState: res.rotation_state ?? null,
         pendingBucketId: res.pending_bucket_id ?? null,
         // Wenn das Team wechselt und vorher ein anderer Tresor offen war:
-        ...(state.teamId !== teamId ? { fingerprint: null, anchorConflictFingerprint: null, isUnlocked: false, userKey: null, items: [], serverRevision: 0, needsSlot: false } : {}),
+        ...(state.teamId !== teamId
+          ? {
+              fingerprint: null,
+              anchorConflictFingerprint: null,
+              isUnlocked: false,
+              userKey: null,
+              items: [],
+              serverRevision: 0,
+              syncStatus: 'idle',
+              needsSlot: false,
+            }
+          : {}),
       }))
       return res
     } catch (err: unknown) {
@@ -898,6 +914,7 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
       aktiverTeamSync.teamId === teamId &&
       aktiverTeamSync.epoche === epoche &&
       aktiverTeamSync.konto === konto &&
+      aktiverTeamSync.bucketId === bucketId &&
       aktiverTeamSync.userKey === userKey &&
       syncStatus === 'syncing'
     ) {
@@ -998,7 +1015,7 @@ export const useTeamVaultStore = create<TeamVaultState>((set, get) => ({
         aktiverTeamSync = null
       }
     })
-    aktiverTeamSync = { teamId, epoche, konto, userKey, promise: lauf }
+    aktiverTeamSync = { teamId, epoche, konto, bucketId, userKey, promise: lauf }
     return lauf
   },
 

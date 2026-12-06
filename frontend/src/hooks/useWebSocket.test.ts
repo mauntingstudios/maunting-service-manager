@@ -578,4 +578,66 @@ describe('useWebSocket', () => {
       vi.useRealTimers()
     }
   })
+
+  it('räumt Ping- und Stable-Timer im nativen Modus sofort in connect() ab, noch bevor wsProtokolle() auflöst', async () => {
+    vi.useFakeTimers()
+    let resolveErneut!: () => void
+    let aufruf = 0
+    registriereNativeSitzung({
+      token: () => null,
+      erneuern: () =>
+        new Promise<boolean>((resolve) => {
+          aufruf += 1
+          if (aufruf === 1) {
+            resolve(true)
+            return
+          }
+          resolveErneut = () => resolve(true)
+        }),
+    })
+    try {
+      renderHook(() =>
+        useWebSocket({
+          buildUrl: () => '/api/test/ws',
+          onMessage: vi.fn(),
+          heartbeat: { intervalMs: 1000, payload: '{"type":"ping"}' },
+          reconnect: { stableThresholdMs: 2500 },
+        }),
+      )
+
+      await act(async () => {
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+      expect(instances).toHaveLength(1)
+
+      act(() => {
+        instances[0].simulateOpen()
+      })
+      expect(vi.getTimerCount()).toBe(2)
+
+      // Vorgänger-Socket hängt in CLOSING, online startet neues connect() mit ausstehendem wsProtokolle()
+      act(() => {
+        instances[0].readyState = WebSocket.CLOSING
+        window.dispatchEvent(new Event('online'))
+      })
+
+      expect(vi.getTimerCount()).toBe(0)
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2000)
+      })
+      expect(instances[0].sent).toHaveLength(0)
+      expect(instances).toHaveLength(1)
+
+      await act(async () => {
+        resolveErneut()
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+      expect(instances).toHaveLength(2)
+    } finally {
+      registriereNativeSitzung(null)
+      vi.useRealTimers()
+    }
+  })
 })
