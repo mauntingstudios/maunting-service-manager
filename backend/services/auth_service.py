@@ -205,6 +205,21 @@ class AuthService:
         return db.query(RefreshToken).filter(RefreshToken.token_hash == token_hash).first()
 
     @staticmethod
+    def find_used_refresh_token(db: Session, plain_token: str) -> RefreshToken | None:
+        """Findet ein benutztes, noch nicht widerrufenes und nicht abgelaufenes Refresh-Token ohne Zeitlimit."""
+        token_hash = AuthService._hash_token(plain_token)
+        return (
+            db.query(RefreshToken)
+            .filter(
+                RefreshToken.token_hash == token_hash,
+                RefreshToken.revoked_at.is_(None),
+                RefreshToken.used_at.isnot(None),
+                RefreshToken.expires_at > datetime.now(timezone.utc),
+            )
+            .first()
+        )
+
+    @staticmethod
     def rotieren(db: Session, rt: RefreshToken, nachfolger: str) -> bool:
         """Verbraucht ``rt`` und legt ``nachfolger`` in einer Transaktion an.
 

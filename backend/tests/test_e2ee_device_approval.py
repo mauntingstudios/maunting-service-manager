@@ -1074,3 +1074,101 @@ def test_eigenes_geraet_entfernt_sich_nicht(client: TestClient, db: Session, cle
     assert antwort.status_code == 403
     assert "selbst" in antwort.json()["detail"]
     assert [g["device_id"] for g in e2ee_device_service.geraete(db, user.id)] == ["einziges-0001"]
+
+
+def test_mehrere_geraete_per_batch_entfernen(client: TestClient, db: Session, clean_db):
+    """Mehrere E2EE-Geraete werden mit einer einzigen Bestaetigung gemeinsam entfernt."""
+    user = _konto(db, "batch1")
+    user.password_hash = AuthService.hash_password("richtig-genug-batch-1")
+    db.commit()
+
+    kopf, fam1 = _sitzung(db, user)
+    tel_priv, tel_ecdsa = _ecdsa_paar()
+    _, lap_ecdsa = _ecdsa_paar()
+    _, tab_ecdsa = _ecdsa_paar()
+    e2ee_device_service.veroeffentlichen(db, user, "telefon-0001", RSA_A, "Telefon", tel_ecdsa, familie=fam1)
+    _, fam2 = _sitzung(db, user)
+    e2ee_device_service.veroeffentlichen(db, user, "laptop-00002", RSA_B, "Laptop", lap_ecdsa, familie=fam2)
+    _, fam3 = _sitzung(db, user)
+    e2ee_device_service.veroeffentlichen(db, user, "tablet-00003", _rsa_jwk("C"), "Tablet", tab_ecdsa, familie=fam3)
+    assert e2ee_device_service.bestaetigen(
+        db, user, "laptop-00002", "telefon-0001", _freigabe(tel_priv, user.id, "laptop-00002", RSA_B, lap_ecdsa)
+    )
+
+    antwort = client.post(
+        "/api/social/e2ee/devices/self/remove-batch",
+        headers=kopf,
+        json={
+            "devices": [
+                {
+                    "device_id": "laptop-00002",
+                    "approver_device_id": "telefon-0001",
+                    "signature": _entfernen(tel_priv, user.id, "laptop-00002", RSA_B),
+                },
+                {
+                    "device_id": "tablet-00003",
+                },
+            ],
+            "password": "richtig-genug-batch-1",
+        },
+    )
+    assert antwort.status_code == 200, antwort.text
+    assert set(antwort.json()["removed"]) == {"laptop-00002", "tablet-00003"}
+    assert [g["device_id"] for g in e2ee_device_service.geraete(db, user.id)] == ["telefon-0001"]
+
+
+def test_batch_entfernen_schuetzt_eigenes_geraet_und_schluesselhalter(client: TestClient, db: Session, clean_db):
+    """Batch-Entfernen lehnt eigenes Geraet (403) und Entzug aller Schluesselhalter (409) geschlossen ab."""
+    from models import E2eeAccountKeyVault
+
+    user = _konto(db, "batch2")
+    user.password_hash = AuthService.hash_password("richtig-genug-batch-2")
+    db.commit()
+
+    kopf, fam1 = _sitzung(db, user)
+    tel_priv, tel_ecdsa = _ecdsa_paar()
+    _, lap_ecdsa = _ecdsa_paar()
+    e2ee_device_service.veroeffentlichen(db, user, "telefon-0001", RSA_A, "Telefon", tel_ecdsa, familie=fam1)
+    _, fam2 = _sitzung(db, user)
+    e2ee_device_service.veroeffentlichen(db, user, "laptop-00002", RSA_B, "Laptop", lap_ecdsa, familie=fam2)
+    assert e2ee_device_service.bestaetigen(
+        db, user, "laptop-00002", "telefon-0001", _freigabe(tel_priv, user.id, "laptop-00002", RSA_B, lap_ecdsa)
+    )
+
+    # Nur Laptop haelt den Kontoschluessel -> darf nicht komplett entfernt werden
+    db.add(E2eeAccountKeyVault(user_id=user.id, device_id="laptop-00002", encrypted_bundle="sv:v1:blob"))
+    db.commit()
+
+    selbst = client.post(
+        "/api/social/e2ee/devices/self/remove-batch",
+        headers=kopf,
+        json={
+            "devices": [
+                {"device_id": "telefon-0001"},
+                {
+                    "device_id": "laptop-00002",
+                    "approver_device_id": "telefon-0001",
+                    "signature": _entfernen(tel_priv, user.id, "laptop-00002", RSA_B),
+                },
+            ],
+            "password": "richtig-genug-batch-2",
+        },
+    )
+    assert selbst.status_code == 403
+
+    letzter = client.post(
+        "/api/social/e2ee/devices/self/remove-batch",
+        headers=kopf,
+        json={
+            "devices": [
+                {
+                    "device_id": "laptop-00002",
+                    "approver_device_id": "telefon-0001",
+                    "signature": _entfernen(tel_priv, user.id, "laptop-00002", RSA_B),
+                },
+            ],
+            "password": "richtig-genug-batch-2",
+        },
+    )
+    assert letzter.status_code == 409
+    assert len(e2ee_device_service.geraete(db, user.id)) == 2

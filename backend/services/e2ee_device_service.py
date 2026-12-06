@@ -767,6 +767,41 @@ def entfernen_hindernis(
     return None
 
 
+def entfernen_batch_hindernis(
+    db: Session,
+    user: User,
+    device_ids: list[str],
+    anfrage_familie: str | None = None,
+) -> tuple[str | None, list[str], list[str]]:
+    """Prueft vor dem Nachweis alle Zielgeraete gemeinsam auf Selbst- oder Komplett-Ausschluss."""
+    vorhandene: list[UserE2eeDevice] = []
+    nicht_gefunden: list[str] = []
+    for raw_id in device_ids:
+        tid = (raw_id or "").strip()
+        if not tid:
+            continue
+        eintrag = _geraet(db, user.id, tid)
+        if eintrag is None:
+            nicht_gefunden.append(tid)
+        else:
+            vorhandene.append(eintrag)
+
+    if not vorhandene:
+        return "nicht_gefunden", [], nicht_gefunden
+
+    vorhandene_ids = [e.device_id for e in vorhandene]
+    for eintrag in vorhandene:
+        if _ist_eigenes_geraet(eintrag, anfrage_familie):
+            return "selbst", vorhandene_ids, nicht_gefunden
+
+    halter = _freigegebene_schluesselhalter(db, user.id)
+    ziel_menge = set(vorhandene_ids)
+    if halter and halter.issubset(ziel_menge):
+        return "letzter_schluesselhalter", vorhandene_ids, nicht_gefunden
+
+    return None, vorhandene_ids, nicht_gefunden
+
+
 def entfernen_beleg_gilt(
     db: Session,
     user: User,
