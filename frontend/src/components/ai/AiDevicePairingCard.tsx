@@ -91,7 +91,7 @@ export function AiDevicePairingCard() {
 
   const laden = () => {
     api<Geraet[]>('/auth/devices')
-      .then(setGeraete)
+      .then((res) => setGeraete(Array.isArray(res) ? res : []))
       .catch(() => setGeraete([]))
   }
 
