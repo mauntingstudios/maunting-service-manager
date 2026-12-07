@@ -623,6 +623,8 @@ async function bucketNeuMelden(): Promise<void> {
   })
 }
 
+let aktiverSync: Promise<void> | null = null
+
 export const useVaultStore = create<VaultState>((set, get) => {
   runBiometricsMigration()
 
@@ -2414,15 +2416,19 @@ export const useVaultStore = create<VaultState>((set, get) => {
   markUsed: (id: string) => get().aendern(id, { lastUsedAt: Date.now() }),
 
   syncWithServer: async () => {
+    if (aktiverSync && get().syncStatus === 'syncing') {
+      return aktiverSync
+    }
     const { userKey, bucketId, bucketAuthToken, syncStatus } = get()
     if (!userKey || !bucketId || syncStatus === 'syncing') return
 
     set({ syncStatus: 'syncing' })
 
-    // Hat der Server uns abgewiesen, bleibt das ein Auth-Fehler — auch wenn der
-    // anschließende Registrierungsversuch am Netz scheitert. „offline" wäre hier
-    // die falsche Auskunft: erreichbar war er ja.
-    let blindAbgewiesen = false
+    const lauf = (async () => {
+      // Hat der Server uns abgewiesen, bleibt das ein Auth-Fehler — auch wenn der
+      // anschließende Registrierungsversuch am Netz scheitert. „offline" wäre hier
+      // die falsche Auskunft: erreichbar war er ja.
+      let blindAbgewiesen = false
 
     const senden = async (
       mutations: VaultSyncPayload['mutations'],
@@ -2684,6 +2690,13 @@ export const useVaultStore = create<VaultState>((set, get) => {
         blindAbgewiesen || (err instanceof SanitizedApiError && (err.status === 401 || err.status === 426))
       set({ syncStatus: isAuthError ? 'error' : 'offline' })
     }
+    })().finally(() => {
+      if (aktiverSync === lauf) {
+        aktiverSync = null
+      }
+    })
+    aktiverSync = lauf
+    return lauf
   },
 
   saveHint: async (hint: string) => {
@@ -2790,10 +2803,13 @@ let abgleichNachholen = false
  * Entsperren oder Speichern hinaus. Nach einem Fehler (abgewiesen, App zu alt)
  * nicht von selbst: das klärt der Sync-Knopf.
  */
-export function abgleichAnstossen(anlass: 'netz' | 'vordergrund'): void {
-  const { userKey, bucketId, syncStatus, lastSyncTime } = useVaultStore.getState()
-  if (!userKey || !bucketId || syncStatus === 'error') return
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) return
+export function abgleichAnstossen(anlass: 'netz' | 'vordergrund' | 'sitzung'): void {
+  const { userKey, bucketId, syncStatus, lastSyncTime, zurueckgesetzt } = useVaultStore.getState()
+  if (!userKey || !bucketId || zurueckgesetzt) return
+  if (syncStatus === 'error') {
+    if (anlass !== 'sitzung') return
+    useVaultStore.setState({ syncStatus: 'offline' })
+  }
   if (syncStatus === 'syncing') {
     // Der laufende Abgleich kann noch am alten, toten Netz scheitern.
     abgleichNachholen = true
@@ -2807,7 +2823,25 @@ export function abgleichAnstossen(anlass: 'netz' | 'vordergrund'): void {
   void useVaultStore.getState().syncWithServer()
 }
 
+let offlineWiederholungTimer: ReturnType<typeof setInterval> | null = null
+const OFFLINE_WIEDERHOLUNG_MS = 20_000
+
+function offlineWiederholungSteuern(): void {
+  if (typeof window === 'undefined') return
+  const { isUnlocked, userKey, bucketId, syncStatus, zurueckgesetzt } = useVaultStore.getState()
+  const sollLaufen = isUnlocked && Boolean(userKey) && Boolean(bucketId) && syncStatus === 'offline' && !zurueckgesetzt
+  if (sollLaufen && offlineWiederholungTimer === null) {
+    offlineWiederholungTimer = setInterval(() => {
+      abgleichAnstossen('netz')
+    }, OFFLINE_WIEDERHOLUNG_MS)
+  } else if (!sollLaufen && offlineWiederholungTimer !== null) {
+    clearInterval(offlineWiederholungTimer)
+    offlineWiederholungTimer = null
+  }
+}
+
 useVaultStore.subscribe((jetzt, vorher) => {
+  offlineWiederholungSteuern()
   if (!abgleichNachholen || vorher.syncStatus !== 'syncing' || jetzt.syncStatus === 'syncing') return
   abgleichNachholen = false
   abgleichAnstossen('netz')
@@ -2815,11 +2849,17 @@ useVaultStore.subscribe((jetzt, vorher) => {
 
 registerSessionCleanup(() => {
   sitzungsEpoche += 1
+  if (offlineWiederholungTimer !== null) {
+    clearInterval(offlineWiederholungTimer)
+    offlineWiederholungTimer = null
+  }
   useVaultStore.getState().lock()
 })
 
 if (typeof window !== 'undefined') {
   window.addEventListener('online', () => abgleichAnstossen('netz'))
+  window.addEventListener('msm:network-online', () => abgleichAnstossen('netz'))
+  window.addEventListener('msm:session-restored', () => abgleichAnstossen('sitzung'))
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') abgleichAnstossen('vordergrund')
   })

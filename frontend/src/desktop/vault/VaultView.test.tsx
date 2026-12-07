@@ -13,6 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { zurueckStapelLeeren } from '@maunting/ui'
 
 import i18n from '@/i18n'
+import * as transport from '@/desktop/transport'
 import { VaultView, restTageImPapierkorb } from './VaultView'
 import { extractMedienIdAusUri, useTresorOeffnenAnfrage } from './tresorOeffnenAnfrage'
 import { useKameraSicherung } from './kameraSicherung'
@@ -21,6 +22,7 @@ import { useConfirmStore } from '@/stores/confirmStore'
 import { useToastStore } from '@/stores/toastStore'
 import { quelleVon } from './TresorGalerie'
 import { useVaultStore } from './vaultStore'
+import { useTeamVaultStore } from './teamVaultStore'
 import { type VaultItem } from './vaultEintrag'
 import { usePromptStore } from '@/stores/promptStore'
 
@@ -761,5 +763,106 @@ describe('VaultView: Direktes Öffnen & Kamera-Vorschau', () => {
     expect(suchKnopf).toHaveAttribute('aria-expanded', 'false')
     fireEvent.click(suchKnopf)
     expect(screen.getByRole('button', { name: i18n.t('mss.vault.dashboard.sucheSchliessen') })).toHaveAttribute('aria-expanded', 'true')
+  })
+
+  it('stellt beim Klick auf Erneut-versuchen zuerst die native Sitzung über sitzungNeuVerbinden wieder her', async () => {
+    ;(window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {}
+    const syncSpy = vi.fn(async () => undefined)
+    const reconnectSpy = vi.spyOn(transport, 'sitzungNeuVerbinden').mockResolvedValue(true)
+    useVaultStore.setState({
+      syncStatus: 'offline',
+      syncWithServer: syncSpy,
+    })
+
+    try {
+      render(<VaultView />)
+      const retryBtn = screen.getByRole('button', { name: i18n.t('common.retry') })
+      await act(async () => {
+        fireEvent.click(retryBtn)
+      })
+      expect(reconnectSpy).toHaveBeenCalledTimes(1)
+      expect(syncSpy).toHaveBeenCalledTimes(1)
+    } finally {
+      delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__
+      reconnectSpy.mockRestore()
+    }
+  })
+
+  it('setzt beim Klick auf Erneut-versuchen im Fehlerzustand (abgelehnt) den Abgleich fort und meldet bei anhaltendem Ausfall eine Rückmeldung', async () => {
+    useToastStore.setState({ toasts: [] })
+    const syncSpy = vi.fn(async () => {
+      useVaultStore.setState({ syncStatus: 'offline' })
+    })
+    useVaultStore.setState({
+      syncStatus: 'error',
+      zurueckgesetzt: false,
+      syncWithServer: syncSpy,
+    })
+
+    render(<VaultView />)
+    const retryBtn = screen.getByRole('button', { name: i18n.t('common.retry') })
+    await act(async () => {
+      fireEvent.click(retryBtn)
+    })
+
+    expect(syncSpy).toHaveBeenCalledTimes(1)
+    expect(useToastStore.getState().toasts.some((toast) => toast.message === i18n.t('mss.vault.offlineHinweis'))).toBe(true)
+  })
+
+  it('zeigt auch im Team-Tresor bei anhaltendem Offline- oder Fehlerzustand nach manuellem Retry ein Toast', async () => {
+    useToastStore.setState({ toasts: [] })
+    const originalTeamSync = useTeamVaultStore.getState().syncWithServer
+    const teamSyncSpy = vi.fn(async () => {
+      useTeamVaultStore.setState({ syncStatus: 'offline' })
+    })
+    try {
+      useTeamVaultStore.setState({
+        teamId: 42,
+        bucketId: 'b'.repeat(64),
+        isInitialized: true,
+        isUnlocked: true,
+        isUnlocking: false,
+        isOwner: true,
+        canAccessVault: true,
+        syncStatus: 'offline',
+        error: null,
+        items: [],
+        syncWithServer: teamSyncSpy,
+      })
+
+      render(
+        <VaultView
+          mode="team"
+          team={{
+            id: 42,
+            name: 'Team Test',
+            is_personal: false,
+            owner_user_id: 1,
+            is_owner: true,
+            can_manage_skills: true,
+            can_manage_memory: true,
+            member_count: 2,
+            created_at: '2026-10-31T00:00:00Z',
+            members: [],
+            servers: [],
+            invitations: [],
+          }}
+        />,
+      )
+      const retryBtn = screen.getByRole('button', { name: i18n.t('common.retry') })
+      await act(async () => {
+        fireEvent.click(retryBtn)
+      })
+
+      expect(teamSyncSpy).toHaveBeenCalledWith(42)
+      expect(useToastStore.getState().toasts.some((toast) => toast.message === i18n.t('mss.vault.offlineHinweis'))).toBe(true)
+    } finally {
+      useTeamVaultStore.setState({
+        teamId: null,
+        isUnlocked: false,
+        syncStatus: 'idle',
+        syncWithServer: originalTeamSync,
+      })
+    }
   })
 })

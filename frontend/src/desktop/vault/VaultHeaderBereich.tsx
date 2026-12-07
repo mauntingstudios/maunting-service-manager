@@ -32,6 +32,7 @@ export interface VaultHeaderBereichProps {
   onSearchQueryChange: (q: string) => void
   onNewEntry: () => void
   syncStatus: string
+  isReconnecting?: boolean
   onSyncWithServer: () => Promise<void>
   showRotationPreparedBanner: boolean
   showRotationNeededBanner?: boolean
@@ -69,6 +70,7 @@ export function VaultHeaderBereich({
   onSearchQueryChange,
   onNewEntry,
   syncStatus,
+  isReconnecting = false,
   onSyncWithServer,
   showRotationPreparedBanner,
   showRotationNeededBanner = false,
@@ -159,11 +161,11 @@ export function VaultHeaderBereich({
             size="icon"
             variant="ghost"
             onClick={() => void onSyncWithServer()}
-            disabled={syncStatus === 'syncing'}
+            disabled={syncStatus === 'syncing' || isReconnecting}
             aria-label={t('mss.vault.abgleichen')}
             className="text-on-surface-variant hover:text-on-surface"
           >
-            <RefreshCw className={`h-3.5 w-3.5 ${syncStatus === 'syncing' ? 'animate-spin' : ''}`} aria-hidden="true" />
+            <RefreshCw className={`h-3.5 w-3.5 ${syncStatus === 'syncing' || isReconnecting ? 'animate-spin' : ''}`} aria-hidden="true" />
           </Button>
         </div>
       </div>
@@ -211,7 +213,16 @@ export function VaultHeaderBereich({
         >
           {syncStatus === 'error' ? <ShieldAlert className="h-3.5 w-3.5 shrink-0" /> : <WifiOff className="h-3.5 w-3.5 shrink-0" />}
           <span className="min-w-0 flex-1">{t(syncStatus === 'error' ? 'mss.vault.abgleichAbgelehnt' : 'mss.vault.offlineHinweis')}</span>
-          <Button fingerziel type="button" variant="ghost" size="sm" onClick={() => void onSyncWithServer()} className="shrink-0">
+          <Button
+            fingerziel
+            type="button"
+            variant="ghost"
+            size="sm"
+            disabled={isReconnecting}
+            onClick={() => void onSyncWithServer()}
+            className="shrink-0"
+          >
+            <RefreshCw className={`mr-1.5 h-3.5 w-3.5 ${isReconnecting ? 'animate-spin' : ''}`} aria-hidden="true" />
             {t('common.retry')}
           </Button>
         </div>

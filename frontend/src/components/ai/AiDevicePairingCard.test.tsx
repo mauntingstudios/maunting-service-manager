@@ -8,7 +8,7 @@
  * auf Bestätigung; bei mehr als einem Gerät gar nicht.
  */
 
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import i18n from '@/i18n'
@@ -16,23 +16,40 @@ import { useToastStore } from '@/stores/toastStore'
 
 const CODE = 'ABCD-EFGH-JKLM'
 
-const { lage, uebergabe, entzogen, ausDerZustellung, freigegeben } = vi.hoisted(() => ({
+const { lage, uebergabe, entzogen, batchEntzogen, confirmMock, ausDerZustellung, freigegeben } = vi.hoisted(() => ({
   /** Was der Status-Endpunkt gerade antwortet. */
-  lage: { status: null as Record<string, unknown> | null },
+  lage: {
+    status: null as Record<string, unknown> | null,
+    geraete: [] as Record<string, unknown>[],
+    batchRevoked: null as string[] | null,
+  },
   uebergabe: vi.fn(async () => true),
   /** Die Familien, deren Anmeldung widerrufen wurde. */
   entzogen: [] as string[],
+  batchEntzogen: [] as string[][],
+  confirmMock: vi.fn(async () => true),
   ausDerZustellung: vi.fn(async (_geraet: { device_id: string }) => undefined),
   freigegeben: vi.fn(async (_geraet: { device_id: string }) => ({ schluesselOffen: false })),
 }))
 
+vi.mock('@/stores/confirmStore', () => ({
+  confirm: confirmMock,
+}))
+
 vi.mock('@/api/client', () => ({
-  api: vi.fn(async (pfad: string, opt?: { method?: string }) => {
-    if (pfad === '/auth/devices') return []
+  api: vi.fn(async (pfad: string, opt?: { method?: string; body?: string }) => {
+    if (pfad === '/auth/devices') return lage.geraete
     if (pfad === '/auth/devices/pairing' && opt?.method === 'POST') {
       return { code: CODE, qr_data_uri: null }
     }
     if (pfad.endsWith('/status')) return lage.status
+    if (pfad === '/auth/devices/revoke-batch' && opt?.method === 'POST') {
+      const parsed = JSON.parse(opt.body || '{}') as { families?: string[] }
+      const fams = parsed.families ?? []
+      batchEntzogen.push(fams)
+      const revoked = lage.batchRevoked ?? fams
+      return { revoked, not_found: fams.filter((f) => !revoked.includes(f)) }
+    }
     if (pfad.startsWith('/auth/devices/') && opt?.method === 'DELETE') {
       entzogen.push(decodeURIComponent(pfad.slice('/auth/devices/'.length)))
       return { message: 'Gerät entkoppelt' }
@@ -321,5 +338,124 @@ describe('AiDevicePairingCard — nur eingerichtete Faktoren', () => {
 
     fireEvent.click(screen.getByRole('button', { name: i18n.t('ai.profile.deviceRemove') }))
     await waitFor(() => expect(entzogen).toContain('fam-tot'))
+  })
+
+  it('entkoppelt mehrere Geräte auf einmal über die einheitliche Mehrfachauswahl', async () => {
+    batchEntzogen.length = 0
+    confirmMock.mockResolvedValueOnce(true)
+    lage.geraete = [
+      {
+        family: 'fam-pc',
+        label: 'Arbeitsrechner',
+        paired_at: '2026-10-01T10:00:00Z',
+        is_active: true,
+        is_revoked: false,
+      },
+      {
+        family: 'fam-pontis',
+        label: 'Pontis Browser',
+        paired_at: '2026-10-02T10:00:00Z',
+        is_active: false,
+        is_revoked: false,
+      },
+    ]
+
+    try {
+      render(<AiDevicePairingCard />)
+
+      expect(await screen.findByText('Arbeitsrechner')).toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: i18n.t('ai.profile.devicesSelect') }))
+
+      const kopfLeiste = screen.getAllByRole('toolbar')[0]
+      fireEvent.click(within(kopfLeiste).getByRole('button', { name: i18n.t('ai.profile.devicesSelectAll') }))
+      expect(within(kopfLeiste).getByText('2 ausgewählt')).toBeInTheDocument()
+
+      fireEvent.click(
+        within(kopfLeiste).getByRole('button', { name: i18n.t('ai.profile.devicesRevokeSelected') }),
+      )
+
+      await waitFor(() => expect(batchEntzogen).toEqual([['fam-pc', 'fam-pontis']]))
+      expect(confirmMock).toHaveBeenCalledTimes(1)
+    } finally {
+      lage.geraete = []
+    }
+  })
+
+  it('entkoppelt nichts, wenn der Bestätigungsdialog im Batch abgebrochen wird', async () => {
+    batchEntzogen.length = 0
+    confirmMock.mockResolvedValueOnce(false)
+    lage.geraete = [
+      { family: 'fam-1', label: 'Gerät A', paired_at: '2026-10-01T10:00:00Z', is_active: true },
+      { family: 'fam-2', label: 'Gerät B', paired_at: '2026-10-02T10:00:00Z', is_active: true },
+    ]
+
+    try {
+      render(<AiDevicePairingCard />)
+      await screen.findByText('Gerät A')
+      fireEvent.click(screen.getByRole('button', { name: i18n.t('ai.profile.devicesSelect') }))
+      fireEvent.click(screen.getByLabelText('Gerät A auswählen'))
+      fireEvent.click(
+        within(screen.getAllByRole('toolbar')[0]).getByRole('button', {
+          name: i18n.t('ai.profile.devicesRevokeSelected'),
+        }),
+      )
+
+      await waitFor(() => expect(confirmMock).toHaveBeenCalled())
+      expect(batchEntzogen).toEqual([])
+    } finally {
+      lage.geraete = []
+    }
+  })
+
+  it('nutzt Singular bei 1 Gerät und meldet Info-Toast, wenn nichts mehr zu entkoppeln war', async () => {
+    useToastStore.setState({ toasts: [] })
+    confirmMock.mockResolvedValue(true)
+    lage.geraete = [
+      { family: 'fam-1', label: 'Einzelgerät', paired_at: '2026-10-01T10:00:00Z', is_active: true },
+      { family: 'fam-2', label: 'Zweitgerät', paired_at: '2026-10-02T10:00:00Z', is_active: true },
+    ]
+
+    try {
+      render(<AiDevicePairingCard />)
+      await screen.findByText('Einzelgerät')
+      fireEvent.click(screen.getByRole('button', { name: i18n.t('ai.profile.devicesSelect') }))
+      fireEvent.click(screen.getByLabelText('Einzelgerät auswählen'))
+      fireEvent.click(
+        within(screen.getAllByRole('toolbar')[0]).getByRole('button', {
+          name: i18n.t('ai.profile.devicesRevokeSelected'),
+        }),
+      )
+
+      await waitFor(() =>
+        expect(confirmMock).toHaveBeenCalledWith(
+          expect.objectContaining({
+            title: '1 Gerät entkoppeln?',
+            message: 'Das gewählte Gerät wird sofort abgemeldet und verliert den Zugang.',
+          }),
+        ),
+      )
+      await waitFor(() =>
+        expect(useToastStore.getState().toasts.some((item) => item.message === '1 Gerät entkoppelt.')).toBe(true),
+      )
+
+      // Fall revoked: [] -> Info-Toast statt falscher Erfolgszahl
+      useToastStore.setState({ toasts: [] })
+      lage.batchRevoked = []
+      fireEvent.click(screen.getByRole('button', { name: i18n.t('ai.profile.devicesSelect') }))
+      fireEvent.click(screen.getByLabelText('Einzelgerät auswählen'))
+      fireEvent.click(
+        within(screen.getAllByRole('toolbar')[0]).getByRole('button', {
+          name: i18n.t('ai.profile.devicesRevokeSelected'),
+        }),
+      )
+      await waitFor(() =>
+        expect(
+          useToastStore.getState().toasts.some((item) => item.message === i18n.t('ai.profile.devicesRevokedBatchNone')),
+        ).toBe(true),
+      )
+    } finally {
+      lage.geraete = []
+      lage.batchRevoked = null
+    }
   })
 })

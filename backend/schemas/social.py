@@ -790,6 +790,23 @@ class E2eeDeviceRemoveRequest(BaseModel):
     passkey: Zweitnachweis | None = None
 
 
+class E2eeDeviceBatchTarget(BaseModel):
+    """Einzelnes Zielgeraet fuer die Mehrfachentfernung."""
+
+    device_id: str = Field(..., min_length=8, max_length=64)
+    approver_device_id: str = Field(default="", max_length=64)
+    signature: str = Field(default="", max_length=256)
+
+
+class E2eeDeviceBatchRemoveRequest(BaseModel):
+    """Entfernen mehrerer E2EE-Geraete in einem Schritt mit gemeinsamem Nachweis."""
+
+    devices: list[E2eeDeviceBatchTarget] = Field(..., min_length=1, max_length=100)
+    password: str | None = Field(default=None, max_length=512)
+    otp_code: str | None = Field(default=None, max_length=32)
+    passkey: Zweitnachweis | None = None
+
+
 class E2eeDeviceResetRequest(BaseModel):
     """Alle Geraete verloren: Neustart des Geraeteverzeichnisses.
 
