@@ -157,6 +157,7 @@ export function SuchEingabeLeiste({
     >
       <div
         ref={huelleRef}
+        data-season-focus=""
         className={`relative flex w-full items-start border transition-[border-color,background-color,box-shadow] duration-200 focus-within:border-primary/40 focus-within:ring-1 focus-within:ring-primary/10 overflow-hidden ${shellKlassen} ${
           istMehrzeilig ? 'rounded-2xl' : 'rounded-full'
         }`}
@@ -254,6 +255,7 @@ export function SuchEingabeLeiste({
           />
           <button
             type="submit"
+            data-season-submit=""
             aria-label={t('browser.start.suchen')}
             className="flex h-8 w-8 items-center justify-center rounded-full bg-primary text-on-primary shadow-sm transition-all hover:bg-primary/90 active:scale-95 [@media(pointer:coarse)]:h-10 [@media(pointer:coarse)]:w-10"
           >

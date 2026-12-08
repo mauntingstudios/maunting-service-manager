@@ -94,7 +94,7 @@
   .msm-input {
     @apply w-full rounded-control border border-outline-variant/75 bg-surface-container-low/70
            font-body-md text-sm text-on-surface placeholder-on-surface-variant
-           transition-[border-color,background-color,box-shadow] duration-200
+           outline-none transition-[border-color,background-color,box-shadow] duration-200
            focus:border-primary/60 focus:bg-surface-container-low focus:ring-2 focus:ring-primary/15;
     padding: 0.625rem 0.875rem;
   }
