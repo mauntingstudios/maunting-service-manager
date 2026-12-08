@@ -546,7 +546,7 @@ function TabReiter({ tab, aktiv, index: _index, onHoverZieh, onDropTab }: TabRei
     <div
       role="tab"
       aria-selected={aktiv}
-      data-msb-tab={aktiv ? 'aktiv' : undefined}
+      data-msb-tab={aktiv ? 'aktiv' : 'inaktiv'}
       tabIndex={aktiv ? 0 : -1}
       draggable
       onDragStart={dragStart}
@@ -981,7 +981,7 @@ export function Kopfleiste() {
             className="mb-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg hover:bg-surface-container-high transition-colors"
             aria-label={t('browser.start.titel')}
           >
-            <img src="/msp.png" alt="" className="msb-logo h-5 w-5 pointer-events-none" />
+            <SaisonLogo art="pontis" standardSrc="/msp.png" alt="" className="msb-logo h-5 w-5 pointer-events-none" />
           </button>
           <WorkspaceKopfDropdown />
           {kannScrollenLinks && (
