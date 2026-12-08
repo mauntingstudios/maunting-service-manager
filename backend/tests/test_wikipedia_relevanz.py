@@ -270,15 +270,19 @@ def test_searxng_infobox_mit_passender_entitaet_bleibt(monkeypatch: pytest.Monke
 
 
 def test_gta_6_release_modifier_findet_grand_theft_auto_vi(monkeypatch: pytest.MonkeyPatch) -> None:
-    assert dienst.extrahiere_wissens_begriff("GTA 6 Release") == "GTA 6"
-    assert dienst.extrahiere_wissens_begriff("GTA 6 PC Release 2026") == "GTA 6"
-    assert dienst.extrahiere_wissens_begriff("NVIDIA Aktienkurs") == "NVIDIA"
-    assert dienst.extrahiere_wissens_begriff("Test") == "Test"
+    # Ohne starre Suffix-Wortlisten bleibt der bereinigte Text erhalten, während
+    # Wikipedia über Kandidatensuche und sprachneutrale Titel-in-Anfrage-Prüfung auflöst.
+    assert dienst.extrahiere_wissens_begriff("  „GTA 6 Release?!“  ") == "GTA 6 Release"
+    assert dienst.extrahiere_wissens_begriff("Test?") == "Test"
+    assert dienst._wiki_titel_passt("GTA 6 PC Release 2026", "Grand Theft Auto VI") is True
+    assert dienst._wiki_titel_passt("Wie koche ich Gulasch?", "Gulasch") is True
+    assert dienst._wiki_titel_passt("Wann kommt GTA 6?", "GTA") is False
 
     _einbauen(
         monkeypatch,
         Client(
-            titel={"GTA 6": _seite("Grand Theft Auto VI", aliase=("GTA 6",))},
+            titel={"GTA 6 Release": _seite("GTA 6 Release") if False else None},
+            kandidaten={"GTA 6 Release": [_kandidat("Grand Theft Auto VI", "Action-Adventure-Videospiel")]},
             summaries={"Grand Theft Auto VI": _summary("Grand Theft Auto VI", "Action-Adventure-Videospiel")},
             wikitext=(
                 "{{Infobox Computer- und Videospiel\n"

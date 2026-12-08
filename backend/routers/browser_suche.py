@@ -46,7 +46,7 @@ class SucheAnfrage(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     q: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
-    seite: StrictInt = Field(default=1, ge=1, le=20)
+    seite: StrictInt = Field(default=1, ge=1)
     sicher: StrictBool = False
     sprache: Annotated[str, StringConstraints(pattern=r"^[a-z]{2}(-[A-Z]{2})?$")] | None = None
     kategorie: Literal["general", "images", "videos", "news"] | None = None
@@ -68,9 +68,9 @@ class WissenAnfrage(BaseModel):
 
 class SuchTrefferInhalt(BaseModel):
     model_config = ConfigDict(extra="ignore")
-    index: StrictInt = Field(default=1, ge=1, le=50)
+    index: StrictInt = Field(default=1, ge=1)
     titel: Annotated[str, StringConstraints(strip_whitespace=True, max_length=500)] = ""
-    url: Annotated[str, StringConstraints(strip_whitespace=True, max_length=2000)] = ""
+    url: Annotated[str, StringConstraints(strip_whitespace=True, max_length=2048)] = ""
     inhalt: Annotated[str, StringConstraints(strip_whitespace=True, max_length=8000)] = ""
     volltext: Annotated[str, StringConstraints(strip_whitespace=True, max_length=12000)] = ""
 
@@ -84,9 +84,11 @@ class SuchVerlaufEintrag(BaseModel):
 class SucheZusammenfassungAnfrage(BaseModel):
     model_config = ConfigDict(extra="forbid")
     q: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
-    treffer: list[SuchTrefferInhalt] = Field(default_factory=list, max_length=50)
+    treffer: list[SuchTrefferInhalt] = Field(default_factory=list)
     verlauf: list[SuchVerlaufEintrag] = Field(default_factory=list, max_length=50)
     provider_id: StrictInt | None = None
+    sicher: StrictBool = False
+    sprache: Annotated[str, StringConstraints(pattern=r"^[a-z]{2}(-[A-Z]{2})?$")] | None = None
 
 
 def _mit_code(status_code: int, code: str) -> HTTPException:
@@ -112,7 +114,7 @@ def suchen(
     try:
         ergebnis = ai_web_search_service.searxng_ergebnis(
             req.q,
-            limit=TREFFER_JE_SEITE,
+            limit=None,
             seite=req.seite,
             sicher=req.sicher,
             sprache=req.sprache,
@@ -123,23 +125,27 @@ def suchen(
         if exc.code == "AI_WEB_SEARCH_NOT_CONFIGURED":
             raise _mit_code(503, "BROWSER_SUCHE_NICHT_EINGERICHTET") from exc
         raise _mit_code(502, "BROWSER_SUCHE_NICHT_ERREICHBAR") from exc
+    treffer_liste = [
+        {
+            "titel": t["title"],
+            "url": t["url"],
+            "inhalt": t["snippet"],
+            **({"bild": t["bild"]} if "bild" in t else {}),
+            **({"published": t["published"]} if "published" in t else {}),
+            **{
+                feld: t[feld]
+                for feld in ("bildOriginal", "bildBreite", "bildHoehe", "quelle")
+                if feld in t
+            },
+        }
+        for t in ergebnis.get("treffer", [])
+    ]
     antwort: dict = {
-        "treffer": [
-            {
-                "titel": t["title"],
-                "url": t["url"],
-                "inhalt": t["snippet"],
-                **({"bild": t["bild"]} if "bild" in t else {}),
-                **({"published": t["published"]} if "published" in t else {}),
-                **{
-                    feld: t[feld]
-                    for feld in ("bildOriginal", "bildBreite", "bildHoehe", "quelle")
-                    if feld in t
-                },
-            }
-            for t in ergebnis.get("treffer", [])
-        ],
+        "treffer": treffer_liste,
         "vorschlaege": ergebnis.get("vorschlaege", []),
+        "seite": req.seite,
+        "anzahl": len(treffer_liste),
+        "hat_mehr": bool(ergebnis.get("hat_mehr", bool(treffer_liste))),
     }
     if "infobox" in ergebnis:
         antwort["infobox"] = ergebnis["infobox"]
@@ -176,7 +182,7 @@ def suche_wissen(
 
 @router.get("/suche/bild")
 def suche_bild_proxy(
-    u: Annotated[str, Query(min_length=8, max_length=300)],
+    u: Annotated[str, Query(min_length=8, max_length=2048)],
     user: User = Depends(get_current_user),
 ) -> Response:
     if not limiter.limiter.hit(_grenze, f"browser-suche-bild:{user.id}"):
@@ -209,6 +215,8 @@ async def suchzusammenfassung_stream(
             treffer=treffer_dict,
             verlauf=verlauf_dict,
             bevorzugte_id=req.provider_id,
+            sicher=req.sicher,
+            sprache=req.sprache,
         ),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},

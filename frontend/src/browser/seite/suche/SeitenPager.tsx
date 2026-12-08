@@ -12,18 +12,18 @@ interface Props {
 }
 
 /**
- * Weitere Ergebnisse und Seitenzahlen.
+ * Weitere Ergebnisse und Seitenzahlen ohne künstliche Seitenobergrenze.
  *
- * „Weitere“ hängt an, die Zahlen ersetzen die Liste. Beides steht in der
- * Vorlage; der Anhängen-Knopf bleibt über der Leiste.
+ * „Weitere“ hängt an, die Zahlen ersetzen die Liste. Ab Seite 4 bleibt
+ * Seite 1 als Schnellrücksprung erhalten, während das Fenster dynamisch mitwächst.
  */
 export function SeitenPager({ seite, mehr, laedt, onSeite, onWeitere }: Props) {
   const { t } = useTranslation()
   if (!mehr && seite === 1) return null
 
-  const bis = Math.max(5, Math.min(10, seite + 2))
-  const von = Math.max(1, bis - 4)
-  const seiten = Array.from({ length: bis - von + 1 }, (_, i) => von + i)
+  const fensterEnde = mehr ? Math.max(5, seite + 2) : seite
+  const fensterStart = Math.max(1, Math.min(seite - 2, fensterEnde - 4))
+  const seiten = Array.from({ length: fensterEnde - fensterStart + 1 }, (_, i) => fensterStart + i)
 
   return (
     <div className="space-y-4 border-t border-outline-variant/30 pt-5">
@@ -61,6 +61,26 @@ export function SeitenPager({ seite, mehr, laedt, onSeite, onWeitere }: Props) {
             <ChevronLeft className="h-4 w-4" aria-hidden="true" />
           </Button>
 
+          {fensterStart > 1 && (
+            <>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={laedt}
+                onClick={() => onSeite(1)}
+                className="h-8 w-8 rounded-full p-0 tabular-nums [@media(pointer:coarse)]:h-10 [@media(pointer:coarse)]:w-10"
+              >
+                1
+              </Button>
+              {fensterStart > 2 && (
+                <span aria-hidden="true" className="px-1 text-label-sm text-on-surface-variant">
+                  …
+                </span>
+              )}
+            </>
+          )}
+
           {seiten.map((nr) => (
             <Button
               key={nr}
@@ -70,7 +90,7 @@ export function SeitenPager({ seite, mehr, laedt, onSeite, onWeitere }: Props) {
               disabled={laedt}
               aria-current={nr === seite ? 'page' : undefined}
               onClick={() => onSeite(nr)}
-              className={`h-8 w-8 rounded-full p-0 tabular-nums [@media(pointer:coarse)]:h-10 [@media(pointer:coarse)]:w-10 ${nr === seite ? 'shadow-primary-glow' : ''}`}
+              className={`h-8 min-w-8 rounded-full px-2 tabular-nums [@media(pointer:coarse)]:h-10 [@media(pointer:coarse)]:min-w-10 ${nr === seite ? 'shadow-primary-glow' : ''}`}
             >
               {nr}
             </Button>

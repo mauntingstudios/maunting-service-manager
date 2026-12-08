@@ -131,6 +131,8 @@ interface EinstellungenZustand {
   suchmaschine: SuchmaschinenId | null
   /** Region/Sprache der eigenen Suchseite (Maunting Search); `null` heißt automatisch. */
   suchRegion: string | null
+  /** SafeSearch außerhalb eines aktiven Jugendschutzes selbst umschaltbar. */
+  suchSafeSearch: boolean
   searxngUrl: string | null
   hintergrund: Hintergrund
   hintergrundBlur: number
@@ -210,6 +212,7 @@ export const useEinstellungenStore = create<EinstellungenZustand>()(
     (set) => ({
       suchmaschine: null,
       suchRegion: null,
+      suchSafeSearch: false,
       searxngUrl: null,
       hintergrund: 'wechsel',
       hintergrundBlur: 30,

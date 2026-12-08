@@ -231,17 +231,55 @@ def test_each_failure_gets_its_own_code(
     assert result["reason"] == code
 
 
-def test_too_many_results_are_capped(
+def test_invalid_result_counts_and_pages_are_rejected(
     db: Session, regular_user: User, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Die KI soll nachschlagen koennen, nicht das Web einlesen."""
+    """Negativtest: ungueltige Parameter (<=0, bool, string, unbekannte Args) werden streng abgelehnt."""
     _allow_search(db, regular_user)
 
-    with pytest.raises(ai_action_errors.AiActionValidationError):
-        ai_action_service.execute_read_tool(
-            db, user=regular_user, tool_name="web_search",
-            arguments={"query": "test", "count": 50},
-        )
+    for bad_args in (
+        {"query": "test", "count": 0},
+        {"query": "test", "count": -5},
+        {"query": "test", "count": True},
+        {"query": "test", "page": 0},
+        {"query": "test", "page": -1},
+        {"query": "test", "page": True},
+        {"query": "test", "page": "2"},
+        {"query": "   "},
+        {"query": "test", "evil": 1},
+    ):
+        with pytest.raises(ai_action_errors.AiActionValidationError):
+            ai_action_service.execute_read_tool(
+                db, user=regular_user, tool_name="web_search", arguments=bad_args,
+            )
+
+
+def test_web_search_tool_supports_large_counts_and_pages(
+    db: Session, regular_user: User, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Positivtest: Keine kuenstliche 15er-Trefferkappe fuer Singra, echtes Paging via page."""
+    _allow_search(db, regular_user)
+    seen: list[dict] = []
+
+    def fake_search(query: str, count: int | None = None, *, seite: int = 1, **_kwargs):
+        seen.append({"query": query, "count": count, "seite": seite})
+        return [
+            {"title": f"Treffer {i}", "url": f"https://example.org/{seite}/{i}", "snippet": "ok"}
+            for i in range(40)
+        ]
+
+    monkeypatch.setattr(ai_web_search_service, "search", fake_search)
+
+    res = ai_action_service.execute_read_tool(
+        db,
+        user=regular_user,
+        tool_name="web_search",
+        arguments={"query": "kopfhörer vergleich", "count": 40, "page": 3},
+    )
+    assert res["available"] is True
+    assert res["page"] == 3
+    assert len(res["results"]) == 40
+    assert seen == [{"query": "kopfhörer vergleich", "count": 40, "seite": 3}]
 
 
 # ── Die Abgrenzung: oeffentlich dokumentiert oder selbstgebaut ─────────────
@@ -637,26 +675,21 @@ def test_read_web_page_tool(db: Session, regular_user: User, monkeypatch: pytest
     assert res_disabled["error"] == "AI_WEB_SEARCH_NOT_CONFIGURED"
 
 
-def test_multi_engine_fusion_interleaves_without_starvation() -> None:
-    """Wenn Brave 15 Treffer liefert, wird SearXNG nicht verdrängt, sondern 2:1 verzahnt."""
-    brave_hits = [{"title": f"Brave {i}", "url": f"https://b.example.com/{i}"} for i in range(15)]
-    searx_hits = [{"title": f"Searx {i}", "url": f"https://s.example.com/{i}"} for i in range(15)]
+def test_multi_engine_fusion_interleaves_1_to_1_without_cap() -> None:
+    """Brave (20) und SearXNG (25) werden streng 1:1 ohne kuenstliches Limit verzahnt."""
+    brave_hits = [{"title": f"Brave {i}", "url": f"https://b.example.com/{i}"} for i in range(20)]
+    searx_hits = [{"title": f"Searx {i}", "url": f"https://s.example.com/{i}"} for i in range(25)]
 
-    fused = ai_web_search_service._mische_treffer([brave_hits, searx_hits], limit=15)
-    assert len(fused) == 15
+    fused = ai_web_search_service._mische_treffer([brave_hits, searx_hits], limit=None)
+    assert len(fused) == 45
 
-    b_count = sum(1 for r in fused if "Brave" in r["title"])
-    s_count = sum(1 for r in fused if "Searx" in r["title"])
-
-    assert b_count == 10
-    assert s_count == 5
-    # Reihenfolge beginnt mit Top-Brave (Gewicht 2), gefolgt von SearXNG (Gewicht 1)
-    assert "Brave" in fused[0]["title"]
-    assert "Brave" in fused[1]["title"]
-    assert "Searx" in fused[2]["title"]
-    assert "Brave" in fused[3]["title"]
-    assert "Brave" in fused[4]["title"]
-    assert "Searx" in fused[5]["title"]
+    # Erste Paare streng 1:1 zwischen Brave und SearXNG
+    assert fused[0]["title"] == "Brave 0"
+    assert fused[1]["title"] == "Searx 0"
+    assert fused[2]["title"] == "Brave 1"
+    assert fused[3]["title"] == "Searx 1"
+    assert sum(1 for r in fused if "Brave" in r["title"]) == 20
+    assert sum(1 for r in fused if "Searx" in r["title"]) == 25
 
 
 def test_normalisiere_url_strips_tracking_params() -> None:
@@ -1094,5 +1127,160 @@ def test_youtube_host_spoofing_and_is_safe_public_url_fail_closed(monkeypatch: p
     assert ai_web_search_service._is_safe_public_url("http://[::ffff:100.64.0.1]/") is False
     monkeypatch.setattr(socket, "getaddrinfo", lambda *_a, **_kw: (_ for _ in ()).throw(socket.gaierror("fail")))
     assert ai_web_search_service._is_safe_public_url("https://unknown.example.invalid/") is False
+
+
+# ── Phase 1 Positiv-, Negativ- & Architektur-Tests ──────────────────────────
+
+
+def test_parallel_brave_und_searxng_genau_ein_aufruf_je_quelle_ohne_deckel(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Positivtest: search() ruft Brave und SearXNG genau je 1x parallel auf (kein Doppelabruf) und behält alle 45 Treffer."""
+    aufrufe: list[dict] = []
+
+    def fake_get(url, *, params=None, headers=None):
+        aufrufe.append({"url": url, "params": dict(params or {}), "headers": dict(headers or {})})
+        if "api.search.brave.com" in url:
+            return httpx.Response(200, json={
+                "web": {
+                    "results": [
+                        {"title": f"Brave {i}", "url": f"https://b.example.org/{i}", "description": f"B {i}"}
+                        for i in range(20)
+                    ]
+                }
+            })
+        if "127.0.0.1:8888" in url:
+            return httpx.Response(200, json={
+                "results": [
+                    {"title": f"SearX {i}", "url": f"https://s.example.org/{i}", "content": f"S {i}"}
+                    for i in range(25)
+                ]
+            })
+        return httpx.Response(404)
+
+    class FakeClient:
+        get = staticmethod(fake_get)
+
+    ai_web_search_service.shutdown_http_client()
+    monkeypatch.setattr(ai_web_search_service, "_http_client", lambda: FakeClient())
+    monkeypatch.setattr(ai_web_search_service, "api_key", lambda: "server-brave-key")
+    monkeypatch.setattr(ai_web_search_service, "searxng_url", lambda: "http://127.0.0.1:8888")
+    monkeypatch.setattr(ai_web_search_service, "ai_web_search_enabled", lambda: True)
+
+    hits = ai_web_search_service.search("kopfhörer test")
+    brave_calls = [a for a in aufrufe if "api.search.brave.com" in a["url"]]
+    searx_calls = [a for a in aufrufe if "127.0.0.1:8888" in a["url"]]
+
+    assert len(brave_calls) == 1
+    assert len(searx_calls) == 1
+    assert brave_calls[0]["params"]["count"] == 20
+    assert brave_calls[0]["params"]["safesearch"] == "off"
+    assert brave_calls[0]["headers"]["X-Subscription-Token"] == "server-brave-key"
+    assert len(hits) == 45
+    assert hits[0]["title"] == "Brave 0"
+    assert hits[1]["title"] == "SearX 0"
+
+
+def test_lange_produkt_urls_und_komplettes_json_ld_ohne_kappe() -> None:
+    """Positivtest: Lange Produkt-URLs (> 300 Zeichen) und große JSON-LD-Listen bleiben voll erhalten."""
+    lange_url = "https://shop.example.org/produkt?" + ("filter=wert&" * 80) + "id=42"
+    assert 400 < len(lange_url) <= ai_web_search_service.MAX_URL_CHARS
+    assert ai_web_search_service._ist_oeffentliche_anzeige_url(lange_url) is True
+
+    entities = [
+        {
+            "@type": "Product",
+            "name": f"Kopfhörer Modell {i}",
+            "offers": {"price": f"{100 + i}.00", "priceCurrency": "EUR"},
+            "additionalProperty": [
+                {"name": f"Spec {k}", "value": f"Wert {k}"} for k in range(20)
+            ],
+        }
+        for i in range(10)
+    ]
+    html_doc = f'<script type="application/ld+json">{json.dumps(entities)}</script>'
+    extracted = ai_web_search_service._extract_json_ld_and_meta(html_doc)
+    assert "Kopfhörer Modell 9" in extracted
+    assert "**Spec 19**: Wert 19" in extracted
+
+
+def test_tiefe_paginierung_ueber_seite_10_und_safesearch_und_fallbacks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Positiv- & Negativtest: Seite 15/50 läuft nahtlos über SearXNG; Brave-429 bricht Suche nicht ab."""
+    aufrufe: list[dict] = []
+
+    def fake_get(url, *, params=None, headers=None):
+        aufrufe.append({"url": url, "params": dict(params or {})})
+        if "api.search.brave.com" in url:
+            return httpx.Response(429, json={"error": "rate_limited"})
+        return httpx.Response(200, json={
+            "results": [{"title": "SearX Seite N", "url": "https://s.example.org/n", "content": "ok"}]
+        })
+
+    class FakeClient:
+        get = staticmethod(fake_get)
+
+    ai_web_search_service.shutdown_http_client()
+    monkeypatch.setattr(ai_web_search_service, "_http_client", lambda: FakeClient())
+    monkeypatch.setattr(ai_web_search_service, "api_key", lambda: "server-brave-key")
+    monkeypatch.setattr(ai_web_search_service, "searxng_url", lambda: "http://127.0.0.1:8888")
+
+    # 1. Brave 429 fällt sauber auf SearXNG zurück; sicher=True wird übergeben
+    erg_p1 = ai_web_search_service.searxng_ergebnis("test", seite=1, sicher=True, sprache="de")
+    assert len(erg_p1["treffer"]) == 1
+    brave_p1 = [a for a in aufrufe if "api.search.brave.com" in a["url"]][0]
+    searx_p1 = [a for a in aufrufe if "127.0.0.1:8888" in a["url"]][0]
+    assert brave_p1["params"]["safesearch"] == "strict"
+    assert brave_p1["params"]["search_lang"] == "de"
+    assert searx_p1["params"]["safesearch"] == 2
+
+    # 2. Tiefe Seite > 10 überspringt Brave sauber (API-Offsetlimit 0..9) und paginiert in SearXNG weiter
+    aufrufe.clear()
+    erg_p50 = ai_web_search_service.searxng_ergebnis("test", seite=50, sicher=False)
+    assert len(erg_p50["treffer"]) == 1
+    assert erg_p50["seite"] == 50
+    assert all("127.0.0.1:8888" in a["url"] for a in aufrufe)
+    assert aufrufe[0]["params"]["pageno"] == 50
+
+
+def test_secret_redaction_und_kaputte_json_ld_und_architektur_guards(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Negativ- & Guard-Tests: Secret-Schwärzung vor Ausgang, kaputtes JSON-LD, keine starren Wortlisten."""
+    seen: list[dict] = []
+
+    def fake_get(url, *, params=None, headers=None):
+        seen.append({"url": url, "params": dict(params or {})})
+        return httpx.Response(200, json={"results": []})
+
+    class FakeClient:
+        get = staticmethod(fake_get)
+
+    ai_web_search_service.shutdown_http_client()
+    monkeypatch.setattr(ai_web_search_service, "_http_client", lambda: FakeClient())
+    monkeypatch.setattr(ai_web_search_service, "api_key", lambda: "server-key")
+    monkeypatch.setattr(ai_web_search_service, "searxng_url", lambda: "http://127.0.0.1:8888")
+
+    ai_web_search_service.search("Verbindung mit api_key=sk-supersecretkey1234567890abcdef")
+    assert all("sk-supersecretkey1234567890abcdef" not in call["params"]["q"] for call in seen)
+
+    # Kaputtes JSON-LD stürzt nie ab
+    kaputt = '<script type="application/ld+json">{kaputt</script><script type="application/ld+json">["x", 123]</script>'
+    assert ai_web_search_service._extract_json_ld_and_meta(kaputt) == ""
+
+    # Architektur-Guard: keine starren Regex-Listen und max_page: 0 in settings.yml
+    for altes_symbol in (
+        "_FRAGE_PRAEFIXE_DE",
+        "_FRAGE_PRAEFIXE_EN",
+        "_FRAGE_SUFFIXE",
+        "_SUCHMODIFIER_ENDE",
+    ):
+        assert not hasattr(ai_web_search_service, altes_symbol)
+
+    from pathlib import Path
+    settings_text = Path(__file__).resolve().parents[2].joinpath("searxng-sidecar", "settings.yml").read_text(encoding="utf-8")
+    assert "max_page: 0" in settings_text
+
 
 

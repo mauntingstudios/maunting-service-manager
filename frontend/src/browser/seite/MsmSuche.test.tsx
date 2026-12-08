@@ -17,7 +17,6 @@ vi.mock('@/api/client', async (original) => ({ ...(await original<object>()), ap
 
 const { SanitizedApiError } = await import('@/api/client')
 const { MsmSuche, gemerktLeeren, sichereSuche } = await import('./MsmSuche')
-const { kontextFragen } = await import('./suche/fragen')
 const { useEinstellungenStore } = await import('../services/einstellungenStore')
 const { useSitzung } = await import('../services/sitzung')
 const { useTabsStore } = await import('../services/tabsStore')
@@ -60,7 +59,7 @@ beforeEach(() => {
   suchAntwort = () => Promise.resolve({ treffer: [], vorschlaege: [] })
   schutz.stand = schutzMit(false, [])
   schutz.wirft = false
-  useEinstellungenStore.setState({ suchRegion: null })
+  useEinstellungenStore.setState({ suchRegion: null, suchSafeSearch: false })
   useSitzung.setState({ stand: 'aus' })
   useTabsStore.setState({ tabs: [tab()], aktivId: 'tab-s', geschlossen: [] })
 
@@ -475,37 +474,23 @@ describe('Kategorien von Maunting Search', () => {
     expect(einstellungenSpy).toHaveBeenCalledWith('datenschutzerklaerung')
     einstellungenSpy.mockRestore()
   })
-})
 
-describe('Kontextbezogene Fragen', () => {
-  it('zeigt Fragen auch bei kurzen und einzelnen Suchbegriffen', () => {
-    expect(kontextFragen('hallo', ['hallo bedeutung duden'], [])[0]).toBe('Hallo bedeutung duden')
-    expect(kontextFragen('hi', ['hi gadget 2026'], [])[0]).toBe('Hi gadget 2026')
-    expect(kontextFragen('', ['leere suche hinweis'], [])[0]).toBe('Leere suche hinweis')
-  })
+  it('lässt SafeSearch ohne Jugendschutz umschalten und erzwingt es mit Jugendschutz', async () => {
+    suchAntwort = () => Promise.resolve({ treffer: treffer(2), vorschlaege: ['Allgemeiner Vorschlag'] })
+    render(<MsmSuche tab={tab()} />)
+    const schalter = await screen.findByRole('button', { name: /SafeSearch aus/i })
+    expect(schalter).toHaveAttribute('aria-pressed', 'false')
 
-  it('nimmt echte Suchvorschläge statt Satz-Schablonen', () => {
-    const frageliste = kontextFragen('spacex', [
-      'spacex starship nächster testflug',
-      'spacex aktie kurs',
-      'spacex starship nächster testflug',
-    ], [])
-    expect(frageliste).toHaveLength(2)
-    expect(frageliste[0]).toBe('Spacex starship nächster testflug')
-    expect(frageliste.some((f) => /Was sind die wichtigsten Details/.test(f))).toBe(false)
-  })
+    fireEvent.click(schalter)
+    await waitFor(() => expect(webAufrufe().length).toBe(2))
+    expect(koerper(1).sicher).toBe(true)
 
-  it('fällt ohne Vorschläge auf die Titel der Treffer zurück', () => {
-    const frageliste = kontextFragen(
-      'tauri update fehler',
-      [],
-      [
-        {
-          titel: 'Tauri Update schlägt fehl – Windows Signatur prüfen',
-        },
-      ],
-    )
-    expect(frageliste).toHaveLength(1)
-    expect(frageliste[0]).toBe('Tauri Update schlägt fehl')
+    // Negativtest: Mit Jugendschutz ist SafeSearch erzwungen und kein abschaltbarer Button
+    schutz.stand = schutzMit(true, ['erwachsene'])
+    gemerktLeeren()
+    useEinstellungenStore.setState({ suchSafeSearch: false })
+    render(<MsmSuche tab={{ ...tab(), id: 'tab-locked', url: msmSucheAdresse('Jugendschutz Test') }} />)
+    expect(await screen.findByText('SafeSearch an (Jugendschutz)')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /SafeSearch an \(Jugendschutz\)/i })).not.toBeInTheDocument()
   })
 })

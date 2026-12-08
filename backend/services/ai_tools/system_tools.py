@@ -816,7 +816,7 @@ def _execute_web_search(
 
     if not permission_service.has_global_permission(db, user, "ai.web_search.use"):
         raise AiActionValidationError("Websuche ist fuer diesen Benutzer nicht freigegeben")
-    if set(arguments) - {"query", "count", "server_id"}:
+    if set(arguments) - {"query", "count", "page", "server_id"}:
         raise AiActionValidationError("Websuche hat ungueltige Argumente")
 
     server_id = arguments.get("server_id")
@@ -826,9 +826,14 @@ def _execute_web_search(
     query = arguments.get("query")
     if not isinstance(query, str) or not query.strip():
         raise AiActionValidationError("Suchanfrage ist leer")
-    count = arguments.get("count", ai_web_search_service.DEFAULT_SEARCH_COUNT)
-    if isinstance(count, bool) or not isinstance(count, int) or not 1 <= count <= ai_web_search_service.MAX_RESULTS:
+
+    count = arguments.get("count")
+    if count is not None and (isinstance(count, bool) or not isinstance(count, int) or count < 1):
         raise AiActionValidationError("Ungueltige Trefferanzahl")
+
+    page = arguments.get("page", 1)
+    if isinstance(page, bool) or not isinstance(page, int) or page < 1:
+        raise AiActionValidationError("Ungueltige Seitennummer")
 
     # Die Anfrage geht an einen fremden Dienst und wird dort protokolliert.
     # Solange die Herkunftssperre bestand, war sie der faktische Schutz davor,
@@ -844,17 +849,28 @@ def _execute_web_search(
 
     try:
         if prefetch_session_id:
-            results = ai_web_search_service.search(
-                sichere_anfrage, count,
-                cache_scope=f"voice:{user.id}:{prefetch_session_id}",
-            )
+            if page != 1:
+                results = ai_web_search_service.search(
+                    sichere_anfrage,
+                    count,
+                    seite=page,
+                    cache_scope=f"voice:{user.id}:{prefetch_session_id}",
+                )
+            else:
+                results = ai_web_search_service.search(
+                    sichere_anfrage,
+                    count,
+                    cache_scope=f"voice:{user.id}:{prefetch_session_id}",
+                )
+        elif page != 1:
+            results = ai_web_search_service.search(sichere_anfrage, count, seite=page)
         else:
             results = ai_web_search_service.search(sichere_anfrage, count)
     except ai_web_search_service.WebSearchUnavailable as exc:
         # Ehrlich melden statt eine leere Trefferliste liefern: "nichts
         # gefunden" waere eine falsche Aussage ueber das Web.
         return {"available": False, "reason": exc.code, "results": []}
-    return {"available": True, "query": sichere_anfrage[:200], "results": results}
+    return {"available": True, "query": sichere_anfrage[:500], "page": page, "results": results}
 
 
 def _execute_read_web_page(
@@ -1165,14 +1181,13 @@ werkzeug(
 # nur bedingt im Katalog. Die Bedingung bleibt in `server_tools`; hier stehen
 # die Definitionen und Specs.
 
-from services.ai_web_search_service import MAX_RESULTS
-
 _WEB_SEARCH = _function(
             "web_search",
-            "Sucht im Web nach aktuellen Informationen, Fehlermeldungen, Modkompatibilitaet oder Spielversionen. Liefert Titel, Adresse und Kurztext von bis zu 15 Treffern.",
+            "Sucht im Web über Maunting Search (SearXNG + Brave 1:1 parallel) nach aktuellen Informationen, Produkten, Preisen, Dokumentationen oder Fehlermeldungen. Liefert alle kombinierten Treffer der gewünschten Seite.",
             {
-                "query": {"type": "string", "maxLength": 200, "description": "Suchbegriff oder Frage."},
-                "count": {"type": "integer", "minimum": 1, "maximum": MAX_RESULTS, "description": "Anzahl der Treffer (Standard: 10, maximal 15)."},
+                "query": {"type": "string", "maxLength": 500, "description": "Suchbegriff oder Frage."},
+                "count": {"type": "integer", "minimum": 1, "description": "Optionale Zielanzahl an Treffern (ohne künstliche Obergrenze; weglassen für alle kombinierten Treffer der Seite)."},
+                "page": {"type": "integer", "minimum": 1, "description": "Optional: Ergebnisseite ab 1 für tiefere Recherche."},
                 "server_id": {"type": "integer", "description": "Optional: Server-ID, um die Suche auf den Serverkontext zu beziehen."},
             },
             ["query"],
