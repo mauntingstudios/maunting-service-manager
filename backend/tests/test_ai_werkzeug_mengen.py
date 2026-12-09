@@ -236,10 +236,10 @@ KATALOG = [
     (False, False, "review", 142, "34b8889ae94757a2ff63f205b96c4b8415bed11c31efdf60b2cb2f4065331767"),
     (False, True, "off", 144, "85bea136d3c3a850ad11ed0cb6e38ccdb3d4a67bb7d384abf5ec320ccf1534a6"),
     (False, True, "review", 144, "8a6b84fba8e520cc7003658d83714813b4537666cc32ded07968085320165fee"),
-    (True, False, "off", 144, "bf9b1cc066ecb0bcb62c297942c612a619e46ff653e2246344b84ec9a13a3287"),
-    (True, False, "review", 144, "531d9adb2765fef9118ad54d51d54656500f782ed4e6e9a15f1b8ea9841f8bfb"),
-    (True, True, "off", 146, "37bd602437e7600b5c260345301e752d6669bd7874379d6ecf0c2831ce688033"),
-    (True, True, "review", 146, "1649f4656761c72c880fadd22999958b0bea6c760a34bb17f9583afb0b98e4c1"),
+    (True, False, "off", 144, "64bb0dc213c29ced9fc66ab5dfda49010f23ea6c6e782505baebba551aceb548"),
+    (True, False, "review", 144, "ddc2d7d6b64d0bdcecd0030d8e724568d99e4c0a22bf4d5d11e219828afab2c9"),
+    (True, True, "off", 146, "6f76e09a57c9b3e8a213529a46b9425efa8a90c24ff1d343fa1d3f59b213a4a3"),
+    (True, True, "review", 146, "1e3a3608dbc4241ef9d03be21a2a1fa03f64427495f21a11273778b60688d0f4"),
 ]
 
 SPRACHE_KATALOG_HASH = "d616c67eee2793c462ef37b9540cffa53dc445688fbd8a890aa3e82bc41cf266"
