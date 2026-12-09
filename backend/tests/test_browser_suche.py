@@ -103,15 +103,29 @@ def test_nur_oeffentliche_http_adressen_und_keine_gekuerzten(searxng: dict) -> N
             {"titel": "G", "url": "http://example.org/b", "inhalt": "", "bild": "https://tracker.example/bild.png"},
         ],
         "vorschlaege": [],
+        "seite": 1,
+        "anzahl": 2,
+        "hat_mehr": True,
     }
 
 
-def test_eine_seite_hat_hoechstens_zehn_treffer(searxng: dict) -> None:
+def test_alle_kombinierten_treffer_und_tiefe_seiten_werden_durchgereicht(searxng: dict) -> None:
+    """Positivtest: Keine 15er-Trefferkappe und keine 20-Seiten-Sperre in Maunting Search."""
     searxng["antwort"] = _Antwort({"results": [
-        {"url": f"https://example.com/{i}", "title": str(i)} for i in range(25)
+        {"url": f"https://example.com/{i}", "title": str(i)} for i in range(42)
     ]})
     antwort = _app(konto=14).post("/api/browser/suche", json={"q": "x"})
-    assert len(antwort.json()["treffer"]) == browser_suche.TREFFER_JE_SEITE
+    daten = antwort.json()
+    assert len(daten["treffer"]) == 42
+    assert daten["anzahl"] == 42
+    assert daten["seite"] == 1
+    assert daten["hat_mehr"] is True
+
+    # Tiefe Seite weit jenseits von 20 wird sauber akzeptiert und an SearXNG gereicht
+    tiefe = _app(konto=14).post("/api/browser/suche", json={"q": "x", "seite": 150})
+    assert tiefe.status_code == 200
+    assert tiefe.json()["seite"] == 150
+    assert searxng["anfragen"][-1]["params"]["pageno"] == 150
 
 
 # --- Kategorien, Vorschläge, Wissen und Bilder ------------------------------
@@ -251,6 +265,7 @@ def test_bild_liefert_nur_adressen_die_die_suche_freigegeben_hat(monkeypatch: py
         {"q": "x" * 501},
         {"q": "x", "seite": True},
         {"q": "x", "seite": 0},
+        {"q": "x", "seite": -5},
         {"q": "x", "seite": "2"},
         {"q": "x", "sicher": "ja"},
         {"q": "x", "sprache": "de_DE"},
@@ -261,6 +276,43 @@ def test_unpassende_anfragen_erreichen_searxng_nicht(searxng: dict, koerper: dic
     antwort = _app(konto=15).post("/api/browser/suche", json=koerper)
     assert antwort.status_code == 422
     assert searxng["anfragen"] == []
+
+
+def test_zusammenfassung_akzeptiert_ueber_50_treffer_und_reicht_sicher_durch(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Positivtest: Keine 50-Treffer-Sperre am Zusammenfassungs-Endpunkt und SafeSearch-Durchreichung."""
+    app = FastAPI()
+    app.include_router(browser_suche.router)
+    app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(id=99)
+    app.dependency_overrides[verify_csrf] = lambda: None
+
+    gesehen: dict = {}
+
+    async def fake_stream(**kwargs):
+        gesehen.update(kwargs)
+        yield 'data: {"type": "done"}\n\n'
+
+    monkeypatch.setattr(browser_suche.ai_search_summary_service, "stream_suchzusammenfassung", fake_stream)
+    client = TestClient(app)
+
+    grosse_liste = [
+        {"index": i + 1, "titel": f"T{i+1}", "url": f"https://example.org/{i+1}", "inhalt": "Text"}
+        for i in range(80)
+    ]
+    resp = client.post(
+        "/api/browser/suche/zusammenfassung",
+        json={"q": "Kopfhörer", "treffer": grosse_liste, "verlauf": [], "sicher": True, "sprache": "de"},
+    )
+    assert resp.status_code == 200
+    assert len(gesehen["treffer"]) == 80
+    assert gesehen["sicher"] is True
+    assert gesehen["sprache"] == "de"
+
+    # Negativtest: ungültiges sicher-Feld -> 422
+    bad = client.post(
+        "/api/browser/suche/zusammenfassung",
+        json={"q": "Kopfhörer", "treffer": [], "verlauf": [], "sicher": "ja"},
+    )
+    assert bad.status_code == 422
 
 
 def test_ohne_eingerichtete_instanz_503_mit_code(monkeypatch: pytest.MonkeyPatch, searxng: dict) -> None:
@@ -439,3 +491,42 @@ def test_suche_weicht_bei_unresponsive_engines_auf_direkt_fallback_aus(
     assert len(treffer) == 1
     assert treffer[0]["titel"] == "Grand Theft Auto VI"
     assert treffer[0]["url"] == "https://de.wikipedia.org/wiki/Grand_Theft_Auto_VI"
+
+
+def test_wissen_autocomplete_500_zeichen_header_safesearch_und_treffer_schutzdeckel(
+    searxng: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Positiv- & Negativtests für 500er-Anfragen, X-MSM-SafeSearch und DoS-Schutzgrenzen."""
+    lang = "q " * 175  # 350 Zeichen
+    client = _app(konto=41)
+
+    r_ac = client.post("/api/browser/suche/autocomplete", json={"q": lang.strip()})
+    assert r_ac.status_code == 200
+
+    monkeypatch.setattr(ai_web_search_service, "wikipedia_wissen", lambda *_a, **_kw: None)
+    r_wi = client.post("/api/browser/suche/wissen", json={"q": lang.strip()})
+    assert r_wi.status_code == 200
+
+    # Header X-MSM-SafeSearch erzwingt safesearch=2 selbst bei clientseitigem sicher=False
+    r_hdr = client.post(
+        "/api/browser/suche",
+        json={"q": "test", "sicher": False},
+        headers={"X-MSM-SafeSearch": "1"},
+    )
+    assert r_hdr.status_code == 200
+    assert searxng["anfragen"][-1]["params"].get("safesearch") == 2
+
+    # Übermäßige Trefferliste (> 250) wird als DoS-Schutz mit 422 abgewiesen
+    app = FastAPI()
+    app.include_router(browser_suche.router)
+    app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(id=42)
+    app.dependency_overrides[verify_csrf] = lambda: None
+    zu_viele = [
+        {"index": i + 1, "titel": f"T{i+1}", "url": f"https://example.org/{i+1}", "inhalt": "x"}
+        for i in range(251)
+    ]
+    r_dos = TestClient(app).post(
+        "/api/browser/suche/zusammenfassung",
+        json={"q": "test", "treffer": zu_viele, "verlauf": []},
+    )
+    assert r_dos.status_code == 422

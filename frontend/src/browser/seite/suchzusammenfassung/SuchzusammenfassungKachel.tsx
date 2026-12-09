@@ -47,7 +47,10 @@ interface SuchzusammenfassungKachelProps {
   begriff: string
   treffer: Treffer[]
   vorschlaege?: string[]
+  sicher?: boolean
+  sprache?: string
   onNeueTreffer?: (neue: Treffer[]) => void
+  onVorschlaege?: (daten: { fragen: string[]; verwandte: string[] }) => void
   onOeffnen?: (url: string, neuerTab?: boolean) => void
 }
 
@@ -63,7 +66,10 @@ export function SuchzusammenfassungKachel({
   begriff,
   treffer,
   vorschlaege = [],
+  sicher = false,
+  sprache,
   onNeueTreffer,
+  onVorschlaege,
   onOeffnen,
 }: SuchzusammenfassungKachelProps) {
   const { t } = useTranslation()
@@ -353,7 +359,7 @@ export function SuchzusammenfassungKachel({
     setDenkenOffen(false)
     setRecherche([])
 
-    const trefferPayload = treffer.slice(0, 15).map((item, idx) => ({
+    const trefferPayload = treffer.map((item, idx) => ({
       index: idx + 1,
       titel: item.titel,
       url: item.url,
@@ -369,13 +375,14 @@ export function SuchzusammenfassungKachel({
       const res = await apiStream('/browser/suche/zusammenfassung', {
         method: 'POST',
         signal: controller.signal,
-        // Das Backend liest vor dem ersten Byte bis zu fünf Seiten ein. Ohne
-        // Frist bliebe die Kachel bei einem hängenden Lauf unbegrenzt im Ladezustand.
+        // Das Backend lädt bei Bedarf Volltexte parallel vor dem Streamen.
         connectTimeoutMs: 30_000,
         body: JSON.stringify({
           q: frage,
           treffer: trefferPayload,
           verlauf: verlaufPayload,
+          sicher: Boolean(sicher),
+          ...(sprache ? { sprache } : {}),
         }),
       })
 
@@ -441,6 +448,16 @@ export function SuchzusammenfassungKachel({
             } else if (data.type === 'neue_treffer' && Array.isArray(data.treffer)) {
               markiereNutzerGelesen()
               onNeueTreffer?.(data.treffer as Treffer[])
+            } else if (data.type === 'vorschlaege') {
+              const fragen = Array.isArray(data.fragen)
+                ? data.fragen.filter((x: unknown): x is string => typeof x === 'string' && x.trim().length > 0)
+                : []
+              const verwandte = Array.isArray(data.verwandte)
+                ? data.verwandte.filter((x: unknown): x is string => typeof x === 'string' && x.trim().length > 0)
+                : []
+              if (fragen.length > 0 || verwandte.length > 0) {
+                onVorschlaege?.({ fragen, verwandte })
+              }
             } else if (data.type === 'content' && typeof data.text === 'string') {
               markiereNutzerGelesen()
               akkumulierterText += data.text
@@ -549,12 +566,13 @@ export function SuchzusammenfassungKachel({
   // und sie hängt bis zur Zeitüberschreitung, ohne je beim Server anzukommen.
   // Der Cleanup verwirft den ersten Anlauf, bevor er feuert.
   const hatTreffer = treffer.length > 0
+  const suchSchluessel = `${begriff}::${sicher ? '1' : '0'}::${sprache ?? ''}`
   useEffect(() => {
     if (!begriff || !hatTreffer) return
-    if (begonneneSucheRef.current === begriff) return
+    if (begonneneSucheRef.current === suchSchluessel) return
 
     const timer = setTimeout(() => {
-      begonneneSucheRef.current = begriff
+      begonneneSucheRef.current = suchSchluessel
       nutzerAbgebrochenRef.current = false
       setDeaktiviertGrund(null)
       setHauptText('')
@@ -571,7 +589,7 @@ export function SuchzusammenfassungKachel({
     }, 0)
     return () => clearTimeout(timer)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [begriff, hatTreffer])
+  }, [begriff, hatTreffer, sicher, sprache])
 
   const eingabeZuruecksetzen = () => {
     setNachfrage('')

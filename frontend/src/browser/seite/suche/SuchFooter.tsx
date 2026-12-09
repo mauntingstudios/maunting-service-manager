@@ -2,19 +2,33 @@ import { Globe, ShieldCheck } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import { usePublicLegalSettings } from '@/hooks/usePublicLegalSettings'
+import type { SchutzGrund } from '../../services/sichereSuche'
 
 /** Die ruhige Produktzeile unter den Treffern: Marke, Rechtliches, Region, Schutz. */
 export function SuchFooter({
   regionLabel,
   sicher,
+  sicherErzwungen = false,
+  sicherGrund = null,
+  onSicherWechseln,
   onDatenschutz,
 }: {
   regionLabel: string
   sicher: boolean
+  sicherErzwungen?: boolean
+  sicherGrund?: SchutzGrund
+  onSicherWechseln?: (neu: boolean) => void
   onDatenschutz: () => void
 }) {
   const { t } = useTranslation()
   const rechtliches = usePublicLegalSettings()
+
+  const effektiverGrund = sicherGrund ?? (sicherErzwungen ? 'jugendschutz' : null)
+  const sicherLabel = effektiverGrund === 'dns'
+    ? t('browser.msmSuche.sicherDns')
+    : effektiverGrund === 'jugendschutz'
+      ? t('browser.msmSuche.sicherErzwungen')
+      : t(sicher ? 'browser.msmSuche.sicherAn' : 'browser.msmSuche.sicherAus')
 
   return (
     <footer className="mt-auto border-t border-outline-variant/20 bg-surface-container-lowest/80 px-4 py-5 text-label-sm text-on-surface-variant backdrop-blur-sm sm:px-6">
@@ -52,10 +66,22 @@ export function SuchFooter({
             <Globe className="h-3.5 w-3.5 text-primary/80" aria-hidden="true" />
             <span>{regionLabel}</span>
           </span>
-          <span className="inline-flex items-center gap-1.5">
-            <ShieldCheck className={sicher ? 'h-3.5 w-3.5 text-status-success' : 'h-3.5 w-3.5 text-on-surface-variant/70'} aria-hidden="true" />
-            <span>{t(sicher ? 'browser.msmSuche.sicherAn' : 'browser.msmSuche.sicherAus')}</span>
-          </span>
+          {sicherErzwungen || !onSicherWechseln ? (
+            <span className="inline-flex items-center gap-1.5" data-testid="safesearch-status">
+              <ShieldCheck className={sicher ? 'h-3.5 w-3.5 text-status-success' : 'h-3.5 w-3.5 text-on-surface-variant/70'} aria-hidden="true" />
+              <span>{sicherLabel}</span>
+            </span>
+          ) : (
+            <button
+              type="button"
+              aria-pressed={sicher}
+              onClick={() => onSicherWechseln(!sicher)}
+              className="inline-flex items-center gap-1.5 underline-offset-4 transition-colors hover:text-primary hover:underline"
+            >
+              <ShieldCheck className={sicher ? 'h-3.5 w-3.5 text-status-success' : 'h-3.5 w-3.5 text-on-surface-variant/70'} aria-hidden="true" />
+              <span>{sicherLabel}</span>
+            </button>
+          )}
         </div>
       </div>
     </footer>

@@ -59,6 +59,7 @@ from services.ai_stream.context import (
     guardian_aus_zustand,
     herkunft_aus_zustand,
     rolle_aus_zustand,
+    safe_search_aus_zustand,
     worker_aus_zustand,
 )
 from services.ai_stream.interactions import (
@@ -410,6 +411,7 @@ async def _anbieter_runde_streamen(
                             else None
                         ),
                         schloss=frueh_schloss,
+                        safe_search=safe_search_aus_zustand(zustand),
                     ),
                     name=f"fruehes-lesewerkzeug-{call.name}",
                     extra={"run_id": run_id, "tool": call.name},

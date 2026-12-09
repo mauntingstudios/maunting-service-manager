@@ -1,6 +1,17 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
-import { aiApi, streamAiMessage } from './ai'
-import * as client from './client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+const pontisFlag = { wert: false }
+
+vi.mock('@/services/appUmgebung', async (original) => ({
+  ...(await original<object>()),
+  istPontisApp: () => pontisFlag.wert,
+}))
+
+const { aiApi, streamAiMessage } = await import('./ai')
+const client = await import('./client')
+const { useEinstellungenStore } = await import('../browser/services/einstellungenStore')
+const { nativ } = await import('../browser/services/nativ')
+const { leereSuchSchutzCache } = await import('../browser/services/sichereSuche')
 
 describe('streamAiMessage', () => {
   afterEach(() => vi.restoreAllMocks())
@@ -259,6 +270,81 @@ describe('aiApi Singra Dev, Tests & Deployment endpoints', () => {
     await aiApi.getProjectDeployment('proj-1', 'dep-xyz')
 
     expect(gerufen).toHaveBeenCalledWith('/ai/projects/proj-1/deployments/dep-xyz')
+  })
+})
+
+describe('streamAiMessage SafeSearch-Erkennung', () => {
+  beforeEach(() => {
+    pontisFlag.wert = false
+    delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__
+    useEinstellungenStore.setState({ suchSafeSearch: false })
+    leereSuchSchutzCache()
+  })
+
+  afterEach(() => {
+    delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__
+    vi.restoreAllMocks()
+    leereSuchSchutzCache()
+  })
+
+  const okStream = () =>
+    new Response('event: done\ndata: {"message_id":"m1"}\n\n', { status: 200 })
+
+  it('injiziert in der MSS-Desktop-App kein erzwungenes safe_search', async () => {
+    ;(window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {}
+    pontisFlag.wert = false
+    const schutzSpy = vi.spyOn(nativ, 'schutzStand')
+    const fetchSpy = vi.spyOn(global, 'fetch').mockResolvedValue(okStream())
+
+    await streamAiMessage(
+      { content: 'Kopfhörer Test', provider_id: 1, request_id: 'r1', reasoning: false },
+      () => undefined,
+    )
+
+    expect(schutzSpy).not.toHaveBeenCalled()
+    const body = JSON.parse(String(fetchSpy.mock.calls[0][1]?.body))
+    expect(body.safe_search).toBeUndefined()
+  })
+
+  it('setzt in Pontis bei aktivem DNS-SafeSearch automatisch safe_search: true', async () => {
+    ;(window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {}
+    pontisFlag.wert = true
+    vi.spyOn(nativ, 'schutzStand').mockResolvedValue({
+      regeln: { aktiv: false, kategorien: [], eigene: [], ausnahmen: [], wartezeit_stunden: 24 },
+      antrag: null,
+      gebunden_sekunden: 0,
+      ungebunden: true,
+      abkuehlen_sekunden: 0,
+      serie: { tage: 0, rekord: 0 },
+      beschaedigt: false,
+      dns_safesearch: true,
+      listen: [],
+    })
+    const fetchSpy = vi.spyOn(global, 'fetch').mockResolvedValue(okStream())
+
+    await streamAiMessage(
+      { content: 'Kopfhörer Test', provider_id: 1, request_id: 'r2', reasoning: false },
+      () => undefined,
+    )
+
+    const body = JSON.parse(String(fetchSpy.mock.calls[0][1]?.body))
+    expect(body.safe_search).toBe(true)
+  })
+
+  it('respektiert explizit übergebenes safe_search: false ohne IPC-Prüfung', async () => {
+    ;(window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {}
+    pontisFlag.wert = true
+    const schutzSpy = vi.spyOn(nativ, 'schutzStand')
+    const fetchSpy = vi.spyOn(global, 'fetch').mockResolvedValue(okStream())
+
+    await streamAiMessage(
+      { content: 'Test', provider_id: 1, request_id: 'r3', reasoning: false, safe_search: false },
+      () => undefined,
+    )
+
+    expect(schutzSpy).not.toHaveBeenCalled()
+    const body = JSON.parse(String(fetchSpy.mock.calls[0][1]?.body))
+    expect(body.safe_search).toBe(false)
   })
 })
 

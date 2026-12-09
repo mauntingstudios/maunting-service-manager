@@ -22,7 +22,7 @@ from __future__ import annotations
 
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import Response, StreamingResponse
 from limits import parse
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StringConstraints
@@ -36,17 +36,22 @@ from services.ai_web_search_service import WebSearchUnavailable
 
 router = APIRouter(prefix="/api/browser", tags=["browser"])
 
-TREFFER_JE_SEITE = 15
 _grenze = parse("60/minute")
 _zusammenfassung_grenze = parse("30/minute")
 _nachrichten_grenze = parse("30/minute")
+
+
+def _header_safesearch(request: Request) -> bool:
+    """Erlaubt vorgelagerten Proxys/Netzen SafeSearch verbindlich per Header zu erzwingen."""
+    wert = (request.headers.get("x-msm-safesearch") or "").strip().lower()
+    return wert in ("1", "true", "on", "strict")
 
 
 class SucheAnfrage(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     q: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
-    seite: StrictInt = Field(default=1, ge=1, le=20)
+    seite: StrictInt = Field(default=1, ge=1, le=1000)
     sicher: StrictBool = False
     sprache: Annotated[str, StringConstraints(pattern=r"^[a-z]{2}(-[A-Z]{2})?$")] | None = None
     kategorie: Literal["general", "images", "videos", "news"] | None = None
@@ -55,24 +60,24 @@ class SucheAnfrage(BaseModel):
 class AutocompleteAnfrage(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    q: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+    q: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
     sprache: Annotated[str, StringConstraints(pattern=r"^[a-z]{2}(-[A-Z]{2})?$")] | None = None
 
 
 class WissenAnfrage(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    q: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+    q: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
     sprache: Annotated[str, StringConstraints(pattern=r"^[a-z]{2}(-[A-Z]{2})?$")] | None = None
 
 
 class SuchTrefferInhalt(BaseModel):
     model_config = ConfigDict(extra="ignore")
-    index: StrictInt = Field(default=1, ge=1, le=50)
+    index: StrictInt = Field(default=1, ge=1)
     titel: Annotated[str, StringConstraints(strip_whitespace=True, max_length=500)] = ""
-    url: Annotated[str, StringConstraints(strip_whitespace=True, max_length=2000)] = ""
+    url: Annotated[str, StringConstraints(strip_whitespace=True, max_length=2048)] = ""
     inhalt: Annotated[str, StringConstraints(strip_whitespace=True, max_length=8000)] = ""
-    volltext: Annotated[str, StringConstraints(strip_whitespace=True, max_length=12000)] = ""
+    volltext: Annotated[str, StringConstraints(strip_whitespace=True, max_length=25000)] = ""
 
 
 class SuchVerlaufEintrag(BaseModel):
@@ -84,9 +89,11 @@ class SuchVerlaufEintrag(BaseModel):
 class SucheZusammenfassungAnfrage(BaseModel):
     model_config = ConfigDict(extra="forbid")
     q: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
-    treffer: list[SuchTrefferInhalt] = Field(default_factory=list, max_length=50)
+    treffer: list[SuchTrefferInhalt] = Field(default_factory=list, max_length=250)
     verlauf: list[SuchVerlaufEintrag] = Field(default_factory=list, max_length=50)
     provider_id: StrictInt | None = None
+    sicher: StrictBool = False
+    sprache: Annotated[str, StringConstraints(pattern=r"^[a-z]{2}(-[A-Z]{2})?$")] | None = None
 
 
 def _mit_code(status_code: int, code: str) -> HTTPException:
@@ -104,17 +111,19 @@ def suchkonfig(
 @router.post("/suche")
 def suchen(
     req: SucheAnfrage,
+    request: Request,
     user: User = Depends(get_current_user),
     __=Depends(verify_csrf),
 ) -> dict:
     if not limiter.limiter.hit(_grenze, f"browser-suche:{user.id}"):
         raise _mit_code(429, "BROWSER_SUCHE_ZU_VIELE")
+    effektiv_sicher = req.sicher or _header_safesearch(request)
     try:
         ergebnis = ai_web_search_service.searxng_ergebnis(
             req.q,
-            limit=TREFFER_JE_SEITE,
+            limit=None,
             seite=req.seite,
-            sicher=req.sicher,
+            sicher=effektiv_sicher,
             sprache=req.sprache,
             kategorie=req.kategorie,
             cache_scope="browser",
@@ -123,23 +132,27 @@ def suchen(
         if exc.code == "AI_WEB_SEARCH_NOT_CONFIGURED":
             raise _mit_code(503, "BROWSER_SUCHE_NICHT_EINGERICHTET") from exc
         raise _mit_code(502, "BROWSER_SUCHE_NICHT_ERREICHBAR") from exc
+    treffer_liste = [
+        {
+            "titel": t["title"],
+            "url": t["url"],
+            "inhalt": t["snippet"],
+            **({"bild": t["bild"]} if "bild" in t else {}),
+            **({"published": t["published"]} if "published" in t else {}),
+            **{
+                feld: t[feld]
+                for feld in ("bildOriginal", "bildBreite", "bildHoehe", "quelle")
+                if feld in t
+            },
+        }
+        for t in ergebnis.get("treffer", [])
+    ]
     antwort: dict = {
-        "treffer": [
-            {
-                "titel": t["title"],
-                "url": t["url"],
-                "inhalt": t["snippet"],
-                **({"bild": t["bild"]} if "bild" in t else {}),
-                **({"published": t["published"]} if "published" in t else {}),
-                **{
-                    feld: t[feld]
-                    for feld in ("bildOriginal", "bildBreite", "bildHoehe", "quelle")
-                    if feld in t
-                },
-            }
-            for t in ergebnis.get("treffer", [])
-        ],
+        "treffer": treffer_liste,
         "vorschlaege": ergebnis.get("vorschlaege", []),
+        "seite": req.seite,
+        "anzahl": len(treffer_liste),
+        "hat_mehr": bool(ergebnis.get("hat_mehr", bool(treffer_liste))),
     }
     if "infobox" in ergebnis:
         antwort["infobox"] = ergebnis["infobox"]
@@ -176,7 +189,7 @@ def suche_wissen(
 
 @router.get("/suche/bild")
 def suche_bild_proxy(
-    u: Annotated[str, Query(min_length=8, max_length=300)],
+    u: Annotated[str, Query(min_length=8, max_length=2048)],
     user: User = Depends(get_current_user),
 ) -> Response:
     if not limiter.limiter.hit(_grenze, f"browser-suche-bild:{user.id}"):
@@ -191,6 +204,7 @@ def suche_bild_proxy(
 @router.post("/suche/zusammenfassung")
 async def suchzusammenfassung_stream(
     req: SucheZusammenfassungAnfrage,
+    request: Request,
     user: User = Depends(get_current_user),
     __=Depends(verify_csrf),
 ) -> StreamingResponse:
@@ -199,6 +213,7 @@ async def suchzusammenfassung_stream(
 
     treffer_dict = [t.model_dump() for t in req.treffer]
     verlauf_dict = [v.model_dump() for v in req.verlauf]
+    effektiv_sicher = req.sicher or _header_safesearch(request)
 
     # Nur die Kennung mitgeben: FastAPI gibt die Request-Session frei, bevor
     # der Strom läuft. Der Dienst öffnet sich seine eigene (siehe dort).
@@ -209,6 +224,8 @@ async def suchzusammenfassung_stream(
             treffer=treffer_dict,
             verlauf=verlauf_dict,
             bevorzugte_id=req.provider_id,
+            sicher=effektiv_sicher,
+            sprache=req.sprache,
         ),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},

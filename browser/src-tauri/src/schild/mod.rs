@@ -21,6 +21,7 @@ use tauri::{AppHandle, Manager};
 use crate::konfig::Konfig;
 use crate::tabs::{melden, TabEreignis};
 
+pub mod dns_safesearch;
 pub mod gesamt;
 pub mod kategorien;
 pub mod listen;

@@ -53,9 +53,22 @@ class Client:
                 {"query": {"pages": {"1": {"revisions": [{"slots": {"main": {"*": self.wikitext}}}]}}}}
             )
         if p.get("titles"):
-            treffer = self.titel.get(str(p["titles"]))
+            roh_titles = str(p["titles"])
+            if "|" in roh_titles:
+                pages: list[dict] = []
+                redirects: list[dict] = []
+                for einzel in roh_titles.split("|"):
+                    treffer = self.titel.get(einzel)
+                    if treffer is None:
+                        pages.append({"title": einzel, "missing": True})
+                        continue
+                    q = treffer.get("query") or {}
+                    pages.extend(q.get("pages") or [])
+                    redirects.extend(q.get("redirects") or [])
+                return Antwort({"query": {"pages": pages, **({"redirects": redirects} if redirects else {})}})
+            treffer = self.titel.get(roh_titles)
             if treffer is None:
-                return Antwort({"query": {"pages": [{"title": p["titles"], "missing": True}]}})
+                return Antwort({"query": {"pages": [{"title": roh_titles, "missing": True}]}})
             return Antwort(treffer)
         if p.get("generator") == "search":
             return Antwort({"query": {"pages": self.kandidaten.get(str(p["gsrsearch"]), [])}})
@@ -270,15 +283,19 @@ def test_searxng_infobox_mit_passender_entitaet_bleibt(monkeypatch: pytest.Monke
 
 
 def test_gta_6_release_modifier_findet_grand_theft_auto_vi(monkeypatch: pytest.MonkeyPatch) -> None:
-    assert dienst.extrahiere_wissens_begriff("GTA 6 Release") == "GTA 6"
-    assert dienst.extrahiere_wissens_begriff("GTA 6 PC Release 2026") == "GTA 6"
-    assert dienst.extrahiere_wissens_begriff("NVIDIA Aktienkurs") == "NVIDIA"
-    assert dienst.extrahiere_wissens_begriff("Test") == "Test"
+    # Ohne starre Suffix-Wortlisten bleibt der bereinigte Text erhalten, während
+    # Wikipedia über Kandidatensuche und sprachneutrale Titel-in-Anfrage-Prüfung auflöst.
+    assert dienst.extrahiere_wissens_begriff("  „GTA 6 Release?!“  ") == "GTA 6 Release"
+    assert dienst.extrahiere_wissens_begriff("Test?") == "Test"
+    assert dienst._wiki_titel_passt("GTA 6 PC Release 2026", "Grand Theft Auto VI") is True
+    assert dienst._wiki_titel_passt("Wie koche ich Gulasch?", "Gulasch") is True
+    assert dienst._wiki_titel_passt("Wann kommt GTA 6?", "GTA") is False
 
     _einbauen(
         monkeypatch,
         Client(
-            titel={"GTA 6": _seite("Grand Theft Auto VI", aliase=("GTA 6",))},
+            titel={"GTA 6 Release": None},
+            kandidaten={"GTA 6 Release": [_kandidat("Grand Theft Auto VI", "Action-Adventure-Videospiel")]},
             summaries={"Grand Theft Auto VI": _summary("Grand Theft Auto VI", "Action-Adventure-Videospiel")},
             wikitext=(
                 "{{Infobox Computer- und Videospiel\n"
@@ -298,3 +315,111 @@ def test_gta_6_release_modifier_findet_grand_theft_auto_vi(monkeypatch: pytest.M
     assert all(a["label"] not in ("Beschreibung", "Description", "Bild") for a in wissen["attribute"])
     assert {"label": "Genre", "value": "Action-Adventure, Open World"} in wissen["attribute"]
     assert wissen.get("verwandte") == ["Action-Adventure", "Open World", "Rockstar North", "Rockstar Games"]
+
+
+def test_searxng_infobox_bei_satzfrage_und_ablehnung_falscher_einzelwoerter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Positiv- & Negativtest: Satzfragen behalten passende Infoboxen, Fragewörter/Zahlen fallen durch."""
+    monkeypatch.setattr(dienst, "api_key", lambda: None)
+
+    monkeypatch.setattr(
+        dienst, "_http_client", lambda: SearxClient("https://de.wikipedia.org/wiki/Gulasch")
+    )
+    erg_gulasch = dienst._searxng_ergebnis_berechnen(
+        "Wie koche ich Gulasch?", s_url="http://127.0.0.1:8888", sprache="de"
+    )
+    assert erg_gulasch.get("infobox", {}).get("titel") == "Gulasch"
+
+    monkeypatch.setattr(
+        dienst, "_http_client", lambda: SearxClient("https://de.wikipedia.org/wiki/Eisen")
+    )
+    erg_eisen = dienst._searxng_ergebnis_berechnen(
+        "Was ist Eisen?", s_url="http://127.0.0.1:8888", sprache="de"
+    )
+    assert erg_eisen.get("infobox", {}).get("titel") == "Eisen"
+
+    # Negativtests: Fragewörter, Funktionswörter und Jahreszahlen werden niemals als Entität akzeptiert
+    assert dienst._wiki_titel_passt("Wann kommt GTA 6?", "Wann") is False
+    assert dienst._wiki_titel_passt("GTA 6 PC Release 2026", "2026") is False
+    assert dienst._wiki_titel_passt("Was ist Eisen?", "ist") is False
+    assert dienst._wiki_titel_passt("Was ist Eisen?", "Was") is False
+    # Großgeschriebene Kurz-Akronyme bleiben erhalten
+    assert dienst._wiki_titel_passt("AMD Treiber installieren", "AMD") is True
+
+
+def test_mehrwort_zahlenschutz_und_abdeckungs_scoring() -> None:
+    """Positiv- & Negativtests: Versionszahlen schließen den Basisartikel aus; längere Spannen siegen."""
+    assert dienst._wiki_titel_passt("GTA 6 Release", "Grand Theft Auto") is False
+    assert dienst._wiki_titel_passt("GTA 6 Release", "Grand Theft Auto VI") is True
+    assert dienst._wiki_titel_passt("PlayStation 5 Pro Preis", "PlayStation") is False
+    assert dienst._wiki_titel_passt("PlayStation 5 Pro Preis", "PlayStation 5") is True
+    assert dienst._wiki_titel_passt("Albert Einstein 1905", "Albert Einstein") is True
+    assert (
+        dienst._wiki_match_guete("Visual Studio Code installieren", "Visual Studio Code")
+        > dienst._wiki_match_guete("Visual Studio Code installieren", "Visual Studio")
+    )
+
+
+def test_gta_6_release_bevorzugt_gta_vi_vor_serienartikel(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Selbst wenn Wikipedia zuerst den Serienartikel liefert, gewinnt Grand Theft Auto VI."""
+    _einbauen(
+        monkeypatch,
+        Client(
+            titel={},
+            kandidaten={
+                "GTA 6 Release": [
+                    _kandidat("Grand Theft Auto", "Computerspielreihe von Rockstar Games"),
+                    _kandidat("Grand Theft Auto VI", "Action-Adventure-Videospiel"),
+                ]
+            },
+            summaries={"Grand Theft Auto VI": _summary("Grand Theft Auto VI", "Action-Adventure-Videospiel")},
+        ),
+    )
+
+    wissen = dienst.wikipedia_wissen("GTA 6 Release", sprache="de")
+    assert wissen is not None
+    assert wissen["titel"] == "Grand Theft Auto VI"
+
+
+def test_satzfrage_loest_per_spannen_batch_trotz_verrauschter_volltextsuche(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Natürliche Satzfrage nutzt den Batch-Lookup vor der verrauschten Volltextsuche."""
+    _einbauen(
+        monkeypatch,
+        Client(
+            titel={"GTA 6": _seite("Grand Theft Auto VI", aliase=("GTA 6",))},
+            kandidaten={
+                "Wann kommt GTA 6": [
+                    _kandidat("Mod (Computerspiele)", "Spielmodifikation"),
+                    _kandidat("Battle Royale", "Genre"),
+                ]
+            },
+            summaries={"Grand Theft Auto VI": _summary("Grand Theft Auto VI", "Action-Adventure-Videospiel")},
+        ),
+    )
+
+    wissen = dienst.wikipedia_wissen("Wann kommt GTA 6?", sprache="de")
+    assert wissen is not None
+    assert wissen["titel"] == "Grand Theft Auto VI"
+
+
+def test_spannen_batch_lehnt_begriffsklaerung_und_klammer_fremdartikel_ab(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Negativtest: Batch-Weiterleitungen auf Fremdartikel mit Klammerzusatz oder BKLs werden verworfen."""
+    _einbauen(
+        monkeypatch,
+        Client(
+            titel={
+                "GTA 6": _seite("GTA (Band)", aliase=("GTA 6",)),
+                "kommt GTA": _seite("Kommt GTA", begriffsklaerung=True),
+            },
+            kandidaten={"Wann kommt GTA 6": []},
+            summaries={"GTA (Band)": _summary("GTA (Band)", "Musikgruppe")},
+        ),
+    )
+
+    assert dienst.wikipedia_wissen("Wann kommt GTA 6?", sprache="de") is None
+

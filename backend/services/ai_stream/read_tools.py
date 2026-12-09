@@ -24,7 +24,7 @@ from services.ai_context_service import anlagenwissen_nachtrag, message_characte
 from services.ai_proposal_service import AufgabenKontext, GuardianKontext
 from services.ai_guardrails import detect_injection_signals, wrap_untrusted_data
 from services.ai_redaction import ist_geheimer_schluessel, redact_freetext, redact_sensitive_text
-from services.ai_stream.context import familie_aus_zustand
+from services.ai_stream.context import familie_aus_zustand, safe_search_aus_zustand
 from services.ai_stream.types import (
     MAX_GLEICHE_AUFRUFE,
     MAX_GLEICHE_POLLING_AUFRUFE,
@@ -414,7 +414,7 @@ def _anzeigeeintrag(call, wert, fehlgeschlagen: str | None) -> dict:
 def _werkzeug_ausfuehren(
     user_id: int, call, herkunft: str = "panel", familie: str | None = None,
     prefetch_session_id: str | None = None, fast_region: bool = False,
-    kontext=None,
+    kontext=None, safe_search: bool = False,
 ) -> tuple[object, str | None]:
     """Genau **ein** Lesewerkzeug, in eigener Sitzung und eigenem Thread.
 
@@ -455,6 +455,7 @@ def _werkzeug_ausfuehren(
                 db, user=user, tool_name=call.name, arguments=call.arguments,
                 herkunft=herkunft, familie=familie, prefetch_session_id=prefetch_session_id,
                 fast_region=fast_region, kontext=kontext,
+                **({"safe_search": True} if safe_search else {}),
             )
             if call.name == "analyze_region" and isinstance(wert, dict) and wert.get("news_status") == "pending" and wert.get("status") == "success":
                 try:
@@ -682,12 +683,15 @@ def _gueltige_spekulative_argumente(call) -> bool:
     if call.name == "search_memory":
         return set(argumente) == {"query"} and isinstance(argumente.get("query"), str) and bool(argumente["query"].strip())
     if call.name == "web_search":
-        if set(argumente) - {"query", "count", "server_id"}:
+        if set(argumente) - {"query", "count", "page", "server_id"}:
             return False
         if not isinstance(argumente.get("query"), str) or not argumente["query"].strip():
             return False
         count = argumente.get("count")
-        if count is not None and (isinstance(count, bool) or not isinstance(count, int) or count < 1):
+        if count is not None and (isinstance(count, bool) or not isinstance(count, int) or not 1 <= count <= 250):
+            return False
+        page = argumente.get("page", 1)
+        if isinstance(page, bool) or not isinstance(page, int) or not 1 <= page <= 1000:
             return False
         server_id = argumente.get("server_id")
         return server_id is None or (isinstance(server_id, int) and not isinstance(server_id, bool) and server_id > 0)
@@ -756,7 +760,7 @@ def _fruehstart_lesewerkzeug_erlaubt(
 async def _lesewerkzeug_ausfuehren(
     *, user_id: int, call, herkunft: str, familie: str | None,
     prefetch_session_id: str | None, schloss: asyncio.Semaphore,
-    docs_kontext=None,
+    docs_kontext=None, safe_search: bool = False,
 ) -> tuple[object, object, dict]:
     def _ausfuehren():
         import sys
@@ -765,6 +769,7 @@ async def _lesewerkzeug_ausfuehren(
             return fn(
                 user_id, call, herkunft, familie, prefetch_session_id, True,
                 kontext=docs_kontext,
+                **({"safe_search": True} if safe_search else {}),
             )
         except TypeError:
             try:
@@ -1111,6 +1116,7 @@ async def _lesewellen_ausfuehren(
     schloss: asyncio.Semaphore | None,
     ethik_anbieter_id: int | None,
     docs_kontext,
+    safe_search: bool = False,
 ) -> tuple[list[dict], list[dict], list[tuple[object, object]]]:
     """Fuehrt freigegebene Leseaufrufe in budgetierten Wellen aus und baut Antworten."""
     # Das Schloss entsteht je Runde und nicht als Modulwert. Ein
@@ -1144,6 +1150,7 @@ async def _lesewellen_ausfuehren(
                     prefetch_session_id=prefetch_session_id,
                     schloss=schloss,
                     docs_kontext=docs_kontext,
+                    safe_search=safe_search,
                 )
         else:
             ergebnis = await _lesewerkzeug_ausfuehren(
@@ -1154,6 +1161,7 @@ async def _lesewellen_ausfuehren(
                 prefetch_session_id=prefetch_session_id,
                 schloss=schloss,
                 docs_kontext=docs_kontext,
+                safe_search=safe_search,
             )
         _, wert, anzeige = ergebnis
         # **Sofort melden.** Hier stand nichts — die Chips gingen erst raus,
@@ -1359,6 +1367,7 @@ async def _tool_followup_messages(
     call_reihenfolge=None,
     ethik_anbieter_id: int | None = None,
     docs_kontext=None,
+    safe_search: bool = False,
 ) -> tuple[list[dict], list[dict], dict | None]:
     """Fuehrt Lesewerkzeuge aus und baut daraus die Folge-Nachrichten.
 
@@ -1459,6 +1468,7 @@ async def _tool_followup_messages(
         schloss=schloss,
         ethik_anbieter_id=ethik_anbieter_id,
         docs_kontext=docs_kontext,
+        safe_search=safe_search,
     )
     nachtrag = await _leserunde_festhalten(
         user_id=user_id,
@@ -1656,6 +1666,7 @@ async def _leserunde_ausfuehren(
         call_reihenfolge=call_reihenfolge,
         ethik_anbieter_id=getattr(vorbereitung.provider, "id", None),
         docs_kontext=docs_kontext,
+        safe_search=safe_search_aus_zustand(zustand),
     )
     if docs_kontext is not None:
         from services import ai_docs_selection

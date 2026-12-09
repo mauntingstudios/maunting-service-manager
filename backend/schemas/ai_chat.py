@@ -178,6 +178,8 @@ class AiChatRequest(BaseModel):
     # Nur die App sendet das. Aus dem Panel wird es ignoriert; die Herkunft
     # kommt weiterhin aus dem Token.
     app_faehigkeiten: AiAppFaehigkeiten | None = None
+    # Client-seitiger SafeSearch-Wunsch (z. B. Jugendschutz oder Netzwerk-DNS in Pontis).
+    safe_search: bool = False
     # Hier stand `herkunft: Literal["panel", "desktop"]`. Das Feld ist am
     # 21.08.2026 verschwunden, nicht umbenannt: die Herkunft entscheidet, ob
     # die KI die Werkzeuge fuer den Rechner des Benutzers ueberhaupt angeboten

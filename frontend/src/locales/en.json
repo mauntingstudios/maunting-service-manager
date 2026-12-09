@@ -14189,6 +14189,8 @@
       "footerImpressum": "Legal notice",
       "sicherAn": "SafeSearch on",
       "sicherAus": "SafeSearch off",
+      "sicherErzwungen": "SafeSearch on (Parental controls)",
+      "sicherDns": "SafeSearch on (Network DNS)",
       "zusammenfassungTitel": "AI overview",
       "zusammenfassungLaedt": "Generating response …",
       "zusammenfassungFehler": "The response could not be generated. Please try again.",

@@ -9,7 +9,8 @@ search:
   # GET für Upstream-Suchmaschinenkompatibilität (POST triggert schneller CAPTCHAs).
   # Die Kommunikation zwischen Backend und Sidecar bleibt lokal auf 127.0.0.1.
   method: "GET"
-  max_page: 20
+  # 0 = unbegrenzte Paginierung in SearXNG statt künstlicher 20-Seiten-Sperre
+  max_page: 0
   ban_time_on_fail: 5
   max_ban_time_on_fail: 60
   formats:
