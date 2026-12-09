@@ -1682,6 +1682,81 @@ def test_extract_json_ld_and_meta_erweitert() -> None:
     assert ai_web_search_service._extract_json_ld_and_meta(html_only_title) == ""
 
 
+def test_extract_meta_tags_und_format_offer_grenzfaelle() -> None:
+    """Prueft Anfuehrungszeichen, spitze Klammern, leere Spannen und gemischtes JSON-LD+Meta."""
+    meta_html = """
+    <html><head>
+      <meta property="og:title" content="Collector's Edition > Deluxe">
+      <meta property='og:description' content='27" OLED Monitor fuer Gaming'>
+      <meta property="ignored" data-content="falsch" content="richtig">
+      <meta property="empty-val" content="">
+    </head></html>
+    """
+    meta = ai_web_search_service._extract_meta_tags(meta_html)
+    assert meta["og:title"] == "Collector's Edition > Deluxe"
+    assert meta["og:description"] == '27" OLED Monitor fuer Gaming'
+    assert meta["ignored"] == "richtig"
+    assert meta["empty-val"] == ""
+
+    assert (
+        ai_web_search_service._format_offer(
+            {"lowPrice": "", "highPrice": "", "price": "199.00", "priceCurrency": "EUR"}
+        )
+        == "- Preis: 199.00 EUR"
+    )
+    assert (
+        ai_web_search_service._format_offer(
+            {"lowPrice": "", "highPrice": "349", "priceCurrency": "EUR"}
+        )
+        == "- Preis: bis 349 EUR"
+    )
+    assert (
+        ai_web_search_service._format_offer(
+            {"lowPrice": 0, "highPrice": 0, "priceCurrency": "EUR"}
+        )
+        == "- Preis: ab 0 EUR"
+    )
+    assert (
+        ai_web_search_service._format_offer({"price": 0, "priceCurrency": "EUR"})
+        == "- Preis: 0 EUR"
+    )
+    assert (
+        ai_web_search_service._format_offer(
+            {"lowPrice": {}, "highPrice": [], "price": [], "offerCount": {}}
+        )
+        is None
+    )
+
+    # Nicht-Preis-JSON-LD (z. B. Organization) + Produktpreis-Meta-Tag uebernimmt den Preis
+    html_mixed = """
+    <html><head>
+      <script type="APPLICATION/LD+JSON">{"@type": "Organization", "name": "ShopXY"}</script>
+      <meta property="og:title" content="Gaming-Tastatur">
+      <meta property="og:description" content="Nur Teaser ohne Preis">
+      <meta property="product:price:amount" content="149.99">
+      <meta property="product:price:currency" content="EUR">
+    </head></html>
+    """
+    mixed_out = ai_web_search_service._extract_json_ld_and_meta(html_mixed)
+    assert "**Organization: ShopXY**" in mixed_out
+    assert "**Gaming-Tastatur**" in mixed_out
+    assert "- Preis: 149.99 EUR" in mixed_out
+    assert "Nur Teaser ohne Preis" not in mixed_out
+
+    # Hat JSON-LD bereits einen Preis, wird kein doppelter Meta-Preisblock angehaengt
+    html_ld_price = """
+    <html><head>
+      <script type="application/ld+json">{"@type": "Product", "name": "Maus", "offers": {"price": "59.00", "priceCurrency": "EUR"}}</script>
+      <meta property="og:title" content="Maus Meta">
+      <meta property="product:price:amount" content="69.00">
+      <meta property="product:price:currency" content="EUR">
+    </head></html>
+    """
+    ld_price_out = ai_web_search_service._extract_json_ld_and_meta(html_ld_price)
+    assert "- Preis: 59.00 EUR" in ld_price_out
+    assert "69.00" not in ld_price_out
+
+
 def test_execute_read_web_page_liefert_hint_bei_fehler(
     db: Session, regular_user: User, monkeypatch: pytest.MonkeyPatch
 ) -> None:

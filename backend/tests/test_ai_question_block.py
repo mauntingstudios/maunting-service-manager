@@ -9,6 +9,7 @@ import pytest
 
 from services import ai_action_errors, ai_action_service, ai_context_service, ai_voice_bridge
 from services.ai_stream.interactions import _fragen_behandeln
+from services.ai_stream.write_tools import _ask_formfehler_messages
 from services.openai_compatible_adapter import ProviderToolCall, StreamUsage
 
 
@@ -155,11 +156,47 @@ def test_question_payload_blockmodus_positiv_und_redaktion() -> None:
             "extra": 1,
             "options": [{"label": "A"}, {"label": "B"}],
         },
+        # Beide Felder leer
+        {
+            "question": "Titel",
+            "options": [],
+            "questions": [],
+        },
     ],
 )
 def test_question_payload_blockmodus_negativ(bad_args: dict) -> None:
     with pytest.raises(ai_action_errors.AiActionValidationError):
         ai_action_service.question_payload(bad_args)
+
+
+def test_question_payload_einzelmodus_akzeptiert_leeres_questions_array() -> None:
+    """Ein leeres `questions: []` neben `options` bricht den Einzelmodus nicht."""
+    payload = ai_action_service.question_payload({
+        "question": "Welchen Server meinst du?",
+        "options": [{"label": "A"}, {"label": "B"}],
+        "questions": [],
+    })
+    assert payload == {
+        "question": "Welchen Server meinst du?",
+        "options": [
+            {"label": "A", "hint": None},
+            {"label": "B", "hint": None},
+        ],
+    }
+
+
+def test_ask_formfehler_messages_nennt_einzel_und_blockmodus() -> None:
+    """AI_ASK_INVALID erklaert dem Modell sowohl `options` als auch `questions`."""
+    nachrichten = _ask_formfehler_messages(
+        [ProviderToolCall(id="call-1", name="ask_user", arguments={})],
+        "Ein Frageblock braucht zwei bis 4 Unterfragen",
+        rundentext="",
+    )
+    tool_msg = next(m for m in nachrichten if m.get("role") == "tool")
+    inhalt = str(tool_msg["content"])
+    assert "AI_ASK_INVALID" in inhalt
+    assert "options" in inhalt
+    assert "questions" in inhalt
 
 
 def test_guardian_weist_auch_frageblock_ab() -> None:

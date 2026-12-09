@@ -143,10 +143,11 @@ auf; ein Zahlen-Guard (`_wiki_zahl`) prüft die Zahlenübereinstimmung. Begriffs
 und Treffer unter 0,75 werden verworfen.
 
 Beim Lesen von Webseiten (`scrape_url`) folgt auf HTTP 403 ein zweiter Versuch mit
-Client-User-Agent (`_WIKI_HEADERS`) unter Beibehaltung des SSRF-Schutzes.
+Client-User-Agent (`_SCRAPE_CLIENT_HEADERS`) unter Beibehaltung des SSRF-Schutzes.
 `_extract_json_ld_and_meta` liest strukturierte Daten (`brand`, `Offer` und
 `AggregateOffer` bis zu 8 Einträgen, `ItemList` bis zu 15 Einträgen, `FAQPage` bis zu
-8 Paaren) sowie OpenGraph-/Produkt-Meta-Tags als Rückfall aus.
+8 Paaren) aus und ergänzt OpenGraph-/Produkt-Meta-Tags als Rückfall, wenn JSON-LD
+fehlt oder keine Preisdaten enthält.
 
 ## Kontextfragen statt Satz-Schablonen
 

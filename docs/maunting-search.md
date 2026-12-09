@@ -158,12 +158,13 @@ wird ebenfalls verworfen.
 
 Beim Einlesen von Trefferseiten (`scrape_url`) greift bei HTTP 403 auf den
 Browser-User-Agent genau ein zweiter Versuch mit dem Client-User-Agent
-(`_WIKI_HEADERS`), ebenfalls geschützt gegen SSRF-Redirects. Vor der HTML-Bereinigung
+(`_SCRAPE_CLIENT_HEADERS`), ebenfalls geschützt gegen SSRF-Redirects. Vor der HTML-Bereinigung
 extrahiert `_extract_json_ld_and_meta` strukturierte Daten aus JSON-LD (`brand`,
 `Offer`, `AggregateOffer`, bis zu 8 Offers inkl. Verfügbarkeit und Verkäufer,
 `ItemList` bis zu 15 Einträge, `FAQPage` bis zu 8 Frage-Antwort-Paare) und fällt
-ohne JSON-LD auf OpenGraph-/Produkt-Meta-Tags (`og:title`, `og:description`,
-`product:price:amount` / `og:price:amount`) zurück.
+auf OpenGraph-/Produkt-Meta-Tags (`og:title`, `og:description`,
+`product:price:amount` / `og:price:amount`) zurück, wenn kein JSON-LD vorliegt oder
+vorhandenes JSON-LD keine Preisdaten enthält.
 
 ## Kontextfragen statt Satz-Schablonen
 

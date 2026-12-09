@@ -290,14 +290,16 @@ def question_payload(arguments: dict) -> dict:
     if raw_allow_free_text is not None and not isinstance(raw_allow_free_text, bool):
         raise AiActionValidationError("allow_free_text muss ein Wahrheitswert sein")
 
-    has_options = arguments.get("options") is not None
-    has_questions = arguments.get("questions") is not None
+    raw_options = arguments.get("options")
+    raw_questions = arguments.get("questions")
+    has_nonempty_options = raw_options is not None and raw_options != []
+    has_nonempty_questions = raw_questions is not None and raw_questions != []
 
-    if has_questions:
-        if has_options and arguments["options"] != []:
-            raise AiActionValidationError("Entweder options oder questions angeben, nicht beides")
+    if has_nonempty_options and has_nonempty_questions:
+        raise AiActionValidationError("Entweder options oder questions angeben, nicht beides")
+
+    if has_nonempty_questions or (raw_questions is not None and not has_nonempty_options):
         allow_free_text = True if raw_allow_free_text is None else raw_allow_free_text
-        raw_questions = arguments.get("questions")
         if not isinstance(raw_questions, list) or not 2 <= len(raw_questions) <= MAX_QUESTION_ITEMS:
             raise AiActionValidationError(
                 f"Ein Frageblock braucht zwei bis {MAX_QUESTION_ITEMS} Unterfragen"

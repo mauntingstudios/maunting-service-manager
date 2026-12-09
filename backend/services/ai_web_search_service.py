@@ -439,22 +439,29 @@ def _convert_definition_lists(html_content: str) -> str:
     return re.sub(r"<dl[^>]*>(.*?)(?:</dl>|(?=<dl[^>]*>)|$)", _replace_dl, html_content, flags=re.DOTALL | re.IGNORECASE)
 
 
+def _non_empty_scalar(val: Any) -> str:
+    """Normalisiert skalare Angebotswerte und schliesst leere Strings sowie Container aus."""
+    if val is None or isinstance(val, (bool, dict, list)):
+        return ""
+    return str(val).strip()
+
+
 def _format_offer(offer: dict[str, Any]) -> str | None:
     """Formatiert ein Schema.org Offer- oder AggregateOffer-Objekt kompakt."""
-    curr = str(offer.get("priceCurrency") or "").strip()
-    low = offer.get("lowPrice")
-    high = offer.get("highPrice")
-    price = offer.get("price")
-    offer_count = offer.get("offerCount")
+    curr = _non_empty_scalar(offer.get("priceCurrency"))
+    low = _non_empty_scalar(offer.get("lowPrice"))
+    high = _non_empty_scalar(offer.get("highPrice"))
+    price = _non_empty_scalar(offer.get("price"))
+    offer_count = _non_empty_scalar(offer.get("offerCount"))
 
-    if low is not None or high is not None:
-        if low is not None and high is not None and str(low) != str(high):
+    if low or high:
+        if low and high and low != high:
             price_text = f"{low}-{high} {curr}".strip()
-        elif low is not None:
+        elif low:
             price_text = f"ab {low} {curr}".strip()
         else:
             price_text = f"bis {high} {curr}".strip()
-    elif price is not None and str(price).strip() != "":
+    elif price:
         price_text = f"{price} {curr}".strip()
     else:
         price_text = ""
@@ -471,7 +478,7 @@ def _format_offer(offer: dict[str, Any]) -> str | None:
         extras.append(avail_clean)
     if seller_name:
         extras.append(seller_name)
-    if offer_count is not None and str(offer_count).strip():
+    if offer_count:
         extras.append(f"{offer_count} Angebote")
 
     if not price_text and not extras:
@@ -487,20 +494,31 @@ def _format_offer(offer: dict[str, Any]) -> str | None:
 def _extract_meta_tags(html_content: str) -> dict[str, str]:
     """Extrahiert OpenGraph- und Produkt-Meta-Tags unabhaengig von der Attributreihenfolge."""
     meta: dict[str, str] = {}
-    for tag in re.findall(r"<meta\b[^>]+>", html_content, flags=re.IGNORECASE):
-        key_match = re.search(r"""(?:property|name)\s*=\s*["']([^"']+)["']""", tag, flags=re.IGNORECASE)
-        val_match = re.search(r"""content\s*=\s*["']([^"']*)["']""", tag, flags=re.IGNORECASE)
+    for tag in re.findall(r"""<meta\b(?:[^>"']+|"[^"]*"|'[^']*')*>""", html_content, flags=re.IGNORECASE):
+        key_match = re.search(
+            r"""(?<![\w-])(?:property|name)\s*=\s*(?:"([^"]+)"|'([^']+)')""",
+            tag,
+            flags=re.IGNORECASE,
+        )
+        val_match = re.search(
+            r"""(?<![\w-])content\s*=\s*(?:"([^"]*)"|'([^']*)')""",
+            tag,
+            flags=re.IGNORECASE,
+        )
         if not key_match or not val_match:
             continue
-        key = key_match.group(1).strip().lower()
+        raw_key = key_match.group(1) if key_match.group(1) is not None else key_match.group(2)
+        raw_val = val_match.group(1) if val_match.group(1) is not None else val_match.group(2)
+        key = (raw_key or "").strip().lower()
         if key and key not in meta:
-            meta[key] = val_match.group(1)
+            meta[key] = raw_val
     return meta
 
 
 def _extract_json_ld_and_meta(html_content: str) -> str:
     """Liest strukturierte Daten (JSON-LD und als Fallback OpenGraph/Meta) vor der Bereinigung aus."""
     structured_items: list[str] = []
+    has_json_ld_price = False
 
     def _clean_text(raw: Any, limit: int) -> str:
         if raw is None:
@@ -509,6 +527,7 @@ def _extract_json_ld_and_meta(html_content: str) -> str:
         return re.sub(r"\s+", " ", html.unescape(stripped)).strip()[:limit]
 
     def _parse_entity(entity: dict[str, Any]) -> None:
+        nonlocal has_json_ld_price
         if not isinstance(entity, dict):
             return
         etype = entity.get("@type")
@@ -546,6 +565,8 @@ def _extract_json_ld_and_meta(html_content: str) -> str:
             if isinstance(offer, dict):
                 formatted_offer = _format_offer(offer)
                 if formatted_offer:
+                    if formatted_offer.startswith("- Preis:"):
+                        has_json_ld_price = True
                     lines.append(formatted_offer)
 
         item_list = entity.get("itemListElement")
@@ -577,6 +598,8 @@ def _extract_json_ld_and_meta(html_content: str) -> str:
                 if first_offer is not None:
                     offer_txt = _format_offer(first_offer)
                     if offer_txt:
+                        if offer_txt.startswith("- Preis:"):
+                            has_json_ld_price = True
                         parts.append(offer_txt.removeprefix("- "))
                 if isinstance(eurl, str) and eurl.strip():
                     parts.append(eurl.strip()[:240])
@@ -610,7 +633,7 @@ def _extract_json_ld_and_meta(html_content: str) -> str:
         if lines:
             structured_items.append("\n".join(lines))
 
-    if "application/ld+json" in html_content:
+    if "application/ld+json" in html_content.lower():
         script_blocks = re.findall(
             r"""<script[^>]*type=["']application/ld\+json["'][^>]*>(.*?)</script>""",
             html_content,
@@ -634,22 +657,29 @@ def _extract_json_ld_and_meta(html_content: str) -> str:
                 else:
                     _parse_entity(data)
 
-    if not structured_items:
+    if not structured_items or not has_json_ld_price:
         meta = _extract_meta_tags(html_content)
         og_title = _clean_text(meta.get("og:title"), 200)
         og_desc = _clean_text(meta.get("og:description"), 300)
         price_amt = _clean_text(meta.get("product:price:amount") or meta.get("og:price:amount"), 40)
         price_cur = _clean_text(meta.get("product:price:currency") or meta.get("og:price:currency"), 16)
-        if price_amt or og_desc:
-            meta_lines: list[str] = []
+        if not structured_items:
+            if price_amt or og_desc:
+                meta_lines: list[str] = []
+                if og_title:
+                    meta_lines.append(f"**{og_title}**")
+                if og_desc:
+                    meta_lines.append(f"- Beschreibung: {og_desc}")
+                if price_amt:
+                    meta_lines.append(f"- Preis: {price_amt} {price_cur}".strip())
+                if meta_lines:
+                    structured_items.append("\n".join(meta_lines))
+        elif price_amt:
+            meta_lines = []
             if og_title:
                 meta_lines.append(f"**{og_title}**")
-            if og_desc:
-                meta_lines.append(f"- Beschreibung: {og_desc}")
-            if price_amt:
-                meta_lines.append(f"- Preis: {price_amt} {price_cur}".strip())
-            if meta_lines:
-                structured_items.append("\n".join(meta_lines))
+            meta_lines.append(f"- Preis: {price_amt} {price_cur}".strip())
+            structured_items.append("\n".join(meta_lines))
 
     if not structured_items:
         return ""
