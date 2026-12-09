@@ -666,12 +666,11 @@ async def _stream_mit_sitzung(
                     frische_ab = 0
                     gewuenschte_seiten.clear()
                     gewuenschte_deep.clear()
-
-                if erste_runde and frische_ab is None and (verlauf or not plan.get("genuegt_kontext")):
-                    frische_ab = len(gesamt_treffer)
-
-                gewuenschte_seiten.update(plan.get("seiten_lesen") or [])
-                gewuenschte_deep.update(plan.get("deep_dive_indices") or [])
+                else:
+                    if erste_runde and frische_ab is None and (verlauf or not plan.get("genuegt_kontext")):
+                        frische_ab = len(gesamt_treffer)
+                    gewuenschte_seiten.update(plan.get("seiten_lesen") or [])
+                    gewuenschte_deep.update(plan.get("deep_dive_indices") or [])
 
                 neue_anfragen: list[str] = []
                 for anfrage in plan.get("suchanfragen") or []:

@@ -1210,4 +1210,75 @@ async def test_scraping_teilergebnis_und_map_semaphore_und_frische_ab_optimierun
     assert map_calls["n"] == 0
 
 
+@pytest.mark.asyncio
+async def test_themenwechsel_verwirft_alte_deep_dive_und_seiten_indizes(db, monkeypatch) -> None:
+    """Negativtest: Bei themenwechsel=True dürfen seiten_lesen/deep_dive_indices derselben Runde nicht auf neue Treffer zeigen."""
+    user, _ = _nutzer_mit_anbieter(db)
+    monkeypatch.setattr("services.permission_service.has_global_permission", lambda _db, _u, _k: True)
+    monkeypatch.setattr(
+        ai_search_summary_service.ai_web_search_service,
+        "searxng_ergebnis",
+        lambda query, **_kw: {
+            "treffer": [
+                {"title": "Neu 1", "url": "https://example.org/neu1", "snippet": "Erster neuer Treffer"},
+                {"title": "Neu 2", "url": "https://example.org/neu2", "snippet": "Zweiter neuer Treffer"},
+            ]
+        },
+    )
+    deep_aufrufe: list[list[str]] = []
+
+    def fake_scrape_parallel(urls, *_a, **kw):
+        if kw.get("deep"):
+            deep_aufrufe.append(list(urls))
+        return {u: f"Volltext {u}" for u in urls}
+
+    monkeypatch.setattr(
+        ai_search_summary_service.ai_web_search_service,
+        "scrape_top_urls_parallel",
+        fake_scrape_parallel,
+    )
+
+    runden = {"n": 0}
+
+    async def fake_stream(*args, **kwargs) -> AsyncIterator[StreamChunk]:
+        sys_prompt = (kwargs.get("messages") or [{}])[0].get("content", "")
+        if "Recherche-Planer" in sys_prompt:
+            runden["n"] += 1
+            if runden["n"] == 1:
+                yield StreamChunk(
+                    kind="content",
+                    text=json.dumps({
+                        "genuegt_kontext": False,
+                        "themenwechsel": True,
+                        "suchanfragen": ["Neues Thema"],
+                        "seiten_lesen": [1],
+                        "deep_dive_indices": [1],
+                    }),
+                )
+            else:
+                yield StreamChunk(
+                    kind="content",
+                    text=json.dumps({
+                        "genuegt_kontext": True,
+                        "suchanfragen": [],
+                        "deep_dive_indices": [2],
+                    }),
+                )
+        else:
+            yield StreamChunk(kind="content", text="Antwort [2].")
+
+    monkeypatch.setattr(ai_search_summary_service, "stream_chat_completion", fake_stream)
+    events = await _ereignisse_sammeln(
+        ai_search_summary_service,
+        db=db,
+        user=user,
+        q="Komplett anderes Thema?",
+        treffer=[{"index": 1, "titel": "Alt 1", "url": "https://example.org/alt1", "inhalt": "Alt"}],
+        verlauf=[{"role": "user", "content": "Altes Thema"}],
+    )
+    assert "done" in _ereignis_typen(events)
+    assert deep_aufrufe == [["https://example.org/neu2"]]
+
+
+
 

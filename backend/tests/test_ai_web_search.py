@@ -1463,4 +1463,32 @@ def test_execute_web_search_reicht_safe_search_durch(
     assert seen == [{"query": "familienfilm", "count": None, "sicher": True}]
 
 
+def test_search_duckduckgo_fallback_nur_auf_seite_1(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Positiv- & Negativtest: DuckDuckGo-Fallback greift ohne Brave-Key auf Seite 1, nie auf Seite > 1."""
+    monkeypatch.setattr(ai_web_search_service, "ai_web_search_enabled", lambda: True)
+    monkeypatch.setattr(ai_web_search_service, "api_key", lambda: None)
+    monkeypatch.setattr(ai_web_search_service, "searxng_url", lambda: "http://127.0.0.1:8888")
+    monkeypatch.setattr(
+        ai_web_search_service,
+        "_searxng_ergebnis_berechnen",
+        lambda *_a, **_kw: {"treffer": [], "vorschlaege": [], "seite": _kw.get("seite", 1), "hat_mehr": False},
+    )
+
+    ddg_calls: list[dict] = []
+
+    def fake_ddg(query: str, limit: int = 15, *, sicher: bool = False):
+        ddg_calls.append({"query": query, "limit": limit, "sicher": sicher})
+        return [{"title": "DDG 1", "url": "https://example.org/ddg", "snippet": "Fallback"}]
+
+    monkeypatch.setattr(ai_web_search_service, "_search_duckduckgo", fake_ddg)
+
+    s1 = ai_web_search_service.search("testfrage", seite=1, sicher=True)
+    assert len(s1) == 1
+    assert ddg_calls == [{"query": "testfrage", "limit": 20, "sicher": True}]
+
+    s2 = ai_web_search_service.search("testfrage", seite=2, sicher=True)
+    assert s2 == []
+    assert len(ddg_calls) == 1
+
+
 

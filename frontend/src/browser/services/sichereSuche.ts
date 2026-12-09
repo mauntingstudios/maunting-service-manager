@@ -1,3 +1,4 @@
+import { istPontisApp } from '@/services/appUmgebung'
 import { useEinstellungenStore } from './einstellungenStore'
 import { istTauri, nativ, type SchutzStand } from './nativ'
 
@@ -37,10 +38,10 @@ export function leereSuchSchutzCache(): void {
 export async function ermittleSuchSchutz(optionen?: {
   timeoutMs?: number
   ohneCache?: boolean
-  nurWennTauri?: boolean
+  nurWennPontis?: boolean
 }): Promise<SuchSchutzErgebnis> {
   const nutzerSafe = Boolean(useEinstellungenStore.getState().suchSafeSearch)
-  if (optionen?.nurWennTauri && !istTauri()) {
+  if (optionen?.nurWennPontis && !(istTauri() && istPontisApp())) {
     return { sicher: nutzerSafe, erzwungen: false, grund: null }
   }
 
@@ -52,12 +53,32 @@ export async function ermittleSuchSchutz(optionen?: {
   }
 
   const timeoutMs = optionen?.timeoutMs ?? 1500
-  const versprechen = nativ.schutzStand().catch(() => null)
-  const frist = new Promise<null>((resolve) => setTimeout(() => resolve(null), timeoutMs))
-  const stand = await Promise.race([versprechen, frist])
-  schutzMerker = { stand, bis: Date.now() + SCHUTZ_CACHE_MS }
+  let timer: ReturnType<typeof setTimeout> | null = null
+  const versprechen = nativ
+    .schutzStand()
+    .then((ergebnis) => {
+      if (ergebnis !== null) {
+        schutzMerker = { stand: ergebnis, bis: Date.now() + SCHUTZ_CACHE_MS }
+      }
+      return ergebnis
+    })
+    .catch(() => null)
+    .finally(() => {
+      if (timer !== null) {
+        clearTimeout(timer)
+        timer = null
+      }
+    })
 
+  const frist = new Promise<null>((resolve) => {
+    timer = setTimeout(() => {
+      timer = null
+      resolve(null)
+    }, timeoutMs)
+  })
+
+  const stand = await Promise.race([versprechen, frist])
   const grund = schutzGrund(stand)
   const erzwungen = grund !== null
-  return { sicher: erzwungen || useEinstellungenStore.getState().suchSafeSearch, erzwungen, grund }
+  return { sicher: erzwungen || Boolean(useEinstellungenStore.getState().suchSafeSearch), erzwungen, grund }
 }

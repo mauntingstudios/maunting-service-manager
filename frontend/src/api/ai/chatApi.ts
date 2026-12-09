@@ -323,7 +323,7 @@ export async function streamAiMessage(
   let effektivesSafeSearch = payload.safe_search
   if (effektivesSafeSearch === undefined) {
     try {
-      const schutz = await ermittleSuchSchutz({ timeoutMs: 300, nurWennTauri: true })
+      const schutz = await ermittleSuchSchutz({ timeoutMs: 750, nurWennPontis: true })
       if (schutz.sicher) {
         effektivesSafeSearch = true
       }

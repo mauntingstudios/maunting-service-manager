@@ -2830,7 +2830,7 @@ def search(
             s_url=s_url,
         )
         hits = list(ergebnis.get("treffer") or [])
-        if not hits and not key and s_url:
+        if not hits and page == 1 and not key and s_url:
             return (
                 _search_duckduckgo(safe_query, limit=limit or 20, sicher=True)
                 if sicher
