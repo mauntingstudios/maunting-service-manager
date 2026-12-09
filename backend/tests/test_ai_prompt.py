@@ -970,3 +970,14 @@ def test_prompt_entschlackung_capability_gating_und_2026_grounding() -> None:
     assert ai_prompt.DATEIEN in schmal
     assert ai_prompt.GEHEIMNISSE in schmal
     assert ai_prompt.UNTRUSTED in schmal
+
+
+def test_websuche_und_rueckfragen_regeln() -> None:
+    """WEBSUCHE und RUECKFRAGEN decken autonome Recherche und den dynamischen Frageblock ab."""
+    voll = ai_prompt.build()
+    assert "web_search` und `read_web_page`" in voll
+    assert "statt den Benutzer selbst suchen zu lassen" in voll
+    assert "Preise, Verfuegbarkeiten oder Versionen" in voll
+    assert "Blockierende Einzelfrage (`options`" in voll
+    assert "Nachgelagerter Frageblock (`questions`" in voll
+    assert "keinen Frageblock bei banalen Faktenfragen" in voll

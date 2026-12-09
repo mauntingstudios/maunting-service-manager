@@ -439,20 +439,74 @@ def _convert_definition_lists(html_content: str) -> str:
     return re.sub(r"<dl[^>]*>(.*?)(?:</dl>|(?=<dl[^>]*>)|$)", _replace_dl, html_content, flags=re.DOTALL | re.IGNORECASE)
 
 
+def _format_offer(offer: dict[str, Any]) -> str | None:
+    """Formatiert ein Schema.org Offer- oder AggregateOffer-Objekt kompakt."""
+    curr = str(offer.get("priceCurrency") or "").strip()
+    low = offer.get("lowPrice")
+    high = offer.get("highPrice")
+    price = offer.get("price")
+    offer_count = offer.get("offerCount")
+
+    if low is not None or high is not None:
+        if low is not None and high is not None and str(low) != str(high):
+            price_text = f"{low}-{high} {curr}".strip()
+        elif low is not None:
+            price_text = f"ab {low} {curr}".strip()
+        else:
+            price_text = f"bis {high} {curr}".strip()
+    elif price is not None and str(price).strip() != "":
+        price_text = f"{price} {curr}".strip()
+    else:
+        price_text = ""
+
+    avail = offer.get("availability")
+    avail_clean = avail.strip().rsplit("/", 1)[-1] if isinstance(avail, str) and avail.strip() else ""
+
+    seller = offer.get("seller")
+    seller_raw = seller.get("name") if isinstance(seller, dict) else (seller if isinstance(seller, str) else "")
+    seller_name = html.unescape(str(seller_raw or "")).strip()
+
+    extras: list[str] = []
+    if avail_clean:
+        extras.append(avail_clean)
+    if seller_name:
+        extras.append(seller_name)
+    if offer_count is not None and str(offer_count).strip():
+        extras.append(f"{offer_count} Angebote")
+
+    if not price_text and not extras:
+        return None
+    if price_text:
+        line = f"- Preis: {price_text}"
+        if extras:
+            line += f" ({', '.join(extras)})"
+        return line
+    return f"- Angebot: {', '.join(extras)}"
+
+
+def _extract_meta_tags(html_content: str) -> dict[str, str]:
+    """Extrahiert OpenGraph- und Produkt-Meta-Tags unabhaengig von der Attributreihenfolge."""
+    meta: dict[str, str] = {}
+    for tag in re.findall(r"<meta\b[^>]+>", html_content, flags=re.IGNORECASE):
+        key_match = re.search(r"""(?:property|name)\s*=\s*["']([^"']+)["']""", tag, flags=re.IGNORECASE)
+        val_match = re.search(r"""content\s*=\s*["']([^"']*)["']""", tag, flags=re.IGNORECASE)
+        if not key_match or not val_match:
+            continue
+        key = key_match.group(1).strip().lower()
+        if key and key not in meta:
+            meta[key] = val_match.group(1)
+    return meta
+
+
 def _extract_json_ld_and_meta(html_content: str) -> str:
-    """Liest strukturierte Daten (<script type="application/ld+json">) vor der Bereinigung aus."""
-    if "application/ld+json" not in html_content:
-        return ""
-
-    script_blocks = re.findall(
-        r"""<script[^>]*type=["']application/ld\+json["'][^>]*>(.*?)</script>""",
-        html_content,
-        re.DOTALL | re.IGNORECASE,
-    )
-    if not script_blocks:
-        return ""
-
+    """Liest strukturierte Daten (JSON-LD und als Fallback OpenGraph/Meta) vor der Bereinigung aus."""
     structured_items: list[str] = []
+
+    def _clean_text(raw: Any, limit: int) -> str:
+        if raw is None:
+            return ""
+        stripped = re.sub(r"<[^>]+>", " ", str(raw))
+        return re.sub(r"\s+", " ", html.unescape(stripped)).strip()[:limit]
 
     def _parse_entity(entity: dict[str, Any]) -> None:
         if not isinstance(entity, dict):
@@ -466,9 +520,17 @@ def _extract_json_ld_and_meta(html_content: str) -> str:
         if name:
             label = f"{etype}: " if etype else ""
             lines.append(f"**{label}{html.unescape(str(name)).strip()}**")
+
+        brand = entity.get("brand")
+        brand_raw = brand.get("name") if isinstance(brand, dict) else (brand if isinstance(brand, str) else "")
+        brand_clean = html.unescape(str(brand_raw or "")).strip()
+        if brand_clean:
+            lines.append(f"- Marke: {brand_clean[:120]}")
+
         if desc and len(str(desc).strip()) > 10:
-            clean_desc = re.sub(r"\s+", " ", html.unescape(str(desc))).strip()
-            lines.append(f"- Beschreibung: {clean_desc[:300]}")
+            clean_desc = _clean_text(desc, 300)
+            if clean_desc:
+                lines.append(f"- Beschreibung: {clean_desc}")
 
         rating = entity.get("aggregateRating")
         if isinstance(rating, dict):
@@ -479,16 +541,63 @@ def _extract_json_ld_and_meta(html_content: str) -> str:
                 lines.append(f"- Wertung: {val}/{best}" + (f" ({count} Bewertungen)" if count else ""))
 
         offers = entity.get("offers")
-        if isinstance(offers, dict):
-            price = offers.get("price")
-            curr = offers.get("priceCurrency", "")
-            if price:
-                lines.append(f"- Preis: {price} {curr}".strip())
-        elif isinstance(offers, list) and offers and isinstance(offers[0], dict):
-            price = offers[0].get("price")
-            curr = offers[0].get("priceCurrency", "")
-            if price:
-                lines.append(f"- Preis: {price} {curr}".strip())
+        offer_list = [offers] if isinstance(offers, dict) else (offers[:8] if isinstance(offers, list) else [])
+        for offer in offer_list:
+            if isinstance(offer, dict):
+                formatted_offer = _format_offer(offer)
+                if formatted_offer:
+                    lines.append(formatted_offer)
+
+        item_list = entity.get("itemListElement")
+        if isinstance(item_list, list):
+            for entry in item_list[:15]:
+                if isinstance(entry, dict):
+                    inner = entry.get("item")
+                    if isinstance(inner, dict):
+                        ename = entry.get("name") or inner.get("name") or inner.get("headline") or inner.get("title")
+                        eurl = entry.get("url") or inner.get("url")
+                        eoffers = inner.get("offers")
+                    else:
+                        ename = entry.get("name") or entry.get("headline") or entry.get("title")
+                        eurl = entry.get("url") or (inner if isinstance(inner, str) else None)
+                        eoffers = entry.get("offers")
+                    pos = entry.get("position")
+                elif isinstance(entry, str):
+                    ename, eurl, eoffers, pos = entry, None, None, None
+                else:
+                    continue
+                clean_ename = _clean_text(ename, 160)
+                if not clean_ename:
+                    continue
+                prefix = f"{pos}. " if pos is not None else ""
+                parts = [f"- {prefix}{clean_ename}"]
+                first_offer = eoffers if isinstance(eoffers, dict) else (
+                    eoffers[0] if isinstance(eoffers, list) and eoffers and isinstance(eoffers[0], dict) else None
+                )
+                if first_offer is not None:
+                    offer_txt = _format_offer(first_offer)
+                    if offer_txt:
+                        parts.append(offer_txt.removeprefix("- "))
+                if isinstance(eurl, str) and eurl.strip():
+                    parts.append(eurl.strip()[:240])
+                lines.append(" | ".join(parts))
+
+        main_entity = entity.get("mainEntity")
+        faq_items = [main_entity] if isinstance(main_entity, dict) else (main_entity if isinstance(main_entity, list) else [])
+        faq_count = 0
+        for q_entry in faq_items:
+            if faq_count >= 8:
+                break
+            if not isinstance(q_entry, dict):
+                continue
+            q_text = _clean_text(q_entry.get("name") or q_entry.get("text"), 200)
+            ans = q_entry.get("acceptedAnswer")
+            if isinstance(ans, list) and ans:
+                ans = ans[0]
+            a_text = _clean_text(ans.get("text") or ans.get("name"), 300) if isinstance(ans, dict) else ""
+            if q_text and a_text:
+                lines.append(f"- Frage: {q_text} -> Antwort: {a_text}")
+                faq_count += 1
 
         props = entity.get("additionalProperty")
         if isinstance(props, list):
@@ -501,23 +610,46 @@ def _extract_json_ld_and_meta(html_content: str) -> str:
         if lines:
             structured_items.append("\n".join(lines))
 
-    for block in script_blocks:
-        block_clean = block.strip()
-        if not block_clean:
-            continue
-        try:
-            data = json.loads(block_clean)
-        except Exception:
-            continue
-        if isinstance(data, list):
-            for item in data:
-                _parse_entity(item)
-        elif isinstance(data, dict):
-            if "@graph" in data and isinstance(data["@graph"], list):
-                for item in data["@graph"]:
+    if "application/ld+json" in html_content:
+        script_blocks = re.findall(
+            r"""<script[^>]*type=["']application/ld\+json["'][^>]*>(.*?)</script>""",
+            html_content,
+            re.DOTALL | re.IGNORECASE,
+        )
+        for block in script_blocks:
+            block_clean = block.strip()
+            if not block_clean:
+                continue
+            try:
+                data = json.loads(block_clean)
+            except Exception:
+                continue
+            if isinstance(data, list):
+                for item in data:
                     _parse_entity(item)
-            else:
-                _parse_entity(data)
+            elif isinstance(data, dict):
+                if "@graph" in data and isinstance(data["@graph"], list):
+                    for item in data["@graph"]:
+                        _parse_entity(item)
+                else:
+                    _parse_entity(data)
+
+    if not structured_items:
+        meta = _extract_meta_tags(html_content)
+        og_title = _clean_text(meta.get("og:title"), 200)
+        og_desc = _clean_text(meta.get("og:description"), 300)
+        price_amt = _clean_text(meta.get("product:price:amount") or meta.get("og:price:amount"), 40)
+        price_cur = _clean_text(meta.get("product:price:currency") or meta.get("og:price:currency"), 16)
+        if price_amt or og_desc:
+            meta_lines: list[str] = []
+            if og_title:
+                meta_lines.append(f"**{og_title}**")
+            if og_desc:
+                meta_lines.append(f"- Beschreibung: {og_desc}")
+            if price_amt:
+                meta_lines.append(f"- Preis: {price_amt} {price_cur}".strip())
+            if meta_lines:
+                structured_items.append("\n".join(meta_lines))
 
     if not structured_items:
         return ""

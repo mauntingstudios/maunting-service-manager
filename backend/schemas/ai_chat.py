@@ -12,6 +12,13 @@ class AiQuestionOption(BaseModel):
     hint: str | None = None
 
 
+class AiQuestionItem(BaseModel):
+    id: str
+    question: str
+    multi_select: bool = False
+    options: list[AiQuestionOption] = Field(default_factory=list)
+
+
 class AiQuestionPayload(BaseModel):
     """Eine Rueckfrage der KI, so wie sie im Chat erscheint.
 
@@ -22,6 +29,8 @@ class AiQuestionPayload(BaseModel):
 
     question: str
     options: list[AiQuestionOption] = Field(default_factory=list)
+    questions: list[AiQuestionItem] | None = None
+    allow_free_text: bool = True
 
 
 class AiConversationResponse(BaseModel):

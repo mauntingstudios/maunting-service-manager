@@ -2575,7 +2575,11 @@
     "question": {
       "title": "Rückfrage von Singra",
       "freeText": "Oder schreib einfach etwas anderes ins Eingabefeld.",
-      "answered": "Beantwortet."
+      "answered": "Beantwortet.",
+      "submitBlock": "Auswahl absenden",
+      "freeTextPlaceholder": "Optionaler Zusatz oder eigener Hinweis …",
+      "optionalNote": "Zusatz",
+      "multiHint": "Mehrfachauswahl möglich"
     },
     "notice": {
       "completed": "Die KI ist mit deinem Auftrag fertig.",

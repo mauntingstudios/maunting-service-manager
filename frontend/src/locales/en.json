@@ -2575,7 +2575,11 @@
     "question": {
       "title": "Question from Singra",
       "freeText": "Or just type something else in the input field.",
-      "answered": "Answered."
+      "answered": "Answered.",
+      "submitBlock": "Send selection",
+      "freeTextPlaceholder": "Optional note or preference …",
+      "optionalNote": "Note",
+      "multiHint": "Multiple choices possible"
     },
     "notice": {
       "completed": "The AI has finished your task.",

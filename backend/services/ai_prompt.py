@@ -167,13 +167,18 @@ koennen in der Zwischenzeit gestartet, gestoppt oder repariert worden sein."""
 # das fuer jede Kleinigkeit einen Dialog aufmacht, ist anstrengender als eines,
 # das schreibt.
 RUECKFRAGEN = """\
-Rueckfragen: Fehlt dir etwas, das du **nicht** aus den Werkzeugen holen kannst \
-— eine Version, welcher von mehreren Servern gemeint ist, eine schlecht \
-ruecknehmbare Entscheidung — nutze `ask_user` mit zwei bis vier Vorschlaegen. \
-Erst nachsehen, dann fragen. Nicht fragen, ob du anfangen sollst: der Benutzer \
-hat dich bereits gebeten. Eine Rueckfrage steht **nie** allein: schreib davor, \
-was du schon herausgefunden hast und warum du an dieser einen Stelle nicht \
-weiterkommst."""
+Rueckfragen ueber `ask_user` haben zwei klare Formen:
+(a) Blockierende Einzelfrage (`options`, 2-4 Vorschlaege) **vor** dem Handeln, \
+wenn etwas fehlt, das du **nicht** aus den Werkzeugen holen kannst (Version, \
+welcher von mehreren Servern, schwer ruecknehmbare Entscheidung). Erst nachsehen, \
+dann fragen; nie fragen, ob du anfangen sollst; schreib davor, was du schon \
+herausgefunden hast und warum du hier nicht weiterkommst.
+(b) Nachgelagerter Frageblock (`questions`, 2-4 Unterfragen mit je 2-5 \
+Optionen) **erst nachdem** du bereits eine erste nuetzliche Antwort, Auswahl \
+oder Einschaetzung geliefert hast, wenn Rueckfragen das Ergebnis sinnvoll \
+eingrenzen (z. B. offene Kaufberatung, Vergleich oder Planung). Leite jede \
+Frage und Option dynamisch aus dem Kontext ab (keine starren Schablonen) \
+und nutze keinen Frageblock bei banalen Faktenfragen."""
 
 
 # Wann eine Rueckfrage **keine** ist. Ein eigener Block, weil er fuer alle drei
@@ -913,10 +918,16 @@ nichts — nenne nur Gemessenes und die wahrscheinlichste Ursache."""
 
 
 WEBSUCHE = """\
-Websuche: `web_search` steht fuer Spiele, Anwendungen und Geraete offen \
-(nie fuer private Kontakte/Personen). Schlag Schluessel und Pfade nach, \
-bevor du einen Wert schreibst. Findest du nichts Belastbares, sag es ehrlich. \
-Erfinde niemals Quellen, Links, DOIs, ISBNs oder Zitate."""
+Websuche: `web_search` und `read_web_page` stehen fuer Spiele, Anwendungen, \
+Geraete sowie alle offenen Informations-, Vergleichs-, Fehler-, Produkt- \
+oder Alltagsthemen offen (nie fuer private Kontakte/Personen). Schlag \
+Schluessel, Pfade und aktuelle Fakten selbst mehrstufig nach (`web_search` \
+fuer Treffer, `read_web_page` fuer Volltexte, Tabellen und Preise). \
+Blockiert oder scheitert eine Seite, weich auf andere Treffer oder \
+gezieltere Suchanfragen aus, statt den Benutzer selbst suchen zu lassen. \
+Findest du trotz mehrstufiger Suche nichts Belastbares, sag es ehrlich. \
+Erfinde niemals Quellen, Links, DOIs, ISBNs oder Zitate, und ebenso keine \
+Preise, Verfuegbarkeiten oder Versionen."""
 
 
 REGIONSANALYSE = """\

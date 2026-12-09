@@ -1175,6 +1175,60 @@ describe('AiChat', () => {
     await screen.findByText('Beantwortet.')
   })
 
+  it('zeigt einen dynamischen Frageblock im Verlauf und sendet die strukturierte Auswahl ab', async () => {
+    const { streamAiMessage } = await import('@/api/ai')
+    vi.mocked(streamAiMessage).mockReset().mockImplementationOnce(async (_p, onEvent) => {
+      onEvent({
+        event: 'question',
+        data: {
+          question: 'Welche Schwerpunkte sind dir wichtig?',
+          options: [],
+          allow_free_text: true,
+          questions: [
+            {
+              id: 'bauform',
+              question: 'Bauform',
+              multi_select: false,
+              options: [
+                { label: 'Over-Ear', hint: 'bequem' },
+                { label: 'In-Ear', hint: null },
+              ],
+            },
+            {
+              id: 'features',
+              question: 'Funktionen',
+              multi_select: true,
+              options: [
+                { label: 'ANC', hint: null },
+                { label: 'Multipoint', hint: null },
+              ],
+            },
+          ],
+        },
+      })
+    }).mockResolvedValue(undefined)
+    render(<MemoryRouter><AiChat /></MemoryRouter>)
+    await screen.findByText('synthetic-note.txt')
+
+    fireEvent.change(screen.getByLabelText('Nachricht'), { target: { value: 'kopfhoerer beratung' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Senden' }))
+
+    await screen.findByText('Welche Schwerpunkte sind dir wichtig?')
+    fireEvent.click(screen.getByRole('button', { name: /Over-Ear/ }))
+    fireEvent.click(screen.getByRole('checkbox', { name: /ANC/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Auswahl absenden' }))
+
+    await waitFor(() => expect(streamAiMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        content: '- Bauform: Over-Ear\n- Funktionen: ANC',
+      }),
+      expect.any(Function),
+      expect.any(AbortSignal),
+      expect.any(Function),
+    ))
+    await screen.findByText('Beantwortet.')
+  })
+
   /**
    * Den Verlaufskasten für die Scrollprüfungen vorbereiten.
    *

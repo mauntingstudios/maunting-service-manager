@@ -16,6 +16,9 @@ from services.ai_tools.base import (
     _RATIONALE_SCHEMA,
     _RATIONALE_REQUIRED,
     MAX_QUESTION_OPTIONS,
+    MAX_QUESTION_ITEMS,
+    MAX_BLOCK_OPTIONS,
+    MAX_QUESTION_ID_CHARS,
     MAX_QUESTION_CHARS,
     MAX_OPTION_CHARS,
     MAX_OPTION_HINT_CHARS,
@@ -230,6 +233,41 @@ def _desktop_tool_definitions() -> list[dict]:
         ),
     ]
 
+def _parse_options(raw: object, *, max_count: int) -> list[dict]:
+    """Prueft eine Optionsliste fuer Einzel- oder Block-Rueckfragen."""
+    if not isinstance(raw, list) or not 2 <= len(raw) <= max_count:
+        raise AiActionValidationError(
+            f"Eine Rueckfrage braucht zwei bis {max_count} Vorschlaege"
+        )
+
+    options: list[dict] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            raise AiActionValidationError("Vorschlag ist ungueltig")
+        if set(item) - {"label", "hint"}:
+            raise AiActionValidationError("Vorschlag hat ungueltige Felder")
+        label = item.get("label")
+        if not isinstance(label, str) or not label.strip():
+            raise AiActionValidationError("Vorschlag ohne Beschriftung")
+        clean_label = redact_sensitive_text(label.strip())[:MAX_OPTION_CHARS]
+        if not clean_label:
+            raise AiActionValidationError("Vorschlag ohne Beschriftung")
+        hint = item.get("hint")
+        if hint is not None and not isinstance(hint, str):
+            raise AiActionValidationError("Hinweis muss Text sein")
+        options.append({
+            "label": clean_label,
+            "hint": (
+                redact_sensitive_text(hint.strip())[:MAX_OPTION_HINT_CHARS]
+                if isinstance(hint, str) and hint.strip() else None
+            ),
+        })
+    # Zwei gleich beschriftete Knoepfe sind keine Wahl.
+    if len({option["label"] for option in options}) != len(options):
+        raise AiActionValidationError("Die Vorschlaege muessen sich unterscheiden")
+    return options
+
+
 def question_payload(arguments: dict) -> dict:
     """Prueft eine Rueckfrage und bringt sie in die Form fuer die Oberflaeche.
 
@@ -239,38 +277,72 @@ def question_payload(arguments: dict) -> dict:
     Benutzer bestaetigen lassen — deshalb laufen Frage und Beschriftungen durch
     dieselbe Redigierung wie jeder andere Modelltext.
     """
-    if set(arguments) - {"question", "options"}:
+    if set(arguments) - {"question", "options", "questions", "allow_free_text"}:
         raise AiActionValidationError("Rueckfrage hat ungueltige Argumente")
     question = arguments.get("question")
     if not isinstance(question, str) or not question.strip():
         raise AiActionValidationError("Rueckfrage ohne Text")
-    raw_options = arguments.get("options")
-    if not isinstance(raw_options, list) or not 2 <= len(raw_options) <= MAX_QUESTION_OPTIONS:
-        raise AiActionValidationError(
-            f"Eine Rueckfrage braucht zwei bis {MAX_QUESTION_OPTIONS} Vorschlaege"
-        )
+    clean_question = redact_sensitive_text(question.strip())[:MAX_QUESTION_CHARS]
+    if not clean_question:
+        raise AiActionValidationError("Rueckfrage ohne Text")
 
-    options: list[dict] = []
-    for item in raw_options:
-        if not isinstance(item, dict):
-            raise AiActionValidationError("Vorschlag ist ungueltig")
-        label = item.get("label")
-        if not isinstance(label, str) or not label.strip():
-            raise AiActionValidationError("Vorschlag ohne Beschriftung")
-        hint = item.get("hint")
-        options.append({
-            "label": redact_sensitive_text(label.strip())[:MAX_OPTION_CHARS],
-            "hint": (
-                redact_sensitive_text(hint.strip())[:MAX_OPTION_HINT_CHARS]
-                if isinstance(hint, str) and hint.strip() else None
-            ),
-        })
-    # Zwei gleich beschriftete Knoepfe sind keine Wahl.
-    if len({option["label"] for option in options}) != len(options):
-        raise AiActionValidationError("Die Vorschlaege muessen sich unterscheiden")
+    raw_allow_free_text = arguments.get("allow_free_text")
+    if raw_allow_free_text is not None and not isinstance(raw_allow_free_text, bool):
+        raise AiActionValidationError("allow_free_text muss ein Wahrheitswert sein")
 
+    has_options = arguments.get("options") is not None
+    has_questions = arguments.get("questions") is not None
+
+    if has_questions:
+        if has_options and arguments["options"] != []:
+            raise AiActionValidationError("Entweder options oder questions angeben, nicht beides")
+        allow_free_text = True if raw_allow_free_text is None else raw_allow_free_text
+        raw_questions = arguments.get("questions")
+        if not isinstance(raw_questions, list) or not 2 <= len(raw_questions) <= MAX_QUESTION_ITEMS:
+            raise AiActionValidationError(
+                f"Ein Frageblock braucht zwei bis {MAX_QUESTION_ITEMS} Unterfragen"
+            )
+        parsed_questions: list[dict] = []
+        seen_ids: set[str] = set()
+        for item in raw_questions:
+            if not isinstance(item, dict):
+                raise AiActionValidationError("Unterfrage ist ungueltig")
+            if set(item) - {"id", "question", "multi_select", "options"}:
+                raise AiActionValidationError("Unterfrage hat ungueltige Felder")
+            raw_id = item.get("id")
+            if not isinstance(raw_id, str) or not raw_id.strip():
+                raise AiActionValidationError("Unterfrage ohne Kennung")
+            clean_id = redact_sensitive_text(raw_id.strip())[:MAX_QUESTION_ID_CHARS]
+            if not clean_id:
+                raise AiActionValidationError("Unterfrage ohne Kennung")
+            if clean_id in seen_ids:
+                raise AiActionValidationError("Unterfragen brauchen eindeutige Kennungen")
+            seen_ids.add(clean_id)
+            raw_q = item.get("question")
+            if not isinstance(raw_q, str) or not raw_q.strip():
+                raise AiActionValidationError("Unterfrage ohne Text")
+            clean_q = redact_sensitive_text(raw_q.strip())[:MAX_QUESTION_CHARS]
+            if not clean_q:
+                raise AiActionValidationError("Unterfrage ohne Text")
+            multi_select = item.get("multi_select", False)
+            if not isinstance(multi_select, bool):
+                raise AiActionValidationError("multi_select muss ein Wahrheitswert sein")
+            parsed_questions.append({
+                "id": clean_id,
+                "question": clean_q,
+                "multi_select": multi_select,
+                "options": _parse_options(item.get("options"), max_count=MAX_BLOCK_OPTIONS),
+            })
+        return {
+            "question": clean_question,
+            "options": [],
+            "questions": parsed_questions,
+            "allow_free_text": allow_free_text,
+        }
+
+    options = _parse_options(arguments.get("options"), max_count=MAX_QUESTION_OPTIONS)
     return {
-        "question": redact_sensitive_text(question.strip())[:MAX_QUESTION_CHARS],
+        "question": clean_question,
         "options": options,
     }
 
@@ -895,7 +967,16 @@ def _execute_read_web_page(
     max_chars = 25000 if deep else 8000
     scraped = ai_web_search_service.scrape_url(sichere_url, max_chars=max_chars, deep=deep)
     if "error" in scraped:
-        return {"success": False, "url": sichere_url, "error": scraped["error"]}
+        return {
+            "success": False,
+            "url": sichere_url,
+            "error": scraped["error"],
+            "hint": (
+                "Diese Seite konnte nicht direkt gelesen werden. Weiche auf andere "
+                "Suchtreffer aus oder starte eine gezielte neue web_search-Anfrage, "
+                "statt den Benutzer selbst suchen zu lassen."
+            ),
+        }
     return {
         "success": True,
         "url": scraped.get("url", sichere_url),
@@ -1199,15 +1280,20 @@ _WEB_PAGE = _function(
         )
 _ASK = _function(
             "ask_user",
-            "Stellt dem Benutzer eine Frage mit anklickbaren Vorschlaegen — "
-            "**nur**, wenn Raten teuer waere (Version, Zielserver, schwer "
-            "Ruecknehmbares). Nicht fuer \"soll ich anfangen?\" und nicht fuer "
-            "Nachsehbares. Er kann frei antworten. Danach endet dein Zug.",
+            "Stellt dem Benutzer eine Frage mit anklickbaren Vorschlaegen (options) "
+            "oder einen kompakten Frageblock mit 2-4 Rueckfragen (questions) zur "
+            "Verfeinerung einer Antwort. Im Einzelmodus nur nutzen, wenn Raten teuer "
+            "waere (Version, Zielserver, schwer Ruecknehmbares) — nicht fuer "
+            "\"soll ich anfangen?\" oder Nachsehbares. Danach endet dein Zug.",
             {
                 "question": {
                     "type": "string",
                     "maxLength": MAX_QUESTION_CHARS,
-                    "description": "Die Frage, vollstaendig und aus sich heraus verstaendlich.",
+                    "description": (
+                        "Im Einzelmodus die Frage selbst, vollstaendig und aus sich "
+                        "heraus verstaendlich; im Frageblock die kurze Ueberschrift "
+                        "oder Einleitung."
+                    ),
                 },
                 "options": {
                     "type": "array",
@@ -1227,8 +1313,49 @@ _ASK = _function(
                         "additionalProperties": False,
                     },
                 },
+                "questions": {
+                    "type": "array",
+                    "minItems": 2,
+                    "maxItems": MAX_QUESTION_ITEMS,
+                    "description": (
+                        "Optionaler Frageblock mit 2-4 dynamischen Unterfragen (nur "
+                        "wenn options nicht gesetzt ist)."
+                    ),
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "id": {"type": "string", "maxLength": MAX_QUESTION_ID_CHARS},
+                            "question": {"type": "string", "maxLength": MAX_QUESTION_CHARS},
+                            "multi_select": {"type": "boolean"},
+                            "options": {
+                                "type": "array",
+                                "minItems": 2,
+                                "maxItems": MAX_BLOCK_OPTIONS,
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "label": {"type": "string", "maxLength": MAX_OPTION_CHARS},
+                                        "hint": {
+                                            "type": "string",
+                                            "maxLength": MAX_OPTION_HINT_CHARS,
+                                            "description": "Was diese Wahl bedeutet. Kurz.",
+                                        },
+                                    },
+                                    "required": ["label"],
+                                    "additionalProperties": False,
+                                },
+                            },
+                        },
+                        "required": ["id", "question", "options"],
+                        "additionalProperties": False,
+                    },
+                },
+                "allow_free_text": {
+                    "type": "boolean",
+                    "description": "Erlaubt im Frageblock ein optionales Freitextfeld (Standard true).",
+                },
             },
-            ["question", "options"],
+            ["question"],
         )
 
 WEB_DEFINITIONEN = [_WEB_SEARCH, _WEB_PAGE]

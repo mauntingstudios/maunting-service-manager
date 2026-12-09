@@ -1609,5 +1609,102 @@ def test_scrape_url_403_retry_blocks_ssrf_redirect(
     assert res.get("error") == "invalid_or_private_url"
 
 
+def test_extract_json_ld_and_meta_erweitert() -> None:
+    """Positiv- & Negativtests fuer brand, AggregateOffer, Multi-Offers, ItemList, FAQPage und Meta-Fallback."""
+    html_ld = """
+    <html><head>
+      <script type="application/ld+json">{
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "Product",
+            "name": "Sony WH-1000XM5",
+            "brand": {"@type": "Brand", "name": "Sony"},
+            "offers": {
+              "@type": "AggregateOffer",
+              "lowPrice": "279.00",
+              "highPrice": "349.00",
+              "priceCurrency": "EUR",
+              "offerCount": 12
+            }
+          },
+          {
+            "@type": "Product",
+            "name": "Angebot-Liste",
+            "offers": [
+              {"price": "199", "priceCurrency": "EUR", "availability": "https://schema.org/InStock", "seller": {"name": "ShopA"}},
+              {"price": "205", "priceCurrency": "EUR", "availability": "https://schema.org/OutOfStock", "seller": "ShopB"}
+            ]
+          },
+          {
+            "@type": "ItemList",
+            "name": "Top Kopfhoerer",
+            "itemListElement": [
+              {"@type": "ListItem", "position": 1, "item": {"name": "Modell A", "url": "https://example.org/a", "offers": {"price": "99", "priceCurrency": "EUR"}}},
+              {"@type": "ListItem", "position": 2, "name": "Modell B", "url": "https://example.org/b"}
+            ]
+          },
+          {
+            "@type": "FAQPage",
+            "mainEntity": [
+              {"@type": "Question", "name": "Wie lange haelt der Akku?", "acceptedAnswer": {"@type": "Answer", "text": "<p>Bis zu 30 Stunden.</p>"}}
+            ]
+          }
+        ]
+      }</script>
+    </head><body></body></html>
+    """
+    parsed = ai_web_search_service._extract_json_ld_and_meta(html_ld)
+    assert "- Marke: Sony" in parsed
+    assert "- Preis: 279.00-349.00 EUR (12 Angebote)" in parsed
+    assert "- Preis: 199 EUR (InStock, ShopA)" in parsed
+    assert "- Preis: 205 EUR (OutOfStock, ShopB)" in parsed
+    assert "- 1. Modell A | Preis: 99 EUR | https://example.org/a" in parsed
+    assert "- 2. Modell B | https://example.org/b" in parsed
+    assert "- Frage: Wie lange haelt der Akku? -> Antwort: Bis zu 30 Stunden." in parsed
+
+    # OpenGraph-/Meta-Fallback (auch bei vertauschter Attributreihenfolge)
+    html_meta = """
+    <html><head>
+      <meta content="Gutes Mikrofon &amp; Stativ" property="og:title">
+      <meta property="og:description" content="USB-Kondensatormikrofon fuer Podcasts">
+      <meta content="89.90" property="product:price:amount">
+      <meta property="product:price:currency" content="EUR">
+    </head></html>
+    """
+    meta_out = ai_web_search_service._extract_json_ld_and_meta(html_meta)
+    assert "**Gutes Mikrofon & Stativ**" in meta_out
+    assert "- Beschreibung: USB-Kondensatormikrofon fuer Podcasts" in meta_out
+    assert "- Preis: 89.90 EUR" in meta_out
+
+    # Negativtest: nur og:title ohne Preis oder Beschreibung erzeugt keinen Fallback-Block
+    html_only_title = '<html><head><meta property="og:title" content="Nur Titel"></head></html>'
+    assert ai_web_search_service._extract_json_ld_and_meta(html_only_title) == ""
+
+
+def test_execute_read_web_page_liefert_hint_bei_fehler(
+    db: Session, regular_user: User, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Bei blockierter Seite liefert read_web_page einen Ausweich-Hinweis fuer die KI."""
+    _allow_search(db, regular_user)
+    monkeypatch.setattr(ai_web_search_service, "ai_web_search_enabled", lambda: True)
+    monkeypatch.setattr(
+        ai_web_search_service,
+        "scrape_url",
+        lambda *_a, **_kw: {"error": "http_status_403"},
+    )
+
+    res = ai_action_service.execute_read_tool(
+        db,
+        user=regular_user,
+        tool_name="read_web_page",
+        arguments={"url": "https://example.org/gesperrt"},
+    )
+    assert res["success"] is False
+    assert res["error"] == "http_status_403"
+    assert "Weiche auf andere Suchtreffer aus" in res["hint"]
+
+
+
 
 
