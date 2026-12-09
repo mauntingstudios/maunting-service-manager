@@ -90,6 +90,17 @@ _WIKI_HEADERS = {
     "User-Agent": "MauntingSearch/1.0 (https://mauntingstudios.com; privacy-proxy)",
     "Accept": "application/json",
 }
+_SCRAPE_BROWSER_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+    ),
+    "Accept": "text/html,application/xhtml+xml,application/xml,text/plain",
+}
+_SCRAPE_CLIENT_HEADERS = {
+    "User-Agent": _WIKI_HEADERS["User-Agent"],
+    "Accept": "text/html,application/xhtml+xml,application/xml,text/plain",
+}
 _SEARXNG_HEADERS = {
     "Accept": "application/json",
     "X-Forwarded-For": "127.0.0.1",
@@ -832,6 +843,33 @@ def html_to_clean_text(html_content: str, max_len: int = 3000) -> str:
     return cleaned.strip()[:max_len]
 
 
+def _scrape_hole_antwort(
+    client: httpx.Client,
+    start_url: str,
+    headers: dict[str, str],
+) -> tuple[httpx.Response | None, str, str | None]:
+    """Folgt bis zu 4 Redirects mit SSRF-Pinning vor jedem Hop."""
+    current_url = start_url
+    resp = None
+    for _ in range(4):
+        if not _is_safe_public_url(current_url):
+            return None, current_url, "invalid_or_private_url"
+        try:
+            resp = _get_mit_ssrf_pinning(client, current_url, headers=headers)
+        except ValueError:
+            return None, current_url, "invalid_or_private_url"
+        if getattr(resp, "is_redirect", False):
+            location = resp.headers.get("location")
+            if not location:
+                break
+            current_url = urllib.parse.urljoin(current_url, location)
+            continue
+        break
+    if resp is None or getattr(resp, "is_redirect", False):
+        return None, start_url, "redirect_loop"
+    return resp, current_url, None
+
+
 def scrape_url(url: str, max_chars: int = 3500, deep: bool = False) -> dict:
     """Liest eine URL direkt per HTTP ein und liefert bereinigten Inhalt.
 
@@ -850,30 +888,20 @@ def scrape_url(url: str, max_chars: int = 3500, deep: bool = False) -> dict:
         return _extract_youtube_content(clean_url, max_chars=effective_max)
 
     try:
-        current_url = clean_url
         client = _http_client()
-        resp = None
-        for _ in range(4):
-            if not _is_safe_public_url(current_url):
-                return {"error": "invalid_or_private_url", "url": current_url}
-            try:
-                resp = _get_mit_ssrf_pinning(
-                    client,
-                    current_url,
-                    headers={
-                        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-                        "Accept": "text/html,application/xhtml+xml,application/xml,text/plain",
-                    },
-                )
-            except ValueError:
-                return {"error": "invalid_or_private_url", "url": current_url}
-            if getattr(resp, "is_redirect", False):
-                location = resp.headers.get("location")
-                if not location:
-                    break
-                current_url = urllib.parse.urljoin(current_url, location)
-                continue
-            break
+        resp, current_url, fehler = _scrape_hole_antwort(client, clean_url, _SCRAPE_BROWSER_HEADERS)
+        if fehler:
+            return {"error": fehler, "url": current_url}
+        # Seiten mit Bot-/Client-Policy (z. B. Wikimedia) lehnen generische Browser-UAs
+        # mit 403 ab — genau ein zweiter Versuch mit transparentem Client-User-Agent.
+        if resp is not None and resp.status_code == 403:
+            retry_resp, retry_url, retry_fehler = _scrape_hole_antwort(
+                client, clean_url, _SCRAPE_CLIENT_HEADERS
+            )
+            if retry_fehler:
+                return {"error": retry_fehler, "url": retry_url}
+            if retry_resp is not None:
+                resp, current_url = retry_resp, retry_url
 
         if resp is None:
             return {"error": "redirect_loop", "url": clean_url}
@@ -1637,30 +1665,44 @@ def _wiki_klammer(text: str) -> str:
     return treffer.group(1) if treffer else ""
 
 
-def _titel_in_frage_spanne(q: list[str], start_qi: int, t: list[str]) -> bool:
-    """Prüft, ob alle Tokens des Artikeltitels `t` geschlossen ab `start_qi` in `q` passen."""
+def _titel_in_frage_spanne(q: list[str], start_qi: int, t: list[str]) -> int | None:
+    """Prüft, ob alle Tokens von `t` geschlossen ab `start_qi` in `q` passen; liefert Endindex."""
+    titel_hat_zahl = any(_wiki_zahl(tok) is not None for tok in t)
 
-    def _schritt(qi: int, ti: int) -> bool:
-        if ti == len(t):
-            # Verhindert Fehlzuordnungen wie „GTA“ auf „Wann kommt GTA 6?“, wenn
-            # direkt davor oder danach eine Zahl steht und der Titel keine Zahl trägt.
-            if len(t) <= 1 and not any(_wiki_zahl(tok) is not None for tok in t):
-                if qi < len(q) and _wiki_zahl(q[qi]) is not None:
-                    return False
-                if start_qi > 0 and _wiki_zahl(q[start_qi - 1]) is not None:
-                    return False
-            return True
-        if qi >= len(q):
+    def _ist_gesperrte_nachbarzahl(token: str) -> bool:
+        zahl = _wiki_zahl(token)
+        if zahl is None:
             return False
-        if _wiki_wort_passt(q[qi], t[ti]) and _schritt(qi + 1, ti + 1):
+        if len(t) <= 1:
             return True
+        # Kleine Teil-/Versionsnummern (z. B. „GTA 6“, „PlayStation 5“) schließen
+        # den Basisartikel ohne Zahl aus; 4-stellige Jahreszahlen bleiben erlaubt.
+        return zahl < 1000
+
+    def _schritt(qi: int, ti: int) -> int | None:
+        if ti == len(t):
+            if not titel_hat_zahl:
+                if qi < len(q) and _ist_gesperrte_nachbarzahl(q[qi]):
+                    return None
+                if start_qi > 0 and _ist_gesperrte_nachbarzahl(q[start_qi - 1]):
+                    return None
+            return qi
+        if qi >= len(q):
+            return None
+        bestes_ende: int | None = None
+        kandidaten_enden: list[int | None] = []
+        if _wiki_wort_passt(q[qi], t[ti]):
+            kandidaten_enden.append(_schritt(qi + 1, ti + 1))
         ende_t = _wiki_akronym_ende(q[qi], t, ti)
-        if ende_t is not None and _schritt(qi + 1, ende_t):
-            return True
+        if ende_t is not None:
+            kandidaten_enden.append(_schritt(qi + 1, ende_t))
         ende_q = _wiki_akronym_ende(t[ti], q, qi)
-        if ende_q is not None and _schritt(ende_q, ti + 1):
-            return True
-        return False
+        if ende_q is not None:
+            kandidaten_enden.append(_schritt(ende_q, ti + 1))
+        for ende in kandidaten_enden:
+            if ende is not None and (bestes_ende is None or ende > bestes_ende):
+                bestes_ende = ende
+        return bestes_ende
 
     return _schritt(start_qi, 0)
 
@@ -1705,6 +1747,7 @@ def _wiki_match_guete(begriff: str, titel: str) -> float:
             for rt in roh_tokens
             if len(rt) >= 2 and rt.isupper() and any(ch.isalpha() for ch in rt)
         }
+        bester_wert = 0.0
         for start_qi in range(len(q)):
             if len(t) == 1:
                 ist_gross = q[start_qi] in gross_tokens
@@ -1712,10 +1755,17 @@ def _wiki_match_guete(begriff: str, titel: str) -> float:
                     continue
                 if len(q) >= 3 and start_qi == 0 and len(t[0]) <= 5 and not ist_gross:
                     continue
-            if _titel_in_frage_spanne(q, start_qi, t):
-                if len(t) >= 2:
-                    return 0.82
-                return 0.76 + min(0.03, len(t[0]) / 200.0)
+            ende_qi = _titel_in_frage_spanne(q, start_qi, t)
+            if ende_qi is not None:
+                span_len = ende_qi - start_qi
+                abdeckung = span_len / len(q)
+                if len(t) >= 2 or span_len >= 2:
+                    wert = 0.78 + min(0.06, 0.06 * abdeckung)
+                else:
+                    wert = 0.75 + min(0.025, len(t[0]) / 300.0)
+                if wert > bester_wert:
+                    bester_wert = wert
+        return bester_wert
 
     return 0.0
 
@@ -1736,6 +1786,17 @@ def _wiki_relevanz(begriff: str, titel: str, beschreibung: str = "", weiterleitu
     if weiterleitung_von and _wiki_normalisiere(weiterleitung_von) == b:
         return 0.95
     basis = _wiki_match_guete(begriff, titel)
+    if weiterleitung_von and len(_wiki_tokens(weiterleitung_von)) >= 2:
+        klammer = _wiki_klammer(titel)
+        klammer_ok = True
+        if klammer:
+            q_menge = set(_wiki_tokens(begriff))
+            klammer_ok = all(
+                wort in q_menge or any(_wiki_wort_passt(wort, q_tok) for q_tok in q_menge)
+                for wort in _wiki_tokens(klammer)
+            )
+        if klammer_ok:
+            basis = max(basis, _wiki_match_guete(begriff, weiterleitung_von))
     if basis <= 0.0:
         return 0.0
     wert = basis
@@ -1802,6 +1863,92 @@ def _wiki_titel_pruefen(lang: str, begriff: str) -> tuple[str, bool, str] | None
     return titel, "disambiguation" in props, weiterleitung
 
 
+def _wiki_spannen_pruefen(lang: str, begriff: str) -> list[dict]:
+    """Prüft zusammenhängende Mehrwort-Spannen einer längeren Anfrage per Batch-Request."""
+    worte = [
+        t.strip("?!.,;:\"„“”‚‘()[]")
+        for t in (begriff or "").split()
+    ]
+    worte = [w for w in worte if w]
+    if len(worte) < 3:
+        return []
+    spannen: list[str] = []
+    gesehen: set[str] = set()
+    max_len = min(len(worte) - 1, 5)
+    for laenge in range(max_len, 1, -1):
+        for i in range(len(worte) - laenge + 1):
+            span = " ".join(worte[i : i + laenge])
+            key = span.casefold()
+            if key not in gesehen:
+                gesehen.add(key)
+                spannen.append(span)
+                if len(spannen) >= 25:
+                    break
+        if len(spannen) >= 25:
+            break
+    if not spannen:
+        return []
+
+    antwort = _http_client().get(
+        f"https://{lang}.wikipedia.org/w/api.php",
+        params={
+            "action": "query",
+            "titles": "|".join(spannen),
+            "redirects": "1",
+            "prop": "pageprops|description",
+            "ppprop": "disambiguation",
+            "format": "json",
+            "formatversion": "2",
+        },
+        headers=_WIKI_HEADERS,
+    )
+    if antwort.status_code != 200:
+        return []
+    daten = antwort.json()
+    query = daten.get("query") if isinstance(daten, dict) else None
+    norm_map = {
+        str(e.get("from")): str(e.get("to"))
+        for e in (query.get("normalized") if isinstance(query, dict) else []) or []
+        if isinstance(e, dict) and e.get("from") and e.get("to")
+    }
+    redir_map = {
+        str(e.get("from")): str(e.get("to"))
+        for e in (query.get("redirects") if isinstance(query, dict) else []) or []
+        if isinstance(e, dict) and e.get("from") and e.get("to")
+    }
+    weiterleitungen_zu: dict[str, list[str]] = {}
+    for span in spannen:
+        cur = norm_map.get(span, span)
+        hat_redirect = False
+        for _ in range(4):
+            if cur in redir_map:
+                cur = redir_map[cur]
+                hat_redirect = True
+            else:
+                break
+        if hat_redirect:
+            weiterleitungen_zu.setdefault(cur, []).append(span)
+
+    treffer: list[dict] = []
+    for seite in _wiki_pages(daten):
+        if seite.get("missing"):
+            continue
+        titel = str(seite.get("title") or "").strip()
+        if not titel:
+            continue
+        props = seite.get("pageprops") if isinstance(seite.get("pageprops"), dict) else {}
+        if "disambiguation" in props:
+            continue
+        treffer.append(
+            {
+                "titel": titel,
+                "beschreibung": str(seite.get("description") or "").strip(),
+                "weiterleitungen": weiterleitungen_zu.get(titel, []),
+            }
+        )
+    return treffer
+
+
 def _wiki_kandidaten(lang: str, begriff: str) -> list[dict]:
     antwort = _http_client().get(
         f"https://{lang}.wikipedia.org/w/api.php",
@@ -1845,14 +1992,24 @@ def _wiki_ziel_titel(lang: str, begriff: str) -> tuple[str, str] | None:
             return None
         if _wiki_relevanz(begriff, titel, "", weiterleitung) >= _WIKI_RELEVANZ_MIN:
             return titel, weiterleitung
-    bester: tuple[float, str] | None = None
+    bester: tuple[float, str, str] | None = None
+    for eintrag in _wiki_spannen_pruefen(lang, begriff):
+        titel = eintrag["titel"]
+        beschreibung = eintrag["beschreibung"]
+        for wl in ("", *eintrag["weiterleitungen"]):
+            wert = _wiki_relevanz(begriff, titel, beschreibung, wl)
+            if wert >= _WIKI_RELEVANZ_MIN and (bester is None or wert > bester[0]):
+                bester = (wert, titel, wl)
+    if bester is not None:
+        return bester[1], bester[2]
+    bester_kandidat: tuple[float, str] | None = None
     for kandidat in _wiki_kandidaten(lang, begriff):
         if kandidat["begriffsklaerung"]:
             continue
         wert = _wiki_relevanz(begriff, kandidat["titel"], kandidat["beschreibung"])
-        if wert >= _WIKI_RELEVANZ_MIN and (bester is None or wert > bester[0]):
-            bester = (wert, kandidat["titel"])
-    return (bester[1], "") if bester else None
+        if wert >= _WIKI_RELEVANZ_MIN and (bester_kandidat is None or wert > bester_kandidat[0]):
+            bester_kandidat = (wert, kandidat["titel"])
+    return (bester_kandidat[1], "") if bester_kandidat else None
 
 
 def _infobox_ist_teilbegriff(begriff: str, titel: str) -> bool:

@@ -1491,4 +1491,123 @@ def test_search_duckduckgo_fallback_nur_auf_seite_1(monkeypatch: pytest.MonkeyPa
     assert len(ddg_calls) == 1
 
 
+def test_scrape_url_retries_once_on_403_with_client_user_agent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Positivtest: Bei HTTP 403 auf den Browser-UA folgt genau ein Retry mit Client-UA."""
+    seen_ua: list[str] = []
+
+    def fake_get(url: str, headers=None, follow_redirects: bool = False):
+        ua = str((headers or {}).get("User-Agent") or "")
+        seen_ua.append(ua)
+        if len(seen_ua) == 1:
+            return httpx.Response(403, text="Forbidden", request=httpx.Request("GET", url))
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/html; charset=utf-8"},
+            text="<html><head><title>Eisen – Wikipedia</title></head><body><p>Chemisches Element</p></body></html>",
+            request=httpx.Request("GET", url),
+        )
+
+    class FakeClient:
+        get = staticmethod(fake_get)
+
+    monkeypatch.setattr(ai_web_search_service, "_http_client", lambda: FakeClient())
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda host, port, family=0, socktype=0: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.215.14", 80))
+        ],
+    )
+
+    res = ai_web_search_service.scrape_url("https://de.wikipedia.org/wiki/Eisen")
+    assert "error" not in res
+    assert res["title"] == "Eisen – Wikipedia"
+    assert "Chemisches Element" in res["content"]
+    assert len(seen_ua) == 2
+    assert "Mozilla/5.0" in seen_ua[0]
+    assert seen_ua[1] == ai_web_search_service._WIKI_HEADERS["User-Agent"]
+
+
+def test_scrape_url_403_retry_stops_after_two_attempts_and_skips_404(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Negativtest: Doppeltes 403 bricht nach 2 Versuchen ab; 404 loest keinen Retry aus."""
+    calls: list[str] = []
+
+    def fake_403(url: str, headers=None, follow_redirects: bool = False):
+        calls.append(str((headers or {}).get("User-Agent") or ""))
+        return httpx.Response(403, text="Forbidden", request=httpx.Request("GET", url))
+
+    class Client403:
+        get = staticmethod(fake_403)
+
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda host, port, family=0, socktype=0: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.215.14", 80))
+        ],
+    )
+    monkeypatch.setattr(ai_web_search_service, "_http_client", lambda: Client403())
+    res_403 = ai_web_search_service.scrape_url("https://blocked.example.org/page")
+    assert res_403.get("error") == "http_status_403"
+    assert len(calls) == 2
+
+    calls.clear()
+
+    def fake_404(url: str, headers=None, follow_redirects: bool = False):
+        calls.append(url)
+        return httpx.Response(404, text="Not Found", request=httpx.Request("GET", url))
+
+    class Client404:
+        get = staticmethod(fake_404)
+
+    monkeypatch.setattr(ai_web_search_service, "_http_client", lambda: Client404())
+    res_404 = ai_web_search_service.scrape_url("https://missing.example.org/page")
+    assert res_404.get("error") == "http_status_404"
+    assert len(calls) == 1
+
+
+def test_scrape_url_403_retry_blocks_ssrf_redirect(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Negativtest: Auch im 403-Retry werden Redirects auf private IPs fail-closed blockiert."""
+    attempt = 0
+
+    def fake_get(url: str, headers=None, follow_redirects: bool = False):
+        nonlocal attempt
+        attempt += 1
+        if attempt == 1:
+            return httpx.Response(403, text="Forbidden", request=httpx.Request("GET", url))
+        return httpx.Response(
+            302,
+            headers={"Location": "http://127.0.0.1:8080/internal"},
+            request=httpx.Request("GET", url),
+        )
+
+    class FakeClient:
+        get = staticmethod(fake_get)
+
+    monkeypatch.setattr(ai_web_search_service, "_http_client", lambda: FakeClient())
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda host, port, family=0, socktype=0: [
+            (
+                socket.AF_INET,
+                socket.SOCK_STREAM,
+                6,
+                "",
+                ("127.0.0.1" if host == "127.0.0.1" else "93.184.215.14", 80),
+            )
+        ],
+    )
+
+    res = ai_web_search_service.scrape_url("https://example.org/403-then-ssrf")
+    assert res.get("error") == "invalid_or_private_url"
+
+
+
 
