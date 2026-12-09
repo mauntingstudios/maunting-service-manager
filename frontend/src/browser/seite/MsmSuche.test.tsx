@@ -28,8 +28,8 @@ function tab() {
   return { ...useTabsStore.getState().tabs[0], id: 'tab-s', url: ADRESSE, nativDa: false }
 }
 
-function schutzMit(aktiv: boolean, kategorien: string[], beschaedigt = false) {
-  return { regeln: { aktiv, kategorien }, beschaedigt }
+function schutzMit(aktiv: boolean, kategorien: string[], beschaedigt = false, dnsSafesearch = false) {
+  return { regeln: { aktiv, kategorien }, beschaedigt, dns_safesearch: dnsSafesearch }
 }
 
 const treffer = (n: number, von = 0) =>
@@ -477,13 +477,14 @@ describe('Kategorien von Maunting Search', () => {
 
   it('lässt SafeSearch ohne Jugendschutz umschalten und erzwingt es mit Jugendschutz', async () => {
     suchAntwort = () => Promise.resolve({ treffer: treffer(2), vorschlaege: ['Allgemeiner Vorschlag'] })
-    render(<MsmSuche tab={tab()} />)
+    const { unmount } = render(<MsmSuche tab={tab()} />)
     const schalter = await screen.findByRole('button', { name: /SafeSearch aus/i })
     expect(schalter).toHaveAttribute('aria-pressed', 'false')
 
     fireEvent.click(schalter)
     await waitFor(() => expect(webAufrufe().length).toBe(2))
     expect(koerper(1).sicher).toBe(true)
+    unmount()
 
     // Negativtest: Mit Jugendschutz ist SafeSearch erzwungen und kein abschaltbarer Button
     schutz.stand = schutzMit(true, ['erwachsene'])
@@ -492,5 +493,72 @@ describe('Kategorien von Maunting Search', () => {
     render(<MsmSuche tab={{ ...tab(), id: 'tab-locked', url: msmSucheAdresse('Jugendschutz Test') }} />)
     expect(await screen.findByText('SafeSearch an (Jugendschutz)')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /SafeSearch an \(Jugendschutz\)/i })).not.toBeInTheDocument()
+  })
+
+  it('flackert beim Laden nicht mit Jugendschutz und erkennt Netzwerk-DNS-SafeSearch', async () => {
+    let loesen!: (wert: unknown) => void
+    suchAntwort = () => new Promise((resolve) => { loesen = resolve })
+    schutz.stand = schutzMit(false, [], false, false)
+
+    const { unmount } = render(<MsmSuche tab={tab()} />)
+    expect(screen.queryByText('SafeSearch an (Jugendschutz)')).not.toBeInTheDocument()
+    await waitFor(() => expect(loesen).toBeTypeOf('function'))
+    loesen({ treffer: treffer(1), vorschlaege: [] })
+    expect(await screen.findByRole('button', { name: /SafeSearch aus/i })).toBeInTheDocument()
+    unmount()
+
+    // DNS-SafeSearch (z. B. Cloudflare 1.1.1.3) erzwingt SafeSearch mit eigenem Hinweis
+    schutz.stand = schutzMit(false, [], false, true)
+    gemerktLeeren()
+    suchAntwort = () => Promise.resolve({ treffer: treffer(1), vorschlaege: [] })
+    render(<MsmSuche tab={{ ...tab(), id: 'tab-dns', url: msmSucheAdresse('DNS SafeSearch Test') }} />)
+    expect(await screen.findByText('SafeSearch an (Netzwerk-DNS)')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /SafeSearch an \(Netzwerk-DNS\)/i })).not.toBeInTheDocument()
+    expect(koerper(1).sicher).toBe(true)
+  })
+
+  it('aktualisiert themaNews beim Umschalten von SafeSearch und zeigt ohne KI keine doppelten Vorschläge', async () => {
+    suchAntwort = (k) => {
+      if (k.kategorie === 'news') {
+        return Promise.resolve({
+          treffer: [{ titel: k.sicher ? 'Sichere News' : 'Offene News', url: 'https://news.example/1', inhalt: 'x' }],
+          vorschlaege: [],
+        })
+      }
+      return Promise.resolve({
+        treffer: treffer(2),
+        vorschlaege: ['Vorschlag 1', 'Vorschlag 2', 'Vorschlag 3', 'Vorschlag 4', 'Vorschlag 5', 'Vorschlag 6'],
+      })
+    }
+    render(<MsmSuche tab={{ ...tab(), id: 'tab-news-sync', url: msmSucheAdresse('News Sync Test') }} />)
+    expect(await screen.findByText('Offene News')).toBeInTheDocument()
+    const fragenBereich = screen.getByRole('region', { name: 'Weitere Fragen zum Thema' })
+    const verwandteBereich = screen.getByRole('region', { name: 'Ähnliche Suchanfragen' })
+    for (const v of ['Vorschlag 1', 'Vorschlag 2', 'Vorschlag 3', 'Vorschlag 4']) {
+      expect(within(fragenBereich).getByText(v)).toBeInTheDocument()
+      expect(within(verwandteBereich).queryByText(v)).not.toBeInTheDocument()
+    }
+    expect(within(verwandteBereich).getByText('Vorschlag 5')).toBeInTheDocument()
+    expect(within(verwandteBereich).getByText('Vorschlag 6')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: /SafeSearch aus/i }))
+    expect(await screen.findByText('Sichere News')).toBeInTheDocument()
+  })
+
+  it('hält auf leerer tiefer Seite den SeitenPager zum Zurückblättern sichtbar', async () => {
+    suchAntwort = (k) => {
+      if ((k.seite as number) > 1) {
+        return Promise.resolve({ treffer: [], vorschlaege: [], seite: k.seite, hat_mehr: false })
+      }
+      return Promise.resolve({ treffer: treffer(2), vorschlaege: [], seite: 1, hat_mehr: true })
+    }
+    render(<MsmSuche tab={{ ...tab(), id: 'tab-empty-page', url: msmSucheAdresse('Leere Seite Test') }} />)
+    await screen.findByText('Titel 0')
+    fireEvent.click(screen.getByRole('button', { name: '3' }))
+
+    expect(await screen.findByText(/Keine Treffer/i)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '1' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '1' }))
+    expect(await screen.findByText('Titel 0')).toBeInTheDocument()
   })
 })

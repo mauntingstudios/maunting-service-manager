@@ -281,7 +281,7 @@ def test_gta_6_release_modifier_findet_grand_theft_auto_vi(monkeypatch: pytest.M
     _einbauen(
         monkeypatch,
         Client(
-            titel={"GTA 6 Release": _seite("GTA 6 Release") if False else None},
+            titel={"GTA 6 Release": None},
             kandidaten={"GTA 6 Release": [_kandidat("Grand Theft Auto VI", "Action-Adventure-Videospiel")]},
             summaries={"Grand Theft Auto VI": _summary("Grand Theft Auto VI", "Action-Adventure-Videospiel")},
             wikitext=(
@@ -302,3 +302,34 @@ def test_gta_6_release_modifier_findet_grand_theft_auto_vi(monkeypatch: pytest.M
     assert all(a["label"] not in ("Beschreibung", "Description", "Bild") for a in wissen["attribute"])
     assert {"label": "Genre", "value": "Action-Adventure, Open World"} in wissen["attribute"]
     assert wissen.get("verwandte") == ["Action-Adventure", "Open World", "Rockstar North", "Rockstar Games"]
+
+
+def test_searxng_infobox_bei_satzfrage_und_ablehnung_falscher_einzelwoerter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Positiv- & Negativtest: Satzfragen behalten passende Infoboxen, Fragewörter/Zahlen fallen durch."""
+    monkeypatch.setattr(dienst, "api_key", lambda: None)
+
+    monkeypatch.setattr(
+        dienst, "_http_client", lambda: SearxClient("https://de.wikipedia.org/wiki/Gulasch")
+    )
+    erg_gulasch = dienst._searxng_ergebnis_berechnen(
+        "Wie koche ich Gulasch?", s_url="http://127.0.0.1:8888", sprache="de"
+    )
+    assert erg_gulasch.get("infobox", {}).get("titel") == "Gulasch"
+
+    monkeypatch.setattr(
+        dienst, "_http_client", lambda: SearxClient("https://de.wikipedia.org/wiki/Eisen")
+    )
+    erg_eisen = dienst._searxng_ergebnis_berechnen(
+        "Was ist Eisen?", s_url="http://127.0.0.1:8888", sprache="de"
+    )
+    assert erg_eisen.get("infobox", {}).get("titel") == "Eisen"
+
+    # Negativtests: Fragewörter, Funktionswörter und Jahreszahlen werden niemals als Entität akzeptiert
+    assert dienst._wiki_titel_passt("Wann kommt GTA 6?", "Wann") is False
+    assert dienst._wiki_titel_passt("GTA 6 PC Release 2026", "2026") is False
+    assert dienst._wiki_titel_passt("Was ist Eisen?", "ist") is False
+    assert dienst._wiki_titel_passt("Was ist Eisen?", "Was") is False
+    # Großgeschriebene Kurz-Akronyme bleiben erhalten
+    assert dienst._wiki_titel_passt("AMD Treiber installieren", "AMD") is True

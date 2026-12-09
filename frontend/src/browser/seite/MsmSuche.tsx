@@ -25,7 +25,7 @@ import { DATENSCHUTZ_TEIL } from '../einstellungen/kategorien'
 import { SuchEingabeLeiste } from '../kopf/SuchEingabeLeiste'
 import { useEinstellungenStore } from '../services/einstellungenStore'
 import { msmSucheAdresse, msmSucheBegriff } from '../services/intern'
-import { nativ, type SchutzStand } from '../services/nativ'
+import { ermittleSuchSchutz, leereSuchSchutzCache, sichereSuche, type SchutzGrund } from '../services/sichereSuche'
 import { suchAdresse } from '../services/searchEngines'
 import { useTabsStore, type Tab } from '../services/tabsStore'
 import { SuchBild, vorladenSuchBild } from './SuchBild'
@@ -34,7 +34,7 @@ import { BilderStreifen } from './suche/BilderStreifen'
 import { DirektAntwort } from './suche/DirektAntwort'
 import { Ergebniszeile } from './suche/Ergebniszeile'
 import { FormatierterText } from './suche/FormatierterText'
-import { kombiniereDynamischeVorschlaege } from './suche/fragen'
+import { bereinigeVorschlaege, kombiniereDynamischeVorschlaege } from './suche/fragen'
 import { KorrekturHinweis } from './suche/KorrekturHinweis'
 import { MedienVorschauDialog } from './suche/MedienVorschau'
 import { NachrichtenSpalte } from './suche/NachrichtenSpalte'
@@ -94,6 +94,7 @@ type Stand =
       dauerSek: number
       sicher: boolean
       sicherErzwungen: boolean
+      sicherGrund: SchutzGrund
     }
   | { art: 'fehler'; zuViele: boolean; abgemeldet?: boolean }
   | { art: 'offline' }
@@ -120,13 +121,10 @@ function wissenMerken(schluessel: string, daten: WissensPanelDaten | null) {
 export function gemerktLeeren() {
   gemerkt.clear()
   wissenGemerkt.clear()
+  leereSuchSchutzCache()
 }
 
-/** Sichere Suche, sobald Erwachsenen-Inhalte gesperrt sind; im Zweifel ja. */
-export function sichereSuche(stand: SchutzStand | null): boolean {
-  if (!stand || stand.beschaedigt) return true
-  return stand.regeln.aktiv && stand.regeln.kategorien.includes('erwachsene')
-}
+export { sichereSuche }
 
 async function holen(
   begriff: string,
@@ -216,28 +214,21 @@ export function MsmSuche({ tab }: { tab: Tab }) {
 
   const aktiverLaufRef = useRef(0)
   const seitenAbortRef = useRef<AbortController | null>(null)
+  const [schutzInfo, setSchutzInfo] = useState<{ sicher: boolean; erzwungen: boolean; grund: SchutzGrund } | null>(null)
 
-  // Der Schutzstand ändert sich selten; eine Suche soll nicht jedes Mal auf die
-  // IPC warten. Der erste Aufruf behält sein Rennen, danach gilt der Wert 30 s.
-  const schutzMerker = useRef<{ stand: SchutzStand | null; bis: number } | null>(null)
-  const schutzStatusFuerSuche = useCallback(async (): Promise<{ sicher: boolean; erzwungen: boolean }> => {
-    const jetzt = Date.now()
-    const gemerktSchutz = schutzMerker.current
-    if (gemerktSchutz && gemerktSchutz.bis > jetzt) {
-      const erzwungen = sichereSuche(gemerktSchutz.stand)
-      return { sicher: erzwungen || useEinstellungenStore.getState().suchSafeSearch, erzwungen }
-    }
-    const versprechen = nativ.schutzStand().catch(() => null)
-    const frist = new Promise<null>((resolve) => setTimeout(() => resolve(null), 1500))
-    const standSchutz = await Promise.race([versprechen, frist])
-    schutzMerker.current = { stand: standSchutz, bis: jetzt + 30_000 }
-    const erzwungen = sichereSuche(standSchutz)
-    return { sicher: erzwungen || useEinstellungenStore.getState().suchSafeSearch, erzwungen }
+  const schutzStatusFuerSuche = useCallback(async () => {
+    const erg = await ermittleSuchSchutz()
+    setSchutzInfo((prev) =>
+      prev && prev.sicher === erg.sicher && prev.erzwungen === erg.erzwungen && prev.grund === erg.grund
+        ? prev
+        : erg,
+    )
+    return erg
   }, [])
 
   useEffect(() => {
     setKiVorschlaege({ fragen: [], verwandte: [] })
-  }, [begriff])
+  }, [begriff, region, suchSafeSearch])
 
   useEffect(() => {
     aktiverLaufRef.current += 1
@@ -251,7 +242,16 @@ export function MsmSuche({ tab }: { tab: Tab }) {
     const schon = gemerkt.get(speicherSchluessel)
     if (schon && versuch === 0) {
       setStand(schon)
-      return
+      if (schon.sicher) return
+      let pruefungAktiv = true
+      void schutzStatusFuerSuche().then(({ erzwungen }) => {
+        if (!pruefungAktiv || !erzwungen) return
+        gemerkt.delete(speicherSchluessel)
+        setVersuch((v) => v + 1)
+      })
+      return () => {
+        pruefungAktiv = false
+      }
     }
     if (!begriff) return
     let aktiv = true
@@ -269,7 +269,7 @@ export function MsmSuche({ tab }: { tab: Tab }) {
     }, 12000)
 
     setStand({ art: 'laedt' })
-    void schutzStatusFuerSuche().then(({ sicher, erzwungen }) =>
+    void schutzStatusFuerSuche().then(({ sicher, erzwungen, grund }) =>
       holen(begriff, 1, region, kategorie, sicher, controller.signal).then(
         ({ treffer, vorschlaege, korrekturen, infobox, antworten, hatMehr, dauerSek }) => {
           clearTimeout(timeoutId)
@@ -287,6 +287,7 @@ export function MsmSuche({ tab }: { tab: Tab }) {
             dauerSek,
             sicher,
             sicherErzwungen: erzwungen,
+            sicherGrund: grund,
           }
           if (infobox?.bild) vorladenSuchBild(infobox.bild)
           merken(speicherSchluessel, neu)
@@ -368,7 +369,7 @@ export function MsmSuche({ tab }: { tab: Tab }) {
       clearTimeout(timer)
       controller.abort()
     }
-  }, [hatWebTreffer, begriff, region, schutzStatusFuerSuche])
+  }, [hatWebTreffer, begriff, region, suchSafeSearch, schutzStatusFuerSuche])
 
   // Dynamisches Wikipedia-Knowledge-Panel: startet sofort parallel zur Websuche,
   // damit Fakten und Wikipedia-Bild ohne Wasserfall-Verzögerung bereitstehen.
@@ -591,14 +592,18 @@ export function MsmSuche({ tab }: { tab: Tab }) {
     const roh = stand.infobox ?? wissenFallback
     return roh && roh.titel.trim() ? roh : null
   }, [kategorie, stand, wissenFallback])
-  const fragenListe = useMemo(
-    () => (stand.art === 'da' ? kombiniereDynamischeVorschlaege(begriff, kiVorschlaege.fragen, stand.vorschlaege) : []),
-    [begriff, kiVorschlaege.fragen, stand],
-  )
-  const verwandteListe = useMemo(
-    () => (stand.art === 'da' ? kombiniereDynamischeVorschlaege(begriff, kiVorschlaege.verwandte, stand.vorschlaege) : []),
-    [begriff, kiVorschlaege.verwandte, stand],
-  )
+  const fragenListe = useMemo(() => {
+    if (stand.art !== 'da') return []
+    if (kiVorschlaege.fragen.length > 0) return bereinigeVorschlaege(begriff, kiVorschlaege.fragen)
+    return bereinigeVorschlaege(begriff, stand.vorschlaege).slice(0, 4)
+  }, [begriff, kiVorschlaege.fragen, stand])
+
+  const verwandteListe = useMemo(() => {
+    if (stand.art !== 'da') return []
+    const schonInFragen = new Set(fragenListe.map((eintrag) => eintrag.toLowerCase()))
+    const restVorschlaege = stand.vorschlaege.filter((eintrag) => !schonInFragen.has(eintrag.trim().toLowerCase()))
+    return kombiniereDynamischeVorschlaege(begriff, kiVorschlaege.verwandte, restVorschlaege)
+  }, [begriff, fragenListe, kiVorschlaege.verwandte, stand])
 
   const renderWissensPanel = (kompaktMobil = false) => {
     if (!wissensPanel) return null
@@ -677,7 +682,20 @@ export function MsmSuche({ tab }: { tab: Tab }) {
       </Zustandsflaeche>
     )
   } else if (stand.treffer.length === 0) {
-    inhalt = <Zustandsflaeche art="leer" ansagen titel={t('browser.msmSuche.keineTreffer', { begriff })} />
+    inhalt = (
+      <div className="max-w-[780px] space-y-6">
+        <Zustandsflaeche art="leer" ansagen titel={t('browser.msmSuche.keineTreffer', { begriff })} />
+        {stand.seite > 1 && (
+          <SeitenPager
+            seite={stand.seite}
+            mehr={false}
+            laedt={stand.weitereLaedt}
+            onSeite={(nr) => void seiteWechseln(nr)}
+            onWeitere={() => void weitere()}
+          />
+        )}
+      </div>
+    )
   } else if (kategorie === 'images') {
     // Bilder als Masonry-Raster: keine Kartenrahmen, natürliche Höhen.
     inhalt = (
@@ -810,11 +828,16 @@ export function MsmSuche({ tab }: { tab: Tab }) {
           <SuchzusammenfassungKachel
             begriff={begriff}
             treffer={stand.treffer}
-            vorschlaege={verwandteListe}
+            vorschlaege={fragenListe.length > 0 ? fragenListe : verwandteListe}
             sicher={stand.sicher}
             sprache={region}
             onNeueTreffer={onNeueTreffer}
-            onVorschlaege={setKiVorschlaege}
+            onVorschlaege={(daten) =>
+              setKiVorschlaege((prev) => ({
+                fragen: daten.fragen.length > 0 ? daten.fragen : prev.fragen,
+                verwandte: daten.verwandte.length > 0 ? daten.verwandte : prev.verwandte,
+              }))
+            }
             onOeffnen={zielOeffnen}
           />
 
@@ -993,8 +1016,9 @@ export function MsmSuche({ tab }: { tab: Tab }) {
 
         <SuchFooter
           regionLabel={aktuellesRegionLabel}
-          sicher={stand.art === 'da' ? stand.sicher : true}
-          sicherErzwungen={stand.art === 'da' ? stand.sicherErzwungen : true}
+          sicher={stand.art === 'da' ? stand.sicher : (schutzInfo?.sicher ?? suchSafeSearch)}
+          sicherErzwungen={stand.art === 'da' ? stand.sicherErzwungen : (schutzInfo?.erzwungen ?? false)}
+          sicherGrund={stand.art === 'da' ? stand.sicherGrund : (schutzInfo?.grund ?? null)}
           onSicherWechseln={(neu) => regionSetzen({ suchSafeSearch: neu })}
           onDatenschutz={() => einstellungenOeffnen(DATENSCHUTZ_TEIL)}
         />

@@ -17,6 +17,7 @@ import asyncio
 import json
 import logging
 import re
+import time
 from typing import Any, AsyncIterator
 import httpx
 from sqlalchemy.orm import Session
@@ -85,6 +86,13 @@ Strenge Regeln:
 DIREKT_KONTEXT_ZEICHEN = 60_000
 #: Zielgröße pro Batch in der parallelen Map-Vorverdichtung.
 MAP_BATCH_ZEICHEN = 22_000
+#: Parallelitätsgrenze für Map-LLM-Batches und Nachsuchen (Rate-Limit-/DoS-Schutz).
+MAP_PARALLEL_LIMIT = 4
+_SUCHE_PARALLEL_LIMIT = 4
+#: Technische Notbremse gegen endlos umformulierende Planer-Schleifen.
+_PLANER_SCHUTZ_RUNDEN = 8
+_PLANER_ZEITBUDGET_SEK = 20.0
+_PLANER_UEBERSICHT_MAX_ZEICHEN = 32_000
 KONTEXT_SNIPPET = 1200
 KONTEXT_VOLLTEXT = 3000
 KONTEXT_VOLLTEXT_DEEP = 25_000
@@ -197,7 +205,12 @@ def baue_suchkontext(treffer: list[dict[str, Any]], *, budget: int | None = None
     return "\n".join(zeilen)
 
 
-def _teile_in_batches(treffer: list[dict[str, Any]], batch_zeichen: int = MAP_BATCH_ZEICHEN) -> list[list[dict[str, Any]]]:
+def _teile_in_batches(
+    treffer: list[dict[str, Any]],
+    batch_zeichen: int | None = None,
+) -> list[list[dict[str, Any]]]:
+    if batch_zeichen is None:
+        batch_zeichen = MAP_BATCH_ZEICHEN
     batches: list[list[dict[str, Any]]] = []
     aktuell: list[dict[str, Any]] = []
     laenge = 0
@@ -234,6 +247,7 @@ async def verdichte_grosse_quellenmenge(
         return voll_kontext
 
     batches = _teile_in_batches(treffer)
+    sem = asyncio.Semaphore(MAP_PARALLEL_LIMIT)
 
     async def _verdichte_batch(batch: list[dict[str, Any]]) -> str:
         batch_text = "\n".join(_formatiere_einzeltreffer(t) for t in batch)
@@ -245,27 +259,33 @@ async def verdichte_grosse_quellenmenge(
             },
         ]
         try:
-            teile: list[str] = []
-            verwendung = StreamUsage()
-            async for chunk in stream_chat_completion(
-                client,
-                provider=provider,
-                api_key=api_key,
-                messages=messages,
-                usage=verwendung,
-                model=model,
-            ):
-                if chunk.kind == "content" and chunk.text:
-                    teile.append(chunk.text)
-            zusammenfassung = "".join(teile).strip()
-            if zusammenfassung:
-                return zusammenfassung
+            async with sem:
+                teile: list[str] = []
+                verwendung = StreamUsage()
+                async for chunk in stream_chat_completion(
+                    client,
+                    provider=provider,
+                    api_key=api_key,
+                    messages=messages,
+                    usage=verwendung,
+                    model=model,
+                ):
+                    if chunk.kind == "content" and chunk.text:
+                        teile.append(chunk.text)
+                zusammenfassung = "".join(teile).strip()
+                if zusammenfassung:
+                    return zusammenfassung
         except Exception as exc:
             logger.debug("Map-Vorverdichtung eines Quellenblocks fehlgeschlagen: %s", type(exc).__name__)
         return "\n\n".join(_kompakte_quelle(t) for t in batch)
 
     ergebnisse = await asyncio.gather(*(_verdichte_batch(b) for b in batches))
-    return "Suchergebnisse (vorverdichtet aus allen Quellen):\n" + "\n\n".join(ergebnisse)
+    text = "Suchergebnisse (vorverdichtet aus allen Quellen):\n" + "\n\n".join(ergebnisse)
+    max_ziel = max(1, int(direkt_budget * 1.5))
+    if len(text) > max_ziel:
+        schnitt = text.rfind("\n", 0, max_ziel)
+        text = text[: schnitt if schnitt > max_ziel // 2 else max_ziel].rstrip()
+    return text
 
 
 def _bereinige_int_liste(roh: object) -> list[int]:
@@ -313,6 +333,7 @@ def _deute_recherche_plan(text: str, rueckfall: str, hat_verlauf: bool) -> dict[
         "deep_dive_indices": [],
         "folgefragen": [],
         "verwandte_suchen": [],
+        "_fallback": True,
     }
     bereinigt = (text or "").strip()
     if bereinigt.startswith("```"):
@@ -337,6 +358,7 @@ def _deute_recherche_plan(text: str, rueckfall: str, hat_verlauf: bool) -> dict[
         "deep_dive_indices": _bereinige_int_liste(daten.get("deep_dive_indices")),
         "folgefragen": _bereinige_string_liste(daten.get("folgefragen"), max_len=160),
         "verwandte_suchen": _bereinige_string_liste(daten.get("verwandte_suchen"), max_len=160),
+        "_fallback": False,
     }
 
 
@@ -363,6 +385,11 @@ async def plane_recherche(
         f"    {(t.get('inhalt') or '').strip()[:300]}"
         for idx, t in enumerate(treffer)
     ) or "(keine Treffer)"
+    if len(treffer_uebersicht) > _PLANER_UEBERSICHT_MAX_ZEICHEN:
+        treffer_uebersicht = "\n".join(
+            f"[{t.get('index', idx + 1)}] {(t.get('titel') or '').strip()} — {(t.get('url') or '').strip()}"
+            for idx, t in enumerate(treffer)
+        )[:_PLANER_UEBERSICHT_MAX_ZEICHEN]
 
     schon_gesucht = ", ".join(sorted(ausgefuehrte_anfragen)) or "(keine)"
     messages = [
@@ -601,11 +628,21 @@ async def _stream_mit_sitzung(
         vorschlaege_gesendet = False
 
         if neue_suche and q.strip():
+            # Flusht sofort HTTP-Header/Keepalive, damit Client-Connect-Timeouts bei laufender Planung nicht greifen.
+            yield ": keepalive\n\n"
             # Ausgangssuche ohne Verlauf ist bereits gelaufen; im Dialog noch nicht.
             ausgefuehrte_anfragen: set[str] = {_norm_query(q)} if not verlauf else set()
+            suche_sem = asyncio.Semaphore(_SUCHE_PARALLEL_LIMIT)
             erste_runde = True
+            runde = 0
+            start_zeit = time.monotonic()
 
-            while True:
+            async def _suche_begrenzt(anfrage: str) -> list[dict]:
+                async with suche_sem:
+                    return await asyncio.to_thread(_suche_aufrufen, anfrage, sicher=sicher, sprache=sprache)
+
+            while runde < _PLANER_SCHUTZ_RUNDEN and (time.monotonic() - start_zeit) < _PLANER_ZEITBUDGET_SEK:
+                runde += 1
                 plan = await plane_recherche(
                     client,
                     provider=provider,
@@ -627,6 +664,8 @@ async def _stream_mit_sitzung(
                 if erste_runde and verlauf and plan.get("themenwechsel"):
                     gesamt_treffer = []
                     frische_ab = 0
+                    gewuenschte_seiten.clear()
+                    gewuenschte_deep.clear()
 
                 if erste_runde and frische_ab is None and (verlauf or not plan.get("genuegt_kontext")):
                     frische_ab = len(gesamt_treffer)
@@ -649,14 +688,12 @@ async def _stream_mit_sitzung(
                     yield f"data: {json.dumps({'type': 'recherche', 'anfrage': anfrage})}\n\n"
 
                 suchergebnisse = await asyncio.gather(
-                    *(
-                        asyncio.to_thread(_suche_aufrufen, anfrage, sicher=sicher, sprache=sprache)
-                        for anfrage in neue_anfragen
-                    ),
+                    *(_suche_begrenzt(anfrage) for anfrage in neue_anfragen),
                     return_exceptions=True,
                 )
 
                 bekannte_urls = {t.get("url") for t in gesamt_treffer if t.get("url")}
+                naechster_index = max((int(t.get("index") or 0) for t in gesamt_treffer), default=0) + 1
                 frische_eintraege: list[dict[str, Any]] = []
                 for frische in suchergebnisse:
                     if isinstance(frische, BaseException) or not isinstance(frische, list):
@@ -666,12 +703,13 @@ async def _stream_mit_sitzung(
                         if u and u not in bekannte_urls:
                             bekannte_urls.add(u)
                             eintrag = {
-                                "index": len(gesamt_treffer) + 1,
+                                "index": naechster_index,
                                 "titel": t.get("title", ""),
                                 "url": u,
                                 "inhalt": t.get("snippet", ""),
                                 "bild": t.get("bild"),
                             }
+                            naechster_index += 1
                             gesamt_treffer.append(eintrag)
                             frische_eintraege.append(eintrag)
 
@@ -679,6 +717,9 @@ async def _stream_mit_sitzung(
                     yield f"data: {json.dumps({'type': 'neue_treffer', 'treffer': frische_eintraege})}\n\n"
                 else:
                     # Keine neuen Treffer im Netz gefunden -> Endlosschleife verhindern
+                    break
+
+                if plan.get("_fallback"):
                     break
 
             if (gesammelte_fragen or gesammelte_verwandte) and not vorschlaege_gesendet:
@@ -703,8 +744,9 @@ async def _stream_mit_sitzung(
                             KONTEXT_VOLLTEXT_DEEP,
                             len(deep_kandidaten),
                             deep=True,
+                            timeout=4.0,
                         ),
-                        timeout=4.5,
+                        timeout=4.8,
                     )
                     for ziel in deep_kandidaten:
                         txt = deep_texte.get(ziel.get("url"))
@@ -735,15 +777,16 @@ async def _stream_mit_sitzung(
                         urls_zum_scrapen,
                         KONTEXT_VOLLTEXT,
                         len(urls_zum_scrapen),
+                        timeout=2.5,
                     ),
-                    timeout=3.0,
+                    timeout=3.2,
                 )
                 for t in seiten_kandidaten:
                     u = t.get("url")
                     if u in scraped_texte:
                         t["volltext"] = scraped_texte[u]
             except TimeoutError:
-                logger.debug("Suchzusammenfassung: Volltext-Abruf nach 3,0s abgekürzt")
+                logger.debug("Suchzusammenfassung: Volltext-Abruf nach Timeout abgekürzt")
 
         # 4. Denkstufe aus der Anbieter-Einstellung (leer = schnellste Antwort)
         wunsch_stufe = (provider.search_summary_reasoning_effort or "").strip().lower() or None
@@ -751,28 +794,33 @@ async def _stream_mit_sitzung(
 
         # 5. Alle Quellen [1..N] ohne Deckel aufbereiten (bei großer Menge parallele Map-Vorverdichtung)
         if frische_ab is not None and 0 < frische_ab < len(gesamt_treffer):
-            alt_budget = max(1, int(DIREKT_KONTEXT_ZEICHEN * frische_ab / len(gesamt_treffer)))
-            neu_budget = max(1, DIREKT_KONTEXT_ZEICHEN - alt_budget)
-            alt_kontext, neu_kontext = await asyncio.gather(
-                verdichte_grosse_quellenmenge(
-                    client,
-                    provider=provider,
-                    api_key=api_key,
-                    model=model,
-                    frage=q,
-                    treffer=gesamt_treffer[:frische_ab],
-                    direkt_budget=alt_budget,
-                ),
-                verdichte_grosse_quellenmenge(
-                    client,
-                    provider=provider,
-                    api_key=api_key,
-                    model=model,
-                    frage=q,
-                    treffer=gesamt_treffer[frische_ab:],
-                    direkt_budget=neu_budget,
-                ),
-            )
+            direkt_alt = baue_suchkontext(gesamt_treffer[:frische_ab])
+            direkt_neu = baue_suchkontext(gesamt_treffer[frische_ab:])
+            if len(direkt_alt) + len(direkt_neu) <= DIREKT_KONTEXT_ZEICHEN:
+                alt_kontext, neu_kontext = direkt_alt, direkt_neu
+            else:
+                alt_budget = max(1, int(DIREKT_KONTEXT_ZEICHEN * frische_ab / len(gesamt_treffer)))
+                neu_budget = max(1, DIREKT_KONTEXT_ZEICHEN - alt_budget)
+                alt_kontext, neu_kontext = await asyncio.gather(
+                    verdichte_grosse_quellenmenge(
+                        client,
+                        provider=provider,
+                        api_key=api_key,
+                        model=model,
+                        frage=q,
+                        treffer=gesamt_treffer[:frische_ab],
+                        direkt_budget=alt_budget,
+                    ),
+                    verdichte_grosse_quellenmenge(
+                        client,
+                        provider=provider,
+                        api_key=api_key,
+                        model=model,
+                        frage=q,
+                        treffer=gesamt_treffer[frische_ab:],
+                        direkt_budget=neu_budget,
+                    ),
+                )
             kontext_text = f"Treffer zur Ausgangssuche:\n{alt_kontext}\n\nFrische Treffer zur Nachfrage:\n{neu_kontext}"
         else:
             kontext_text = await verdichte_grosse_quellenmenge(

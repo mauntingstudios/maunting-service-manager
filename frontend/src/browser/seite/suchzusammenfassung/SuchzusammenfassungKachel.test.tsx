@@ -824,5 +824,44 @@ describe('SuchzusammenfassungKachel', () => {
       verwandte: ['Begriff B'],
     })
   })
+
+  it('startet die Zusammenfassung neu, wenn sicher oder sprache sich ändern', async () => {
+    const streamAntwort = (text: string) => ({
+      ok: true,
+      body: {
+        getReader: () => {
+          let gesendet = false
+          return {
+            read: () => {
+              if (gesendet) return Promise.resolve({ done: true, value: undefined })
+              gesendet = true
+              const chunk = new TextEncoder().encode(
+                `data: {"type": "start", "model": "m"}\n\n` +
+                  `data: {"type": "content", "text": "${text}"}\n\n` +
+                  `data: {"type": "done"}\n\n`,
+              )
+              return Promise.resolve({ done: false, value: chunk })
+            },
+          }
+        },
+      },
+    })
+
+    apiStream
+      .mockResolvedValueOnce(streamAntwort('Offene Übersicht.'))
+      .mockResolvedValueOnce(streamAntwort('Sichere Übersicht.'))
+
+    const basisTreffer = [{ titel: 'T1', url: 'https://example.org/1', inhalt: 'Inhalt' }]
+    const { rerender } = render(
+      <SuchzusammenfassungKachel begriff="Testthema" treffer={basisTreffer} sicher={false} sprache="de" />,
+    )
+    expect(await screen.findByText('Offene Übersicht.')).toBeInTheDocument()
+
+    rerender(
+      <SuchzusammenfassungKachel begriff="Testthema" treffer={basisTreffer} sicher={true} sprache="de" />,
+    )
+    expect(await screen.findByText('Sichere Übersicht.')).toBeInTheDocument()
+    expect(apiStream).toHaveBeenCalledTimes(2)
+  })
 })
 

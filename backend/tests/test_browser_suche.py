@@ -491,3 +491,42 @@ def test_suche_weicht_bei_unresponsive_engines_auf_direkt_fallback_aus(
     assert len(treffer) == 1
     assert treffer[0]["titel"] == "Grand Theft Auto VI"
     assert treffer[0]["url"] == "https://de.wikipedia.org/wiki/Grand_Theft_Auto_VI"
+
+
+def test_wissen_autocomplete_500_zeichen_header_safesearch_und_treffer_schutzdeckel(
+    searxng: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Positiv- & Negativtests für 500er-Anfragen, X-MSM-SafeSearch und DoS-Schutzgrenzen."""
+    lang = "q " * 175  # 350 Zeichen
+    client = _app(konto=41)
+
+    r_ac = client.post("/api/browser/suche/autocomplete", json={"q": lang.strip()})
+    assert r_ac.status_code == 200
+
+    monkeypatch.setattr(ai_web_search_service, "wikipedia_wissen", lambda *_a, **_kw: None)
+    r_wi = client.post("/api/browser/suche/wissen", json={"q": lang.strip()})
+    assert r_wi.status_code == 200
+
+    # Header X-MSM-SafeSearch erzwingt safesearch=2 selbst bei clientseitigem sicher=False
+    r_hdr = client.post(
+        "/api/browser/suche",
+        json={"q": "test", "sicher": False},
+        headers={"X-MSM-SafeSearch": "1"},
+    )
+    assert r_hdr.status_code == 200
+    assert searxng["anfragen"][-1]["params"].get("safesearch") == 2
+
+    # Übermäßige Trefferliste (> 250) wird als DoS-Schutz mit 422 abgewiesen
+    app = FastAPI()
+    app.include_router(browser_suche.router)
+    app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(id=42)
+    app.dependency_overrides[verify_csrf] = lambda: None
+    zu_viele = [
+        {"index": i + 1, "titel": f"T{i+1}", "url": f"https://example.org/{i+1}", "inhalt": "x"}
+        for i in range(251)
+    ]
+    r_dos = TestClient(app).post(
+        "/api/browser/suche/zusammenfassung",
+        json={"q": "test", "treffer": zu_viele, "verlauf": []},
+    )
+    assert r_dos.status_code == 422

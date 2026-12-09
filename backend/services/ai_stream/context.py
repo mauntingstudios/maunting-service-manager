@@ -148,6 +148,11 @@ def familie_aus_zustand(zustand: dict) -> str | None:
     return str(roh) if roh else None
 
 
+def safe_search_aus_zustand(zustand: dict) -> bool:
+    """Ob SafeSearch für Websuchen in diesem Lauf erzwungen/aktiviert ist."""
+    return bool(zustand.get("safe_search", False))
+
+
 def worker_aus_zustand(zustand: dict) -> dict | None:
     """Der Worker-Rahmen: Fenster, Titel und Meldekanal des Auftrags.
 

@@ -72,6 +72,7 @@ def lauf_beginnen(
     pre_api_key: str | None = None,
     pre_api_key_aufgeloest: bool = False,
     worker_rahmen: dict[str, Any] | None = None,
+    safe_search: bool = False,
 ) -> tuple[AiRun | None, tuple[str, str] | None]:
     """Legt einen Lauf an: Benutzernachricht, Kontingent, Antwortnachricht.
 
@@ -147,6 +148,7 @@ def lauf_beginnen(
             pre_api_key=pre_api_key,
             pre_api_key_aufgeloest=pre_api_key_aufgeloest,
             worker_rahmen=worker_rahmen,
+            safe_search=safe_search,
         )
 
 
@@ -180,6 +182,7 @@ def _lauf_beginnen_impl(
     pre_api_key: str | None = None,
     pre_api_key_aufgeloest: bool = False,
     worker_rahmen: dict[str, Any] | None = None,
+    safe_search: bool = False,
 ) -> tuple[AiRun | None, tuple[str, str] | None]:
     safe_content = redact_sensitive_text(content).strip()
     # Ein Bild ohne Begleittext ist eine vollstaendige Frage ("Was ist das?").
@@ -499,6 +502,8 @@ def _lauf_beginnen_impl(
             zustand["project_id"] = str(effective_project_id)
         if worker_rahmen is not None:
             zustand["worker"] = dict(worker_rahmen)
+        if safe_search:
+            zustand["safe_search"] = True
         run = ai_run_service.lauf_anlegen(
             db,
             conversation_id=conversation.id,
@@ -659,6 +664,7 @@ def _anlauf_im_thread(
     pre_api_key: str | None = None,
     pre_api_key_aufgeloest: bool = False,
     worker_rahmen: dict[str, Any] | None = None,
+    safe_search: bool = False,
 ) -> tuple[str | None, tuple[str, str] | None]:
     """Der Anlauf mit **eigener** Sitzung — das ist der ganze Zweck.
 
@@ -710,6 +716,7 @@ def _anlauf_im_thread(
             pre_api_key=pre_api_key,
             pre_api_key_aufgeloest=pre_api_key_aufgeloest,
             worker_rahmen=worker_rahmen,
+            safe_search=safe_search,
         )
         # Nur die Kennung verlaesst den Thread. Ein ORM-Objekt aus einer gleich
         # geschlossenen Sitzung ist eine Falle: nach dem Commit sind seine
@@ -743,6 +750,7 @@ async def lauf_beginnen_nebenher(
     pre_api_key: str | None = None,
     pre_api_key_aufgeloest: bool = False,
     worker_rahmen: dict[str, Any] | None = None,
+    safe_search: bool = False,
 ) -> tuple[str | None, tuple[str, str] | None]:
     """`lauf_beginnen`, aber **neben** der Ereignisschleife statt auf ihr.
 
@@ -780,5 +788,6 @@ async def lauf_beginnen_nebenher(
             pre_api_key=pre_api_key,
             pre_api_key_aufgeloest=pre_api_key_aufgeloest,
             worker_rahmen=worker_rahmen,
+            safe_search=safe_search,
         )
 

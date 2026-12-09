@@ -1222,6 +1222,10 @@ async def stream_message(
         routing_meta=routing_meta,
         pre_api_key=routed_api_key,
         pre_api_key_aufgeloest=routed_api_key_aufgeloest,
+        safe_search=(
+            bool(payload.safe_search)
+            or (request.headers.get("x-msm-safesearch") or "").strip().lower() in ("1", "true", "on", "strict")
+        ),
     )
     if run_id is None:
         code, message_key = fehler or ("AI_PREPARATION_FAILED", "ai.chat.errors.unavailable")

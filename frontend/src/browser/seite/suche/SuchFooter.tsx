@@ -2,27 +2,33 @@ import { Globe, ShieldCheck } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import { usePublicLegalSettings } from '@/hooks/usePublicLegalSettings'
+import type { SchutzGrund } from '../../services/sichereSuche'
 
 /** Die ruhige Produktzeile unter den Treffern: Marke, Rechtliches, Region, Schutz. */
 export function SuchFooter({
   regionLabel,
   sicher,
   sicherErzwungen = false,
+  sicherGrund = null,
   onSicherWechseln,
   onDatenschutz,
 }: {
   regionLabel: string
   sicher: boolean
   sicherErzwungen?: boolean
+  sicherGrund?: SchutzGrund
   onSicherWechseln?: (neu: boolean) => void
   onDatenschutz: () => void
 }) {
   const { t } = useTranslation()
   const rechtliches = usePublicLegalSettings()
 
-  const sicherLabel = sicherErzwungen
-    ? t('browser.msmSuche.sicherErzwungen')
-    : t(sicher ? 'browser.msmSuche.sicherAn' : 'browser.msmSuche.sicherAus')
+  const effektiverGrund = sicherGrund ?? (sicherErzwungen ? 'jugendschutz' : null)
+  const sicherLabel = effektiverGrund === 'dns'
+    ? t('browser.msmSuche.sicherDns')
+    : effektiverGrund === 'jugendschutz'
+      ? t('browser.msmSuche.sicherErzwungen')
+      : t(sicher ? 'browser.msmSuche.sicherAn' : 'browser.msmSuche.sicherAus')
 
   return (
     <footer className="mt-auto border-t border-outline-variant/20 bg-surface-container-lowest/80 px-4 py-5 text-label-sm text-on-surface-variant backdrop-blur-sm sm:px-6">

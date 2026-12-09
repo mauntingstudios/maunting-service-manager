@@ -147,6 +147,7 @@ fn anwenden(app: &AppHandle) {
 
 /// Beim Start: Datei lesen, Sperre bauen, jede Sekunde nach verfallenen Anträgen sehen.
 pub fn starten(app: &AppHandle) {
+    super::dns_safesearch::vorwaermen();
     let mut schutz = laden(app);
     // Ein Schutz von vor der Serie (oder aus einer kaputten Datei) zählt ab jetzt.
     if schutz.regeln.aktiv && schutz.serie.seit == 0 {
@@ -209,6 +210,7 @@ pub struct Stand {
     pub abkuehlen_sekunden: u64,
     pub serie: SerieStand,
     pub beschaedigt: bool,
+    pub dns_safesearch: bool,
     pub listen: Vec<kategorien::ListeStand>,
 }
 
@@ -225,13 +227,18 @@ pub fn stand_von(s: &Schutz, lokal: u64, zeit: u64) -> Stand {
         abkuehlen_sekunden: s.naechster_antrag_ab.saturating_sub(zeit),
         serie: SerieStand { tage: s.serie.tage(lokal), rekord: s.serie.rekord(lokal) },
         beschaedigt: BESCHAEDIGT.load(Ordering::Relaxed),
+        dns_safesearch: false,
         listen: Vec::new(),
     }
 }
 
 fn stand(app: &AppHandle, s: &Schutz) -> Stand {
     let lokal = jetzt();
-    Stand { listen: kategorien::stand(app), ..stand_von(s, lokal, netzzeit::angeglichen(lokal)) }
+    Stand {
+        dns_safesearch: super::dns_safesearch::zwischengespeichert(),
+        listen: kategorien::stand(app),
+        ..stand_von(s, lokal, netzzeit::angeglichen(lokal))
+    }
 }
 
 /// Wendet `f` auf eine Kopie an. Was sich geändert hat, wird gespeichert und
@@ -257,8 +264,9 @@ fn aendern_mit(app: &AppHandle, f: impl FnOnce(&mut Schutz) -> Result<(), String
 
 #[tauri::command]
 pub async fn schutz_stand(app: AppHandle) -> Result<Stand, String> {
+    let dns = super::dns_safesearch::aktiv().await;
     let schutz = app.state::<SchutzZustand>().0.lock().unwrap().clone();
-    Ok(stand(&app, &schutz))
+    Ok(Stand { dns_safesearch: dns, ..stand(&app, &schutz) })
 }
 
 #[tauri::command]

@@ -782,7 +782,12 @@ def _execute_fetch_github_skill(db: Session, *, user: User, arguments: dict) -> 
     }
 
 def _execute_web_search(
-    db: Session, *, user: User, arguments: dict, prefetch_session_id: str | None = None
+    db: Session,
+    *,
+    user: User,
+    arguments: dict,
+    prefetch_session_id: str | None = None,
+    safe_search: bool = False,
 ) -> dict:
     """Websuche im Namen des Benutzers.
 
@@ -828,11 +833,11 @@ def _execute_web_search(
         raise AiActionValidationError("Suchanfrage ist leer")
 
     count = arguments.get("count")
-    if count is not None and (isinstance(count, bool) or not isinstance(count, int) or count < 1):
+    if count is not None and (isinstance(count, bool) or not isinstance(count, int) or not 1 <= count <= 250):
         raise AiActionValidationError("Ungueltige Trefferanzahl")
 
     page = arguments.get("page", 1)
-    if isinstance(page, bool) or not isinstance(page, int) or page < 1:
+    if isinstance(page, bool) or not isinstance(page, int) or not 1 <= page <= 1000:
         raise AiActionValidationError("Ungueltige Seitennummer")
 
     # Die Anfrage geht an einen fremden Dienst und wird dort protokolliert.
@@ -848,24 +853,14 @@ def _execute_web_search(
     sichere_anfrage = redact_sensitive_text(query.strip())
 
     try:
+        search_kwargs: dict[str, Any] = {}
+        if page != 1:
+            search_kwargs["seite"] = page
+        if safe_search:
+            search_kwargs["sicher"] = True
         if prefetch_session_id:
-            if page != 1:
-                results = ai_web_search_service.search(
-                    sichere_anfrage,
-                    count,
-                    seite=page,
-                    cache_scope=f"voice:{user.id}:{prefetch_session_id}",
-                )
-            else:
-                results = ai_web_search_service.search(
-                    sichere_anfrage,
-                    count,
-                    cache_scope=f"voice:{user.id}:{prefetch_session_id}",
-                )
-        elif page != 1:
-            results = ai_web_search_service.search(sichere_anfrage, count, seite=page)
-        else:
-            results = ai_web_search_service.search(sichere_anfrage, count)
+            search_kwargs["cache_scope"] = f"voice:{user.id}:{prefetch_session_id}"
+        results = ai_web_search_service.search(sichere_anfrage, count, **search_kwargs)
     except ai_web_search_service.WebSearchUnavailable as exc:
         # Ehrlich melden statt eine leere Trefferliste liefern: "nichts
         # gefunden" waere eine falsche Aussage ueber das Web.
@@ -1183,11 +1178,11 @@ werkzeug(
 
 _WEB_SEARCH = _function(
             "web_search",
-            "Sucht im Web über Maunting Search (SearXNG + Brave 1:1 parallel) nach aktuellen Informationen, Produkten, Preisen, Dokumentationen oder Fehlermeldungen. Liefert alle kombinierten Treffer der gewünschten Seite.",
+            "Sucht im Web über Maunting Search (Brave-geführt mit MetaSuche-Ergänzung) nach aktuellen Informationen, Produkten, Preisen, Dokumentationen oder Fehlermeldungen. Liefert alle kombinierten Treffer der gewünschten Seite.",
             {
                 "query": {"type": "string", "maxLength": 500, "description": "Suchbegriff oder Frage."},
-                "count": {"type": "integer", "minimum": 1, "description": "Optionale Zielanzahl an Treffern (ohne künstliche Obergrenze; weglassen für alle kombinierten Treffer der Seite)."},
-                "page": {"type": "integer", "minimum": 1, "description": "Optional: Ergebnisseite ab 1 für tiefere Recherche."},
+                "count": {"type": "integer", "minimum": 1, "maximum": 250, "description": "Optionale Zielanzahl an Treffern (weglassen für alle kombinierten Treffer der Seite)."},
+                "page": {"type": "integer", "minimum": 1, "maximum": 1000, "description": "Optional: Ergebnisseite ab 1 für tiefere Recherche."},
                 "server_id": {"type": "integer", "description": "Optional: Server-ID, um die Suche auf den Serverkontext zu beziehen."},
             },
             ["query"],
@@ -1246,6 +1241,7 @@ def _sucht_web(db, *, user, arguments, lauf=None):
         user=user,
         arguments=arguments,
         prefetch_session_id=(lauf or {}).get("prefetch_session_id"),
+        safe_search=bool((lauf or {}).get("safe_search", False)),
     )
 
 

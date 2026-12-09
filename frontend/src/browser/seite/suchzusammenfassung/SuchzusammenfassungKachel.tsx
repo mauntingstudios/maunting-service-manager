@@ -566,12 +566,13 @@ export function SuchzusammenfassungKachel({
   // und sie hängt bis zur Zeitüberschreitung, ohne je beim Server anzukommen.
   // Der Cleanup verwirft den ersten Anlauf, bevor er feuert.
   const hatTreffer = treffer.length > 0
+  const suchSchluessel = `${begriff}::${sicher ? '1' : '0'}::${sprache ?? ''}`
   useEffect(() => {
     if (!begriff || !hatTreffer) return
-    if (begonneneSucheRef.current === begriff) return
+    if (begonneneSucheRef.current === suchSchluessel) return
 
     const timer = setTimeout(() => {
-      begonneneSucheRef.current = begriff
+      begonneneSucheRef.current = suchSchluessel
       nutzerAbgebrochenRef.current = false
       setDeaktiviertGrund(null)
       setHauptText('')
@@ -588,7 +589,7 @@ export function SuchzusammenfassungKachel({
     }, 0)
     return () => clearTimeout(timer)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [begriff, hatTreffer])
+  }, [begriff, hatTreffer, sicher, sprache])
 
   const eingabeZuruecksetzen = () => {
     setNachfrage('')
