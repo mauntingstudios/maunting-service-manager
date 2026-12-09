@@ -530,3 +530,66 @@ def test_wissen_autocomplete_500_zeichen_header_safesearch_und_treffer_schutzdec
         json={"q": "test", "treffer": zu_viele, "verlauf": []},
     )
     assert r_dos.status_code == 422
+
+
+def test_kartenbilder_loest_parallel_auf_registriert_proxy_und_respektiert_safesearch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    aufrufe: list[dict] = []
+
+    def fake_searxng_ergebnis(query: str, **kwargs):
+        aufrufe.append({"query": query, **kwargs})
+        if query == "Sennheiser Accentum Plus":
+            return {"treffer": [{"url": "https://shop.example/1", "bild": "https://cdn.example/sennheiser.jpg"}]}
+        if query == "Sony WH-1000XM4":
+            return {"treffer": [{"url": "https://shop.example/2", "bildOriginal": "https://cdn.example/sony.webp"}]}
+        if query == "Offline Produkt":
+            raise ai_web_search_service.WebSearchUnavailable("AI_WEB_SEARCH_UNREACHABLE")
+        return {"treffer": []}
+
+    monkeypatch.setattr(ai_web_search_service, "searxng_ergebnis", fake_searxng_ergebnis)
+    with ai_web_search_service._bild_lock:
+        ai_web_search_service._bild_urls.clear()
+
+    client = _app(konto=43)
+    antwort = client.post(
+        "/api/browser/suche/kartenbilder",
+        json={
+            "titel": [
+                "Sennheiser Accentum Plus",
+                "Sony WH-1000XM4",
+                "Sennheiser Accentum Plus",
+                "Ohne Bild",
+                "Offline Produkt",
+            ],
+            "sicher": False,
+            "sprache": "de",
+        },
+        headers={"X-MSM-SafeSearch": "1"},
+    )
+    assert antwort.status_code == 200
+    assert antwort.json() == {
+        "bilder": {
+            "Sennheiser Accentum Plus": "https://cdn.example/sennheiser.jpg",
+            "Sony WH-1000XM4": "https://cdn.example/sony.webp",
+            "Ohne Bild": None,
+            "Offline Produkt": None,
+        }
+    }
+    assert len(aufrufe) == 4
+    assert all(a["kategorie"] == "images" and a["limit"] == 1 and a["sicher"] is True for a in aufrufe)
+    with ai_web_search_service._bild_lock:
+        assert "https://cdn.example/sennheiser.jpg" in ai_web_search_service._bild_urls
+        assert "https://cdn.example/sony.webp" in ai_web_search_service._bild_urls
+
+
+def test_kartenbilder_lehnt_leere_oder_zu_grosse_listen_ab() -> None:
+    client = _app(konto=44)
+    assert client.post("/api/browser/suche/kartenbilder", json={"titel": []}).status_code == 422
+    assert (
+        client.post(
+            "/api/browser/suche/kartenbilder",
+            json={"titel": [f"Produkt {i}" for i in range(7)]},
+        ).status_code
+        == 422
+    )

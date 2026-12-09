@@ -20,6 +20,7 @@ Konten gleich; Themen und Schlagworte filtert der Browser selbst.
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -68,6 +69,16 @@ class WissenAnfrage(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     q: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+    sprache: Annotated[str, StringConstraints(pattern=r"^[a-z]{2}(-[A-Z]{2})?$")] | None = None
+
+
+class KartenBilderAnfrage(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    titel: list[Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)]] = Field(
+        min_length=1, max_length=6
+    )
+    sicher: StrictBool = False
     sprache: Annotated[str, StringConstraints(pattern=r"^[a-z]{2}(-[A-Z]{2})?$")] | None = None
 
 
@@ -199,6 +210,47 @@ def suche_bild_proxy(
         raise HTTPException(status_code=404, detail={"code": "BILD_NICHT_VERFUEGBAR"})
     daten, media_type = erg
     return Response(content=daten, media_type=media_type, headers={"Cache-Control": "private, max-age=900"})
+
+
+@router.post("/suche/kartenbilder")
+def suche_kartenbilder(
+    req: KartenBilderAnfrage,
+    request: Request,
+    user: User = Depends(get_current_user),
+    __=Depends(verify_csrf),
+) -> dict:
+    if not limiter.limiter.hit(_grenze, f"browser-suche-kartenbilder:{user.id}"):
+        raise _mit_code(429, "BROWSER_SUCHE_ZU_VIELE")
+
+    effektiv_sicher = req.sicher or _header_safesearch(request)
+    einzigartig: list[str] = list(dict.fromkeys(req.titel))
+
+    def _einzelbild(titel: str) -> str | None:
+        try:
+            ergebnis = ai_web_search_service.searxng_ergebnis(
+                titel,
+                limit=1,
+                kategorie="images",
+                sicher=effektiv_sicher,
+                sprache=req.sprache,
+                cache_scope="browser",
+            )
+        except (WebSearchUnavailable, Exception):
+            return None
+        treffer = ergebnis.get("treffer") or []
+        if not treffer or not isinstance(treffer[0], dict):
+            return None
+        bild_url = treffer[0].get("bild") or treffer[0].get("bildOriginal")
+        if isinstance(bild_url, str) and bild_url.strip():
+            sauber = bild_url.strip()
+            ai_web_search_service._merke_bild_url(sauber)
+            return sauber
+        return None
+
+    with ThreadPoolExecutor(max_workers=min(len(einzigartig), 6)) as pool:
+        aufgeloest = list(pool.map(_einzelbild, einzigartig))
+
+    return {"bilder": dict(zip(einzigartig, aufgeloest))}
 
 
 @router.post("/suche/zusammenfassung")

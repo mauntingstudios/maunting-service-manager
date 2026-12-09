@@ -1,9 +1,10 @@
-import { useMemo } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Badge } from '@maunting/ui'
-import { ExternalLink, Package } from 'lucide-react'
+import { ExternalLink } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
-import { SuchBild } from '@/browser/seite/SuchBild'
+import { api } from '@/api/client'
+import { useBildquelle } from '@/hooks/useBildquelle'
 
 interface ParsedComparisonItem {
   title: string
@@ -21,6 +22,44 @@ const HTTP_URL_RE = /^https?:\/\/\S+$/i
 const MAX_CARDS = 6
 const MAX_PROS = 4
 const MAX_CONS = 2
+const MAX_BILD_CACHE = 200
+
+const kartenBildCache = new Map<string, string | null>()
+
+function cacheSet(titel: string, bildUrl: string | null): void {
+  if (kartenBildCache.size >= MAX_BILD_CACHE && !kartenBildCache.has(titel)) {
+    const aeltester = kartenBildCache.keys().next().value
+    if (aeltester !== undefined) kartenBildCache.delete(aeltester)
+  }
+  kartenBildCache.set(titel, bildUrl)
+}
+
+/** Setzt den modulweiten Kartenbild-Cache für isolierte Tests zurück. */
+export function resetKartenBildCacheForTests(): void {
+  kartenBildCache.clear()
+}
+
+function KartenVorschauBild({ url, alt }: { url?: string; alt: string }) {
+  const pfad = url ? `/browser/suche/bild?u=${encodeURIComponent(url)}` : null
+  const { quelle, fehlgeschlagen, bildFehler } = useBildquelle(pfad)
+
+  if (!url || fehlgeschlagen || !quelle) {
+    return null
+  }
+
+  return (
+    <div className="mb-2.5 flex h-28 items-center justify-center overflow-hidden rounded-lg bg-surface-container-low/60 p-2">
+      <img
+        src={quelle}
+        alt={alt}
+        loading="lazy"
+        decoding="async"
+        onError={bildFehler}
+        className="h-full w-full object-contain"
+      />
+    </div>
+  )
+}
 
 function cleanText(value: unknown, maxLen: number): string | undefined {
   if (typeof value !== 'string') return undefined
@@ -101,6 +140,43 @@ function parseComparisonItems(raw: string): ParsedComparisonItem[] | null {
 export function AiComparisonCards({ raw, streaming = false }: { raw: string; streaming?: boolean }) {
   const { t } = useTranslation()
   const items = useMemo(() => parseComparisonItems(raw), [raw])
+  const [aufgeloesteBilder, setAufgeloesteBilder] = useState<Record<string, string | null>>({})
+
+  useEffect(() => {
+    if (streaming || !items || items.length === 0) return
+
+    const fehlende: string[] = []
+    const gesehen = new Set<string>()
+    for (const item of items) {
+      if (item.image || kartenBildCache.has(item.title) || gesehen.has(item.title)) continue
+      gesehen.add(item.title)
+      fehlende.push(item.title)
+    }
+    if (fehlende.length === 0) return
+
+    let cancelled = false
+    api<{ bilder?: Record<string, string | null> }>('/browser/suche/kartenbilder', {
+      method: 'POST',
+      body: JSON.stringify({ titel: fehlende }),
+    })
+      .then((res) => {
+        const roheBilder = res?.bilder ?? {}
+        const bereinigt: Record<string, string | null> = {}
+        for (const titel of fehlende) {
+          const valid = cleanHttpUrl(roheBilder[titel]) ?? null
+          cacheSet(titel, valid)
+          bereinigt[titel] = valid
+        }
+        if (!cancelled) {
+          setAufgeloesteBilder((prev) => ({ ...prev, ...bereinigt }))
+        }
+      })
+      .catch(() => {})
+
+    return () => {
+      cancelled = true
+    }
+  }, [items, streaming])
 
   if (!items || items.length === 0) {
     if (streaming) {
@@ -118,19 +194,14 @@ export function AiComparisonCards({ raw, streaming = false }: { raw: string; str
 
   return (
     <div className="my-3 grid gap-3 sm:grid-cols-2">
-      {items.map((item, idx) => (
+      {items.map((item, idx) => {
+        const bildUrl = item.image ?? aufgeloesteBilder[item.title] ?? kartenBildCache.get(item.title) ?? undefined
+        return (
         <article
           key={`${item.title}-${idx}`}
           className="flex flex-col rounded-xl border border-outline-variant/40 bg-surface-container/60 p-3"
         >
-          <div className="mb-2.5 flex h-28 items-center justify-center overflow-hidden rounded-lg bg-surface-container-low/60 p-2">
-            <SuchBild
-              url={item.image}
-              alt={item.title}
-              className="h-full w-full object-contain"
-              fallback={<Package className="h-7 w-7 text-on-surface-variant/50" aria-hidden="true" />}
-            />
-          </div>
+          <KartenVorschauBild url={bildUrl} alt={item.title} />
 
           <div className="flex items-start justify-between gap-2">
             <div className="min-w-0 flex-1">
@@ -186,7 +257,8 @@ export function AiComparisonCards({ raw, streaming = false }: { raw: string; str
             </a>
           )}
         </article>
-      ))}
+        )
+      })}
     </div>
   )
 }

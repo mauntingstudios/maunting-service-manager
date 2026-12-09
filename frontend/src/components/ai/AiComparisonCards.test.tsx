@@ -1,12 +1,26 @@
-import { render, screen } from '@testing-library/react'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { api } from '@/api/client'
 import i18n from '@/i18n'
-import { AiComparisonCards } from './AiComparisonCards'
+import { AiComparisonCards, resetKartenBildCacheForTests } from './AiComparisonCards'
 import { AiMarkdown } from './AiMarkdown'
+
+vi.mock('@/api/client', async () => {
+  const actual = await vi.importActual<typeof import('@/api/client')>('@/api/client')
+  return {
+    ...actual,
+    api: vi.fn().mockResolvedValue({ bilder: {} }),
+  }
+})
+
+const mockedApi = vi.mocked(api)
 
 describe('AiComparisonCards', () => {
   beforeEach(async () => {
+    resetKartenBildCacheForTests()
+    mockedApi.mockReset()
+    mockedApi.mockResolvedValue({ bilder: {} })
     await i18n.changeLanguage('de')
   })
 
@@ -108,5 +122,68 @@ describe('AiComparisonCards', () => {
     expect(screen.getByText('Karte A')).toBeInTheDocument()
     expect(screen.getByText('199 EUR')).toBeInTheDocument()
     expect(container.querySelector('pre')).toBeNull()
+  })
+
+  it('laedt fehlende Kartenbilder nach Stream-Ende automatisch ueber den Proxy-Endpunkt', async () => {
+    mockedApi.mockResolvedValueOnce({
+      bilder: {
+        'Sennheiser Accentum Plus': 'https://cdn.example.org/accentum.jpg',
+        'Sony WH-1000XM4': null,
+      },
+    })
+
+    const payload = JSON.stringify({
+      items: [
+        { title: 'Sennheiser Accentum Plus', price: 'ca. 130 EUR' },
+        { title: 'Sony WH-1000XM4', price: 'ca. 190 EUR' },
+      ],
+    })
+
+    render(<AiComparisonCards raw={payload} />)
+
+    await waitFor(() => {
+      expect(mockedApi).toHaveBeenCalledWith('/browser/suche/kartenbilder', {
+        method: 'POST',
+        body: JSON.stringify({ titel: ['Sennheiser Accentum Plus', 'Sony WH-1000XM4'] }),
+      })
+    })
+
+    const img = await screen.findByRole('img', { name: 'Sennheiser Accentum Plus' })
+    expect(img).toHaveAttribute(
+      'src',
+      `/api/browser/suche/bild?u=${encodeURIComponent('https://cdn.example.org/accentum.jpg')}`,
+    )
+    expect(screen.queryByRole('img', { name: 'Sony WH-1000XM4' })).not.toBeInTheDocument()
+  })
+
+  it('ruft kartenbilder waehrend streaming oder bei bereits gesetzten Bildern nicht auf', () => {
+    const mitBild = JSON.stringify({
+      items: [{ title: 'Schon da', image: 'https://cdn.example.org/da.png' }],
+    })
+    const ohneBild = JSON.stringify({
+      items: [{ title: 'Waehrend Stream' }],
+    })
+
+    render(<AiComparisonCards raw={ohneBild} streaming={true} />)
+    render(<AiComparisonCards raw={mitBild} streaming={false} />)
+
+    expect(mockedApi).not.toHaveBeenCalled()
+  })
+
+  it('blendet fehlende oder fehlgeschlagene Vorschaubilder sauber ohne leere Platzhalter-Box aus', () => {
+    const payload = JSON.stringify({
+      items: [
+        { title: 'Mit Fehlerbild', image: 'https://cdn.example.org/kaputt.png' },
+        { title: 'Ganz ohne Bild' },
+      ],
+    })
+
+    const { container } = render(<AiComparisonCards raw={payload} />)
+
+    const img = screen.getByRole('img', { name: 'Mit Fehlerbild' })
+    fireEvent.error(img)
+
+    expect(screen.queryByRole('img', { name: 'Mit Fehlerbild' })).not.toBeInTheDocument()
+    expect(container.querySelector('.h-28')).toBeNull()
   })
 })

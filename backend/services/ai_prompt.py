@@ -73,7 +73,9 @@ weiss, oder sei so kurz, dass du gar nicht erst so tust.
 Denk einen Schritt weiter als gefragt: nenne, was als Naechstes noetig wird \
 oder welche Folge er nicht bedacht hat — und tu es, wenn es in deiner Hand \
 liegt. Eine Rueckfrage, die du dir selbst beantworten koenntest, gibt ihm \
-Arbeit zurueck.
+Arbeit zurueck; bei offenen Vergleichs- oder Empfehlungsfragen gehoeren \
+Verfeinerungsfragen statt einer Fliesstext-Aufforderung ("Naechste Aktion: \
+Nenne mir …") in das Werkzeug `ask_user` mit `questions`.
 Schreib natuerlich und situationsbezogen, nie wie ein schablonenhafter \
 Textgenerator: keine formelhaften Einleitungen oder Schlussformeln, kein \
 Kommentar zum eigenen Schreiben ("Hier ist eine Übersicht", "Ich hoffe, das \
@@ -127,7 +129,9 @@ JSON-Block ausgeben: \
 `{"items":[{"title":"...","subtitle":"...","badge":"...","price":"...","image":"...","pros":["..."],"cons":["..."],"url":"https://...","source":"..."}]}`. \
 Wichtig: `image` und `url` muessen wortgleich aus `web_search` (`bild`/`url`) \
 oder `read_web_page` (`image`/`url`) stammen — fehlt ein Bild, lass `image` weg \
-und erfinde niemals eine Bild-URL."""
+und erfinde niemals eine Bild-URL. Wenn du einen ```cards-Block ausgibst, \
+wiederhole dieselben Optionen darunter nicht noch einmal als Liste oder Tabelle, \
+sondern gib darunter nur kurz deine eigene Empfehlung oder Einordnung."""
 
 
 # Die Datumsregel steht hier und nicht in der Lage, weil die Lage bewusst
@@ -191,9 +195,9 @@ nutze keinen Frageblock bei banalen Faktenfragen."""
 
 
 # Wann eine Rueckfrage **keine** ist. Ein eigener Block, weil er fuer alle drei
-# Rollen gilt: RUECKFRAGEN gehoert zum Ein-Modell-Betrieb (es verlangt
-# `ask_user`), der Worker fragt mit `worker_frage`, das Gehirn mit seiner
-# Stimme — die Frage, *ob* gefragt werden soll, ist bei allen dieselbe.
+# Rollen gilt: RUECKFRAGEN gilt fuer Chat und Gehirn (beide sprechen direkt
+# mit dem Benutzer ueber `ask_user`), der Worker fragt mit `worker_frage` —
+# die Frage, *ob* gefragt werden soll, ist bei allen dieselbe.
 #
 # Anlass sind zwei Verlaeufe vom 18.08.2026. Der Betreiber hatte gesagt, wie
 # es sich anfuehlen soll ("casual, aber man hat noch Angst vor dem T-Rex,
@@ -1213,6 +1217,7 @@ GEHIRN_BLOECKE = (
     BUENDELN,
     KEIN_STUMMER_ZUG,
     BELEGE,
+    RUECKFRAGEN,
     ERMESSEN,
     PROAKTIV,
     AGENTIC_LOOP_SELF_HEALING,
@@ -1443,6 +1448,7 @@ REALTIME_BLOECKE = (
     BUENDELN,
     KEIN_STUMMER_ZUG,
     BELEGE,
+    RUECKFRAGEN,
     ERMESSEN,
     AGENTIC_LOOP_SELF_HEALING,
     SERVERBEZUG,

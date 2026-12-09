@@ -499,7 +499,7 @@ def test_das_gehirn_hat_alle_lesewerkzeuge_aber_keine_server_schreibwerkzeuge() 
         ai_tool_registry.GEHIRN_TOOLS & ai_tool_registry.WRITE_TOOLS
         == ai_tool_registry.CHAT_INTERACTION_TOOLS & ai_tool_registry.WRITE_TOOLS
     )
-    assert "ask_user" not in ai_tool_registry.GEHIRN_TOOLS
+    assert "ask_user" in ai_tool_registry.GEHIRN_TOOLS
 
 
 def test_dem_gehirn_gehoert_das_sehen_und_zeigen_nicht_die_arbeit() -> None:
