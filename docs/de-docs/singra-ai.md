@@ -551,8 +551,8 @@ Für gemeinsames Arbeiten an strukturierten Dokumenten, Notizen und Architekture
 
 | Werkzeug | Art | Berechtigung | Parameter | Funktion |
 |---|---|---|---|---|
-| `web_search` | Global Read | `ai.web_search.use` | `query`, `count` | Sucht über den datenschutzfreundlichen SearXNG-Sidecar. Verhindert das Tracking von Suchanfragen durch Drittanbieter. |
-| `read_web_page` | Global Read | `ai.web_search.use` | `url`, `max_chars` | Liest und bereinigt Webinhalte. **SSRF-Schutz:** Blockiert Anfragen an private Netzwerkbereiche (`127.0.0.1`, `10.0.0.0/8`, `192.168.0.0/16`, `169.254.0.0/16`) sowie lokale Loopback-Pfade. |
+| `web_search` | Global Read | `ai.web_search.use` | `query`, `count`, `page`, `time_range` | Sucht über den datenschutzfreundlichen SearXNG-Sidecar und Brave Search (optional mit Zeitfilter `day`/`week`/`month`/`year`). Verhindert das Tracking von Suchanfragen durch Drittanbieter. |
+| `read_web_page` | Global Read | `ai.web_search.use` | `url`, `deep` | Liest und bereinigt Webinhalte (inklusive JSON-LD, OpenGraph-Metadaten und optionalem Seitenbild `image`). **SSRF-Schutz:** Blockiert Anfragen an private Netzwerkbereiche (`127.0.0.1`, `10.0.0.0/8`, `192.168.0.0/16`, `169.254.0.0/16`) sowie lokale Loopback-Pfade. |
 
 #### 7.6.13 Langzeitgedächtnis und Skills (6 Werkzeuge)
 
@@ -691,7 +691,8 @@ Mehrstufige Fragen werden durch `UMSCHREIBEN_SYSTEM` aufbereitet:
 
 ### 10.3 Autonome Mehr-Schritt-Recherche, Volltext-Auszüge und Quellenbelege
 - Singra recherchiert selbstständig mehrstufig mit `web_search` und `read_web_page` bei Spielen, Anwendungen, Geräten, Produkten und offenen Alltagsthemen. Scheitert oder blockiert eine Zielseite (z. B. HTTP 403), liefert `read_web_page` einen ausdrücklichen Hinweis zum Ausweichen auf andere Treffer oder gezieltere Suchanfragen, statt den Benutzer selbst suchen zu lassen.
-- `scrape_url` unternimmt bei HTTP 403 einmalig einen zweiten Versuch mit dem Client-User-Agent (inklusive SSRF-Redirect-Schutz). `_extract_json_ld_and_meta` liest JSON-LD (`brand`, `Offer`/`AggregateOffer`, `ItemList`, `FAQPage`) sowie OpenGraph-/Produkt-Meta-Tags aus.
+- `scrape_url` unternimmt bei HTTP 403 einmalig einen zweiten Versuch mit dem Client-User-Agent (inklusive SSRF-Redirect-Schutz). `_extract_json_ld_and_meta` liest JSON-LD (`brand`, `Offer`/`AggregateOffer`, `ItemList`, `FAQPage`) sowie OpenGraph-/Produkt-Meta-Tags aus; `_extract_page_image` extrahiert ein öffentliches Seitenbild (`og:image`, `twitter:image`, JSON-LD `image`) und gibt es für den Proxy `/api/browser/suche/bild` frei.
+- Für `web_search` unterstützt der optionale Parameter `time_range` (`day`, `week`, `month`, `year`) sowohl SearXNG als auch Brave `freshness` (`pd`, `pw`, `pm`, `py`). Bei Produkt- oder Hardware-Vergleichen kann Singra `cards`-Codeblöcke (`AiComparisonCards.tsx`) ausgeben, deren Vorschaubilder ausschließlich über `/api/browser/suche/bild` geladen werden.
 - In der Suchzusammenfassung von Maunting Search (`ai_search_summary_service.py`) plant `PLANER_SYSTEM` ohne starre Wortlisten Nachsuchen, Deep-Dives und kontextuelle `vorschlaege`; eine parallele Map-Verdichtung hält alle Quellen `[1..N]` über `DIREKT_KONTEXT_ZEICHEN` hinaus nutzbar.
 - Liest bis zu 20.000 Zeichen Wikitext aus Wikipedia-Artikeln inklusive Infoboxen und sprachneutraler Spannenauflösung.
 - Kennzeichnet belegte Fakten mit Ziffernmarkern (`[1]`, `[2]`).

@@ -1780,6 +1780,173 @@ def test_execute_read_web_page_liefert_hint_bei_fehler(
     assert "Weiche auf andere Suchtreffer aus" in res["hint"]
 
 
+@pytest.mark.parametrize(
+    ("time_range", "brave_freshness"),
+    [("day", "pd"), ("week", "pw"), ("month", "pm"), ("year", "py")],
+)
+def test_search_reicht_time_range_an_brave_und_searxng_weiter(
+    monkeypatch: pytest.MonkeyPatch,
+    time_range: str,
+    brave_freshness: str,
+) -> None:
+    """time_range wird sauber auf Brave freshness und SearXNG time_range abgebildet."""
+    gesehene_aufrufe: list[tuple[str, dict]] = []
+
+    class DummyResp:
+        def __init__(self, status_code: int, payload: dict) -> None:
+            self.status_code = status_code
+            self._payload = payload
+
+        def json(self) -> dict:
+            return self._payload
+
+    class DummyClient:
+        def get(self, url: str, params: dict | None = None, headers: dict | None = None):
+            gesehene_aufrufe.append((url, dict(params or {})))
+            if "api.search.brave.com" in url:
+                return DummyResp(
+                    200,
+                    {"web": {"results": [{"title": "Brave Treffer", "url": "https://example.org/b", "description": "neu"}]}},
+                )
+            return DummyResp(
+                200,
+                {"results": [{"title": "SearXNG Treffer", "url": "https://example.org/s", "content": "aktuell"}]},
+            )
+
+    monkeypatch.setattr(ai_web_search_service, "ai_web_search_enabled", lambda: True)
+    monkeypatch.setattr(ai_web_search_service, "api_key", lambda: "brave-test-key")
+    monkeypatch.setattr(ai_web_search_service, "searxng_url", lambda: "http://127.0.0.1:8888")
+    monkeypatch.setattr(ai_web_search_service, "_http_client", lambda: DummyClient())
+
+    treffer = ai_web_search_service.search("rtx 5070 preis", zeitraum=time_range)
+    assert len(treffer) == 2
+
+    brave_req = next(p for u, p in gesehene_aufrufe if "api.search.brave.com" in u)
+    searxng_req = next(p for u, p in gesehene_aufrufe if "127.0.0.1:8888" in u)
+    assert brave_req["freshness"] == brave_freshness
+    assert searxng_req["time_range"] == time_range
+
+
+def test_execute_web_search_und_read_tools_lehnen_ungueltigen_zeitraum_ab(
+    db: Session,
+    regular_user: User,
+) -> None:
+    """Ungueltiges time_range wird in Schema, _execute_web_search und read_tools abgewiesen."""
+    from services.ai_stream.read_tools import _gueltige_spekulative_argumente
+    from services.ai_tools import system_tools
+    from services.openai_compatible_adapter import ProviderToolCall
+
+    _allow_search(db, regular_user)
+
+    with pytest.raises(ai_action_service.AiActionValidationError):
+        ai_action_service.execute_read_tool(
+            db,
+            user=regular_user,
+            tool_name="web_search",
+            arguments={"query": "rtx 5070 preis", "time_range": "decade"},
+        )
+
+    with pytest.raises(ai_action_service.AiActionValidationError, match="Ungueltiger Zeitraum"):
+        system_tools._execute_web_search(
+            db,
+            user=regular_user,
+            arguments={"query": "rtx 5070 preis", "time_range": "decade"},
+        )
+
+    bad_call = ProviderToolCall(
+        id="c-bad",
+        name="web_search",
+        arguments={"query": "rtx 5070 preis", "time_range": "decade"},
+    )
+    good_call = ProviderToolCall(
+        id="c-good",
+        name="web_search",
+        arguments={"query": "rtx 5070 preis", "time_range": "month"},
+    )
+    assert _gueltige_spekulative_argumente(bad_call) is False
+    assert _gueltige_spekulative_argumente(good_call) is True
+
+
+def test_scrape_url_extrahiert_seitenbild_und_verwirft_unsichere_bild_urls(
+    db: Session,
+    regular_user: User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """scrape_url extrahiert og:image / JSON-LD image, registriert es im Proxy und filtert unsichere URLs."""
+    from services.ai_tools import system_tools
+
+    html_og = """
+    <html><head>
+      <title>Produkt A</title>
+      <meta property="og:image" content="/images/gpu.webp">
+    </head><body><p>Preis 599 EUR</p></body></html>
+    """
+    html_ld_list = """
+    <html><head>
+      <title>Produkt B</title>
+      <script type="application/ld+json">{
+        "@type": "Product",
+        "name": "Produkt B",
+        "image": [
+          "javascript:alert(1)",
+          {"@type": "ImageObject", "url": "https://cdn.example.org/b.jpg"}
+        ]
+      }</script>
+    </head><body><p>Details</p></body></html>
+    """
+    html_unsafe = """
+    <html><head>
+      <title>Unsicher</title>
+      <meta property="og:image" content="javascript:alert(1)">
+      <meta name="twitter:image" content="http://127.0.0.1/intern.png">
+      <script type="application/ld+json">{"@type": "Product", "image": "http://192.168.1.5/priv.jpg"}</script>
+    </head><body><p>Text</p></body></html>
+    """
+
+    assert (
+        ai_web_search_service._extract_page_image(html_og, "https://shop.example.org/p/1")
+        == "https://shop.example.org/images/gpu.webp"
+    )
+    assert (
+        ai_web_search_service._extract_page_image(html_ld_list, "https://shop.example.org/p/2")
+        == "https://cdn.example.org/b.jpg"
+    )
+    assert ai_web_search_service._extract_page_image(html_unsafe, "https://shop.example.org/p/3") is None
+
+    class DummyResp:
+        status_code = 200
+        headers = {"content-type": "text/html; charset=utf-8"}
+        text = html_og
+
+    monkeypatch.setattr(ai_web_search_service, "_is_safe_public_url", lambda _u: True)
+    monkeypatch.setattr(ai_web_search_service, "_http_client", lambda: object())
+    monkeypatch.setattr(
+        ai_web_search_service,
+        "_scrape_hole_antwort",
+        lambda _c, u, _h: (DummyResp(), u, None),
+    )
+
+    with ai_web_search_service._bild_lock:
+        ai_web_search_service._bild_urls.clear()
+
+    scraped = ai_web_search_service.scrape_url("https://shop.example.org/p/1")
+    expected_img = "https://shop.example.org/images/gpu.webp"
+    assert scraped["image"] == expected_img
+    with ai_web_search_service._bild_lock:
+        assert expected_img in ai_web_search_service._bild_urls
+
+    _allow_search(db, regular_user)
+    monkeypatch.setattr(ai_web_search_service, "ai_web_search_enabled", lambda: True)
+    tool_res = system_tools._execute_read_web_page(
+        db,
+        user=regular_user,
+        arguments={"url": "https://shop.example.org/p/1"},
+    )
+    assert tool_res["success"] is True
+    assert tool_res["image"] == expected_img
+
+
+
 
 
 

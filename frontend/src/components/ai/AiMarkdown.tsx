@@ -3,7 +3,17 @@ import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 
 import { MarkdownBild, MarkdownLink } from '@/components/viewer/Markdownansicht'
+import { AiComparisonCards } from './AiComparisonCards'
 import { MermaidBlock } from './MermaidBlock'
+
+function isCustomVisualBlock(className?: string): boolean {
+  return Boolean(
+    className &&
+      (className.includes('language-mermaid') ||
+        className.includes('language-cards') ||
+        className.includes('language-comparison')),
+  )
+}
 
 /**
  * Rendert Modellausgabe als Markdown.
@@ -20,7 +30,13 @@ import { MermaidBlock } from './MermaidBlock'
  * Links oeffnen in einem neuen Tab mit `rel="noreferrer"`, damit ein vom Modell
  * erzeugter Link weder die Panelsitzung mitnimmt noch die Seite ersetzt.
  */
-export const AiMarkdown = memo(function AiMarkdown({ content }: { content: string }) {
+export const AiMarkdown = memo(function AiMarkdown({
+  content,
+  streaming = false,
+}: {
+  content: string
+  streaming?: boolean
+}) {
   return (
     <div className="text-base sm:text-sm leading-relaxed sm:leading-6 text-on-surface">
       <ReactMarkdown
@@ -35,6 +51,17 @@ export const AiMarkdown = memo(function AiMarkdown({ content }: { content: strin
             if (isBlock && className?.includes('language-mermaid')) {
               return <MermaidBlock chart={String(children ?? '').replace(/\n$/, '')} />
             }
+            if (
+              isBlock &&
+              (className?.includes('language-cards') || className?.includes('language-comparison'))
+            ) {
+              return (
+                <AiComparisonCards
+                  raw={String(children ?? '').replace(/\n$/, '')}
+                  streaming={streaming}
+                />
+              )
+            }
             if (isBlock) {
               return <code className="font-mono text-xs">{children}</code>
             }
@@ -46,13 +73,11 @@ export const AiMarkdown = memo(function AiMarkdown({ content }: { content: strin
           },
           pre: ({ children }) => {
             const first = Array.isArray(children) ? children[0] : children
-            if (
-              first &&
-              typeof first === 'object' &&
-              'props' in first &&
-              typeof (first as { props?: { className?: string } }).props?.className === 'string' &&
-              (first as { props?: { className?: string } }).props?.className?.includes('language-mermaid')
-            ) {
+            const firstClassName =
+              first && typeof first === 'object' && 'props' in first
+                ? (first as { props?: { className?: unknown } }).props?.className
+                : undefined
+            if (typeof firstClassName === 'string' && isCustomVisualBlock(firstClassName)) {
               return <>{children}</>
             }
             return (

@@ -2581,6 +2581,12 @@
       "optionalNote": "Note",
       "multiHint": "Multiple choices possible"
     },
+    "comparison": {
+      "loading": "Building comparison …",
+      "openSource": "Open source",
+      "prosLabel": "Pros",
+      "consLabel": "Cons"
+    },
     "notice": {
       "completed": "The AI has finished your task.",
       "waitingConfirmation": "The AI is waiting for your confirmation.",

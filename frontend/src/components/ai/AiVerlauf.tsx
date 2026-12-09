@@ -302,12 +302,16 @@ export const AiAntwortblase = memo(function AiAntwortblase({
                       streaming={isStreaming && stelle === teile.length - 1}
                     />
                   ) : (
-                    <AiMarkdown key={stelle} content={teil.inhalt} />
+                    <AiMarkdown
+                      key={stelle}
+                      content={teil.inhalt}
+                      streaming={isStreaming && stelle === teile.length - 1}
+                    />
                   )
                 ))}
               </div>
             ) : message.content ? (
-              <AiMarkdown content={message.content} />
+              <AiMarkdown content={message.content} streaming={isStreaming} />
             ) : !isStreaming && !message.question && !message.reasoning ? (
               <p className="text-sm text-on-surface-variant">{t('ai.chat.noResponse')}</p>
             ) : null}

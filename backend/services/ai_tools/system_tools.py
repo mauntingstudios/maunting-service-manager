@@ -895,7 +895,7 @@ def _execute_web_search(
 
     if not permission_service.has_global_permission(db, user, "ai.web_search.use"):
         raise AiActionValidationError("Websuche ist fuer diesen Benutzer nicht freigegeben")
-    if set(arguments) - {"query", "count", "page", "server_id"}:
+    if set(arguments) - {"query", "count", "page", "time_range", "server_id"}:
         raise AiActionValidationError("Websuche hat ungueltige Argumente")
 
     server_id = arguments.get("server_id")
@@ -914,6 +914,13 @@ def _execute_web_search(
     if isinstance(page, bool) or not isinstance(page, int) or not 1 <= page <= 1000:
         raise AiActionValidationError("Ungueltige Seitennummer")
 
+    time_range = arguments.get("time_range")
+    if time_range is not None and (
+        not isinstance(time_range, str)
+        or time_range not in {"day", "week", "month", "year"}
+    ):
+        raise AiActionValidationError("Ungueltiger Zeitraum")
+
     # Die Anfrage geht an einen fremden Dienst und wird dort protokolliert.
     # Solange die Herkunftssperre bestand, war sie der faktische Schutz davor,
     # dass dabei etwas Vertrauliches mitfaehrt; sie faellt weg, der Schutz
@@ -930,6 +937,8 @@ def _execute_web_search(
         search_kwargs: dict[str, Any] = {}
         if page != 1:
             search_kwargs["seite"] = page
+        if time_range is not None:
+            search_kwargs["zeitraum"] = time_range
         if safe_search:
             search_kwargs["sicher"] = True
         if prefetch_session_id:
@@ -979,12 +988,15 @@ def _execute_read_web_page(
                 "statt den Benutzer selbst suchen zu lassen."
             ),
         }
-    return {
+    result: dict[str, Any] = {
         "success": True,
         "url": scraped.get("url", sichere_url),
         "title": scraped.get("title", ""),
         "content": scraped.get("content", ""),
     }
+    if scraped.get("image"):
+        result["image"] = scraped["image"]
+    return result
 
 
 # --- Werkzeugvertrag -------------------------------------------------------
@@ -1266,6 +1278,7 @@ _WEB_SEARCH = _function(
                 "query": {"type": "string", "maxLength": 500, "description": "Suchbegriff oder Frage."},
                 "count": {"type": "integer", "minimum": 1, "maximum": 250, "description": "Optionale Zielanzahl an Treffern (weglassen für alle kombinierten Treffer der Seite)."},
                 "page": {"type": "integer", "minimum": 1, "maximum": 1000, "description": "Optional: Ergebnisseite ab 1 für tiefere Recherche."},
+                "time_range": {"type": "string", "enum": ["day", "week", "month", "year"], "description": "Optional: Zeitfilter fuer aktuelle Preise, News oder Releases."},
                 "server_id": {"type": "integer", "description": "Optional: Server-ID, um die Suche auf den Serverkontext zu beziehen."},
             },
             ["query"],
@@ -1284,9 +1297,12 @@ _ASK = _function(
             "ask_user",
             "Stellt dem Benutzer eine Frage mit anklickbaren Vorschlaegen (options) "
             "oder einen kompakten Frageblock mit 2-4 Rueckfragen (questions) zur "
-            "Verfeinerung einer Antwort. Im Einzelmodus nur nutzen, wenn Raten teuer "
-            "waere (Version, Zielserver, schwer Ruecknehmbares) — nicht fuer "
-            "\"soll ich anfangen?\" oder Nachsehbares. Danach endet dein Zug.",
+            "Verfeinerung einer Antwort. Im Frageblock-Modus (questions) gibst du "
+            "erst die komplette Antwort oder Empfehlung im selben Zug als Text aus "
+            "und rufst ask_user am Ende auf (nie stattdessen im Text fragen). Im "
+            "Einzelmodus nur nutzen, wenn Raten teuer waere (Version, Zielserver, "
+            "schwer Ruecknehmbares) — nicht fuer \"soll ich anfangen?\" oder "
+            "Nachsehbares. Danach endet dein Zug.",
             {
                 "question": {
                     "type": "string",

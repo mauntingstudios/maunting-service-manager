@@ -491,6 +491,70 @@ def _format_offer(offer: dict[str, Any]) -> str | None:
     return f"- Angebot: {', '.join(extras)}"
 
 
+def _extract_page_image(html_content: str, base_url: str) -> str | None:
+    """Extrahiert das beste oeffentliche Vorschaubild aus OpenGraph/Twitter-Meta oder JSON-LD."""
+    candidates: list[str] = []
+    meta = _extract_meta_tags(html_content)
+    for key in ("og:image", "og:image:secure_url", "twitter:image", "twitter:image:src"):
+        val = meta.get(key)
+        if isinstance(val, str) and val.strip():
+            candidates.append(val)
+
+    def _collect_ld_image(raw_img: Any) -> None:
+        if isinstance(raw_img, str):
+            if raw_img.strip():
+                candidates.append(raw_img)
+        elif isinstance(raw_img, dict):
+            url_val = raw_img.get("url")
+            if isinstance(url_val, str) and url_val.strip():
+                candidates.append(url_val)
+        elif isinstance(raw_img, list):
+            for entry in raw_img:
+                if isinstance(entry, str) and entry.strip():
+                    candidates.append(entry)
+                elif isinstance(entry, dict):
+                    url_val = entry.get("url")
+                    if isinstance(url_val, str) and url_val.strip():
+                        candidates.append(url_val)
+
+    def _walk_ld(node: Any) -> None:
+        if isinstance(node, dict):
+            if "image" in node:
+                _collect_ld_image(node.get("image"))
+            graph = node.get("@graph")
+            if isinstance(graph, list):
+                for item in graph:
+                    _walk_ld(item)
+        elif isinstance(node, list):
+            for item in node:
+                _walk_ld(item)
+
+    if "application/ld+json" in html_content.lower():
+        script_blocks = re.findall(
+            r"""<script[^>]*type=["']application/ld\+json["'][^>]*>(.*?)</script>""",
+            html_content,
+            re.DOTALL | re.IGNORECASE,
+        )
+        for block in script_blocks:
+            block_clean = block.strip()
+            if not block_clean:
+                continue
+            try:
+                data = json.loads(block_clean)
+            except Exception:
+                continue
+            _walk_ld(data)
+
+    for raw_candidate in candidates:
+        cleaned = html.unescape(raw_candidate).strip()
+        if not cleaned:
+            continue
+        resolved = urllib.parse.urljoin(base_url, cleaned)
+        if resolved and len(resolved) <= MAX_URL_CHARS and _ist_oeffentliche_anzeige_url(resolved):
+            return resolved
+    return None
+
+
 def _extract_meta_tags(html_content: str) -> dict[str, str]:
     """Extrahiert OpenGraph- und Produkt-Meta-Tags unabhaengig von der Attributreihenfolge."""
     meta: dict[str, str] = {}
@@ -1095,12 +1159,17 @@ def scrape_url(url: str, max_chars: int = 3500, deep: bool = False) -> dict:
 
         clean_body = html_to_clean_text(raw_text, max_len=effective_max)
         full_content = (json_ld_header + clean_body).strip()[:effective_max]
+        img = _extract_page_image(raw_text, current_url)
 
-        return {
+        result: dict[str, Any] = {
             "title": redact_sensitive_text(title)[:MAX_TITLE_CHARS],
             "url": current_url[:MAX_URL_CHARS],
             "content": redact_sensitive_text(full_content),
         }
+        if img:
+            _merke_bild_url(img)
+            result["image"] = img
+        return result
     except Exception as exc:
         logger.info("Scrape URL fehlgeschlagen url=%s error=%s", clean_url, exc)
         return {"error": str(exc), "url": clean_url}
@@ -2454,6 +2523,14 @@ def _brave_infobox_parsen(raw_boxes: object) -> dict | None:
     return None
 
 
+_BRAVE_FRESHNESS: dict[str, str] = {
+    "day": "pd",
+    "week": "pw",
+    "month": "pm",
+    "year": "py",
+}
+
+
 def _brave_kategorie_treffer(
     query: str,
     *,
@@ -2463,6 +2540,7 @@ def _brave_kategorie_treffer(
     sicher: bool = False,
     sprache: str | None = None,
     kategorie: str | None = None,
+    zeitraum: str | None = None,
     korrekturen_out: list[str] | None = None,
     antworten_out: list[str] | None = None,
     infobox_out: list[dict] | None = None,
@@ -2486,6 +2564,10 @@ def _brave_kategorie_treffer(
     }
     if seite > 1:
         params["offset"] = min(seite - 1, 9)
+    if zeitraum:
+        mapped_freshness = _BRAVE_FRESHNESS.get(zeitraum)
+        if mapped_freshness:
+            params["freshness"] = mapped_freshness
     country, search_lang = _brave_region_params(sprache)
     if search_lang:
         params["search_lang"] = search_lang
@@ -2835,6 +2917,7 @@ def _searxng_ergebnis_berechnen(
                 sicher=sicher,
                 sprache=sprache,
                 kategorie=kategorie,
+                zeitraum=zeitraum,
                 korrekturen_out=brave_korrekturen,
                 antworten_out=brave_antworten,
                 infobox_out=brave_infoboxes,
@@ -3110,6 +3193,7 @@ def search(
     seite: int = 1,
     sicher: bool = False,
     sprache: str | None = None,
+    zeitraum: str | None = None,
     cache_scope: str | None = None,
 ) -> list[dict]:
     """Fuehrt eine Websuche ueber Maunting Search (SearXNG + Brave 1:1 parallel, genau einmal je Engine) aus."""
@@ -3137,7 +3221,11 @@ def search(
                 }]
         raise WebSearchUnavailable("AI_WEB_SEARCH_NOT_CONFIGURED")
 
-    cache_key = (cache_scope, safe_query.casefold(), limit, page, bool(sicher), sprache or "") if cache_scope else None
+    cache_key = (
+        (cache_scope, safe_query.casefold(), limit, page, bool(sicher), sprache or "", zeitraum or "")
+        if cache_scope
+        else None
+    )
 
     def _lauf() -> list[dict]:
         ergebnis = _searxng_ergebnis_berechnen(
@@ -3146,6 +3234,7 @@ def search(
             seite=page,
             sicher=sicher,
             sprache=sprache,
+            zeitraum=zeitraum,
             s_url=s_url,
         )
         hits = list(ergebnis.get("treffer") or [])

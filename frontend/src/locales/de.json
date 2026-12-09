@@ -2581,6 +2581,12 @@
       "optionalNote": "Zusatz",
       "multiHint": "Mehrfachauswahl möglich"
     },
+    "comparison": {
+      "loading": "Vergleich wird aufgebaut …",
+      "openSource": "Quelle öffnen",
+      "prosLabel": "Vorteile",
+      "consLabel": "Nachteile"
+    },
     "notice": {
       "completed": "Die KI ist mit deinem Auftrag fertig.",
       "waitingConfirmation": "Die KI wartet auf deine Bestätigung.",
