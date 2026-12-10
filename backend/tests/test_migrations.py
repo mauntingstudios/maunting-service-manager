@@ -469,10 +469,10 @@ def test_gedaechtnis_schreiber_hin_und_zurueck(pg_wegwerf):
         assert "gedaechtnis_bis" not in spalten, "Vorbedingung: der Stand vor 20261006_02"
 
         with engine.begin() as conn:
-            # Über die Tabelle des Modells: deren Vorgaben füllen die übrigen
-            # Pflichtspalten, die hier niemanden interessieren.
-            conn.execute(models.User.__table__.insert().values(
-                id=1, username="jonas", password_hash="x",
+            conn.execute(text(
+                "INSERT INTO users "
+                "(id, username, password_hash, is_owner, is_active, email_verified, two_factor_enabled, email_notifications, created_at) "
+                "VALUES (1, 'jonas', 'x', false, true, false, false, true, NOW())"
             ))
             conn.execute(text(
                 "INSERT INTO ai_conversations (id, kind, user_id, title, created_at, updated_at) "
@@ -1137,12 +1137,17 @@ def test_shop_payment_hardening_migration_roundtrip(pg_wegwerf):
         assert "uq_shop_invoices_stripe_invoice_id" in invoice_indexes
 
         with Session(engine) as session:
-            u = User(username="shopmig", password_hash="msm-pw-v1:x:y:v2")
-            session.add(u)
-            session.flush()
+            uid = session.execute(
+                text(
+                    "INSERT INTO users "
+                    "(username, password_hash, is_owner, is_active, email_verified, two_factor_enabled, email_notifications, created_at) "
+                    "VALUES ('shopmig', 'msm-pw-v1:x:y:v2', false, true, false, false, true, NOW()) "
+                    "RETURNING id"
+                )
+            ).scalar_one()
             o = ShopOrder(
                 number="MSM-2026-999001",
-                user_id=u.id,
+                user_id=uid,
                 status="refunded",
                 currency="EUR",
                 billing_interval="month",
@@ -1171,7 +1176,7 @@ def test_shop_payment_hardening_migration_roundtrip(pg_wegwerf):
             session.add(oi)
             session.flush()
             ent = ShopEntitlement(
-                user_id=u.id,
+                user_id=uid,
                 order_id=o.id,
                 order_item_id=oi.id,
                 kind="server",
@@ -1182,7 +1187,7 @@ def test_shop_payment_hardening_migration_roundtrip(pg_wegwerf):
             )
             session.add(ent)
             session.commit()
-            user_id = u.id
+            user_id = uid
             order_id = o.id
             ent_id = ent.id
 
@@ -1368,7 +1373,7 @@ def test_email_verification_attempts_migration_roundtrip(pg_wegwerf):
     engine = create_engine(db_url)
     try:
         script = ScriptDirectory.from_config(config)
-        assert script.get_heads() == ["20261202_03"]
+        assert len(script.get_heads()) == 1
 
         Base.metadata.create_all(engine)
         command.stamp(config, "head")
@@ -1397,6 +1402,71 @@ def test_email_verification_attempts_migration_roundtrip(pg_wegwerf):
 
         command.downgrade(config, "20261202_02")
         assert "attempts" not in {c["name"] for c in inspect(engine).get_columns("email_verifications")}
+        command.upgrade(config, "head")
+    finally:
+        engine.dispose()
+        settings.database_url = vorher
+
+
+def test_user_ai_personalization_migration_roundtrip(pg_wegwerf):
+    """Migration 20261210_01 ergaenzt ai_style_preset und ai_custom_instructions abwaertskompatibel."""
+    from pathlib import Path
+
+    from alembic import command
+    from alembic.script import ScriptDirectory
+    from sqlalchemy import create_engine, inspect, text
+
+    import models  # noqa: F401
+    from config import settings
+    from database import Base
+
+    db_url = pg_wegwerf("ai-personalization")
+    vorher = settings.database_url
+    settings.database_url = db_url
+    backend_dir = Path(__file__).resolve().parent.parent
+    config = _memory_migration_config(backend_dir)
+    engine = create_engine(db_url)
+    try:
+        script = ScriptDirectory.from_config(config)
+        assert script.get_heads() == ["20261210_01"]
+
+        Base.metadata.create_all(engine)
+        command.stamp(config, "head")
+        command.downgrade(config, "20261202_03")
+
+        cols_before = {c["name"] for c in inspect(engine).get_columns("users")}
+        assert "ai_style_preset" not in cols_before
+        assert "ai_custom_instructions" not in cols_before
+
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "INSERT INTO users (username, password_hash, is_owner, is_active, email_verified, two_factor_enabled, email_notifications, created_at) "
+                    "VALUES ('bestand-user', 'pw', false, true, true, false, true, NOW())"
+                )
+            )
+
+        command.upgrade(config, "head")
+        cols_after = {c["name"] for c in inspect(engine).get_columns("users")}
+        assert "ai_style_preset" in cols_after
+        assert "ai_custom_instructions" in cols_after
+        checks_after = {
+            c["name"] for c in inspect(engine).get_check_constraints("users") if c.get("name")
+        }
+        assert "ck_users_ai_style_preset" in checks_after
+
+        with engine.connect() as conn:
+            row = conn.execute(
+                text("SELECT ai_style_preset, ai_custom_instructions FROM users WHERE username = 'bestand-user'")
+            ).one()
+        assert row[0] == "singra"
+        assert row[1] is None
+
+        command.downgrade(config, "20261202_03")
+        cols_down = {c["name"] for c in inspect(engine).get_columns("users")}
+        assert "ai_style_preset" not in cols_down
+        assert "ai_custom_instructions" not in cols_down
+
         command.upgrade(config, "head")
     finally:
         engine.dispose()

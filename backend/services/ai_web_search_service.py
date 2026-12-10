@@ -23,8 +23,10 @@ und das Werkzeug `web_search` der KI:
 
 from __future__ import annotations
 
+import base64
 import concurrent.futures
 from datetime import datetime, timezone
+import hashlib
 import html
 import ipaddress
 import json
@@ -1454,16 +1456,96 @@ def is_configured() -> bool:
         return False
 
 
-def _merke_bild_url(url: str) -> None:
-    if not url or not _ist_oeffentliche_anzeige_url(url):
+def _bild_allow_redis_key(clean_url: str) -> str:
+    return f"msm:suchbild:allow:{hashlib.sha256(clean_url.encode('utf-8')).hexdigest()}"
+
+
+def _bild_data_redis_key(clean_url: str) -> str:
+    return f"msm:suchbild:data:{hashlib.sha256(clean_url.encode('utf-8')).hexdigest()}"
+
+
+_ERLAUBTE_BILD_MIMES = frozenset((*_BILD_TYPEN.keys(), "image/avif"))
+
+
+def _cache_such_bild_lokal(clean_url: str, data: bytes, media_type: str) -> None:
+    with _bild_lock:
+        _bild_daten_cache[clean_url] = (time.monotonic() + 900.0, data, media_type)
+        if len(_bild_daten_cache) > _BILD_CACHE_MAX:
+            aelteste = sorted(_bild_daten_cache.items(), key=lambda kv: kv[1][0])[:16]
+            for k, _ in aelteste:
+                _bild_daten_cache.pop(k, None)
+
+
+def _hole_such_bild_aus_redis(clean_url: str) -> tuple[bytes, str] | None:
+    client = _redis_bild_client()
+    if client is None:
+        return None
+    try:
+        raw = client.get(_bild_data_redis_key(clean_url))
+        if not isinstance(raw, str) or not raw:
+            return None
+        parsed = json.loads(raw)
+        if not isinstance(parsed, dict):
+            return None
+        mime = parsed.get("mime")
+        b64 = parsed.get("b64")
+        if mime not in _ERLAUBTE_BILD_MIMES or not isinstance(b64, str) or not b64:
+            return None
+        data = base64.b64decode(b64, validate=True)
+        if not data or len(data) > _BILD_MAX_BYTES:
+            return None
+        return data, mime
+    except Exception:
+        return None
+
+
+def _schreibe_such_bild_nach_redis(clean_url: str, data: bytes, media_type: str) -> None:
+    if len(data) > _BILD_MAX_BYTES or media_type not in _ERLAUBTE_BILD_MIMES:
         return
+    client = _redis_bild_client()
+    if client is None:
+        return
+    try:
+        payload = json.dumps(
+            {"mime": media_type, "b64": base64.b64encode(data).decode("ascii")},
+            separators=(",", ":"),
+        )
+        client.setex(_bild_data_redis_key(clean_url), 900, payload)
+    except Exception:
+        pass
+
+
+def _merke_bild_url_lokal(clean_url: str) -> None:
     jetzt = time.monotonic()
     with _bild_lock:
-        _bild_urls[url] = (jetzt + 900.0, url)
+        _bild_urls[clean_url] = (jetzt + 900.0, clean_url)
         if len(_bild_urls) > 256:
             aelteste = sorted(_bild_urls.items(), key=lambda kv: kv[1][0])[:64]
             for k, _ in aelteste:
                 _bild_urls.pop(k, None)
+
+
+def _redis_bild_client():
+    """Liefert bei aktivem Redis-Backplane den Sync-Client für gemeinsame Bildfreigaben."""
+    try:
+        from services import redis_backplane
+
+        return redis_backplane.get_sync_redis()
+    except Exception:
+        return None
+
+
+def _merke_bild_url(url: str) -> None:
+    clean = (url or "").strip()
+    if not clean or not _ist_oeffentliche_anzeige_url(clean):
+        return
+    _merke_bild_url_lokal(clean)
+    client = _redis_bild_client()
+    if client is not None:
+        try:
+            client.setex(_bild_allow_redis_key(clean), 900, "1")
+        except Exception:
+            pass
 
 
 def _such_bild_vorwaermen(url: str) -> None:
@@ -1488,20 +1570,43 @@ def _such_bild_vorwaermen(url: str) -> None:
     threading.Thread(target=_lauf, name="suchbild-vorwaerm", daemon=True).start()
 
 
-def hole_such_bild(url: str) -> tuple[bytes, str] | None:
-    """Lädt ein bereits durch eine Suche oder ein Wissens-Panel freigegebenes Bild über den Server-Proxy."""
+def hole_such_bild(url: str, *, require_allowlist: bool = True) -> tuple[bytes, str] | None:
+    """Lädt ein Bild über den Server-Proxy; standardmäßig nur nach Such-/Panel-Freigabe."""
     clean = (url or "").strip()
     if not clean or len(clean) > MAX_URL_CHARS or not _is_safe_public_url(clean):
         return None
     jetzt = time.monotonic()
     wartender: threading.Event | None = None
     eigener_event: threading.Event | None = None
+    if require_allowlist:
+        with _bild_lock:
+            erlaubt = _bild_urls.get(clean)
+        lokal_erlaubt = bool(erlaubt and erlaubt[0] > jetzt)
+        if not lokal_erlaubt:
+            redis_erlaubt = False
+            client = _redis_bild_client()
+            if client is not None:
+                try:
+                    redis_erlaubt = bool(client.exists(_bild_allow_redis_key(clean)))
+                except Exception:
+                    redis_erlaubt = False
+            if not redis_erlaubt:
+                return None
+            _merke_bild_url_lokal(clean)
+
     with _bild_lock:
-        erlaubt = _bild_urls.get(clean)
-        if not erlaubt or erlaubt[0] <= jetzt:
-            return None
         cached = _bild_daten_cache.get(clean)
         if cached and cached[0] > jetzt:
+            return cached[1], cached[2]
+
+    redis_treffer = _hole_such_bild_aus_redis(clean)
+    if redis_treffer is not None:
+        _cache_such_bild_lokal(clean, redis_treffer[0], redis_treffer[1])
+        return redis_treffer
+
+    with _bild_lock:
+        cached = _bild_daten_cache.get(clean)
+        if cached and cached[0] > time.monotonic():
             return cached[1], cached[2]
         wartender = _bild_inflight.get(clean)
         if wartender is None:
@@ -1529,7 +1634,7 @@ def hole_such_bild(url: str) -> tuple[bytes, str] | None:
                 current_url,
                 headers={
                     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-                    "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+                    "Accept": "image/webp,image/png,image/jpeg,image/avif,image/*;q=0.8",
                 },
             )
             if getattr(resp, "is_redirect", False):
@@ -1547,14 +1652,23 @@ def hole_such_bild(url: str) -> tuple[bytes, str] | None:
             if data.startswith(magic):
                 media_type = mime
                 break
+        if not media_type and len(data) >= 12 and data[4:8] == b"ftyp":
+            box_size = int.from_bytes(data[0:4], "big")
+            effective_size = len(data) if box_size == 0 else box_size
+            if effective_size >= 12:
+                box_end = min(len(data), effective_size, 128)
+                major_brand = data[8:12]
+                compatible_brands = (
+                    data[pos : pos + 4] for pos in range(16, box_end - 3, 4)
+                )
+                if major_brand in (b"avif", b"avis") or any(
+                    brand in (b"avif", b"avis") for brand in compatible_brands
+                ):
+                    media_type = "image/avif"
         if not media_type:
             return None
-        with _bild_lock:
-            _bild_daten_cache[clean] = (time.monotonic() + 900.0, data, media_type)
-            if len(_bild_daten_cache) > _BILD_CACHE_MAX:
-                aelteste = sorted(_bild_daten_cache.items(), key=lambda kv: kv[1][0])[:16]
-                for k, _ in aelteste:
-                    _bild_daten_cache.pop(k, None)
+        _cache_such_bild_lokal(clean, data, media_type)
+        _schreibe_such_bild_nach_redis(clean, data, media_type)
         return data, media_type
     except Exception:
         return None
@@ -2419,7 +2533,7 @@ def _bild_felder_brave(entry: dict) -> dict:
 def _bild_felder_searxng(entry: dict) -> dict:
     """Dieselben Felder aus einem SearXNG-Bildtreffer."""
     felder: dict = {}
-    vorschau = str(entry.get("thumbnail") or entry.get("img_src") or "").strip()
+    vorschau = str(entry.get("thumbnail_src") or entry.get("thumbnail") or entry.get("img_src") or "").strip()
     original = str(entry.get("img_src") or "").strip()
     if vorschau and len(vorschau) <= MAX_URL_CHARS and _ist_oeffentliche_anzeige_url(vorschau):
         felder["bild"] = vorschau
@@ -2795,16 +2909,17 @@ def _searxng_ergebnis_berechnen(
     kategorie: str | None = None,
     zeitraum: str | None = None,
     s_url: str | None = None,
+    nur_searxng: bool = False,
 ) -> dict:
     """Treffer, Vorschläge, Infobox und Direktantworten von Maunting Search.
 
-    Fragt das konfigurierte SearXNG und (sofern Server-Schlüssel gesetzt und
-    1 <= seite <= 10 gemäß Brave-Offset-API) parallel die Brave Search API ab.
-    Bei gesetztem Brave-Schlüssel führt Brave das Ranking, ergänzt durch alle
-    eindeutigen SearXNG-Treffer ohne Verlust.
+    Fragt das konfigurierte SearXNG und (sofern Server-Schlüssel gesetzt,
+    ``nur_searxng`` aus und 1 <= seite <= 10 gemäß Brave-Offset-API) parallel die
+    Brave Search API ab. Bei gesetztem Brave-Schlüssel führt Brave das Ranking,
+    ergänzt durch alle eindeutigen SearXNG-Treffer ohne Verlust.
     """
     target_url = s_url if s_url is not None else searxng_url()
-    apis_erlaubt = _apis_aktiv_fuer_instanz(target_url)
+    apis_erlaubt = False if nur_searxng else _apis_aktiv_fuer_instanz(target_url)
     brave_key = api_key() if apis_erlaubt else None
 
     if not target_url and not brave_key:
@@ -2865,7 +2980,7 @@ def _searxng_ergebnis_berechnen(
                     if kategorie == "images":
                         hit.update(_bild_felder_searxng(r))
                     else:
-                        img = str(r.get("thumbnail") or r.get("img_src") or "")
+                        img = str(r.get("thumbnail_src") or r.get("thumbnail") or r.get("img_src") or "").strip()
                         if img and len(img) <= MAX_URL_CHARS and _ist_oeffentliche_anzeige_url(img):
                             hit["bild"] = img
                             _merke_bild_url(img)
@@ -3008,6 +3123,7 @@ def searxng_ergebnis(
     zeitraum: str | None = None,
     s_url: str | None = None,
     cache_scope: str | None = None,
+    nur_searxng: bool = False,
 ) -> dict:
     """Treffer, Vorschläge, Infobox und Antworten; optional kurz zwischengespeichert.
 
@@ -3025,6 +3141,7 @@ def searxng_ergebnis(
             kategorie=kategorie,
             zeitraum=zeitraum,
             s_url=s_url,
+            nur_searxng=nur_searxng,
         )
 
     if not cache_scope:
@@ -3038,6 +3155,7 @@ def searxng_ergebnis(
         sprache or "",
         bool(sicher),
         zeitraum or "",
+        bool(nur_searxng),
     )
     ttl = _BROWSER_CACHE_TTL.get(kategorie or "general", _BROWSER_CACHE_TTL["general"])
     gefunden, wert = _cache_abrufen(schluessel, ttl, _lauf)

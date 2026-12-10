@@ -251,6 +251,8 @@ def test_bild_liefert_nur_adressen_die_die_suche_freigegeben_hat(monkeypatch: py
     antwort = _app(konto=26).get("/api/browser/suche/bild", params={"u": fremd})
     assert antwort.status_code == 200
     assert antwort.headers["content-type"] == "image/png"
+    assert antwort.headers["cache-control"] == "private, max-age=900"
+    assert antwort.headers["x-content-type-options"] == "nosniff"
 
     # Eine private Adresse geht nie durch.
     antwort = _app(konto=27).get("/api/browser/suche/bild", params={"u": "http://127.0.0.1/x.png"})
@@ -536,6 +538,7 @@ def test_kartenbilder_loest_parallel_auf_registriert_proxy_und_respektiert_safes
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     aufrufe: list[dict] = []
+    vorab_geladen: list[str] = []
 
     def fake_searxng_ergebnis(query: str, **kwargs):
         aufrufe.append({"query": query, **kwargs})
@@ -547,7 +550,13 @@ def test_kartenbilder_loest_parallel_auf_registriert_proxy_und_respektiert_safes
             raise ai_web_search_service.WebSearchUnavailable("AI_WEB_SEARCH_UNREACHABLE")
         return {"treffer": []}
 
+    def fake_hole_such_bild(url: str, *, require_allowlist: bool = True):
+        assert require_allowlist is False
+        vorab_geladen.append(url)
+        return (b"img", "image/jpeg")
+
     monkeypatch.setattr(ai_web_search_service, "searxng_ergebnis", fake_searxng_ergebnis)
+    monkeypatch.setattr(ai_web_search_service, "hole_such_bild", fake_hole_such_bild)
     with ai_web_search_service._bild_lock:
         ai_web_search_service._bild_urls.clear()
 
@@ -577,10 +586,185 @@ def test_kartenbilder_loest_parallel_auf_registriert_proxy_und_respektiert_safes
         }
     }
     assert len(aufrufe) == 4
-    assert all(a["kategorie"] == "images" and a["limit"] == 1 and a["sicher"] is True for a in aufrufe)
+    assert all(
+        a["kategorie"] == "images"
+        and a["limit"] == 5
+        and a["sicher"] is True
+        and a.get("nur_searxng") is True
+        for a in aufrufe
+    )
+    assert set(vorab_geladen) == {"https://cdn.example/sennheiser.jpg", "https://cdn.example/sony.webp"}
     with ai_web_search_service._bild_lock:
         assert "https://cdn.example/sennheiser.jpg" in ai_web_search_service._bild_urls
         assert "https://cdn.example/sony.webp" in ai_web_search_service._bild_urls
+
+
+def test_kartenbilder_probiert_bis_zu_drei_kandidaten_und_faellt_sauber_zurueck(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Blockierte oder kaputte Bildkandidaten fallen auf den naechsten gültigen Kandidaten zurück."""
+    versuche: list[str] = []
+
+    def fake_searxng_ergebnis(query: str, **kwargs):
+        if query == "Fallback Produkt":
+            return {
+                "treffer": [
+                    {"bild": "http://127.0.0.1/intern.png"},
+                    {"bild": "https://cdn.example/kaputt-1.jpg", "bildOriginal": "https://cdn.example/kaputt-1.jpg"},
+                    {"bild": "https://cdn.example/ausnahme.jpg"},
+                    {"bild": "https://cdn.example/funktionierendes.webp"},
+                    {"bild": "https://cdn.example/vierter.jpg"},
+                ]
+            }
+        return {
+            "treffer": [
+                {"bild": "https://cdn.example/a.jpg"},
+                {"bild": "https://cdn.example/b.jpg"},
+                {"bild": "https://cdn.example/c.jpg"},
+                {"bild": "https://cdn.example/d.jpg"},
+            ]
+        }
+
+    def fake_hole_such_bild(url: str, *, require_allowlist: bool = True):
+        assert require_allowlist is False
+        versuche.append(url)
+        if url == "https://cdn.example/ausnahme.jpg":
+            raise RuntimeError("kaputt")
+        if url == "https://cdn.example/funktionierendes.webp":
+            return (b"RIFF....", "image/webp")
+        return None
+
+    monkeypatch.setattr(ai_web_search_service, "searxng_ergebnis", fake_searxng_ergebnis)
+    monkeypatch.setattr(ai_web_search_service, "hole_such_bild", fake_hole_such_bild)
+    with ai_web_search_service._bild_lock:
+        ai_web_search_service._bild_urls.clear()
+
+    client = _app(konto=45)
+    antwort = client.post(
+        "/api/browser/suche/kartenbilder",
+        json={"titel": ["Fallback Produkt", "Alle Kaputt"]},
+    )
+    assert antwort.status_code == 200
+    assert antwort.json() == {
+        "bilder": {
+            "Fallback Produkt": "https://cdn.example/funktionierendes.webp",
+            "Alle Kaputt": None,
+        }
+    }
+    # Maximal 3 Kandidaten je Titel (ohne private URLs und Duplikate)
+    assert versuche == [
+        "https://cdn.example/kaputt-1.jpg",
+        "https://cdn.example/ausnahme.jpg",
+        "https://cdn.example/funktionierendes.webp",
+        "https://cdn.example/a.jpg",
+        "https://cdn.example/b.jpg",
+        "https://cdn.example/c.jpg",
+    ]
+    # Fehlgeschlagene Kandidaten verschmutzen die Allowlist nicht — nur der Gewinner wird gemerkt.
+    with ai_web_search_service._bild_lock:
+        assert "https://cdn.example/funktionierendes.webp" in ai_web_search_service._bild_urls
+        for gescheitert in (
+            "https://cdn.example/kaputt-1.jpg",
+            "https://cdn.example/ausnahme.jpg",
+            "https://cdn.example/a.jpg",
+            "https://cdn.example/b.jpg",
+            "https://cdn.example/c.jpg",
+        ):
+            assert gescheitert not in ai_web_search_service._bild_urls
+
+
+def test_kartenbilder_spart_brave_api_und_nutzt_redis_bilddatencache_ueber_worker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`suche_kartenbilder` ruft nie Brave auf; zweiter Worker bedient Bilddaten direkt aus Redis."""
+    from services import redis_backplane
+
+    redis_store: dict[str, str] = {}
+    http_urls: list[str] = []
+
+    class FakeRedis:
+        def setex(self, key: str, ttl: int, value: str) -> None:
+            assert ttl == 900
+            redis_store[key] = value
+
+        def exists(self, key: str) -> int:
+            return 1 if key in redis_store else 0
+
+        def get(self, key: str) -> str | None:
+            return redis_store.get(key)
+
+    class FakeResp:
+        def __init__(self, status_code: int = 200, *, json_data=None, content: bytes = b"") -> None:
+            self.status_code = status_code
+            self._json = json_data
+            self.content = content
+            self.is_redirect = False
+            self.headers: dict[str, str] = {}
+
+        def json(self):
+            return self._json
+
+    png_bytes = b"\x89PNG\r\n\x1a\n" + b"X" * 24
+
+    class FakeClient:
+        def get(self, url: str, params=None, headers=None, follow_redirects=False):
+            http_urls.append(url)
+            if url == "http://127.0.0.1:8888/search":
+                return FakeResp(
+                    json_data={
+                        "results": [
+                            {
+                                "url": "https://shop.example/p1",
+                                "title": "Produkt",
+                                "img_src": "https://cdn.example/gewinner.png",
+                            }
+                        ]
+                    }
+                )
+            if url == "https://cdn.example/kaputt.png":
+                return FakeResp(status_code=404)
+            if url == "https://cdn.example/gewinner.png":
+                return FakeResp(status_code=200, content=png_bytes)
+            raise AssertionError(f"Unerwartete URL (z. B. Brave API): {url}")
+
+    def verbotener_brave_aufruf(*_a, **_kw):
+        raise AssertionError("Brave API darf bei suche_kartenbilder nicht aufgerufen werden")
+
+    monkeypatch.setattr(redis_backplane, "get_sync_redis", lambda: FakeRedis())
+    monkeypatch.setattr(ai_web_search_service, "searxng_url", lambda: "http://127.0.0.1:8888")
+    monkeypatch.setattr(ai_web_search_service, "api_key", lambda: "brave-secret-key")
+    monkeypatch.setattr(ai_web_search_service, "_apis_aktiv_fuer_instanz", lambda _u: True)
+    monkeypatch.setattr(ai_web_search_service, "_brave_kategorie_treffer", verbotener_brave_aufruf)
+    monkeypatch.setattr(ai_web_search_service, "_is_safe_public_url", lambda _u: True)
+    monkeypatch.setattr(ai_web_search_service, "_http_client", lambda: FakeClient())
+
+    with ai_web_search_service._bild_lock:
+        ai_web_search_service._bild_urls.clear()
+        ai_web_search_service._bild_daten_cache.clear()
+
+    client = _app(konto=46)
+    res = client.post("/api/browser/suche/kartenbilder", json={"titel": ["Nur SearXNG Produkt"]})
+    assert res.status_code == 200
+    assert res.json() == {"bilder": {"Nur SearXNG Produkt": "https://cdn.example/gewinner.png"}}
+    assert http_urls == [
+        "http://127.0.0.1:8888/search",
+        "https://cdn.example/gewinner.png",
+    ]
+
+    # Zweiter Worker hat leeren RAM-Cache -> GET /suche/bild bedient direkt aus Redis ohne HTTP-Fetch
+    with ai_web_search_service._bild_lock:
+        ai_web_search_service._bild_urls.clear()
+        ai_web_search_service._bild_daten_cache.clear()
+
+    http_vorher = len(http_urls)
+    bild_res = _app(konto=47).get(
+        "/api/browser/suche/bild", params={"u": "https://cdn.example/gewinner.png"}
+    )
+    assert bild_res.status_code == 200
+    assert bild_res.content == png_bytes
+    assert bild_res.headers["content-type"] == "image/png"
+    assert bild_res.headers["x-content-type-options"] == "nosniff"
+    assert len(http_urls) == http_vorher
 
 
 def test_kartenbilder_lehnt_leere_oder_zu_grosse_listen_ab() -> None:

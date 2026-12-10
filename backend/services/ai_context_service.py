@@ -1134,6 +1134,17 @@ def _nachspann_bauen(
             nachspann.append(projekt_query)
 
     if user is not None:
+        if (
+            not unbeaufsichtigt
+            and rolle != "worker"
+            and getattr(conversation, "kind", None) != "guardian"
+        ):
+            stil_text = ai_lage.persoenlicher_stil_abschnitt(user)
+            if stil_text:
+                nachspann.append({
+                    "role": "system",
+                    "content": stil_text,
+                })
         # Die Lage: Uhrzeit, Zeitzone, autonomer Modus. Bewusst **nicht** im
         # Systemprompt — der ist der stabile Vorspann und genau das, was der
         # Zwischenspeicher des Anbieters wiederverwendet; eine Uhrzeit darin

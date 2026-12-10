@@ -1,7 +1,8 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { api } from '@/api/client'
+import * as bildquelleMod from '@/hooks/useBildquelle'
 import i18n from '@/i18n'
 import { AiComparisonCards, resetKartenBildCacheForTests } from './AiComparisonCards'
 import { AiMarkdown } from './AiMarkdown'
@@ -24,7 +25,7 @@ describe('AiComparisonCards', () => {
     await i18n.changeLanguage('de')
   })
 
-  it('rendert Vergleichskarten mit Proxy-Bildern, Badge, Preis, Pros/Cons und sicherem Link', () => {
+  it('rendert Vergleichskarten mit Proxy-Bildern, Badge, Preis, Pros/Cons und sicherem Link', async () => {
     const payload = JSON.stringify({
       items: [
         {
@@ -70,9 +71,11 @@ describe('AiComparisonCards', () => {
 
     const fallbackLink = screen.getByRole('link', { name: /Quelle öffnen/ })
     expect(fallbackLink).toHaveAttribute('href', 'https://shop.example.org/rx9070')
+
+    await waitFor(() => expect(mockedApi).toHaveBeenCalled())
   })
 
-  it('verwirft unsichere javascript-URLs bei Link und Bild und begrenzt auf maximal 6 Karten', () => {
+  it('verwirft unsichere javascript-URLs bei Link und Bild und begrenzt auf maximal 6 Karten', async () => {
     const items = Array.from({ length: 8 }, (_, idx) => ({
       title: `Option ${idx + 1}`,
       image: idx === 0 ? 'javascript:alert(1)' : undefined,
@@ -94,6 +97,8 @@ describe('AiComparisonCards', () => {
     expect(screen.queryByText('P5')).not.toBeInTheDocument()
     expect(screen.getAllByText('C2')).toHaveLength(6)
     expect(screen.queryByText('C3')).not.toBeInTheDocument()
+
+    await waitFor(() => expect(mockedApi).toHaveBeenCalled())
   })
 
   it('zeigt beim Streaming ruhigen Ladezustand und gibt nach Stream-Ende bei kaputtem JSON null zurueck', () => {
@@ -107,7 +112,7 @@ describe('AiComparisonCards', () => {
     expect(container.firstChild).toBeNull()
   })
 
-  it('integriert cards-Codebloecke direkt ueber AiMarkdown ohne pre-Rahmen', () => {
+  it('integriert cards-Codebloecke direkt ueber AiMarkdown ohne pre-Rahmen', async () => {
     const markdown = [
       'Hier der direkte Vergleich:',
       '',
@@ -122,6 +127,7 @@ describe('AiComparisonCards', () => {
     expect(screen.getByText('Karte A')).toBeInTheDocument()
     expect(screen.getByText('199 EUR')).toBeInTheDocument()
     expect(container.querySelector('pre')).toBeNull()
+    await waitFor(() => expect(mockedApi).toHaveBeenCalled())
   })
 
   it('laedt fehlende Kartenbilder nach Stream-Ende automatisch ueber den Proxy-Endpunkt', async () => {
@@ -153,6 +159,7 @@ describe('AiComparisonCards', () => {
       'src',
       `/api/browser/suche/bild?u=${encodeURIComponent('https://cdn.example.org/accentum.jpg')}`,
     )
+    expect(img.parentElement?.className).toContain('bg-white/90')
     expect(screen.queryByRole('img', { name: 'Sony WH-1000XM4' })).not.toBeInTheDocument()
   })
 
@@ -170,7 +177,14 @@ describe('AiComparisonCards', () => {
     expect(mockedApi).not.toHaveBeenCalled()
   })
 
-  it('blendet fehlende oder fehlgeschlagene Vorschaubilder sauber ohne leere Platzhalter-Box aus', () => {
+  it('zeigt waehrend des Nachladens einen Shimmer und blendet ihn bei fehlendem Bild oder Fehler wieder aus', async () => {
+    let resolvePending!: (val: { bilder?: Record<string, string | null> }) => void
+    mockedApi.mockImplementationOnce(
+      () => new Promise((resolve) => {
+        resolvePending = resolve
+      }),
+    )
+
     const payload = JSON.stringify({
       items: [
         { title: 'Mit Fehlerbild', image: 'https://cdn.example.org/kaputt.png' },
@@ -180,10 +194,86 @@ describe('AiComparisonCards', () => {
 
     const { container } = render(<AiComparisonCards raw={payload} />)
 
+    // Während kartenbilder noch lädt, zeigt die Karte ohne Bild einen Shimmer
+    expect(container.querySelector('.animate-pulse')).not.toBeNull()
+
     const img = screen.getByRole('img', { name: 'Mit Fehlerbild' })
     fireEvent.error(img)
-
     expect(screen.queryByRole('img', { name: 'Mit Fehlerbild' })).not.toBeInTheDocument()
-    expect(container.querySelector('.h-28')).toBeNull()
+
+    resolvePending({ bilder: { 'Ganz ohne Bild': null } })
+
+    await waitFor(() => {
+      expect(container.querySelector('.animate-pulse')).toBeNull()
+      expect(container.querySelector('.h-28')).toBeNull()
+    })
+  })
+
+  it('blendet Shimmer auch bei API-Fehler von kartenbilder sauber aus und vergiftet den Cache nicht', async () => {
+    mockedApi
+      .mockRejectedValueOnce(new Error('Netzwerkfehler'))
+      .mockResolvedValueOnce({ bilder: { 'Fehler Produkt': 'https://cdn.example.org/wieder-da.png' } })
+    const payload = JSON.stringify({
+      items: [{ title: 'Fehler Produkt' }],
+    })
+
+    const { container, unmount } = render(<AiComparisonCards raw={payload} />)
+
+    await waitFor(() => {
+      expect(container.querySelector('.animate-pulse')).toBeNull()
+      expect(container.querySelector('.h-28')).toBeNull()
+    })
+    unmount()
+
+    // Nach erneutem Mount wird wegen des transienten Fehlers erneut angefragt (kein dauerhaftes null im Cache)
+    render(<AiComparisonCards raw={payload} />)
+    const img = await screen.findByRole('img', { name: 'Fehler Produkt' })
+    expect(img).toHaveAttribute(
+      'src',
+      `/api/browser/suche/bild?u=${encodeURIComponent('https://cdn.example.org/wieder-da.png')}`,
+    )
+    expect(mockedApi).toHaveBeenCalledTimes(2)
+  })
+
+  it('verwirft spaete Antworten nach Unmount (cancelled) ohne Cache-Verschmutzung', async () => {
+    let resolveLate!: (val: { bilder?: Record<string, string | null> }) => void
+    mockedApi
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveLate = resolve }))
+      .mockResolvedValueOnce({ bilder: { 'Unmount Produkt': 'https://cdn.example.org/neu.png' } })
+
+    const payload = JSON.stringify({ items: [{ title: 'Unmount Produkt' }] })
+    const { unmount } = render(<AiComparisonCards raw={payload} />)
+    unmount()
+
+    await act(async () => {
+      resolveLate({ bilder: { 'Unmount Produkt': null } })
+    })
+
+    // Wenn cancelled richtig gegriffen hat, wurde null nicht gecacht und Remount ruft API erneut auf
+    render(<AiComparisonCards raw={payload} />)
+    const img = await screen.findByRole('img', { name: 'Unmount Produkt' })
+    expect(img).toHaveAttribute(
+      'src',
+      `/api/browser/suche/bild?u=${encodeURIComponent('https://cdn.example.org/neu.png')}`,
+    )
+    expect(mockedApi).toHaveBeenCalledTimes(2)
+  })
+
+  it('zeigt Shimmer solange Bildquelle im Blob-/Desktop-Modus noch laedt und vermeidet Layout-Sprung', () => {
+    const spy = vi.spyOn(bildquelleMod, 'useBildquelle').mockReturnValue({
+      quelle: null,
+      fehlgeschlagen: false,
+      bildFehler: vi.fn(),
+    })
+    try {
+      const payload = JSON.stringify({
+        items: [{ title: 'Desktop Bild', image: 'https://cdn.example.org/desktop.png' }],
+      })
+      const { container } = render(<AiComparisonCards raw={payload} />)
+      expect(container.querySelector('.animate-pulse')).not.toBeNull()
+      expect(screen.queryByRole('img')).not.toBeInTheDocument()
+    } finally {
+      spy.mockRestore()
+    }
   })
 })

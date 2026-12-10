@@ -988,4 +988,33 @@ def test_websuche_und_rueckfragen_regeln() -> None:
     assert "blockierende Vorab-Fragen vor dem Handeln" in voll
     assert "nachgelagerte Verfeinerungs-Fragebloecke" in voll
     assert "```cards" in voll
-    assert "erfinde niemals eine Bild-URL" in voll
+    assert "keine Bild-URLs" in voll.lower() or "erfinde niemals eine Bild-URL" in voll
+
+
+def test_singra_stimme_ist_weiblich_warm_und_ohne_kalte_bremsen() -> None:
+    """Singras Grundhaltung ist weiblich, menschlich und frei von künstlich kalten Bremsen."""
+    for rolle in ("voll", "gehirn"):
+        prompt = ai_prompt.build(rolle=rolle)
+        assert "Begleiterin" in prompt
+        assert "herzlich" in prompt.lower()
+        assert "der Fachmann" not in prompt
+        assert "Trocken darfst du sein" not in prompt
+        assert "keine Begeisterung" not in prompt
+        assert "kein romantisches Rollenspiel" in prompt
+        assert "Datenblatt-Rubriken" in prompt
+
+    gesprochen = ai_prompt.build(gesprochen=True)
+    assert "warmherzig" in gesprochen
+
+
+def test_stil_anweisung_presets() -> None:
+    """Stil-Presets liefern für 'singra' None und für die anderen Presets knappe Direktiven."""
+    assert ai_prompt.AI_STYLE_PRESETS == ("singra", "casual", "professional", "concise")
+    assert ai_prompt.stil_anweisung("singra") is None
+    assert ai_prompt.stil_anweisung("") is None
+    assert ai_prompt.stil_anweisung(None) is None
+    assert ai_prompt.stil_anweisung("unbekannt") is None
+
+    for preset in ("casual", "professional", "concise"):
+        text = ai_prompt.stil_anweisung(preset)
+        assert isinstance(text, str) and len(text) > 10

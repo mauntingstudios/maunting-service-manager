@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next'
 
 import { api } from '@/api/client'
 import { useBildquelle } from '@/hooks/useBildquelle'
+import { still } from '@/lib/still'
 
 interface ParsedComparisonItem {
   title: string
@@ -23,15 +24,33 @@ const MAX_CARDS = 6
 const MAX_PROS = 4
 const MAX_CONS = 2
 const MAX_BILD_CACHE = 200
+const BILD_HIT_TTL_MS = 15 * 60 * 1000
+const BILD_MISS_TTL_MS = 60 * 1000
 
-const kartenBildCache = new Map<string, string | null>()
+interface KartenBildCacheEintrag {
+  url: string | null
+  expiresAt: number
+}
+
+const kartenBildCache = new Map<string, KartenBildCacheEintrag>()
+
+function cacheGetEntry(titel: string): KartenBildCacheEintrag | undefined {
+  const entry = kartenBildCache.get(titel)
+  if (!entry) return undefined
+  if (Date.now() > entry.expiresAt) {
+    kartenBildCache.delete(titel)
+    return undefined
+  }
+  return entry
+}
 
 function cacheSet(titel: string, bildUrl: string | null): void {
+  const ttl = bildUrl ? BILD_HIT_TTL_MS : BILD_MISS_TTL_MS
   if (kartenBildCache.size >= MAX_BILD_CACHE && !kartenBildCache.has(titel)) {
     const aeltester = kartenBildCache.keys().next().value
     if (aeltester !== undefined) kartenBildCache.delete(aeltester)
   }
-  kartenBildCache.set(titel, bildUrl)
+  kartenBildCache.set(titel, { url: bildUrl, expiresAt: Date.now() + ttl })
 }
 
 /** Setzt den modulweiten Kartenbild-Cache für isolierte Tests zurück. */
@@ -39,16 +58,33 @@ export function resetKartenBildCacheForTests(): void {
   kartenBildCache.clear()
 }
 
-function KartenVorschauBild({ url, alt }: { url?: string; alt: string }) {
+function KartenVorschauBild({
+  url,
+  alt,
+  ladenAktiv = false,
+}: {
+  url?: string
+  alt: string
+  ladenAktiv?: boolean
+}) {
   const pfad = url ? `/browser/suche/bild?u=${encodeURIComponent(url)}` : null
   const { quelle, fehlgeschlagen, bildFehler } = useBildquelle(pfad)
+
+  if (ladenAktiv || (Boolean(url) && !fehlgeschlagen && !quelle)) {
+    return (
+      <div
+        aria-hidden="true"
+        className="mb-2.5 h-28 animate-pulse rounded-lg bg-surface-container-low/60"
+      />
+    )
+  }
 
   if (!url || fehlgeschlagen || !quelle) {
     return null
   }
 
   return (
-    <div className="mb-2.5 flex h-28 items-center justify-center overflow-hidden rounded-lg bg-surface-container-low/60 p-2">
+    <div className="mb-2.5 flex h-28 items-center justify-center overflow-hidden rounded-lg bg-white/90 p-2">
       <img
         src={quelle}
         alt={alt}
@@ -141,6 +177,7 @@ export function AiComparisonCards({ raw, streaming = false }: { raw: string; str
   const { t } = useTranslation()
   const items = useMemo(() => parseComparisonItems(raw), [raw])
   const [aufgeloesteBilder, setAufgeloesteBilder] = useState<Record<string, string | null>>({})
+  const [ladendeTitel, setLadendeTitel] = useState<Set<string>>(() => new Set())
 
   useEffect(() => {
     if (streaming || !items || items.length === 0) return
@@ -148,18 +185,20 @@ export function AiComparisonCards({ raw, streaming = false }: { raw: string; str
     const fehlende: string[] = []
     const gesehen = new Set<string>()
     for (const item of items) {
-      if (item.image || kartenBildCache.has(item.title) || gesehen.has(item.title)) continue
+      if (item.image || cacheGetEntry(item.title) !== undefined || gesehen.has(item.title)) continue
       gesehen.add(item.title)
       fehlende.push(item.title)
     }
     if (fehlende.length === 0) return
 
     let cancelled = false
+    setLadendeTitel(new Set(fehlende))
     api<{ bilder?: Record<string, string | null> }>('/browser/suche/kartenbilder', {
       method: 'POST',
       body: JSON.stringify({ titel: fehlende }),
     })
       .then((res) => {
+        if (cancelled) return
         const roheBilder = res?.bilder ?? {}
         const bereinigt: Record<string, string | null> = {}
         for (const titel of fehlende) {
@@ -167,14 +206,18 @@ export function AiComparisonCards({ raw, streaming = false }: { raw: string; str
           cacheSet(titel, valid)
           bereinigt[titel] = valid
         }
-        if (!cancelled) {
-          setAufgeloesteBilder((prev) => ({ ...prev, ...bereinigt }))
-        }
+        setAufgeloesteBilder((prev) => ({ ...prev, ...bereinigt }))
+        setLadendeTitel(new Set())
       })
-      .catch(() => {})
+      .catch((err) => {
+        if (cancelled) return
+        still(err, 'AiComparisonCards.kartenbilder')
+        setLadendeTitel(new Set())
+      })
 
     return () => {
       cancelled = true
+      setLadendeTitel(new Set())
     }
   }, [items, streaming])
 
@@ -195,13 +238,15 @@ export function AiComparisonCards({ raw, streaming = false }: { raw: string; str
   return (
     <div className="my-3 grid gap-3 sm:grid-cols-2">
       {items.map((item, idx) => {
-        const bildUrl = item.image ?? aufgeloesteBilder[item.title] ?? kartenBildCache.get(item.title) ?? undefined
+        const cached = cacheGetEntry(item.title)
+        const bildUrl = item.image ?? aufgeloesteBilder[item.title] ?? cached?.url ?? undefined
+        const ladenAktiv = !streaming && !item.image && ladendeTitel.has(item.title)
         return (
         <article
           key={`${item.title}-${idx}`}
           className="flex flex-col rounded-xl border border-outline-variant/40 bg-surface-container/60 p-3"
         >
-          <KartenVorschauBild url={bildUrl} alt={item.title} />
+          <KartenVorschauBild url={bildUrl} alt={item.title} ladenAktiv={ladenAktiv} />
 
           <div className="flex items-start justify-between gap-2">
             <div className="min-w-0 flex-1">

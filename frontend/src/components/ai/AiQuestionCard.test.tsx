@@ -68,6 +68,11 @@ describe('AiQuestionCard', () => {
 
     const submit = screen.getByRole('button', { name: 'Auswahl absenden' })
     expect(submit).toBeDisabled()
+    expect(screen.getByText('0 / 2 gewählt')).toBeInTheDocument()
+
+    // Eingeklappt und leer: nur der Toggle-Button, noch kein Eingabefeld
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /Eigener Hinweis/ }))
 
     // Enter im leeren Freitextfeld darf nichts absenden
     const freeText = screen.getByLabelText('Optionaler Zusatz oder eigener Hinweis …')
@@ -78,13 +83,18 @@ describe('AiQuestionCard', () => {
     const overEar = screen.getByRole('button', { name: /Over-Ear/ })
     fireEvent.click(overEar)
     expect(overEar).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByText('1 / 2 gewählt')).toBeInTheDocument()
     fireEvent.click(overEar)
     expect(overEar).toHaveAttribute('aria-pressed', 'false')
     fireEvent.click(overEar)
 
-    // Mehrfachauswahl über Design-DNA Checkbox
-    fireEvent.click(screen.getByRole('checkbox', { name: /ANC/ }))
+    // Mehrfachauswahl über einheitliche Pill-Checkboxen
+    const ancCheckbox = screen.getByRole('checkbox', { name: /ANC/ })
+    expect(ancCheckbox).toHaveAttribute('aria-checked', 'false')
+    fireEvent.click(ancCheckbox)
+    expect(ancCheckbox).toHaveAttribute('aria-checked', 'true')
     fireEvent.click(screen.getByRole('checkbox', { name: /Multipoint/ }))
+    expect(screen.getByText('2 / 2 gewählt')).toBeInTheDocument()
 
     // Freitext ergänzen
     fireEvent.change(freeText, { target: { value: 'max 150 EUR' } })
@@ -97,7 +107,7 @@ describe('AiQuestionCard', () => {
     )
   })
 
-  it('blendet Freitextfeld bei allow_free_text=false aus und zeigt Beantwortet-Zustand', () => {
+  it('blendet bei allow_free_text=false auch den Hinweis-Button aus und zeigt kompakten Beantwortet-Status', () => {
     const onAnswer = vi.fn()
     const { rerender } = render(
       <AiQuestionCard
@@ -133,6 +143,7 @@ describe('AiQuestionCard', () => {
     )
 
     expect(screen.queryByRole('textbox')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Eigener Hinweis/ })).not.toBeInTheDocument()
 
     rerender(
       <AiQuestionCard
@@ -167,7 +178,98 @@ describe('AiQuestionCard', () => {
       />,
     )
 
+    expect(screen.getByText('Kurz abstimmen:')).toBeInTheDocument()
     expect(screen.getByText('Beantwortet.')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Auswahl absenden' })).not.toBeInTheDocument()
+  })
+
+  it('setzt Auswahl und Freitext bei neuer Frage zurueck und bricht lange Optionen mit break-words um', () => {
+    const onAnswer = vi.fn()
+    const langeOption = 'Sehr lange Option ohne Truncate damit alles vollstaendig lesbar bleibt'
+    const { rerender } = render(
+      <AiQuestionCard
+        question={{
+          question: 'Frage 1',
+          options: [],
+          allow_free_text: true,
+          questions: [
+            {
+              id: 'q1',
+              question: 'Erste Wahl',
+              multi_select: false,
+              options: [{ label: langeOption, hint: null }],
+            },
+          ],
+        }}
+        answered={false}
+        disabled={false}
+        onAnswer={onAnswer}
+      />,
+    )
+
+    const optionText = screen.getByText(langeOption)
+    expect(optionText).toHaveClass('break-words')
+    expect(optionText).not.toHaveClass('truncate')
+
+    fireEvent.click(screen.getByRole('button', { name: langeOption }))
+    fireEvent.click(screen.getByRole('button', { name: /Eigener Hinweis/ }))
+    fireEvent.change(screen.getByLabelText('Optionaler Zusatz oder eigener Hinweis …'), {
+      target: { value: 'Alter Freitext' },
+    })
+    expect(screen.getByText('1 / 1 gewählt')).toBeInTheDocument()
+
+    rerender(
+      <AiQuestionCard
+        question={{
+          question: 'Frage 2',
+          options: [],
+          allow_free_text: true,
+          questions: [
+            {
+              id: 'q2',
+              question: 'Zweite Wahl',
+              multi_select: false,
+              options: [{ label: 'Neu', hint: null }],
+            },
+          ],
+        }}
+        answered={false}
+        disabled={false}
+        onAnswer={onAnswer}
+      />,
+    )
+
+    expect(screen.getByText('0 / 1 gewählt')).toBeInTheDocument()
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Auswahl absenden' })).toBeDisabled()
+
+    // Auch identische Fragen-IDs/-Titel mit geaenderten Optionslabels, multi_select oder allow_free_text setzen State zurueck
+    fireEvent.click(screen.getByRole('button', { name: 'Neu' }))
+    expect(screen.getByText('1 / 1 gewählt')).toBeInTheDocument()
+
+    rerender(
+      <AiQuestionCard
+        question={{
+          question: 'Frage 2',
+          options: [],
+          allow_free_text: false,
+          questions: [
+            {
+              id: 'q2',
+              question: 'Zweite Wahl',
+              multi_select: true,
+              options: [{ label: 'Geaenderte Option', hint: null }],
+            },
+          ],
+        }}
+        answered={false}
+        disabled={false}
+        onAnswer={onAnswer}
+      />,
+    )
+
+    expect(screen.getByText('0 / 1 gewählt')).toBeInTheDocument()
+    expect(screen.getByRole('checkbox', { name: 'Geaenderte Option' })).toHaveAttribute('aria-checked', 'false')
+    expect(screen.queryByRole('button', { name: /Eigener Hinweis/ })).not.toBeInTheDocument()
   })
 })

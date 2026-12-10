@@ -209,7 +209,14 @@ def suche_bild_proxy(
     if not erg:
         raise HTTPException(status_code=404, detail={"code": "BILD_NICHT_VERFUEGBAR"})
     daten, media_type = erg
-    return Response(content=daten, media_type=media_type, headers={"Cache-Control": "private, max-age=900"})
+    return Response(
+        content=daten,
+        media_type=media_type,
+        headers={
+            "Cache-Control": "private, max-age=900",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
 
 
 @router.post("/suche/kartenbilder")
@@ -229,25 +236,46 @@ def suche_kartenbilder(
         try:
             ergebnis = ai_web_search_service.searxng_ergebnis(
                 titel,
-                limit=1,
+                limit=5,
                 kategorie="images",
                 sicher=effektiv_sicher,
                 sprache=req.sprache,
                 cache_scope="browser",
+                nur_searxng=True,
             )
         except (WebSearchUnavailable, Exception):
             return None
         treffer = ergebnis.get("treffer") or []
-        if not treffer or not isinstance(treffer[0], dict):
-            return None
-        bild_url = treffer[0].get("bild") or treffer[0].get("bildOriginal")
-        if isinstance(bild_url, str) and bild_url.strip():
-            sauber = bild_url.strip()
-            ai_web_search_service._merke_bild_url(sauber)
-            return sauber
+        kandidaten: list[str] = []
+        gesehen: set[str] = set()
+        for eintrag in treffer:
+            if not isinstance(eintrag, dict):
+                continue
+            for feld in ("bild", "bildOriginal"):
+                raw = eintrag.get(feld)
+                if not isinstance(raw, str):
+                    continue
+                sauber = raw.strip()
+                if not sauber or sauber in gesehen:
+                    continue
+                if not ai_web_search_service._ist_oeffentliche_anzeige_url(sauber):
+                    continue
+                gesehen.add(sauber)
+                kandidaten.append(sauber)
+                if len(kandidaten) >= 3:
+                    break
+            if len(kandidaten) >= 3:
+                break
+        for kandidat in kandidaten:
+            try:
+                if ai_web_search_service.hole_such_bild(kandidat, require_allowlist=False) is not None:
+                    ai_web_search_service._merke_bild_url(kandidat)
+                    return kandidat
+            except Exception:
+                continue
         return None
 
-    with ThreadPoolExecutor(max_workers=min(len(einzigartig), 6)) as pool:
+    with ThreadPoolExecutor(max_workers=min(len(einzigartig), 2)) as pool:
         aufgeloest = list(pool.map(_einzelbild, einzigartig))
 
     return {"bilder": dict(zip(einzigartig, aufgeloest))}

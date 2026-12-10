@@ -432,3 +432,10 @@ class AiGuardianPolicyStatus(BaseModel):
 
 class AiGuardianPolicyUpdate(BaseModel):
     enabled: bool
+
+
+class AiPersonalizationSettings(BaseModel):
+    """Persoenliche Stilvorgaben und eigene Hinweise fuer Singra."""
+
+    style_preset: Literal["singra", "casual", "professional", "concise"] = "singra"
+    custom_instructions: str = Field(default="", max_length=1500)

@@ -1946,6 +1946,181 @@ def test_scrape_url_extrahiert_seitenbild_und_verwirft_unsichere_bild_urls(
     assert tool_res["image"] == expected_img
 
 
+def test_suchbild_multi_worker_redis_freigabe_avif_und_thumbnail_src(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Multi-Worker-Freigabe über Redis, AVIF-Erkennung, Accept-Header und thumbnail_src."""
+    from services import redis_backplane
+
+    fake_store: dict[str, str] = {}
+    gesehene_header: list[dict[str, str]] = []
+
+    class FakeRedis:
+        def setex(self, key: str, ttl: int, value: str) -> None:
+            assert ttl == 900
+            if key.startswith("msm:suchbild:allow:"):
+                assert value == "1"
+            fake_store[key] = value
+
+        def exists(self, key: str) -> int:
+            return 1 if key in fake_store else 0
+
+        def get(self, key: str) -> str | None:
+            return fake_store.get(key)
+
+    class AvifResp:
+        status_code = 200
+        is_redirect = False
+        content = b"\x00\x00\x00\x1cftypavif\x00\x00\x00\x00mif1"
+
+    class FakeClient:
+        def get(self, url: str, headers=None, follow_redirects=False):
+            gesehene_header.append(dict(headers or {}))
+            return AvifResp()
+
+    monkeypatch.setattr(redis_backplane, "get_sync_redis", lambda: FakeRedis())
+    monkeypatch.setattr(ai_web_search_service, "_is_safe_public_url", lambda _u: True)
+    monkeypatch.setattr(ai_web_search_service, "_http_client", lambda: FakeClient())
+
+    with ai_web_search_service._bild_lock:
+        ai_web_search_service._bild_urls.clear()
+        ai_web_search_service._bild_daten_cache.clear()
+
+    # Worker A merkt sich das Bild -> schreibt in RAM + Redis
+    url = "https://cdn.example.org/produkt.avif"
+    ai_web_search_service._merke_bild_url(url)
+    assert ai_web_search_service._bild_allow_redis_key(url) in fake_store
+
+    # Worker B hat einen leeren lokalen RAM -> prüft Redis und lädt AVIF
+    with ai_web_search_service._bild_lock:
+        ai_web_search_service._bild_urls.clear()
+        ai_web_search_service._bild_daten_cache.clear()
+
+    geladen = ai_web_search_service.hole_such_bild(url)
+    assert geladen is not None
+    assert geladen[1] == "image/avif"
+    assert gesehene_header[0]["Accept"] == "image/webp,image/png,image/jpeg,image/avif,image/*;q=0.8"
+
+    # Worker C hat ebenfalls leeren RAM -> liest validierte Bilddaten direkt aus Redis
+    with ai_web_search_service._bild_lock:
+        ai_web_search_service._bild_urls.clear()
+        ai_web_search_service._bild_daten_cache.clear()
+
+    aus_redis = ai_web_search_service.hole_such_bild(url)
+    assert aus_redis == geladen
+    assert len(gesehene_header) == 1
+
+    # Negativtest: Fehler bei Redis crasht weder _merke_bild_url noch hole_such_bild
+    class KaputtRedis:
+        def setex(self, *_a):
+            raise ConnectionError("redis down")
+
+        def exists(self, *_a):
+            raise ConnectionError("redis down")
+
+        def get(self, *_a):
+            raise ConnectionError("redis down")
+
+    monkeypatch.setattr(redis_backplane, "get_sync_redis", lambda: KaputtRedis())
+    with ai_web_search_service._bild_lock:
+        ai_web_search_service._bild_urls.clear()
+        ai_web_search_service._bild_daten_cache.clear()
+
+    assert ai_web_search_service.hole_such_bild("https://cdn.example.org/unbekannt.png") is None
+    ai_web_search_service._merke_bild_url("https://cdn.example.org/lokal-ok.avif")
+    assert ai_web_search_service.hole_such_bild("https://cdn.example.org/lokal-ok.avif")[1] == "image/avif"
+
+    # thumbnail_src hat Vorrang vor thumbnail und img_src
+    felder = ai_web_search_service._bild_felder_searxng(
+        {
+            "thumbnail_src": "https://thumb.example.org/1.webp",
+            "thumbnail": "https://thumb.example.org/alt.jpg",
+            "img_src": "https://orig.example.org/big.png",
+        }
+    )
+    assert felder["bild"] == "https://thumb.example.org/1.webp"
+    assert felder["bildOriginal"] == "https://orig.example.org/big.png"
+
+
+def test_searxng_settings_schaltet_rate_limit_bilder_ab() -> None:
+    """brave.images, google images, startpage images und pexels sind in settings.yml deaktiviert."""
+    import yaml
+    from pathlib import Path
+
+    settings_path = Path(__file__).resolve().parents[2].joinpath("searxng-sidecar", "settings.yml")
+    cfg = yaml.safe_load(settings_path.read_text(encoding="utf-8"))
+    by_name = {e["name"]: e for e in cfg["engines"] if isinstance(e, dict) and "name" in e}
+
+    for disabled_name in ("brave.images", "google images", "startpage images", "pexels"):
+        assert by_name[disabled_name]["disabled"] is True, disabled_name
+    assert by_name["startpage images"]["engine"] == "startpage"
+    assert by_name["startpage images"]["categories"] == ["images"]
+    assert by_name["pexels"]["engine"] == "pexels"
+    assert by_name["pexels"]["categories"] == ["images"]
+    for enabled_name in ("duckduckgo images", "bing images", "unsplash"):
+        assert by_name[enabled_name]["disabled"] is False, enabled_name
+
+
+def test_hole_such_bild_avif_compatible_brands_und_news_thumbnail_src(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """AVIF mit Major-Brand `mif1` und `avif`/`avis` in compatible_brands wird erkannt; fremde `ftyp`-Boxen nicht."""
+    antworten = {
+        "https://cdn.example.org/mif1.avif": b"\x00\x00\x00\x1cftypmif1\x00\x00\x00\x00mif1avifmiaf",
+        "https://cdn.example.org/avis.avif": b"\x00\x00\x00\x1cftypmsf1\x00\x00\x00\x00msf1avis",
+        "https://cdn.example.org/fake.mp4": b"\x00\x00\x00\x14ftypmp42\x00\x00\x00\x00mp42avif",
+        "https://cdn.example.org/corrupt-size4.avif": b"\x00\x00\x00\x04ftypavif\x00\x00\x00\x00avif",
+        "https://cdn.example.org/corrupt-size1.avif": b"\x00\x00\x00\x01ftypavif\x00\x00\x00\x00avif",
+    }
+
+    class Resp:
+        def __init__(self, content: bytes) -> None:
+            self.status_code = 200
+            self.is_redirect = False
+            self.content = content
+
+    class Client:
+        def get(self, url: str, params=None, headers=None, follow_redirects=False):
+            if url == "http://127.0.0.1:8888/search":
+                return type(
+                    "SearchResp",
+                    (),
+                    {
+                        "status_code": 200,
+                        "json": staticmethod(
+                            lambda: {
+                                "results": [
+                                    {
+                                        "url": "https://news.example/1",
+                                        "title": "News",
+                                        "thumbnail_src": "https://cdn.example.org/news-thumb.webp",
+                                    }
+                                ]
+                            }
+                        ),
+                    },
+                )()
+            return Resp(antworten[url])
+
+    monkeypatch.setattr(ai_web_search_service, "_is_safe_public_url", lambda _u: True)
+    monkeypatch.setattr(ai_web_search_service, "_http_client", lambda: Client())
+    monkeypatch.setattr(ai_web_search_service, "searxng_url", lambda: "http://127.0.0.1:8888")
+    monkeypatch.setattr(ai_web_search_service, "api_key", lambda: None)
+
+    with ai_web_search_service._bild_lock:
+        ai_web_search_service._bild_urls.clear()
+        ai_web_search_service._bild_daten_cache.clear()
+
+    assert ai_web_search_service.hole_such_bild("https://cdn.example.org/mif1.avif", require_allowlist=False)[1] == "image/avif"
+    assert ai_web_search_service.hole_such_bild("https://cdn.example.org/avis.avif", require_allowlist=False)[1] == "image/avif"
+    assert ai_web_search_service.hole_such_bild("https://cdn.example.org/fake.mp4", require_allowlist=False) is None
+    assert ai_web_search_service.hole_such_bild("https://cdn.example.org/corrupt-size4.avif", require_allowlist=False) is None
+    assert ai_web_search_service.hole_such_bild("https://cdn.example.org/corrupt-size1.avif", require_allowlist=False) is None
+
+    erg = ai_web_search_service._searxng_ergebnis_berechnen("news", kategorie="news", nur_searxng=True)
+    assert erg["treffer"][0]["bild"] == "https://cdn.example.org/news-thumb.webp"
+
+
 
 
 
