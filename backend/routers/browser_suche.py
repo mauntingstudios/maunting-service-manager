@@ -20,6 +20,7 @@ Konten gleich; Themen und Schlagworte filtert der Browser selbst.
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -68,6 +69,16 @@ class WissenAnfrage(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     q: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+    sprache: Annotated[str, StringConstraints(pattern=r"^[a-z]{2}(-[A-Z]{2})?$")] | None = None
+
+
+class KartenBilderAnfrage(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    titel: list[Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)]] = Field(
+        min_length=1, max_length=6
+    )
+    sicher: StrictBool = False
     sprache: Annotated[str, StringConstraints(pattern=r"^[a-z]{2}(-[A-Z]{2})?$")] | None = None
 
 
@@ -198,7 +209,76 @@ def suche_bild_proxy(
     if not erg:
         raise HTTPException(status_code=404, detail={"code": "BILD_NICHT_VERFUEGBAR"})
     daten, media_type = erg
-    return Response(content=daten, media_type=media_type, headers={"Cache-Control": "private, max-age=900"})
+    return Response(
+        content=daten,
+        media_type=media_type,
+        headers={
+            "Cache-Control": "private, max-age=900",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+@router.post("/suche/kartenbilder")
+def suche_kartenbilder(
+    req: KartenBilderAnfrage,
+    request: Request,
+    user: User = Depends(get_current_user),
+    __=Depends(verify_csrf),
+) -> dict:
+    if not limiter.limiter.hit(_grenze, f"browser-suche-kartenbilder:{user.id}"):
+        raise _mit_code(429, "BROWSER_SUCHE_ZU_VIELE")
+
+    effektiv_sicher = req.sicher or _header_safesearch(request)
+    einzigartig: list[str] = list(dict.fromkeys(req.titel))
+
+    def _einzelbild(titel: str) -> str | None:
+        try:
+            ergebnis = ai_web_search_service.searxng_ergebnis(
+                titel,
+                limit=5,
+                kategorie="images",
+                sicher=effektiv_sicher,
+                sprache=req.sprache,
+                cache_scope="browser",
+                nur_searxng=True,
+            )
+        except (WebSearchUnavailable, Exception):
+            return None
+        treffer = ergebnis.get("treffer") or []
+        kandidaten: list[str] = []
+        gesehen: set[str] = set()
+        for eintrag in treffer:
+            if not isinstance(eintrag, dict):
+                continue
+            for feld in ("bild", "bildOriginal"):
+                raw = eintrag.get(feld)
+                if not isinstance(raw, str):
+                    continue
+                sauber = raw.strip()
+                if not sauber or sauber in gesehen:
+                    continue
+                if not ai_web_search_service._ist_oeffentliche_anzeige_url(sauber):
+                    continue
+                gesehen.add(sauber)
+                kandidaten.append(sauber)
+                if len(kandidaten) >= 3:
+                    break
+            if len(kandidaten) >= 3:
+                break
+        for kandidat in kandidaten:
+            try:
+                if ai_web_search_service.hole_such_bild(kandidat, require_allowlist=False) is not None:
+                    ai_web_search_service._merke_bild_url(kandidat)
+                    return kandidat
+            except Exception:
+                continue
+        return None
+
+    with ThreadPoolExecutor(max_workers=min(len(einzigartig), 2)) as pool:
+        aufgeloest = list(pool.map(_einzelbild, einzigartig))
+
+    return {"bilder": dict(zip(einzigartig, aufgeloest))}
 
 
 @router.post("/suche/zusammenfassung")

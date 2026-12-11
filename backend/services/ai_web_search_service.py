@@ -23,8 +23,10 @@ und das Werkzeug `web_search` der KI:
 
 from __future__ import annotations
 
+import base64
 import concurrent.futures
 from datetime import datetime, timezone
+import hashlib
 import html
 import ipaddress
 import json
@@ -439,22 +441,159 @@ def _convert_definition_lists(html_content: str) -> str:
     return re.sub(r"<dl[^>]*>(.*?)(?:</dl>|(?=<dl[^>]*>)|$)", _replace_dl, html_content, flags=re.DOTALL | re.IGNORECASE)
 
 
+def _non_empty_scalar(val: Any) -> str:
+    """Normalisiert skalare Angebotswerte und schliesst leere Strings sowie Container aus."""
+    if val is None or isinstance(val, (bool, dict, list)):
+        return ""
+    return str(val).strip()
+
+
+def _format_offer(offer: dict[str, Any]) -> str | None:
+    """Formatiert ein Schema.org Offer- oder AggregateOffer-Objekt kompakt."""
+    curr = _non_empty_scalar(offer.get("priceCurrency"))
+    low = _non_empty_scalar(offer.get("lowPrice"))
+    high = _non_empty_scalar(offer.get("highPrice"))
+    price = _non_empty_scalar(offer.get("price"))
+    offer_count = _non_empty_scalar(offer.get("offerCount"))
+
+    if low or high:
+        if low and high and low != high:
+            price_text = f"{low}-{high} {curr}".strip()
+        elif low:
+            price_text = f"ab {low} {curr}".strip()
+        else:
+            price_text = f"bis {high} {curr}".strip()
+    elif price:
+        price_text = f"{price} {curr}".strip()
+    else:
+        price_text = ""
+
+    avail = offer.get("availability")
+    avail_clean = avail.strip().rsplit("/", 1)[-1] if isinstance(avail, str) and avail.strip() else ""
+
+    seller = offer.get("seller")
+    seller_raw = seller.get("name") if isinstance(seller, dict) else (seller if isinstance(seller, str) else "")
+    seller_name = html.unescape(str(seller_raw or "")).strip()
+
+    extras: list[str] = []
+    if avail_clean:
+        extras.append(avail_clean)
+    if seller_name:
+        extras.append(seller_name)
+    if offer_count:
+        extras.append(f"{offer_count} Angebote")
+
+    if not price_text and not extras:
+        return None
+    if price_text:
+        line = f"- Preis: {price_text}"
+        if extras:
+            line += f" ({', '.join(extras)})"
+        return line
+    return f"- Angebot: {', '.join(extras)}"
+
+
+def _extract_page_image(html_content: str, base_url: str) -> str | None:
+    """Extrahiert das beste oeffentliche Vorschaubild aus OpenGraph/Twitter-Meta oder JSON-LD."""
+    candidates: list[str] = []
+    meta = _extract_meta_tags(html_content)
+    for key in ("og:image", "og:image:secure_url", "twitter:image", "twitter:image:src"):
+        val = meta.get(key)
+        if isinstance(val, str) and val.strip():
+            candidates.append(val)
+
+    def _collect_ld_image(raw_img: Any) -> None:
+        if isinstance(raw_img, str):
+            if raw_img.strip():
+                candidates.append(raw_img)
+        elif isinstance(raw_img, dict):
+            url_val = raw_img.get("url")
+            if isinstance(url_val, str) and url_val.strip():
+                candidates.append(url_val)
+        elif isinstance(raw_img, list):
+            for entry in raw_img:
+                if isinstance(entry, str) and entry.strip():
+                    candidates.append(entry)
+                elif isinstance(entry, dict):
+                    url_val = entry.get("url")
+                    if isinstance(url_val, str) and url_val.strip():
+                        candidates.append(url_val)
+
+    def _walk_ld(node: Any) -> None:
+        if isinstance(node, dict):
+            if "image" in node:
+                _collect_ld_image(node.get("image"))
+            graph = node.get("@graph")
+            if isinstance(graph, list):
+                for item in graph:
+                    _walk_ld(item)
+        elif isinstance(node, list):
+            for item in node:
+                _walk_ld(item)
+
+    if "application/ld+json" in html_content.lower():
+        script_blocks = re.findall(
+            r"""<script[^>]*type=["']application/ld\+json["'][^>]*>(.*?)</script>""",
+            html_content,
+            re.DOTALL | re.IGNORECASE,
+        )
+        for block in script_blocks:
+            block_clean = block.strip()
+            if not block_clean:
+                continue
+            try:
+                data = json.loads(block_clean)
+            except Exception:
+                continue
+            _walk_ld(data)
+
+    for raw_candidate in candidates:
+        cleaned = html.unescape(raw_candidate).strip()
+        if not cleaned:
+            continue
+        resolved = urllib.parse.urljoin(base_url, cleaned)
+        if resolved and len(resolved) <= MAX_URL_CHARS and _ist_oeffentliche_anzeige_url(resolved):
+            return resolved
+    return None
+
+
+def _extract_meta_tags(html_content: str) -> dict[str, str]:
+    """Extrahiert OpenGraph- und Produkt-Meta-Tags unabhaengig von der Attributreihenfolge."""
+    meta: dict[str, str] = {}
+    for tag in re.findall(r"""<meta\b(?:[^>"']+|"[^"]*"|'[^']*')*>""", html_content, flags=re.IGNORECASE):
+        key_match = re.search(
+            r"""(?<![\w-])(?:property|name)\s*=\s*(?:"([^"]+)"|'([^']+)')""",
+            tag,
+            flags=re.IGNORECASE,
+        )
+        val_match = re.search(
+            r"""(?<![\w-])content\s*=\s*(?:"([^"]*)"|'([^']*)')""",
+            tag,
+            flags=re.IGNORECASE,
+        )
+        if not key_match or not val_match:
+            continue
+        raw_key = key_match.group(1) if key_match.group(1) is not None else key_match.group(2)
+        raw_val = val_match.group(1) if val_match.group(1) is not None else val_match.group(2)
+        key = (raw_key or "").strip().lower()
+        if key and key not in meta:
+            meta[key] = raw_val
+    return meta
+
+
 def _extract_json_ld_and_meta(html_content: str) -> str:
-    """Liest strukturierte Daten (<script type="application/ld+json">) vor der Bereinigung aus."""
-    if "application/ld+json" not in html_content:
-        return ""
-
-    script_blocks = re.findall(
-        r"""<script[^>]*type=["']application/ld\+json["'][^>]*>(.*?)</script>""",
-        html_content,
-        re.DOTALL | re.IGNORECASE,
-    )
-    if not script_blocks:
-        return ""
-
+    """Liest strukturierte Daten (JSON-LD und als Fallback OpenGraph/Meta) vor der Bereinigung aus."""
     structured_items: list[str] = []
+    has_json_ld_price = False
+
+    def _clean_text(raw: Any, limit: int) -> str:
+        if raw is None:
+            return ""
+        stripped = re.sub(r"<[^>]+>", " ", str(raw))
+        return re.sub(r"\s+", " ", html.unescape(stripped)).strip()[:limit]
 
     def _parse_entity(entity: dict[str, Any]) -> None:
+        nonlocal has_json_ld_price
         if not isinstance(entity, dict):
             return
         etype = entity.get("@type")
@@ -466,9 +605,17 @@ def _extract_json_ld_and_meta(html_content: str) -> str:
         if name:
             label = f"{etype}: " if etype else ""
             lines.append(f"**{label}{html.unescape(str(name)).strip()}**")
+
+        brand = entity.get("brand")
+        brand_raw = brand.get("name") if isinstance(brand, dict) else (brand if isinstance(brand, str) else "")
+        brand_clean = html.unescape(str(brand_raw or "")).strip()
+        if brand_clean:
+            lines.append(f"- Marke: {brand_clean[:120]}")
+
         if desc and len(str(desc).strip()) > 10:
-            clean_desc = re.sub(r"\s+", " ", html.unescape(str(desc))).strip()
-            lines.append(f"- Beschreibung: {clean_desc[:300]}")
+            clean_desc = _clean_text(desc, 300)
+            if clean_desc:
+                lines.append(f"- Beschreibung: {clean_desc}")
 
         rating = entity.get("aggregateRating")
         if isinstance(rating, dict):
@@ -479,16 +626,67 @@ def _extract_json_ld_and_meta(html_content: str) -> str:
                 lines.append(f"- Wertung: {val}/{best}" + (f" ({count} Bewertungen)" if count else ""))
 
         offers = entity.get("offers")
-        if isinstance(offers, dict):
-            price = offers.get("price")
-            curr = offers.get("priceCurrency", "")
-            if price:
-                lines.append(f"- Preis: {price} {curr}".strip())
-        elif isinstance(offers, list) and offers and isinstance(offers[0], dict):
-            price = offers[0].get("price")
-            curr = offers[0].get("priceCurrency", "")
-            if price:
-                lines.append(f"- Preis: {price} {curr}".strip())
+        offer_list = [offers] if isinstance(offers, dict) else (offers[:8] if isinstance(offers, list) else [])
+        for offer in offer_list:
+            if isinstance(offer, dict):
+                formatted_offer = _format_offer(offer)
+                if formatted_offer:
+                    if formatted_offer.startswith("- Preis:"):
+                        has_json_ld_price = True
+                    lines.append(formatted_offer)
+
+        item_list = entity.get("itemListElement")
+        if isinstance(item_list, list):
+            for entry in item_list[:15]:
+                if isinstance(entry, dict):
+                    inner = entry.get("item")
+                    if isinstance(inner, dict):
+                        ename = entry.get("name") or inner.get("name") or inner.get("headline") or inner.get("title")
+                        eurl = entry.get("url") or inner.get("url")
+                        eoffers = inner.get("offers")
+                    else:
+                        ename = entry.get("name") or entry.get("headline") or entry.get("title")
+                        eurl = entry.get("url") or (inner if isinstance(inner, str) else None)
+                        eoffers = entry.get("offers")
+                    pos = entry.get("position")
+                elif isinstance(entry, str):
+                    ename, eurl, eoffers, pos = entry, None, None, None
+                else:
+                    continue
+                clean_ename = _clean_text(ename, 160)
+                if not clean_ename:
+                    continue
+                prefix = f"{pos}. " if pos is not None else ""
+                parts = [f"- {prefix}{clean_ename}"]
+                first_offer = eoffers if isinstance(eoffers, dict) else (
+                    eoffers[0] if isinstance(eoffers, list) and eoffers and isinstance(eoffers[0], dict) else None
+                )
+                if first_offer is not None:
+                    offer_txt = _format_offer(first_offer)
+                    if offer_txt:
+                        if offer_txt.startswith("- Preis:"):
+                            has_json_ld_price = True
+                        parts.append(offer_txt.removeprefix("- "))
+                if isinstance(eurl, str) and eurl.strip():
+                    parts.append(eurl.strip()[:240])
+                lines.append(" | ".join(parts))
+
+        main_entity = entity.get("mainEntity")
+        faq_items = [main_entity] if isinstance(main_entity, dict) else (main_entity if isinstance(main_entity, list) else [])
+        faq_count = 0
+        for q_entry in faq_items:
+            if faq_count >= 8:
+                break
+            if not isinstance(q_entry, dict):
+                continue
+            q_text = _clean_text(q_entry.get("name") or q_entry.get("text"), 200)
+            ans = q_entry.get("acceptedAnswer")
+            if isinstance(ans, list) and ans:
+                ans = ans[0]
+            a_text = _clean_text(ans.get("text") or ans.get("name"), 300) if isinstance(ans, dict) else ""
+            if q_text and a_text:
+                lines.append(f"- Frage: {q_text} -> Antwort: {a_text}")
+                faq_count += 1
 
         props = entity.get("additionalProperty")
         if isinstance(props, list):
@@ -501,23 +699,53 @@ def _extract_json_ld_and_meta(html_content: str) -> str:
         if lines:
             structured_items.append("\n".join(lines))
 
-    for block in script_blocks:
-        block_clean = block.strip()
-        if not block_clean:
-            continue
-        try:
-            data = json.loads(block_clean)
-        except Exception:
-            continue
-        if isinstance(data, list):
-            for item in data:
-                _parse_entity(item)
-        elif isinstance(data, dict):
-            if "@graph" in data and isinstance(data["@graph"], list):
-                for item in data["@graph"]:
+    if "application/ld+json" in html_content.lower():
+        script_blocks = re.findall(
+            r"""<script[^>]*type=["']application/ld\+json["'][^>]*>(.*?)</script>""",
+            html_content,
+            re.DOTALL | re.IGNORECASE,
+        )
+        for block in script_blocks:
+            block_clean = block.strip()
+            if not block_clean:
+                continue
+            try:
+                data = json.loads(block_clean)
+            except Exception:
+                continue
+            if isinstance(data, list):
+                for item in data:
                     _parse_entity(item)
-            else:
-                _parse_entity(data)
+            elif isinstance(data, dict):
+                if "@graph" in data and isinstance(data["@graph"], list):
+                    for item in data["@graph"]:
+                        _parse_entity(item)
+                else:
+                    _parse_entity(data)
+
+    if not structured_items or not has_json_ld_price:
+        meta = _extract_meta_tags(html_content)
+        og_title = _clean_text(meta.get("og:title"), 200)
+        og_desc = _clean_text(meta.get("og:description"), 300)
+        price_amt = _clean_text(meta.get("product:price:amount") or meta.get("og:price:amount"), 40)
+        price_cur = _clean_text(meta.get("product:price:currency") or meta.get("og:price:currency"), 16)
+        if not structured_items:
+            if price_amt or og_desc:
+                meta_lines: list[str] = []
+                if og_title:
+                    meta_lines.append(f"**{og_title}**")
+                if og_desc:
+                    meta_lines.append(f"- Beschreibung: {og_desc}")
+                if price_amt:
+                    meta_lines.append(f"- Preis: {price_amt} {price_cur}".strip())
+                if meta_lines:
+                    structured_items.append("\n".join(meta_lines))
+        elif price_amt:
+            meta_lines = []
+            if og_title:
+                meta_lines.append(f"**{og_title}**")
+            meta_lines.append(f"- Preis: {price_amt} {price_cur}".strip())
+            structured_items.append("\n".join(meta_lines))
 
     if not structured_items:
         return ""
@@ -933,12 +1161,17 @@ def scrape_url(url: str, max_chars: int = 3500, deep: bool = False) -> dict:
 
         clean_body = html_to_clean_text(raw_text, max_len=effective_max)
         full_content = (json_ld_header + clean_body).strip()[:effective_max]
+        img = _extract_page_image(raw_text, current_url)
 
-        return {
+        result: dict[str, Any] = {
             "title": redact_sensitive_text(title)[:MAX_TITLE_CHARS],
             "url": current_url[:MAX_URL_CHARS],
             "content": redact_sensitive_text(full_content),
         }
+        if img:
+            _merke_bild_url(img)
+            result["image"] = img
+        return result
     except Exception as exc:
         logger.info("Scrape URL fehlgeschlagen url=%s error=%s", clean_url, exc)
         return {"error": str(exc), "url": clean_url}
@@ -1223,16 +1456,96 @@ def is_configured() -> bool:
         return False
 
 
-def _merke_bild_url(url: str) -> None:
-    if not url or not _ist_oeffentliche_anzeige_url(url):
+def _bild_allow_redis_key(clean_url: str) -> str:
+    return f"msm:suchbild:allow:{hashlib.sha256(clean_url.encode('utf-8')).hexdigest()}"
+
+
+def _bild_data_redis_key(clean_url: str) -> str:
+    return f"msm:suchbild:data:{hashlib.sha256(clean_url.encode('utf-8')).hexdigest()}"
+
+
+_ERLAUBTE_BILD_MIMES = frozenset((*_BILD_TYPEN.keys(), "image/avif"))
+
+
+def _cache_such_bild_lokal(clean_url: str, data: bytes, media_type: str) -> None:
+    with _bild_lock:
+        _bild_daten_cache[clean_url] = (time.monotonic() + 900.0, data, media_type)
+        if len(_bild_daten_cache) > _BILD_CACHE_MAX:
+            aelteste = sorted(_bild_daten_cache.items(), key=lambda kv: kv[1][0])[:16]
+            for k, _ in aelteste:
+                _bild_daten_cache.pop(k, None)
+
+
+def _hole_such_bild_aus_redis(clean_url: str) -> tuple[bytes, str] | None:
+    client = _redis_bild_client()
+    if client is None:
+        return None
+    try:
+        raw = client.get(_bild_data_redis_key(clean_url))
+        if not isinstance(raw, str) or not raw:
+            return None
+        parsed = json.loads(raw)
+        if not isinstance(parsed, dict):
+            return None
+        mime = parsed.get("mime")
+        b64 = parsed.get("b64")
+        if mime not in _ERLAUBTE_BILD_MIMES or not isinstance(b64, str) or not b64:
+            return None
+        data = base64.b64decode(b64, validate=True)
+        if not data or len(data) > _BILD_MAX_BYTES:
+            return None
+        return data, mime
+    except Exception:
+        return None
+
+
+def _schreibe_such_bild_nach_redis(clean_url: str, data: bytes, media_type: str) -> None:
+    if len(data) > _BILD_MAX_BYTES or media_type not in _ERLAUBTE_BILD_MIMES:
         return
+    client = _redis_bild_client()
+    if client is None:
+        return
+    try:
+        payload = json.dumps(
+            {"mime": media_type, "b64": base64.b64encode(data).decode("ascii")},
+            separators=(",", ":"),
+        )
+        client.setex(_bild_data_redis_key(clean_url), 900, payload)
+    except Exception:
+        pass
+
+
+def _merke_bild_url_lokal(clean_url: str) -> None:
     jetzt = time.monotonic()
     with _bild_lock:
-        _bild_urls[url] = (jetzt + 900.0, url)
+        _bild_urls[clean_url] = (jetzt + 900.0, clean_url)
         if len(_bild_urls) > 256:
             aelteste = sorted(_bild_urls.items(), key=lambda kv: kv[1][0])[:64]
             for k, _ in aelteste:
                 _bild_urls.pop(k, None)
+
+
+def _redis_bild_client():
+    """Liefert bei aktivem Redis-Backplane den Sync-Client für gemeinsame Bildfreigaben."""
+    try:
+        from services import redis_backplane
+
+        return redis_backplane.get_sync_redis()
+    except Exception:
+        return None
+
+
+def _merke_bild_url(url: str) -> None:
+    clean = (url or "").strip()
+    if not clean or not _ist_oeffentliche_anzeige_url(clean):
+        return
+    _merke_bild_url_lokal(clean)
+    client = _redis_bild_client()
+    if client is not None:
+        try:
+            client.setex(_bild_allow_redis_key(clean), 900, "1")
+        except Exception:
+            pass
 
 
 def _such_bild_vorwaermen(url: str) -> None:
@@ -1257,20 +1570,43 @@ def _such_bild_vorwaermen(url: str) -> None:
     threading.Thread(target=_lauf, name="suchbild-vorwaerm", daemon=True).start()
 
 
-def hole_such_bild(url: str) -> tuple[bytes, str] | None:
-    """Lädt ein bereits durch eine Suche oder ein Wissens-Panel freigegebenes Bild über den Server-Proxy."""
+def hole_such_bild(url: str, *, require_allowlist: bool = True) -> tuple[bytes, str] | None:
+    """Lädt ein Bild über den Server-Proxy; standardmäßig nur nach Such-/Panel-Freigabe."""
     clean = (url or "").strip()
     if not clean or len(clean) > MAX_URL_CHARS or not _is_safe_public_url(clean):
         return None
     jetzt = time.monotonic()
     wartender: threading.Event | None = None
     eigener_event: threading.Event | None = None
+    if require_allowlist:
+        with _bild_lock:
+            erlaubt = _bild_urls.get(clean)
+        lokal_erlaubt = bool(erlaubt and erlaubt[0] > jetzt)
+        if not lokal_erlaubt:
+            redis_erlaubt = False
+            client = _redis_bild_client()
+            if client is not None:
+                try:
+                    redis_erlaubt = bool(client.exists(_bild_allow_redis_key(clean)))
+                except Exception:
+                    redis_erlaubt = False
+            if not redis_erlaubt:
+                return None
+            _merke_bild_url_lokal(clean)
+
     with _bild_lock:
-        erlaubt = _bild_urls.get(clean)
-        if not erlaubt or erlaubt[0] <= jetzt:
-            return None
         cached = _bild_daten_cache.get(clean)
         if cached and cached[0] > jetzt:
+            return cached[1], cached[2]
+
+    redis_treffer = _hole_such_bild_aus_redis(clean)
+    if redis_treffer is not None:
+        _cache_such_bild_lokal(clean, redis_treffer[0], redis_treffer[1])
+        return redis_treffer
+
+    with _bild_lock:
+        cached = _bild_daten_cache.get(clean)
+        if cached and cached[0] > time.monotonic():
             return cached[1], cached[2]
         wartender = _bild_inflight.get(clean)
         if wartender is None:
@@ -1298,7 +1634,7 @@ def hole_such_bild(url: str) -> tuple[bytes, str] | None:
                 current_url,
                 headers={
                     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-                    "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+                    "Accept": "image/webp,image/png,image/jpeg,image/avif,image/*;q=0.8",
                 },
             )
             if getattr(resp, "is_redirect", False):
@@ -1316,14 +1652,23 @@ def hole_such_bild(url: str) -> tuple[bytes, str] | None:
             if data.startswith(magic):
                 media_type = mime
                 break
+        if not media_type and len(data) >= 12 and data[4:8] == b"ftyp":
+            box_size = int.from_bytes(data[0:4], "big")
+            effective_size = len(data) if box_size == 0 else box_size
+            if effective_size >= 12:
+                box_end = min(len(data), effective_size, 128)
+                major_brand = data[8:12]
+                compatible_brands = (
+                    data[pos : pos + 4] for pos in range(16, box_end - 3, 4)
+                )
+                if major_brand in (b"avif", b"avis") or any(
+                    brand in (b"avif", b"avis") for brand in compatible_brands
+                ):
+                    media_type = "image/avif"
         if not media_type:
             return None
-        with _bild_lock:
-            _bild_daten_cache[clean] = (time.monotonic() + 900.0, data, media_type)
-            if len(_bild_daten_cache) > _BILD_CACHE_MAX:
-                aelteste = sorted(_bild_daten_cache.items(), key=lambda kv: kv[1][0])[:16]
-                for k, _ in aelteste:
-                    _bild_daten_cache.pop(k, None)
+        _cache_such_bild_lokal(clean, data, media_type)
+        _schreibe_such_bild_nach_redis(clean, data, media_type)
         return data, media_type
     except Exception:
         return None
@@ -2188,7 +2533,7 @@ def _bild_felder_brave(entry: dict) -> dict:
 def _bild_felder_searxng(entry: dict) -> dict:
     """Dieselben Felder aus einem SearXNG-Bildtreffer."""
     felder: dict = {}
-    vorschau = str(entry.get("thumbnail") or entry.get("img_src") or "").strip()
+    vorschau = str(entry.get("thumbnail_src") or entry.get("thumbnail") or entry.get("img_src") or "").strip()
     original = str(entry.get("img_src") or "").strip()
     if vorschau and len(vorschau) <= MAX_URL_CHARS and _ist_oeffentliche_anzeige_url(vorschau):
         felder["bild"] = vorschau
@@ -2292,6 +2637,14 @@ def _brave_infobox_parsen(raw_boxes: object) -> dict | None:
     return None
 
 
+_BRAVE_FRESHNESS: dict[str, str] = {
+    "day": "pd",
+    "week": "pw",
+    "month": "pm",
+    "year": "py",
+}
+
+
 def _brave_kategorie_treffer(
     query: str,
     *,
@@ -2301,6 +2654,7 @@ def _brave_kategorie_treffer(
     sicher: bool = False,
     sprache: str | None = None,
     kategorie: str | None = None,
+    zeitraum: str | None = None,
     korrekturen_out: list[str] | None = None,
     antworten_out: list[str] | None = None,
     infobox_out: list[dict] | None = None,
@@ -2324,6 +2678,10 @@ def _brave_kategorie_treffer(
     }
     if seite > 1:
         params["offset"] = min(seite - 1, 9)
+    if zeitraum:
+        mapped_freshness = _BRAVE_FRESHNESS.get(zeitraum)
+        if mapped_freshness:
+            params["freshness"] = mapped_freshness
     country, search_lang = _brave_region_params(sprache)
     if search_lang:
         params["search_lang"] = search_lang
@@ -2551,16 +2909,17 @@ def _searxng_ergebnis_berechnen(
     kategorie: str | None = None,
     zeitraum: str | None = None,
     s_url: str | None = None,
+    nur_searxng: bool = False,
 ) -> dict:
     """Treffer, Vorschläge, Infobox und Direktantworten von Maunting Search.
 
-    Fragt das konfigurierte SearXNG und (sofern Server-Schlüssel gesetzt und
-    1 <= seite <= 10 gemäß Brave-Offset-API) parallel die Brave Search API ab.
-    Bei gesetztem Brave-Schlüssel führt Brave das Ranking, ergänzt durch alle
-    eindeutigen SearXNG-Treffer ohne Verlust.
+    Fragt das konfigurierte SearXNG und (sofern Server-Schlüssel gesetzt,
+    ``nur_searxng`` aus und 1 <= seite <= 10 gemäß Brave-Offset-API) parallel die
+    Brave Search API ab. Bei gesetztem Brave-Schlüssel führt Brave das Ranking,
+    ergänzt durch alle eindeutigen SearXNG-Treffer ohne Verlust.
     """
     target_url = s_url if s_url is not None else searxng_url()
-    apis_erlaubt = _apis_aktiv_fuer_instanz(target_url)
+    apis_erlaubt = False if nur_searxng else _apis_aktiv_fuer_instanz(target_url)
     brave_key = api_key() if apis_erlaubt else None
 
     if not target_url and not brave_key:
@@ -2621,7 +2980,7 @@ def _searxng_ergebnis_berechnen(
                     if kategorie == "images":
                         hit.update(_bild_felder_searxng(r))
                     else:
-                        img = str(r.get("thumbnail") or r.get("img_src") or "")
+                        img = str(r.get("thumbnail_src") or r.get("thumbnail") or r.get("img_src") or "").strip()
                         if img and len(img) <= MAX_URL_CHARS and _ist_oeffentliche_anzeige_url(img):
                             hit["bild"] = img
                             _merke_bild_url(img)
@@ -2673,6 +3032,7 @@ def _searxng_ergebnis_berechnen(
                 sicher=sicher,
                 sprache=sprache,
                 kategorie=kategorie,
+                zeitraum=zeitraum,
                 korrekturen_out=brave_korrekturen,
                 antworten_out=brave_antworten,
                 infobox_out=brave_infoboxes,
@@ -2763,6 +3123,7 @@ def searxng_ergebnis(
     zeitraum: str | None = None,
     s_url: str | None = None,
     cache_scope: str | None = None,
+    nur_searxng: bool = False,
 ) -> dict:
     """Treffer, Vorschläge, Infobox und Antworten; optional kurz zwischengespeichert.
 
@@ -2780,6 +3141,7 @@ def searxng_ergebnis(
             kategorie=kategorie,
             zeitraum=zeitraum,
             s_url=s_url,
+            nur_searxng=nur_searxng,
         )
 
     if not cache_scope:
@@ -2793,6 +3155,7 @@ def searxng_ergebnis(
         sprache or "",
         bool(sicher),
         zeitraum or "",
+        bool(nur_searxng),
     )
     ttl = _BROWSER_CACHE_TTL.get(kategorie or "general", _BROWSER_CACHE_TTL["general"])
     gefunden, wert = _cache_abrufen(schluessel, ttl, _lauf)
@@ -2948,6 +3311,7 @@ def search(
     seite: int = 1,
     sicher: bool = False,
     sprache: str | None = None,
+    zeitraum: str | None = None,
     cache_scope: str | None = None,
 ) -> list[dict]:
     """Fuehrt eine Websuche ueber Maunting Search (SearXNG + Brave 1:1 parallel, genau einmal je Engine) aus."""
@@ -2975,7 +3339,11 @@ def search(
                 }]
         raise WebSearchUnavailable("AI_WEB_SEARCH_NOT_CONFIGURED")
 
-    cache_key = (cache_scope, safe_query.casefold(), limit, page, bool(sicher), sprache or "") if cache_scope else None
+    cache_key = (
+        (cache_scope, safe_query.casefold(), limit, page, bool(sicher), sprache or "", zeitraum or "")
+        if cache_scope
+        else None
+    )
 
     def _lauf() -> list[dict]:
         ergebnis = _searxng_ergebnis_berechnen(
@@ -2984,6 +3352,7 @@ def search(
             seite=page,
             sicher=sicher,
             sprache=sprache,
+            zeitraum=zeitraum,
             s_url=s_url,
         )
         hits = list(ergebnis.get("treffer") or [])

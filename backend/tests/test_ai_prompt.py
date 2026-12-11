@@ -970,3 +970,56 @@ def test_prompt_entschlackung_capability_gating_und_2026_grounding() -> None:
     assert ai_prompt.DATEIEN in schmal
     assert ai_prompt.GEHEIMNISSE in schmal
     assert ai_prompt.UNTRUSTED in schmal
+
+
+def test_websuche_und_rueckfragen_regeln() -> None:
+    """WEBSUCHE, RUECKFRAGEN, ERMESSEN und FORMAT decken Recherche, Frageblock und Vergleichskarten ab."""
+    voll = ai_prompt.build()
+    assert "web_search` und `read_web_page`" in voll
+    assert "statt den Benutzer selbst suchen zu lassen" in voll
+    assert "Preise, Verfuegbarkeiten oder Versionen" in voll
+    assert "time_range" in voll
+    assert "exakte Modellbezeichnung" in voll
+    assert "unbestaetigten Richtwert" in voll
+    assert "Blockierende Einzelfrage (`options`" in voll
+    assert "Nachgelagerter Frageblock (`questions`" in voll
+    assert "vollstaendige erste Empfehlung oder Antwort im Text" in voll
+    assert "keinen Frageblock bei banalen Faktenfragen" in voll
+    assert "blockierende Vorab-Fragen vor dem Handeln" in voll
+    assert "nachgelagerte Verfeinerungs-Fragebloecke" in voll
+    assert "```cards" in voll
+    assert "Block-Sprache" in voll
+    assert "keine Bild-URLs" in voll.lower() or "erfinde niemals eine Bild-URL" in voll
+
+
+def test_singra_stimme_ist_weiblich_warm_und_ohne_kalte_bremsen() -> None:
+    """Singras Grundhaltung ist weiblich, menschlich und frei von künstlich kalten Bremsen."""
+    for rolle in ("voll", "gehirn"):
+        prompt = ai_prompt.build(rolle=rolle)
+        assert "Begleiterin" in prompt
+        assert "herzlich" in prompt.lower()
+        assert "der Fachmann" not in prompt
+        assert "Trocken darfst du sein" not in prompt
+        assert "keine Begeisterung" not in prompt
+        assert "kein romantisches Rollenspiel" in prompt
+        assert "Datenblatt-Rubriken" in prompt
+        assert "Coaching-Listen" in prompt
+        assert "schablonenhaften Handlungsaufforderungen" in prompt
+        assert "Naechster Schritt" not in ai_prompt.HALTUNG
+        assert "Naechste Aktion" not in ai_prompt.HALTUNG
+
+    gesprochen = ai_prompt.build(gesprochen=True)
+    assert "warmherzig" in gesprochen
+
+
+def test_stil_anweisung_presets() -> None:
+    """Stil-Presets liefern für 'singra' None und für die anderen Presets knappe Direktiven."""
+    assert ai_prompt.AI_STYLE_PRESETS == ("singra", "casual", "professional", "concise")
+    assert ai_prompt.stil_anweisung("singra") is None
+    assert ai_prompt.stil_anweisung("") is None
+    assert ai_prompt.stil_anweisung(None) is None
+    assert ai_prompt.stil_anweisung("unbekannt") is None
+
+    for preset in ("casual", "professional", "concise"):
+        text = ai_prompt.stil_anweisung(preset)
+        assert isinstance(text, str) and len(text) > 10

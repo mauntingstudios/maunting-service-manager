@@ -683,7 +683,7 @@ def _gueltige_spekulative_argumente(call) -> bool:
     if call.name == "search_memory":
         return set(argumente) == {"query"} and isinstance(argumente.get("query"), str) and bool(argumente["query"].strip())
     if call.name == "web_search":
-        if set(argumente) - {"query", "count", "page", "server_id"}:
+        if set(argumente) - {"query", "count", "page", "time_range", "server_id"}:
             return False
         if not isinstance(argumente.get("query"), str) or not argumente["query"].strip():
             return False
@@ -692,6 +692,12 @@ def _gueltige_spekulative_argumente(call) -> bool:
             return False
         page = argumente.get("page", 1)
         if isinstance(page, bool) or not isinstance(page, int) or not 1 <= page <= 1000:
+            return False
+        time_range = argumente.get("time_range")
+        if time_range is not None and (
+            not isinstance(time_range, str)
+            or time_range not in {"day", "week", "month", "year"}
+        ):
             return False
         server_id = argumente.get("server_id")
         return server_id is None or (isinstance(server_id, int) and not isinstance(server_id, bool) and server_id > 0)

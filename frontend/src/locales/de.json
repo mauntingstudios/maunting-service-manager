@@ -964,6 +964,7 @@
       "description": "Gedächtnis und Einstellungen von Singra.",
       "tabMemory": "Gedächtnis",
       "tabSkills": "Persönliche Skills",
+      "tabPersonalization": "Stil & Hinweise",
       "devicesTitle": "Geräte koppeln",
       "devicesDescription": "Code zum Verbinden von Desktop- und Mobil-Apps.",
       "devicesApiAddress": "Diese Adresse in der App eintragen",
@@ -2575,7 +2576,56 @@
     "question": {
       "title": "Rückfrage von Singra",
       "freeText": "Oder schreib einfach etwas anderes ins Eingabefeld.",
-      "answered": "Beantwortet."
+      "answered": "Beantwortet.",
+      "submitBlock": "Auswahl absenden",
+      "freeTextPlaceholder": "Optionaler Zusatz oder eigener Hinweis …",
+      "optionalNote": "Zusatz",
+      "multiHint": "Mehrfachauswahl möglich",
+      "progress": "{{answered}} / {{total}} gewählt",
+      "addNote": "Eigener Hinweis"
+    },
+    "personalization": {
+      "title": "Stil und eigene Hinweise",
+      "description": "Lege fest, wie Singra mit dir spricht und worauf sie bei Antworten achten soll.",
+      "styleLabel": "Gesprächston",
+      "defaultBadge": "Standard",
+      "presets": {
+        "singra": {
+          "title": "Singra",
+          "description": "Warm, aufmerksam und direkt, so wie Singra standardmäßig antwortet."
+        },
+        "casual": {
+          "title": "Locker",
+          "description": "Entspannt und ungezwungen, mit weniger Drumherum."
+        },
+        "professional": {
+          "title": "Sachlich",
+          "description": "Ruhig, geordnet und ohne verspielten Unterton."
+        },
+        "concise": {
+          "title": "Kompakt",
+          "description": "Knapp und faktenorientiert, ohne Ausschmückung."
+        }
+      },
+      "instructionsLabel": "Eigene Hinweise",
+      "instructionsPlaceholder": "Zum Beispiel: Halte Code-Beispiele kurz oder erkläre Fachbegriffe knapp.",
+      "charCount": "{{count}} / {{max}}",
+      "tooLongError": "Bitte bleib bei höchstens {{max}} Zeichen.",
+      "memoryHint": "Fakten über dich und deine Server merkt sich Singra weiterhin separat im Gedächtnis.",
+      "save": "Speichern",
+      "saving": "Speichert …",
+      "reset": "Auf Standard zurücksetzen",
+      "saved": "Stilvorgaben gespeichert.",
+      "resetSaved": "Auf Singra-Standard zurückgesetzt.",
+      "loadError": "Stilvorgaben konnten nicht geladen werden.",
+      "saveError": "Stilvorgaben konnten nicht gespeichert werden.",
+      "retry": "Erneut laden"
+    },
+    "comparison": {
+      "loading": "Vergleich wird aufgebaut …",
+      "openSource": "Quelle öffnen",
+      "prosLabel": "Vorteile",
+      "consLabel": "Nachteile"
     },
     "notice": {
       "completed": "Die KI ist mit deinem Auftrag fertig.",

@@ -138,14 +138,24 @@ engines:
     shortcut: bri
     categories: [images]
     weight: 2.0
-    disabled: false
+    disabled: true
 
   - name: google images
     engine: google_images
     shortcut: goi
     categories: [images]
     weight: 1.8
-    disabled: false
+    disabled: true
+
+  - name: startpage images
+    engine: startpage
+    categories: [images]
+    disabled: true
+
+  - name: pexels
+    engine: pexels
+    categories: [images]
+    disabled: true
 
   - name: unsplash
     engine: unsplash

@@ -50,7 +50,7 @@
 10. [Web Research & SearXNG Search Synthesis](#10-web-research--searxng-search-synthesis)
     - 10.1 [Architecture & Self-Hosted Meta-Search](#101-architecture--self-hosted-meta-search)
     - 10.2 [Query Reformulation & Co-Reference Resolution](#102-query-reformulation--co-reference-resolution)
-    - 10.3 [In-Memory Scraping & Inline Citation Attribution](#103-in-memory-scraping--inline-citation-attribution)
+    - 10.3 [Autonomous Multi-Step Research, Scraping & Citation Attribution](#103-autonomous-multi-step-research-scraping--citation-attribution)
     - 10.4 [Ephemeral Zero-Retention Privacy](#104-ephemeral-zero-retention-privacy)
 11. [Singra Projects & Autonomous Agentic Development](#11-singra-projects--autonomous-agentic-development)
     - 11.1 [Virtual Filesystem & In-Browser Preview Bundler](#111-virtual-filesystem--in-browser-preview-bundler)
@@ -562,8 +562,8 @@ Singra interfaces with MapLibre GL, Copernicus Sentinel-2, Open-Meteo, and TomTo
 
 | Tool Name | Type | RBAC Permission | Primary Parameters | Purpose & Rationale |
 |---|---|---|---|---|
-| `web_search` | Global Read | `ai.web_search.use` | `query`, `count` | Queries privacy-respecting SearXNG sidecar meta-search instances. Prevents leaking panel search habits to public search monopolies. |
-| `read_web_page` | Global Read | `ai.web_search.use` | `url`, `max_chars` | Fetches and extracts sanitized markdown reader text from a target webpage. **SSRF Guard:** Strictly prohibits requests to private/internal IP ranges (`127.0.0.1`, `10.0.0.0/8`, `192.168.0.0/16`, `169.254.0.0/16`) and local loopback adapters. |
+| `web_search` | Global Read | `ai.web_search.use` | `query`, `count`, `page`, `time_range` | Queries privacy-respecting SearXNG meta-search and Brave Search (optional `day`/`week`/`month`/`year` time filter). Prevents leaking panel search habits to public search monopolies. |
+| `read_web_page` | Global Read | `ai.web_search.use` | `url`, `deep` | Fetches and extracts sanitized markdown reader text from a target webpage (including JSON-LD, OpenGraph metadata, and optional `image` preview URL). **SSRF Guard:** Strictly prohibits requests to private/internal IP ranges (`127.0.0.1`, `10.0.0.0/8`, `192.168.0.0/16`, `169.254.0.0/16`) and local loopback adapters. |
 
 #### 7.6.13 Long-Term Memory & User Skills (6 Tools)
 
@@ -629,7 +629,7 @@ Operates through the Maunting Smart System (MSS) desktop companion app running o
 | `read_docs` | Global Read | *None* | `doc_path` | Reads technical documentation pages directly from the repository docs corpus. |
 | `search_chat_attachments` | Global Read | *None* | `query`, `mime_type` | Locates files uploaded into the conversation (screenshots, crash logs, blueprints). |
 | `read_chat_attachment` | Global Read | *None* | `attachment_id` | Extracts text or parses image data from an attachment for multimodal inspection. |
-| `ask_user` | Global Read | *None* | `question`, `options` | Explicitly requests clarification or multi-choice input when instructions are ambiguous. |
+| `ask_user` | Global Read | *None* | `question`, `options`, `questions`, `allow_free_text` | Requests either a single blocking clarification (`options`) or a post-answer dynamic 2–4 question refinement block (`questions` with optional free text). |
 
 ---
 
@@ -702,9 +702,12 @@ Multi-turn conversational queries are analyzed by `UMSCHREIBEN_SYSTEM`:
 - Decomposes multi-part questions into up to 3 standalone search queries (`suchanfragen`).
 - Detects topic switches (`themenwechsel: true/false`), clearing stale search contexts when the topic changes.
 
-### 10.3 In-Memory Scraping & Inline Citation Attribution
-- Deep scraping of up to 2 target web pages (`SEITEN_MAX = 2`) when search snippets provide insufficient detail.
-- Wikipedia knowledge graph parsing (up to 20,000 chars wikitext, infobox extraction).
+### 10.3 Autonomous Multi-Step Research, Scraping & Citation Attribution
+- Singra conducts multi-step research independently with `web_search` and `read_web_page` across games, software, hardware, products, and general topics; when a target page returns an error or 403 block, `read_web_page` returns an explicit fallback hint so Singra pivots to alternative hits or narrower queries instead of asking the user to search manually.
+- `scrape_url` performs a single fallback request with the client User-Agent on HTTP 403 while preserving SSRF redirect protection; `_extract_json_ld_and_meta` parses JSON-LD (`brand`, `Offer`/`AggregateOffer`, `ItemList`, `FAQPage`) and OpenGraph/product meta tags, while `_extract_page_image` extracts a public page image (`og:image`, `twitter:image`, JSON-LD `image`) and registers it for `/api/browser/suche/bild`.
+- `web_search` supports an optional `time_range` (`day`, `week`, `month`, `year`) mapped to SearXNG `time_range` and Brave `freshness` (`pd`, `pw`, `pm`, `py`). For option comparisons, Singra can render `cards` code blocks (`AiComparisonCards.tsx`) whose preview images load exclusively through `/api/browser/suche/bild`.
+- For Maunting Search summaries (`ai_search_summary_service.py`), `PLANER_SYSTEM` plans follow-up searches, full-text/deep-dive reads, and contextual `vorschlaege` without fixed word lists, while parallel map-condensation keeps all `[1..N]` sources addressable beyond `DIREKT_KONTEXT_ZEICHEN`.
+- Wikipedia knowledge graph parsing (up to 20,000 chars wikitext, infobox extraction, language-neutral span resolution).
 - Strict citation attribution: statements derived from search results are attributed with inline numbers (`[1]`, `[2]`).
 - Unverified claims are explicitly designated with "Ohne Quellenbeleg:".
 

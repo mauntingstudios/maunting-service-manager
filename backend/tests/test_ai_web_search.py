@@ -1609,5 +1609,519 @@ def test_scrape_url_403_retry_blocks_ssrf_redirect(
     assert res.get("error") == "invalid_or_private_url"
 
 
+def test_extract_json_ld_and_meta_erweitert() -> None:
+    """Positiv- & Negativtests fuer brand, AggregateOffer, Multi-Offers, ItemList, FAQPage und Meta-Fallback."""
+    html_ld = """
+    <html><head>
+      <script type="application/ld+json">{
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "Product",
+            "name": "Sony WH-1000XM5",
+            "brand": {"@type": "Brand", "name": "Sony"},
+            "offers": {
+              "@type": "AggregateOffer",
+              "lowPrice": "279.00",
+              "highPrice": "349.00",
+              "priceCurrency": "EUR",
+              "offerCount": 12
+            }
+          },
+          {
+            "@type": "Product",
+            "name": "Angebot-Liste",
+            "offers": [
+              {"price": "199", "priceCurrency": "EUR", "availability": "https://schema.org/InStock", "seller": {"name": "ShopA"}},
+              {"price": "205", "priceCurrency": "EUR", "availability": "https://schema.org/OutOfStock", "seller": "ShopB"}
+            ]
+          },
+          {
+            "@type": "ItemList",
+            "name": "Top Kopfhoerer",
+            "itemListElement": [
+              {"@type": "ListItem", "position": 1, "item": {"name": "Modell A", "url": "https://example.org/a", "offers": {"price": "99", "priceCurrency": "EUR"}}},
+              {"@type": "ListItem", "position": 2, "name": "Modell B", "url": "https://example.org/b"}
+            ]
+          },
+          {
+            "@type": "FAQPage",
+            "mainEntity": [
+              {"@type": "Question", "name": "Wie lange haelt der Akku?", "acceptedAnswer": {"@type": "Answer", "text": "<p>Bis zu 30 Stunden.</p>"}}
+            ]
+          }
+        ]
+      }</script>
+    </head><body></body></html>
+    """
+    parsed = ai_web_search_service._extract_json_ld_and_meta(html_ld)
+    assert "- Marke: Sony" in parsed
+    assert "- Preis: 279.00-349.00 EUR (12 Angebote)" in parsed
+    assert "- Preis: 199 EUR (InStock, ShopA)" in parsed
+    assert "- Preis: 205 EUR (OutOfStock, ShopB)" in parsed
+    assert "- 1. Modell A | Preis: 99 EUR | https://example.org/a" in parsed
+    assert "- 2. Modell B | https://example.org/b" in parsed
+    assert "- Frage: Wie lange haelt der Akku? -> Antwort: Bis zu 30 Stunden." in parsed
+
+    # OpenGraph-/Meta-Fallback (auch bei vertauschter Attributreihenfolge)
+    html_meta = """
+    <html><head>
+      <meta content="Gutes Mikrofon &amp; Stativ" property="og:title">
+      <meta property="og:description" content="USB-Kondensatormikrofon fuer Podcasts">
+      <meta content="89.90" property="product:price:amount">
+      <meta property="product:price:currency" content="EUR">
+    </head></html>
+    """
+    meta_out = ai_web_search_service._extract_json_ld_and_meta(html_meta)
+    assert "**Gutes Mikrofon & Stativ**" in meta_out
+    assert "- Beschreibung: USB-Kondensatormikrofon fuer Podcasts" in meta_out
+    assert "- Preis: 89.90 EUR" in meta_out
+
+    # Negativtest: nur og:title ohne Preis oder Beschreibung erzeugt keinen Fallback-Block
+    html_only_title = '<html><head><meta property="og:title" content="Nur Titel"></head></html>'
+    assert ai_web_search_service._extract_json_ld_and_meta(html_only_title) == ""
+
+
+def test_extract_meta_tags_und_format_offer_grenzfaelle() -> None:
+    """Prueft Anfuehrungszeichen, spitze Klammern, leere Spannen und gemischtes JSON-LD+Meta."""
+    meta_html = """
+    <html><head>
+      <meta property="og:title" content="Collector's Edition > Deluxe">
+      <meta property='og:description' content='27" OLED Monitor fuer Gaming'>
+      <meta property="ignored" data-content="falsch" content="richtig">
+      <meta property="empty-val" content="">
+    </head></html>
+    """
+    meta = ai_web_search_service._extract_meta_tags(meta_html)
+    assert meta["og:title"] == "Collector's Edition > Deluxe"
+    assert meta["og:description"] == '27" OLED Monitor fuer Gaming'
+    assert meta["ignored"] == "richtig"
+    assert meta["empty-val"] == ""
+
+    assert (
+        ai_web_search_service._format_offer(
+            {"lowPrice": "", "highPrice": "", "price": "199.00", "priceCurrency": "EUR"}
+        )
+        == "- Preis: 199.00 EUR"
+    )
+    assert (
+        ai_web_search_service._format_offer(
+            {"lowPrice": "", "highPrice": "349", "priceCurrency": "EUR"}
+        )
+        == "- Preis: bis 349 EUR"
+    )
+    assert (
+        ai_web_search_service._format_offer(
+            {"lowPrice": 0, "highPrice": 0, "priceCurrency": "EUR"}
+        )
+        == "- Preis: ab 0 EUR"
+    )
+    assert (
+        ai_web_search_service._format_offer({"price": 0, "priceCurrency": "EUR"})
+        == "- Preis: 0 EUR"
+    )
+    assert (
+        ai_web_search_service._format_offer(
+            {"lowPrice": {}, "highPrice": [], "price": [], "offerCount": {}}
+        )
+        is None
+    )
+
+    # Nicht-Preis-JSON-LD (z. B. Organization) + Produktpreis-Meta-Tag uebernimmt den Preis
+    html_mixed = """
+    <html><head>
+      <script type="APPLICATION/LD+JSON">{"@type": "Organization", "name": "ShopXY"}</script>
+      <meta property="og:title" content="Gaming-Tastatur">
+      <meta property="og:description" content="Nur Teaser ohne Preis">
+      <meta property="product:price:amount" content="149.99">
+      <meta property="product:price:currency" content="EUR">
+    </head></html>
+    """
+    mixed_out = ai_web_search_service._extract_json_ld_and_meta(html_mixed)
+    assert "**Organization: ShopXY**" in mixed_out
+    assert "**Gaming-Tastatur**" in mixed_out
+    assert "- Preis: 149.99 EUR" in mixed_out
+    assert "Nur Teaser ohne Preis" not in mixed_out
+
+    # Hat JSON-LD bereits einen Preis, wird kein doppelter Meta-Preisblock angehaengt
+    html_ld_price = """
+    <html><head>
+      <script type="application/ld+json">{"@type": "Product", "name": "Maus", "offers": {"price": "59.00", "priceCurrency": "EUR"}}</script>
+      <meta property="og:title" content="Maus Meta">
+      <meta property="product:price:amount" content="69.00">
+      <meta property="product:price:currency" content="EUR">
+    </head></html>
+    """
+    ld_price_out = ai_web_search_service._extract_json_ld_and_meta(html_ld_price)
+    assert "- Preis: 59.00 EUR" in ld_price_out
+    assert "69.00" not in ld_price_out
+
+
+def test_execute_read_web_page_liefert_hint_bei_fehler(
+    db: Session, regular_user: User, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Bei blockierter Seite liefert read_web_page einen Ausweich-Hinweis fuer die KI."""
+    _allow_search(db, regular_user)
+    monkeypatch.setattr(ai_web_search_service, "ai_web_search_enabled", lambda: True)
+    monkeypatch.setattr(
+        ai_web_search_service,
+        "scrape_url",
+        lambda *_a, **_kw: {"error": "http_status_403"},
+    )
+
+    res = ai_action_service.execute_read_tool(
+        db,
+        user=regular_user,
+        tool_name="read_web_page",
+        arguments={"url": "https://example.org/gesperrt"},
+    )
+    assert res["success"] is False
+    assert res["error"] == "http_status_403"
+    assert "Weiche auf andere Suchtreffer aus" in res["hint"]
+
+
+@pytest.mark.parametrize(
+    ("time_range", "brave_freshness"),
+    [("day", "pd"), ("week", "pw"), ("month", "pm"), ("year", "py")],
+)
+def test_search_reicht_time_range_an_brave_und_searxng_weiter(
+    monkeypatch: pytest.MonkeyPatch,
+    time_range: str,
+    brave_freshness: str,
+) -> None:
+    """time_range wird sauber auf Brave freshness und SearXNG time_range abgebildet."""
+    gesehene_aufrufe: list[tuple[str, dict]] = []
+
+    class DummyResp:
+        def __init__(self, status_code: int, payload: dict) -> None:
+            self.status_code = status_code
+            self._payload = payload
+
+        def json(self) -> dict:
+            return self._payload
+
+    class DummyClient:
+        def get(self, url: str, params: dict | None = None, headers: dict | None = None):
+            gesehene_aufrufe.append((url, dict(params or {})))
+            if "api.search.brave.com" in url:
+                return DummyResp(
+                    200,
+                    {"web": {"results": [{"title": "Brave Treffer", "url": "https://example.org/b", "description": "neu"}]}},
+                )
+            return DummyResp(
+                200,
+                {"results": [{"title": "SearXNG Treffer", "url": "https://example.org/s", "content": "aktuell"}]},
+            )
+
+    monkeypatch.setattr(ai_web_search_service, "ai_web_search_enabled", lambda: True)
+    monkeypatch.setattr(ai_web_search_service, "api_key", lambda: "brave-test-key")
+    monkeypatch.setattr(ai_web_search_service, "searxng_url", lambda: "http://127.0.0.1:8888")
+    monkeypatch.setattr(ai_web_search_service, "_http_client", lambda: DummyClient())
+
+    treffer = ai_web_search_service.search("rtx 5070 preis", zeitraum=time_range)
+    assert len(treffer) == 2
+
+    brave_req = next(p for u, p in gesehene_aufrufe if "api.search.brave.com" in u)
+    searxng_req = next(p for u, p in gesehene_aufrufe if "127.0.0.1:8888" in u)
+    assert brave_req["freshness"] == brave_freshness
+    assert searxng_req["time_range"] == time_range
+
+
+def test_execute_web_search_und_read_tools_lehnen_ungueltigen_zeitraum_ab(
+    db: Session,
+    regular_user: User,
+) -> None:
+    """Ungueltiges time_range wird in Schema, _execute_web_search und read_tools abgewiesen."""
+    from services.ai_stream.read_tools import _gueltige_spekulative_argumente
+    from services.ai_tools import system_tools
+    from services.openai_compatible_adapter import ProviderToolCall
+
+    _allow_search(db, regular_user)
+
+    with pytest.raises(ai_action_service.AiActionValidationError):
+        ai_action_service.execute_read_tool(
+            db,
+            user=regular_user,
+            tool_name="web_search",
+            arguments={"query": "rtx 5070 preis", "time_range": "decade"},
+        )
+
+    with pytest.raises(ai_action_service.AiActionValidationError, match="Ungueltiger Zeitraum"):
+        system_tools._execute_web_search(
+            db,
+            user=regular_user,
+            arguments={"query": "rtx 5070 preis", "time_range": "decade"},
+        )
+
+    bad_call = ProviderToolCall(
+        id="c-bad",
+        name="web_search",
+        arguments={"query": "rtx 5070 preis", "time_range": "decade"},
+    )
+    good_call = ProviderToolCall(
+        id="c-good",
+        name="web_search",
+        arguments={"query": "rtx 5070 preis", "time_range": "month"},
+    )
+    assert _gueltige_spekulative_argumente(bad_call) is False
+    assert _gueltige_spekulative_argumente(good_call) is True
+
+
+def test_scrape_url_extrahiert_seitenbild_und_verwirft_unsichere_bild_urls(
+    db: Session,
+    regular_user: User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """scrape_url extrahiert og:image / JSON-LD image, registriert es im Proxy und filtert unsichere URLs."""
+    from services.ai_tools import system_tools
+
+    html_og = """
+    <html><head>
+      <title>Produkt A</title>
+      <meta property="og:image" content="/images/gpu.webp">
+    </head><body><p>Preis 599 EUR</p></body></html>
+    """
+    html_ld_list = """
+    <html><head>
+      <title>Produkt B</title>
+      <script type="application/ld+json">{
+        "@type": "Product",
+        "name": "Produkt B",
+        "image": [
+          "javascript:alert(1)",
+          {"@type": "ImageObject", "url": "https://cdn.example.org/b.jpg"}
+        ]
+      }</script>
+    </head><body><p>Details</p></body></html>
+    """
+    html_unsafe = """
+    <html><head>
+      <title>Unsicher</title>
+      <meta property="og:image" content="javascript:alert(1)">
+      <meta name="twitter:image" content="http://127.0.0.1/intern.png">
+      <script type="application/ld+json">{"@type": "Product", "image": "http://192.168.1.5/priv.jpg"}</script>
+    </head><body><p>Text</p></body></html>
+    """
+
+    assert (
+        ai_web_search_service._extract_page_image(html_og, "https://shop.example.org/p/1")
+        == "https://shop.example.org/images/gpu.webp"
+    )
+    assert (
+        ai_web_search_service._extract_page_image(html_ld_list, "https://shop.example.org/p/2")
+        == "https://cdn.example.org/b.jpg"
+    )
+    assert ai_web_search_service._extract_page_image(html_unsafe, "https://shop.example.org/p/3") is None
+
+    class DummyResp:
+        status_code = 200
+        headers = {"content-type": "text/html; charset=utf-8"}
+        text = html_og
+
+    monkeypatch.setattr(ai_web_search_service, "_is_safe_public_url", lambda _u: True)
+    monkeypatch.setattr(ai_web_search_service, "_http_client", lambda: object())
+    monkeypatch.setattr(
+        ai_web_search_service,
+        "_scrape_hole_antwort",
+        lambda _c, u, _h: (DummyResp(), u, None),
+    )
+
+    with ai_web_search_service._bild_lock:
+        ai_web_search_service._bild_urls.clear()
+
+    scraped = ai_web_search_service.scrape_url("https://shop.example.org/p/1")
+    expected_img = "https://shop.example.org/images/gpu.webp"
+    assert scraped["image"] == expected_img
+    with ai_web_search_service._bild_lock:
+        assert expected_img in ai_web_search_service._bild_urls
+
+    _allow_search(db, regular_user)
+    monkeypatch.setattr(ai_web_search_service, "ai_web_search_enabled", lambda: True)
+    tool_res = system_tools._execute_read_web_page(
+        db,
+        user=regular_user,
+        arguments={"url": "https://shop.example.org/p/1"},
+    )
+    assert tool_res["success"] is True
+    assert tool_res["image"] == expected_img
+
+
+def test_suchbild_multi_worker_redis_freigabe_avif_und_thumbnail_src(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Multi-Worker-Freigabe über Redis, AVIF-Erkennung, Accept-Header und thumbnail_src."""
+    from services import redis_backplane
+
+    fake_store: dict[str, str] = {}
+    gesehene_header: list[dict[str, str]] = []
+
+    class FakeRedis:
+        def setex(self, key: str, ttl: int, value: str) -> None:
+            assert ttl == 900
+            if key.startswith("msm:suchbild:allow:"):
+                assert value == "1"
+            fake_store[key] = value
+
+        def exists(self, key: str) -> int:
+            return 1 if key in fake_store else 0
+
+        def get(self, key: str) -> str | None:
+            return fake_store.get(key)
+
+    class AvifResp:
+        status_code = 200
+        is_redirect = False
+        content = b"\x00\x00\x00\x1cftypavif\x00\x00\x00\x00mif1"
+
+    class FakeClient:
+        def get(self, url: str, headers=None, follow_redirects=False):
+            gesehene_header.append(dict(headers or {}))
+            return AvifResp()
+
+    monkeypatch.setattr(redis_backplane, "get_sync_redis", lambda: FakeRedis())
+    monkeypatch.setattr(ai_web_search_service, "_is_safe_public_url", lambda _u: True)
+    monkeypatch.setattr(ai_web_search_service, "_http_client", lambda: FakeClient())
+
+    with ai_web_search_service._bild_lock:
+        ai_web_search_service._bild_urls.clear()
+        ai_web_search_service._bild_daten_cache.clear()
+
+    # Worker A merkt sich das Bild -> schreibt in RAM + Redis
+    url = "https://cdn.example.org/produkt.avif"
+    ai_web_search_service._merke_bild_url(url)
+    assert ai_web_search_service._bild_allow_redis_key(url) in fake_store
+
+    # Worker B hat einen leeren lokalen RAM -> prüft Redis und lädt AVIF
+    with ai_web_search_service._bild_lock:
+        ai_web_search_service._bild_urls.clear()
+        ai_web_search_service._bild_daten_cache.clear()
+
+    geladen = ai_web_search_service.hole_such_bild(url)
+    assert geladen is not None
+    assert geladen[1] == "image/avif"
+    assert gesehene_header[0]["Accept"] == "image/webp,image/png,image/jpeg,image/avif,image/*;q=0.8"
+
+    # Worker C hat ebenfalls leeren RAM -> liest validierte Bilddaten direkt aus Redis
+    with ai_web_search_service._bild_lock:
+        ai_web_search_service._bild_urls.clear()
+        ai_web_search_service._bild_daten_cache.clear()
+
+    aus_redis = ai_web_search_service.hole_such_bild(url)
+    assert aus_redis == geladen
+    assert len(gesehene_header) == 1
+
+    # Negativtest: Fehler bei Redis crasht weder _merke_bild_url noch hole_such_bild
+    class KaputtRedis:
+        def setex(self, *_a):
+            raise ConnectionError("redis down")
+
+        def exists(self, *_a):
+            raise ConnectionError("redis down")
+
+        def get(self, *_a):
+            raise ConnectionError("redis down")
+
+    monkeypatch.setattr(redis_backplane, "get_sync_redis", lambda: KaputtRedis())
+    with ai_web_search_service._bild_lock:
+        ai_web_search_service._bild_urls.clear()
+        ai_web_search_service._bild_daten_cache.clear()
+
+    assert ai_web_search_service.hole_such_bild("https://cdn.example.org/unbekannt.png") is None
+    ai_web_search_service._merke_bild_url("https://cdn.example.org/lokal-ok.avif")
+    assert ai_web_search_service.hole_such_bild("https://cdn.example.org/lokal-ok.avif")[1] == "image/avif"
+
+    # thumbnail_src hat Vorrang vor thumbnail und img_src
+    felder = ai_web_search_service._bild_felder_searxng(
+        {
+            "thumbnail_src": "https://thumb.example.org/1.webp",
+            "thumbnail": "https://thumb.example.org/alt.jpg",
+            "img_src": "https://orig.example.org/big.png",
+        }
+    )
+    assert felder["bild"] == "https://thumb.example.org/1.webp"
+    assert felder["bildOriginal"] == "https://orig.example.org/big.png"
+
+
+def test_searxng_settings_schaltet_rate_limit_bilder_ab() -> None:
+    """brave.images, google images, startpage images und pexels sind in settings.yml deaktiviert."""
+    import yaml
+    from pathlib import Path
+
+    settings_path = Path(__file__).resolve().parents[2].joinpath("searxng-sidecar", "settings.yml")
+    cfg = yaml.safe_load(settings_path.read_text(encoding="utf-8"))
+    by_name = {e["name"]: e for e in cfg["engines"] if isinstance(e, dict) and "name" in e}
+
+    for disabled_name in ("brave.images", "google images", "startpage images", "pexels"):
+        assert by_name[disabled_name]["disabled"] is True, disabled_name
+    assert by_name["startpage images"]["engine"] == "startpage"
+    assert by_name["startpage images"]["categories"] == ["images"]
+    assert by_name["pexels"]["engine"] == "pexels"
+    assert by_name["pexels"]["categories"] == ["images"]
+    for enabled_name in ("duckduckgo images", "bing images", "unsplash"):
+        assert by_name[enabled_name]["disabled"] is False, enabled_name
+
+
+def test_hole_such_bild_avif_compatible_brands_und_news_thumbnail_src(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """AVIF mit Major-Brand `mif1` und `avif`/`avis` in compatible_brands wird erkannt; fremde `ftyp`-Boxen nicht."""
+    antworten = {
+        "https://cdn.example.org/mif1.avif": b"\x00\x00\x00\x1cftypmif1\x00\x00\x00\x00mif1avifmiaf",
+        "https://cdn.example.org/avis.avif": b"\x00\x00\x00\x1cftypmsf1\x00\x00\x00\x00msf1avis",
+        "https://cdn.example.org/fake.mp4": b"\x00\x00\x00\x14ftypmp42\x00\x00\x00\x00mp42avif",
+        "https://cdn.example.org/corrupt-size4.avif": b"\x00\x00\x00\x04ftypavif\x00\x00\x00\x00avif",
+        "https://cdn.example.org/corrupt-size1.avif": b"\x00\x00\x00\x01ftypavif\x00\x00\x00\x00avif",
+    }
+
+    class Resp:
+        def __init__(self, content: bytes) -> None:
+            self.status_code = 200
+            self.is_redirect = False
+            self.content = content
+
+    class Client:
+        def get(self, url: str, params=None, headers=None, follow_redirects=False):
+            if url == "http://127.0.0.1:8888/search":
+                return type(
+                    "SearchResp",
+                    (),
+                    {
+                        "status_code": 200,
+                        "json": staticmethod(
+                            lambda: {
+                                "results": [
+                                    {
+                                        "url": "https://news.example/1",
+                                        "title": "News",
+                                        "thumbnail_src": "https://cdn.example.org/news-thumb.webp",
+                                    }
+                                ]
+                            }
+                        ),
+                    },
+                )()
+            return Resp(antworten[url])
+
+    monkeypatch.setattr(ai_web_search_service, "_is_safe_public_url", lambda _u: True)
+    monkeypatch.setattr(ai_web_search_service, "_http_client", lambda: Client())
+    monkeypatch.setattr(ai_web_search_service, "searxng_url", lambda: "http://127.0.0.1:8888")
+    monkeypatch.setattr(ai_web_search_service, "api_key", lambda: None)
+
+    with ai_web_search_service._bild_lock:
+        ai_web_search_service._bild_urls.clear()
+        ai_web_search_service._bild_daten_cache.clear()
+
+    assert ai_web_search_service.hole_such_bild("https://cdn.example.org/mif1.avif", require_allowlist=False)[1] == "image/avif"
+    assert ai_web_search_service.hole_such_bild("https://cdn.example.org/avis.avif", require_allowlist=False)[1] == "image/avif"
+    assert ai_web_search_service.hole_such_bild("https://cdn.example.org/fake.mp4", require_allowlist=False) is None
+    assert ai_web_search_service.hole_such_bild("https://cdn.example.org/corrupt-size4.avif", require_allowlist=False) is None
+    assert ai_web_search_service.hole_such_bild("https://cdn.example.org/corrupt-size1.avif", require_allowlist=False) is None
+
+    erg = ai_web_search_service._searxng_ergebnis_berechnen("news", kategorie="news", nur_searxng=True)
+    assert erg["treffer"][0]["bild"] == "https://cdn.example.org/news-thumb.webp"
+
+
+
+
 
 

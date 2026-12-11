@@ -2,11 +2,13 @@ import type { AiGeoCameraCommand, AiRegionalAnalysis } from './ai/providerTypes'
 import { providersApi } from './ai/providersApi'
 import { chatApi, attachAiRun, streamAiMessage } from './ai/chatApi'
 import { memoryApi } from './ai/memoryApi'
+import { personalizationApi } from './ai/personalizationApi'
 import { projectsApi } from './ai/projectsApi'
 
 export * from './ai/providerTypes'
 export * from './ai/chatTypes'
 export * from './ai/memoryTypes'
+export * from './ai/personalizationApi'
 export * from './ai/projectTypes'
 export { attachAiRun, streamAiMessage }
 
@@ -132,5 +134,6 @@ export const aiApi = {
   ...providersApi,
   ...chatApi,
   ...memoryApi,
+  ...personalizationApi,
   ...projectsApi,
 }

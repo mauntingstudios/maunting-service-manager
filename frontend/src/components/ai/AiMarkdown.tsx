@@ -1,9 +1,39 @@
-import { memo } from 'react'
+import { memo, type ReactNode } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 
 import { MarkdownBild, MarkdownLink } from '@/components/viewer/Markdownansicht'
+import { AiComparisonCards, istVergleichsJsonPayload } from './AiComparisonCards'
 import { MermaidBlock } from './MermaidBlock'
+
+function extractCodeText(children: ReactNode): string {
+  if (typeof children === 'string') return children.replace(/\n$/, '')
+  if (Array.isArray(children)) {
+    return children
+      .map((part) => (typeof part === 'string' ? part : ''))
+      .join('')
+      .replace(/\n$/, '')
+  }
+  return String(children ?? '').replace(/\n$/, '')
+}
+
+function isComparisonBlock(className: string | undefined, raw: string, streaming: boolean): boolean {
+  if (!className) return false
+  if (className.includes('language-cards') || className.includes('language-comparison')) {
+    return true
+  }
+  if (className.includes('language-json')) {
+    return istVergleichsJsonPayload(raw, streaming)
+  }
+  return false
+}
+
+function isCustomVisualBlock(className: string | undefined, raw: string, streaming: boolean): boolean {
+  return Boolean(
+    className &&
+      (className.includes('language-mermaid') || isComparisonBlock(className, raw, streaming)),
+  )
+}
 
 /**
  * Rendert Modellausgabe als Markdown.
@@ -20,7 +50,13 @@ import { MermaidBlock } from './MermaidBlock'
  * Links oeffnen in einem neuen Tab mit `rel="noreferrer"`, damit ein vom Modell
  * erzeugter Link weder die Panelsitzung mitnimmt noch die Seite ersetzt.
  */
-export const AiMarkdown = memo(function AiMarkdown({ content }: { content: string }) {
+export const AiMarkdown = memo(function AiMarkdown({
+  content,
+  streaming = false,
+}: {
+  content: string
+  streaming?: boolean
+}) {
   return (
     <div className="text-base sm:text-sm leading-relaxed sm:leading-6 text-on-surface">
       <ReactMarkdown
@@ -32,8 +68,12 @@ export const AiMarkdown = memo(function AiMarkdown({ content }: { content: strin
             // `react-markdown` unterscheidet Inline- von Blockcode ueber die
             // Sprachklasse des umschliessenden <pre>. Ohne Klasse ist es Inline.
             const isBlock = Boolean(className)
+            const raw = extractCodeText(children)
             if (isBlock && className?.includes('language-mermaid')) {
-              return <MermaidBlock chart={String(children ?? '').replace(/\n$/, '')} />
+              return <MermaidBlock chart={raw} />
+            }
+            if (isBlock && isComparisonBlock(className, raw, streaming)) {
+              return <AiComparisonCards raw={raw} streaming={streaming} />
             }
             if (isBlock) {
               return <code className="font-mono text-xs">{children}</code>
@@ -46,13 +86,14 @@ export const AiMarkdown = memo(function AiMarkdown({ content }: { content: strin
           },
           pre: ({ children }) => {
             const first = Array.isArray(children) ? children[0] : children
-            if (
-              first &&
-              typeof first === 'object' &&
-              'props' in first &&
-              typeof (first as { props?: { className?: string } }).props?.className === 'string' &&
-              (first as { props?: { className?: string } }).props?.className?.includes('language-mermaid')
-            ) {
+            const firstProps =
+              first && typeof first === 'object' && 'props' in first
+                ? (first as { props?: { className?: unknown; children?: unknown } }).props
+                : undefined
+            const firstClassName = typeof firstProps?.className === 'string' ? firstProps.className : undefined
+            const firstRaw =
+              firstProps?.children !== undefined ? extractCodeText(firstProps.children as ReactNode) : ''
+            if (isCustomVisualBlock(firstClassName, firstRaw, streaming)) {
               return <>{children}</>
             }
             return (

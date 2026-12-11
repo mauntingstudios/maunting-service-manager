@@ -478,3 +478,57 @@ async def test_der_auftrag_im_scheduler_haelt_alles_zurueck(monkeypatch) -> None
 
     # Kein `pytest.raises`: die Zusage ist, dass gar nichts herauskommt.
     await scheduler_service._ai_tasks_task()
+
+
+@pytest.mark.asyncio
+async def test_gedaechtnis_starter_im_scheduler_laufen_im_ereignisloop(monkeypatch) -> None:
+    """Die drei Gedaechtnis-Starter duerfen nicht in `to_thread` ohne Event-Loop landen."""
+    import asyncio
+    from services import (
+        ai_gedaechtnis_abruf,
+        ai_gedaechtnis_altbestand,
+        ai_gedaechtnis_pflege,
+        ai_gedaechtnis_schreiber,
+        ai_meldestelle,
+        ai_run_service,
+        desktop_job_service,
+        scheduler_service,
+    )
+
+    monkeypatch.setattr(ai_run_service, "faellige_wecken", lambda db: 0)
+    monkeypatch.setattr(ai_run_service, "verpuffte_bestaetigungen_wecken", lambda db: 0)
+    monkeypatch.setattr(desktop_job_service, "verfallene_wecken", lambda db: 0)
+    monkeypatch.setattr(ai_gedaechtnis_pflege, "rang_takt", lambda: None)
+    monkeypatch.setattr(ai_gedaechtnis_abruf, "nachziehen", lambda: 0)
+
+    async def _keine_aufgaben(db):
+        return 0
+
+    async def _keine_zustellungen(db):
+        return 0
+
+    monkeypatch.setattr(ai_task_service, "faellige_aufgaben_bearbeiten", _keine_aufgaben)
+    monkeypatch.setattr(ai_meldestelle, "faellige_zustellungen", _keine_zustellungen)
+
+    loop_ergebnisse: list[str] = []
+
+    def _pruefe_loop(name: str, ret):
+        def _inner(db):
+            # Wirft RuntimeError ("no running event loop"), falls in to_thread aufgerufen.
+            asyncio.get_running_loop()
+            loop_ergebnisse.append(name)
+            return ret
+        return _inner
+
+    monkeypatch.setattr(
+        ai_gedaechtnis_schreiber, "faellige_starten", _pruefe_loop("schreiber", 0)
+    )
+    monkeypatch.setattr(
+        ai_gedaechtnis_altbestand, "faellige_starten", _pruefe_loop("altbestand", [])
+    )
+    monkeypatch.setattr(
+        ai_gedaechtnis_pflege, "faellige_starten", _pruefe_loop("pflege", [])
+    )
+
+    await scheduler_service._ai_tasks_task()
+    assert loop_ergebnisse == ["schreiber", "altbestand", "pflege"]
