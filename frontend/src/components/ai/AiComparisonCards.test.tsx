@@ -276,4 +276,55 @@ describe('AiComparisonCards', () => {
       spy.mockRestore()
     }
   })
+
+  it('rendert auch als ```json getaggte Produkt-Vergleiche in AiMarkdown als Karten', async () => {
+    const markdown = [
+      '```json',
+      JSON.stringify({
+        items: [
+          {
+            title: 'TECKNET XXL Mousepad 900x400mm',
+            subtitle: 'Schlicht Schwarz, 3mm dick',
+            badge: 'Budget-Tipp',
+            price: 'ca. 9-10 EUR',
+            image: 'https://cdn.example.org/mousepad.jpg',
+            pros: ['Passt voll ins Budget'],
+            cons: ['Etwas duennerer Stoff'],
+            url: 'https://www.amazon.de/dp/B0BZ7YQ7N1',
+            source: 'Amazon.de',
+          },
+        ],
+      }),
+      '```',
+      '',
+      'Empfehlung drunter.',
+    ].join('\n')
+
+    const { container } = render(<AiMarkdown content={markdown} />)
+    expect(screen.getByText('TECKNET XXL Mousepad 900x400mm')).toBeInTheDocument()
+    expect(screen.getByText('Budget-Tipp')).toBeInTheDocument()
+    expect(screen.getByText('ca. 9-10 EUR')).toBeInTheDocument()
+    expect(screen.getByText('Empfehlung drunter.')).toBeInTheDocument()
+    expect(container.querySelector('pre')).toBeNull()
+  })
+
+  it('zeigt bei unvollstaendigem ```json Vergleich waehrend Streaming den Ladehinweis statt Rohtext', () => {
+    const partial = '```json\n{\n  "items": [\n    {\n      "title": "TECKNET XXL",\n      "price": "ca. 9 EUR"'
+    const { container } = render(<AiMarkdown content={partial} streaming={true} />)
+
+    expect(screen.getByRole('status')).toHaveTextContent(i18n.t('ai.comparison.loading'))
+    expect(container.querySelector('pre')).toBeNull()
+  })
+
+  it('laesst normale ```json Codebloecke in AiMarkdown als Codeblock stehen', () => {
+    const normalJson = [
+      '```json',
+      JSON.stringify({ items: [{ id: 1, name: 'Test-Objekt' }] }),
+      '```',
+    ].join('\n')
+
+    const { container } = render(<AiMarkdown content={normalJson} />)
+    expect(container.querySelector('pre')).not.toBeNull()
+    expect(container.textContent).toContain('"Test-Objekt"')
+  })
 })

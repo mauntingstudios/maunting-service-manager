@@ -988,6 +988,7 @@ def test_websuche_und_rueckfragen_regeln() -> None:
     assert "blockierende Vorab-Fragen vor dem Handeln" in voll
     assert "nachgelagerte Verfeinerungs-Fragebloecke" in voll
     assert "```cards" in voll
+    assert "Block-Sprache" in voll
     assert "keine Bild-URLs" in voll.lower() or "erfinde niemals eine Bild-URL" in voll
 
 
@@ -1003,6 +1004,9 @@ def test_singra_stimme_ist_weiblich_warm_und_ohne_kalte_bremsen() -> None:
         assert "kein romantisches Rollenspiel" in prompt
         assert "Datenblatt-Rubriken" in prompt
         assert "Coaching-Listen" in prompt
+        assert "schablonenhaften Handlungsaufforderungen" in prompt
+        assert "Naechster Schritt" not in ai_prompt.HALTUNG
+        assert "Naechste Aktion" not in ai_prompt.HALTUNG
 
     gesprochen = ai_prompt.build(gesprochen=True)
     assert "warmherzig" in gesprochen

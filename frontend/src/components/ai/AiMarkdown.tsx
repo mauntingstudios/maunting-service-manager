@@ -1,17 +1,37 @@
-import { memo } from 'react'
+import { memo, type ReactNode } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 
 import { MarkdownBild, MarkdownLink } from '@/components/viewer/Markdownansicht'
-import { AiComparisonCards } from './AiComparisonCards'
+import { AiComparisonCards, istVergleichsJsonPayload } from './AiComparisonCards'
 import { MermaidBlock } from './MermaidBlock'
 
-function isCustomVisualBlock(className?: string): boolean {
+function extractCodeText(children: ReactNode): string {
+  if (typeof children === 'string') return children.replace(/\n$/, '')
+  if (Array.isArray(children)) {
+    return children
+      .map((part) => (typeof part === 'string' ? part : ''))
+      .join('')
+      .replace(/\n$/, '')
+  }
+  return String(children ?? '').replace(/\n$/, '')
+}
+
+function isComparisonBlock(className: string | undefined, raw: string, streaming: boolean): boolean {
+  if (!className) return false
+  if (className.includes('language-cards') || className.includes('language-comparison')) {
+    return true
+  }
+  if (className.includes('language-json')) {
+    return istVergleichsJsonPayload(raw, streaming)
+  }
+  return false
+}
+
+function isCustomVisualBlock(className: string | undefined, raw: string, streaming: boolean): boolean {
   return Boolean(
     className &&
-      (className.includes('language-mermaid') ||
-        className.includes('language-cards') ||
-        className.includes('language-comparison')),
+      (className.includes('language-mermaid') || isComparisonBlock(className, raw, streaming)),
   )
 }
 
@@ -48,19 +68,12 @@ export const AiMarkdown = memo(function AiMarkdown({
             // `react-markdown` unterscheidet Inline- von Blockcode ueber die
             // Sprachklasse des umschliessenden <pre>. Ohne Klasse ist es Inline.
             const isBlock = Boolean(className)
+            const raw = extractCodeText(children)
             if (isBlock && className?.includes('language-mermaid')) {
-              return <MermaidBlock chart={String(children ?? '').replace(/\n$/, '')} />
+              return <MermaidBlock chart={raw} />
             }
-            if (
-              isBlock &&
-              (className?.includes('language-cards') || className?.includes('language-comparison'))
-            ) {
-              return (
-                <AiComparisonCards
-                  raw={String(children ?? '').replace(/\n$/, '')}
-                  streaming={streaming}
-                />
-              )
+            if (isBlock && isComparisonBlock(className, raw, streaming)) {
+              return <AiComparisonCards raw={raw} streaming={streaming} />
             }
             if (isBlock) {
               return <code className="font-mono text-xs">{children}</code>
@@ -73,11 +86,14 @@ export const AiMarkdown = memo(function AiMarkdown({
           },
           pre: ({ children }) => {
             const first = Array.isArray(children) ? children[0] : children
-            const firstClassName =
+            const firstProps =
               first && typeof first === 'object' && 'props' in first
-                ? (first as { props?: { className?: unknown } }).props?.className
+                ? (first as { props?: { className?: unknown; children?: unknown } }).props
                 : undefined
-            if (typeof firstClassName === 'string' && isCustomVisualBlock(firstClassName)) {
+            const firstClassName = typeof firstProps?.className === 'string' ? firstProps.className : undefined
+            const firstRaw =
+              firstProps?.children !== undefined ? extractCodeText(firstProps.children as ReactNode) : ''
+            if (isCustomVisualBlock(firstClassName, firstRaw, streaming)) {
               return <>{children}</>
             }
             return (

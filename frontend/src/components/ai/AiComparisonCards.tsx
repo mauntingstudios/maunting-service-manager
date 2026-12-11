@@ -126,6 +126,53 @@ function cleanStringList(value: unknown, maxItems: number): string[] {
   return out
 }
 
+const COMPARISON_KEYS = ['subtitle', 'badge', 'price', 'image', 'pros', 'cons', 'url', 'source'] as const
+const STREAM_ITEMS_START_RE = /^\s*\{\s*"items"\s*:\s*\[/
+const STREAM_TITLE_RE = /"title"\s*:\s*"/
+const STREAM_CARD_FIELD_RE = /"(?:subtitle|badge|price|pros|cons|source)"\s*:/
+
+function hasComparisonShape(rawEntry: unknown): boolean {
+  if (!rawEntry || typeof rawEntry !== 'object' || Array.isArray(rawEntry)) return false
+  const record = rawEntry as Record<string, unknown>
+  if (!cleanText(record.title, 160)) return false
+  if (Array.isArray(record.pros) || Array.isArray(record.cons)) return true
+  if (cleanText(record.price, 64) || cleanText(record.badge, 48)) return true
+  let hits = 0
+  for (const key of COMPARISON_KEYS) {
+    if (key in record && record[key] !== undefined && record[key] !== null && record[key] !== '') {
+      hits += 1
+    }
+  }
+  return hits >= 2
+}
+
+/**
+ * Erkennt, ob ein ```json-Codeblock fachlich eine Produkt-/Vergleichskarten-Liste
+ * enthält (statt normaler JSON-Antworten oder Code-Beispiele).
+ */
+export function istVergleichsJsonPayload(raw: string, streaming = false): boolean {
+  const trimmed = raw.trim()
+  if (!trimmed) return false
+
+  try {
+    const parsed: unknown = JSON.parse(trimmed)
+    const rawList = Array.isArray(parsed)
+      ? parsed
+      : parsed && typeof parsed === 'object' && Array.isArray((parsed as { items?: unknown }).items)
+        ? (parsed as { items: unknown[] }).items
+        : null
+    if (!rawList || rawList.length === 0) return false
+    return rawList.some(hasComparisonShape)
+  } catch {
+    if (!streaming) return false
+    return (
+      STREAM_ITEMS_START_RE.test(trimmed) &&
+      STREAM_TITLE_RE.test(trimmed) &&
+      STREAM_CARD_FIELD_RE.test(trimmed)
+    )
+  }
+}
+
 function parseComparisonItems(raw: string): ParsedComparisonItem[] | null {
   const trimmed = raw.trim()
   if (!trimmed) return null
