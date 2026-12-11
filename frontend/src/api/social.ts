@@ -264,14 +264,33 @@ export async function getPublicProfiles(search?: string): Promise<PublicProfileR
   return api<PublicProfileResponse[]>(`/social/profiles/public${q}`)
 }
 
-export async function updatePrivacy(payload: {
+export interface PrivacyUpdatePayload {
   privacy?: 'private' | 'friends' | 'public'
   social_privacy?: 'private' | 'friends' | 'public'
-}): Promise<{ success: boolean; social_privacy?: string }> {
-  const privacyVal = payload.privacy ?? payload.social_privacy ?? 'friends'
-  return api<{ success: boolean; social_privacy?: string }>('/social/privacy', {
+  social_show_info?: boolean
+  social_show_activity?: boolean
+  social_show_achievements?: boolean
+}
+
+export interface PrivacyUpdateResponse {
+  ok?: boolean
+  success?: boolean
+  social_privacy?: string
+  social_show_info?: boolean
+  social_show_activity?: boolean
+  social_show_achievements?: boolean
+}
+
+export async function updatePrivacy(payload: PrivacyUpdatePayload): Promise<PrivacyUpdateResponse> {
+  const body: Record<string, unknown> = {}
+  const privacyVal = payload.privacy ?? payload.social_privacy
+  if (privacyVal !== undefined) body.privacy = privacyVal
+  if (payload.social_show_info !== undefined) body.social_show_info = payload.social_show_info
+  if (payload.social_show_activity !== undefined) body.social_show_activity = payload.social_show_activity
+  if (payload.social_show_achievements !== undefined) body.social_show_achievements = payload.social_show_achievements
+  return api<PrivacyUpdateResponse>('/social/privacy', {
     method: 'PATCH',
-    body: JSON.stringify({ privacy: privacyVal }),
+    body: JSON.stringify(body),
   })
 }
 

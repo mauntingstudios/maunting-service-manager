@@ -199,6 +199,9 @@ class UserResponse(BaseModel):
     role_ids: list[int] = Field(default_factory=list)
     avatar_url: str | None = None
     social_privacy: str = "friends"
+    social_show_info: bool = True
+    social_show_activity: bool = True
+    social_show_achievements: bool = True
     ui_preferences: UiPreferences | None = None
     created_at: datetime
 

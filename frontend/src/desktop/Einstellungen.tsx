@@ -8,6 +8,7 @@ import { useLocation, useNavigate } from 'react-router-dom'
 import {
   AlertTriangle,
   Bot,
+  Clock,
   FileSignature,
   Link2,
   Mail,
@@ -23,6 +24,7 @@ import { useTranslation } from 'react-i18next'
 import { SettingsLayout, Zustandsflaeche, type SettingsSectionEintrag } from '@maunting/ui'
 import { KontoTab } from '@/pages/profile/KontoTab'
 import { ProfilTab } from '@/pages/profile/ProfilTab'
+import { AktivitaetTab } from '@/pages/profile/AktivitaetTab'
 import { SocialTab } from '@/pages/profile/SocialTab'
 import { AiTab } from '@/pages/profile/AiTab'
 import { LinkedAccountsTab } from '@/pages/profile/LinkedAccountsTab'
@@ -43,6 +45,7 @@ import {
 type EinstellungsTab =
   | 'profil'
   | 'konto'
+  | 'aktivitaet'
   | 'sicherheit'
   | 'social'
   | 'verbindungen'
@@ -55,21 +58,32 @@ type EinstellungsTab =
 const BRAUCHT_SERVER: ReadonlySet<EinstellungsTab> = new Set([
   'profil',
   'konto',
+  'aktivitaet',
   'social',
   'verbindungen',
   'ki',
 ])
 
 const FRUEHERE_REITER: Record<string, EinstellungsTab> = {
+  profile: 'profil',
   account: 'konto',
+  activity: 'aktivitaet',
+  milestones: 'aktivitaet',
+  achievements: 'aktivitaet',
+  security: 'sicherheit',
+  devices: 'sicherheit',
+  password: 'sicherheit',
+  '2fa': 'sicherheit',
   messenger: 'sicherheit',
   tresor: 'sicherheit',
+  stats: 'aktivitaet',
   wakeword: 'audio',
   gedaechtnis: 'ki',
   ai: 'ki',
   connections: 'verbindungen',
   credentials: 'verbindungen',
   linked: 'verbindungen',
+  danger: 'gefahr',
 }
 
 const isAndroidClient = typeof navigator !== 'undefined' && /android/i.test(navigator.userAgent)
@@ -93,6 +107,7 @@ export function Einstellungen({
   const sections: SettingsSectionEintrag<EinstellungsTab>[] = useMemo(() => [
     { id: 'profil', label: t('profile.tabs.profile'), icon: offline ? WifiOff : User, group: t('mss.einstellungen.groups.identitaet') },
     { id: 'konto', label: t('profile.tabs.account'), icon: offline ? WifiOff : Mail, group: t('mss.einstellungen.groups.identitaet') },
+    ...(social ? [{ id: 'aktivitaet' as const, label: t('profile.tabs.activity'), icon: offline ? WifiOff : Clock, group: t('mss.einstellungen.groups.identitaet') }] : []),
     ...(social || tresorAn
       ? [{ id: 'sicherheit' as const, label: t('profile.tabs.security'), icon: Shield, group: t('mss.einstellungen.groups.schutz') }]
       : []),
@@ -156,6 +171,7 @@ export function Einstellungen({
           />
         )}
         {tab === 'sicherheit' && <SicherheitEinstellungen offline={offline} social={social} tresorAn={tresorAn} />}
+        {tab === 'aktivitaet' && !offline && <AktivitaetTab />}
         {tab === 'social' && !offline && <SocialTab />}
         {tab === 'verbindungen' && !offline && (
           <div className="space-y-6">

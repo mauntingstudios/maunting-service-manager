@@ -161,8 +161,22 @@ def update_privacy_setting(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> dict:
-    updated = SocialService.update_privacy(db, user.id, req.privacy)
-    return {"ok": True, "social_privacy": updated}
+    updated = SocialService.update_privacy(
+        db,
+        user.id,
+        req.privacy,
+        show_info=req.social_show_info,
+        show_activity=req.social_show_activity,
+        show_achievements=req.social_show_achievements,
+    )
+    db.refresh(user)
+    return {
+        "ok": True,
+        "social_privacy": updated,
+        "social_show_info": bool(user.social_show_info),
+        "social_show_activity": bool(user.social_show_activity),
+        "social_show_achievements": bool(user.social_show_achievements),
+    }
 
 
 @router.get("/achievements", response_model=AchievementsOverviewResponse, dependencies=[Depends(_check_social_enabled)])

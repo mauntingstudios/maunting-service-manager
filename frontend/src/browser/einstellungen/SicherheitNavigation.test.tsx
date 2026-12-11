@@ -42,6 +42,9 @@ vi.mock('@/pages/profile/KontoTab', () => ({
 vi.mock('@/pages/profile/SocialTab', () => ({
   SocialTab: () => <div data-testid="soziales-tab">Soziales-Inhalt</div>,
 }))
+vi.mock('@/pages/profile/AktivitaetTab', () => ({
+  AktivitaetTab: () => <div data-testid="aktivitaet-tab">Aktivitaet-Inhalt</div>,
+}))
 vi.mock('@/pages/profile/AiTab', () => ({
   AiTab: () => <div data-testid="ki-tab">KI-Inhalt</div>,
 }))
@@ -75,7 +78,8 @@ describe('Sicherheit in den Browsereinstellungen', () => {
     expect(KATEGORIEN.findIndex((k) => k.id === 'sicherheit')).toBe(diensteIndex + 3)
     expect(KATEGORIEN.findIndex((k) => k.id === 'soziales')).toBe(diensteIndex + 4)
     expect(KATEGORIEN.findIndex((k) => k.id === 'ki')).toBe(diensteIndex + 5)
-    for (const id of ['profil', 'konto', 'sicherheit', 'soziales', 'ki'] as const) {
+    expect(KATEGORIEN.findIndex((k) => k.id === 'aktivitaet')).toBe(diensteIndex + 6)
+    for (const id of ['profil', 'konto', 'sicherheit', 'soziales', 'ki', 'aktivitaet'] as const) {
       expect(KATEGORIEN.find((k) => k.id === id)?.unterpunkt).toBe(true)
     }
   })
@@ -93,10 +97,13 @@ describe('Sicherheit in den Browsereinstellungen', () => {
     expect(sichtbareKategorien(true, false).some((k) => k.id === 'ki')).toBe(false)
   })
 
-  it('Soziales erscheint nur mit Kopplung und eingeschaltetem Messenger', () => {
+  it('Soziales und Aktivität erscheinen nur mit Kopplung und eingeschaltetem Messenger', () => {
     expect(sichtbareKategorien(false, true, true).some((k) => k.id === 'soziales')).toBe(true)
+    expect(sichtbareKategorien(false, true, true).some((k) => k.id === 'aktivitaet')).toBe(true)
     expect(sichtbareKategorien(false, true, false).some((k) => k.id === 'soziales')).toBe(false)
+    expect(sichtbareKategorien(false, true, false).some((k) => k.id === 'aktivitaet')).toBe(false)
     expect(sichtbareKategorien(false, false, true).some((k) => k.id === 'soziales')).toBe(false)
+    expect(sichtbareKategorien(false, false, true).some((k) => k.id === 'aktivitaet')).toBe(false)
   })
 
   it('Navigation: ungekoppelt zeigt weder Desktop noch Mobile die Sicherheitskategorie', () => {

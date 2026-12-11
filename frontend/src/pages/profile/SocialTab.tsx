@@ -19,20 +19,14 @@ import { DeviceBadge } from '@/components/social/DeviceBadge'
 import { aktivitaetText } from '@/services/praesenz/aktivitaeten'
 import { FunkenAbzeichen } from '@/components/social/FunkenBadge'
 import { StatusDot } from '@/components/social/StatusIndicator'
-import { Meilensteine } from '@/components/social/Meilensteine'
-import { Nutzungszeit } from '@/components/social/Nutzungszeit'
 import {
   type FriendItem,
-  type AchievementsOverview,
-  type UserStatsResponse,
   getFriends,
   getFriendRequests,
   sendFriendRequest,
   acceptFriendRequest,
   declineFriendRequest,
   removeFriend,
-  getAchievements,
-  getStats,
 } from '@/api/social'
 import { toast } from '@/stores/toastStore'
 import { useMessengerNotificationStore } from '@/stores/messengerNotificationStore'
@@ -51,10 +45,6 @@ export function SocialTab() {
   const [sendingRequest, setSendingRequest] = useState(false)
   const [contactSubTab, setContactSubTab] = useState<'friends' | 'blocked' | 'muted'>('friends')
   const [visibleFriendsCount, setVisibleFriendsCount] = useState(12)
-
-  // Milestones state
-  const [overview, setOverview] = useState<AchievementsOverview | null>(null)
-  const [stats, setStats] = useState<UserStatsResponse | null>(null)
 
   // Notification Store for Mute & Block
   const blockedUserIds = useMessengerNotificationStore((s) => s.blockedUserIds)
@@ -87,22 +77,8 @@ export function SocialTab() {
     }
   }
 
-  const loadMilestonesData = async () => {
-    try {
-      const [ovData, statsData] = await Promise.all([
-        getAchievements().catch(() => null),
-        getStats().catch(() => null),
-      ])
-      setOverview(ovData)
-      setStats(statsData)
-    } catch {
-      // Non-blocking
-    }
-  }
-
   useEffect(() => {
     void loadFriendsData()
-    void loadMilestonesData()
     void syncBlockedFromBackend()
     const beiFreundschaft = (event: Event) => {
       const typ = (event as CustomEvent<{ type?: string }>).detail?.type
@@ -263,8 +239,8 @@ export function SocialTab() {
         </p>
 
         {/* Freund hinzufügen Formular */}
-        <div className="max-w-2xl mb-6 p-4 rounded-xl bg-surface-container-high/40 border border-outline-variant/30">
-          <h3 className="text-xs font-bold uppercase tracking-wider text-on-surface-variant mb-2.5">
+        <div className="max-w-xl mb-6">
+          <h3 className="text-xs font-bold uppercase tracking-wider text-on-surface-variant mb-2">
             {t('social.contacts.addFriend')}
           </h3>
           <form onSubmit={handleSendFriendRequest} className="flex gap-2">
@@ -587,12 +563,12 @@ export function SocialTab() {
           {t('social.privacy.description')}
         </p>
 
-        <div className="flex items-center justify-between p-4 rounded-xl bg-surface-container-high/40 border border-outline-variant/30">
+        <div className="flex items-center justify-between gap-4 pt-4 border-t border-outline-variant/25">
           <div className="space-y-0.5 max-w-2xl">
-            <span className="text-xs font-bold text-on-surface">
+            <span className="text-sm font-medium text-on-surface">
               {t('social.privacy.receipts')}
             </span>
-            <p className="text-label-sm text-on-surface-variant">
+            <p className="text-xs text-on-surface-variant">
               {t('social.privacy.receiptsHint')}
             </p>
           </div>
@@ -604,27 +580,6 @@ export function SocialTab() {
           />
         </div>
       </section>
-
-      {/* 3. Nutzungszeit — stand bis 09/2026 nur in der App. */}
-      <section className="msm-card p-6" aria-labelledby="activity-time-title">
-        <div className="flex items-center gap-2 mb-4">
-          <Clock className="h-5 w-5 text-secondary" aria-hidden="true" />
-          <h2 id="activity-time-title" className="font-headline text-title-lg font-semibold text-on-surface">
-            {t('social.profile.activityTitle')}
-          </h2>
-        </div>
-        <Nutzungszeit stats={stats} />
-      </section>
-
-      {/* 4. Meilensteine & Fortschritt */}
-      <Meilensteine
-        achievements={overview?.achievements ?? []}
-        freigeschaltet={overview?.total_unlocked ?? 0}
-        gesamt={overview?.total_available ?? 0}
-        punkte={overview?.prestige_score ?? 0}
-        titel={t('social.milestones.title')}
-        beschreibung={t('social.milestones.description')}
-      />
     </div>
   )
 }

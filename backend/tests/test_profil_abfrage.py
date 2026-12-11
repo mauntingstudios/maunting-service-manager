@@ -184,3 +184,145 @@ def test_blockiert_ist_verborgen_auch_wenn_oeffentlich(
     antwort = _profil(client, regular_user, owner_cookies)
 
     assert (antwort.status_code, antwort.json()) == (404, VERBORGEN)
+
+
+def test_patch_privacy_rueckwaertskompatibel_und_teilweise(
+    client: TestClient, db: Session, owner_user: User, owner_cookies: dict, csrf_token: str
+) -> None:
+    headers = {"X-CSRF-Token": csrf_token}
+
+    # 1. Legacy-Payload nur mit { privacy } bleibt kompatibel und lässt Bereichs-Schalter auf True
+    res1 = client.patch(
+        "/api/social/privacy",
+        json={"privacy": "public"},
+        cookies=owner_cookies,
+        headers=headers,
+    )
+    assert res1.status_code == 200
+    assert res1.json() == {
+        "ok": True,
+        "social_privacy": "public",
+        "social_show_info": True,
+        "social_show_activity": True,
+        "social_show_achievements": True,
+    }
+
+    # 2. Teilupdate nur fuer bereichsbezogene Schalter
+    res2 = client.patch(
+        "/api/social/privacy",
+        json={"social_show_activity": False, "social_show_info": False},
+        cookies=owner_cookies,
+        headers=headers,
+    )
+    assert res2.status_code == 200
+    assert res2.json() == {
+        "ok": True,
+        "social_privacy": "public",
+        "social_show_info": False,
+        "social_show_activity": False,
+        "social_show_achievements": True,
+    }
+    db.refresh(owner_user)
+    assert owner_user.social_privacy == "public"
+    assert owner_user.social_show_info is False
+    assert owner_user.social_show_activity is False
+    assert owner_user.social_show_achievements is True
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"privacy": "invalid"},
+        {"privacy": "everyone"},
+        {},
+        {"social_show_info": "yes"},
+        {"social_show_activity": 1},
+    ],
+)
+def test_patch_privacy_lehnt_ungueltige_werte_mit_422_ab(
+    client: TestClient, owner_cookies: dict, csrf_token: str, payload: dict
+) -> None:
+    res = client.patch(
+        "/api/social/privacy",
+        json=payload,
+        cookies=owner_cookies,
+        headers={"X-CSRF-Token": csrf_token},
+    )
+    assert res.status_code == 422
+
+
+def test_verborgene_profilbereiche_fehlen_fuer_besucher_aber_bleiben_fuer_inhaber(
+    client: TestClient,
+    db: Session,
+    owner_user: User,
+    owner_cookies: dict,
+    regular_user: User,
+    user_cookies: dict,
+) -> None:
+    role = Role(name="profil_bereich_test")
+    db.add(role)
+    db.flush()
+    db.add(RolePermission(role_id=role.id, permission_key="messenger.use"))
+    regular_user.role_id = role.id
+    regular_user.social_privacy = "public"
+    regular_user.social_show_info = False
+    regular_user.social_show_activity = False
+    regular_user.social_show_achievements = False
+    db.add(UserActivityTime(user_id=regular_user.id, category="ai_chat", seconds=3600))
+    db.commit()
+    SocialService.set_info(db, regular_user.id, text="Geheime Info", visibility="public", dauer_sekunden=0)
+    SocialService.upsert_session(
+        db,
+        regular_user.id,
+        geraet="geraet-test-1",
+        client="web",
+        plattform="web",
+        zustand="online",
+        activity_key="server",
+        vorn=True,
+    )
+
+    # Besucher sieht keine ausgeblendeten Bereiche (fail-closed)
+    besucher_resp = _profil(client, regular_user, owner_cookies)
+    assert besucher_resp.status_code == 200
+    besucher = besucher_resp.json()
+    assert besucher["info"] is None
+    assert besucher["presence"] is None
+    assert besucher["stats"] is None
+    assert besucher["achievements"] is None
+
+    # Auch in /social/profiles/public greift social_show_info=False
+    public_list = client.get("/api/social/profiles/public", cookies=owner_cookies)
+    assert public_list.status_code == 200
+    eintrag = next(p for p in public_list.json() if p["user_id"] == regular_user.id)
+    assert eintrag["info"] is None
+    assert eintrag["presence"] is None
+
+    # Kontoinhaber selbst sieht sein Profil weiterhin vollstaendig
+    eigen_resp = _profil(client, regular_user, user_cookies)
+    assert eigen_resp.status_code == 200
+    eigen = eigen_resp.json()
+    assert eigen["info"]["text"] == "Geheime Info"
+    assert eigen["presence"]["status"] == "online"
+    assert eigen["stats"]["active_time_seconds"] == 3600
+    assert isinstance(eigen["achievements"], list) and len(eigen["achievements"]) > 0
+
+
+def test_nur_meilensteine_verborgen_leakt_keine_punkte_in_stats(
+    client: TestClient, db: Session, owner_cookies: dict, regular_user: User
+) -> None:
+    regular_user.social_privacy = "public"
+    regular_user.social_show_info = True
+    regular_user.social_show_activity = True
+    regular_user.social_show_achievements = False
+    db.add(UserActivityTime(user_id=regular_user.id, category="general", seconds=1200))
+    db.commit()
+    AchievementService.unlock_achievement(db, regular_user.id, "server_architect")
+
+    daten = _profil(client, regular_user, owner_cookies).json()
+    assert daten["achievements"] is None
+    assert daten["stats"]["active_time_seconds"] == 1200
+    assert daten["stats"]["unlocked_achievements"] == 0
+    assert daten["stats"]["earned_points"] == 0
+    assert daten["stats"]["total_achievements"] == 0
+    assert daten["stats"]["total_points"] == 0

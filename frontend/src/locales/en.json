@@ -5860,14 +5860,17 @@
     "tabs": {
       "profile": "Profile",
       "account": "Account",
+      "activity": "Activity",
       "social": "Social",
       "audio": "Audio & video",
       "security": "Security",
+      "devices": "Devices",
       "connections": "Connections",
       "ai": "AI",
       "danger": "Danger zone"
     },
     "devicesTitle": "Devices",
+    "viewPublicProfile": "My public profile",
     "dataExport": {
       "title": "Export my data",
       "description": "Your account data in one ZIP: AI chats, notes, events, settings, friends, connections, messenger history. All in plain text.",
@@ -5907,6 +5910,16 @@
     "privacyCallsFriendsOnly": "Except calls: only confirmed friends can call you by voice or video — even with a public profile.",
     "privacySaved": "Privacy settings saved.",
     "privacySaveFailed": "Failed to save privacy settings.",
+    "privacySections": {
+      "title": "Visible profile sections",
+      "privateHint": "With a private profile, all sections stay hidden from others.",
+      "infoLabel": "Bio & status",
+      "infoHint": "Optional bio text and online status on your profile page.",
+      "activityLabel": "Usage time",
+      "activityHint": "Active usage time by area.",
+      "achievementsLabel": "Milestones",
+      "achievementsHint": "Unlocked achievements and points."
+    },
     "uploadAvatar": "Upload profile picture",
     "changeAvatar": "Change profile picture",
     "avatarHint": "PNG, JPG, WebP, or GIF (max. 5 MB).",
@@ -11510,6 +11523,8 @@
     "profile": {
       "open": "Open {{name}}'s profile",
       "show": "View profile",
+      "edit": "Edit profile",
+      "levelBadge": "Level {{level}}",
       "activityTitle": "Usage & play time",
       "achievementsTitle": "Achievements",
       "memberSince": "Member since {{date}}",
@@ -13247,6 +13262,7 @@
         "konto": "Account",
         "sicherheit": "Security",
         "soziales": "Social",
+        "aktivitaet": "Activity",
         "ki": "AI",
         "ueber": "About",
         "leistung": "Performance",

@@ -17,9 +17,13 @@ import { useZurueckSchliesst } from '@maunting/ui'
 import { Spinner } from '@maunting/ui'
 import { Zustandsflaeche } from '@maunting/ui'
 import { ErrorBoundary } from '@/components/ErrorBoundary'
+import { SeitenTageszeitHintergrund } from '@/components/layout/TageszeitHintergrund'
+import { useHasPermission } from '@/hooks/useHasPermission'
+import { usePublicSettingsStore } from '@/stores/publicSettingsStore'
 
 import { useEinstellungenStore } from '../services/einstellungenStore'
 import { istGekoppelt, useSitzung, verbindeErneut } from '../services/sitzung'
+import { useTabsStore } from '../services/tabsStore'
 import { BROWSER_EINTRAEGE, ENTWICKLER_EINTRAG, KOPPELN_EINTRAG, MSM_EINTRAEGE, panelAusPfad, type PanelId } from './module'
 import { useSichtbareModule } from './eintraege'
 
@@ -73,7 +77,17 @@ function MitKopplung({ id, children }: { id: PanelId; children: ReactNode }) {
   return <>{children}</>
 }
 
-function Inhalt({ id, pfad, voll }: { id: PanelId; pfad: string; voll: boolean }) {
+function Inhalt({
+  id,
+  pfad,
+  voll,
+  onProfilBearbeiten,
+}: {
+  id: PanelId
+  pfad: string
+  voll: boolean
+  onProfilBearbeiten: () => void
+}) {
   switch (id) {
     case 'ai':
       return <MitKopplung id={id}><div className="flex h-full min-h-0 flex-col overflow-hidden bg-surface"><Ai /></div></MitKopplung>
@@ -81,7 +95,12 @@ function Inhalt({ id, pfad, voll }: { id: PanelId; pfad: string; voll: boolean }
       return (
         <MitKopplung id={id}>
           {pfad.startsWith('/user/') ? (
-            <div className="h-full overflow-y-auto bg-surface"><Benutzerprofil /></div>
+            <div className="relative isolate h-full overflow-hidden bg-background">
+              <SeitenTageszeitHintergrund />
+              <div className="relative z-10 h-full overflow-y-auto p-4">
+                <Benutzerprofil onProfilBearbeiten={onProfilBearbeiten} />
+              </div>
+            </div>
           ) : (
             <div className="flex h-full min-h-0 flex-col overflow-hidden bg-surface"><Messenger /></div>
           )}
@@ -177,7 +196,17 @@ function Kopf({ titel, schliessen, msm }: { titel: string; schliessen: () => voi
 }
 
 /** Das Panel am Handy: ein Dialog über allem, die Seite weicht (`ueberdeckung.ts`). */
-function Vollbild({ id, titel, pfad }: { id: PanelId; titel: string; pfad: string }) {
+function Vollbild({
+  id,
+  titel,
+  pfad,
+  onProfilBearbeiten,
+}: {
+  id: PanelId
+  titel: string
+  pfad: string
+  onProfilBearbeiten: () => void
+}) {
   const navigate = useNavigate()
   const [modalContainer, setModalContainer] = useState<HTMLElement | null>(null)
   useZurueckSchliesst(true, () => navigate('/'))
@@ -196,7 +225,7 @@ function Vollbild({ id, titel, pfad }: { id: PanelId; titel: string; pfad: strin
         <ModalContainerContext.Provider value={modalContainer}>
           <Suspense fallback={<Laedt />}>
             <ErrorBoundary compact>
-              <Inhalt id={id} pfad={pfad} voll />
+              <Inhalt id={id} pfad={pfad} voll onProfilBearbeiten={onProfilBearbeiten} />
             </ErrorBoundary>
           </Suspense>
         </ModalContainerContext.Provider>
@@ -212,14 +241,22 @@ export function Panel({ seite }: { seite: 'links' | 'rechts' | 'voll' }) {
   const [modalContainer, setModalContainer] = useState<HTMLElement | null>(null)
   const breite = useEinstellungenStore((s) => s.panelBreite)
   const sichtbar = useSichtbareModule()
+  const socialEnabled = usePublicSettingsStore((s) => s.social_enabled)
+  const canUseMessenger = useHasPermission('messenger.use')
   const ziehen = useBreiteZiehen(seite === 'rechts' ? 1 : -1)
   const id = panelAusPfad(pathname)
   if (!id) return null
   const eintrag = [...MSM_EINTRAEGE, ...BROWSER_EINTRAEGE, KOPPELN_EINTRAG, ENTWICKLER_EINTRAG].find((e) => e.id === id)
-  // Ein ausgeblendetes oder abgeschaltetes Modul bleibt zu, auch wenn eine Seite dorthin springt.
-  if (eintrag?.modul && !sichtbar.has(id)) return null
-  const titel = eintrag ? t(eintrag.name) : ''
-  if (seite === 'voll') return <Vollbild id={id} titel={titel} pfad={pathname} />
+  const istBenutzerProfil = pathname.startsWith('/user/')
+  // Ein ausgeblendetes oder abgeschaltetes Modul bleibt zu; ein direkt geoeffnetes
+  // Benutzerprofil bleibt erreichbar, solange Social und Messenger-Recht aktiv sind.
+  if (istBenutzerProfil ? !(socialEnabled && canUseMessenger) : (eintrag?.modul && !sichtbar.has(id))) return null
+  const titel = istBenutzerProfil ? t('profile.title') : (eintrag ? t(eintrag.name) : '')
+  const onProfilBearbeiten = () => {
+    useTabsStore.getState().einstellungen('profil')
+    navigate('/')
+  }
+  if (seite === 'voll') return <Vollbild id={id} titel={titel} pfad={pathname} onProfilBearbeiten={onProfilBearbeiten} />
 
   const msm = istMsmModul(id)
 
@@ -247,7 +284,7 @@ export function Panel({ seite }: { seite: 'links' | 'rechts' | 'voll' }) {
         <ModalContainerContext.Provider value={modalContainer}>
           <Suspense fallback={<Laedt />}>
             <ErrorBoundary compact>
-              <Inhalt id={id} pfad={pathname} voll={false} />
+              <Inhalt id={id} pfad={pathname} voll={false} onProfilBearbeiten={onProfilBearbeiten} />
             </ErrorBoundary>
           </Suspense>
         </ModalContainerContext.Provider>

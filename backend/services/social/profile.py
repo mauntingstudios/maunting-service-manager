@@ -102,14 +102,30 @@ def _info_gueltig(zeile: UserInfo | None, jetzt: datetime | None = None) -> bool
 
 class ProfilMixin:
     @classmethod
-    def update_privacy(cls, db: Session, user_id: int, privacy: str) -> str:
-        """Setzt die 3-Stufen Privatsphäre: 'private', 'friends', 'public'."""
-        if privacy not in ("private", "friends", "public"):
+    def update_privacy(
+        cls,
+        db: Session,
+        user_id: int,
+        privacy: str | None = None,
+        *,
+        show_info: bool | None = None,
+        show_activity: bool | None = None,
+        show_achievements: bool | None = None,
+    ) -> str:
+        """Setzt die 3-Stufen Privatsphäre sowie optionale Bereichs-Schalter."""
+        if privacy is not None and privacy not in ("private", "friends", "public"):
             raise HTTPException(status_code=400, detail="Ungültige Privatsphäre-Einstellung")
         user = db.query(User).filter_by(id=user_id).first()
         if not user:
             raise HTTPException(status_code=404, detail="Benutzer nicht gefunden")
-        user.social_privacy = privacy
+        if privacy is not None:
+            user.social_privacy = privacy
+        if show_info is not None:
+            user.social_show_info = bool(show_info)
+        if show_activity is not None:
+            user.social_show_activity = bool(show_activity)
+        if show_achievements is not None:
+            user.social_show_achievements = bool(show_achievements)
         db.commit()
         return user.social_privacy
 
@@ -295,14 +311,31 @@ class ProfilMixin:
                 "achievements": None,
             }
 
-        pres_data = cls.get_presence_for_viewer(db, viewer_user_id, target_user)
+        show_info = True if is_self else bool(getattr(target_user, "social_show_info", True))
+        show_activity = True if is_self else bool(getattr(target_user, "social_show_activity", True))
+        show_achievements = True if is_self else bool(getattr(target_user, "social_show_achievements", True))
+
+        pres_data = cls.get_presence_for_viewer(db, viewer_user_id, target_user) if show_info else None
+        info_data = (
+            cls.info_fuer_viewer(db, viewer_user_id, target_user, ist_freund=is_friend)
+            if show_info
+            else None
+        )
         stats = None
         achievements = None
         if mit_erfolgen:
-            stats = AchievementService.get_user_stats(db, target_user.id, fuer_fremde=not is_self)
-            achievements = AchievementService.get_user_achievements(
-                db, target_user.id, fuer_fremde=not is_self, pruefen=False
-            )
+            if show_achievements:
+                achievements = AchievementService.get_user_achievements(
+                    db, target_user.id, fuer_fremde=not is_self, pruefen=True
+                )
+            if show_activity:
+                stats = AchievementService.get_user_stats(
+                    db,
+                    target_user.id,
+                    fuer_fremde=not is_self,
+                    mit_erfolgen=show_achievements,
+                    pruefen=not show_achievements,
+                )
 
         return {
             "user_id": target_user.id,
@@ -314,9 +347,7 @@ class ProfilMixin:
             # Nur der Tag: die Uhrzeit der Registrierung sagt niemandem etwas.
             "member_since": target_user.created_at.date() if target_user.created_at else None,
             "presence": pres_data,
-            "info": cls.info_fuer_viewer(
-                db, viewer_user_id, target_user, ist_freund=is_friend
-            ),
+            "info": info_data,
             "stats": stats,
             "achievements": achievements,
         }

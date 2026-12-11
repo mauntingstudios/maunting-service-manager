@@ -1428,7 +1428,7 @@ def test_user_ai_personalization_migration_roundtrip(pg_wegwerf):
     engine = create_engine(db_url)
     try:
         script = ScriptDirectory.from_config(config)
-        assert script.get_heads() == ["20261210_01"]
+        assert len(script.get_heads()) == 1
 
         Base.metadata.create_all(engine)
         command.stamp(config, "head")
@@ -1446,7 +1446,7 @@ def test_user_ai_personalization_migration_roundtrip(pg_wegwerf):
                 )
             )
 
-        command.upgrade(config, "head")
+        command.upgrade(config, "20261210_01")
         cols_after = {c["name"] for c in inspect(engine).get_columns("users")}
         assert "ai_style_preset" in cols_after
         assert "ai_custom_instructions" in cols_after
@@ -1466,6 +1466,70 @@ def test_user_ai_personalization_migration_roundtrip(pg_wegwerf):
         cols_down = {c["name"] for c in inspect(engine).get_columns("users")}
         assert "ai_style_preset" not in cols_down
         assert "ai_custom_instructions" not in cols_down
+
+        command.upgrade(config, "head")
+    finally:
+        engine.dispose()
+        settings.database_url = vorher
+
+
+def test_user_social_section_privacy_migration_roundtrip(pg_wegwerf):
+    """Migration 20261211_01 ergaenzt bereichsbezogene Profil-Schalter mit Default True."""
+    from pathlib import Path
+
+    from alembic import command
+    from alembic.script import ScriptDirectory
+    from sqlalchemy import create_engine, inspect, text
+
+    import models  # noqa: F401
+    from config import settings
+    from database import Base
+
+    db_url = pg_wegwerf("social-section-privacy")
+    vorher = settings.database_url
+    settings.database_url = db_url
+    backend_dir = Path(__file__).resolve().parent.parent
+    config = _memory_migration_config(backend_dir)
+    engine = create_engine(db_url)
+    try:
+        script = ScriptDirectory.from_config(config)
+        assert script.get_heads() == ["20261211_01"]
+
+        Base.metadata.create_all(engine)
+        command.stamp(config, "head")
+        command.downgrade(config, "20261210_01")
+
+        cols_before = {c["name"] for c in inspect(engine).get_columns("users")}
+        assert "social_show_info" not in cols_before
+        assert "social_show_activity" not in cols_before
+        assert "social_show_achievements" not in cols_before
+
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "INSERT INTO users (username, password_hash, is_owner, is_active, email_verified, two_factor_enabled, email_notifications, created_at) "
+                    "VALUES ('bestand-social', 'pw', false, true, true, false, true, NOW())"
+                )
+            )
+
+        command.upgrade(config, "head")
+        cols_after = {c["name"] for c in inspect(engine).get_columns("users")}
+        assert {"social_show_info", "social_show_activity", "social_show_achievements"} <= cols_after
+
+        with engine.connect() as conn:
+            row = conn.execute(
+                text(
+                    "SELECT social_show_info, social_show_activity, social_show_achievements "
+                    "FROM users WHERE username = 'bestand-social'"
+                )
+            ).one()
+        assert row == (True, True, True)
+
+        command.downgrade(config, "20261210_01")
+        cols_down = {c["name"] for c in inspect(engine).get_columns("users")}
+        assert "social_show_info" not in cols_down
+        assert "social_show_activity" not in cols_down
+        assert "social_show_achievements" not in cols_down
 
         command.upgrade(config, "head")
     finally:

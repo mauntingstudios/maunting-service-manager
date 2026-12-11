@@ -1,4 +1,4 @@
-import type { HeaderHintergrundVariante } from '@/lib/tageszeit'
+import { useTageszeitMotiv, type HeaderHintergrundVariante } from '@/lib/tageszeit'
 
 export interface TageszeitHintergrundProps {
   motiv: HeaderHintergrundVariante
@@ -60,5 +60,21 @@ export function TageszeitHintergrund({
         aria-hidden="true"
       />
     </>
+  )
+}
+
+/**
+ * Einheitlicher ruhiger Seitenhintergrund für Profil-, Konto- und Einstellungsseiten
+ * über Web, MSS und Pontis hinweg.
+ */
+export function SeitenTageszeitHintergrund({ motiv }: { motiv?: HeaderHintergrundVariante }) {
+  const standardMotiv = useTageszeitMotiv()
+  return (
+    <TageszeitHintergrund
+      motiv={motiv ?? standardMotiv}
+      hoehe="h-[420px] sm:h-[520px] lg:h-[600px]"
+      deckkraft="opacity-45"
+      ebene="-z-10"
+    />
   )
 }

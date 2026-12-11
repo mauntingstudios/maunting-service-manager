@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useNavigate, useParams, useLocation } from 'react-router-dom'
-import { ArrowLeft, Clock, EyeOff, MessageSquare, Phone, UserPlus, Video } from 'lucide-react'
+import { ArrowLeft, Clock, EyeOff, MessageSquare, Pencil, Phone, UserPlus, Video } from 'lucide-react'
 
 import { getFriends, getProfile, sendFriendRequest, type PublicProfileResponse } from '@/api/social'
 import { SanitizedApiError } from '@/api/client'
@@ -9,6 +9,7 @@ import { FunkenAbzeichen } from '@/components/social/FunkenBadge'
 import { Meilensteine } from '@/components/social/Meilensteine'
 import { Nutzungszeit } from '@/components/social/Nutzungszeit'
 import { ProfilKopf } from '@/components/social/ProfilKopf'
+import { istDesktopApp } from '@/services/appUmgebung'
 import { Spinner } from '@maunting/ui'
 import { Button, Kurzinfo } from '@maunting/ui'
 import { useAuthStore } from '@/stores/authStore'
@@ -22,6 +23,10 @@ type Stand =
   | { art: 'verborgen' }
   | { art: 'fehler' }
 
+export interface BenutzerprofilProps {
+  onProfilBearbeiten?: () => void
+}
+
 /**
  * Das Profil eines anderen Kontos: Name, Bild, seit wann dabei, Status,
  * Funken, Nutzungszeit und Errungenschaften — dazu Chat und Anruf.
@@ -30,7 +35,7 @@ type Stand =
  * Kontos. Darf man es nicht sehen (privat, nur Freunde, blockiert), antwortet
  * er wie für ein Konto, das es nicht gibt, und die Seite sagt auch nicht mehr.
  */
-export function Benutzerprofil() {
+export function Benutzerprofil({ onProfilBearbeiten }: BenutzerprofilProps = {}) {
   const { t, i18n } = useTranslation()
   const navigate = useNavigate()
   const { userId } = useParams()
@@ -168,8 +173,19 @@ export function Benutzerprofil() {
   const dabeiSeit = profil.member_since
     ? new Date(`${profil.member_since}T00:00:00`).toLocaleDateString(i18n.language, { month: 'long', year: 'numeric' })
     : null
-  const stats = profil.stats
-  const erfolge = profil.achievements ?? []
+  const stats = profil.stats ?? null
+  const erfolge = Array.isArray(profil.achievements) ? profil.achievements : null
+  const erfolgePunkte = erfolge
+    ? erfolge.filter((a) => a.unlocked).reduce((sum, a) => sum + a.points, 0)
+    : 0
+
+  const bearbeiteProfil = () => {
+    if (onProfilBearbeiten) {
+      onProfilBearbeiten()
+      return
+    }
+    navigate(istDesktopApp() ? '/einstellungen?tab=profil' : '/profile')
+  }
 
   const anrufen = async (art: 'audio' | 'video') => {
     try {
@@ -199,7 +215,7 @@ export function Benutzerprofil() {
         <span>{t('common.back')}</span>
       </Button>
 
-      <section className="msm-card p-6" aria-labelledby="profil-name">
+      <section className="msm-card overflow-hidden p-0" aria-labelledby="profil-name">
         <ProfilKopf
           username={profil.username}
           avatarUrl={profil.avatar_url}
@@ -211,66 +227,77 @@ export function Benutzerprofil() {
           selbst={selbst}
           funke={istFreund ? <FunkenAbzeichen partnerId={profil.user_id} name={profil.username} /> : null}
           titleId="profil-name"
-          actions={!selbst ? (
-            <>
-              <Button size="sm" onClick={() => navigate(`/chat?userId=${profil.user_id}`)} className="gap-1.5">
-                <MessageSquare className="h-4 w-4" />
-                <span>{t('social.profile.chat')}</span>
+          actions={
+            selbst ? (
+              <Button variant="secondary" size="sm" onClick={bearbeiteProfil} className="gap-1.5">
+                <Pencil className="h-4 w-4" aria-hidden="true" />
+                <span>{t('social.profile.edit')}</span>
               </Button>
-              {/* Anrufen dürfen nur Freunde; der Server lehnt alles andere ab. */}
-              {istFreund ? (
-                <>
-                  <Button variant="secondary" size="sm" onClick={() => void anrufen('audio')} className="gap-1.5">
-                    <Phone className="h-4 w-4" />
-                    <span>{t('social.profile.call')}</span>
-                  </Button>
-                  <Kurzinfo text={t('messenger.videoCall')} seite="ende">
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      onClick={() => void anrufen('video')}
-                      aria-label={t('messenger.videoCall')}
-                    >
-                      <Video className="h-4 w-4" />
-                    </Button>
-                  </Kurzinfo>
-                </>
-              ) : (
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => void freundHinzufuegen()}
-                  disabled={anfrageGesendet}
-                  className="gap-1.5"
-                >
-                  <UserPlus className="h-4 w-4" />
-                  <span>{anfrageGesendet ? t('social.profile.requestSent') : t('messenger.sendFriendRequest')}</span>
+            ) : (
+              <>
+                <Button size="sm" onClick={() => navigate(`/chat?userId=${profil.user_id}`)} className="gap-1.5">
+                  <MessageSquare className="h-4 w-4" />
+                  <span>{t('social.profile.chat')}</span>
                 </Button>
-              )}
-            </>
-          ) : null}
+                {/* Anrufen dürfen nur Freunde; der Server lehnt alles andere ab. */}
+                {istFreund ? (
+                  <>
+                    <Button variant="secondary" size="sm" onClick={() => void anrufen('audio')} className="gap-1.5">
+                      <Phone className="h-4 w-4" />
+                      <span>{t('social.profile.call')}</span>
+                    </Button>
+                    <Kurzinfo text={t('messenger.videoCall')} seite="ende">
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => void anrufen('video')}
+                        aria-label={t('messenger.videoCall')}
+                      >
+                        <Video className="h-4 w-4" />
+                      </Button>
+                    </Kurzinfo>
+                  </>
+                ) : (
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => void freundHinzufuegen()}
+                    disabled={anfrageGesendet}
+                    className="gap-1.5"
+                  >
+                    <UserPlus className="h-4 w-4" />
+                    <span>{anfrageGesendet ? t('social.profile.requestSent') : t('messenger.sendFriendRequest')}</span>
+                  </Button>
+                )}
+              </>
+            )
+          }
         />
       </section>
 
-      <section className="msm-card p-6" aria-labelledby="profil-zeit">
-        <div className="flex items-center gap-2 mb-4">
-          <Clock className="h-5 w-5 text-secondary" aria-hidden="true" />
-          <h2 id="profil-zeit" className="font-headline text-title-lg font-semibold text-on-surface">
-            {t('social.profile.activityTitle')}
-          </h2>
-        </div>
-        <Nutzungszeit stats={stats} />
-      </section>
+      {stats && (
+        <section className="msm-card p-6" aria-labelledby="profil-zeit">
+          <div className="flex items-center gap-2 mb-4">
+            <Clock className="h-5 w-5 text-secondary" aria-hidden="true" />
+            <h2 id="profil-zeit" className="font-headline text-title-lg font-semibold text-on-surface">
+              {t('social.profile.activityTitle')}
+            </h2>
+          </div>
+          <Nutzungszeit stats={stats} />
+        </section>
+      )}
 
-      <Meilensteine
-        key={profil.user_id}
-        achievements={erfolge}
-        freigeschaltet={stats?.unlocked_achievements ?? erfolge.filter((a) => a.unlocked).length}
-        gesamt={stats?.total_achievements ?? erfolge.length}
-        punkte={stats?.earned_points ?? 0}
-        titel={t('social.profile.achievementsTitle')}
-        startFilter={erfolge.some((a) => a.unlocked) ? 'unlocked' : 'all'}
-      />
+      {erfolge && erfolge.length > 0 && (
+        <Meilensteine
+          key={profil.user_id}
+          achievements={erfolge}
+          freigeschaltet={stats?.unlocked_achievements ?? erfolge.filter((a) => a.unlocked).length}
+          gesamt={stats?.total_achievements ?? erfolge.length}
+          punkte={stats?.earned_points ?? erfolgePunkte}
+          titel={t('social.profile.achievementsTitle')}
+          startFilter={erfolge.some((a) => a.unlocked) ? 'unlocked' : 'all'}
+        />
+      )}
     </div>
   )
 }

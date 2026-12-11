@@ -50,6 +50,7 @@ import { DOCS_IS_BETA } from '@/docs/DocsBetaBanner'
 import { chatIstOffen } from '@/lib/chatVollbild'
 import { useAndroidChatOpen } from '@/lib/androidChatRoute'
 import { Benutzerprofil } from '@/pages/Benutzerprofil'
+import { SeitenTageszeitHintergrund } from '@/components/layout/TageszeitHintergrund'
 import { Calendar } from '@/pages/Calendar'
 import { DocsEmbedded } from '@/docs/DocsEmbedded'
 import { Notes } from '@/pages/Notes'
@@ -680,7 +681,7 @@ export function DesktopApp() {
             />
           }
         />
-        <Route path="/profile" element={<Navigate to="/einstellungen" replace />} />
+        <Route path="/profile" element={<ProfilUmleitung />} />
         <Route
           path="/tresor"
           element={
@@ -1674,7 +1675,10 @@ function Hauptseite({
       )}
       {/* Hauptinhalt — Dashboard, KI, Tresor, Chat, Dokumente, Kalender, Notizen und Teams füllen den Raum vollflächig (p-0).
           Jede Seite bindet ihren atmosphärischen Hintergrund nahtlos bis zum oberen Rand ein. */}
-      <main className={`relative flex flex-1 min-h-0 flex-col overflow-hidden ${bereich === 'ki' || bereich === 'chat' || bereich === 'dokumente' || bereich === 'tresor' || bereich === 'teams' || bereich === 'kalender' || bereich === 'notizen' || bereich === 'dashboard' ? 'p-0' : 'p-margin-mobile md:p-margin-desktop'}`}>
+      <main className={`isolate relative flex flex-1 min-h-0 flex-col overflow-hidden ${bereich === 'ki' || bereich === 'chat' || bereich === 'dokumente' || bereich === 'tresor' || bereich === 'teams' || bereich === 'kalender' || bereich === 'notizen' || bereich === 'dashboard' ? 'p-0' : 'p-margin-mobile md:p-margin-desktop'}`}>
+        {(bereich === 'profil' || bereich === 'einstellungen' || bereich === 'gedaechtnis') && (
+          <SeitenTageszeitHintergrund />
+        )}
         <div className="relative z-10 flex h-full w-full flex-1 min-h-0 flex-col overflow-hidden">
           {bereich === 'dashboard' ? (
             <DashboardBereich />
@@ -1805,6 +1809,12 @@ function Reiter({
       </button>
     </Kurzinfo>
   )
+}
+
+function ProfilUmleitung() {
+  const { search } = useLocation()
+  const wunsch = new URLSearchParams(search).get('tab')
+  return <Navigate to={wunsch ? `/einstellungen?tab=${encodeURIComponent(wunsch)}` : '/einstellungen?tab=profil'} replace />
 }
 
 function KeinChatrecht() {

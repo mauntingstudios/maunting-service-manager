@@ -5860,14 +5860,17 @@
     "tabs": {
       "profile": "Profil",
       "account": "Konto",
+      "activity": "Aktivität",
       "social": "Soziales",
       "audio": "Audio & Video",
       "security": "Sicherheit",
+      "devices": "Geräte",
       "connections": "Verbindungen",
       "ai": "KI",
       "danger": "Gefahrenzone"
     },
     "devicesTitle": "Geräte",
+    "viewPublicProfile": "Mein öffentliches Profil",
     "dataExport": {
       "title": "Meine Daten exportieren",
       "description": "Deine Kontodaten als eine ZIP-Datei: KI-Chats, Notizen, Termine, Einstellungen, Freunde, Verbindungen, Messenger-Verlauf. Alles im Klartext.",
@@ -5907,6 +5910,16 @@
     "privacyCallsFriendsOnly": "Anrufe ausgenommen: Sprach- und Videoanrufe kommen nur von bestätigten Freunden — auch bei öffentlichem Profil.",
     "privacySaved": "Privatsphäre-Einstellungen gespeichert.",
     "privacySaveFailed": "Einstellungen konnten nicht gespeichert werden.",
+    "privacySections": {
+      "title": "Sichtbare Profilbereiche",
+      "privateHint": "Bei privatem Profil sind alle Bereiche für andere ausgeblendet.",
+      "infoLabel": "Info & Status",
+      "infoHint": "Freiwilliger Infotext und Online-Status auf deiner Profilseite.",
+      "activityLabel": "Nutzungszeit",
+      "activityHint": "Aktive Nutzungszeiten nach Bereich.",
+      "achievementsLabel": "Meilensteine",
+      "achievementsHint": "Freigeschaltete Errungenschaften und Punkte."
+    },
     "uploadAvatar": "Profilbild hochladen",
     "changeAvatar": "Profilbild ändern",
     "avatarHint": "PNG, JPG, WebP oder GIF (max. 5 MB).",
@@ -11510,6 +11523,8 @@
     "profile": {
       "open": "Profil von {{name}} öffnen",
       "show": "Profil anzeigen",
+      "edit": "Profil bearbeiten",
+      "levelBadge": "Stufe {{level}}",
       "activityTitle": "Nutzungs- & Spielzeit",
       "achievementsTitle": "Errungenschaften",
       "memberSince": "Mitglied seit {{date}}",
@@ -13247,6 +13262,7 @@
         "konto": "Konto",
         "sicherheit": "Sicherheit",
         "soziales": "Soziales",
+        "aktivitaet": "Aktivität",
         "ki": "KI",
         "ueber": "Über",
         "leistung": "Leistung",

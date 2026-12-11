@@ -1836,7 +1836,7 @@ function MessengerSeite() {
       {!isChatOpen && geraetWartet && (
         <button
           type="button"
-          onClick={() => navigate('/profile?tab=security')}
+          onClick={() => navigate('/profile?tab=devices')}
           className="shrink-0 border-b border-status-warning/30 bg-status-warning/10 px-4 py-2 text-left text-sm text-on-surface"
         >
           {t('messenger.thisDevicePending')}
@@ -2034,7 +2034,7 @@ function MessengerSeite() {
               {geraetWartet && (
                 <button
                   type="button"
-                  onClick={() => navigate('/profile?tab=security')}
+                  onClick={() => navigate('/profile?tab=devices')}
                   className="shrink-0 border-b border-status-warning/30 bg-status-warning/10 px-4 py-2 text-left text-xs sm:text-sm text-status-warning flex items-center justify-between transition-colors hover:bg-status-warning/15"
                 >
                   <span>{t('messenger.thisDevicePending')}</span>

@@ -310,6 +310,17 @@ class User(Base):
         default="friends",
         server_default="friends",
     )
+    # Bereichsbezogene Sichtbarkeit für das öffentliche Profil (für Fremde/Freunde).
+    # Der Kontoinhaber sieht sein eigenes Profil immer vollständig.
+    social_show_info: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default=true()
+    )
+    social_show_activity: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default=true()
+    )
+    social_show_achievements: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default=true()
+    )
     # Der E2EE-Schlüssel hängt am Gerät, nicht am Konto: siehe
     # `models/user_e2ee_device.py`. Ein Kontoschlüssel stand dem Double Ratchet
     # im Weg — zwei Geräte mit demselben privaten Schlüssel entschlüsseln

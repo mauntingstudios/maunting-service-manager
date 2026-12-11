@@ -123,13 +123,36 @@ function useTabEreignisse(ziele: KuerzelZiele, onVollbild?: (an: boolean) => voi
   }, [onVollbild])
 }
 
+const PROFIL_TAB_ZIEL: Record<string, string> = {
+  devices: 'sicherheit',
+  security: 'sicherheit',
+  messenger: 'sicherheit',
+  password: 'sicherheit',
+  '2fa': 'sicherheit',
+  tresor: 'sicherheit',
+  social: 'soziales',
+  activity: 'aktivitaet',
+  milestones: 'aktivitaet',
+  achievements: 'aktivitaet',
+  stats: 'aktivitaet',
+  account: 'konto',
+  ai: 'ki',
+}
+
 function Wurzel() {
   const navigate = useNavigate()
-  const { pathname } = useLocation()
+  const { pathname, search } = useLocation()
   const adresszeile = useRef<AdresszeileGriff>(null)
   const pfad = useRef(pathname)
   pfad.current = pathname
   useOhneEdgeMenue()
+
+  useEffect(() => {
+    if (pathname !== '/profile') return
+    const wunsch = new URLSearchParams(search).get('tab') ?? ''
+    useTabsStore.getState().einstellungen(PROFIL_TAB_ZIEL[wunsch] ?? 'profil')
+    navigate('/', { replace: true })
+  }, [pathname, search, navigate])
 
   const stand = useSitzung((s) => s.stand)
   const gekoppelt = istGekoppelt(stand)

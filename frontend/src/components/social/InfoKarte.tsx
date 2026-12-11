@@ -307,7 +307,7 @@ export function InfoKarte({ className = '' }: { className?: string }) {
               </p>
               <p className="mt-1 text-xs text-on-surface-variant">{t('social.info.previewHint')}</p>
               <div
-                className="pointer-events-none mt-3 select-none rounded-xl border border-outline-variant/30 bg-surface-container-low p-3"
+                className="pointer-events-none mt-3 select-none overflow-hidden rounded-xl border border-outline-variant/30 bg-surface-container-low"
                 aria-hidden="true"
               >
                 <ProfilKopf

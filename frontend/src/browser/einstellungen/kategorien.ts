@@ -2,6 +2,7 @@ import type { LucideIcon } from 'lucide-react'
 import {
   Blocks,
   Bot,
+  Clock,
   Download,
   Gauge,
   History,
@@ -36,6 +37,7 @@ export type Kategorie =
   | 'sicherheit'
   | 'soziales'
   | 'ki'
+  | 'aktivitaet'
   | 'ueber'
 
 export const KATEGORIEN: { id: Kategorie; symbol: LucideIcon; unterpunkt?: boolean }[] = [
@@ -55,6 +57,7 @@ export const KATEGORIEN: { id: Kategorie; symbol: LucideIcon; unterpunkt?: boole
   { id: 'sicherheit', symbol: Shield, unterpunkt: true },
   { id: 'soziales', symbol: Users, unterpunkt: true },
   { id: 'ki', symbol: Bot, unterpunkt: true },
+  { id: 'aktivitaet', symbol: Clock, unterpunkt: true },
   { id: 'ueber', symbol: Info },
 ]
 
@@ -68,6 +71,7 @@ export function sichtbareKategorien(android: boolean, gekoppelt = false, social 
     if (android && (k.id === 'leistung' || k.id === 'erweiterungen')) return false
     if ((k.id === 'sicherheit' || k.id === 'profil' || k.id === 'konto' || k.id === 'ki') && !gekoppelt) return false
     if (k.id === 'soziales' && (!gekoppelt || !social)) return false
+    if (k.id === 'aktivitaet' && (!gekoppelt || !social)) return false
     return true
   })
 }

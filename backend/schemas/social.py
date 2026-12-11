@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import date, datetime, timezone
 from typing import Literal
 
-from pydantic import BaseModel, Field, StrictInt, field_serializer, field_validator
+from pydantic import BaseModel, Field, StrictBool, StrictInt, field_serializer, field_validator, model_validator
 from services.chat_media_validator import MAX_STORY_MEDIA_URL_CHARS
 from schemas.passkey import Zweitnachweis
 
@@ -143,7 +143,21 @@ class ActivityPingRequest(BaseModel):
 
 
 class PrivacyUpdateRequest(BaseModel):
-    privacy: str = Field(..., pattern="^(private|friends|public)$")
+    privacy: str | None = Field(default=None, pattern="^(private|friends|public)$")
+    social_show_info: StrictBool | None = None
+    social_show_activity: StrictBool | None = None
+    social_show_achievements: StrictBool | None = None
+
+    @model_validator(mode="after")
+    def _mindestens_ein_feld(self) -> "PrivacyUpdateRequest":
+        if (
+            self.privacy is None
+            and self.social_show_info is None
+            and self.social_show_activity is None
+            and self.social_show_achievements is None
+        ):
+            raise ValueError("Mindestens eine Privatsphäre-Einstellung erforderlich.")
+        return self
 
 
 import json

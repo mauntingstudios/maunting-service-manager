@@ -9,6 +9,7 @@ import { useNavigate } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 
 import { Button, SettingsLayout, Spinner, type SettingsSectionEintrag } from '@maunting/ui'
+import { SeitenTageszeitHintergrund } from '@/components/layout/TageszeitHintergrund'
 import { usePublicSettingsStore } from '@/stores/publicSettingsStore'
 
 import { istGekoppelt, useSitzung } from '../services/sitzung'
@@ -38,9 +39,10 @@ const SicherheitEinstellungen = lazy(() =>
 const ProfilTab = lazy(() => import('@/pages/profile/ProfilTab').then((m) => ({ default: m.ProfilTab })))
 const KontoTab = lazy(() => import('@/pages/profile/KontoTab').then((m) => ({ default: m.KontoTab })))
 const SocialTab = lazy(() => import('@/pages/profile/SocialTab').then((m) => ({ default: m.SocialTab })))
+const AktivitaetTab = lazy(() => import('@/pages/profile/AktivitaetTab').then((m) => ({ default: m.AktivitaetTab })))
 const AiTab = lazy(() => import('@/pages/profile/AiTab').then((m) => ({ default: m.AiTab })))
 
-type GekoppelteKategorie = 'profil' | 'konto' | 'soziales' | 'ki'
+type GekoppelteKategorie = 'profil' | 'konto' | 'soziales' | 'aktivitaet' | 'ki'
 
 const INHALT: Record<Exclude<Kategorie, 'sicherheit' | GekoppelteKategorie>, () => JSX.Element | null> = {
   allgemein: Allgemein,
@@ -95,6 +97,7 @@ function GekoppelteSeite({ teil }: { teil: GekoppelteKategorie }) {
       {teil === 'profil' && <ProfilTab social={social} />}
       {teil === 'konto' && <KontoTab />}
       {teil === 'soziales' && <SocialTab />}
+      {teil === 'aktivitaet' && <AktivitaetTab />}
       {teil === 'ki' && <AiTab />}
     </Suspense>
   )
@@ -162,8 +165,8 @@ export function EinstellungenSeite({ teil }: { teil: string | null }) {
     ? 'sicherheit'
     : teil === 'profil' || teil === 'konto' || teil === 'ki'
       ? teil
-      : teil === 'soziales' && social
-        ? 'soziales'
+      : (teil === 'soziales' || teil === 'aktivitaet') && social
+        ? teil
         : null
   const kategorie = angefordert ?? kategorien.find((k) => k.id === teil)?.id ?? 'allgemein'
   const titel = t('common.settings')
@@ -177,26 +180,29 @@ export function EinstellungenSeite({ teil }: { teil: string | null }) {
 
   return (
     // Eigener Bereich: die Breakpoints richten sich nach der Seitenfläche, nicht nach dem Fenster.
-    <div className="msb-bereich h-full overflow-y-auto bg-surface">
-      <div className="msm-page">
-        <SettingsLayout
-          sections={sections}
-          active={kategorie}
-          onChange={oeffnen}
-          title={titel}
-          showGroupHeaders={false}
-        >
-          {kategorie === 'sicherheit' ? (
-            <SicherheitSeite offline={stand === 'offline'} />
-          ) : kategorie === 'profil' || kategorie === 'konto' || kategorie === 'soziales' || kategorie === 'ki' ? (
-            <GekoppelteSeite teil={kategorie} />
-          ) : (
-            (() => {
-              const Inhalt = INHALT[kategorie]
-              return Inhalt ? <Inhalt /> : null
-            })()
-          )}
-        </SettingsLayout>
+    <div className="msb-bereich relative isolate h-full overflow-hidden bg-background">
+      <SeitenTageszeitHintergrund />
+      <div className="relative z-10 h-full overflow-y-auto">
+        <div className="msm-page">
+          <SettingsLayout
+            sections={sections}
+            active={kategorie}
+            onChange={oeffnen}
+            title={titel}
+            showGroupHeaders={false}
+          >
+            {kategorie === 'sicherheit' ? (
+              <SicherheitSeite offline={stand === 'offline'} />
+            ) : kategorie === 'profil' || kategorie === 'konto' || kategorie === 'soziales' || kategorie === 'aktivitaet' || kategorie === 'ki' ? (
+              <GekoppelteSeite teil={kategorie} />
+            ) : (
+              (() => {
+                const Inhalt = INHALT[kategorie]
+                return Inhalt ? <Inhalt /> : null
+              })()
+            )}
+          </SettingsLayout>
+        </div>
       </div>
     </div>
   )

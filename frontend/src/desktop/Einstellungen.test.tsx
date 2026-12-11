@@ -138,6 +138,7 @@ describe('Einstellungen Component', () => {
 
     expect(await screen.findByRole('tab', { name: txt('profile.tabs.profile') })).toBeInTheDocument()
     expect(screen.getByRole('tab', { name: txt('profile.tabs.account') })).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: txt('profile.tabs.activity') })).toBeInTheDocument()
     expect(screen.getByRole('tab', { name: txt('profile.tabs.social') })).toBeInTheDocument()
     expect(screen.getByRole('tab', { name: txt('profile.tabs.connections') })).toBeInTheDocument()
     expect(screen.getByRole('tab', { name: txt('mss.einstellungen.tab.desktop') })).toBeInTheDocument()
@@ -293,6 +294,7 @@ describe('Einstellungen Component', () => {
     expect(await screen.findByRole('tab', { name: txt('profile.tabs.profile') })).toBeInTheDocument()
     expect(screen.getByRole('tab', { name: txt('profile.tabs.account') })).toBeInTheDocument()
     expect(screen.queryByRole('tab', { name: txt('profile.tabs.social') })).not.toBeInTheDocument()
+    expect(screen.queryByRole('tab', { name: txt('profile.tabs.activity') })).not.toBeInTheDocument()
     expect(screen.queryByRole('tab', { name: txt('profile.tabs.security') })).not.toBeInTheDocument()
     expect(screen.getByRole('tab', { name: txt('mss.einstellungen.tab.desktop') })).toBeInTheDocument()
   })
@@ -318,8 +320,10 @@ describe('Einstellungen Component', () => {
   it.each([
     ['wakeword', 'mss.einstellungen.tab.audio'],
     ['messenger', 'profile.tabs.security'],
+    ['devices', 'profile.tabs.security'],
     ['tresor', 'profile.tabs.security'],
     ['account', 'profile.tabs.account'],
+    ['activity', 'profile.tabs.activity'],
   ])('ein alter Link ?tab=%s führt zum neuen Reiter', async (alt, reiter) => {
     render(
       <MemoryRouter initialEntries={[`/einstellungen?tab=${alt}`]}>
@@ -358,7 +362,7 @@ describe('Einstellungen Component', () => {
     it('alle Reiter bleiben offline sichtbar', async () => {
       zeichne('/einstellungen')
       for (const name of [
-        'profile.tabs.profile', 'profile.tabs.account', 'profile.tabs.security', 'profile.tabs.social',
+        'profile.tabs.profile', 'profile.tabs.account', 'profile.tabs.activity', 'profile.tabs.security', 'profile.tabs.social',
         'mss.einstellungen.tab.desktop', 'mss.einstellungen.tab.audio', 'mss.einstellungen.tab.rechtliches',
         'mss.einstellungen.tab.gefahr',
       ]) {

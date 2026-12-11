@@ -1011,17 +1011,32 @@ class AchievementService:
 
     @classmethod
     def get_user_stats(
-        cls, db: Session, user_id: int, fuer_fremde: bool = False
+        cls,
+        db: Session,
+        user_id: int,
+        fuer_fremde: bool = False,
+        *,
+        mit_erfolgen: bool = True,
+        pruefen: bool = True,
     ) -> dict[str, Any]:
         """Ermittelt Gesamtpunkte, freigeschaltete Meilensteine und aktive Nutzungszeiten.
 
         Mit `fuer_fremde` zählen nur die Abzeichen, die Fremde auch sehen. Sonst
         verriete die Punktedifferenz, was die Liste verschweigt.
+        Mit `mit_erfolgen=False` bleiben alle Errungenschafts-Zähler 0, damit ein
+        verborgener Meilenstein-Bereich keine Punktzahlen durchreicht.
         """
-        achievements = cls.get_user_achievements(db, user_id, fuer_fremde)
-        total_points = sum(a["points"] for a in achievements)
-        earned_points = sum(a["points"] for a in achievements if a["unlocked"])
-        unlocked_count = sum(1 for a in achievements if a["unlocked"])
+        if mit_erfolgen:
+            achievements = cls.get_user_achievements(db, user_id, fuer_fremde, pruefen=pruefen)
+            total_achievements = len(achievements)
+            total_points = sum(a["points"] for a in achievements)
+            earned_points = sum(a["points"] for a in achievements if a["unlocked"])
+            unlocked_count = sum(1 for a in achievements if a["unlocked"])
+        else:
+            total_achievements = 0
+            total_points = 0
+            earned_points = 0
+            unlocked_count = 0
 
         # Nutzungszeiten
         times = (
@@ -1033,7 +1048,7 @@ class AchievementService:
         total_seconds = sum(time_by_category.values())
 
         return {
-            "total_achievements": len(achievements),
+            "total_achievements": total_achievements,
             "unlocked_achievements": unlocked_count,
             "total_points": total_points,
             "earned_points": earned_points,

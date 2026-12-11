@@ -192,11 +192,35 @@ describe('Benutzerprofil', () => {
     expect(screen.queryByText('Fremd')).not.toBeInTheDocument()
   })
 
-  it('zeigt auf dem eigenen Profil weder Chat noch Anruf', async () => {
+  it('zeigt auf dem eigenen Profil „Profil bearbeiten“ statt Chat und Anruf', async () => {
     antwort.profil = profil({ user_id: 1, username: 'ich', is_friend: true })
-    zeige('/user/1')
+    render(
+      <MemoryRouter initialEntries={['/user/1']}>
+        <Routes>
+          <Route path="/user/:userId" element={<Benutzerprofil />} />
+          <Route path="/profile" element={<p>Profileinstellungen</p>} />
+        </Routes>
+      </MemoryRouter>,
+    )
     await screen.findByRole('heading', { name: 'ich' })
     expect(screen.queryByText(i18n.t('social.profile.chat'))).not.toBeInTheDocument()
     expect(screen.queryByText(i18n.t('social.profile.call'))).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('social.profile.edit') }))
+    expect(await screen.findByText('Profileinstellungen')).toBeInTheDocument()
+  })
+
+  it('blendet verborgene Bereiche (Info, Nutzungszeit, Meilensteine) ohne Hinweis aus', async () => {
+    antwort.profil = profil({
+      info: null,
+      presence: null,
+      stats: null,
+      achievements: null,
+    })
+    zeige()
+    expect(await screen.findByRole('heading', { name: 'mara' })).toBeInTheDocument()
+    expect(screen.queryByText('Im Feierabend')).not.toBeInTheDocument()
+    expect(screen.queryByText(i18n.t('social.profile.activityTitle'))).not.toBeInTheDocument()
+    expect(screen.queryByText(i18n.t('social.profile.achievementsTitle'))).not.toBeInTheDocument()
   })
 })

@@ -1,13 +1,14 @@
 import { lazy, Suspense, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Camera, Loader2, Phone, Shield, Trash2, User } from 'lucide-react'
+import { useNavigate } from 'react-router-dom'
+import { Camera, ExternalLink, Loader2, Phone, Shield, Trash2, User } from 'lucide-react'
 
 import { api } from '@/api/client'
 import { updatePrivacy } from '@/api/social'
 import { BenutzernameInline } from '@/components/BenutzernameInline'
 import { InfoKarte } from '@/components/social/InfoKarte'
 import { Avatar } from '@/components/app/Avatar'
-import { Button, Dropdown, DropdownOption, FileButton } from '@maunting/ui'
+import { Button, Dropdown, DropdownOption, FileButton, Switch } from '@maunting/ui'
 import { useAuthStore } from '@/stores/authStore'
 import { toast } from '@/stores/toastStore'
 
@@ -29,6 +30,7 @@ const MauntingCard =
  */
 export function ProfilTab({ social = true }: { social?: boolean }) {
   const { t } = useTranslation()
+  const navigate = useNavigate()
   const { user, updateUser } = useAuthStore()
 
   const [uploadingAvatar, setUploadingAvatar] = useState(false)
@@ -79,6 +81,11 @@ export function ProfilTab({ social = true }: { social?: boolean }) {
   const [privacyLevel, setPrivacyLevel] = useState<'public' | 'friends' | 'private'>(
     (user?.social_privacy as 'public' | 'friends' | 'private') || 'friends'
   )
+  const [sectionVisibility, setSectionVisibility] = useState({
+    social_show_info: user?.social_show_info ?? true,
+    social_show_activity: user?.social_show_activity ?? true,
+    social_show_achievements: user?.social_show_achievements ?? true,
+  })
   const [savingPrivacy, setSavingPrivacy] = useState(false)
 
   useEffect(() => {
@@ -86,6 +93,14 @@ export function ProfilTab({ social = true }: { social?: boolean }) {
       setPrivacyLevel(user.social_privacy as 'public' | 'friends' | 'private')
     }
   }, [user?.social_privacy])
+
+  useEffect(() => {
+    setSectionVisibility({
+      social_show_info: user?.social_show_info ?? true,
+      social_show_activity: user?.social_show_activity ?? true,
+      social_show_achievements: user?.social_show_achievements ?? true,
+    })
+  }, [user?.social_show_info, user?.social_show_activity, user?.social_show_achievements])
 
   const handleSavePrivacy = async (levelToSave?: 'public' | 'friends' | 'private') => {
     const level = levelToSave || privacyLevel
@@ -105,12 +120,38 @@ export function ProfilTab({ social = true }: { social?: boolean }) {
     }
   }
 
+  type BereichsSchalter = keyof typeof sectionVisibility
+  const handleToggleSection = async (key: BereichsSchalter, nextValue: boolean) => {
+    const previous = sectionVisibility[key]
+    setSectionVisibility((prev) => ({ ...prev, [key]: nextValue }))
+    setSavingPrivacy(true)
+    try {
+      const res = await updatePrivacy({ [key]: nextValue })
+      const persisted = typeof res[key] === 'boolean' ? res[key] : nextValue
+      setSectionVisibility((prev) => ({ ...prev, [key]: persisted }))
+      updateUser({ [key]: persisted })
+      toast.success(t('profile.privacySaved'))
+    } catch {
+      setSectionVisibility((prev) => ({ ...prev, [key]: previous }))
+      toast.error(t('profile.privacySaveFailed'))
+    } finally {
+      setSavingPrivacy(false)
+    }
+  }
+
   // Die Sichtbarkeit regelt auch das Profil: bei „Privat" ist es für alle
   // anderen nicht erreichbar, Freunde eingeschlossen (Server: 404).
   const privacyOptions: DropdownOption[] = (['friends', 'public', 'private'] as const).map((value) => ({
     value,
     label: t(`social.visibility.options.${value}`),
   }))
+
+  const isPrivate = privacyLevel === 'private'
+  const bereichsSchalter: Array<{ key: BereichsSchalter; labelKey: string; hintKey: string }> = [
+    { key: 'social_show_info', labelKey: 'profile.privacySections.infoLabel', hintKey: 'profile.privacySections.infoHint' },
+    { key: 'social_show_activity', labelKey: 'profile.privacySections.activityLabel', hintKey: 'profile.privacySections.activityHint' },
+    { key: 'social_show_achievements', labelKey: 'profile.privacySections.achievementsLabel', hintKey: 'profile.privacySections.achievementsHint' },
+  ]
 
   return (
     <div className="space-y-6">
@@ -119,11 +160,26 @@ export function ProfilTab({ social = true }: { social?: boolean }) {
       {social && <InfoKarte />}
 
       <section className="msm-card p-6" aria-labelledby="profile-identity-title">
-        <div className="flex items-center gap-2 mb-6">
-          <User className="h-5 w-5 text-secondary" aria-hidden="true" />
-          <h2 id="profile-identity-title" className="font-headline text-title-lg font-semibold text-on-surface">
-            {t('profile.tabs.profile')}
-          </h2>
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
+          <div className="flex items-center gap-2">
+            <User className="h-5 w-5 text-secondary" aria-hidden="true" />
+            <h2 id="profile-identity-title" className="font-headline text-title-lg font-semibold text-on-surface">
+              {t('profile.tabs.profile')}
+            </h2>
+          </div>
+
+          {social && user?.id && (
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={() => navigate(`/user/${user.id}`)}
+              className="gap-1.5 shrink-0"
+            >
+              <ExternalLink className="w-4 h-4" aria-hidden="true" />
+              <span>{t('profile.viewPublicProfile')}</span>
+            </Button>
+          )}
         </div>
 
         <div className="flex flex-col sm:flex-row items-start sm:items-center gap-6">
@@ -249,6 +305,38 @@ export function ProfilTab({ social = true }: { social?: boolean }) {
               <Phone className="mt-0.5 h-3.5 w-3.5 shrink-0 text-primary" aria-hidden="true" />
               <span>{t('profile.privacyCallsFriendsOnly')}</span>
             </p>
+          </div>
+
+          <div className="mt-6 max-w-2xl border-t border-outline-variant/25 pt-5">
+            <h3 className="font-label-md text-label-md uppercase tracking-wider text-on-surface-variant mb-1">
+              {t('profile.privacySections.title')}
+            </h3>
+            {isPrivate && (
+              <p className="text-xs text-on-surface-variant/80 mb-3">
+                {t('profile.privacySections.privateHint')}
+              </p>
+            )}
+            <div className={`divide-y divide-outline-variant/20 transition-opacity ${isPrivate ? 'opacity-50' : ''}`}>
+              {bereichsSchalter.map(({ key, labelKey, hintKey }) => {
+                const labelId = `privacy-section-${key}`
+                return (
+                  <div key={key} className="flex items-center justify-between gap-4 py-3 first:pt-2 last:pb-0">
+                    <div className="min-w-0 space-y-0.5">
+                      <span id={labelId} className="block text-sm font-medium text-on-surface">
+                        {t(labelKey)}
+                      </span>
+                      <p className="text-xs text-on-surface-variant">{t(hintKey)}</p>
+                    </div>
+                    <Switch
+                      aria-labelledby={labelId}
+                      checked={sectionVisibility[key]}
+                      disabled={savingPrivacy || isPrivate}
+                      onCheckedChange={(checked) => void handleToggleSection(key, checked)}
+                    />
+                  </div>
+                )
+              })}
+            </div>
           </div>
         </section>
       )}

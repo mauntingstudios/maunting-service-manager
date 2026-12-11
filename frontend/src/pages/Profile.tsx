@@ -1,10 +1,11 @@
 import { lazy, Suspense } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useSearchParams } from 'react-router-dom'
-import { User, Users, Shield, Link2, AlertTriangle, Bot, Mail, Volume2 } from 'lucide-react'
+import { User, Users, Shield, Link2, AlertTriangle, Bot, Mail, Volume2, Clock, Smartphone } from 'lucide-react'
 import { SettingsLayout, type SettingsSectionEintrag } from '@maunting/ui'
 import { ProfilTab } from './profile/ProfilTab'
 import { KontoTab } from './profile/KontoTab'
+import { AktivitaetTab } from './profile/AktivitaetTab'
 import { SocialTab } from './profile/SocialTab'
 import { AudioTab } from './profile/AudioTab'
 import { PasswordTab } from './profile/PasswordTab'
@@ -27,15 +28,17 @@ const TresorSicherheitTab =
       )
 import { usePublicSettingsStore } from '@/stores/publicSettingsStore'
 
-type TabId = 'profile' | 'account' | 'security' | 'social' | 'connections' | 'audio' | 'ai' | 'danger'
+type TabId = 'profile' | 'account' | 'activity' | 'security' | 'devices' | 'social' | 'connections' | 'audio' | 'ai' | 'danger'
 
 const FRUEHERE_REITER: Record<string, TabId> = {
   password: 'security',
   '2fa': 'security',
   messenger: 'security',
-  devices: 'security',
   linked: 'connections',
   credentials: 'connections',
+  milestones: 'activity',
+  achievements: 'activity',
+  stats: 'activity',
 }
 
 export interface ProfileProps {
@@ -58,7 +61,9 @@ export function Profile({ eingebettet = false }: ProfileProps = {}) {
   const sections: SettingsSectionEintrag<TabId>[] = [
     { id: 'profile', label: t('profile.tabs.profile'), icon: User, group: t('profile.groups.identitaet') },
     { id: 'account', label: t('profile.tabs.account'), icon: Mail, group: t('profile.groups.identitaet') },
+    ...(social ? [{ id: 'activity' as const, label: t('profile.tabs.activity'), icon: Clock, group: t('profile.groups.identitaet') }] : []),
     { id: 'security', label: t('profile.tabs.security'), icon: Shield, group: t('profile.groups.schutz') },
+    { id: 'devices', label: t('profile.tabs.devices'), icon: Smartphone, group: t('profile.groups.schutz') },
     ...(social ? [{ id: 'social' as const, label: t('profile.tabs.social'), icon: Users, group: t('profile.groups.schutz') }] : []),
     { id: 'connections', label: t('profile.tabs.connections'), icon: Link2, group: t('profile.groups.schutz') },
     ...(canAccessAudio ? [{ id: 'audio' as const, label: t('profile.tabs.audio'), icon: Volume2, group: t('profile.groups.arbeit') }] : []),
@@ -83,6 +88,7 @@ export function Profile({ eingebettet = false }: ProfileProps = {}) {
     >
       {activeTab === 'profile' && <ProfilTab social={social} />}
       {activeTab === 'account' && <KontoTab />}
+      {activeTab === 'activity' && <AktivitaetTab />}
       {activeTab === 'security' && (
         <div className="space-y-6">
           <PasswordTab />
@@ -96,9 +102,9 @@ export function Profile({ eingebettet = false }: ProfileProps = {}) {
                 <TresorSicherheitTab />
               </Suspense>
             )}
-          <DevicesTab social={showDeviceE2ee} />
         </div>
       )}
+      {activeTab === 'devices' && <DevicesTab social={showDeviceE2ee} />}
       {activeTab === 'social' && <SocialTab />}
       {activeTab === 'connections' && (
         <div className="space-y-6">

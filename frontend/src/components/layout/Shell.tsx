@@ -13,7 +13,7 @@ import { CrossDeviceCallBanner } from '@/components/calling/CrossDeviceCallBanne
 import { ErrorBoundary } from '@/components/ErrorBoundary'
 import { OfflineBanner } from './OfflineBanner'
 import { RolePreviewBanner } from '@/components/RolePreviewBanner'
-import { TageszeitHintergrund } from './TageszeitHintergrund'
+import { SeitenTageszeitHintergrund, TageszeitHintergrund } from './TageszeitHintergrund'
 import { useTageszeitMotiv } from '@/lib/tageszeit'
 import { useAufgeloestesServerWallpaper } from '@/stores/serverWallpaperStore'
 import { usePublicSettingsStore } from '@/stores/publicSettingsStore'
@@ -156,14 +156,7 @@ export function Shell() {
           `overflow-x-auto` mit. Auf Vollhöhen-Seiten begrenzt `overflow-hidden`
           den Raum, in dem die Seite selbst rollt. */}
       <main className={`isolate relative flex flex-col flex-1 min-h-0 ${isFullHeightPage ? 'p-0 overflow-hidden' : 'p-margin-mobile md:p-margin-desktop'}`}>
-        {zeigeSeitenhintergrund && (
-          <TageszeitHintergrund
-            motiv={seitenMotiv}
-            hoehe="h-[420px] sm:h-[520px] lg:h-[600px]"
-            deckkraft="opacity-45"
-            ebene="-z-10"
-          />
-        )}
+        {zeigeSeitenhintergrund && <SeitenTageszeitHintergrund motiv={seitenMotiv} />}
         <div className={`relative z-10 flex-1 w-full flex flex-col min-h-0 ${isFullHeightPage ? 'h-full overflow-hidden' : ''}`}>
           <ErrorBoundary key={location.pathname} compact>
             <Outlet context={{ ohneHintergrund: zeigeDashboardReiter } satisfies ShellOutletKontext} />

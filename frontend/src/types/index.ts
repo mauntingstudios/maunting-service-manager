@@ -44,6 +44,9 @@ export interface User {
   /** URL zum hochgeladenen Profilbild */
   avatar_url?: string | null
   social_privacy?: 'private' | 'friends' | 'public'
+  social_show_info?: boolean
+  social_show_activity?: boolean
+  social_show_achievements?: boolean
   /** Geräteübergreifende UI-Vorlieben (Favoriten & angepinnte Reiter). */
   ui_preferences?: UiPreferences | null
   /** Zeitstempel der letzten Tresorschlüssel-Rotation (für Smartcard-Gültigkeit). */
