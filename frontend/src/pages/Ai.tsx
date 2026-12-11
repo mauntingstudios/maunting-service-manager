@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { useLocation, useSearchParams } from 'react-router-dom'
+import { useSearchParams } from 'react-router-dom'
 import { ChevronRight, Menu, MessageSquare } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { Kurzinfo } from '@maunting/ui'
@@ -122,17 +122,11 @@ export function Ai({
   const [sprachkonfiguration, setSprachkonfiguration] = useState<AiVoiceConfig | null>(null)
   const [servers, setServers] = useState<ServerOption[]>([])
   const [suchParameter, setzeSuchParameter] = useSearchParams()
-  const location = useLocation()
-  const initialNewChat =
-    Boolean((location.state as { newChat?: boolean } | null)?.newChat) || entwurfWillNeuenChat()
-
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false)
   const [conversations, setConversations] = useState<AiConversationSummary[]>([])
   const [projects, setProjects] = useState<AiProject[]>([])
-  const [activeConversationId, setActiveConversationId] = useState<string | null | undefined>(() =>
-    initialNewChat ? null : undefined,
-  )
+  const [activeConversationId, setActiveConversationId] = useState<string | null>(null)
   const [activeProjectId, setActiveProjectId] = useState<string | undefined>(undefined)
   const [activeProjectName, setActiveProjectName] = useState<string | undefined>(undefined)
   const [pendingAttachmentToChat, setPendingAttachmentToChat] = useState<AiAttachment | null>(null)
@@ -240,12 +234,6 @@ export function Ai({
       ])
       setConversations(list)
       setProjects(projectList)
-      setActiveConversationId((prev) => {
-        if (prev === undefined) {
-          return list.length > 0 ? list[0].id : null
-        }
-        return prev
-      })
     } catch (err) {
       still(err, 'ai.listConversations')
     }
