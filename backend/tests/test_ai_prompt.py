@@ -1002,6 +1002,7 @@ def test_singra_stimme_ist_weiblich_warm_und_ohne_kalte_bremsen() -> None:
         assert "keine Begeisterung" not in prompt
         assert "kein romantisches Rollenspiel" in prompt
         assert "Datenblatt-Rubriken" in prompt
+        assert "Coaching-Listen" in prompt
 
     gesprochen = ai_prompt.build(gesprochen=True)
     assert "warmherzig" in gesprochen
