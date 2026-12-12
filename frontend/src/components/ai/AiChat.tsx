@@ -777,7 +777,7 @@ export function AiChat({
       return index === -1 ? current : current.slice(0, index)
     })
     if (canAttach) {
-      void aiApi.listAttachments()
+      void chatApi.listAttachments()
         .then((rows) => { if (mountedRef.current) setAttachments(rows) })
         .catch(() => undefined)
     }

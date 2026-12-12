@@ -75,7 +75,7 @@ describe('Die örtliche Gesprächsliste', () => {
 
     await merkeGespraech(42, { username: 'Suchtberatung Nord' })
 
-    const roh = platte.get('msm:gespraeche')
+    const roh = platte.get('msm:gespraeche:10')
     expect(roh).toBeTruthy()
     expect(roh).not.toContain('Suchtberatung')
     expect(roh).not.toContain('Nord')
@@ -108,8 +108,8 @@ describe('Die örtliche Gesprächsliste', () => {
     const erst = await mitSiegel()
     await erst.merkeGespraech(42, { username: 'Nachbarin' })
 
-    const vertauscht = JSON.parse(platte.get('msm:gespraeche')!)
-    platte.set('msm:gespraeche', JSON.stringify({ '43': vertauscht['42'] }))
+    const vertauscht = JSON.parse(platte.get('msm:gespraeche:10')!)
+    platte.set('msm:gespraeche:10', JSON.stringify({ '43': vertauscht['42'] }))
 
     const zweit = await frischImportieren(erst.schluessel)
     expect(await zweit.gespraechsListe()).toEqual([])
@@ -191,10 +191,10 @@ describe('Die örtliche Gesprächsliste', () => {
 
     await modul.vergissGespraech(42)
     expect((await modul.gespraechsListe()).map((g) => g.other_user_id)).toEqual([43])
-    expect(Object.keys(JSON.parse(platte.get('msm:gespraeche')!))).toEqual(['43'])
+    expect(Object.keys(JSON.parse(platte.get('msm:gespraeche:10')!))).toEqual(['43'])
 
     modul.leereGespraeche()
-    expect(platte.get('msm:gespraeche')).toBeUndefined()
+    expect(platte.get('msm:gespraeche:10')).toBeUndefined()
     expect(await modul.gespraechsListe()).toEqual([])
   })
 

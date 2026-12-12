@@ -161,6 +161,7 @@ def create_checkout_session(
     success_url: str | None = None,
     cancel_url: str | None = None,
     stripe_promotion_code_id: str | None = None,
+    idempotency_key: str | None = None,
 ) -> tuple[str, str]:
     """Legt eine Checkout-Session an und liefert (Session-ID, Weiterleitungs-URL)."""
     secret = _require_secret()
@@ -221,7 +222,11 @@ def create_checkout_session(
         )
     else:
         data.append(("payment_intent_data[metadata][order_id]", str(order.id)))
-    antwort = _post_form("/checkout/sessions", data, secret)
+    antwort = (
+        _post_form("/checkout/sessions", data, secret, idempotency_key=idempotency_key)
+        if idempotency_key
+        else _post_form("/checkout/sessions", data, secret)
+    )
     url = str(antwort.get("url") or "")
     session_id = str(antwort.get("id") or "")
     if not url or not session_id:
@@ -241,6 +246,36 @@ def get_invoice(invoice_id: str) -> dict[str, Any]:
     secret = _require_secret()
     clean_id = _validate_stripe_id(invoice_id, "Stripe-Invoice-ID")
     return _get_json(f"/invoices/{clean_id}", secret)
+
+
+def get_charge(charge_id: str) -> dict[str, Any]:
+    """Liest einen Stripe-Charge (z. B. fuer Dispute-Zuordnung ueber Invoice)."""
+    secret = _require_secret()
+    clean_id = _validate_stripe_id(charge_id, "Stripe-Charge-ID")
+    return _get_json(f"/charges/{clean_id}", secret)
+
+
+def _extract_invoice_payment_field(invoice: dict[str, Any], field: str) -> str | None:
+    """Liest PaymentIntent oder Charge aus alten und Stripe-2025+-Invoice-Payloads."""
+    direct = invoice.get(field)
+    if isinstance(direct, str) and direct:
+        return direct
+    for entry in (invoice.get("payments") or {}).get("data") or []:
+        payment = entry.get("payment") or {}
+        val = payment.get(field)
+        if isinstance(val, str) and val:
+            return val
+    return None
+
+
+def extract_invoice_payment_intent(invoice: dict[str, Any]) -> str | None:
+    """Liest PaymentIntent aus alten und Stripe-2025+-Invoice-Payloads."""
+    return _extract_invoice_payment_field(invoice, "payment_intent")
+
+
+def extract_invoice_charge(invoice: dict[str, Any]) -> str | None:
+    """Liest Charge-ID aus alten und Stripe-2025+-Invoice-Payloads."""
+    return _extract_invoice_payment_field(invoice, "charge")
 
 
 def cancel_subscription_at_period_end(subscription_id: str) -> dict[str, Any]:
@@ -290,6 +325,7 @@ def create_coupon_and_promotion_code(
     discount_value: int,
     currency: str = "EUR",
     max_redemptions: int | None = None,
+    expires_at: int | None = None,
     active: bool = True,
 ) -> tuple[str, str]:
     """Legt einen Stripe-Coupon plus Promotion-Code an."""
@@ -318,6 +354,8 @@ def create_coupon_and_promotion_code(
     ]
     if max_redemptions is not None:
         promo_data.append(("max_redemptions", str(int(max_redemptions))))
+    if expires_at is not None and int(expires_at) > int(time.time()):
+        promo_data.append(("expires_at", str(int(expires_at))))
 
     created_promo = _post_form("/promotion_codes", promo_data, secret)
     promo_id = str(created_promo.get("id") or "")

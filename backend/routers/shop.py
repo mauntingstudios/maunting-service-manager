@@ -18,7 +18,6 @@ from fastapi import (
     UploadFile,
 )
 from fastapi.responses import FileResponse, Response, StreamingResponse
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from config import settings
@@ -425,6 +424,7 @@ def list_my_orders(
 async def create_my_order(
     payload: ShopOrderCreate,
     request: Request,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
     _: None = Depends(verify_csrf),
@@ -437,7 +437,9 @@ async def create_my_order(
             force=True,
         )
     try:
-        order = shop_order_service.create_order(db, user, payload)
+        order = shop_order_service.create_order(
+            db, user, payload, idempotency_key=idempotency_key
+        )
     except shop_order_service.ShopCapacityError as exc:
         raise HTTPException(
             status_code=409,
@@ -503,16 +505,53 @@ def start_my_order_checkout(
     _: None = Depends(verify_csrf),
 ) -> ShopCheckoutResponse:
     """Startet die Stripe-Zahlung; 409, solange Stripe nicht konfiguriert ist."""
-    order = shop_order_service.get_order(db, user.id, order_id)
+    order = (
+        db.query(ShopOrder)
+        .filter(ShopOrder.id == order_id, ShopOrder.user_id == user.id)
+        .with_for_update()
+        .first()
+    )
     if order is None:
         raise HTTPException(status_code=404, detail="Bestellung nicht gefunden")
     if order.status != "pending_payment":
         raise HTTPException(status_code=409, detail="Bestellung ist nicht zahlbar")
+
+    stripe_idem_key = f"shop-checkout-{order.id}"
+    if (
+        order.payment_provider == "stripe"
+        and order.payment_reference
+        and order.payment_reference.startswith("cs_")
+    ):
+        try:
+            existing_session = stripe_service.get_checkout_session(
+                order.payment_reference
+            )
+        except stripe_service.StripeNotConfigured as exc:
+            raise HTTPException(
+                status_code=409,
+                detail={"code": "stripe_not_configured", "message": str(exc)},
+            ) from exc
+        except stripe_service.StripeError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        if existing_session.get("payment_status") in ("paid", "no_payment_required"):
+            raise HTTPException(
+                status_code=409, detail="Bestellung wurde bereits bezahlt"
+            )
+        if existing_session.get("status") == "open" and existing_session.get("url"):
+            return ShopCheckoutResponse(checkout_url=str(existing_session["url"]))
+        stripe_idem_key = (
+            f"shop-checkout-{order.id}-after-{order.payment_reference}"[:200]
+        )
+
     artikel = shop_order_service.order_items(db, order.id)
     if not artikel:
         raise HTTPException(status_code=422, detail="Bestellung ohne Position")
     item0 = artikel[0]
-    if item0.kind == "plan" and item0.plan_id is not None:
+    if (
+        item0.kind == "plan"
+        and item0.plan_id is not None
+        and getattr(order, "extend_subscription_id", None) is None
+    ):
         plan = shop_catalog_service.get_plan(db, item0.plan_id)
         if plan is not None and plan.active:
             avail = node_placement_service.check_plan_availability(
@@ -523,6 +562,7 @@ def start_my_order_checkout(
                 disk_gb=getattr(item0, "disk_gb", None),
                 preferred_node_id=getattr(item0, "preferred_node_id", None),
                 shop_only=True,
+                exclude_order_id=order.id,
             )
             if not avail.available:
                 raise HTTPException(
@@ -552,15 +592,33 @@ def start_my_order_checkout(
         if coupon is None:
             raise HTTPException(status_code=409, detail="Gutscheincode existiert nicht mehr")
         try:
-            shop_coupon_service.validate_coupon_for_order(
+            _, current_discount = shop_coupon_service.validate_coupon_for_order(
                 db,
                 coupon.code,
                 kind=item0.kind,
                 plan_id=item0.plan_id,
                 gross_before_coupon_cents=order.gross_cents + order.coupon_discount_cents,
+                exclude_order_id=order.id,
             )
         except shop_catalog_service.ShopConfigurationError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
+        if current_discount != order.coupon_discount_cents:
+            raise HTTPException(
+                status_code=409,
+                detail="Gutscheinrabatt hat sich geaendert; bitte Bestellung neu anlegen",
+            )
+        is_abo = order.months == 1 and getattr(order, "billing_mode", "subscription") == "subscription"
+        if (
+            (coupon.max_redemptions is not None or is_abo)
+            and not coupon.stripe_promotion_code_id
+            and stripe_settings_service.resolve_secret_key()
+        ):
+            try:
+                coupon = shop_coupon_service.sync_coupon_to_stripe(
+                    db, coupon, actor_id=user.id, commit=False
+                )
+            except stripe_service.StripeError as exc:
+                raise HTTPException(status_code=502, detail=str(exc)) from exc
         if coupon.stripe_promotion_code_id:
             stripe_promo_id = coupon.stripe_promotion_code_id
 
@@ -571,6 +629,7 @@ def start_my_order_checkout(
             success_url=success_url,
             cancel_url=cancel_url,
             stripe_promotion_code_id=stripe_promo_id,
+            idempotency_key=stripe_idem_key,
         )
     except stripe_service.StripeNotConfigured as exc:
         raise HTTPException(
@@ -626,6 +685,24 @@ def create_shop_handoff(
     return ShopHandoffResponse(url=f"{base}{path}{query}")
 
 
+def _sync_related_order_entitlements(
+    db: Session, order_id: int, *, origin: str
+) -> None:
+    shop_fulfillment_service.sync_order_entitlements(db, order_id, origin=origin)
+    order_row = db.query(ShopOrder).filter(ShopOrder.id == order_id).first()
+    ext_sub_id = getattr(order_row, "extend_subscription_id", None) if order_row else None
+    if ext_sub_id is not None:
+        target_sub = (
+            db.query(ShopSubscription)
+            .filter(ShopSubscription.id == ext_sub_id)
+            .first()
+        )
+        if target_sub is not None and target_sub.order_id != order_id:
+            shop_fulfillment_service.sync_order_entitlements(
+                db, target_sub.order_id, origin=origin
+            )
+
+
 @router.post("/stripe/webhook")
 async def stripe_webhook(request: Request, db: Session = Depends(get_db)) -> dict:
     """Signaturgepruefter Stripe-Webhook; wiederholte Ereignisse sind harmlos."""
@@ -641,17 +718,14 @@ async def stripe_webhook(request: Request, db: Session = Depends(get_db)) -> dic
     try:
         status, order_id = shop_order_service.handle_payment_event(db, ereignis)
         db.commit()
+    except shop_order_service.ShopWebhookDeferredError as exc:
+        db.rollback()
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     except shop_order_service.ShopOrderError as exc:
         db.rollback()
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except IntegrityError:
-        db.rollback()
-        status = "duplicate"
-        order_id = None
     if status == "processed" and order_id is not None:
-        shop_fulfillment_service.sync_order_entitlements(
-            db, order_id, origin="external"
-        )
+        _sync_related_order_entitlements(db, order_id, origin="external")
     return {"status": status}
 
 
@@ -934,6 +1008,7 @@ def cancel_my_subscription(
 def extend_my_subscription(
     subscription_id: int,
     payload: ShopSubscriptionExtendRequest | None = None,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
     _: None = Depends(verify_csrf),
@@ -946,7 +1021,12 @@ def extend_my_subscription(
     duration_days = payload.duration_days if payload is not None else None
     try:
         order = shop_order_service.extend_subscription(
-            db, user, abo, months=months, duration_days=duration_days
+            db,
+            user,
+            abo,
+            months=months,
+            duration_days=duration_days,
+            idempotency_key=idempotency_key,
         )
     except shop_order_service.ShopDurationValidationError as exc:
         db.rollback()
@@ -997,9 +1077,7 @@ def refund_order_admin(
         db.rollback()
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     db.commit()
-    shop_fulfillment_service.sync_order_entitlements(
-        db, order.id, origin="direct"
-    )
+    _sync_related_order_entitlements(db, order.id, origin="direct")
     db.refresh(order)
     return ShopRefundResponse(
         order=shop_order_service.order_response(db, order),

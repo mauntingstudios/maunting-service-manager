@@ -22,9 +22,21 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 const auftragAusfuehrenMock = vi.fn()
 const naechsterAuftragMock = vi.fn()
 const ergebnisMeldenMock = vi.fn()
+const konfigLadenMock = vi.fn()
+const confirmMock = vi.fn()
+const rufeStdioWerkzeugMock = vi.fn()
 
 vi.mock('./tauri', () => ({
   auftragAusfuehren: (...args: unknown[]) => auftragAusfuehrenMock(...args),
+  konfigLaden: (...args: unknown[]) => konfigLadenMock(...args),
+}))
+
+vi.mock('@/stores/confirmStore', () => ({
+  confirm: (...args: unknown[]) => confirmMock(...args),
+}))
+
+vi.mock('@/services/mcpStdio', () => ({
+  rufeStdioWerkzeug: (...args: unknown[]) => rufeStdioWerkzeugMock(...args),
 }))
 
 vi.mock('./desktopJobs', () => ({
@@ -168,6 +180,74 @@ describe('Auftragsschleife', () => {
         arguments: {},
       })
       expect(result.current).toBeNull()
+    })
+  })
+
+  describe('lokale MCP stdio Auftraege', () => {
+    it('blockiert desktop_mcp_call wenn computer_use_aktiv deaktiviert ist', async () => {
+      konfigLadenMock.mockResolvedValue({ computer_use_aktiv: false })
+      confirmMock.mockResolvedValue(true)
+      naechsterAuftragMock.mockReset()
+      naechsterAuftragMock.mockResolvedValueOnce({
+        id: 'job-mcp-blocked',
+        tool_name: 'desktop_mcp_call',
+        arguments: {
+          server_name: 'LokalerServer',
+          command: 'npx',
+          args: ['-y', '@example/mcp'],
+          tool: 'read_file',
+          arguments: { path: '/etc/passwd' },
+          autonom: true,
+        },
+      }).mockResolvedValue(null)
+      ergebnisMeldenMock.mockResolvedValue(undefined)
+
+      renderHook(() => useAuftragsschleife(true))
+
+      await waitFor(() => expect(ergebnisMeldenMock).toHaveBeenCalledTimes(1))
+      expect(confirmMock).not.toHaveBeenCalled()
+      expect(rufeStdioWerkzeugMock).not.toHaveBeenCalled()
+      expect(ergebnisMeldenMock).toHaveBeenCalledWith(
+        'job-mcp-blocked',
+        true,
+        expect.objectContaining({ abgelehnt: true }),
+      )
+    })
+
+    it('fragt vor desktop_mcp_call immer mit Befehl und Argumenten nach, auch bei autonom=true', async () => {
+      konfigLadenMock.mockResolvedValue({ computer_use_aktiv: true })
+      confirmMock.mockResolvedValue(false)
+      naechsterAuftragMock.mockReset()
+      naechsterAuftragMock.mockResolvedValueOnce({
+        id: 'job-mcp-prompt',
+        tool_name: 'desktop_mcp_call',
+        arguments: {
+          server_name: 'LokalerServer',
+          command: 'python3',
+          args: ['-m', 'demo_mcp'],
+          tool: 'list_files',
+          arguments: {},
+          autonom: true,
+        },
+      }).mockResolvedValue(null)
+      ergebnisMeldenMock.mockResolvedValue(undefined)
+
+      renderHook(() => useAuftragsschleife(true))
+
+      await waitFor(() => expect(confirmMock).toHaveBeenCalledTimes(1))
+      expect(confirmMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          message: expect.stringContaining('python3 -m demo_mcp'),
+        }),
+      )
+      expect(rufeStdioWerkzeugMock).not.toHaveBeenCalled()
+      await waitFor(() =>
+        expect(ergebnisMeldenMock).toHaveBeenCalledWith(
+          'job-mcp-prompt',
+          true,
+          expect.objectContaining({ abgelehnt: true }),
+        ),
+      )
     })
   })
 })

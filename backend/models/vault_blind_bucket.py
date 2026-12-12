@@ -26,5 +26,6 @@ class VaultBlindBucket(Base):
 
     bucket_id: Mapped[str] = mapped_column(String(64), primary_key=True)
     auth_verifier: Mapped[str] = mapped_column(String(128), nullable=False)
+    freeze_state: Mapped[str | None] = mapped_column(String(24), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now, nullable=False)
