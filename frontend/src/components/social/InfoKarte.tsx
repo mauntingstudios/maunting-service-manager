@@ -1,3 +1,4 @@
+import type { TFunction } from 'i18next'
 import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Info, MessageSquare, Phone, Save, Trash2, Video } from 'lucide-react'
@@ -336,7 +337,7 @@ export function InfoKarte({ className = '' }: { className?: string }) {
 }
 
 /** „Läuft ab in 3 Stunden“ / „Gilt für immer“ — grob, aber verständlich. */
-function ablaufText(ablauf: string, t: (schluessel: string, werte?: Record<string, unknown>) => string): string {
+function ablaufText(ablauf: string, t: TFunction): string {
   const rest = Date.parse(ablauf) - Date.now()
   if (!Number.isFinite(rest) || rest <= 0) return t('social.info.forever')
   const minuten = Math.max(1, Math.round(rest / 60_000))

@@ -1,3 +1,4 @@
+import type { TFunction } from 'i18next'
 /**
  * Senden, Bearbeiten und Löschen — die drei Wege, die den Verlauf verändern.
  *
@@ -151,7 +152,7 @@ class AugenblickNichtHochgeladenError extends Error {
 }
 
 interface Optionen {
-  t: (schluessel: string, werte?: Record<string, unknown>) => string
+  t: TFunction
   currentUserId: number
   user: { username?: string | null } | null
   activeContact: ChatContact | null
