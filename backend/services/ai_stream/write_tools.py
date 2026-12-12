@@ -525,8 +525,11 @@ def _ask_formfehler_messages(
         code="AI_ASK_INVALID",
         hinweis=(
             f"Die Rueckfrage wurde nicht gestellt: {grund}. "
-            "Stelle sie erneut — `question` als Text, `options` als Liste von "
-            "zwei bis vier Objekten mit `label` (und optional `hint`)."
+            "Stelle sie erneut im Einzelmodus (`question` + `options` mit zwei bis "
+            "vier Objekten `{label, hint?}`) oder als Frageblock (`question` + "
+            "`questions` mit zwei bis vier Unterfragen `{id, question, multi_select?, "
+            "options}` mit je zwei bis fuenf Optionen und optional `allow_free_text`), "
+            "nie mit beiden Feldern gleichzeitig."
         ),
     )
 

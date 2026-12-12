@@ -346,7 +346,11 @@ def lage_abschnitt(db: Session, user: User, *, mitschrift: bool) -> str:
     Die Zeile darüber sagt sonst „eingeschaltet“, und die Stimme verspräche,
     sich zu merken, was niemand aufschreibt.
     """
-    return "# Lage (Stand Sitzungsbeginn)\n" + ai_lage.lageblock(db, user, mitschrift=mitschrift)
+    basis = "# Lage (Stand Sitzungsbeginn)\n" + ai_lage.lageblock(db, user, mitschrift=mitschrift)
+    stil_text = ai_lage.persoenlicher_stil_abschnitt(user)
+    if stil_text:
+        return basis + "\n\n" + stil_text
+    return basis
 
 
 def gedaechtnis_anhang(memory: str) -> str:
@@ -499,7 +503,7 @@ def vorbereiten(
     )
     instructions = "\n\n".join((
         "# Role and Objective\n" + basis_prompt,
-        "# Personality and Tone\nKurz, direkt und natürlich. Keine Werkzeug-Ansagen oder Preambles.",
+        "# Personality and Tone\nHerzlich, aufmerksam und natürlich, wie eine souveräne weibliche Begleiterin, die ihr Fach beherrscht: direkt, ohne Füllsätze, ohne steife Höflichkeitsschleifen und ohne Kitsch.",
         "# Language\n" + sprachregel(sprache),
         "# Reasoning\nNutze die konfigurierte Denkstufe nur für schwierige Abwägungen.",
         "# Message Channels\nAudio ist die einzige Ausgabe. Keine Untertitel oder Chatnachrichten erzeugen.",

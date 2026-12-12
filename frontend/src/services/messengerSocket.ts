@@ -7,7 +7,9 @@
  */
 
 import { wsUrl } from '@/config/api'
+import { hatNativeSitzung, wsProtokolle } from '@/api/client'
 import { sendChatMessage } from '@/api/social'
+import { SESSION_RESTORED_EVENT, sitzungNeuVerbinden } from '@/desktop/transport'
 import { beiKontowechsel } from '@/lib/angemeldetesKonto'
 
 export interface MessengerSocketConfig {
@@ -42,6 +44,8 @@ class MessengerSocketService {
   private pingInterval: any = null
   private attempt = 0
   private manualClose = false
+  private authPaused = false
+  private authRetriedOnce = false
   private epoch = 0
   private pendingChat = new Map<string, PendingChat>()
   private listeners = new Set<MessageCallback>()
@@ -74,13 +78,32 @@ class MessengerSocketService {
     }
 
     this.manualClose = false
+    this.authPaused = false
     this.epoch += 1
     const epoch = this.epoch
     const url = wsUrl(this.deviceId ? `/api/social/ws?device_id=${encodeURIComponent(this.deviceId)}` : '/api/social/ws')
 
+    if (!hatNativeSitzung()) {
+      this.openSocket(url, epoch)
+      return
+    }
+    void wsProtokolle()
+      .then((protokolle) => {
+        if (this.epoch === epoch && !this.manualClose) {
+          this.openSocket(url, epoch, protokolle)
+        }
+      })
+      .catch(() => {
+        if (this.epoch === epoch && !this.manualClose) {
+          this.openSocket(url, epoch)
+        }
+      })
+  }
+
+  private openSocket(url: string, epoch: number, protokolle?: string[]): void {
     let sock: WebSocket
     try {
-      sock = new WebSocket(url)
+      sock = protokolle ? new WebSocket(url, protokolle) : new WebSocket(url)
       this.ws = sock
     } catch {
       this.scheduleReconnect()
@@ -90,6 +113,7 @@ class MessengerSocketService {
     sock.onopen = () => {
       if (this.ws !== sock || this.epoch !== epoch) return
       this.attempt = 0
+      this.authPaused = false
       this.connectedDeviceId = this.deviceId
       this.startHeartbeat()
       if (this.deviceId) {
@@ -102,6 +126,7 @@ class MessengerSocketService {
 
     sock.onmessage = (event) => {
       if (this.ws !== sock || this.epoch !== epoch) return
+      this.authRetriedOnce = false
       try {
         const data = JSON.parse(event.data)
         this.handleIncoming(data)
@@ -124,7 +149,26 @@ class MessengerSocketService {
       )
       if (this.manualClose) return
       if (event.code === 4401 || event.code === 4403) {
-        this.manualClose = true
+        if (hatNativeSitzung() && event.code === 4401 && !this.authRetriedOnce) {
+          this.authRetriedOnce = true
+          this.rejectPending(new SocketGetrenntError())
+          void sitzungNeuVerbinden()
+            .then((ok) => {
+              if (this.epoch !== epoch || this.manualClose) return
+              if (ok) {
+                this.connect()
+              } else {
+                this.authPaused = true
+              }
+            })
+            .catch(() => {
+              if (this.epoch === epoch && !this.manualClose) {
+                this.authPaused = true
+              }
+            })
+          return
+        }
+        this.authPaused = true
         this.rejectPending(new SocketGetrenntError())
         return
       }
@@ -134,6 +178,8 @@ class MessengerSocketService {
 
   public disconnect(): void {
     this.manualClose = true
+    this.authPaused = false
+    this.authRetriedOnce = false
     this.epoch += 1
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer)
@@ -319,7 +365,7 @@ class MessengerSocketService {
   }
 
   private scheduleReconnect(): void {
-    if (this.manualClose || this.reconnectTimer) return
+    if (this.manualClose || this.authPaused || this.reconnectTimer) return
     const delays = [1000, 2000, 4000, 8000, 10000]
     const base = delays[Math.min(this.attempt, delays.length - 1)]
     const jitter = base * (0.85 + Math.random() * 0.3)
@@ -329,9 +375,39 @@ class MessengerSocketService {
       this.connect()
     }, jitter)
   }
+
+  private reconnectImmediately(): void {
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer)
+      this.reconnectTimer = null
+    }
+    this.attempt = 0
+    this.connect()
+  }
+
+  public handleNetworkOnline(): void {
+    if (this.manualClose || this.authPaused || !this.reconnectTimer) return
+    this.reconnectImmediately()
+  }
+
+  public handleSessionRestored(): void {
+    if (this.manualClose) return
+    if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) return
+    if (this.authPaused || this.reconnectTimer) {
+      this.authPaused = false
+      this.authRetriedOnce = false
+      this.reconnectImmediately()
+    }
+  }
 }
 
 export const messengerSocket = new MessengerSocketService()
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('online', () => messengerSocket.handleNetworkOnline())
+  window.addEventListener('msm:network-online', () => messengerSocket.handleNetworkOnline())
+  window.addEventListener(SESSION_RESTORED_EVENT, () => messengerSocket.handleSessionRestored())
+}
 
 // Ein Kontowechsel darf keine Verbindung des vorigen Kontos weiterführen.
 beiKontowechsel(() => messengerSocket.disconnect())

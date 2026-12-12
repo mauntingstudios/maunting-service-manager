@@ -1981,4 +1981,67 @@ describe('docs sync events', () => {
       rev: 3,
     })
   })
+
+  it('reagiert in initOfflineSync auf msm:network-online und msm:session-restored und entfernt Listener beim Cleanup', async () => {
+    setzeAngemeldetesKonto(1)
+    clearMemoryStoreForTesting()
+    vi.mocked(client.apiStream).mockRejectedValue(new Error('offline'))
+    vi.mocked(client.api).mockResolvedValue({ id: 1001, note_uid: 'server-net-1', title: 'Test' })
+
+    const cleanup = initOfflineSync()
+    try {
+      await new Promise((r) => setTimeout(r, 20))
+      expect(vi.mocked(client.apiStream)).toHaveBeenCalledTimes(1)
+
+      vi.mocked(client.api).mockClear()
+      vi.mocked(client.apiStream).mockClear()
+
+      setOutbox([
+        {
+          id: 'mut-net-1',
+          entity: 'note',
+          action: 'create',
+          entityId: 'n-net',
+          payload: { title: 'Test', content: 'A' },
+          timestamp: new Date().toISOString(),
+          retryCount: 0,
+        },
+      ])
+
+      window.dispatchEvent(new CustomEvent('msm:network-online'))
+      await new Promise((r) => setTimeout(r, 30))
+      expect(vi.mocked(client.api)).toHaveBeenCalledWith('/notes', expect.objectContaining({ method: 'POST' }))
+      expect(vi.mocked(client.apiStream)).toHaveBeenCalledTimes(1)
+
+      vi.mocked(client.api).mockClear()
+      vi.mocked(client.apiStream).mockClear()
+
+      setOutbox([
+        {
+          id: 'mut-sess-1',
+          entity: 'note',
+          action: 'create',
+          entityId: 'n-sess',
+          payload: { title: 'Test 2', content: 'B' },
+          timestamp: new Date().toISOString(),
+          retryCount: 0,
+        },
+      ])
+
+      window.dispatchEvent(new CustomEvent('msm:session-restored'))
+      await new Promise((r) => setTimeout(r, 30))
+      expect(vi.mocked(client.api)).toHaveBeenCalledWith('/notes', expect.objectContaining({ method: 'POST' }))
+      expect(vi.mocked(client.apiStream)).toHaveBeenCalledTimes(1)
+    } finally {
+      cleanup()
+    }
+
+    vi.mocked(client.api).mockClear()
+    vi.mocked(client.apiStream).mockClear()
+    window.dispatchEvent(new CustomEvent('msm:network-online'))
+    window.dispatchEvent(new CustomEvent('msm:session-restored'))
+    await new Promise((r) => setTimeout(r, 20))
+    expect(vi.mocked(client.api)).not.toHaveBeenCalled()
+    expect(vi.mocked(client.apiStream)).not.toHaveBeenCalled()
+  })
 })

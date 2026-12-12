@@ -964,6 +964,7 @@
       "description": "Gedächtnis und Einstellungen von Singra.",
       "tabMemory": "Gedächtnis",
       "tabSkills": "Persönliche Skills",
+      "tabPersonalization": "Stil & Hinweise",
       "devicesTitle": "Geräte koppeln",
       "devicesDescription": "Code zum Verbinden von Desktop- und Mobil-Apps.",
       "devicesApiAddress": "Diese Adresse in der App eintragen",
@@ -980,6 +981,19 @@
       "devicesOnceHint": "10 Minuten gültig. Einmalig nutzbar über Code oder QR-Scan.",
       "devicesRevoke": "Zugang entziehen",
       "deviceRevoked": "Zugang entzogen.",
+      "devicesSelect": "Auswählen",
+      "devicesSelectedCount": "{{count}} ausgewählt",
+      "devicesSelectAll": "Alle auswählen",
+      "devicesRevokeSelected": "Ausgewählte entkoppeln",
+      "devicesRevokeSelectedShort": "Entkoppeln",
+      "devicesRevokeBatchTitle_one": "1 Gerät entkoppeln?",
+      "devicesRevokeBatchTitle_other": "{{count}} Geräte entkoppeln?",
+      "devicesRevokeBatchMessage_one": "Das gewählte Gerät wird sofort abgemeldet und verliert den Zugang.",
+      "devicesRevokeBatchMessage_other": "Die gewählten Geräte werden sofort abgemeldet und verlieren den Zugang.",
+      "devicesRevokedBatch_one": "1 Gerät entkoppelt.",
+      "devicesRevokedBatch_other": "{{count}} Geräte entkoppelt.",
+      "devicesRevokedBatchNone": "Die gewählten Geräte waren bereits entkoppelt.",
+      "devicesSelectRow": "{{name}} auswählen",
       "devicePairSuccess": "Gerät erfolgreich gekoppelt!",
       "devicePairExpired": "Kopplungscode abgelaufen.",
       "devicePairConfirmTitle": "Verlauf an das neue Gerät übergeben?",
@@ -2562,7 +2576,56 @@
     "question": {
       "title": "Rückfrage von Singra",
       "freeText": "Oder schreib einfach etwas anderes ins Eingabefeld.",
-      "answered": "Beantwortet."
+      "answered": "Beantwortet.",
+      "submitBlock": "Auswahl absenden",
+      "freeTextPlaceholder": "Optionaler Zusatz oder eigener Hinweis …",
+      "optionalNote": "Zusatz",
+      "multiHint": "Mehrfachauswahl möglich",
+      "progress": "{{answered}} / {{total}} gewählt",
+      "addNote": "Eigener Hinweis"
+    },
+    "personalization": {
+      "title": "Stil und eigene Hinweise",
+      "description": "Lege fest, wie Singra mit dir spricht und worauf sie bei Antworten achten soll.",
+      "styleLabel": "Gesprächston",
+      "defaultBadge": "Standard",
+      "presets": {
+        "singra": {
+          "title": "Singra",
+          "description": "Warm, aufmerksam und direkt, so wie Singra standardmäßig antwortet."
+        },
+        "casual": {
+          "title": "Locker",
+          "description": "Entspannt und ungezwungen, mit weniger Drumherum."
+        },
+        "professional": {
+          "title": "Sachlich",
+          "description": "Ruhig, geordnet und ohne verspielten Unterton."
+        },
+        "concise": {
+          "title": "Kompakt",
+          "description": "Knapp und faktenorientiert, ohne Ausschmückung."
+        }
+      },
+      "instructionsLabel": "Eigene Hinweise",
+      "instructionsPlaceholder": "Zum Beispiel: Halte Code-Beispiele kurz oder erkläre Fachbegriffe knapp.",
+      "charCount": "{{count}} / {{max}}",
+      "tooLongError": "Bitte bleib bei höchstens {{max}} Zeichen.",
+      "memoryHint": "Fakten über dich und deine Server merkt sich Singra weiterhin separat im Gedächtnis.",
+      "save": "Speichern",
+      "saving": "Speichert …",
+      "reset": "Auf Standard zurücksetzen",
+      "saved": "Stilvorgaben gespeichert.",
+      "resetSaved": "Auf Singra-Standard zurückgesetzt.",
+      "loadError": "Stilvorgaben konnten nicht geladen werden.",
+      "saveError": "Stilvorgaben konnten nicht gespeichert werden.",
+      "retry": "Erneut laden"
+    },
+    "comparison": {
+      "loading": "Vergleich wird aufgebaut …",
+      "openSource": "Quelle öffnen",
+      "prosLabel": "Vorteile",
+      "consLabel": "Nachteile"
     },
     "notice": {
       "completed": "Die KI ist mit deinem Auftrag fertig.",
@@ -6021,6 +6084,17 @@
       "removeTotp": "6-stelliger Authenticator-Code",
       "removeSessionHelp": "Dein Konto hat weder ein Passwort noch einen zweiten Faktor. Mit dieser Anmeldung bestätigst du das Entfernen.",
       "removed": "Gerät entfernt.",
+      "select": "Auswählen",
+      "selectedCount": "{{count}} ausgewählt",
+      "selectAll": "Alle auswählen",
+      "removeSelected": "Ausgewählte entfernen",
+      "removeSelectedShort": "Entfernen",
+      "selectRow": "{{name}} auswählen",
+      "removeBatchTitle": "{{count}} Geräte aus der Zustellung nehmen?",
+      "removeBatchMessage": "Alle gewählten Geräte werden sofort abgemeldet und bekommen nichts Neues mehr. Bei Neuanmeldung brauchen sie erneut eine Freigabe.",
+      "removeBatchPendingHelp": "Die gewählten Geräte warten noch auf Freigabe und haben nie Nachrichten bekommen. Sie werden sofort entfernt.",
+      "removedBatch": "{{count}} Geräte entfernt.",
+      "lastKeyHolderBatchWarning": "Die Auswahl enthält alle verbleibenden Träger des Kontoschlüssels. Entfernen macht alles unlesbar. Nutze „Neu beginnen“.",
       "pending": "Wartet auf Freigabe",
       "reapprove": "Dieses Gerät wieder zulassen",
       "reapproveHelp": "Als einziges Gerät kann es niemand freigeben. Bestätige mit dem Nachweis deines Kontos — danach kommen wieder Nachrichten. Beglaubigt ist es nicht: Sicherheitsnummer mit dem Gegenüber vergleichen.",
@@ -13396,7 +13470,9 @@
       "titelModul": "{{modul}} braucht eine Kopplung",
       "erklaerung": "Gekoppelt mit deinem MSM-Panel hast du hier Singra, den Messenger, Notizen, Kalender und den Tresor, synchron mit MSS. Zum Surfen braucht der Browser keine Kopplung.",
       "abgelehnt": "Das Panel hat die Sitzung dieses Browsers abgelehnt. Vielleicht wurde das Gerät dort entfernt. Koppel neu oder vergiss die alte Kopplung.",
-      "vergessen": "Alte Kopplung vergessen"
+      "erneutVerbinden": "Erneut verbinden",
+      "vergessen": "Alte Kopplung vergessen",
+      "nichtErreichbar": "Panel nicht erreichbar"
     },
     "menue": {
       "name": "Menü der Seite",
@@ -14164,6 +14240,8 @@
       "footerImpressum": "Impressum",
       "sicherAn": "SafeSearch an",
       "sicherAus": "SafeSearch aus",
+      "sicherErzwungen": "SafeSearch an (Jugendschutz)",
+      "sicherDns": "SafeSearch an (Netzwerk-DNS)",
       "zusammenfassungTitel": "KI-Zusammenfassung",
       "zusammenfassungLaedt": "Antwort wird generiert …",
       "zusammenfassungFehler": "Die Antwort konnte nicht erzeugt werden. Bitte erneut versuchen.",

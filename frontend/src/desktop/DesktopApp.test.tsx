@@ -1286,6 +1286,153 @@ describe('DesktopApp', () => {
       expect(screen.queryByTestId('tresor-seite')).not.toBeInTheDocument()
     })
 
+    it('bleibt bei verfrühtem online-Event im Offline-Modus solange das Backend 502 liefert und erholt sich bei Erfolg mit msm:session-restored', async () => {
+      localStorage.setItem(LETZTE_ROUTE_KEY, '/ai')
+      localStorage.setItem('msm_cached_user', JSON.stringify(BENUTZER))
+      useAuthStore.setState({ user: BENUTZER, isAuthenticated: true })
+      konfigMock({
+        backend_url: 'https://api.example.com',
+        sandbox_pfad: 'C:\\Users\\tester\\MSS-Sandbox',
+        eingerichtet: true,
+      })
+
+      let backendBereit = false
+      vi.stubGlobal(
+        'fetch',
+        vi.fn((eingabe: RequestInfo | URL) => {
+          const url = String(eingabe)
+          if (!backendBereit) {
+            return Promise.resolve(new Response('Bad Gateway', { status: 502 }))
+          }
+          if (url.includes('/auth/refresh')) {
+            return Promise.resolve(
+              new Response(JSON.stringify({ access_token: 'acc-neu', refresh_token: 'ref-neu' }), {
+                status: 200,
+                headers: { 'Content-Type': 'application/json' },
+              }),
+            )
+          }
+          if (url.includes('/auth/me')) {
+            return Promise.resolve(
+              new Response(JSON.stringify(BENUTZER), {
+                status: 200,
+                headers: { 'Content-Type': 'application/json' },
+              }),
+            )
+          }
+          return Promise.resolve(
+            new Response(JSON.stringify({ global_permissions: [], server_permissions: {} }), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            }),
+          )
+        }),
+      )
+
+      const restoredSpy = vi.fn()
+      window.addEventListener('msm:session-restored', restoredSpy)
+      try {
+        render(<DesktopApp />)
+        await erwarteOffline()
+
+        // OS meldet online, aber Backend liefert noch 502: App muss offline bleiben!
+        await act(async () => {
+          window.dispatchEvent(new Event('online'))
+          await Promise.resolve()
+        })
+        expect(screen.getAllByText(i18n.t('common.offline')).length).toBeGreaterThan(0)
+        expect(restoredSpy).not.toHaveBeenCalled()
+
+        // Jetzt antwortet das Backend wieder normal
+        backendBereit = true
+        await act(async () => {
+          window.dispatchEvent(new Event('online'))
+        })
+
+        await waitFor(() => {
+          expect(screen.queryByText(i18n.t('common.offline'))).not.toBeInTheDocument()
+          expect(restoredSpy).toHaveBeenCalledTimes(1)
+        })
+      } finally {
+        window.removeEventListener('msm:session-restored', restoredSpy)
+      }
+    })
+
+    it('verbindet im Offline-Modus auch nach mehr als 10 fehlgeschlagenen Takten weiter unbegrenzt neu', async () => {
+      vi.useFakeTimers()
+      localStorage.setItem(LETZTE_ROUTE_KEY, '/ai')
+      localStorage.setItem('msm_cached_user', JSON.stringify(BENUTZER))
+      useAuthStore.setState({ user: BENUTZER, isAuthenticated: true })
+      konfigMock({
+        backend_url: 'https://api.example.com',
+        sandbox_pfad: 'C:\\Users\\tester\\MSS-Sandbox',
+        eingerichtet: true,
+      })
+
+      let backendBereit = false
+      vi.stubGlobal(
+        'fetch',
+        vi.fn((eingabe: RequestInfo | URL) => {
+          const url = String(eingabe)
+          if (!backendBereit) {
+            return Promise.reject(new TypeError('Failed to fetch'))
+          }
+          if (url.includes('/auth/refresh')) {
+            return Promise.resolve(
+              new Response(JSON.stringify({ access_token: 'acc-15', refresh_token: 'ref-15' }), {
+                status: 200,
+                headers: { 'Content-Type': 'application/json' },
+              }),
+            )
+          }
+          if (url.includes('/auth/me')) {
+            return Promise.resolve(
+              new Response(JSON.stringify(BENUTZER), {
+                status: 200,
+                headers: { 'Content-Type': 'application/json' },
+              }),
+            )
+          }
+          return Promise.resolve(
+            new Response(JSON.stringify({ global_permissions: [], server_permissions: {} }), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            }),
+          )
+        }),
+      )
+
+      const restoredSpy = vi.fn()
+      window.addEventListener('msm:session-restored', restoredSpy)
+      try {
+        render(<DesktopApp />)
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(50)
+        })
+        expect(screen.getAllByText(i18n.t('common.offline')).length).toBeGreaterThan(0)
+
+        // 14 fehlgeschlagene 20s-Takte durchlaufen (> 10)
+        for (let i = 0; i < 14; i++) {
+          await act(async () => {
+            await vi.advanceTimersByTimeAsync(20_000)
+          })
+        }
+        expect(screen.getAllByText(i18n.t('common.offline')).length).toBeGreaterThan(0)
+
+        // Beim 15. Takt ist das Backend wieder da
+        backendBereit = true
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(20_000)
+        })
+
+        expect(screen.queryByText(i18n.t('common.offline'))).not.toBeInTheDocument()
+        expect(restoredSpy).toHaveBeenCalled()
+      } finally {
+        window.removeEventListener('msm:session-restored', restoredSpy)
+        vi.useRealTimers()
+      }
+    })
+
     it('lässt bei Offline-Start ohne gespeicherten Benutzer keinen unautorisierten Zugriff zu', async () => {
       konfigMock({
         backend_url: 'https://api.example.com',

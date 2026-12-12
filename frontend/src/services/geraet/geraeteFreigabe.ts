@@ -12,7 +12,9 @@ import {
   putEigenesGeraet,
   reapproveEigenesGeraet,
   removeEigenesGeraet,
+  removeEigeneGeraeteBatch,
   resetEigeneGeraete,
+  type E2eeGeraetBatchZiel,
   type E2eeGeraetItem,
   type EntfernenNachweis,
   type ReapproveEigenesGeraetInput,
@@ -173,6 +175,35 @@ export async function entferneGeraet(
   }
   await removeEigenesGeraet(geraet.device_id, unterschrift?.kennung, unterschrift?.sig, nachweis)
   vergessenGeraete(konto)
+}
+
+/**
+ * Entfernt mehrere gewählte Geräte des eigenen Kontos auf einmal.
+ */
+export async function entferneGeraete(
+  geraete: E2eeGeraetItem[],
+  nachweis: EntfernenNachweis = {},
+): Promise<{ removed: string[]; not_found: string[] }> {
+  if (geraete.length === 0) return { removed: [], not_found: [] }
+  const konto = meinKonto()
+  const ziele: E2eeGeraetBatchZiel[] = []
+  for (const geraet of geraete) {
+    if (geraet.is_approved !== false) {
+      const unterschrift = await unterschreibeMitEigenem(
+        await entfernenDaten(konto, geraet.device_id, geraet.public_key),
+      )
+      ziele.push({
+        device_id: geraet.device_id,
+        approver_device_id: unterschrift.kennung,
+        signature: unterschrift.sig,
+      })
+    } else {
+      ziele.push({ device_id: geraet.device_id })
+    }
+  }
+  const res = await removeEigeneGeraeteBatch(ziele, nachweis)
+  vergessenGeraete(konto)
+  return { removed: res.removed, not_found: res.not_found }
 }
 
 /**

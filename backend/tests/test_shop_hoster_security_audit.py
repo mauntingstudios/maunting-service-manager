@@ -846,14 +846,18 @@ def test_dispute_won_charge_fallback_partial_refund_and_extension_dispute(
             "data": {"object": {"id": "dp_won_1", "payment_intent": "pi_part_1"}},
         }
     ).encode()
-    assert (
-        client.post(
-            "/api/shop/stripe/webhook",
-            content=dp_created,
-            headers={"Stripe-Signature": _sign_stripe(dp_created)},
-        ).status_code
-        == 200
-    )
+    with patch(
+        "services.server_action_service.request_lifecycle_operation",
+        return_value={"status": "queued", "operation": "stop", "task_id": "t-stop"},
+    ):
+        assert (
+            client.post(
+                "/api/shop/stripe/webhook",
+                content=dp_created,
+                headers={"Stripe-Signature": _sign_stripe(dp_created)},
+            ).status_code
+            == 200
+        )
     dp_won = json.dumps(
         {
             "id": "evt_won_close",

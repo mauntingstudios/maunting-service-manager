@@ -964,6 +964,7 @@
       "description": "Memory and settings for Singra.",
       "tabMemory": "Memory",
       "tabSkills": "Personal Skills",
+      "tabPersonalization": "Style & notes",
       "devicesTitle": "Pair devices",
       "devicesDescription": "Code for connecting desktop and mobile apps.",
       "devicesApiAddress": "Enter this address in the app",
@@ -980,6 +981,19 @@
       "devicesOnceHint": "Valid for 10 minutes. Single-use via code or QR scan.",
       "devicesRevoke": "Revoke access",
       "deviceRevoked": "Access revoked.",
+      "devicesSelect": "Select",
+      "devicesSelectedCount": "{{count}} selected",
+      "devicesSelectAll": "Select all",
+      "devicesRevokeSelected": "Unpair selected",
+      "devicesRevokeSelectedShort": "Unpair",
+      "devicesRevokeBatchTitle_one": "Unpair 1 device?",
+      "devicesRevokeBatchTitle_other": "Unpair {{count}} devices?",
+      "devicesRevokeBatchMessage_one": "The selected device will be signed out immediately and lose access.",
+      "devicesRevokeBatchMessage_other": "The selected devices will be signed out immediately and lose access.",
+      "devicesRevokedBatch_one": "1 device unpaired.",
+      "devicesRevokedBatch_other": "{{count}} devices unpaired.",
+      "devicesRevokedBatchNone": "The selected devices were already unpaired.",
+      "devicesSelectRow": "Select {{name}}",
       "devicePairSuccess": "Device successfully paired!",
       "devicePairExpired": "Pairing code has expired.",
       "devicePairConfirmTitle": "Hand over the history to the new device?",
@@ -2562,7 +2576,56 @@
     "question": {
       "title": "Question from Singra",
       "freeText": "Or just type something else in the input field.",
-      "answered": "Answered."
+      "answered": "Answered.",
+      "submitBlock": "Send selection",
+      "freeTextPlaceholder": "Optional note or preference …",
+      "optionalNote": "Note",
+      "multiHint": "Multiple choices possible",
+      "progress": "{{answered}} / {{total}} selected",
+      "addNote": "Custom note"
+    },
+    "personalization": {
+      "title": "Style and custom notes",
+      "description": "Choose how Singra talks with you and what she should keep in mind when replying.",
+      "styleLabel": "Tone",
+      "defaultBadge": "Default",
+      "presets": {
+        "singra": {
+          "title": "Singra",
+          "description": "Warm, attentive, and direct: Singra's default voice."
+        },
+        "casual": {
+          "title": "Casual",
+          "description": "Relaxed and informal, with less fluff."
+        },
+        "professional": {
+          "title": "Professional",
+          "description": "Calm, structured, and matter-of-fact without playful phrasing."
+        },
+        "concise": {
+          "title": "Concise",
+          "description": "Short and fact-focused, keeping replies tight."
+        }
+      },
+      "instructionsLabel": "Custom instructions",
+      "instructionsPlaceholder": "For example: keep code examples short, or explain unfamiliar terms briefly.",
+      "charCount": "{{count}} / {{max}}",
+      "tooLongError": "Please stay within {{max}} characters.",
+      "memoryHint": "Facts about you and your servers stay in Memory separately.",
+      "save": "Save",
+      "saving": "Saving …",
+      "reset": "Reset to default",
+      "saved": "Style preferences saved.",
+      "resetSaved": "Reset to Singra default.",
+      "loadError": "Could not load style preferences.",
+      "saveError": "Could not save style preferences.",
+      "retry": "Try again"
+    },
+    "comparison": {
+      "loading": "Building comparison …",
+      "openSource": "Open source",
+      "prosLabel": "Pros",
+      "consLabel": "Cons"
     },
     "notice": {
       "completed": "The AI has finished your task.",
@@ -6021,6 +6084,17 @@
       "removeTotp": "6-digit Authenticator code",
       "removeSessionHelp": "Your account has neither a password nor a second factor. This sign-in confirms the removal.",
       "removed": "Device removed.",
+      "select": "Select",
+      "selectedCount": "{{count}} selected",
+      "selectAll": "Select all",
+      "removeSelected": "Remove selected",
+      "removeSelectedShort": "Remove",
+      "selectRow": "Select {{name}}",
+      "removeBatchTitle": "Remove {{count}} devices from delivery?",
+      "removeBatchMessage": "All selected devices will be signed out immediately and stop receiving messages. Signing in again will require re-approval.",
+      "removeBatchPendingHelp": "The selected devices are still awaiting approval and never received messages. They will be removed immediately.",
+      "removedBatch": "{{count}} devices removed.",
+      "lastKeyHolderBatchWarning": "The selection includes all remaining account key holders. Removing them makes everything unreadable. Use “Start over”.",
       "pending": "Awaiting approval",
       "reapprove": "Allow this device again",
       "reapproveHelp": "As the only device, nobody can approve it. Confirm with your account's proof — messages arrive again. Not verified though: compare the safety number with your contact.",
@@ -13396,7 +13470,9 @@
       "titelModul": "{{modul}} needs pairing",
       "erklaerung": "Paired with your MSM panel, you get Singra, the Messenger, notes, calendar and the vault here, in sync with MSS. Browsing works without pairing.",
       "abgelehnt": "The panel rejected this browser's session. The device may have been removed there. Pair again or forget the old pairing.",
-      "vergessen": "Forget old pairing"
+      "erneutVerbinden": "Reconnect",
+      "vergessen": "Forget old pairing",
+      "nichtErreichbar": "Panel unreachable"
     },
     "menue": {
       "name": "Page menu",
@@ -14164,6 +14240,8 @@
       "footerImpressum": "Legal notice",
       "sicherAn": "SafeSearch on",
       "sicherAus": "SafeSearch off",
+      "sicherErzwungen": "SafeSearch on (Parental controls)",
+      "sicherDns": "SafeSearch on (Network DNS)",
       "zusammenfassungTitel": "AI overview",
       "zusammenfassungLaedt": "Generating response …",
       "zusammenfassungFehler": "The response could not be generated. Please try again.",

@@ -891,6 +891,107 @@ describe('Abgleich, wenn das Netz zurückkommt', () => {
     sichtbar()
     expect(sync).toHaveBeenCalledTimes(2)
   })
+
+  it('gleicht einen offline-Tresor bei msm:network-online automatisch ab', () => {
+    offen({ syncStatus: 'offline' })
+    window.dispatchEvent(new CustomEvent('msm:network-online'))
+    expect(sync).toHaveBeenCalledTimes(1)
+  })
+
+  it('heilt syncStatus error bei msm:session-restored und gleicht sofort ab (außer bei zurückgesetztem Tresor)', () => {
+    offen({ syncStatus: 'error', zurueckgesetzt: false })
+    window.dispatchEvent(new CustomEvent('msm:session-restored'))
+    expect(sync).toHaveBeenCalledTimes(1)
+    expect(useVaultStore.getState().syncStatus).not.toBe('error')
+
+    sync.mockClear()
+    offen({ syncStatus: 'error', zurueckgesetzt: true })
+    window.dispatchEvent(new CustomEvent('msm:session-restored'))
+    expect(sync).not.toHaveBeenCalled()
+  })
+
+  it('gleicht einen offline-Tresor trotz navigator.onLine=false periodisch endlos weiter ab, bis er synced ist', async () => {
+    vi.useFakeTimers()
+    const origOnLine = navigator.onLine
+    Object.defineProperty(navigator, 'onLine', { value: false, configurable: true })
+    try {
+      offen({ syncStatus: 'offline', zurueckgesetzt: false })
+      for (let i = 0; i < 12; i++) {
+        await vi.advanceTimersByTimeAsync(20_000)
+      }
+      expect(sync).toHaveBeenCalledTimes(12)
+
+      useVaultStore.setState({ syncStatus: 'synced' })
+      sync.mockClear()
+      await vi.advanceTimersByTimeAsync(20_000)
+      expect(sync).not.toHaveBeenCalled()
+    } finally {
+      Object.defineProperty(navigator, 'onLine', { value: origOnLine, configurable: true })
+      vi.useRealTimers()
+    }
+  })
+
+  it('wartet bei parallelem syncWithServer-Aufruf auf das laufende Promise statt leer zurückzukehren (Single-Flight)', async () => {
+    let resolveSync!: (v: Response) => void
+    const okBody = JSON.stringify({ server_revision: 1, entries: [], conflicts: [], has_more: false })
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'Content-Type': 'application/json' } }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<Response>((resolve) => {
+            resolveSync = resolve
+          }),
+      )
+      .mockImplementation(async () => {
+        return new Response(okBody, { status: 200, headers: { 'Content-Type': 'application/json' } })
+      })
+    try {
+      const { api } = await import('@/api/client')
+      // Setzt einen ggf. aus vorigen Tests offenen client.ts-Offline-Merker zurück,
+      // damit der 200-Response des Syncs nicht mitten im Sync msm:network-online auslöst.
+      await api('/ping').catch(() => {})
+      fetchSpy.mockClear()
+
+      const key = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt'])
+      useVaultStore.setState({
+        isUnlocked: true,
+        userKey: key,
+        bucketId: 'b'.repeat(64),
+        bucketAuthToken: null,
+        syncStatus: 'offline',
+        zurueckgesetzt: false,
+        items: [],
+        serverRevision: 0,
+        syncWithServer: original,
+      })
+
+      const erstes = useVaultStore.getState().syncWithServer()
+      const zweites = useVaultStore.getState().syncWithServer()
+      expect(fetchSpy).toHaveBeenCalledTimes(1)
+
+      let zweitesFertig = false
+      void zweites.then(() => {
+        zweitesFertig = true
+      })
+      await Promise.resolve()
+      expect(zweitesFertig).toBe(false)
+
+      resolveSync(
+        new Response(okBody, {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      )
+      await Promise.all([erstes, zweites])
+      expect(zweitesFertig).toBe(true)
+      expect(useVaultStore.getState().syncStatus).toBe('synced')
+    } finally {
+      fetchSpy.mockRestore()
+    }
+  })
 })
 
 describe('Hinweis per E-Mail', () => {

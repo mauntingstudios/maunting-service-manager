@@ -80,6 +80,7 @@ export {
 
 export {
   entferneGeraet,
+  entferneGeraete,
   gebeGeraetFrei,
   geraetVeroeffentlichen,
   geraeteZuruecksetzen,
