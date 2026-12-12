@@ -309,6 +309,11 @@ class ShopOrderCreate(BaseModel):
                 raise ValueError("Kurzzeit-Laufzeiten sind nur im Prepaid-Modus verfuegbar")
             if self.plan_id is None:
                 raise ValueError("Kurzzeit-Laufzeiten sind nur fuer Server-Tarife verfuegbar")
+        if self.months != 1:
+            if "billing_mode" in self.model_fields_set and self.billing_mode == "subscription":
+                raise ValueError("Wiederkehrende Abos sind nur fuer 1 Monat Laufzeit verfuegbar")
+            if "billing_mode" not in self.model_fields_set:
+                self.billing_mode = "prepaid"
         return self
 
 
@@ -502,6 +507,7 @@ class ShopOrderResponse(BaseModel):
     gross_cents: int
     payment_provider: str
     payment_reference: str | None
+    provisioning_status: str | None = None
     created_at: datetime
     paid_at: datetime | None
     items: list[ShopOrderItemResponse]

@@ -1,10 +1,14 @@
 package com.mauntingstudios.secure_browser
 
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.view.Gravity
 import android.webkit.JavascriptInterface
@@ -30,6 +34,8 @@ class MainActivity : TauriActivity() {
    * lib/gestenleiste.ts, Punkt 87).
    */
   @Volatile private var rand = mapOf("oben" to 0f, "links" to 0f, "rechts" to 0f, "unten" to 0f)
+  @Volatile private var chatRouteAngefordert: String? = null
+  private var hauptWebView: WebView? = null
 
   private data class RechteAuftrag(val rechte: Array<String>, val fertig: (Boolean) -> Unit)
   private val rechteWarteschlange = ArrayDeque<RechteAuftrag>()
@@ -84,10 +90,79 @@ class MainActivity : TauriActivity() {
     // dunkel auf dunkel.
     enableEdgeToEdge(SystemBarStyle.dark(Color.TRANSPARENT), SystemBarStyle.dark(Color.TRANSPARENT))
     super.onCreate(savedInstanceState)
+    createNotificationChannels()
+    pruefeChatIntent(intent)
+  }
+
+  override fun onNewIntent(intent: Intent) {
+    super.onNewIntent(intent)
+    setIntent(intent)
+    pruefeChatIntent(intent)
+  }
+
+  private fun baueErlaubteChatRoute(intent: Intent?): String? {
+    val route = intent?.getStringExtra("chat_route")?.trim()
+    if (!route.isNullOrEmpty()) {
+      val gueltigeRoute = (route == "/chat" || route.startsWith("/chat?")) &&
+        !route.contains("://") &&
+        !route.contains('\\')
+      if (gueltigeRoute) return route
+    }
+    val chatType = intent?.getStringExtra("chat_type")?.trim()
+    if (chatType == "direct" || chatType == "group") {
+      val chatId = intent.getIntExtra("chat_id", 0)
+      return if (chatId > 0) "/chat?type=$chatType&id=$chatId" else "/chat"
+    }
+    return null
+  }
+
+  private fun pruefeChatIntent(intent: Intent?) {
+    val zielRoute = baueErlaubteChatRoute(intent) ?: return
+    chatRouteAngefordert = zielRoute
+    val detail = org.json.JSONObject().apply {
+      put("route", zielRoute)
+    }.toString()
+    hauptWebView?.post {
+      hauptWebView?.evaluateJavascript(
+        "window.dispatchEvent(new CustomEvent('msm:open-chat', { detail: $detail }))",
+        null,
+      )
+    }
+  }
+
+  private fun createNotificationChannels() {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+      val notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+      val alertChannel = NotificationChannel(
+        "mss_alerts",
+        "Benachrichtigungen & Alarme",
+        NotificationManager.IMPORTANCE_HIGH,
+      ).apply {
+        description = "Erinnerungen für Termine und Systemmeldungen"
+        setShowBadge(true)
+        enableVibration(true)
+        enableLights(true)
+        lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+      }
+      val defaultChannel = NotificationChannel(
+        "default",
+        "Allgemeine Benachrichtigungen",
+        NotificationManager.IMPORTANCE_HIGH,
+      ).apply {
+        description = "Allgemeine Benachrichtigungen und Pop-up-Hinweise"
+        setShowBadge(true)
+        enableVibration(true)
+        enableLights(true)
+        lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+      }
+      notificationManager.createNotificationChannel(alertChannel)
+      notificationManager.createNotificationChannel(defaultChannel)
+    }
   }
 
   override fun onWebViewCreate(webView: WebView) {
     super.onWebViewCreate(webView)
+    hauptWebView = webView
     // Erst hier: Rust setzt die WebView nach onCreate als Inhalt und überdeckte
     // einen früher gesetzten Hinweis. `post` kommt nach diesem Setzen.
     val kennung = webView.settings.userAgentString.orEmpty()
@@ -100,6 +175,11 @@ class MainActivity : TauriActivity() {
       @JavascriptInterface fun oben(): Float = rand.getValue("oben")
       @JavascriptInterface fun links(): Float = rand.getValue("links")
       @JavascriptInterface fun rechts(): Float = rand.getValue("rechts")
+      @JavascriptInterface fun chatRouteAngefordertVerbrauchen(): String? {
+        val ziel = chatRouteAngefordert
+        chatRouteAngefordert = null
+        return ziel
+      }
     }, "MsmRand")
     // Nur lesen, kein eigener OnApplyWindowInsetsListener: der ersetzt den des
     // WebViews, und env(safe-area-inset-top) fiel auf 0 (Punkt 87).

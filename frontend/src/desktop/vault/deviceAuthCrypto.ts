@@ -33,8 +33,10 @@ export interface DeviceAuthQrPayloadV3 {
   sid: string
   p: 'authorize' | 'unlock'
   rt: string
-  /** Erste 8 Zeichen (base64url) des SHA-256 ueber den Schluesseltext. */
+  /** Mindestens 128 Bit (22–43 Zeichen base64url) des SHA-256 ueber kanonische SPKI-Bytes. */
   fp: string
+  /** Rein clientseitiges QR-Geheimnis (nie an den Server gesendet). */
+  qs?: string
 }
 
 export type DeviceAuthQrPayload = DeviceAuthQrPayloadV2 | DeviceAuthQrPayloadV3
@@ -45,20 +47,36 @@ export const QR_PREFIX_V3 = 'msm3:'
 /** Hybrider E2EE-Umschlag (RSA-OAEP-2048 + AES-256-GCM) fuer Schluesseluebertragung. */
 export const DEVICE_AUTH_ENVELOPE_V2_PREFIX = 'sv-device-auth-v2:'
 
+function bytesToBase64Url(bytes: Uint8Array): string {
+  return arrayBufferToBase64(new Uint8Array(bytes).buffer)
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/, '')
+}
+
 /**
- * Baut den kurzen Code `msm3:<sid>:<purpose>:<rt>:<fp>` (gut 60 Zeichen).
- *
- * Allein die Laenge entscheidet, wie viele Module der QR hat: 503 Zeichen
- * ergaben 101x101 und brauchten Sekunden, gut 60 ergeben einen groben Code
- * wie beim Koppeln, den die Kamera in Millisekunden liest.
+ * Erzeugt ein rein clientseitiges QR-Geheimnis (128 Bit), das nur im QR-Code
+ * und im Speicher des Zielgeraets existiert (Anti-Server-MITM).
+ */
+export function generateDeviceAuthQrSecret(): string {
+  const bytes = new Uint8Array(16)
+  fillRandom(bytes)
+  return bytesToBase64Url(bytes)
+}
+
+/**
+ * Baut den kurzen Code `msm3:<sid>:<purpose>:<rt>:<fp>[:<qs>]`.
  */
 export function buildDeviceAuthQrValueV3(
   sessionId: string,
   purpose: 'authorize' | 'unlock',
   resolveToken: string,
   fingerprint: string,
+  qrSecret?: string,
 ): string {
-  return `${QR_PREFIX_V3}${sessionId}:${purpose}:${resolveToken}:${fingerprint}`
+  return qrSecret
+    ? `${QR_PREFIX_V3}${sessionId}:${purpose}:${resolveToken}:${fingerprint}:${qrSecret}`
+    : `${QR_PREFIX_V3}${sessionId}:${purpose}:${resolveToken}:${fingerprint}`
 }
 
 function arrayBufferToBase64(buffer: ArrayBuffer): string {
@@ -244,11 +262,8 @@ export async function decryptAuthPayload(
 }
 
 /**
- * Fingerabdruck des oeffentlichen Schluessels, gebunden an den QR-Code.
- *
- * Der Server liefert den Schluessel erst nach dem Scan. Ohne diesen
- * Fingerabdruck koennte er einen eigenen unterschieben und die Chiffre
- * mitlesen.
+ * Fingerabdruck des oeffentlichen Schluessels (SHA-256 ueber kanonische SPKI-DER-Bytes),
+ * gekuerzt auf >=128 Bit (22 Zeichen base64url) und gebunden an den QR-Code.
  */
 export async function fingerprintPublicKey(publicKeyBase64: string): Promise<string> {
   const cryptoObj = typeof window !== 'undefined' ? window.crypto : null
@@ -256,28 +271,26 @@ export async function fingerprintPublicKey(publicKeyBase64: string): Promise<str
     throw new Error('WebCrypto ist in dieser Umgebung nicht verfügbar.')
   }
 
-  const digest = await cryptoObj.subtle.digest(
-    'SHA-256',
-    new TextEncoder().encode(publicKeyBase64.trim()),
-  )
+  const spkiBytes = new Uint8Array(base64ToArrayBuffer(publicKeyBase64.trim()))
+  const digest = await cryptoObj.subtle.digest('SHA-256', spkiBytes)
   return arrayBufferToBase64(digest)
     .replace(/\+/g, '-')
     .replace(/\//g, '_')
     .replace(/=+$/, '')
-    .slice(0, 8)
+    .slice(0, 22)
 }
 
 const SID_MUSTER = /^[0-9a-f]{8,64}$/i
 const TOKEN_MUSTER = /^[A-Za-z0-9_-]{16,128}$/
-const ABDRUCK_MUSTER = /^[A-Za-z0-9_-]{8,32}$/
+const ABDRUCK_MUSTER = /^[A-Za-z0-9_-]{22,43}$/
+const QR_SECRET_MUSTER = /^[A-Za-z0-9_-]{22,64}$/
 
 /**
  * Parst und validiert den gescannten QR-Code-Inhalt.
  *
- * `msm3:` traegt nur Kennung, Zweck, Aufloese-Token und Fingerabdruck. Das
- * alte JSON-Format (v2) bleibt lesbar: es traegt den Schluessel selbst und
- * braucht keinen Abruf. Codes ohne Aufloese-Token (`rt`) lassen sich nicht
- * einloesen; Sessions leben ohnehin nur 180 Sekunden.
+ * `msm3:` traegt Kennung, Zweck, Aufloese-Token, SPKI-Fingerabdruck (>=128 Bit)
+ * sowie optional das clientseitige QR-Geheimnis (`qs`). Das alte JSON-Format (v2)
+ * bleibt lesbar: es traegt den Schluessel selbst und braucht keinen Abruf.
  */
 export function parseDeviceAuthQrCode(rawText: string): DeviceAuthQrPayload | null {
   if (!rawText || typeof rawText !== 'string') return null
@@ -285,8 +298,8 @@ export function parseDeviceAuthQrCode(rawText: string): DeviceAuthQrPayload | nu
 
   if (clean.startsWith(QR_PREFIX_V3)) {
     const teile = clean.slice(QR_PREFIX_V3.length).split(':')
-    if (teile.length !== 4) return null
-    const [sid, p, rt, fp] = teile
+    if (teile.length !== 4 && teile.length !== 5) return null
+    const [sid, p, rt, fp, qs] = teile
     if (
       !SID_MUSTER.test(sid) ||
       (p !== 'authorize' && p !== 'unlock') ||
@@ -294,6 +307,10 @@ export function parseDeviceAuthQrCode(rawText: string): DeviceAuthQrPayload | nu
       !ABDRUCK_MUSTER.test(fp)
     ) {
       return null
+    }
+    if (qs !== undefined) {
+      if (!QR_SECRET_MUSTER.test(qs)) return null
+      return { v: 3, sid, p, rt, fp, qs }
     }
     return { v: 3, sid, p, rt, fp }
   }

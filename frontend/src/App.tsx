@@ -1,5 +1,5 @@
 import { useState, useEffect, lazy, Suspense } from 'react'
-import { Routes, Route, Navigate, useLocation, useNavigate } from 'react-router-dom'
+import { Routes, Route, Navigate, useNavigate } from 'react-router-dom'
 import { Shell } from './components/layout/Shell'
 import { ProtectedRoute } from './components/ProtectedRoute'
 import { PublicOnlyRoute } from './components/PublicOnlyRoute'
@@ -9,14 +9,20 @@ import { ToastContainer } from '@/components/app/ToastContainer'
 import { ConfirmDialog } from '@/components/app/ConfirmDialog'
 import { PromptDialog } from '@/components/app/PromptDialog'
 import { Loader } from '@/components/app/Loader'
-const SmartcardWalletModal = lazy(() =>
-  import('./desktop/vault/SmartcardWalletModal').then((module) => ({
-    default: module.SmartcardWalletModal,
-  })),
-)
+const SmartcardWalletModal =
+  import.meta.env.MODE !== 'test' && typeof __MSM_APP__ === 'string' && __MSM_APP__ === 'web'
+    ? null
+    : lazy(() =>
+        import('./desktop/vault/SmartcardWalletModal').then((module) => ({
+          default: module.SmartcardWalletModal,
+        })),
+      )
 
 function WalletRoute() {
   const navigate = useNavigate()
+  if (!SmartcardWalletModal) {
+    return <Navigate to={PANEL_HOME} replace />
+  }
   return (
     <Suspense fallback={<Loader />}>
       <SmartcardWalletModal isOpen={true} onClose={() => navigate(-1)} />
@@ -100,19 +106,11 @@ function hasCachedSetupCompleted(): boolean {
 }
 
 function App() {
-  const location = useLocation()
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated)
-  const shopEnabled = usePublicSettingsStore((s) => s.shop_enabled)
   const calendarEnabled = usePublicSettingsStore((s) => s.calendar_enabled)
   const notesEnabled = usePublicSettingsStore((s) => s.notes_enabled)
   const docsEnabled = usePublicSettingsStore((s) => s.docs_enabled)
   const socialEnabled = usePublicSettingsStore((s) => s.social_enabled)
-  const isNewsPath = location.pathname === '/news' || location.pathname.startsWith('/news/')
-  const istShopRoute =
-    location.pathname === '/' ||
-    location.pathname.startsWith('/shop') ||
-    location.pathname.startsWith('/konto') ||
-    (shopEnabled && isNewsPath)
   const [setupRequired, setSetupRequired] = useState<boolean | null>(() =>
     hasCachedSetupCompleted() ? false : null,
   )
@@ -395,7 +393,10 @@ function App() {
           />
           <Route path="ai" element={<RequirePermission routeKey="ai"><Ai /></RequirePermission>} />
           <Route path="teams" element={<Teams />} />
-          <Route path="wallet" element={<WalletRoute />} />
+          <Route
+            path="wallet"
+            element={SmartcardWalletModal ? <WalletRoute /> : <Navigate to={PANEL_HOME} replace />}
+          />
           <Route path="docs" element={<RequirePermission routeKey="docs"><Docs /></RequirePermission>} />
           <Route path="docs/blueprints" element={<RequirePermission routeKey="docs"><BlueprintsDocs /></RequirePermission>} />
           <Route path="docs/oauth" element={<RequirePermission routeKey="docs"><OAuthDocs /></RequirePermission>} />
@@ -448,8 +449,8 @@ function App() {
       </Routes>
       </Suspense>
       </ErrorBoundary>
-      {!istShopRoute && <PrivacyAcknowledgementNotice onVisibilityChange={setPrivacyNoticeVisible} />}
-      <SupportWidgetLoader enabled={istShopRoute ? true : !privacyNoticeVisible} />
+      <PrivacyAcknowledgementNotice onVisibilityChange={setPrivacyNoticeVisible} />
+      <SupportWidgetLoader enabled={!privacyNoticeVisible} />
       <ToastContainer />
       <ConfirmDialog />
       <PromptDialog />

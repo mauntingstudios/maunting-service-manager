@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 import logging
 import re
@@ -12,7 +12,7 @@ from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from models import ShopCoupon, ShopOrder, ShopPlan, ShopSubscription
+from models import ShopCoupon, ShopInvoice, ShopOrder, ShopPlan, ShopSubscription
 from schemas.shop import (
     ShopCouponPreviewResponse,
     ShopCouponResponse,
@@ -141,11 +141,16 @@ def _is_coupon_currently_valid(coupon: ShopCoupon, now: datetime) -> bool:
     return True
 
 
+def round_half_up_percent(amount_cents: int, percent: int) -> int:
+    """Kaufmaennische Half-Up-Rundung fuer Prozentbetraege (Stripe-kompatibel)."""
+    return (int(amount_cents) * int(percent) + 50) // 100
+
+
 def calculate_discount_cents(coupon: ShopCoupon, gross_cents: int) -> int:
     if gross_cents <= 0:
         return 0
     if coupon.discount_type == "percent":
-        return min(gross_cents, round(gross_cents * coupon.discount_value / 100))
+        return min(gross_cents, round_half_up_percent(gross_cents, coupon.discount_value))
     return min(gross_cents, coupon.discount_value)
 
 
@@ -216,6 +221,14 @@ def update_coupon(
     db: Session, coupon: ShopCoupon, payload: ShopCouponUpdate, *, actor_id: int
 ) -> ShopCoupon:
     was_active = bool(coupon.active)
+    before = {
+        "code": coupon.code,
+        "name": coupon.name,
+        "discount_type": coupon.discount_type,
+        "discount_value": coupon.discount_value,
+        "max_redemptions": coupon.max_redemptions,
+        "valid_until": _as_utc(coupon.valid_until),
+    }
     raw = payload.model_dump(exclude_unset=True)
     values = {
         field: value
@@ -234,8 +247,27 @@ def update_coupon(
     except IntegrityError as exc:
         db.rollback()
         raise ShopConfigurationError("Ein Gutschein mit diesem Code existiert bereits") from exc
-    if was_active and not bool(coupon.active):
+
+    reactivated = (not was_active) and bool(coupon.active)
+    stripe_fields_changed = any(
+        (
+            coupon.code != before["code"],
+            coupon.name != before["name"],
+            coupon.discount_type != before["discount_type"],
+            coupon.discount_value != before["discount_value"],
+            coupon.max_redemptions != before["max_redemptions"],
+            _as_utc(coupon.valid_until) != before["valid_until"],
+        )
+    )
+    need_resync = bool(coupon.stripe_promotion_code_id) and (
+        stripe_fields_changed or reactivated
+    )
+    if (was_active and not bool(coupon.active)) or need_resync:
         _deactivate_stripe_promo_best_effort(coupon)
+    if need_resync:
+        coupon.stripe_coupon_id = None
+        coupon.stripe_promotion_code_id = None
+
     audit_service.record_privileged_action(
         db,
         user_id=actor_id,
@@ -246,6 +278,15 @@ def update_coupon(
     )
     db.commit()
     db.refresh(coupon)
+    if need_resync and bool(coupon.active) and stripe_settings_service.resolve_secret_key():
+        try:
+            coupon = sync_coupon_to_stripe(db, coupon, actor_id=actor_id)
+        except stripe_service.StripeError as exc:
+            logger.warning(
+                "Automatischer Stripe-Re-Sync fuer Gutschein %s fehlgeschlagen: %s",
+                coupon.code,
+                type(exc).__name__,
+            )
     return coupon
 
 
@@ -264,9 +305,15 @@ def delete_coupon(db: Session, coupon: ShopCoupon, *, actor_id: int) -> None:
 
 
 def sync_coupon_to_stripe(
-    db: Session, coupon: ShopCoupon, *, actor_id: int
+    db: Session, coupon: ShopCoupon, *, actor_id: int, commit: bool = True
 ) -> ShopCoupon:
     """Erstellt einen Coupon + Promotion-Code bei Stripe und speichert die IDs."""
+    valid_until = _as_utc(coupon.valid_until)
+    expires_at = (
+        int(valid_until.timestamp())
+        if valid_until is not None and valid_until > _now()
+        else None
+    )
     stripe_coupon_id, promo_id = stripe_service.create_coupon_and_promotion_code(
         coupon_id=coupon.id,
         code=coupon.code,
@@ -275,6 +322,7 @@ def sync_coupon_to_stripe(
         discount_value=coupon.discount_value,
         currency=coupon.currency,
         max_redemptions=coupon.max_redemptions,
+        expires_at=expires_at,
         active=coupon.active,
     )
     coupon.stripe_coupon_id = stripe_coupon_id
@@ -287,8 +335,11 @@ def sync_coupon_to_stripe(
         target_id=coupon.id,
         details={"code": coupon.code, "stripe_coupon_id": stripe_coupon_id},
     )
-    db.commit()
-    db.refresh(coupon)
+    if commit:
+        db.commit()
+        db.refresh(coupon)
+    else:
+        db.flush()
     return coupon
 
 
@@ -326,14 +377,27 @@ def validate_coupon_for_order(
     kind: str,
     plan_id: int | None,
     gross_before_coupon_cents: int,
+    exclude_order_id: int | None = None,
 ) -> tuple[ShopCoupon, int]:
     """Prueft einen Gutschein gegen Geltungsbereich, Zeitfenster und Mindestbetrag."""
     clean_code = normalize_coupon_code(code)
     coupon = db.query(ShopCoupon).filter(ShopCoupon.code == clean_code).first()
     if coupon is None:
         raise ShopConfigurationError("Gutscheincode wurde nicht gefunden")
-    if not _is_coupon_currently_valid(coupon, _now()):
+    now = _now()
+    if not _is_coupon_currently_valid(coupon, now):
         raise ShopConfigurationError("Gutscheincode ist abgelaufen, aufgebraucht oder inaktiv")
+    if coupon.max_redemptions is not None:
+        open_q = db.query(func.count(ShopOrder.id)).filter(
+            ShopOrder.status == "pending_payment",
+            ShopOrder.coupon_code == coupon.code,
+            ShopOrder.created_at >= now - timedelta(minutes=30),
+        )
+        if exclude_order_id is not None:
+            open_q = open_q.filter(ShopOrder.id != exclude_order_id)
+        pending_reserved = int(open_q.scalar() or 0)
+        if coupon.redemption_count + pending_reserved >= coupon.max_redemptions:
+            raise ShopConfigurationError("Gutscheincode ist abgelaufen, aufgebraucht oder inaktiv")
     if coupon.scope == "plans" and kind != "plan":
         raise ShopConfigurationError("Dieser Gutschein gilt nur fuer Server-Tarife")
     if coupon.scope == "addons" and kind != "addon":
@@ -497,6 +561,18 @@ def get_shop_stats(db: Session) -> ShopStatsResponse:
         .scalar()
         or 0
     )
+    renewal_gross_cents, renewal_net_cents = (
+        db.query(
+            func.coalesce(func.sum(ShopInvoice.gross_cents), 0),
+            func.coalesce(func.sum(ShopInvoice.net_cents), 0),
+        )
+        .filter(
+            ShopInvoice.stripe_invoice_id.isnot(None),
+            ShopInvoice.type == "invoice",
+            ShopInvoice.status == "issued",
+        )
+        .one()
+    )
     coupons = db.query(ShopCoupon).all()
     now = _now()
 
@@ -505,8 +581,8 @@ def get_shop_stats(db: Session) -> ShopStatsResponse:
         paid_orders=int(paid_orders),
         pending_orders=int(pending_orders),
         refunded_orders=int(refunded_orders),
-        paid_gross_cents=int(paid_gross_cents),
-        paid_net_cents=int(paid_net_cents),
+        paid_gross_cents=int(paid_gross_cents) + int(renewal_gross_cents),
+        paid_net_cents=int(paid_net_cents) + int(renewal_net_cents),
         refunded_gross_cents=int(refunded_gross_cents),
         active_subscriptions=int(active_subscriptions),
         active_addon_subscriptions=int(active_addon_subscriptions),

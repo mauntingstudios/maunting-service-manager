@@ -42,6 +42,8 @@ use windows::{
 
 #[cfg(not(target_os = "android"))]
 use keyring::Entry;
+#[cfg(any(windows, test))]
+use zeroize::Zeroizing;
 
 /// Dienstname der App im Schlüsselbund, siehe [`crate::einrichten`].
 #[cfg(not(target_os = "android"))]
@@ -432,7 +434,11 @@ async fn kcm_open_or_create(dienst: &str, fach: &str, allow_create: bool) -> Res
 /// `RequestSignAsync` aufrufen, löst dabei aber eine sichtbare OS-Hello-Abfrage aus;
 /// stilles Auslesen per `CredRead` ist ausgeschlossen.
 #[cfg(windows)]
-async fn kcm_derive_aes_key(dienst: &str, fach: &str, allow_create: bool) -> Result<Vec<u8>, String> {
+async fn kcm_derive_aes_key(
+    dienst: &str,
+    fach: &str,
+    allow_create: bool,
+) -> Result<Zeroizing<Vec<u8>>, String> {
     let cred = kcm_open_or_create(dienst, fach, allow_create).await?;
     let sign_op = {
         let challenge = kcm_challenge_bytes(dienst, fach);
@@ -456,7 +462,14 @@ async fn kcm_derive_aes_key(dienst: &str, fach: &str, allow_create: bool) -> Res
     let hash_buf = hasher
         .HashData(&sig_buf)
         .map_err(|e| format!("SHA-256 Hash Fehler: {e}"))?;
-    ibuffer_to_vec(&hash_buf)
+    ibuffer_to_vec(&hash_buf).map(Zeroizing::new)
+}
+
+#[cfg(any(windows, test))]
+fn decode_utf8_secret(pt_bytes: Zeroizing<Vec<u8>>) -> Result<String, String> {
+    std::str::from_utf8(&pt_bytes)
+        .map(str::to_owned)
+        .map_err(|_| "Entschlüsseltes Geheimnis ist kein gültiges UTF-8.".to_string())
 }
 
 #[cfg(windows)]
@@ -523,8 +536,8 @@ async fn entsperre_hello_geheimnis(dienst: &str, fach: &str, envelope: &str) -> 
 
     let pt_buf = CryptographicEngine::DecryptAndAuthenticate(&sym_key, &ct_buf, &nonce_buf, &tag_buf, &aad_buf)
         .map_err(|e| format!("AES-GCM Entschlüsselung fehlgeschlagen: {e}"))?;
-    let pt_bytes = ibuffer_to_vec(&pt_buf)?;
-    String::from_utf8(pt_bytes).map_err(|_| "Entschlüsseltes Geheimnis ist kein gültiges UTF-8.".to_string())
+    let pt_bytes = Zeroizing::new(ibuffer_to_vec(&pt_buf)?);
+    decode_utf8_secret(pt_bytes)
 }
 
 pub async fn speichere_biometrie_geheimnis(
@@ -634,9 +647,11 @@ pub async fn entsperre_mit_biometrie(
         let dienst = dienst_name()?;
         let eintrag = Entry::new(dienst, fach)
             .map_err(|e| format!("Schlüssel-Tresor nicht erreichbar: {e}"))?;
-        let raw = eintrag
-            .get_password()
-            .map_err(|e| format!("Kein biometrischer Schlüssel hinterlegt: {e}"))?;
+        let raw = Zeroizing::new(
+            eintrag
+                .get_password()
+                .map_err(|e| format!("Kein biometrischer Schlüssel hinterlegt: {e}"))?,
+        );
 
         if raw.starts_with(HELLO_ENVELOPE_PREFIX) {
             return entsperre_hello_geheimnis(dienst, fach, &raw).await;
@@ -658,7 +673,7 @@ pub async fn entsperre_mit_biometrie(
         }
 
         speichere_hello_geheimnis(dienst, fach, &raw).await?;
-        Ok(raw)
+        Ok(raw.as_str().to_owned())
     }
     #[cfg(target_os = "android")]
     {
@@ -703,7 +718,42 @@ mod tests {
     #[test]
     fn hello_envelope_rejects_tampered_or_short() {
         assert!(parse_hello_envelope("plain-legacy-secret").is_err());
+        assert!(parse_hello_envelope("msm-hello-v2:AAAA").is_err());
         assert!(parse_hello_envelope("msm-hello-v1:AAAA").is_err());
         assert!(parse_hello_envelope("msm-hello-v1:!!!").is_err());
+        // Exakt 27 Byte (< NONCE_LEN + TAG_LEN = 28 Byte) -> Fehler
+        let zu_kurz = b64_encode(&[0u8; HELLO_NONCE_LEN + HELLO_TAG_LEN - 1]);
+        assert!(parse_hello_envelope(&format!("{HELLO_ENVELOPE_PREFIX}{zu_kurz}")).is_err());
+        // Exakt 28 Byte (leerer Ciphertext, aber gueltiger Nonce+Tag-Rahmen) -> parst mit leerem Ciphertext
+        let leer_ct = b64_encode(&[1u8; HELLO_NONCE_LEN + HELLO_TAG_LEN]);
+        let (n, ct, t) = parse_hello_envelope(&format!("{HELLO_ENVELOPE_PREFIX}{leer_ct}")).unwrap();
+        assert_eq!(n.len(), HELLO_NONCE_LEN);
+        assert!(ct.is_empty());
+        assert_eq!(t.len(), HELLO_TAG_LEN);
+    }
+
+    #[test]
+    fn decode_utf8_secret_handles_valid_and_invalid_bytes() {
+        let ok = Zeroizing::new(b"geheim-utf8".to_vec());
+        assert_eq!(decode_utf8_secret(ok).unwrap(), "geheim-utf8");
+
+        let empty = Zeroizing::new(Vec::new());
+        assert_eq!(decode_utf8_secret(empty).unwrap(), "");
+
+        let truncated = Zeroizing::new(vec![0xE2, 0x82]);
+        assert!(decode_utf8_secret(truncated).is_err());
+
+        let bad = Zeroizing::new(vec![0xff, 0xfe, 0xfd]);
+        assert!(decode_utf8_secret(bad).is_err());
+    }
+
+    #[test]
+    fn zeroizing_wipes_key_material_on_drop() {
+        use zeroize::Zeroize;
+
+        let mut buf = Zeroizing::new(vec![0xAB; 32]);
+        assert_eq!(buf.len(), 32);
+        buf.zeroize();
+        assert!(buf.iter().all(|&b| b == 0));
     }
 }

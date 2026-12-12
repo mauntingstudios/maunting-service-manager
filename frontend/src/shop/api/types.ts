@@ -51,6 +51,7 @@ export interface Order {
   rabattProzent?: number
   monate?: number
   rechnungId?: string
+  provisioningStatus?: string | null
 }
 
 export type SubscriptionDeletionMode =

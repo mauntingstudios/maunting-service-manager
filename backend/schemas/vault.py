@@ -187,12 +187,14 @@ class VaultHintStatusResponse(BaseModel):
 
 class VaultSaltResponse(BaseModel):
     kdf_salt: str | None = None
+    kdf_version: int = 1
     bucket_id: str | None = None
     has_vault: bool = False
     has_hint: bool = False
     rotation_state: str | None = None
     pending_bucket_id: str | None = None
     pending_salt: str | None = None
+    pending_kdf_version: int | None = None
     vault_canary: str | None = None
     vault_keys_rotated_at: str | None = None
 
@@ -209,6 +211,7 @@ class VaultRotationPrepareRequest(BaseModel):
 
     bucket_id: str = Field(..., min_length=64, max_length=64)
     salt: str = Field(..., min_length=16, max_length=128)
+    kdf_version: int = Field(default=1, ge=1, le=2)
     password: Optional[str] = Field(default=None, max_length=256)
     otp_code: Optional[str] = Field(default=None, pattern=r"^\d{6}$")
     passkey: Optional[Zweitnachweis] = None
@@ -245,6 +248,7 @@ class VaultRotationCommitRequest(BaseModel):
 class VaultSaltSetRequest(BaseModel):
     kdf_salt: str = Field(..., min_length=16, max_length=128, description="Base64- oder Hex-kodierter KDF-Salt")
     bucket_id: str = Field(..., min_length=64, max_length=64, description="64-Hex Bucket-ID")
+    kdf_version: int = Field(default=1, ge=1, le=2, description="Argon2id-Profilversion (1 = Legacy, 2 = 128 MiB / 4 Iterationen)")
     # Nur noetig, wenn der Bucket schon blind registriert ist (erster Abgleich
     # lief ohne `/salt`). Dann belegt er den Besitz.
     auth_token: Optional[str] = Field(default=None, min_length=64, max_length=64, description="Blinder Besitznachweis (SHA-256 Hex)")

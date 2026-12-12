@@ -133,11 +133,11 @@ object Erinnerungen {
         )
         // Auf dem Sperrbildschirm steht nur, dass ein Termin ansteht.
         val oeffentlich = NotificationCompat.Builder(context, KANAL)
-            .setSmallIcon(R.mipmap.ic_launcher_foreground)
+            .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(e.oeffentlich)
             .build()
         val meldung = NotificationCompat.Builder(context, KANAL)
-            .setSmallIcon(R.mipmap.ic_launcher_foreground)
+            .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(e.titel)
             .setContentText(e.text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(e.text))

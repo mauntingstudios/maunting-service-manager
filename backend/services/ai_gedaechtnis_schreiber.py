@@ -1237,6 +1237,15 @@ def gedaechtnis_anbieter(
             gefunden = db.get(AiProvider, kennung)
             if (
                 gefunden is not None
+                and gefunden.enabled
+                and getattr(gefunden, "provider_kind", None) == "custom"
+                and not (gefunden.default_model or "").strip()
+                and not gefunden.memory_enabled
+            ):
+                # Ein explizit gewaehlter Custom-Provider ohne Modell darf nie still auf Cloud ausweichen.
+                return None
+            if (
+                gefunden is not None
                 and fuer_chat(gefunden)
                 and not ai_provider_service.ist_virtuell(gefunden)
             ):
@@ -1246,6 +1255,15 @@ def gedaechtnis_anbieter(
         provider = anbieter_ohne_auswahl(db, user)
     if provider is not None and fuer_gedaechtnis(provider):
         return _mit_gedaechtnismodell(provider)
+    if provider is not None and getattr(provider, "provider_kind", None) == "custom":
+        # Lokale oder eigene Endpunkte duerfen nie still an einen fremden Cloud-Anbieter abfliessen.
+        if not provider.default_model:
+            return None
+        return provider, str(provider.default_model), (
+            provider.standard_input_price_micro_usd_per_million,
+            provider.standard_output_price_micro_usd_per_million,
+            provider.standard_cache_price_micro_usd_per_million,
+        )
     for kandidat in (
         db.query(AiProvider)
         .filter(

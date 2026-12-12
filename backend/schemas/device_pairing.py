@@ -59,6 +59,12 @@ class PairedDevice(BaseModel):
     last_active_at: datetime | None = None
 
 
+class DeviceBatchRevokeRequest(BaseModel):
+    """Mehrere gekoppelte Geraete in einem Schritt entkoppeln."""
+
+    families: list[str] = Field(..., min_length=1, max_length=100)
+
+
 class VerlaufAblegen(BaseModel):
     """Der versiegelte Verlauf fuer das frisch gekoppelte Geraet.
 

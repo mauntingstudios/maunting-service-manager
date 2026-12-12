@@ -20,6 +20,7 @@ import {
   Square,
   Volume2,
   VolumeX,
+  WifiOff,
   X,
 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
@@ -32,7 +33,7 @@ import { useAnkerLage } from '@maunting/ui'
 import { createPortal } from 'react-dom'
 
 import { BenachrichtigungsGlocke } from '@/components/notifications/BenachrichtigungsGlocke'
-import { Kurzinfo, UpdateBadge } from '@maunting/ui'
+import { Badge, Kurzinfo, UpdateBadge } from '@maunting/ui'
 
 import { useEinstellungenStore } from '../services/einstellungenStore'
 import { istGekoppelt, useSitzung } from '../services/sitzung'
@@ -546,7 +547,7 @@ function TabReiter({ tab, aktiv, index: _index, onHoverZieh, onDropTab }: TabRei
     <div
       role="tab"
       aria-selected={aktiv}
-      data-msb-tab={aktiv ? 'aktiv' : undefined}
+      data-msb-tab={aktiv ? 'aktiv' : 'inaktiv'}
       tabIndex={aktiv ? 0 : -1}
       draggable
       onDragStart={dragStart}
@@ -981,7 +982,7 @@ export function Kopfleiste() {
             className="mb-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg hover:bg-surface-container-high transition-colors"
             aria-label={t('browser.start.titel')}
           >
-            <img src="/msp.png" alt="" className="msb-logo h-5 w-5 pointer-events-none" />
+            <SaisonLogo art="pontis" standardSrc="/msp.png" alt="" className="msb-logo h-5 w-5 pointer-events-none" />
           </button>
           <WorkspaceKopfDropdown />
           {kannScrollenLinks && (
@@ -1110,6 +1111,12 @@ export function Kopfleiste() {
           behandleDrop(e, tabs.length)
         }}
       />
+      {sitzung === 'offline' && (
+        <Badge variant="warning" role="status" className="mx-1 shrink-0 gap-1">
+          <WifiOff className="h-3.5 w-3.5" aria-hidden="true" />
+          {t('browser.kopplung.nichtErreichbar')}
+        </Badge>
+      )}
       {angemeldet && (
         <div className="flex items-center px-1">
           <BenachrichtigungsGlocke placement="bottom" align="right" />
