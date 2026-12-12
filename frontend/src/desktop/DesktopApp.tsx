@@ -16,7 +16,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { MemoryRouter, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { listen } from '@tauri-apps/api/event'
-import { ArrowLeft, BookOpen, Bot, Calendar as CalendarIcon, Eye, FileText, Globe, KeyRound, LayoutDashboard, LogOut, Menu, MessageSquare, QrCode, Settings as SettingsIcon, StickyNote, Users, WifiOff, X } from 'lucide-react'
+import { ArrowLeft, Award, BookOpen, Bot, Calendar as CalendarIcon, Eye, FileText, Globe, KeyRound, LayoutDashboard, LogOut, Menu, MessageSquare, QrCode, Settings as SettingsIcon, StickyNote, Users, WifiOff, X } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import { api, isNetworkOrOfflineError } from '@/api/client'
@@ -54,6 +54,7 @@ import { SeitenTageszeitHintergrund } from '@/components/layout/TageszeitHinterg
 import { Calendar } from '@/pages/Calendar'
 import { DocsEmbedded } from '@/docs/DocsEmbedded'
 import { Notes } from '@/pages/Notes'
+import { Passes } from '@/pages/Passes'
 import { Teams } from '@/pages/Teams'
 import { Privacy } from '@/pages/Privacy'
 import { useAuthStore } from '@/stores/authStore'
@@ -116,7 +117,7 @@ type Phase = 'laedt' | 'einrichtung' | 'kopplung' | 'sandbox' | 'bereit'
 const isAndroid = typeof navigator !== 'undefined' && /android/i.test(navigator.userAgent)
 const SPLASH_GESEHEN_KEY = 'mss:splash_gesehen'
 const LETZTE_ROUTE_KEY = 'mss:letzte_route'
-const ERLAUBTE_ROUTEN = ['/ai', '/chat', '/kalender', '/notizen', '/dokumente', '/gedaechtnis', '/tresor', '/teams', '/einstellungen']
+const ERLAUBTE_ROUTEN = ['/ai', '/chat', '/kalender', '/notizen', '/dokumente', '/gedaechtnis', '/tresor', '/passes', '/paesse', '/teams', '/einstellungen']
 
 /** Bereiche, die die App als letzte Ansicht merkt und beim Start wieder öffnet. */
 function istMerkbareRoute(pathname: string): boolean {
@@ -159,6 +160,7 @@ function getInitialRoute(offline = false): string {
       if (pfad === '/notizen' && !settings.notes_enabled) return offline ? getFallbackOfflineRoute(settings) : '/'
       if (pfad === '/dokumente' && !settings.docs_enabled) return offline ? getFallbackOfflineRoute(settings) : '/'
       if (pfad === '/tresor' && !settings.vault_enabled) return offline ? getFallbackOfflineRoute(settings) : '/'
+      if ((pfad === '/passes' || pfad === '/paesse') && (!settings.passes_enabled || offline)) return offline ? getFallbackOfflineRoute(settings) : '/'
       if (pfad === '/teams' && offline) return getFallbackOfflineRoute(settings)
       return gespeichert
     }
@@ -700,6 +702,38 @@ export function DesktopApp() {
         />
         <Route path="/vault" element={<Navigate to={publicSettings.vault_enabled ? '/tresor' : fallbackRoute} replace />} />
         <Route
+          path="/passes"
+          element={
+            publicSettings.passes_enabled && !isOffline ? (
+              <Hauptseite
+                bereich="paesse"
+                konfig={konfig}
+                offeneUebernahme={offeneUebernahme}
+                onKonfigAenderung={ladeKonfigNeu}
+                isOffline={isOffline}
+              />
+            ) : (
+              <Navigate to={fallbackRoute} replace />
+            )
+          }
+        />
+        <Route
+          path="/paesse"
+          element={
+            publicSettings.passes_enabled && !isOffline ? (
+              <Hauptseite
+                bereich="paesse"
+                konfig={konfig}
+                offeneUebernahme={offeneUebernahme}
+                onKonfigAenderung={ladeKonfigNeu}
+                isOffline={isOffline}
+              />
+            ) : (
+              <Navigate to={fallbackRoute} replace />
+            )
+          }
+        />
+        <Route
           path="/teams"
           element={
             !isOffline ? (
@@ -792,6 +826,8 @@ function NavigationEmpfaenger({ isOffline }: { isOffline: boolean }) {
   const location = useLocation()
   const publicSettings = usePublicSettingsStore()
   const canUseMessenger = useHasPermission('messenger.use')
+  const canUsePasses = useHasPermission('passes.use')
+  const canManagePasses = useHasPermission('passes.manage')
   const vaultUnlocked = useVaultStore((s) => s.isUnlocked)
 
   /*
@@ -879,6 +915,7 @@ function NavigationEmpfaenger({ isOffline }: { isOffline: boolean }) {
         if (ziel.startsWith('/notizen') && !publicSettings.notes_enabled) return
         if (ziel.startsWith('/dokumente') && !publicSettings.docs_enabled) return
         if (ziel.startsWith('/tresor') && !publicSettings.vault_enabled) return
+        if ((ziel.startsWith('/passes') || ziel.startsWith('/paesse')) && (!publicSettings.passes_enabled || isOffline || !(canUsePasses || canManagePasses))) return
         if (ziel.startsWith('/teams') && isOffline) return
 
         // Eine ausdrückliche Navigation bleibt eine Navigation, auch offline.
@@ -890,7 +927,7 @@ function NavigationEmpfaenger({ isOffline }: { isOffline: boolean }) {
     return () => {
       void unlisten.then((u) => u())
     }
-  }, [navigate, publicSettings, canUseMessenger])
+  }, [navigate, publicSettings, canUseMessenger, canUsePasses, canManagePasses, isOffline])
   return !isOffline && publicSettings.social_enabled && canUseMessenger && !location.pathname.startsWith('/chat')
     ? <MessengerHintergrund />
     : null
@@ -1051,7 +1088,7 @@ function Hauptseite({
   onKonfigAenderung,
   isOffline = false,
 }: {
-  bereich: 'dashboard' | 'ki' | 'chat' | 'profil' | 'kalender' | 'notizen' | 'dokumente' | 'gedaechtnis' | 'tresor' | 'teams' | 'hilfe' | 'einstellungen'
+  bereich: 'dashboard' | 'ki' | 'chat' | 'profil' | 'kalender' | 'notizen' | 'dokumente' | 'gedaechtnis' | 'tresor' | 'paesse' | 'teams' | 'hilfe' | 'einstellungen'
   konfig: AppKonfig | null
   offeneUebernahme: string | null
   onKonfigAenderung?: () => void
@@ -1070,6 +1107,8 @@ function Hauptseite({
   const hasPermissionNotizen = useHasPermission('notes.use')
   const hasPermissionDokumente = useHasPermission('docs.use')
   const hasPermissionMessenger = useHasPermission('messenger.use')
+  const hasPermissionPassesUse = useHasPermission('passes.use')
+  const hasPermissionPassesManage = useHasPermission('passes.manage')
   const hasPermissionSkills = useHasPermission('ai.skills.use')
   const hasPermissionTeamsCreate = useHasPermission('teams.create')
   const hasPermissionPanelSettings = useHasPermission('panel.settings.read')
@@ -1086,6 +1125,7 @@ function Hauptseite({
   const darfNotizen = publicSettings.notes_enabled && (isOffline || hasPermissionNotizen)
   const darfDokumente = publicSettings.docs_enabled && (isOffline || hasPermissionDokumente)
   const darfTresor = publicSettings.vault_enabled
+  const darfPaesse = !isOffline && publicSettings.passes_enabled && (hasPermissionPassesUse || hasPermissionPassesManage)
   const darfTeams = !isOffline && (hasPermissionSkills || hasPermissionTeamsCreate || hasTeamMembership || teamInvitationCount > 0)
   const darfMessenger = publicSettings.social_enabled && hasPermissionMessenger
   const darfHilfe =
@@ -1129,13 +1169,16 @@ function Hauptseite({
     if (!darfDokumente && bereich === 'dokumente') {
       navigate(fallbackRoute, { replace: true })
     }
+    if (!darfPaesse && bereich === 'paesse') {
+      navigate(fallbackRoute, { replace: true })
+    }
     if (!darfTeams && bereich === 'teams') {
       navigate(fallbackRoute, { replace: true })
     }
     if (!darfHilfe && bereich === 'hilfe') {
       navigate(fallbackRoute, { replace: true })
     }
-  }, [darfTresor, darfMessenger, darfKalender, darfNotizen, darfDokumente, darfTeams, darfHilfe, bereich, navigate, fallbackRoute])
+  }, [darfTresor, darfMessenger, darfKalender, darfNotizen, darfDokumente, darfPaesse, darfTeams, darfHilfe, bereich, navigate, fallbackRoute])
 
   // Am Handy fehlt die Reiterleiste; die Kopfzeile nennt deshalb den offenen Bereich.
   const kopfTitel = bereich === 'ki'
@@ -1154,6 +1197,16 @@ function Hauptseite({
   )
 
   const profileItems: ProfileDropdownItem[] = [
+    ...(darfPaesse
+      ? [
+          {
+            key: 'passes',
+            label: publicSettings.default_pass_name || t('nav.passes'),
+            icon: <Award className="h-4 w-4" />,
+            onClick: () => navigate('/passes'),
+          },
+        ]
+      : []),
     {
       key: 'settings',
       label: t('common.settings'),
@@ -1350,6 +1403,14 @@ function Hauptseite({
                 onClick={() => navigate('/tresor')}
                 icon={<KeyRound className="h-4 w-4 shrink-0" />}
                 label={t('mss.app.tresor')}
+              />
+            )}
+            {darfPaesse && (
+              <Reiter
+                aktiv={bereich === 'paesse'}
+                onClick={() => navigate('/passes')}
+                icon={<Award className="h-4 w-4 shrink-0" />}
+                label={t('nav.passes')}
               />
             )}
             {darfTeams && (
@@ -1596,6 +1657,21 @@ function Hauptseite({
                   </button>
                 )}
 
+                {!isOffline && darfPaesse && (
+                  <button
+                    type="button"
+                    onClick={() => { navigate('/passes'); setMobileMenuOffen(false); }}
+                    className={`flex items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-medium transition-colors border ${
+                      bereich === 'paesse'
+                        ? 'bg-primary/15 text-primary border-primary/30'
+                        : 'bg-surface-container/40 text-on-surface border-outline-variant/20 hover:bg-surface-container-high'
+                    }`}
+                  >
+                    <Award className="h-4 w-4 shrink-0 text-on-surface-variant" />
+                    <span className="truncate">{t('nav.passes')}</span>
+                  </button>
+                )}
+
                 {!isOffline && darfTeams && (
                   <button
                     type="button"
@@ -1676,7 +1752,7 @@ function Hauptseite({
       {/* Hauptinhalt — Dashboard, KI, Tresor, Chat, Dokumente, Kalender, Notizen und Teams füllen den Raum vollflächig (p-0).
           Jede Seite bindet ihren atmosphärischen Hintergrund nahtlos bis zum oberen Rand ein. */}
       <main className={`isolate relative flex flex-1 min-h-0 flex-col overflow-hidden ${bereich === 'ki' || bereich === 'chat' || bereich === 'dokumente' || bereich === 'tresor' || bereich === 'teams' || bereich === 'kalender' || bereich === 'notizen' || bereich === 'dashboard' ? 'p-0' : 'p-margin-mobile md:p-margin-desktop'}`}>
-        {(bereich === 'profil' || bereich === 'einstellungen' || bereich === 'gedaechtnis') && (
+        {(bereich === 'profil' || bereich === 'einstellungen' || bereich === 'gedaechtnis' || bereich === 'paesse') && (
           <SeitenTageszeitHintergrund />
         )}
         <div className="relative z-10 flex h-full w-full flex-1 min-h-0 flex-col overflow-hidden">
@@ -1730,6 +1806,10 @@ function Hauptseite({
             <div className="flex h-full w-full flex-1 min-h-0 flex-col overflow-hidden">
               <VaultView />
             </div>
+          ) : bereich === 'paesse' ? (
+            <div className="mx-auto w-full max-w-6xl flex-1 min-h-0 overflow-y-auto px-4 py-5 pb-8 sm:px-6 lg:px-8">
+              <Passes />
+            </div>
           ) : bereich === 'teams' ? (
             <div className="flex h-full w-full flex-1 min-h-0 flex-col overflow-hidden">
               <Teams />
@@ -1755,6 +1835,7 @@ const BEREICH_TITEL = {
   dokumente: 'mss.app.dokumente',
   gedaechtnis: 'mss.app.gedaechtnis',
   tresor: 'mss.app.tresor',
+  paesse: 'nav.passes',
   teams: 'teams.title',
   hilfe: 'nav.docs',
   einstellungen: 'common.settings',

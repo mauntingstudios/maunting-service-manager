@@ -74,6 +74,8 @@ class PanelSettingsResponse(BaseModel):
     docs_enabled: bool = True
     vault_enabled: bool = True
     social_enabled: bool = True
+    passes_enabled: bool = True
+    default_pass_name: str = "Maunting Pass"
     # Nativer Shop: oeffentliche Storefront unter `/`. Standardmaessig deaktiviert; aus = `/` fuehrt ins Panel.
     shop_enabled: bool = False
     external_shop_url: str = ""
@@ -122,6 +124,7 @@ class PanelSettingsUpdate(BaseModel):
     docs_enabled: bool | None = None
     vault_enabled: bool | None = None
     social_enabled: bool | None = None
+    passes_enabled: bool | None = None
     shop_enabled: bool | None = None
     external_shop_url: str | None = None
     seasonal_enabled: bool | None = None

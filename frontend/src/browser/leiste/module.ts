@@ -5,7 +5,7 @@
  * richtigen Panel.
  */
 import type { ElementType } from 'react'
-import { Bookmark, Bot, Calendar, Code, Download, FileText, History, KeyRound, Link2, MessageSquare, Settings, StickyNote, UsersRound } from 'lucide-react'
+import { Award, Bookmark, Bot, Calendar, Code, Download, FileText, History, KeyRound, Link2, MessageSquare, Settings, StickyNote, UsersRound } from 'lucide-react'
 
 import { DiscordSymbol, InstagramSymbol, TelegramSymbol, WhatsAppSymbol } from '../marken'
 import type { Modul } from '../services/einstellungenStore'
@@ -17,6 +17,7 @@ export type PanelId =
   | 'dokumente'
   | 'kalender'
   | 'tresor'
+  | 'paesse'
   | 'teams'
   | 'lesezeichen'
   | 'verlauf'
@@ -48,6 +49,7 @@ export const MSM_EINTRAEGE: Leisteneintrag[] = [
   { id: 'dokumente', symbol: FileText, name: 'browser.leiste.dokumente', modul: 'dokumente', offline: true },
   { id: 'kalender', symbol: Calendar, name: 'browser.leiste.kalender', modul: 'kalender', offline: true },
   { id: 'tresor', symbol: KeyRound, name: 'browser.leiste.tresor', modul: 'tresor', offline: true },
+  { id: 'paesse', symbol: Award, name: 'browser.leiste.paesse', modul: 'paesse' },
   { id: 'teams', symbol: UsersRound, name: 'browser.leiste.teams', modul: 'teams' },
 ]
 
@@ -73,6 +75,7 @@ export const ENTWICKLER_EINTRAG: Leisteneintrag = { id: 'entwickler', symbol: Co
 export function panelAusPfad(pfad: string): PanelId | null {
   const erstes = pfad.split('/')[1] ?? ''
   if (erstes === 'user') return 'chat'
+  if (erstes === 'passes') return 'paesse'
   const alle: string[] = [...MSM_EINTRAEGE, ...BROWSER_EINTRAEGE].map((e) => e.id)
   if (erstes === 'koppeln' || erstes === 'entwickler' || alle.includes(erstes)) return erstes as PanelId
   return null

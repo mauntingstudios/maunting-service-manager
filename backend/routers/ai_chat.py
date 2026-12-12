@@ -1016,6 +1016,9 @@ async def stream_message(
             if is_router
             else 0
         )
+        from services import pass_service
+
+        pass_service.record_quest_event(db, user.id, "ai_chat")
         # Keine offene Transaktion ueber die Thread-Grenze (StaticPool in Tests).
         db.commit()
 

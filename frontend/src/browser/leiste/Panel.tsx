@@ -34,6 +34,7 @@ const Notes = lazy(() => import('@/pages/Notes').then((m) => ({ default: m.Notes
 const DocsEmbedded = lazy(() => import('@/docs/DocsEmbedded').then((m) => ({ default: m.DocsEmbedded })))
 const Calendar = lazy(() => import('@/pages/Calendar').then((m) => ({ default: m.Calendar })))
 const VaultView = lazy(() => import('@/desktop/vault/VaultView').then((m) => ({ default: m.VaultView })))
+const Passes = lazy(() => import('@/pages/Passes').then((m) => ({ default: m.Passes })))
 const Teams = lazy(() => import('@/pages/Teams').then((m) => ({ default: m.Teams })))
 const LesezeichenPanel = lazy(() => import('../panels/Lesezeichen').then((m) => ({ default: m.LesezeichenPanel })))
 const VerlaufPanel = lazy(() => import('../panels/Verlauf').then((m) => ({ default: m.VerlaufPanel })))
@@ -114,6 +115,17 @@ function Inhalt({
       return <MitKopplung id={id}><div className="flex h-full min-h-0 flex-col overflow-hidden bg-surface"><Calendar /></div></MitKopplung>
     case 'tresor':
       return <MitKopplung id={id}><div className="flex h-full min-h-0 flex-col overflow-hidden bg-surface"><VaultView /></div></MitKopplung>
+    case 'paesse':
+      return (
+        <MitKopplung id={id}>
+          <div className="relative isolate h-full overflow-hidden bg-background">
+            <SeitenTageszeitHintergrund />
+            <div className="relative z-10 h-full overflow-y-auto p-4">
+              <Passes />
+            </div>
+          </div>
+        </MitKopplung>
+      )
     case 'teams':
       return <MitKopplung id={id}><div className="flex h-full min-h-0 flex-col overflow-hidden bg-surface"><Teams /></div></MitKopplung>
     case 'lesezeichen':
@@ -169,6 +181,7 @@ const istMsmModul = (id?: PanelId | null): boolean =>
   id === 'dokumente' ||
   id === 'kalender' ||
   id === 'tresor' ||
+  id === 'paesse' ||
   id === 'teams'
 
 /** Kopf mit Titel und Schließen; darunter der Inhalt. */

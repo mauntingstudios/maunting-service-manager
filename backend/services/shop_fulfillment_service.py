@@ -51,6 +51,7 @@ SHOP_ALLOWED_ROLE_PERMISSIONS: frozenset[str] = frozenset(
         "notes.use",
         "messenger.use",
         "docs.use",
+        "passes.use",
         "ai.chat.use",
         "ai.attachments.use",
         "ai.memory.use",

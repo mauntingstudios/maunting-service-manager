@@ -1304,6 +1304,9 @@ class TestStripeHardening:
         init_credit = db.query(ShopInvoice).filter(ShopInvoice.order_id == o_init["id"], ShopInvoice.type == "credit_note").one()
         assert init_credit.reference_invoice_id == init_inv.id
         db.rollback()
+        from services import server_lifecycle_service
+
+        server_lifecycle_service.wait_for_lifecycle_jobs_for_tests()
 
         # Fall 2: Prepaid-Verlaengerung eines aktiven Stripe-Abos -> Webhook customer.subscription.deleted liefert 200 und laesst Abo aktiv
         o_base = client.post(

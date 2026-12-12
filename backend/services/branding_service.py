@@ -125,6 +125,13 @@ def apply_brand_name(text: str, db: Session | None = None) -> str:
     return _SHORT_NAME_RE.sub(lambda _m: brand, text)
 
 
+def get_default_pass_name(all_db: dict[str, str] | None = None) -> str:
+    """Whitelabel-Standardname des Haupt-Passes (``Maunting Pass`` oder ``<Name> Pass``)."""
+    data = all_db if all_db is not None else PanelSettingsService.get_all()
+    custom_name = (data.get("brand_name") or "").strip()
+    return f"{custom_name} Pass" if custom_name else "Maunting Pass"
+
+
 def get_branding_settings(all_db: dict[str, str] | None = None) -> dict[str, Any]:
     data = all_db if all_db is not None else PanelSettingsService.get_all()
     brand_name = data.get("brand_name", "")
@@ -181,6 +188,7 @@ def get_public_branding(all_db: dict[str, str] | None = None) -> dict[str, Any]:
     return {
         "name": custom_name or DEFAULT_PANEL_BRAND_NAME,
         "custom_name": custom_name,
+        "default_pass_name": f"{custom_name} Pass" if custom_name else "Maunting Pass",
         "tagline": state["brand_tagline"].strip(),
         "ai_name": DEFAULT_AI_NAME,
         "logo_mode": logo_mode,

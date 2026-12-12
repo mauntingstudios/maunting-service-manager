@@ -1,7 +1,7 @@
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
-import { ArrowLeft, CreditCard, ExternalLink, LifeBuoy, LogOut, Menu, Newspaper, ReceiptText, ShieldCheck, ShoppingBag, User as UserIcon, X } from 'lucide-react'
+import { ArrowLeft, Award, CreditCard, ExternalLink, LifeBuoy, LogOut, Menu, Newspaper, ReceiptText, ShieldCheck, ShoppingBag, User as UserIcon, X } from 'lucide-react'
 import { Blatteintrag, Blattmenue, Kurzinfo } from '@maunting/ui'
 import { newsApi } from '@/api/news'
 import { still } from '@/lib/still'
@@ -42,7 +42,7 @@ interface TopbarProps {
  * erscheint auch hier nicht. Der Tresor bleibt bewusst außen vor: er ist
  * MSS-only und hat im Web keine Route.
  */
-const BEREICH_REIHENFOLGE = [PANEL_HOME, '/ai', '/chat', '/calendar', '/notes', '/dokumente', '/teams', '/docs']
+const BEREICH_REIHENFOLGE = [PANEL_HOME, '/ai', '/chat', '/calendar', '/notes', '/dokumente', '/passes', '/teams', '/docs']
 
 function bereichAktiv(to: string, pathname: string): boolean {
   if (to === PANEL_HOME) return istDashboardRoute(pathname)
@@ -52,11 +52,13 @@ function bereichAktiv(to: string, pathname: string): boolean {
     case '/chat':
       return pathname === '/chat' || pathname.startsWith('/chat/') || pathname.startsWith('/user/') || pathname === '/messenger' || pathname.startsWith('/messenger/')
     case '/calendar':
-      return pathname === '/calendar' || pathname === '/kalender'
+      return pathname === '/calendar' || pathname.startsWith('/kalender')
     case '/notes':
-      return pathname === '/notes' || pathname === '/notizen'
+      return pathname === '/notes' || pathname.startsWith('/notizen')
     case '/dokumente':
       return pathname === '/dokumente' || pathname.startsWith('/dokumente/')
+    case '/passes':
+      return pathname === '/passes' || pathname === '/paesse' || pathname.startsWith('/passes/') || pathname.startsWith('/paesse/')
     case '/teams':
       return pathname === '/teams' || pathname.startsWith('/teams/')
     case '/docs':
@@ -81,6 +83,11 @@ export function Topbar({ onOpenWallet, presenceStatus: propPresenceStatus, effec
   const canUseMessenger = useHasPermission('messenger.use')
   const socialEnabled = usePublicSettingsStore((s) => s.social_enabled)
   const canAccessSocial = socialEnabled && canUseMessenger
+  const passesEnabled = usePublicSettingsStore((s) => s.passes_enabled)
+  const defaultPassName = usePublicSettingsStore((s) => s.default_pass_name)
+  const canUsePasses = useHasPermission('passes.use')
+  const canManagePasses = useHasPermission('passes.manage')
+  const canAccessPasses = isOnline && passesEnabled && (Boolean(user?.is_owner) || canUsePasses || canManagePasses)
   const canViewOperatorDocs = navItems.some((eintrag) => eintrag.to === '/docs')
   const supportActive = useSyncExternalStore(
     subscribeSupportWidgetState,
@@ -207,6 +214,16 @@ export function Topbar({ onOpenWallet, presenceStatus: propPresenceStatus, effec
               ]
             : []),
         ]),
+    ...(canAccessPasses
+      ? [
+          {
+            key: 'passes',
+            label: defaultPassName || t('nav.passes'),
+            icon: <Award className="h-4 w-4" />,
+            onClick: () => navigate('/passes'),
+          },
+        ]
+      : []),
     {
       key: 'profile',
       label: t('profile.title'),

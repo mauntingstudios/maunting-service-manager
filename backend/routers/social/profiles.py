@@ -168,6 +168,7 @@ def update_privacy_setting(
         show_info=req.social_show_info,
         show_activity=req.social_show_activity,
         show_achievements=req.social_show_achievements,
+        show_passes=req.social_show_passes,
     )
     db.refresh(user)
     return {
@@ -176,6 +177,7 @@ def update_privacy_setting(
         "social_show_info": bool(user.social_show_info),
         "social_show_activity": bool(user.social_show_activity),
         "social_show_achievements": bool(user.social_show_achievements),
+        "social_show_passes": bool(user.social_show_passes),
     }
 
 

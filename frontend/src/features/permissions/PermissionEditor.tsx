@@ -51,6 +51,8 @@ const SUBGROUPS = [
       'calendar.use',
       'notes.use',
       'messenger.use',
+      'passes.use',
+      'passes.manage',
       'panel.settings.read',
       'panel.settings.write',
       'panel.database.read',

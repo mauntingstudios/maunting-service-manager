@@ -409,6 +409,9 @@ class DocsService:
             doc_uid,
             {"team_id": team.id, "folder_id": folder_id},
         )
+        from services import pass_service
+
+        pass_service.record_quest_event(db, user.id, "docs_action")
         db.commit()
         db.refresh(doc)
         zugriff = docs_access.access_or_404(db, user, doc)

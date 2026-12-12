@@ -3,6 +3,7 @@
  */
 
 import { api, apiStream } from './client'
+import type { AccountLevelResponse, PassProfileSummaryResponse } from './passes'
 import i18n from '@/i18n'
 import type { Zweitnachweis } from '@/services/passkeyService'
 
@@ -122,6 +123,8 @@ export interface PublicProfileResponse {
   info?: UserInfo | null
   achievements?: AchievementItem[] | null
   stats?: UserStatsResponse | null
+  account_level?: AccountLevelResponse | null
+  pass_summary?: PassProfileSummaryResponse | null
   restricted?: boolean
 }
 
@@ -270,6 +273,7 @@ export interface PrivacyUpdatePayload {
   social_show_info?: boolean
   social_show_activity?: boolean
   social_show_achievements?: boolean
+  social_show_passes?: boolean
 }
 
 export interface PrivacyUpdateResponse {
@@ -279,6 +283,7 @@ export interface PrivacyUpdateResponse {
   social_show_info?: boolean
   social_show_activity?: boolean
   social_show_achievements?: boolean
+  social_show_passes?: boolean
 }
 
 export async function updatePrivacy(payload: PrivacyUpdatePayload): Promise<PrivacyUpdateResponse> {
@@ -288,6 +293,7 @@ export async function updatePrivacy(payload: PrivacyUpdatePayload): Promise<Priv
   if (payload.social_show_info !== undefined) body.social_show_info = payload.social_show_info
   if (payload.social_show_activity !== undefined) body.social_show_activity = payload.social_show_activity
   if (payload.social_show_achievements !== undefined) body.social_show_achievements = payload.social_show_achievements
+  if (payload.social_show_passes !== undefined) body.social_show_passes = payload.social_show_passes
   return api<PrivacyUpdateResponse>('/social/privacy', {
     method: 'PATCH',
     body: JSON.stringify(body),

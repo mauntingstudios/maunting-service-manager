@@ -7,6 +7,7 @@ export const routeAccessRules = {
   calendar: ['calendar.use'],
   notes: ['notes.use'],
   chat: ['messenger.use'],
+  passes: ['passes.use', 'passes.manage'],
   docs: ['panel.settings.read', 'blueprints.manage', 'nodes.read', 'servers.create', 'panel.hoster.read', 'shop.read'],
   dokumente: ['docs.use'],
   ai: ['ai.chat.use', 'ai.skills.manage'],

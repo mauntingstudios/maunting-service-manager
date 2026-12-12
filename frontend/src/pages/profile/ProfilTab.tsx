@@ -10,6 +10,7 @@ import { InfoKarte } from '@/components/social/InfoKarte'
 import { Avatar } from '@/components/app/Avatar'
 import { Button, Dropdown, DropdownOption, FileButton, Switch } from '@maunting/ui'
 import { useAuthStore } from '@/stores/authStore'
+import { usePublicSettingsStore } from '@/stores/publicSettingsStore'
 import { toast } from '@/stores/toastStore'
 
 const MauntingCard =
@@ -32,6 +33,7 @@ export function ProfilTab({ social = true }: { social?: boolean }) {
   const { t } = useTranslation()
   const navigate = useNavigate()
   const { user, updateUser } = useAuthStore()
+  const passesEnabled = usePublicSettingsStore((s) => s.passes_enabled)
 
   const [uploadingAvatar, setUploadingAvatar] = useState(false)
 
@@ -85,6 +87,7 @@ export function ProfilTab({ social = true }: { social?: boolean }) {
     social_show_info: user?.social_show_info ?? true,
     social_show_activity: user?.social_show_activity ?? true,
     social_show_achievements: user?.social_show_achievements ?? true,
+    social_show_passes: user?.social_show_passes ?? true,
   })
   const [savingPrivacy, setSavingPrivacy] = useState(false)
 
@@ -99,8 +102,9 @@ export function ProfilTab({ social = true }: { social?: boolean }) {
       social_show_info: user?.social_show_info ?? true,
       social_show_activity: user?.social_show_activity ?? true,
       social_show_achievements: user?.social_show_achievements ?? true,
+      social_show_passes: user?.social_show_passes ?? true,
     })
-  }, [user?.social_show_info, user?.social_show_activity, user?.social_show_achievements])
+  }, [user?.social_show_info, user?.social_show_activity, user?.social_show_achievements, user?.social_show_passes])
 
   const handleSavePrivacy = async (levelToSave?: 'public' | 'friends' | 'private') => {
     const level = levelToSave || privacyLevel
@@ -151,6 +155,9 @@ export function ProfilTab({ social = true }: { social?: boolean }) {
     { key: 'social_show_info', labelKey: 'profile.privacySections.infoLabel', hintKey: 'profile.privacySections.infoHint' },
     { key: 'social_show_activity', labelKey: 'profile.privacySections.activityLabel', hintKey: 'profile.privacySections.activityHint' },
     { key: 'social_show_achievements', labelKey: 'profile.privacySections.achievementsLabel', hintKey: 'profile.privacySections.achievementsHint' },
+    ...(passesEnabled
+      ? [{ key: 'social_show_passes' as const, labelKey: 'profile.privacySections.passesLabel', hintKey: 'profile.privacySections.passesHint' }]
+      : []),
   ]
 
   return (

@@ -64,6 +64,7 @@ const Calendar = lazy(() => import('./pages/Calendar').then(module => ({ default
 const Notes = lazy(() => import('./pages/Notes').then(module => ({ default: module.Notes })))
 const Messenger = lazy(() => import('./pages/Messenger').then(module => ({ default: module.Messenger })))
 const Documents = lazy(() => import('./pages/Documents').then(module => ({ default: module.Documents })))
+const Passes = lazy(() => import('./pages/Passes').then(module => ({ default: module.Passes })))
 const DocumentShareClaim = lazy(() => import('./pages/DocumentShareClaim').then(module => ({ default: module.DocumentShareClaim })))
 const Benutzerprofil = lazy(() => import('./pages/Benutzerprofil').then(module => ({ default: module.Benutzerprofil })))
 const ShopWeiche = lazy(() => import('./shop/ShopWeiche').then(module => ({ default: module.ShopWeiche })))
@@ -111,6 +112,7 @@ function App() {
   const notesEnabled = usePublicSettingsStore((s) => s.notes_enabled)
   const docsEnabled = usePublicSettingsStore((s) => s.docs_enabled)
   const socialEnabled = usePublicSettingsStore((s) => s.social_enabled)
+  const passesEnabled = usePublicSettingsStore((s) => s.passes_enabled)
   const [setupRequired, setSetupRequired] = useState<boolean | null>(() =>
     hasCachedSetupCompleted() ? false : null,
   )
@@ -379,6 +381,30 @@ function App() {
             }
           />
           <Route path="messenger" element={<Navigate to={socialEnabled ? '/chat' : PANEL_HOME} replace />} />
+          <Route
+            path="passes"
+            element={
+              passesEnabled ? (
+                <RequirePermission routeKey="passes">
+                  <Passes />
+                </RequirePermission>
+              ) : (
+                <Navigate to={PANEL_HOME} replace />
+              )
+            }
+          />
+          <Route
+            path="paesse"
+            element={
+              passesEnabled ? (
+                <RequirePermission routeKey="passes">
+                  <Passes />
+                </RequirePermission>
+              ) : (
+                <Navigate to={PANEL_HOME} replace />
+              )
+            }
+          />
           <Route
             path="user/:userId"
             element={

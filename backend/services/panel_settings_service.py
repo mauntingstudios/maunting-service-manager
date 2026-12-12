@@ -251,13 +251,18 @@ class PanelSettingsService:
         return True
 
 
-def docs_enabled() -> bool:
+def docs_enabled(db: Session | None = None) -> bool:
     """Ob das Dokumente-Modul eingeschaltet ist — die einzige Wahrheit.
 
     Alle Vergleichsstellen nutzen sie, damit "an" ueberall dasselbe heisst:
     Vorgabe an, nur der gespeicherte Wert "false" schaltet ab (Befund 18).
     """
-    return PanelSettingsService.get("docs_enabled", "true") != "false"
+    return PanelSettingsService.get("docs_enabled", "true", db=db) != "false"
+
+
+def passes_enabled(db: Session | None = None) -> bool:
+    """Ob das modulare Pass-System aktiviert ist (Standard: an)."""
+    return PanelSettingsService.get("passes_enabled", "true", db=db) != "false"
 
 
 class PanelEncryptedKeySetting:

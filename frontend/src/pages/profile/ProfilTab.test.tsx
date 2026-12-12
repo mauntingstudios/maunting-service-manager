@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import * as socialApi from '@/api/social'
 import i18n from '@/i18n'
 import { useAuthStore } from '@/stores/authStore'
+import { DEFAULT_PUBLIC_SETTINGS, usePublicSettingsStore } from '@/stores/publicSettingsStore'
 import { ProfilTab } from './ProfilTab'
 
 vi.mock('@/api/client', () => ({ api: vi.fn() }))
@@ -37,6 +38,7 @@ function setUser(overrides: Partial<ReturnType<typeof useAuthStore.getState>['us
       social_show_info: true,
       social_show_activity: true,
       social_show_achievements: true,
+      social_show_passes: true,
       ...overrides,
     },
   })
@@ -56,6 +58,7 @@ function renderProfilTab(social = true) {
 describe('Profil-Reiter', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    usePublicSettingsStore.setState({ ...DEFAULT_PUBLIC_SETTINGS, passes_enabled: true })
     setUser()
   })
 
@@ -117,5 +120,29 @@ describe('Profil-Reiter', () => {
     expect(screen.getByRole('switch', { name: t('profile.privacySections.infoLabel') })).toBeDisabled()
     expect(screen.getByRole('switch', { name: t('profile.privacySections.activityLabel') })).toBeDisabled()
     expect(screen.getByRole('switch', { name: t('profile.privacySections.achievementsLabel') })).toBeDisabled()
+    expect(screen.getByRole('switch', { name: t('profile.privacySections.passesLabel') })).toBeDisabled()
+  })
+
+  it('schaltet social_show_passes um und blendet es bei deaktiviertem Pass-Modul aus', async () => {
+    vi.mocked(socialApi.updatePrivacy).mockResolvedValue({
+      ok: true,
+      social_privacy: 'friends',
+      social_show_passes: false,
+    })
+
+    const { unmount } = renderProfilTab()
+    const passesSwitch = screen.getByRole('switch', { name: t('profile.privacySections.passesLabel') })
+    expect(passesSwitch).toHaveAttribute('aria-checked', 'true')
+
+    fireEvent.click(passesSwitch)
+    await waitFor(() => {
+      expect(socialApi.updatePrivacy).toHaveBeenCalledWith({ social_show_passes: false })
+    })
+    expect(useAuthStore.getState().user?.social_show_passes).toBe(false)
+    unmount()
+
+    usePublicSettingsStore.setState({ ...DEFAULT_PUBLIC_SETTINGS, passes_enabled: false })
+    renderProfilTab()
+    expect(screen.queryByRole('switch', { name: t('profile.privacySections.passesLabel') })).toBeNull()
   })
 })

@@ -271,6 +271,7 @@ class TestBooleanToggleRoundTrip:
         "notes_enabled",
         "vault_enabled",
         "social_enabled",
+        "passes_enabled",
         "shop_enabled",
         "desktop_app_download_enabled",
         "story_fable_download_enabled",

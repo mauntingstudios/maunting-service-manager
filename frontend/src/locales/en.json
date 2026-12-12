@@ -33,6 +33,7 @@
     "ai": "Singra",
     "aiProviders": "AI providers",
     "teams": "Teams",
+    "passes": "Passes",
     "chat": "Messenger",
     "documents": "Maunting Docs",
     "news": "News",
@@ -4070,6 +4071,14 @@
       "title": "Use messenger and friends",
       "desc": "Enables access to the encrypted messenger, group chats, calls, friend lists, and status updates."
     },
+    "passes_use": {
+      "title": "Use passes",
+      "desc": "Grants access to active passes, daily check-in, quests, claiming rewards, and pass checkout."
+    },
+    "passes_manage": {
+      "title": "Manage passes",
+      "desc": "Allows creating and editing passes, tiers, and quests, as well as revoking user rewards with a required reason."
+    },
     "server_view": {
       "title": "View server",
       "desc": "View this server in the dashboard and detail views."
@@ -4301,6 +4310,11 @@
     "moreGames": "+{{count}} more",
     "viewAllServers": "All servers",
     "manageNodes": "Manage nodes",
+    "passesOpen": "Open pass",
+    "passesLevelShort": "Level {{level}} / {{max}}",
+    "passesCheckedIn": "Checked in today",
+    "passesCheckinReady": "Daily check-in open",
+    "passesAccountLevel": "Account level {{level}}",
     "activeServersOverview": "Servers at a glance",
     "customize": {
       "title": "Customize dashboard bar",
@@ -5064,6 +5078,8 @@
     "vaultEnabledHint": "Enables the zero-knowledge vault (native apps, panel, app).",
     "socialEnabled": "Social, friends & E2EE chat hub",
     "socialEnabledHint": "Enables community, friends, achievements and E2EE direct messages.",
+    "passesEnabled": "Modular pass system",
+    "passesEnabledHint": "Enables seasonal passes, daily check-ins, quests and rewards.",
     "shopEnabled": "Native shop",
     "shopEnabledHint": "Shows the public storefront at `/`. Off hides it and sends visitors straight to the panel.",
     "externalShopUrl": "External shop URL",
@@ -5918,7 +5934,9 @@
       "activityLabel": "Usage time",
       "activityHint": "Active usage time by area.",
       "achievementsLabel": "Milestones",
-      "achievementsHint": "Unlocked achievements and points."
+      "achievementsHint": "Unlocked achievements and points.",
+      "passesLabel": "Pass collection & seasons",
+      "passesHint": "Season history, completed passes and earned badges."
     },
     "uploadAvatar": "Upload profile picture",
     "changeAvatar": "Change profile picture",
@@ -11534,7 +11552,13 @@
       "requestSent": "Request sent",
       "unavailableTitle": "Profile not available",
       "unavailableHint": "This profile doesn't exist, or it isn't visible to you.",
-      "loadFailed": "Couldn't load the profile."
+      "loadFailed": "Couldn't load the profile.",
+      "passesTitle": "Passes & seasons",
+      "passesSinceSeason": "Member since {{season}}",
+      "passesCompleted": "{{count}} completed",
+      "passesActive": "{{count}} active",
+      "passesRewardsCount": "{{count}} rewards",
+      "passesBadgesTitle": "Earned badges"
     },
     "activityCategory": {
       "ai_chat": "AI chat",
@@ -13065,7 +13089,8 @@
       "mitZahl": "{{name}}, {{zahl}} new",
       "menue": "Menu",
       "dokumente": "Maunting Docs",
-      "teams": "Teams"
+      "teams": "Teams",
+      "paesse": "Passes"
     },
     "panel": {
       "schliessen": "Close panel",
@@ -14477,6 +14502,216 @@
       "leerTitel": "No articles in CMS yet",
       "leerBeschreibung": "Write your first article or let Singra prepare a source-backed draft.",
       "oeffentlichAnsehen": "Open public article"
+    }
+  },
+  "passes": {
+    "title": "Passes",
+    "loadFailed": "Could not load pass data.",
+    "emptyTitle": "No pass available right now",
+    "emptyHint": "Once a season starts, your progress, quests and rewards will appear here.",
+    "selectorLabel": "Select pass",
+    "tabs": {
+      "active": "Active pass",
+      "quests": "Quests",
+      "collection": "My collection",
+      "admin": "Manage"
+    },
+    "status": {
+      "draft": "Draft",
+      "active": "Active",
+      "ended": "Ended",
+      "archived": "Archived"
+    },
+    "hero": {
+      "accountLevel": "Account level",
+      "accountPoints": "{{earned}} / {{next}} pts",
+      "passLevel": "Level {{level}} / {{max}}",
+      "xpProgress": "{{xp}} {{token}} ({{current}} / {{step}} to next level)",
+      "endsInDays": "{{count}} day left",
+      "endsInDays_other": "{{count}} days left",
+      "endsInHours": "{{count}} hr left",
+      "endsSoon": "Ending soon",
+      "ended": "Ended",
+      "noEndDate": "No end date",
+      "paidActive": "Paid pass active",
+      "paidGifted": "Paid pass (gifted)",
+      "instantPerksTitle": "Instant perks",
+      "perkVaultMb": "+{{mb}} MB Vault",
+      "perkAiMb": "+{{mb}} MB AI storage",
+      "perkXpMultiplier": "{{factor}}× XP",
+      "streak": "Streak: {{count}} day",
+      "streak_other": "Streak: {{count}} days"
+    },
+    "actions": {
+      "checkin": "Daily check-in",
+      "checkedInToday": "Checked in today",
+      "checkinSuccess": "+{{xp}} XP earned",
+      "checkinStreakBonus": " (+streak bonus!)",
+      "checkinLevelUp": "Reached level {{level}}!",
+      "claimAll": "Claim all ({{count}})",
+      "claim": "Claim",
+      "claimedSuccess": "Claimed {{count}} reward",
+      "claimedSuccess_other": "Claimed {{count}} rewards",
+      "unlockPaid": "Unlock Paid",
+      "buyLevels": "Buy levels",
+      "giftPass": "Gift pass"
+    },
+    "tiers": {
+      "heading": "Tier rewards",
+      "empty": "No tiers have been configured for this pass yet.",
+      "levelLabel": "Level {{level}}",
+      "trackFree": "Free",
+      "trackPaid": "Paid",
+      "claimed": "Claimed",
+      "revoked": "Revoked",
+      "locked": "Locked",
+      "paidRequired": "Paid required",
+      "claimable": "Claimable"
+    },
+    "rewardTypes": {
+      "coupon": "Shop coupon",
+      "vault_quota_mb": "Vault storage",
+      "ai_quota_mb": "AI storage",
+      "xp_boost": "XP boost",
+      "badge": "Badge",
+      "title": "Title"
+    },
+    "quests": {
+      "heading": "Active quests",
+      "empty": "There are no active quests for this pass right now.",
+      "completed": "Completed",
+      "progress": "{{count}} / {{max}}",
+      "xpBadge": "+{{xp}} XP",
+      "period": {
+        "daily": "Daily",
+        "weekly": "Weekly",
+        "season": "Season"
+      },
+      "types": {
+        "daily_checkin": "Daily check-in",
+        "backup_action": "Backup action",
+        "ai_chat": "AI chat",
+        "docs_action": "Document action",
+        "shop_order": "Shop order",
+        "vault_check": "Vault check",
+        "manual": "Manual"
+      },
+      "modules": {
+        "none": "No module",
+        "vault": "Vault",
+        "docs": "Documents",
+        "ai": "AI",
+        "shop": "Shop",
+        "social": "Social",
+        "server": "Server"
+      }
+    },
+    "collection": {
+      "memberSince": "Member since season",
+      "memberSinceEmpty": "No season yet",
+      "completedPasses": "Completed passes",
+      "vaultBonus": "Earned vault bonus",
+      "aiBonus": "Earned AI bonus",
+      "accountLevel": "Account level",
+      "rewardsHeading": "Earned rewards",
+      "empty": "You haven't claimed any pass rewards yet.",
+      "couponCode": "Coupon code",
+      "copyCode": "Copy code",
+      "copiedCode": "Coupon code copied",
+      "couponRedeemed": "Redeemed",
+      "couponActive": "Active",
+      "couponInactive": "Inactive",
+      "revokedBadge": "Revoked",
+      "revokedReason": "Reason: {{reason}}"
+    },
+    "checkout": {
+      "titlePaid": "Unlock Paid pass",
+      "titleLevels": "Buy pass levels",
+      "titleGift": "Gift Paid pass",
+      "priceLabel": "Price",
+      "levelsCountLabel": "Number of levels",
+      "levelsHint": "Current level {{current}} of {{max}} ({{remaining}} remaining).",
+      "levelsInvalid": "Please enter a valid number of levels between 1 and {{remaining}}.",
+      "noLevelsRemaining": "You have already reached the maximum pass level.",
+      "recipientLabel": "Recipient username",
+      "recipientPlaceholder": "Enter username",
+      "selfGiftBlocked": "You cannot gift a pass to yourself.",
+      "recipientRequired": "Please enter a recipient username.",
+      "demoPayment": "Use demo payment (development)",
+      "submit": "Pay now",
+      "success": "Order {{number}} completed.",
+      "failed": "Could not start checkout."
+    },
+    "admin": {
+      "heading": "Pass management",
+      "previewHeading": "Live preview",
+      "passesList": "All passes",
+      "createPass": "New pass",
+      "editPass": "Edit pass",
+      "deletePass": "Delete pass",
+      "deletePassConfirm": "Really delete the pass \"{{title}}\"?",
+      "passSaved": "Pass saved",
+      "passDeleted": "Pass deleted",
+      "selectPassPrompt": "Select a pass above or create a new one.",
+      "fields": {
+        "slug": "Slug",
+        "title": "Title",
+        "seasonName": "Season",
+        "chapterName": "Chapter (optional)",
+        "tokenName": "Token name",
+        "description": "Description",
+        "status": "Status",
+        "startsAt": "Starts at",
+        "endsAt": "Ends at",
+        "paidPriceEuro": "Paid price (EUR)",
+        "levelPriceEuro": "Price per level (EUR)",
+        "maxLevel": "Max level",
+        "xpPerLevel": "XP per level",
+        "dailyCheckinXp": "Check-in XP",
+        "streakBonusXp": "Streak bonus XP",
+        "isFeatured": "Feature as primary pass",
+        "notifyUsers": "Notify users when activated"
+      },
+      "tiersHeading": "Manage tiers",
+      "addTier": "Add tier",
+      "editTier": "Edit tier",
+      "deleteTier": "Delete tier",
+      "tierSaved": "Tier saved",
+      "tierDeleted": "Tier deleted",
+      "tierFields": {
+        "level": "Level",
+        "track": "Track",
+        "rewardType": "Reward type",
+        "rewardLabel": "Label",
+        "rewardValue": "Value / JSON config",
+        "icon": "Icon"
+      },
+      "questsHeading": "Manage quests",
+      "addQuest": "Add quest",
+      "editQuest": "Edit quest",
+      "deleteQuest": "Delete quest",
+      "questSaved": "Quest saved",
+      "questDeleted": "Quest deleted",
+      "questFields": {
+        "title": "Title",
+        "questType": "Quest type",
+        "requiredModule": "Required module",
+        "xpReward": "XP reward",
+        "maxCompletions": "Max per period",
+        "period": "Period",
+        "active": "Active"
+      },
+      "grantHeading": "Grant Paid pass",
+      "grantUserId": "User ID",
+      "grantSubmit": "Grant Paid pass",
+      "grantSuccess": "Paid pass granted.",
+      "revokeHeading": "Revoke reward",
+      "revokeRewardId": "Reward ID",
+      "revokeReason": "Required reason for revocation",
+      "revokeReasonPlaceholder": "Document reason …",
+      "revokeSubmit": "Revoke reward",
+      "revokeReasonRequired": "Please provide a reason for revoking this reward.",
+      "revokeSuccess": "Reward revoked."
     }
   }
 }

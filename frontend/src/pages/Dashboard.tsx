@@ -36,6 +36,7 @@ import {
   type NodeResourceMetrics,
 } from '@/components/nodes/NodeResourceRings'
 import { TageszeitHintergrund } from '@/components/layout/TageszeitHintergrund'
+import { PassDashboardCard } from '@/components/passes/PassDashboardCard'
 import { begruessungSchluessel, tagesSeed, useTageszeitMotiv } from '@/lib/tageszeit'
 import { Ankerfenster, Badge, Button, buttonClasses, Kurzinfo, Spinner } from '@maunting/ui'
 
@@ -601,6 +602,9 @@ export function Dashboard({ ohneHintergrund = false }: { ohneHintergrund?: boole
 
         {/* Node capacity Top-N (nodes.read only) */}
         <NodeCapacityCard />
+
+        {/* Kompakte Pass-Kachel */}
+        <PassDashboardCard />
 
         {/* Ladefehler — nicht als Leerzustand ausgeben */}
         {loadError && (

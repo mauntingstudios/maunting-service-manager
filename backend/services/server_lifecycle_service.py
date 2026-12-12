@@ -43,6 +43,7 @@ _LIFECYCLE_LOCKS: dict[int, threading.Lock] = {}
 _LIFECYCLE_LOCKS_GUARD = threading.Lock()
 _ACTIVE_JOBS: set[int] = set()
 _ACTIVE_JOBS_LOCK = threading.Lock()
+_ACTIVE_THREADS: set[threading.Thread] = set()
 _OPERATION_EPOCHS: dict[int, int] = {}
 
 LifecycleOperation = str
@@ -464,10 +465,21 @@ def _run_pre_update_backup(db: Session, server: Server, *, reason: str) -> None:
         )
 
 
+def wait_for_lifecycle_jobs_for_tests(timeout: float = 5.0) -> None:
+    with _ACTIVE_JOBS_LOCK:
+        threads = list(_ACTIVE_THREADS)
+    current = threading.current_thread()
+    for thread in threads:
+        if thread is not current and thread.is_alive():
+            thread.join(timeout=timeout)
+
+
 def reset_lifecycle_jobs_for_tests() -> None:
+    wait_for_lifecycle_jobs_for_tests()
     with _ACTIVE_JOBS_LOCK:
         _ACTIVE_JOBS.clear()
         _OPERATION_EPOCHS.clear()
+        _ACTIVE_THREADS.clear()
 
 
 def _mark_job_active(server_id: int) -> bool:
@@ -743,12 +755,23 @@ def _start_lifecycle_thread(
     operation_epoch: int,
     task_id: str | None = None,
 ) -> None:
+    def _runner() -> None:
+        try:
+            _run_lifecycle_job(
+                server_id, operation, notification, operation_epoch, task_id
+            )
+        finally:
+            current = threading.current_thread()
+            with _ACTIVE_JOBS_LOCK:
+                _ACTIVE_THREADS.discard(current)
+
     thread = threading.Thread(
-        target=_run_lifecycle_job,
-        args=(server_id, operation, notification, operation_epoch, task_id),
+        target=_runner,
         daemon=True,
         name=f"msm-lifecycle-{server_id}-{operation}",
     )
+    with _ACTIVE_JOBS_LOCK:
+        _ACTIVE_THREADS.add(thread)
     thread.start()
 
 

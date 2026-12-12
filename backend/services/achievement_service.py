@@ -889,6 +889,20 @@ SELBST_GEMELDET = frozenset(
 )
 
 
+def berechne_konto_level(earned_points: int) -> dict[str, int]:
+    """Berechnet das dauerhafte Konto-Level rein aus den verdienten Errungenschaftspunkten."""
+    punkte = max(0, int(earned_points or 0))
+    punkte_je_stufe = 100
+    stufe = 1 + (punkte // punkte_je_stufe)
+    aktuell = punkte % punkte_je_stufe
+    return {
+        "account_level": stufe,
+        "earned_points": punkte,
+        "current_level_points": aktuell,
+        "next_level_points": punkte_je_stufe,
+    }
+
+
 def nur_fuer_den_inhaber(achievement: dict[str, Any]) -> bool:
     """Verrät dieses Abzeichen, wie ein Konto geschützt ist?
 

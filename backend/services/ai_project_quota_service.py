@@ -58,45 +58,49 @@ def upsert_role_quota(
 
 
 def get_effective_user_quota(db: Session, user: User) -> dict[str, object]:
-    """Effektives Projekt-/Speicherlimit eines Benutzers (hoechste Rolle gewinnt; 0 = unbegrenzt)."""
+    """Effektives Projekt-/Speicherlimit eines Benutzers (hoechste Rolle + Pass-Bonus; 0 = unbegrenzt)."""
     if getattr(user, "is_owner", False):
         return {
             "max_projects": 0,
             "max_storage_mb": 0,
+            "max_storage_bytes": 0,
             "unlimited_projects": True,
             "unlimited_storage": True,
         }
 
     role_ids = list(role_service.effective_user_role_ids(db, user))
     if not role_ids:
-        return {
-            "max_projects": DEFAULT_MAX_PROJECTS,
-            "max_storage_mb": DEFAULT_MAX_STORAGE_MB,
-            "unlimited_projects": False,
-            "unlimited_storage": False,
-        }
+        eff_projects = DEFAULT_MAX_PROJECTS
+        eff_storage = DEFAULT_MAX_STORAGE_MB
+    else:
+        rows = (
+            db.query(RoleAiProjectQuota)
+            .filter(RoleAiProjectQuota.role_id.in_(role_ids))
+            .all()
+        )
+        if not rows:
+            eff_projects = DEFAULT_MAX_PROJECTS
+            eff_storage = DEFAULT_MAX_STORAGE_MB
+        else:
+            proj_vals = [int(r.max_projects) for r in rows]
+            stor_vals = [int(r.max_storage_mb) for r in rows]
+            eff_projects = 0 if any(v == 0 for v in proj_vals) else max(proj_vals)
+            eff_storage = 0 if any(v == 0 for v in stor_vals) else max(stor_vals)
 
-    rows = (
-        db.query(RoleAiProjectQuota)
-        .filter(RoleAiProjectQuota.role_id.in_(role_ids))
-        .all()
-    )
-    if not rows:
-        return {
-            "max_projects": DEFAULT_MAX_PROJECTS,
-            "max_storage_mb": DEFAULT_MAX_STORAGE_MB,
-            "unlimited_projects": False,
-            "unlimited_storage": False,
-        }
+    if eff_storage <= 0:
+        max_storage_bytes = 0
+        eff_storage_mb = 0
+    else:
+        from services import pass_service
 
-    proj_vals = [int(r.max_projects) for r in rows]
-    stor_vals = [int(r.max_storage_mb) for r in rows]
-    eff_projects = 0 if any(v == 0 for v in proj_vals) else max(proj_vals)
-    eff_storage = 0 if any(v == 0 for v in stor_vals) else max(stor_vals)
+        bonus_bytes = pass_service.active_bonus_bytes(db, user.id, "ai_quota_mb")
+        max_storage_bytes = eff_storage * 1024 * 1024 + bonus_bytes
+        eff_storage_mb = max_storage_bytes // (1024 * 1024)
 
     return {
         "max_projects": eff_projects,
-        "max_storage_mb": eff_storage,
+        "max_storage_mb": eff_storage_mb,
+        "max_storage_bytes": max_storage_bytes,
         "unlimited_projects": eff_projects == 0,
         "unlimited_storage": eff_storage == 0,
     }
@@ -127,8 +131,7 @@ def get_user_usage(db: Session, user_id: int) -> dict[str, int | float]:
 def get_quota_summary(db: Session, user: User) -> dict[str, object]:
     quota = get_effective_user_quota(db, user)
     usage = get_user_usage(db, user.id)
-    max_storage_mb = int(quota["max_storage_mb"])  # type: ignore[arg-type]
-    max_storage_bytes = max_storage_mb * 1024 * 1024 if max_storage_mb > 0 else 0
+    max_storage_bytes = int(quota["max_storage_bytes"])  # type: ignore[arg-type]
     return {
         **quota,
         **usage,
@@ -154,10 +157,10 @@ def check_can_write_bytes(db: Session, user: User, additional_bytes: int) -> Non
     if additional_bytes <= 0:
         return
     quota = get_effective_user_quota(db, user)
-    max_storage_mb = int(quota["max_storage_mb"])  # type: ignore[arg-type]
-    if max_storage_mb <= 0:
+    max_bytes = int(quota["max_storage_bytes"])  # type: ignore[arg-type]
+    if max_bytes <= 0:
         return
-    max_bytes = max_storage_mb * 1024 * 1024
+    max_storage_mb = int(quota["max_storage_mb"])  # type: ignore[arg-type]
     usage = get_user_usage(db, user.id)
     projected = int(usage["used_bytes"]) + int(additional_bytes)
     if projected > max_bytes:

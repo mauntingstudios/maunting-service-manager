@@ -18,6 +18,7 @@ import { Loader } from '@/components/app/Loader'
 import { useZurueckSchliesst } from '@maunting/ui'
 import { dashboardElternroute } from './dashboardWege'
 import { TageszeitHintergrund } from '@/components/layout/TageszeitHintergrund'
+import { usePublicSettingsStore } from '@/stores/publicSettingsStore'
 import { useTageszeitMotiv } from '@/lib/tageszeit'
 import { useAufgeloestesServerWallpaper } from '@/stores/serverWallpaperStore'
 
@@ -33,6 +34,7 @@ const Settings = lazy(() => import('@/pages/Settings').then((modul) => ({ defaul
 const AiSettings = lazy(() => import('@/pages/settings/AiTab').then((modul) => ({ default: modul.AiTab })))
 const PanelBackups = lazy(() => import('@/pages/PanelBackups').then((modul) => ({ default: modul.PanelBackups })))
 const PanelDatabase = lazy(() => import('@/pages/PanelDatabase').then((modul) => ({ default: modul.PanelDatabase })))
+const Passes = lazy(() => import('@/pages/Passes').then((modul) => ({ default: modul.Passes })))
 
 export function DashboardBereich() {
   const navigate = useNavigate()
@@ -40,6 +42,7 @@ export function DashboardBereich() {
   const inhaltRef = useRef<HTMLDivElement>(null)
 
   const headerMotiv = useTageszeitMotiv('dashboard')
+  const passesEnabled = usePublicSettingsStore((s) => s.passes_enabled)
   // Titelbild: ServerDetail legt das aktive Motiv in den Store — dieselbe
   // Seite wie im Web, also dasselbe Bild. Solange es lädt oder fehlt, steht
   // das Panorama dahinter.
@@ -162,6 +165,30 @@ export function DashboardBereich() {
                   <RequirePermission routeKey="settings">
                     <Settings />
                   </RequirePermission>
+                }
+              />
+              <Route
+                path="/passes"
+                element={
+                  passesEnabled ? (
+                    <RequirePermission routeKey="passes">
+                      <Passes />
+                    </RequirePermission>
+                  ) : (
+                    <Navigate to="/" replace />
+                  )
+                }
+              />
+              <Route
+                path="/paesse"
+                element={
+                  passesEnabled ? (
+                    <RequirePermission routeKey="passes">
+                      <Passes />
+                    </RequirePermission>
+                  ) : (
+                    <Navigate to="/" replace />
+                  )
                 }
               />
               <Route path="*" element={<Navigate to="/" replace />} />

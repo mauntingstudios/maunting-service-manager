@@ -139,6 +139,10 @@ def _run_background_backup_job(server_id: int, name: str | None, user_id: int) -
             details={"backup_id": backup.id, "name": backup.name, "size_mb": backup.size_mb, "background": True},
             commit=True,
         )
+        from services import pass_service
+
+        if pass_service.record_quest_event(job_db, user_id, "backup_action"):
+            job_db.commit()
         _notify_backup_result(
             job_db,
             user_id=user_id,
@@ -228,6 +232,10 @@ def create_backup(
         details={"backup_id": backup.id, "name": backup.name, "size_mb": backup.size_mb},
         commit=True,
     )
+    from services import pass_service
+
+    if pass_service.record_quest_event(db, user.id, "backup_action"):
+        db.commit()
     return {"message": "Backup erstellt", "backup_id": backup.id, "size_mb": backup.size_mb}
 
 

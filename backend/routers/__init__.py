@@ -63,6 +63,7 @@ from .social import router as social_router
 from .social_calls import router as social_calls_router, admin_router as livekit_admin_router
 from .browser_suche import router as browser_suche_router
 from .browser_wetter import router as browser_wetter_router
+from .passes import router as passes_router
 
 __all__ = [
     "auth_router",
@@ -133,4 +134,5 @@ __all__ = [
     "browser_suche_router",
     "browser_wetter_router",
     "sqlite_studio_router",
+    "passes_router",
 ]  # noqa: E501

@@ -6,6 +6,7 @@ from typing import Literal
 from pydantic import BaseModel, Field, StrictBool, StrictInt, field_serializer, field_validator, model_validator
 from services.chat_media_validator import MAX_STORY_MEDIA_URL_CHARS
 from schemas.passkey import Zweitnachweis
+from schemas.passes import AccountLevelResponse, PassProfileSummaryResponse
 
 
 class AchievementResponse(BaseModel):
@@ -147,6 +148,7 @@ class PrivacyUpdateRequest(BaseModel):
     social_show_info: StrictBool | None = None
     social_show_activity: StrictBool | None = None
     social_show_achievements: StrictBool | None = None
+    social_show_passes: StrictBool | None = None
 
     @model_validator(mode="after")
     def _mindestens_ein_feld(self) -> "PrivacyUpdateRequest":
@@ -155,6 +157,7 @@ class PrivacyUpdateRequest(BaseModel):
             and self.social_show_info is None
             and self.social_show_activity is None
             and self.social_show_achievements is None
+            and self.social_show_passes is None
         ):
             raise ValueError("Mindestens eine Privatsphäre-Einstellung erforderlich.")
         return self
@@ -849,6 +852,8 @@ class SocialProfileResponse(BaseModel):
     info: UserInfoResponse | None = None
     stats: UserStatsResponse | None = None
     achievements: list[AchievementResponse] | None = None
+    account_level: AccountLevelResponse | None = None
+    pass_summary: PassProfileSummaryResponse | None = None
 
 
 class ChatGroupCreate(BaseModel):

@@ -167,19 +167,23 @@ def _groesse_passt(chunk_count: int, bytes_total: int) -> bool:
 
 
 def quote_fuer(db: Session, user: User) -> int:
-    """Der Speicher eines Kontos: der hoechste Wert seiner Rollen.
+    """Der Speicher eines Kontos: der hoechste Wert seiner Rollen plus Pass-Boni.
 
-    Ohne Rolle mit Speicher ist es 0, das Konto laedt nichts hoch; vorhandene
-    Dateien bleiben lesbar und loeschbar. Der Owner ist wie bei den Rechten
-    nicht begrenzt, er hat oft gar keine Rolle.
+    Ohne Rolle mit Speicher ist es 0 (zuzueglich etwaiger Pass-Boni); der Owner
+    ist wie bei den Rechten nicht begrenzt.
     """
     if user.is_owner:
         return MAX_QUOTE
     rollen = effective_user_role_ids(db, user)
-    if not rollen:
-        return 0
-    hoechste = db.scalar(select(func.max(RoleVaultQuota.quota_bytes)).where(RoleVaultQuota.role_id.in_(rollen)))
-    return max(0, int(hoechste or 0))
+    if rollen:
+        hoechste = db.scalar(select(func.max(RoleVaultQuota.quota_bytes)).where(RoleVaultQuota.role_id.in_(rollen)))
+        basis = max(0, int(hoechste or 0))
+    else:
+        basis = 0
+    from services import pass_service
+
+    bonus = pass_service.active_bonus_bytes(db, user.id, "vault_quota_mb")
+    return min(MAX_QUOTE, basis + bonus)
 
 
 def rollen_speicher(db: Session) -> list[dict]:

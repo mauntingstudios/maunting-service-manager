@@ -157,6 +157,15 @@ from .singra_test_run import SingraTestRun
 from .game_wallpaper import GameWallpaper
 from .game_store_metadata import GameStoreMetadata
 from .lifecycle_notice import LifecycleDeletionNotice
+from .passes import (
+    Pass,
+    PassOrder,
+    PassQuest,
+    PassQuestCompletion,
+    PassTier,
+    PassUserProgress,
+    UserPassReward,
+)
 
 __all__ = [
     "User", "UserRole", "RoleAiLimit", "RoleAiModelAccess", "RoleVaultQuota", "RoleFrontendBuildQuota", "RoleAiProjectQuota", "AiUsageEvent", "OperationTask",
@@ -189,5 +198,6 @@ __all__ = [
     "ShopAddon", "ShopCoupon", "ShopPlan", "ShopOrder", "ShopOrderItem", "ShopSubscription", "ShopEntitlement", "ShopPaymentEvent",
     "ShopInvoice", "ShopInvoiceLine", "ShopInvoiceSequence", "ShopCreditNoteSequence",
     "LifecycleDeletionNotice",
+    "Pass", "PassTier", "PassQuest", "PassUserProgress", "PassQuestCompletion", "UserPassReward", "PassOrder",
 ]  # noqa: E501
 

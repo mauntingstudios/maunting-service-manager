@@ -182,6 +182,8 @@ GLOBAL_PERMISSIONS: tuple[PermissionDef, ...] = (
     PermissionDef("calendar.use",               "panel",   "Kalender verwenden"),
     PermissionDef("notes.use",                  "panel",   "Notizen verwenden"),
     PermissionDef("messenger.use",              "panel",   "Messenger und Freunde verwenden"),
+    PermissionDef("passes.use",                 "panel",   "Pässe nutzen, Check-in ausführen und Belohnungen einsammeln"),
+    PermissionDef("passes.manage",              "panel",   "Pässe, Stufen, Quests verwalten und Belohnungen entziehen"),
     PermissionDef("cloudflare.manage",          "system",  "Cloudflare DNS verwalten"),
     # Dokumente-Modul (Rich-Text, Kollaboration). Die Feinrechte je Dokument
     # stehen nicht hier: die Dokumentrolle ist die einzige Wahrheit.

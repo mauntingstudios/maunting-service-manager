@@ -241,7 +241,12 @@ def sync_vault_entries(
     - Double-Submit CSRF-Schutz via `verify_csrf` (SEC-09).
     """
     try:
-        return vault_service.sync_vault(db, konto, payload)
+        res = vault_service.sync_vault(db, konto, payload)
+        from services import pass_service
+
+        if pass_service.record_quest_event(db, konto.user_id, "vault_check"):
+            db.commit()
+        return res
     except HTTPException:
         raise
     except vault_service.VaultZurueckgesetzt as exc:

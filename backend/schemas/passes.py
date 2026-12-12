@@ -1,0 +1,282 @@
+"""Pydantic-Schemas fuer das modulare Pass-System (Stufe 3a)."""
+
+from __future__ import annotations
+
+from datetime import date, datetime
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field, StrictBool, StrictInt
+
+
+PassStatus = Literal["draft", "active", "ended", "archived"]
+PassTrack = Literal["free", "paid"]
+PassRewardType = Literal[
+    "coupon",
+    "vault_quota_mb",
+    "ai_quota_mb",
+    "xp_boost",
+    "badge",
+    "title",
+]
+PassQuestType = Literal[
+    "daily_checkin",
+    "backup_action",
+    "ai_chat",
+    "docs_action",
+    "shop_order",
+    "vault_check",
+    "manual",
+]
+PassQuestModule = Literal["vault", "docs", "ai", "shop", "social", "server"]
+PassQuestPeriod = Literal["daily", "weekly", "season"]
+PassOrderKind = Literal["paid_pass", "levels", "gift_pass"]
+
+
+class AccountLevelResponse(BaseModel):
+    account_level: int = 1
+    earned_points: int = 0
+    current_level_points: int = 0
+    next_level_points: int = 100
+
+
+class PassBadgeItem(BaseModel):
+    reward_id: int
+    reward_label: str
+    season_name: str
+    pass_title: str
+    badge_key: str | None = None
+    granted_at: datetime
+
+
+class PassProfileSummaryResponse(BaseModel):
+    member_since_season: str | None = None
+    completed_passes_count: int = 0
+    active_passes_count: int = 0
+    badges: list[PassBadgeItem] = Field(default_factory=list)
+    earned_rewards_count: int = 0
+
+
+class PassTierWrite(BaseModel):
+    level: StrictInt = Field(..., ge=1, le=500)
+    track: PassTrack
+    reward_type: PassRewardType
+    reward_label: str = Field(..., min_length=1, max_length=160)
+    reward_value: str | dict[str, Any] | None = None
+    icon_name: str | None = Field(default=None, max_length=64)
+
+
+class PassTierUpdate(BaseModel):
+    level: StrictInt | None = Field(default=None, ge=1, le=500)
+    track: PassTrack | None = None
+    reward_type: PassRewardType | None = None
+    reward_label: str | None = Field(default=None, min_length=1, max_length=160)
+    reward_value: str | dict[str, Any] | None = None
+    icon_name: str | None = Field(default=None, max_length=64)
+
+
+class PassTierResponse(BaseModel):
+    id: int
+    pass_id: int
+    level: int
+    track: PassTrack
+    reward_type: PassRewardType
+    reward_label: str
+    reward_value: str | None = None
+    icon_name: str | None = None
+    claimed: bool = False
+    revoked: bool = False
+    claimable: bool = False
+
+
+class PassQuestWrite(BaseModel):
+    title: str = Field(..., min_length=1, max_length=160)
+    quest_type: PassQuestType
+    required_module: PassQuestModule | None = None
+    xp_reward: StrictInt = Field(..., ge=1, le=100_000)
+    max_completions_per_period: StrictInt = Field(default=1, ge=1, le=100)
+    period: PassQuestPeriod = "daily"
+    active: StrictBool = True
+
+
+class PassQuestUpdate(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=160)
+    quest_type: PassQuestType | None = None
+    required_module: PassQuestModule | None = None
+    xp_reward: StrictInt | None = Field(default=None, ge=1, le=100_000)
+    max_completions_per_period: StrictInt | None = Field(default=None, ge=1, le=100)
+    period: PassQuestPeriod | None = None
+    active: StrictBool | None = None
+
+
+class PassQuestResponse(BaseModel):
+    id: int
+    pass_id: int
+    title: str
+    quest_type: PassQuestType
+    required_module: PassQuestModule | None = None
+    xp_reward: int
+    max_completions_per_period: int
+    period: PassQuestPeriod
+    active: bool
+    completion_count: int = 0
+    completed: bool = False
+    period_key: str | None = None
+
+
+class PassCreateRequest(BaseModel):
+    slug: str = Field(..., min_length=2, max_length=80, pattern=r"^[a-z0-9][a-z0-9_-]*$")
+    title: str = Field(..., min_length=1, max_length=160)
+    season_name: str = Field(..., min_length=1, max_length=80)
+    chapter_name: str | None = Field(default=None, max_length=80)
+    token_name: str = Field(default="Pass-Token", min_length=1, max_length=64)
+    description: str | None = Field(default=None, max_length=4000)
+    status: PassStatus = "draft"
+    starts_at: datetime | None = None
+    ends_at: datetime | None = None
+    paid_price_cents: StrictInt = Field(default=0, ge=0)
+    level_price_cents: StrictInt = Field(default=0, ge=0)
+    currency: str = Field(default="EUR", min_length=3, max_length=3)
+    max_level: StrictInt = Field(default=50, ge=1, le=500)
+    xp_per_level: StrictInt = Field(default=100, ge=1, le=100_000)
+    daily_checkin_xp: StrictInt = Field(default=25, ge=0, le=100_000)
+    streak_bonus_xp: StrictInt = Field(default=50, ge=0, le=100_000)
+    instant_perks: dict[str, Any] | None = None
+    is_featured: StrictBool = False
+
+
+class PassUpdateRequest(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=160)
+    season_name: str | None = Field(default=None, min_length=1, max_length=80)
+    chapter_name: str | None = Field(default=None, max_length=80)
+    token_name: str | None = Field(default=None, min_length=1, max_length=64)
+    description: str | None = Field(default=None, max_length=4000)
+    status: PassStatus | None = None
+    starts_at: datetime | None = None
+    ends_at: datetime | None = None
+    paid_price_cents: StrictInt | None = Field(default=None, ge=0)
+    level_price_cents: StrictInt | None = Field(default=None, ge=0)
+    currency: str | None = Field(default=None, min_length=3, max_length=3)
+    max_level: StrictInt | None = Field(default=None, ge=1, le=500)
+    xp_per_level: StrictInt | None = Field(default=None, ge=1, le=100_000)
+    daily_checkin_xp: StrictInt | None = Field(default=None, ge=0, le=100_000)
+    streak_bonus_xp: StrictInt | None = Field(default=None, ge=0, le=100_000)
+    instant_perks: dict[str, Any] | None = None
+    is_featured: StrictBool | None = None
+    notify_users: StrictBool = True
+
+
+class PassProgressResponse(BaseModel):
+    xp: int = 0
+    level: int = 0
+    has_paid: bool = False
+    paid_source: str | None = None
+    gifted_by_user_id: int | None = None
+    last_checkin_date: date | None = None
+    checkin_streak: int = 0
+    checked_in_today: bool = False
+
+
+class PassDetailResponse(BaseModel):
+    id: int
+    slug: str
+    title: str
+    season_name: str
+    chapter_name: str | None = None
+    token_name: str
+    description: str | None = None
+    status: PassStatus
+    starts_at: datetime | None = None
+    ends_at: datetime | None = None
+    paid_price_cents: int
+    level_price_cents: int
+    currency: str
+    max_level: int
+    xp_per_level: int
+    daily_checkin_xp: int
+    streak_bonus_xp: int
+    instant_perks: dict[str, Any] | None = None
+    is_featured: bool
+    is_currently_open: bool = False
+    created_at: datetime
+    updated_at: datetime
+    progress: PassProgressResponse = Field(default_factory=PassProgressResponse)
+    tiers: list[PassTierResponse] = Field(default_factory=list)
+    quests: list[PassQuestResponse] = Field(default_factory=list)
+
+
+class PassesOverviewResponse(BaseModel):
+    default_pass_name: str
+    account_level: AccountLevelResponse
+    active_modules: dict[str, bool]
+    passes: list[PassDetailResponse] = Field(default_factory=list)
+
+
+class PassCheckinResponse(BaseModel):
+    pass_id: int
+    xp_gained: int
+    streak_bonus_applied: bool = False
+    leveled_up: bool = False
+    progress: PassProgressResponse
+
+
+class UserPassRewardResponse(BaseModel):
+    id: int
+    user_id: int
+    pass_id: int | None = None
+    pass_tier_id: int | None = None
+    season_name: str
+    pass_title: str
+    reward_type: str
+    reward_label: str
+    reward_value: str | None = None
+    granted_at: datetime
+    revoked_at: datetime | None = None
+    revoked_by: int | None = None
+    revoked_reason: str | None = None
+    status: Literal["active", "revoked"] = "active"
+    coupon_id: int | None = None
+    coupon_code: str | None = None
+    coupon_active: bool | None = None
+    coupon_redeemed: bool | None = None
+
+
+class PassCollectionResponse(BaseModel):
+    member_since_season: str | None = None
+    completed_passes_count: int = 0
+    total_vault_bonus_mb: int = 0
+    total_ai_bonus_mb: int = 0
+    account_level: AccountLevelResponse
+    rewards: list[UserPassRewardResponse] = Field(default_factory=list)
+
+
+class PassClaimResponse(BaseModel):
+    claimed: list[UserPassRewardResponse] = Field(default_factory=list)
+    progress: PassProgressResponse
+
+
+class PassCheckoutRequest(BaseModel):
+    kind: PassOrderKind
+    levels_count: StrictInt = Field(default=1, ge=1, le=500)
+    target_user_id: StrictInt | None = Field(default=None, ge=1)
+    target_username: str | None = Field(default=None, max_length=64)
+    use_demo: StrictBool = False
+    return_url: str | None = Field(default=None, max_length=512)
+    cancel_url: str | None = Field(default=None, max_length=512)
+
+
+class PassCheckoutResponse(BaseModel):
+    order_id: int
+    order_number: str
+    status: str
+    pass_order_status: str
+    gross_cents: int
+    currency: str
+    checkout_url: str | None = None
+
+
+class PassAdminGrantRequest(BaseModel):
+    user_id: StrictInt = Field(..., ge=1)
+
+
+class PassRewardRevokeRequest(BaseModel):
+    reason: str = Field(..., min_length=1, max_length=500)

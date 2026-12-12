@@ -47,6 +47,7 @@ export interface User {
   social_show_info?: boolean
   social_show_activity?: boolean
   social_show_achievements?: boolean
+  social_show_passes?: boolean
   /** Geräteübergreifende UI-Vorlieben (Favoriten & angepinnte Reiter). */
   ui_preferences?: UiPreferences | null
   /** Zeitstempel der letzten Tresorschlüssel-Rotation (für Smartcard-Gültigkeit). */

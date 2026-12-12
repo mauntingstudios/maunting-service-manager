@@ -202,6 +202,7 @@ class UserResponse(BaseModel):
     social_show_info: bool = True
     social_show_activity: bool = True
     social_show_achievements: bool = True
+    social_show_passes: bool = True
     ui_preferences: UiPreferences | None = None
     created_at: datetime
 

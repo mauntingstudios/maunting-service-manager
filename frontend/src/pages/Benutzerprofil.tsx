@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useNavigate, useParams, useLocation } from 'react-router-dom'
-import { ArrowLeft, Clock, EyeOff, MessageSquare, Pencil, Phone, UserPlus, Video } from 'lucide-react'
+import { ArrowLeft, Award, Clock, EyeOff, MessageSquare, Pencil, Phone, UserPlus, Video } from 'lucide-react'
 
 import { getFriends, getProfile, sendFriendRequest, type PublicProfileResponse } from '@/api/social'
 import { SanitizedApiError } from '@/api/client'
@@ -10,11 +10,11 @@ import { Meilensteine } from '@/components/social/Meilensteine'
 import { Nutzungszeit } from '@/components/social/Nutzungszeit'
 import { ProfilKopf } from '@/components/social/ProfilKopf'
 import { istDesktopApp } from '@/services/appUmgebung'
-import { Spinner } from '@maunting/ui'
-import { Button, Kurzinfo } from '@maunting/ui'
+import { Badge, Button, Kurzinfo, Spinner } from '@maunting/ui'
 import { useAuthStore } from '@/stores/authStore'
 import { useCallStore } from '@/stores/useCallStore'
 import { useFunkenStore } from '@/stores/funkenStore'
+import { usePublicSettingsStore } from '@/stores/publicSettingsStore'
 import { toast } from '@/stores/toastStore'
 
 type Stand =
@@ -41,6 +41,7 @@ export function Benutzerprofil({ onProfilBearbeiten }: BenutzerprofilProps = {})
   const { userId } = useParams()
   const { pathname } = useLocation()
   const ich = useAuthStore((s) => s.user?.id)
+  const passesEnabled = usePublicSettingsStore((s) => s.passes_enabled)
   const [stand, setStand] = useState<Stand>({ art: 'laedt' })
   const [anfrageGesendet, setAnfrageGesendet] = useState(false)
 
@@ -225,6 +226,7 @@ export function Benutzerprofil({ onProfilBearbeiten }: BenutzerprofilProps = {})
           memberSince={dabeiSeit}
           istFreund={istFreund}
           selbst={selbst}
+          accountLevel={profil.account_level?.account_level ?? null}
           funke={istFreund ? <FunkenAbzeichen partnerId={profil.user_id} name={profil.username} /> : null}
           titleId="profil-name"
           actions={
@@ -297,6 +299,57 @@ export function Benutzerprofil({ onProfilBearbeiten }: BenutzerprofilProps = {})
           titel={t('social.profile.achievementsTitle')}
           startFilter={erfolge.some((a) => a.unlocked) ? 'unlocked' : 'all'}
         />
+      )}
+
+      {passesEnabled && profil.pass_summary && (
+        <section className="msm-card p-6 space-y-4" aria-labelledby="profil-passes">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Award className="h-5 w-5 text-secondary" aria-hidden="true" />
+              <h2 id="profil-passes" className="font-headline text-title-lg font-semibold text-on-surface">
+                {t('social.profile.passesTitle')}
+              </h2>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {profil.pass_summary.member_since_season && (
+                <Badge variant="info">
+                  {t('social.profile.passesSinceSeason', { season: profil.pass_summary.member_since_season })}
+                </Badge>
+              )}
+              <Badge variant="default">
+                {t('social.profile.passesCompleted', { count: profil.pass_summary.completed_passes_count })}
+              </Badge>
+              {profil.pass_summary.active_passes_count > 0 && (
+                <Badge variant="success">
+                  {t('social.profile.passesActive', { count: profil.pass_summary.active_passes_count })}
+                </Badge>
+              )}
+              <Badge variant="default">
+                {t('social.profile.passesRewardsCount', { count: profil.pass_summary.earned_rewards_count })}
+              </Badge>
+            </div>
+          </div>
+
+          {profil.pass_summary.badges.length > 0 && (
+            <div className="space-y-2 border-t border-outline-variant/25 pt-4">
+              <h3 className="text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
+                {t('social.profile.passesBadgesTitle')}
+              </h3>
+              <div className="flex flex-wrap gap-2">
+                {profil.pass_summary.badges.map((badge) => (
+                  <span
+                    key={badge.reward_id}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-outline-variant/35 bg-surface-container-high/70 px-3 py-1.5 text-xs font-medium text-on-surface"
+                  >
+                    <Award className="h-3.5 w-3.5 text-primary shrink-0" aria-hidden="true" />
+                    <span>{badge.reward_label}</span>
+                    <span className="text-on-surface-variant">· {badge.season_name}</span>
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+        </section>
       )}
     </div>
   )

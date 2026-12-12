@@ -33,6 +33,7 @@
     "ai": "Singra",
     "aiProviders": "KI-Provider",
     "teams": "Teams",
+    "passes": "Pässe",
     "chat": "Messenger",
     "documents": "Maunting Docs",
     "news": "Neuigkeiten",
@@ -4070,6 +4071,14 @@
       "title": "Messenger und Freunde verwenden",
       "desc": "Ermöglicht den Zugriff auf den verschlüsselten Messenger, Gruppenchats, Anrufe, Freundeslisten und Statusmeldungen."
     },
+    "passes_use": {
+      "title": "Pässe verwenden",
+      "desc": "Ermöglicht den Zugriff auf aktive Pässe, den täglichen Check-in, Quests, das Einsammeln von Belohnungen und den Pass-Kauf."
+    },
+    "passes_manage": {
+      "title": "Pässe verwalten",
+      "desc": "Ermöglicht das Erstellen und Bearbeiten von Pässen, Stufen und Quests sowie den dokumentierten Entzug einzelner Belohnungen."
+    },
     "server_view": {
       "title": "Server anzeigen",
       "desc": "Diesen Server in der Übersicht und den Detailansichten einsehen."
@@ -4301,6 +4310,11 @@
     "moreGames": "+{{count}} weitere",
     "viewAllServers": "Alle Server",
     "manageNodes": "Nodes verwalten",
+    "passesOpen": "Zum Pass",
+    "passesLevelShort": "Stufe {{level}} / {{max}}",
+    "passesCheckedIn": "Heute eingecheckt",
+    "passesCheckinReady": "Tages-Check-in offen",
+    "passesAccountLevel": "Konto-Level {{level}}",
     "activeServersOverview": "Server im Blick",
     "customize": {
       "title": "Dashboard-Leiste anpassen",
@@ -5064,6 +5078,8 @@
     "vaultEnabledHint": "Schaltet den Zero-Knowledge-Tresor ein (native Apps, Panel, App).",
     "socialEnabled": "Social-, Freundes- & E2EE-Chat-Hub",
     "socialEnabledHint": "Schaltet Community, Freunde, Achievements und E2EE-Direktnachrichten ein.",
+    "passesEnabled": "Modulares Pass-System",
+    "passesEnabledHint": "Schaltet saisonale Pässe, Tages-Check-in, Aufgaben und Belohnungen ein.",
     "shopEnabled": "Nativer Shop",
     "shopEnabledHint": "Zeigt die öffentliche Storefront unter `/`. Aus schaltet sie ab und führt direkt ins Panel.",
     "externalShopUrl": "Externe Shop-URL",
@@ -5918,7 +5934,9 @@
       "activityLabel": "Nutzungszeit",
       "activityHint": "Aktive Nutzungszeiten nach Bereich.",
       "achievementsLabel": "Meilensteine",
-      "achievementsHint": "Freigeschaltete Errungenschaften und Punkte."
+      "achievementsHint": "Freigeschaltete Errungenschaften und Punkte.",
+      "passesLabel": "Pass-Sammlung & Seasons",
+      "passesHint": "Saison-Historie, abgeschlossene Pässe und verdiente Abzeichen."
     },
     "uploadAvatar": "Profilbild hochladen",
     "changeAvatar": "Profilbild ändern",
@@ -11534,7 +11552,13 @@
       "requestSent": "Anfrage gesendet",
       "unavailableTitle": "Profil nicht verfügbar",
       "unavailableHint": "Dieses Profil gibt es nicht, oder es ist nicht für dich sichtbar.",
-      "loadFailed": "Das Profil konnte nicht geladen werden."
+      "loadFailed": "Das Profil konnte nicht geladen werden.",
+      "passesTitle": "Pässe & Seasons",
+      "passesSinceSeason": "Dabei seit {{season}}",
+      "passesCompleted": "{{count}} abgeschlossen",
+      "passesActive": "{{count}} aktiv",
+      "passesRewardsCount": "{{count}} Belohnungen",
+      "passesBadgesTitle": "Verdiente Abzeichen"
     },
     "activityCategory": {
       "ai_chat": "KI-Chat",
@@ -13065,7 +13089,8 @@
       "mitZahl": "{{name}}, {{zahl}} neu",
       "menue": "Menü",
       "dokumente": "Maunting Docs",
-      "teams": "Teams"
+      "teams": "Teams",
+      "paesse": "Pässe"
     },
     "panel": {
       "schliessen": "Panel schließen",
@@ -14477,6 +14502,216 @@
       "leerTitel": "Noch keine Beiträge im CMS",
       "leerBeschreibung": "Lege einen ersten Artikel an oder lass dir von Singra einen Entwurf mit Quellen vorbereiten.",
       "oeffentlichAnsehen": "Öffentliche Ansicht öffnen"
+    }
+  },
+  "passes": {
+    "title": "Pässe",
+    "loadFailed": "Pass-Daten konnten nicht geladen werden.",
+    "emptyTitle": "Aktuell kein Pass verfügbar",
+    "emptyHint": "Sobald eine Season gestartet wird, findest du hier Fortschritt, Aufgaben und Belohnungen.",
+    "selectorLabel": "Pass auswählen",
+    "tabs": {
+      "active": "Aktiver Pass",
+      "quests": "Aufgaben",
+      "collection": "Meine Sammlung",
+      "admin": "Verwaltung"
+    },
+    "status": {
+      "draft": "Entwurf",
+      "active": "Aktiv",
+      "ended": "Beendet",
+      "archived": "Archiviert"
+    },
+    "hero": {
+      "accountLevel": "Konto-Level",
+      "accountPoints": "{{earned}} / {{next}} Punkte",
+      "passLevel": "Stufe {{level}} / {{max}}",
+      "xpProgress": "{{xp}} {{token}} ({{current}} / {{step}} bis zur nächsten Stufe)",
+      "endsInDays": "Noch {{count}} Tag",
+      "endsInDays_other": "Noch {{count}} Tage",
+      "endsInHours": "Noch {{count}} Std.",
+      "endsSoon": "Endet bald",
+      "ended": "Beendet",
+      "noEndDate": "Ohne Enddatum",
+      "paidActive": "Paid-Pass aktiv",
+      "paidGifted": "Paid-Pass (Geschenk)",
+      "instantPerksTitle": "Sofort-Vorteile",
+      "perkVaultMb": "+{{mb}} MB Tresor",
+      "perkAiMb": "+{{mb}} MB KI-Speicher",
+      "perkXpMultiplier": "{{factor}}× XP",
+      "streak": "Serie: {{count}} Tag",
+      "streak_other": "Serie: {{count}} Tage"
+    },
+    "actions": {
+      "checkin": "Tages-Check-in",
+      "checkedInToday": "Heute eingecheckt",
+      "checkinSuccess": "+{{xp}} XP erhalten",
+      "checkinStreakBonus": " (+Streak-Bonus!)",
+      "checkinLevelUp": "Stufe {{level}} erreicht!",
+      "claimAll": "Alle einsammeln ({{count}})",
+      "claim": "Einsammeln",
+      "claimedSuccess": "{{count}} Belohnung eingesammelt",
+      "claimedSuccess_other": "{{count}} Belohnungen eingesammelt",
+      "unlockPaid": "Paid freischalten",
+      "buyLevels": "Stufen kaufen",
+      "giftPass": "Verschenken"
+    },
+    "tiers": {
+      "heading": "Belohnungen nach Stufe",
+      "empty": "Für diesen Pass sind noch keine Stufen hinterlegt.",
+      "levelLabel": "Stufe {{level}}",
+      "trackFree": "Free",
+      "trackPaid": "Paid",
+      "claimed": "Eingesammelt",
+      "revoked": "Widerrufen",
+      "locked": "Gesperrt",
+      "paidRequired": "Paid benötigt",
+      "claimable": "Abholbar"
+    },
+    "rewardTypes": {
+      "coupon": "Shop-Gutschein",
+      "vault_quota_mb": "Tresor-Speicher",
+      "ai_quota_mb": "KI-Speicher",
+      "xp_boost": "XP-Boost",
+      "badge": "Abzeichen",
+      "title": "Titel"
+    },
+    "quests": {
+      "heading": "Aktive Aufgaben",
+      "empty": "Für diesen Pass gibt es aktuell keine aktiven Aufgaben.",
+      "completed": "Erledigt",
+      "progress": "{{count}} / {{max}}",
+      "xpBadge": "+{{xp}} XP",
+      "period": {
+        "daily": "Täglich",
+        "weekly": "Wöchentlich",
+        "season": "Season"
+      },
+      "types": {
+        "daily_checkin": "Tages-Check-in",
+        "backup_action": "Backup-Aktion",
+        "ai_chat": "KI-Chat",
+        "docs_action": "Dokument-Aktion",
+        "shop_order": "Shop-Bestellung",
+        "vault_check": "Tresor-Prüfung",
+        "manual": "Manuell"
+      },
+      "modules": {
+        "none": "Kein Modul",
+        "vault": "Tresor",
+        "docs": "Dokumente",
+        "ai": "KI",
+        "shop": "Shop",
+        "social": "Social",
+        "server": "Server"
+      }
+    },
+    "collection": {
+      "memberSince": "Dabei seit Season",
+      "memberSinceEmpty": "Noch keine Season",
+      "completedPasses": "Abgeschlossene Pässe",
+      "vaultBonus": "Verdienter Tresor-Bonus",
+      "aiBonus": "Verdienter KI-Bonus",
+      "accountLevel": "Konto-Level",
+      "rewardsHeading": "Erhaltene Belohnungen",
+      "empty": "Du hast noch keine Pass-Belohnungen eingesammelt.",
+      "couponCode": "Gutschein-Code",
+      "copyCode": "Code kopieren",
+      "copiedCode": "Gutschein-Code kopiert",
+      "couponRedeemed": "Eingelöst",
+      "couponActive": "Aktiv",
+      "couponInactive": "Inaktiv",
+      "revokedBadge": "Widerrufen",
+      "revokedReason": "Grund: {{reason}}"
+    },
+    "checkout": {
+      "titlePaid": "Paid-Pass freischalten",
+      "titleLevels": "Pass-Stufen kaufen",
+      "titleGift": "Paid-Pass verschenken",
+      "priceLabel": "Preis",
+      "levelsCountLabel": "Anzahl der Stufen",
+      "levelsHint": "Aktuelle Stufe {{current}} von {{max}} (maximal {{remaining}} zukaufbar).",
+      "levelsInvalid": "Bitte gib eine gültige Stufenanzahl zwischen 1 und {{remaining}} an.",
+      "noLevelsRemaining": "Du hast bereits das maximale Pass-Level erreicht.",
+      "recipientLabel": "Empfänger-Benutzername",
+      "recipientPlaceholder": "Benutzername eingeben",
+      "selfGiftBlocked": "Du kannst dir den Pass nicht selbst schenken.",
+      "recipientRequired": "Bitte gib einen Empfänger-Benutzernamen an.",
+      "demoPayment": "Demo-Zahlung verwenden (Entwicklung)",
+      "submit": "Jetzt bezahlen",
+      "success": "Bestellung {{number}} abgeschlossen.",
+      "failed": "Checkout konnte nicht gestartet werden."
+    },
+    "admin": {
+      "heading": "Pass-Verwaltung",
+      "previewHeading": "Live-Vorschau",
+      "passesList": "Alle Pässe",
+      "createPass": "Neuer Pass",
+      "editPass": "Pass bearbeiten",
+      "deletePass": "Pass löschen",
+      "deletePassConfirm": "Soll der Pass „{{title}}“ wirklich gelöscht werden?",
+      "passSaved": "Pass gespeichert",
+      "passDeleted": "Pass gelöscht",
+      "selectPassPrompt": "Wähle oben einen Pass aus oder lege einen neuen an.",
+      "fields": {
+        "slug": "Slug",
+        "title": "Titel",
+        "seasonName": "Season",
+        "chapterName": "Kapitel (optional)",
+        "tokenName": "Token-Name",
+        "description": "Beschreibung",
+        "status": "Status",
+        "startsAt": "Startzeitpunkt",
+        "endsAt": "Endzeitpunkt",
+        "paidPriceEuro": "Paid-Preis (EUR)",
+        "levelPriceEuro": "Preis pro Stufe (EUR)",
+        "maxLevel": "Maximales Level",
+        "xpPerLevel": "XP pro Stufe",
+        "dailyCheckinXp": "Check-in XP",
+        "streakBonusXp": "Streak-Bonus XP",
+        "isFeatured": "Als Hauptpass hervorheben",
+        "notifyUsers": "Benutzer bei Aktivierung benachrichtigen"
+      },
+      "tiersHeading": "Stufen verwalten",
+      "addTier": "Stufe hinzufügen",
+      "editTier": "Stufe bearbeiten",
+      "deleteTier": "Stufe löschen",
+      "tierSaved": "Stufe gespeichert",
+      "tierDeleted": "Stufe gelöscht",
+      "tierFields": {
+        "level": "Level",
+        "track": "Spur",
+        "rewardType": "Belohnungstyp",
+        "rewardLabel": "Bezeichnung",
+        "rewardValue": "Wert / JSON-Konfiguration",
+        "icon": "Symbol"
+      },
+      "questsHeading": "Aufgaben verwalten",
+      "addQuest": "Aufgabe hinzufügen",
+      "editQuest": "Aufgabe bearbeiten",
+      "deleteQuest": "Aufgabe löschen",
+      "questSaved": "Aufgabe gespeichert",
+      "questDeleted": "Aufgabe gelöscht",
+      "questFields": {
+        "title": "Titel",
+        "questType": "Aufgabentyp",
+        "requiredModule": "Benötigtes Modul",
+        "xpReward": "XP-Belohnung",
+        "maxCompletions": "Max. je Zeitraum",
+        "period": "Zeitraum",
+        "active": "Aktiv"
+      },
+      "grantHeading": "Paid-Pass gewähren",
+      "grantUserId": "Benutzer-ID",
+      "grantSubmit": "Paid-Pass freischalten",
+      "grantSuccess": "Paid-Pass wurde freigeschaltet.",
+      "revokeHeading": "Belohnung entziehen",
+      "revokeRewardId": "Belohnungs-ID",
+      "revokeReason": "Pflichtgrund für den Entzug",
+      "revokeReasonPlaceholder": "Grund dokumentieren …",
+      "revokeSubmit": "Belohnung entziehen",
+      "revokeReasonRequired": "Bitte gib einen Grund für den Entzug an.",
+      "revokeSuccess": "Belohnung wurde widerrufen."
     }
   }
 }

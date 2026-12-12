@@ -109,6 +109,9 @@ vi.mock('@/pages/Notes', () => ({
 vi.mock('@/pages/Teams', () => ({
   Teams: () => <div data-testid="teams-seite" />,
 }))
+vi.mock('@/pages/Passes', () => ({
+  Passes: () => <div data-testid="paesse-seite" />,
+}))
 vi.mock('./Einstellungen', () => ({
   Einstellungen: ({ offline }: { offline?: boolean }) => (
     <div data-testid="einstellungen-seite" data-offline={String(Boolean(offline))} />
@@ -1544,6 +1547,101 @@ describe('DesktopApp', () => {
       })
       expect(screen.queryByTestId('messenger-seite')).not.toBeInTheDocument()
       expect(screen.queryByText(i18n.t('mss.app.messenger'))).not.toBeInTheDocument()
+    })
+
+    it('rendert /passes online bei aktivem Modul und blockt bei passes_enabled: false', async () => {
+      const passUser = { ...BENUTZER, is_owner: true } as User
+      usePublicSettingsStore.setState({
+        ...DEFAULT_PUBLIC_SETTINGS,
+        passes_enabled: true,
+      })
+      localStorage.setItem(LETZTE_ROUTE_KEY, '/passes')
+      localStorage.setItem('msm_cached_user', JSON.stringify(passUser))
+      useAuthStore.setState({ user: passUser, isAuthenticated: true })
+
+      konfigMock({
+        backend_url: 'https://api.example.com',
+        sandbox_pfad: 'C:\\Users\\tester\\MSS-Sandbox',
+        eingerichtet: true,
+      })
+
+      vi.stubGlobal(
+        'fetch',
+        vi.fn((eingabe: RequestInfo | URL) => {
+          const url = String(eingabe)
+          if (url.includes('/auth/refresh')) {
+            return Promise.resolve(
+              new Response(JSON.stringify({ access_token: 'a', refresh_token: 'r' }), {
+                status: 200,
+                headers: { 'Content-Type': 'application/json' },
+              }),
+            )
+          }
+          if (url.includes('/auth/me')) {
+            return Promise.resolve(
+              new Response(JSON.stringify(passUser), {
+                status: 200,
+                headers: { 'Content-Type': 'application/json' },
+              }),
+            )
+          }
+          if (url.includes('/settings/public')) {
+            return Promise.resolve(
+              new Response(JSON.stringify({ ...DEFAULT_PUBLIC_SETTINGS, passes_enabled: true }), {
+                status: 200,
+                headers: { 'Content-Type': 'application/json' },
+              }),
+            )
+          }
+          return Promise.resolve(new Response('{}', { status: 200 }))
+        }),
+      )
+
+      const { unmount } = render(<DesktopApp />)
+      expect(await screen.findByTestId('paesse-seite')).toBeInTheDocument()
+      unmount()
+
+      usePublicSettingsStore.setState({
+        ...DEFAULT_PUBLIC_SETTINGS,
+        passes_enabled: false,
+      })
+      vi.stubGlobal(
+        'fetch',
+        vi.fn((eingabe: RequestInfo | URL) => {
+          const url = String(eingabe)
+          if (url.includes('/auth/refresh')) {
+            return Promise.resolve(
+              new Response(JSON.stringify({ access_token: 'a', refresh_token: 'r' }), {
+                status: 200,
+                headers: { 'Content-Type': 'application/json' },
+              }),
+            )
+          }
+          if (url.includes('/auth/me')) {
+            return Promise.resolve(
+              new Response(JSON.stringify(passUser), {
+                status: 200,
+                headers: { 'Content-Type': 'application/json' },
+              }),
+            )
+          }
+          if (url.includes('/settings/public')) {
+            return Promise.resolve(
+              new Response(JSON.stringify({ ...DEFAULT_PUBLIC_SETTINGS, passes_enabled: false }), {
+                status: 200,
+                headers: { 'Content-Type': 'application/json' },
+              }),
+            )
+          }
+          return Promise.resolve(new Response('{}', { status: 200 }))
+        }),
+      )
+
+      render(<DesktopApp />)
+      await waitFor(() => {
+        expect(screen.getByTestId('dashboard-seite')).toBeInTheDocument()
+      })
+      expect(screen.queryByTestId('paesse-seite')).not.toBeInTheDocument()
     })
 
     it('fängt externe mss:navigiere-zu Events auf deaktivierte Module (/tresor, /chat) ab', async () => {

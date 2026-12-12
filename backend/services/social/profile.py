@@ -13,7 +13,8 @@ from models import (
     UserFriend,
     UserInfo,
 )
-from services.achievement_service import AchievementService
+from services.achievement_service import AchievementService, berechne_konto_level
+from services.panel_settings_service import passes_enabled
 from services.social.basis import _now
 from services.sync_event_service import SyncEventService
 
@@ -111,6 +112,7 @@ class ProfilMixin:
         show_info: bool | None = None,
         show_activity: bool | None = None,
         show_achievements: bool | None = None,
+        show_passes: bool | None = None,
     ) -> str:
         """Setzt die 3-Stufen Privatsphäre sowie optionale Bereichs-Schalter."""
         if privacy is not None and privacy not in ("private", "friends", "public"):
@@ -126,6 +128,8 @@ class ProfilMixin:
             user.social_show_activity = bool(show_activity)
         if show_achievements is not None:
             user.social_show_achievements = bool(show_achievements)
+        if show_passes is not None:
+            user.social_show_passes = bool(show_passes)
         db.commit()
         return user.social_privacy
 
@@ -289,6 +293,8 @@ class ProfilMixin:
                     "info": None,
                     "stats": None,
                     "achievements": None,
+                    "account_level": None,
+                    "pass_summary": None,
                 }
 
         allowed = False
@@ -309,11 +315,14 @@ class ProfilMixin:
                 "info": None,
                 "stats": None,
                 "achievements": None,
+                "account_level": None,
+                "pass_summary": None,
             }
 
         show_info = True if is_self else bool(getattr(target_user, "social_show_info", True))
         show_activity = True if is_self else bool(getattr(target_user, "social_show_activity", True))
         show_achievements = True if is_self else bool(getattr(target_user, "social_show_achievements", True))
+        show_passes = True if is_self else bool(getattr(target_user, "social_show_passes", True))
 
         pres_data = cls.get_presence_for_viewer(db, viewer_user_id, target_user) if show_info else None
         info_data = (
@@ -323,11 +332,15 @@ class ProfilMixin:
         )
         stats = None
         achievements = None
+        account_level = None
+        pass_summary = None
         if mit_erfolgen:
             if show_achievements:
                 achievements = AchievementService.get_user_achievements(
                     db, target_user.id, fuer_fremde=not is_self, pruefen=True
                 )
+                earned_pts = sum(a["points"] for a in achievements if a["unlocked"])
+                account_level = berechne_konto_level(earned_pts)
             if show_activity:
                 stats = AchievementService.get_user_stats(
                     db,
@@ -336,6 +349,10 @@ class ProfilMixin:
                     mit_erfolgen=show_achievements,
                     pruefen=not show_achievements,
                 )
+            if passes_enabled() and show_passes:
+                from services import pass_service
+
+                pass_summary = pass_service.get_profile_pass_summary(db, target_user.id)
 
         return {
             "user_id": target_user.id,
@@ -350,6 +367,8 @@ class ProfilMixin:
             "info": info_data,
             "stats": stats,
             "achievements": achievements,
+            "account_level": account_level,
+            "pass_summary": pass_summary,
         }
 
     @classmethod

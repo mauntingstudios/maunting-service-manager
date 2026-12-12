@@ -1493,7 +1493,7 @@ def test_user_social_section_privacy_migration_roundtrip(pg_wegwerf):
     engine = create_engine(db_url)
     try:
         script = ScriptDirectory.from_config(config)
-        assert script.get_heads() == ["20261211_01"]
+        assert script.get_revision("20261211_01") is not None
 
         Base.metadata.create_all(engine)
         command.stamp(config, "head")
@@ -1512,7 +1512,7 @@ def test_user_social_section_privacy_migration_roundtrip(pg_wegwerf):
                 )
             )
 
-        command.upgrade(config, "head")
+        command.upgrade(config, "20261211_01")
         cols_after = {c["name"] for c in inspect(engine).get_columns("users")}
         assert {"social_show_info", "social_show_activity", "social_show_achievements"} <= cols_after
 
@@ -1532,6 +1532,81 @@ def test_user_social_section_privacy_migration_roundtrip(pg_wegwerf):
         assert "social_show_achievements" not in cols_down
 
         command.upgrade(config, "head")
+    finally:
+        engine.dispose()
+        settings.database_url = vorher
+
+
+def test_passes_core_migration_roundtrip(pg_wegwerf):
+    """Migration 20261211_02 legt Pass-Tabellen und users.social_show_passes idempotent an."""
+    from pathlib import Path
+
+    from alembic import command
+    from alembic.script import ScriptDirectory
+    from sqlalchemy import create_engine, inspect, text
+
+    import models  # noqa: F401
+    from config import settings
+    from database import Base
+
+    db_url = pg_wegwerf("passes-core")
+    vorher = settings.database_url
+    settings.database_url = db_url
+    backend_dir = Path(__file__).resolve().parent.parent
+    config = _memory_migration_config(backend_dir)
+    engine = create_engine(db_url)
+    pass_tables = {
+        "passes",
+        "pass_tiers",
+        "pass_quests",
+        "pass_user_progress",
+        "pass_quest_completions",
+        "user_pass_rewards",
+        "pass_orders",
+    }
+    try:
+        script = ScriptDirectory.from_config(config)
+        assert script.get_heads() == ["20261211_02"]
+
+        Base.metadata.create_all(engine)
+        command.stamp(config, "head")
+        command.downgrade(config, "20261211_01")
+
+        tables_before = set(inspect(engine).get_table_names())
+        assert pass_tables.isdisjoint(tables_before)
+        assert "social_show_passes" not in {
+            c["name"] for c in inspect(engine).get_columns("users")
+        }
+
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "INSERT INTO users (username, password_hash, is_owner, is_active, email_verified, two_factor_enabled, email_notifications, created_at) "
+                    "VALUES ('bestand-pass', 'pw', false, true, true, false, true, NOW())"
+                )
+            )
+
+        command.upgrade(config, "head")
+        tables_after = set(inspect(engine).get_table_names())
+        assert pass_tables <= tables_after
+        assert "social_show_passes" in {
+            c["name"] for c in inspect(engine).get_columns("users")
+        }
+
+        with engine.connect() as conn:
+            show_passes = conn.execute(
+                text("SELECT social_show_passes FROM users WHERE username = 'bestand-pass'")
+            ).scalar_one()
+        assert show_passes is True
+
+        command.downgrade(config, "20261211_01")
+        assert pass_tables.isdisjoint(set(inspect(engine).get_table_names()))
+        assert "social_show_passes" not in {
+            c["name"] for c in inspect(engine).get_columns("users")
+        }
+
+        command.upgrade(config, "head")
+        assert pass_tables <= set(inspect(engine).get_table_names())
     finally:
         engine.dispose()
         settings.database_url = vorher

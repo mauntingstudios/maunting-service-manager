@@ -73,6 +73,7 @@ describe('GeneralTab', () => {
       'notes_enabled',
       'vault_enabled',
       'social_enabled',
+      'passes_enabled',
       'cloudflare_enabled',
       'seasonal_enabled',
       'season_birthday_mode',
@@ -149,6 +150,22 @@ describe('GeneralTab', () => {
       const aufrufe = vi.mocked(api).mock.calls
       const body = JSON.parse(String(aufrufe[aufrufe.length - 1][1]?.body))
       expect(body.social_enabled).toBe(vorher !== 'true')
+    })
+  })
+
+  it('speichert den umgelegten Pass-Modul-Schalter', async () => {
+    render(<GeneralTab />)
+
+    const schalter = await screen.findByRole('switch', { name: i18n.t('settings.passesEnabled') })
+    expect(schalter).toHaveAttribute('aria-checked', 'true')
+
+    fireEvent.click(schalter)
+    fireEvent.click(screen.getByRole('button', { name: /Speichern/i }))
+
+    await waitFor(() => {
+      const aufrufe = vi.mocked(api).mock.calls
+      const body = JSON.parse(String(aufrufe[aufrufe.length - 1][1]?.body))
+      expect(body.passes_enabled).toBe(false)
     })
   })
 

@@ -9,6 +9,7 @@ import {
 export interface PublicBrandingSettings {
   name: string
   custom_name: string
+  default_pass_name?: string
   tagline: string
   ai_name: string
   logo_mode: 'default' | 'custom'
@@ -45,6 +46,8 @@ export interface PublicSettings {
   docs_enabled: boolean
   vault_enabled: boolean
   social_enabled: boolean
+  passes_enabled: boolean
+  default_pass_name: string
   shop_enabled: boolean
   external_shop_url: string
   seasonal: SeasonalSettings
@@ -63,6 +66,8 @@ export const DEFAULT_PUBLIC_SETTINGS: PublicSettings = {
   docs_enabled: true,
   vault_enabled: true,
   social_enabled: true,
+  passes_enabled: true,
+  default_pass_name: 'Maunting Pass',
   shop_enabled: false,
   external_shop_url: '',
   seasonal: DEFAULT_SEASONAL_SETTINGS,
@@ -196,6 +201,14 @@ function loadCachedSettings(): PublicSettings {
           typeof parsed.social_enabled === 'boolean'
             ? parsed.social_enabled
             : DEFAULT_PUBLIC_SETTINGS.social_enabled,
+        passes_enabled:
+          typeof parsed.passes_enabled === 'boolean'
+            ? parsed.passes_enabled
+            : DEFAULT_PUBLIC_SETTINGS.passes_enabled,
+        default_pass_name:
+          typeof parsed.default_pass_name === 'string' && parsed.default_pass_name.trim()
+            ? parsed.default_pass_name.trim()
+            : DEFAULT_PUBLIC_SETTINGS.default_pass_name,
         shop_enabled:
           typeof parsed.shop_enabled === 'boolean'
             ? parsed.shop_enabled
@@ -289,6 +302,14 @@ export const usePublicSettingsStore = create<PublicSettingsState>((set, get) => 
             typeof remote.social_enabled === 'boolean'
               ? remote.social_enabled
               : get().social_enabled,
+          passes_enabled:
+            typeof remote.passes_enabled === 'boolean'
+              ? remote.passes_enabled
+              : get().passes_enabled,
+          default_pass_name:
+            typeof remote.default_pass_name === 'string' && remote.default_pass_name.trim()
+              ? remote.default_pass_name.trim()
+              : get().default_pass_name,
           shop_enabled:
             typeof remote.shop_enabled === 'boolean'
               ? remote.shop_enabled
@@ -337,6 +358,11 @@ export const usePublicSettingsStore = create<PublicSettingsState>((set, get) => 
         docs_enabled: partial.docs_enabled ?? get().docs_enabled,
         vault_enabled: partial.vault_enabled ?? get().vault_enabled,
         social_enabled: partial.social_enabled ?? get().social_enabled,
+        passes_enabled: partial.passes_enabled ?? get().passes_enabled,
+        default_pass_name:
+          typeof partial.default_pass_name === 'string' && partial.default_pass_name.trim()
+            ? partial.default_pass_name.trim()
+            : get().default_pass_name,
         shop_enabled: partial.shop_enabled ?? get().shop_enabled,
         external_shop_url:
           partial.external_shop_url !== undefined

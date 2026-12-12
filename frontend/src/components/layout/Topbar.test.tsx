@@ -211,4 +211,25 @@ describe('Topbar', () => {
     expect(within(chatKnopf).getByText(i18n.t('messenger.betaBadge'))).toBeInTheDocument()
     expect(within(docsKnopf).getByText(i18n.t('docs.betaBadge'))).toBeInTheDocument()
   })
+
+  it('zeigt Pässe im Profilmenü bei passes_enabled und blendet es bei passes_enabled: false aus', () => {
+    usePublicSettingsStore.setState({
+      ...DEFAULT_PUBLIC_SETTINGS,
+      passes_enabled: true,
+      default_pass_name: 'Maunting Pass',
+    })
+    const { unmount } = zeige('/servers')
+
+    fireEvent.click(screen.getByRole('button', { name: /benutzermenü|user menu/i }))
+    expect(screen.getByRole('menuitem', { name: 'Maunting Pass' })).toBeInTheDocument()
+    unmount()
+
+    usePublicSettingsStore.setState({
+      ...DEFAULT_PUBLIC_SETTINGS,
+      passes_enabled: false,
+    })
+    zeige('/servers')
+    fireEvent.click(screen.getByRole('button', { name: /benutzermenü|user menu/i }))
+    expect(screen.queryByRole('menuitem', { name: 'Maunting Pass' })).toBeNull()
+  })
 })

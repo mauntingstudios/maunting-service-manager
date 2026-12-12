@@ -15,6 +15,7 @@ import { SanitizedApiError } from '@/api/client'
 import type { PublicProfileResponse } from '@/api/social'
 import i18n from '@/i18n'
 import { useAuthStore } from '@/stores/authStore'
+import { DEFAULT_PUBLIC_SETTINGS, usePublicSettingsStore } from '@/stores/publicSettingsStore'
 import { Benutzerprofil } from './Benutzerprofil'
 
 const { antwort, initiateCall } = vi.hoisted(() => ({
@@ -87,6 +88,7 @@ beforeEach(() => {
   antwort.profil = profil()
   antwort.fehler = null
   initiateCall.mockClear()
+  usePublicSettingsStore.setState({ ...DEFAULT_PUBLIC_SETTINGS, passes_enabled: true })
   useAuthStore.setState({ user: { id: 1, username: 'ich' } as never })
 })
 
@@ -222,5 +224,54 @@ describe('Benutzerprofil', () => {
     expect(screen.queryByText('Im Feierabend')).not.toBeInTheDocument()
     expect(screen.queryByText(i18n.t('social.profile.activityTitle'))).not.toBeInTheDocument()
     expect(screen.queryByText(i18n.t('social.profile.achievementsTitle'))).not.toBeInTheDocument()
+  })
+
+  it('zeigt Konto-Level im Profilkopf und Pass- & Season-Karte bei aktivem Modul und gelieferter pass_summary', async () => {
+    antwort.profil = profil({
+      account_level: { account_level: 7, earned_points: 620, current_level_points: 20, next_level_points: 100 },
+      pass_summary: {
+        member_since_season: 'Season 1',
+        completed_passes_count: 2,
+        active_passes_count: 1,
+        earned_rewards_count: 9,
+        badges: [
+          {
+            reward_id: 1,
+            reward_label: 'Saison-Pionier',
+            season_name: 'Season 1',
+            pass_title: 'Season 1 Pass',
+            badge_key: 'pioneer',
+            granted_at: '2026-12-01T00:00:00Z',
+          },
+        ],
+      },
+    })
+    zeige()
+    expect(await screen.findByText(i18n.t('social.profile.levelBadge', { level: 7 }))).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: i18n.t('social.profile.passesTitle') })).toBeInTheDocument()
+    expect(screen.getByText(i18n.t('social.profile.passesSinceSeason', { season: 'Season 1' }))).toBeInTheDocument()
+    expect(screen.getByText('Saison-Pionier')).toBeInTheDocument()
+  })
+
+  it('verbirgt Pass- & Season-Karte bei null pass_summary oder deaktiviertem Pass-Modul (Negativtest)', async () => {
+    antwort.profil = profil({ pass_summary: null })
+    const { unmount } = zeige()
+    await screen.findByRole('heading', { name: 'mara' })
+    expect(screen.queryByRole('heading', { name: i18n.t('social.profile.passesTitle') })).not.toBeInTheDocument()
+    unmount()
+
+    usePublicSettingsStore.setState({ ...DEFAULT_PUBLIC_SETTINGS, passes_enabled: false })
+    antwort.profil = profil({
+      pass_summary: {
+        member_since_season: 'Season 1',
+        completed_passes_count: 1,
+        active_passes_count: 0,
+        earned_rewards_count: 3,
+        badges: [],
+      },
+    })
+    zeige()
+    await screen.findByRole('heading', { name: 'mara' })
+    expect(screen.queryByRole('heading', { name: i18n.t('social.profile.passesTitle') })).not.toBeInTheDocument()
   })
 })

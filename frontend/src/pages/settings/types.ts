@@ -56,6 +56,8 @@ export interface PanelSettings {
   docs_enabled: boolean
   vault_enabled: boolean
   social_enabled: boolean
+  passes_enabled: boolean
+  default_pass_name: string
   /** Nativer Shop: oeffentliche Storefront unter `/`; aus = `/` fuehrt ins Panel. */
   shop_enabled: boolean
   external_shop_url: string
@@ -148,6 +150,8 @@ export const EMPTY_PANEL_SETTINGS: PanelSettings = {
   docs_enabled: true,
   vault_enabled: true,
   social_enabled: true,
+  passes_enabled: true,
+  default_pass_name: 'Maunting Pass',
   shop_enabled: false,
   external_shop_url: '',
   seasonal_enabled: DEFAULT_SEASONAL_SETTINGS.enabled,

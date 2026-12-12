@@ -38,6 +38,8 @@ export function usePanelNavigation(dashboardPath = '/'): { items: NavigationItem
   const canUseNotes = useHasPermission('notes.use')
   const canUseMessenger = useHasPermission('messenger.use')
   const canUseDocs = useHasPermission('docs.use')
+  const canUsePasses = useHasPermission('passes.use')
+  const canManagePasses = useHasPermission('passes.manage')
   const canCreateTeams = useHasPermission('teams.create')
   const canManageBlueprints = useHasPermission('blueprints.manage')
   const canCreateServers = useHasPermission('servers.create')
@@ -66,6 +68,7 @@ export function usePanelNavigation(dashboardPath = '/'): { items: NavigationItem
       calendar: t('nav.calendar'),
       notes: t('nav.notes'),
       documents: t('nav.documents'),
+      passes: t('nav.passes'),
       chat: t('nav.chat'),
       servers: t('nav.servers'),
       users: t('nav.users'),
@@ -102,6 +105,8 @@ export function usePanelNavigation(dashboardPath = '/'): { items: NavigationItem
       canUseDocs,
       socialEnabled: publicSettings.social_enabled,
       canUseMessenger,
+      passesEnabled: publicSettings.passes_enabled,
+      canUsePasses: canUsePasses || canManagePasses,
       canViewOperatorDocs,
       dashboardPath,
       isOnline,

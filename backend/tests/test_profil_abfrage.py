@@ -205,6 +205,7 @@ def test_patch_privacy_rueckwaertskompatibel_und_teilweise(
         "social_show_info": True,
         "social_show_activity": True,
         "social_show_achievements": True,
+        "social_show_passes": True,
     }
 
     # 2. Teilupdate nur fuer bereichsbezogene Schalter
@@ -221,6 +222,7 @@ def test_patch_privacy_rueckwaertskompatibel_und_teilweise(
         "social_show_info": False,
         "social_show_activity": False,
         "social_show_achievements": True,
+        "social_show_passes": True,
     }
     db.refresh(owner_user)
     assert owner_user.social_privacy == "public"

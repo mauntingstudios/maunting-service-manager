@@ -31,7 +31,7 @@ from schemas.panel_settings import (
 from models import User
 from services import audit_service, branding_service, vault_blob_service
 from services.media_gallery_service import build_webp_response
-from services.panel_settings_service import PanelSettingsService, docs_enabled
+from services.panel_settings_service import PanelSettingsService, docs_enabled, passes_enabled
 from services.rate_limit_settings import (
     KEY_AUTH as RATE_LIMIT_AUTH_KEY,
     KEY_GLOBAL as RATE_LIMIT_GLOBAL_KEY,
@@ -246,6 +246,8 @@ def get_settings(db: Session = Depends(get_db), _=Depends(require_global("panel.
         "docs_enabled": docs_enabled(),
         "vault_enabled": all_db.get("vault_enabled", "true") != "false",
         "social_enabled": all_db.get("social_enabled", "true") != "false",
+        "passes_enabled": passes_enabled(),
+        "default_pass_name": branding_service.get_default_pass_name(all_db),
         "shop_enabled": all_db.get("shop_enabled", "false") == "true",
         "external_shop_url": all_db.get("external_shop_url", ""),
         **_seasonal_settings(all_db),
@@ -294,6 +296,8 @@ def get_public_settings() -> dict:
         "docs_enabled": docs_enabled(),
         "vault_enabled": all_db.get("vault_enabled", "true") != "false",
         "social_enabled": all_db.get("social_enabled", "true") != "false",
+        "passes_enabled": passes_enabled(),
+        "default_pass_name": branding_service.get_default_pass_name(all_db),
         "shop_enabled": all_db.get("shop_enabled", "false") == "true",
         "external_shop_url": all_db.get("external_shop_url", ""),
         # Die Clients werten das Fenster in ihrer eigenen Ortszeit aus. Sie
@@ -425,6 +429,7 @@ def _save_panel_settings_batch(
                 "docs_enabled",
                 "vault_enabled",
                 "social_enabled",
+                "passes_enabled",
                 "shop_enabled",
                 "seasonal_enabled",
                 "desktop_app_download_enabled",
@@ -544,6 +549,7 @@ def _save_panel_settings_batch(
 
 
 @router.post("", status_code=200)
+@router.patch("", status_code=200)
 async def update_settings(
     req: PanelSettingsUpdate,
     user: User = Depends(require_global("panel.settings.write")),

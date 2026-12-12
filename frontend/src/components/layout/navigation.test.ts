@@ -18,6 +18,7 @@ const labels = {
   docs: 'Docs',
   ai: 'AI',
   teams: 'Teams',
+  passes: 'Passes',
 }
 
 describe('buildNavigation', () => {
@@ -332,5 +333,26 @@ describe('buildNavigation', () => {
 
     const disabledItems = buildNavigation(labels, { ...access, socialEnabled: false })
     expect(disabledItems.some((i) => i.to === '/chat')).toBe(false)
+  })
+
+  it('zeigt /passes nur wenn online, passesEnabled und Recht vorhanden sind', () => {
+    const base = {
+      owner: false,
+      canManageUsers: false,
+      canManageRoles: false,
+      canViewAudit: false,
+      canViewSettings: false,
+      canManagePanelBackups: false,
+      canReadPanelDatabase: false,
+      canViewNodes: false,
+      canUseAi: false,
+      canUseSkills: false,
+      passesEnabled: true,
+      canUsePasses: true,
+    }
+    expect(buildNavigation(labels, base).some((i) => i.to === '/passes')).toBe(true)
+    expect(buildNavigation(labels, { ...base, passesEnabled: false }).some((i) => i.to === '/passes')).toBe(false)
+    expect(buildNavigation(labels, { ...base, canUsePasses: false }).some((i) => i.to === '/passes')).toBe(false)
+    expect(buildNavigation(labels, { ...base, isOnline: false }).some((i) => i.to === '/passes')).toBe(false)
   })
 })
