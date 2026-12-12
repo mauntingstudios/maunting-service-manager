@@ -150,9 +150,12 @@ def record_activity_ping(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> dict:
-    return AchievementService.record_activity_time(
-        db, user.id, category=req.category, seconds=req.seconds
-    )
+    try:
+        return AchievementService.record_activity_time(
+            db, user.id, category=req.category, seconds=req.seconds
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.patch("/privacy", dependencies=[Depends(_check_social_enabled), Depends(verify_csrf)])
@@ -215,7 +218,10 @@ def claim_own_achievement(
     """
     if req.achievement_id not in SELBST_GEMELDET:
         raise HTTPException(status_code=400, detail="Diese Errungenschaft lässt sich nicht selbst melden")
-    return {"unlocked": AchievementService.unlock_achievement(db, user.id, req.achievement_id)}
+    try:
+        return {"unlocked": AchievementService.claim_self_reported(db, user.id, req.achievement_id)}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.get("/stats", response_model=UserStatsResponse, dependencies=[Depends(_check_social_enabled)])

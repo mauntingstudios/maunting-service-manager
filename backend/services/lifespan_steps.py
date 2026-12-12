@@ -581,6 +581,7 @@ def recover_scheduler_and_cleanup_expired() -> None:
     _run_startup_cleanup("OAuth-LoginChallenge-Cleanup", "services.login_challenge_service", "cleanup_expired")
     _run_startup_cleanup("KI-Freigaben-Cleanup", "services.ai_approval_service", "abgelaufene_aufraeumen")
     _run_startup_cleanup("E2EE-Nachrichten-Cleanup", "services.social.messages_service", "cleanup_expired")
+    _run_startup_cleanup("Konto-XP-Integritaet", "services.achievement_service", "reconcile_account_xp_integrity")
 
 
 def _run_startup_cleanup(label: str, module_path: str, fn_name: str) -> None:

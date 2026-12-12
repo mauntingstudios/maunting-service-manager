@@ -521,7 +521,10 @@ def get_passes_overview(
         .all()
     )
     stats = AchievementService.get_user_stats(db, user.id, fuer_fremde=False, pruefen=True)
-    account_level = berechne_konto_level(int(stats.get("earned_points", 0)))
+    account_level = berechne_konto_level(
+        int(stats.get("earned_points", 0)),
+        active_seconds=int(stats.get("active_time_seconds", 0)),
+    )
     now = _now()
     return {
         "default_pass_name": branding_service.get_default_pass_name(),
@@ -604,7 +607,10 @@ def get_user_collection(db: Session, user: User) -> dict[str, Any]:
             total_ai_mb += _parse_int_field(r.reward_value, "amount_mb", "mb", "value")
 
     stats = AchievementService.get_user_stats(db, user.id, fuer_fremde=False, pruefen=True)
-    account_level = berechne_konto_level(int(stats.get("earned_points", 0)))
+    account_level = berechne_konto_level(
+        int(stats.get("earned_points", 0)),
+        active_seconds=int(stats.get("active_time_seconds", 0)),
+    )
 
     return {
         "member_since_season": member_since_season,

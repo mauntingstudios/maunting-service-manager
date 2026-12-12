@@ -57,6 +57,36 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def _utc(dt: datetime) -> datetime:
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+
+
+ACTIVITY_CATEGORIES = frozenset({"general", "ai_chat", "server_admin", "command_exec"})
+MAX_ACTIVITY_PING_SECONDS = 300
+MAX_DAILY_ACTIVITY_SECONDS = 14 * 3600
+ACTIVITY_XP_PER_MINUTE = 2
+BASE_LEVEL_STEP_XP = 200
+LEVEL_STEP_INCREMENT_XP = 10
+
+_STREAK_MIN_AGE_DAYS: dict[str, int] = {
+    "social_streak_10": 10,
+    "social_streak_100": 100,
+    "social_streak_1000": 1000,
+    "social_streak_10000": 10000,
+}
+
+_HOUR_MILESTONES: tuple[tuple[int, str], ...] = (
+    (1, "activity_hour_1"),
+    (5, "activity_hour_5"),
+    (10, "activity_hour_10"),
+    (25, "activity_hour_25"),
+    (50, "activity_hour_50"),
+    (100, "activity_hour_100"),
+    (250, "activity_hour_250"),
+    (500, "activity_hour_500"),
+)
+
+
 ACHIEVEMENTS_CATALOG: list[dict[str, Any]] = [
     # =========================================================================
     # 1. STARTER & KONTO
@@ -889,17 +919,36 @@ SELBST_GEMELDET = frozenset(
 )
 
 
-def berechne_konto_level(earned_points: int) -> dict[str, int]:
-    """Berechnet das dauerhafte Konto-Level rein aus den verdienten Errungenschaftspunkten."""
-    punkte = max(0, int(earned_points or 0))
-    punkte_je_stufe = 100
-    stufe = 1 + (punkte // punkte_je_stufe)
-    aktuell = punkte % punkte_je_stufe
+def xp_fuer_level_aufstieg(stufe: int) -> int:
+    """XP-Bedarf für den Übergang von ``stufe`` nach ``stufe + 1`` (progressiv)."""
+    eff = max(1, int(stufe))
+    return BASE_LEVEL_STEP_XP + LEVEL_STEP_INCREMENT_XP * (eff - 1)
+
+
+def berechne_konto_level(
+    earned_points: int, *, active_seconds: int = 0
+) -> dict[str, int]:
+    """Berechnet das dauerhafte Konto-Level aus Errungenschafts- und Aktivitäts-XP.
+
+    Progressive Kurve: Stufe L → L+1 benötigt ``200 + 10 * (L - 1)`` XP.
+    Damit erfordert Level 100 rund 68.310 XP (über 500 echte aktive
+    Plattformstunden zuzüglich Errungenschaften) und ist nicht in Tagen erreichbar.
+    """
+    ach_xp = max(0, int(earned_points or 0))
+    time_xp = (max(0, int(active_seconds or 0)) // 60) * ACTIVITY_XP_PER_MINUTE
+    gesamt_xp = ach_xp + time_xp
+    stufe = 1
+    rest = gesamt_xp
+    schritt = xp_fuer_level_aufstieg(stufe)
+    while rest >= schritt:
+        rest -= schritt
+        stufe += 1
+        schritt = xp_fuer_level_aufstieg(stufe)
     return {
         "account_level": stufe,
-        "earned_points": punkte,
-        "current_level_points": aktuell,
-        "next_level_points": punkte_je_stufe,
+        "earned_points": gesamt_xp,
+        "current_level_points": rest,
+        "next_level_points": schritt,
     }
 
 
@@ -1142,64 +1191,238 @@ class AchievementService:
             return False
 
     @classmethod
+    def claim_self_reported(
+        cls,
+        db: Session,
+        user_id: int,
+        achievement_id: str,
+        *,
+        now: datetime | None = None,
+    ) -> bool:
+        """Schaltet ein vom Client gemeldetes Abzeichen nach Plausibilitätsprüfung frei."""
+        if achievement_id not in SELBST_GEMELDET:
+            raise ValueError("Diese Errungenschaft lässt sich nicht selbst melden")
+        jetzt = _utc(now or _now())
+        min_days = _STREAK_MIN_AGE_DAYS.get(achievement_id)
+        if min_days is not None:
+            user = db.query(User).filter_by(id=user_id).first()
+            if user is None or user.created_at is None:
+                raise ValueError("Kontoalter konnte nicht geprüft werden")
+            age_seconds = max(0.0, (jetzt - _utc(user.created_at)).total_seconds())
+            if age_seconds < min_days * 86400:
+                raise ValueError(
+                    f"Dieses Abzeichen erfordert mindestens {min_days} Tage Kontoalter"
+                )
+        return cls.unlock_achievement(db, user_id, achievement_id)
+
+    @classmethod
     def record_activity_time(
-        cls, db: Session, user_id: int, category: str, seconds: int, commit: bool = True
+        cls,
+        db: Session,
+        user_id: int,
+        category: str,
+        seconds: int,
+        commit: bool = True,
+        *,
+        now: datetime | None = None,
     ) -> dict[str, Any]:
-        """Erfasst aktive Interaktionszeit („Spielzeit“) und prüft Zeit-Meilensteine."""
-        seconds = max(1, min(seconds, 3600))
-        cat = category.strip()[:32] or "general"
-
-        record = (
-            db.query(UserActivityTime)
-            .filter_by(user_id=user_id, category=cat)
-            .first()
-        )
-        if not record:
-            record = UserActivityTime(
-                user_id=user_id,
-                category=cat,
-                seconds=seconds,
-                last_active_at=_now(),
+        """Erfasst aktive Interaktionszeit mit Wanduhr-, Tages- und Kontoalter-Deckel."""
+        if isinstance(seconds, bool) or not isinstance(seconds, int):
+            raise ValueError("Ungültige Aktivitätszeit")
+        if seconds < 1 or seconds > MAX_ACTIVITY_PING_SECONDS:
+            raise ValueError(
+                f"Aktivitätszeit muss zwischen 1 und {MAX_ACTIVITY_PING_SECONDS} Sekunden liegen"
             )
-            db.add(record)
-        else:
-            record.seconds += seconds
-            record.last_active_at = _now()
+        cat = (category or "").strip()
+        if cat not in ACTIVITY_CATEGORIES:
+            raise ValueError("Ungültige Aktivitätskategorie")
 
-        if commit:
-            db.commit()
+        jetzt = _utc(now or _now())
+        heute = jetzt.date()
 
-        # Prüfe Stundenmeilensteine über alle Kategorien
-        total_seconds = (
-            db.query(func.sum(UserActivityTime.seconds))
+        user = db.query(User).filter_by(id=user_id).first()
+        if user is None:
+            raise ValueError("Benutzer nicht gefunden")
+
+        user_rows = (
+            db.query(UserActivityTime)
             .filter(UserActivityTime.user_id == user_id)
-            .scalar()
-            or 0
+            .order_by(UserActivityTime.id.asc())
+            .with_for_update()
+            .all()
         )
+
+        # 1. Globale Wanduhr-Grenze über alle Kategorien (verhindert Multi-Tab/Multi-Kategorie-Flooding)
+        latest_at = max(
+            (_utc(r.last_active_at) for r in user_rows if r.last_active_at is not None),
+            default=None,
+        )
+        if latest_at is not None:
+            elapsed = max(0, int((jetzt - latest_at).total_seconds()))
+            allowed = min(seconds, elapsed)
+        else:
+            allowed = seconds
+
+        # 2. Physische Kontoalter-Grenze (ein Konto kann nie länger aktiv sein als es existiert)
+        current_total = sum(int(r.seconds or 0) for r in user_rows)
+        if user.created_at is not None:
+            age_seconds = max(0, int((jetzt - _utc(user.created_at)).total_seconds()))
+            allowed = min(allowed, max(0, age_seconds - current_total))
+
+        # 3. Tageslimit über alle Kategorien (max. 14h pro UTC-Tag)
+        used_today = sum(
+            int(r.daily_seconds or 0)
+            for r in user_rows
+            if r.daily_date == heute
+        )
+        allowed = min(allowed, max(0, MAX_DAILY_ACTIVITY_SECONDS - used_today))
+
+        record = next((r for r in user_rows if r.category == cat), None)
+        if allowed > 0:
+            if record is None:
+                record = UserActivityTime(
+                    user_id=user_id,
+                    category=cat,
+                    seconds=allowed,
+                    daily_date=heute,
+                    daily_seconds=allowed,
+                    last_active_at=jetzt,
+                )
+                db.add(record)
+                user_rows.append(record)
+            else:
+                record.seconds = int(record.seconds or 0) + allowed
+                if record.daily_date != heute:
+                    record.daily_date = heute
+                    record.daily_seconds = allowed
+                else:
+                    record.daily_seconds = int(record.daily_seconds or 0) + allowed
+                record.last_active_at = jetzt
+
+            if commit:
+                db.commit()
+            else:
+                db.flush()
+
+        total_seconds = sum(int(r.seconds or 0) for r in user_rows)
         total_hours = total_seconds / 3600.0
 
-        if total_hours >= 1.0:
-            cls.unlock_achievement(db, user_id, "activity_hour_1", commit=commit)
-        if total_hours >= 5.0:
-            cls.unlock_achievement(db, user_id, "activity_hour_5", commit=commit)
-        if total_hours >= 10.0:
-            cls.unlock_achievement(db, user_id, "activity_hour_10", commit=commit)
-        if total_hours >= 25.0:
-            cls.unlock_achievement(db, user_id, "activity_hour_25", commit=commit)
-        if total_hours >= 50.0:
-            cls.unlock_achievement(db, user_id, "activity_hour_50", commit=commit)
-        if total_hours >= 100.0:
-            cls.unlock_achievement(db, user_id, "activity_hour_100", commit=commit)
-        if total_hours >= 250.0:
-            cls.unlock_achievement(db, user_id, "activity_hour_250", commit=commit)
-        if total_hours >= 500.0:
-            cls.unlock_achievement(db, user_id, "activity_hour_500", commit=commit)
+        for req_hours, ach_id in _HOUR_MILESTONES:
+            if total_hours >= float(req_hours):
+                cls.unlock_achievement(db, user_id, ach_id, commit=commit)
 
         return {
             "category": cat,
-            "category_seconds": record.seconds,
+            "credited_seconds": allowed,
+            "category_seconds": int(record.seconds) if record is not None else 0,
             "total_seconds": total_seconds,
             "total_hours": round(total_hours, 2),
+        }
+
+    @classmethod
+    def reconcile_account_xp_integrity(
+        cls,
+        db: Session,
+        *,
+        now: datetime | None = None,
+        commit: bool = True,
+    ) -> dict[str, int]:
+        """Korrigiert unplausible Altbestände bei Nutzungszeit und Streak-Abzeichen."""
+        jetzt = _utc(now or _now())
+        users_clamped = 0
+        achievements_revoked = 0
+
+        # 1. Zeitreihen gegen physisches Kontoalter deckeln
+        rows = (
+            db.query(UserActivityTime)
+            .order_by(UserActivityTime.user_id.asc(), UserActivityTime.id.asc())
+            .all()
+        )
+        by_user: dict[int, list[UserActivityTime]] = {}
+        for row in rows:
+            by_user.setdefault(row.user_id, []).append(row)
+
+        user_ids = set(by_user.keys()) | {
+            uid
+            for (uid,) in db.query(UserAchievement.user_id)
+            .filter(UserAchievement.achievement_id.in_(tuple(_STREAK_MIN_AGE_DAYS.keys())))
+            .distinct()
+            .all()
+        }
+        users_map = {
+            u.id: u
+            for u in (
+                db.query(User).filter(User.id.in_(user_ids)).all() if user_ids else []
+            )
+        }
+
+        for uid, u_rows in by_user.items():
+            user = users_map.get(uid)
+            if user is None or user.created_at is None:
+                continue
+            age_seconds = max(0, int((jetzt - _utc(user.created_at)).total_seconds()))
+            total = sum(int(r.seconds or 0) for r in u_rows)
+            if total > age_seconds:
+                users_clamped += 1
+                ratio = age_seconds / total if total > 0 else 0.0
+                assigned = 0
+                for idx, r in enumerate(u_rows):
+                    if idx == len(u_rows) - 1:
+                        r.seconds = max(0, age_seconds - assigned)
+                    else:
+                        new_sec = max(0, int((r.seconds or 0) * ratio))
+                        r.seconds = new_sec
+                        assigned += new_sec
+                    if r.daily_seconds > r.seconds:
+                        r.daily_seconds = r.seconds
+                total = sum(int(r.seconds or 0) for r in u_rows)
+
+            invalid_hours = [
+                ach_id
+                for req_h, ach_id in _HOUR_MILESTONES
+                if (total / 3600.0) < float(req_h)
+            ]
+            if invalid_hours:
+                deleted = (
+                    db.query(UserAchievement)
+                    .filter(
+                        UserAchievement.user_id == uid,
+                        UserAchievement.achievement_id.in_(invalid_hours),
+                    )
+                    .delete(synchronize_session=False)
+                )
+                achievements_revoked += int(deleted or 0)
+
+        # 2. Unmögliche Streak-Abzeichen auf zu jungen Konten bereinigen
+        streak_rows = (
+            db.query(UserAchievement)
+            .filter(UserAchievement.achievement_id.in_(tuple(_STREAK_MIN_AGE_DAYS.keys())))
+            .all()
+        )
+        for sr in streak_rows:
+            user = users_map.get(sr.user_id)
+            if user is None or user.created_at is None:
+                continue
+            min_days = _STREAK_MIN_AGE_DAYS.get(sr.achievement_id, 0)
+            age_sec = max(0.0, (jetzt - _utc(user.created_at)).total_seconds())
+            if age_sec < min_days * 86400:
+                db.delete(sr)
+                achievements_revoked += 1
+
+        if (users_clamped or achievements_revoked) and commit:
+            db.commit()
+        elif users_clamped or achievements_revoked:
+            db.flush()
+
+        if users_clamped or achievements_revoked:
+            logger.info(
+                "Konto-XP-Integrität korrigiert: %d Konten gedeckelt, %d unplausible Abzeichen entfernt",
+                users_clamped,
+                achievements_revoked,
+            )
+        return {
+            "users_clamped": users_clamped,
+            "achievements_revoked": achievements_revoked,
         }
 
     @classmethod
@@ -1233,3 +1456,8 @@ class AchievementService:
         except Exception:
             db.rollback()
             logger.warning("Errungenschaften konnten nicht gespeichert werden", exc_info=True)
+
+
+def reconcile_account_xp_integrity(db: Session) -> dict[str, int]:
+    """Startup-Einstiegspunkt zur Bereinigung unplausibler Konto-XP-Altbestände."""
+    return AchievementService.reconcile_account_xp_integrity(db)

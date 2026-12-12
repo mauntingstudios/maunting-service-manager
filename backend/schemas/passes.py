@@ -37,7 +37,7 @@ class AccountLevelResponse(BaseModel):
     account_level: int = 1
     earned_points: int = 0
     current_level_points: int = 0
-    next_level_points: int = 100
+    next_level_points: int = 200
 
 
 class PassBadgeItem(BaseModel):

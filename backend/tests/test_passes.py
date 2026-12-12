@@ -260,27 +260,41 @@ def test_berechne_konto_level_grenzfaelle():
         "account_level": 1,
         "earned_points": 0,
         "current_level_points": 0,
-        "next_level_points": 100,
+        "next_level_points": 200,
     }
     assert berechne_konto_level(0)["account_level"] == 1
-    assert berechne_konto_level(99) == {
+    assert berechne_konto_level(199) == {
         "account_level": 1,
-        "earned_points": 99,
-        "current_level_points": 99,
-        "next_level_points": 100,
+        "earned_points": 199,
+        "current_level_points": 199,
+        "next_level_points": 200,
     }
-    assert berechne_konto_level(100) == {
+    assert berechne_konto_level(200) == {
         "account_level": 2,
-        "earned_points": 100,
+        "earned_points": 200,
         "current_level_points": 0,
-        "next_level_points": 100,
+        "next_level_points": 210,
     }
-    assert berechne_konto_level(250) == {
+    assert berechne_konto_level(410) == {
         "account_level": 3,
-        "earned_points": 250,
-        "current_level_points": 50,
-        "next_level_points": 100,
+        "earned_points": 410,
+        "current_level_points": 0,
+        "next_level_points": 220,
     }
+    # 2.400 Errungenschafts-XP ohne aktive Stunden landen realistisch auf Level 10 (nicht 25)
+    alt = berechne_konto_level(2400)
+    assert alt == {
+        "account_level": 10,
+        "earned_points": 2400,
+        "current_level_points": 240,
+        "next_level_points": 290,
+    }
+    # 1 Woche 24/7 (168h) darf niemals Level 100 erreichen
+    eine_woche = berechne_konto_level(2740, active_seconds=168 * 3600)
+    assert eine_woche["account_level"] < 55
+    # Erst ueber 500 echte aktive Stunden + alle Errungenschaften erreichen Level 100
+    langzeit = berechne_konto_level(4140, active_seconds=535 * 3600)
+    assert langzeit["account_level"] == 100
 
 
 def test_social_profile_account_level_and_pass_privacy_fail_closed(
@@ -346,6 +360,24 @@ def test_social_profile_account_level_and_pass_privacy_fail_closed(
     ).json()
     assert self_still["account_level"] is not None
     assert self_still["pass_summary"] is not None
+
+
+def test_social_profile_activity_xp_respects_privacy(db: Session, owner_user: User):
+    from models import UserActivityTime
+
+    target, _ = _make_user(
+        db, perms=("passes.use", "messenger.use"), social_privacy="public"
+    )
+    target.social_show_achievements = True
+    target.social_show_activity = False
+    db.add(UserAchievement(user_id=target.id, achievement_id="server_architect"))
+    db.add(UserActivityTime(user_id=target.id, category="general", seconds=3600))
+    db.commit()
+
+    self_prof = SocialService.get_profile(db, target.id, target)
+    foreign = SocialService.get_profile(db, owner_user.id, target)
+    # Inhaber sieht 1h Aktivitäts-XP (+120 XP), Fremder ohne show_activity nicht
+    assert self_prof["account_level"]["earned_points"] - foreign["account_level"]["earned_points"] == 120
 
 
 # ── 3. Additive Vault- & AI-Quoten ───────────────────────────────────────────

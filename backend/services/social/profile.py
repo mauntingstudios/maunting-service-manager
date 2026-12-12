@@ -335,20 +335,21 @@ class ProfilMixin:
         account_level = None
         pass_summary = None
         if mit_erfolgen:
-            if show_achievements:
-                achievements = AchievementService.get_user_achievements(
-                    db, target_user.id, fuer_fremde=not is_self, pruefen=True
-                )
-                earned_pts = sum(a["points"] for a in achievements if a["unlocked"])
-                account_level = berechne_konto_level(earned_pts)
             if show_activity:
                 stats = AchievementService.get_user_stats(
                     db,
                     target_user.id,
                     fuer_fremde=not is_self,
                     mit_erfolgen=show_achievements,
-                    pruefen=not show_achievements,
+                    pruefen=True,
                 )
+            if show_achievements:
+                achievements = AchievementService.get_user_achievements(
+                    db, target_user.id, fuer_fremde=not is_self, pruefen=not show_activity
+                )
+                earned_pts = sum(a["points"] for a in achievements if a["unlocked"])
+                active_secs = int(stats.get("active_time_seconds", 0)) if stats else 0
+                account_level = berechne_konto_level(earned_pts, active_seconds=active_secs)
             if passes_enabled() and show_passes:
                 from services import pass_service
 

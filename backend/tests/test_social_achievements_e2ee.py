@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import base64
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import pytest
 from sqlalchemy.orm import Session
 from fastapi import HTTPException
@@ -56,14 +56,27 @@ def test_achievement_catalog_and_dynamic_rarity(db: Session, owner_user: User):
 
 
 def test_activity_time_tracking_and_auto_unlock(db: Session, owner_user: User):
-    """Prüft die aktive Nutzungszeiterfassung und das automatische Freischalten bei Meilensteinen."""
-    # 1800 Sekunden Allgemein
-    res1 = AchievementService.record_activity_time(db, owner_user.id, "general", 1800)
+    """Prüft die aktive Nutzungszeiterfassung und das automatische Freischalten über realistische Takte."""
+    basis = datetime(2026, 1, 1, 12, 0, tzinfo=timezone.utc)
+    owner_user.created_at = basis - timedelta(hours=3)
+    db.commit()
+
+    jetzt = basis
+    # 6 x 300s (1800s) Allgemein mit jeweils 5 Minuten Wanduhr-Abstand
+    for _ in range(6):
+        res1 = AchievementService.record_activity_time(
+            db, owner_user.id, "general", 300, now=jetzt
+        )
+        jetzt += timedelta(seconds=300)
     assert res1["total_seconds"] == 1800
 
-    # Weitere 1850 Sekunden KI-Chat -> über 1 Stunde (3650 Sekunden)
-    res2 = AchievementService.record_activity_time(db, owner_user.id, "ai_chat", 1850)
-    assert res2["total_seconds"] == 3650
+    # Weitere 7 x 300s (2100s) KI-Chat -> 3900s (> 1 Stunde)
+    for _ in range(7):
+        res2 = AchievementService.record_activity_time(
+            db, owner_user.id, "ai_chat", 300, now=jetzt
+        )
+        jetzt += timedelta(seconds=300)
+    assert res2["total_seconds"] == 3900
     assert res2["total_hours"] >= 1.0
 
     # activity_hour_1 muss automatisch freigeschaltet sein
@@ -353,7 +366,7 @@ def test_kein_serverseitiger_kanalschluessel_mehr_im_code():
 
 def test_presence_offline_timeout(db: Session, owner_user: User):
     """Ohne Lebenszeichen gilt ein Gerät nach 120 s als geschlossen."""
-    from datetime import datetime, timezone, timedelta
+    from datetime import datetime, timedelta, timezone, timedelta
     from models import UserPresenceSession
 
     # 1. Frische Sitzung -> online, mit Client und Plattform
@@ -718,3 +731,107 @@ def test_e2ee_security_public_key_validation(db: Session, owner_user: User):
         e2ee_device_service.veroeffentlichen(
             db, owner_user, device_id="a1b2c3d4e5f60718", public_key_jwk=leak_d
         )
+
+
+def test_activity_ping_anti_abuse_limits_and_reconciliation(
+    client: TestClient, db: Session, owner_user: User, owner_cookies: dict
+):
+    """Negativ- & Grenzfalltests gegen Aktivitätszeit-Flooding, Kontoalter und Altbestände."""
+    csrf = {"X-CSRF-Token": owner_cookies.get("__Secure-csrf_token", "")}
+
+    # 1. Negativ: Ungültige Kategorie (400) & ungültige Sekunden (422)
+    bad_cat = client.post(
+        "/api/social/activity/ping",
+        json={"category": "hacked_category", "seconds": 30},
+        cookies=owner_cookies,
+        headers=csrf,
+    )
+    assert bad_cat.status_code == 400
+
+    for bad_sec in (0, -15, 301, 99999, True):
+        bad_res = client.post(
+            "/api/social/activity/ping",
+            json={"category": "general", "seconds": bad_sec},
+            cookies=owner_cookies,
+            headers=csrf,
+        )
+        assert bad_res.status_code == 422
+
+    # 2. Kontoalter-Deckel: 120s altes Konto darf beim ersten Ping max. 120s gutschreiben (nicht 300s)
+    now = datetime(2026, 2, 1, 10, 0, tzinfo=timezone.utc)
+    owner_user.created_at = now - timedelta(seconds=120)
+    db.commit()
+
+    first = AchievementService.record_activity_time(db, owner_user.id, "general", 300, now=now)
+    assert first["credited_seconds"] == 120
+    # 45 Sekunden später sind trotz 300s-Anfrage höchstens 45s weitere Zeit zulässig
+    capped_by_age = AchievementService.record_activity_time(
+        db, owner_user.id, "ai_chat", 300, now=now + timedelta(seconds=45)
+    )
+    assert capped_by_age["credited_seconds"] == 45
+    assert capped_by_age["total_seconds"] == 165
+
+    # 3. Flooding über mehrere Kategorien innerhalb von 0s Wanduhrzeit bringt 0s Extra-Gutschrift
+    owner_user.created_at = now - timedelta(days=30)
+    db.commit()
+    flood_ok = AchievementService.record_activity_time(
+        db, owner_user.id, "general", 300, now=now + timedelta(minutes=10)
+    )
+    assert flood_ok["credited_seconds"] == 300
+    for cat in ("general", "ai_chat", "server_admin", "command_exec"):
+        spam = AchievementService.record_activity_time(
+            db, owner_user.id, cat, 300, now=now + timedelta(minutes=10)
+        )
+        assert spam["credited_seconds"] == 0
+
+    # 4. Tageslimit (max. 14h pro Kalendertag über alle Kategorien)
+    for r in db.query(UserActivityTime).filter_by(user_id=owner_user.id).all():
+        r.daily_seconds = 0
+    row = db.query(UserActivityTime).filter_by(user_id=owner_user.id, category="general").one()
+    row.daily_date = (now + timedelta(hours=1)).date()
+    row.daily_seconds = 14 * 3600 - 120
+    row.last_active_at = now + timedelta(hours=1)
+    db.commit()
+
+    near_cap = AchievementService.record_activity_time(
+        db, owner_user.id, "server_admin", 300, now=now + timedelta(hours=1, minutes=5)
+    )
+    assert near_cap["credited_seconds"] == 120
+    at_cap = AchievementService.record_activity_time(
+        db, owner_user.id, "general", 300, now=now + timedelta(hours=1, minutes=10)
+    )
+    assert at_cap["credited_seconds"] == 0
+
+    # Nächster Tag gibt wieder Budget frei
+    next_day = AchievementService.record_activity_time(
+        db, owner_user.id, "general", 60, now=now + timedelta(days=1, minutes=5)
+    )
+    assert next_day["credited_seconds"] == 60
+
+    # 5. Bestands-Korrektur (reconcile_account_xp_integrity): überzogene Stunden & unmögliche Streaks bereinigen
+    owner_user.created_at = now - timedelta(hours=2)
+    row.seconds = 600 * 3600  # 600 Stunden auf einem 2h alten Konto
+    db.add(UserAchievement(user_id=owner_user.id, achievement_id="activity_hour_500"))
+    db.add(UserAchievement(user_id=owner_user.id, achievement_id="social_streak_100"))
+    db.commit()
+
+    summary = AchievementService.reconcile_account_xp_integrity(db, now=now)
+    assert summary["users_clamped"] >= 1
+    assert summary["achievements_revoked"] >= 2
+    db.expire_all()
+    total_after = sum(
+        r.seconds for r in db.query(UserActivityTime).filter_by(user_id=owner_user.id).all()
+    )
+    assert total_after <= 2 * 3600
+    assert (
+        db.query(UserAchievement)
+        .filter_by(user_id=owner_user.id, achievement_id="activity_hour_500")
+        .first()
+        is None
+    )
+    assert (
+        db.query(UserAchievement)
+        .filter_by(user_id=owner_user.id, achievement_id="social_streak_100")
+        .first()
+        is None
+    )

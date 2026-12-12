@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import inspect
 
+from datetime import datetime, timedelta, timezone
+
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
@@ -66,6 +68,9 @@ def test_selbst_gemeldet_ist_eine_bewusste_liste() -> None:
 def test_meldung_schaltet_frei_und_nur_einmal(
     client: TestClient, db: Session, owner_user: User, owner_cookies: dict
 ) -> None:
+    owner_user.created_at = datetime.now(timezone.utc) - timedelta(days=11)
+    db.commit()
+
     erste = client.post(
         "/api/social/achievements/claim",
         json={"achievement_id": "social_streak_10"},
@@ -86,6 +91,22 @@ def test_meldung_schaltet_frei_und_nur_einmal(
 
     zeilen = db.query(UserAchievement).filter_by(user_id=owner_user.id, achievement_id="social_streak_10").all()
     assert len(zeilen) == 1
+
+
+def test_streak_erfordert_mindest_kontoalter(
+    client: TestClient, db: Session, owner_user: User, owner_cookies: dict
+) -> None:
+    owner_user.created_at = datetime.now(timezone.utc) - timedelta(days=2)
+    db.commit()
+    for kennung in ("social_streak_10", "social_streak_100", "social_streak_10000"):
+        antwort = client.post(
+            "/api/social/achievements/claim",
+            json={"achievement_id": kennung},
+            cookies=owner_cookies,
+            headers=_csrf(owner_cookies),
+        )
+        assert antwort.status_code == 400, kennung
+        assert db.query(UserAchievement).filter_by(user_id=owner_user.id, achievement_id=kennung).count() == 0
 
 
 def test_andere_kennungen_lassen_sich_nicht_selbst_melden(

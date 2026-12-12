@@ -5940,7 +5940,7 @@
       "activityLabel": "Usage time",
       "activityHint": "Active usage time by area.",
       "achievementsLabel": "Milestones",
-      "achievementsHint": "Unlocked achievements and points.",
+      "achievementsHint": "Unlocked achievements and XP.",
       "passesLabel": "Pass collection & seasons",
       "passesHint": "Season history, completed passes and earned badges."
     },
@@ -11344,9 +11344,9 @@
     "milestones": {
       "title": "Milestones & progress",
       "description": "Records what you have achieved running the system, and how active you are.",
-      "points_one": "{{count}} point",
-      "points_other": "{{count}} points",
-      "pointsShort": "+{{count}} pts",
+      "points_one": "{{count}} XP",
+      "points_other": "{{count}} XP",
+      "pointsShort": "+{{count}} XP",
       "statActivity": "Active time",
       "durationMinutes": "{{minutes}} min",
       "durationHours": "{{hours}} h {{minutes}} min",
@@ -14532,7 +14532,7 @@
     "hero": {
       "accountLevel": "Account level",
       "accountLevelShort": "Lv. {{level}}",
-      "accountPoints": "{{earned}} / {{next}} pts",
+      "accountPoints": "{{earned}} / {{next}} XP",
       "stageLevel": "Level {{level}}",
       "passLevel": "Level {{level}} / {{max}}",
       "xpProgress": "{{xp}} {{token}} ({{current}} / {{step}} to next level)",

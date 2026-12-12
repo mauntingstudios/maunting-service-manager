@@ -5940,7 +5940,7 @@
       "activityLabel": "Nutzungszeit",
       "activityHint": "Aktive Nutzungszeiten nach Bereich.",
       "achievementsLabel": "Meilensteine",
-      "achievementsHint": "Freigeschaltete Errungenschaften und Punkte.",
+      "achievementsHint": "Freigeschaltete Errungenschaften und XP.",
       "passesLabel": "Pass-Sammlung & Seasons",
       "passesHint": "Saison-Historie, abgeschlossene Pässe und verdiente Abzeichen."
     },
@@ -11344,9 +11344,9 @@
     "milestones": {
       "title": "Meilensteine & Fortschritt",
       "description": "Dokumentiert deine Erfolge bei der Systemverwaltung und deine Aktivität.",
-      "points_one": "{{count}} Punkt",
-      "points_other": "{{count}} Punkte",
-      "pointsShort": "+{{count}} Pkt",
+      "points_one": "{{count}} XP",
+      "points_other": "{{count}} XP",
+      "pointsShort": "+{{count}} XP",
       "statActivity": "Aktivitätszeit",
       "durationMinutes": "{{minutes}} min",
       "durationHours": "{{hours}} h {{minutes}} min",
@@ -14532,7 +14532,7 @@
     "hero": {
       "accountLevel": "Konto-Level",
       "accountLevelShort": "Lv. {{level}}",
-      "accountPoints": "{{earned}} / {{next}} Punkte",
+      "accountPoints": "{{earned}} / {{next}} XP",
       "stageLevel": "Stufe {{level}}",
       "passLevel": "Stufe {{level}} / {{max}}",
       "xpProgress": "{{xp}} {{token}} ({{current}} / {{step}} bis zur nächsten Stufe)",

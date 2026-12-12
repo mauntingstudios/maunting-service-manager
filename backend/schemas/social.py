@@ -140,7 +140,7 @@ class UserInfoUpdateRequest(BaseModel):
 
 class ActivityPingRequest(BaseModel):
     category: str = Field("general", max_length=32)
-    seconds: int = Field(30, ge=1, le=300)
+    seconds: StrictInt = Field(30, ge=1, le=300)
 
 
 class PrivacyUpdateRequest(BaseModel):

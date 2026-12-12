@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
-from sqlalchemy import DateTime, ForeignKey, Integer, String, UniqueConstraint
+from datetime import date, datetime, timezone
+from sqlalchemy import Date, DateTime, ForeignKey, Integer, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from database import Base
@@ -30,8 +30,12 @@ class UserActivityTime(Base):
     # "general" | "ai_chat" | "server_admin" | "command_exec"
     category: Mapped[str] = mapped_column(String(32), default="general", nullable=False, index=True)
     seconds: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    daily_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    daily_seconds: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0", nullable=False
+    )
     last_active_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=_now, onupdate=_now, nullable=False
+        DateTime(timezone=True), default=_now, nullable=False
     )
 
     user: Mapped["User"] = relationship("User")
