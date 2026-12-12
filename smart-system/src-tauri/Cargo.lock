@@ -3174,7 +3174,7 @@ dependencies = [
 
 [[package]]
 name = "maunting-smart-system"
-version = "8.3.0"
+version = "8.3.1"
 dependencies = [
  "audio_ducking",
  "aws-lc-rs",
