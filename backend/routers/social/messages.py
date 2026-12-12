@@ -6,6 +6,7 @@ Geraete-Queue, Delivery-Inbox) ist entfernt.
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query
@@ -49,6 +50,7 @@ class UpdateMessageRequest(BaseModel):
 
 class ReactionRequest(BaseModel):
     encrypted_reaction: str | None = Field(None, max_length=4096)
+    key_version: int | None = Field(None, ge=1)
 
 
 class PinRequest(BaseModel):
@@ -91,6 +93,7 @@ def get_chat_messages(
     limit: int = Query(50, ge=1, le=100),
     before_id: int | None = Query(None, ge=1),
     after_id: int | None = Query(None, ge=1),
+    updated_since: datetime | None = Query(None),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> dict:
@@ -102,6 +105,7 @@ def get_chat_messages(
         limit=limit,
         before_id=before_id,
         after_id=after_id,
+        updated_since=updated_since,
     )
 
 
@@ -152,7 +156,7 @@ def react_to_chat_message(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> dict:
-    return set_reaction(db, current_user, client_uuid, req.encrypted_reaction)
+    return set_reaction(db, current_user, client_uuid, req.encrypted_reaction, req.key_version)
 
 
 @router.post("/messages/{client_uuid}/pin", dependencies=[Depends(verify_csrf)])

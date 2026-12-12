@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
+import { setzeAngemeldetesKonto } from '@/lib/angemeldetesKonto'
 import { deriveVaultKeys, bytesToBase64, base64ToBytes } from './vaultCrypto'
-import { rotateVaultCore, type RotationTransport } from './vaultRotation'
+import { rotateVaultCore, rotationJournalLesen, type RotationTransport } from './vaultRotation'
 import { erstelleBackupBytes, leseBackupBytes } from './tresorBackup'
 import type { VaultItem } from './vaultEintrag'
 
@@ -82,6 +83,30 @@ describe('rotateVaultCore', () => {
     expect(calls).not.toContain('commit')
   })
 
+  it('migriert KDF v1 -> v2 bei der Rotation und entschlüsselt Einträge unter v2', async () => {
+    const { encryptVaultEntry, decryptVaultEntry } = await import('./vaultCrypto')
+    const alt = await deriveVaultKeys('altes-passwort-123', SALT, 1)
+    const neu = await deriveVaultKeys('neues-passwort-123', SALT, 2)
+    expect(neu.bucketId).not.toBe(alt.bucketId)
+    const { transport, staging } = fakeTransport()
+
+    await rotateVaultCore({
+      scope: 'test-kdf-v2',
+      items: [item('k1')],
+      neuerKey: neu.userKey,
+      neueBucketId: neu.bucketId,
+      neuesSalt: bytesToBase64(SALT),
+      transport,
+      backup: async () => {
+        await encryptVaultEntry({ ok: true }, alt.userKey, 'check')
+      },
+    })
+
+    const eintrag = staging.get('k1')!
+    const klar = await decryptVaultEntry(eintrag.ciphertext, neu.userKey, 'k1')
+    expect(klar.service).toBe('svc-k1')
+  }, 30_000)
+
   it('Backup-Fehler startet die Rotation gar nicht', async () => {
     const neu = await deriveVaultKeys('neues-passwort-123', SALT)
     const { transport, calls } = fakeTransport()
@@ -97,6 +122,85 @@ describe('rotateVaultCore', () => {
       }),
     ).rejects.toThrow('kein Platz')
     expect(calls).toEqual([])
+  })
+
+  it('bricht vor Commit per abort ab, wenn istAbgebrochen während Staging/Verify true wird', async () => {
+    const neu = await deriveVaultKeys('neues-passwort-123', SALT)
+    const { transport, calls } = fakeTransport()
+    let abgebrochen = false
+    const origSync = transport.sync
+    transport.sync = async (b, m) => {
+      const res = await origSync(b, m)
+      abgebrochen = true
+      return res
+    }
+    await expect(
+      rotateVaultCore({
+        scope: 'test-abort',
+        items: [item('a')],
+        neuerKey: neu.userKey,
+        neueBucketId: neu.bucketId,
+        neuesSalt: bytesToBase64(SALT),
+        transport,
+        backup: async () => {},
+        istAbgebrochen: () => abgebrochen,
+      }),
+    ).rejects.toThrow('Rotation abgebrochen')
+    expect(calls).toContain('abort')
+    expect(calls).not.toContain('commit')
+  })
+
+  it('bricht mit abort ab, wenn istAbgebrochen direkt nach prepare feuert', async () => {
+    const neu = await deriveVaultKeys('neues-passwort-123', SALT)
+    const { transport, calls } = fakeTransport()
+    let abgebrochen = false
+    const origPrepare = transport.prepare
+    transport.prepare = async (b, s) => {
+      await origPrepare(b, s)
+      abgebrochen = true
+    }
+    await expect(
+      rotateVaultCore({
+        scope: 'test-prepare-abort',
+        items: [item('a')],
+        neuerKey: neu.userKey,
+        neueBucketId: neu.bucketId,
+        neuesSalt: bytesToBase64(SALT),
+        transport,
+        backup: async () => {},
+        istAbgebrochen: () => abgebrochen,
+      }),
+    ).rejects.toThrow('Rotation abgebrochen')
+    expect(calls).toEqual(['prepare', 'abort'])
+    expect(rotationJournalLesen('test-prepare-abort')).toBeNull()
+  })
+
+  it('löscht das Rotations-Journal bei Abbruch im selben Konto, lässt es bei Kontowechsel aber stehen', async () => {
+    setzeAngemeldetesKonto(91)
+    const neu = await deriveVaultKeys('neues-passwort-123', SALT)
+    const { transport } = fakeTransport()
+    let abgebrochen = false
+    const origSync = transport.sync
+    transport.sync = async (b, m) => {
+      const res = await origSync(b, m)
+      setzeAngemeldetesKonto(92)
+      abgebrochen = true
+      return res
+    }
+    await expect(
+      rotateVaultCore({
+        scope: 'test-account-switch',
+        items: [item('a')],
+        neuerKey: neu.userKey,
+        neueBucketId: neu.bucketId,
+        neuesSalt: bytesToBase64(SALT),
+        transport,
+        backup: async () => {},
+        istAbgebrochen: () => abgebrochen,
+      }),
+    ).rejects.toThrow('Rotation abgebrochen')
+    expect(rotationJournalLesen('test-account-switch')).not.toBeNull()
+    localStorage.removeItem('mss_rotation_journal_test-account-switch')
   })
 })
 

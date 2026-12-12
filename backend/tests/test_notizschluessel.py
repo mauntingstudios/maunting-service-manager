@@ -192,7 +192,14 @@ def test_alle_geraete_zuruecksetzen_leert_den_eintrag_der_stand_bleibt(konto, db
     alt = client.get("/api/notes/kontoschluessel").json()["signatur"]
     e2ee_device_service.zuruecksetzen(db, user, None)
     assert client.get("/api/notes/kontoschluessel").json() == {
-        "abdruck": None, "stand": 1, "geraet": None, "signatur": None,
+        "abdruck": None,
+        "stand": 1,
+        "geraet": None,
+        "signatur": None,
+        "envelope": None,
+        "envelope_signature": None,
+        "envelope_signer_device_id": None,
+        "envelope_updated_at": None,
     }
     # Die Unterschrift von vor dem Neubeginn setzt ihn nicht wieder.
     assert client.put(

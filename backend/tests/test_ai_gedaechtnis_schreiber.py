@@ -1244,3 +1244,49 @@ def test_eine_laune_ist_keine_sprechweise() -> None:
     """
     assert "wie der Mensch redet" in ai_gedaechtnis_schreiber.SYSTEMPROMPT
     assert "Laune eines Abends" in ai_gedaechtnis_schreiber.SYSTEMPROMPT
+
+
+def test_custom_provider_faellt_fuer_gedaechtnis_nie_auf_fremde_cloud_zurueck(
+    db: Session, regular_user: User
+) -> None:
+    """Ein Gespräch über einen Custom-Provider darf nie still an einen fremden Cloud-Provider gehen."""
+    custom = AiProvider(
+        name=f"LokalerCustom-{uuid4().hex[:6]}",
+        provider_kind="custom",
+        custom_base_url="https://llm.example.com/v1",
+        default_model="llama3.2",
+        enabled=True,
+        requires_api_key=False,
+        memory_enabled=False,
+    )
+    cloud = AiProvider(
+        name=f"FremdeCloud-{uuid4().hex[:6]}",
+        provider_kind="openrouter",
+        default_model="gpt-4o-mini",
+        memory_enabled=True,
+        memory_model="claude-memory",
+        enabled=True,
+        requires_api_key=False,
+    )
+    db.add_all([custom, cloud])
+    db.commit()
+    db.refresh(custom)
+    db.refresh(cloud)
+
+    gewaehlt = ai_gedaechtnis_schreiber.gedaechtnis_anbieter(
+        db, regular_user, bevorzugt=custom.id
+    )
+    assert gewaehlt is not None
+    provider, modell, _ = gewaehlt
+    assert provider.id == custom.id
+    assert modell == "llama3.2"
+
+    # Hat der Custom-Provider kein Standardmodell, bricht der Schreiber lieber ab statt Cloud zu nutzen.
+    custom.default_model = ""
+    db.commit()
+    assert (
+        ai_gedaechtnis_schreiber.gedaechtnis_anbieter(
+            db, regular_user, bevorzugt=custom.id
+        )
+        is None
+    )

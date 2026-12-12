@@ -210,7 +210,7 @@ describe('native Sitzung', () => {
 
   it('liefert abgelehnt wenn das Schluesselfach nach 401 kein neueres Token enthaelt', async () => {
     invokeMock.mockReset()
-    invokeMock.mockResolvedValueOnce('rt-alt').mockResolvedValueOnce('rt-alt')
+    invokeMock.mockResolvedValue('rt-alt')
 
     const fetchMock = vi
       .fn()
@@ -222,5 +222,116 @@ describe('native Sitzung', () => {
 
     expect(ergebnis).toEqual({ status: 'abgelehnt', grund: 'verweigert' })
     expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('wertet einen voruebergehenden Schluesselfach-Lesefehler als offline statt abgelehnt', async () => {
+    invokeMock.mockReset()
+    invokeMock.mockRejectedValueOnce(new Error('Credential Manager busy'))
+
+    const { stillAnmeldenDetail } = await import('./transport')
+    const ergebnis = await stillAnmeldenDetail()
+
+    expect(ergebnis).toEqual({ status: 'offline' })
+    expect(invokeMock).not.toHaveBeenCalledWith('refresh_token_loeschen')
+  })
+
+  it('zieht ein verzoegert vom Geschwisterfenster gespeichertes Token nach kurzer Wartezeit nach', async () => {
+    vi.useFakeTimers()
+    try {
+      invokeMock.mockReset()
+      invokeMock
+        .mockResolvedValueOnce('rt-alt')
+        .mockResolvedValueOnce('rt-alt') // erster sofortiger Read noch alt
+        .mockResolvedValueOnce('rt-geschwister-spaet') // nach kurzer Wartezeit aktualisiert
+        .mockResolvedValueOnce(undefined)
+
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(antwort(401, { detail: 'Refresh-Token bereits weiterrotiert' }))
+        .mockResolvedValueOnce(antwort(200, { access_token: 'acc-spaet', refresh_token: 'rt-ganz-spaet' }))
+      vi.stubGlobal('fetch', fetchMock)
+
+      const { stillAnmeldenDetail } = await import('./transport')
+      const promise = stillAnmeldenDetail()
+      await vi.advanceTimersByTimeAsync(500)
+      const ergebnis = await promise
+
+      expect(ergebnis).toEqual({ status: 'erfolg' })
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+      expect(fetchMock.mock.calls[1][1]?.body).toBe(
+        JSON.stringify({ refresh_token: 'rt-geschwister-spaet' }),
+      )
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('nutzt navigator.locks.request bei stillAnmeldenDetail fuer fensteruebergreifende Serialisierung', async () => {
+    invokeMock.mockImplementation((befehl: string) => {
+      if (befehl === 'refresh_token_laden') return Promise.resolve('rt-lock')
+      return Promise.resolve(null)
+    })
+    const requestSpy = vi.fn((_name: string, cb: () => Promise<unknown>) => cb())
+    const origLocks = navigator.locks
+    Object.defineProperty(navigator, 'locks', {
+      configurable: true,
+      value: { request: requestSpy },
+    })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => Promise.resolve(antwort(200, { access_token: 'acc', refresh_token: 'rt-neu' }))),
+    )
+
+    try {
+      const { stillAnmeldenDetail } = await import('./transport')
+      const ergebnis = await stillAnmeldenDetail()
+      expect(ergebnis).toEqual({ status: 'erfolg' })
+      expect(requestSpy).toHaveBeenCalledWith('msm:auth:refresh', expect.any(Function))
+    } finally {
+      Object.defineProperty(navigator, 'locks', {
+        configurable: true,
+        value: origLocks,
+      })
+    }
+  })
+})
+
+
+/**
+ * Ein Schreibfehler im OS-Tresor darf die Anmeldung nicht wegwerfen: Die
+ * Rotation ist gelungen, das Access-Token liegt im Speicher. Bis 12.12.2026
+ * warf der Fehler die ganze Wiederherstellung weg — in Pontis blieb nach einem
+ * Neustart nur der Pruefzustand uebrig, der wie "gekoppelt" aussah
+ * (am alten Stand rot).
+ */
+describe('native Sitzung: Tresor-Schreibfehler bei der Rotation', () => {
+  beforeEach(() => {
+    invokeMock.mockReset()
+    transportEinrichten()
+    setzeAccessToken(null)
+  })
+
+  afterEach(() => {
+    setzeAccessToken(null)
+    vi.unstubAllGlobals()
+  })
+
+  it('gibt die Sitzung trotz Schreibfehler frei und behaelt das alte Tresor-Token', async () => {
+    const { istAngemeldet, stillAnmeldenDetail } = await import('./transport')
+    invokeMock.mockImplementation((befehl: string) => {
+      if (befehl === 'refresh_token_laden') return Promise.resolve('tresor-refresh')
+      if (befehl === 'refresh_token_speichern') return Promise.reject(new Error('Credential Manager verweigert'))
+      return Promise.resolve(null)
+    })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => Promise.resolve(antwort(200, { access_token: 'neues-token', refresh_token: 'neuer-refresh' }))),
+    )
+
+    await expect(stillAnmeldenDetail()).resolves.toEqual({ status: 'erfolg' })
+    expect(istAngemeldet()).toBe(true)
+    expect(invokeMock).toHaveBeenCalledWith('refresh_token_speichern', { token: 'neuer-refresh' })
+    // Der alte Token bleibt im Tresor: er ist kein Grund, das Geraet zu entkoppeln.
+    expect(invokeMock).not.toHaveBeenCalledWith('refresh_token_loeschen')
   })
 })

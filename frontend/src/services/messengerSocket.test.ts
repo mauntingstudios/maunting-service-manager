@@ -2,6 +2,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { messengerSocket } from './messengerSocket'
 import * as socialApi from '@/api/social'
 
+const transportMocks = vi.hoisted(() => ({
+  hatNativeSitzung: vi.fn(() => false),
+  wsProtokolle: vi.fn(async () => ['msm.bearer', 'tok-ws']),
+  sitzungNeuVerbinden: vi.fn(async () => true),
+}))
+
 vi.mock('@/api/social', () => ({
   sendChatMessage: vi.fn(async (payload: { client_uuid: string }) => ({
     id: 4242,
@@ -9,18 +15,31 @@ vi.mock('@/api/social', () => ({
   })),
 }))
 
+vi.mock('@/api/client', async (orig) => ({
+  ...(await orig<typeof import('@/api/client')>()),
+  hatNativeSitzung: transportMocks.hatNativeSitzung,
+  wsProtokolle: transportMocks.wsProtokolle,
+}))
+
+vi.mock('@/desktop/transport', async (orig) => ({
+  ...(await orig<typeof import('@/desktop/transport')>()),
+  sitzungNeuVerbinden: transportMocks.sitzungNeuVerbinden,
+}))
+
 class MockWebSocket {
   public static instances: MockWebSocket[] = []
   public url: string
+  public protocols?: string | string[]
   public readyState = WebSocket.CONNECTING
   public onopen: (() => void) | null = null
   public onmessage: ((event: { data: string }) => void) | null = null
-  public onclose: (() => void) | null = null
+  public onclose: ((event?: { code?: number }) => void) | null = null
   public onerror: (() => void) | null = null
   public sent: string[] = []
 
-  constructor(url: string) {
+  constructor(url: string, protocols?: string | string[]) {
     this.url = url
+    this.protocols = protocols
     MockWebSocket.instances.push(this)
     setTimeout(() => {
       this.readyState = WebSocket.OPEN
@@ -51,6 +70,9 @@ describe('messengerSocket im Einheits-Transport', () => {
     MockWebSocket.instances = []
     global.WebSocket = MockWebSocket as any
     vi.clearAllMocks()
+    transportMocks.hatNativeSitzung.mockReturnValue(false)
+    transportMocks.wsProtokolle.mockResolvedValue(['msm.bearer', 'tok-ws'])
+    transportMocks.sitzungNeuVerbinden.mockResolvedValue(true)
   })
 
   afterEach(() => {
@@ -187,5 +209,45 @@ describe('messengerSocket im Einheits-Transport', () => {
     }
     expect(quittungen).toEqual(['msm:delivery-receipt', 'msm:read-receipt'])
     expect(aktualisierungen).toBe(2)
+  })
+
+  it('übergibt im nativen Modus wsProtokolle an WebSocket', async () => {
+    transportMocks.hatNativeSitzung.mockReturnValue(true)
+    const ws = await verbunden()
+    expect(transportMocks.wsProtokolle).toHaveBeenCalledTimes(1)
+    expect(ws.protocols).toEqual(['msm.bearer', 'tok-ws'])
+  })
+
+  it('versucht im nativen Modus bei 4401 genau einen Reconnect über sitzungNeuVerbinden und pausiert dann ohne Loop', async () => {
+    transportMocks.hatNativeSitzung.mockReturnValue(true)
+    const ws1 = await verbunden()
+
+    ws1.onclose?.({ code: 4401 })
+    await new Promise((r) => setTimeout(r, 25))
+    expect(transportMocks.sitzungNeuVerbinden).toHaveBeenCalledTimes(1)
+    expect(MockWebSocket.instances).toHaveLength(2)
+
+    // Zweites 4401 direkt danach darf keine endlose Schleife auslösen
+    const ws2 = MockWebSocket.instances[1]
+    ws2.onclose?.({ code: 4401 })
+    await new Promise((r) => setTimeout(r, 25))
+    expect(transportMocks.sitzungNeuVerbinden).toHaveBeenCalledTimes(1)
+    expect(MockWebSocket.instances).toHaveLength(2)
+  })
+
+  it('reaktiviert eine nach Auth-Close pausierte Verbindung bei msm:session-restored, außer nach explizitem disconnect()', async () => {
+    const ws1 = await verbunden()
+    ws1.onclose?.({ code: 4401 })
+    await new Promise((r) => setTimeout(r, 25))
+    expect(MockWebSocket.instances).toHaveLength(1)
+
+    window.dispatchEvent(new CustomEvent('msm:session-restored'))
+    await new Promise((r) => setTimeout(r, 25))
+    expect(MockWebSocket.instances).toHaveLength(2)
+
+    messengerSocket.disconnect()
+    window.dispatchEvent(new CustomEvent('msm:session-restored'))
+    await new Promise((r) => setTimeout(r, 25))
+    expect(MockWebSocket.instances).toHaveLength(2)
   })
 })

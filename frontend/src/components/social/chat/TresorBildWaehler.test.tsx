@@ -17,6 +17,7 @@ vi.mock('@/desktop/vault/tresorMiniaturen', async (original) => ({
 }))
 vi.mock('@/desktop/vault/tresorDateien', () => ({
   blobLesen: vi.fn(),
+  beimTresorLeeren: new Set(),
 }))
 vi.mock('@/desktop/vault/tresorOrdner', () => ({
   sichtbareEintraege: (items: unknown[]) => items,

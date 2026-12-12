@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import NullPool
 
 import database as db_module
-from dependencies import get_current_user, get_db, verify_csrf
+from dependencies import get_current_user, get_db, require_native_client, verify_csrf
 from main import app
 from models import LoginChallenge, User, VaultUserSetting
 from models.user_passkey import UserPasskey
@@ -79,6 +79,7 @@ def test_zwei_geraete_setzen_zugleich_verschiedene_salze(db: Session, konten):  
 def salz_client(db: Session, konten):  # noqa: F811
     app.dependency_overrides[get_db] = lambda: (yield db)
     app.dependency_overrides[get_current_user] = lambda: konten[0]
+    app.dependency_overrides[require_native_client] = lambda: "desktop"
     app.dependency_overrides[verify_csrf] = lambda: None
     with TestClient(app) as client:
         yield client
