@@ -10,6 +10,7 @@ import {
   buildDeviceAuthQrValueV3,
   decryptAuthPayload,
   fingerprintPublicKey,
+  generateDeviceAuthQrSecret,
   generateEphemeralAuthKeyPair,
 } from './deviceAuthCrypto'
 import { MauntingQrCard } from '@/components/qr/MauntingQrCard'
@@ -48,6 +49,7 @@ export function DeviceAuthQrView({ purpose, onSuccess, onError }: DeviceAuthQrVi
   const pollingRef = useRef<NodeJS.Timeout | null>(null)
   const unmountedRef = useRef(false)
   const consecutiveErrorsRef = useRef(0)
+  const qrSecretRef = useRef<string | null>(null)
 
   // 1. Ephemeres Schlüsselpaar & Session anfordern
   useEffect(() => {
@@ -58,6 +60,7 @@ export function DeviceAuthQrView({ purpose, onSuccess, onError }: DeviceAuthQrVi
       setLoading(true)
       setErrorMsg(null)
       setResolved(false)
+      qrSecretRef.current = null
 
       try {
         const { publicKeyBase64, privateKey: privKey } = await generateEphemeralAuthKeyPair()
@@ -65,6 +68,7 @@ export function DeviceAuthQrView({ purpose, onSuccess, onError }: DeviceAuthQrVi
 
         setPrivateKey(privKey)
         const abdruck = await fingerprintPublicKey(publicKeyBase64)
+        const qrSecret = generateDeviceAuthQrSecret()
         if (!active) return
 
         const sess = await createDeviceAuthSession(
@@ -74,8 +78,9 @@ export function DeviceAuthQrView({ purpose, onSuccess, onError }: DeviceAuthQrVi
         )
         if (!active) return
 
+        qrSecretRef.current = qrSecret
         setSession(sess)
-        setQrValue(buildDeviceAuthQrValueV3(sess.session_id, purpose, sess.resolve_token, abdruck))
+        setQrValue(buildDeviceAuthQrValueV3(sess.session_id, purpose, sess.resolve_token, abdruck, qrSecret))
         setLoading(false)
       } catch (err: unknown) {
         if (!active) return
@@ -91,6 +96,7 @@ export function DeviceAuthQrView({ purpose, onSuccess, onError }: DeviceAuthQrVi
     return () => {
       active = false
       unmountedRef.current = true
+      qrSecretRef.current = null
       setPrivateKey(null)
       if (pollingRef.current) {
         clearInterval(pollingRef.current)
@@ -117,11 +123,21 @@ export function DeviceAuthQrView({ purpose, onSuccess, onError }: DeviceAuthQrVi
 
           try {
             const decrypted = await decryptAuthPayload(privateKey, status.encrypted_payload)
+            if (
+              !qrSecretRef.current ||
+              typeof decrypted.qrSecret !== 'string' ||
+              decrypted.qrSecret !== qrSecretRef.current
+            ) {
+              throw new Error('QR-Code-Geheimnis stimmt nicht überein.')
+            }
+            const { qrSecret: _discarded, ...rest } = decrypted
             // Zero-Knowledge Hygiene: Den privaten ephemeren RSA-Schlüssel sofort vernichten
+            qrSecretRef.current = null
             setPrivateKey(null)
             setResolved(true)
-            onSuccess(decrypted)
+            onSuccess(rest)
           } catch (decErr) {
+            qrSecretRef.current = null
             setPrivateKey(null)
             still(decErr, 'DeviceAuthQrView.poll.decrypt')
             setErrorMsg('Fehler beim Entschlüsseln der Freigabe-Daten.')

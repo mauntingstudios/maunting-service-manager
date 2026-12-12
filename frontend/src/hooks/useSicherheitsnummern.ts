@@ -11,6 +11,7 @@ import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import type { SicherheitsnummerGeraet } from '@/components/social/modals/SafetyNumberDialog'
+import { istKontoKeyGeaendert, kontoOeffentlich } from '@/services/accountKeys'
 import { geraeteVon, sicherheitsnummer } from '@/services/e2eeGeraet'
 
 export function useSicherheitsnummern(peerId: number | undefined) {
@@ -18,17 +19,35 @@ export function useSicherheitsnummern(peerId: number | undefined) {
   const [offen, setOffen] = useState(false)
   const [geraete, setGeraete] = useState<SicherheitsnummerGeraet[]>([])
   const [laedt, setLaedt] = useState(false)
+  const [kontoKeyGeaendert, setKontoKeyGeaendert] = useState(false)
 
   useEffect(() => {
     if (!offen || !peerId) {
       setGeraete([])
+      setKontoKeyGeaendert(false)
       return
     }
     let aktiv = true
     setLaedt(true)
-    geraeteVon(peerId)
-      .then(async (liste) => {
+    Promise.all([
+      geraeteVon(peerId),
+      kontoOeffentlich(peerId).catch(() => null),
+    ])
+      .then(async ([liste, konto]) => {
         const ergebnisse: SicherheitsnummerGeraet[] = []
+        if (konto?.public_key) {
+          let kontoNr = ''
+          try {
+            kontoNr = await sicherheitsnummer(konto.public_key)
+          } catch {
+            kontoNr = ''
+          }
+          ergebnisse.push({
+            id: `account-${peerId}`,
+            label: t('messenger.accountIdentity', 'Konto-Identität'),
+            number: kontoNr,
+          })
+        }
         for (const g of liste) {
           let num = ''
           if (g.public_key) {
@@ -45,6 +64,7 @@ export function useSicherheitsnummern(peerId: number | undefined) {
           })
         }
         if (aktiv) {
+          setKontoKeyGeaendert(istKontoKeyGeaendert(peerId))
           setGeraete(ergebnisse)
           setLaedt(false)
         }
@@ -60,5 +80,5 @@ export function useSicherheitsnummern(peerId: number | undefined) {
     }
   }, [offen, peerId, t])
 
-  return { offen, setOffen, geraete, laedt }
+  return { offen, setOffen, geraete, laedt, kontoKeyGeaendert }
 }

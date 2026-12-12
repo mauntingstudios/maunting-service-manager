@@ -103,15 +103,29 @@ def test_nur_oeffentliche_http_adressen_und_keine_gekuerzten(searxng: dict) -> N
             {"titel": "G", "url": "http://example.org/b", "inhalt": "", "bild": "https://tracker.example/bild.png"},
         ],
         "vorschlaege": [],
+        "seite": 1,
+        "anzahl": 2,
+        "hat_mehr": True,
     }
 
 
-def test_eine_seite_hat_hoechstens_zehn_treffer(searxng: dict) -> None:
+def test_alle_kombinierten_treffer_und_tiefe_seiten_werden_durchgereicht(searxng: dict) -> None:
+    """Positivtest: Keine 15er-Trefferkappe und keine 20-Seiten-Sperre in Maunting Search."""
     searxng["antwort"] = _Antwort({"results": [
-        {"url": f"https://example.com/{i}", "title": str(i)} for i in range(25)
+        {"url": f"https://example.com/{i}", "title": str(i)} for i in range(42)
     ]})
     antwort = _app(konto=14).post("/api/browser/suche", json={"q": "x"})
-    assert len(antwort.json()["treffer"]) == browser_suche.TREFFER_JE_SEITE
+    daten = antwort.json()
+    assert len(daten["treffer"]) == 42
+    assert daten["anzahl"] == 42
+    assert daten["seite"] == 1
+    assert daten["hat_mehr"] is True
+
+    # Tiefe Seite weit jenseits von 20 wird sauber akzeptiert und an SearXNG gereicht
+    tiefe = _app(konto=14).post("/api/browser/suche", json={"q": "x", "seite": 150})
+    assert tiefe.status_code == 200
+    assert tiefe.json()["seite"] == 150
+    assert searxng["anfragen"][-1]["params"]["pageno"] == 150
 
 
 # --- Kategorien, Vorschläge, Wissen und Bilder ------------------------------
@@ -237,6 +251,8 @@ def test_bild_liefert_nur_adressen_die_die_suche_freigegeben_hat(monkeypatch: py
     antwort = _app(konto=26).get("/api/browser/suche/bild", params={"u": fremd})
     assert antwort.status_code == 200
     assert antwort.headers["content-type"] == "image/png"
+    assert antwort.headers["cache-control"] == "private, max-age=900"
+    assert antwort.headers["x-content-type-options"] == "nosniff"
 
     # Eine private Adresse geht nie durch.
     antwort = _app(konto=27).get("/api/browser/suche/bild", params={"u": "http://127.0.0.1/x.png"})
@@ -251,6 +267,7 @@ def test_bild_liefert_nur_adressen_die_die_suche_freigegeben_hat(monkeypatch: py
         {"q": "x" * 501},
         {"q": "x", "seite": True},
         {"q": "x", "seite": 0},
+        {"q": "x", "seite": -5},
         {"q": "x", "seite": "2"},
         {"q": "x", "sicher": "ja"},
         {"q": "x", "sprache": "de_DE"},
@@ -261,6 +278,43 @@ def test_unpassende_anfragen_erreichen_searxng_nicht(searxng: dict, koerper: dic
     antwort = _app(konto=15).post("/api/browser/suche", json=koerper)
     assert antwort.status_code == 422
     assert searxng["anfragen"] == []
+
+
+def test_zusammenfassung_akzeptiert_ueber_50_treffer_und_reicht_sicher_durch(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Positivtest: Keine 50-Treffer-Sperre am Zusammenfassungs-Endpunkt und SafeSearch-Durchreichung."""
+    app = FastAPI()
+    app.include_router(browser_suche.router)
+    app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(id=99)
+    app.dependency_overrides[verify_csrf] = lambda: None
+
+    gesehen: dict = {}
+
+    async def fake_stream(**kwargs):
+        gesehen.update(kwargs)
+        yield 'data: {"type": "done"}\n\n'
+
+    monkeypatch.setattr(browser_suche.ai_search_summary_service, "stream_suchzusammenfassung", fake_stream)
+    client = TestClient(app)
+
+    grosse_liste = [
+        {"index": i + 1, "titel": f"T{i+1}", "url": f"https://example.org/{i+1}", "inhalt": "Text"}
+        for i in range(80)
+    ]
+    resp = client.post(
+        "/api/browser/suche/zusammenfassung",
+        json={"q": "Kopfhörer", "treffer": grosse_liste, "verlauf": [], "sicher": True, "sprache": "de"},
+    )
+    assert resp.status_code == 200
+    assert len(gesehen["treffer"]) == 80
+    assert gesehen["sicher"] is True
+    assert gesehen["sprache"] == "de"
+
+    # Negativtest: ungültiges sicher-Feld -> 422
+    bad = client.post(
+        "/api/browser/suche/zusammenfassung",
+        json={"q": "Kopfhörer", "treffer": [], "verlauf": [], "sicher": "ja"},
+    )
+    assert bad.status_code == 422
 
 
 def test_ohne_eingerichtete_instanz_503_mit_code(monkeypatch: pytest.MonkeyPatch, searxng: dict) -> None:
@@ -439,3 +493,287 @@ def test_suche_weicht_bei_unresponsive_engines_auf_direkt_fallback_aus(
     assert len(treffer) == 1
     assert treffer[0]["titel"] == "Grand Theft Auto VI"
     assert treffer[0]["url"] == "https://de.wikipedia.org/wiki/Grand_Theft_Auto_VI"
+
+
+def test_wissen_autocomplete_500_zeichen_header_safesearch_und_treffer_schutzdeckel(
+    searxng: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Positiv- & Negativtests für 500er-Anfragen, X-MSM-SafeSearch und DoS-Schutzgrenzen."""
+    lang = "q " * 175  # 350 Zeichen
+    client = _app(konto=41)
+
+    r_ac = client.post("/api/browser/suche/autocomplete", json={"q": lang.strip()})
+    assert r_ac.status_code == 200
+
+    monkeypatch.setattr(ai_web_search_service, "wikipedia_wissen", lambda *_a, **_kw: None)
+    r_wi = client.post("/api/browser/suche/wissen", json={"q": lang.strip()})
+    assert r_wi.status_code == 200
+
+    # Header X-MSM-SafeSearch erzwingt safesearch=2 selbst bei clientseitigem sicher=False
+    r_hdr = client.post(
+        "/api/browser/suche",
+        json={"q": "test", "sicher": False},
+        headers={"X-MSM-SafeSearch": "1"},
+    )
+    assert r_hdr.status_code == 200
+    assert searxng["anfragen"][-1]["params"].get("safesearch") == 2
+
+    # Übermäßige Trefferliste (> 250) wird als DoS-Schutz mit 422 abgewiesen
+    app = FastAPI()
+    app.include_router(browser_suche.router)
+    app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(id=42)
+    app.dependency_overrides[verify_csrf] = lambda: None
+    zu_viele = [
+        {"index": i + 1, "titel": f"T{i+1}", "url": f"https://example.org/{i+1}", "inhalt": "x"}
+        for i in range(251)
+    ]
+    r_dos = TestClient(app).post(
+        "/api/browser/suche/zusammenfassung",
+        json={"q": "test", "treffer": zu_viele, "verlauf": []},
+    )
+    assert r_dos.status_code == 422
+
+
+def test_kartenbilder_loest_parallel_auf_registriert_proxy_und_respektiert_safesearch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    aufrufe: list[dict] = []
+    vorab_geladen: list[str] = []
+
+    def fake_searxng_ergebnis(query: str, **kwargs):
+        aufrufe.append({"query": query, **kwargs})
+        if query == "Sennheiser Accentum Plus":
+            return {"treffer": [{"url": "https://shop.example/1", "bild": "https://cdn.example/sennheiser.jpg"}]}
+        if query == "Sony WH-1000XM4":
+            return {"treffer": [{"url": "https://shop.example/2", "bildOriginal": "https://cdn.example/sony.webp"}]}
+        if query == "Offline Produkt":
+            raise ai_web_search_service.WebSearchUnavailable("AI_WEB_SEARCH_UNREACHABLE")
+        return {"treffer": []}
+
+    def fake_hole_such_bild(url: str, *, require_allowlist: bool = True):
+        assert require_allowlist is False
+        vorab_geladen.append(url)
+        return (b"img", "image/jpeg")
+
+    monkeypatch.setattr(ai_web_search_service, "searxng_ergebnis", fake_searxng_ergebnis)
+    monkeypatch.setattr(ai_web_search_service, "hole_such_bild", fake_hole_such_bild)
+    with ai_web_search_service._bild_lock:
+        ai_web_search_service._bild_urls.clear()
+
+    client = _app(konto=43)
+    antwort = client.post(
+        "/api/browser/suche/kartenbilder",
+        json={
+            "titel": [
+                "Sennheiser Accentum Plus",
+                "Sony WH-1000XM4",
+                "Sennheiser Accentum Plus",
+                "Ohne Bild",
+                "Offline Produkt",
+            ],
+            "sicher": False,
+            "sprache": "de",
+        },
+        headers={"X-MSM-SafeSearch": "1"},
+    )
+    assert antwort.status_code == 200
+    assert antwort.json() == {
+        "bilder": {
+            "Sennheiser Accentum Plus": "https://cdn.example/sennheiser.jpg",
+            "Sony WH-1000XM4": "https://cdn.example/sony.webp",
+            "Ohne Bild": None,
+            "Offline Produkt": None,
+        }
+    }
+    assert len(aufrufe) == 4
+    assert all(
+        a["kategorie"] == "images"
+        and a["limit"] == 5
+        and a["sicher"] is True
+        and a.get("nur_searxng") is True
+        for a in aufrufe
+    )
+    assert set(vorab_geladen) == {"https://cdn.example/sennheiser.jpg", "https://cdn.example/sony.webp"}
+    with ai_web_search_service._bild_lock:
+        assert "https://cdn.example/sennheiser.jpg" in ai_web_search_service._bild_urls
+        assert "https://cdn.example/sony.webp" in ai_web_search_service._bild_urls
+
+
+def test_kartenbilder_probiert_bis_zu_drei_kandidaten_und_faellt_sauber_zurueck(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Blockierte oder kaputte Bildkandidaten fallen auf den naechsten gültigen Kandidaten zurück."""
+    versuche: list[str] = []
+
+    def fake_searxng_ergebnis(query: str, **kwargs):
+        if query == "Fallback Produkt":
+            return {
+                "treffer": [
+                    {"bild": "http://127.0.0.1/intern.png"},
+                    {"bild": "https://cdn.example/kaputt-1.jpg", "bildOriginal": "https://cdn.example/kaputt-1.jpg"},
+                    {"bild": "https://cdn.example/ausnahme.jpg"},
+                    {"bild": "https://cdn.example/funktionierendes.webp"},
+                    {"bild": "https://cdn.example/vierter.jpg"},
+                ]
+            }
+        return {
+            "treffer": [
+                {"bild": "https://cdn.example/a.jpg"},
+                {"bild": "https://cdn.example/b.jpg"},
+                {"bild": "https://cdn.example/c.jpg"},
+                {"bild": "https://cdn.example/d.jpg"},
+            ]
+        }
+
+    def fake_hole_such_bild(url: str, *, require_allowlist: bool = True):
+        assert require_allowlist is False
+        versuche.append(url)
+        if url == "https://cdn.example/ausnahme.jpg":
+            raise RuntimeError("kaputt")
+        if url == "https://cdn.example/funktionierendes.webp":
+            return (b"RIFF....", "image/webp")
+        return None
+
+    monkeypatch.setattr(ai_web_search_service, "searxng_ergebnis", fake_searxng_ergebnis)
+    monkeypatch.setattr(ai_web_search_service, "hole_such_bild", fake_hole_such_bild)
+    with ai_web_search_service._bild_lock:
+        ai_web_search_service._bild_urls.clear()
+
+    client = _app(konto=45)
+    antwort = client.post(
+        "/api/browser/suche/kartenbilder",
+        json={"titel": ["Fallback Produkt", "Alle Kaputt"]},
+    )
+    assert antwort.status_code == 200
+    assert antwort.json() == {
+        "bilder": {
+            "Fallback Produkt": "https://cdn.example/funktionierendes.webp",
+            "Alle Kaputt": None,
+        }
+    }
+    # Maximal 3 Kandidaten je Titel (ohne private URLs und Duplikate)
+    assert versuche == [
+        "https://cdn.example/kaputt-1.jpg",
+        "https://cdn.example/ausnahme.jpg",
+        "https://cdn.example/funktionierendes.webp",
+        "https://cdn.example/a.jpg",
+        "https://cdn.example/b.jpg",
+        "https://cdn.example/c.jpg",
+    ]
+    # Fehlgeschlagene Kandidaten verschmutzen die Allowlist nicht — nur der Gewinner wird gemerkt.
+    with ai_web_search_service._bild_lock:
+        assert "https://cdn.example/funktionierendes.webp" in ai_web_search_service._bild_urls
+        for gescheitert in (
+            "https://cdn.example/kaputt-1.jpg",
+            "https://cdn.example/ausnahme.jpg",
+            "https://cdn.example/a.jpg",
+            "https://cdn.example/b.jpg",
+            "https://cdn.example/c.jpg",
+        ):
+            assert gescheitert not in ai_web_search_service._bild_urls
+
+
+def test_kartenbilder_spart_brave_api_und_nutzt_redis_bilddatencache_ueber_worker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`suche_kartenbilder` ruft nie Brave auf; zweiter Worker bedient Bilddaten direkt aus Redis."""
+    from services import redis_backplane
+
+    redis_store: dict[str, str] = {}
+    http_urls: list[str] = []
+
+    class FakeRedis:
+        def setex(self, key: str, ttl: int, value: str) -> None:
+            assert ttl == 900
+            redis_store[key] = value
+
+        def exists(self, key: str) -> int:
+            return 1 if key in redis_store else 0
+
+        def get(self, key: str) -> str | None:
+            return redis_store.get(key)
+
+    class FakeResp:
+        def __init__(self, status_code: int = 200, *, json_data=None, content: bytes = b"") -> None:
+            self.status_code = status_code
+            self._json = json_data
+            self.content = content
+            self.is_redirect = False
+            self.headers: dict[str, str] = {}
+
+        def json(self):
+            return self._json
+
+    png_bytes = b"\x89PNG\r\n\x1a\n" + b"X" * 24
+
+    class FakeClient:
+        def get(self, url: str, params=None, headers=None, follow_redirects=False):
+            http_urls.append(url)
+            if url == "http://127.0.0.1:8888/search":
+                return FakeResp(
+                    json_data={
+                        "results": [
+                            {
+                                "url": "https://shop.example/p1",
+                                "title": "Produkt",
+                                "img_src": "https://cdn.example/gewinner.png",
+                            }
+                        ]
+                    }
+                )
+            if url == "https://cdn.example/kaputt.png":
+                return FakeResp(status_code=404)
+            if url == "https://cdn.example/gewinner.png":
+                return FakeResp(status_code=200, content=png_bytes)
+            raise AssertionError(f"Unerwartete URL (z. B. Brave API): {url}")
+
+    def verbotener_brave_aufruf(*_a, **_kw):
+        raise AssertionError("Brave API darf bei suche_kartenbilder nicht aufgerufen werden")
+
+    monkeypatch.setattr(redis_backplane, "get_sync_redis", lambda: FakeRedis())
+    monkeypatch.setattr(ai_web_search_service, "searxng_url", lambda: "http://127.0.0.1:8888")
+    monkeypatch.setattr(ai_web_search_service, "api_key", lambda: "brave-secret-key")
+    monkeypatch.setattr(ai_web_search_service, "_apis_aktiv_fuer_instanz", lambda _u: True)
+    monkeypatch.setattr(ai_web_search_service, "_brave_kategorie_treffer", verbotener_brave_aufruf)
+    monkeypatch.setattr(ai_web_search_service, "_is_safe_public_url", lambda _u: True)
+    monkeypatch.setattr(ai_web_search_service, "_http_client", lambda: FakeClient())
+
+    with ai_web_search_service._bild_lock:
+        ai_web_search_service._bild_urls.clear()
+        ai_web_search_service._bild_daten_cache.clear()
+
+    client = _app(konto=46)
+    res = client.post("/api/browser/suche/kartenbilder", json={"titel": ["Nur SearXNG Produkt"]})
+    assert res.status_code == 200
+    assert res.json() == {"bilder": {"Nur SearXNG Produkt": "https://cdn.example/gewinner.png"}}
+    assert http_urls == [
+        "http://127.0.0.1:8888/search",
+        "https://cdn.example/gewinner.png",
+    ]
+
+    # Zweiter Worker hat leeren RAM-Cache -> GET /suche/bild bedient direkt aus Redis ohne HTTP-Fetch
+    with ai_web_search_service._bild_lock:
+        ai_web_search_service._bild_urls.clear()
+        ai_web_search_service._bild_daten_cache.clear()
+
+    http_vorher = len(http_urls)
+    bild_res = _app(konto=47).get(
+        "/api/browser/suche/bild", params={"u": "https://cdn.example/gewinner.png"}
+    )
+    assert bild_res.status_code == 200
+    assert bild_res.content == png_bytes
+    assert bild_res.headers["content-type"] == "image/png"
+    assert bild_res.headers["x-content-type-options"] == "nosniff"
+    assert len(http_urls) == http_vorher
+
+
+def test_kartenbilder_lehnt_leere_oder_zu_grosse_listen_ab() -> None:
+    client = _app(konto=44)
+    assert client.post("/api/browser/suche/kartenbilder", json={"titel": []}).status_code == 422
+    assert (
+        client.post(
+            "/api/browser/suche/kartenbilder",
+            json={"titel": [f"Produkt {i}" for i in range(7)]},
+        ).status_code
+        == 422
+    )

@@ -53,6 +53,7 @@ from schemas.user import (
     UiPreferencesUpdateRequest,
 )
 from schemas.device_pairing import (
+    DeviceBatchRevokeRequest,
     PairedDevice,
     PairingCreated,
     PairingCreateRequest,
@@ -876,6 +877,36 @@ def list_devices(
     return device_pairing_service.geraete_details(db, user)
 
 
+def _entkopple_geraet_einzeln(db: Session, user: User, family: str) -> bool:
+    AuthService.revoke_refresh_family(db, user.id, family)
+    return device_pairing_service.vergessen(db, user, family) is not None
+
+
+@router.post("/devices/revoke-batch")
+def revoke_devices_batch(
+    req: DeviceBatchRevokeRequest,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+    _: None = Depends(verify_csrf),
+) -> dict:
+    """Sperrt mehrere gewählte Geräte auf einmal aus und vergisst deren Kopplung."""
+    revoked: list[str] = []
+    not_found: list[str] = []
+    gesehen: set[str] = set()
+    for raw_family in req.families:
+        family = (raw_family or "").strip()
+        if not family or family in gesehen:
+            continue
+        gesehen.add(family)
+        if _entkopple_geraet_einzeln(db, user, family):
+            revoked.append(family)
+        else:
+            not_found.append(family)
+    if revoked:
+        AchievementService.melde(db, user.id, "starter_session_hygiene", commit=True)
+    return {"revoked": revoked, "not_found": not_found}
+
+
 @router.delete("/devices/{family}")
 def revoke_device(
     family: str,
@@ -891,8 +922,7 @@ def revoke_device(
     Echtzeitverbindungen und seine Push-Adressen
     (`AuthService._sitzung_abraeumen`).
     """
-    AuthService.revoke_refresh_family(db, user.id, family)
-    if device_pairing_service.vergessen(db, user, family) is None:
+    if not _entkopple_geraet_einzeln(db, user, family):
         raise HTTPException(status_code=404, detail="Gerät nicht gefunden")
     AchievementService.melde(db, user.id, "starter_session_hygiene", commit=True)
     return {"message": "Gerät entkoppelt"}
@@ -986,14 +1016,13 @@ def refresh(
        Wurde er bereits weiterrotiert, kommt 401 ("Refresh-Token bereits weiterrotiert")
        ohne die Familie zu sperren, damit Geschwisterfenster den neuen Stand laden koennen.
     2. Verlorene Antwort auf einem gekoppelten Geraet (z. B. Restart von `msm-panel.service`,
-       Netzabbruch oder Standby nach DB-Commit): Ist der Nachfolger bis zu 300s
-       (`COUPLED_RECOVERY_WINDOW_SECONDS`) noch unbenutzt, gibt die Wiederholung
-       denselben Nachfolger zurueck. Wurde der Nachfolger hingegen bereits weiterrotiert
-       oder liegt die Verwendung ueber diesem Fenster, wird fail-closed die gesamte
+       Netzabbruch, Standby oder wochenlanger Urlaub): Solange der Nachfolger noch unbenutzt
+       und die Familie nicht manuell widerrufen wurde, gibt die Wiederholung bis zur
+       Token-Laufzeit (10 Jahre) denselben Nachfolger zurueck. Wurde der Nachfolger hingegen
+       bereits weiterrotiert oder das Geraet manuell entkoppelt, wird fail-closed die gesamte
        Familie widerrufen (Schutz vor gestohlenen Refresh-Tokens).
     """
     MULTI_TAB_GRACE_SECONDS = 30
-    COUPLED_RECOVERY_WINDOW_SECONDS = 300
 
     def _ist_gekoppelt_fuer_wiederholung(rt_eintrag) -> bool:
         return (
@@ -1041,12 +1070,10 @@ def refresh(
                 raise HTTPException(status_code=401, detail="Refresh-Token bereits weiterrotiert")
             return _ausgeben(recent_rt.family, recent_rt.geraet, nachfolger, user)
 
-    # Verzoegerte Wiederholung nach abgebrochener Antwort / Service-Neustart / Standby:
-    # Nur fuer gekoppelte Geraete und NUR solange der deterministische Nachfolger
-    # noch unbenutzt vorliegt (kein Dritter hat ihn weiterrotiert).
-    delayed_rt = AuthService.find_recently_used_refresh_token(
-        db, refresh_value, max_age_seconds=COUPLED_RECOVERY_WINDOW_SECONDS
-    )
+    # Verzoegerte Wiederholung nach abgebrochener Antwort / Service-Neustart / Standby / Urlaub:
+    # Fuer gekoppelte Geraete zeitlich unbegrenzt (innerhalb der 10J-Laufzeit),
+    # solange die Familie aktiv ist und der deterministische Nachfolger noch unbenutzt vorliegt.
+    delayed_rt = AuthService.find_used_refresh_token(db, refresh_value)
     if delayed_rt and (
         delayed_rt.geraet in GEKOPPELTE_GERAETE
         or device_pairing_service.ist_gekoppelt(db, delayed_rt.family)

@@ -605,7 +605,7 @@ def sync_vault(db: Session, konto: TresorKonto, request: VaultSyncRequest) -> Va
         and user_setting.bucket_id.lower() == bucket_id
         and request.mutations
     ):
-        raise VaultBucketAccessDenied("Rotation laeuft: aktiver Bucket ist eingefroren.")
+        raise HTTPException(status_code=409, detail="Rotation laeuft: aktiver Bucket ist eingefroren.")
     if user_setting and user_setting.bucket_id and user_setting.bucket_id != bucket_id and not ist_staging:
         raise VaultBucketAccessDenied("Nicht autorisierter Tresor-Bucket für dieses Benutzerkonto.")
 
@@ -644,6 +644,41 @@ def sync_vault(db: Session, konto: TresorKonto, request: VaultSyncRequest) -> Va
     return antwort
 
 
+def _setze_bucket_freeze_state(db: Session, bucket_id: str | None, state: str | None) -> None:
+    if not bucket_id:
+        return
+    blind = db.get(VaultBlindBucket, bucket_id.lower())
+    if blind is not None:
+        blind.freeze_state = state
+
+
+def ist_bucket_eingefroren(db: Session, bucket_id: str) -> bool:
+    """Prueft, ob ein Bucket durch aktive/abgeschlossene Rotation schreibgeschuetzt ist."""
+    b = bucket_id.lower()
+    blind = db.get(VaultBlindBucket, b)
+    if blind is not None and blind.freeze_state == "frozen":
+        return True
+    if (
+        db.scalar(
+            select(VaultUserSetting.konto_index).where(
+                ((VaultUserSetting.rotation_state == "prepared") & (VaultUserSetting.bucket_id == b))
+                | (VaultUserSetting.old_bucket_id == b)
+            )
+        )
+        is not None
+    ):
+        return True
+    return (
+        db.scalar(
+            select(Team.id).where(
+                ((Team.vault_rotation_state == "prepared") & (Team.vault_bucket_id == b))
+                | (Team.vault_old_bucket_id == b)
+            )
+        )
+        is not None
+    )
+
+
 def sync_vault_blind(db: Session, request: VaultBlindSyncRequest) -> VaultSyncResponse:
     """Führt einen blinden, Cookie- und User-unabhängigen Revisions-Sync durch.
 
@@ -663,6 +698,9 @@ def sync_vault_blind(db: Session, request: VaultBlindSyncRequest) -> VaultSyncRe
     blind_bucket = db.get(VaultBlindBucket, bucket_id)
     if not blind_bucket or not secrets.compare_digest(blind_bucket.auth_verifier, computed_verifier):
         raise VaultBucketUnauthorized("Ungültiges Authentifizierungs-Token für diesen Tresor-Bucket.")
+
+    if request.mutations and (blind_bucket.freeze_state == "frozen" or ist_bucket_eingefroren(db, bucket_id)):
+        raise HTTPException(status_code=409, detail="Rotation läuft: dieser Tresor-Bucket ist eingefroren.")
 
     _pruefe_format(db, bucket_id, request.client_format, request.min_client_format)
 
@@ -789,15 +827,17 @@ def get_vault_salt(db: Session, konto: TresorKonto) -> VaultSaltResponse:
     db.commit()
     has_hint = bool(hint_obj and hint_obj.hint)
     if not setting:
-        return VaultSaltResponse(kdf_salt=None, bucket_id=None, has_vault=False, has_hint=has_hint)
+        return VaultSaltResponse(kdf_salt=None, kdf_version=1, bucket_id=None, has_vault=False, has_hint=has_hint)
     return VaultSaltResponse(
         kdf_salt=setting.kdf_salt,
+        kdf_version=setting.kdf_version or 1,
         bucket_id=setting.bucket_id,
         has_vault=bool(setting.bucket_id or setting.kdf_salt),
         has_hint=has_hint,
         rotation_state=setting.rotation_state,
         pending_bucket_id=setting.pending_bucket_id,
         pending_salt=setting.pending_salt,
+        pending_kdf_version=setting.pending_kdf_version,
         vault_canary=canary_entry.ciphertext if canary_entry else None,
         vault_keys_rotated_at=setting.updated_at.isoformat() if setting and setting.updated_at else None,
     )
@@ -810,6 +850,7 @@ def set_vault_salt(
     kdf_salt: str,
     bucket_id: str,
     auth_token: str | None = None,
+    kdf_version: int = 1,
 ) -> VaultSaltResponse:
     """Hinterlegt den initialen KDF-Salt und Bucket-ID für Multi-Device Synchronisation.
 
@@ -861,22 +902,29 @@ def set_vault_salt(
             konto_index=konto.index,
             bucket_id=clean_bucket,
             kdf_salt=clean_salt,
+            kdf_version=kdf_version,
             created_at=_now(),
             updated_at=_now(),
         )
         db.add(setting)
     else:
+        hatte_salz = bool(setting.kdf_salt)
         if setting.bucket_id and setting.bucket_id != clean_bucket:
             raise VaultBucketAccessDenied("Der Tresor-Bucket kann nicht nachträglich geändert werden.")
         if setting.kdf_salt and setting.kdf_salt != clean_salt:
             raise VaultSalzGesetzt("Für diesen Tresor ist schon ein anderes Salz hinterlegt.")
+        if hatte_salz and kdf_version != (setting.kdf_version or 1):
+            raise VaultSalzGesetzt("Für diesen Tresor ist bereits eine andere KDF-Version hinterlegt.")
         setting.bucket_id = clean_bucket
         setting.kdf_salt = clean_salt
+        if not hatte_salz:
+            setting.kdf_version = kdf_version
         setting.updated_at = _now()
 
     db.commit()
     return VaultSaltResponse(
         kdf_salt=setting.kdf_salt,
+        kdf_version=setting.kdf_version or 1,
         bucket_id=setting.bucket_id,
         has_vault=True,
         vault_keys_rotated_at=setting.updated_at.isoformat() if setting and setting.updated_at else None,
@@ -914,6 +962,10 @@ def tresor_zuruecksetzen(db: Session, konto: TresorKonto) -> None:
     if setting is not None:
         if setting.bucket_id:
             _bucket_entfernen(db, setting.bucket_id)
+        if setting.pending_bucket_id:
+            _staging_loeschen(db, setting.pending_bucket_id)
+        if setting.old_bucket_id:
+            _bucket_entfernen(db, setting.old_bucket_id)
         db.delete(setting)
     if hinweis is not None:
         db.delete(hinweis)
@@ -1457,6 +1509,7 @@ def rotation_vorbereiten_team(db: Session, team: Team, bucket_id: str) -> None:
     )
     if team.vault_pending_bucket_id and team.vault_pending_bucket_id.lower() != neu:
         _staging_loeschen(db, team.vault_pending_bucket_id)
+    _setze_bucket_freeze_state(db, team.vault_bucket_id, "frozen")
     team.vault_pending_bucket_id = neu
     team.vault_rotation_state = "prepared"
     db.commit()
@@ -1515,6 +1568,7 @@ def rotation_abbrechen_team(db: Session, team: Team) -> None:
             TeamVaultKey.team_id == team.id,
             TeamVaultKey.key_version == (team.vault_key_version or 1) + 1,
         ).delete(synchronize_session=False)
+    _setze_bucket_freeze_state(db, team.vault_bucket_id, None)
     team.vault_pending_bucket_id = None
     team.vault_rotation_state = None
     db.commit()
@@ -1528,6 +1582,7 @@ def rotation_rollback_team(db: Session, team: Team) -> None:
     _blobs_umhaengen(db, aktuell, team.vault_old_bucket_id)
     if aktuell:
         _staging_loeschen(db, aktuell)
+    _setze_bucket_freeze_state(db, team.vault_old_bucket_id, None)
     team.vault_bucket_id = team.vault_old_bucket_id
     # Zurueck auf den Vorgaengerstand; dessen Huellen hat der Commit
     # bewusst behalten. Die Huellen des verworfenen Stands gehen mit.
@@ -1582,12 +1637,20 @@ def sync_team_vault(db: Session, team: Team, user: User, request: VaultSyncReque
 # ─── Private Rotation (gleiches Protokoll wie Team) ──────────────────────────
 
 
-def rotation_vorbereiten_privat(db: Session, konto: TresorKonto, bucket_id: str, salt: str) -> None:
+def rotation_vorbereiten_privat(
+    db: Session,
+    konto: TresorKonto,
+    bucket_id: str,
+    salt: str,
+    kdf_version: int = 1,
+) -> None:
     setting = db.scalar(
         select(VaultUserSetting).where(VaultUserSetting.konto_index == konto.index).with_for_update()
     ) or einstellung(db, konto)
     if setting is None or not setting.bucket_id:
         raise HTTPException(status_code=400, detail="Tresor ist noch nicht eingerichtet.")
+    if kdf_version < (setting.kdf_version or 1):
+        raise HTTPException(status_code=400, detail="KDF-Version darf bei einer Rotation nicht herabgestuft werden.")
     neu = bucket_id.lower()
     if neu == setting.bucket_id.lower():
         raise HTTPException(status_code=400, detail="Neuer Bucket entspricht dem aktiven Bucket.")
@@ -1596,8 +1659,10 @@ def rotation_vorbereiten_privat(db: Session, konto: TresorKonto, bucket_id: str,
     )
     if setting.pending_bucket_id and setting.pending_bucket_id.lower() != neu:
         _staging_loeschen(db, setting.pending_bucket_id)
+    _setze_bucket_freeze_state(db, setting.bucket_id, "frozen")
     setting.pending_bucket_id = neu
     setting.pending_salt = salt
+    setting.pending_kdf_version = kdf_version
     setting.rotation_state = "prepared"
     setting.updated_at = _now()
     db.commit()
@@ -1609,14 +1674,16 @@ def rotation_commit_privat(db: Session, konto: TresorKonto) -> None:
     ) or einstellung(db, konto)
     if setting is None or not setting.pending_bucket_id or not setting.bucket_id:
         raise HTTPException(status_code=409, detail="Keine vorbereitete Rotation vorhanden.")
-    alt, alt_salt = setting.bucket_id, setting.kdf_salt
+    alt, alt_salt, alt_kdf = setting.bucket_id, setting.kdf_salt, (setting.kdf_version or 1)
     neu, neu_salt = setting.pending_bucket_id, setting.pending_salt
+    neu_kdf = setting.pending_kdf_version or alt_kdf
     _blobs_umhaengen(db, alt, neu)
-    setting.bucket_id, setting.kdf_salt = neu, neu_salt
-    setting.old_bucket_id, setting.old_salt = alt, alt_salt
+    setting.bucket_id, setting.kdf_salt, setting.kdf_version = neu, neu_salt, neu_kdf
+    setting.old_bucket_id, setting.old_salt, setting.old_kdf_version = alt, alt_salt, alt_kdf
     setting.rotation_cleanup_after = _now() + ROTATION_HALTEFRIST
     setting.pending_bucket_id = None
     setting.pending_salt = None
+    setting.pending_kdf_version = None
     setting.rotation_state = "committed"
     setting.updated_at = _now()
     db.commit()
@@ -1630,8 +1697,10 @@ def rotation_abbrechen_privat(db: Session, konto: TresorKonto) -> None:
         raise HTTPException(status_code=409, detail="Kein Abbruch mehr moeglich (Rotation bereits abgeschlossen).")
     if setting.pending_bucket_id:
         _staging_loeschen(db, setting.pending_bucket_id)
+    _setze_bucket_freeze_state(db, setting.bucket_id, None)
     setting.pending_bucket_id = None
     setting.pending_salt = None
+    setting.pending_kdf_version = None
     setting.rotation_state = None
     setting.updated_at = _now()
     db.commit()
@@ -1645,9 +1714,13 @@ def rotation_rollback_privat(db: Session, konto: TresorKonto) -> None:
     _blobs_umhaengen(db, aktuell, setting.old_bucket_id)
     if aktuell:
         _staging_loeschen(db, aktuell)
+    _setze_bucket_freeze_state(db, setting.old_bucket_id, None)
     setting.bucket_id, setting.kdf_salt = setting.old_bucket_id, setting.old_salt
+    if setting.old_kdf_version is not None:
+        setting.kdf_version = setting.old_kdf_version
     setting.old_bucket_id = None
     setting.old_salt = None
+    setting.old_kdf_version = None
     setting.rotation_cleanup_after = None
     setting.rotation_state = None
     setting.updated_at = _now()
@@ -1655,14 +1728,25 @@ def rotation_rollback_privat(db: Session, konto: TresorKonto) -> None:
 
 
 def bereinige_faellige_rotationen(db: Session) -> int:
-    """Loescht Alt-Buckets nach der 7-Tage-Haltefrist. Laeuft lazy + per Scheduler."""
+    """Loescht Alt-Buckets und verwaiste Staging-Buckets nach der 7-Tage-Haltefrist."""
     jetzt = _now()
     geloescht = 0
-    for team in db.query(Team).filter(
-        Team.vault_old_bucket_id.isnot(None),
-        Team.vault_rotation_cleanup_after.isnot(None),
-        Team.vault_rotation_cleanup_after <= jetzt,
-    ).all():
+    for team in (
+        db.query(Team)
+        .filter(
+            Team.vault_old_bucket_id.isnot(None),
+            Team.vault_rotation_cleanup_after.isnot(None),
+            Team.vault_rotation_cleanup_after <= jetzt,
+        )
+        .with_for_update(skip_locked=True)
+        .all()
+    ):
+        if (
+            not team.vault_old_bucket_id
+            or not team.vault_rotation_cleanup_after
+            or team.vault_rotation_state != "committed"
+        ):
+            continue
         _bucket_entfernen(db, team.vault_old_bucket_id)
         # Mit dem Alt-Bucket sterben die Huellen des Vorgaengerstands;
         # uebrig bleibt genau der aktive Stand.
@@ -1674,15 +1758,47 @@ def bereinige_faellige_rotationen(db: Session) -> int:
         team.vault_rotation_cleanup_after = None
         team.vault_rotation_state = None
         geloescht += 1
-    for setting in db.query(VaultUserSetting).filter(
-        VaultUserSetting.old_bucket_id.isnot(None),
-        VaultUserSetting.rotation_cleanup_after.isnot(None),
-        VaultUserSetting.rotation_cleanup_after <= jetzt,
-    ).all():
+    for setting in (
+        db.query(VaultUserSetting)
+        .filter(
+            VaultUserSetting.old_bucket_id.isnot(None),
+            VaultUserSetting.rotation_cleanup_after.isnot(None),
+            VaultUserSetting.rotation_cleanup_after <= jetzt,
+        )
+        .with_for_update(skip_locked=True)
+        .all()
+    ):
+        if (
+            not setting.old_bucket_id
+            or not setting.rotation_cleanup_after
+            or setting.rotation_state != "committed"
+        ):
+            continue
         _bucket_entfernen(db, setting.old_bucket_id)
         setting.old_bucket_id = None
         setting.old_salt = None
+        setting.old_kdf_version = None
         setting.rotation_cleanup_after = None
+        setting.rotation_state = None
+        geloescht += 1
+    # Verwaiste private Rotationen im Zustand 'prepared' nach Haltefrist abraeumen.
+    for setting in (
+        db.query(VaultUserSetting)
+        .filter(
+            VaultUserSetting.rotation_state == "prepared",
+            VaultUserSetting.pending_bucket_id.isnot(None),
+            VaultUserSetting.updated_at <= jetzt - ROTATION_HALTEFRIST,
+        )
+        .with_for_update(skip_locked=True)
+        .all()
+    ):
+        if setting.rotation_state != "prepared" or not setting.pending_bucket_id:
+            continue
+        _staging_loeschen(db, setting.pending_bucket_id)
+        _setze_bucket_freeze_state(db, setting.bucket_id, None)
+        setting.pending_bucket_id = None
+        setting.pending_salt = None
+        setting.pending_kdf_version = None
         setting.rotation_state = None
         geloescht += 1
     if geloescht:

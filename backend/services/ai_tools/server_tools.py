@@ -668,6 +668,7 @@ def _execute_global_read_tool(
     docs_document_uid: str | None = None,
     docs_team_id: int | None = None,
     kontext: Any = None,
+    safe_search: bool = False,
 ) -> dict:
     """Werkzeuge ohne Serverbezug.
 
@@ -701,6 +702,7 @@ def _execute_global_read_tool(
                 "docs_document_uid": docs_document_uid,
                 "docs_team_id": docs_team_id,
                 "kontext": kontext,
+                "safe_search": safe_search,
             },
         )
 
@@ -775,7 +777,11 @@ def _execute_global_read_tool(
 
     if tool_name == "web_search":
         return _execute_web_search(
-            db, user=user, arguments=arguments, prefetch_session_id=prefetch_session_id
+            db,
+            user=user,
+            arguments=arguments,
+            prefetch_session_id=prefetch_session_id,
+            safe_search=safe_search,
         )
 
     if tool_name == "read_web_page":
@@ -862,6 +868,7 @@ def execute_read_tool(
     prefetch_session_id: str | None = None,
     fast_region: bool = False,
     kontext: Any = None,
+    safe_search: bool = False,
 ) -> dict:
     """Fuehrt ein Lesewerkzeug im Namen des Benutzers aus.
 
@@ -960,6 +967,7 @@ def execute_read_tool(
                 getattr(kontext, "team_id", None) if tool_name == "worker_start" else None
             ),
             kontext=kontext,
+            safe_search=safe_search,
         )
     server, arguments = _resolve_server(db, user, arguments)
     context = _execute_server_context_tool(

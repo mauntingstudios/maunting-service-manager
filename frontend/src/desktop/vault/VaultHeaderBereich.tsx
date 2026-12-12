@@ -11,7 +11,7 @@ import {
   WifiOff,
   X,
 } from 'lucide-react'
-import { Button, Input } from '@maunting/ui'
+import { Button, Input, Kurzinfo } from '@maunting/ui'
 import { toast } from '@/stores/toastStore'
 import type { VaultAnsicht } from './vaultAnsichten'
 import { TRESOR_FILTER, type TresorFilter } from './vaultKennzahlen'
@@ -20,6 +20,7 @@ export interface VaultHeaderBereichProps {
   ansichtsTitel: string
   isTeam: boolean
   teamName?: string
+  teamFingerprint?: string | null
   ansicht: VaultAnsicht
   filter: TresorFilter
   onFilterChange: (next: TresorFilter) => void
@@ -31,6 +32,7 @@ export interface VaultHeaderBereichProps {
   onSearchQueryChange: (q: string) => void
   onNewEntry: () => void
   syncStatus: string
+  isReconnecting?: boolean
   onSyncWithServer: () => Promise<void>
   showRotationPreparedBanner: boolean
   showRotationNeededBanner?: boolean
@@ -56,6 +58,7 @@ export function VaultHeaderBereich({
   ansichtsTitel,
   isTeam,
   teamName,
+  teamFingerprint,
   ansicht,
   filter,
   onFilterChange,
@@ -67,6 +70,7 @@ export function VaultHeaderBereich({
   onSearchQueryChange,
   onNewEntry,
   syncStatus,
+  isReconnecting = false,
   onSyncWithServer,
   showRotationPreparedBanner,
   showRotationNeededBanner = false,
@@ -109,6 +113,16 @@ export function VaultHeaderBereich({
             <h1 className="truncate text-sm font-bold text-on-surface md:text-xs">{ansichtsTitel}</h1>
             <p className="hidden truncate text-label-sm text-on-surface-variant sm:block">
               {isTeam ? (teamName ? `${teamName} · ${t('teams.vault')}` : t('teams.vault')) : t('mss.vault.titelManager')}
+              {isTeam && teamFingerprint && (
+                <Kurzinfo text={t('teams.vaultFingerprintHinweis')} portal>
+                  <span
+                    className="ml-2 font-mono text-label-sm text-on-surface-variant/80"
+                    aria-description={t('teams.vaultFingerprintHinweis')}
+                  >
+                    {t('teams.vaultFingerprint', { fp: teamFingerprint })}
+                  </span>
+                </Kurzinfo>
+              )}
             </p>
           </div>
         </div>
@@ -147,11 +161,11 @@ export function VaultHeaderBereich({
             size="icon"
             variant="ghost"
             onClick={() => void onSyncWithServer()}
-            disabled={syncStatus === 'syncing'}
+            disabled={syncStatus === 'syncing' || isReconnecting}
             aria-label={t('mss.vault.abgleichen')}
             className="text-on-surface-variant hover:text-on-surface"
           >
-            <RefreshCw className={`h-3.5 w-3.5 ${syncStatus === 'syncing' ? 'animate-spin' : ''}`} aria-hidden="true" />
+            <RefreshCw className={`h-3.5 w-3.5 ${syncStatus === 'syncing' || isReconnecting ? 'animate-spin' : ''}`} aria-hidden="true" />
           </Button>
         </div>
       </div>
@@ -199,7 +213,16 @@ export function VaultHeaderBereich({
         >
           {syncStatus === 'error' ? <ShieldAlert className="h-3.5 w-3.5 shrink-0" /> : <WifiOff className="h-3.5 w-3.5 shrink-0" />}
           <span className="min-w-0 flex-1">{t(syncStatus === 'error' ? 'mss.vault.abgleichAbgelehnt' : 'mss.vault.offlineHinweis')}</span>
-          <Button fingerziel type="button" variant="ghost" size="sm" onClick={() => void onSyncWithServer()} className="shrink-0">
+          <Button
+            fingerziel
+            type="button"
+            variant="ghost"
+            size="sm"
+            disabled={isReconnecting}
+            onClick={() => void onSyncWithServer()}
+            className="shrink-0"
+          >
+            <RefreshCw className={`mr-1.5 h-3.5 w-3.5 ${isReconnecting ? 'animate-spin' : ''}`} aria-hidden="true" />
             {t('common.retry')}
           </Button>
         </div>

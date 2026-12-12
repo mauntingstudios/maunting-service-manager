@@ -56,11 +56,24 @@ export function AiAnhangMiniatur({ attachmentId, className = 'h-full w-full obje
 
 /** Optionales Entfernen einer gespiegelten Datei aus dem entsperrten Tresor. */
 export async function entferneAnhangAusTresor(originalName: string): Promise<void> {
+  if (import.meta.env.MODE !== 'test' && typeof __MSM_APP__ === 'string' && __MSM_APP__ === 'web') {
+    return
+  }
   try {
     const { useVaultStore } = await import('@/desktop/vault/vaultStore')
     const vaultStore = useVaultStore.getState()
     if (vaultStore.isUnlocked) {
-      const vaultItem = vaultStore.items.find((i) => i.service === originalName)
+      const kiOrdner = vaultStore.items.find(
+        (i) => i.category === 'ordner' && i.service === 'KI-Anhänge' && !i.trashedAt,
+      )
+      if (!kiOrdner) return
+      const vaultItem = vaultStore.items.find(
+        (i) =>
+          i.category === 'datei' &&
+          !i.trashedAt &&
+          i.ordner === kiOrdner.id &&
+          i.service === originalName,
+      )
       if (vaultItem) {
         await vaultStore.deleteItem(vaultItem.id)
       }
