@@ -124,15 +124,11 @@ export async function ladeAnhaengeHoch(
         name: img.name,
       }
     } else if (img.dataUrl) {
-      try {
-        const mimeType = img.dataUrl.split(';')[0]?.replace('data:', '') || 'image/png'
-        const zeiger = await anhangHochladen(img.dataUrl, img.name || 'bild.png', mimeType)
-        chatMediaBlobCache.set(zeiger.mediaId, img.dataUrl)
-        await sichereLokal(zeiger.mediaId, img.dataUrl, img.name)
-        finalImg = { ...zeiger, name: img.name }
-      } catch {
-        finalImg = { name: img.name }
-      }
+      const mimeType = img.dataUrl.split(';')[0]?.replace('data:', '') || 'image/png'
+      const zeiger = await anhangHochladen(img.dataUrl, img.name || 'bild.png', mimeType)
+      chatMediaBlobCache.set(zeiger.mediaId, img.dataUrl)
+      await sichereLokal(zeiger.mediaId, img.dataUrl, img.name)
+      finalImg = { ...zeiger, name: img.name }
     }
   }
 
@@ -147,22 +143,18 @@ export async function ladeAnhaengeHoch(
         mimeType: file.mimeType,
       }
     } else if (file.dataUrl) {
-      try {
-        const zeiger = await anhangHochladen(
-          file.dataUrl,
-          file.name || 'anhang.bin',
-          file.mimeType || 'application/octet-stream'
-        )
-        chatMediaBlobCache.set(zeiger.mediaId, file.dataUrl)
-        await sichereLokal(zeiger.mediaId, file.dataUrl, file.name)
-        finalFile = {
-          ...zeiger,
-          name: file.name,
-          sizeBytes: file.sizeBytes,
-          mimeType: file.mimeType,
-        }
-      } catch {
-        finalFile = { name: file.name, sizeBytes: file.sizeBytes, mimeType: file.mimeType }
+      const zeiger = await anhangHochladen(
+        file.dataUrl,
+        file.name || 'anhang.bin',
+        file.mimeType || 'application/octet-stream'
+      )
+      chatMediaBlobCache.set(zeiger.mediaId, file.dataUrl)
+      await sichereLokal(zeiger.mediaId, file.dataUrl, file.name)
+      finalFile = {
+        ...zeiger,
+        name: file.name,
+        sizeBytes: file.sizeBytes,
+        mimeType: file.mimeType,
       }
     }
   }

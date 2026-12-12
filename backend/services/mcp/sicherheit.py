@@ -47,29 +47,50 @@ def _ist_oeffentlich(adresse: str) -> bool:
     return True
 
 
-def pruefe_endpunkt(url: str, *, erlaube_loopback: bool = False) -> str:
-    """Prueft Schema, Adresse und aufgeloeste Ziele. Gibt die URL zurueck.
+def aufgeloestes_ziel(
+    url: str, *, erlaube_loopback: bool = False
+) -> tuple[str, str, int, str, bool]:
+    """Prueft Schema, Adresse und aufgeloeste Ziele.
 
-    `erlaube_loopback` ist nur fuer Entwicklung gedacht (Panel und MCP-Server
-    auf demselben Rechner). Im Betrieb bleibt es aus.
+    Gibt ``(url, pinned_ip, port, host, is_https)`` zurueck, damit Aufrufer
+    Verbindungen fest an die gepruefte Ziel-IP pinnen koennen (DNS-Rebinding-Schutz).
     """
     teile = urlsplit(url or "")
     schema = (teile.scheme or "").lower()
-    if erlaube_loopback and schema == "http" and teile.hostname in {"127.0.0.1", "localhost", "::1"}:
-        return url
-    if schema not in _ERLAUBTE_SCHEMATA:
-        raise McpZielFehler("MCP-Endpunkt muss https sein")
+    host = teile.hostname
+    is_https = schema == "https"
     if teile.username or teile.password:
         raise McpZielFehler("MCP-Endpunkt darf keine Zugangsdaten in der Adresse tragen")
-    host = teile.hostname
     if not host:
         raise McpZielFehler("MCP-Endpunkt hat keinen Host")
-    port = teile.port or (443 if schema == "https" else 80)
+    port = teile.port or (443 if is_https else 80)
+
+    if erlaube_loopback and schema == "http" and host in {"127.0.0.1", "localhost", "::1"}:
+        if host == "localhost":
+            return url, "127.0.0.1", port, host, False
+        return url, host, port, host, False
+    if schema not in _ERLAUBTE_SCHEMATA:
+        raise McpZielFehler("MCP-Endpunkt muss https sein")
+
     try:
-        adressen = {
-            eintrag[4][0]
-            for eintrag in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
-        }
+        ip_literal = ipaddress.ip_address(host)
+    except ValueError:
+        ip_literal = None
+    if ip_literal is not None:
+        if erlaube_loopback and ip_literal.is_loopback:
+            return url, str(ip_literal), port, host, is_https
+        if not _ist_oeffentlich(str(ip_literal)):
+            raise McpZielFehler("MCP-Endpunkt zeigt in ein privates oder reserviertes Netz")
+        return url, str(ip_literal), port, host, is_https
+
+    try:
+        adressen: list[str] = []
+        gesehen: set[str] = set()
+        for eintrag in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM):
+            ip_str = eintrag[4][0].split("%", 1)[0]
+            if ip_str not in gesehen:
+                gesehen.add(ip_str)
+                adressen.append(ip_str)
     except OSError as exc:
         raise McpZielFehler(f"MCP-Endpunkt nicht aufloesbar: {host}") from exc
     if not adressen:
@@ -79,4 +100,13 @@ def pruefe_endpunkt(url: str, *, erlaube_loopback: bool = False) -> str:
             continue
         if not _ist_oeffentlich(adresse):
             raise McpZielFehler("MCP-Endpunkt zeigt in ein privates oder reserviertes Netz")
-    return url
+    return url, adressen[0], port, host, is_https
+
+
+def pruefe_endpunkt(url: str, *, erlaube_loopback: bool = False) -> str:
+    """Prueft Schema, Adresse und aufgeloeste Ziele. Gibt die URL zurueck.
+
+    `erlaube_loopback` ist nur fuer Entwicklung gedacht (Panel und MCP-Server
+    auf demselben Rechner). Im Betrieb bleibt es aus.
+    """
+    return aufgeloestes_ziel(url, erlaube_loopback=erlaube_loopback)[0]

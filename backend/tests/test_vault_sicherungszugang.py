@@ -15,7 +15,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import inspect, text
 
-from dependencies import get_current_user, get_db, session_familie, verify_csrf
+from dependencies import get_current_user, get_db, require_native_client, session_familie, verify_csrf
 from main import app
 from models import RefreshToken, VaultSicherungszugang
 from services import vault_service
@@ -63,6 +63,7 @@ def telefon(db, konten, blob_dir):
 
         def app_client() -> TestClient:
             app.dependency_overrides[get_current_user] = lambda: zustand["user"]
+            app.dependency_overrides[require_native_client] = lambda: "desktop"
             app.dependency_overrides[session_familie] = lambda: zustand["familie"]
             app.dependency_overrides[verify_csrf] = lambda: None
             sitzung.headers["X-MSM-Vault-Bucket"] = BUCKET[zustand["user"].id]
@@ -83,6 +84,7 @@ def telefon(db, konten, blob_dir):
 def _als_worker(client: TestClient, token: str) -> TestClient:
     # Der Worker hat keine Sitzung: ohne Ersatz fuer get_current_user waere jede Sitzungsroute 401.
     app.dependency_overrides.pop(get_current_user, None)
+    app.dependency_overrides.pop(require_native_client, None)
     app.dependency_overrides.pop(verify_csrf, None)
     client.headers["X-MSM-Sicherung"] = token
     return client

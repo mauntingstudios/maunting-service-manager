@@ -596,7 +596,6 @@ def expire_due_prepaid_subscriptions(
                 ShopSubscription.billing_mode == "prepaid",
                 and_(
                     ShopSubscription.billing_mode == "subscription",
-                    ShopSubscription.cancel_at_period_end.is_(True),
                     ShopSubscription.provider_reference.is_(None),
                 ),
             ),

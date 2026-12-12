@@ -29,7 +29,7 @@ from sqlalchemy.pool import NullPool
 import database as db_module
 from config import settings
 from database import Base
-from dependencies import get_current_user, get_db, verify_csrf
+from dependencies import get_current_user, get_db, require_native_client, verify_csrf
 from main import app
 from models import Role, RoleVaultQuota, User, VaultBlob, VaultUserSetting
 from services import vault_blob_service, vault_service
@@ -82,6 +82,7 @@ def als(db, konten, blob_dir):
 
     app.dependency_overrides[get_db] = override_get_db
     app.dependency_overrides[get_current_user] = lambda: aktuell["user"]
+    app.dependency_overrides[require_native_client] = lambda: "desktop"
     app.dependency_overrides[verify_csrf] = lambda: None
     with TestClient(app) as client:
         def wechseln(user: User) -> TestClient:
@@ -217,6 +218,7 @@ def test_schreibende_blob_routen_brauchen_csrf(db, konten, blob_dir):
     eins, _ = konten
     app.dependency_overrides[get_db] = lambda: (yield db)
     app.dependency_overrides[get_current_user] = lambda: eins
+    app.dependency_overrides[require_native_client] = lambda: "desktop"
     blob_id = _neue_id()
     try:
         with TestClient(app) as client:
@@ -728,3 +730,178 @@ def test_status_liest_das_verzeichnis_einmal(blob_dir, monkeypatch):
     monkeypatch.setattr(os, "stat", gezaehlt)
     assert vault_blob_service.vorhandene_chunks(blob) == [3]
     assert aufrufe["stat"] < 10
+
+
+def test_owner_quota_parallel_privat_und_team_kein_ueberlauf(db, konten, blob_dir):
+    """Befund #6: Parallele Uploads in privaten Bucket und Team-Bucket teilen denselben Owner-Lock."""
+    from models.team import Team, TeamMember
+
+    eins, _ = konten
+    # Quota reicht exakt fuer einen 100-Byte-Blob (100 + 4096 = 4196), nicht fuer zwei (8392).
+    _speicher_der_rolle(db, eins, 5000)
+
+    team_bucket = "c" * 64
+    team = Team(name="Quota Team", owner_user_id=eins.id, vault_bucket_id=team_bucket)
+    db.add(team)
+    db.flush()
+    db.add(TeamMember(team_id=team.id, user_id=eins.id, role="owner"))
+    db.commit()
+
+    engine = create_engine(db_module.engine.url, poolclass=NullPool)
+    sitzung = sessionmaker(bind=engine)
+    barriere = threading.Barrier(2)
+    ergebnisse: list[str] = []
+    lock = threading.Lock()
+
+    def arbeiter(bucket_ziel: str, team_modus: bool) -> None:
+        s = sitzung()
+        try:
+            u = s.get(User, eins.id)
+            barriere.wait(timeout=5)
+            vault_blob_service.anlegen(
+                s,
+                u,
+                bucket_ziel,
+                _neue_id(),
+                1,
+                100,
+                "0" * 64,
+                quota_owner=u if team_modus else None,
+            )
+            with lock:
+                ergebnisse.append("ok")
+        except vault_blob_service.SpeicherVoll:
+            s.rollback()
+            with lock:
+                ergebnisse.append("voll")
+        finally:
+            s.close()
+
+    try:
+        t1 = threading.Thread(target=arbeiter, args=(BUCKET[eins.id], False))
+        t2 = threading.Thread(target=arbeiter, args=(team_bucket, True))
+        t1.start()
+        t2.start()
+        t1.join(timeout=10)
+        t2.join(timeout=10)
+    finally:
+        engine.dispose()
+
+    assert sorted(ergebnisse) == ["ok", "voll"]
+    assert vault_blob_service.owner_belegt_gesamt(db, eins) == 100 + vault_blob_service.BLOCK_OVERHEAD
+
+
+def test_owner_quota_sidecar_fehler_fail_closed(db, konten, blob_dir, monkeypatch):
+    """Befund #6: Sidecar-Ausfall bei der Owner-Quota-Ermittlung schlaegt fail-closed fehl."""
+    from services.dis_client import DisClient, DisSidecarError
+    from services import vault_service
+
+    eins, _ = konten
+    vault_service._KONTO_INDEX.pop(eins.id, None)
+
+    def kaputt(_werte):
+        raise DisSidecarError("sidecar down")
+
+    monkeypatch.setattr(DisClient, "blind_index", staticmethod(kaputt))
+    with pytest.raises(DisSidecarError):
+        vault_blob_service.anlegen(db, eins, BUCKET[eins.id], _neue_id(), 1, 100, "0" * 64)
+    db.rollback()
+    assert db.query(VaultBlob).count() == 0
+
+
+def test_eingang_ablegen_zaehlt_team_belegung_und_dis_fail_closed(als, konten, db, blob_dir, monkeypatch):
+    """P1-4: Posteingang rechnet Team-Tresor-Belegung auf die Owner-Quota und schlägt bei DIS-Fehler 503 fehl."""
+    import uuid
+    from models.team import Team, TeamMember
+    from services.dis_client import DisClient, DisSidecarError
+
+    eins, _ = konten
+    _speicher_der_rolle(db, eins, 4300)
+
+    team_bucket = "d" * 64
+    team = Team(name="Inbox Quota Team", owner_user_id=eins.id, vault_bucket_id=team_bucket)
+    db.add(team)
+    db.flush()
+    db.add(TeamMember(team_id=team.id, user_id=eins.id, role="owner"))
+    db.commit()
+
+    # Team-Blob verbraucht 100 + 4096 = 4196 Bytes; frei bleiben 104 Bytes.
+    vault_blob_service.anlegen(db, eins, team_bucket, _neue_id(), 1, 100, "0" * 64, quota_owner=eins)
+
+    client = als(eins)
+    # 200-Zeichen-Chiffrat im Posteingang ueberschreitet die Restquote -> 507.
+    voll = client.post(
+        "/api/vault/eingang",
+        json={"id": str(uuid.uuid4()), "ciphertext": "sv-vault-v1:" + "x" * 200},
+    )
+    assert voll.status_code == 507
+
+    # Kleiner Eintrag passt in die Restquote.
+    ok = client.post(
+        "/api/vault/eingang",
+        json={"id": str(uuid.uuid4()), "ciphertext": "sv-vault-v1:" + "x" * 16},
+    )
+    assert ok.status_code == 201
+
+    # Sidecar-Ausfall fuehrt bei /api/vault/eingang zu 503 (fail-closed).
+    vault_service._KONTO_INDEX.pop(eins.id, None)
+    monkeypatch.setattr(DisClient, "blind_index", staticmethod(lambda _v: (_ for _ in ()).throw(DisSidecarError("down"))))
+    ausfall = client.post(
+        "/api/vault/eingang",
+        json={"id": str(uuid.uuid4()), "ciphertext": "sv-vault-v1:test"},
+    )
+    assert ausfall.status_code == 503
+
+
+def test_get_vault_speicher_meldet_owner_gesamtbelegung(als, konten, db, blob_dir, monkeypatch):
+    """P2-3: GET /api/vault/speicher meldet die kombinierte Owner-Belegung (privat + Teams)."""
+    from models.team import Team, TeamMember
+    from services.dis_client import DisClient, DisSidecarError
+
+    eins, _ = konten
+    team_bucket = "e" * 64
+    team = Team(name="Speicher Team", owner_user_id=eins.id, vault_bucket_id=team_bucket)
+    db.add(team)
+    db.flush()
+    db.add(TeamMember(team_id=team.id, user_id=eins.id, role="owner"))
+    db.commit()
+
+    vault_blob_service.anlegen(db, eins, BUCKET[eins.id], _neue_id(), 1, 100, "0" * 64)
+    vault_blob_service.anlegen(db, eins, team_bucket, _neue_id(), 1, 200, "0" * 64, quota_owner=eins)
+
+    client = als(eins)
+    res = client.get("/api/vault/speicher")
+    assert res.status_code == 200
+    assert res.json()["belegt"] == (100 + vault_blob_service.BLOCK_OVERHEAD) + (200 + vault_blob_service.BLOCK_OVERHEAD)
+
+    vault_service._KONTO_INDEX.pop(eins.id, None)
+    monkeypatch.setattr(DisClient, "blind_index", staticmethod(lambda _v: (_ for _ in ()).throw(DisSidecarError("down"))))
+    assert client.get("/api/vault/speicher").status_code == 503
+
+
+def test_anlegen_und_eingang_loesen_tresor_konto_vor_owner_lock(db, konten, blob_dir, monkeypatch):
+    """P2-6: Dis-Kontoaufloesung geschieht vor dem PostgreSQL-Advisory-Lock."""
+    from services import vault_service
+
+    eins, _ = konten
+    reihenfolge: list[str] = []
+    orig_konto = vault_service.tresor_konto
+    orig_lock = vault_blob_service.sperre_owner_quota
+
+    def track_konto(uid: int):
+        reihenfolge.append("tresor_konto")
+        return orig_konto(uid)
+
+    def track_lock(session, uid: int):
+        reihenfolge.append("sperre_owner_quota")
+        return orig_lock(session, uid)
+
+    monkeypatch.setattr(vault_service, "tresor_konto", track_konto)
+    monkeypatch.setattr(vault_blob_service, "sperre_owner_quota", track_lock)
+
+    vault_blob_service.anlegen(db, eins, BUCKET[eins.id], _neue_id(), 1, 100, "0" * 64)
+    assert reihenfolge == ["tresor_konto", "sperre_owner_quota"]
+
+    reihenfolge.clear()
+    vault_blob_service.eingang_ablegen(db, eins, BUCKET[eins.id], _neue_id(), "sv-vault-v1:abc")
+    assert reihenfolge == ["tresor_konto", "sperre_owner_quota"]
