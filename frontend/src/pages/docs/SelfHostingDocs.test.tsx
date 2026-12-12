@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { cleanup, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import i18n from '@/i18n'
 import { COMPONENT_MIGRATION_COMMAND, PANEL_BOOTSTRAP_COMMAND, SelfHostingDocs } from './SelfHostingDocs'
@@ -128,6 +128,9 @@ describe('SelfHostingDocs', () => {
     expect(screen.getByText('Address for media')).toBeInTheDocument()
     expect(screen.getByText(/MSM_LIVEKIT_NODE_IP in the backend \.env/)).toBeInTheDocument()
 
+    // Die erste Fassung zuerst aus dem DOM nehmen: seit i18next 27 zieht
+    // auch sie auf Deutsch um, und dann stuenden zwei gleiche Ueberschriften da.
+    cleanup()
     await i18n.changeLanguage('de')
     renderPage()
     expect(screen.getByText('Adresse für die Medien')).toBeInTheDocument()
@@ -157,6 +160,9 @@ describe('SelfHostingDocs', () => {
       screen.getByText(/does not promise that data is physically gone everywhere after 30 days/),
     ).toBeInTheDocument()
 
+    // Die erste Fassung zuerst aus dem DOM nehmen: seit i18next 27 zieht
+    // auch sie auf Deutsch um, und dann stuenden zwei gleiche Ueberschriften da.
+    cleanup()
     await i18n.changeLanguage('de')
     renderPage()
     expect(screen.getByRole('heading', { name: 'E2EE-Zustellbestand' })).toBeInTheDocument()
@@ -199,6 +205,9 @@ describe('SelfHostingDocs', () => {
     expect(screen.getByText(/docs-sidecar\.lock prevents a second instance/)).toBeInTheDocument()
     expect(screen.getByText(/server\.mjs, package\.json and package-lock\.json/)).toBeInTheDocument()
 
+    // Die erste Fassung zuerst aus dem DOM nehmen: seit i18next 27 zieht
+    // auch sie auf Deutsch um, und dann stuenden zwei gleiche Ueberschriften da.
+    cleanup()
     await i18n.changeLanguage('de')
     renderPage()
     expect(screen.getByRole('heading', { name: 'Dokumente-Modul: Collab-Sidecar' })).toBeInTheDocument()
@@ -228,6 +237,9 @@ describe('SelfHostingDocs', () => {
     expect(screen.getByText(/169\.254\.0\.0\/16/)).toBeInTheDocument()
     expect(screen.getByText(/Realtime live voice .* intentionally disabled/i)).toBeInTheDocument()
 
+    // Die erste Fassung zuerst aus dem DOM nehmen: seit i18next 27 zieht
+    // auch sie auf Deutsch um, und dann stuenden zwei gleiche Ueberschriften da.
+    cleanup()
     await i18n.changeLanguage('de')
     renderPage()
     expect(screen.getByRole('heading', { name: 'Lokale und eigene KI-Endpunkte (Custom Provider)' })).toBeInTheDocument()
