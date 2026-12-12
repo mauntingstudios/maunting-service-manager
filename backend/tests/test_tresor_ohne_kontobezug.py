@@ -32,6 +32,11 @@ from sqlalchemy.orm import Session
 from config import settings
 from models import User
 
+
+@pytest.fixture
+def owner_cookies(native_owner_cookies: dict) -> dict:
+    return native_owner_cookies
+
 BUCKET = "c" * 64
 TABELLEN = ("vault_user_settings", "vault_hints", "vault_blobs", "vault_eingang")
 

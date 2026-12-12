@@ -166,6 +166,25 @@ def einladung_erstellen(
         },
         user_id=target_user_id,
     )
+    ziele, _ = SyncEventService.zustelllage(user_id=target_user_id)
+    if not ziele:
+        try:
+            from services import webpush_service
+
+            webpush_service.sende_an_konto(
+                db,
+                target_user_id,
+                {
+                    "type": "incoming_call",
+                    "title": "Eingehender Anruf",
+                    "body": "Tippen zum Annehmen.",
+                    "url": "/chat",
+                    "tag": f"msm-call-{user.id}",
+                    "ereignis": f"call:{raum}",
+                },
+            )
+        except Exception:
+            pass
     return {
         "signaling_token": raum,
         "recipient_id": target_user_id,
@@ -217,6 +236,25 @@ def teilnehmer_nachholen(
         },
         user_id=target_user_id,
     )
+    ziele, _ = SyncEventService.zustelllage(user_id=target_user_id)
+    if not ziele:
+        try:
+            from services import webpush_service
+
+            webpush_service.sende_an_konto(
+                db,
+                target_user_id,
+                {
+                    "type": "incoming_call",
+                    "title": "Eingehender Anruf",
+                    "body": "Tippen zum Annehmen.",
+                    "url": "/chat",
+                    "tag": f"msm-call-{user.id}",
+                    "ereignis": f"call:{signaling_token}",
+                },
+            )
+        except Exception:
+            pass
     return {
         "signaling_token": signaling_token,
         "recipient_id": target_user_id,
@@ -880,6 +918,26 @@ def gruppenanruf_starten(
     }
     for member_id in _gruppenmitglieder_mit_zutritt(db, group_id, user.id):
         SyncEventService.publish(ereignis, user_id=member_id)
+        if member_id != user.id:
+            ziele, _ = SyncEventService.zustelllage(user_id=member_id)
+            if not ziele:
+                try:
+                    from services import webpush_service
+
+                    webpush_service.sende_an_konto(
+                        db,
+                        member_id,
+                        {
+                            "type": "incoming_call",
+                            "title": "Gruppenanruf gestartet",
+                            "body": "Tippen zum Beitreten.",
+                            "url": f"/chat?type=group&id={group_id}",
+                            "tag": f"msm-group-call-{group_id}",
+                            "ereignis": f"group-call:{raum}",
+                        },
+                    )
+                except Exception:
+                    pass
     return {"room_token": raum, "group_id": group_id, "max_peers": max_peers}
 
 

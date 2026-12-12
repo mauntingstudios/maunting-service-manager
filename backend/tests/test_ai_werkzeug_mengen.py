@@ -52,7 +52,7 @@ MENGEN = {
         "cloudflare_list_dns_records", "cloudflare_list_zones", "control_region_camera",
         "desktop_artifact", "desktop_aufraeumen", "desktop_dateien", "desktop_launch_app",
         "desktop_steuern", "desktop_system", "email_read", "email_search",
-        "execute_server_action", "forget_skill", "get_document_outline", "learn_skill",
+        "execute_server_action", "fetch_github_skill", "forget_skill", "get_document_outline", "learn_skill",
         "learn_team_skill", "list_blueprints", "list_document_comments", "list_documents",
         "list_my_servers", "list_roles", "list_tasks", "list_teams", "list_users", "news_read",
         "notes_read", "popups_read", "project_create", "project_workspace", "read_audit_summary",
@@ -72,7 +72,7 @@ MENGEN = {
         "cloudflare_list_zones", "control_region_camera", "desktop_artifact",
         "desktop_aufraeumen", "desktop_dateien", "desktop_launch_app", "desktop_steuern",
         "desktop_system", "edit_document", "email_read", "email_search",
-        "execute_server_action", "forget_skill", "frontend_read", "get_document_outline", "learn_skill",
+        "execute_server_action", "fetch_github_skill", "forget_skill", "frontend_read", "get_document_outline", "learn_skill",
         "learn_team_skill", "list_blueprints", "list_document_comments", "list_documents",
         "list_my_servers", "list_roles", "list_server_files", "list_tasks", "list_teams", "list_users",
         "news_read", "notes_read", "popups_read", "project_create", "project_workspace",
@@ -106,7 +106,7 @@ MENGEN = {
         "propose_role_set", "propose_server_blueprint_switch", "propose_server_create",
         "propose_server_delete", "propose_server_lifecycle", "propose_server_repair",
         "propose_shop_addon_upsert", "propose_shop_coupon_upsert", "propose_shop_plan_upsert",
-        "propose_task_delete", "propose_task_set", "propose_team_create",
+        "propose_skill_import", "propose_task_delete", "propose_task_set", "propose_team_create",
         "propose_team_member_invite", "propose_team_member_remove",
         "propose_team_member_roles", "propose_team_role_delete", "propose_team_role_set",
         "propose_team_server_grants", "propose_user_roles",
@@ -117,7 +117,7 @@ MENGEN = {
         "propose_file_delete", "propose_hoster_integration", "propose_hoster_product",
         "propose_role_delete", "propose_secret_rotation", "propose_server_delete",
         "propose_server_reinstall", "propose_server_wipe", "propose_shop_addon_upsert",
-        "propose_shop_coupon_upsert", "propose_shop_plan_upsert",
+        "propose_shop_coupon_upsert", "propose_shop_plan_upsert", "propose_skill_import",
         "propose_team_member_remove", "propose_team_role_delete",
     ],
     "ASK_TOOLS": ["ask_user", "worker_frage"],
@@ -131,7 +131,7 @@ MENGEN = {
         "desktop_steuern", "desktop_system",
     ],
     "MEMORY_TOOLS": ["search_memory"],
-    "SKILL_TOOLS": ["forget_skill", "learn_skill", "read_skill"],
+    "SKILL_TOOLS": ["fetch_github_skill", "forget_skill", "learn_skill", "propose_skill_import", "read_skill"],
     "CALENDAR_TOOLS": [
         "calendar_read", "propose_calendar_event_create", "propose_calendar_event_delete",
         "propose_calendar_event_update",
@@ -177,8 +177,8 @@ MENGEN = {
         "propose_calendar_event_update", "propose_email_send", "propose_news_upsert",
         "propose_note_create", "propose_note_delete", "propose_note_update", "propose_popup_set",
         "propose_shop_addon_upsert", "propose_shop_coupon_upsert", "propose_shop_plan_upsert",
-        "propose_task_delete", "propose_task_set", "read_chat_attachment", "read_shop_catalog",
-        "search_chat_attachments", "send_test_email",
+        "propose_skill_import", "propose_task_delete", "propose_task_set", "read_chat_attachment",
+        "read_shop_catalog", "search_chat_attachments", "send_test_email",
     ],
     "VOICE_CONTROL_TOOLS": [
         "voice_leave_region_view", "voice_resolve_latest_proposal", "voice_set_region_view",
@@ -232,14 +232,14 @@ MENGEN = {
 }
 
 KATALOG = [
-    (False, False, "off", 140, "a7dd6832fb7a09b2292ed4da643c3ad17d4176e4cd9fe8c189aa00b4b2af091f"),
-    (False, False, "review", 140, "2e1de3eddf1595799006ca5a0f8858c46dbca6a907a5195f44cafb59eb3e68dc"),
-    (False, True, "off", 142, "fac6e1099b7c21309e65542580b89da30dcc6cbd941d2678b097ccaa031f17ef"),
-    (False, True, "review", 142, "3bd2e185e32b39692117065ddb3367c17cf1c7bc997ab768f73981c9cbb87b3a"),
-    (True, False, "off", 142, "8a33df1bde30d1f50528ec2d356dde4b8bd16fec8fc5747164c8da70353434d5"),
-    (True, False, "review", 142, "4bf5e1989ac3df39aafea9e9ecbceba045a8d1ac2f0762e06037853e9ded829e"),
-    (True, True, "off", 144, "6b40379fdf9576f54e87293670c29603d3add7c3230cfbe990d4f27e5b1505ec"),
-    (True, True, "review", 144, "38ca45810ae0b43d28517e6a1015de77d33c083d378648b01e21fa67a51460bf"),
+    (False, False, "off", 142, "d7d493bcbf21418bb7e422075d1d90a2fc74440a6a01e908cde1aad8e5f70c1f"),
+    (False, False, "review", 142, "a4a41d6008bbae1c88822a04aa589ee55ee199241b11745cb85d2a6fafc9521c"),
+    (False, True, "off", 144, "d73ba37983270f5fa8fb7789b8a51b80a1b786b88e2b6b2caf42500fbd22a4d2"),
+    (False, True, "review", 144, "746ca23b61c0b031e3401157820f10db8d201662f5158ec615af5d769cb743dc"),
+    (True, False, "off", 144, "fbd863b3ff1ef1c9b8efa85e7cdad3d19434c441f82508d90a2948e798459ec7"),
+    (True, False, "review", 144, "022e194fcee80058a7a78c963315f64cde4d6a23d0cf262e420768fc1714d4f0"),
+    (True, True, "off", 146, "5d6c74bacca2c52f8bba3e1ac64078d04f4267ae7eb559fcf56b8b45a288318e"),
+    (True, True, "review", 146, "9b6b56a0572adc1f8358c0cb852925984a7ff84ff4e43bcf394a34cd61e21bfb"),
 ]
 
 SPRACHE_KATALOG_HASH = "d616c67eee2793c462ef37b9540cffa53dc445688fbd8a890aa3e82bc41cf266"
@@ -349,4 +349,4 @@ def test_der_import_der_ki_schicht_bleibt_moeglich() -> None:
         "services.ai_tool_compat",
     ):
         importlib.import_module(modul)
-    assert len(registry.WERKZEUGE) == 147
+    assert len(registry.WERKZEUGE) == 149

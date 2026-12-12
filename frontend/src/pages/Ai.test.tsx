@@ -24,7 +24,14 @@ import { Ai } from './Ai'
 
 vi.mock('@/api/ai', async (importOriginal) => {
   const original = await importOriginal<typeof import('@/api/ai')>()
-  return { ...original, aiApi: { getVoiceConfig: vi.fn() } }
+  return {
+    ...original,
+    aiApi: {
+      getVoiceConfig: vi.fn(),
+      listConversations: vi.fn().mockResolvedValue([]),
+      listProjects: vi.fn().mockResolvedValue([]),
+    },
+  }
 })
 
 vi.mock('@/api/client', async (importOriginal) => {
@@ -37,15 +44,21 @@ vi.mock('@/api/client', async (importOriginal) => {
 // ausfuehrliche Testdateien.
 vi.mock('@/components/ai/AiChat', () => ({
   AiChat: ({
+    scope,
     onSwitchMode,
     canTasks,
     hasVoice,
   }: {
+    scope?: { kind?: string; isDraft?: boolean; conversationId?: string }
     onSwitchMode?: (mode: 'sprache' | 'guardian' | 'aufgaben') => void
     canTasks?: boolean
     hasVoice?: boolean
   }) => (
-    <div>
+    <div
+      data-testid="chat-attrappe"
+      data-draft={String(Boolean(scope && 'isDraft' in scope && scope.isDraft))}
+      data-conv-id={scope && 'conversationId' in scope ? scope.conversationId : ''}
+    >
       chat-attrappe
       {canTasks && onSwitchMode && (
         <button type="button" onClick={() => onSwitchMode('aufgaben')}>
@@ -237,5 +250,64 @@ describe('Ai', () => {
     await screen.findByText('chat-attrappe')
     expect(screen.queryByRole('button', { name: i18n.t('ai.voice.toVoiceMode') })).toBeNull()
     expect(screen.queryByTestId('autonomie-schalter')).toBeNull()
+  })
+
+  it('startet immer im neuen Chat statt automatisch eine alte Konversation zu laden', async () => {
+    vi.mocked(aiApi.getVoiceConfig).mockResolvedValue({ ...KONFIGURATION, available: false })
+    vi.mocked(aiApi.listConversations).mockResolvedValue([
+      {
+        id: 'conv-alt-1',
+        title: 'Alter Chat',
+        mode: 'chat',
+        pinned: false,
+        message_count: 4,
+        updated_at: '2026-12-10T10:00:00Z',
+        created_at: '2026-12-10T09:00:00Z',
+      },
+    ])
+    vi.mocked(aiApi.listProjects).mockResolvedValue([])
+    rechte('ai.chat.use')
+    zeichnen()
+
+    const chat = await screen.findByTestId('chat-attrappe')
+    await waitFor(() => expect(aiApi.listConversations).toHaveBeenCalled())
+    expect(chat.getAttribute('data-draft')).toBe('true')
+    expect(chat.getAttribute('data-conv-id')).toBe('')
+  })
+
+  it('lädt eine Konversation erst nach expliziter Auswahl und kehrt bei new zum Entwurf zurück', async () => {
+    vi.mocked(aiApi.getVoiceConfig).mockResolvedValue({ ...KONFIGURATION, available: false })
+    vi.mocked(aiApi.listConversations).mockResolvedValue([
+      {
+        id: 'conv-alt-1',
+        title: 'Alter Chat',
+        mode: 'chat',
+        pinned: false,
+        message_count: 4,
+        updated_at: '2026-12-10T10:00:00Z',
+        created_at: '2026-12-10T09:00:00Z',
+      },
+    ])
+    vi.mocked(aiApi.listProjects).mockResolvedValue([])
+    rechte('ai.chat.use')
+    zeichnen()
+
+    const chat = await screen.findByTestId('chat-attrappe')
+    await waitFor(() => expect(aiApi.listConversations).toHaveBeenCalled())
+    expect(chat.getAttribute('data-draft')).toBe('true')
+
+    fireEvent(
+      window,
+      new CustomEvent('singra-open-conversation', { detail: { conversationId: 'conv-alt-1' } }),
+    )
+    await waitFor(() => expect(chat.getAttribute('data-conv-id')).toBe('conv-alt-1'))
+    expect(chat.getAttribute('data-draft')).toBe('false')
+
+    fireEvent(
+      window,
+      new CustomEvent('singra-open-conversation', { detail: { conversationId: 'new' } }),
+    )
+    await waitFor(() => expect(chat.getAttribute('data-draft')).toBe('true'))
+    expect(chat.getAttribute('data-conv-id')).toBe('')
   })
 })

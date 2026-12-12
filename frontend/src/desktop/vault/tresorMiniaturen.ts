@@ -14,7 +14,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { useVaultStore } from './vaultStore'
 import { useTeamVaultStore } from './teamVaultStore'
-import { ansichtOeffnen, ansichtSchliessen, miniaturenLesen } from './tresorDateien'
+import { ansichtOeffnen, ansichtSchliessen, beimTresorLeeren, miniaturenLesen } from './tresorDateien'
 import type { BlobKopf } from './tresorDatei'
 
 const HALTEN = 400
@@ -41,6 +41,22 @@ const frei = new Set<string>()
 const laufend = new Map<string, Promise<string | null>>()
 let wartend: Anforderung[] = []
 let geplant = false
+
+beimTresorLeeren?.add(() => {
+  gehalten.clear()
+  frei.clear()
+})
+
+export function miniaturenFuerSchluesselLeeren(schluessel: CryptoKey | null): void {
+  if (!schluessel) return
+  for (const [id, eintrag] of gehalten.entries()) {
+    if (eintrag.schluessel === schluessel) {
+      ansichtSchliessen(eintrag.url)
+      gehalten.delete(id)
+      frei.delete(id)
+    }
+  }
+}
 
 function sitzungGilt(userKey: CryptoKey): boolean {
   return useVaultStore.getState().userKey === userKey || useTeamVaultStore.getState().userKey === userKey

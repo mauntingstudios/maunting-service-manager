@@ -22,3 +22,28 @@ export function sicheresZiel(roh: string | null | undefined): string {
   if (ziel.pathname === '/') return PANEL_HOME
   return ziel.pathname + ziel.search + ziel.hash
 }
+
+export function istPreviewSsoZiel(ziel: string): boolean {
+  try {
+    const parsed = new URL(ziel, window.location.origin)
+    return parsed.origin === window.location.origin && parsed.pathname === '/api/frontend-previews/sso'
+  } catch {
+    return false
+  }
+}
+
+export async function abschliessenUndWeiterleiten(
+  ziel: string,
+  finishLogin: () => Promise<void>,
+  navigate: (to: string, opts?: { replace?: boolean }) => void,
+  replace = true,
+): Promise<void> {
+  // Server-Endpunkt der Preview-SSO-Weiche braucht eine echte Browser-Anfrage,
+  // keinen SPA-Router-Sprung — und darf vorher nicht an PublicOnlyRoute racen.
+  if (istPreviewSsoZiel(ziel)) {
+    window.location.assign(ziel)
+    return
+  }
+  await finishLogin()
+  navigate(ziel, replace ? { replace: true } : undefined)
+}

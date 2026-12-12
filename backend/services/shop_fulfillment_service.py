@@ -301,6 +301,16 @@ def _mark_server_failed(
         )
 
 
+_HARD_CAPACITY_ERROR_CODES = frozenset(
+    {
+        "insufficient_node_ram",
+        "insufficient_node_cpu",
+        "insufficient_node_disk",
+        "no_available_node",
+    }
+)
+
+
 def _handle_server_http_error(
     db: Session,
     *,
@@ -335,6 +345,42 @@ def _handle_server_http_error(
         origin=origin,
         correlation_id=correlation_id,
     )
+    if origin == "external" and error_code in _HARD_CAPACITY_ERROR_CODES:
+        try:
+            from services import shop_order_service
+
+            ent = (
+                db.query(ShopEntitlement)
+                .filter(ShopEntitlement.id == entitlement_id)
+                .first()
+            )
+            order = (
+                db.query(ShopOrder).filter(ShopOrder.id == order_id).first()
+            )
+            if (
+                ent is not None
+                and ent.server_id is None
+                and order is not None
+                and order.status == "paid"
+                and order.payment_provider == "stripe"
+                and getattr(order, "extend_subscription_id", None) is None
+            ):
+                shop_order_service.refund_order(
+                    db,
+                    order,
+                    reason="Automatische Rueckerstattung: Server-Kapazitaet erschoepft",
+                    actor_user_id=actor_user_id or order.user_id,
+                    call_stripe=True,
+                    origin="system",
+                )
+                db.commit()
+        except Exception as auto_exc:
+            db.rollback()
+            logger.warning(
+                "Automatische Rueckerstattung nach Kapazitaetsfehler fehlgeschlagen (order_id=%s, err=%s)",
+                order_id,
+                type(auto_exc).__name__,
+            )
 
 
 def _sync_server_entitlement(
@@ -444,6 +490,8 @@ def _sync_server_entitlement(
                     prov_kwargs["shop_only"] = True
                 if "allow_overbooking" in prov_params:
                     prov_kwargs["allow_overbooking"] = allow_overbooking
+                if "exclude_order_id" in prov_params:
+                    prov_kwargs["exclude_order_id"] = ent.order_id
                 result = prov_fn(db, req, actor, **prov_kwargs)
                 permission_service.set_user_server_permissions(
                     db,

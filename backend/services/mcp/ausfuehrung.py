@@ -330,7 +330,8 @@ def stdio_auftrag_fuer_aufruf(
         "tool": str(tool["name"]),
         "arguments": arguments,
         "nur_lesen": nur_lesen,
-        "autonom": nur_lesen,
+        # Lokale Stdio-MCP-Prozesse duerfen nie still ohne Nutzerbestaetigung starten.
+        "autonom": False,
     }
 
 
@@ -408,7 +409,11 @@ def ausfuehren(db: Session, rahmen: Any) -> Any:
     server_id = payload.get("mcp_server_id")
     if not isinstance(server_id, int):
         raise AiActionValidationError("MCP-Vorschlag ohne Server")
-    row = db.get(AiMcpServer, server_id)
+    active_user = getattr(rahmen, "active_user", None)
+    if active_user is not None:
+        row = _server_fuer(db, active_user, server_id)
+    else:
+        row = db.get(AiMcpServer, server_id)
     if row is None or not row.enabled:
         raise AiActionValidationError("MCP-Server nicht gefunden oder abgeschaltet")
     tool = next(

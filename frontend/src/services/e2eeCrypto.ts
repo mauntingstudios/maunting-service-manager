@@ -541,7 +541,8 @@ export function validateEnvelopeIntegrity(envelopeString: string): {
 export async function encryptE2eeHybrid(
   message: string,
   recipientPublicKeyJwk: string,
-  senderPublicKeyJwk?: string
+  senderPublicKeyJwk?: string,
+  extraAad?: string,
 ): Promise<string> {
   const recipientCheck = validatePublicKeyJwk(recipientPublicKeyJwk)
   if (!recipientCheck.valid || !recipientCheck.jwk) {
@@ -577,8 +578,8 @@ export async function encryptE2eeHybrid(
       }
 
       const symKey = await importAesGcmRawKey(rawSymKeyBytes, ['encrypt'])
-      // Cryptographically bind wrappedKeys in AAD to prevent ciphertext transposition / session swaps
-      const aad = `msm:hybrid:aad:${wrappedKeys}`
+      // Cryptographically bind wrappedKeys (and optional context AAD) to prevent ciphertext transposition / session swaps
+      const aad = extraAad ? `msm:hybrid:aad:${wrappedKeys}|${extraAad}` : `msm:hybrid:aad:${wrappedKeys}`
       const ciphertext = await encryptString(message, symKey, aad)
       const payload = `${wrappedKeys}.${ciphertext}`
       return formatEnvelope(E2EE_HYBRID_ENVELOPE_SPEC, payload)
@@ -617,7 +618,8 @@ export function clearRsaPrivateKeyCache(): void {
  */
 export async function decryptE2eeHybrid(
   envelopeString: string,
-  participantPrivateKeyJwk: string
+  participantPrivateKeyJwk: string,
+  extraAad?: string,
 ): Promise<string> {
   const integrity = validateEnvelopeIntegrity(envelopeString)
   if (!integrity.valid) {
@@ -669,10 +671,16 @@ export async function decryptE2eeHybrid(
       return await secureKey.useAsync(async (keyBytes) => {
         const symKey = await importAesGcmRawKey(keyBytes, ['decrypt'])
         if (isLegacyJsonArray) {
+          if (extraAad) {
+            throw new DisDecryptionError('Legacy-Hybrid-Umschlag unterstützt keine Kontext-AAD')
+          }
           return await decryptString(ciphertext, symKey, 'msm:hybrid:aad')
         }
-        // Decrypt with wrappedKeys bound in AAD (anti-tamper / anti-session-swap)
-        return await decryptString(ciphertext, symKey, `msm:hybrid:aad:${wrappedKeysPart}`)
+        // Decrypt with wrappedKeys (and optional context AAD) bound in AAD (anti-tamper / anti-session-swap)
+        const aad = extraAad
+          ? `msm:hybrid:aad:${wrappedKeysPart}|${extraAad}`
+          : `msm:hybrid:aad:${wrappedKeysPart}`
+        return await decryptString(ciphertext, symKey, aad)
       })
     } finally {
       secureKey.destroy()

@@ -2995,6 +2995,7 @@ dependencies = [
  "tauri",
  "tauri-plugin-biometric",
  "windows",
+ "zeroize",
 ]
 
 [[package]]
