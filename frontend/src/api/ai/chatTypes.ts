@@ -189,6 +189,13 @@ export interface AiAutonomyGrant {
   updated_at: string
 }
 
+export interface AiQuestionItem {
+  id: string
+  question: string
+  multi_select?: boolean
+  options: Array<{ label: string; hint: string | null }>
+}
+
 /**
  * Eine Rückfrage der KI mit anklickbaren Vorschlägen.
  *
@@ -199,6 +206,8 @@ export interface AiAutonomyGrant {
 export interface AiQuestion {
   question: string
   options: Array<{ label: string; hint: string | null }>
+  questions?: AiQuestionItem[] | null
+  allow_free_text?: boolean
 }
 
 export interface AiAttachment {

@@ -199,22 +199,24 @@ def _viele_treffer(anzahl: int = 15) -> list[dict]:
     ]
 
 
-def test_kontext_budget_deckelt_die_gesamtlaenge() -> None:
-    treffer = _viele_treffer()
-    auswahl = zusammenfassung.waehle_suchkontext(treffer)
+def test_kontext_behaelt_alle_quellen_jenseits_von_15() -> None:
+    treffer = _viele_treffer(30)
+    kontext = zusammenfassung.baue_suchkontext(treffer)
 
-    assert 0 < len(auswahl) < len(treffer)
-    assert [t["index"] for t in auswahl] == list(range(1, len(auswahl) + 1))
-    assert len(zusammenfassung.baue_suchkontext(treffer)) <= zusammenfassung.KONTEXT_MAX_ZEICHEN
+    assert "[1] Titel 1" in kontext
+    assert "[11] Titel 11" in kontext
+    assert "[25] Titel 25" in kontext
+    assert "[30] Titel 30" in kontext
 
 
 def test_deep_dive_bleibt_im_kontext() -> None:
-    treffer = _viele_treffer()
+    treffer = _viele_treffer(25)
     treffer[-1]["deep"] = True
 
-    auswahl = zusammenfassung.waehle_suchkontext(treffer)
+    kontext = zusammenfassung.baue_suchkontext(treffer)
 
-    assert 15 in [t["index"] for t in auswahl]
+    assert "[25] Titel 25" in kontext
+    assert "Volltext-Auszug (Deep-Dive):" in kontext
 
 
 def test_brave_seitenwechsel_uebergibt_offset(monkeypatch: pytest.MonkeyPatch) -> None:

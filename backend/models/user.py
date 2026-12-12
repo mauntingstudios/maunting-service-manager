@@ -9,6 +9,11 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from database import Base
 
 
+AI_STYLE_PRESETS = ("singra", "casual", "professional", "concise")
+AI_STYLE_PRESET_STANDARD = "singra"
+AI_CUSTOM_INSTRUCTIONS_MAX_CHARS = 1500
+
+
 #: Wie weit die KI auf dem Rechner des Benutzers **ausserhalb** des freigegebenen
 #: Ordners gehen darf. Die drei Werte sind aufsteigend zu lesen:
 #:
@@ -149,6 +154,16 @@ def systembereich_des_benutzers(user: "User") -> str:
     return SYSTEMBEREICH_STANDARD
 
 
+def ai_style_preset_des_benutzers(user: "User | None") -> str:
+    """Liefert das gespeicherte Stil-Preset des Kontos oder sicher ``singra``."""
+    if user is None:
+        return AI_STYLE_PRESET_STANDARD
+    wert = (getattr(user, "ai_style_preset", None) or "").strip()
+    if wert in AI_STYLE_PRESETS:
+        return wert
+    return AI_STYLE_PRESET_STANDARD
+
+
 class User(Base):
     __tablename__ = "users"
     __table_args__ = (
@@ -157,6 +172,12 @@ class User(Base):
             + ", ".join(f"'{bereich}'" for bereich in SYSTEMBEREICHE)
             + ")",
             name="ck_users_ai_desktop_systembereich",
+        ),
+        CheckConstraint(
+            "ai_style_preset IN ("
+            + ", ".join(f"'{preset}'" for preset in AI_STYLE_PRESETS)
+            + ")",
+            name="ck_users_ai_style_preset",
         ),
     )
 
@@ -271,6 +292,13 @@ class User(Base):
         default=SYSTEMBEREICH_STANDARD,
         server_default=SYSTEMBEREICH_STANDARD,
     )
+    ai_style_preset: Mapped[str] = mapped_column(
+        String(24),
+        nullable=False,
+        default=AI_STYLE_PRESET_STANDARD,
+        server_default=AI_STYLE_PRESET_STANDARD,
+    )
+    ai_custom_instructions: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     password_reset_token: Mapped[str | None] = mapped_column(String(255), nullable=True)
     password_reset_expires: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

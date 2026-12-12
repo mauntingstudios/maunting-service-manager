@@ -1210,6 +1210,39 @@ def _run_sync_ai_tasks_maintenance() -> None:
         except Exception as exc:
             db.rollback()
             logger.warning("Error in desktop job expiry: %s", exc)
+    finally:
+        db.close()
+
+
+async def _ai_tasks_task() -> None:
+    """Sieht nach, ob ein stehender Auftrag der KI faellig geworden ist.
+
+    Der zweite Ausloeser fuer einen Lauf ohne Zuschauer, neben der
+    Guardian-Heilung: dort ist es eine Stoerung, hier die Uhr. Beide teilen sich
+    die Vorsicht — eigene Session, alles abgefangen, nichts schlaegt nach oben
+    durch.
+
+    Der Takt betraegt 60 Sekunden und ist damit zugleich die Genauigkeit, mit
+    der ein Termin eingehalten wird. Feiner waere unehrlich: der Lauf selbst
+    dauert laenger als eine Minute.
+    """
+    from database import SessionLocal
+    from services import (
+        ai_gedaechtnis_abruf,
+        ai_gedaechtnis_altbestand,
+        ai_gedaechtnis_pflege,
+        ai_gedaechtnis_schreiber,
+        ai_meldestelle,
+    )
+    from services.ai_task_service import faellige_aufgaben_bearbeiten
+
+    await asyncio.to_thread(_run_sync_ai_tasks_maintenance)
+
+    db = SessionLocal()
+    try:
+        # Die drei Gedaechtnis-Starter erzeugen asyncio-Tasks auf dem laufenden
+        # Event-Loop („Nur im Ereignisloop“) und duerfen deshalb nicht im
+        # `to_thread`-Worker laufen.
         try:
             begonnen = ai_gedaechtnis_schreiber.faellige_starten(db)
             if begonnen:
@@ -1231,30 +1264,6 @@ def _run_sync_ai_tasks_maintenance() -> None:
         except Exception as exc:
             db.rollback()
             logger.warning("Error in AI memory care: %s", exc)
-    finally:
-        db.close()
-
-
-async def _ai_tasks_task() -> None:
-    """Sieht nach, ob ein stehender Auftrag der KI faellig geworden ist.
-
-    Der zweite Ausloeser fuer einen Lauf ohne Zuschauer, neben der
-    Guardian-Heilung: dort ist es eine Stoerung, hier die Uhr. Beide teilen sich
-    die Vorsicht — eigene Session, alles abgefangen, nichts schlaegt nach oben
-    durch.
-
-    Der Takt betraegt 60 Sekunden und ist damit zugleich die Genauigkeit, mit
-    der ein Termin eingehalten wird. Feiner waere unehrlich: der Lauf selbst
-    dauert laenger als eine Minute.
-    """
-    from database import SessionLocal
-    from services import ai_gedaechtnis_abruf, ai_gedaechtnis_pflege, ai_meldestelle
-    from services.ai_task_service import faellige_aufgaben_bearbeiten
-
-    await asyncio.to_thread(_run_sync_ai_tasks_maintenance)
-
-    db = SessionLocal()
-    try:
         try:
             anzahl = await faellige_aufgaben_bearbeiten(db)
             if anzahl:
