@@ -133,36 +133,65 @@ Vorlage lesbar ist, kommen durch. `Gründung = 14. März 2002` erscheint,
 `Umsatz = {{USD|4.6e9}}` fällt weg. Ein Wert, den das Panel nicht lesen kann,
 wird nicht durch eine Schätzung ersetzt. Kein Treffer bedeutet: kein Panel.
 
+### Zuordnung und Extraktion (v8.2.0)
+
+Der Wikipedia-Fallback prüft zuerst Titel samt Weiterleitung und danach bis zu sechs
+Kandidaten. Bei Such-Modifikatoren oder Fragewörtern (`GTA 6 Release`, `Wann kommt
+GTA 6?`) löst die sprachneutrale Spannenauflösung (`_wiki_spannen_pruefen`) über
+OpenSearch und Treffertitel zuverlässig auf den Hauptartikel (`Grand Theft Auto VI`)
+auf; ein Zahlen-Guard (`_wiki_zahl`) prüft die Zahlenübereinstimmung. Begriffsklärungen
+und Treffer unter 0,75 werden verworfen.
+
+Beim Lesen von Webseiten (`scrape_url`) folgt auf HTTP 403 ein zweiter Versuch mit
+Client-User-Agent (`_SCRAPE_CLIENT_HEADERS`) unter Beibehaltung des SSRF-Schutzes.
+`_extract_json_ld_and_meta` liest strukturierte Daten (`brand`, `Offer` und
+`AggregateOffer` bis zu 8 Einträgen, `ItemList` bis zu 15 Einträgen, `FAQPage` bis zu
+8 Paaren) aus und ergänzt OpenGraph-/Produkt-Meta-Tags als Rückfall, wenn JSON-LD
+fehlt oder keine Preisdaten enthält.
+
 ## Kontextfragen statt Satz-Schablonen
 
 Früher baute die Seite aus dem Suchbegriff Sätze wie *„Was sind die wichtigsten
-Details zu X?“*. Das war immer gleich und selten hilfreich. Heute:
+Details zu X?“* oder nutzte Treffer-Titel-Heuristiken. Heute:
 
-- Fragen und verwandte Begriffe kommen aus den **Suchvorschlägen** der eigenen
-  Instanz, nicht aus einer Schablone.
-- Fehlen Vorschläge, leitet die Seite Themen aus den **Titeln der Treffer** ab.
-- **Keine Sperrliste.** Es gibt keine Liste „trivialer“ Einzelwörter: Eine Suchmaschine
-  soll zu jedem Begriff vertiefen, und eine Wortliste könnte nie alle kennen.
-  Bleibt beides leer, erscheint die Box nicht — das entscheidet das Material,
-  nicht der Code.
+- In der Suchzusammenfassung liefert der autonome Recherche-Planer (`PLANER_SYSTEM`
+  in `ai_search_summary_service.py`) passende Folgefragen und verwandte Suchbegriffe
+  über das SSE-Event `vorschlaege`.
+- Ergänzend stehen Suchvorschläge der eigenen Instanz zur Verfügung; es gibt keine
+  Sperrliste. Bleibt beides leer, erscheint die Box nicht.
 
 ## KI-Überblick (Singra)
 
 Die Zusammenfassung ist neutral und flüchtig: 0 Bytes in der Datenbank, nur im
 Speicher des Tabs. Quellenverweise `[1]`, `[2]` heben die passende Quellen-Karte
-hervor und springen zum Treffer. Folgefragen laufen über denselben Strom: Das
-Backend schreibt die Nachfrage in eigenständige Suchanfragen um, sucht höchstens
-zweimal nach, öffnet höchstens zwei Trefferseiten und reiht frische Treffer in
-den Kontext ein (Details in `docs/ai-system-architecture.md`). Der
-Recherche-Modus (Schnell/Tiefgehend) steht als DNA-Dropdown direkt in der
-`ChatInputBar` (`variant="glass"`). Interne Modellnamen oder technische
-Sitzungshinweise erscheinen nicht.
+hervor und springen zum Treffer. Es gibt keinen 15-Treffer-Kontextdeckel mehr: Alle
+Quellen `[1..N]` bleiben mit ihren Nummern erhalten (`DIREKT_KONTEXT_ZEICHEN = 60_000`,
+darüber parallele Map-Verdichtung über `MAP_BATCH_ZEICHEN = 22_000`). Für
+Folgefragen steuert `PLANER_SYSTEM` selbstständig Nachsuchen und Volltext-/Deep-Dive-Lektüre
+(Details in `docs/ai-system-architecture.md`). Der Recherche-Modus (Schnell/Tiefgehend)
+steht als DNA-Dropdown direkt in der `ChatInputBar` (`variant="glass"`). Interne
+Modellnamen oder technische Sitzungshinweise erscheinen nicht.
 
 ## Seitennavigation
 
-Web zeigt die Seiten 1–4 plus „Weitere Ergebnisse“. Seite 1..3 lädt jeweils eine
-frische Trefferseite; „Weitere“ hängt die nächste Seite an, ohne Doppelte.
-Bilder, Videos und News zeigen keine Seitennavigation.
+Web nutzt unbegrenzte Paginierung (`max_page: 0` in `searxng-sidecar/settings.yml`).
+`SeitenPager` zeigt ein dynamisches Fenster von fünf Seiten um die aktuelle Position
+(auch über Seite 10 hinaus), mit Schnellrücksprung auf Seite 1 ab Seite 4 (Brave
+begrenzt `offset` intern bis 9). „Weitere Ergebnisse“ hängt die nächste Seite ohne
+Doppelte an; ein Seitenwechsel lädt die Zielseite. Bilder, Videos und News zeigen
+keine Seitennavigation.
+
+## Cache, Konsens-Ranking und SafeSearch
+
+- SearXNG und Brave laufen parallel (gemeinsame Wartezeit 10 s); Brave unterstützt
+  die Regionen `de-AT` (`at`) und `de-CH` (`ch`), `extra_snippets`, `discussions`,
+  `faq` und `infobox`. `_mische_treffer` führt mit Brave und zieht Konsens-Treffer
+  nach vorn.
+- Im Seitenfuß (`SuchFooter.tsx`) lässt sich SafeSearch direkt umschalten. Bei
+  aktivem Jugendschutz oder erkanntem DNS-SafeSearch in Maunting Pontis
+  (`browser/src-tauri/src/schild/dns_safesearch.rs`) erzwingt der Header
+  `X-MSM-SafeSearch: 1` serverseitig `safesearch=2` für Maunting Search, den
+  KI-Überblick und Singras `web_search`.
 
 ## Instanz anpassen
 
@@ -221,11 +250,11 @@ search:
   default_lang: "de"          # ohne Region-Auswahl
   # languages: [de, en]      # nur diese Sprachen anbieten
   safe_search: 0              # 0/1/2; 2 = streng, nutzt der Jugendschutz
-  method: "POST"              # Suchbegriff steht in keinem Zugriffslog
-  # max_page: 10             # wie viele Seiten die API annimmt
-  ban_timeout: 15             # Sekunden, die eine traurige Engine pausiert
+  method: "GET"               # bessere Upstream-Kompatibilität als POST; bleibt auf 127.0.0.1
+  max_page: 0                 # 0 = unbegrenzte Paginierung in SearXNG
+  ban_time_on_fail: 5         # Sekunden vor erneuter Prüfung einer ausgefallenen Engine
 outgoing:
-  request_timeout: 3.0        # globaler Timeout je Engine-Anfrage
+  request_timeout: 3.5        # globaler Timeout je Engine-Anfrage
   retries: 1                  # erneuter Versuch bei Fehlern
 ```
 
@@ -285,7 +314,8 @@ Das sollte man vor dem Umbau wissen, damit keine falsche Erwartung entsteht:
 ### Was bei uns schon eingestellt ist
 
 `searxng-sidecar/settings.yml` im Repository: JSON und HTML als Formate,
-`autocomplete: duckduckgo`, `method: POST`, `limiter: false` (wir begrenzen im
+`autocomplete: duckduckgo`, `method: GET` (gegen Upstream-CAPTCHAs; Verbindung bleibt lokal),
+`max_page: 0` (unbegrenzte Paginierung), `limiter: false` (wir begrenzen im
 Backend je Konto), `image_proxy: false` (Bilder laufen über `/suche/bild`),
 `debug: false`, Instanzname `MSM Search Sidecar`. Der Port liegt auf `127.0.0.1`
 des Servers (`docker-compose.yml`: `127.0.0.1:8888`), das Netz ist also nicht im
@@ -323,6 +353,10 @@ Drei Dinge bleiben bei jeder Anpassung der InstanzPflicht:
 | Favicons | `frontend/src/browser/seite/start/KachelSymbol.tsx`, `browser/src-tauri/src/kachelsymbol.rs` |
 | Routen | `backend/routers/browser_suche.py` |
 | Suche, Autocomplete, Wissen, Bilder | `backend/services/ai_web_search_service.py` |
+| Wikipedia-Zuordnung & Extraktion | `_wiki_*`, `_extract_json_ld_and_meta` in `backend/services/ai_web_search_service.py` |
+| Treffer-Cache & Konsens-Ranking | `_cache_abrufen`, `_mische_treffer`, `searxng_ergebnis(cache_scope=…)` |
+| Recherche-Planer & Map-Verdichtung | `PLANER_SYSTEM`, `MAP_VERDICHTUNG_SYSTEM` in `ai_search_summary_service.py` |
+| DNS-SafeSearch (Pontis) | `browser/src-tauri/src/schild/dns_safesearch.rs`, `frontend/src/browser/services/sichereSuche.ts` |
 | KI-Zusammenfassung | `backend/services/ai_search_summary_service.py` |
 | Sidecar | `searxng-sidecar/` |
 | Datenschutz | `frontend/src/pages/Privacy.tsx`, `privacyPolicy.sections.browser.items.mauntingSearch` |

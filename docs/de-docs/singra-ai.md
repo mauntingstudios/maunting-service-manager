@@ -50,7 +50,7 @@
 10. [Webrecherche und SearXNG-Suchzusammenfassung](#10-webrecherche-und-searxng-suchzusammenfassung)
     - 10.1 [Architektur und private Metasuche](#101-architektur-und-private-metasuche)
     - 10.2 [Frage-Umschreibung und Koreferenzauflösung](#102-frage-umschreibung-und-koreferenzauflösung)
-    - 10.3 [Volltext-Auszüge und Zitate mit Quellenbelegen](#103-volltext-auszüge-und-zitate-mit-quellenbelegen)
+    - 10.3 [Autonome Mehr-Schritt-Recherche, Volltext-Auszüge und Quellenbelege](#103-autonome-mehr-schritt-recherche-volltext-auszüge-und-quellenbelege)
     - 10.4 [Flüchtige Zero-Retention-Privatsphäre](#104-flüchtige-zero-retention-privatsphäre)
 11. [Singra Projects: Autonome Software-Entwicklung](#11-singra-projects-autonome-software-entwicklung)
     - 11.1 [Virtuelles Dateisystem und browserseitiges Bundling](#111-virtuelles-dateisystem-und-browserseitiges-bundling)
@@ -551,8 +551,8 @@ Für gemeinsames Arbeiten an strukturierten Dokumenten, Notizen und Architekture
 
 | Werkzeug | Art | Berechtigung | Parameter | Funktion |
 |---|---|---|---|---|
-| `web_search` | Global Read | `ai.web_search.use` | `query`, `count` | Sucht über den datenschutzfreundlichen SearXNG-Sidecar. Verhindert das Tracking von Suchanfragen durch Drittanbieter. |
-| `read_web_page` | Global Read | `ai.web_search.use` | `url`, `max_chars` | Liest und bereinigt Webinhalte. **SSRF-Schutz:** Blockiert Anfragen an private Netzwerkbereiche (`127.0.0.1`, `10.0.0.0/8`, `192.168.0.0/16`, `169.254.0.0/16`) sowie lokale Loopback-Pfade. |
+| `web_search` | Global Read | `ai.web_search.use` | `query`, `count`, `page`, `time_range` | Sucht über den datenschutzfreundlichen SearXNG-Sidecar und Brave Search (optional mit Zeitfilter `day`/`week`/`month`/`year`). Verhindert das Tracking von Suchanfragen durch Drittanbieter. |
+| `read_web_page` | Global Read | `ai.web_search.use` | `url`, `deep` | Liest und bereinigt Webinhalte (inklusive JSON-LD, OpenGraph-Metadaten und optionalem Seitenbild `image`). **SSRF-Schutz:** Blockiert Anfragen an private Netzwerkbereiche (`127.0.0.1`, `10.0.0.0/8`, `192.168.0.0/16`, `169.254.0.0/16`) sowie lokale Loopback-Pfade. |
 
 #### 7.6.13 Langzeitgedächtnis und Skills (6 Werkzeuge)
 
@@ -617,7 +617,7 @@ Für gemeinsames Arbeiten an strukturierten Dokumenten, Notizen und Architekture
 | `read_docs` | Global Read | Keine | `doc_path` | Liest spezifische Dokumentationsseiten aus dem System. |
 | `search_chat_attachments` | Global Read | Keine | `query`, `mime_type` | Sucht nach im Chat hochgeladenen Dateien (Bilder, Logs, Vorlagen). |
 | `read_chat_attachment` | Global Read | Keine | `attachment_id` | Liest Textinhalte oder Bilddaten aus Chat-Anhängen für multimodale Analysen. |
-| `ask_user` | Global Read | Keine | `question`, `options` | Stellt dem Benutzer gezielte Rückfragen bei unklaren Anforderungen. |
+| `ask_user` | Global Read | Keine | `question`, `options`, `questions`, `allow_free_text` | Stellt entweder eine einzelne blockierende Rückfrage (`options`) oder einen nachgelagerten dynamischen 2–4-Fragen-Block (`questions` mit optionalem Freitext). |
 
 ---
 
@@ -689,9 +689,12 @@ Mehrstufige Fragen werden durch `UMSCHREIBEN_SYSTEM` aufbereitet:
 - Teilt mehrteilige Anfragen in bis zu 3 eigenständige Suchen auf (`suchanfragen`).
 - Erkennt Themenwechsel (`themenwechsel: true/false`) und verwirft alte Suchkontexte bei neuen Themen.
 
-### 10.3 Volltext-Auszüge und Zitate mit Quellenbelegen
-- Öffnet bis zu 2 Webseiten (`SEITEN_MAX = 2`) für Volltextanalysen, wenn Such-Snippets nicht ausreichen.
-- Liest bis zu 20.000 Zeichen Wikitext aus Wikipedia-Artikeln inklusive Infoboxen.
+### 10.3 Autonome Mehr-Schritt-Recherche, Volltext-Auszüge und Quellenbelege
+- Singra recherchiert selbstständig mehrstufig mit `web_search` und `read_web_page` bei Spielen, Anwendungen, Geräten, Produkten und offenen Alltagsthemen. Scheitert oder blockiert eine Zielseite (z. B. HTTP 403), liefert `read_web_page` einen ausdrücklichen Hinweis zum Ausweichen auf andere Treffer oder gezieltere Suchanfragen, statt den Benutzer selbst suchen zu lassen.
+- `scrape_url` unternimmt bei HTTP 403 einmalig einen zweiten Versuch mit dem Client-User-Agent (inklusive SSRF-Redirect-Schutz). `_extract_json_ld_and_meta` liest JSON-LD (`brand`, `Offer`/`AggregateOffer`, `ItemList`, `FAQPage`) sowie OpenGraph-/Produkt-Meta-Tags aus; `_extract_page_image` extrahiert ein öffentliches Seitenbild (`og:image`, `twitter:image`, JSON-LD `image`) und gibt es für den Proxy `/api/browser/suche/bild` frei.
+- Für `web_search` unterstützt der optionale Parameter `time_range` (`day`, `week`, `month`, `year`) sowohl SearXNG als auch Brave `freshness` (`pd`, `pw`, `pm`, `py`). Bei Produkt- oder Hardware-Vergleichen kann Singra `cards`-Codeblöcke (`AiComparisonCards.tsx`) ausgeben, deren Vorschaubilder ausschließlich über `/api/browser/suche/bild` geladen werden.
+- In der Suchzusammenfassung von Maunting Search (`ai_search_summary_service.py`) plant `PLANER_SYSTEM` ohne starre Wortlisten Nachsuchen, Deep-Dives und kontextuelle `vorschlaege`; eine parallele Map-Verdichtung hält alle Quellen `[1..N]` über `DIREKT_KONTEXT_ZEICHEN` hinaus nutzbar.
+- Liest bis zu 20.000 Zeichen Wikitext aus Wikipedia-Artikeln inklusive Infoboxen und sprachneutraler Spannenauflösung.
 - Kennzeichnet belegte Fakten mit Ziffernmarkern (`[1]`, `[2]`).
 - Unbelegte Teile werden ausdrücklich als „Ohne Quellenbeleg:“ markiert.
 

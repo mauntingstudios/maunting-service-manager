@@ -772,5 +772,96 @@ describe('SuchzusammenfassungKachel', () => {
       expect(screen.getByRole('button', { name: /Senden|Send/i })).toBeInTheDocument()
     })
   })
+
+  it('übergibt alle Treffer jenseits von 15, reicht sicher durch und meldet dynamische Vorschläge', async () => {
+    const onVorschlaege = vi.fn()
+    const vieleTreffer = Array.from({ length: 24 }, (_, i) => ({
+      titel: `Treffer ${i + 1}`,
+      url: `https://example.org/${i + 1}`,
+      inhalt: `Inhalt ${i + 1}`,
+    }))
+
+    apiStream.mockResolvedValueOnce({
+      ok: true,
+      body: {
+        getReader: () => {
+          let gesendet = false
+          return {
+            read: () => {
+              if (gesendet) return Promise.resolve({ done: true, value: undefined })
+              gesendet = true
+              const chunk = new TextEncoder().encode(
+                'data: {"type": "start", "model": "m"}\n\n' +
+                  'data: {"type": "vorschlaege", "fragen": ["Frage A?", 123], "verwandte": ["Begriff B", ""]}\n\n' +
+                  'data: {"type": "content", "text": "Alles berücksichtigt [24]."}\n\n' +
+                  'data: {"type": "done"}\n\n',
+              )
+              return Promise.resolve({ done: false, value: chunk })
+            },
+          }
+        },
+      },
+    })
+
+    render(
+      <SuchzusammenfassungKachel
+        begriff="Kopfhörer"
+        treffer={vieleTreffer}
+        sicher={true}
+        sprache="de"
+        onVorschlaege={onVorschlaege}
+      />,
+    )
+
+    expect(await screen.findByText(/Alles berücksichtigt/)).toBeInTheDocument()
+    const payload = JSON.parse(apiStream.mock.calls[0][1].body as string)
+    expect(payload.treffer).toHaveLength(24)
+    expect(payload.treffer[23].index).toBe(24)
+    expect(payload.sicher).toBe(true)
+    expect(payload.sprache).toBe('de')
+    expect(onVorschlaege).toHaveBeenCalledWith({
+      fragen: ['Frage A?'],
+      verwandte: ['Begriff B'],
+    })
+  })
+
+  it('startet die Zusammenfassung neu, wenn sicher oder sprache sich ändern', async () => {
+    const streamAntwort = (text: string) => ({
+      ok: true,
+      body: {
+        getReader: () => {
+          let gesendet = false
+          return {
+            read: () => {
+              if (gesendet) return Promise.resolve({ done: true, value: undefined })
+              gesendet = true
+              const chunk = new TextEncoder().encode(
+                `data: {"type": "start", "model": "m"}\n\n` +
+                  `data: {"type": "content", "text": "${text}"}\n\n` +
+                  `data: {"type": "done"}\n\n`,
+              )
+              return Promise.resolve({ done: false, value: chunk })
+            },
+          }
+        },
+      },
+    })
+
+    apiStream
+      .mockResolvedValueOnce(streamAntwort('Offene Übersicht.'))
+      .mockResolvedValueOnce(streamAntwort('Sichere Übersicht.'))
+
+    const basisTreffer = [{ titel: 'T1', url: 'https://example.org/1', inhalt: 'Inhalt' }]
+    const { rerender } = render(
+      <SuchzusammenfassungKachel begriff="Testthema" treffer={basisTreffer} sicher={false} sprache="de" />,
+    )
+    expect(await screen.findByText('Offene Übersicht.')).toBeInTheDocument()
+
+    rerender(
+      <SuchzusammenfassungKachel begriff="Testthema" treffer={basisTreffer} sicher={true} sprache="de" />,
+    )
+    expect(await screen.findByText('Sichere Übersicht.')).toBeInTheDocument()
+    expect(apiStream).toHaveBeenCalledTimes(2)
+  })
 })
 

@@ -4,6 +4,7 @@ import { useSearchParams } from 'react-router-dom'
 
 import { teamsApi, type Team } from '@/api/teams'
 import { AiKnowledgeWorkspace, type AiKnowledgeSection } from '@/components/ai/AiKnowledgeWorkspace'
+import { AiPersonalizationCard } from '@/components/ai/AiPersonalizationCard'
 import { AiUsageCard } from '@/components/ai/AiUsageCard'
 import { useHasPermission } from '@/hooks/useHasPermission'
 
@@ -18,20 +19,25 @@ export type { AiKnowledgeSection as AiTabSection }
  */
 export function AiTab() {
   const { t } = useTranslation()
+  const canChat = useHasPermission('ai.chat.use')
   const canUseSkills = useHasPermission('ai.skills.use')
   const [personalTeam, setPersonalTeam] = useState<Team | null>(null)
   const [searchParams, setSearchParams] = useSearchParams()
 
   const sectionParam = searchParams.get('section')
   const activeSection: AiKnowledgeSection =
-    sectionParam === 'skills' && canUseSkills && personalTeam ? 'skills' : 'memory'
+    sectionParam === 'skills' && canUseSkills && personalTeam
+      ? 'skills'
+      : sectionParam === 'personalization' && canChat
+        ? 'personalization'
+        : 'memory'
 
   const handleTabChange = (next: AiKnowledgeSection) => {
     const nextParams = new URLSearchParams(searchParams)
-    if (next === 'skills') {
-      nextParams.set('section', 'skills')
-    } else {
+    if (next === 'memory') {
       nextParams.delete('section')
+    } else {
+      nextParams.set('section', next)
     }
     setSearchParams(nextParams, { replace: true })
   }
@@ -66,6 +72,7 @@ export function AiTab() {
       } : null}
       canUseSkills={canUseSkills}
       topContent={<AiUsageCard />}
+      personalizationContent={canChat ? <AiPersonalizationCard /> : undefined}
       activeSection={activeSection}
       onSectionChange={handleTabChange}
     />
