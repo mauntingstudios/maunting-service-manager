@@ -265,12 +265,15 @@ export async function vertrauteGeraete(
       const g = sicht[offen[n]]
       const von = g.approved_by
       if (!von || von === g.device_id || !g.approval_signature) continue
+      const verankert = vertraut.has(von) || Boolean(bekannt[von]?.s)
+      if (!verankert) continue
       const freigeber = sicht.find(
         (kandidat) => kandidat.device_id === von && kandidat.is_approved !== false,
       )
-      if (!freigeber?.signing_public_key) continue
+      const sigKey = vertraut.get(von)?.s || bekannt[von]?.s || freigeber?.signing_public_key
+      if (!sigKey) continue
       const daten = await freigabeDaten(userId, g.device_id, g.public_key, g.signing_public_key)
-      if (!(await pruefe(daten, g.approval_signature, freigeber.signing_public_key))) continue
+      if (!(await pruefe(daten, g.approval_signature, sigKey))) continue
       bruecke.add(g.device_id)
       offen.splice(n, 1)
       n -= 1
@@ -281,12 +284,15 @@ export async function vertrauteGeraete(
   }
 
   if (vertraut.size === 0 && bruecke.size === 0 && sicht.length > 0) {
+    melde({ userId, typ: 'konto_neustart', geraete: sicht.map((g) => g.device_id) })
+    if (eigenesKonto !== null && userId === eigenesKonto) {
+      return []
+    }
     const neu: VertrauteListe = {}
     sicht.forEach((g, i) => {
       neu[g.device_id] = fingerabdruck(i)
     })
     schreibeVertraute(userId, neu)
-    melde({ userId, typ: 'konto_neustart', geraete: sicht.map((g) => g.device_id) })
     return sicht
   }
 

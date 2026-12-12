@@ -32,12 +32,15 @@ vi.mock('./e2eeCrypto', () => ({
   encryptE2eeHybrid: vi.fn(async () => 'gepackt'),
 }))
 
-import { pruefeKonto } from './accountKeys'
-import { getE2eeChatKeys } from '@/api/social'
+import { setzeAngemeldetesKonto } from '@/lib/angemeldetesKonto'
+import { ensureAccountKeys, pruefeKonto, signiereKonto } from './accountKeys'
+import { getE2eeChatKeys, putE2eeChatKeys } from '@/api/social'
 import {
   ChatNutzlastUngueltigError,
+  ChatSchluesselFehltError,
   entpackeChatNutzlast,
   entpackeReaktion,
+  erzeugeChatSchluessel,
   leereChatSchluesselCache,
   vergissChatSchluessel,
   verschluessleChatNutzlast,
@@ -157,5 +160,50 @@ describe('vergissChatSchluessel', () => {
 
     await verschluessleChatNutzlast('group', 3, 'u-1', ICH, 1, nutzlast)
     expect(getE2eeChatKeys).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('Chat-Schluessel-Signaturhaertung', () => {
+  it('weist einen v2-Chat-Schluessel ohne key_signature ab (kein Signature-Stripping)', async () => {
+    setzeAngemeldetesKonto(ICH)
+    try {
+      vi.mocked(getE2eeChatKeys).mockResolvedValueOnce({
+        keys: [
+          {
+            chat_type: 'direct',
+            chat_id: 21,
+            key_version: 1,
+            encrypted_chat_key: 'gepackt',
+            sender_user_id: 2,
+            key_signature: null,
+          },
+        ],
+        latest_key_version: 1,
+      })
+      await expect(
+        verschluessleChatNutzlast('direct', 21, 'u-strip', ICH, 1, { text: 'hi' }),
+      ).rejects.toBeInstanceOf(ChatSchluesselFehltError)
+    } finally {
+      setzeAngemeldetesKonto(null)
+    }
+  })
+
+  it('bricht erzeugeChatSchluessel fail-closed ab, wenn Signieren fehlschlaegt', async () => {
+    vi.mocked(getE2eeChatKeys).mockResolvedValueOnce({ keys: [], latest_key_version: 0 })
+    vi.mocked(ensureAccountKeys).mockResolvedValueOnce({
+      kennung: 'dev-1',
+      paar: { publicKeyJwk: 'pub', privateKeyJwk: 'priv' },
+      signaturPaar: { publicKeyJwk: 'spub', privateKeyJwk: 'spriv' },
+      kontoPaar: { publicKeyJwk: 'kpub', privateKeyJwk: 'kpriv' },
+      kontoSignaturPaar: { publicKeyJwk: 'kspub', privateKeyJwk: 'kspriv' },
+    })
+    const { kontoOeffentlichViele } = await import('./accountKeys')
+    vi.mocked(kontoOeffentlichViele).mockResolvedValueOnce(
+      new Map([[1, { user_id: 1, public_key: 'kpub', signing_public_key: 'kspub' }]]),
+    )
+    vi.mocked(signiereKonto).mockRejectedValueOnce(new Error('sign-fail'))
+
+    await expect(erzeugeChatSchluessel('group', 99, [1], 1)).rejects.toThrow('sign-fail')
+    expect(putE2eeChatKeys).not.toHaveBeenCalled()
   })
 })

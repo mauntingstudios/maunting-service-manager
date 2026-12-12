@@ -835,3 +835,65 @@ def test_windows_and_webview_paths_are_reduced_to_the_file_name(
     assert android.status_code == 201, android.text
     namen = {row.original_name for row in db.query(AiAttachment).all()}
     assert namen == {"einkauf.md", "foto.jpg"}
+
+
+def test_attachment_content_neutralizes_html_svg_and_sanitizes_filename(
+    client: TestClient,
+    db: Session,
+    regular_user: User,
+    user_cookies: dict,
+    owner_cookies: dict,
+) -> None:
+    _enable_attachments(db, regular_user)
+    conv = _conversation(db, regular_user)
+
+    up_svg = _upload(
+        client,
+        user_cookies,
+        'evil"quote\r\n.svg',
+        b'<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>',
+        "image/svg+xml",
+    )
+    assert up_svg.status_code == 201, up_svg.text
+    att_id = up_svg.json()["id"]
+
+    res = client.get(f"/api/ai/attachments/{att_id}/content", cookies=user_cookies)
+    assert res.status_code == 200
+    assert res.headers["content-type"].startswith("text/plain")
+    disp = res.headers["content-disposition"]
+    assert disp.startswith("attachment;")
+    assert "\r" not in disp and "\n" not in disp
+    assert res.headers.get("x-content-type-options") == "nosniff"
+
+    # Fremder Nutzer darf fremden Anhang nicht abrufen.
+    assert (
+        client.get(f"/api/ai/attachments/{att_id}/content", cookies=owner_cookies).status_code
+        == 404
+    )
+
+    # Explizite conversation_id trennt Multi-Chat-Anhaenge sauber.
+    conv_two = AiConversation(id=str(uuid4()), user_id=regular_user.id, title="Zweiter Chat")
+    db.add(conv_two)
+    db.commit()
+
+    up_two = client.post(
+        f"/api/ai/conversation/attachments?conversation_id={conv_two.id}",
+        files={"file": ("zwei.txt", b"zweiter chat inhalt\n", "text/plain")},
+        cookies=user_cookies,
+        headers=_csrf(user_cookies),
+    )
+    assert up_two.status_code == 201, up_two.text
+    list_two = client.get(
+        f"/api/ai/conversation/attachments?conversation_id={conv_two.id}",
+        cookies=user_cookies,
+    )
+    assert list_two.status_code == 200
+    assert [row["original_name"] for row in list_two.json()] == ["zwei.txt"]
+
+    # Fremde conversation_id wird abgewiesen.
+    foreign = client.get(
+        f"/api/ai/conversation/attachments?conversation_id={uuid4()}",
+        cookies=user_cookies,
+    )
+    assert foreign.status_code == 404
+    assert conv.id != conv_two.id

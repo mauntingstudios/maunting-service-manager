@@ -767,7 +767,10 @@ GEHIRN_DESKTOP = frozenset({"desktop_system", "desktop_steuern", "desktop_launch
 # Das Gehirn hat vollen Lesezugriff auf alle Server-, System-, Doku-,
 # Recherche-, Skill- und Gedächtniswerkzeuge sowie Computer-Use und Dialoge.
 # Es führt keine direkten Server-Schreibaktionen aus (diese delegiert es an Worker),
-# kann aber alle realen Serverdaten, Logs, Metriken und Webquellen direkt abfragen.
+# kann aber alle realen Serverdaten, Logs, Metriken und Webquellen direkt abfragen
+# und im Gespräch Rückfragen bzw. Frageblöcke über `ask_user` stellen
+# (Worker, Guardian und geplante Aufgaben bleiben über `worker_ausschluss()`,
+# `GUARDIAN_HEILUNG_TOOLS` und `AUFGABEN_*` strikt ausgeschlossen).
 GEHIRN_TOOLS = (
     frozenset(SERVER_READ_TOOLS)
     | frozenset(_mit_art("global_read"))
@@ -777,7 +780,8 @@ GEHIRN_TOOLS = (
     | WORKER_STEUERUNG
     | GEHIRN_DESKTOP
     | CHAT_INTERACTION_TOOLS
-) - NUR_WORKER - {"ask_user"}
+    | frozenset({"ask_user"})
+) - NUR_WORKER
 
 
 def docs_kontext_schnitt(team_mitglied: bool = False) -> set[str]:

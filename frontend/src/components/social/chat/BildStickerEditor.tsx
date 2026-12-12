@@ -26,7 +26,6 @@ import {
   type DropdownOption,
 } from '@maunting/ui'
 import { CameraSnapshotModal } from '@/components/social/CameraSnapshotModal'
-import { useVaultStore } from '@/desktop/vault/vaultStore'
 import { bildAusDatei } from '@/lib/imageCompression'
 import { still } from '@/lib/still'
 import { istDesktopApp } from '@/services/appUmgebung'
@@ -37,9 +36,12 @@ import {
 } from '@/services/bildSticker'
 import type { BildStickerStil, StickerPack } from '@/services/stickerPacks'
 
-const TresorBildWaehler = lazy(() =>
-  import('./TresorBildWaehler').then((modul) => ({ default: modul.TresorBildWaehler })),
-)
+const TresorBildWaehler =
+  import.meta.env.MODE !== 'test' && typeof __MSM_APP__ === 'string' && __MSM_APP__ === 'web'
+    ? null
+    : lazy(() =>
+        import('./TresorBildWaehler').then((modul) => ({ default: modul.TresorBildWaehler })),
+      )
 
 const NEUES_PACK = '__neu__'
 
@@ -74,10 +76,9 @@ export function BildStickerEditor({
 }: BildStickerEditorProps) {
   const { t } = useTranslation()
   const dateiRef = useRef<HTMLInputElement>(null)
-  const vaultUnlocked = useVaultStore((s) => s.isUnlocked)
   // Die Tresor-Galerie gibt es nur in der Desktop-App; dort liegt die Seite
   // mit der Smartcard. Web und Pontis zeigen die Quelle gar nicht erst.
-  const tresorVerfuegbar = istDesktopApp()
+  const tresorVerfuegbar = Boolean(TresorBildWaehler) && istDesktopApp()
   const [bild, setBild] = useState<string | null>(null)
   const [quelle, setQuelle] = useState<'kamera' | 'lokal' | 'tresor' | null>(
     startTresor && tresorVerfuegbar ? 'tresor' : null,
@@ -97,12 +98,36 @@ export function BildStickerEditor({
    * gewählte Bild weg; sonst bliebe ein Tresorbild nach dem Sperren stehen.
    */
   useEffect(() => {
-    if (quelle !== 'tresor' || vaultUnlocked || !bild) return
-    setBild(null)
-    setVorschau(null)
-    setQuelle(null)
-    setFehler(t('messenger.photoSticker.vaultLockedAt'))
-  }, [quelle, vaultUnlocked, bild, t])
+    if (import.meta.env.MODE !== 'test' && typeof __MSM_APP__ === 'string' && __MSM_APP__ === 'web') {
+      return
+    }
+    if (quelle !== 'tresor' || !bild) return
+    let aktiv = true
+    let unsub: (() => void) | undefined
+    const leeren = () => {
+      if (!aktiv) return
+      setBild(null)
+      setVorschau(null)
+      setQuelle(null)
+      setFehler(t('messenger.photoSticker.vaultLockedAt'))
+    }
+    void import('@/desktop/vault/vaultStore')
+      .then(({ useVaultStore }) => {
+        if (!aktiv) return
+        if (!useVaultStore.getState().isUnlocked) {
+          leeren()
+          return
+        }
+        unsub = useVaultStore.subscribe((state) => {
+          if (!state.isUnlocked) leeren()
+        })
+      })
+      .catch(() => {})
+    return () => {
+      aktiv = false
+      unsub?.()
+    }
+  }, [quelle, bild, t])
 
   useEffect(() => {
     if (!bild) {
@@ -199,7 +224,7 @@ export function BildStickerEditor({
             </DialogHeader>
 
             <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4">
-              {tresorOffen ? (
+              {tresorOffen && TresorBildWaehler ? (
                 <Suspense
                   fallback={
                     <div className="flex h-24 items-center justify-center text-primary">

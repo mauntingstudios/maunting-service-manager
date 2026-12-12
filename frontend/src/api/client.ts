@@ -382,6 +382,11 @@ async function refreshToken(): Promise<void> {
   if (refreshPromise) {
     return refreshPromise
   }
+  // Im nativen Modus serialisiert `stillAnmeldenDetail` bereits selbst ueber
+  // `navigator.locks` ('msm:auth:refresh'); ein zweites Lock hier wuerde deadlicken.
+  if (nativeSitzung) {
+    return runSingleFlightRefresh()
+  }
   const locks = typeof navigator !== 'undefined' ? navigator.locks : undefined
   if (locks && typeof locks.request === 'function') {
     let lockEntered = false
@@ -477,6 +482,29 @@ function waitWithSignal(ms: number, signal?: AbortSignal | null): Promise<void> 
     }, ms)
     signal?.addEventListener('abort', onAbort, { once: true })
   })
+}
+
+function istGatewayAusfall(status: number): boolean {
+  return status === 502 || status === 503 || status === 504
+}
+
+function aktualisiereNetzwerkZustand(isInternal: boolean, status: number): void {
+  if (!isInternal) return
+  if (istGatewayAusfall(status)) {
+    if (!isCurrentlyOffline) {
+      isCurrentlyOffline = true
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('msm:network-offline'))
+      }
+    }
+    return
+  }
+  if (isCurrentlyOffline) {
+    isCurrentlyOffline = false
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('msm:network-online'))
+    }
+  }
 }
 
 function throwMappedFetchError(fetchErr: unknown): never {
@@ -605,12 +633,7 @@ export async function api<T>(path: string, options?: ApiOptions): Promise<T> {
       statusText: res.statusText,
       mime: res.headers.get('content-type') ?? '',
     })
-    if (isCurrentlyOffline) {
-      isCurrentlyOffline = false
-      if (typeof window !== 'undefined') {
-        window.dispatchEvent(new CustomEvent('msm:network-online'))
-      }
-    }
+    aktualisiereNetzwerkZustand(isInternal, res.status)
   } catch (fetchErr) {
     protokollEnde({
       status: 0,
@@ -654,6 +677,7 @@ export async function api<T>(path: string, options?: ApiOptions): Promise<T> {
       activeHeaders = newHeaders
       try {
         res = await doFetchWithTimeout(activeHeaders)
+        aktualisiereNetzwerkZustand(isInternal, res.status)
         captureCsrfFromResponse(res)
       } catch (retryErr) {
         // Ein Netzwerkfehler, Timeout oder AbortError beim wiederholten Request
@@ -669,6 +693,7 @@ export async function api<T>(path: string, options?: ApiOptions): Promise<T> {
       await waitWithSignal(shortRetryMs, options?.signal)
       try {
         res = await doFetchWithTimeout(activeHeaders)
+        aktualisiereNetzwerkZustand(isInternal, res.status)
         captureCsrfFromResponse(res)
       } catch (retryErr) {
         throwMappedFetchError(retryErr)
@@ -841,6 +866,7 @@ export async function apiStream(path: string, options: StreamOptions): Promise<R
       statusText: res.statusText,
       mime: res.headers.get('content-type') ?? '',
     })
+    aktualisiereNetzwerkZustand(isInternal, res.status)
   } catch (streamErr) {
     protokollEnde({
       status: 0,
@@ -883,6 +909,7 @@ export async function apiStream(path: string, options: StreamOptions): Promise<R
       else delete retryHeaders['X-CSRF-Token']
       try {
         res = await fetch(url, { ...fetchOptions, headers: retryHeaders })
+        aktualisiereNetzwerkZustand(isInternal, res.status)
         captureCsrfFromResponse(res)
       } catch (retryErr) {
         throw retryErr

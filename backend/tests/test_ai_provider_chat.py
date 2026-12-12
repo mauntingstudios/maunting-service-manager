@@ -1088,3 +1088,143 @@ def test_without_a_token_price_cost_stays_zero_and_the_limit_does_not_fire(
     provider.token_price_micro_usd_per_million = 120 * MICROUNITS_PER_CENT
     assert ai_provider_service.estimate_cost_microunits(provider, 1_000_000) == 1_200_000
     assert ai_provider_service.estimate_cost_microunits(provider, 0) == 0
+
+
+def test_chat_routes_reject_foreign_project_id_and_foreign_request_id_replay(
+    client: TestClient,
+    db: Session,
+    regular_user: User,
+    owner_user: User,
+    user_cookies: dict,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from models import AiProject
+
+    _enable_chat(db, regular_user)
+    provider = _provider(db, monkeypatch)
+
+    foreign_proj = AiProject(
+        id=str(uuid4()),
+        user_id=owner_user.id,
+        name="GeheimesOwnerProjekt",
+        workspace_mode="sandbox",
+    )
+    foreign_conv = AiConversation(
+        id=str(uuid4()),
+        user_id=owner_user.id,
+        title="OwnerChat",
+    )
+    db.add_all([foreign_proj, foreign_conv])
+    db.flush()
+
+    req_id = str(uuid4())
+    db.add(
+        AiMessage(
+            id=str(uuid4()),
+            conversation_id=foreign_conv.id,
+            provider_id=provider.id,
+            request_id=req_id,
+            role="assistant",
+            content="Geheime Antwort",
+            status="complete",
+        )
+    )
+    db.commit()
+
+    # 1. POST /new mit fremder project_id -> 404
+    r_new = client.post(
+        "/api/ai/conversation/new",
+        json={"title": "Test", "project_id": foreign_proj.id},
+        cookies=user_cookies,
+        headers=_csrf(user_cookies),
+    )
+    assert r_new.status_code == 404
+
+    # 2. PATCH /item/{id} mit fremder project_id -> 404
+    own_conv = ai_chat_service.create_user_conversation(db, regular_user, title="Eigen")
+    db.commit()
+    r_patch = client.patch(
+        f"/api/ai/conversation/item/{own_conv.id}",
+        json={"project_id": foreign_proj.id},
+        cookies=user_cookies,
+        headers=_csrf(user_cookies),
+    )
+    assert r_patch.status_code == 404
+
+    # 3. Replay einer abgeschlossenen request_id eines anderen Nutzers -> 404
+    r_replay = client.post(
+        "/api/ai/conversation/messages/stream",
+        json={
+            "request_id": req_id,
+            "provider_id": provider.id,
+            "content": "Hallo",
+        },
+        cookies=user_cookies,
+        headers=_csrf(user_cookies),
+    )
+    assert r_replay.status_code == 404
+
+    # 4. Stream mit fremder project_id -> 404
+    r_stream = client.post(
+        "/api/ai/conversation/messages/stream",
+        json={
+            "request_id": str(uuid4()),
+            "provider_id": provider.id,
+            "project_id": foreign_proj.id,
+            "content": "Hallo",
+        },
+        cookies=user_cookies,
+        headers=_csrf(user_cookies),
+    )
+    assert r_stream.status_code == 404
+
+
+def test_generate_conversation_title_llm_redacts_prompt_and_resolves_user_key(
+    db: Session,
+    regular_user: User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+    from database import SessionLocal
+    from models import AiProvider
+
+    provider = _provider(db, monkeypatch)
+    conv = ai_chat_service.create_user_conversation(db, regular_user, title="Neuer Chat")
+    db.commit()
+
+    captured: dict = {}
+
+    class _FakeAsyncClient:
+        async def post(self, url, *, headers=None, json=None):
+            captured["url"] = url
+            captured["headers"] = headers or {}
+            captured["json"] = json
+            return httpx.Response(
+                200,
+                json={"choices": [{"message": {"content": "Server Logs Pruefen"}}]},
+            )
+
+        async def aclose(self):
+            captured["closed"] = True
+
+    monkeypatch.setattr(httpx, "AsyncClient", lambda *a, **kw: _FakeAsyncClient())
+
+    asyncio.run(
+        ai_chat_service.generate_conversation_title_llm(
+            conv.id,
+            "Hilf mir mit password=supersecret-token-123 beim Serverstart",
+            provider.id,
+            "test-model",
+            regular_user.id,
+        )
+    )
+
+    assert "supersecret-token-123" not in str(captured["json"])
+    assert captured["headers"].get("Authorization") == "Bearer sk-or-v1-operator-secret"
+    assert captured["url"].endswith("/chat/completions")
+    assert captured.get("closed") is True
+
+    with SessionLocal() as check_db:
+        refreshed = check_db.get(AiConversation, conv.id)
+        assert refreshed is not None
+        assert refreshed.title == "Server Logs Pruefen"

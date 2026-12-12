@@ -597,11 +597,15 @@ def db() -> Session:
 
 @pytest.fixture
 def client(db: Session) -> TestClient:
-    """FastAPI test client with DB override."""
+    """FastAPI test client with isolated per-request DB sessions on StaticPool."""
     def override_get_db():
-        yield db
+        session = db_module.SessionLocal()
+        try:
+            yield session
+        finally:
+            session.close()
 
-    app.dependency_overrides["get_db"] = override_get_db
+    app.dependency_overrides[db_module.get_db] = override_get_db
     with TestClient(app) as c:
         yield c
     app.dependency_overrides.clear()
@@ -680,6 +684,31 @@ def csrf_token(owner_cookies: dict) -> str | None:
 @pytest.fixture
 def user_csrf_token(user_cookies: dict) -> str | None:
     return user_cookies.get("__Secure-csrf_token")
+
+
+def native_cookies_for(db: Session, user: User, *, geraet: str | None = "desktop") -> dict[str, str]:
+    """Erstellt ein Cookie-Dict für eine gekoppelte native Sitzung (MSS='desktop' / Pontis='browser')."""
+    from fastapi import Response
+    from cookies import cookie_name
+    from services.session_service import issue_session
+
+    tokens = issue_session(Response(), db, user, geraet=geraet)
+    db.commit()
+    return {
+        cookie_name("__Secure-access_token"): tokens.access_token,
+        cookie_name("__Secure-refresh_token"): tokens.refresh_token,
+        cookie_name("__Secure-csrf_token"): tokens.csrf_token,
+    }
+
+
+@pytest.fixture
+def native_owner_cookies(db: Session, owner_user: User) -> dict:
+    return native_cookies_for(db, owner_user, geraet="desktop")
+
+
+@pytest.fixture
+def native_user_cookies(db: Session, regular_user: User) -> dict:
+    return native_cookies_for(db, regular_user, geraet="desktop")
 
 
 # ── Server fixture ──

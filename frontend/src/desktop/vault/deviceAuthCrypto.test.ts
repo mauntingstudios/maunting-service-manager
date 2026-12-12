@@ -93,17 +93,18 @@ describe('deviceAuthCrypto', () => {
     expect(parseDeviceAuthQrCode(JSON.stringify({ v: 2, sid: '12345678', pk: 'key', p: 'invalid', uid: 1, rt: 'rt-rt-rt-rt-rt-rt' }))).toBeNull()
   })
 
-  it('baut einen kurzen v3-Code, der sich wieder parsen laesst', () => {
-    // 503 Zeichen ergaben 101x101 Module und brauchten Sekunden; gut 60
-    // ergeben einen groben Code wie beim Koppeln.
+  it('baut einen kurzen v3-Code mit qrSecret, der sich wieder parsen laesst', () => {
+    const fp = '0123456789abcdefABCDEF'
+    const qs = 'secret_0123456789abcdef'
     const wert = buildDeviceAuthQrValueV3(
       'a1b2c3d4e5f67890',
       'unlock',
       'aufloese-token-aus-dem-qr-code',
-      'fp123456',
+      fp,
+      qs,
     )
     expect(wert.startsWith(QR_PREFIX_V3)).toBe(true)
-    expect(wert.length).toBeLessThan(80)
+    expect(wert.length).toBeLessThan(120)
 
     const parsed = parseDeviceAuthQrCode(wert)
     expect(parsed).toEqual({
@@ -111,24 +112,29 @@ describe('deviceAuthCrypto', () => {
       sid: 'a1b2c3d4e5f67890',
       p: 'unlock',
       rt: 'aufloese-token-aus-dem-qr-code',
-      fp: 'fp123456',
+      fp,
+      qs,
     })
   })
 
-  it('verwirft verkuerzte oder manipulierte v3-Codes', () => {
+  it('verwirft verkuerzte, schwache (<128 Bit FP) oder manipulierte v3-Codes', () => {
+    const fp = '0123456789abcdefABCDEF'
     expect(parseDeviceAuthQrCode('msm3:nur-drei:teile')).toBeNull()
-    expect(parseDeviceAuthQrCode('msm3:zu-kurz:authorize:aufloese-token-aus-dem-code:fp123456')).toBeNull()
-    expect(parseDeviceAuthQrCode('msm3:a1b2c3d4e5f67890:loeschen:aufloese-token-aus-dem-code:fp123456')).toBeNull()
-    expect(parseDeviceAuthQrCode('msm3:a1b2c3d4e5f67890:authorize:kurs:fp123456')).toBeNull()
+    expect(parseDeviceAuthQrCode(`msm3:zu-kurz:authorize:aufloese-token-aus-dem-code:${fp}`)).toBeNull()
+    expect(parseDeviceAuthQrCode(`msm3:a1b2c3d4e5f67890:loeschen:aufloese-token-aus-dem-code:${fp}`)).toBeNull()
+    expect(parseDeviceAuthQrCode(`msm3:a1b2c3d4e5f67890:authorize:kurs:${fp}`)).toBeNull()
+    expect(parseDeviceAuthQrCode('msm3:a1b2c3d4e5f67890:authorize:aufloese-token-aus-dem-code:kurz8chr')).toBeNull()
     expect(parseDeviceAuthQrCode('msm3:a1b2c3d4e5f67890:authorize:aufloese-token-aus-dem-code:!!')).toBeNull()
+    expect(parseDeviceAuthQrCode(`msm3:a1b2c3d4e5f67890:authorize:aufloese-token-aus-dem-code:${fp}:zu-kurz`)).toBeNull()
   })
 
-  it('bildet stabile 8-Zeichen-Fingerabdruecke je Schluessel', async () => {
-    const { publicKeyBase64 } = await generateEphemeralAuthKeyPair()
-    const erster = await fingerprintPublicKey(publicKeyBase64)
-    expect(erster).toMatch(/^[A-Za-z0-9_-]{8}$/)
-    expect(await fingerprintPublicKey(publicKeyBase64)).toBe(erster)
-    expect(await fingerprintPublicKey(`${publicKeyBase64}x`)).not.toBe(erster)
+  it('bildet stabile >=128-Bit SPKI-DER-Fingerabdruecke je Schluessel', async () => {
+    const pairA = await generateEphemeralAuthKeyPair()
+    const pairB = await generateEphemeralAuthKeyPair()
+    const erster = await fingerprintPublicKey(pairA.publicKeyBase64)
+    expect(erster).toMatch(/^[A-Za-z0-9_-]{22,43}$/)
+    expect(await fingerprintPublicKey(pairA.publicKeyBase64)).toBe(erster)
+    expect(await fingerprintPublicKey(pairB.publicKeyBase64)).not.toBe(erster)
   })
 
   it('verwirft Codes ohne Aufloese-Token', () => {

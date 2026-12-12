@@ -1083,6 +1083,110 @@ class TestGhostCookieHandling:
         assert "oauth_state_mismatch" not in res.headers["location"]
 
 
+class TestAutoLink2FAGate:
+    def test_login_callback_defers_auto_link_until_2fa_verified(
+        self, client: TestClient, db: Session, regular_user: User, monkeypatch
+    ):
+        secret = "JBSWY3DPEHPK3PXP"
+        regular_user.two_factor_secret_encrypted = AuthService.encrypt_secret(
+            secret, aad=f"msm:user:{regular_user.id}:2fa"
+        )
+        regular_user.two_factor_enabled = True
+        regular_user.email_verified = True
+        db.commit()
+        PanelSettingsService.set(oauth_service.SWITCH_ALLOW_LINKING, "true")
+
+        _create_provider(db, slug="goog-2fa-link", preset="google", enabled=True, client_secret="sec")
+        state_cookie = oauth_service.pack_state_cookie({
+            "state": "st-1",
+            "code_verifier": "ver-1",
+            "mode": "login",
+            "next": "/",
+            "redirect_uri": "http://localhost/api/oauth/goog-2fa-link/callback",
+        })
+        monkeypatch.setattr(oauth_service, "exchange_code", lambda *_a, **_kw: {"access_token": "at"})
+        monkeypatch.setattr(
+            oauth_service,
+            "fetch_user_profile",
+            lambda *_a, **_kw: {"sub": "goog-subj-2fa", "email": regular_user.email, "email_verified": True},
+        )
+
+        cb = client.get(
+            "/api/oauth/goog-2fa-link/callback",
+            params={"code": "c", "state": "st-1"},
+            cookies={"__Secure-oauth_state": state_cookie},
+            follow_redirects=False,
+        )
+        assert cb.status_code == 302
+        loc = cb.headers["location"]
+        assert "step=oauth_2fa" in loc
+
+        # Kritische Invariante: Vor bestandener 2FA darf KEIN Link in der DB stehen
+        assert db.query(OAuthUserLink).filter_by(user_id=regular_user.id).count() == 0
+
+        from urllib.parse import parse_qs, urlparse
+        challenge = parse_qs(urlparse(loc).query)["challenge"][0]
+
+        # Falscher OTP -> weiterhin kein Link
+        bad_2fa = client.post(
+            "/api/oauth/goog-2fa-link/2fa",
+            json={"challenge": challenge, "otp_code": "000000"},
+        )
+        assert bad_2fa.status_code == 401
+        assert db.query(OAuthUserLink).filter_by(user_id=regular_user.id).count() == 0
+
+        # Gueltiger OTP -> Link wird angelegt und Session gesetzt
+        ok_2fa = client.post(
+            "/api/oauth/goog-2fa-link/2fa",
+            json={"challenge": challenge, "otp_code": totp_now(secret)},
+            follow_redirects=False,
+        )
+        assert ok_2fa.status_code == 302
+        assert "__Secure-access_token" in ok_2fa.cookies
+        assert db.query(OAuthUserLink).filter_by(user_id=regular_user.id).count() == 1
+
+    def test_login_callback_blocks_conflicting_link_before_creating_2fa_challenge(
+        self, client: TestClient, db: Session, regular_user: User, monkeypatch
+    ):
+        regular_user.two_factor_secret_encrypted = AuthService.encrypt_secret(
+            "JBSWY3DPEHPK3PXP", aad=f"msm:user:{regular_user.id}:2fa"
+        )
+        regular_user.two_factor_enabled = True
+        regular_user.email_verified = True
+        db.commit()
+        PanelSettingsService.set(oauth_service.SWITCH_ALLOW_LINKING, "true")
+
+        prov = _create_provider(db, slug="goog-conflict", preset="google", enabled=True, client_secret="sec")
+        db.add(OAuthUserLink(
+            provider_id=prov.id,
+            user_id=regular_user.id,
+            subject=OAuthUserLink._hash_subject("existing-subj"),
+        ))
+        db.commit()
+
+        state_cookie = oauth_service.pack_state_cookie({
+            "state": "st-2",
+            "code_verifier": "ver-2",
+            "mode": "login",
+            "next": "/",
+            "redirect_uri": "http://localhost/api/oauth/goog-conflict/callback",
+        })
+        monkeypatch.setattr(oauth_service, "exchange_code", lambda *_a, **_kw: {"access_token": "at"})
+        monkeypatch.setattr(
+            oauth_service,
+            "fetch_user_profile",
+            lambda *_a, **_kw: {"sub": "attacker-subj", "email": regular_user.email, "email_verified": True},
+        )
+        res = client.get(
+            "/api/oauth/goog-conflict/callback",
+            params={"code": "c", "state": "st-2"},
+            cookies={"__Secure-oauth_state": state_cookie},
+            follow_redirects=False,
+        )
+        assert res.status_code == 302
+        assert "oauth_link_failed" in res.headers["location"]
+
+
 # ── Helpers (lokal) ───────────────────────────────────────────────────
 
 def _create_provider(

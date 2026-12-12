@@ -7,12 +7,13 @@ CPU overcommit is intentional and not guarded here.
 from __future__ import annotations
 
 import os
+from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import func
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from config import settings
-from models import Node, Server
+from models import Node, Server, ShopEntitlement, ShopOrder, ShopOrderItem, ShopPlan
 
 # Reserved for OS / agent / docker when checking allocatable RAM.
 # Overridable via MSM_NODE_RAM_HEADROOM_MB.
@@ -476,3 +477,145 @@ def remove_node_disk_quota(
         NodeClient.from_node(node).files_remove_quota(target_key)
     except Exception:
         pass
+
+
+def _sum_resource_rows(rows: list[tuple]) -> tuple[int, int, int]:
+    ram_total = 0
+    cpu_total = 0
+    disk_total = 0
+    for ram_mb, cpu_raw, disk_gb in rows:
+        if ram_mb and int(ram_mb) > 0:
+            ram_total += int(ram_mb)
+        cpu_pct = normalize_cpu_limit_percent(cpu_raw)
+        if cpu_pct:
+            cpu_total += cpu_pct
+        if disk_gb and int(disk_gb) > 0:
+            disk_total += int(disk_gb)
+    return ram_total, cpu_total, disk_total
+
+
+def sum_reserved_shop_resources(
+    db: Session,
+    node_id: int,
+    *,
+    exclude_order_id: int | None = None,
+    include_pending_checkouts: bool = True,
+) -> tuple[int, int, int]:
+    """Summiert reservierte Shop-Ressourcen (bezahlt ohne Server + frischer Checkout)."""
+    cutoff = datetime.now(timezone.utc) - timedelta(minutes=30)
+    free_shop_nodes = (
+        db.query(Node.id)
+        .filter(
+            Node.shop_enabled.is_(True),
+            func.coalesce(Node.shop_surcharge_cents, 0) == 0,
+            ~Node.status.in_(("offline", "error", "unreachable", "maintenance", "draining")),
+        )
+        .all()
+    )
+    include_unpinned = len(free_shop_nodes) == 1 and int(free_shop_nodes[0][0]) == int(node_id)
+
+    def _node_match(pref_col, plan_node_col):
+        pinned = (pref_col == node_id) | (pref_col.is_(None) & (plan_node_col == node_id))
+        if include_unpinned:
+            return pinned | (pref_col.is_(None) & plan_node_col.is_(None))
+        return pinned
+
+    ent_q = (
+        db.query(
+            ShopEntitlement.ram_mb,
+            ShopEntitlement.cpu,
+            ShopEntitlement.disk_gb,
+        )
+        .outerjoin(ShopPlan, ShopPlan.id == ShopEntitlement.plan_id)
+        .filter(
+            ShopEntitlement.kind == "server",
+            ShopEntitlement.status == "active",
+            ShopEntitlement.server_id.is_(None),
+            or_(
+                ShopEntitlement.provisioning_status.is_(None),
+                ShopEntitlement.provisioning_status.in_(("pending", "provisioning")),
+            ),
+            _node_match(ShopEntitlement.preferred_node_id, ShopPlan.node_id),
+        )
+    )
+    if exclude_order_id is not None:
+        ent_q = ent_q.filter(ShopEntitlement.order_id != exclude_order_id)
+    ent_rows = ent_q.all()
+
+    order_rows: list[tuple[int | None, int | None, int | None]] = []
+    if include_pending_checkouts:
+        order_q = (
+            db.query(
+                ShopOrderItem.ram_mb,
+                ShopOrderItem.cpu,
+                ShopOrderItem.disk_gb,
+            )
+            .join(ShopOrder, ShopOrder.id == ShopOrderItem.order_id)
+            .outerjoin(ShopPlan, ShopPlan.id == ShopOrderItem.plan_id)
+            .filter(
+                ShopOrder.status == "pending_payment",
+                ShopOrder.payment_provider == "stripe",
+                ShopOrder.extend_subscription_id.is_(None),
+                ShopOrder.created_at >= cutoff,
+                ShopOrderItem.kind == "plan",
+                _node_match(ShopOrderItem.preferred_node_id, ShopPlan.node_id),
+            )
+        )
+        if exclude_order_id is not None:
+            order_q = order_q.filter(ShopOrder.id != exclude_order_id)
+        order_rows = order_q.all()
+
+    return _sum_resource_rows([*ent_rows, *order_rows])
+
+
+def sum_unpinned_reserved_shop_resources(
+    db: Session,
+    *,
+    exclude_order_id: int | None = None,
+) -> tuple[int, int, int]:
+    """Summiert ungebundene Shop-Reservierungen ueber den gesamten kostenlosen Node-Pool."""
+    cutoff = datetime.now(timezone.utc) - timedelta(minutes=30)
+    ent_q = (
+        db.query(
+            ShopEntitlement.ram_mb,
+            ShopEntitlement.cpu,
+            ShopEntitlement.disk_gb,
+        )
+        .outerjoin(ShopPlan, ShopPlan.id == ShopEntitlement.plan_id)
+        .filter(
+            ShopEntitlement.kind == "server",
+            ShopEntitlement.status == "active",
+            ShopEntitlement.server_id.is_(None),
+            ShopEntitlement.preferred_node_id.is_(None),
+            ShopPlan.node_id.is_(None),
+            or_(
+                ShopEntitlement.provisioning_status.is_(None),
+                ShopEntitlement.provisioning_status.in_(("pending", "provisioning")),
+            ),
+        )
+    )
+    if exclude_order_id is not None:
+        ent_q = ent_q.filter(ShopEntitlement.order_id != exclude_order_id)
+
+    order_q = (
+        db.query(
+            ShopOrderItem.ram_mb,
+            ShopOrderItem.cpu,
+            ShopOrderItem.disk_gb,
+        )
+        .join(ShopOrder, ShopOrder.id == ShopOrderItem.order_id)
+        .outerjoin(ShopPlan, ShopPlan.id == ShopOrderItem.plan_id)
+        .filter(
+            ShopOrder.status == "pending_payment",
+            ShopOrder.payment_provider == "stripe",
+            ShopOrder.extend_subscription_id.is_(None),
+            ShopOrder.created_at >= cutoff,
+            ShopOrderItem.kind == "plan",
+            ShopOrderItem.preferred_node_id.is_(None),
+            ShopPlan.node_id.is_(None),
+        )
+    )
+    if exclude_order_id is not None:
+        order_q = order_q.filter(ShopOrder.id != exclude_order_id)
+
+    return _sum_resource_rows([*ent_q.all(), *order_q.all()])

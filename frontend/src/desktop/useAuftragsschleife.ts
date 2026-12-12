@@ -17,7 +17,7 @@ import { getRateLimitRemainingMs } from '@/api/client'
 import { getIsLiveConnected } from '@/lib/offlineSync'
 import { rufeStdioWerkzeug } from '@/services/mcpStdio'
 import { confirm } from '@/stores/confirmStore'
-import { auftragAusfuehren } from './tauri'
+import { auftragAusfuehren, konfigLaden } from './tauri'
 import { ergebnisMelden, naechsterAuftrag, type Auftrag } from './desktopJobs'
 
 const FALLBACK_TAKT_MS = 4_000
@@ -107,10 +107,19 @@ export function useAuftragsschleife(aktiv: boolean): string | null {
               ? (mcpArgs.env as Record<string, string>)
               : undefined
           const serverName = typeof mcpArgs.server_name === 'string' ? mcpArgs.server_name : 'MCP'
-          if (mcpArgs.autonom !== true) {
+          const konfig = await konfigLaden()
+          if (!konfig.computer_use_aktiv) {
+            ergebnis = {
+              mcp_server: serverName,
+              tool: toolName,
+              abgelehnt: true,
+              hinweis: 'Computer-Use ist in den Desktop-Einstellungen deaktiviert.',
+            }
+          } else {
+            const befehlAnzeige = [cmd, ...cmdArgs].filter(Boolean).join(' ')
             const ok = await confirm({
               title: `${serverName}: ${toolName}`,
-              message: `Soll das lokale MCP-Werkzeug „${toolName}“ ausgeführt werden?`,
+              message: `Soll das lokale MCP-Werkzeug „${toolName}“ ausgeführt werden? Befehl: ${befehlAnzeige}`,
               confirmText: 'Ausführen',
             })
             if (!ok) {
@@ -128,14 +137,6 @@ export function useAuftragsschleife(aktiv: boolean): string | null {
                 content: res.content,
                 ...(res.isError ? { fehler: true } : {}),
               }
-            }
-          } else {
-            const res = await rufeStdioWerkzeug(cmd, cmdArgs, toolName, toolParams, envVars)
-            ergebnis = {
-              mcp_server: serverName,
-              tool: toolName,
-              content: res.content,
-              ...(res.isError ? { fehler: true } : {}),
             }
           }
         } else {
