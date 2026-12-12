@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
@@ -35,10 +35,12 @@ class CreateContainerRequest(BaseModel):
     extra_networks: list[str] = Field(default_factory=list, max_length=16)
     read_only_rootfs: bool = True
     tmpfs_paths: list[str] = Field(default_factory=list, max_length=16)
+    allow_tmpfs_exec: bool = False
     tty: bool = False
     restart_policy_name: str = Field(default="no", pattern="^(no|on-failure|unless-stopped)$")
     startup_check_seconds: float = Field(default=0.0, ge=0, le=300)
     allow_unprivileged_user_namespaces: bool = False
+    runtime: str | None = Field(default=None, max_length=32)
     # Hardening traps — if clients send these, we reject explicitly
     privileged: bool | None = None
     cap_add: list[str] | None = None
@@ -63,6 +65,13 @@ class EphemeralContainerRequest(BaseModel):
     entrypoint: str | None = None
     cap_add: list[str] | None = None
     timeout: int = Field(default=1800, ge=1, le=7200)
+    nano_cpus: int | None = Field(default=None, ge=100_000_000, le=16_000_000_000)
+    mem_limit: str | None = Field(default=None, max_length=32, pattern=r"^[1-9][0-9]*[kmgKMG]?$")
+    pids_limit: int | None = Field(default=None, ge=16, le=2048)
+    network: Literal["none", "msm-ephemeral-net"] | None = None
+    read_only_rootfs: bool = False
+    tmpfs_paths: list[str] | None = None
+    runtime: str | None = None
 
 
 class ResourceUpdateRequest(BaseModel):
@@ -114,10 +123,12 @@ def create_container(body: CreateContainerRequest) -> dict[str, Any]:
             extra_networks=body.extra_networks,
             read_only_rootfs=body.read_only_rootfs,
             tmpfs_paths=body.tmpfs_paths,
+            allow_tmpfs_exec=body.allow_tmpfs_exec,
             tty=body.tty,
             restart_policy_name=body.restart_policy_name,
             startup_check_seconds=body.startup_check_seconds,
             allow_unprivileged_user_namespaces=body.allow_unprivileged_user_namespaces,
+            runtime=body.runtime,
             privileged=body.privileged,
             cap_add=body.cap_add,
             network_mode=body.network_mode,
@@ -139,6 +150,13 @@ def run_ephemeral(body: EphemeralContainerRequest) -> dict[str, Any]:
             entrypoint=body.entrypoint,
             cap_add=body.cap_add,
             timeout=body.timeout,
+            nano_cpus=body.nano_cpus,
+            mem_limit=body.mem_limit,
+            pids_limit=body.pids_limit,
+            network=body.network,
+            read_only_rootfs=body.read_only_rootfs,
+            tmpfs_paths=body.tmpfs_paths,
+            runtime=body.runtime,
         )
     except Exception as exc:
         raise _map_docker_errors(exc) from exc

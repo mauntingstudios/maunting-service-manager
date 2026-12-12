@@ -34,9 +34,50 @@ from services.role_service import ensure_system_roles
 # ── Preset-Tests ───────────────────────────────────────────────────────
 
 class TestOAuthPresets:
-    def test_all_seven_presets_known(self):
-        expected = {"google", "discord", "github", "microsoft", "twitter", "custom_oidc", "custom_oauth2"}
+    def test_all_presets_known(self):
+        expected = {
+            "google",
+            "discord",
+            "github",
+            "microsoft",
+            "twitter",
+            "gitlab",
+            "twitch",
+            "openai",
+            "huggingface",
+            "slack",
+            "linkedin",
+            "spotify",
+            "bitbucket",
+            "patreon",
+            "reddit",
+            "facebook",
+            "zoom",
+            "atlassian",
+            "figma",
+            "yahoo",
+            "paypal",
+            "vercel",
+            "custom_oidc",
+            "custom_oauth2",
+        }
         assert set(p.key for p in list_presets()) == expected
+
+    def test_openai_chatgpt_preset_uses_oidc(self):
+        openai = get_preset("openai")
+        assert openai is not None
+        assert openai.is_oidc is True
+        assert openai.issuer == "https://auth.openai.com"
+        assert "auth.openai.com/api/accounts/authorize" in (openai.authorization_endpoint or "")
+        assert "auth.openai.com/api/accounts/oauth/token" in (openai.token_endpoint or "")
+
+    def test_slack_and_huggingface_presets_are_oidc(self):
+        slack = get_preset("slack")
+        hf = get_preset("huggingface")
+        assert slack is not None and slack.is_oidc is True
+        assert hf is not None and hf.is_oidc is True
+        assert slack.issuer == "https://slack.com"
+        assert hf.issuer == "https://huggingface.co"
 
     def test_preset_lookup(self):
         g = get_preset("google")
@@ -44,9 +85,56 @@ class TestOAuthPresets:
         assert "accounts.google.com" in (g.authorization_endpoint or "")
 
     def test_apple_preset_not_included(self):
-        """Apple Sign In wurde explizit ausgeschlossen (Phase 1)."""
+        """Apple braucht form_post und ein signiertes Client-Secret; beides fehlt noch."""
         assert not known_preset("apple")
         assert not known_preset("apple_id")
+
+    def test_steam_preset_not_included(self):
+        """Steam spricht OpenID 2.0 ohne E-Mail und passt nicht in den OAuth-Flow."""
+        assert not known_preset("steam")
+
+    def test_gitlab_preset_uses_oidc(self):
+        gitlab = get_preset("gitlab")
+        assert gitlab is not None
+        assert gitlab.is_oidc is True
+        assert "gitlab.com/oauth/authorize" in (gitlab.authorization_endpoint or "")
+        assert gitlab.issuer == "https://gitlab.com"
+
+    def test_twitch_preset_reads_the_helix_list(self):
+        twitch = get_preset("twitch")
+        assert twitch is not None
+        assert twitch.is_oidc is False
+        assert twitch.client_id_header == "Client-Id"
+        profile = {"data": [{"id": "42", "login": "kanal", "email": "a@b.de"}]}
+        normalisiert = oauth_service.normalize_profile(twitch, profile)
+        assert normalisiert.subject == "42"
+        assert normalisiert.username == "kanal"
+        assert normalisiert.email == "a@b.de"
+
+    def test_twitch_userinfo_sends_the_client_id_header(self, monkeypatch):
+        client = oauth_service.get_http_client()
+        gesehen: dict[str, object] = {}
+
+        class Antwort:
+            status_code = 200
+
+            @staticmethod
+            def json():
+                return {"data": [{"id": "42"}]}
+
+        def fake_get(url, **kwargs):
+            gesehen.update(kwargs.get("headers") or {})
+            return Antwort()
+
+        monkeypatch.setattr(client, "get", fake_get)
+        oauth_service._fetch_userinfo(
+            "https://api.twitch.tv/helix/users",
+            "token",
+            client_id="oeffentlich",
+            client_id_header="Client-Id",
+        )
+        assert gesehen["Client-Id"] == "oeffentlich"
+        assert gesehen["Authorization"] == "Bearer token"
 
     def test_pkce_enabled_for_all_presets(self):
         for p in list_presets():
@@ -843,6 +931,233 @@ class TestOidcDiscoveryCachingAndPooling:
             raise OSError("Socket error")
         monkeypatch.setattr(client, "get", crash_get)
         assert oauth_service._fetch_userinfo("https://example.com/userinfo", "token") is None
+
+
+# ── Auto-Linking & OIDC Fail-Closed Härtung ──────────────────────────
+
+class TestAutoLinkHardening:
+    def test_link_by_email_rejected_when_local_user_unverified(self, db: Session, regular_user: User):
+        PanelSettingsService.set(oauth_service.SWITCH_ALLOW_LINKING, "true")
+        regular_user.email_verified = False
+        db.commit()
+        provider = _make_provider(db, slug="goog-unv", preset="google")
+        profile = _make_profile("goog-sub-1", regular_user.email, email_verified=True)
+        result = oauth_service.resolve_user(db, provider, profile)
+        assert result.action == "forbidden"
+
+    def test_presets_without_verified_claim_default_to_unverified_and_block_autolink(
+        self, db: Session, regular_user: User
+    ):
+        PanelSettingsService.set(oauth_service.SWITCH_ALLOW_LINKING, "true")
+        for slug, raw in (
+            ("twitter", {"data": {"id": "tw-1", "email": regular_user.email, "username": "tw"}}),
+            ("twitch", {"data": [{"id": "tv-1", "email": regular_user.email, "login": "tv"}]}),
+            ("spotify", {"id": "sp-1", "email": regular_user.email, "display_name": "sp"}),
+            ("facebook", {"id": "fb-1", "email": regular_user.email, "name": "fb"}),
+        ):
+            preset = oauth_service.get_preset(slug)
+            assert preset is not None
+            profile = oauth_service.normalize_profile(preset, raw)
+            assert profile.email_verified is False, slug
+            prov = _make_provider(db, slug=f"p-{slug}", preset=slug)
+            assert oauth_service.resolve_user(db, prov, profile).action == "forbidden"
+
+    def test_github_assumed_verification_blocks_anonymous_autolink(
+        self, db: Session, regular_user: User
+    ):
+        PanelSettingsService.set(oauth_service.SWITCH_ALLOW_LINKING, "true")
+        gh_preset = oauth_service.get_preset("github")
+        assert gh_preset is not None
+        profile = oauth_service.normalize_profile(
+            gh_preset, {"id": "gh-999", "login": "ghuser", "email": regular_user.email}
+        )
+        assert profile.email_verified is True
+        assert profile.email_verified_assumed is True
+        prov = _make_provider(db, slug="gh-autolink", preset="github")
+        assert oauth_service.resolve_user(db, prov, profile).action == "forbidden"
+
+    def test_complete_2fa_challenge_executes_deferred_link_only_on_success(
+        self, db: Session, regular_user: User
+    ):
+        from tests._totp import totp_now
+        secret = "JBSWY3DPEHPK3PXP"
+        regular_user.two_factor_secret_encrypted = AuthService.encrypt_secret(
+            secret, aad=f"msm:user:{regular_user.id}:2fa"
+        )
+        regular_user.two_factor_enabled = True
+        regular_user.email_verified = True
+        db.commit()
+        PanelSettingsService.set(oauth_service.SWITCH_ALLOW_LINKING, "true")
+        provider = _make_provider(db, slug="goog-def", preset="google")
+        pending = _make_profile("goog-sub-deferred", regular_user.email, email_verified=True)
+        token = oauth_service.create_2fa_challenge(db, regular_user, provider, pending_link=pending)
+
+        # Vor Bestandener 2FA existiert noch kein Link
+        assert db.query(OAuthUserLink).filter_by(user_id=regular_user.id).count() == 0
+        assert oauth_service.complete_2fa_challenge_with_link(db, token, "000000") is None
+        assert db.query(OAuthUserLink).filter_by(user_id=regular_user.id).count() == 0
+
+        res = oauth_service.complete_2fa_challenge_with_link(db, token, totp_now(secret))
+        assert res is not None
+        user, prov, did_link = res
+        assert user == regular_user
+        assert prov == provider
+        assert did_link is True
+        assert db.query(OAuthUserLink).filter_by(user_id=regular_user.id, provider_id=provider.id).count() == 1
+
+
+class TestOidcIdTokenAndUserInfoValidation:
+    @staticmethod
+    def _rsa_keypair():
+        from cryptography.hazmat.primitives.asymmetric import rsa
+        import jwt as pyjwt
+        priv = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        jwk = pyjwt.algorithms.RSAAlgorithm.to_jwk(priv.public_key(), as_dict=True)
+        jwk["kid"] = "test-kid-1"
+        jwk["use"] = "sig"
+        jwk["alg"] = "RS256"
+        return priv, jwk
+
+    @staticmethod
+    def _mock_http(monkeypatch, routes: dict[str, tuple[int, dict]]):
+        client = oauth_service.get_http_client()
+        class FakeResp:
+            def __init__(self, status: int, body: dict):
+                self.status_code = status
+                self._body = body
+            def raise_for_status(self):
+                if self.status_code >= 400:
+                    raise RuntimeError(f"HTTP {self.status_code}")
+            def json(self):
+                return self._body
+        def fake_get(url, **kwargs):
+            if url not in routes:
+                raise RuntimeError(f"Unmocked URL: {url}")
+            st, payload = routes[url]
+            return FakeResp(st, payload)
+        monkeypatch.setattr(client, "get", fake_get)
+
+    def test_verifies_rs256_id_token_and_rejects_bad_claims_or_alg(self, db: Session, monkeypatch):
+        import time
+        import jwt as pyjwt
+        oauth_service.clear_oidc_discovery_cache()
+        priv, jwk = self._rsa_keypair()
+        priv_other, _ = self._rsa_keypair()
+        prov = _make_provider(db, slug="goog-jwks", preset="google")
+        self._mock_http(
+            monkeypatch,
+            {
+                "https://accounts.google.com/.well-known/openid-configuration": (
+                    200,
+                    {"issuer": "https://accounts.google.com", "jwks_uri": "https://accounts.google.com/jwks"},
+                ),
+                "https://accounts.google.com/jwks": (200, {"keys": [jwk]}),
+                "https://openidconnect.googleapis.com/v1/userinfo": (
+                    200,
+                    {"sub": "sub-1", "email": "ok@test.de", "email_verified": True},
+                ),
+            },
+        )
+        now = int(time.time())
+        good_tok = pyjwt.encode(
+            {"sub": "sub-1", "aud": "cid", "iss": "https://accounts.google.com", "exp": now + 300},
+            priv, algorithm="RS256", headers={"kid": "test-kid-1"},
+        )
+        prof = oauth_service.fetch_user_profile(db, prov, {"id_token": good_tok, "access_token": "at"})
+        assert prof["sub"] == "sub-1"
+
+        # Manipulierte Signatur darf nicht durchfallen (auch wenn /userinfo 200 liefert)
+        bad_sig = pyjwt.encode(
+            {"sub": "sub-1", "aud": "cid", "iss": "https://accounts.google.com", "exp": now + 300},
+            priv_other, algorithm="RS256", headers={"kid": "test-kid-1"},
+        )
+        with pytest.raises(ValueError):
+            oauth_service.fetch_user_profile(db, prov, {"id_token": bad_sig, "access_token": "at"})
+
+        # Falsche Audience / abgelaufen / HS256 abgelehnt
+        for claims_override, hdr, key, alg in [
+            ({"aud": "other-client"}, {"kid": "test-kid-1"}, priv, "RS256"),
+            ({"exp": now - 10}, {"kid": "test-kid-1"}, priv, "RS256"),
+            ({"iss": "https://evil.example"}, {"kid": "test-kid-1"}, priv, "RS256"),
+            ({}, {}, "secret-hs", "HS256"),
+        ]:
+            tok = pyjwt.encode(
+                {"sub": "sub-1", "aud": "cid", "iss": "https://accounts.google.com", "exp": now + 300, **claims_override},
+                key, algorithm=alg, headers=hdr,
+            )
+            with pytest.raises(ValueError):
+                oauth_service.fetch_user_profile(db, prov, {"id_token": tok, "access_token": "at"})
+
+    def test_microsoft_tenant_id_issuer_template_and_sub_mismatch_rejected(self, db: Session, monkeypatch):
+        import time
+        import jwt as pyjwt
+        oauth_service.clear_oidc_discovery_cache()
+        priv, jwk = self._rsa_keypair()
+        ms_prov = _make_provider(db, slug="ms-oidc", preset="microsoft")
+        self._mock_http(
+            monkeypatch,
+            {
+                "https://login.microsoftonline.com/common/v2.0/.well-known/openid-configuration": (
+                    200,
+                    {"issuer": "https://login.microsoftonline.com/{tenantid}/v2.0", "jwks_uri": "https://login.microsoftonline.com/common/jwks"},
+                ),
+                "https://login.microsoftonline.com/common/jwks": (200, {"keys": [jwk]}),
+                "https://graph.microsoft.com/oidc/userinfo": (200, {"sub": "user-a", "email": "ms@test.de"}),
+            },
+        )
+        now = int(time.time())
+        tid = "11111111-2222-3333-4444-555555555555"
+        ms_ok = pyjwt.encode(
+            {"sub": "user-a", "aud": "cid", "tid": tid, "iss": f"https://login.microsoftonline.com/{tid}/v2.0", "exp": now + 300},
+            priv, algorithm="RS256", headers={"kid": "test-kid-1"},
+        )
+        assert oauth_service.fetch_user_profile(db, ms_prov, {"id_token": ms_ok, "access_token": "at"})["sub"] == "user-a"
+
+        # sub-Mismatch zwischen verifiziertem ID-Token und /userinfo muss hart scheitern
+        ms_mismatch = pyjwt.encode(
+            {"sub": "user-b", "aud": "cid", "tid": tid, "iss": f"https://login.microsoftonline.com/{tid}/v2.0", "exp": now + 300},
+            priv, algorithm="RS256", headers={"kid": "test-kid-1"},
+        )
+        with pytest.raises(ValueError, match="sub mismatch"):
+            oauth_service.fetch_user_profile(db, ms_prov, {"id_token": ms_mismatch, "access_token": "at"})
+
+        # Ungueltiges tid mit Traversal wird abgelehnt
+        ms_bad_tid = pyjwt.encode(
+            {"sub": "user-a", "aud": "cid", "tid": "../evil", "iss": "https://login.microsoftonline.com/../evil/v2.0", "exp": now + 300},
+            priv, algorithm="RS256", headers={"kid": "test-kid-1"},
+        )
+        with pytest.raises(ValueError):
+            oauth_service.fetch_user_profile(db, ms_prov, {"id_token": ms_bad_tid, "access_token": "at"})
+
+    def test_without_jwks_userinfo_is_required_and_id_token_cannot_override_claims(self, db: Session, monkeypatch):
+        import jwt as pyjwt
+        oauth_service.clear_oidc_discovery_cache()
+        prov = oauth_service.create_provider(
+            db, slug="custom-no-jwks", name="Custom", preset="custom_oidc", enabled=True,
+            client_id="cid", client_secret="sec",
+            issuer=None,
+            authorization_endpoint="https://idp.example.com/auth",
+            token_endpoint="https://idp.example.com/token",
+            userinfo_endpoint="https://idp.example.com/userinfo",
+            scope=None, claims_mapping_json=None, position=0,
+        )
+        fake_id_tok = pyjwt.encode({"sub": "u1", "email": "victim@test.de", "email_verified": True}, "k", algorithm="HS256")
+
+        # 1. /userinfo liefert email_verified=False -> unverified id_token darf das nicht ueberschreiben
+        self._mock_http(monkeypatch, {"https://idp.example.com/userinfo": (200, {"sub": "u1", "email": "u1@test.de", "email_verified": False})})
+        prof = oauth_service.fetch_user_profile(db, prov, {"id_token": fake_id_tok, "access_token": "at"})
+        assert prof["email_verified"] is False
+        assert prof["email"] == "u1@test.de"
+
+        # 2. /userinfo sub-Mismatch -> harter Fehler (kein Fallback)
+        self._mock_http(monkeypatch, {"https://idp.example.com/userinfo": (200, {"sub": "u2", "email": "u2@test.de"})})
+        with pytest.raises(ValueError, match="sub mismatch"):
+            oauth_service.fetch_user_profile(db, prov, {"id_token": fake_id_tok, "access_token": "at"})
+
+        # 3. /userinfo Fehler -> kein Fallback auf unverified id_token
+        self._mock_http(monkeypatch, {"https://idp.example.com/userinfo": (500, {})})
+        with pytest.raises(ValueError):
+            oauth_service.fetch_user_profile(db, prov, {"id_token": fake_id_tok, "access_token": "at"})
 
 
 

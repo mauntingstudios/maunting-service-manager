@@ -20,8 +20,12 @@ from models import (
     RolePermission,
     Server,
     ServerPermission,
+    ShopEntitlement,
     Team,
     TeamMember,
+    TeamMemberRole,
+    TeamRole,
+    TeamRoleServerGrant,
     TeamServerGrant,
     User,
     UserRole,
@@ -80,19 +84,26 @@ HOSTER_CUSTOMERS_VIEW_KEY = "servers.hoster_customers.view"
 
 
 def hoster_customer_server_ids(db: Session) -> set[int]:
-    """Server, die zu einem Shop-Vertrag gehoeren — statusagnostisch.
+    """Server, die zu einem Hoster- oder Shop-Vertrag gehoeren — statusagnostisch.
 
     Auch suspendierte oder in Kuendigung befindliche Vertraege sind
-    Kundendaten. `ondelete=SET NULL` auf `hoster_services.server_id` sorgt
-    dafuer, dass geloeschte Server hier von selbst verschwinden.
+    Kundendaten. `ondelete=SET NULL` auf `hoster_services.server_id` und
+    `shop_entitlements.server_id` sorgt dafuer, dass geloeschte Server hier von
+    selbst verschwinden.
     """
-    rows = (
+    hoster_rows = (
         db.query(HosterService.server_id)
         .filter(HosterService.server_id.isnot(None))
         .distinct()
         .all()
     )
-    return {r[0] for r in rows}
+    shop_rows = (
+        db.query(ShopEntitlement.server_id)
+        .filter(ShopEntitlement.server_id.isnot(None))
+        .distinct()
+        .all()
+    )
+    return {r[0] for r in hoster_rows} | {r[0] for r in shop_rows}
 
 
 def is_hoster_customer_server(db: Session, server_id: int) -> bool:
@@ -101,7 +112,14 @@ def is_hoster_customer_server(db: Session, server_id: int) -> bool:
         .filter(HosterService.server_id == server_id)
         .first()
     )
-    return exists is not None
+    if exists is not None:
+        return True
+    shop_exists = (
+        db.query(ShopEntitlement.id)
+        .filter(ShopEntitlement.server_id == server_id)
+        .first()
+    )
+    return shop_exists is not None
 
 
 def is_hoster_service_user_for_server(db: Session, user_id: int, server_id: int) -> bool:
@@ -181,6 +199,49 @@ def direct_server_permission(
     return delegated is not None
 
 
+def _member_has_role_server_grant(
+    db: Session, team_id: int, member_id: int, primary_role_id: int | None, server_id: int, key: str,
+    *, rollen_aktiv: bool,
+) -> bool:
+    """Prüft, ob die Rollen des Mitglieds den Zugriff auf Server und Key freigeben.
+
+    Ist der Team-Schalter „Serverrechte nach Rollen“ aus, gilt die
+    Team-Zuordnung fuer alle Mitglieder. Ist er an, gibt es nur:
+    - eine Admin-Rolle des Mitglieds, oder
+    - einen ausdruecklichen TeamRoleServerGrant seiner Rolle.
+    """
+    if not rollen_aktiv:
+        return True
+
+    # Rollen des Mitglieds ermitteln
+    role_ids = {
+        row[0]
+        for row in db.query(TeamMemberRole.team_role_id)
+        .filter(TeamMemberRole.team_member_id == member_id)
+        .all()
+    }
+    if primary_role_id is not None:
+        role_ids.add(primary_role_id)
+
+    if not role_ids:
+        return False
+
+    roles = db.query(TeamRole).filter(TeamRole.id.in_(role_ids)).all()
+    if any(r.is_admin for r in roles):
+        return True
+
+    grant = (
+        db.query(TeamRoleServerGrant.id)
+        .filter(
+            TeamRoleServerGrant.role_id.in_(role_ids),
+            TeamRoleServerGrant.server_id == server_id,
+            TeamRoleServerGrant.permission_key == key,
+        )
+        .first()
+    )
+    return grant is not None
+
+
 def _team_server_permission(db: Session, user: User, server_id: int, key: str) -> bool:
     """Rechte ueber ein Team — gedeckelt durch die direkten Rechte des Gruenders.
 
@@ -200,8 +261,8 @@ def _team_server_permission(db: Session, user: User, server_id: int, key: str) -
       Pruefung bereits gescheitert ist. Fuer Owner und Rolleninhaber aendert
       sich nichts.
     """
-    owner_ids = (
-        db.query(Team.owner_user_id)
+    rows = (
+        db.query(Team.id, Team.owner_user_id, Team.server_roles_active, TeamMember.id, TeamMember.team_role_id)
         .join(TeamMember, TeamMember.team_id == Team.id)
         .join(TeamServerGrant, TeamServerGrant.team_id == Team.id)
         .filter(
@@ -212,7 +273,7 @@ def _team_server_permission(db: Session, user: User, server_id: int, key: str) -
         .distinct()
         .all()
     )
-    for (owner_user_id,) in owner_ids:
+    for team_id, owner_user_id, rollen_aktiv, member_id, team_role_id in rows:
         # Ein Gruender, der sich selbst ueber sein eigenes Team bedient, waere
         # eine Schleife ohne Erkenntnisgewinn — sein direkter Anspruch wurde
         # oben bereits geprueft.
@@ -220,7 +281,11 @@ def _team_server_permission(db: Session, user: User, server_id: int, key: str) -
             continue
         owner = db.get(User, owner_user_id)
         if owner is not None and direct_server_permission(db, owner, server_id, key):
-            return True
+            if _member_has_role_server_grant(
+                db, team_id, member_id, team_role_id, server_id, key,
+                rollen_aktiv=rollen_aktiv,
+            ):
+                return True
     return False
 
 
@@ -350,9 +415,13 @@ def rechte_irgendwo(db: Session, user: User, schluessel: set[str]) -> set[str]:
     # kostet nur dann etwas, wenn es auch Zeilen gibt.
     rows = (
         db.query(
+            Team.id,
             TeamServerGrant.server_id,
             TeamServerGrant.permission_key,
             Team.owner_user_id,
+            Team.server_roles_active,
+            TeamMember.id,
+            TeamMember.team_role_id,
         )
         .join(Team, Team.id == TeamServerGrant.team_id)
         .join(TeamMember, TeamMember.team_id == Team.id)
@@ -367,13 +436,18 @@ def rechte_irgendwo(db: Session, user: User, schluessel: set[str]) -> set[str]:
     # oder Schluesseln desselben Teams waere das sonst eine Abfrage pro Zeile —
     # genau der Fehler, den diese Funktion behebt.
     gruender_rechte: dict[int, tuple[set[str], set[tuple[int, str]]]] = {}
-    for server_id, key, owner_user_id in rows:
+    for team_id, server_id, key, owner_user_id, rollen_aktiv, member_id, team_role_id in rows:
         if key in gefunden:
             continue
         # Ein Gruender, der sich selbst ueber sein eigenes Team bedient, waere
         # eine Schleife ohne Erkenntnisgewinn — sein direkter Anspruch steht
         # oben schon in `pauschal`/`delegiert`.
         if owner_user_id == user.id:
+            continue
+        if not _member_has_role_server_grant(
+            db, team_id, member_id, team_role_id, server_id, key,
+            rollen_aktiv=rollen_aktiv,
+        ):
             continue
         if owner_user_id not in gruender_rechte:
             gruender = db.get(User, owner_user_id)
@@ -441,7 +515,14 @@ def _team_visible_server_ids(db: Session, user: User) -> set[int]:
     den die bestehende Delegation bewusst vermeidet.
     """
     rows = (
-        db.query(TeamServerGrant.server_id, Team.owner_user_id)
+        db.query(
+            Team.id,
+            Team.owner_user_id,
+            Team.server_roles_active,
+            TeamServerGrant.server_id,
+            TeamMember.id,
+            TeamMember.team_role_id,
+        )
         .join(Team, Team.id == TeamServerGrant.team_id)
         .join(TeamMember, TeamMember.team_id == Team.id)
         .filter(
@@ -459,7 +540,7 @@ def _team_visible_server_ids(db: Session, user: User) -> set[int]:
     hoster_ids = hoster_customer_server_ids(db)
     owners: dict[int, User | None] = {}
     visible: set[int] = set()
-    for server_id, owner_user_id in rows:
+    for team_id, owner_user_id, rollen_aktiv, server_id, member_id, team_role_id in rows:
         if owner_user_id == user.id:
             continue
         if owner_user_id not in owners:
@@ -468,7 +549,11 @@ def _team_visible_server_ids(db: Session, user: User) -> set[int]:
         if owner is not None and direct_server_permission(
             db, owner, server_id, "server.view", hoster_ids=hoster_ids
         ):
-            visible.add(server_id)
+            if _member_has_role_server_grant(
+                db, team_id, member_id, team_role_id, server_id, "server.view",
+                rollen_aktiv=rollen_aktiv,
+            ):
+                visible.add(server_id)
     return visible
 
 
@@ -511,25 +596,21 @@ def list_visible_server_ids(db: Session, user: User) -> list[int] | None:
 
 
 def list_visible_servers(db: Session, user: User) -> list[Server]:
-    """Die sichtbaren Server samt ihrer Ports.
+    """Die sichtbaren Server samt Ports und Node (kein N+1 beim Serialisieren)."""
+    from sqlalchemy.orm import joinedload
 
-    `selectinload(Server.ports)` ist kein Feinschliff: `ServerResponse` liest
-    die Ports bei jeder Serialisierung, und die Serverübersicht ruft diese
-    Liste alle fünf Sekunden ab. Ohne den Ladehinweis kostet sie eine Abfrage
-    je Server, mit ihm genau eine zusätzliche — gemessen 34 statt 2 bei
-    dreißig Servern, bei gleichem JSON.
-
-    `Server.node` bleibt bewusst ohne Hinweis: die Beziehung zeigt auf **eine**
-    Node, die die Identity Map ohnehin nur einmal holt.
-    """
     ids = list_visible_server_ids(db, user)
     if ids is None:
-        return db.query(Server).options(selectinload(Server.ports)).all()
+        return (
+            db.query(Server)
+            .options(selectinload(Server.ports), joinedload(Server.node))
+            .all()
+        )
     if not ids:
         return []
     return (
         db.query(Server)
-        .options(selectinload(Server.ports))
+        .options(selectinload(Server.ports), joinedload(Server.node))
         .filter(Server.id.in_(ids))
         .all()
     )

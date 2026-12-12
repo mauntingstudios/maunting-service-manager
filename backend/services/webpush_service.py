@@ -13,7 +13,7 @@ Weil nichts uebrig bleibt, das es tun muesste. Ein WebPush-Versand ist ein
 POST mit zwei Kopfzeilen, und beide entstehen aus Bausteinen, die seit dem
 ersten Tag im Baum liegen: RFC 8291 ist ECDH auf P-256, HKDF-SHA256 und
 AES-128-GCM (alles `cryptography`, schon da fuer DIS und TLS), RFC 8292 ist ein
-ES256-JWT (`python-jose`, signiert bereits jede Panel-Sitzung), und der POST
+ES256-JWT (`PyJWT`, signiert bereits jede Panel-Sitzung), und der POST
 geht ueber `httpx`. `pywebpush` zoege `http-ece` und `py-vapid` nach — zwei
 Pakete fuer die rund achtzig Zeilen unter `_verschluesseln` und `_vapid_kopf`.
 Dieselbe Rechnung wie bei LiveKit, nachzulesen in
@@ -70,7 +70,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
-from jose import jwt
+import jwt
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -670,15 +670,15 @@ def sende_an_konto(db: Session, user_id: int, nutzlast: dict[str, Any]) -> int:
     if not konto or not konto.is_active or not konto.device_notifications:
         return 0
 
-    abo = (
+    abos = (
         db.query(PushSubscription)
         .filter_by(user_id=user_id)
         .order_by(PushSubscription.id.desc())
-        .first()
+        .limit(10)
+        .all()
     )
-    if not abo:
+    if not abos:
         return 0
-    abos = [abo]
 
     paar = _paar(db)
     if not paar:

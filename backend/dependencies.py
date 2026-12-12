@@ -171,7 +171,8 @@ def _ws_bearer_token(ws: WebSocket) -> str | None:
     als beim Cookie, das der Browser ungefragt mitschickt (dafuer gibt es den
     Origin-Check in `get_current_user_for_ws`).
     """
-    roh = ws.headers.get("sec-websocket-protocol", "")
+    headers = getattr(ws, "headers", None)
+    roh = headers.get("sec-websocket-protocol", "") if headers is not None else ""
     eintraege = [teil.strip() for teil in roh.split(",") if teil.strip()]
     for stelle, eintrag in enumerate(eintraege):
         if eintrag == WS_BEARER_PROTOKOLL and stelle + 1 < len(eintraege):
@@ -192,13 +193,15 @@ def ws_origin_erlaubt(origin: str | None) -> bool:
     """Steht die Herkunft eines WS-Upgrades auf der CORS-Allowlist?
 
     Dieselbe Liste wie fuer CORS (panel_url + MSM_CORS_ALLOWED_ORIGINS +
-    Desktop/Dev). Ohne Origin-Header ist die Antwort nein.
+    Desktop/Dev + dynamisches Localhost). Ohne Origin-Header ist die Antwort nein.
     """
-    from config import get_cors_origins
+    from config import get_cors_origins, is_localhost_origin_allowed
 
     if not origin:
         return False
-    return origin.rstrip("/") in {o.rstrip("/") for o in get_cors_origins()}
+    if origin.rstrip("/") in {o.rstrip("/") for o in get_cors_origins()}:
+        return True
+    return is_localhost_origin_allowed(origin)
 
 
 def get_current_user_for_ws(ws: WebSocket, db: Session) -> User:
@@ -302,6 +305,24 @@ def session_herkunft(request: Request) -> str:
         return "panel"
     payload = AuthService.decode_token(token) or {}
     return "desktop" if payload.get("geraet") == "desktop" else "panel"
+
+
+def require_native_client(
+    request: Request,
+    _user: User = Depends(get_current_user),
+) -> str:
+    """Erlaubt ausschließlich native Clients (MSS ``"desktop"`` oder Maunting Pontis ``"browser"``)."""
+    from services.auth_service import GEKOPPELTE_GERAETE
+
+    token = _bearer_token(request) or lies_zugangstoken(request.cookies)
+    payload = AuthService.decode_token(token) if token else None
+    geraet = payload.get("geraet") if isinstance(payload, dict) else None
+    if geraet not in GEKOPPELTE_GERAETE:
+        raise HTTPException(
+            status_code=403,
+            detail="Der Tresor ist nur über die nativen Apps (MSS oder Maunting Pontis) erreichbar.",
+        )
+    return str(geraet)
 
 
 def session_familie(request: Request) -> str | None:

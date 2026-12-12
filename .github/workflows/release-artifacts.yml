@@ -46,7 +46,7 @@ jobs:
           --health-timeout 5s
           --health-retries 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -123,6 +123,13 @@ jobs:
           [[ "$version" =~ ^[A-Za-z0-9._-]+$ ]]
           echo "value=$version" >> "$GITHUB_OUTPUT"
 
+      - name: Verify repository versions match tag
+        if: github.ref_type == 'tag'
+        run: |
+          TAG="${GITHUB_REF_NAME#v}"
+          python scripts/sync-tauri-version.py "${TAG}"
+          git diff --exit-code
+
       - name: Package panel, frontend and agent
         run: bash scripts/build-release-artifacts.sh "${{ steps.version.outputs.value }}" release
 
@@ -131,13 +138,16 @@ jobs:
         run: |
           sha256sum --check SHA256SUMS
           tar -tzf "msm-panel-${{ steps.version.outputs.value }}.tar.gz" | grep -q '/backend/main.py$'
+          tar -tzf "msm-panel-${{ steps.version.outputs.value }}.tar.gz" | grep -q '/docs-sidecar/server.mjs$'
+          tar -tzf "msm-panel-${{ steps.version.outputs.value }}.tar.gz" | grep -q '/docs-sidecar/package.json$'
+          tar -tzf "msm-panel-${{ steps.version.outputs.value }}.tar.gz" | grep -q '/docs-sidecar/package-lock.json$'
           tar -tzf "msm-panel-${{ steps.version.outputs.value }}.tar.gz" | grep -q '/livekit-sidecar/docker-compose.yml$'
           tar -tzf "msm-panel-${{ steps.version.outputs.value }}.tar.gz" | grep -q '/searxng-sidecar/docker-compose.yml$'
           tar -tzf "msm-panel-${{ steps.version.outputs.value }}.tar.gz" | grep -q '/wetter-sidecar/docker-compose.yml$'
           tar -tzf "msm-frontend-${{ steps.version.outputs.value }}.tar.gz" | grep -q '/dist/index.html$'
           tar -tzf "msm-agent-${{ steps.version.outputs.value }}.tar.gz" | grep -q '/msm-agent/main.py$'
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: msm-deployment-units
           path: |
@@ -149,7 +159,7 @@ jobs:
     name: Build Smart System (Windows)
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -180,6 +190,13 @@ jobs:
         working-directory: frontend
         run: npx tsc --noEmit
 
+      # `tauri::generate_context!()` bettet das Ergebnis während `cargo test`
+      # ein. Ohne diesen Schritt fehlt `frontend/dist-desktop` bereits beim
+      # Kompilieren der Test-Binärdatei.
+      - name: Build desktop UI
+        working-directory: frontend
+        run: npm run build:desktop
+
       - name: Run Rust tests
         working-directory: smart-system/src-tauri
         run: cargo test
@@ -205,7 +222,7 @@ jobs:
           python scripts/sync-tauri-version.py "${TAG}"
 
       - name: Set up .NET (for Velopack CLI)
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@v6
         with:
           dotnet-version: "8.0.x"
 
@@ -302,7 +319,7 @@ jobs:
         run: |
           python scripts/collect-desktop-artifacts.py "$TAG"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: msm-desktop-windows
           path: |
@@ -314,16 +331,16 @@ jobs:
     name: Build Smart System (Android APK)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Set up Java 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: "temurin"
           java-version: "17"
 
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
         with:
           # Standard ist "tools platform-tools". Das alte Paket `tools` fuehrt
           # der sdkmanager im Runner-Image (cmdline-tools 16.0) nicht mehr, und
@@ -369,11 +386,42 @@ jobs:
           # Version in tauri.conf.json und Cargo.toml angleichen (nur [package], keine Dependencies!)
           python scripts/sync-tauri-version.py "${TAG}"
 
-      - name: Build Android APK
+      - name: Build Android APK (initial)
         working-directory: smart-system
         run: |
           chmod +x src-tauri/gen/android/gradlew || true
           npx tauri android build --apk --target aarch64 --target armv7 --target i686 --target x86_64
+
+      # Die Kamera ist eine eigene App, aber kein zweiter Download: MSS
+      # liefert ihre signierte APK als Asset mit und startet nur den
+      # Android-Installer, wenn der Nutzer sie ausdruecklich will.
+      - name: Build and sign camera APK
+        shell: bash
+        env:
+          MSS_ANDROID_ALT_KEYSTORE_B64: ${{ secrets.MSS_ANDROID_ALT_KEYSTORE_B64 }}
+          MSS_ANDROID_ALT_KEYSTORE_PASSWORT: ${{ secrets.MSS_ANDROID_ALT_KEYSTORE_PASSWORT }}
+          MSS_ANDROID_KEYSTORE_B64: ${{ secrets.MSS_ANDROID_KEYSTORE_B64 }}
+          MSS_ANDROID_KEYSTORE_PASSWORT: ${{ secrets.MSS_ANDROID_KEYSTORE_PASSWORT }}
+        run: |
+          chmod +x smart-system/src-tauri/gen/android/gradlew || true
+          (cd smart-system/src-tauri/gen/android && ./gradlew :kamera:assembleRelease --console=plain)
+          mapfile -t roh < <(find smart-system/src-tauri/gen/android/kamera/build/outputs/apk/release -type f -name "*-release-unsigned.apk")
+          [ "${#roh[@]}" -gt 0 ] || { echo "Keine unsignierte Kamera-APK gefunden." >&2; exit 1; }
+          bash scripts/android-apk-signieren.sh "${roh[@]}"
+          kamera_apk="$(find smart-system/src-tauri/gen/android/kamera/build/outputs/apk/release -type f -name "*-release.apk" | head -n 1)"
+          [ -n "$kamera_apk" ] || { echo "Signierte Kamera-APK fehlt." >&2; exit 1; }
+          mkdir -p smart-system/src-tauri/gen/android/kamera-assets
+          cp "$kamera_apk" smart-system/src-tauri/gen/android/kamera-assets/msm-kamera.apk
+          ls -la smart-system/src-tauri/gen/android/kamera-assets/
+
+      # Zweiter Lauf: Der erste hat die Tauri-Plugins (tauri.settings.gradle)
+      # erzeugt, die Kamera-APK liegt jetzt als Asset bereit. Die schweren
+      # Schritte sind up-to-date; Gradle packt das Paket mit der Kamera neu.
+      - name: Rebuild Android APK with camera APK
+        working-directory: smart-system
+        run: |
+          npx tauri android build --apk --target aarch64 --target armv7 --target i686 --target x86_64
+
 
       # Gradle baut unsigniert; der Schluessel liegt nur in den Secrets.
       # Fehlt ein Secret, bricht das Skript ab, statt ein unsigniertes APK
@@ -407,12 +455,13 @@ jobs:
           fi
           echo "Packaging selected APK for MauntingSmartSystem.apk: $APK_FILE"
           cp -v "$APK_FILE" android-release/MauntingSmartSystem.apk
+          unzip -l android-release/MauntingSmartSystem.apk | grep -q "assets/msm-kamera.apk"             || { echo "Kamera-APK fehlt im MSS-Paket." >&2; exit 1; }
           for f in $(find smart-system/src-tauri/gen/android/app/build/outputs/apk -type f -name "*.apk"); do
             cp -v "$f" "android-release/$(basename "$f")" || true
           done
           ls -la android-release/
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: msm-mobile-android
           path: |
@@ -432,7 +481,7 @@ jobs:
     needs: [build-linux-artifacts, build-windows-desktop, build-android-apk, build-browser]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: actions/download-artifact@v4
         with:
@@ -480,7 +529,7 @@ jobs:
           for kandidat in "docs/patchnotes/${TAG}-release-notes.md" "docs/patchnotes/${TAG}-hotfix-notes.md"; do
             if [ -f "$kandidat" ]; then notes="$kandidat"; break; fi
           done
-          title="MSM / MSS / MSB $TAG"
+          title="MSM / MSS / Pontis $TAG"
           if [ -n "$notes" ]; then
             # "# Hotfix v5.0.1 — Thema" wird zu "MSM / MSS v5.0.1 — Hotfix: Thema".
             kopf=$(head -n1 "$notes")

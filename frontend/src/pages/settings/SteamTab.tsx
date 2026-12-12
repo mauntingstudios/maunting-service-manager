@@ -4,11 +4,11 @@ import { Save, Send, Gamepad2, AlertTriangle, Trash2, Undo2 } from 'lucide-react
 import { api } from '@/api/client'
 import { toast } from '@/stores/toastStore'
 import { useHasPermission } from '@/hooks/useHasPermission'
-import { PasswordInput } from '@/components/ui/PasswordInput'
+import { PasswordInput } from '@maunting/ui'
 import { PanelSettings, EMPTY_PANEL_SETTINGS } from './types'
-import { Button } from '@/Singra/UI'
+import { Button } from '@maunting/ui'
 
-import { Spinner } from '@/components/ui/Spinner'
+import { Spinner } from '@maunting/ui'
 export function SteamTab() {
   const { t } = useTranslation()
   const canWrite = useHasPermission('panel.settings.write')
@@ -194,10 +194,7 @@ export function SteamTab() {
                 setSavingSteam(true)
                 try {
                   if (clearSteamKey) {
-                    await api('/settings/steam-key', {
-                      method: 'POST',
-                      body: JSON.stringify({ steam_api_key: '' }),
-                    })
+                    await api('/settings/steam-key', { method: 'DELETE' })
                     setClearSteamKey(false)
                     setNewSteamKey('')
                   } else if (newSteamKey.trim()) {
@@ -266,7 +263,7 @@ export function SteamTab() {
             </div>
             <div>
               <label className="block font-label-md text-label-md text-on-surface-variant mb-1.5 uppercase tracking-wider">
-                {t('settings.steamAccountPassword')}
+                {t('common.password')}
               </label>
               <PasswordInput
                 value={steamAccountPassword}
@@ -284,7 +281,7 @@ export function SteamTab() {
                 disabled={!canWrite}
                 className="inline-flex items-center gap-2 disabled:opacity-50"
               >
-                {t('settings.steamAccountRemove')}
+                {t('common.remove')}
               </Button>
             )}
             <Button
@@ -298,7 +295,7 @@ export function SteamTab() {
               ) : (
                 <Save className="w-4 h-4" />
               )}
-              {t('settings.steamAccountSave')}
+              {t('common.save')}
             </Button>
           </div>
         </div>

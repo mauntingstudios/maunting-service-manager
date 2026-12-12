@@ -11,17 +11,18 @@
  */
 import { useEffect, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
-import { api } from '@/api/client'
+import { api, getRateLimitRemainingMs } from '@/api/client'
 import { useAuthStore } from '@/stores/authStore'
 import { toast } from '@/stores/toastStore'
+import { still } from '@/lib/still'
 import { sendeGeraeteBenachrichtigung, pruefeUndFrageGeraeteBerechtigung } from '@/lib/benachrichtigung'
 import { abonniere, kuendige } from '@/services/pushAbo'
 import { useMessengerNotificationStore, chimeEntsperren } from '@/stores/messengerNotificationStore'
 import { istGesperrt, useMessengerSperre } from '@/services/messengerSperre'
 import { meldeChat } from '@/services/benachrichtigung/chatMeldung'
-import { loadCalendarEventsOfflineFirst } from '@/lib/offlineSync'
+import { loadCalendarEventsOfflineFirst, loadNotesOfflineFirst } from '@/lib/offlineSync'
 import { erinnerungenAus, PLAN_TAGE, type GeplanteErinnerung } from '@/lib/erinnerungsplan'
-import { CALENDAR_CIPHERTEXT_PREFIX } from '@/services/notesCalendarCrypto'
+import { CALENDAR_CIPHERTEXT_PREFIX, decryptCalendarField } from '@/services/notesCalendarCrypto'
 
 interface IncidentAlert {
   id: number
@@ -162,7 +163,8 @@ async function quittiereGeprueftenEingang(
   }
 }
 
-const POLL_INTERVAL_MS = 20_000
+export const INCIDENT_POLL_INTERVAL_MS = 20_000
+export const REMINDER_POLL_INTERVAL_MS = 300_000
 const BASE_INCIDENTS_KEY = 'msm_alerted_incidents'
 const BASE_REMINDERS_KEY = 'msm_alerted_reminders'
 
@@ -202,7 +204,9 @@ export function ServerIncidentNotifier() {
 
   const seenIncidentsRef = useRef<Set<string>>(loadSeenSet(incidentsKey))
   const seenRemindersRef = useRef<Set<string>>(loadSeenSet(remindersKey))
-  const isPollingRef = useRef(false)
+  const isPollingIncidentsRef = useRef(false)
+  const isPollingRemindersRef = useRef(false)
+  const lastReminderCheckRef = useRef(0)
   // Was zuletzt an Android ging; ohne Änderung wird nicht neu geplant.
   const planRef = useRef<string | null>(null)
   const currentUserIdRef = useRef<number | undefined>(user?.id)
@@ -287,13 +291,14 @@ export function ServerIncidentNotifier() {
       planRef.current = abdruck
     }
 
-    const checkAlerts = async () => {
-      if (isPollingRef.current) return
-      isPollingRef.current = true
-
+    const checkIncidents = async () => {
+      if (isPollingIncidentsRef.current) return
+      isPollingIncidentsRef.current = true
       try {
-        // 1. Server-Vorfälle abrufen
-        const incidents = await api<IncidentAlert[]>('/system/incident-alerts').catch(() => [])
+        const incidents = await api<IncidentAlert[]>('/system/incident-alerts').catch((err) => {
+          still(err, 'incident-alerts-poll')
+          return [] as IncidentAlert[]
+        })
         if (Array.isArray(incidents)) {
           let updatedIncidents = false
           for (const inc of incidents) {
@@ -315,20 +320,37 @@ export function ServerIncidentNotifier() {
             saveSeenSet(incidentsKey, seenIncidentsRef.current)
           }
         }
+      } catch (err) {
+        still(err, 'incident-alerts-check')
+      } finally {
+        isPollingIncidentsRef.current = false
+      }
+    }
 
+    const checkReminders = async () => {
+      if (isPollingRemindersRef.current) return
+      isPollingRemindersRef.current = true
+      lastReminderCheckRef.current = Date.now()
+      try {
         // 2. Termine: in der Android-App plant Android sie selbst.
         if (aufAndroid()) {
-          await planen().catch(() => {})
+          await planen().catch((err) => still(err, 'android-reminder-plan'))
           return
         }
 
-        // 2. Fällige Termine (24h / 48h) abrufen
-        const vomServer = await api<CalendarDueReminder[]>('/calendar/due-reminders').catch(() => [])
-        // Serien, deren Regel Ende-zu-Ende verschlüsselt ist, fehlen in der
-        // Serverliste — er kann sie nicht ausbreiten. Dieses Gerät hat den
-        // Schlüssel und trägt sie nach; ohne das meldete sich ausgerechnet der
-        // Geburtstag nie, um den es bei Serienterminen zuallererst geht.
-        const vomGeraet = await faelligeSerienVorkommen(user?.id, user?.time_zone).catch(() => [])
+        const [vomServer, vomGeraet] = await Promise.all([
+          api<CalendarDueReminder[]>('/calendar/due-reminders').catch((err) => {
+            still(err, 'due-reminders-poll')
+            return [] as CalendarDueReminder[]
+          }),
+          // Serien, deren Regel Ende-zu-Ende verschlüsselt ist, fehlen in der
+          // Serverliste — er kann sie nicht ausbreiten. Dieses Gerät hat den
+          // Schlüssel und trägt sie nach.
+          faelligeSerienVorkommen(user?.id, user?.time_zone).catch((err) => {
+            still(err, 'local-series-reminders')
+            return [] as CalendarDueReminder[]
+          }),
+        ])
         const reminders = [...(Array.isArray(vomServer) ? vomServer : []), ...vomGeraet]
         if (Array.isArray(reminders)) {
           let updatedReminders = false
@@ -341,24 +363,33 @@ export function ServerIncidentNotifier() {
                 ? new Date(rem.start_iso).toLocaleString(i18n.language || 'de-DE', { dateStyle: 'short', timeStyle: 'short' })
                 : rem.start
 
+              let klarTitel = rem.title
+              if (typeof klarTitel === 'string' && klarTitel.startsWith(CALENDAR_CIPHERTEXT_PREFIX)) {
+                try {
+                  klarTitel = await decryptCalendarField(klarTitel, rem.event_id, 'title', undefined, user?.id)
+                } catch {
+                  klarTitel = t('calendar.encryptedEventFallback', 'Verschlüsselter Termin')
+                }
+              }
+
               // Push-Benachrichtigung (OS Windows / Android)
               void sendeGeraeteBenachrichtigung({
                 titel: t('notifications.reminderTitle', { wann: rem.time_hint }),
-                text: t('notifications.reminderText', { titel: rem.title, start: startText }),
+                text: t('notifications.reminderText', { titel: klarTitel, start: startText }),
               })
 
               // Pop-up Toast im Interface
-              toast.success(t('notifications.reminderToast', { wann: rem.time_hint, titel: rem.title }))
+              toast.success(t('notifications.reminderToast', { wann: rem.time_hint, titel: klarTitel }))
             }
           }
           if (updatedReminders) {
             saveSeenSet(remindersKey, seenRemindersRef.current)
           }
         }
-      } catch {
-        // Stiller Fehler im Hintergrund
+      } catch (err) {
+        still(err, 'reminders-check')
       } finally {
-        isPollingRef.current = false
+        isPollingRemindersRef.current = false
       }
     }
 
@@ -374,20 +405,47 @@ export function ServerIncidentNotifier() {
 
     // Sofortiger initialer Check nach Login
     if (user.device_notifications !== false) {
-      void checkAlerts()
+      void checkIncidents()
+      void checkReminders()
     }
 
-    const interval = setInterval(() => {
+    const incidentInterval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+      if (getRateLimitRemainingMs() > 0) return
       if (user.device_notifications !== false) {
-        void checkAlerts()
+        void checkIncidents()
       }
-    }, POLL_INTERVAL_MS)
+    }, INCIDENT_POLL_INTERVAL_MS)
+
+    const reminderInterval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+      if (getRateLimitRemainingMs() > 0) return
+      if (user.device_notifications !== false) {
+        void checkReminders()
+      }
+    }, REMINDER_POLL_INTERVAL_MS)
+
+    const handleVisibilityChange = () => {
+      if (typeof document === 'undefined' || document.visibilityState !== 'visible') return
+      if (getRateLimitRemainingMs() > 0 || user.device_notifications === false) return
+      void checkIncidents()
+      if (Date.now() - lastReminderCheckRef.current >= REMINDER_POLL_INTERVAL_MS) {
+        void checkReminders()
+      }
+    }
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityChange)
+    }
 
     // Sofortige Echtzeitmeldungen fuer Messenger-Nachrichten. Freundschafts-
     // anfragen meldet `FreundschaftsWache` – mit Aktion und `melden`-Regel.
     const handleSyncEvent = (e: Event) => {
       const ce = e as CustomEvent<any>
       const detail = ce.detail
+      if (detail?.entity === 'calendar' && user.device_notifications !== false) {
+        void checkReminders()
+        return
+      }
       if (detail?.type === 'achievement_unlocked') {
         // Bis 09/2026 verschickte das Backend dieses Ereignis, und niemand
         // hörte zu: neue Abzeichen sah nur, wer die Liste selbst öffnete.
@@ -419,11 +477,62 @@ export function ServerIncidentNotifier() {
       }
     }
 
+    const handleSyncError = (e: Event) => {
+      const detail = (e as CustomEvent<{ entity?: string; action?: string; entityId?: string; grund?: string }>).detail
+      if (!detail?.entity) return
+      if (detail.entity === 'note') {
+        toast.error(
+          detail.grund === 'conflict'
+            ? t('notifications.syncConflictNote')
+            : t('notifications.syncFailedGeneric'),
+        )
+        void loadNotesOfflineFirst({ userId: Number(user.id) })
+          .then(() => {
+            if (typeof window !== 'undefined') {
+              window.dispatchEvent(new CustomEvent('msm:notes-updated'))
+            }
+          })
+          .catch(() => {})
+        return
+      }
+      if (detail.entity === 'calendar') {
+        toast.error(
+          detail.grund === 'conflict'
+            ? t('notifications.syncConflictCalendar')
+            : t('notifications.syncFailedGeneric'),
+        )
+        const now = new Date()
+        const von = new Date(now.getTime() - 90 * 24 * 3600_000).toISOString()
+        const bis = new Date(now.getTime() + 365 * 24 * 3600_000).toISOString()
+        void loadCalendarEventsOfflineFirst(
+          von,
+          bis,
+          undefined,
+          Number(user.id),
+          (user as { time_zone?: string | null }).time_zone ?? null,
+        )
+          .then(() => {
+            if (typeof window !== 'undefined') {
+              window.dispatchEvent(new CustomEvent('msm:calendar-updated'))
+            }
+          })
+          .catch(() => {})
+        return
+      }
+      toast.error(t('notifications.syncFailedGeneric'))
+    }
+
     window.addEventListener('msm:sync-event', handleSyncEvent)
+    window.addEventListener('msm:sync-error', handleSyncError)
 
     return () => {
-      clearInterval(interval)
+      clearInterval(incidentInterval)
+      clearInterval(reminderInterval)
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityChange)
+      }
       window.removeEventListener('msm:sync-event', handleSyncEvent)
+      window.removeEventListener('msm:sync-error', handleSyncError)
     }
   }, [isAuthenticated, user?.id, user?.device_notifications])
 

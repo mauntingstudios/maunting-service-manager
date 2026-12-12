@@ -3,11 +3,9 @@ import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 import { Mail, Plus, Trash2, RefreshCw, Star, ShieldCheck, HelpCircle, Info, X } from 'lucide-react'
 import { userIntegrationsApi, type MailboxItem, type MailboxCreateInput } from '@/api/userIntegrations'
-import { Button, Checkbox, Dropdown, Kurzinfo, type DropdownOption } from '@/Singra/UI'
+import { Button, Checkbox, Dropdown, Kurzinfo, PasswordInput, DropdownOption, Spinner } from '@maunting/ui'
 import { toast } from '@/stores/toastStore'
 import { confirm } from '@/stores/confirmStore'
-
-import { Spinner } from '@/components/ui/Spinner'
 export function ConnectedMailboxesSection() {
   const { t } = useTranslation()
   const [mailboxes, setMailboxes] = useState<MailboxItem[]>([])
@@ -79,7 +77,7 @@ export function ConnectedMailboxesSection() {
     try {
       setLoading(true)
       const list = await userIntegrationsApi.getMailboxes()
-      setMailboxes(list)
+      setMailboxes(Array.isArray(list) ? list : [])
     } catch (err: any) {
       toast.error(err.message || 'Fehler beim Laden der Postfächer')
     } finally {
@@ -112,7 +110,7 @@ export function ConnectedMailboxesSection() {
     const ok = await confirm({
       message: t('profile.mailboxes.deleteConfirm', { email: mb.email, defaultValue: `Möchtest du das Postfach ${mb.email} wirklich entfernen?` }),
       danger: true,
-      confirmText: t('profile.mailboxes.delete'),
+      confirmText: t('common.remove'),
     })
     if (!ok) return
     try {
@@ -242,7 +240,7 @@ export function ConnectedMailboxesSection() {
                   className="inline-flex items-center gap-1"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
-                  {t('profile.mailboxes.delete')}
+                  {t('common.remove')}
                 </Button>
               </div>
             </li>
@@ -430,15 +428,12 @@ export function ConnectedMailboxesSection() {
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-medium text-on-surface mb-1">
-                      {t('profile.mailboxes.password')}
-                    </label>
-                    <input
-                      type="password"
+                    <PasswordInput
+                      label={t('profile.mailboxes.password')}
                       placeholder="••••••••••••"
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
-                      className="msm-input w-full text-sm font-mono"
+                      className="text-sm font-mono"
                     />
                   </div>
                 </div>

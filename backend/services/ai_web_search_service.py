@@ -6,25 +6,27 @@ und das Werkzeug `web_search` der KI:
 1. **Lokaler SearXNG-Sidecar oder eigener SearXNG-Endpunkt** als private
    Metasuche (Web, Bilder, Videos, News, Autocomplete, Infoboxen und
    Direktantworten `answers`).
-2. **Optionale offizielle Such-APIs** (Brave Search API, Google Custom Search
-   JSON API), verschlüsselt im Panel hinterlegt (`AuthService.encrypt_secret`
-   mit gebundener AAD). Ist ein Schlüssel hinterlegt und die API-Nutzung nicht
-   bei externer Instanz abgeschaltet, bereichert er **sowohl Maunting Search
-   im Browser als auch die KI-Websuche**.
+2. **Optionale offizielle Such-API** (Brave Search API), verschlüsselt im Panel
+   hinterlegt (`AuthService.encrypt_secret` mit gebundener AAD). Ist ein
+   Schlüssel hinterlegt und die API-Nutzung nicht bei externer Instanz
+   abgeschaltet, bereichert er **sowohl Maunting Search im Browser als auch die
+   KI-Websuche**.
 3. **Schalter fuer die KI (`ai_web_search_enabled`)**: Unter den KI-Einstellungen
    wird kein eigener Schlüssel und keine zweite SearXNG-Adresse mehr gepflegt,
    sondern nur noch festgelegt, ob Singra auf Maunting Search zugreifen darf
    (zusätzlich zum Rollenrecht `ai.web_search.use`).
-4. **Intelligentes Wikipedia-Wissens-Panel**: Natürlichsprachliche Fragen
-   („Was ist Eisen?“, „Wie koche ich Gulasch?“) werden vor der Wikipedia-Abfrage
-   auf ihren Kernbegriff reduziert, damit rechts verlässlich der passende
-   Wissensgraph samt aufgelösten Infobox-Eckdaten erscheint.
+4. **Intelligentes Wikipedia-Wissens-Panel**: Natuerlichsprachliche Fragen
+   werden ueber Kandidatensuche und sprachneutrale Titel-in-Anfrage-Pruefung
+   aufgeloest, damit rechts verlaesslich der passende Wissensgraph samt
+   aufgeloesten Infobox-Eckdaten erscheint.
 """
 
 from __future__ import annotations
 
+import base64
 import concurrent.futures
 from datetime import datetime, timezone
+import hashlib
 import html
 import ipaddress
 import json
@@ -34,6 +36,7 @@ import re
 import socket
 import threading
 import time
+import unicodedata
 import urllib.parse
 
 import httpx
@@ -47,27 +50,27 @@ SETTINGS_KEY = "ai_web_search_api_key_encrypted"
 SEARXNG_SETTINGS_KEY = "ai_searxng_url"
 AI_WEB_SEARCH_ENABLED_KEY = "ai_web_search_enabled"
 EXTERNAL_APIS_ON_CUSTOM_KEY = "search_external_apis_on_custom"
-GOOGLE_CSE_SETTINGS_KEY = "search_google_cse_credentials_encrypted"
 
 DEFAULT_SEARXNG_URL = "http://127.0.0.1:8888"
 _AAD = "msm:settings:ai_web_search_api_key"
-_GOOGLE_CSE_AAD = "msm:settings:search_google_cse_credentials"
 
 _ENDPOINT = "https://api.search.brave.com/res/v1/web/search"
 _BRAVE_IMAGES_ENDPOINT = "https://api.search.brave.com/res/v1/images/search"
 _BRAVE_VIDEOS_ENDPOINT = "https://api.search.brave.com/res/v1/videos/search"
 _BRAVE_NEWS_ENDPOINT = "https://api.search.brave.com/res/v1/news/search"
-_GOOGLE_CSE_ENDPOINT = "https://customsearch.googleapis.com/customsearch/v1"
 
+# Kompatibilitaetskonstante fuer Fremdimporte (z. B. `ai_tools/server_tools.py`).
 MAX_RESULTS = 15
-DEFAULT_SEARCH_COUNT = 10
-MAX_BROWSER_RESULTS = 20
-MAX_QUERY_CHARS = 200
+SCRAPE_MAX_WORKERS = 8
+MAX_QUERY_CHARS = 500
 MAX_TITLE_CHARS = 160
-MAX_SNIPPET_CHARS = 400
-MAX_URL_CHARS = 300
+MAX_SNIPPET_CHARS = 1200
+MAX_URL_CHARS = 2048
 _TIMEOUT = 8.0
 _CACHE_TTL_SECONDS = 15.0
+_CACHE_MAX = 256
+#: Suchtreffer sind öffentlich; Nachrichten veralten schneller als Bilder.
+_BROWSER_CACHE_TTL = {"general": 60.0, "images": 300.0, "videos": 300.0, "news": 30.0}
 _BILD_CACHE_MAX = 64
 _BILD_MAX_BYTES = 2 * 1024 * 1024
 _BILD_TYPEN = {
@@ -79,16 +82,47 @@ _BILD_TYPEN = {
 #: So viel Wikitext wird höchstens gelesen — die Infobox steht am Anfang.
 _WIKITEXT_MAX = 20000
 
+#: Ein Wissenseintrag gilt erst ab dieser Zuordnungssicherheit als passend.
+_WIKI_RELEVANZ_MIN = 0.75
+_WIKI_KANDIDATEN_MAX = 6
+_WIKI_CACHE_TTL = 600.0
+_WIKI_CACHE_TTL_OHNE = 120.0
+_WIKI_CACHE_MAX = 128
+_WIKI_HEADERS = {
+    "User-Agent": "MauntingSearch/1.0 (https://mauntingstudios.com; privacy-proxy)",
+    "Accept": "application/json",
+}
+_SCRAPE_BROWSER_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+    ),
+    "Accept": "text/html,application/xhtml+xml,application/xml,text/plain",
+}
+_SCRAPE_CLIENT_HEADERS = {
+    "User-Agent": _WIKI_HEADERS["User-Agent"],
+    "Accept": "text/html,application/xhtml+xml,application/xml,text/plain",
+}
+_SEARXNG_HEADERS = {
+    "Accept": "application/json",
+    "X-Forwarded-For": "127.0.0.1",
+    "X-Real-IP": "127.0.0.1",
+}
+
 _client: httpx.Client | None = None
 _client_lock = threading.Lock()
-_cache: dict[tuple[str, str, int], tuple[float, list[dict]]] = {}
-_inflight: dict[tuple[str, str, int], threading.Event] = {}
+_cache: dict[tuple, tuple[float, object]] = {}
+_inflight: dict[tuple, threading.Event] = {}
 _cache_lock = threading.Lock()
+_wissen_cache: dict[tuple[str, str], tuple[float, dict | None]] = {}
+_wissen_lock = threading.Lock()
 _sidecar_status_cache: dict[str, tuple[float, bool]] = {}
 _sidecar_cache_lock = threading.Lock()
 _bild_urls: dict[str, tuple[float, str]] = {}
 _bild_daten_cache: dict[str, tuple[float, bytes, str]] = {}
+_bild_inflight: dict[str, threading.Event] = {}
 _bild_lock = threading.Lock()
+_vorwaerm_sem = threading.Semaphore(2)
 
 
 class WebSearchUnavailable(RuntimeError):
@@ -120,23 +154,75 @@ def shutdown_http_client() -> None:
     with _cache_lock:
         _cache.clear()
         _inflight.clear()
+    with _wissen_lock:
+        _wissen_cache.clear()
     with _sidecar_cache_lock:
         _sidecar_status_cache.clear()
 
 
-def _finish_inflight(cache_key: tuple[str, str, int] | None, pending: threading.Event | None) -> None:
-    if cache_key is None or pending is None:
-        return
+def _cache_abrufen(schluessel: tuple, ttl: float, hole) -> tuple[bool, object | None]:
+    """Cache und Einzel-Flug: gleiche Anfragen zugleich teilen sich einen Lauf.
+
+    Wartende bekommen das Ergebnis des Eigentümers. Scheitert er, werden sie im
+    `finally` freigegeben und versuchen es selbst; ein Fehler wird nie
+    gespeichert.
+    """
+    owner = False
+    pending: threading.Event | None = None
     with _cache_lock:
-        _inflight.pop(cache_key, None)
-        pending.set()
+        eintrag = _cache.get(schluessel)
+        if eintrag and eintrag[0] > time.monotonic():
+            return True, eintrag[1]
+        pending = _inflight.get(schluessel)
+        if pending is None:
+            pending = threading.Event()
+            _inflight[schluessel] = pending
+            owner = True
+    if not owner:
+        pending.wait(_TIMEOUT + 0.5)
+        with _cache_lock:
+            eintrag = _cache.get(schluessel)
+            if eintrag and eintrag[0] > time.monotonic():
+                return True, eintrag[1]
+        return False, None
+    try:
+        wert = hole()
+    finally:
+        with _cache_lock:
+            _inflight.pop(schluessel, None)
+            pending.set()
+    with _cache_lock:
+        _cache.pop(schluessel, None)
+        _cache[schluessel] = (time.monotonic() + ttl, wert)
+        while len(_cache) > _CACHE_MAX:
+            _cache.pop(next(iter(_cache)), None)
+    return True, wert
 
 
-def _is_safe_public_url(url: str) -> bool:
-    """Verhindert SSRF: Erlaubt nur oeffentliche http(s)-Ziele."""
+def _ip_ist_oeffentlich(ip_obj: ipaddress._BaseAddress) -> bool:
+    """Prueft, ob eine IP-Adresse oeffentlich routbar ist."""
+    if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
+        ip_obj = ip_obj.ipv4_mapped
+    if (
+        ip_obj.is_private
+        or ip_obj.is_loopback
+        or ip_obj.is_link_local
+        or ip_obj.is_reserved
+        or ip_obj.is_multicast
+        or ip_obj.is_unspecified
+    ):
+        return False
+    if ip_obj.version == 4 and ip_obj in ipaddress.ip_network("100.64.0.0/10"):
+        return False
+    return True
+
+
+def _ist_oeffentliche_anzeige_url(url: str) -> bool:
+    """Syntaktische Pruefung fuer Such- und Bild-Anzeige-URLs ohne blockierenden DNS-Lookup."""
     try:
         parsed = urllib.parse.urlparse(url)
-        if parsed.scheme not in ("http", "https"):
+        scheme = (parsed.scheme or "").lower()
+        if scheme not in ("http", "https"):
             return False
         hostname = parsed.hostname
         if not hostname:
@@ -147,24 +233,90 @@ def _is_safe_public_url(url: str) -> bool:
         if host_lower.endswith((".local", ".localhost", ".internal", ".lan", ".home")):
             return False
         try:
-            ip = ipaddress.ip_address(hostname)
-            if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_unspecified:
-                return False
+            ip_literal = ipaddress.ip_address(hostname)
+            return _ip_ist_oeffentlich(ip_literal)
+        except ValueError:
             return True
+    except Exception:
+        return False
+
+
+def _is_safe_public_url(url: str) -> bool:
+    """Verhindert SSRF: Erlaubt nur oeffentliche http(s)-Ziele (Fail-Closed)."""
+    return _resolve_safe_public_target(url) is not None
+
+
+def _resolve_safe_public_target(url: str) -> tuple[str, int, str, bool] | None:
+    """Loest eine URL auf und gibt ``(pinned_ip, port, host, is_https)`` nur fuer oeffentliche Ziele zurueck."""
+    try:
+        if not _ist_oeffentliche_anzeige_url(url):
+            return None
+        parsed = urllib.parse.urlparse(url)
+        scheme = (parsed.scheme or "").lower()
+        hostname = parsed.hostname
+        if not hostname:
+            return None
+        is_https = scheme == "https"
+        port = parsed.port or (443 if is_https else 80)
+
+        try:
+            ip_literal = ipaddress.ip_address(hostname)
+            if not _ip_ist_oeffentlich(ip_literal):
+                return None
+            return str(ip_literal), port, hostname, is_https
         except ValueError:
             pass
 
-        try:
-            addr_info = socket.getaddrinfo(hostname, None, socket.AF_UNSPEC, socket.SOCK_STREAM)
-            for _, _, _, _, sockaddr in addr_info:
-                ip = ipaddress.ip_address(sockaddr[0])
-                if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_unspecified:
-                    return False
-        except socket.gaierror:
-            pass
-        return True
+        addr_info = socket.getaddrinfo(hostname, port, socket.AF_UNSPEC, socket.SOCK_STREAM)
+        resolved: list[str] = []
+        for _, _, _, _, sockaddr in addr_info:
+            raw_ip = sockaddr[0].split("%", 1)[0]
+            ip_obj = ipaddress.ip_address(raw_ip)
+            if not _ip_ist_oeffentlich(ip_obj):
+                return None
+            resolved.append(raw_ip)
+        if not resolved:
+            return None
+        return resolved[0], port, hostname, is_https
     except Exception:
-        return False
+        return None
+
+
+def _get_mit_ssrf_pinning(
+    client: httpx.Client,
+    url: str,
+    *,
+    headers: dict[str, str],
+) -> httpx.Response:
+    """Fuehrt GET ueber ``PinnedSyncTransport`` aus, sofern kein Test-MockTransport aktiv ist."""
+    from services.ai_custom_ssrf import PinnedSyncTransport
+
+    transport = getattr(client, "_transport", None)
+    if not isinstance(transport, httpx.HTTPTransport):
+        if isinstance(client, httpx.Client):
+            return client.get(url, headers=headers, follow_redirects=False)
+        try:
+            return client.get(url, headers=headers, follow_redirects=False)
+        except TypeError:
+            return client.get(url, headers=headers)
+
+    ziel = _resolve_safe_public_target(url)
+    if ziel is None:
+        raise ValueError("invalid_or_private_url")
+    pinned_ip, port, original_host, is_https = ziel
+    pinned_transport = PinnedSyncTransport(
+        pinned_ip=pinned_ip,
+        original_host=original_host,
+        port=port,
+        is_https=is_https,
+    )
+    with httpx.Client(
+        transport=pinned_transport,
+        timeout=client.timeout,
+        follow_redirects=False,
+        trust_env=False,
+    ) as pinned_client:
+        return pinned_client.get(url, headers=headers, follow_redirects=False)
 
 
 def _clean_table_cell(cell_html: str) -> str:
@@ -289,22 +441,159 @@ def _convert_definition_lists(html_content: str) -> str:
     return re.sub(r"<dl[^>]*>(.*?)(?:</dl>|(?=<dl[^>]*>)|$)", _replace_dl, html_content, flags=re.DOTALL | re.IGNORECASE)
 
 
+def _non_empty_scalar(val: Any) -> str:
+    """Normalisiert skalare Angebotswerte und schliesst leere Strings sowie Container aus."""
+    if val is None or isinstance(val, (bool, dict, list)):
+        return ""
+    return str(val).strip()
+
+
+def _format_offer(offer: dict[str, Any]) -> str | None:
+    """Formatiert ein Schema.org Offer- oder AggregateOffer-Objekt kompakt."""
+    curr = _non_empty_scalar(offer.get("priceCurrency"))
+    low = _non_empty_scalar(offer.get("lowPrice"))
+    high = _non_empty_scalar(offer.get("highPrice"))
+    price = _non_empty_scalar(offer.get("price"))
+    offer_count = _non_empty_scalar(offer.get("offerCount"))
+
+    if low or high:
+        if low and high and low != high:
+            price_text = f"{low}-{high} {curr}".strip()
+        elif low:
+            price_text = f"ab {low} {curr}".strip()
+        else:
+            price_text = f"bis {high} {curr}".strip()
+    elif price:
+        price_text = f"{price} {curr}".strip()
+    else:
+        price_text = ""
+
+    avail = offer.get("availability")
+    avail_clean = avail.strip().rsplit("/", 1)[-1] if isinstance(avail, str) and avail.strip() else ""
+
+    seller = offer.get("seller")
+    seller_raw = seller.get("name") if isinstance(seller, dict) else (seller if isinstance(seller, str) else "")
+    seller_name = html.unescape(str(seller_raw or "")).strip()
+
+    extras: list[str] = []
+    if avail_clean:
+        extras.append(avail_clean)
+    if seller_name:
+        extras.append(seller_name)
+    if offer_count:
+        extras.append(f"{offer_count} Angebote")
+
+    if not price_text and not extras:
+        return None
+    if price_text:
+        line = f"- Preis: {price_text}"
+        if extras:
+            line += f" ({', '.join(extras)})"
+        return line
+    return f"- Angebot: {', '.join(extras)}"
+
+
+def _extract_page_image(html_content: str, base_url: str) -> str | None:
+    """Extrahiert das beste oeffentliche Vorschaubild aus OpenGraph/Twitter-Meta oder JSON-LD."""
+    candidates: list[str] = []
+    meta = _extract_meta_tags(html_content)
+    for key in ("og:image", "og:image:secure_url", "twitter:image", "twitter:image:src"):
+        val = meta.get(key)
+        if isinstance(val, str) and val.strip():
+            candidates.append(val)
+
+    def _collect_ld_image(raw_img: Any) -> None:
+        if isinstance(raw_img, str):
+            if raw_img.strip():
+                candidates.append(raw_img)
+        elif isinstance(raw_img, dict):
+            url_val = raw_img.get("url")
+            if isinstance(url_val, str) and url_val.strip():
+                candidates.append(url_val)
+        elif isinstance(raw_img, list):
+            for entry in raw_img:
+                if isinstance(entry, str) and entry.strip():
+                    candidates.append(entry)
+                elif isinstance(entry, dict):
+                    url_val = entry.get("url")
+                    if isinstance(url_val, str) and url_val.strip():
+                        candidates.append(url_val)
+
+    def _walk_ld(node: Any) -> None:
+        if isinstance(node, dict):
+            if "image" in node:
+                _collect_ld_image(node.get("image"))
+            graph = node.get("@graph")
+            if isinstance(graph, list):
+                for item in graph:
+                    _walk_ld(item)
+        elif isinstance(node, list):
+            for item in node:
+                _walk_ld(item)
+
+    if "application/ld+json" in html_content.lower():
+        script_blocks = re.findall(
+            r"""<script[^>]*type=["']application/ld\+json["'][^>]*>(.*?)</script>""",
+            html_content,
+            re.DOTALL | re.IGNORECASE,
+        )
+        for block in script_blocks:
+            block_clean = block.strip()
+            if not block_clean:
+                continue
+            try:
+                data = json.loads(block_clean)
+            except Exception:
+                continue
+            _walk_ld(data)
+
+    for raw_candidate in candidates:
+        cleaned = html.unescape(raw_candidate).strip()
+        if not cleaned:
+            continue
+        resolved = urllib.parse.urljoin(base_url, cleaned)
+        if resolved and len(resolved) <= MAX_URL_CHARS and _ist_oeffentliche_anzeige_url(resolved):
+            return resolved
+    return None
+
+
+def _extract_meta_tags(html_content: str) -> dict[str, str]:
+    """Extrahiert OpenGraph- und Produkt-Meta-Tags unabhaengig von der Attributreihenfolge."""
+    meta: dict[str, str] = {}
+    for tag in re.findall(r"""<meta\b(?:[^>"']+|"[^"]*"|'[^']*')*>""", html_content, flags=re.IGNORECASE):
+        key_match = re.search(
+            r"""(?<![\w-])(?:property|name)\s*=\s*(?:"([^"]+)"|'([^']+)')""",
+            tag,
+            flags=re.IGNORECASE,
+        )
+        val_match = re.search(
+            r"""(?<![\w-])content\s*=\s*(?:"([^"]*)"|'([^']*)')""",
+            tag,
+            flags=re.IGNORECASE,
+        )
+        if not key_match or not val_match:
+            continue
+        raw_key = key_match.group(1) if key_match.group(1) is not None else key_match.group(2)
+        raw_val = val_match.group(1) if val_match.group(1) is not None else val_match.group(2)
+        key = (raw_key or "").strip().lower()
+        if key and key not in meta:
+            meta[key] = raw_val
+    return meta
+
+
 def _extract_json_ld_and_meta(html_content: str) -> str:
-    """Liest strukturierte Daten (<script type="application/ld+json">) vor der Bereinigung aus."""
-    if "application/ld+json" not in html_content:
-        return ""
-
-    script_blocks = re.findall(
-        r"""<script[^>]*type=["']application/ld\+json["'][^>]*>(.*?)</script>""",
-        html_content,
-        re.DOTALL | re.IGNORECASE,
-    )
-    if not script_blocks:
-        return ""
-
+    """Liest strukturierte Daten (JSON-LD und als Fallback OpenGraph/Meta) vor der Bereinigung aus."""
     structured_items: list[str] = []
+    has_json_ld_price = False
+
+    def _clean_text(raw: Any, limit: int) -> str:
+        if raw is None:
+            return ""
+        stripped = re.sub(r"<[^>]+>", " ", str(raw))
+        return re.sub(r"\s+", " ", html.unescape(stripped)).strip()[:limit]
 
     def _parse_entity(entity: dict[str, Any]) -> None:
+        nonlocal has_json_ld_price
         if not isinstance(entity, dict):
             return
         etype = entity.get("@type")
@@ -316,9 +605,17 @@ def _extract_json_ld_and_meta(html_content: str) -> str:
         if name:
             label = f"{etype}: " if etype else ""
             lines.append(f"**{label}{html.unescape(str(name)).strip()}**")
+
+        brand = entity.get("brand")
+        brand_raw = brand.get("name") if isinstance(brand, dict) else (brand if isinstance(brand, str) else "")
+        brand_clean = html.unescape(str(brand_raw or "")).strip()
+        if brand_clean:
+            lines.append(f"- Marke: {brand_clean[:120]}")
+
         if desc and len(str(desc).strip()) > 10:
-            clean_desc = re.sub(r"\s+", " ", html.unescape(str(desc))).strip()
-            lines.append(f"- Beschreibung: {clean_desc[:300]}")
+            clean_desc = _clean_text(desc, 300)
+            if clean_desc:
+                lines.append(f"- Beschreibung: {clean_desc}")
 
         rating = entity.get("aggregateRating")
         if isinstance(rating, dict):
@@ -329,20 +626,71 @@ def _extract_json_ld_and_meta(html_content: str) -> str:
                 lines.append(f"- Wertung: {val}/{best}" + (f" ({count} Bewertungen)" if count else ""))
 
         offers = entity.get("offers")
-        if isinstance(offers, dict):
-            price = offers.get("price")
-            curr = offers.get("priceCurrency", "")
-            if price:
-                lines.append(f"- Preis: {price} {curr}".strip())
-        elif isinstance(offers, list) and offers and isinstance(offers[0], dict):
-            price = offers[0].get("price")
-            curr = offers[0].get("priceCurrency", "")
-            if price:
-                lines.append(f"- Preis: {price} {curr}".strip())
+        offer_list = [offers] if isinstance(offers, dict) else (offers[:8] if isinstance(offers, list) else [])
+        for offer in offer_list:
+            if isinstance(offer, dict):
+                formatted_offer = _format_offer(offer)
+                if formatted_offer:
+                    if formatted_offer.startswith("- Preis:"):
+                        has_json_ld_price = True
+                    lines.append(formatted_offer)
+
+        item_list = entity.get("itemListElement")
+        if isinstance(item_list, list):
+            for entry in item_list[:15]:
+                if isinstance(entry, dict):
+                    inner = entry.get("item")
+                    if isinstance(inner, dict):
+                        ename = entry.get("name") or inner.get("name") or inner.get("headline") or inner.get("title")
+                        eurl = entry.get("url") or inner.get("url")
+                        eoffers = inner.get("offers")
+                    else:
+                        ename = entry.get("name") or entry.get("headline") or entry.get("title")
+                        eurl = entry.get("url") or (inner if isinstance(inner, str) else None)
+                        eoffers = entry.get("offers")
+                    pos = entry.get("position")
+                elif isinstance(entry, str):
+                    ename, eurl, eoffers, pos = entry, None, None, None
+                else:
+                    continue
+                clean_ename = _clean_text(ename, 160)
+                if not clean_ename:
+                    continue
+                prefix = f"{pos}. " if pos is not None else ""
+                parts = [f"- {prefix}{clean_ename}"]
+                first_offer = eoffers if isinstance(eoffers, dict) else (
+                    eoffers[0] if isinstance(eoffers, list) and eoffers and isinstance(eoffers[0], dict) else None
+                )
+                if first_offer is not None:
+                    offer_txt = _format_offer(first_offer)
+                    if offer_txt:
+                        if offer_txt.startswith("- Preis:"):
+                            has_json_ld_price = True
+                        parts.append(offer_txt.removeprefix("- "))
+                if isinstance(eurl, str) and eurl.strip():
+                    parts.append(eurl.strip()[:240])
+                lines.append(" | ".join(parts))
+
+        main_entity = entity.get("mainEntity")
+        faq_items = [main_entity] if isinstance(main_entity, dict) else (main_entity if isinstance(main_entity, list) else [])
+        faq_count = 0
+        for q_entry in faq_items:
+            if faq_count >= 8:
+                break
+            if not isinstance(q_entry, dict):
+                continue
+            q_text = _clean_text(q_entry.get("name") or q_entry.get("text"), 200)
+            ans = q_entry.get("acceptedAnswer")
+            if isinstance(ans, list) and ans:
+                ans = ans[0]
+            a_text = _clean_text(ans.get("text") or ans.get("name"), 300) if isinstance(ans, dict) else ""
+            if q_text and a_text:
+                lines.append(f"- Frage: {q_text} -> Antwort: {a_text}")
+                faq_count += 1
 
         props = entity.get("additionalProperty")
         if isinstance(props, list):
-            for p in props[:15]:
+            for p in props:
                 if isinstance(p, dict) and p.get("name") and p.get("value"):
                     pname = html.unescape(str(p["name"])).strip()
                     pval = html.unescape(str(p["value"])).strip()
@@ -351,28 +699,58 @@ def _extract_json_ld_and_meta(html_content: str) -> str:
         if lines:
             structured_items.append("\n".join(lines))
 
-    for block in script_blocks:
-        block_clean = block.strip()
-        if not block_clean:
-            continue
-        try:
-            data = json.loads(block_clean)
-        except Exception:
-            continue
-        if isinstance(data, list):
-            for item in data[:5]:
-                _parse_entity(item)
-        elif isinstance(data, dict):
-            if "@graph" in data and isinstance(data["@graph"], list):
-                for item in data["@graph"][:5]:
+    if "application/ld+json" in html_content.lower():
+        script_blocks = re.findall(
+            r"""<script[^>]*type=["']application/ld\+json["'][^>]*>(.*?)</script>""",
+            html_content,
+            re.DOTALL | re.IGNORECASE,
+        )
+        for block in script_blocks:
+            block_clean = block.strip()
+            if not block_clean:
+                continue
+            try:
+                data = json.loads(block_clean)
+            except Exception:
+                continue
+            if isinstance(data, list):
+                for item in data:
                     _parse_entity(item)
-            else:
-                _parse_entity(data)
+            elif isinstance(data, dict):
+                if "@graph" in data and isinstance(data["@graph"], list):
+                    for item in data["@graph"]:
+                        _parse_entity(item)
+                else:
+                    _parse_entity(data)
+
+    if not structured_items or not has_json_ld_price:
+        meta = _extract_meta_tags(html_content)
+        og_title = _clean_text(meta.get("og:title"), 200)
+        og_desc = _clean_text(meta.get("og:description"), 300)
+        price_amt = _clean_text(meta.get("product:price:amount") or meta.get("og:price:amount"), 40)
+        price_cur = _clean_text(meta.get("product:price:currency") or meta.get("og:price:currency"), 16)
+        if not structured_items:
+            if price_amt or og_desc:
+                meta_lines: list[str] = []
+                if og_title:
+                    meta_lines.append(f"**{og_title}**")
+                if og_desc:
+                    meta_lines.append(f"- Beschreibung: {og_desc}")
+                if price_amt:
+                    meta_lines.append(f"- Preis: {price_amt} {price_cur}".strip())
+                if meta_lines:
+                    structured_items.append("\n".join(meta_lines))
+        elif price_amt:
+            meta_lines = []
+            if og_title:
+                meta_lines.append(f"**{og_title}**")
+            meta_lines.append(f"- Preis: {price_amt} {price_cur}".strip())
+            structured_items.append("\n".join(meta_lines))
 
     if not structured_items:
         return ""
 
-    return "### Strukturdaten & Spezifikationen:\n" + "\n\n".join(structured_items[:6]) + "\n\n"
+    return "### Strukturdaten & Spezifikationen:\n" + "\n\n".join(structured_items) + "\n\n"
 
 
 def _parse_xml_content(raw_text: str, max_chars: int = 8000) -> dict[str, str]:
@@ -431,14 +809,43 @@ def _parse_xml_content(raw_text: str, max_chars: int = 8000) -> dict[str, str]:
     }
 
 
+_YOUTUBE_SHORT_HOSTS = frozenset({"youtu.be", "www.youtu.be"})
+_YOUTUBE_HOSTS = frozenset({
+    "youtube.com",
+    "www.youtube.com",
+    "m.youtube.com",
+    "music.youtube.com",
+    "youtube-nocookie.com",
+    "www.youtube-nocookie.com",
+})
+
+
+def _ist_erlaubter_youtube_caption_url(url: str) -> bool:
+    try:
+        parsed = urllib.parse.urlparse(url)
+        host = (parsed.hostname or "").rstrip(".").lower()
+        if parsed.scheme != "https" or not host:
+            return False
+        return (
+            host in _YOUTUBE_HOSTS
+            or host.endswith(".youtube.com")
+            or host == "googlevideo.com"
+            or host.endswith(".googlevideo.com")
+        )
+    except Exception:
+        return False
+
+
 def _extract_youtube_video_id(url: str) -> str | None:
     try:
         parsed = urllib.parse.urlparse(url)
-        host = (parsed.hostname or "").lower()
-        if "youtu.be" in host:
+        if parsed.scheme not in ("http", "https"):
+            return None
+        host = (parsed.hostname or "").rstrip(".").lower()
+        if host in _YOUTUBE_SHORT_HOSTS:
             path = parsed.path.strip("/").split("/")[0]
             return path if path else None
-        if "youtube.com" in host or "youtube-nocookie.com" in host:
+        if host in _YOUTUBE_HOSTS:
             if parsed.path.startswith("/watch"):
                 qs = urllib.parse.parse_qs(parsed.query)
                 v = qs.get("v")
@@ -476,9 +883,10 @@ def _extract_youtube_content(url: str, max_chars: int = 8000) -> dict:
     description = ""
     transcript_blocks: list[str] = []
 
-    # 1. HTML der YouTube-Watch-Seite abrufen
+    # 1. HTML der YouTube-Watch-Seite abrufen (mit SSRF-Pinning & Redirect-Sperre)
     try:
-        resp = client.get(
+        resp = _get_mit_ssrf_pinning(
+            client,
             canonical_url,
             headers={
                 "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
@@ -530,9 +938,13 @@ def _extract_youtube_content(url: str, max_chars: int = 8000) -> dict:
         if not chosen_track and caption_tracks:
             chosen_track = caption_tracks[0]
 
-        if chosen_track and chosen_track.get("baseUrl"):
+        if chosen_track and chosen_track.get("baseUrl") and _ist_erlaubter_youtube_caption_url(str(chosen_track["baseUrl"])):
             try:
-                cap_resp = client.get(chosen_track["baseUrl"], headers={"Accept": "text/xml,application/xml"})
+                cap_resp = _get_mit_ssrf_pinning(
+                    client,
+                    str(chosen_track["baseUrl"]),
+                    headers={"Accept": "text/xml,application/xml"},
+                )
                 if cap_resp.status_code == 200 and cap_resp.text:
                     import xml.etree.ElementTree as ET
                     parsed_captions = False
@@ -596,7 +1008,11 @@ def _extract_youtube_content(url: str, max_chars: int = 8000) -> dict:
     if not title or not author:
         try:
             oembed_url = f"https://www.youtube.com/oembed?url={urllib.parse.quote(canonical_url)}&format=json"
-            oembed_resp = client.get(oembed_url)
+            oembed_resp = _get_mit_ssrf_pinning(
+                client,
+                oembed_url,
+                headers={"Accept": "application/json"},
+            )
             if oembed_resp.status_code == 200:
                 oe_data = oembed_resp.json()
                 if not title:
@@ -655,6 +1071,33 @@ def html_to_clean_text(html_content: str, max_len: int = 3000) -> str:
     return cleaned.strip()[:max_len]
 
 
+def _scrape_hole_antwort(
+    client: httpx.Client,
+    start_url: str,
+    headers: dict[str, str],
+) -> tuple[httpx.Response | None, str, str | None]:
+    """Folgt bis zu 4 Redirects mit SSRF-Pinning vor jedem Hop."""
+    current_url = start_url
+    resp = None
+    for _ in range(4):
+        if not _is_safe_public_url(current_url):
+            return None, current_url, "invalid_or_private_url"
+        try:
+            resp = _get_mit_ssrf_pinning(client, current_url, headers=headers)
+        except ValueError:
+            return None, current_url, "invalid_or_private_url"
+        if getattr(resp, "is_redirect", False):
+            location = resp.headers.get("location")
+            if not location:
+                break
+            current_url = urllib.parse.urljoin(current_url, location)
+            continue
+        break
+    if resp is None or getattr(resp, "is_redirect", False):
+        return None, start_url, "redirect_loop"
+    return resp, current_url, None
+
+
 def scrape_url(url: str, max_chars: int = 3500, deep: bool = False) -> dict:
     """Liest eine URL direkt per HTTP ein und liefert bereinigten Inhalt.
 
@@ -673,27 +1116,20 @@ def scrape_url(url: str, max_chars: int = 3500, deep: bool = False) -> dict:
         return _extract_youtube_content(clean_url, max_chars=effective_max)
 
     try:
-        current_url = clean_url
         client = _http_client()
-        resp = None
-        for _ in range(4):
-            if not _is_safe_public_url(current_url):
-                return {"error": "invalid_or_private_url", "url": current_url}
-            resp = client.get(
-                current_url,
-                headers={
-                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-                    "Accept": "text/html,application/xhtml+xml,application/xml,text/plain",
-                },
-                follow_redirects=False,
+        resp, current_url, fehler = _scrape_hole_antwort(client, clean_url, _SCRAPE_BROWSER_HEADERS)
+        if fehler:
+            return {"error": fehler, "url": current_url}
+        # Seiten mit Bot-/Client-Policy (z. B. Wikimedia) lehnen generische Browser-UAs
+        # mit 403 ab — genau ein zweiter Versuch mit transparentem Client-User-Agent.
+        if resp is not None and resp.status_code == 403:
+            retry_resp, retry_url, retry_fehler = _scrape_hole_antwort(
+                client, clean_url, _SCRAPE_CLIENT_HEADERS
             )
-            if resp.is_redirect:
-                location = resp.headers.get("location")
-                if not location:
-                    break
-                current_url = urllib.parse.urljoin(current_url, location)
-                continue
-            break
+            if retry_fehler:
+                return {"error": retry_fehler, "url": retry_url}
+            if retry_resp is not None:
+                resp, current_url = retry_resp, retry_url
 
         if resp is None:
             return {"error": "redirect_loop", "url": clean_url}
@@ -725,12 +1161,17 @@ def scrape_url(url: str, max_chars: int = 3500, deep: bool = False) -> dict:
 
         clean_body = html_to_clean_text(raw_text, max_len=effective_max)
         full_content = (json_ld_header + clean_body).strip()[:effective_max]
+        img = _extract_page_image(raw_text, current_url)
 
-        return {
+        result: dict[str, Any] = {
             "title": redact_sensitive_text(title)[:MAX_TITLE_CHARS],
             "url": current_url[:MAX_URL_CHARS],
             "content": redact_sensitive_text(full_content),
         }
+        if img:
+            _merke_bild_url(img)
+            result["image"] = img
+        return result
     except Exception as exc:
         logger.info("Scrape URL fehlgeschlagen url=%s error=%s", clean_url, exc)
         return {"error": str(exc), "url": clean_url}
@@ -741,6 +1182,7 @@ def scrape_top_urls_parallel(
     max_chars: int = 3500,
     limit: int = 8,
     deep: bool = False,
+    timeout: float | None = 3.5,
 ) -> dict[str, str]:
     """Liest mehrere Webseiten parallel im Thread-Pool ein und liefert bereinigten Text."""
     gueltige_urls: list[str] = []
@@ -757,7 +1199,10 @@ def scrape_top_urls_parallel(
         return {}
 
     ergebnisse: dict[str, str] = {}
-    with concurrent.futures.ThreadPoolExecutor(max_workers=min(limit, len(gueltige_urls))) as executor:
+    executor = concurrent.futures.ThreadPoolExecutor(
+        max_workers=max(1, min(SCRAPE_MAX_WORKERS, limit, len(gueltige_urls)))
+    )
+    try:
         if deep:
             future_zu_url = {
                 executor.submit(scrape_url, u, max_chars, deep=True): u
@@ -768,16 +1213,27 @@ def scrape_top_urls_parallel(
                 executor.submit(scrape_url, u, max_chars): u
                 for u in gueltige_urls
             }
-        for future in concurrent.futures.as_completed(future_zu_url):
-            u = future_zu_url[future]
-            try:
-                scraped = future.result()
-                if isinstance(scraped, dict) and "error" not in scraped:
-                    text = (scraped.get("content") or "").strip()
-                    if text:
-                        ergebnisse[u] = text
-            except Exception as exc:
-                logger.debug("Paralleles Scraping fehlgeschlagen url=%s: %s", u, exc)
+        try:
+            for future in concurrent.futures.as_completed(future_zu_url, timeout=timeout):
+                u = future_zu_url[future]
+                try:
+                    scraped = future.result()
+                    if isinstance(scraped, dict) and "error" not in scraped:
+                        text = (scraped.get("content") or "").strip()
+                        if text:
+                            ergebnisse[u] = text
+                except Exception as exc:
+                    logger.debug("Paralleles Scraping fehlgeschlagen url=%s: %s", u, exc)
+        except concurrent.futures.TimeoutError:
+            logger.debug(
+                "Paralleles Scraping nach %.1fs abgekürzt (%d/%d Seiten)",
+                timeout or 0.0,
+                len(ergebnisse),
+                len(gueltige_urls),
+            )
+    finally:
+        # Hängende Fremdseiten dürfen die KI-Übersicht nicht blockieren.
+        executor.shutdown(wait=False, cancel_futures=True)
     return ergebnisse
 
 
@@ -812,77 +1268,6 @@ def api_key() -> str | None:
     return _panel_api_key() or _env_api_key()
 
 
-def google_cse_credentials() -> tuple[str, str] | None:
-    """Liest den hinterlegten Google Custom Search API-Key samt Search Engine ID (cx)."""
-    from services.auth_service import AuthService
-    from services.panel_settings_service import PanelSettingsService
-
-    stored = PanelSettingsService.get(GOOGLE_CSE_SETTINGS_KEY, "")
-    if stored:
-        try:
-            dec = AuthService.decrypt_secret(stored, aad=_GOOGLE_CSE_AAD)
-            if dec:
-                daten = json.loads(dec)
-                if isinstance(daten, dict):
-                    g_key = str(daten.get("api_key") or "").strip()
-                    g_cx = str(daten.get("cx") or "").strip()
-                    if g_key and g_cx:
-                        return g_key, g_cx
-        except Exception as exc:
-            logger.warning("Google-CSE-Zugangsdaten nicht lesbar error=%s", type(exc).__name__)
-
-    env_key = (
-        os.getenv("MSM_GOOGLE_CSE_API_KEY", "").strip()
-        or os.getenv("GOOGLE_CSE_API_KEY", "").strip()
-    )
-    env_cx = (
-        os.getenv("MSM_GOOGLE_CSE_CX", "").strip()
-        or os.getenv("GOOGLE_CSE_CX", "").strip()
-    )
-    if env_key and env_cx:
-        return env_key, env_cx
-    return None
-
-
-def has_google_cse() -> bool:
-    """Ist Google Programmable Search (API-Key + CX) hinterlegt?"""
-    try:
-        return google_cse_credentials() is not None
-    except Exception:
-        return False
-
-
-def google_cse_cx() -> str | None:
-    """Gibt die hinterlegte Search Engine ID (cx) zurück (kein Geheimnis, hilft im Formular)."""
-    creds = google_cse_credentials()
-    return creds[1] if creds else None
-
-
-def store_google_cse_credentials(api_key_val: str | None, cx_val: str | None) -> None:
-    """Speichert oder entfernt Google CSE API-Key und CX verschlüsselt."""
-    from services.auth_service import AuthService
-    from services.panel_settings_service import PanelSettingsService
-
-    k = (api_key_val or "").strip()
-    c = (cx_val or "").strip()
-    if not k and not c:
-        PanelSettingsService.set(GOOGLE_CSE_SETTINGS_KEY, "")
-        return
-    # Falls nur CX geändert wird und schon ein Key existiert, alten Key behalten
-    if not k and c:
-        vorhanden = google_cse_credentials()
-        if vorhanden:
-            k = vorhanden[0]
-    if not k or not c:
-        PanelSettingsService.set(GOOGLE_CSE_SETTINGS_KEY, "")
-        return
-    payload = json.dumps({"api_key": k, "cx": c})
-    PanelSettingsService.set(
-        GOOGLE_CSE_SETTINGS_KEY,
-        AuthService.encrypt_secret(payload, aad=_GOOGLE_CSE_AAD),
-    )
-
-
 def ai_web_search_enabled() -> bool:
     """Darf Singra (die KI) das Werkzeug `web_search` über Maunting Search nutzen?"""
     from services.panel_settings_service import PanelSettingsService
@@ -899,7 +1284,7 @@ def store_ai_web_search_enabled(enabled: bool) -> None:
 
 
 def external_apis_on_custom_searxng() -> bool:
-    """Sollen hinterlegte API-Schlüssel (Brave/Google) auch dann zusätzlich abgefragt
+    """Soll ein hinterlegter Brave-API-Schlüssel auch dann zusätzlich abgefragt
     werden, wenn eine fremde/externe SearXNG-URL eingetragen ist? Standard: False,
     damit bei fremder Instanz nicht ungewollt eigenes API-Guthaben verbraucht wird."""
     from services.panel_settings_service import PanelSettingsService
@@ -915,11 +1300,11 @@ def store_external_apis_on_custom_searxng(enabled: bool) -> None:
 
 
 def _apis_aktiv_fuer_instanz(s_url: str | None = None) -> bool:
-    """Entscheidet, ob die Panel-API-Keys (Brave/Google) bei dieser Suche aktiv sind.
+    """Entscheidet, ob der Panel-API-Key (Brave Search) bei dieser Suche aktiv ist.
 
-    Bei lokalem Sidecar (oder wenn gar kein SearXNG läuft) sind sie immer aktiv.
-    Bei einer fremden SearXNG-Adresse kann die fremde Instanz mit den Panel-Keys
-    nichts anfangen — deshalb werden sie dort standardmäßig nicht verbraucht,
+    Bei lokalem Sidecar (oder wenn gar kein SearXNG läuft) ist er immer aktiv.
+    Bei einer fremden SearXNG-Adresse kann die fremde Instanz mit dem Panel-Key
+    nichts anfangen — deshalb wird er dort standardmäßig nicht verbraucht,
     außer der Betreiber schaltet `external_apis_on_custom_searxng` explizit ein.
     """
     eff = s_url or searxng_url()
@@ -1046,12 +1431,11 @@ def store_searxng_url(url: str) -> None:
 
 
 def is_search_engine_configured() -> bool:
-    """Ist Maunting Search überhaupt einsatzbereit (SearXNG oder direkte Such-APIs)?"""
+    """Ist Maunting Search überhaupt einsatzbereit (SearXNG oder Brave Search API)?"""
     try:
         return (
             api_key() is not None
             or searxng_url() is not None
-            or has_google_cse()
         )
     except Exception as exc:
         logger.warning("Suchmaschinen-Konfiguration nicht lesbar error=%s", type(exc).__name__)
@@ -1066,48 +1450,201 @@ def is_configured() -> bool:
         return (
             api_key() is not None
             or searxng_url() is not None
-            or has_google_cse()
         )
     except Exception as exc:
         logger.warning("Websuch-Konfiguration nicht lesbar error=%s", type(exc).__name__)
         return False
 
 
-def _merke_bild_url(url: str) -> None:
-    if not url or not _is_safe_public_url(url):
+def _bild_allow_redis_key(clean_url: str) -> str:
+    return f"msm:suchbild:allow:{hashlib.sha256(clean_url.encode('utf-8')).hexdigest()}"
+
+
+def _bild_data_redis_key(clean_url: str) -> str:
+    return f"msm:suchbild:data:{hashlib.sha256(clean_url.encode('utf-8')).hexdigest()}"
+
+
+_ERLAUBTE_BILD_MIMES = frozenset((*_BILD_TYPEN.keys(), "image/avif"))
+
+
+def _cache_such_bild_lokal(clean_url: str, data: bytes, media_type: str) -> None:
+    with _bild_lock:
+        _bild_daten_cache[clean_url] = (time.monotonic() + 900.0, data, media_type)
+        if len(_bild_daten_cache) > _BILD_CACHE_MAX:
+            aelteste = sorted(_bild_daten_cache.items(), key=lambda kv: kv[1][0])[:16]
+            for k, _ in aelteste:
+                _bild_daten_cache.pop(k, None)
+
+
+def _hole_such_bild_aus_redis(clean_url: str) -> tuple[bytes, str] | None:
+    client = _redis_bild_client()
+    if client is None:
+        return None
+    try:
+        raw = client.get(_bild_data_redis_key(clean_url))
+        if not isinstance(raw, str) or not raw:
+            return None
+        parsed = json.loads(raw)
+        if not isinstance(parsed, dict):
+            return None
+        mime = parsed.get("mime")
+        b64 = parsed.get("b64")
+        if mime not in _ERLAUBTE_BILD_MIMES or not isinstance(b64, str) or not b64:
+            return None
+        data = base64.b64decode(b64, validate=True)
+        if not data or len(data) > _BILD_MAX_BYTES:
+            return None
+        return data, mime
+    except Exception:
+        return None
+
+
+def _schreibe_such_bild_nach_redis(clean_url: str, data: bytes, media_type: str) -> None:
+    if len(data) > _BILD_MAX_BYTES or media_type not in _ERLAUBTE_BILD_MIMES:
         return
+    client = _redis_bild_client()
+    if client is None:
+        return
+    try:
+        payload = json.dumps(
+            {"mime": media_type, "b64": base64.b64encode(data).decode("ascii")},
+            separators=(",", ":"),
+        )
+        client.setex(_bild_data_redis_key(clean_url), 900, payload)
+    except Exception:
+        pass
+
+
+def _merke_bild_url_lokal(clean_url: str) -> None:
     jetzt = time.monotonic()
     with _bild_lock:
-        _bild_urls[url] = (jetzt + 900.0, url)
+        _bild_urls[clean_url] = (jetzt + 900.0, clean_url)
         if len(_bild_urls) > 256:
             aelteste = sorted(_bild_urls.items(), key=lambda kv: kv[1][0])[:64]
             for k, _ in aelteste:
                 _bild_urls.pop(k, None)
 
 
-def hole_such_bild(url: str) -> tuple[bytes, str] | None:
-    """Lädt ein bereits durch eine Suche oder ein Wissens-Panel freigegebenes Bild über den Server-Proxy."""
+def _redis_bild_client():
+    """Liefert bei aktivem Redis-Backplane den Sync-Client für gemeinsame Bildfreigaben."""
+    try:
+        from services import redis_backplane
+
+        return redis_backplane.get_sync_redis()
+    except Exception:
+        return None
+
+
+def _merke_bild_url(url: str) -> None:
+    clean = (url or "").strip()
+    if not clean or not _ist_oeffentliche_anzeige_url(clean):
+        return
+    _merke_bild_url_lokal(clean)
+    client = _redis_bild_client()
+    if client is not None:
+        try:
+            client.setex(_bild_allow_redis_key(clean), 900, "1")
+        except Exception:
+            pass
+
+
+def _such_bild_vorwaermen(url: str) -> None:
+    """Lädt freigegebene Wikipedia-/Infobox-Bilder asynchron in den Proxy-Cache vor."""
+    clean = (url or "").strip()
+    if not clean or os.environ.get("PYTEST_CURRENT_TEST"):
+        return
+    jetzt = time.monotonic()
+    with _bild_lock:
+        cached = _bild_daten_cache.get(clean)
+        if (cached and cached[0] > jetzt) or clean in _bild_inflight:
+            return
+    if not _vorwaerm_sem.acquire(blocking=False):
+        return
+
+    def _lauf() -> None:
+        try:
+            hole_such_bild(clean)
+        finally:
+            _vorwaerm_sem.release()
+
+    threading.Thread(target=_lauf, name="suchbild-vorwaerm", daemon=True).start()
+
+
+def hole_such_bild(url: str, *, require_allowlist: bool = True) -> tuple[bytes, str] | None:
+    """Lädt ein Bild über den Server-Proxy; standardmäßig nur nach Such-/Panel-Freigabe."""
     clean = (url or "").strip()
     if not clean or len(clean) > MAX_URL_CHARS or not _is_safe_public_url(clean):
         return None
     jetzt = time.monotonic()
+    wartender: threading.Event | None = None
+    eigener_event: threading.Event | None = None
+    if require_allowlist:
+        with _bild_lock:
+            erlaubt = _bild_urls.get(clean)
+        lokal_erlaubt = bool(erlaubt and erlaubt[0] > jetzt)
+        if not lokal_erlaubt:
+            redis_erlaubt = False
+            client = _redis_bild_client()
+            if client is not None:
+                try:
+                    redis_erlaubt = bool(client.exists(_bild_allow_redis_key(clean)))
+                except Exception:
+                    redis_erlaubt = False
+            if not redis_erlaubt:
+                return None
+            _merke_bild_url_lokal(clean)
+
     with _bild_lock:
-        erlaubt = _bild_urls.get(clean)
-        if not erlaubt or erlaubt[0] <= jetzt:
-            return None
         cached = _bild_daten_cache.get(clean)
         if cached and cached[0] > jetzt:
             return cached[1], cached[2]
 
+    redis_treffer = _hole_such_bild_aus_redis(clean)
+    if redis_treffer is not None:
+        _cache_such_bild_lokal(clean, redis_treffer[0], redis_treffer[1])
+        return redis_treffer
+
+    with _bild_lock:
+        cached = _bild_daten_cache.get(clean)
+        if cached and cached[0] > time.monotonic():
+            return cached[1], cached[2]
+        wartender = _bild_inflight.get(clean)
+        if wartender is None:
+            eigener_event = threading.Event()
+            _bild_inflight[clean] = eigener_event
+
+    if wartender is not None:
+        wartender.wait(timeout=8.0)
+        jetzt_danach = time.monotonic()
+        with _bild_lock:
+            cached = _bild_daten_cache.get(clean)
+            if cached and cached[0] > jetzt_danach:
+                return cached[1], cached[2]
+        return None
+
     try:
-        resp = _http_client().get(
-            clean,
-            headers={
-                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-                "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
-            },
-        )
-        if resp.status_code != 200 or len(resp.content) > _BILD_MAX_BYTES:
+        client = _http_client()
+        current_url = clean
+        resp = None
+        for _ in range(4):
+            if not _is_safe_public_url(current_url):
+                return None
+            resp = _get_mit_ssrf_pinning(
+                client,
+                current_url,
+                headers={
+                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+                    "Accept": "image/webp,image/png,image/jpeg,image/avif,image/*;q=0.8",
+                },
+            )
+            if getattr(resp, "is_redirect", False):
+                location = resp.headers.get("location")
+                if not location:
+                    break
+                current_url = urllib.parse.urljoin(current_url, location)
+                continue
+            break
+        if resp is None or resp.status_code != 200 or len(resp.content) > _BILD_MAX_BYTES:
             return None
         data = resp.content
         media_type = None
@@ -1115,17 +1652,31 @@ def hole_such_bild(url: str) -> tuple[bytes, str] | None:
             if data.startswith(magic):
                 media_type = mime
                 break
+        if not media_type and len(data) >= 12 and data[4:8] == b"ftyp":
+            box_size = int.from_bytes(data[0:4], "big")
+            effective_size = len(data) if box_size == 0 else box_size
+            if effective_size >= 12:
+                box_end = min(len(data), effective_size, 128)
+                major_brand = data[8:12]
+                compatible_brands = (
+                    data[pos : pos + 4] for pos in range(16, box_end - 3, 4)
+                )
+                if major_brand in (b"avif", b"avis") or any(
+                    brand in (b"avif", b"avis") for brand in compatible_brands
+                ):
+                    media_type = "image/avif"
         if not media_type:
             return None
-        with _bild_lock:
-            _bild_daten_cache[clean] = (jetzt + 900.0, data, media_type)
-            if len(_bild_daten_cache) > _BILD_CACHE_MAX:
-                aelteste = sorted(_bild_daten_cache.items(), key=lambda kv: kv[1][0])[:16]
-                for k, _ in aelteste:
-                    _bild_daten_cache.pop(k, None)
+        _cache_such_bild_lokal(clean, data, media_type)
+        _schreibe_such_bild_nach_redis(clean, data, media_type)
         return data, media_type
     except Exception:
         return None
+    finally:
+        with _bild_lock:
+            _bild_inflight.pop(clean, None)
+        if eigener_event is not None:
+            eigener_event.set()
 
 
 def _infobox_titel(box: dict, id_url: str) -> str:
@@ -1159,15 +1710,16 @@ def _parse_infobox(raw_boxes: object) -> dict | None:
             continue
         inhalt = redact_sensitive_text(str(box.get("content") or "")).strip()[:1200]
         id_url = str(box.get("id") or "").strip()
-        if id_url and (len(id_url) > MAX_URL_CHARS or not _is_safe_public_url(id_url)):
+        if id_url and (len(id_url) > MAX_URL_CHARS or not _ist_oeffentliche_anzeige_url(id_url)):
             id_url = ""
         if not inhalt and not id_url:
             continue
         titel = _infobox_titel(box, id_url)
         bild = str(box.get("img_src") or "").strip()
-        sicheres_bild = bild if (bild and len(bild) <= MAX_URL_CHARS and _is_safe_public_url(bild)) else None
+        sicheres_bild = bild if (bild and len(bild) <= MAX_URL_CHARS and _ist_oeffentliche_anzeige_url(bild)) else None
         if sicheres_bild:
             _merke_bild_url(sicheres_bild)
+            _such_bild_vorwaermen(sicheres_bild)
         attribute = []
         raw_attrs = box.get("attributes")
         if isinstance(raw_attrs, list):
@@ -1186,7 +1738,7 @@ def _parse_infobox(raw_boxes: object) -> dict | None:
                     continue
                 u_str = str(u_obj.get("url") or "").strip()
                 u_lbl = redact_sensitive_text(str(u_obj.get("title") or "")).strip()[:80]
-                if u_str and len(u_str) <= MAX_URL_CHARS and _is_safe_public_url(u_str):
+                if u_str and len(u_str) <= MAX_URL_CHARS and _ist_oeffentliche_anzeige_url(u_str):
                     urls.append({"title": u_lbl or u_str, "url": u_str})
         if id_url:
             host = (urllib.parse.urlsplit(id_url).hostname or "").replace("www.", "")
@@ -1222,72 +1774,21 @@ def _parse_answers(raw_answers: object) -> list[str]:
     return antworten
 
 
-_FRAGE_PRAEFIXE_DE = re.compile(
-    r"^(?:sag\s+mir\s+|erkläre\s+mir\s+|erklaere\s+mir\s+|bitte\s+)?"
-    r"(?:"
-    r"was\s+(?:ist|sind|bedeutet|heißt|heisst|macht|bringt|passiert\s+bei)\s+(?:eigentlich\s+|denn\s+)?(?:ein|eine|einer|einen|der|die|das)?\s*|"
-    r"wer\s+(?:ist|war|sind|waren)\s+(?:eigentlich\s+|denn\s+)?|"
-    r"wie\s+(?:koche|backe|mache|bereite|baue|installiere|funktioniert|funktionieren|geht|alt\s+ist|groß\s+ist|gross\s+ist|hoch\s+ist|tief\s+ist|weit\s+ist|viel\s+kostet)\s+(?:ich\s+|man\s+)?(?:eigentlich\s+)?(?:ein|eine|einen|der|die|das)?\s*|"
-    r"wann\s+(?:kommt|kam|erscheint|erschien|startet|findet|wurde|ist)\s+(?:eigentlich\s+)?(?:der|die|das)?\s*|"
-    r"wo\s+(?:liegt|ist|befindet\s+sich|lebt|wohnt|spielt)\s+(?:eigentlich\s+)?(?:der|die|das)?\s*|"
-    r"warum\s+(?:ist|sind|hat|haben)\s+(?:der|die|das)?\s*"
-    r")",
-    re.IGNORECASE,
-)
-
-_FRAGE_PRAEFIXE_EN = re.compile(
-    r"^(?:tell\s+me\s+|explain\s+|please\s+)?"
-    r"(?:"
-    r"what\s+(?:is|are|does|means?)\s+(?:a|an|the)?\s*|"
-    r"who\s+(?:is|was|are|were)\s+(?:the)?\s*|"
-    r"how\s+(?:to\s+(?:cook|make|bake|build|install|use)|does|do|old\s+is|tall\s+is|big\s+is)\s+(?:a|an|the)?\s*|"
-    r"when\s+(?:does|did|will|is)\s+(?:the)?\s*|"
-    r"where\s+(?:is|are|does)\s+(?:the)?\s*"
-    r")",
-    re.IGNORECASE,
-)
-
-_FRAGE_SUFFIXE = re.compile(
-    r"\s+(?:"
-    r"und\s+(?:wofür|wofuer|warum|wie|wann|was|welche|welcher|welches)\b.*|"
-    r"oder\s+wie\b.*|"
-    r"(?:heraus|raus|auf\s+den\s+markt|in\s+deutschland|für\s+pc|fuer\s+pc|zubereiten|kochen|backen|machen|erklärt|erklaert|einfach\s+erklärt)\s*|"
-    r"(?:come\s+out|release\s+date|explained|recipe)\s*"
-    r")$",
-    re.IGNORECASE,
-)
-
-
 def extrahiere_wissens_begriff(query: str) -> str:
-    """Extrahiert aus natürlichsprachlichen Suchfragen den Kernbegriff für Wikipedia.
+    """Bereinigt eine Suchanfrage rein strukturell (ohne starre Wort- oder Regex-Listen).
 
-    Beispiele:
-    - „Was ist Eisen und wofür braucht man das?“ -> „Eisen“
-    - „Wie koche ich Gulasch?“ -> „Gulasch“
-    - „Wann kommt GTA 6 raus?“ -> „GTA 6“
-    - „Wer ist Elon Musk?“ -> „Elon Musk“
-    - „spacex“ -> „spacex“
+    Nimmt bei mehreren Fragezeichen den ersten Satzteil und entfernt lediglich
+    äußere Satzzeichen sowie Anführungszeichen.
     """
     roh = (query or "").strip()
     if not roh:
         return ""
-    # Satzzeichen am Rand abstreifen
     text = re.sub(r"[?!.;,]+$", "", roh).strip()
-    # Falls mehrere Teilfragen in einer Zeile stecken („Was ist Eisen? Wie koche ich Gulasch?“),
-    # nimmt das Wissens-Panel die erste klare Hauptentität.
     if "?" in text:
         erster_teil = text.split("?", 1)[0].strip()
         if len(erster_teil) >= 2:
             text = erster_teil
-
-    kandidat = _FRAGE_PRAEFIXE_DE.sub("", text).strip()
-    if kandidat == text:
-        kandidat = _FRAGE_PRAEFIXE_EN.sub("", text).strip()
-
-    kandidat = _FRAGE_SUFFIXE.sub("", kandidat).strip()
-    # Artikel am Anfang noch einmal abstreifen, falls nach dem Kürzen übrig
-    kandidat = re.sub(r"^(?:ein|eine|einen|der|die|das|dem|den|a|an|the)\s+", "", kandidat, flags=re.IGNORECASE).strip()
-    kandidat = kandidat.strip(" \"'„“”‚‘?!.,;:")
+    kandidat = re.sub(r"\s+", " ", text).strip(" \"'„“”‚‘?!.,;:")
     return kandidat if len(kandidat) >= 2 else text
 
 
@@ -1327,6 +1828,13 @@ def _wiki_wert_ende(block: str, start: int) -> int:
     return len(block)
 
 
+_INFOBOX_IGNORIEREN = frozenset({
+    "bild", "image", "logo", "foto", "photo", "bildgröße", "bildgroesse", "bildbreite",
+    "bildhöhe", "bildhoehe", "bildbeschreibung", "caption", "alt", "width", "size",
+    "wappen", "flagge", "karte", "map", "poskarte", "signatur", "unterschrift",
+})
+
+
 def _wiki_infobox_felder(wikitext: str) -> list[dict]:
     """Eckdaten aus der Infobox-Vorlage einer Wikipedia-Seite.
 
@@ -1362,7 +1870,7 @@ def _wiki_infobox_felder(wikitext: str) -> list[dict]:
     felder: list[dict] = []
     for treffer in re.finditer(r"\n\s*\|\s*([^=|{}\[\]]{2,60}?)\s*=\s*", block):
         name = _wiki_markup_sauber(treffer.group(1))
-        if not name or len(felder) >= 10:
+        if not name or name.casefold() in _INFOBOX_IGNORIEREN or len(felder) >= 10:
             continue
         wert_roh = block[treffer.end() : _wiki_wert_ende(block, treffer.end())]
         if "{{" in wert_roh:
@@ -1372,6 +1880,36 @@ def _wiki_infobox_felder(wikitext: str) -> list[dict]:
             continue
         felder.append({"label": name[:80], "value": wert})
     return felder
+
+
+_WIKI_LINK_NAMENSRAUM = re.compile(
+    r"^(?:datei|file|bild|image|kategorie|category|wikipedia|hilfe|help|"
+    r"vorlage|template|portal|diskussion|talk|spezial|special|benutzer|user|"
+    r"modul|module|mediawiki|[a-z]{2,3}):",
+    re.IGNORECASE,
+)
+
+
+def _wiki_verwandte_themen(wikitext: str, titel: str) -> list[str]:
+    """Echte verwandte Wikipedia-Artikel aus Infobox und Einleitung, ohne Erfindung."""
+    abschnitt = (wikitext or "")[:4000]
+    eigen = _wiki_normalisiere(titel)
+    gesehen: set[str] = set()
+    ergebnis: list[str] = []
+    for treffer in re.finditer(r"\[\[([^\]|#\n]+)(?:\|[^\]]*)?\]\]", abschnitt):
+        ziel = treffer.group(1).strip()
+        if not ziel or _WIKI_LINK_NAMENSRAUM.match(ziel) or len(ziel) < 3 or len(ziel) > 60:
+            continue
+        if ziel.isdigit():
+            continue
+        norm = _wiki_normalisiere(ziel)
+        if not norm or norm == eigen or norm in gesehen:
+            continue
+        gesehen.add(norm)
+        ergebnis.append(redact_sensitive_text(ziel))
+        if len(ergebnis) >= 4:
+            break
+    return ergebnis
 
 
 def _wiki_wikitext(lang: str, page_title: str) -> str:
@@ -1412,89 +1950,510 @@ def _wiki_wikitext(lang: str, page_title: str) -> str:
         return ""
 
 
+_RÖMISCHE_ZAHLEN = {
+    "i": 1, "ii": 2, "iii": 3, "iv": 4, "v": 5, "vi": 6, "vii": 7, "viii": 8,
+    "ix": 9, "x": 10, "xi": 11, "xii": 12, "xiii": 13, "xiv": 14, "xv": 15,
+    "xvi": 16, "xvii": 17, "xviii": 18, "xix": 19, "xx": 20,
+}
+
+
+def _wiki_normalisiere(text: str) -> str:
+    """Vergleichsform eines Begriffs; Schreibweise und Satzzeichen fallen weg."""
+    wert = unicodedata.normalize("NFKC", text or "").casefold()
+    wert = re.sub(r"[^\w\s]+", " ", wert, flags=re.UNICODE)
+    return re.sub(r"\s+", " ", wert).strip()
+
+
+def _wiki_tokens(text: str) -> list[str]:
+    return [t for t in _wiki_normalisiere(text).split(" ") if t]
+
+
+def _wiki_zahl(token: str) -> int | None:
+    wert = (token or "").strip().casefold()
+    if wert.isdigit():
+        return int(wert)
+    return _RÖMISCHE_ZAHLEN.get(wert)
+
+
+def _wiki_wort_passt(begriff: str, titel_wort: str) -> bool:
+    if begriff == titel_wort:
+        return True
+    b_zahl, t_zahl = _wiki_zahl(begriff), _wiki_zahl(titel_wort)
+    if b_zahl is not None and b_zahl == t_zahl:
+        return True
+    if len(begriff) >= 4 and titel_wort.startswith(begriff):
+        return True
+    if len(titel_wort) >= 4 and begriff.startswith(titel_wort):
+        return True
+    return False
+
+
+def _wiki_akronym_ende(anfang: str, titel_tokens: list[str], start: int) -> int | None:
+    """Endindex einer Wortgruppe, deren Anfangsbuchstaben das Kürzel ergeben."""
+    if not (2 <= len(anfang) <= 10) or not anfang.isalpha():
+        return None
+    gesammelt = ""
+    for i in range(start, min(len(titel_tokens), start + 8)):
+        wort = titel_tokens[i]
+        if not wort:
+            continue
+        gesammelt += wort[0]
+        if gesammelt == anfang:
+            return i + 1
+        if not anfang.startswith(gesammelt):
+            return None
+    return None
+
+
+def _wiki_klammer(text: str) -> str:
+    treffer = re.search(r"\(([^()]{1,60})\)\s*$", text or "")
+    return treffer.group(1) if treffer else ""
+
+
+def _titel_in_frage_spanne(q: list[str], start_qi: int, t: list[str]) -> int | None:
+    """Prüft, ob alle Tokens von `t` geschlossen ab `start_qi` in `q` passen; liefert Endindex."""
+    titel_hat_zahl = any(_wiki_zahl(tok) is not None for tok in t)
+
+    def _ist_gesperrte_nachbarzahl(token: str) -> bool:
+        zahl = _wiki_zahl(token)
+        if zahl is None:
+            return False
+        if len(t) <= 1:
+            return True
+        # Kleine Teil-/Versionsnummern (z. B. „GTA 6“, „PlayStation 5“) schließen
+        # den Basisartikel ohne Zahl aus; 4-stellige Jahreszahlen bleiben erlaubt.
+        return zahl < 1000
+
+    def _schritt(qi: int, ti: int) -> int | None:
+        if ti == len(t):
+            if not titel_hat_zahl:
+                if qi < len(q) and _ist_gesperrte_nachbarzahl(q[qi]):
+                    return None
+                if start_qi > 0 and _ist_gesperrte_nachbarzahl(q[start_qi - 1]):
+                    return None
+            return qi
+        if qi >= len(q):
+            return None
+        bestes_ende: int | None = None
+        kandidaten_enden: list[int | None] = []
+        if _wiki_wort_passt(q[qi], t[ti]):
+            kandidaten_enden.append(_schritt(qi + 1, ti + 1))
+        ende_t = _wiki_akronym_ende(q[qi], t, ti)
+        if ende_t is not None:
+            kandidaten_enden.append(_schritt(qi + 1, ende_t))
+        ende_q = _wiki_akronym_ende(t[ti], q, qi)
+        if ende_q is not None:
+            kandidaten_enden.append(_schritt(ende_q, ti + 1))
+        for ende in kandidaten_enden:
+            if ende is not None and (bestes_ende is None or ende > bestes_ende):
+                bestes_ende = ende
+        return bestes_ende
+
+    return _schritt(start_qi, 0)
+
+
+def _wiki_match_guete(begriff: str, titel: str) -> float:
+    """Bewertet, ob der Artikel die Anfrage (oder die geschlossene Entität einer Satzfrage) trägt."""
+    klammer = _wiki_klammer(titel)
+    if klammer:
+        q_menge = set(_wiki_tokens(begriff))
+        for wort in _wiki_tokens(klammer):
+            if wort not in q_menge and not any(_wiki_wort_passt(wort, q) for q in q_menge):
+                return 0.0
+    q = _wiki_tokens(begriff)
+    t = _wiki_tokens(titel)
+    if not q or not t:
+        return 0.0
+
+    if len(t) <= len(q) + 2:
+        def passen(qi: int, ti: int, extras: int) -> bool:
+            if qi == len(q):
+                return True
+            if ti >= len(t):
+                return False
+            if _wiki_wort_passt(q[qi], t[ti]) and passen(qi + 1, ti + 1, extras):
+                return True
+            ende = _wiki_akronym_ende(q[qi], t, ti)
+            if ende is not None and passen(qi + 1, ende, extras):
+                return True
+            return extras > 0 and passen(qi, ti + 1, extras - 1)
+
+        if passen(0, 0, 2):
+            return 0.85
+
+    # Sprachneutrale Entitätserkennung in Satzfragen (ohne gepflegte Wortlisten):
+    # „Wann kommt GTA 6?“ / „Wie koche ich Gulasch?“ -> „Grand Theft Auto VI“ / „Gulasch“.
+    if len(q) > 1:
+        if len(t) == 1 and _wiki_zahl(t[0]) is not None:
+            return 0.0
+        roh_tokens = re.findall(r"\w+", unicodedata.normalize("NFKC", begriff or ""), flags=re.UNICODE)
+        gross_tokens = {
+            _wiki_normalisiere(rt)
+            for rt in roh_tokens
+            if len(rt) >= 2 and rt.isupper() and any(ch.isalpha() for ch in rt)
+        }
+        bester_wert = 0.0
+        for start_qi in range(len(q)):
+            if len(t) == 1:
+                ist_gross = q[start_qi] in gross_tokens
+                if len(t[0]) < 4 and not ist_gross:
+                    continue
+                if len(q) >= 3 and start_qi == 0 and len(t[0]) <= 5 and not ist_gross:
+                    continue
+            ende_qi = _titel_in_frage_spanne(q, start_qi, t)
+            if ende_qi is not None:
+                span_len = ende_qi - start_qi
+                abdeckung = span_len / len(q)
+                if len(t) >= 2 or span_len >= 2:
+                    wert = 0.78 + min(0.06, 0.06 * abdeckung)
+                else:
+                    wert = 0.75 + min(0.025, len(t[0]) / 300.0)
+                if wert > bester_wert:
+                    bester_wert = wert
+        return bester_wert
+
+    return 0.0
+
+
+def _wiki_titel_passt(begriff: str, titel: str) -> bool:
+    """Jedes Wort der Anfrage (oder die geschlossene Entität innerhalb einer Satzfrage) trägt den Titel."""
+    return _wiki_match_guete(begriff, titel) > 0.0
+
+
+def _wiki_relevanz(begriff: str, titel: str, beschreibung: str = "", weiterleitung_von: str = "") -> float:
+    """Wie sicher der Artikel zur Anfrage gehört: 0 bis 1, Schwelle `_WIKI_RELEVANZ_MIN`."""
+    b = _wiki_normalisiere(begriff)
+    t = _wiki_normalisiere(titel)
+    if not b or not t:
+        return 0.0
+    if b == t:
+        return 1.0
+    if weiterleitung_von and _wiki_normalisiere(weiterleitung_von) == b:
+        return 0.95
+    basis = _wiki_match_guete(begriff, titel)
+    if weiterleitung_von and len(_wiki_tokens(weiterleitung_von)) >= 2:
+        klammer = _wiki_klammer(titel)
+        klammer_ok = True
+        if klammer:
+            q_menge = set(_wiki_tokens(begriff))
+            klammer_ok = all(
+                wort in q_menge or any(_wiki_wort_passt(wort, q_tok) for q_tok in q_menge)
+                for wort in _wiki_tokens(klammer)
+            )
+        if klammer_ok:
+            basis = max(basis, _wiki_match_guete(begriff, weiterleitung_von))
+    if basis <= 0.0:
+        return 0.0
+    wert = basis
+    besch = _wiki_normalisiere(beschreibung)
+    if besch:
+        b_tokens = _wiki_tokens(begriff)
+        besch_tokens = set(_wiki_tokens(beschreibung))
+        if b in besch or (b_tokens and all(tok in besch_tokens for tok in b_tokens)):
+            wert += 0.08
+    return min(wert, 0.92)
+
+
+def _wiki_pages(daten: object) -> list[dict]:
+    if not isinstance(daten, dict):
+        return []
+    query = daten.get("query")
+    pages = query.get("pages") if isinstance(query, dict) else None
+    if isinstance(pages, list):
+        return [p for p in pages if isinstance(p, dict)]
+    if isinstance(pages, dict):
+        return [p for p in pages.values() if isinstance(p, dict)]
+    return []
+
+
+def _wiki_titel_pruefen(lang: str, begriff: str) -> tuple[str, bool, str] | None:
+    """Direkter Titeltreffer samt Weiterleitung; `None`, wenn es die Seite nicht gibt."""
+    antwort = _http_client().get(
+        f"https://{lang}.wikipedia.org/w/api.php",
+        params={
+            "action": "query",
+            "titles": begriff,
+            "redirects": "1",
+            "prop": "pageprops",
+            "ppprop": "disambiguation",
+            "format": "json",
+            "formatversion": "2",
+        },
+        headers=_WIKI_HEADERS,
+    )
+    if antwort.status_code != 200:
+        return None
+    daten = antwort.json()
+    pages = _wiki_pages(daten)
+    if not pages:
+        return None
+    seite = pages[0]
+    if seite.get("missing"):
+        return None
+    titel = str(seite.get("title") or "").strip()
+    if not titel:
+        return None
+    props = seite.get("pageprops") if isinstance(seite.get("pageprops"), dict) else {}
+    weiterleitung = ""
+    query = daten.get("query") if isinstance(daten, dict) else None
+    redirects = query.get("redirects") if isinstance(query, dict) else None
+    ziel = _wiki_normalisiere(begriff)
+    for eintrag in redirects if isinstance(redirects, list) else []:
+        if not isinstance(eintrag, dict):
+            continue
+        von = str(eintrag.get("from") or "").strip()
+        if von and _wiki_normalisiere(von) == ziel:
+            weiterleitung = von
+            break
+    return titel, "disambiguation" in props, weiterleitung
+
+
+def _wiki_spannen_pruefen(lang: str, begriff: str) -> list[dict]:
+    """Prüft zusammenhängende Mehrwort-Spannen einer längeren Anfrage per Batch-Request."""
+    worte = [
+        t.strip("?!.,;:\"„“”‚‘()[]")
+        for t in (begriff or "").split()
+    ]
+    worte = [w for w in worte if w]
+    if len(worte) < 3:
+        return []
+    spannen: list[str] = []
+    gesehen: set[str] = set()
+    max_len = min(len(worte) - 1, 5)
+    for laenge in range(max_len, 1, -1):
+        for i in range(len(worte) - laenge + 1):
+            span = " ".join(worte[i : i + laenge])
+            key = span.casefold()
+            if key not in gesehen:
+                gesehen.add(key)
+                spannen.append(span)
+                if len(spannen) >= 25:
+                    break
+        if len(spannen) >= 25:
+            break
+    if not spannen:
+        return []
+
+    antwort = _http_client().get(
+        f"https://{lang}.wikipedia.org/w/api.php",
+        params={
+            "action": "query",
+            "titles": "|".join(spannen),
+            "redirects": "1",
+            "prop": "pageprops|description",
+            "ppprop": "disambiguation",
+            "format": "json",
+            "formatversion": "2",
+        },
+        headers=_WIKI_HEADERS,
+    )
+    if antwort.status_code != 200:
+        return []
+    daten = antwort.json()
+    query = daten.get("query") if isinstance(daten, dict) else None
+    norm_map = {
+        str(e.get("from")): str(e.get("to"))
+        for e in (query.get("normalized") if isinstance(query, dict) else []) or []
+        if isinstance(e, dict) and e.get("from") and e.get("to")
+    }
+    redir_map = {
+        str(e.get("from")): str(e.get("to"))
+        for e in (query.get("redirects") if isinstance(query, dict) else []) or []
+        if isinstance(e, dict) and e.get("from") and e.get("to")
+    }
+    weiterleitungen_zu: dict[str, list[str]] = {}
+    for span in spannen:
+        cur = norm_map.get(span, span)
+        hat_redirect = False
+        for _ in range(4):
+            if cur in redir_map:
+                cur = redir_map[cur]
+                hat_redirect = True
+            else:
+                break
+        if hat_redirect:
+            weiterleitungen_zu.setdefault(cur, []).append(span)
+
+    treffer: list[dict] = []
+    for seite in _wiki_pages(daten):
+        if seite.get("missing"):
+            continue
+        titel = str(seite.get("title") or "").strip()
+        if not titel:
+            continue
+        props = seite.get("pageprops") if isinstance(seite.get("pageprops"), dict) else {}
+        if "disambiguation" in props:
+            continue
+        treffer.append(
+            {
+                "titel": titel,
+                "beschreibung": str(seite.get("description") or "").strip(),
+                "weiterleitungen": weiterleitungen_zu.get(titel, []),
+            }
+        )
+    return treffer
+
+
+def _wiki_kandidaten(lang: str, begriff: str) -> list[dict]:
+    antwort = _http_client().get(
+        f"https://{lang}.wikipedia.org/w/api.php",
+        params={
+            "action": "query",
+            "generator": "search",
+            "gsrsearch": begriff,
+            "gsrlimit": _WIKI_KANDIDATEN_MAX,
+            "gsrnamespace": 0,
+            "prop": "pageprops|description",
+            "ppprop": "disambiguation",
+            "format": "json",
+            "formatversion": "2",
+        },
+        headers=_WIKI_HEADERS,
+    )
+    if antwort.status_code != 200:
+        return []
+    ergebnis: list[dict] = []
+    for seite in _wiki_pages(antwort.json()):
+        titel = str(seite.get("title") or "").strip()
+        if not titel:
+            continue
+        props = seite.get("pageprops") if isinstance(seite.get("pageprops"), dict) else {}
+        ergebnis.append(
+            {
+                "titel": titel,
+                "beschreibung": str(seite.get("description") or "").strip(),
+                "begriffsklaerung": "disambiguation" in props,
+            }
+        )
+    return ergebnis
+
+
+def _wiki_ziel_titel(lang: str, begriff: str) -> tuple[str, str] | None:
+    """Der Artikel, der die Anfrage trägt — oder `None`, statt einen fremden zu zeigen."""
+    direkt = _wiki_titel_pruefen(lang, begriff)
+    if direkt is not None:
+        titel, begriffsklaerung, weiterleitung = direkt
+        if begriffsklaerung:
+            return None
+        if _wiki_relevanz(begriff, titel, "", weiterleitung) >= _WIKI_RELEVANZ_MIN:
+            return titel, weiterleitung
+    bester: tuple[float, str, str] | None = None
+    for eintrag in _wiki_spannen_pruefen(lang, begriff):
+        titel = eintrag["titel"]
+        beschreibung = eintrag["beschreibung"]
+        for wl in ("", *eintrag["weiterleitungen"]):
+            wert = _wiki_relevanz(begriff, titel, beschreibung, wl)
+            if wert >= _WIKI_RELEVANZ_MIN and (bester is None or wert > bester[0]):
+                bester = (wert, titel, wl)
+    if bester is not None:
+        return bester[1], bester[2]
+    bester_kandidat: tuple[float, str] | None = None
+    for kandidat in _wiki_kandidaten(lang, begriff):
+        if kandidat["begriffsklaerung"]:
+            continue
+        wert = _wiki_relevanz(begriff, kandidat["titel"], kandidat["beschreibung"])
+        if wert >= _WIKI_RELEVANZ_MIN and (bester_kandidat is None or wert > bester_kandidat[0]):
+            bester_kandidat = (wert, kandidat["titel"])
+    return (bester_kandidat[1], "") if bester_kandidat else None
+
+
+def _infobox_ist_teilbegriff(begriff: str, titel: str) -> bool:
+    """Eine Infobox, deren Titel nur ein Teil der Anfrage ist, gehört zu etwas anderem."""
+    anfrage = set(_wiki_tokens(begriff))
+    eintrag = set(_wiki_tokens(titel))
+    return bool(eintrag) and eintrag < anfrage
+
+
+def _wissen_cache_holen(schluessel: tuple[str, str]) -> tuple[bool, dict | None]:
+    with _wissen_lock:
+        eintrag = _wissen_cache.get(schluessel)
+        if eintrag and eintrag[0] > time.monotonic():
+            return True, eintrag[1]
+    return False, None
+
+
+def _wissen_cache_legen(schluessel: tuple[str, str], wert: dict | None) -> None:
+    ttl = _WIKI_CACHE_TTL if wert is not None else _WIKI_CACHE_TTL_OHNE
+    with _wissen_lock:
+        _wissen_cache.pop(schluessel, None)
+        if len(_wissen_cache) >= _WIKI_CACHE_MAX:
+            _wissen_cache.pop(next(iter(_wissen_cache)), None)
+        _wissen_cache[schluessel] = (time.monotonic() + ttl, wert)
+
+
 def wikipedia_wissen(query: str, sprache: str = "de") -> dict | None:
-    """Holt eine kompakte Wikipedia-Zusammenfassung über das Backend, falls keine SearXNG-Infobox vorlag."""
+    """Holt eine kompakte Wikipedia-Zusammenfassung, aber nur bei belegter Zuordnung."""
     q_roh = (query or "").strip()
-    if not q_roh or len(q_roh) > 200:
+    if not q_roh or len(q_roh) > MAX_QUERY_CHARS:
         return None
     q = extrahiere_wissens_begriff(q_roh)[:120]
     if not q:
         return None
     lang = sprache if sprache in ("de", "en", "fr", "es", "it", "nl", "pl", "pt") else "de"
+    schluessel = (lang, _wiki_normalisiere(q))
+    getroffen, gemerkt = _wissen_cache_holen(schluessel)
+    if getroffen:
+        return gemerkt
     try:
-        # 1. Suche den besten Wikipedia-Artikeltitel (erst mit Kernbegriff, sonst mit Originalfrage)
-        page_title = ""
-        for suchbegriff in ([q, q_roh[:120]] if q != q_roh[:120] else [q]):
-            search_resp = _http_client().get(
-                f"https://{lang}.wikipedia.org/w/api.php",
-                params={
-                    "action": "query",
-                    "list": "search",
-                    "srsearch": suchbegriff,
-                    "srlimit": 1,
-                    "format": "json",
-                },
-                headers={
-                    "User-Agent": "MauntingSearch/1.0 (https://mauntingstudios.com; privacy-proxy)",
-                    "Accept": "application/json",
-                },
-            )
-            if search_resp.status_code != 200:
-                continue
-            s_data = search_resp.json()
-            search_hits = s_data.get("query", {}).get("search", []) if isinstance(s_data, dict) else []
-            if search_hits and isinstance(search_hits[0], dict):
-                page_title = str(search_hits[0].get("title") or "").strip()
-                if page_title:
-                    break
-        if not page_title:
+        ziel = _wiki_ziel_titel(lang, q)
+        if ziel is None:
+            _wissen_cache_legen(schluessel, None)
             return None
+        page_title, weiterleitung = ziel
 
-        # 2. Lade REST-Summary zu diesem Titel
         encoded_title = urllib.parse.quote(page_title.replace(" ", "_"), safe="")
-        sum_resp = _http_client().get(
-            f"https://{lang}.wikipedia.org/api/rest_v1/page/summary/{encoded_title}",
-            headers={
-                "User-Agent": "MauntingSearch/1.0 (https://mauntingstudios.com; privacy-proxy)",
-                "Accept": "application/json",
-            },
-        )
-        if sum_resp.status_code != 200:
-            return None
-        w = sum_resp.json()
-        if not isinstance(w, dict):
-            return None
-        titel = redact_sensitive_text(str(w.get("title") or page_title)).strip()[:MAX_TITLE_CHARS]
-        untertitel = redact_sensitive_text(str(w.get("description") or "")).strip()[:200]
-        inhalt = redact_sensitive_text(str(w.get("extract") or "")).strip()[:1200]
-        if not inhalt:
-            return None
-        page_url = (
-            str(w.get("content_urls", {}).get("desktop", {}).get("page") or "")
-            if isinstance(w.get("content_urls"), dict)
-            else ""
-        )
-        if not page_url or not _is_safe_public_url(page_url):
-            page_url = f"https://{lang}.wikipedia.org/wiki/{encoded_title}"
-        thumb = w.get("thumbnail")
-        bild = str(thumb.get("source") or "").strip() if isinstance(thumb, dict) else ""
-        sicheres_bild = bild if (bild and len(bild) <= MAX_URL_CHARS and _is_safe_public_url(bild)) else None
-        if sicheres_bild:
-            _merke_bild_url(sicheres_bild)
-        wikitext = _wiki_wikitext(lang, page_title)
-        attribute = []
-        if untertitel:
-            label = "Beschreibung" if lang == "de" else "Description"
-            attribute.append({"label": label, "value": untertitel})
-        attribute.extend(_wiki_infobox_felder(wikitext))
-        return {
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
+            sum_fut = executor.submit(
+                _http_client().get,
+                f"https://{lang}.wikipedia.org/api/rest_v1/page/summary/{encoded_title}",
+                headers=_WIKI_HEADERS,
+            )
+            wt_fut = executor.submit(_wiki_wikitext, lang, page_title)
+            sum_resp = sum_fut.result()
+            if sum_resp.status_code != 200:
+                return None
+            w = sum_resp.json()
+            if not isinstance(w, dict):
+                return None
+            titel = redact_sensitive_text(str(w.get("title") or page_title)).strip()[:MAX_TITLE_CHARS]
+            untertitel = redact_sensitive_text(str(w.get("description") or "")).strip()[:200]
+            inhalt = redact_sensitive_text(str(w.get("extract") or "")).strip()[:1200]
+            if not inhalt:
+                return None
+            # Die Zusammenfassung kann einen anderen Artikel nennen als die Suche.
+            if str(w.get("type") or "") == "disambiguation":
+                _wissen_cache_legen(schluessel, None)
+                return None
+            if _wiki_relevanz(q, titel, untertitel, weiterleitung) < _WIKI_RELEVANZ_MIN:
+                _wissen_cache_legen(schluessel, None)
+                return None
+            page_url = (
+                str(w.get("content_urls", {}).get("desktop", {}).get("page") or "")
+                if isinstance(w.get("content_urls"), dict)
+                else ""
+            )
+            if not page_url or not _is_safe_public_url(page_url):
+                page_url = f"https://{lang}.wikipedia.org/wiki/{encoded_title}"
+            thumb = w.get("thumbnail")
+            bild = str(thumb.get("source") or "").strip() if isinstance(thumb, dict) else ""
+            sicheres_bild = bild if (bild and len(bild) <= MAX_URL_CHARS and _is_safe_public_url(bild)) else None
+            if sicheres_bild:
+                _merke_bild_url(sicheres_bild)
+                _such_bild_vorwaermen(sicheres_bild)
+            wikitext = wt_fut.result()
+        attribute = _wiki_infobox_felder(wikitext)
+        verwandte = _wiki_verwandte_themen(wikitext, titel)
+        ergebnis = {
             "titel": titel,
             "untertitel": untertitel,
             "inhalt": inhalt,
             **({"bild": sicheres_bild} if sicheres_bild else {}),
             "attribute": attribute,
             "urls": [{"title": "Wikipedia", "url": page_url}],
+            **({"verwandte": verwandte} if verwandte else {}),
         }
+        _wissen_cache_legen(schluessel, ergebnis)
+        return ergebnis
     except Exception as exc:
         logger.debug("Wikipedia-Wissensabruf fehlgeschlagen: %s", type(exc).__name__)
         return None
@@ -1512,7 +2471,7 @@ def searxng_autocomplete(query: str, sprache: str = "de", s_url: str | None = No
         resp = _http_client().get(
             f"{target_url.rstrip('/')}/autocompleter",
             params={"q": q, "language": sprache},
-            headers={"Accept": "application/json"},
+            headers=_SEARXNG_HEADERS,
         )
         if resp.status_code == 200:
             data = resp.json()
@@ -1528,54 +2487,218 @@ def searxng_autocomplete(query: str, sprache: str = "de", s_url: str | None = No
     return []
 
 
+def _bildmass(wert: object) -> int | None:
+    """Eine Pixelangabe, die als Platzhalter taugt; alles andere fällt weg."""
+    if isinstance(wert, bool):
+        return None
+    try:
+        zahl = int(wert)
+    except (TypeError, ValueError):
+        return None
+    return zahl if 1 <= zahl <= 20000 else None
+
+
+def _bild_felder_brave(entry: dict) -> dict:
+    """Vorschau, Original, Auflösung und Quelle aus einem Brave-Treffer."""
+    felder: dict = {}
+    thumb = entry.get("thumbnail")
+    props = entry.get("properties")
+    vorschau = ""
+    breite = hoehe = None
+    if isinstance(thumb, dict):
+        vorschau = str(thumb.get("src") or "").strip()
+        breite = _bildmass(thumb.get("width"))
+        hoehe = _bildmass(thumb.get("height"))
+    elif isinstance(thumb, str):
+        vorschau = thumb.strip()
+    original = str(props.get("url") or "").strip() if isinstance(props, dict) else ""
+    if not vorschau:
+        vorschau = original
+    if vorschau and len(vorschau) <= MAX_URL_CHARS and _ist_oeffentliche_anzeige_url(vorschau):
+        felder["bild"] = vorschau
+        _merke_bild_url(vorschau)
+    if original and len(original) <= MAX_URL_CHARS and _ist_oeffentliche_anzeige_url(original):
+        felder["bildOriginal"] = original
+    if breite and hoehe:
+        felder["bildBreite"] = breite
+        felder["bildHoehe"] = hoehe
+    meta = entry.get("meta_url")
+    if isinstance(meta, dict):
+        host = str(meta.get("hostname") or "").strip()
+        if host:
+            felder["quelle"] = host[:MAX_QUERY_CHARS]
+    return felder
+
+
+def _bild_felder_searxng(entry: dict) -> dict:
+    """Dieselben Felder aus einem SearXNG-Bildtreffer."""
+    felder: dict = {}
+    vorschau = str(entry.get("thumbnail_src") or entry.get("thumbnail") or entry.get("img_src") or "").strip()
+    original = str(entry.get("img_src") or "").strip()
+    if vorschau and len(vorschau) <= MAX_URL_CHARS and _ist_oeffentliche_anzeige_url(vorschau):
+        felder["bild"] = vorschau
+        _merke_bild_url(vorschau)
+    if original and len(original) <= MAX_URL_CHARS and _ist_oeffentliche_anzeige_url(original):
+        felder["bildOriginal"] = original
+    treffer = re.match(r"^(\d{1,5})\s*[x×]\s*(\d{1,5})$", str(entry.get("resolution") or "").strip())
+    if treffer:
+        breite, hoehe = int(treffer.group(1)), int(treffer.group(2))
+        if _bildmass(breite) and _bildmass(hoehe):
+            felder["bildBreite"] = breite
+            felder["bildHoehe"] = hoehe
+    quelle = str(entry.get("source") or "").strip()
+    if quelle:
+        felder["quelle"] = quelle[:MAX_QUERY_CHARS]
+    return felder
+
+
+_BRAVE_REGION_MAP: dict[str, tuple[str | None, str]] = {
+    "de": ("DE", "de"),
+    "at": ("AT", "de"),
+    "ch": ("CH", "de"),
+    "en": ("US", "en"),
+    "us": ("US", "en"),
+    "gb": ("GB", "en"),
+    "uk": ("GB", "en"),
+    "fr": ("FR", "fr"),
+    "es": ("ES", "es"),
+    "it": ("IT", "it"),
+    "nl": ("NL", "nl"),
+    "pt": ("PT", "pt"),
+    "pl": ("PL", "pl"),
+}
+
+
+def _brave_region_params(sprache: str | None) -> tuple[str | None, str | None]:
+    """Löst Pontis-Regions-/Sprachcodes sauber in Brave `(country, search_lang)` auf."""
+    roh = (sprache or "").strip()
+    if not roh:
+        return None, None
+    if "-" in roh:
+        lang_teil, land_teil = roh.split("-", 1)
+        lang_sauber = lang_teil[:2].lower()
+        land_sauber = land_teil[:2].upper()
+        if re.fullmatch(r"[a-z]{2}", lang_sauber) and re.fullmatch(r"[A-Z]{2}", land_sauber):
+            return land_sauber, lang_sauber
+    schluessel = roh[:2].lower()
+    if schluessel in _BRAVE_REGION_MAP:
+        return _BRAVE_REGION_MAP[schluessel]
+    if re.fullmatch(r"[a-z]{2}", schluessel):
+        return None, schluessel
+    return None, None
+
+
+def _brave_infobox_parsen(raw_boxes: object) -> dict | None:
+    """Wandelt Braves `infobox.results` in das einheitliche Infobox-Format."""
+    if not isinstance(raw_boxes, list):
+        return None
+    for box in raw_boxes:
+        if not isinstance(box, dict):
+            continue
+        titel = redact_sensitive_text(str(box.get("title") or box.get("label") or "")).strip()[:MAX_TITLE_CHARS]
+        inhalt = redact_sensitive_text(
+            str(box.get("long_desc") or box.get("description") or "")
+        ).strip()[:1200]
+        if not titel or not inhalt:
+            continue
+        thumb = box.get("thumbnail")
+        bild = str(thumb.get("src") or "").strip() if isinstance(thumb, dict) else ""
+        sicheres_bild = bild if (bild and len(bild) <= MAX_URL_CHARS and _ist_oeffentliche_anzeige_url(bild)) else None
+        if sicheres_bild:
+            _merke_bild_url(sicheres_bild)
+            _such_bild_vorwaermen(sicheres_bild)
+        attribute: list[dict[str, str]] = []
+        raw_attrs = box.get("attributes")
+        if isinstance(raw_attrs, list):
+            for attr in raw_attrs[:10]:
+                if isinstance(attr, dict):
+                    lbl = redact_sensitive_text(str(attr.get("label") or "")).strip()[:80]
+                    val = redact_sensitive_text(str(attr.get("value") or "")).strip()[:200]
+                    if lbl and val:
+                        attribute.append({"label": lbl, "value": val})
+                elif isinstance(attr, list) and len(attr) >= 2:
+                    lbl = redact_sensitive_text(str(attr[0] or "")).strip()[:80]
+                    val = redact_sensitive_text(str(attr[1] or "")).strip()[:200]
+                    if lbl and val:
+                        attribute.append({"label": lbl, "value": val})
+        urls: list[dict[str, str]] = []
+        for u_feld, u_name in (("website_url", "Website"), ("url", "Quelle")):
+            u_str = str(box.get(u_feld) or "").strip()
+            if u_str and len(u_str) <= MAX_URL_CHARS and _ist_oeffentliche_anzeige_url(u_str):
+                if not any(u["url"] == u_str for u in urls):
+                    urls.append({"title": u_name, "url": u_str})
+        return {
+            "titel": titel,
+            "inhalt": inhalt,
+            **({"bild": sicheres_bild} if sicheres_bild else {}),
+            "attribute": attribute,
+            "urls": urls,
+        }
+    return None
+
+
+_BRAVE_FRESHNESS: dict[str, str] = {
+    "day": "pd",
+    "week": "pw",
+    "month": "pm",
+    "year": "py",
+}
+
+
 def _brave_kategorie_treffer(
     query: str,
     *,
     key: str,
-    limit: int = 10,
+    limit: int | None = None,
+    seite: int = 1,
     sicher: bool = False,
     sprache: str | None = None,
     kategorie: str | None = None,
+    zeitraum: str | None = None,
+    korrekturen_out: list[str] | None = None,
+    antworten_out: list[str] | None = None,
+    infobox_out: list[dict] | None = None,
 ) -> list[dict]:
-    """Fragt die offizielle Brave Search API (Web, Bilder, Videos, News) ab."""
+    """Fragt die offizielle Brave Search API (Web, Bilder, Videos, News) mit voller Seitenkapazität ab."""
     kat = (kategorie or "general").lower()
+    brave_count = 20 if limit is None else max(1, min(limit, 20))
     if kat == "images":
         endpunkt = _BRAVE_IMAGES_ENDPOINT
-        params: dict[str, str | int] = {
-            "q": query,
-            "count": max(1, min(limit, 20)),
-            "safesearch": "strict" if sicher else "off",
-        }
     elif kat == "videos":
         endpunkt = _BRAVE_VIDEOS_ENDPOINT
-        params = {
-            "q": query,
-            "count": max(1, min(limit, 20)),
-            "safesearch": "strict" if sicher else "off",
-        }
     elif kat == "news":
         endpunkt = _BRAVE_NEWS_ENDPOINT
-        params = {
-            "q": query,
-            "count": max(1, min(limit, 20)),
-            "safesearch": "strict" if sicher else "off",
-        }
     else:
         endpunkt = _ENDPOINT
-        params = {"q": query, "count": max(1, min(limit, 20))}
-        if sicher:
-            params["safesearch"] = "strict"
-    if sprache and endpunkt != _ENDPOINT:
-        params["search_lang"] = sprache[:2].lower()
 
-    resp = _http_client().get(
-        endpunkt,
-        params=params,
-        headers={
-            "Accept": "application/json",
-            "X-Subscription-Token": key,
-        },
-    )
+    params: dict[str, str | int] = {
+        "q": query,
+        "count": brave_count,
+        "safesearch": "strict" if sicher else "off",
+    }
+    if seite > 1:
+        params["offset"] = min(seite - 1, 9)
+    if zeitraum:
+        mapped_freshness = _BRAVE_FRESHNESS.get(zeitraum)
+        if mapped_freshness:
+            params["freshness"] = mapped_freshness
+    country, search_lang = _brave_region_params(sprache)
+    if search_lang:
+        params["search_lang"] = search_lang
+    if country and kat in ("general", "web", "news"):
+        params["country"] = country
+    if endpunkt == _ENDPOINT:
+        params["extra_snippets"] = "true"
+
+    with measure("web_search", "provider_request"):
+        resp = _http_client().get(
+            endpunkt,
+            params=params,
+            headers={
+                "Accept": "application/json",
+                "X-Subscription-Token": key,
+            },
+        )
     if resp.status_code in {401, 403}:
         raise WebSearchUnavailable("AI_WEB_SEARCH_AUTH_FAILED")
     if resp.status_code == 429:
@@ -1587,6 +2710,32 @@ def _brave_kategorie_treffer(
     if not isinstance(payload, dict):
         return []
 
+    if korrekturen_out is not None:
+        q_meta = payload.get("query")
+        if isinstance(q_meta, dict):
+            altered = redact_sensitive_text(str(q_meta.get("altered") or "")).strip()[:MAX_QUERY_CHARS]
+            if altered and altered.lower() != query.strip().lower() and altered not in korrekturen_out:
+                korrekturen_out.append(altered)
+
+    if antworten_out is not None and endpunkt == _ENDPOINT:
+        faq_obj = payload.get("faq")
+        faq_entries = faq_obj.get("results") if isinstance(faq_obj, dict) else None
+        for f_entry in faq_entries if isinstance(faq_entries, list) else []:
+            if len(antworten_out) >= 4 or not isinstance(f_entry, dict):
+                continue
+            frage = redact_sensitive_text(str(f_entry.get("question") or "")).strip()
+            antw = redact_sensitive_text(str(f_entry.get("answer") or "")).strip()
+            text = f"{frage}: {antw}" if (frage and antw) else (antw or frage)
+            if text and text[:600] not in antworten_out:
+                antworten_out.append(text[:600])
+
+    if infobox_out is not None and endpunkt == _ENDPOINT and not infobox_out:
+        ib_obj = payload.get("infobox")
+        ib_entries = ib_obj.get("results") if isinstance(ib_obj, dict) else None
+        parsed_ib = _brave_infobox_parsen(ib_entries)
+        if parsed_ib is not None:
+            infobox_out.append(parsed_ib)
+
     if kat in ("images", "videos", "news"):
         entries = payload.get("results")
     else:
@@ -1594,119 +2743,73 @@ def _brave_kategorie_treffer(
         entries = web.get("results") if isinstance(web, dict) else payload.get("results")
 
     hits: list[dict] = []
-    for entry in entries if isinstance(entries, list) else []:
-        if len(hits) >= limit or not isinstance(entry, dict):
-            continue
-        url = str(entry.get("url") or entry.get("page_url") or "").strip()
-        if not url or len(url) > MAX_URL_CHARS or not _is_safe_public_url(url):
-            continue
-        title = redact_sensitive_text(str(entry.get("title") or ""))[:MAX_TITLE_CHARS]
-        snippet = redact_sensitive_text(
-            str(entry.get("description") or entry.get("snippet") or "")
-        )[:MAX_SNIPPET_CHARS]
+    gesehen_urls: set[str] = set()
+
+    def _uebernimm_entry(entry: dict, *, ist_diskussion: bool = False) -> None:
+        if limit is not None and len(hits) >= limit:
+            return
+        daten = entry.get("data") if (ist_diskussion and isinstance(entry.get("data"), dict)) else entry
+        if not isinstance(daten, dict):
+            return
+        url = str(daten.get("url") or daten.get("page_url") or "").strip()
+        if not url or len(url) > MAX_URL_CHARS or not _ist_oeffentliche_anzeige_url(url):
+            return
+        norm_u = _normalisiere_url(url)
+        if norm_u in gesehen_urls:
+            return
+        gesehen_urls.add(norm_u)
+
+        title = redact_sensitive_text(str(daten.get("title") or "")).strip()[:MAX_TITLE_CHARS]
+        teile: list[str] = []
+        basis_snip = redact_sensitive_text(
+            str(daten.get("description") or daten.get("snippet") or "")
+        ).strip()
+        if basis_snip:
+            teile.append(basis_snip)
+        raw_extra = daten.get("extra_snippets") if isinstance(daten.get("extra_snippets"), list) else []
+        for ex in raw_extra:
+            ex_txt = redact_sensitive_text(str(ex or "")).strip()
+            if ex_txt and ex_txt not in teile:
+                teile.append(ex_txt)
+        snippet = " ".join(teile)[:MAX_SNIPPET_CHARS]
         hit: dict = {"title": title, "url": url, "snippet": snippet}
 
-        # Vorschaubild extrahieren und im Medien-Proxy freigeben
-        img_url = ""
-        props = entry.get("properties")
-        thumb = entry.get("thumbnail")
-        if isinstance(props, dict) and props.get("url"):
-            img_url = str(props.get("url") or "").strip()
-        elif isinstance(thumb, dict) and thumb.get("src"):
-            img_url = str(thumb.get("src") or "").strip()
-        elif isinstance(entry.get("thumbnail"), str):
-            img_url = str(entry.get("thumbnail") or "").strip()
-        if img_url and len(img_url) <= MAX_URL_CHARS and _is_safe_public_url(img_url):
-            hit["bild"] = img_url
-            _merke_bild_url(img_url)
+        if kat == "images":
+            hit.update(_bild_felder_brave(daten))
+        else:
+            img_url = ""
+            props = daten.get("properties")
+            thumb = daten.get("thumbnail")
+            if isinstance(props, dict) and props.get("url"):
+                img_url = str(props.get("url") or "").strip()
+            elif isinstance(thumb, dict) and thumb.get("src"):
+                img_url = str(thumb.get("src") or "").strip()
+            elif isinstance(daten.get("thumbnail"), str):
+                img_url = str(daten.get("thumbnail") or "").strip()
+            if img_url and len(img_url) <= MAX_URL_CHARS and _ist_oeffentliche_anzeige_url(img_url):
+                hit["bild"] = img_url
+                _merke_bild_url(img_url)
 
-        pub = _zeitpunkt(entry.get("page_age") or entry.get("age"))
+        pub = _zeitpunkt(daten.get("page_age") or daten.get("age"))
         if pub:
             hit["published"] = pub
+        if ist_diskussion:
+            forum = redact_sensitive_text(str(daten.get("forum_name") or "")).strip()
+            if forum:
+                hit["quelle"] = forum[:MAX_QUERY_CHARS]
         hits.append(hit)
-    return hits
 
+    for entry in entries if isinstance(entries, list) else []:
+        if isinstance(entry, dict):
+            _uebernimm_entry(entry, ist_diskussion=False)
 
-def _google_cse_treffer(
-    query: str,
-    *,
-    api_key_val: str,
-    cx_val: str,
-    limit: int = 10,
-    seite: int = 1,
-    sicher: bool = False,
-    sprache: str | None = None,
-    kategorie: str | None = None,
-) -> list[dict]:
-    """Fragt die offizielle Google Programmable Search Engine (CSE JSON API) ab."""
-    kat = (kategorie or "general").lower()
-    if kat in ("videos", "news"):
-        # Google CSE unterstützt Web und Image Search direkt
-        return []
-    start_index = max(1, min(((seite - 1) * 10) + 1, 91))
-    params: dict[str, str | int] = {
-        "key": api_key_val,
-        "cx": cx_val,
-        "q": query,
-        "num": max(1, min(limit, 10)),
-        "start": start_index,
-        "safe": "active" if sicher else "off",
-    }
-    if sprache:
-        params["lr"] = f"lang_{sprache[:2].lower()}"
-    if kat == "images":
-        params["searchType"] = "image"
+    if endpunkt == _ENDPOINT:
+        disc_obj = payload.get("discussions")
+        disc_entries = disc_obj.get("results") if isinstance(disc_obj, dict) else None
+        for d_entry in disc_entries if isinstance(disc_entries, list) else []:
+            if isinstance(d_entry, dict):
+                _uebernimm_entry(d_entry, ist_diskussion=True)
 
-    try:
-        resp = _http_client().get(
-            _GOOGLE_CSE_ENDPOINT,
-            params=params,
-            headers={"Accept": "application/json"},
-        )
-        if resp.status_code != 200:
-            return []
-        payload = resp.json()
-    except Exception as exc:
-        logger.debug("Google CSE nicht erreichbar error=%s", type(exc).__name__)
-        return []
-
-    items = payload.get("items") if isinstance(payload, dict) else None
-    hits: list[dict] = []
-    for item in items if isinstance(items, list) else []:
-        if len(hits) >= limit or not isinstance(item, dict):
-            continue
-        if kat == "images":
-            img_info = item.get("image") if isinstance(item.get("image"), dict) else {}
-            page_url = str(img_info.get("contextLink") or item.get("link") or "").strip()
-            img_src = str(item.get("link") or img_info.get("thumbnailLink") or "").strip()
-            if not page_url or len(page_url) > MAX_URL_CHARS or not _is_safe_public_url(page_url):
-                continue
-            hit: dict = {
-                "title": redact_sensitive_text(str(item.get("title") or ""))[:MAX_TITLE_CHARS],
-                "url": page_url,
-                "snippet": redact_sensitive_text(str(item.get("snippet") or ""))[:MAX_SNIPPET_CHARS],
-            }
-            if img_src and len(img_src) <= MAX_URL_CHARS and _is_safe_public_url(img_src):
-                hit["bild"] = img_src
-                _merke_bild_url(img_src)
-            hits.append(hit)
-        else:
-            url = str(item.get("link") or "").strip()
-            if not url or len(url) > MAX_URL_CHARS or not _is_safe_public_url(url):
-                continue
-            hit = {
-                "title": redact_sensitive_text(str(item.get("title") or ""))[:MAX_TITLE_CHARS],
-                "url": url,
-                "snippet": redact_sensitive_text(str(item.get("snippet") or ""))[:MAX_SNIPPET_CHARS],
-            }
-            pagemap = item.get("pagemap") if isinstance(item.get("pagemap"), dict) else {}
-            thumbs = pagemap.get("cse_thumbnail") or pagemap.get("cse_image")
-            if isinstance(thumbs, list) and thumbs and isinstance(thumbs[0], dict):
-                src = str(thumbs[0].get("src") or "").strip()
-                if src and len(src) <= MAX_URL_CHARS and _is_safe_public_url(src):
-                    hit["bild"] = src
-                    _merke_bild_url(src)
-            hits.append(hit)
     return hits
 
 
@@ -1737,15 +2840,13 @@ def _normalisiere_url(url: str) -> str:
 def _mische_treffer(
     primaer_oder_listen: list[dict] | list[list[dict]],
     zusatz: list[dict] | None = None,
-    limit: int = MAX_RESULTS,
+    limit: int | None = None,
 ) -> list[dict]:
-    """Vereint und dedupliziert Treffer aus SearXNG und offiziellen Such-APIs.
+    """Vereint und dedupliziert Treffer mit Führung der Primärquelle (Brave vor SearXNG).
 
-    Nutzt gewichtetes Round-Robin-Interleaving, damit Treffer aus allen aktiven
-    Suchquellen (Brave, SearXNG, Google CSE) im Ergebnis vertreten sind und keine
-    Quelle verhungert. Brave erhält dabei hohe Priorität für erstklassige Trefferqualität.
-    Finden mehrere Quellen dieselbe URL, wird ein fehlendes Vorschaubild,
-    Snippet oder Datum ergänzt, ohne dass ein doppelter Eintrag entsteht.
+    Konsens-Treffer (von beiden Quellen unabhängig genannt) stehen ganz vorn und
+    reichern fehlende Metadaten an; danach folgt die Primärquelle unverwässert,
+    gefolgt von allen übrigen eindeutigen Treffern der Sekundärquelle(n).
     """
     if (
         isinstance(primaer_oder_listen, list)
@@ -1757,88 +2858,94 @@ def _mische_treffer(
         listen = [primaer_oder_listen, zusatz or []]
 
     listen_kopien = [[dict(x) for x in l if isinstance(x, dict)] for l in listen]
-    gewichte = [2 if i == 0 and len(listen_kopien) > 1 else 1 for i in range(len(listen_kopien))]
 
     nach_norm_url: dict[str, dict] = {}
     reihenfolge: list[str] = []
-    pos = [0] * len(listen_kopien)
+    gesehen_in: dict[str, set[int]] = {}
+    erstquelle: dict[str, int] = {}
 
-    while len(reihenfolge) < limit:
-        fortschritt = False
-        for idx, (liste, w) in enumerate(zip(listen_kopien, gewichte)):
-            entnommen = 0
-            while entnommen < w and pos[idx] < len(liste) and len(reihenfolge) < limit:
-                eintrag = liste[pos[idx]]
-                pos[idx] += 1
-                u = str(eintrag.get("url") or "").strip()
-                if not u:
-                    continue
-                norm_u = _normalisiere_url(u)
-                if not norm_u:
-                    continue
-                fortschritt = True
-                if norm_u not in nach_norm_url:
-                    nach_norm_url[norm_u] = dict(eintrag)
-                    reihenfolge.append(norm_u)
-                    entnommen += 1
-                else:
-                    vorhanden = nach_norm_url[norm_u]
-                    if not vorhanden.get("bild") and eintrag.get("bild"):
-                        vorhanden["bild"] = eintrag["bild"]
-                    if not vorhanden.get("snippet") and eintrag.get("snippet"):
-                        vorhanden["snippet"] = eintrag["snippet"]
-                    if not vorhanden.get("published") and eintrag.get("published"):
-                        vorhanden["published"] = eintrag["published"]
-                    if not vorhanden.get("title") and eintrag.get("title"):
-                        vorhanden["title"] = eintrag["title"]
-        if not fortschritt:
-            break
+    for idx, liste in enumerate(listen_kopien):
+        for eintrag in liste:
+            u = str(eintrag.get("url") or "").strip()
+            if not u:
+                continue
+            norm_u = _normalisiere_url(u)
+            if not norm_u:
+                continue
+            gesehen_in.setdefault(norm_u, set()).add(idx)
+            if norm_u not in nach_norm_url:
+                nach_norm_url[norm_u] = dict(eintrag)
+                reihenfolge.append(norm_u)
+                erstquelle[norm_u] = idx
+            else:
+                vorhanden = nach_norm_url[norm_u]
+                if not vorhanden.get("bild") and eintrag.get("bild"):
+                    vorhanden["bild"] = eintrag["bild"]
+                if not vorhanden.get("snippet") and eintrag.get("snippet"):
+                    vorhanden["snippet"] = eintrag["snippet"]
+                if not vorhanden.get("published") and eintrag.get("published"):
+                    vorhanden["published"] = eintrag["published"]
+                if not vorhanden.get("title") and eintrag.get("title"):
+                    vorhanden["title"] = eintrag["title"]
+                for feld in ("bildOriginal", "bildBreite", "bildHoehe", "quelle"):
+                    if not vorhanden.get(feld) and eintrag.get(feld):
+                        vorhanden[feld] = eintrag[feld]
 
-    return [nach_norm_url[norm_u] for norm_u in reihenfolge[:limit]]
+    mehrfach = [u for u in reihenfolge if len(gesehen_in.get(u, ())) > 1]
+    primaer_nur = [u for u in reihenfolge if len(gesehen_in.get(u, ())) <= 1 and erstquelle.get(u) == 0]
+    sekundaer_nur = [u for u in reihenfolge if len(gesehen_in.get(u, ())) <= 1 and erstquelle.get(u, 0) > 0]
+    kombiniert = mehrfach + primaer_nur + sekundaer_nur
+    auswahl = kombiniert if limit is None else kombiniert[:limit]
+    return [nach_norm_url[norm_u] for norm_u in auswahl]
 
 
-def searxng_ergebnis(
+def _searxng_ergebnis_berechnen(
     query: str,
     *,
-    limit: int = MAX_RESULTS,
+    limit: int | None = None,
     seite: int = 1,
     sicher: bool = False,
     sprache: str | None = None,
     kategorie: str | None = None,
     zeitraum: str | None = None,
     s_url: str | None = None,
+    nur_searxng: bool = False,
 ) -> dict:
     """Treffer, Vorschläge, Infobox und Direktantworten von Maunting Search.
 
-    Fragt die konfigurierte SearXNG-Instanz ab und fusioniert additiv
-    parallel die hinterlegten offiziellen Such-APIs (Brave, Google CSE),
-    sofern konfiguriert und erlaubt. Treffer werden dedupliziert und
-    nach Qualität gemischt.
+    Fragt das konfigurierte SearXNG und (sofern Server-Schlüssel gesetzt,
+    ``nur_searxng`` aus und 1 <= seite <= 10 gemäß Brave-Offset-API) parallel die
+    Brave Search API ab. Bei gesetztem Brave-Schlüssel führt Brave das Ranking,
+    ergänzt durch alle eindeutigen SearXNG-Treffer ohne Verlust.
     """
-    target_url = s_url or searxng_url()
-    apis_erlaubt = _apis_aktiv_fuer_instanz(target_url)
+    target_url = s_url if s_url is not None else searxng_url()
+    apis_erlaubt = False if nur_searxng else _apis_aktiv_fuer_instanz(target_url)
     brave_key = api_key() if apis_erlaubt else None
-    google_creds = google_cse_credentials() if apis_erlaubt else None
 
-    if not target_url and not brave_key and not google_creds:
+    if not target_url and not brave_key:
         raise WebSearchUnavailable("AI_WEB_SEARCH_NOT_CONFIGURED")
+
+    sichere_anfrage = redact_sensitive_text(query)
 
     searxng_hits: list[dict] = []
     suggestions: list[str] = []
     infobox: dict | None = None
     antworten: list[str] = []
+    korrekturen: list[str] = []
+    brave_korrekturen: list[str] = []
+    brave_antworten: list[str] = []
+    brave_infoboxes: list[dict] = []
     searxng_fehler: WebSearchUnavailable | None = None
+    searxng_unresponsive: bool = False
 
     brave_hits: list[dict] = []
     brave_fehler: WebSearchUnavailable | None = None
 
-    google_hits: list[dict] = []
-
     def _abfrage_searxng() -> None:
-        nonlocal searxng_hits, suggestions, infobox, antworten, searxng_fehler
+        nonlocal searxng_hits, suggestions, infobox, antworten, korrekturen, searxng_fehler, searxng_unresponsive
         if not target_url:
             return
-        params: dict[str, str | int] = {"q": query, "format": "json", "pageno": seite}
+        params: dict[str, str | int] = {"q": sichere_anfrage, "format": "json", "pageno": seite}
         if sicher:
             params["safesearch"] = 2
         if sprache:
@@ -1851,28 +2958,32 @@ def searxng_ergebnis(
             resp = _http_client().get(
                 f"{target_url.rstrip('/')}/search",
                 params=params,
-                headers={"Accept": "application/json"},
+                headers=_SEARXNG_HEADERS,
             )
             if resp.status_code != 200:
                 raise WebSearchUnavailable("AI_WEB_SEARCH_REJECTED")
             data = resp.json()
+            searxng_unresponsive = bool(data.get("unresponsive_engines")) if isinstance(data, dict) else False
             raw = data.get("results") if isinstance(data, dict) else None
             for r in raw if isinstance(raw, list) else []:
-                if len(searxng_hits) >= limit:
+                if limit is not None and len(searxng_hits) >= limit:
                     break
                 if not isinstance(r, dict):
                     continue
                 u = str(r.get("url") or "")
-                if len(u) <= MAX_URL_CHARS and _is_safe_public_url(u):
+                if len(u) <= MAX_URL_CHARS and _ist_oeffentliche_anzeige_url(u):
                     hit = {
                         "title": redact_sensitive_text(str(r.get("title") or ""))[:MAX_TITLE_CHARS],
                         "url": u,
                         "snippet": redact_sensitive_text(str(r.get("content") or ""))[:MAX_SNIPPET_CHARS],
                     }
-                    img = str(r.get("thumbnail") or r.get("img_src") or "")
-                    if img and len(img) <= MAX_URL_CHARS and _is_safe_public_url(img):
-                        hit["bild"] = img
-                        _merke_bild_url(img)
+                    if kategorie == "images":
+                        hit.update(_bild_felder_searxng(r))
+                    else:
+                        img = str(r.get("thumbnail_src") or r.get("thumbnail") or r.get("img_src") or "").strip()
+                        if img and len(img) <= MAX_URL_CHARS and _ist_oeffentliche_anzeige_url(img):
+                            hit["bild"] = img
+                            _merke_bild_url(img)
                     published = _zeitpunkt(r.get("publishedDate"))
                     if published:
                         hit["published"] = published
@@ -1881,14 +2992,26 @@ def searxng_ergebnis(
             raw_sug = data.get("suggestions") if isinstance(data, dict) else []
             suggestions = (
                 [
-                    str(s).strip()
+                    redact_sensitive_text(str(s).strip())[:MAX_QUERY_CHARS]
                     for s in raw_sug
                     if isinstance(s, str) and s.strip() and len(s) <= MAX_QUERY_CHARS
-                ][:8]
+                ]
                 if isinstance(raw_sug, list)
                 else []
             )
             infobox = _parse_infobox(data.get("infoboxes") if isinstance(data, dict) else None)
+            if infobox:
+                titel = str(infobox.get("titel") or "")
+                kern = extrahiere_wissens_begriff(sichere_anfrage)
+                if not _wiki_titel_passt(kern, titel):
+                    infobox = None
+            raw_korr = data.get("corrections") if isinstance(data, dict) else []
+            for k in raw_korr if isinstance(raw_korr, list) else []:
+                if not isinstance(k, str):
+                    continue
+                text = redact_sensitive_text(k).strip()[:MAX_QUERY_CHARS]
+                if text and text.lower() != sichere_anfrage.strip().lower() and text not in korrekturen:
+                    korrekturen.append(text)
             antworten = _parse_answers(data.get("answers") if isinstance(data, dict) else None)
         except WebSearchUnavailable as exc:
             searxng_fehler = exc
@@ -1898,16 +3021,21 @@ def searxng_ergebnis(
 
     def _abfrage_brave() -> None:
         nonlocal brave_hits, brave_fehler
-        if not (brave_key and seite == 1):
+        if not (brave_key and 1 <= seite <= 10):
             return
         try:
             brave_hits = _brave_kategorie_treffer(
-                query,
+                sichere_anfrage,
                 key=brave_key,
                 limit=limit,
+                seite=seite,
                 sicher=sicher,
                 sprache=sprache,
                 kategorie=kategorie,
+                zeitraum=zeitraum,
+                korrekturen_out=brave_korrekturen,
+                antworten_out=brave_antworten,
+                infobox_out=brave_infoboxes,
             )
         except WebSearchUnavailable as exc:
             brave_fehler = exc
@@ -1915,31 +3043,10 @@ def searxng_ergebnis(
             logger.debug("Brave Zusatzabfrage fehlgeschlagen: %s", type(exc).__name__)
             brave_fehler = WebSearchUnavailable("AI_WEB_SEARCH_UNAVAILABLE")
 
-    def _abfrage_google() -> None:
-        nonlocal google_hits
-        if not google_creds:
-            return
-        try:
-            google_hits = _google_cse_treffer(
-                query,
-                api_key_val=google_creds[0],
-                cx_val=google_creds[1],
-                limit=min(10, limit),
-                seite=seite,
-                sicher=sicher,
-                sprache=sprache,
-                kategorie=kategorie,
-            )
-        except WebSearchUnavailable as exc:
-            logger.debug("Google Zusatzabfrage nicht erreichbar: %s", type(exc).__name__)
-        except Exception as exc:
-            logger.debug("Google Zusatzabfrage fehlgeschlagen: %s", type(exc).__name__)
-
-    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as executor:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
         f_s = executor.submit(_abfrage_searxng) if target_url else None
-        f_b = executor.submit(_abfrage_brave) if (brave_key and seite == 1) else None
-        f_g = executor.submit(_abfrage_google) if google_creds else None
-        for f in (f_s, f_b, f_g):
+        f_b = executor.submit(_abfrage_brave) if (brave_key and 1 <= seite <= 10) else None
+        for f in (f_s, f_b):
             if f:
                 try:
                     f.result(timeout=10.0)
@@ -1948,34 +3055,119 @@ def searxng_ergebnis(
                 except Exception as exc:
                     logger.warning("Suchmaschinen-Abfrage fehlgeschlagen: %s", type(exc).__name__)
 
-    if not searxng_hits and not brave_hits and not google_hits:
-        if not target_url and not google_creds and brave_fehler is not None:
+    if not searxng_hits and not brave_hits:
+        if kategorie in (None, "general") and seite == 1 and searxng_unresponsive:
+            fallback_hits = _direkt_web_fallback(
+                sichere_anfrage, limit=limit or 20, sprache=sprache, sicher=sicher
+            )
+            if fallback_hits:
+                searxng_hits = fallback_hits
+
+    if not searxng_hits and not brave_hits:
+        if not target_url and brave_fehler is not None:
             raise brave_fehler
         if searxng_fehler is not None:
-            raise searxng_fehler
+            if brave_fehler is not None and brave_fehler.code in (
+                "AI_WEB_SEARCH_AUTH_FAILED",
+                "AI_WEB_SEARCH_RATE_LIMITED",
+            ):
+                raise brave_fehler
+            if not (brave_key and 1 <= seite <= 10 and brave_fehler is None):
+                raise searxng_fehler
 
     listen: list[list[dict]] = []
     if brave_hits:
         listen.append(brave_hits)
     if searxng_hits:
         listen.append(searxng_hits)
-    if google_hits:
-        listen.append(google_hits)
 
     hits = _mische_treffer(listen, limit=limit) if listen else []
+    for k in brave_korrekturen:
+        if k not in korrekturen:
+            korrekturen.append(k)
+    for a in brave_antworten:
+        if len(antworten) >= 4:
+            break
+        if a not in antworten:
+            antworten.append(a)
+    if not infobox and brave_infoboxes:
+        kandidat_ib = brave_infoboxes[0]
+        titel_ib = str(kandidat_ib.get("titel") or "")
+        kern = extrahiere_wissens_begriff(sichere_anfrage)
+        if _wiki_titel_passt(kern, titel_ib):
+            infobox = kandidat_ib
 
-    ergebnis_dict: dict = {"treffer": hits, "vorschlaege": suggestions}
+    ergebnis_dict: dict = {
+        "treffer": hits,
+        "vorschlaege": suggestions,
+        "seite": seite,
+        "hat_mehr": bool(hits) and (bool(target_url) or seite < 10),
+    }
     if infobox:
         ergebnis_dict["infobox"] = infobox
     if antworten:
         ergebnis_dict["antworten"] = antworten
+    if korrekturen:
+        ergebnis_dict["korrekturen"] = korrekturen
     return ergebnis_dict
+
+
+def searxng_ergebnis(
+    query: str,
+    *,
+    limit: int | None = None,
+    seite: int = 1,
+    sicher: bool = False,
+    sprache: str | None = None,
+    kategorie: str | None = None,
+    zeitraum: str | None = None,
+    s_url: str | None = None,
+    cache_scope: str | None = None,
+    nur_searxng: bool = False,
+) -> dict:
+    """Treffer, Vorschläge, Infobox und Antworten; optional kurz zwischengespeichert.
+
+    Der Browser übergibt `cache_scope="browser"`. Die KI und die Sprachsuche
+    rufen ohne Bereich auf und bleiben ungecacht, damit eine Nachfrage nicht die
+    Antwort einer früheren Anfrage sieht.
+    """
+    def _lauf() -> dict:
+        return _searxng_ergebnis_berechnen(
+            query,
+            limit=limit,
+            seite=seite,
+            sicher=sicher,
+            sprache=sprache,
+            kategorie=kategorie,
+            zeitraum=zeitraum,
+            s_url=s_url,
+            nur_searxng=nur_searxng,
+        )
+
+    if not cache_scope:
+        return _lauf()
+    schluessel = (
+        cache_scope,
+        re.sub(r"\s+", " ", (query or "").strip()).casefold(),
+        seite,
+        limit,
+        kategorie or "general",
+        sprache or "",
+        bool(sicher),
+        zeitraum or "",
+        bool(nur_searxng),
+    )
+    ttl = _BROWSER_CACHE_TTL.get(kategorie or "general", _BROWSER_CACHE_TTL["general"])
+    gefunden, wert = _cache_abrufen(schluessel, ttl, _lauf)
+    if gefunden and isinstance(wert, dict):
+        return wert
+    return _lauf()
 
 
 def searxng_treffer(
     query: str,
     *,
-    limit: int = MAX_RESULTS,
+    limit: int | None = None,
     seite: int = 1,
     sicher: bool = False,
     sprache: str | None = None,
@@ -2016,11 +3208,14 @@ def _search_searxng(query: str, limit: int = MAX_RESULTS, s_url: str | None = No
         return []
 
 
-def _search_duckduckgo(query: str, limit: int = MAX_RESULTS) -> list[dict]:
+def _search_duckduckgo(query: str, limit: int = MAX_RESULTS, *, sicher: bool = False) -> list[dict]:
     try:
+        form_data = {"q": query}
+        if sicher:
+            form_data["kp"] = "1"
         resp = _http_client().post(
             "https://html.duckduckgo.com/html/",
-            data={"q": query},
+            data=form_data,
             headers={
                 "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
                 "Accept": "text/html,application/xhtml+xml",
@@ -2041,7 +3236,7 @@ def _search_duckduckgo(query: str, limit: int = MAX_RESULTS) -> list[dict]:
                 m = re.search(r"uddg=([^&]+)", actual_url)
                 if m:
                     actual_url = urllib.parse.unquote(m.group(1))
-            if _is_safe_public_url(actual_url):
+            if _ist_oeffentliche_anzeige_url(actual_url):
                 hits.append({
                     "title": redact_sensitive_text(clean_snip[:MAX_TITLE_CHARS]),
                     "url": actual_url[:MAX_URL_CHARS],
@@ -2053,21 +3248,86 @@ def _search_duckduckgo(query: str, limit: int = MAX_RESULTS) -> list[dict]:
         return []
 
 
-def search(query: str, count: int = DEFAULT_SEARCH_COUNT, *, cache_scope: str | None = None) -> list[dict]:
-    """Fuehrt eine Websuche ueber Maunting Search (SearXNG + Brave + Google CSE additiv) fuer Singra aus."""
-    safe_query = (query or "").strip()[:MAX_QUERY_CHARS]
+def _direkt_web_fallback(
+    query: str,
+    limit: int = MAX_RESULTS,
+    sprache: str | None = None,
+    *,
+    sicher: bool = False,
+) -> list[dict]:
+    """Letzter Rückfall, wenn SearXNG-Engines wegen CAPTCHAs/429s leer bleiben."""
+    ddg = (
+        _search_duckduckgo(query, limit=limit, sicher=True)
+        if sicher
+        else _search_duckduckgo(query, limit=limit)
+    )
+    if ddg:
+        return ddg
+    lang = (sprache or "de").split("-")[0].lower()
+    if not re.fullmatch(r"[a-z]{2}", lang):
+        lang = "de"
+    try:
+        resp = _http_client().get(
+            f"https://{lang}.wikipedia.org/w/api.php",
+            params={
+                "action": "query",
+                "list": "search",
+                "srsearch": query,
+                "srlimit": min(limit, 8),
+                "format": "json",
+                "utf8": 1,
+            },
+            headers=_WIKI_HEADERS,
+        )
+        if resp.status_code != 200:
+            return []
+        entries = ((resp.json() or {}).get("query") or {}).get("search") or []
+        hits: list[dict] = []
+        for item in entries[:limit]:
+            if not isinstance(item, dict):
+                continue
+            title = str(item.get("title") or "").strip()
+            if not title:
+                continue
+            wiki_url = f"https://{lang}.wikipedia.org/wiki/{urllib.parse.quote(title.replace(' ', '_'))}"
+            if len(wiki_url) <= MAX_URL_CHARS and _ist_oeffentliche_anzeige_url(wiki_url):
+                hits.append({
+                    "title": redact_sensitive_text(title)[:MAX_TITLE_CHARS],
+                    "url": wiki_url,
+                    "snippet": redact_sensitive_text(
+                        html_to_clean_text(str(item.get("snippet") or ""), MAX_SNIPPET_CHARS)
+                    )[:MAX_SNIPPET_CHARS],
+                })
+        return hits
+    except Exception as exc:
+        logger.debug("Wikipedia web fallback failed: %s", type(exc).__name__)
+        return []
+
+
+def search(
+    query: str,
+    count: int | None = None,
+    *,
+    seite: int = 1,
+    sicher: bool = False,
+    sprache: str | None = None,
+    zeitraum: str | None = None,
+    cache_scope: str | None = None,
+) -> list[dict]:
+    """Fuehrt eine Websuche ueber Maunting Search (SearXNG + Brave 1:1 parallel, genau einmal je Engine) aus."""
+    safe_query = redact_sensitive_text((query or "").strip())[:MAX_QUERY_CHARS]
     if not safe_query:
         raise WebSearchUnavailable("AI_WEB_SEARCH_QUERY_EMPTY")
-    limit = max(1, min(int(count or DEFAULT_SEARCH_COUNT), MAX_RESULTS))
+    limit = max(1, int(count)) if count is not None else None
+    page = max(1, int(seite or 1))
 
     if not ai_web_search_enabled():
         raise WebSearchUnavailable("AI_WEB_SEARCH_NOT_CONFIGURED")
 
     key = api_key()
     s_url = searxng_url()
-    g_creds = google_cse_credentials()
 
-    if key is None and s_url is None and g_creds is None:
+    if key is None and s_url is None:
         url_match = re.search(r"^https?://[^\s]+$", safe_query)
         if url_match and _is_safe_public_url(url_match.group(0)):
             scraped = scrape_url(url_match.group(0))
@@ -2079,120 +3339,34 @@ def search(query: str, count: int = DEFAULT_SEARCH_COUNT, *, cache_scope: str | 
                 }]
         raise WebSearchUnavailable("AI_WEB_SEARCH_NOT_CONFIGURED")
 
-    cache_key = (cache_scope, safe_query.casefold(), limit) if cache_scope else None
-    owner = False
-    pending: threading.Event | None = None
-    if cache_key:
-        with _cache_lock:
-            cached = _cache.get(cache_key)
-            if cached and cached[0] > time.monotonic():
-                return cached[1]
-            pending = _inflight.get(cache_key)
-            if pending is None:
-                pending = threading.Event()
-                _inflight[cache_key] = pending
-                owner = True
-        if not owner:
-            pending.wait(_TIMEOUT + 0.5)
-            with _cache_lock:
-                cached = _cache.get(cache_key)
-                return cached[1] if cached and cached[0] > time.monotonic() else []
+    cache_key = (
+        (cache_scope, safe_query.casefold(), limit, page, bool(sicher), sprache or "", zeitraum or "")
+        if cache_scope
+        else None
+    )
 
-    searxng_res: list[dict] = []
-    brave_res: list[dict] = []
-    brave_err: WebSearchUnavailable | None = None
-    google_res: list[dict] = []
-
-    def _search_searxng_thread() -> None:
-        nonlocal searxng_res
-        if s_url:
-            searxng_res = _search_searxng(safe_query, limit, s_url=s_url)
-
-    def _search_brave_thread() -> None:
-        nonlocal brave_res, brave_err
-        if not (key and _apis_aktiv_fuer_instanz(s_url)):
-            return
-        try:
-            with measure("web_search", "provider_request"):
-                response = _http_client().get(
-                    _ENDPOINT,
-                    params={"q": safe_query, "count": limit},
-                    headers={
-                        "Accept": "application/json",
-                        "X-Subscription-Token": key,
-                    },
-                )
-            if response.status_code in {401, 403}:
-                logger.warning("Websuche Authentifizierung fehlgeschlagen status=%s", response.status_code)
-                brave_err = WebSearchUnavailable("AI_WEB_SEARCH_AUTH_FAILED")
-                return
-            if response.status_code == 429:
-                logger.warning("Websuche Rate-Limit erreicht (429)")
-                brave_err = WebSearchUnavailable("AI_WEB_SEARCH_RATE_LIMITED")
-                return
-            if response.status_code == 200:
-                payload = response.json()
-                web = payload.get("web") if isinstance(payload, dict) else None
-                entries = web.get("results") if isinstance(web, dict) else None
-                if isinstance(entries, list):
-                    for entry in entries[:limit]:
-                        if not isinstance(entry, dict):
-                            continue
-                        url = str(entry.get("url") or "")[:MAX_URL_CHARS]
-                        if not url.startswith(("http://", "https://")):
-                            continue
-                        brave_res.append({
-                            "title": redact_sensitive_text(str(entry.get("title") or ""))[:MAX_TITLE_CHARS],
-                            "url": url,
-                            "snippet": redact_sensitive_text(str(entry.get("description") or ""))[:MAX_SNIPPET_CHARS],
-                        })
-            else:
-                logger.warning("Websuche abgelehnt status=%s text=%s", response.status_code, response.text[:200])
-                brave_err = WebSearchUnavailable("AI_WEB_SEARCH_REJECTED")
-        except WebSearchUnavailable as exc:
-            brave_err = exc
-        except Exception as exc:
-            logger.info("Brave API nicht erreichbar error=%s", type(exc).__name__)
-            brave_err = WebSearchUnavailable("AI_WEB_SEARCH_UNAVAILABLE")
-
-    def _search_google_thread() -> None:
-        nonlocal google_res
-        if g_creds and _apis_aktiv_fuer_instanz(s_url):
-            google_res = _google_cse_treffer(
-                safe_query,
-                api_key_val=g_creds[0],
-                cx_val=g_creds[1],
-                limit=limit,
+    def _lauf() -> list[dict]:
+        ergebnis = _searxng_ergebnis_berechnen(
+            safe_query,
+            limit=limit,
+            seite=page,
+            sicher=sicher,
+            sprache=sprache,
+            zeitraum=zeitraum,
+            s_url=s_url,
+        )
+        hits = list(ergebnis.get("treffer") or [])
+        if not hits and page == 1 and not key and s_url:
+            return (
+                _search_duckduckgo(safe_query, limit=limit or 20, sicher=True)
+                if sicher
+                else _search_duckduckgo(safe_query, limit=limit or 20)
             )
+        return hits
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as executor:
-        f_s = executor.submit(_search_searxng_thread) if s_url else None
-        f_b = executor.submit(_search_brave_thread) if (key and _apis_aktiv_fuer_instanz(s_url)) else None
-        f_g = executor.submit(_search_google_thread) if (g_creds and _apis_aktiv_fuer_instanz(s_url)) else None
-        for f in (f_s, f_b, f_g):
-            if f:
-                f.result()
-
-    if not searxng_res and not brave_res and not google_res:
-        if not key and not g_creds and s_url:
-            searxng_res = _search_duckduckgo(safe_query, limit)
-        if not searxng_res and brave_err is not None:
-            _finish_inflight(cache_key, pending)
-            raise brave_err
-
-    quellen: list[list[dict]] = []
-    if brave_res:
-        quellen.append(brave_res)
-    if searxng_res:
-        quellen.append(searxng_res)
-    if google_res:
-        quellen.append(google_res)
-
-    results = _mische_treffer(quellen, limit=limit) if quellen else []
-
-    if cache_key and pending:
-        with _cache_lock:
-            _cache[cache_key] = (time.monotonic() + _CACHE_TTL_SECONDS, results)
-            _inflight.pop(cache_key, None)
-            pending.set()
-    return results
+    if cache_key:
+        gefunden, wert = _cache_abrufen(cache_key, _CACHE_TTL_SECONDS, _lauf)
+        if gefunden and isinstance(wert, list):
+            return wert
+        return _lauf()
+    return _lauf()

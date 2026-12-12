@@ -1,5 +1,5 @@
-import { useEffect, useId, useState } from 'react'
-import { AlertCircle, CheckCircle2, KeyRound, PlugZap, Plus, RefreshCw, Save, Star, Trash2 } from 'lucide-react'
+import { useEffect, useId, useMemo, useState, type ReactNode } from 'react'
+import { AlertCircle, Brain, CheckCircle2, Ear, Eye, KeyRound, MessageSquare, Mic, PlugZap, Plus, RefreshCw, Save, Scale, Sparkles, Star, Trash2, Volume2, Wrench } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import {
@@ -11,19 +11,108 @@ import {
   type AiProviderTestResult,
   type AiProviderWrite,
   type AiSprachweg,
+  type CustomChatProtocol,
+  type CustomReasoningDialect,
 } from '@/api/ai'
 import { SanitizedApiError } from '@/api/client'
 import i18n from '@/i18n'
-import { Button, Dropdown, Switch } from '@/Singra/UI'
+import { Button, Dropdown, Input, PasswordInput, Spinner, Switch } from '@maunting/ui'
 import { eingabeInMicroUsd, microUsdInEingabe } from '@/utils/geld'
 import { confirm } from '@/stores/confirmStore'
 import { toast } from '@/stores/toastStore'
 
-import { Spinner } from '@/components/ui/Spinner'
 interface ProviderDraft extends AiProviderWrite {
   id?: number
   operator_key_configured?: boolean
   operator_key_hint?: string | null
+  saved_custom_base_url?: string | null
+  saved_custom_chat_protocol?: CustomChatProtocol
+}
+
+const CUSTOM_MAX_TOKENS = 10_000_000
+
+const CUSTOM_PRESETS: readonly {
+  id: 'ollama' | 'lmstudio' | 'llamacpp' | 'vllm' | 'anthropic' | 'whisper'
+  url: string
+  protocol: CustomChatProtocol
+  reasoningDialect: CustomReasoningDialect
+  requiresApiKey: boolean
+  skipAutoDefaultModel?: boolean
+}[] = [
+  {
+    id: 'ollama',
+    url: 'http://127.0.0.1:11434/v1',
+    protocol: 'chat_completions',
+    reasoningDialect: 'think_tags',
+    requiresApiKey: false,
+  },
+  {
+    id: 'lmstudio',
+    url: 'http://127.0.0.1:1234/v1',
+    protocol: 'chat_completions',
+    reasoningDialect: 'think_tags',
+    requiresApiKey: false,
+  },
+  {
+    id: 'llamacpp',
+    url: 'http://127.0.0.1:8080/v1',
+    protocol: 'chat_completions',
+    reasoningDialect: 'think_tags',
+    requiresApiKey: false,
+  },
+  {
+    id: 'vllm',
+    url: 'https://gpu.example.com/v1',
+    protocol: 'chat_completions',
+    reasoningDialect: 'reasoning',
+    requiresApiKey: true,
+  },
+  {
+    id: 'anthropic',
+    url: 'https://api.example.com/v1',
+    protocol: 'anthropic_messages',
+    reasoningDialect: 'anthropic_thinking',
+    requiresApiKey: true,
+  },
+  {
+    id: 'whisper',
+    url: 'http://127.0.0.1:8000/v1',
+    protocol: 'chat_completions',
+    reasoningDialect: 'none',
+    requiresApiKey: false,
+    skipAutoDefaultModel: true,
+  },
+]
+
+function canonicalComparableUrl(raw: string | null | undefined): string {
+  return (raw ?? '').trim().replace(/\/+$/, '')
+}
+
+function customUrlFormatOk(raw: string | null | undefined): boolean {
+  const trimmed = (raw ?? '').trim()
+  if (!trimmed || trimmed.length > 512) return false
+  if (/[?#\s]/.test(trimmed)) return false
+  try {
+    const parsed = new URL(trimmed)
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false
+    if (parsed.username || parsed.password || trimmed.includes('@') || trimmed.includes('%')) {
+      return false
+    }
+    return Boolean(parsed.hostname)
+  } catch {
+    return false
+  }
+}
+
+function parseTokenOverride(raw: string): { valid: boolean; value: number | null } {
+  const trimmed = raw.trim()
+  if (!trimmed) return { valid: true, value: null }
+  if (!/^\d+$/.test(trimmed)) return { valid: false, value: null }
+  const parsed = Number(trimmed)
+  if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > CUSTOM_MAX_TOKENS) {
+    return { valid: false, value: null }
+  }
+  return { valid: true, value: parsed }
 }
 
 /**
@@ -38,6 +127,13 @@ const KEIN_WORKER = '__aus__'
 const KEINE_ETHICS = '__aus__'
 const KEIN_GEDAECHTNIS = '__aus__'
 const KEINE_SUCHZUSAMMENFASSUNG = '__aus__'
+/**
+ * Die Obergrenze der Such-Denkstufe. Dieselben Wörter wie
+ * `ai_reasoning.RANGFOLGE` im Backend; das Rollenlimit kappt danach weiter.
+ * Ohne Wahl antwortet die Suche ohne Denken, also am schnellsten.
+ */
+const SUCH_DENKSTUFEN = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const
+const KEINE_SUCHSTUFE = '__aus__'
 const KEINE_TRANSKRIPTION = '__aus__'
 /** Keine Denkstufe des Sprachwegs — die Vorgabe des Modells gilt. */
 const KEINE_SPRACHSTUFE = '__aus__'
@@ -254,6 +350,8 @@ const EMPTY_PROVIDER: ProviderDraft = {
   name: '',
   provider_kind: '',
   default_model: '',
+  enabled_models: [],
+  allow_all_models: false,
   enabled: true,
   requires_api_key: true,
   token_price_micro_usd_per_million: null,
@@ -305,6 +403,7 @@ const EMPTY_PROVIDER: ProviderDraft = {
   // sonst mit dem Standardmodell (`gedaechtnis_anbieter`).
   memory_model: null,
   search_summary_model: null,
+  search_summary_reasoning_effort: null,
   search_summary_enabled: false,
   search_summary_input_price_micro_usd_per_million: null,
   search_summary_output_price_micro_usd_per_million: null,
@@ -312,15 +411,24 @@ const EMPTY_PROVIDER: ProviderDraft = {
   // Nur Anbieter mit `ressource_noetig` brauchen ihn; ohne Vorbelegung, weil
   // MSM die Ressourcen des fremden Kontos nicht kennt.
   azure_resource_name: null,
+  custom_base_url: null,
+  custom_chat_protocol: 'chat_completions',
+  custom_reasoning_dialect: 'none',
+  custom_context_tokens: null,
+  custom_max_output_tokens: null,
+  custom_supports_vision: null,
   operator_api_key: '',
 }
 
 function toDraft(provider: AiProviderAdmin): ProviderDraft {
+  const customProtocol = provider.custom_chat_protocol ?? 'chat_completions'
   return {
     id: provider.id,
     name: provider.name,
     provider_kind: provider.provider_kind,
     default_model: provider.default_model,
+    enabled_models: provider.enabled_models ?? [],
+    allow_all_models: provider.allow_all_models ?? false,
     enabled: provider.enabled,
     requires_api_key: provider.requires_api_key,
     token_price_micro_usd_per_million: provider.token_price_micro_usd_per_million,
@@ -367,7 +475,16 @@ function toDraft(provider: AiProviderAdmin): ProviderDraft {
     ethics_mode: provider.ethics_mode || 'auto',
     memory_model: provider.memory_model ?? null,
     search_summary_model: provider.search_summary_model ?? null,
+    search_summary_reasoning_effort: provider.search_summary_reasoning_effort ?? null,
     azure_resource_name: provider.azure_resource_name,
+    custom_base_url: provider.custom_base_url ?? null,
+    custom_chat_protocol: customProtocol,
+    custom_reasoning_dialect: provider.custom_reasoning_dialect ?? 'none',
+    custom_context_tokens: provider.custom_context_tokens ?? null,
+    custom_max_output_tokens: provider.custom_max_output_tokens ?? null,
+    custom_supports_vision: provider.custom_supports_vision ?? null,
+    saved_custom_base_url: provider.custom_base_url ?? null,
+    saved_custom_chat_protocol: customProtocol,
     disable_safety: provider.disable_safety ?? false,
     operator_api_key: '',
     operator_key_configured: provider.operator_key_configured,
@@ -394,6 +511,7 @@ export function AiProvidersSettings({ canWrite }: { canWrite: boolean }) {
   const [loading, setLoading] = useState(true)
   const [busyId, setBusyId] = useState<number | 'new' | null>(null)
   const [kinds, setKinds] = useState<AiProviderKind[]>([])
+  const [selectedIndex, setSelectedIndex] = useState(0)
   // Waehrung und Kurs fuer das Preisfeld. Einmal fuer die ganze Seite und
   // nicht je Formular: die Politik ist panelweit, und drei Anbieter wuerden
   // sonst dreimal dasselbe fragen.
@@ -404,7 +522,7 @@ export function AiProvidersSettings({ canWrite }: { canWrite: boolean }) {
   useEffect(() => {
     let active = true
     aiApi.listProviderKinds()
-      .then((rows) => { if (active) setKinds(rows) })
+      .then((rows) => { if (active) setKinds(rows.filter((k) => k.kind !== 'singra_router')) })
       .catch(() => undefined)
     aiApi.getCostPolicy()
       .then((policy) => { if (active) setCostPolicy(policy) })
@@ -415,7 +533,9 @@ export function AiProvidersSettings({ canWrite }: { canWrite: boolean }) {
   useEffect(() => {
     let active = true
     aiApi.listProviderSettings()
-      .then((rows) => { if (active) setProviders(rows.map(toDraft)) })
+      .then((rows) => {
+        if (active) setProviders(rows.filter((r) => r.provider_kind !== 'singra_router').map(toDraft))
+      })
       .catch((error: unknown) => {
         if (active) toast.error(error instanceof SanitizedApiError ? error.message : t('ai.providers.errors.load'))
       })
@@ -446,6 +566,8 @@ export function AiProvidersSettings({ canWrite }: { canWrite: boolean }) {
       name: draft.name.trim(),
       provider_kind: draft.provider_kind,
       default_model: draft.default_model?.trim() || null,
+      enabled_models: draft.enabled_models ?? [],
+      allow_all_models: Boolean(draft.allow_all_models),
       enabled: draft.enabled,
       disable_safety: Boolean(draft.disable_safety),
       requires_api_key: draft.requires_api_key,
@@ -488,6 +610,7 @@ export function AiProvidersSettings({ canWrite }: { canWrite: boolean }) {
             ethics_mode: draft.ethics_mode || 'auto',
             memory_model: draft.memory_model?.trim() || null,
             search_summary_model: draft.search_summary_model?.trim() || null,
+            search_summary_reasoning_effort: draft.search_summary_reasoning_effort || null,
             ...(sprachwege.length > 0 ? {
               realtime_default: Boolean(draft.realtime_default || draft.realtime_enabled),
               realtime_enabled: Boolean(draft.realtime_enabled || draft.realtime_default),
@@ -519,6 +642,16 @@ export function AiProvidersSettings({ canWrite }: { canWrite: boolean }) {
       ...(gewaehlt?.ressource_noetig
         ? { azure_resource_name: draft.azure_resource_name?.trim() || null }
         : {}),
+      ...(gewaehlt?.adresse_eintragbar
+        ? {
+            custom_base_url: draft.custom_base_url?.trim() || null,
+            custom_chat_protocol: draft.custom_chat_protocol || 'chat_completions',
+            custom_reasoning_dialect: draft.custom_reasoning_dialect || 'none',
+            custom_context_tokens: draft.custom_context_tokens ?? null,
+            custom_max_output_tokens: draft.custom_max_output_tokens ?? null,
+            custom_supports_vision: draft.custom_supports_vision ?? null,
+          }
+        : {}),
       ...(draft.operator_api_key ? { operator_api_key: draft.operator_api_key } : {}),
       ...(draft.clear_operator_api_key ? { clear_operator_api_key: true } : {}),
     }
@@ -532,6 +665,7 @@ export function AiProvidersSettings({ canWrite }: { canWrite: boolean }) {
       } else {
         update(index, toDraft(saved))
       }
+      window.dispatchEvent(new CustomEvent('msm:ai-providers-changed'))
       toast.success(t('ai.providers.saved'))
     } catch (error: unknown) {
       toast.error(error instanceof SanitizedApiError ? error.message : t('ai.providers.errors.save'))
@@ -553,6 +687,7 @@ export function AiProvidersSettings({ canWrite }: { canWrite: boolean }) {
     try {
       await aiApi.deleteProvider(provider.id)
       setProviders((current) => current.filter((item) => item.id !== provider.id))
+      window.dispatchEvent(new CustomEvent('msm:ai-providers-changed'))
       toast.success(t('ai.providers.deleted'))
     } catch (error: unknown) {
       toast.error(error instanceof SanitizedApiError ? error.message : t('ai.providers.errors.delete'))
@@ -582,28 +717,72 @@ export function AiProvidersSettings({ canWrite }: { canWrite: boolean }) {
         )}
       </div>
 
-      {providers.map((provider, index) => (
-        <ProviderForm
-          key={provider.id}
-          draft={provider}
-          kinds={kinds}
-          costPolicy={costPolicy}
-          disabled={!canWrite || busyId !== null}
-          saving={busyId === provider.id}
-          onChange={(patch) => update(index, patch)}
-          onSave={() => void save(provider, index)}
-          onDelete={() => void remove(provider)}
-          onTest={provider.id === undefined ? undefined : () => aiApi.testProvider(provider.id as number)}
-        />
-      ))}
+      {providers.length > 1 && !creating && (
+        <div className="msm-card p-3 flex flex-wrap items-center gap-2" role="tablist" aria-label="Eingerichtete KI-Zugänge">
+          {providers.map((item, idx) => {
+            const active = Math.min(selectedIndex, providers.length - 1) === idx
+            const modelCount = item.allow_all_models
+              ? 'Alle Modelle'
+              : `${1 + (item.enabled_models?.length ?? 0)} Modell(e)`
+            return (
+              <button
+                key={item.id ?? idx}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setSelectedIndex(idx)}
+                className={`flex items-center gap-2.5 rounded-xl border px-3.5 py-2 text-left text-xs transition-colors ${
+                  active
+                    ? 'border-primary/50 bg-primary/15 text-on-surface font-semibold shadow-sm'
+                    : 'border-outline-variant/30 bg-surface-container-low/50 text-on-surface-variant hover:text-on-surface hover:border-outline-variant/60'
+                }`}
+              >
+                <span className={`h-2 w-2 rounded-full ${item.enabled ? 'bg-status-success' : 'bg-outline-variant'}`} />
+                <div>
+                  <div className="font-medium text-on-surface">{item.name || 'Unbenannter Zugang'}</div>
+                  <div className="text-label-sm text-on-surface-variant">
+                    {item.provider_kind || 'Anbieter'} · {modelCount}
+                  </div>
+                </div>
+              </button>
+            )
+          })}
+        </div>
+      )}
+
+      {!creating && providers.map((provider, index) => {
+        if (providers.length > 1 && index !== Math.min(selectedIndex, providers.length - 1)) {
+          return null
+        }
+        return (
+          <ProviderForm
+            key={provider.id}
+            draft={provider}
+            kinds={kinds}
+            costPolicy={costPolicy}
+            canWrite={canWrite}
+            disabled={!canWrite || busyId !== null}
+            saving={busyId === provider.id}
+            onChange={(patch) => update(index, patch)}
+            onSave={() => void save(provider, index)}
+            onDelete={() => void remove(provider)}
+            onTest={provider.id === undefined ? undefined : () => aiApi.testProvider(provider.id as number)}
+          />
+        )
+      })}
       {providers.length === 0 && !creating && (
         <div className="msm-card p-6 text-sm text-on-surface-variant">{t('ai.providers.empty')}</div>
       )}
       {creating && (
         <ProviderForm
-          draft={{ ...EMPTY_PROVIDER, provider_kind: kinds[0]?.kind ?? '' }}
+          draft={{
+            ...EMPTY_PROVIDER,
+            provider_kind: kinds[0]?.kind ?? '',
+            requires_api_key: !kinds[0]?.adresse_eintragbar,
+          }}
           kinds={kinds}
           costPolicy={costPolicy}
+          canWrite={canWrite}
           disabled={busyId !== null}
           saving={busyId === 'new'}
           onChange={() => undefined}
@@ -620,6 +799,7 @@ function ProviderForm({
   draft: initialDraft,
   kinds,
   costPolicy,
+  canWrite,
   disabled,
   saving,
   localDraft = false,
@@ -634,6 +814,7 @@ function ProviderForm({
   kinds: AiProviderKind[]
   /** `null`, solange die Politik nicht geladen ist — dann gilt USD 1:1. */
   costPolicy: AiCostPolicy | null
+  canWrite: boolean
   disabled: boolean
   saving: boolean
   localDraft?: boolean
@@ -650,12 +831,93 @@ function ProviderForm({
   const [testing, setTesting] = useState(false)
   const [models, setModels] = useState<AiCatalogModel[] | null>(null)
   const [loadingModels, setLoadingModels] = useState(false)
+  const [modelFilterQuery, setModelFilterQuery] = useState('')
+  const [modelFilterCategory, setModelFilterCategory] = useState<'all' | 'chat' | 'reasoning' | 'vision'>('chat')
+  const [urlTouched, setUrlTouched] = useState(false)
+  const [catalogPreviewError, setCatalogPreviewError] = useState<string | null>(null)
+  const [skipAutoDefaultModel, setSkipAutoDefaultModel] = useState(false)
+  const [contextTokensText, setContextTokensText] = useState(() => (
+    initialDraft.custom_context_tokens != null ? String(initialDraft.custom_context_tokens) : ''
+  ))
+  const [contextTokensTouched, setContextTokensTouched] = useState(false)
+  const [maxOutputTokensText, setMaxOutputTokensText] = useState(() => (
+    initialDraft.custom_max_output_tokens != null ? String(initialDraft.custom_max_output_tokens) : ''
+  ))
+  const [maxOutputTokensTouched, setMaxOutputTokensTouched] = useState(false)
   const draft = localDraft ? local : initialDraft
+
+  const gefilterteModelle = useMemo(() => {
+    if (!models) return []
+    return models
+      .filter((m) => {
+        const id = m.model_id.toLowerCase()
+        const isNonChat = id.includes('embedding') || id.includes('dall-e') || id.startsWith('tts-') || id.includes('text-moderation')
+        if (modelFilterCategory === 'chat' && isNonChat) return false
+        if (modelFilterCategory === 'reasoning' && !m.reasoning) return false
+        if (modelFilterCategory === 'vision' && !m.vision) return false
+        if (modelFilterQuery.trim()) {
+          const q = modelFilterQuery.trim().toLowerCase()
+          return id.includes(q) || (m.name && m.name.toLowerCase().includes(q))
+        }
+        return true
+      })
+      .sort(sortiereModelleAlphabetisch)
+  }, [models, modelFilterQuery, modelFilterCategory])
   const spec = kinds.find((item) => item.kind === draft.provider_kind) ?? null
   // Als eigener Wert und nicht als `spec?.…` in der Abhaengigkeitsliste: `spec`
   // ist bei jedem Rendern ein neues Objekt und loeste den Effekt endlos aus.
   // `null` heisst „Anbieterliste noch nicht geladen" und nicht „fuehrt keinen".
   const fuehrtKatalog = spec?.fuehrt_katalog ?? null
+  const isCustom = Boolean(spec?.adresse_eintragbar)
+  const hatEingetipptenSchluessel = Boolean(draft.operator_api_key?.trim())
+  const customUrlValid = customUrlFormatOk(draft.custom_base_url)
+  const urlNorm = canonicalComparableUrl(draft.custom_base_url)
+  const savedUrlNorm = canonicalComparableUrl(draft.saved_custom_base_url)
+  const savedKeyStillValidForUrl = Boolean(
+    draft.id && !draft.clear_operator_api_key && urlNorm !== '' && urlNorm === savedUrlNorm,
+  )
+  const customUrlChangedSinceSave = Boolean(
+    isCustom &&
+    draft.id &&
+    draft.operator_key_configured &&
+    !draft.clear_operator_api_key &&
+    !hatEingetipptenSchluessel &&
+    urlNorm !== savedUrlNorm,
+  )
+  const customMatchesSavedReadOnly = Boolean(
+    isCustom &&
+    savedKeyStillValidForUrl &&
+    !hatEingetipptenSchluessel &&
+    (draft.custom_chat_protocol || 'chat_completions') === (draft.saved_custom_chat_protocol || 'chat_completions'),
+  )
+  const parsedContextTokens = parseTokenOverride(contextTokensText)
+  const parsedMaxOutputTokens = parseTokenOverride(maxOutputTokensText)
+
+  useEffect(() => {
+    setUrlTouched(false)
+    setCatalogPreviewError(null)
+    setContextTokensTouched(false)
+    setMaxOutputTokensTouched(false)
+    setContextTokensText(draft.custom_context_tokens != null ? String(draft.custom_context_tokens) : '')
+    setMaxOutputTokensText(draft.custom_max_output_tokens != null ? String(draft.custom_max_output_tokens) : '')
+  }, [draft.id])
+
+  useEffect(() => {
+    const parsed = parseTokenOverride(contextTokensText)
+    const nextVal = draft.custom_context_tokens ?? null
+    if (parsed.valid && parsed.value !== nextVal) {
+      setContextTokensText(nextVal != null ? String(nextVal) : '')
+    }
+  }, [draft.custom_context_tokens])
+
+  useEffect(() => {
+    const parsed = parseTokenOverride(maxOutputTokensText)
+    const nextVal = draft.custom_max_output_tokens ?? null
+    if (parsed.valid && parsed.value !== nextVal) {
+      setMaxOutputTokensText(nextVal != null ? String(nextVal) : '')
+    }
+  }, [draft.custom_max_output_tokens])
+
   // Die Adresse, wie der Betreiber sie sehen soll. Traegt `base_url` eine
   // Vorlage, steht dort sein eigener Name statt des rohen `{ressource}` —
   // solange er noch keinen eingetragen hat, das Beispiel aus dem Platzhalter.
@@ -682,15 +944,36 @@ function ProviderForm({
   const ladeModelle = async (refresh = false) => {
     if (!draft.provider_kind || loadingModels) return
     if (spec && !spec.fuehrt_katalog) return
+    if (isCustom) {
+      if (!customUrlValid) {
+        setUrlTouched(true)
+        return
+      }
+      if (!customMatchesSavedReadOnly && !canWrite) return
+    }
     setLoadingModels(true)
     try {
       const apiKey = draft.operator_api_key?.trim() || undefined
-      const rows = apiKey
-        ? await aiApi.listCatalogModels(draft.provider_kind, refresh, draft.id, apiKey)
-        : await aiApi.listCatalogModels(draft.provider_kind, refresh, draft.id)
+      let rows: AiCatalogModel[]
+      if (isCustom && !customMatchesSavedReadOnly) {
+        rows = await aiApi.previewCustomCatalogModels(
+          {
+            custom_base_url: draft.custom_base_url!.trim(),
+            custom_chat_protocol: draft.custom_chat_protocol || 'chat_completions',
+            ...(savedKeyStillValidForUrl && draft.id ? { provider_id: draft.id } : {}),
+          },
+          apiKey,
+        )
+      } else {
+        rows = apiKey
+          ? await aiApi.listCatalogModels(draft.provider_kind, refresh, draft.id, apiKey)
+          : await aiApi.listCatalogModels(draft.provider_kind, refresh, draft.id)
+      }
+      setCatalogPreviewError(null)
       setModels(rows)
-    } catch {
+    } catch (error: unknown) {
       setModels(null)
+      setCatalogPreviewError(isCustom && error instanceof SanitizedApiError ? error.message : null)
     } finally {
       setLoadingModels(false)
     }
@@ -698,14 +981,74 @@ function ProviderForm({
 
   useEffect(() => {
     let active = true
-    if (!draft.provider_kind) { setModels(null); return }
+    if (!draft.provider_kind) {
+      setModels(null)
+      setCatalogPreviewError(null)
+      return
+    }
     // Ein Anbieter ohne Katalog wird nicht gefragt — siehe `ladeModelle`.
     // ``[]`` und nicht ``null``: „führt keine Liste" ist eine Auskunft, „noch
     // nicht geladen" ein Zustand, und nur der zweite darf eine Ladeanzeige
     // rechtfertigen.
-    if (fuehrtKatalog === false) { setModels([]); return }
+    if (fuehrtKatalog === false) {
+      setModels([])
+      setCatalogPreviewError(null)
+      return
+    }
 
-    const hatEingetipptenSchluessel = Boolean(draft.operator_api_key?.trim())
+    if (isCustom) {
+      if (!customUrlValid) {
+        setModels([])
+        setCatalogPreviewError(null)
+        setLoadingModels(false)
+        return
+      }
+      if (!customMatchesSavedReadOnly && !canWrite) {
+        setModels([])
+        setCatalogPreviewError(null)
+        setLoadingModels(false)
+        return
+      }
+      setLoadingModels(true)
+      const apiKey = draft.operator_api_key?.trim() || undefined
+      const delay = customMatchesSavedReadOnly ? 0 : 400
+      const timer = window.setTimeout(() => {
+        const req = customMatchesSavedReadOnly
+          ? aiApi.listCatalogModels(draft.provider_kind, false, draft.id)
+          : aiApi.previewCustomCatalogModels(
+              {
+                custom_base_url: draft.custom_base_url!.trim(),
+                custom_chat_protocol: draft.custom_chat_protocol || 'chat_completions',
+                ...(savedKeyStillValidForUrl && draft.id ? { provider_id: draft.id } : {}),
+              },
+              apiKey,
+            )
+        req
+          .then((rows) => {
+            if (!active) return
+            setCatalogPreviewError(null)
+            setModels(rows)
+            if (rows && rows.length > 0 && !draft.default_model && !skipAutoDefaultModel) {
+              const empf = rows.find((r) => r.recommended)?.model_id || rows[0]?.model_id
+              if (empf) {
+                change({ default_model: empf })
+              }
+            }
+          })
+          .catch((error: unknown) => {
+            if (!active) return
+            setModels(null)
+            setCatalogPreviewError(error instanceof SanitizedApiError ? error.message : null)
+          })
+          .finally(() => { if (active) setLoadingModels(false) })
+      }, delay)
+      return () => {
+        active = false
+        window.clearTimeout(timer)
+      }
+    }
+
+    setCatalogPreviewError(null)
     const hatGespeichertenSchluessel = Boolean(
       draft.id && draft.operator_key_configured && !draft.clear_operator_api_key,
     )
@@ -751,7 +1094,17 @@ function ProviderForm({
     draft.operator_api_key,
     draft.operator_key_configured,
     draft.clear_operator_api_key,
+    draft.custom_base_url,
+    draft.custom_chat_protocol,
+    draft.saved_custom_base_url,
+    draft.saved_custom_chat_protocol,
     fuehrtKatalog,
+    isCustom,
+    customUrlValid,
+    customMatchesSavedReadOnly,
+    savedKeyStillValidForUrl,
+    canWrite,
+    skipAutoDefaultModel,
     spec?.katalog_braucht_schluessel,
   ])
 
@@ -847,8 +1200,12 @@ function ProviderForm({
   const ethicsModusId = useId()
   const gedaechtnisModellId = useId()
   const suchzusammenfassungsModellId = useId()
+  const suchStufeId = useId()
   const ttsModellId = useId()
   const ressourceId = useId()
+  const customProtocolId = useId()
+  const customDialectId = useId()
+  const customVisionId = useId()
   const realtimeModelId = useId()
   const realtimeVoiceId = useId()
   const realtimeReasoningId = useId()
@@ -891,8 +1248,34 @@ function ProviderForm({
     // Ein Azure-Zugang ohne Ressourcennamen hat keine Adresse. Der Server
     // lehnt ihn ohnehin ab; hier gesperrt, damit der Betreiber die Absage
     // nicht erst nach dem Klick liest.
-    (!spec?.ressource_noetig || Boolean(draft.azure_resource_name?.trim()))
+    (!spec?.ressource_noetig || Boolean(draft.azure_resource_name?.trim())) &&
+    (!isCustom || (customUrlValid && parsedContextTokens.valid && parsedMaxOutputTokens.valid))
   )
+
+  const customUrlError = urlTouched
+    ? !draft.custom_base_url?.trim()
+      ? t('ai.providers.custom.baseUrlMissing')
+      : !customUrlValid
+        ? t('ai.providers.custom.baseUrlInvalid')
+        : undefined
+    : undefined
+
+  const contextTokensError =
+    contextTokensTouched && !parsedContextTokens.valid
+      ? t('ai.providers.custom.tokenOverrideInvalid', { max: tokenzahl(CUSTOM_MAX_TOKENS) })
+      : undefined
+
+  const maxOutputTokensError =
+    maxOutputTokensTouched && !parsedMaxOutputTokens.valid
+      ? t('ai.providers.custom.tokenOverrideInvalid', { max: tokenzahl(CUSTOM_MAX_TOKENS) })
+      : undefined
+
+  const customVisionValue: 'auto' | 'true' | 'false' =
+    draft.custom_supports_vision === true
+      ? 'true'
+      : draft.custom_supports_vision === false
+        ? 'false'
+        : 'auto'
 
   return (
     <form className="msm-card space-y-6 p-6" onSubmit={(event) => {
@@ -903,7 +1286,7 @@ function ProviderForm({
       <fieldset disabled={disabled} className="space-y-5 border-0 p-0">
         {/* Name und Anbietertyp */}
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-          <ProviderInput label={t('ai.providers.name')} value={draft.name} onChange={(name) => change({ name })} />
+          <ProviderInput label={t('common.name')} value={draft.name} onChange={(name) => change({ name })} />
           <div className="space-y-1.5">
             <label htmlFor={kindId} className="block text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
               {t('ai.providers.kind')}
@@ -911,7 +1294,25 @@ function ProviderForm({
             <Dropdown
               id={kindId}
               value={draft.provider_kind || null}
-              onChange={(kind) => change({ provider_kind: kind, default_model: '' })}
+              onChange={(kind) => {
+                const nextSpec = kinds.find((item) => item.kind === kind) ?? null
+                const nextCustom = Boolean(nextSpec?.adresse_eintragbar)
+                const patch: Partial<ProviderDraft> = {
+                  provider_kind: kind,
+                  default_model: '',
+                }
+                if (nextCustom && !isCustom) {
+                  patch.requires_api_key = false
+                  patch.custom_chat_protocol = draft.custom_chat_protocol || 'chat_completions'
+                  patch.custom_reasoning_dialect = draft.custom_reasoning_dialect || 'none'
+                } else if (!nextCustom && isCustom) {
+                  patch.requires_api_key = true
+                }
+                setUrlTouched(false)
+                setCatalogPreviewError(null)
+                setSkipAutoDefaultModel(false)
+                change(patch)
+              }}
               placeholder={t('ai.providers.kindMissing')}
               options={kinds.map((item) => ({
                 value: item.kind,
@@ -926,12 +1327,19 @@ function ProviderForm({
                 ),
               }))}
             />
-            {spec && (
+            {spec && !spec.adresse_eintragbar && (
               <p className="text-xs text-on-surface-variant">
                 {t('ai.providers.kindHint', { url: adresse })}
-                {' '}
-                <a href={spec.key_url} target="_blank" rel="noreferrer" className="underline">{t('ai.providers.keyLink')}</a>
+                {spec.key_url && (
+                  <>
+                    {' '}
+                    <a href={spec.key_url} target="_blank" rel="noreferrer" className="underline">{t('ai.providers.keyLink')}</a>
+                  </>
+                )}
               </p>
+            )}
+            {spec?.adresse_eintragbar && (
+              <p className="text-xs text-on-surface-variant">{t('ai.providers.custom.kindHint')}</p>
             )}
             {spec?.protokoll === 'tts' && (
               <p className="text-xs text-on-surface-variant">{t('ai.providers.ttsHint')}</p>
@@ -971,6 +1379,184 @@ function ProviderForm({
           </div>
         )}
 
+        {/* Custom / Self-Hosted Endpunkt-Konfiguration (`adresse_eintragbar`) */}
+        {isCustom && (
+          <div className="space-y-4 rounded-xl border border-outline-variant/40 bg-surface-container-low/35 p-4">
+            <div>
+              <h4 className="text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
+                {t('ai.providers.custom.sectionTitle')}
+              </h4>
+              <p className="msm-field-help mt-1">{t('ai.providers.custom.sectionHint')}</p>
+            </div>
+
+            <div className="space-y-1.5">
+              <span className="block text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
+                {t('ai.providers.custom.presetsLabel')}
+              </span>
+              <div className="flex flex-wrap gap-1.5">
+                {CUSTOM_PRESETS.map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() => {
+                      setUrlTouched(false)
+                      setCatalogPreviewError(null)
+                      setSkipAutoDefaultModel(Boolean(preset.skipAutoDefaultModel))
+                      change({
+                        custom_base_url: preset.url,
+                        custom_chat_protocol: preset.protocol,
+                        custom_reasoning_dialect: preset.reasoningDialect,
+                        requires_api_key: preset.requiresApiKey,
+                      })
+                    }}
+                    className="rounded-lg border border-outline-variant/40 bg-surface-container px-2.5 py-1 text-xs font-medium text-on-surface transition-colors hover:border-primary/50 hover:bg-primary/10"
+                  >
+                    {t(`ai.providers.custom.presets.${preset.id}`)}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <Input
+                label={t('ai.providers.custom.baseUrl')}
+                type="text"
+                autoComplete="off"
+                spellCheck={false}
+                value={draft.custom_base_url ?? ''}
+                onChange={(event) => change({ custom_base_url: event.target.value })}
+                onBlur={() => setUrlTouched(true)}
+                placeholder="http://127.0.0.1:11434/v1"
+                error={customUrlError}
+              />
+              <p className="msm-field-help">{t('ai.providers.custom.baseUrlHint')}</p>
+            </div>
+
+            {customUrlChangedSinceSave && (
+              <p
+                role="status"
+                className="flex items-start gap-2 rounded-lg border border-status-warning/40 bg-status-warning/10 p-3 text-xs leading-5 text-status-warning"
+              >
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>{t('ai.providers.custom.keyWipeWarning')}</span>
+              </p>
+            )}
+
+            <div className="space-y-1">
+              <Toggle
+                label={t('ai.providers.custom.requiresApiKey')}
+                checked={draft.requires_api_key}
+                onChange={(requires_api_key) => change({ requires_api_key })}
+              />
+              <p className="msm-field-help">{t('ai.providers.custom.requiresApiKeyHint')}</p>
+            </div>
+
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+              <div className="space-y-1.5">
+                <label htmlFor={customProtocolId} className="block text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
+                  {t('ai.providers.custom.chatProtocol')}
+                </label>
+                <Dropdown
+                  id={customProtocolId}
+                  value={draft.custom_chat_protocol || 'chat_completions'}
+                  onChange={(custom_chat_protocol) => change({
+                    custom_chat_protocol: custom_chat_protocol as CustomChatProtocol,
+                  })}
+                  options={(['chat_completions', 'responses', 'anthropic_messages'] as const).map((proto) => ({
+                    value: proto,
+                    label: t(`ai.providers.custom.chatProtocols.${proto}`),
+                  }))}
+                />
+                <p className="msm-field-help">{t('ai.providers.custom.chatProtocolHint')}</p>
+              </div>
+
+              <div className="space-y-1.5">
+                <label htmlFor={customDialectId} className="block text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
+                  {t('ai.providers.custom.reasoningDialect')}
+                </label>
+                <Dropdown
+                  id={customDialectId}
+                  value={draft.custom_reasoning_dialect || 'none'}
+                  onChange={(custom_reasoning_dialect) => change({
+                    custom_reasoning_dialect: custom_reasoning_dialect as CustomReasoningDialect,
+                  })}
+                  options={(['none', 'think_tags', 'reasoning_effort', 'reasoning', 'anthropic_thinking'] as const).map((dialect) => ({
+                    value: dialect,
+                    label: t(`ai.providers.custom.reasoningDialects.${dialect}`),
+                  }))}
+                />
+                <p className="msm-field-help">{t('ai.providers.custom.reasoningDialectHint')}</p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+              <div className="space-y-1.5">
+                <Input
+                  label={t('ai.providers.custom.contextTokens')}
+                  type="text"
+                  inputMode="numeric"
+                  autoComplete="off"
+                  value={contextTokensText}
+                  onChange={(event) => {
+                    const text = event.target.value
+                    setContextTokensText(text)
+                    const parsed = parseTokenOverride(text)
+                    if (parsed.valid) {
+                      change({ custom_context_tokens: parsed.value })
+                    }
+                  }}
+                  onBlur={() => setContextTokensTouched(true)}
+                  placeholder="32768"
+                  error={contextTokensError}
+                />
+                <p className="msm-field-help">{t('ai.providers.custom.contextTokensHint')}</p>
+              </div>
+
+              <div className="space-y-1.5">
+                <Input
+                  label={t('ai.providers.custom.maxOutputTokens')}
+                  type="text"
+                  inputMode="numeric"
+                  autoComplete="off"
+                  value={maxOutputTokensText}
+                  onChange={(event) => {
+                    const text = event.target.value
+                    setMaxOutputTokensText(text)
+                    const parsed = parseTokenOverride(text)
+                    if (parsed.valid) {
+                      change({ custom_max_output_tokens: parsed.value })
+                    }
+                  }}
+                  onBlur={() => setMaxOutputTokensTouched(true)}
+                  placeholder="8192"
+                  error={maxOutputTokensError}
+                />
+                <p className="msm-field-help">{t('ai.providers.custom.maxOutputTokensHint')}</p>
+              </div>
+
+              <div className="space-y-1.5">
+                <label htmlFor={customVisionId} className="block text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
+                  {t('ai.providers.custom.supportsVision')}
+                </label>
+                <Dropdown
+                  id={customVisionId}
+                  value={customVisionValue}
+                  onChange={(val) => change({
+                    custom_supports_vision: val === 'true' ? true : val === 'false' ? false : null,
+                  })}
+                  options={(['auto', 'true', 'false'] as const).map((option) => ({
+                    value: option,
+                    label: t(`ai.providers.custom.visionOptions.${option}`),
+                  }))}
+                />
+                <p className="msm-field-help">{t('ai.providers.custom.supportsVisionHint')}</p>
+              </div>
+            </div>
+
+            <p className="text-xs text-on-surface-variant">{t('ai.providers.custom.noRealtimeNote')}</p>
+          </div>
+        )}
+
         {/* API-Key */}
         <div className="rounded-xl border border-outline-variant/40 bg-surface-container-low/35 p-4 space-y-2">
           <div className="flex items-center justify-between">
@@ -1000,11 +1586,9 @@ function ProviderForm({
               </button>
             ) : null}
           </div>
-          <input
+          <PasswordInput
             id={keyId}
-            type="password"
             autoComplete="new-password"
-            className="msm-input w-full"
             disabled={disabled || draft.clear_operator_api_key}
             value={draft.operator_api_key ?? ''}
             placeholder={
@@ -1055,8 +1639,9 @@ function ProviderForm({
                   <div className="flex-1">
                     {models && models.length > 0 ? (
                       <div className="space-y-1.5">
-                        <label htmlFor={modelId} className="block text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
-                          🧠 {t('ai.providers.model')}
+                        <label htmlFor={modelId} className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
+                          <Brain className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
+                          <span>{t('ai.providers.model')}</span>
                         </label>
                         <Dropdown
                           id={modelId}
@@ -1084,13 +1669,23 @@ function ProviderForm({
                       </div>
                     ) : (
                       <ProviderInput
-                        label={`🧠 ${t('ai.providers.model')}`}
+                        label={<span className="inline-flex items-center gap-1.5"><Brain className="h-3.5 w-3.5 text-primary" aria-hidden="true" /><span>{t('ai.providers.model')}</span></span>}
                         value={draft.default_model ?? ''}
                         onChange={(default_model) => change({ default_model })}
                       />
                     )}
                   </div>
-                  <Button type="button" variant="ghost" disabled={!draft.provider_kind || loadingModels || fuehrtKatalog === false} onClick={() => void ladeModelle(true)}>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    disabled={
+                      !draft.provider_kind ||
+                      loadingModels ||
+                      fuehrtKatalog === false ||
+                      (isCustom && (!customUrlValid || (!customMatchesSavedReadOnly && !canWrite)))
+                    }
+                    onClick={() => void ladeModelle(true)}
+                  >
                     <RefreshCw className={`h-4 w-4 ${loadingModels ? 'animate-spin' : ''}`} aria-hidden="true" />
                     <span className="sr-only">{t('ai.providers.reloadModels')}</span>
                   </Button>
@@ -1106,10 +1701,13 @@ function ProviderForm({
                   <p className="msm-field-help">{t('ai.providers.catalogNone')}</p>
                 ) : (
                   <>
-                    {models === null && !loadingModels && draft.provider_kind && (
+                    {catalogPreviewError && !loadingModels && (
+                      <p className="text-xs text-status-destructive" role="status">{catalogPreviewError}</p>
+                    )}
+                    {!catalogPreviewError && models === null && !loadingModels && draft.provider_kind && (
                       <p className="msm-field-help">{t('ai.providers.catalogUnavailable')}</p>
                     )}
-                    {models !== null && models.length === 0 && !loadingModels
+                    {!catalogPreviewError && models !== null && models.length === 0 && !loadingModels
                       && spec?.katalog_braucht_schluessel && (
                       <p className="msm-field-help">{t('ai.providers.catalogNeedsKey')}</p>
                     )}
@@ -1131,6 +1729,123 @@ function ProviderForm({
                   </p>
                 )}
                 {gewaehltesModell && <ModelCapabilities model={gewaehltesModell} />}
+                <div className="mt-3 rounded-xl border border-outline-variant/30 bg-surface-container/40 p-3 space-y-2.5">
+                  <Toggle
+                    label="Alle verfügbaren Modelle dieses Anbieters im Chat erlauben"
+                    checked={Boolean(draft.allow_all_models)}
+                    onChange={(allow_all_models) => change({ allow_all_models })}
+                  />
+                  {!draft.allow_all_models && models && models.length > 0 && (
+                    <div className="space-y-2 pt-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="block text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
+                          Zusätzliche Modelle im Chat freigeben
+                        </span>
+                        <div className="flex items-center gap-2">
+                          <span className="text-xs text-primary font-medium">
+                            {(draft.enabled_models ?? []).length} freigegeben
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const alleChat = models
+                                .filter((m) => {
+                                  const id = m.model_id.toLowerCase()
+                                  return !id.includes('embedding') && !id.includes('dall-e') && !id.startsWith('tts-')
+                                })
+                                .map((m) => m.model_id)
+                              change({ enabled_models: alleChat })
+                            }}
+                            className="text-label-sm text-primary hover:underline font-medium"
+                          >
+                            Alle Chat-Modelle
+                          </button>
+                          {(draft.enabled_models ?? []).length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => change({ enabled_models: [] })}
+                              className="text-label-sm text-on-surface-variant hover:text-on-surface hover:underline"
+                            >
+                              Zurücksetzen
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Filter-Leiste: Suche und Kategorien */}
+                      <div className="flex flex-col sm:flex-row gap-2">
+                        <div className="relative flex-1">
+                          <input
+                            type="text"
+                            value={modelFilterQuery}
+                            onChange={(e) => setModelFilterQuery(e.target.value)}
+                            placeholder="Modelle filtern (z. B. gpt, gemini, claude, flash)..."
+                            className="w-full h-8 px-2.5 text-xs rounded-lg border border-outline-variant/30 bg-surface-container-low text-on-surface placeholder:text-on-surface-variant/60 focus:outline-none focus:ring-1 focus:ring-primary"
+                          />
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          {(['chat', 'reasoning', 'vision', 'all'] as const).map((kat) => (
+                            <button
+                              key={kat}
+                              type="button"
+                              onClick={() => setModelFilterCategory(kat)}
+                              className={`px-2 py-1 rounded-md text-label-sm font-medium transition-colors ${
+                                modelFilterCategory === kat
+                                  ? 'bg-primary/15 text-primary border border-primary/30 font-semibold'
+                                  : 'bg-surface-container-low text-on-surface-variant hover:text-on-surface border border-outline-variant/20'
+                              }`}
+                            >
+                              {kat === 'chat' ? (
+                                <span className="inline-flex items-center gap-1"><MessageSquare className="h-3 w-3" aria-hidden="true" /><span>Chat</span></span>
+                              ) : kat === 'reasoning' ? (
+                                <span className="inline-flex items-center gap-1"><Brain className="h-3 w-3" aria-hidden="true" /><span>Denken</span></span>
+                              ) : kat === 'vision' ? (
+                                <span className="inline-flex items-center gap-1"><Eye className="h-3 w-3" aria-hidden="true" /><span>Sehen</span></span>
+                              ) : 'Alle'}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap gap-1.5 max-h-48 overflow-y-auto p-2 rounded-xl border border-outline-variant/20 bg-surface-container-low/40">
+                        {gefilterteModelle.length === 0 ? (
+                          <span className="text-xs text-on-surface-variant py-2 px-1">
+                            Keine Modelle für diesen Filter gefunden.
+                          </span>
+                        ) : (
+                          gefilterteModelle.map((m) => {
+                            const selected = (draft.enabled_models ?? []).includes(m.model_id) || m.model_id === draft.default_model
+                            const isDefault = m.model_id === draft.default_model
+                            return (
+                              <button
+                                key={m.model_id}
+                                type="button"
+                                disabled={isDefault}
+                                onClick={() => {
+                                  const current = draft.enabled_models ?? []
+                                  const next = current.includes(m.model_id)
+                                    ? current.filter((id) => id !== m.model_id)
+                                    : [...current, m.model_id]
+                                  change({ enabled_models: next })
+                                }}
+                                className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs transition-colors ${
+                                  selected
+                                    ? 'border-primary/50 bg-primary/15 text-primary font-medium'
+                                    : 'border-outline-variant/40 bg-surface-container-low text-on-surface-variant hover:text-on-surface'
+                                }`}
+                              >
+                                <span>{m.model_id}</span>
+                                {isDefault && <span className="text-label-sm opacity-75">(Standard)</span>}
+                                {m.reasoning && <Brain className="h-3 w-3 opacity-80" aria-hidden="true" />}
+                                {m.vision && <Eye className="h-3 w-3 opacity-80" aria-hidden="true" />}
+                              </button>
+                            )
+                          })
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
                 <ModellPreisPaar
                   policy={waehrung}
                   inputValue={draft.standard_input_price_micro_usd_per_million ?? null}
@@ -1149,8 +1864,9 @@ function ProviderForm({
               {spec.kann_hoeren && (
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between gap-2">
-                  <label htmlFor={hoerenId} className="block text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
-                    👂 {t('ai.providers.transcriptionModel')}
+                  <label htmlFor={hoerenId} className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
+                    <Ear className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
+                    <span>{t('ai.providers.transcriptionModel')}</span>
                   </label>
                   <Switch
                     checked={Boolean(draft.transcription_enabled)}
@@ -1175,8 +1891,9 @@ function ProviderForm({
                       ...[...models]
                         .filter((item) => {
                           const lower = item.model_id.toLowerCase()
-                          if (draft.provider_kind === 'google') return lower.includes('gemini') || lower.includes('flash')
-                          if (draft.provider_kind === 'openai') return lower.includes('whisper') || lower.includes('audio') || lower.includes('gpt-4o')
+                          if (lower.includes('embedding') || lower.includes('dall-e') || lower.startsWith('tts-')) return false
+                          if (draft.provider_kind === 'google') return lower.includes('gemini') || lower.includes('flash') || lower.includes('audio')
+                          if (draft.provider_kind === 'openai') return lower.includes('whisper') || lower.includes('audio') || lower.includes('gpt-4o') || lower.includes('transcribe')
                           return true
                         })
                         .sort(sortiereModelleAlphabetisch)
@@ -1369,7 +2086,7 @@ function ProviderForm({
               <div className="space-y-1.5">
                 <label htmlFor={realtimeLanguageId} className="block text-xs font-semibold uppercase tracking-wider text-on-surface-variant">{t('ai.providers.realtime.language')}</label>
                 <Dropdown id={realtimeLanguageId} value={draft.realtime_language || 'auto'} onChange={(value) => change({ realtime_language: value as AiProviderAdmin['realtime_language'] })} options={[
-                  { value: 'auto', label: t('ai.providers.realtime.auto') },
+                  { value: 'auto', label: t('common.auto') },
                   { value: 'de', label: 'Deutsch' },
                   { value: 'en', label: 'English' },
                 ]} />
@@ -1427,8 +2144,9 @@ function ProviderForm({
           <div className="space-y-4 rounded-xl border border-outline-variant/40 bg-surface-container-low/35 p-4">
             <div className="flex items-center justify-between gap-4">
               <div>
-                <h4 className="text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
-                  🛠️ {t('ai.providers.workerSection')}
+                <h4 className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
+                  <Wrench className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
+                  <span>{t('ai.providers.workerSection')}</span>
                 </h4>
                 <p className="msm-field-help mt-1">{t('ai.providers.workerHint')}</p>
               </div>
@@ -1531,8 +2249,9 @@ function ProviderForm({
           <div className="space-y-4 rounded-xl border border-outline-variant/40 bg-surface-container-low/35 p-4">
             <div className="flex items-center justify-between gap-4">
               <div>
-                <h4 className="text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
-                  ⚖️ {t('ai.providers.ethicsSection')}
+                <h4 className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
+                  <Scale className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
+                  <span>{t('ai.providers.ethicsSection')}</span>
                 </h4>
                 <p className="msm-field-help mt-1">{t('ai.providers.ethicsHint')}</p>
               </div>
@@ -1653,8 +2372,9 @@ function ProviderForm({
           <div className="space-y-4 rounded-xl border border-outline-variant/40 bg-surface-container-low/35 p-4">
             <div className="flex items-center justify-between gap-4">
               <div>
-                <h4 className="text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
-                  🧠 {t('ai.providers.memorySection')}
+                <h4 className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
+                  <Brain className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
+                  <span>{t('ai.providers.memorySection')}</span>
                 </h4>
                 <p className="msm-field-help mt-1">{t('ai.providers.memoryHint')}</p>
               </div>
@@ -1730,8 +2450,9 @@ function ProviderForm({
           <div className="space-y-4 rounded-xl border border-outline-variant/40 bg-surface-container-low/35 p-4">
             <div className="flex items-center justify-between gap-4">
               <div>
-                <h4 className="text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
-                  ✨ {t('ai.providers.searchSummarySection')}
+                <h4 className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
+                  <Sparkles className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
+                  <span>{t('ai.providers.searchSummarySection')}</span>
                 </h4>
                 <p className="msm-field-help mt-1">{t('ai.providers.searchSummaryHint')}</p>
               </div>
@@ -1796,6 +2517,28 @@ function ProviderForm({
                   />
                 )}
               </div>
+              <div className="space-y-1.5">
+                <label htmlFor={suchStufeId} className="block text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
+                  {t('ai.providers.searchSummaryEffort')}
+                </label>
+                <Dropdown
+                  id={suchStufeId}
+                  value={draft.search_summary_reasoning_effort || KEINE_SUCHSTUFE}
+                  onChange={(stufe) => change({
+                    search_summary_reasoning_effort: stufe === KEINE_SUCHSTUFE ? null : stufe,
+                  })}
+                  disabled={!draft.search_summary_model?.trim()}
+                  options={[
+                    { value: KEINE_SUCHSTUFE, label: t('ai.providers.searchSummaryEffortOff') },
+                    ...SUCH_DENKSTUFEN.map((effort) => ({
+                      value: effort,
+                      label: t(`ai.reasoning.levels.${effort}`, { defaultValue: effort }),
+                    })),
+                  ]}
+                  aria-label={t('ai.providers.searchSummaryEffort')}
+                />
+                <p className="msm-field-help">{t('ai.providers.searchSummaryEffortHint')}</p>
+              </div>
             </div>
           </div>
         )}
@@ -1812,8 +2555,9 @@ function ProviderForm({
                 <div className="flex-1">
                   {models && models.length > 0 ? (
                     <div className="space-y-1.5">
-                      <label htmlFor={ttsModellId} className="block text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
-                        🎙️ {t('ai.providers.ttsModel')}
+                      <label htmlFor={ttsModellId} className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
+                        <Mic className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
+                        <span>{t('ai.providers.ttsModel')}</span>
                       </label>
                       <Dropdown
                         id={ttsModellId}
@@ -1841,7 +2585,7 @@ function ProviderForm({
                     </div>
                   ) : (
                     <ProviderInput
-                      label={`🎙️ ${t('ai.providers.ttsModel')}`}
+                      label={<span className="inline-flex items-center gap-1.5"><Mic className="h-3.5 w-3.5 text-primary" aria-hidden="true" /><span>{t('ai.providers.ttsModel')}</span></span>}
                       value={draft.default_model ?? ''}
                       onChange={(default_model) => change({ default_model })}
                     />
@@ -1876,8 +2620,9 @@ function ProviderForm({
               )}
             </div>
             <div className="space-y-1.5">
-              <label htmlFor={stimmeId} className="block text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
-                🗣️ {t('ai.providers.defaultVoice')}
+              <label htmlFor={stimmeId} className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
+                <Volume2 className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
+                <span>{t('ai.providers.defaultVoice')}</span>
               </label>
               <input
                 id={stimmeId}
@@ -1928,7 +2673,7 @@ function ProviderForm({
           </Button>
         )}
         {onCancel && <Button type="button" variant="ghost" disabled={disabled} onClick={onCancel}>{t('common.cancel')}</Button>}
-        <Button type="submit" disabled={disabled || !valid}><Save className="h-4 w-4" aria-hidden="true" />{saving ? t('common.loading') : t('settings.save')}</Button>
+        <Button type="submit" disabled={disabled || !valid}><Save className="h-4 w-4" aria-hidden="true" />{saving ? t('common.loading') : t('common.save')}</Button>
       </div>
     </form>
   )
@@ -1989,7 +2734,7 @@ function ModelCapabilities({ model }: { model: AiCatalogModel }) {
 }
 
 function ProviderInput({ label, value, onChange, className = '', ...props }: {
-  label: string
+  label: ReactNode
   value: string
   onChange: (value: string) => void
   className?: string

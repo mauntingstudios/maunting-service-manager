@@ -48,6 +48,11 @@ export function SicherheitEinstellungen({
         wie es entfernt wird, sucht unter Sicherheit. Die Karte bringt Kopplung
         und Geräteliste mit; ohne Messenger bleibt die Kopplung sichtbar.
       */}
+      {/*
+        Eine Tresor-Sektion für beide Tresore: Die Karte gilt zentral für den
+        persönlichen und alle Team-Tresore — Sperrfrist, Fensterwechsel,
+        Leak-Prüfung und Biometrie liest der Team-Tresor aus demselben Store.
+      */}
       {tresorAn && (
         <section aria-labelledby="sicherheit-tresor" className="flex flex-col gap-3 pt-2">
           <h2 id="sicherheit-tresor" className={GRUPPENTITEL}>

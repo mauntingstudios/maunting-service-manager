@@ -25,6 +25,7 @@ import { aiApi, type AiRegionalAnalysis } from '@/api/ai'
 import { wsProtokolle } from '@/api/client'
 import { wsUrl } from '@/config/api'
 import { voiceDebug, voiceWarn, voiceError } from '@/lib/voiceDebug'
+import { duckingBelegen } from '@/lib/audioDucking'
 import { applyGeoCameraCommand, normalizeRegionalAnalysis } from '../geo/regionalAnalysis'
 import { AufnahmeAbbruch, starteAufnahme, type Aufnahme } from './audioAufnahme'
 import { Wiedergabe } from './audioWiedergabe'
@@ -247,12 +248,16 @@ async function handshakeErklaeren(): Promise<string> {
   }
 }
 
-function adresse(providerId?: number | null): string {
+function adresse(providerId?: number | null, documentUid?: string): string {
   // `wsUrl` statt eigener Ableitung: es kennt als Einziges auch den
   // Laufzeit-Override der Desktop-App (`config/api.ts`) — die eigene Lesart
   // von VITE_API_URL hier hätte in der App stumm auf `tauri.localhost` gezeigt.
   const base = wsUrl('/api/ai/voice/ws')
-  return providerId ? `${base}?provider_id=${providerId}` : base
+  const suche = new URLSearchParams()
+  if (providerId) suche.set('provider_id', String(providerId))
+  if (documentUid) suche.set('document_uid', documentUid)
+  const text = suche.toString()
+  return text ? `${base}?${text}` : base
 }
 
 export type Sprachmodus = 'legacy' | 'openai_realtime' | 'openai_live' | 'gemini_live'
@@ -297,6 +302,7 @@ function iceAbwarten(peer: RTCPeerConnection): Promise<void> {
 export function useSprachsitzung(
   providerId?: number | null,
   modus: Sprachmodus = 'legacy',
+  documentUid?: string,
 ): Ergebnis {
   const [zustand, setZustand] = useState<Sprachzustand>('aus')
   const [zeilen, setZeilen] = useState<Sprachzeile[]>([])
@@ -335,8 +341,15 @@ export function useSprachsitzung(
   const planmaessig = useRef(false)
   /** Verhindert, dass ein Neustart eine bereits beendete Sitzung wiederbelebt. */
   const gewollt = useRef(false)
+  const duckingFrei = useRef<(() => void) | null>(null)
+
+  const freigebenDucking = useCallback(() => {
+    duckingFrei.current?.()
+    duckingFrei.current = null
+  }, [])
 
   const aufraeumen = useCallback(() => {
+    freigebenDucking()
     mikro.current?.beenden()
     mikro.current = null
     lautsprecher.current?.schliessen()
@@ -356,7 +369,7 @@ export function useSprachsitzung(
     const offen = ws.current
     ws.current = null
     if (offen && offen.readyState <= WebSocket.OPEN) offen.close()
-  }, [])
+  }, [freigebenDucking])
 
   const beenden = useCallback(() => {
     gewollt.current = false
@@ -435,7 +448,7 @@ export function useSprachsitzung(
 
     let verbindung: WebSocket
     try {
-      verbindung = new WebSocket(adresse(providerId), protokolle)
+      verbindung = new WebSocket(adresse(providerId, documentUid), protokolle)
       verbindung.binaryType = 'arraybuffer'
       ws.current = verbindung
      } catch (e) {
@@ -484,6 +497,8 @@ export function useSprachsitzung(
             return
           }
           rtcMikro.current = strom
+          freigebenDucking()
+          duckingFrei.current = duckingBelegen('ai-voice')
           const peer = new RTCPeerConnection()
           rtc.current = peer
           const kontext = new AudioContext()
@@ -503,6 +518,7 @@ export function useSprachsitzung(
           peer.createDataChannel('oai-events')
           peer.ontrack = (event) => {
             const audio = new Audio()
+            audio.dataset.msmDuckExempt = 'true'
             audio.autoplay = true
             const stimme = event.streams[0] ?? new MediaStream([event.track])
             audio.srcObject = stimme
@@ -558,6 +574,8 @@ export function useSprachsitzung(
             return
           }
           mikro.current = laufend
+          freigebenDucking()
+          duckingFrei.current = duckingBelegen('ai-voice')
         })
         .catch((fehler: unknown) => {
           // Der Grund kommt aus der Aufnahme und wird hier nicht geraten. Ein
@@ -881,6 +899,7 @@ export function useSprachsitzung(
 
     verbindung.onclose = () => {
       window.clearTimeout(verbindungTimeout)
+      freigebenDucking()
       mikro.current?.beenden()
       mikro.current = null
       lautsprecher.current?.schliessen()
@@ -925,7 +944,7 @@ export function useSprachsitzung(
       setAbgelaufen(false)
       setZustand('aus')
     }
-  }, [beenden, modus, providerId, zeileAnhaengen])
+  }, [beenden, documentUid, freigebenDucking, modus, providerId, zeileAnhaengen])
 
   // Wer die Seite verlässt, lässt kein offenes Mikrofon zurück.
   useEffect(() => () => {
@@ -934,8 +953,8 @@ export function useSprachsitzung(
   }, [aufraeumen])
 
   // Den Zustand nach draussen melden — als DOM-Ereignis, nicht als Callback.
-  // Die Desktop-App (MSS) hängt daran Tray-Farbe und Audio-Ducking; im Panel
-  // hört niemand zu, und das ist in Ordnung. Ein Callback müsste durch
+  // Die Desktop-App (MSS) hängt daran die Tray-Farbe; Audio-Ducking läuft
+  // direkt über `audioDucking` ab Start des Mikrofons.
   // SprachAnsicht und pages/Ai durchgereicht werden, nur damit eine Hülle ihn
   // je nach Bau anders füllt.
   useEffect(() => {

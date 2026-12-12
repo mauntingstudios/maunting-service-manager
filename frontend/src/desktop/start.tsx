@@ -22,22 +22,37 @@ import '@fontsource/jetbrains-mono/500.css'
 
 import { textBereit } from '@/i18n'
 import '@/index.css'
+import '@/fenster/fenster.css'
+import { fensterStilAnwenden } from '@/fenster/fensterStil'
+import { MotionProvider } from '@maunting/ui'
 
 import { ErrorBoundary } from '@/components/ErrorBoundary'
 import { initOfflineSync } from '@/lib/offlineSync'
+import { cleanupPreloadUrlParam } from '@/lib/preloadSelbstheilung'
 import { transportEinrichten } from './transport'
 import { DesktopRoot } from './DesktopRoot'
 
+const istOverlayFenster =
+  typeof window !== 'undefined' &&
+  new URLSearchParams(window.location.search).get('fenster') === 'overlay'
+
 transportEinrichten()
-initOfflineSync()
+if (!istOverlayFenster) {
+  initOfflineSync()
+}
+// Die Marke steht, bevor das erste Bild gezeichnet wird.
+fensterStilAnwenden()
 
 // Wie im Panel (`src/main.tsx`): erst rendern, wenn die Texte da sind.
 void textBereit.finally(() => {
   ReactDOM.createRoot(document.getElementById('root')!).render(
     <React.StrictMode>
-      <ErrorBoundary>
-        <DesktopRoot />
-      </ErrorBoundary>
+      <MotionProvider>
+        <ErrorBoundary>
+          <DesktopRoot />
+        </ErrorBoundary>
+      </MotionProvider>
     </React.StrictMode>,
   )
+  cleanupPreloadUrlParam()
 })

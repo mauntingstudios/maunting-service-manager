@@ -17,7 +17,7 @@ jobs:
     name: Build Maunting Pontis (Windows)
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -72,7 +72,7 @@ jobs:
         run: cargo test
 
       - name: Set up .NET (for Velopack CLI)
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@v6
         with:
           dotnet-version: "8.0.x"
 
@@ -151,7 +151,7 @@ jobs:
         shell: bash
         run: python scripts/collect-browser-artifacts.py "${{ steps.version.outputs.tag }}"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: msb-windows
           path: browser-release/*
@@ -162,16 +162,16 @@ jobs:
     name: Build Maunting Pontis (Android APK)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Set up Java 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: "temurin"
           java-version: "17"
 
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
         with:
           packages: platform-tools
 
@@ -250,7 +250,7 @@ jobs:
           [ -n "$universal" ] || { echo "Kein signiertes Universal-APK gefunden." >&2; exit 1; }
           cp -v "$universal" browser-android/MauntingSecureBrowser.apk
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: msb-android
           path: browser-android/MauntingSecureBrowser.apk

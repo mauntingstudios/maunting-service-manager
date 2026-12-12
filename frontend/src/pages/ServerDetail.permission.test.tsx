@@ -1,11 +1,14 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { render, screen, waitFor, act, fireEvent } from '@testing-library/react'
-import { MemoryRouter, Route, Routes } from 'react-router-dom'
+import { render, screen, waitFor, act, fireEvent, within } from '@testing-library/react'
+import { MemoryRouter, Route, Routes, useNavigate } from 'react-router-dom'
 import { ServerDetail } from './ServerDetail'
 import * as client from '@/api/client'
 import i18n from '@/i18n'
 import { useToastStore } from '@/stores/toastStore'
 import { usePermissionsStore } from '@/stores/permissionsStore'
+import { useRolePreviewStore } from '@/stores/rolePreviewStore'
+import { useServerPreferencesStore } from '@/stores/serverPreferencesStore'
+import { useServerWallpaperStore } from '@/stores/serverWallpaperStore'
 import type { MePermissions } from '@/types/permissions'
 import type { Server, GameInfo } from '@/types'
 
@@ -17,6 +20,7 @@ import type { Server, GameInfo } from '@/types'
 
 vi.mock('@/api/client', () => ({
   api: vi.fn(),
+  getRateLimitRemainingMs: vi.fn(() => 0),
   SanitizedApiError: class SanitizedApiError extends Error {
     constructor(msg: string) {
       super(msg)
@@ -220,6 +224,7 @@ describe('ServerDetail permission topology — VAL-UI-002 / VAL-UI-018', () => {
     mockApi.mockReset()
     mockApiImplementation()
     await i18n.changeLanguage('en')
+    useRolePreviewStore.getState().stopPreview()
     usePermissionsStore.setState({ me: null, isLoading: false, error: null })
     useToastStore.setState({ toasts: [] })
     Object.defineProperty(navigator, 'clipboard', {
@@ -230,12 +235,43 @@ describe('ServerDetail permission topology — VAL-UI-002 / VAL-UI-018', () => {
 
   afterEach(() => {
     vi.useRealTimers()
+    useRolePreviewStore.getState().stopPreview()
     usePermissionsStore.setState({ me: null, isLoading: false, error: null })
   })
 
   // -------------------------------------------------------------------------
   // Allowed cases: exactly one resource edit action is rendered
   // -------------------------------------------------------------------------
+
+  it('hides network ports and Docker container details behind one-click disclosure while keeping resources visible', async () => {
+    setPermissions(OWNER_ME)
+    renderServerDetail()
+    await waitForServerToLoad()
+
+    expect(screen.getByText('CPU')).toBeInTheDocument()
+    expect(screen.getByText('RAM')).toBeInTheDocument()
+    expect(screen.getByText('Disk')).toBeInTheDocument()
+
+    // No technical clutter permanently visible in the header strip
+    expect(screen.queryByText('msm-srv-84')).not.toBeInTheDocument()
+    expect(screen.queryByRole('dialog', { name: i18n.t('serverDetail.networkSummary') })).not.toBeInTheDocument()
+
+    const trigger = screen.getByTestId('network-details-trigger')
+    expect(trigger).toHaveAttribute('aria-expanded', 'false')
+    expect(trigger).not.toHaveAttribute('aria-haspopup')
+
+    fireEvent.click(trigger)
+
+    expect(trigger).toHaveAttribute('aria-expanded', 'true')
+    const popover = screen.getByRole('dialog', { name: i18n.t('serverDetail.networkSummary') })
+    expect(within(popover).getByText('msm-srv-84')).toBeInTheDocument()
+    expect(within(popover).getByText('27015')).toBeInTheDocument()
+
+    fireEvent.click(within(popover).getByTestId('network-edit-btn'))
+
+    expect(screen.queryByRole('dialog', { name: i18n.t('serverDetail.networkSummary') })).not.toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: i18n.t('servers.editNetworkTitle') })).toBeInTheDocument()
+  })
 
   it('renders port numbers at the same type scale as the host IP next to them', async () => {
     // Die Portnummern standen auf `text-display-sm` — 36px fett gegen 16px
@@ -246,8 +282,11 @@ describe('ServerDetail permission topology — VAL-UI-002 / VAL-UI-018', () => {
     renderServerDetail()
     await waitForServerToLoad()
 
-    const hostIp = screen.getByText('127.0.0.1')
-    const gamePort = screen.getByText(/27015/)
+    fireEvent.click(screen.getByTestId('network-details-trigger'))
+
+    const networkRegion = screen.getByRole('region', { name: i18n.t('servers.network') })
+    const hostIp = within(networkRegion).getByText('127.0.0.1')
+    const gamePort = within(networkRegion).getByText('27015')
 
     expect(gamePort.className).toContain('text-body-md')
     expect(gamePort.className).not.toContain('text-display')
@@ -258,6 +297,8 @@ describe('ServerDetail permission topology — VAL-UI-002 / VAL-UI-018', () => {
     setPermissions(VIEW_ONLY_ME)
     renderServerDetail()
     await waitForServerToLoad()
+
+    fireEvent.click(screen.getByTestId('network-details-trigger'))
 
     const copyButton = screen.getByRole('button', {
       name: i18n.t('servers.copyDockerContainerName'),
@@ -329,6 +370,9 @@ describe('ServerDetail permission topology — VAL-UI-002 / VAL-UI-018', () => {
       expect(screen.getByText('Disk')).toBeInTheDocument()
       // No edit button
       expect(screen.queryByTestId('resource-edit-btn')).not.toBeInTheDocument()
+      // Netzwerk-Info oeffnen — ohne server.network.manage kein Bearbeiten-Knopf
+      fireEvent.click(screen.getByTestId('network-details-trigger'))
+      expect(screen.queryByTestId('network-edit-btn')).not.toBeInTheDocument()
     })
 
     it('user with permission only on another server sees no edit action', async () => {
@@ -542,6 +586,400 @@ describe('ServerDetail permission topology — VAL-UI-002 / VAL-UI-018', () => {
       }
 
       expect(statusAufrufe).toBe(2)
+    })
+  })
+
+  // -------------------------------------------------------------------------
+  // DOM-Layout-Reihenfolge: Aktionen & Kennzahlen oben, Reiter & Inhalte unten
+  // -------------------------------------------------------------------------
+
+  describe('DOM-Layout-Reihenfolge', () => {
+    it('rendert Aktionen und Ressourcen-Metriken vor der Reiter-Navigation (ServerDetailTabs)', async () => {
+      setPermissions(OWNER_ME)
+      renderServerDetail()
+      await waitForServerToLoad()
+
+      const restartButton = screen.getByRole('button', { name: /restart/i })
+      const tabList = screen.getByRole('tablist')
+
+      // Der Restart-Button und die Dashboard-Aktionen müssen VOR der Reiter-Navigation im DOM stehen:
+      // compareDocumentPosition mit DOCUMENT_POSITION_FOLLOWING (4) bedeutet: tabList folgt nach restartButton.
+      const isTabListAfterActions = Boolean(
+        restartButton.compareDocumentPosition(tabList) & Node.DOCUMENT_POSITION_FOLLOWING
+      )
+      expect(isTabListAfterActions).toBe(true)
+    })
+
+    it('renders Autopilot (guardian) tab for frontend server when guardian_enabled is true', async () => {
+      mockApi.mockImplementation(async (path: string) => {
+        if (path === `/servers/${SERVER_ID}`) {
+          return {
+            ...SYNTHETIC_SERVER,
+            game_type: 'web_frontend_github',
+            guardian_enabled: true,
+          } as any
+        }
+        if (path === `/servers/${SERVER_ID}/status`) {
+          return { status: 'running' } as any
+        }
+        if (path === '/system/games') {
+          return [
+            {
+              id: 'web_frontend_github',
+              name: 'Web-Frontend (GitHub)',
+              category: 'frontend',
+            } as GameInfo,
+          ] as any
+        }
+        if (path === `/servers/${SERVER_ID}/frontend`) {
+          return {
+            server_id: SERVER_ID,
+            production_branch: 'main',
+            auto_deploy: true,
+            previews_enabled: true,
+            online: true,
+            production_url: 'http://127.0.0.1:27015',
+            production_deployment: null,
+            previews: [],
+            domain: null,
+            domain_verified: false,
+            domain_verify_txt_host: null,
+            domain_verify_txt_value: null,
+            webhook_registered: false,
+            env_production: {},
+            env_preview: {},
+          } as any
+        }
+        return [] as any
+      })
+      setPermissions(OWNER_ME)
+      renderServerDetail()
+
+      await waitFor(() => {
+        expect(screen.getByRole('tab', { name: 'Autopilot' })).toBeInTheDocument()
+      })
+      expect(screen.getByRole('tab', { name: /deployments/i })).toBeInTheDocument()
+    })
+  })
+
+  // -------------------------------------------------------------------------
+  // Server-Wechsler: Favoriten & Zuletzt geöffnet wie in der Serverübersicht
+  // -------------------------------------------------------------------------
+
+  describe('Server-Wechsler (Favoriten & Zuletzt geöffnet)', () => {
+    afterEach(async () => {
+      useServerPreferencesStore.getState().resetForTests()
+      await i18n.changeLanguage('en')
+    })
+
+    it('sortiert Favoriten und zuletzt besuchte Server nach oben, markiert sie wie in der Übersicht und wechselt direkt', async () => {
+      await i18n.changeLanguage('de')
+      const prefs = useServerPreferencesStore.getState()
+      prefs.resetForTests()
+      // Nutzer hat zuvor Server 103 besucht (Favorit fehlt noch) und Server 102 favorisiert.
+      prefs.setLastVisited(103)
+      prefs.toggleFavorite(102)
+
+      const serversList: Server[] = [
+        { ...SYNTHETIC_SERVER, id: SERVER_ID, name: 'Aktuell-Alpha', status: 'stopped' },
+        { ...SYNTHETIC_SERVER, id: 101, name: 'Laufend-Normal', status: 'running' },
+        { ...SYNTHETIC_SERVER, id: 102, name: 'Gestoppt-Favorit', status: 'stopped' },
+        { ...SYNTHETIC_SERVER, id: 103, name: 'Vorher-Besucht', status: 'stopped' },
+      ]
+
+      mockApi.mockImplementation(async (path: string) => {
+        if (path === `/servers/${SERVER_ID}`) return serversList[0] as any
+        if (path === `/servers/${SERVER_ID}/status`) return SYNTHETIC_STATUS as any
+        if (path === '/servers/103') return serversList[3] as any
+        if (path === '/servers/103/status') return SYNTHETIC_STATUS as any
+        if (path === '/servers') return serversList as any
+        if (path === '/system/games') return SYNTHETIC_GAMES as any
+        return [] as any
+      })
+
+      setPermissions(OWNER_ME)
+      renderServerDetail()
+
+      const switcherTrigger = await screen.findByTestId('server-switcher-dropdown')
+      fireEvent.click(switcherTrigger)
+
+      const options = await screen.findAllByRole('option')
+      const optionTexts = options.map((el) => el.textContent ?? '')
+      // Reihenfolge wie in der Übersicht: Favorit zuerst, dann zuletzt besuchte (aktuell + vorher besucht), dann laufende.
+      expect(optionTexts[0]).toContain('Gestoppt-Favorit')
+      expect(optionTexts[1]).toContain('Aktuell-Alpha')
+      expect(optionTexts[2]).toContain('Vorher-Besucht')
+      expect(optionTexts[3]).toContain('Laufend-Normal')
+
+      // Favorit zeigt goldene Hervorhebung und Stern-Icon; vorher besuchter Server zeigt "Zuletzt geöffnet".
+      const favOption = options[0]
+      expect(favOption.className).toContain('ring-status-warning/35')
+      expect(within(favOption).getByText('Favorit')).toBeInTheDocument()
+      expect(favOption.querySelector('[data-favorite="true"]')).toBeInTheDocument()
+
+      const recentOption = options[2]
+      expect(within(recentOption).getByText('Zuletzt geöffnet')).toBeInTheDocument()
+
+      // Der aktuell geöffnete Server ist markiert, trägt aber nicht doppelt das "Zuletzt geöffnet"-Badge.
+      expect(options[1]).toHaveAttribute('aria-selected', 'true')
+      expect(within(options[1]).queryByText('Zuletzt geöffnet')).not.toBeInTheDocument()
+
+      // Direkter Wechsel auf Server 103 markiert anschließend den vorherigen Server (SERVER_ID) als zuletzt geöffnet.
+      fireEvent.click(recentOption)
+
+      await waitFor(() => {
+        expect(screen.getByRole('heading', { level: 1, name: 'Vorher-Besucht' })).toBeInTheDocument()
+      })
+
+      fireEvent.click(screen.getByTestId('server-switcher-dropdown'))
+      const updatedOptions = await screen.findAllByRole('option')
+      const alphaAfterSwitch = updatedOptions.find((el) =>
+        (el.textContent ?? '').includes('Aktuell-Alpha'),
+      )
+      expect(alphaAfterSwitch).toBeDefined()
+      expect(within(alphaAfterSwitch!).getByText('Zuletzt geöffnet')).toBeInTheDocument()
+
+      expect(document.body.querySelectorAll('[title]')).toHaveLength(0)
+    })
+  })
+
+  describe('Rollenvorschau auf ServerDetail', () => {
+    it('sperrt ServerDetail fuer Owner wenn die Vorschau-Rolle kein server.view besitzt', async () => {
+      setPermissions(OWNER_ME)
+      useRolePreviewStore.getState().startPanelRolePreview({
+        id: 9,
+        name: 'nur-nutzer',
+        description: null,
+        is_system: false,
+        permissions: ['users.read'],
+        created_at: '2026-10-01T00:00:00Z',
+      })
+
+      renderServerDetail()
+      expect(await screen.findByText(i18n.t('rolePreview.serverAccessDeniedTitle'))).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: /restart/i })).not.toBeInTheDocument()
+    })
+
+    it('blendet in der Rollenvorschau nicht erlaubte Reiter und Aktionen aus', async () => {
+      setPermissions(OWNER_ME)
+      useRolePreviewStore.getState().startPanelRolePreview({
+        id: 10,
+        name: 'konsole-nur-lesen',
+        description: null,
+        is_system: false,
+        permissions: ['server.view', 'server.console.read'],
+        created_at: '2026-10-01T00:00:00Z',
+      })
+
+      renderServerDetail()
+      await waitForServerToLoad()
+
+      expect(screen.getByRole('tab', { name: i18n.t('tabs.console') })).toBeInTheDocument()
+      expect(screen.queryByRole('tab', { name: i18n.t('tabs.files') })).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: /restart/i })).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: /start/i })).not.toBeInTheDocument()
+      fireEvent.click(screen.getByTestId('network-details-trigger'))
+      expect(screen.queryByTestId('network-edit-btn')).not.toBeInTheDocument()
+    })
+  })
+})
+
+describe('ServerDetail Titelbild-Blitzstart', () => {
+  beforeEach(async () => {
+    mockApi.mockReset()
+    await i18n.changeLanguage('en')
+    useRolePreviewStore.getState().stopPreview()
+    usePermissionsStore.setState({ me: OWNER_ME, isLoading: false, error: null })
+    useToastStore.setState({ toasts: [] })
+    useServerWallpaperStore.getState().clear()
+  })
+
+  afterEach(() => {
+    useServerWallpaperStore.getState().clear()
+  })
+
+  function renderMitState(serverId: number, state: unknown) {
+    return render(
+      <MemoryRouter initialEntries={[{ pathname: `/servers/${serverId}`, state }]}>
+        <Routes>
+          <Route path="/servers/:id" element={<ServerDetail />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+  }
+
+  it('malt das Titelbild aus dem Navigations-State, bevor fetchAll antwortet', async () => {
+    // Die API antwortet nie — der Seed muss trotzdem malen.
+    mockApi.mockImplementation(() => new Promise(() => {}) as any)
+    renderMitState(SERVER_ID, {
+      wallpaper: { serverId: SERVER_ID, url: `/api/servers/${SERVER_ID}/wallpaper`, version: 'custom-3' },
+    })
+    await waitFor(() => {
+      expect(useServerWallpaperStore.getState().activeWallpaper?.pfad).toContain('?v=custom-3')
+    })
+  })
+
+  it('ignoriert fremden Navigations-State', async () => {
+    mockApi.mockImplementation(() => new Promise(() => {}) as any)
+    renderMitState(SERVER_ID, {
+      wallpaper: { serverId: OTHER_SERVER_ID, url: `/api/servers/${OTHER_SERVER_ID}/wallpaper`, version: 'custom-9' },
+    })
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    })
+    expect(useServerWallpaperStore.getState().activeWallpaper).toBeNull()
+  })
+
+  it('wartet mit Seite und Titelbild nicht auf /status', async () => {
+    const mitBild = {
+      ...SYNTHETIC_SERVER,
+      wallpaper_url: `/api/servers/${SERVER_ID}/wallpaper`,
+      wallpaper_version: 'custom-5',
+    }
+    mockApi.mockImplementation(async (path: string) => {
+      if (path === `/servers/${SERVER_ID}`) return mitBild as any
+      if (path === '/system/games') return SYNTHETIC_GAMES as any
+      if (path === '/servers') return [] as any
+      return new Promise(() => {}) as any // /status hängt
+    })
+    renderMitState(SERVER_ID, undefined)
+    await waitForServerToLoad()
+    expect(useServerWallpaperStore.getState().activeWallpaper?.pfad).toContain('?v=custom-5')
+  })
+})
+
+describe('ServerDetail Wechsel-Isolation', () => {
+  const SERVER_99 = { ...SYNTHETIC_SERVER, id: 99, name: 'synthetic-second-server' }
+
+  function schalter<T>() {
+    let resolve!: (wert: T) => void
+    const versprechen = new Promise<T>((r) => {
+      resolve = r
+    })
+    return { versprechen, resolve }
+  }
+
+  function renderWechselbar(anfang: string | { pathname: string; state?: unknown } = `/servers/${SERVER_ID}`) {
+    let los: (to: string) => void = () => {}
+    function NavFang() {
+      const nav = useNavigate()
+      los = (to) => nav(to)
+      return null
+    }
+    const utils = render(
+      <MemoryRouter initialEntries={[anfang]}>
+        <Routes>
+          <Route path="/servers/:id" element={<ServerDetail />} />
+        </Routes>
+        <NavFang />
+      </MemoryRouter>,
+    )
+    return { ...utils, los: (to: string) => act(() => los(to)) }
+  }
+
+  beforeEach(async () => {
+    mockApi.mockReset()
+    await i18n.changeLanguage('en')
+    useRolePreviewStore.getState().stopPreview()
+    usePermissionsStore.setState({ me: OWNER_ME, isLoading: false, error: null })
+    useToastStore.setState({ toasts: [] })
+    useServerWallpaperStore.getState().clear()
+    useServerPreferencesStore.getState().resetForTests()
+  })
+
+  afterEach(() => {
+    useServerWallpaperStore.getState().clear()
+    useServerPreferencesStore.getState().resetForTests()
+  })
+
+  it('verwirft späte Antworten des vorigen Servers (Wechsler bleibt nicht stehen)', async () => {
+    const daten84 = schalter<Server>()
+    const status84 = schalter<typeof SYNTHETIC_STATUS>()
+    const daten99 = schalter<Server>()
+    const status99 = schalter<typeof SYNTHETIC_STATUS>()
+    mockApi.mockImplementation(async (path: string) => {
+      if (path === `/servers/${SERVER_ID}`) return daten84.versprechen as any
+      if (path === `/servers/${SERVER_ID}/status`) return status84.versprechen as any
+      if (path === '/servers/99') return daten99.versprechen as any
+      if (path === '/servers/99/status') return status99.versprechen as any
+      if (path === '/system/games') return SYNTHETIC_GAMES as any
+      if (path === '/servers') return [] as any
+      return new Promise(() => {}) as any
+    })
+    const { los } = renderWechselbar()
+    // Schneller Wechsel, bevor irgendetwas antwortet:
+    los('/servers/99')
+    await act(async () => {
+      daten99.resolve(SERVER_99)
+      status99.resolve(SYNTHETIC_STATUS)
+    })
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { level: 1, name: 'synthetic-second-server' })).toBeInTheDocument()
+    })
+    // Jetzt trudeln die alten Antworten ein — sie dürfen nichts mehr ändern.
+    await act(async () => {
+      daten84.resolve(SYNTHETIC_SERVER)
+      status84.resolve(SYNTHETIC_STATUS)
+      await new Promise((r) => setTimeout(r, 50))
+    })
+    expect(screen.getByRole('heading', { level: 1, name: 'synthetic-second-server' })).toBeInTheDocument()
+    expect(screen.queryByText('synthetic-permission-test-server')).not.toBeInTheDocument()
+  })
+
+  it('zeichnet nur wirklich geöffnete Server auf, keine überholten Wechsel', async () => {
+    mockApi.mockImplementation(async (path: string) => {
+      if (path === `/servers/${SERVER_ID}`) return SYNTHETIC_SERVER as any
+      if (path === `/servers/${SERVER_ID}/status`) return SYNTHETIC_STATUS as any
+      if (path === '/system/games') return SYNTHETIC_GAMES as any
+      if (path === '/servers') return [] as any
+      return new Promise(() => {}) as any // 99 antwortet nie
+    })
+    const { los } = renderWechselbar()
+    await waitForServerToLoad()
+    expect(useServerPreferencesStore.getState().recentVisitedIds).toEqual([SERVER_ID])
+    los('/servers/99')
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 50))
+    })
+    // 99 kam nie an — im Verlauf steht weiter nur 84.
+    expect(useServerPreferencesStore.getState().recentVisitedIds).toEqual([SERVER_ID])
+    expect(useServerPreferencesStore.getState().lastVisitedId).toBe(SERVER_ID)
+  })
+
+  it('leert das Titelbild beim Wechsel ohne Mitgabe (kein Bild des Vorgängers)', async () => {
+    mockApi.mockImplementation(() => new Promise(() => {}) as any)
+    const { los } = renderWechselbar({
+      pathname: `/servers/${SERVER_ID}`,
+      state: { wallpaper: { serverId: SERVER_ID, url: `/api/servers/${SERVER_ID}/wallpaper`, version: 'custom-3' } },
+    })
+    await waitFor(() => {
+      expect(useServerWallpaperStore.getState().activeWallpaper?.pfad).toContain('?v=custom-3')
+    })
+    los('/servers/99')
+    await waitFor(() => {
+      expect(useServerWallpaperStore.getState().activeWallpaper).toBeNull()
+    })
+  })
+
+  it('leert den alten Server sofort beim Wechsel, auch wenn der neue Server fehlschlägt', async () => {
+    mockApi.mockImplementation(async (path: string) => {
+      if (path === `/servers/${SERVER_ID}`) return SYNTHETIC_SERVER as any
+      if (path === `/servers/${SERVER_ID}/status`) return SYNTHETIC_STATUS as any
+      if (path === '/servers/99') throw new Error('boom')
+      if (path === '/servers/99/status') throw new Error('boom')
+      if (path === '/system/games') return SYNTHETIC_GAMES as any
+      if (path === '/servers') return [] as any
+      return new Promise(() => {}) as any
+    })
+    const { los } = renderWechselbar()
+    await waitForServerToLoad()
+    expect(screen.getByRole('heading', { level: 1, name: 'synthetic-permission-test-server' })).toBeInTheDocument()
+
+    los('/servers/99')
+
+    await waitFor(() => {
+      expect(screen.queryByText('synthetic-permission-test-server')).not.toBeInTheDocument()
+      expect(screen.getByText('Server not found')).toBeInTheDocument()
     })
   })
 })

@@ -148,6 +148,11 @@ def familie_aus_zustand(zustand: dict) -> str | None:
     return str(roh) if roh else None
 
 
+def safe_search_aus_zustand(zustand: dict) -> bool:
+    """Ob SafeSearch für Websuchen in diesem Lauf erzwungen/aktiviert ist."""
+    return bool(zustand.get("safe_search", False))
+
+
 def worker_aus_zustand(zustand: dict) -> dict | None:
     """Der Worker-Rahmen: Fenster, Titel und Meldekanal des Auftrags.
 
@@ -162,7 +167,9 @@ def worker_aus_zustand(zustand: dict) -> dict | None:
     return roh if isinstance(roh, dict) else None
 
 
-def _modell_fuer(provider: AiProvider, rolle: str) -> str:
+def _modell_fuer(
+    provider: AiProvider, rolle: str, zustand: dict | None = None
+) -> str:
     """Das Modell dieses Laufs: Worker arbeiten auf dem Arbeitsmodell.
 
     `worker_model` ist die vierte Funktion eines Zugangs (docs/agentic-
@@ -172,8 +179,16 @@ def _modell_fuer(provider: AiProvider, rolle: str) -> str:
     gehen durch diese eine Funktion — eine vergessene Stelle hiesse: gebucht
     wird das eine Modell, gearbeitet auf dem anderen.
     """
+    if isinstance(zustand, dict) and isinstance(zustand.get("routing"), dict):
+        gewuenscht = str(zustand.get("requested_model") or "").strip()
+        if gewuenscht:
+            return gewuenscht
     if rolle == "worker" and provider.worker_model:
         return str(provider.worker_model)
+    if isinstance(zustand, dict):
+        gewuenscht = str(zustand.get("requested_model") or "").strip()
+        if gewuenscht:
+            return gewuenscht
     return str(provider.default_model)
 
 

@@ -14,6 +14,7 @@ vi.mock('@/api/client', async (importOriginal) => ({
   api: vi.fn(),
 }))
 vi.mock('./AiProvidersSettings', () => ({ AiProvidersSettings: () => null }))
+vi.mock('./AiRouterSettingsCard', () => ({ AiRouterSettingsCard: () => null }))
 
 // Die beiden Wissenspanels haben eigene Tests und eigene Endpunkte. Hier zaehlt
 // nur, **dass** sie eingehaengt sind und mit welchem Bereich — panelweit, nicht
@@ -38,6 +39,7 @@ const row: AiRoleLimits = {
   role_id: 9,
   role_name: 'ai-vip',
   configured: true,
+  five_hour_token_limit: null,
   daily_token_limit: 10_000,
   weekly_token_limit: 50_000,
   monthly_token_limit: 200_000,
@@ -46,6 +48,11 @@ const row: AiRoleLimits = {
   max_memory_entries: 250,
   // Rang 4 = "hoch". Diese Rolle darf tief denken lassen, aber nicht maximal.
   max_reasoning_effort: 4,
+  max_attachment_storage_mb: null,
+  // Eigener Anfragedeckel: diese Rolle darf mehr als die Standard-44.000.
+  max_context_tokens: 200_000,
+  allow_all_models: true,
+  model_access: [],
   updated_at: '2026-08-01T12:00:00Z',
 }
 
@@ -54,6 +61,7 @@ const blankRow: AiRoleLimits = {
   role_id: 3,
   role_name: 'user',
   configured: false,
+  five_hour_token_limit: null,
   daily_token_limit: null,
   weekly_token_limit: null,
   monthly_token_limit: null,
@@ -61,7 +69,21 @@ const blankRow: AiRoleLimits = {
   monthly_dictation_minutes_limit: null,
   max_memory_entries: null,
   max_reasoning_effort: null,
+  max_attachment_storage_mb: null,
+  max_context_tokens: null,
+  allow_all_models: true,
+  model_access: [],
   updated_at: null,
+}
+
+const testProvider = {
+  id: 1,
+  name: 'OpenRouter',
+  provider_kind: 'openrouter',
+  enabled: true,
+  standard_enabled: true,
+  default_model: 'anthropic/claude-3.5-sonnet',
+  enabled_models: ['openai/gpt-4o', 'anthropic/claude-3.5-sonnet'],
 }
 
 /** Zwei Benutzer mit Verbrauch — die Antwort von `/ai/usage`. */
@@ -95,6 +117,7 @@ const usage = {
  */
 function respond(path: string): Promise<unknown> {
   if (path === '/ai/usage') return Promise.resolve(usage)
+  if (path === '/ai/settings/providers') return Promise.resolve([testProvider])
   // Die Einzelaufstellung und die Waehrungspolitik haengen an derselben Seite.
   // Ohne eigene Antwort bekaemen sie die Rollenliste und scheiterten daran.
   if (path.startsWith('/ai/usage/events')) {
@@ -130,24 +153,100 @@ describe('AiTab', () => {
       expect(client.api).toHaveBeenCalledWith('/ai/settings/role-limits/9', {
         method: 'PUT',
         body: JSON.stringify({
+          five_hour_token_limit: null,
           daily_token_limit: 10_000,
           weekly_token_limit: 50_000,
           monthly_token_limit: null,
           monthly_realtime_minutes_limit: 30,
           monthly_dictation_minutes_limit: 120,
-          // Die Reihenfolge ist hier bedeutsam: verglichen werden zwei
-          // Zeichenketten, und der Rumpf entsteht in der Reihenfolge von
-          // FIELD_DEFINITIONS. Wer ein Feld dort verschiebt, muss es auch hier
-          // verschieben.
           max_memory_entries: 250,
-          // Der Rumpf entsteht aus FIELD_DEFINITIONS — ein neues Limit ist
-          // damit automatisch mit im Speichern. Genau das prüft diese Zeile:
-          // ein Feld hinzuzufügen, ohne den Speicherpfad anzufassen, darf nicht
-          // dazu führen, dass der Wert im Formular steht und nie ankommt.
           max_reasoning_effort: 4,
+          max_attachment_storage_mb: null,
+          allow_all_models: true,
+          router_only: false,
+          soft_cap_downgrade: false,
+          model_access: [],
+          max_context_tokens: 200_000,
         }),
       })
     })
+  })
+
+  it('zeigt den Anfragedeckel ohne „Unbegrenzt“-Schalter und mit Hinweis', async () => {
+    render(<AiTab />)
+    fireEvent.click(await screen.findByRole('tab', { name: /Rollen & Kontingente/i }))
+
+    const feld = (await screen.findByLabelText(
+      /Max\. Kontext je Anfrage: ai-vip/i,
+    )) as HTMLInputElement
+    expect(feld.value).toBe('200000')
+
+    // Der Schalter wäre an diesem Feld eine Lüge: null heißt Standard, nicht
+    // unbegrenzt. Deshalb steht der Deckel außerhalb des Felderrasters.
+    expect(
+      screen.queryByRole('switch', { name: /Unbegrenzt: Max\. Kontext je Anfrage/i }),
+    ).toBeNull()
+    expect(screen.getByText(/Ohne Eintrag gelten 44\.000/)).toBeInTheDocument()
+  })
+
+  it('zeigt ohne Eintrag die 44.000 und speichert weiter null', async () => {
+    vi.mocked(client.api).mockResolvedValue([blankRow])
+    render(<AiTab />)
+    fireEvent.click(await screen.findByRole('tab', { name: /Rollen & Kontingente/i }))
+
+    const feld = (await screen.findByLabelText(
+      /Max\. Kontext je Anfrage: user/i,
+    )) as HTMLInputElement
+    expect(feld.value).toBe('44000')
+
+    fireEvent.click(screen.getByRole('button', { name: /Speichern: user/i }))
+
+    await waitFor(() => {
+      const aufruf = vi.mocked(client.api).mock.calls.find(
+        ([pfad]) => pfad === '/ai/settings/role-limits/3',
+      )
+      expect(aufruf).toBeDefined()
+      const rumpf = JSON.parse(String((aufruf?.[1] as { body?: string })?.body))
+      expect(rumpf.max_context_tokens).toBeNull()
+    })
+  })
+
+  it('lässt das Eintippen von 440000 von Grund auf zu, speichert 440000 und benachrichtigt den Chat', async () => {
+    vi.mocked(client.api).mockResolvedValue([blankRow])
+    const events: string[] = []
+    const listener = () => events.push('changed')
+    window.addEventListener('msm:ai-context-settings-changed', listener)
+
+    try {
+      render(<AiTab />)
+      fireEvent.click(await screen.findByRole('tab', { name: /Rollen & Kontingente/i }))
+
+      const feld = (await screen.findByLabelText(
+        /Max\. Kontext je Anfrage: user/i,
+      )) as HTMLInputElement
+      expect(feld.value).toBe('44000')
+
+      // Zwischenschritte unter 44.000 dürfen beim Tippen nicht sofort zurückspringen.
+      for (const schritt of ['', '4', '44', '440', '4400', '44000', '440000']) {
+        fireEvent.change(feld, { target: { value: schritt } })
+        expect(feld.value).toBe(schritt)
+      }
+
+      vi.mocked(client.api).mockResolvedValue({ ...blankRow, configured: true, max_context_tokens: 440_000 })
+      fireEvent.click(screen.getByRole('button', { name: /Speichern: user/i }))
+
+      await waitFor(() => {
+        const aufruf = vi.mocked(client.api).mock.calls.find(
+          ([pfad]) => pfad === '/ai/settings/role-limits/3',
+        )
+        expect(aufruf).toBeDefined()
+        const rumpf = JSON.parse(String((aufruf?.[1] as { body?: string })?.body))
+        expect(rumpf.max_context_tokens).toBe(440_000)
+      })
+      expect(events).toEqual(['changed'])
+    } finally {
+      window.removeEventListener('msm:ai-context-settings-changed', listener)
+    }
   })
 
   it('shows only the selected role and switches to another one', async () => {
@@ -399,5 +498,101 @@ describe('AiTab', () => {
     expect(screen.queryByRole('tab', { name: /Verbrauch & Kosten/i })).not.toBeInTheDocument()
     expect(screen.queryByLabelText('KI-Nutzung')).not.toBeInTheDocument()
     expect(client.api).not.toHaveBeenCalledWith('/ai/usage')
+  })
+
+  it('erlaubt das Eingrenzen von Providern und Modellen bei deaktiviertem Master-Schalter', async () => {
+    render(<AiTab />)
+    fireEvent.click(await screen.findByRole('tab', { name: /Rollen & Kontingente/i }))
+
+    const masterSchalter = await screen.findByRole('switch', {
+      name: /Alle globalen Modelle für diese Rolle erlauben: ai-vip/i,
+    })
+    expect(masterSchalter).toHaveAttribute('aria-checked', 'true')
+    // Wenn aktiv: Provider-Karten sind nicht sichtbar
+    expect(screen.queryByText('Provider- & Modell-Freigaben')).not.toBeInTheDocument()
+
+    // Master-Schalter ausschalten
+    fireEvent.click(masterSchalter)
+    expect(masterSchalter).toHaveAttribute('aria-checked', 'false')
+
+    // Nun erscheint der Bereich "Provider- & Modell-Freigaben"
+    expect(await screen.findByText('Provider- & Modell-Freigaben')).toBeInTheDocument()
+    expect(screen.getByText('OpenRouter')).toBeInTheDocument()
+
+    // Modus auf "Bestimmte Modelle auswählen" setzen
+    const modeDropdown = screen.getByRole('button', { name: /OpenRouter Modus: ai-vip/i })
+    fireEvent.click(modeDropdown)
+    fireEvent.click(screen.getByRole('option', { name: /Bestimmte Modelle auswählen/i }))
+
+    // Modelle erscheinen als Chips
+    const gptChip = await screen.findByRole('button', { name: /openai\/gpt-4o/i })
+    expect(gptChip).toBeInTheDocument()
+    fireEvent.click(gptChip)
+
+    vi.mocked(client.api).mockResolvedValue({
+      ...row,
+      allow_all_models: false,
+      model_access: [{ provider_id: 1, allow_all: false, allowed_models: ['openai/gpt-4o'] }],
+    })
+    fireEvent.click(screen.getByRole('button', { name: /Speichern: ai-vip/i }))
+
+    await waitFor(() => {
+      expect(client.api).toHaveBeenCalledWith('/ai/settings/role-limits/9', {
+        method: 'PUT',
+        body: JSON.stringify({
+          five_hour_token_limit: null,
+          daily_token_limit: 10_000,
+          weekly_token_limit: 50_000,
+          monthly_token_limit: 200_000,
+          monthly_realtime_minutes_limit: 30,
+          monthly_dictation_minutes_limit: 120,
+          max_memory_entries: 250,
+          max_reasoning_effort: 4,
+          max_attachment_storage_mb: null,
+          allow_all_models: false,
+          router_only: false,
+          soft_cap_downgrade: false,
+          model_access: [
+            {
+              provider_id: 1,
+              allow_all: false,
+              allowed_models: ['openai/gpt-4o'],
+            },
+          ],
+          max_context_tokens: 200_000,
+        }),
+      })
+    })
+  })
+
+  it('speichert router_only und soft_cap_downgrade fuer eine Rolle', async () => {
+    render(<AiTab />)
+    fireEvent.click(await screen.findByRole('tab', { name: /Rollen & Kontingente/i }))
+
+    const routerOnlySwitch = await screen.findByRole('switch', {
+      name: /Nur Singra Router erlauben: ai-vip/i,
+    })
+    const softCapSwitch = screen.getByRole('switch', {
+      name: /Soft-Cap bei 5h-Limit: ai-vip/i,
+    })
+    fireEvent.click(routerOnlySwitch)
+    fireEvent.click(softCapSwitch)
+
+    vi.mocked(client.api).mockResolvedValue({
+      ...row,
+      router_only: true,
+      soft_cap_downgrade: true,
+    })
+    fireEvent.click(screen.getByRole('button', { name: /Speichern: ai-vip/i }))
+
+    await waitFor(() => {
+      const putCall = vi.mocked(client.api).mock.calls.find(
+        ([path]) => path === '/ai/settings/role-limits/9',
+      )
+      expect(putCall).toBeDefined()
+      const parsed = JSON.parse(String((putCall?.[1] as { body?: string })?.body))
+      expect(parsed.router_only).toBe(true)
+      expect(parsed.soft_cap_downgrade).toBe(true)
+    })
   })
 })

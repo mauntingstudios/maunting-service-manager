@@ -20,13 +20,18 @@ Blueprints sind Daten, keine Skripte:
 
 Erlaubt sind nur whitelisted Runtime-Fähigkeiten.
 
-### Unprivilegierte User-Namespaces
+### Unprivilegierte User-Namespaces und Temp-Speicher
 
 `runtime.allowUnprivilegedUserNamespaces` ist standardmäßig `false`. Das Feld
 ist nur für Container-Runtimes wie UMU/pressure-vessel gedacht, die innerhalb
 des bereits rootless laufenden Game-Containers einen eigenen unprivilegierten
-User-Namespace erzeugen müssen. Bei `true` ergänzt MSM ausschließlich
-`seccomp=unconfined`.
+User-Namespace erzeugen müssen. Bei `true` wählt MSM ein schmaleres
+Wine/Proton-Seccomp-Profil (niemals `seccomp=unconfined`).
+
+`runtime.allowTmpfsExec` ist standardmäßig `true` und erlaubt das Ausführen
+von Binaries auf gemounteten `tmpfs`-Pfaden wie `/tmp` (z. B. für Java- oder
+SQLite-JNI-Bibliotheken). Für maximal gehärtete Container lässt sich das Flag
+gezielt auf `false` setzen.
 
 Die übrigen Grenzen bleiben hart: `cap-drop=ALL`, `no-new-privileges`, ein
 numerischer Nicht-root-User sowie die Verbote für `privileged` und Host-Netz.
@@ -166,6 +171,28 @@ läuft vor Start/Restart `+app_update` (optional mit `validate`, siehe `validate
 
 **Workshop-Mods** nutzen weiterhin `mods.workshopAppId` — unabhängig vom Server-Branch.
 
+#### `source.steam.artworkAppId` (optional)
+
+`source.steam.appId` ist die Dedicated-Server-/Tool-ID (**Pflicht** bei Steam).
+Viele Spiele haben für ihr Store-Artwork eine **andere Game-ID**
+(z. B. Project Zomboid: Server `380870`, Spiel `108600`). Trage sie optional
+als `artworkAppId` ein — die Server-Detailseite zeigt dann automatisch das
+offizielle `library_hero.jpg`. Sind beide IDs gleich, bleibt das Feld leer.
+
+Auflösung (Backend, keine Zusatzlisten nötig):
+`artworkAppId` → `mods.workshopAppId` → `source.steam.appId` → Tageszeit-Panorama.
+Custom-Uploads pro Spiel gewinnen immer und ändern nie das Blueprint
+(siehe `docs/plans/server_wallpapers_architecture_plan.md`).
+
+```json
+"source": {
+  "type": "steam",
+  "steam": { "appId": "380870", "artworkAppId": "108600" }
+}
+```
+
+Prüfen: `cd backend && python scripts/check_artwork_app_ids.py --check-steam`.
+
 #### Server-Binaries vs. Workshop-Mods (Update-Verhalten)
 
 | Was | Erkennung | Wann installiert | Auto-Neustart |
@@ -251,9 +278,9 @@ starten kann. Deshalb ist `source.type=dockerOnly` ausreichend.
   hat wahrscheinlich keinen Zugriff, der Code ist abgelaufen oder die lokal
   gespeicherten Hytale-Downloader-Credentials müssen erneuert werden.
 
-## Workshop- und CurseForge-Mods
+## Workshop-, CurseForge-, Modrinth- und Thunderstore-Mods
 
-Steam Workshop und CurseForge werden über `mods` im Blueprint konfiguriert:
+Steam Workshop, CurseForge, Modrinth und Thunderstore werden über `mods` im Blueprint konfiguriert. Ein Blueprint kann mehrere Quellen gleichzeitig aktivieren (z. B. CurseForge und Modrinth für Minecraft oder Steam Workshop und Thunderstore für Palworld); im Mod-Manager erscheint dann ein Quellen-Umschalter.
 
 ### Steam Workshop
 ```json
@@ -290,6 +317,29 @@ Steam Workshop und CurseForge werden über `mods` im Blueprint konfiguriert:
 `curseforgeInstallPath` (optional) definiert das relative Zielverzeichnis für heruntergeladene .jar/.zip-Dateien (z. B. `mods` oder `plugins`).
 `modStartupArgumentSeparator` (optional, default `;`) steuert das Trennzeichen zwischen Mod-IDs in `{MOD_ARG}` (z. B. `,` für ARK: Survival Ascended).
 
+### Modrinth
+```json
+{
+  "supportsMods": true,
+  "supportsModrinth": true,
+  "modrinthProjectTypes": ["mod", "modpack", "datapack"],
+  "modrinthLoaders": ["fabric"],
+  "modrinthInstallPath": "mods"
+}
+```
+Modrinth nutzt die öffentliche Labrinth-v2-API ohne Pflicht-API-Key (ein optionaler Personal Access Token kann unter **Einstellungen → Spiele-APIs → Modrinth** hinterlegt werden). Downloads prüfen SHA-512/SHA-1-Prüfsummen und unterstützen sowohl `.jar`-Dateien als auch `.mrpack`-Modpacks.
+
+### Thunderstore
+```json
+{
+  "supportsMods": true,
+  "supportsThunderstore": true,
+  "thunderstoreCommunity": "valheim",
+  "thunderstoreInstallPath": "BepInEx/plugins"
+}
+```
+Thunderstore nutzt den öffentlichen Community-Paketindex ohne API-Key (`thunderstoreCommunity` entspricht dem Community-Slug, z. B. `valheim`, `v-rising`, `palworld`). BepInExPack-Archive werden ins Server-Wurzelverzeichnis entpackt, reguläre Plugins in `thunderstoreInstallPath/<Owner>-<Name>/`.
+
 `filterTags` (optional, Liste von Strings, max. 10 Tags) definiert Tags, nach denen die Mod-Suche und -Auflistung im Steam Workshop gefiltert wird. Das Feld verhindert, dass inkompatible Versionen gemischt angezeigt werden (z. B. Legacy- und Enhanced-Mods bei Conan Exiles). Erlaubte Zeichen in Tags sind Alphanumerisch, Leerzeichen, `_`, `-` und `+` (max. 64 Zeichen pro Tag).
 
 `modInjection=startupArg` setzt aktive Mod-IDs in `{MOD_ARG}` ein.
@@ -300,6 +350,14 @@ Steam Workshop und CurseForge werden über `mods` im Blueprint konfiguriert:
 
 - `workshopIds`: eine Workshop-/CurseForge-ID pro Zeile
 - `postInstallTargetBasenames`: Dateinamen der Ziele aus `postInstall`
+- `iniKey`: schreibt einen flachen INI-Schlüssel (`modListKey`, getrennt über `modListSeparator`)
+
+Für komplexe Spiele stehen zusätzlich `mods.modIdResolvers` (liest interne
+Mod-IDs per `iniKey` oder `regex` aus Dateien wie `mod.info` aus) und
+`mods.modListTargets` (schreibt mehrere Zieldateien oder Schlüssel aus
+`workshopIds`, `postInstallTargetBasenames` oder `resolvedIds:<name>`) zur
+Verfügung. `mods.postInstall[]` unterstützt optional `purgeBefore`, um veraltete
+Mod-Artefakte vor dem Kopieren gezielt zu bereinigen.
 
 ## Runtime-Startup
 
@@ -313,19 +371,24 @@ Erlaubte Platzhalter:
 - `{RCON_PORT}`
 - `{VOICE_PORT}`
 - `{WEB_PORT}`
+- `{PEER_PORT}`
+- `{DATABASE_PORT}`
+- `{BIND_IP}`
 - `{CUSTOM_PORT_1}`, `{CUSTOM_PORT_2}`, ... `{CUSTOM_PORT_<N>}` (für zusätzliche custom Ports in Blueprints)
 - `{INSTALL_DIR}`
 - `{MOD_ARG}`
 - `{SERVER_NAME}` für den individuellen Namen des MSM-Servers
 - `{ENV.<KEY>}` für eigene Werte aus `runtime.env`, z. B. `{ENV.SERVER_NAME}`
 
-`runtime.env`-Werte dürfen nur Port-Platzhalter nutzen:
+`runtime.env`-Werte dürfen nur Port-Platzhalter und `{BIND_IP}` nutzen:
 
 - `{GAME_PORT}`
 - `{QUERY_PORT}`
 - `{RCON_PORT}`
 - `{VOICE_PORT}`
 - `{WEB_PORT}`
+- `{PEER_PORT}`
+- `{BIND_IP}`
 - `{CUSTOM_PORT_<N>}`
 
 `{INSTALL_DIR}`, `{MOD_ARG}` und `{ENV.<KEY>}` sind in `runtime.env` bewusst

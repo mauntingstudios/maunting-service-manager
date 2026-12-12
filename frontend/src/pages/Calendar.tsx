@@ -23,9 +23,10 @@ import { FARB_PALETTE, farbwahl } from '@/config/farbpalette'
 import { apiUrl } from '@/config/api'
 import { toast } from '@/stores/toastStore'
 import { confirm } from '@/stores/confirmStore'
-import { PageHeader } from '@/Singra/UI/PageHeader'
-import { DateTimePicker, Dropdown, Kurzinfo, NumberStepper, useZurueckSchliesst } from '@/Singra/UI'
-import { Button } from '@/components/ui/Button'
+import { TageszeitHintergrund } from '@/components/layout/TageszeitHintergrund'
+import { begruessungSchluessel, tagesSeed, useTageszeitMotiv } from '@/lib/tageszeit'
+import { DateTimePicker, Dropdown, Kurzinfo, NumberStepper, useZurueckSchliesst } from '@maunting/ui'
+import { Button } from '@maunting/ui'
 import { sendeGeraeteBenachrichtigung, pruefeUndFrageGeraeteBerechtigung } from '@/lib/benachrichtigung'
 import {
   loadCalendarEventsOfflineFirst,
@@ -75,6 +76,7 @@ export interface CalendarEventItem {
   creator_name?: string | null
   user_id?: number
   can_edit?: boolean
+  updated_at?: string
 }
 
 /**
@@ -780,18 +782,47 @@ export function Calendar() {
     return null
   }
 
+  const user = useAuthStore((state) => state.user)
+  const stunde = useMemo(() => new Date().getHours(), [])
+  const headerMotiv = useTageszeitMotiv('calendar')
+  const tagesZaehler = useMemo(() => tagesSeed(), [])
+  const begruessung = user?.username
+    ? t(begruessungSchluessel(stunde, false, tagesZaehler), { name: user.username })
+    : t('common.begruessung.ohneName')
+
   return (
-    <div className="space-y-6">
-      <PageHeader
-        title={t('calendar.title')}
-        actions={
-          <div className="flex flex-wrap items-center gap-2">
+    <div className="relative isolate flex flex-col h-full w-full min-h-0 overflow-y-auto text-on-surface scrollbar-thin">
+      {/* Weicher atmosphärischer Tageszeit-Hintergrund für den Kalender */}
+      <TageszeitHintergrund
+        motiv={headerMotiv}
+        hoehe="h-[520px] sm:h-[580px] lg:h-[640px]"
+        deckkraft="opacity-55"
+        ebene="-z-10"
+      />
+
+      <div className="relative z-10 mx-auto w-full max-w-7xl 2xl:max-w-[1600px] px-3.5 py-4 sm:px-6 sm:py-6 lg:px-8 space-y-6 pb-12">
+        {/* Freischwebender Kalender-Header mit Tageszeit-Begrüßung und Aktionen */}
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 sm:gap-4">
+          <div>
+            <div className="flex items-center gap-2 text-xs font-semibold text-primary">
+              <CalendarIcon className="h-4 w-4" aria-hidden="true" />
+              <span>{t('calendar.title')}</span>
+            </div>
+            <h1 className="mt-1 font-headline text-2xl sm:text-3xl font-extrabold tracking-tight text-on-surface">
+              {begruessung}
+            </h1>
+            <p className="mt-1 text-xs sm:text-sm text-on-surface-variant max-w-xl leading-relaxed">
+              {t('calendar.subtitle', { defaultValue: 'Termine, Server-Ereignisse und Team-Aktivitäten im Blick.' })}
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
             <Button
               variant="secondary"
               size="sm"
               onClick={handleTestPush}
               disabled={testingPush}
-              className="gap-1.5"
+              className="gap-1.5 rounded-xl bg-surface-container-high/80 backdrop-blur-md border border-outline-variant/30 shadow-sm"
             >
               <BellRing className={`w-4 h-4 ${testingPush ? 'animate-spin' : ''}`} />
               {t('calendar.testPush')}
@@ -800,17 +831,17 @@ export function Calendar() {
               variant="secondary"
               size="sm"
               onClick={openFeedModal}
-              className="gap-1.5"
+              className="gap-1.5 rounded-xl bg-surface-container-high/80 backdrop-blur-md border border-outline-variant/30 shadow-sm"
             >
               <Download className="w-4 h-4" />
               {t('calendar.subscribe')}
             </Button>
           </div>
-        }
-      />
-      <NotizschluesselHinweis />
+        </div>
 
-      {/* Kategorie Filter Leiste */}
+        <NotizschluesselHinweis />
+
+        {/* Kategorie Filter Leiste */}
       <div className="flex items-center gap-2 overflow-x-auto pb-1 scrollbar-thin">
         <button
           type="button"
@@ -822,7 +853,7 @@ export function Calendar() {
           }`}
         >
           <CalendarIcon className="w-3.5 h-3.5" />
-          <span>{t('calendar.filterAll')}</span>
+          <span>{t('common.all')}</span>
           <span className="text-label-sm opacity-80 font-mono">({events.length})</span>
         </button>
         <button
@@ -1652,7 +1683,7 @@ export function Calendar() {
                             value={formEndeArt}
                             onChange={(val) => setFormEndeArt(val as typeof formEndeArt)}
                             options={[
-                              { value: 'nie', label: t('calendar.recurrence.endsNever') },
+                              { value: 'nie', label: t('common.never') },
                               { value: 'bis', label: t('calendar.recurrence.endsOn') },
                               { value: 'anzahl', label: t('calendar.recurrence.endsAfter') },
                             ]}
@@ -1862,6 +1893,7 @@ export function Calendar() {
           </div>
         </div>
       )}
+      </div>
     </div>
   )
 }

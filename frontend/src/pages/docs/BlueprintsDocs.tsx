@@ -3,8 +3,8 @@ import { useTranslation } from 'react-i18next'
 import { BookOpen, Check, Copy, Download, ExternalLink, Info, AlertTriangle } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { apiUrl } from '@/config/api'
-import { PageHeader } from '@/Singra/UI/PageHeader'
-import { Button, buttonClasses } from '@/Singra/UI'
+import { PageHeader } from '@maunting/ui'
+import { Button, buttonClasses } from '@maunting/ui'
 interface CodeBlockProps {
   example: string | object
 }
@@ -32,7 +32,7 @@ function CodeBlock({ example }: CodeBlockProps) {
         className="absolute top-2 right-2 inline-flex items-center gap-1.5"
       >
         {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-        {copied ? t('docs.copiedExample') : t('docs.copyExample')}
+        {copied ? t('common.copied') : t('docs.copyExample')}
       </Button>
       <pre className="bg-surface-container-lowest border border-outline rounded-md p-4 overflow-auto font-mono text-xs text-on-surface whitespace-pre">
         {text}
@@ -44,7 +44,7 @@ function CodeBlock({ example }: CodeBlockProps) {
 function Alert({ type = 'info', title, children }: { type?: 'info' | 'warning', title: string, children: React.ReactNode }) {
   const styles = {
     info: 'bg-primary/10 text-primary border-primary/20',
-    warning: 'bg-warning/10 text-warning border-warning/20',
+    warning: 'bg-status-warning/10 text-status-warning border-status-warning/20',
   }
   const icons = {
     info: <Info className="w-5 h-5 shrink-0" />,
@@ -63,15 +63,16 @@ function Alert({ type = 'info', title, children }: { type?: 'info' | 'warning', 
 }
 
 function FieldTable({ children }: { children: React.ReactNode }) {
+  const { t } = useTranslation()
   return (
     <div className="overflow-x-auto my-4 border border-outline-variant/30 rounded-md">
       <table className="w-full text-left text-sm">
         <thead className="border-b border-outline-variant/30 bg-surface-container-lowest text-on-surface-variant">
           <tr>
-            <th className="px-4 py-2 font-medium">Feld</th>
-            <th className="px-4 py-2 font-medium">Typ</th>
-            <th className="px-4 py-2 font-medium">Pflicht?</th>
-            <th className="px-4 py-2 font-medium">Beschreibung</th>
+            <th className="px-4 py-2 font-medium">{t('docs.reference.field')}</th>
+            <th className="px-4 py-2 font-medium">{t('docs.reference.type')}</th>
+            <th className="px-4 py-2 font-medium">{t('docs.reference.required')}</th>
+            <th className="px-4 py-2 font-medium">{t('docs.reference.description')}</th>
           </tr>
         </thead>
         <tbody className="divide-y divide-outline-variant/10">
@@ -90,7 +91,7 @@ function FieldRow({ field, type, required, children }: { field: string, type: st
       <td className="px-4 py-3 font-mono text-xs text-on-surface-variant">{type}</td>
       <td className="px-4 py-3 text-xs">
         {required ? (
-          <span className="text-warning font-bold">{t('docs.reference.yes')}</span>
+          <span className="text-status-warning font-bold">{t('docs.reference.yes')}</span>
         ) : (
           <span className="text-on-surface-variant">{t('docs.reference.no')}</span>
         )}
@@ -109,6 +110,7 @@ export function BlueprintsDocs() {
     { key: 'minimal', title: t('docs.toc.minimal') },
     { key: 'reference', title: t('docs.toc.reference') },
     { key: 'howto', title: t('docs.toc.howto') },
+    { key: 'exec', title: t('docs.toc.exec') },
     { key: 'updates', title: t('docs.toc.updates') },
     { key: 'backups', title: t('docs.toc.backups') },
     { key: 'troubleshooting', title: t('docs.toc.troubleshooting') },
@@ -405,6 +407,7 @@ export function BlueprintsDocs() {
               <FieldRow field="runtime.user" type="string" required={false}>{t('docs.reference.runtimeUser')}</FieldRow>
               <FieldRow field="runtime.env" type="dict" required={false}>{t('docs.reference.runtimeEnv')}</FieldRow>
               <FieldRow field="runtime.startup" type="string" required={true}>{t('docs.reference.runtimeStartup')}</FieldRow>
+              <FieldRow field="runtime.startupProfiles" type="list" required={false}>{t('docs.reference.runtimeStartupProfiles')}</FieldRow>
               <FieldRow field="runtime.ensureDirs" type="list" required={false}>
                 {t('docs.reference.runtimeEnsureDirs')}
               </FieldRow>
@@ -417,6 +420,9 @@ export function BlueprintsDocs() {
               <FieldRow field="runtime.startupCheckSeconds" type="float" required={false}>{t('docs.reference.runtimeStartupCheckSeconds')}</FieldRow>
               <FieldRow field="runtime.allowUnprivilegedUserNamespaces" type="boolean" required={false}>
                 {t('docs.reference.runtimeAllowUnprivilegedUserNamespaces')}
+              </FieldRow>
+              <FieldRow field="runtime.allowTmpfsExec" type="boolean" required={false}>
+                {t('docs.reference.runtimeAllowTmpfsExec')}
               </FieldRow>
               {/* v1.4.7+: Exec-Tab-Opt-in. Default false. Erlaubt authentifizierten
                   Usern mit Permission ``server.console.exec``, One-Shot-Befehle
@@ -469,6 +475,7 @@ export function BlueprintsDocs() {
             <h4 className="font-semibold text-on-surface-variant mt-3 mb-1 text-sm">{t('docs.reference.steamFieldsTitle')}</h4>
             <FieldTable>
               <FieldRow field="steam.branch" type="string" required={false}>{t('docs.reference.steamBranch')}</FieldRow>
+              <FieldRow field="steam.artworkAppId" type="string" required={false}>{t('docs.reference.steamArtworkAppId')}</FieldRow>
               <FieldRow field="steam.validate" type="boolean" required={false}>{t('docs.reference.steamValidate')}</FieldRow>
               <FieldRow field="steam.requiresLogin" type="boolean" required={false}>{t('docs.reference.steamRequiresLogin')}</FieldRow>
             </FieldTable>
@@ -488,6 +495,10 @@ export function BlueprintsDocs() {
               <FieldRow field="mods.modStartupArgumentFormat" type="string" required={false}>{t('docs.reference.modsModStartupArgumentFormat')}</FieldRow>
               <FieldRow field="mods.modListFilePath" type="string" required={false}>{t('docs.reference.modsModListFilePath')}</FieldRow>
               <FieldRow field="mods.modListContent" type="enum" required={false}>{t('docs.reference.modsModListContent')}</FieldRow>
+              <FieldRow field="mods.modListKey" type="string" required={false}>{t('docs.reference.modsModListKey')}</FieldRow>
+              <FieldRow field="mods.modListSeparator" type="string" required={false}>{t('docs.reference.modsModListSeparator')}</FieldRow>
+              <FieldRow field="mods.modIdResolvers" type="list" required={false}>{t('docs.reference.modsModIdResolvers')}</FieldRow>
+              <FieldRow field="mods.modListTargets" type="list" required={false}>{t('docs.reference.modsModListTargets')}</FieldRow>
               <FieldRow field="mods.postInstall" type="list" required={false}>{t('docs.reference.modsPostInstall')}</FieldRow>
               <FieldRow field="backup.includePaths" type="list" required={false}>{t('docs.reference.backupIncludePaths')}</FieldRow>
             </FieldTable>

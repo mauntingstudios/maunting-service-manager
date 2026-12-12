@@ -1,23 +1,19 @@
 from __future__ import annotations
 
-from models.ai_task import ARTEN as _AUFGABENARTEN
+from models.ai_task import ARTEN as _AUFGABENARTEN, SCOPES as _AUFGABEN_SCOPES
 from models.ai_meldung import KANAELE as _MELDEKANAELE
-from services.ai_tool_registry import (
-    GLOBAL_READ_TOOLS,
-    READ_TOOLS,
-    WERKZEUGE,
-    angebotsrechte,
-)
 from services.ai_tools.base import (
     _function,
     _PLAN_SCHEMA,
     _RATIONALE_SCHEMA,
     _RATIONALE_REQUIRED,
+    _require_no_arguments,
     MAX_QUESTION_OPTIONS,
     MAX_QUESTION_CHARS,
     MAX_OPTION_CHARS,
     MAX_OPTION_HINT_CHARS,
 )
+from services.ai_tool_spec import spaet, spaet_vorschlag, werkzeug
 
 def _aufgaben_tool_definitions() -> list[dict]:
     """Stehende Auftraege: auflisten, anlegen, aendern, loeschen — und die Testmail.
@@ -30,10 +26,9 @@ def _aufgaben_tool_definitions() -> list[dict]:
     return [
         _function(
             "list_tasks",
-            "Zeigt die stehenden Auftraege dieses Benutzers — Name, Zeitplan, "
-            "Zeitzone, Zustellweg, ob aktiv, und wann sie das naechste Mal "
-            "laufen. Ruf das auf, bevor du eine Aufgabe aenderst oder loeschst: "
-            "die Nummern sind nicht zu erraten.",
+            "Zeigt sichtbare stehende Auftraege (persoenlich, eigene Teams, "
+            "ggf. panelweit) samt Scope, Team, Plan, Zeitzone, Zustellweg, "
+            "Status und naechstem Lauf. Vor Aendern/Loeschen aufrufen.",
             {},
             [],
         ),
@@ -59,12 +54,12 @@ def _aufgaben_tool_definitions() -> list[dict]:
         # Modell nirgends sonst; ein fehlendes kostet eine ganze Runde.
         _function(
             "propose_task_set",
-            "Legt einen stehenden Auftrag an oder aendert einen vorhandenen.\n"
-            "**Ohne `task_id` wird angelegt**; dann sind `title`, "
-            "`instruction`, `kind`, `plan_kind` und `timezone` "
-            "noetig. **Mit `task_id` (aus `list_tasks`) wird geaendert**, und "
-            "nur genannte Felder werden angefasst. Aenderst du den Plan, gib "
-            "`plan_kind` und dessen Felder zusammen an.",
+            "Geplante Aufgabe, Erinnerung oder Hintergrund-Ueberwachung "
+            "(benachrichtigen sobald etwas passiert, informieren, erinnern, "
+            "regelmaessig pruefen, stehender Auftrag) anlegen oder aendern.\n"
+            "Ohne `task_id`: legt neu an (`title`, `instruction`, `kind`, "
+            "`plan_kind`, `timezone` noetig). Mit `task_id` (aus `list_tasks`): "
+            "aendert genannte Felder.",
             {
                 "task_id": {
                     "type": "string",
@@ -78,6 +73,15 @@ def _aufgaben_tool_definitions() -> list[dict]:
                     "description": "Was bei jeder Faelligkeit zu tun ist.",
                 },
                 "kind": {"type": "string", "enum": list(_AUFGABENARTEN)},
+                "scope": {
+                    "type": "string",
+                    "enum": list(_AUFGABEN_SCOPES),
+                    "description": "personal (Standard), team (mit team_id) oder global (panelweit, Betreiberrecht).",
+                },
+                "team_id": {
+                    "type": "integer",
+                    "description": "Pflicht bei scope='team'.",
+                },
                 "enabled": {
                     "type": "boolean",
                     "description": "false pausiert, true nimmt wieder auf.",
@@ -123,9 +127,11 @@ def _worker_tool_definitions() -> list[dict]:
             "erledigt, während du weiter im Gespräch bleibst. Der "
             "`auftrag` ist dessen **einzige** Wissensquelle — schreib alles "
             "hinein, was er braucht: was zu tun ist, woran der Erfolg zu "
-            "erkennen ist, und jede Angabe des Benutzers. Nach dem Start "
-            "antworte sofort weiter; das Ergebnis kommt später als Meldung. "
-            "Versprich nichts über die Dauer.",
+            "erkennen ist, und jede Angabe des Benutzers. Ein Projekt hat "
+            "höchstens einen aktiven Auftrag; ein zweiter Start am selben "
+            "Projekt wird abgelehnt. Nach dem Start antworte sofort weiter; "
+            "das Ergebnis kommt später als Meldung. Versprich nichts über "
+            "die Dauer.",
             {
                 "auftrag": {
                     "type": "string",
@@ -238,3 +244,98 @@ def _worker_tool_definitions() -> list[dict]:
             ["question", "options"],
         ),
     ]
+
+
+# --- Werkzeugvertrag -------------------------------------------------------
+
+def _lies_aufgaben(db, *, user, arguments, lauf=None) -> dict:
+    from services import ai_task_service
+
+    _require_no_arguments("list_tasks", arguments)
+    # Team- und panelweite Aufgaben filtert `auflisten` zusaetzlich ueber
+    # `ai.tasks.manage` (und `ai.tasks.manage_global`).
+    return {"tasks": ai_task_service.auflisten(db, user=user)}
+
+
+def _sende_testmail(db, *, user, arguments, lauf=None) -> dict:
+    _require_no_arguments("send_test_email", arguments)
+    from services.ai_tools.personal_tools import _execute_send_test_email
+
+    return _execute_send_test_email(db, user=user)
+
+
+_TASK_WERKZEUGE = {
+    "list_tasks": dict(
+        art="global_read",
+        gruppe="tasks",
+        hinweis="Listet die stehenden Auftraege des Benutzers.",
+        global_handler=_lies_aufgaben,
+    ),
+    "propose_task_set": dict(
+        art="global_write",
+        gruppe="tasks",
+        recht="ai.tasks.manage",
+        recht_global=True,
+        hinweis="Legt einen stehenden Auftrag an oder aendert ihn.",
+        vorschlag=spaet_vorschlag(
+            "services.ai_proposals.task_proposals._task_set_payload"
+        ),
+        ausfuehren=spaet(
+            "services.ai_proposals.task_proposals._ausfuehren_task_set"
+        ),
+    ),
+    "propose_task_delete": dict(
+        art="global_write",
+        gruppe="tasks",
+        recht="ai.tasks.manage",
+        recht_global=True,
+        hinweis="Loescht einen stehenden Auftrag nach Bestaetigung.",
+        vorschlag=spaet_vorschlag(
+            "services.ai_proposals.task_proposals._task_delete_payload"
+        ),
+        ausfuehren=spaet(
+            "services.ai_proposals.task_proposals._ausfuehren_task_delete"
+        ),
+    ),
+    "send_test_email": dict(
+        art="global_read",
+        gruppe="tasks",
+        hinweis="Schickt eine Testmail ueber den eingerichteten Versandweg.",
+        global_handler=_sende_testmail,
+    ),
+    "worker_start": dict(
+        art="delegation",
+        gruppe="worker",
+        angebot=("ai.background.use",),
+        hinweis="Startet einen Hintergrundauftrag mit eigenem Kontext; je Projekt nur einer.",
+    ),
+    "worker_cancel": dict(
+        art="delegation",
+        gruppe="worker",
+        angebot=("ai.background.use",),
+        hinweis="Bricht einen laufenden Hintergrundauftrag ab.",
+    ),
+    "worker_antwort": dict(
+        art="delegation",
+        gruppe="worker",
+        angebot=("ai.background.use",),
+        hinweis="Antwortet einem wartenden Hintergrundauftrag.",
+    ),
+    "wait_until": dict(
+        art="delegation",
+        gruppe="worker",
+        hinweis="Wartet bis zu einem Zeitpunkt, statt zu raten.",
+    ),
+    "worker_frage": dict(
+        art="ask",
+        gruppe="worker",
+        hinweis="Stellt eine Rueckfrage aus einem Hintergrundauftrag.",
+    ),
+}
+
+DEFINITIONEN = [*_aufgaben_tool_definitions(), *_worker_tool_definitions()]
+
+for _schema in DEFINITIONEN:
+    _eintrag = _TASK_WERKZEUGE.get(_schema["function"]["name"])
+    if _eintrag is not None:
+        werkzeug(_schema, **_eintrag)

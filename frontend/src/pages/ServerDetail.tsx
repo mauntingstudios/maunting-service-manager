@@ -1,60 +1,109 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import {
   AlertTriangle,
   ArrowLeft,
-  Bot,
+  BookOpen,
   Brain,
-  Clock,
-  Cpu,
   Database,
   Download,
   FileText,
+  GitBranch,
+  Hammer,
   HardDrive,
+  History,
+  ImagePlus,
+  Menu,
   Network,
   Package,
   Play,
+  Power,
+  PowerOff,
+  ReceiptText,
   RefreshCw,
+  Rocket,
   RotateCcw,
   Shield,
+  Sliders,
+  SlidersHorizontal,
   Square,
+  Star,
   Terminal,
   Trash2,
   Webhook,
 } from "lucide-react";
-import { api } from "@/api/client";
+import { api, getRateLimitRemainingMs } from "@/api/client";
+import { ServerAboKarte } from "@/shop/components/ServerAboKarte";
 import { toast } from "@/stores/toastStore";
 import { confirm } from "@/stores/confirmStore";
 import { usePermissionsStore } from "@/stores/permissionsStore";
+import { sortServersByPriority, useServerPreferencesStore } from "@/stores/serverPreferencesStore";
 import { useHostInterfaces } from "@/hooks/useHostInterfaces";
 import { useHasPermission } from "@/hooks/useHasPermission";
+import { filterVisibleServersInPreview, useRolePreviewStore } from "@/stores/rolePreviewStore";
 import { ResourceEditorDialog } from "@/components/server/ResourceEditorDialog";
-import { FileManager } from "./FileManager";
-import { ModManager } from "./ModManager";
-import { Backups } from "./Backups";
 import { ServerConsolePanel } from "@/components/server/ServerConsolePanel";
-import { ServerRestartPanel } from "@/components/server/ServerRestartPanel";
 import { AuthSetupBanner } from "@/components/server/AuthSetupBanner";
-import { ServerCredentialsPanel } from "@/components/server/ServerCredentialsPanel";
-import { PageHeader } from "@/Singra/UI/PageHeader";
-import { Dropdown } from "@/components/ui/Dropdown";
-import { ResourceMetricCard } from "@/Singra/UI/ResourceMetricCard";
-import { DatabaseManager } from "@/components/server/DatabaseManager";
-import { OutgoingWebhooksPanel } from "@/components/server/OutgoingWebhooksPanel";
+import { ServerConnectChip } from "@/components/server/ServerConnectChip";
+import { ServerStatusIcon } from "@/components/server/ServerStatusBlocks";
+import { ServerTechnikPanel } from "@/components/server/ServerTechnikPanel";
+import { ServerDetailTabs, type ServerDetailTab } from "@/components/server/ServerDetailTabs";
+import {
+  ActionMenu,
+  Badge,
+  Button,
+  buttonClasses,
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  Dropdown,
+  Input,
+  Kurzinfo,
+  Spinner,
+  Switch,
+  type ActionMenuItem,
+  type DropdownOption,
+} from '@maunting/ui'
+import { frontendApi, type FrontendOverview } from "@/api/frontend";
 import { SwitchBlueprintDialog } from "@/components/server/SwitchBlueprintDialog";
+import { ServerVersionBranchDialog } from "@/components/server/ServerVersionBranchDialog";
+import { ServerWallpaperDialog } from "@/components/server/ServerWallpaperDialog";
+import { useServerWallpaperStore, wallpaperMotiv, wallpaperNavigationsState, type WallpaperNavigationsState } from "@/stores/serverWallpaperStore";
+
+const FileManager = lazy(() => import("./FileManager").then((m) => ({ default: m.FileManager })));
+const ModManager = lazy(() => import("./ModManager").then((m) => ({ default: m.ModManager })));
+const Backups = lazy(() => import("./Backups").then((m) => ({ default: m.Backups })));
+const ServerRestartPanel = lazy(() => import("@/components/server/ServerRestartPanel").then((m) => ({ default: m.ServerRestartPanel })));
+const ServerVariablesTab = lazy(() => import("@/components/server/ServerVariablesTab").then((m) => ({ default: m.ServerVariablesTab })));
+const DatabaseManager = lazy(() => import("@/components/server/DatabaseManager").then((m) => ({ default: m.DatabaseManager })));
+const OutgoingWebhooksPanel = lazy(() => import("@/components/server/OutgoingWebhooksPanel").then((m) => ({ default: m.OutgoingWebhooksPanel })));
+const DeploymentsPanel = lazy(() =>
+  import("@/components/frontend/DeploymentsPanel").then((m) => ({
+    default: m.DeploymentsPanel,
+  })),
+);
+const FrontendSettingsPanel = lazy(() =>
+  import("@/components/frontend/FrontendSettingsPanel").then((m) => ({
+    default: m.FrontendSettingsPanel,
+  })),
+);
+const GuardianTab = lazy(() => import("@/features/guardian/GuardianTab").then((m) => ({ default: m.GuardianTab })));
+const AiMemoryManager = lazy(() => import("@/components/ai/AiMemoryManager").then((m) => ({ default: m.AiMemoryManager })));
 import { GuardianBadge } from "@/features/guardian/GuardianBadge";
 import { GuardianQuarantineBanner } from "@/features/guardian/GuardianQuarantineBanner";
-import { GuardianTab } from "@/features/guardian/GuardianTab";
-import { AiMemoryManager } from "@/components/ai/AiMemoryManager";
 import type { GameInfo, Server } from "@/types";
-import { labelRole, mapBlueprintPorts } from "@/utils/portRoles";
-import { UptimeDisplay } from "@/components/server/UptimeDisplay";
-import { Button, Kurzinfo } from '@/Singra/UI'
-
-import { Spinner } from '@/components/ui/Spinner'
+import { mapBlueprintPorts } from "@/utils/portRoles";
+import { formatPortRoleLabel } from "@/lib/serverConnect";
+import { entwurfUebergeben } from "@/lib/aiEntwurf";
 import { meldeErrungenschaft } from "@/lib/errungenschaft";
 type TabKey =
+  | "deployments"
+  | "frontend_settings"
+  | "variables"
   | "files"
   | "console"
   | "exec"
@@ -62,10 +111,14 @@ type TabKey =
   | "restarts"
   | "backups"
   | "databases" | "webhooks"
+  | "abo"
   | "memory"
   | "guardian";
 
 const VALID_TABS: TabKey[] = [
+  "deployments",
+  "frontend_settings",
+  "variables",
   "files",
   "console",
   "exec",
@@ -74,6 +127,7 @@ const VALID_TABS: TabKey[] = [
   "backups",
   "databases",
   "webhooks",
+  "abo",
   "memory",
   "guardian",
 ];
@@ -94,13 +148,6 @@ interface ServerStatus {
   server_file_update_available?: boolean;
   server_file_update_reason?: string | null;
   mod_updates_available?: any[];
-}
-
-/** Formatiert MB als kompakte Angabe (MB / GB). */
-function formatMb(mb: number | null | undefined): string {
-  if (mb == null) return "-";
-  if (mb >= 1024) return `${(mb / 1024).toFixed(1)} GB`;
-  return `${Math.round(mb)} MB`;
 }
 
 function statusClasses(s: string | undefined): string {
@@ -164,6 +211,8 @@ export function ServerDetail() {
 
   const [showEditNetwork, setShowEditNetwork] = useState(false);
   const [showSwitchBlueprint, setShowSwitchBlueprint] = useState(false);
+  const [showVersionBranch, setShowVersionBranch] = useState(false);
+  const [showWallpaper, setShowWallpaper] = useState(false);
   const [savingNetwork, setSavingNetwork] = useState(false);
   // Optimistic transient status for instant UI feedback (overwritten by next poll/fetch)
   const [optimisticStatus, setOptimisticStatus] = useState<string | null>(null);
@@ -183,14 +232,22 @@ export function ServerDetail() {
     showEditNetwork,
   );
 
-  const serverId = parseInt(id || "0");
+  const parsedId = Number(id);
+  const serverId = Number.isInteger(parsedId) && parsedId > 0 ? parsedId : 0;
+  const { favoriteIds, lastVisitedId, recentVisitedIds } = useServerPreferencesStore();
+
+  // Jede Antwort gehört zu genau einem Server: Wer nach einem schnellen Wechsel
+  // noch für den alten Server antwortet, wird verworfen. Ohne diesen Schutz
+  // überschriebe eine späte Antwort die frische Seite mit alten Daten — der
+  // Wechsler bliebe scheinbar beim letzten Server stehen.
+  const serverIdRef = useRef(serverId);
+  serverIdRef.current = serverId;
 
   // Permission-Gating fuer Ressourcen-Editor (VAL-UI-002, VAL-UI-018):
   // Backend bleibt alleinige Wahrheitsquelle — Frontend versteckt nur die UI.
   // isLoading-Check verhindert Permission-Load-Flash: Button erscheint erst
   // nach Abschluss des Permission-Loads (oder gar nicht bei fehlendem Recht).
   const canManageResources = useHasPermission("server.resources.manage", serverId);
-  const canUseAi = useHasPermission("ai.chat.use");
   const canManageCredentials = useHasPermission("server.credentials.manage", serverId);
   // Der Reiter mit dem Wissen dieser Anlage. Zwei Rechte, zwei Rollen:
   // `ai.memory.use` entscheidet, ob der Reiter ueberhaupt erscheint —
@@ -199,30 +256,164 @@ export function ServerDetail() {
   // entscheidet nur, ob die Knoepfe zum Aendern dabei sind; lesen darf
   // jeder, der bis hierher gekommen ist.
   const canUseAiMemory = useHasPermission("ai.memory.use");
+  const canUseAiChat = useHasPermission("ai.chat.use");
   const canWriteServerConfig = useHasPermission("server.config.write", serverId);
+  useEffect(() => {
+    if (searchParams.get("action") === "switch" && server && canWriteServerConfig) {
+      setShowSwitchBlueprint(true);
+      const next = new URLSearchParams(searchParams);
+      next.delete("action");
+      setSearchParams(next, { replace: true });
+    }
+  }, [searchParams, server, canWriteServerConfig, setSearchParams]);
+  const [savingAutoUpdatePaused, setSavingAutoUpdatePaused] = useState(false);
+  const preview = useRolePreviewStore((s) => s.preview);
+  const isRolePreviewActive = preview !== null;
+  const canViewInPreview = useHasPermission("server.view", serverId);
+  const canStartInPreview = useHasPermission("server.start", serverId);
+  const canStopInPreview = useHasPermission("server.stop", serverId);
+  const canRestartInPreview = useHasPermission("server.restart", serverId);
+  const canKillInPreview = useHasPermission("server.kill", serverId);
+  const canManageNetworkInPreview = useHasPermission("server.network.manage", serverId);
+  const canInstallInPreview = useHasPermission("server.install", serverId);
+  const canDeleteInPreview = useHasPermission("servers.delete");
+  const canReadFilesInPreview = useHasPermission("server.files.read", serverId);
+  const canReadConsoleInPreview = useHasPermission("server.console.read", serverId);
+  const canExecInPreview = useHasPermission("server.console.exec", serverId);
+  const canReadModsInPreview = useHasPermission("server.mods.read", serverId);
+  const canReadBackupsInPreview = useHasPermission("server.backups.read", serverId);
+  const canReadDatabasesInPreview = useHasPermission("server.databases.read", serverId);
+  const canManageWebhooksInPreview = useHasPermission("server.update", serverId);
+  const canManageWallpaperInPreview = useHasPermission("server.wallpaper.manage", serverId);
+
+  // Titelbild: ServerDetail setzt das Motiv, Shell (Web) und DashboardBereich
+  // (MSS) rendern es. Beim Verlassen der Seite (oder Serverwechsel ohne Bild)
+  // zurück zum Panorama. Muss hier oben stehen: weiter unten gibt es
+  // Early-Returns (loading, !server).
+  useEffect(() => {
+    if (!server || server.id !== serverIdRef.current) return;
+    const setMotiv = useServerWallpaperStore.getState().setActiveWallpaper;
+    if (server.wallpaper_url) {
+      setMotiv(wallpaperMotiv(server.id, server.wallpaper_url, server.wallpaper_version));
+    } else {
+      setMotiv(null);
+    }
+  }, [server?.id, server?.wallpaper_url, server?.wallpaper_version]);
+  useEffect(() => {
+    return () => useServerWallpaperStore.getState().clear();
+  }, []);
+  // Blitzstart: Die Karte kennt URL + Version schon aus der Liste und gibt sie
+  // im Navigations-State mit. Damit malt der Kopf das Bild sofort aus dem
+  // (immutable) Cache, statt erst auf fetchAll zu warten. fetchAll bestätigt
+  // kurz darauf — oder korrigiert, falls die Liste veraltet war. Ohne Mitgabe
+  // steht ehrlich das Panorama, nie das Bild des vorigen Servers.
+  // Muss hinter dem Motiv-Effekt stehen: Auf dem Mount setzt der erst null.
+  const location = useLocation();
+  useEffect(() => {
+    const mitgabe = (location.state as WallpaperNavigationsState | null)?.wallpaper;
+    if (mitgabe?.serverId === serverId && typeof mitgabe.url === "string" && mitgabe.url) {
+      useServerWallpaperStore.getState().setActiveWallpaper(
+        wallpaperMotiv(serverId, mitgabe.url, typeof mitgabe.version === "string" ? mitgabe.version : null),
+      );
+    } else {
+      useServerWallpaperStore.getState().setActiveWallpaper(null);
+    }
+    // Nur beim Betreten der Seite auswerten, nicht bei jedem State-Wechsel.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [serverId]);
   const permissionsLoading = usePermissionsStore((s) => s.isLoading);
   const showResourceEdit = !permissionsLoading && canManageResources;
+  const showNetworkEdit = !permissionsLoading && canManageNetworkInPreview;
   // Dasselbe Anti-Flacker-Muster wie eine Zeile darueber: waehrend die Rechte
   // laden, ist `canUseAiMemory` false. Ohne diese Bedingung erschiene der
   // Reiter kurz nach dem Laden und sprungen die uebrigen zur Seite.
   const showMemoryTab = !permissionsLoading && canUseAiMemory;
 
   const [showEditResource, setShowEditResource] = useState(false);
-  const [mobileOverviewOpen, setMobileOverviewOpen] = useState(false);
+  const [allServers, setAllServers] = useState<Server[]>([]);
+
+  // Serverwechsel: Ladezustände, Badge und Dialoge gehören zum alten Server.
+  // Sie werden zurückgesetzt bzw. geschlossen, damit nichts davon auf der
+  // neuen Seite nachwirkt — laufende Aktionen selbst laufen auf dem alten
+  // Server normal weiter, nur ihre Anzeige zieht nicht um.
+  useEffect(() => {
+    setServer(null);
+    setStatus(null);
+    setFrontendOverview(null);
+    setLoading(true);
+    setActionLoading(null);
+    setOptimisticStatus(null);
+    setServerUpdateCheckLoading(false);
+    setSavingNetwork(false);
+    lastServerUpdateBadgeRef.current = null;
+    setShowEditNetwork(false);
+    setShowEditResource(false);
+    setShowSwitchBlueprint(false);
+    setShowVersionBranch(false);
+    setShowWallpaper(false);
+  }, [serverId]);
 
   const fetchAll = async () => {
-    if (!serverId) return;
+    if (!serverId) {
+      setLoading(false);
+      return;
+    }
+    const gefragterId = serverId;
+    const nochAktuell = () => gefragterId === serverIdRef.current;
     try {
-      const [srv, st] = await Promise.all([
-        api<Server>(`/servers/${serverId}`),
-        api<ServerStatus>(`/servers/${serverId}/status`).catch(() => null),
-      ]);
+      // Beide Anfragen laufen parallel, aber Seite und Titelbild warten nicht
+      // auf den Status: Der fragt Docker bzw. den Node-Agenten und ist der
+      // langsame Teil. Kennzahlen trudeln nach, sobald sie da sind.
+      const statusVersprechen = api<ServerStatus>(`/servers/${serverId}/status`).catch(() => null);
+      const srv = await api<Server>(`/servers/${serverId}`);
+      if (!nochAktuell()) return;
       setServer(srv);
+      setLoading(false);
+      // Einziger Aufzeichnungsort: Als geöffnet gilt ein Server erst, wenn seine
+      // Daten wirklich ankamen — nicht schon beim Klick. Fehlgeschlagene oder
+      // überholte Wechsel verfälschen die Verlauf-Badges nicht.
+      useServerPreferencesStore.getState().setLastVisited(gefragterId);
+      const st = await statusVersprechen;
+      if (!nochAktuell()) return;
       setStatus(st);
     } catch {
       // silent
     } finally {
-      setLoading(false);
+      if (nochAktuell()) setLoading(false);
+    }
+  };
+
+  const serverStatusRef = useRef<string | undefined>(undefined);
+  serverStatusRef.current = server?.status;
+  const fullRefreshTickRef = useRef(0);
+
+  const pollStatus = async () => {
+    if (!serverId) return;
+    const gefragterId = serverId;
+    const nochAktuell = () => gefragterId === serverIdRef.current;
+    try {
+      const st = await api<ServerStatus>(`/servers/${serverId}/status`).catch(() => null);
+      if (!nochAktuell()) return;
+      setStatus(st);
+      fullRefreshTickRef.current += 1;
+      const statusChanged = Boolean(st?.status && st.status !== serverStatusRef.current);
+      // Volles Server-Objekt nur bei Statuswechsel oder alle ~64s nachladen.
+      if (statusChanged || fullRefreshTickRef.current >= 8) {
+        fullRefreshTickRef.current = 0;
+        const srv = await api<Server>(`/servers/${serverId}`);
+        if (!nochAktuell()) return;
+        setServer(srv);
+        if (isFrontendServer) {
+          frontendApi
+            .getOverview(serverId)
+            .then((o) => {
+              if (nochAktuell()) setFrontendOverview(o);
+            })
+            .catch(() => {});
+        }
+      }
+    } catch {
+      // silent
     }
   };
 
@@ -234,25 +425,41 @@ export function ServerDetail() {
       .catch(() => {});
   }, []);
 
+  useEffect(() => {
+    let active = true;
+    api<Server[]>("/servers")
+      .then((list) => {
+        if (active && Array.isArray(list)) setAllServers(list);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
   // Der Merker gehört in den Takt, nicht in `fetchAll`: die manuellen Aufrufer
   // warten auf das Versprechen und löschen danach den optimistischen Status.
   // Ein Frühausstieg in `fetchAll` ließe ihr `.then` sofort feuern.
   const pollLaeuft = useRef(false);
 
   useEffect(() => {
+    fullRefreshTickRef.current = 0;
     void fetchAll();
-    const handle = setInterval(() => {
-      // Im Hintergrundtab schaut niemand hin: kein Takt, keine Anfragen.
+    const runPoll = () => {
       if (document.visibilityState !== "visible") return;
-      // Ist der vorherige Durchlauf noch unterwegs, wird dieser Takt
-      // ausgelassen, statt die Anfragen zu stapeln.
+      if (getRateLimitRemainingMs() > 0) return;
       if (pollLaeuft.current) return;
       pollLaeuft.current = true;
-      void fetchAll().finally(() => {
+      void pollStatus().finally(() => {
         pollLaeuft.current = false;
       });
-    }, 5000);
-    return () => clearInterval(handle);
+    };
+    const handle = setInterval(runPoll, 8000);
+    document.addEventListener("visibilitychange", runPoll);
+    return () => {
+      clearInterval(handle);
+      document.removeEventListener("visibilitychange", runPoll);
+    };
   }, [serverId]);
 
 
@@ -291,13 +498,102 @@ export function ServerDetail() {
   const showServerFileUpdates = !!gameInfo?.supports_server_file_updates;
 
   const isDatabaseServer = server?.server_kind === "database";
+  const isMinecraftVersionServer = Boolean(
+    gameInfo?.supports_version_switch || server?.game_type?.startsWith("minecraft_"),
+  );
+  const isSteamBranchServer = Boolean(
+    gameInfo?.source_type === "steam" || server?.steam_branch,
+  );
+  const showVersionBranchAction =
+    !isDatabaseServer && (isMinecraftVersionServer || isSteamBranchServer);
+  const isFrontendServer = gameInfo?.category === "frontend";
+  const [frontendOverview, setFrontendOverview] = useState<FrontendOverview | null>(null);
+
+  const loadFrontendOverview = () => {
+    if (!isFrontendServer || !serverId) return;
+    const gefragterId = serverId;
+    frontendApi
+      .getOverview(serverId)
+      .then((o) => {
+        if (gefragterId === serverIdRef.current) setFrontendOverview(o);
+      })
+      .catch(() => {});
+  };
+
+  useEffect(() => {
+    loadFrontendOverview();
+  }, [isFrontendServer, serverId]);
 
   const tabs = useMemo(() => {
-    const list: { key: TabKey; label: string; icon: typeof FileText }[] = [
+    const filterPreviewTabs = (candidate: ServerDetailTab<TabKey>[]) => {
+      if (!isRolePreviewActive) return candidate
+      const allowedByTab: Partial<Record<TabKey, boolean>> = {
+        variables: canViewInPreview,
+        files: canReadFilesInPreview,
+        console: canReadConsoleInPreview,
+        exec: canExecInPreview,
+        mods: canReadModsInPreview,
+        restarts: canWriteServerConfig,
+        backups: canReadBackupsInPreview,
+        databases: canReadDatabasesInPreview,
+        webhooks: canManageWebhooksInPreview,
+        frontend_settings: canWriteServerConfig,
+      }
+      return candidate.filter((tab) => allowedByTab[tab.key] ?? true)
+    }
+
+    if (isFrontendServer) {
+      const frontendTabs: ServerDetailTab<TabKey>[] = [
+        { key: "deployments", label: t("tabs.deployments"), icon: Rocket },
+        { key: "files", label: t("tabs.files"), icon: FileText },
+        { key: "backups", label: t("tabs.backups"), icon: HardDrive },
+        { key: "frontend_settings", label: t("tabs.frontendSettings"), icon: Sliders },
+        { key: "variables", label: t("tabs.variables"), icon: SlidersHorizontal },
+        { key: "console", label: t("tabs.console"), icon: Terminal, secondary: true },
+        {
+          key: "restarts",
+          label: t("tabs.restarts", { defaultValue: "Restarts" }),
+          icon: RotateCcw,
+          secondary: true,
+        },
+        {
+          key: "webhooks",
+          label: t("tabs.webhooks", { defaultValue: "Webhooks" }),
+          icon: Webhook,
+          secondary: true,
+        },
+        {
+          key: "abo",
+          label: t("tabs.abo", { defaultValue: "Abo & Tarif" }),
+          icon: ReceiptText,
+          secondary: true,
+        },
+      ];
+      if (showMemoryTab) {
+        frontendTabs.push({
+          key: "memory",
+          label: t("tabs.memory", { defaultValue: "Wissen" }),
+          icon: Brain,
+          secondary: true,
+        });
+      }
+      if (server?.guardian_enabled) {
+        frontendTabs.push({
+          key: "guardian",
+          label: t("servers.guardian.tabTitle", { defaultValue: "Autopilot" }),
+          icon: Shield,
+        });
+      }
+      return filterPreviewTabs(frontendTabs);
+    }
+    const list: ServerDetailTab<TabKey>[] = [
       // Beim Datenbankserver ist die Datenbank der Server: ihr Reiter steht vorn.
       ...(isDatabaseServer ? [{ key: "databases" as TabKey, label: t("tabs.databases"), icon: Database }] : []),
       { key: "files", label: t("tabs.files"), icon: FileText },
       { key: "console", label: t("tabs.console"), icon: Terminal },
+      ...(!isDatabaseServer
+        ? [{ key: "variables" as TabKey, label: t("tabs.variables"), icon: Sliders }]
+        : []),
     ];
     // v1.4.7+: Exec-Tab nur anzeigen, wenn der Server-Blueprint Exec aktiviert
     // hat (runtime.enableExec=true). Backend erzwungen das nochmal beim
@@ -307,6 +603,7 @@ export function ServerDetail() {
         key: "exec",
         label: t("tabs.exec", { defaultValue: "Exec" }),
         icon: Terminal,
+        secondary: true,
       });
     }
     if (showModTab)
@@ -315,6 +612,7 @@ export function ServerDetail() {
       key: "restarts",
       label: t("tabs.restarts", { defaultValue: "Restarts" }),
       icon: RotateCcw,
+      secondary: true,
     });
     list.push({ key: "backups", label: t("tabs.backups"), icon: HardDrive });
     if (!isDatabaseServer) list.push({ key: "databases", label: t("tabs.databases"), icon: Database });
@@ -322,12 +620,20 @@ export function ServerDetail() {
       key: "webhooks",
       label: t("tabs.webhooks", { defaultValue: "Webhooks" }),
       icon: Webhook,
+      secondary: true,
+    });
+    list.push({
+      key: "abo",
+      label: t("tabs.abo", { defaultValue: "Abo & Tarif" }),
+      icon: ReceiptText,
+      secondary: true,
     });
     if (showMemoryTab) {
       list.push({
         key: "memory",
         label: t("tabs.memory", { defaultValue: "Wissen" }),
         icon: Brain,
+        secondary: true,
       });
     }
     if (server?.guardian_enabled) {
@@ -337,12 +643,29 @@ export function ServerDetail() {
         icon: Shield,
       });
     }
-    return list;
-  }, [t, showModTab, showMemoryTab, gameInfo?.enable_exec, server?.guardian_enabled, isDatabaseServer]);
+    return filterPreviewTabs(list);
+  }, [
+    t,
+    showModTab,
+    showMemoryTab,
+    gameInfo?.enable_exec,
+    server?.guardian_enabled,
+    isDatabaseServer,
+    isFrontendServer,
+    isRolePreviewActive,
+    canReadFilesInPreview,
+    canReadConsoleInPreview,
+    canExecInPreview,
+    canReadModsInPreview,
+    canWriteServerConfig,
+    canReadBackupsInPreview,
+    canReadDatabasesInPreview,
+    canManageWebhooksInPreview,
+  ]);
 
-  const defaultTab: TabKey = isDatabaseServer ? "databases" : "files";
+  const defaultTab: TabKey = isFrontendServer ? "deployments" : isDatabaseServer ? "databases" : "files";
   const rawTab = (searchParams.get("tab") || defaultTab) as TabKey;
-  const activeTab: TabKey =
+  const candidateTab: TabKey =
     VALID_TABS.includes(rawTab)
       && (rawTab !== "mods" || showModTab)
       // Ein Aufruf mit ?tab=memory ohne das Recht faellt auf "files" zurueck
@@ -351,15 +674,23 @@ export function ServerDetail() {
       && (rawTab !== "memory" || showMemoryTab)
       ? rawTab
       : defaultTab;
+  const activeTab: TabKey =
+    tabs.length > 0 && !tabs.some((tab) => tab.key === candidateTab)
+      ? tabs[0].key
+      : candidateTab;
 
   const setActiveTab = (next: TabKey) => {
-    if (next === "files") setMobileOverviewOpen(false);
     const params = new URLSearchParams(searchParams);
     params.set("tab", next);
     setSearchParams(params, { replace: true });
   };
 
   const doAction = async (action: string) => {
+    // Die Anfrage geht immer an den Server des Klicks (Closure) — ein Wechsel
+    // unterwegs ändert daran nichts. Nur die Anzeige wird geschützt: Was nach
+    // dem Wechsel fertig wird, räumt nicht den Zustand der neuen Seite weg.
+    const aktionsId = serverId;
+    const nochAktuell = () => aktionsId === serverIdRef.current;
     // AUFGABE 4B: optimistic für sofortiges Feedback (wird durch realen Poll überschrieben)
     if (action === "stop") setOptimisticStatus("stopping");
     else if (action === "start") setOptimisticStatus("starting");
@@ -367,21 +698,24 @@ export function ServerDetail() {
     // no "kill" branch here (handleKill dedicated; dead code removed per review Issue 6)
     setActionLoading(action);
     try {
-      await api(`/servers/${serverId}/${action}`, {
+      await api(`/servers/${aktionsId}/${action}`, {
         method: "POST",
         headers: { "Idempotency-Key": crypto.randomUUID() },
       });
-      if (action === "restart") {
+      if (action === "restart" && nochAktuell()) {
         lastServerUpdateBadgeRef.current = null;
       }
-      void fetchAll().then(() => setOptimisticStatus(null)); // real data wins
+      // fetchAll ist selbst geschützt; das Aufräumen dahinter auch.
+      void fetchAll().then(() => {
+        if (nochAktuell()) setOptimisticStatus(null);
+      }); // real data wins
     } catch (err: unknown) {
       const raw = err instanceof Error ? err.message : String(err);
       const msg = t(raw, { defaultValue: raw }) || t("common.error");
       toast.error(msg);
-      setOptimisticStatus(null);
+      if (nochAktuell()) setOptimisticStatus(null);
     } finally {
-      setActionLoading(null);
+      if (nochAktuell()) setActionLoading(null);
     }
   };
 
@@ -467,13 +801,17 @@ export function ServerDetail() {
         setShowEditNetwork(false);
         return;
       }
-      await api<Server>(`/servers/${serverId}`, {
+      const aktionsId = serverId;
+      const nochAktuell = () => aktionsId === serverIdRef.current;
+      await api<Server>(`/servers/${aktionsId}`, {
         method: "PATCH",
         body: JSON.stringify(body),
       });
       toast.success(t("servers.networkSaved"));
-      setShowEditNetwork(false);
-      void fetchAll();
+      if (nochAktuell()) {
+        setShowEditNetwork(false);
+        void fetchAll();
+      }
     } catch (err: unknown) {
       const raw = err instanceof Error ? err.message : String(err);
       toast.error(t(raw, { defaultValue: raw }) || t("common.error"));
@@ -483,44 +821,94 @@ export function ServerDetail() {
   };
 
   const handleDelete = async () => {
+    const aktionsId = serverId;
     const ok = await confirm({
       message: t("servers.confirmDelete"),
       danger: true,
       confirmText: t("common.delete"),
     });
     if (!ok) return;
-    setActionLoading("delete");
+    // Anzeige nur auf der Seite des Klicks (der Reset beim Wechsel räumt sie
+    // sonst weg, und das finally dürfte sie nicht wieder anfassen).
+    if (aktionsId === serverIdRef.current) setActionLoading("delete");
     try {
-      await api(`/servers/${serverId}`, { method: "DELETE" });
+      await api(`/servers/${aktionsId}`, { method: "DELETE" });
       toast.success(t("servers.deleted"));
-      navigate("/servers");
+      // Nur weg navigieren, wenn die gelöschte Seite noch offen ist — wer
+      // inzwischen weitergezogen ist, bleibt, wo er ist.
+      if (aktionsId === serverIdRef.current) navigate("/servers");
     } catch (err: unknown) {
       const raw = err instanceof Error ? err.message : String(err);
       toast.error(t(raw, { defaultValue: raw }) || t("common.error"));
     } finally {
-      setActionLoading(null);
+      if (aktionsId === serverIdRef.current) setActionLoading(null);
     }
   };
 
   const handleKill = async () => {
+    const aktionsId = serverId;
+    const nochAktuell = () => aktionsId === serverIdRef.current;
     // KISS: bestehendes confirmStore Pattern (explizit, wie delete/restore) + danger:true per review
     const ok = await confirm({ message: t("servers.killConfirm"), danger: true });
     if (!ok) return;
-    setOptimisticStatus("stopped");
-    setActionLoading("kill");
+    // Die Bestätigung kann einen Wechsel überlebt haben: Anzeige nur auf der
+    // Seite des Klicks, die Anfrage geht ohnehin an dessen ID.
+    if (nochAktuell()) {
+      setOptimisticStatus("stopped");
+      setActionLoading("kill");
+    }
     try {
-      await api(`/servers/${serverId}/kill`, {
+      await api(`/servers/${aktionsId}/kill`, {
         method: "POST",
         headers: { "Idempotency-Key": crypto.randomUUID() },
       });
       toast.success(t("servers.killSuccess"));
-      void fetchAll().then(() => setOptimisticStatus(null));
+      void fetchAll().then(() => {
+        if (nochAktuell()) setOptimisticStatus(null);
+      });
     } catch (err: unknown) {
       const raw = err instanceof Error ? err.message : String(err);
       toast.error(t(raw, { defaultValue: raw }) || t("common.error"));
-      setOptimisticStatus(null);
+      if (nochAktuell()) setOptimisticStatus(null);
     } finally {
-      setActionLoading(null);
+      if (nochAktuell()) setActionLoading(null);
+    }
+  };
+
+  const handleDeactivate = async () => {
+    const aktionsId = serverId;
+    const nochAktuell = () => aktionsId === serverIdRef.current;
+    const ok = await confirm({
+      message: t("servers.deactivateConfirm"),
+      confirmText: t("servers.deactivateAction"),
+    });
+    if (!ok) return;
+    if (nochAktuell()) setActionLoading("deactivate");
+    try {
+      await api(`/servers/${aktionsId}/deactivate`, { method: "POST" });
+      toast.success(t("servers.deactivatedSuccess"));
+      await fetchAll();
+    } catch (err: unknown) {
+      const raw = err instanceof Error ? err.message : String(err);
+      toast.error(t(raw, { defaultValue: raw }) || t("common.error"));
+    } finally {
+      if (nochAktuell()) setActionLoading(null);
+    }
+  };
+
+  const handleReactivate = async () => {
+    const aktionsId = serverId;
+    const nochAktuell = () => aktionsId === serverIdRef.current;
+    if (nochAktuell()) setActionLoading("reactivate");
+    try {
+      await api(`/servers/${aktionsId}/reactivate`, { method: "POST" });
+      toast.success(t("servers.reactivatedSuccess"));
+      await fetchAll();
+    } catch (err: unknown) {
+      const raw = err instanceof Error ? err.message : String(err);
+      toast.error(t(raw, { defaultValue: raw }) || t("common.error"));
+    } finally {
+      if (nochAktuell()) setActionLoading(null);
     }
   };
 
@@ -552,7 +940,31 @@ export function ServerDetail() {
     );
   }
 
+  if (isRolePreviewActive && !canViewInPreview) {
+    return (
+      <div className="msm-page">
+        <section className="msm-card max-w-2xl p-6 space-y-4" role="status">
+          <h1 className="font-headline text-headline-sm text-primary">
+            {t("rolePreview.serverAccessDeniedTitle")}
+          </h1>
+          <p className="font-body-md text-body-md text-on-surface-variant">
+            {t("rolePreview.noServerAccess")}
+          </p>
+          <Button
+            variant="secondary"
+            className="inline-flex items-center gap-2"
+            onClick={() => navigate("/servers")}
+          >
+            <ArrowLeft className="w-4 h-4" />
+            {t("servers.backToList")}
+          </Button>
+        </section>
+      </div>
+    );
+  }
+
   const effectiveStatus = optimisticStatus || server.status;
+  const displayStatus = effectiveStatus;
   // Phase 5: node heartbeat offline → keep server visible, block actions
   const isNodeUnreachable = effectiveStatus === "node_unreachable";
 
@@ -598,8 +1010,39 @@ export function ServerDetail() {
     : null;
 
   const openResourceEditor = () => setShowEditResource(true);
+  const openNetworkEditor = () => setShowEditNetwork(true);
   const closeResourceEditor = () => setShowEditResource(false);
   const onResourceSaved = () => void fetchAll();
+
+  const handleToggleAutoUpdatePaused = async (paused: boolean) => {
+    if (!serverId || savingAutoUpdatePaused) return;
+    setSavingAutoUpdatePaused(true);
+    try {
+      await api(`/servers/${serverId}`, {
+        method: "PATCH",
+        body: JSON.stringify({ auto_update_paused: paused }),
+      });
+      await fetchAll();
+      toast.success(t("servers.autoUpdatePausedSaved"));
+    } catch (err: unknown) {
+      const raw = err instanceof Error ? err.message : String(err);
+      toast.error(t(raw, { defaultValue: raw }) || t("common.error"));
+    } finally {
+      setSavingAutoUpdatePaused(false);
+    }
+  };
+
+  const handleDiagnoseWithSingra = () => {
+    entwurfUebergeben(
+      t("servers.singraCrashPrompt", {
+        name: server.name,
+        game: gameName(server.game_type),
+        status: effectiveStatus,
+      }),
+      { neuerChat: true },
+    );
+    navigate("/ai", { state: { newChat: true } });
+  };
 
   // KISS: Install vs Reinstall Button-Logik + Update-Badge (genau nach Spec)
   // - Keine Server-Dateien (awaiting_files oder Disk <= 0) → servers.install
@@ -629,12 +1072,15 @@ export function ServerDetail() {
 
   const checkServerFileUpdates = async () => {
     if (!serverId) return;
+    const gefragterId = serverId;
     setServerUpdateCheckLoading(true);
     try {
       const data = await api<{
         server_file_update_available: boolean;
         server_file_update_reason: string | null;
-      }>(`/servers/${serverId}/check-server-file-updates`, { method: "POST" });
+      }>(`/servers/${gefragterId}/check-server-file-updates`, { method: "POST" });
+      // Fremder Stand nach Wechsel: weder Status noch Badge anfassen.
+      if (gefragterId !== serverIdRef.current) return;
       setStatus((prev) =>
         prev
           ? {
@@ -658,7 +1104,7 @@ export function ServerDetail() {
       const raw = err instanceof Error ? err.message : String(err);
       toast.error(t(raw, { defaultValue: raw }) || t("servers.serverFileUpdateCheckFailed"));
     } finally {
-      setServerUpdateCheckLoading(false);
+      if (gefragterId === serverIdRef.current) setServerUpdateCheckLoading(false);
     }
   };
 
@@ -671,24 +1117,11 @@ export function ServerDetail() {
     <Button
       onClick={() => doAction("start")}
       disabled={!!actionLoading || !server.public_bind_ip || isNodeUnreachable}
-      className="flex items-center gap-2 disabled:opacity-50"
+      className="inline-flex min-h-[44px] md:min-h-[38px] items-center gap-2 disabled:opacity-50"
       aria-description={startHinweis}
     >
       <Play className="w-4 h-4" />
-      {actionLoading === "start"
-        ? t("common.loading")
-        : t("servers.start")}
-    </Button>
-  );
-  const wechselKnopf = (
-    <Button variant="secondary"
-      onClick={() => setShowSwitchBlueprint(true)}
-      disabled={!!actionLoading || isNodeUnreachable || effectiveStatus !== "stopped"}
-      className="flex items-center gap-2 disabled:opacity-50"
-      aria-description={effectiveStatus !== "stopped" ? t("servers.mustStopToSwitch") : undefined}
-    >
-      <RefreshCw className="w-4 h-4 text-primary" />
-      {t("servers.switchBlueprintAction")}
+      {actionLoading === "start" ? t("common.loading") : t("servers.start")}
     </Button>
   );
   const updateHinweis = (
@@ -699,101 +1132,477 @@ export function ServerDetail() {
       {t("servers.serverFileUpdateAvailable")}
     </span>
   );
-  const netzwerkKnopf = (
-    <Button variant="secondary" size="sm"
-      onClick={() => setShowEditNetwork(true)}
-      disabled={effectiveStatus === "running" || !!actionLoading}
-      aria-description={effectiveStatus === "running" ? t("servers.networkEditRequiresStopped") : undefined}
-      className={
-        effectiveStatus === "running" || !!actionLoading ? "opacity-50 cursor-not-allowed" : ""
-      }
-    >
-      {t("common.edit")}
-    </Button>
+
+  const visibleAllServers = filterVisibleServersInPreview(allServers, preview);
+  const mergedSwitcherServers = visibleAllServers.some((s) => s.id === server.id)
+    ? visibleAllServers.map((s) => (s.id === server.id ? { ...s, ...server, status: displayStatus } : s))
+    : [{ ...server, status: displayStatus }, ...visibleAllServers];
+  const switcherServers = sortServersByPriority(
+    mergedSwitcherServers,
+    favoriteIds,
+    lastVisitedId,
+    recentVisitedIds,
   );
+  const favoriteSet = new Set(favoriteIds);
+  const recentOtherSet = new Set(recentVisitedIds.filter((visitedId) => visitedId !== server.id));
+  const switcherOptions: DropdownOption[] = switcherServers.map((item) => {
+    const isFavorite = favoriteSet.has(item.id);
+    const isRecent = recentOtherSet.has(item.id);
+    const itemStatus = item.active_frontend_build ? "updating" : item.status;
+    const itemKind = item.server_kind === "database" ? "database" : "application";
+    const keywords = [
+      isFavorite ? t("servers.favoriteBadge") : "",
+      isRecent ? t("servers.lastVisitedBadge") : "",
+    ]
+      .filter(Boolean)
+      .join(" ");
+
+    return {
+      value: String(item.id),
+      label: item.name,
+      hint: gameName(item.game_type),
+      keywords: keywords || undefined,
+      icon: (
+        <ServerStatusIcon
+          status={itemStatus}
+          kind={itemKind}
+          size="xs"
+          favorite={isFavorite}
+        />
+      ),
+      optionClassName: isFavorite
+        ? "ring-1 ring-inset ring-status-warning/35 bg-status-warning/[0.06] hover:bg-status-warning/15"
+        : undefined,
+      badge:
+        isFavorite || isRecent ? (
+          <>
+            {isRecent && (
+              <Badge variant="default" className="px-2 py-0.5">
+                <History className="w-3 h-3 mr-1 inline" aria-hidden="true" />
+                <span className="sr-only">. </span>
+                {t("servers.lastVisitedBadge")}
+              </Badge>
+            )}
+            {isFavorite && (
+              <span className="inline-flex items-center text-status-warning">
+                <Star className="h-3.5 w-3.5 fill-status-warning text-status-warning" aria-hidden="true" />
+                <span className="sr-only">. </span>
+                <span className="sr-only">{t("servers.favoriteBadge")}</span>
+              </span>
+            )}
+          </>
+        ) : undefined,
+    };
+  });
+
+  const isTransientLifecycle = [
+    "installing",
+    "starting",
+    "stopping",
+    "restarting",
+    "queued",
+  ].includes(effectiveStatus);
+  const isDeactivated = Boolean(server.is_deactivated);
+  const canShowStart = !isTransientLifecycle && effectiveStatus !== "running" && !isDeactivated;
+  const canKill = ["starting", "running", "stopping", "restarting"].includes(effectiveStatus);
+  const canInstallOrSwitch = effectiveStatus !== "installing" && effectiveStatus !== "queued";
+  const canToggleDeactivate = showResourceEdit && !server.is_hoster_managed;
+
+  const showStartAction = !isRolePreviewActive || canStartInPreview;
+  const showStopAction = !isRolePreviewActive || canStopInPreview;
+  const showRestartAction = !isRolePreviewActive || canRestartInPreview;
+  const showKillAction = !isRolePreviewActive || canKillInPreview;
+  const showEditNetworkAction = showNetworkEdit;
+  const showInstallAction = !isRolePreviewActive || canInstallInPreview;
+  const showDeleteAction = !isRolePreviewActive || canDeleteInPreview;
+  const showWallpaperAction = !permissionsLoading && (!isRolePreviewActive || canManageWallpaperInPreview);
+
+  const moreActionItems: ActionMenuItem[] = [
+    ...(canKill && showKillAction
+      ? [
+          {
+            key: "kill",
+            label: actionLoading === "kill" ? t("common.loading") : t("servers.kill"),
+            icon: <Square className="h-4 w-4" />,
+            destructive: true,
+            disabled: !!actionLoading || isNodeUnreachable,
+            onSelect: () => void handleKill(),
+          } satisfies ActionMenuItem,
+        ]
+      : []),
+    ...(showEditNetworkAction
+      ? [
+          {
+            key: "edit-network",
+            label: t("servers.editNetworkTitle"),
+            icon: <Network className="h-4 w-4" />,
+            disabled: effectiveStatus === "running" || !!actionLoading,
+            onSelect: openNetworkEditor,
+          } satisfies ActionMenuItem,
+        ]
+      : []),
+    ...(canInstallOrSwitch && showInstallAction
+      ? [
+          {
+            key: "install",
+            label: actionLoading === "install" ? t("common.loading") : installLabel,
+            icon: <Download className="h-4 w-4" />,
+            disabled: !!actionLoading || isNodeUnreachable,
+            onSelect: () => void handleInstall(),
+          } satisfies ActionMenuItem,
+          {
+            key: "switch-blueprint",
+            label: t("servers.switchBlueprintAction"),
+            icon: <RefreshCw className="h-4 w-4" />,
+            disabled: !!actionLoading || isNodeUnreachable || effectiveStatus !== "stopped",
+            onSelect: () => setShowSwitchBlueprint(true),
+          } satisfies ActionMenuItem,
+          ...(showVersionBranchAction
+            ? [
+                {
+                  key: "version-branch",
+                  label: isSteamBranchServer
+                    ? t("servers.steamBranchAction")
+                    : t("servers.minecraftVersionAction"),
+                  icon: <GitBranch className="h-4 w-4" />,
+                  disabled: !!actionLoading || isNodeUnreachable || effectiveStatus !== "stopped",
+                  onSelect: () => setShowVersionBranch(true),
+                } satisfies ActionMenuItem,
+              ]
+            : []),
+        ]
+      : []),
+    ...(hasServerFiles && showServerFileUpdates && showInstallAction
+      ? [
+          {
+            key: "check-updates",
+            label: serverUpdateCheckLoading ? t("common.loading") : t("servers.checkServerFileUpdates"),
+            icon: <RefreshCw className={`h-4 w-4 ${serverUpdateCheckLoading ? "animate-spin" : ""}`} />,
+            disabled: !!actionLoading || serverUpdateCheckLoading || isNodeUnreachable,
+            onSelect: () => void checkServerFileUpdates(),
+          } satisfies ActionMenuItem,
+        ]
+      : []),
+    ...(showWallpaperAction
+      ? [
+          {
+            key: "wallpaper",
+            label: t("serverWallpaper.menuAction"),
+            icon: <ImagePlus className="h-4 w-4" />,
+            disabled: !!actionLoading,
+            onSelect: () => setShowWallpaper(true),
+          } satisfies ActionMenuItem,
+        ]
+      : []),
+    ...(canToggleDeactivate
+      ? [
+          isDeactivated
+            ? ({
+                key: "reactivate",
+                label:
+                  actionLoading === "reactivate"
+                    ? t("common.loading")
+                    : t("servers.reactivateAction"),
+                icon: <Power className="h-4 w-4" />,
+                disabled: !!actionLoading || isNodeUnreachable,
+                onSelect: () => void handleReactivate(),
+              } satisfies ActionMenuItem)
+            : ({
+                key: "deactivate",
+                label:
+                  actionLoading === "deactivate"
+                    ? t("common.loading")
+                    : t("servers.deactivateAction"),
+                icon: <PowerOff className="h-4 w-4" />,
+                disabled: !!actionLoading || effectiveStatus !== "stopped",
+                onSelect: () => void handleDeactivate(),
+              } satisfies ActionMenuItem),
+        ]
+      : []),
+    ...(showDeleteAction
+      ? [
+          {
+            key: "delete",
+            label: t("common.delete"),
+            icon: <Trash2 className="h-4 w-4" />,
+            destructive: true,
+            separatorBefore: true,
+            disabled: !!actionLoading,
+            onSelect: () => void handleDelete(),
+          } satisfies ActionMenuItem,
+        ]
+      : []),
+  ];
+
+  const activeTabLabel = tabs.find((tab) => tab.key === activeTab)?.label ?? server.name;
+
+  const technikPanelProps = {
+    server,
+    gameLabel: gameName(server.game_type),
+    status,
+    effectiveStatus,
+    configuredCpuLimit,
+    configuredRamLimit,
+    configuredDiskLimit,
+    cpuUsageOfLimit: cpuUsageOfLimit ?? undefined,
+    ramUsageOfLimit: ramUsageOfLimit ?? undefined,
+    diskUsageOfLimit: diskUsageOfLimit ?? undefined,
+    showResourceEdit,
+    showNetworkEdit,
+    isLifecycleBusy,
+    actionLoading,
+    canManageCredentials,
+    onOpenResourceEditor: openResourceEditor,
+    onOpenNetworkEditor: openNetworkEditor,
+  };
 
   return (
     <div className="msm-page">
-      <div className={activeTab === "files" ? "hidden md:block" : "block"}>
-      <PageHeader
-        eyebrow={t("pageContext.infrastructure")}
-        title={server.name}
-        description={`${gameName(server.game_type)}${server.node_name ? ` · ${t("servers.node")}: ${server.node_name}` : ""}`}
-        status={(
-          <div className="flex items-center gap-2">
-            <span className={`font-mono-sm text-mono-sm px-3 py-1 rounded-full border ${statusClasses(effectiveStatus)}`}>
-              {t(`servers.status.${effectiveStatus}`, { defaultValue: effectiveStatus })}
-            </span>
-            <GuardianBadge server={server} />
-          </div>
-        )}
-        actions={(
-          <div className="flex flex-wrap gap-2">
-          <Button variant="secondary"
-            className="inline-flex min-h-11 items-center gap-2"
-            onClick={() => navigate("/servers")}
-            aria-label={t("servers.backToList")}
-          >
-            <ArrowLeft className="w-4 h-4" />
-            <span>{t("common.back")}</span>
-          </Button>
-          {/* Der KI-Chat lebt seit dem Einzelchat ausschliesslich unter /ai.
-              Der Verweis bleibt hier, damit der Weg dorthin nicht verloren
-              geht — die KI findet den Server dann selbst ueber list_my_servers. */}
-          {canUseAi && (
-            <Button variant="secondary"
+      {/* Server-Deck: Fokus-Aktionen oben, kompakter Ressourcenstreifen darunter, volle Breite für Tabs */}
+      <header className="rounded-2xl border border-outline bg-surface-container-low/80 backdrop-blur-xl px-3.5 py-3 sm:px-5 sm:py-3.5 space-y-2.5 overflow-x-clip">
+        <div className="flex flex-wrap items-center justify-between gap-2.5 sm:gap-3">
+          {/* Links: Zurück, Servername, Schnellwechsler, Status & kompakter Connect-Chip */}
+          <div className="flex flex-wrap items-center gap-2 min-w-0 max-w-full">
+            <Button
+              variant="secondary"
+              size="sm"
               type="button"
-              className="inline-flex min-h-11 items-center gap-2"
-              onClick={() => navigate("/ai")}
-              aria-label={t("tabs.ai")}
+              className="inline-flex min-h-[44px] md:min-h-[36px] items-center gap-1.5"
+              onClick={() => navigate("/servers")}
+              aria-label={t("servers.backToList")}
             >
-              <Bot className="w-4 h-4" />
-              <span>{t("tabs.ai")}</span>
+              <ArrowLeft className="w-4 h-4" />
+              <span className="hidden sm:inline">{t("common.back")}</span>
+            </Button>
+
+            <h1 className="font-headline text-base sm:text-xl font-semibold text-primary truncate max-w-[14rem] sm:max-w-[22rem]">
+              {server.name}
+            </h1>
+
+            {switcherOptions.length > 1 && (
+              <div className="w-full sm:w-52 min-w-0">
+                <Dropdown
+                  value={String(server.id)}
+                  onChange={(value) => {
+                    const nextId = Number(value);
+                    if (nextId && nextId !== server.id) {
+                      const ziel = allServers.find((s) => s.id === nextId);
+                      navigate(`/servers/${nextId}`, {
+                        state: wallpaperNavigationsState(ziel ?? { id: nextId }),
+                      });
+                    }
+                  }}
+                  options={switcherOptions}
+                  searchable={switcherOptions.length > 5}
+                  minMenuWidth={340}
+                  data-testid="server-switcher-dropdown"
+                  aria-label={t("serverDetail.serverSwitcher")}
+                  buttonClassName="min-h-[44px] md:min-h-[36px] text-xs"
+                />
+              </div>
+            )}
+
+            <span className={`font-mono-sm text-mono-sm px-2.5 py-1 rounded-full border ${statusClasses(displayStatus)}`}>
+              {t(`servers.status.${displayStatus}`, { defaultValue: displayStatus })}
+            </span>
+
+            {isDeactivated && (
+              <span
+                className="inline-flex items-center gap-1.5 font-mono-sm text-mono-sm px-2.5 py-1 rounded-full border bg-status-warning/10 border-status-warning/30 text-status-warning"
+                data-testid="server-deactivated-badge"
+              >
+                <PowerOff className="w-3 h-3" aria-hidden="true" />
+                {t("servers.deactivatedBadge")}
+              </span>
+            )}
+
+            {server.active_frontend_build && (
+              <span className="inline-flex items-center gap-1.5 font-mono-sm text-mono-sm px-2.5 py-1 rounded-full border bg-status-warning/10 border-status-warning/30 text-status-warning animate-pulse">
+                <Hammer className="w-3 h-3" aria-hidden="true" />
+                {t("frontendDeployments.buildingBadge", {
+                  branch: server.active_frontend_build.branch,
+                  defaultValue: `Baut: ${server.active_frontend_build.branch}`,
+                })}
+              </span>
+            )}
+
+            <ServerConnectChip server={server} />
+            <GuardianBadge server={server} />
+
+            {serverUpdateBadge?.available &&
+              serverUpdateBadge.reason !== "missing" &&
+              hasServerFiles &&
+              showServerFileUpdates && (
+              <div className="flex items-center">
+                {serverUpdateBadge.reason ? (
+                  <Kurzinfo text={serverUpdateBadge.reason}>{updateHinweis}</Kurzinfo>
+                ) : updateHinweis}
+              </div>
+            )}
+          </div>
+
+          {/* Rechts: Fokus-Steuerung (Start/Stop, Neustart & Hamburger-Menü für weitere Aktionen) */}
+          <div
+            role="toolbar"
+            aria-label={t("serverDetail.serverActions")}
+            className="flex flex-wrap items-center gap-2"
+          >
+            {isFrontendServer ? (
+              <>
+                <div className="inline-flex min-h-[38px] items-center gap-2 rounded-lg border border-outline-variant/40 bg-surface-container-low px-3">
+                  <span className="text-sm font-medium text-on-surface">
+                    {frontendOverview?.online ?? true
+                      ? t("frontendDeployments.online")
+                      : t("frontendDeployments.offline")}
+                  </span>
+                  <Switch
+                    checked={frontendOverview ? frontendOverview.online : effectiveStatus === "running"}
+                    aria-label={
+                      frontendOverview?.online ?? true
+                        ? t("frontendDeployments.online")
+                        : t("frontendDeployments.offline")
+                    }
+                    onCheckedChange={async (checked) => {
+                      const aktionsId = serverId;
+                      const nochAktuell = () => aktionsId === serverIdRef.current;
+                      setOptimisticStatus(checked ? "starting" : "stopping");
+                      try {
+                        const res = await frontendApi.toggleOnline(aktionsId, checked);
+                        if (nochAktuell()) {
+                          setFrontendOverview((prev) => (prev ? { ...prev, online: res.online } : prev));
+                        }
+                        toast.success(res.online ? t("frontendDeployments.online") : t("frontendDeployments.offline"));
+                        if (nochAktuell()) {
+                          await fetchAll();
+                        }
+                        if (nochAktuell()) {
+                          loadFrontendOverview();
+                        }
+                      } catch {
+                        toast.error(t("frontendDeployments.actionError"));
+                      } finally {
+                        if (nochAktuell()) setOptimisticStatus(null);
+                      }
+                    }}
+                  />
+                </div>
+                <Button
+                  size="sm"
+                  onClick={async () => {
+                    try {
+                      await frontendApi.triggerBuild(serverId);
+                      toast.success(t("frontendDeployments.buildQueued"));
+                      loadFrontendOverview();
+                    } catch {
+                      toast.error(t("frontendDeployments.buildError"));
+                    }
+                  }}
+                  className="inline-flex min-h-[44px] md:min-h-[38px] items-center gap-2"
+                >
+                  <Hammer className="w-4 h-4" />
+                  {t("frontendDeployments.buildNow")}
+                </Button>
+              </>
+            ) : (
+              <>
+                {canShowStart && showStartAction && (
+                  startHinweis ? (
+                    <Kurzinfo text={startHinweis} seite="ende">{startKnopf}</Kurzinfo>
+                  ) : startKnopf
+                )}
+                {effectiveStatus === "running" && showStopAction && (
+                  <Button
+                    variant="destructive"
+                    onClick={() => doAction("stop")}
+                    disabled={!!actionLoading || isNodeUnreachable}
+                    className="inline-flex min-h-[44px] md:min-h-[38px] items-center gap-2 disabled:opacity-50"
+                  >
+                    <Square className="w-4 h-4" />
+                    {actionLoading === "stop" ? t("common.loading") : t("servers.stop")}
+                  </Button>
+                )}
+                {showRestartAction && (
+                  <Button
+                    variant="secondary"
+                    onClick={() => doAction("restart")}
+                    disabled={!!actionLoading || isNodeUnreachable || isTransientLifecycle || isDeactivated}
+                    className="inline-flex min-h-[44px] md:min-h-[38px] items-center gap-2 disabled:opacity-50"
+                  >
+                    <RefreshCw className="w-4 h-4" />
+                    {actionLoading === "restart" ? t("common.loading") : t("servers.restart")}
+                  </Button>
+                )}
+              </>
+            )}
+
+            {canInstallOrSwitch &&
+              showInstallAction &&
+              showVersionBranchAction &&
+              canWriteServerConfig && (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  type="button"
+                  onClick={() => setShowVersionBranch(true)}
+                  disabled={!!actionLoading || isNodeUnreachable || effectiveStatus !== "stopped"}
+                  aria-label={t("servers.versionBranchButton")}
+                  className="inline-flex min-h-[44px] md:min-h-[38px] items-center gap-1.5 disabled:opacity-50"
+                >
+                  <GitBranch className="w-4 h-4" />
+                  <span className="hidden md:inline">{t("servers.versionBranchButton")}</span>
+                </Button>
+              )}
+
+            {moreActionItems.length > 0 && (
+              <ActionMenu
+                label={t("serverDetail.moreActions")}
+                ariaLabel={t("serverDetail.moreActions")}
+                icon={<Menu className="h-[18px] w-[18px] md:h-4 md:w-4 shrink-0" aria-hidden="true" />}
+                items={moreActionItems}
+                variant="secondary"
+                surface="dna"
+                align="end"
+                iconOnly
+              />
+            )}
+          </div>
+        </div>
+
+        {/* Ruhiger Ressourcen-, Node- & Netzwerk-Streifen direkt im oberen Deck */}
+        <ServerTechnikPanel {...technikPanelProps} />
+      </header>
+
+      {/* Deaktiviert-Hinweis: RAM & CPU freigegeben, Speicherplatz, Dateien, Backups & Ports bleiben reserviert */}
+      {isDeactivated && (
+        <div
+          className="msm-card p-4 border-status-warning/40 bg-status-warning/5 flex flex-wrap items-start justify-between gap-3"
+          data-testid="server-deactivated-banner"
+        >
+          <div className="flex items-start gap-3 min-w-0 flex-1">
+            <PowerOff className="w-5 h-5 text-status-warning flex-shrink-0 mt-0.5" aria-hidden="true" />
+            <div>
+              <p className="font-headline text-body-md text-on-surface mb-1">
+                {t("servers.deactivatedBannerTitle")}
+              </p>
+              <p className="font-body-md text-body-sm text-on-surface-variant">
+                {t("servers.deactivatedBannerDescription")}
+              </p>
+            </div>
+          </div>
+          {canToggleDeactivate && (
+            <Button
+              variant="secondary"
+              size="sm"
+              type="button"
+              onClick={() => void handleReactivate()}
+              disabled={!!actionLoading || isNodeUnreachable}
+              className="inline-flex min-h-[38px] items-center gap-2 shrink-0"
+            >
+              <Power className="w-4 h-4" />
+              {actionLoading === "reactivate" ? t("common.loading") : t("servers.reactivateAction")}
             </Button>
           )}
-          <Kurzinfo text={t("servers.dockerContainerInstallDirHint")} seite="ende" aussen="max-w-full">
-            <Button variant="secondary"
-              type="button"
-              className="inline-flex min-h-11 max-w-full items-center gap-2 text-left"
-              aria-label={t("servers.copyDockerContainerName")}
-              aria-description={t("servers.dockerContainerInstallDirHint")}
-              onClick={() => {
-                void navigator.clipboard.writeText(`msm-srv-${server.id}`);
-                toast.success(t("servers.dockerContainerNameCopied"));
-              }}
-            >
-              <span className="font-label-md text-label-sm font-semibold uppercase tracking-wider text-on-surface-variant">
-                {t("servers.dockerContainerLabel")}
-              </span>
-              <span className="font-mono text-xs">msm-srv-{server.id}</span>
-            </Button>
-          </Kurzinfo>
-          </div>
-        )}
-      />
-      </div>
-
-      {activeTab === "files" && (
-        <section className="rounded-xl border border-outline-variant/80 bg-surface-container-low/75 p-4 md:hidden">
-          <div className="flex items-start justify-between gap-3">
-            <div className="min-w-0">
-              <p className="font-label-md text-label-sm font-semibold uppercase tracking-[0.12em] text-secondary">{t("pageContext.infrastructure")}</p>
-              <h1 className="mt-1 truncate font-headline text-xl font-semibold text-on-surface">{server.name}</h1>
-              <p className="mt-1 truncate text-xs text-on-surface-variant">{gameName(server.game_type)} · {server.node_name || t("servers.nodeUnknown", { defaultValue: "—" })}</p>
-            </div>
-            <span className={`shrink-0 rounded-full border px-2.5 py-1 font-mono text-label-sm ${statusClasses(effectiveStatus)}`}>
-              {t(`servers.status.${effectiveStatus}`, { defaultValue: effectiveStatus })}
-            </span>
-          </div>
-          <div className="mt-4 flex flex-wrap gap-2">
-            <Button variant="secondary" size="sm" type="button" onClick={() => navigate("/servers")} className="inline-flex min-h-11 items-center gap-2">
-              <ArrowLeft className="h-4 w-4" />{t("common.back")}
-            </Button>
-            <Button variant="secondary" size="sm" type="button" onClick={() => setMobileOverviewOpen((value) => !value)} aria-expanded={mobileOverviewOpen} className="inline-flex min-h-11 items-center">
-              {mobileOverviewOpen ? t("serverDetail.hideServerOverview") : t("serverDetail.showServerOverview")}
-            </Button>
-          </div>
-        </section>
+        </div>
       )}
 
       {/* Auth-Setup-Banner: sichtbar waehrend der Container auf interaktiven Auth-Flow wartet */}
@@ -814,11 +1623,11 @@ export function ServerDetail() {
               {t("servers.bindIp.startBlockedBody")}
             </p>
           </div>
-          <Button size="sm"
-            onClick={() => setShowEditNetwork(true)}
-          >
-            {t("servers.bindIp.assignNow")}
-          </Button>
+          {showNetworkEdit && (
+            <Button size="sm" onClick={() => setShowEditNetwork(true)}>
+              {t("servers.bindIp.assignNow")}
+            </Button>
+          )}
         </div>
       )}
 
@@ -831,6 +1640,36 @@ export function ServerDetail() {
         </div>
       )}
 
+      {effectiveStatus === "error" && canUseAiChat && (
+        <div className="msm-card p-4 border-status-destructive/40 bg-status-destructive/5 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <AlertTriangle className="w-5 h-5 text-status-destructive flex-shrink-0 mt-0.5" />
+            <p className="font-body-md text-sm text-on-surface-variant">
+              {server.status_message || t(`servers.status.${effectiveStatus}`, { defaultValue: effectiveStatus })}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Link
+              to="/docs/troubleshooting"
+              className={`${buttonClasses("ghost", "sm")} inline-flex items-center gap-2`}
+            >
+              <BookOpen className="w-4 h-4" aria-hidden="true" />
+              {t("servers.errorHandbook")}
+            </Link>
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={handleDiagnoseWithSingra}
+              className="inline-flex items-center gap-2"
+            >
+              <Brain className="w-4 h-4" aria-hidden="true" />
+              {t("servers.diagnoseWithSingra")}
+            </Button>
+          </div>
+        </div>
+      )}
+
       {guardianSyncError && (
         <div className="msm-card p-4 border-status-destructive/40 bg-status-destructive/5 flex items-start gap-3">
           <AlertTriangle className="w-5 h-5 text-status-destructive flex-shrink-0 mt-0.5" />
@@ -839,348 +1678,164 @@ export function ServerDetail() {
               {t("servers.guardian.syncErrorTitle")}
             </p>
             <p className="font-body-md text-sm text-on-surface-variant">
-              {t(`servers.guardian.errors.${guardianSyncError.code}`, { defaultValue: `${guardianSyncError.code}: ${guardianSyncError.message}` })}
+              {t(`servers.guardian.errors.${guardianSyncError.code}`, {
+                defaultValue: `${guardianSyncError.code}: ${guardianSyncError.message}`,
+              })}
             </p>
           </div>
         </div>
       )}
 
-      <div className={`space-y-6 ${activeTab === "files" && !mobileOverviewOpen ? "hidden md:block" : "block"}`}>
-      {/* Actions */}
-      <div className="flex gap-3 flex-wrap">
-        {effectiveStatus !== "running" && effectiveStatus !== "installing" && effectiveStatus !== "starting" && effectiveStatus !== "stopping" && effectiveStatus !== "restarting" && effectiveStatus !== "queued" && (
-          startHinweis ? (
-            <Kurzinfo text={startHinweis} seite="anfang">{startKnopf}</Kurzinfo>
-          ) : startKnopf
-        )}
-        {effectiveStatus === "running" && (
-          <Button variant="destructive"
-            onClick={() => doAction("stop")}
-            disabled={!!actionLoading || isNodeUnreachable}
-            className="flex items-center gap-2 disabled:opacity-50"
-          >
-            <Square className="w-4 h-4" />
-            {actionLoading === "stop" ? t("common.loading") : t("servers.stop")}
-          </Button>
-        )}
-        <Button variant="secondary"
-          onClick={() => doAction("restart")}
-          disabled={!!actionLoading || isNodeUnreachable || ["installing", "starting", "stopping", "restarting", "queued"].includes(effectiveStatus)}
-          className="flex items-center gap-2 disabled:opacity-50"
-        >
-          <RefreshCw className="w-4 h-4" />
-          {actionLoading === "restart"
-            ? t("common.loading")
-            : t("servers.restart")}
-        </Button>
-        {/* AUFGABE 5: Kill-Button nur bei running|stopping|restarting (destructive-Variante), mit confirm */}
-        {["starting", "running", "stopping", "restarting"].includes(effectiveStatus) && (
-          <Button variant="destructive"
-            onClick={handleKill}
-            disabled={!!actionLoading || isNodeUnreachable}
-            className="flex items-center gap-2 disabled:opacity-50"
-          >
-            {actionLoading === "kill" ? t("common.loading") : t("servers.kill")}
-          </Button>
-        )}
-        {effectiveStatus !== "installing" && effectiveStatus !== "queued" && (
-          <Button variant="secondary"
-            onClick={handleInstall}
-            disabled={!!actionLoading || isNodeUnreachable}
-            className="flex items-center gap-2 disabled:opacity-50"
-          >
-            <Download className="w-4 h-4" />
-            {actionLoading === "install" ? t("common.loading") : installLabel}
-          </Button>
-        )}
+      {/* Reiter-Navigation direkt unter dem Server-Deck */}
+      {tabs.length > 0 && (
+        <>
+          <ServerDetailTabs
+            tabs={tabs}
+            activeTab={activeTab}
+            onSelect={setActiveTab}
+            ariaLabel={server.name}
+            moreLabel={t("serverDetail.moreTabs")}
+          />
 
-        {effectiveStatus !== "installing" && effectiveStatus !== "queued" && (
-          effectiveStatus !== "stopped" ? (
-            <Kurzinfo text={t("servers.mustStopToSwitch")}>{wechselKnopf}</Kurzinfo>
-          ) : wechselKnopf
-        )}
-
-        {hasServerFiles && showServerFileUpdates && (
-          <Button variant="secondary"
-            type="button"
-            onClick={() => void checkServerFileUpdates()}
-            disabled={!!actionLoading || serverUpdateCheckLoading || isNodeUnreachable}
-            className="flex items-center gap-2 disabled:opacity-50"
-          >
-            <RefreshCw className={`w-4 h-4 ${serverUpdateCheckLoading ? "animate-spin" : ""}`} />
-            {serverUpdateCheckLoading
-              ? t("common.loading")
-              : t("servers.checkServerFileUpdates")}
-          </Button>
-        )}
-
-        {/* Clean Update Badge: nur Server-Datei-/Blueprint-Updates (Blueprint-driven, nie Mods).
-            Stabil via Ref (kein Flicker durch Poll/Cache-Race). */}
-        {serverUpdateBadge?.available &&
-          serverUpdateBadge.reason !== "missing" &&
-          hasServerFiles &&
-          showServerFileUpdates && (
-          <div className="flex items-center gap-2 self-center">
-            {serverUpdateBadge.reason ? (
-              <Kurzinfo text={serverUpdateBadge.reason}>{updateHinweis}</Kurzinfo>
-            ) : updateHinweis}
-          </div>
-        )}
-
-        <Button variant="destructive"
-          onClick={handleDelete}
-          disabled={!!actionLoading}
-          className="flex items-center gap-2 disabled:opacity-50 ml-auto"
-        >
-          <Trash2 className="w-4 h-4" />
-          {t("common.delete")}
-        </Button>
-      </div>
-
-      {/* Stats (CPU / RAM / Disk) — Player-Stat ist absichtlich entfernt (KISS, kein A2S) */}
-      <div>
-        <div className="flex items-center justify-between mb-3">
-          <h3 className="font-headline text-body-md text-on-surface flex items-center gap-2">
-            <Cpu className="w-4 h-4 text-on-surface-variant" />
-            {t("serverDetail.resources")}
-          </h3>
-          {showResourceEdit && (
-            <div className="flex items-center gap-2">
-              {isLifecycleBusy && (
-                <span className="font-body-md text-xs text-on-surface-variant">
-                  {t("serverDetail.resourceEditor.lifecycleBusy")}
-                </span>
-              )}
-              <Button variant="secondary" size="sm"
-                onClick={openResourceEditor}
-                disabled={isLifecycleBusy || !!actionLoading}
-                className="disabled:opacity-50"
-                data-testid="resource-edit-btn"
+          {/* Vollflächiger Arbeitsbereich über die komplette Breite (Mods, Dateien, Konsole, ...).
+              key pro Server: Jeder Reiter startet mit frischem Zustand — keine Bäume,
+              Konsolen oder Formulare vom vorigen Server, egal wie schnell gewechselt wird. */}
+          <div key={serverId} role="tabpanel" aria-label={activeTabLabel} className="w-full min-w-0">
+            {activeTab === "deployments" && isFrontendServer && (
+              <Suspense
+                fallback={
+                  <div className="flex justify-center py-12">
+                    <Spinner />
+                  </div>
+                }
               >
-                {t("common.edit")}
-              </Button>
-            </div>
-          )}
-        </div>
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
-          <ResourceMetricCard
-            label="CPU"
-            value={status?.cpu_percent != null ? `${status.cpu_percent.toFixed(1)}%` : "—"}
-            hint={`${t("serverDetail.limit")}: ${configuredCpuLimit != null ? `${configuredCpuLimit}%` : t("common.unlimited")}`}
-            icon={<Cpu className="h-4 w-4" />}
-            percent={configuredCpuLimit != null ? cpuUsageOfLimit : undefined}
-            heat
-          />
-          <ResourceMetricCard
-            label="RAM"
-            value={status?.ram_mb != null ? formatMb(status.ram_mb) : "—"}
-            hint={`${t("serverDetail.limit")}: ${configuredRamLimit != null ? formatMb(configuredRamLimit) : t("common.unlimited")}`}
-            icon={<Database className="h-4 w-4" />}
-            percent={configuredRamLimit != null ? ramUsageOfLimit : undefined}
-            heat
-          />
-          <ResourceMetricCard
-            label="Disk"
-            value={status?.disk_used_mb != null ? formatMb(status.disk_used_mb) : "—"}
-            hint={configuredDiskLimit != null ? `${t("serverDetail.limit")}: ${configuredDiskLimit} GB` : t("common.unlimited")}
-            icon={<HardDrive className="h-4 w-4" />}
-            percent={configuredDiskLimit != null ? diskUsageOfLimit : undefined}
-            heat
-          />
-          <ResourceMetricCard
-            label={t("serverDetail.uptime", { defaultValue: "Uptime" })}
-            value={effectiveStatus === "running" ? <UptimeDisplay server={server} label="" compact /> : "—"}
-            hint={effectiveStatus === "running"
-              ? t("serverDetail.sinceLastStart", { defaultValue: "Seit letztem Start" })
-              : t(`servers.status.${effectiveStatus}`, { defaultValue: effectiveStatus })}
-            icon={<Clock className="h-4 w-4" />}
-          />
-      </div>
-      </div>
-
-      {/* Network */}
-      <div className="msm-card p-5">
-        <div className="flex items-center justify-between mb-4">
-          <div className="flex items-center gap-2">
-            <Network className="w-4 h-4 text-on-surface-variant" />
-            <h3 className="font-headline text-body-md text-on-surface">
-              {t("servers.network")}
-            </h3>
-          </div>
-          {effectiveStatus === "running" ? (
-            <Kurzinfo text={t("servers.networkEditRequiresStopped")} seite="ende">{netzwerkKnopf}</Kurzinfo>
-          ) : netzwerkKnopf}
-        </div>
-        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4">
-          <div>
-            <p className="font-label-md text-label-md text-on-surface-variant uppercase tracking-wider mb-1">
-              {t("servers.node")}
-            </p>
-            <p className="font-headline text-body-md text-primary break-all">
-              {server.node_name || t("servers.nodeUnknown", { defaultValue: "—" })}
-            </p>
-          </div>
-          <div>
-            <p className="font-label-md text-label-md text-on-surface-variant uppercase tracking-wider mb-1">
-              {t("servers.publicBindIp")}
-            </p>
-            <p className="font-headline text-body-md text-primary break-all">
-              {server.public_bind_ip || (
-                <span className="text-status-warning">
-                  {t("servers.bindIp.unset")}
-                </span>
-              )}
-            </p>
-          </div>
-          {server.ports && server.ports.length > 0 ? (
-            server.ports.map((p) => {
-              const baseRole = labelRole(p.role);
-              const label = baseRole === 'game'
-                ? t('servers.gamePort')
-                : baseRole === 'peer'
-                ? t('servers.peerPort', { defaultValue: 'Peer-Port' })
-                : baseRole === 'query'
-                ? t('servers.queryPort')
-                : baseRole === 'rcon'
-                ? t('servers.rconPort')
-                : `${p.role.replace('_', ' ').toUpperCase()}`;
-              return (
-                <div key={`${p.role}-${p.protocol}`}>
-                  <p className="font-label-md text-label-md text-on-surface-variant uppercase tracking-wider mb-1">
-                    {label}
-                  </p>
-                  {/* Dieselbe Groesse wie Node und Bind-IP daneben. Hier stand
-                      `text-display-sm` — 36px fett gegen 16px normal in
-                      derselben Rasterzeile. Eine Portnummer ist kein
-                      Kennzahlwert wie auf dem Dashboard, sondern ein Datenfeld
-                      unter anderen. */}
-                  <p className="font-headline text-body-md text-primary">
-                    {p.port ?? "-"}{" "}
-                    <span className="text-sm font-body-md text-on-surface-variant">
-                      {p.protocol.toUpperCase()}
+                <DeploymentsPanel
+                  serverId={serverId}
+                  overview={frontendOverview}
+                  onRefreshOverview={loadFrontendOverview}
+                />
+              </Suspense>
+            )}
+            {activeTab === "frontend_settings" && isFrontendServer && (
+              <Suspense
+                fallback={
+                  <div className="flex justify-center py-12">
+                    <Spinner />
+                  </div>
+                }
+              >
+                <FrontendSettingsPanel
+                  serverId={serverId}
+                  onUpdated={loadFrontendOverview}
+                />
+              </Suspense>
+            )}
+            {activeTab === "files" && (
+              <Suspense fallback={<div className="flex justify-center py-8"><Spinner size="md" /></div>}>
+                <FileManager
+                  serverId={serverId}
+                  initialFile={searchParams.get("file")}
+                />
+              </Suspense>
+            )}
+            {activeTab === "console" && <ServerConsolePanel serverId={serverId} />}
+            {activeTab === "variables" && !isDatabaseServer && (
+              <Suspense fallback={<div className="flex justify-center py-8"><Spinner size="md" /></div>}>
+                <ServerVariablesTab
+                  serverId={serverId}
+                  canEdit={canWriteServerConfig}
+                  onOpenFiles={() => setActiveTab("files")}
+                  onRestart={
+                    showRestartAction ? () => void doAction("restart") : undefined
+                  }
+                />
+              </Suspense>
+            )}
+            {activeTab === "exec" && gameInfo?.enable_exec && (
+              <ServerConsolePanel serverId={serverId} mode="exec" />
+            )}
+            {activeTab === "mods" && showModTab && (
+              <Suspense fallback={<div className="flex justify-center py-8"><Spinner size="md" /></div>}>
+                <ModManager serverId={serverId} gameInfo={gameInfo} />
+              </Suspense>
+            )}
+            {activeTab === "restarts" && (
+              <div className="space-y-4">
+                <div className="msm-card p-4 border-outline flex items-start justify-between gap-4">
+                  <div className="space-y-1">
+                    <span className="block font-headline text-sm font-semibold text-on-surface">
+                      {t("servers.autoUpdatePausedLabel")}
                     </span>
-                  </p>
+                    <p className="text-xs text-on-surface-variant">
+                      {t("servers.autoUpdatePausedHint")}
+                    </p>
+                  </div>
+                  <Switch
+                    checked={Boolean(server.auto_update_paused)}
+                    onCheckedChange={(checked) => void handleToggleAutoUpdatePaused(checked)}
+                    disabled={!canWriteServerConfig || savingAutoUpdatePaused || isLifecycleBusy}
+                    aria-label={t("servers.autoUpdatePausedLabel")}
+                  />
                 </div>
-              );
-            })
-          ) : (
-            <>
-              <div>
-                <p className="font-label-md text-label-md text-on-surface-variant uppercase tracking-wider mb-1">
-                  {t("servers.gamePort")}
-                </p>
-                <p className="font-headline text-body-md text-primary">
-                  {server.game_port ?? "-"}{" "}
-                  <span className="text-sm font-body-md text-on-surface-variant">
-                    UDP
-                  </span>
-                </p>
-              </div>
-              <div>
-                <p className="font-label-md text-label-md text-on-surface-variant uppercase tracking-wider mb-1">
-                  {t("servers.queryPort")}
-                </p>
-                <p className="font-headline text-body-md text-primary">
-                  {server.query_port ?? "-"}{" "}
-                  <span className="text-sm font-body-md text-on-surface-variant">
-                    UDP
-                  </span>
-                </p>
-              </div>
-              <div>
-                <p className="font-label-md text-label-md text-on-surface-variant uppercase tracking-wider mb-1">
-                  {t("servers.rconPort")}
-                </p>
-                <p className="font-headline text-body-md text-primary">
-                  {server.rcon_port ?? "-"}{" "}
-                  <span className="text-sm font-body-md text-on-surface-variant">
-                    TCP
-                  </span>
-                </p>
-              </div>
-            </>
-          )}
-        </div>
-      </div>
-      </div>
-
-      {/* Zugangsdaten: erscheint nur, wenn dieser Server welche braucht
-          oder bereits eine eigene Zuordnung hat (Zielpunkt 17.4). */}
-      <ServerCredentialsPanel serverId={serverId} canManage={canManageCredentials} />
-
-      {/* Tabs */}
-      <div className="sticky top-12 z-20 -mb-px overflow-x-auto border-b border-outline bg-background/95 backdrop-blur-xl msm-ohne-rollbalken md:static md:bg-transparent md:backdrop-blur-none">
-        <div className="flex gap-1 min-w-max">
-          {tabs.map((tab) => {
-            const Icon = tab.icon;
-            const isActive = activeTab === tab.key;
-            return (
-              <button
-                key={tab.key}
-                onClick={() => setActiveTab(tab.key)}
-                className={`px-4 py-2.5 inline-flex items-center gap-2 border-b-2 text-sm font-body-md transition-colors ${
-                  isActive
-                    ? "border-secondary text-primary"
-                    : "border-transparent text-on-surface-variant hover:text-on-surface"
-                }`}
-              >
-                <Icon className="w-4 h-4" />
-                {tab.label}
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
-      <div>
-        {activeTab === "files" && <FileManager serverId={serverId} />}
-        {activeTab === "console" && <ServerConsolePanel serverId={serverId} />}
-        {activeTab === "exec" && gameInfo?.enable_exec && (
-          <ServerConsolePanel serverId={serverId} mode="exec" />
-        )}
-        {activeTab === "mods" && showModTab && (
-          <ModManager serverId={serverId} gameInfo={gameInfo} />
-        )}
-        {activeTab === "restarts" && (
-          <ServerRestartPanel
-            server={server}
-            serverId={serverId}
-            onSaved={fetchAll}
-          />
-        )}
-        {activeTab === "backups" && <Backups serverId={serverId} />}
-        {activeTab === "databases" && <DatabaseManager serverId={serverId} dedicated={isDatabaseServer} />}
-        {activeTab === "webhooks" && <OutgoingWebhooksPanel serverId={serverId} />}
-        {activeTab === "memory" && showMemoryTab && (
-          <AiMemoryManager
-            scope={{
-              kind: "server_shared",
-              serverId,
-              canManage: canWriteServerConfig,
-            }}
-          />
-        )}
-        {activeTab === "guardian" && (
-          <GuardianTab server={server} onRefreshServer={fetchAll} />
-        )}
-      </div>
-
-      {/* Edit-Network Modal */}
-      {showEditNetwork && (
-        <div className="msm-modal-overlay overflow-y-auto">
-          <div className="msm-card w-full max-w-lg p-6 my-8">
-            <h2 className="font-headline text-headline-md text-primary mb-1">
-              {t("servers.editNetworkTitle")}
-            </h2>
-            <p className="font-body-md text-sm text-on-surface-variant mb-6">
-              {t("servers.editNetworkDescription")}
-            </p>
-            {effectiveStatus === "running" && (
-              <div className="mb-4 p-3 rounded-lg bg-status-warning/10 border border-status-warning/30 text-status-warning text-sm">
-                {t("servers.networkEditRequiresStopped")}
+                <Suspense fallback={<div className="flex justify-center py-8"><Spinner size="md" /></div>}>
+                  <ServerRestartPanel
+                    server={server}
+                    serverId={serverId}
+                    onSaved={fetchAll}
+                  />
+                </Suspense>
               </div>
             )}
-            <form onSubmit={handleSaveNetwork} className="space-y-4">
+            {activeTab === "backups" && (
+              <Suspense fallback={<div className="flex justify-center py-8"><Spinner size="md" /></div>}>
+                <Backups serverId={serverId} />
+              </Suspense>
+            )}
+            {activeTab === "databases" && (
+              <Suspense fallback={<div className="flex justify-center py-8"><Spinner size="md" /></div>}>
+                <DatabaseManager serverId={serverId} dedicated={isDatabaseServer} />
+              </Suspense>
+            )}
+            {activeTab === "webhooks" && (
+              <Suspense fallback={<div className="flex justify-center py-8"><Spinner size="md" /></div>}>
+                <OutgoingWebhooksPanel serverId={serverId} />
+              </Suspense>
+            )}
+            {activeTab === "abo" && <ServerAboKarte serverId={serverId} />}
+            {activeTab === "memory" && showMemoryTab && (
+              <Suspense fallback={<div className="flex justify-center py-8"><Spinner size="md" /></div>}>
+                <AiMemoryManager
+                  scope={{
+                    kind: "server_shared",
+                    serverId,
+                    canManage: canWriteServerConfig,
+                  }}
+                />
+              </Suspense>
+            )}
+            {activeTab === "guardian" && (
+              <Suspense fallback={<div className="flex justify-center py-8"><Spinner size="md" /></div>}>
+                <GuardianTab server={server} onRefreshServer={fetchAll} />
+              </Suspense>
+            )}
+          </div>
+        </>
+      )}
+
+      {/* Netzwerk-Dialog mit Design-DNA Dialog & Input */}
+      <Dialog open={showEditNetwork} onOpenChange={setShowEditNetwork}>
+        <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>{t("servers.editNetworkTitle")}</DialogTitle>
+            <DialogDescription>{t("servers.editNetworkDescription")}</DialogDescription>
+          </DialogHeader>
+          <form onSubmit={handleSaveNetwork}>
+            <div className="p-6 space-y-4">
+              {effectiveStatus === "running" && (
+                <div className="p-3 rounded-lg bg-status-warning/10 border border-status-warning/30 text-status-warning text-sm">
+                  {t("servers.networkEditRequiresStopped")}
+                </div>
+              )}
               <div>
                 <label className="block font-label-md text-label-md text-on-surface-variant mb-1.5 uppercase tracking-wider">
                   {t("servers.publicBindIp")}
@@ -1222,39 +1877,29 @@ export function ServerDetail() {
               </div>
               {(() => {
                 const portDefs = gameInfo?.ports ?? [
-                  { name: 'game', protocol: 'udp' },
-                  { name: 'query', protocol: 'udp' },
-                  { name: 'rcon', protocol: 'tcp' },
-                ]
+                  { name: "game", protocol: "udp" },
+                  { name: "query", protocol: "udp" },
+                  { name: "rcon", protocol: "tcp" },
+                ];
                 const mappedPorts = portDefs.length > 0
                   ? mapBlueprintPorts(portDefs)
                   : (server.ports ?? []).map((p) => ({
-                      name: 'custom' as const,
-                      protocol: p.protocol as 'tcp' | 'udp',
+                      name: "custom" as const,
+                      protocol: p.protocol as "tcp" | "udp",
                       mappedRole: p.role,
                     }));
-                if (mappedPorts.length === 0) return null
+                if (mappedPorts.length === 0) return null;
 
                 return (
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     {mappedPorts.map((p) => {
                       const role = p.mappedRole;
-                      const isLegacy = role === 'game' || role === 'query' || role === 'rcon';
+                      const isLegacy = role === "game" || role === "query" || role === "rcon";
                       const val = isLegacy
-                        ? (role === 'game' ? networkForm.game_port : role === 'query' ? networkForm.query_port : networkForm.rcon_port)
-                        : (networkForm.ports[role] || '');
+                        ? (role === "game" ? networkForm.game_port : role === "query" ? networkForm.query_port : networkForm.rcon_port)
+                        : (networkForm.ports[role] || "");
                       const protocol = networkForm.protocols[role] || p.protocol;
-                      
-                      const baseRole = labelRole(role);
-                      const label = baseRole === 'game'
-                        ? t('servers.gamePort')
-                        : baseRole === 'peer'
-                        ? t('servers.peerPort', { defaultValue: 'Peer-Port' })
-                        : baseRole === 'query'
-                        ? t('servers.queryPort')
-                        : baseRole === 'rcon'
-                        ? t('servers.rconPort')
-                        : `${role.replace('_', ' ').toUpperCase()} (${p.protocol.toUpperCase()})`;
+                      const label = formatPortRoleLabel(role, t);
 
                       return (
                         <div key={role}>
@@ -1262,14 +1907,14 @@ export function ServerDetail() {
                             {label}
                           </label>
                           <div className="grid grid-cols-[minmax(0,1fr)_5.5rem] gap-2">
-                            <input
+                            <Input
                               type="number"
                               min={1024}
                               max={65535}
                               value={val}
                               onChange={(e) => {
                                 if (isLegacy) {
-                                  const fieldKey = role === 'game' ? 'game_port' : role === 'query' ? 'query_port' : 'rcon_port';
+                                  const fieldKey = role === "game" ? "game_port" : role === "query" ? "query_port" : "rcon_port";
                                   setNetworkForm({ ...networkForm, [fieldKey]: e.target.value });
                                 } else {
                                   setNetworkForm({
@@ -1281,8 +1926,8 @@ export function ServerDetail() {
                                   });
                                 }
                               }}
-                              className="msm-input"
-                              placeholder={t('servers.portAuto')}
+                              placeholder={t("servers.portAuto")}
+                              aria-label={label}
                             />
                             <Dropdown
                               value={protocol}
@@ -1308,26 +1953,25 @@ export function ServerDetail() {
                   </div>
                 );
               })()}
-              <div className="flex gap-3 pt-2">
-                <Button variant="secondary"
-                  type="button"
-                  className="flex-1"
-                  onClick={() => setShowEditNetwork(false)}
-                >
-                  {t("common.cancel")}
-                </Button>
-                <Button
-                  type="submit"
-                  className="flex-1 disabled:opacity-50"
-                  disabled={savingNetwork || effectiveStatus === "running"}
-                >
-                  {savingNetwork ? t("common.loading") : t("common.save")}
-                </Button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+            </div>
+            <DialogFooter>
+              <Button
+                variant="secondary"
+                type="button"
+                onClick={() => setShowEditNetwork(false)}
+              >
+                {t("common.cancel")}
+              </Button>
+              <Button
+                type="submit"
+                disabled={savingNetwork || effectiveStatus === "running"}
+              >
+                {savingNetwork ? t("common.loading") : t("common.save")}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
 
       {/* Edit-Resource Modal — permission-gated, accessible, polling-stable */}
       {showEditResource && (
@@ -1349,6 +1993,29 @@ export function ServerDetail() {
           onClose={() => setShowSwitchBlueprint(false)}
           server={server}
           onSwitched={fetchAll}
+        />
+      )}
+
+      {server && showVersionBranchAction && (
+        <ServerVersionBranchDialog
+          open={showVersionBranch}
+          onClose={() => setShowVersionBranch(false)}
+          server={server}
+          gameInfo={gameInfo}
+          isMinecraft={isMinecraftVersionServer}
+          isSteam={isSteamBranchServer}
+          onUpdated={fetchAll}
+        />
+      )}
+
+      {server && (
+        <ServerWallpaperDialog
+          open={showWallpaper}
+          onClose={() => setShowWallpaper(false)}
+          server={server}
+          onChanged={() => {
+            void fetchAll();
+          }}
         />
       )}
     </div>

@@ -9,6 +9,7 @@
 const BEFEHLE: &[&str] = &[
     "konfig_laden",
     "konfig_aendern",
+    "ducking",
     "refresh_token_speichern",
     "refresh_token_laden",
     "refresh_token_loeschen",
@@ -83,6 +84,8 @@ const BEFEHLE: &[&str] = &[
     "download_pruefen",
     "fenster_aktion",
     "fenster_start_info",
+    "devtools_oeffnen",
+    "oeffne_browser",
     "kurzinfo",
     "seitendaten_loeschen",
     "seitenrechte",

@@ -85,8 +85,19 @@ class Settings(BaseSettings):
     # Falls back to panel_url + /logo.png when empty.
     logo_url: str = ""
 
-    # Redis (fuer verteiltes Rate-Limiting via slowapi)
+    # Redis (fuer verteiltes Rate-Limiting via slowapi + Backplane)
     redis_url: str = ""
+
+    # Worker- & Connection-Pool-Steuerung (Multi-Worker HA)
+    # "all": Einzelprozess (Dev/Test/Default ohne separaten Worker)
+    # "api": Nur HTTP/WebSocket/SSE (ohne APScheduler / Hintergrund-Pumpen)
+    # "worker": Dedizierter Hintergrund-Worker (APScheduler + Task-/AI-Pump + Heartbeats)
+    worker_mode: str = "all"
+    db_pool_size: int = 10
+    db_max_overflow: int = 20
+    db_pool_timeout: int = 30
+    db_pool_recycle: int = 1800
+    db_statement_timeout_ms: int = 15000
 
     # LiveKit — Medienserver fuer Sprach-, Video- und Gruppenanrufe.
     # install.sh erzeugt Schluessel und Geheimnis einmalig und schreibt sie
@@ -113,7 +124,24 @@ class Settings(BaseSettings):
     # Chiffrat der Tresor-Cloud (nur verschluesselte Chunks, ohne Namen).
     # Gehoert ins Backup: ohne diese Dateien sind die Tresor-Eintraege Verweise ins Leere.
     vault_blob_dir: str = "/opt/msm/vault-blobs"
+    # Server-Wallpapers: Custom-Uploads pro Spiel (data/wallpapers/{game_type}/)
+    # und Cache des Steam-Store-Artworks. Dev/Test via MSM_WALLPAPER_DIR bzw.
+    # MSM_STEAM_WALLPAPER_CACHE_DIR ueberschreiben (z.B. auf tmp_path).
+    wallpaper_dir: str = "/opt/msm/wallpapers"
+    steam_wallpaper_cache_dir: str = "/opt/msm/cache/steam_wallpapers"
+    # Team-Medien (Profilbilder & Banner, streng von Server-Wallpapers getrennt):
+    # team_media_dir/{team_id}/{avatar|banner}/. Dev/Test via MSM_TEAM_MEDIA_DIR.
+    team_media_dir: str = "/opt/msm/team-media"
+    # Eigene Whitelabel-Logos (default, birthday, halloween, christmas) als WebP.
+    # Dev/Test via MSM_BRANDING_DIR ueberschreibbar (z. B. tmp_path).
+    branding_dir: str = "/opt/msm/branding"
+    # Titelbilder fuer Neuigkeiten-Artikel (WebP, sanitisiert).
+    # Dev/Test via MSM_NEWS_COVERS_DIR ueberschreibbar (z. B. tmp_path).
+    news_covers_dir: str = "/opt/msm/news-covers"
     local_agent_env_file: str = "/opt/msm/msm-agent/.env"
+    # Direkter Enrollment-/Handshake-Token fuer den lokalen Agent (bei 3-User-Isolation
+    # kann msm die msm-agent/.env nicht direkt lesen; install.sh setzt ihn hier).
+    local_agent_token: str = ""
     # false = reine Control Plane ohne Docker/Agent auf demselben Host.
     # Ein bestehender lokaler Node muss vor dem Start kontrolliert in einen
     # verifizierten Remote-Node umgewandelt werden; kein stiller Fallback.
@@ -146,6 +174,21 @@ class Settings(BaseSettings):
     # Weg, weil sich jemand vertippt hat. Siehe `ai_stt.weg_fuer`.
     ai_stt_weg: str = ""
 
+    # Erlaubt beim Custom-Provider (`provider_kind="custom"`) Verbindungen zu
+    # Loopback- (`127.0.0.1`, `::1`), LAN- (`10/8`, `172.16/12`, `192.168/16`),
+    # IPv6-ULA- (`fc00::/7`) und CGNAT-/Tailscale-Adressen (`100.64.0.0/10`)
+    # sowie lokalen Hostnamen (`localhost`, `host.docker.internal`).
+    # Standard ``False`` schuetzt Cloud- und Multi-Tenant-Panels gegen SSRF in
+    # interne Netze. Cloud-Metadata (`169.254.0.0/16`, `fe80::/10`,
+    # `fd00:ec2::254`) bleibt in beiden Modi blockiert.
+    ai_custom_allow_private_endpoints: bool = False
+
+    # Erzwingt HTTPS beim Custom-Provider. Bei ``True`` (Standard) ist
+    # unverschluesseltes ``http://`` nur fuer explizit erlaubte private/Loopback-
+    # Ziele zulaessig (`ai_custom_allow_private_endpoints=True`). Externe Hosts
+    # muessen dann zwingend ``https://`` verwenden.
+    ai_custom_require_https: bool = True
+
     # SearXNG Search Sidecar (lokaler Docker-Prozess, lauscht per Default auf Port 8888)
     searxng_url: str = "http://127.0.0.1:8888"
 
@@ -153,12 +196,22 @@ class Settings(BaseSettings):
     # Das Gerät fragt nur MSM; MSM liest die Vorhersage hier.
     wetter_url: str = "http://127.0.0.1:8890"
 
+    # Dokumente: Hocuspocus-Sidecar. Der oeffentliche WebSocket laeuft ueber
+    # Caddy auf derselben URL (/api/docs/collab); die interne API liegt auf
+    # 8101 und ist nur ueber Loopback erreichbar.
+    docs_sidecar_url: str = "http://127.0.0.1:8101"
+    docs_sidecar_token: str = ""
+    docs_collab_secret: str = ""
+    docs_collab_public_url: str = ""
+    docs_signing_secret: str = ""
+
     # Verwaltetes PostgreSQL fuer Game-Server-Datenbanken.
     # Der Host-Port ist absichtlich nur an Loopback gebunden. Game-Container
     # erreichen PostgreSQL ueber das interne Docker-Netz und msm-postgres:5432.
     managed_postgres_image: str = "postgres:17-alpine"
     managed_postgres_container_name: str = "msm-postgres"
-    managed_postgres_network: str = "msm-internal"
+    managed_postgres_network: str = "msm-pg-hub"
+    require_network_isolation: bool = False
     managed_postgres_host: str = "127.0.0.1"
     managed_postgres_port: int = 15432
     managed_postgres_data_dir: str = "/opt/msm/postgres"
@@ -189,9 +242,48 @@ class Settings(BaseSettings):
     auto_update: bool = False  # true = systemd-Timer installiert Updates automatisch
     auto_update_interval_hours: int = 24  # Prüfintervall
 
+    # Caddy Reverse Proxy / Static Sites
+    caddy_conf_dir: str = ""
+    caddy_staging_dir: str = ""
+    caddy_path: str = ""
+
     # RAM left free for OS/agent/docker when booking server.ram_limit_mb on a node.
     # Guard skips entirely when node.ram_total is still unknown (no heartbeat).
     node_ram_headroom_mb: int = 1024
+
+    # Workload container defaults & multi-tenant safety ceilings (never uncapped)
+    default_container_cpu_percent: float = 200.0
+    default_container_ram_mb: int = 2048
+    default_container_pids_limit: int = 512
+    host_reserved_ram_mb: int = 1536
+    allowed_container_runtimes: str = "runc,runsc,kata,kata-qemu,kata-fc"
+    default_untrusted_runtime: str = "runc"
+
+    # Never execute blueprint setupCommands bare-metal inside msm-panel unless
+    # explicitly opted-in for legacy single-binary dev environments.
+    allow_legacy_bare_metal_setup: bool = False
+
+    # Isolated Docker coding sandbox for Singra AI projects (`project_workspace`).
+    coding_sandbox_image: str = "node:22-bookworm-slim"
+    coding_sandbox_python_image: str = "python:3.12-slim"
+    coding_sandbox_runtime: str = ""
+    coding_sandbox_allow_package_network: bool = True
+    coding_sandbox_allow_host_fallback: bool = False
+    coding_sandbox_mem_limit: str = "1024m"
+    coding_sandbox_nano_cpus: int = 1_000_000_000
+    coding_sandbox_pids_limit: int = 128
+
+    # Enforce strict node RAM/disk capacity ceilings on provisioning/update (409 on overbook)
+    strict_resource_capacity_guard: bool = False
+    default_container_disk_limit_gb: int = 20
+
+    # Route local node container/filesystem/quota mutations through local msm-agent (3-user isolation)
+    local_agent_required: bool = False
+
+    # Allowed OCI image registries for blueprints (comma-separated; "*" allows any registry)
+    allowed_image_registries: str = (
+        "docker.io,ghcr.io,lscr.io,mcr.microsoft.com,quay.io,gcr.io,public.ecr.aws,registry.gitlab.com"
+    )
 
     model_config = SettingsConfigDict(
         env_prefix="MSM_",
@@ -242,21 +334,47 @@ TAURI_ORIGINS = (
     "tauri://localhost",
     "http://tauri.localhost",
     "https://tauri.localhost",
-    "http://localhost:1430",
-    "http://127.0.0.1:1430",
-    # Browser-Grundgerüst im `tauri dev` (siehe browser/src-tauri/tauri.conf.json,
-    # `devUrl`). Es fehlte bis 22.10.2026: jede Anfrage des Browser-Fensters
-    # scheiterte am CORS-Preflight, und das Koppeln meldete nur noch
-    # „Failed to fetch“ — ohne Host und ohne Status.
-    "http://localhost:1450",
-    "http://127.0.0.1:1450",
-    "http://localhost:5173",
-    "http://127.0.0.1:5173",
-    "http://localhost:3000",
-    "http://127.0.0.1:3000",
-    "http://localhost",
-    "http://127.0.0.1",
 )
+
+
+def is_localhost_origin(origin: str | None) -> bool:
+    """Prüft, ob eine Herkunft auf localhost, 127.0.0.1 oder [::1] zeigt (beliebiger Port, HTTP oder HTTPS)."""
+    if not origin:
+        return False
+    from urllib.parse import urlparse
+    try:
+        parsed = urlparse(origin)
+    except Exception:
+        return False
+    if parsed.scheme not in ("http", "https"):
+        return False
+    hostname = (parsed.hostname or "").lower()
+    return hostname in ("localhost", "127.0.0.1", "::1", "[::1]")
+
+
+def is_localhost_origin_allowed(origin: str | None) -> bool:
+    """Darf ein Request von einer lokalen Herkunft das Backend ansprechen?
+
+    Gesteuert über die Panel-Einstellung `allow_localhost_connections` (Standard: aus).
+    Im lokalen Debug-Modus (settings.debug) zusätzlich aktiv.
+    """
+    if not is_localhost_origin(origin):
+        return False
+
+    try:
+        from services.panel_settings_service import PanelSettingsService
+        if PanelSettingsService.get("allow_localhost_connections", "false") == "true":
+            return True
+    except Exception:
+        pass
+
+    try:
+        if getattr(settings, "debug", False):
+            return True
+    except Exception:
+        pass
+
+    return False
 
 
 def get_cors_origins() -> list[str]:
@@ -284,6 +402,8 @@ def get_cors_origins() -> list[str]:
             "http://127.0.0.1:3000",
             "http://localhost:5173",
             "http://127.0.0.1:5173",
+            "http://localhost:1430",
+            "http://127.0.0.1:1430",
             "http://localhost",
             "http://127.0.0.1",
         ):

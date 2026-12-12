@@ -15,7 +15,7 @@
 
 import React, { createContext, memo, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { nachbarKachel } from '@/Singra/UI/Rasterfokus'
+import { nachbarKachel } from '@maunting/ui'
 import {
   Archive,
   ArrowLeft,
@@ -31,33 +31,19 @@ import {
   ImageIcon,
   Images,
   Library,
+  LoaderCircle,
   Minus,
+  MoreHorizontal,
   Pencil,
   Play,
   Plus,
+  RefreshCw,
   Trash2,
   Upload,
   Check,
   type LucideIcon,
 } from 'lucide-react'
-import {
-  Ablageflaeche,
-  ActionMenu,
-  Auswahlleiste,
-  Button,
-  Dropdown,
-  FileButton,
-  Kontextmenue,
-  Lichtbox,
-  ProgressBar,
-  Zustandsflaeche,
-  buttonClasses,
-  useMehrfachauswahl,
-  type ActionMenuItem,
-  type AuswahlAktion,
-  type Auswahltasten,
-  type DropdownOption,
-} from '@/Singra/UI'
+import { Ablageflaeche, ActionMenu, Auswahlleiste, Blatteintrag, Blattmenue, Button, Dropdown, FileButton, Kontextmenue, Lichtbox, ProgressBar, Zustandsflaeche, buttonClasses, useMehrfachauswahl, ActionMenuItem, AuswahlAktion, Auswahltasten, DropdownOption } from '@maunting/ui'
 import { toast } from '@/stores/toastStore'
 import { prompt } from '@/stores/promptStore'
 import { formatBytes, formatDauer, formatZeitpunkt } from '@/lib/format'
@@ -65,9 +51,10 @@ import { useLangdruck } from '@/hooks/useLangdruck'
 import { ZipZuGross } from '@/lib/zipSchreiben'
 import { cx } from '@/utils/classNames'
 import { useVaultStore } from './vaultStore'
+import { useTeamVaultStore } from './teamVaultStore'
 import { type VaultItem } from './vaultEintrag'
 import { ansichtOeffnen, ansichtSchliessen, blobLesen, useTresorUploads, angeheftet, offlineAnheften, offlineLoesen } from './tresorDateien'
-import { miniaturenVorladen, useMiniatur } from './tresorMiniaturen'
+import { miniaturenVorladen, useMiniatur, useMiniaturStatus } from './tresorMiniaturen'
 import { dateiAufsGeraet, mehrereAufGeraetSpeichern } from './tresorAnzeige'
 import { gruppieren, hashesBerechnen } from './tresorAehnlich'
 import { BEARBEITBAR, TresorBildeditor } from './TresorBildeditor'
@@ -76,6 +63,9 @@ import { fehlerText } from './tresorFehler'
 import { inDenPapierkorb, insArchiv, zuruecknehmen, type SammelStand } from './tresorSammel'
 import { LadeFehlerHinweis, TresorDateiInfo, ladeFehler, useNeuBeiNetz, type LadeFehler } from './TresorLichtboxTeile'
 import { TresorSpeicherAnzeige, TresorUploadStand, useTresorSpeicher } from './TresorSpeicher'
+import { kameraAufnahmeVorschau, kameraJetztAnstossen, kameraStandLaden, useKameraSicherung, type AufnahmeVorschau } from './kameraSicherung'
+import { eingangAnstossen } from './tresorEingang'
+import { extractMedienIdAusUri, type TresorOeffnenAnfrage } from './tresorOeffnenAnfrage'
 
 type Filter = 'alle' | 'videos' | 'kuerzlich' | 'aehnlich' | 'alben'
 
@@ -225,13 +215,14 @@ const Kachel = memo(function Kachel({
   const { t } = useTranslation()
   const ref = useRef<HTMLButtonElement>(null)
   const sichtbar = useSichtbar(ref)
-  const url = useMiniatur(item.datei?.miniatur, item.id, sichtbar)
+  const { url, status, erneut } = useMiniaturStatus(item.datei?.miniatur, item.id, sichtbar)
   const upload = useTresorUploads((s) => s.je[item.id])
   const lang = useLangdruck(() => onLangdruck(item.id))
   const beschreibung = useId()
   const video = istVideo(item)
   const Symbol = video ? Film : ImageIcon
   const dauer = item.datei?.dauer ? formatDauer(item.datei.dauer) : null
+  const fehlgeschlagen = !url && status === 'fehler' && ausgewaehlt === undefined
   return (
     <button
       ref={ref}
@@ -239,7 +230,13 @@ const Kachel = memo(function Kachel({
       data-kachel={item.id}
       tabIndex={tabHalt ? 0 : -1}
       onFocus={() => onFokus(item.id)}
-      onClick={(event) => onKlick(item.id, event)}
+      onClick={(event) => {
+        if (fehlgeschlagen) {
+          erneut()
+          return
+        }
+        onKlick(item.id, event)
+      }}
       onPointerDown={lang.onPointerDown}
       onPointerMove={lang.onPointerMove}
       onPointerUp={lang.onPointerUp}
@@ -253,7 +250,7 @@ const Kachel = memo(function Kachel({
       aria-label={item.service}
       aria-describedby={video ? beschreibung : undefined}
       aria-pressed={ausgewaehlt}
-      className={`group relative aspect-square overflow-hidden rounded-md bg-surface-container focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary ${
+      className={`group relative aspect-square overflow-hidden rounded-none sm:rounded-md bg-surface-container focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary ${
         ausgewaehlt ? 'ring-2 ring-primary ring-offset-2 ring-offset-surface' : ''
       }`}
     >
@@ -264,6 +261,11 @@ const Kachel = memo(function Kachel({
           draggable={false}
           className={`h-full w-full object-cover transition-transform ${ausgewaehlt ? 'scale-90 rounded' : 'group-hover:scale-[1.03]'}`}
         />
+      ) : fehlgeschlagen ? (
+        <span className="flex h-full w-full flex-col items-center justify-center gap-1 px-1 text-center text-on-surface-variant">
+          <RefreshCw className="h-5 w-5" aria-hidden="true" />
+          <span className="text-[0.68rem] leading-tight">{t('mss.vault.fotos.vorschauFehlt')}</span>
+        </span>
       ) : (
         <span className="flex h-full w-full items-center justify-center text-on-surface-variant/60">
           <Symbol className="h-6 w-6" />
@@ -358,23 +360,43 @@ function ErinnerungKarte({ jahre, titelbild, anzahl, onOeffnen }: { jahre: numbe
 }
 
 const FILTER: { id: Filter; labelKey: string; icon: LucideIcon }[] = [
-  { id: 'alle', labelKey: 'mss.vault.alle', icon: Images },
+  { id: 'alle', labelKey: 'common.all', icon: Images },
   { id: 'videos', labelKey: 'mss.vault.fotos.videos', icon: Film },
   { id: 'kuerzlich', labelKey: 'mss.vault.fotos.kuerzlich', icon: Clock },
   { id: 'aehnlich', labelKey: 'mss.vault.fotos.aehnlich', icon: Copy },
   { id: 'alben', labelKey: 'mss.vault.fotos.alben', icon: Library },
 ]
 
-export function TresorGalerie({ suche = '' }: { suche?: string }) {
+interface PendingKamera {
+  nonce: number
+  uri?: string
+  medienId: number | null
+  status: 'laedt' | 'bereit' | 'fehler'
+  daten: AufnahmeVorschau | null
+}
+
+export function TresorGalerie({
+  suche = '',
+  isTeam = false,
+  geforderteOeffnung = null,
+  onAnfrageErledigt,
+}: {
+  suche?: string
+  isTeam?: boolean
+  geforderteOeffnung?: TresorOeffnenAnfrage | null
+  onAnfrageErledigt?: (nonce: number) => void
+}) {
   const { t, i18n } = useTranslation()
-  const items = useVaultStore((s) => s.items)
-  const userKey = useVaultStore((s) => s.userKey)
-  const dateiHinzufuegen = useVaultStore((s) => s.dateiHinzufuegen)
-  const albumAnlegen = useVaultStore((s) => s.albumAnlegen)
-  const albumAendern = useVaultStore((s) => s.albumAendern)
-  const aendern = useVaultStore((s) => s.aendern)
-  const trashItem = useVaultStore((s) => s.trashItem)
-  const restoreItem = useVaultStore((s) => s.restoreItem)
+  const items = isTeam ? useTeamVaultStore((s) => s.items) : useVaultStore((s) => s.items)
+  const userKey = isTeam ? useTeamVaultStore((s) => s.userKey) : useVaultStore((s) => s.userKey)
+  const bucketId = useVaultStore((s) => s.bucketId)
+  const kameraStand = useKameraSicherung((s) => s.stand)
+  const dateiHinzufuegen = isTeam ? useTeamVaultStore((s) => s.dateiHinzufuegen) : useVaultStore((s) => s.dateiHinzufuegen)
+  const albumAnlegen = isTeam ? useTeamVaultStore((s) => s.albumAnlegen) : useVaultStore((s) => s.albumAnlegen)
+  const albumAendern = isTeam ? useTeamVaultStore((s) => s.albumAendern) : useVaultStore((s) => s.albumAendern)
+  const aendern = isTeam ? useTeamVaultStore((s) => s.aendern) : useVaultStore((s) => s.aendern)
+  const trashItem = isTeam ? useTeamVaultStore((s) => s.trashItem) : useVaultStore((s) => s.trashItem)
+  const restoreItem = isTeam ? useTeamVaultStore((s) => s.restoreItem) : useVaultStore((s) => s.restoreItem)
   const { speicher, ohneSpeicher } = useTresorSpeicher()
   const [filter, setFilterRoh] = useState<Filter>('alle')
   const [quelle, setQuelle] = useState('')
@@ -389,6 +411,7 @@ export function TresorGalerie({ suche = '' }: { suche?: string }) {
     [],
   )
   const [stufe, setStufe] = useState(1)
+  const [mobilOptionenOffen, setMobilOptionenOffen] = useState(false)
   const [offen, setOffen] = useState<{ id: string; index: number } | null>(null)
   const [vorbereitung, setVorbereitung] = useState(0)
   const [ziehen, setZiehen] = useState(false)
@@ -416,7 +439,8 @@ export function TresorGalerie({ suche = '' }: { suche?: string }) {
   useEffect(() => {
     if (filter !== 'aehnlich' || !userKey) return
     let abgebrochen = false
-    const alle = sichtbareEintraege(useVaultStore.getState().items).filter(istMedium)
+    const aktuelleItems = isTeam ? useTeamVaultStore.getState().items : useVaultStore.getState().items
+    const alle = sichtbareEintraege(aktuelleItems).filter(istMedium)
     setAehnlich({ fertig: 0, gesamt: alle.length, gruppen: null })
     void hashesBerechnen(alle, userKey, () => abgebrochen, (fertig) => !abgebrochen && setAehnlich((a) => ({ ...a, fertig })))
       .then((hashes) => {
@@ -575,9 +599,9 @@ export function TresorGalerie({ suche = '' }: { suche?: string }) {
   useEffect(() => {
     if (!userKey || anzahlMedien === 0) return
     let abgebrochen = false
-    const anfragen = useVaultStore
-      .getState()
-      .items.filter((i) => istMedium(i) && i.datei)
+    const aktuelleItems = isTeam ? useTeamVaultStore.getState().items : useVaultStore.getState().items
+    const anfragen = aktuelleItems
+      .filter((i) => istMedium(i) && i.datei)
       .map((i) => ({ kopf: i.datei!.miniatur, eintragId: i.id }))
     const zeit = setTimeout(() => void miniaturenVorladen(anfragen, () => abgebrochen).catch(() => {}), 2000)
     return () => {
@@ -715,13 +739,13 @@ export function TresorGalerie({ suche = '' }: { suche?: string }) {
   // Ein Fehler hält den Rest nicht auf; die Meldung nennt, wie viele nicht gingen (tresorSammel).
   const inPapierkorb = async (ids: string[]) => {
     if (ids.length === 0 || sammel) return
-    await inDenPapierkorb(ids, setSammel)
+    await inDenPapierkorb(ids, setSammel, isTeam)
     auswahlLeeren()
   }
 
   const archivieren = async (ids: string[]) => {
     if (ids.length === 0 || sammel) return
-    await insArchiv(ids, setSammel)
+    await insArchiv(ids, setSammel, isTeam)
     auswahlLeeren()
   }
 
@@ -819,7 +843,7 @@ export function TresorGalerie({ suche = '' }: { suche?: string }) {
     {
       key: 'offline',
       label: t(gewaehlt.length > 0 && gewaehlt.every((i) => i.datei && offline.has(i.datei.original.id)) ? 'mss.vault.dateien.nurOnline' : 'mss.vault.dateien.offlineMachen'),
-      kurz: t(gewaehlt.length > 0 && gewaehlt.every((i) => i.datei && offline.has(i.datei.original.id)) ? 'mss.vault.dateien.kurz.nurOnline' : 'mss.vault.dateien.kurz.offline'),
+      kurz: t(gewaehlt.length > 0 && gewaehlt.every((i) => i.datei && offline.has(i.datei.original.id)) ? 'mss.vault.dateien.kurz.nurOnline' : 'common.offline'),
       icon: <HardDriveDownload className="h-5 w-5 md:h-4 md:w-4" />,
       disabled: leer || beschaeftigt,
       onSelect: () => void offlineSammel(gewaehlt),
@@ -865,6 +889,132 @@ export function TresorGalerie({ suche = '' }: { suche?: string }) {
     if (offen && !offenItem) setOffen(null)
   }, [offen, offenItem, offenIndex])
 
+  const [pendingKamera, setPendingKamera] = useState<PendingKamera | null>(null)
+  const erledigteNonce = useRef<number | null>(null)
+
+  useEffect(() => {
+    if (!geforderteOeffnung || geforderteOeffnung.ansicht !== 'fotos') return
+    if (erledigteNonce.current === geforderteOeffnung.nonce) return
+
+    if (geforderteOeffnung.albumId) {
+      erledigteNonce.current = geforderteOeffnung.nonce
+      setPendingKamera(null)
+      setFilterRoh('alben')
+      setAlbumId(geforderteOeffnung.albumId)
+      setQuelle('')
+      onAnfrageErledigt?.(geforderteOeffnung.nonce)
+      return
+    }
+
+    if (geforderteOeffnung.itemId) {
+      const treffer = medien.find((i) => i.id === geforderteOeffnung.itemId)
+      if (!treffer) return
+      if (filter !== 'alle' || albumId !== null || quelle !== '') {
+        setFilterRoh('alle')
+        setAlbumId(null)
+        setQuelle('')
+        return
+      }
+      const idx = liste.findIndex((i) => i.id === treffer.id)
+      if (idx < 0) return
+      erledigteNonce.current = geforderteOeffnung.nonce
+      setPendingKamera(null)
+      setOffen({ id: treffer.id, index: idx })
+      onAnfrageErledigt?.(geforderteOeffnung.nonce)
+      return
+    }
+
+    if (geforderteOeffnung.vonKamera) {
+      if (filter !== 'alle' || albumId !== null || quelle !== '') {
+        setFilterRoh('alle')
+        setAlbumId(null)
+        setQuelle('')
+        return
+      }
+      const medienId = extractMedienIdAusUri(geforderteOeffnung.aufnahmeUri)
+      const trefferIdx = medienId != null ? liste.findIndex((i) => i.datei?.quelle?.medienId === medienId) : -1
+      if (trefferIdx >= 0) {
+        erledigteNonce.current = geforderteOeffnung.nonce
+        setPendingKamera(null)
+        setOffen({ id: liste[trefferIdx].id, index: trefferIdx })
+        onAnfrageErledigt?.(geforderteOeffnung.nonce)
+        return
+      }
+      if (!geforderteOeffnung.aufnahmeUri) {
+        erledigteNonce.current = geforderteOeffnung.nonce
+        setPendingKamera(null)
+        if (liste.length > 0) setOffen({ id: liste[0].id, index: 0 })
+        onAnfrageErledigt?.(geforderteOeffnung.nonce)
+        return
+      }
+      erledigteNonce.current = geforderteOeffnung.nonce
+      setOffen(null)
+      setPendingKamera({
+        nonce: geforderteOeffnung.nonce,
+        uri: geforderteOeffnung.aufnahmeUri,
+        medienId,
+        status: 'laedt',
+        daten: null,
+      })
+      onAnfrageErledigt?.(geforderteOeffnung.nonce)
+    }
+  }, [geforderteOeffnung, medien, liste, filter, albumId, quelle, onAnfrageErledigt])
+
+  // Lokale Vorschau für frisch aufgenommene Kamera-URI laden und auf Tresor-Sync warten.
+  const pendingNonce = pendingKamera?.nonce
+  const pendingUri = pendingKamera?.uri
+  useEffect(() => {
+    if (!pendingNonce || !pendingUri) return
+    let abgebrochen = false
+    void kameraAufnahmeVorschau(pendingUri).then((daten) => {
+      if (abgebrochen) return
+      if (daten?.vorschauDataUrl) {
+        setPendingKamera((p) => (p?.nonce === pendingNonce ? { ...p, status: 'bereit', daten } : p))
+      } else {
+        setPendingKamera((p) => (p?.nonce === pendingNonce ? { ...p, status: 'fehler', daten: daten ?? null } : p))
+      }
+    })
+    return () => {
+      abgebrochen = true
+    }
+  }, [pendingNonce, pendingUri])
+
+  useEffect(() => {
+    if (!pendingKamera) return
+    if (pendingKamera.medienId != null) {
+      const idx = liste.findIndex((i) => i.datei?.quelle?.medienId === pendingKamera.medienId)
+      if (idx >= 0) {
+        setPendingKamera(null)
+        setOffen({ id: liste[idx].id, index: idx })
+        return
+      }
+    }
+    if (pendingKamera.status === 'fehler' && !pendingKamera.daten && liste.length > 0) {
+      setPendingKamera(null)
+      setOffen({ id: liste[0].id, index: 0 })
+    }
+  }, [pendingKamera, liste])
+
+  useEffect(() => {
+    if (!pendingKamera || isTeam || !userKey) return
+    let versuche = 0
+    const anspruch = () => {
+      void kameraJetztAnstossen()
+      void kameraStandLaden()
+      if (bucketId) void eingangAnstossen(bucketId)
+    }
+    anspruch()
+    const timer = window.setInterval(() => {
+      versuche += 1
+      if (versuche > 15) {
+        window.clearInterval(timer)
+        return
+      }
+      anspruch()
+    }, 1800)
+    return () => window.clearInterval(timer)
+  }, [pendingKamera?.nonce, isTeam, userKey, bucketId])
+
   // ── Darstellung ───────────────────────────────────────────────────────────
 
   const kante = KACHEL[stufe]
@@ -891,14 +1041,14 @@ export function TresorGalerie({ suche = '' }: { suche?: string }) {
   }
 
   const werkzeuge = (
-    <div className="flex items-center justify-end gap-1">
+    <div className="flex shrink-0 items-center justify-end gap-1">
       {!albenUebersicht && (
         <>
           <Button
             type="button"
             variant="ghost"
             size="icon"
-            className={DAUMEN_QUADRAT}
+            className={cx('hidden sm:inline-flex', DAUMEN_QUADRAT)}
             aria-label={t('mss.vault.fotos.kleiner')}
             disabled={stufe === 0}
             onClick={() => setStufe((s) => Math.max(0, s - 1))}
@@ -909,30 +1059,63 @@ export function TresorGalerie({ suche = '' }: { suche?: string }) {
             type="button"
             variant="ghost"
             size="icon"
-            className={DAUMEN_QUADRAT}
+            className={cx('hidden sm:inline-flex', DAUMEN_QUADRAT)}
             aria-label={t('mss.vault.fotos.groesser')}
             disabled={stufe === KACHEL.length - 1}
             onClick={() => setStufe((s) => Math.min(KACHEL.length - 1, s + 1))}
           >
             <Plus className="h-4 w-4" />
           </Button>
-          <Button type="button" variant="ghost" size="sm" className={DAUMEN} disabled={liste.length === 0} onClick={wahl.starten}>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className={cx('hidden sm:inline-flex', DAUMEN)}
+            disabled={liste.length === 0}
+            onClick={wahl.starten}
+          >
             <CheckSquare className="mr-1 h-3.5 w-3.5" />
             {t('mss.vault.dateien.auswaehlen')}
           </Button>
         </>
       )}
       {albenUebersicht ? (
-        <Button type="button" variant="primary" size="sm" className={DAUMEN} onClick={() => void neuesAlbum([])}>
-          <Plus className="mr-1 h-3.5 w-3.5" />
-          {t('mss.vault.fotos.neuesAlbum')}
+        <Button
+          type="button"
+          variant="primary"
+          size="sm"
+          className={DAUMEN}
+          aria-label={t('mss.vault.fotos.neuesAlbum')}
+          onClick={() => void neuesAlbum([])}
+        >
+          <Plus className="h-3.5 w-3.5 sm:mr-1" aria-hidden="true" />
+          <span className="hidden sm:inline">{t('mss.vault.fotos.neuesAlbum')}</span>
         </Button>
       ) : (
-        <FileButton multiple accept="image/*,video/*" size="sm" variant="primary" className={DAUMEN} disabled={ohneSpeicher} onFiles={(dateien) => void hochladen(dateien)}>
-          <Upload className="mr-1 h-3.5 w-3.5" />
-          {t('mss.vault.dateien.hochladen')}
+        <FileButton
+          multiple
+          accept="image/*,video/*"
+          size="sm"
+          variant="primary"
+          className={DAUMEN}
+          aria-label={t('mss.vault.dateien.hochladen')}
+          disabled={ohneSpeicher}
+          onFiles={(dateien) => void hochladen(dateien)}
+        >
+          <Upload className="h-3.5 w-3.5 sm:mr-1" aria-hidden="true" />
+          <span className="hidden sm:inline">{t('mss.vault.dateien.hochladen')}</span>
         </FileButton>
       )}
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon"
+        className={cx('sm:hidden', DAUMEN_QUADRAT)}
+        aria-label={t('mss.vault.dashboard.mehr')}
+        onClick={() => setMobilOptionenOffen(true)}
+      >
+        <MoreHorizontal className="h-4 w-4" aria-hidden="true" />
+      </Button>
     </div>
   )
 
@@ -940,7 +1123,7 @@ export function TresorGalerie({ suche = '' }: { suche?: string }) {
   // Am Telefon eine Zeile zum Wischen, ab sm wie gehabt mit Umbruch.
   const filterLeiste = (
     // -my-1/py-1: der Fokusring wird in der Wischleiste sonst oben und unten abgeschnitten.
-    <div className="-mx-4 -my-1 flex items-center gap-2 overflow-x-auto px-4 py-1 msm-ohne-rollbalken sm:mx-0 sm:my-0 sm:flex-wrap sm:overflow-visible sm:px-0 sm:py-0">
+    <div className="-my-1 flex min-w-0 flex-1 items-center gap-2 overflow-x-auto py-1 msm-ohne-rollbalken sm:my-0 sm:flex-wrap sm:overflow-visible sm:py-0">
       <div role="tablist" aria-label={t('mss.vault.fotos.filter')} className="flex shrink-0 items-center gap-1.5 sm:flex-wrap">
         {FILTER.map(({ id, labelKey, icon: Icon }) => {
           const aktiv = filter === id
@@ -964,7 +1147,7 @@ export function TresorGalerie({ suche = '' }: { suche?: string }) {
         })}
       </div>
       {!albenUebersicht && quellen.length > 2 && (
-        <div className="w-44 shrink-0 sm:w-48">
+        <div className="hidden w-44 shrink-0 sm:block sm:w-48">
           <Dropdown value={quelle} onChange={setQuelle} options={quellen} aria-label={t('mss.vault.fotos.quelle.titel')} />
         </div>
       )}
@@ -996,7 +1179,7 @@ export function TresorGalerie({ suche = '' }: { suche?: string }) {
         if (dateien.length > 0) void hochladen(dateien)
       }}
     >
-      <div className="shrink-0 space-y-2 px-4 pb-2 pt-3">
+      <div className="shrink-0 space-y-2 px-3 pb-2 pt-2.5 sm:px-4 sm:pt-3">
         {auswahl ? (
           <div className="flex items-center rounded-lg bg-primary/5 px-2 py-1">
             <Auswahlleiste
@@ -1005,12 +1188,12 @@ export function TresorGalerie({ suche = '' }: { suche?: string }) {
               aktionen={aktionen}
               abbrechenLabel={t('mss.vault.dateien.auswahlBeenden')}
               onAbbrechen={auswahlLeeren}
-              alleLabel={gewaehlt.length < liste.length ? t('mss.vault.alle') : undefined}
+              alleLabel={gewaehlt.length < liste.length ? t('common.all') : undefined}
               onAlle={wahl.alle}
             />
           </div>
         ) : (
-          <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
+          <div className="flex items-center justify-between gap-2 sm:flex-wrap">
             {filterLeiste}
             {werkzeuge}
           </div>
@@ -1053,13 +1236,13 @@ export function TresorGalerie({ suche = '' }: { suche?: string }) {
           </div>
         )}
         {!auswahl && speicher && (
-          <div className="sm:max-w-xs">
+          <div className="hidden sm:block sm:max-w-xs">
             <TresorSpeicherAnzeige speicher={speicher} />
           </div>
         )}
       </div>
 
-      <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto px-4 pb-3" onKeyDown={rasterTaste}>
+      <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto px-0.5 pb-3 sm:px-4" onKeyDown={rasterTaste}>
         {filter === 'aehnlich' && !album && aehnlich.gruppen === null ? (
           <div className="mx-auto mt-6 w-72">
             <ProgressBar
@@ -1072,7 +1255,7 @@ export function TresorGalerie({ suche = '' }: { suche?: string }) {
           alben.length === 0 ? (
             <Zustandsflaeche art="leer" icon={<Library className="h-10 w-10" />} text={t('mss.vault.fotos.keineAlben')} />
           ) : (
-            <div className="grid gap-3" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))' }}>
+            <div className="grid grid-cols-2 gap-3 px-2.5 sm:px-0" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))' }}>
               {alben.map((a) => {
                 const inhalt = albumInhalt(a)
                 return <AlbumKarte key={a.id} album={a} titelbild={inhalt[0]} anzahl={inhalt.length} onOeffnen={() => albumWechseln(a.id)} />
@@ -1098,7 +1281,7 @@ export function TresorGalerie({ suche = '' }: { suche?: string }) {
         ) : (
           <SichtbarKontext.Provider value={beobachten}>
             {erinnerungen.length > 0 && !auswahl && (
-              <section aria-label={t('mss.vault.fotos.anDiesemTag')} className="mb-4">
+              <section aria-label={t('mss.vault.fotos.anDiesemTag')} className="mb-4 px-2.5 sm:px-0">
                 <h3 className="mb-1.5 text-xs font-semibold text-on-surface">{t('mss.vault.fotos.anDiesemTag')}</h3>
                 <div className="msm-ohne-rollbalken flex gap-2 overflow-x-auto">
                   {erinnerungen.map(({ jahre, items: tag }) => (
@@ -1120,8 +1303,11 @@ export function TresorGalerie({ suche = '' }: { suche?: string }) {
                 className="mb-4"
                 style={{ contentVisibility: 'auto', containIntrinsicSize: `auto ${Math.ceil(gruppe.items.length / 6) * kante + 32}px` }}
               >
-                <h3 className="mb-1.5 text-xs font-semibold text-on-surface">{gruppe.titel}</h3>
-                <div className="grid gap-1" style={{ gridTemplateColumns: `repeat(auto-fill, minmax(${kante}px, 1fr))` }}>
+                <h3 className="mb-1.5 px-2.5 text-xs font-semibold text-on-surface sm:px-0">{gruppe.titel}</h3>
+                <div
+                  className="grid grid-cols-3 gap-0.5 sm:gap-1 sm:[grid-template-columns:repeat(auto-fill,minmax(var(--galerie-min),1fr))]"
+                  style={{ '--galerie-min': `${kante}px` } as React.CSSProperties}
+                >
                   {gruppe.items.map((item) => (
                     <Kachel
                       key={item.id}
@@ -1141,6 +1327,50 @@ export function TresorGalerie({ suche = '' }: { suche?: string }) {
           </SichtbarKontext.Provider>
         )}
       </div>
+
+      <Blattmenue
+        offen={mobilOptionenOffen}
+        onSchliessen={() => setMobilOptionenOffen(false)}
+        titel={t('mss.vault.dashboard.werkzeuge')}
+      >
+        <div className="space-y-1 pb-3">
+          {!albenUebersicht && (
+            <>
+              <Blatteintrag
+                icon={<CheckSquare className="h-4 w-4" />}
+                label={t('mss.vault.dateien.auswaehlen')}
+                disabled={liste.length === 0}
+                onClick={() => {
+                  setMobilOptionenOffen(false)
+                  wahl.starten()
+                }}
+              />
+              <Blatteintrag
+                icon={<Minus className="h-4 w-4" />}
+                label={t('mss.vault.fotos.kleiner')}
+                disabled={stufe === 0}
+                onClick={() => setStufe((s) => Math.max(0, s - 1))}
+              />
+              <Blatteintrag
+                icon={<Plus className="h-4 w-4" />}
+                label={t('mss.vault.fotos.groesser')}
+                disabled={stufe === KACHEL.length - 1}
+                onClick={() => setStufe((s) => Math.min(KACHEL.length - 1, s + 1))}
+              />
+            </>
+          )}
+          {!albenUebersicht && quellen.length > 2 && (
+            <div className="px-4 py-2">
+              <Dropdown value={quelle} onChange={setQuelle} options={quellen} aria-label={t('mss.vault.fotos.quelle.titel')} />
+            </div>
+          )}
+          {speicher && (
+            <div className="border-t border-outline-variant/20 px-4 pt-3">
+              <TresorSpeicherAnzeige speicher={speicher} />
+            </div>
+          )}
+        </div>
+      </Blattmenue>
 
       {ziehen && <Ablageflaeche text={t('mss.vault.fotos.ablegenHochladen')} />}
 
@@ -1179,6 +1409,15 @@ export function TresorGalerie({ suche = '' }: { suche?: string }) {
           }}
           onArchivieren={(id) => void archivieren([id])}
           onPapierkorb={(id) => void inPapierkorb([id])}
+          isTeam={isTeam}
+        />
+      )}
+
+      {!offenItem && pendingKamera && (
+        <KameraVorschauLichtbox
+          kamera={pendingKamera}
+          sicherung={kameraStand}
+          onSchliessen={() => setPendingKamera(null)}
         />
       )}
     </div>
@@ -1206,6 +1445,7 @@ function GalerieLichtbox({
   onBlaettern,
   onArchivieren,
   onPapierkorb,
+  isTeam = false,
 }: {
   item: VaultItem
   index: number
@@ -1217,6 +1457,7 @@ function GalerieLichtbox({
   onBlaettern: (richtung: 1 | -1) => void
   onArchivieren: (id: string) => void
   onPapierkorb: (id: string) => void
+  isTeam?: boolean
 }) {
   const { t, i18n } = useTranslation()
   const upload = useTresorUploads((s) => s.je[item.id])
@@ -1250,7 +1491,8 @@ function GalerieLichtbox({
           signal: abbruch.signal,
           fortschritt: welcher === 'original' ? (anteil) => setAnzeige((a) => (a.id === id ? { ...a, anteil } : a)) : undefined,
         })
-        if (abbruch.signal.aborted || useVaultStore.getState().userKey !== userKey) return
+        const storeUserKey = isTeam ? useTeamVaultStore.getState().userKey : useVaultStore.getState().userKey
+        if (abbruch.signal.aborted || storeUserKey !== userKey) return
         const url = ansichtOeffnen(blob)
         setAnzeige((a) => {
           if (a.id !== id) {
@@ -1326,9 +1568,9 @@ function GalerieLichtbox({
     <TresorDateiInfo
       item={item}
       angaben={[
-        [t('mss.vault.fotos.info.name'), item.service],
+        [t('common.name'), item.service],
         [t('mss.vault.fotos.info.aufgenommen'), aufnahme],
-        [t('mss.vault.fotos.info.kamera'), datei.kamera],
+        [t('common.camera'), datei.kamera],
         [t('mss.vault.fotos.info.masse'), datei.breite && datei.hoehe ? `${datei.breite} × ${datei.hoehe}` : null],
         [t('mss.vault.fotos.info.dauer'), datei.dauer ? formatDauer(datei.dauer) : null],
         [t('mss.vault.fotos.info.groesse'), formatBytes(datei.original.echt)],
@@ -1368,7 +1610,7 @@ function GalerieLichtbox({
   }
 
   if (bearbeiten && anzeige.url) {
-    return <TresorBildeditor item={item} vorschauUrl={anzeige.url} onFertig={() => setBearbeiten(false)} />
+    return <TresorBildeditor item={item} vorschauUrl={anzeige.url} onFertig={() => setBearbeiten(false)} isTeam={isTeam} />
   }
 
   return (
@@ -1393,7 +1635,7 @@ function GalerieLichtbox({
               variant="ghost"
               size="icon"
               className={knopf}
-              aria-label={t('mss.vault.bearbeiten.knopf')}
+              aria-label={t('common.edit')}
               disabled={!anzeige.url}
               onClick={() => setBearbeiten(true)}
             >
@@ -1423,6 +1665,62 @@ function GalerieLichtbox({
       }
     >
       {inhalt}
+    </Lichtbox>
+  )
+}
+
+function KameraVorschauLichtbox({
+  kamera,
+  sicherung,
+  onSchliessen,
+}: {
+  kamera: PendingKamera
+  sicherung: ReturnType<typeof useKameraSicherung.getState>['stand']
+  onSchliessen: () => void
+}) {
+  const { t, i18n } = useTranslation()
+  const daten = kamera.daten
+  const titel = daten?.name ?? t('mss.vault.fotos.kamera')
+  const datum = daten?.aufgenommen ? formatZeitpunkt(daten.aufgenommen, i18n.language) : undefined
+  const istVideo = Boolean(daten?.typ?.startsWith('video/') || kamera.uri?.includes('/video/'))
+
+  const hinweis =
+    sicherung?.eingerichtet && sicherung.warten === 'wlan'
+      ? t('mss.vault.fotos.wartenAufWlan')
+      : sicherung?.eingerichtet && sicherung.warten === 'akku'
+        ? t('mss.vault.fotos.wartenAufAkku')
+        : sicherung?.eingerichtet
+          ? t('mss.vault.fotos.wirdGesichert')
+          : t('mss.vault.fotos.nochNichtImTresor')
+
+  return (
+    <Lichtbox
+      kennung={`kamera-${kamera.nonce}`}
+      titel={titel}
+      untertitel={datum}
+      onSchliessen={onSchliessen}
+      zoombar={Boolean(daten?.vorschauDataUrl && !istVideo)}
+    >
+      <div className="relative flex h-full w-full items-center justify-center">
+        {kamera.status === 'laedt' && !daten?.vorschauDataUrl ? (
+          <LoaderCircle className="h-8 w-8 animate-spin text-white/80" aria-label={hinweis} />
+        ) : daten?.vorschauDataUrl ? (
+          <img
+            src={daten.vorschauDataUrl}
+            alt={titel}
+            draggable={false}
+            className="max-h-full max-w-full object-contain"
+          />
+        ) : (
+          <p className="px-4 text-center text-sm text-white/80">{hinweis}</p>
+        )}
+        <div
+          role="status"
+          className="pointer-events-none absolute bottom-4 rounded-full bg-black/70 px-3 py-1.5 text-xs font-medium text-white backdrop-blur-md"
+        >
+          {hinweis}
+        </div>
+      </div>
     </Lichtbox>
   )
 }

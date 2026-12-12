@@ -22,6 +22,7 @@ PATCHNOTES-ms-oauth-feature.md
 .local/
 /backups/
 /servers/
+/data/
 # Chiffrat der Tresor-Cloud (MSM_VAULT_BLOB_DIR)
 /vault-blobs/
 /postgres/
@@ -58,6 +59,7 @@ RELEASE_NOTES_*.md
 
 # Secrets / .env (nur *.example committen)
 backend/.env
+.env.dev
 dis-sidecar/.env
 frontend/.env
 frontend/.env.local
@@ -113,6 +115,8 @@ claude.md
 
 # Lokale Smart System Konzeptnotizen (nicht in Git committen)
 docs/smart-system-notes.md
+# Lokale Roadmap fuer den nativen Shop (Arbeitsstand, nicht committen)
+/docs/native-shop-roadmap.md
 GEMINI.md
 /smart-system/.idea
 
@@ -153,7 +157,35 @@ docs/messenger-e2ee-umsetzungsplan.md
 # Wetter-Sidecar: Modell- und Ortsdaten bleiben lokal
 wetter-sidecar/daten/*
 !wetter-sidecar/daten/.gitkeep
+# Qoder-Sitzungsdaten (Pläne, Indizes) gehören nicht ins Repository.
+.qoder/
+/docs-sidecar/node_modules
+/docs-sidecar/.env
+
 /.idea
 
 # Laufzeit-Logdumps gehoeren nicht ins Repository.
 logdump.txt
+/node_modules
+/frontend/.vitest-tmp
+/.vitest-tmp
+
+/frontend/packages/maunting-ui/storybook-static
+
+/crates/fensteroptik/target
+/crates/audio_ducking/target
+
+/frontend/packages/*/node_modules
+/vault-dashboard-template*
+vault-dashboard-template*/
+sign_and_tag.ps1
+/docs/podcast-quellen
+/example-with-test/.venv/
+/example-with-test/.env
+/example-with-test/data/
+/example-with-test/**/__pycache__/
+/example-with-test/.pytest_cache/
+.hallmark/salt
+
+# Lokale Zukunfts-Roadmap (nicht ins Repository committen)
+/docs/future-roadmap.md

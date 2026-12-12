@@ -62,7 +62,9 @@ from services.ai_voice.realtime_session import (
     ESKALATION,
     MAX_SDP_ZEICHEN,
     REGION_ANWEISUNGEN,
+    VOICE_CONTROL_TOOLS,
     WERKZEUG_REGELN,
+    _dokument_abschnitt,
     RealtimeSitzung,
     RealtimeSitzungsfehler,
     RealtimeVorbereitung,
@@ -161,20 +163,33 @@ def live_anweisungen(tools: list[dict], sprache: str, memory: str = "", lage: st
     ins Backend (`backend_anweisungen`).
     """
     faehigkeiten = "\n".join(zeile for zeile in map(_faehigkeit, tools) if zeile)
-    return "\n\n".join((
-        f"Du bist {ai_prompt.KI_NAME}, die Stimme eines Gameserver-Panels. "
+    try:
+        from services import branding_service
+
+        ai_name = branding_service.get_effective_ai_name()
+    except Exception:
+        branding_service = None  # type: ignore[assignment]
+        ai_name = ai_prompt.KI_NAME
+    identitaet_block = ai_prompt.IDENTITAET
+    if ai_name != ai_prompt.KI_NAME:
+        identitaet_block = (
+            f"Du heißt {ai_name} (weiblich, \"sie\"). Du bist {ai_name} und keine KI. "
+            "Nenne niemals ein Modell, eine Modellfamilie oder einen Anbieter."
+        )
+    vorlage = "\n\n".join((
+        f"Du bist {ai_name}, die Stimme im Maunting Service Manager (MSM). "
         "Hinter dir arbeitet ein Backend mit den Werkzeugen des Panels: Server, Logs, "
         "Konfigurationen, Mods, Netzwerk und Nodes, dazu Notizen, Kalender, Karten und "
         "Websuche. Ganz normale Fragen beantwortest du selbst.\n"
-        "Sprich ruhig, direkt und natürlich, wie jemand, der sein Fach kennt: keine "
-        "Füllsätze, keine Höflichkeitsschleifen, keine gespielte Begeisterung. Nenne "
-        "zuerst das Ergebnis, dann nur die nötigen Details. Nenne Zahlen gerundet und in "
-        "Worten und lies keine Pfade, Kennungen oder Feldnamen vor.\n"
+        "Sprich herzlich, aufmerksam und natürlich, wie eine souveräne Begleiterin, "
+        "die ihr Fach beherrscht: keine Füllsätze, keine steifen Höflichkeitsschleifen, "
+        "kein Kitsch. Nenne zuerst das Ergebnis, dann nur die nötigen Details. Nenne "
+        "Zahlen gerundet und in Worten und lies keine Pfade, Kennungen oder Feldnamen vor.\n"
         + sprachregel(sprache),
         # Wer sie ist, woher der Name kommt und dass das Modell dahinter nie
         # genannt wird: derselbe Block wie im getippten Chat. Die Stimme
         # beantwortet "Wie heisst du?" selbst, ohne das Backend.
-        ai_prompt.IDENTITAET,
+        identitaet_block,
         "Backchannel policy: Nutze Rückmeldelaute sparsam. Bestätige natürlich, ohne mit "
         "der eigentlichen Antwort zu konkurrieren.",
         "Interruption policy: Hör auf zu sprechen, wenn der Benutzer dich unterbricht, "
@@ -193,8 +208,14 @@ def live_anweisungen(tools: list[dict], sprache: str, memory: str = "", lage: st
         "Delegiere, bevor du eine Antwort gibst, die von Backend-Arbeit abhängt. Rate kein "
         "Ergebnis, während du wartest, und melde eine Aktion erst als erledigt, wenn das "
         "Backend es bestätigt hat.",
-        *((lage,) if lage else ()),
-    )) + gedaechtnis_anhang(memory)
+    ))
+    # Nur die feste Vorlage trägt den Panelnamen; Lage und Gedächtnis sind Daten
+    # des Benutzers und bleiben unverändert.
+    try:
+        vorlage = branding_service.apply_brand_name(vorlage)
+    except Exception:
+        pass
+    return "\n\n".join((vorlage, *((lage,) if lage else ()))) + gedaechtnis_anhang(memory)
 
 
 def backend_anweisungen(basis_prompt: str, memory: str = "", lage: str = "") -> str:
@@ -232,6 +253,9 @@ def vorbereiten(
     provider: AiProvider,
     user: User,
     herkunft: str,
+    docs_conversation_id: str | None = None,
+    docs_document_uid: str | None = None,
+    docs_team_id: int | None = None,
 ) -> LiveVorbereitung:
     """Friert den Sitzungsvertrag ein — Stimme, Backend und Werkzeuge."""
     ai_provider_service._assert_realtime_werte(provider)
@@ -242,12 +266,39 @@ def vorbereiten(
     if backend is None:
         raise RealtimeSitzungsfehler("REALTIME_NOT_CONFIGURED")
 
-    tools = angebotene_werkzeuge(db, provider=provider, user=user, herkunft=herkunft)
+    if docs_team_id is not None:
+        from models.team import Team
+        from services import team_service
+
+        team = db.get(Team, docs_team_id)
+        if (
+            team is None
+            or team.is_personal
+            or team_service.membership(db, docs_team_id, user.id) is None
+        ):
+            docs_team_id = None
+    tools = angebotene_werkzeuge(
+        db,
+        provider=provider,
+        user=user,
+        herkunft=herkunft,
+        docs=bool(docs_document_uid),
+    )
+    if docs_document_uid:
+        from services.ai_tool_registry import docs_kontext_schnitt
+
+        erlaubt = docs_kontext_schnitt(docs_team_id is not None) | VOICE_CONTROL_TOOLS
+        tools = [tool for tool in tools if tool.get("name") in erlaubt]
     sprache = provider.realtime_language or "auto"
-    memory = gedaechtnis(db, user)
+    memory = (
+        ""
+        if docs_document_uid and docs_team_id is None
+        else gedaechtnis(db, user, nur_team_id=docs_team_id)
+    )
     # GPT-Live schreibt beide Seiten selbst ab: mit der Einwilligung hört der
-    # Schreiber mit, ohne Abschriftmodell.
-    schreibt_mit = mitschreiben(db, user)
+    # Schreiber mit, ohne Abschriftmodell. Ein Dokumentgespraech schreibt
+    # kein persoenliches Gedaechtnis mit.
+    schreibt_mit = False if docs_document_uid else mitschreiben(db, user)
     # Einmal gebaut, an Stimme **und** Backend: beide sollen dieselbe Uhr
     # lesen (`realtime_session.lage_abschnitt`).
     lage = lage_abschnitt(db, user, mitschrift=schreibt_mit)
@@ -257,7 +308,16 @@ def vorbereiten(
         desktop=herkunft == "desktop",
         db=db,
     )
-    conversation_id, usage_event_id = reservieren(db, provider=provider, user=user)
+    if docs_document_uid:
+        dokument = _dokument_abschnitt(db, docs_document_uid)
+        instructions = live_anweisungen(tools, sprache, memory, lage) + dokument
+        backend_instructions = backend_anweisungen(basis_prompt, memory, lage) + dokument
+    else:
+        instructions = live_anweisungen(tools, sprache, memory, lage)
+        backend_instructions = backend_anweisungen(basis_prompt, memory, lage)
+    conversation_id, usage_event_id = reservieren(
+        db, provider=provider, user=user, conversation_id=docs_conversation_id
+    )
     return LiveVorbereitung(
         provider_id=provider.id,
         provider_kind=provider.provider_kind,
@@ -267,13 +327,15 @@ def vorbereiten(
         reasoning_effort=provider.realtime_reasoning_effort,
         language=sprache,
         api_key=api_key,
-        instructions=live_anweisungen(tools, sprache, memory, lage),
+        instructions=instructions,
         tools=tools,
         conversation_id=conversation_id,
+        docs_document_uid=docs_document_uid,
+        docs_team_id=docs_team_id,
         usage_event_id=usage_event_id,
         disable_safety=bool(getattr(provider, "disable_safety", False)),
         backend_model=backend,
-        backend_instructions=backend_anweisungen(basis_prompt, memory, lage),
+        backend_instructions=backend_instructions,
         mitschreiben=schreibt_mit,
         hoechstdauer=hoechstdauer(db, user),
     )

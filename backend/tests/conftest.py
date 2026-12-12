@@ -32,6 +32,8 @@ if not _ADMIN_URL.startswith(("postgresql://", "postgresql+psycopg2://")):
         "startet einen passenden Wegwerf-Container.",
         returncode=4,
     )
+if _ADMIN_URL.startswith("postgresql://"):
+    _ADMIN_URL = "postgresql+psycopg2://" + _ADMIN_URL[len("postgresql://"):]
 
 _admin_engine = create_engine(_ADMIN_URL, isolation_level="AUTOCOMMIT", poolclass=NullPool)
 _LAUF = (os.environ.get("PYTEST_XDIST_TESTRUNUID") or uuid.uuid4().hex)[:8].lower()
@@ -70,6 +72,7 @@ os.environ["MSM_DATABASE_URL"] = _TESTDB_URL
 os.environ["MSM_SECRET_KEY"] = "test-secret-key-32-chars-long!!!"
 os.environ["MSM_DEBUG"] = "true"
 os.environ["MSM_TESTING"] = "true"
+os.environ["MSM_REDIS_URL"] = ""
 # AWS-Test-Credentials fuer moto (S3-Mocking)
 os.environ["AWS_ACCESS_KEY_ID"] = "AKIAIOSFODNN7EXAMPLE"
 os.environ["AWS_SECRET_ACCESS_KEY"] = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
@@ -77,6 +80,9 @@ os.environ["AWS_DEFAULT_REGION"] = "us-east-1"
 os.environ["MSM_PANEL_URL"] = "http://localhost:3000"
 os.environ["MSM_API_URL"] = "http://localhost:8000"
 os.environ["MSM_ACCESS_TOKEN_EXPIRE_MINUTES"] = "15"
+# Signaturgeheimnis fuer Docs-Asset-URLs (Befund 10): Ohne Wert antwortet das
+# Signieren mit 503 — der leere Wert wird im Fix-Test per monkeypatch gesetzt.
+os.environ["MSM_DOCS_SIGNING_SECRET"] = "test-docs-signing-secret-nur-fuer-tests"
 
 from datetime import datetime, timedelta, timezone
 
@@ -90,6 +96,7 @@ from config import settings as _settings_fuer_db
 # Eine `backend/.env` darf die Test-Datenbank nicht ueberstimmen: wer die URL
 # aus den Einstellungen liest (Backup, Alembic), muss hier landen.
 _settings_fuer_db.database_url = _TESTDB_URL
+_settings_fuer_db.redis_url = ""
 db_module.engine = create_engine(
     _TESTDB_URL,
     poolclass=StaticPool,
@@ -365,6 +372,19 @@ def _reset_dis_streaming_keys():
     yield
 
 
+@pytest.fixture(autouse=True)
+def _such_cache_leeren():
+    """Der Suchcache lebt im Prozess; Tests mit gleicher Anfrage dürfen sich nicht sehen."""
+    from services import ai_web_search_service
+
+    with ai_web_search_service._cache_lock:
+        ai_web_search_service._cache.clear()
+        ai_web_search_service._inflight.clear()
+    with ai_web_search_service._wissen_lock:
+        ai_web_search_service._wissen_cache.clear()
+    yield
+
+
 @pytest.fixture(scope="session", autouse=True)
 def _versionsspeicher_umlenken(tmp_path_factory):
     """Der Dateiversionsspeicher darf nie im Arbeitsverzeichnis landen.
@@ -541,8 +561,21 @@ def clean_db():
     PanelSettingsService.invalidate_cache()
     # Der Vektorspeicher des Gedächtnisabrufs hält Bereiche über Tests hinweg;
     # die Tabellen sind geleert, dieselben Kennungen kommen wieder.
-    from services import ai_gedaechtnis_abruf
+    from services import ai_embedding_service, ai_gedaechtnis_abruf, ai_router_service
+    from services.ai_stream.lifecycle import (
+        frischer_start_cache_leeren_fuer_tests,
+        tool_router_cache_leeren_fuer_tests,
+    )
+    from services.ai_tools.server_tools import reset_tool_definitions_cache_for_tests
     ai_gedaechtnis_abruf.leeren()
+    ai_embedding_service.embedding_cache_leeren_fuer_tests()
+    tool_router_cache_leeren_fuer_tests()
+    frischer_start_cache_leeren_fuer_tests()
+    reset_tool_definitions_cache_for_tests()
+    with ai_router_service._PROTO_LOCK:
+        ai_router_service._PROTO_CACHE.clear()
+    from services.mod_update_service import reset_update_check_cache
+    reset_update_check_cache()
     PanelSettingsService.set("captcha_enabled", "false")
     session = db_module.SessionLocal()
     try:
@@ -564,11 +597,15 @@ def db() -> Session:
 
 @pytest.fixture
 def client(db: Session) -> TestClient:
-    """FastAPI test client with DB override."""
+    """FastAPI test client with isolated per-request DB sessions on StaticPool."""
     def override_get_db():
-        yield db
+        session = db_module.SessionLocal()
+        try:
+            yield session
+        finally:
+            session.close()
 
-    app.dependency_overrides["get_db"] = override_get_db
+    app.dependency_overrides[db_module.get_db] = override_get_db
     with TestClient(app) as c:
         yield c
     app.dependency_overrides.clear()
@@ -647,6 +684,31 @@ def csrf_token(owner_cookies: dict) -> str | None:
 @pytest.fixture
 def user_csrf_token(user_cookies: dict) -> str | None:
     return user_cookies.get("__Secure-csrf_token")
+
+
+def native_cookies_for(db: Session, user: User, *, geraet: str | None = "desktop") -> dict[str, str]:
+    """Erstellt ein Cookie-Dict für eine gekoppelte native Sitzung (MSS='desktop' / Pontis='browser')."""
+    from fastapi import Response
+    from cookies import cookie_name
+    from services.session_service import issue_session
+
+    tokens = issue_session(Response(), db, user, geraet=geraet)
+    db.commit()
+    return {
+        cookie_name("__Secure-access_token"): tokens.access_token,
+        cookie_name("__Secure-refresh_token"): tokens.refresh_token,
+        cookie_name("__Secure-csrf_token"): tokens.csrf_token,
+    }
+
+
+@pytest.fixture
+def native_owner_cookies(db: Session, owner_user: User) -> dict:
+    return native_cookies_for(db, owner_user, geraet="desktop")
+
+
+@pytest.fixture
+def native_user_cookies(db: Session, regular_user: User) -> dict:
+    return native_cookies_for(db, regular_user, geraet="desktop")
 
 
 # ── Server fixture ──

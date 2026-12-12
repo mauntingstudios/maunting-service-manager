@@ -2,9 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
+import hashlib
 import json
 import logging
+import math
+import re
 import time
 from typing import Any, AsyncIterator
 import uuid
@@ -13,7 +19,9 @@ import httpx
 
 from models import AiProvider
 from services import ai_provider_registry
-from services.ai_provider_service import base_url as provider_base_url
+from services.ai_custom_ssrf import pinned_http_client_async
+from services.ai_provider_errors import AiProviderConfigurationError
+from services.ai_provider_service import base_url as provider_base_url, effective_spec
 from services.ai_redaction import redact_sensitive_text
 
 
@@ -26,6 +34,10 @@ MAX_TOOL_ARGUMENT_CHARS = 128_000
 # Nebenlaeufigkeitsplatz unbegrenzt besetzt: der Lesetimeout von httpx greift
 # nur je Chunk, nicht fuer die Gesamtdauer.
 MAX_STREAM_SECONDS = 300.0
+# Bis zum ersten echten SSE-Datenframe gilt eine kuerzere Frist. So haelt ein
+# stummer oder nur Keepalives sendender Anbieter (z. B. `: OPENROUTER PROCESSING`)
+# das Router-Failover nicht volle fuenf Minuten auf.
+MAX_FIRST_DATA_SECONDS = 45.0
 MAX_STREAM_FRAMES = 20_000
 # Fremdtext aus einem Fehler-Body. Bewusst knapp: er soll die Ursache benennen,
 # nicht eine fremde Seite in unsere Oberflaeche kopieren.
@@ -68,9 +80,16 @@ class AiProviderRequestError(RuntimeError):
     und `routers.ai_providers._stimmzugang_pruefen` halten sich beide daran.
     """
 
-    def __init__(self, code: str, detail: str | None = None) -> None:
+    def __init__(
+        self,
+        code: str,
+        detail: str | None = None,
+        *,
+        retry_after_seconds: int | None = None,
+    ) -> None:
         self.code = code
         self.detail = detail
+        self.retry_after_seconds = retry_after_seconds
         super().__init__(code)
 
 
@@ -121,6 +140,7 @@ class StreamUsage:
     reasoning_tokens: int = 0
     cost_micro_usd: int | None = None
     vom_anbieter: bool = False
+    stop_reason: str | None = None
     # Wieviele Anbieteranfragen stecken in dieser Zeile. Eine Chatnachricht ist
     # nicht eine Anfrage: jede Werkzeugrunde ruft den Anbieter erneut und
     # schickt den gewachsenen Verlauf komplett mit. Zwoelf Runden mit 30.000
@@ -343,7 +363,10 @@ def _denktext_aus_details(rohdaten: object) -> str:
 
 
 async def _iter_sse_lines(
-    response: httpx.Response, *, deadline: float
+    response: httpx.Response,
+    *,
+    deadline: float,
+    first_data_deadline: float | None = None,
 ) -> AsyncIterator[str]:
     """Zerlegt die Providerantwort in Zeilen mit harter Puffergrenze.
 
@@ -351,18 +374,36 @@ async def _iter_sse_lines(
     zurueckkommt. Ein Provider, der nie einen Zeilenumbruch sendet, koennte den
     Panel-Prozess damit in den Speicher treiben, ohne dass die nachgelagerte
     Laengenpruefung je erreicht wird. Deshalb wird hier selbst gepuffert und
-    sowohl die Puffergroesse als auch die Gesamtlaufzeit begrenzt.
+    sowohl die Puffergroesse als auch die Wartezeit bis zum ersten Datenframe
+    und die Gesamtlaufzeit begrenzt.
     """
+    if first_data_deadline is None:
+        first_data_deadline = min(deadline, time.monotonic() + MAX_FIRST_DATA_SECONDS)
     buffer = ""
-    async for chunk in response.aiter_text():
-        if time.monotonic() > deadline:
+    saw_data = False
+    aiter = response.aiter_text().__aiter__()
+    while True:
+        limit = deadline if saw_data else first_data_deadline
+        remaining = limit - time.monotonic()
+        if remaining <= 0:
+            raise AiProviderRequestError("AI_PROVIDER_STREAM_TIMEOUT")
+        try:
+            chunk = await asyncio.wait_for(aiter.__anext__(), timeout=remaining)
+        except StopAsyncIteration:
+            break
+        except asyncio.TimeoutError as exc:
+            raise AiProviderRequestError("AI_PROVIDER_STREAM_TIMEOUT") from exc
+        if time.monotonic() > limit:
             raise AiProviderRequestError("AI_PROVIDER_STREAM_TIMEOUT")
         buffer += chunk
         if len(buffer) > MAX_STREAM_LINE_CHARS:
             raise AiProviderRequestError("AI_PROVIDER_RESPONSE_TOO_LARGE")
         while "\n" in buffer:
             line, buffer = buffer.split("\n", 1)
-            yield line.rstrip("\r")
+            clean = line.rstrip("\r")
+            if clean.startswith("data:") and clean[5:].strip():
+                saw_data = True
+            yield clean
     if buffer:
         yield buffer.rstrip("\r")
 
@@ -521,6 +562,47 @@ async def _error_detail(response: httpx.Response) -> str | None:
     return (await _fehlerkoerper(response))[1]
 
 
+RETRY_AFTER_MIN_SECONDS = 15
+RETRY_AFTER_MAX_SECONDS = 900
+
+_MISTRAL_TOOL_ID_RE = re.compile(r"^[A-Za-z0-9]{9}$")
+_ANTHROPIC_TOOL_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+
+
+def parse_retry_after_seconds(response: httpx.Response) -> int | None:
+    """Liest den Retry-After-Header (Sekunden oder RFC-9110-HTTP-Datum, 15..900 s)."""
+    headers = getattr(response, "headers", None)
+    if headers is None:
+        return None
+    raw = headers.get("retry-after")
+    if not isinstance(raw, str):
+        return None
+    cleaned = raw.strip()
+    if not cleaned:
+        return None
+    seconds: float
+    try:
+        seconds = float(cleaned)
+    except ValueError:
+        try:
+            dt = parsedate_to_datetime(cleaned)
+        except (TypeError, ValueError):
+            return None
+        if dt is None:
+            return None
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        seconds = (dt.astimezone(timezone.utc) - datetime.now(timezone.utc)).total_seconds()
+    if not math.isfinite(seconds) or seconds <= 0:
+        return None
+    return max(RETRY_AFTER_MIN_SECONDS, min(RETRY_AFTER_MAX_SECONDS, math.ceil(seconds)))
+
+
+def retry_after_for_error(response: httpx.Response, code: str) -> int | None:
+    """Extrahiert Retry-After ausschliesslich bei Rate-Limit-Fehlern."""
+    return parse_retry_after_seconds(response) if code == "AI_PROVIDER_RATE_LIMITED" else None
+
+
 async def fehler_der_antwort(response: httpx.Response) -> tuple[str, str | None]:
     """Marke und Wortlaut zu einer Antwort mit Fehlerstatus.
 
@@ -647,6 +729,262 @@ def ensure_google_thought_signatures(messages: list[dict]) -> list[dict]:
     return angepasst
 
 
+def strip_google_thought_signatures(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Entfernt Google-spezifische Signaturen vor nicht-Google-Zielen (ohne Mutation)."""
+    bereinigt: list[dict[str, Any]] = []
+    for msg in messages:
+        if not isinstance(msg, dict):
+            bereinigt.append(msg)
+            continue
+        msg_copy = {k: v for k, v in msg.items() if k not in ("thought_signature", "extra_content")}
+        tool_calls = msg_copy.get("tool_calls")
+        if isinstance(tool_calls, list):
+            neue_calls: list[Any] = []
+            for tc in tool_calls:
+                if not isinstance(tc, dict):
+                    neue_calls.append(tc)
+                    continue
+                tc_copy = {k: v for k, v in tc.items() if k not in ("thought_signature", "extra_content")}
+                func = tc_copy.get("function")
+                if isinstance(func, dict) and "thought_signature" in func:
+                    tc_copy["function"] = {k: v for k, v in func.items() if k != "thought_signature"}
+                neue_calls.append(tc_copy)
+            msg_copy["tool_calls"] = neue_calls
+        bereinigt.append(msg_copy)
+    return bereinigt
+
+
+def _extract_system_text(content: Any) -> str:
+    """Liest reinen Text aus dem ``content``-Feld einer Systemnachricht."""
+    if isinstance(content, str):
+        return content.strip()
+    if isinstance(content, list):
+        parts: list[str] = []
+        for block in content:
+            if isinstance(block, str):
+                text = block.strip()
+                if text:
+                    parts.append(text)
+            elif isinstance(block, dict):
+                text = block.get("text")
+                if isinstance(text, str) and text.strip():
+                    parts.append(text.strip())
+        return "\n".join(parts)
+    return ""
+
+
+def _frame_late_system_text(text: str) -> str:
+    if text.startswith("Lage (Auskunft des Panels"):
+        return text
+    return f"[Panel-Systemauskunft]\n{text}"
+
+
+def consolidate_system_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Fuehrt nur fuehrende ``system``-Nachrichten in eine fuehrende Systemnachricht zusammen.
+
+    OpenAI-kompatible Endpunkte wie Google Gemini (``/v1beta/openai/chat/completions``)
+    mappen jede ``role: "system"``-Nachricht auf ein einzelnes ``systemInstruction``-Feld
+    und ueberschreiben fruehere Systemnachrichten mit der letzten (z. B. dem Lageblock).
+    Gleichzeitig wuerde das Hochziehen minuetlicher Spaet-Systembloecke (Lage,
+    ``voice_output_checkpoint``) in ``messages[0]`` den Prefix-KV-Cache bei jedem Zug
+    ab Token 0 invalidieren.
+
+    Deshalb werden ausschliesslich **fuehrende** ``system``-Nachrichten (vor der ersten
+    Nicht-``system``-Nachricht) am Listenanfang zusammengefasst; spaete ``system``-
+    Nachrichten bleiben an ihrer chronologischen Position vor der letzten Frage und
+    werden als ``role: "user"`` mit klarer Panel-Rahmung uebertragen.
+    """
+    if not messages:
+        return messages
+
+    leading_end = 0
+    while leading_end < len(messages):
+        msg = messages[leading_end]
+        if isinstance(msg, dict) and msg.get("role") == "system":
+            leading_end += 1
+        else:
+            break
+
+    has_late_system = any(
+        isinstance(msg, dict) and msg.get("role") == "system"
+        for msg in messages[leading_end:]
+    )
+    if leading_end <= 1 and not has_late_system:
+        return messages
+
+    leading_parts: list[str] = []
+    for msg in messages[:leading_end]:
+        text = _extract_system_text(msg.get("content"))
+        if text:
+            leading_parts.append(text)
+
+    out: list[dict[str, Any]] = []
+    if leading_parts:
+        out.append({"role": "system", "content": "\n\n".join(leading_parts)})
+
+    for msg in messages[leading_end:]:
+        if isinstance(msg, dict) and msg.get("role") == "system":
+            text = _extract_system_text(msg.get("content"))
+            if text:
+                out.append({"role": "user", "content": _frame_late_system_text(text)})
+        else:
+            out.append(msg)
+    return out
+
+
+def _map_tool_id(
+    raw_id: object,
+    mapping: dict[str, str],
+    used: set[str],
+    pattern: re.Pattern[str],
+    *,
+    fixed_len: int | None = None,
+) -> str | None:
+    if not isinstance(raw_id, str) or not raw_id:
+        return None
+    if pattern.fullmatch(raw_id):
+        used.add(raw_id)
+        return raw_id
+    if raw_id in mapping:
+        return mapping[raw_id]
+    nonce = 0
+    while True:
+        seed = raw_id if nonce == 0 else f"{raw_id}:{nonce}"
+        digest = hashlib.sha256(seed.encode("utf-8")).hexdigest()
+        candidate = digest[:fixed_len] if fixed_len else f"tc_{digest[:20]}"
+        if candidate not in used:
+            used.add(candidate)
+            mapping[raw_id] = candidate
+            return candidate
+        nonce += 1
+
+
+def normalize_tool_call_ids(
+    messages: list[dict[str, Any]],
+    *,
+    pattern: re.Pattern[str] = _MISTRAL_TOOL_ID_RE,
+    fixed_len: int | None = 9,
+) -> list[dict[str, Any]]:
+    """Normalisiert inkompatible Tool-Call-IDs konsistent fuer strikte Anbieter (z. B. Mistral)."""
+    mapping: dict[str, str] = {}
+    used: set[str] = set()
+    for msg in messages:
+        if not isinstance(msg, dict):
+            continue
+        if isinstance(msg.get("tool_calls"), list):
+            for tc in msg["tool_calls"]:
+                if isinstance(tc, dict) and isinstance(tc.get("id"), str) and pattern.fullmatch(tc["id"]):
+                    used.add(tc["id"])
+        if isinstance(msg.get("tool_call_id"), str) and pattern.fullmatch(msg["tool_call_id"]):
+            used.add(msg["tool_call_id"])
+
+    out: list[dict[str, Any]] = []
+    for msg in messages:
+        if not isinstance(msg, dict):
+            out.append(msg)
+            continue
+        msg_copy = dict(msg)
+        if msg_copy.get("role") == "tool" and "tool_call_id" in msg_copy:
+            mapped = _map_tool_id(msg_copy.get("tool_call_id"), mapping, used, pattern, fixed_len=fixed_len)
+            if mapped is not None:
+                msg_copy["tool_call_id"] = mapped
+        if isinstance(msg_copy.get("tool_calls"), list):
+            neue_calls: list[Any] = []
+            for tc in msg_copy["tool_calls"]:
+                if not isinstance(tc, dict):
+                    neue_calls.append(tc)
+                    continue
+                tc_copy = dict(tc)
+                mapped = _map_tool_id(tc_copy.get("id"), mapping, used, pattern, fixed_len=fixed_len)
+                if mapped is not None:
+                    tc_copy["id"] = mapped
+                neue_calls.append(tc_copy)
+            msg_copy["tool_calls"] = neue_calls
+        out.append(msg_copy)
+    return out
+
+
+def normalize_mistral_tool_call_ids(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Erzwingt Mistrals 9-stelliges alphanumerisches Tool-Call-ID-Format."""
+    return normalize_tool_call_ids(messages, pattern=_MISTRAL_TOOL_ID_RE, fixed_len=9)
+
+
+def normalize_anthropic_tool_call_ids(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Erzwingt Anthropics ``^[a-zA-Z0-9_-]+$``-Format fuer Tool-IDs."""
+    return normalize_tool_call_ids(messages, pattern=_ANTHROPIC_TOOL_ID_RE, fixed_len=None)
+
+
+class _ThinkTagSplitter:
+    """Trennt ``<think>...</think>``-Bloecke ueber beliebige Chunk-Grenzen hinweg."""
+
+    _OPEN = "<think>"
+    _CLOSE = "</think>"
+
+    def __init__(self) -> None:
+        self._in_think = False
+        self._buf = ""
+
+    def process(self, delta: str) -> list[tuple[str, str]]:
+        if not delta:
+            return []
+        self._buf += delta
+        out: list[tuple[str, str]] = []
+        while self._buf:
+            if not self._in_think:
+                idx = self._buf.find(self._OPEN)
+                if idx != -1:
+                    if idx > 0:
+                        out.append(("content", self._buf[:idx]))
+                    self._buf = self._buf[idx + len(self._OPEN) :]
+                    self._in_think = True
+                    continue
+                hold = 0
+                max_k = min(len(self._buf), len(self._OPEN) - 1)
+                for k in range(max_k, 0, -1):
+                    if self._OPEN.startswith(self._buf[-k:]):
+                        hold = k
+                        break
+                if hold:
+                    if len(self._buf) > hold:
+                        out.append(("content", self._buf[:-hold]))
+                    self._buf = self._buf[-hold:]
+                else:
+                    out.append(("content", self._buf))
+                    self._buf = ""
+                break
+
+            idx = self._buf.find(self._CLOSE)
+            if idx != -1:
+                if idx > 0:
+                    out.append(("reasoning", self._buf[:idx]))
+                self._buf = self._buf[idx + len(self._CLOSE) :]
+                self._in_think = False
+                continue
+            hold = 0
+            max_k = min(len(self._buf), len(self._CLOSE) - 1)
+            for k in range(max_k, 0, -1):
+                if self._CLOSE.startswith(self._buf[-k:]):
+                    hold = k
+                    break
+            if hold:
+                if len(self._buf) > hold:
+                    out.append(("reasoning", self._buf[:-hold]))
+                self._buf = self._buf[-hold:]
+            else:
+                out.append(("reasoning", self._buf))
+                self._buf = ""
+            break
+        return out
+
+    def flush(self) -> list[tuple[str, str]]:
+        if not self._buf:
+            return []
+        kind = "reasoning" if self._in_think else "content"
+        text = self._buf
+        self._buf = ""
+        return [(kind, text)]
+
+
 async def stream_chat_completion(
     client: httpx.AsyncClient,
     *,
@@ -663,6 +1001,10 @@ async def stream_chat_completion(
     previous_response_id: str | None = None,
     use_websocket: bool = True,
     background: bool = False,
+    max_tokens: int | None = None,
+    json_schema: dict[str, Any] | None = None,
+    speed: str | None = None,
+    defer_tool_names: frozenset[str] | None = None,
     **kwargs: Any,
 ) -> AsyncIterator[StreamChunk]:
     """Normalisiert Provider-SSE zu Antwort- und Denkschritt-Stuecken.
@@ -835,12 +1177,16 @@ async def stream_chat_completion(
             reasoning=reasoning,
             reasoning_effort=reasoning_effort,
             cache_marke=cache_marke,
+            max_tokens=max_tokens,
+            json_schema=json_schema,
+            speed=speed,
+            defer_tool_names=defer_tool_names,
             **kwargs,
         ):
             yield stueck
         return
 
-    spec = ai_provider_registry.anbieter(provider.provider_kind)
+    spec = effective_spec(provider)
     headers = schluesselkopf(spec, api_key)
 
     # **Wer Googles Signaturzwang bedienen muss, sagt der Zugang — nicht der
@@ -867,7 +1213,16 @@ async def stream_chat_completion(
         provider.provider_kind == "google"
         or "generativelanguage.googleapis.com" in target_base
     )
-    sende_nachrichten = ensure_google_thought_signatures(messages) if (is_google and messages) else messages
+    if is_google and messages:
+        sende_nachrichten = ensure_google_thought_signatures(messages)
+    elif messages:
+        sende_nachrichten = strip_google_thought_signatures(messages)
+    else:
+        sende_nachrichten = messages
+    if provider.provider_kind == "mistral" and sende_nachrichten:
+        sende_nachrichten = normalize_mistral_tool_call_ids(sende_nachrichten)
+    if sende_nachrichten:
+        sende_nachrichten = consolidate_system_messages(sende_nachrichten)
 
     request_body = {
         # ``model`` uebersteuert das Standardmodell des Zugangs. Es gibt genau
@@ -911,11 +1266,30 @@ async def stream_chat_completion(
     # Anbieter nach seinem eigenen Default denkt und abrechnet.
     if cache_marke and "cache_control" in erweiterungen:
         request_body["cache_control"] = {"type": "ephemeral"}
-    target = httpx.URL(provider_base_url(provider).rstrip("/") + "/chat/completions")
+    if isinstance(json_schema, dict):
+        request_body["response_format"] = {
+            "type": "json_schema",
+            "json_schema": {"name": "structured_output", "strict": True, "schema": json_schema},
+        }
+    target_url_str = provider_base_url(provider).rstrip("/") + "/chat/completions"
+    target = httpx.URL(target_url_str)
+    use_think_splitter = (
+        spec.adresse_eintragbar
+        and (getattr(provider, "custom_reasoning_dialect", None) or "none").strip().lower()
+        == "think_tags"
+    )
+    splitter = _ThinkTagSplitter() if use_think_splitter else None
     deadline = time.monotonic() + MAX_STREAM_SECONDS
     frames = 0
+    eff_client: httpx.AsyncClient | None = None
+    owned_client = False
     try:
-        async with client.stream(
+        eff_client, owned_client = (
+            await pinned_http_client_async(client, target_url_str)
+            if spec.adresse_eintragbar
+            else (client, False)
+        )
+        async with eff_client.stream(
             "POST",
             target,
             headers=headers,
@@ -931,7 +1305,11 @@ async def stream_chat_completion(
                     model or provider.default_model,
                     response.status_code,
                 )
-                raise AiProviderRequestError(marke, detail)
+                raise AiProviderRequestError(
+                    marke,
+                    detail,
+                    retry_after_seconds=retry_after_for_error(response, marke),
+                )
 
             # Ab hier ist die Anfrage beim Anbieter angekommen und wird von ihm
             # abgerechnet — auch wenn der Strom gleich abbricht. Gezaehlt wird
@@ -1115,10 +1493,22 @@ async def stream_chat_completion(
 
                 content = delta.get("content") if isinstance(delta, dict) else None
                 if isinstance(content, str) and content:
-                    usage.output_chars += len(content)
-                    if usage.output_chars > MAX_ASSISTANT_CHARS:
-                        raise AiProviderRequestError("AI_PROVIDER_RESPONSE_TOO_LARGE")
-                    yield StreamChunk("content", content)
+                    if splitter is not None:
+                        for kind_piece, piece in splitter.process(content):
+                            if kind_piece == "reasoning":
+                                usage.reasoning_chars += len(piece)
+                                if usage.reasoning_chars <= MAX_REASONING_CHARS:
+                                    yield StreamChunk("reasoning", piece)
+                            else:
+                                usage.output_chars += len(piece)
+                                if usage.output_chars > MAX_ASSISTANT_CHARS:
+                                    raise AiProviderRequestError("AI_PROVIDER_RESPONSE_TOO_LARGE")
+                                yield StreamChunk("content", piece)
+                    else:
+                        usage.output_chars += len(content)
+                        if usage.output_chars > MAX_ASSISTANT_CHARS:
+                            raise AiProviderRequestError("AI_PROVIDER_RESPONSE_TOO_LARGE")
+                        yield StreamChunk("content", content)
 
                 finish_reason = (
                     choices[0].get("finish_reason")
@@ -1126,6 +1516,17 @@ async def stream_chat_completion(
                     else None
                 )
                 if finish_reason == "tool_calls":
+                    if splitter is not None:
+                        for kind_piece, piece in splitter.flush():
+                            if kind_piece == "reasoning":
+                                usage.reasoning_chars += len(piece)
+                                if usage.reasoning_chars <= MAX_REASONING_CHARS:
+                                    yield StreamChunk("reasoning", piece)
+                            else:
+                                usage.output_chars += len(piece)
+                                if usage.output_chars > MAX_ASSISTANT_CHARS:
+                                    raise AiProviderRequestError("AI_PROVIDER_RESPONSE_TOO_LARGE")
+                                yield StreamChunk("content", piece)
                     for index in sorted(tool_buffers):
                         if index in emitted_tool_calls:
                             continue
@@ -1135,6 +1536,17 @@ async def stream_chat_completion(
                         yield StreamChunk("tool_ready", tool_call=call)
             if not saw_done:
                 raise AiProviderRequestError("AI_PROVIDER_STREAM_INCOMPLETE")
+            if splitter is not None:
+                for kind_piece, piece in splitter.flush():
+                    if kind_piece == "reasoning":
+                        usage.reasoning_chars += len(piece)
+                        if usage.reasoning_chars <= MAX_REASONING_CHARS:
+                            yield StreamChunk("reasoning", piece)
+                    else:
+                        usage.output_chars += len(piece)
+                        if usage.output_chars > MAX_ASSISTANT_CHARS:
+                            raise AiProviderRequestError("AI_PROVIDER_RESPONSE_TOO_LARGE")
+                        yield StreamChunk("content", piece)
             for index in sorted(tool_buffers):
                 if index in emitted_tool_calls:
                     continue
@@ -1142,6 +1554,8 @@ async def stream_chat_completion(
                 emitted_tool_calls.add(index)
                 usage.tool_calls.append(call)
                 yield StreamChunk("tool_ready", tool_call=call)
+    except AiProviderConfigurationError:
+        raise
     except AiProviderRequestError:
         raise
     except (httpx.TimeoutException, httpx.NetworkError) as exc:
@@ -1158,3 +1572,6 @@ async def stream_chat_completion(
             type(exc).__name__,
         )
         raise AiProviderRequestError("AI_PROVIDER_UNAVAILABLE") from exc
+    finally:
+        if owned_client and eff_client is not None:
+            await eff_client.aclose()

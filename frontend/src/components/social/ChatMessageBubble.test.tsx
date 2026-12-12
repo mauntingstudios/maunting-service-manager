@@ -273,6 +273,183 @@ describe('ChatMessageBubble Resilienz & Fehlerbehandlung', () => {
       expect(container.querySelector(`[aria-description="${i18n.t('messenger.takeNote')}"]`)).not.toBeNull()
     })
 
+    it('zeigt bei einem Mixer-Sticker kein Label, aber einen Namen', () => {
+      // Die Emoji-Folge steht bei Mixes nur im aria-label; unter dem Bild wäre
+      // sie doppelt und würde den Sticker kleiner wirken lassen.
+      const msg = {
+        id: 10,
+        senderId: 1,
+        text: '',
+        createdAt: '2026-11-10T10:00:00.000Z',
+        isSelf: true,
+        stickerAttachment: {
+          id: 'mix-abc',
+          label: '🔥🐱',
+          svg: '<svg viewBox="0 0 128 128"><rect width="128" height="128"/></svg>',
+          mix: true,
+        },
+      } as unknown as ChatMessage
+      render(
+        <ChatMessageBubble
+          msg={msg}
+          kontext={defaultKontext}
+          ton={defaultTon}
+          aktionen={defaultAktionen}
+          auswahl={defaultAuswahl}
+          medienBindung={() => ({} as any)}
+        />
+      )
+      expect(screen.getByRole('img', { name: '🔥🐱' })).toBeInTheDocument()
+      expect(screen.queryByText('🔥🐱')).toBeNull()
+    })
+
+    it('zeigt einen System-Sticker aus dem festen Katalog', () => {
+      // Die Nutzlast trägt nur die Kennung; das Bild kommt aus dem Programm,
+      // damit keine fremde Adresse aus einer Nachricht geladen wird.
+      const msg = {
+        id: 12,
+        senderId: 1,
+        text: '',
+        createdAt: '2026-11-10T10:00:00.000Z',
+        isSelf: true,
+        stickerAttachment: { id: 'sys-emotes-hello-wave', label: 'Winkende Hand' },
+      } as unknown as ChatMessage
+      const { container } = render(
+        <ChatMessageBubble
+          msg={msg}
+          kontext={defaultKontext}
+          ton={defaultTon}
+          aktionen={defaultAktionen}
+          auswahl={defaultAuswahl}
+          medienBindung={() => ({} as any)}
+        />
+      )
+      expect(container.querySelector('img[src="/stickers/emotes/01_hello_wave.png"]')).not.toBeNull()
+      expect(screen.getByRole('img', { name: 'Winkende Hand' })).toBeInTheDocument()
+      expect(screen.queryByText('Winkende Hand')).toBeNull()
+    })
+
+    it('zeigt einen Foto-Sticker aus eingebetteten Bilddaten', () => {
+      const msg = {
+        id: 13,
+        senderId: 1,
+        text: '',
+        createdAt: '2026-11-10T10:00:00.000Z',
+        isSelf: true,
+        stickerAttachment: {
+          id: 'bild-1',
+          label: 'Hallo',
+          bild: 'data:image/webp;base64,AAAA',
+          mix: true,
+        },
+      } as unknown as ChatMessage
+      const { container } = render(
+        <ChatMessageBubble
+          msg={msg}
+          kontext={defaultKontext}
+          ton={defaultTon}
+          aktionen={defaultAktionen}
+          auswahl={defaultAuswahl}
+          medienBindung={() => ({} as any)}
+        />
+      )
+      expect(container.querySelector('img[src="data:image/webp;base64,AAAA"]')).not.toBeNull()
+      expect(screen.queryByText('Hallo')).toBeNull()
+    })
+
+    it('lädt kein Sticker-Bild aus einer fremden Adresse', () => {
+      // Ein Bildpfad in der Nutzlast ist eine Angabe des Absenders. Nur
+      // eingebettete Daten und der feste Systemkatalog werden angezeigt.
+      const msg = {
+        id: 14,
+        senderId: 1,
+        text: '',
+        createdAt: '2026-11-10T10:00:00.000Z',
+        isSelf: true,
+        stickerAttachment: {
+          id: 'bild-2',
+          label: 'Fremd',
+          bild: 'https://example.com/x.png',
+          mix: true,
+        },
+      } as unknown as ChatMessage
+      const { container } = render(
+        <ChatMessageBubble
+          msg={msg}
+          kontext={defaultKontext}
+          ton={defaultTon}
+          aktionen={defaultAktionen}
+          auswahl={defaultAuswahl}
+          medienBindung={() => ({} as any)}
+        />
+      )
+      expect(container.querySelector('img')).toBeNull()
+    })
+
+    it('zeigt kein SVG und kein übermäßig großes Sticker-Bild', () => {
+      const baue = (bild: string) =>
+        ({
+          id: 15,
+          senderId: 1,
+          text: '',
+          createdAt: '2026-11-10T10:00:00.000Z',
+          isSelf: true,
+          stickerAttachment: { id: 'bild-3', label: 'Fremd', bild, mix: true },
+        }) as unknown as ChatMessage
+      const { container, unmount } = render(
+        <ChatMessageBubble
+          msg={baue('data:image/svg+xml;base64,PHN2Zy8+')}
+          kontext={defaultKontext}
+          ton={defaultTon}
+          aktionen={defaultAktionen}
+          auswahl={defaultAuswahl}
+          medienBindung={() => ({} as any)}
+        />
+      )
+      expect(container.querySelector('img')).toBeNull()
+      unmount()
+
+      const zuGross = `data:image/png;base64,${'A'.repeat(400_001)}`
+      const zweite = render(
+        <ChatMessageBubble
+          msg={baue(zuGross)}
+          kontext={defaultKontext}
+          ton={defaultTon}
+          aktionen={defaultAktionen}
+          auswahl={defaultAuswahl}
+          medienBindung={() => ({} as any)}
+        />
+      )
+      expect(zweite.container.querySelector('img')).toBeNull()
+    })
+
+    it('zeigt bei einem handgezeichneten Sticker weiter sein Label', () => {
+      const msg = {
+        id: 11,
+        senderId: 1,
+        text: '',
+        createdAt: '2026-11-10T10:00:00.000Z',
+        isSelf: true,
+        stickerAttachment: {
+          id: 'herz',
+          label: 'Herz',
+          svg: '<svg viewBox="0 0 100 100"><circle cx="50" cy="50" r="40"/></svg>',
+        },
+      } as unknown as ChatMessage
+      render(
+        <ChatMessageBubble
+          msg={msg}
+          kontext={defaultKontext}
+          ton={defaultTon}
+          aktionen={defaultAktionen}
+          auswahl={defaultAuswahl}
+          medienBindung={() => ({} as any)}
+        />
+      )
+      expect(screen.getByText('Herz')).toBeInTheDocument()
+      expect(screen.getByRole('img', { name: 'Herz' })).toBeInTheDocument()
+    })
+
     it('rendert ohne Absturz bei ungueltigem createdAt Zeitstempel', () => {
       const msg: ChatMessage = {
         id: 1,

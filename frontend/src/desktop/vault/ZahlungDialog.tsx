@@ -6,7 +6,7 @@
 import { useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { Button, Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle, Dropdown, Input, PasswordInput, Textarea } from '@/Singra/UI'
+import { Button, Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle, Dropdown, Input, PasswordInput, Textarea } from '@maunting/ui'
 import { confirm } from '@/stores/confirmStore'
 import { toast } from '@/stores/toastStore'
 
@@ -122,7 +122,7 @@ export function ZahlungDialog({ art, item, onSchliessen }: Props) {
       const felder = { service: f.bezeichnung.trim(), notes: f.notizen.trim() || undefined, zahlung: ergebnis.angaben }
       if (item) await vault.aendern(item.id, felder)
       else await vault.saveItem({ ...felder, category: ZAHLUNG_KATEGORIE })
-      toast.success(t('mss.vault.zahlung.gespeichert'))
+      toast.success(t('common.saved'))
       onSchliessen()
     } catch (err) {
       toast.error(fehlerText(err, t('mss.vault.speichernFehlgeschlagen')))

@@ -17,6 +17,7 @@ export interface HosterIntegration {
   service_user_id: number
   webhook_url: string | null
   terminate_grace_days: number
+  unpaid_delete_days?: number | null
   api_key_hint: string | null
   webhook_secret_configured: boolean
   webhook_secret_hint: string | null
@@ -32,6 +33,7 @@ export interface HosterIntegrationWrite {
   service_user_id: number
   webhook_url: string | null
   terminate_grace_days: number
+  unpaid_delete_days?: number | null
 }
 
 export interface HosterSecret {
@@ -60,6 +62,9 @@ export type HosterProductWrite = Omit<HosterProduct, 'id' | 'integration_id'>
 
 export interface HosterService {
   external_service_id: string
+  item_kind?: 'server' | 'addon'
+  plan_id?: number | null
+  addon_slug?: string | null
   desired_state: 'active' | 'suspended' | 'terminated'
   status: string
   status_code: string | null
@@ -85,6 +90,7 @@ export interface HosterDelivery {
 export interface HosterSimulationRequest {
   action: 'order' | 'suspend' | 'reactivate' | 'terminate' | 'test_webhook'
   product_key?: string
+  plan_id?: number
   external_service_id?: string
   email?: string
 }

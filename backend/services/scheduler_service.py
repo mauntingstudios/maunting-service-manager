@@ -7,6 +7,8 @@ Simple, reliable, and extensible.
 
 import asyncio
 import logging
+import os
+import sys
 from typing import Optional
 from datetime import datetime, timedelta, timezone
 
@@ -50,6 +52,17 @@ def get_scheduler() -> AsyncIOScheduler:
     global _scheduler
     if _scheduler is None:
         _scheduler = AsyncIOScheduler(timezone=timezone.utc)
+        from apscheduler.events import EVENT_JOB_ERROR
+
+        def _on_job_error(event):
+            logger.error(
+                "Scheduler-Job '%s' fehlgeschlagen: %s",
+                getattr(event, "job_id", "unbekannt"),
+                getattr(event, "exception", None),
+                exc_info=getattr(event, "exception", None),
+            )
+
+        _scheduler.add_listener(_on_job_error, EVENT_JOB_ERROR)
     return _scheduler
 
 
@@ -62,6 +75,8 @@ def start_scheduler():
     scheduler = get_scheduler()
     if not scheduler.running:
         scheduler.start()
+    if os.getenv("MSM_TESTING") == "true" or "pytest" in sys.modules:
+        return
     # Globalen passiven Background-Update-Check-Job sicherstellen (auch hier,
     # damit der Job nach Scheduler-Restart/Neustart aktiv ist; KISS, idempotent).
     _ensure_background_update_check_job()
@@ -69,6 +84,7 @@ def start_scheduler():
     _ensure_node_heartbeat_job()
     _ensure_calendar_reminder_job()
     _ensure_e2ee_envelope_cleanup_job()
+    _ensure_singra_dev_idle_job()
 
 
 def _utcnow() -> datetime:
@@ -141,6 +157,9 @@ async def _restart_server_task(server_id: int) -> None:
         # Guard gegen gleichzeitige Auto-Restarts und falsche Trigger bei nicht-laufenden Servern
         # (verhindert Fehler bei mehreren gleichzeitig aktiven Servern und falsche 4-Uhr-Neustarts
         # durch veraltete Jobs oder Scheduler-Drift).
+        if getattr(server, "is_deactivated", False):
+            logger.info("Auto-restart für deaktivierten Server %s übersprungen", server_id)
+            return
         if server.status != "running":
             logger.info("Auto-restart für Server %s übersprungen (Status=%s)", server_id, server.status)
             return
@@ -541,6 +560,34 @@ def evaluate_disk_soft_limit(db, server) -> dict:
         return {"ok": True, "action": "none"}
 
 
+def _list_server_ids_sync() -> list[int]:
+    from models import Server
+
+    db = SessionLocal()
+    try:
+        return [row[0] for row in db.query(Server.id).all()]
+    finally:
+        db.close()
+
+
+def _run_disk_soft_limit_for_server_sync(server_id: int) -> None:
+    from models import Server
+
+    db = SessionLocal()
+    try:
+        server = db.query(Server).filter(Server.id == server_id).first()
+        if not server:
+            return
+        result = evaluate_disk_soft_limit(db, server)
+        if result.get("ok"):
+            db.commit()
+    except Exception as exc:
+        db.rollback()
+        logger.warning("disk soft-limit check failed for server_id=%s: %s", server_id, exc)
+    finally:
+        db.close()
+
+
 async def _disk_soft_limit_task() -> None:
     """Globaler periodischer Job: aktualisiert `disk_usage_mb` für ALLE Server,
     und prüft zusätzlich das Soft-Limit (falls gesetzt).
@@ -550,23 +597,45 @@ async def _disk_soft_limit_task() -> None:
     - Warnung bei >= 80 % belegt: `status_message` enthält Warntext.
     - Auto-Stop bei >= 100 % belegt: Container gestoppt, `status='error'`.
     """
-    from models import Server
+    try:
+        server_ids = await asyncio.to_thread(_list_server_ids_sync)
+        for server_id in server_ids:
+            await asyncio.to_thread(_run_disk_soft_limit_for_server_sync, server_id)
+    except Exception as e:
+        logger.warning("disk soft-limit task crashed: %s", e)
+
+
+async def _docs_purge_task() -> None:
+    """Entfernt Dokumente, deren Papierkorb-Frist abgelaufen ist."""
+    from services.docs_service import DocsService
 
     db = SessionLocal()
     try:
-        servers = db.query(Server).all()
-        for server in servers:
-            result = await asyncio.to_thread(evaluate_disk_soft_limit, db, server)
-            if not result.get("ok"):
-                continue
-            # Je Messung ein Commit: bricht der Lauf später ab, sind die bis
-            # dahin gemessenen Werte gespeichert, und die Transaktion bleibt
-            # nicht über die gesamte Laufzeit offen.
-            db.commit()
+        anzahl = await asyncio.to_thread(DocsService.purge_deleted, db)
+        if anzahl:
+            logger.info("docs purge removed %s documents", anzahl)
     except Exception as e:
-        logger.warning("disk soft-limit task crashed: %s", e)
+        logger.warning("docs purge task crashed: %s", e)
     finally:
         db.close()
+
+
+def _ensure_docs_purge_job() -> None:
+    scheduler = get_scheduler()
+    job_id = "global_docs_purge"
+    try:
+        scheduler.remove_job(job_id)
+    except Exception:
+        pass
+    scheduler.add_job(
+        func=_docs_purge_task,
+        trigger=IntervalTrigger(hours=1),
+        id=job_id,
+        name="Docs Trash Purge",
+        replace_existing=True,
+        max_instances=1,
+        coalesce=True,
+    )
 
 
 def _ensure_disk_check_job() -> None:
@@ -620,143 +689,198 @@ async def _background_update_check_task() -> None:
     send_mod_update_available_notification aus email_service.py (Aufrufbedingung
     exakt wie in deren Docstring beschrieben).
     """
+    from sqlalchemy.orm import joinedload
     from models import Server, User
     from services.email_service import EmailService
     from services.permission_service import has_server_permission
 
-    db = SessionLocal()
+    # Phase 1: kurzes DB-Snapshot ohne externe I/O (kein Pool-Blocking bei hängenden Nodes)
+    snap_db = SessionLocal()
     try:
-        # Email-Kandidaten einmalig am Task-Start snapshotten (KISS).
-        # Nur wenn konfiguriert: sonst kein Query, keine Mail-Logik.
         email_configured = False
-        candidate_users: list[User] = []
+        candidate_user_ids: list[int] = []
         try:
             email_configured = EmailService.is_configured()
             if email_configured:
-                candidate_users = (
-                    db.query(User)
+                candidate_user_ids = [
+                    row[0]
+                    for row in snap_db.query(User.id)
                     .filter(
                         User.is_active == True,
                         User.email_notifications == True,
                         User.email_encrypted.isnot(None),
                     )
                     .all()
-                )
+                ]
         except Exception:  # pragma: no cover - defensiv
             email_configured = False
-            candidate_users = []
+            candidate_user_ids = []
 
-        servers = db.query(Server).all()
-        for server in servers:
-            try:
-                plugin = get_plugin(server.game_type)
-                if not plugin:
-                    continue
+        server_ids = [row[0] for row in snap_db.query(Server.id).all()]
+    finally:
+        snap_db.close()
 
-                # 1. Workshop-Mod-Updates werden autonom vorbereitet.
-                mod_updates = await asyncio.to_thread(plugin.check_for_mod_updates, server)
-                if mod_updates:
-                    from services.mod_install_status_service import mark_mod_pending
+    for server_id in server_ids:
+        read_db = SessionLocal()
+        try:
+            server = (
+                read_db.query(Server)
+                .options(joinedload(Server.node))
+                .filter(Server.id == server_id)
+                .first()
+            )
+            if not server:
+                continue
+            game_type = server.game_type
+            server_name = server.name
+            node_id = server.node_id
+            # Node vor dem Trennen der Session materialisieren, dann Session schließen
+            _ = server.node
+            read_db.expunge_all()
+        finally:
+            read_db.close()
 
-                    for mod_update in mod_updates:
-                        mark_mod_pending(
-                            server.id,
-                            mod_update.get("workshop_id", ""),
-                            mod_update.get("action", "update"),
+        try:
+            plugin = get_plugin(game_type)
+            if not plugin:
+                continue
+
+            # 1. Workshop-Mod-Updates werden autonom vorbereitet (ohne offene DB-Session).
+            mod_updates = await asyncio.to_thread(plugin.check_for_mod_updates, server)
+            if mod_updates:
+                from services.mod_install_status_service import mark_mod_pending
+
+                for mod_update in mod_updates:
+                    mark_mod_pending(
+                        server_id,
+                        mod_update.get("workshop_id", ""),
+                        mod_update.get("action", "update"),
+                    )
+                count = len(mod_updates)
+                _append_console_log(
+                    server_id,
+                    f"[MSM] Background-Check: {count} Workshop-Mod(s) benötigen Update/Installation "
+                    f"für Server '{server_name}'. Pending-Status wurde gesetzt; "
+                    "auto_update-Mods werden bei gestopptem Server oder beim nächsten Start/Restart geladen.\n"
+                )
+                logger.info(
+                    "Background-Check: %d Mod-Update(s) für Server %s ('%s') gefunden.",
+                    count, server_id, server_name
+                )
+                async with acquire_lock_async(get_server_lifecycle_lock(server_id)):
+                    st_db = SessionLocal()
+                    try:
+                        fresh = st_db.query(Server).filter(Server.id == server_id).first()
+                        current_status = fresh.status if fresh else None
+                        auto_paused = bool(getattr(fresh, "auto_update_paused", False)) if fresh else False
+                    finally:
+                        st_db.close()
+
+                    if auto_paused:
+                        _append_console_log(
+                            server_id,
+                            "[MSM] Autonome Workshop-Mod-Updates pausiert (Update-Pinning aktiv).\n",
                         )
-                    count = len(mod_updates)
-                    _append_console_log(
-                        server.id,
-                        f"[MSM] Background-Check: {count} Workshop-Mod(s) benötigen Update/Installation "
-                        f"für Server '{server.name}'. Pending-Status wurde gesetzt; "
-                        "auto_update-Mods werden bei gestopptem Server oder beim nächsten Start/Restart geladen.\n"
-                    )
-                    logger.info(
-                        "Background-Check: %d Mod-Update(s) für Server %s ('%s') gefunden.",
-                        count, server.id, server.name
-                    )
-                    async with acquire_lock_async(get_server_lifecycle_lock(server.id)):
-                        db.refresh(server)
-                        if server.status not in ("running", "starting", "stopping"):
-                            from services.install_update_lock_service import (
-                                try_acquire_install_update_lock,
-                                release_install_update_lock,
+                    elif fresh and current_status not in ("running", "starting", "stopping"):
+                        from services.install_update_lock_service import (
+                            try_acquire_install_update_lock,
+                            release_install_update_lock,
+                        )
+                        lock_acquired = try_acquire_install_update_lock(
+                            server_id, "scheduler_mod_update", node_id=node_id
+                        )
+                        if not lock_acquired:
+                            _append_console_log(
+                                server_id,
+                                "[MSM] Autonomes Workshop-Mod-Update übersprungen: "
+                                "laufende Lifecycle-Operation.\n",
                             )
-                            lock_acquired = try_acquire_install_update_lock(
-                                server.id, "scheduler_mod_update", node_id=server.node_id
-                            )
-                            if not lock_acquired:
-                                _append_console_log(
-                                    server.id,
-                                    "[MSM] Autonomes Workshop-Mod-Update übersprungen: "
-                                    "laufende Lifecycle-Operation.\n",
+                        else:
+                            try:
+                                def _pre_backup_sync() -> None:
+                                    from services.server_lifecycle_service import _run_pre_update_backup
+                                    b_db = SessionLocal()
+                                    try:
+                                        b_srv = b_db.query(Server).filter(Server.id == server_id).first()
+                                        if b_srv is not None:
+                                            _run_pre_update_backup(b_db, b_srv, reason="scheduler_mod")
+                                    finally:
+                                        b_db.close()
+
+                                await asyncio.to_thread(_pre_backup_sync)
+                                mod_res = await asyncio.to_thread(
+                                    plugin.perform_workshop_mod_updates,
+                                    server,
+                                    only_auto_update=True,
                                 )
-                            else:
-                                try:
-                                    mod_res = await asyncio.to_thread(
-                                        plugin.perform_workshop_mod_updates,
-                                        server,
-                                        only_auto_update=True,
+                                if not mod_res.get("ok", False):
+                                    _append_console_log(
+                                        server_id,
+                                        f"[MSM] Autonomes Workshop-Mod-Update fehlgeschlagen: "
+                                        f"{mod_res.get('error') or mod_res}\n",
                                     )
-                                    if not mod_res.get("ok", False):
-                                        _append_console_log(
-                                            server.id,
-                                            f"[MSM] Autonomes Workshop-Mod-Update fehlgeschlagen: "
-                                            f"{mod_res.get('error') or mod_res}\n",
-                                        )
-                                finally:
-                                    release_install_update_lock(server.id)
+                            finally:
+                                release_install_update_lock(server_id)
 
-                # 2. Server-Datei-Update (Game-Binaries, passiv)
-                server_update = await asyncio.to_thread(plugin.check_for_server_file_update, server)
-                if server_update.get("action") == "update":
-                    reason = server_update.get("reason", "unbekannt")
-                    _append_console_log(
-                        server.id,
-                        f"[MSM] Background-Check: Server-Datei-Update erkannt für '{server.name}' "
-                        f"({reason}) — passiv, kein Auto-Update (auch nicht bei laufendem Server).\n"
-                    )
-                    server.status_message = (
-                        f"Hintergrund-Check: Server-Datei-Update verfügbar ({reason}). "
-                        "Update wird vor manuellem Neustart empfohlen."
-                    )
-                    logger.info(
-                        "Background-Check: Server-Datei-Update für Server %s ('%s') gefunden (%s, passiv).",
-                        server.id, server.name, reason
-                    )
+            # 2. Server-Datei-Update (Game-Binaries, passiv — ohne offene DB-Session)
+            server_update = await asyncio.to_thread(plugin.check_for_server_file_update, server)
+            if server_update.get("action") == "update":
+                reason = server_update.get("reason", "unbekannt")
+                _append_console_log(
+                    server_id,
+                    f"[MSM] Background-Check: Server-Datei-Update erkannt für '{server_name}' "
+                    f"({reason}) — passiv, kein Auto-Update (auch nicht bei laufendem Server).\n"
+                )
+                logger.info(
+                    "Background-Check: Server-Datei-Update für Server %s ('%s') gefunden (%s, passiv).",
+                    server_id, server_name, reason
+                )
 
-                    # E-Mail-Benachrichtigung (nur 1x pro neuem Fund via Metadaten-Dedup)
-                    if email_configured and candidate_users:
+                email_recipients: list[tuple[int, str, str]] = []
+                w_db = SessionLocal()
+                try:
+                    w_srv = w_db.query(Server).filter(Server.id == server_id).first()
+                    if w_srv:
+                        w_srv.status_message = (
+                            f"Hintergrund-Check: Server-Datei-Update verfügbar ({reason}). "
+                            "Update wird vor manuellem Neustart empfohlen."
+                        )
+                        w_db.commit()
+
+                    if email_configured and candidate_user_ids:
                         remote = server_update.get("remote_updated") or ""
                         local = server_update.get("local_mtime") or ""
-                        dedup_key = f"server:{server.id}:{reason}:{remote}:{local}"
+                        dedup_key = f"server:{server_id}:{reason}:{remote}:{local}"
                         if dedup_key not in _notified_server_update_keys:
                             _notified_server_update_keys.add(dedup_key)
-                            for u in candidate_users:
+                            users = w_db.query(User).filter(User.id.in_(candidate_user_ids)).all()
+                            for u in users:
                                 try:
-                                    if not has_server_permission(db, u, server.id, "server.view"):
-                                        continue
-                                    if EmailService.is_configured() and getattr(u, "email_notifications", False):
-                                        await EmailService.send_server_update_available_notification(
-                                            u.email, u.username, server.name
-                                        )
-                                except Exception as notify_err:  # pragma: no cover - defensiv
-                                    logger.warning(
-                                        "Server-Update-Email fehlgeschlagen für User %s, Server %s: %s",
-                                        getattr(u, "id", "?"), server.id, notify_err
-                                    )
+                                    if has_server_permission(w_db, u, server_id, "server.view") and getattr(u, "email_notifications", False):
+                                        email_recipients.append((u.id, u.email, u.username))
+                                except Exception:  # pragma: no cover
+                                    continue
+                except Exception:
+                    w_db.rollback()
+                    raise
+                finally:
+                    w_db.close()
 
-                db.commit()
-            except Exception as e:  # pragma: no cover - defensiv pro Server
-                db.rollback()
-                logger.warning(
-                    "Background-Update-Check fehlgeschlagen für Server %s: %s", server.id, e
-                )
-    except Exception as e:
-        db.rollback()
-        logger.warning("background update check task crashed: %s", e)
-    finally:
-        db.close()
+                for uid, email_addr, uname in email_recipients:
+                    try:
+                        if EmailService.is_configured():
+                            await EmailService.send_server_update_available_notification(
+                                email_addr, uname, server_name
+                            )
+                    except Exception as notify_err:  # pragma: no cover - defensiv
+                        logger.warning(
+                            "Server-Update-Email fehlgeschlagen für User %s, Server %s: %s",
+                            uid, server_id, notify_err
+                        )
+        except Exception as e:  # pragma: no cover - defensiv pro Server
+            logger.warning(
+                "Background-Update-Check fehlgeschlagen für Server %s: %s", server_id, e
+            )
 
 
 def _ensure_background_update_check_job() -> None:
@@ -778,6 +902,43 @@ def _ensure_background_update_check_job() -> None:
     )
 
 
+def _load_nodes_for_heartbeat_sync():
+    from models import Node
+
+    db = SessionLocal()
+    try:
+        nodes = db.query(Node).order_by(Node.id.asc()).all()
+        db.expunge_all()
+        return nodes
+    finally:
+        db.close()
+
+
+def _apply_node_heartbeat_outcomes_sync(outcomes: list[tuple]) -> None:
+    from models import Node
+    from services.node_service import apply_agent_metrics, handle_node_probe_failure
+
+    db = SessionLocal()
+    try:
+        nodes_by_id = {n.id: n for n in db.query(Node).all()}
+        for node_id, now_utc, ok, payload in outcomes:
+            node = nodes_by_id.get(node_id)
+            if node is None:
+                continue
+            if ok and isinstance(payload, dict):
+                node.status = "online"
+                node.last_heartbeat = now_utc
+                apply_agent_metrics(node, payload)
+            else:
+                handle_node_probe_failure(db, node, now_utc)
+        db.commit()
+    except Exception as exc:
+        logger.warning("node heartbeat task failed: %s", exc)
+        db.rollback()
+    finally:
+        db.close()
+
+
 async def _node_heartbeat_task() -> None:
     """Probe every registered node /metrics in parallel; set online/offline + capacity.
 
@@ -785,58 +946,47 @@ async def _node_heartbeat_task() -> None:
     Never logs tokens. Fingerprint pinning enforced inside NodeClient.
     """
     import httpx
-    import asyncio
-    from models import Node, Server
     from services.node_client import NodeClient, NodeClientError
-    from services.node_service import apply_agent_metrics
 
-    db = SessionLocal()
     try:
-        nodes = db.query(Node).order_by(Node.id.asc()).all()
-        if not nodes:
-            return
-
-        semaphore = asyncio.Semaphore(50)  # max 50 concurrent requests
-        limits = httpx.Limits(max_connections=100, max_keepalive_connections=20)
-
-        from services.node_service import handle_node_probe_failure
-
-        async def check_node(client: httpx.AsyncClient, node: Node):
-            async with semaphore:
-                now_utc = datetime.now(timezone.utc)
-                try:
-                    # ``from_node`` entschlüsselt das Node-Token synchron gegen
-                    # den DIS-Sidecar. Direkt in der Koroutine ausgeführt hält
-                    # das die Ereignisschleife an, und die fünfzig angeblich
-                    # parallelen Sonden laufen in Wahrheit nacheinander.
-                    node_client = await asyncio.to_thread(
-                        NodeClient.from_node, node, timeout=10.0
-                    )
-                    metrics = await node_client.metrics_async(client=client)
-                    if isinstance(metrics, dict):
-                        node.status = "online"
-                        node.last_heartbeat = now_utc
-                        apply_agent_metrics(node, metrics)
-                    else:
-                        handle_node_probe_failure(db, node, now_utc)
-                except NodeClientError:
-                    handle_node_probe_failure(db, node, now_utc)
-                except Exception:
-                    handle_node_probe_failure(db, node, now_utc)
-                    logger.exception(
-                        "unexpected node heartbeat failure (node_id=%s)", node.id
-                    )
-
-        async with httpx.AsyncClient(limits=limits, timeout=10.0) as client:
-            tasks = [check_node(client, node) for node in nodes]
-            await asyncio.gather(*tasks)
-
-        db.commit()
+        nodes = await asyncio.to_thread(_load_nodes_for_heartbeat_sync)
     except Exception as exc:
         logger.warning("node heartbeat task failed: %s", exc)
-        db.rollback()
-    finally:
-        db.close()
+        return
+    if not nodes:
+        return
+
+    semaphore = asyncio.Semaphore(50)  # max 50 concurrent requests
+    limits = httpx.Limits(max_connections=100, max_keepalive_connections=20)
+
+    async def check_node(client: httpx.AsyncClient, node):
+        async with semaphore:
+            now_utc = datetime.now(timezone.utc)
+            try:
+                # ``from_node`` entschlüsselt das Node-Token synchron gegen
+                # den DIS-Sidecar. Direkt in der Koroutine ausgeführt hält
+                # das die Ereignisschleife an, und die fünfzig angeblich
+                # parallelen Sonden laufen in Wahrheit nacheinander.
+                node_client = await asyncio.to_thread(
+                    NodeClient.from_node, node, timeout=10.0
+                )
+                metrics = await node_client.metrics_async(client=client)
+                if isinstance(metrics, dict):
+                    return (node.id, now_utc, True, metrics)
+                return (node.id, now_utc, False, None)
+            except NodeClientError:
+                return (node.id, now_utc, False, None)
+            except Exception:
+                logger.exception(
+                    "unexpected node heartbeat failure (node_id=%s)", node.id
+                )
+                return (node.id, now_utc, False, None)
+
+    async with httpx.AsyncClient(limits=limits, timeout=10.0) as client:
+        tasks = [check_node(client, node) for node in nodes]
+        outcomes = list(await asyncio.gather(*tasks))
+
+    await asyncio.to_thread(_apply_node_heartbeat_outcomes_sync, outcomes)
 
 
 def _ensure_node_heartbeat_job() -> None:
@@ -903,24 +1053,29 @@ def _ensure_git_update_check_job() -> None:
     )
 
 
-async def _guardian_reconciliation_task() -> None:
-    """Reconcile durable intent, observed state and incidents for every server."""
-    from services.guardian_reconciliation_service import reconcile_guardian_servers
-    from services.firewall_service import reconcile_firewall_rules
+def _reconcile_firewall_rules_sync() -> None:
     from database import SessionLocal
-
-    await reconcile_guardian_servers()
+    from services.firewall_service import reconcile_firewall_rules
 
     db = SessionLocal()
     try:
-        # Der Abgleich startet je Server ``ufw``-Unterprozesse beziehungsweise
-        # HTTPS-Aufrufe zur Node. Beides gehört nicht in die Ereignisschleife,
-        # sonst steht das Panel alle 30 Sekunden.
-        await asyncio.to_thread(reconcile_firewall_rules, db)
-    except Exception as exc:
-        logger.warning("Error in firewall reconciliation task: %s", exc)
+        reconcile_firewall_rules(db)
     finally:
         db.close()
+
+
+async def _guardian_reconciliation_task() -> None:
+    """Reconcile durable intent, observed state and incidents for every server."""
+    from services.guardian_reconciliation_service import reconcile_guardian_servers
+
+    await reconcile_guardian_servers()
+
+    try:
+        # Der Abgleich startet je Server ``ufw``-Unterprozesse beziehungsweise
+        # HTTPS-Aufrufe zur Node und öffnet eigene DB-Sessions im Worker-Thread.
+        await asyncio.to_thread(_reconcile_firewall_rules_sync)
+    except Exception as exc:
+        logger.warning("Error in firewall reconciliation task: %s", exc)
 
 
 def _ensure_guardian_reconciliation_job() -> None:
@@ -973,24 +1128,29 @@ async def _ai_guardian_task() -> None:
     from services.ai_guardian_repair_service import faellige_bearbeiten
     from services.ai_guardian_service import vorfaelle_bearbeiten
 
-    db = SessionLocal()
+    v_db = SessionLocal()
     try:
         try:
-            anzahl = await vorfaelle_bearbeiten(db)
+            anzahl = await vorfaelle_bearbeiten(v_db)
             if anzahl:
                 logger.info("Guardian-KI: %s Vorfall/Vorfaelle uebernommen", anzahl)
         except Exception as exc:
-            db.rollback()
+            v_db.rollback()
             logger.warning("Error in AI guardian task: %s", exc)
+    finally:
+        v_db.close()
+
+    f_db = SessionLocal()
+    try:
         try:
-            begonnen = await faellige_bearbeiten(db)
+            begonnen = await faellige_bearbeiten(f_db)
             if begonnen:
                 logger.info("Guardian-KI: %s Reparaturlauf/-laeufe begonnen", begonnen)
         except Exception as exc:
-            db.rollback()
+            f_db.rollback()
             logger.warning("Error in AI guardian repair task: %s", exc)
     finally:
-        db.close()
+        f_db.close()
 
 
 def _ensure_ai_guardian_job() -> None:
@@ -1015,6 +1175,45 @@ def _ensure_ai_guardian_job() -> None:
     )
 
 
+def _run_sync_ai_tasks_maintenance() -> None:
+    from database import SessionLocal
+    from services import (
+        ai_gedaechtnis_altbestand,
+        ai_gedaechtnis_pflege,
+        ai_gedaechtnis_schreiber,
+        ai_run_service,
+        desktop_job_service,
+    )
+
+    db = SessionLocal()
+    try:
+        try:
+            geweckt = ai_run_service.faellige_wecken(db)
+            if geweckt:
+                logger.info("KI-Worker: %s Lauf/Laeufe geweckt", geweckt)
+        except Exception as exc:
+            db.rollback()
+            logger.warning("Error in AI wake task: %s", exc)
+        try:
+            nachgeholt = ai_run_service.verpuffte_bestaetigungen_wecken(db)
+            if nachgeholt:
+                logger.info(
+                    "KI-Laeufe: %s verpuffte Bestaetigung(en) nachgeholt", nachgeholt
+                )
+        except Exception as exc:
+            db.rollback()
+            logger.warning("Error in AI confirmation catch-up: %s", exc)
+        try:
+            verfallen = desktop_job_service.verfallene_wecken(db)
+            if verfallen:
+                logger.info("Desktop-Auftraege: %s verfallen", verfallen)
+        except Exception as exc:
+            db.rollback()
+            logger.warning("Error in desktop job expiry: %s", exc)
+    finally:
+        db.close()
+
+
 async def _ai_tasks_task() -> None:
     """Sieht nach, ob ein stehender Auftrag der KI faellig geworden ist.
 
@@ -1026,21 +1225,45 @@ async def _ai_tasks_task() -> None:
     Der Takt betraegt 60 Sekunden und ist damit zugleich die Genauigkeit, mit
     der ein Termin eingehalten wird. Feiner waere unehrlich: der Lauf selbst
     dauert laenger als eine Minute.
-
-    **Sieben Handgriffe, einzeln gekapselt** (die Zwei-Block-Form aus
-    `_ai_guardian_task`): faellige Auftraege starten, geparkte Worker wecken
-    (``waiting_wake`` mit verstrichener Frist), Laeufe nachholen, deren
-    Bestaetigung im falschen Moment kam, verfallene Desktop-Auftraege
-    schliessen, offene Meldungen zustellen, wenn das Gespraech Ruhe hat,
-    ruhende Gespraeche fuer das Gedaechtnis nachlesen und alte Erinnerungen
-    in Saetze umschreiben.
-    Scheitert einer, laufen die anderen trotzdem.
     """
     from database import SessionLocal
+    from services import (
+        ai_gedaechtnis_abruf,
+        ai_gedaechtnis_altbestand,
+        ai_gedaechtnis_pflege,
+        ai_gedaechtnis_schreiber,
+        ai_meldestelle,
+    )
     from services.ai_task_service import faellige_aufgaben_bearbeiten
+
+    await asyncio.to_thread(_run_sync_ai_tasks_maintenance)
 
     db = SessionLocal()
     try:
+        # Die drei Gedaechtnis-Starter erzeugen asyncio-Tasks auf dem laufenden
+        # Event-Loop („Nur im Ereignisloop“) und duerfen deshalb nicht im
+        # `to_thread`-Worker laufen.
+        try:
+            begonnen = ai_gedaechtnis_schreiber.faellige_starten(db)
+            if begonnen:
+                logger.info("KI-Gedaechtnis: %s Durchgang/Durchgaenge begonnen", begonnen)
+        except Exception as exc:
+            db.rollback()
+            logger.warning("Error in AI memory writer: %s", exc)
+        try:
+            bereiche = ai_gedaechtnis_altbestand.faellige_starten(db)
+            if bereiche:
+                logger.info("KI-Gedaechtnis: Altbestand in %s Bereich(en) begonnen", len(bereiche))
+        except Exception as exc:
+            db.rollback()
+            logger.warning("Error in AI memory rewrite: %s", exc)
+        try:
+            gepflegt = ai_gedaechtnis_pflege.faellige_starten(db)
+            if gepflegt:
+                logger.info("KI-Gedaechtnis: Pflege in %s Bereich(en) begonnen", len(gepflegt))
+        except Exception as exc:
+            db.rollback()
+            logger.warning("Error in AI memory care: %s", exc)
         try:
             anzahl = await faellige_aufgaben_bearbeiten(db)
             if anzahl:
@@ -1049,105 +1272,28 @@ async def _ai_tasks_task() -> None:
             db.rollback()
             logger.warning("Error in AI tasks scheduler: %s", exc)
         try:
-            from services import ai_run_service
-
-            geweckt = ai_run_service.faellige_wecken(db)
-            if geweckt:
-                logger.info("KI-Worker: %s Lauf/Laeufe geweckt", geweckt)
-        except Exception as exc:
-            db.rollback()
-            logger.warning("Error in AI wake task: %s", exc)
-        try:
-            from services import ai_run_service
-
-            # Bestätigungen, die im falschen Moment kamen. Zwischen der Karte
-            # im Chat und dem Parken des Laufs liegt eine Schlussrunde; wer
-            # dort klickt, dessen Weckruf verpufft (`darf_fortsetzen` sieht
-            # 'running'). Ohne diesen Handgriff parkte der Lauf danach für
-            # immer — dieselbe Nachhut wie `_verpuffte_wecken` bei den
-            # Desktop-Aufträgen.
-            nachgeholt = ai_run_service.verpuffte_bestaetigungen_wecken(db)
-            if nachgeholt:
-                logger.info(
-                    "KI-Laeufe: %s verpuffte Bestaetigung(en) nachgeholt", nachgeholt
-                )
-        except Exception as exc:
-            db.rollback()
-            logger.warning("Error in AI confirmation catch-up: %s", exc)
-        try:
-            from services import desktop_job_service
-
-            # Auftraege an einen Rechner, der nicht geantwortet hat. Ohne
-            # diesen Takt bemerkte den Verfall nur, wer die App **laufen**
-            # hat — ausgerechnet der Fall, in dem der Rechner aus ist, bliebe
-            # unbemerkt, und der Lauf haenge statt zu enden.
-            verfallen = desktop_job_service.verfallene_wecken(db)
-            if verfallen:
-                logger.info("Desktop-Auftraege: %s verfallen", verfallen)
-        except Exception as exc:
-            db.rollback()
-            logger.warning("Error in desktop job expiry: %s", exc)
-        try:
-            from services import ai_meldestelle
-
             geliefert = await ai_meldestelle.faellige_zustellungen(db)
             if geliefert:
                 logger.info("KI-Meldungen: %s Zustellung(en) begonnen", geliefert)
         except Exception as exc:
             db.rollback()
             logger.warning("Error in AI delivery task: %s", exc)
-        try:
-            from services import ai_gedaechtnis_schreiber
-
-            # Gespräche, die seit fünf Minuten ruhen, liest das Gedächtnis
-            # nach. Die Durchgänge laufen nebenher und halten diesen Takt
-            # nicht auf: einer dauert so lange wie ein Modellaufruf.
-            begonnen = ai_gedaechtnis_schreiber.faellige_starten(db)
-            if begonnen:
-                logger.info("KI-Gedaechtnis: %s Durchgang/Durchgaenge begonnen", begonnen)
-        except Exception as exc:
-            db.rollback()
-            logger.warning("Error in AI memory writer: %s", exc)
-        try:
-            from services import ai_gedaechtnis_altbestand
-
-            # Erinnerungen aus der Zeit vor Gedächtnis v2 werden Sätze,
-            # je Takt höchstens zwei Bereiche, ebenfalls nebenher.
-            bereiche = ai_gedaechtnis_altbestand.faellige_starten(db)
-            if bereiche:
-                logger.info("KI-Gedaechtnis: Altbestand in %s Bereich(en) begonnen", len(bereiche))
-        except Exception as exc:
-            db.rollback()
-            logger.warning("Error in AI memory rewrite: %s", exc)
-        try:
-            from services import ai_gedaechtnis_pflege
-
-            # Einmal am Tag: was „im Kopf“ steht, nach Wichtigkeit × Präsenz.
-            # Eine Abfrage über alle Erinnerungen, darum im Thread.
-            gerechnet = await asyncio.to_thread(ai_gedaechtnis_pflege.rang_takt)
-            if gerechnet is not None:
-                logger.info("KI-Gedaechtnis: Kopfrang fuer %s Erinnerung(en) gerechnet", gerechnet)
-            # Nachts je Bereich: Doppel zusammenführen, Abgelaufenes in die
-            # Vergangenheit setzen. Nebenher wie der Schreiber.
-            gepflegt = ai_gedaechtnis_pflege.faellige_starten(db)
-            if gepflegt:
-                logger.info("KI-Gedaechtnis: Pflege in %s Bereich(en) begonnen", len(gepflegt))
-        except Exception as exc:
-            db.rollback()
-            logger.warning("Error in AI memory care: %s", exc)
-        try:
-            from services import ai_gedaechtnis_abruf
-
-            # Vektor und Wortindex für Erinnerungen, die noch keine haben
-            # (Bestand vor Stufe 4, ein Modell, das beim Schreiben fehlte).
-            # Eigene Sitzung in einem Thread: Sidecar und Modell blockieren.
-            nachgezogen = await asyncio.to_thread(ai_gedaechtnis_abruf.nachziehen)
-            if nachgezogen:
-                logger.info("KI-Gedaechtnis: %s Erinnerung(en) fuer den Abruf nachgezogen", nachgezogen)
-        except Exception as exc:
-            logger.warning("Error in AI memory indexing: %s", exc)
     finally:
         db.close()
+
+    try:
+        gerechnet = await asyncio.to_thread(ai_gedaechtnis_pflege.rang_takt)
+        if gerechnet is not None:
+            logger.info("KI-Gedaechtnis: Kopfrang fuer %s Erinnerung(en) gerechnet", gerechnet)
+    except Exception as exc:
+        logger.warning("Error in AI memory rank: %s", exc)
+
+    try:
+        nachgezogen = await asyncio.to_thread(ai_gedaechtnis_abruf.nachziehen)
+        if nachgezogen:
+            logger.info("KI-Gedaechtnis: %s Erinnerung(en) fuer den Abruf nachgezogen", nachgezogen)
+    except Exception as exc:
+        logger.warning("Error in AI memory indexing: %s", exc)
 
 
 def _ensure_ai_tasks_job() -> None:
@@ -1173,36 +1319,51 @@ def _ensure_ai_tasks_job() -> None:
     )
 
 
-async def _hoster_maintenance_task() -> None:
-    """Stellt faellige Hoster-Webhooks zu und beendet abgelaufene Kuendigungen.
-
-    Beides bewusst in einem Lauf und mit eigener Session: der Lauf darf weder
-    eine Request-Session belegen noch den Panelbetrieb blockieren. Fehler werden
-    protokolliert, aber nie weitergereicht — ein defekter Shop darf den
-    Scheduler nicht anhalten.
-    """
+def _run_hoster_maintenance_sync() -> None:
     import logging
 
     from database import SessionLocal
 
+    log = logging.getLogger(__name__)
     db = SessionLocal()
     try:
         from services.hoster_service_lifecycle import purge_terminated_services
         from services.hoster_webhook_service import deliver_pending
-
-        # Beide Schritte sind blockierendes IO: ``deliver_pending`` verschickt
-        # bis zu 25 Webhooks mit synchronem httpx (je 10 s Frist), und
-        # ``purge_terminated_services`` löscht ganze Server samt Verzeichnis.
-        # In der Ereignisschleife würde das jede Anfrage des Panels anhalten.
-        await asyncio.to_thread(deliver_pending, db)
-        await asyncio.to_thread(purge_terminated_services, db)
-    except Exception as exc:
-        db.rollback()
-        logging.getLogger(__name__).warning(
-            "Hoster-Wartungslauf fehlgeschlagen: %s", type(exc).__name__
+        from services.lifecycle_purge_service import (
+            expire_due_prepaid_subscriptions,
+            process_unpaid_deletion_reminders,
+            purge_expired_shop_entitlements,
         )
+
+        for step_name, step_fn in (
+            ("deliver_pending", deliver_pending),
+            ("expire_due_prepaid_subscriptions", expire_due_prepaid_subscriptions),
+            ("purge_terminated_services", purge_terminated_services),
+            ("process_unpaid_deletion_reminders", process_unpaid_deletion_reminders),
+            ("purge_expired_shop_entitlements", purge_expired_shop_entitlements),
+        ):
+            try:
+                step_fn(db)
+            except Exception as exc:
+                db.rollback()
+                log.warning(
+                    "Wartungsschritt %s fehlgeschlagen: %s",
+                    step_name,
+                    type(exc).__name__,
+                )
     finally:
         db.close()
+
+
+async def _hoster_maintenance_task() -> None:
+    """Stellt faellige Hoster-Webhooks zu und beendet abgelaufene Kuendigungen.
+
+    Beides bewusst in einem Lauf und mit eigener Session im Worker-Thread: der
+    Lauf darf weder eine Request-Session belegen noch den Event-Loop blockieren.
+    Fehler werden protokolliert, aber nie weitergereicht — ein defekter Shop
+    darf den Scheduler nicht anhalten.
+    """
+    await asyncio.to_thread(_run_hoster_maintenance_sync)
 
 
 def _ensure_hoster_maintenance_job() -> None:
@@ -1271,7 +1432,8 @@ async def _e2ee_envelope_cleanup_task() -> None:
     from services.chat_media_service import ChatMediaService
     from services.social.messages_service import cleanup_expired
     from services.social_service import SocialService
-    from services import ai_memory_service, vault_blob_service
+    from services.auth_service import AuthService
+    from services import ai_memory_service, login_challenge_service, vault_blob_service, vault_service
     def _worker() -> None:
         db = SessionLocal()
         try:
@@ -1285,8 +1447,13 @@ async def _e2ee_envelope_cleanup_task() -> None:
                 # Abgelaufene Info-Texte; die Anzeige blendet sie ohnehin aus.
                 ("Info", SocialService.cleanup_expired_infos),
                 ("Tresor-Datei", vault_blob_service.aufraeumen),
+                ("Tresor-Rotation", vault_service.bereinige_faellige_rotationen),
                 # Was die KI vergessen hat, bleibt 30 Tage zurueckholbar.
                 ("Vergessene-Erinnerung", ai_memory_service.vergessene_aufraeumen),
+                # Abgelaufene Login- und ZK-Device-Auth-Relais-Sitzungen periodisch raeumen
+                ("Login-Challenges", login_challenge_service.cleanup_expired),
+                # Abgelaufene und >30 Tage widerrufene Refresh-Tokens in Batches abraeumen
+                ("Refresh-Tokens", AuthService.cleanup_expired_refresh_tokens),
             ):
                 try:
                     cleanup(db)
@@ -1317,6 +1484,146 @@ def _ensure_e2ee_envelope_cleanup_job() -> None:
     )
 
 
+async def _singra_dev_idle_task() -> None:
+    """Prüft alle aktiven Singra Dev-Umgebungen und pausiert inaktive (>60 Minuten)."""
+    from services.singra import dev_idle_worker
+
+    def _worker() -> None:
+        db = SessionLocal()
+        try:
+            dev_idle_worker.check_and_pause_idle_dev_environments(db)
+        except Exception:
+            logger.exception("Fehler beim Prüfen inaktiver Singra Dev-Umgebungen")
+            db.rollback()
+        finally:
+            db.close()
+
+    await asyncio.to_thread(_worker)
+
+
+def _ensure_singra_dev_idle_job() -> None:
+    scheduler = get_scheduler()
+    job_id = "global_singra_dev_idle"
+    try:
+        scheduler.remove_job(job_id)
+    except Exception:
+        pass
+    scheduler.add_job(
+        func=_singra_dev_idle_task,
+        trigger=IntervalTrigger(minutes=5),
+        id=job_id,
+        name="Singra Dev-Umgebungen: 60-Minuten Auto-Pause",
+        replace_existing=True,
+        max_instances=1,
+        coalesce=True,
+    )
+
+
+def _run_shop_reconcile_sync() -> None:
+    from database import SessionLocal
+    from sqlalchemy import or_
+    from models import ShopEntitlement, ShopInvoice, ShopOrder, User
+    from services import shop_reconciliation_service
+
+    db = SessionLocal()
+    try:
+        owner = (
+            db.query(User.id)
+            .filter(User.is_owner.is_(True), User.is_active.is_(True))
+            .order_by(User.id.asc())
+            .first()
+        )
+        if owner is None:
+            return
+        has_work = (
+            db.query(ShopOrder.id)
+            .filter(
+                ShopOrder.status == "pending_payment",
+                ShopOrder.payment_provider == "stripe",
+                ShopOrder.payment_reference.like("cs_%"),
+            )
+            .first()
+            is not None
+            or db.query(ShopOrder.id)
+            .filter(
+                ShopOrder.status == "paid",
+                ~db.query(ShopInvoice.id)
+                .filter(
+                    ShopInvoice.order_id == ShopOrder.id,
+                    ShopInvoice.type == "invoice",
+                )
+                .exists(),
+            )
+            .first()
+            is not None
+            or db.query(ShopOrder.id)
+            .filter(
+                ShopOrder.status == "paid",
+                ShopOrder.extend_subscription_id.is_(None),
+                ~db.query(ShopEntitlement.id)
+                .filter(ShopEntitlement.order_id == ShopOrder.id)
+                .exists(),
+            )
+            .first()
+            is not None
+            or db.query(ShopEntitlement.id)
+            .filter(
+                or_(
+                    ShopEntitlement.provisioning_status.is_(None),
+                    ShopEntitlement.provisioning_status != "purged",
+                ),
+                or_(
+                    (ShopEntitlement.status == "active")
+                    & or_(
+                        ShopEntitlement.provisioning_status.is_(None),
+                        ShopEntitlement.provisioning_status.in_(
+                            ("pending", "failed", "suspended", "revoked")
+                        ),
+                    ),
+                    ShopEntitlement.status.in_(("suspended", "revoked"))
+                    & (
+                        ShopEntitlement.provisioning_status.is_(None)
+                        | (ShopEntitlement.provisioning_status != ShopEntitlement.status)
+                    ),
+                ),
+            )
+            .first()
+            is not None
+        )
+        if not has_work:
+            return
+        shop_reconciliation_service.reconcile_shop(
+            db, actor_user_id=int(owner[0]), check_stripe=True, retry_failed_entitlements=True
+        )
+    except Exception as exc:
+        db.rollback()
+        logger.warning("Shop-Reconcile-Job fehlgeschlagen: %s", type(exc).__name__)
+    finally:
+        db.close()
+
+
+async def _shop_reconcile_task() -> None:
+    await asyncio.to_thread(_run_shop_reconcile_sync)
+
+
+def _ensure_shop_reconcile_job() -> None:
+    scheduler = get_scheduler()
+    job_id = "global_shop_reconcile"
+    try:
+        scheduler.remove_job(job_id)
+    except Exception:
+        pass
+    scheduler.add_job(
+        func=_shop_reconcile_task,
+        trigger=IntervalTrigger(seconds=300),
+        id=job_id,
+        name="Shop-Abgleich (offene Sessions und fehlgeschlagene Entitlements)",
+        replace_existing=True,
+        max_instances=1,
+        coalesce=True,
+    )
+
+
 def init_server_schedules(db):
     """Initialize schedules for all servers on startup."""
     from models import Server
@@ -1331,6 +1638,8 @@ def init_server_schedules(db):
     _ensure_hoster_maintenance_job()
     _ensure_calendar_reminder_job()
     _ensure_e2ee_envelope_cleanup_job()
+    _ensure_singra_dev_idle_job()
+    _ensure_shop_reconcile_job()
 
     servers = db.query(Server).all()
     for server in servers:

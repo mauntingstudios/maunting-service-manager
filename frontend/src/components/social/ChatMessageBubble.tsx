@@ -18,33 +18,29 @@
  * eine Geste allein findet niemand — es braucht beide.
  */
 
-import React, { useRef, useState } from 'react'
+import React, { useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import {
   Calendar as CalendarIcon,
-  AlertCircle,
   Check,
-  CheckCheck,
   Clock,
   Download,
   Forward,
   MapPin,
   Mic,
-  MoreHorizontal,
   Pause,
   Pencil,
   Play,
   Plus,
   Reply,
   Sparkles,
-  Star,
   StickyNote,
-  Timer,
   Trash2,
 } from 'lucide-react'
 
-import { Avatar, Button, Kurzinfo } from '@/Singra/UI'
+import { Avatar } from '@/components/app/Avatar'
+import { Button, ChatBubbleSurface, ChatMessageMetaRow, Kurzinfo, NachrichtStatus, RoleBadge } from '@maunting/ui'
 import {
   ChatMediaFile,
   ChatMediaImage,
@@ -69,8 +65,16 @@ import {
   WISCH_SCHWELLE_PX,
 } from '@/lib/gesten'
 import { reaktionsknoepfe, type Reaktionen } from '@/services/reaktionen'
+import { systemSticker } from '@/services/systemStickers'
+import { STICKER_BILD_MAX_ZEICHEN } from '@/services/stickerPacks'
 import { hervorzuhebendeWorte, teileText, type Textstueck } from '@/services/erwaehnungen'
 import type { ChatGroupItem } from '@/api/social'
+import type { Gruppenzustand } from '@/services/gruppenKonfig'
+import {
+  ermittleMitgliedRolle,
+  rollentext,
+  SYSTEM_ROLLEN_IDS,
+} from '@/services/gruppenRollen'
 import type { AugenblickMarke, RettungsMarke } from '@/services/funkenService'
 // Die Stecknadel ist rot, weil eine Stecknadel rot ist — kein Fehler, keine
 // Gefahr. Für so etwas gibt es keinen Status-Token, und genau dafür ist die
@@ -102,7 +106,15 @@ export interface CalendarAttachment {
 export interface StickerAttachment {
   id: string
   label: string
-  svg: string
+  /** Ein gebauter Mixer-Sticker. System- und Foto-Sticker brauchen ihn nicht. */
+  svg?: string
+  /** Ein eingebettetes Bild als `data:image/…` für Foto-Sticker. */
+  bild?: string
+  /**
+   * Ein im Mixer gebauter Sticker. Die Emoji-Folge steht dann nur im `label`
+   * für Zitat und Vorlesen; unter dem Bild würde sie doppelt stehen.
+   */
+  mix?: boolean
 }
 
 export interface StoryReplyAttachment {
@@ -131,6 +143,7 @@ export interface AntwortBezug {
 export interface ChatMessage {
   id: number
   clientUuid?: string
+  keyVersion?: number
   senderId: number
   senderName?: string
   text: string
@@ -243,6 +256,7 @@ export interface BlasenKontext {
   michGemeint?: boolean
   /** Hervorgehoben, weil gerade hierher gesprungen oder gesucht wurde. */
   hervorgehoben?: boolean
+  gruppenzustand?: Gruppenzustand | null
 }
 
 /** Der Auswahlmodus: aus der Kopfzeile wird eine Aktionsleiste. */
@@ -351,6 +365,19 @@ function ChatMessageBubbleContent({
   medienBindung,
 }: ChatMessageBubbleProps) {
   const { t } = useTranslation()
+  // System-Sticker reisen nur mit ihrer Kennung; das Bild kommt aus dem festen
+  // Katalog, nie aus der Nutzlast. Foto-Sticker tragen ihr Bild eingebettet.
+  const sticker = msg.stickerAttachment
+  const systemStickerEintrag = sticker && !sticker.svg && !sticker.bild ? systemSticker(sticker.id) : undefined
+  // Nur Rasterdaten bis zur vereinbarten Grenze. SVG ließe sich als Bild
+  // weiterhin mit fremden Verweisen bestücken; ein Austausch gegen `/api/`
+  // oder eine fremde Adresse wird gar nicht erst geladen.
+  const stickerBild =
+    sticker?.bild &&
+    /^data:image\/(?:png|jpe?g|webp|gif|avif);base64,/i.test(sticker.bild) &&
+    sticker.bild.length <= STICKER_BILD_MAX_ZEICHEN
+      ? sticker.bild
+      : undefined
   const {
     activeGroup,
     activeContact,
@@ -361,7 +388,13 @@ function ChatMessageBubbleContent({
     importedAttachmentIds,
     michGemeint,
     hervorgehoben,
+    gruppenzustand,
   } = kontext
+
+  const senderRolle = useMemo(() => {
+    if (!activeGroup) return null
+    return ermittleMitgliedRolle(activeGroup, msg.senderId, gruppenzustand)
+  }, [activeGroup, msg.senderId, gruppenzustand])
 
   /**
    * Am Telefon aufgeklappt, am Rechner beim Darüberfahren.
@@ -512,17 +545,21 @@ function ChatMessageBubbleContent({
         </div>
       )}
 
-      <div
-        className={`max-w-[85%] md:max-w-[70%] px-3.5 py-2 rounded-2xl text-xs break-words shadow-sm space-y-2 ${
-          msg.isSelf
-            ? 'bg-[#0c2e35] text-[#f0fdfa] rounded-br-xs border border-[#164e5c]/60 shadow-sm'
-            : 'bg-surface-container-high text-on-surface rounded-bl-xs border border-outline-variant/20 shadow-sm'
-        } ${michGemeint ? 'ring-1 ring-primary/70 border-primary/40' : ''}`}
-      >
+      <ChatBubbleSurface isSelf={msg.isSelf} highlighted={michGemeint}>
         {/* Group sender name if in group and not self */}
         {activeGroup && !msg.isSelf && (
-          <div className="text-label-sm font-bold text-tertiary">
-            {msg.senderName || t('messenger.userNumbered', { id: msg.senderId })}
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <span className="text-label-sm font-bold text-tertiary">
+              {msg.senderName || t('messenger.userNumbered', { id: msg.senderId })}
+            </span>
+            {senderRolle && (
+              <RoleBadge
+                name={rollentext(senderRolle.name, SYSTEM_ROLLEN_IDS.has(senderRolle.id), t)}
+                color={senderRolle.color}
+                icon={senderRolle.icon}
+                size="sm"
+              />
+            )}
           </div>
         )}
 
@@ -588,13 +625,43 @@ function ChatMessageBubbleContent({
         )}
 
         {/* Sticker Attachment */}
-        {!msg.isDeleted && msg.stickerAttachment && (
+        {!msg.isDeleted && sticker && (
           <div className="py-1">
             <div
+              role="img"
+              aria-label={sticker.label || t('messenger.stickerImage')}
               className="w-24 h-24 sm:w-28 sm:h-28 drop-shadow-md"
-              dangerouslySetInnerHTML={{ __html: sanitizeSvg(msg.stickerAttachment.svg) }}
-            />
-            <div className="text-label-sm opacity-60 text-center mt-1">{msg.stickerAttachment.label}</div>
+            >
+              {systemStickerEintrag ? (
+                <img
+                  src={systemStickerEintrag.bild}
+                  alt=""
+                  aria-hidden="true"
+                  loading="lazy"
+                  decoding="async"
+                  className="h-full w-full object-contain"
+                />
+              ) : stickerBild ? (
+                <img
+                  src={stickerBild}
+                  alt=""
+                  aria-hidden="true"
+                  className="h-full w-full object-contain"
+                />
+              ) : sticker.svg ? (
+                <div
+                  className="h-full w-full [&>svg]:h-full [&>svg]:w-full"
+                  dangerouslySetInnerHTML={{ __html: sanitizeSvg(sticker.svg) }}
+                />
+              ) : null}
+            </div>
+            {!sticker.mix && !systemStickerEintrag && !stickerBild && sticker.label && (
+              // Der Name steht schon am Bild (`aria-label`); der sichtbare
+              // Text darunter würde sonst ein zweites Mal vorgelesen.
+              <div aria-hidden="true" className="text-label-sm opacity-60 text-center mt-1">
+                {sticker.label}
+              </div>
+            )}
           </div>
         )}
 
@@ -613,7 +680,7 @@ function ChatMessageBubbleContent({
                   onClick={ton.onCycleRate}
                   className={`w-10 h-10 rounded-full font-bold text-xs shadow-sm flex items-center justify-center hover:scale-105 active:scale-95 transition-all ${
                     msg.isSelf
-                      ? 'bg-white text-[#0c2e35] hover:bg-white/90'
+                      ? 'bg-white text-primary hover:bg-white/90 shadow-sm'
                       : 'bg-primary text-on-primary hover:opacity-90'
                   }`}
                   aria-label={t('messenger.playbackSpeed')}
@@ -637,7 +704,7 @@ function ChatMessageBubbleContent({
                     type="button"
                     onClick={ton.onCycleRate}
                     className={`px-1 py-0.5 rounded-full font-bold text-label-sm shadow-sm border border-surface leading-none hover:scale-110 transition-transform ${
-                      msg.isSelf ? 'bg-white text-[#0c2e35]' : 'bg-primary text-on-primary'
+                      msg.isSelf ? 'bg-white text-primary' : 'bg-primary text-on-primary'
                     }`}
                     aria-label={t('messenger.playbackSpeed')}
                   >
@@ -653,7 +720,7 @@ function ChatMessageBubbleContent({
               onClick={() => ton.onTogglePlay(msg.id, msg.audioAttachment!, medienBindung(msg))}
               className={`w-8 h-8 rounded-full shrink-0 shadow-sm flex items-center justify-center transition-all ${
                 msg.isSelf
-                  ? 'bg-white text-[#0c2e35] hover:bg-white/90'
+                  ? 'bg-white text-primary hover:bg-white/90 shadow-sm'
                   : 'bg-primary text-on-primary hover:opacity-90'
               }`}
               aria-label={ton.playingAudioId === msg.id ? 'Pause' : 'Abspielen'}
@@ -995,7 +1062,7 @@ function ChatMessageBubbleContent({
             )
           })()
         )}
-      </div>
+      </ChatBubbleSurface>
 
       {/* Die Reaktionsleiste.
           Sitzt unter der Blase und überlappt sie leicht, damit klar ist, wozu
@@ -1039,109 +1106,61 @@ function ChatMessageBubbleContent({
         </div>
       )}
 
-      <div className="flex items-center justify-end gap-1.5 text-label-sm text-on-surface-variant/60 mt-1 px-1">
-        {msg.istMarkiert && (
-          <Star className="w-3 h-3 text-status-warning fill-status-warning" aria-label={t('messenger.marked')} />
-        )}
-        {msg.verfaelltAm && (
-          <Timer className="w-3 h-3 opacity-70" aria-label={t('messenger.disappears')} />
-        )}
-        {/* Der Weg ins Menü für alles, was mit dieser Nachricht geht.
-            Am Telefon öffnet langes Drücken dasselbe Menü; hier steht der
-            sichtbare Knopf daneben, denn eine Geste allein findet niemand und
-            mit der Maus gibt es keinen Langdruck. */}
-        {darfHandeln && (
-          <div
-            // Wo es kein Hover gibt, heißt unsichtbar auch unantastbar: sonst
-            // läge am Telefon eine unsichtbare Fläche neben der Uhrzeit.
-            className="transition-opacity flex items-center mr-1 opacity-0
-              [@media(hover:none)]:pointer-events-none group-hover:opacity-100 focus-within:opacity-100"
-            // Ein Druck auf die Leiste selbst darf sie nicht schließen, bevor
-            // der Klick angekommen ist.
-            onPointerDown={(e) => e.stopPropagation()}
-          >
-            {/* Kurz wie vorher das title: der lange Name stünde am rechten
-                Rand über den Verlauf hinaus und schöbe eine Bildlaufleiste auf. */}
-            <Kurzinfo text={t('common.more')} lage="oben">
-              <button
-                type="button"
-                onClick={() => aktionen.onMenue(msg)}
-                className="w-8 h-8 rounded-md hover:bg-surface-container-highest text-on-surface-variant hover:text-primary transition-colors flex items-center justify-center"
-                aria-label={t('messenger.messageActions')}
-              >
-                <MoreHorizontal className="w-3.5 h-3.5" />
-              </button>
-            </Kurzinfo>
-          </div>
-        )}
-
-        <span>
-          {safeFormatTime(msg.createdAt, {
-            hour: '2-digit',
-            minute: '2-digit',
-          })}
-        </span>
-        {msg.isSelf &&
-          (msg.status === 'failed' ? (
-            <Kurzinfo text={t('messenger.stateFailedRetry')} seite="ende" lage="oben">
-              {aktionen.onErneutSenden ? (
-                /* Der gemeinsame Knopf trägt das Fingerziel: unter `md` wird er
-                   44 px breit und hoch, statt ein 14-px-Symbol zu treffen. */
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  fingerziel
-                  onClick={() => aktionen.onErneutSenden!(msg)}
-                  aria-label={t('messenger.stateFailedRetry')}
-                  className="text-status-destructive hover:opacity-70"
-                >
-                  <AlertCircle className="w-3.5 h-3.5" aria-hidden="true" />
-                </Button>
-              ) : (
-                <span
-                  role="img"
-                  aria-label={t('messenger.stateFailed')}
-                  className="inline-flex items-center text-status-destructive"
-                >
-                  <AlertCircle className="w-3.5 h-3.5" />
-                </span>
-              )}
-            </Kurzinfo>
-          ) : msg.status === 'queued' ? (
-            <Kurzinfo text={t('messenger.stateQueued')} seite="ende" lage="oben">
-              <span role="img" aria-label={t('messenger.stateQueued')} className="inline-flex items-center">
-                <Clock className="w-3.5 h-3.5 opacity-60 animate-pulse" />
-              </span>
-            </Kurzinfo>
-          ) : activeGroup ? (
-            // Gruppen verschicken keine Quittungen. Ein einzelner Haken hiesse
-            // hier „noch nicht zugestellt“, und das stimmt nicht.
-            null
-          ) : msg.isRead && readReceiptsEnabled ? (
-            <Kurzinfo text={t('messenger.stateRead')} seite="ende" lage="oben">
-              <span role="img" aria-label={t('messenger.stateRead')} className="inline-flex items-center">
-                <CheckCheck className="w-3.5 h-3.5 text-primary" />
-              </span>
-            </Kurzinfo>
-          ) : msg.isDelivered ? (
-            <Kurzinfo text={t('messenger.stateDelivered')} seite="ende" lage="oben">
-              <span role="img" aria-label={t('messenger.stateDelivered')} className="inline-flex items-center">
-                <CheckCheck className="w-3.5 h-3.5 opacity-60" />
-              </span>
-            </Kurzinfo>
-          ) : (
-            <Kurzinfo text={t('messenger.stateUndelivered')} seite="ende" lage="oben">
-              <span
-                role="img"
-                aria-label={t('messenger.stateUndelivered')}
-                className="inline-flex items-center"
-              >
-                <Check className="w-3.5 h-3.5 opacity-60" />
-              </span>
-            </Kurzinfo>
-          ))}
-      </div>
+      <ChatMessageMetaRow
+        align="end"
+        isStarred={Boolean(msg.istMarkiert)}
+        starredLabel={t('messenger.marked')}
+        isEphemeral={Boolean(msg.verfaelltAm)}
+        ephemeralLabel={t('messenger.disappears')}
+        onOpenMenu={darfHandeln ? () => aktionen.onMenue(msg) : undefined}
+        menuLabel={t('messenger.messageActions')}
+        timestamp={safeFormatTime(msg.createdAt, {
+          hour: '2-digit',
+          minute: '2-digit',
+        })}
+        statusSlot={
+          msg.isSelf ? (
+            msg.status === 'failed' ? (
+              <NachrichtStatus
+                status="failed"
+                label={aktionen.onErneutSenden ? t('messenger.stateFailedRetry') : t('messenger.stateFailed')}
+                onErneutSenden={aktionen.onErneutSenden ? () => aktionen.onErneutSenden!(msg) : undefined}
+                erneutSendenLabel={t('messenger.stateFailedRetry')}
+                seite="ende"
+                lage="oben"
+              />
+            ) : msg.status === 'queued' ? (
+              <NachrichtStatus
+                status="queued"
+                label={t('messenger.stateQueued')}
+                seite="ende"
+                lage="oben"
+              />
+            ) : activeGroup ? null : msg.isRead && readReceiptsEnabled ? (
+              <NachrichtStatus
+                status="read"
+                label={t('messenger.stateRead')}
+                seite="ende"
+                lage="oben"
+              />
+            ) : msg.isDelivered ? (
+              <NachrichtStatus
+                status="delivered"
+                label={t('messenger.stateDelivered')}
+                seite="ende"
+                lage="oben"
+              />
+            ) : (
+              <NachrichtStatus
+                status="sent"
+                label={t('messenger.stateUndelivered')}
+                seite="ende"
+                lage="oben"
+              />
+            )
+          ) : undefined
+        }
+      />
     </div>
   )
 }

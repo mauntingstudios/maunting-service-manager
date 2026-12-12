@@ -214,6 +214,7 @@ def capacity_summary(
                 "status": n.status or "unknown",
                 "cpu_model": getattr(n, "cpu_model", None),
                 "cpu_total": n.cpu_total,
+                "cpu_percent": getattr(n, "cpu_percent", None),
                 "ram_total_mb": n.ram_total,
                 "ram_used_mb": n.ram_used,
                 "ram_allocated_mb": ram_booked,
@@ -649,6 +650,30 @@ def update_node(
 
     if body.name is not None:
         node.name = body.name.strip()
+    if "location_label" in body.model_fields_set:
+        node.location_label = body.location_label
+    if "ram_type" in body.model_fields_set:
+        node.ram_type = body.ram_type
+    if "storage_type" in body.model_fields_set:
+        node.storage_type = body.storage_type
+    if "public_ping_url" in body.model_fields_set:
+        node.public_ping_url = body.public_ping_url
+    if "ddos_provider" in body.model_fields_set:
+        node.ddos_provider = body.ddos_provider
+    if "ddos_profile" in body.model_fields_set:
+        node.ddos_profile = body.ddos_profile
+    if "ddos_game_aware" in body.model_fields_set and body.ddos_game_aware is not None:
+        node.ddos_game_aware = bool(body.ddos_game_aware)
+    if "shop_enabled" in body.model_fields_set and body.shop_enabled is not None:
+        node.shop_enabled = bool(body.shop_enabled)
+    if "shop_show_cpu" in body.model_fields_set and body.shop_show_cpu is not None:
+        node.shop_show_cpu = bool(body.shop_show_cpu)
+    if "hardware_tier_label" in body.model_fields_set:
+        node.hardware_tier_label = body.hardware_tier_label
+    if "shop_surcharge_cents" in body.model_fields_set and body.shop_surcharge_cents is not None:
+        node.shop_surcharge_cents = max(0, int(body.shop_surcharge_cents))
+    if "cpu_overcommit_factor" in body.model_fields_set and body.cpu_overcommit_factor is not None:
+        node.cpu_overcommit_factor = round(min(8.0, max(1.0, float(body.cpu_overcommit_factor))), 2)
 
     has_fp_field = "tls_fingerprint" in body.model_fields_set
     new_fp = body.tls_fingerprint if has_fp_field else node.tls_fingerprint

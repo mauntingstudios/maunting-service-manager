@@ -49,7 +49,7 @@ describe('SelfHostingDocs', () => {
   it('tells operators of existing installs how they get the cache rules', () => {
     renderPage()
 
-    expect(screen.getByText(/update\.sh does not rewrite an existing site; it reports one without these rules/i)).toBeInTheDocument()
+    expect(screen.getByText(/update\.sh does not rewrite an existing site; it reports missing cache rules or a missing request_body limit/i)).toBeInTheDocument()
     expect(screen.getByText(/Run install\.sh again in that case: it keeps the existing settings/i)).toBeInTheDocument()
   })
 
@@ -185,6 +185,25 @@ describe('SelfHostingDocs', () => {
     expect(screen.getByText(/The panel backup contains the database, not \/opt\/msm\/vault-blobs/)).toBeInTheDocument()
   })
 
+  it('nennt Ports, Geheimnisse und Release-Inhalt des Docs-Sidecars', async () => {
+    // Ohne diesen Abschnitt wüsste ein Betreiber nicht, warum das
+    // Dokumente-Modul nach dem Release dunkel bleibt — und /internal/*
+    // landete eines Tages aus Versehen hinter Caddy.
+    renderPage()
+
+    expect(document.querySelector('a[href="#docs-sidecar"]')).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Documents module: collab sidecar' })).toBeInTheDocument()
+    expect(screen.getByText(/8100.*\/api\/docs\/collab/)).toBeInTheDocument()
+    expect(screen.getByText(/does not proxy \/internal\/\*/)).toBeInTheDocument()
+    expect(screen.getByText(/MSM_DOCS_SIDECAR_TOKEN, MSM_DOCS_COLLAB_SECRET/)).toBeInTheDocument()
+    expect(screen.getByText(/docs-sidecar\.lock prevents a second instance/)).toBeInTheDocument()
+    expect(screen.getByText(/server\.mjs, package\.json and package-lock\.json/)).toBeInTheDocument()
+
+    await i18n.changeLanguage('de')
+    renderPage()
+    expect(screen.getByRole('heading', { name: 'Dokumente-Modul: Collab-Sidecar' })).toBeInTheDocument()
+  })
+
   it('führt jeden Abschnitt in der Sprungleiste, und jede Marke trifft einen', () => {
     // Die Datenbankverschlüsselung stand bis 27.09.2026 auf der Seite, aber
     // nicht in der Leiste, und war nur durch Scrollen zu finden.
@@ -196,5 +215,48 @@ describe('SelfHostingDocs', () => {
 
     expect(marken.sort()).toEqual(abschnitte.sort())
     for (const id of marken) expect(document.getElementById(id)).toBeInTheDocument()
+  })
+
+  it('dokumentiert Custom-Provider-Schutzgrenzen, lokale Runtimes und Realtime-Ausschluss', async () => {
+    renderPage()
+
+    expect(document.querySelector('a[href="#ai-custom-providers"]')).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Local and self-hosted AI endpoints (custom provider)' })).toBeInTheDocument()
+    expect(screen.getByText(/MSM_AI_CUSTOM_ALLOW_PRIVATE_ENDPOINTS=true/)).toBeInTheDocument()
+    expect(screen.getByText(/MSM_AI_CUSTOM_REQUIRE_HTTPS=true/)).toBeInTheDocument()
+    expect(screen.getByText(/never expose user IP addresses/i)).toBeInTheDocument()
+    expect(screen.getByText(/169\.254\.0\.0\/16/)).toBeInTheDocument()
+    expect(screen.getByText(/Realtime live voice .* intentionally disabled/i)).toBeInTheDocument()
+
+    await i18n.changeLanguage('de')
+    renderPage()
+    expect(screen.getByRole('heading', { name: 'Lokale und eigene KI-Endpunkte (Custom Provider)' })).toBeInTheDocument()
+  })
+
+  it('dokumentiert E-Rechnungs-Toolchain, SHA-256-Pinning und Offline-Fallback', async () => {
+    renderPage()
+
+    expect(document.querySelector('a[href="#einvoice-toolchain"]')).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'E-invoice toolchain (PDF/A-3 and XRechnung)' })).toBeInTheDocument()
+    expect(screen.getByText(/ghostscript, default-jre-headless/i)).toBeInTheDocument()
+    expect(screen.getByText(/never claims PDF\/A-3 compliance/i)).toBeInTheDocument()
+
+    await i18n.changeLanguage('de')
+    renderPage()
+    expect(screen.getByRole('heading', { name: 'E-Rechnungs-Toolchain (PDF/A-3 und XRechnung)' })).toBeInTheDocument()
+  })
+
+  it('dokumentiert nativen Anthropic-Provider, Cache-Routing und 2026-Guardrails', async () => {
+    renderPage()
+
+    expect(document.querySelector('a[href="#ai-anthropic-guardrails"]')).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Anthropic (Claude) & AI guardrails' })).toBeInTheDocument()
+    expect(screen.getByText(/api\.anthropic\.com/)).toBeInTheDocument()
+    expect(screen.getByText(/defer_loading/)).toBeInTheDocument()
+    expect(screen.getByText(/untrusted_data/)).toBeInTheDocument()
+
+    await i18n.changeLanguage('de')
+    renderPage()
+    expect(screen.getByRole('heading', { name: 'Anthropic (Claude) & KI-Schutzmaßnahmen' })).toBeInTheDocument()
   })
 })

@@ -1,23 +1,22 @@
 import { create } from 'zustand'
 import { api, clearCsrfTokenMemory } from '@/api/client'
-import { isNetworkOrOfflineError } from '@/lib/networkErrors'
+import { isNetworkOrOfflineError, istZeitueberschreitung } from '@/lib/networkErrors'
 import { setzeAngemeldetesKonto } from '@/lib/angemeldetesKonto'
+import { still } from '@/lib/still'
 import { gehoertDemKonto, leereOfflineAblage } from '@/lib/offlineAblage'
 import { usePermissionsStore } from '@/stores/permissionsStore'
+import { useRolePreviewStore } from '@/stores/rolePreviewStore'
 import { useNodeStore } from '@/stores/nodeStore'
 import { useToastStore } from '@/stores/toastStore'
 import { useConfirmStore } from '@/stores/confirmStore'
 import { usePromptStore } from '@/stores/promptStore'
 import { clearSqlConsoleHistory } from '@/lib/sqlConsoleStorage'
-import { useVaultStore } from '@/desktop/vault/vaultStore'
-import { clearMemoryKeyStore } from '@/services/e2eeCrypto'
-import { setzeInhaltsSchluessel } from '@/services/lokaleVersiegelung'
-import { clearGeraeteMemory } from '@/services/e2eeGeraet'
-import { clearNotesKeyCache } from '@/services/notesCalendarCrypto'
-import { leereGruppenNamen } from '@/services/gruppenName'
-import { leereGespraeche } from '@/services/gespraechsListe'
-import { leereKlartextSpeicher } from '@/services/klartextSpeicher'
+import { runSessionCleanups } from '@/stores/sessionCleanupRegistry'
 import { kuendige } from '@/services/pushAbo'
+import {
+  hydrateUiPreferencesFromUser,
+  setUiPreferencesUserUpdater,
+} from '@/stores/uiPreferencesSync'
 import type { User } from '@/types'
 
 const CACHED_USER_KEY = 'msm_cached_user'
@@ -44,6 +43,7 @@ function saveCachedUser(user: User | null): void {
   // Liegt noch die Ablage eines anderen Kontos im Browser (Sitzung ohne
   // Abmelden beendet), fällt sie hier, bevor eine Seite daraus liest.
   if (user) gehoertDemKonto()
+  hydrateUiPreferencesFromUser(user)
   try {
     if (user) {
       localStorage.setItem(CACHED_USER_KEY, JSON.stringify(user))
@@ -125,10 +125,11 @@ const initialCachedUser = loadCachedUser()
 // hier. Ohne diese Zeile stünde der Messenger nach einem Neuladen ohne Konto da
 // und fände seinen Geräteschlüssel nicht.
 setzeAngemeldetesKonto(initialCachedUser?.id ?? null)
+hydrateUiPreferencesFromUser(initialCachedUser)
 
 export const useAuthStore = create<AuthState>((set, get) => ({
   user: initialCachedUser,
-  isLoading: true,
+  isLoading: !Boolean(initialCachedUser),
   isAuthenticated: Boolean(initialCachedUser),
 
   setUser: (user) => {
@@ -137,6 +138,10 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   },
 
   finishLogin: async (user) => {
+    const vorherKonto = get().user?.id
+    if (vorherKonto && vorherKonto !== user.id) {
+      runSessionCleanups()
+    }
     saveCachedUser(user)
     set({ user, isAuthenticated: true, isLoading: false })
     void zeitzoneNachziehen(user, get)
@@ -178,34 +183,18 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     // Abmelden. Auf einem geteilten Rechner läge er sonst im Browser des
     // nächsten Benutzers — deshalb fällt er hier zusammen mit dem CSRF-Speicher.
     clearSqlConsoleHistory()
+    useRolePreviewStore.getState().stopPreview()
     usePermissionsStore.getState().reset()
-    // Tresor sperren und alle Klartext-Einträge sowie CryptoKeys aus dem RAM entfernen (SEC-05)
-    useVaultStore.getState().lock()
-    // E2EE In-Memory-Schlüssel aus dem RAM leeren. Der Schlüsselbund in der
-    // IndexedDB bleibt wie bisher liegen — er ist an das Gerät gebunden, nicht
-    // an die Sitzung, und ein erneutes Anmelden soll nicht wieder nach dem
-    // Wiederherstellungsschlüssel fragen.
-    clearMemoryKeyStore()
-    setzeInhaltsSchluessel(null)
+    // Tresor, Docs, E2EE & Messenger-Caches über die Registry leeren, ohne
+    // schwere Feature-Module statisch ins Startbündel zu ziehen (SEC-05).
+    runSessionCleanups()
     void import('@/services/chatKrypto').then((m) => m.leereChatSchluesselCache()).catch(() => {})
     void import('@/services/messengerSocket').then((m) => m.messengerSocket.disconnect()).catch(() => {})
-    clearGeraeteMemory()
-    clearNotesKeyCache()
-    // Die Gruppennamen. Sie liegen versiegelt, aber sie liegen da — und wie
-    // eine Gruppe heisst, sagt ueber ihren Besitzer oft mehr als jede einzelne
-    // Nachricht darin. Der naechste Mensch an diesem Geraet erbt sie nicht.
-    leereGruppenNamen()
-    // Und die Gespraechsliste. Seit Stufe 6b fuehrt sie der Client, weil der
-    // Server nicht mehr wissen soll, wer mit wem schreibt — dann darf sie auch
-    // keinen Abmeldevorgang ueberleben.
-    leereGespraeche()
     // Dasselbe fuer die Push-Adresse. Die Zeilen im Panel raeumt `logout()`
     // weg, solange die Sitzung noch gilt; hier faellt nur der gemerkte Stand,
     // damit der naechste Anmelder nicht auf eine Meldung wartet, die diese
     // Datei fuer laengst abgeschickt haelt.
-    // Entschlüsselte Verläufe, Anhänge und die Suche darüber. Sie lagen bis
-    // 09/2026 nach dem Abmelden bis zum Neuladen des Tabs im Speicher.
-    leereKlartextSpeicher()
+    void kuendige().catch(() => {})
     // Die Knotenliste hält Name, Adresse und Port des Agenten sowie den
     // TLS-Fingerabdruck. Ohne dieses clear() bliebe sie bis zum nächsten
     // Neuladen der Seite im Speicher des Tabs liegen.
@@ -227,7 +216,9 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     //
     // Die Push-Adresse haengt am Konto; mit der Sitzung faellt sie.
     await kuendige()
-    await import('@/desktop/vault/kameraSicherung').then((k) => k.kameraBeimAbmelden()).catch(() => {})
+    if (!(import.meta.env.MODE !== 'test' && typeof __MSM_APP__ === 'string' && __MSM_APP__ === 'web')) {
+      await import('@/desktop/vault/kameraSicherung').then((k) => k.kameraBeimAbmelden()).catch(() => {})
+    }
     // Der Android-Dienst und die lokale Ablage gehören zur Sitzung. Beides
     // vor dem Logout, solange die Sitzung den Kanal noch widerrufen darf.
     await import('@/services/hintergrunddienst').then((m) => m.ausschalten()).catch(() => {})
@@ -251,9 +242,11 @@ export const useAuthStore = create<AuthState>((set, get) => ({
 
   checkAuth: async () => {
     const stand = raeumungen
-    set({ isLoading: true })
+    if (!get().user) {
+      set({ isLoading: true })
+    }
     try {
-      const user = await api<User>('/auth/me')
+      const user = await api<User>('/auth/me', { timeoutMs: 8_000 })
       // Ist die Sitzung während der Abfrage geräumt worden, gehört ihre
       // Antwort nicht mehr in den Speicher — sie beschriebe ihn sonst neu.
       if (stand !== raeumungen) return
@@ -266,14 +259,17 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       // Wurde inzwischen geräumt, ist nichts mehr zu tun: ein zweiter Griff
       // würde nur eine danach begonnene Anmeldung wieder abräumen.
       if (stand !== raeumungen) return
-      if (isNetworkOrOfflineError(err)) {
+      // Ein Timeout ist kein Sitzungsende, sondern ein langsamer Server. Wer
+      // deshalb ausgeloggt wird, verliert bei jedem Hänger seine Anmeldung.
+      const netzOderZeit = isNetworkOrOfflineError(err) || istZeitueberschreitung(err)
+      if (netzOderZeit) {
         const cached = loadCachedUser()
         if (cached) {
           set({ user: cached, isAuthenticated: true, isLoading: false })
         } else {
           set({ isLoading: false })
         }
-        if (typeof window !== 'undefined') {
+        if (typeof window !== 'undefined' && isNetworkOrOfflineError(err)) {
           window.dispatchEvent(new CustomEvent('msm:network-offline'))
         }
         return
@@ -282,3 +278,15 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     }
   },
 }))
+
+setUiPreferencesUserUpdater((prefs) => {
+  const state = useAuthStore.getState()
+  if (!state.user) return
+  const updated = { ...state.user, ui_preferences: prefs }
+  try {
+    localStorage.setItem(CACHED_USER_KEY, JSON.stringify(updated))
+  } catch (err) {
+    still(err, 'authStore:cacheUiPreferences')
+  }
+  useAuthStore.setState({ user: updated })
+})

@@ -44,6 +44,7 @@ except ImportError:  # pragma: no cover - exercised on systems before deps insta
     LogConfig = None  # type: ignore[assignment]
 
 from config import settings
+from security.seccomp import container_security_options
 
 logger = logging.getLogger(__name__)
 
@@ -58,13 +59,54 @@ _SYSTEM_ENV = {
 _LOG_CONFIG = {"max-size": "10m", "max-file": "3"}
 _HARDENING_CAP_DROP = ["ALL"]
 _HARDENING_SECURITY_OPT = ["no-new-privileges"]
+_EPHEMERAL_NETWORK_NAME = "msm-ephemeral-net"
+_EPHEMERAL_ALLOWED_NETWORKS = frozenset({"none", _EPHEMERAL_NETWORK_NAME})
+_EPHEMERAL_ALLOWED_TMPFS = frozenset({"/tmp", "/run", "/var/tmp"})
 
 
 def _container_security_options(allow_unprivileged_user_namespaces: bool) -> list[str]:
-    options = list(_HARDENING_SECURITY_OPT)
-    if allow_unprivileged_user_namespaces:
-        options.append("seccomp=unconfined")
-    return options
+    return container_security_options(
+        allow_unprivileged_user_namespaces=bool(allow_unprivileged_user_namespaces)
+    )
+
+
+def _clamp_cpu_percent(requested: float | None) -> float:
+    default_cpu = float(getattr(settings, "default_container_cpu_percent", 200.0))
+    val = float(requested) if (requested is not None and float(requested) > 0) else default_cpu
+    val = max(10.0, val)
+    cpus = os.cpu_count()
+    if cpus and cpus > 0 and os.name == "posix":
+        val = min(val, max(100.0, float(cpus) * 100.0))
+    return val
+
+
+def _clamp_ram_mb(requested: int | None) -> int:
+    default_ram = int(getattr(settings, "default_container_ram_mb", 2048))
+    val = int(requested) if (requested is not None and int(requested) > 0) else default_ram
+    return max(128, val)
+
+
+def _validated_runtime(runtime: str | None) -> str | None:
+    if not runtime or not str(runtime).strip():
+        return None
+    cleaned = str(runtime).strip()
+    allowed_raw = getattr(settings, "allowed_container_runtimes", "runc,runsc,kata,kata-qemu,kata-fc")
+    allowed = {item.strip() for item in allowed_raw.split(",") if item.strip()}
+    if cleaned not in allowed:
+        raise ValueError(f"Runtime '{cleaned}' ist nicht erlaubt")
+    return cleaned
+
+
+def _default_ulimits() -> list[Any] | None:
+    try:
+        from docker.types import Ulimit
+
+        return [
+            Ulimit(name="nofile", soft=65536, hard=65536),
+            Ulimit(name="core", soft=0, hard=0),
+        ]
+    except Exception:
+        return None
 # Dedicated image for permission repair (runs as root to chown bind mounts).
 #
 # Purpose of repair_bind_mount_permissions():
@@ -262,6 +304,53 @@ def _check_docker(force: bool = False) -> bool:
     return _DOCKER_AVAILABLE
 
 
+def is_docker_available(node: Any | None = None) -> bool:
+    """Prüft, ob Docker auf dem Ziel-Node (oder lokal) verfügbar ist."""
+    if node is not None:
+        try:
+            from services.node_client import NodeClient
+            return NodeClient.from_node(node).ping()
+        except Exception:
+            return False
+    return _check_docker()
+
+
+def resolve_ephemeral_executor(node: Any | None = None) -> tuple[bool, Any | None]:
+    """Liefert (verfuegbar, ziel_node) fuer ephemere Build-/Sandbox-Container.
+
+    Bei einer lokalen Node (`is_local=True`), deren msm-agent nicht erreichbar ist,
+    wird sauber auf das lokale Docker-Socket (`node=None`) zurueckgefallen — analog
+    zu `resolve_sandbox_executor`. Remote-Nodes fallen niemals auf den Panel-Host zurueck.
+    """
+    if node is not None and is_docker_available(node=node):
+        return True, node
+    if (node is None or getattr(node, "is_local", False)) and is_docker_available(node=None):
+        return True, None
+    return False, node
+
+
+def resolve_sandbox_executor(db: Any, *, node_id: int | None = None) -> tuple[bool, Any | None]:
+    """Findet einen erreichbaren Container-Executor (bevorzugt lokalen/Ziel-msm-agent, sonst lokales Docker)."""
+    from models import Node
+
+    candidates: list[Any] = []
+    if node_id:
+        explicit = db.get(Node, int(node_id))
+        if explicit is not None:
+            candidates.append(explicit)
+    local_node = db.query(Node).filter(Node.is_local.is_(True)).order_by(Node.id.asc()).first()
+    if local_node is not None and local_node not in candidates:
+        candidates.append(local_node)
+
+    for candidate in candidates:
+        if is_docker_available(node=candidate):
+            return True, candidate
+
+    if is_docker_available(node=None):
+        return True, None
+    return False, None
+
+
 def _client_or_error() -> tuple[Any | None, dict | None]:
     client, error = _get_client()
     if client is None:
@@ -375,10 +464,52 @@ def ensure_network(name: str, *, internal: bool = False) -> dict:
         return {"ok": False, "error": _safe_error(exc), "stdout": "", "stderr": ""}
 
 
-def _tmpfs_dict(tmpfs_paths: list[str] | None) -> dict[str, str] | None:
+def _tmpfs_dict(tmpfs_paths: list[str] | None, *, allow_exec: bool = False) -> dict[str, str] | None:
     if not tmpfs_paths:
         return None
-    return {path: "rw,size=64m,mode=1777" for path in tmpfs_paths}
+    exec_flag = "exec" if allow_exec else "noexec"
+    return {path: f"rw,{exec_flag},nosuid,nodev,size=128m,mode=1777" for path in tmpfs_paths}
+
+
+def _validate_ephemeral_options(
+    network: str | None,
+    tmpfs_paths: list[str] | None,
+) -> None:
+    """Erzwingt fuer ``run_ephemeral`` dieselben Netzwerk-/tmpfs-Allowlists wie im Agenten."""
+    if network is not None and network not in _EPHEMERAL_ALLOWED_NETWORKS:
+        raise ValueError(f"Netzwerk '{network}' ist fuer ephemere Container nicht erlaubt")
+    if tmpfs_paths:
+        for path in tmpfs_paths:
+            if path not in _EPHEMERAL_ALLOWED_TMPFS:
+                raise ValueError(f"tmpfs-Pfad '{path}' ist fuer ephemere Container nicht erlaubt")
+
+
+def _ensure_ephemeral_network(client: Any) -> str:
+    """Stellt das lokale ``msm-ephemeral-net`` mit ``enable_icc=false`` sicher."""
+    networks = getattr(client, "networks", None)
+    if networks is None:
+        return _EPHEMERAL_NETWORK_NAME
+    try:
+        networks.get(_EPHEMERAL_NETWORK_NAME)
+        return _EPHEMERAL_NETWORK_NAME
+    except NotFound:
+        pass
+    except (DockerException, OSError) as exc:
+        logger.warning("ephemeral network lookup failed: %s", _safe_error(exc))
+        return _EPHEMERAL_NETWORK_NAME
+    create_fn = getattr(networks, "create", None)
+    if callable(create_fn):
+        try:
+            create_fn(
+                _EPHEMERAL_NETWORK_NAME,
+                driver="bridge",
+                internal=False,
+                options={"com.docker.network.bridge.enable_icc": "false"},
+            )
+        except APIError as exc:
+            if "already exists" not in str(exc).lower():
+                raise
+    return _EPHEMERAL_NETWORK_NAME
 
 
 def _split_image_ref(image: str) -> tuple[str, str | None]:
@@ -675,22 +806,13 @@ def update_container_resources(
     update_kwargs: dict[str, Any] = {}
 
     if "cpu_limit_percent" in updates:
-        cpu = updates["cpu_limit_percent"]
-        if cpu is not None and cpu > 0:
-            update_kwargs["nano_cpus"] = int(round(cpu / 100.0, 2) * 1_000_000_000)
-        else:
-            # None = unlimitiert -> NanoCpus 0
-            update_kwargs["nano_cpus"] = 0
+        effective_cpu = _clamp_cpu_percent(updates["cpu_limit_percent"])
+        update_kwargs["nano_cpus"] = int(round(effective_cpu / 100.0, 2) * 1_000_000_000)
 
     if "ram_limit_mb" in updates:
-        ram = updates["ram_limit_mb"]
-        if ram is not None and ram > 0:
-            update_kwargs["mem_limit"] = f"{int(ram)}m"
-            update_kwargs["memswap_limit"] = f"{int(ram)}m"
-        else:
-            # None = unlimitiert -> Memory 0, Swap -1 (beide Limiters geloescht)
-            update_kwargs["mem_limit"] = 0
-            update_kwargs["memswap_limit"] = -1
+        effective_ram = _clamp_ram_mb(updates["ram_limit_mb"])
+        update_kwargs["mem_limit"] = f"{effective_ram}m"
+        update_kwargs["memswap_limit"] = f"{effective_ram}m"
 
     if not update_kwargs:
         return {"ok": True}
@@ -736,6 +858,7 @@ def update_container_resources(
 
 
 def remove(name: str, force: bool = True, *, node: Any | None = None) -> dict:
+    clear_stats_cache(name, node=node)
     if node is not None:
         try:
             from services.node_client import NodeClient, NodeClientError
@@ -760,6 +883,7 @@ def remove(name: str, force: bool = True, *, node: Any | None = None) -> dict:
 
 
 def stop(name: str, timeout: int = 30, *, node: Any | None = None) -> dict:
+    clear_stats_cache(name, node=node)
     if node is not None:
         try:
             from services.node_client import NodeClient
@@ -784,6 +908,7 @@ def stop(name: str, timeout: int = 30, *, node: Any | None = None) -> dict:
 
 
 def start(name: str, *, node: Any | None = None) -> dict:
+    clear_stats_cache(name, node=node)
     if node is not None:
         try:
             from services.node_client import NodeClient
@@ -845,6 +970,9 @@ def run_container(
     tty: bool = False,  # opt-in for interactive auth/setup flows; default off (existing callers unchanged)
     restart_policy_name: str = "no",
     allow_unprivileged_user_namespaces: bool = False,
+    allow_tmpfs_exec: bool = False,
+    pids_limit: int | None = None,
+    runtime: str | None = None,
     node: Any | None = None,
 ) -> dict:
     """Startet einen langlebigen Game-Server-Container.
@@ -886,6 +1014,9 @@ def run_container(
             restart_policy_name=restart_policy_name,
             startup_check_seconds=startup_check_seconds,
             allow_unprivileged_user_namespaces=allow_unprivileged_user_namespaces,
+            allow_tmpfs_exec=allow_tmpfs_exec,
+            pids_limit=pids_limit,
+            runtime=runtime,
         )
 
     client, error = _client_or_error()
@@ -928,18 +1059,28 @@ def run_container(
         "environment": env or None,
         "ports": _ports_dict(ports),
         "volumes": _volumes_dict(volumes),
-        "tmpfs": _tmpfs_dict(tmpfs_paths),
+        "tmpfs": _tmpfs_dict(tmpfs_paths, allow_exec=allow_tmpfs_exec),
         "user": user,
         "working_dir": workdir,
     }
     if network:
         kwargs["network"] = network
+    validated_rt = _validated_runtime(runtime)
+    if validated_rt is not None:
+        kwargs["runtime"] = validated_rt
     networks = [network_name for network_name in (extra_networks or []) if network_name]
-    if cpu_limit_percent is not None and cpu_limit_percent > 0:
-        kwargs["nano_cpus"] = int(round(cpu_limit_percent / 100.0, 2) * 1_000_000_000)
-    if ram_limit_mb is not None and ram_limit_mb > 0:
-        kwargs["mem_limit"] = f"{ram_limit_mb}m"
-        kwargs["memswap_limit"] = f"{ram_limit_mb}m"
+    effective_cpu = _clamp_cpu_percent(cpu_limit_percent)
+    effective_ram = _clamp_ram_mb(ram_limit_mb)
+    default_pids = int(getattr(settings, "default_container_pids_limit", 512))
+    effective_pids = min(max(16, int(pids_limit) if (pids_limit is not None and int(pids_limit) > 0) else default_pids), 2048)
+    kwargs["nano_cpus"] = int(round(effective_cpu / 100.0, 2) * 1_000_000_000)
+    kwargs["mem_limit"] = f"{effective_ram}m"
+    kwargs["memswap_limit"] = f"{effective_ram}m"
+    kwargs["oom_score_adj"] = 500
+    kwargs["pids_limit"] = effective_pids
+    ulimits = _default_ulimits()
+    if ulimits is not None:
+        kwargs["ulimits"] = ulimits
 
     kwargs = {key: value for key, value in kwargs.items() if value is not None}
     try:
@@ -992,6 +1133,13 @@ def run_ephemeral(
     cap_adds: list[str] | None = None,
     timeout: int = 1800,
     log_callback: Any | None = None,
+    read_only_rootfs: bool = False,
+    tmpfs_paths: list[str] | None = None,
+    runtime: str | None = None,
+    network: str | None = None,
+    nano_cpus: int | None = None,
+    mem_limit: str | None = None,
+    pids_limit: int | None = None,
     node: Any | None = None,
 ) -> dict:
     """Fuehrt einen einmaligen Containerlauf aus und entfernt den Container danach.
@@ -1001,6 +1149,8 @@ def run_ephemeral(
     weitergeleitet. So sieht der User den Fortschritt live statt erst am Ende.
     Sicherheit: callback bekommt nur fertig dekodierte Zeilen, keine rohen bytes.
     """
+    _validate_ephemeral_options(network, tmpfs_paths)
+    validated_rt = _validated_runtime(runtime)
 
     if node is not None:
         from services.node_client import NodeClient, NodeClientError
@@ -1015,6 +1165,13 @@ def run_ephemeral(
             "entrypoint": entrypoint,
             "cap_add": cap_adds,
             "timeout": timeout,
+            "nano_cpus": nano_cpus,
+            "mem_limit": mem_limit,
+            "pids_limit": pids_limit,
+            "network": network,
+            "read_only_rootfs": read_only_rootfs,
+            "tmpfs_paths": tmpfs_paths,
+            "runtime": runtime,
         }
         try:
             result = NodeClient.from_node(node, timeout=float(timeout)).run_ephemeral_container(
@@ -1024,6 +1181,7 @@ def run_ephemeral(
             if log_callback is not None and combined:
                 for line in combined.splitlines(keepends=True):
                     log_callback(line)
+                return {**result, "stdout": "", "stderr": ""}
             return result
         except NodeClientError as exc:
             return {"ok": False, "error": exc.message[:500], "stdout": "", "stderr": ""}
@@ -1031,25 +1189,48 @@ def run_ephemeral(
     client, error = _client_or_error()
     if error:
         return error
+    eff_nano_cpus = int(nano_cpus) if nano_cpus and int(nano_cpus) > 0 else 2_000_000_000
+    eff_mem_limit = str(mem_limit) if mem_limit else "4096m"
+    eff_pids = min(max(16, int(pids_limit) if (pids_limit is not None and int(pids_limit) > 0) else 256), 2048)
     kwargs: dict[str, Any] = {
         "image": image,
         "command": command,
         "detach": True,
         "environment": env or None,
         "volumes": _volumes_dict(volumes),
+        "tmpfs": _tmpfs_dict(tmpfs_paths, allow_exec=False),
         "user": user,
         "working_dir": workdir,
         "entrypoint": entrypoint,
+        "privileged": False,
+        "read_only": bool(read_only_rootfs),
         "cap_drop": _HARDENING_CAP_DROP,
         "cap_add": cap_adds or None,
-        "security_opt": _HARDENING_SECURITY_OPT,
+        "security_opt": _container_security_options(False),
+        "pids_limit": eff_pids,
+        "nano_cpus": eff_nano_cpus,
+        "mem_limit": eff_mem_limit,
+        "memswap_limit": eff_mem_limit,
+        "oom_score_adj": 500,
     }
+    if network == "none":
+        kwargs["network_mode"] = "none"
+    elif network:
+        kwargs["network"] = network
+    if validated_rt is not None:
+        kwargs["runtime"] = validated_rt
+    ulimits = _default_ulimits()
+    if ulimits is not None:
+        kwargs["ulimits"] = ulimits
     kwargs = {key: value for key, value in kwargs.items() if value is not None}
     container = None
     try:
+        if network == _EPHEMERAL_NETWORK_NAME:
+            _ensure_ephemeral_network(client)
         _ensure_image_available(client, image)
         container = client.containers.run(**kwargs)
 
+        log_thread: threading.Thread | None = None
         if log_callback is not None:
             # Live-Streaming: Logs zeilenweise in separatem Daemon-Thread lesen,
             # damit container.wait(timeout=...) auf dem Haupt-Thread blockieren kann.
@@ -1067,6 +1248,8 @@ def run_ephemeral(
             log_thread.start()
 
         wait_result = container.wait(timeout=timeout)
+        if log_thread is not None:
+            log_thread.join(timeout=2.0)
         if log_callback is None:
             # Kein Streaming — Output am Ende sammeln (alter Pfad)
             stdout = _decode(container.logs(stdout=True, stderr=False))
@@ -1128,6 +1311,9 @@ def _run_container_via_node(
     restart_policy_name: str,
     startup_check_seconds: float,
     allow_unprivileged_user_namespaces: bool,
+    allow_tmpfs_exec: bool = False,
+    pids_limit: int | None = None,
+    runtime: str | None = None,
 ) -> dict:
     """Map local PortPublish/VolumeBind to agent create payload."""
     from services.node_client import NodeClient, NodeClientError
@@ -1167,6 +1353,9 @@ def _run_container_via_node(
         "restart_policy_name": restart_policy_name,
         "startup_check_seconds": startup_check_seconds,
         "allow_unprivileged_user_namespaces": allow_unprivileged_user_namespaces,
+        "allow_tmpfs_exec": allow_tmpfs_exec,
+        "pids_limit": pids_limit,
+        "runtime": runtime,
     }
     body = {k: v for k, v in body.items() if v is not None}
     try:
@@ -1175,7 +1364,7 @@ def _run_container_via_node(
         return {"ok": True, "stdout": f"{cid}\n" if cid else "", "stderr": ""}
     except NodeClientError as exc:
         logger.warning("node create_container failed")
-        return {"ok": False, "error": exc.message[:500], "stdout": "", "stderr": ""}
+        return {"ok": False, "error": exc.message[:1500], "stdout": "", "stderr": ""}
     except Exception as exc:
         logger.warning("node create_container failed")
         return {"ok": False, "error": "Agent-Container-Start fehlgeschlagen", "stdout": "", "stderr": ""}
@@ -1222,7 +1411,61 @@ def inspect_state(name: str, *, node: Any | None = None) -> dict | None:
         return None
 
 
-def stats(name: str, *, node: Any | None = None) -> dict | None:
+_STATS_CACHE_TTL_S = 4.0
+_stats_cache_lock = threading.Lock()
+_stats_cache: dict[tuple[int | None, str], tuple[float, dict | None]] = {}
+_stats_prev_cpu: dict[tuple[int | None, str], tuple[int, int]] = {}
+_stats_flight_locks: dict[tuple[int | None, str], threading.Lock] = {}
+
+
+def _stats_cache_key(name: str, node: Any | None = None) -> tuple[int | None, str]:
+    return (getattr(node, "id", None) if node is not None else None, name)
+
+
+def clear_stats_cache(name: str | None = None, *, node: Any | None = None) -> None:
+    """Leert gecachte Container-Statistiken und CPU-Vorwerte (komplett oder je Container)."""
+    with _stats_cache_lock:
+        if name is None:
+            _stats_cache.clear()
+            _stats_prev_cpu.clear()
+            return
+        if node is not None:
+            key = _stats_cache_key(name, node)
+            _stats_cache.pop(key, None)
+            _stats_prev_cpu.pop(key, None)
+            return
+        for key in [k for k in _stats_cache if k[1] == name]:
+            _stats_cache.pop(key, None)
+        for key in [k for k in _stats_prev_cpu if k[1] == name]:
+            _stats_prev_cpu.pop(key, None)
+
+
+def _cpu_percent_from_sample(
+    raw: dict,
+    prev_sample: tuple[int, int] | None,
+) -> tuple[float | None, tuple[int, int] | None]:
+    cpu_stats = raw.get("cpu_stats") or {}
+    total_usage = (cpu_stats.get("cpu_usage") or {}).get("total_usage")
+    system_cpu_usage = cpu_stats.get("system_cpu_usage")
+    online_cpus = (
+        cpu_stats.get("online_cpus")
+        or len((cpu_stats.get("cpu_usage") or {}).get("percpu_usage") or [])
+        or 1
+    )
+    next_sample: tuple[int, int] | None = None
+    if isinstance(total_usage, (int, float)) and isinstance(system_cpu_usage, (int, float)):
+        next_sample = (int(total_usage), int(system_cpu_usage))
+
+    if prev_sample is not None and next_sample is not None:
+        cpu_delta = next_sample[0] - prev_sample[0]
+        system_delta = next_sample[1] - prev_sample[1]
+        if system_delta > 0 and cpu_delta >= 0:
+            return round((cpu_delta / system_delta) * online_cpus * 100.0, 2), next_sample
+
+    return _cpu_percent(raw), next_sample
+
+
+def _fetch_container_stats_uncached(name: str, *, node: Any | None, key: tuple[int | None, str]) -> dict | None:
     if node is not None:
         try:
             from services.node_client import NodeClient
@@ -1239,19 +1482,53 @@ def stats(name: str, *, node: Any | None = None) -> dict | None:
             return None
     container = _container(name)
     if container is None or getattr(container, "status", None) != "running":
+        with _stats_cache_lock:
+            _stats_prev_cpu.pop(key, None)
         return None
+    with _stats_cache_lock:
+        prev_sample = _stats_prev_cpu.get(key)
     try:
-        raw = container.stats(stream=False)
+        if prev_sample is not None:
+            try:
+                raw = container.stats(stream=False, one_shot=True)
+            except TypeError:
+                raw = container.stats(stream=False)
+        else:
+            raw = container.stats(stream=False)
     except (DockerException, OSError):
         logger.warning("docker stats failed")
         return None
-    cpu_percent = _cpu_percent(raw)
+    cpu_percent, next_sample = _cpu_percent_from_sample(raw, prev_sample)
+    if next_sample is not None:
+        with _stats_cache_lock:
+            _stats_prev_cpu[key] = next_sample
     ram_mb = None
     try:
         ram_mb = int(raw.get("memory_stats", {}).get("usage", 0)) // (1024 * 1024)
     except (TypeError, ValueError):
         ram_mb = None
     return {"cpu_percent": cpu_percent, "ram_mb": ram_mb}
+
+
+def stats(name: str, *, node: Any | None = None) -> dict | None:
+    key = _stats_cache_key(name, node)
+    now = time.monotonic()
+    with _stats_cache_lock:
+        cached = _stats_cache.get(key)
+        if cached is not None and cached[0] > now:
+            return dict(cached[1]) if cached[1] is not None else None
+        flight_lock = _stats_flight_locks.setdefault(key, threading.Lock())
+
+    with flight_lock:
+        now = time.monotonic()
+        with _stats_cache_lock:
+            cached = _stats_cache.get(key)
+            if cached is not None and cached[0] > now:
+                return dict(cached[1]) if cached[1] is not None else None
+        fresh = _fetch_container_stats_uncached(name, node=node, key=key)
+        with _stats_cache_lock:
+            _stats_cache[key] = (time.monotonic() + _STATS_CACHE_TTL_S, dict(fresh) if fresh is not None else None)
+        return fresh
 
 
 def _cpu_percent(raw: dict) -> float | None:
@@ -1267,7 +1544,10 @@ def _cpu_percent(raw: dict) -> float | None:
 
 
 def logs(name: str, lines: int = 200, *, node: Any | None = None) -> str:
-    if node is not None and not getattr(node, "is_local", True):
+    if node is not None and (
+        not getattr(node, "is_local", True)
+        or bool(getattr(settings, "local_agent_required", False))
+    ):
         try:
             from services.node_client import NodeClient
 
@@ -1469,13 +1749,17 @@ async def stream_logs(name: str, tail: int = 200, *, node: Any | None = None) ->
 
 
 def disk_usage_mb(path: str, *, node=None, server_id: int | str | None = None) -> int | None:
-    if node is not None and not getattr(node, "is_local", True):
+    from services.node_capacity import agent_server_key, should_delegate_node_fs_to_agent
+
+    if should_delegate_node_fs_to_agent(node):
         if server_id is None:
             return None
         try:
             from services.node_client import NodeClient
 
-            data = NodeClient.from_node(node).files_disk_info(server_id)
+            data = NodeClient.from_node(node).files_disk_info(
+                agent_server_key(server_id, path)
+            )
             return int(data["used_bytes"]) // (1024 * 1024)
         except Exception:
             return None
@@ -1530,6 +1814,8 @@ def repair_bind_mount_permissions(
     container_path: str = PERMISSION_REPAIR_CONTAINER_DIR,
     owner_uid_gid: tuple[int, int] | None = None,
     timeout: int = 600,
+    node: Any | None = None,
+    server_id: int | str | None = None,
 ) -> dict:
     """Normalisiert Owner/Rechte eines Server-Bind-Mounts im Container-Kontext.
 
@@ -1540,65 +1826,66 @@ def repair_bind_mount_permissions(
       Serververzeichnisses; ``setgid`` sorgt dafuer, dass neue Dateien sie
       erben.
     - Symlinks werden nicht verfolgt; nur der Link selbst wird gechowned.
-
-    **Hier stand einmal ``chmod a+rwX``**, und das ``a`` war das Problem: es
-    umfasst „andere“, machte also jede Serverdatei fuer jeden Prozess auf dem
-    Host beschreibbar. Das war der schnelle Weg dahin, dass Panel (uid 994)
-    und Spielprozess (gemappte uid aus /etc/subuid) dieselben Dateien
-    anfassen koennen — er oeffnete aber weiter als noetig, und er machte jedes
-    Aufraeumen wieder zunichte, sobald er einmal ansprang.
-
-    Der Weg dorthin fuehrt jetzt ueber die Gruppe des Serververzeichnisses:
-    ``scripts/fix-server-permissions.sh`` legt sie an und macht ``msm`` zum
-    Mitglied. Diese Funktion uebernimmt sie fuer alles darunter und setzt
-    ``g+s`` auf Verzeichnisse — damit erbt auch jede Datei, die der
-    Spielprozess spaeter selbst schreibt, dieselbe Gruppe. „Andere“ bleiben
-    aussen vor.
-
-    Der Zugriffsschutz haengt ohnehin eine Ebene hoeher: ``/opt/msm`` darf nur
-    ``msm`` betreten, und wer im Panel an die Dateien kommt, entscheidet
-    ``server.files.read``/``.write``.
+    - Bei Agent-delegierten Nodes erfolgt die Reparatur auf dem Ziel-Node.
     """
+    from services.node_capacity import agent_server_key, should_delegate_node_fs_to_agent
+
+    if should_delegate_node_fs_to_agent(node):
+        from services.node_client import NodeClient
+
+        resolved_key = agent_server_key(server_id or "", host_path)
+        return NodeClient.from_node(node).files_repair_permissions(
+            resolved_key, owner_uid_gid=owner_uid_gid
+        )
+
     base = os.path.realpath(host_path)
     if not os.path.isdir(base):
         return {"ok": False, "error": "Server-Verzeichnis existiert nicht", "stdout": "", "stderr": ""}
 
-    # Die Gruppe, die Panel und Spielprozess teilen: die des Serververzeichnisses.
-    # Sie steht schon dran, wenn `fix-server-permissions.sh` gelaufen ist; sonst
-    # ist es die Gruppe dessen, der das Verzeichnis angelegt hat, und dann ist
-    # das Ergebnis dasselbe wie zuvor — nur ohne Weltrechte.
     try:
         geteilte_gid = os.stat(base).st_gid
     except OSError:
         geteilte_gid = None
 
-    target = shlex.quote(container_path.rstrip("/") or PERMISSION_REPAIR_CONTAINER_DIR)
+    raw_target = container_path.rstrip("/") or PERMISSION_REPAIR_CONTAINER_DIR
+    target = shlex.quote(raw_target)
+    prune_expr = (
+        f"\\( -path {shlex.quote(raw_target + '/pgdata')} "
+        f"-o -path {shlex.quote(raw_target + '/tls')} "
+        f"-o -path {shlex.quote(raw_target + '/lost+found')} \\) -prune -o"
+    )
+    has_protected = any(os.path.exists(os.path.join(base, d)) for d in ("pgdata", "tls", "lost+found"))
     # Kein set -e: einzelne chmod/chown-Fehler (z. B. root-owned Dateien unter
     # Rootless Docker) duerfen den gesamten Start nicht abbrechen.
     script_parts = []
     if geteilte_gid is not None:
         # Gruppe **vor** den Rechten: sonst traegt eine Datei kurz g+rw fuer
         # eine Gruppe, der sie gleich nicht mehr gehoert.
-        script_parts.append(
-            f"chgrp -R {int(geteilte_gid)} {target} 2>/dev/null || true"
-        )
+        if has_protected:
+            script_parts.append(
+                f"find {target} {prune_expr} -exec chgrp {int(geteilte_gid)} {{}} + 2>/dev/null || true"
+            )
+        else:
+            script_parts.append(
+                f"chgrp -R {int(geteilte_gid)} {target} 2>/dev/null || true"
+            )
     script_parts.extend([
         # `g+s` auf Verzeichnissen ist der Teil, der das Ergebnis **haelt**:
         # ohne ihn traegt jede neu angelegte Datei wieder die Gruppe ihres
         # Erzeugers, und in ein paar Tagen passt nichts mehr zusammen.
-        f"find {target} -xdev -type d -exec chmod u+rwx,g+rwxs,o-rwx {{}} + 2>/dev/null || true",
-        f"find {target} -xdev -type f -exec chmod u+rw,g+rw,o-rwx {{}} + 2>/dev/null || true",
+        f"find {target} {prune_expr} -xdev -type d -exec chmod u+rwx,g+rwxs,o-rwx {{}} + 2>/dev/null || true",
+        f"find {target} {prune_expr} -xdev -type f -exec chmod u-s,g-s,u+rw,g+rw,o-rwx {{}} + 2>/dev/null || true",
         # Ausfuehrbare Dateien behalten ihr x fuer die Gruppe — Spielserver
         # starten sonst nicht, weil ihre Startskripte nicht mehr laufen.
-        f"find {target} -xdev -type f -perm -u+x -exec chmod g+x {{}} + 2>/dev/null || true",
+        f"find {target} {prune_expr} -xdev -type f -perm -u+x -exec chmod g+x {{}} + 2>/dev/null || true",
     ])
     if owner_uid_gid is not None:
         uid, gid = owner_uid_gid
         owner = f"{int(uid)}:{int(gid)}"
         script_parts.extend([
-            f"find {target} -xdev -type d -exec chown {owner} {{}} + 2>/dev/null || true",
-            f"find {target} -xdev -type f -exec chown {owner} {{}} + 2>/dev/null || true",
-            f"find {target} -xdev -type l -exec chown -h {owner} {{}} + 2>/dev/null || true",
+            f"find {target} {prune_expr} -xdev -type d -exec chown {owner} {{}} + 2>/dev/null || true",
+            f"find {target} {prune_expr} -xdev -type f -exec chown {owner} {{}} + 2>/dev/null || true",
+            f"find {target} {prune_expr} -xdev -type l -exec chown -h {owner} {{}} + 2>/dev/null || true",
         ])
     script = "; ".join(script_parts) + "; exit 0"
     return run_ephemeral(

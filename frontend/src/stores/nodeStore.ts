@@ -22,6 +22,13 @@ interface NodeState {
     host: string
     auth_token: string
     tls_fingerprint?: string
+    location_label?: string | null
+    ram_type?: string | null
+    storage_type?: string | null
+    public_ping_url?: string | null
+    ddos_provider?: string | null
+    ddos_profile?: string | null
+    ddos_game_aware?: boolean
   }) => Promise<Node>
   updateNode: (
     id: number,
@@ -30,6 +37,18 @@ interface NodeState {
       host?: string
       auth_token?: string
       tls_fingerprint?: string
+      location_label?: string | null
+      ram_type?: string | null
+      storage_type?: string | null
+      public_ping_url?: string | null
+      ddos_provider?: string | null
+      ddos_profile?: string | null
+      ddos_game_aware?: boolean
+      shop_enabled?: boolean
+      shop_show_cpu?: boolean
+      hardware_tier_label?: string | null
+      shop_surcharge_cents?: number
+      cpu_overcommit_factor?: number
     },
   ) => Promise<Node>
   deleteNode: (id: number) => Promise<void>

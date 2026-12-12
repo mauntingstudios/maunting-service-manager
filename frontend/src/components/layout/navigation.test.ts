@@ -114,7 +114,7 @@ describe('buildNavigation', () => {
     ).toBe(false)
   })
 
-  it('hides calendar from sidebar when calendarEnabled is false', () => {
+  it('zeigt Teams dem, der Teams gruenden darf oder eine Einladung hat', () => {
     const access = {
       owner: false,
       canManageUsers: false,
@@ -126,10 +126,81 @@ describe('buildNavigation', () => {
       canViewNodes: false,
       canUseAi: false,
       canUseSkills: false,
+      canCreateTeams: true,
+    }
+    expect(buildNavigation(labels, access).some((item) => item.to === '/teams')).toBe(true)
+    expect(
+      buildNavigation(labels, { ...access, canCreateTeams: false, teamInvitationCount: 1 }).some(
+        (item) => item.to === '/teams',
+      ),
+    ).toBe(true)
+    expect(
+      buildNavigation(labels, { ...access, canCreateTeams: false, teamInvitationCount: 0 }).some(
+        (item) => item.to === '/teams',
+      ),
+    ).toBe(false)
+  })
+
+  it('hides calendar from navigation when calendarEnabled is false', () => {
+    const access = {
+      owner: false,
+      canManageUsers: false,
+      canManageRoles: false,
+      canViewAudit: false,
+      canViewSettings: false,
+      canManagePanelBackups: false,
+      canReadPanelDatabase: false,
+      canViewNodes: false,
+      canUseAi: false,
+      canUseSkills: false,
+      canUseCalendar: true,
     }
     expect(buildNavigation(labels, access).some((item) => item.to === '/calendar')).toBe(true)
     expect(buildNavigation(labels, { ...access, calendarEnabled: true }).some((item) => item.to === '/calendar')).toBe(true)
     expect(buildNavigation(labels, { ...access, calendarEnabled: false }).some((item) => item.to === '/calendar')).toBe(false)
+    expect(buildNavigation(labels, { ...access, canUseCalendar: false }).some((item) => item.to === '/calendar')).toBe(false)
+  })
+
+  it('blendet Kalender, Notizen, Messenger, Docs und Teams fuer unberechtigte Kunden konsequent aus', () => {
+    const customer = buildNavigation(labels, {
+      owner: false,
+      canManageUsers: false,
+      canManageRoles: false,
+      canViewAudit: false,
+      canViewSettings: false,
+      canManagePanelBackups: false,
+      canReadPanelDatabase: false,
+      canViewNodes: false,
+      canUseAi: true,
+      canUseSkills: false,
+      calendarEnabled: true,
+      notesEnabled: true,
+      socialEnabled: true,
+      docsEnabled: true,
+    })
+    const routes = customer.map((item) => item.to)
+    expect(routes).toEqual(['/', '/ai', '/servers'])
+
+    const withMemberships = buildNavigation(labels, {
+      owner: false,
+      canManageUsers: false,
+      canManageRoles: false,
+      canViewAudit: false,
+      canViewSettings: false,
+      canManagePanelBackups: false,
+      canReadPanelDatabase: false,
+      canViewNodes: false,
+      canUseAi: false,
+      canUseSkills: false,
+      hasTeamMembership: true,
+      canUseNotes: true,
+      canUseMessenger: true,
+      canViewOperatorDocs: true,
+    }).map((item) => item.to)
+    expect(withMemberships).toContain('/teams')
+    expect(withMemberships).toContain('/notes')
+    expect(withMemberships).toContain('/chat')
+    expect(withMemberships).toContain('/docs')
   })
 
   it('zeigt offline nur Dashboard, Kalender und Notizen', () => {
@@ -218,7 +289,28 @@ describe('buildNavigation', () => {
     expect(routes).toContain('/docs')
   })
 
-  it('zeigt Social & Hub nicht mehr, sondern den neuen Chat in der primären Sidebar-Navigation', () => {
+  it('stellt häufige Ziele nach vorn: Messenger nach Dashboard, KI-Chat an den Gruppenanfang', () => {
+    const items = buildNavigation(labels, {
+      owner: true,
+      canManageUsers: true,
+      canManageRoles: true,
+      canViewAudit: true,
+      canViewSettings: true,
+      canManagePanelBackups: true,
+      canReadPanelDatabase: true,
+      canViewNodes: true,
+      canUseAi: true,
+      canUseSkills: true,
+      socialEnabled: true,
+    })
+    const routen = items.map((i) => i.to)
+    // Gleiche Gruppen wie bisher, nur näher am Anfang.
+    expect(routen.slice(0, 5)).toEqual(['/', '/chat', '/calendar', '/notes', '/dokumente'])
+    const infra = items.filter((i) => i.group === 'Infrastructure').map((i) => i.to)
+    expect(infra[0]).toBe('/ai')
+  })
+
+  it('zeigt Social & Hub nicht mehr, sondern den neuen Chat in der primären Navigation', () => {
     const access = {
       owner: true,
       canManageUsers: true,
@@ -233,7 +325,7 @@ describe('buildNavigation', () => {
       socialEnabled: true,
     }
     const items = buildNavigation(labels, access)
-    // Social Hub ist aus der Haupt-Sidebar entfernt und in Profil/Dock verlegt
+    // Social Hub ist aus der Haupt-Navigation entfernt und in Profil/Dock verlegt
     expect(items.some((i) => i.to === '/social')).toBe(false)
     // /chat ersetzt die alte Route in der Navigation
     expect(items.some((i) => i.to === '/chat')).toBe(true)

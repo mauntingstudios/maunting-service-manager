@@ -56,7 +56,15 @@ from sqlalchemy.orm import Session, defer
 from database import SessionLocal
 from models import AiConversation, AiMemoryEntry, AiMessage, AiProvider, AiRun, Server, Team, User
 from models.dis_text import vorab_entschluesselt
-from services import ai_lage, ai_limit_service, ai_memory_service, ai_reasoning, permission_service
+from services import (
+    ai_lage,
+    ai_limit_service,
+    ai_memory_service,
+    ai_provider_service,
+    ai_reasoning,
+    permission_service,
+)
+from services.ai_provider_errors import AiProviderConfigurationError
 from services.ai_provider_service import (
     anbieter_ohne_auswahl,
     fuer_chat,
@@ -278,6 +286,9 @@ class Auftrag:
     server_hinweise: frozenset[int] = frozenset()
     gesprochen: bool = False
     quelle_ref: str | None = None
+    #: Dokument-Lauf: ausschliesslich dieses Team, keine persoenlichen oder
+    #: serverbezogenen Bereiche. ``None`` heisst: normales Gespraech.
+    nur_team_id: int | None = None
 
 
 @dataclass
@@ -430,7 +441,7 @@ def vormerken(db: Session, conversation_id: str, *, jetzt: datetime | None = Non
     """
     jetzt = jetzt or _jetzt()
     gespraech = db.get(AiConversation, conversation_id)
-    if gespraech is None or gespraech.kind != "primary":
+    if gespraech is None or gespraech.kind not in ("primary", "docs"):
         return False
     bisher = gespraech.gedaechtnis_faellig
     laeuft = gespraech.gedaechtnis_sperre is not None and gespraech.gedaechtnis_sperre > jetzt
@@ -475,7 +486,17 @@ def starten(conversation_id: str) -> bool:
         return False
     aufgabe = asyncio.get_running_loop().create_task(_durchgang_sicher(conversation_id))
     _LAUFEND[conversation_id] = aufgabe
-    aufgabe.add_done_callback(lambda _a: _LAUFEND.pop(conversation_id, None))
+
+    def _cb(a: asyncio.Task) -> None:
+        _LAUFEND.pop(conversation_id, None)
+        try:
+            exc = a.exception()
+            if exc:
+                logger.error("Gedaechtnis-Durchgang fehlgeschlagen (%s): %s", conversation_id, exc, exc_info=exc)
+        except asyncio.CancelledError:
+            pass
+
+    aufgabe.add_done_callback(_cb)
     return True
 
 
@@ -543,7 +564,7 @@ def _weiter(ende: tuple[datetime, str], bis: datetime | None, bis_id: str | None
     """Liegt ``ende`` hinter der Marke? Die Marke geht nur vorwärts.
 
     Wird das Gedächtnis während eines Durchgangs eingeschaltet, steht die
-    Marke danach auf „jetzt“ (`ai_memory_service._einschalten`). Der
+    Marke danach auf „jetzt“ (`ai_memory_consent._einschalten`). Der
     Durchgang darf sie beim Freigeben nicht auf sein älteres Fensterende
     zurücksetzen — sonst läse der nächste, was ohne Einwilligung gesagt wurde.
     Eine Marke ohne Kennung deckt alles bis einschließlich ihres Zeitpunkts.
@@ -665,7 +686,7 @@ def _neueste(db: Session, conversation_id: str) -> tuple[datetime, str] | None:
 def _gespraech_lesen(db: Session, conversation_id: str) -> _Gelesen | None:
     """Der Ausschnitt hinter der Marke. Nie im Ereignisloop (`durchgang`)."""
     gespraech = db.get(AiConversation, conversation_id)
-    if gespraech is None or gespraech.kind != "primary":
+    if gespraech is None or gespraech.kind not in ("primary", "docs"):
         return None
     user = db.get(User, gespraech.user_id)
     if user is None:
@@ -676,7 +697,31 @@ def _gespraech_lesen(db: Session, conversation_id: str) -> _Gelesen | None:
         # jedem leeren Durchgang: wer das Recht später bekommt, bekommt kein
         # Gedächtnis über die Zeit davor.
         return _Gelesen(None, _neueste(db, conversation_id))
-    einwilligung = ai_memory_service.einwilligung_seit(db, user.id)
+    nur_team_id: int | None = None
+    if gespraech.kind == "docs":
+        from models.doc import Document
+        from services import team_service
+
+        doc = (
+            db.query(Document).filter(Document.id == gespraech.document_id).first()
+            if gespraech.document_id is not None
+            else None
+        )
+        if doc is None or doc.deleted_at is not None:
+            return _Gelesen(None, _neueste(db, conversation_id))
+        team = db.get(Team, doc.team_id)
+        if (
+            team is None
+            or team.is_personal
+            or team_service.membership(db, doc.team_id, user.id) is None
+        ):
+            return _Gelesen(None, _neueste(db, conversation_id))
+        nur_team_id = doc.team_id
+        # Teamwissen braucht keine persoenliche Einwilligung. Der Ausschnitt
+        # wird trotzdem nur aus dem gelesen, was seit der Marke neu ist.
+        einwilligung = None
+    else:
+        einwilligung = ai_memory_service.einwilligung_seit(db, user.id)
     zone_name = ai_lage.zone_des_benutzers(user)
     ungelesen = _seite(db, _nach_der_marke(gespraech), grenze=500)
     if not ungelesen:
@@ -739,12 +784,20 @@ def _gespraech_lesen(db: Session, conversation_id: str) -> _Gelesen | None:
         None,
     )
     alle = vorlauf + zeilen
+    if nur_team_id is not None:
+        # Nur was der Mensch gesagt hat, wird Teamwissen. Ein noch nicht
+        # bestaetigter KI-Vorschlag steht in der Assistenten-Zeile; er darf
+        # nicht als Teamfakt enden, bevor ihn jemand uebernommen hat.
+        alle = [zeile for zeile in alle if zeile.vom_menschen]
+        if not alle:
+            return _Gelesen(None, (letzte.created_at, letzte.id), rest)
     auftrag = Auftrag(
         user_id=user.id,
         provider_id=anbieter,
         zeilen=tuple(alle),
         seit=alle[0].zeit,
         server_hinweise=hinweise,
+        nur_team_id=nur_team_id,
     )
     return _Gelesen(auftrag, (letzte.created_at, letzte.id), rest)
 
@@ -919,7 +972,17 @@ def aus_mitschrift(
         return False
     aufgabe = asyncio.get_running_loop().create_task(_mitschrift_schreiben(auftraege))
     _NEBENHER.add(aufgabe)
-    aufgabe.add_done_callback(_NEBENHER.discard)
+
+    def _mitschrift_cb(a: asyncio.Task) -> None:
+        _NEBENHER.discard(a)
+        try:
+            exc = a.exception()
+            if exc:
+                logger.error("Mitschrift-Schreiben fehlgeschlagen: %s", exc, exc_info=exc)
+        except asyncio.CancelledError:
+            pass
+
+    aufgabe.add_done_callback(_mitschrift_cb)
     return True
 
 
@@ -974,6 +1037,43 @@ def _server_im_text(db: Session, user: User, texte: list[str]) -> set[int]:
 
 def _bereiche(db: Session, user: User, auftrag: Auftrag, persoenlich: bool) -> list[Bereich]:
     """Wohin dieser Durchgang schreiben darf — mit Platz und Rechten."""
+    if auftrag.nur_team_id is not None:
+        # Dokument-Lauf: genau ein Team, sonst nichts. Kein persoenlicher
+        # Bereich, keine Servernotizen, keine anderen Teams — auch dann nicht,
+        # wenn der Ausschnitt Servernamen enthaelt oder der Benutzer mehrere
+        # Teams verwaltet.
+        from services import team_service
+
+        team = db.get(Team, auftrag.nur_team_id)
+        if (
+            team is None
+            or team.is_personal
+            or not team_service.can_manage_team_memory(db, user, team.id)
+        ):
+            return []
+        try:
+            identity, _o, sid, tid = ai_memory_service.scope_identity(
+                db, user, "team", None, team.id
+            )
+        except HTTPException:
+            return []
+        grenze = ai_limit_service.resolve_scope_memory_limit(
+            db, "team", user, team_id=tid, server_id=sid
+        )
+        if grenze == 0:
+            return []
+        frei = None if grenze is None else max(0, grenze - _bestand_zahl(db, identity))
+        name = team_service.ansprechbarer_name(db, user, team)
+        return [Bereich(
+            kennung="B1",
+            scope="team",
+            identity=identity,
+            name=f"Teamwissen „{name}“ (lesen alle im Team)",
+            server_id=sid,
+            team_id=tid,
+            frei=frei,
+        )]
+
     roh: list[tuple[str, int | None, int | None, str]] = []
     if persoenlich:
         roh.append(("user", None, None, "Persönlich: über den Benutzer"))
@@ -1135,13 +1235,35 @@ def gedaechtnis_anbieter(
     for kennung in (bevorzugt, getattr(user, "ai_provider_id", None)):
         if kennung:
             gefunden = db.get(AiProvider, kennung)
-            if gefunden is not None and fuer_chat(gefunden):
+            if (
+                gefunden is not None
+                and gefunden.enabled
+                and getattr(gefunden, "provider_kind", None) == "custom"
+                and not (gefunden.default_model or "").strip()
+                and not gefunden.memory_enabled
+            ):
+                # Ein explizit gewaehlter Custom-Provider ohne Modell darf nie still auf Cloud ausweichen.
+                return None
+            if (
+                gefunden is not None
+                and fuer_chat(gefunden)
+                and not ai_provider_service.ist_virtuell(gefunden)
+            ):
                 provider = gefunden
                 break
     if provider is None:
         provider = anbieter_ohne_auswahl(db, user)
     if provider is not None and fuer_gedaechtnis(provider):
         return _mit_gedaechtnismodell(provider)
+    if provider is not None and getattr(provider, "provider_kind", None) == "custom":
+        # Lokale oder eigene Endpunkte duerfen nie still an einen fremden Cloud-Anbieter abfliessen.
+        if not provider.default_model:
+            return None
+        return provider, str(provider.default_model), (
+            provider.standard_input_price_micro_usd_per_million,
+            provider.standard_output_price_micro_usd_per_million,
+            provider.standard_cache_price_micro_usd_per_million,
+        )
     for kandidat in (
         db.query(AiProvider)
         .filter(
@@ -1260,7 +1382,13 @@ def _vorbereiten(auftrag: Auftrag, jetzt: datetime) -> _Vorbereitet | Ergebnis:
         # eingeschaltet hat.
         einwilligung = ai_memory_service.einwilligung_seit(db, user.id)
         seit = auftrag.seit if auftrag.seit.tzinfo else auftrag.seit.replace(tzinfo=timezone.utc)
-        persoenlich = einwilligung is not None and einwilligung <= seit
+        # Ein Dokument-Lauf schreibt ausschliesslich Teamwissen. Persoenliche
+        # Erinnerungen sind dort gesperrt, auch wenn eine Einwilligung vorliegt.
+        persoenlich = (
+            False
+            if auftrag.nur_team_id is not None
+            else einwilligung is not None and einwilligung <= seit
+        )
         if auftrag.gesprochen and not persoenlich:
             # Eine Mitschrift gibt es nur mit der Einwilligung
             # (`realtime_session.mitschreiben`). Fehlt sie jetzt oder fehlte
@@ -1376,7 +1504,7 @@ async def _formular(
             tool_choice={"type": "function", "function": {"name": name}},
         ):
             pass
-    except (AiProviderRequestError, httpx.HTTPError) as exc:
+    except (AiProviderConfigurationError, AiProviderRequestError, httpx.HTTPError) as exc:
         logger.info("Gedaechtnis: Anbieter scheiterte error=%s", type(exc).__name__)
         gescheitert = True
     finally:

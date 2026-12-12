@@ -5,7 +5,7 @@
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { Checkbox, Input } from '@/Singra/UI'
+import { Checkbox, Input } from '@maunting/ui'
 
 import { Wert } from './ObjektBaum'
 import { ortText, rufen, type Eigenschaft, type Objekt } from './protokoll'
@@ -249,8 +249,8 @@ export function Barrierefreiheit({ tab, nodeId }: { tab: string; nodeId: number 
     ? [[t('browser.entwickler.elemente.ax.ignoriert'), 'true']]
     : [
         [t('browser.entwickler.elemente.ax.rolle'), ax.role?.value ?? ''],
-        [t('browser.entwickler.elemente.ax.name'), ax.name?.value ?? ''],
-        ...(ax.description?.value ? [[t('browser.entwickler.elemente.ax.beschreibung'), ax.description.value] as [string, string]] : []),
+        [t('common.name'), ax.name?.value ?? ''],
+        ...(ax.description?.value ? [[t('common.description'), ax.description.value] as [string, string]] : []),
         ...(ax.properties ?? []).map((p) => [p.name, String(p.value?.value ?? '')] as [string, string]),
       ]
   return (

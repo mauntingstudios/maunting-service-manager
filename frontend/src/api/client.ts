@@ -2,6 +2,7 @@ import i18n from '@/i18n'
 import { apiUrl } from '@/config/api'
 import { toast } from '@/stores/toastStore'
 import { useAuthStore } from '@/stores/authStore'
+import { netzwerkAnfrageProtokollieren } from '@/browser/entwickler/netzStore'
 
 export { API_BASE, apiUrl } from '@/config/api'
 import { getEffectiveApiUrl } from '@/config/api'
@@ -79,16 +80,18 @@ export function bekommtAnmeldung(url: string): boolean {
 export class SanitizedApiError extends Error {
   readonly status: number | null
   readonly code: string | null
+  readonly requestId: string | null
 
-  constructor(message: string, options: { status?: number; code?: string } = {}) {
+  constructor(message: string, options: { status?: number; code?: string; requestId?: string } = {}) {
     super(message)
     this.name = 'SanitizedApiError'
     this.status = options.status ?? null
     this.code = options.code ?? null
+    this.requestId = options.requestId ?? null
   }
 }
 
-import { isNetworkOrOfflineError, istAbbruch } from '@/lib/networkErrors'
+import { isNetworkOrOfflineError, istAbbruch, istZeitueberschreitung } from '@/lib/networkErrors'
 export { isNetworkOrOfflineError }
 
 /**
@@ -113,8 +116,12 @@ export interface NativeSitzung {
 
 let nativeSitzung: NativeSitzung | null = null
 
-export function registriereNativeSitzung(sitzung: NativeSitzung): void {
+export function registriereNativeSitzung(sitzung: NativeSitzung | null): void {
   nativeSitzung = sitzung
+}
+
+export function hatNativeSitzung(): boolean {
+  return nativeSitzung !== null
 }
 
 /**
@@ -208,14 +215,27 @@ function captureCsrfFromResponse(res: Response): void {
  */
 function validierungsfehler(eintrag: unknown): string {
   if (typeof eintrag === 'string') return eintrag
-  const { type, loc, msg, ctx } = (eintrag ?? {}) as { type?: string; loc?: unknown[]; msg?: string; ctx?: Record<string, unknown> }
+  if (!eintrag || typeof eintrag !== 'object') return ''
+  const { type, loc, msg, message, ctx } = eintrag as {
+    type?: string
+    loc?: unknown[]
+    msg?: string
+    message?: string
+    ctx?: Record<string, unknown>
+  }
+  if (typeof message === 'string' && message) return message
+  if (!type && !loc) {
+    if (typeof msg === 'string' && msg) return msg
+  }
   const name = Array.isArray(loc) ? [...loc].reverse().find((teil) => typeof teil === 'string' && teil !== 'body') : null
   const feld = i18n.t(`errors.validation.fields.${name}`, { defaultValue: i18n.t('errors.validation.fields.unbekannt') })
   const art = typeof msg === 'string' && /e-?mail/i.test(msg) ? 'email' : type
+  const minFromMsg = typeof msg === 'string' ? msg.match(/at least (\d+)/i)?.[1] : undefined
+  const maxFromMsg = typeof msg === 'string' ? msg.match(/at most (\d+)/i)?.[1] : undefined
   return i18n.t(`errors.validation.${art}`, {
     feld,
-    min: ctx?.min_length ?? ctx?.ge ?? '',
-    max: ctx?.max_length ?? ctx?.le ?? '',
+    min: ctx?.min_length ?? ctx?.ge ?? minFromMsg ?? '',
+    max: ctx?.max_length ?? ctx?.le ?? maxFromMsg ?? '',
     defaultValue: i18n.t('errors.validation.ungueltig', { feld }),
   })
 }
@@ -233,7 +253,9 @@ function extractErrorMessage(detail: unknown): string | null {
     // {message, errors[]} wie der Blueprint-Importer), die Detail-Liste mit
     // anhaengen, damit der Nutzer sieht, welche Felder konkret kaputt sind.
     const errorsList = Array.isArray(obj.errors)
-      ? (obj.errors as unknown[]).map((e) => String(e)).filter(Boolean)
+      ? (obj.errors as unknown[])
+          .map((e) => (typeof e === 'string' ? e : validierungsfehler(e)))
+          .filter(Boolean)
       : []
     const baseMessage =
       (typeof obj.message === 'string' && obj.message) ||
@@ -264,7 +286,7 @@ function extractErrorMessage(detail: unknown): string | null {
  * Code nicht, bleibt es beim bisherigen Rückfall: ein Statustext ist immer noch
  * besser als ein roher Schlüssel in der Oberfläche.
  */
-function translateErrorCode(code: string): string | null {
+export function translateErrorCode(code: string): string | null {
   const key = `ai.errors.codes.${code}`
   return i18n.exists(key) ? i18n.t(key) : null
 }
@@ -277,6 +299,13 @@ export class AuthExpiredError extends Error {
 }
 
 let refreshPromise: Promise<void> | null = null
+
+/**
+ * Wie lange ein einzelner Refresh auf Antwort warten darf. Ohne Frist hing
+ * `refreshPromise` beliebig lange, und jeder weitere 401 wartete auf dasselbe
+ * Versprechen — ein hängender Server fror damit die ganze Oberfläche ein.
+ */
+export const REFRESH_TIMEOUT_MS = 15_000
 
 async function doRefresh(): Promise<void> {
   // Nativ (Desktop-App): die Rotation läuft über den OS-Tresor, nicht über
@@ -298,15 +327,35 @@ async function doRefresh(): Promise<void> {
     return
   }
   let res: Response
+  // Kein `abort(reason)`: die Mindest-WebView kennt das Argument nicht und
+  // würde nur ein AbortError ohne Grund liefern. Ein Merker sagt, warum.
+  let zeitAbgelaufen = false
+  const tCtrl = new AbortController()
+  const tid = setTimeout(() => {
+    zeitAbgelaufen = true
+    tCtrl.abort()
+  }, REFRESH_TIMEOUT_MS)
   try {
     res = await fetch(apiUrl('/auth/refresh'), {
       method: 'POST',
       credentials: 'include',
+      signal: tCtrl.signal,
     })
   } catch (err) {
-    // Verbindungsabbruch, Offline, Timeout etc.
+    // Ein Timeout ist kein Ablauf der Sitzung: der Server ist nur langsam.
+    if (zeitAbgelaufen || istZeitueberschreitung(err)) {
+      throw new SanitizedApiError(
+        i18n.t('errors.REQUEST_TIMEOUT', {
+          defaultValue: 'Zeitüberschreitung der Anfrage (Server antwortet nicht rechtzeitig).',
+        }),
+        { status: 408, code: 'timeout' }
+      )
+    }
+    // Verbindungsabbruch, Offline etc.
     // Das ist KEIN Ablauf der Sitzung; Fehler werfen, ohne die Sitzung zu räumen.
     throw err
+  } finally {
+    clearTimeout(tid)
   }
   captureCsrfFromResponse(res)
   if (res.status === 401 || res.status === 403) {
@@ -317,7 +366,7 @@ async function doRefresh(): Promise<void> {
   }
 }
 
-async function refreshToken(): Promise<void> {
+async function runSingleFlightRefresh(): Promise<void> {
   if (refreshPromise) {
     return refreshPromise
   }
@@ -329,23 +378,196 @@ async function refreshToken(): Promise<void> {
   }
 }
 
-export async function api<T>(path: string, options?: RequestInit): Promise<T> {
+async function refreshToken(): Promise<void> {
+  if (refreshPromise) {
+    return refreshPromise
+  }
+  // Im nativen Modus serialisiert `stillAnmeldenDetail` bereits selbst ueber
+  // `navigator.locks` ('msm:auth:refresh'); ein zweites Lock hier wuerde deadlicken.
+  if (nativeSitzung) {
+    return runSingleFlightRefresh()
+  }
+  const locks = typeof navigator !== 'undefined' ? navigator.locks : undefined
+  if (locks && typeof locks.request === 'function') {
+    let lockEntered = false
+    try {
+      return await locks.request('msm:auth:refresh', () => {
+        lockEntered = true
+        return runSingleFlightRefresh()
+      })
+    } catch (err) {
+      // Fallback, wenn Web Locks im aktuellen Origin/WebView gesperrt sind
+      // (z. B. opaque origin -> SecurityError); echte Refresh-Fehler weiterwerfen.
+      if (lockEntered) throw err
+      return runSingleFlightRefresh()
+    }
+  }
+  return runSingleFlightRefresh()
+}
+
+export interface ApiOptions extends RequestInit {
+  timeoutMs?: number
+}
+
+function combineSignals(signals: (AbortSignal | null | undefined)[]): { signal: AbortSignal; cleanup: () => void } {
+  const active = signals.filter((s): s is AbortSignal => Boolean(s))
+  if (typeof AbortSignal !== 'undefined' && 'any' in AbortSignal && typeof (AbortSignal as any).any === 'function') {
+    return { signal: (AbortSignal as any).any(active), cleanup: () => {} }
+  }
+  const controller = new AbortController()
+  const onAbort = () => controller.abort()
+  for (const s of active) {
+    if (s.aborted) {
+      controller.abort()
+      break
+    }
+    s.addEventListener('abort', onAbort)
+  }
+  return {
+    signal: controller.signal,
+    cleanup: () => {
+      for (const s of active) {
+        s.removeEventListener('abort', onAbort)
+      }
+    },
+  }
+}
+
+const inFlightGetRequests = new Map<string, Promise<unknown>>()
+let rateLimitUntilMs = 0
+
+/** Verbleibende Wartezeit in ms nach einem HTTP 429 (fuer Polling-Backoff). */
+export function getRateLimitRemainingMs(): number {
+  return Math.max(0, rateLimitUntilMs - Date.now())
+}
+
+function parseRetryAfterMs(res: Response): number {
+  const raw = res.headers?.get?.('retry-after')?.trim()
+  if (!raw) return 5_000
+  const sec = Number(raw)
+  if (Number.isFinite(sec) && sec > 0) {
+    return Math.min(60_000, Math.round(sec * 1000))
+  }
+  const ts = Date.parse(raw)
+  if (!Number.isNaN(ts)) {
+    return Math.min(60_000, Math.max(1_000, ts - Date.now()))
+  }
+  return 5_000
+}
+
+/**
+ * Liefert nur bei explizitem kurzem numerischem Retry-After (1–3 s) eine
+ * Wartezeit fuer einmaliges transparentes Wiederholen von GET-Anfragen.
+ */
+function parseShortRetryAfterMs(res: Response): number | null {
+  const raw = res.headers?.get?.('retry-after')?.trim()
+  if (!raw || !/^\d+$/.test(raw)) return null
+  const sec = Number.parseInt(raw, 10)
+  if (!Number.isFinite(sec) || sec < 1 || sec > 3) return null
+  return sec * 1000
+}
+
+function waitWithSignal(ms: number, signal?: AbortSignal | null): Promise<void> {
+  if (signal?.aborted) {
+    return Promise.reject(new DOMException('Aborted', 'AbortError'))
+  }
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(tid)
+      reject(new DOMException('Aborted', 'AbortError'))
+    }
+    const tid = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
+function istGatewayAusfall(status: number): boolean {
+  return status === 502 || status === 503 || status === 504
+}
+
+function aktualisiereNetzwerkZustand(isInternal: boolean, status: number): void {
+  if (!isInternal) return
+  if (istGatewayAusfall(status)) {
+    if (!isCurrentlyOffline) {
+      isCurrentlyOffline = true
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('msm:network-offline'))
+      }
+    }
+    return
+  }
+  if (isCurrentlyOffline) {
+    isCurrentlyOffline = false
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('msm:network-online'))
+    }
+  }
+}
+
+function throwMappedFetchError(fetchErr: unknown): never {
+  const isTimeout =
+    (fetchErr && typeof fetchErr === 'object' && (fetchErr as any).name === 'TimeoutError') ||
+    (fetchErr instanceof Error && fetchErr.message.toLowerCase().includes('timeout'))
+
+  if (isTimeout) {
+    throw new SanitizedApiError(
+      i18n.t('errors.REQUEST_TIMEOUT', {
+        defaultValue: 'Zeitüberschreitung der Anfrage (Server antwortet nicht rechtzeitig).',
+      }),
+      { status: 408, code: 'timeout' }
+    )
+  }
+
+  // Ein Abbruch beim Aufräumen einer Ansicht ist kein Offline-Beweis.
+  if (
+    !isCurrentlyOffline &&
+    typeof window !== 'undefined' &&
+    isNetworkOrOfflineError(fetchErr) &&
+    !istAbbruch(fetchErr)
+  ) {
+    isCurrentlyOffline = true
+    window.dispatchEvent(new CustomEvent('msm:network-offline'))
+  }
+  throw fetchErr
+}
+
+export async function api<T>(path: string, options?: ApiOptions): Promise<T> {
   const method = (options?.method || 'GET').toUpperCase()
   const isStateChanging = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)
 
   const isFormData = typeof FormData !== 'undefined' && options?.body instanceof FormData
+  const hasBody = options?.body !== undefined && options?.body !== null
   const headers: Record<string, string> = {
     ...((options?.headers as Record<string, string>) || {}),
   }
   // Bei FormData darf KEIN Content-Type gesetzt werden — der Browser muss
   // ihn selbst inkl. `multipart/...; boundary=...` setzen.
-  if (!isFormData && !headers['Content-Type']) {
+  // Bodylose GET/HEAD-Anfragen brauchen keinen Content-Type (spart unnötige CORS-Preflights).
+  if (!isFormData && !headers['Content-Type'] && (hasBody || isStateChanging)) {
     headers['Content-Type'] = 'application/json'
   }
 
   const url = apiUrl(path)
   const isInternal = isInternalApiUrl(url)
 
+  // Gleichzeitige identische GET-Anfragen buendeln (nicht fuer zustandsveraendernde Endpunkte wie /desktop/jobs/next).
+  const canDedupeGet =
+    method === 'GET' &&
+    isInternal &&
+    !options?.signal &&
+    !path.startsWith('/desktop/jobs/next') &&
+    Object.keys(headers).length === 0
+  if (canDedupeGet) {
+    const existing = inFlightGetRequests.get(url)
+    if (existing) {
+      return existing as Promise<T>
+    }
+  }
+
+  const execute = async (): Promise<T> => {
   if (isInternal) {
     const bearer = bekommtAnmeldung(url) ? nativesToken() : null
     if (bearer) {
@@ -370,26 +592,55 @@ export async function api<T>(path: string, options?: RequestInit): Promise<T> {
     ...(method === 'GET' ? { cache: 'no-store' } : {}),
   }
 
-  const makeRequest = async (): Promise<Response> => {
-    return fetch(url, fetchOptions)
+  const timeoutMs =
+    options?.timeoutMs !== undefined ? options.timeoutMs : isFormData ? 0 : 30_000
+
+  const doFetchWithTimeout = async (requestHeaders: Record<string, string>): Promise<Response> => {
+    let tid: any = null
+    const tCtrl = timeoutMs > 0 ? new AbortController() : null
+    if (tCtrl && timeoutMs > 0) {
+      tid = setTimeout(() => {
+        tCtrl.abort(new DOMException(`Request timeout after ${timeoutMs}ms`, 'TimeoutError'))
+      }, timeoutMs)
+    }
+    const { signal, cleanup } = combineSignals([options?.signal, tCtrl?.signal])
+    try {
+      return await fetch(url, {
+        ...fetchOptions,
+        headers: requestHeaders,
+        signal,
+      })
+    } finally {
+      if (tid) clearTimeout(tid)
+      cleanup()
+    }
   }
 
+  const protokollEnde = netzwerkAnfrageProtokollieren({
+    url,
+    methode: method,
+    typ: path.includes('/bild') ? 'Image' : 'Fetch',
+    postData: typeof options?.body === 'string' ? options.body : undefined,
+    headers,
+  })
+
+  let activeHeaders = headers
   let res: Response
   try {
-    res = await makeRequest()
-    if (isCurrentlyOffline) {
-      isCurrentlyOffline = false
-      if (typeof window !== 'undefined') {
-        window.dispatchEvent(new CustomEvent('msm:network-online'))
-      }
-    }
+    res = await doFetchWithTimeout(activeHeaders)
+    protokollEnde({
+      status: res.status,
+      statusText: res.statusText,
+      mime: res.headers.get('content-type') ?? '',
+    })
+    aktualisiereNetzwerkZustand(isInternal, res.status)
   } catch (fetchErr) {
-    // Ein Abbruch beim Aufräumen einer Ansicht ist kein Offline-Beweis.
-    if (!isCurrentlyOffline && typeof window !== 'undefined' && isNetworkOrOfflineError(fetchErr) && !istAbbruch(fetchErr)) {
-      isCurrentlyOffline = true
-      window.dispatchEvent(new CustomEvent('msm:network-offline'))
-    }
-    throw fetchErr
+    protokollEnde({
+      status: 0,
+      statusText: 'Fehler',
+      fehler: fetchErr instanceof Error ? fetchErr.message : String(fetchErr),
+    })
+    throwMappedFetchError(fetchErr)
   }
   captureCsrfFromResponse(res)
 
@@ -423,26 +674,36 @@ export async function api<T>(path: string, options?: RequestInit): Promise<T> {
       } else {
         delete newHeaders['X-CSRF-Token']
       }
+      activeHeaders = newHeaders
       try {
-        res = await fetch(url, {
-          ...fetchOptions,
-          headers: newHeaders,
-        })
+        res = await doFetchWithTimeout(activeHeaders)
+        aktualisiereNetzwerkZustand(isInternal, res.status)
         captureCsrfFromResponse(res)
       } catch (retryErr) {
         // Ein Netzwerkfehler, Timeout oder AbortError beim wiederholten Request
         // darf NIEMALS useAuthStore.getState().clearSession() aufrufen!
-        if (!isCurrentlyOffline && typeof window !== 'undefined' && isNetworkOrOfflineError(retryErr) && !istAbbruch(retryErr)) {
-          isCurrentlyOffline = true
-          window.dispatchEvent(new CustomEvent('msm:network-offline'))
-        }
-        throw retryErr
+        throwMappedFetchError(retryErr)
+      }
+    }
+  }
+
+  if (res.status === 429 && method === 'GET') {
+    const shortRetryMs = parseShortRetryAfterMs(res)
+    if (shortRetryMs !== null) {
+      await waitWithSignal(shortRetryMs, options?.signal)
+      try {
+        res = await doFetchWithTimeout(activeHeaders)
+        aktualisiereNetzwerkZustand(isInternal, res.status)
+        captureCsrfFromResponse(res)
+      } catch (retryErr) {
+        throwMappedFetchError(retryErr)
       }
     }
   }
 
   if (!res.ok) {
     if (res.status === 429) {
+      rateLimitUntilMs = Math.max(rateLimitUntilMs, Date.now() + parseRetryAfterMs(res))
       let code: string | null = null
       let message: string | null = null
       try {
@@ -465,7 +726,11 @@ export async function api<T>(path: string, options?: RequestInit): Promise<T> {
       }
       const finalMessage = (message && i18n.exists(message) ? i18n.t(message) : null) || i18n.t('errors.RATE_LIMITED')
       toast.error(finalMessage)
-      throw new SanitizedApiError(finalMessage, { status: 429, code: code ?? undefined })
+      throw new SanitizedApiError(finalMessage, {
+        status: 429,
+        code: code ?? undefined,
+        requestId: res.headers?.get?.('x-request-id') ?? undefined,
+      })
     }
     const text = await res.text()
     let message: string | null = null
@@ -498,6 +763,7 @@ export async function api<T>(path: string, options?: RequestInit): Promise<T> {
     throw new SanitizedApiError(message || res.statusText || `HTTP ${res.status}`, {
       status: res.status,
       code: code ?? undefined,
+      requestId: res.headers?.get?.('x-request-id') ?? undefined,
     })
   }
 
@@ -506,6 +772,29 @@ export async function api<T>(path: string, options?: RequestInit): Promise<T> {
   }
 
   return res.json()
+  }
+
+  if (!canDedupeGet) {
+    return execute()
+  }
+
+  const pending = execute().finally(() => {
+    if (inFlightGetRequests.get(url) === pending) {
+      inFlightGetRequests.delete(url)
+    }
+  })
+  inFlightGetRequests.set(url, pending)
+  return pending
+}
+
+export interface StreamOptions extends RequestInit {
+  /**
+   * Wie lange der Aufbau höchstens dauern darf (bis die Antwort-Köpfe da
+   * sind). Ohne Frist wartet ein hängender Upstream unbegrenzt, und der
+   * Aufrufer bemerkt es nie — der Live-Kanal startete dann nie sein
+   * Ersatz-Polling. 0 oder weggelassen heißt: unbegrenzt.
+   */
+  connectTimeoutMs?: number
 }
 
 /**
@@ -514,12 +803,13 @@ export async function api<T>(path: string, options?: RequestInit): Promise<T> {
  * weder POST noch den CSRF-Header. Auth-, CSRF- und Fehlerverhalten bleiben
  * damit identisch zum normalen API-Client.
  */
-export async function apiStream(path: string, options: RequestInit): Promise<Response> {
-  const method = (options.method || 'GET').toUpperCase()
+export async function apiStream(path: string, options: StreamOptions): Promise<Response> {
+  const { connectTimeoutMs = 0, ...rest } = options
+  const method = (rest.method || 'GET').toUpperCase()
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     Accept: 'text/event-stream',
-    ...((options.headers as Record<string, string>) || {}),
+    ...((rest.headers as Record<string, string>) || {}),
   }
 
   const url = apiUrl(path)
@@ -538,13 +828,63 @@ export async function apiStream(path: string, options: RequestInit): Promise<Res
   }
 
   const fetchOptions: RequestInit = {
-    ...options,
+    ...rest,
     method,
     credentials: isInternal ? 'include' : 'omit',
     headers,
     cache: 'no-store',
   }
-  let res = await fetch(url, fetchOptions)
+
+  // Nur der Aufbau bekommt eine Frist. Danach lebt der Strom weiter, und
+  // `options.signal` muss ihn jederzeit abbrechen können — deshalb bleibt die
+  // kombinierte Signalkette bestehen und wird nicht aufgeräumt.
+  const ctrl = connectTimeoutMs > 0 ? new AbortController() : null
+  let zeitAbgelaufen = false
+  const { signal } = combineSignals([rest.signal, ctrl?.signal])
+  fetchOptions.signal = signal
+  const tid =
+    ctrl && connectTimeoutMs > 0
+      ? setTimeout(() => {
+          zeitAbgelaufen = true
+          ctrl.abort()
+        }, connectTimeoutMs)
+      : null
+
+  const protokollEnde = netzwerkAnfrageProtokollieren({
+    url,
+    methode: method,
+    typ: path.includes('/bild') ? 'Image' : path.includes('/zusammenfassung') ? 'EventSource' : 'Fetch',
+    postData: typeof rest.body === 'string' ? rest.body : undefined,
+    headers,
+  })
+
+  let res: Response
+  try {
+    res = await fetch(url, fetchOptions)
+    protokollEnde({
+      status: res.status,
+      statusText: res.statusText,
+      mime: res.headers.get('content-type') ?? '',
+    })
+    aktualisiereNetzwerkZustand(isInternal, res.status)
+  } catch (streamErr) {
+    protokollEnde({
+      status: 0,
+      statusText: 'Fehler',
+      fehler: streamErr instanceof Error ? streamErr.message : String(streamErr),
+    })
+    if (zeitAbgelaufen || istZeitueberschreitung(streamErr)) {
+      throw new SanitizedApiError(
+        i18n.t('errors.REQUEST_TIMEOUT', {
+          defaultValue: 'Zeitüberschreitung der Anfrage (Server antwortet nicht rechtzeitig).',
+        }),
+        { status: 408, code: 'timeout' }
+      )
+    }
+    throw streamErr
+  } finally {
+    if (tid) clearTimeout(tid)
+  }
   captureCsrfFromResponse(res)
 
   if (res.status === 401 && isInternal && path !== '/auth/refresh' && path !== '/auth/login') {
@@ -569,6 +909,7 @@ export async function apiStream(path: string, options: RequestInit): Promise<Res
       else delete retryHeaders['X-CSRF-Token']
       try {
         res = await fetch(url, { ...fetchOptions, headers: retryHeaders })
+        aktualisiereNetzwerkZustand(isInternal, res.status)
         captureCsrfFromResponse(res)
       } catch (retryErr) {
         throw retryErr

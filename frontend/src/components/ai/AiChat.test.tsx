@@ -1,11 +1,12 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { MemoryRouter } from 'react-router-dom'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
   aiApi,
   attachAiRun,
+  streamAiMessage,
   type AiActionProposal,
   type AiAttachment,
   type AiContextStatus,
@@ -17,8 +18,8 @@ import {
 import * as client from '@/api/client'
 import i18n from '@/i18n'
 import { AI_ZUSTELLUNG_EVENT } from '@/lib/aiZustellung'
+import { duckingTestReset, istDuckingAktiv } from '@/lib/audioDucking'
 import { entwurfUebergeben } from '@/lib/aiEntwurf'
-import { aiChatPreferenceKeys } from '@/lib/aiChatPreferences'
 import { useAuthStore } from '@/stores/authStore'
 import { usePermissionsStore } from '@/stores/permissionsStore'
 import { AiChat } from './AiChat'
@@ -180,6 +181,7 @@ const geoKameraNachricht: AiMessage = {
 
 describe('AiChat', () => {
   beforeEach(async () => {
+    duckingTestReset()
     Element.prototype.scrollIntoView = vi.fn()
     // Der Chat merkt sich Modell und Denkstufe im localStorage. Ohne dieses
     // Leeren truege ein Test die Wahl des vorigen in den naechsten — genau
@@ -236,6 +238,36 @@ describe('AiChat', () => {
     vi.mocked(aiApi.transcribeVoice).mockReset().mockResolvedValue({ text: '' })
     vi.mocked(aiApi.typing).mockReset().mockResolvedValue(undefined)
     vi.mocked(attachAiRun).mockReset().mockResolvedValue(undefined)
+    vi.mocked(streamAiMessage).mockReset().mockResolvedValue(undefined)
+  })
+
+  afterEach(() => {
+    duckingTestReset()
+  })
+
+  it('sendet im Dokument-Scope über die Dokument-API', async () => {
+    vi.mocked(aiApi.getConversation).mockResolvedValue({ ...CONVERSATION, messages: [] })
+    vi.mocked(streamAiMessage).mockReset().mockResolvedValue(undefined)
+
+    render(
+      <MemoryRouter>
+        <AiChat scope={{ kind: 'docs', documentUid: 'doc-1' }} />
+      </MemoryRouter>,
+    )
+    await waitFor(() =>
+      expect(aiApi.getConversation).toHaveBeenCalledWith('docs', undefined, 'doc-1'),
+    )
+
+    const feld = await screen.findByLabelText(i18n.t('ai.chat.message'))
+    fireEvent.change(feld, { target: { value: 'Bitte dieses Dokument bearbeiten' } })
+    fireEvent.submit(feld.closest('form') as HTMLFormElement)
+
+    await waitFor(() => expect(streamAiMessage).toHaveBeenCalled())
+    const nutzlast = vi.mocked(streamAiMessage).mock.calls[0][0]
+    expect(nutzlast).toMatchObject({
+      document_uid: 'doc-1',
+      content: 'Bitte dieses Dokument bearbeiten',
+    })
   })
 
   it('offers exactly one conversation and no way to create another', async () => {
@@ -247,51 +279,100 @@ describe('AiChat', () => {
     expect(aiApi.getConversation).toHaveBeenCalledWith()
   })
 
-  it('öffnet eine bewusst geschlossene alte Kartenanalyse nach dem Neuladen nicht erneut', async () => {
+  it('öffnet beim Betreten nicht die Kartenansicht aus dem Verlauf', async () => {
+    // Eine Kartenanalyse von gestern ist kein Grund, den Chat mit dem Globus
+    // zu beginnen. Die Daten bleiben bereit, das Panel bleibt zu.
     vi.mocked(aiApi.getConversation).mockResolvedValue({
       ...CONVERSATION,
       messages: [eigeneNachricht, geoNachricht, geoKameraNachricht],
     })
 
-    const first = render(<MemoryRouter><AiChat /></MemoryRouter>)
-    expect(await screen.findByRole('button', { name: 'geo-schliessen' })).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: 'geo-schliessen' }))
-
-    expect(localStorage.getItem(aiChatPreferenceKeys('anonym').closedGeoAnalysis)).toBe('geo-camera-command-2')
-    first.unmount()
-
     render(<MemoryRouter><AiChat /></MemoryRouter>)
     await screen.findByText('urspruengliche Frage')
+
     await waitFor(() => expect(screen.getByTestId('regional-layout')).toHaveAttribute('data-active', 'false'))
     expect(screen.queryByRole('button', { name: 'geo-schliessen' })).not.toBeInTheDocument()
   })
 
-  it('öffnet die Karte nach einem neuen ausdrücklichen Kamerabefehl wieder', async () => {
-    localStorage.setItem(
-      aiChatPreferenceKeys('anonym').closedGeoAnalysis,
-      'geo-camera-command-2',
-    )
-    const neuerBefehl: AiMessage = {
-      ...geoKameraNachricht,
-      id: 'msg-geo-camera-new',
-      created_at: '2026-08-01T12:03:00Z',
-      sections: [{
-        art: 'tool',
-        werkzeug: {
-          tool_name: 'control_region_camera',
-          server_id: null,
-          geo_camera: { action: 'overview', command_id: 'geo-camera-command-3' },
-        },
-      }],
-    }
+  it('öffnet die Kartenansicht auf Wunsch über das Menü', async () => {
     vi.mocked(aiApi.getConversation).mockResolvedValue({
       ...CONVERSATION,
-      messages: [eigeneNachricht, geoNachricht, geoKameraNachricht, neuerBefehl],
+      messages: [eigeneNachricht, geoNachricht, geoKameraNachricht],
     })
 
     render(<MemoryRouter><AiChat /></MemoryRouter>)
+    await screen.findByText('urspruengliche Frage')
 
-    expect(await screen.findByRole('button', { name: 'geo-schliessen' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Weitere Einstellungen dieses Chats' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Kartenansicht öffnen' }))
+
+    await waitFor(() => expect(screen.getByTestId('regional-layout')).toHaveAttribute('data-active', 'true'))
+    expect(screen.getByRole('button', { name: 'geo-schliessen' })).toBeInTheDocument()
+  })
+
+  it('bietet ohne Kartenanalyse keinen Eintrag für die Kartenansicht an', async () => {
+    render(<MemoryRouter><AiChat /></MemoryRouter>)
+    await screen.findByText('synthetic-note.txt')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Weitere Einstellungen dieses Chats' }))
+
+    expect(screen.queryByRole('button', { name: 'Kartenansicht öffnen' })).not.toBeInTheDocument()
+  })
+
+  it('öffnet die Kartenansicht, wenn in diesem Fenster eine Analyse startet', async () => {
+    const { streamAiMessage } = await import('@/api/ai')
+    vi.mocked(streamAiMessage).mockReset().mockImplementation(async (_payload, onEvent) => {
+      onEvent({ event: 'tool_plan', data: { aufrufe: [
+        { call_id: 'call-geo', tool_name: 'analyze_region', server_id: null },
+      ] } })
+      await new Promise(() => {})
+    })
+    render(<MemoryRouter><AiChat /></MemoryRouter>)
+    await screen.findByText('synthetic-note.txt')
+
+    fireEvent.change(screen.getByLabelText('Nachricht'), { target: { value: 'Wie ist die Lage in Peking?' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Senden' }))
+
+    await waitFor(() => expect(screen.getByTestId('regional-layout')).toHaveAttribute('data-active', 'true'))
+  })
+
+  it('öffnet die Kartenansicht auch, wenn nur das Ergebnis im Strom eintrifft', async () => {
+    // Der Anstoß ueber `tool_plan` kann fehlen — beim Wiederanhaengen an einen
+    // laufenden Lauf oder wenn die Ereignisse in einem Paket kommen. Dann
+    // oeffnet die eintreffende Analyse selbst.
+    const analyse: AiToolUse = {
+      tool_name: 'analyze_region',
+      server_id: null,
+      skill_key: null,
+      skill_name: null,
+      skill_status: null,
+      skill_learned: false,
+      geo_analysis: {
+        status: 'success',
+        location: 'Peking',
+        country: 'China',
+        coordinates: { latitude: 39.9042, longitude: 116.4074 },
+        camera: { mode: 'focus', command_id: 'geo-command-live' },
+      },
+    }
+    const abzug: AiRunSnapshot = {
+      run_id: 'lauf-geo', status: 'running', message_id: 'msg-live',
+      content: 'Peking ist fokussiert.', reasoning: '',
+      sections: [{ art: 'tool', werkzeug: analyse }],
+      question: null, proposals: [], stop_reason: null,
+    }
+    const { streamAiMessage } = await import('@/api/ai')
+    vi.mocked(streamAiMessage).mockReset().mockImplementation(async (_payload, onEvent) => {
+      onEvent({ event: 'snapshot', data: abzug })
+      await new Promise(() => {})
+    })
+    render(<MemoryRouter><AiChat /></MemoryRouter>)
+    await screen.findByText('synthetic-note.txt')
+
+    fireEvent.change(screen.getByLabelText('Nachricht'), { target: { value: 'Wie ist die Lage in Peking?' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Senden' }))
+
+    await waitFor(() => expect(screen.getByTestId('regional-layout')).toHaveAttribute('data-active', 'true'))
   })
 
   it('holt die Serverliste nicht ohne Autonomierecht', async () => {
@@ -331,6 +412,22 @@ describe('AiChat', () => {
     fireEvent.change(screen.getByLabelText(i18n.t('ai.attachments.add')), { target: { files: [file] } })
 
     await waitFor(() => expect(aiApi.uploadAttachment).toHaveBeenCalledWith(file))
+  })
+
+  it('laedt im Dokument-Scope ueber die Dokument-API hoch', async () => {
+    vi.mocked(aiApi.getConversation).mockResolvedValue({ ...CONVERSATION, messages: [] })
+    vi.mocked(aiApi.uploadAttachment).mockReset().mockResolvedValue(attachment)
+    render(
+      <MemoryRouter>
+        <AiChat scope={{ kind: 'docs', documentUid: 'doc-upload-42' }} />
+      </MemoryRouter>,
+    )
+    await screen.findByRole('region', { name: i18n.t('ai.chat.title') })
+
+    const file = new File(['text'], 'doku-anhang.txt', { type: 'text/plain' })
+    fireEvent.change(screen.getByLabelText(i18n.t('ai.attachments.add')), { target: { files: [file] } })
+
+    await waitFor(() => expect(aiApi.uploadAttachment).toHaveBeenCalledWith(file, 'doc-upload-42'))
   })
 
   it('laedt mehrere Dateien aus einer Auswahl hoch', async () => {
@@ -419,6 +516,7 @@ describe('AiChat', () => {
       expect.objectContaining({ content: 'Hallo', reasoning: true, reasoning_effort: 'high' }),
       expect.any(Function),
       expect.any(AbortSignal),
+      expect.any(Function),
     ))
   })
 
@@ -678,6 +776,29 @@ describe('AiChat', () => {
       .toHaveAccessibleName(expect.stringContaining('50k Token (10 %)'))
   })
 
+  it('lädt den Kontext-Ring sofort neu, wenn KI-Einstellungen geändert wurden', async () => {
+    let aktuellerStand: AiContextStatus = {
+      known: true, window_tokens: 1_100_000, usable_tokens: 44_000,
+      used_tokens: 14_000, compaction_percent: 75, summarized: false,
+    }
+    vi.mocked(aiApi.getContextStatus).mockImplementation(() => Promise.resolve(aktuellerStand))
+    render(<MemoryRouter><AiChat /></MemoryRouter>)
+    await screen.findByText('synthetic-note.txt')
+
+    expect(await screen.findByRole('img', { name: /Frei: etwa 30k Token/ })).toBeInTheDocument()
+
+    aktuellerStand = {
+      known: true, window_tokens: 1_100_000, usable_tokens: 440_000,
+      used_tokens: 14_000, compaction_percent: 85, summarized: false,
+    }
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent('msm:ai-context-settings-changed'))
+    })
+
+    const ring = await screen.findByRole('img', { name: /Frei: etwa 426k Token/ })
+    expect(ring).toHaveAccessibleName(expect.stringContaining('Zusammenfassung ab 85 % Belegung'))
+  })
+
   it('bietet bei einem Modell mit Denkzwang kein „aus" an', async () => {
     // 82 der 402 Katalogmodelle tragen `mandatory: true` — dort ist Nachdenken
     // nicht abschaltbar. Ein „aus" in der Liste waere eine Wahl, die der
@@ -837,7 +958,7 @@ describe('AiChat', () => {
     fireEvent.change(screen.getByLabelText('Nachricht'), { target: { value: 'Was ist los?' } })
     fireEvent.click(screen.getByRole('button', { name: 'Senden' }))
 
-    await screen.findByText('Antwort wird erstellt …')
+    await screen.findByRole('status', { name: 'Antwort wird erstellt …' })
     expect(screen.queryByText('Denkt nach …')).not.toBeInTheDocument()
   })
 
@@ -858,7 +979,7 @@ describe('AiChat', () => {
 
     // Solange nichts bekannt ist, steht der allgemeine Hinweis da — genau
     // einer, und kein Kasten daneben.
-    await screen.findByText('Antwort wird erstellt …')
+    await screen.findByRole('status', { name: 'Antwort wird erstellt …' })
     expect(screen.queryByText('Denkt nach …')).not.toBeInTheDocument()
   })
 
@@ -950,8 +1071,8 @@ describe('AiChat', () => {
     // und darunter genau eine Wartezeile, nicht zwei.
     await screen.findByText('Logs gelesen')
     expect(screen.queryByText('Ich lese die Logs')).not.toBeInTheDocument()
-    await screen.findByText('Antwort wird erstellt …')
-    expect(screen.getAllByText('Antwort wird erstellt …')).toHaveLength(1)
+    await screen.findByRole('status', { name: 'Antwort wird erstellt …' })
+    expect(screen.getAllByRole('status', { name: 'Antwort wird erstellt …' })).toHaveLength(1)
   })
 
   it('zeigt die Gedanken einer alten Nachricht weiterhin an', async () => {
@@ -982,7 +1103,8 @@ describe('AiChat', () => {
     render(<MemoryRouter><AiChat /></MemoryRouter>)
     await screen.findByText('synthetic-note.txt')
 
-    fireEvent.click(screen.getByRole('button', { name: 'Nachricht bearbeiten' }))
+    fireEvent.click(screen.getAllByRole('button', { name: 'Nachrichtenaktionen' })[0])
+    fireEvent.click(screen.getByText('Bearbeiten'))
     fireEvent.change(screen.getByLabelText('Nachricht bearbeiten'), {
       target: { value: 'so war es gemeint' },
     })
@@ -995,6 +1117,7 @@ describe('AiChat', () => {
       expect.objectContaining({ content: 'so war es gemeint' }),
       expect.any(Function),
       expect.any(AbortSignal),
+      expect.any(Function),
     ))
   })
 
@@ -1007,7 +1130,8 @@ describe('AiChat', () => {
     render(<MemoryRouter><AiChat /></MemoryRouter>)
     await screen.findByText('synthetic-note.txt')
 
-    fireEvent.click(screen.getByRole('button', { name: 'Nachricht bearbeiten' }))
+    fireEvent.click(screen.getAllByRole('button', { name: 'Nachrichtenaktionen' })[0])
+    fireEvent.click(screen.getByText('Bearbeiten'))
     fireEvent.change(screen.getByLabelText('Nachricht bearbeiten'), {
       target: { value: 'neuer Text' },
     })
@@ -1044,9 +1168,64 @@ describe('AiChat', () => {
       expect.objectContaining({ content: '1.20.1' }),
       expect.any(Function),
       expect.any(AbortSignal),
+      expect.any(Function),
     ))
     // Die Karte bleibt stehen, aber ohne Knoepfe: sonst saehe man spaeter nur
     // die Antwort und wuesste nicht mehr, worauf sie sich bezieht.
+    await screen.findByText('Beantwortet.')
+  })
+
+  it('zeigt einen dynamischen Frageblock im Verlauf und sendet die strukturierte Auswahl ab', async () => {
+    const { streamAiMessage } = await import('@/api/ai')
+    vi.mocked(streamAiMessage).mockReset().mockImplementationOnce(async (_p, onEvent) => {
+      onEvent({
+        event: 'question',
+        data: {
+          question: 'Welche Schwerpunkte sind dir wichtig?',
+          options: [],
+          allow_free_text: true,
+          questions: [
+            {
+              id: 'bauform',
+              question: 'Bauform',
+              multi_select: false,
+              options: [
+                { label: 'Over-Ear', hint: 'bequem' },
+                { label: 'In-Ear', hint: null },
+              ],
+            },
+            {
+              id: 'features',
+              question: 'Funktionen',
+              multi_select: true,
+              options: [
+                { label: 'ANC', hint: null },
+                { label: 'Multipoint', hint: null },
+              ],
+            },
+          ],
+        },
+      })
+    }).mockResolvedValue(undefined)
+    render(<MemoryRouter><AiChat /></MemoryRouter>)
+    await screen.findByText('synthetic-note.txt')
+
+    fireEvent.change(screen.getByLabelText('Nachricht'), { target: { value: 'kopfhoerer beratung' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Senden' }))
+
+    await screen.findByText('Welche Schwerpunkte sind dir wichtig?')
+    fireEvent.click(screen.getByRole('button', { name: /Over-Ear/ }))
+    fireEvent.click(screen.getByRole('checkbox', { name: /ANC/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Auswahl absenden' }))
+
+    await waitFor(() => expect(streamAiMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        content: '- Bauform: Over-Ear\n- Funktionen: ANC',
+      }),
+      expect.any(Function),
+      expect.any(AbortSignal),
+      expect.any(Function),
+    ))
     await screen.findByText('Beantwortet.')
   })
 
@@ -1088,7 +1267,7 @@ describe('AiChat', () => {
 
     fireEvent.change(screen.getByLabelText('Nachricht'), { target: { value: 'Was ist los?' } })
     fireEvent.click(screen.getByRole('button', { name: 'Senden' }))
-    await screen.findByText('Antwort wird erstellt …')
+    await screen.findByRole('status', { name: 'Antwort wird erstellt …' })
 
     // Der Benutzer blättert zurück.
     kasten.scrollTop = 100
@@ -1117,7 +1296,7 @@ describe('AiChat', () => {
 
     fireEvent.change(screen.getByLabelText('Nachricht'), { target: { value: 'Was ist los?' } })
     fireEvent.click(screen.getByRole('button', { name: 'Senden' }))
-    await screen.findByText('Antwort wird erstellt …')
+    await screen.findByRole('status', { name: 'Antwort wird erstellt …' })
 
     // Fast unten heißt unten — dieselben 50 Pixel Spielraum wie in der Konsole.
     kasten.scrollTop = 1680
@@ -1432,5 +1611,80 @@ describe('AiChat', () => {
 
     fireEvent.click(refreshButton)
     expect(aiApi.getConversation).toHaveBeenCalled()
+  })
+
+  it('zeigt für archivierte Benutzernachrichten den Status Von Singra gelesen an', async () => {
+    render(<MemoryRouter><AiChat /></MemoryRouter>)
+    await screen.findByText('synthetic-note.txt')
+
+    const statusIcon = screen.getByRole('img', { name: 'Von Singra gelesen' })
+    expect(statusIcon).toBeInTheDocument()
+  })
+
+  it('regelt beim KI-Diktat das Audio-Ducking ein und vor der Transkription sowie bei Abbruch/Unmount wieder frei', async () => {
+    const { starteAufnahme } = await import('./voice/audioAufnahme')
+    usePermissionsStore.setState({
+      me: {
+        is_owner: false, role_id: null, role_name: null,
+        global_keys: ['ai.chat.use', 'ai.voice.use'],
+        server_keys: {},
+      },
+      isLoading: false,
+      error: null,
+    })
+    vi.mocked(aiApi.getVoiceConfig).mockResolvedValue({
+      available: true,
+      mode: 'openai_realtime',
+      model: 'gpt-realtime',
+      voice: 'marin',
+      language: 'de',
+      dictation_available: true,
+      sample_rate: 24_000,
+      max_seconds: 900,
+    })
+    let duckingBeiTranskription: boolean | null = null
+    let loeseTranskription!: (res: { text: string }) => void
+    vi.mocked(aiApi.transcribeVoice).mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          duckingBeiTranskription = istDuckingAktiv()
+          loeseTranskription = resolve
+        }),
+    )
+    let audioLiefern: (chunk: ArrayBuffer) => void = () => undefined
+    const beenden = vi.fn()
+    vi.mocked(starteAufnahme).mockImplementation(async (onChunk) => {
+      audioLiefern = onChunk
+      return { beenden, pegel: () => 0 }
+    })
+
+    const ansicht = render(<MemoryRouter><AiChat /></MemoryRouter>)
+    expect(istDuckingAktiv()).toBe(false)
+
+    // 1. Aufnahme starten -> Ducking an, Bestätigen -> Ducking aus noch vor transcribeVoice
+    fireEvent.click(await screen.findByRole('button', { name: 'Nachricht diktieren' }))
+    await waitFor(() => expect(istDuckingAktiv()).toBe(true))
+    act(() => audioLiefern(new Int16Array([1, -1]).buffer))
+    fireEvent.click(screen.getByRole('button', { name: 'Aufnahme beenden' }))
+
+    await waitFor(() => expect(aiApi.transcribeVoice).toHaveBeenCalledTimes(1))
+    expect(duckingBeiTranskription).toBe(false)
+    expect(istDuckingAktiv()).toBe(false)
+
+    await act(async () => {
+      loeseTranskription({ text: 'Hallo' })
+    })
+
+    // 2. Aufnahme abbrechen -> Ducking sofort wieder aus
+    fireEvent.click(await screen.findByRole('button', { name: 'Nachricht diktieren' }))
+    await waitFor(() => expect(istDuckingAktiv()).toBe(true))
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('ai.chat.dictationCancel') }))
+    expect(istDuckingAktiv()).toBe(false)
+
+    // 3. Unmount während aktiver Aufnahme -> Ducking wird freigegeben
+    fireEvent.click(await screen.findByRole('button', { name: 'Nachricht diktieren' }))
+    await waitFor(() => expect(istDuckingAktiv()).toBe(true))
+    ansicht.unmount()
+    expect(istDuckingAktiv()).toBe(false)
   })
 })

@@ -383,7 +383,8 @@ def test_start_always_runs_steam_validate_for_steam_source():
     with patch("services.server_lifecycle_service.try_acquire_install_update_lock", return_value=True), \
          patch("services.server_lifecycle_service.release_install_update_lock"), \
          patch("services.server_lifecycle_service.open_ports"), \
-         patch("services.server_lifecycle_service.iptables_accept_server"):
+         patch("services.server_lifecycle_service.iptables_accept_server"), \
+         patch("services.backup_orchestrator.create_server_backup"):
         _run_start(db, server, plugin)
 
     assert plugin.validate_calls == 1
@@ -642,7 +643,8 @@ def test_lifecycle_job_applies_recovery_suspension(db: Session) -> None:
          patch("services.guardian_sync_service.compile_and_sync_desired_state", side_effect=fake_reconcile) as mock_reconcile, \
          patch("services.server_lifecycle_service.get_plugin", return_value=plugin), \
          patch("services.server_lifecycle_service.open_ports"), \
-         patch("services.server_lifecycle_service.iptables_accept_server"):
+         patch("services.server_lifecycle_service.iptables_accept_server"), \
+         patch("services.backup_orchestrator.create_server_backup"):
 
         _run_lifecycle_job(server.id, "start")
 
@@ -805,7 +807,8 @@ def test_failed_lease_sync_aborts_lifecycle_operation(db: Session) -> None:
          patch("services.guardian_sync_service.compile_and_sync_desired_state", side_effect=RuntimeError("Sync failed")), \
          patch("services.server_lifecycle_service.get_plugin", return_value=plugin) as mock_get_plugin, \
          patch("services.server_lifecycle_service.open_ports"), \
-         patch("services.server_lifecycle_service.iptables_accept_server"):
+         patch("services.server_lifecycle_service.iptables_accept_server"), \
+         patch("services.backup_orchestrator.create_server_backup"):
 
         with pytest.raises(RuntimeError, match="Sync failed"):
             _run_lifecycle_job(server.id, "start")
@@ -1084,3 +1087,44 @@ def test_start_eines_anwendungsservers_richtet_keine_datenbank_ein():
         _run_start(db, server, plugin)
 
     einrichtung.assert_not_called()
+
+
+def test_run_start_sets_installing_status_when_server_files_missing():
+    server = Server(
+        id=28,
+        name="MissingFiles",
+        game_type="custom",
+        install_dir="/tmp/test",
+        status="starting",
+        public_bind_ip="127.0.0.1",
+    )
+    server.ports = []
+    db = MagicMock(spec=Session)
+    plugin = _http_plugin(update_available=True)
+
+    observed_during_update: list[tuple[str | None, str | None]] = []
+    observed_during_start: list[tuple[str | None, str | None]] = []
+
+    plugin.check_for_server_file_update = lambda s: {"action": "update", "reason": "missing"}
+
+    def _perform_update(s):
+        observed_during_update.append((s.status, s.status_message))
+        return {"ok": True}
+
+    def _start(s):
+        observed_during_start.append((s.status, s.status_message))
+        return {"ok": True}
+
+    plugin.perform_server_file_update = _perform_update
+    plugin.start = _start
+
+    with patch("services.server_lifecycle_service.open_ports"), \
+         patch("services.server_lifecycle_service.iptables_accept_server"), \
+         patch("services.server_lifecycle_service.try_acquire_install_update_lock", return_value=True), \
+         patch("services.server_lifecycle_service.release_install_update_lock"):
+        _run_start(db, server, plugin)
+
+    assert observed_during_update == [("installing", "Server-Dateien werden installiert...")]
+    assert observed_during_start == [("starting", None)]
+    assert server.status == "running"
+

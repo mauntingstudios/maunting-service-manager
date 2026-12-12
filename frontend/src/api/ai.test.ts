@@ -1,6 +1,17 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
-import { aiApi, streamAiMessage } from './ai'
-import * as client from './client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+const pontisFlag = { wert: false }
+
+vi.mock('@/services/appUmgebung', async (original) => ({
+  ...(await original<object>()),
+  istPontisApp: () => pontisFlag.wert,
+}))
+
+const { aiApi, streamAiMessage } = await import('./ai')
+const client = await import('./client')
+const { useEinstellungenStore } = await import('../browser/services/einstellungenStore')
+const { nativ } = await import('../browser/services/nativ')
+const { leereSuchSchutzCache } = await import('../browser/services/sichereSuche')
 
 describe('streamAiMessage', () => {
   afterEach(() => vi.restoreAllMocks())
@@ -162,3 +173,178 @@ describe('aiApi memory URLs', () => {
     })
   })
 })
+
+describe('aiApi Singra Dev, Tests & Deployment endpoints', () => {
+  afterEach(() => vi.restoreAllMocks())
+
+  it('startDevEnvironment sendet POST an /dev/start mit optionalem Payload', async () => {
+    const gerufen = vi.spyOn(client, 'api').mockResolvedValue({ ok: true, status: 'running' })
+
+    await aiApi.startDevEnvironment('proj-1', { mode: 'fullstack' })
+
+    expect(gerufen).toHaveBeenCalledWith('/ai/projects/proj-1/dev/start', {
+      method: 'POST',
+      body: JSON.stringify({ mode: 'fullstack' }),
+    })
+  })
+
+  it('stopDevEnvironment sendet POST an /dev/stop', async () => {
+    const gerufen = vi.spyOn(client, 'api').mockResolvedValue({ ok: true, status: 'stopped', project_id: 'proj-1' })
+
+    await aiApi.stopDevEnvironment('proj-1')
+
+    expect(gerufen).toHaveBeenCalledWith('/ai/projects/proj-1/dev/stop', {
+      method: 'POST',
+    })
+  })
+
+  it('getDevEnvironmentStatus holt den Status per GET', async () => {
+    const gerufen = vi.spyOn(client, 'api').mockResolvedValue({ project_id: 'proj-1', status: 'running' })
+
+    await aiApi.getDevEnvironmentStatus('proj-1')
+
+    expect(gerufen).toHaveBeenCalledWith('/ai/projects/proj-1/dev/status')
+  })
+
+  it('runProjectTests triggert Testlauf per POST', async () => {
+    const gerufen = vi.spyOn(client, 'api').mockResolvedValue({ ok: true, passed: true })
+
+    await aiApi.runProjectTests('proj-1')
+
+    expect(gerufen).toHaveBeenCalledWith('/ai/projects/proj-1/test', {
+      method: 'POST',
+    })
+  })
+
+  it('getProjectTestRuns listet die Testläufe auf', async () => {
+    const gerufen = vi.spyOn(client, 'api').mockResolvedValue([])
+
+    await aiApi.getProjectTestRuns('proj-1')
+
+    expect(gerufen).toHaveBeenCalledWith('/ai/projects/proj-1/test-runs')
+  })
+
+  it('gitBranch wechselt oder erstellt Branches per POST', async () => {
+    const gerufen = vi.spyOn(client, 'api').mockResolvedValue({ ok: true, branch: 'singra/feat-1' })
+
+    await aiApi.gitBranch('proj-1', 'singra/feat-1')
+
+    expect(gerufen).toHaveBeenCalledWith('/ai/projects/proj-1/git/branch', {
+      method: 'POST',
+      body: JSON.stringify({ branch: 'singra/feat-1' }),
+    })
+  })
+
+  it('gitOpenPr öffnet Pull Request per POST mit Parametern', async () => {
+    const gerufen = vi.spyOn(client, 'api').mockResolvedValue({ ok: true, pr_number: 42 })
+
+    await aiApi.gitOpenPr('proj-1', { title: 'Feat: Login', body: 'Added login screen', target_branch: 'main' })
+
+    expect(gerufen).toHaveBeenCalledWith('/ai/projects/proj-1/git/open-pr', {
+      method: 'POST',
+      body: JSON.stringify({ title: 'Feat: Login', body: 'Added login screen', target_branch: 'main' }),
+    })
+  })
+
+  it('mergeToMain führt Merge in Main per POST durch', async () => {
+    const gerufen = vi.spyOn(client, 'api').mockResolvedValue({ ok: true, branch: 'main' })
+
+    await aiApi.mergeToMain('proj-1')
+
+    expect(gerufen).toHaveBeenCalledWith('/ai/projects/proj-1/git/merge-to-main', {
+      method: 'POST',
+    })
+  })
+
+  it('listProjectDeployments fragt Deployments mit Limit ab', async () => {
+    const gerufen = vi.spyOn(client, 'api').mockResolvedValue([])
+
+    await aiApi.listProjectDeployments('proj-1', 15)
+
+    expect(gerufen).toHaveBeenCalledWith('/ai/projects/proj-1/deployments?limit=15')
+  })
+
+  it('getProjectDeployment holt einzelnes Deployment unter codierter ID ab', async () => {
+    const gerufen = vi.spyOn(client, 'api').mockResolvedValue({ id: 'dep-xyz' })
+
+    await aiApi.getProjectDeployment('proj-1', 'dep-xyz')
+
+    expect(gerufen).toHaveBeenCalledWith('/ai/projects/proj-1/deployments/dep-xyz')
+  })
+})
+
+describe('streamAiMessage SafeSearch-Erkennung', () => {
+  beforeEach(() => {
+    pontisFlag.wert = false
+    delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__
+    useEinstellungenStore.setState({ suchSafeSearch: false })
+    leereSuchSchutzCache()
+  })
+
+  afterEach(() => {
+    delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__
+    vi.restoreAllMocks()
+    leereSuchSchutzCache()
+  })
+
+  const okStream = () =>
+    new Response('event: done\ndata: {"message_id":"m1"}\n\n', { status: 200 })
+
+  it('injiziert in der MSS-Desktop-App kein erzwungenes safe_search', async () => {
+    ;(window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {}
+    pontisFlag.wert = false
+    const schutzSpy = vi.spyOn(nativ, 'schutzStand')
+    const fetchSpy = vi.spyOn(global, 'fetch').mockResolvedValue(okStream())
+
+    await streamAiMessage(
+      { content: 'Kopfhörer Test', provider_id: 1, request_id: 'r1', reasoning: false },
+      () => undefined,
+    )
+
+    expect(schutzSpy).not.toHaveBeenCalled()
+    const body = JSON.parse(String(fetchSpy.mock.calls[0][1]?.body))
+    expect(body.safe_search).toBeUndefined()
+  })
+
+  it('setzt in Pontis bei aktivem DNS-SafeSearch automatisch safe_search: true', async () => {
+    ;(window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {}
+    pontisFlag.wert = true
+    vi.spyOn(nativ, 'schutzStand').mockResolvedValue({
+      regeln: { aktiv: false, kategorien: [], eigene: [], ausnahmen: [], wartezeit_stunden: 24 },
+      antrag: null,
+      gebunden_sekunden: 0,
+      ungebunden: true,
+      abkuehlen_sekunden: 0,
+      serie: { tage: 0, rekord: 0 },
+      beschaedigt: false,
+      dns_safesearch: true,
+      listen: [],
+    })
+    const fetchSpy = vi.spyOn(global, 'fetch').mockResolvedValue(okStream())
+
+    await streamAiMessage(
+      { content: 'Kopfhörer Test', provider_id: 1, request_id: 'r2', reasoning: false },
+      () => undefined,
+    )
+
+    const body = JSON.parse(String(fetchSpy.mock.calls[0][1]?.body))
+    expect(body.safe_search).toBe(true)
+  })
+
+  it('respektiert explizit übergebenes safe_search: false ohne IPC-Prüfung', async () => {
+    ;(window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {}
+    pontisFlag.wert = true
+    const schutzSpy = vi.spyOn(nativ, 'schutzStand')
+    const fetchSpy = vi.spyOn(global, 'fetch').mockResolvedValue(okStream())
+
+    await streamAiMessage(
+      { content: 'Test', provider_id: 1, request_id: 'r3', reasoning: false, safe_search: false },
+      () => undefined,
+    )
+
+    expect(schutzSpy).not.toHaveBeenCalled()
+    const body = JSON.parse(String(fetchSpy.mock.calls[0][1]?.body))
+    expect(body.safe_search).toBe(false)
+  })
+})
+

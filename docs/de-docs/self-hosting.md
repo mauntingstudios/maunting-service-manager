@@ -11,7 +11,7 @@ viele Nodes:
 
 | Rolle | Enthält | Benötigt das vollständige Repository? |
 | --- | --- | --- |
-| Panel/Control Plane | Backend, DIS-Sidecar, LiveKit-Sidecar, Wetter-Sidecar, Panel-PostgreSQL, Frontend und lokaler Agent | Nein, das Panel-Release enthält nur die benötigten Projektteile. |
+| Panel/Control Plane | Backend, DIS-Sidecar, Dokumente-Sidecar, LiveKit-Sidecar, Wetter-Sidecar, Panel-PostgreSQL, Frontend und lokaler Agent | Nein, das Panel-Release enthält nur die benötigten Projektteile. |
 | Separates Frontend | Fertig gebautes statisches Vite-Bundle | Nein, `msm-frontend-<VERSION>.tar.gz` genügt. |
 | Remote-Node | Agent, Rootless Docker, TLS und node-eigene Serverdaten | Nein, der Node lädt sein Agent-Paket direkt vom Panel. |
 
@@ -367,9 +367,7 @@ alles andere im `dist` (Icons, Manifest, Erdtextur) einen Tag. Das gilt seit
 09/2026. Vorher setzte die Site gar keinen Cache-Kopf. Ein Browser durfte eine
 alte `index.html` dann nach eigener Schätzung weiterverwenden, und einen
 fehlenden Chunk beantwortete Caddy mit der `index.html`: Die Oberfläche konnte
-nach einem Update leer bleiben. `update.sh` schreibt die Site nicht neu,
-sondern meldet eine ohne diese Regeln. `install.sh` erneut auszuführen behält
-die vorhandenen Werte und schreibt die Site neu.
+nach einem Update leer bleiben. Zudem setzt `install.sh` seit 11/2026 ein äußeres HTTP-Body-Limit (`request_body { max_size 128MB }`) in der Caddy-Site, während die Backend-Middleware engere Limits je Route erzwingt (Standard 16 MiB, Datei-Uploads bis 112 MiB, `/api/vault/blind-sync` 9 MiB, `/api/vault/blind-check` 64 KiB). `update.sh` schreibt die Site nicht neu, sondern meldet fehlende Cache-Regeln oder ein fehlendes `request_body`-Limit. `install.sh` erneut auszuführen behält die vorhandenen Werte und schreibt die Site neu.
 
 Prüfen lässt sich das am gebauten Frontend. Die Ausgabe muss leer bleiben:
 
@@ -391,9 +389,10 @@ Betreiber aktiviert sind:
 - Die **Versionsanzeige** fragt ausschließlich das eigene Backend
   (`/api/system/version`) ab. Der Browser spricht niemals mit GitHub; eventuelle
   Versionsprüfungen und Release-Caches laufen rein serverseitig.
-- **KI, Websuche und Umgebungssignale** (OpenAI, Anthropic, TomTom, Open-Meteo,
-  Copernicus, Brave Search etc.) laufen ausnahmslos über das Backend. Drittanbieter
-  sehen ausschließlich die IP-Adresse des Servers, niemals die des Endnutzers.
+- **KI, Websuche und Umgebungssignale** (OpenAI, Anthropic, eigene/lokale
+  Custom-Endpunkte, TomTom, Open-Meteo, Copernicus, Brave Search etc.) laufen
+  ausnahmslos über das Backend. Externe Anbieter und eigene GPU-Server sehen
+  ausschließlich die IP-Adresse des Backend-Servers, niemals die des Endnutzers.
 - Das **Bild einer Regionsanalyse** (Sentinel-2-Vorschau oder das schlüsselfreie
   ArcGIS-Kartenbild, auch jeder Ausschnitt, auf den die Kamera ohne MapTiler
   zoomt) holt ebenfalls das Backend (`/api/ai/geo/image`); der
@@ -540,6 +539,7 @@ bewusste Sicherheitsgrenze.
 - Frontend: `frontend/.env.example`
 - Agent/Node: `msm-agent/.env.example`
 - DIS-Sidecar: `dis-sidecar/.env.example`
+- Dokumente-Sidecar (gemeinsames Bearbeiten, KI-Vorschau, Export): `docs-sidecar/.env.example`
 - LiveKit-Sidecar (Messenger-Anrufe): `livekit-sidecar/.env.example`
 - Wetter-Sidecar (Vorhersage für Startseite und Homescreen-Widget): `wetter-sidecar/.env.example`
 
@@ -584,6 +584,29 @@ Bei einer All-in-one-Installation sind beide identisch. Cookies werden ohne
 manuellen Override aus `MSM_API_URL` abgeleitet, weil nur der API-Host sie setzen
 darf. `MSM_LOCAL_AGENT_ENABLED=false` wird auf einer migrierten Backend-only-
 Control-Plane automatisch gesetzt; Betreiber müssen dafür keinen Token kopieren.
+
+## Observability, Protokollierung und Fehlerüberwachung
+
+MSM bietet strukturierte Protokollierung, Anforderungs-IDs, Prometheus-Metriken
+und optionale Sentry-/GlitchTip-Anbindung für Backend und Frontend.
+
+### Protokoll-Format und Korrelations-IDs
+
+- `MSM_LOG_LEVEL`: Log-Stufe des Backends (`CRITICAL`, `ERROR`, `WARNING`, `INFO`, `DEBUG`). Standard: `WARNING`.
+- `MSM_LOG_FORMAT`: Ausgabeformat (`text` oder `json`). Standard ist `text` für
+  lesbare Systemd- und Journald-Ausgabe. Bei `json` schreibt der Logger
+  strukturierte JSON-Zeilen mit Zeitstempel, `request_id`, Log-Stufe und
+  Modulname für Kollektoren wie Vector, Loki oder ELK.
+- Jede eingehende HTTP-Anfrage erhält eine eindeutige `X-Request-ID`, die in
+  Logs, Fehlerantworten und Metriken mitgeführt wird.
+
+### Sentry- und GlitchTip-Fehlerüberwachung
+
+- `MSM_SENTRY_DSN`: DSN für Backend-Fehler. Unbehandelte 500-Ausnahmen werden
+  automatisch übertragen. Der integrierte PII-Scrubber entfernt Passwörter,
+  Session-Cookies, Bearer-Tokens und Authorization-Header vor dem Versand.
+- `VITE_SENTRY_DSN`: DSN für das Frontend (während des Baus oder über die
+  Umgebung übergeben). Leitet unbehandelte Client-Fehler weiter.
 
 ## Verschlüsselung der Datenbank nach dem Update
 
@@ -638,6 +661,30 @@ Verbrauchsübersicht):
 
 Ohne eingerichteten KI-Zugang passiert nichts; die Umstellung beginnt, sobald
 einer da ist.
+
+## Schonende Updates ohne harte Unterbrechung (`update.sh`)
+
+`update.sh` baut Frontend und Abhängigkeiten, während das laufende Panel weiter
+erreichbar bleibt, und tauscht bzw. startet Dienste erst am Ende gezielt neu:
+
+- **Gestaffelter Frontend-Tausch:** `frontend/dist` wird nicht vor dem Build
+  gelöscht, sondern in `frontend/dist.next` gebaut und erst nach erfolgreichem
+  Build per kurzem Verzeichnis-Tausch (`mv` mit Fallback-Wiederherstellung)
+  aktiviert. Reine Frontend-Updates laufen damit ohne Backend-Neustart und
+  ohne spürbare Ausfallzeit.
+- **Gezielte Dienst-Neustarts (`git diff`):** Anhand der geänderten Pfade werden
+  nur tatsächlich betroffene Dienste (`msm-panel`, `msm-worker`, `msm-agent`,
+  Sidecars) neu gestartet; Caddy wird per `systemctl reload caddy` ohne
+  Verbindungsabbruch neu geladen. `--restart-all` erzwingt bei Bedarf einen
+  vollständigen Neustart.
+- **Graceful Drain für KI-Läufe & Sandbox-Builds:** Steht ein Backend-Neustart
+  an, setzt `update.sh` das Drain-Flag (`MSM_DRAIN_FLAG_FILE`, Standard
+  `/opt/msm/.msm-draining.json`), blockiert neue lange Aufgaben mit HTTP `503`
+  (`panel_draining`, `Retry-After: 5`) und wartet bis zu
+  `MSM_UPDATE_DRAIN_TIMEOUT` Sekunden (Standard `60`, mit `--no-drain`
+  überspringbar), bis laufende KI-Streams (`AiRun`) und Sandbox-Builds
+  (`FrontendDeployment`) sauber beendet sind. Systemd- und Uvicorn-Stop-Fristen
+  liegen bei `30s` / `45s`.
 
 ## Tresor-Cloud: Dateien im Tresor
 
@@ -845,19 +892,21 @@ zusätzlich zur DB-Mandantenisolation (siehe
 [Zugangsdaten und Mandantenisolation](#zugangsdaten-panelweit-pro-benutzer-pro-server-phase-7)) diese Betriebs-Checkliste.
 Sie ergänzt Code-Gates und ersetzt kein Host-CIS-Audit.
 
-### Node-Härtung (Host / Agent / Docker)
+### Node-Härtung (Host / Agent / Docker / Multi-Worker)
 
-| Thema | Erwartung |
+| Thema | Umsetzung |
 | --- | --- |
-| SSH / Root | Wenige privilegierte Personen; kein shared root; Keys statt Passwort wo möglich |
-| Agent-Port | Nur Panel→Agent über TLS (+ Fingerprint-Pinning bei Remote-Nodes); nicht ungeschützt im Internet freigeben |
-| Managed Postgres | Host-Bind nur `127.0.0.1`; Game-Container über **internal** Docker-Netz (`msm-internal`) |
-| Docker | Kein unnötiges `privileged`; Agent-Hardening (`cap_drop`, Container-Name-Gates) beibehalten |
-| systemd | Agent-Unit mit restriktiven Defaults (`ProtectSystem` u. a. wie von Installer gesetzt) |
-| Trennung | Kritische Kunden optional auf eigenen Nodes, wenn Host-Compromise inakzeptabel ist |
+| 3-Benutzer-Trennung | `msm` (Control Plane / Panel / Worker), `msm-agent` (lokaler Agent) und `msm-docker` (rootless Docker und Server-Container). Serververzeichnisse liegen unter `0710` mit Gruppe `msm-servers`, Konfigurationsdateien von Panel und Agent unter `0600`. |
+| Systemd-QoS-Slices | `msm-control.slice` schützt Control Plane, PostgreSQL (`max_connections = 250`, `OOMScoreAdjust=-900`) und Redis (`OOMScoreAdjust=-850`). `msm-workloads.slice` begrenzt die User-Slice von `msm-docker` unterhalb von `MSM_HOST_RESERVED_RAM_MB`, spart CPU 0 für das Hostsystem aus und trägt `OOMScoreAdjust=+300`. |
+| Multi-Worker-API & Worker-Split | `msm-panel.service` startet 2 bis 4 Uvicorn-Worker im Modus `MSM_WORKER_MODE=api` für HTTP und WebSockets. Scheduler, Guardian-Reconciliation, Health-Checks und Webhooks laufen getrennt in `msm-worker.service` (`MSM_WORKER_MODE=worker`), damit hängende Nodes niemals API-Worker oder den DB-Pool blockieren. |
+| Gehärtetes Redis-Backplane | Redis läuft lokal hinter `/etc/redis/msm-hardening.conf` mit `requirepass` und umbenannten Admin-Kommandos (`FLUSHALL`, `FLUSHDB`, `CONFIG`, `DEBUG`, `SHUTDOWN`, `SCRIPT`). Über `MSM_REDIS_URL` koordiniert Redis WebSocket-Events, Locks und Presence zwischen allen API-Workern und dem Worker-Prozess. |
+| Rootless Docker & Laufzeit | `daemon.json` setzt `icc: false`, `no-new-privileges: true`, `userland-proxy: false` und Log-Rotation; `DOCKERD_ROOTLESS_ROOTLESSKIT_DISABLE_HOST_LOOPBACK=true` kappt Loopback zum Host. Container erhalten `cap-drop=ALL`, CPU-/RAM-/PID-/Blkio-Grenzen, `noexec,nosuid,nodev` auf tmpfs-Mounts, schreibgeschützte Root-FS-Option und kein `seccomp=unconfined`. Optional richtet `install.sh --with-gvisor` `runsc` für nicht vertrauenswürdige Container ein. |
+| Netzwerk- & Paketfilterung | Jeder Server bekommt ein disjunktes `/29`-Container-Netz (`enable_icc=false`) und eigene Point-to-Point-DB-Netze. `/usr/local/sbin/msm-iptables` synchronisiert `DOCKER-USER`, Host-`OUTPUT` (für `msm-docker`) und Rootlesskit-Namespaces, sodass RFC1918, CGNAT, Cloud-Metadaten, Loopback und Host-Gateways gesperrt bleiben. |
+| Speicher-Quotas & Blueprints | `/usr/local/sbin/msm-quota` setzt harte Laufzeit-Quotas über XFS/ext4 `prjquota` oder per Loopback-Image (inklusive Vergrößern/Verkleinern). Registry-Allowlist (`MSM_ALLOWED_IMAGE_REGISTRIES`), strikter Host-Kapazitätsguard (`MSM_STRICT_RESOURCE_CAPACITY_GUARD`), Entpack-Schutz gegen Symlink-/Hardlink-/FIFO-/Zip-Bomb-Tricks sowie der Verzicht auf Bare-Metal-Subprozesse im Panel begrenzen fehlerhafte Mods und Blueprints. |
+| Kernel & AppArmor | `/etc/sysctl.d/99-msm-hardening.conf` härtet Symlink-/Hardlink-/Netzwerkparameter, `/etc/apparmor.d/msm-container-default` schränkt Container zusätzlich ein. Sudo-Rechte von `msm-agent` sind über `/etc/sudoers.d/msm-agent` auf `msm-iptables`, `msm-quota` und `msm-agent-firewall` beschränkt. |
 
-Produktseitig erzwingbar: Loopback-Postgres, internal net, Agent-Auth, Panel-RBAC.
-Nicht erzwingbar im Code: wer SSH auf dem Host hat — das bleibt Betriebsdisziplin.
+Produktseitig erzwingbar: 3-Benutzer-Rechte, cgroup-/systemd-Slices, Netzwerk-Isolation, Loopback-Postgres, Quotas, Agent-Auth und Panel-RBAC.
+Nicht erzwingbar im Code: wer Root-/SSH-Zugriff auf dem Host hat, bleibt reine Betriebsdisziplin.
 
 ### Secret-Rotation (was und wann)
 
@@ -1024,27 +1073,22 @@ verwendet werden (Einstellungen → **OAuth**).
 
 ## Zugangsdaten: panelweit, pro Benutzer, pro Server (Phase 7)
 
-GitHub-Token und Steam-Konto können auf drei Ebenen existieren. **Für einen
-Self-Hosted-Betrieb ändert sich nichts:** ohne eigene Zuordnung gilt weiterhin
-der panelweite Zugang.
+Steam-Konten können auf drei Ebenen existieren (panelweit, pro Benutzer oder pro Server). **GitHub-Tokens werden ausschließlich pro Benutzer unter Profil → Verbindungen hinterlegt und einzelnen Servern zugeordnet** — einen panelweiten GitHub-Fallback gibt es nicht mehr.
 
 ### Auflösungsreihenfolge
 
 1. **Server-Zuordnung** — das diesem Server ausdrücklich zugewiesene
    Benutzer-Credential.
-2. **Umgebungsvariable** — `MSM_GITHUB_CLONE_TOKEN` usw., wie bisher.
-3. **Panel-Zugang** — Einstellungen → GitHub bzw. Steam Account.
+2. **Panel-Zugang (nur Steam)** — Einstellungen → Steam Account.
 
-Die Zuordnung steht oben, weil sie die spezifischste Aussage ist. Stünde ENV
-davor, wäre eine bewusst gesetzte Kundenzuordnung wirkungslos.
+Die Zuordnung steht oben, weil sie die spezifischste Aussage ist.
 
 ### Bedienung
 
 | Wo | Was |
 | --- | --- |
-| Profil → **Zugangsdaten** | Jeder Benutzer hinterlegt eigene Steam-Konten oder GitHub-Token. Der Wert wird verschlüsselt gespeichert und **nie wieder angezeigt** — sichtbar bleiben nur Bezeichnung, Benutzername und die letzten vier Zeichen. |
+| Profil → **Verbindungen** | Jeder Benutzer hinterlegt eigene Steam-Konten oder GitHub-Tokens. Der Wert wird verschlüsselt gespeichert und **nie wieder angezeigt** — sichtbar bleiben nur Bezeichnung, Benutzername und die letzten vier Zeichen. |
 | Server-Detail → **Zugangsdaten** | Erscheint nur, wenn der Blueprint dieses Servers welche verlangt. Zeigt die Herkunft und erlaubt die Zuordnung. Erfordert `server.credentials.manage`. |
-| Einstellungen → **Hoster** | Schalter *Zentraler Fallback*: darf ein Server ohne eigene Zuordnung den panelweiten Zugang mitbenutzen? |
 
 ### Für Hoster
 
@@ -1464,6 +1508,17 @@ einer in ein Gameserver-Log geschriebenen Anweisung folgt, scheitert die
 Umsetzung an RBAC, der Tool-Allowlist, den Pfadgrenzen und der
 Bestätigungspflicht.
 
+### Anthropic (Claude) direkt
+
+Der Eintrag **Anthropic (Claude)** (`provider_kind="anthropic"`) spricht ohne Umweg über OpenRouter oder Azure direkt mit `https://api.anthropic.com` (`POST /v1/messages`, Kopf `x-api-key` und `anthropic-version: 2023-06-01`):
+
+| Feld | Wert |
+|---|---|
+| Anbieter | *Anthropic (Claude)* |
+| Schlüssel | API-Schlüssel aus <https://platform.claude.com/settings/keys> (`sk-ant-…`) |
+
+Die Modellliste wird live über `GET /v1/models?limit=1000` abgerufen (ohne abgeschaltete `retired`-Modelle) und liefert Kontextfenster (`max_input_tokens`), Ausgabegrenzen (`max_tokens`) und optionale Ruhestandstermine (`retires_at`); fehlende Denk- oder Vision-Metadaten ergänzt MSM über OpenRouter. Top-Level Prompt-Caching (`cache_control: {"type": "ephemeral"}`), Adaptive Thinking (`display: "summarized"` mit `output_config.effort`), Structured Outputs (`output_config.format`) sowie `stop_reason`-/`refusal`-Erkennung greifen nativ.
+
 ### Azure als Anbieter
 
 Zwei Einträge unter *Einstellungen → KI → Anbieter*: **Azure OpenAI** für die
@@ -1694,12 +1749,12 @@ ElevenLabs-Stimme nutzen möchten oder keine direkte Audioverbindung zu OpenAI
 zulassen. Pipecat ordnet dabei ausschließlich Audio- und Steuerframes; die
 fachliche Ausführung bleibt im normalen Chatlauf.
 
-Der Betreiber braucht dafür zweierlei. Erstens **an einem Chatzugang** —
-OpenRouter oder OpenAI — ein Modell, das zuhört:
+Der Betreiber braucht dafür zweierlei. Erstens **an einem Chatzugang**
+(OpenRouter, OpenAI oder Custom) ein Modell, das zuhört:
 
 | Feld | Wert |
 |---|---|
-| Modell für Gesprochenes | ein Transkriptionsmodell, z. B. `openai/gpt-transcribe` (OpenRouter) oder `gpt-transcribe` (OpenAI) |
+| Modell für Gesprochenes | ein Transkriptionsmodell, z. B. `openai/gpt-transcribe` (OpenRouter), `gpt-transcribe` (OpenAI) oder `Systran/faster-whisper-large-v3` (Custom / Speaches) |
 
 > **Es steht nicht in der Modellliste — und das ist kein Fehler.** MSMs
 > Modellauswahl liest den `/models`-Katalog des Anbieters, und dort stehen
@@ -2021,6 +2076,120 @@ einschalten. Wer nicht neu installieren will, ändert die Zeile in der eigenen
 Caddy-Site von Hand und lädt Caddy neu (`systemctl reload caddy`).
 
 ---
+
+## Lokale und eigene KI-Endpunkte (Custom Provider)
+
+Für Betreiber, die Chat- oder Transkriptionsmodelle auf eigener Hardware statt
+über Konzern-APIs betreiben möchten, unterstützt MSM den Anbieter
+*Custom / Lokal (Ollama, vLLM, LM Studio, Whisper)* unter
+*Einstellungen → KI → Anbieter*. Die Anfragen laufen direkt vom Backend an den
+konfigurierten Endpunkt; Browser und Desktop-App sprechen nie direkt mit dem
+GPU-Host und erhalten weder `custom_base_url` noch gespeicherte API-Schlüssel.
+
+### Typische Ziele und Protokolle
+
+| Laufzeit / Server | Typische Basis-URL | Chat-Protokoll | Hinweis |
+|---|---|---|---|
+| **Ollama (lokal)** | `http://127.0.0.1:11434/v1` | `chat_completions` | Standardmäßig ohne Schlüssel (`requires_api_key=false`); `think_tags` für DeepSeek-R1/QwQ |
+| **LM Studio (lokal)** | `http://127.0.0.1:1234/v1` | `chat_completions` | Schlüssel optional; meldet `max_context_length` meist über `/models` |
+| **llama.cpp-Server** | `http://127.0.0.1:8080/v1` | `chat_completions` | Ggf. Kontextfenster manuell eintragen, falls `/models` kein Limit liefert |
+| **vLLM / SGLang (GPU-Server)** | `https://gpu.example.com/v1` | `chat_completions` oder `responses` | Hinter Caddy mit TLS und Bearer-Token absichern |
+| **Anthropic-kompatibler Proxy** | `https://proxy.example.com` | `anthropic_messages` | Sendet an `/v1/messages` (ohne doppeltes `/v1`) und unterstützt `anthropic_thinking` |
+| **Speaches / Whisper STT** | `http://127.0.0.1:8000/v1` | `chat_completions` | Für `POST /audio/transcriptions` (`multipart/form-data`) im Sprach- oder Diktiermodus |
+
+Nicht enthalten ist **Echtzeit-Live-Voice** (`OpenAI Realtime` / `Gemini Live`
+über WebRTC), weil für selbst gehostete Inferenzserver kein
+herstellerübergreifender Streaming-Standard existiert. Chat, Werkzeuge, Vision,
+Kontextkomprimierung, Gedächtnis sowie Whisper-Transkription funktionieren
+vollständig.
+
+### Schalter in `backend/.env` und SSRF-Schutz
+
+Freie Zieladressen sind standardmäßig eng abgesichert (`backend/services/ai_custom_ssrf.py`):
+
+| Variable | Standard | Wirkung |
+|---|---|---|
+| `MSM_AI_CUSTOM_ALLOW_PRIVATE_ENDPOINTS` | `false` | Schaltet Loopback (`127.0.0.1`, `::1`), LAN (`10/8`, `172.16/12`, `192.168/16`), IPv6 ULA (`fc00::/7`), CGNAT/Tailscale (`100.64.0.0/10`) und lokale Hostnamen (`localhost`, `host.docker.internal`, einfache Servicenamen) frei. Für lokale Runtimes auf `true` setzen und Backend neu starten. |
+| `MSM_AI_CUSTOM_REQUIRE_HTTPS` | `true` | Erzwingt `https://` für öffentliche Ziele. Mit `MSM_AI_CUSTOM_ALLOW_PRIVATE_ENDPOINTS=true` bleibt `http://` für freigegebene private/Loopback-Ziele erlaubt. |
+
+Unabhängig von diesen Schaltern blockiert MSM stets Link-Local- und
+Cloud-Metadaten (`169.254.0.0/16`, `fe80::/10`, `fd00:ec2::/112`), Multicast,
+Broadcast, `0.0.0.0/8`, 6to4-/Teredo-Tunnel, IPv4-mapped IPv6-Umgehungen sowie
+Query-Strings, Fragmente, Benutzerangaben (`@`) und Zone-IDs (`%`). Vor jeder
+Verbindung löst das Backend den Hostnamen auf, prüft jede zurückgegebene
+IP-Adresse gegen die Policy, pinnt die Verbindung per `PinnedAsyncTransport`
+auf die geprüfte IP (mit ursprünglichem `Host`-Header und TLS-SNI) und
+deaktiviert HTTP-Weiterleitungen (`follow_redirects=False`).
+
+Ändert ein Administrator bei einem bestehenden Zugang die Basis-URL, löscht das
+Backend den gespeicherten API-Schlüssel beim Speichern automatisch (sofern
+kein neuer Schlüssel mitgeschickt wird), damit keine Zugangsdaten an ein
+fremdes Ziel abfließen.
+
+### Modellkatalog und manuelle Überschreibungen
+
+Beim Anlegen oder Bearbeiten liest MSM verfügbare Modelle live über `GET /models`
+(für ungespeicherte Entwürfe über `POST /api/ai/settings/providers/custom-models-preview`,
+bei gespeicherten Zugängen im Katalog unter `custom:<provider_id>`). Viele
+lokale Server liefern jedoch kein Kontextfenster oder keine Vision-Kennung mit.
+Deshalb bleiben diese drei Felder direkt im Formular leerbar und überschreibbar:
+
+- **Kontextfenster (`custom_context_tokens`)**: manueller Grenzwert in Tokens; leer übernimmt den Katalogwert oder den Fallback.
+- **Max. Ausgabetokens (`custom_max_output_tokens`)**: optionale Obergrenze je Antwort.
+- **Bilderkennung (`custom_supports_vision`)**: `auto` (Katalog), `true` oder `false`.
+
+---
+
+## Dokumente-Modul: Collab-Sidecar (`docs-sidecar`)
+
+Das Dokumente-Modul bearbeitet Texte gemeinsam und in Echtzeit. Der
+Node-Prozess `docs-sidecar` hält dafür den geteilten Dokumentzustand (Yjs über
+Hocuspocus-WebSocket), nimmt KI-Bearbeitungen entgegen und rendert Exporte.
+Ohne ihn bleibt das Modul dunkel: das Backend verweigert Collab-Tokens, und die
+Oberfläche zeigt ein Banner statt des Editors.
+
+| Port | Bindung | Wofür |
+| --- | --- | --- |
+| 8100 | nur `127.0.0.1` | Hocuspocus-WebSocket, von Caddy unter `/api/docs/collab` durchgereicht |
+| 8101 | nur `127.0.0.1` | interne HTTP-API (Persistenz, KI-Edits, Export) — **nie** über Caddy freigeben |
+
+Beide Ports binden an Loopback; ein öffentlicher Pfad existiert nicht. Die
+interne API unter `/internal/*` spricht ausschließlich mit dem Backend auf
+demselben Server (`MSM_BACKEND_URL=http://127.0.0.1:8000`) und wird von Caddy
+bewusst nicht durchgereicht.
+
+Zwei Geheimnisse verbinden Backend und Sidecar; sie müssen in `backend/.env`
+und `docs-sidecar/.env` übereinstimmen. `install.sh` und `update.sh` erzeugen
+fehlende Werte selbst und lassen bestehende stehen:
+
+- `MSM_DOCS_SIDECAR_TOKEN` — belegt dem Sidecar, dass der Aufruf vom Backend kommt.
+- `MSM_DOCS_COLLAB_SECRET` — signiert die kurzlebigen Collab-Tokens der Clients.
+
+Das dritte Geheimnis, `MSM_DOCS_SIGNING_SECRET`, signiert zeitlich begrenzte
+Bild-URLs im Export. Es wird ausschließlich vom Backend gelesen und gehört
+deshalb nur in `backend/.env`, nicht in die Datei des Sidecars.
+
+Der Dienst heißt `msm-docs-sidecar.service` und startet vor
+`msm-panel.service`. Installations- und Update-Skript legen dafür
+`$MSM_DIR/data/docs-sidecar` an und setzen `MSM_DOCS_DATA_DIR` in
+`docs-sidecar/.env`. Dort hält `docs-sidecar.lock` die exklusive Start-Sperre
+als Lease: Der laufende Prozess frischt die Datei alle 15 Sekunden auf, nach
+60 Sekunden ohne Lebenszeichen darf eine neue Instanz übernehmen. Auch ein
+hart beendeter Prozess (etwa im Container nach `SIGKILL`) blockiert den
+nächsten Start deshalb nicht dauerhaft. Der Collab-Zustand lebt im Prozess,
+deshalb ist paralleler Betrieb mit mehreren Instanzen nicht unterstützt.
+Rendern und Strukturlesen laufen in höchstens zwei Worker-Threads, jeweils mit
+einer Frist von zehn Sekunden. Im Panel-Tarball liegt der Sidecar unter
+`docs-sidecar/` (`server.mjs`, `package.json`, `package-lock.json`); die
+Release-Pipeline prüft das bei jedem Build.
+
+Das optionale **Projekt-Wiki** in Singra-Projekten (`ai.projects.wiki`,
+standardmäßig je Projekt deaktiviert) nutzt denselben `docs-sidecar`, wenn
+Benutzer eine Wissenskarte gleichzeitig im Team bearbeiten (`docs_enabled` vorausgesetzt).
+Ohne `docs-sidecar` bleiben Speicherung im Workspace (`.singra/wiki/`), Markdown-Bearbeitung,
+Mermaid-Diagramme, Worker-Generierung und rein semantische Suche über `ai_embedding_service`
+(lokales Modell zuerst, optional konfigurierter Ersatzanbieter nur bei fehlendem Lokalmodell)
+vollständig nutzbar.
 
 ## Messenger: Sprach-, Video- und Gruppenanrufe
 
@@ -2366,19 +2535,11 @@ Manifeste und Betriebsablauf liegen unter
 Docker-Container über den `msm-agent` auf angebundenen Nodes — sie werden
 **nicht** zu Pods. Kapazität wächst weiterhin über weitere MSM-Nodes.
 
-Zwei Punkte, die man nicht ändern sollte, ohne die Folgen zu kennen:
+Drei Architekturpunkte im Cluster, die man vor Änderungen kennen sollte:
 
-- Der **DIS-Sidecar läuft im selben Pod** wie das Panel. Er bindet nur an
-  `127.0.0.1`; ein eigener Service würde die Krypto-Schnittstelle clusterweit
-  erreichbar machen.
-- **Genau eine Panel-Replica**, Rollout-Strategie `Recreate`. Scheduler-Jobs,
-  Lifecycle-Sperren und der Settings-Cache liegen im Prozessspeicher — zwei
-  gleichzeitige Panels würden Auto-Restarts, Backups und Webhook-Zustellungen
-  doppelt ausführen. Dasselbe gilt für den KI-Laufvermittler und die
-  KI-Meldestelle (Tipp-Signal, Live-Ströme): beide sind prozesslokal. Die
-  Zustellung der Hintergrund-Aufträge verliert dadurch bei einem Neustart
-  nichts — Meldungen stehen in der Datenbank, die Oberfläche pollt und lädt
-  die persistierte Chat-Nachricht nach; nur das Live-Zusehen reisst kurz ab.
+- Der **DIS-Sidecar läuft jeweils lokal im Pod** (API und Worker über `127.0.0.1`). Ein getrennter Cluster-Service würde die Krypto-Schnittstelle im gesamten Cluster exponieren.
+- **API-Pods und Worker-Singleton sind getrennt:** `40-panel.yaml` skaliert zustandslos (`replicas: 2`, `RollingUpdate`, `MSM_WORKER_MODE=api`) mit einem `ReadWriteMany`-PVC für Vault-/Upload-Daten, während `25-redis.yaml` das gehärtete Redis-Backplane (`requirepass`) für WebSocket-Pub/Sub, Präsenz und verteilte Locks bereitstellt.
+- **Genau eine Worker-Replica (`45-worker.yaml`, `Recreate`, `MSM_WORKER_MODE=worker`):** Scheduler, Guardian-Reconciliation, Webhooks und Auto-Healing laufen isoliert im Worker-Pod, damit sie weder doppelt feuern noch einen der API-Pods durch langsame Node-Probes blockieren. Fällt Redis kurz aus, greift PostgreSQL als Persistenzebene weiter.
 
 Ohne Caddy davor liefert das Panel die Oberfläche selbst aus. Jede Unterseite
 wie `/ai` oder ein Freigabelink aus einer Mail bekommt dann die `index.html`,
@@ -2393,6 +2554,17 @@ CDN darf sie also nicht speichern. Bis 09/2026 stand dort `public,
 max-age=86400`, auch für `/api/auth/me` und jede 401 — und `public` erlaubt
 einem geteilten Cache ausdrücklich, die Antwort auf eine angemeldete Anfrage
 anderen auszuliefern.
+
+---
+
+## E-Rechnungs-Toolchain (Factur-X / PDF/A-3 und KoSIT-Validator)
+
+Für den nativen Shop installieren `install.sh` und `update.sh` Systemwerkzeuge für
+PDF/A-3b (Factur-X CII) und die offizielle XRechnung-Prüfung:
+
+- **Systempakete (`apt-get`):** `ghostscript`, `default-jre-headless` (Java 11+), `unzip` und `icc-profiles-free` (sRGB-ICC-Profil für den PDF/A-3-OutputIntent).
+- **Gepinnte Werkzeuge (`backend/scripts/fetch_einvoice_toolchain.py`):** Lädt während Installation und Update die fest gepinnten Versionen von KoSIT Validator (`v1.6.3`), KoSIT XRechnung-Konfiguration (`3.0.2`, Stand `v2026-08-31`) und veraPDF Greenfield CLI (`1.30.4`) unter `/opt/msm/backend/tools/einvoice/` herunter, prüft jede Datei per SHA-256 und schützt beim Entpacken gegen Zip-Slip und Symlinks.
+- **Kein Download im laufenden Betrieb:** Das Backend lädt zur Laufzeit niemals Archive aus dem Internet nach. Auf Offline-Systemen schließt der Lauf trotzdem mit einer Warnung ab; das Panel stellt dann weiter das schlichte lesbare PDF neben dem XRechnung-XML bereit und meldet unter `GET /api/shop/admin/einvoice-toolchain` sowie `POST /api/shop/admin/invoices/{id}/validate` ausdrücklich fehlende PDF/A-3-Bereitschaft, statt Konformität zu behaupten.
 
 ---
 

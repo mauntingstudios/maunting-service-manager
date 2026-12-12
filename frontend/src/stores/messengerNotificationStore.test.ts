@@ -13,6 +13,7 @@ import * as client from '@/api/client'
 import { KONTAKTE_CACHE_KEY, MESSENGER_KEYS, leereOfflineAblage } from '@/lib/offlineAblage'
 import { useAuthStore } from '@/stores/authStore'
 import { useMessengerNotificationStore } from '@/stores/messengerNotificationStore'
+import { usePermissionsStore } from '@/stores/permissionsStore'
 import type { User } from '@/types'
 
 vi.mock('@/api/client', async (importOriginal) => {
@@ -39,6 +40,9 @@ describe('Messenger-Hinweise je Konto', () => {
     leereOfflineAblage()
     localStorage.clear()
     vi.mocked(client.api).mockReset()
+    // `finishLogin` fragt die Rechte nach; ohne diesen Ersatz würde ein
+    // fehlgeschlagener Abruf die Sitzung schon vor der Prüfung beenden.
+    vi.spyOn(usePermissionsStore.getState(), 'refresh').mockResolvedValue(undefined)
   })
 
   it('zeigt dem nächsten Konto nach abgelaufener Sitzung keine Namen des vorigen', async () => {
@@ -85,5 +89,27 @@ describe('Messenger-Hinweise je Konto', () => {
     await useAuthStore.getState().logout()
 
     expect(rohAblage()).toBe('')
+  })
+
+  it('registriert direct:peer und group Schlüssel bei syncMailboxDirectoryFromBackend', async () => {
+    await meldeAn(KONTO_A)
+    vi.mocked(client.api).mockImplementation(async (url: string) => {
+      if (url.includes('/social/friends')) {
+        return [{ user_id: 9, username: 'Bob', status: 'accepted' }]
+      }
+      if (url.includes('/social/groups')) {
+        return [{ id: 3, name: 'Teamchat' }]
+      }
+      if (url.includes('/social/profiles/public')) {
+        return []
+      }
+      return undefined
+    })
+
+    await useMessengerNotificationStore.getState().syncMailboxDirectoryFromBackend(KONTO_A.id)
+
+    const directory = useMessengerNotificationStore.getState().mailboxDirectory
+    expect(directory['direct:peer:9']?.userId).toBe(9)
+    expect(directory['group:3']?.name).toBe('Teamchat')
   })
 })

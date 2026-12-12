@@ -51,17 +51,16 @@ class DienstPlugin(private val activity: Activity) : Plugin(activity) {
             return
         }
         val ctx = activity.applicationContext
-        Hintergrunddienst.einrichten(ctx, args.ausweis, args.basis)
-        Hintergrunddienst.starten(ctx)
-
         // Ab Android 13 darf ohne diese Erlaubnis keine Meldung erscheinen —
-        // der Dienst liefe, aber niemand sähe etwas.
+        // vor Start des Dienstes pruefen bzw. anfordern.
         if (Build.VERSION.SDK_INT >= 33 &&
             activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
             PackageManager.PERMISSION_GRANTED
         ) {
             activity.requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 4201)
         }
+        Hintergrunddienst.einrichten(ctx, args.ausweis, args.basis)
+        Hintergrunddienst.starten(ctx)
         invoke.resolve()
     }
 

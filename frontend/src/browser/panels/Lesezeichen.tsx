@@ -1,7 +1,7 @@
 import { ArrowDown, ArrowUp, Pencil, Trash2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
-import { prompt } from '@/Singra/UI'
+import { prompt } from '@/stores/promptStore'
 
 import { useVerlaufStore } from '../services/verlaufStore'
 import { Eintragsliste } from './Eintragsliste'
@@ -39,7 +39,7 @@ export function LesezeichenPanel() {
         },
         {
           key: 'weg',
-          label: t('browser.liste.entfernen'),
+          label: t('common.remove'),
           icon: <Trash2 className="h-4 w-4" />,
           destructive: true,
           separatorBefore: true,

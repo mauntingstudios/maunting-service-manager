@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import pytest
 
-from services import ai_action_service, ai_tool_registry
+from services import ai_action_service, ai_tool_registry, ai_tool_spec
 
 
 def test_every_offered_tool_has_a_table_entry() -> None:
@@ -48,6 +48,11 @@ def test_the_sets_are_derived_not_maintained() -> None:
     erwartet_lesend = {
         name for name, art in aus_tabelle.items()
         if art in {"server_read", "global_read", "ask", "delegation"}
+    }
+    # Dokument-Schreibwerkzeuge laufen absichtlich im Sofortpfad: kein
+    # Vorschlag, direkte Yjs-Transaktion, Rueckweg ueber Version und ai-undo.
+    erwartet_lesend |= {
+        name for name, art in aus_tabelle.items() if art == "docs_write"
     }
     erwartet_schreibend = {
         name for name, art in aus_tabelle.items()
@@ -113,10 +118,33 @@ def test_an_unknown_kind_is_refused() -> None:
         ai_tool_registry.Werkzeug("lesen_vielleicht")
 
 
-def test_defining_a_tool_without_a_table_entry_fails_loudly() -> None:
-    """Der eigentliche Gewinn: der vergessene Eintrag faellt beim Definieren auf."""
-    with pytest.raises(AssertionError, match="ai_tool_registry"):
-        ai_action_service._function("erfundenes_werkzeug", "Test", {}, [])
+def test_defining_the_same_tool_twice_fails_loudly() -> None:
+    """Die Spec ist die Zeile. Zweimal deklariert gibt es nicht.
+
+    Der alte Test prueft eine Assertion in `_function`: Schema ohne Tabellen-
+    zeile. Mit `ToolSpec` sind Schema und Einordnung dieselbe Deklaration, der
+    Fehler ist strukturell ausgeschlossen. Was bleibt, ist der doppelte Name.
+    """
+    schema = ai_action_service._function("erfundenes_werkzeug", "Test", {}, [])
+    try:
+        ai_tool_spec.werkzeug(schema, art="global_read", hinweis="Test")
+        with pytest.raises(ValueError, match="bereits deklariert"):
+            ai_tool_spec.werkzeug(schema, art="global_read", hinweis="Test")
+    finally:
+        ai_tool_spec.ALLE.pop("erfundenes_werkzeug", None)
+
+
+def test_a_write_without_proposal_is_refused() -> None:
+    """Eine Schreibfaehigkeit ohne Bauer und Ausfuehrer waere ein toter Knopf."""
+    schema = ai_action_service._function("erfundenes_schreiben", "Test", {}, [])
+    with pytest.raises(ValueError, match="braucht aber Vorschlag"):
+        ai_tool_spec.werkzeug(
+            schema,
+            art="global_write",
+            recht="ai.notes.use",
+            recht_global=True,
+            hinweis="Test",
+        )
 
 
 def test_planned_confirm_only_tools_are_not_offered() -> None:
@@ -177,10 +205,19 @@ def test_die_sperre_ist_ausgeschrieben() -> None:
         "propose_backup_restore",
         # Rollen
         "propose_role_delete",
+        # Teams (Loeschen und Entfernen fragen immer, auch im autonomen Modus)
+        "propose_team_role_delete",
+        "propose_team_member_remove",
         # Der Rahmen der KI
         "propose_hoster_integration",
         "propose_hoster_product",
         "propose_ai_tarif_role",
+        # Shop-Preise, Add-ons und Gutscheine
+        "propose_shop_addon_upsert",
+        "propose_shop_coupon_upsert",
+        "propose_shop_plan_upsert",
+        # Externe Skills (Prompt-Injection-Schutz)
+        "propose_skill_import",
     }
     assert ai_tool_registry.GEPLANT_IMMER_BESTAETIGEN == {
         "propose_server_wipe",
@@ -189,6 +226,7 @@ def test_die_sperre_ist_ausgeschrieben() -> None:
     }
     assert "propose_server_blueprint_switch" not in ai_tool_registry.ALWAYS_CONFIRM_TOOLS
     assert "propose_role_set" not in ai_tool_registry.ALWAYS_CONFIRM_TOOLS
+    assert "propose_mod_delete" not in ai_tool_registry.ALWAYS_CONFIRM_TOOLS
 
 
 def test_jedes_loeschwerkzeug_ist_entschieden() -> None:
@@ -461,7 +499,7 @@ def test_das_gehirn_hat_alle_lesewerkzeuge_aber_keine_server_schreibwerkzeuge() 
         ai_tool_registry.GEHIRN_TOOLS & ai_tool_registry.WRITE_TOOLS
         == ai_tool_registry.CHAT_INTERACTION_TOOLS & ai_tool_registry.WRITE_TOOLS
     )
-    assert "ask_user" not in ai_tool_registry.GEHIRN_TOOLS
+    assert "ask_user" in ai_tool_registry.GEHIRN_TOOLS
 
 
 def test_dem_gehirn_gehoert_das_sehen_und_zeigen_nicht_die_arbeit() -> None:
@@ -535,6 +573,16 @@ def test_gehirn_und_worker_koennen_pop_ups_lesen_und_aendern() -> None:
         assert popups <= ai_tool_registry.herkunft_schnitt(
             ai_tool_registry.GEHIRN_TOOLS, herkunft
         )
+
+
+def test_gehirn_worker_und_aufgaben_koennen_news_kuratieren() -> None:
+    """Singularity darf sowohl im Chat als auch ueber Aufgaben News lesen und entwerfen."""
+    news = ai_tool_registry.NEWS_TOOLS
+    assert news == {"news_read", "propose_news_upsert"}
+    assert news <= ai_tool_registry.GEHIRN_TOOLS
+    assert news & ai_tool_registry.worker_ausschluss() == set()
+    assert "news_read" in ai_tool_registry.aufgaben_tools("report")
+    assert news <= ai_tool_registry.aufgaben_tools("act")
 
 
 def test_der_worker_fragt_ueber_die_meldestelle_nie_direkt() -> None:

@@ -8,9 +8,9 @@ import { Fingerprint, Link2, Unlink } from 'lucide-react'
 import { useOAuthLinks } from './useOAuthLinks'
 import { ConnectedMailboxesSection } from './ConnectedMailboxesSection'
 import { ConnectedCalendarsSection } from './ConnectedCalendarsSection'
-import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/Singra/UI'
-import { PasswordInput } from '@/components/ui/PasswordInput'
-import { Spinner } from '@/components/ui/Spinner'
+import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@maunting/ui'
+import { PasswordInput } from '@maunting/ui'
+import { Spinner } from '@maunting/ui'
 import { useAuthStore } from '@/stores/authStore'
 import { useZweitfaktor, ZweitfaktorFeld } from '@/components/auth/ZweitfaktorNachweis'
 /**
@@ -239,7 +239,7 @@ function VerknuepfenDialog({ provider, onClose }: { provider: OAuthProviderPubli
               </Button>
               <Button type="submit" disabled={laeuft} className="inline-flex items-center gap-2">
                 {laeuft ? <Spinner /> : faktor.wahl === 'passkey' ? <Fingerprint className="w-4 h-4" /> : <Link2 className="w-4 h-4" />}
-                {t('profile.linkedAccounts.linkContinue')}
+                {t('common.continue')}
               </Button>
             </DialogFooter>
           </form>

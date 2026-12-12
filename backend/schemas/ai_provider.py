@@ -2,7 +2,7 @@
 
 import re
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, BeforeValidator, Field, SecretStr
 
@@ -141,12 +141,28 @@ Ressourcenname = Annotated[str | None, BeforeValidator(_ressource_lesen)]
 Stufenwort = Annotated[str | None, BeforeValidator(_modell_lesen)]
 
 
+def _custom_base_url_lesen(wert: object) -> str | None:
+    if wert is None:
+        return None
+    cleaned = str(wert).strip()
+    return cleaned or None
+
+
+CustomBaseUrl = Annotated[str | None, BeforeValidator(_custom_base_url_lesen)]
+CustomChatProtocol = Literal["chat_completions", "responses", "anthropic_messages"]
+CustomReasoningDialect = Literal[
+    "none", "think_tags", "reasoning_effort", "reasoning", "anthropic_thinking"
+]
+
+
 class AiProviderCreate(BaseModel):
     name: str = Field(min_length=1, max_length=128)
     # Schluessel aus `services/ai_provider_registry.ANBIETER`. Die Adresse
     # dahinter gehoert dem Programm — hier steht nur noch, *welcher* Anbieter.
     provider_kind: str = Field(min_length=1, max_length=32)
     default_model: Modellkennung = Field(default=None, max_length=256)
+    enabled_models: list[str] = Field(default_factory=list)
+    allow_all_models: bool = False
     enabled: bool = True
     requires_api_key: bool = True
     # Rueckfallpreis je eine Million Tokens, in US-Cent-Microunits (1 Cent =
@@ -224,7 +240,15 @@ class AiProviderCreate(BaseModel):
     memory_model: Modellkennung = Field(default=None, max_length=256)
     # Das Modell fuer die neutrale Suchzusammenfassung (SearXNG AI Overviews).
     search_summary_model: Modellkennung = Field(default=None, max_length=256)
+    # Feste Denkstufe der Suchzusammenfassung; leer heisst ohne Denken.
+    search_summary_reasoning_effort: Stufenwort = Field(default=None, max_length=16)
     azure_resource_name: Ressourcenname = Field(default=None, max_length=64)
+    custom_base_url: CustomBaseUrl = Field(default=None, max_length=512)
+    custom_chat_protocol: CustomChatProtocol = "chat_completions"
+    custom_reasoning_dialect: CustomReasoningDialect = "none"
+    custom_context_tokens: int | None = Field(default=None, ge=1, le=10_000_000)
+    custom_max_output_tokens: int | None = Field(default=None, ge=1, le=10_000_000)
+    custom_supports_vision: bool | None = None
     # Deaktiviert standardmäßige Sicherheitsfilter (z. B. Google AI Studio BLOCK_NONE)
     disable_safety: bool = False
     operator_api_key: SecretStr | None = Field(default=None, min_length=1, max_length=4096)
@@ -234,6 +258,8 @@ class AiProviderUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=128)
     provider_kind: str | None = Field(default=None, min_length=1, max_length=32)
     default_model: Modellkennung = Field(default=None, max_length=256)
+    enabled_models: list[str] | None = None
+    allow_all_models: bool | None = None
     enabled: bool | None = None
     requires_api_key: bool | None = None
     # Siehe `AiProviderCreate`: Rueckfallpreis in US-Cent-Microunits je Million.
@@ -294,11 +320,18 @@ class AiProviderUpdate(BaseModel):
     ethics_mode: str | None = Field(default=None, max_length=32)
     memory_model: Modellkennung = Field(default=None, max_length=256)
     search_summary_model: Modellkennung = Field(default=None, max_length=256)
+    search_summary_reasoning_effort: Stufenwort = Field(default=None, max_length=16)
     # Wie die Felder darueber: „nicht mitgeschickt" laesst den Namen stehen,
     # ausdrueckliches ``null`` (bzw. leeres Feld) nimmt ihn zurueck. Der
     # Unterschied zaehlt hier doppelt — ein geaenderter Ressourcenname loescht
     # den gespeicherten Schluessel, ein nicht mitgeschickter nicht.
     azure_resource_name: Ressourcenname = Field(default=None, max_length=64)
+    custom_base_url: CustomBaseUrl = Field(default=None, max_length=512)
+    custom_chat_protocol: CustomChatProtocol | None = None
+    custom_reasoning_dialect: CustomReasoningDialect | None = None
+    custom_context_tokens: int | None = Field(default=None, ge=1, le=10_000_000)
+    custom_max_output_tokens: int | None = Field(default=None, ge=1, le=10_000_000)
+    custom_supports_vision: bool | None = None
     disable_safety: bool | None = None
     operator_api_key: SecretStr | None = Field(default=None, min_length=1, max_length=4096)
     clear_operator_api_key: bool = False
@@ -314,6 +347,8 @@ class AiProviderResponse(BaseModel):
     # sie soll trotzdem in der Liste erscheinen.
     base_url: str | None = None
     default_model: str | None = None
+    enabled_models: list[str] = Field(default_factory=list)
+    allow_all_models: bool = False
     #: Bewusst ohne die Pruefung aus `Stimme`: gelesen wird hier, was in der
     #: Zeile steht. Loescht der Betreiber eine Stimme in seinem Konto, soll er
     #: sie in der Liste sehen und aendern koennen — eine 500 beim blossen
@@ -359,12 +394,19 @@ class AiProviderResponse(BaseModel):
     ethics_mode: str = "auto"
     memory_model: str | None = None
     search_summary_model: str | None = None
+    search_summary_reasoning_effort: str | None = None
     #: Der Azure-Ressourcenname, roh aus der Zeile — wie `default_voice`
     #: ungeprueft gelesen und aus demselben Grund: eine 500 beim blossen
     #: Anzeigen waere die schlechteste Art, dem Betreiber einen Formfehler
     #: mitzuteilen. ``None`` heisst „nichts hinterlegt", und bei jedem Anbieter
     #: ohne ``ressource_noetig`` ist das der Normalfall.
     azure_resource_name: str | None = None
+    custom_base_url: str | None = None
+    custom_chat_protocol: str = "chat_completions"
+    custom_reasoning_dialect: str = "none"
+    custom_context_tokens: int | None = None
+    custom_max_output_tokens: int | None = None
+    custom_supports_vision: bool | None = None
     disable_safety: bool = False
     enabled: bool
     requires_api_key: bool
@@ -443,6 +485,7 @@ class AiProviderKindResponse(BaseModel):
     #: Frontend waere die Registry an einem zweiten Ort, und der erste
     #: vergessene Eintrag darin ein Anbieter, den man nicht einrichten kann.
     ressource_noetig: bool
+    adresse_eintragbar: bool = False
     realtime_tauglich: bool = False
     #: Die Sprachwege dieses Anbieters in seiner Reihenfolge; leer heisst
     #: „kein Sprachmodus". `realtime_tauglich` bleibt fuer aeltere Leser stehen
@@ -513,6 +556,15 @@ class AiCatalogModelResponse(BaseModel):
     shutdown_date: str | None = None
 
 
+class AiProviderModelOption(BaseModel):
+    model_id: str
+    name: str
+    reasoning: bool = False
+    efforts: list[str] = Field(default_factory=list)
+    can_disable: bool = True
+    default_effort: str | None = None
+
+
 class AiProviderAvailableResponse(BaseModel):
     """Ein Provider, wie ihn der Chat zur Auswahl anbietet.
 
@@ -529,7 +581,11 @@ class AiProviderAvailableResponse(BaseModel):
 
     id: int
     name: str
+    provider_kind: str | None = None
     default_model: str
+    enabled_models: list[str] = Field(default_factory=list)
+    allow_all_models: bool = False
+    models: list[AiProviderModelOption] = Field(default_factory=list)
     requires_api_key: bool
     operator_key_available: bool
     available: bool
@@ -543,6 +599,14 @@ class AiProviderAvailableResponse(BaseModel):
     default_effort: str | None = None
 
 
+class CustomModelsPreviewRequest(BaseModel):
+    """Vorschau-Abruf fuer /models eines Custom-Providers vor dem Speichern."""
+
+    custom_base_url: str = Field(min_length=1, max_length=512)
+    custom_chat_protocol: CustomChatProtocol = "chat_completions"
+    provider_id: int | None = None
+
+
 class AiProviderTestResponse(BaseModel):
     """Ergebnis eines echten Testaufrufs gegen den konfigurierten Endpunkt."""
 
@@ -553,3 +617,54 @@ class AiProviderTestResponse(BaseModel):
     # fehlt ("No endpoints found for openrouter-free") — genau das, was ein
     # uebersetzter Code allein nicht leisten kann.
     detail: str | None = None
+
+
+AiRouterRoutingMode = Literal["quality", "free_first_tier", "free_first_global"]
+
+
+class AiRouterPoolEntryInput(BaseModel):
+    provider_id: int = Field(ge=1)
+    model: str = Field(min_length=1, max_length=256)
+    is_free: bool = False
+
+
+class AiRouterPoolEntryResponse(AiRouterPoolEntryInput):
+    provider_name: str
+    available: bool = True
+
+
+class AiRouterAvailableProviderModels(BaseModel):
+    provider_id: int
+    provider_name: str
+    provider_kind: str
+    models: list[str] = Field(default_factory=list)
+
+
+class AiRouterConfigUpdate(BaseModel):
+    enabled: bool | None = None
+    routing_mode: AiRouterRoutingMode | None = None
+    eco_models: list[AiRouterPoolEntryInput] | None = None
+    standard_models: list[AiRouterPoolEntryInput] | None = None
+    flagship_models: list[AiRouterPoolEntryInput] | None = None
+    fallback_models: list[AiRouterPoolEntryInput] | None = None
+    eco_weight: float | None = Field(default=None, ge=0.1, le=10.0)
+    standard_weight: float | None = Field(default=None, ge=0.1, le=10.0)
+    flagship_weight: float | None = Field(default=None, ge=0.1, le=10.0)
+    fallback_weight: float | None = Field(default=None, ge=0.1, le=10.0)
+
+
+class AiRouterConfigResponse(BaseModel):
+    enabled: bool = False
+    routing_mode: AiRouterRoutingMode = "quality"
+    router_provider_id: int | None = None
+    ready: bool = False
+    eco_models: list[AiRouterPoolEntryResponse] = Field(default_factory=list)
+    standard_models: list[AiRouterPoolEntryResponse] = Field(default_factory=list)
+    flagship_models: list[AiRouterPoolEntryResponse] = Field(default_factory=list)
+    fallback_models: list[AiRouterPoolEntryResponse] = Field(default_factory=list)
+    eco_weight: float = 1.0
+    standard_weight: float = 1.0
+    flagship_weight: float = 1.0
+    fallback_weight: float = 1.0
+    available_providers: list[AiRouterAvailableProviderModels] = Field(default_factory=list)
+    updated_at: datetime | None = None

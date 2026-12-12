@@ -7,7 +7,8 @@ import { useCallback, useEffect, useState } from 'react'
 import { X } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
-import { Button, confirm, Dropdown, Input } from '@/Singra/UI'
+import { Button, Dropdown, Input } from '@maunting/ui'
+import { confirm } from '@/stores/confirmStore'
 
 import { CacheSpeicher, IndexedDb } from './Datenbanken'
 import { AnwendungLeiste } from './Leiste'
@@ -88,7 +89,7 @@ function Neu({ hinzufuegen }: { hinzufuegen: (k: string, w: string) => void }) {
       <Input aria-label={t('browser.entwickler.anwendung.schluessel')} placeholder={t('browser.entwickler.anwendung.schluessel')} value={k} onChange={(e) => setK(e.target.value)} className="h-7 font-mono text-label-sm" />
       <Input aria-label={t('browser.entwickler.anwendung.wert')} placeholder={t('browser.entwickler.anwendung.wert')} value={w} onChange={(e) => setW(e.target.value)} className="h-7 font-mono text-label-sm" />
       <Button size="sm" type="submit" disabled={!k.trim()}>
-        {t('browser.entwickler.anwendung.hinzufuegen')}
+        {t('common.add')}
       </Button>
     </form>
   )

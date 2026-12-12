@@ -15,6 +15,7 @@ beim Anlegen als auch bei jeder spaeteren Pruefung.
 from __future__ import annotations
 
 import pytest
+from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
 from models import (
@@ -23,7 +24,11 @@ from models import (
     Server,
     ServerPermission,
     Team,
+    TeamInvitation,
     TeamMember,
+    TeamRole,
+    TeamRolePermission,
+    TeamRoleServerGrant,
     TeamServerGrant,
     User,
 )
@@ -82,9 +87,23 @@ def _team_with_member(db: Session, owner: User, member: User) -> Team:
     """
     _grant_global(db, owner, "teams.create")
     team = team_service.create_team(db, user=owner, name=f"team-{owner.username}")
+    lernrolle = team_service.create_team_role(
+        db,
+        team=team,
+        user=owner,
+        name="Lernpartner",
+        permission_keys=[
+            "vault.read",
+            "vault.write",
+            "ai.memory.read",
+            "ai.memory.write",
+            "ai.skills.use",
+            "ai.skills.manage",
+            "ai.team_context.use",
+        ],
+    )
     team_service.invite_member(
-        db, team=team, user=owner, new_user_id=member.id,
-        can_manage_skills=True, can_manage_memory=True,
+        db, team=team, user=owner, new_user_id=member.id, team_role_id=lernrolle.id,
     )
     team_service.accept_invitation(db, user=member, team_id=team.id)
     return team
@@ -425,8 +444,8 @@ def test_personal_team_is_created_once_and_is_a_team_of_one(
     assert db.query(TeamMember).filter(TeamMember.team_id == first.id).count() == 1
     # Der Benutzer darf in seinem eigenen Team beides — sonst haette die KI
     # keinen Ort, an dem sie ohne Zutun lernen kann.
-    member = team_service.membership(db, first.id, regular_user.id)
-    assert member is not None and member.can_manage_skills and member.can_manage_memory
+    assert team_service.can_manage_team_skills(db, regular_user, first.id)
+    assert team_service.can_manage_team_memory(db, regular_user, first.id)
 
 
 def test_personal_team_refuses_members_and_deletion(
@@ -439,7 +458,6 @@ def test_personal_team_refuses_members_and_deletion(
     with pytest.raises(Exception) as add_exc:
         team_service.invite_member(
             db, team=personal, user=regular_user, new_user_id=colleague.id,
-            can_manage_skills=False, can_manage_memory=False,
         )
     assert getattr(add_exc.value, "status_code", None) == 409
 
@@ -500,7 +518,6 @@ def test_member_without_the_switch_is_no_learning_target(
     colleague = _user(db, "kollege")
     team_service.invite_member(
         db, team=team, user=regular_user, new_user_id=colleague.id,
-        can_manage_skills=False, can_manage_memory=False,
     )
     team_service.accept_invitation(db, user=colleague, team_id=team.id)
 
@@ -511,19 +528,17 @@ def test_member_without_the_switch_is_no_learning_target(
 
 
 def test_a_memory_target_follows_the_memory_switch(db: Session, regular_user: User) -> None:
-    """Welcher Schalter zaehlt, entscheidet die Art des Wissens.
-
-    `learning_team` fragte fest `can_manage_skills` ab, wurde aber von beiden
-    Erinnerungswerkzeugen benutzt. Ein Mitglied, das Teamwissen pflegen darf
-    aber keine Skills, bekam sein „merk dir fuers Team" still ins persoenliche
-    Gedaechtnis geschrieben — kein Fehler, keine Meldung, nur der falsche Ort.
-    """
+    """Welches Lernrecht zaehlt, entscheidet die Art des Wissens."""
     _grant_global(db, regular_user, "teams.create")
     team = team_service.create_team(db, user=regular_user, name="Nur Wissen")
+    wissen_rolle = team_service.create_team_role(
+        db, team=team, user=regular_user, name="Gedaechtnispflege",
+        permission_keys=["ai.memory.write"],
+    )
     colleague = _user(db, "kollege")
     team_service.invite_member(
         db, team=team, user=regular_user, new_user_id=colleague.id,
-        can_manage_skills=False, can_manage_memory=True,
+        team_role_id=wissen_rolle.id,
     )
     team_service.accept_invitation(db, user=colleague, team_id=team.id)
 
@@ -881,9 +896,23 @@ def test_assignable_servers_keeps_the_customers_own_delegation(
 def _lade_ein(db: Session, owner: User, target: User, *, name: str = "einladeteam") -> Team:
     _grant_global(db, owner, "teams.create")
     team = team_service.create_team(db, user=owner, name=name)
+    lernrolle = team_service.create_team_role(
+        db,
+        team=team,
+        user=owner,
+        name="Lernpartner",
+        permission_keys=[
+            "vault.read",
+            "vault.write",
+            "ai.memory.read",
+            "ai.memory.write",
+            "ai.skills.use",
+            "ai.skills.manage",
+            "ai.team_context.use",
+        ],
+    )
     team_service.invite_member(
-        db, team=team, user=owner, new_user_id=target.id,
-        can_manage_skills=True, can_manage_memory=True,
+        db, team=team, user=owner, new_user_id=target.id, team_role_id=lernrolle.id,
     )
     return team
 
@@ -953,7 +982,7 @@ def test_accepting_makes_the_membership_real(db: Session, regular_user: User) ->
 def test_the_switches_come_from_the_invitation_not_from_the_accepting_user(
     db: Session, regular_user: User
 ) -> None:
-    """Angenommen wird genau das, was angeboten wurde.
+    """Angenommen wird genau die Rolle, die angeboten wurde.
 
     Sonst wäre die Annahme eine Selbstbedienung: der Eingeladene träte mit
     mehr Rechten am gemeinsamen Wissen bei, als der Gründer vergeben hat.
@@ -963,13 +992,11 @@ def test_the_switches_come_from_the_invitation_not_from_the_accepting_user(
     team = team_service.create_team(db, user=regular_user, name="Nur lesen")
     team_service.invite_member(
         db, team=team, user=regular_user, new_user_id=kollege.id,
-        can_manage_skills=False, can_manage_memory=False,
     )
 
-    mitglied = team_service.accept_invitation(db, user=kollege, team_id=team.id)
+    team_service.accept_invitation(db, user=kollege, team_id=team.id)
 
-    assert not mitglied.can_manage_skills
-    assert not mitglied.can_manage_memory
+    assert not team_service.can_manage_team_skills(db, kollege, team.id)
     assert not team_service.can_manage_team_memory(db, kollege, team.id)
 
 
@@ -1012,12 +1039,12 @@ def test_a_second_invitation_replaces_the_offer_instead_of_stacking(
 
     team_service.invite_member(
         db, team=team, user=regular_user, new_user_id=kollege.id,
-        can_manage_skills=False, can_manage_memory=False,
     )
 
     assert len(team_service.team_invitations(db, team.id)) == 1
-    mitglied = team_service.accept_invitation(db, user=kollege, team_id=team.id)
-    assert not mitglied.can_manage_skills and not mitglied.can_manage_memory
+    team_service.accept_invitation(db, user=kollege, team_id=team.id)
+    assert not team_service.can_manage_team_skills(db, kollege, team.id)
+    assert not team_service.can_manage_team_memory(db, kollege, team.id)
 
 
 def test_an_existing_member_cannot_be_invited_again(
@@ -1029,13 +1056,12 @@ def test_an_existing_member_cannot_be_invited_again(
     with pytest.raises(Exception) as exc:
         team_service.invite_member(
             db, team=team, user=regular_user, new_user_id=kollege.id,
-            can_manage_skills=True, can_manage_memory=True,
         )
     assert getattr(exc.value, "status_code", None) == 409
 
 
 def test_only_the_founder_may_invite(db: Session, regular_user: User) -> None:
-    """Ein Mitglied ist kein Gründer — auch nicht mit beiden Schaltern."""
+    """Ein Mitglied ohne Einladerecht darf niemanden einladen."""
     mitglied = _user(db, "mitglied")
     fremder = _user(db, "fremder")
     team = _team_with_member(db, regular_user, mitglied)
@@ -1043,7 +1069,6 @@ def test_only_the_founder_may_invite(db: Session, regular_user: User) -> None:
     with pytest.raises(Exception) as exc:
         team_service.invite_member(
             db, team=team, user=mitglied, new_user_id=fremder.id,
-            can_manage_skills=True, can_manage_memory=True,
         )
     assert getattr(exc.value, "status_code", None) == 403
 
@@ -1082,7 +1107,6 @@ def test_leaving_alone_is_not_a_licence_to_remove_others(
     team = _team_with_member(db, regular_user, einer)
     team_service.invite_member(
         db, team=team, user=regular_user, new_user_id=anderer.id,
-        can_manage_skills=False, can_manage_memory=False,
     )
     team_service.accept_invitation(db, user=anderer, team_id=team.id)
 
@@ -1104,199 +1128,54 @@ def test_the_founder_cannot_leave_their_own_team(db: Session, regular_user: User
     assert getattr(exc.value, "status_code", None) == 409
 
 
-# ── Anheben braucht den Betroffenen ───────────────────────────────────
-#
-# Die Einladung sichert den Beitritt — und hielt genau bis zum nächsten
-# `update_member`. Dort prüfte nur `assert_team_owner`, der Gründer konnte den
-# Schalter eines Mitglieds also nachträglich einschalten. Damit war der
-# Ausgangsbefund mit einem Zwischenschritt wieder da: harmlos einladen (beide
-# Schalter aus), annehmen lassen, danach anheben.
+# ── Berechtigungen laufen ausschliesslich ueber Rollen ──────────────────
 
 
-def _stilles_mitglied(db: Session, owner: User, target: User, *, name: str) -> Team:
-    """Ein Mitglied, das beiden Schaltern nach nichts darf — der Ausgangspunkt."""
-    _grant_global(db, owner, "teams.create")
-    team = team_service.create_team(db, user=owner, name=name)
-    team_service.invite_member(
-        db, team=team, user=owner, new_user_id=target.id,
-        can_manage_skills=False, can_manage_memory=False,
+def test_legacy_member_switch_update_endpoint_is_removed(
+    db: Session, client, owner_user: User, owner_cookies: dict, csrf_token: str, regular_user: User
+) -> None:
+    """Direkte Mitgliederschalter und PUT /members/{user_id} wurden abgeschafft."""
+    team = _team_with_member(db, owner_user, regular_user)
+    res = client.put(
+        f"/api/teams/{team.id}/members/{regular_user.id}",
+        json={"can_manage_skills": True, "can_manage_memory": True},
+        cookies=owner_cookies,
+        headers={"X-CSRF-Token": csrf_token},
     )
-    team_service.accept_invitation(db, user=target, team_id=team.id)
-    return team
+    assert res.status_code in (404, 405)
 
 
-def test_the_founder_cannot_raise_a_switch_on_their_own(
+def test_member_permissions_depend_only_on_assigned_roles(
     db: Session, regular_user: User
 ) -> None:
-    """Der Kern: eingeschaltet wird nur, was der Betroffene annimmt.
-
-    Der Schaden hängt nicht an der Mitgliederliste, sondern am Lernziel. Hat
-    das Opfer kein eigenes verwaltbares Team, ist das fremde nach der Anhebung
-    der **einzige** Kandidat in `learning_team` — was seine KI „fürs Team“
-    merkt, landet ab dann im Team des Gründers und ist dort im Klartext lesbar.
-    """
-    opfer = _user(db, "opfer")
-    team = _stilles_mitglied(db, regular_user, opfer, name="Betrieb")
-
-    mitglied = team_service.update_member(
-        db, team=team, user=regular_user, member_user_id=opfer.id,
-        can_manage_skills=True, can_manage_memory=True,
-    )
-
-    assert not mitglied.can_manage_skills
-    assert not mitglied.can_manage_memory
-    assert not team_service.can_manage_team_memory(db, opfer, team.id)
-    # Und damit bleibt das fremde Team kein Lernziel.
-    ziel, frage = team_service.learning_team(db, opfer, schalter="memory")
-    db.commit()
-    assert frage is None
-    assert ziel is not None and ziel.is_personal
-
-
-def test_a_raised_switch_takes_effect_once_the_member_accepts(
-    db: Session, regular_user: User
-) -> None:
-    """Die Gegenprobe: der Weg ist nicht zu, er führt nur über den Betroffenen.
-
-    Ohne sie wäre der Test darüber auch dann grün, wenn `update_member`
-    überhaupt nichts mehr täte.
-    """
-    kollege = _user(db, "kollege")
-    team = _stilles_mitglied(db, regular_user, kollege, name="Betrieb")
-    team_service.update_member(
-        db, team=team, user=regular_user, member_user_id=kollege.id,
-        can_manage_skills=False, can_manage_memory=True,
-    )
-
-    # Der Betroffene sieht das Angebot dort, wo auch eine Einladung steht.
-    offen = team_service.open_invitations(db, kollege)
-    assert [zeile.team_id for zeile in offen] == [team.id]
-    assert offen[0].can_manage_memory and not offen[0].can_manage_skills
-
-    mitglied = team_service.accept_invitation(db, user=kollege, team_id=team.id)
-
-    assert mitglied.can_manage_memory
-    # Angenommen wird genau das Angebot — auch der Schalter, der aus bleibt.
-    assert not mitglied.can_manage_skills
-    assert team_service.can_manage_team_memory(db, kollege, team.id)
-    ziel, frage = team_service.learning_team(db, kollege, schalter="memory")
-    assert frage is None
-    assert ziel is not None and ziel.id == team.id
-    # Eine Mitgliedschaft, keine zweite daneben.
-    assert db.query(TeamMember).filter(
-        TeamMember.team_id == team.id, TeamMember.user_id == kollege.id
-    ).count() == 1
-    assert team_service.invitation(db, team.id, kollege.id) is None
-
-
-def test_declining_a_raise_leaves_the_member_where_they_were(
-    db: Session, regular_user: User
-) -> None:
-    """Ablehnen kostet die Mitgliedschaft nicht — es kostet nur das Angebot."""
-    kollege = _user(db, "kollege")
-    team = _stilles_mitglied(db, regular_user, kollege, name="Betrieb")
-    team_service.update_member(
-        db, team=team, user=regular_user, member_user_id=kollege.id,
-        can_manage_skills=True, can_manage_memory=True,
-    )
-
-    team_service.decline_invitation(db, user=kollege, team_id=team.id)
-
-    assert team_service.membership(db, team.id, kollege.id) is not None
-    assert not team_service.can_manage_team_memory(db, kollege, team.id)
-    assert team_service.invitation(db, team.id, kollege.id) is None
-
-
-def test_a_withdrawn_raise_cannot_be_accepted_later(
-    db: Session, regular_user: User
-) -> None:
-    """Der Gründer nimmt sein Angebot zurück, indem er etwas anderes will.
-
-    Ohne diese Zusage bliebe das alte Angebot liegen: der Gründer sagt „doch
-    nicht“, und das Mitglied nimmt Wochen später trotzdem an.
-    """
-    kollege = _user(db, "kollege")
-    team = _stilles_mitglied(db, regular_user, kollege, name="Betrieb")
-    team_service.update_member(
-        db, team=team, user=regular_user, member_user_id=kollege.id,
-        can_manage_skills=True, can_manage_memory=True,
-    )
-
-    team_service.update_member(
-        db, team=team, user=regular_user, member_user_id=kollege.id,
-        can_manage_skills=False, can_manage_memory=False,
-    )
-
-    assert team_service.open_invitations(db, kollege) == []
-    with pytest.raises(Exception) as exc:
-        team_service.accept_invitation(db, user=kollege, team_id=team.id)
-    assert getattr(exc.value, "status_code", None) == 404
-
-
-def test_lowering_a_switch_stays_the_founders_call(
-    db: Session, regular_user: User
-) -> None:
-    """Zurücknehmen braucht niemanden: der Gründer entzieht, was er gab."""
-    kollege = _user(db, "kollege")
-    team = _team_with_member(db, regular_user, kollege)
-
-    mitglied = team_service.update_member(
-        db, team=team, user=regular_user, member_user_id=kollege.id,
-        can_manage_skills=False, can_manage_memory=False,
-    )
-
-    assert not mitglied.can_manage_skills and not mitglied.can_manage_memory
-    assert not team_service.can_manage_team_memory(db, kollege, team.id)
-    # Kein Angebot, über das jemand entscheiden müsste.
-    assert team_service.open_invitations(db, kollege) == []
-
-
-def test_the_founder_decides_about_their_own_switches_at_once(
-    db: Session, regular_user: User
-) -> None:
-    """Wer über sich selbst entscheidet, hat damit zugestimmt.
-
-    Sonst müsste der Gründer sich selbst eine Einladung schicken und sie
-    annehmen, um an sein eigenes Teamwissen zu kommen.
-    """
+    """Rollenzuweisung erteilt und entzieht Wissens- und Lernrechte direkt."""
     _grant_global(db, regular_user, "teams.create")
-    team = team_service.create_team(db, user=regular_user, name="Allein")
-    team_service.update_member(
-        db, team=team, user=regular_user, member_user_id=regular_user.id,
-        can_manage_skills=False, can_manage_memory=False,
-    )
-
-    mitglied = team_service.update_member(
-        db, team=team, user=regular_user, member_user_id=regular_user.id,
-        can_manage_skills=True, can_manage_memory=True,
-    )
-
-    assert mitglied.can_manage_skills and mitglied.can_manage_memory
-    assert team_service.open_invitations(db, regular_user) == []
-
-
-def test_a_pending_raise_does_not_outlive_the_membership(
-    db: Session, regular_user: User
-) -> None:
-    """Sonst wäre die Annahme ein Wiedereintritt.
-
-    Der Gründer hätte jemanden entlassen und erführe nichts davon, dass der
-    über ein liegengebliebenes Angebot zurückkommt.
-    """
+    team = team_service.create_team(db, user=regular_user, name="Betrieb")
     kollege = _user(db, "kollege")
-    team = _stilles_mitglied(db, regular_user, kollege, name="Betrieb")
-    team_service.update_member(
-        db, team=team, user=regular_user, member_user_id=kollege.id,
-        can_manage_skills=True, can_manage_memory=True,
+    team_service.invite_member(
+        db, team=team, user=regular_user, new_user_id=kollege.id,
     )
+    team_service.accept_invitation(db, user=kollege, team_id=team.id)
 
-    team_service.remove_member(db, team=team, user=regular_user, member_user_id=kollege.id)
+    assert not team_service.can_manage_team_skills(db, kollege, team.id)
+    assert not team_service.can_manage_team_memory(db, kollege, team.id)
 
-    assert team_service.open_invitations(db, kollege) == []
-    with pytest.raises(Exception) as exc:
-        team_service.accept_invitation(db, user=kollege, team_id=team.id)
-    assert getattr(exc.value, "status_code", None) == 404
-    assert team_service.membership(db, team.id, kollege.id) is None
+    mem_rolle = team_service.create_team_role(
+        db, team=team, user=regular_user, name="Wissen",
+        permission_keys=["ai.memory.write"],
+    )
+    team_service.set_member_roles(
+        db, team=team, user=regular_user, member_user_id=kollege.id, role_ids=[mem_rolle.id],
+    )
+    assert team_service.can_manage_team_memory(db, kollege, team.id)
+    assert not team_service.can_manage_team_skills(db, kollege, team.id)
+    ziel, frage = team_service.learning_team(db, kollege, schalter="memory")
+    assert frage is None and ziel is not None and ziel.id == team.id
+
+    team_service.set_member_roles(
+        db, team=team, user=regular_user, member_user_id=kollege.id, role_ids=[],
+    )
+    assert not team_service.can_manage_team_memory(db, kollege, team.id)
 
 
 # ── Namen bleiben ansprechbar ─────────────────────────────────────────
@@ -1340,9 +1219,12 @@ def test_two_teams_of_the_same_name_stay_selectable(
     eins = team_service.create_team(db, user=regular_user, name="Alpha")
     zwei = team_service.create_team(db, user=zweiter, name="alpha")
     for team, owner in ((eins, regular_user), (zwei, zweiter)):
+        lernrolle = team_service.create_team_role(
+            db, team=team, user=owner, name="Lernpartner",
+            permission_keys=["ai.skills.manage", "ai.memory.write"],
+        )
         team_service.invite_member(
-            db, team=team, user=owner, new_user_id=kollege.id,
-            can_manage_skills=True, can_manage_memory=True,
+            db, team=team, user=owner, new_user_id=kollege.id, team_role_id=lernrolle.id,
         )
         team_service.accept_invitation(db, user=kollege, team_id=team.id)
 
@@ -1372,9 +1254,12 @@ def test_a_unique_name_keeps_its_plain_form(db: Session, regular_user: User) -> 
     _grant_global(db, zweiter, "teams.create")
     for owner, name in ((regular_user, "Alpha"), (zweiter, "Beta")):
         team = team_service.create_team(db, user=owner, name=name)
+        lernrolle = team_service.create_team_role(
+            db, team=team, user=owner, name="Lernpartner",
+            permission_keys=["ai.skills.manage", "ai.memory.write"],
+        )
         team_service.invite_member(
-            db, team=team, user=owner, new_user_id=kollege.id,
-            can_manage_skills=True, can_manage_memory=True,
+            db, team=team, user=owner, new_user_id=kollege.id, team_role_id=lernrolle.id,
         )
         team_service.accept_invitation(db, user=kollege, team_id=team.id)
 
@@ -1401,9 +1286,12 @@ def test_the_addressable_name_selects_the_team_it_named(
     eins = team_service.create_team(db, user=regular_user, name="Alpha")
     zwei = team_service.create_team(db, user=zweiter, name="Alpha")
     for team, owner in ((eins, regular_user), (zwei, zweiter)):
+        lernrolle = team_service.create_team_role(
+            db, team=team, user=owner, name="Lernpartner",
+            permission_keys=["ai.skills.manage", "ai.memory.write"],
+        )
         team_service.invite_member(
-            db, team=team, user=owner, new_user_id=kollege.id,
-            can_manage_skills=True, can_manage_memory=True,
+            db, team=team, user=owner, new_user_id=kollege.id, team_role_id=lernrolle.id,
         )
         team_service.accept_invitation(db, user=kollege, team_id=team.id)
 
@@ -1425,9 +1313,12 @@ def test_the_addressable_name_selects_the_team_it_named(
     # behält seinen blanken Namen — sonst müsste er Namen nennen, die er
     # nirgends in der Oberfläche sieht.
     allein = team_service.create_team(db, user=regular_user, name="Beta")
+    lernrolle = team_service.create_team_role(
+        db, team=allein, user=regular_user, name="Lernpartner",
+        permission_keys=["ai.skills.manage", "ai.memory.write"],
+    )
     team_service.invite_member(
-        db, team=allein, user=regular_user, new_user_id=kollege.id,
-        can_manage_skills=True, can_manage_memory=True,
+        db, team=allein, user=regular_user, new_user_id=kollege.id, team_role_id=lernrolle.id,
     )
     team_service.accept_invitation(db, user=kollege, team_id=allein.id)
     assert team_service.ansprechbarer_name(db, kollege, allein) == "Beta"
@@ -1468,7 +1359,6 @@ def test_the_invited_user_can_see_and_accept_over_http(
     team = team_service.create_team(db, user=owner_user, name="Fernteam")
     team_service.invite_member(
         db, team=team, user=owner_user, new_user_id=regular_user.id,
-        can_manage_skills=True, can_manage_memory=False,
     )
 
     offen = client.get("/api/teams/invitations", cookies=user_cookies)
@@ -1489,3 +1379,494 @@ def test_the_invited_user_can_see_and_accept_over_http(
         mitglied["user_id"] for mitglied in angenommen.json()["members"]
     ]
     assert client.get("/api/teams/invitations", cookies=user_cookies).json() == []
+
+
+# ── Rollen-Deckel: Admin nur vom Gruender, sonst nur Gehaltenes (Befund 2) ──
+
+
+def _verwalter(db: Session, team: Team, founder: User, member: User) -> User:
+    """Mitglied mit `team.roles.manage` — viel, aber kein Gruender."""
+    rolle = team_service.create_team_role(
+        db, team=team, user=founder, name="Verwalter",
+        permission_keys=["team.roles.manage"],
+    )
+    team_service.set_member_roles(
+        db, team=team, user=founder, member_user_id=member.id, role_ids=[rolle.id]
+    )
+    assert team_service.has_team_permission(db, team.id, member, "team.roles.manage") is True
+    return member
+
+
+def _admin_rolle(db: Session, team: Team) -> TeamRole:
+    return db.query(TeamRole).filter(
+        TeamRole.team_id == team.id, TeamRole.is_admin.is_(True)
+    ).one()
+
+
+def test_nicht_gruender_kann_keine_adminrolle_anlegen(db: Session, regular_user: User) -> None:
+    verwalter_nutzer = _user(db, "verwalter")
+    team = _team_with_member(db, regular_user, verwalter_nutzer)
+    _verwalter(db, team, regular_user, verwalter_nutzer)
+
+    with pytest.raises(HTTPException) as exc:
+        team_service.create_team_role(
+            db, team=team, user=verwalter_nutzer, name="Superadmin", is_admin=True
+        )
+    assert exc.value.status_code == 403
+    assert exc.value.detail["code"] == "TEAM_ROLE_ADMIN_OWNER_ONLY"
+
+    # Der Gruender kann — unveraendert.
+    rolle = team_service.create_team_role(
+        db, team=team, user=regular_user, name="Superadmin", is_admin=True
+    )
+    assert rolle.is_admin is True
+
+
+def test_nicht_gruender_vergibt_nur_gehaltene_rechte(db: Session, regular_user: User) -> None:
+    verwalter_nutzer = _user(db, "verwalter")
+    team = _team_with_member(db, regular_user, verwalter_nutzer)
+    _verwalter(db, team, regular_user, verwalter_nutzer)
+
+    with pytest.raises(HTTPException) as exc:
+        team_service.create_team_role(
+            db, team=team, user=verwalter_nutzer, name="Rausschmeisser",
+            permission_keys=["team.members.kick"],
+        )
+    assert exc.value.status_code == 403
+    assert exc.value.detail["code"] == "TEAM_ROLE_GRANT_DENIED"
+
+    # Gehaltenes Recht geht durch.
+    rolle = team_service.create_team_role(
+        db, team=team, user=verwalter_nutzer, name="Rollenhelfer",
+        permission_keys=["team.roles.manage"],
+    )
+    assert rolle.is_admin is False
+
+
+def test_nicht_gruender_vergibt_nur_getragene_schalter(db: Session, regular_user: User) -> None:
+    verwalter_nutzer = _user(db, "verwalter")
+    team = _team_with_member(db, regular_user, verwalter_nutzer)
+    _verwalter(db, team, regular_user, verwalter_nutzer)
+
+    with pytest.raises(HTTPException) as exc:
+        team_service.create_team_role(
+            db, team=team, user=verwalter_nutzer, name="Tresoroeffner",
+            permission_keys=["team.roles.manage", "vault.read"],
+        )
+    assert exc.value.status_code == 403
+    assert exc.value.detail["code"] == "TEAM_ROLE_GRANT_DENIED"
+
+
+def test_nicht_gruender_kann_adminrolle_weder_zuteilen_noch_aufwerten(
+    db: Session, regular_user: User
+) -> None:
+    verwalter_nutzer = _user(db, "verwalter")
+    opfer = _user(db, "opfer")
+    team = _team_with_member(db, regular_user, verwalter_nutzer)
+    team_service.invite_member(
+        db, team=team, user=regular_user, new_user_id=opfer.id,
+    )
+    team_service.accept_invitation(db, user=opfer, team_id=team.id)
+    _verwalter(db, team, regular_user, verwalter_nutzer)
+    admin = _admin_rolle(db, team)
+
+    with pytest.raises(HTTPException) as exc:
+        team_service.set_member_roles(
+            db, team=team, user=verwalter_nutzer, member_user_id=opfer.id, role_ids=[admin.id]
+        )
+    assert exc.value.status_code == 403
+    assert exc.value.detail["code"] == "TEAM_ROLE_ADMIN_OWNER_ONLY"
+
+    leser = team_service.create_team_role(
+        db, team=team, user=regular_user, name="Leser", permission_keys=["ai.memory.read"]
+    )
+    with pytest.raises(HTTPException) as exc:
+        team_service.update_team_role(
+            db, team=team, user=verwalter_nutzer, role_id=leser.id,
+            name="Leser", is_admin=True,
+        )
+    assert exc.value.status_code == 403
+    assert exc.value.detail["code"] == "TEAM_ROLE_ADMIN_OWNER_ONLY"
+
+    # Der Gruender teilt die Admin-Rolle weiter zu — unveraendert.
+    team_service.set_member_roles(
+        db, team=team, user=regular_user, member_user_id=opfer.id, role_ids=[admin.id]
+    )
+    assert team_service.has_team_permission(db, team.id, opfer, "team.roles.manage") is True
+
+
+# ── Ruhende Server-Grants und Rollen-Fallback ──
+
+
+def test_delegierter_legt_keine_ruhende_zuordnung_an(db: Session, regular_user: User) -> None:
+    """Der Handelnde und der Gruender muessen das Recht selbst halten.
+
+    Sonst legt ein Delegierter eine Zeile an, die erst wirkt, wenn der
+    Gruender das Recht spaeter bekommt.
+    """
+    delegate = _user(db, "zuweiser")
+    team = _team_with_member(db, regular_user, delegate)
+    rolle = team_service.create_team_role(
+        db, team=team, user=regular_user, name="Serverwart",
+        permission_keys=["team.servers.manage"],
+    )
+    team_service.set_member_roles(
+        db, team=team, user=regular_user, member_user_id=delegate.id, role_ids=[rolle.id]
+    )
+    server = _server(db, "nur-delegiert")
+    _allow(db, delegate, server, "server.view", "server.start")
+
+    with pytest.raises(HTTPException) as exc:
+        team_service.set_server_grants(
+            db, team=team, user=delegate, server_id=server.id,
+            keys=["server.view", "server.start"],
+        )
+    assert exc.value.status_code == 403
+    assert team_service.team_server_keys(db, team.id, server.id) == []
+
+    # Mit dem Recht des Gruenders geht dieselbe Zuordnung durch.
+    _allow(db, regular_user, server, "server.view", "server.start")
+    team_service.set_server_grants(
+        db, team=team, user=delegate, server_id=server.id,
+        keys=["server.view", "server.start"],
+    )
+    assert team_service.team_server_keys(db, team.id, server.id) == [
+        "server.start",
+        "server.view",
+    ]
+
+
+def test_rollen_serverrecht_ohne_gruenderrecht_ist_403(
+    db: Session, regular_user: User
+) -> None:
+    team = _team_with_member(db, regular_user, _user(db, "rollen-kollege"))
+    server = _server(db, "rollen-grenze")
+    _allow(db, regular_user, server, "server.view")
+
+    with pytest.raises(HTTPException) as exc:
+        team_service.create_team_role(
+            db, team=team, user=regular_user, name="Darf-starten",
+            server_grants=[
+                {
+                    "server_id": server.id,
+                    "permission_keys": ["server.view", "server.start"],
+                }
+            ],
+        )
+    assert exc.value.status_code == 403
+    assert exc.value.detail["code"] == "TEAM_ROLE_GRANT_DENIED"
+    assert (
+        db.query(TeamRoleServerGrant)
+        .filter(TeamRoleServerGrant.server_id == server.id)
+        .count()
+        == 0
+    )
+
+
+def test_serverrechte_nach_rollen_schalter(db: Session, regular_user: User) -> None:
+    """Standard aus: die Team-Zuordnung gilt fuer alle.
+
+    Erst der ausdrueckliche Schalter macht Rollen-Grants wirksam. Eine
+    vorhandene, nicht zugewiesene Rolle bleibt dann ohne Wirkung fuer das
+    Mitglied, das sie nicht traegt.
+    """
+    member = _user(db, "fallback-mitglied")
+    team = _team_with_member(db, regular_user, member)
+    server = _server(db, "fallback")
+    _allow(db, regular_user, server, "server.view", "server.start")
+    team_service.set_server_grants(
+        db, team=team, user=regular_user, server_id=server.id,
+        keys=["server.view", "server.start"],
+    )
+    team_service.create_team_role(
+        db, team=team, user=regular_user, name="NurSicht",
+        server_grants=[{"server_id": server.id, "permission_keys": ["server.view"]}],
+    )
+    assert team.server_roles_active is False
+    assert permission_service.has_server_permission(db, member, server.id, "server.start")
+
+    team_service.set_server_roles_active(db, team=team, user=regular_user, active=True)
+
+    assert team.server_roles_active is True
+    assert not permission_service.has_server_permission(db, member, server.id, "server.start")
+    assert not permission_service.has_server_permission(db, member, server.id, "server.view")
+
+
+def test_nur_gruender_schaltet_serverrechte_nach_rollen(
+    db: Session, regular_user: User
+) -> None:
+    member = _user(db, "schalter-mitglied")
+    team = _team_with_member(db, regular_user, member)
+
+    with pytest.raises(HTTPException) as exc:
+        team_service.set_server_roles_active(db, team=team, user=member, active=True)
+    assert exc.value.status_code == 403
+    assert team.server_roles_active is False
+
+
+# ── Standardrolle beim Einladen (Befund N4) ──
+
+
+def test_einlader_vergibt_die_standardrolle_ohne_eigene_rechte(db: Session, regular_user: User) -> None:
+    """Wer nur einladen darf, vergibt die vom Gruender bestimmte Standardrolle.
+
+    Der Deckel gilt der ausdruecklichen Rollenwahl. Sonst konnte niemand mehr
+    einladen, der die Rechte der Standardrolle (Tresor, Gedaechtnis, Skills)
+    nicht selbst traegt.
+    """
+    einlader = _user(db, "einlader")
+    team = _team_with_member(db, regular_user, einlader)
+    rolle = team_service.create_team_role(
+        db, team=team, user=regular_user, name="Einlader",
+        permission_keys=["team.members.invite"],
+    )
+    team_service.set_member_roles(
+        db, team=team, user=regular_user, member_user_id=einlader.id, role_ids=[rolle.id]
+    )
+    assert team_service.has_team_permission(db, team.id, einlader, "team.members.invite") is True
+    assert team_service.has_team_permission(db, team.id, einlader, "vault.read") is False
+
+    gast = _user(db, "gast-standard")
+    einladung = team_service.invite_member(
+        db, team=team, user=einlader, new_user_id=gast.id,
+    )
+    standard = (
+        db.query(TeamRole)
+        .filter(TeamRole.team_id == team.id, TeamRole.is_default.is_(True))
+        .one()
+    )
+    assert einladung.team_role_id == standard.id
+
+
+def test_einlader_vergibt_keine_adminrolle_ausdruecklich(db: Session, regular_user: User) -> None:
+    einlader = _user(db, "einlader-admin")
+    team = _team_with_member(db, regular_user, einlader)
+    rolle = team_service.create_team_role(
+        db, team=team, user=regular_user, name="Einlader",
+        permission_keys=["team.members.invite"],
+    )
+    team_service.set_member_roles(
+        db, team=team, user=regular_user, member_user_id=einlader.id, role_ids=[rolle.id]
+    )
+    admin = _admin_rolle(db, team)
+    gast = _user(db, "gast-admin")
+
+    with pytest.raises(HTTPException) as exc:
+        team_service.invite_member(
+            db, team=team, user=einlader, new_user_id=gast.id,
+            team_role_id=admin.id,
+        )
+    assert exc.value.status_code == 403
+    assert exc.value.detail["code"] == "TEAM_ROLE_ADMIN_OWNER_ONLY"
+
+
+# ── Server-Grants im Rollen-Deckel (Befund N5) ──
+
+
+def test_nicht_gruender_vergibt_keine_fremden_serverrechte(db: Session, regular_user: User) -> None:
+    verwalter = _user(db, "verwalter-server")
+    team = _team_with_member(db, regular_user, verwalter)
+    _verwalter(db, team, regular_user, verwalter)
+    server = _server(db, "srv-rollen-grant")
+    _allow(db, regular_user, server, "server.view", "server.console.read")
+
+    with pytest.raises(HTTPException) as exc:
+        team_service.create_team_role(
+            db, team=team, user=verwalter, name="Serverrolle",
+            permission_keys=["team.roles.manage"],
+            server_grants=[{"server_id": server.id, "permission_keys": ["server.view"]}],
+        )
+    assert exc.value.status_code == 403
+    assert exc.value.detail["code"] == "TEAM_ROLE_GRANT_DENIED"
+    assert "Serverrecht" in exc.value.detail["message"]
+
+
+def test_nicht_gruender_teilt_keine_fremde_serverrolle_zu(db: Session, regular_user: User) -> None:
+    verwalter = _user(db, "verwalter-zuteilung")
+    team = _team_with_member(db, regular_user, verwalter)
+    _verwalter(db, team, regular_user, verwalter)
+    server = _server(db, "srv-zuteilung")
+    _allow(db, regular_user, server, "server.view")
+    rolle = team_service.create_team_role(
+        db, team=team, user=regular_user, name="Nur-Server",
+        server_grants=[{"server_id": server.id, "permission_keys": ["server.view"]}],
+    )
+    mitglied = team_service.membership(db, team.id, verwalter.id)
+
+    with pytest.raises(HTTPException) as exc:
+        team_service.set_member_roles(
+            db, team=team, user=verwalter, member_user_id=verwalter.id, role_ids=[rolle.id]
+        )
+    assert exc.value.status_code == 403
+    assert exc.value.detail["code"] == "TEAM_ROLE_GRANT_DENIED"
+    assert "Serverrecht" in exc.value.detail["message"]
+    assert mitglied is not None
+
+
+# ── Fremde Rollen auf Einladung und Annahme (Befund 3) ──
+def test_einladung_mit_fremder_rolle_wird_abgelehnt(db: Session, regular_user: User) -> None:
+    gast = _user(db, "gast")
+    team = _team_with_member(db, regular_user, _user(db, "kollege"))
+    fremd = team_service.create_team(db, user=regular_user, name="fremdteam")
+    fremde_rolle = db.query(TeamRole).filter(TeamRole.team_id == fremd.id).first()
+    assert fremde_rolle is not None
+
+    with pytest.raises(HTTPException) as exc:
+        team_service.invite_member(
+            db, team=team, user=regular_user, new_user_id=gast.id,
+            team_role_id=fremde_rolle.id,
+        )
+    assert exc.value.status_code == 422
+    assert exc.value.detail["code"] == "TEAM_ROLE_NOT_IN_TEAM"
+
+
+def test_annahme_uebernimmt_keine_fremde_rolle(db: Session, regular_user: User) -> None:
+    """Einladungen von vor dem Fix tragen die Fremdrolle noch — die Annahme lehnt sie ab."""
+    gast = _user(db, "gast")
+    kollege = _user(db, "kollege")
+    team = _team_with_member(db, regular_user, kollege)
+    fremd = team_service.create_team(db, user=regular_user, name="fremdteam")
+    fremde_rolle = db.query(TeamRole).filter(TeamRole.team_id == fremd.id).first()
+    assert fremde_rolle is not None
+    db.add(TeamInvitation(
+        team_id=team.id, user_id=gast.id, team_role_id=fremde_rolle.id,
+        invited_by=regular_user.id,
+    ))
+    db.commit()
+
+    with pytest.raises(HTTPException) as exc:
+        team_service.accept_invitation(db, user=gast, team_id=team.id)
+    assert exc.value.status_code == 422
+    assert exc.value.detail["code"] == "TEAM_ROLE_NOT_IN_TEAM"
+    assert team_service.membership(db, team.id, gast.id) is None
+
+
+def test_annahme_einer_adminrolle_nur_auf_gruendereinladung(
+    db: Session, regular_user: User
+) -> None:
+    gast = _user(db, "gast")
+    verwalter_nutzer = _user(db, "verwalter")
+    team = _team_with_member(db, regular_user, verwalter_nutzer)
+    admin = _admin_rolle(db, team)
+    db.add(TeamInvitation(
+        team_id=team.id, user_id=gast.id, team_role_id=admin.id,
+        invited_by=verwalter_nutzer.id,
+    ))
+    db.commit()
+
+    with pytest.raises(HTTPException) as exc:
+        team_service.accept_invitation(db, user=gast, team_id=team.id)
+    assert exc.value.status_code == 403
+    assert exc.value.detail["code"] == "TEAM_ROLE_ADMIN_OWNER_ONLY"
+    assert team_service.membership(db, team.id, gast.id) is None
+
+
+def test_role_ids_in_einladung_und_update_sind_422(
+    db: Session, client, owner_user: User, regular_user: User,
+    owner_cookies: dict, csrf_token: str,
+) -> None:
+    """`role_ids` gehoert allein an PUT /members/{id}/roles — anderswo ist es ein Fehler, kein Schweigen."""
+    gast = _user(db, "gast3")
+    team = _team_with_member(db, owner_user, regular_user)
+    kopf = {"X-CSRF-Token": csrf_token}
+
+    einladung = client.post(
+        f"/api/teams/{team.id}/members",
+        json={"user_id": gast.id, "role_ids": [1]},
+        cookies=owner_cookies, headers=kopf,
+    )
+    assert einladung.status_code == 422
+    assert einladung.json()["detail"]["code"] == "TEAM_ROLE_IDS_UNGUELTIG"
+
+
+def test_rollenaenderung_rechnet_alle_traeger_neu(db: Session, regular_user: User) -> None:
+    """Rolle aendern senkt und erhoeht die Berechtigungen aller Traeger."""
+    kollege = _user(db, "kollege15")
+    team = _team_with_member(db, regular_user, kollege)
+    leser = team_service.create_team_role(
+        db, team=team, user=regular_user, name="Leser", permission_keys=[],
+    )
+    team_service.set_member_roles(
+        db, team=team, user=regular_user, member_user_id=kollege.id, role_ids=[leser.id]
+    )
+    assert team_service.has_team_permission(db, team.id, kollege, "ai.skills.manage") is False
+
+    # Erhoehen: Die Rolle bekommt das Recht — der Traeger folgt sofort.
+    team_service.update_team_role(
+        db, team=team, user=regular_user, role_id=leser.id, name="Leser",
+        permission_keys=["ai.skills.manage"],
+    )
+    assert team_service.has_team_permission(db, team.id, kollege, "ai.skills.manage") is True
+
+    # Senken: Die Rolle verliert es — der Traeger folgt sofort.
+    team_service.update_team_role(
+        db, team=team, user=regular_user, role_id=leser.id, name="Leser",
+        permission_keys=[],
+    )
+    assert team_service.has_team_permission(db, team.id, kollege, "ai.skills.manage") is False
+
+
+def test_rollenloeschung_senkt_die_traeger(db: Session, regular_user: User) -> None:
+    """Wer die einzige Tresor-Rolle verliert, weil sie geloescht
+    wird, verliert den Tresor — uebrige Rollen zaehlen weiter."""
+    kollege = _user(db, "kollege15b")
+    team = _team_with_member(db, regular_user, kollege)
+    tresor = team_service.create_team_role(
+        db, team=team, user=regular_user, name="Tresor",
+        permission_keys=["vault.read"],
+    )
+    leser = team_service.create_team_role(
+        db, team=team, user=regular_user, name="Leser",
+        permission_keys=["ai.memory.read"],
+    )
+    team_service.set_member_roles(
+        db, team=team, user=regular_user, member_user_id=kollege.id,
+        role_ids=[tresor.id, leser.id],
+    )
+    assert team_service.has_team_permission(db, team.id, kollege, "vault.read") is True
+
+    team_service.delete_team_role(db, team=team, user=regular_user, role_id=tresor.id)
+    assert team_service.has_team_permission(db, team.id, kollege, "vault.read") is False
+
+
+def test_rollen_serverrechte_ohne_server_view_sind_422(db: Session, regular_user: User) -> None:
+    """Dieselbe Invariante wie in `set_server_grants`: ohne Sicht kein Recht."""
+    team = _team_with_member(db, regular_user, _user(db, "sicht-kollege"))
+    server = _server(db, "srv-ohne-sicht")
+    _allow(db, regular_user, server, "server.console.read")
+
+    with pytest.raises(HTTPException) as exc:
+        team_service.create_team_role(
+            db, team=team, user=regular_user, name="Ohne Sicht",
+            server_grants=[
+                {"server_id": server.id, "permission_keys": ["server.console.read"]}
+            ],
+        )
+    assert exc.value.status_code == 422
+    assert exc.value.detail["code"] == "TEAM_ROLE_GRANT_DENIED"
+
+
+def test_update_team_role_preserving_other_permissions_on_role(
+    client, db: Session, owner_user: User, regular_user: User,
+    owner_cookies: dict, csrf_token: str,
+) -> None:
+    """Rollenverwaltung ueber /roles/{id} bewahrt nicht geaenderte Rollenrechte sauber."""
+    kollege = _user(db, "kollege-vault-preserve")
+    team = _team_with_member(db, owner_user, kollege)
+    rolle = team_service.create_team_role(
+        db, team=team, user=owner_user, name="Sicht",
+        permission_keys=["ai.memory.read"],
+    )
+    team_service.set_member_roles(
+        db, team=team, user=owner_user, member_user_id=kollege.id, role_ids=[rolle.id]
+    )
+
+    res = client.put(
+        f"/api/teams/{team.id}/roles/{rolle.id}",
+        json={"name": "Sicht", "permission_keys": ["ai.memory.read", "ai.skills.manage"]},
+        cookies=owner_cookies,
+        headers={"X-CSRF-Token": csrf_token},
+    )
+    assert res.status_code == 200
+    assert team_service.has_team_permission(db, team.id, kollege, "ai.skills.manage") is True
+    assert team_service.has_team_permission(db, team.id, kollege, "vault.read") is False

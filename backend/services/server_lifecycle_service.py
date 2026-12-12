@@ -1,10 +1,15 @@
 import asyncio
+import json
 import logging
+import os
+import re
 import threading
+import time
 import uuid
 from contextlib import asynccontextmanager, contextmanager
 from datetime import datetime, timezone, timedelta
 from dataclasses import dataclass
+from pathlib import Path
 from typing import AsyncIterator
 
 from fastapi import HTTPException
@@ -161,7 +166,11 @@ async def acquire_lock_async(lock: threading.Lock) -> AsyncIterator[None]:
 
 def is_lifecycle_job_active(server_id: int) -> bool:
     with _ACTIVE_JOBS_LOCK:
-        return server_id in _ACTIVE_JOBS
+        if server_id in _ACTIVE_JOBS:
+            return True
+    from services import redis_backplane
+
+    return redis_backplane.is_lifecycle_active_remote(server_id)
 
 
 def should_preserve_lifecycle_status(server_id: int, status: str) -> bool:
@@ -221,6 +230,138 @@ def reconcile_orphaned_lifecycle_statuses(db: Session) -> int:
     return changed
 
 
+DEFAULT_DOCKER_RESTART_SNAPSHOT_PATH = (
+    Path(__file__).resolve().parents[1] / ".update-restart-servers.json"
+)
+_DOCKER_RESTART_SNAPSHOT_MAX_AGE = timedelta(hours=24)
+
+
+def _parse_docker_restart_snapshot(raw: str) -> list[int]:
+    try:
+        payload = json.loads(raw)
+    except Exception as exc:
+        logger.warning("Docker-Restart-Snapshot konnte nicht geparst werden: %s", exc)
+        return []
+    if not isinstance(payload, dict):
+        return []
+    created_raw = payload.get("created_at")
+    if isinstance(created_raw, str) and created_raw.strip():
+        try:
+            created_at = datetime.fromisoformat(created_raw.strip().replace("Z", "+00:00"))
+            if created_at.tzinfo is None:
+                created_at = created_at.replace(tzinfo=timezone.utc)
+            if _utcnow() - created_at > _DOCKER_RESTART_SNAPSHOT_MAX_AGE:
+                logger.warning("Docker-Restart-Snapshot veraltet (%s), wird verworfen.", created_raw)
+                return []
+        except ValueError:
+            pass
+    raw_ids = payload.get("server_ids")
+    if not isinstance(raw_ids, list):
+        return []
+    ids: list[int] = []
+    seen: set[int] = set()
+    for item in raw_ids:
+        if isinstance(item, int) and not isinstance(item, bool) and item > 0 and item not in seen:
+            seen.add(item)
+            ids.append(item)
+    return ids
+
+
+def recover_servers_after_docker_restart(
+    db: Session,
+    *,
+    snapshot_path: Path | None = None,
+    stagger_seconds: float = 0.5,
+) -> list[int]:
+    """Startet zuvor laufende lokale Server nach einem unvermeidbaren Docker-Restart neu.
+
+    Liest den vor ``docker.service``-Neustart erzeugten Snapshot atomar (einmalig)
+    und nutzt den regulaeren MSM-Lifecycle (``queue_lifecycle_operation``), damit
+    Ports, ``DOCKER-USER``-iptables, Status und Guardian-Sync konsistent bleiben.
+    """
+    target = snapshot_path or DEFAULT_DOCKER_RESTART_SNAPSHOT_PATH
+    if not target.is_file():
+        return []
+
+    claimed = target.with_name(f"{target.name}.{os.getpid()}.claimed")
+    try:
+        os.replace(target, claimed)
+    except FileNotFoundError:
+        return []
+    except OSError as exc:
+        logger.warning("Docker-Restart-Snapshot konnte nicht uebernommen werden: %s", exc)
+        return []
+
+    try:
+        try:
+            raw = claimed.read_text(encoding="utf-8")
+        except OSError as exc:
+            logger.warning("Docker-Restart-Snapshot nicht lesbar: %s", exc)
+            return []
+    finally:
+        try:
+            claimed.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+    server_ids = _parse_docker_restart_snapshot(raw)
+    if not server_ids:
+        return []
+
+    started_ids: list[int] = []
+    for idx, server_id in enumerate(server_ids):
+        server = db.query(Server).filter(Server.id == server_id).first()
+        if server is None:
+            continue
+        node = getattr(server, "node", None)
+        if node is not None and not getattr(node, "is_local", False):
+            continue
+        if getattr(server, "desired_power_state", "stopped") != "running":
+            logger.info(
+                "Docker-Restart-Recovery ueberspringt Server %s (desired_power_state=%s)",
+                server.id,
+                getattr(server, "desired_power_state", None),
+            )
+            continue
+        plugin = get_plugin(server.game_type)
+        if plugin is None:
+            logger.warning(
+                "Docker-Restart-Recovery ueberspringt Server %s (unbekannter Typ %s)",
+                server.id,
+                server.game_type,
+            )
+            continue
+        try:
+            live_status = plugin.get_status(server)
+            if live_status.status == "running":
+                logger.info(
+                    "Docker-Restart-Recovery ueberspringt Server %s (bereits running)",
+                    server.id,
+                )
+                continue
+        except Exception as exc:
+            logger.debug("Live-Status-Pruefung vor Recovery fuer Server %s: %s", server.id, exc)
+
+        if is_lifecycle_job_active(server.id):
+            continue
+
+        try:
+            queue_lifecycle_operation(db, server, "start")
+            started_ids.append(server.id)
+        except Exception as exc:
+            logger.warning(
+                "Docker-Restart-Recovery konnte Server %s nicht starten: %s",
+                server.id,
+                exc,
+            )
+            continue
+
+        if stagger_seconds > 0 and idx < len(server_ids) - 1:
+            time.sleep(stagger_seconds)
+
+    return started_ids
+
+
 # Frisches Backup vor erneutem Start überspringen (verhindert doppelte 10GB+ tar.gz
 # innerhalb kurzer Zeit und verkürzt „hängendes“ Starting bei backup_on_start).
 _PRE_START_BACKUP_SKIP_MINUTES = 30
@@ -272,6 +413,57 @@ def _run_pre_start_backup_if_enabled(db: Session, server: Server, *, context: st
         )
 
 
+def _run_pre_update_backup(db: Session, server: Server, *, reason: str) -> None:
+    """Erstellt vor automatischen Spiel-/Mod-Updates ein Pre-Update-Backup."""
+    from models import Backup
+    from services.backup_orchestrator import create_server_backup
+    from services.node_capacity import should_delegate_node_fs_to_agent
+
+    if not should_delegate_node_fs_to_agent(getattr(server, "node", None)):
+        if not getattr(server, "install_dir", None) or not os.path.isdir(server.install_dir):
+            return
+
+    last = (
+        db.query(Backup)
+        .filter(Backup.server_id == server.id)
+        .order_by(Backup.created_at.desc())
+        .first()
+    )
+    if last is not None:
+        created = getattr(last, "created_at", None)
+        if created is not None and not isinstance(created, datetime):
+            # Test-Sessions (z. B. MagicMock) liefern kein echtes datetime-Objekt.
+            return
+        if isinstance(created, datetime):
+            if created.tzinfo is None:
+                created = created.replace(tzinfo=timezone.utc)
+            age_min = (_utcnow() - created.astimezone(timezone.utc)).total_seconds() / 60.0
+            if age_min < _PRE_START_BACKUP_SKIP_MINUTES:
+                return
+
+    _append_console_log(
+        server.id,
+        f"[MSM] Erstelle automatisches Pre-Update-Backup ({reason})...\n",
+    )
+    try:
+        create_server_backup(
+            server.id, db, name=f"pre_update_{reason}", timeout_seconds=300
+        )
+        _append_console_log(
+            server.id, "[MSM] Pre-Update-Backup abgeschlossen.\n"
+        )
+    except Exception as exc:
+        _append_console_log(
+            server.id,
+            f"[MSM] Pre-Update-Backup fehlgeschlagen ({_safe_error_message(exc)}).\n",
+        )
+        logger.warning(
+            "Pre-Update-Backup fehlgeschlagen für Server %s (%s)",
+            server.id,
+            type(exc).__name__,
+        )
+
+
 def reset_lifecycle_jobs_for_tests() -> None:
     with _ACTIVE_JOBS_LOCK:
         _ACTIVE_JOBS.clear()
@@ -279,16 +471,24 @@ def reset_lifecycle_jobs_for_tests() -> None:
 
 
 def _mark_job_active(server_id: int) -> bool:
+    from services import redis_backplane
+
     with _ACTIVE_JOBS_LOCK:
         if server_id in _ACTIVE_JOBS:
             return False
+        if redis_backplane.is_lifecycle_active_remote(server_id):
+            return False
         _ACTIVE_JOBS.add(server_id)
-        return True
+    redis_backplane.mark_lifecycle_active(server_id, True)
+    return True
 
 
 def _mark_job_done(server_id: int) -> None:
+    from services import redis_backplane
+
     with _ACTIVE_JOBS_LOCK:
         _ACTIVE_JOBS.discard(server_id)
+    redis_backplane.mark_lifecycle_active(server_id, False)
 
 
 def _advance_operation_epoch(server_id: int) -> int:
@@ -465,6 +665,7 @@ def queue_lifecycle_operation(
         server.status_message = "Erzwungen beendet (Kill)"
         server.last_started_at = None
         _auto_resolve_stopped_server_incidents(db, server)
+        _sync_frontend_online_state(db, server, False)
         db.commit()
 
         from services.change_timeline_service import log_change_event
@@ -486,6 +687,14 @@ def queue_lifecycle_operation(
             "operation": "kill",
         }
 
+    if operation in ("start", "restart") and getattr(server, "is_deactivated", False):
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "server_deactivated",
+                "message": "errors.server_deactivated",
+            },
+        )
     if not _mark_job_active(server.id):
         raise HTTPException(
             status_code=409,
@@ -853,6 +1062,7 @@ def _try_start_auth_setup_recovery(
                 on_status=on_status,
                 restart_callback=restart_callback,
                 node=server.node,
+                allow_tmpfs_exec=plugin.container_allow_tmpfs_exec(server),
             )
         except Exception as exc:
             logger.warning("Auth-Setup-Recovery fuer Server %s fehlgeschlagen: %s", server.id, exc)
@@ -898,8 +1108,31 @@ def _run_start(
         mod_updates = []
 
     update_lock_acquired = False
+    install_status_active = False
+    updates_paused = bool(getattr(server, "auto_update_paused", False))
+    is_missing_install = (
+        isinstance(server_update_check, dict)
+        and server_update_check.get("reason") == "missing"
+    )
+    file_update_wanted = (
+        strategy == BlueprintUpdateStrategy.ALWAYS_VALIDATE
+        or _server_file_update_needed(server_update_check)
+    ) and (is_missing_install or not updates_paused)
+    mod_update_wanted = bool(mod_updates) and not updates_paused
+    if updates_paused and (
+        (_server_file_update_needed(server_update_check) and not is_missing_install)
+        or mod_updates
+    ):
+        _append_console_log(
+            server.id,
+            "[MSM] Automatische Spiel-/Mod-Updates übersprungen (Update-Pinning aktiv).\n",
+        )
+    transient_messages = {
+        "Server-Dateien werden installiert...",
+        "Aktualisiere Server-Dateien / Mods vor dem Start...",
+    }
     try:
-        if _server_file_update_needed(server_update_check) or mod_updates:
+        if file_update_wanted or mod_update_wanted:
             update_lock_acquired = try_acquire_install_update_lock(server.id, "start_update", node_id=server.node_id)
             if not update_lock_acquired:
                 raise HTTPException(
@@ -909,10 +1142,24 @@ def _run_start(
                         "message": f"errors.{INSTALL_UPDATE_ALREADY_RUNNING}",
                     },
                 )
+            if is_missing_install:
+                server.status = "installing"
+                server.status_message = "Server-Dateien werden installiert..."
+                install_status_active = True
+            else:
+                server.status_message = "Aktualisiere Server-Dateien / Mods vor dem Start..."
+            try:
+                db.commit()
+            except Exception:
+                db.rollback()
 
-        _run_server_file_update_if_needed(server, plugin, "start", update_check=server_update_check)
+        if not is_missing_install and (file_update_wanted or mod_update_wanted):
+            _run_pre_update_backup(db, server, reason="start")
 
-        if mod_updates:
+        if file_update_wanted:
+            _run_server_file_update_if_needed(server, plugin, "start", update_check=server_update_check)
+
+        if mod_update_wanted:
             _append_console_log(
                 server.id,
                 f"[MSM] {len(mod_updates)} Workshop-Mod(s) beim Start erkannt - "
@@ -926,6 +1173,15 @@ def _run_start(
                     f"{mod_res.get('error') or mod_res}\n",
                 )
     finally:
+        if install_status_active and server.status == "installing":
+            server.status = "starting"
+        if getattr(server, "status_message", None) in transient_messages:
+            server.status_message = None
+        if install_status_active or update_lock_acquired:
+            try:
+                db.commit()
+            except Exception:
+                db.rollback()
         if update_lock_acquired:
             release_install_update_lock(server.id)
 
@@ -978,10 +1234,20 @@ def _run_start(
     server.status = "running"
     server.status_message = None
     server.last_started_at = _utcnow()
+    _sync_frontend_online_state(db, server, True)
     db.commit()
     from services.change_timeline_service import log_change_event
     log_change_event(db, server.id, "start", "Server gestartet.")
     _datenbank_einrichtung_nachziehen(server)
+
+
+def _sync_frontend_online_state(db: Session, server: Server, online: bool) -> None:
+    try:
+        from services.frontend_deploy_service import sync_frontend_online_from_lifecycle
+
+        sync_frontend_online_from_lifecycle(db, server, online)
+    except Exception as exc:
+        logger.debug("Frontend-Online-Sync fuer Server %s uebersprungen: %s", server.id, exc)
 
 
 def _datenbank_einrichtung_nachziehen(server: Server) -> None:
@@ -1006,6 +1272,7 @@ def _run_stop(db: Session, server: Server, plugin) -> None:
     server.status_message = None
     server.last_started_at = None
     _auto_resolve_stopped_server_incidents(db, server)
+    _sync_frontend_online_state(db, server, False)
     db.commit()
     from services.change_timeline_service import log_change_event
     log_change_event(db, server.id, "stop", "Server gestoppt.")
@@ -1024,6 +1291,7 @@ def _run_kill(db: Session, server: Server) -> None:
     server.status_message = "Erzwungen beendet"
     server.last_started_at = None
     _auto_resolve_stopped_server_incidents(db, server)
+    _sync_frontend_online_state(db, server, False)
     db.commit()
     from services.change_timeline_service import log_change_event
     log_change_event(db, server.id, "stop", "Server erzwungen beendet.")
@@ -1059,8 +1327,26 @@ def _run_restart(
         logger.warning("Updater-Check beim Restart von Server %s fehlgeschlagen: %s", server.id, exc)
 
     update_lock_acquired = False
+    updates_paused = bool(getattr(server, "auto_update_paused", False))
+    is_missing_install = (
+        isinstance(server_update_check, dict)
+        and server_update_check.get("reason") == "missing"
+    )
+    file_update_wanted = (
+        strategy == BlueprintUpdateStrategy.ALWAYS_VALIDATE
+        or _server_file_update_needed(server_update_check)
+    ) and (is_missing_install or not updates_paused)
+    mod_update_wanted = bool(mod_updates) and not updates_paused
+    if updates_paused and (
+        (_server_file_update_needed(server_update_check) and not is_missing_install)
+        or mod_updates
+    ):
+        _append_console_log(
+            server.id,
+            "[MSM] Automatische Spiel-/Mod-Updates bei Restart übersprungen (Update-Pinning aktiv).\n",
+        )
     try:
-        if _server_file_update_needed(server_update_check) or bool(mod_updates):
+        if file_update_wanted or mod_update_wanted:
             update_lock_acquired = try_acquire_install_update_lock(server.id, "restart_update", node_id=server.node_id)
             if not update_lock_acquired:
                 raise HTTPException(
@@ -1080,9 +1366,13 @@ def _run_restart(
         if "error" in stop_result:
             raise HTTPException(status_code=500, detail=stop_result["error"])
 
-        _run_server_file_update_if_needed(server, plugin, "restart", update_check=server_update_check)
+        if not is_missing_install and (file_update_wanted or mod_update_wanted):
+            _run_pre_update_backup(db, server, reason="restart")
 
-        if mod_updates:
+        if file_update_wanted:
+            _run_server_file_update_if_needed(server, plugin, "restart", update_check=server_update_check)
+
+        if mod_update_wanted:
             _append_console_log(
                 server.id,
                 f"[MSM] {len(mod_updates)} Workshop-Mod(s) benötigen Update/Installation. "
@@ -1139,6 +1429,7 @@ def _run_restart(
     server.status = "running"
     server.status_message = None
     server.last_started_at = _utcnow()
+    _sync_frontend_online_state(db, server, True)
     db.commit()
     from services.change_timeline_service import log_change_event
     log_change_event(db, server.id, "restart", "Server neugestartet.")
@@ -1189,6 +1480,14 @@ async def restart_server_with_updates(db: Session, server: Server) -> dict:
 
     Auto-Restart nutzt asyncio.to_thread() um den Event Loop nicht zu blockieren.
     """
+    if getattr(server, "is_deactivated", False):
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "server_deactivated",
+                "message": "errors.server_deactivated",
+            },
+        )
     if not _mark_job_active(server.id):
         raise HTTPException(
             status_code=409,
@@ -1227,6 +1526,249 @@ def sync_desired_state_to_agent(db: Session, server: Server) -> bool:
             str(exc)[:400],
         )
         return False
+
+
+_STEAM_BRANCH_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$")
+
+
+def _resolve_shop_switch_context(db: Session, server: Server, user_id: int | None) -> dict:
+    from models import ShopEntitlement, ShopOrderItem, ShopPlan, User
+    from services import permission_service
+
+    ent = (
+        db.query(ShopEntitlement)
+        .filter(
+            ShopEntitlement.server_id == server.id,
+            ShopEntitlement.kind == "server",
+            ShopEntitlement.status == "active",
+        )
+        .order_by(ShopEntitlement.id.desc())
+        .first()
+    )
+    plan = None
+    if ent is not None:
+        plan_id = ent.plan_id
+        if plan_id is None and ent.order_item_id is not None:
+            item_row = (
+                db.query(ShopOrderItem)
+                .filter(ShopOrderItem.id == ent.order_item_id)
+                .first()
+            )
+            if item_row is not None:
+                plan_id = item_row.plan_id
+        if plan_id is not None:
+            plan = db.query(ShopPlan).filter(ShopPlan.id == plan_id).first()
+
+    if user_id is None or ent is None:
+        return {"is_restricted_customer": False, "entitlement": ent, "plan": plan}
+
+    acting_user = db.query(User).filter(User.id == user_id).first()
+    is_privileged = acting_user is not None and (
+        getattr(acting_user, "is_owner", False)
+        or permission_service.has_global_permission(db, acting_user, "shop.manage")
+        or permission_service.has_global_permission(db, acting_user, "servers.create")
+    )
+    return {
+        "is_restricted_customer": not is_privileged,
+        "entitlement": ent,
+        "plan": plan,
+    }
+
+
+def _switch_abuse_stats(db: Session, server: Server) -> tuple[int, int, int, int, bool]:
+    from models import AuditLog
+    from services import shop_lifecycle_settings_service
+
+    cooldown_hours = shop_lifecycle_settings_service.game_switch_cooldown_hours(db=db)
+    max_per_30d = shop_lifecycle_settings_service.game_switch_max_per_30d(db=db)
+    allow_higher_price = shop_lifecycle_settings_service.game_switch_allow_higher_price_plan(db=db)
+
+    now = datetime.now(timezone.utc)
+    cooldown_remaining_seconds = 0
+    last_switch = getattr(server, "last_blueprint_switch_at", None)
+    if cooldown_hours > 0 and last_switch is not None:
+        if last_switch.tzinfo is None:
+            last_switch = last_switch.replace(tzinfo=timezone.utc)
+        unlock_at = last_switch + timedelta(hours=cooldown_hours)
+        if unlock_at > now:
+            cooldown_remaining_seconds = max(1, int((unlock_at - now).total_seconds()))
+
+    cutoff_30d = now - timedelta(days=30)
+    switches_last_30d = (
+        db.query(AuditLog)
+        .filter(
+            AuditLog.action == "server.blueprint.switch",
+            AuditLog.target_id == str(server.id),
+            AuditLog.created_at >= cutoff_30d,
+        )
+        .count()
+    )
+    return (
+        cooldown_hours,
+        cooldown_remaining_seconds,
+        max_per_30d,
+        int(switches_last_30d),
+        allow_higher_price,
+    )
+
+
+def get_switch_options(db: Session, server: Server, user_id: int | None = None) -> dict:
+    """Liefert waehlbare Ziel-Spiele (fuer Shop-Kunden) oder alle Blueprints."""
+    from blueprints import get_registry
+    from models import ShopPlan
+
+    ctx = _resolve_shop_switch_context(db, server, user_id)
+    is_customer = bool(ctx["is_restricted_customer"])
+    current_plan = ctx["plan"]
+    (
+        cooldown_hours,
+        cooldown_remaining_seconds,
+        max_per_30d,
+        switches_last_30d,
+        allow_higher_price,
+    ) = _switch_abuse_stats(db, server)
+
+    plan_allows_switch = bool(getattr(current_plan, "allow_game_switch", True)) if current_plan else True
+    global_blocked_reason: str | None = None
+    if is_customer:
+        if not plan_allows_switch:
+            global_blocked_reason = "disabled"
+        elif cooldown_remaining_seconds > 0:
+            global_blocked_reason = "cooldown"
+        elif max_per_30d > 0 and switches_last_30d >= max_per_30d:
+            global_blocked_reason = "limit_30d"
+
+    registry = get_registry()
+    options: list[dict] = []
+
+    if is_customer:
+        active_plans = (
+            db.query(ShopPlan)
+            .filter(ShopPlan.active.is_(True))
+            .order_by(ShopPlan.sort_order.asc(), ShopPlan.price_cents.asc())
+            .all()
+        )
+        plans_by_game: dict[str, list[ShopPlan]] = {}
+        for p in active_plans:
+            plans_by_game.setdefault(p.game_type, []).append(p)
+
+        seen_ids: set[str] = set()
+        for bp_entry in registry.list():
+            bp_id = bp_entry.blueprint.meta.id
+            if bp_id == "postgres" or bp_id in seen_ids:
+                continue
+            seen_ids.add(bp_id)
+            bp = bp_entry.blueprint
+            category_val = getattr(bp.meta.category, "value", str(bp.meta.category))
+            if category_val not in ("steam_game", "non_steam_game"):
+                continue
+            target_plans = plans_by_game.get(bp_id) or []
+            if not target_plans and bp_id != server.game_type:
+                continue
+
+            min_ram_vals = [p.ram_included_mb for p in target_plans if p.ram_included_mb is not None]
+            bp_min_ram = getattr(getattr(bp, "resources", None), "minMemoryMb", None)
+            if bp_min_ram is not None:
+                min_ram_vals.append(int(bp_min_ram))
+            min_ram_mb = min(min_ram_vals) if min_ram_vals else None
+
+            min_cpu_vals = [p.cpu_included for p in target_plans if p.cpu_included is not None]
+            min_cpu = min(min_cpu_vals) if min_cpu_vals else None
+            min_price_cents = min((int(p.price_cents) for p in target_plans), default=None)
+
+            is_current = bp_id == server.game_type
+            reason: str | None = None
+            if is_current:
+                reason = "current"
+            elif global_blocked_reason is not None:
+                reason = global_blocked_reason
+            elif (
+                bp_min_ram is not None
+                and server.ram_limit_mb is not None
+                and server.ram_limit_mb > 0
+                and int(bp_min_ram) > int(server.ram_limit_mb)
+            ):
+                reason = "insufficient_ram"
+            elif (
+                min_ram_mb is not None
+                and server.ram_limit_mb is not None
+                and server.ram_limit_mb > 0
+                and int(min_ram_mb) > int(server.ram_limit_mb)
+            ):
+                reason = "insufficient_ram"
+            elif (
+                min_cpu is not None
+                and server.cpu_limit_percent is not None
+                and server.cpu_limit_percent > 0
+                and (int(min_cpu) * 100) > int(server.cpu_limit_percent)
+            ):
+                reason = "insufficient_cpu"
+            elif (
+                not allow_higher_price
+                and current_plan is not None
+                and min_price_cents is not None
+                and min_price_cents > int(current_plan.price_cents)
+            ):
+                reason = "higher_price_plan"
+
+            options.append(
+                {
+                    "id": bp_id,
+                    "name": bp.meta.name,
+                    "description": bp.meta.shopTagline or bp.meta.description,
+                    "tagline": bp.meta.shopTagline,
+                    "category": category_val,
+                    "platforms": list(getattr(bp.meta, "platforms", None) or ["pc"]),
+                    "artwork_url": f"/api/shop/artwork/{bp_id}",
+                    "min_ram_mb": min_ram_mb,
+                    "min_cpu": min_cpu,
+                    "min_price_cents": min_price_cents,
+                    "is_current": is_current,
+                    "selectable": reason is None,
+                    "blocked_reason": reason,
+                }
+            )
+    else:
+        seen_ids: set[str] = set()
+        for bp_entry in registry.list():
+            bp_id = bp_entry.blueprint.meta.id
+            if bp_id == "postgres" or bp_id in seen_ids:
+                continue
+            seen_ids.add(bp_id)
+            bp = bp_entry.blueprint
+            category_val = getattr(bp.meta.category, "value", str(bp.meta.category))
+            is_current = bp_id == server.game_type
+            options.append(
+                {
+                    "id": bp_id,
+                    "name": bp.meta.name,
+                    "description": bp.meta.description,
+                    "tagline": getattr(bp.meta, "shopTagline", None),
+                    "category": category_val,
+                    "platforms": list(getattr(bp.meta, "platforms", None) or ["pc"]),
+                    "artwork_url": f"/api/shop/artwork/{bp_id}",
+                    "min_ram_mb": getattr(getattr(bp, "resources", None), "minMemoryMb", None),
+                    "min_cpu": None,
+                    "min_price_cents": None,
+                    "is_current": is_current,
+                    "selectable": not is_current,
+                    "blocked_reason": "current" if is_current else None,
+                }
+            )
+
+    options.sort(key=lambda item: (not item["is_current"], item["name"].lower()))
+    return {
+        "mode": "shop_customer" if is_customer else "full",
+        "current_game_type": server.game_type,
+        "switch_allowed": (global_blocked_reason is None) if is_customer else True,
+        "cooldown_hours": cooldown_hours if is_customer else 0,
+        "cooldown_remaining_seconds": cooldown_remaining_seconds if is_customer else 0,
+        "max_per_30d": max_per_30d if is_customer else 0,
+        "switches_last_30d": switches_last_30d,
+        "allow_higher_price_plan": allow_higher_price if is_customer else True,
+        "current_plan_price_cents": int(current_plan.price_cents) if current_plan is not None else None,
+        "options": options,
+    }
 
 
 def switch_server_blueprint(db: Session, server: Server, new_blueprint_id: str, user_id: int | None = None) -> dict:
@@ -1274,6 +1816,137 @@ def switch_server_blueprint(db: Session, server: Server, new_blueprint_id: str, 
                 "message": f"Blueprint '{new_blueprint_id}' wurde nicht gefunden.",
             },
         )
+
+    ctx = _resolve_shop_switch_context(db, server, user_id)
+    if ctx["is_restricted_customer"]:
+        plan = ctx["plan"]
+        if plan is not None and not getattr(plan, "allow_game_switch", True):
+            raise HTTPException(
+                status_code=403,
+                detail={
+                    "code": "game_switch_disabled",
+                    "message": "Spielwechsel ist fuer diesen Tarif nicht freigeschaltet.",
+                },
+            )
+        (
+            _cooldown_h,
+            cooldown_rem_sec,
+            max_per_30d,
+            switches_30d,
+            allow_higher_price,
+        ) = _switch_abuse_stats(db, server)
+        if cooldown_rem_sec > 0:
+            raise HTTPException(
+                status_code=429,
+                detail={
+                    "code": "game_switch_cooldown",
+                    "message": "Bitte warte den aktiven Spielwechsel-Cooldown ab.",
+                    "retry_after_seconds": cooldown_rem_sec,
+                },
+            )
+        if max_per_30d > 0 and switches_30d >= max_per_30d:
+            raise HTTPException(
+                status_code=429,
+                detail={
+                    "code": "game_switch_limit_reached",
+                    "message": "Das monatliche Limit fuer Spielwechsel wurde erreicht.",
+                },
+            )
+        from models import ShopPlan
+
+        category_val = getattr(
+            entry.blueprint.meta.category,
+            "value",
+            str(entry.blueprint.meta.category),
+        )
+        if category_val not in ("steam_game", "non_steam_game"):
+            raise HTTPException(
+                status_code=400,
+                detail={
+                    "code": "game_switch_invalid_category",
+                    "message": "Nur Gameserver-Blueprints koennen per Spielwechsel ausgewaehlt werden.",
+                },
+            )
+        bp_min_ram = getattr(
+            getattr(entry.blueprint, "resources", None), "minMemoryMb", None
+        )
+        if (
+            bp_min_ram is not None
+            and server.ram_limit_mb is not None
+            and server.ram_limit_mb > 0
+            and int(bp_min_ram) > int(server.ram_limit_mb)
+        ):
+            raise HTTPException(
+                status_code=400,
+                detail={
+                    "code": "game_switch_insufficient_ram",
+                    "message": "Der gewaehlte Tarif bietet nicht genug RAM fuer dieses Spiel.",
+                },
+            )
+        target_plans = (
+            db.query(ShopPlan)
+            .filter(
+                ShopPlan.game_type == new_blueprint_id,
+                ShopPlan.active.is_(True),
+            )
+            .all()
+        )
+        if target_plans:
+            min_price_req = min(int(p.price_cents) for p in target_plans)
+            if (
+                not allow_higher_price
+                and plan is not None
+                and min_price_req > int(plan.price_cents)
+            ):
+                raise HTTPException(
+                    status_code=403,
+                    detail={
+                        "code": "game_switch_higher_price_plan",
+                        "message": "Dieses Spiel erfordert einen hoeherwertigen Tarif.",
+                    },
+                )
+            min_ram_req = min(
+                (
+                    p.ram_included_mb
+                    for p in target_plans
+                    if p.ram_included_mb is not None
+                ),
+                default=None,
+            )
+            if (
+                min_ram_req is not None
+                and server.ram_limit_mb is not None
+                and server.ram_limit_mb > 0
+                and min_ram_req > server.ram_limit_mb
+            ):
+                raise HTTPException(
+                    status_code=400,
+                    detail={
+                        "code": "game_switch_insufficient_ram",
+                        "message": "Der gewaehlte Tarif bietet nicht genug RAM fuer dieses Spiel.",
+                    },
+                )
+            min_cpu_req = min(
+                (
+                    p.cpu_included
+                    for p in target_plans
+                    if p.cpu_included is not None
+                ),
+                default=None,
+            )
+            if (
+                min_cpu_req is not None
+                and server.cpu_limit_percent is not None
+                and server.cpu_limit_percent > 0
+                and (min_cpu_req * 100) > server.cpu_limit_percent
+            ):
+                raise HTTPException(
+                    status_code=400,
+                    detail={
+                        "code": "game_switch_insufficient_cpu",
+                        "message": "Der gewaehlte Tarif bietet nicht genug CPU-Leistung fuer dieses Spiel.",
+                    },
+                )
 
     old_game_type = server.game_type
 
@@ -1335,7 +2008,24 @@ def switch_server_blueprint(db: Session, server: Server, new_blueprint_id: str, 
     files_removed = wipe_server_root(db, server)
 
     # 3. Game Type / Blueprint ID im Server Model aktualisieren
+    from services import audit_service
+
     server.game_type = new_blueprint_id
+    server.last_blueprint_switch_at = datetime.now(timezone.utc)
+    server.steam_branch = None
+    server.steam_branch_password_encrypted = None
+    audit_service.record_privileged_action(
+        db,
+        user_id=user_id,
+        action="server.blueprint.switch",
+        target_type="server",
+        target_id=server.id,
+        details={
+            "old_blueprint": old_game_type,
+            "new_blueprint": new_blueprint_id,
+            "backup_id": getattr(backup_record, "id", None),
+        },
+    )
     db.commit()
     db.refresh(server)
 
@@ -1390,5 +2080,151 @@ def switch_server_blueprint(db: Session, server: Server, new_blueprint_id: str, 
         # Oberflaeche und die KI das Aufraeumen **belegen** koennen statt es zu
         # behaupten: genau diese Behauptung war der Betriebsfehler.
         "files_removed": files_removed,
+        "status": server.status,
+    }
+
+
+def switch_steam_branch(
+    db: Session,
+    server: Server,
+    branch: str,
+    *,
+    branch_password: str | None = None,
+    clear_password: bool = False,
+    user_id: int | None = None,
+) -> dict:
+    """Wechselt den Steam-Depot-Branch eines gestoppten Steam-Servers inkl. Pflicht-Backup."""
+    if server.status != "stopped":
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "code": "server_must_be_stopped",
+                "message": "Der Server muss gestoppt sein, um den Steam-Branch zu wechseln.",
+            },
+        )
+
+    from blueprints import get_registry
+
+    entry = get_registry().get(server.game_type)
+    if entry is None:
+        raise HTTPException(
+            status_code=404,
+            detail={"code": "blueprint_not_found", "message": "Blueprint nicht gefunden."},
+        )
+    bp = entry.blueprint
+    source_type = getattr(bp.source.type, "value", str(bp.source.type))
+    if source_type != "steam" or bp.source.steam is None:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "code": "not_a_steam_server",
+                "message": "Branch-Wechsel steht nur fuer Steam-Server zur Verfuegung.",
+            },
+        )
+
+    branch_clean = (branch or "").strip()
+    if not _STEAM_BRANCH_RE.fullmatch(branch_clean):
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "invalid_branch_name",
+                "message": "Ungueltiger Branch-Name (nur Buchstaben, Ziffern, Punkt, Bindestrich, Unterstrich).",
+            },
+        )
+
+    pw_clean = branch_password.strip() if isinstance(branch_password, str) else None
+    if pw_clean == "":
+        pw_clean = None
+    if pw_clean and any(ch.isspace() or ord(ch) < 32 for ch in pw_clean):
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "invalid_branch_password",
+                "message": "Beta-Passwort darf keine Leer- oder Steuerzeichen enthalten.",
+            },
+        )
+
+    ctx = _resolve_shop_switch_context(db, server, user_id)
+    if ctx["is_restricted_customer"]:
+        default_branch = (bp.source.steam.branch or "public").strip() or "public"
+        allowed = {"public", default_branch}
+        for b in getattr(bp.source.steam, "branches", None) or []:
+            if not getattr(b, "requiresPassword", False):
+                allowed.add(b.id)
+        if branch_clean not in allowed or pw_clean is not None or clear_password:
+            raise HTTPException(
+                status_code=403,
+                detail={
+                    "code": "branch_not_allowed",
+                    "message": "Dieser Steam-Branch ist fuer deinen Tarif nicht freigegeben.",
+                },
+            )
+
+    from services.backup_orchestrator import create_server_backup
+    from services.auth_service import AuthService
+    from services import audit_service
+
+    try:
+        ts = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+        backup_record = create_server_backup(
+            server.id,
+            db,
+            name=f"pre-branch-{branch_clean}-{ts}",
+            timeout_seconds=600,
+        )
+        if backup_record is None or backup_record.verified_at is None:
+            raise RuntimeError("Backup ist nicht nachweisbar erfolgreich.")
+    except Exception as exc:
+        logger.error("Pre-Branch Backup fuer Server ID=%s fehlgeschlagen: %s", server.id, exc)
+        raise HTTPException(
+            status_code=500,
+            detail={
+                "code": "pre_switch_backup_failed",
+                "message": f"Pflicht-Backup vor Branch-Wechsel fehlgeschlagen: {exc}",
+            },
+        )
+
+    old_branch = server.steam_branch or (bp.source.steam.branch or "public")
+    server.steam_branch = branch_clean
+    if branch_clean == "public" or clear_password:
+        server.steam_branch_password_encrypted = None
+    elif pw_clean is not None:
+        server.steam_branch_password_encrypted = AuthService.encrypt_secret(
+            pw_clean,
+            aad=f"msm:server:{server.id}:steam-branch-password",
+        )
+
+    audit_service.record_privileged_action(
+        db,
+        user_id=user_id,
+        action="server.steam_branch.switch",
+        target_type="server",
+        target_id=server.id,
+        details={
+            "old_branch": old_branch,
+            "new_branch": branch_clean,
+            "has_password": bool(server.steam_branch_password_encrypted),
+            "backup_id": getattr(backup_record, "id", None),
+        },
+    )
+    db.commit()
+    db.refresh(server)
+
+    plugin = get_plugin(server.game_type)
+    if plugin:
+        _set_status(db, server, "updating", f"Steam-Branch '{branch_clean}' wird geladen")
+        try:
+            plugin.install(server)
+        except Exception as exc:
+            logger.error("SteamCMD-Lauf nach Branch-Wechsel fehlgeschlagen: %s", exc)
+
+    sync_desired_state_to_agent(db, server)
+    return {
+        "message": f"Steam-Branch auf '{branch_clean}' gewechselt.",
+        "server_id": server.id,
+        "old_branch": old_branch,
+        "steam_branch": branch_clean,
+        "has_branch_password": bool(server.steam_branch_password_encrypted),
+        "backup_id": getattr(backup_record, "id", None),
         "status": server.status,
     }

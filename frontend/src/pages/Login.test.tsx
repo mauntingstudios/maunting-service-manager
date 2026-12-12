@@ -41,6 +41,7 @@ function renderLogin(from?: string) {
       <Routes>
         <Route path="/login" element={<Login />} />
         <Route path="/" element={<div data-testid="dashboard">Dashboard</div>} />
+        <Route path="/dashboard" element={<div data-testid="dashboard">Dashboard</div>} />
         <Route path="/servers/:id" element={<div data-testid="server-detail">Server</div>} />
       </Routes>
     </MemoryRouter>,
@@ -103,10 +104,41 @@ describe('Login — Ziel nach der Anmeldung', () => {
   })
 })
 
+describe('Login — externe Anbieter', () => {
+  const ANBIETER = [
+    { slug: 'google', name: 'Google' },
+    { slug: 'discord', name: 'Discord' },
+    { slug: 'github', name: 'GitHub' },
+    { slug: 'microsoft', name: 'Microsoft' },
+    { slug: 'gitlab', name: 'GitLab' },
+    { slug: 'firma-sso', name: 'Firmen-SSO' },
+  ]
+
+  beforeEach(() => {
+    useAuthStore.setState({ user: null, isAuthenticated: false, isLoading: true })
+    vi.mocked(client.api).mockReset()
+    vi.mocked(client.api).mockImplementation(async (path: string) => {
+      if (path === '/oauth/public/providers') return ANBIETER as any
+      if (path === '/auth/captcha-config') return { enabled: false, provider: 'none', site_key: '' } as any
+      return [] as any
+    })
+  })
+
+  it('zeigt jeden aktivierten Anbieter mit eigenem Symbol', async () => {
+    const { container } = renderLogin()
+
+    const links = await screen.findAllByRole('link', { name: /Anmelden mit/ })
+    expect(links).toHaveLength(ANBIETER.length)
+    expect(links[0]).toHaveAttribute('href', expect.stringContaining('/oauth/google/start'))
+    expect(container.querySelectorAll('[data-anbieter]')).toHaveLength(ANBIETER.length)
+  })
+})
+
 describe('Login — Sicherheitsabfrage sperrt auch den Social Login', () => {
   let optionen: Record<string, (token?: string) => void> = {}
 
   beforeEach(() => {
+    optionen = {}
     useAuthStore.setState({ user: null, isAuthenticated: false, isLoading: true })
     vi.mocked(client.api).mockReset()
     vi.mocked(client.api).mockImplementation(async (path: string) => {
@@ -127,13 +159,15 @@ describe('Login — Sicherheitsabfrage sperrt auch den Social Login', () => {
     }
   })
 
-  it('gibt Anmelden und Social Login erst nach bestandener Abfrage frei', async () => {
+  it('gibt Anmelden und Social Login erst nach Freigabe und bestandener Abfrage frei', async () => {
     const { container } = renderLogin()
     const social = await screen.findByRole('button', { name: /GitHub/ })
     expect(social).toBeDisabled()
     expect(container.querySelector('a[href*="/oauth/github/start"]')).toBeNull()
     expect(container.querySelector('button[type="submit"]')).toBeDisabled()
+    expect(optionen.callback).toBeUndefined()
 
+    fireEvent.click(await screen.findByRole('button', { name: i18n.t('captcha.external.loadButton') }))
     await waitFor(() => expect(optionen.callback).toBeTypeOf('function'))
     await act(async () => optionen.callback('token-abc'))
 

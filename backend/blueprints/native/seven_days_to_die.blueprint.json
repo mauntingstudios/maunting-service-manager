@@ -4,6 +4,12 @@
     "id": "seven_days_to_die",
     "name": "7 Days to Die",
     "category": "steam_game",
+    "platforms": [
+      "pc",
+      "ps5",
+      "xbox",
+      "crossplay"
+    ],
     "author": "Maunting Studios",
     "description": "7 Days to Die Dedicated Server via SteamCMD (App-ID 294420). Nativer Linux-Support."
   },
@@ -96,10 +102,23 @@
     "type": "steam",
     "steam": {
       "appId": "294420",
+      "artworkAppId": "251570",
       "platform": "linux",
       "compatibility": "native",
       "requiresLogin": false,
-      "validate": false
+      "validate": false,
+      "branches": [
+        {
+          "id": "public",
+          "label": "Standard (public)",
+          "description": "Stabile 7-Days-to-Die-Hauptversion."
+        },
+        {
+          "id": "latest_experimental",
+          "label": "Latest Experimental",
+          "description": "Experimenteller Vorab-Zweig fuer neue Builds."
+        }
+      ]
     },
     "updateStrategy": "checkBased"
   },
@@ -179,5 +198,17 @@
       "linux-oom",
       "port-conflict"
     ]
+  },
+  "players": {
+    "min": 2,
+    "max": 64,
+    "configTarget": {
+      "type": "regex",
+      "file": "serverconfig.xml",
+      "regex": "name=\"ServerMaxPlayerCount\"\\s+value=\"\\d+\"",
+      "replacement": "name=\"ServerMaxPlayerCount\" value=\"{SLOTS}\""
+    },
+    "queryProtocol": "a2s",
+    "queryPortRole": "game"
   }
 }

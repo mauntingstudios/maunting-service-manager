@@ -8,7 +8,8 @@ import { open as ordnerWaehlen } from '@tauri-apps/plugin-dialog'
 import { Puzzle } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
-import { Button, confirm, Input, Switch } from '@/Singra/UI'
+import { Button, Input, Switch } from '@maunting/ui'
+import { confirm } from '@/stores/confirmStore'
 import { toast } from '@/stores/toastStore'
 
 import { erweiterungen, fehlerText, useErweiterungen, type Erweiterung, type Vorschau } from '../erweiterungen/erweiterungen'
@@ -25,7 +26,7 @@ function Eintrag({ e, gesperrt }: { e: Erweiterung; gesperrt: boolean }) {
     const ja = await confirm({
       title: t('browser.erweiterungen.entfernenTitel', { name: e.angaben.name }),
       message: t('browser.erweiterungen.entfernenText'),
-      confirmText: t('browser.erweiterungen.entfernen'),
+      confirmText: t('common.remove'),
       danger: true,
     })
     if (ja) ausfuehren(erweiterungen.entfernen(e.id))
@@ -64,7 +65,7 @@ function Eintrag({ e, gesperrt }: { e: Erweiterung; gesperrt: boolean }) {
           {e.angeheftet ? t('browser.erweiterungen.losloesen') : t('browser.erweiterungen.anheften')}
         </Button>
         <Button variant="ghost" size="sm" onClick={() => void entfernen()}>
-          {t('browser.erweiterungen.entfernen')}
+          {t('common.remove')}
         </Button>
       </div>
       {rechte && <Rechte angaben={e.angaben} />}

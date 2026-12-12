@@ -1,13 +1,12 @@
 import { useTranslation } from 'react-i18next'
 import { KeyRound, Info, AlertTriangle, ExternalLink } from 'lucide-react'
 import { Link } from 'react-router-dom'
-import { PageHeader } from '@/Singra/UI/PageHeader'
-
-import { buttonClasses } from '@/Singra/UI'
+import { PageHeader, buttonClasses } from '@maunting/ui'
+import { OAUTH_PRESETS } from '@/api/oauth'
 function Alert({ type = 'info', title, children }: { type?: 'info' | 'warning', title: string, children: React.ReactNode }) {
   const styles = {
     info: 'bg-primary/10 text-primary border-primary/20',
-    warning: 'bg-warning/10 text-warning border-warning/20',
+    warning: 'bg-status-warning/10 text-status-warning border-status-warning/20',
   }
   const icons = {
     info: <Info className="w-5 h-5 shrink-0" />,
@@ -51,7 +50,7 @@ export function OAuthDocs() {
           className={buttonClasses('secondary')}
         >
           <ExternalLink className="w-4 h-4" />
-          {t('docs.manageBlueprints').replace('Blueprints', 'OAuth')}
+          {t('docsOAuth.manageOAuth')}
         </Link>
       </div>
 
@@ -102,9 +101,9 @@ export function OAuthDocs() {
               {t('docsOAuth.presets.title')}
             </h2>
             <div className="space-y-4">
-              {(['google', 'discord', 'github', 'microsoft', 'twitter', 'custom_oidc', 'custom_oauth2'] as const).map((p) => (
+              {OAUTH_PRESETS.map((p) => (
                 <div key={p} className="flex gap-3">
-                  <div className="w-24 shrink-0">
+                  <div className="w-36 shrink-0">
                     <span className="font-mono text-sm text-primary">{t(`settings.oauth.preset.${p}` as any, p)}</span>
                   </div>
                   <p className="font-body-md text-sm text-on-surface-variant flex-1">

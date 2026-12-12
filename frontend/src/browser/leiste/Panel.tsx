@@ -12,13 +12,14 @@ import { X } from 'lucide-react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 
-import { Kurzinfo, ModalContainerContext } from '@/Singra/UI'
-import { useZurueckSchliesst } from '@/Singra/UI/useZurueckSchliesst'
-import { Spinner } from '@/components/ui/Spinner'
-import { Zustandsflaeche } from '@/Singra/UI/Zustandsflaeche'
+import { Kurzinfo, ModalContainerContext } from '@maunting/ui'
+import { useZurueckSchliesst } from '@maunting/ui'
+import { Spinner } from '@maunting/ui'
+import { Zustandsflaeche } from '@maunting/ui'
+import { ErrorBoundary } from '@/components/ErrorBoundary'
 
 import { useEinstellungenStore } from '../services/einstellungenStore'
-import { istGekoppelt, useSitzung } from '../services/sitzung'
+import { istGekoppelt, useSitzung, verbindeErneut } from '../services/sitzung'
 import { BROWSER_EINTRAEGE, ENTWICKLER_EINTRAG, KOPPELN_EINTRAG, MSM_EINTRAEGE, panelAusPfad, type PanelId } from './module'
 import { useSichtbareModule } from './eintraege'
 
@@ -26,8 +27,10 @@ const Ai = lazy(() => import('@/pages/Ai').then((m) => ({ default: m.Ai })))
 const Messenger = lazy(() => import('@/pages/Messenger').then((m) => ({ default: m.Messenger })))
 const Benutzerprofil = lazy(() => import('@/pages/Benutzerprofil').then((m) => ({ default: m.Benutzerprofil })))
 const Notes = lazy(() => import('@/pages/Notes').then((m) => ({ default: m.Notes })))
+const DocsEmbedded = lazy(() => import('@/docs/DocsEmbedded').then((m) => ({ default: m.DocsEmbedded })))
 const Calendar = lazy(() => import('@/pages/Calendar').then((m) => ({ default: m.Calendar })))
 const VaultView = lazy(() => import('@/desktop/vault/VaultView').then((m) => ({ default: m.VaultView })))
+const Teams = lazy(() => import('@/pages/Teams').then((m) => ({ default: m.Teams })))
 const LesezeichenPanel = lazy(() => import('../panels/Lesezeichen').then((m) => ({ default: m.LesezeichenPanel })))
 const VerlaufPanel = lazy(() => import('../panels/Verlauf').then((m) => ({ default: m.VerlaufPanel })))
 const DownloadsPanel = lazy(() => import('../panels/Downloads').then((m) => ({ default: m.DownloadsPanel })))
@@ -57,7 +60,15 @@ function MitKopplung({ id, children }: { id: PanelId; children: ReactNode }) {
   if (stand === 'pruefen') return <Laedt />
   if (!istGekoppelt(stand)) return <KopplungPanel grund={id} />
   if (stand === 'offline' && !eintrag?.offline) {
-    return <Zustandsflaeche art="offline" titel={t('browser.panel.offlineTitel')} text={t('browser.panel.offlineText')} />
+    return (
+      <Zustandsflaeche
+        art="offline"
+        titel={t('browser.panel.offlineTitel')}
+        text={t('browser.panel.offlineText')}
+        erneutLabel={t('browser.kopplung.erneutVerbinden')}
+        onErneut={() => void verbindeErneut()}
+      />
+    )
   }
   return <>{children}</>
 }
@@ -65,23 +76,27 @@ function MitKopplung({ id, children }: { id: PanelId; children: ReactNode }) {
 function Inhalt({ id, pfad, voll }: { id: PanelId; pfad: string; voll: boolean }) {
   switch (id) {
     case 'ai':
-      return <MitKopplung id={id}><Ai /></MitKopplung>
+      return <MitKopplung id={id}><div className="flex h-full min-h-0 flex-col overflow-hidden bg-surface"><Ai /></div></MitKopplung>
     case 'chat':
       return (
         <MitKopplung id={id}>
           {pfad.startsWith('/user/') ? (
-            <div className="h-full overflow-y-auto"><Benutzerprofil /></div>
+            <div className="h-full overflow-y-auto bg-surface"><Benutzerprofil /></div>
           ) : (
             <div className="flex h-full min-h-0 flex-col overflow-hidden bg-surface"><Messenger /></div>
           )}
         </MitKopplung>
       )
     case 'notizen':
-      return <MitKopplung id={id}><div className="h-full overflow-y-auto px-3 pt-3 pb-8"><Notes /></div></MitKopplung>
+      return <MitKopplung id={id}><div className="flex h-full min-h-0 flex-col overflow-hidden bg-surface"><Notes /></div></MitKopplung>
+    case 'dokumente':
+      return <MitKopplung id={id}><div className="flex h-full min-h-0 flex-col overflow-hidden bg-surface"><DocsEmbedded /></div></MitKopplung>
     case 'kalender':
-      return <MitKopplung id={id}><div className="h-full overflow-y-auto px-3 pt-3 pb-8"><Calendar /></div></MitKopplung>
+      return <MitKopplung id={id}><div className="flex h-full min-h-0 flex-col overflow-hidden bg-surface"><Calendar /></div></MitKopplung>
     case 'tresor':
-      return <MitKopplung id={id}><div className="flex h-full min-h-0 flex-col overflow-hidden"><VaultView /></div></MitKopplung>
+      return <MitKopplung id={id}><div className="flex h-full min-h-0 flex-col overflow-hidden bg-surface"><VaultView /></div></MitKopplung>
+    case 'teams':
+      return <MitKopplung id={id}><div className="flex h-full min-h-0 flex-col overflow-hidden bg-surface"><Teams /></div></MitKopplung>
     case 'lesezeichen':
       return <LesezeichenPanel />
     case 'verlauf':
@@ -128,11 +143,24 @@ function useBreiteZiehen(vorzeichen: 1 | -1) {
   }
 }
 
+const istMsmModul = (id?: PanelId | null): boolean =>
+  id === 'ai' ||
+  id === 'chat' ||
+  id === 'notizen' ||
+  id === 'dokumente' ||
+  id === 'kalender' ||
+  id === 'tresor' ||
+  id === 'teams'
+
 /** Kopf mit Titel und Schließen; darunter der Inhalt. */
-function Kopf({ titel, schliessen }: { titel: string; schliessen: () => void }) {
+function Kopf({ titel, schliessen, msm }: { titel: string; schliessen: () => void; msm?: boolean }) {
   const { t } = useTranslation()
   return (
-    <div className="flex h-10 shrink-0 items-center justify-between px-3 [@media(pointer:coarse)]:h-14">
+    <div
+      className={`msb-panelkopf flex h-10 shrink-0 items-center justify-between px-3 [@media(pointer:coarse)]:h-14 ${
+        msm ? 'border-b border-outline-variant/20 bg-surface/75 backdrop-blur-md' : ''
+      }`}
+    >
       <h2 className="text-title-sm text-on-surface">{titel}</h2>
       <Kurzinfo text={t('browser.panel.schliessen')} seite="ende">
         <button
@@ -154,19 +182,22 @@ function Vollbild({ id, titel, pfad }: { id: PanelId; titel: string; pfad: strin
   const [modalContainer, setModalContainer] = useState<HTMLElement | null>(null)
   useZurueckSchliesst(true, () => navigate('/'))
   const extern = id === 'whatsapp' || id === 'discord' || id === 'telegram' || id === 'instagram'
+  const msm = istMsmModul(id)
   return (
     <aside
       role="dialog"
       aria-modal="true"
       aria-label={titel}
       data-msm-in-panel={extern ? true : undefined}
-      className="fixed inset-0 z-40 flex flex-col bg-surface-container-low pb-[var(--msm-unten-sicher)] pl-[var(--msm-links-sicher)] pr-[var(--msm-rechts-sicher)] pt-[var(--msm-oben-sicher)]"
+      className={`fixed inset-0 z-40 flex flex-col ${msm ? 'bg-surface' : 'bg-surface-container-low'} pb-[var(--msm-unten-sicher)] pl-[var(--msm-links-sicher)] pr-[var(--msm-rechts-sicher)] pt-[var(--msm-oben-sicher)]`}
     >
-      <Kopf titel={titel} schliessen={() => navigate('/')} />
+      <Kopf titel={titel} schliessen={() => navigate('/')} msm={msm} />
       <div ref={setModalContainer} className="msb-bereich relative min-h-0 flex-1 overflow-hidden">
         <ModalContainerContext.Provider value={modalContainer}>
           <Suspense fallback={<Laedt />}>
-            <Inhalt id={id} pfad={pfad} voll />
+            <ErrorBoundary compact>
+              <Inhalt id={id} pfad={pfad} voll />
+            </ErrorBoundary>
           </Suspense>
         </ModalContainerContext.Provider>
       </div>
@@ -190,11 +221,13 @@ export function Panel({ seite }: { seite: 'links' | 'rechts' | 'voll' }) {
   const titel = eintrag ? t(eintrag.name) : ''
   if (seite === 'voll') return <Vollbild id={id} titel={titel} pfad={pathname} />
 
+  const msm = istMsmModul(id)
+
   return (
     <aside
       aria-label={titel}
       style={{ width: `max(${PANEL_MIN}px, min(${breite}px, 100vw - ${PLATZ_FUER_SEITE}px))` }}
-      className="relative flex shrink-0 flex-col bg-surface-container-low"
+      className={`msb-modulpanel msb-modulpanel-${seite} relative flex shrink-0 flex-col bg-surface-container`}
     >
       {/* Ganz im Panel: daneben liegt die Seite, ein Fenster über der Oberfläche. */}
       <div
@@ -209,11 +242,13 @@ export function Panel({ seite }: { seite: 'links' | 'rechts' | 'voll' }) {
       >
         <span aria-hidden="true" className="h-10 w-1 rounded-full bg-outline transition-colors group-hover/griff:bg-primary group-focus-visible/griff:bg-primary group-active/griff:bg-primary" />
       </div>
-      <Kopf titel={titel} schliessen={() => navigate('/')} />
+      <Kopf titel={titel} schliessen={() => navigate('/')} msm={msm} />
       <div ref={setModalContainer} className="msb-bereich relative min-h-0 flex-1 overflow-hidden">
         <ModalContainerContext.Provider value={modalContainer}>
           <Suspense fallback={<Laedt />}>
-            <Inhalt id={id} pfad={pathname} voll={false} />
+            <ErrorBoundary compact>
+              <Inhalt id={id} pfad={pathname} voll={false} />
+            </ErrorBoundary>
           </Suspense>
         </ModalContainerContext.Provider>
       </div>

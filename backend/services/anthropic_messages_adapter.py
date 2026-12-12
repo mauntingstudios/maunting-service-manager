@@ -51,7 +51,9 @@ from typing import Any, AsyncIterator
 import httpx
 
 from services import ai_provider_registry
-from services.ai_provider_service import base_url as provider_base_url
+from services.ai_custom_ssrf import anthropic_messages_target, pinned_http_client_async
+from services.ai_provider_errors import AiProviderConfigurationError
+from services.ai_provider_service import base_url as provider_base_url, effective_spec
 from services.openai_compatible_adapter import (
     MAX_ASSISTANT_CHARS,
     MAX_REASONING_CHARS,
@@ -67,6 +69,8 @@ from services.openai_compatible_adapter import (
     _ganzzahl,
     _iter_sse_lines,
     _kurzfassung,
+    normalize_anthropic_tool_call_ids,
+    retry_after_for_error,
     schluesselkopf,
 )
 
@@ -99,6 +103,18 @@ ANTHROPIC_VERSION = "2023-06-01"
 #: der Anfang eines Zyklus. Wer die eine Zahl aendert, aendert die andere mit —
 #: dafuer steht der Satz hier.
 STANDARD_MAX_TOKENS = 8_192
+
+#: Anthropics serverseitiges Tool-Search-Werkzeug (Nov 2025 / 2026 Advanced Tool Use).
+#: Haelt das `tools`-Array am Anfang des Requests ueber alle Runden stabil
+#: fuer Prompt Caching und laedt seltene Werkzeuge per `defer_loading: True` nach.
+TOOL_SEARCH_TOOL_TYPE = "tool_search_tool_bm25_20251119"
+TOOL_SEARCH_TOOL_NAME = "tool_search_tool_bm25"
+TOOL_SEARCH_BETA_HEADER = "advanced-tool-use-2025-11-20"
+_SERVER_BLOCK_TYPEN = frozenset({
+    "server_tool_use",
+    "tool_search_tool_result",
+    "web_search_tool_result",
+})
 
 #: Anthropics Fehlerarten, uebersetzt in MSMs Marken. Dieselbe Aufgabe wie
 #: `openai_compatible_adapter._error_code` fuer HTTP-Status, nur dass diese API
@@ -195,7 +211,11 @@ def _bildbloecke_aus_inhalt(content: Any) -> list[dict]:
     return bloecke
 
 
-def werkzeuge_uebersetzen(tools: list[dict] | None) -> list[dict] | None:
+def werkzeuge_uebersetzen(
+    tools: list[dict] | None,
+    *,
+    defer_names: frozenset[str] | None = None,
+) -> list[dict] | None:
     """Werkzeugkatalog aus der Chat-Completions-Form in Anthropics Form.
 
     Beide beschreiben dasselbe mit anderen Namen::
@@ -211,25 +231,41 @@ def werkzeuge_uebersetzen(tools: list[dict] | None) -> list[dict] | None:
     ``input_schema`` ist **Pflicht**; ein Werkzeug ohne Parameter bekommt das
     leere Objektschema statt ``None``, sonst weist die API den ganzen Katalog
     ab und mit ihm jede Anfrage der Sitzung.
+
+    Mit ``defer_names`` werden die benannten Werkzeuge per ``"defer_loading": True``
+    zurueckgestellt, und Anthropics BM25-Suchwerkzeug steht einmalig davor.
     """
     if not tools:
         return None
     uebersetzt: list[dict] = []
+    hat_deferred = False
     for eintrag in tools:
         if not isinstance(eintrag, dict):
             continue
         funktion = eintrag.get("function")
         if not isinstance(funktion, dict):
-            uebersetzt.append(eintrag)
+            item = dict(eintrag)
+            name = item.get("name")
+            if defer_names and isinstance(name, str) and name in defer_names:
+                item["defer_loading"] = True
+                hat_deferred = True
+            uebersetzt.append(item)
             continue
         schema = funktion.get("parameters")
-        uebersetzt.append({
-            "name": funktion.get("name"),
+        name = funktion.get("name")
+        item = {
+            "name": name,
             "description": funktion.get("description") or "",
             "input_schema": (
                 schema if isinstance(schema, dict) else {"type": "object", "properties": {}}
             ),
-        })
+        }
+        if defer_names and isinstance(name, str) and name in defer_names:
+            item["defer_loading"] = True
+            hat_deferred = True
+        uebersetzt.append(item)
+    if uebersetzt and hat_deferred:
+        uebersetzt.insert(0, {"type": TOOL_SEARCH_TOOL_TYPE, "name": TOOL_SEARCH_TOOL_NAME})
     return uebersetzt or None
 
 
@@ -318,8 +354,9 @@ def nachrichten_uebersetzen(
     """
     systemtexte: list[str] = []
     ausgabe: list[dict[str, Any]] = []
+    konversation_begonnen = False
 
-    for nachricht in messages:
+    for nachricht in normalize_anthropic_tool_call_ids(messages):
         if not isinstance(nachricht, dict):
             continue
         rolle = nachricht.get("role")
@@ -327,8 +364,18 @@ def nachrichten_uebersetzen(
 
         if rolle == "system":
             if inhalt:
-                systemtexte.append(inhalt)
+                if not konversation_begonnen:
+                    systemtexte.append(inhalt)
+                else:
+                    gerahmt = (
+                        inhalt
+                        if inhalt.startswith("Lage (Auskunft des Panels")
+                        else f"[Panel-Systemauskunft]\n{inhalt}"
+                    )
+                    _anhaengen(ausgabe, "user", [{"type": "text", "text": gerahmt}])
             continue
+
+        konversation_begonnen = True
 
         if rolle == "tool":
             _anhaengen(ausgabe, "user", [{
@@ -466,62 +513,82 @@ async def stream_messages(
     reasoning: bool = False,
     reasoning_effort: str | None = None,
     cache_marke: bool = False,
+    max_tokens: int | None = None,
+    json_schema: dict[str, Any] | None = None,
+    speed: str | None = None,
+    defer_tool_names: frozenset[str] | None = None,
 ) -> AsyncIterator[StreamChunk]:
     """Ein Chatzug ueber ``POST /messages`` — Stuecke wie ueberall sonst.
 
     Dieselbe Signatur wie `openai_compatible_adapter.stream_chat_completion`,
     einschliesslich der Parameter, die dieser Weg nicht auswertet.
 
-    ``cache_marke`` ist einer davon, und das ist eine Entscheidung und kein
-    Versehen: Anthropic kennt Prompt-Caching sehr wohl, verlangt die Marke aber
-    **am Inhaltsblock** (``cache_control`` am letzten stabilen Block). Welcher
-    Block das ist, weiss diese Schicht nicht — das weiss `ai_context_service`.
-    Ein falsch gesetzter Haltepunkt kostet mehr als ein fehlender; dieselbe
-    Ueberlegung steht bei ``cache_marke`` im Schwestermodul.
+    ``cache_marke`` setzt das automatische Top-Level-``cache_control``
+    (``{"type": "ephemeral"}``), sofern der Anbieter ``"cache_control"`` in
+    ``anfrage_erweiterungen`` fuehrt.
 
-    ``reasoning`` und ``reasoning_effort`` werden zu ``thinking`` und
-    ``output_config.effort``. Ohne feststehende Stufe geht **gar nichts**
-    hinaus: bei Azure hat MSM keinen Katalog, aus dem sich die zulaessigen
-    Stufen dieses Deployments ergaeben (`ai_provider_registry.azure_anthropic`),
-    und eine geratene Stufe waere ein 400 statt einer Denktiefe.
+    ``reasoning`` und ``reasoning_effort`` werden zu ``thinking``
+    (``{"type": "adaptive", "display": "summarized"}``) und
+    ``output_config.effort``.
 
-    ``model`` ist der **Deployment-Name** des Betreibers, nicht die Modell-ID
-    von Anthropic. Beides kann gleich lauten, muss aber nicht.
+    ``model`` ist der Modell- oder Deployment-Name beim jeweiligen Anbieter.
     """
     if provider.requires_api_key and not api_key:
         raise AiProviderRequestError("AI_PROVIDER_KEY_MISSING")
 
-    headers = schluesselkopf(
-        ai_provider_registry.anbieter(provider.provider_kind), api_key
-    )
+    spec = effective_spec(provider)
+    headers = schluesselkopf(spec, api_key)
     headers["anthropic-version"] = ANTHROPIC_VERSION
+
+    effektive_max_tokens = (
+        max(1024, min(max_tokens, 64_000))
+        if isinstance(max_tokens, int) and not isinstance(max_tokens, bool) and max_tokens > 0
+        else STANDARD_MAX_TOKENS
+    )
 
     system, verlauf = nachrichten_uebersetzen(messages)
     request_body: dict[str, Any] = {
         "model": model or provider.default_model,
-        "max_tokens": STANDARD_MAX_TOKENS,
+        "max_tokens": effektive_max_tokens,
         "messages": verlauf,
         "stream": True,
     }
     if system:
         request_body["system"] = system
-    uebersetzte_werkzeuge = werkzeuge_uebersetzen(tools)
+    if cache_marke and "cache_control" in spec.anfrage_erweiterungen:
+        request_body["cache_control"] = {"type": "ephemeral"}
+    if speed in ("standard", "fast"):
+        request_body["speed"] = speed
+    effektive_defer_names = (
+        defer_tool_names
+        if (
+            defer_tool_names
+            and "tool_search" in spec.anfrage_erweiterungen
+            and tool_choice != "none"
+            and not isinstance(tool_choice, dict)
+        )
+        else None
+    )
+    uebersetzte_werkzeuge = werkzeuge_uebersetzen(tools, defer_names=effektive_defer_names)
     if uebersetzte_werkzeuge:
         request_body["tools"] = uebersetzte_werkzeuge
         request_body["tool_choice"] = werkzeugwahl_uebersetzen(tool_choice)
-    if reasoning and reasoning_effort:
-        # ``adaptive`` und nicht ``enabled``: die aeltere Form verlangt
-        # ``budget_tokens``, und die aktuellen Modelle lehnen sie ab. Die Tiefe
-        # steht daneben, im Wortschatz von `ai_reasoning.RANGFOLGE`.
-        request_body["thinking"] = {"type": "adaptive"}
-        request_body["output_config"] = {"effort": reasoning_effort}
+        if any(e.get("type") == TOOL_SEARCH_TOOL_TYPE for e in uebersetzte_werkzeuge):
+            headers["anthropic-beta"] = TOOL_SEARCH_BETA_HEADER
 
-    # ``/v1/messages`` und nicht nur ``/messages``: die Adresse des Anbieters
-    # endet bei Anthropic **vor** der Version. Azure zeigt sie im Portal genau
-    # so an (``…/anthropic``), Anthropics eigenes SDK haengt ebenfalls
-    # ``/v1/messages`` an eine ``base_url`` — ein ``/v1`` in der Registry
-    # ergaebe mit beiden zusammen ``…/anthropic/v1/v1/messages``.
-    target = httpx.URL(provider_base_url(provider).rstrip("/") + "/v1/messages")
+    output_config: dict[str, Any] = {}
+    if reasoning and reasoning_effort:
+        request_body["thinking"] = {"type": "adaptive", "display": "summarized"}
+        output_config["effort"] = reasoning_effort
+    elif reasoning and spec.adresse_eintragbar:
+        request_body["thinking"] = {"type": "adaptive", "display": "summarized"}
+    if isinstance(json_schema, dict):
+        output_config["format"] = {"type": "json_schema", "schema": json_schema}
+    if output_config:
+        request_body["output_config"] = output_config
+
+    target_url = anthropic_messages_target(provider_base_url(provider))
+    target = httpx.URL(target_url)
     deadline = time.monotonic() + MAX_STREAM_SECONDS
     frames = 0
     # Aufrufe werden ueber den ``index`` ihres Inhaltsblocks gesammelt: die
@@ -530,6 +597,7 @@ async def stream_messages(
     aufrufe: dict[int, dict[str, str]] = {}
     reihenfolge: list[int] = []
     fertige_aufrufe: set[int] = set()
+    server_block_indizes: set[int] = set()
     abgeschlossen = False
 
     def fertiger_aufruf(index: int) -> ProviderToolCall:
@@ -549,8 +617,15 @@ async def stream_messages(
             id=eintrag["id"], name=eintrag["name"], arguments=argumente
         )
 
+    eff_client: httpx.AsyncClient | None = None
+    owned_client = False
     try:
-        async with client.stream(
+        eff_client, owned_client = (
+            await pinned_http_client_async(client, target_url)
+            if spec.adresse_eintragbar
+            else (client, False)
+        )
+        async with eff_client.stream(
             "POST", target, headers=headers, json=request_body
         ) as response:
             if response.status_code != 200:
@@ -561,7 +636,12 @@ async def stream_messages(
                     model or provider.default_model,
                     response.status_code,
                 )
-                raise AiProviderRequestError(_error_code(response.status_code), detail)
+                marke = _error_code(response.status_code)
+                raise AiProviderRequestError(
+                    marke,
+                    detail,
+                    retry_after_seconds=retry_after_for_error(response, marke),
+                )
 
             # Ab hier ist die Anfrage angekommen und wird abgerechnet, auch
             # wenn der Strom gleich abbricht — gezaehlt wird deshalb hier.
@@ -609,6 +689,21 @@ async def stream_messages(
                     index = rahmen.get("index")
                     if (
                         isinstance(block, dict)
+                        and isinstance(index, int)
+                        and block.get("type") in _SERVER_BLOCK_TYPEN
+                    ):
+                        server_block_indizes.add(index)
+                    elif (
+                        isinstance(block, dict)
+                        and block.get("type") == "thinking"
+                    ):
+                        gedanke = block.get("thinking")
+                        if isinstance(gedanke, str) and gedanke:
+                            usage.reasoning_chars += len(gedanke)
+                            if usage.reasoning_chars <= MAX_REASONING_CHARS:
+                                yield StreamChunk("reasoning", gedanke)
+                    elif (
+                        isinstance(block, dict)
                         and block.get("type") == "tool_use"
                         and isinstance(index, int)
                     ):
@@ -639,12 +734,16 @@ async def stream_messages(
                     elif art == "thinking_delta":
                         gedanke = delta.get("thinking")
                         if not isinstance(gedanke, str) or not gedanke:
+                            gedanke = delta.get("text")
+                        if not isinstance(gedanke, str) or not gedanke:
                             continue
                         usage.reasoning_chars += len(gedanke)
                         if usage.reasoning_chars <= MAX_REASONING_CHARS:
                             yield StreamChunk("reasoning", gedanke)
                     elif art == "input_json_delta":
                         index = rahmen.get("index")
+                        if isinstance(index, int) and index in server_block_indizes:
+                            continue
                         stueck = delta.get("partial_json")
                         if not isinstance(index, int) or not isinstance(stueck, str):
                             continue
@@ -663,6 +762,8 @@ async def stream_messages(
 
                 elif typ == "content_block_stop":
                     index = rahmen.get("index")
+                    if isinstance(index, int) and index in server_block_indizes:
+                        continue
                     if isinstance(index, int) and index in aufrufe and index not in fertige_aufrufe:
                         call = fertiger_aufruf(index)
                         fertige_aufrufe.add(index)
@@ -671,6 +772,29 @@ async def stream_messages(
 
                 elif typ == "message_delta":
                     _usage_aus_delta(usage, rahmen.get("usage"))
+                    delta = rahmen.get("delta")
+                    if isinstance(delta, dict):
+                        stop_reason = delta.get("stop_reason")
+                        if isinstance(stop_reason, str) and stop_reason:
+                            usage.stop_reason = stop_reason
+                            if stop_reason == "refusal":
+                                details = delta.get("stop_details")
+                                detail_text = ""
+                                if isinstance(details, dict):
+                                    kat = details.get("category") or ""
+                                    erk = details.get("explanation") or ""
+                                    detail_text = ": ".join(p for p in (kat, erk) if isinstance(p, str) and p)
+                                logger.warning(
+                                    "AI provider refused response provider_id=%s model=%s",
+                                    provider.id,
+                                    model or provider.default_model,
+                                )
+                                raise AiProviderRequestError(
+                                    "AI_PROVIDER_REFUSAL",
+                                    _kurzfassung(detail_text) if detail_text else None,
+                                )
+                            if stop_reason == "model_context_window_exceeded":
+                                raise AiProviderRequestError("AI_PROVIDER_CONTEXT_EXCEEDED")
 
                 elif typ == "message_stop":
                     abgeschlossen = True
@@ -686,7 +810,7 @@ async def stream_messages(
                 fertige_aufrufe.add(index)
                 usage.tool_calls.append(call)
                 yield StreamChunk("tool_ready", tool_call=call)
-    except AiProviderRequestError:
+    except (AiProviderConfigurationError, AiProviderRequestError):
         raise
     except (httpx.TimeoutException, httpx.NetworkError) as exc:
         logger.warning(
@@ -700,6 +824,9 @@ async def stream_messages(
             provider.id, type(exc).__name__,
         )
         raise AiProviderRequestError("AI_PROVIDER_UNAVAILABLE") from exc
+    finally:
+        if owned_client and eff_client is not None:
+            await eff_client.aclose()
 
 
 def spricht_messages(provider) -> bool:
@@ -710,9 +837,6 @@ def spricht_messages(provider) -> bool:
     diesem Modul.
     """
     try:
-        return (
-            ai_provider_registry.anbieter(provider.provider_kind).protokoll_chat
-            == "anthropic_messages"
-        )
-    except KeyError:
+        return effective_spec(provider).protokoll_chat == "anthropic_messages"
+    except (KeyError, AiProviderConfigurationError):
         return False

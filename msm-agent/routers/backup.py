@@ -27,18 +27,22 @@ class S3ConfigIn(BaseModel):
 
 class BackupCreateIn(BaseModel):
     server_id: str = Field(..., min_length=1, max_length=19, pattern=r"^[1-9]\d*$")
+    server_key: str | None = Field(default=None, min_length=1, max_length=128)
     s3_config: S3ConfigIn
     encryption_key: str = Field(..., min_length=16, description="base64 AES-256 key")
     s3_key: str = Field(..., min_length=1, max_length=512)
     postgres: dict[str, Any] | None = None
+    include_paths: list[str] | None = None
 
 
 class BackupRestoreIn(BaseModel):
     server_id: str = Field(..., min_length=1, max_length=19, pattern=r"^[1-9]\d*$")
+    server_key: str | None = Field(default=None, min_length=1, max_length=128)
     s3_config: S3ConfigIn
     encryption_key: str = Field(..., min_length=16)
     s3_key: str = Field(..., min_length=1, max_length=512)
     postgres: dict[str, Any] | None = None
+    container_name: str | None = Field(default=None, min_length=1, max_length=128)
 
 
 def _s3_dict(cfg: S3ConfigIn) -> dict[str, Any]:
@@ -54,13 +58,15 @@ def _s3_dict(cfg: S3ConfigIn) -> dict[str, Any]:
 @router.post("/create")
 def backup_create(body: BackupCreateIn) -> dict[str, Any]:
     try:
+        target_key = (body.server_key or "").strip() or body.server_id
         with planned_operation(int(body.server_id), "server_backup", lease_seconds=4 * 60 * 60):
             return create_encrypted_s3_backup(
-                body.server_id,
+                target_key,
                 s3=_s3_dict(body.s3_config),
                 encryption_key_b64=body.encryption_key,
                 s3_object_key=body.s3_key,
                 postgres=body.postgres,
+                include_paths=body.include_paths,
             )
     except AgentBackupError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
@@ -69,13 +75,15 @@ def backup_create(body: BackupCreateIn) -> dict[str, Any]:
 @router.post("/restore")
 def backup_restore(body: BackupRestoreIn) -> dict[str, Any]:
     try:
+        target_key = (body.server_key or "").strip() or body.server_id
         with planned_operation(int(body.server_id), "server_restore", lease_seconds=4 * 60 * 60):
             return restore_encrypted_s3_backup(
-                body.server_id,
+                target_key,
                 s3=_s3_dict(body.s3_config),
                 encryption_key_b64=body.encryption_key,
                 s3_object_key=body.s3_key,
                 postgres=body.postgres,
+                container_name=body.container_name,
             )
     except AgentBackupError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc

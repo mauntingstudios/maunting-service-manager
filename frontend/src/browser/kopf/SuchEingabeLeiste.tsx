@@ -7,17 +7,18 @@
  */
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { Search, X } from 'lucide-react'
+import { CreditCard, Search, X } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import { api } from '@/api/client'
-import { useAnkerLage } from '@/Singra/UI/Ankerlage'
+import { useAnkerLage } from '@maunting/ui'
 
 import { useWirksameSuche } from '../services/einstellungenStore'
 import { istAndroid } from '../services/plattform'
 import { suchmaschine } from '../services/searchEngines'
 import { istGekoppelt, useSitzung } from '../services/sitzung'
 import { suchName, SuchwahlKnopf } from '../services/suchwahl'
+import { passtZuWallet, walletOeffnenAnfragen } from '../seite/start/walletEinstieg'
 import { SprachsucheKnopf } from './SprachsucheKnopf'
 
 export interface SuchEingabeLeisteProps {
@@ -33,6 +34,8 @@ export interface SuchEingabeLeisteProps {
   autocomplete?: boolean
   /** Aktuelle Sprache/Region für Autocomplete-Vorschläge. */
   sprache?: string
+  /** Visuelle Variante für atmosphärische Hintergründe. */
+  variante?: 'default' | 'glass'
   className?: string
 }
 
@@ -43,6 +46,7 @@ export function SuchEingabeLeiste({
   kompakt = false,
   autocomplete = false,
   sprache = 'de',
+  variante = 'default',
   className = '',
 }: SuchEingabeLeisteProps) {
   const { t } = useTranslation()
@@ -109,7 +113,9 @@ export function SuchEingabeLeiste({
     }
   }, [text, autocomplete, gekoppelt, offen, sprache])
 
-  const zeigeDropdown = offen && vorschlaege.length > 0
+  // Wer das Wallet meint, bekommt einen Eintrag — auch ohne Servervorschläge.
+  const zeigeWallet = offen && passtZuWallet(text)
+  const zeigeDropdown = offen && (vorschlaege.length > 0 || zeigeWallet)
   const lage = useAnkerLage(zeigeDropdown, huelleRef, listeRef, { abstand: 6, mindestensAnkerbreite: true })
 
   useEffect(() => {
@@ -135,8 +141,14 @@ export function SuchEingabeLeiste({
     onSuchen(bereinigt)
   }
 
+  const shellKlassen =
+    variante === 'glass'
+      ? 'border-outline-variant/55 bg-surface-container-low/75 backdrop-blur-2xl shadow-[inset_0_1px_0_hsl(0_0%_100%/0.08),var(--mui-shadow-float)] hover:border-outline-variant/85 hover:bg-surface-container/85'
+      : 'border-outline-variant/50 bg-surface-container-low/85 backdrop-blur-xl shadow-[inset_0_1px_0_hsl(0_0%_100%/0.06),var(--mui-shadow-float)] hover:border-outline-variant/80 hover:bg-surface-container/90'
+
   return (
     <form
+      role="search"
       className={`w-full ${className}`}
       onSubmit={(e) => {
         e.preventDefault()
@@ -145,16 +157,18 @@ export function SuchEingabeLeiste({
     >
       <div
         ref={huelleRef}
-        className={`relative flex w-full items-start border border-outline-variant/40 bg-surface-container-low shadow-sm transition-all duration-200 focus-within:border-primary/60 focus-within:ring-2 focus-within:ring-primary/20 hover:bg-surface-container overflow-hidden ${
+        data-season-focus=""
+        className={`relative flex w-full items-start border transition-[border-color,background-color,box-shadow] duration-200 focus-within:border-primary/40 focus-within:ring-1 focus-within:ring-primary/10 overflow-hidden ${shellKlassen} ${
           istMehrzeilig ? 'rounded-2xl' : 'rounded-full'
         }`}
       >
         <div
-          className={`absolute left-2.5 z-10 flex items-center ${
-            kompakt ? 'top-1.5 [@media(pointer:coarse)]:top-2' : 'top-2 [@media(pointer:coarse)]:top-2.5'
+          className={`shrink-0 pl-2 pr-2 flex items-center gap-1.5 ${
+            kompakt ? 'mt-1.5 [@media(pointer:coarse)]:mt-2' : 'mt-2 [@media(pointer:coarse)]:mt-2.5'
           }`}
         >
           <SuchwahlKnopf kompakt={kompakt} />
+          <span className="h-3.5 w-px shrink-0 bg-outline-variant/45" aria-hidden="true" />
         </div>
         <textarea
           ref={feldRef}
@@ -165,6 +179,11 @@ export function SuchEingabeLeiste({
             setOffen(true)
           }}
           onKeyDown={(e) => {
+            // Während einer IME-Komposition (z. B. CJK/Umlaut-Picker) gehört Enter
+            // und die Pfeiltaste der Eingabemethode, nicht dem Suchformular.
+            if (e.nativeEvent.isComposing || e.keyCode === 229) {
+              return
+            }
             if (zeigeDropdown && e.key === 'ArrowDown') {
               e.preventDefault()
               setMarkiert((m) => (m + 1) % vorschlaege.length)
@@ -192,34 +211,40 @@ export function SuchEingabeLeiste({
           aria-controls={zeigeDropdown ? listenId : undefined}
           aria-activedescendant={zeigeDropdown && markiert >= 0 ? `${listenId}-${markiert}` : undefined}
           placeholder={t('browser.adresse.platzhalter', { suchmaschine: suchName(suche, t) })}
-          className={`w-full resize-none bg-transparent text-body-sm sm:text-body-md text-on-surface placeholder:text-on-surface-variant outline-none max-h-48 overflow-y-auto leading-6 msm-suchleiste-rollbalken transition-[padding] duration-150 ${
+          className={`min-w-0 flex-1 resize-none bg-transparent text-body-sm sm:text-body-md text-on-surface placeholder:text-on-surface-variant/75 outline-none max-h-48 overflow-y-auto leading-6 msm-suchleiste-rollbalken transition-[padding] duration-150 ${
             kompakt
-              ? 'pl-12 py-2 min-h-[2.5rem] [@media(pointer:coarse)]:min-h-[2.75rem] [@media(pointer:coarse)]:py-2.5'
-              : 'pl-[3.875rem] py-3 min-h-[3rem] [@media(pointer:coarse)]:min-h-[3.25rem] [@media(pointer:coarse)]:py-3.5'
-          } ${text.length > 0 ? 'pr-28 [@media(pointer:coarse)]:pr-36' : 'pr-12 [@media(pointer:coarse)]:pr-14'}`}
+              ? 'py-2 min-h-[2.5rem] [@media(pointer:coarse)]:min-h-[2.75rem] [@media(pointer:coarse)]:py-2.5'
+              : 'py-3 min-h-[3rem] [@media(pointer:coarse)]:min-h-[3.25rem] [@media(pointer:coarse)]:py-3.5'
+          }`}
           autoComplete="off"
+          autoCorrect="off"
+          autoCapitalize="none"
+          enterKeyHint="search"
           spellCheck={false}
           autoFocus={autoFocus ?? (!handy && !kompakt)}
           style={{ fieldSizing: 'content' }}
         />
         <div
-          className={`absolute right-2 z-10 flex items-center gap-1 ${
-            kompakt ? 'top-1 [@media(pointer:coarse)]:top-1.5' : 'top-2 [@media(pointer:coarse)]:top-2.5'
+          className={`shrink-0 pl-1.5 pr-1.5 flex items-center gap-1 ${
+            kompakt ? 'mt-1 [@media(pointer:coarse)]:mt-1.5' : 'mt-2 [@media(pointer:coarse)]:mt-2.5'
           }`}
         >
           {text.length > 0 && (
-            <button
-              type="button"
-              onClick={() => {
-                setText('')
-                setVorschlaege([])
-                feldRef.current?.focus()
-              }}
-              aria-label={t('common.clear')}
-              className="flex h-8 w-8 items-center justify-center rounded-full text-on-surface-variant hover:bg-surface-container-highest hover:text-on-surface transition-colors [@media(pointer:coarse)]:h-10 [@media(pointer:coarse)]:w-10 animate-fade-in"
-            >
-              <X className="h-4 w-4" aria-hidden="true" />
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  setText('')
+                  setVorschlaege([])
+                  feldRef.current?.focus()
+                }}
+                aria-label={t('common.clear')}
+                className="flex h-8 w-8 items-center justify-center rounded-full text-on-surface-variant hover:bg-surface-container-highest hover:text-on-surface transition-colors [@media(pointer:coarse)]:h-10 [@media(pointer:coarse)]:w-10 animate-fade-in"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+              <span className="h-4 w-px bg-outline-variant/40" aria-hidden="true" />
+            </>
           )}
           <SprachsucheKnopf
             groesse={kompakt ? 'sm' : 'md'}
@@ -228,15 +253,14 @@ export function SuchEingabeLeiste({
               feldRef.current?.focus()
             }}
           />
-          {text.length > 0 && (
-            <button
-              type="submit"
-              aria-label={t('browser.start.suchen')}
-              className="flex h-8 w-8 items-center justify-center rounded-full text-primary hover:bg-surface-container-highest transition-colors [@media(pointer:coarse)]:h-10 [@media(pointer:coarse)]:w-10 animate-fade-in"
-            >
-              <Search className="h-4 w-4" aria-hidden="true" />
-            </button>
-          )}
+          <button
+            type="submit"
+            data-season-submit=""
+            aria-label={t('browser.start.suchen')}
+            className="flex h-8 w-8 items-center justify-center rounded-full bg-primary text-on-primary shadow-sm transition-all hover:bg-primary/90 active:scale-95 [@media(pointer:coarse)]:h-10 [@media(pointer:coarse)]:w-10"
+          >
+            <Search className="h-4 w-4" aria-hidden="true" />
+          </button>
         </div>
       </div>
 
@@ -249,9 +273,26 @@ export function SuchEingabeLeiste({
             aria-label={t('browser.adresse.vorschlaege')}
             style={lage}
             data-msm-dropdown-menu=""
-            className="max-h-[calc(100dvh-1rem)] overflow-y-auto rounded-2xl border border-outline-variant bg-surface-container-high shadow-panel animate-fade-in"
+            className="max-h-[calc(100dvh-1rem)] overflow-y-auto rounded-2xl border border-outline-variant/45 bg-surface-container-high/95 p-1.5 shadow-panel backdrop-blur-2xl animate-fade-in"
           >
-            <div className="divide-y divide-outline-variant/25">
+            {zeigeWallet && (
+              <button
+                type="button"
+                onMouseDown={(e) => {
+                  e.preventDefault()
+                  setOffen(false)
+                  void walletOeffnenAnfragen()
+                }}
+                className="mb-1 flex w-full items-center gap-3 rounded-xl border border-outline-variant/25 bg-surface-container/60 px-3.5 py-2.5 text-left text-body-sm text-on-surface transition-colors hover:bg-surface-container-highest/65"
+              >
+                <CreditCard className="h-3.5 w-3.5 shrink-0 text-primary" aria-hidden="true" />
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate font-medium">{t('browser.wallet.oeffnen')}</span>
+                  <span className="block truncate text-label-sm text-on-surface-variant">{t('browser.wallet.untertitel')}</span>
+                </span>
+              </button>
+            )}
+            <div className="space-y-0.5">
               {vorschlaege.map((v, i) => (
                 <button
                   key={v}
@@ -265,10 +306,10 @@ export function SuchEingabeLeiste({
                     absenden(v)
                   }}
                   onMouseEnter={() => setMarkiert(i)}
-                  className={`flex w-full items-center gap-3 px-4 py-2.5 text-left text-body-sm transition-colors ${
+                  className={`flex w-full items-center gap-3 rounded-xl px-3.5 py-2.5 text-left text-body-sm transition-colors ${
                     i === markiert
-                      ? 'bg-surface-container-highest text-primary'
-                      : 'text-on-surface hover:bg-surface-container-highest/60'
+                      ? 'bg-primary/12 text-primary'
+                      : 'text-on-surface hover:bg-surface-container-highest/65'
                   }`}
                 >
                   <Search className="h-3.5 w-3.5 shrink-0 text-primary" aria-hidden="true" />

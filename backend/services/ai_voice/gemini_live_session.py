@@ -154,6 +154,17 @@ def _clean_gemini_schema(schema: Any) -> Any:
     if "items" in schema and isinstance(schema["items"], dict):
         cleaned["items"] = _clean_gemini_schema(schema["items"])
 
+    # 7. Absicherung für Google Gemini Protobuf-Validierung (Verhinderung von Code 1007):
+    # Jedes Schema vom Typ ARRAY MUSS zwingend ein items-Objekt mit deklariertem type besitzen.
+    if cleaned.get("type") == "ARRAY":
+        if "items" not in cleaned or not isinstance(cleaned["items"], dict):
+            cleaned["items"] = {"type": "STRING"}
+        elif "type" not in cleaned["items"]:
+            if "properties" in cleaned["items"]:
+                cleaned["items"]["type"] = "OBJECT"
+            else:
+                cleaned["items"]["type"] = "STRING"
+
     return cleaned
 
 
@@ -455,6 +466,8 @@ class GeminiLiveSitzung:
                         conversation_id=self.v.conversation_id,
                         herkunft=self.herkunft,
                         familie=self.familie,
+                        docs_document_uid=self.v.docs_document_uid,
+                        docs_team_id=self.v.docs_team_id,
                     ),
                     timeout=GEMINI_TOOL_TIMEOUT_SECONDS,
                 )
@@ -511,7 +524,11 @@ class GeminiLiveSitzung:
             )
 
     def _region_nachladen(self, argumente: dict, initial: dict) -> None:
-        task = asyncio.create_task(self._region_nachladen_lassen(argumente, initial))
+        from services.task_runner import sichere_aufgabe
+        task = sichere_aufgabe(
+            self._region_nachladen_lassen(argumente, initial),
+            name="gemini-live-region-nachladen",
+        )
         self._region_tasks.add(task)
         task.add_done_callback(self._region_tasks.discard)
 
@@ -546,6 +563,12 @@ class GeminiLiveSitzung:
 
             self.lage.rahmen_hin += 1
             if "bytes" in nachricht and nachricht["bytes"]:
+                # Google BidiGenerateContent Protokoll:
+                # Vor Erhalt der Setup-Bestätigung (setupComplete) darf KEIN realtimeInput
+                # an Google gesendet werden, da dies den Handshake blockiert / stört.
+                if not self._setup_fertig.is_set():
+                    continue
+
                 raw_pcm = nachricht["bytes"]
                 pcm_16k = downsample_24k_to_16k(raw_pcm)
                 if pcm_16k and self._google_ws is not None:
@@ -818,8 +841,8 @@ class GeminiLiveSitzung:
         url = f"{GEMINI_LIVE_WS_BASE}?key={quote_plus(self.v.api_key)}"
         model_raw = (self.v.model or "").strip()
         if not model_raw or "gemini" not in model_raw.lower():
-            logger.info("Kein gültiges Gemini-Live-Modell angegeben ('%s'), nutze gemini-2.0-flash", model_raw)
-            model_raw = "gemini-2.0-flash"
+            logger.info("Kein gültiges Gemini-Live-Modell angegeben ('%s'), nutze gemini-3.8-live", model_raw)
+            model_raw = "gemini-3.8-live"
         model_name = model_raw if model_raw.startswith("models/") else f"models/{model_raw}"
         # Hier gehoert die Kleinschreibung hin und nicht nur in
         # `_build_setup_payload`: die Werkzeugschleife unten fragt dieselbe
@@ -876,8 +899,12 @@ class GeminiLiveSitzung:
                             await self._panel_senden({
                                 "art": "fehler",
                                 "code": "GEMINI_HANDSHAKE_TIMEOUT",
-                                "detail": f"Keine Antwort von Google für Modell '{model_name}'. Bitte wechsle in den AI-Provider-Einstellungen zu 'gemini-2.0-flash' oder 'gemini-3.8-live'.",
+                                "detail": f"Keine Antwort von Google für Modell '{model_name}'. Bitte prüfe in den AI-Provider-Einstellungen das Live-Modell ('gemini-3.8-live' empfohlen) und deinen Google API-Key.",
                             })
+                        self._beendet = True
+                        if self._google_ws is not None:
+                            with contextlib.suppress(Exception):
+                                await self._google_ws.close()
 
             watchdog_task = asyncio.create_task(_handshake_watchdog())
             client_task = asyncio.create_task(self._client_lesen())

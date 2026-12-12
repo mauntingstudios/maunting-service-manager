@@ -11,12 +11,13 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from database import get_db
-from dependencies import get_current_user
+from dependencies import get_current_user, verify_csrf
 from models.user import User
 from models.user_calendar import UserCalendar
 from models.user_mailbox import UserMailbox
 from services.calendar_service import CalendarService
 from services.mailbox_service import MailboxService
+from services import permission_service
 
 router = APIRouter(prefix="/api/user/integrations", tags=["user_integrations"])
 
@@ -310,11 +311,20 @@ def test_mailbox(
 # ── Calendar Endpunkte ────────────────────────────────────────────────────────
 
 
+def _require_calendar_permission(db: Session, user: User) -> None:
+    if not permission_service.has_global_permission(db, user, "calendar.use"):
+        raise HTTPException(
+            status_code=403,
+            detail="Sie haben keine Berechtigung für das Kalendermodul (calendar.use).",
+        )
+
+
 @router.get("/calendars", response_model=list[CalendarOut])
 def list_calendars(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> list[CalendarOut]:
+    _require_calendar_permission(db, user)
     rows = db.scalars(
         select(UserCalendar).where(UserCalendar.user_id == user.id).order_by(UserCalendar.id.asc())
     ).all()
@@ -339,7 +349,15 @@ def create_calendar(
     payload: CalendarCreate,
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
+    __=Depends(verify_csrf),
 ) -> CalendarOut:
+    _require_calendar_permission(db, user)
+    validated_url = payload.caldav_url
+    if validated_url:
+        try:
+            validated_url = CalendarService.validate_caldav_url(validated_url)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
     if payload.is_default:
         db.query(UserCalendar).filter(UserCalendar.user_id == user.id).update({"is_default": False})
 
@@ -348,7 +366,7 @@ def create_calendar(
         name=payload.name,
         provider_type=payload.provider_type,
         is_default=payload.is_default,
-        caldav_url=payload.caldav_url,
+        caldav_url=validated_url,
         caldav_username=payload.caldav_username,
     )
     db.add(row)
@@ -380,12 +398,21 @@ def update_calendar(
     payload: CalendarUpdate,
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
+    __=Depends(verify_csrf),
 ) -> CalendarOut:
+    _require_calendar_permission(db, user)
     row = db.scalar(
         select(UserCalendar).where(UserCalendar.id == calendar_id, UserCalendar.user_id == user.id)
     )
     if not row:
         raise HTTPException(status_code=404, detail="Kalender nicht gefunden")
+
+    validated_url = payload.caldav_url
+    if validated_url is not None and validated_url.strip():
+        try:
+            validated_url = CalendarService.validate_caldav_url(validated_url)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
 
     if payload.is_default:
         db.query(UserCalendar).filter(UserCalendar.user_id == user.id).update({"is_default": False})
@@ -393,8 +420,8 @@ def update_calendar(
 
     if payload.name is not None:
         row.name = payload.name
-    if payload.caldav_url is not None:
-        row.caldav_url = payload.caldav_url
+    if validated_url is not None:
+        row.caldav_url = validated_url
     if payload.caldav_username is not None:
         row.caldav_username = payload.caldav_username
     if payload.password_or_token:
@@ -421,7 +448,9 @@ def delete_calendar(
     calendar_id: int,
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
+    __=Depends(verify_csrf),
 ) -> Response:
+    _require_calendar_permission(db, user)
     row = db.scalar(
         select(UserCalendar).where(UserCalendar.id == calendar_id, UserCalendar.user_id == user.id)
     )
@@ -438,6 +467,7 @@ def test_calendar(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
+    _require_calendar_permission(db, user)
     row = db.scalar(
         select(UserCalendar).where(UserCalendar.id == calendar_id, UserCalendar.user_id == user.id)
     )

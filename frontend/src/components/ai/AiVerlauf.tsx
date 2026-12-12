@@ -1,7 +1,7 @@
-import { memo, useEffect, useState } from 'react'
-import { AlertTriangle, BookOpen, Bot, BrainCircuit, Calendar, CalendarClock, ChevronDown, ChevronRight, Globe2, Loader2, Mail, Monitor, Sparkles, User, Wrench } from 'lucide-react'
+import { memo, useEffect, useMemo, useState } from 'react'
+import { AlertTriangle, BookOpen, BrainCircuit, Calendar, CalendarClock, Check, ChevronDown, ChevronRight, FileCode2, FolderGit2, GitBranch, Globe2, Loader2, Mail, Monitor, Rocket, Sparkles, Wrench } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import { Kurzinfo } from '@/Singra/UI'
+import { Button, ChatBubbleSurface, ChatMessageMetaRow, Kurzinfo } from '@maunting/ui'
 
 import type {
   AiActionProposal,
@@ -14,6 +14,8 @@ import { AiActionProposalCard } from './AiActionProposalCard'
 import { AiMarkdown } from './AiMarkdown'
 import { AiQuestionCard } from './AiQuestionCard'
 import { AiReasoningBlock } from './AiReasoningBlock'
+import { SaisonLogo } from '@/season/SaisonLogo'
+import { still } from '@/lib/still'
 import type { Entry } from './useAiLauf'
 
 /**
@@ -42,7 +44,17 @@ export function mergeEntries(
   proposals: AiActionProposal[],
 ): Entry[] {
   const merged: Entry[] = [
-    ...messages.map((message) => ({ kind: 'message' as const, id: message.id, message })),
+    ...messages.map((message) => ({
+      kind: 'message' as const,
+      id: message.id,
+      message:
+        message.role === 'user' && !message.deliveryStatus
+          ? {
+              ...message,
+              deliveryStatus: (message.status === 'failed' ? 'failed' : 'read') as AiMessage['deliveryStatus'],
+            }
+          : message,
+    })),
     ...proposals.map((proposal) => ({ kind: 'proposal' as const, id: proposal.id, proposal })),
   ]
   return merged.sort((a, b) => entryTimestamp(a).localeCompare(entryTimestamp(b)))
@@ -161,7 +173,16 @@ export const KEINE_AUFRUFE: AiToolPlanAufruf[] = []
  * Vergleich still wertlos, ohne dass ein Test es merkt.
  */
 export const AiAntwortblase = memo(function AiAntwortblase({
-  message, beantwortet, busy, laufendeWerkzeuge, onAnswer,
+  message,
+  beantwortet,
+  busy,
+  laufendeWerkzeuge,
+  onAnswer,
+  isStarred = false,
+  onOpenMenu,
+  selectionMode = false,
+  isSelected = false,
+  onToggleSelect,
 }: {
   message: AiMessage
   beantwortet: boolean
@@ -178,6 +199,11 @@ export const AiAntwortblase = memo(function AiAntwortblase({
    * kann im Guardian-Fenster also nur aus einem Verlauf von früher stammen.
    */
   onAnswer: ((label: string) => void) | null
+  isStarred?: boolean
+  onOpenMenu?: (message: AiMessage) => void
+  selectionMode?: boolean
+  isSelected?: boolean
+  onToggleSelect?: (message: AiMessage) => void
 }) {
   const { t } = useTranslation()
   const isStreaming = message.status === 'streaming'
@@ -186,89 +212,386 @@ export const AiAntwortblase = memo(function AiAntwortblase({
   const teile = message.sections?.length
     ? gruppiert(message.sections)
     : null
+  const hatWerkzeuge = Boolean(teile?.some((t) => t.art === 'tools'))
+  const bubbleWidthClass = isStreaming || hatWerkzeuge
+    ? 'w-full max-w-[92%] md:max-w-[85%]'
+    : 'w-full sm:w-fit sm:min-w-[22rem] md:min-w-[28rem] max-w-[92%] md:max-w-[85%]'
   return (
-    <article className="flex gap-3">
-      <span className="mt-1 grid h-7 w-7 shrink-0 place-items-center rounded-full bg-primary/10 text-primary">
-        <Bot className="h-3.5 w-3.5" aria-hidden="true" />
-      </span>
-      <div className="min-w-0 flex-1">
-        {/* Nachrichten aus der Zeit vor den Denkabschnitten: dort gibt es die
-            Gedanken nur am Stück, ohne jede Stelle. Dann steht der Kasten wie
-            früher oben — besser als gar nicht, und es ist die einzige
-            Anordnung, die sich für sie nicht raten lässt. Alles Neuere
-            zeichnet unten in `teile` einen Block je Runde. */}
-        {message.reasoning && !teile?.some((teil) => teil.art === 'denken') && (
-          <AiReasoningBlock content={message.reasoning} streaming={false} />
-        )}
-        {teile?.length ? (
-          // Der Zug in seiner tatsächlichen Reihenfolge: Gedanke, Satz,
-          // Werkzeuge, Gedanke, Satz. Genau so ist er entstanden, und genau so
-          // hat der Benutzer ihn live gesehen — nach einem Neuladen soll er
-          // nicht anders aussehen.
-          <div className="space-y-3">
-            {teile.map((teil, stelle) => (
-              teil.art === 'tools' ? (
-                <AiWerkzeuggruppe
-                  key={stelle}
-                  werkzeuge={teil.werkzeuge}
-                  // Während die Antwort entsteht, ist das Aufgeklappte die
-                  // Antwort: der Benutzer sieht, dass gearbeitet wird. Ist sie
-                  // fertig, ist es ein Beleg, den man nachschlagen kann — und
-                  // der den Verlauf nicht zustellen soll.
-                  offenVoreingestellt={isStreaming}
-                />
-              ) : teil.art === 'denken' ? (
-                <AiReasoningBlock
-                  key={stelle}
-                  content={teil.inhalt}
-                  // Nur der letzte Block denkt noch. Alle früheren sind
-                  // abgeschlossen und klappen zu — sonst pulsten drei Kästen
-                  // gleichzeitig und behaupteten dasselbe.
-                  streaming={isStreaming && stelle === teile.length - 1}
-                />
-              ) : (
-                <AiMarkdown key={stelle} content={teil.inhalt} />
-              )
-            ))}
-          </div>
-        ) : message.content ? (
-          <AiMarkdown content={message.content} />
-        ) : !isStreaming && !message.question && !message.reasoning ? (
-          // Eine Rückfrage *ist* die Antwort. Früher stand hier "Keine Antwort
-          // erhalten" unter jeder gestellten Frage, weil die Frage in einer
-          // eigenen Karte lag und der Nachrichtentext leer blieb. Ebenso ist ein
-          // Denkabschnitt eine Ausgabe, unter der kein fälschliches "Keine Antwort" steht.
-          <p className="text-sm text-on-surface-variant">{t('ai.chat.noResponse')}</p>
-        ) : null}
-        {/* Die Wartezeile steht **einmal** und immer als letzte Zeile der
-            Blase — nicht mehr an drei Stellen mit drei Bedingungen. Genau
-            daraus entstanden die zwei Anzeigen übereinander und der leere
-            Denkkasten, der nur behauptete, dass gedacht wird. Der Denkkasten
-            erscheint jetzt allein dann, wenn wirklich Denktext fließt: er ist
-            oben ein `teil`, kein Platzhalter. */}
-        {isStreaming && <AiWartezeile aufrufe={laufendeWerkzeuge} />}
-        {/* Die Rückfrage gehört in dieselbe Blase wie der Text davor — sie ist
-            Teil dieser Antwort und keine neue Nachricht. */}
-        {message.question && onAnswer && (
-          <AiQuestionCard
-            question={message.question}
-            answered={beantwortet}
-            disabled={busy}
-            onAnswer={onAnswer}
+    <article
+      className={`group flex flex-col items-start transition-colors ${
+        selectionMode ? 'cursor-pointer' : ''
+      }`}
+      onClick={selectionMode && onToggleSelect ? () => onToggleSelect(message) : undefined}
+    >
+      {selectionMode && (
+        <div className="mb-1 flex items-center gap-2">
+          <span
+            className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full border transition-colors ${
+              isSelected
+                ? 'border-primary bg-primary text-on-primary'
+                : 'border-outline-variant/60 text-transparent'
+            }`}
+            aria-hidden="true"
+          >
+            <Check className="h-3.5 w-3.5" />
+          </span>
+        </div>
+      )}
+      <div className="flex w-full items-start gap-2.5">
+        <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center">
+          <SaisonLogo
+            art="singra"
+            standardSrc="/singra-logo.png"
+            alt="Singra"
+            className="h-full w-full object-contain drop-shadow-[0_0_8px_rgba(56,189,248,0.35)]"
           />
-        )}
-        {message.created_at && !isStreaming && (
-          <p className="mt-1 text-label-sm text-on-surface-variant/60">
-            {formatMessageTime(message.created_at)}
-          </p>
-        )}
-        {message.status === 'failed' && (
-          <p className="mt-2 text-xs text-status-destructive">{t('ai.chat.failed')}</p>
-        )}
+        </span>
+        <div className="flex min-w-0 flex-1 flex-col items-start">
+          <div
+            className={`${bubbleWidthClass} rounded-2xl transition-colors ${
+              isSelected ? 'ring-2 ring-primary bg-primary/15 p-0.5' : ''
+            }`}
+          >
+            <ChatBubbleSurface isSelf={false} size="wide" className="w-full">
+            {/* Nachrichten aus der Zeit vor den Denkabschnitten: dort gibt es die
+                Gedanken nur am Stück, ohne jede Stelle. Dann steht der Kasten wie
+                früher oben — besser als gar nicht, und es ist die einzige
+                Anordnung, die sich für sie nicht raten lässt. Alles Neuere
+                zeichnet unten in `teile` einen Block je Runde. */}
+            {message.reasoning && !teile?.some((teil) => teil.art === 'denken') && (
+              <AiReasoningBlock content={message.reasoning} streaming={false} />
+            )}
+            {teile?.length ? (
+              // Der Zug in seiner tatsächlichen Reihenfolge: Gedanke, Satz,
+              // Werkzeuge, Gedanke, Satz. Genau so ist er entstanden, und genau so
+              // hat der Benutzer ihn live gesehen — nach einem Neuladen soll er
+              // nicht anders aussehen.
+              <div className="space-y-3">
+                {teile.map((teil, stelle) => (
+                  teil.art === 'tools' ? (
+                    <div key={stelle} className="space-y-2">
+                      <AiWerkzeuggruppe
+                        werkzeuge={teil.werkzeuge}
+                        // Während die Antwort entsteht, ist das Aufgeklappte die
+                        // Antwort: der Benutzer sieht, dass gearbeitet wird. Ist sie
+                        // fertig, ist es ein Beleg, den man nachschlagen kann — und
+                        // der den Verlauf nicht zustellen soll.
+                        offenVoreingestellt={isStreaming}
+                      />
+                      {teil.werkzeuge.map((w, wIdx) => {
+                        const proj = w.project_created || (w.tool_name === 'project_create' && (w.ergebnis as any)?.created ? (w.ergebnis as any) : null)
+                        const fileDiff = w.file_diff || ((w.tool_name === 'project_workspace' || w.tool_name === 'project_file_write') && (w.ergebnis as any)?.diff ? (w.ergebnis as any).diff : null)
+                        const published = w.project_published || (w.tool_name === 'project_workspace' && (w.ergebnis as any)?.published ? (w.ergebnis as any) : null)
+                        if (!proj && !fileDiff && !published) return null
+                        return (
+                          <div key={wIdx} className="space-y-2">
+                            {proj && <AiProjectHandoffCard project={proj} />}
+                            {fileDiff && <AiFileDiffCard diffInfo={fileDiff} />}
+                            {published && <AiProjectPublishedCard publishedInfo={published} />}
+                          </div>
+                        )
+                      })}
+                    </div>
+                  ) : teil.art === 'denken' ? (
+                    <AiReasoningBlock
+                      key={stelle}
+                      content={teil.inhalt}
+                      // Nur der letzte Block denkt noch. Alle früheren sind
+                      // abgeschlossen und klappen zu — sonst pulsten drei Kästen
+                      // gleichzeitig und behaupteten dasselbe.
+                      streaming={isStreaming && stelle === teile.length - 1}
+                    />
+                  ) : (
+                    <AiMarkdown
+                      key={stelle}
+                      content={teil.inhalt}
+                      streaming={isStreaming && stelle === teile.length - 1}
+                    />
+                  )
+                ))}
+              </div>
+            ) : message.content ? (
+              <AiMarkdown content={message.content} streaming={isStreaming} />
+            ) : !isStreaming && !message.question && !message.reasoning ? (
+              <p className="text-sm text-on-surface-variant">{t('ai.chat.noResponse')}</p>
+            ) : null}
+            {isStreaming && <AiWartezeile aufrufe={laufendeWerkzeuge} />}
+            {message.question && onAnswer && (
+              <AiQuestionCard
+                question={message.question}
+                answered={beantwortet}
+                disabled={busy}
+                onAnswer={onAnswer}
+              />
+            )}
+            {message.status === 'failed' && (
+              <p className="mt-2 text-xs text-status-destructive">{t('ai.chat.failed')}</p>
+            )}
+          </ChatBubbleSurface>
+          </div>
+          {!isStreaming && (
+            <div className="flex flex-wrap items-center gap-3">
+              <ChatMessageMetaRow
+                align="end"
+                isStarred={isStarred}
+                starredLabel="Markiert"
+                onOpenMenu={onOpenMenu ? () => onOpenMenu(message) : undefined}
+                menuLabel="Nachrichtenaktionen"
+                timestamp={message.created_at ? formatMessageTime(message.created_at) : null}
+              />
+              {message.routed_model && (
+                <span
+                  className="pointer-events-none select-none text-label-sm text-on-surface-variant/80 opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100"
+                  data-testid="routed-model-hint"
+                >
+                  {t('ai.router.routedVia', {
+                    model: message.routed_model,
+                    tier: t(`ai.router.tiers.${message.routed_tier || 'standard'}.short`, {
+                      defaultValue: message.routed_tier || 'standard',
+                    }),
+                  })}
+                </span>
+              )}
+            </div>
+          )}
+        </div>
       </div>
     </article>
   )
 })
+
+/** Projekt-Handoff-Karte, wenn die KI autonom ein neues Projekt angelegt hat. */
+export function AiProjectHandoffCard({
+  project,
+}: {
+  project: {
+    project_id?: string
+    name: string
+    created?: boolean
+    status?: string
+    repo_url?: string | null
+    sandbox_path?: string | null
+  }
+}) {
+  const { t } = useTranslation()
+  return (
+    <div className="mt-2.5 max-w-md rounded-2xl border border-white/10 bg-surface-container-high/80 p-3.5 shadow-lg backdrop-blur-md transition-colors hover:border-primary/40">
+      <div className="flex items-start gap-3">
+        <div className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-primary/15 text-primary">
+          <FolderGit2 className="h-5 w-5" aria-hidden="true" />
+        </div>
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-2">
+            <h4 className="truncate text-sm font-semibold text-on-surface">
+              {project.name}
+            </h4>
+            <span className="rounded-full bg-status-success/15 px-2 py-0.5 text-label-sm font-medium text-status-success">
+              {t('ai.projects.statusReady', { defaultValue: 'Projekt bereit' })}
+            </span>
+          </div>
+          {project.repo_url && (
+            <p className="mt-0.5 truncate text-xs font-mono text-on-surface-variant">
+              {project.repo_url}
+            </p>
+          )}
+          {project.sandbox_path && !project.repo_url && (
+            <p className="mt-0.5 truncate text-xs font-mono text-on-surface-variant">
+              {project.sandbox_path}
+            </p>
+          )}
+          {project.project_id && (
+            <div className="mt-2.5 flex items-center gap-2">
+              <Button
+                type="button"
+                variant="primary"
+                size="sm"
+                onClick={() => {
+                  window.dispatchEvent(
+                    new CustomEvent('singra-open-project', {
+                      detail: { projectId: project.project_id },
+                    }),
+                  )
+                }}
+                className="h-8 gap-1.5 text-xs font-medium"
+              >
+                <FolderGit2 className="h-3.5 w-3.5" aria-hidden="true" />
+                {t('ai.projects.openProject', { defaultValue: 'Projekt öffnen' })}
+              </Button>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  )
+}
+
+/** Aufklappbare Code-Diff-Karte im Chat, wenn eine Projektdatei erstellt oder bearbeitet wurde. */
+export function AiFileDiffCard({
+  diffInfo,
+}: {
+  diffInfo: {
+    path: string
+    branch?: string
+    added_lines: number
+    removed_lines: number
+    is_new_file?: boolean
+    diff: string
+    project_id?: string | null
+  }
+}) {
+  const [expanded, setExpanded] = useState(false)
+  const diffLines = (diffInfo.diff || '').split('\n').filter((line) => line.length > 0)
+
+  return (
+    <div className="mt-1.5 w-full max-w-2xl overflow-hidden rounded-2xl border border-white/10 bg-surface-container-high/85 shadow-md backdrop-blur-md">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
+        <button
+          type="button"
+          onClick={() => setExpanded((v) => !v)}
+          className="flex min-w-0 flex-1 items-center gap-2 text-left text-xs font-medium text-on-surface hover:text-primary transition-colors cursor-pointer"
+        >
+          {expanded ? (
+            <ChevronDown className="h-3.5 w-3.5 shrink-0 text-on-surface-variant" aria-hidden="true" />
+          ) : (
+            <ChevronRight className="h-3.5 w-3.5 shrink-0 text-on-surface-variant" aria-hidden="true" />
+          )}
+          <FileCode2 className="h-3.5 w-3.5 shrink-0 text-primary" aria-hidden="true" />
+          <span className="truncate font-mono text-xs text-on-surface">{diffInfo.path}</span>
+          {diffInfo.is_new_file && (
+            <span className="rounded-md bg-status-success/15 px-1.5 py-0.5 text-label-sm font-medium text-status-success">
+              Neu
+            </span>
+          )}
+          {diffInfo.branch && (
+            <span className="inline-flex items-center gap-1 rounded-md border border-white/10 bg-white/5 px-1.5 py-0.5 font-mono text-label-sm text-on-surface-variant">
+              <GitBranch className="h-2.5 w-2.5" aria-hidden="true" />
+              {diffInfo.branch}
+            </span>
+          )}
+        </button>
+
+        <div className="flex items-center gap-2 shrink-0">
+          <span className="inline-flex items-center gap-1.5 font-mono text-xs font-semibold">
+            {diffInfo.added_lines > 0 && (
+              <span className="rounded bg-status-success/15 px-1.5 py-0.5 text-status-success">
+                +{diffInfo.added_lines}
+              </span>
+            )}
+            {diffInfo.removed_lines > 0 && (
+              <span className="rounded bg-status-destructive/15 px-1.5 py-0.5 text-status-destructive">
+                -{diffInfo.removed_lines}
+              </span>
+            )}
+            {diffInfo.added_lines === 0 && diffInfo.removed_lines === 0 && (
+              <span className="text-on-surface-variant">Unverändert</span>
+            )}
+          </span>
+          {diffInfo.project_id && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={() => {
+                const targetDetail = {
+                  projectId: diffInfo.project_id,
+                  tab: 'files' as const,
+                  filePath: diffInfo.path,
+                }
+                try {
+                  sessionStorage.setItem(
+                    'singra-open-project-target',
+                    JSON.stringify(targetDetail),
+                  )
+                } catch (err) {
+                  still(err, 'ai.diffCard.openTarget')
+                }
+                window.dispatchEvent(
+                  new CustomEvent('singra-open-project', {
+                    detail: targetDetail,
+                  }),
+                )
+              }}
+              className="h-7 px-2 text-xs"
+            >
+              Datei öffnen
+            </Button>
+          )}
+        </div>
+      </div>
+
+      {expanded && diffLines.length > 0 && (
+        <div className="max-h-72 overflow-auto border-t border-white/10 bg-black/55 p-2.5 font-mono text-xs leading-5">
+          {diffLines.map((line, idx) => {
+            const isHeader = line.startsWith('---') || line.startsWith('+++') || line.startsWith('@@')
+            const isAdd = !isHeader && line.startsWith('+')
+            const isDel = !isHeader && line.startsWith('-')
+            return (
+              <div
+                key={idx}
+                className={`whitespace-pre px-2 py-0.5 rounded-sm ${
+                  isHeader
+                    ? 'text-primary/80 bg-primary/5'
+                    : isAdd
+                      ? 'bg-status-success/15 text-status-success'
+                      : isDel
+                        ? 'bg-status-destructive/15 text-status-destructive'
+                        : 'text-white/75'
+                }`}
+              >
+                {line}
+              </div>
+            )
+          })}
+        </div>
+      )}
+    </div>
+  )
+}
+
+/** Karte im Chat, wenn ein Projekt auf Produktion veröffentlicht wurde. */
+export function AiProjectPublishedCard({
+  publishedInfo,
+}: {
+  publishedInfo: {
+    project_id?: string
+    server_id?: number
+    server_name?: string
+    node_name?: string
+    production_url?: string
+    release_count?: number
+    files_copied?: number
+  }
+}) {
+  return (
+    <div className="mt-2 max-w-md rounded-2xl border border-status-success/30 bg-status-success/10 p-3.5 shadow-lg backdrop-blur-md">
+      <div className="flex items-start gap-3">
+        <div className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-status-success/20 text-status-success">
+          <Rocket className="h-4 w-4" aria-hidden="true" />
+        </div>
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-2">
+            <h4 className="truncate text-sm font-semibold text-on-surface">
+              {publishedInfo.server_name || 'Produktion veröffentlicht'}
+            </h4>
+            <span className="rounded-full bg-status-success/20 px-2 py-0.5 text-label-sm font-medium text-status-success">
+              Live #{publishedInfo.release_count ?? 1}
+            </span>
+          </div>
+          {publishedInfo.node_name && (
+            <p className="mt-0.5 text-xs text-on-surface-variant">
+              Node: {publishedInfo.node_name} · {publishedInfo.files_copied ?? 0} Dateien synchronisiert
+            </p>
+          )}
+          {publishedInfo.production_url && (
+            <p className="mt-1 truncate font-mono text-xs text-primary">
+              {publishedInfo.production_url}
+            </p>
+          )}
+        </div>
+      </div>
+    </div>
+  )
+}
 
 /** Eine einzelne Werkzeugzeile: Symbol, Bezeichnung, ggf. ausklappbarer Fehlschlag. */
 function AiWerkzeugzeile({ tool }: { tool: AiToolUse }) {
@@ -290,6 +613,32 @@ function AiWerkzeugzeile({ tool }: { tool: AiToolUse }) {
       )
     : null
 
+  const workspaceLabel = useMemo(() => {
+    if (tool.tool_name !== 'project_workspace') return null
+    const action = tool.workspace_action
+    const path = tool.workspace_path
+    const actionLabels: Record<string, string> = {
+      list_projects: 'Projekte auflisten',
+      create_project: 'Projekt anlegen',
+      list_files: 'Dateien auflisten',
+      read_file: path ? `Datei lesen (${path})` : 'Datei lesen',
+      write_file: path ? `Datei schreiben (${path})` : 'Datei schreiben',
+      delete_file: path ? `Datei löschen (${path})` : 'Datei löschen',
+      configure_preview: 'Vorschau einrichten',
+      preview_inspect: 'Sichtprüfung im Browser (preview_inspect)',
+      test_project: 'Tests ausführen (test_project)',
+      run_command: 'Befehl ausführen',
+      get_environment: 'Umgebung abrufen',
+      publish_production: 'Auf Produktion schalten',
+      search_components: 'Komponenten suchen',
+      git_status: 'Git-Status prüfen',
+      git_sync: 'Git synchronisieren',
+      git_commit: 'Git-Commit erstellen',
+    }
+    const sub = action ? actionLabels[action] || action : null
+    return sub ? `Projekt: ${sub}` : 'Projekt-Workspace'
+  }, [tool.tool_name, tool.workspace_action, tool.workspace_path])
+
   const failureDetail = tool.error_message || tool.error_code || (tool.failed ? t('ai.chat.toolFailedGeneric', { defaultValue: 'Aufruf fehlgeschlagen oder Dienst nicht verfügbar.' }) : null)
 
   return (
@@ -299,7 +648,9 @@ function AiWerkzeugzeile({ tool }: { tool: AiToolUse }) {
           ? <Sparkles className="h-3.5 w-3.5 shrink-0 text-tertiary" aria-hidden="true" />
           : gruppe === 'memory'
             ? <BrainCircuit className="h-3.5 w-3.5 shrink-0 text-primary" aria-hidden="true" />
-            : gruppe === 'docs'
+            : gruppe === 'projects'
+              ? <FolderGit2 className="h-3.5 w-3.5 shrink-0 text-primary" aria-hidden="true" />
+              : gruppe === 'docs'
               ? <BookOpen className="h-3.5 w-3.5 shrink-0 text-secondary" aria-hidden="true" />
               : gruppe === 'tasks'
                 ? <CalendarClock className="h-3.5 w-3.5 shrink-0 text-secondary" aria-hidden="true" />
@@ -313,7 +664,7 @@ function AiWerkzeugzeile({ tool }: { tool: AiToolUse }) {
                         ? <Monitor className="h-3.5 w-3.5 shrink-0 text-secondary" aria-hidden="true" />
                         : <Wrench className="h-3.5 w-3.5 shrink-0 text-secondary" aria-hidden="true" />}
         <span>
-          {skillLabel ?? (tool.uebergeben
+          {skillLabel ?? workspaceLabel ?? (tool.uebergeben
             ? t('ai.chat.toolHandedOver')
             : t(`ai.tools.${tool.tool_name}`, { defaultValue: tool.tool_name }))}
         </span>
@@ -452,10 +803,16 @@ function AiWartezeile({ aufrufe }: { aufrufe: AiToolPlanAufruf[] }) {
 
   if (namen.length === 0) {
     return (
-      <p className="flex items-center gap-2 text-sm text-on-surface-variant">
-        <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" aria-hidden="true" />
-        {t('ai.chat.thinking')}
-      </p>
+      <div
+        className="space-y-2 py-1"
+        role="status"
+        aria-label={t('ai.chat.thinking')}
+        data-testid="ai-shimmer-wait"
+      >
+        <div className="singra-shimmer-bar w-48 max-w-full" />
+        <div className="singra-shimmer-bar w-64 max-w-full opacity-80" />
+        <div className="singra-shimmer-bar w-36 max-w-full opacity-60" />
+      </div>
     )
   }
   return (
@@ -487,12 +844,10 @@ function AiWartezeile({ aufrufe }: { aufrufe: AiToolPlanAufruf[] }) {
  * genau dort, wo er steht. Wer gerade im Panel sitzt, soll nicht auf die
  * E-Mail warten müssen.
  */
-export function AiVerlauf({ entries, laufendeWerkzeuge, onProposalChange, nurAnsicht = false }: {
+export function AiVerlauf({ entries, laufendeWerkzeuge, onProposalChange }: {
   entries: Entry[]
   laufendeWerkzeuge: AiToolPlanAufruf[]
   onProposalChange: (proposal: AiActionProposal) => void
-  /** Karten ohne Knöpfe — das Worker-Fenster (`AiActionProposalCard`). */
-  nurAnsicht?: boolean
 }) {
   const { t } = useTranslation()
   return (
@@ -513,31 +868,25 @@ export function AiVerlauf({ entries, laufendeWerkzeuge, onProposalChange, nurAns
               key={entry.id}
               proposal={entry.proposal}
               onChange={onProposalChange}
-              nurAnsicht={nurAnsicht}
             />
           )
         }
 
         const { message } = entry
         if (message.role === 'user') {
-          // Im Guardian-Fenster ist die „Benutzernachricht" der Auftragstext,
-          // den das Panel geschrieben hat — kein Mensch. Sie steht trotzdem
-          // wie eine: sie ist der Anlass, aus dem alles Folgende entstand.
           return (
-            <article key={entry.id} className="flex justify-end gap-3">
-              <div className="flex max-w-[85%] flex-col items-end rounded-2xl rounded-br-md border border-primary/25 bg-primary/10 px-4 py-2.5">
-                <p className="w-full whitespace-pre-wrap break-words text-sm leading-6 text-on-surface">
+            <article key={entry.id} className="group flex flex-col items-end">
+              <ChatBubbleSurface isSelf>
+                <p className="w-full whitespace-pre-wrap break-words text-sm leading-6">
                   {message.content}
                 </p>
-                {message.created_at && (
-                  <span className="mt-1 text-label-sm text-on-surface-variant/70">
-                    {formatMessageTime(message.created_at)}
-                  </span>
-                )}
-              </div>
-              <span className="mt-1 grid h-7 w-7 shrink-0 place-items-center rounded-full bg-surface-container-high text-on-surface-variant">
-                <User className="h-3.5 w-3.5" aria-hidden="true" />
-              </span>
+              </ChatBubbleSurface>
+              {message.created_at && (
+                <ChatMessageMetaRow
+                  align="end"
+                  timestamp={formatMessageTime(message.created_at)}
+                />
+              )}
             </article>
           )
         }

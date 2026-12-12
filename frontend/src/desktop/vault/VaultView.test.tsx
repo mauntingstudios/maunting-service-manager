@@ -8,14 +8,21 @@
 
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { Profiler } from 'react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { zurueckStapelLeeren } from '@maunting/ui'
 
 import i18n from '@/i18n'
+import * as transport from '@/desktop/transport'
 import { VaultView, restTageImPapierkorb } from './VaultView'
+import { extractMedienIdAusUri, useTresorOeffnenAnfrage } from './tresorOeffnenAnfrage'
+import { useKameraSicherung } from './kameraSicherung'
+import { kameraJetzt, kameraStand, medienAufnahmeVorschau } from '../tauri'
 import { useConfirmStore } from '@/stores/confirmStore'
 import { useToastStore } from '@/stores/toastStore'
 import { quelleVon } from './TresorGalerie'
 import { useVaultStore } from './vaultStore'
+import { useTeamVaultStore } from './teamVaultStore'
 import { type VaultItem } from './vaultEintrag'
 import { usePromptStore } from '@/stores/promptStore'
 
@@ -29,16 +36,22 @@ vi.mock('../tauri', () => ({
   biometrieSpeicherFragtSelbst: vi.fn().mockResolvedValue(false),
   verifiziereBiometrie: vi.fn().mockResolvedValue(false),
   setzeTresorSchutz: vi.fn().mockResolvedValue(undefined),
+  kameraStand: vi.fn().mockResolvedValue(null),
+  medienAufnahmeVorschau: vi.fn().mockResolvedValue(null),
+  kameraJetzt: vi.fn().mockResolvedValue(undefined),
 }))
 
 vi.mock('./tresorBlobApi', () => ({
   speicherAbfragen: vi.fn().mockResolvedValue({ belegt: 1024 * 1024, quote: 10 * 1024 * 1024 * 1024, in_loeschung: 0 }),
   bucketMelderSetzen: vi.fn(),
   zurueckgesetztFrage: vi.fn(),
+  blobBasisSetzen: vi.fn(),
 }))
 
-vi.mock('./tresorMiniaturen', () => ({
+vi.mock('./tresorMiniaturen', async (original) => ({
+  ...(await original<typeof import('./tresorMiniaturen')>()),
   useMiniatur: () => null,
+  useMiniaturStatus: () => ({ url: null, status: 'leer' as const, erneut: vi.fn() }),
   miniaturenVorladen: vi.fn(async () => undefined),
 }))
 
@@ -75,9 +88,11 @@ describe('VaultView: Archiv und Papierkorb', () => {
     useVaultStore.setState({
       isInitialized: true,
       isUnlocked: true,
+      isDeviceAuthorized: true,
       hasHint: true,
       searchQuery: '',
       syncWithServer: vi.fn(async () => undefined),
+      fetchVaultSalt: vi.fn(async () => null),
       checkHintStatus: vi.fn(async () => true),
       trashItem,
       restoreItem,
@@ -96,13 +111,22 @@ describe('VaultView: Archiv und Papierkorb', () => {
   })
 
   const reiter = (schluessel: string) => screen.getByRole('tab', { name: new RegExp(i18n.t(schluessel)) })
-
-  it('zeigt im Tresor nur, was weder archiviert noch gelöscht ist, und nichts Unbekanntes', () => {
+  const mitTresor = () => {
     render(<VaultView />)
+    fireEvent.click(reiter('mss.vault.ansicht.tresor'))
+  }
+
+  it('zeigt im Tresor nur, was weder archiviert noch gelöscht ist, und trennt Dateien von Passwörtern', () => {
+    mitTresor()
     expect(screen.getByText('Bank')).toBeInTheDocument()
+    // „Alle“ mischt keine Dateien/Fotos in die Passwortliste; „Dateien“ zeigt sie gezielt an.
+    expect(screen.queryByText('urlaub.jpg')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('mss.vault.dashboard.filterDateien') }))
+    expect(screen.getByText('urlaub.jpg')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('mss.vault.dashboard.filterPasswoerter') }))
+    expect(screen.queryByText('urlaub.jpg')).not.toBeInTheDocument()
     expect(screen.queryByText('Altes Forum')).not.toBeInTheDocument()
     expect(screen.queryByText('Weg damit')).not.toBeInTheDocument()
-    expect(screen.queryByText('urlaub.jpg')).not.toBeInTheDocument()
   })
 
   it('zeichnet bei bloßer Aktivität nicht neu', () => {
@@ -153,7 +177,7 @@ describe('VaultView: Archiv und Papierkorb', () => {
   })
 
   it('legt aus dem Bearbeiten-Dialog in den Papierkorb, ohne endgültig zu löschen', async () => {
-    render(<VaultView />)
+    mitTresor()
     const zeile = screen.getByText('Bank').closest('div.group') as HTMLElement
     const knoepfe = within(zeile).getAllByRole('button')
     fireEvent.click(knoepfe[knoepfe.length - 1])
@@ -165,7 +189,7 @@ describe('VaultView: Archiv und Papierkorb', () => {
 
   it('schließt den Bearbeiten-Dialog mit der Zurück-Taste', async () => {
     await vi.waitFor(() => expect(window.history.state?.msmTiefe ?? 0).toBe(0))
-    render(<VaultView />)
+    mitTresor()
     const zeile = screen.getByText('Bank').closest('div.group') as HTMLElement
     const knoepfe = within(zeile).getAllByRole('button')
     fireEvent.click(knoepfe[knoepfe.length - 1])
@@ -177,7 +201,7 @@ describe('VaultView: Archiv und Papierkorb', () => {
 
   it('nimmt das Verschieben in den Papierkorb am Toast zurück', async () => {
     useToastStore.setState({ toasts: [] })
-    render(<VaultView />)
+    mitTresor()
     fireEvent.click(screen.getByRole('button', { name: i18n.t('mss.vault.eintragBearbeiten', { name: 'Bank' }) }))
     fireEvent.click(screen.getByRole('button', { name: new RegExp(i18n.t('mss.vault.inPapierkorb')) }))
     await vi.waitFor(() => expect(trashItem).toHaveBeenCalledWith('a'))
@@ -189,7 +213,7 @@ describe('VaultView: Archiv und Papierkorb', () => {
   })
 
   it('fragt vor dem Schließen, wenn im Dialog schon getippt wurde, und behält die Eingabe', async () => {
-    render(<VaultView />)
+    mitTresor()
     fireEvent.click(screen.getByRole('button', { name: i18n.t('mss.vault.eintragBearbeiten', { name: 'Bank' }) }))
     const dienst = screen.getByLabelText(i18n.t('mss.vault.dienstBezeichnung'))
     fireEvent.change(dienst, { target: { value: 'Bank neu' } })
@@ -210,7 +234,7 @@ describe('VaultView: Archiv und Papierkorb', () => {
 
   it('Tippen im Benutzernamen lässt den Fokus dort', () => {
     // Bis 02.10.2026 sprang der Fokus bei jedem Buchstaben auf „Dienst“.
-    render(<VaultView />)
+    mitTresor()
     const knopf = screen.getByRole('button', { name: i18n.t('mss.vault.eintragBearbeiten', { name: 'Bank' }) })
     knopf.focus()
     fireEvent.click(knopf)
@@ -265,9 +289,11 @@ describe('VaultView: Dateien', () => {
     useVaultStore.setState({
       isInitialized: true,
       isUnlocked: true,
+      isDeviceAuthorized: true,
       hasHint: true,
       searchQuery: '',
       syncWithServer: vi.fn(async () => undefined),
+      fetchVaultSalt: vi.fn(async () => null),
       checkHintStatus: vi.fn(async () => true),
       ordnerAnlegen,
       items: [
@@ -353,10 +379,12 @@ describe('VaultView: Fotos', () => {
       albumAendern,
       isInitialized: true,
       isUnlocked: true,
+      isDeviceAuthorized: true,
       hasHint: true,
       searchQuery: '',
       userKey: {} as CryptoKey,
       syncWithServer: vi.fn(async () => undefined),
+      fetchVaultSalt: vi.fn(async () => null),
       checkHintStatus: vi.fn(async () => true),
       items: [
         eintrag('a', 'Bank'),
@@ -377,7 +405,7 @@ describe('VaultView: Fotos', () => {
 
   it('zeigt Bilder und Videos nach Monaten, ohne Papierkorb, PDFs und Passwörter', () => {
     render(<VaultView />)
-    fireEvent.click(reiter('mss.vault.ansicht.fotos'))
+    fireEvent.click(screen.getByRole('tab', { name: new RegExp(i18n.t('mss.vault.ansicht.fotos')) }))
 
     const juli = screen.getByRole('region', { name: 'Juli 2026' })
     const juni = screen.getByRole('region', { name: 'Juni 2026' })
@@ -394,13 +422,13 @@ describe('VaultView: Fotos', () => {
 
   it('filtert nach Videos, Quelle und Suchwort', () => {
     render(<VaultView />)
-    fireEvent.click(reiter('mss.vault.ansicht.fotos'))
+    fireEvent.click(screen.getByRole('tab', { name: new RegExp(i18n.t('mss.vault.ansicht.fotos')) }))
 
     fireEvent.click(reiter('mss.vault.fotos.videos'))
     expect(kachel('wellen.mp4')).not.toBeNull()
     expect(kachel('strand.jpg')).toBeNull()
 
-    fireEvent.click(reiter('mss.vault.alle'))
+    fireEvent.click(reiter('common.all'))
     fireEvent.click(screen.getByRole('button', { name: i18n.t('mss.vault.fotos.quelle.titel') }))
     fireEvent.click(screen.getByRole('option', { name: /Screenshots/ }))
     expect(kachel('Screenshot_20260712.png')).not.toBeNull()
@@ -420,7 +448,7 @@ describe('VaultView: Fotos', () => {
 
   it('zeigt ähnliche Fotos in Gruppen', async () => {
     render(<VaultView />)
-    fireEvent.click(reiter('mss.vault.ansicht.fotos'))
+    fireEvent.click(screen.getByRole('tab', { name: new RegExp(i18n.t('mss.vault.ansicht.fotos')) }))
     fireEvent.click(reiter('mss.vault.fotos.aehnlich'))
     const gruppe = await screen.findByRole('region', { name: i18n.t('mss.vault.fotos.aehnlicheGruppe', { count: 2 }) })
     expect(within(gruppe).getAllByRole('button').map((b) => b.getAttribute('aria-label'))).toEqual([
@@ -432,7 +460,7 @@ describe('VaultView: Fotos', () => {
 
   it('öffnet die Lichtbox mit der Vorschau, blättert und lädt das Video erst auf Wunsch', async () => {
     render(<VaultView />)
-    fireEvent.click(reiter('mss.vault.ansicht.fotos'))
+    fireEvent.click(screen.getByRole('tab', { name: new RegExp(i18n.t('mss.vault.ansicht.fotos')) }))
     fireEvent.click(kachel('strand.jpg')!)
 
     const box = screen.getByRole('dialog', { name: 'strand.jpg' })
@@ -457,7 +485,7 @@ describe('VaultView: Fotos', () => {
 
   it('wählt aus und legt daraus ein neues Album an', async () => {
     render(<VaultView />)
-    fireEvent.click(reiter('mss.vault.ansicht.fotos'))
+    fireEvent.click(screen.getByRole('tab', { name: new RegExp(i18n.t('mss.vault.ansicht.fotos')) }))
     fireEvent.click(screen.getByRole('button', { name: new RegExp(i18n.t('mss.vault.dateien.auswaehlen')) }))
     fireEvent.click(kachel('strand.jpg')!)
     fireEvent.click(kachel('wellen.mp4')!)
@@ -473,12 +501,15 @@ describe('VaultView: Fotos', () => {
   })
 
   it('beendet die Auswahl mit der Zurück-Taste', async () => {
-    await vi.waitFor(() => expect(window.history.state?.msmTiefe ?? 0).toBe(0))
+    await new Promise((resolve) => setTimeout(resolve, 25))
+    zurueckStapelLeeren()
+    window.history.replaceState({}, '')
     render(<VaultView />)
-    fireEvent.click(reiter('mss.vault.ansicht.fotos'))
+    fireEvent.click(screen.getByRole('tab', { name: new RegExp(i18n.t('mss.vault.ansicht.fotos')) }))
     fireEvent.click(screen.getByRole('button', { name: new RegExp(i18n.t('mss.vault.dateien.auswaehlen')) }))
     fireEvent.click(kachel('strand.jpg')!)
     expect(kachel('strand.jpg')).toHaveAttribute('aria-pressed', 'true')
+
     await vi.waitFor(() => expect(window.history.state?.msmTiefe).toBe(1))
     act(() => window.history.back())
     await vi.waitFor(() => expect(kachel('strand.jpg')).not.toHaveAttribute('aria-pressed', 'true'))
@@ -486,7 +517,7 @@ describe('VaultView: Fotos', () => {
 
   it('zeigt im Album nur, was noch da ist, und nimmt Ausgewähltes heraus', async () => {
     render(<VaultView />)
-    fireEvent.click(reiter('mss.vault.ansicht.fotos'))
+    fireEvent.click(screen.getByRole('tab', { name: new RegExp(i18n.t('mss.vault.ansicht.fotos')) }))
     fireEvent.click(reiter('mss.vault.fotos.alben'))
     fireEvent.click(screen.getByRole('button', { name: /Sommer/ }))
     expect(screen.getByRole('heading', { name: 'Sommer' })).toBeInTheDocument()
@@ -517,5 +548,321 @@ describe('Tresor-Galerie: Quellen', () => {
     expect(quelleVon(bild('urlaub.jpg'))).toEqual({ art: 'sonstige' })
     // Ein Video mit „Screenshot“ im Namen ist eine Bildschirmaufnahme, kein Screenshot.
     expect(quelleVon(bild('Screenshot-Aufnahme.mp4', undefined, 'video/mp4')).art).not.toBe('screenshot')
+  })
+})
+
+describe('VaultView: Gesperrter Zustand & Maunting Card', () => {
+  it('zeigt die Maunting Card im gesperrten Zustand', () => {
+    useVaultStore.setState({
+      isInitialized: true,
+      isUnlocked: false,
+      isDeviceAuthorized: true,
+      hasHint: false,
+    })
+
+    render(<VaultView />)
+    expect(screen.getByRole('heading', { name: i18n.t('mss.vault.titelManager') })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: new RegExp(i18n.t('mss.vault.entsperren')) })).toBeInTheDocument()
+  })
+
+  it('zeigt Autorisierungs-Aufforderung wenn Gerät nicht autorisiert ist', () => {
+    useVaultStore.setState({
+      isInitialized: true,
+      isUnlocked: false,
+      isDeviceAuthorized: false,
+      hasHint: false,
+    })
+
+    render(<VaultView />)
+    expect(screen.getByText(/Dieses Gerät ist noch nicht für deine Maunting Card freigeschaltet/i)).toBeInTheDocument()
+    expect(screen.getAllByRole('button', { name: /Gerät autorisieren/i }).length).toBeGreaterThanOrEqual(1)
+  })
+})
+
+describe('VaultView: Direktes Öffnen & Kamera-Vorschau', () => {
+  const dateiKopf = (id: string, typ: string, extra?: Partial<VaultItem['datei']>) =>
+    ({
+      id: `b-${id}`,
+      schluessel: 'AA==',
+      iv: 'AA==',
+      hash: `h-${id}`,
+      echt: 120,
+      laenge: 140,
+      typ,
+      teilbar: typ.startsWith('image/') || typ.startsWith('video/'),
+      erstellt: 1_700_000_000_000,
+      original: { id: `b-${id}`, schluessel: 'AA==', iv: 'AA==', hash: `h-${id}`, echt: 120, laenge: 140 },
+      vorschau: { id: `v-${id}`, schluessel: 'AA==', iv: 'AA==', hash: `hv-${id}`, echt: 80, laenge: 100 },
+      ...extra,
+    }) as VaultItem['datei']
+
+  beforeEach(async () => {
+    await i18n.changeLanguage('de')
+    zurueckStapelLeeren()
+    window.history.replaceState(null, '')
+    useTresorOeffnenAnfrage.setState({ anfrage: null })
+    useKameraSicherung.setState({ stand: null })
+    vi.mocked(kameraStand).mockReset()
+    vi.mocked(kameraStand).mockResolvedValue(null)
+    vi.mocked(medienAufnahmeVorschau).mockReset()
+    vi.mocked(medienAufnahmeVorschau).mockResolvedValue(null)
+    vi.mocked(kameraJetzt).mockReset()
+    vi.mocked(kameraJetzt).mockResolvedValue(undefined)
+    useVaultStore.setState({
+      isInitialized: true,
+      isUnlocked: true,
+      isDeviceAuthorized: true,
+      hasHint: true,
+      searchQuery: '',
+      userKey: 'k' as never,
+      syncWithServer: vi.fn(async () => undefined),
+      fetchVaultSalt: vi.fn(async () => null),
+      checkHintStatus: vi.fn(async () => true),
+      items: [
+        eintrag('foto-1', 'strand.jpg', {
+          category: 'datei',
+          username: '',
+          password: '',
+          updatedAt: 300,
+          datei: dateiKopf('foto-1', 'image/jpeg', { quelle: { medienId: 42 } }),
+        }),
+        eintrag('txt-1', 'notiz.txt', {
+          category: 'datei',
+          username: '',
+          password: '',
+          updatedAt: 200,
+          datei: dateiKopf('txt-1', 'text/plain'),
+        }),
+        eintrag('ordner-1', 'Steuern', {
+          category: 'ordner',
+          username: '',
+          password: '',
+          updatedAt: 100,
+        }),
+      ],
+    })
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+    delete (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__
+  })
+
+  it('extrahiert Medien-IDs ausschließlich aus MediaStore-URIs', () => {
+    expect(extractMedienIdAusUri('content://media/external/images/media/42')).toBe(42)
+    expect(extractMedienIdAusUri('content://media/picker/0/com.android.providers.media.photopicker/media/991')).toBe(991)
+    expect(extractMedienIdAusUri('file:///storage/emulated/0/Pictures/test.jpg')).toBeNull()
+    expect(extractMedienIdAusUri(null)).toBeNull()
+  })
+
+  it('öffnet ein Foto aus der Übersicht direkt im Fotomodus und zeigt beim Schließen die Galeriefilter', async () => {
+    render(<VaultView />)
+    const knopf = screen.getByRole('button', { name: /strand\.jpg/ })
+    fireEvent.click(knopf)
+
+    expect(screen.getByRole('tab', { name: new RegExp(i18n.t('mss.vault.ansicht.fotos')) })).toHaveAttribute('aria-selected', 'true')
+    const dialog = await screen.findByRole('dialog', { name: 'strand.jpg' })
+    expect(within(dialog).getByText('strand.jpg')).toBeInTheDocument()
+
+    fireEvent.click(within(dialog).getByRole('button', { name: i18n.t('common.close') }))
+    await vi.waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(screen.getByRole('tab', { name: new RegExp(i18n.t('mss.vault.fotos.videos')) })).toBeInTheDocument()
+  })
+
+  it('öffnet eine Textdatei aus der Übersicht direkt in der Leseansicht ohne Herunterladen', async () => {
+    render(<VaultView />)
+    fireEvent.click(screen.getByRole('button', { name: /notiz\.txt/ }))
+
+    expect(screen.getByRole('tab', { name: new RegExp(i18n.t('mss.vault.ansicht.dateien')) })).toHaveAttribute('aria-selected', 'true')
+    expect(await screen.findByTestId('tresor-leseansicht', {}, { timeout: 4000 })).toBeInTheDocument()
+  })
+
+  it('öffnet einen Eintrag auch direkt aus der Tresor-Listenansicht', async () => {
+    render(<VaultView />)
+    fireEvent.click(screen.getByRole('tab', { name: new RegExp(i18n.t('mss.vault.ansicht.tresor')) }))
+    expect(screen.queryByRole('button', { name: /strand\.jpg/ })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('mss.vault.dashboard.filterDateien') }))
+    fireEvent.click(screen.getByRole('button', { name: /notiz\.txt/ }))
+
+    expect(screen.getByRole('tab', { name: new RegExp(i18n.t('mss.vault.ansicht.dateien')) })).toHaveAttribute('aria-selected', 'true')
+    expect(await screen.findByTestId('tresor-leseansicht', {}, { timeout: 4000 })).toBeInTheDocument()
+  })
+
+  it('behält Kamera-Vorschau bei gesperrtem Tresor, zeigt lokale Vorschau bei noch nicht synchronisiertem Foto und wechselt nahtlos nach Upload', async () => {
+    ;(window as { __TAURI_INTERNALS__?: object }).__TAURI_INTERNALS__ = {}
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (Linux; Android 14)')
+    const sicherungStand = { eingerichtet: true, aktiv: true, laeuft: true, ausstehend: 1, gesamt: 1, fehler: 0, warten: null }
+    vi.mocked(kameraStand).mockResolvedValue(sicherungStand)
+    vi.mocked(medienAufnahmeVorschau).mockResolvedValue({
+      medienId: 777,
+      name: 'IMG_20261114_190000.jpg',
+      typ: 'image/jpeg',
+      vorschauDataUrl: 'data:image/webp;base64,AAAA',
+    })
+    useKameraSicherung.setState({ stand: sicherungStand })
+
+    // Start gesperrt mit eingehender Kamera-Anfrage
+    useVaultStore.setState({ isUnlocked: false })
+    useTresorOeffnenAnfrage.getState().anfordern({
+      ansicht: 'fotos',
+      aufnahmeUri: 'content://media/external/images/media/777',
+      vonKamera: true,
+    })
+
+    render(<VaultView />)
+    expect(screen.getByRole('button', { name: new RegExp(i18n.t('mss.vault.entsperren')) })).toBeInTheDocument()
+
+    // Entsperren -> muss automatisch direkt in den Fotomodus + lokale Kamera-Vorschau springen
+    act(() => {
+      useVaultStore.setState({ isUnlocked: true })
+    })
+
+    await vi.waitFor(() => expect(screen.getByRole('tab', { name: new RegExp(i18n.t('mss.vault.ansicht.fotos')) })).toHaveAttribute('aria-selected', 'true'))
+    const vorschau = await screen.findByRole('img', { name: 'IMG_20261114_190000.jpg' })
+    expect(vorschau).toHaveAttribute('src', 'data:image/webp;base64,AAAA')
+    expect(within(screen.getByRole('dialog')).getByRole('status')).toHaveTextContent(i18n.t('mss.vault.fotos.wirdGesichert'))
+    expect(kameraJetzt).toHaveBeenCalled()
+
+    // Sobald das hochgeladene Foto im Vault-Store ankommt, nahtloser Wechsel auf das echte VaultItem
+    act(() => {
+      useVaultStore.setState((s) => ({
+        items: [
+          eintrag('foto-777', 'IMG_20261114_190000.jpg', {
+            category: 'datei',
+            username: '',
+            password: '',
+            updatedAt: 500,
+            datei: dateiKopf('foto-777', 'image/jpeg', { quelle: { medienId: 777 } }),
+          }),
+          ...s.items,
+        ],
+      }))
+    })
+
+    await vi.waitFor(() => expect(within(screen.getByRole('dialog')).queryByText(i18n.t('mss.vault.fotos.wirdGesichert'))).toBeNull())
+    expect(await screen.findByRole('dialog', { name: 'IMG_20261114_190000.jpg' })).toBeInTheDocument()
+  })
+
+  it('blendet die mobile Kopfzeile beim Runterscrollen aus und schaltet die Suche um', () => {
+    useVaultStore.setState({ items: [eintrag('p1', 'Alpha')] })
+    const { container } = render(<VaultView />)
+    const kopf = container.querySelector('[data-vault-header-versteckt]') as HTMLElement
+    expect(kopf).toHaveAttribute('data-vault-header-versteckt', 'false')
+
+    const scroller = kopf.parentElement?.querySelector('.overflow-y-auto') as HTMLElement
+    Object.defineProperty(scroller, 'scrollTop', { value: 120, configurable: true, writable: true })
+    fireEvent.scroll(scroller)
+    expect(kopf).toHaveAttribute('data-vault-header-versteckt', 'true')
+
+    Object.defineProperty(scroller, 'scrollTop', { value: 70, configurable: true, writable: true })
+    fireEvent.scroll(scroller)
+    expect(kopf).toHaveAttribute('data-vault-header-versteckt', 'false')
+
+    fireEvent.click(screen.getByRole('tab', { name: new RegExp(i18n.t('mss.vault.ansicht.fotos')) }))
+    const suchKnopf = screen.getByRole('button', { name: i18n.t('mss.vault.dashboard.sucheOeffnen') })
+    expect(suchKnopf).toHaveAttribute('aria-expanded', 'false')
+    fireEvent.click(suchKnopf)
+    expect(screen.getByRole('button', { name: i18n.t('mss.vault.dashboard.sucheSchliessen') })).toHaveAttribute('aria-expanded', 'true')
+  })
+
+  it('stellt beim Klick auf Erneut-versuchen zuerst die native Sitzung über sitzungNeuVerbinden wieder her', async () => {
+    ;(window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {}
+    const syncSpy = vi.fn(async () => undefined)
+    const reconnectSpy = vi.spyOn(transport, 'sitzungNeuVerbinden').mockResolvedValue(true)
+    useVaultStore.setState({
+      syncStatus: 'offline',
+      syncWithServer: syncSpy,
+    })
+
+    try {
+      render(<VaultView />)
+      const retryBtn = screen.getByRole('button', { name: i18n.t('common.retry') })
+      await act(async () => {
+        fireEvent.click(retryBtn)
+      })
+      expect(reconnectSpy).toHaveBeenCalledTimes(1)
+      expect(syncSpy).toHaveBeenCalledTimes(1)
+    } finally {
+      delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__
+      reconnectSpy.mockRestore()
+    }
+  })
+
+  it('setzt beim Klick auf Erneut-versuchen im Fehlerzustand (abgelehnt) den Abgleich fort und meldet bei anhaltendem Ausfall eine Rückmeldung', async () => {
+    useToastStore.setState({ toasts: [] })
+    const syncSpy = vi.fn(async () => {
+      useVaultStore.setState({ syncStatus: 'offline' })
+    })
+    useVaultStore.setState({
+      syncStatus: 'error',
+      zurueckgesetzt: false,
+      syncWithServer: syncSpy,
+    })
+
+    render(<VaultView />)
+    const retryBtn = screen.getByRole('button', { name: i18n.t('common.retry') })
+    await act(async () => {
+      fireEvent.click(retryBtn)
+    })
+
+    expect(syncSpy).toHaveBeenCalledTimes(1)
+    expect(useToastStore.getState().toasts.some((toast) => toast.message === i18n.t('mss.vault.offlineHinweis'))).toBe(true)
+  })
+
+  it('zeigt auch im Team-Tresor bei anhaltendem Offline- oder Fehlerzustand nach manuellem Retry ein Toast', async () => {
+    useToastStore.setState({ toasts: [] })
+    const originalTeamSync = useTeamVaultStore.getState().syncWithServer
+    const teamSyncSpy = vi.fn(async () => {
+      useTeamVaultStore.setState({ syncStatus: 'offline' })
+    })
+    try {
+      useTeamVaultStore.setState({
+        teamId: 42,
+        bucketId: 'b'.repeat(64),
+        isInitialized: true,
+        isUnlocked: true,
+        isUnlocking: false,
+        isOwner: true,
+        canAccessVault: true,
+        syncStatus: 'offline',
+        error: null,
+        items: [],
+        syncWithServer: teamSyncSpy,
+      })
+
+      render(
+        <VaultView
+          mode="team"
+          team={{
+            id: 42,
+            name: 'Team Test',
+            is_personal: false,
+            owner_user_id: 1,
+            is_owner: true,
+            can_manage_skills: true,
+            can_manage_memory: true,
+            member_count: 2,
+            created_at: '2026-10-31T00:00:00Z',
+            members: [],
+            servers: [],
+            invitations: [],
+          }}
+        />,
+      )
+      const retryBtn = screen.getByRole('button', { name: i18n.t('common.retry') })
+      await act(async () => {
+        fireEvent.click(retryBtn)
+      })
+
+      expect(teamSyncSpy).toHaveBeenCalledWith(42)
+      expect(useToastStore.getState().toasts.some((toast) => toast.message === i18n.t('mss.vault.offlineHinweis'))).toBe(true)
+    } finally {
+      useTeamVaultStore.setState({
+        teamId: null,
+        isUnlocked: false,
+        syncStatus: 'idle',
+        syncWithServer: originalTeamSync,
+      })
+    }
   })
 })

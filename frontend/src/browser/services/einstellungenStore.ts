@@ -18,6 +18,22 @@ export type Hintergrund =
   | 'wald'
   | 'tiefsee'
   | 'wechsel'
+  | 'alpen_fruehling_morgen'
+  | 'alpen_fruehling_tag'
+  | 'alpen_fruehling_abend'
+  | 'alpen_fruehling_nacht'
+  | 'alpen_sommer_morgen'
+  | 'alpen_sommer_tag'
+  | 'alpen_sommer_abend'
+  | 'alpen_sommer_nacht'
+  | 'alpen_herbst_morgen'
+  | 'alpen_herbst_tag'
+  | 'alpen_herbst_abend'
+  | 'alpen_herbst_nacht'
+  | 'alpen_winter_morgen'
+  | 'alpen_winter_tag'
+  | 'alpen_winter_abend'
+  | 'alpen_winter_nacht'
   | 'erde'
   | 'sonnensystem'
   | 'bergwald'
@@ -33,7 +49,7 @@ export type Hintergrund =
 /** Ein eigenes Bild liegt als data:-URI im localStorage; größer passt dort nicht sicher hinein. */
 export const EIGENES_BILD_MAX_BYTES = 3 * 1024 * 1024
 
-export type Modul = 'singra' | 'messenger' | 'notizen' | 'kalender' | 'tresor'
+export type Modul = 'singra' | 'messenger' | 'notizen' | 'kalender' | 'dokumente' | 'tresor' | 'teams'
 
 /** Was in Leiste oder Menü steht und sich ordnen lässt: die Module und die Listen des Browsers. */
 export type Leistenziel = Modul | 'lesezeichen' | 'verlauf' | 'downloads' | 'whatsapp' | 'discord' | 'telegram' | 'instagram'
@@ -69,9 +85,9 @@ export const VORGABE_SCHNELLZUGRIFFE: Schnellzugriff[] = [
   { url: 'https://www.reddit.com/', titel: 'Reddit' },
 ]
 
-/** Kästen unter den Schnellzugriffen; Termine und Notizen nur gekoppelt. */
-export type Widget = 'wetter' | 'uhr' | 'termine' | 'notizen' | 'zuletzt' | 'nachrichten'
-export const WIDGETS: Widget[] = ['wetter', 'uhr', 'termine', 'notizen', 'zuletzt', 'nachrichten']
+/** Kästen unter den Schnellzugriffen; Termine und Notizen nur gekoppelt, die Smartcard nur am Handy. */
+export type Widget = 'wetter' | 'uhr' | 'termine' | 'notizen' | 'zuletzt' | 'nachrichten' | 'smartcard'
+export const WIDGETS: Widget[] = ['wetter', 'uhr', 'termine', 'notizen', 'zuletzt', 'nachrichten', 'smartcard']
 
 /** Gewählter Wetterort; die Koordinaten gehen nur an die eigene MSM-Instanz. */
 export interface WetterOrt {
@@ -115,6 +131,8 @@ interface EinstellungenZustand {
   suchmaschine: SuchmaschinenId | null
   /** Region/Sprache der eigenen Suchseite (Maunting Search); `null` heißt automatisch. */
   suchRegion: string | null
+  /** SafeSearch außerhalb eines aktiven Jugendschutzes selbst umschaltbar. */
+  suchSafeSearch: boolean
   searxngUrl: string | null
   hintergrund: Hintergrund
   hintergrundBlur: number
@@ -194,6 +212,7 @@ export const useEinstellungenStore = create<EinstellungenZustand>()(
     (set) => ({
       suchmaschine: null,
       suchRegion: null,
+      suchSafeSearch: false,
       searxngUrl: null,
       hintergrund: 'wechsel',
       hintergrundBlur: 30,

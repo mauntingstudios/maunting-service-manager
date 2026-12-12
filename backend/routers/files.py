@@ -43,10 +43,11 @@ from services import file_history_service
 from services.file_edit_service import FileRevisionConflict
 from services.dis_client import DisSidecarError
 from services.node_client import NodeClient, NodeClientError
-from services.node_service import resolve_server_node
 from services.server_file_access_service import (
     CHUNK_TMP_DIRNAME,
+    _agent as _shared_agent,
     apply_permissions as _apply_permissions,
+    local_fs_readable as _local_fs_readable,
     read_server_text,
     search_file_contents,
     write_server_text,
@@ -110,31 +111,46 @@ def _get_server(server_id: int, db: Session) -> Server:
     return server
 
 
+_GITHUB_FRONTEND_READONLY_PREFIXES = (
+    "current",
+    "previews",
+    "deployments",
+    "build-logs",
+    "Caddyfile",
+    "_build_src",
+    "_build_cache",
+)
+
+
+def _assert_frontend_writable(server: Server, *rel_paths: str) -> None:
+    """Schuetzt ausgelieferte Build-Ordner bei GitHub-Frontends vor manueller Ueberschreibung."""
+    from blueprints.registry import get_registry
+    from blueprints.schema import BlueprintCategory, BlueprintSourceType
+
+    entry = get_registry().get(server.game_type)
+    if entry is None:
+        return
+    bp = entry.blueprint
+    if bp.meta.category != BlueprintCategory.FRONTEND or bp.source.type != BlueprintSourceType.GITHUB:
+        return
+    for raw in rel_paths:
+        norm = (raw or "").replace("\\", "/").lstrip("./").strip("/")
+        top = norm.split("/", 1)[0] if norm else ""
+        if not top or top in _GITHUB_FRONTEND_READONLY_PREFIXES:
+            raise HTTPException(
+                status_code=403,
+                detail="Ausgelieferte Dateien eines GitHub-Frontends sind schreibgeschützt. Nutze einen Git-Push oder 'Jetzt bauen'.",
+            )
+
+
 def _agent_client(server: Server, db: Session) -> NodeClient | None:
-    """Return NodeClient when file ops must hit the agent.
-
-    Remote nodes always use the agent. Local node uses agent when reachable
-    (token decrypt OK); otherwise falls back to panel-local filesystem so
-    existing tests and single-host without agent keep working.
-    Offline remote nodes fail closed (503) — graceful degradation.
-    """
-    from services.node_service import NODE_OFFLINE_MSG, is_node_offline
-
-    node = resolve_server_node(server, db)
-    if node is None:
-        return None
-    if is_node_offline(node) and not getattr(node, "is_local", False):
-        raise HTTPException(status_code=503, detail=NODE_OFFLINE_MSG)
-    if getattr(node, "is_local", False):
-        # Local: prefer local FS when install_dir exists (dev/tests/single-host)
-        if server.install_dir and os.path.isdir(server.install_dir):
-            return None
-    try:
-        return NodeClient.from_node(node)
-    except NodeClientError as exc:
-        if getattr(node, "is_local", False):
-            return None
-        raise HTTPException(status_code=503, detail=exc.message or "Node-Agent nicht erreichbar") from exc
+    """Delegiert an die gemeinsame Agent-Auflösung (inkl. Lesbarkeits- und Isolation-Check)."""
+    return _shared_agent(
+        server,
+        db,
+        local_readable=_local_fs_readable,
+        node_client_cls=NodeClient,
+    )
 
 
 def _map_agent_error(exc: NodeClientError) -> HTTPException:
@@ -145,25 +161,10 @@ def _map_agent_error(exc: NodeClientError) -> HTTPException:
 
 
 def _agent_files_key(server: Server) -> str:
-    """Directory name under the agent MSM_SERVERS_DIR for this server.
+    """Directory name under the agent MSM_SERVERS_DIR for this server."""
+    from services.node_capacity import agent_server_key
 
-    Production install dirs are slug-based (e.g. ``conan_exiles_ue5_63``), not
-    numeric ids. The agent scopes files to ``MSM_SERVERS_DIR / <key>``; using
-    only ``server.id`` would open an empty ``servers/63/`` next to the real data.
-    Prefer the basename of ``install_dir`` when it is a single safe path segment.
-    """
-    install = (getattr(server, "install_dir", None) or "").strip()
-    if install:
-        base = os.path.basename(os.path.normpath(install))
-        if (
-            base
-            and base not in {".", ".."}
-            and "/" not in base
-            and "\\" not in base
-            and ".." not in base
-        ):
-            return base
-    return str(server.id)
+    return agent_server_key(server.id, getattr(server, "install_dir", None))
 
 
 def _ensure_allowed_extension(filename: str) -> None:
@@ -172,13 +173,19 @@ def _ensure_allowed_extension(filename: str) -> None:
         raise HTTPException(status_code=400, detail=f"Dateityp {ext} ist nicht erlaubt")
 
 
-def _repair_install_permissions(install_dir: str) -> dict:
-    """Repariert Besitzer/Rechte im Server-Root via Rootless-Docker.
+def _repair_install_permissions(install_dir: str, *, node=None, server_id: int | None = None) -> dict:
+    """Repariert Besitzer/Rechte im Server-Root via Rootless-Docker oder Node-Agent.
 
     Wird nur nach konkretem PermissionError aufgerufen. Der Host-Pfad wird als
     einziges Volume nach /data gemountet; der Container arbeitet ohne Host-Sudo
     und ohne Symlink-Traversal.
     """
+    from services.node_capacity import should_delegate_node_fs_to_agent
+
+    if should_delegate_node_fs_to_agent(node):
+        return docker_service.repair_bind_mount_permissions(
+            install_dir, node=node, server_id=server_id
+        )
     return docker_service.repair_bind_mount_permissions(install_dir)
 
 
@@ -210,7 +217,9 @@ def _run_with_permission_repair(server: Server, action_name: str, action) -> Non
         action()
         return
     except PermissionError as first_error:
-        repair = _repair_install_permissions(server.install_dir)
+        repair = _repair_install_permissions(
+            server.install_dir, node=getattr(server, "node", None), server_id=server.id
+        )
         if not repair.get("ok"):
             err = repair.get("error") or "unbekannter Fehler"
             raise PermissionError(
@@ -335,7 +344,9 @@ def browse_directory(
     try:
         vorhanden = _existiert()
     except PermissionError:
-        reparatur = _repair_install_permissions(server.install_dir)
+        reparatur = _repair_install_permissions(
+            server.install_dir, node=getattr(server, "node", None), server_id=server.id
+        )
         if not reparatur.get("ok"):
             raise HTTPException(
                 status_code=403, detail="Keine Berechtigung für dieses Verzeichnis"
@@ -484,6 +495,7 @@ def write_file(
 ) -> dict:
     """Write/create a text file."""
     require_server_permission(user, server_id, db, "server.files.write")
+    _assert_frontend_writable(_get_server(server_id, db), path)
     result = write_server_text(
         db,
         user=user,
@@ -621,6 +633,7 @@ async def upload_file(
         server = _get_server(server_id, db)
         if not file.filename:
             raise HTTPException(status_code=400, detail="Kein Dateiname")
+        _assert_frontend_writable(server, os.path.join(path, file.filename).replace("\\", "/"))
         _ensure_allowed_extension(file.filename)
         return server, _agent_client(server, db)
 
@@ -1002,6 +1015,7 @@ def make_directory(
     if "/" in body.name or "\\" in body.name or body.name in ("", ".", ".."):
         raise HTTPException(status_code=400, detail="Ungueltiger Ordnername")
     rel = os.path.join(path, body.name).replace("\\", "/")
+    _assert_frontend_writable(server, rel)
     agent = _agent_client(server, db)
     if agent is not None:
         try:
@@ -1206,6 +1220,7 @@ def extract_archive(
     """Extract a zip or tar archive in place."""
     require_server_permission(user, server_id, db, "server.files.write")
     server = _get_server(server_id, db)
+    _assert_frontend_writable(server, path)
     agent = _agent_client(server, db)
     if agent is not None:
         if not _is_archive(path):

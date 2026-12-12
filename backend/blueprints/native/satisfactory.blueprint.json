@@ -5,7 +5,10 @@
     "name": "Satisfactory",
     "category": "steam_game",
     "author": "Maunting Studios",
-    "description": "Satisfactory Dedicated Server via SteamCMD (App-ID 526870). Nativer Linux-Support."
+    "description": "Satisfactory Dedicated Server via SteamCMD (App-ID 1690800). Nativer Linux-Support (Update 1.0/1.1+).",
+    "platforms": [
+      "pc"
+    ]
   },
   "runtime": {
     "image": "ghcr.io/parkervcp/steamcmd:debian",
@@ -15,7 +18,7 @@
       "HOME": "/data",
       "LD_LIBRARY_PATH": ".:./linux64:/usr/lib32:/usr/lib/x86_64-linux-gnu"
     },
-    "startup": "./FactoryServer.sh -Port={GAME_PORT}",
+    "startup": "./FactoryServer.sh -Port={GAME_PORT} -ReliablePort={CUSTOM_PORT_1} -multihome=0.0.0.0",
     "ensureDirs": [
       ".config/Epic/FactoryGame/Saved/SaveGames"
     ],
@@ -29,16 +32,37 @@
     {
       "name": "game",
       "protocol": "udp"
+    },
+    {
+      "name": "game",
+      "protocol": "tcp"
+    },
+    {
+      "name": "custom",
+      "protocol": "tcp"
     }
   ],
   "source": {
     "type": "steam",
     "steam": {
-      "appId": "526870",
+      "appId": "1690800",
+      "artworkAppId": "526870",
       "platform": "linux",
       "compatibility": "native",
       "requiresLogin": false,
-      "validate": false
+      "validate": false,
+      "branches": [
+        {
+          "id": "public",
+          "label": "Standard (public)",
+          "description": "Stabile Satisfactory-Hauptversion."
+        },
+        {
+          "id": "experimental",
+          "label": "Experimental",
+          "description": "Vorschau-Zweig mit neuen Updates und Fabrik-Features."
+        }
+      ]
     },
     "updateStrategy": "checkBased"
   },
@@ -98,8 +122,9 @@
   },
   "logs": {
     "sources": [
+      "stdout",
       "FactoryGame/Saved/Logs/FactoryGame.log",
-      "stdout"
+      "FactoryGame/Saved/Logs/*.log"
     ],
     "redact": [
       "regex:ServerPassword"
@@ -110,5 +135,17 @@
       "linux-oom",
       "port-conflict"
     ]
+  },
+  "players": {
+    "min": 2,
+    "max": 32,
+    "configTarget": {
+      "type": "ini",
+      "file": "FactoryGame/Saved/Config/LinuxServer/Game.ini",
+      "section": "/Script/Engine.GameSession",
+      "key": "MaxPlayers"
+    },
+    "queryProtocol": "none",
+    "queryPortRole": "game"
   }
 }

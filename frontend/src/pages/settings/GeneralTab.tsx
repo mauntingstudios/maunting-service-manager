@@ -5,20 +5,26 @@ import { api } from '@/api/client'
 import { API_ORIGIN } from '@/config/api'
 import { toast } from '@/stores/toastStore'
 import { useHasPermission } from '@/hooks/useHasPermission'
-import { LanguageSwitcher } from '@/components/ui/LanguageSwitcher'
-import { Button } from '@/components/ui/Button'
-import { Dropdown } from '@/components/ui/Dropdown'
-import { Switch } from '@/components/ui/Switch'
+import { LanguageSwitcher } from '@/components/app/LanguageSwitcher'
+import { Button } from '@maunting/ui'
+import { Dropdown } from '@maunting/ui'
+import { Switch } from '@maunting/ui'
 import { normalizePanelLanguage } from '@/config/panelLocales'
 import { PanelSettings, EMPTY_PANEL_SETTINGS } from './types'
+import { BrandingSettings } from './BrandingSettings'
 import { SeasonalSettings } from './SeasonalSettings'
 import { usePublicSettingsStore } from '@/stores/publicSettingsStore'
 
-import { Spinner } from '@/components/ui/Spinner'
+import { Spinner } from '@maunting/ui'
 
 function saisonalAlsStore(settings: PanelSettings) {
   return {
     enabled: settings.seasonal_enabled,
+    birthday: {
+      mode: settings.season_birthday_mode,
+      start: settings.season_birthday_start,
+      end: settings.season_birthday_end,
+    },
     halloween: {
       mode: settings.season_halloween_mode,
       start: settings.season_halloween_start,
@@ -35,6 +41,9 @@ function saisonalAlsStore(settings: PanelSettings) {
 function saisonalAlsPayload(settings: PanelSettings) {
   return {
     seasonal_enabled: settings.seasonal_enabled,
+    season_birthday_mode: settings.season_birthday_mode,
+    season_birthday_start: settings.season_birthday_start,
+    season_birthday_end: settings.season_birthday_end,
     season_halloween_mode: settings.season_halloween_mode,
     season_halloween_start: settings.season_halloween_start,
     season_halloween_end: settings.season_halloween_end,
@@ -99,6 +108,9 @@ export function GeneralTab() {
     return () => window.clearTimeout(timer)
   }, [
     settings.seasonal_enabled,
+    settings.season_birthday_mode,
+    settings.season_birthday_start,
+    settings.season_birthday_end,
     settings.season_halloween_mode,
     settings.season_halloween_start,
     settings.season_halloween_end,
@@ -123,12 +135,21 @@ export function GeneralTab() {
           story_fable_download_enabled: settings.story_fable_download_enabled,
           calendar_enabled: settings.calendar_enabled,
           notes_enabled: settings.notes_enabled,
+          docs_enabled: settings.docs_enabled,
           // Fehlte hier, obwohl der Schalter darunter existiert und schaltet: Der Nutzer legte
           // den Social-Hub um, bekam "Gespeichert" zu sehen und fand beim naechsten Laden alles
           // beim Alten. Ein stummer Schalter ist schlimmer als gar keiner.
           social_enabled: settings.social_enabled,
+          shop_enabled: settings.shop_enabled,
+          external_shop_url: settings.external_shop_url,
           vault_enabled: settings.vault_enabled,
           cloudflare_enabled: settings.cloudflare_enabled,
+          brand_name: settings.brand_name,
+          brand_tagline: settings.brand_tagline,
+          brand_ai_name: settings.brand_ai_name,
+          brand_ai_email: settings.brand_ai_email,
+          brand_logo_mode: settings.brand_logo_mode,
+          brand_season_logo_mode: settings.brand_season_logo_mode,
           ...saisonalAlsPayload(settings),
         }),
       })
@@ -136,12 +157,41 @@ export function GeneralTab() {
       usePublicSettingsStore.getState().setSettings({
         calendar_enabled: settings.calendar_enabled,
         notes_enabled: settings.notes_enabled,
+        docs_enabled: settings.docs_enabled,
         social_enabled: settings.social_enabled,
+        shop_enabled: settings.shop_enabled,
+        external_shop_url: settings.external_shop_url,
         vault_enabled: settings.vault_enabled,
         desktop_app_download_enabled: settings.desktop_app_download_enabled,
         browser_download_enabled: settings.browser_download_enabled,
         story_fable_download_enabled: settings.story_fable_download_enabled,
         seasonal: saisonalAlsStore(settings),
+        branding: {
+          name: settings.brand_name.trim() || 'Maunting Service Manager',
+          custom_name: settings.brand_name.trim(),
+          tagline: settings.brand_tagline.trim(),
+          ai_name: settings.brand_ai_name.trim() || 'Singra',
+          logo_mode: settings.brand_logo_mode,
+          season_logo_mode: settings.brand_season_logo_mode,
+          logo_url:
+            settings.brand_logo_mode === 'custom'
+              ? (settings.brand_logos?.default?.url ?? null)
+              : null,
+          season_logos: {
+            birthday:
+              settings.brand_season_logo_mode === 'custom'
+                ? (settings.brand_logos?.birthday?.url ?? null)
+                : null,
+            halloween:
+              settings.brand_season_logo_mode === 'custom'
+                ? (settings.brand_logos?.halloween?.url ?? null)
+                : null,
+            christmas:
+              settings.brand_season_logo_mode === 'custom'
+                ? (settings.brand_logos?.christmas?.url ?? null)
+                : null,
+          },
+        },
       })
       void usePublicSettingsStore.getState().refresh()
     } catch (err: any) {
@@ -335,6 +385,24 @@ export function GeneralTab() {
               <label className="flex items-center justify-between gap-4">
                 <span className="block">
                   <span className="block font-headline text-body-md text-primary font-semibold">
+                    {t('settings.docsEnabled')}
+                  </span>
+                  <span className="block font-body text-xs text-on-surface-variant">
+                    {t('settings.docsEnabledHint')}
+                  </span>
+                </span>
+                <Switch
+                  checked={settings.docs_enabled}
+                  onCheckedChange={(checked) => setSettings({ ...settings, docs_enabled: checked })}
+                  disabled={!canWrite}
+                  aria-label={t('settings.docsEnabled')}
+                />
+              </label>
+            </div>
+            <div className="md:col-span-2 border-t border-outline-variant/30 pt-6">
+              <label className="flex items-center justify-between gap-4">
+                <span className="block">
+                  <span className="block font-headline text-body-md text-primary font-semibold">
                     {t('settings.vaultEnabled')}
                   </span>
                   <span className="block font-body text-xs text-on-surface-variant">
@@ -371,6 +439,38 @@ export function GeneralTab() {
               <label className="flex items-center justify-between gap-4">
                 <span className="block">
                   <span className="block font-headline text-body-md text-primary font-semibold">
+                    {t('settings.shopEnabled')}
+                  </span>
+                  <span className="block font-body text-xs text-on-surface-variant">
+                    {t('settings.shopEnabledHint')}
+                  </span>
+                </span>
+                <Switch
+                  checked={settings.shop_enabled}
+                  onCheckedChange={(checked) => setSettings({ ...settings, shop_enabled: checked })}
+                  disabled={!canWrite}
+                  aria-label={t('settings.shopEnabled')}
+                />
+              </label>
+              <div className="mt-4">
+                <label className="block font-label-md text-label-md text-on-surface-variant mb-1.5 uppercase tracking-wider">
+                  {t('settings.externalShopUrl')}
+                </label>
+                <input
+                  type="url"
+                  value={settings.external_shop_url}
+                  onChange={(e) => setSettings({ ...settings, external_shop_url: e.target.value })}
+                  disabled={!canWrite}
+                  placeholder="https://shop.example.com"
+                  className="msm-input w-full max-w-xl"
+                />
+                <p className="msm-field-help">{t('settings.externalShopUrlHint')}</p>
+              </div>
+            </div>
+            <div className="md:col-span-2 border-t border-outline-variant/30 pt-6">
+              <label className="flex items-center justify-between gap-4">
+                <span className="block">
+                  <span className="block font-headline text-body-md text-primary font-semibold">
                     {t('settings.cloudflareEnabled')}
                   </span>
                   <span className="block font-body text-xs text-on-surface-variant">
@@ -388,6 +488,12 @@ export function GeneralTab() {
           </div>
         </div>
 
+        <BrandingSettings
+          settings={settings}
+          canWrite={canWrite}
+          onChange={(patch) => setSettings((prev) => ({ ...prev, ...patch }))}
+        />
+
         <SeasonalSettings
           settings={settings}
           onChange={(patch) => setSettings((vorher) => ({ ...vorher, ...patch }))}
@@ -401,7 +507,7 @@ export function GeneralTab() {
               ) : (
                 <Save className="w-4 h-4" />
               )}
-              {t('settings.save')}
+              {t('common.save')}
             </Button>
           </div>
         )}

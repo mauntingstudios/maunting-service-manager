@@ -1,16 +1,18 @@
 import os
+import asyncio
 import re
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlparse
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, File, Header, HTTPException, UploadFile
 from pydantic import BaseModel, Field, StrictInt
 from sqlalchemy.orm import Session
 
 from config import settings
 from database import get_db
 from dependencies import require_global, verify_csrf
+from middleware.rate_limit import auth_rate_limit
 from schemas.panel_settings import (
     PanelLanguage,
     PanelSettingsResponse,
@@ -19,17 +21,17 @@ from schemas.panel_settings import (
     ResendKeyRequest,
     SteamApiKeyRequest,
     CurseForgeApiKeyRequest,
+    ModrinthApiKeyRequest,
     CloudflareApiTokenRequest,
     SteamAccountRequest,
-    GitHubTokenRequest,
-    GitHubTokenStatus,
     SingraWidgetInstallIdRequest,
     SingraWebhookSecretRequest,
     SEASON_WINDOW_DEFAULTS,
 )
 from models import User
-from services import audit_service, vault_blob_service
-from services.panel_settings_service import PanelSettingsService
+from services import audit_service, branding_service, vault_blob_service
+from services.media_gallery_service import build_webp_response
+from services.panel_settings_service import PanelSettingsService, docs_enabled
 from services.rate_limit_settings import (
     KEY_AUTH as RATE_LIMIT_AUTH_KEY,
     KEY_GLOBAL as RATE_LIMIT_GLOBAL_KEY,
@@ -43,6 +45,7 @@ from services.auth_service import AuthService
 from services.steam_account_service import SteamAccountService
 from services.sync_event_service import SyncEventService
 from services.steam_api_key_service import (
+    clear_panel_key as clear_steam_panel_key,
     current_source as steam_api_source,
     resolve_key as resolve_steam_api_key,
     set_panel_key,
@@ -55,6 +58,13 @@ from services.curseforge_api_key_service import (
     clear_panel_key as clear_curseforge_panel_key,
     status as curseforge_api_status,
 )
+from services.modrinth_api_key_service import (
+    current_source as modrinth_api_source,
+    resolve_key as resolve_modrinth_api_key,
+    set_panel_key as set_modrinth_panel_key,
+    clear_panel_key as clear_modrinth_panel_key,
+    status as modrinth_api_status,
+)
 from services.cloudflare_api_key_service import (
     current_source as cloudflare_api_source,
     resolve_key as resolve_cloudflare_api_key,
@@ -62,7 +72,6 @@ from services.cloudflare_api_key_service import (
     clear_panel_key as clear_cloudflare_panel_key,
     status as cloudflare_api_status,
 )
-from services.github_token_service import status as github_token_status, set_panel_token as set_github_panel_token, clear_panel_token as clear_github_panel_token
 from services import singra_webhook_secret_service as singra_secret
 from services import singra_widget_install_service as singra_install
 
@@ -115,6 +124,15 @@ def _seasonal_settings(all_db: dict[str, str]) -> dict:
     """Die saisonalen Einstellungen als flache, typisierte Werte."""
     return {
         "seasonal_enabled": all_db.get("seasonal_enabled", "true") != "false",
+        "season_birthday_mode": _season_mode(all_db.get("season_birthday_mode")),
+        "season_birthday_start": _season_window(
+            all_db.get("season_birthday_start"),
+            SEASON_WINDOW_DEFAULTS["season_birthday_start"],
+        ),
+        "season_birthday_end": _season_window(
+            all_db.get("season_birthday_end"),
+            SEASON_WINDOW_DEFAULTS["season_birthday_end"],
+        ),
         "season_halloween_mode": _season_mode(all_db.get("season_halloween_mode")),
         "season_halloween_start": _season_window(
             all_db.get("season_halloween_start"),
@@ -177,6 +195,8 @@ def get_settings(db: Session = Depends(get_db), _=Depends(require_global("panel.
     api_st = steam_api_status()
     curseforge_key = resolve_curseforge_api_key()
     cf_st = curseforge_api_status()
+    modrinth_key = resolve_modrinth_api_key()
+    mr_st = modrinth_api_status()
     cf_token = resolve_cloudflare_api_key()
     cfl_st = cloudflare_api_status()
     return {
@@ -199,9 +219,11 @@ def get_settings(db: Session = Depends(get_db), _=Depends(require_global("panel.
         "curseforge_api_key": _mask_secret(curseforge_key),
         "curseforge_api_configured": bool(curseforge_key),
         "curseforge_api_source": cf_st.get("source", "none"),
+        "modrinth_api_key": _mask_secret(modrinth_key),
+        "modrinth_api_configured": bool(modrinth_key),
+        "modrinth_api_source": mr_st.get("source", "none"),
         "steam_account_username": SteamAccountService.get_username(),
         "steam_account_configured": SteamAccountService.is_configured(),
-        **github_token_status_dict(),
         "time_format": all_db.get("time_format", "24h"),
         "support_widget_enabled": all_db.get("support_widget_enabled", "false") == "true",
         "support_widget_mode": all_db.get("support_widget_mode", "singra"),
@@ -221,8 +243,11 @@ def get_settings(db: Session = Depends(get_db), _=Depends(require_global("panel.
         "story_fable_download_enabled": all_db.get("story_fable_download_enabled", "false") == "true",
         "calendar_enabled": all_db.get("calendar_enabled", "true") != "false",
         "notes_enabled": all_db.get("notes_enabled", "true") != "false",
+        "docs_enabled": docs_enabled(),
         "vault_enabled": all_db.get("vault_enabled", "true") != "false",
         "social_enabled": all_db.get("social_enabled", "true") != "false",
+        "shop_enabled": all_db.get("shop_enabled", "false") == "true",
+        "external_shop_url": all_db.get("external_shop_url", ""),
         **_seasonal_settings(all_db),
         "captcha_enabled": all_db.get("captcha_enabled", "true") == "true",
         "captcha_provider": all_db.get("captcha_provider", "altcha"),
@@ -242,6 +267,8 @@ def get_settings(db: Session = Depends(get_db), _=Depends(require_global("panel.
         # Rate-Limits: immer resolved (Default wenn unset/invalid), nie Rohmüll
         "rate_limit_auth": resolve_auth_limit(all_db.get(RATE_LIMIT_AUTH_KEY, "")),
         "rate_limit_global": resolve_global_limit(all_db.get(RATE_LIMIT_GLOBAL_KEY, "")),
+        "allow_localhost_connections": all_db.get("allow_localhost_connections", "false") == "true",
+        **branding_service.get_branding_settings(all_db),
     }
 
 
@@ -264,14 +291,22 @@ def get_public_settings() -> dict:
         "imprint_url": all_db.get("imprint_url", ""),
         "calendar_enabled": all_db.get("calendar_enabled", "true") != "false",
         "notes_enabled": all_db.get("notes_enabled", "true") != "false",
+        "docs_enabled": docs_enabled(),
         "vault_enabled": all_db.get("vault_enabled", "true") != "false",
         "social_enabled": all_db.get("social_enabled", "true") != "false",
+        "shop_enabled": all_db.get("shop_enabled", "false") == "true",
+        "external_shop_url": all_db.get("external_shop_url", ""),
         # Die Clients werten das Fenster in ihrer eigenen Ortszeit aus. Sie
         # bekommen deshalb die Rohdaten und keinen serverseitig eingefrorenen
         # Aktiv-Zustand: eine Zeitzone auf dem Server waere fuer ein Geraet in
         # einer anderen Zeitzone schlicht falsch.
         "seasonal": {
             "enabled": seasonal["seasonal_enabled"],
+            "birthday": {
+                "mode": seasonal["season_birthday_mode"],
+                "start": seasonal["season_birthday_start"],
+                "end": seasonal["season_birthday_end"],
+            },
             "halloween": {
                 "mode": seasonal["season_halloween_mode"],
                 "start": seasonal["season_halloween_start"],
@@ -283,15 +318,7 @@ def get_public_settings() -> dict:
                 "end": seasonal["season_christmas_end"],
             },
         },
-    }
-
-
-def github_token_status_dict() -> dict:
-    """Wird sowohl vom GET als auch standalone GET /github-token genutzt."""
-    st = github_token_status()
-    return {
-        "github_token_configured": bool(st["configured"]),
-        "github_token_source": st["source"],
+        "branding": branding_service.get_public_branding(all_db),
     }
 
 
@@ -313,135 +340,270 @@ def _validate_imprint_url(value: str) -> str:
     return url
 
 
-@router.post("", status_code=200)
-def update_settings(
+def _validate_external_shop_url(value: str) -> str:
+    """Validiert die optionale externe Shop-URL."""
+    url = value.strip()
+    if not url:
+        return ""
+    if len(url) > 512 or any(ord(ch) < 32 for ch in url):
+        raise HTTPException(status_code=400, detail="Ungueltige externe Shop-URL")
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise HTTPException(status_code=400, detail="Ungueltige externe Shop-URL")
+    return url.rstrip("/")
+
+
+def _save_panel_settings_batch(
     req: PanelSettingsUpdate,
-    db: Session = Depends(get_db),
+    *,
+    user_id: int,
+) -> tuple[dict[str, object], dict[str, str] | None]:
+    """Validiert, schreibt alle geänderten Einstellungen in einer Batch-Transaktion und prüft Localhost-Mail."""
+    import database
+    from services.auth_service import AuthService
+
+    with database.SessionLocal() as db:
+        user = db.get(User, user_id)
+        if user is None:
+            raise HTTPException(status_code=401, detail="User nicht gefunden")
+        data = req.model_dump(exclude_none=True)
+        updates: dict[str, str] = {}
+        for key, value in data.items():
+            if key in ("confirm_password", "confirm_otp_code", "confirm_passkey"):
+                continue
+            if key == "allow_localhost_connections":
+                target_val = bool(value)
+                current_val = PanelSettingsService.get("allow_localhost_connections", "false", db=db) == "true"
+                if target_val and not current_val:
+                    from services import passkey_service
+                    if user.two_factor_enabled or user.passkeys:
+                        confirmed = False
+                        if req.confirm_passkey is not None:
+                            try:
+                                passkey_service.bestaetigen(db, user, req.confirm_passkey, "localhost_connections")
+                                confirmed = True
+                            except passkey_service.PasskeyFehler as e:
+                                raise HTTPException(status_code=401, detail=str(e))
+                        elif req.confirm_otp_code:
+                            if user.two_factor_totp_aktiv and AuthService.verify_current_2fa_code(user, req.confirm_otp_code):
+                                confirmed = True
+                            else:
+                                raise HTTPException(status_code=401, detail="Der 2FA-Code ist ungültig oder abgelaufen.")
+                        if not confirmed:
+                            raise HTTPException(status_code=401, detail=passkey_service.nachweis_hinweis(user))
+                    elif user.has_password:
+                        if not req.confirm_password or not AuthService.verify_password(req.confirm_password, user.password_hash):
+                            raise HTTPException(status_code=401, detail="Bitte dein Passwort bestätigen.")
+                    else:
+                        if not user.email_verified:
+                            raise HTTPException(
+                                status_code=403,
+                                detail="Bitte bestätige zuerst deine E-Mail-Adresse, dann schicken wir dir einen Freigabe-Link.",
+                            )
+                        if not EmailService.is_configured():
+                            raise HTTPException(status_code=503, detail="E-Mail-Versand ist nicht eingerichtet.")
+                        token = PanelSettingsService.localhost_freigabe_anfordern(db, user.id)
+                        return data, {
+                            "email": user.email,
+                            "username": user.username,
+                            "token": token,
+                        }
+                updates["allow_localhost_connections"] = "true" if target_val else "false"
+                continue
+            if key == "time_format" and value not in ("24h", "12h"):
+                raise HTTPException(status_code=400, detail="Ungueltiges Zeitformat")
+            if key == "imprint_url":
+                value = _validate_imprint_url(str(value))
+            if key == "external_shop_url":
+                value = _validate_external_shop_url(str(value))
+            if key in (
+                "imprint_enabled",
+                "support_widget_enabled",
+                "updates_automatic",
+                "calendar_enabled",
+                "notes_enabled",
+                "docs_enabled",
+                "vault_enabled",
+                "social_enabled",
+                "shop_enabled",
+                "seasonal_enabled",
+                "desktop_app_download_enabled",
+                "browser_download_enabled",
+                "story_fable_download_enabled",
+                "captcha_enabled",
+            ):
+                value = "true" if bool(value) else "false"
+            if key in ("season_halloween_mode", "season_christmas_mode", "season_birthday_mode"):
+                mode = str(value).strip().lower()
+                if mode not in SEASON_MODES:
+                    raise HTTPException(status_code=400, detail="Ungueltiger Saison-Modus")
+                value = mode
+            if key in SEASON_WINDOW_DEFAULTS:
+                value = _validate_season_window(value)
+            if key == "captcha_provider":
+                mode = str(value).strip().lower()
+                if mode not in ("none", "altcha", "turnstile", "hcaptcha", "recaptcha"):
+                    raise HTTPException(status_code=400, detail="Ungueltiger CAPTCHA-Anbieter")
+                value = mode
+            if key == "support_widget_mode":
+                mode = str(value).strip().lower()
+                if mode not in ("singra", "crisp", "tawk", "custom"):
+                    raise HTTPException(status_code=400, detail="Ungueltiger Support-Widget-Anbieter")
+                value = mode
+            if key in (
+                "support_widget_crisp_website_id",
+                "support_widget_tawk_property_id",
+                "support_widget_tawk_widget_id",
+            ):
+                wid = str(value).strip()
+                if len(wid) > 128:
+                    raise HTTPException(status_code=400, detail="Wert zu lang")
+                value = wid
+            if key == "support_widget_custom_snippet":
+                snippet = str(value)
+                if len(snippet) > 8192:
+                    raise HTTPException(status_code=400, detail="Snippet zu lang")
+                value = snippet
+            if key == RATE_LIMIT_AUTH_KEY:
+                try:
+                    value = validate_auth_limit(value)
+                except ValueError as exc:
+                    raise HTTPException(status_code=400, detail=str(exc)) from exc
+            if key == RATE_LIMIT_GLOBAL_KEY:
+                try:
+                    value = validate_global_limit(value)
+                except ValueError as exc:
+                    raise HTTPException(status_code=400, detail=str(exc)) from exc
+            if key == "brand_ai_name":
+                continue
+            if key in ("brand_name", "brand_tagline"):
+                text_val = str(value)
+                if "\r" in text_val or "\n" in text_val or "\x00" in text_val:
+                    raise HTTPException(status_code=400, detail="Ungueltige Zeichen in Branding-Einstellung")
+                cleaned = text_val.strip()
+                max_len = 64 if key == "brand_name" else 160
+                if len(cleaned) > max_len:
+                    raise HTTPException(status_code=400, detail="Branding-Text ist zu lang")
+                updates[key] = cleaned
+                continue
+            if key == "brand_ai_email":
+                email_val = str(value).strip()
+                if "\r" in email_val or "\n" in email_val or "\x00" in email_val or len(email_val) > 254:
+                    raise HTTPException(status_code=400, detail="Ungueltige KI-E-Mail-Adresse")
+                if email_val and not re.fullmatch(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", email_val):
+                    raise HTTPException(status_code=400, detail="Ungueltige KI-E-Mail-Adresse")
+                updates[key] = email_val
+                continue
+            if key == "brand_logo_mode":
+                mode = str(value).strip().lower()
+                if mode not in branding_service.BRAND_LOGO_MODES:
+                    raise HTTPException(status_code=400, detail="Ungueltiger Logo-Modus")
+                updates[key] = mode
+                continue
+            if key == "brand_season_logo_mode":
+                mode = str(value).strip().lower()
+                if mode not in branding_service.BRAND_SEASON_LOGO_MODES:
+                    raise HTTPException(status_code=400, detail="Ungueltiger Saison-Logo-Modus")
+                updates[key] = mode
+                continue
+            if _is_masked(str(value)):
+                continue
+            if key == "smtp_password":
+                enc = AuthService.encrypt_secret(str(value), aad="msm:settings:smtp_password")
+                updates["smtp_password_encrypted"] = enc
+                updates["smtp_password"] = ""
+            elif key == "resend_api_key":
+                enc = AuthService.encrypt_secret(str(value), aad="msm:settings:resend_api_key")
+                updates["resend_api_key_encrypted"] = enc
+                updates["resend_api_key"] = ""
+            elif key == "captcha_secret_key":
+                enc = AuthService.encrypt_secret(str(value), aad="msm:settings:captcha_secret_key")
+                updates["captcha_secret_key_encrypted"] = enc
+                updates["captcha_secret_key"] = ""
+            elif key == "cloudflare_enabled":
+                updates[key] = "true" if bool(value) else "false"
+            elif key == "cloudflare_default_zone":
+                updates[key] = str(value).strip()[:253]
+            elif key == "proactive_enabled":
+                updates["proactive_enabled"] = "true"
+            else:
+                updates[key] = str(value)
+
+        PanelSettingsService.set_many(updates, db=db, bump_remote=False)
+        audit_service.record_privileged_action(
+            db,
+            user_id=user.id,
+            action="panel.settings.update",
+            target_type="setting",
+            target_id="global",
+            details={"keys": sorted(data.keys())},
+            commit=True,
+        )
+        PanelSettingsService._bump_remote_version()
+        return data, None
+
+
+@router.post("", status_code=200)
+async def update_settings(
+    req: PanelSettingsUpdate,
     user: User = Depends(require_global("panel.settings.write")),
     __=Depends(verify_csrf),
 ) -> dict:
-    """Speichert Panel-Einstellungen in der Datenbank.
+    """Speichert Panel-Einstellungen in einer einzigen Batch-Transaktion.
 
     Maskierte Werte (****1234) werden ignoriert — der Admin muss das
     Passwort/API-Key explizit neu eingeben, um es zu aendern.
     """
-    from services.auth_service import AuthService
-    data = req.model_dump(exclude_none=True)
-    for key, value in data.items():
-        if key == "time_format" and value not in ("24h", "12h"):
-            raise HTTPException(status_code=400, detail="Ungueltiges Zeitformat")
-        if key == "imprint_url":
-            value = _validate_imprint_url(str(value))
-        if key == "imprint_enabled":
-            value = "true" if bool(value) else "false"
-        if key == "support_widget_enabled":
-            value = "true" if bool(value) else "false"
-        if key == "updates_automatic":
-            value = "true" if bool(value) else "false"
-        if key == "calendar_enabled":
-            value = "true" if bool(value) else "false"
-        if key == "notes_enabled":
-            value = "true" if bool(value) else "false"
-        if key == "vault_enabled":
-            value = "true" if bool(value) else "false"
-        if key == "social_enabled":
-            value = "true" if bool(value) else "false"
-        if key == "seasonal_enabled":
-            value = "true" if bool(value) else "false"
-        if key in ("season_halloween_mode", "season_christmas_mode"):
-            mode = str(value).strip().lower()
-            if mode not in SEASON_MODES:
-                raise HTTPException(status_code=400, detail="Ungueltiger Saison-Modus")
-            value = mode
-        if key in SEASON_WINDOW_DEFAULTS:
-            value = _validate_season_window(value)
-        # Ohne diese Normalisierung landet ein abgeschaltetes Banner als str(False) == "False"
-        # in der Datenbank und wird beim Lesen gegen "false" verglichen — der Schalter liess
-        # sich also gar nicht ausschalten.
-        if key == "desktop_app_download_enabled":
-            value = "true" if bool(value) else "false"
-        if key == "browser_download_enabled":
-            value = "true" if bool(value) else "false"
-        if key == "story_fable_download_enabled":
-            value = "true" if bool(value) else "false"
-        if key == "captcha_enabled":
-            value = "true" if bool(value) else "false"
-        if key == "captcha_provider":
-            mode = str(value).strip().lower()
-            if mode not in ("none", "altcha", "turnstile", "hcaptcha", "recaptcha"):
-                raise HTTPException(status_code=400, detail="Ungueltiger CAPTCHA-Anbieter")
-            value = mode
-        if key == "support_widget_mode":
-            mode = str(value).strip().lower()
-            if mode not in ("singra", "crisp", "tawk", "custom"):
-                raise HTTPException(status_code=400, detail="Ungueltiger Support-Widget-Anbieter")
-            value = mode
-        if key in (
-            "support_widget_crisp_website_id",
-            "support_widget_tawk_property_id",
-            "support_widget_tawk_widget_id",
-        ):
-            wid = str(value).strip()
-            if len(wid) > 128:
-                raise HTTPException(status_code=400, detail="Wert zu lang")
-            value = wid
-        if key == "support_widget_custom_snippet":
-            snippet = str(value)
-            if len(snippet) > 8192:
-                raise HTTPException(status_code=400, detail="Snippet zu lang")
-            value = snippet
-        # Rate-Limits: serverseitige Range-Validierung vor dem Schreiben.
-        # Ungültige Werte → 400, gespeicherte Werte bleiben unverändert.
-        if key == RATE_LIMIT_AUTH_KEY:
-            try:
-                value = validate_auth_limit(value)
-            except ValueError as exc:
-                raise HTTPException(status_code=400, detail=str(exc)) from exc
-        if key == RATE_LIMIT_GLOBAL_KEY:
-            try:
-                value = validate_global_limit(value)
-            except ValueError as exc:
-                raise HTTPException(status_code=400, detail=str(exc)) from exc
-        if _is_masked(str(value)):
-            continue
-        if key == "smtp_password":
-            enc = AuthService.encrypt_secret(str(value), aad="msm:settings:smtp_password")
-            PanelSettingsService.set("smtp_password_encrypted", enc)
-            PanelSettingsService.set("smtp_password", "")  # Lösche legacy plain-text
-        elif key == "resend_api_key":
-            enc = AuthService.encrypt_secret(str(value), aad="msm:settings:resend_api_key")
-            PanelSettingsService.set("resend_api_key_encrypted", enc)
-            PanelSettingsService.set("resend_api_key", "")  # Lösche legacy plain-text
-        elif key == "captcha_secret_key":
-            enc = AuthService.encrypt_secret(str(value), aad="msm:settings:captcha_secret_key")
-            PanelSettingsService.set("captcha_secret_key_encrypted", enc)
-            PanelSettingsService.set("captcha_secret_key", "")  # Lösche legacy plain-text
-        elif key == "cloudflare_enabled":
-            value = "true" if bool(value) else "false"
-            PanelSettingsService.set(key, str(value))
-        elif key == "cloudflare_default_zone":
-            value = str(value).strip()[:253]
-            PanelSettingsService.set(key, value)
-        elif key == "proactive_enabled":
-            PanelSettingsService.set("proactive_enabled", "true")
-        else:
-            PanelSettingsService.set(key, str(value))
+    data, mail_info = await asyncio.to_thread(_save_panel_settings_batch, req, user_id=user.id)
+    if mail_info is not None:
+        await EmailService.send_localhost_freigabe_email(
+            mail_info["email"],
+            mail_info["username"],
+            mail_info["token"],
+        )
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "code": "LOCALHOST_LINK_GESENDET",
+                "message": "Wir haben dir einen Bestätigungs-Link an deine E-Mail-Adresse geschickt. Erst nach dem Öffnen wird die Freigabe aktiv.",
+            },
+        )
+    if "docs_enabled" in data and not bool(data["docs_enabled"]):
+        # Offene Dokumente flushen, bevor der Sidecar keine Tokens mehr bekommt.
+        from services.docs_collab_service import DocsCollabService
 
-    audit_service.record_privileged_action(
-        db,
-        user_id=user.id,
-        action="panel.settings.update",
-        target_type="setting",
-        target_id="global",
-        details={"keys": sorted(data.keys())},
-        commit=True,
-    )
+        DocsCollabService.flush_and_disconnect_all()
     # Theme-Wechsel gehoert in denselben Echtzeit-Kanal wie Notizen und
     # Kalender: die gekoppelten Apps laden daraufhin /settings/public neu,
     # ohne dass ein App-Update oder Neustart noetig ist.
-    if any(key.startswith("season") for key in data):
+    if any(key.startswith("season") or key.startswith("brand_") for key in data):
         SyncEventService.publish({"entity": "theme", "action": "changed"})
     return {"message": "Einstellungen gespeichert"}
+
+
+class LocalhostFreigabeBestaetigen(BaseModel):
+    token: str = Field(..., min_length=16, max_length=128)
+
+
+@router.post("/localhost-connections/confirm", dependencies=[Depends(auth_rate_limit)])
+def localhost_freigabe_bestaetigen(
+    req: LocalhostFreigabeBestaetigen,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_global("panel.settings.write")),
+    __=Depends(verify_csrf),
+) -> dict:
+    """Schaltet Localhost-Verbindungen per Einmal-Link frei (Befund 46).
+
+    Für Konten ohne Passwort und ohne 2FA: Der Link beweist das Postfach, die
+    Sitzung belegt weiter den Admin — erst beides zusammen stellt um. Der Link
+    gilt genau einmal.
+    """
+    if not PanelSettingsService.localhost_freigabe_bestaetigen(db, user.id, req.token):
+        raise HTTPException(
+            status_code=403,
+            detail="Dieser Freigabe-Link ist ungültig, abgelaufen oder wurde schon benutzt.",
+        )
+    return {"freigeschaltet": True}
 
 
 class TresorSpeicherUpdate(BaseModel):
@@ -492,16 +654,19 @@ async def test_email(
     if not EmailService.is_configured():
         raise HTTPException(status_code=503, detail="E-Mail nicht konfiguriert")
 
-    body = "Dies ist eine Test-E-Mail vom Maunting Service Manager.\n\nDie E-Mail-Konfiguration funktioniert korrekt."
+    from services import branding_service
+
+    brand = branding_service.get_effective_brand_name(db=db)
+    body = f"Dies ist eine Test-E-Mail von {brand}.\n\nDie E-Mail-Konfiguration funktioniert korrekt."
     html = EmailService._notification_email_html(
         "",
         "Test-E-Mail",
-        "dies ist eine Test-E-Mail vom Maunting Service Manager. "
+        f"dies ist eine Test-E-Mail von {brand}. "
         "Die E-Mail-Konfiguration funktioniert korrekt.",
         kategorie="Einstellungen",
     )
 
-    ok = await EmailService.send_email(req.to, "Maunting Service Manager — Test", body, html)
+    ok = await EmailService.send_email(req.to, f"{brand} — Test", body, html)
     if not ok:
         raise HTTPException(status_code=503, detail="E-Mail konnte nicht versendet werden")
     return {"message": "Test-E-Mail gesendet"}
@@ -567,14 +732,27 @@ def update_steam_key(
     _=Depends(require_global("panel.settings.write")),
     __=Depends(verify_csrf),
 ) -> dict:
-    """Stores the Steam Web API key securely in the panel database (DIS-encrypted)."""
+    """Stores or clears the Steam Web API key securely in the panel database (DIS-encrypted)."""
     key = req.steam_api_key.strip()
-    if not key or len(key) < 10:
+    if not key:
+        clear_steam_panel_key()
+        return {"message": "Steam API-Key entfernt", "steam_api_source": steam_api_source()}
+    if len(key) < 10:
         raise HTTPException(status_code=400, detail="Ungültiger Steam API-Key")
 
     set_panel_key(key)
 
     return {"message": "Steam API-Key gespeichert", "steam_api_source": steam_api_source()}
+
+
+@router.delete("/steam-key", status_code=200)
+def delete_steam_key(
+    _=Depends(require_global("panel.settings.write")),
+    __=Depends(verify_csrf),
+) -> dict:
+    """Removes the Steam Web API key from panel database."""
+    clear_steam_panel_key()
+    return {"message": "Steam API-Key entfernt", "steam_api_source": steam_api_source()}
 
 
 @router.post("/steam-account", status_code=200)
@@ -649,6 +827,61 @@ def delete_curseforge_api_key(
     """Removes the CurseForge API key from panel database."""
     clear_curseforge_panel_key()
     return {"message": "CurseForge API-Key entfernt", "curseforge_api_source": curseforge_api_source()}
+
+
+@router.post("/modrinth-api-key", status_code=200)
+def update_modrinth_api_key(
+    req: ModrinthApiKeyRequest,
+    _=Depends(require_global("panel.settings.write")),
+    __=Depends(verify_csrf),
+) -> dict:
+    """Stores the optional Modrinth API token securely in panel database (DIS-encrypted)."""
+    key = req.modrinth_api_key.strip()
+    if not key or len(key) < 10:
+        raise HTTPException(status_code=400, detail="Ungültiger Modrinth API-Token")
+    if any(c in key for c in ("\n", "\r", "\0")) or len(key) > 512:
+        raise HTTPException(status_code=400, detail="Ungültiger Modrinth API-Token")
+
+    set_modrinth_panel_key(key)
+    return {"message": "Modrinth API-Token gespeichert", "modrinth_api_source": modrinth_api_source()}
+
+
+@router.delete("/modrinth-api-key", status_code=200)
+def delete_modrinth_api_key(
+    _=Depends(require_global("panel.settings.write")),
+    __=Depends(verify_csrf),
+) -> dict:
+    """Removes the optional Modrinth API token from panel database."""
+    clear_modrinth_panel_key()
+    return {"message": "Modrinth API-Token entfernt", "modrinth_api_source": modrinth_api_source()}
+
+
+@router.post("/modrinth-key/test", status_code=200)
+async def test_modrinth_key(
+    _=Depends(require_global("panel.settings.read")),
+    __=Depends(verify_csrf),
+) -> dict:
+    """Tests connectivity to Modrinth API (and validates optional token if configured)."""
+    from services.modrinth_service import get_modrinth_service
+
+    svc = await get_modrinth_service()
+    res = await svc.test_connection()
+    if res.get("ok"):
+        if res.get("authenticated"):
+            return {
+                "message": f"Modrinth API-Token ist gültig ({res.get('username')})",
+                "valid": True,
+                "authenticated": True,
+            }
+        return {
+            "message": "Modrinth API erreichbar (öffentlicher Modus ohne Token)",
+            "valid": True,
+            "authenticated": False,
+        }
+    return {
+        "message": f"Modrinth Verbindungstest fehlgeschlagen: {res.get('error')}",
+        "valid": False,
+    }
 
 
 @router.post("/cloudflare-token", status_code=200)
@@ -734,91 +967,6 @@ async def test_curseforge_key(
         return {"message": "CurseForge API-Key ist gültig", "valid": True}
     else:
         return {"message": f"CurseForge API-Key ist ungültig: {res.get('error')}", "valid": False}
-
-
-# ------------------------------------------------------------------
-# GitHub Personal Access Token (für source.type=github Blueprints)
-# ------------------------------------------------------------------
-
-
-@router.get("/github-token", response_model=GitHubTokenStatus)
-def get_github_token(
-    _=Depends(require_global("panel.settings.read")),
-) -> dict:
-    """Liefert nur Status (``configured``, ``source``) — niemals das Token selbst."""
-    return github_token_status()
-
-
-@router.post("/github-token", status_code=200)
-def set_github_token(
-    req: GitHubTokenRequest,
-    _=Depends(require_global("panel.settings.write")),
-    __=Depends(verify_csrf),
-) -> dict:
-    """Speichert ein GitHub-PAT in den Panel-Settings (DB).
-
-    Format-Hinweis (keine harte Validierung, GitHub-Forge entscheidet):
-    - Klassischer PAT: ``ghp_…`` oder ``gho_…`` mit ``repo``-Scope
-    - Fine-grained: ``github_pat_…`` mit ``Contents: read``
-
-    Liegt zusätzlich ``MSM_GITHUB_CLONE_TOKEN`` vor, gewinnt die ENV-Variable.
-    """
-    token = (req.github_token or "").strip()
-    if not token:
-        raise HTTPException(status_code=400, detail="Token darf nicht leer sein")
-    if any(c in token for c in ("\n", "\r", "\0")):
-        raise HTTPException(status_code=400, detail="Token enthält ungültige Zeichen")
-    if len(token) > 512:
-        raise HTTPException(status_code=400, detail="Token zu lang")
-    set_github_panel_token(token)
-    return {"message": "GitHub-Token gespeichert", **github_token_status_dict()}
-
-
-@router.delete("/github-token", status_code=200)
-def delete_github_token(
-    _=Depends(require_global("panel.settings.write")),
-    __=Depends(verify_csrf),
-) -> dict:
-    """Entfernt das panel-gesetzte PAT. ENV-Variablen bleiben unberührt."""
-    clear_github_panel_token()
-    return {"message": "GitHub-Token entfernt", **github_token_status_dict()}
-
-
-@router.post("/github-token/test", status_code=200)
-async def test_github_token(
-    _=Depends(require_global("panel.settings.read")),
-) -> dict:
-    """Prüft das aktive GitHub-PAT gegen die ``/user``-API.
-
-    Bei ungültigem/abgelaufenem Token antwortet GitHub mit 401.
-    """
-    import httpx
-
-    from services.github_token_service import resolve_token
-
-    token = resolve_token()
-    if not token:
-        raise HTTPException(status_code=400, detail="Kein GitHub-Token konfiguriert")
-
-    try:
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            resp = await client.get(
-                "https://api.github.com/user",
-                headers={
-                    "Authorization": f"Bearer {token}",
-                    "Accept": "application/vnd.github+json",
-                    "X-GitHub-Api-Version": "2022-11-28",
-                    "User-Agent": "msm-panel",
-                },
-            )
-            if resp.status_code == 200:
-                login = (resp.json() or {}).get("login", "?")
-                return {"message": f"GitHub-Token ist gültig (login: {login})", "valid": True}
-            if resp.status_code == 401:
-                return {"message": "GitHub-Token ist ungültig oder abgelaufen", "valid": False}
-            return {"message": f"GitHub-API unerwartet: HTTP {resp.status_code}", "valid": False}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Test fehlgeschlagen: {e}")
 
 
 # ------------------------------------------------------------------
@@ -961,3 +1109,77 @@ async def test_singra_webhook(
         return {"valid": False, "message": err}
     await handle_verified_payload(db, event_type="webhook_test", payload=payload)
     return {"valid": True, "message": "Webhook-Signatur und Verarbeitung OK"}
+
+
+@router.get("/public/branding/logo/{slot}")
+def get_public_branding_logo(
+    slot: str,
+    v: str | None = None,
+    if_none_match: str | None = Header(None),
+):
+    """Liefert ein hinterlegtes Whitelabel-Logo (WebP) fuer den angegebenen Slot."""
+    try:
+        found = branding_service.branding_logo_bytes(slot)
+    except branding_service.BrandingValidationError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    if found is None:
+        raise HTTPException(status_code=404, detail="Kein eigenes Logo fuer diesen Slot")
+    data, version = found
+    return build_webp_response(
+        data=data,
+        etag=f'"{version}"',
+        if_none_match=if_none_match,
+        versioned=bool(v),
+    )
+
+
+@router.post("/branding/logo/{slot}")
+async def upload_branding_logo(
+    slot: str,
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    user: User = Depends(require_global("panel.settings.write")),
+    __=Depends(verify_csrf),
+) -> dict:
+    """Laedt ein eigenes Whitelabel-Logo (JPEG/PNG/WebP) hoch und speichert es als WebP."""
+    raw = await file.read(branding_service.BRAND_LOGO_MAX_BYTES + 1)
+    try:
+        result = branding_service.upload_branding_logo(db, slot, raw)
+    except branding_service.BrandingValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    audit_service.record_privileged_action(
+        db,
+        user_id=user.id,
+        action="panel.branding.logo.upload",
+        target_type="setting",
+        target_id=f"brand_logo:{result['slot']}",
+        commit=True,
+    )
+    SyncEventService.publish({"entity": "theme", "action": "changed"})
+    return result
+
+
+@router.delete("/branding/logo/{slot}")
+def delete_branding_logo(
+    slot: str,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_global("panel.settings.write")),
+    __=Depends(verify_csrf),
+) -> dict:
+    """Entfernt ein eigenes Whitelabel-Logo und setzt den Slot auf Standard zurueck."""
+    try:
+        branding_service.delete_branding_logo(db, slot)
+    except branding_service.BrandingValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    audit_service.record_privileged_action(
+        db,
+        user_id=user.id,
+        action="panel.branding.logo.delete",
+        target_type="setting",
+        target_id=f"brand_logo:{slot}",
+        commit=True,
+    )
+    SyncEventService.publish({"entity": "theme", "action": "changed"})
+    return {"message": "Logo entfernt"}

@@ -1,3 +1,4 @@
+import json
 import os
 import re
 from datetime import datetime, timedelta, timezone
@@ -32,14 +33,27 @@ from dependencies import (
     session_familie,
 )
 from models import User, EmailVerification, UserPasskey
+from models.user import normalize_ui_preferences
 from models.dis_text import vorab_entschluesselt
 from models.team import Team
 from services.achievement_service import AchievementService
 from services.dis_client import DisClient, DisSidecarError
 from schemas import LoginRequest, LoginVerifyRequest, TokenResponse, RegistrationResponse, PasswordResetRequest, PasswordResetConfirm, ChangePasswordRequest, ChangeEmailRequest, DeleteAccountRequest, DataExportRequest, NativeRefreshRequest, LogoutRequest
 from schemas import ResendVerificationRequest
-from schemas.user import UserCreate, UserResponse, OwnerSetupRequest, SetupVerifyRequest, TimezoneUpdateRequest, LocationSharingUpdateRequest, AiProviderChoiceRequest, UsernameUpdateRequest
+from schemas.user import (
+    UserCreate,
+    UserResponse,
+    OwnerSetupRequest,
+    SetupVerifyRequest,
+    TimezoneUpdateRequest,
+    LocationSharingUpdateRequest,
+    AiProviderChoiceRequest,
+    UsernameUpdateRequest,
+    UiPreferences,
+    UiPreferencesUpdateRequest,
+)
 from schemas.device_pairing import (
+    DeviceBatchRevokeRequest,
     PairedDevice,
     PairingCreated,
     PairingCreateRequest,
@@ -79,13 +93,76 @@ from services.captcha_service import CaptchaService
 
 logger = logging.getLogger(__name__)
 
+
+def _audit_login_failure(db: Session, user: User | None, reason: str) -> None:
+    """Schreibt einen fehlgeschlagenen Anmeldeversuch ins Audit.
+
+    Der Akteur ist unbekannt; das Ziel ist das Konto, wenn es existiert. Der
+    eingegebene Benutzername landet **nicht** in den Details: er kann ein
+    Tippfehler, ein Passwort im falschen Feld oder ein Rateversuch sein. Die
+    Antwort an den Client bleibt unveraendert generisch; nur das geschuetzte
+    Protokoll nennt den Grund.
+    """
+    try:
+        audit_service.record_privileged_action(
+            db,
+            user_id=None,
+            action="auth.login.failed",
+            target_type="user" if user is not None else None,
+            target_id=user.id if user is not None else None,
+            details={"reason": reason},
+            origin="direct",
+            commit=True,
+        )
+    except Exception:
+        # Ein Audit-Fehlschlag darf die Anmeldung nicht in einen 500 verwandeln.
+        db.rollback()
+        logger.exception("Fehlgeschlagener Login konnte nicht protokolliert werden")
+
+
+def _audit_device_pairing(
+    db: Session,
+    *,
+    user_id: int | None,
+    action: str,
+    target_id: int | None = None,
+    details: dict | None = None,
+) -> None:
+    """Protokolliert Erzeugen, Einloesen und Fehlversuche einer Kopplung.
+
+    Der Code selbst ist ein Geheimnis und steht nie in den Details. Ein
+    Fehlversuch hat kein Ziel: der Rateversuch soll nicht verraten, ob es den
+    Code gibt.
+    """
+    try:
+        audit_service.record_privileged_action(
+            db,
+            user_id=user_id,
+            action=action,
+            target_type="device_pairing" if target_id is not None else None,
+            target_id=target_id,
+            details=details,
+            origin="direct",
+            commit=True,
+        )
+    except Exception:
+        db.rollback()
+        logger.exception("Geraetekopplung konnte nicht protokolliert werden")
+
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
 
 @router.get("/captcha-config")
-def get_captcha_config() -> dict:
+def get_captcha_config(
+    scope: str | None = None,
+    db: Session = Depends(get_db),
+) -> dict:
     """Oeffentliche CAPTCHA-Konfiguration fuer das Frontend."""
     enabled = PanelSettingsService.get("captcha_enabled", "true") == "true"
+    if not enabled and scope == "shop":
+        from services import shop_lifecycle_settings_service
+
+        enabled = shop_lifecycle_settings_service.checkout_captcha_enabled(db=db)
     provider = PanelSettingsService.get("captcha_provider", "altcha")
     site_key = PanelSettingsService.get("captcha_site_key", "")
     return {
@@ -96,9 +173,16 @@ def get_captcha_config() -> dict:
 
 
 @router.get("/captcha-challenge")
-def get_captcha_challenge() -> dict:
+def get_captcha_challenge(
+    scope: str | None = None,
+    db: Session = Depends(get_db),
+) -> dict:
     """Liefert eine ALTCHA Proof-of-Work Challenge fuer das Frontend."""
     enabled = PanelSettingsService.get("captcha_enabled", "true") == "true"
+    if not enabled and scope == "shop":
+        from services import shop_lifecycle_settings_service
+
+        enabled = shop_lifecycle_settings_service.checkout_captcha_enabled(db=db)
     provider = PanelSettingsService.get("captcha_provider", "altcha")
     if not enabled or provider != "altcha":
         raise HTTPException(status_code=400, detail="ALTCHA ist derzeit nicht aktiv.")
@@ -487,9 +571,11 @@ def login_verify(
 ) -> dict:
     user = AuthService.get_user_by_username(db, req.username)
     if not user or not AuthService.verify_password(req.password, user.password_hash):
+        _audit_login_failure(db, user, "unknown_user" if user is None else "bad_password")
         raise HTTPException(status_code=401, detail="Ungültige Anmeldedaten")
     AuthService.rehash_password_if_needed(db, user, req.password)
     if not user.is_active:
+        _audit_login_failure(db, user, "inactive")
         raise HTTPException(status_code=401, detail="Account deaktiviert")
     if user.email_verified:
         raise HTTPException(status_code=400, detail="Bereits verifiziert")
@@ -532,18 +618,21 @@ async def login(
     # Der Schein gilt nur fuer das Konto, fuer das er ausgestellt wurde — und
     # das wird geprueft, bevor das Passwort etwas verraet.
     if schein is not None and (not user or schein.user_id != user.id):
+        _audit_login_failure(db, user, "challenge_mismatch")
         raise HTTPException(status_code=401, detail="Ungültige Anmeldedaten")
     # Argon2 dauert gewollt lange. Im Threadpool, sonst hielte jeder
     # Anmeldeversuch die Ereignisschleife des ganzen Panels an.
     if not user or not await run_in_threadpool(
         AuthService.verify_password, req.password, user.password_hash
     ):
+        _audit_login_failure(db, user, "unknown_user" if user is None else "bad_password")
         raise HTTPException(status_code=401, detail="Ungültige Anmeldedaten")
     # Umhuellte und passlib-Hashes werden hier zu frischen DIS-Hashes. Bis
     # 09/2026 geschah das nur in /login-verify, also fast nie.
     await run_in_threadpool(AuthService.rehash_password_if_needed, db, user, req.password)
 
     if not user.is_active:
+        _audit_login_failure(db, user, "inactive")
         raise HTTPException(status_code=401, detail="Account deaktiviert")
 
     if not user.email_verified:
@@ -641,6 +730,13 @@ def create_device_pairing(
     if fehlt:
         raise HTTPException(status_code=403, detail=fehlt)
     einladung, code = device_pairing_service.anlegen(db, user, req.label)
+    _audit_device_pairing(
+        db,
+        user_id=user.id,
+        action="device.pairing.generated",
+        target_id=einladung.id,
+        details={"expires_at": einladung.expires_at.isoformat() if einladung.expires_at else None},
+    )
     return {
         "code": code,
         "expires_at": einladung.expires_at,
@@ -722,9 +818,22 @@ def redeem_device_pairing(
     """
     einladung = device_pairing_service.einloesen(db, req.code)
     if einladung is None:
+        _audit_device_pairing(
+            db,
+            user_id=None,
+            action="device.pairing.failed",
+            details={"reason": "invalid_or_expired"},
+        )
         raise HTTPException(status_code=400, detail="Kopplungscode ungültig oder abgelaufen")
     user = AuthService.get_user_by_id(db, einladung.user_id)
     if not user or not user.is_active:
+        _audit_device_pairing(
+            db,
+            user_id=None,
+            action="device.pairing.failed",
+            target_id=einladung.id,
+            details={"reason": "inactive"},
+        )
         raise HTTPException(status_code=400, detail="Kopplungscode ungültig oder abgelaufen")
 
     # Erst hier entsteht die Sitzung, und mit ihr die Familie. `geraet` macht
@@ -738,6 +847,13 @@ def redeem_device_pairing(
             einladung.label = req.label.strip()[: device_pairing_service.MAX_BEZEICHNUNG]
         device_pairing_service.familie_vermerken(db, einladung, rt.family)
         device_pairing_service.aktivitaet_vermerken(rt.family)
+    _audit_device_pairing(
+        db,
+        user_id=user.id,
+        action="device.pairing.redeemed",
+        target_id=einladung.id,
+        details={"geraet": req.geraet},
+    )
     return _native_token_body(tokens)
 
 
@@ -761,6 +877,36 @@ def list_devices(
     return device_pairing_service.geraete_details(db, user)
 
 
+def _entkopple_geraet_einzeln(db: Session, user: User, family: str) -> bool:
+    AuthService.revoke_refresh_family(db, user.id, family)
+    return device_pairing_service.vergessen(db, user, family) is not None
+
+
+@router.post("/devices/revoke-batch")
+def revoke_devices_batch(
+    req: DeviceBatchRevokeRequest,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+    _: None = Depends(verify_csrf),
+) -> dict:
+    """Sperrt mehrere gewählte Geräte auf einmal aus und vergisst deren Kopplung."""
+    revoked: list[str] = []
+    not_found: list[str] = []
+    gesehen: set[str] = set()
+    for raw_family in req.families:
+        family = (raw_family or "").strip()
+        if not family or family in gesehen:
+            continue
+        gesehen.add(family)
+        if _entkopple_geraet_einzeln(db, user, family):
+            revoked.append(family)
+        else:
+            not_found.append(family)
+    if revoked:
+        AchievementService.melde(db, user.id, "starter_session_hygiene", commit=True)
+    return {"revoked": revoked, "not_found": not_found}
+
+
 @router.delete("/devices/{family}")
 def revoke_device(
     family: str,
@@ -776,8 +922,7 @@ def revoke_device(
     Echtzeitverbindungen und seine Push-Adressen
     (`AuthService._sitzung_abraeumen`).
     """
-    AuthService.revoke_refresh_family(db, user.id, family)
-    if device_pairing_service.vergessen(db, user, family) is None:
+    if not _entkopple_geraet_einzeln(db, user, family):
         raise HTTPException(status_code=404, detail="Gerät nicht gefunden")
     AchievementService.melde(db, user.id, "starter_session_hygiene", commit=True)
     return {"message": "Gerät entkoppelt"}
@@ -864,14 +1009,37 @@ def refresh(
     dieselbe Wiederverwendungserkennung. Wer das Token im Body schickt, bekommt
     die neuen Tokens auch im Body zurueck (Cookies kann er nicht lesen).
 
-    Der Nachfolger ist aus dem alten Token abgeleitet
-    (`AuthService.nachfolger_token`). Kommt dasselbe Token binnen 30 Sekunden
-    noch einmal (Verbindungsabbruch, zwei App-Fenster zugleich), bekommt die
-    Wiederholung denselben Nachfolger, auch nach einem Neustart des Panels.
-    Bis 5.0.1 kannte nur ein Merker im Prozess die Antwort; nach einem
-    Neustart bekam die Wiederholung 401, und der naechste Versuch sperrte als
-    Wiederverwendung das ganze gekoppelte Geraet.
+    Der Nachfolger ist aus dem alten Token abgeleitet (`AuthService.nachfolger_token`).
+    Zwei Fehlerfaelle muessen sauber getrennt bleiben (RFC 6749 BCP):
+    1. Gleichzeitige Tabs/Fenster binnen 30s (`MULTI_TAB_GRACE_SECONDS`):
+       Ist der Nachfolger noch unbenutzt, liefert der Server ihn idempotent.
+       Wurde er bereits weiterrotiert, kommt 401 ("Refresh-Token bereits weiterrotiert")
+       ohne die Familie zu sperren, damit Geschwisterfenster den neuen Stand laden koennen.
+    2. Verlorene Antwort auf einem gekoppelten Geraet (z. B. Restart von `msm-panel.service`,
+       Netzabbruch, Standby oder wochenlanger Urlaub): Solange der Nachfolger noch unbenutzt
+       und die Familie nicht manuell widerrufen wurde, gibt die Wiederholung bis zur
+       Token-Laufzeit (10 Jahre) denselben Nachfolger zurueck. Wurde der Nachfolger hingegen
+       bereits weiterrotiert oder das Geraet manuell entkoppelt, wird fail-closed die gesamte
+       Familie widerrufen (Schutz vor gestohlenen Refresh-Tokens).
     """
+    MULTI_TAB_GRACE_SECONDS = 30
+
+    def _ist_gekoppelt_fuer_wiederholung(rt_eintrag) -> bool:
+        return (
+            not body_token
+            or rt_eintrag.geraet in GEKOPPELTE_GERAETE
+            or device_pairing_service.ist_gekoppelt(db, rt_eintrag.family)
+        )
+
+    def _ausgeben(family: str, geraet: str, refresh_tok: str, user: User):
+        device_pairing_service.aktivitaet_vermerken(family)
+        tokens = issue_session(
+            response, db, user, family=family, geraet=geraet, refresh_token=refresh_tok
+        )
+        if body_token:
+            return _native_token_body(tokens)
+        return {"message": "Token refreshed"}
+
     body_token = req.refresh_token if req else None
     refresh_value = body_token or lies_refresh_token(request.cookies)
     if not refresh_value:
@@ -884,46 +1052,39 @@ def refresh(
         user = AuthService.get_user_by_id(db, rt.user_id)
         if not user or not user.is_active:
             raise HTTPException(status_code=401, detail="User nicht gefunden oder inaktiv")
-        family, geraet = rt.family, rt.geraet
         if AuthService.rotieren(db, rt, nachfolger):
-            device_pairing_service.aktivitaet_vermerken(family)
-            # Die Rotation stellt eine vollwertige Sitzung aus und geht deshalb
-            # ueber denselben Weg wie jeder Login. Vorher baute sie die drei
-            # Token selbst — und liess dabei die `jti` weg. Folge: ab dem ersten
-            # Refresh konnte der Logout das Access-Token nicht mehr auf die
-            # Blacklist setzen. Die Familie wird weitergereicht, damit die
-            # Wiederverwendungserkennung nicht abreisst — und das Geraet mit
-            # ihr, sonst waere eine gekoppelte Sitzung nach dem ersten Erneuern
-            # eine gewoehnliche Panel-Sitzung und verloere die Werkzeuge fuer
-            # den Rechner des Benutzers.
-            tokens = issue_session(
-                response, db, user, family=family, geraet=geraet, refresh_token=nachfolger
-            )
-            if body_token:
-                return _native_token_body(tokens)
-            return {"message": "Token refreshed"}
-        # Eine gleichzeitige Anfrage hat dieses Token eben rotiert: dann ist
-        # dies eine Wiederholung und bekommt denselben Nachfolger.
+            return _ausgeben(rt.family, rt.geraet, nachfolger, user)
+        # Eine gleichzeitige Anfrage hat dieses Token eben rotiert: dann greift
+        # der Wiederholungspfad darunter und liefert denselben Nachfolger.
 
-    recent_rt = AuthService.find_recently_used_refresh_token(db, refresh_value, max_age_seconds=30)
-    if recent_rt and (not body_token or recent_rt.geraet in GEKOPPELTE_GERAETE or device_pairing_service.ist_gekoppelt(db, recent_rt.family)):
+    recent_rt = AuthService.find_recently_used_refresh_token(
+        db, refresh_value, max_age_seconds=MULTI_TAB_GRACE_SECONDS
+    )
+    if recent_rt and _ist_gekoppelt_fuer_wiederholung(recent_rt):
         user = AuthService.get_user_by_id(db, recent_rt.user_id)
         if user and user.is_active:
             # Wurde der Nachfolger selbst schon weiterrotiert, ist das keine
-            # Wiederholung mehr. Die Familie bleibt stehen: auch zwei Fenster
-            # derselben App koennen so hintereinander landen.
+            # Wiederholung mehr. Die Familie bleibt binnen 30s stehen, damit
+            # parallele Tabs/Fenster den frischeren Stand nachladen koennen.
             if not AuthService.validate_refresh_token(db, nachfolger):
                 raise HTTPException(status_code=401, detail="Refresh-Token bereits weiterrotiert")
-            device_pairing_service.aktivitaet_vermerken(recent_rt.family)
-            tokens = issue_session(
-                response, db, user,
-                family=recent_rt.family, geraet=recent_rt.geraet, refresh_token=nachfolger,
-            )
-            if body_token:
-                return _native_token_body(tokens)
-            return {"message": "Token refreshed"}
+            return _ausgeben(recent_rt.family, recent_rt.geraet, nachfolger, user)
 
-    # Replay-Schutz: Wurde das Token bereits verwendet oder widerrufen,
+    # Verzoegerte Wiederholung nach abgebrochener Antwort / Service-Neustart / Standby / Urlaub:
+    # Fuer gekoppelte Geraete zeitlich unbegrenzt (innerhalb der 10J-Laufzeit),
+    # solange die Familie aktiv ist und der deterministische Nachfolger noch unbenutzt vorliegt.
+    delayed_rt = AuthService.find_used_refresh_token(db, refresh_value)
+    if delayed_rt and (
+        delayed_rt.geraet in GEKOPPELTE_GERAETE
+        or device_pairing_service.ist_gekoppelt(db, delayed_rt.family)
+    ):
+        if AuthService.validate_refresh_token(db, nachfolger):
+            user = AuthService.get_user_by_id(db, delayed_rt.user_id)
+            if user and user.is_active:
+                return _ausgeben(delayed_rt.family, delayed_rt.geraet, nachfolger, user)
+
+    # Replay-Schutz: Wurde das Token bereits verwendet (nach Ablauf der Grace-/
+    # Recovery-Frist oder nach bereits erfolgter Weiterrotation) bzw. widerrufen,
     # wird die gesamte Familie unverzüglich revoziert (RFC 6749 BCP).
     used_rt = AuthService.find_any_refresh_token(db, refresh_value)
     if used_rt and (used_rt.used_at is not None or used_rt.revoked_at is not None):
@@ -1085,10 +1246,35 @@ def update_ai_provider(
     return {"ai_provider_id": user.ai_provider_id}
 
 
+@router.patch("/me/preferences", response_model=UiPreferences)
+def update_ui_preferences(
+    req: UiPreferencesUpdateRequest,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+    _: None = Depends(verify_csrf),
+) -> dict:
+    """Speichert kompakte UI-Vorlieben (Favoriten-IDs und Dashboard-Reiter) geräteübergreifend."""
+    current = user.ui_preferences or {
+        "server_favorites": [],
+        "node_favorites": [],
+        "dashboard_tabs": None,
+    }
+    merged = dict(current)
+    if "server_favorites" in req.model_fields_set and req.server_favorites is not None:
+        merged["server_favorites"] = req.server_favorites
+    if "node_favorites" in req.model_fields_set and req.node_favorites is not None:
+        merged["node_favorites"] = req.node_favorites
+    if "dashboard_tabs" in req.model_fields_set:
+        merged["dashboard_tabs"] = req.dashboard_tabs
+
+    normalized = normalize_ui_preferences(merged)
+    user.ui_preferences_json = json.dumps(normalized, separators=(",", ":"))
+    db.commit()
+    return normalized
+
+
 # ── Profilbild (Avatar) ──────────────────────────────────────────────────
 
-# Groesse, erlaubte Typen und die Magic-Byte-Pruefung liegen in
-# services/bild_upload.py, weil das Gruppenlogo dieselben Regeln braucht.
 MAX_AVATAR_BYTES = bild_upload.MAX_BILD_BYTES
 ALLOWED_AVATAR_TYPES = bild_upload.ERLAUBTE_BILDTYPEN
 
@@ -1100,22 +1286,23 @@ async def upload_avatar(
     db: Session = Depends(get_db),
     _: None = Depends(verify_csrf),
 ) -> User:
-    """Lädt ein eigenes Profilbild hoch (max. 5 MB)."""
+    """Lädt ein eigenes Profilbild hoch (max. 5 MB) und bereinigt es über die zentrale Medien-Pipeline."""
     content_type = (file.content_type or "").lower().split(";")[0].strip()
     if content_type not in ALLOWED_AVATAR_TYPES:
         raise HTTPException(
             status_code=400,
             detail="Ungültiges Bildformat. Erlaubt sind JPEG, PNG, WebP und GIF.",
         )
-    content = await file.read()
+    content = await file.read(MAX_AVATAR_BYTES + 1)
     if len(content) > MAX_AVATAR_BYTES:
         raise HTTPException(status_code=400, detail="Bild darf maximal 5 MB groß sein.")
-    if not bild_upload.ist_gueltiges_bild(content, content_type):
-        raise HTTPException(status_code=400, detail="Ungültige oder beschädigte Bilddatei.")
+
+    try:
+        filename = bild_upload.sanitisiere_und_speichere_bild(content, "avatar", user.id)
+    except bild_upload.MediaValidationError as exc:
+        raise HTTPException(status_code=400, detail=exc.message) from exc
 
     bild_upload.loesche_bild(user.avatar_url)
-    filename = bild_upload.speichere_bild(content, content_type, "avatar", user.id)
-
     user.avatar_url = f"/api/auth/avatar/{filename}"
     db.commit()
     db.refresh(user)
@@ -1150,6 +1337,7 @@ def get_avatar(filename: str):
         headers={
             "Cache-Control": "public, max-age=86400",
             "Access-Control-Allow-Origin": "*",
+            "X-Content-Type-Options": "nosniff",
         },
     )
 
@@ -1357,8 +1545,15 @@ def delete_account(
     )
     # Der Index kann schon im Prozess liegen; dann fragt die Zeile oben den
     # Sidecar nicht. Die Adresse braucht die Loeschung danach in jedem Fall.
+    # `_predecrypted_email_pair` darf diesen Gegencheck nicht umgehen, sonst
+    # konsumiert ein fehlender Sidecar bei gecachtem User den Passkey-Nachweis.
     try:
-        _ = user.email
+        if user.email_encrypted:
+            from models.user import email_chiffrat_fuer_dis
+
+            DisClient.decrypt(email_chiffrat_fuer_dis(user.email_encrypted), aad="msm:user:email")
+        else:
+            _ = user.email
     except DisSidecarError as exc:
         raise HTTPException(
             status_code=503, detail="Die Verschlüsselung ist gerade nicht erreichbar. Bitte später erneut versuchen."
@@ -1472,7 +1667,11 @@ def setup_2fa(
         secret, aad=f"msm:user:{user.id}:2fa"
     )
     db.commit()
-    uri = DisClient.build_totp_uri("Maunting Service Manager", user.email, secret)
+    from services import branding_service
+
+    uri = DisClient.build_totp_uri(
+        branding_service.get_effective_brand_name(db=db), user.email, secret
+    )
     # Der QR-Code entsteht hier und nicht im Browser: die Antwort traegt das
     # Geheimnis ohnehin, ein zusaetzliches Bild verraet also nichts Neues — im
     # Gegensatz zum frueheren Weg ueber einen fremden Bilddienst, der es aus dem
@@ -1706,6 +1905,7 @@ def passkey_browser_optionen(
     req: BrowserVorgangKennung,
     request: Request,
     db: Session = Depends(get_db),
+    _: None = Depends(verify_csrf),
 ) -> dict:
     try:
         return passkey_service.browser_optionen(db, req.vorgang, request.headers.get("origin"))

@@ -899,9 +899,14 @@ def test_teamwissen_nur_mit_dem_gedaechtnisschalter(db: Session, regular_user: U
     for mitglied, gedaechtnis in ((darf, True), (darf_nicht, False)):
         _erlauben(db, mitglied, einwilligung=False)
         team_service.personal_team(db, mitglied)
+        rolle = team_service.create_team_role(
+            db, team=team, user=regular_user,
+            name="MemoryOnly" if gedaechtnis else "SkillsOnly",
+            permission_keys=["ai.memory.write"] if gedaechtnis else ["ai.skills.manage"],
+        )
         team_service.invite_member(
             db, team=team, user=regular_user, new_user_id=mitglied.id,
-            can_manage_skills=not gedaechtnis, can_manage_memory=gedaechtnis,
+            team_role_id=rolle.id,
         )
         team_service.accept_invitation(db, user=mitglied, team_id=team.id)
 
@@ -943,9 +948,13 @@ def test_gleichnamige_teams_heissen_im_angebot_verschieden(
     _erlauben(db, kollege, einwilligung=False)
     for gruender in (regular_user, zweiter):
         team = team_service.create_team(db, user=gruender, name="Alpha")
+        mem_rolle = team_service.create_team_role(
+            db, team=team, user=gruender, name="MemEditor",
+            permission_keys=["ai.memory.write"],
+        )
         team_service.invite_member(
             db, team=team, user=gruender, new_user_id=kollege.id,
-            can_manage_skills=False, can_manage_memory=True,
+            team_role_id=mem_rolle.id,
         )
         team_service.accept_invitation(db, user=kollege, team_id=team.id)
     gesehen = _modell(monkeypatch, {"aenderungen": []})
@@ -1235,3 +1244,49 @@ def test_eine_laune_ist_keine_sprechweise() -> None:
     """
     assert "wie der Mensch redet" in ai_gedaechtnis_schreiber.SYSTEMPROMPT
     assert "Laune eines Abends" in ai_gedaechtnis_schreiber.SYSTEMPROMPT
+
+
+def test_custom_provider_faellt_fuer_gedaechtnis_nie_auf_fremde_cloud_zurueck(
+    db: Session, regular_user: User
+) -> None:
+    """Ein Gespräch über einen Custom-Provider darf nie still an einen fremden Cloud-Provider gehen."""
+    custom = AiProvider(
+        name=f"LokalerCustom-{uuid4().hex[:6]}",
+        provider_kind="custom",
+        custom_base_url="https://llm.example.com/v1",
+        default_model="llama3.2",
+        enabled=True,
+        requires_api_key=False,
+        memory_enabled=False,
+    )
+    cloud = AiProvider(
+        name=f"FremdeCloud-{uuid4().hex[:6]}",
+        provider_kind="openrouter",
+        default_model="gpt-4o-mini",
+        memory_enabled=True,
+        memory_model="claude-memory",
+        enabled=True,
+        requires_api_key=False,
+    )
+    db.add_all([custom, cloud])
+    db.commit()
+    db.refresh(custom)
+    db.refresh(cloud)
+
+    gewaehlt = ai_gedaechtnis_schreiber.gedaechtnis_anbieter(
+        db, regular_user, bevorzugt=custom.id
+    )
+    assert gewaehlt is not None
+    provider, modell, _ = gewaehlt
+    assert provider.id == custom.id
+    assert modell == "llama3.2"
+
+    # Hat der Custom-Provider kein Standardmodell, bricht der Schreiber lieber ab statt Cloud zu nutzen.
+    custom.default_model = ""
+    db.commit()
+    assert (
+        ai_gedaechtnis_schreiber.gedaechtnis_anbieter(
+            db, regular_user, bevorzugt=custom.id
+        )
+        is None
+    )

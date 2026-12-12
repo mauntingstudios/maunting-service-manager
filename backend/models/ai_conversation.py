@@ -3,6 +3,7 @@
 from datetime import datetime, timezone
 
 from sqlalchemy import (
+    BigInteger,
     Boolean,
     CheckConstraint,
     DateTime,
@@ -40,12 +41,14 @@ from models.dis_text import ai_text
 #: Diese Aufzaehlung ist die Wahrheitsquelle: der CheckConstraint unten wird
 #: daraus **erzeugt**, `ai_chat_service` nimmt sie entgegen. Wer eine weitere Art
 #: braucht, traegt sie hier ein — und bekommt die Schranke geschenkt.
-ARTEN = ("primary", "guardian", "worker")
+ARTEN = ("primary", "guardian", "worker", "docs")
 
 #: Die Arten, von denen es je Benutzer hoechstens **eine** Unterhaltung gibt.
 #: Der eindeutige Index unten wird aus dieser Aufzaehlung erzeugt; ``worker``
-#: steht bewusst nicht darin — mehrere gleichzeitige Auftraege sind der Zweck.
-EINZELFENSTER = ("primary", "guardian")
+#: und ``primary`` (Multi-Chat) stehen nicht mehr darin — ein Benutzer kann
+#: beliebig viele eigene Chat-Unterhaltungen und Projekt-Chats fuehren, waehrend
+#: das ``guardian``-Hintergrundfenster weiterhin eindeutig je Benutzer bleibt.
+EINZELFENSTER = ("guardian",)
 
 
 class AiConversation(Base):
@@ -97,6 +100,16 @@ class AiConversation(Base):
                 "kind IN (" + ", ".join(f"'{art}'" for art in EINZELFENSTER) + ")"
             ),
         ),
+        # Ein Dokument-Chat je (Benutzer, Dokument). Die Art `docs` faellt
+        # bewusst nicht unter `EINZELFENSTER`: ihre Eindeutigkeit haengt am
+        # Dokument, nicht am Benutzer allein.
+        Index(
+            "uq_ai_conversations_user_document",
+            "user_id",
+            "document_id",
+            unique=True,
+            postgresql_where=text("kind = 'docs' AND document_id IS NOT NULL"),
+        ),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
@@ -109,6 +122,22 @@ class AiConversation(Base):
     )
     server_id: Mapped[int | None] = mapped_column(
         Integer, ForeignKey("servers.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    # Docs-Gespraech: ein Fenster je (Benutzer, Dokument). Der Titel bleibt
+    # generisch, damit kein Dokumenttitel im Klartext in dieser Tabelle steht.
+    document_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("documents.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    # Optionale Zuordnung zu einem AI-Projekt (Wissens- oder Code-Projekt).
+    project_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("ai_projects.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    # Optionale Verknüpfung zur auslösenden Chat-Unterhaltung (z. B. bei Workern).
+    parent_conversation_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("ai_conversations.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    pinned: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false()
     )
     title: Mapped[str] = mapped_column(ai_text("ai_conversations.title"), nullable=False)
     # Nur eine spaetere, explizit minimierte Zusammenfassung; nie Provider-Interna.
@@ -248,6 +277,11 @@ class AiMessage(Base):
         Integer, ForeignKey("ai_providers.id", ondelete="SET NULL"), nullable=True
     )
     model: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    # Routing-Transparenz fuer Antworten ueber den Singra KI-Router (nur beim Hover sichtbar).
+    routed_tier: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    routed_model: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    routed_provider_name: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    routed_reason: Mapped[str | None] = mapped_column(String(128), nullable=True)
     request_id: Mapped[str | None] = mapped_column(String(36), unique=True, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False

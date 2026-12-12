@@ -2,16 +2,17 @@ import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import { resolve } from 'path'
 
-import { panelCsp } from './vite.csp'
-import { fontsourceWoff2Only } from './vite.fontsource'
+import { panelCsp } from './vite.csp.ts'
+import { fontsourceWoff2Only } from './vite.fontsource.ts'
 
 export default defineConfig({
   // Wer meldet: Web-Panel, Pontis oder MSS. Der Praesenz-Client liest das.
   define: { __MSM_APP__: JSON.stringify('web') },
+  optimizeDeps: { exclude: ['@maunting/ui'] },
   plugins: [fontsourceWoff2Only(), react(), panelCsp()],
   resolve: {
     alias: {
-      '@': resolve(__dirname, 'src'),
+      '@': resolve(import.meta.dirname, 'src'),
     },
   },
   server: {
@@ -40,7 +41,9 @@ export default defineConfig({
     // set VITE_API_URL=http://127.0.0.1:8000 and skip the proxy.
     proxy: {
       '/api': {
-        target: 'http://localhost:8000',
+        // VITE_PROXY_TARGET erlaubt einen zweiten lokalen Backend-Port, ohne
+        // die .env oder den geteilten Dev-Stack umzubauen.
+        target: process.env.VITE_PROXY_TARGET || 'http://localhost:8000',
         changeOrigin: true,
         // Console WebSocket upgrades
         ws: true,
@@ -81,7 +84,7 @@ export default defineConfig({
   test: {
     globals: true,
     environment: 'jsdom',
-    include: ['src/**/*.test.{ts,tsx}'],
+    include: ['src/**/*.test.{ts,tsx}', 'packages/maunting-ui/src/**/*.test.{ts,tsx}'],
     setupFiles: ['./src/test/setup.ts'],
   },
 })

@@ -1,49 +1,81 @@
-import { Bot } from 'lucide-react'
+import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Link } from 'react-router-dom'
+import { useSearchParams } from 'react-router-dom'
 
-import { AiMemoryManager } from '@/components/ai/AiMemoryManager'
+import { teamsApi, type Team } from '@/api/teams'
+import { AiKnowledgeWorkspace, type AiKnowledgeSection } from '@/components/ai/AiKnowledgeWorkspace'
+import { AiPersonalizationCard } from '@/components/ai/AiPersonalizationCard'
 import { AiUsageCard } from '@/components/ai/AiUsageCard'
+import { useHasPermission } from '@/hooks/useHasPermission'
+
+export type { AiKnowledgeSection as AiTabSection }
 
 /**
- * Der persönliche KI-Bereich im Profil — und nur der.
+ * Der persönliche KI-Bereich im Profil.
  *
- * Hier standen einmal API-Key-Formulare (mit BYOK entfallen) und bis eben die
- * Skill-Verwaltung. Die gehört nicht hierher: ein Skill gilt entweder panelweit
- * oder in einem Team, nie „für dieses Profil". Er wird deshalb dort gepflegt,
- * wo er gilt — persönliche unter Teams → Persönlich, geteilte beim Team,
- * panelweite in den Einstellungen.
- *
- * Was bleibt, gehört wirklich dem Benutzer: sein Gedächtnis. Niemand sonst
- * sieht es, und es taucht auch unter Teams nicht mehr auf.
+ * Nutzt die zentrale, modulare AiKnowledgeWorkspace-Komponente,
+ * sodass persönliches Wissen und Team-Wissen exakt dieselbe
+ * saubere Tab-Struktur und Design-DNA teilen.
  */
 export function AiTab() {
   const { t } = useTranslation()
+  const canChat = useHasPermission('ai.chat.use')
+  const canUseSkills = useHasPermission('ai.skills.use')
+  const [personalTeam, setPersonalTeam] = useState<Team | null>(null)
+  const [searchParams, setSearchParams] = useSearchParams()
+
+  const sectionParam = searchParams.get('section')
+  const activeSection: AiKnowledgeSection =
+    sectionParam === 'skills' && canUseSkills && personalTeam
+      ? 'skills'
+      : sectionParam === 'personalization' && canChat
+        ? 'personalization'
+        : 'memory'
+
+  const handleTabChange = (next: AiKnowledgeSection) => {
+    const nextParams = new URLSearchParams(searchParams)
+    if (next === 'memory') {
+      nextParams.delete('section')
+    } else {
+      nextParams.set('section', next)
+    }
+    setSearchParams(nextParams, { replace: true })
+  }
+
+  useEffect(() => {
+    let active = true
+    if (canUseSkills) {
+      teamsApi.list()
+        .then((rows) => {
+          if (active) {
+            const found = rows.find((r) => r.is_personal) ?? null
+            setPersonalTeam(found)
+          }
+        })
+        .catch(() => {
+          // Keine störende Meldung: ohne Teamliste bleibt der Bereich verborgen
+        })
+    }
+    return () => { active = false }
+  }, [canUseSkills])
 
   return (
-    <section className="space-y-6" aria-labelledby="ai-profile-title">
-      <div className="msm-card p-6">
-        <div className="flex items-center gap-2">
-          <Bot className="h-5 w-5 text-secondary" aria-hidden="true" />
-          <h2 id="ai-profile-title" className="font-headline text-title-lg font-semibold text-on-surface">
-            {t('ai.profile.title')}
-          </h2>
-        </div>
-        <p className="mt-2 max-w-3xl text-sm text-on-surface-variant">
-          {t('ai.profile.description')}
-        </p>
-        <p className="mt-3 max-w-3xl text-xs leading-5 text-on-surface-variant">
-          {t('ai.profile.skillsMoved')}{' '}
-          <Link to="/teams" className="text-primary underline underline-offset-2">
-            {t('ai.profile.skillsMovedLink')}
-          </Link>
-        </p>
-      </div>
-      {/* Das eigene Kontingent gehört hierher: es ist die Antwort auf „warum
-          hat die KI mich abgewiesen?", und die darf nicht nur der Betreiber
-          nachschlagen können. */}
-      <AiUsageCard />
-      <AiMemoryManager />
-    </section>
+    <AiKnowledgeWorkspace
+      title={t('ai.profile.title')}
+      description={t('ai.profile.description')}
+      memoryScope={{ kind: 'user' }}
+      skillScope={personalTeam ? {
+        kind: 'team',
+        teamId: personalTeam.id,
+        personal: true,
+        canManage: personalTeam.can_manage_skills ?? true,
+      } : null}
+      canUseSkills={canUseSkills}
+      topContent={<AiUsageCard />}
+      personalizationContent={canChat ? <AiPersonalizationCard /> : undefined}
+      activeSection={activeSection}
+      onSectionChange={handleTabChange}
+    />
   )
 }
+

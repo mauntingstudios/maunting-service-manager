@@ -4,21 +4,24 @@ import { useTranslation } from 'react-i18next'
 
 import { aiApi, type AiContextPolicy } from '@/api/ai'
 import { SanitizedApiError } from '@/api/client'
-import { Dropdown } from '@/Singra/UI'
+import { Dropdown } from '@maunting/ui'
 import { toast } from '@/stores/toastStore'
 
 /**
  * Ab wie viel Prozent des Kontextfensters zusammengefasst wird.
  *
- * Wie groß das Fenster ist, sagt der Modellkatalog des Anbieters — dafür gibt
- * es hier bewusst nichts einzustellen. Einstellbar ist nur die Abwägung, die
- * MSM nicht für den Betreiber treffen kann: früh falten heißt kleinere und
- * billigere Anfragen, spät falten heißt, dass die KI mehr vom Gespräch wörtlich
- * vor sich hat. Bei einem Hoster fällt das anders aus als bei einer
- * Privatinstallation.
+ * Wie groß das Fenster ist, sagt der Modellkatalog des Anbieters. Wie viel
+ * davon eine Anfrage höchstens nutzen darf, steht als Obergrenze an der Rolle
+ * („Rollen & Kontingente“) — hier ist dazu nichts einzustellen. Einstellbar ist
+ * nur die Abwägung, die MSM nicht für den Betreiber treffen kann: früh falten
+ * heißt kleinere und billigere Anfragen, spät falten heißt, dass die KI mehr
+ * vom Gespräch wörtlich vor sich hat. Bei einem Hoster fällt das anders aus als
+ * bei einer Privatinstallation.
  *
- * Panelweit und nicht je Rolle: sonst wäre dieselbe Unterhaltung je nachdem,
- * wer sie zuletzt fortgesetzt hat, verschieden stark gefaltet.
+ * Der Prozentsatz bleibt panelweit und nicht je Rolle: sonst wäre dieselbe
+ * Unterhaltung je nachdem, wer sie zuletzt fortgesetzt hat, verschieden stark
+ * gefaltet. Das Budget, auf das er sich bezieht, ist dagegen sehr wohl
+ * rollenabhängig — es kommt aus `ai_context_window`.
  */
 export function AiContextSettings({ canWrite }: { canWrite: boolean }) {
   const { t } = useTranslation()
@@ -38,6 +41,7 @@ export function AiContextSettings({ canWrite }: { canWrite: boolean }) {
     setBusy(true)
     try {
       setState(await aiApi.setContextPolicy(Number(value)))
+      window.dispatchEvent(new CustomEvent('msm:ai-context-settings-changed'))
       toast.success(t('ai.context.saved'))
     } catch (error: unknown) {
       toast.error(error instanceof SanitizedApiError ? error.message : t('ai.context.errors.save'))
@@ -56,7 +60,7 @@ export function AiContextSettings({ canWrite }: { canWrite: boolean }) {
   // die API nimmt jede Zahl im erlaubten Bereich, und ein Dropdown, dessen
   // `value` in keiner Option vorkommt, zeigt leer an — es sähe aus, als wäre
   // nichts eingestellt.
-  const stufen = Array.from(new Set([60, 70, 75, 80, 90, state.compaction_percent]))
+  const stufen = Array.from(new Set([60, 65, 70, 75, 80, 85, 90, state.compaction_percent]))
     .filter((wert) => wert >= state.min_percent && wert <= state.max_percent)
     .sort((links, rechts) => links - rechts)
 

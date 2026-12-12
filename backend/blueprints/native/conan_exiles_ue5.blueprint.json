@@ -5,7 +5,12 @@
     "name": "Conan Exiles (UE5)",
     "category": "steam_game",
     "author": "Maunting Studios",
-    "description": "Conan Exiles Enhanced (UE5) Dedicated Server (App-ID 443030, Workshop 440900)."
+    "description": "Conan Exiles Enhanced (UE5) Dedicated Server (App-ID 443030, Workshop 440900).",
+    "platforms": [
+      "pc",
+      "ps5",
+      "xbox"
+    ]
   },
   "runtime": {
     "image": "ghcr.io/parkervcp/steamcmd:debian",
@@ -85,12 +90,24 @@
     "modInjection": "file",
     "modStartupArgumentFormat": null,
     "modListFilePath": "ConanSandbox/Mods/modlist.txt",
-    "modListContent": "postInstallTargetBasenames",
+    "modListTargets": [
+      {
+        "file": "ConanSandbox/Mods/modlist.txt",
+        "valueSource": "postInstallTargetBasenames",
+        "separator": "\n",
+        "entryTemplate": "*{VALUE}"
+      }
+    ],
     "postInstall": [
       {
         "operation": "copy",
         "source": "steamapps/workshop/content/{WORKSHOP_APP_ID}/{WORKSHOP_ID}/**/*.pak",
         "target": "ConanSandbox/Mods/{BASENAME}",
+        "purgeBefore": [
+          "ConanSandbox/Saved/ExtractedMods/{STEM}-LinuxServer.pak",
+          "ConanSandbox/Saved/ExtractedMods/{STEM}-LinuxServer.utoc",
+          "ConanSandbox/Saved/ExtractedMods/{STEM}-LinuxServer.ucas"
+        ],
         "required": true
       }
     ]

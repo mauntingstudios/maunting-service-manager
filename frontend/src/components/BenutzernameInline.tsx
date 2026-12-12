@@ -3,7 +3,7 @@ import { Pencil } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import { useBenutzernameSpeichern } from '@/components/BenutzernameFeld'
-import { Button, Input, Kurzinfo } from '@/Singra/UI'
+import { Button, Input, Kurzinfo } from '@maunting/ui'
 import { benutzernameFehler } from '@/lib/benutzername'
 import { useAuthStore } from '@/stores/authStore'
 
@@ -73,7 +73,7 @@ export function BenutzernameInline({ className = '' }: Props) {
             onKeyDown={(e) => {
               if (e.key === 'Escape') setOffen(false)
             }}
-            maxLength={32}
+            maxLength={12}
             autoComplete="username"
             autoFocus
             className={`h-8 ${fehler ? 'border-status-destructive focus:ring-status-destructive' : ''}`}

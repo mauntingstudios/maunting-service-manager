@@ -2,6 +2,7 @@ import { act, renderHook } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
+  aiApi,
   attachAiRun,
   streamAiMessage,
   type AiRunSnapshot,
@@ -13,6 +14,7 @@ import { SanitizedApiError } from '@/api/client'
 import i18n from '@/i18n'
 import { useToastStore } from '@/stores/toastStore'
 import { useAiLauf, type Entry } from './useAiLauf'
+import type { ChatScopeApi } from './chatScope'
 
 vi.mock('@/api/ai', async (importOriginal) => {
   const original = await importOriginal<typeof import('@/api/ai')>()
@@ -66,6 +68,24 @@ function antworten(entries: Entry[]) {
   ))
 }
 
+function fremdeApi(): ChatScopeApi {
+  return {
+    scopeKey: 'docs:doc-1',
+    getConversation: vi.fn(),
+    listActions: vi.fn(),
+    getActiveRun: vi.fn(),
+    getContextStatus: vi.fn(),
+    listAttachments: vi.fn().mockResolvedValue([]),
+    uploadAttachment: vi.fn(),
+    deleteAttachment: vi.fn().mockResolvedValue(undefined),
+    clearHistory: vi.fn(),
+    editMessage: vi.fn(),
+    stopRun: vi.fn().mockResolvedValue({ ok: true, stopped: true }),
+    typing: vi.fn(),
+    stream: vi.fn().mockResolvedValue(undefined),
+  }
+}
+
 describe('useAiLauf', () => {
   beforeEach(() => {
     vi.mocked(streamAiMessage).mockReset().mockResolvedValue(undefined)
@@ -73,6 +93,26 @@ describe('useAiLauf', () => {
     // Der Toast-Stapel ist hier eine Zusicherung und kein Beiwerk: zweimal
     // wird geprüft, was darin steht, und einmal, dass er leer bleibt.
     useToastStore.setState({ toasts: [] })
+  })
+
+  it('sendet und stoppt über die injizierte Fenster-API', async () => {
+    const api = fremdeApi()
+    const { result } = renderHook(() => useAiLauf({
+      providerId: 1,
+      canAttach: true,
+      denken: { an: false, stufe: null },
+      ladeKontext: async () => {},
+      setAttachments: () => {},
+      api,
+    }))
+
+    await act(async () => { await result.current.sendContent('Nur ins Dokument') })
+    expect(api.stream).toHaveBeenCalledOnce()
+    expect(streamAiMessage).not.toHaveBeenCalled()
+
+    await act(async () => { await result.current.stoppeLauf() })
+    expect(api.stopRun).toHaveBeenCalledOnce()
+    expect(aiApi.stopRun).not.toHaveBeenCalled()
   })
 
   it('schickt einen Anhang auch ohne Begleittext', async () => {
@@ -300,10 +340,9 @@ describe('useAiLauf', () => {
     expect(antworten(result.current.entries).map((m) => m.status)).toEqual(['failed'])
   })
 
-  it('bricht beim Verlassen der Seite still ab', async () => {
-    // Weggehen ist kein Fehlschlag. Der Lauf arbeitet auf dem Server weiter,
-    // abgebrochen wird allein die Anzeige — ein Toast wäre hier eine
-    // Falschmeldung über eine Antwort, die es noch gibt.
+  it('läuft beim Verlassen der Seite im Hintergrund weiter (kein stiller Abbruch)', async () => {
+    // Verlässt der Nutzer den Chat oder wechselt die Ansicht, wird die Antwort
+    // im Hintergrund weiter generiert. Der Strom wird beim Unmount nicht abgebrochen.
     const signale: (AbortSignal | undefined)[] = []
     vi.mocked(streamAiMessage).mockImplementation((_payload, _onEvent, signal) => (
       new Promise((_erfuellen, verwerfen) => {
@@ -323,10 +362,8 @@ describe('useAiLauf', () => {
     unmount()
     await act(async () => {})
 
-    // Erst der Beleg, dass überhaupt abgebrochen wurde — sonst bewiese die
-    // leere Toastliste darunter nur, dass nie ein Strom lief.
     expect(signale).toHaveLength(1)
-    expect(signale[0]?.aborted).toBe(true)
+    expect(signale[0]?.aborted).toBe(false)
     expect(useToastStore.getState().toasts).toEqual([])
   })
 
@@ -374,5 +411,56 @@ describe('App-Faehigkeiten', () => {
     expect(vi.mocked(streamAiMessage).mock.calls[0][0]).toEqual(
       expect.objectContaining({ app_faehigkeiten: { computer_use: false } }),
     )
+  })
+})
+
+describe('TTFT-Optimierungen', () => {
+  it('spült das erste Delta ohne rAF-Wartezeit sofort in die Antwort', async () => {
+    const originalRaf = globalThis.requestAnimationFrame
+    const queuedFrames: FrameRequestCallback[] = []
+    globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+      queuedFrames.push(cb)
+      return queuedFrames.length
+    }) as typeof requestAnimationFrame
+
+    try {
+      vi.mocked(streamAiMessage).mockImplementation(async (_payload, onEvent) => {
+        onEvent({ event: 'message', data: { message_id: 'msg-fast', request_id: 'r-1' } })
+        onEvent({ event: 'delta', data: { content: 'Sofort' } })
+      })
+      const { result } = baueLauf()
+
+      await act(async () => { await result.current.sendContent('Hallo') })
+
+      // Erstes Stueck darf nicht im queuedFrames-Puffer liegenbleiben
+      expect(queuedFrames).toHaveLength(0)
+      expect(antworten(result.current.entries)[0].content).toBe('Sofort')
+    } finally {
+      globalThis.requestAnimationFrame = originalRaf
+    }
+  })
+
+  it('fragt listAttachments nur ab wenn mitAnhaengen gesetzt ist', async () => {
+    const api = fremdeApi()
+    vi.mocked(api.stream).mockImplementation(async (_payload, onEvent) => {
+      onEvent({
+        event: 'message',
+        data: { message_id: 'msg-1', request_id: 'r-1', user_message_id: 'u-real' },
+      })
+    })
+    const { result } = renderHook(() => useAiLauf({
+      providerId: 1,
+      canAttach: true,
+      denken: { an: false, stufe: null },
+      ladeKontext: async () => {},
+      setAttachments: () => {},
+      api,
+    }))
+
+    await act(async () => { await result.current.sendContent('Ohne Datei', false) })
+    expect(api.listAttachments).not.toHaveBeenCalled()
+
+    await act(async () => { await result.current.sendContent('Mit Datei', true) })
+    expect(api.listAttachments).toHaveBeenCalledTimes(1)
   })
 })

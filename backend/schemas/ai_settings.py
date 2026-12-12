@@ -7,6 +7,9 @@ from pydantic import BaseModel, Field, SecretStr
 
 from services.ai_limit_service import (
     DICTATION_MINUTES_LIMIT_MAX,
+    KONTEXT_DECKEL_MAX,
+    KONTEXT_DECKEL_MIN,
+    MAX_ATTACHMENT_STORAGE_MB_MAX,
     MAX_MEMORY_ENTRIES_MAX,
     MAX_REASONING_EFFORT_MAX,
     REALTIME_MINUTES_LIMIT_MAX,
@@ -25,12 +28,20 @@ ReasoningLimit = Annotated[int | None, Field(ge=0, le=MAX_REASONING_EFFORT_MAX)]
 #: liegt deutlich unter den Kontingenten — warum, steht bei
 #: ``ai_limit_service.MAX_MEMORY_ENTRIES_MAX``.
 MemoryLimit = Annotated[int | None, Field(ge=0, le=MAX_MEMORY_ENTRIES_MAX)]
+AttachmentStorageLimit = Annotated[int | None, Field(ge=0, le=MAX_ATTACHMENT_STORAGE_MB_MAX)]
+#: Anfragedeckel je Rolle. Anders als die Felder darüber heißt ``None`` hier
+#: „nichts hinterlegt“ und nicht „unbegrenzt“: dann gilt
+#: ``ai_context_window.ANFRAGE_DECKEL_TOKENS``. Die Untergrenze ist kein
+#: Geschmack — darunter füllt der Systemprompt den Großteil des Budgets, und der
+#: Verlauf würde dauerhaft abgeschnitten statt gefaltet.
+ContextCeiling = Annotated[int | None, Field(ge=KONTEXT_DECKEL_MIN, le=KONTEXT_DECKEL_MAX)]
 
 
 class AiLimitsBase(BaseModel):
     """Vollständiges Limit-Set; ``None`` bedeutet in jedem Feld explizit
     unbegrenzt."""
 
+    five_hour_token_limit: TokenLimit = None
     daily_token_limit: TokenLimit
     weekly_token_limit: TokenLimit
     monthly_token_limit: TokenLimit
@@ -45,10 +56,35 @@ class AiLimitsBase(BaseModel):
     # Zeile darüber — ``set_role_limit`` verlangt *alle* ``LIMIT_FIELDS``, also
     # muss auch ein Aufrufer ohne dieses Feld ein vollständiges Set liefern.
     max_memory_entries: MemoryLimit = None
+    # Maximaler Speicherplatz für KI-Dateianhänge in MB.
+    max_attachment_storage_mb: AttachmentStorageLimit = None
+
+
+class RoleAiModelAccessItem(BaseModel):
+    """Modell-Zugriffsdefinition für genau einen Provider."""
+
+    provider_id: int
+    allow_all: bool = True
+    allowed_models: list[str] = Field(default_factory=list)
+
+
+class RoleAiModelAccessResponse(RoleAiModelAccessItem):
+    """Provider-Modellfreigabe mit Name zur UI-Darstellung."""
+
+    provider_name: str | None = None
 
 
 class AiRoleLimitsUpdate(AiLimitsBase):
     """Ersetzt die KI-Limits genau einer Rolle."""
+
+    allow_all_models: bool | None = None
+    router_only: bool | None = None
+    soft_cap_downgrade: bool | None = None
+    model_access: list[RoleAiModelAccessItem] | None = None
+    # Steht bewusst nicht in ``AiLimitsBase``: dort heißt ``None`` in jedem Feld
+    # „unbegrenzt“, hier heißt es „Standard“. Fehlt das Feld im Rumpf, bleibt
+    # der gespeicherte Wert stehen (siehe Router).
+    max_context_tokens: ContextCeiling = None
 
 
 class AiRoleLimitsResponse(AiLimitsBase):
@@ -57,13 +93,20 @@ class AiRoleLimitsResponse(AiLimitsBase):
     role_id: int
     role_name: str
     configured: bool
+    allow_all_models: bool = True
+    router_only: bool = False
+    soft_cap_downgrade: bool = False
+    model_access: list[RoleAiModelAccessResponse] = Field(default_factory=list)
     updated_at: datetime | None = None
+    max_context_tokens: ContextCeiling = None
 
 
 class EffectiveAiLimitsResponse(AiLimitsBase):
     """Backendseitig aufgelöste Grenzen des aktuellen Benutzers."""
 
     role_ids: list[int] = Field(default_factory=list)
+    router_only: bool = False
+    soft_cap_downgrade: bool = False
 
 
 class AiWebSearchKeyUpdate(BaseModel):
@@ -71,8 +114,6 @@ class AiWebSearchKeyUpdate(BaseModel):
 
     api_key: SecretStr | None = Field(default=None, max_length=512)
     searxng_url: str | None = Field(default=None, max_length=512)
-    google_cse_api_key: SecretStr | None = Field(default=None, max_length=512)
-    google_cse_cx: str | None = Field(default=None, max_length=256)
     ai_enabled: bool | None = None
     external_apis_on_custom: bool | None = None
 
@@ -84,8 +125,6 @@ class AiWebSearchStatus(BaseModel):
     search_engine_configured: bool = False
     ai_enabled: bool = True
     has_api_key: bool = False
-    has_google_cse: bool = False
-    google_cse_cx: str | None = None
     external_apis_on_custom: bool = False
     searxng_url: str | None = None
     default_searxng_url: str = "http://127.0.0.1:8888"
@@ -274,6 +313,7 @@ class AiUsageEntry(BaseModel):
 
     user_id: int
     username: str
+    tokens_5h: int = 0
     tokens_today: int
     tokens_week: int
     tokens_month: int
@@ -359,6 +399,10 @@ class AiUsageMine(AiUsageEntry):
 
     limits: EffectiveAiLimitsResponse
     cost_policy: AiCostPolicyStatus
+    reset_5h_at: datetime | None = None
+    reset_today_at: datetime | None = None
+    reset_week_at: datetime | None = None
+    reset_month_at: datetime | None = None
 
 
 class AiLearningPolicyStatus(BaseModel):
@@ -388,3 +432,10 @@ class AiGuardianPolicyStatus(BaseModel):
 
 class AiGuardianPolicyUpdate(BaseModel):
     enabled: bool
+
+
+class AiPersonalizationSettings(BaseModel):
+    """Persoenliche Stilvorgaben und eigene Hinweise fuer Singra."""
+
+    style_preset: Literal["singra", "casual", "professional", "concise"] = "singra"
+    custom_instructions: str = Field(default="", max_length=1500)

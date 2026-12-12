@@ -5,13 +5,14 @@ folgen in separaten Schnitten, damit Rollenverwaltung und Secret-Flows nicht
 zu einem schwer prüfbaren Monolithen werden.
 """
 
+import json
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from database import SessionLocal, get_db
 from dependencies import get_current_user, require_global, verify_csrf
-from models import Role, User
+from models import AiProvider, Role, User
 from schemas.ai_settings import (
     AiContextPolicyStatus,
     AiContextPolicyUpdate,
@@ -27,8 +28,10 @@ from schemas.ai_settings import (
     AiMapTilerStatus,
     AiMemorySearchStatus,
     AiMemorySearchUpdate,
+    AiPersonalizationSettings,
     AiRoleLimitsResponse,
     AiRoleLimitsUpdate,
+    RoleAiModelAccessResponse,
     AiSatelliteCredentialsUpdate,
     AiSatelliteStatus,
     AiTomTomKeyUpdate,
@@ -69,11 +72,36 @@ def _role_response(db: Session, role: Role) -> AiRoleLimitsResponse:
         field: getattr(row, field) if row is not None else None
         for field in ai_limit_service.LIMIT_FIELDS
     }
+    access_rows = ai_limit_service.get_role_model_access(db, role.id)
+    provs = {p.id: p.name for p in db.query(AiProvider.id, AiProvider.name).all()}
+    model_access: list[RoleAiModelAccessResponse] = []
+    for ar in access_rows:
+        parsed_models: list[str] = []
+        if ar.allowed_models_json:
+            try:
+                raw_m = json.loads(ar.allowed_models_json)
+                if isinstance(raw_m, list):
+                    parsed_models = [str(x) for x in raw_m if str(x).strip()]
+            except Exception:
+                pass
+        model_access.append(
+            RoleAiModelAccessResponse(
+                provider_id=ar.provider_id,
+                provider_name=provs.get(ar.provider_id),
+                allow_all=ar.allow_all,
+                allowed_models=parsed_models,
+            )
+        )
     return AiRoleLimitsResponse(
         role_id=role.id,
         role_name=role.name,
         configured=row is not None,
+        allow_all_models=row.allow_all_models if row is not None else True,
+        router_only=bool(getattr(row, "router_only", False)) if row is not None else False,
+        soft_cap_downgrade=bool(getattr(row, "soft_cap_downgrade", False)) if row is not None else False,
+        model_access=model_access,
         updated_at=row.updated_at if row is not None else None,
+        max_context_tokens=row.max_context_tokens if row is not None else None,
         **values,
     )
 
@@ -118,8 +146,41 @@ def update_role_limits(
         feld: genannt[feld] if feld in genannt else (getattr(bisher, feld) if bisher else None)
         for feld in ai_limit_service.LIMIT_FIELDS
     }
+    allow_all_models = (
+        bool(genannt["allow_all_models"])
+        if "allow_all_models" in genannt
+        else (bisher.allow_all_models if bisher else True)
+    )
+    router_only = (
+        bool(genannt["router_only"])
+        if "router_only" in genannt
+        else (bool(getattr(bisher, "router_only", False)) if bisher else False)
+    )
+    soft_cap_downgrade = (
+        bool(genannt["soft_cap_downgrade"])
+        if "soft_cap_downgrade" in genannt
+        else (bool(getattr(bisher, "soft_cap_downgrade", False)) if bisher else False)
+    )
+    # Wie bei `allow_all_models`: ein fehlendes Feld behaelt den gespeicherten
+    # Wert. Ein ausdrueckliches ``null`` heisst hier „nichts hinterlegt“ —
+    # dann gilt der Standarddeckel, nicht „unbegrenzt“.
+    deckel = (
+        genannt["max_context_tokens"]
+        if "max_context_tokens" in genannt
+        else (bisher.max_context_tokens if bisher else None)
+    )
     try:
-        ai_limit_service.set_role_limit(db, role.id, values)
+        ai_limit_service.set_role_limit(
+            db,
+            role.id,
+            values,
+            allow_all_models=allow_all_models,
+            router_only=router_only,
+            soft_cap_downgrade=soft_cap_downgrade,
+        )
+        ai_limit_service.set_role_context_ceiling(db, role.id, deckel)
+        if "model_access" in genannt and genannt["model_access"] is not None:
+            ai_limit_service.set_role_model_access(db, role.id, genannt["model_access"])
         # Ein leeres Feld heisst in jedem Feld „unbegrenzt“ — seit dem
         # 05.10.2026 auch bei ``max_memory_entries``. Vorher stand das
         # Memory-Feld hier getrennt unter ``unset_fields``, weil es beim Merken
@@ -136,6 +197,11 @@ def update_role_limits(
                 "unlimited_fields": sorted(
                     field for field, value in values.items() if value is None
                 ),
+                "allow_all_models": allow_all_models,
+                # Nicht `max_context_tokens`: `audit_service` maskiert jeden
+                # Schlüssel mit „token“, und im Trail stünde dann „[redacted]“
+                # statt der eingestellten Zahl.
+                "max_context": deckel,
             },
         )
         db.commit()
@@ -164,8 +230,6 @@ def get_web_search_status(
         search_engine_configured=ai_web_search_service.is_search_engine_configured(),
         ai_enabled=ai_web_search_service.ai_web_search_enabled(),
         has_api_key=ai_web_search_service.api_key() is not None,
-        has_google_cse=ai_web_search_service.has_google_cse(),
-        google_cse_cx=ai_web_search_service.google_cse_cx(),
         external_apis_on_custom=ai_web_search_service.external_apis_on_custom_searxng(),
         searxng_url=ai_web_search_service.searxng_url(),
         default_searxng_url=ai_web_search_service.default_searxng_url(),
@@ -181,7 +245,7 @@ def set_web_search_key(
     actor: User = Depends(require_global("panel.settings.write")),
     _: None = Depends(verify_csrf),
 ) -> AiWebSearchStatus:
-    """Hinterlegt oder entfernt die Such-API-Schluessel, die SearXNG-URL und den KI-Schalter."""
+    """Hinterlegt oder entfernt den Such-API-Schluessel, die SearXNG-URL und den KI-Schalter."""
     from services import ai_web_search_service
 
     feldfreigabe = payload.model_fields_set
@@ -193,15 +257,6 @@ def set_web_search_key(
         except DisSidecarError as exc:
             raise HTTPException(
                 status_code=503, detail="Suchschluessel konnte nicht sicher gespeichert werden"
-            ) from exc
-
-    if "google_cse_api_key" in feldfreigabe or "google_cse_cx" in feldfreigabe:
-        g_key = payload.google_cse_api_key.get_secret_value() if payload.google_cse_api_key is not None else None
-        try:
-            ai_web_search_service.store_google_cse_credentials(g_key, payload.google_cse_cx)
-        except DisSidecarError as exc:
-            raise HTTPException(
-                status_code=503, detail="Google-Suchschluessel konnte nicht sicher gespeichert werden"
             ) from exc
 
     if "searxng_url" in feldfreigabe:
@@ -217,7 +272,6 @@ def set_web_search_key(
     search_engine_configured = ai_web_search_service.is_search_engine_configured()
     ai_enabled = ai_web_search_service.ai_web_search_enabled()
     has_api_key = ai_web_search_service.api_key() is not None
-    has_google_cse = ai_web_search_service.has_google_cse()
     s_url = ai_web_search_service.searxng_url()
 
     with SessionLocal() as audit_db:
@@ -232,7 +286,6 @@ def set_web_search_key(
                 "search_engine_configured": search_engine_configured,
                 "ai_enabled": ai_enabled,
                 "has_api_key": has_api_key,
-                "has_google_cse": has_google_cse,
                 "has_searxng": bool(s_url),
             },
         )
@@ -242,8 +295,6 @@ def set_web_search_key(
         search_engine_configured=search_engine_configured,
         ai_enabled=ai_enabled,
         has_api_key=has_api_key,
-        has_google_cse=has_google_cse,
-        google_cse_cx=ai_web_search_service.google_cse_cx(),
         external_apis_on_custom=ai_web_search_service.external_apis_on_custom_searxng(),
         searxng_url=s_url,
         default_searxng_url=ai_web_search_service.default_searxng_url(),
@@ -771,6 +822,7 @@ def _entry(row: ai_usage_service.AiUsageSummary) -> AiUsageEntry:
     return AiUsageEntry(
         user_id=row.user_id,
         username=row.username,
+        tokens_5h=row.tokens_5h,
         tokens_today=row.tokens_today,
         tokens_week=row.tokens_week,
         tokens_month=row.tokens_month,
@@ -798,12 +850,14 @@ def get_my_usage(
     zur KI selbst haengt an `ai.chat.use`; das hier ist die Rechnung dazu.
     """
     limits = ai_limit_service.resolve_effective_limits(db, user)
+    resets = ai_usage_service.next_window_resets(db, user.id, limits)
     return AiUsageMine(
         **_entry(ai_usage_service.usage_for_user(db, user)).model_dump(),
         limits=EffectiveAiLimitsResponse(
             role_ids=effective_user_role_ids(db, user), **limits.__dict__
         ),
         cost_policy=_kostenpolitik(),
+        **resets,
     )
 
 
@@ -963,3 +1017,46 @@ def set_desktop_settings(
     )
     db.commit()
     return AiDesktopSettings(systembereich=payload.systembereich)
+
+
+@router.get("/settings/personalization", response_model=AiPersonalizationSettings)
+def get_personalization_settings(
+    user: User = Depends(require_global("ai.chat.use")),
+) -> AiPersonalizationSettings:
+    """Liest die persoenlichen KI-Stilvorgaben des angemeldeten Kontos."""
+    from models.user import ai_style_preset_des_benutzers
+
+    return AiPersonalizationSettings(
+        style_preset=ai_style_preset_des_benutzers(user),
+        custom_instructions=getattr(user, "ai_custom_instructions", None) or "",
+    )
+
+
+@router.put("/settings/personalization", response_model=AiPersonalizationSettings)
+def update_personalization_settings(
+    payload: AiPersonalizationSettings,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_global("ai.chat.use")),
+    _: None = Depends(verify_csrf),
+) -> AiPersonalizationSettings:
+    """Speichert Stil-Preset und eigene Hinweise fuer das eigene Konto."""
+    bereinigt = payload.custom_instructions.strip()
+    user.ai_style_preset = payload.style_preset
+    user.ai_custom_instructions = bereinigt or None
+    audit_service.record_privileged_action(
+        db,
+        user_id=user.id,
+        action="ai.personalization.updated",
+        target_type="user",
+        target_id=user.id,
+        details={
+            "style_preset": payload.style_preset,
+            "has_custom_instructions": bool(bereinigt),
+            "custom_instructions_length": len(bereinigt),
+        },
+    )
+    db.commit()
+    return AiPersonalizationSettings(
+        style_preset=payload.style_preset,
+        custom_instructions=bereinigt,
+    )

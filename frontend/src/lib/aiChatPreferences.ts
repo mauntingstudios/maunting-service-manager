@@ -1,7 +1,6 @@
 /**
- * Was der KI-Chat sich zwischen zwei Besuchen merkt: das gewaehlte **Modell**,
- * die gewaehlte **Denkstufe** und welche Kartenanalyse bewusst geschlossen
- * wurde.
+ * Was der KI-Chat sich zwischen zwei Besuchen merkt: das gewaehlte **Modell**
+ * und die gewaehlte **Denkstufe**.
  *
  * Diese Werte gehoeren nicht in die Unterhaltung: sie gelten fuer den naechsten Besuch,
  * nicht fuer die vorige Antwort, und `ai_runs` haelt ohnehin fest, womit jeder
@@ -23,30 +22,13 @@ export const AI_CHAT_PREFERENCE_PREFIX = 'msm_ai_chat'
 export interface AiChatPreferenceKeys {
   provider: string
   reasoning: string
-  closedGeoAnalysis: string
 }
 
 export function aiChatPreferenceKeys(userId: number | string): AiChatPreferenceKeys {
   return {
     provider: `${AI_CHAT_PREFERENCE_PREFIX}:provider:${userId}`,
     reasoning: `${AI_CHAT_PREFERENCE_PREFIX}:reasoning:${userId}`,
-    closedGeoAnalysis: `${AI_CHAT_PREFERENCE_PREFIX}:closed-geo:${userId}`,
   }
-}
-
-/** Kennung der zuletzt bewusst geschlossenen Kartenanalyse, ohne Ortsdaten. */
-export function readClosedGeoAnalysis(key: string): string | null {
-  try {
-    const value = localStorage.getItem(key)
-    return value && value.length <= 128 ? value : null
-  } catch {
-    return null
-  }
-}
-
-export function writeClosedGeoAnalysis(key: string, analysisId: string): void {
-  if (!analysisId || analysisId.length > 128) return
-  schreibe(key, analysisId)
 }
 
 /**
@@ -103,6 +85,47 @@ export function readAiProviderChoice(key: string): number | null {
 
 export function writeAiProviderChoice(key: string, providerId: number): void {
   schreibe(key, String(providerId))
+}
+
+/**
+ * Schluessel fuer die Denkstufe eines ganz konkreten KI-Modells.
+ * Damit behaelt jedes Modell (z.B. o3-mini vs. GPT-4o vs. Gemini 2.5 Flash)
+ * seine eigene praeferierte Denkstufe, unabhaengig vom Provider.
+ */
+export function aiModelReasoningKey(
+  userId: number | string,
+  providerId: number | string,
+  modelId: string
+): string {
+  return `${AI_CHAT_PREFERENCE_PREFIX}:model_reasoning:${userId}:${providerId}:${modelId}`
+}
+
+export function readAiModelReasoningChoice(key: string): GespeicherteDenkwahl | null {
+  return readAiReasoningChoice(key)
+}
+
+export function writeAiModelReasoningChoice(key: string, wahl: GespeicherteDenkwahl): void {
+  writeAiReasoningChoice(key, wahl)
+}
+
+/**
+ * Schluessel fuer das zuletzt gewaehlte Modell eines Providers.
+ */
+export function aiModelChoiceKey(userId: number | string, providerId: number | string): string {
+  return `${AI_CHAT_PREFERENCE_PREFIX}:model_choice:${userId}:${providerId}`
+}
+
+export function readAiModelChoice(key: string): string | null {
+  try {
+    const saved = localStorage.getItem(key)
+    return saved && typeof saved === 'string' && saved.trim() ? saved.trim() : null
+  } catch {
+    return null
+  }
+}
+
+export function writeAiModelChoice(key: string, modelId: string): void {
+  schreibe(key, modelId)
 }
 
 /**

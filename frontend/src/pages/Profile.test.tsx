@@ -3,14 +3,10 @@ import { MemoryRouter, useLocation } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { Profile } from './Profile'
 import i18n from '@/i18n'
+import { usePermissionsStore } from '@/stores/permissionsStore'
 import { usePublicSettingsStore } from '@/stores/publicSettingsStore'
 
 vi.mock('@/api/client', () => ({ api: vi.fn() }))
-vi.mock('@/hooks/useHasPermission', async () => {
-  const { useState } = await import('react')
-  // Ein Hook-Ersatz muss selbst ein Hook sein (AGENTS.md, Punkt 26).
-  return { useHasPermission: () => useState(true)[0] }
-})
 vi.mock('./profile/ProfilTab', () => ({ ProfilTab: () => <div>inhalt:profil</div> }))
 vi.mock('./profile/KontoTab', () => ({ KontoTab: () => <div>inhalt:konto</div> }))
 vi.mock('./profile/PasswordTab', () => ({ PasswordTab: () => <div>inhalt:passwort</div> }))
@@ -43,25 +39,35 @@ describe('Profile', () => {
   beforeEach(async () => {
     await i18n.changeLanguage('en')
     usePublicSettingsStore.setState({ social_enabled: true })
+    usePermissionsStore.setState({
+      me: {
+        is_owner: true,
+        role_id: null,
+        role_name: null,
+        global_keys: [],
+        server_keys: {},
+      },
+      isLoading: false,
+      error: null,
+    })
   })
 
-  it('trägt dieselbe Seitenhülle wie /settings: msm-page plus PageHeader', () => {
+  it('trägt dieselbe Seitenhülle wie /settings: msm-page plus Abschnittsleiste', () => {
     const { container } = renderProfile()
 
     // Ohne msm-page verliert die Seite die Breitenbegrenzung aller anderen Panelseiten.
     expect(container.querySelector('.msm-page')).not.toBeNull()
 
-    const header = screen.getByRole('banner')
-    expect(within(header).getByRole('heading', { level: 1 })).toHaveTextContent('Profile')
-    expect(within(header).getByText('Panel')).toBeInTheDocument()
-    expect(within(header).getByText('Your account')).toBeInTheDocument()
+    expect(screen.getByRole('heading', { level: 1, name: 'Profile' })).toBeInTheDocument()
+    expect(screen.getByText('Your account')).toBeInTheDocument()
+    const nav = screen.getByRole('navigation', { name: 'Profile' })
+    expect(within(nav).getByText('Identity')).toBeInTheDocument()
   })
 
-  it('zeigt den aktiven Tab als Status-Badge im Kopf', () => {
+  it('zeigt den aktiven Abschnitt in der Leiste', () => {
     renderProfile()
 
-    const badge = within(screen.getByRole('banner')).getByText('Profile', { selector: '.msm-badge-info' })
-    expect(badge).toHaveClass('msm-badge-info')
+    expect(screen.getByRole('tab', { name: 'Profile' })).toHaveAttribute('aria-selected', 'true')
   })
 
   it('hat acht Reiter in der neuen Reihenfolge und startet im Profil', () => {
@@ -104,10 +110,39 @@ describe('Profile', () => {
     expect(screen.getByText('inhalt:geraete')).toBeInTheDocument()
   })
 
+  it('gruppiert die Abschnitte in Identität, Schutz, Arbeit und Gefahr', () => {
+    renderProfile()
+    const nav = screen.getByRole('navigation', { name: 'Profile' })
+    for (const gruppe of ['Identity', 'Protection', 'Work', 'Danger']) {
+      expect(within(nav).getByText(gruppe)).toBeInTheDocument()
+    }
+  })
+
   it('ein Klick auf einen Reiter schreibt ihn in die Adresse', () => {
     renderProfile()
     fireEvent.click(screen.getByRole('tab', { name: 'Connections' }))
     expect(suche).toBe('?tab=connections')
     expect(screen.getByText('inhalt:verknuepft')).toBeInTheDocument()
+  })
+
+  it('blendet Social, Audio & KI ohne passende Berechtigungen auch bei aktivem social_enabled aus', () => {
+    usePublicSettingsStore.setState({ social_enabled: true })
+    usePermissionsStore.setState({
+      me: {
+        is_owner: false,
+        role_id: 2,
+        role_name: 'user',
+        global_keys: [],
+        server_keys: {},
+      },
+      isLoading: false,
+      error: null,
+    })
+    renderProfile('/profile?tab=security')
+    expect(screen.queryByRole('tab', { name: 'Social' })).toBeNull()
+    expect(screen.queryByRole('tab', { name: 'Audio & video' })).toBeNull()
+    expect(screen.queryByRole('tab', { name: 'AI' })).toBeNull()
+    expect(screen.queryByText('inhalt:messenger')).toBeNull()
+    expect(screen.getByText('inhalt:geraete')).toBeInTheDocument()
   })
 })

@@ -164,7 +164,9 @@ class TestRunContainer:
         assert kwargs["stdin_open"] is True
         assert kwargs["restart_policy"] == {"Name": "no"}
         assert kwargs["cap_drop"] == ["ALL"]
-        assert kwargs["security_opt"] == ["no-new-privileges"]
+        assert "no-new-privileges" in kwargs["security_opt"]
+        assert "seccomp=unconfined" not in kwargs["security_opt"]
+        assert any(opt.startswith("seccomp=") for opt in kwargs["security_opt"])
         assert kwargs["read_only"] is True
         assert kwargs["environment"] == {"FOO": "bar"}
         assert kwargs["ports"] == {"27015/udp": 27015}
@@ -237,7 +239,20 @@ class TestRunContainer:
 
         assert result["ok"] is True
         kwargs = client.containers.run.call_args.kwargs
-        assert kwargs["security_opt"] == ["no-new-privileges", "seccomp=unconfined"]
+        sec_opts = kwargs["security_opt"]
+        assert "no-new-privileges" in sec_opts
+        assert "seccomp=unconfined" not in sec_opts
+        seccomp_opt = next((o for o in sec_opts if o.startswith("seccomp=")), None)
+        assert seccomp_opt is not None
+        import json as _json
+        profile = _json.loads(seccomp_opt.removeprefix("seccomp="))
+        allowed = {
+            name
+            for rule in profile["syscalls"]
+            if rule.get("action") == "SCMP_ACT_ALLOW"
+            for name in rule.get("names", [])
+        }
+        assert {"clone", "clone3", "unshare", "setns"}.issubset(allowed)
         assert kwargs["cap_drop"] == ["ALL"]
         assert kwargs.get("cap_add") is None
         assert kwargs.get("privileged", False) is False
@@ -658,7 +673,9 @@ class TestEphemeralRun:
         kwargs = client.containers.run.call_args.kwargs
         assert kwargs["detach"] is True
         assert kwargs["cap_drop"] == ["ALL"]
-        assert kwargs["security_opt"] == ["no-new-privileges"]
+        assert "no-new-privileges" in kwargs["security_opt"]
+        assert "seccomp=unconfined" not in kwargs["security_opt"]
+        assert any(opt.startswith("seccomp=") for opt in kwargs["security_opt"])
         assert kwargs["volumes"] == {"/opt/msm/servers/1": {"bind": "/data", "mode": "rw"}}
         container.remove.assert_called_once_with(force=True)
         client.images.get.assert_called_once_with("ghcr.io/parkervcp/steamcmd:debian")
@@ -802,6 +819,66 @@ class TestEphemeralRun:
         kwargs = client.containers.run.call_args.kwargs
         assert kwargs["cap_drop"] == ["ALL"]
         assert kwargs["cap_add"] == ["DAC_OVERRIDE", "CHOWN", "FOWNER"]
+
+    @pytest.mark.parametrize("bad_network", ["host", "bridge", "msm-db-net-1", "custom"])
+    def test_ephemeral_rejects_disallowed_network_locally_and_on_node(self, bad_network):
+        with patch.object(docker_service, "_client_or_error") as mock_client, \
+             patch("services.node_client.NodeClient.from_node") as mock_node:
+            with pytest.raises(ValueError, match="nicht erlaubt"):
+                docker_service.run_ephemeral(
+                    image="img",
+                    command=["true"],
+                    network=bad_network,
+                )
+            with pytest.raises(ValueError, match="nicht erlaubt"):
+                docker_service.run_ephemeral(
+                    image="img",
+                    command=["true"],
+                    network=bad_network,
+                    node=SimpleNamespace(id=1),
+                )
+        mock_client.assert_not_called()
+        mock_node.assert_not_called()
+
+    @pytest.mark.parametrize("bad_tmpfs", ["/app", "/etc", "/workspace", "/"])
+    def test_ephemeral_rejects_disallowed_tmpfs_paths(self, bad_tmpfs):
+        with patch.object(docker_service, "_client_or_error") as mock_client:
+            with pytest.raises(ValueError, match="tmpfs"):
+                docker_service.run_ephemeral(
+                    image="img",
+                    command=["true"],
+                    tmpfs_paths=[bad_tmpfs],
+                )
+        mock_client.assert_not_called()
+
+    def test_ephemeral_ensures_local_isolated_ephemeral_network_when_missing(self):
+        client = MagicMock()
+        container = MagicMock()
+        container.wait.return_value = {"StatusCode": 0}
+        container.logs.side_effect = [b"ok\n", b""]
+        client.images.get.return_value = SimpleNamespace(id="local-image")
+        client.networks.get.side_effect = docker_service.NotFound("missing network")
+        client.containers.run.return_value = container
+
+        with patch.object(docker_service, "_client_or_error", return_value=(client, None)):
+            result = docker_service.run_ephemeral(
+                image="node:22-bookworm-slim",
+                command=["sh", "-c", "npm ci"],
+                network="msm-ephemeral-net",
+                tmpfs_paths=["/tmp", "/run", "/var/tmp"],
+            )
+
+        assert result["ok"] is True
+        client.networks.get.assert_called_once_with("msm-ephemeral-net")
+        client.networks.create.assert_called_once_with(
+            "msm-ephemeral-net",
+            driver="bridge",
+            internal=False,
+            options={"com.docker.network.bridge.enable_icc": "false"},
+        )
+        run_kwargs = client.containers.run.call_args.kwargs
+        assert run_kwargs["network"] == "msm-ephemeral-net"
+        assert set(run_kwargs["tmpfs"]) == {"/tmp", "/run", "/var/tmp"}
 
 
 class TestExecAndLogs:
@@ -1039,6 +1116,121 @@ class TestSteamCMDHelpers:
         script = mock_eph.call_args_list[0].kwargs["command"][1]
         assert "chown -R " in script and "/data" in script
 
+    def test_build_steamcmd_bash_command_reconciles_workshop_acf_and_temps(self):
+        from games.steamcmd_runner import _build_steamcmd_bash_command
+
+        cmd = _build_steamcmd_bash_command(
+            [
+                "+force_install_dir",
+                "/data",
+                "+login",
+                "anonymous",
+                "+workshop_download_item",
+                "108600",
+                "3817555882",
+                "+workshop_download_item",
+                "108600",
+                "3839118549",
+                "+quit",
+            ],
+            chown_uid=1001,
+            chown_gid=1001,
+        )
+        script = cmd[1]
+        assert ".temp_write_*" in script
+        assert "steamapps/workshop/temp/*" in script
+        assert "appworkshop_108600.acf" in script
+        assert "perl -e" in script
+        assert "3817555882,3839118549" in script
+        assert script.count("chown -R ") == 1
+
+    def test_prune_appworkshop_acf_drops_missing_and_dirty_flags(self, tmp_path):
+        from games.steamcmd_runner import prune_appworkshop_acf
+
+        content_dir = tmp_path / "steamapps" / "workshop" / "content" / "108600"
+        (content_dir / "111").mkdir(parents=True)
+        (content_dir / "111" / "mod.txt").write_text("ok", encoding="utf-8")
+        (content_dir / "222").mkdir(parents=True)  # empty dir -> missing/broken
+
+        acf_path = tmp_path / "steamapps" / "workshop" / "appworkshop_108600.acf"
+        acf_path.write_text(
+            '"AppWorkshop"\n'
+            '{\n'
+            '\t"appid"\t\t"108600"\n'
+            '\t"NeedsUpdate"\t\t"1"\n'
+            '\t"NeedsDownload"\t\t"1"\n'
+            '\t"WorkshopItemsInstalled"\n'
+            '\t{\n'
+            '\t\t"111"\n'
+            '\t\t{\n'
+            '\t\t\t"size"\t\t"12"\n'
+            '\t\t}\n'
+            '\t\t"222"\n'
+            '\t\t{\n'
+            '\t\t\t"size"\t\t"0"\n'
+            '\t\t}\n'
+            '\t\t"333"\n'
+            '\t\t{\n'
+            '\t\t\t"size"\t\t"99"\n'
+            '\t\t}\n'
+            '\t}\n'
+            '\t"WorkshopItemDetails"\n'
+            '\t{\n'
+            '\t\t"111"\n'
+            '\t\t{\n'
+            '\t\t\t"manifest"\t\t"abc"\n'
+            '\t\t\t"BytesDownloaded"\t\t"10"\n'
+            '\t\t\t"BytesToDownload"\t\t"20"\n'
+            '\t\t}\n'
+            '\t\t"333"\n'
+            '\t\t{\n'
+            '\t\t\t"manifest"\t\t"def"\n'
+            '\t\t}\n'
+            '\t}\n'
+            '}\n',
+            encoding="utf-8",
+        )
+
+        changed = prune_appworkshop_acf(acf_path, content_dir)
+        assert changed is True
+        text = acf_path.read_text(encoding="utf-8")
+        assert '"111"' in text
+        assert '"222"' not in text
+        assert '"333"' not in text
+        assert 'BytesDownloaded' not in text
+        assert 'BytesToDownload' not in text
+        assert '"NeedsUpdate"\t\t"0"' in text
+        assert '"NeedsDownload"\t\t"0"' in text
+
+        # Explicit remove_ids of last remaining item removes the manifest cleanly.
+        assert prune_appworkshop_acf(acf_path, content_dir, remove_ids={"111"}) is True
+        assert not acf_path.exists()
+
+    def test_run_ephemeral_remote_node_clears_stdout_stderr_when_streaming(self):
+        from types import SimpleNamespace
+        from services import docker_service
+
+        fake_client = SimpleNamespace(
+            run_ephemeral_container=lambda _body: {
+                "ok": True,
+                "stdout": "line-1\nline-2\n",
+                "stderr": "err-1\n",
+                "exit_code": 0,
+            }
+        )
+        streamed: list[str] = []
+        with patch("services.node_client.NodeClient.from_node", return_value=fake_client):
+            res = docker_service.run_ephemeral(
+                image="cm2network/steamcmd:root",
+                command=["+quit"],
+                node=SimpleNamespace(id=99),
+                log_callback=streamed.append,
+            )
+
+        assert streamed == ["line-1\n", "line-2\n", "err-1\n"]
+        assert res["stdout"] == ""
+        assert res["stderr"] == ""
+
 
 class TestUpdateContainerResources:
     """Unit-Tests fuer ``docker_service.update_container_resources``.
@@ -1064,7 +1256,9 @@ class TestUpdateContainerResources:
         container.attrs = {"HostConfig": {}}
         container.update.return_value = {"Warnings": []}
 
-        with patch.object(docker_service, "_container", return_value=container):
+        # Die Obergrenze richtet sich nach den Kernen des Hosts; der Test pinnt sie.
+        with patch.object(docker_service.os, "cpu_count", return_value=64), \
+                patch.object(docker_service, "_container", return_value=container):
             result = docker_service.update_container_resources(
                 "msm-srv-1", {"cpu_limit_percent": cpu_percent},
             )
@@ -1101,8 +1295,8 @@ class TestUpdateContainerResources:
         assert "nano_cpus" not in kwargs
         container.stop.assert_not_called()
 
-    def test_clearing_cpu_applies_unlimited_quota(self):
-        """VAL-DOCKER-003: CPU None -> nano_cpus=0 (unlimitiert), ohne Restart."""
+    def test_clearing_cpu_applies_default_quota(self):
+        """CPU None clamps to safe non-zero default instead of uncapped quota=0."""
         container = MagicMock()
         container.attrs = {"HostConfig": {}}
         container.update.return_value = {"Warnings": []}
@@ -1114,11 +1308,11 @@ class TestUpdateContainerResources:
 
         assert result == {"ok": True}
         kwargs = container.update.call_args.kwargs
-        assert kwargs["nano_cpus"] == 0
+        assert kwargs["nano_cpus"] > 0
         container.stop.assert_not_called()
 
-    def test_clearing_ram_clears_memory_and_memswap(self):
-        """VAL-DOCKER-008: RAM None -> mem_limit=0, memswap_limit=-1 (beide Limiters geloescht)."""
+    def test_clearing_ram_clamps_to_safe_default_with_swap_disabled(self):
+        """RAM None clamps to safe non-zero default with memswap_limit == mem_limit."""
         container = MagicMock()
         container.attrs = {"HostConfig": {}}
         container.update.return_value = {"Warnings": []}
@@ -1130,8 +1324,8 @@ class TestUpdateContainerResources:
 
         assert result == {"ok": True}
         kwargs = container.update.call_args.kwargs
-        assert kwargs["mem_limit"] == 0
-        assert kwargs["memswap_limit"] == -1
+        assert kwargs["mem_limit"] == kwargs["memswap_limit"]
+        assert str(kwargs["mem_limit"]).endswith("m") and int(str(kwargs["mem_limit"])[:-1]) >= 128
         container.stop.assert_not_called()
 
     def test_combined_cpu_ram_update_sends_both(self):

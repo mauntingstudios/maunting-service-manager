@@ -8,6 +8,8 @@ es ausschließlich um den Vertrag zwischen Shop und MSM.
 Dieselben Inhalte sind im Panel unter **Dokumentation → Hoster-API** (`/docs/hoster-api`)
 zweisprachig verfügbar.
 
+Ein vollständiger, ausführbarer Beispiel-Shop mit Stripe-Sandbox-Anbindung und Black-Box-Tests liegt im Repository unter [example-with-test/](../example-with-test/README.md).
+
 **Ohne angelegte Integration existiert nichts aus diesem Dokument.** Ein Self-Hosted-Betrieb ohne
 Shop hat keinen offenen Endpunkt, der ohne API-Key etwas tut.
 
@@ -89,10 +91,47 @@ curl -sS https://panel.example/api/hoster/v1/health \
 | Methode | Pfad | Zweck |
 | --- | --- | --- |
 | `GET` | `/api/hoster/v1/health` | API-Key prüfen, ohne etwas zu ändern |
-| `PUT` | `/api/hoster/v1/services/{external_service_id}` | Gewünschten Vertragszustand setzen |
+| `GET` | `/api/hoster/v1/catalog` | Aktive Shop-Tarife (inkl. Artwork, Galerie, Kapazität und Blueprint-Variablen) sowie Add-ons abrufen |
+| `POST` | `/api/hoster/v1/apply` | Gewünschten Zustand für Server und Add-ons gemeinsam setzen (v2) |
+| `PUT` | `/api/hoster/v1/services/{external_service_id}` | Bisheriger v1-Einzelendpunkt für Serververträge (bleibt erhalten) |
 | `GET` | `/api/hoster/v1/services/{external_service_id}` | Tatsächlichen Zustand abfragen |
 | `POST` | `/api/hoster/v1/handoffs` | Einmal-Link in das Panel des Kunden erzeugen |
 | `GET` | `/api/hoster/handoff/{token}` | Einlösung durch den Browser des Kunden (kein API-Key) |
+
+### `GET /api/hoster/v1/catalog`
+
+Liefert alle aktiven `plans` (Tarife) und `addons` aus **Einstellungen → Shop**. Externe Shops übernehmen darüber Preise, Ressourcengrenzen, Live-Node-Verfügbarkeit, Artwork- und Galerie-URLs, kundenseitige Start-Variablen (`variables[]`) sowie Add-on-Kontingente (`role_quota` inkl. KI-Projekt-Limits), ohne Produkte ein zweites Mal pflegen zu müssen.
+
+Jeder Tarif enthält `plan_id` und `product_key` (`"plan:<id>"`). Beide Kennungen werden von `POST /api/hoster/v1/apply` und `PUT /api/hoster/v1/services/{external_service_id}` akzeptiert.
+
+### `POST /api/hoster/v1/apply` (Hoster-API v2)
+
+Nimmt für eine externe Kundenkennung (`external_subject`) einen Sammelauftrag aus Servern (`kind: "server"`) und eigenständigen Add-ons (`kind: "addon"`) entgegen. Über einen optionalen Header `Idempotency-Key` lässt sich der Sammelauftrag im Audit-Log eindeutig zuordnen.
+
+Alle Positionen werden vorab geprüft: unbekannte `plan_id`-, `product_key`- oder `addon_slug`-Werte, unzulässige RAM-/CPU-/Slot-Werte, ungültige Start-Variablen, doppelte `external_service_id`-Einträge im selben Batch oder ein Typwechsel (`server` ↔ `addon`) brechen vor der Provisionierung mit `422` ab.
+
+**Request-Body**
+
+| Feld | Typ | Pflicht | Beschreibung |
+| --- | --- | --- | --- |
+| `external_subject` | `string` (1–128) | ja | Eindeutige Kunden-ID aus dem Shop |
+| `desired_state` | `string` | ja | Zielzustand des Batches (`active`, `suspended`, `terminated`) |
+| `email` | `string` (≤255) | nein | Nur bei Erstanlage eines Panelaccounts verwendet |
+| `items` | `array` (1–50) | ja | Liste aus Server- oder Add-on-Positionen |
+| `items[].external_service_id` | `string` (1–128) | ja | Eindeutige Positionskennung je Integration |
+| `items[].kind` | `string` | nein | `server` (Standard) oder `addon` |
+| `items[].plan_id` | `integer` | bei neuem `server` (oder `product_key`) | ID eines aktiven Shop-Tarifs (`kind: "server"` nur) |
+| `items[].product_key` | `string` (1–128) | bei neuem `server` (oder `plan_id`) | `"plan:<id>"` aus `/catalog` oder Legacy-Produktkennung |
+| `items[].ram_mb` | `integer` (128–4194304) | nein | Optionale RAM-Vorgabe innerhalb von `[ram_included_mb, ram_max_mb]` |
+| `items[].cpu_percent` | `integer` (10–6400) | nein | Optionale CPU-Vorgabe innerhalb der Tarifgrenzen |
+| `items[].slots` | `integer` (1–1000) | nein | Optionales Slot-Limit für slot-fähige Server-Blueprints |
+| `items[].variables` | `object` (`string -> string`) | nein | Optionale Start-Variablen (`customer_editable: true`, DIS-verschlüsselt) |
+| `items[].addon_slug` | `string` (1–64) | bei neuem `addon` | Slug eines aktiven eigenständigen Shop-Add-ons |
+| `items[].desired_state` | `string` | nein | Optionaler Zielzustand je Einzelposition |
+
+**Response-Body**
+
+Enthält `external_subject`, `desired_state`, `sandbox` (`true` bei Sandbox-Integrationen), `correlation_id` und `items[]` (alle Vertragsfelder plus `ok` und `error_code`). Eigenständige Add-on-Verträge gehen ohne Servererstellung (`server_id: null`) auf `status: "ready"` und teilen die Rollen-Synchronisation bidirektional mit dem nativen Shop.
 
 ### `PUT /api/hoster/v1/services/{external_service_id}`
 
@@ -108,8 +147,14 @@ der Integration ist sie eindeutig und dient als Idempotenzschlüssel.
 | --- | --- | --- | --- |
 | `desired_state` | `string` | ja | `active`, `suspended` oder `terminated` |
 | `external_subject` | `string` (1–128) | ja | Kunden-ID **aus dem Shop**. Die feste Zuordnung läuft über diese ID, nicht über die E-Mail — sonst bräche eine E-Mail-Änderung des Kunden die Verknüpfung. |
-| `product_key` | `string` (1–128) | bei Neuanlage | Shop-Produktkennung. MSM bildet sie auf Blueprint und Ressourcenpaket ab. Bei einem bestehenden Vertrag löst ein abweichender Wert einen Tarifwechsel aus. |
+| `plan_id` | `integer` | bei Neuanlage (oder `product_key`) | ID eines aktiven Shop-Tarifs aus MSM. |
+| `product_key` | `string` (1–128) | bei Neuanlage (oder `plan_id`) | `"plan:<id>"` aus `/catalog` oder Legacy-Produktkennung. Bei einem bestehenden Vertrag löst ein abweichender Wert einen Tarifwechsel aus. |
+| `ram_mb` | `integer` (128–4194304) | nein | RAM-Vorgabe innerhalb von `[ram_included_mb, ram_max_mb]`. |
+| `cpu_percent` | `integer` (10–6400) | nein | CPU-Vorgabe innerhalb der Tarifgrenzen. |
+| `slots` | `integer` (1–1000) | nein | Slot-Limit innerhalb der Tarifgrenzen. |
+| `variables` | `object` (`string -> string`) | nein | Kundenseitig bearbeitbare Start-Variablen (`DIS`-verschlüsselt). |
 | `email` | `string` (≤255) | nein | Wird nur für die Erstanlage des Panel-Benutzers verwendet. MSM übernimmt **niemals** ein Shop-Passwort. |
+| `purge_immediately` | `boolean` (`false`) | nein | Bei `desired_state: "terminated"` wird die hinterlegte `terminate_grace_days`-Schonfrist übersprungen und der Server sofort zur Löschung vorgemerkt. |
 
 **Beispiel**
 
@@ -130,6 +175,9 @@ curl -X PUT https://panel.example/api/hoster/v1/services/SVC-4711 \
 | Feld | Typ | Beschreibung |
 | --- | --- | --- |
 | `external_service_id` | `string` | Die Vertragskennung des Shops |
+| `item_kind` | `string` | Vertragsart (`server` oder `addon`) |
+| `plan_id` | `integer \| null` | Verknüpfte Shop-Tarif-ID bei Buchung über den Shop-Katalog, sonst `null` |
+| `addon_slug` | `string \| null` | Slug des gebundenen Add-ons bei `item_kind: "addon"`, sonst `null` |
 | `desired_state` | `string` | Zuletzt gemeldeter Zielzustand |
 | `status` | `string` | Tatsächlicher Zustand — siehe [Zustandsmodell](#zustandsmodell) |
 | `status_code` | `string \| null` | Stabiler Fehler- oder Hinweiscode, sonst `null` |
@@ -181,9 +229,9 @@ vorübergehend auseinanderlaufen — genau dafür gibt es zwei Felder.
 
 | `desired_state` | Bedeutung |
 | --- | --- |
-| `active` | Vertrag läuft. Server wird bei Bedarf erstellt, Kundenrechte werden gesetzt. |
-| `suspended` | Zahlungssperre. Server wird gestoppt, Kundenrechte werden entzogen. **Der Panelaccount bleibt bestehen**, Daten bleiben erhalten, eine spätere Entsperrung ist möglich. |
-| `terminated` | Kündigung. Server wird gestoppt und eine Frist gesetzt. **Es wird nichts sofort gelöscht.** |
+| `active` | Vertrag läuft. Server wird bei Bedarf erstellt, Kundenrechte werden gesetzt. Ein laufender Lösch-Countdown (`terminate_after`) wird sofort aufgehoben. |
+| `suspended` | Zahlungssperre. Server wird gestoppt, Kundenrechte werden entzogen, Daten bleiben erhalten. Gleichzeitig startet die konfigurierte Frist bei Zahlungsverzug (`unpaid_delete_days` pro Integration oder Shop-Standard; `0` = aus) mit gestaffelten E-Mail-Erinnerungen bis zur Löschung. |
+| `terminated` | Kündigung. Server wird gestoppt und nach Ablauf der `terminate_grace_days`-Schonfrist gelöscht (oder sofort, wenn `purge_immediately: true` gesendet wird). |
 
 **Tatsächliche Zustände** (von MSM gesetzt, jeder erzeugt einen Webhook `service.<status>`):
 
@@ -251,8 +299,9 @@ Häufige `status_code`-Werte:
 | `node_not_found` | Das Produkt verweist auf eine Node, die es nicht gibt |
 | `install_directory_exists` | Rückstand einer früheren Installation |
 | `install_update_already_running` | Auf dem Server läuft bereits eine Installation |
-| `hoster_configuration_error` | Produkt, Dienstbenutzer oder Identität sind nicht nutzbar |
-| `hoster_role_escalation` | Die im Produkt hinterlegte Rolle enthält Rechte, die der Dienstbenutzer der Integration selbst nicht hat. Der Vertrag wird nicht umgesetzt. |
+| `hoster_configuration_error` | Produkt, Add-on, Dienstbenutzer oder Identität sind nicht nutzbar |
+| `hoster_item_kind_mismatch` | Bestehender Server-Vertrag wurde als Add-on angesprochen (oder umgekehrt) |
+| `hoster_role_escalation` | Die im Produkt oder Add-on hinterlegte Rolle enthält nicht delegierbare oder außerhalb der Shop-Freigabe liegende Rechte. Der Vertrag wird nicht umgesetzt. |
 | `hoster_internal_error` | Unerwarteter Fehler, im Panel-Log nachvollziehbar |
 | `product_changed_manual_resize_required` | Hinweis, kein Fehler: Tarif gewechselt, Ressourcen noch nicht angepasst |
 
@@ -502,7 +551,7 @@ Basis: `/api/hoster`
 | Methode | Pfad | Permission | Zweck |
 | --- | --- | --- | --- |
 | `GET` | `/integrations` | `panel.hoster.read` | Integrationen auflisten |
-| `POST` | `/integrations` | `panel.hoster.write` | Integration anlegen — Antwort enthält den API-Key **einmalig** |
+| `POST` | `/integrations` | `panel.hoster.write` | Integration anlegen (`name`, `slug`, `service_user_id`; Antwort liefert `{"value", "hint"}` mit dem API-Key **einmalig**) |
 | `PATCH` | `/integrations/{integration_id}` | `panel.hoster.write` | Name, Status, Dienstbenutzer, Webhook-Ziel, Kulanzfrist ändern |
 | `POST` | `/integrations/{integration_id}/api-key` | `panel.hoster.write` | API-Key rotieren — alter Key sofort ungültig |
 | `POST` | `/integrations/{integration_id}/webhook-secret` | `panel.hoster.write` | Webhook-Secret erzeugen oder rotieren |
@@ -535,7 +584,7 @@ der Integration selbst nicht hat, antwortet der Endpunkt mit `422`. Eine Integra
 vergeben, als ihr Dienstbenutzer hält — sonst wäre das Feld ein Weg, sich über einen Shop-Kauf
 Rechte zu verschaffen.
 
-Das vollständige OpenAPI-Schema ist im Panel unter `/api/docs` verfügbar (erfordert Anmeldung und
+Das vollständige OpenAPI-Schema ist im Panel unter `/api/swagger` verfügbar (erfordert Anmeldung und
 `panel.settings.read`).
 
 ---

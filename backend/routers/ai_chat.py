@@ -15,23 +15,27 @@ Tastendruck abzubrechen. Wer eingreifen will, tut es ausdruecklich: die
 Oberflaeche bricht den Auftrag ab und wechselt in den Dauerchat.
 """
 
+import asyncio
 import json
 from collections.abc import AsyncIterator
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, Response, status
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
+import database
 from database import get_db
-from dependencies import require_global, session_familie, session_herkunft, verify_csrf
+from dependencies import get_current_user, require_global, session_familie, session_herkunft, verify_csrf
 from models import AiConversation, AiMessage, AiProvider, User
 from models.ai_conversation import ARTEN
 from models.dis_text import vorab_entschluesselt
 from schemas.ai_chat import (
     AiChatRequest,
     AiContextStatus,
+    AiConversationCreate,
     AiConversationDetail,
     AiConversationResponse,
+    AiConversationUpdate,
     AiMessageEdit,
     AiMessageEditResponse,
     AiMessageResponse,
@@ -45,11 +49,20 @@ from services import (
     ai_chat_service,
     ai_context_service,
     ai_context_window,
+    ai_limit_service,
+    ai_model_catalog,
+    ai_project_service,
     ai_provider_service,
     ai_reasoning,
+    ai_router_service,
     ai_run_broker,
     ai_run_service,
+    ai_usage_service,
+    drain_service,
+    permission_service,
 )
+from services.ai_latency_metrics import measure
+from services.ai_project_service import AiProjectError
 from services.ai_redaction import redact_sensitive_text
 # Das Fenster auf einen Lauf kommt vom Vermittler, die Arbeit von der Schleife.
 # Frueher kam beides aus `ai_stream_service` — der Umzug macht die
@@ -96,10 +109,15 @@ def _art(kind: str) -> str:
 
 
 def _conversation_response(conversation) -> AiConversationResponse:
+    raw_title = getattr(conversation, "title", None)
+    if not raw_title or not str(raw_title).strip():
+        raw_title = "Hauptchat" if getattr(conversation, "kind", "primary") == "primary" else "Unterhaltung"
     return AiConversationResponse(
-        id=conversation.id,
-        kind=conversation.kind,
-        title=conversation.title,
+        id=str(conversation.id),
+        kind=str(getattr(conversation, "kind", "primary")),
+        title=str(raw_title),
+        project_id=str(conversation.project_id) if getattr(conversation, "project_id", None) else None,
+        pinned=bool(getattr(conversation, "pinned", False)),
         created_at=conversation.created_at,
         updated_at=conversation.updated_at,
     )
@@ -177,13 +195,105 @@ def _message_response(message: AiMessage) -> AiMessageResponse:
         status=message.status,
         provider_id=message.provider_id,
         model=message.model,
+        routed_tier=getattr(message, "routed_tier", None),
+        routed_model=getattr(message, "routed_model", None),
+        routed_provider_name=getattr(message, "routed_provider_name", None),
+        routed_reason=getattr(message, "routed_reason", None),
         created_at=message.created_at,
     )
+
+
+@router.get("/list", response_model=list[AiConversationResponse])
+def list_conversations(
+    project_id: str | None = Query(None, max_length=36),
+    limit: int = Query(100, ge=1, le=250),
+    db: Session = Depends(get_db),
+    user: User = Depends(require_global("ai.chat.use")),
+) -> list[AiConversationResponse]:
+    """Listet die Chat-Unterhaltungen des Benutzers (Multi-Chat & Projekt-Chats)."""
+    eintraege = ai_chat_service.list_user_conversations(
+        db, user, project_id=project_id, limit=limit
+    )
+    if not eintraege and project_id is None:
+        erste = ai_chat_service.get_or_create_primary_conversation(db, user)
+        db.commit()
+        db.refresh(erste)
+        eintraege = [erste]
+    return [_conversation_response(c) for c in eintraege]
+
+
+@router.post("/new", response_model=AiConversationDetail, status_code=status.HTTP_201_CREATED)
+def create_conversation(
+    payload: AiConversationCreate,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_global("ai.chat.use")),
+    _: None = Depends(verify_csrf),
+) -> AiConversationDetail:
+    """Legt eine neue Chat-Unterhaltung an (optional an ein Projekt gebunden)."""
+    if payload.project_id:
+        try:
+            ai_project_service.get_project(db, user, payload.project_id)
+        except AiProjectError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+    conversation = ai_chat_service.create_user_conversation(
+        db, user, title=payload.title, project_id=payload.project_id
+    )
+    db.commit()
+    db.refresh(conversation)
+    return _verlauf_seite(db, conversation, None)
+
+
+@router.patch("/item/{conversation_id}", response_model=AiConversationResponse)
+def update_conversation_item(
+    conversation_id: str,
+    payload: AiConversationUpdate,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_global("ai.chat.use")),
+    _: None = Depends(verify_csrf),
+) -> AiConversationResponse:
+    """Benennt eine Unterhaltung um, pinnt sie oder ordnet sie einem Projekt zu."""
+    conversation = ai_chat_service.get_owned_conversation(db, conversation_id, user)
+    if conversation is None or conversation.kind != "primary":
+        raise HTTPException(status_code=404, detail="Unterhaltung nicht gefunden")
+    if payload.project_id and not payload.clear_project:
+        try:
+            ai_project_service.get_project(db, user, payload.project_id)
+        except AiProjectError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+    ai_chat_service.update_user_conversation(
+        db,
+        conversation,
+        title=payload.title,
+        pinned=payload.pinned,
+        project_id=payload.project_id,
+        clear_project=payload.clear_project,
+    )
+    db.commit()
+    db.refresh(conversation)
+    return _conversation_response(conversation)
+
+
+@router.delete("/item/{conversation_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_conversation_item(
+    conversation_id: str,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_global("ai.chat.use")),
+    _: None = Depends(verify_csrf),
+) -> Response:
+    """Loescht eine einzelne Chat-Unterhaltung samt Verlauf."""
+    conversation = ai_chat_service.get_owned_conversation(db, conversation_id, user)
+    if conversation is None or conversation.kind != "primary":
+        raise HTTPException(status_code=404, detail="Unterhaltung nicht gefunden")
+    ai_chat_service.delete_user_conversation(db, conversation)
+    db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.get("", response_model=AiConversationDetail)
 def get_conversation(
     kind: str = Query("primary"),
+    conversation_id: str | None = Query(None, max_length=36),
+    document_uid: str | None = Query(None, max_length=36),
     before: str | None = Query(
         None,
         description=(
@@ -194,23 +304,21 @@ def get_conversation(
     db: Session = Depends(get_db),
     user: User = Depends(require_global("ai.chat.use")),
 ) -> AiConversationDetail:
-    """Liefert eine Unterhaltung des Benutzers und legt sie beim ersten Aufruf an.
-
-    ``kind`` waehlt das Fenster und ist ``primary``, wenn nichts dabeisteht —
-    die vorhandene Oberflaeche fragt ohne Angabe und bekommt weiterhin den
-    Dauerchat.
-
-    ``before`` blaettert zurueck. Der Schnitt laeuft ueber ``(created_at, id)``
-    und nicht ueber einen Zaehler: waehrend jemand blaettert, schreibt ein Lauf
-    unter Umstaenden weiter, und ein Versatz haette dann Zeilen doppelt
-    geliefert und andere ausgelassen. Der Index
-    ``ix_ai_messages_conversation_created`` traegt genau diese Ordnung.
-    """
+    """Liefert eine Unterhaltung des Benutzers und legt sie beim ersten Aufruf an."""
     if kind == "worker":
-        # Worker-Fenster gibt es viele je Benutzer — "das" Worker-Fenster
-        # existiert nicht, und diese Fabrik legte sonst eines an. Gelesen
-        # werden sie ueber ihre Kennung (`GET /conversation/worker/{id}`).
         raise HTTPException(status_code=404, detail="Unterhaltung nicht gefunden")
+    if kind == "docs":
+        if not document_uid:
+            raise HTTPException(status_code=404, detail="Dokument fehlt")
+        from services.ai_docs_chat_scope import resolve as docs_scope
+
+        conversation, _, _ = docs_scope(db, user, document_uid)
+        return _verlauf_seite(db, conversation, before)
+    if conversation_id:
+        conversation = ai_chat_service.get_owned_conversation(db, conversation_id, user)
+        if conversation is None or conversation.kind != _art(kind):
+            raise HTTPException(status_code=404, detail="Unterhaltung nicht gefunden")
+        return _verlauf_seite(db, conversation, before)
     conversation = ai_chat_service.get_or_create_conversation(db, user, _art(kind))
     db.commit()
     db.refresh(conversation)
@@ -295,19 +403,76 @@ def list_workers(
     Kein eigenes Recht: es sind die eigenen Auftraege dieses Benutzers, und
     gestartet werden sie nur, wenn seine Rolle `ai.background.use` traegt.
     """
+    from models import AiProject, AiTask
     from services import ai_worker_service
 
+    laeufe = ai_worker_service.aktive_worker(db, user_id=user.id)
+    if not laeufe:
+        return []
+
+    worker_conv_ids = [lauf.conversation_id for lauf in laeufe]
+    fenster_map = {
+        f.id: f
+        for f in db.query(AiConversation)
+        .filter(AiConversation.id.in_(worker_conv_ids))
+        .all()
+    }
+
+    project_ids = {f.project_id for f in fenster_map.values() if f.project_id}
+    project_names = (
+        {
+            p.id: str(p.name)
+            for p in db.query(AiProject).filter(AiProject.id.in_(project_ids)).all()
+        }
+        if project_ids
+        else {}
+    )
+
+    parent_ids = {
+        f.parent_conversation_id
+        for f in fenster_map.values()
+        if f.parent_conversation_id
+    }
+    parent_titles = (
+        {
+            c.id: c.title
+            for c in db.query(AiConversation)
+            .filter(AiConversation.id.in_(parent_ids))
+            .all()
+        }
+        if parent_ids
+        else {}
+    )
+
+    task_by_conv = {
+        t.conversation_id: t
+        for t in db.query(AiTask)
+        .filter(AiTask.conversation_id.in_(worker_conv_ids))
+        .all()
+    }
+
     eintraege: list[AiWorkerInfo] = []
-    for lauf in ai_worker_service.aktive_worker(db, user_id=user.id):
-        fenster = db.get(AiConversation, lauf.conversation_id)
+    for lauf in laeufe:
+        fenster = fenster_map.get(lauf.conversation_id)
         if fenster is None:
             continue
+        aufgabe = task_by_conv.get(fenster.id)
         eintraege.append(
             AiWorkerInfo(
                 conversation_id=fenster.id,
                 title=fenster.title,
                 status=lauf.status,
                 created_at=lauf.created_at,
+                project_id=fenster.project_id,
+                project_name=project_names.get(fenster.project_id) if fenster.project_id else None,
+                parent_conversation_id=fenster.parent_conversation_id,
+                parent_conversation_title=(
+                    parent_titles.get(fenster.parent_conversation_id)
+                    if fenster.parent_conversation_id
+                    else None
+                ),
+                task_id=aufgabe.id if aufgabe is not None else None,
+                task_title=aufgabe.title if aufgabe is not None else None,
             )
         )
     return eintraege
@@ -362,34 +527,88 @@ def typing_signal(
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
+def _erlaubtes_wunschmodell(provider: AiProvider, model: str | None) -> str | None:
+    if not model or not model.strip():
+        return None
+    candidate = model.strip()
+    erlaubte = ai_provider_service.freigegebene_modelle(provider)
+    if (
+        getattr(provider, "allow_all_models", False)
+        or candidate in erlaubte
+        or candidate == provider.default_model
+    ):
+        return candidate
+    return None
+
+
 @router.get("/context", response_model=AiContextStatus)
 async def get_context_status(
     request: Request,
     provider_id: int,
+    conversation_id: str | None = Query(None, max_length=36),
+    document_uid: str | None = Query(None, max_length=36),
+    model: str | None = Query(None, max_length=256),
     db: Session = Depends(get_db),
     user: User = Depends(require_global("ai.chat.use")),
 ) -> AiContextStatus:
-    """Wie voll der Kontext ist, gemessen am Fenster des gewaehlten Modells.
-
-    Der Provider steht im Query und nicht im Lauf, weil die Frage schon **vor**
-    der ersten Nachricht beantwortet werden muss: die Oberflaeche zeigt den Ring
-    von Anfang an, und beim Umschalten des Modells aendert sich die Antwort
-    sofort, ohne dass jemand etwas gesendet haette.
-
-    Die Belegung kommt aus ``geschaetzte_belegung`` und nicht aus einem echten
-    Kontextaufbau. Ein Aufbau zoege Redaction, Memory-Auswahl und
-    Skill-Verzeichnis ueber den ganzen Verlauf — bei jedem Blick auf den Ring,
-    und der wird nach jeder Antwort neu geholt.
-    """
+    """Wie voll der Kontext ist, gemessen am Fenster des gewaehlten Modells."""
     provider = db.get(AiProvider, provider_id)
     if provider is None or not provider.enabled or not _fuer_chat(provider):
         raise HTTPException(status_code=404, detail="Provider nicht gefunden")
-    conversation = ai_chat_service.get_or_create_primary_conversation(db, user)
-    db.commit()
+    if document_uid:
+        from services.ai_docs_chat_scope import resolve as docs_scope
+
+        conversation, _, _ = docs_scope(db, user, document_uid)
+    elif conversation_id:
+        conversation = ai_chat_service.get_owned_conversation(db, conversation_id, user)
+        if conversation is None:
+            raise HTTPException(status_code=404, detail="Unterhaltung nicht gefunden")
+    else:
+        conversation = ai_chat_service.get_or_create_primary_conversation(db, user)
+        db.commit()
+
+    requested_model = _erlaubtes_wunschmodell(provider, model)
+    if requested_model is not None:
+        effective_allowed = ai_limit_service.resolve_effective_allowed_models(db, user)
+        if effective_allowed is not None:
+            allowed_models = effective_allowed.get(provider.id)
+            if allowed_models is None or ("*" not in allowed_models and requested_model not in allowed_models):
+                requested_model = None
+
+    target_provider = provider
+    if ai_router_service.is_router_provider(provider):
+        requested_model = None
+        last_routed = (
+            db.query(AiMessage)
+            .filter(
+                AiMessage.conversation_id == conversation.id,
+                AiMessage.role == "assistant",
+                AiMessage.routed_model.isnot(None),
+                AiMessage.provider_id.isnot(None),
+            )
+            .order_by(AiMessage.created_at.desc(), AiMessage.id.desc())
+            .first()
+        )
+        if last_routed is not None and last_routed.provider_id:
+            routed_prov = db.get(AiProvider, last_routed.provider_id)
+            if routed_prov is not None and routed_prov.enabled:
+                target_provider = routed_prov
+                requested_model = last_routed.routed_model
 
     fenster = await ai_context_window.ermitteln(
-        request.app.state.ai_http_client, provider, db=db, user_id=user.id
+        request.app.state.ai_http_client,
+        target_provider,
+        db=db,
+        user_id=user.id,
+        model_id=requested_model,
     )
+    if target_provider.id != provider.id and not fenster.bekannt:
+        fenster = await ai_context_window.ermitteln(
+            request.app.state.ai_http_client,
+            provider,
+            db=db,
+            user_id=user.id,
+        )
     context_chars = fenster.zeichen if fenster.bekannt else None
     grenzen = ai_context_service.teilbudgets(context_chars)
     belegt = ai_context_service.geschaetzte_belegung(db, conversation, grenzen)
@@ -406,33 +625,33 @@ async def get_context_status(
 
 @router.delete("/messages", status_code=status.HTTP_204_NO_CONTENT)
 def clear_conversation_history(
+    conversation_id: str | None = Query(None, max_length=36),
+    document_uid: str | None = Query(None, max_length=36),
     db: Session = Depends(get_db),
     user: User = Depends(require_global("ai.chat.use")),
     _: None = Depends(verify_csrf),
 ) -> Response:
-    """Leert den Verlauf. Die Unterhaltung und das Audit bleiben bestehen.
+    """Leert den Verlauf. Die Unterhaltung und das Audit bleiben bestehen."""
+    if document_uid:
+        from services.ai_docs_chat_scope import resolve as docs_scope
 
-    **Offene Läufe enden mit.** Wer den Verlauf leert, erwartet, dass nichts
-    Lesbares zurückbleibt — und ein geparkter Lauf hielt genau das Gegenteil
-    fest: in `ai_runs.state_json` stehen seine vollständigen
-    `provider_messages`, darin der gesamte soeben gelöschte Verlauf und der
-    entschlüsselte Gedächtnisblock im Klartext, in einer gewöhnlichen
-    Textspalte. `arbeitsspeicher_leeren` räumt ihn nur bei einem Endzustand,
-    und ein `waiting_confirmation` ist keiner: der Klartext lag dort so lange,
-    bis irgendwann jemand die Karte anklickte.
-
-    Ein *laufender* Lauf ist der zweite Grund. Er schriebe nach dem Leeren
-    weiter in den geleerten Chat — dieselbe Geistersituation, gegen die eine
-    getippte Nachricht längst `vorgaenger_abloesen` ruft. Genau diese
-    vorhandene Maschinerie wird hier benutzt: sie beendet die offenen Läufe,
-    hält ihre asyncio-Aufgabe an und leert dabei den Arbeitsspeicher.
-
-    Erst ablösen, dann löschen: so ist im Moment, in dem die Zeilen
-    verschwinden, kein Lauf mehr da, der sie noch für seine gehalten hätte.
-    """
-    conversation = ai_chat_service.get_or_create_primary_conversation(db, user)
-    ai_run_service.vorgaenger_abloesen(db, conversation_id=conversation.id)
-    ai_chat_service.clear_history(db, conversation)
+        conversation, _, _ = docs_scope(db, user, document_uid)
+        ai_run_service.vorgaenger_abloesen(db, conversation_id=conversation.id)
+        ai_chat_service.clear_history(
+            db, conversation, user_weit=False, worker_weit=False
+        )
+    elif conversation_id:
+        conversation = ai_chat_service.get_owned_conversation(db, conversation_id, user)
+        if conversation is None or conversation.kind != "primary":
+            raise HTTPException(status_code=404, detail="Unterhaltung nicht gefunden")
+        ai_run_service.vorgaenger_abloesen(db, conversation_id=conversation.id)
+        ai_chat_service.clear_history(
+            db, conversation, user_weit=False, worker_weit=False
+        )
+    else:
+        conversation = ai_chat_service.get_or_create_primary_conversation(db, user)
+        ai_run_service.vorgaenger_abloesen(db, conversation_id=conversation.id)
+        ai_chat_service.clear_history(db, conversation)
     db.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
@@ -441,48 +660,72 @@ def clear_conversation_history(
 def edit_message(
     message_id: str,
     payload: AiMessageEdit,
+    conversation_id: str | None = Query(None, max_length=36),
+    document_uid: str | None = Query(None, max_length=36),
     db: Session = Depends(get_db),
     user: User = Depends(require_global("ai.chat.use")),
     _: None = Depends(verify_csrf),
 ) -> AiMessageEditResponse:
-    """Nimmt eine eigene Nachricht zurueck, damit sie neu gestellt werden kann.
-
-    Der Endpunkt sendet **nicht**. Er raeumt nur auf: die Nachricht und alles
-    Spaetere verschwinden, danach schickt die Oberflaeche den neuen Text ueber
-    den gewohnten Streamweg. Zwei Schritte statt einem, weil das Senden eine
-    Kontingentreservierung, eine Anbieterwahl und einen Stream braucht — all
-    das haette hier nichts verloren.
-
-    Der neue Text wird trotzdem entgegengenommen und geprueft: eine Bearbeitung
-    abzulehnen, *nachdem* der halbe Verlauf weg ist, waere die schlechtere
-    Reihenfolge.
-    """
+    """Nimmt eine eigene Nachricht zurueck, damit sie neu gestellt werden kann."""
     safe_content = redact_sensitive_text(payload.content).strip()
     if not safe_content:
         raise HTTPException(status_code=422, detail="Nachricht ist leer")
 
-    conversation = ai_chat_service.get_or_create_primary_conversation(db, user)
+    if document_uid:
+        from services.ai_docs_chat_scope import resolve as docs_scope
+
+        conversation, _, _ = docs_scope(db, user, document_uid)
+    elif conversation_id:
+        conversation = ai_chat_service.get_owned_conversation(db, conversation_id, user)
+        if conversation is None or conversation.kind != "primary":
+            raise HTTPException(status_code=404, detail="Unterhaltung nicht gefunden")
+    else:
+        conversation = ai_chat_service.get_or_create_primary_conversation(db, user)
     message = ai_chat_service.owned_message(db, conversation, message_id)
     removed = ai_chat_service.truncate_from(db, conversation, message)
     db.commit()
     return AiMessageEditResponse(removed=removed)
 
 
-async def _replay_message(message: AiMessage) -> AsyncIterator[str]:
-    yield sse_event("message", {"message_id": message.id, "request_id": message.request_id})
+def _snapshot_message(message: AiMessage) -> dict:
+    return {
+        "id": message.id,
+        "request_id": message.request_id,
+        "reasoning": message.reasoning,
+        "content": message.content,
+        "sections": _sections(message),
+        "question": _question(message),
+        "routed_tier": getattr(message, "routed_tier", None),
+        "routed_model": getattr(message, "routed_model", None),
+        "routed_provider_name": getattr(message, "routed_provider_name", None),
+        "routed_reason": getattr(message, "routed_reason", None),
+    }
+
+
+async def _replay_message(message: AiMessage | dict) -> AsyncIterator[str]:
+    data = _snapshot_message(message) if isinstance(message, AiMessage) else message
+    msg_event = {"message_id": data["id"], "request_id": data["request_id"]}
+    if data.get("routed_model"):
+        msg_event.update({
+            "routed_tier": data.get("routed_tier"),
+            "routed_model": data.get("routed_model"),
+            "routed_provider_name": data.get("routed_provider_name"),
+            "routed_reason": data.get("routed_reason"),
+        })
+    yield sse_event("message", msg_event)
     # Die Wiedergabe folgt der **gespeicherten Reihenfolge**, wenn es eine gibt.
     # Ein einzelnes `delta` mit dem ganzen Text waere fuer eine Antwort, die
     # zwischen ihren Absaetzen Werkzeuge gerufen hat, eine falsche Wiedergabe:
     # der Text stimmte, die Werkzeuge fehlten, und beim naechsten Neuladen
     # saehe dieselbe Nachricht wieder anders aus als eben.
-    abschnitte = _sections(message)
+    abschnitte = data["sections"]
     # Trägt die Gliederung die Gedanken, kommen sie an ihrer Stelle. Nur für
     # Nachrichten aus der Zeit davor gibt es sie ausschließlich flach — dann
     # vorweg, wie bisher. Beides zugleich wäre derselbe Text zweimal.
-    if message.reasoning and not any(
+    if data["reasoning"] and not any(
         abschnitt.art == "denken" for abschnitt in (abschnitte or [])
     ):
-        yield sse_event("reasoning", {"content": message.reasoning})
+        yield sse_event("reasoning", {"content": data["reasoning"]})
     if abschnitte:
         for abschnitt in abschnitte:
             if abschnitt.art == "text" and abschnitt.inhalt:
@@ -491,15 +734,15 @@ async def _replay_message(message: AiMessage) -> AsyncIterator[str]:
                 yield sse_event("reasoning", {"content": abschnitt.inhalt})
             elif abschnitt.art == "tool" and abschnitt.werkzeug:
                 yield sse_event("tool", abschnitt.werkzeug)
-    elif message.content:
-        yield sse_event("delta", {"content": message.content})
+    elif data["content"]:
+        yield sse_event("delta", {"content": data["content"]})
     # Endete der Zug mit einer Rueckfrage, gehoert sie auch in die Wiedergabe —
     # sonst saehe der Benutzer nach einem erneuten Absenden derselben Anfrage
     # eine Antwort ohne die Frage, auf die er antworten soll.
-    frage = _question(message)
+    frage = data["question"]
     if frage is not None:
         yield sse_event("question", frage.model_dump())
-    yield sse_event("done", {"message_id": message.id, "replayed": True})
+    yield sse_event("done", {"message_id": data["id"], "replayed": True})
 
 
 async def _fehlerstrom(code: str, message_key: str) -> AsyncIterator[str]:
@@ -589,23 +832,45 @@ def guardian_uebernehmen(
 @router.post("/stop")
 def stop_active_run(
     kind: str = Query("primary"),
+    conversation_id: str | None = Query(None, max_length=36),
+    document_uid: str | None = Query(None, max_length=36),
     db: Session = Depends(get_db),
     user: User = Depends(require_global("ai.chat.use")),
     _: None = Depends(verify_csrf),
 ) -> dict:
     """Bricht den derzeit aktiven Lauf dieser Unterhaltung kontrolliert ab."""
-    fenster_art = _art(kind)
-    conversation = ai_chat_service.get_or_create_conversation(db, user, fenster_art)
+    if document_uid:
+        from services.ai_docs_chat_scope import resolve as docs_scope
+
+        conversation, _, _ = docs_scope(db, user, document_uid)
+    elif conversation_id:
+        conversation = ai_chat_service.get_owned_conversation(db, conversation_id, user)
+        if conversation is None:
+            raise HTTPException(status_code=404, detail="Unterhaltung nicht gefunden")
+    else:
+        fenster_art = _art(kind)
+        conversation = ai_chat_service.get_or_create_conversation(db, user, fenster_art)
     ai_run_service.vorgaenger_abloesen(db, conversation_id=conversation.id)
     db.commit()
     return {"ok": True, "stopped": True}
 
 
+def _resolve_run_stream(request: Request, run_id: str) -> str:
+    """Prüft Berechtigung und Eigentümerschaft eines Laufs in einer kurzlebigen DB-Session."""
+    with database.SessionLocal() as db:
+        user = get_current_user(request=request, db=db)
+        if not permission_service.has_global_permission(db, user, "ai.chat.use"):
+            raise HTTPException(status_code=403, detail="Keine Berechtigung")
+        run = ai_run_service.eigener_lauf(db, run_id, user)
+        if run is None:
+            raise HTTPException(status_code=404, detail="Lauf nicht gefunden")
+        return run.id
+
+
 @router.get("/run/{run_id}/stream")
-def attach_run(
+async def attach_run(
     run_id: str,
-    db: Session = Depends(get_db),
-    user: User = Depends(require_global("ai.chat.use")),
+    request: Request,
 ) -> StreamingResponse:
     """Haengt sich an einen laufenden Lauf an — auch Minuten spaeter.
 
@@ -613,11 +878,9 @@ def attach_run(
     veraendert. Die Zugehoerigkeit wird ueber ``eigener_lauf`` geprueft, ein
     fremder Lauf ist schlicht nicht zu finden.
     """
-    run = ai_run_service.eigener_lauf(db, run_id, user)
-    if run is None:
-        raise HTTPException(status_code=404, detail="Lauf nicht gefunden")
+    resolved_run_id = await asyncio.to_thread(_resolve_run_stream, request, run_id)
     return StreamingResponse(
-        lauf_verfolgen(run.id),
+        lauf_verfolgen(resolved_run_id),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
     )
@@ -627,120 +890,375 @@ def attach_run(
 async def stream_message(
     payload: AiChatRequest,
     request: Request,
-    db: Session = Depends(get_db),
-    user: User = Depends(require_global("ai.chat.use")),
+    background_tasks: BackgroundTasks,
     herkunft: str = Depends(session_herkunft),
     familie: str | None = Depends(session_familie),
-    _: None = Depends(verify_csrf),
 ) -> StreamingResponse:
-    conversation = ai_chat_service.get_or_create_primary_conversation(db, user)
-    db.commit()
-    provider = db.get(AiProvider, payload.provider_id)
-    if provider is None or not provider.enabled or not _fuer_chat(provider):
-        raise HTTPException(status_code=404, detail="Provider nicht gefunden")
-    if provider.requires_api_key and not provider.operator_api_key_encrypted:
-        raise HTTPException(status_code=409, detail="Fuer diesen Provider ist kein API-Key konfiguriert")
+    # Auth, Berechtigung und Setup laufen vollstaendig in einer kurzlebigen
+    # Session, die vor `StreamingResponse` geschlossen wird (kein DB-Leak).
+    with database.SessionLocal() as db:
+        user = get_current_user(request=request, db=db)
+        if not permission_service.has_global_permission(db, user, "ai.chat.use"):
+            raise HTTPException(status_code=403, detail="Keine Berechtigung")
+        verify_csrf(request=request, db=db)
 
-    existing = db.query(AiMessage).filter(AiMessage.request_id == str(payload.request_id)).first()
-    if existing is not None:
-        if existing.conversation_id != conversation.id or existing.provider_id != provider.id:
-            raise HTTPException(status_code=409, detail="AI-Request-ID wurde widerspruechlich wiederverwendet")
-        if existing.status == "complete":
-            stream = _replay_message(existing)
-        else:
-            raise HTTPException(status_code=409, detail="AI-Anfrage ist bereits aktiv oder fehlgeschlagen")
-    else:
+        provider = db.get(AiProvider, payload.provider_id)
+        if provider is None or not provider.enabled or not _fuer_chat(provider):
+            raise HTTPException(status_code=404, detail="Provider nicht gefunden")
+        if provider.requires_api_key and not provider.operator_api_key_encrypted:
+            raise HTTPException(status_code=409, detail="Fuer diesen Provider ist kein API-Key konfiguriert")
+
+        effective_limits = ai_limit_service.resolve_effective_limits(db, user)
+        is_router = ai_router_service.is_router_provider(provider)
+        if effective_limits.router_only and not is_router:
+            raise HTTPException(status_code=403, detail="AI_ROUTER_ONLY_REQUIRED")
+
+        # Rollenbasierte Provider- und Modellfreigaben strikt durchsetzen (Fail-closed)
+        effective_allowed = ai_limit_service.resolve_effective_allowed_models(db, user)
+        if effective_allowed is not None and not (effective_limits.router_only and is_router):
+            if provider.id not in effective_allowed:
+                raise HTTPException(status_code=403, detail="AI_PROVIDER_NOT_PERMITTED_FOR_ROLE")
+            allowed_models = effective_allowed[provider.id]
+            candidate_model = (payload.model or "").strip() or (provider.default_model or "").strip()
+            if "*" not in allowed_models and candidate_model not in allowed_models:
+                raise HTTPException(status_code=403, detail="AI_MODEL_NOT_PERMITTED_FOR_ROLE")
+
+        existing = db.query(AiMessage).filter(AiMessage.request_id == str(payload.request_id)).first()
+        if existing is not None:
+            if payload.conversation_id and existing.conversation_id != payload.conversation_id:
+                raise HTTPException(status_code=409, detail="AI-Request-ID wurde widerspruechlich wiederverwendet")
+            if existing.provider_id != provider.id and not (is_router and existing.routed_model):
+                raise HTTPException(status_code=409, detail="AI-Request-ID wurde widerspruechlich wiederverwendet")
+            if existing.status == "complete":
+                conversation = db.get(AiConversation, existing.conversation_id)
+                if conversation is None or conversation.user_id != user.id:
+                    raise HTTPException(status_code=404, detail="Unterhaltung nicht gefunden")
+                snapshot = _snapshot_message(existing)
+                conv_id = conversation.id
+                return StreamingResponse(
+                    _replay_message(snapshot),
+                    media_type="text/event-stream",
+                    headers={
+                        "Cache-Control": "no-store",
+                        "X-Accel-Buffering": "no",
+                        "X-Conversation-Id": conv_id,
+                        "Access-Control-Expose-Headers": "X-Conversation-Id",
+                    },
+                )
+            else:
+                raise HTTPException(status_code=409, detail="AI-Anfrage ist bereits aktiv oder fehlgeschlagen")
+
+        drain_service.require_not_draining()
+
+        if payload.project_id:
+            try:
+                ai_project_service.get_project(db, user, payload.project_id)
+            except AiProjectError as exc:
+                raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+        conversation = None
+        if payload.conversation_id:
+            conversation = ai_chat_service.get_owned_conversation(
+                db, payload.conversation_id, user
+            )
+            if conversation is not None and conversation.kind != "primary":
+                conversation = None
+
+        if conversation is None:
+            conversation = ai_chat_service.create_user_conversation(
+                db, user, project_id=payload.project_id
+            )
+        if payload.project_id and not conversation.project_id:
+            conversation.project_id = payload.project_id
+
+        # Automatischer Titel beim ersten Zug oder bei generischem Vor-Titel
+        raw_content = payload.content.strip()
+        redacted_title_seed = redact_sensitive_text(raw_content).strip()
+        is_generic_title = (
+            conversation.title in ai_chat_service.GENERIC_TITLES
+            or conversation.title.endswith(" Chat")
+            or not conversation.title
+        )
+        if is_generic_title and redacted_title_seed:
+            # 1. Sofort-Heuristik (synchron): Bereinigt von Floskeln, sauber lesbar
+            conversation.title = ai_chat_service.clean_heuristic_title(redacted_title_seed)
+        docs_document_uid: str | None = None
+        docs_team_id: int | None = None
+        docs_is_link_guest: bool = False
+        if payload.document_uid:
+            from services.ai_docs_chat_scope import resolve as docs_scope
+
+            scope_res = docs_scope(db, user, payload.document_uid)
+            conversation = scope_res.conversation
+            docs_document_uid = scope_res.document.doc_uid
+            docs_team_id = scope_res.team_id
+            docs_is_link_guest = scope_res.is_link_guest
+        db.commit()
+
         safe_content = redact_sensitive_text(payload.content).strip()
-        if not safe_content and not ai_attachment_service.has_unbound(
+        has_unbound_attachments = ai_attachment_service.has_unbound(
             db, conversation.id, user.id
-        ):
+        )
+        if not safe_content and not has_unbound_attachments:
             raise HTTPException(status_code=400, detail="Nachricht ist nach Sicherheitsfilter leer")
+
+        user_id = user.id
+        conversation_id = conversation.id
+        conv_project_id = conversation.project_id
+        provider_id = provider.id
+        target_provider_id = provider.id
+        requested_model = _erlaubtes_wunschmodell(provider, payload.model)
+        routing_meta: dict | None = None
+        history_len = (
+            db.query(AiMessage.id)
+            .filter(AiMessage.conversation_id == conversation_id)
+            .count()
+            if is_router
+            else 0
+        )
+        # Keine offene Transaktion ueber die Thread-Grenze (StaticPool in Tests).
+        db.commit()
+
+    routed_api_key: str | None = None
+    routed_api_key_aufgeloest = False
+    if is_router:
+        def _resolve_route_in_thread() -> tuple[int, str, dict, str | None, bool] | None:
+            with database.SessionLocal() as route_db:
+                route_user = route_db.get(User, user_id)
+                if route_user is None or not route_user.is_active:
+                    return None
+                with measure("ai_chat", "router_resolve"):
+                    if (
+                        getattr(ai_router_service.resolve_route_for_text, "__module__", "")
+                        == "services.ai_router_service"
+                    ):
+                        res = ai_router_service.resolve_route_for_text_with_context(
+                            route_db,
+                            user=route_user,
+                            text=safe_content,
+                            has_images=has_unbound_attachments,
+                            reasoning=payload.reasoning,
+                            history_len=history_len,
+                        )
+                        if res is None:
+                            return None
+                        r_prov, r_model, r_meta, r_key, _r_limits = res
+                        return r_prov.id, r_model, r_meta, r_key, True
+                    res = ai_router_service.resolve_route_for_text(
+                        route_db,
+                        user=route_user,
+                        text=safe_content,
+                        has_images=has_unbound_attachments,
+                        reasoning=payload.reasoning,
+                        history_len=history_len,
+                    )
+                if res is None:
+                    return None
+                r_prov, r_model, r_meta = res
+                return r_prov.id, r_model, r_meta, None, False
+
+        routed = await asyncio.to_thread(_resolve_route_in_thread)
+        if routed is None:
+            raise HTTPException(status_code=503, detail="AI_ROUTER_NO_AVAILABLE_MODEL")
+        (
+            target_provider_id,
+            requested_model,
+            routing_meta,
+            routed_api_key,
+            routed_api_key_aufgeloest,
+        ) = routed
+
+    with database.SessionLocal() as db:
+        user = db.get(User, user_id)
+        target_provider = db.get(AiProvider, target_provider_id)
+        if user is None or target_provider is None or not target_provider.enabled:
+            raise HTTPException(status_code=404, detail="Provider nicht gefunden")
+
+        if is_generic_title and redacted_title_seed:
+            # 2. Asynchrone Verfeinerung durch das aufgelöste Zielmodell im Hintergrund
+            background_tasks.add_task(
+                ai_chat_service.generate_conversation_title_llm,
+                conversation_id,
+                redacted_title_seed,
+                target_provider.id,
+                requested_model,
+                user.id,
+            )
+
+        if not routed_api_key_aufgeloest:
+            try:
+                routed_api_key = await asyncio.to_thread(
+                    ai_provider_service.resolve_api_key,
+                    db,
+                    target_provider,
+                    user.id,
+                )
+                routed_api_key_aufgeloest = True
+            except Exception:
+                routed_api_key = None
+                routed_api_key_aufgeloest = False
+
+        deckel_tokens = ai_limit_service.resolve_context_ceiling(db, user)
+        vorgabe_original = (
+            getattr(ai_reasoning.vorgabe, "__module__", "") == "services.ai_reasoning"
+        )
+        ermitteln_original = (
+            getattr(ai_context_window.ermitteln, "__module__", "")
+            == "services.ai_context_window"
+        )
+        cached_modell = None
+        if vorgabe_original and ermitteln_original:
+            cached_modell = await ai_model_catalog.fuer_provider(
+                request.app.state.ai_http_client,
+                db,
+                target_provider,
+                user_id=user.id,
+                model_id=requested_model,
+                schluessel=routed_api_key if routed_api_key_aufgeloest else None,
+            )
+
         # Die Denkvorgabe wird **hier** festgelegt und nicht erst beim Senden:
         # der Anlauf kennt keinen HTTP-Client, der Modellkatalog ist aber ein
         # HTTP-Abruf. Wichtiger noch — der geklemmte Wert gehoert in den Lauf,
         # damit eine Fortsetzung nach einer Bestaetigung dieselbe Tiefe
         # verwendet wie der erste Zug.
-        denken, stufe = await ai_reasoning.vorgabe(
-            request.app.state.ai_http_client,
-            db,
-            user=user,
-            provider=provider,
-            aktiv=payload.reasoning,
-            wunsch=payload.reasoning_effort,
-        )
-        # Aus demselben Grund hier und nicht im Anlauf: das Kontextfenster steht
-        # im Modellkatalog, und den zu befragen ist ein HTTP-Abruf. Es gehoert
-        # ausserdem in den Lauf — eine Fortsetzung nach einer Bestaetigung muss
-        # mit demselben Budget rechnen wie der erste Zug, auch wenn der
-        # Betreiber zwischendurch das Modell wechselt.
-        fenster = await ai_context_window.ermitteln(
-            request.app.state.ai_http_client, provider, db=db, user_id=user.id
-        )
+        with measure("ai_chat", "catalog_reasoning_window"):
+            if vorgabe_original:
+                denken, stufe = await ai_reasoning.vorgabe(
+                    request.app.state.ai_http_client,
+                    db,
+                    user=user,
+                    provider=target_provider,
+                    aktiv=payload.reasoning,
+                    wunsch=payload.reasoning_effort,
+                    model_id=requested_model,
+                    modell=cached_modell,
+                    effective_limits=effective_limits,
+                    schluessel=routed_api_key if routed_api_key_aufgeloest else None,
+                )
+            else:
+                denken, stufe = await ai_reasoning.vorgabe(
+                    request.app.state.ai_http_client,
+                    db,
+                    user=user,
+                    provider=target_provider,
+                    aktiv=payload.reasoning,
+                    wunsch=payload.reasoning_effort,
+                    model_id=requested_model,
+                )
+            # Aus demselben Grund hier und nicht im Anlauf: das Kontextfenster steht
+            # im Modellkatalog, und den zu befragen ist ein HTTP-Abruf. Es gehoert
+            # ausserdem in den Lauf — eine Fortsetzung nach einer Bestaetigung muss
+            # mit demselben Budget rechnen wie der erste Zug, auch wenn der
+            # Betreiber zwischendurch das Modell wechselt.
+            if ermitteln_original:
+                fenster = await ai_context_window.ermitteln(
+                    request.app.state.ai_http_client,
+                    target_provider,
+                    db=db,
+                    user_id=user.id,
+                    model_id=requested_model,
+                    api_key=routed_api_key if routed_api_key_aufgeloest else None,
+                    modell=cached_modell,
+                    deckel_tokens=deckel_tokens,
+                )
+            else:
+                fenster = await ai_context_window.ermitteln(
+                    request.app.state.ai_http_client,
+                    target_provider,
+                    db=db,
+                    user_id=user.id,
+                    model_id=requested_model,
+                )
         # Ab hier reisen nur noch **Kennungen** weiter. Der Anlauf legt sich
         # gleich eine eigene Sitzung in einem eigenen Thread an, und die des
         # Requests darf diese Grenze nicht ueberschreiten — sie gehoert dem
         # Request-Thread und wird von ihm geschlossen.
-        user_id, conversation_id, provider_id = user.id, conversation.id, provider.id
+        provider_id = target_provider.id
         # Und sie darf auch keine offene Transaktion ueber die Grenze tragen.
         # Die Sitzung im Thread saehe ungesicherte Arbeit dieser Sitzung nicht,
         # und in der Testsuite teilen sich beide sogar eine Verbindung. Frueher
         # endete `lauf_beginnen` selbst mit genau diesem Commit — es ist also
         # derselbe Zeitpunkt wie bisher, nur eine Zeile frueher.
         db.commit()
-        run_id, fehler = await lauf_beginnen_nebenher(
-            user_id=user_id,
-            conversation_id=conversation_id,
-            provider_id=provider_id,
-            request_id=payload.request_id,
-            content=safe_content,
-            reasoning=denken,
-            reasoning_effort=stufe,
-            # Ein unbekanntes Fenster reist als `None` weiter und nicht als
-            # Rueckfallzahl: nur so kann die Kompression den Unterschied
-            # zwischen "kleines Fenster" und "kein Wissen" noch sehen.
-            context_chars=fenster.zeichen if fenster.bekannt else None,
-            # Von wo die Bitte kam. Entscheidet den Werkzeugkatalog des Laufs
-            # (`herkunft_schnitt`) und wird darin eingefroren. Aus dem Token,
-            # nicht aus dem Koerper: solange der Client sie selbst erklaerte,
-            # konnte sich jeder als App ausgeben und nach Maus und Tastatur
-            # greifen (`dependencies.session_herkunft`).
-            herkunft=herkunft,
-            # Und von **welchem** Rechner. Die Herkunft unterscheidet App und
-            # Panel, nicht zwei gekoppelte Rechner desselben Benutzers — ohne
-            # die Familie holt sich einen Auftrag der, der zuerst fragt, und
-            # ein Blick auf "meinen Bildschirm" zeigte den des anderen.
-            familie=familie,
-            # Ob das Modell Bilder liest, kommt aus demselben Katalog wie das
-            # Fenster. `None` heisst unbekannt; nur ein ausdrueckliches False
-            # ersetzt das Bild durch einen Hinweis.
-            modell_sieht=fenster.sieht,
-            # Nur die App meldet ihre Faehigkeiten; aus dem Panel ignoriert der
-            # Launcher das Feld. Es verkleinert nur das Angebot.
-            app_faehigkeiten=(
-                payload.app_faehigkeiten.model_dump()
-                if payload.app_faehigkeiten is not None else None
-            ),
-        )
-        if run_id is None:
-            code, message_key = fehler or ("AI_PREPARATION_FAILED", "ai.chat.errors.unavailable")
-            stream = _fehlerstrom(code, message_key)
-        else:
-            # Reihenfolge ist hier alles: Kanal auf, **abonnieren**, dann erst
-            # die Arbeit starten.
-            #
-            # Der Rumpf einer StreamingResponse laeuft erst an, wenn Starlette
-            # ihn zu lesen beginnt — der Lauf arbeitet da laengst. Wuerde erst
-            # dort abonniert, waeren die ersten Zeichen schon durch. Abonniert
-            # wird deshalb hier, synchron, vor dem Start.
-            ai_run_broker.eroeffnen(run_id)
-            abo = ai_run_broker.abonnieren(run_id)
-            ai_run_service.lauf_starten(run_id)
-            stream = lauf_verfolgen(run_id, abo=abo)
+    run_id, fehler = await lauf_beginnen_nebenher(
+        user_id=user_id,
+        conversation_id=conversation_id,
+        provider_id=provider_id,
+        request_id=payload.request_id,
+        content=safe_content,
+        reasoning=denken,
+        reasoning_effort=stufe,
+        # Ein unbekanntes Fenster reist als `None` weiter und nicht als
+        # Rueckfallzahl: nur so kann die Kompression den Unterschied
+        # zwischen "kleines Fenster" und "kein Wissen" noch sehen.
+        context_chars=fenster.zeichen if fenster.bekannt else None,
+        # Von wo die Bitte kam. Entscheidet den Werkzeugkatalog des Laufs
+        # (`herkunft_schnitt`) und wird darin eingefroren. Aus dem Token,
+        # nicht aus dem Koerper: solange der Client sie selbst erklaerte,
+        # konnte sich jeder als App ausgeben und nach Maus und Tastatur
+        # greifen (`dependencies.session_herkunft`).
+        herkunft=herkunft,
+        # Und von **welchem** Rechner. Die Herkunft unterscheidet App und
+        # Panel, nicht zwei gekoppelte Rechner desselben Benutzers — ohne
+        # die Familie holt sich einen Auftrag der, der zuerst fragt, und
+        # ein Blick auf "meinen Bildschirm" zeigte den des anderen.
+        familie=familie,
+        docs_document_uid=docs_document_uid,
+        docs_team_id=docs_team_id,
+        docs_is_link_guest=docs_is_link_guest,
+        # Ob das Modell Bilder liest, kommt aus demselben Katalog wie das
+        # Fenster. `None` heisst unbekannt; nur ein ausdrueckliches False
+        # ersetzt das Bild durch einen Hinweis.
+        modell_sieht=fenster.sieht,
+        # Nur die App meldet ihre Faehigkeiten; aus dem Panel ignoriert der
+        # Launcher das Feld. Es verkleinert nur das Angebot.
+        app_faehigkeiten=(
+            payload.app_faehigkeiten.model_dump()
+            if payload.app_faehigkeiten is not None else None
+        ),
+        requested_model=requested_model,
+        project_id=payload.project_id or conv_project_id,
+        routing_meta=routing_meta,
+        pre_api_key=routed_api_key,
+        pre_api_key_aufgeloest=routed_api_key_aufgeloest,
+        safe_search=(
+            bool(payload.safe_search)
+            or (request.headers.get("x-msm-safesearch") or "").strip().lower() in ("1", "true", "on", "strict")
+        ),
+    )
+    if run_id is None:
+        code, message_key = fehler or ("AI_PREPARATION_FAILED", "ai.chat.errors.unavailable")
+        stream = _fehlerstrom(code, message_key)
+    else:
+        if docs_document_uid and isinstance(payload.selection, dict):
+            from services import ai_docs_selection
+
+            quote = str(payload.selection.get("quote") or "").strip()
+            if quote:
+                ai_docs_selection.setzen(
+                    run_id,
+                    {"quote": quote[:4_000]},
+                    hash_wert=str(payload.selection.get("hash") or "")[:64] or None,
+                )
+        # Reihenfolge ist hier alles: Kanal auf, **abonnieren**, dann erst
+        # die Arbeit starten.
+        #
+        # Der Rumpf einer StreamingResponse laeuft erst an, wenn Starlette
+        # ihn zu lesen beginnt — der Lauf arbeitet da laengst. Wuerde erst
+        # dort abonniert, waeren die ersten Zeichen schon durch. Abonniert
+        # wird deshalb hier, synchron, vor dem Start.
+        ai_run_broker.eroeffnen(run_id)
+        abo = ai_run_broker.abonnieren(run_id)
+        ai_run_service.lauf_starten(run_id)
+        stream = lauf_verfolgen(run_id, abo=abo)
     return StreamingResponse(
         stream,
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-store",
             "X-Accel-Buffering": "no",
+            "X-Conversation-Id": conversation_id,
+            "Access-Control-Expose-Headers": "X-Conversation-Id",
         },
     )

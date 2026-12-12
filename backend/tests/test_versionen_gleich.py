@@ -21,6 +21,11 @@ def _cargo(pfad: str) -> str:
     return tomllib.loads((ROOT / pfad).read_text(encoding="utf-8"))["package"]["version"]
 
 
+def _kamera() -> str:
+    text = (ROOT / "smart-system" / "src-tauri" / "gen" / "android" / "kamera" / "build.gradle.kts").read_text(encoding="utf-8")
+    return re.search(r'versionName\s*=\s*"([^"]+)"', text).group(1)
+
+
 def _api() -> str:
     main = (ROOT / "backend" / "main.py").read_text(encoding="utf-8")
     return re.search(r'"version":\s*"([^"]+)"', main).group(1)
@@ -29,6 +34,7 @@ def _api() -> str:
 def test_jede_versionsstelle_traegt_dieselbe_version() -> None:
     stellen = {
         "frontend/package.json": _json("frontend/package.json"),
+        "smart-system/package.json": _json("smart-system/package.json"),
         "smart-system/src-tauri/tauri.conf.json": _json("smart-system/src-tauri/tauri.conf.json"),
         "smart-system/src-tauri/Cargo.toml": _cargo("smart-system/src-tauri/Cargo.toml"),
         "recovery/src-tauri/tauri.conf.json": _json("recovery/src-tauri/tauri.conf.json"),
@@ -37,6 +43,7 @@ def test_jede_versionsstelle_traegt_dieselbe_version() -> None:
         "browser/src-tauri/tauri.conf.json": _json("browser/src-tauri/tauri.conf.json"),
         "browser/src-tauri/Cargo.toml": _cargo("browser/src-tauri/Cargo.toml"),
         "backend/main.py (/api/version)": _api(),
+        "smart-system/src-tauri/gen/android/kamera/build.gradle.kts": _kamera(),
     }
     erwartet = stellen["frontend/package.json"]
     abweichend = {stelle: v for stelle, v in stellen.items() if v != erwartet}
@@ -45,5 +52,5 @@ def test_jede_versionsstelle_traegt_dieselbe_version() -> None:
 
 def test_der_release_gleicht_auch_den_browser_an() -> None:
     skript = (ROOT / "scripts" / "sync-tauri-version.py").read_text(encoding="utf-8")
-    for pfad in ("browser/src-tauri/tauri.conf.json", "browser/src-tauri/Cargo.toml", "browser/package.json"):
+    for pfad in ("browser/src-tauri/tauri.conf.json", "browser/src-tauri/Cargo.toml", "browser/package.json", "smart-system/package.json"):
         assert pfad in skript

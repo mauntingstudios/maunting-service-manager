@@ -4,7 +4,7 @@ import { useAuthStore } from '@/stores/authStore'
 import { useNodeStore } from '@/stores/nodeStore'
 import { usePermissionsStore } from '@/stores/permissionsStore'
 import { useToastStore } from '@/stores/toastStore'
-import { api, apiStream, getCsrfToken, SanitizedApiError } from './client'
+import { api, apiStream, getCsrfToken, SanitizedApiError, REFRESH_TIMEOUT_MS } from './client'
 
 // Locking the language guarantees the test does not silently break, wenn der
 // LanguageDetector im jsdom-Env eine andere Sprache als Fallback waehlt.
@@ -50,6 +50,163 @@ describe('api client', () => {
         expect(meldung).not.toHaveBeenCalled()
       } finally {
         window.removeEventListener('msm:network-offline', meldung)
+      }
+    })
+
+    it('meldet HTTP 502/503/504 auf internem Endpunkt als Offline und danach HTTP 200 wieder als Online', async () => {
+      const offlineMeldung = vi.fn()
+      const onlineMeldung = vi.fn()
+      window.addEventListener('msm:network-offline', offlineMeldung)
+      window.addEventListener('msm:network-online', onlineMeldung)
+      try {
+        // Zuerst sicherstellen, dass Ausgangsstand online ist
+        fetchSpy.mockReturnValueOnce(mockResponse(200, { ok: true }))
+        await api('/online-seed')
+        onlineMeldung.mockClear()
+        offlineMeldung.mockClear()
+
+        // 502 Bad Gateway -> msm:network-offline, kein msm:network-online
+        fetchSpy.mockReturnValueOnce(mockResponse(502, { detail: 'Bad Gateway' }))
+        await expect(api('/test-502')).rejects.toThrow()
+        expect(offlineMeldung).toHaveBeenCalledTimes(1)
+        expect(onlineMeldung).not.toHaveBeenCalled()
+
+        // 503 Service Unavailable im Offline-Zustand -> feuert NICHT msm:network-online
+        fetchSpy.mockReturnValueOnce(mockResponse(503, { detail: 'Service Unavailable' }))
+        await expect(api('/test-503')).rejects.toThrow()
+        expect(onlineMeldung).not.toHaveBeenCalled()
+
+        // Sobald wieder HTTP 200 kommt, feuert msm:network-online
+        fetchSpy.mockReturnValueOnce(mockResponse(200, { ok: true }))
+        await api('/test-200')
+        expect(onlineMeldung).toHaveBeenCalledTimes(1)
+      } finally {
+        window.removeEventListener('msm:network-offline', offlineMeldung)
+        window.removeEventListener('msm:network-online', onlineMeldung)
+      }
+    })
+
+    it('meldet HTTP 503 auch in apiStream als Offline', async () => {
+      const offlineMeldung = vi.fn()
+      window.addEventListener('msm:network-offline', offlineMeldung)
+      try {
+        fetchSpy.mockReturnValueOnce(mockResponse(200, { ok: true }))
+        await api('/online-seed-stream')
+        offlineMeldung.mockClear()
+
+        fetchSpy.mockReturnValueOnce(mockResponse(503, { detail: 'Unavailable' }))
+        await expect(apiStream('/events/live', { method: 'GET' })).rejects.toThrow()
+        expect(offlineMeldung).toHaveBeenCalledTimes(1)
+
+        // Zustand wieder auf online setzen
+        fetchSpy.mockReturnValueOnce(mockResponse(200, { ok: true }))
+        await api('/online-cleanup-stream')
+      } finally {
+        window.removeEventListener('msm:network-offline', offlineMeldung)
+      }
+    })
+
+    it('setzt bei Antworten externer URLs weder offline zurück noch msm:network-online ab', async () => {
+      const onlineMeldung = vi.fn()
+      window.addEventListener('msm:network-online', onlineMeldung)
+      try {
+        // Ausgangszustand sauber online, dann interner 502 -> offline
+        fetchSpy.mockReturnValueOnce(mockResponse(200, { ok: true }))
+        await api('/online-seed-ext')
+        fetchSpy.mockReturnValueOnce(mockResponse(502, { detail: 'Bad Gateway' }))
+        await expect(api('/intern-502')).rejects.toThrow()
+        onlineMeldung.mockClear()
+
+        // Externe URL liefert 200 -> darf msm:network-online NICHT auslösen
+        fetchSpy.mockReturnValueOnce(mockResponse(200, { external: true }))
+        await api('https://external.example/ping')
+        expect(onlineMeldung).not.toHaveBeenCalled()
+
+        // Erst interne 200-Antwort meldet msm:network-online
+        fetchSpy.mockReturnValueOnce(mockResponse(200, { ok: true }))
+        await api('/intern-recovered')
+        expect(onlineMeldung).toHaveBeenCalledTimes(1)
+      } finally {
+        window.removeEventListener('msm:network-online', onlineMeldung)
+      }
+    })
+
+    it('aktualisiert den Netzwerkzustand beim 401-Refresh-Retry in api()', async () => {
+      const offlineMeldung = vi.fn()
+      const onlineMeldung = vi.fn()
+      window.addEventListener('msm:network-offline', offlineMeldung)
+      window.addEventListener('msm:network-online', onlineMeldung)
+      try {
+        fetchSpy.mockReturnValueOnce(mockResponse(200, { ok: true }))
+        await api('/online-seed-401-retry')
+        offlineMeldung.mockClear()
+        onlineMeldung.mockClear()
+
+        fetchSpy
+          .mockReturnValueOnce(mockResponse(401, { detail: 'Unauthorized' }))
+          .mockReturnValueOnce(mockResponse(200, { message: 'refreshed' }))
+          .mockReturnValueOnce(mockResponse(502, { detail: 'Bad Gateway' }))
+
+        await expect(api('/retry-502-after-401')).rejects.toThrow()
+        expect(offlineMeldung).toHaveBeenCalledTimes(1)
+        expect(onlineMeldung).not.toHaveBeenCalled()
+
+        fetchSpy.mockReturnValueOnce(mockResponse(200, { ok: true }))
+        await api('/online-cleanup-401-retry')
+        expect(onlineMeldung).toHaveBeenCalledTimes(1)
+      } finally {
+        window.removeEventListener('msm:network-offline', offlineMeldung)
+        window.removeEventListener('msm:network-online', onlineMeldung)
+      }
+    })
+
+    it('aktualisiert den Netzwerkzustand beim 429-GET-Retry in api()', async () => {
+      vi.useFakeTimers()
+      const offlineMeldung = vi.fn()
+      window.addEventListener('msm:network-offline', offlineMeldung)
+      try {
+        fetchSpy.mockReturnValueOnce(mockResponse(200, { ok: true }))
+        await api('/online-seed-429-retry')
+        offlineMeldung.mockClear()
+
+        fetchSpy
+          .mockReturnValueOnce(mockResponse(429, { detail: 'Slow down' }, { 'Retry-After': '1' }))
+          .mockReturnValueOnce(mockResponse(502, { detail: 'Bad Gateway' }))
+
+        const lauf = api('/retry-502-after-429')
+        const abgefangen = expect(lauf).rejects.toThrow()
+        await vi.advanceTimersByTimeAsync(1_000)
+        await abgefangen
+        expect(offlineMeldung).toHaveBeenCalledTimes(1)
+
+        fetchSpy.mockReturnValueOnce(mockResponse(200, { ok: true }))
+        await api('/online-cleanup-429-retry')
+      } finally {
+        vi.useRealTimers()
+        window.removeEventListener('msm:network-offline', offlineMeldung)
+      }
+    })
+
+    it('aktualisiert den Netzwerkzustand beim 401-Refresh-Retry in apiStream()', async () => {
+      const offlineMeldung = vi.fn()
+      window.addEventListener('msm:network-offline', offlineMeldung)
+      try {
+        fetchSpy.mockReturnValueOnce(mockResponse(200, { ok: true }))
+        await api('/online-seed-stream-401')
+        offlineMeldung.mockClear()
+
+        fetchSpy
+          .mockReturnValueOnce(mockResponse(401, { detail: 'Unauthorized' }))
+          .mockReturnValueOnce(mockResponse(200, { message: 'refreshed' }))
+          .mockReturnValueOnce(mockResponse(502, { detail: 'Bad Gateway' }))
+
+        await expect(apiStream('/events/retry-502', { method: 'GET' })).rejects.toThrow()
+        expect(offlineMeldung).toHaveBeenCalledTimes(1)
+
+        fetchSpy.mockReturnValueOnce(mockResponse(200, { ok: true }))
+        await api('/online-cleanup-stream-401')
+      } finally {
+        window.removeEventListener('msm:network-offline', offlineMeldung)
       }
     })
   })
@@ -183,6 +340,58 @@ describe('api client', () => {
       expect((fetchSpy.mock.calls[1][1] as RequestInit).method).toBe('POST')
       // Retry call
       expect(fetchSpy.mock.calls[2][0]).toBe('/api/test')
+    })
+
+    it('nutzt navigator.locks.request bei 401-Refresh wenn verfuegbar', async () => {
+      const lockSpy = vi.fn(async (_name: string, cb: () => Promise<unknown>) => cb())
+      const originalLocks = (navigator as Navigator & { locks?: unknown }).locks
+      Object.defineProperty(navigator, 'locks', {
+        configurable: true,
+        value: { request: lockSpy },
+      })
+
+      try {
+        fetchSpy
+          .mockReturnValueOnce(mockResponse(401, { detail: 'expired' }))
+          .mockReturnValueOnce(mockResponse(200, { message: 'Token refreshed' }))
+          .mockReturnValueOnce(mockResponse(200, { ok: true }))
+
+        const result = await api<{ ok: boolean }>('/locked-refresh-test')
+        expect(result).toEqual({ ok: true })
+        expect(lockSpy).toHaveBeenCalledWith('msm:auth:refresh', expect.any(Function))
+      } finally {
+        Object.defineProperty(navigator, 'locks', {
+          configurable: true,
+          value: originalLocks,
+        })
+      }
+    })
+
+    it('faellt auf Single-Flight zurueck wenn navigator.locks einen Fehler wirft', async () => {
+      const lockSpy = vi.fn(async () => {
+        throw new DOMException('Locks disabled', 'SecurityError')
+      })
+      const originalLocks = (navigator as Navigator & { locks?: unknown }).locks
+      Object.defineProperty(navigator, 'locks', {
+        configurable: true,
+        value: { request: lockSpy },
+      })
+
+      try {
+        fetchSpy
+          .mockReturnValueOnce(mockResponse(401, { detail: 'expired' }))
+          .mockReturnValueOnce(mockResponse(200, { message: 'Token refreshed' }))
+          .mockReturnValueOnce(mockResponse(200, { ok: true }))
+
+        const result = await api<{ ok: boolean }>('/locked-fallback-test')
+        expect(result).toEqual({ ok: true })
+        expect(lockSpy).toHaveBeenCalledTimes(1)
+      } finally {
+        Object.defineProperty(navigator, 'locks', {
+          configurable: true,
+          value: originalLocks,
+        })
+      }
     })
 
     it('should throw localized SESSION_EXPIRED message when refresh fails', async () => {
@@ -327,6 +536,63 @@ describe('api client', () => {
       await expect(api('/auth/refresh', { method: 'POST' })).rejects.toThrow('Invalid refresh')
       expect(fetchSpy).toHaveBeenCalledTimes(1)
     })
+
+    it('gibt einen hängenden Refresh nach der Frist frei, statt alle Anfragen zu blockieren', async () => {
+      vi.useFakeTimers()
+      try {
+        let refreshAufrufe = 0
+        fetchSpy.mockImplementation((url: any, init?: RequestInit) => {
+          if (String(url) === '/api/auth/refresh') {
+            refreshAufrufe += 1
+            return new Promise<Response>((_resolve, reject) => {
+              init?.signal?.addEventListener('abort', () =>
+                reject(new DOMException('aborted', 'AbortError')),
+              )
+            })
+          }
+          return mockResponse(401, { detail: 'Unauthorized' })
+        })
+
+        const anfrage = api('/test')
+        anfrage.catch(() => {})
+        await vi.advanceTimersByTimeAsync(0)
+        expect(refreshAufrufe).toBe(1)
+
+        await vi.advanceTimersByTimeAsync(REFRESH_TIMEOUT_MS + 1)
+        await expect(anfrage).rejects.toMatchObject({ status: 408, code: 'timeout' })
+
+        // Das geteilte Versprechen ist frei: die nächste 401 darf neu versuchen.
+        const zweite = api('/test')
+        zweite.catch(() => {})
+        await vi.advanceTimersByTimeAsync(0)
+        expect(refreshAufrufe).toBe(2)
+        await vi.advanceTimersByTimeAsync(REFRESH_TIMEOUT_MS + 1)
+        await expect(zweite).rejects.toMatchObject({ status: 408, code: 'timeout' })
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+  })
+
+  describe('apiStream Verbindungsfrist', () => {
+    it('bricht einen Aufbau ab, der die Frist reißt, statt ewig zu warten', async () => {
+      vi.useFakeTimers()
+      try {
+        fetchSpy.mockImplementation((_url: any, init?: RequestInit) =>
+          new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () =>
+              reject(new DOMException('aborted', 'AbortError')),
+            )
+          }),
+        )
+        const strom = apiStream('/events/live', { method: 'GET', connectTimeoutMs: 5_000 })
+        strom.catch(() => {})
+        await vi.advanceTimersByTimeAsync(5_001)
+        await expect(strom).rejects.toMatchObject({ status: 408, code: 'timeout' })
+      } finally {
+        vi.useRealTimers()
+      }
+    })
   })
 
   describe('rate limiting', () => {
@@ -375,6 +641,33 @@ describe('api client', () => {
       expect(thrownError?.code).toBe('BROWSER_SUCHE_ZU_VIELE')
       expect(thrownError?.message).toBe(i18n.t('errors.RATE_LIMITED'))
     })
+
+    it('retries GET once on short Retry-After (1-3s) without showing error toast', async () => {
+      useToastStore.getState().clearAll()
+      vi.useFakeTimers()
+      try {
+        fetchSpy
+          .mockReturnValueOnce(mockResponse(429, { detail: 'Too many requests' }, { 'Retry-After': '1' }))
+          .mockReturnValueOnce(mockResponse(200, { ok: true }))
+
+        const promise = api<{ ok: boolean }>('/test')
+        await vi.advanceTimersByTimeAsync(1000)
+        const result = await promise
+
+        expect(result).toEqual({ ok: true })
+        expect(fetchSpy).toHaveBeenCalledTimes(2)
+        expect(useToastStore.getState().toasts).toHaveLength(0)
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('does not auto-retry GET when Retry-After is 60 or missing', async () => {
+      fetchSpy.mockReturnValueOnce(mockResponse(429, { detail: 'Too many requests' }, { 'Retry-After': '60' }))
+
+      await expect(api('/test')).rejects.toThrow(i18n.t('errors.RATE_LIMITED'))
+      expect(fetchSpy).toHaveBeenCalledTimes(1)
+    })
   })
 
   describe('error handling', () => {
@@ -413,6 +706,7 @@ describe('api client', () => {
       fetchSpy.mockReturnValueOnce({
         ok: false,
         status: 502,
+        headers: new Headers(),
         json: () => Promise.reject(new Error('bad json')),
         text: () => Promise.resolve('bad gateway'),
       } as Response)
@@ -481,6 +775,93 @@ describe('api client', () => {
       )
     })
 
+    it('verarbeitet strukturierte Validierungsfehler (422) mit Fehlerobjekten ohne [object Object]', async () => {
+      fetchSpy.mockReturnValueOnce(
+        mockResponse(422, {
+          detail: {
+            code: 'validation_failed',
+            message: 'Ungültige Eingabedaten',
+            errors: [
+              { loc: ['body', 'email'], msg: 'Input should be a valid string', type: 'string_type' },
+            ],
+          },
+        }),
+      )
+
+      const fehler = await api('/test', { method: 'POST', body: '{}' })
+        .then(() => null)
+        .catch((e: SanitizedApiError) => e)
+
+      expect(fehler?.message).toContain('Ungültige Eingabedaten')
+      expect(fehler?.message).not.toContain('[object Object]')
+      expect(fehler?.message).toContain('Email address is invalid.')
+    })
+
+    it('formatiert mehrere Fehlerobjekte in errors[] sauber mit Semikolon getrennt', async () => {
+      fetchSpy.mockReturnValueOnce(
+        mockResponse(422, {
+          detail: {
+            code: 'validation_failed',
+            message: 'Validation failed',
+            errors: [
+              { loc: ['body', 'username'], msg: 'String should have at least 3 characters', type: 'string_too_short', ctx: { min_length: 3 } },
+              { loc: ['body', 'email'], msg: 'Input should be a valid string', type: 'string_type' },
+            ],
+          },
+        }),
+      )
+
+      const fehler = await api('/test', { method: 'POST', body: '{}' })
+        .then(() => null)
+        .catch((e: SanitizedApiError) => e)
+
+      expect(fehler?.message).not.toContain('[object Object]')
+      expect(fehler?.message).toBe(
+        'Validation failed: Username is too short, at least 3 characters.; Email address is invalid.',
+      )
+    })
+
+    it('extrahiert min_length aus msg als Fallback, wenn ctx fehlt', async () => {
+      fetchSpy.mockReturnValueOnce(
+        mockResponse(422, {
+          detail: {
+            code: 'validation_failed',
+            message: 'Validation failed',
+            errors: [
+              { loc: ['body', 'username'], msg: 'String should have at least 5 characters', type: 'string_too_short' },
+            ],
+          },
+        }),
+      )
+
+      const fehler = await api('/test', { method: 'POST', body: '{}' })
+        .then(() => null)
+        .catch((e: SanitizedApiError) => e)
+
+      expect(fehler?.message).toBe(
+        'Validation failed: Username is too short, at least 5 characters.',
+      )
+    })
+
+    it('behaelt explizite message-Eigenschaften in Fehlerobjekten bei', async () => {
+      fetchSpy.mockReturnValueOnce(
+        mockResponse(422, {
+          detail: {
+            message: 'Eingabefehler',
+            errors: [
+              { loc: ['body', 'custom_field'], message: 'Dieses Feld ist bereits vergeben' },
+            ],
+          },
+        }),
+      )
+
+      const fehler = await api('/test', { method: 'POST', body: '{}' })
+        .then(() => null)
+        .catch((e: SanitizedApiError) => e)
+
+      expect(fehler?.message).toBe('Eingabefehler: Dieses Feld ist bereits vergeben')
+    })
+
     it('should surface install/update lock i18n key from structured detail', async () => {
       fetchSpy.mockReturnValueOnce(
         mockResponse(409, {
@@ -541,6 +922,7 @@ describe('api client', () => {
         ok: false,
         status: 500,
         statusText: 'Internal Server Error',
+        headers: new Headers(),
         json: () => Promise.reject(new Error('bad json')),
         text: () => Promise.resolve(''),
       } as Response)
@@ -644,4 +1026,59 @@ describe('api client', () => {
       }
     })
   })
+
+  describe('Timeout und Abbruch (Hardening WP2.3)', () => {
+    it('bricht einen Request nach Ablauf des Timeouts ab, liefert SanitizedApiError und feuert kein Offline-Event', async () => {
+      vi.useFakeTimers()
+      const offlineSpy = vi.fn()
+      window.addEventListener('msm:network-offline', offlineSpy)
+      try {
+        fetchSpy.mockImplementation((_url, options) => {
+          return new Promise((_resolve, reject) => {
+            const signal = (options as RequestInit)?.signal
+            signal?.addEventListener('abort', () => {
+              const err = new DOMException('Request timeout after 1000ms', 'TimeoutError')
+              reject(err)
+            })
+          })
+        })
+        const apiPromise = api('/timeout-test', { timeoutMs: 1000 })
+        const assertion = expect(apiPromise).rejects.toMatchObject({
+          name: 'SanitizedApiError',
+          status: 408,
+          code: 'timeout',
+          message: i18n.t('errors.REQUEST_TIMEOUT'),
+        })
+        await vi.advanceTimersByTimeAsync(1500)
+        await assertion
+        expect(offlineSpy).not.toHaveBeenCalled()
+      } finally {
+        window.removeEventListener('msm:network-offline', offlineSpy)
+        vi.useRealTimers()
+      }
+    })
+
+    it('löscht die Benutzersitzung bei einem Abbruch nicht', async () => {
+      useAuthStore.setState({ user: { id: 'u1', username: 'tester' } as any })
+      const abbruch = new Error('The operation was aborted.')
+      abbruch.name = 'AbortError'
+      fetchSpy.mockRejectedValueOnce(abbruch)
+
+      await expect(api('/abort-test')).rejects.toThrow()
+      expect(useAuthStore.getState().user).not.toBeNull()
+    })
+
+    it('setzt für FormData keinen Standard-Timeout', async () => {
+      const formData = new FormData()
+      formData.append('file', 'test-content')
+      fetchSpy.mockReturnValueOnce(mockResponse(200, { ok: true }))
+
+      await api('/upload-test', { method: 'POST', body: formData })
+      expect(fetchSpy).toHaveBeenCalledTimes(1)
+      const call = fetchSpy.mock.calls[0]
+      const options = call[1] as RequestInit
+      expect(options.body).toBe(formData)
+    })
+  })
 })
+

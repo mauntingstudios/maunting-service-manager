@@ -1,13 +1,13 @@
 {
   "name": "maunting-secure-browser",
   "private": true,
-  "version": "5.8.0",
+  "version": "8.3.1",
   "type": "module",
   "description": "Maunting Pontis, datenschutzorientierter Browser auf Tauri-v2-Basis",
   "scripts": {
     "tauri": "tauri"
   },
   "devDependencies": {
-    "@tauri-apps/cli": "^2.11.4"
+    "@tauri-apps/cli": "^2.12.4"
   }
 }

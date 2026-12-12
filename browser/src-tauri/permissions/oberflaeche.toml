@@ -6,6 +6,7 @@ description = "Befehle der Browser-Oberfläche"
 permissions = [
   "allow-konfig-laden",
   "allow-konfig-aendern",
+  "allow-ducking",
   "allow-refresh-token-speichern",
   "allow-refresh-token-laden",
   "allow-refresh-token-loeschen",
@@ -80,6 +81,8 @@ permissions = [
   "allow-download-pruefen",
   "allow-fenster-aktion",
   "allow-fenster-start-info",
+  "allow-devtools-oeffnen",
+  "allow-oeffne-browser",
   "allow-kurzinfo",
   "allow-seitendaten-loeschen",
   "allow-seitenrechte",

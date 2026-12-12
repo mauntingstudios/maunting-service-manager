@@ -13,8 +13,8 @@ import { useEffect, useState } from 'react'
 import { ClipboardPaste, Copy } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
-import { Kontextmenue } from '@/Singra/UI'
-import type { ActionMenuItem } from '@/Singra/UI/ActionMenu'
+import { Kontextmenue } from '@maunting/ui'
+import type { ActionMenuItem } from '@maunting/ui'
 
 const FELD = 'input, textarea, [contenteditable=""], [contenteditable="true"]'
 const TEXTFELDER = new Set(['text', 'search', 'url', 'tel', 'email', 'password'])
@@ -90,7 +90,7 @@ export function TextMenue() {
     const text = offen.text
     items.push({
       key: 'kopieren',
-      label: t('mss.textmenue.kopieren'),
+      label: t('common.copy'),
       icon: <Copy className="h-4 w-4" />,
       onSelect: () => void navigator.clipboard.writeText(text).catch(() => undefined),
     })

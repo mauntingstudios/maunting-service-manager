@@ -36,6 +36,8 @@ from services import (
     ai_tool_registry,
 )
 from services.ai_action_errors import AiActionValidationError
+from services.ai_proposals import lifecycle as ai_proposals_lifecycle
+from services import ai_tool_spec
 from services.ai_tool_registry import herkunft_schnitt
 
 
@@ -66,9 +68,24 @@ def test_every_global_read_tool_is_named_in_its_dispatch() -> None:
     quelle = inspect.getsource(ai_action_service._execute_global_read_tool)
     # `ask_user` ist kein Lesewerkzeug, sondern die Rueckfrage; sie wird im
     # Stream behandelt und erreicht diese Verteilung nie.
+    # Dokumentwerkzeuge tragen zwar die Art `global_read`, werden aber im
+    # Dokumentzweig ueber `DOCUMENTS_TOOLS` verteilt. Ihr Verdrahten haelt
+    # `test_dokument_lesen_geht_ueber_den_dokumentzweig` fest; hier wuerde
+    # eine zweite Namensliste nur wieder auseinanderlaufen.
     fehlend = sorted(
         name
-        for name in ai_tool_registry.GLOBAL_READ_TOOLS - ai_tool_registry.ASK_TOOLS
+        for name in (
+            ai_tool_registry.GLOBAL_READ_TOOLS
+            - ai_tool_registry.ASK_TOOLS
+            - ai_tool_registry.DOCUMENTS_TOOLS
+            # Ein Spec-Handler ist seine eigene Verteilung: sein Name muss
+            # nicht mehr in der Kette stehen.
+            - {
+                name
+                for name, spec in ai_tool_spec.ALLE.items()
+                if spec.global_handler is not None
+            }
+        )
         if f'"{name}"' not in quelle
     )
     assert fehlend == []
@@ -130,7 +147,9 @@ def test_every_write_tool_has_its_own_payload_branch() -> None:
     dort in den Waechterzweig ("Kein Payload-Bau fuer Werkzeug") — dieser Test
     sorgt dafuer, dass das beim Bauen auffaellt und nicht erst beim Benutzer.
     """
-    quelle = inspect.getsource(ai_proposal_service.create_proposal)
+    quelle = inspect.getsource(ai_proposal_service.create_proposal) + inspect.getsource(
+        ai_proposals_lifecycle.server_vorschlag
+    )
     fehlend = sorted(
         name
         for name in ai_tool_registry.WRITE_TOOLS
@@ -140,7 +159,9 @@ def test_every_write_tool_has_its_own_payload_branch() -> None:
     assert fehlend == []
 
 
-def test_the_tool_catalogue_stays_within_a_stated_budget() -> None:
+def test_the_tool_catalogue_stays_within_a_stated_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Der Katalog ist teurer als der ganze Systemprompt — und unsichtbar.
 
     `provider_tool_definitions()` geht in **jeder** Runde der Werkzeugschleife
@@ -438,7 +459,27 @@ def test_the_tool_catalogue_stays_within_a_stated_budget() -> None:
     **76.923** Zeichen, aus dem Panel **71.851**. Der freigewordene Platz ist
     nicht das Budget des nächsten Werkzeugs — darum steht der Deckel wieder
     knapp darüber.
+
+    **13.11.2026: Grenze 93.000, und gemessen wird der größte Fall.** Der
+    Katalog hing an Einstellungen: `web_search`/`read_web_page` und die beiden
+    Cloudflare-Werkzeuge kommen nur mit hinterlegtem Zugang dazu, `learn_skill`
+    trägt je nach Lernpolitik `global` in der Auswahl. Die CI hat keine `.env`
+    und sah deshalb weniger Werkzeuge als eine Entwicklungsumgebung: lokal
+    **92.060** Zeichen gegen **90.552** in der CI — der Test war dort grün,
+    während der Katalog real über der Grenze lag. Jetzt setzt der Test die drei
+    Schalter selbst und misst den größten Fall: **92.645** Zeichen aus der App
+    (122 Werkzeuge), **87.573** aus dem Panel (116 Werkzeuge). Die Luft beträgt
+    355 Zeichen.
      """
+    # Der größte Fall, nicht der gerade eingestellte: sonst entscheidet die
+    # `.env` des Rechners über die Zahl, und die CI prüft etwas anderes als der
+    # Betrieb.
+    from services import ai_learning_policy, ai_web_search_service, cloudflare_service
+
+    monkeypatch.setattr(ai_web_search_service, "is_configured", lambda: True)
+    monkeypatch.setattr(cloudflare_service, "is_configured", lambda: True)
+    monkeypatch.setattr(ai_learning_policy, "policy", lambda: "instant")
+
     for herkunft in ("panel", "desktop"):
         erlaubt = herkunft_schnitt(
             frozenset(ai_tool_registry.WERKZEUGE), herkunft
@@ -451,10 +492,40 @@ def test_the_tool_catalogue_stays_within_a_stated_budget() -> None:
             ],
             ensure_ascii=False,
         )
-        assert len(katalog) < 80_000, (
+        # Stand 30.10.2026: 82.990 Zeichen mit den vier Teamwerkzeugen (Notizen,
+        # Kalender, Gedaechtnis, Skill), 84.164 mit `read_document_structure`
+        # und dem Batch-Schema von `edit_document`.
+        # Stand 08.11.2026: 89.263 Zeichen mit Singra Deploy-Pipeline,
+        # Dev-Sandbox und Git-Workflows (Panel: 84.191). Grenze damals 91.000.
+        # Stand 13.11.2026 siehe Docstring: 92.645 Zeichen im groessten Fall.
+        # Stand 16.11.2026: 94.788 Zeichen App (125 Werkzeuge), 89.716 Panel (119)
+        # mit Frontend-Deployments (`frontend_read`, `propose_frontend_action`, `propose_frontend_settings`).
+        # Stand 17.11.2026: 101.589 Zeichen App (137 Werkzeuge), 96.517 Panel (131)
+        # mit den Team-Werkzeugen (`list_teams`, `read_team_overview`, `propose_team_*`).
+        # Stand 18.11.2026: 103.890 Zeichen App (139 Werkzeuge) mit
+        # `read_steam_collection`, `propose_mod_batch_install` und Kollektions-Suche.
+        # Stand 18.11.2026 (Mod-Details): 104.489 Zeichen App (140 Werkzeuge),
+        # 99.417 Zeichen Panel (134 Werkzeuge) mit `read_mod_details`.
+        # Stand 18.11.2026 (Mod-Entfernen): 105.542 Zeichen App (141 Werkzeuge),
+        # 100.470 Zeichen Panel (135 Werkzeuge) mit `propose_mod_delete`.
+        # Stand 21.11.2026 (Nativer Shop): 112.293 Zeichen App (142 Werkzeuge),
+        # 107.221 Zeichen Panel (136 Werkzeuge) mit `read_shop_catalog`,
+        # `propose_shop_plan_upsert` (maxItems=100, currency/billing_interval),
+        # `propose_shop_coupon_upsert`, `propose_shop_addon_upsert`.
+        # Stand 24.11.2026 (News-System): 114.531 Zeichen App (147 Werkzeuge),
+        # 109.459 Zeichen Panel (141 Werkzeuge) mit `news_read` und
+        # `propose_news_upsert`.
+        # Stand 26.11.2026 (GitHub-Skills-Import & Always-Active): 117.096 Zeichen
+        # Desktop-App / 112.024 Zeichen Panel mit `fetch_github_skill`,
+        # `propose_skill_import` und `learn_skill.always_active`.
+        # Stand 10.12.2026 (Frageblock & web_search.time_range): 119.519 Zeichen
+        # Desktop-App (146 Werkzeuge) / 114.447 Zeichen Panel (140 Werkzeuge) mit
+        # `ask_user` (`questions`, `allow_free_text`) und `web_search.time_range`.
+        assert len(katalog) < 120_500, (
             f"Der Werkzeugkatalog der Herkunft '{herkunft}' ist auf "
             f"{len(katalog)} Zeichen gewachsen. Er geht in jeder Runde mit und "
-            "taucht in keiner Budgetrechnung auf."
+            "taucht in keiner Budgetrechnung auf. Wer die Grenze anhebt, misst "
+            "vorher nach und schreibt es hier hin."
         )
 
 
@@ -499,6 +570,8 @@ def test_the_group_reaches_the_frontend() -> None:
 OHNE_RAUCHTEST = {
     "check_server_reachability": "öffnet eine TCP-Verbindung zum Server",
     "search_workshop_mods": "fragt die Steam-Workshop-Suche",
+    "read_steam_collection": "fragt die Steam-Kollektionsdetails ab",
+    "read_mod_details": "fragt Mod-Details, Abhängigkeiten und Kommentare bei Steam/CurseForge ab",
 }
 
 
