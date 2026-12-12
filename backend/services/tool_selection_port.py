@@ -15,6 +15,8 @@ HOTSET = frozenset({
     "analyze_region",
     "control_region_camera",
     "web_search",
+    "read_web_page",
+    "ask_user",
     "search_docs",
     # Ohne `read_docs` findet `search_docs` nur Ausschnitte: den Abschnitt
     # selbst liest erst sie. Bis zum 07.10.2026 kam sie ueber die Seitentitel

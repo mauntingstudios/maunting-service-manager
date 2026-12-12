@@ -1,11 +1,11 @@
 import { useMemo, useState, type ReactNode } from 'react'
-import { Bot, Brain, Sparkles } from 'lucide-react'
+import { Bot, Brain, SlidersHorizontal, Sparkles } from 'lucide-react'
 import { TabBar, type TabDef } from '@maunting/ui'
 import { AiMemoryManager } from './AiMemoryManager'
 import { AiSkillManager } from './AiSkillManager'
 import type { AiKnowledgeScope, AiSkillScope } from './knowledgeScope'
 
-export type AiKnowledgeSection = 'memory' | 'skills'
+export type AiKnowledgeSection = 'memory' | 'skills' | 'personalization'
 
 export interface AiKnowledgeWorkspaceProps {
   /** Titel des KI-Wissensbereichs */
@@ -20,6 +20,8 @@ export interface AiKnowledgeWorkspaceProps {
   canUseSkills?: boolean
   /** Optionale Zusatzkarte über den Tabs (z. B. AiUsageCard im Profil) */
   topContent?: ReactNode
+  /** Optionaler Tab für persönliche Stilvorgaben (nur im Profil, nie im Team) */
+  personalizationContent?: ReactNode
   /** Optionale externe Steuerung des aktiven Tabs */
   activeSection?: AiKnowledgeSection
   onSectionChange?: (section: AiKnowledgeSection) => void
@@ -41,6 +43,7 @@ export function AiKnowledgeWorkspace({
   skillScope,
   canUseSkills = true,
   topContent,
+  personalizationContent,
   activeSection: controlledSection,
   onSectionChange,
   className = '',
@@ -51,11 +54,15 @@ export function AiKnowledgeWorkspace({
   const active = isControlled ? controlledSection : internalSection
 
   const hasSkills = Boolean(canUseSkills && skillScope)
+  const hasPersonalization = Boolean(personalizationContent)
 
   const tabs: TabDef<AiKnowledgeSection>[] = useMemo(() => [
     { id: 'memory', labelKey: 'ai.profile.tabMemory', icon: Brain },
     ...(hasSkills ? [{ id: 'skills' as const, labelKey: 'ai.profile.tabSkills', icon: Sparkles }] : []),
-  ], [hasSkills])
+    ...(hasPersonalization
+      ? [{ id: 'personalization' as const, labelKey: 'ai.profile.tabPersonalization', icon: SlidersHorizontal }]
+      : []),
+  ], [hasSkills, hasPersonalization])
 
   const handleTabChange = (next: AiKnowledgeSection) => {
     if (onSectionChange) {
@@ -111,6 +118,13 @@ export function AiKnowledgeWorkspace({
       {hasSkills && skillScope && (
         <div className={active === 'skills' ? 'block' : 'hidden'}>
           <AiSkillManager scope={skillScope} />
+        </div>
+      )}
+
+      {/* Persönliche Stilvorgaben */}
+      {hasPersonalization && (
+        <div className={active === 'personalization' ? 'block' : 'hidden'}>
+          {personalizationContent}
         </div>
       )}
     </section>

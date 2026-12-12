@@ -55,28 +55,43 @@ export function KontoBestellungDetail() {
   }
 
   const bezahlt = Boolean(order.bezahltAm) || ['paid', 'fulfilled', 'refunded'].includes(order.status)
-  const bereitgestellt = ['paid', 'fulfilled'].includes(order.status)
   const abgebrochen = ['failed', 'cancelled', 'refunded'].includes(order.status)
+  const provisioningFehlgeschlagen = !abgebrochen && order.provisioningStatus === 'failed'
+  const provisioningLaeuft = !abgebrochen && order.provisioningStatus === 'pending'
+  const bereitgestellt =
+    !abgebrochen &&
+    !provisioningFehlgeschlagen &&
+    !provisioningLaeuft &&
+    (order.provisioningStatus === 'ready' ||
+      (order.provisioningStatus == null && ['paid', 'fulfilled'].includes(order.status)))
+  const schrittBereitstellungLabel = abgebrochen
+    ? t(ORDER_STATUS_KEY[order.status])
+    : provisioningFehlgeschlagen
+      ? t('shop.konto.bestellung.schrittFehlgeschlagen')
+      : provisioningLaeuft
+        ? t('shop.konto.bestellung.schrittBereitstellungLaeuft')
+        : t('shop.konto.bestellung.schrittBereitgestellt')
   const timeline = [
     {
       key: 'created',
       label: t('shop.konto.bestellung.schrittErstellt'),
       datum: new Date(order.erstelltAm).toLocaleDateString(datumLocale),
       aktiv: true,
+      fehlgeschlagen: false,
     },
     {
       key: 'paid',
       label: t('shop.konto.bestellung.schrittBezahlt'),
       datum: order.bezahltAm ? new Date(order.bezahltAm).toLocaleDateString(datumLocale) : null,
       aktiv: bezahlt,
+      fehlgeschlagen: false,
     },
     {
       key: 'fulfilled',
-      label: abgebrochen
-        ? t(ORDER_STATUS_KEY[order.status])
-        : t('shop.konto.bestellung.schrittBereitgestellt'),
+      label: schrittBereitstellungLabel,
       datum: null,
       aktiv: bereitgestellt,
+      fehlgeschlagen: provisioningFehlgeschlagen,
     },
   ]
 
@@ -108,9 +123,11 @@ export function KontoBestellungDetail() {
             <li
               key={schritt.key}
               className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-xs ${
-                schritt.aktiv
-                  ? 'border-primary/30 bg-primary/10 text-on-surface'
-                  : 'border-outline-variant/30 bg-surface-container text-on-surface-variant'
+                schritt.fehlgeschlagen
+                  ? 'border-error/40 bg-error/10 text-error'
+                  : schritt.aktiv
+                    ? 'border-primary/30 bg-primary/10 text-on-surface'
+                    : 'border-outline-variant/30 bg-surface-container text-on-surface-variant'
               }`}
             >
               {schritt.aktiv ? (

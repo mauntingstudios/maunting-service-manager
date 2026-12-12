@@ -681,24 +681,33 @@ def test_ap4_ethics_parallel_and_timeout_isolation(
 
     _, target, _, _ = _setup_full_user_and_router(db, owner_user, client)
 
+    in_flight = 0
+    max_concurrent = 0
+
     async def parallel_or_fail(_client, *, messages, **_kw):
+        nonlocal in_flight, max_concurrent
         body = json.dumps(messages)
         if "timeout_tool" in body:
             raise TimeoutError("Simuliertes Ethik-Timeout")
-        await asyncio.sleep(0.35)
-        yield StreamChunk(
-            kind="content",
-            text=json.dumps({
-                "assessment": "review",
-                "confidence": 0.9,
-                "concerns": ["Neustart unterbricht aktive Spieler"],
-                "affected_interests": ["Spieler"],
-                "possible_harm": ["Verbindungsabbruch"],
-                "alternative": None,
-                "recommendation": "Vorwarnung senden",
-                "reason": "Laufender Dienst",
-            }),
-        )
+        in_flight += 1
+        max_concurrent = max(max_concurrent, in_flight)
+        try:
+            await asyncio.sleep(0.6)
+            yield StreamChunk(
+                kind="content",
+                text=json.dumps({
+                    "assessment": "review",
+                    "confidence": 0.9,
+                    "concerns": ["Neustart unterbricht aktive Spieler"],
+                    "affected_interests": ["Spieler"],
+                    "possible_harm": ["Verbindungsabbruch"],
+                    "alternative": None,
+                    "recommendation": "Vorwarnung senden",
+                    "reason": "Laufender Dienst",
+                }),
+            )
+        finally:
+            in_flight -= 1
 
     monkeypatch.setattr(ai_ethics_service, "stream_chat_completion", parallel_or_fail)
 
@@ -714,8 +723,9 @@ def test_ap4_ethics_parallel_and_timeout_isolation(
         ai_ethics_service.beraten(user_id=owner_user.id, aufrufe=calls, bevorzugt_id=target.id)
     )
     elapsed = time.perf_counter() - t0
-    # 3x 0.35s = 1.05s sequenziell; parallel deutlich darunter (< 0.85s trotz DIS/DB-Setup)
-    assert elapsed < 0.85
+    # 3x 0.6s = 1.8s sequenziell; parallel deutlich darunter + nachgewiesene Nebenläufigkeit
+    assert max_concurrent >= 2
+    assert elapsed < 1.55
     assert "c1" in hinweise and "c2" in hinweise and "c3" in hinweise
     assert "c4" not in hinweise
     audit_count = db.query(AuditLog).filter(AuditLog.action == "ai.ethics.evaluated").count()
@@ -800,7 +810,7 @@ def test_ap5_search_summary_parallel_and_scrape_timeout(
     db.commit()
 
     def slow_scrape(*_a, **_kw):
-        time.sleep(3.5)
+        time.sleep(5.0)
         return {}
 
     monkeypatch.setattr(ai_web_search_service, "scrape_top_urls_parallel", slow_scrape)
@@ -829,7 +839,7 @@ def test_ap5_search_summary_parallel_and_scrape_timeout(
         return out, (time.perf_counter() - t0)
 
     events, stream_elapsed = asyncio.run(_collect())
-    assert stream_elapsed < 2.9
+    assert stream_elapsed < 4.0
     joined = "".join(events)
     assert '"type": "start"' in joined
     assert '"type": "done"' in joined

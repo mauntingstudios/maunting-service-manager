@@ -210,17 +210,24 @@ describe('ladeAnhaengeHoch', () => {
     expect(finalImg).toEqual({ mediaId: 'alt', paketSchluessel: 'paket-alt', fileId: 'datei-alt', name: 'weiter.png' })
   })
 
-  it('schickt Bild und Datei nur mit ihrem Namen, wenn der Upload scheitert', async () => {
+  it('bricht bei Bild und Datei ab, wenn der Upload scheitert (kein stiller Datenverlust)', async () => {
     hochladen.mockRejectedValue(new Error('offline'))
-    const { finalImg, finalFile } = await ladeAnhaengeHoch(
-      {
-        img: { dataUrl: 'data:image/png;base64,AAAA', name: 'bild.png' },
-        file: { dataUrl: 'data:application/pdf;base64,AAAA', name: 'a.pdf', sizeBytes: 3, mimeType: 'application/pdf' },
-      },
-      BINDUNG,
-    )
-    expect(finalImg).toEqual({ name: 'bild.png' })
-    expect(finalFile).toEqual({ name: 'a.pdf', sizeBytes: 3, mimeType: 'application/pdf' })
+    await expect(
+      ladeAnhaengeHoch(
+        {
+          img: { dataUrl: 'data:image/png;base64,AAAA', name: 'bild.png' },
+        },
+        BINDUNG,
+      ),
+    ).rejects.toThrow('offline')
+    await expect(
+      ladeAnhaengeHoch(
+        {
+          file: { dataUrl: 'data:application/pdf;base64,AAAA', name: 'a.pdf', sizeBytes: 3, mimeType: 'application/pdf' },
+        },
+        BINDUNG,
+      ),
+    ).rejects.toThrow('offline')
     expect(chatMediaBlobCache.size).toBe(0)
   })
 

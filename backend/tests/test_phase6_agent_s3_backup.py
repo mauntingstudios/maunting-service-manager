@@ -343,6 +343,7 @@ def test_restore_prefers_local_file_before_s3_fallback(db, tmp_path):
 
 def test_local_node_backup_survives_s3_upload_failure_and_restores_locally(db, tmp_path):
     import io as _io
+    from pathlib import Path
     import tarfile as _tf
     from config import settings
     from models import Node, Server, ServerPermission, User
@@ -401,6 +402,16 @@ def test_local_node_backup_survives_s3_upload_failure_and_restores_locally(db, t
             ),
         }
 
+    def _fake_encrypt(src: str, dst: str) -> None:
+        Path(dst).write_bytes(Path(src).read_bytes())
+
+    def _fake_decrypt(enc_path: str) -> str:
+        decrypt_dir = tmp_path / "decrypt_tmp"
+        decrypt_dir.mkdir(exist_ok=True)
+        out = decrypt_dir / "restored.tar.gz"
+        out.write_bytes(Path(enc_path).read_bytes())
+        return str(out)
+
     backups_root = tmp_path / "backups" / str(server.id)
     with patch.object(settings, "local_agent_required", True), \
          patch("services.backup_service._backup_dir_for", return_value=str(backups_root)), \
@@ -409,18 +420,20 @@ def test_local_node_backup_survives_s3_upload_failure_and_restores_locally(db, t
          patch("services.backup_config_service.BackupConfigService.is_s3_configured", return_value=True), \
          patch("services.backup_config_service.BackupConfigService.get_backup_password", return_value="pw"), \
          patch("services.backup_config_service.BackupConfigService.get_backup_salt", return_value="c2FsdA=="), \
-         patch("services.backup_service._encrypt_local_backup", side_effect=RuntimeError("DIS unreachable")), \
+         patch("services.backup_service._encrypt_local_backup", side_effect=_fake_encrypt), \
          patch("services.s3_service.S3Service.upload_stream", side_effect=S3OperationError("S3 down")), \
          patch("services.guardian_sync_service.compile_and_sync_desired_state", side_effect=fake_reconcile):
         backup = create_server_backup(server.id, db, name="DualSurvive")
 
     assert backup.s3_key is None
-    assert backup.encrypted is False
+    assert backup.encrypted is True
+    assert backup.filename.endswith(".enc")
     assert backups_root.is_dir() and tmp_path.joinpath("backups", str(server.id), backup.filename.split("/")[-1].split("\\")[-1]).exists()
 
     # Even with S3 down, local restore works directly via agent without S3 call
     with patch.object(settings, "local_agent_required", True), \
          patch("services.node_client.NodeClient.from_node", return_value=fake_client), \
+         patch("services.backup_orchestrator.decrypt_local_backup_for_restore", side_effect=_fake_decrypt), \
          patch("services.backup_orchestrator.restore_via_agent_s3") as s3_restore, \
          patch("services.docker_service.is_running", return_value=False), \
          patch("services.docker_service.remove"), \

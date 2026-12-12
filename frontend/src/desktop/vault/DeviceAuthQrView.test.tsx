@@ -27,6 +27,7 @@ vi.mock('./deviceAuthCrypto', async (importOriginal) => {
     // ohne Fehler im Code (CI 13.11.2026). Der Abdruck ist hier nicht das
     // Thema, deshalb fest.
     fingerprintPublicKey: vi.fn(),
+    generateDeviceAuthQrSecret: vi.fn(),
   }
 })
 
@@ -41,7 +42,8 @@ describe('DeviceAuthQrView Component', () => {
       publicKeyBase64: 'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA0mockkey',
       privateKey: {} as CryptoKey,
     })
-    vi.mocked(crypto.fingerprintPublicKey).mockResolvedValue('abdruck1')
+    vi.mocked(crypto.fingerprintPublicKey).mockResolvedValue('abdruck_0123456789abcd')
+    vi.mocked(crypto.generateDeviceAuthQrSecret).mockReturnValue('qr_secret_0123456789ab')
 
     vi.mocked(api.createDeviceAuthSession).mockResolvedValue({
       session_id: 'session-xyz-123',
@@ -83,6 +85,7 @@ describe('DeviceAuthQrView Component', () => {
     vi.mocked(crypto.decryptAuthPayload).mockResolvedValue({
       action: 'authorize',
       bucketId: 'test-bucket-id',
+      qrSecret: 'qr_secret_0123456789ab',
     })
 
     vi.mocked(api.getDeviceAuthSessionStatus).mockResolvedValueOnce({
@@ -129,11 +132,38 @@ describe('DeviceAuthQrView Component', () => {
     expect(onSuccess).not.toHaveBeenCalled()
   })
 
+  it('verweigert Freigabe bei fehlendem oder falschem qrSecret (Anti-Server-MITM)', async () => {
+    const onSuccess = vi.fn()
+    vi.mocked(crypto.decryptAuthPayload).mockResolvedValue({
+      action: 'authorize',
+      bucketId: 'test-bucket-id',
+      qrSecret: 'fremdes-oder-fehlendes-secret',
+    })
+
+    vi.mocked(api.getDeviceAuthSessionStatus).mockResolvedValueOnce({
+      status: 'resolved',
+      encrypted_payload: 'encrypted-base64-payload',
+      purpose: 'authorize',
+    })
+
+    const { container } = render(
+      <DeviceAuthQrView
+        purpose="authorize"
+        onSuccess={onSuccess}
+      />,
+    )
+
+    expect(await screen.findByText('Fehler beim Entschlüsseln der Freigabe-Daten.')).toBeInTheDocument()
+    expect(onSuccess).not.toHaveBeenCalled()
+    expect(container.querySelector('[data-has-key]')).toHaveAttribute('data-has-key', 'false')
+  })
+
   it('vernichtet den ephemeren privaten RSA-Schluessel sofort nach erfolgreicher Entschluesselung', async () => {
     const onSuccess = vi.fn()
     vi.mocked(crypto.decryptAuthPayload).mockResolvedValue({
       action: 'authorize',
       bucketId: 'test-bucket-id',
+      qrSecret: 'qr_secret_0123456789ab',
     })
 
     vi.mocked(api.getDeviceAuthSessionStatus).mockResolvedValueOnce({

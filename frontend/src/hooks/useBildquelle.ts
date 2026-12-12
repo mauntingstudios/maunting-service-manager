@@ -45,7 +45,7 @@ interface Nachfrage {
 }
 
 /** Ein zweiter Anlauf braucht eine neue Adresse; dieselbe hielte der Browser für erledigt. */
-const zweiterAnlauf = (pfad: string) => `${pfad}${pfad.includes('?') ? '&' : '?'}versuch=2`
+const zweiterAnlauf = (pfad: string, nr = 2) => `${pfad}${pfad.includes('?') ? '&' : '?'}versuch=${nr}`
 
 const VORLADE_MAX = 24
 const vorgeladeneAdressen = new Set<string>()
@@ -111,6 +111,39 @@ export function useBildquelle(
   const schluessel = aufgeloest
   const [blob, setBlob] = useState<Blobstand | null>(null)
   const [nachfrage, setNachfrage] = useState<Nachfrage | null>(null)
+  const [neuLaden, setNeuLaden] = useState<{ pfad: string; count: number } | null>(null)
+
+  const istSynthetisch = Boolean(
+    schluessel && (schluessel.startsWith('data:') || schluessel.startsWith('blob:')),
+  )
+  const ladeVersuch = neuLaden?.pfad === schluessel ? neuLaden.count : 0
+
+  const hatFehlgeschlagen =
+    Boolean(schluessel) &&
+    ((!direkt && blob?.pfad === schluessel && blob.fehlgeschlagen) ||
+      (direkt && nachfrage?.pfad === schluessel && nachfrage.stand === 'fehlt'))
+
+  useEffect(() => {
+    if (!schluessel || istSynthetisch || !hatFehlgeschlagen || typeof window === 'undefined') return
+    const erneutVersuchen = () => {
+      blobAnfragen.delete(schluessel)
+      vorgeladeneAdressen.delete(schluessel)
+      setNachfrage(null)
+      setBlob((jetzt) => (jetzt?.pfad === schluessel ? { ...jetzt, fehlgeschlagen: false } : jetzt))
+      setNeuLaden((vorher) => ({
+        pfad: schluessel,
+        count: vorher?.pfad === schluessel ? vorher.count + 1 : 1,
+      }))
+    }
+    window.addEventListener('online', erneutVersuchen)
+    window.addEventListener('msm:network-online', erneutVersuchen)
+    window.addEventListener('msm:session-restored', erneutVersuchen)
+    return () => {
+      window.removeEventListener('online', erneutVersuchen)
+      window.removeEventListener('msm:network-online', erneutVersuchen)
+      window.removeEventListener('msm:session-restored', erneutVersuchen)
+    }
+  }, [schluessel, istSynthetisch, hatFehlgeschlagen])
 
   useEffect(() => {
     if (!schluessel || direkt) return
@@ -129,7 +162,7 @@ export function useBildquelle(
       aktiv = false
       if (blobUrl) URL.revokeObjectURL(blobUrl)
     }
-  }, [schluessel, direkt])
+  }, [schluessel, direkt, ladeVersuch])
 
   const bildFehler = () => {
     if (!schluessel) return
@@ -164,7 +197,10 @@ export function useBildquelle(
     if (stand === 'fehlt') return { quelle: null, fehlgeschlagen: true, bildFehler }
     if (stand === 'fragt') return { quelle: null, fehlgeschlagen: false, bildFehler }
     return {
-      quelle: stand === 'wieder' ? zweiterAnlauf(schluessel) : schluessel,
+      quelle:
+        !istSynthetisch && (stand === 'wieder' || ladeVersuch > 0)
+          ? zweiterAnlauf(schluessel, Math.max(2, ladeVersuch + 1))
+          : schluessel,
       fehlgeschlagen: false,
       bildFehler,
     }

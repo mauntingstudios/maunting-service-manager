@@ -356,7 +356,7 @@ export function useKonversation({
       const emoji = await entpackeReaktion(
         chatZiel.type,
         chatZiel.id,
-        message.key_version,
+        reaktion.key_version ?? message.key_version,
         message.id,
         reaktion.user_id,
         reaktion.encrypted_reaction,
@@ -375,6 +375,7 @@ export function useKonversation({
     return {
       id: message.id,
       clientUuid: message.client_uuid,
+      keyVersion: Number(message.key_version),
       senderId,
       senderName: String(payload.sender_name || payload.sender_username || ''),
       text: String(payload.text || ''),
@@ -471,6 +472,7 @@ export function useKonversation({
           // der Umschlag bleibt fuer den naechsten Schluessel liegen.
           await legeOffeneNachrichtAb({
             id: `${chatZiel.type}:${chatZiel.id}:${message.client_uuid}`,
+            messageId: Number(message.id) > 0 ? Number(message.id) : undefined,
             chatType: chatZiel.type,
             chatId: chatZiel.id,
             clientUuid: message.client_uuid,
@@ -539,7 +541,7 @@ export function useKonversation({
       }
       if (auftrag.naechsterVersuch > jetzt) continue
       const message: E2eeMessageItem = {
-        id: 0,
+        id: auftrag.messageId && auftrag.messageId > 0 ? auftrag.messageId : 0,
         client_uuid: auftrag.clientUuid,
         chat_type: auftrag.chatType,
         chat_id: auftrag.chatId,
@@ -695,7 +697,9 @@ export function useKonversation({
     const zielUuid = eintrag.ziel || String(eintrag.felder.target_client_uuid || '')
     switch (eintrag.typ) {
       case 'edit_message': {
-        const version = await ensureKeyVersionFuer(ziel.chatType, ziel.chatId, ziel.mitglieder)
+        const version =
+          (Number(eintrag.felder.key_version) > 0 ? Number(eintrag.felder.key_version) : 0) ||
+          (await ensureKeyVersionFuer(ziel.chatType, ziel.chatId, ziel.mitglieder))
         const text = String(eintrag.felder.new_text || '')
         const gespeichert = eintrag.felder.nutzlast
         const nutzlast: Record<string, unknown> = (
@@ -743,7 +747,7 @@ export function useKonversation({
           eigeneId,
           emoji,
         )
-        await reactToChatMessage(zielUuid, nehmen ? null : verschluesselt)
+        await reactToChatMessage(zielUuid, nehmen ? null : verschluesselt, nehmen ? undefined : version)
         return
       }
       case 'pin_message':

@@ -16,7 +16,7 @@ import json
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
-from models import AiConversation, AiMessage, AuditLog, Team, User
+from models import AiConversation, AiMessage, AuditLog, Team, TeamMember, User
 from services import credential_service
 from services.auth_service import AuthService
 from services.dis_client import DisClient
@@ -38,6 +38,8 @@ def _bestand(db: Session, user: User, fremder: User) -> None:
     NotesService.create_note(db, user, title="Einkauf", content="Milch und Brot")
     team = Team(name="Gemeinsam", owner_user_id=user.id)
     db.add(team)
+    db.flush()
+    db.add(TeamMember(team_id=team.id, user_id=fremder.id, role="member"))
     db.commit()
     NotesService.create_note(
         db, fremder, title="Fremde Notiz", content="geht dich nichts an",

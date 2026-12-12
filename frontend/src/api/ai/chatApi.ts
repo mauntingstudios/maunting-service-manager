@@ -1,4 +1,5 @@
 import { api, apiStream } from '../client'
+import { ermittleSuchSchutz } from '../../browser/services/sichereSuche'
 import {
   STREAM_EVENTS,
   type AiActionProposal,
@@ -312,14 +313,30 @@ export async function streamAiMessage(
       computer_use?: boolean | null
       artifact_install?: boolean | null
     }
+    /** SafeSearch-Status für Singras Websuche (z. B. aus Jugendschutz oder Netzwerk-DNS). */
+    safe_search?: boolean
   },
   onEvent: (event: AiStreamEvent) => void,
   signal?: AbortSignal,
   onConversationResolved?: (conversationId: string) => void,
 ): Promise<void> {
+  let effektivesSafeSearch = payload.safe_search
+  if (effektivesSafeSearch === undefined) {
+    try {
+      const schutz = await ermittleSuchSchutz({ timeoutMs: 750, nurWennPontis: true })
+      if (schutz.sicher) {
+        effektivesSafeSearch = true
+      }
+    } catch {
+      // SafeSearch-Prüfung darf einen normalen Chat-Stream nie blockieren.
+    }
+  }
+  const bodyPayload = effektivesSafeSearch !== undefined
+    ? { ...payload, safe_search: effektivesSafeSearch }
+    : payload
   const response = await apiStream('/ai/conversation/messages/stream', {
     method: 'POST',
-    body: JSON.stringify(payload),
+    body: JSON.stringify(bodyPayload),
     signal,
   })
   const resolvedConvId = response.headers.get('x-conversation-id')

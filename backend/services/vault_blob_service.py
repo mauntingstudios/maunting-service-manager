@@ -254,6 +254,20 @@ def belegt(db: Session, bucket_id: str) -> int:
     return int(blobs or 0) + int(eingang or 0)
 
 
+def sperre_owner_quota(db: Session, owner_id: int) -> None:
+    """Owner-weite Sperre fuer die gesamte Quota-Rechnung (privat + alle Teams).
+
+    Muss bei jedem Lock-Erwerb **vor** ``sperre_bucket`` genommen werden,
+    damit parallele Uploads auf privaten und Team-Buckets nie verklemmt sind.
+    """
+    schluessel = int.from_bytes(
+        hashlib.sha256(f"vault-owner-quota:{owner_id}".encode()).digest()[:8],
+        "big",
+        signed=True,
+    )
+    db.execute(text("SELECT pg_advisory_xact_lock(:schluessel)"), {"schluessel": schluessel})
+
+
 def sperre_bucket(db: Session, bucket_id: str) -> None:
     """Die eine Sperre je Bucket, bis zum Ende der Transaktion.
 
@@ -267,33 +281,77 @@ def sperre_bucket(db: Session, bucket_id: str) -> None:
     db.execute(text("SELECT pg_advisory_xact_lock(:schluessel)"), {"schluessel": schluessel})
 
 
+def owner_belegt_gesamt(
+    db: Session,
+    owner: User,
+    *,
+    extra_bucket: str | None = None,
+    owner_konto: object | None = None,
+) -> int:
+    """Gesamtbelegung eines Owners ueber seinen privaten Tresor und alle seine Teams.
+
+    Schlaegt der DIS-Sidecar fuer die Aufloesung des privaten Kontos fehl, wird
+    ``DisSidecarError`` explizit weitergereicht (fail-closed).
+    """
+    from models.team import Team
+    from services import vault_service
+
+    buckets: set[str] = set()
+    for team_bucket in db.scalars(
+        select(Team.vault_bucket_id).where(
+            Team.owner_user_id == owner.id,
+            Team.vault_bucket_id.isnot(None),
+        )
+    ).all():
+        if team_bucket:
+            buckets.add(team_bucket.lower())
+
+    konto = owner_konto if owner_konto is not None else vault_service.tresor_konto(owner.id)
+    einstellung = vault_service.einstellung(db, konto)
+    if einstellung is not None and einstellung.bucket_id:
+        buckets.add(einstellung.bucket_id.lower())
+
+    if extra_bucket:
+        buckets.add(extra_bucket.lower())
+
+    return sum(belegt(db, b) for b in buckets)
+
+
 def ist_beerdigt(db: Session, bucket_id: str) -> bool:
     return db.get(VaultBucketTombstone, bucket_id, populate_existing=True) is not None
 
 
 def anlegen(
     db: Session, user: User, bucket_id: str, blob_id: str, chunk_count: int, bytes_total: int, delete_verifier: str,
-    *, quota_override: int | None = None, belegt_override: int | None = None,
+    *, quota_owner: User | None = None,
 ) -> VaultBlob:
-    """``quota_override``/``belegt_override``: Team-Dateien rechnen auf den Owner."""
+    """Legt einen Blob unter Owner-Quota- und Bucket-Sperre an."""
+    from services import vault_service
+
     if not ist_blob_id(blob_id) or not _HEX64.match(delete_verifier or ""):
         raise BlobUngueltig("Ungueltige Kennung.")
     if not _groesse_passt(chunk_count, bytes_total):
         raise BlobUngueltig("Chunkzahl und Groesse passen nicht zusammen.")
 
+    owner = quota_owner or user
+    # DIS-Aufloesung vor dem Advisory-Lock, damit kein Lock waehrend eines HTTP-Calls steht.
+    owner_konto = vault_service.tresor_konto(owner.id)
+    sperre_owner_quota(db, owner.id)
     sperre_bucket(db, bucket_id)
     # Erst unter der Sperre: ein Zuruecksetzen, das gerade laeuft, ist dann durch.
     if ist_beerdigt(db, bucket_id):
         raise TresorZurueckgesetzt("Dieser Tresor wurde zurückgesetzt.")
+    if vault_service.ist_bucket_eingefroren(db, bucket_id):
+        raise BlobKonflikt("Rotation läuft: dieser Tresor-Bucket ist eingefroren.")
     if db.get(VaultBlob, blob_id) is not None:
         raise BlobKonflikt("Diese Kennung ist vergeben.")
     anzahl = int(db.scalar(select(func.count()).select_from(VaultBlob).where(VaultBlob.bucket_id == bucket_id)) or 0)
     if anzahl >= MAX_BLOBS_JE_BUCKET:
         raise ZuVieleDateien("Zu viele Dateien in diesem Tresor.")
     effektive_groesse = bytes_total + chunk_count * BLOCK_OVERHEAD
-    quote = quota_override if quota_override is not None else quote_fuer(db, user)
-    belegt_wert = belegt_override if belegt_override is not None else belegt(db, bucket_id)
-    if belegt_wert + effektive_groesse > quote:
+    quote = quote_fuer(db, owner)
+    belegt_wert = owner_belegt_gesamt(db, owner, extra_bucket=bucket_id, owner_konto=owner_konto)
+    if quote <= 0 or belegt_wert + effektive_groesse > quote:
         raise SpeicherVoll("Der Speicher dieses Kontos ist voll.")
 
     basis = _basis()
@@ -534,9 +592,13 @@ def alle_zur_loeschung(db: Session, bucket_id: str) -> None:
 def eingang_ablegen(db: Session, user: User, bucket_id: str, eingang_id: str, ciphertext: str) -> None:
     """Legt einen Datensatz in den Posteingang. Dieselbe Kennung mit demselben Inhalt ist kein Fehler.
 
-    Unter der Bucket-Sperre wie das Anlegen eines Blobs: Grabstein, Zahl und
-    Kontingent gelten erst darunter (AGENTS.md Punkt 96).
+    Unter Owner-Quota- und Bucket-Sperre wie das Anlegen eines Blobs: Grabstein,
+    Zahl und Owner-Kontingent gelten erst darunter (AGENTS.md Punkt 96).
     """
+    from services import vault_service
+
+    owner_konto = vault_service.tresor_konto(user.id)
+    sperre_owner_quota(db, user.id)
     sperre_bucket(db, bucket_id)
     if ist_beerdigt(db, bucket_id):
         raise TresorZurueckgesetzt("Dieser Tresor wurde zurückgesetzt.")
@@ -551,7 +613,9 @@ def eingang_ablegen(db: Session, user: User, bucket_id: str, eingang_id: str, ci
     )
     if anzahl >= EINGANG_HOECHSTENS:
         raise EingangVoll("Der Posteingang dieses Tresors ist voll.")
-    if belegt(db, bucket_id) + len(ciphertext) > quote_fuer(db, user):
+    quote = quote_fuer(db, user)
+    belegt_wert = owner_belegt_gesamt(db, user, extra_bucket=bucket_id, owner_konto=owner_konto)
+    if quote <= 0 or belegt_wert + len(ciphertext) > quote:
         raise SpeicherVoll("Der Speicher dieses Kontos ist voll.")
     db.add(VaultEingang(id=eingang_id, bucket_id=bucket_id, ciphertext=ciphertext, created_at=_jetzt()))
     try:
@@ -620,10 +684,12 @@ def aufraeumen(db: Session, jetzt: datetime | None = None) -> dict[str, int]:
     """
     jetzt = jetzt or _jetzt()
     faellig = db.scalars(
-        select(VaultBlob.id).where(
+        select(VaultBlob.id)
+        .where(
             ((VaultBlob.state == "offen") & (VaultBlob.created_at < jetzt - OFFEN_HOECHSTENS))
             | ((VaultBlob.state == "geloescht") & (VaultBlob.deleted_at < jetzt - LOESCHHALTUNG))
         )
+        .with_for_update(skip_locked=True)
     ).all()
     entfernt = 0
     for blob_id in faellig:

@@ -120,7 +120,6 @@ PRESETS: dict[str, OAuthPreset] = {
         claim_map={
             "id": "data.id",
             "email": "data.email",  # nur vorhanden, wenn User die Permission erteilt
-            "email_verified": "_msm_default_true",
             "username": "data.username",
             "name": "data.name",
             "avatar": "data.profile_image_url",
@@ -157,7 +156,6 @@ PRESETS: dict[str, OAuthPreset] = {
         claim_map={
             "id": "data.0.id",
             "email": "data.0.email",
-            "email_verified": "_msm_default_true",
             "username": "data.0.login",
             "name": "data.0.display_name",
             "avatar": "data.0.profile_image_url",
@@ -241,7 +239,6 @@ PRESETS: dict[str, OAuthPreset] = {
         claim_map={
             "id": "id",
             "email": "email",
-            "email_verified": "_msm_default_true",
             "name": "display_name",
             "avatar": "images.0.url",
         },
@@ -308,7 +305,6 @@ PRESETS: dict[str, OAuthPreset] = {
         claim_map={
             "id": "id",
             "email": "email",
-            "email_verified": "_msm_default_true",
             "name": "name",
             "avatar": "picture.data.url",
         },

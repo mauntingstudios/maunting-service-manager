@@ -80,6 +80,7 @@ import {
   schreibeStickerBestandNeu,
 } from './messengerLocalStore'
 import {
+  irgendeinKontoNutztOsGeraeteSiegel,
   setzeInhaltsSchluessel,
   setzeSiegelAktiv,
   setzeVerschlussMelder,
@@ -88,6 +89,7 @@ import {
 import { schreibeNachrichtenBestandNeu } from './messengerLocalStore'
 import { schreibeGespraecheBestandNeu } from './gespraechsListe'
 import { schreibeGruppenNamenBestandNeu } from './gruppenName'
+import { schreibeNotizSchluesselBestandNeu } from './notesCalendarCrypto'
 // Der Ratchet-Bestand ist entfernt.
 import { meldeErrungenschaft } from '@/lib/errungenschaft'
 
@@ -338,6 +340,7 @@ async function stelleBestandUm(kontoId: number): Promise<void> {
   await schreibeOffeneNachrichtenBestandNeu()
   await schreibeGespraecheBestandNeu()
   await schreibeGruppenNamenBestandNeu()
+  await schreibeNotizSchluesselBestandNeu(kontoId)
 }
 
 // ==========================================
@@ -504,8 +507,10 @@ export const useMessengerSperre = create<MessengerSperrZustand>((set, get) => ({
       })
     } catch (err) {
       // Zurück auf offen: ein halb eingerichteter PIN wäre ein Messenger, der
-      // sich nicht mehr öffnen lässt.
+      // sich nicht mehr öffnen lässt. Zuerst bereits versiegelte Speicher
+      // wieder öffnen, solange der neue Key noch im RAM liegt.
       setzeSiegelAktiv(false)
+      await stelleBestandUm(kontoId).catch(() => {})
       schreibe(UMSCHLAG, null)
       schreibe(SALZ, null)
       schreibe(BINDUNG, null)
@@ -597,6 +602,7 @@ export const useMessengerSperre = create<MessengerSperrZustand>((set, get) => ({
     setzeInhaltsSchluessel(null)
     clearMemoryKeyStore()
     void import('./chatKrypto').then((m) => m.leereChatSchluesselCache()).catch(() => {})
+    void import('./notesCalendarCrypto').then((m) => m.clearNotesKeyCache()).catch(() => {})
     // Der Geräteausweis liegt nach dem ersten Zugriff auch im Arbeitsspeicher.
     // Bliebe er dort, liefe der Messenger nach der automatischen Sperre
     // fröhlich weiter: er hätte alles, was er zum Entschlüsseln braucht, und
@@ -696,7 +702,9 @@ export const useMessengerSperre = create<MessengerSperrZustand>((set, get) => ({
       }
 
       await get().biometrieAusschalten()
-      if (!anderesKontoGebunden(kontoId)) await vergissGeraeteGeheimnis()
+      if (!anderesKontoGebunden(kontoId) && !irgendeinKontoNutztOsGeraeteSiegel()) {
+        await vergissGeraeteGeheimnis()
+      }
       schreibe(UMSCHLAG, null)
       schreibe(SALZ, null)
       schreibe(BINDUNG, null)

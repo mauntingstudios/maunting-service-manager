@@ -84,9 +84,9 @@ export function DocsApp() {
       try {
         const daten = await getDocument(docUid)
         setDetail(daten)
-        if (user) cacheDocument(user.id, daten)
+        if (user && daten?.uid) cacheDocument(user.id, daten)
       } catch (error) {
-        const gecacht = user ? loadCachedDocuments(user.id).find((eintrag) => eintrag.uid === docUid) : undefined
+        const gecacht = user ? loadCachedDocuments(user.id).find((eintrag) => eintrag?.uid === docUid) : undefined
         if (!online && gecacht) {
           setDetail({
             ...gecacht,

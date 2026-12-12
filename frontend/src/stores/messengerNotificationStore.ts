@@ -610,14 +610,16 @@ export const useMessengerNotificationStore = create<MessengerNotificationState>(
         if (Array.isArray(friends)) {
           for (const f of friends) {
             if (f.user_id && f.status === 'accepted') {
+              const meta: MailboxMeta = {
+                name: f.username,
+                avatarUrl: f.avatar_url,
+                isGroup: false,
+                userId: f.user_id,
+              }
+              dirUpdates[`direct:peer:${f.user_id}`] = meta
               try {
                 const mid = await deriveBlindMailboxId(currentUserId, f.user_id)
-                dirUpdates[mid] = {
-                  name: f.username,
-                  avatarUrl: f.avatar_url,
-                  isGroup: false,
-                  userId: f.user_id,
-                }
+                dirUpdates[mid] = meta
               } catch (err) {
                 still(err, 'messengerNotificationStore:syncMailboxDirectory:deriveFriend')
               }
@@ -628,14 +630,16 @@ export const useMessengerNotificationStore = create<MessengerNotificationState>(
         if (Array.isArray(groups)) {
           for (const g of groups) {
             if (g.id) {
+              const meta: MailboxMeta = {
+                name: g.name,
+                avatarUrl: g.avatar_url,
+                isGroup: true,
+                groupId: g.id,
+              }
+              dirUpdates[`group:${g.id}`] = meta
               try {
                 const mid = await deriveGroupBlindMailboxId(g.id)
-                dirUpdates[mid] = {
-                  name: g.name,
-                  avatarUrl: g.avatar_url,
-                  isGroup: true,
-                  groupId: g.id,
-                }
+                dirUpdates[mid] = meta
               } catch (err) {
                 still(err, 'messengerNotificationStore:syncMailboxDirectory:deriveGroup')
               }
@@ -646,15 +650,19 @@ export const useMessengerNotificationStore = create<MessengerNotificationState>(
         if (Array.isArray(publicProfiles)) {
           for (const p of publicProfiles) {
             if (p.user_id && p.user_id !== currentUserId) {
+              const meta: MailboxMeta = {
+                name: p.username,
+                avatarUrl: null,
+                isGroup: false,
+                userId: p.user_id,
+              }
+              if (!dirUpdates[`direct:peer:${p.user_id}`]) {
+                dirUpdates[`direct:peer:${p.user_id}`] = meta
+              }
               try {
                 const mid = await deriveBlindMailboxId(currentUserId, p.user_id)
                 if (!dirUpdates[mid]) {
-                  dirUpdates[mid] = {
-                    name: p.username,
-                    avatarUrl: null,
-                    isGroup: false,
-                    userId: p.user_id,
-                  }
+                  dirUpdates[mid] = meta
                 }
               } catch (err) {
                 still(err, 'messengerNotificationStore:syncMailboxDirectory:derivePublic')
