@@ -3,11 +3,11 @@ import { useTranslation } from 'react-i18next'
 import { Shield, Server, ChevronRight, Check, Mail } from 'lucide-react'
 import { Logo } from '@/components/Logo'
 import { VersionFooter } from '@/components/VersionFooter'
-import { PasswordInput } from '@/components/ui/PasswordInput'
+import { PasswordInput } from '@maunting/ui'
 import { api } from '@/api/client'
-import { Button } from '@/Singra/UI'
+import { Button } from '@maunting/ui'
 
-import { Spinner } from '@/components/ui/Spinner'
+import { Spinner } from '@maunting/ui'
 import { benutzernameFehler } from '@/lib/benutzername'
 interface SetupWizardProps {
   onComplete: () => void
@@ -229,7 +229,7 @@ export function SetupWizard({ onComplete, emailConfigured }: SetupWizardProps) {
                     placeholder="admin"
                     required
                     minLength={3}
-                    maxLength={32}
+                    maxLength={12}
                   />
                 </div>
 
@@ -250,7 +250,7 @@ export function SetupWizard({ onComplete, emailConfigured }: SetupWizardProps) {
 
                 <PasswordInput
                   id="setup-owner-password"
-                  label={t('auth.password') || 'Passwort'}
+                  label={t('common.password') || 'Passwort'}
                   value={form.password}
                   onChange={(e) => setForm({ ...form, password: e.target.value })}
                   placeholder="••••••••"

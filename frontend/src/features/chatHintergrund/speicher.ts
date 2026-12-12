@@ -28,7 +28,12 @@ import {
   loescheHintergrundAblage,
   schreibeHintergrundAblage,
 } from './ablage'
-import { HINTERGRUND_VORLAGEN, STANDARD_VORLAGE, type HintergrundId } from './vorlagen'
+import {
+  HINTERGRUND_VORLAGEN,
+  STANDARD_VORLAGE,
+  STANDARD_VORLAGE_KI,
+  type HintergrundId,
+} from './vorlagen'
 
 export type ChatHintergrundBereich = 'messenger' | 'ki'
 
@@ -38,6 +43,8 @@ export interface ChatHintergrundKonfiguration {
   customDataUrl?: string
   /** 0–75 Prozent Abdunkelung, damit Text auf jedem Bild lesbar bleibt. */
   dimLevel: number
+  /** 0–100 Prozent Unschärfe nach Pontis-Art, Standard 30% im KI-Bereich. */
+  blurLevel?: number
 }
 
 /** Der Platz, dessen Hintergrund eine Fläche zeigt. */
@@ -48,6 +55,22 @@ export type ChatHintergrundScope =
 export const STANDARD_HINTERGRUND: ChatHintergrundKonfiguration = {
   preset: STANDARD_VORLAGE,
   dimLevel: 25,
+  blurLevel: 20,
+}
+
+export const STANDARD_HINTERGRUND_KI: ChatHintergrundKonfiguration = {
+  preset: STANDARD_VORLAGE_KI,
+  dimLevel: 25,
+  blurLevel: 30,
+}
+
+export function standardHintergrundFuerScope(
+  scope: ChatHintergrundScope,
+): ChatHintergrundKonfiguration {
+  if (scope.art === 'global' && scope.bereich === 'ki') {
+    return STANDARD_HINTERGRUND_KI
+  }
+  return STANDARD_HINTERGRUND
 }
 
 export const CHAT_HINTERGRUND_EVENT = 'msm:chat-hintergrund'
@@ -109,10 +132,15 @@ function ausRohdaten(roh: unknown): ChatHintergrundKonfiguration {
     typeof gelesen.dimLevel === 'number' && Number.isFinite(gelesen.dimLevel)
       ? gelesen.dimLevel
       : STANDARD_HINTERGRUND.dimLevel
+  const blurWert =
+    typeof gelesen.blurLevel === 'number' && Number.isFinite(gelesen.blurLevel)
+      ? Math.min(100, Math.max(0, Math.round(gelesen.blurLevel)))
+      : (preset.startsWith('singra_') || preset === 'dynamic_time' ? 30 : 0)
   return {
     preset: preset === 'custom' && !customDataUrl ? STANDARD_VORLAGE : preset,
     customDataUrl,
     dimLevel: Math.min(75, Math.max(0, Math.round(dimWert))),
+    blurLevel: blurWert,
   }
 }
 
@@ -120,7 +148,8 @@ function istStandard(konfiguration: ChatHintergrundKonfiguration): boolean {
   return (
     konfiguration.preset === STANDARD_HINTERGRUND.preset &&
     !konfiguration.customDataUrl &&
-    konfiguration.dimLevel === STANDARD_HINTERGRUND.dimLevel
+    konfiguration.dimLevel === STANDARD_HINTERGRUND.dimLevel &&
+    (konfiguration.blurLevel ?? 0) === 0
   )
 }
 
@@ -207,14 +236,15 @@ async function lesePlatz(
   return null
 }
 
-/** Der Hintergrund dieses Platzes, mit Rückfall auf die Messenger-Vorgabe. */
+/** Der Hintergrund dieses Platzes, mit Rückfall auf die Vorgabe des Bereichs. */
 export async function ladeHintergrundFuerScope(
   scope: ChatHintergrundScope,
 ): Promise<ChatHintergrundKonfiguration> {
+  const standard = standardHintergrundFuerScope(scope)
   try {
-    return (await lesePlatz(scope)) ?? STANDARD_HINTERGRUND
+    return (await lesePlatz(scope)) ?? standard
   } catch {
-    return STANDARD_HINTERGRUND
+    return standard
   }
 }
 

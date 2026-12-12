@@ -25,10 +25,13 @@ import {
   pruefeKonto,
   signiereKonto,
 } from './accountKeys'
+import { angemeldetesKonto } from '@/lib/angemeldetesKonto'
 
 export class ChatSchluesselFehltError extends Error {
-  constructor() {
-    super('Für dieses Gespräch fehlt der Chat-Schlüssel. Ein Mitglied muss ihn zustellen.')
+  constructor(
+    message = 'Für dieses Gespräch fehlt der Chat-Schlüssel. Ein Mitglied muss ihn zustellen.',
+  ) {
+    super(message)
     this.name = 'ChatSchluesselFehltError'
   }
 }
@@ -111,6 +114,15 @@ function signaturDaten(
   return `msm:chatmsg:v1:${chatType}:${chatId}:${clientUuid}:${senderId}:${felder.join('&')}`
 }
 
+function chatKeyAad(
+  chatType: 'direct' | 'group',
+  chatId: number,
+  keyVersion: number,
+  userId: number,
+): string {
+  return `msm:chat-key:v1:${chatType}:${chatId}:${keyVersion}:${userId}`
+}
+
 async function schluesselAusAntwort(
   chatType: 'direct' | 'group',
   chatId: number,
@@ -125,7 +137,34 @@ async function schluesselAusAntwort(
   if (!eintrag) throw new ChatSchluesselFehltError()
   const meins = await ensureAccountKeys()
   if (!meins.kontoPaar) throw new ChatSchluesselFehltError()
-  const base64 = await decryptE2eeHybrid(eintrag.encrypted_chat_key, meins.kontoPaar.privateKeyJwk)
+  const receiverId = angemeldetesKonto()
+  const extraAad = receiverId ? chatKeyAad(chatType, chatId, version, receiverId) : undefined
+  let base64: string
+  let mitExtraAad = false
+  try {
+    base64 = await decryptE2eeHybrid(
+      eintrag.encrypted_chat_key,
+      meins.kontoPaar.privateKeyJwk,
+      extraAad,
+    )
+    mitExtraAad = Boolean(extraAad)
+  } catch (err) {
+    if (eintrag.key_signature || !extraAad) throw err
+    base64 = await decryptE2eeHybrid(eintrag.encrypted_chat_key, meins.kontoPaar.privateKeyJwk)
+  }
+  if (mitExtraAad || Boolean(eintrag.key_signature)) {
+    if (!eintrag.key_signature || !eintrag.sender_user_id || !extraAad) {
+      throw new ChatSchluesselFehltError('Chat-Schlüssel-Signatur fehlt.')
+    }
+    const ok = await pruefeKonto(
+      `${extraAad}:${base64}`,
+      eintrag.key_signature,
+      eintrag.sender_user_id,
+    )
+    if (!ok) {
+      throw new ChatSchluesselFehltError('Chat-Schlüssel-Signatur ungültig.')
+    }
+  }
   const bytes = base64ToBytes(base64)
   if (bytes.length !== CHAT_KEY_BYTES) throw new ChatSchluesselFehltError()
   const key = await importiere(bytes)
@@ -173,10 +212,28 @@ export async function ensureChatKeyVersion(
   const { keys, latest_key_version } = await getE2eeChatKeys(chatType, chatId)
   const eigene = keys.map((k) => k.key_version)
   if (latest_key_version > 0 && eigene.includes(latest_key_version)) {
-    return latest_key_version
+    // Eine Zeile ist noch kein lesbarer Schluessel. Nach einem Reset oder
+    // einem Konto-Wechsel kann die eigene Zeile stehen, waehrend der private
+    // Kontoschluessel sie nicht mehr oeffnet. Dann muss eine neue Version
+    // entstehen, statt beim Senden an der alten zu scheitern.
+    try {
+      await schluesselAusAntwort(chatType, chatId, latest_key_version, keys)
+      return latest_key_version
+    } catch {
+      // Weiter zur Rotation unten.
+    }
   }
   const version = latest_key_version > 0 ? latest_key_version + 1 : 1
-  await erzeugeChatSchluessel(chatType, chatId, memberIds, version)
+  try {
+    await erzeugeChatSchluessel(chatType, chatId, memberIds, version)
+  } catch (fehler) {
+    if (chatType === 'group') {
+      throw new ChatSchluesselFehltError(
+        'Für diesen Gruppenchat kann nur die Gruppenleitung einen neuen Schlüssel anlegen.',
+      )
+    }
+    throw fehler
+  }
   const nachher = await getE2eeChatKeys(chatType, chatId)
   if (!nachher.keys.some((k) => k.key_version === version)) {
     throw new ChatSchluesselFehltError()
@@ -199,22 +256,26 @@ export async function erzeugeChatSchluessel(
   if (vorhanden.some((k) => k.key_version === keyVersion)) return
 
   const meins = await ensureAccountKeys()
-  if (!meins.kontoPaar) throw new ChatSchluesselFehltError()
+  if (!meins.kontoPaar || !meins.kontoSignaturPaar) throw new ChatSchluesselFehltError()
   const roh = randomBytes(CHAT_KEY_BYTES)
   try {
     const base64 = bytesToBase64(roh)
     const accounts = await kontoOeffentlichViele(memberIds)
-    const rows: { user_id: number; encrypted_chat_key: string }[] = []
+    const rows: { user_id: number; encrypted_chat_key: string; key_signature: string }[] = []
     for (const uid of [...new Set(memberIds.map(Number))]) {
       const account = accounts.get(uid)
       if (!account) throw new ChatSchluesselFehltError()
+      const extraAad = chatKeyAad(chatType, chatId, keyVersion, uid)
+      const keySignature = await signiereKonto(`${extraAad}:${base64}`)
       rows.push({
         user_id: uid,
         encrypted_chat_key: await encryptE2eeHybrid(
           base64,
           account.public_key,
           meins.kontoPaar.publicKeyJwk,
+          extraAad,
         ),
+        key_signature: keySignature,
       })
     }
     try {

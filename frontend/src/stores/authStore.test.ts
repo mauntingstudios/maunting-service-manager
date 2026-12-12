@@ -5,6 +5,7 @@ import { useNodeStore } from './nodeStore'
 import { useToastStore } from './toastStore'
 import { useConfirmStore } from './confirmStore'
 import { usePromptStore } from './promptStore'
+import { useDocsStore } from '@/docs/docsStore'
 import * as client from '@/api/client'
 import { chatMediaBlobCache, sessionChatCache } from '@/services/klartextSpeicher'
 import { setzeAngemeldetesKonto } from '@/lib/angemeldetesKonto'
@@ -27,6 +28,7 @@ describe('authStore', () => {
     useToastStore.setState({ toasts: [] })
     useConfirmStore.setState({ pending: null })
     usePromptStore.setState({ pending: null })
+    useDocsStore.getState().zuruecksetzen()
     localStorage.clear()
     vi.mocked(client.api).mockReset()
     vi.mocked(client.clearCsrfTokenMemory).mockClear()
@@ -107,6 +109,23 @@ describe('authStore', () => {
 
       const store = useAuthStore.getState()
       await store.checkAuth()
+
+      expect(useAuthStore.getState().isAuthenticated).toBe(true)
+      expect(useAuthStore.getState().user).toEqual(mockUser)
+      expect(useAuthStore.getState().isLoading).toBe(false)
+      expect(localStorage.getItem('msm_cached_user')).toBe(JSON.stringify(mockUser))
+    })
+
+    it('bleibt bei einer Zeitüberschreitung angemeldet (langsamer Server ist kein Logout)', async () => {
+      const mockUser = { id: 1, username: 'test', is_owner: true }
+      localStorage.setItem('msm_cached_user', JSON.stringify(mockUser))
+      useAuthStore.setState({ user: mockUser as any, isAuthenticated: true })
+
+      vi.mocked(client.api).mockRejectedValueOnce(
+        new client.SanitizedApiError('Zeitüberschreitung der Anfrage', { status: 408, code: 'timeout' }),
+      )
+
+      await useAuthStore.getState().checkAuth()
 
       expect(useAuthStore.getState().isAuthenticated).toBe(true)
       expect(useAuthStore.getState().user).toEqual(mockUser)
@@ -415,6 +434,19 @@ describe('authStore', () => {
       speicherIstLeer()
     })
 
+    it('nimmt die offene Dokumentauswahl und die Dokumentdialoge mit', () => {
+      useDocsStore.getState().setSelection({ quote: ' streng vertraulich ' })
+      useDocsStore.getState().setTreeOffen(true)
+      useDocsStore.getState().setPanel('singra')
+
+      useAuthStore.getState().clearSession()
+
+      const docs = useDocsStore.getState()
+      expect(docs.selection).toBeNull()
+      expect(docs.treeOffen).toBe(false)
+      expect(docs.panel).toBeNull()
+    })
+
     it('gibt offene Dialoge frei, statt sie über der Anmeldeseite stehen zu lassen', async () => {
       vi.mocked(client.api).mockResolvedValueOnce({})
       const frage = useConfirmStore.getState().request({ message: 'Server prod-eu-1 löschen?' })
@@ -513,6 +545,29 @@ describe('authStore', () => {
       expect(keys).not.toContain('token')
       expect(keys).not.toContain('accessToken')
       expect(keys).not.toContain('refreshToken')
+    })
+  })
+
+  describe('Paket 2A: Stale-While-Revalidate mit fail-closed 401', () => {
+    it('initialisiert mit cachedUser ohne Loader-Kaskade und raeumt bei 401 sofort', async () => {
+      const cachedUser = { id: 42, username: 'cached', is_owner: false }
+      localStorage.setItem('msm_cached_user', JSON.stringify(cachedUser))
+      vi.resetModules()
+      const { useAuthStore: freshStore } = await import('./authStore')
+      const freshClient = await import('@/api/client')
+
+      expect(freshStore.getState().isAuthenticated).toBe(true)
+      expect(freshStore.getState().isLoading).toBe(false)
+      expect(freshStore.getState().user).toEqual(cachedUser)
+
+      vi.mocked(freshClient.api).mockRejectedValueOnce(
+        new freshClient.SanitizedApiError('Unauthorized', { status: 401 }),
+      )
+      await freshStore.getState().checkAuth()
+
+      expect(freshStore.getState().isAuthenticated).toBe(false)
+      expect(freshStore.getState().user).toBeNull()
+      expect(localStorage.getItem('msm_cached_user')).toBeNull()
     })
   })
 })

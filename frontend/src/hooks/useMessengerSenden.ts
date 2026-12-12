@@ -129,6 +129,14 @@ class E2eeIdentityLockedError extends Error {
   }
 }
 
+/** Der Chat ließ sich nicht öffnen; die Nachricht ist nicht hinausgegangen. */
+class ChatNichtGeoeffnetError extends Error {
+  constructor() {
+    super('Der Chat konnte nicht geöffnet werden.')
+    this.name = 'ChatNichtGeoeffnetError'
+  }
+}
+
 /**
  * Das Foto eines Augenblicks kam nicht auf den Server — nicht gesendet.
  *
@@ -305,6 +313,37 @@ export function useMessengerSenden(optionen: Optionen) {
       return geaendert
     })
 
+    /**
+     * Die vollstaendige Nutzlast, nicht nur der Text.
+     *
+     * Der Server ersetzt beim Bearbeiten das ganze Chiffrat. Wer hier nur
+     * `text` baut, loescht damit Anhang, Zitat, Erwaehnungen und Verfall aus
+     * der Nachricht — sichtbar auf beiden Seiten. Gebaut wird deshalb mit
+     * demselben `baueNutzlast` wie beim Senden; geaendert werden nur `text`
+     * und `edited_at`.
+     */
+    const nutzlast = baueNutzlast({
+      clientUuid: msg.clientUuid || String(msg.id),
+      absenderId: currentUserId,
+      absenderName: msg.senderName || user?.username || 'Ich',
+      text: cleanText,
+      zeitpunkt: msg.createdAt || bearbeitetAm,
+      bezug: msg.antwortAuf ?? null,
+      weitergeleitet: msg.weitergeleitet,
+      erwaehnt: erwaehnungsFelder(cleanText, activeGroup),
+      verfaelltAm: msg.verfaelltAm,
+      note: msg.noteAttachment,
+      cal: msg.calendarAttachment,
+      sticker: msg.stickerAttachment,
+      storyReply: msg.storyReply,
+      finalImg: msg.imageAttachment,
+      finalFile: msg.fileAttachment,
+      finalAudio: msg.audioAttachment,
+      finalVideoNote: msg.videoNoteAttachment,
+      augenblick: msg.augenblick,
+      funkenRettung: msg.funkenRettung,
+    })
+
     try {
       await sendeWirkung({
         typ: 'edit_message',
@@ -312,8 +351,10 @@ export function useMessengerSenden(optionen: Optionen) {
           type: 'edit_message',
           target_id: msg.id,
           target_client_uuid: msg.clientUuid,
+          key_version: msg.keyVersion,
           new_text: cleanText,
           edited_at: bearbeitetAm,
+          nutzlast,
         },
         ziel: msg.clientUuid ?? null,
         zielId: msg.id,
@@ -764,7 +805,7 @@ export function useMessengerSenden(optionen: Optionen) {
       const erwaehnt = erwaehnungsFelder(rawText, zielGruppe)
       const zeitpunkt = new Date().toISOString()
       const chatZiel = await konversation.ensureChat()
-      if (!chatZiel) throw new Error(t('messenger.noDeviceOnline', { name: activeContact?.username || '' }))
+      if (!chatZiel) throw new ChatNichtGeoeffnetError()
 
       const { finalImg, finalFile, finalAudio, finalVideoNote } = await ladeAnhaengeHoch(
         { img, file, audio, videoNote },
@@ -954,6 +995,7 @@ export function useMessengerSenden(optionen: Optionen) {
         err instanceof E2eeIdentityLockedError ||
         err instanceof ChatSchluesselFehltError ||
         err instanceof KontoSchluesselNichtUebertragenError ||
+        err instanceof ChatNichtGeoeffnetError ||
         err instanceof AugenblickNichtHochgeladenError
       const istDauerhaft =
         err instanceof NachrichtAbgewiesenError ||
@@ -1032,12 +1074,18 @@ export function useMessengerSenden(optionen: Optionen) {
           toast.error(t('messenger.moment.uploadFailed'))
         } else if (err instanceof E2eeIdentityLockedError) {
           toast.error(t('messenger.deviceKeyNotReadyRetry'))
-        } else {
+        } else if (err instanceof ChatNichtGeoeffnetError) {
+          toast.error(t('messenger.chatOpenFailed'))
+        } else if (err instanceof KontoSchluesselNichtUebertragenError) {
+          toast.error(t('messenger.accountKeyMissing'))
+        } else if (err instanceof E2eeRecipientKeyMissingError || err instanceof ChatSchluesselFehltError) {
           toast.error(
-            t('messenger.noDeviceOnline', {
+            t('messenger.chatKeyMissing', {
               name: activeContact?.username ?? t('messenger.thisContact'),
             }),
           )
+        } else {
+          toast.error(t('messenger.sendFailed'))
         }
       } else {
         // Ein unerwarteter Fehler vor dem Serverurteil: nichts ist draußen,

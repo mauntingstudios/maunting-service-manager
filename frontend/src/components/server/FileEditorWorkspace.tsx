@@ -5,7 +5,8 @@ import { json } from '@codemirror/lang-json'
 import { yaml } from '@codemirror/lang-yaml'
 import { xml } from '@codemirror/lang-xml'
 import { markdown } from '@codemirror/lang-markdown'
-import { StreamLanguage, type LanguageSupport } from '@codemirror/language'
+import { HighlightStyle, StreamLanguage, syntaxHighlighting, type LanguageSupport } from '@codemirror/language'
+import { tags } from '@lezer/highlight'
 import { EditorView, type ViewUpdate } from '@codemirror/view'
 import { css } from '@codemirror/legacy-modes/mode/css'
 import { cpp, csharp, java } from '@codemirror/legacy-modes/mode/clike'
@@ -30,11 +31,14 @@ import {
   RotateCcw,
   Save,
   Search,
+  Wand2,
   X,
 } from 'lucide-react'
 import { detectLanguage, detectIndentation, fileName } from './fileHelpers'
 import type { EditorTab } from './fileWorkspaceTypes'
-import { Button, Input } from '@/Singra/UI'
+import { Button, Input, Kurzinfo } from '@maunting/ui'
+import { formatBytes } from '@/lib/format'
+import { SqliteStudioWorkspace } from '@/components/sqlite/SqliteStudioWorkspace'
 
 interface FileEditorWorkspaceProps {
   tabs: EditorTab[]
@@ -54,12 +58,14 @@ interface FileEditorWorkspaceProps {
    * Dokument, auch wenn der Fokus auf einem Knopf daneben liegt.
    */
   vollbild?: boolean
+  serverId?: number
 }
 
-function languageExtension(path: string): LanguageSupport | ReturnType<typeof StreamLanguage.define> | null {
+export function languageExtension(path: string): LanguageSupport | ReturnType<typeof StreamLanguage.define> | null {
   switch (detectLanguage(path)) {
     case 'json': return json()
     case 'yaml': return yaml()
+    case 'html':
     case 'xml': return xml()
     case 'markdown': return markdown()
     case 'ini':
@@ -82,17 +88,104 @@ function languageExtension(path: string): LanguageSupport | ReturnType<typeof St
   }
 }
 
-const EDITOR_THEME = EditorView.theme({
-  '&': { backgroundColor: '#071013', color: '#e7f4f7', fontSize: '13px', height: '100%' },
-  '.cm-content': { caretColor: '#67e8f9', fontFamily: 'JetBrains Mono, monospace' },
-  '.cm-gutters': { backgroundColor: '#071013', borderRight: '1px solid #203038', color: '#5b737a' },
-  '.cm-scroller': { overflowX: 'auto', lineHeight: '1.55' },
-  '.cm-activeLine, .cm-activeLineGutter': { backgroundColor: 'rgba(103, 232, 249, 0.045)' },
-  '&.cm-focused': { outline: 'none' },
-  '.cm-selectionBackground, &.cm-focused .cm-selectionBackground': { backgroundColor: 'rgba(103, 232, 249, 0.22)' },
-})
+export const EDITOR_THEME = EditorView.theme(
+  {
+    '&': { backgroundColor: '#071013', color: '#e7f4f7', fontSize: '13px', height: '100%' },
+    '.cm-content': { caretColor: '#67e8f9', fontFamily: 'JetBrains Mono, monospace' },
+    '.cm-gutters': { backgroundColor: '#071013', borderRight: '1px solid #203038', color: '#5b737a' },
+    '.cm-scroller': { overflowX: 'auto', lineHeight: '1.55' },
+    '.cm-activeLine, .cm-activeLineGutter': { backgroundColor: 'rgba(103, 232, 249, 0.045)' },
+    '&.cm-focused': { outline: 'none' },
+    '.cm-selectionBackground, &.cm-focused .cm-selectionBackground': { backgroundColor: 'rgba(103, 232, 249, 0.22)' },
+  },
+  { dark: true },
+)
 
-const EDITOR_BASIC_SETUP = {
+export const EDITOR_HIGHLIGHT_STYLE = HighlightStyle.define([
+  { tag: [tags.tagName, tags.standard(tags.tagName)], color: '#38bdf8' },
+  { tag: [tags.angleBracket, tags.punctuation, tags.separator], color: '#7dd3fc' },
+  { tag: [tags.attributeName, tags.propertyName], color: '#c084fc' },
+  { tag: [tags.attributeValue, tags.string, tags.special(tags.string)], color: '#34d399' },
+  { tag: [tags.keyword, tags.controlKeyword, tags.operatorKeyword, tags.modifier, tags.definitionKeyword], color: '#a78bfa' },
+  { tag: [tags.function(tags.variableName), tags.function(tags.propertyName)], color: '#fbbf24' },
+  { tag: [tags.variableName, tags.definition(tags.variableName)], color: '#e2e8f0' },
+  { tag: [tags.typeName, tags.className, tags.namespace, tags.labelName], color: '#67e8f9' },
+  { tag: [tags.number, tags.bool, tags.atom, tags.null, tags.self], color: '#fb923c' },
+  { tag: [tags.operator, tags.compareOperator, tags.logicOperator], color: '#94a3b8' },
+  { tag: [tags.comment, tags.lineComment, tags.blockComment, tags.documentMeta, tags.meta], color: '#64748b', fontStyle: 'italic' },
+  { tag: [tags.heading], color: '#38bdf8', fontWeight: '700' },
+  { tag: [tags.invalid], color: '#cbd5e1', textDecoration: 'none' },
+])
+
+export function formatDocumentContent(path: string, content: string): string {
+  const lang = detectLanguage(path)
+  const raw = content.replace(/\r\n/g, '\n')
+  if (!raw.trim()) return content
+
+  if (lang === 'json') {
+    try {
+      return `${JSON.stringify(JSON.parse(raw), null, 2)}\n`
+    } catch {
+      return content
+    }
+  }
+
+  if (lang === 'html' || lang === 'xml') {
+    const voidTags = new Set([
+      'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input',
+      'link', 'meta', 'param', 'source', 'track', 'wbr', '!doctype',
+    ])
+    const normalized = raw
+      .replace(/>\s+</g, '>\n<')
+      .split('\n')
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0)
+
+    let indent = 0
+    const out: string[] = []
+    for (const line of normalized) {
+      const isClosing = /^<\/[a-zA-Z0-9:-]+/.test(line)
+      if (isClosing) {
+        indent = Math.max(0, indent - 1)
+      }
+      out.push(`${'  '.repeat(indent)}${line}`)
+      const openMatch = line.match(/^<([!a-zA-Z0-9:-]+)/)
+      const tagName = openMatch ? openMatch[1].toLowerCase() : ''
+      const isSelfClosing = /\/>$/.test(line) || voidTags.has(tagName) || line.startsWith('<!--') || line.startsWith('<!')
+      const hasInlineClose = new RegExp(`</${tagName}>\\s*$`, 'i').test(line)
+      if (openMatch && !isClosing && !isSelfClosing && !hasInlineClose) {
+        indent += 1
+      }
+    }
+    return `${out.join('\n')}\n`
+  }
+
+  if (lang === 'css' || lang === 'javascript' || lang === 'typescript') {
+    const lines = raw.split('\n')
+    let indent = 0
+    const out: string[] = []
+    for (const rawLine of lines) {
+      const trimmed = rawLine.trim()
+      if (!trimmed) {
+        out.push('')
+        continue
+      }
+      if (/^[}\])]/.test(trimmed)) {
+        indent = Math.max(0, indent - 1)
+      }
+      out.push(`${'  '.repeat(indent)}${trimmed}`)
+      const opens = (trimmed.match(/[{[(]/g) ?? []).length
+      const closes = (trimmed.match(/[}\])]/g) ?? []).length
+      const net = opens - closes + (/^[}\])]/.test(trimmed) ? 1 : 0)
+      indent = Math.max(0, indent + net)
+    }
+    return `${out.join('\n').replace(/\n{3,}/g, '\n\n').trim()}\n`
+  }
+
+  return `${raw.split('\n').map((l) => l.replace(/\s+$/, '')).join('\n').trim()}\n`
+}
+
+export const EDITOR_BASIC_SETUP = {
   lineNumbers: true,
   highlightActiveLine: true,
   foldGutter: true,
@@ -129,6 +222,7 @@ export function FileEditorWorkspace({
   onReload,
   ortLabel,
   vollbild = false,
+  serverId,
 }: FileEditorWorkspaceProps) {
   const { t } = useTranslation()
   const activeTab = tabs.find((tab) => tab.path === activePath) ?? null
@@ -238,17 +332,18 @@ export function FileEditorWorkspace({
     }
   }
 
+  const hasActiveTab = Boolean(activeTab)
   useEffect(() => {
-    if (!vollbild) return
+    if (!hasActiveTab) return
     const onKey = (event: KeyboardEvent) => shortcutRef.current(event)
     document.addEventListener('keydown', onKey, true)
     return () => document.removeEventListener('keydown', onKey, true)
-  }, [vollbild])
+  }, [hasActiveTab])
 
   const extensions = useMemo(() => {
     if (!activeTab) return []
     const language = languageExtension(activeTab.path)
-    return [...(language ? [language] : []), EDITOR_THEME]
+    return [...(language ? [language] : []), syntaxHighlighting(EDITOR_HIGHLIGHT_STYLE), EDITOR_THEME]
   }, [activeTab?.path])
 
   const updateCursor = useCallback((update: ViewUpdate) => {
@@ -289,18 +384,17 @@ export function FileEditorWorkspace({
   }, [focusTab, tabs])
 
   const saveIndicator = activeTab?.saveState === 'saving'
-    ? <><LoaderCircle className="h-3.5 w-3.5 animate-spin" /> {t('files.editor.saving')}</>
+    ? <><LoaderCircle className="h-4 w-4 shrink-0 animate-spin" /> {t('files.editor.saving')}</>
     : activeTab?.saveState === 'conflict'
-      ? <><AlertTriangle className="h-3.5 w-3.5" /> {t('files.editor.conflict')}</>
+      ? <><AlertTriangle className="h-4 w-4 shrink-0" /> {t('files.editor.conflict')}</>
       : activeTab?.saveState === 'error'
-        ? <><AlertTriangle className="h-3.5 w-3.5" /> {t('files.editor.saveError')}</>
+        ? <><AlertTriangle className="h-4 w-4 shrink-0" /> {t('files.editor.saveError')}</>
         : activeTab?.saveState === 'dirty'
           ? <><span className="h-2 w-2 rounded-full bg-status-warning" /> {t('files.editor.unsaved')}</>
-          : <><Check className="h-3.5 w-3.5" /> {t('files.editor.saved')}</>
+          : <><Check className="h-4 w-4 shrink-0" /> {t('common.saved')}</>
 
   return (
     <section
-      onKeyDownCapture={vollbild ? undefined : (event) => shortcutRef.current(event.nativeEvent)}
       // Im Vollbild gilt nur der sichtbare Bereich: öffnet am Telefon die Tastatur, schrumpft der Editor
       // mit, statt unten samt Cursorzeile abgeschnitten zu werden.
       className={`flex h-full min-w-0 flex-1 flex-col bg-surface-container-lowest/55 ${vollbild ? 'min-h-0 max-h-[100dvh]' : 'min-h-[520px] lg:min-h-0'}`}
@@ -331,8 +425,13 @@ export function FileEditorWorkspace({
                 onKeyDown={(event) => handleTabKeyDown(event, tab.path)}
                 className="flex min-w-0 flex-1 items-center gap-2 self-stretch text-left focus-visible:outline-none"
               >
-                <FileCode2 className="h-3.5 w-3.5 shrink-0" />
+                <FileCode2 className="h-4 w-4 shrink-0" />
                 <span className="truncate">{fileName(tab.path)}</span>
+                {tab.isSqlite && (
+                  <span className="rounded bg-primary/15 px-1.5 py-0.5 text-xs font-mono uppercase text-primary shrink-0">
+                    SQLite
+                  </span>
+                )}
                 {tab.saveState !== 'clean' && tab.saveState !== 'saving' && (
                   <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${tab.saveState === 'conflict' || tab.saveState === 'error' ? 'bg-status-destructive' : 'bg-status-warning'}`} />
                 )}
@@ -344,9 +443,9 @@ export function FileEditorWorkspace({
                   event.stopPropagation()
                   onClose(tab.path)
                 }}
-                className="ml-auto rounded p-0.5 opacity-60 hover:bg-surface-container-highest hover:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary"
+                className="ml-auto rounded p-1 opacity-70 hover:bg-surface-container-highest hover:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary"
               >
-                <X className="h-3 w-3" />
+                <X className="h-3.5 w-3.5 shrink-0" />
               </button>
             </div>
           )
@@ -357,30 +456,67 @@ export function FileEditorWorkspace({
         <>
           <div className="flex min-h-10 items-center justify-between gap-3 border-b border-outline-variant px-3">
             <p className="min-w-0 truncate font-mono text-label-sm text-on-surface-variant">{ortLabel ?? `${t('files.serverFiles')} / ${activeTab.path}`}</p>
-            <div className="flex shrink-0 items-center gap-2">
-              <span className={`hidden items-center gap-1.5 text-label-sm sm:inline-flex ${activeTab.saveState === 'conflict' || activeTab.saveState === 'error' ? 'text-status-destructive' : activeTab.saveState === 'clean' ? 'text-status-success' : 'text-status-warning'}`}>
-                {saveIndicator}
-              </span>
-              <Button variant="ghost" size="sm"
-                type="button"
-                onClick={() => (searchOpen ? closeSearch() : openSearch('find'))}
-                className="flex w-8 items-center justify-center"
-                aria-label={t('files.editor.searchAndReplace')}
-                aria-pressed={searchOpen}
-              >
-                <Search className="h-4 w-4" />
-              </Button>
-              {canWrite && (
-                <Button variant="secondary" size="sm"
+            {!activeTab.isSqlite ? (
+              <div className="flex shrink-0 items-center gap-2">
+                <span className={`hidden items-center gap-1.5 text-label-sm sm:inline-flex ${activeTab.saveState === 'conflict' || activeTab.saveState === 'error' ? 'text-status-destructive' : activeTab.saveState === 'clean' ? 'text-status-success' : 'text-status-warning'}`}>
+                  {saveIndicator}
+                </span>
+                {canWrite && (
+                  <Kurzinfo text="Code sauber einrücken und formatieren">
+                    <Button variant="ghost" size="sm"
+                      type="button"
+                      onClick={() => {
+                        const formatted = formatDocumentContent(activeTab.path, activeTab.content)
+                        if (formatted !== activeTab.content) {
+                          onChange(activeTab.path, formatted)
+                        }
+                      }}
+                      className="inline-flex items-center gap-1.5 text-xs"
+                      aria-label="Formatieren"
+                    >
+                      <Wand2 className="h-4 w-4 shrink-0" />
+                      <span className="hidden sm:inline">Formatieren</span>
+                    </Button>
+                  </Kurzinfo>
+                )}
+                <Kurzinfo text={t('files.editor.searchAndReplace')}>
+                  <Button variant={searchOpen ? 'secondary' : 'ghost'} size="sm"
+                    type="button"
+                    onClick={() => (searchOpen ? closeSearch() : openSearch('find'))}
+                    className="inline-flex items-center gap-1.5 text-xs"
+                    aria-label={t('files.editor.searchAndReplace')}
+                    aria-pressed={searchOpen}
+                  >
+                    <Search className="h-4 w-4 shrink-0" />
+                    <span className="hidden sm:inline">{t('common.search')}</span>
+                  </Button>
+                </Kurzinfo>
+                {canWrite && (
+                  <Button variant="secondary" size="sm"
+                    type="button"
+                    onClick={() => onSave(activeTab.path)}
+                    disabled={activeTab.saveState === 'saving' || activeTab.saveState === 'clean' || activeTab.saveState === 'conflict'}
+                    className="inline-flex items-center gap-1.5 disabled:opacity-40"
+                  >
+                    <Save className="h-4 w-4 shrink-0" /> {t('common.save')}
+                  </Button>
+                )}
+              </div>
+            ) : (
+              <div className="flex shrink-0 items-center gap-2">
+                <Button
+                  variant="ghost"
+                  size="sm"
                   type="button"
-                  onClick={() => onSave(activeTab.path)}
-                  disabled={activeTab.saveState === 'saving' || activeTab.saveState === 'clean' || activeTab.saveState === 'conflict'}
-                  className="inline-flex items-center gap-1.5 disabled:opacity-40"
+                  onClick={() => onReload(activeTab.path)}
+                  className="inline-flex items-center gap-1.5 text-xs"
+                  aria-label={t('common.refresh')}
                 >
-                  <Save className="h-3.5 w-3.5" /> {t('common.save')}
+                  <RotateCcw className="h-4 w-4 shrink-0" />
+                  <span className="hidden sm:inline">{t('common.refresh')}</span>
                 </Button>
-              )}
-            </div>
+              </div>
+            )}
           </div>
 
           {activeTab.saveState === 'conflict' && (
@@ -388,7 +524,7 @@ export function FileEditorWorkspace({
               <AlertTriangle className="h-4 w-4 shrink-0" />
               <p className="min-w-52 flex-1">{t('files.editor.conflictNotice')}</p>
               <Button variant="secondary" size="sm" type="button" className="inline-flex items-center gap-1.5" onClick={() => onReload(activeTab.path)}>
-                <RotateCcw className="h-3.5 w-3.5" /> {t('files.editor.reloadServerVersion')}
+                <RotateCcw className="h-4 w-4 shrink-0" /> {t('files.editor.reloadServerVersion')}
               </Button>
             </div>
           )}
@@ -396,7 +532,7 @@ export function FileEditorWorkspace({
           {searchOpen && (
             <div className="grid gap-2 border-b border-outline-variant bg-surface-container-high/65 p-2.5 md:grid-cols-[minmax(160px,1fr)_minmax(160px,1fr)_auto]">
               <div className="relative">
-                <Search className="pointer-events-none absolute left-2.5 top-1/2 z-10 h-3.5 w-3.5 -translate-y-1/2 text-on-surface-variant" />
+                <Search className="pointer-events-none absolute left-3 top-1/2 z-10 h-4 w-4 -translate-y-1/2 text-on-surface-variant" />
                 <Input
                   ref={findInputRef}
                   value={query}
@@ -409,12 +545,12 @@ export function FileEditorWorkspace({
                   }}
                   aria-label={t('files.editor.findPlaceholder')}
                   placeholder={t('files.editor.findPlaceholder')}
-                  className="pl-8 pr-16 text-xs max-md:h-11"
+                  className="pl-9 pr-16 text-xs max-md:h-11"
                 />
                 <span className="absolute right-2 top-1/2 -translate-y-1/2 font-mono text-label-sm text-on-surface-variant">{matches.length ? `${activeMatch + 1}/${matches.length}` : '0'}</span>
               </div>
               <div className="relative">
-                <Replace className="pointer-events-none absolute left-2.5 top-1/2 z-10 h-3.5 w-3.5 -translate-y-1/2 text-on-surface-variant" />
+                <Replace className="pointer-events-none absolute left-3 top-1/2 z-10 h-4 w-4 -translate-y-1/2 text-on-surface-variant" />
                 <Input
                   ref={replaceInputRef}
                   value={replacement}
@@ -422,23 +558,29 @@ export function FileEditorWorkspace({
                   placeholder={t('files.editor.replacePlaceholder')}
                   aria-label={t('files.editor.replacePlaceholder')}
                   disabled={!canWrite}
-                  className="pl-8 text-xs max-md:h-11"
+                  className="pl-9 text-xs max-md:h-11"
                 />
               </div>
               <div className="flex flex-wrap items-center gap-1">
-                <Button variant="ghost" size="sm" type="button" onClick={() => setCaseSensitive((value) => !value)} className={`min-w-8 font-mono ${caseSensitive ? 'bg-primary/10 text-primary' : ''}`} aria-pressed={caseSensitive} aria-label={t('files.editor.matchCase')}>Aa</Button>
-                <Button variant="ghost" size="sm" type="button" onClick={() => selectMatch(activeMatch - 1)} disabled={!matches.length} className="flex w-8 items-center justify-center disabled:opacity-40" aria-label={t('files.editor.previousMatch')}><ChevronUp className="h-3.5 w-3.5" /></Button>
-                <Button variant="ghost" size="sm" type="button" onClick={() => selectMatch(activeMatch + 1)} disabled={!matches.length} className="flex w-8 items-center justify-center disabled:opacity-40" aria-label={t('files.editor.nextMatch')}><ChevronDown className="h-3.5 w-3.5" /></Button>
-                <Button variant="secondary" size="sm" type="button" onClick={replaceCurrent} disabled={!canWrite || !matches.length} className="disabled:opacity-40">{t('files.editor.replace')}</Button>
-                <Button variant="secondary" size="sm" type="button" onClick={replaceAll} disabled={!canWrite || !matches.length} className="disabled:opacity-40">{t('files.editor.replaceAll')}</Button>
-                <Button variant="ghost" size="sm" type="button" onClick={() => selectMatch(0)} disabled={!matches.length} className="disabled:opacity-40">{t('files.editor.findAll', { anzahl: matches.length })}</Button>
-                <Button variant="ghost" size="sm" type="button" onClick={closeSearch} className="flex w-8 items-center justify-center" aria-label={t('files.editor.closeSearch')}><X className="h-3.5 w-3.5" /></Button>
+                <Button variant="ghost" size="icon" fingerziel type="button" onClick={() => setCaseSensitive((value) => !value)} className={`font-mono text-xs ${caseSensitive ? 'bg-primary/10 text-primary' : ''}`} aria-pressed={caseSensitive} aria-label={t('files.editor.matchCase')}>Aa</Button>
+                <Button variant="ghost" size="icon" fingerziel type="button" onClick={() => selectMatch(activeMatch - 1)} disabled={!matches.length} className="disabled:opacity-40" aria-label={t('files.editor.previousMatch')}><ChevronUp className="h-4 w-4 shrink-0" /></Button>
+                <Button variant="ghost" size="icon" fingerziel type="button" onClick={() => selectMatch(activeMatch + 1)} disabled={!matches.length} className="disabled:opacity-40" aria-label={t('files.editor.nextMatch')}><ChevronDown className="h-4 w-4 shrink-0" /></Button>
+                <Button variant="secondary" size="sm" fingerziel type="button" onClick={replaceCurrent} disabled={!canWrite || !matches.length} className="disabled:opacity-40">{t('files.editor.replace')}</Button>
+                <Button variant="secondary" size="sm" fingerziel type="button" onClick={replaceAll} disabled={!canWrite || !matches.length} className="disabled:opacity-40">{t('files.editor.replaceAll')}</Button>
+                <Button variant="ghost" size="sm" fingerziel type="button" onClick={() => selectMatch(0)} disabled={!matches.length} className="disabled:opacity-40">{t('files.editor.findAll', { anzahl: matches.length })}</Button>
+                <Button variant="ghost" size="icon" fingerziel type="button" onClick={closeSearch} aria-label={t('files.editor.closeSearch')}><X className="h-4 w-4 shrink-0" /></Button>
               </div>
             </div>
           )}
 
           <div id="file-editor-panel" role="tabpanel" className="relative min-h-0 flex-1 overflow-hidden">
-            {activeTab.loading ? (
+            {activeTab.isSqlite && serverId != null ? (
+              <SqliteStudioWorkspace
+                serverId={serverId}
+                path={activeTab.path}
+                canWrite={canWrite}
+              />
+            ) : activeTab.loading ? (
               <div className="flex h-full min-h-80 items-center justify-center"><LoaderCircle className="h-6 w-6 animate-spin text-secondary" /></div>
             ) : (
               <CodeMirror
@@ -449,7 +591,7 @@ export function FileEditorWorkspace({
                 onUpdate={updateCursor}
                 onCreateEditor={handleCreateEditor}
                 autoFocus
-                theme="dark"
+                theme={EDITOR_THEME}
                 extensions={extensions}
                 editable={canWrite}
                 readOnly={!canWrite}
@@ -459,14 +601,25 @@ export function FileEditorWorkspace({
             )}
           </div>
           <footer className="flex min-h-8 flex-wrap items-center gap-x-4 gap-y-1 border-t border-outline-variant bg-surface-container-low/80 px-3 py-1 font-mono text-label-sm text-on-surface-variant">
-            <span>{t('files.editor.cursorPosition', { zeile: cursor.line, spalte: cursor.column })}</span>
-            <span>{t('files.editor.selection', { anzahl: cursor.selected })}</span>
-            <span>{detectIndentation(activeTab.content)}</span>
-            <span>UTF-8</span>
-            <span>{activeTab.lineEnding === '\r\n' ? 'CRLF' : 'LF'}</span>
-            <span>{detectLanguage(activeTab.path).toUpperCase()}</span>
-            <span className="sm:hidden">{horizontalScrollHint}</span>
-            <span className={`ml-auto inline-flex items-center gap-1.5 ${activeTab.saveState === 'clean' ? 'text-status-success' : activeTab.saveState === 'conflict' || activeTab.saveState === 'error' ? 'text-status-destructive' : 'text-status-warning'}`}>{saveIndicator}</span>
+            {activeTab.isSqlite ? (
+              <>
+                <span>SQLite 3</span>
+                {activeTab.sqliteInfo?.journal_mode && <span>{activeTab.sqliteInfo.journal_mode.toUpperCase()}</span>}
+                {activeTab.sqliteInfo?.table_count != null && <span>{t('sqliteStudio.tablesCount', { count: activeTab.sqliteInfo.table_count, defaultValue: `${activeTab.sqliteInfo.table_count} Tabellen` })}</span>}
+                <span>{formatBytes(activeTab.size)}</span>
+              </>
+            ) : (
+              <>
+                <span>{t('files.editor.cursorPosition', { zeile: cursor.line, spalte: cursor.column })}</span>
+                <span>{t('files.editor.selection', { anzahl: cursor.selected })}</span>
+                <span>{detectIndentation(activeTab.content)}</span>
+                <span>UTF-8</span>
+                <span>{activeTab.lineEnding === '\r\n' ? 'CRLF' : 'LF'}</span>
+                <span>{detectLanguage(activeTab.path).toUpperCase()}</span>
+                <span className="sm:hidden">{horizontalScrollHint}</span>
+                <span className={`ml-auto inline-flex items-center gap-1.5 ${activeTab.saveState === 'clean' ? 'text-status-success' : activeTab.saveState === 'conflict' || activeTab.saveState === 'error' ? 'text-status-destructive' : 'text-status-warning'}`}>{saveIndicator}</span>
+              </>
+            )}
           </footer>
         </>
       ) : (

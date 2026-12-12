@@ -1,5 +1,7 @@
 # Force LF line endings for shell scripts on all platforms
 *.sh            text eol=lf
+backend/scripts/msm-caddy text eol=lf
+backend/scripts/msm-*     text eol=lf
 
 # Python files — LF
 *.py            text eol=lf
@@ -19,6 +21,7 @@
 *.conf          text eol=lf
 *.cfg           text eol=lf
 *.tpl           text eol=lf
+*.template      text eol=lf
 *.md            text eol=lf
 *.txt           text eol=lf
 *.sql           text eol=lf

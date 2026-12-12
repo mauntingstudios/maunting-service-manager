@@ -3,7 +3,7 @@ import { Globe2, MessageSquare, Satellite, X } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import type { AiRegionalAnalysis } from '@/api/ai'
-import { Button, Kurzinfo } from '@/Singra/UI'
+import { Button, Kurzinfo } from '@maunting/ui'
 import { GlobeViewer } from './GlobeViewer'
 import { RegionalInfoPanel, type NewsItem } from './RegionalInfoPanel'
 import type { RegionalFocus } from '../voice/useSprachsitzung'
@@ -56,18 +56,6 @@ export function RegionalAnalysisLayout({
       setMobileTab('globe')
     }
   }, [data?.camera?.command_id])
-
-  // Blendet bei aktiver 3-Spalten-Kommandozentrale die Sidebar aus, um vollen Platz zu bieten
-  useEffect(() => {
-    if (active) {
-      window.dispatchEvent(new CustomEvent('msm:toggle-sidebar', { detail: { hidden: true } }))
-    } else {
-      window.dispatchEvent(new CustomEvent('msm:toggle-sidebar', { detail: { hidden: false } }))
-    }
-    return () => {
-      window.dispatchEvent(new CustomEvent('msm:toggle-sidebar', { detail: { hidden: false } }))
-    }
-  }, [active])
 
   if (!active) {
     return (

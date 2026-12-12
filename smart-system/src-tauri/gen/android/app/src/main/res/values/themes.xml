@@ -29,4 +29,6 @@
     <style name="Theme.MSS.Teilen" parent="Theme.MaterialComponents.DayNight.Dialog">
         <item name="android:windowCloseOnTouchOutside">false</item>
     </style>
+
+    <!-- Für CameraActivity: Vollbild ohne Titelleiste, schwarzer Hintergrund -->
 </resources>

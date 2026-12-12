@@ -16,8 +16,8 @@ import {
 import { api } from '@/api/client';
 import { toast } from '@/stores/toastStore';
 import { confirm } from '@/stores/confirmStore';
-import { Dropdown } from '@/components/ui/Dropdown';
-import { Button, Kurzinfo } from '@/Singra/UI'
+import { Dropdown } from '@maunting/ui'
+import { Button, Kurzinfo } from '@maunting/ui'
 
 interface WebhookSub {
   id: number;
@@ -94,7 +94,7 @@ export function OutgoingWebhooksPanel({ serverId }: { serverId: number }) {
 
   const copyToClipboard = (text: string, label: string) => {
     void navigator.clipboard.writeText(text);
-    toast.success(t('webhook.copied', { defaultValue: `${label} kopiert` }));
+    toast.success(t('common.copied', { defaultValue: `${label} kopiert` }));
   };
 
   const handleCreate = async (e: React.FormEvent<HTMLFormElement>) => {
@@ -267,7 +267,7 @@ export function OutgoingWebhooksPanel({ serverId }: { serverId: number }) {
         {showCreate && (
           <form
             onSubmit={handleCreate}
-            className="msm-card border border-outline/30 p-4 mt-3 space-y-3"
+            className="rounded-xl border border-outline/30 bg-surface-container-low/80 p-4 mt-3 space-y-3"
           >
             <div>
               <label className="block text-label-md text-on-surface-variant mb-1">
@@ -357,7 +357,7 @@ export function OutgoingWebhooksPanel({ serverId }: { serverId: number }) {
               }`}
             >
               {sub.enabled
-                ? t('webhook.active', { defaultValue: 'Aktiv' })
+                ? t('common.active', { defaultValue: 'Aktiv' })
                 : t('webhook.inactive', { defaultValue: 'Pausiert' })}
             </span>
             <span className="font-medium text-title-sm text-on-surface">
@@ -409,7 +409,7 @@ export function OutgoingWebhooksPanel({ serverId }: { serverId: number }) {
           </div>
 
           {revealedSecrets[sub.id] && (
-            <div className="msm-card border border-status-warning/40 p-3 bg-status-warning/5">
+            <div className="rounded-xl border border-status-warning/40 p-3 bg-status-warning/5">
               <div className="flex items-center justify-between mb-2">
                 <span className="text-label-md text-status-warning font-medium">
                   {t('webhook.secretNew', { defaultValue: 'Neues Webhook-Secret' })}

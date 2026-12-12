@@ -6,7 +6,7 @@ import { useHasPermission } from '@/hooks/useHasPermission'
 import { useWebSocket } from '@/hooks/useWebSocket'
 import { toast } from '@/stores/toastStore'
 import { type PanelTimeFormat } from '@/utils/timeFormat'
-import { Button, Kurzinfo } from '@/Singra/UI'
+import { Button, Kurzinfo } from '@maunting/ui'
 import { meldeErrungenschaft } from '@/lib/errungenschaft'
 
 interface Props {
@@ -256,15 +256,17 @@ export function ServerConsolePanel({ serverId, mode = 'console' }: Props) {
   // Das eigentliche Log-Rendering bleibt im flushBuffer (Batching fuer
   // React-Renders).
   const onRawMessage = (raw: string) => {
-    if (raw.includes("pong") || raw.includes("ping")) return; // filter heartbeat control frames - do not show in console log
     try {
-      const frame = parseConsoleFrame(raw)
-      if (typeof frame.id === 'number') {
-        lastServerIdRef.current = frame.id
+      const parsed = JSON.parse(raw) as { action?: unknown; id?: unknown }
+      if (parsed && typeof parsed === 'object' && (parsed.action === 'pong' || parsed.action === 'ping')) {
+        return // filter heartbeat control frames - do not show in console log
+      }
+      if (parsed && typeof parsed === 'object' && typeof parsed.id === 'number') {
+        lastServerIdRef.current = parsed.id
       }
     } catch {
       // Parse-Fehler werden im flushBuffer nochmal versucht; hier nur der
-      // last_id-Read, kein Batching noetig.
+      // Heartbeat-Filter und last_id-Read.
     }
     bufferRef.current.push(raw)
   }
@@ -617,7 +619,7 @@ export function ServerConsolePanel({ serverId, mode = 'console' }: Props) {
               aria-description={t('servers.consoleCopyTitle')}
             >
               {copiedLogs ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-              {copiedLogs ? t('common.copied') : t('servers.consoleCopy')}
+              {copiedLogs ? t('common.copied') : t('common.copy')}
             </Button>
           </Kurzinfo>
         </div>

@@ -7,124 +7,16 @@
  * Aufnahmezeitpunkt und die Bewölkung.
  *
  * Das Panel holt das Bild (`/api/ai/geo/image`), der Browser fragt nie ArcGIS
- * oder Copernicus selbst. Im Web lädt ein gewöhnliches `<img>` von der eigenen
- * Herkunft, mit dem Sitzungscookie. In der Desktop-App und bei getrenntem
- * Frontend trägt ein `<img>` kein Bearer-Token — dort kommt das Bild über
- * `apiStream` als Blob. Nur dort: die CSP des Panels erlaubt `blob:` nicht.
+ * oder Copernicus selbst. Geladen wird über `useBildquelle`: im Web direkt
+ * mit dem Sitzungscookie, in der Desktop-App als Blob mit dem Bearer-Token.
  */
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { ImageOff } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import type { AiSatelliteLayer } from '@/api/ai'
-import { apiStream } from '@/api/client'
-import { apiUrl, getIsAbsoluteApi } from '@/config/api'
+import { useBildquelle } from '@/hooks/useBildquelle'
 import { regionalbildPfad } from './regionalAnalysis'
-
-function brauchtBlob(): boolean {
-  if (getIsAbsoluteApi()) return true
-  return typeof window !== 'undefined' && ('__TAURI_INTERNALS__' in window || '__TAURI__' in window)
-}
-
-interface Bildquelle {
-  /** Was im `src` des `<img>` steht; `null`, solange nichts zu laden ist. */
-  quelle: string | null
-  /** Endgültig: Das Panel hat für diesen Pfad kein Bild. */
-  fehlgeschlagen: boolean
-  /** Gehört an `onError` des `<img>`. */
-  bildFehler: () => void
-}
-
-interface Blobstand {
-  pfad: string
-  quelle: string | null
-  fehlgeschlagen: boolean
-}
-
-interface Nachfrage {
-  pfad: string
-  stand: 'fragt' | 'wieder' | 'fehlt'
-}
-
-/** Ein zweiter Anlauf braucht eine neue Adresse; dieselbe hielte der Browser für erledigt. */
-const zweiterAnlauf = (pfad: string) => `${pfad}${pfad.includes('?') ? '&' : '?'}versuch=2`
-
-/**
- * Die Quelle eines Panelbilds für ein `<img>`. Ein Blob gehört zu seinem Pfad
- * und wird freigegeben, sobald der Pfad wechselt oder das Bild verschwindet.
- *
- * Im Web trägt das `<img>` das Sitzungscookie, und das lebt 15 Minuten. Nach
- * einer langen Sprachsitzung ohne andere Anfrage bekommt es ein 401, und ein
- * `<img>` frischt keine Sitzung auf. Ein Fehler fragt deshalb einmal über
- * `apiStream` nach — das frischt sie auf — und lädt dann neu; erst wenn auch
- * das scheitert, fehlt das Bild.
- */
-export function useBildquelle(pfad: string | null): Bildquelle {
-  const direkt = !brauchtBlob()
-  const [blob, setBlob] = useState<Blobstand | null>(null)
-  const [nachfrage, setNachfrage] = useState<Nachfrage | null>(null)
-
-  useEffect(() => {
-    if (!pfad || direkt) return
-    let aktiv = true
-    let blobUrl: string | null = null
-    const abbruch = new AbortController()
-    void apiStream(pfad, { method: 'GET', headers: { Accept: 'image/*' }, signal: abbruch.signal })
-      .then(async (antwort) => {
-        if (!antwort.ok) throw new Error(`HTTP ${antwort.status}`)
-        const inhalt = await antwort.blob()
-        if (!aktiv) return
-        blobUrl = URL.createObjectURL(inhalt)
-        setBlob({ pfad, quelle: blobUrl, fehlgeschlagen: false })
-      })
-      .catch(() => {
-        if (aktiv) setBlob({ pfad, quelle: null, fehlgeschlagen: true })
-      })
-    return () => {
-      aktiv = false
-      abbruch.abort()
-      if (blobUrl) URL.revokeObjectURL(blobUrl)
-    }
-  }, [pfad, direkt])
-
-  const bildFehler = () => {
-    if (!pfad) return
-    if (!direkt) {
-      // Ein Blob, den das `<img>` nicht lesen kann, wird beim nächsten Mal
-      // nicht besser.
-      setBlob((jetzt) => (jetzt?.pfad === pfad ? { ...jetzt, quelle: null, fehlgeschlagen: true } : jetzt))
-      return
-    }
-    if (nachfrage?.pfad === pfad) {
-      if (nachfrage.stand === 'wieder') setNachfrage({ pfad, stand: 'fehlt' })
-      return
-    }
-    setNachfrage({ pfad, stand: 'fragt' })
-    void Promise.resolve()
-      .then(() => apiStream(pfad, { method: 'GET', headers: { Accept: 'image/*' } }))
-      .then((antwort) => {
-        // Nur die Auskunft zählt; das Bild selbst lädt gleich das `<img>`.
-        void antwort.body?.cancel().catch(() => undefined)
-        return antwort.ok
-      })
-      .catch(() => false)
-      .then((da) => {
-        setNachfrage((jetzt) => (jetzt?.pfad === pfad ? { pfad, stand: da ? 'wieder' : 'fehlt' } : jetzt))
-      })
-  }
-
-  if (!pfad) return { quelle: null, fehlgeschlagen: true, bildFehler }
-  if (direkt) {
-    const stand = nachfrage?.pfad === pfad ? nachfrage.stand : null
-    if (stand === 'fehlt') return { quelle: null, fehlgeschlagen: true, bildFehler }
-    if (stand === 'fragt') return { quelle: null, fehlgeschlagen: false, bildFehler }
-    return { quelle: apiUrl(stand === 'wieder' ? zweiterAnlauf(pfad) : pfad), fehlgeschlagen: false, bildFehler }
-  }
-  // Ein Blob für einen anderen Pfad gilt nicht mehr, auch nicht für einen Takt.
-  return blob?.pfad === pfad
-    ? { quelle: blob.quelle, fehlgeschlagen: blob.fehlgeschlagen, bildFehler }
-    : { quelle: null, fehlgeschlagen: false, bildFehler }
-}
 
 interface RegionalbildProps {
   layer: AiSatelliteLayer

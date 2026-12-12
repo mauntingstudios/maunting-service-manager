@@ -14,7 +14,7 @@
 //! passiert (Laden, Titel, Downloads), melden Rückrufe der WebView2; der Rest
 //! hängt in `webview2.rs`.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Mutex};
@@ -57,6 +57,9 @@ pub(crate) struct Nativ {
     pub privat: bool,
     /// Benanntes persistentes Profil (Workspace oder externer Dienst), sonst `None`.
     pub profil: Option<String>,
+    /// Stand der Umgebung, unter der die Webview entstand. Meldungen einer
+    /// verworfenen Umgebung tragen einen älteren Stand.
+    pub generation: u64,
 }
 
 thread_local! {
@@ -65,6 +68,14 @@ thread_local! {
     static HELFER: RefCell<Option<ICoreWebView2Controller>> = const { RefCell::new(None) };
     /// Unsichtbare Helfer für benannte Profile (Browserdaten löschen).
     static HELFER_NAMED: RefCell<HashMap<String, ICoreWebView2Controller>> = RefCell::new(HashMap::new());
+    /// Zählt jede verworfene Umgebung. Eine Webview trägt den Stand, unter dem
+    /// sie entstand; Meldungen aus einem älteren Stand gehören ihr nicht mehr.
+    static GENERATION: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Der Stand der aktuellen Umgebung. Nur auf dem UI-Faden.
+pub(super) fn generation() -> u64 {
+    GENERATION.with(|g| g.get())
 }
 
 /// Einstellungen → Design: Seiten dunkel rendern. Gilt für das WebView2-Profil
@@ -127,6 +138,11 @@ pub(crate) fn mit_tab<T: Send + 'static>(
     })
 }
 
+/// Der Browserprozess der Seiten ist beendet: die gemerkte Umgebung und alle
+/// Controller sind tot. Gesetzt, bis [`umgebung`] eine neue aufgebaut hat;
+/// spätere Meldungen desselben Absturzes fallen so weg.
+static UMGEBUNG_WEG: AtomicBool = AtomicBool::new(false);
+
 /// Die Umgebung aller Tabs: ein eigenes Profil (`seitenprofil`), getrennt von
 /// dem der Oberfläche. Nur auf dem UI-Faden.
 fn umgebung(app: &AppHandle) -> Result<ICoreWebView2Environment, String> {
@@ -164,7 +180,148 @@ fn umgebung(app: &AppHandle) -> Result<ICoreWebView2Environment, String> {
     }
     let u = webview2_com::wait_with_pump(rx).map_err(fehler)?.map_err(fehler)?;
     UMGEBUNG.with(|slot| *slot.borrow_mut() = Some(u.clone()));
+    // Erst mit der neuen Umgebung gelten Meldungen des alten Browserprozesses
+    // wieder als veraltet; bis dahin sind sie schon abgeräumt.
+    UMGEBUNG_WEG.store(false, Ordering::SeqCst);
     Ok(u)
+}
+
+/// Der Browserprozess der Seiten ist beendet (`BROWSER_PROCESS_EXITED`).
+/// `true`, wenn dieses Ereignis der Aufräumer war; die Meldungen der übrigen
+/// Webviews desselben Absturzes ergeben dann `false`.
+///
+/// Aufgeräumt wird nach dem Rückruf auf dem UI-Faden: Controller zu verwerfen,
+/// während ihre eigene Meldung läuft, verschachtelt WebView2 (Regel 161).
+/// Danach meldet `UmgebungNeu`, und die Oberfläche lädt jede Seite neu;
+/// [`umgebung`] baut dabei eine frische auf.
+pub(super) fn browserprozess_beendet(app: &AppHandle) -> bool {
+    if UMGEBUNG_WEG.swap(true, Ordering::SeqCst) {
+        return false;
+    }
+    let app2 = app.clone();
+    std::thread::spawn(move || {
+        let innen = app2.clone();
+        let _ = app2.run_on_main_thread(move || abbauen(innen));
+    });
+    true
+}
+
+/// UI-Faden: alles, was am alten Browserprozess hing, fällt weg.
+fn abbauen(app: AppHandle) {
+    let ids: Vec<String> = NATIV.with(|n| n.borrow().keys().cloned().collect());
+    for id in &ids {
+        rueckfragen::vergessen(id);
+        cookies::vergessen(id);
+        crate::tabs::seite_vergessen(id);
+        crate::schild::tab_vergessen(id);
+    }
+    grundereignisse::verwerfen();
+    herunterladen::verwerfen();
+    NATIV.with(|n| n.borrow_mut().clear());
+    umgebung_verwerfen();
+    melden(&app, TabEreignis::UmgebungNeu);
+}
+
+/// UI-Faden: verwirft die gemerkte Umgebung samt Helfern und zählt den Stand
+/// hoch. Was danach noch aus dem alten Stand meldet, trifft keine Webview
+/// dieses Tabs mehr.
+fn umgebung_verwerfen() {
+    helfer_schliessen();
+    UMGEBUNG.with(|u| u.borrow_mut().take());
+    GENERATION.with(|g| g.set(g.get() + 1));
+}
+
+/// UI-Faden: schließt unsichtbare Profilhelfer sauber, bevor sie verworfen werden.
+fn helfer_schliessen() {
+    HELFER.with(|h| {
+        if let Some(helfer) = h.borrow_mut().take() {
+            unsafe {
+                let _ = helfer.Close();
+            }
+        }
+    });
+    HELFER_NAMED.with(|h| {
+        for (_, helfer) in h.borrow_mut().drain() {
+            unsafe {
+                let _ = helfer.Close();
+            }
+        }
+    });
+}
+
+/// UI-Faden: entfernt verwaiste/defekte Einträge aus `NATIV`, deren COM-Kern
+/// oder Browserprozess nicht mehr antwortet.
+fn verwaiste_entfernen() -> usize {
+    let verwaist: Vec<String> = NATIV.with(|n| {
+        n.borrow()
+            .iter()
+            .filter_map(|(id, tab)| {
+                let mut pid = 0u32;
+                let tot = unsafe {
+                    tab.core.BrowserProcessId(&mut pid).is_err()
+                        || tab.controller.CoreWebView2().is_err()
+                };
+                tot.then(|| id.clone())
+            })
+            .collect()
+    });
+    let anzahl = verwaist.len();
+    for id in verwaist {
+        tab_entfernen_auf_ui(&id);
+    }
+    anzahl
+}
+
+fn tab_entfernen_auf_ui(id: &str) {
+    rueckfragen::vergessen(id);
+    cookies::vergessen(id);
+    formulare::vergessen(id);
+    crate::tabs::seite_vergessen(id);
+    crate::schild::tab_vergessen(id);
+    if let Some(tab) = NATIV.with(|n| n.borrow_mut().remove(id)) {
+        unsafe {
+            herunterladen::schliessen(id, tab.controller);
+        }
+    }
+}
+
+/// UI-Faden beim Beenden der App: schließt alle Tab- und Helfer-Controller
+/// geordnet, damit WebView2 Cookies und Profildaten sauber auf die Platte schreibt.
+pub fn alle_schliessen_auf_ui(app: &AppHandle) {
+    let eintraege: Vec<(String, Nativ)> = NATIV.with(|n| n.borrow_mut().drain().collect());
+    for (id, tab) in eintraege {
+        rueckfragen::vergessen(&id);
+        cookies::vergessen(&id);
+        formulare::vergessen(&id);
+        crate::tabs::seite_vergessen(&id);
+        crate::schild::tab_vergessen(&id);
+        unsafe {
+            herunterladen::schliessen(&id, tab.controller);
+        }
+    }
+    helfer_schliessen();
+    unsafe {
+        herunterladen::alle_schliessen();
+    }
+    grundereignisse::verwerfen();
+    umgebung_verwerfen();
+    let tabs = app.state::<Tabs>();
+    let mut z = tabs.0.lock().unwrap();
+    z.tabs.clear();
+    z.aktiv = None;
+    z.split = None;
+    z.vollbild = None;
+    z.panel = None;
+}
+
+/// Gehört eine Meldung noch zur Webview, die der Tab gerade hat? Ohne Webview
+/// oder nach einem Neuaufbau trägt sie einen anderen oder keinen Stand.
+fn ist_aktuelle_generation(id: &str, gemeldet: u64) -> bool {
+    gehoert_noch_dazu(NATIV.with(|n| n.borrow().get(id).map(|t| t.generation)), gemeldet)
+}
+
+fn gehoert_noch_dazu(gespeichert: Option<u64>, gemeldet: u64) -> bool {
+    gespeichert == Some(gemeldet)
 }
 
 /// Die WebView2-Profile eigener Workspaces, für die Rechteverwaltung. Beim
@@ -260,10 +417,19 @@ pub fn laden(app: &AppHandle, tabs: &Tabs, id: &str, ziel: url::Url, privat: boo
     let ws = workspace.map(|s| s.to_string());
     auf_ui(app, move || {
         let da = NATIV.with(|n| n.borrow().get(&id2).map(|t| t.core.clone()));
-        let core = match da {
-            Some(core) => core,
-            None => anlegen(&app2, &id2, privat, ws.as_deref())?,
-        };
+        if let Some(core) = da {
+            match unsafe { core.Navigate(&HSTRING::from(ziel.as_str())).map_err(fehler) } {
+                Ok(()) => return Ok(()),
+                Err(erster) => {
+                    eprintln!("[MSB] Navigation fehlgeschlagen ({id2}), baue Tab-WebView neu auf: {erster}");
+                    tab_entfernen_auf_ui(&id2);
+                    verwaiste_entfernen();
+                    let neu_core = anlegen(&app2, &id2, privat, ws.as_deref())?;
+                    return unsafe { neu_core.Navigate(&HSTRING::from(ziel.as_str())).map_err(fehler) };
+                }
+            }
+        }
+        let core = anlegen(&app2, &id2, privat, ws.as_deref())?;
         unsafe { core.Navigate(&HSTRING::from(ziel.as_str())).map_err(fehler) }
     })?;
     rahmen_anwenden(app, tabs);
@@ -287,8 +453,38 @@ fn chrome_user_agent(version: &str) -> Option<String> {
     Some(format!("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{version} Safari/537.36"))
 }
 
-/// Legt den Controller eines Tabs an und hängt alles daran. UI-Faden.
+fn neuaufbau_nach_fehler_moeglich(nativ_leer: bool, fehler_text: &str) -> bool {
+    nativ_leer && fehler_text != "Hauptfenster fehlt"
+}
+
+/// Legt den Controller eines Tabs an. Scheitert der Aufbau, räumt er zuerst
+/// verwaiste/defekte Einträge und Helfer ab. Ist keine lebende Webview mehr
+/// offen (oder nach einem Umgebungsfehler ohne aktive Tabs), wird die
+/// gemerkte Umgebung verworfen und ein sauberer Neuaufbau versucht.
 fn anlegen(app: &AppHandle, id: &str, privat: bool, workspace: Option<&str>) -> Result<ICoreWebView2, String> {
+    match anlegen_mit_umgebung(app, id, privat, workspace) {
+        Ok(core) => Ok(core),
+        Err(erster) => {
+            eprintln!("[MSB] Tab-WebView Aufbau fehlgeschlagen ({id}): {erster}");
+            let verwaiste = verwaiste_entfernen();
+            if verwaiste > 0 {
+                eprintln!("[MSB] {verwaiste} verwaiste Tab-WebView(s) entfernt");
+            }
+            helfer_schliessen();
+            let nativ_leer = NATIV.with(|n| n.borrow().is_empty());
+            if neuaufbau_nach_fehler_moeglich(nativ_leer, &erster) {
+                umgebung_verwerfen();
+            }
+            anlegen_mit_umgebung(app, id, privat, workspace).map_err(|zweiter| {
+                eprintln!("[MSB] Tab-WebView Neuaufbau fehlgeschlagen ({id}): {zweiter}");
+                format!("webview_umgebung: {erster}; beim zweiten Versuch: {zweiter}")
+            })
+        }
+    }
+}
+
+/// Legt den Controller eines Tabs an und hängt alles daran. UI-Faden.
+fn anlegen_mit_umgebung(app: &AppHandle, id: &str, privat: bool, workspace: Option<&str>) -> Result<ICoreWebView2, String> {
     let umgebung = umgebung(app)?;
     let profil = if privat {
         None
@@ -347,7 +543,7 @@ fn anlegen(app: &AppHandle, id: &str, privat: bool, workspace: Option<&str>) -> 
             }
         }
     }
-    NATIV.with(|n| n.borrow_mut().insert(id.to_string(), Nativ { controller, core: core.clone(), umgebung, privat, profil }));
+    NATIV.with(|n| n.borrow_mut().insert(id.to_string(), Nativ { controller, core: core.clone(), umgebung, privat, profil, generation: generation() }));
     Ok(core)
 }
 
@@ -385,7 +581,7 @@ pub(super) fn popup_einrichten(
         herunterladen::anbinden(app, id, core, privat).map_err(fehler)?;
         webview2::einrichten(app, id, controller.clone(), umgebung.clone()).map_err(fehler)?;
     }
-    NATIV.with(|n| n.borrow_mut().insert(id.to_string(), Nativ { controller, core: core.clone(), umgebung, privat, profil }));
+    NATIV.with(|n| n.borrow_mut().insert(id.to_string(), Nativ { controller, core: core.clone(), umgebung, privat, profil, generation: generation() }));
     Ok(())
 }
 
@@ -403,7 +599,8 @@ pub(super) fn tab_profil(eltern_id: &str) -> Option<String> {
 /// Stößt den Abbruch eines laufenden Downloads an (`nr` aus
 /// `TabEreignis::Download`). Der Abbruch selbst läuft auf dem UI-Faden.
 pub fn download_abbrechen(app: &AppHandle, nr: u64) -> Result<bool, String> {
-    auf_ui(app, move || Ok(herunterladen::abbrechen(nr)))
+    let app2 = app.clone();
+    auf_ui(app, move || Ok(herunterladen::abbrechen(&app2, nr)))
 }
 
 /// Zeigt den vorderen Tab, versteckt alle anderen. Der vordere wacht auf,
@@ -788,6 +985,15 @@ mod tests {
         assert!(helligkeit <= 64, "die Kulisse bleibt dunkel, Helligkeit {helligkeit}");
     }
 
+    /// Eine Meldung gehört nur der Webview, die der Tab heute hat: nach einem
+    /// Neuaufbau trägt sie einen älteren Stand, ohne Webview gar keinen.
+    #[test]
+    fn eine_meldung_gehoert_nur_ihrer_generation() {
+        assert!(gehoert_noch_dazu(Some(4), 4));
+        assert!(!gehoert_noch_dazu(Some(3), 4), "Meldung aus der verworfenen Umgebung");
+        assert!(!gehoert_noch_dazu(None, 4), "der Tab hat keine Webview mehr");
+    }
+
     #[test]
     fn bildet_chrome_kennung_aus_der_webview_version() {
         let ua = chrome_user_agent("141.0.3537.57").expect("Kennung");
@@ -795,5 +1001,12 @@ mod tests {
         assert!(!ua.contains("Edg/"));
         assert!(chrome_user_agent("").is_none());
         assert!(chrome_user_agent("141.0.3537.57-beta").is_none());
+    }
+
+    #[test]
+    fn umgebungsreset_greift_ohne_lebende_tabs_aber_nicht_ohne_hauptfenster() {
+        assert!(neuaufbau_nach_fehler_moeglich(true, "0x8007139f"));
+        assert!(!neuaufbau_nach_fehler_moeglich(false, "0x8007139f"));
+        assert!(!neuaufbau_nach_fehler_moeglich(true, "Hauptfenster fehlt"));
     }
 }

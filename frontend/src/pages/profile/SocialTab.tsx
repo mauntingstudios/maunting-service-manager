@@ -1,12 +1,8 @@
 import React, { useState, useEffect, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useNavigate } from 'react-router-dom'
-import {
-  Avatar,
-  Button,
-  Input,
-  Kurzinfo,
-} from '@/Singra/UI'
+import { Avatar } from '@/components/app/Avatar'
+import { Button, Input, Kurzinfo, Switch } from '@maunting/ui'
 import {
   Users,
   UserPlus,
@@ -267,7 +263,7 @@ export function SocialTab() {
         </p>
 
         {/* Freund hinzufügen Formular */}
-        <div className="max-w-md mb-6 p-4 rounded-xl bg-surface-container-high/40 border border-outline-variant/30">
+        <div className="max-w-2xl mb-6 p-4 rounded-xl bg-surface-container-high/40 border border-outline-variant/30">
           <h3 className="text-xs font-bold uppercase tracking-wider text-on-surface-variant mb-2.5">
             {t('social.contacts.addFriend')}
           </h3>
@@ -293,7 +289,7 @@ export function SocialTab() {
 
         {/* Ausstehende Anfragen */}
         {incomingRequests.length > 0 && (
-          <div className="mb-6 space-y-2 max-w-xl">
+          <div className="mb-6 space-y-2 w-full">
             <h3 className="text-xs font-bold uppercase tracking-wider text-status-warning flex items-center gap-1.5">
               <span>{t('social.contacts.pendingRequests', { count: incomingRequests.length })}</span>
             </h3>
@@ -369,7 +365,7 @@ export function SocialTab() {
         {/* 1A. Tab: Deine Freunde */}
         {contactSubTab === 'friends' && (
           <div className="space-y-3">
-            <div className="flex items-center justify-between gap-3 max-w-xl">
+            <div className="flex items-center justify-between gap-3 w-full">
               <h3 className="text-xs font-bold uppercase tracking-wider text-on-surface-variant">
                 {t('social.contacts.myContacts', { count: acceptedFriends.length })}
               </h3>
@@ -592,7 +588,7 @@ export function SocialTab() {
         </p>
 
         <div className="flex items-center justify-between p-4 rounded-xl bg-surface-container-high/40 border border-outline-variant/30">
-          <div className="space-y-0.5 max-w-md">
+          <div className="space-y-0.5 max-w-2xl">
             <span className="text-xs font-bold text-on-surface">
               {t('social.privacy.receipts')}
             </span>
@@ -601,21 +597,11 @@ export function SocialTab() {
             </p>
           </div>
 
-          <button
-            type="button"
-            role="switch"
-            aria-checked={readReceiptsEnabled}
-            onClick={handleToggleReadReceipts}
-            className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
-              readReceiptsEnabled ? 'bg-primary' : 'bg-surface-container-highest'
-            }`}
-          >
-            <span
-              className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-lg ring-0 transition duration-200 ease-in-out ${
-                readReceiptsEnabled ? 'translate-x-5' : 'translate-x-0'
-              }`}
-            />
-          </button>
+          <Switch
+            checked={readReceiptsEnabled}
+            onCheckedChange={() => void handleToggleReadReceipts()}
+            aria-label={t('social.privacy.receipts')}
+          />
         </div>
       </section>
 

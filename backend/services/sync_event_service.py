@@ -10,6 +10,7 @@ import asyncio
 from datetime import datetime, timezone
 import json
 import logging
+import os
 import time
 from typing import Any
 import uuid
@@ -116,14 +117,113 @@ class SyncEventService:
             familie=familie,
         )
         cls._subscribers[conn_id] = sub
+        cls._mirror_presence_add(sub)
         _log.debug("SSE-Client verbunden: %s (User %d, Teams %s)", conn_id, user_id, sub.team_ids)
         return conn_id, queue
 
     @classmethod
+    def _mirror_presence_add(cls, sub: _Subscriber) -> None:
+        from services import redis_backplane
+
+        client = redis_backplane.get_sync_redis()
+        if client is None:
+            return
+        try:
+            key = f"msm:sync:conn:{sub.conn_id}"
+            data = json.dumps(
+                {
+                    "conn_id": sub.conn_id,
+                    "user_id": sub.user_id,
+                    "mailboxes": sorted(sub.mailboxes),
+                    "zustand": sub.zustand,
+                    "zuletzt_gesehen": sub.zuletzt_gesehen,
+                },
+                separators=(",", ":"),
+            )
+            pipe = client.pipeline(transaction=False)
+            pipe.setex(key, 300, data)
+            pipe.sadd(f"msm:sync:uconns:{sub.user_id}", sub.conn_id)
+            pipe.expire(f"msm:sync:uconns:{sub.user_id}", 300)
+            for mb in sub.mailboxes:
+                pipe.sadd(f"msm:sync:mbconns:{mb}", sub.conn_id)
+                pipe.expire(f"msm:sync:mbconns:{mb}", 300)
+            pipe.execute()
+        except Exception:
+            pass
+
+    @classmethod
+    def refresh_presence(cls, conn_id: str, user_id: int) -> None:
+        """Verlaengert die Redis-Praesenz-TTL beim SSE-Keepalive, damit stille Verbindungen sichtbar bleiben."""
+        sub = cls._subscribers.get(conn_id)
+        mailboxes = sorted(sub.mailboxes) if sub else []
+        from services import redis_backplane
+
+        client = redis_backplane.get_sync_redis()
+        if client is None:
+            return
+        try:
+            pipe = client.pipeline(transaction=False)
+            pipe.expire(f"msm:sync:conn:{conn_id}", 300)
+            pipe.expire(f"msm:sync:uconns:{user_id}", 300)
+            for mb in mailboxes:
+                pipe.expire(f"msm:sync:mbconns:{mb}", 300)
+            pipe.execute()
+        except Exception:
+            pass
+
+    @classmethod
+    def _mirror_presence_remove(cls, conn_id: str, sub: _Subscriber | None = None) -> None:
+        from services import redis_backplane
+
+        client = redis_backplane.get_sync_redis()
+        if client is None:
+            return
+        try:
+            pipe = client.pipeline(transaction=False)
+            pipe.delete(f"msm:sync:conn:{conn_id}")
+            if sub is not None:
+                pipe.srem(f"msm:sync:uconns:{sub.user_id}", conn_id)
+                for mb in sub.mailboxes:
+                    pipe.srem(f"msm:sync:mbconns:{mb}", conn_id)
+            pipe.execute()
+        except Exception:
+            pass
+
+    @classmethod
+    def _remote_presence_for(
+        cls, *, user_id: int | None = None, mailbox_id: str | None = None
+    ) -> list[dict[str, Any]]:
+        from services import redis_backplane
+
+        client = redis_backplane.get_sync_redis()
+        if client is None:
+            return []
+        try:
+            conn_ids: set[str] = set()
+            if user_id is not None:
+                conn_ids.update(client.smembers(f"msm:sync:uconns:{int(user_id)}") or ())
+            if mailbox_id:
+                conn_ids.update(client.smembers(f"msm:sync:mbconns:{mailbox_id.strip().lower()}") or ())
+            if not conn_ids:
+                return []
+            raw_list = client.mget(*(f"msm:sync:conn:{cid}" for cid in conn_ids))
+            out: list[dict[str, Any]] = []
+            for raw in raw_list:
+                if raw:
+                    try:
+                        out.append(json.loads(raw))
+                    except Exception:
+                        continue
+            return out
+        except Exception:
+            return []
+
+    @classmethod
     def unsubscribe(cls, conn_id: str) -> None:
         """Entfernt einen SSE-Client nach Verbindungsabbruch."""
-        if conn_id in cls._subscribers:
-            cls._subscribers.pop(conn_id, None)
+        sub = cls._subscribers.pop(conn_id, None)
+        if sub is not None:
+            cls._mirror_presence_remove(conn_id, sub)
             _log.debug("SSE-Client getrennt: %s", conn_id)
 
     @classmethod
@@ -159,6 +259,7 @@ class SyncEventService:
         if len(sauber) > MAX_MAILBOXES:
             sauber = set(sorted(sauber)[:MAX_MAILBOXES])
         sub.mailboxes = sauber
+        cls._mirror_presence_add(sub)
         return len(sauber)
 
     @classmethod
@@ -176,22 +277,83 @@ class SyncEventService:
         if sub is None or sub.user_id != user_id:
             return False
         sauber = (zustand or "").strip().lower()
-        if sauber not in ("vordergrund", "hintergrund"):
+        if sauber not in ("vordergrund", "hintergrund", "dienst"):
             return False
         sub.zustand = sauber
         # Nanosekunden: zwei Fenster melden sich im selben Millisekundentakt,
         # und bei Gleichstand entschiede sonst die Reihenfolge im Dictionary
         # statt „wer zuletzt wach war".
         sub.zuletzt_gesehen = time.monotonic_ns()
+        cls._mirror_presence_add(sub)
         return True
+
+    @staticmethod
+    def _waehle(gruppe: list[_Subscriber]) -> set[str]:
+        """Die Zusteller eines Kontos: ein Vordergrund- und ein Dienst-Client.
+
+        Der eigene Dienst bekommt seine Meldung auch dann, wenn ein anderes
+        Gerät vorne steht. Gibt es keinen Dienst, bleibt es beim bisherigen
+        einen Hintergrund-Client. So meldet das Handy mit, ohne dass zwei
+        Fenster oder zwei Apps auf demselben Gerät doppelt zeigen.
+        """
+        ziele: set[str] = set()
+        vorne = [sub for sub in gruppe if sub.zustand == "vordergrund"]
+        if vorne:
+            ziele.add(max(vorne, key=lambda sub: sub.zuletzt_gesehen).conn_id)
+        dienste = [sub for sub in gruppe if sub.zustand == "dienst"]
+        if dienste:
+            ziele.add(max(dienste, key=lambda sub: sub.zuletzt_gesehen).conn_id)
+        else:
+            hinten = [sub for sub in gruppe if sub.zustand == "hintergrund"]
+            if hinten:
+                ziele.add(max(hinten, key=lambda sub: sub.zuletzt_gesehen).conn_id)
+        return ziele
+
+    @classmethod
+    def _merge_remote_presence(
+        cls,
+        local_subs: list[_Subscriber],
+        *,
+        user_id: int | None = None,
+        mailbox_id: str | None = None,
+    ) -> list[Any]:
+        from types import SimpleNamespace
+
+        merged: list[Any] = list(local_subs)
+        seen = {sub.conn_id for sub in local_subs}
+        for raw in cls._remote_presence_for(user_id=user_id, mailbox_id=mailbox_id):
+            cid = raw.get("conn_id")
+            if not cid or cid in seen:
+                continue
+            try:
+                uid = int(raw["user_id"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            mbs = {str(m).strip().lower() for m in (raw.get("mailboxes") or ())}
+            if user_id is not None and uid != int(user_id):
+                if mailbox_id is None or mailbox_id not in mbs:
+                    continue
+            elif mailbox_id is not None and mailbox_id not in mbs:
+                continue
+            seen.add(cid)
+            merged.append(
+                SimpleNamespace(
+                    conn_id=str(cid),
+                    user_id=uid,
+                    mailboxes=mbs,
+                    zustand=str(raw.get("zustand") or "unbekannt"),
+                    zuletzt_gesehen=int(raw.get("zuletzt_gesehen") or 0),
+                )
+            )
+        return merged
 
     @classmethod
     def zusteller_je_mailbox(cls, mailbox_id: str) -> tuple[set[str], bool]:
-        """Dasselbe fuer eine Mailbox — **ein** Zusteller je Konto, nicht je Mailbox.
+        """Dasselbe fuer eine Mailbox — je Konto Vordergrund plus Dienst.
 
         Der Unterschied ist wichtig: an einer Gruppenmailbox haengen mehrere
         Menschen. Wuerde hier einer fuer alle gewaehlt, schwiege der Rest der
-        Gruppe. Gewaehlt wird deshalb je Konto einer, und die anderen Clients
+        Gruppe. Gewaehlt wird deshalb je Konto, und die übrigen Clients
         desselben Kontos bleiben still.
 
         Gibt ``(Menge der conn_ids, praesenz_bekannt)`` zurueck.
@@ -199,10 +361,11 @@ class SyncEventService:
         kennung = (mailbox_id or "").strip().lower()
         if not kennung:
             return set(), False
-        nach_konto: dict[int, list[_Subscriber]] = {}
-        for sub in cls._subscribers.values():
-            if kennung in sub.mailboxes:
-                nach_konto.setdefault(sub.user_id, []).append(sub)
+        lokal = [sub for sub in cls._subscribers.values() if kennung in sub.mailboxes]
+        kandidaten = cls._merge_remote_presence(lokal, mailbox_id=kennung)
+        nach_konto: dict[int, list[Any]] = {}
+        for sub in kandidaten:
+            nach_konto.setdefault(sub.user_id, []).append(sub)
         if not nach_konto:
             return set(), False
 
@@ -213,11 +376,7 @@ class SyncEventService:
         )
         gewaehlt: set[str] = set()
         for gruppe in nach_konto.values():
-            for stufe in ("vordergrund", "hintergrund"):
-                passend = [sub for sub in gruppe if sub.zustand == stufe]
-                if passend:
-                    gewaehlt.add(max(passend, key=lambda sub: sub.zuletzt_gesehen).conn_id)
-                    break
+            gewaehlt |= cls._waehle(gruppe)
         return gewaehlt, bekannt
 
     @classmethod
@@ -226,15 +385,15 @@ class SyncEventService:
         *,
         user_id: int | None = None,
         mailbox_id: str | None = None,
-    ) -> tuple[str | None, bool]:
+    ) -> tuple[set[str], bool]:
         """Wer zeigt die Meldung — und weiß überhaupt jemand, wo er steht?
 
-        Gibt ``(conn_id des Zustellers, praesenz_bekannt)`` zurück.
+        Gibt ``(Menge der conn_ids, praesenz_bekannt)`` zurück.
 
-        Der Zusteller ist **einer**: erst der zuletzt aktive Vordergrund-Client,
-        sonst der zuletzt aktive Hintergrund-Client, sonst niemand. Zwei offene
-        Fenster oder zwei Apps auf demselben Gerät melden dieselbe Nachricht
-        damit nicht doppelt.
+        Je Konto sind es höchstens zwei: der zuletzt aktive Vordergrund-Client
+        und der zuletzt aktive Dienst. Gibt es keinen Dienst, tritt der zuletzt
+        aktive Hintergrund-Client an seine Stelle. Damit meldet das Handy auch,
+        wenn der PC vorne steht, ohne dass Fenster doppelt zeigen.
 
         `praesenz_bekannt` ist der Schalter für das Altverhalten: solange kein
         Client etwas gemeldet hat (ältere Fassung), gilt weiter „jede offene
@@ -242,23 +401,32 @@ class SyncEventService:
         Update jeder, der eine alte App offen hat.
         """
         kennung = (mailbox_id or "").strip().lower() or None
-        kandidaten = [
+        lokal = [
             sub for sub in cls._subscribers.values()
             if (user_id is not None and sub.user_id == int(user_id))
             or (kennung is not None and kennung in sub.mailboxes)
         ]
+        kandidaten = cls._merge_remote_presence(
+            lokal,
+            user_id=int(user_id) if user_id is not None else None,
+            mailbox_id=kennung,
+        )
         if not kandidaten:
-            return None, False
+            return set(), False
 
         bekannt = any(sub.zustand != "unbekannt" for sub in kandidaten)
-        for stufe in ("vordergrund", "hintergrund"):
-            passend = [sub for sub in kandidaten if sub.zustand == stufe]
-            if passend:
-                return max(passend, key=lambda sub: sub.zuletzt_gesehen).conn_id, True
-        return None, bekannt
+        nach_konto: dict[int, list[Any]] = {}
+        for sub in kandidaten:
+            nach_konto.setdefault(sub.user_id, []).append(sub)
+        ziele: set[str] = set()
+        for gruppe in nach_konto.values():
+            ziele |= cls._waehle(gruppe)
+        return ziele, bekannt
 
     @classmethod
-    def trenne(cls, user_id: int, familie: str | None = None) -> int:
+    def trenne(
+        cls, user_id: int, familie: str | None = None, *, _from_redis: bool = False
+    ) -> int:
         """Beendet die offenen Verbindungen einer gesperrten Sitzung.
 
         Bis 09/2026 sperrte das Entfernen eines Geraets nur neue Anfragen. Ein
@@ -284,7 +452,22 @@ class SyncEventService:
         ]
         for sub in getroffen:
             cls._subscribers.pop(sub.conn_id, None)
+            cls._mirror_presence_remove(sub.conn_id, sub)
             cls._signal(sub, payload)
+        if not _from_redis:
+            import os
+            from services import redis_backplane
+
+            if redis_backplane.is_redis_enabled():
+                redis_backplane.publish_sync(
+                    redis_backplane.CHANNEL_SYNC_EVENTS,
+                    {
+                        "_ctrl": "trenne",
+                        "user_id": int(user_id),
+                        "familie": familie,
+                        "origin_pid": os.getpid(),
+                    },
+                )
         if getroffen:
             _log.info("SyncEventService: %d Verbindung(en) nach Sperre getrennt.", len(getroffen))
         return len(getroffen)
@@ -361,6 +544,7 @@ class SyncEventService:
         exclude_conn_id: str | None = None,
         zusteller: str | set[str] | None = None,
         melden_markieren: bool = False,
+        _from_redis: bool = False,
     ) -> int:
         """Verteilt ein Ereignis an alle berechtigten aktiven Abonnenten.
 
@@ -374,10 +558,10 @@ class SyncEventService:
 
         Gibt die Anzahl der erreichten Empfänger zurück.
 
-        `melden_markieren` setzt an **genau einem** Empfänger `melden: true` —
-        dem, den `zustelllage` gewählt hat. Alle anderen bekommen `melden:
-        false` und zeigen nichts von sich aus; der Server weiß dann, dass der
-        Push draußen bleiben darf, weil die Meldung schon jemand zeigt.
+        `melden_markieren` setzt an den von `zustelllage` gewählten Empfängern
+        `melden: true` (Vordergrund und Dienst). Alle anderen bekommen
+        `melden: false` und zeigen nichts von sich aus; der Server weiß dann,
+        dass die Meldung schon jemand zeigt.
         """
         ziel_mailbox = mailbox_id.strip().lower() if mailbox_id else None
         payload = dict(event_data)
@@ -440,7 +624,64 @@ class SyncEventService:
                 except Exception as e:
                     _log.warning("Fehler beim Senden des SSE-Signals an %s: %s", conn_id, e)
 
+        if not _from_redis:
+            import os
+            from services import redis_backplane
+
+            if redis_backplane.is_redis_enabled():
+                redis_backplane.publish_sync(
+                    redis_backplane.CHANNEL_SYNC_EVENTS,
+                    {
+                        "event_data": payload,
+                        "user_id": user_id,
+                        "user_ids": sorted(user_ids) if user_ids is not None else None,
+                        "team_id": team_id,
+                        "mailbox_id": ziel_mailbox,
+                        "exclude_conn_id": exclude_conn_id,
+                        "zusteller": (
+                            sorted(zusteller) if isinstance(zusteller, set) else zusteller
+                        ),
+                        "melden_markieren": melden_markieren,
+                        "origin_pid": os.getpid(),
+                    },
+                )
+
         return delivered
+
+    @classmethod
+    def handle_remote_event(cls, message: dict[str, Any]) -> None:
+        """Verarbeitet ein per Redis Pub/Sub empfangenes Sync-Signal eines anderen Workers."""
+        import os
+
+        if not isinstance(message, dict) or message.get("origin_pid") == os.getpid():
+            return
+        if message.get("_ctrl") == "trenne":
+            raw_uid = message.get("user_id")
+            if raw_uid is not None:
+                try:
+                    cls.trenne(int(raw_uid), familie=message.get("familie"), _from_redis=True)
+                except (TypeError, ValueError):
+                    pass
+            return
+
+        event_data = message.get("event_data")
+        if not isinstance(event_data, dict):
+            return
+        raw_zusteller = message.get("zusteller")
+        zusteller = set(raw_zusteller) if isinstance(raw_zusteller, list) else raw_zusteller
+        raw_uids = message.get("user_ids")
+        user_ids = {int(u) for u in raw_uids} if isinstance(raw_uids, list) else None
+        cls.publish(
+            event_data,
+            user_id=message.get("user_id"),
+            user_ids=user_ids,
+            team_id=message.get("team_id"),
+            mailbox_id=message.get("mailbox_id"),
+            exclude_conn_id=message.get("exclude_conn_id"),
+            zusteller=zusteller,
+            melden_markieren=bool(message.get("melden_markieren", False)),
+            _from_redis=True,
+        )
 
     @classmethod
     def format_sse(cls, event: str, data: dict[str, Any] | str) -> str:
@@ -470,10 +711,14 @@ class SyncEventService:
             uid = int(user_id)
         except (ValueError, TypeError):
             return False
-        return any(sub.user_id == uid for sub in cls._subscribers.values())
+        if any(sub.user_id == uid for sub in cls._subscribers.values()):
+            return True
+        return bool(cls._remote_presence_for(user_id=uid))
 
     @classmethod
     def clear_all_for_testing(cls) -> None:
         """Setzt den Abonnenten-Speicher zurück (für automatisierte Tests)."""
+        for cid, sub in list(cls._subscribers.items()):
+            cls._mirror_presence_remove(cid, sub)
         cls._subscribers.clear()
 

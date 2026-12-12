@@ -68,24 +68,34 @@ def test_clone_url_never_contains_token(monkeypatch):
     assert _clone_url("octocat/Hello-World", token="secret_ghp_12345") == "https://github.com/octocat/Hello-World.git"
 
 
+def _git_config_map(env: dict[str, str]) -> dict[str, str]:
+    count = int(env.get("GIT_CONFIG_COUNT", "0"))
+    return {
+        env[f"GIT_CONFIG_KEY_{i}"]: env[f"GIT_CONFIG_VALUE_{i}"]
+        for i in range(count)
+    }
+
+
 def test_build_git_env_with_token_sets_extraheader(monkeypatch, tmp_path):
-    """Authentifizierung wird als GIT_CONFIG_KEY_* extraheader im Environment uebergeben."""
+    """Authentifizierung + Git-Hardening werden als GIT_CONFIG_KEY_* im Environment uebergeben."""
     import base64
     from blueprints.github_source import _build_git_env
 
     token = "ghp_securetoken999"
     env = _build_git_env(cwd=tmp_path, token=token)
+    cfg = _git_config_map(env)
 
-    assert env.get("GIT_CONFIG_COUNT") == "2"
-    assert env.get("GIT_CONFIG_KEY_0") == "safe.directory"
-    assert env.get("GIT_CONFIG_VALUE_0") == "*"
-    assert env.get("GIT_CONFIG_KEY_1") == "http.https://github.com/.extraheader"
+    assert env.get("GIT_CONFIG_COUNT") == "5"
+    assert cfg["safe.directory"] == "*"
     expected_basic = base64.b64encode(f"x-access-token:{token}".encode("utf-8")).decode("ascii")
-    assert env.get("GIT_CONFIG_VALUE_1") == f"AUTHORIZATION: basic {expected_basic}"
+    assert cfg["http.https://github.com/.extraheader"] == f"AUTHORIZATION: basic {expected_basic}"
+    assert cfg["core.fsmonitor"] == "false"
+    assert cfg["core.hooksPath"] == "/dev/null"
+    assert cfg["protocol.file.allow"] == "never"
 
 
 def test_build_git_env_without_token_only_sets_safe_directory(tmp_path, monkeypatch):
-    """Ohne Token wird nur safe.directory gesetzt."""
+    """Ohne Token wird kein Extraheader gesetzt, nur safe.directory und Git-Haertung."""
     monkeypatch.delenv("MSM_GITHUB_CLONE_TOKEN", raising=False)
     from services.panel_settings_service import PanelSettingsService
     PanelSettingsService.invalidate_cache()
@@ -94,10 +104,13 @@ def test_build_git_env_without_token_only_sets_safe_directory(tmp_path, monkeypa
     from blueprints.github_source import _build_git_env
 
     env = _build_git_env(cwd=tmp_path, token=None)
-    assert env.get("GIT_CONFIG_COUNT") == "1"
-    assert env.get("GIT_CONFIG_KEY_0") == "safe.directory"
-    assert env.get("GIT_CONFIG_VALUE_0") == "*"
-    assert "GIT_CONFIG_KEY_1" not in env
+    cfg = _git_config_map(env)
+    assert env.get("GIT_CONFIG_COUNT") == "4"
+    assert cfg["safe.directory"] == "*"
+    assert cfg["core.fsmonitor"] == "false"
+    assert cfg["core.hooksPath"] == "/dev/null"
+    assert cfg["protocol.file.allow"] == "never"
+    assert "http.https://github.com/.extraheader" not in cfg
 
 
 # ── TAR_ENTRY_ERROR Retry-Logik ────────────────────────────────────────────────
@@ -349,15 +362,16 @@ def _build_minimal_repo(tmp_path, *, with_subpath=False):
                    check=True, capture_output=True)
     subprocess.run(["git", "-C", str(src), "config", "user.email", "t@t"], check=True)
     subprocess.run(["git", "-C", str(src), "config", "user.name", "t"], check=True)
+    subprocess.run(["git", "-C", str(src), "config", "commit.gpgsign", "false"], check=True)
     (src / "README.md").write_text("v1\n", encoding="utf-8")
     subprocess.run(["git", "-C", str(src), "add", "README.md"], check=True)
     subprocess.run(["git", "-C", str(src), "commit", "-m", "v1"], check=True,
                    capture_output=True)
-    subprocess.run(["git", "-C", str(src), "remote", "add", "origin", str(upstream)],
+    subprocess.run(["git", "-C", str(src), "remote", "add", "origin", upstream.resolve().as_uri()],
                    check=True)
     subprocess.run(["git", "-C", str(src), "push", "origin", "main"], check=True,
                    capture_output=True)
-    subprocess.run(["git", "clone", "--depth", "1", str(upstream), str(clone)],
+    subprocess.run(["git", "clone", "--depth", "1", upstream.resolve().as_uri(), str(clone)],
                    check=True, capture_output=True)
     return upstream, clone
 
@@ -400,7 +414,7 @@ def test_pull_updates_working_tree_despite_dirty_workdir(tmp_path, monkeypatch):
     # ohne Netz funktioniert. Wir mocken nur die Clone-URL-Berechnung.
     monkeypatch.setattr(
         "blueprints.github_source._clone_url",
-        lambda repo, token=None: str(upstream),
+        lambda repo, token=None: upstream.resolve().as_uri(),
     )
 
     bp = load_blueprint_dict({
@@ -459,7 +473,7 @@ def test_pull_overwrites_uncommitted_setup_artifacts(tmp_path, monkeypatch):
 
     monkeypatch.setattr(
         "blueprints.github_source._clone_url",
-        lambda repo, token=None: str(upstream),
+        lambda repo, token=None: upstream.resolve().as_uri(),
     )
 
     bp = load_blueprint_dict({
@@ -523,7 +537,7 @@ def test_pull_tolerates_local_branch_already_exists_race(tmp_path, monkeypatch):
 
     monkeypatch.setattr(
         "blueprints.github_source._clone_url",
-        lambda repo, token=None: str(upstream),
+        lambda repo, token=None: upstream.resolve().as_uri(),
     )
 
     bp = load_blueprint_dict({
@@ -600,7 +614,7 @@ def test_pull_switches_branch_and_updates_working_tree(tmp_path, monkeypatch):
 
     monkeypatch.setattr(
         "blueprints.github_source._clone_url",
-        lambda repo, token=None: str(upstream),
+        lambda repo, token=None: upstream.resolve().as_uri(),
     )
 
     bp = load_blueprint_dict({
@@ -707,3 +721,59 @@ def test_run_git_timeout_sanitizes_token(monkeypatch):
 
     assert "secret123" not in str(exc_info.value)
     assert "***" in str(exc_info.value)
+
+
+def test_check_server_file_update_github_reads_head_via_agent_without_local_git(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from blueprints.schema import Blueprint
+    from games.updater import check_server_file_update
+    from services.node_client import NodeClientError
+
+    server = SimpleNamespace(
+        id=80,
+        name="singra_backend",
+        game_type="bp_t",
+        install_dir="/opt/msm/servers/singra_backend_80",
+        branch="main",
+        node_id=1,
+    )
+    bp = Blueprint.model_validate({
+        "version": 1,
+        "meta": {"id": "t", "name": "T", "category": "bot"},
+        "runtime": {"image": "node:22", "startup": "node index.js"},
+        "ports": [],
+        "source": {
+            "type": "github",
+            "github": {"repo": "owner/repo", "branch": "main"},
+        },
+    })
+
+    class _FakeAgentClient:
+        def files_list(self, server_key, path):
+            assert server_key == "singra_backend_80"
+            return [{"name": "package.json", "is_dir": False, "size": 120}]
+
+        def files_read(self, server_key, rel_path):
+            assert server_key == "singra_backend_80"
+            if rel_path == ".git/HEAD":
+                return "ref: refs/heads/main\n"
+            if rel_path == ".git/refs/heads/main":
+                raise NodeClientError("Not found", status_code=404)
+            if rel_path == ".git/packed-refs":
+                return "# pack-refs\nabc1234567890 refs/heads/main\n"
+            raise AssertionError(f"unexpected path: {rel_path}")
+
+    fake_node = SimpleNamespace(id=1, is_local=True, status="online")
+    monkeypatch.setattr("services.node_service.resolve_server_node", lambda _s: fake_node)
+    monkeypatch.setattr("services.node_capacity.should_delegate_node_fs_to_agent", lambda _n: True)
+    monkeypatch.setattr("services.node_service.client_for_server", lambda _s: _FakeAgentClient())
+    monkeypatch.setattr("blueprints.github_source.remote_branch_sha", lambda *a, **kw: "abc1234567890")
+    monkeypatch.setattr(
+        "blueprints.github_source.local_repo_sha",
+        lambda _p: (_ for _ in ()).throw(AssertionError("local_repo_sha must not run when delegated")),
+    )
+
+    res = check_server_file_update(server, bp)
+    assert res["action"] == "none"
+    assert res["reason"] == "up_to_date"
+    assert res["local_commit"] == "abc1234567890"

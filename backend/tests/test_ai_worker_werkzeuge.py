@@ -20,8 +20,20 @@ from uuid import uuid4
 import pytest
 from sqlalchemy.orm import Query, Session
 
-from models import AiAutonomyGrant, AiConversation, AiRun, Role, RolePermission, User
+from models import (
+    AiAutonomyGrant,
+    AiConversation,
+    AiRun,
+    Role,
+    RolePermission,
+    Team,
+    TeamMember,
+    User,
+)
 from services import (
+    ai_action_service,
+    ai_chat_service,
+    ai_project_service,
     ai_provider_service,
     ai_run_service,
     ai_stream_service,
@@ -69,13 +81,14 @@ def _provider(db: Session, **extra):
 
 
 def _start(
-    db: Session, user: User, *, herkunft: str = "panel", **argumente
+    db: Session, user: User, *, herkunft: str = "panel",
+    conversation_id: str | None = None, **argumente,
 ) -> dict:
     """Ruft worker_start mit stillgelegtem Anlauf — kein Laufzeit-Segment."""
     with patch.object(ai_run_service, "anlauf", lambda db_, run: True):
         return ai_worker_service.worker_start(
             db, user=user, arguments={"auftrag": "Pruef die Backups", **argumente},
-            herkunft=herkunft,
+            herkunft=herkunft, conversation_id=conversation_id,
         )
 
 
@@ -195,6 +208,30 @@ class TestWorkerStart:
         )
         angeboten = schema["parameters"]["properties"]["kanal"]["enum"]
         assert angeboten == list(MELDESTELLE)
+
+    def test_auftrag_traegt_ausfuehrliche_briefings_ueber_2000_zeichen(self, db: Session) -> None:
+        """Auftrags-Briefings mit Vergleichstabellen duerfen ueber 2000 Zeichen lang sein."""
+        from models import AiMessage
+        from services import ai_action_service
+
+        schema = next(
+            eintrag["function"]
+            for eintrag in ai_action_service._worker_tool_definitions()
+            if eintrag["function"]["name"] == "worker_start"
+        )
+        assert schema["parameters"]["properties"]["auftrag"]["maxLength"] == 16_000
+
+        user = _benutzer(db, "langerauftrag")
+        _provider(db)
+        langer_text = "x" * 5_000
+        ergebnis = _start(db, user, auftrag=langer_text)
+        assert ergebnis["started"] is True
+        msg = (
+            db.query(AiMessage)
+            .filter(AiMessage.conversation_id == ergebnis["worker_id"], AiMessage.role == "user")
+            .one()
+        )
+        assert len(msg.content) == 5_000
 
     def test_ein_unbekannter_kanal_wird_abgelehnt(self, db: Session) -> None:
         """Kein stiller Rueckfall auf 'chat' im Handler.
@@ -731,12 +768,303 @@ def test_der_dispatch_kennt_die_delegationen(db: Session) -> None:
         )
 
 
-def test_worker_ohne_sondermodell_wechselt_nicht_den_anbieter(db, monkeypatch):
+def test_worker_wechselt_auf_anderen_anbieter_mit_aktivem_worker(db, monkeypatch):
     user = _benutzer(db, "anbietergrenze")
     chosen = _provider(db, name="Ausgewaehlt")
-    _provider(db, name="Anderer Zugang", worker_model="anderes-arbeitsmodell")
+    anderer = _provider(db, name="Anderer Zugang", worker_model="anderes-arbeitsmodell")
+    monkeypatch.setattr(ai_provider_service, "anbieter_ohne_auswahl", lambda *_: chosen)
+    result = _start(db, user)
+    assert result["started"] is True
+    run = db.query(AiRun).filter_by(conversation_id=result["worker_id"]).one()
+    assert run.provider_id == anderer.id
+
+
+def test_worker_bleibt_beim_chat_anbieter_wenn_kein_worker_aktiv_ist(db, monkeypatch):
+    user = _benutzer(db, "einmodell")
+    chosen = _provider(db, name="Ausgewaehlt")
+    _provider(
+        db,
+        name="Deaktivierter Worker",
+        worker_model="anderes-arbeitsmodell",
+        worker_enabled=False,
+    )
     monkeypatch.setattr(ai_provider_service, "anbieter_ohne_auswahl", lambda *_: chosen)
     result = _start(db, user)
     assert result["started"] is True
     run = db.query(AiRun).filter_by(conversation_id=result["worker_id"]).one()
     assert run.provider_id == chosen.id
+
+
+def test_worker_ueberspringt_anbieter_ohne_api_schluessel(db, monkeypatch):
+    user = _benutzer(db, "ohnekek")
+    chosen = _provider(db, name="Ausgewaehlt")
+    ai_provider_service.create_provider(
+        db,
+        name="Ohne Schluessel",
+        provider_kind="openrouter",
+        default_model="schnelles-modell",
+        worker_model="anderes-arbeitsmodell",
+        enabled=True,
+        requires_api_key=True,
+        operator_api_key=None,
+    )
+    db.commit()
+    monkeypatch.setattr(ai_provider_service, "anbieter_ohne_auswahl", lambda *_: chosen)
+    result = _start(db, user)
+    assert result["started"] is True
+    run = db.query(AiRun).filter_by(conversation_id=result["worker_id"]).one()
+    assert run.provider_id == chosen.id
+
+
+class TestWorkerProjekt:
+    """Der Auftrag erbt das Projekt des Laufs, der ihn gestellt hat."""
+
+    def test_auftrag_erbt_das_projekt_des_laufs(self, db: Session) -> None:
+        user = _benutzer(db, "projekt-erbe")
+        _provider(db)
+        projekt = ai_project_service.create_project(
+            db, user, name="Website", sandbox_enabled=False
+        )
+        eltern = ai_chat_service.create_user_conversation(
+            db, user, project_id=projekt.id
+        )
+        db.commit()
+
+        ergebnis = _start(db, user, conversation_id=eltern.id)
+
+        assert ergebnis["started"] is True
+        fenster = db.get(AiConversation, ergebnis["worker_id"])
+        assert fenster is not None
+        assert fenster.project_id == projekt.id
+
+    def test_ein_fremdes_projekt_wird_nicht_geerbt(self, db: Session) -> None:
+        user = _benutzer(db, "projekt-fremd")
+        fremd = _benutzer(db, "projekt-besitzer")
+        _provider(db)
+        projekt = ai_project_service.create_project(
+            db, fremd, name="Fremd", sandbox_enabled=False
+        )
+        eltern = ai_chat_service.create_user_conversation(
+            db, fremd, project_id=projekt.id
+        )
+        db.commit()
+
+        ergebnis = _start(db, user, conversation_id=eltern.id)
+
+        assert ergebnis["started"] is True
+        fenster = db.get(AiConversation, ergebnis["worker_id"])
+        assert fenster is not None
+        assert fenster.project_id is None
+
+    def test_ohne_unterhaltung_gibt_es_kein_projekt(self, db: Session) -> None:
+        user = _benutzer(db, "projekt-ohne")
+        _provider(db)
+
+        ergebnis = _start(db, user)
+
+        fenster = db.get(AiConversation, ergebnis["worker_id"])
+        assert fenster is not None and fenster.project_id is None
+
+    def test_der_dispatch_reicht_die_unterhaltung_durch(self, db: Session) -> None:
+        user = _benutzer(db, "projekt-dispatch")
+        _provider(db)
+        projekt = ai_project_service.create_project(
+            db, user, name="Dispatch", sandbox_enabled=False
+        )
+        eltern = ai_chat_service.create_user_conversation(
+            db, user, project_id=projekt.id
+        )
+        db.commit()
+        from services.ai_tools.document_tools import ToolKontext
+
+        with patch.object(ai_run_service, "anlauf", lambda db_, run: True):
+            ergebnis = ai_action_service.execute_read_tool(
+                db,
+                user=user,
+                tool_name="worker_start",
+                arguments={"auftrag": "Pruef die Backups"},
+                kontext=ToolKontext(conversation_id=eltern.id),
+            )
+
+        assert ergebnis["started"] is True
+        fenster = db.get(AiConversation, ergebnis["worker_id"])
+        assert fenster is not None
+        assert fenster.project_id == projekt.id
+
+    def test_ein_zweiter_auftrag_am_selben_projekt_wird_abgelehnt(self, db: Session) -> None:
+        user = _benutzer(db, "projekt-sperre")
+        _provider(db)
+        projekt = ai_project_service.create_project(
+            db, user, name="Sperre", sandbox_enabled=False
+        )
+        eltern = ai_chat_service.create_user_conversation(
+            db, user, project_id=projekt.id
+        )
+        db.commit()
+
+        erst = _start(db, user, conversation_id=eltern.id, titel="Erster")
+        zweit = _start(db, user, conversation_id=eltern.id, titel="Zweiter")
+
+        assert erst["started"] is True
+        assert zweit["started"] is False
+        assert zweit["reason"] == "project_busy"
+        assert erst["worker_id"] in zweit["detail"]
+
+    def test_ein_anderes_projekt_bleibt_frei(self, db: Session) -> None:
+        user = _benutzer(db, "projekt-zwei")
+        _provider(db)
+        projekt_a = ai_project_service.create_project(
+            db, user, name="A", sandbox_enabled=False
+        )
+        projekt_b = ai_project_service.create_project(
+            db, user, name="B", sandbox_enabled=False
+        )
+        eltern_a = ai_chat_service.create_user_conversation(
+            db, user, project_id=projekt_a.id
+        )
+        eltern_b = ai_chat_service.create_user_conversation(
+            db, user, project_id=projekt_b.id
+        )
+        db.commit()
+
+        erst = _start(db, user, conversation_id=eltern_a.id)
+        zweit = _start(db, user, conversation_id=eltern_b.id)
+
+        assert erst["started"] is True
+        assert zweit["started"] is True
+
+    def test_nach_dem_ende_ist_das_projekt_wieder_frei(self, db: Session) -> None:
+        user = _benutzer(db, "projekt-ende")
+        _provider(db)
+        projekt = ai_project_service.create_project(
+            db, user, name="Ende", sandbox_enabled=False
+        )
+        eltern = ai_chat_service.create_user_conversation(
+            db, user, project_id=projekt.id
+        )
+        db.commit()
+
+        erst = _start(db, user, conversation_id=eltern.id)
+        run = db.query(AiRun).filter(AiRun.conversation_id == erst["worker_id"]).one()
+        run.status = "completed"
+        db.commit()
+
+        zweit = _start(db, user, conversation_id=eltern.id)
+
+        assert zweit["started"] is True
+
+    def test_auch_ein_auftrag_eines_teammitglieds_sperrt_das_projekt(self, db: Session) -> None:
+        user = _benutzer(db, "projekt-team-a")
+        mitglied = _benutzer(db, "projekt-team-b")
+        _provider(db)
+        team = Team(name="Projektteam", owner_user_id=user.id)
+        db.add(team)
+        db.flush()
+        db.add(TeamMember(team_id=team.id, user_id=user.id, role="owner"))
+        db.add(TeamMember(team_id=team.id, user_id=mitglied.id, role="member"))
+        db.commit()
+        projekt = ai_project_service.create_project(
+            db, user, name="Gemeinsam", team_id=team.id, sandbox_enabled=False
+        )
+        eltern_mitglied = ai_chat_service.create_user_conversation(
+            db, mitglied, project_id=projekt.id
+        )
+        eltern_user = ai_chat_service.create_user_conversation(
+            db, user, project_id=projekt.id
+        )
+        db.commit()
+
+        erst = _start(db, mitglied, conversation_id=eltern_mitglied.id)
+        zweit = _start(db, user, conversation_id=eltern_user.id)
+
+        assert erst["started"] is True
+        assert zweit["started"] is False
+        assert zweit["reason"] == "project_busy"
+
+
+class TestProjektSperreSchreiben:
+    """Auch der Chat schreibt nicht am Projekt, solange ein Auftrag laeuft."""
+
+    def _worker(self, db: Session, user: User, projekt):
+        _provider(db)
+        eltern = ai_chat_service.create_user_conversation(
+            db, user, project_id=projekt.id
+        )
+        db.commit()
+        with patch.object(ai_run_service, "anlauf", lambda db_, run: True):
+            ergebnis = ai_worker_service.worker_start(
+                db,
+                user=user,
+                arguments={"auftrag": "Baue die Seite"},
+                conversation_id=eltern.id,
+            )
+        assert ergebnis["started"] is True
+        return eltern, ergebnis["worker_id"]
+
+    def test_schreibende_aktion_wartet_auf_den_auftrag(self, db: Session) -> None:
+        from services.ai_tools.document_tools import ToolKontext
+        from services.ai_tools.project_tools import projekt_werkzeug
+
+        user = _benutzer(db, "sperre-schreiben")
+        projekt = ai_project_service.create_project(
+            db, user, name="Sperre", sandbox_enabled=False
+        )
+        eltern, worker_id = self._worker(db, user, projekt)
+
+        with pytest.raises(AiActionValidationError, match="arbeitet gerade") as fehler:
+            projekt_werkzeug(
+                db,
+                user=user,
+                arguments={
+                    "action": "write_file",
+                    "project_id": projekt.id,
+                    "path": "notiz.md",
+                    "content": "x",
+                },
+                lauf={"kontext": ToolKontext(conversation_id=eltern.id)},
+            )
+        assert worker_id in str(fehler.value)
+
+    def test_lesende_aktion_bleibt_erlaubt(self, db: Session) -> None:
+        from services.ai_tools.document_tools import ToolKontext
+        from services.ai_tools.project_tools import projekt_werkzeug
+
+        user = _benutzer(db, "sperre-lesen")
+        projekt = ai_project_service.create_project(
+            db, user, name="Lesen", sandbox_enabled=False
+        )
+        eltern, _ = self._worker(db, user, projekt)
+
+        ergebnis = projekt_werkzeug(
+            db,
+            user=user,
+            arguments={"action": "list_files", "project_id": projekt.id},
+            lauf={"kontext": ToolKontext(conversation_id=eltern.id)},
+        )
+        assert "files" in ergebnis
+
+    def test_der_auftrag_selbst_darf_schreiben(self, db: Session) -> None:
+        from services.ai_tools.document_tools import ToolKontext
+        from services.ai_tools.project_tools import projekt_werkzeug
+
+        user = _benutzer(db, "sperre-eigener")
+        projekt = ai_project_service.create_project(
+            db, user, name="Eigener", sandbox_enabled=False
+        )
+        _, worker_id = self._worker(db, user, projekt)
+        rolle = db.query(Role).filter(Role.name == "worker-sperre-eigener").one()
+        db.add(RolePermission(role_id=rolle.id, permission_key="ai.coding.use"))
+        db.commit()
+
+        ergebnis = projekt_werkzeug(
+            db,
+            user=user,
+            arguments={
+                "action": "write_file",
+                "project_id": projekt.id,
+                "path": "notiz.md",
+                "content": "vom Auftrag",
+            },
+            lauf={"kontext": ToolKontext(conversation_id=worker_id)},
+        )
+        assert ergebnis["saved"] is True

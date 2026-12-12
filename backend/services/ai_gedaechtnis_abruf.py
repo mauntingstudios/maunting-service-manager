@@ -97,7 +97,13 @@ def _jetzt() -> datetime:
 
 
 def sichtbare_bereiche(
-    db: Session, user: User, *, persoenlich: bool, anlage: int | bool | None
+    db: Session,
+    user: User,
+    *,
+    persoenlich: bool,
+    anlage: int | bool | None,
+    nur_team_id: int | None = None,
+    nur_persoenlich: bool = False,
 ) -> list[str]:
     """Die Bereiche, aus denen dieser Benutzer gerade etwas wissen darf.
 
@@ -113,6 +119,15 @@ def sichtbare_bereiche(
     Kontext, sondern Rauschen.
     """
     from services import team_service
+
+    if nur_team_id is not None:
+        # Dokument-Lauf: ausschliesslich das Gedaechtnis des Dokumentteams.
+        # Kein panel, kein user, kein server, keine anderen Teams.
+        return [f"team:{nur_team_id}"]
+
+    if nur_persoenlich:
+        # Dokument-Lauf fuer persoenliche Notizen: ausschliesslich persoenliche Erinnerungen
+        return [f"user:{user.id}"] if persoenlich else []
 
     kennungen = {"panel"}
     if persoenlich:
@@ -538,6 +553,15 @@ def _gebraucht(db: Session, rows: list[AiMemoryEntry]) -> None:
     db.flush()
 
 
+def markiere_gebraucht(db: Session, entry_ids: list[str] | tuple[str, ...]) -> None:
+    """Vermerkt vorab ermittelte Gedaechtnistreffer asynchron nach Laufstart."""
+    ids = [str(eid) for eid in entry_ids if eid is not None]
+    if not ids:
+        return
+    rows = db.query(AiMemoryEntry).filter(AiMemoryEntry.id.in_(ids)).all()
+    _gebraucht(db, rows)
+
+
 # ── Der Abruf im Chat ────────────────────────────────────────────────────────
 
 
@@ -547,6 +571,7 @@ class Abruf:
 
     kopf: str | None
     passend: str | None
+    verwendete_ids: tuple[str, ...] = ()
 
 
 def _kopf(
@@ -610,6 +635,10 @@ def abrufen(
     query: str = "",
     server_id: int | None = None,
     budget: int | None = None,
+    *,
+    nur_team_id: int | None = None,
+    nur_persoenlich: bool = False,
+    gebraucht_sofort: bool = True,
 ) -> Abruf:
     """Das Gedächtnis für eine Anfrage: was im Kopf steht und was zur Frage passt.
 
@@ -624,7 +653,12 @@ def abrufen(
     """
     zeichen = budget if budget is not None else ai_memory_service.MAX_CONTEXT_CHARS
     kennungen = sichtbare_bereiche(
-        db, user, persoenlich=ai_memory_service.preference(db, user.id), anlage=server_id,
+        db,
+        user,
+        persoenlich=ai_memory_service.preference(db, user.id),
+        anlage=server_id,
+        nur_team_id=nur_team_id,
+        nur_persoenlich=nur_persoenlich,
     )
     kopf, kopf_zeichen, ausgelassen = _kopf(db, kennungen, zeichen)
     frage = query.strip()
@@ -649,7 +683,12 @@ def abrufen(
                 passend.append(treffer)
                 platz -= len(zeile) + 1
             gebraucht.extend(treffer.row for treffer in passend)
-    _gebraucht(db, gebraucht)
+
+    verwendete_ids: tuple[str, ...] = ()
+    if gebraucht_sofort or ausgelassen:
+        _gebraucht(db, gebraucht)
+    elif gebraucht:
+        verwendete_ids = tuple(str(row.id) for row in gebraucht)
 
     kopf_text = "\n".join(ai_memory_service._memory_line(row, text) for row, text in kopf)
     if ausgelassen:
@@ -664,7 +703,11 @@ def abrufen(
     passend_text = "\n".join(
         ai_memory_service._memory_line(treffer.row, treffer.text) for treffer in passend
     )
-    return Abruf(kopf=kopf_text or None, passend=passend_text or None)
+    return Abruf(
+        kopf=kopf_text or None,
+        passend=passend_text or None,
+        verwendete_ids=verwendete_ids,
+    )
 
 
 def anlagenwissen(db: Session, user: User, server_id: int, query: str = "") -> str | None:
@@ -711,19 +754,35 @@ def anlagenwissen(db: Session, user: User, server_id: int, query: str = "") -> s
 # ── Suchen ───────────────────────────────────────────────────────────────────
 
 
-def suchen(db: Session, user: User, query: str, limit: int) -> list[Treffer]:
+def suchen(
+    db: Session,
+    user: User,
+    query: str,
+    limit: int,
+    *,
+    nur_team_id: int | None = None,
+) -> list[Treffer]:
     """`search_memory`: über alles, was der Benutzer gerade sehen darf.
 
     Dieselben Bereiche wie im Chat — **einschließlich der Einwilligung**: eine
     Suche kann nichts aufdecken, was ohne sie verborgen wäre —, dazu das
     Wissen aller sichtbaren Anlagen. Die gemeldeten Treffer gelten als
     gebraucht: hier hat jemand ausdrücklich gesucht.
+
+    ``nur_team_id`` ist der Dokument-Lauf: dann ausschließlich das Gedächtnis
+    dieses Teams. Die Mitgliedschaft prüft der Aufrufer, bevor er die ID
+    setzt; ohne sie bleibt der Wert ``None`` und der normale Sichtbarkeits-
+    filter gilt.
     """
     frage = query.strip()
     if not frage:
         return []
     kennungen = sichtbare_bereiche(
-        db, user, persoenlich=ai_memory_service.preference(db, user.id), anlage=True,
+        db,
+        user,
+        persoenlich=ai_memory_service.preference(db, user.id),
+        anlage=True,
+        nur_team_id=nur_team_id,
     )
     treffer = _treffer(db, kennungen, frage, still=True)[:limit]
     _gebraucht(db, [eintrag.row for eintrag in treffer])

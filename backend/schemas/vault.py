@@ -50,6 +50,7 @@ VAULT_FORMAT_BEKANNT = 1
 
 class VaultSyncRequest(BaseModel):
     bucket_id: str = Field(..., min_length=64, max_length=64, description="Blinde 64-Hex Bucket-ID, abgeleitet aus dem Client-Master-Secret")
+    auth_token: Optional[str] = Field(default=None, min_length=64, max_length=64, description="Blinder Besitznachweis (SHA-256 Hex), erforderlich fuer Mutationen auf blind-registrierten Buckets")
     since_revision: int = Field(default=0, ge=0, le=9007199254740991, description="Revisions-Wasserzeichen des Clients")
     mutations: List[VaultMutation] = Field(default_factory=list, max_length=100, description="Neue oder aktualisierte verschluesselte Eintraege")
     # Welches Eintragsformat die App versteht, und ab welchem sie den Bucket
@@ -65,6 +66,15 @@ class VaultSyncRequest(BaseModel):
     def validate_bucket_id(cls, v: str) -> str:
         if not HEX_64_REGEX.match(v):
             raise ValueError("bucket_id must be a 64-character hex string")
+        return v.lower()
+
+    @field_validator("auth_token")
+    @classmethod
+    def validate_auth_token(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        if not HEX_64_REGEX.match(v):
+            raise ValueError("auth_token must be a 64-character hex string")
         return v.lower()
 
     @field_validator("mutations")
@@ -135,6 +145,7 @@ class VaultResetRequest(BaseModel):
     password: Optional[str] = Field(default=None, max_length=256)
     otp_code: Optional[str] = Field(default=None, pattern=r"^\d{6}$")
     passkey: Optional[Zweitnachweis] = None
+    email_code: Optional[str] = Field(default=None, pattern=r"^\d{6}$")
     confirmation: str = Field(default="", max_length=32)
 
 
@@ -176,13 +187,68 @@ class VaultHintStatusResponse(BaseModel):
 
 class VaultSaltResponse(BaseModel):
     kdf_salt: str | None = None
+    kdf_version: int = 1
     bucket_id: str | None = None
     has_vault: bool = False
+    has_hint: bool = False
+    rotation_state: str | None = None
+    pending_bucket_id: str | None = None
+    pending_salt: str | None = None
+    pending_kdf_version: int | None = None
+    vault_canary: str | None = None
+    vault_keys_rotated_at: str | None = None
+
+
+
+class VaultRotationPrepareRequest(BaseModel):
+    """Rotation vorbereiten: frischer Kontonachweis wie beim Tresor-Reset.
+
+    Das Master-Passwort kennt der Server nicht; der Nachweis ist deshalb das
+    Kontopasswort oder ein eingerichteter zweiter Faktor (`zweck="vault_rotation"`).
+    Ohne ihn machte ein gestohlenes Sitzungs-Token aus jeder Rotation eine
+    fremde: prepare legte das Staging an, commit schaltete um.
+    """
+
+    bucket_id: str = Field(..., min_length=64, max_length=64)
+    salt: str = Field(..., min_length=16, max_length=128)
+    kdf_version: int = Field(default=1, ge=1, le=2)
+    password: Optional[str] = Field(default=None, max_length=256)
+    otp_code: Optional[str] = Field(default=None, pattern=r"^\d{6}$")
+    passkey: Optional[Zweitnachweis] = None
+
+    @field_validator("bucket_id")
+    @classmethod
+    def validate_rotation_bucket(cls, v: str) -> str:
+        if not HEX_64_REGEX.match(v):
+            raise ValueError("bucket_id must be a 64-character hex string")
+        return v.lower()
+
+    @field_validator("salt")
+    @classmethod
+    def validate_rotation_salt(cls, v: str) -> str:
+        # Wie `kdf_salt`: erst kuerzen, dann pruefen — ein Salz aus
+        # Leerzeichen bestand sonst die Laengenpruefung und landete als "".
+        v = v.strip()
+        if not SALZ_REGEX.match(v):
+            raise ValueError("salt must be 16-128 base64/hex characters")
+        return v
+
+
+class VaultRotationCommitRequest(BaseModel):
+    """Rotation abschliessen: derselbe frische Nachweis wie bei prepare.
+
+    Ein gestohlenes Token darf eine vorbereitete Rotation nicht vollenden.
+    """
+
+    password: Optional[str] = Field(default=None, max_length=256)
+    otp_code: Optional[str] = Field(default=None, pattern=r"^\d{6}$")
+    passkey: Optional[Zweitnachweis] = None
 
 
 class VaultSaltSetRequest(BaseModel):
     kdf_salt: str = Field(..., min_length=16, max_length=128, description="Base64- oder Hex-kodierter KDF-Salt")
     bucket_id: str = Field(..., min_length=64, max_length=64, description="64-Hex Bucket-ID")
+    kdf_version: int = Field(default=1, ge=1, le=2, description="Argon2id-Profilversion (1 = Legacy, 2 = 128 MiB / 4 Iterationen)")
     # Nur noetig, wenn der Bucket schon blind registriert ist (erster Abgleich
     # lief ohne `/salt`). Dann belegt er den Besitz.
     auth_token: Optional[str] = Field(default=None, min_length=64, max_length=64, description="Blinder Besitznachweis (SHA-256 Hex)")
@@ -265,3 +331,29 @@ class VaultSpeicher(BaseModel):
     in_loeschung: int
     #: Nicht geloeschte Blobs. Je Datei und Fassung sind es drei.
     blobs: int
+
+
+class VaultDeviceAuthSessionCreate(BaseModel):
+    public_key: str = Field(..., min_length=16, max_length=2048)
+    purpose: str = Field(default="authorize", max_length=32)
+    device_info: Optional[str] = Field(default=None, max_length=128)
+
+
+class VaultDeviceAuthResolve(BaseModel):
+    session_id: str = Field(..., min_length=8, max_length=64)
+    encrypted_payload: str = Field(..., min_length=1, max_length=16 * 1024)
+    # Nur im QR-Code enthalten: belegt, dass das Smartphone ihn gescannt hat.
+    resolve_token: str = Field(..., min_length=16, max_length=128)
+
+
+class VaultDeviceAuthPublicKey(BaseModel):
+    """Holt den oeffentlichen Schluessel nach dem Scan nach.
+
+    Der QR-Code traegt nur Kennung, Zweck, Aufloese-Token und den
+    Fingerabdruck; der Schluessel selbst waere sonst 400 Zeichen lang und
+    machte den Code unlesbar dicht.
+    """
+
+    session_id: str = Field(..., min_length=8, max_length=64)
+    resolve_token: str = Field(..., min_length=16, max_length=128)
+

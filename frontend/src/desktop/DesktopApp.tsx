@@ -8,44 +8,61 @@
  * **echte** KI-Seite des Panels (`pages/Ai`) — Chat, Realtime, Guardian,
  * Aufgaben, Worker — plus die Desktop-Einstellungen.
  *
- * Der Router ist ein MemoryRouter mit Start `/ai`: die Panel-Komponenten
- * navigieren mit `navigate('/ai?ansicht=…')` (Glocke, Guardian, Aufgaben),
- * und genau diese Route gibt es hier. Eine Adressleiste hat das Fenster nicht.
+ * Der Router ist ein MemoryRouter. Er startet in der Server-Übersicht (`/`)
+ * oder in der zuletzt geöffneten Ansicht; die Panel-Komponenten navigieren
+ * mit ihren eigenen Pfaden (`/ai?ansicht=…`, `/servers/:id`), und genau diese
+ * Routen gibt es hier. Eine Adressleiste hat das Fenster nicht.
  */
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { MemoryRouter, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { listen } from '@tauri-apps/api/event'
-import { Bot, BrainCircuit, Calendar as CalendarIcon, Eye, Globe, KeyRound, LogOut, Menu, MessageSquare, Settings as SettingsIcon, ShieldAlert, StickyNote, WifiOff, X } from 'lucide-react'
+import { ArrowLeft, BookOpen, Bot, Calendar as CalendarIcon, Eye, FileText, Globe, KeyRound, LayoutDashboard, LogOut, Menu, MessageSquare, QrCode, Settings as SettingsIcon, StickyNote, Users, WifiOff, X } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import { api, isNetworkOrOfflineError } from '@/api/client'
-import { AiMemoryManager } from '@/components/ai/AiMemoryManager'
+import { istAbbruch, istZeitueberschreitung } from '@/lib/networkErrors'
+import { syncNativeDuckingSettings } from '@/lib/audioSettings'
+import { still } from '@/lib/still'
+import { AiTab } from '@/pages/profile/AiTab'
 import { AiRunNotice } from '@/components/ai/AiRunNotice'
 import { ServerIncidentNotifier } from '@/components/notifications/ServerIncidentNotifier'
 import { FreundschaftsWache } from '@/components/social/FreundschaftsWache'
 import { MessengerHintergrund } from '@/browser/MessengerHintergrund'
 import { BrowserBestaetigungDialog } from '@/components/BrowserBestaetigungDialog'
-import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
-import { PromptDialog } from '@/components/ui/PromptDialog'
-import { ToastContainer } from '@/components/ui/ToastContainer'
+import { PasskeyFernBestaetigung } from '@/components/PasskeyFernBestaetigung'
+import { ConfirmDialog } from '@/components/app/ConfirmDialog'
+import { PromptDialog } from '@/components/app/PromptDialog'
+import { ToastContainer } from '@/components/app/ToastContainer'
 import { PanelPopupModal } from '@/components/popups/PanelPopupModal'
 import { AnrufEbene } from '@/components/calling/AnrufEbene'
 import { CrossDeviceCallBanner } from '@/components/calling/CrossDeviceCallBanner'
-import { Avatar, BenachrichtigungsGlocke, Button, Kurzinfo, ProfileDropdown, UpdateBadge, type ProfileDropdownItem } from '@/Singra/UI'
-import { useHasPermission } from '@/hooks/useHasPermission'
+import { Avatar } from '@/components/app/Avatar'
+import { BenachrichtigungsGlocke } from '@/components/notifications/BenachrichtigungsGlocke'
+import { Button, Kurzinfo, UpdateBadge } from '@maunting/ui'
+import { ProfileDropdown, ProfileDropdownItem } from '@/components/app/ProfileDropdown'
+import { useEffectivePermissions, useHasPermission } from '@/hooks/useHasPermission'
 import { KI_NAME } from '@/lib/kiName'
 import { Ai } from '@/pages/Ai'
+import { AI_IS_BETA } from '@/components/ai/AiBetaBanner'
 import { Messenger } from '@/pages/Messenger'
+import { MESSENGER_IS_BETA } from '@/components/social/MessengerBetaBanner'
+import { DOCS_IS_BETA } from '@/docs/DocsBetaBanner'
 import { chatIstOffen } from '@/lib/chatVollbild'
+import { useAndroidChatOpen } from '@/lib/androidChatRoute'
 import { Benutzerprofil } from '@/pages/Benutzerprofil'
 import { Calendar } from '@/pages/Calendar'
+import { DocsEmbedded } from '@/docs/DocsEmbedded'
 import { Notes } from '@/pages/Notes'
+import { Teams } from '@/pages/Teams'
 import { Privacy } from '@/pages/Privacy'
 import { useAuthStore } from '@/stores/authStore'
 import { useAutoSperre } from '@/hooks/useAutoSperre'
 import { useMessengerSperreBereitschaft } from '@/hooks/useMessengerSperre'
+import { useKontoBundNachholen } from '@/hooks/useKontoBundNachholen'
+import { useFensterRahmen } from '@/hooks/useFensterRahmen'
 import { usePresenceAndActivity } from '@/hooks/usePresenceAndActivity'
 import { useMessengerNotificationStore } from '@/stores/messengerNotificationStore'
+import { useTeamInvitationStore } from '@/stores/teamInvitationStore'
 import { usePublicSettingsStore } from '@/stores/publicSettingsStore'
 import { ABGEMELDET, abmelden } from './auth'
 import { Einstellungen } from './Einstellungen'
@@ -56,10 +73,17 @@ import { Aufraeumkarte } from './Aufraeumkarte'
 import { DesktopAktionKarte } from './DesktopAktionKarte'
 import { Uebernahmekarte } from './Uebernahmekarte'
 import { Wizard } from './Wizard'
+import { DashboardBereich } from './dashboard/DashboardBereich'
+import { dashboardElternroute, dashboardTitelKey, istDashboardRoute } from './dashboard/dashboardWege'
+import { HilfeBereich, istHilfeRoute } from './hilfe/HilfeBereich'
 import { VaultView } from './vault/VaultView'
+import { useTresorOeffnenAnfrage } from './vault/tresorOeffnenAnfrage'
+import { SmartcardWalletModal } from './vault/SmartcardWalletModal'
 import { kameraBeobachten } from './vault/kameraSicherung'
 import { eingangBeobachten } from './vault/tresorEingang'
 import { tresorAutoSperrQuelle, useVaultStore } from './vault/vaultStore'
+import { sichererStickerZurueck } from '@/services/stickerTresor'
+import { teamTresorAutoSperrQuelle, useTeamVaultStore } from './vault/teamVaultStore'
 import {
   beiFremdemSprachstart,
   sprachstartMelden,
@@ -77,16 +101,26 @@ import {
   type UpdateStatusEvent,
 } from './tauri'
 import { KalibrierungsHinweis } from './KalibrierungsHinweis'
-import { stillAnmeldenDetail } from './transport'
+import {
+  benachrichtigeSitzungWiederhergestellt,
+  registriereSitzungsReconnect,
+  sitzungNeuVerbinden,
+  stillAnmeldenDetail,
+} from './transport'
 import { useAuftragsschleife } from './useAuftragsschleife'
 
-import { Spinner } from '@/components/ui/Spinner'
+import { Spinner } from '@maunting/ui'
 type Phase = 'laedt' | 'einrichtung' | 'kopplung' | 'sandbox' | 'bereit'
 
 const isAndroid = typeof navigator !== 'undefined' && /android/i.test(navigator.userAgent)
 const SPLASH_GESEHEN_KEY = 'mss:splash_gesehen'
 const LETZTE_ROUTE_KEY = 'mss:letzte_route'
-const ERLAUBTE_ROUTEN = ['/ai', '/chat', '/kalender', '/notizen', '/gedaechtnis', '/tresor', '/einstellungen']
+const ERLAUBTE_ROUTEN = ['/ai', '/chat', '/kalender', '/notizen', '/dokumente', '/gedaechtnis', '/tresor', '/teams', '/einstellungen']
+
+/** Bereiche, die die App als letzte Ansicht merkt und beim Start wieder öffnet. */
+function istMerkbareRoute(pathname: string): boolean {
+  return ERLAUBTE_ROUTEN.includes(pathname) || istDashboardRoute(pathname) || istHilfeRoute(pathname)
+}
 
 /**
  * Bereiche, die ohne Panel arbeiten. Die Einstellungen stehen immer darin:
@@ -99,6 +133,7 @@ export function getErlaubteOfflineRouten(settings = usePublicSettingsStore.getSt
   if (settings.vault_enabled) routen.push('/tresor')
   if (settings.calendar_enabled) routen.push('/kalender')
   if (settings.notes_enabled) routen.push('/notizen')
+  if (settings.docs_enabled) routen.push('/dokumente')
   routen.push('/einstellungen')
   return routen
 }
@@ -112,22 +147,28 @@ function getInitialRoute(offline = false): string {
   try {
     const settings = usePublicSettingsStore.getState()
     const gespeichert = localStorage.getItem(LETZTE_ROUTE_KEY)
-    if (gespeichert && ERLAUBTE_ROUTEN.includes(gespeichert)) {
-      if (offline) {
-        const offlineRouten = getErlaubteOfflineRouten(settings)
-        return offlineRouten.includes(gespeichert) ? gespeichert : getFallbackOfflineRoute(settings)
-      }
-      if (gespeichert === '/chat' && !settings.social_enabled) return '/ai'
-      if (gespeichert === '/kalender' && !settings.calendar_enabled) return '/ai'
-      if (gespeichert === '/notizen' && !settings.notes_enabled) return '/ai'
-      if (gespeichert === '/tresor' && !settings.vault_enabled) return '/ai'
+    // Die zuletzt offene Route bleibt stehen, auch offline. Nur ein
+    // abgeschaltetes Modul fällt auf einen erreichbaren Bereich zurück.
+    const pfad = gespeichert?.split(/[?#]/)[0] ?? ''
+    if (gespeichert && istMerkbareRoute(pfad)) {
+      // Die Server-Verwaltung braucht das Panel; offline bleibt der lokale Bereich.
+      if (offline && istDashboardRoute(pfad)) return getFallbackOfflineRoute(settings)
+      if (pfad === '/chat' && !settings.social_enabled) return offline ? getFallbackOfflineRoute(settings) : '/'
+      if (pfad === '/kalender' && !settings.calendar_enabled) return offline ? getFallbackOfflineRoute(settings) : '/'
+      if (pfad === '/notizen' && !settings.notes_enabled) return offline ? getFallbackOfflineRoute(settings) : '/'
+      if (pfad === '/dokumente' && !settings.docs_enabled) return offline ? getFallbackOfflineRoute(settings) : '/'
+      if (pfad === '/tresor' && !settings.vault_enabled) return offline ? getFallbackOfflineRoute(settings) : '/'
+      if (pfad === '/teams' && offline) return getFallbackOfflineRoute(settings)
       return gespeichert
     }
   } catch {}
-  return offline ? getFallbackOfflineRoute() : '/ai'
+  // Wie im Web beginnt die App in der Übersicht; ohne Panel bleibt es beim
+  // lokalen Bereich.
+  return offline ? getFallbackOfflineRoute() : '/'
 }
 
 export function DesktopApp() {
+  useFensterRahmen()
   const { t } = useTranslation()
   const [phase, setPhase] = useState<Phase>('laedt')
   const [konfig, setKonfig] = useState<AppKonfig | null>(null)
@@ -140,15 +181,34 @@ export function DesktopApp() {
     }
   })
   const angemeldet = useAuthStore((s) => s.isAuthenticated)
+  useKontoBundNachholen(angemeldet)
   const sitzungSteht = phase === 'bereit' || phase === 'sandbox'
   const offeneUebernahme = useAuftragsschleife(sitzungSteht && !isAndroid)
 
   const isUnlocked = useVaultStore((s) => s.isUnlocked)
+  const isTeamVaultUnlocked = useTeamVaultStore((s) => s.isUnlocked)
+  const [walletOffen, setWalletOffen] = useState(false)
+
+  useEffect(() => {
+    if (!isAndroid) return
+    const oeffneWallet = () => setWalletOffen(true)
+    window.addEventListener('msm:open-wallet', oeffneWallet)
+    try {
+      const msmRand = (window as unknown as { MsmRand?: { walletAngefordertVerbrauchen?: () => boolean } }).MsmRand
+      if (msmRand?.walletAngefordertVerbrauchen?.()) {
+        setWalletOffen(true)
+      }
+    } catch (err) {
+      still(err, 'DesktopApp.walletAngefordertVerbrauchen')
+    }
+    return () => window.removeEventListener('msm:open-wallet', oeffneWallet)
+  }, [])
 
   // Automatische Sperre bei Inaktivität oder Fensterwechsel. Tresor und
   // Messenger haben eigene Fristen und eigene Schlösser, aber dieselbe
   // Mechanik — siehe `services/autoSperre`.
   useAutoSperre(tresorAutoSperrQuelle, isUnlocked)
+  useAutoSperre(teamTresorAutoSperrQuelle, isTeamVaultUnlocked)
   useMessengerSperreBereitschaft()
 
   // Kamera-Sicherung: sieht bei offenem Tresor nach neuen Aufnahmen.
@@ -159,8 +219,11 @@ export function DesktopApp() {
   const ladeKonfigNeu = useCallback(async () => {
     try {
       const geladen = await konfigLaden()
+      syncNativeDuckingSettings(geladen.audio_ducking_aktiv, geladen.audio_ducking_prozent)
       setKonfig(geladen)
-    } catch {}
+    } catch (err) {
+      still(err, 'desktop.ladeKonfigNeu')
+    }
   }, [])
 
   const splashBeenden = useCallback(() => {
@@ -171,20 +234,75 @@ export function DesktopApp() {
     void konfigAendern({ splash_gesehen: true }).catch(() => {})
   }, [])
 
+  const isOfflineRef = useRef(isOffline)
+  isOfflineRef.current = isOffline
+  const phaseRef = useRef(phase)
+  phaseRef.current = phase
+  const reconnectLaeuftRef = useRef<Promise<boolean> | null>(null)
+
+  const verbindeErneut = useCallback((): Promise<boolean> => {
+    if (reconnectLaeuftRef.current) {
+      return reconnectLaeuftRef.current
+    }
+    const istSetupPhase = () => phaseRef.current === 'kopplung' || phaseRef.current === 'einrichtung'
+    const lauf = (async (): Promise<boolean> => {
+      const pruefung = await stillAnmeldenDetail()
+      if (istSetupPhase()) {
+        return false
+      }
+      if (pruefung.grund === 'kein_token') {
+        setIsOffline(false)
+        setPhase('kopplung')
+        return false
+      }
+      if (pruefung.status !== 'erfolg') {
+        if (phaseRef.current === 'bereit' || phaseRef.current === 'sandbox') {
+          setIsOffline(true)
+        }
+        return false
+      }
+      try {
+        await Promise.race([
+          useAuthStore.getState().checkAuth(),
+          new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 15_000)),
+        ])
+      } catch {
+        setIsOffline(true)
+        return false
+      }
+      if (istSetupPhase()) {
+        return false
+      }
+      const auth = useAuthStore.getState()
+      if (!auth.isAuthenticated || !auth.user) {
+        setIsOffline(true)
+        return false
+      }
+      setIsOffline(false)
+      void usePublicSettingsStore.getState().refresh()
+      benachrichtigeSitzungWiederhergestellt()
+      return true
+    })().finally(() => {
+      if (reconnectLaeuftRef.current === lauf) {
+        reconnectLaeuftRef.current = null
+      }
+    })
+    reconnectLaeuftRef.current = lauf
+    return lauf
+  }, [])
+
+  useEffect(() => {
+    registriereSitzungsReconnect(verbindeErneut)
+    return () => registriereSitzungsReconnect(null)
+  }, [verbindeErneut])
+
   useEffect(() => {
     void usePublicSettingsStore.getState().refresh()
     const handleOnline = () => {
       void usePublicSettingsStore.getState().refresh()
-      setIsOffline((prev) => {
-        if (!prev) return false
-        void (async () => {
-          const res = await stillAnmeldenDetail(5000)
-          if (res.status === 'erfolg') {
-            void useAuthStore.getState().checkAuth()
-          }
-        })()
-        return false
-      })
+      if (isOfflineRef.current) {
+        void verbindeErneut()
+      }
     }
     const handleOffline = () => {
       setIsOffline(true)
@@ -199,12 +317,13 @@ export function DesktopApp() {
       window.removeEventListener('msm:network-online', handleOnline)
       window.removeEventListener('msm:network-offline', handleOffline)
     }
-  }, [])
+  }, [verbindeErneut])
 
   useEffect(() => {
     void (async () => {
       try {
         const geladen = await konfigLaden()
+        syncNativeDuckingSettings(geladen.audio_ducking_aktiv, geladen.audio_ducking_prozent)
         setKonfig(geladen)
         if (geladen.splash_gesehen) {
           setSplash(false)
@@ -217,8 +336,8 @@ export function DesktopApp() {
           return
         }
 
-        // Stille Anmeldung über OS-Tresor mit 5s Timeout
-        const anmeldung = await stillAnmeldenDetail(5000)
+        // Stille Anmeldung über OS-Tresor mit gemeinsamem Standard-Timeout (15s)
+        const anmeldung = await stillAnmeldenDetail()
         if (anmeldung.status === 'abgelehnt') {
           setPhase('kopplung')
           return
@@ -240,14 +359,22 @@ export function DesktopApp() {
           void konfigAendern({ eingerichtet: true }).then(setKonfig).catch(() => {})
         }
 
-        // checkAuth mit Timeout absichern
+        // checkAuth mit Timeout absichern (analog 15s-Standardtimeout in transport.ts)
+        let authOk = false
         try {
           await Promise.race([
             useAuthStore.getState().checkAuth(),
-            new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 5000)),
+            new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 15_000)),
           ])
+          const auth = useAuthStore.getState()
+          authOk = auth.isAuthenticated && Boolean(auth.user)
         } catch {
+          authOk = false
+        }
+        if (!authOk) {
           setIsOffline(true)
+        } else {
+          benachrichtigeSitzungWiederhergestellt()
         }
 
         // Zero-Delay Kaltstart: Die Update-Prüfung erfolgt nicht-blockierend
@@ -274,15 +401,24 @@ export function DesktopApp() {
     return () => window.removeEventListener(ABGEMELDET, zurKopplung)
   }, [])
 
-  // Regelmäßiges Lebenszeichen des gekoppelten Geräts an das Backend
+  // Regelmäßiges Lebenszeichen des gekoppelten Geräts an das Backend.
+  // Ein einzelner Aussetzer ist noch kein Offline: erst zwei Fehlschläge in
+  // Folge schalten die Anzeige um. Sonst reichte ein kurzer Funkloch-Moment,
+  // um die Oberfläche aus dem Tritt zu bringen.
+  const herzschlagFehler = useRef(0)
   useEffect(() => {
     if (!sitzungSteht || isOffline) return
     const interval = setInterval(() => {
-      api('/auth/devices/heartbeat', { method: 'POST' }).catch((err) => {
-        if (isNetworkOrOfflineError(err)) {
-          setIsOffline(true)
-        }
-      })
+      api('/auth/devices/heartbeat', { method: 'POST' })
+        .then(() => {
+          herzschlagFehler.current = 0
+        })
+        .catch((err) => {
+          const zeit = istZeitueberschreitung(err)
+          if (!zeit && (!isNetworkOrOfflineError(err) || istAbbruch(err))) return
+          herzschlagFehler.current += 1
+          if (herzschlagFehler.current >= 2) setIsOffline(true)
+        })
     }, 45000)
     return () => clearInterval(interval)
   }, [sitzungSteht, isOffline])
@@ -306,55 +442,54 @@ export function DesktopApp() {
    */
   useEffect(() => {
     if (!isOffline) return
-    let aktiv = true
-
-    const nachfragen = async () => {
-      const pruefung = await stillAnmeldenDetail(8000)
-      if (!aktiv || pruefung.status === 'offline') return
-      if (pruefung.grund === 'kein_token') {
-        // Abgemeldet: kein Token, auf das ein naechster Takt hoffen koennte.
-        setIsOffline(false)
-        setPhase('kopplung')
-        return
+    const beiSichtbarkeit = () => {
+      if (document.visibilityState === 'visible') {
+        void verbindeErneut()
       }
-      if (pruefung.status === 'abgelehnt') {
-        // Nicht sofort die Kopplung verwerfen: Bei vorübergehenden Störungen bleibt
-        // das gekoppelte Gerät offline und versucht es im nächsten Takt erneut.
-        return
-      }
-      setIsOffline(false)
-      void useAuthStore.getState().checkAuth()
     }
-
-    const takt = setInterval(() => void nachfragen(), 20000)
+    const takt = setInterval(() => void verbindeErneut(), 20_000)
+    document.addEventListener('visibilitychange', beiSichtbarkeit)
     return () => {
-      aktiv = false
       clearInterval(takt)
+      document.removeEventListener('visibilitychange', beiSichtbarkeit)
     }
-  }, [isOffline])
+  }, [isOffline, verbindeErneut])
 
   useEffect(() => {
     if (phase === 'bereit' && !angemeldet && !isOffline) {
       // Wenn das authStore-Flag im laufenden Betrieb nicht gesetzt ist, transiente
       // Fehler abfangen: Statt sofort zur Neukopplung zu zwingen, in den Offline-Modus
       // wechseln, damit Tresor, Kalender und Notizen lokal benutzbar bleiben.
-      void (async () => {
-        const pruefung = await stillAnmeldenDetail(3000)
-        if (pruefung.grund === 'kein_token') {
-          // Nach dem Abmelden ist der Tresor leer: zurueck zur Kopplung, sofort.
-          // Bis 5.0.3 landete die App hier im Offline-Modus und kam erst nach
-          // einem Neustart zur Kopplung.
-          setPhase('kopplung')
-        } else if (pruefung.status === 'abgelehnt') {
-          setIsOffline(true)
-        } else if (pruefung.status === 'offline') {
-          setIsOffline(true)
-        } else if (pruefung.status === 'erfolg') {
-          void useAuthStore.getState().checkAuth()
-        }
-      })()
+      void verbindeErneut()
     }
-  }, [phase, angemeldet, isOffline])
+  }, [phase, angemeldet, isOffline, verbindeErneut])
+
+  // Gerätebenachrichtigungen sind am Konto an: den Android-Dienst nach dem
+  // Start sicherstellen. Er überlebt danach Neustart und Update.
+  useEffect(() => {
+    if (!isAndroid || !angemeldet || isOffline) return
+    const user = useAuthStore.getState().user
+    if (!user) return
+    void import('@/services/hintergrunddienst')
+      .then((m) => m.sicherstellen(user.device_notifications !== false))
+      .catch(() => {})
+  }, [angemeldet, isOffline])
+
+  // Die Android-Berechtigung gehört an den Anfang, nicht an eine Testmeldung:
+  // ohne sie läuft der Dienst, aber keine Meldung erscheint.
+  useEffect(() => {
+    if (!isAndroid || !angemeldet) return
+    const user = useAuthStore.getState().user
+    if (!user || user.device_notifications === false) return
+    // Nach dem Start, nicht während des Aufbaus: die Activity muss für den
+    // Systemdialog bereits vorne stehen.
+    const timer = window.setTimeout(() => {
+      void import('@/lib/benachrichtigung')
+        .then((m) => m.pruefeUndFrageGeraeteBerechtigung())
+        .catch(() => {})
+    }, 1500)
+    return () => window.clearTimeout(timer)
+  }, [angemeldet])
 
   useEffect(() => {
     if (!sitzungSteht) return
@@ -367,6 +502,8 @@ export function DesktopApp() {
   }
 
   const publicSettings = usePublicSettingsStore()
+  const canUseMessenger = useHasPermission('messenger.use')
+  const canAccessSocial = publicSettings.social_enabled && canUseMessenger
   const fallbackRoute = isOffline ? getFallbackOfflineRoute(publicSettings) : '/ai'
 
   let inhalt: ReactNode
@@ -488,6 +625,38 @@ export function DesktopApp() {
         />
         <Route path="/notes" element={<Navigate to={publicSettings.notes_enabled ? '/notizen' : fallbackRoute} replace />} />
         <Route
+          path="/dokumente"
+          element={
+            publicSettings.docs_enabled ? (
+              <Hauptseite
+                bereich="dokumente"
+                konfig={konfig}
+                offeneUebernahme={offeneUebernahme}
+                onKonfigAenderung={ladeKonfigNeu}
+                isOffline={isOffline}
+              />
+            ) : (
+              <Navigate to={fallbackRoute} replace />
+            )
+          }
+        />
+        <Route
+          path="/dokumente/:uid"
+          element={
+            publicSettings.docs_enabled ? (
+              <Hauptseite
+                bereich="dokumente"
+                konfig={konfig}
+                offeneUebernahme={offeneUebernahme}
+                onKonfigAenderung={ladeKonfigNeu}
+                isOffline={isOffline}
+              />
+            ) : (
+              <Navigate to={fallbackRoute} replace />
+            )
+          }
+        />
+        <Route
           path="/gedaechtnis"
           element={
             <Hauptseite
@@ -511,6 +680,7 @@ export function DesktopApp() {
             />
           }
         />
+        <Route path="/profile" element={<Navigate to="/einstellungen" replace />} />
         <Route
           path="/tresor"
           element={
@@ -529,6 +699,23 @@ export function DesktopApp() {
         />
         <Route path="/vault" element={<Navigate to={publicSettings.vault_enabled ? '/tresor' : fallbackRoute} replace />} />
         <Route
+          path="/teams"
+          element={
+            !isOffline ? (
+              <Hauptseite
+                bereich="teams"
+                konfig={konfig}
+                offeneUebernahme={offeneUebernahme}
+                onKonfigAenderung={ladeKonfigNeu}
+                isOffline={isOffline}
+              />
+            ) : (
+              <Navigate to={fallbackRoute} replace />
+            )
+          }
+        />
+        <Route path="/team" element={<Navigate to="/teams" replace />} />
+        <Route
           path="/privacy"
           element={
             // Die Hülle schneidet ab (`overflow-hidden`); scrollen muss die
@@ -540,7 +727,25 @@ export function DesktopApp() {
             </div>
           }
         />
-        <Route path="*" element={<Navigate to={fallbackRoute} replace />} />
+        {/* Server-Verwaltung und Hilfe: dieselben Seiten wie im Panel, nur in
+            der Hülle der App. Der Splat ist nötig, damit die verschachtelten
+            Routen in `DashboardBereich` und `HilfeBereich` greifen;
+            unbekannte Pfade fallen wie bisher auf den erreichbaren Bereich
+            zurück. Eine offene Seite bleibt auch ohne Netz stehen — ein
+            einzelner fehlgeschlagener Abruf darf niemanden samt Eingaben
+            hinauswerfen. */}
+        <Route
+          path="/*"
+          element={
+            <SeitenWeiche
+              konfig={konfig}
+              offeneUebernahme={offeneUebernahme}
+              onKonfigAenderung={ladeKonfigNeu}
+              isOffline={isOffline}
+              fallbackRoute={fallbackRoute}
+            />
+          }
+        />
       </Routes>
     )
   }
@@ -548,10 +753,9 @@ export function DesktopApp() {
   return (
     <MemoryRouter initialEntries={[getInitialRoute(isOffline)]}>
       <NavigationEmpfaenger isOffline={isOffline} />
-      <div className="relative h-[100dvh] max-h-[100dvh] w-full overflow-hidden bg-background text-on-surface pb-[var(--msm-unten-sicher)] pl-[env(safe-area-inset-left,0px)] pr-[env(safe-area-inset-right,0px)] flex flex-col">
+      <div className={`${isAndroid ? '' : 'mui-window'} relative h-[100dvh] max-h-[100dvh] w-full overflow-hidden bg-background text-on-surface pb-[var(--msm-unten-sicher)] pl-[env(safe-area-inset-left,0px)] pr-[env(safe-area-inset-right,0px)] flex flex-col`}>
         <Titelleiste />
-        <div className="msm-deep-grid pointer-events-none absolute inset-0 opacity-30" />
-        {phase === 'bereit' && publicSettings.social_enabled && <CrossDeviceCallBanner />}
+        {phase === 'bereit' && canAccessSocial && <CrossDeviceCallBanner />}
         <div className="relative z-10 flex h-full max-h-full min-h-0 flex-1 flex-col overflow-hidden">{inhalt}</div>
 
         {phase === 'bereit' && (
@@ -560,9 +764,9 @@ export function DesktopApp() {
             <KalibrierungsHinweis />
             <AiRunNotice />
             <ServerIncidentNotifier />
-            <FreundschaftsWache />
+            {canAccessSocial && <FreundschaftsWache />}
             <PanelPopupModal />
-            {publicSettings.social_enabled && <AnrufEbene />}
+            {canAccessSocial && <AnrufEbene />}
             {isAndroid && <OverlayFenster inApp={true} />}
           </>
         )}
@@ -573,7 +777,9 @@ export function DesktopApp() {
         <ToastContainer />
         <ConfirmDialog />
         <BrowserBestaetigungDialog />
+        <PasskeyFernBestaetigung />
         <PromptDialog />
+        {isAndroid && <SmartcardWalletModal isOpen={walletOffen} onClose={() => setWalletOffen(false)} />}
         {splash && <Splash onFertig={splashBeenden} />}
       </div>
     </MemoryRouter>
@@ -584,40 +790,107 @@ function NavigationEmpfaenger({ isOffline }: { isOffline: boolean }) {
   const navigate = useNavigate()
   const location = useLocation()
   const publicSettings = usePublicSettingsStore()
+  const canUseMessenger = useHasPermission('messenger.use')
+  const vaultUnlocked = useVaultStore((s) => s.isUnlocked)
+
+  /*
+   * Der Foto-Sticker schickt zum Tresor, damit dort die Smartcard entsperrt.
+   * Sobald der private Tresor offen ist, geht es zurück in den Chat; der
+   * Merker `fotoSticker=tresor` steht im Rückweg. Die automatische Sperre
+   * bleibt die des Tresors (`useAutoSperre` in `DesktopApp`), dieser Weg
+   * entsperrt nichts selbst.
+   */
+  const stickerZurueck = sichererStickerZurueck(
+    new URLSearchParams(location.search).get('zurueck'),
+  )
+  useEffect(() => {
+    if (location.pathname !== '/tresor' || !vaultUnlocked || !stickerZurueck) return
+    navigate(stickerZurueck, { replace: true })
+  }, [location.pathname, location.search, vaultUnlocked, stickerZurueck, navigate])
 
   useEffect(() => {
-    if (ERLAUBTE_ROUTEN.includes(location.pathname)) {
+    if (istMerkbareRoute(location.pathname) || location.pathname.startsWith('/dokumente/')) {
       try {
-        localStorage.setItem(LETZTE_ROUTE_KEY, location.pathname)
+        // Mit Suche: der offene Chatkontakt steht in `?kontakt=…` und soll
+        // beim nächsten Start nicht verloren gehen.
+        localStorage.setItem(LETZTE_ROUTE_KEY, location.pathname + location.search)
       } catch {}
     }
-  }, [location.pathname])
+  }, [location.pathname, location.search])
+
+  useEffect(() => {
+    if (!isAndroid) return
+    type MsmRandMitVault = {
+      vaultAngefordertVerbrauchen?: () => boolean
+      vaultAufnahmeUriVerbrauchen?: () => string | null
+    }
+    const msmRand = () => (window as unknown as { MsmRand?: MsmRandMitVault }).MsmRand
+    const oeffneTresor = (event: Event) => {
+      const detailUri = (event as CustomEvent<{ uri?: unknown }>).detail?.uri
+      let uri = typeof detailUri === 'string' && detailUri.trim() ? detailUri.trim() : undefined
+      try {
+        // Aufbewahrte URI und Flag aus MainActivity mit abräumen, damit ein späteres Remount nicht doppelt feuert.
+        const bridge = msmRand()
+        bridge?.vaultAngefordertVerbrauchen?.()
+        const gespeichert = bridge?.vaultAufnahmeUriVerbrauchen?.()
+        if (!uri && typeof gespeichert === 'string' && gespeichert.trim()) {
+          uri = gespeichert.trim()
+        }
+      } catch (err) {
+        still(err, 'NavigationEmpfaenger.vaultAufnahmeUriVerbrauchen')
+      }
+      useTresorOeffnenAnfrage.getState().anfordern({
+        ansicht: 'fotos',
+        aufnahmeUri: uri,
+        vonKamera: true,
+      })
+      navigate('/tresor')
+    }
+    window.addEventListener('msm:open-vault', oeffneTresor)
+    try {
+      const bridge = msmRand()
+      if (bridge?.vaultAngefordertVerbrauchen?.()) {
+        const gespeichert = bridge.vaultAufnahmeUriVerbrauchen?.()
+        const uri = typeof gespeichert === 'string' && gespeichert.trim() ? gespeichert.trim() : undefined
+        useTresorOeffnenAnfrage.getState().anfordern({
+          ansicht: 'fotos',
+          aufnahmeUri: uri,
+          vonKamera: true,
+        })
+        navigate('/tresor')
+      }
+    } catch (err) {
+      still(err, 'NavigationEmpfaenger.vaultAngefordertVerbrauchen')
+    }
+    return () => window.removeEventListener('msm:open-vault', oeffneTresor)
+  }, [navigate])
+
+  useAndroidChatOpen(true, publicSettings.social_enabled && canUseMessenger, navigate)
 
   useEffect(() => {
     const unlisten = listen<string>('mss:navigiere-zu', (event) => {
       if (event.payload) {
         const ziel = event.payload
-        if (ziel.startsWith('/chat') && !publicSettings.social_enabled) return
+        // Die Server-Verwaltung braucht das Panel; offline bleibt sie zu.
+        if (isOffline && istDashboardRoute(ziel.split(/[?#]/)[0])) return
+        if (ziel.startsWith('/chat') && (!publicSettings.social_enabled || !canUseMessenger)) return
         if (ziel.startsWith('/kalender') && !publicSettings.calendar_enabled) return
         if (ziel.startsWith('/notizen') && !publicSettings.notes_enabled) return
+        if (ziel.startsWith('/dokumente') && !publicSettings.docs_enabled) return
         if (ziel.startsWith('/tresor') && !publicSettings.vault_enabled) return
+        if (ziel.startsWith('/teams') && isOffline) return
 
-        if (isOffline) {
-          const offlineRouten = getErlaubteOfflineRouten(publicSettings)
-          // `/einstellungen?tab=audio` zählt wie `/einstellungen`.
-          if (!offlineRouten.includes(ziel.split(/[?#]/)[0])) {
-            navigate(getFallbackOfflineRoute(publicSettings))
-            return
-          }
-        }
+        // Eine ausdrückliche Navigation bleibt eine Navigation, auch offline.
+        // Die Zielseite zeigt ihren eigenen Offline-Zustand; ein Umweg über
+        // den Tresor würde den Kontext verlieren.
         navigate(ziel)
       }
     })
     return () => {
       void unlisten.then((u) => u())
     }
-  }, [navigate, isOffline, publicSettings])
-  return !isOffline && publicSettings.social_enabled && !location.pathname.startsWith('/chat')
+  }, [navigate, publicSettings, canUseMessenger])
+  return !isOffline && publicSettings.social_enabled && canUseMessenger && !location.pathname.startsWith('/chat')
     ? <MessengerHintergrund />
     : null
 }
@@ -685,7 +958,7 @@ function SchliessenDialog() {
         <p className="mt-1 text-xs text-on-surface-variant">{t('mss.schliessen.frage')}</p>
         <div className="mt-4 flex items-center justify-between gap-2">
           <Button variant="ghost" size="sm" onClick={() => setOffen(false)}>
-            {t('mss.schliessen.abbrechen')}
+            {t('common.cancel')}
           </Button>
           <Button variant="destructive" size="sm" onClick={() => void appBeenden()}>
             {t('mss.schliessen.beenden')}
@@ -726,6 +999,47 @@ function SprachwacheHaupt() {
 }
 
 /**
+ * Server-Verwaltung, Hilfe oder der Rückfall.
+ *
+ * Der Router-Pfad ist ein Splat (`/*`): nur dann finden die Seiten aus
+ * `pages/` ihre eigenen Unterrouten wie `/servers/:id` oder
+ * `/docs/self-hosting` im Speicherrouter. Alles, was keine Panel-Seite ist,
+ * landet wie bisher im erreichbaren Bereich.
+ */
+function SeitenWeiche({
+  konfig,
+  offeneUebernahme,
+  onKonfigAenderung,
+  isOffline,
+  fallbackRoute,
+}: {
+  konfig: AppKonfig | null
+  offeneUebernahme: string | null
+  onKonfigAenderung?: () => void
+  isOffline?: boolean
+  fallbackRoute: string
+}) {
+  const location = useLocation()
+  const bereich = istHilfeRoute(location.pathname)
+    ? 'hilfe'
+    : istDashboardRoute(location.pathname)
+      ? 'dashboard'
+      : null
+  if (!bereich) {
+    return <Navigate to={fallbackRoute} replace />
+  }
+  return (
+    <Hauptseite
+      bereich={bereich}
+      konfig={konfig}
+      offeneUebernahme={offeneUebernahme}
+      onKonfigAenderung={onKonfigAenderung}
+      isOffline={isOffline}
+    />
+  )
+}
+
+/**
  * Kopfleiste + Inhalt.
  * Aufgeräumte Topbar mit Profil-Avatar-Dropdown und daumenfreundlicher Bedienung.
  */
@@ -736,7 +1050,7 @@ function Hauptseite({
   onKonfigAenderung,
   isOffline = false,
 }: {
-  bereich: 'ki' | 'chat' | 'profil' | 'kalender' | 'notizen' | 'gedaechtnis' | 'tresor' | 'einstellungen'
+  bereich: 'dashboard' | 'ki' | 'chat' | 'profil' | 'kalender' | 'notizen' | 'dokumente' | 'gedaechtnis' | 'tresor' | 'teams' | 'hilfe' | 'einstellungen'
   konfig: AppKonfig | null
   offeneUebernahme: string | null
   onKonfigAenderung?: () => void
@@ -751,15 +1065,36 @@ function Hauptseite({
   // aendert sich beim Netzwechsel die Zahl der Hooks, React bricht ab und
   // uebrig bleibt nur die Karte "Neu laden".
   const hasPermissionChat = useHasPermission('ai.chat.use')
-  const hasPermissionKalender = useHasPermission('ai.calendar.use')
-  const hasPermissionNotizen = useHasPermission('ai.notes.use')
-  const hasPermissionGedaechtnis = useHasPermission('ai.memory.use')
+  const hasPermissionKalender = useHasPermission('calendar.use')
+  const hasPermissionNotizen = useHasPermission('notes.use')
+  const hasPermissionDokumente = useHasPermission('docs.use')
+  const hasPermissionMessenger = useHasPermission('messenger.use')
+  const hasPermissionSkills = useHasPermission('ai.skills.use')
+  const hasPermissionTeamsCreate = useHasPermission('teams.create')
+  const hasPermissionPanelSettings = useHasPermission('panel.settings.read')
+  const hasPermissionBlueprints = useHasPermission('blueprints.manage')
+  const hasPermissionNodes = useHasPermission('nodes.read')
+  const hasPermissionServersCreate = useHasPermission('servers.create')
+  const hasPermissionHosterRead = useHasPermission('panel.hoster.read')
+  const hasPermissionShopRead = useHasPermission('shop.read')
+  const effectivePermissions = useEffectivePermissions()
+  const hasTeamMembership = Boolean(effectivePermissions?.has_team_membership)
+  const teamInvitationCount = useTeamInvitationStore((s) => s.count)
   const darfChatten = !isOffline && hasPermissionChat
   const darfKalender = publicSettings.calendar_enabled && (isOffline || hasPermissionKalender)
   const darfNotizen = publicSettings.notes_enabled && (isOffline || hasPermissionNotizen)
-  const darfGedaechtnis = !isOffline && hasPermissionGedaechtnis
+  const darfDokumente = publicSettings.docs_enabled && (isOffline || hasPermissionDokumente)
   const darfTresor = publicSettings.vault_enabled
-  const darfMessenger = publicSettings.social_enabled
+  const darfTeams = !isOffline && (hasPermissionSkills || hasPermissionTeamsCreate || hasTeamMembership || teamInvitationCount > 0)
+  const darfMessenger = publicSettings.social_enabled && hasPermissionMessenger
+  const darfHilfe =
+    !isOffline &&
+    (hasPermissionPanelSettings ||
+      hasPermissionBlueprints ||
+      hasPermissionNodes ||
+      hasPermissionServersCreate ||
+      hasPermissionHosterRead ||
+      hasPermissionShopRead)
   const [mobileMenuOffen, setMobileMenuOffen] = useState(false)
   const totalMessengerUnread = useMessengerNotificationStore((s) => s.totalUnreadCount)
 
@@ -768,9 +1103,10 @@ function Hauptseite({
     if (darfTresor) routen.push('/tresor')
     if (darfKalender) routen.push('/kalender')
     if (darfNotizen) routen.push('/notizen')
+    if (darfDokumente) routen.push('/dokumente')
     routen.push('/einstellungen')
     return routen
-  }, [darfTresor, darfKalender, darfNotizen])
+  }, [darfTresor, darfKalender, darfNotizen, darfDokumente])
 
   const fallbackRoute = isOffline
     ? (offlineRouten[0] || '/einstellungen')
@@ -789,22 +1125,29 @@ function Hauptseite({
     if (!darfNotizen && bereich === 'notizen') {
       navigate(fallbackRoute, { replace: true })
     }
-  }, [darfTresor, darfMessenger, darfKalender, darfNotizen, bereich, navigate, fallbackRoute])
-
-  // Offline: Nur aktivierte Offline-Routen erlauben
-  useEffect(() => {
-    if (isOffline && !offlineRouten.includes(location.pathname)) {
+    if (!darfDokumente && bereich === 'dokumente') {
       navigate(fallbackRoute, { replace: true })
     }
-  }, [isOffline, location.pathname, navigate, offlineRouten, fallbackRoute])
+    if (!darfTeams && bereich === 'teams') {
+      navigate(fallbackRoute, { replace: true })
+    }
+    if (!darfHilfe && bereich === 'hilfe') {
+      navigate(fallbackRoute, { replace: true })
+    }
+  }, [darfTresor, darfMessenger, darfKalender, darfNotizen, darfDokumente, darfTeams, darfHilfe, bereich, navigate, fallbackRoute])
 
   // Am Handy fehlt die Reiterleiste; die Kopfzeile nennt deshalb den offenen Bereich.
-  const kopfTitel = bereich === 'ki' ? KI_NAME : t(BEREICH_TITEL[bereich])
+  const kopfTitel = bereich === 'ki'
+    ? KI_NAME
+    : bereich === 'dashboard'
+      ? t(dashboardTitelKey(location.pathname))
+      : t(BEREICH_TITEL[bereich])
+  const dashboardEltern = bereich === 'dashboard' ? dashboardElternroute(location.pathname) : null
   const isAndroid = typeof navigator !== 'undefined' && /android/i.test(navigator.userAgent)
   /* Am Handy beginnt der offene Chat ganz oben: die MSM-Leiste faellt weg,
      der Chat-Kopf traegt den Zurueck-Pfeil. Zurueck fuehrt in die Liste. */
   const chatVollbild = isAndroid && bereich === 'chat' && chatIstOffen(location.search)
-  const { status: presenceStatus, changeStatus: handlePresenceChange } = usePresenceAndActivity(
+  const { status: presenceStatus, effectiveStatus: presenceEffektiv, changeStatus: handlePresenceChange } = usePresenceAndActivity(
     !isOffline && darfMessenger,
     !isOffline && darfMessenger,
   )
@@ -812,7 +1155,7 @@ function Hauptseite({
   const profileItems: ProfileDropdownItem[] = [
     {
       key: 'settings',
-      label: t('mss.app.einstellungen'),
+      label: t('common.settings'),
       icon: <SettingsIcon className="h-4 w-4" />,
       onClick: () => navigate('/einstellungen'),
     },
@@ -904,17 +1247,38 @@ function Hauptseite({
   return (
     <>
       {!chatVollbild && (
-        <header className="msm-topbar flex pt-[env(safe-area-inset-top,0px)] h-[calc(3.5rem+env(safe-area-inset-top,0px))] sm:h-[calc(4rem+env(safe-area-inset-top,0px))] items-center justify-between px-3 sm:px-4 md:px-6">
+        <header className="msm-topbar flex pt-[var(--msm-oben-sicher)] h-[calc(3.5rem+var(--msm-oben-sicher))] sm:h-[calc(4rem+var(--msm-oben-sicher))] items-center justify-between px-3 sm:px-4 md:px-6">
           {/* Linke Seite: Agent-Name & Aktivitätsanzeige */}
           <div className="flex min-w-0 items-center gap-2 sm:gap-3">
-            <div className="min-w-0">
+            {dashboardEltern && (
+              <Kurzinfo text={t('common.back')} seite="anfang">
+                <button
+                  type="button"
+                  onClick={() => navigate(dashboardEltern)}
+                  aria-label={t('common.back')}
+                  className="grid h-8 w-8 shrink-0 place-items-center rounded-lg border border-outline-variant/40 bg-surface-container-low text-on-surface transition-colors hover:bg-surface-container max-sm:min-h-11 max-sm:min-w-11"
+                >
+                  <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+                </button>
+              </Kurzinfo>
+            )}
+            <div className="flex min-w-0 items-center gap-2">
               <h1 className="truncate font-headline text-base sm:text-title-lg font-bold text-on-surface">{kopfTitel}</h1>
+              {((bereich === 'ki' && AI_IS_BETA) || ((bereich === 'chat' || bereich === 'profil') && MESSENGER_IS_BETA) || (bereich === 'dokumente' && DOCS_IS_BETA)) && (
+                <span className="hidden md:inline-flex px-1.5 py-0.5 rounded bg-status-warning/15 text-status-warning border border-status-warning/30 text-label-sm font-bold uppercase tracking-wider shrink-0">
+                  {t(bereich === 'dokumente' ? 'docs.betaBadge' : bereich === 'chat' || bereich === 'profil' ? 'messenger.betaBadge' : 'ai.betaBadge', 'Beta')}
+                </span>
+              )}
             </div>
             {isOffline && (
-              <div className="flex items-center gap-1 rounded-full border border-outline-variant/50 bg-surface-container-high/60 px-2 py-0.5 text-label-sm font-medium text-on-surface-variant">
+              <button
+                type="button"
+                onClick={() => void sitzungNeuVerbinden()}
+                className="flex items-center gap-1 rounded-full border border-outline-variant/50 bg-surface-container-high/60 px-2 py-0.5 text-label-sm font-medium text-on-surface-variant transition-colors hover:bg-surface-container-high hover:text-on-surface"
+              >
                 <WifiOff className="h-3 w-3" aria-hidden="true" />
                 <span>{t('common.offline')}</span>
-              </div>
+              </button>
             )}
             {offeneUebernahme && !isOffline && (
               <div className="flex items-center gap-1 rounded-full border border-status-warning/40 bg-status-warning/10 px-2 py-0.5 text-label-sm font-medium text-status-warning animate-pulse">
@@ -929,6 +1293,14 @@ function Hauptseite({
             className="hidden md:flex items-center rounded-xl border border-outline-variant/30 bg-surface-container-low/60 p-1 backdrop-blur-sm"
             aria-label={t('mss.app.bereiche')}
           >
+            {!isOffline && (
+              <Reiter
+                aktiv={bereich === 'dashboard'}
+                onClick={() => navigate('/')}
+                icon={<LayoutDashboard className="h-4 w-4 shrink-0" />}
+                label={t('nav.dashboard')}
+              />
+            )}
             {!isOffline && (
               <Reiter
                 aktiv={bereich === 'ki'}
@@ -963,14 +1335,14 @@ function Hauptseite({
                 label={t('mss.app.notizen')}
               />
             )}
-            {!isOffline && darfGedaechtnis && (
-              <Reiter
-                aktiv={bereich === 'gedaechtnis'}
-                onClick={() => navigate('/gedaechtnis')}
-                icon={<BrainCircuit className="h-4 w-4 shrink-0" />}
-                label={t('mss.app.gedaechtnis')}
-              />
-            )}
+            {darfDokumente && (
+            <Reiter
+              aktiv={bereich === 'dokumente'}
+              onClick={() => navigate('/dokumente')}
+              icon={<FileText className="h-4 w-4 shrink-0" />}
+              label={t('mss.app.dokumente')}
+            />
+          )}
             {darfTresor && (
               <Reiter
                 aktiv={bereich === 'tresor'}
@@ -979,10 +1351,28 @@ function Hauptseite({
                 label={t('mss.app.tresor')}
               />
             )}
+            {darfTeams && (
+              <Reiter
+                aktiv={bereich === 'teams'}
+                onClick={() => navigate('/teams')}
+                icon={<Users className="h-4 w-4 shrink-0" />}
+                label={t('teams.title', 'Team')}
+                badge={teamInvitationCount}
+                pulse={teamInvitationCount > 0}
+              />
+            )}
+            {darfHilfe && (
+              <Reiter
+                aktiv={bereich === 'hilfe'}
+                onClick={() => navigate('/docs')}
+                icon={<BookOpen className="h-4 w-4 shrink-0" />}
+                label={t('nav.docs')}
+              />
+            )}
           </nav>
 
-          {/* Rechte Seite: UpdateBadge + Glocke + Profil-Avatar mit Dropdown-Menü */}
-          <div className="flex items-center gap-2">
+          {/* Rechte Seite: UpdateBadge + 1-Tap Smartcard (Android) + Glocke + Profil-Avatar + Menü */}
+          <div className="flex items-center gap-1.5 sm:gap-2">
             {updateInfo && (isAndroid || updatePhase === 'bereit') && (
               <UpdateBadge
                 neueVersion={updateInfo.version}
@@ -993,6 +1383,19 @@ function Hauptseite({
               />
             )}
 
+            {isAndroid && darfTresor && (
+              <Kurzinfo text={t('mss.vault.walletModus', 'Smartcard-Wallet')} seite="ende">
+                <button
+                  type="button"
+                  onClick={() => window.dispatchEvent(new Event('msm:open-wallet'))}
+                  className="grid h-9 w-9 place-items-center rounded-xl border border-primary/30 bg-primary/10 text-primary hover:bg-primary/20 transition-all active:scale-95"
+                  aria-label={t('mss.vault.walletModus', 'Smartcard-Wallet')}
+                >
+                  <QrCode className="h-4 w-4" aria-hidden="true" />
+                </button>
+              </Kurzinfo>
+            )}
+
             <BenachrichtigungsGlocke placement="bottom" align="right" />
 
             {/* Profil-Avatar Dropdown */}
@@ -1000,15 +1403,16 @@ function Hauptseite({
               user={user}
               items={profileItems}
               placement="bottom-right"
-              status={!isOffline ? presenceStatus : undefined}
-              onStatusChange={!isOffline ? handlePresenceChange : undefined}
+              status={!isOffline && darfMessenger ? presenceStatus : undefined}
+              onStatusChange={!isOffline && darfMessenger ? handlePresenceChange : undefined}
+              effectiveStatus={!isOffline && darfMessenger ? presenceEffektiv : undefined}
             />
 
             {/* Mobile Menü-Knopf */}
             <button
               type="button"
               onClick={() => setMobileMenuOffen(!mobileMenuOffen)}
-              className="p-2 rounded-xl border border-outline-variant/40 bg-surface-container-low text-on-surface hover:bg-surface-container md:hidden transition-colors"
+              className="flex h-10 w-10 sm:h-9 sm:w-9 shrink-0 items-center justify-center rounded-full bg-surface-container-high/85 hover:bg-surface-container-high text-on-surface hover:text-primary border border-outline-variant/30 backdrop-blur-md shadow-sm transition-all active:scale-95 md:hidden"
               aria-label={t('mss.app.menueOeffnen')}
               aria-expanded={mobileMenuOffen}
             >
@@ -1022,8 +1426,8 @@ function Hauptseite({
       {mobileMenuOffen && (
         <div className="fixed inset-0 z-50 flex flex-col justify-end bg-background/80 backdrop-blur-sm md:hidden animate-fade-in">
           <div className="fixed inset-0" onClick={() => setMobileMenuOffen(false)} />
-          <div className="relative z-10 w-full max-h-[85vh] overflow-y-auto overscroll-contain rounded-t-2xl border-t border-outline-variant/50 bg-surface-container-low p-4 pb-8 shadow-2xl space-y-3">
-            <div className="flex items-center justify-between pb-3 border-b border-outline-variant/40">
+          <div className="relative z-10 w-full max-h-[85vh] overflow-y-auto overscroll-contain rounded-t-3xl border-t border-outline-variant/40 bg-surface-container-low/95 backdrop-blur-2xl p-4 pb-8 shadow-2xl space-y-3.5">
+            <div className="flex items-center justify-between pb-3 border-b border-outline-variant/30">
               <div className="flex items-center gap-3 min-w-0">
                 <Avatar
                   src={user?.avatar_url}
@@ -1038,123 +1442,210 @@ function Hauptseite({
               <button
                 type="button"
                 onClick={() => setMobileMenuOffen(false)}
-                className="p-1 rounded-lg text-on-surface-variant hover:text-on-surface"
+                className="grid h-9 w-9 place-items-center rounded-full bg-surface-container-high/80 text-on-surface-variant hover:text-on-surface transition-colors"
+                aria-label={t('common.close', 'Schließen')}
               >
-                <X className="h-5 w-5" />
+                <X className="h-4 w-4" />
               </button>
             </div>
 
-            <nav className="flex flex-col gap-1 pt-1" aria-label={t('mss.app.bereiche')}>
-              {!isOffline && (
+            {/* Hauptmodule als übersichtliches 2×3-Kachel-Raster */}
+            <nav aria-label={t('mss.app.bereiche')} className="space-y-3">
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                {!isOffline && (
+                  <button
+                    type="button"
+                    onClick={() => { navigate('/'); setMobileMenuOffen(false); }}
+                    className={`flex flex-col items-start gap-2 rounded-2xl p-3 text-left transition-all active:scale-95 border ${
+                      bereich === 'dashboard'
+                        ? 'bg-primary/15 text-primary border-primary/40 shadow-sm'
+                        : 'bg-surface-container/70 text-on-surface border-outline-variant/25 hover:bg-surface-container-high'
+                    }`}
+                  >
+                    <div className={`grid h-9 w-9 place-items-center rounded-xl ${bereich === 'dashboard' ? 'bg-primary/20 text-primary' : 'bg-surface-container-high text-on-surface-variant'}`}>
+                      <LayoutDashboard className="h-4 w-4" />
+                    </div>
+                    <span className="text-xs font-semibold truncate w-full">{t('nav.dashboard')}</span>
+                  </button>
+                )}
+
+                {!isOffline && (
+                  <button
+                    type="button"
+                    onClick={() => { navigate('/ai'); setMobileMenuOffen(false); }}
+                    className={`flex flex-col items-start gap-2 rounded-2xl p-3 text-left transition-all active:scale-95 border ${
+                      bereich === 'ki'
+                        ? 'bg-primary/15 text-primary border-primary/40 shadow-sm'
+                        : 'bg-surface-container/70 text-on-surface border-outline-variant/25 hover:bg-surface-container-high'
+                    }`}
+                  >
+                    <div className="flex w-full items-center justify-between">
+                      <div className={`grid h-9 w-9 place-items-center rounded-xl ${bereich === 'ki' ? 'bg-primary/20 text-primary' : 'bg-surface-container-high text-on-surface-variant'}`}>
+                        <Bot className="h-4 w-4" />
+                      </div>
+                      {AI_IS_BETA && (
+                        <span className="px-1.5 py-0.5 rounded bg-status-warning/15 text-status-warning border border-status-warning/30 text-label-sm font-bold uppercase tracking-wider">
+                          {t('ai.betaBadge', 'Beta')}
+                        </span>
+                      )}
+                    </div>
+                    <span className="text-xs font-semibold truncate w-full">{t('mss.app.ki', t('nav.ai'))}</span>
+                  </button>
+                )}
+
+                {!isOffline && darfMessenger && (
+                  <button
+                    type="button"
+                    onClick={() => { navigate('/chat'); setMobileMenuOffen(false); }}
+                    className={`flex flex-col items-start gap-2 rounded-2xl p-3 text-left transition-all active:scale-95 border ${
+                      bereich === 'chat'
+                        ? 'bg-primary/15 text-primary border-primary/40 shadow-sm'
+                        : 'bg-surface-container/70 text-on-surface border-outline-variant/25 hover:bg-surface-container-high'
+                    }`}
+                  >
+                    <div className="flex w-full items-center justify-between">
+                      <div className={`grid h-9 w-9 place-items-center rounded-xl ${bereich === 'chat' ? 'bg-primary/20 text-primary' : 'bg-surface-container-high text-on-surface-variant'}`}>
+                        <MessageSquare className="h-4 w-4" />
+                      </div>
+                      {totalMessengerUnread > 0 ? (
+                        <span className="inline-flex items-center justify-center px-1.5 py-0.5 text-label-sm font-bold rounded-full bg-primary text-on-primary">
+                          {totalMessengerUnread > 99 ? '99+' : totalMessengerUnread}
+                        </span>
+                      ) : MESSENGER_IS_BETA ? (
+                        <span className="px-1.5 py-0.5 rounded bg-status-warning/15 text-status-warning border border-status-warning/30 text-label-sm font-bold uppercase tracking-wider">
+                          {t('messenger.betaBadge', 'Beta')}
+                        </span>
+                      ) : null}
+                    </div>
+                    <span className="text-xs font-semibold truncate w-full">{t('mss.app.messenger', t('nav.chat'))}</span>
+                  </button>
+                )}
+
+                {darfKalender && (
+                  <button
+                    type="button"
+                    onClick={() => { navigate('/kalender'); setMobileMenuOffen(false); }}
+                    className={`flex flex-col items-start gap-2 rounded-2xl p-3 text-left transition-all active:scale-95 border ${
+                      bereich === 'kalender'
+                        ? 'bg-primary/15 text-primary border-primary/40 shadow-sm'
+                        : 'bg-surface-container/70 text-on-surface border-outline-variant/25 hover:bg-surface-container-high'
+                    }`}
+                  >
+                    <div className={`grid h-9 w-9 place-items-center rounded-xl ${bereich === 'kalender' ? 'bg-primary/20 text-primary' : 'bg-surface-container-high text-on-surface-variant'}`}>
+                      <CalendarIcon className="h-4 w-4" />
+                    </div>
+                    <span className="text-xs font-semibold truncate w-full">{t('mss.app.kalender')}</span>
+                  </button>
+                )}
+
+                {darfNotizen && (
+                  <button
+                    type="button"
+                    onClick={() => { navigate('/notizen'); setMobileMenuOffen(false); }}
+                    className={`flex flex-col items-start gap-2 rounded-2xl p-3 text-left transition-all active:scale-95 border ${
+                      bereich === 'notizen'
+                        ? 'bg-primary/15 text-primary border-primary/40 shadow-sm'
+                        : 'bg-surface-container/70 text-on-surface border-outline-variant/25 hover:bg-surface-container-high'
+                    }`}
+                  >
+                    <div className={`grid h-9 w-9 place-items-center rounded-xl ${bereich === 'notizen' ? 'bg-primary/20 text-primary' : 'bg-surface-container-high text-on-surface-variant'}`}>
+                      <StickyNote className="h-4 w-4" />
+                    </div>
+                    <span className="text-xs font-semibold truncate w-full">{t('mss.app.notizen')}</span>
+                  </button>
+                )}
+
+                {darfTresor && (
+                  <button
+                    type="button"
+                    onClick={() => { navigate('/tresor'); setMobileMenuOffen(false); }}
+                    className={`flex flex-col items-start gap-2 rounded-2xl p-3 text-left transition-all active:scale-95 border ${
+                      bereich === 'tresor'
+                        ? 'bg-primary/15 text-primary border-primary/40 shadow-sm'
+                        : 'bg-surface-container/70 text-on-surface border-outline-variant/25 hover:bg-surface-container-high'
+                    }`}
+                  >
+                    <div className={`grid h-9 w-9 place-items-center rounded-xl ${bereich === 'tresor' ? 'bg-primary/20 text-primary' : 'bg-surface-container-high text-on-surface-variant'}`}>
+                      <KeyRound className="h-4 w-4" />
+                    </div>
+                    <span className="text-xs font-semibold truncate w-full">{t('mss.app.tresor')}</span>
+                  </button>
+                )}
+              </div>
+
+              {/* Sekundäre Bereiche kompakt in 2 Spalten */}
+              <div className="grid grid-cols-2 gap-1.5 pt-2.5 border-t border-outline-variant/30">
+                {darfDokumente && (
+                  <button
+                    type="button"
+                    onClick={() => { navigate('/dokumente'); setMobileMenuOffen(false); }}
+                    className={`flex items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-medium transition-colors border ${
+                      bereich === 'dokumente'
+                        ? 'bg-primary/15 text-primary border-primary/30'
+                        : 'bg-surface-container/40 text-on-surface border-outline-variant/20 hover:bg-surface-container-high'
+                    }`}
+                  >
+                    <FileText className="h-4 w-4 shrink-0 text-on-surface-variant" />
+                    <span className="truncate">{t('mss.app.dokumente')}</span>
+                    {DOCS_IS_BETA && (
+                      <span className="ml-auto shrink-0 px-1.5 py-0.5 rounded bg-status-warning/15 text-status-warning border border-status-warning/30 text-label-sm font-bold uppercase tracking-wider">
+                        {t('docs.betaBadge', 'Beta')}
+                      </span>
+                    )}
+                  </button>
+                )}
+
+                {!isOffline && darfTeams && (
+                  <button
+                    type="button"
+                    onClick={() => { navigate('/teams'); setMobileMenuOffen(false); }}
+                    className={`flex items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-medium transition-colors border ${
+                      bereich === 'teams'
+                        ? 'bg-primary/15 text-primary border-primary/30'
+                        : 'bg-surface-container/40 text-on-surface border-outline-variant/20 hover:bg-surface-container-high'
+                    }`}
+                  >
+                    <Users className="h-4 w-4 shrink-0 text-on-surface-variant" />
+                    <span className="truncate">{t('teams.title', 'Team')}</span>
+                    {teamInvitationCount > 0 && (
+                      <span className="ml-auto inline-flex items-center justify-center px-1.5 py-0.5 text-label-sm font-bold rounded-full bg-primary text-on-primary">
+                        {teamInvitationCount > 99 ? '99+' : teamInvitationCount}
+                      </span>
+                    )}
+                  </button>
+                )}
+
+                {darfHilfe && (
+                  <button
+                    type="button"
+                    onClick={() => { navigate('/docs'); setMobileMenuOffen(false); }}
+                    className={`flex items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-medium transition-colors border ${
+                      bereich === 'hilfe'
+                        ? 'bg-primary/15 text-primary border-primary/30'
+                        : 'bg-surface-container/40 text-on-surface border-outline-variant/20 hover:bg-surface-container-high'
+                    }`}
+                  >
+                    <BookOpen className="h-4 w-4 shrink-0 text-on-surface-variant" />
+                    <span className="truncate">{t('nav.docs')}</span>
+                  </button>
+                )}
+
                 <button
                   type="button"
-                  onClick={() => { navigate('/ai'); setMobileMenuOffen(false); }}
-                  className={`flex w-full items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium transition-colors ${
-                    bereich === 'ki'
-                      ? 'bg-primary/15 text-primary border border-primary/30'
-                      : 'text-on-surface hover:bg-surface-container-high'
+                  onClick={() => { navigate('/einstellungen'); setMobileMenuOffen(false); }}
+                  className={`flex items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-medium transition-colors border ${
+                    bereich === 'einstellungen'
+                      ? 'bg-primary/15 text-primary border-primary/30'
+                      : 'bg-surface-container/40 text-on-surface border-outline-variant/20 hover:bg-surface-container-high'
                   }`}
                 >
-                  <Bot className="h-4 w-4" />
-                  <span>{t('mss.app.ki', t('nav.ai'))}</span>
+                  <SettingsIcon className="h-4 w-4 shrink-0 text-on-surface-variant" />
+                  <span className="truncate">{t('common.settings')}</span>
                 </button>
-              )}
-
-              {!isOffline && darfMessenger && (
-                <button
-                  type="button"
-                  onClick={() => { navigate('/chat'); setMobileMenuOffen(false); }}
-                  className={`flex w-full items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium transition-colors ${
-                    bereich === 'chat'
-                      ? 'bg-primary/15 text-primary border border-primary/30'
-                      : 'text-on-surface hover:bg-surface-container-high'
-                  }`}
-                >
-                  <MessageSquare className="h-4 w-4" />
-                  <span>{t('mss.app.messenger', t('nav.chat'))}</span>
-                  {totalMessengerUnread > 0 && (
-                    <span className="ml-auto inline-flex items-center justify-center px-1.5 py-0.5 text-label-sm font-bold rounded-full bg-primary text-on-primary">
-                      {totalMessengerUnread > 99 ? '99+' : totalMessengerUnread}
-                    </span>
-                  )}
-                </button>
-              )}
-
-              {darfKalender && (
-                <button
-                  type="button"
-                  onClick={() => { navigate('/kalender'); setMobileMenuOffen(false); }}
-                  className={`flex w-full items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium transition-colors ${
-                    bereich === 'kalender'
-                      ? 'bg-primary/15 text-primary border border-primary/30'
-                      : 'text-on-surface hover:bg-surface-container-high'
-                  }`}
-                >
-                  <CalendarIcon className="h-4 w-4" />
-                  <span>{t('mss.app.kalender')}</span>
-                </button>
-              )}
-
-              {darfNotizen && (
-                <button
-                  type="button"
-                  onClick={() => { navigate('/notizen'); setMobileMenuOffen(false); }}
-                  className={`flex w-full items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium transition-colors ${
-                    bereich === 'notizen'
-                      ? 'bg-primary/15 text-primary border border-primary/30'
-                      : 'text-on-surface hover:bg-surface-container-high'
-                  }`}
-                >
-                  <StickyNote className="h-4 w-4" />
-                  <span>{t('mss.app.notizen')}</span>
-                </button>
-              )}
-
-              {!isOffline && darfGedaechtnis && (
-                <button
-                  type="button"
-                  onClick={() => { navigate('/gedaechtnis'); setMobileMenuOffen(false); }}
-                  className={`flex w-full items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium transition-colors ${
-                    bereich === 'gedaechtnis'
-                      ? 'bg-primary/15 text-primary border border-primary/30'
-                      : 'text-on-surface hover:bg-surface-container-high'
-                  }`}
-                >
-                  <BrainCircuit className="h-4 w-4" />
-                  <span>{t('mss.app.gedaechtnis')}</span>
-                </button>
-              )}
-
-              {darfTresor && (
-                <button
-                  type="button"
-                  onClick={() => { navigate('/tresor'); setMobileMenuOffen(false); }}
-                  className={`flex w-full items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium transition-colors ${
-                    bereich === 'tresor'
-                      ? 'bg-primary/15 text-primary border border-primary/30'
-                      : 'text-on-surface hover:bg-surface-container-high'
-                  }`}
-                >
-                  <KeyRound className="h-4 w-4" />
-                  <span>{t('mss.app.tresor')}</span>
-                </button>
-              )}
-
-              <button
-                type="button"
-                onClick={() => { navigate('/einstellungen'); setMobileMenuOffen(false); }}
-                className={`flex w-full items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium transition-colors ${
-                  bereich === 'einstellungen'
-                    ? 'bg-primary/15 text-primary border border-primary/30'
-                    : 'text-on-surface hover:bg-surface-container-high'
-                }`}
-              >
-                <SettingsIcon className="h-4 w-4" />
-                <span>{t('mss.app.einstellungen')}</span>
-              </button>
+              </div>
             </nav>
 
-            <div className="pt-2 border-t border-outline-variant/40 space-y-1">
+            <div className="flex items-center justify-between gap-2 pt-2.5 border-t border-outline-variant/30">
               <button
                 type="button"
                 onClick={() => {
@@ -1164,52 +1655,51 @@ function Hauptseite({
                     : 'https://github.com/mauntingstudios/maunting-service-manager/releases/latest/download/MauntingPontis-Setup.exe'
                   void oeffneBrowser(downloadUrl)
                 }}
-                className="flex w-full items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium text-on-surface hover:bg-surface-container-high transition-colors"
+                className="flex items-center gap-2 rounded-xl px-3 py-2 text-xs font-medium text-on-surface-variant hover:text-on-surface hover:bg-surface-container-high transition-colors truncate"
               >
-                <Globe className="h-4 w-4 text-primary" />
-                <span>{isAndroid ? t('mss.app.browserLadenAndroid') : t('mss.app.browserInstallieren')}</span>
+                <Globe className="h-3.5 w-3.5 text-primary shrink-0" />
+                <span className="truncate">{isAndroid ? t('mss.app.browserLadenAndroid') : t('mss.app.browserInstallieren')}</span>
               </button>
               <button
                 type="button"
                 onClick={() => { setMobileMenuOffen(false); void abmelden(); }}
-                className="flex w-full items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium text-status-destructive hover:bg-status-destructive/10 transition-colors"
+                className="flex shrink-0 items-center gap-2 rounded-xl px-3 py-2 text-xs font-medium text-status-destructive hover:bg-status-destructive/10 transition-colors"
               >
-                <LogOut className="h-4 w-4" />
+                <LogOut className="h-3.5 w-3.5" />
                 <span>{t('mss.app.abmelden')}</span>
               </button>
             </div>
           </div>
         </div>
       )}
-      <main className={`relative flex flex-1 min-h-0 flex-col overflow-hidden ${bereich === 'ki' || bereich === 'tresor' || bereich === 'chat' ? 'p-0 bg-surface' : 'p-margin-mobile md:p-margin-desktop'}`}>
+      {/* Hauptinhalt — Dashboard, KI, Tresor, Chat, Dokumente, Kalender, Notizen und Teams füllen den Raum vollflächig (p-0).
+          Jede Seite bindet ihren atmosphärischen Hintergrund nahtlos bis zum oberen Rand ein. */}
+      <main className={`relative flex flex-1 min-h-0 flex-col overflow-hidden ${bereich === 'ki' || bereich === 'chat' || bereich === 'dokumente' || bereich === 'tresor' || bereich === 'teams' || bereich === 'kalender' || bereich === 'notizen' || bereich === 'dashboard' ? 'p-0' : 'p-margin-mobile md:p-margin-desktop'}`}>
         <div className="relative z-10 flex h-full w-full flex-1 min-h-0 flex-col overflow-hidden">
-          {bereich === 'ki' ? (
-            darfChatten ? (
-              <div className="flex h-full w-full flex-1 min-h-0 flex-col overflow-hidden bg-surface">
-                {konfig && !isAndroid && !konfig.computer_use_aktiv && (
-                  <div className="m-2 sm:m-3 mb-0 shrink-0 flex items-center justify-between rounded-lg border border-outline-variant/40 bg-surface-container-low/60 p-3 text-xs">
-                    <div className="flex items-center gap-2 text-on-surface-variant">
-                      <ShieldAlert className="h-4 w-4 shrink-0 text-status-warning" aria-hidden="true" />
-                      <span>{t('mss.einstellungen.banner.computerUseHinweis')}</span>
-                    </div>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => navigate('/einstellungen?tab=desktop')}
-                    >
-                      {t('mss.einstellungen.banner.computerUseLink')}
-                    </Button>
-                  </div>
-                )}
+          {bereich === 'dashboard' ? (
+            <DashboardBereich />
+          ) : bereich === 'ki' ? (
+            isOffline ? (
+              <div className="msm-card mx-auto mt-16 max-w-md p-6 text-center" role="status">
+                <WifiOff className="mx-auto mb-3 h-8 w-8 text-on-surface-variant" aria-hidden="true" />
+                <p className="text-sm text-on-surface-variant">{t('common.offline')}</p>
+              </div>
+            ) : darfChatten ? (
+              <div className="flex h-full w-full flex-1 min-h-0 flex-col overflow-hidden">
                 <div className="flex-1 min-h-0 overflow-hidden">
-                  <Ai />
+                  <Ai
+                    appFaehigkeiten={{
+                      computer_use: konfig ? konfig.computer_use_aktiv : null,
+                      artifact_install: konfig ? konfig.artifact_install_aktiv : null,
+                    }}
+                  />
                 </div>
               </div>
             ) : (
               <KeinChatrecht />
             )
           ) : bereich === 'chat' ? (
-            <div className="flex h-full w-full flex-1 min-h-0 flex-col overflow-hidden bg-surface">
+            <div className="flex h-full w-full flex-1 min-h-0 flex-col overflow-hidden">
               <Messenger />
             </div>
           ) : bereich === 'profil' ? (
@@ -1217,23 +1707,33 @@ function Hauptseite({
               <Benutzerprofil />
             </div>
           ) : bereich === 'kalender' ? (
-            <div className="mx-auto w-full max-w-6xl flex-1 min-h-0 overflow-y-auto pb-8">
+            <div className="flex h-full w-full flex-1 min-h-0 flex-col overflow-hidden">
               <Calendar />
             </div>
           ) : bereich === 'notizen' ? (
-            <div className="mx-auto w-full max-w-6xl flex-1 min-h-0 overflow-y-auto pb-8">
+            <div className="flex h-full w-full flex-1 min-h-0 flex-col overflow-hidden">
               <Notes />
             </div>
+          ) : bereich === 'dokumente' ? (
+            <div className="flex h-full w-full flex-1 min-h-0 flex-col overflow-hidden">
+              <DocsEmbedded />
+            </div>
           ) : bereich === 'gedaechtnis' ? (
-            <div className="mx-auto w-full max-w-3xl flex-1 min-h-0 overflow-y-auto pb-8">
-              <AiMemoryManager />
+            <div className="mx-auto w-full max-w-6xl flex-1 min-h-0 overflow-y-auto px-4 py-5 pb-8 sm:px-6 lg:px-8">
+              <AiTab />
             </div>
           ) : bereich === 'tresor' ? (
             <div className="flex h-full w-full flex-1 min-h-0 flex-col overflow-hidden">
               <VaultView />
             </div>
+          ) : bereich === 'teams' ? (
+            <div className="flex h-full w-full flex-1 min-h-0 flex-col overflow-hidden">
+              <Teams />
+            </div>
+          ) : bereich === 'hilfe' ? (
+            <HilfeBereich />
           ) : (
-            <div className="mx-auto w-full max-w-3xl flex-1 min-h-0 overflow-y-auto pb-8">
+            <div className="mx-auto w-full max-w-[1440px] flex-1 min-h-0 overflow-y-auto px-4 py-5 pb-8 sm:px-6 lg:px-8">
               <Einstellungen onKonfigAenderung={onKonfigAenderung} offline={isOffline} />
             </div>
           )}
@@ -1248,9 +1748,12 @@ const BEREICH_TITEL = {
   profil: 'mss.app.messenger',
   kalender: 'mss.app.kalender',
   notizen: 'mss.app.notizen',
+  dokumente: 'mss.app.dokumente',
   gedaechtnis: 'mss.app.gedaechtnis',
   tresor: 'mss.app.tresor',
-  einstellungen: 'mss.app.einstellungen',
+  teams: 'teams.title',
+  hilfe: 'nav.docs',
+  einstellungen: 'common.settings',
 } as const
 
 /** Segmented Reiter mit ruhiger Optik: Aktiver Tab hebt sich soft ab, Inaktive bleiben dezent */
@@ -1277,6 +1780,7 @@ function Reiter({
         onClick={onClick}
         aria-pressed={aktiv}
         aria-label={label}
+        data-mss-reiter={aktiv ? 'aktiv' : 'inaktiv'}
         className={`group relative flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-all ${
           aktiv
             ? 'bg-surface-container-high text-primary shadow-sm font-semibold'

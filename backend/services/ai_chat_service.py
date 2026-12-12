@@ -21,6 +21,7 @@ an der Guardian-Unterhaltung.
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import logging
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException
@@ -31,14 +32,24 @@ from models import AiConversation, AiMessage, AiUsageEvent, User
 from models.ai_conversation import ARTEN, EINZELFENSTER
 from services.ai_usage_service import complete_ai_usage
 
+logger = logging.getLogger(__name__)
 
 DEFAULT_TITLE = "Singra"
+GENERIC_TITLES = frozenset({
+    DEFAULT_TITLE,
+    "Neue Unterhaltung",
+    "Keine Unterhaltung",
+    "Unterhaltung",
+    "Projekt-Chat",
+})
 
 #: Der Titel je Art. Die Spalte gab es laengst und niemand las sie; jetzt traegt
 #: sie das, was die Oberflaeche ueber ein Fenster schreibt.
 TITEL = {
     "primary": DEFAULT_TITLE,
     "guardian": "Guardian-Reparaturen",
+    # Absichtlich generisch: kein Dokumenttitel im Klartext in dieser Tabelle.
+    "docs": "Dokument",
 }
 
 
@@ -94,7 +105,7 @@ def get_or_create_conversation(
     Wiedereinstieg wuerfe ``MultipleResultsFound``. Wer ein Worker-Fenster
     braucht, ruft `worker_unterhaltung_anlegen`.
     """
-    if kind not in EINZELFENSTER:
+    if kind not in EINZELFENSTER and kind != "primary":
         if kind in ARTEN:
             raise ValueError(
                 f"Unterhaltungsart {kind!r} ist kein Einzelfenster — "
@@ -102,11 +113,12 @@ def get_or_create_conversation(
             )
         raise ValueError(f"Unbekannte Unterhaltungsart: {kind!r}")
 
-    existing = (
-        db.query(AiConversation)
-        .filter(AiConversation.user_id == user.id, AiConversation.kind == kind)
-        .first()
+    query = db.query(AiConversation).filter(
+        AiConversation.user_id == user.id, AiConversation.kind == kind
     )
+    if kind == "primary":
+        query = query.order_by(AiConversation.updated_at.desc())
+    existing = query.first()
     if existing is not None:
         return existing
 
@@ -125,12 +137,306 @@ def get_or_create_conversation(
         conversation = (
             db.query(AiConversation)
             .filter(AiConversation.user_id == user.id, AiConversation.kind == kind)
+            .order_by(AiConversation.updated_at.desc())
+            .first()
+        )
+        if conversation is None:
+            raise
+    return conversation
+
+
+def create_user_conversation(
+    db: Session,
+    user: User,
+    *,
+    title: str | None = None,
+    project_id: str | None = None,
+) -> AiConversation:
+    """Legt eine neue Chat-Unterhaltung (Multi-Chat) fuer den Benutzer an."""
+    from services.ai_redaction import redact_sensitive_text
+
+    clean_title = redact_sensitive_text(title or DEFAULT_TITLE).strip()[:160] or DEFAULT_TITLE
+    conversation = AiConversation(
+        id=str(uuid4()),
+        user_id=user.id,
+        server_id=None,
+        project_id=project_id,
+        kind="primary",
+        title=clean_title,
+        pinned=False,
+    )
+    db.add(conversation)
+    db.flush()
+    return conversation
+
+
+def clean_heuristic_title(prompt: str) -> str:
+    """Erzeugt aus dem ersten Prompt einen sauberen, lesbaren Kurztitel (max. 45 Zeichen)."""
+    if not prompt:
+        return "Unterhaltung"
+    import re
+    from services.ai_redaction import redact_sensitive_text
+
+    # Sensible Daten schwaerzen und erste relevante Zeile nehmen
+    erste_zeile = redact_sensitive_text(prompt).strip().splitlines()[0].strip()
+    # Code-Bloecke, Sonderzeichen, fuehrende Markdown-Hashes entfernen
+    erste_zeile = re.sub(r"^#+\s*", "", erste_zeile)
+    erste_zeile = re.sub(r"[`*_{}[\]()]+", "", erste_zeile)
+
+    # Typische Anweisungsfloskeln am Anfang mehrstufig entfernen:
+    prefixes = [
+        r"^(kannst\s+du|koenntest\s+du|könntest\s+du|wuerdest\s+du|würdest\s+du)\s+(mir\s+)?(bitte\s+)?",
+        r"^(bitte\s+)?(erstelle|baue|programmiere|schreibe|hilf\s+mir\s+bei|mach(e)?|zeige|implementiere|generiere)\s+(mir\s+)?(bitte\s+)?",
+        r"^(ein[e|en|er|em]?|das|den|die|der)\s+",
+        r"^(can\s+you|could\s+you|please)\s+(help\s+me\s+)?",
+        r"^(create|build|write|make|implement|generate)\s+(a|an|the)?\s+",
+    ]
+    for _ in range(3):
+        for p in prefixes:
+            erste_zeile = re.sub(p, "", erste_zeile, flags=re.IGNORECASE).strip()
+
+    erste_zeile = erste_zeile.rstrip("?.!:")
+
+    if not erste_zeile:
+        erste_zeile = "Unterhaltung"
+    else:
+        erste_zeile = erste_zeile[0].upper() + erste_zeile[1:]
+
+    return erste_zeile[:45].strip()
+
+
+async def generate_conversation_title_llm(
+    conversation_id: str,
+    first_prompt: str,
+    provider_id: int,
+    model: str | None = None,
+    user_id: int | None = None,
+) -> None:
+    """Erzeugt im Hintergrund ueber das gewaehlte KI-Modell einen praegnanten 3-5 Woerter Titel."""
+    import httpx
+    from database import SessionLocal
+    from models.ai_provider import AiProvider
+    from models.ai_conversation import AiConversation
+    from services import ai_custom_ssrf, ai_provider_registry, ai_provider_service
+    from services.ai_provider_service import resolve_api_key
+    from services.ai_redaction import redact_sensitive_text
+
+    db = SessionLocal()
+    client: httpx.AsyncClient | None = None
+    try:
+        conv = db.get(AiConversation, conversation_id)
+        provider = db.get(AiProvider, provider_id)
+        if conv is None or provider is None or not provider.enabled:
+            return
+        uid = user_id or conv.user_id
+        if uid is None or not ai_provider_service.spricht(provider, ai_provider_registry.CHAT):
+            return
+        if (provider.provider_kind or "").lower() == "anthropic":
+            return
+
+        api_key = resolve_api_key(db, provider, uid)
+        base_url = ai_provider_service.base_url(provider).rstrip("/")
+        chosen_model = model or provider.default_model or "gpt-4o-mini"
+        safe_prompt = redact_sensitive_text(first_prompt)[:500]
+
+        headers = {"Content-Type": "application/json"}
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+
+        messages = [
+            {
+                "role": "system",
+                "content": (
+                    "Du bist ein praeziser Titelgenerator. Fasse das Thema der folgenden Nutzeranfrage "
+                    "in genau 3 bis 5 praegnanten deutschen Woertern zusammen. "
+                    "Antworte AUSSCHLIESSLICH mit dem Titel. Keine Anfuehrungszeichen, keine Satzzeichen am Ende."
+                ),
+            },
+            {
+                "role": "user",
+                "content": safe_prompt,
+            },
+        ]
+        payload = {
+            "model": chosen_model,
+            "messages": messages,
+            "max_tokens": 25,
+            "temperature": 0.3,
+        }
+
+        if (provider.provider_kind or "").lower() == "custom":
+            client, _ = await ai_custom_ssrf.pinned_http_client_async(None, base_url)
+        else:
+            client = httpx.AsyncClient(timeout=10.0, follow_redirects=False)
+
+        resp = await client.post(f"{base_url}/chat/completions", headers=headers, json=payload)
+        if resp.status_code == 200:
+            data = resp.json()
+            raw_title = data.get("choices", [{}])[0].get("message", {}).get("content", "").strip()
+            raw_title = redact_sensitive_text(raw_title).strip('"\'`').rstrip(".!?:")
+            if raw_title and len(raw_title) >= 3:
+                conv.title = raw_title[:80]
+                db.commit()
+    except Exception as exc:
+        logger.debug("Hintergrund-Titelgenerierung fehlgeschlagen: %s", type(exc).__name__)
+    finally:
+        if client is not None:
+            await client.aclose()
+        db.close()
+
+
+def list_user_conversations(
+    db: Session,
+    user: User,
+    *,
+    project_id: str | None = None,
+    limit: int = 100,
+) -> list[AiConversation]:
+    """Listet alle Chat-Unterhaltungen des Benutzers, sortiert nach Pin und Aktivitaet."""
+    from datetime import datetime, timezone, timedelta
+    from models.dis_text import vorab_entschluesselt
+    from models import AiMessage
+
+    # Leere Unterhaltungen (0 Nachrichten), die nicht angeheftet sind und älter als 15 Minuten sind,
+    # werden bereinigt, damit keine verwaisten Altlasten liegenbleiben.
+    # Kürzlich erstellte Unterhaltungen (< 15 Min) bleiben sichtbar, damit neu gestartete Chats sofort erscheinen.
+    cutoff = datetime.now(timezone.utc) - timedelta(minutes=15)
+
+    conv_with_msgs = (
+        db.query(AiMessage.conversation_id)
+        .join(AiConversation, AiMessage.conversation_id == AiConversation.id)
+        .filter(AiConversation.user_id == user.id, AiConversation.kind == "primary")
+        .distinct()
+    )
+    msg_conv_ids = [row[0] for row in conv_with_msgs.all() if row[0]]
+    try:
+        cleanup_query = db.query(AiConversation).filter(
+            AiConversation.user_id == user.id,
+            AiConversation.kind == "primary",
+            AiConversation.pinned.is_(False),
+            AiConversation.created_at < cutoff,
+        )
+        if msg_conv_ids:
+            cleanup_query = cleanup_query.filter(~AiConversation.id.in_(msg_conv_ids))
+        cleanup_query.delete(synchronize_session=False)
+        db.commit()
+    except Exception:
+        db.rollback()
+
+    query = db.query(AiConversation).filter(
+        AiConversation.user_id == user.id,
+        AiConversation.kind == "primary",
+    )
+    if msg_conv_ids:
+        query = query.filter(
+            (AiConversation.pinned == True)
+            | (AiConversation.id.in_(msg_conv_ids))
+            | (AiConversation.created_at >= cutoff)
+        )
+    else:
+        query = query.filter(
+            (AiConversation.pinned == True)
+            | (AiConversation.created_at >= cutoff)
+        )
+    if project_id is not None:
+        query = query.filter(AiConversation.project_id == project_id)
+    query = query.order_by(
+        AiConversation.pinned.desc(),
+        AiConversation.updated_at.desc(),
+    ).limit(max(1, min(limit, 250)))
+    with vorab_entschluesselt(db, query, AiConversation.title):
+        results = query.all()
+    for c in results:
+        if not getattr(c, "title", None) or not str(c.title).strip():
+            c.title = "Hauptchat"
+    return results
+
+
+def update_user_conversation(
+    db: Session,
+    conversation: AiConversation,
+    *,
+    title: str | None = None,
+    pinned: bool | None = None,
+    project_id: str | None = None,
+    clear_project: bool = False,
+) -> AiConversation:
+    """Aktualisiert Titel, Pin-Status oder Projekt-Zuordnung einer Unterhaltung."""
+    from services.ai_redaction import redact_sensitive_text
+
+    if title is not None:
+        clean_title = redact_sensitive_text(title).strip()[:160]
+        if clean_title:
+            conversation.title = clean_title
+    if pinned is not None:
+        conversation.pinned = bool(pinned)
+    if clear_project:
+        conversation.project_id = None
+    elif project_id is not None:
+        conversation.project_id = project_id
+    conversation.updated_at = datetime.now(timezone.utc)
+    db.flush()
+    return conversation
+
+
+def delete_user_conversation(db: Session, conversation: AiConversation) -> None:
+    """Loescht eine einzelne Unterhaltung samt Verlauf und offenen Laeufen."""
+    from services import ai_run_service
+
+    ai_run_service.vorgaenger_abloesen(db, conversation_id=conversation.id)
+    clear_history(db, conversation, user_weit=False, worker_weit=False)
+    db.delete(conversation)
+    db.flush()
+
+
+def get_or_create_docs_conversation(
+    db: Session, user: User, document_id: int
+) -> AiConversation:
+    """Ein Fenster je (Benutzer, Dokument). Der Titel bleibt generisch."""
+    existing = (
+        db.query(AiConversation)
+        .filter(
+            AiConversation.user_id == user.id,
+            AiConversation.kind == "docs",
+            AiConversation.document_id == document_id,
+        )
+        .first()
+    )
+    if existing is not None:
+        return existing
+    conversation = AiConversation(
+        id=str(uuid4()),
+        user_id=user.id,
+        server_id=None,
+        document_id=document_id,
+        kind="docs",
+        title=TITEL["docs"],
+    )
+    try:
+        with db.begin_nested():
+            db.add(conversation)
+            db.flush()
+    except IntegrityError:
+        conversation = (
+            db.query(AiConversation)
+            .filter(
+                AiConversation.user_id == user.id,
+                AiConversation.kind == "docs",
+                AiConversation.document_id == document_id,
+            )
             .one()
         )
     return conversation
 
 
-def worker_unterhaltung_anlegen(db: Session, user: User, titel: str) -> AiConversation:
+def worker_unterhaltung_anlegen(
+    db: Session,
+    user: User,
+    titel: str,
+    *,
+    project_id: str | None = None,
+    parent_conversation_id: str | None = None,
+) -> AiConversation:
     """Legt das Fenster eines neuen Worker-Auftrags an — immer eine neue Zeile.
 
     Bewusst kein get-or-create: mehrere gleichzeitige Auftraege sind der Zweck
@@ -149,6 +455,10 @@ def worker_unterhaltung_anlegen(db: Session, user: User, titel: str) -> AiConver
         user_id=user.id,
         server_id=None,
         kind="worker",
+        # Der Auftrag arbeitet im selben Projekt wie der Lauf, der ihn
+        # gestellt hat — sonst fehlten ihm Dateibaum, AGENTS.md und Git-Stand.
+        project_id=project_id,
+        parent_conversation_id=parent_conversation_id,
         title=redact_sensitive_text(titel or "Auftrag").strip()[:160] or "Auftrag",
     )
     db.add(fenster)
@@ -168,7 +478,13 @@ def get_or_create_primary_conversation(db: Session, user: User) -> AiConversatio
     return get_or_create_conversation(db, user, "primary")
 
 
-def clear_history(db: Session, conversation: AiConversation) -> int:
+def clear_history(
+    db: Session,
+    conversation: AiConversation,
+    *,
+    user_weit: bool = True,
+    worker_weit: bool = True,
+) -> int:
     """Loescht den Verlauf, behaelt aber die Unterhaltung selbst.
 
     Die Unterhaltung bleibt, weil sie die Identitaet des Chats ist.
@@ -185,26 +501,32 @@ def clear_history(db: Session, conversation: AiConversation) -> int:
         AiConversation,
         AiMeldung,
         AiToolResult,
+        DocPendingEdit,
     )
     from services import ai_run_service
 
-    worker_conv_ids = [
-        row[0]
-        for row in db.query(AiConversation.id)
-        .filter(
-            AiConversation.user_id == conversation.user_id,
-            AiConversation.kind == "worker",
-        )
-        .all()
-    ]
+    worker_conv_ids = (
+        [
+            row[0]
+            for row in db.query(AiConversation.id)
+            .filter(
+                AiConversation.user_id == conversation.user_id,
+                AiConversation.kind == "worker",
+            )
+            .all()
+        ]
+        if worker_weit
+        else []
+    )
     alle_conv_ids = [conversation.id, *worker_conv_ids]
 
     for cid in alle_conv_ids:
         ai_run_service.vorgaenger_abloesen(db, conversation_id=cid)
 
-    db.query(AiMeldung).filter(AiMeldung.user_id == conversation.user_id).delete(
-        synchronize_session=False
-    )
+    if user_weit:
+        db.query(AiMeldung).filter(AiMeldung.user_id == conversation.user_id).delete(
+            synchronize_session=False
+        )
 
     removed = (
         db.query(AiMessage)
@@ -217,10 +539,15 @@ def clear_history(db: Session, conversation: AiConversation) -> int:
     db.query(AiAttachment).filter(
         AiAttachment.conversation_id.in_(alle_conv_ids)
     ).delete(synchronize_session=False)
-    db.query(AiActionProposal).filter(
-        (AiActionProposal.conversation_id.in_(alle_conv_ids))
-        | (AiActionProposal.user_id == conversation.user_id)
+    # Ein geloeschter Verlauf darf keine Geistervorschlaege im Editor
+    # zuruecklassen; der Vorschlag gehoert zu genau diesem Gespraech.
+    db.query(DocPendingEdit).filter(
+        DocPendingEdit.conversation_id.in_(alle_conv_ids)
     ).delete(synchronize_session=False)
+    vorschlaege = AiActionProposal.conversation_id.in_(alle_conv_ids)
+    if user_weit:
+        vorschlaege = vorschlaege | (AiActionProposal.user_id == conversation.user_id)
+    db.query(AiActionProposal).filter(vorschlaege).delete(synchronize_session=False)
 
     if worker_conv_ids:
         db.query(AiConversation).filter(
@@ -279,7 +606,15 @@ def truncate_from(db: Session, conversation: AiConversation, message: AiMessage)
             AiMessage.created_at >= cutoff,
         ).all()
     ]
-    ai_attachment_service.drop_for_messages(db, betroffene)
+    # Die bearbeitete Nachricht selbst wird geloescht, ihr Anhang aber nicht:
+    # er ist der Grund, warum der Benutzer die Frage nur umformuliert. Er wird
+    # entbunden und bindet sich beim naechsten Senden an die neue Fassung.
+    # Anhaenge **spaeterer** Nachrichten gehoeren zu einer Praemisse, die es
+    # nicht mehr gibt, und fallen mit ihr.
+    ai_attachment_service.unbind_for_message(db, message.id)
+    ai_attachment_service.drop_for_messages(
+        db, [kennung for kennung in betroffene if kennung != message.id]
+    )
     removed = (
         db.query(AiMessage)
         .filter(

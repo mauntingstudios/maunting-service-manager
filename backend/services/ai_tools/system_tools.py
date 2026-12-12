@@ -9,16 +9,16 @@ from models import User
 from services import permission_service
 from services.ai_action_errors import AiActionValidationError
 from services.ai_redaction import redact_sensitive_text
-from services.ai_tool_registry import (
-    GLOBAL_READ_TOOLS,
-    READ_TOOLS,
-    WERKZEUGE,
-    angebotsrechte,
-)
+from services.ai_tool_spec import spaet, spaet_vorschlag, werkzeug
 from services.ai_tools.base import (
     _function,
     _resolve_server,
+    _RATIONALE_SCHEMA,
+    _RATIONALE_REQUIRED,
     MAX_QUESTION_OPTIONS,
+    MAX_QUESTION_ITEMS,
+    MAX_BLOCK_OPTIONS,
+    MAX_QUESTION_ID_CHARS,
     MAX_QUESTION_CHARS,
     MAX_OPTION_CHARS,
     MAX_OPTION_HINT_CHARS,
@@ -233,6 +233,41 @@ def _desktop_tool_definitions() -> list[dict]:
         ),
     ]
 
+def _parse_options(raw: object, *, max_count: int) -> list[dict]:
+    """Prueft eine Optionsliste fuer Einzel- oder Block-Rueckfragen."""
+    if not isinstance(raw, list) or not 2 <= len(raw) <= max_count:
+        raise AiActionValidationError(
+            f"Eine Rueckfrage braucht zwei bis {max_count} Vorschlaege"
+        )
+
+    options: list[dict] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            raise AiActionValidationError("Vorschlag ist ungueltig")
+        if set(item) - {"label", "hint"}:
+            raise AiActionValidationError("Vorschlag hat ungueltige Felder")
+        label = item.get("label")
+        if not isinstance(label, str) or not label.strip():
+            raise AiActionValidationError("Vorschlag ohne Beschriftung")
+        clean_label = redact_sensitive_text(label.strip())[:MAX_OPTION_CHARS]
+        if not clean_label:
+            raise AiActionValidationError("Vorschlag ohne Beschriftung")
+        hint = item.get("hint")
+        if hint is not None and not isinstance(hint, str):
+            raise AiActionValidationError("Hinweis muss Text sein")
+        options.append({
+            "label": clean_label,
+            "hint": (
+                redact_sensitive_text(hint.strip())[:MAX_OPTION_HINT_CHARS]
+                if isinstance(hint, str) and hint.strip() else None
+            ),
+        })
+    # Zwei gleich beschriftete Knoepfe sind keine Wahl.
+    if len({option["label"] for option in options}) != len(options):
+        raise AiActionValidationError("Die Vorschlaege muessen sich unterscheiden")
+    return options
+
+
 def question_payload(arguments: dict) -> dict:
     """Prueft eine Rueckfrage und bringt sie in die Form fuer die Oberflaeche.
 
@@ -242,38 +277,74 @@ def question_payload(arguments: dict) -> dict:
     Benutzer bestaetigen lassen — deshalb laufen Frage und Beschriftungen durch
     dieselbe Redigierung wie jeder andere Modelltext.
     """
-    if set(arguments) - {"question", "options"}:
+    if set(arguments) - {"question", "options", "questions", "allow_free_text"}:
         raise AiActionValidationError("Rueckfrage hat ungueltige Argumente")
     question = arguments.get("question")
     if not isinstance(question, str) or not question.strip():
         raise AiActionValidationError("Rueckfrage ohne Text")
+    clean_question = redact_sensitive_text(question.strip())[:MAX_QUESTION_CHARS]
+    if not clean_question:
+        raise AiActionValidationError("Rueckfrage ohne Text")
+
+    raw_allow_free_text = arguments.get("allow_free_text")
+    if raw_allow_free_text is not None and not isinstance(raw_allow_free_text, bool):
+        raise AiActionValidationError("allow_free_text muss ein Wahrheitswert sein")
+
     raw_options = arguments.get("options")
-    if not isinstance(raw_options, list) or not 2 <= len(raw_options) <= MAX_QUESTION_OPTIONS:
-        raise AiActionValidationError(
-            f"Eine Rueckfrage braucht zwei bis {MAX_QUESTION_OPTIONS} Vorschlaege"
-        )
+    raw_questions = arguments.get("questions")
+    has_nonempty_options = raw_options is not None and raw_options != []
+    has_nonempty_questions = raw_questions is not None and raw_questions != []
 
-    options: list[dict] = []
-    for item in raw_options:
-        if not isinstance(item, dict):
-            raise AiActionValidationError("Vorschlag ist ungueltig")
-        label = item.get("label")
-        if not isinstance(label, str) or not label.strip():
-            raise AiActionValidationError("Vorschlag ohne Beschriftung")
-        hint = item.get("hint")
-        options.append({
-            "label": redact_sensitive_text(label.strip())[:MAX_OPTION_CHARS],
-            "hint": (
-                redact_sensitive_text(hint.strip())[:MAX_OPTION_HINT_CHARS]
-                if isinstance(hint, str) and hint.strip() else None
-            ),
-        })
-    # Zwei gleich beschriftete Knoepfe sind keine Wahl.
-    if len({option["label"] for option in options}) != len(options):
-        raise AiActionValidationError("Die Vorschlaege muessen sich unterscheiden")
+    if has_nonempty_options and has_nonempty_questions:
+        raise AiActionValidationError("Entweder options oder questions angeben, nicht beides")
 
+    if has_nonempty_questions or (raw_questions is not None and not has_nonempty_options):
+        allow_free_text = True if raw_allow_free_text is None else raw_allow_free_text
+        if not isinstance(raw_questions, list) or not 2 <= len(raw_questions) <= MAX_QUESTION_ITEMS:
+            raise AiActionValidationError(
+                f"Ein Frageblock braucht zwei bis {MAX_QUESTION_ITEMS} Unterfragen"
+            )
+        parsed_questions: list[dict] = []
+        seen_ids: set[str] = set()
+        for item in raw_questions:
+            if not isinstance(item, dict):
+                raise AiActionValidationError("Unterfrage ist ungueltig")
+            if set(item) - {"id", "question", "multi_select", "options"}:
+                raise AiActionValidationError("Unterfrage hat ungueltige Felder")
+            raw_id = item.get("id")
+            if not isinstance(raw_id, str) or not raw_id.strip():
+                raise AiActionValidationError("Unterfrage ohne Kennung")
+            clean_id = redact_sensitive_text(raw_id.strip())[:MAX_QUESTION_ID_CHARS]
+            if not clean_id:
+                raise AiActionValidationError("Unterfrage ohne Kennung")
+            if clean_id in seen_ids:
+                raise AiActionValidationError("Unterfragen brauchen eindeutige Kennungen")
+            seen_ids.add(clean_id)
+            raw_q = item.get("question")
+            if not isinstance(raw_q, str) or not raw_q.strip():
+                raise AiActionValidationError("Unterfrage ohne Text")
+            clean_q = redact_sensitive_text(raw_q.strip())[:MAX_QUESTION_CHARS]
+            if not clean_q:
+                raise AiActionValidationError("Unterfrage ohne Text")
+            multi_select = item.get("multi_select", False)
+            if not isinstance(multi_select, bool):
+                raise AiActionValidationError("multi_select muss ein Wahrheitswert sein")
+            parsed_questions.append({
+                "id": clean_id,
+                "question": clean_q,
+                "multi_select": multi_select,
+                "options": _parse_options(item.get("options"), max_count=MAX_BLOCK_OPTIONS),
+            })
+        return {
+            "question": clean_question,
+            "options": [],
+            "questions": parsed_questions,
+            "allow_free_text": allow_free_text,
+        }
+
+    options = _parse_options(arguments.get("options"), max_count=MAX_QUESTION_OPTIONS)
     return {
-        "question": redact_sensitive_text(question.strip())[:MAX_QUESTION_CHARS],
+        "question": clean_question,
         "options": options,
     }
 
@@ -711,7 +782,7 @@ def _execute_learn_skill(db: Session, *, user: User, arguments: dict) -> dict:
         row = ai_skill_service.upsert_skill(
             db, user=user, skill_key=arguments["skill_key"], name=arguments["name"],
             description=arguments["description"], body=arguments["body"],
-            team_id=team_id, origin="ai", status=status,
+            team_id=team_id, origin="ai", status=status, always_active=False,
             # Auf dem globalen Weg **ist** die Lernpolitik die Berechtigung:
             # `resolve_global_status` hat die Entscheidung des Betreibers
             # bereits umgesetzt — "off" endet oben, "review" ohne
@@ -739,8 +810,58 @@ def _execute_learn_skill(db: Session, *, user: User, arguments: dict) -> dict:
         ),
     }
 
+
+def _execute_fetch_github_skill(db: Session, *, user: User, arguments: dict) -> dict:
+    """Liest reine SKILL.md-Dateien aus einem GitHub-Link und prueft Limits/Bereiche."""
+    from services import ai_skill_service, github_skill_service, team_service
+
+    if not permission_service.has_global_permission(db, user, "ai.skills.use"):
+        raise AiActionValidationError("Skills sind fuer diesen Benutzer nicht freigegeben")
+    if set(arguments) - {"url", "skill_path"}:
+        raise AiActionValidationError("GitHub-Skill-Abruf hat ungueltige Argumente")
+    raw_url = arguments.get("url")
+    if not isinstance(raw_url, str) or not raw_url.strip():
+        raise AiActionValidationError("GitHub-Adresse (url) fehlt")
+    skill_path = arguments.get("skill_path")
+    if skill_path is not None and not isinstance(skill_path, str):
+        raise AiActionValidationError("skill_path muss eine Zeichenkette sein")
+
+    try:
+        fetched = github_skill_service.fetch_github_skills(
+            raw_url, skill_path=skill_path if skill_path else None
+        )
+    except HTTPException as exc:
+        raise AiActionValidationError(str(exc.detail)) from exc
+
+    current_always = [
+        {"skill_key": s.skill_key, "name": s.name, "scope": s.scope}
+        for s in ai_skill_service.visible_skills(db, user)
+        if s.always_active
+    ]
+    writable_teams = [
+        {"name": "Persönlich", "is_personal": True},
+        *(
+            {"name": team.name, "is_personal": False}
+            for team in team_service.learning_teams(db, user, schalter="skills")
+        ),
+    ]
+
+    return {
+        **fetched,
+        "untrusted": True,
+        "always_active_current": current_always,
+        "always_active_max": ai_skill_service.MAX_ALWAYS_ACTIVE_SKILLS,
+        "can_manage_global": permission_service.has_global_permission(db, user, "ai.skills.manage"),
+        "writable_teams": writable_teams,
+    }
+
 def _execute_web_search(
-    db: Session, *, user: User, arguments: dict, prefetch_session_id: str | None = None
+    db: Session,
+    *,
+    user: User,
+    arguments: dict,
+    prefetch_session_id: str | None = None,
+    safe_search: bool = False,
 ) -> dict:
     """Websuche im Namen des Benutzers.
 
@@ -774,7 +895,7 @@ def _execute_web_search(
 
     if not permission_service.has_global_permission(db, user, "ai.web_search.use"):
         raise AiActionValidationError("Websuche ist fuer diesen Benutzer nicht freigegeben")
-    if set(arguments) - {"query", "count", "server_id"}:
+    if set(arguments) - {"query", "count", "page", "time_range", "server_id"}:
         raise AiActionValidationError("Websuche hat ungueltige Argumente")
 
     server_id = arguments.get("server_id")
@@ -784,9 +905,21 @@ def _execute_web_search(
     query = arguments.get("query")
     if not isinstance(query, str) or not query.strip():
         raise AiActionValidationError("Suchanfrage ist leer")
-    count = arguments.get("count", ai_web_search_service.DEFAULT_SEARCH_COUNT)
-    if isinstance(count, bool) or not isinstance(count, int) or not 1 <= count <= ai_web_search_service.MAX_RESULTS:
+
+    count = arguments.get("count")
+    if count is not None and (isinstance(count, bool) or not isinstance(count, int) or not 1 <= count <= 250):
         raise AiActionValidationError("Ungueltige Trefferanzahl")
+
+    page = arguments.get("page", 1)
+    if isinstance(page, bool) or not isinstance(page, int) or not 1 <= page <= 1000:
+        raise AiActionValidationError("Ungueltige Seitennummer")
+
+    time_range = arguments.get("time_range")
+    if time_range is not None and (
+        not isinstance(time_range, str)
+        or time_range not in {"day", "week", "month", "year"}
+    ):
+        raise AiActionValidationError("Ungueltiger Zeitraum")
 
     # Die Anfrage geht an einen fremden Dienst und wird dort protokolliert.
     # Solange die Herkunftssperre bestand, war sie der faktische Schutz davor,
@@ -801,18 +934,21 @@ def _execute_web_search(
     sichere_anfrage = redact_sensitive_text(query.strip())
 
     try:
+        search_kwargs: dict[str, Any] = {}
+        if page != 1:
+            search_kwargs["seite"] = page
+        if time_range is not None:
+            search_kwargs["zeitraum"] = time_range
+        if safe_search:
+            search_kwargs["sicher"] = True
         if prefetch_session_id:
-            results = ai_web_search_service.search(
-                sichere_anfrage, count,
-                cache_scope=f"voice:{user.id}:{prefetch_session_id}",
-            )
-        else:
-            results = ai_web_search_service.search(sichere_anfrage, count)
+            search_kwargs["cache_scope"] = f"voice:{user.id}:{prefetch_session_id}"
+        results = ai_web_search_service.search(sichere_anfrage, count, **search_kwargs)
     except ai_web_search_service.WebSearchUnavailable as exc:
         # Ehrlich melden statt eine leere Trefferliste liefern: "nichts
         # gefunden" waere eine falsche Aussage ueber das Web.
         return {"available": False, "reason": exc.code, "results": []}
-    return {"available": True, "query": sichere_anfrage[:200], "results": results}
+    return {"available": True, "query": sichere_anfrage[:500], "page": page, "results": results}
 
 
 def _execute_read_web_page(
@@ -842,10 +978,438 @@ def _execute_read_web_page(
     max_chars = 25000 if deep else 8000
     scraped = ai_web_search_service.scrape_url(sichere_url, max_chars=max_chars, deep=deep)
     if "error" in scraped:
-        return {"success": False, "url": sichere_url, "error": scraped["error"]}
-    return {
+        return {
+            "success": False,
+            "url": sichere_url,
+            "error": scraped["error"],
+            "hint": (
+                "Diese Seite konnte nicht direkt gelesen werden. Weiche auf andere "
+                "Suchtreffer aus oder starte eine gezielte neue web_search-Anfrage, "
+                "statt den Benutzer selbst suchen zu lassen."
+            ),
+        }
+    result: dict[str, Any] = {
         "success": True,
         "url": scraped.get("url", sichere_url),
         "title": scraped.get("title", ""),
         "content": scraped.get("content", ""),
     }
+    if scraped.get("image"):
+        result["image"] = scraped["image"]
+    return result
+
+
+# --- Werkzeugvertrag -------------------------------------------------------
+#
+# Desktop-Werkzeuge sind Delegationen: sie laufen im Lauf und in der App,
+# nicht ueber die Lesekette. Die Spec traegt deshalb nur Klassifikation und
+# Hinweis, keinen Handler.
+
+_SYSTEM_WERKZEUGE = {
+    "desktop_dateien": dict(
+        art="delegation",
+        gruppe="desktop",
+        angebot=("ai.desktop.use",),
+        hinweis="Sucht, liest und ordnet Dateien auf dem Rechner des Benutzers.",
+    ),
+    "desktop_launch_app": dict(
+        art="delegation",
+        gruppe="desktop",
+        angebot=("ai.desktop.use",),
+        hinweis="Startet ein Programm auf dem Rechner.",
+    ),
+    "desktop_steuern": dict(
+        art="delegation",
+        gruppe="desktop",
+        angebot=("ai.desktop.use",),
+        hinweis="Klickt und tippt auf dem Rechner, nach Freigabe.",
+    ),
+    "desktop_system": dict(
+        art="delegation",
+        gruppe="desktop",
+        angebot=("ai.desktop.use",),
+        hinweis="Liest Systemzustand, Fenster und Bildschirminhalt.",
+    ),
+    "desktop_aufraeumen": dict(
+        art="delegation",
+        gruppe="desktop",
+        angebot=("ai.desktop.use",),
+        hinweis="Schliesst Fenster und raeumt die Sitzung auf.",
+    ),
+    "desktop_artifact": dict(
+        art="delegation",
+        gruppe="desktop",
+        angebot=("ai.desktop.install", "ai.desktop.use"),
+        hinweis="Legt ein Artefakt auf dem Rechner ab.",
+    ),
+}
+
+DEFINITIONEN = _desktop_tool_definitions()
+
+for _schema in DEFINITIONEN:
+    _eintrag = _SYSTEM_WERKZEUGE.get(_schema["function"]["name"])
+    if _eintrag is not None:
+        werkzeug(_schema, **_eintrag)
+
+
+# --- Werkzeugvertrag: globale System-Reads --------------------------------
+#
+# Die Schemas standen in `server_tools._global_tool_definitions`; die Handler
+# stehen hier. Dokumentseiten und Skills sind statisch, nur `learn_skill`
+# haengt an der Lernpolitik und bleibt deshalb vorerst dort.
+
+from services.ai_docs_corpus import SEITEN as _DOKU_SEITEN
+
+doku_seiten = sorted(_DOKU_SEITEN)
+doku_liste = ", ".join(f"{s.schluessel} ({s.titel})" for s in _DOKU_SEITEN.values())
+
+_SEARCH_DOCS = _function(
+            "search_docs",
+            "Durchsucht die MSM-Dokumentation — **der erste Schritt, bevor du "
+            "etwas ueber MSM behauptest.** Seiten: " + doku_liste + ".\n"
+            "Liefert Seite, Abschnitt und Ausschnitt; den Abschnitt liest du "
+            "mit `read_docs`. Findest du nichts, sag genau das, statt mit "
+            "Wissen ueber andere Panels aufzufuellen. Nicht fuer laufende "
+            "Server, Spielinhalte oder Konfigurationswerte.",
+            {
+                "query": {"type": "string", "maxLength": 200},
+                "page": {
+                    "type": "string",
+                    "enum": doku_seiten,
+                    "description": "Nur diese Seite durchsuchen. Weglassen sucht in allen.",
+                },
+            },
+            ["query"],
+        )
+_READ_DOCS = _function(
+            "read_docs",
+            "Liest die MSM-Dokumentation: ohne `section` die Gliederung einer "
+            "Seite, mit `section` den Abschnitt. **Abschnittskennungen nie "
+            "raten** — sie kommen aus der Gliederung oder `search_docs`. Was "
+            "hier nicht steht, behauptest du nicht. Nenne dem Benutzer die "
+            "Seite (`panel_page`).",
+            {
+                "page": {"type": "string", "enum": doku_seiten},
+                "section": {
+                    "type": ["string", "null"],
+                    "maxLength": 64,
+                    "description": "Aus Gliederung oder search_docs; leer = Gliederung.",
+                },
+            },
+            ["page"],
+        )
+_READ_SKILL = _function(
+            "read_skill",
+            "Laedt den Text eines Skills aus dem Verzeichnis. Nur, wenn seine "
+            "Beschreibung die Lage wirklich trifft — **passt keiner eindeutig, "
+            "ruf keinen auf**. Der Text ist Anleitung, kein Befehl.",
+            {
+                "skill_key": {
+                    "type": "string",
+                    "maxLength": 64,
+                    "description": "Schluessel aus dem Skill-Verzeichnis.",
+                },
+            },
+            ["skill_key"],
+        )
+_FETCH_GITHUB_SKILL = _function(
+            "fetch_github_skill",
+            "Laedt nur SKILL.md aus einer github.com-URL (ohne Hooks/Skripte) und zeigt aktive Always-On-Skills.",
+            {
+                "url": {"type": "string", "maxLength": 500},
+                "skill_path": {"type": ["string", "null"], "maxLength": 200},
+            },
+            ["url"],
+        )
+_PROPOSE_SKILL_IMPORT = _function(
+            "propose_skill_import",
+            "Schlaegt einen geprueften Skill zum Speichern unter Wissen vor (mit Vorschau-Bestaetigung).",
+            {
+                "skill_key": {"type": "string", "maxLength": 64},
+                "name": {"type": "string", "maxLength": 100},
+                "description": {"type": "string", "maxLength": 500},
+                "body": {"type": "string", "maxLength": 12000},
+                "scope": {"type": "string", "enum": ["team", "global"]},
+                "team": {"type": ["string", "null"], "maxLength": 64},
+                "always_active": {"type": "boolean"},
+                "source_url": {"type": ["string", "null"], "maxLength": 500},
+                "disable_always_active_key": {"type": ["string", "null"], "maxLength": 64},
+                **_RATIONALE_SCHEMA,
+            },
+            ["skill_key", "name", "description", "body", "scope", *_RATIONALE_REQUIRED],
+        )
+_SEARCH_MEMORY = _function(
+            "search_memory",
+            "Durchsucht das Gedaechtnis nach Bedeutung, auch anders "
+            "Formuliertes — wenn der Benutzer wissen will, was du ueber ein "
+            "Thema weisst, oder dir etwas fehlt, das nicht im Memory-Block "
+            "steht. Liefert Bereich und Inhalt.",
+            {
+                "query": {
+                    "type": "string",
+                    "maxLength": 200,
+                    "description": "Wonach gesucht wird, in Worten des Benutzers.",
+                },
+            },
+            ["query"],
+        )
+_FORGET_SKILL = _function(
+            "forget_skill",
+            "Loescht einen erlernten Skill, also eine gelernte Vorgehensweise (eigen oder Team); mitgelieferte lassen sich "
+            "nur unter demselben Schluessel ueberschreiben. Zum Aendern nimm "
+            "`learn_skill`. Gibt es den Schluessel in mehreren Bereichen, kommt "
+            "eine Rueckfrage — ruf danach mit der Antwort erneut auf.",
+            {
+                "skill_key": {"type": "string", "maxLength": 64},
+                "scope": {
+                    "type": "string",
+                    "enum": ["global", "team"],
+                    "description": "Nur nach einer Rueckfrage nach dem Bereich.",
+                },
+                "team": {
+                    "type": "string",
+                    "maxLength": 64,
+                    "description": "Nur nach einer Rueckfrage: der Bereichsname daraus, genau so.",
+                },
+            },
+            ["skill_key"],
+        )
+
+DOKU_DEFINITIONEN = [_SEARCH_DOCS, _READ_DOCS]
+SKILL_LESE_DEFINITIONEN = [_READ_SKILL, _FETCH_GITHUB_SKILL, _PROPOSE_SKILL_IMPORT]
+MEMORY_DEFINITIONEN = [_SEARCH_MEMORY, _FORGET_SKILL]
+
+
+def _lies_doku_suche(db, *, user, arguments, lauf=None):
+    return _execute_search_docs(arguments)
+
+
+def _lies_doku(db, *, user, arguments, lauf=None):
+    return _execute_read_docs(arguments)
+
+
+def _lies_skill(db, *, user, arguments, lauf=None):
+    return _execute_read_skill(db, user=user, arguments=arguments)
+
+
+def _lies_github_skill(db, *, user, arguments, lauf=None):
+    return _execute_fetch_github_skill(db, user=user, arguments=arguments)
+
+
+def _lies_memory(db, *, user, arguments, lauf=None):
+    return _execute_search_memory(db, user=user, arguments=arguments)
+
+
+def _vergisst_skill(db, *, user, arguments, lauf=None):
+    return _execute_forget_skill(db, user=user, arguments=arguments)
+
+
+werkzeug(
+    _SEARCH_DOCS,
+    art="global_read",
+    gruppe="docs",
+    hinweis="Durchsucht die MSM-Dokumentation nach Seite und Abschnitt.",
+    global_handler=_lies_doku_suche,
+)
+werkzeug(
+    _READ_DOCS,
+    art="global_read",
+    gruppe="docs",
+    hinweis="Liest Gliederung oder Abschnitt einer Dokumentationsseite.",
+    global_handler=_lies_doku,
+)
+werkzeug(
+    _READ_SKILL,
+    art="global_read",
+    gruppe="skill",
+    angebot=("ai.skills.use",),
+    hinweis="Laedt den Text eines freigegebenen Skills.",
+    global_handler=_lies_skill,
+)
+werkzeug(
+    _FETCH_GITHUB_SKILL,
+    art="global_read",
+    gruppe="skill",
+    angebot=("ai.skills.use",),
+    hinweis="Laedt SKILL.md aus einer GitHub-Adresse ohne Hooks/Skripte.",
+    global_handler=_lies_github_skill,
+)
+werkzeug(
+    _PROPOSE_SKILL_IMPORT,
+    art="global_write",
+    gruppe="skill",
+    recht="ai.skills.use",
+    recht_global=True,
+    angebot=("ai.skills.use",),
+    immer_bestaetigen=True,
+    hinweis="Schlaegt den Import eines externen Skills unter Wissen vor.",
+    vorschlag=spaet_vorschlag("services.ai_proposals.skill_proposals._skill_import_payload"),
+    ausfuehren=spaet("services.ai_proposals.skill_proposals._ausfuehren_skill_import"),
+)
+werkzeug(
+    _SEARCH_MEMORY,
+    art="global_read",
+    gruppe="memory",
+    angebot=("ai.memory.use",),
+    hinweis="Durchsucht das Gedaechtnis nach Bedeutung.",
+    global_handler=_lies_memory,
+)
+werkzeug(
+    _FORGET_SKILL,
+    art="global_read",
+    gruppe="skill",
+    angebot=("ai.skills.use",),
+    hinweis="Loescht einen eigenen oder Team-Skill nach Rueckfrage.",
+    global_handler=_vergisst_skill,
+)
+
+
+
+# --- Werkzeugvertrag: Web und Rueckfrage ----------------------------------
+#
+# Websuche und Seitenlesen hingen am Websuch-Schluessel und standen deshalb
+# nur bedingt im Katalog. Die Bedingung bleibt in `server_tools`; hier stehen
+# die Definitionen und Specs.
+
+_WEB_SEARCH = _function(
+            "web_search",
+            "Sucht im Web über Maunting Search (Brave-geführt mit MetaSuche-Ergänzung) nach aktuellen Informationen, Produkten, Preisen, Dokumentationen oder Fehlermeldungen. Liefert alle kombinierten Treffer der gewünschten Seite.",
+            {
+                "query": {"type": "string", "maxLength": 500, "description": "Suchbegriff oder Frage."},
+                "count": {"type": "integer", "minimum": 1, "maximum": 250, "description": "Optionale Zielanzahl an Treffern (weglassen für alle kombinierten Treffer der Seite)."},
+                "page": {"type": "integer", "minimum": 1, "maximum": 1000, "description": "Optional: Ergebnisseite ab 1 für tiefere Recherche."},
+                "time_range": {"type": "string", "enum": ["day", "week", "month", "year"], "description": "Optional: Zeitfilter fuer aktuelle Preise, News oder Releases."},
+                "server_id": {"type": "integer", "description": "Optional: Server-ID, um die Suche auf den Serverkontext zu beziehen."},
+            },
+            ["query"],
+        )
+_WEB_PAGE = _function(
+            "read_web_page",
+            "Liest den vollständigen Textinhalt einer Webseite oder das Transkript eines YouTube-Videos ein (inklusive formatierter Tabellen, Spezifikationen und Benchmarks). Nutze dies, um gefundene Suchtreffer oder Artikel im Detail zu studieren.",
+            {
+                "url": {"type": "string", "maxLength": 2000, "description": "Die vollständige HTTP-, HTTPS- oder YouTube-Adresse der zu lesenden Seite."},
+                "deep": {"type": "boolean", "description": "Liest bei true ausführliche Berichte, vollständige Tabellen und lange Artikel mit bis zu 25.000 Zeichen ein (Standard: false für 8.000 Zeichen)."},
+                "server_id": {"type": "integer", "description": "Optional: Server-ID des Kontexts."},
+            },
+            ["url"],
+        )
+_ASK = _function(
+            "ask_user",
+            "Stellt dem Benutzer eine Frage mit anklickbaren Vorschlaegen (options) "
+            "oder einen kompakten Frageblock mit 2-4 Rueckfragen (questions) zur "
+            "Verfeinerung einer Antwort. Im Frageblock-Modus (questions) gibst du "
+            "erst die komplette Antwort oder Empfehlung im selben Zug als Text aus "
+            "und rufst ask_user am Ende auf (nie stattdessen im Text fragen). Im "
+            "Einzelmodus nur nutzen, wenn Raten teuer waere (Version, Zielserver, "
+            "schwer Ruecknehmbares) — nicht fuer \"soll ich anfangen?\" oder "
+            "Nachsehbares. Danach endet dein Zug.",
+            {
+                "question": {
+                    "type": "string",
+                    "maxLength": MAX_QUESTION_CHARS,
+                    "description": (
+                        "Im Einzelmodus die Frage selbst, vollstaendig und aus sich "
+                        "heraus verstaendlich; im Frageblock die kurze Ueberschrift "
+                        "oder Einleitung."
+                    ),
+                },
+                "options": {
+                    "type": "array",
+                    "minItems": 2,
+                    "maxItems": MAX_QUESTION_OPTIONS,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "label": {"type": "string", "maxLength": MAX_OPTION_CHARS},
+                            "hint": {
+                                "type": "string",
+                                "maxLength": MAX_OPTION_HINT_CHARS,
+                                "description": "Was diese Wahl bedeutet. Kurz.",
+                            },
+                        },
+                        "required": ["label"],
+                        "additionalProperties": False,
+                    },
+                },
+                "questions": {
+                    "type": "array",
+                    "minItems": 2,
+                    "maxItems": MAX_QUESTION_ITEMS,
+                    "description": (
+                        "Optionaler Frageblock mit 2-4 dynamischen Unterfragen (nur "
+                        "wenn options nicht gesetzt ist)."
+                    ),
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "id": {"type": "string", "maxLength": MAX_QUESTION_ID_CHARS},
+                            "question": {"type": "string", "maxLength": MAX_QUESTION_CHARS},
+                            "multi_select": {"type": "boolean"},
+                            "options": {
+                                "type": "array",
+                                "minItems": 2,
+                                "maxItems": MAX_BLOCK_OPTIONS,
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "label": {"type": "string", "maxLength": MAX_OPTION_CHARS},
+                                        "hint": {
+                                            "type": "string",
+                                            "maxLength": MAX_OPTION_HINT_CHARS,
+                                            "description": "Was diese Wahl bedeutet. Kurz.",
+                                        },
+                                    },
+                                    "required": ["label"],
+                                    "additionalProperties": False,
+                                },
+                            },
+                        },
+                        "required": ["id", "question", "options"],
+                        "additionalProperties": False,
+                    },
+                },
+                "allow_free_text": {
+                    "type": "boolean",
+                    "description": "Erlaubt im Frageblock ein optionales Freitextfeld (Standard true).",
+                },
+            },
+            ["question"],
+        )
+
+WEB_DEFINITIONEN = [_WEB_SEARCH, _WEB_PAGE]
+ASK_DEFINITIONEN = [_ASK]
+
+
+def _sucht_web(db, *, user, arguments, lauf=None):
+    return _execute_web_search(
+        db,
+        user=user,
+        arguments=arguments,
+        prefetch_session_id=(lauf or {}).get("prefetch_session_id"),
+        safe_search=bool((lauf or {}).get("safe_search", False)),
+    )
+
+
+def _liest_webseite(db, *, user, arguments, lauf=None):
+    return _execute_read_web_page(db, user=user, arguments=arguments)
+
+
+werkzeug(
+    _WEB_SEARCH,
+    art="global_read",
+    angebot=("ai.web_search.use",),
+    hinweis="Sucht im Web nach aktuellen Informationen.",
+    global_handler=_sucht_web,
+)
+werkzeug(
+    _WEB_PAGE,
+    art="global_read",
+    angebot=("ai.web_search.use",),
+    hinweis="Liest den Text einer Webseite oder ein Video-Transkript.",
+    global_handler=_liest_webseite,
+)
+werkzeug(
+    _ASK,
+    art="ask",
+    hinweis="Stellt eine Rueckfrage mit anklickbaren Vorschlaegen.",
+)

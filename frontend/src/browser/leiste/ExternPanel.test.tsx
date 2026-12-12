@@ -31,7 +31,7 @@ vi.mock('../services/ueberdeckung', () => ({
 vi.mock('../seite/SeitenDialoge', () => ({ SeitenDialoge: () => null }))
 vi.mock('../seite/SeitenMenue', () => ({ SeitenMenue: () => null }))
 vi.mock('../seite/Sperrseite', () => ({ Sperrseite: () => <div>Sperrseite</div> }))
-vi.mock('@/Singra/UI/Zustandsflaeche', () => ({ Zustandsflaeche: ({ titel }: { titel: string }) => <div>{titel}</div> }))
+vi.mock('@maunting/ui', () => ({ Zustandsflaeche: ({ titel }: { titel: string }) => <div>{titel}</div> }))
 
 import { ExternPanel } from './ExternPanel'
 
@@ -125,6 +125,16 @@ describe('ExternPanel', () => {
       listener.callback!({ art: 'absturz', id: 'tab-panel-telegram' })
     })
     expect(screen.getByText('Diese Seite ist abgestürzt')).toBeInTheDocument()
+  })
+
+  it('lädt nach dem Ende des Browserprozesses neu auf', async () => {
+    render(<MemoryRouter><ExternPanel id="whatsapp" voll={false} /></MemoryRouter>)
+    await waitFor(() => expect(listener.callback).not.toBeNull())
+    nativ.tabLaden.mockClear()
+    act(() => {
+      listener.callback!({ art: 'umgebung_neu' })
+    })
+    expect(nativ.tabLaden).toHaveBeenCalledWith('tab-panel-whatsapp', 'https://web.whatsapp.com', false, undefined)
   })
 
   it('lädt nach Verwerfen neu auf', async () => {

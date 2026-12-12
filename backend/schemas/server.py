@@ -155,6 +155,7 @@ class ServerCreate(BaseModel):
     postgres_database_count: int | None = Field(None, ge=1, le=20)
     # Phase 3: optional target node. None → default local node.
     node_id: int | None = Field(None, ge=1)
+    credential_ids: dict[str, int] | None = None
 
     @field_validator("public_bind_ip")
     @classmethod
@@ -197,6 +198,7 @@ class ServerCreate(BaseModel):
 class ServerUpdate(BaseModel):
     name: str | None = Field(None, min_length=1, max_length=128)
     auto_restart: bool | None = None
+    auto_update_paused: bool | None = None
     restart_interval_hours: int | None = Field(None, ge=1, le=168)
     restart_time_utc: str | None = Field(None, pattern=r"^([01]\d|2[0-3]):([0-5]\d)$")
     restart_times_utc: str | None = Field(None, max_length=256)
@@ -251,7 +253,14 @@ class ServerResponse(BaseModel):
     # (z.B. Hytale OAuth-Refresh expired). UI rendert dann einen Warn-Banner.
     # Default False (kein laufender Auth-Flow) ist sicher fuer view-only User.
     auth_required: bool = False
+    is_deactivated: bool = False
+    deactivated_at: datetime | None = None
     auto_restart: bool
+    auto_update_paused: bool = False
+    steam_branch: str | None = None
+    has_branch_password: bool = False
+    last_blueprint_switch_at: datetime | None = None
+    public_hostname: str | None = None
     restart_interval_hours: int | None
     restart_time_utc: str | None
     restart_times_utc: str | None
@@ -281,9 +290,35 @@ class ServerResponse(BaseModel):
     # Integrationsname und Vertragsstatus sind Geschaeftsdaten und gehen nicht
     # an jeden mit server.view — auch nicht an den Kunden selbst.
     is_hoster_managed: bool = False
+    active_frontend_build: FrontendBuildBadge | None = None
+    # Server-Wallpaper (Resolver-Deskriptor; befuellt wenn der Router db uebergibt).
+    has_custom_wallpaper: bool = False
+    wallpaper_url: str | None = None
+    wallpaper_source: str = "panorama"
+    # Inhalts-Version fuer `?v=` (`custom-{id}` / `steam-{app_id}`, None = Panorama).
+    wallpaper_version: str | None = None
 
     class Config:
         from_attributes = True
+
+
+class FrontendBuildBadge(BaseModel):
+    id: int
+    branch: str
+    status: str
+    kind: str
+    started_at: datetime | None = None
+
+
+class WallpaperGalleryItem(BaseModel):
+    id: int
+    game_type: str
+    uploaded_by: str
+    created_at: datetime
+    is_active: bool
+
+
+ServerResponse.model_rebuild()
 
 
 class ServerCreateResponse(ServerResponse):
@@ -311,9 +346,125 @@ class ServerStatusResponse(BaseModel):
     disk_limit_gb: int | None = None
     disk_used_mb: int | None = None
     disk_free_mb: int | None = None
+    node_cpu_steal_percent: float | None = None
 
     # Update availability for frontend badge (wired from plugin checks).
     # Defaults ensure schema is robust; actual values populated in router.
     server_file_update_available: bool = False
     server_file_update_reason: str | None = None
     mod_updates_available: list[dict] = Field(default_factory=list)
+
+
+class ServerVariableOptionOut(BaseModel):
+    value: str
+    label: str
+    badge: str | None = None
+
+
+class ServerVariableItemOut(BaseModel):
+    key: str
+    label: str
+    description: str | None = None
+    group: str
+    type: Literal["select", "string", "number", "boolean", "secret", "git_url"]
+    default: str
+    value: str
+    is_set: bool
+    has_override: bool
+    options: list[ServerVariableOptionOut] = Field(default_factory=list)
+    allow_custom: bool = False
+    placeholder: str | None = None
+    required: bool = False
+    customer_editable: bool = True
+    min: float | None = None
+    max: float | None = None
+    pattern: str | None = None
+    requires_restart: bool = True
+
+
+class ServerVariablesResponse(BaseModel):
+    server_id: int
+    game_type: str
+    blueprint_name: str
+    has_variables: bool
+    is_running: bool
+    source_type: str | None = None
+    upload_hint: str | None = None
+    variables: list[ServerVariableItemOut] = Field(default_factory=list)
+
+
+class ServerVariablesUpdateRequest(BaseModel):
+    values: dict[str, str | None] = Field(default_factory=dict, max_length=64)
+
+
+class ServerVariablesUpdateResponse(BaseModel):
+    variables: ServerVariablesResponse
+    changed_keys: list[str] = Field(default_factory=list)
+    restart_recommended: bool = False
+
+
+class SwitchOptionItem(BaseModel):
+    id: str
+    name: str
+    description: str | None = None
+    tagline: str | None = None
+    category: str = ""
+    platforms: list[str] = Field(default_factory=lambda: ["pc"])
+    artwork_url: str | None = None
+    min_ram_mb: int | None = None
+    min_cpu: int | None = None
+    min_price_cents: int | None = None
+    is_current: bool = False
+    selectable: bool = True
+    blocked_reason: str | None = None
+
+
+class SwitchOptionsResponse(BaseModel):
+    mode: Literal["shop_customer", "full"]
+    current_game_type: str
+    switch_allowed: bool = True
+    cooldown_hours: int = 0
+    cooldown_remaining_seconds: int = 0
+    max_per_30d: int = 0
+    switches_last_30d: int = 0
+    allow_higher_price_plan: bool = True
+    current_plan_price_cents: int | None = None
+    options: list[SwitchOptionItem] = Field(default_factory=list)
+
+
+class SwitchBranchRequest(BaseModel):
+    branch: str = Field(..., min_length=1, max_length=64)
+    branch_password: str | None = Field(None, max_length=128)
+    clear_password: bool = False
+
+
+class MinecraftVersionItem(BaseModel):
+    version: str
+    release_type: Literal["release", "snapshot", "latest"] = "release"
+    published_at: str | None = None
+    relation: Literal["upgrade", "same", "downgrade", "latest"] = "upgrade"
+
+
+class MinecraftEditionItem(BaseModel):
+    id: str
+    name: str
+    provider: str
+    is_current: bool = False
+    selectable: bool = True
+    blocked_reason: str | None = None
+
+
+class MinecraftVersionsResponse(BaseModel):
+    provider: str
+    env_key: str = "VERSION"
+    current_version: str
+    supports_downgrade_warning: bool = True
+    is_shop_customer: bool = False
+    versions: list[MinecraftVersionItem] = Field(default_factory=list)
+    editions: list[MinecraftEditionItem] = Field(default_factory=list)
+
+
+class MinecraftSwitchVersionRequest(BaseModel):
+    target_version: str = Field(..., min_length=1, max_length=64)
+    reset_world: bool = False
+    confirm_downgrade_keep_world: bool = False

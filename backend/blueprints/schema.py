@@ -20,7 +20,7 @@ import json
 import re
 from enum import Enum
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import (
     BaseModel,
@@ -64,6 +64,9 @@ class BlueprintCategory(str, Enum):
     BOT = "bot"
     # Eigene Datenbankinstanz statt Spiel (Blueprint `postgres`).
     DATABASE = "database"
+    WEB_APP = "web_app"
+    FRONTEND = "frontend"
+    BACKEND = "backend"
 
 
 class BlueprintSourceType(str, Enum):
@@ -144,6 +147,7 @@ class BlueprintWorkshopFileOperation(str, Enum):
 class BlueprintModListContent(str, Enum):
     WORKSHOP_IDS = "workshopIds"
     POST_INSTALL_TARGET_BASENAMES = "postInstallTargetBasenames"
+    INI_KEY = "iniKey"
 
 
 class BlueprintConfigPatchType(str, Enum):
@@ -201,6 +205,38 @@ _ALLOWED_ENV_VALUE_TOKENS: frozenset[str] = frozenset({
 })
 
 _ENV_KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
+_FORBIDDEN_ENV_KEYS: frozenset[str] = frozenset({
+    "DOCKER_HOST",
+    "DOCKER_CONTEXT",
+    "DOCKER_TLS_VERIFY",
+    "DOCKER_CERT_PATH",
+    "DOCKER_CONFIG",
+    "LD_PRELOAD",
+    "LD_AUDIT",
+    "LD_DEBUG",
+    "LD_DEBUG_OUTPUT",
+    "LD_SHOW_AUXV",
+    "LD_DYNAMIC_WEAK",
+    "LD_ORIGIN_PATH",
+    "GCONV_PATH",
+    "BASH_ENV",
+    "ENV",
+    "ZDOTDIR",
+    "PERL5OPT",
+    "RUBYOPT",
+    "PYTHONINSPECT",
+})
+
+
+def _extract_image_registry(image_ref: str) -> str:
+    """Resolve the OCI registry hostname (defaulting to docker.io for short refs)."""
+    no_digest = image_ref.split("@", 1)[0]
+    if "/" not in no_digest:
+        return "docker.io"
+    first = no_digest.split("/", 1)[0]
+    if "." in first or ":" in first or first.lower() == "localhost":
+        return first
+    return "docker.io"
 _ALLOWED_CONFIG_VALUE_TOKENS: frozenset[str] = frozenset({
     "GAME_PORT",
     "QUERY_PORT",
@@ -213,6 +249,7 @@ _ALLOWED_WORKSHOP_PATH_TOKENS: frozenset[str] = frozenset({
     "WORKSHOP_APP_ID",
     "WORKSHOP_ID",
     "BASENAME",
+    "STEM",
 })
 
 
@@ -285,14 +322,77 @@ def _is_safe_relative_template(
 # ── Modelle ────────────────────────────────────────────────────────────────
 
 
+BlueprintPlatform = Literal["pc", "ps5", "xbox", "crossplay"]
+BlueprintVersioningProvider = Literal[
+    "mojang",
+    "papermc",
+    "purpurmc",
+    "fabric",
+    "forge",
+    "neoforge",
+    "spigot",
+    "sponge",
+]
+
+_ENV_KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
+_STEAM_BRANCH_ID_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$")
+
+
+class BlueprintVersioning(BaseModel):
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    provider: BlueprintVersioningProvider
+    envKey: str = Field(default="VERSION", min_length=1, max_length=64)
+    supportsDowngradeWarning: bool = True
+
+    @field_validator("envKey")
+    @classmethod
+    def _check_env_key(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not _ENV_KEY_RE.fullmatch(cleaned):
+            raise ValueError(
+                "meta.versioning.envKey muss ein gueltiger Env-Schluessel (^[A-Z][A-Z0-9_]{0,63}$) sein."
+            )
+        return cleaned
+
+
 class BlueprintMeta(BaseModel):
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
     id: str = Field(min_length=1, max_length=64)
     name: str = Field(min_length=1, max_length=128)
+    game: str | None = Field(default=None, max_length=128)
+    edition: str | None = Field(default=None, max_length=128)
     category: BlueprintCategory
     author: str | None = Field(default=None, max_length=128)
     description: str | None = Field(default=None, max_length=1024)
+    shopTagline: str | None = Field(default=None, max_length=160)
+    shopStory: str | None = Field(default=None, max_length=2000)
+    versioning: BlueprintVersioning | None = None
+    platforms: list[BlueprintPlatform] = Field(
+        default_factory=lambda: ["pc"], min_length=1, max_length=4
+    )
+
+    @field_validator("shopTagline", "shopStory", mode="before")
+    @classmethod
+    def _normalize_optional_shop_text(cls, v: object) -> object:
+        if isinstance(v, str):
+            stripped = v.strip()
+            return stripped or None
+        return v
+
+    @field_validator("platforms", mode="after")
+    @classmethod
+    def _dedupe_platforms(cls, value: list[BlueprintPlatform]) -> list[BlueprintPlatform]:
+        return list(dict.fromkeys(value)) or ["pc"]
+
+    @field_validator("game", "edition", mode="before")
+    @classmethod
+    def _normalize_optional_group_label(cls, v: object) -> object:
+        if isinstance(v, str):
+            stripped = v.strip()
+            return stripped or None
+        return v
 
     @field_validator("id", mode="before")
     @classmethod
@@ -331,11 +431,13 @@ class BlueprintRuntime(BaseModel):
     # Erlaubt pro-Blueprint Tuning. Default niedrig; für SCUM/Wine oft 45-120s nötig,
     # bis erste Console-Logs erscheinen (KISS: zentrale Config statt harter Defaults pro Game).
     startupCheckSeconds: float = Field(default=5.0, ge=0.0, le=300.0)
-    # Enges Opt-in fuer Runtimes wie UMU/pressure-vessel, die innerhalb des
-    # bereits rootless laufenden Containers einen User-Namespace erzeugen.
-    # Aktiviert ausschliesslich seccomp=unconfined; cap_drop=ALL,
-    # no-new-privileges und das Verbot von privileged/host-network bleiben.
+    # Nur fuer Runtimes wie UMU/pressure-vessel. Default aus. Aktiviert
+    # das schmalere Wine/Proton-Seccomp-Profil (niemals seccomp=unconfined);
+    # cap_drop=ALL, no-new-privileges und Host-/Privileged-Verbote bleiben.
     allowUnprivilegedUserNamespaces: bool = Field(default=False)
+    # Erlaubt exec auf gemounteten tmpfs-Pfaden (z. B. /tmp fuer Java/SQLite JNI).
+    # Standardmaessig an; fuer strikt gehaertete Container gezielt abschaltbar.
+    allowTmpfsExec: bool = Field(default=True)
     # Opt-in fuer den Exec-Tab (POST /servers/{id}/exec). Default aus,
     # weil Exec sicherheitsrelevant ist (User fuehrt Befehle im Container
     # aus). 1.4.7+
@@ -347,11 +449,21 @@ class BlueprintRuntime(BaseModel):
     @field_validator("image")
     @classmethod
     def _check_image(cls, v: str) -> str:
-        if not _DOCKER_IMAGE_RE.match(v):
+        if not _DOCKER_IMAGE_RE.match(v) or ".." in v.split("/"):
             raise ValueError(
                 "runtime.image ist kein gueltiger Docker-Image-Name "
                 "(erlaubt: Buchstaben, Ziffern, ``._/:@-``)."
             )
+        from config import settings
+
+        allowed_raw = (getattr(settings, "allowed_image_registries", "") or "").strip()
+        if allowed_raw and allowed_raw != "*":
+            allowed_hosts = {h.strip().lower() for h in allowed_raw.split(",") if h.strip()}
+            registry_host = _extract_image_registry(v).lower()
+            if registry_host not in allowed_hosts:
+                raise ValueError(
+                    f"runtime.image Registry '{registry_host}' ist nicht auf der Allowlist."
+                )
         return v
 
     @field_validator("workdir")
@@ -386,6 +498,16 @@ class BlueprintRuntime(BaseModel):
                     f"runtime.env-Key '{key}' ist ungueltig "
                     "(erlaubt: ^[A-Z][A-Z0-9_]*$)."
                 )
+            if key in _FORBIDDEN_ENV_KEYS:
+                raise ValueError(
+                    f"runtime.env-Key '{key}' ist aus Sicherheitsgruenden verboten."
+                )
+            if key == "LD_LIBRARY_PATH":
+                for segment in value.split(":"):
+                    if ".." in Path(segment.replace("\\", "/")).parts:
+                        raise ValueError(
+                            "runtime.env['LD_LIBRARY_PATH'] darf keine '..'-Segmente enthalten."
+                        )
             # Shell-Substitutionszeichen auch in Env-Werten ausschliessen.
             # ``docker run -e KEY=VALUE`` uebergibt das ohne Shell-Auswertung,
             # aber Defense-in-Depth fuer den Fall, dass ein Konsument den Wert
@@ -538,10 +660,42 @@ class BlueprintPort(BaseModel):
     protocol: BlueprintPortProtocol
 
 
+class BlueprintSteamBranch(BaseModel):
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    id: str = Field(min_length=1, max_length=64)
+    label: str = Field(min_length=1, max_length=80)
+    description: str | None = Field(default=None, max_length=240)
+    requiresPassword: bool = False
+
+    @field_validator("id")
+    @classmethod
+    def _check_branch_id(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not _STEAM_BRANCH_ID_RE.fullmatch(cleaned):
+            raise ValueError(
+                "source.steam.branches[].id: ungueltiger Name (erlaubt: Buchstaben, Ziffern, . _ -)."
+            )
+        return cleaned
+
+    @field_validator("label", "description", mode="before")
+    @classmethod
+    def _normalize_text(cls, value: object) -> object:
+        if isinstance(value, str):
+            stripped = value.strip()
+            return stripped or None
+        return value
+
+
 class BlueprintSteamSource(BaseModel):
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
     appId: str
+    # Optionale Steam Game-ID fuer das offizielle Store-Artwork
+    # (library_hero.jpg). Nur noetig, wenn sie von der Server-Tool-appId
+    # abweicht (z. B. Project Zomboid: Server 380870, Spiel 108600).
+    # Gleich oder leer = Resolver nutzt die Fallback-Kette.
+    artworkAppId: str | None = Field(default=None, max_length=10)
     platform: BlueprintSteamPlatform
     compatibility: BlueprintSteamCompatibility | None = None
     requiresLogin: bool = False
@@ -553,17 +707,54 @@ class BlueprintSteamSource(BaseModel):
             "Weglassen oder null = public (Standard-Release)."
         ),
     )
+    branches: list[BlueprintSteamBranch] = Field(default_factory=list, max_length=16)
     validate_: bool = Field(
         default=True,
         alias="validate",
         description="if False: \"+app_update <id>\" without \"validate\" (faster, less error-prone for some Proton apps like SCUM); generic Blueprint control for ALL supported Steam games to avoid slow starts and 0x226 state errors on every start/restart",
     )
 
+    @field_validator("branches", mode="after")
+    @classmethod
+    def _dedupe_branches(
+        cls, value: list[BlueprintSteamBranch]
+    ) -> list[BlueprintSteamBranch]:
+        seen: set[str] = set()
+        out: list[BlueprintSteamBranch] = []
+        for entry in value:
+            if entry.id in seen:
+                continue
+            seen.add(entry.id)
+            out.append(entry)
+        return out
+
+    def effective_branches(self) -> list[BlueprintSteamBranch]:
+        """Liefert die gepflegten Branches oder den Standard-Branch."""
+        if self.branches:
+            return list(self.branches)
+        default_id = self.branch or "public"
+        label = "Standard (public)" if default_id == "public" else default_id
+        return [BlueprintSteamBranch(id=default_id, label=label)]
+
     @field_validator("appId")
     @classmethod
     def _check_app_id(cls, v: str) -> str:
         if not _NUMERIC_ID_RE.match(v):
             raise ValueError("source.steam.appId muss numerischer String sein (^\\\\d{1,10}$).")
+        return v
+
+    @field_validator("artworkAppId")
+    @classmethod
+    def _check_artwork_app_id(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        v = v.strip()
+        if not v:
+            return None
+        if not _NUMERIC_ID_RE.match(v):
+            raise ValueError(
+                "source.steam.artworkAppId muss numerischer String sein (^\\d{1,10}$)."
+            )
         return v
 
     @field_validator("branch")
@@ -650,7 +841,7 @@ class BlueprintGithubSource(BaseModel):
         v = v.strip()
         if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", v):
             raise ValueError("source.github.repo muss owner/repo sein (nur github.com).")
-        if ".." in v or v.startswith("/"):
+        if ".." in v or v.startswith("/") or v.startswith("-") or "/-" in v:
             raise ValueError("source.github.repo: ungültiges Format.")
         return v
 
@@ -658,7 +849,17 @@ class BlueprintGithubSource(BaseModel):
     @classmethod
     def _check_branch(cls, v: str) -> str:
         v = v.strip()
-        if not v or "\x00" in v or "/" in v or "\\" in v:
+        if (
+            not v
+            or "\x00" in v
+            or "\\" in v
+            or "//" in v
+            or ".." in v
+            or "@{" in v
+            or v.startswith(("/", "-"))
+            or v.endswith(("/", ".", ".lock"))
+            or any(c.isspace() or c in "~^:?*[]" for c in v)
+        ):
             raise ValueError("source.github.branch: ungültiger Branch-Name.")
         return v
 
@@ -797,6 +998,75 @@ class BlueprintSource(BaseModel):
         return defaults[self.type]
 
 
+class BlueprintModIdResolverFormat(str, Enum):
+    INI_KEY = "iniKey"
+    REGEX = "regex"
+
+
+class BlueprintModIdResolverFallback(str, Enum):
+    SKIP = "skip"
+    WORKSHOP_ID = "workshopId"
+
+
+class BlueprintModIdResolver(BaseModel):
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    name: str = Field(..., min_length=1, max_length=64, pattern=r"^[a-z0-9_-]+$")
+    fileGlob: str = Field(..., min_length=1, max_length=512)
+    format: BlueprintModIdResolverFormat = BlueprintModIdResolverFormat.INI_KEY
+    key: str | None = Field(default=None, max_length=64)
+    regex: str | None = Field(default=None, max_length=256)
+    maxMatches: int = Field(default=16, ge=1, le=64)
+    fallback: BlueprintModIdResolverFallback = BlueprintModIdResolverFallback.SKIP
+
+    @field_validator("fileGlob")
+    @classmethod
+    def _check_file_glob(cls, v: str) -> str:
+        if not _is_safe_relative_template(
+            v,
+            allowed_tokens=_ALLOWED_WORKSHOP_PATH_TOKENS,
+            allow_glob=True,
+        ):
+            raise ValueError(
+                "modIdResolver.fileGlob muss ein sicherer relativer Pfad mit "
+                "whitelisted Workshop-Tokens sein."
+            )
+        return v
+
+
+class BlueprintModListTarget(BaseModel):
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    file: str = Field(..., min_length=1, max_length=512)
+    key: str | None = Field(default=None, min_length=1, max_length=128)
+    valueSource: str = Field(..., min_length=1, max_length=128)
+    separator: str = Field(default=";", max_length=8)
+    entryTemplate: str | None = Field(default=None, max_length=64)
+
+    @field_validator("file")
+    @classmethod
+    def _check_file(cls, v: str) -> str:
+        if not _is_safe_relative_template(
+            v,
+            allowed_tokens=frozenset({"SERVER_NAME"}),
+            allow_glob=False,
+        ):
+            raise ValueError(
+                "modListTarget.file muss ein sicherer relativer Pfad sein (optional mit {SERVER_NAME})."
+            )
+        return v
+
+    @field_validator("valueSource")
+    @classmethod
+    def _check_value_source(cls, v: str) -> str:
+        if v in ("workshopIds", "postInstallTargetBasenames") or v.startswith("resolvedIds:"):
+            return v
+        raise ValueError(
+            "modListTarget.valueSource muss 'workshopIds', 'postInstallTargetBasenames' "
+            "oder 'resolvedIds:<name>' sein."
+        )
+
+
 class BlueprintMods(BaseModel):
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
@@ -807,12 +1077,23 @@ class BlueprintMods(BaseModel):
     curseforgeGameId: str | None = None
     curseforgeClassId: str | None = None
     curseforgeInstallPath: str | None = None
+    supportsModrinth: bool = False
+    modrinthProjectTypes: list[str] = Field(default_factory=list, max_length=8)
+    modrinthLoaders: list[str] = Field(default_factory=list, max_length=12)
+    modrinthInstallPath: str | None = None
+    supportsThunderstore: bool = False
+    thunderstoreCommunity: str | None = None
+    thunderstoreInstallPath: str | None = None
     filterTags: list[str] = Field(default_factory=list, max_length=10)
     modInjection: BlueprintModInjection = BlueprintModInjection.NONE
     modStartupArgumentFormat: str | None = Field(default=None, max_length=256)
     modStartupArgumentSeparator: str = Field(default=";", max_length=8)
     modListFilePath: str | None = Field(default=None, max_length=512)
     modListContent: BlueprintModListContent = BlueprintModListContent.WORKSHOP_IDS
+    modListKey: str | None = Field(default=None, min_length=1, max_length=128)
+    modListSeparator: str = Field(default=";", max_length=8)
+    modIdResolvers: list[BlueprintModIdResolver] = Field(default_factory=list, max_length=8)
+    modListTargets: list[BlueprintModListTarget] = Field(default_factory=list, max_length=16)
     postInstall: list["BlueprintWorkshopFileAction"] = Field(default_factory=list, max_length=32)
 
     @field_validator("filterTags")
@@ -865,6 +1146,69 @@ class BlueprintMods(BaseModel):
             )
         return v
 
+    @field_validator("modrinthProjectTypes")
+    @classmethod
+    def _check_modrinth_project_types(cls, v: list[str]) -> list[str]:
+        allowed = {"mod", "modpack", "plugin", "datapack", "shader", "resourcepack"}
+        out: list[str] = []
+        for item in v:
+            val = str(item or "").strip().lower()
+            if val not in allowed:
+                raise ValueError(
+                    f"mods.modrinthProjectTypes enthaelt ungueltigen Typ '{item}'."
+                )
+            if val not in out:
+                out.append(val)
+        return out
+
+    @field_validator("modrinthLoaders")
+    @classmethod
+    def _check_modrinth_loaders(cls, v: list[str]) -> list[str]:
+        out: list[str] = []
+        for item in v:
+            val = str(item or "").strip().lower()
+            if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,31}", val):
+                raise ValueError(
+                    f"mods.modrinthLoaders enthaelt ungueltigen Loader '{item}'."
+                )
+            if val not in out:
+                out.append(val)
+        return out
+
+    @field_validator("modrinthInstallPath")
+    @classmethod
+    def _check_modrinth_install_path(cls, v: str | None) -> str | None:
+        if v is None or v == "":
+            return None
+        if not _is_safe_relative_path(v):
+            raise ValueError(
+                "mods.modrinthInstallPath muss sicherer relativer Pfad ohne '..' sein."
+            )
+        return v
+
+    @field_validator("thunderstoreCommunity")
+    @classmethod
+    def _check_thunderstore_community(cls, v: str | None) -> str | None:
+        if v is None or v == "":
+            return None
+        val = v.strip().lower()
+        if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", val):
+            raise ValueError(
+                "mods.thunderstoreCommunity muss ein gueltiger Community-Slug sein (a-z, 0-9, '-')."
+            )
+        return val
+
+    @field_validator("thunderstoreInstallPath")
+    @classmethod
+    def _check_thunderstore_install_path(cls, v: str | None) -> str | None:
+        if v is None or v == "":
+            return None
+        if not _is_safe_relative_path(v):
+            raise ValueError(
+                "mods.thunderstoreInstallPath muss sicherer relativer Pfad ohne '..' sein."
+            )
+        return v
+
     @field_validator("modStartupArgumentFormat")
     @classmethod
     def _check_format(cls, v: str | None) -> str | None:
@@ -900,6 +1244,24 @@ class BlueprintMods(BaseModel):
             )
         return v
 
+    @field_validator("modListKey")
+    @classmethod
+    def _check_modlist_key(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", v):
+            raise ValueError("mods.modListKey darf nur Buchstaben, Zahlen und '_' enthalten.")
+        return v
+
+    @field_validator("modListSeparator")
+    @classmethod
+    def _check_modlist_separator(cls, v: str) -> str:
+        if not v:
+            return ";"
+        if any(ch in v for ch in ("\n", "\r", "\x00", "=")):
+            raise ValueError("mods.modListSeparator enthaelt ein unzulaessiges Zeichen.")
+        return v
+
     @model_validator(mode="after")
     def _check_consistency(self) -> "BlueprintMods":
         if self.supportsSteamWorkshop:
@@ -912,6 +1274,11 @@ class BlueprintMods(BaseModel):
                 raise ValueError(
                     "mods.curseforgeGameId ist Pflicht, wenn supportsCurseForge=true."
                 )
+        if self.supportsThunderstore:
+            if not self.thunderstoreCommunity:
+                raise ValueError(
+                    "mods.thunderstoreCommunity ist Pflicht, wenn supportsThunderstore=true."
+                )
 
         if self.modInjection == BlueprintModInjection.STARTUP_ARG:
             if not self.modStartupArgumentFormat:
@@ -923,16 +1290,63 @@ class BlueprintMods(BaseModel):
                     "mods.modStartupArgumentFormat muss den Platzhalter '{mods}' enthalten."
                 )
         if self.modInjection == BlueprintModInjection.FILE:
-            if not self.modListFilePath:
+            if not self.modListFilePath and not self.modListTargets:
                 raise ValueError(
-                    "mods.modListFilePath ist Pflicht bei modInjection=file."
+                    "mods.modListFilePath oder mods.modListTargets ist Pflicht bei modInjection=file."
                 )
-        if self.modListContent == BlueprintModListContent.POST_INSTALL_TARGET_BASENAMES:
+        if self.modListTargets:
+            resolver_names = {r.name for r in self.modIdResolvers}
+            for target in self.modListTargets:
+                if target.valueSource.startswith("resolvedIds:"):
+                    r_name = target.valueSource.split(":", 1)[1]
+                    if r_name not in resolver_names:
+                        raise ValueError(
+                            f"modListTarget referenziert unbekannten Resolver '{r_name}'."
+                        )
+        if self.modListContent == BlueprintModListContent.POST_INSTALL_TARGET_BASENAMES and not self.modListTargets:
             if not self.postInstall:
                 raise ValueError(
                     "mods.postInstall ist Pflicht bei modListContent=postInstallTargetBasenames."
                 )
+        if self.modListContent == BlueprintModListContent.INI_KEY and not self.modListKey and not self.modListTargets:
+            raise ValueError("mods.modListKey ist Pflicht bei modListContent=iniKey.")
         return self
+
+    def available_providers(self) -> list[str]:
+        providers: list[str] = []
+        if self.supportsCurseForge:
+            providers.append("curseforge")
+        if self.supportsModrinth:
+            providers.append("modrinth")
+        if self.supportsSteamWorkshop:
+            providers.append("steam")
+        if self.supportsThunderstore:
+            providers.append("thunderstore")
+        return providers
+
+    def effective_mod_list_targets(self) -> list[BlueprintModListTarget]:
+        if self.modListTargets:
+            return self.modListTargets
+        if self.modInjection != BlueprintModInjection.FILE or not self.modListFilePath:
+            return []
+
+        value_source = "workshopIds"
+        if self.modListContent == BlueprintModListContent.POST_INSTALL_TARGET_BASENAMES:
+            value_source = "postInstallTargetBasenames"
+        elif self.modListContent == BlueprintModListContent.WORKSHOP_IDS:
+            value_source = "workshopIds"
+        elif self.modListContent == BlueprintModListContent.INI_KEY:
+            value_source = "workshopIds"
+
+        return [
+            BlueprintModListTarget(
+                file=self.modListFilePath,
+                key=self.modListKey if self.modListContent == BlueprintModListContent.INI_KEY else None,
+                valueSource=value_source,
+                separator=self.modListSeparator,
+                entryTemplate=None,
+            )
+        ]
 
 
 class BlueprintWorkshopFileAction(BaseModel):
@@ -941,7 +1355,23 @@ class BlueprintWorkshopFileAction(BaseModel):
     operation: BlueprintWorkshopFileOperation
     source: str = Field(min_length=1, max_length=512)
     target: str = Field(min_length=1, max_length=512)
+    purgeBefore: list[str] = Field(default_factory=list, max_length=16)
     required: bool = False
+
+    @field_validator("purgeBefore")
+    @classmethod
+    def _check_purge_before(cls, v: list[str]) -> list[str]:
+        for p in v:
+            if not _is_safe_relative_template(
+                p,
+                allowed_tokens=_ALLOWED_WORKSHOP_PATH_TOKENS,
+                allow_glob=True,
+            ):
+                raise ValueError(
+                    f"mods.postInstall.purgeBefore Pfad '{p}' muss ein sicherer relativer Pfad mit "
+                    "whitelisted Workshop-Tokens sein."
+                )
+        return v
 
     @field_validator("source")
     @classmethod
@@ -1475,6 +1905,277 @@ class BlueprintBackups(BaseModel):
         return cleaned
 
 
+class BlueprintPlayerConfigTarget(BaseModel):
+    """Konfigurationsziel fuer gebuchte Spieler-Slots am Blueprint."""
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    type: Literal["ini", "env", "regex"]
+    file: str | None = Field(default=None, max_length=512)
+    section: str | None = Field(default=None, max_length=256)
+    key: str | None = Field(default=None, max_length=256)
+    regex: str | None = Field(default=None, max_length=512)
+    replacement: str | None = Field(default=None, max_length=512)
+
+    @model_validator(mode="after")
+    def _check_target_fields(self) -> "BlueprintPlayerConfigTarget":
+        if self.type in ("ini", "regex"):
+            if not self.file or not _is_safe_relative_path(self.file):
+                raise ValueError(
+                    "players.configTarget.file muss ein sicherer relativer Pfad ohne '..' sein."
+                )
+        if self.type == "ini":
+            if not self.section or not self.section.strip():
+                raise ValueError("players.configTarget.section fehlt fuer type='ini'.")
+            if not self.key or not self.key.strip():
+                raise ValueError("players.configTarget.key fehlt fuer type='ini'.")
+        elif self.type == "env":
+            if not self.key or not _ENV_KEY_RE.match(self.key):
+                raise ValueError(
+                    "players.configTarget.key muss fuer type='env' ^[A-Z][A-Z0-9_]*$ erfuellen."
+                )
+            if self.key in _FORBIDDEN_ENV_KEYS:
+                raise ValueError(
+                    f"players.configTarget.key '{self.key}' ist aus Sicherheitsgruenden verboten."
+                )
+        elif self.type == "regex":
+            if not self.regex or "\x00" in self.regex:
+                raise ValueError("players.configTarget.regex fehlt oder ist ungueltig.")
+            try:
+                re.compile(self.regex)
+            except re.error as exc:
+                raise ValueError(
+                    f"players.configTarget.regex ist keine gueltige Regex: {exc}"
+                ) from exc
+            if (
+                not self.replacement
+                or "\x00" in self.replacement
+                or "{SLOTS}" not in self.replacement
+            ):
+                raise ValueError(
+                    "players.configTarget.replacement muss den Platzhalter '{SLOTS}' enthalten."
+                )
+        return self
+
+
+class BlueprintPlayers(BaseModel):
+    """Deklariert konfigurierbare Spieler-Slots und Live-Query-Protokoll."""
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    min: int = Field(default=1, ge=1, le=1000)
+    max: int = Field(ge=1, le=1000)
+    configTarget: BlueprintPlayerConfigTarget
+    queryProtocol: Literal["a2s", "minecraft_slp", "gamespy", "rcon", "none"] = "none"
+    queryPortRole: Literal["game", "query", "rcon"] = "query"
+
+    @model_validator(mode="after")
+    def _check_bounds(self) -> "BlueprintPlayers":
+        if self.max < self.min:
+            raise ValueError("players.max darf nicht unter players.min liegen.")
+        return self
+
+
+def _validate_frontend_cmd_argv(
+    cmd: list[str] | None, *, field_name: str
+) -> list[str] | None:
+    if cmd is None:
+        return None
+    if not cmd or len(cmd) > 32:
+        raise ValueError(f"{field_name}: leere oder zu lange Befehlsliste.")
+    out: list[str] = []
+    for part in cmd:
+        if not isinstance(part, str) or not part.strip():
+            raise ValueError(f"{field_name}: leere Argumente verboten.")
+        if "\x00" in part or "\n" in part or "\r" in part:
+            raise ValueError(f"{field_name}: Steuerzeichen verboten.")
+        if any(ch in part for ch in (";", "&", "|", "$", "`")):
+            raise ValueError(f"{field_name}: Shell-Metazeichen verboten.")
+        out.append(part.strip())
+    return out
+
+
+class BlueprintFrontendBuild(BaseModel):
+    """Build-Konfiguration fuer ``meta.category='frontend'``."""
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    installCommand: list[str] | None = None
+    buildCommand: list[str] | None = None
+    outputDir: str | None = Field(default=None, max_length=256)
+    nodeVersion: Literal["20", "22", "24"] = "22"
+    timeoutSeconds: int = Field(default=900, ge=60, le=1800)
+
+    @field_validator("installCommand")
+    @classmethod
+    def _check_install_cmd(cls, v: list[str] | None) -> list[str] | None:
+        return _validate_frontend_cmd_argv(v, field_name="frontend.build.installCommand")
+
+    @field_validator("buildCommand")
+    @classmethod
+    def _check_build_cmd(cls, v: list[str] | None) -> list[str] | None:
+        return _validate_frontend_cmd_argv(v, field_name="frontend.build.buildCommand")
+
+    @field_validator("outputDir")
+    @classmethod
+    def _check_output_dir(cls, v: str | None) -> str | None:
+        if v is None or v == "":
+            return None
+        v = v.strip()
+        if not _is_safe_relative_path(v):
+            raise ValueError(
+                "frontend.build.outputDir muss ein sicherer relativer Pfad ohne '..' sein."
+            )
+        return v
+
+
+class BlueprintFrontend(BaseModel):
+    """Frontend-Konfiguration fuer statische und gebaute Web-Frontends."""
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    build: BlueprintFrontendBuild = Field(default_factory=BlueprintFrontendBuild)
+    spaFallback: bool = True
+    previewsAllowed: bool = True
+    maxPreviews: int = Field(default=5, ge=0, le=20)
+    env: dict[str, str] = Field(default_factory=dict)
+
+    @field_validator("env")
+    @classmethod
+    def _check_env(cls, v: dict[str, str]) -> dict[str, str]:
+        for key, value in v.items():
+            if not _ENV_KEY_RE.match(key):
+                raise ValueError(
+                    f"frontend.env-Key '{key}' ist ungueltig (erlaubt: ^[A-Z][A-Z0-9_]*$)."
+                )
+            if key in _FORBIDDEN_ENV_KEYS:
+                raise ValueError(
+                    f"frontend.env-Key '{key}' ist aus Sicherheitsgruenden verboten."
+                )
+            for seq in _FORBIDDEN_STARTUP_SEQ:
+                if seq in value:
+                    raise ValueError(
+                        f"frontend.env['{key}'] enthaelt verbotene Sequenz '{seq}'."
+                    )
+            for ch in _FORBIDDEN_STARTUP_CHARS:
+                if ch in value:
+                    raise ValueError(
+                        f"frontend.env['{key}'] enthaelt verbotenes Zeichen '{ch}'."
+                    )
+        return v
+
+
+_FORBIDDEN_VARIABLE_KEYS: frozenset[str] = _FORBIDDEN_ENV_KEYS | frozenset({
+    "PATH",
+    "HOME",
+    "SHELL",
+    "USER",
+    "UID",
+    "GID",
+    "IFS",
+})
+_VARIABLE_GROUP_RE = re.compile(r"^[a-z][a-z0-9_-]{0,63}$")
+_RUNTIME_PORT_TOKEN_RE = re.compile(r"\{[A-Z0-9_]*_PORT\}")
+
+
+class BlueprintVariableType(str, Enum):
+    SELECT = "select"
+    STRING = "string"
+    NUMBER = "number"
+    BOOLEAN = "boolean"
+    SECRET = "secret"
+    GIT_URL = "git_url"
+
+
+class BlueprintVariableOption(BaseModel):
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    value: str = Field(min_length=1, max_length=256)
+    label: str = Field(min_length=1, max_length=128)
+    badge: str | None = Field(default=None, max_length=48)
+
+
+class BlueprintVariable(BaseModel):
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    key: str = Field(min_length=1, max_length=64)
+    label: str = Field(min_length=1, max_length=128)
+    description: str | None = Field(default=None, max_length=512)
+    group: str = Field(default="general", min_length=1, max_length=64)
+    type: BlueprintVariableType = BlueprintVariableType.STRING
+    default: str = Field(default="", max_length=1024)
+    options: list[BlueprintVariableOption] = Field(default_factory=list, max_length=64)
+    allowCustom: bool = False
+    placeholder: str | None = Field(default=None, max_length=256)
+    required: bool = False
+    customerEditable: bool = True
+    min: float | None = None
+    max: float | None = None
+    pattern: str | None = Field(default=None, max_length=256)
+    requiresRestart: bool = True
+
+    @field_validator("key")
+    @classmethod
+    def _check_key(cls, v: str) -> str:
+        cleaned = v.strip()
+        if not _ENV_KEY_RE.fullmatch(cleaned):
+            raise ValueError(
+                f"Variablen-Schluessel '{v}' muss dem Muster [A-Z][A-Z0-9_]* entsprechen."
+            )
+        if cleaned in _FORBIDDEN_VARIABLE_KEYS or cleaned.startswith(("DOCKER_", "MSM_")):
+            raise ValueError(
+                f"Variablen-Schluessel '{cleaned}' ist aus Sicherheitsgruenden gesperrt."
+            )
+        return cleaned
+
+    @field_validator("group")
+    @classmethod
+    def _check_group(cls, v: str) -> str:
+        cleaned = v.strip().lower()
+        if not _VARIABLE_GROUP_RE.fullmatch(cleaned):
+            raise ValueError(
+                f"Variablen-Gruppe '{v}' muss klein geschrieben sein (z. B. version, gameplay)."
+            )
+        return cleaned
+
+    @field_validator("default")
+    @classmethod
+    def _check_default(cls, v: str) -> str:
+        if "\x00" in v or "\r" in v or "\n" in v:
+            raise ValueError("Variablen-Default darf keine Zeilenumbrueche oder NUL-Bytes enthalten.")
+        return v
+
+    @field_validator("pattern")
+    @classmethod
+    def _check_pattern(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        if "\x00" in v:
+            raise ValueError("Regex-Muster darf kein NUL-Byte enthalten.")
+        try:
+            re.compile(v)
+        except re.error as exc:
+            raise ValueError(f"Ungueltiges Regex-Muster in variables[].pattern: {exc}") from exc
+        return v
+
+    @model_validator(mode="after")
+    def _check_variable_rules(self) -> "BlueprintVariable":
+        if (
+            self.type == BlueprintVariableType.SELECT
+            and not self.options
+            and not self.allowCustom
+        ):
+            raise ValueError(
+                f"Variable '{self.key}' (type=select) braucht mindestens eine Option oder allowCustom=true."
+            )
+        option_vals = [opt.value for opt in self.options]
+        if len(option_vals) != len(set(option_vals)):
+            raise ValueError(f"Variable '{self.key}' enthaelt doppelte option-Werte.")
+        if self.min is not None and self.max is not None and self.min > self.max:
+            raise ValueError(f"Variable '{self.key}': min darf nicht groesser als max sein.")
+        return self
+
+
 class Blueprint(BaseModel):
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
@@ -1483,6 +2184,7 @@ class Blueprint(BaseModel):
     runtime: BlueprintRuntime
     ports: list[BlueprintPort] = Field(min_length=0)
     source: BlueprintSource
+    frontend: BlueprintFrontend | None = None
     mods: BlueprintMods | None = None
     backup: BlueprintBackup | None = None
     health: BlueprintHealth | None = None
@@ -1490,6 +2192,8 @@ class Blueprint(BaseModel):
     diagnostics: BlueprintDiagnostics | None = None
     recovery: BlueprintRecovery | None = None
     backups: BlueprintBackups | None = None
+    players: BlueprintPlayers | None = None
+    variables: list[BlueprintVariable] = Field(default_factory=list, max_length=64)
 
 
     @field_validator("version")
@@ -1519,6 +2223,51 @@ class Blueprint(BaseModel):
     def effective_mods(self) -> BlueprintMods:
         """Liefert ``self.mods`` oder ein neutrales Default-Objekt."""
         return self.mods or BlueprintMods()
+
+    @model_validator(mode="after")
+    def _check_frontend_contract(self) -> "Blueprint":
+        if self.meta.category == BlueprintCategory.FRONTEND:
+            if self.frontend is None:
+                raise ValueError(
+                    "Blueprints mit meta.category='frontend' benoetigen einen 'frontend'-Block."
+                )
+            if self.source.type not in (
+                BlueprintSourceType.GITHUB,
+                BlueprintSourceType.MANUAL_UPLOAD,
+                BlueprintSourceType.DOCKER_ONLY,
+            ):
+                raise ValueError(
+                    "Frontend-Blueprints erlauben nur source.type 'github', 'manualUpload' oder 'dockerOnly'."
+                )
+            if (
+                self.source.type != BlueprintSourceType.GITHUB
+                and self.frontend.previewsAllowed
+            ):
+                raise ValueError(
+                    "frontend.previewsAllowed ist nur mit source.type='github' moeglich."
+                )
+            if self.runtime.image != "caddy:2-alpine":
+                raise ValueError(
+                    "Frontend-Blueprints muessen runtime.image='caddy:2-alpine' verwenden."
+                )
+        elif self.frontend is not None:
+            raise ValueError(
+                "Der 'frontend'-Block ist nur bei meta.category='frontend' erlaubt."
+            )
+        seen_var_keys: set[str] = set()
+        runtime_env = self.runtime.env or {}
+        for var in self.variables:
+            if var.key in seen_var_keys:
+                raise ValueError(f"Doppelter Variablen-Schluessel '{var.key}' im Blueprint.")
+            seen_var_keys.add(var.key)
+            env_default = runtime_env.get(var.key)
+            if isinstance(env_default, str) and (
+                "{BIND_IP}" in env_default or _RUNTIME_PORT_TOKEN_RE.search(env_default)
+            ):
+                raise ValueError(
+                    f"Variable '{var.key}' kollidiert mit einem port- oder bind-gebundenen Wert in runtime.env."
+                )
+        return self
 
 
 # ── Loader ────────────────────────────────────────────────────────────────
@@ -1634,6 +2383,8 @@ COMMENTED_TEMPLATE_DE: str = """{
     /*
     "steam": {
       "appId": "2394010",
+      // Optionale Game-ID fuer das Store-Artwork (nur wenn abweichend von appId)
+      "artworkAppId": null,
       "platform": "linux",
       "compatibility": "native",
       "requiresLogin": false
@@ -1750,7 +2501,7 @@ COMMENTED_TEMPLATE_EN: str = """{
     // Grace-Period for docker stop (SIGTERM then SIGKILL). Default 30s, range 5..600.
     // Raise for persistent-world servers (save/snapshot) to avoid data loss.
     "stopGracePeriodSeconds": 30,
-    // Only for runtimes such as UMU/pressure-vessel. Defaults to false. Relaxes Docker seccomp only;
+    // Only for runtimes such as UMU/pressure-vessel. Defaults to false. Selects the narrowed Wine/Proton seccomp profile (never seccomp=unconfined);
     // cap-drop=ALL, no-new-privileges, non-root user, and host-network/privileged bans remain active.
     "allowUnprivilegedUserNamespaces": false,
     // Files that should be automatically patched before startup (e.g., INI files)
@@ -1779,6 +2530,8 @@ COMMENTED_TEMPLATE_EN: str = """{
     /*
     "steam": {
       "appId": "2394010",
+      // Optional game ID for store artwork (only if different from appId)
+      "artworkAppId": null,
       "platform": "linux",
       "compatibility": "native",
       "requiresLogin": false

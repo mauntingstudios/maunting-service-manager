@@ -17,6 +17,7 @@
 import { api, isNetworkOrOfflineError } from '@/api/client'
 import i18n from '@/i18n'
 import { oeffneBrowser, pruefeBiometrieVerfuegbar, verifiziereBiometrie } from '@/desktop/tauri'
+import { fehlerText } from '@/lib/fehlerText'
 import { useBrowserBestaetigung } from '@/stores/browserBestaetigung'
 
 async function checkAndroidBiometric(): Promise<boolean> {
@@ -193,8 +194,10 @@ export type PasskeyZweck =
   | 'oauth_link'
   | '2fa_change'
   | 'vault_reset'
+  | 'vault_rotation'
   | 'kamera_sicherung'
   | 'notification_channel'
+  | 'localhost_connections'
 
 function nachB64url(puffer: ArrayBuffer): string {
   const bytes = new Uint8Array(puffer)
@@ -327,6 +330,27 @@ export function inDerApp(): boolean {
 const STAND_TAKT_MS = 2000
 
 /**
+ * Kennung dieses Fensters für den laufenden Browser-Vorgang.
+ *
+ * Der Server schickt sie im Bestätigungsereignis mit. So erkennt die App ihr
+ * eigenes Ereignis und zeigt den Hinweis nicht doppelt; andere angemeldete
+ * Fenster desselben Kontos sehen ihn.
+ */
+const eigeneClients = new Set<string>()
+
+export function istEigenerBestaetigungsClient(client: unknown): boolean {
+  return typeof client === 'string' && eigeneClients.has(client)
+}
+
+function neuerClient(): string {
+  try {
+    return window.crypto.randomUUID()
+  } catch {
+    return `c-${Date.now()}-${Math.random().toString(36).slice(2)}`
+  }
+}
+
+/**
  * Passkey-Bestätigung für die App über den Standardbrowser.
  *
  * Ein Passkey gilt nur für die Adresse des Panels, die App läuft unter
@@ -336,11 +360,29 @@ const STAND_TAKT_MS = 2000
  * er erst mit der eigentlichen Aktion, einmal und nur für `zweck`.
  */
 async function imBrowserBestaetigen(zweck: PasskeyZweck): Promise<BrowserNachweis> {
-  const { vorgang, zahl, url } = await api<{ vorgang: string; zahl: number; url: string }>('/auth/passkey/browser', {
-    method: 'POST',
-    body: JSON.stringify({ zweck }),
-  })
-  await oeffneBrowser(url)
+  const client = neuerClient()
+  eigeneClients.add(client)
+  let antwort: { vorgang: string; zahl: number; url: string }
+  try {
+    antwort = await api<{ vorgang: string; zahl: number; url: string }>('/auth/passkey/browser', {
+      method: 'POST',
+      body: JSON.stringify({ zweck, client }),
+    })
+  } catch (fehler) {
+    eigeneClients.delete(client)
+    throw fehler
+  }
+  const { vorgang, zahl, url } = antwort
+  try {
+    await oeffneBrowser(url)
+  } catch (fehler) {
+    // Der Grund gehört auf den Schirm: ohne Browser kann niemand bestätigen.
+    throw new Error(
+      i18n.t('auth.browserBestaetigung.openFailed', {
+        grund: fehlerText(fehler, i18n.t('common.error')),
+      }),
+    )
+  }
 
   return new Promise<BrowserNachweis>((resolve, reject) => {
     let fertig = false
@@ -349,6 +391,7 @@ async function imBrowserBestaetigen(zweck: PasskeyZweck): Promise<BrowserNachwei
       if (fertig) return
       fertig = true
       clearTimeout(takt)
+      eigeneClients.delete(client)
       useBrowserBestaetigung.getState().setzen(null)
       if (fehler) reject(fehler)
       else resolve({ type: 'browser', vorgang })
@@ -368,6 +411,7 @@ async function imBrowserBestaetigen(zweck: PasskeyZweck): Promise<BrowserNachwei
       if (!fertig) takt = setTimeout(fragen, STAND_TAKT_MS)
     }
     useBrowserBestaetigung.getState().setzen({
+      vorgang,
       zahl,
       adresse: url,
       abbrechen: () => ende(new Error(i18n.t('auth.passkeyErrors.cancelled'))),

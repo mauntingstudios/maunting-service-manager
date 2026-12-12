@@ -143,11 +143,20 @@ def delete_server_completely(db: Session, *, server_id: int, actor: ActorContext
 
     # ── 5. Unwiderrufliche Dateiloeschung ─────────────────────────────────
     dir_removed = False
-    if not is_local:
+    from services.node_capacity import (
+        agent_server_key,
+        remove_node_disk_quota,
+        should_delegate_node_fs_to_agent,
+    )
+
+    if should_delegate_node_fs_to_agent(node):
+        remove_node_disk_quota(node, server.id, install_dir=install_dir)
         try:
             from services.node_client import NodeClient
 
-            NodeClient.from_node(node).files_delete_server_root(server.id)
+            NodeClient.from_node(node).files_delete_server_root(
+                agent_server_key(server.id, install_dir)
+            )
             dir_removed = True
         except Exception as exc:
             logger.warning(
@@ -176,7 +185,7 @@ def delete_server_completely(db: Session, *, server_id: int, actor: ActorContext
             raise _fail("server_directory_delete_failed") from exc
 
     backups_removed = False
-    if is_local and os.path.exists(backup_dir):
+    if os.path.exists(backup_dir):
         try:
             shutil.rmtree(backup_dir)
             backups_removed = True
@@ -203,6 +212,16 @@ def delete_server_completely(db: Session, *, server_id: int, actor: ActorContext
                 raise _fail("server_console_log_delete_failed") from exc
 
     # ── 6. Datenbankzeile entfernen (Cascade raeumt Rechte, Mods, Backups) ─
+    try:
+        from services import server_dns_service
+
+        server_dns_service.cleanup_server_subdomain(db, server)
+    except Exception:
+        logger.debug(
+            "Cloudflare-Subdomain-Cleanup vor Server-Delete uebersprungen (server_id=%s)",
+            server.id,
+            exc_info=True,
+        )
     audit_service.record_privileged_action(
         db,
         user_id=principal.id,

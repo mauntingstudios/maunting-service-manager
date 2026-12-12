@@ -38,6 +38,10 @@ pub struct Konfig {
     pub vergessen_beim_schliessen: bool,
     /// Hardwarebeschleunigung (GPU) für Webseiten und Oberfläche nutzen.
     pub hardwarebeschleunigung: bool,
+    /// Ob fremde Audioquellen während aktiver Mikrofonnutzung abgesenkt werden.
+    pub audio_ducking_aktiv: bool,
+    /// Stärke der Audio-Absenkung in Prozent (10–90, Vorgabe 60 = 40 % Restlautstärke).
+    pub audio_ducking_prozent: u8,
 }
 
 impl Default for Konfig {
@@ -51,6 +55,8 @@ impl Default for Konfig {
             download_fragen: false,
             vergessen_beim_schliessen: false,
             hardwarebeschleunigung: true,
+            audio_ducking_aktiv: true,
+            audio_ducking_prozent: audio_ducking::PROZENT_STANDARD,
         }
     }
 }
@@ -75,6 +81,12 @@ fn pfad(app: &AppHandle) -> Result<PathBuf, String> {
 /// Steht darin mehr, als `Konfig` kennt, wird sie gleich neu geschrieben. Die
 /// erste Fassung des Browsers legte dort das Access-Token im Klartext ab; ohne
 /// das Neuschreiben bliebe es in der Datei liegen.
+pub(crate) fn aus_wert(roh: &serde_json::Value) -> Konfig {
+    let mut konfig: Konfig = serde_json::from_value(roh.clone()).unwrap_or_default();
+    konfig.audio_ducking_prozent = audio_ducking::prozent_klemmen(konfig.audio_ducking_prozent);
+    konfig
+}
+
 pub fn laden(app: &AppHandle) -> Konfig {
     let Ok(p) = pfad(app) else {
         return Konfig::default();
@@ -82,13 +94,32 @@ pub fn laden(app: &AppHandle) -> Konfig {
     let Some(roh) = fs::read_to_string(&p).ok().and_then(|i| serde_json::from_str::<serde_json::Value>(&i).ok()) else {
         return Konfig::default();
     };
-    let konfig: Konfig = serde_json::from_value(roh.clone()).unwrap_or_default();
+    let konfig = aus_wert(&roh);
     if hat_fremde_felder(&roh) {
         if let Err(fehler) = speichern(app, &konfig) {
             eprintln!("[MSB] Alte Konfiguration nicht bereinigt: {fehler}");
         }
     }
     konfig
+}
+
+/// Liest `hardwarebeschleunigung` vor dem Aufbau der Tauri-Fenster aus dem
+/// Plattform-Konfigurationsordner, damit `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`
+/// schon für `main` und `kontextmenue` konsistent gesetzt ist.
+#[cfg(windows)]
+pub fn hardwarebeschleunigung_vor_start(identifier: &str) -> bool {
+    let Some(basis) = std::env::var_os("APPDATA").filter(|v| !v.is_empty()) else {
+        return true;
+    };
+    hardwarebeschleunigung_aus_datei(&PathBuf::from(basis).join(identifier).join(DATEI))
+}
+
+#[cfg(any(windows, test))]
+fn hardwarebeschleunigung_aus_datei(pfad: &std::path::Path) -> bool {
+    let Some(roh) = fs::read_to_string(pfad).ok().and_then(|i| serde_json::from_str::<serde_json::Value>(&i).ok()) else {
+        return true;
+    };
+    aus_wert(&roh).hardwarebeschleunigung
 }
 
 fn hat_fremde_felder(roh: &serde_json::Value) -> bool {
@@ -160,12 +191,19 @@ pub fn felder_einmischen(basis: &Konfig, felder: serde_json::Value) -> Result<Ko
         .collect();
     konfig.schild_ausnahmen.sort();
     konfig.schild_ausnahmen.dedup();
+    konfig.audio_ducking_prozent = audio_ducking::prozent_klemmen(konfig.audio_ducking_prozent);
     Ok(konfig)
 }
 
 #[tauri::command(async)]
-pub fn konfig_laden(zustand: State<'_, KonfigZustand>) -> Konfig {
-    zustand.0.lock().unwrap().clone()
+pub fn konfig_laden(app: AppHandle) -> Konfig {
+    // Immer die Datei: der Zustand daneben entsteht erst im Setup des
+    // Programms, die Oberflaeche fragt aber schon beim Laden nach der
+    // Panel-Adresse (`__MSM_API_URL` in `browser/main.tsx`). Aus dem
+    // Zustand kam dann der leere Standard, die Adresse blieb leer und der
+    // Refresh ging an die eigene Herkunft (404) — die Sitzung kam nach einem
+    // Neustart nie wieder, ohne dass die Oberflaeche es zeigte (bis 12.12.2026).
+    laden(&app)
 }
 
 #[tauri::command(async)]
@@ -235,5 +273,40 @@ mod tests {
         // nicht in ihr liegen bleibt.
         assert!(hat_fremde_felder(&serde_json::from_str(alt).unwrap()));
         assert!(!hat_fremde_felder(&serde_json::to_value(Konfig::default()).unwrap()));
+    }
+
+    #[test]
+    fn ducking_vorgaben_und_klemmung_gelten_fuer_laden_und_einmischen() {
+        let standard = Konfig::default();
+        assert!(standard.audio_ducking_aktiv);
+        assert_eq!(standard.audio_ducking_prozent, audio_ducking::PROZENT_STANDARD);
+
+        let alt = aus_wert(&json!({"eingerichtet": true}));
+        assert!(alt.audio_ducking_aktiv);
+        assert_eq!(alt.audio_ducking_prozent, audio_ducking::PROZENT_STANDARD);
+
+        assert_eq!(aus_wert(&json!({"audio_ducking_prozent": 4})).audio_ducking_prozent, 10);
+        assert_eq!(aus_wert(&json!({"audio_ducking_prozent": 99})).audio_ducking_prozent, 90);
+
+        let neu = felder_einmischen(
+            &standard,
+            json!({"audio_ducking_aktiv": false, "audio_ducking_prozent": 0}),
+        )
+        .unwrap();
+        assert!(!neu.audio_ducking_aktiv);
+        assert_eq!(neu.audio_ducking_prozent, 10);
+
+        let hoch = felder_einmischen(&neu, json!({"audio_ducking_prozent": 120})).unwrap();
+        assert_eq!(hoch.audio_ducking_prozent, 90);
+    }
+
+    #[test]
+    fn liest_hardwarebeschleunigung_vor_start_mit_standard_true() {
+        let pfad = std::env::temp_dir().join(format!("msb-konfig-gpu-{}.json", std::process::id()));
+        let _ = fs::remove_file(&pfad);
+        assert!(hardwarebeschleunigung_aus_datei(&pfad));
+        fs::write(&pfad, r#"{"hardwarebeschleunigung":false}"#).unwrap();
+        assert!(!hardwarebeschleunigung_aus_datei(&pfad));
+        let _ = fs::remove_file(&pfad);
     }
 }

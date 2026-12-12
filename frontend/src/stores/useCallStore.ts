@@ -38,6 +38,7 @@ import {
   verteileAnAlle,
 } from '@/services/raumSchluessel'
 import { toneAbgang, toneAufgelegt, toneBeitritt } from '@/components/calling/anrufToene'
+import { aktiveDuckingQuellen, duckingBelegen } from '@/lib/audioDucking'
 import { saveAudioSettings } from '@/lib/audioSettings'
 import { toast } from '@/stores/toastStore'
 import type { Participant, Room } from 'livekit-client'
@@ -753,24 +754,28 @@ export const useCallStore = create<UseCallState>((set, get) => {
     setMode: (mode) => set({ mode }),
 
     checkActiveCall: async () => {
-      try {
-        const res = await holeAktivenAnruf()
+      const [activeRes, pendingRes] = await Promise.allSettled([
+        holeAktivenAnruf(),
+        holeAusstehendeAnrufe(),
+      ])
+
+      if (activeRes.status === 'fulfilled') {
+        const res = activeRes.value
         if (res.has_active_call && res.call && get().state === 'idle') {
           set({ crossDeviceCall: res.call })
         } else {
           set({ crossDeviceCall: null })
         }
-      } catch {
-        // Nicht fatal bei Netzwerkfehlern
       }
 
-      try {
-        const pending = await holeAusstehendeAnrufe()
+      if (pendingRes.status === 'fulfilled') {
+        const pending = pendingRes.value
         if (pending.group_calls) {
           set({ activeGroupCalls: pending.group_calls })
         }
         if (get().state === 'incoming') {
-          const isStillPending = pending.has_pending_call && pending.call && pending.call.signaling_token === get().raum
+          const isStillPending =
+            pending.has_pending_call && pending.call && pending.call.signaling_token === get().raum
           if (!isStillPending) {
             brecheCallTimersAb()
             set({
@@ -791,8 +796,6 @@ export const useCallStore = create<UseCallState>((set, get) => {
             c.signaling_token,
           )
         }
-      } catch {
-        // Nicht fatal bei Netzwerkfehlern
       }
     },
 
@@ -804,6 +807,27 @@ useAuthStore.subscribe((state, prevState) => {
     setzeAnrufIdentitaet(null)
   }
 })
+
+let callDuckingFrei: (() => void) | null = null
+
+function synchronisiereAnrufDucking(state: UseCallState): void {
+  const sollDucken =
+    state.state === 'active' &&
+    !state.isMuted &&
+    !state.isDeafened &&
+    !state.serverStumm
+  if (sollDucken) {
+    if (!callDuckingFrei || !aktiveDuckingQuellen().includes('call')) {
+      callDuckingFrei?.()
+      callDuckingFrei = duckingBelegen('call')
+    }
+  } else if (callDuckingFrei) {
+    callDuckingFrei()
+    callDuckingFrei = null
+  }
+}
+
+useCallStore.subscribe(synchronisiereAnrufDucking)
 
 // Im Entwicklungsmodus von der Konsole aus erreichbar. Ein Anruffenster mit
 // acht Teilnehmern laesst sich sonst nur mit acht Konten ansehen, und genau

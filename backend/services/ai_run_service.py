@@ -197,6 +197,13 @@ def _unlesbarer_zustand() -> dict:
 def zustand_schreiben(run: AiRun, zustand: dict) -> None:
     run.state_json = json.dumps(zustand, ensure_ascii=True, separators=(",", ":"))
     run.updated_at = _jetzt()
+    if getattr(run, "id", None):
+        try:
+            from services.ai_stream.lifecycle import frischer_start_invalidieren
+
+            frischer_start_invalidieren(run.id)
+        except Exception:
+            pass
 
 
 def arbeitsspeicher_leeren(run: AiRun, zustand: dict | None = None) -> dict:
@@ -551,6 +558,17 @@ def _aufgabe_planen(run_id: str) -> bool:
     unterwegs", und der Kommentar unten beschrieb ein Ziel, das die Pruefung
     gar nicht erreichen konnte.
     """
+    from config import settings
+    from services import redis_backplane
+
+    if (getattr(settings, "worker_mode", "all") or "all").strip().lower() == "api":
+        if redis_backplane.is_redis_enabled() and redis_backplane.is_worker_alive():
+            redis_backplane.publish_sync(
+                redis_backplane.CHANNEL_WORKER_AI_RUN,
+                {"action": "start", "run_id": run_id},
+            )
+            return True
+
     schleife = _SCHLEIFE
     if schleife is None or schleife.is_closed():
         return False
@@ -607,9 +625,22 @@ def aufgabe_abbrechen(run_id: str) -> bool:
     bleibt endgueltig (``_lauf_abschliessen``), und vor einer Schreibrunde wird
     nachgesehen, wem der Lauf noch gehoert (``segment_ausfuehren``).
     """
+    from config import settings
+    from services import redis_backplane
+
+    if redis_backplane.is_redis_enabled():
+        redis_backplane.publish_sync(
+            redis_backplane.CHANNEL_WORKER_AI_RUN,
+            {"action": "cancel", "run_id": run_id},
+        )
+
     aufgabe = _AUFGABEN.get(run_id)
     if aufgabe is None or aufgabe.done():
+        if (getattr(settings, "worker_mode", "all") or "all").strip().lower() == "api":
+            if redis_backplane.is_redis_enabled() and redis_backplane.is_worker_alive():
+                return True
         return False
+
     schleife = _SCHLEIFE
     try:
         laufende_schleife = asyncio.get_running_loop()
@@ -962,6 +993,39 @@ async def vorflug(
     return Vorflug(anbieter=anbieter, denken=denken, stufe=stufe, fenster=fenster), anbieter
 
 
+def protokolliere_fehlschlag(db: Session, run: AiRun, stop_reason: str | None) -> None:
+    """Schreibt einen gescheiterten KI-Lauf ins Audit, ohne ihn zu blockieren.
+
+    Der Eintrag liegt in einem Savepoint derselben Transaktion: scheitert nur
+    die Protokollzeile, wird der Lauf trotzdem als fehlgeschlagen festgehalten.
+    Die Details tragen den stabilen Fehlercode, nicht die Anbieterantwort —
+    darin koennten Schluessel oder Nutzertext stehen.
+    """
+    try:
+        from services import audit_service
+
+        # Den Statuswechsel vor dem Savepoint festschreiben: scheitert nur die
+        # Protokollzeile, bleibt der Lauf trotzdem als fehlgeschlagen stehen.
+        db.flush()
+        with db.begin_nested():
+            audit_service.record_privileged_action(
+                db,
+                user_id=run.user_id,
+                action="ai.run.failed",
+                target_type="ai_run",
+                target_id=run.id,
+                details={
+                    "stop_reason": stop_reason,
+                    "provider_id": run.provider_id,
+                    "server_id": run.last_server_id,
+                },
+                origin="ai",
+                commit=False,
+            )
+    except Exception:
+        logger.exception("Fehlgeschlagener KI-Lauf konnte nicht protokolliert werden")
+
+
 def anlauf(db: Session, run: AiRun) -> bool:
     """Der Anlauf-Schwanz: Kanal eroeffnen, Segment planen — oder ehrlich scheitern.
 
@@ -976,6 +1040,7 @@ def anlauf(db: Session, run: AiRun) -> bool:
     if not lauf_starten(run.id):
         run.status = "failed"
         run.stop_reason = "no_runtime"
+        protokolliere_fehlschlag(db, run, "no_runtime")
         db.commit()
         return False
     return True
@@ -1006,6 +1071,7 @@ def unterbrochene_laeufe_abgleichen(db: Session) -> int:
     for run in laeufe:
         run.status = "failed"
         run.stop_reason = "process_restart"
+        protokolliere_fehlschlag(db, run, "process_restart")
         arbeitsspeicher_leeren(run)
         run.updated_at = _jetzt()
     if not laeufe:
@@ -1113,9 +1179,10 @@ async def _wiederanlauf_versuchen(db: Session, run: AiRun, rahmen: dict) -> bool
     user = db.get(User, run.user_id)
     titel = str(rahmen.get("titel") or "Auftrag")
     kanal = str(rahmen.get("kanal") or "chat")
+    alter_zustand = zustand_lesen(run)
 
     def _melden(text: str) -> None:
-        if user is None:
+        if user is None or isinstance(alter_zustand.get("aufgabe"), dict):
             return
         try:
             ai_meldestelle.melden(
@@ -1182,9 +1249,8 @@ async def _wiederanlauf_versuchen(db: Session, run: AiRun, rahmen: dict) -> bool
     # einzige Grund, warum dieser Lauf noch einmal anfängt — der Mensch sitzt
     # unverändert vor demselben Gerät. Fällt die Kennung hier weg, wären die
     # Desktop-Aufträge des Nachfolgers wieder für jedes gekoppelte Gerät
-    # abholbar (`desktop_job_service.naechster`), und zwar dauerhaft: eine
-    # Familie bekommt ein Lauf nur beim Anlegen.
-    alter_zustand = zustand_lesen(run)
+    # Desktop-Auftraege bleiben an diesem Geraet.
+    # (`alter_zustand` wurde oben bereits ausgelesen.)
     neuer, fehler = lauf_beginnen(
         db,
         user=user,

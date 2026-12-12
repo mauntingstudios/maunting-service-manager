@@ -158,6 +158,21 @@ def _port_map(server: Server) -> dict[str, int]:
         r = getattr(server, "rcon_port", None)
         if isinstance(r, int) and 1 <= r <= 65535:
             result["rcon"] = r
+    if "web" not in result:
+        w = getattr(server, "web_port", None) or getattr(server, "game_port", None) or result.get("game")
+        if isinstance(w, int) and 1 <= w <= 65535:
+            result["web"] = w
+        elif result:
+            result["web"] = next(iter(result.values()))
+        else:
+            srv_id = getattr(server, "id", None)
+            result["web"] = 27000 + (srv_id % 1000) if isinstance(srv_id, int) else 27025
+    if "game" not in result:
+        g = getattr(server, "game_port", None) or result.get("web")
+        if isinstance(g, int) and 1 <= g <= 65535:
+            result["game"] = g
+        elif result:
+            result["game"] = next(iter(result.values()))
     return result
 
 

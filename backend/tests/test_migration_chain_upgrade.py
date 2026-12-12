@@ -17,6 +17,7 @@ Head und zurueck.
 import re
 from pathlib import Path
 
+import pytest
 from alembic import command
 from alembic.config import Config
 from alembic.script import ScriptDirectory
@@ -30,9 +31,21 @@ from database import Base
 # Letzte Revision auf `main`. Alles danach ist neu in diesem Branch.
 BASE_REVISION = "20260731_01"
 
+
+def _expected_head_revision() -> str:
+    cfg = Config()
+    cfg.set_main_option("script_location", str(Path(__file__).resolve().parent.parent / "migrations"))
+    head = ScriptDirectory.from_config(cfg).get_current_head()
+    assert head is not None
+    return head
+
+
+HEAD_REVISION = _expected_head_revision()
+
 BRANCH_TABLES = (
     "user_roles",
     "role_ai_limits",
+    "role_ai_model_access",
     "operation_tasks",
     "ai_providers",
     "ai_conversations",
@@ -56,6 +69,39 @@ def _config(backend_dir: Path) -> Config:
     config = Config(str(backend_dir / "alembic.ini"))
     config.set_main_option("script_location", str(backend_dir / "migrations"))
     return config
+
+
+DOCS_TABELLEN = (
+    "doc_assets",
+    "doc_comments",
+    "doc_folders",
+    "doc_members",
+    "doc_pending_edits",
+    "doc_revisions",
+    "documents",
+)
+
+
+def _ohne_dokumente(engine) -> None:
+    """Den Stand vor dem Dokumente-Modul nachstellen.
+
+    ``create_all`` kennt alle Modelle inklusive Docs. Eine reale main-Datenbank
+    hat diese Tabellen nicht; der Test soll den Upgrade-Pfad eines Betreibers
+    pruefen, nicht ein bereits vollstaendiges Schema.
+    """
+    with engine.begin() as conn:
+        conn.execute(text("ALTER TABLE ai_conversations DROP COLUMN IF EXISTS document_id"))
+        conn.execute(
+            text("ALTER TABLE ai_conversations DROP CONSTRAINT IF EXISTS ck_ai_conversations_kind")
+        )
+        conn.execute(
+            text(
+                "ALTER TABLE ai_conversations ADD CONSTRAINT ck_ai_conversations_kind "
+                "CHECK (kind IN ('primary', 'guardian', 'worker'))"
+            )
+        )
+        for tabelle in DOCS_TABELLEN:
+            conn.execute(text(f'DROP TABLE IF EXISTS "{tabelle}" CASCADE'))
 
 
 def test_every_branch_migration_runs_both_ways(tmp_path: Path, pg_wegwerf) -> None:
@@ -171,6 +217,68 @@ def test_every_revision_is_reachable_from_the_head() -> None:
     )
 
 
+def test_docs_preview_migration_adds_missing_indexes_to_create_all_table(
+    pg_wegwerf,
+) -> None:
+    db_url = pg_wegwerf("docs-pending-indexes")
+    previous = settings.database_url
+    settings.database_url = db_url
+    backend_dir = Path(__file__).resolve().parent.parent
+    config = _config(backend_dir)
+    engine = create_engine(db_url)
+    try:
+        Base.metadata.create_all(engine)
+        with engine.begin() as conn:
+            conn.execute(text("DROP INDEX IF EXISTS ix_doc_pending_document_user"))
+            conn.execute(text("DROP INDEX IF EXISTS uq_doc_pending_offen"))
+            conn.execute(text("DROP INDEX IF EXISTS ix_doc_pending_expires"))
+        command.stamp(config, "20261029_01")
+        command.upgrade(config, "20261030_01")
+
+        indexes = {
+            index["name"] for index in inspect(engine).get_indexes("doc_pending_edits")
+        }
+        assert {
+            "ix_doc_pending_document_user",
+            "uq_doc_pending_offen",
+            "ix_doc_pending_expires",
+        } <= indexes
+        command.downgrade(config, "20261029_01")
+        assert "doc_pending_edits" not in inspect(engine).get_table_names()
+    finally:
+        engine.dispose()
+        settings.database_url = previous
+
+
+def test_team_roles_migration_repairs_create_all_columns_and_index(pg_wegwerf) -> None:
+    db_url = pg_wegwerf("team-role-partial")
+    previous = settings.database_url
+    settings.database_url = db_url
+    backend_dir = Path(__file__).resolve().parent.parent
+    config = _config(backend_dir)
+    engine = create_engine(db_url)
+    try:
+        Base.metadata.create_all(engine)
+        with engine.begin() as conn:
+            conn.execute(text("DROP INDEX IF EXISTS ix_team_roles_team_id"))
+            for table in ("team_members", "team_invitations"):
+                conn.execute(text(f'ALTER TABLE "{table}" DROP COLUMN team_role_id'))
+                conn.execute(text(f'ALTER TABLE "{table}" DROP COLUMN IF EXISTS can_access_vault'))
+        command.stamp(config, "20261102_01")
+        command.upgrade(config, "20261102_02")
+
+        for table in ("team_members", "team_invitations"):
+            columns = {column["name"] for column in inspect(engine).get_columns(table)}
+            assert {"team_role_id", "can_access_vault"} <= columns
+        indexes = {
+            index["name"] for index in inspect(engine).get_indexes("team_roles")
+        }
+        assert "ix_team_roles_team_id" in indexes
+    finally:
+        engine.dispose()
+        settings.database_url = previous
+
+
 def test_downgrade_of_the_newest_revision_is_reversible(tmp_path: Path, pg_wegwerf) -> None:
     """Ein Rollback muss moeglich sein, sonst ist ein Fehlschlag endgueltig."""
     db_url = pg_wegwerf("downgrade")
@@ -207,6 +315,7 @@ def test_main_datenbank_erhaelt_die_messenger_brucke(pg_wegwerf) -> None:
     engine = create_engine(db_url)
     try:
         Base.metadata.create_all(engine)
+        _ohne_dokumente(engine)
         command.stamp(config, "20261012_01")
 
         from services.schema_manager import initialize_or_upgrade_schema
@@ -218,7 +327,57 @@ def test_main_datenbank_erhaelt_die_messenger_brucke(pg_wegwerf) -> None:
             version = conn.execute(
                 text("SELECT version_num FROM alembic_version")
             ).scalar()
-        assert version == "20261028_01"
+        assert version == HEAD_REVISION
+    finally:
+        engine.dispose()
+        settings.database_url = previous
+
+
+@pytest.mark.parametrize("docs_revision", ["20261029_01", "20261030_01"])
+def test_docs_revision_ohne_docs_code_kommt_auf_den_main_stand(
+    pg_wegwerf, docs_revision: str
+) -> None:
+    """Eine Datenbank vom Dokumente-Branch startet wieder mit main-Code.
+
+    Die Revision aus dem Docs-Branch ist im main-Code unbekannt. Alembic
+    bricht sonst schon beim Auflösen ab. Die Docs-Tabellen müssen erhalten
+    bleiben, damit ein späterer Docs-Deploy weiterläuft.
+    """
+    db_url = pg_wegwerf("docs-revision")
+    previous = settings.database_url
+    settings.database_url = db_url
+    config = _config(Path(__file__).resolve().parent.parent)
+    from alembic.script import ScriptDirectory
+
+    bekannt = {
+        revision.revision
+        for revision in ScriptDirectory.from_config(config).walk_revisions()
+    }
+    if docs_revision in bekannt:
+        pytest.skip(
+            "Dieser Branch enthaelt den Docs-Code; der Rueckfall-Test gilt "
+            "nur fuer eine main-Datenbank ohne Docs-Modelle."
+        )
+    engine = create_engine(db_url)
+    try:
+        Base.metadata.create_all(engine)
+        command.stamp(config, "20261028_01")
+        with engine.begin() as conn:
+            conn.execute(text("CREATE TABLE documents (id SERIAL PRIMARY KEY)"))
+            conn.execute(
+                text("UPDATE alembic_version SET version_num = :revision"),
+                {"revision": docs_revision},
+            )
+
+        from services.schema_manager import initialize_or_upgrade_schema
+
+        assert initialize_or_upgrade_schema(engine) == "upgraded"
+        assert "documents" in set(inspect(engine).get_table_names())
+        with engine.connect() as conn:
+            version = conn.execute(
+                text("SELECT version_num FROM alembic_version")
+            ).scalar()
+        assert version == HEAD_REVISION
     finally:
         engine.dispose()
         settings.database_url = previous
@@ -238,6 +397,7 @@ def test_server_auf_messenger_revision_kommt_wieder_auf_den_head(pg_wegwerf) -> 
     engine = create_engine(db_url)
     try:
         Base.metadata.create_all(engine)
+        _ohne_dokumente(engine)
         command.stamp(config, "20261011_01")
         # Genau der Stand des Messenger-Branches: 20261012_01 ist nicht in
         # seiner Ahnenreihe, die Zustellungstabellen sind es.
@@ -252,7 +412,118 @@ def test_server_auf_messenger_revision_kommt_wieder_auf_den_head(pg_wegwerf) -> 
             version = conn.execute(
                 text("SELECT version_num FROM alembic_version")
             ).scalar()
-        assert version == "20261028_01"
+        assert version == HEAD_REVISION
+    finally:
+        engine.dispose()
+        settings.database_url = previous
+
+def test_alte_docs_revision_wird_ohne_datenverlust_repariert(pg_wegwerf) -> None:
+    """Ein vor dem Merge installierter Docs-Branch bleibt updatefaehig.
+
+    Dort stand die Docs-Migration unter ``20261028_01`` — derselben ID, die
+    seit dem Merge zu ``user_info`` gehoert. Ohne Reparatur ueberspringt
+    Alembic die main-Migrationen und laeuft beim Anlegen von ``doc_folders``
+    in ein DuplicateTable. Der Test bildet den Zustand nach einem bereits
+    fehlgeschlagenen Update nach: Modelle und Docs-Tabellen sind da, die
+    Revision steht aber noch auf ``20261028_01``. Die Reparatur setzt zurueck,
+    laesst die main-Kette nachlaufen und behaelt vorhandene Dokumente.
+    """
+    db_url = pg_wegwerf("docs-bruecke")
+    previous = settings.database_url
+    settings.database_url = db_url
+    config = _config(Path(__file__).resolve().parent.parent)
+    engine = create_engine(db_url)
+    try:
+        Base.metadata.create_all(engine)
+        command.stamp(config, "20261024_01")
+        with engine.begin() as conn:
+            conn.execute(
+                text("UPDATE alembic_version SET version_num = '20261028_01'")
+            )
+
+        from models import Team, User
+        from models.doc import Document
+        from sqlalchemy.orm import Session
+
+        with Session(engine) as session:
+            user = User(
+                username="bruecke",
+                email_encrypted="x",
+                email_hash="bruecke",
+                password_hash="x",
+                is_active=True,
+            )
+            session.add(user)
+            session.flush()
+            team = Team(name="Bruecke", owner_user_id=user.id)
+            session.add(team)
+            session.flush()
+            session.add(
+                Document(
+                    doc_uid="11111111-1111-1111-1111-111111111111",
+                    team_id=team.id,
+                    title_encrypted="x",
+                    rev=1,
+                )
+            )
+            session.commit()
+
+        from services.schema_manager import initialize_or_upgrade_schema
+
+        assert initialize_or_upgrade_schema(engine) == "upgraded"
+
+        inspector = inspect(engine)
+        with engine.connect() as conn:
+            version = conn.execute(
+                text("SELECT version_num FROM alembic_version")
+            ).scalar()
+            dokumente = conn.execute(text("SELECT count(*) FROM documents")).scalar()
+        assert version == HEAD_REVISION
+        assert "user_infos" in inspector.get_table_names()
+        assert dokumente == 1
+        assert any(
+            index["name"] == "ix_documents_team_updated_id"
+            for index in inspector.get_indexes("documents")
+        )
+    finally:
+        engine.dispose()
+        settings.database_url = previous
+
+def test_vorhandene_queue_indizes_blockieren_die_reparatur_nicht(pg_wegwerf) -> None:
+    """Auch ein halb ausgefuehrter main-Lauf darf die Reparatur nicht stoppen.
+
+    Bricht ein Update mitten in der main-Kette ab, koennen Tabelle und Indizes
+    der E2EE-Queue bereits existieren, waehrend die Revision davor steht. Die
+    Migrationen muessen ihre Indizes dann ueberspringen statt sie erneut
+    anzulegen.
+    """
+    db_url = pg_wegwerf("docs-bruecke-indizes")
+    previous = settings.database_url
+    settings.database_url = db_url
+    config = _config(Path(__file__).resolve().parent.parent)
+    engine = create_engine(db_url)
+    try:
+        Base.metadata.create_all(engine)
+        command.stamp(config, "20261024_01")
+        command.upgrade(config, "20261024_02")
+        with engine.begin() as conn:
+            conn.execute(text("UPDATE alembic_version SET version_num = '20261024_01'"))
+
+        from services.schema_manager import initialize_or_upgrade_schema
+
+        assert initialize_or_upgrade_schema(engine) == "upgraded"
+        with engine.connect() as conn:
+            version = conn.execute(
+                text("SELECT version_num FROM alembic_version")
+            ).scalar()
+            indizes = conn.execute(
+                text(
+                    "SELECT count(*) FROM pg_indexes "
+                    "WHERE indexname = 'ix_e2ee_queue_target_device'"
+                )
+            ).scalar()
+        assert version == HEAD_REVISION
+        assert indizes == 1
     finally:
         engine.dispose()
         settings.database_url = previous

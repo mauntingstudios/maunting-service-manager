@@ -8,6 +8,7 @@ import { useStoryAnsicht } from '@/hooks/useStoryAnsicht'
 // Chat-Kennungen werden lokal aus peerId/groupId gebildet.
 import { fuelleNamenNach, zeigeGespraech } from '@/services/gespraechsListe'
 import { useMessengerNotificationStore } from '@/stores/messengerNotificationStore'
+import { still } from '@/lib/still'
 
 export type MessengerFilterTab = 'all' | 'groups' | 'friends' | 'teams' | 'public'
 export type MessengerNavTab = 'chats' | 'updates' | 'community'
@@ -70,8 +71,10 @@ export function useMessengerKontakte({ currentUserId, messengerGesperrt, gruppen
         seen.add(member.user_id)
         list.push({
           listKey: key(member.user_id), id: member.user_id, userId: member.user_id,
-          username: member.username, avatarUrl: member.avatar_url, status: 'invisible',
-          deviceType: null, client: null, activityKey: null, info: null, isFriend: false, teamName,
+          username: member.username, avatarUrl: member.avatar_url,
+          status: (member.presence?.status as PresenceStatus) || 'invisible',
+          deviceType: member.presence?.device_type, client: member.presence?.client ?? null,
+          activityKey: member.presence?.activity_key, info: null, isFriend: false, teamName,
         })
       } else {
         const existing = list.find((c) => c.userId === member.user_id)
@@ -133,7 +136,6 @@ export function useMessengerKontakte({ currentUserId, messengerGesperrt, gruppen
    * `alleKontakte` entsteht.
    */
   useEffect(() => {
-    if (versteckt.size === 0) return
     const beiEreignis = (e: Event) => {
       const detail = (e as CustomEvent<{
         type?: string
@@ -143,10 +145,13 @@ export function useMessengerKontakte({ currentUserId, messengerGesperrt, gruppen
       if (detail?.type !== 'message_created' || detail.chat_type !== 'direct') return
       const sender = Number(detail.sender_user_id)
       if (!sender || sender === Number(currentUserId)) return
-      if (!versteckt.has(sender)) return
-      void zeigeGespraech(sender)
-        .then(() => loadData())
-        .catch(() => {})
+      if (versteckt.has(sender)) {
+        void zeigeGespraech(sender)
+          .then(() => loadData())
+          .catch((err) => still(err, 'useMessengerKontakte:zeigeGespraech'))
+      } else {
+        void loadData().catch((err) => still(err, 'useMessengerKontakte:loadData'))
+      }
     }
     window.addEventListener('msm:sync-event', beiEreignis)
     return () => window.removeEventListener('msm:sync-event', beiEreignis)

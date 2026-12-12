@@ -10,7 +10,7 @@ import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 're
 import { Columns2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
-import { Zustandsflaeche } from '@/Singra/UI/Zustandsflaeche'
+import { Button, Zustandsflaeche } from '@maunting/ui'
 
 import { useSeitenflaeche } from '../entwickler/werkzeuge'
 import { seitenHost } from '../services/geraetKonfig'
@@ -42,12 +42,12 @@ function EinzelInhalt({ tab, aktion }: { tab?: Tab; aktion: (a: 'zurueck' | 'vor
     return <Startseite privat={!!tab?.privat} />
   }
   if (intern?.seite === 'suche') {
-    return <MsmSuche key={tab.url} tab={tab} />
+    return <MsmSuche key={`${tab.url}-${tab.ladeZaehler ?? 0}`} tab={tab} />
   }
   if (intern) {
     return (
       <Suspense fallback={null}>
-        <EinstellungenSeite teil={intern.teil} />
+        <EinstellungenSeite key={`${tab.url}-${tab.ladeZaehler ?? 0}`} teil={intern.teil} />
       </Suspense>
     )
   }
@@ -58,7 +58,7 @@ function EinzelInhalt({ tab, aktion }: { tab?: Tab; aktion: (a: 'zurueck' | 'vor
           art="fehler"
           titel={t('browser.seite.abgestuerztTitel')}
           text={t('browser.seite.abgestuerztText')}
-          erneutLabel={t('browser.nav.neuLaden')}
+          erneutLabel={t('common.reload')}
           onErneut={() => aktion('neu_laden', tab.id)}
         />
       </div>
@@ -77,9 +77,15 @@ function EinzelInhalt({ tab, aktion }: { tab?: Tab; aktion: (a: 'zurueck' | 'vor
             defaultValue: t('browser.fehlerseite.unbekanntText'),
             host: seitenHost(tab.url) ?? tab.url,
           })}
-          erneutLabel={t('browser.nav.neuLaden')}
+          erneutLabel={t('common.reload')}
           onErneut={() => aktion('neu_laden', tab.id)}
-        />
+        >
+          {tab.fehler === 'webviewUmgebung' && (
+            <Button type="button" variant="primary" className="max-sm:min-h-11" onClick={() => void nativ.neustarten()}>
+              {t('browser.fehlerseite.neustarten')}
+            </Button>
+          )}
+        </Zustandsflaeche>
       </div>
     )
   }

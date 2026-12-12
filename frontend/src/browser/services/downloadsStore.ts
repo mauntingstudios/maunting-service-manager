@@ -54,6 +54,8 @@ export interface DownloadsZustand {
   /** Neue Downloads seit dem letzten Blick in die Liste. */
   neu: number
   ereignis: (e: DownloadEreignis) => void
+  /** Der Browserprozess ist abgestürzt: was noch lädt, lädt nicht mehr. */
+  unterbrochen: () => void
   gesehen: () => void
   leeren: () => void
   loeschen: (kennung: number | string) => void
@@ -125,12 +127,20 @@ export const useDownloadsStore = create<DownloadsZustand>()(
           const neueDatei = e.datei ?? bestehend.datei
           downloads[index] = {
             ...bestehend,
+            url: e.url || bestehend.url,
             stand: e.stand,
             datei: neueDatei,
             kategorie: neueDatei ? kategorieFuerDatei(neueDatei) : bestehend.kategorie,
           }
           return { downloads }
         }),
+
+      unterbrochen: () =>
+        set((s) => ({
+          // Wie beim Einlesen nach einem Neustart: ohne Browserprozess lädt
+          // nichts weiter, und ein Spinner ohne Ende sagt nichts.
+          downloads: s.downloads.map((d) => (ABSCHLUSS.has(d.stand) ? d : { ...d, stand: 'abgebrochen' as const })),
+        })),
 
       gesehen: () => set({ neu: 0 }),
 
@@ -168,12 +178,15 @@ export const useDownloadsStore = create<DownloadsZustand>()(
       merge: (gespeichert, aktuell) => {
         const raw = gespeichert as Partial<DownloadsZustand> | undefined
         if (!raw || !Array.isArray(raw.downloads)) return aktuell
-        // Unvollendete Alt-Downloads beim Einlesen als abgebrochen markieren
-        const bereinigt: Download[] = raw.downloads.map((d) => {
+        // Unvollendete Alt-Downloads beim Einlesen als abgebrochen markieren und
+        // historische Nummern negativ normalisieren, damit neue Sitzungsnummern
+        // (ab 1) niemals mit Alt-Einträgen aus localStorage kollidieren.
+        const bereinigt: Download[] = raw.downloads.map((d, idx) => {
           const fertig = ABSCHLUSS.has(d.stand)
           const dateiOderName = d.datei || d.url || ''
           return {
             ...d,
+            nr: -(idx + 1),
             stand: fertig ? d.stand : 'abgebrochen',
             kategorie: d.kategorie || kategorieFuerDatei(dateiOderName),
             existiert: d.existiert ?? true,

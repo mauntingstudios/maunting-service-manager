@@ -20,12 +20,15 @@ export interface MePermissions {
   global_keys: string[]
   /** server_id -> erlaubte Server-Keys (nur via Delegation, nicht via Rolle) */
   server_keys: Record<string, string[]>
+  has_team_membership?: boolean
 }
 
 export interface Role {
   id: number
   name: string
   description: string | null
+  color?: string
+  icon?: string | null
   is_system: boolean
   permissions: string[]
   created_at: string
@@ -34,12 +37,16 @@ export interface Role {
 export interface RoleCreate {
   name: string
   description?: string | null
+  color?: string
+  icon?: string | null
   permissions: string[]
 }
 
 export interface RoleUpdate {
   name?: string | null
   description?: string | null
+  color?: string | null
+  icon?: string | null
   permissions?: string[] | null
 }
 

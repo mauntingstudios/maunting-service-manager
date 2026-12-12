@@ -26,6 +26,7 @@ import type { E2eeIdentity } from '@/services/e2eeIdentity'
 import {
   ChatSchluesselFehltError,
   ChatNutzlastUngueltigError,
+  ensureChatKeyVersion,
   entpackeChatNutzlast,
   entpackeReaktion,
   erzeugeChatSchluessel,
@@ -294,18 +295,9 @@ export function useKonversation({
     chatId: number,
     memberIds: number[],
   ): Promise<number> => {
-    const { keys, latest_key_version } = await getE2eeChatKeys(chatType, chatId)
-    const eigeneVersionen = keys.map((k) => k.key_version)
-    if (latest_key_version > 0 && eigeneVersionen.includes(latest_key_version)) {
-      return latest_key_version
-    }
-    const version = latest_key_version > 0 ? latest_key_version + 1 : 1
-    await erzeugeChatSchluessel(chatType, chatId, memberIds, version)
-    const nachher = await getE2eeChatKeys(chatType, chatId)
-    if (!nachher.keys.some((k) => k.key_version === version)) {
-      throw new ChatSchluesselFehltError()
-    }
-    return version
+    // Ein Pfad fuer Chat-Versand und Reset: `ensureChatKeyVersion` prueft, ob
+    // die eigene Zeile mit dem aktuellen Kontoschluessel wirklich lesbar ist.
+    return await ensureChatKeyVersion(chatType, chatId, memberIds)
   }, [])
 
   const ensureKeyVersion = useCallback(async (chatZiel: { type: 'direct' | 'group'; id: number }): Promise<number> => {
@@ -364,7 +356,7 @@ export function useKonversation({
       const emoji = await entpackeReaktion(
         chatZiel.type,
         chatZiel.id,
-        message.key_version,
+        reaktion.key_version ?? message.key_version,
         message.id,
         reaktion.user_id,
         reaktion.encrypted_reaction,
@@ -383,6 +375,7 @@ export function useKonversation({
     return {
       id: message.id,
       clientUuid: message.client_uuid,
+      keyVersion: Number(message.key_version),
       senderId,
       senderName: String(payload.sender_name || payload.sender_username || ''),
       text: String(payload.text || ''),
@@ -479,6 +472,7 @@ export function useKonversation({
           // der Umschlag bleibt fuer den naechsten Schluessel liegen.
           await legeOffeneNachrichtAb({
             id: `${chatZiel.type}:${chatZiel.id}:${message.client_uuid}`,
+            messageId: Number(message.id) > 0 ? Number(message.id) : undefined,
             chatType: chatZiel.type,
             chatId: chatZiel.id,
             clientUuid: message.client_uuid,
@@ -547,7 +541,7 @@ export function useKonversation({
       }
       if (auftrag.naechsterVersuch > jetzt) continue
       const message: E2eeMessageItem = {
-        id: 0,
+        id: auftrag.messageId && auftrag.messageId > 0 ? auftrag.messageId : 0,
         client_uuid: auftrag.clientUuid,
         chat_type: auftrag.chatType,
         chat_id: auftrag.chatId,
@@ -703,21 +697,31 @@ export function useKonversation({
     const zielUuid = eintrag.ziel || String(eintrag.felder.target_client_uuid || '')
     switch (eintrag.typ) {
       case 'edit_message': {
-        const version = await ensureKeyVersionFuer(ziel.chatType, ziel.chatId, ziel.mitglieder)
+        const version =
+          (Number(eintrag.felder.key_version) > 0 ? Number(eintrag.felder.key_version) : 0) ||
+          (await ensureKeyVersionFuer(ziel.chatType, ziel.chatId, ziel.mitglieder))
         const text = String(eintrag.felder.new_text || '')
+        const gespeichert = eintrag.felder.nutzlast
+        const nutzlast: Record<string, unknown> = (
+          gespeichert && typeof gespeichert === 'object'
+            ? { ...(gespeichert as Record<string, unknown>), text }
+            : {
+                text,
+                sender_id: eigeneId,
+                sender_name: '',
+                // Altbestand ohne gespeicherte Nutzlast: der Text bleibt
+                // sendbar, aber Anhänge aus dieser Zeit sind bereits verloren.
+                timestamp: String(eintrag.felder.edited_at || new Date().toISOString()),
+              }
+        )
+        nutzlast.edited_at = String(eintrag.felder.edited_at || new Date().toISOString())
         const verschluesselt = await verschluessleChatNutzlast(
           ziel.chatType,
           ziel.chatId,
           zielUuid,
           eigeneId,
           version,
-          {
-            text,
-            sender_id: eigeneId,
-            sender_name: '',
-            timestamp: String(eintrag.felder.edited_at || new Date().toISOString()),
-            edited_at: String(eintrag.felder.edited_at || new Date().toISOString()),
-          },
+          nutzlast,
         )
         await updateChatMessage(zielUuid, {
           encrypted_payload: verschluesselt.encrypted_payload,
@@ -743,7 +747,7 @@ export function useKonversation({
           eigeneId,
           emoji,
         )
-        await reactToChatMessage(zielUuid, nehmen ? null : verschluesselt)
+        await reactToChatMessage(zielUuid, nehmen ? null : verschluesselt, nehmen ? undefined : version)
         return
       }
       case 'pin_message':

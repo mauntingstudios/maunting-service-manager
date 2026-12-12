@@ -26,6 +26,7 @@ class NoteUpdate(BaseModel):
     is_archived: bool | None = None
     note_type: str | None = Field(default=None, max_length=32)
     team_id: int | None = None
+    expected_updated_at: datetime | None = None
 
 
 _ABDRUCK = r"^[A-Za-z0-9+/]{22}$"
@@ -42,6 +43,10 @@ class Kontoschluessel(BaseModel):
     stand: int = 0
     geraet: str | None = None
     signatur: str | None = None
+    envelope: str | None = None
+    envelope_signature: str | None = None
+    envelope_signer_device_id: str | None = None
+    envelope_updated_at: datetime | None = None
 
 
 class KontoschluesselSetzen(BaseModel):
@@ -52,6 +57,8 @@ class KontoschluesselSetzen(BaseModel):
     stand: int = Field(ge=1)
     geraet: str = Field(min_length=1, max_length=64)
     signatur: str = Field(min_length=1, max_length=128)
+    envelope: str | None = Field(default=None, max_length=32768)
+    envelope_signature: str | None = Field(default=None, max_length=512)
 
 
 # Ein Chiffrat ist groesser als sein Klartext (Base64, Nonce, Tag). Die Grenze

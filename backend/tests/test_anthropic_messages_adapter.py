@@ -20,6 +20,9 @@ from models import AiProvider
 from services.anthropic_messages_adapter import (
     ANTHROPIC_VERSION,
     STANDARD_MAX_TOKENS,
+    TOOL_SEARCH_BETA_HEADER,
+    TOOL_SEARCH_TOOL_NAME,
+    TOOL_SEARCH_TOOL_TYPE,
     _fehler_im_ereignis,
     nachrichten_uebersetzen,
     spricht_messages,
@@ -163,14 +166,21 @@ def test_the_system_text_leaves_the_message_list() -> None:
 
 
 def test_a_late_system_message_is_not_lost() -> None:
-    """`ai_lage` haengt den Lageblock spaet als zweite Systemnachricht an."""
+    """`ai_lage` haengt den Lageblock spaet als Systemnachricht an; sie bleibt im Verlauf vor der letzten Frage."""
     system, verlauf = nachrichten_uebersetzen([
         {"role": "system", "content": "Du bist MSM."},
         {"role": "user", "content": "Hallo"},
         {"role": "system", "content": "Es ist 20:00 Uhr."},
+        {"role": "user", "content": "Wie spaet ist es?"},
     ])
-    assert system == "Du bist MSM.\n\nEs ist 20:00 Uhr."
+    assert system == "Du bist MSM."
     assert len(verlauf) == 1
+    assert verlauf[0]["role"] == "user"
+    texts = [block["text"] for block in verlauf[0]["content"]]
+    assert len(texts) == 3
+    assert texts[0] == "Hallo"
+    assert "Es ist 20:00 Uhr." in texts[1]
+    assert texts[2] == "Wie spaet ist es?"
 
 
 def test_a_tool_call_becomes_text_and_tool_use_blocks() -> None:
@@ -441,7 +451,7 @@ async def test_the_request_carries_the_right_headers_address_and_fields() -> Non
     ]
     # Die aktuelle Denkform — nie ``budget_tokens``, das lehnen die aktuellen
     # Modelle laut Microsofts Modelltabelle ab.
-    assert client.gesendet["thinking"] == {"type": "adaptive"}
+    assert client.gesendet["thinking"] == {"type": "adaptive", "display": "summarized"}
     assert client.gesendet["output_config"] == {"effort": "high"}
     assert "budget_tokens" not in json.dumps(client.gesendet)
 
@@ -537,3 +547,276 @@ async def test_a_missing_key_never_reaches_the_network() -> None:
             pass
     assert fehler.value.code == "AI_PROVIDER_KEY_MISSING"
     assert client.gesendet is None
+
+
+@pytest.mark.asyncio
+async def test_anthropic_direct_cache_control_summarized_thinking_max_tokens_and_speed() -> None:
+    """Anthropic direkt sendet Top-Level cache_control, display=summarized, Katalog-max_tokens und speed."""
+    client = _FakeClient(_sse(
+        {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "ok"}},
+        {"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 2}},
+        {"type": "message_stop"},
+    ))
+    usage = StreamUsage()
+    async for _ in stream_messages(
+        client,
+        provider=_provider("anthropic"),
+        api_key="sk-ant-test",
+        messages=[{"role": "system", "content": "System"}, {"role": "user", "content": "Hi"}],
+        usage=usage,
+        reasoning=True,
+        reasoning_effort="high",
+        cache_marke=True,
+        max_tokens=16_384,
+        speed="fast",
+    ):
+        pass
+
+    assert str(client.adresse) == "https://api.anthropic.com/v1/messages"
+    assert client.gesendet["cache_control"] == {"type": "ephemeral"}
+    assert client.gesendet["thinking"] == {"type": "adaptive", "display": "summarized"}
+    assert client.gesendet["output_config"] == {"effort": "high"}
+    assert client.gesendet["max_tokens"] == 16_384
+    assert client.gesendet["speed"] == "fast"
+    assert usage.stop_reason == "end_turn"
+
+
+@pytest.mark.asyncio
+async def test_anthropic_structured_outputs_merges_into_output_config() -> None:
+    """json_schema wird in output_config.format eingetragen, ohne effort zu ueberschreiben."""
+    schema = {"type": "object", "properties": {"ok": {"type": "boolean"}}, "required": ["ok"]}
+    client = _FakeClient(_sse(
+        {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": '{"ok":true}'}},
+        {"type": "message_stop"},
+    ))
+    async for _ in stream_messages(
+        client,
+        provider=_provider("anthropic"),
+        api_key="sk-ant-test",
+        messages=[{"role": "user", "content": "Pruefe"}],
+        usage=StreamUsage(),
+        reasoning=True,
+        reasoning_effort="medium",
+        json_schema=schema,
+    ):
+        pass
+
+    assert client.gesendet["output_config"] == {
+        "effort": "medium",
+        "format": {"type": "json_schema", "schema": schema},
+    }
+
+
+@pytest.mark.asyncio
+async def test_anthropic_stop_reason_refusal_and_context_window_exceeded() -> None:
+    """refusal (HTTP 200 mit leerem content) und model_context_window_exceeded werden sauber gemeldet."""
+    refusal_client = _FakeClient(_sse(
+        {"type": "message_start", "message": {"usage": {"input_tokens": 10}}},
+        {
+            "type": "message_delta",
+            "delta": {
+                "stop_reason": "refusal",
+                "stop_details": {"category": "cyber", "explanation": "Blocked by policy"},
+            },
+            "usage": {"output_tokens": 0},
+        },
+        {"type": "message_stop"},
+    ))
+    with pytest.raises(AiProviderRequestError) as refusal_err:
+        async for _ in stream_messages(
+            refusal_client,
+            provider=_provider("anthropic"),
+            api_key="sk-ant-test",
+            messages=[{"role": "user", "content": "Test"}],
+            usage=StreamUsage(),
+        ):
+            pass
+    assert refusal_err.value.code == "AI_PROVIDER_REFUSAL"
+    assert "Blocked by policy" in (refusal_err.value.detail or "")
+
+    ctx_client = _FakeClient(_sse(
+        {"type": "message_delta", "delta": {"stop_reason": "model_context_window_exceeded"}},
+        {"type": "message_stop"},
+    ))
+    with pytest.raises(AiProviderRequestError) as ctx_err:
+        async for _ in stream_messages(
+            ctx_client,
+            provider=_provider("anthropic"),
+            api_key="sk-ant-test",
+            messages=[{"role": "user", "content": "Test"}],
+            usage=StreamUsage(),
+        ):
+            pass
+    assert ctx_err.value.code == "AI_PROVIDER_CONTEXT_EXCEEDED"
+
+
+def test_werkzeuge_uebersetzen_supports_defer_loading_and_bm25_search_tool() -> None:
+    """``defer_names`` markiert benannte Werkzeuge und stellt BM25-Tool-Search voran."""
+    tools = [
+        {"type": "function", "function": {"name": "list_my_servers", "description": "Kern"}},
+        {"type": "function", "function": {"name": "propose_backup", "description": "Backup"}},
+    ]
+    uebersetzt = werkzeuge_uebersetzen(tools, defer_names=frozenset({"propose_backup"}))
+    assert uebersetzt is not None
+    assert uebersetzt[0] == {"type": TOOL_SEARCH_TOOL_TYPE, "name": TOOL_SEARCH_TOOL_NAME}
+    assert uebersetzt[1]["name"] == "list_my_servers"
+    assert "defer_loading" not in uebersetzt[1]
+    assert uebersetzt[2]["name"] == "propose_backup"
+    assert uebersetzt[2]["defer_loading"] is True
+
+    ohne_treffer = werkzeuge_uebersetzen(tools, defer_names=frozenset({"unbekannt"}))
+    assert ohne_treffer is not None
+    assert all("type" not in item for item in ohne_treffer)
+
+
+@pytest.mark.asyncio
+async def test_anthropic_tool_search_beta_header_only_when_supported_and_active() -> None:
+    """Beta-Header und ``defer_loading`` greifen nur bei ``tool_search`` und nicht bei ``tool_choice='none'``."""
+    tools = [
+        {"type": "function", "function": {"name": "list_my_servers", "description": "Kern"}},
+        {"type": "function", "function": {"name": "propose_backup", "description": "Backup"}},
+    ]
+    client = _FakeClient(_sse(
+        {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "ok"}},
+        {"type": "message_stop"},
+    ))
+    async for _ in stream_messages(
+        client,
+        provider=_provider("anthropic"),
+        api_key="sk-ant-test",
+        messages=[{"role": "user", "content": "Backup"}],
+        usage=StreamUsage(),
+        tools=tools,
+        defer_tool_names=frozenset({"propose_backup"}),
+    ):
+        pass
+    assert client.koepfe["anthropic-beta"] == TOOL_SEARCH_BETA_HEADER
+    assert client.gesendet["tools"][0] == {
+        "type": TOOL_SEARCH_TOOL_TYPE,
+        "name": TOOL_SEARCH_TOOL_NAME,
+    }
+    assert client.gesendet["tools"][2]["defer_loading"] is True
+
+    # Bei tool_choice="none" wird Tool Search nicht aktiviert.
+    client_none = _FakeClient(_sse({"type": "message_stop"}))
+    async for _ in stream_messages(
+        client_none,
+        provider=_provider("anthropic"),
+        api_key="sk-ant-test",
+        messages=[{"role": "user", "content": "Schluss"}],
+        usage=StreamUsage(),
+        tools=tools,
+        tool_choice="none",
+        defer_tool_names=frozenset({"propose_backup"}),
+    ):
+        pass
+    assert "anthropic-beta" not in client_none.koepfe
+    assert all("defer_loading" not in t for t in client_none.gesendet["tools"])
+
+
+@pytest.mark.asyncio
+async def test_anthropic_stream_ignores_server_tool_use_and_tool_search_result_blocks() -> None:
+    """Serverseitige Tool-Search-Bloecke loesen keinen Client-Tool-Call oder Protokollfehler aus."""
+    client = _FakeClient(_sse(
+        {"type": "message_start", "message": {"usage": {"input_tokens": 20}}},
+        {
+            "type": "content_block_start",
+            "index": 0,
+            "content_block": {
+                "type": "server_tool_use",
+                "id": "srvtoolu_1",
+                "name": "tool_search_tool_bm25",
+                "input": {},
+            },
+        },
+        {
+            "type": "content_block_delta",
+            "index": 0,
+            "delta": {"type": "input_json_delta", "partial_json": '{"query": "backup"}'},
+        },
+        {"type": "content_block_stop", "index": 0},
+        {
+            "type": "content_block_start",
+            "index": 1,
+            "content_block": {
+                "type": "tool_search_tool_result",
+                "tool_use_id": "srvtoolu_1",
+                "content": {
+                    "type": "tool_search_tool_search_result",
+                    "tool_references": [{"type": "tool_reference", "tool_name": "propose_backup"}],
+                },
+            },
+        },
+        {"type": "content_block_stop", "index": 1},
+        {
+            "type": "content_block_start",
+            "index": 2,
+            "content_block": {"type": "tool_use", "id": "toolu_real", "name": "propose_backup"},
+        },
+        {
+            "type": "content_block_delta",
+            "index": 2,
+            "delta": {"type": "input_json_delta", "partial_json": '{"server_id": 7}'},
+        },
+        {"type": "content_block_stop", "index": 2},
+        {"type": "message_delta", "delta": {"stop_reason": "tool_use"}, "usage": {"output_tokens": 12}},
+        {"type": "message_stop"},
+    ))
+    usage = StreamUsage()
+    chunks = [
+        c async for c in stream_messages(
+            client,
+            provider=_provider("anthropic"),
+            api_key="sk-ant-test",
+            messages=[{"role": "user", "content": "Mach Backup"}],
+            usage=usage,
+        )
+    ]
+    assert [c.kind for c in chunks] == ["tool_start", "tool_ready"]
+    assert len(usage.tool_calls) == 1
+    assert usage.tool_calls[0].id == "toolu_real"
+    assert usage.tool_calls[0].name == "propose_backup"
+    assert usage.tool_calls[0].arguments == {"server_id": 7}
+
+
+@pytest.mark.asyncio
+async def test_anthropic_stream_extracts_thinking_from_block_start_and_delta_text_fallback() -> None:
+    """Denktext in ``content_block_start`` oder ``thinking_delta.text`` wird als reasoning gestreamt."""
+    client = _FakeClient(_sse(
+        {"type": "message_start", "message": {"usage": {"input_tokens": 10}}},
+        {
+            "type": "content_block_start",
+            "index": 0,
+            "content_block": {"type": "thinking", "thinking": "Erster Gedanke "},
+        },
+        {
+            "type": "content_block_delta",
+            "index": 0,
+            "delta": {"type": "thinking_delta", "text": "und zweiter Gedanke"},
+        },
+        {"type": "content_block_stop", "index": 0},
+        {"type": "content_block_start", "index": 1, "content_block": {"type": "text", "text": ""}},
+        {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": "Fertig."}},
+        {"type": "content_block_stop", "index": 1},
+        {"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 9}},
+        {"type": "message_stop"},
+    ))
+    usage = StreamUsage()
+    chunks = [
+        (c.kind, c.text)
+        async for c in stream_messages(
+            client,
+            provider=_provider("anthropic"),
+            api_key="sk-ant-test",
+            messages=[{"role": "user", "content": "Denk nach"}],
+            usage=usage,
+            reasoning=True,
+            reasoning_effort="max",
+        )
+    ]
+    assert chunks == [
+        ("reasoning", "Erster Gedanke "),
+        ("reasoning", "und zweiter Gedanke"),
+        ("content", "Fertig."),
+    ]
+    assert usage.reasoning_chars == len("Erster Gedanke und zweiter Gedanke")

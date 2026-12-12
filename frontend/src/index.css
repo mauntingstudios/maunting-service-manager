@@ -1,4 +1,5 @@
-@import '@maunting/design-dna/tokens.css';
+@import '@maunting/ui/tokens.css';
+@import '@maunting/ui/styles.css';
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
@@ -6,6 +7,7 @@
 /* Sichere Ränder: env() oder, wo ein alter Android-WebView Gestenleiste
    oder Statusleiste verschweigt, die Werte aus der App (lib/gestenleiste.ts). */
 :root {
+  --msm-focus-ring: var(--mui-focus);
   --msm-unten-sicher: max(env(safe-area-inset-bottom, 0px), var(--msm-gestenleiste, 0px));
   --msm-oben-sicher: max(env(safe-area-inset-top, 0px), var(--msm-statusleiste, 0px));
   --msm-links-sicher: max(env(safe-area-inset-left, 0px), var(--msm-rand-links, 0px));
@@ -14,14 +16,23 @@
 
 @layer base {
   html {
-    background-color: hsl(var(--dna-background));
-    color: hsl(var(--dna-foreground));
+    background-color: hsl(var(--mui-canvas));
+    color: hsl(var(--mui-foreground));
     color-scheme: dark;
-    font-family: 'Inter', system-ui, sans-serif;
+    font-family: var(--mui-font-body);
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
     height: 100%;
     overscroll-behavior: none;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4 {
+    font-family: var(--mui-font-display);
+    letter-spacing: -0.01em;
   }
 
   body {
@@ -36,264 +47,72 @@
     padding: 0;
     overscroll-behavior: none;
     background:
-      radial-gradient(70rem 32rem at 50% -12rem, hsl(var(--dna-focus) / 0.12), transparent 68%),
-      hsl(var(--dna-background));
+      radial-gradient(58rem 27rem at 12% -10rem, hsl(var(--mui-focus) / 0.1), transparent 62%),
+      radial-gradient(46rem 24rem at 100% 112%, hsl(var(--mui-primary) / 0.05), transparent 60%),
+      hsl(var(--mui-canvas));
   }
 
   ::selection {
-    background: hsl(var(--dna-focus) / 0.28);
-    color: hsl(var(--dna-foreground));
+    background: hsl(var(--msm-focus-ring) / 0.28);
+    color: hsl(var(--mui-foreground));
   }
 
   :focus-visible {
-    outline: 2px solid hsl(var(--dna-focus));
+    outline: 2px solid hsl(var(--msm-focus-ring));
     outline-offset: 2px;
   }
 
   * {
-    scrollbar-color: #284147 hsl(var(--dna-background));
+    scrollbar-color: hsl(var(--mui-line-strong)) transparent;
     scrollbar-width: thin;
   }
 
   *::-webkit-scrollbar {
-    width: 10px;
-    height: 10px;
+    width: 8px;
+    height: 8px;
   }
 
   *::-webkit-scrollbar-track {
-    background: hsl(var(--dna-background));
+    background: transparent;
   }
 
   *::-webkit-scrollbar-thumb {
-    background: #284147;
-    border: 2px solid #071013;
+    background: hsl(var(--mui-line-strong) / 0.9);
+    border: 2px solid transparent;
+    background-clip: content-box;
     border-radius: 9999px;
   }
 
   *::-webkit-scrollbar-thumb:hover {
-    background: #3a5a63;
+    background: hsl(var(--mui-focus) / 0.55);
+    background-clip: content-box;
   }
 }
 
 @layer components {
-  /*
-   * MSM Design System Component Patterns
-   * Based on: Design idee für mssm / maunting_server_manager_msm/DESIGN.md
-   *
-   * Surface Elevation: surface-container/70 + backdrop-blur-xl + ring-1 ring-white/10
-   */
-
-  /* Glass Panel - core container pattern */
-  .msm-panel {
-    @apply bg-surface-container/85 backdrop-blur-xl border border-outline-variant/70;
-    box-shadow: 0 20px 48px hsl(0 0% 0% / 0.34);
-  }
-
-  .msm-page {
-    @apply mx-auto w-full max-w-[1500px] space-y-6;
-  }
-
-  .msm-page-header {
-    @apply relative overflow-hidden rounded-2xl border border-outline-variant/70 bg-surface-container-low/80 px-5 py-5 shadow-panel md:px-7 md:py-6;
-  }
-
-  .msm-page-header::before {
-    content: '';
-    @apply absolute inset-x-0 top-0 h-px;
-    background: linear-gradient(90deg, transparent, hsl(var(--dna-focus) / .75), transparent);
-  }
-
-  .msm-field-help {
-    @apply mt-1.5 text-xs leading-5 text-on-surface-variant;
-  }
-
-  .msm-field-error {
-    @apply mt-1.5 text-xs leading-5 text-status-destructive;
-  }
-
-  .msm-status-rail {
-    @apply relative pl-4;
-  }
-
-  .msm-status-rail::before {
-    content: '';
-    @apply absolute inset-y-1 left-0 w-0.5 rounded-full bg-primary/70 shadow-primary-glow;
-  }
-
-  .msm-card {
-    @apply msm-panel rounded-2xl;
-  }
-
-  .msm-database-console-grid {
+.msm-database-console-grid {
     display: grid;
     gap: 1rem;
   }
 
-  @media (min-width: 1024px) {
+@media (min-width: 1024px) {
     .msm-database-console-grid {
       grid-template-columns: 240px minmax(0, 1fr) 250px;
     }
   }
 
-  @media (min-width: 1536px) {
+@media (min-width: 1536px) {
     .msm-database-console-grid {
       grid-template-columns: 340px minmax(0, 1fr) 320px;
     }
   }
 
-  /* Primary Button - controlled logo cyan, high contrast on dark */
-  /*
-   * Kein eigener focus-visible-Ring in den Button-Klassen: der globale
-   * :focus-visible-Outline weiter oben liegt zwei Pixel weiter außen und
-   * verdeckt jeden Ring vollständig. Eine Quelle für den Fokus, nicht zwei.
-   */
-  .msm-btn-primary {
-    @apply bg-primary text-on-primary font-label-md text-label-md rounded-md
-           hover:shadow-primary-glow-hover active:scale-[0.98]
-           disabled:pointer-events-none disabled:opacity-50
-           transition-all duration-200;
-    box-shadow: 0 12px 28px hsl(190 92% 62% / 0.18);
-  }
-
-  /* Secondary Button - quiet glass panel with border */
-  .msm-btn-secondary {
-    @apply bg-surface-container-high/50 border border-outline-variant
-           text-on-surface-variant hover:text-on-surface
-           hover:bg-surface-variant hover:border-outline
-           font-label-md text-label-md rounded-md
-           disabled:pointer-events-none disabled:opacity-50
-           active:scale-[0.98] transition-all duration-200;
-  }
-
-  /* Ghost Button - nur Text, bis die Maus kommt */
-  .msm-btn-ghost {
-    @apply bg-transparent border border-transparent text-on-surface-variant
-           hover:text-primary hover:bg-primary/10 hover:border-primary/20
-           font-label-md text-label-md rounded-md
-           disabled:pointer-events-none disabled:opacity-50
-           active:scale-[0.98] transition-all duration-200;
-  }
-
-  /* Destructive Button - red only for destructive actions */
-  .msm-btn-destructive {
-    @apply border border-status-destructive text-status-destructive
-           hover:bg-status-destructive hover:text-on-error
-           font-label-md text-label-md rounded-md
-           disabled:pointer-events-none disabled:opacity-50
-           active:scale-[0.98] transition-all duration-200;
-  }
-
-  /* Input Field - dark recessed surface */
-  .msm-input {
-    @apply w-full bg-surface-container-high border border-outline-variant
-           text-on-surface placeholder-on-surface-variant
-           font-body-md text-sm rounded-md
-           focus:ring-2 focus:ring-primary focus:border-transparent
-           focus:bg-surface-container
-           transition-all duration-200;
-    padding: 0.625rem 0.875rem;
-  }
-
-  /* Browser Omnibox — Pille für Adress- und Suchleisten */
-  .msm-omnibox {
-    @apply relative flex items-center rounded-full bg-surface-container-low
-           border border-transparent
-           focus-within:border-primary/60 focus-within:ring-2 focus-within:ring-primary/20
-           transition-all duration-150;
-  }
-
-  /* Status Badges — Pill-shaped indicators */
-  .msm-badge {
-    @apply inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full
-           font-mono-sm text-xs uppercase tracking-wider;
-  }
-
-  .msm-badge-success {
-    @apply msm-badge bg-status-success/10 text-status-success border border-status-success/30;
-  }
-
-  .msm-badge-warning {
-    @apply msm-badge bg-status-warning/10 text-status-warning border border-status-warning/30;
-  }
-
-  .msm-badge-error {
-    @apply msm-badge bg-status-destructive/10 text-status-destructive border border-status-destructive/30;
-  }
-
-  .msm-badge-info {
-    @apply msm-badge bg-cyan-glow text-primary-fixed border border-primary-fixed/30;
-  }
-
-  /* Ruhender Zustand: abgeschaltet, abgelaufen, nicht zutreffend. Kein Erfolg,
-     keine Warnung — und deshalb auch keine Farbe, die zum Hinsehen auffordert.
-     PopupTab benutzte diesen Namen, bevor es ihn gab: die Marke „Inaktiv"
-     stand dort als nackter Text zwischen lauter farbigen Pillen. */
-  .msm-badge-neutral {
-    @apply msm-badge bg-surface-variant/60 text-on-surface-variant border border-outline-variant;
-  }
-
-  /* Sidebar Navigation */
-  .msm-sidebar {
-    @apply bg-surface-container-low/90 backdrop-blur-xl
-           border-r border-outline-variant;
-  }
-
-  /* Top Bar / Header */
-  .msm-topbar {
-    @apply bg-background/80 backdrop-blur-xl
-           border-b border-outline-variant
-           sticky top-0 z-30;
-  }
-
-  /* Modal Overlay */
-  .msm-modal-overlay {
-    @apply fixed inset-0 bg-black/60 backdrop-blur-sm
-           flex items-center justify-center p-4 z-50;
-  }
-
-  /* Alert Patterns */
-  .msm-alert-success {
-    @apply bg-status-success/10 border border-status-success/30
-           text-status-success p-3 rounded-lg font-body-md text-sm;
-  }
-
-  .msm-alert-warning {
-    @apply bg-status-warning/10 border border-status-warning/30
-           text-status-warning p-3 rounded-lg font-body-md text-sm;
-  }
-
-  .msm-alert-error {
-    @apply bg-status-destructive/10 border border-status-destructive/30
-           text-status-destructive p-3 rounded-lg font-body-md text-sm;
-  }
-
-  .msm-alert-info {
-    @apply bg-primary/10 border border-primary/30
-           text-primary p-3 rounded-lg font-body-md text-sm;
-  }
-
-  /* Navigation Link */
-  .msm-nav-link {
-    @apply flex items-center gap-3 px-4 py-3 mx-2 my-1
-           text-on-surface-variant hover:text-on-surface
-           hover:bg-surface-variant/30
-           rounded-lg font-label-md text-label-md
-           active:scale-[0.98] transition-all duration-200;
-  }
-
-  .msm-nav-link-active {
-    @apply msm-nav-link bg-primary/10 text-primary border border-primary/20 font-bold;
-  }
-
-  /* Deep Grid Background */
+/* Calm Maunting Surface Background (Grid pattern removed) */
   .msm-deep-grid {
-    background-image:
-      linear-gradient(to right, rgba(103, 232, 249, 0.06) 1px, transparent 1px),
-      linear-gradient(to bottom, rgba(103, 232, 249, 0.06) 1px, transparent 1px);
-    background-size: 40px 40px;
+    background-image: none;
   }
 
-  /* MSS (Desktop-App): Boot-Sequenz und Statuspuls.
+/* MSS (Desktop-App): Boot-Sequenz und Statuspuls.
 
      Diese Klassen nutzt nur der Desktop-Einstieg (src/desktop/) — sie liegen
      trotzdem hier, weil es genau ein Stylesheet gibt und ein zweites nur eine
@@ -302,7 +121,7 @@
     animation: mss-puls 2.4s ease-in-out infinite;
   }
 
-  /* Jedes Logo blendet weich ein, steht und blendet aus — wie die
+/* Jedes Logo blendet weich ein, steht und blendet aus — wie die
      Studio-Logos beim Start eines Spiels. Das Stehen ist der längste Teil:
      ein Logo, das nur durchhuscht, hat man nicht gesehen. Die Dauer setzt
      Splash.tsx per animationDuration; der Wert hier ist nur der Rückfall. */
@@ -310,33 +129,37 @@
     animation: mss-splash-stufe 3200ms ease-in-out both;
   }
 
-  /* CodeMirror Search Panel (Maunting DNA) */
+/* CodeMirror Search Panel (Maunting DNA) */
   .cm-panel.cm-search {
     @apply bg-surface-container-high border-b border-outline-variant text-on-surface p-2.5 flex flex-wrap items-center gap-2.5 z-10 !important;
   }
-  .cm-panel.cm-search input.cm-textfield {
+
+.cm-panel.cm-search input.cm-textfield {
     @apply bg-surface-container border border-outline-variant text-on-surface placeholder-on-surface-variant rounded-md px-3 py-1.5 text-sm focus:ring-1 focus:ring-primary focus:border-primary outline-none transition-all min-w-[180px] !important;
   }
-  .cm-panel.cm-search button.cm-button {
+
+.cm-panel.cm-search button.cm-button {
     @apply bg-surface-container border border-outline-variant text-on-surface-variant hover:text-on-surface hover:bg-surface-variant rounded-md px-3 py-1.5 text-sm capitalize cursor-pointer transition-all active:scale-[0.98] !important;
     background-image: none !important;
   }
-  .cm-panel.cm-search label {
+
+.cm-panel.cm-search label {
     @apply text-on-surface-variant text-sm flex items-center gap-1.5 cursor-pointer ml-1 !important;
   }
-  
-  /* Match Highlighting in CodeMirror */
+
+/* Match Highlighting in CodeMirror */
   .cm-searchMatch {
     background-color: hsl(194 44% 68% / 0.3) !important;
     border-radius: 2px;
   }
-  .cm-searchMatch.cm-searchMatch-selected {
+
+.cm-searchMatch.cm-searchMatch-selected {
     background-color: hsl(194 44% 68% / 0.6) !important;
     box-shadow: 0 0 0 1px hsl(194 44% 68%) !important;
     border-radius: 2px;
   }
 
-  @media (prefers-reduced-motion: reduce) {
+@media (prefers-reduced-motion: reduce) {
     *, *::before, *::after {
       scroll-behavior: auto !important;
       animation-duration: 0.01ms !important;
@@ -358,12 +181,26 @@
     display: none;
   }
 
-  /* Design-DNA Rollbalken für abgerundete Such- und Eingabeleisten:
-     Transparentes Gleis, schlanker 6px abgerundeter Daumen (#284147),
-     mit vertikalem Randabstand für perfekte Einbettung in gerundete Container. */
+  /* Der Auslauf der Tageszeit-Bilder. Drei Stufen statt eines einzelnen
+     Via-Stopps: Die Bildfläche blendet früh an, wird zur Mitte ruhiger und
+     endet erst unten in der Canvas-Fläche. Die frühere Kette aus zwei
+     `via-*`-Klassen ging in Tailwind verloren; die 40/75-Prozent-Stufen
+     standen nie im CSS. */
+  .msm-tageszeit-verlauf {
+    background: linear-gradient(
+      to bottom,
+      transparent 0%,
+      hsl(var(--mui-canvas) / 0.2) 40%,
+      hsl(var(--mui-canvas) / 0.6) 75%,
+      hsl(var(--mui-canvas)) 100%
+    );
+  }
+
+  /* Rollbalken für abgerundete Such- und Eingabeleisten: transparentes Gleis,
+     schlanker Daumen aus der Linienfarbe, mit vertikalem Randabstand. */
   .msm-suchleiste-rollbalken {
     scrollbar-width: thin;
-    scrollbar-color: #284147 transparent;
+    scrollbar-color: hsl(var(--mui-line-strong)) transparent;
   }
   .msm-suchleiste-rollbalken::-webkit-scrollbar {
     width: 6px;
@@ -373,12 +210,12 @@
     margin: 8px 0;
   }
   .msm-suchleiste-rollbalken::-webkit-scrollbar-thumb {
-    background: #284147;
+    background: hsl(var(--mui-line-strong));
     border: none !important;
     border-radius: 9999px;
   }
   .msm-suchleiste-rollbalken::-webkit-scrollbar-thumb:hover {
-    background: #3a5a63;
+    background: hsl(var(--mui-focus) / 0.55);
   }
 }
 
@@ -481,3 +318,1019 @@
   display: none !important;
 }
 
+
+/* ── Dokumente: gemeinsame Prosa und Kommentar-Anker ───────────────── */
+.docs-prose {
+  color: hsl(var(--mui-foreground));
+  font-size: 1rem;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+.docs-prose > * + * { margin-top: 0.85em; }
+.docs-prose h1 { font-size: 2rem; font-weight: 700; line-height: 1.2; margin-top: 1.4em; }
+.docs-prose h2 { font-size: 1.5rem; font-weight: 700; line-height: 1.25; margin-top: 1.3em; }
+.docs-prose h3 { font-size: 1.2rem; font-weight: 600; line-height: 1.3; margin-top: 1.2em; }
+.docs-prose h1:first-child, .docs-prose h2:first-child, .docs-prose h3:first-child { margin-top: 0; }
+.docs-prose ul { list-style: disc; padding-left: 1.4em; }
+.docs-prose ol { list-style: decimal; padding-left: 1.4em; }
+.docs-prose li > p { margin: 0; }
+.docs-prose ul[data-type="taskList"] { list-style: none; padding-left: 0.4em; }
+.docs-prose ul[data-type="taskList"] li { display: flex; gap: 0.5em; align-items: flex-start; }
+.docs-prose blockquote {
+  border-left: 3px solid hsl(var(--mui-primary) / 0.45);
+  padding-left: 0.9em;
+  color: hsl(var(--mui-foreground) / 0.75);
+}
+.docs-prose code {
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-size: 0.9em;
+  background: hsl(var(--mui-panel-raised));
+  border-radius: 0.3em;
+  padding: 0.1em 0.35em;
+}
+.docs-prose pre {
+  background: hsl(var(--mui-panel));
+  border: 1px solid hsl(var(--mui-foreground) / 0.12);
+  border-radius: 0.75rem;
+  padding: 0.9em 1em;
+  overflow-x: auto;
+}
+.docs-prose pre code { background: transparent; padding: 0; }
+.docs-prose a { color: hsl(var(--mui-primary)); text-decoration: underline; text-underline-offset: 2px; }
+.docs-prose hr { border: 0; border-top: 1px solid hsl(var(--mui-foreground) / 0.18); margin: 1.6em 0; }
+.docs-prose img { max-width: 100%; height: auto; border-radius: 0.6rem; }
+.docs-prose table { border-collapse: collapse; width: 100%; table-layout: fixed; }
+.docs-prose th, .docs-prose td {
+  border: 1px solid hsl(var(--mui-foreground) / 0.18);
+  padding: 0.45em 0.6em;
+  vertical-align: top;
+  position: relative;
+}
+.docs-prose th { background: hsl(var(--mui-panel-raised)); text-align: left; font-weight: 600; }
+.docs-prose .selectedCell::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: hsl(var(--mui-primary) / 0.14);
+}
+.docs-prose mark { background: hsl(var(--mui-warning) / 0.28); color: inherit; border-radius: 0.2em; padding: 0 0.1em; }
+.docs-prose p.is-editor-empty:first-child::before {
+  content: attr(data-placeholder);
+  color: hsl(var(--mui-foreground) / 0.35);
+  float: left;
+  height: 0;
+  pointer-events: none;
+}
+.docs-comment-mark { border-bottom: 2px solid hsl(var(--mui-warning) / 0.65); background: hsl(var(--mui-warning) / 0.08); }
+
+/* KI-Vorschlag: nur in der Ansicht des ausloesenden Nutzers, nie im Yjs-Dokument. */
+.docs-ai-vorschlag {
+  margin: 0.75rem 0;
+  border: 1px dashed hsl(var(--mui-primary) / 0.45);
+  border-radius: 0.75rem;
+  background: hsl(var(--mui-primary) / 0.06);
+  padding: 0.75rem 0.9rem;
+  color: hsl(var(--mui-foreground) / 0.78);
+  animation: docs-ai-vorschlag-ein 220ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  user-select: none;
+}
+.docs-ai-vorschlag-kopf {
+  margin-bottom: 0.35rem;
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: hsl(var(--mui-primary));
+}
+.docs-ai-vorschlag-inhalt { opacity: 0.78; }
+.docs-ai-vorschlag-inhalt > :first-child { margin-top: 0; }
+.docs-ai-vorschlag-inhalt > :last-child { margin-bottom: 0; }
+.docs-ai-vorschlag-aktionen { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.6rem; }
+.docs-ai-vorschlag-aktion {
+  min-height: 2rem;
+  border-radius: 0.5rem;
+  padding: 0.25rem 0.7rem;
+  font-size: 0.78rem;
+  font-weight: 600;
+  transition: background-color 120ms ease, opacity 120ms ease;
+}
+.docs-ai-vorschlag-aktion:disabled { cursor: progress; opacity: 0.55; }
+.docs-ai-vorschlag-uebernehmen { background: hsl(var(--mui-primary)); color: hsl(var(--mui-background)); }
+.docs-ai-vorschlag-uebernehmen:hover:not(:disabled) { background: hsl(var(--mui-primary) / 0.88); }
+.docs-ai-vorschlag-verwerfen {
+  border: 1px solid hsl(var(--mui-foreground) / 0.22);
+  background: transparent;
+  color: inherit;
+}
+.docs-ai-vorschlag-verwerfen:hover:not(:disabled) { background: hsl(var(--mui-foreground) / 0.06); }
+.docs-ai-vorschlag-ziel {
+  opacity: 0.45;
+  text-decoration: line-through;
+  text-decoration-color: hsl(var(--mui-foreground) / 0.35);
+}
+.docs-ai-vorschlag-anker {
+  outline: 1px dashed hsl(var(--mui-primary) / 0.5);
+  outline-offset: 3px;
+  border-radius: 0.25rem;
+}
+.docs-ai-vorschlag-loeschen {
+  opacity: 1;
+  background: hsl(var(--mui-danger) / 0.08);
+  text-decoration-color: hsl(var(--mui-danger) / 0.7);
+}
+.docs-ai-vorschlag-liste {
+  margin: 0 0 0.45rem;
+  padding-left: 1.1rem;
+  font-size: 0.78rem;
+  list-style: disc;
+}
+.docs-ai-vorschlag-hinweis {
+  margin: 0.45rem 0 0;
+  font-size: 0.78rem;
+  color: hsl(var(--mui-danger));
+}
+.docs-ai-link { text-decoration: underline; text-underline-offset: 2px; }
+.docs-ai-bild {
+  display: inline-block;
+  border: 1px dashed hsl(var(--mui-foreground) / 0.25);
+  border-radius: 0.35rem;
+  padding: 0.15rem 0.4rem;
+  font-size: 0.8rem;
+  opacity: 0.75;
+}
+@keyframes docs-ai-vorschlag-ein {
+  from { opacity: 0; transform: translateY(-4px); }
+  to { opacity: 1; transform: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .docs-ai-vorschlag { animation: none; }
+}
+@media print {
+  /* Ein unbestätigter Vorschlag gehört nicht in den Ausdruck. */
+  .docs-ai-vorschlag { display: none !important; }
+}
+.collaboration-cursor__caret {
+  border-left: 2px solid currentColor;
+  border-right: 2px solid currentColor;
+  margin-left: -1px;
+  margin-right: -1px;
+  position: relative;
+  word-break: normal;
+  pointer-events: none;
+}
+.collaboration-cursor__label {
+  position: absolute;
+  top: -1.45em;
+  left: -1px;
+  border-radius: 0.3rem;
+  padding: 0.1rem 0.35rem;
+  font-size: 0.7rem;
+  font-weight: 600;
+  line-height: 1.2;
+  color: hsl(var(--mui-background));
+  white-space: nowrap;
+  user-select: none;
+}
+
+@media print {
+  body { background: #fff !important; color: #000 !important; }
+  .docs-prose { color: #000; }
+  .docs-prose a { color: #000; }
+  .docs-prose pre, .docs-prose blockquote, .docs-prose table, .docs-prose img { break-inside: avoid; }
+}
+
+/* ═══════════════════════════════════════════════════════════════════════
+   Saisonale Akzente (Halloween / Weihnachten)
+   ═══════════════════════════════════════════════════════════════════════
+
+   `useSaison` setzt `data-season` am <html>-Element. Alles hier haengt an
+   diesem Attribut: Panel, Pontis und MSS teilen dieses Stylesheet, also
+   genuegt eine Stelle fuer alle drei Oberflaechen.
+
+   Bewusst unlayered: die saisonalen Regeln sollen die Utilities (bg-primary,
+   text-primary) uebersteuern, ohne dass jede Komponente einen zweiten
+   Klassennamen braucht. Statusfarben (Erfolg, Warnung, Fehler) bleiben
+   unangetastet. Die Farbwerte selbst stehen als Tokens in
+   `@maunting/ui/tokens.css`. */
+
+html[data-season] {
+  --msm-focus-ring: var(--season-accent);
+}
+
+html[data-season] body {
+  background:
+    radial-gradient(70rem 32rem at 50% -12rem, hsl(var(--season-glow) / .10), transparent 68%),
+    radial-gradient(42rem 26rem at 8% 108%, hsl(var(--season-accent) / .07), transparent 72%),
+    hsl(var(--mui-background));
+}
+
+html[data-season] .msm-page-header::before {
+  background: linear-gradient(180deg, hsl(var(--season-accent) / .9), hsl(var(--season-accent) / 0));
+}
+
+html[data-season] .msm-page-header {
+  border-bottom-color: hsl(var(--season-accent) / .28);
+}
+
+html[data-season] .msm-topbar::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, hsl(var(--season-accent) / .55), transparent);
+  pointer-events: none;
+}
+
+html[data-season] .msm-btn-ghost:hover,
+html[data-season] .msm-btn-secondary:hover {
+  color: hsl(var(--season-accent-strong));
+  background-color: hsl(var(--season-accent) / .10);
+  border-color: hsl(var(--season-accent) / .30);
+}
+
+html[data-season] [data-msb-tab="inaktiv"]:hover {
+  color: hsl(var(--season-accent-strong));
+  background-color: hsl(var(--season-accent) / .06);
+}
+
+/* Fokus gehoert zum selben Akzent wie Hover und aktiver Tab. */
+html[data-season] .msm-input:not(.border-status-destructive):focus {
+  border-color: hsl(var(--season-accent));
+  box-shadow: 0 0 0 2px hsl(var(--season-accent) / .22);
+}
+
+html[data-season] .msm-omnibox:focus-within,
+html[data-season] [data-season-focus]:focus-within {
+  border-color: hsl(var(--season-accent) / .65);
+  box-shadow: 0 0 0 2px hsl(var(--season-accent) / .18);
+}
+
+html[data-season] [data-season-submit] {
+  background-color: hsl(var(--season-accent));
+  color: hsl(var(--season-on-accent));
+}
+
+html[data-season] [data-season-submit]:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+
+html[data-season] .msm-suchleiste-rollbalken::-webkit-scrollbar-thumb:hover {
+  background: hsl(var(--season-accent) / .55);
+}
+
+html[data-season] [data-mss-reiter="inaktiv"]:hover {
+  color: hsl(var(--season-accent-strong));
+  background-color: hsl(var(--season-accent) / .10);
+}
+
+html[data-season] [data-mss-reiter="aktiv"] {
+  background-color: hsl(var(--season-accent) / .16);
+  color: hsl(var(--season-accent-strong));
+}
+
+html[data-season] [data-msm-tabbar]:not([data-tab-variante="underline"]) [role="tab"][aria-selected="true"]:not([data-tab-variant="danger"]) {
+  background-color: hsl(var(--season-accent) / .16);
+  color: hsl(var(--season-accent-strong));
+}
+
+html[data-season] [data-msm-tabbar][data-tab-variante="underline"] [role="tab"][aria-selected="true"]:not([data-tab-variant="danger"]) {
+  background-color: transparent;
+  color: hsl(var(--season-accent-strong));
+}
+
+html[data-season] [data-msm-tabbar][data-tab-variante="underline"] [role="tab"][aria-selected="true"]:not([data-tab-variant="danger"])::after {
+  border-color: hsl(var(--season-accent));
+}
+
+html[data-season] button[role="switch"][aria-checked="true"] {
+  background-color: hsl(var(--season-accent));
+}
+
+html[data-season] [data-season-icon] {
+  border-color: hsl(var(--season-accent) / .35);
+  background-color: hsl(var(--season-accent) / .10);
+  color: hsl(var(--season-accent-strong));
+}
+
+html[data-season] [data-season-heading] {
+  color: hsl(var(--season-accent-strong));
+}
+
+html[data-season] .msm-btn-primary {
+  background-color: hsl(var(--season-accent));
+  color: hsl(var(--season-on-accent));
+  box-shadow: 0 12px 28px hsl(var(--season-accent) / .22);
+}
+
+html[data-season] .msm-btn-primary:hover {
+  box-shadow: 0 14px 34px hsl(var(--season-accent) / .32);
+}
+
+html[data-season] *::-webkit-scrollbar-thumb:hover {
+  background: hsl(var(--season-accent) / .55);
+}
+
+/* Pontis: aktiver Tab und Kopfzeile */
+html[data-season] [data-msb-kopf]::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, hsl(var(--season-accent) / .5), transparent);
+  pointer-events: none;
+}
+
+html[data-season] [data-msb-tab="aktiv"] {
+  background-color: hsl(var(--season-accent) / .08);
+  color: hsl(var(--season-accent-strong));
+  box-shadow: inset 0 -2px 0 hsl(var(--season-accent) / .55);
+}
+
+html[data-season] .msb-logo {
+  filter: drop-shadow(0 0 8px hsl(var(--season-accent) / .5));
+  border-radius: 6px;
+}
+
+/* MSS: Titelleiste und Startbild */
+html[data-season] .mss-titelleiste {
+  box-shadow: inset 0 -1px 0 hsl(var(--season-accent) / .35);
+}
+
+html[data-season] .mss-splash-stufe {
+  position: relative;
+}
+
+html[data-season] .mss-splash-stufe::before {
+  content: "";
+  position: absolute;
+  inset: -22% -30%;
+  z-index: -1;
+  background: radial-gradient(closest-side, hsl(var(--season-accent) / .16), transparent 72%);
+  pointer-events: none;
+}
+
+.msm-logo-bild {
+  filter: drop-shadow(0 0 12px hsl(var(--mui-focus) / .28));
+}
+
+html[data-season] .msm-logo-bild {
+  border-color: hsl(var(--season-accent) / .45);
+  background-color: hsl(var(--season-accent) / .12);
+  color: hsl(var(--season-accent-strong));
+  filter: drop-shadow(0 0 14px hsl(var(--season-accent) / .35));
+}
+
+/* Aufsteigende Asset-Hintergrund-Animation. Das Bild kommt aus
+   `frontend/public/season`, nicht aus einer externen Quelle. Im Standard ist
+   der Container unsichtbar; die CSS-Animation startet erst mit `data-season`. */
+.season-hintergrund {
+  position: fixed;
+  inset: 0;
+  z-index: 1;
+  overflow: hidden;
+  pointer-events: none;
+  contain: strict;
+}
+
+.season-hintergrund::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(70rem 32rem at 50% -12rem, hsl(var(--season-glow) / .10), transparent 68%),
+    radial-gradient(42rem 26rem at 8% 108%, hsl(var(--season-accent) / .07), transparent 72%);
+  pointer-events: none;
+  /* Ohne Saison bleibt der Container unsichtbar. Der Schimmer hing bisher
+     immer im Fenster, auch ohne `data-season`; die Farben sind dann nur die
+     Vorgaben (orange) und wirkten wie ein Fleck über der Oberfläche. */
+  opacity: 0;
+  transition: opacity var(--mui-motion-slow) var(--mui-ease-out);
+}
+
+html[data-season] .season-hintergrund::before {
+  opacity: 1;
+}
+
+.season-partikel {
+  position: absolute;
+  left: var(--season-x);
+  bottom: -15vh;
+  width: var(--season-size);
+  height: var(--season-size);
+  opacity: 0;
+  background-size: contain;
+  background-repeat: no-repeat;
+  background-position: center;
+  animation: season-aufstieg var(--season-duration) linear var(--season-delay) infinite;
+  transform: translate3d(0, 0, 0);
+  backface-visibility: hidden;
+  contain: strict;
+  will-change: transform, opacity;
+}
+
+html[data-season="birthday"] .season-partikel {
+  background-image: var(--season-bg-birthday);
+}
+
+html[data-season="halloween"] .season-partikel {
+  background-image: var(--season-bg-halloween);
+}
+
+html[data-season="christmas"] .season-partikel {
+  background-image: var(--season-bg-christmas);
+}
+
+@keyframes season-aufstieg {
+  0% {
+    transform: translate3d(0, 0, 0) scale(.85);
+    opacity: 0;
+  }
+  12% {
+    opacity: var(--season-opacity);
+  }
+  80% {
+    opacity: var(--season-opacity);
+  }
+  100% {
+    transform: translate3d(0, -85vh, 0) scale(1);
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .season-partikel {
+    animation: none;
+    display: none !important;
+  }
+}
+
+/* Standard-, Geburtstags-, Halloween- und Weihnachts-Logo: alle liegen im DOM, nur
+   eines ist sichtbar. So bleibt das Standard-Logo unveraendert erhalten. */
+.season-logo-birthday,
+.season-logo-halloween,
+.season-logo-christmas {
+  display: none;
+}
+
+html[data-season="birthday"] .season-logo-standard,
+html[data-season="halloween"] .season-logo-standard,
+html[data-season="christmas"] .season-logo-standard {
+  display: none;
+}
+
+html[data-season="birthday"] .season-logo-birthday,
+html[data-season="halloween"] .season-logo-halloween,
+html[data-season="christmas"] .season-logo-christmas {
+  display: block;
+}
+
+/* Maunting Search: ruhige Disclosure-Bewegung für „Weitere Fragen“ (Progressive Enhancement). */
+.msm-suche-details::details-content {
+  overflow: clip;
+}
+
+@supports (interpolate-size: allow-keywords) {
+  @media (prefers-reduced-motion: no-preference) {
+    .msm-suche-details {
+      interpolate-size: allow-keywords;
+    }
+
+    .msm-suche-details::details-content {
+      block-size: 0;
+      opacity: 0;
+      transition:
+        block-size 220ms var(--mui-ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+        opacity 180ms ease,
+        content-visibility 220ms allow-discrete;
+    }
+
+    .msm-suche-details[open]::details-content {
+      block-size: auto;
+      opacity: 1;
+    }
+  }
+}
+
+/* Maunting Search: Zustand-bewusste Kopfzeile (Progressive Enhancement),
+   Swipe-Quellenleiste und Forced-Colors-Rueckfall. */
+.msm-suche-kopf-huelle {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  container-type: scroll-state;
+  container-name: msm-suche-kopf;
+}
+
+.msm-suche-kopf {
+  border-bottom: 1px solid hsl(var(--mui-line-strong) / 0.25);
+  background-color: hsl(var(--mui-canvas) / 0.68);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  transition:
+    background-color var(--mui-motion-base) var(--mui-ease-out),
+    border-color var(--mui-motion-base) var(--mui-ease-out),
+    box-shadow var(--mui-motion-base) var(--mui-ease-out);
+}
+
+@container msm-suche-kopf scroll-state(stuck: top) {
+  .msm-suche-kopf {
+    border-color: hsl(var(--mui-line-strong) / 0.5);
+    background-color: hsl(var(--mui-surface-1) / 0.92);
+    box-shadow: 0 12px 32px hsl(0 0% 0% / 0.36);
+  }
+}
+
+.msm-suche-quellen-scrolle {
+  display: flex;
+  gap: 0.5rem;
+  overflow-x: auto;
+  scroll-snap-type: x proximity;
+  scrollbar-width: none;
+}
+
+.msm-suche-quellen-scrolle::-webkit-scrollbar {
+  display: none;
+}
+
+.msm-suche-quellen-scrolle > * {
+  scroll-snap-align: start;
+}
+
+@media (forced-colors: active) {
+  .msm-suche-kopf {
+    background-color: Canvas;
+    border-bottom: 1px solid CanvasText;
+    box-shadow: none;
+    backdrop-filter: none;
+  }
+
+  .msm-omnibox {
+    border: 1px solid ButtonText;
+    box-shadow: none;
+  }
+
+  .msm-omnibox:focus-within {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+}
+
+/* Mod Manager: taktiles Drag-and-Drop mit Schwebekarte, Platzhalter-Rahmen & FLIP */
+.msm-mod-list {
+  position: relative;
+}
+
+.msm-mod-list[data-dragging="true"],
+.msm-mod-list[data-dragging="true"] * {
+  cursor: grabbing !important;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.msm-mod-list[data-drop="true"]::before {
+  content: '';
+  position: fixed;
+  pointer-events: none;
+  z-index: 20;
+  left: var(--drop-x, 0px);
+  top: var(--drop-y, 0px);
+  width: var(--drop-w, 0px);
+  height: var(--drop-h, 0px);
+  border-radius: 0.75rem;
+  border: 2px dashed hsl(var(--mui-primary) / 0.78);
+  background: hsl(var(--mui-primary) / 0.09);
+  box-shadow:
+    inset 0 0 22px hsl(var(--mui-primary) / 0.14),
+    0 0 18px hsl(var(--mui-primary) / 0.2);
+}
+
+.msm-mod-list[data-drop="true"]::after {
+  content: '';
+  position: fixed;
+  pointer-events: none;
+  z-index: 21;
+  left: calc(var(--drop-x, 0px) + 14px);
+  top: calc(var(--drop-y, 0px) - 2px);
+  width: max(0px, calc(var(--drop-w, 0px) - 28px));
+  height: 3px;
+  border-radius: 9999px;
+  background: hsl(var(--mui-primary));
+  box-shadow:
+    0 0 12px hsl(var(--mui-primary) / 0.9),
+    0 0 4px hsl(var(--mui-primary));
+}
+
+.msm-mod-row {
+  position: relative;
+  will-change: transform;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .msm-mod-row {
+    transition:
+      transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+      opacity 180ms ease,
+      box-shadow 180ms ease,
+      border-color 180ms ease;
+  }
+
+  @keyframes msm-mod-settle {
+    0% {
+      border-color: hsl(var(--mui-primary) / 0.9);
+      box-shadow:
+        0 0 0 2px hsl(var(--mui-primary) / 0.55),
+        0 12px 28px -8px hsl(var(--mui-primary) / 0.35);
+    }
+    100% {
+      box-shadow: 0 0 0 0 hsl(var(--mui-primary) / 0);
+    }
+  }
+
+  .msm-mod-row-settle {
+    animation: msm-mod-settle 560ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .msm-mod-row {
+    transition: opacity 150ms ease, box-shadow 150ms ease, border-color 150ms ease;
+  }
+
+  .msm-mod-row-settle {
+    border-color: hsl(var(--mui-primary) / 0.7);
+  }
+}
+
+.msm-mod-row-dragging {
+  position: relative;
+  z-index: 30;
+  pointer-events: none;
+  transition:
+    box-shadow 150ms ease,
+    border-color 150ms ease,
+    background-color 150ms ease !important;
+  border-color: hsl(var(--mui-primary) / 0.88) !important;
+  background-color: hsl(var(--mui-panel-raised)) !important;
+  box-shadow:
+    0 22px 46px -10px hsl(0 0% 0% / 0.58),
+    0 0 0 2px hsl(var(--mui-primary) / 0.45),
+    0 0 28px -4px hsl(var(--mui-primary) / 0.36);
+}
+
+@media (forced-colors: active) {
+  .msm-mod-list[data-drop="true"]::before {
+    border-color: Highlight;
+    background: transparent;
+    box-shadow: none;
+  }
+
+  .msm-mod-list[data-drop="true"]::after {
+    background: Highlight;
+    box-shadow: none;
+  }
+}
+
+.msm-mod-thumb {
+  overflow: hidden;
+  background-color: hsl(var(--mui-surface-2));
+  flex-shrink: 0;
+}
+
+.msm-mod-install-bar {
+  border: 1px solid hsl(var(--mui-primary) / 0.35);
+  background-color: hsl(var(--mui-surface-1) / 0.94);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  box-shadow: 0 12px 32px hsl(0 0% 0% / 0.42);
+}
+
+@media (forced-colors: active) {
+  .msm-mod-install-bar {
+    border: 1px solid ButtonText;
+    background-color: Canvas;
+    backdrop-filter: none;
+    box-shadow: none;
+  }
+}
+
+.msm-blueprint-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 17.5rem), 1fr));
+  gap: 1rem;
+}
+
+.msm-shop-poster-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 14.5rem), 1fr));
+  gap: 1.25rem;
+}
+
+.msm-platform-popover {
+  transform-origin: top right;
+  animation: msm-popover-fade 150ms ease-out both;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .msm-platform-popover {
+    animation:
+      msm-popover-grow 240ms linear(0, 0.45 15%, 1.08 35%, 0.97 55%, 1.01 75%, 1) both,
+      msm-popover-fade 150ms ease-out both;
+  }
+}
+
+@keyframes msm-popover-grow {
+  from {
+    scale: 0.92;
+  }
+}
+
+@keyframes msm-popover-fade {
+  from {
+    opacity: 0;
+  }
+}
+
+.msm-game-card,
+.msm-bp-card {
+  container-type: inline-size;
+  min-inline-size: 0;
+}
+
+.msm-game-card h3,
+.msm-bp-card h3 {
+  text-wrap: balance;
+  overflow-wrap: break-word;
+}
+
+.msm-game-card p,
+.msm-bp-card p {
+  text-wrap: pretty;
+  overflow-wrap: break-word;
+}
+
+.msm-game-card-trigger {
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+  gap: 0.75rem;
+  inline-size: 100%;
+  min-block-size: 44px;
+  padding: 1.25rem;
+  text-align: start;
+}
+
+@container (inline-size >= 20rem) {
+  .msm-bp-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  @keyframes msm-blueprint-drilldown-in {
+    from {
+      opacity: 0;
+      transform: translateX(0.75rem);
+    }
+    to {
+      opacity: 1;
+      transform: translateX(0);
+    }
+  }
+
+  .msm-blueprint-drilldown {
+    animation: msm-blueprint-drilldown-in 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+}
+
+/* Nicht-modale Bottom-Right-Ankündigungskarte (Shop & Panel) */
+.msm-popup-card {
+  top: auto;
+  left: auto;
+  margin: 0;
+  opacity: 1;
+  translate: 0 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .msm-popup-card {
+    transition:
+      opacity 220ms cubic-bezier(0.22, 1, 0.36, 1),
+      translate 240ms cubic-bezier(0.22, 1, 0.36, 1),
+      display 220ms allow-discrete,
+      overlay 220ms allow-discrete;
+  }
+
+  @starting-style {
+    .msm-popup-card {
+      opacity: 0;
+      translate: 0 0.75rem;
+    }
+  }
+}
+
+/* Native Modal Scroll-Containment (keine Hintergrund-Scrolls unter offenen Dialogen) */
+dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+/* Off-screen Deployment-Zeilen verzoegert rendern und Layout lokal isolieren */
+.msm-deferred-card {
+  content-visibility: auto;
+  contain-intrinsic-size: auto none auto 84px;
+}
+
+.msm-shop-deferred {
+  content-visibility: auto;
+  contain-intrinsic-size: auto none auto 480px;
+}
+
+@supports not (content-visibility: auto) {
+  .msm-deferred-card,
+  .msm-shop-deferred {
+    contain: layout style paint;
+  }
+}
+
+/* Storefront 2.0: Horizontale Katalog-Schienen, Scroll-Reveals, DDoS-Spotlight & Hero */
+.msm-shop-rail {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(17rem, 19.5rem);
+  gap: 1rem;
+  overflow-x: auto;
+  scroll-snap-type: x mandatory;
+  overscroll-behavior-x: contain;
+  touch-action: manipulation;
+  padding-bottom: 0.5rem;
+  scrollbar-width: thin;
+}
+
+.msm-shop-rail > * {
+  scroll-snap-align: start;
+  min-inline-size: 0;
+}
+
+.msm-shop-ddos-pill {
+  border-color: rgba(52, 211, 153, 0.6);
+  background: linear-gradient(
+    90deg,
+    rgba(16, 185, 129, 0.24) 0%,
+    rgba(6, 182, 212, 0.2) 100%
+  );
+  box-shadow:
+    0 0 0 1px rgba(16, 185, 129, 0.22),
+    0 6px 20px -6px rgba(16, 185, 129, 0.45);
+}
+
+.msm-shop-hero-progress {
+  transform-origin: left center;
+}
+
+.msm-shop-reveal {
+  opacity: 1;
+}
+
+.msm-shop-reveal-fallback {
+  opacity: 1;
+}
+
+.msm-shop-card-lift {
+  transition:
+    border-color 220ms ease,
+    background-color 220ms ease,
+    box-shadow 220ms ease;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .msm-shop-rail {
+    scroll-behavior: smooth;
+  }
+
+  @keyframes msm-shop-hero-enter {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+
+  @keyframes msm-shop-hero-kenburns {
+    from {
+      transform: scale(1);
+    }
+    to {
+      transform: scale(1.05);
+    }
+  }
+
+  .msm-shop-hero-layer {
+    animation: msm-shop-hero-enter 650ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  }
+
+  .msm-shop-hero-kenburns {
+    animation: msm-shop-hero-kenburns 7s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  }
+
+  .msm-shop-hero-layer.msm-shop-hero-kenburns {
+    animation:
+      msm-shop-hero-enter 650ms cubic-bezier(0.22, 1, 0.36, 1) forwards,
+      msm-shop-hero-kenburns 7s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  }
+
+  @keyframes msm-shop-hero-progress {
+    from {
+      transform: scaleX(0);
+    }
+    to {
+      transform: scaleX(1);
+    }
+  }
+
+  .msm-shop-hero-progress {
+    animation: msm-shop-hero-progress 7s linear forwards;
+  }
+
+  @supports ((animation-timeline: view()) and (animation-range: entry)) {
+    @keyframes msm-shop-reveal-in {
+      from {
+        opacity: 0;
+        transform: translateY(24px) scale(0.985);
+      }
+      to {
+        opacity: 1;
+        transform: translateY(0) scale(1);
+      }
+    }
+
+    .msm-shop-reveal {
+      animation: msm-shop-reveal-in auto ease-out both;
+      animation-timeline: view();
+      animation-range: entry 0% cover 20%;
+    }
+  }
+
+  @supports not ((animation-timeline: view()) and (animation-range: entry)) {
+    .msm-shop-reveal-fallback[data-reveal='hidden'] {
+      opacity: 0;
+      transform: translateY(20px);
+    }
+
+    .msm-shop-reveal-fallback[data-reveal='visible'] {
+      opacity: 1;
+      transform: translateY(0);
+      transition:
+        opacity 480ms cubic-bezier(0.22, 1, 0.36, 1),
+        transform 480ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+  }
+
+  .msm-shop-card-lift {
+    transition:
+      transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+      border-color 220ms ease,
+      background-color 220ms ease,
+      box-shadow 220ms ease;
+  }
+
+  .msm-shop-card-lift:hover {
+    transform: translateY(-3px);
+  }
+
+  /* Singra Chat: ruhige Licht-Welle waehrend der Modell-Vorbereitung */
+  @keyframes singra-shimmer {
+    0% {
+      background-position: 200% 0;
+    }
+    100% {
+      background-position: -200% 0;
+    }
+  }
+
+  .singra-shimmer-bar {
+    height: 0.5rem;
+    border-radius: 9999px;
+    background: linear-gradient(
+      90deg,
+      hsl(var(--mui-foreground) / 0.08) 0%,
+      hsl(var(--mui-primary) / 0.34) 45%,
+      hsl(var(--mui-foreground) / 0.08) 90%
+    );
+    background-size: 220% 100%;
+    animation: singra-shimmer 1.8s ease-in-out infinite;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .singra-shimmer-bar {
+      animation: none;
+      background: hsl(var(--mui-foreground) / 0.14);
+    }
+  }
+}

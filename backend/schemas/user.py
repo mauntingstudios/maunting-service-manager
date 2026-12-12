@@ -5,6 +5,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel, Field, EmailStr, field_validator
 
+from models.user import MAX_DASHBOARD_TABS, MAX_FAVORITE_IDS, VALID_DASHBOARD_TABS
+
 
 def _validate_time_zone(value: str | None) -> str | None:
     if value is None or value.strip() == "":
@@ -21,7 +23,7 @@ def _validate_time_zone(value: str | None) -> str | None:
 # (frontend/src/services/erwaehnungen.ts), sonst liesse sich ein Name nicht
 # mit @ ansprechen. Kein @, damit niemand wieder eine E-Mail als Namen
 # bekommt. Die Frontend-Kopie steht in frontend/src/lib/benutzername.ts.
-BENUTZERNAME_MUSTER = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{1,30}[A-Za-z0-9_]$")
+BENUTZERNAME_MUSTER = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{1,10}[A-Za-z0-9_]$")
 #: Worte, die in Erwaehnungen alle meinen. Als Name waeren sie nie ansprechbar.
 BENUTZERNAME_GESPERRT = frozenset({"everyone", "here", "alle"})
 
@@ -30,7 +32,7 @@ def benutzername_fehler(value: str) -> str | None:
     """Warum ``value`` kein Benutzername sein darf, oder None."""
     if not BENUTZERNAME_MUSTER.match(value):
         return (
-            "Der Benutzername muss 3-32 Zeichen lang sein: Buchstaben, Ziffern, "
+            "Der Benutzername muss 3-12 Zeichen lang sein: Buchstaben, Ziffern, "
             "Unterstrich, Punkt oder Bindestrich, nicht am Anfang oder Ende "
             "ein Punkt oder Bindestrich."
         )
@@ -48,7 +50,7 @@ def _validate_username(value: str) -> str:
 
 
 class UserCreate(BaseModel):
-    username: str = Field(..., min_length=3, max_length=64)
+    username: str = Field(..., min_length=3, max_length=12)
     email: EmailStr
     password: str = Field(..., min_length=8)
     captcha_token: str | None = None
@@ -96,7 +98,7 @@ class LocationSharingUpdateRequest(BaseModel):
 
 
 class UsernameUpdateRequest(BaseModel):
-    username: str = Field(..., min_length=3, max_length=64)
+    username: str = Field(..., min_length=3, max_length=12)
 
     @field_validator("username")
     @classmethod
@@ -108,6 +110,56 @@ class AiProviderChoiceRequest(BaseModel):
     """Die Modellwahl des Benutzers — `None` löscht sie (Panel-Reihenfolge gilt)."""
 
     provider_id: int | None = None
+
+
+class UiPreferences(BaseModel):
+    """Kompakte geräteübergreifende UI-Vorlieben (nur IDs und kanonische Routen)."""
+
+    server_favorites: list[int] = Field(default_factory=list)
+    node_favorites: list[int] = Field(default_factory=list)
+    dashboard_tabs: list[str] | None = None
+
+
+class UiPreferencesUpdateRequest(BaseModel):
+    """Teilaktualisierung der UI-Vorlieben. Nicht gesetzte Felder bleiben unverändert."""
+
+    server_favorites: list[int] | None = None
+    node_favorites: list[int] | None = None
+    dashboard_tabs: list[str] | None = None
+
+    @field_validator("server_favorites", "node_favorites")
+    @classmethod
+    def check_favorite_ids(cls, v: list[int] | None) -> list[int] | None:
+        if v is None:
+            return None
+        seen: set[int] = set()
+        cleaned: list[int] = []
+        for item in v:
+            if type(item) is not int or item <= 0:
+                raise ValueError("Favoriten-IDs müssen positive Ganzzahlen sein.")
+            if item not in seen:
+                seen.add(item)
+                cleaned.append(item)
+        if len(cleaned) > MAX_FAVORITE_IDS:
+            raise ValueError(f"Maximal {MAX_FAVORITE_IDS} Favoriten erlaubt.")
+        return cleaned
+
+    @field_validator("dashboard_tabs")
+    @classmethod
+    def check_dashboard_tabs(cls, v: list[str] | None) -> list[str] | None:
+        if v is None:
+            return None
+        seen: set[str] = set()
+        cleaned: list[str] = []
+        for item in v:
+            if item not in VALID_DASHBOARD_TABS:
+                raise ValueError("Unzulässiger Dashboard-Reiter.")
+            if item not in seen:
+                seen.add(item)
+                cleaned.append(item)
+        if len(cleaned) > MAX_DASHBOARD_TABS:
+            raise ValueError(f"Maximal {MAX_DASHBOARD_TABS} Dashboard-Reiter erlaubt.")
+        return cleaned
 
 
 class UserResponse(BaseModel):
@@ -147,6 +199,7 @@ class UserResponse(BaseModel):
     role_ids: list[int] = Field(default_factory=list)
     avatar_url: str | None = None
     social_privacy: str = "friends"
+    ui_preferences: UiPreferences | None = None
     created_at: datetime
 
     class Config:
@@ -162,7 +215,7 @@ class OwnerEmailConfig(BaseModel):
 
 
 class OwnerSetupRequest(BaseModel):
-    username: str = Field(..., min_length=3, max_length=64)
+    username: str = Field(..., min_length=3, max_length=12)
     email: EmailStr
     password: str = Field(..., min_length=8)
     email_config: OwnerEmailConfig | None = None
@@ -183,7 +236,7 @@ class SetupVerifyRequest(BaseModel):
 
 
 class AdminUserCreate(BaseModel):
-    username: str = Field(..., min_length=3, max_length=64)
+    username: str = Field(..., min_length=3, max_length=12)
     email: EmailStr
     password: str = Field(..., min_length=8)
     is_owner: bool = False

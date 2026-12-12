@@ -12,7 +12,7 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { Button } from '@/Singra/UI'
+import { Button } from '@maunting/ui'
 import {
   deinstallationAufraeumen,
   deinstallationStarten,
@@ -76,7 +76,7 @@ export function Gefahrenzone() {
               {t('mss.gefahrenzone.allesEntfernen')}
             </Button>
             <Button variant="secondary" onClick={() => setSchritt('ruhe')}>
-              {t('mss.gefahrenzone.abbrechen')}
+              {t('common.cancel')}
             </Button>
           </div>
         </div>

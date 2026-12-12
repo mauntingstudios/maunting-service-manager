@@ -1,7 +1,8 @@
 import React from 'react'
 import { useTranslation } from 'react-i18next'
 import { Archive, AtSign, BellOff, Globe, Pin, UsersRound } from 'lucide-react'
-import { Avatar, Kurzinfo } from '@/Singra/UI'
+import { Avatar } from '@/components/app/Avatar'
+import { Kurzinfo } from '@maunting/ui'
 import type { ChatGroupItem } from '@/api/social'
 import { ChatZeilenGeste } from '@/components/social/ChatZeilenGeste'
 import { DeviceBadge } from '@/components/social/DeviceBadge'
@@ -118,10 +119,10 @@ function Zeile({
       <button
         type="button"
         onClick={onOeffnen}
-        className={`w-full flex items-center justify-between p-2.5 rounded-xl text-left transition-all ${
+        className={`w-full flex items-center justify-between p-2.5 rounded-2xl text-left transition-all ${
           ausgewaehlt
-            ? 'bg-primary/15 border border-primary/30 shadow-sm'
-            : 'hover:bg-surface-container-high/60 border border-transparent'
+            ? 'bg-primary/20 border border-primary/40 shadow-sm text-primary'
+            : 'bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-on-surface'
         } ${imArchiv ? 'opacity-60' : ''}`}
       >
         <div className="flex items-center gap-3 min-w-0 flex-1">{children}</div>
@@ -136,16 +137,16 @@ export function GroupListItem({ gruppe, titel, entwurf, ...zeile }: ZeileProps &
   const { t } = useTranslation()
   return (
     <Zeile name={titel} {...zeile}>
-      <div className="w-9 h-9 rounded-full bg-primary/10 text-primary flex items-center justify-center font-bold text-xs shrink-0">
+      <div className="w-10 h-10 rounded-2xl bg-primary/15 text-primary flex items-center justify-center font-bold text-xs shrink-0 border border-primary/25 shadow-sm">
         {gruppe.avatar_url ? (
-          <img src={gruppe.avatar_url} alt="" className="w-full h-full rounded-full object-cover" />
+          <img src={gruppe.avatar_url} alt="" className="w-full h-full rounded-2xl object-cover" />
         ) : (
           <UsersRound className="w-4 h-4" />
         )}
       </div>
       <div className="min-w-0 flex-1">
         <div className="flex items-center justify-between gap-1">
-          <span className="text-xs font-semibold text-primary truncate">{titel}</span>
+          <span className={`text-xs font-semibold truncate ${zeile.ausgewaehlt ? 'text-primary font-bold' : 'text-on-surface'}`}>{titel}</span>
           <span className="text-label-sm text-on-surface-variant/60 shrink-0">{gruppe.member_count} M.</span>
         </div>
         <ZeilenVorschau entwurf={entwurf}>
@@ -171,7 +172,7 @@ export function ContactListItem({ kontakt: c, entwurf, ...zeile }: ZeileProps & 
       </div>
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-1.5">
-          <span className="text-xs font-semibold text-primary truncate">{c.username}</span>
+          <span className={`text-xs font-semibold truncate ${zeile.ausgewaehlt ? 'text-primary font-bold' : 'text-on-surface'}`}>{c.username}</span>
           {c.isFriend && !blockiert && <FunkenAbzeichen partnerId={c.userId} name={c.username} />}
           {blockiert && (
             <span className="text-label-sm px-1 rounded bg-status-destructive/15 text-status-destructive font-medium">

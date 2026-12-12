@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import i18n from '@/i18n'
+import { registerSessionCleanup } from '@/stores/sessionCleanupRegistry'
 import { SanitizedApiError, api, apiUrl } from '@/api/client'
 import {
   type AutoSperrQuelle,
@@ -10,13 +11,17 @@ import {
   schreibeSperrfrist,
 } from '@/services/autoSperre'
 import {
+  AKTUELLE_KDF_VERSION,
   base64ToBytes,
   decryptVaultEntry,
   deriveVaultKeys,
+  deriveVaultTransferMaterial,
   encryptVaultEntry,
   generateSecurePassword,
+  importVaultTransferKey,
   isBiometricsAvailable,
   promptBiometricVerification,
+  type KdfVersion,
 } from './vaultCrypto'
 import {
   FACH_TRESOR,
@@ -26,6 +31,7 @@ import {
   biometrieSpeicherFragtSelbst,
 } from '../tauri'
 import { meldeErrungenschaft } from '@/lib/errungenschaft'
+import { still } from '@/lib/still'
 import { angemeldetesKonto, beiKontowechsel } from '@/lib/angemeldetesKonto'
 import {
   ablageLaden,
@@ -55,7 +61,7 @@ import {
   type DateiVersion,
 } from './tresorDateien'
 import { bildAngaben } from './tresorBilder'
-import { bucketMelderSetzen, zurueckgesetztFrage } from './tresorBlobApi'
+import { blobBasisSetzen, bucketMelderSetzen, zurueckgesetztFrage } from './tresorBlobApi'
 import { fehlerText, TresorFehler } from './tresorFehler'
 import {
   ALBUM_HOECHSTENS,
@@ -73,6 +79,7 @@ import {
 import { istZahlungAngaben, ZAHLUNG_KATEGORIE } from './zahlung'
 
 const PAPIERKORB_MS = PAPIERKORB_TAGE * 24 * 60 * 60 * 1000
+let sitzungsEpoche = 0
 
 interface VaultSyncMutation {
   id: string
@@ -323,9 +330,33 @@ const VAULT_CANARY_PREFIX = 'mss:vault_canary_'
 const VAULT_SPERR_PRAEFIX = 'mss:vault'
 const VAULT_BIOMETRICS_ENABLED_KEY = 'mss:vault_biometrics_enabled'
 const VAULT_SERVER_BUCKET_KEY = 'mss:vault_server_bucket'
+const VAULT_KDF_VERSION_KEY = 'mss:vault_kdf_version'
 const VAULT_BIO_MIGRATED_KEY = 'mss:vault_bio_migrated_v2'
+const VAULT_DEVICE_AUTHORIZED_KEY = 'mss:vault_device_authorized'
 /** Das Konto, dem Salz, Bucket, Canary und Biometrie-Merker gehören. */
 const VAULT_KONTO_KEY = 'mss:vault_konto'
+
+function leseLokaleKdfVersion(): KdfVersion {
+  if (typeof localStorage === 'undefined') return 1
+  return localStorage.getItem(VAULT_KDF_VERSION_KEY) === '2' ? 2 : 1
+}
+
+function pruefeUndLeseCanaryKandidat(
+  bucketId: string,
+  stateCanary: string | null,
+): { canaryCiphertext: string | null; ausBucketPrefixOderState: boolean } {
+  if (typeof localStorage === 'undefined') {
+    return { canaryCiphertext: stateCanary, ausBucketPrefixOderState: Boolean(stateCanary) }
+  }
+  const bucketCanary = localStorage.getItem(`${VAULT_CANARY_PREFIX}${bucketId}`)
+  if (bucketCanary) {
+    return { canaryCiphertext: bucketCanary, ausBucketPrefixOderState: true }
+  }
+  if (stateCanary) {
+    return { canaryCiphertext: stateCanary, ausBucketPrefixOderState: true }
+  }
+  return { canaryCiphertext: localStorage.getItem(VAULT_CANARY_KEY), ausBucketPrefixOderState: false }
+}
 
 /** Salz, Bucket, Canary und Biometrie-Merker; die Ablage in IndexedDB trägt ihr Konto selbst. */
 function lokaleKennungenLoeschen(): void {
@@ -335,6 +366,11 @@ function lokaleKennungenLoeschen(): void {
   localStorage.removeItem(VAULT_BIOMETRICS_ENABLED_KEY)
   localStorage.removeItem(VAULT_SERVER_BUCKET_KEY)
   localStorage.removeItem(VAULT_SALT_KEY)
+  localStorage.removeItem(VAULT_KDF_VERSION_KEY)
+  localStorage.removeItem(VAULT_DEVICE_AUTHORIZED_KEY)
+  localStorage.removeItem('msm_vault_setup_done')
+  localStorage.removeItem('msm_vault_server_bucket')
+  localStorage.removeItem('msm_vault_device_authorized')
   const toRemove: string[] = []
   for (let i = 0; i < localStorage.length; i++) {
     const k = localStorage.key(i)
@@ -446,6 +482,7 @@ let bestaetigenFehlversuche = 0
 interface VaultState {
   isInitialized: boolean
   isUnlocked: boolean
+  isDeviceAuthorized: boolean
   isUnlocking: boolean
   unlockError: string | null
   failedUnlockAttempts: number
@@ -470,9 +507,22 @@ interface VaultState {
 
   // Aktionen
   fetchVaultSalt: () => Promise<string | null>
+  getKnownBucketId: () => string | null
   initializeVault: (masterPassword: string) => Promise<boolean>
+  authorizeDevice: (masterPassword: string) => Promise<boolean>
   unlock: (masterPassword: string) => Promise<boolean>
   unlockWithBiometrics: () => Promise<boolean>
+  deriveWalletUnlockPayload: (masterPassword: string) => Promise<{
+    keyBase64: string
+    bucketId: string
+    bucketAuthToken: string
+  }>
+  unlockWithTransferredKey: (transfer: {
+    keyBase64: string
+    bucketId: string
+    bucketAuthToken: string
+    kdfVersion?: KdfVersion
+  }) => Promise<boolean>
   /**
    * Bestätigt bei offenem Tresor, dass hier jemand das Master-Passwort kennt
    * (Einfügen einer Karte ohne Windows Hello). Nach {@link BESTAETIGEN_FEHLVERSUCHE}
@@ -494,6 +544,20 @@ interface VaultState {
    * `nachweis` ist, was das Konto hat: Passwort oder zweiter Faktor.
    */
   resetVault: (nachweis: Record<string, unknown>, bestaetigung: string) => Promise<void>
+  rotationState: string | null
+  pendingBucketId: string | null
+  vaultCanary: string | null
+  vaultKeysRotatedAt: string | null
+  kdfVersion: KdfVersion
+
+  /**
+   * Zwei-Phasen-Rotation des Master-Passworts (gleiches Protokoll wie Team).
+   * `nachweis` ist der frische Kontonachweis (Kontopasswort oder zweiter
+   * Faktor); der Server verlangt ihn bei prepare und commit.
+   */
+  rotatePassword: (currentPassword: string, newPassword: string, nachweis?: Record<string, unknown>) => Promise<boolean>
+  abortRotation: () => Promise<void>
+  rollbackRotation: (nachweis?: Record<string, unknown>) => Promise<boolean>
   setSearchQuery: (q: string) => void
   setSelectedItemId: (id: string | null) => void
   createQuickPasswordEntry: (serviceName?: string) => Promise<VaultItem>
@@ -550,14 +614,16 @@ interface VaultState {
  * `VAULT_BUCKET_UNBEKANNT` nach.
  */
 async function bucketNeuMelden(): Promise<void> {
-  const { bucketId, bucketAuthToken } = useVaultStore.getState()
+  const { bucketId, bucketAuthToken, kdfVersion } = useVaultStore.getState()
   const salz = typeof localStorage !== 'undefined' ? localStorage.getItem(VAULT_SALT_KEY) : null
   if (!bucketId || !salz) throw new TresorFehler(i18n.t('errors.vault_bucket_unbekannt'))
   await api('/api/vault/salt', {
     method: 'POST',
-    body: JSON.stringify({ kdf_salt: salz, bucket_id: bucketId, auth_token: bucketAuthToken }),
+    body: JSON.stringify({ kdf_salt: salz, bucket_id: bucketId, auth_token: bucketAuthToken, kdf_version: kdfVersion }),
   })
 }
+
+let aktiverSync: Promise<void> | null = null
 
 export const useVaultStore = create<VaultState>((set, get) => {
   runBiometricsMigration()
@@ -628,6 +694,8 @@ export const useVaultStore = create<VaultState>((set, get) => {
       album: itemData.album ?? existing?.album,
       sicherung: itemData.sicherung ?? existing?.sicherung,
       zahlung: itemData.zahlung ?? existing?.zahlung,
+      transferredAt: itemData.transferredAt !== undefined ? itemData.transferredAt : existing?.transferredAt,
+      transferredLabel: itemData.transferredLabel !== undefined ? itemData.transferredLabel : existing?.transferredLabel,
       createdAt: existing?.createdAt || now,
       updatedAt: now,
       revision,
@@ -796,6 +864,7 @@ export const useVaultStore = create<VaultState>((set, get) => {
   return {
   isInitialized: typeof localStorage !== 'undefined' ? !!localStorage.getItem(VAULT_SETUP_DONE_KEY) : false,
   isUnlocked: false,
+  isDeviceAuthorized: typeof localStorage !== 'undefined' ? localStorage.getItem(VAULT_DEVICE_AUTHORIZED_KEY) === 'true' : false,
   isUnlocking: false,
   unlockError: null,
   failedUnlockAttempts: 0,
@@ -810,6 +879,12 @@ export const useVaultStore = create<VaultState>((set, get) => {
   lastSyncTime: null,
   zurueckgesetzt: false,
   hasHint: null,
+  rotationState: null,
+  pendingBucketId: null,
+  vaultCanary: null,
+  vaultKeysRotatedAt: null,
+  kdfVersion: leseLokaleKdfVersion(),
+
 
   autoLockMinutes: liesSperrfrist(VAULT_SPERR_PRAEFIX, 15),
   lockOnWindowBlur: liesFensterwechsel(VAULT_SPERR_PRAEFIX),
@@ -851,16 +926,57 @@ export const useVaultStore = create<VaultState>((set, get) => {
   },
 
   fetchVaultSalt: async () => {
+    const epoche = sitzungsEpoche
+    const konto = angemeldetesKonto()
     try {
-      const res = await api<{ kdf_salt: string | null; bucket_id: string | null; has_vault: boolean }>('/api/vault/salt')
+      const res = await api<{
+        kdf_salt: string | null
+        kdf_version?: number
+        bucket_id: string | null
+        has_vault: boolean
+        has_hint?: boolean
+        rotation_state?: string | null
+        pending_bucket_id?: string | null
+        pending_salt?: string | null
+        pending_kdf_version?: number | null
+        vault_canary?: string | null
+        vault_keys_rotated_at?: string | null
+      }>('/api/vault/salt')
+      if (sitzungsEpoche !== epoche || angemeldetesKonto() !== konto) return null
+      if (res.has_hint !== undefined) {
+        set({ hasHint: !!res.has_hint })
+      }
+      const kdfVersion: KdfVersion = res.kdf_version === 2 ? 2 : 1
+      set({
+        rotationState: res.rotation_state ?? null,
+        pendingBucketId: res.pending_bucket_id ?? null,
+        vaultCanary: res.vault_canary ?? null,
+        vaultKeysRotatedAt: res.vault_keys_rotated_at ?? null,
+        kdfVersion,
+      })
+
+      const bisherigerBucket =
+        typeof localStorage !== 'undefined' ? localStorage.getItem(VAULT_SERVER_BUCKET_KEY) : null
       if (res.kdf_salt && typeof localStorage !== 'undefined') {
         localStorage.setItem(VAULT_SALT_KEY, res.kdf_salt)
+      }
+      if ((res.has_vault || res.kdf_salt) && typeof localStorage !== 'undefined') {
+        localStorage.setItem(VAULT_KDF_VERSION_KEY, String(kdfVersion))
       }
       if (res.bucket_id && typeof localStorage !== 'undefined') {
         localStorage.setItem(VAULT_SERVER_BUCKET_KEY, res.bucket_id)
       }
+      if (typeof localStorage !== 'undefined') {
+        const bucketGewechselt = Boolean(res.bucket_id && bisherigerBucket && res.bucket_id !== bisherigerBucket)
+        if (res.vault_canary) {
+          localStorage.setItem(VAULT_CANARY_KEY, res.vault_canary)
+          if (res.bucket_id) localStorage.setItem(`${VAULT_CANARY_PREFIX}${res.bucket_id}`, res.vault_canary)
+        } else if (bucketGewechselt) {
+          localStorage.removeItem(VAULT_CANARY_KEY)
+        }
+      }
       if (res.has_vault) {
-        set({ isInitialized: true })
+        set({ isInitialized: true, bucketId: res.bucket_id ?? get().bucketId })
         if (typeof localStorage !== 'undefined') {
           localStorage.setItem(VAULT_SETUP_DONE_KEY, 'true')
         }
@@ -870,6 +986,8 @@ export const useVaultStore = create<VaultState>((set, get) => {
           localStorage.removeItem(VAULT_CANARY_KEY)
           localStorage.removeItem(VAULT_SERVER_BUCKET_KEY)
           localStorage.removeItem(VAULT_SALT_KEY)
+          localStorage.removeItem(VAULT_KDF_VERSION_KEY)
+          localStorage.removeItem(VAULT_DEVICE_AUTHORIZED_KEY)
         }
         set({ isInitialized: false })
       }
@@ -895,10 +1013,10 @@ export const useVaultStore = create<VaultState>((set, get) => {
   },
 
   masterPasswortStimmt: async (masterPassword: string) => {
-    const { bucketId, isUnlocked } = get()
+    const { bucketId, isUnlocked, kdfVersion } = get()
     const salt = getLocalVaultSalt()
     if (!isUnlocked || !bucketId || !salt) return false
-    const abgeleitet = await deriveVaultKeys(masterPassword, salt)
+    const abgeleitet = await deriveVaultKeys(masterPassword, salt, kdfVersion)
     // Inzwischen gesperrt oder ein anderer Tresor: das Ergebnis gilt nicht mehr.
     if (!get().isUnlocked || get().bucketId !== bucketId) return false
     if (abgeleitet.bucketId === bucketId) {
@@ -914,14 +1032,19 @@ export const useVaultStore = create<VaultState>((set, get) => {
   },
 
   enableBiometrics: async (masterPassword: string) => {
+    const epoche = sitzungsEpoche
+    const konto = angemeldetesKonto()
+    const istAbgebrochen = () => sitzungsEpoche !== epoche || angemeldetesKonto() !== konto
     try {
       const isAvailable = await isBiometricsAvailable()
+      if (istAbgebrochen()) return false
       if (!isAvailable) {
         throw new TresorFehler(i18n.t('mss.vault.errors.biometricsNotSupported'))
       }
 
       const salt = getOrCreateVaultSalt()
-      const { userKey, bucketId } = await deriveVaultKeys(masterPassword, salt)
+      const { userKey, bucketId } = await deriveVaultKeys(masterPassword, salt, get().kdfVersion)
+      if (istAbgebrochen()) return false
 
       const currentBucketId = get().bucketId
       const serverBucket = typeof localStorage !== 'undefined' ? localStorage.getItem(VAULT_SERVER_BUCKET_KEY) : null
@@ -937,12 +1060,14 @@ export const useVaultStore = create<VaultState>((set, get) => {
         : null
       if (canary) {
         await decryptVaultEntry(canary, userKey, 'vault-canary')
+        if (istAbgebrochen()) return false
       } else {
         const canaryCiphertext = await encryptVaultEntry(
           { canary: 'mss-vault-initialized-v1', createdAt: Date.now() },
           userKey,
           'vault-canary',
         )
+        if (istAbgebrochen()) return false
         if (typeof localStorage !== 'undefined') {
           localStorage.setItem(VAULT_CANARY_KEY, canaryCiphertext)
           localStorage.setItem(`${VAULT_CANARY_PREFIX}${bucketId}`, canaryCiphertext)
@@ -956,15 +1081,20 @@ export const useVaultStore = create<VaultState>((set, get) => {
       // Unterscheidung fragte Android zweimal hintereinander nach demselben
       // Fingerabdruck.
       if (!(await biometrieSpeicherFragtSelbst())) {
+        if (istAbgebrochen()) return false
         const verified = await promptBiometricVerification('Biometrischen Schnelleinstieg aktivieren')
+        if (istAbgebrochen()) return false
         if (!verified) {
           throw new TresorFehler(i18n.t('mss.vault.errors.biometricsFailed'))
         }
+      } else if (istAbgebrochen()) {
+        return false
       }
 
       // Speichere ausschließlich im hardware-/OS-geschützten Schlüsselspeicher
       // des Betriebssystems (kein localStorage!)
       await biometrieSpeichern(masterPassword, FACH_TRESOR)
+      if (istAbgebrochen()) return false
 
       if (typeof localStorage !== 'undefined') {
         localStorage.removeItem('mss:vault_bio_wrapped')
@@ -975,6 +1105,7 @@ export const useVaultStore = create<VaultState>((set, get) => {
       meldeErrungenschaft('starter_biometrics')
       return true
     } catch (err: unknown) {
+      if (istAbgebrochen()) return false
       throw new TresorFehler(fehlerText(err, i18n.t('mss.vault.errors.biometricsActivationFailed')))
     }
   },
@@ -988,15 +1119,24 @@ export const useVaultStore = create<VaultState>((set, get) => {
   },
 
   unlockWithBiometrics: async () => {
+    const epoche = (sitzungsEpoche += 1)
+    const konto = angemeldetesKonto()
+    const istAbgebrochen = () => sitzungsEpoche !== epoche || angemeldetesKonto() !== konto
+    const abbrechen = (): false => {
+      if (sitzungsEpoche === epoche) set({ isUnlocking: false })
+      return false
+    }
     set({ isUnlocking: true, unlockError: null })
     try {
       const isAvailable = await isBiometricsAvailable()
+      if (istAbgebrochen()) return abbrechen()
       if (!isAvailable) {
         throw new TresorFehler(i18n.t('mss.vault.errors.biometricsNotSupportedShort'))
       }
 
       // Primär: Native Windows Hello Verifikation & Freigabe aus dem geschützten Credential Store
       const masterPassword = await biometrieEntsperren(i18n.t('mss.vault.entsperrenGrund'), FACH_TRESOR)
+      if (istAbgebrochen()) return abbrechen()
       if (!masterPassword) {
         throw new TresorFehler(i18n.t('mss.vault.errors.biometricsKeyLoadFailed'))
       }
@@ -1004,6 +1144,7 @@ export const useVaultStore = create<VaultState>((set, get) => {
       const success = await get().unlock(masterPassword)
       return success
     } catch (err: unknown) {
+      if (istAbgebrochen()) return abbrechen()
       const msg = err instanceof Error ? err.message : i18n.t('mss.vault.errors.biometricsUnlockFailed')
       set({ isUnlocking: false, unlockError: msg })
       return false
@@ -1011,9 +1152,12 @@ export const useVaultStore = create<VaultState>((set, get) => {
   },
 
   lock: () => {
+    sitzungsEpoche += 1
+    blobBasisSetzen(null)
     ansichtenSchliessen()
     set({
       isUnlocked: false,
+      isUnlocking: false,
       userKey: null,
       bucketId: null,
       bucketAuthToken: null,
@@ -1030,6 +1174,7 @@ export const useVaultStore = create<VaultState>((set, get) => {
   },
 
   resetLocalVaultState: () => {
+    sitzungsEpoche += 1
     void cleanseVulnerableBiometricData()
     // Einträge, Warteschlange und Revisionsstand: ohne Salz und Canary lässt
     // sich davon nichts mehr öffnen, und eine liegengebliebene Warteschlange
@@ -1039,12 +1184,15 @@ export const useVaultStore = create<VaultState>((set, get) => {
     set({
       isInitialized: false,
       isUnlocked: false,
+      isUnlocking: false,
+      isDeviceAuthorized: false,
       isBiometricsEnabled: false,
       failedUnlockAttempts: 0,
       lockedUntilMs: 0,
       userKey: null,
       bucketId: null,
       bucketAuthToken: null,
+      kdfVersion: 1,
       items: [],
       selectedItemId: null,
       unlockError: null,
@@ -1062,20 +1210,288 @@ export const useVaultStore = create<VaultState>((set, get) => {
     get().resetLocalVaultState()
   },
 
+  rotatePassword: async (currentPassword, newPassword, nachweis = {}) => {
+    const { userKey, bucketId, kdfVersion } = get()
+    if (!userKey || !bucketId) return false
+    const salt = getLocalVaultSalt()
+    if (!salt) return false
+    const epoche = sitzungsEpoche
+    const konto = angemeldetesKonto()
+    const istAbgebrochen = () =>
+      sitzungsEpoche !== epoche || angemeldetesKonto() !== konto || get().userKey !== userKey
+    try {
+      const alt = await deriveVaultKeys(currentPassword, salt, kdfVersion)
+      if (istAbgebrochen()) return false
+      if (alt.bucketId.toLowerCase() !== bucketId.toLowerCase()) {
+        set({ unlockError: i18n.t('mss.vault.errors.wrongMasterPassword') })
+        return false
+      }
+      // Vor dem Einfrieren per Prepare noch einmal vom Server synchronisieren,
+      // damit auf anderen Geraeten angelegte Aenderungen in die Rotation eingehen.
+      if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+        await get().syncWithServer().catch(() => {})
+        if (istAbgebrochen()) return false
+      }
+      const rotierbareItems = get().items
+      const { rotateVaultCore, rotationJournalSchreiben } = await import('./vaultRotation')
+      const { erstelleBackupBytes, speichereBackupImAppOrdner, backupDateiname } = await import('./tresorBackup')
+      const { blobSchluesselNeuWickeln, istBlobKopf } = await import('./tresorDatei')
+      const { fillRandom } = await import('@msdis/shield/random')
+      if (istAbgebrochen()) return false
+
+      // Fortsetzen: serverseitig vorbereitete Rotation wiederverwenden.
+      const status = await api<{
+        rotation_state?: string | null
+        pending_bucket_id?: string | null
+        pending_salt?: string | null
+        pending_kdf_version?: number | null
+      }>('/api/vault/salt')
+      if (istAbgebrochen()) return false
+      const zielKdfVersion: KdfVersion =
+        status.rotation_state === 'prepared'
+          ? (status.pending_kdf_version === 2 ? 2 : 1)
+          : AKTUELLE_KDF_VERSION
+      let neuesSalt: string
+      let neuesSaltBytes: Uint8Array
+      let neueBucketId: string
+      let neuerKey: CryptoKey
+      let neuerAuthToken: string
+      if (status.rotation_state === 'prepared' && status.pending_bucket_id && status.pending_salt) {
+        neuesSalt = status.pending_salt
+        // Gleicher Parser wie getLocalVaultSalt: Hex oder Base64.
+        if (/^[0-9a-fA-F]+$/.test(neuesSalt) && neuesSalt.length % 2 === 0) {
+          neuesSaltBytes = new Uint8Array(neuesSalt.length / 2)
+          for (let i = 0; i < neuesSaltBytes.length; i++) {
+            neuesSaltBytes[i] = parseInt(neuesSalt.substr(i * 2, 2), 16)
+          }
+        } else {
+          neuesSaltBytes = base64ToBytes(neuesSalt)
+        }
+        const abgeleitet = await deriveVaultKeys(newPassword, neuesSaltBytes, zielKdfVersion)
+        if (istAbgebrochen()) return false
+        if (abgeleitet.bucketId.toLowerCase() !== status.pending_bucket_id.toLowerCase()) {
+          set({ unlockError: i18n.t('mss.vault.errors.wrongMasterPassword') })
+          return false
+        }
+        neueBucketId = abgeleitet.bucketId
+        neuerKey = abgeleitet.userKey
+        neuerAuthToken = abgeleitet.bucketAuthToken
+      } else {
+        neuesSaltBytes = new Uint8Array(32)
+        fillRandom(neuesSaltBytes)
+        neuesSalt = Array.from(neuesSaltBytes).map((b) => b.toString(16).padStart(2, '0')).join('')
+        const abgeleitet = await deriveVaultKeys(newPassword, neuesSaltBytes, zielKdfVersion)
+        if (istAbgebrochen()) return false
+        neueBucketId = abgeleitet.bucketId
+        neuerKey = abgeleitet.userKey
+        neuerAuthToken = abgeleitet.bucketAuthToken
+      }
+
+      const syncTransport = async (b: string, mutationen: { id: string; ciphertext: string; revision: number; is_deleted: boolean }[]) => {
+        if (mutationen.length > 0) {
+          return api<{ server_revision: number; entries: VaultSyncResponse['entries']; has_more?: boolean }>('/api/vault/sync', {
+            method: 'POST',
+            body: JSON.stringify({ bucket_id: b, since_revision: 0, mutations: mutationen }),
+          })
+        }
+        const alle: VaultSyncResponse['entries'] = []
+        let seit = 0
+        for (;;) {
+          const res = await api<VaultSyncResponse>('/api/vault/sync', {
+            method: 'POST',
+            body: JSON.stringify({ bucket_id: b, since_revision: seit }),
+          })
+          alle.push(...res.entries)
+          seit = res.server_revision
+          if (!res.has_more) return { server_revision: seit, entries: alle, has_more: false }
+        }
+      }
+
+      await rotateVaultCore({
+        scope: 'privat',
+        items: rotierbareItems,
+        neuerKey,
+        neueBucketId,
+        neuesSalt,
+        istAbgebrochen,
+        backup: async () => {
+          const bytes = await erstelleBackupBytes(rotierbareItems as unknown as Record<string, unknown>[], currentPassword)
+          await speichereBackupImAppOrdner(bytes, backupDateiname('privat'))
+        },
+        transformItem: async (item) => {
+          // Blob-Schluessel auf den neuen Tresor-Schluessel umwickeln; Chunks bleiben.
+          if (!item.datei) return item
+          const wickeln = async (kopf: unknown) =>
+            istBlobKopf(kopf) ? blobSchluesselNeuWickeln(kopf, userKey, neuerKey, item.id) : kopf
+          const datei = { ...item.datei }
+          datei.original = (await wickeln(datei.original)) as typeof datei.original
+          if (datei.vorschau) datei.vorschau = (await wickeln(datei.vorschau)) as typeof datei.vorschau
+          if (datei.miniatur) datei.miniatur = (await wickeln(datei.miniatur)) as typeof datei.miniatur
+          if (datei.frueher) {
+            const frueher = []
+            for (const f of datei.frueher) {
+              const kopf = { ...f }
+              kopf.original = (await wickeln(kopf.original)) as typeof kopf.original
+              if (kopf.vorschau) kopf.vorschau = (await wickeln(kopf.vorschau)) as typeof kopf.vorschau
+              if (kopf.miniatur) kopf.miniatur = (await wickeln(kopf.miniatur)) as typeof kopf.miniatur
+              frueher.push(kopf)
+            }
+            datei.frueher = frueher as typeof datei.frueher
+          }
+          return { ...item, datei }
+        },
+        transport: {
+          prepare: async (b, s) => {
+            if (status.rotation_state !== 'prepared') {
+              await api('/api/vault/rotation/prepare', {
+                method: 'POST',
+                body: JSON.stringify({ bucket_id: b, salt: s, kdf_version: zielKdfVersion, ...nachweis }),
+              })
+            }
+          },
+          sync: syncTransport,
+          commit: async () => { await api('/api/vault/rotation/commit', { method: 'POST', body: JSON.stringify(nachweis) }) },
+          abort: async () => {
+            if (angemeldetesKonto() !== konto) return
+            await api('/api/vault/rotation/abort', { method: 'POST' })
+          },
+        },
+      })
+      void rotationJournalSchreiben
+      if (istAbgebrochen()) return false
+
+      // Canary fuer den neuen Bucket schreiben (lokal + als Eintrag synchronisieren).
+      try {
+        const canaryCiphertext = await encryptVaultEntry(
+          { canary: 'mss-vault-initialized-v1', createdAt: Date.now() },
+          neuerKey,
+          'vault-canary',
+        )
+        if (istAbgebrochen()) return false
+        if (typeof localStorage !== 'undefined') {
+          localStorage.setItem(VAULT_CANARY_KEY, canaryCiphertext)
+          localStorage.setItem(`${VAULT_CANARY_PREFIX}${neueBucketId}`, canaryCiphertext)
+        }
+        await syncTransport(neueBucketId, [
+          { id: 'vault-canary', ciphertext: canaryCiphertext, revision: 1, is_deleted: false },
+        ])
+      } catch {}
+      if (istAbgebrochen()) return false
+
+      // Lokale Kennungen auf den neuen Tresor umstellen.
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(VAULT_SALT_KEY, neuesSalt)
+        localStorage.setItem(VAULT_SERVER_BUCKET_KEY, neueBucketId)
+        localStorage.setItem(VAULT_KDF_VERSION_KEY, String(zielKdfVersion))
+        localStorage.removeItem(`${VAULT_CANARY_PREFIX}${bucketId}`)
+      }
+      try {
+        if (get().isBiometricsEnabled) await biometrieSpeichern(newPassword, FACH_TRESOR)
+      } catch {
+        if (istAbgebrochen()) return false
+        try { await biometrieLoeschen(FACH_TRESOR) } catch (err) { still(err, 'vaultStore:biometrieLoeschen') }
+        if (typeof localStorage !== 'undefined') {
+          localStorage.setItem(VAULT_BIOMETRICS_ENABLED_KEY, 'false')
+        }
+        set({ isBiometricsEnabled: false })
+      }
+      if (istAbgebrochen()) return false
+      try { await ablageLaden(neueBucketId) } catch (err) { still(err, 'vaultStore:ablageLaden') }
+      if (istAbgebrochen()) return false
+      set({
+        bucketId: neueBucketId,
+        bucketAuthToken: neuerAuthToken,
+        userKey: neuerKey,
+        kdfVersion: zielKdfVersion,
+        rotationState: 'committed',
+        pendingBucketId: null,
+        unlockError: null,
+      })
+      await get().syncWithServer()
+      return !istAbgebrochen()
+    } catch (err) {
+      if (istAbgebrochen()) return false
+      set({ unlockError: err instanceof Error ? err.message : i18n.t('mss.vault.errors.cryptoUnavailable') })
+      return false
+    }
+  },
+
+  abortRotation: async () => {
+    try {
+      await api('/api/vault/rotation/abort', { method: 'POST' })
+    } finally {
+      const { rotationJournalSchreiben } = await import('./vaultRotation')
+      rotationJournalSchreiben('privat', null)
+      set({ rotationState: null, pendingBucketId: null })
+    }
+  },
+
+  rollbackRotation: async (nachweis: Record<string, unknown> = {}) => {
+    const vorherBucket = get().bucketId
+    const konto = angemeldetesKonto()
+    const hatteBiometrie =
+      get().isBiometricsEnabled ||
+      (typeof localStorage !== 'undefined' && localStorage.getItem(VAULT_BIOMETRICS_ENABLED_KEY) === 'true')
+    try {
+      await api('/api/vault/rotation/rollback', {
+        method: 'POST',
+        body: JSON.stringify(nachweis),
+      })
+      if (angemeldetesKonto() !== konto) return false
+      if (hatteBiometrie) {
+        try {
+          await biometrieLoeschen(FACH_TRESOR)
+        } catch (err) {
+          still(err, 'vaultStore:rollbackBiometrieLoeschen')
+        }
+        if (typeof localStorage !== 'undefined') {
+          localStorage.setItem(VAULT_BIOMETRICS_ENABLED_KEY, 'false')
+        }
+        set({ isBiometricsEnabled: false })
+      }
+      get().lock()
+      if (typeof localStorage !== 'undefined') {
+        localStorage.removeItem(VAULT_CANARY_KEY)
+        if (vorherBucket) localStorage.removeItem(`${VAULT_CANARY_PREFIX}${vorherBucket}`)
+        localStorage.removeItem(VAULT_SALT_KEY)
+        localStorage.removeItem(VAULT_SERVER_BUCKET_KEY)
+        localStorage.removeItem(VAULT_KDF_VERSION_KEY)
+      }
+      set({ kdfVersion: 1 })
+      await get().fetchVaultSalt()
+      return true
+    } catch {
+      return false
+    }
+  },
+
   initializeVault: async (masterPassword: string) => {
+    const epoche = (sitzungsEpoche += 1)
+    const konto = angemeldetesKonto()
+    const istAbgebrochen = () => sitzungsEpoche !== epoche || angemeldetesKonto() !== konto
+    const abbrechen = (): false => {
+      if (sitzungsEpoche === epoche) set({ isUnlocking: false })
+      return false
+    }
     runBiometricsMigration()
     set({ isUnlocking: true, unlockError: null })
     try {
       const salt = getOrCreateVaultSalt()
       const saltHex = Array.from(salt).map((b) => b.toString(16).padStart(2, '0')).join('')
-      const { userKey, bucketId, bucketAuthToken } = await deriveVaultKeys(masterPassword, salt)
+      const kdfVersion = AKTUELLE_KDF_VERSION
+      const { userKey, bucketId, bucketAuthToken } = await deriveVaultKeys(masterPassword, salt, kdfVersion)
+      if (istAbgebrochen()) return abbrechen()
 
       await ablageLaden(bucketId)
+      if (istAbgebrochen()) return abbrechen()
+      blobBasisSetzen(null)
 
       // KDF-Salt und Bucket lokal sichern
       if (typeof localStorage !== 'undefined') {
+        if (konto !== null) localStorage.setItem(VAULT_KONTO_KEY, String(konto))
         localStorage.setItem(VAULT_SERVER_BUCKET_KEY, bucketId)
         localStorage.setItem(VAULT_SETUP_DONE_KEY, 'true')
+        localStorage.setItem(VAULT_KDF_VERSION_KEY, String(kdfVersion))
       }
 
       // KDF-Salt serverseitig hinterlegen (SEC-04)
@@ -1084,9 +1500,10 @@ export const useVaultStore = create<VaultState>((set, get) => {
           method: 'POST',
           // Der Besitznachweis zaehlt nur, wenn der Bucket schon blind
           // registriert ist; sonst ignoriert der Server ihn.
-          body: JSON.stringify({ kdf_salt: saltHex, bucket_id: bucketId, auth_token: bucketAuthToken }),
+          body: JSON.stringify({ kdf_salt: saltHex, bucket_id: bucketId, auth_token: bucketAuthToken, kdf_version: kdfVersion }),
         })
       } catch {}
+      if (istAbgebrochen()) return abbrechen()
 
       // Canary-Prüfblock verschlüsseln und lokal speichern
       const canaryCiphertext = await encryptVaultEntry(
@@ -1094,11 +1511,13 @@ export const useVaultStore = create<VaultState>((set, get) => {
         userKey,
         'vault-canary',
       )
+      if (istAbgebrochen()) return abbrechen()
       if (typeof localStorage !== 'undefined') {
         localStorage.setItem(VAULT_CANARY_KEY, canaryCiphertext)
         localStorage.setItem(`${VAULT_CANARY_PREFIX}${bucketId}`, canaryCiphertext)
         localStorage.setItem(VAULT_SETUP_DONE_KEY, 'true')
         localStorage.setItem(VAULT_SERVER_BUCKET_KEY, bucketId)
+        localStorage.setItem(VAULT_DEVICE_AUTHORIZED_KEY, 'true')
         const pendingQueue = getPendingQueue(bucketId)
         if (!pendingQueue.some((p) => p.id === 'vault-canary')) {
           pendingQueue.push({
@@ -1119,6 +1538,7 @@ export const useVaultStore = create<VaultState>((set, get) => {
         if (blob.is_deleted || blob.id === 'vault-canary') continue
         try {
           const payload = await decryptVaultEntry(blob.ciphertext, userKey, blob.id)
+          if (istAbgebrochen()) return abbrechen()
           if (payload?.[VAULT_TOMBSTONE_MARKER] === true) continue
           decryptedItems.push(itemAusUmschlag(blob.id, blob.revision, payload))
         } catch {
@@ -1126,9 +1546,12 @@ export const useVaultStore = create<VaultState>((set, get) => {
         }
       }
 
+      if (istAbgebrochen()) return abbrechen()
+
       set({
         isInitialized: true,
         isUnlocked: true,
+        isDeviceAuthorized: true,
         isUnlocking: false,
         failedUnlockAttempts: 0,
         lockedUntilMs: 0,
@@ -1141,6 +1564,7 @@ export const useVaultStore = create<VaultState>((set, get) => {
         userKey,
         bucketId,
         bucketAuthToken,
+        kdfVersion,
         items: decryptedItems,
         selectedItemId: decryptedItems.length > 0 ? decryptedItems[0].id : null,
       })
@@ -1150,8 +1574,194 @@ export const useVaultStore = create<VaultState>((set, get) => {
 
       return true
     } catch (err: unknown) {
+      if (istAbgebrochen()) return abbrechen()
       const msg = err instanceof Error ? err.message : i18n.t('mss.vault.errors.setupFailed')
       set({ isUnlocking: false, unlockError: msg })
+      return false
+    }
+  },
+
+  authorizeDevice: async (masterPassword: string) => {
+    // 1. Client-seitiger Brute-Force-Schutz (SEC-07): Sperrfrist prüfen
+    const now = Date.now()
+    const { lockedUntilMs, failedUnlockAttempts } = get()
+    if (lockedUntilMs > now) {
+      const waitSeconds = Math.ceil((lockedUntilMs - now) / 1000)
+      const errorMsg = `Zu viele Fehlversuche. Bitte warte noch ${waitSeconds} Sekunde(n).`
+      set({ isUnlocking: false, unlockError: errorMsg })
+      return false
+    }
+
+    const epoche = (sitzungsEpoche += 1)
+    const konto = angemeldetesKonto()
+    const istAbgebrochen = () => sitzungsEpoche !== epoche || angemeldetesKonto() !== konto
+    const abbrechen = (): false => {
+      if (sitzungsEpoche === epoche) set({ isUnlocking: false })
+      return false
+    }
+
+    set({ isUnlocking: true, unlockError: null })
+    try {
+      // 2. Salt ermitteln (lokal oder von Backend abrufen)
+      let salt = getLocalVaultSalt()
+      if (!salt) {
+        await get().fetchVaultSalt()
+        if (istAbgebrochen()) return abbrechen()
+        salt = getLocalVaultSalt()
+      }
+
+      const isSetupDone = typeof localStorage !== 'undefined' && localStorage.getItem(VAULT_SETUP_DONE_KEY) === 'true'
+      const hasCanary = typeof localStorage !== 'undefined' && (
+        !!localStorage.getItem(VAULT_CANARY_KEY) ||
+        Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i)).some((k) => k?.startsWith(VAULT_CANARY_PREFIX))
+      )
+      const hasServerBucket = typeof localStorage !== 'undefined' && !!localStorage.getItem(VAULT_SERVER_BUCKET_KEY)
+      const isConfigured = get().isInitialized || isSetupDone || hasCanary || hasServerBucket
+
+      if (!isConfigured) {
+        throw new TresorFehler(i18n.t('mss.vault.errors.notSetup'))
+      }
+
+      if (!salt) {
+        throw new TresorFehler(i18n.t('mss.vault.errors.keysMissing'))
+      }
+
+      const { userKey, bucketId, bucketAuthToken } = await deriveVaultKeys(masterPassword, salt, get().kdfVersion)
+      if (istAbgebrochen()) return abbrechen()
+
+      const serverBucket = typeof localStorage !== 'undefined' ? localStorage.getItem(VAULT_SERVER_BUCKET_KEY) : null
+      if (serverBucket && bucketId !== serverBucket) {
+        throw new TresorFehler(i18n.t('mss.vault.errors.wrongMasterPassword'))
+      }
+
+      // 3. Canary prüfen (Bucket-spezifisch vor Legacy, damit Multi-Device-Rotation nicht aussperrt)
+      const { canaryCiphertext: kandidatCanary, ausBucketPrefixOderState } =
+        pruefeUndLeseCanaryKandidat(bucketId, get().vaultCanary)
+      let canaryCiphertext = kandidatCanary
+      let matchedCanary = false
+
+      if (canaryCiphertext) {
+        try {
+          await decryptVaultEntry(canaryCiphertext, userKey, 'vault-canary')
+          if (istAbgebrochen()) return abbrechen()
+          matchedCanary = true
+          if (typeof localStorage !== 'undefined') {
+            localStorage.setItem(VAULT_CANARY_KEY, canaryCiphertext)
+            localStorage.setItem(`${VAULT_CANARY_PREFIX}${bucketId}`, canaryCiphertext)
+          }
+        } catch {
+          if (istAbgebrochen()) return abbrechen()
+          if (!ausBucketPrefixOderState && serverBucket && serverBucket === bucketId && typeof localStorage !== 'undefined') {
+            // Veralteter globaler Canary nach Passwortwechsel auf anderem Geraet.
+            localStorage.removeItem(VAULT_CANARY_KEY)
+            canaryCiphertext = null
+          } else {
+            throw new TresorFehler(i18n.t('mss.vault.errors.wrongMasterPassword'))
+          }
+        }
+      }
+
+      if (!canaryCiphertext && typeof localStorage !== 'undefined') {
+        const legacyCanaryKeys: string[] = []
+        for (let i = 0; i < localStorage.length; i++) {
+          const k = localStorage.key(i)
+          if (k && k.startsWith(VAULT_CANARY_PREFIX)) {
+            legacyCanaryKeys.push(k)
+          }
+        }
+
+        if (legacyCanaryKeys.length > 0) {
+          const sortedKeys = legacyCanaryKeys.sort((a, b) => {
+            if (serverBucket && a === `${VAULT_CANARY_PREFIX}${serverBucket}`) return -1
+            if (serverBucket && b === `${VAULT_CANARY_PREFIX}${serverBucket}`) return 1
+            const blobsA = getStoredBlobs(a.replace(VAULT_CANARY_PREFIX, '')).length
+            const blobsB = getStoredBlobs(b.replace(VAULT_CANARY_PREFIX, '')).length
+            return blobsB - blobsA
+          })
+
+          let decryptedSuccessfully = false
+          for (const k of sortedKeys) {
+            const cipher = localStorage.getItem(k)
+            if (!cipher) continue
+            try {
+              await decryptVaultEntry(cipher, userKey, 'vault-canary')
+              if (istAbgebrochen()) return abbrechen()
+              canaryCiphertext = cipher
+              decryptedSuccessfully = true
+              matchedCanary = true
+              localStorage.setItem(VAULT_CANARY_KEY, cipher)
+              localStorage.setItem(VAULT_SERVER_BUCKET_KEY, bucketId)
+              break
+            } catch (err) {
+              if (istAbgebrochen()) return abbrechen()
+              still(err, 'vaultStore.authorizeDevice.canaryMatch')
+            }
+          }
+
+          if (!decryptedSuccessfully && !(serverBucket && serverBucket === bucketId && !legacyCanaryKeys.includes(`${VAULT_CANARY_PREFIX}${bucketId}`))) {
+            throw new TresorFehler(i18n.t('mss.vault.errors.wrongMasterPassword'))
+          }
+        }
+      }
+
+      let serverBestaetigt = false
+      if (!matchedCanary && !serverBucket) {
+        let passt: boolean
+        try {
+          passt = await blindVaultCheck(bucketId, bucketAuthToken)
+        } catch {
+          if (istAbgebrochen()) return abbrechen()
+          throw new TresorFehler(i18n.t('mss.vault.errors.serverCheckFailed'))
+        }
+        if (istAbgebrochen()) return abbrechen()
+        if (!passt) {
+          throw new TresorFehler(i18n.t('mss.vault.errors.wrongMasterPassword'))
+        }
+        serverBestaetigt = true
+      }
+
+      const isVerified = matchedCanary || serverBestaetigt || (serverBucket !== null && bucketId === serverBucket)
+      if (!isVerified) {
+        throw new TresorFehler(i18n.t('mss.vault.errors.wrongMasterPassword'))
+      }
+
+      if (istAbgebrochen()) return abbrechen()
+
+      // 4. Gerät als autorisiert markieren (Device Trust)
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(VAULT_DEVICE_AUTHORIZED_KEY, 'true')
+        localStorage.setItem(VAULT_SETUP_DONE_KEY, 'true')
+        localStorage.setItem(VAULT_SERVER_BUCKET_KEY, bucketId)
+      }
+
+      // Wichtig für Zero-Knowledge & Memory Hygiene:
+      // userKey wird NICHT gespeichert, kein Klartext im RAM abgelegt!
+      // Der Tresor bleibt gesperrt, bis der Nutzer ihn bewusst mit PIN entsperrt.
+      set({
+        isDeviceAuthorized: true,
+        isUnlocking: false,
+        failedUnlockAttempts: 0,
+        lockedUntilMs: 0,
+        unlockError: null,
+        bucketId,
+      })
+
+      return true
+    } catch (err: unknown) {
+      if (istAbgebrochen()) return abbrechen()
+      const attempts = failedUnlockAttempts + 1
+      let backoffMs = 0
+      if (attempts >= 3) {
+        backoffMs = Math.min(60000, Math.pow(2, attempts - 3) * 1000)
+      }
+
+      const msg = err instanceof Error ? err.message : i18n.t('mss.vault.errors.unlockFailed')
+      set({
+        isUnlocking: false,
+        failedUnlockAttempts: attempts,
+        lockedUntilMs: Date.now() + backoffMs,
+        unlockError: msg,
+      })
       return false
     }
   },
@@ -1167,12 +1777,21 @@ export const useVaultStore = create<VaultState>((set, get) => {
       return false
     }
 
+    const epoche = (sitzungsEpoche += 1)
+    const konto = angemeldetesKonto()
+    const istAbgebrochen = () => sitzungsEpoche !== epoche || angemeldetesKonto() !== konto
+    const abbrechen = (): false => {
+      if (sitzungsEpoche === epoche) set({ isUnlocking: false })
+      return false
+    }
+
     set({ isUnlocking: true, unlockError: null })
     try {
       // 2. Salt ermitteln (lokal oder von Backend abrufen)
       let salt = getLocalVaultSalt()
       if (!salt) {
         await get().fetchVaultSalt()
+        if (istAbgebrochen()) return abbrechen()
         salt = getLocalVaultSalt()
       }
 
@@ -1193,7 +1812,9 @@ export const useVaultStore = create<VaultState>((set, get) => {
         throw new TresorFehler(i18n.t('mss.vault.errors.keysMissing'))
       }
 
-      const { userKey, bucketId, bucketAuthToken } = await deriveVaultKeys(masterPassword, salt)
+      const kdfVersion = get().kdfVersion
+      const { userKey, bucketId, bucketAuthToken } = await deriveVaultKeys(masterPassword, salt, kdfVersion)
+      if (istAbgebrochen()) return abbrechen()
 
       // Bei hinterlegtem Server-Bucket muss der abgeleitete Bucket exakt übereinstimmen
       const serverBucket = typeof localStorage !== 'undefined' ? localStorage.getItem(VAULT_SERVER_BUCKET_KEY) : null
@@ -1201,18 +1822,34 @@ export const useVaultStore = create<VaultState>((set, get) => {
         throw new TresorFehler(i18n.t('mss.vault.errors.wrongMasterPassword'))
       }
 
-      // 3. Canary prüfen
-      let canaryCiphertext = typeof localStorage !== 'undefined' ? localStorage.getItem(VAULT_CANARY_KEY) : null
+      // 3. Canary prüfen (Bucket-spezifisch vor Legacy, damit Multi-Device-Rotation nicht aussperrt)
+      const { canaryCiphertext: kandidatCanary, ausBucketPrefixOderState } =
+        pruefeUndLeseCanaryKandidat(bucketId, get().vaultCanary)
+      let canaryCiphertext = kandidatCanary
       let matchedCanary = false
 
       if (canaryCiphertext) {
         try {
           await decryptVaultEntry(canaryCiphertext, userKey, 'vault-canary')
+          if (istAbgebrochen()) return abbrechen()
           matchedCanary = true
+          if (typeof localStorage !== 'undefined') {
+            localStorage.setItem(VAULT_CANARY_KEY, canaryCiphertext)
+            localStorage.setItem(`${VAULT_CANARY_PREFIX}${bucketId}`, canaryCiphertext)
+          }
         } catch {
-          throw new TresorFehler(i18n.t('mss.vault.errors.wrongMasterPassword'))
+          if (istAbgebrochen()) return abbrechen()
+          if (!ausBucketPrefixOderState && serverBucket && serverBucket === bucketId && typeof localStorage !== 'undefined') {
+            // Veralteter globaler Canary nach Passwortwechsel auf anderem Geraet.
+            localStorage.removeItem(VAULT_CANARY_KEY)
+            canaryCiphertext = null
+          } else {
+            throw new TresorFehler(i18n.t('mss.vault.errors.wrongMasterPassword'))
+          }
         }
-      } else if (typeof localStorage !== 'undefined') {
+      }
+
+      if (!canaryCiphertext && typeof localStorage !== 'undefined') {
         const legacyCanaryKeys: string[] = []
         for (let i = 0; i < localStorage.length; i++) {
           const k = localStorage.key(i)
@@ -1237,16 +1874,19 @@ export const useVaultStore = create<VaultState>((set, get) => {
             if (!cipher) continue
             try {
               await decryptVaultEntry(cipher, userKey, 'vault-canary')
+              if (istAbgebrochen()) return abbrechen()
               canaryCiphertext = cipher
               decryptedSuccessfully = true
               matchedCanary = true
               localStorage.setItem(VAULT_CANARY_KEY, cipher)
               localStorage.setItem(VAULT_SERVER_BUCKET_KEY, bucketId)
               break
-            } catch {}
+            } catch (err) {
+              still(err, 'vaultStore.authorizeDevice.canaryMatch')
+            }
           }
 
-          if (!decryptedSuccessfully) {
+          if (!decryptedSuccessfully && !(serverBucket && serverBucket === bucketId && !legacyCanaryKeys.includes(`${VAULT_CANARY_PREFIX}${bucketId}`))) {
             throw new TresorFehler(i18n.t('mss.vault.errors.wrongMasterPassword'))
           }
         }
@@ -1262,8 +1902,10 @@ export const useVaultStore = create<VaultState>((set, get) => {
         try {
           passt = await blindVaultCheck(bucketId, bucketAuthToken)
         } catch {
+          if (istAbgebrochen()) return abbrechen()
           throw new TresorFehler(i18n.t('mss.vault.errors.serverCheckFailed'))
         }
+        if (istAbgebrochen()) return abbrechen()
         if (!passt) {
           throw new TresorFehler(i18n.t('mss.vault.errors.wrongMasterPassword'))
         }
@@ -1279,6 +1921,7 @@ export const useVaultStore = create<VaultState>((set, get) => {
 
       // 4. Lokale verschlüsselte Blobs aus dem Cache laden
       await ablageLaden(bucketId)
+      if (istAbgebrochen()) return abbrechen()
       const cachedBlobs = getStoredBlobs(bucketId)
 
       const decryptedItems: VaultItem[] = []
@@ -1286,6 +1929,7 @@ export const useVaultStore = create<VaultState>((set, get) => {
         if (blob.is_deleted || blob.id === 'vault-canary') continue
         try {
           const payload = await decryptVaultEntry(blob.ciphertext, userKey, blob.id)
+          if (istAbgebrochen()) return abbrechen()
           if (payload?.[VAULT_TOMBSTONE_MARKER] === true) continue
           decryptedItems.push(itemAusUmschlag(blob.id, blob.revision, payload))
         } catch (err) {
@@ -1300,6 +1944,7 @@ export const useVaultStore = create<VaultState>((set, get) => {
           userKey,
           'vault-canary',
         )
+        if (istAbgebrochen()) return abbrechen()
         if (typeof localStorage !== 'undefined') {
           localStorage.setItem(VAULT_CANARY_KEY, newCanary)
           localStorage.setItem(`${VAULT_CANARY_PREFIX}${bucketId}`, newCanary)
@@ -1314,15 +1959,19 @@ export const useVaultStore = create<VaultState>((set, get) => {
           }
         }
       }
+      if (istAbgebrochen()) return abbrechen()
       if (typeof localStorage !== 'undefined') {
         localStorage.setItem(VAULT_SETUP_DONE_KEY, 'true')
         localStorage.setItem(VAULT_SERVER_BUCKET_KEY, bucketId)
+        localStorage.setItem(VAULT_DEVICE_AUTHORIZED_KEY, 'true')
       }
 
       // Erfolg: Fehlversuche zurücksetzen
+      blobBasisSetzen(null)
       set({
         isInitialized: true,
         isUnlocked: true,
+        isDeviceAuthorized: true,
         isUnlocking: false,
         failedUnlockAttempts: 0,
         lockedUntilMs: 0,
@@ -1331,6 +1980,7 @@ export const useVaultStore = create<VaultState>((set, get) => {
         userKey,
         bucketId,
         bucketAuthToken,
+        kdfVersion,
         items: decryptedItems,
         selectedItemId: decryptedItems.length > 0 ? decryptedItems[0].id : null,
       })
@@ -1340,6 +1990,7 @@ export const useVaultStore = create<VaultState>((set, get) => {
 
       return true
     } catch (err: unknown) {
+      if (istAbgebrochen()) return abbrechen()
       // Fehlversuchszähler mit exponentiellem Backoff (SEC-07)
       const attempts = failedUnlockAttempts + 1
       let backoffMs = 0
@@ -1354,6 +2005,222 @@ export const useVaultStore = create<VaultState>((set, get) => {
         lockedUntilMs: Date.now() + backoffMs,
         unlockError: msg,
       })
+      return false
+    }
+  },
+
+  getKnownBucketId: () => {
+    const active = get().bucketId
+    if (active) return active
+    if (typeof localStorage !== 'undefined') {
+      return localStorage.getItem(VAULT_SERVER_BUCKET_KEY) || localStorage.getItem('msm_vault_server_bucket')
+    }
+    return null
+  },
+
+  deriveWalletUnlockPayload: async (masterPassword: string) => {
+    const now = Date.now()
+    const { lockedUntilMs, failedUnlockAttempts } = get()
+    if (lockedUntilMs > now) {
+      const waitSeconds = Math.ceil((lockedUntilMs - now) / 1000)
+      throw new TresorFehler(`Zu viele Fehlversuche. Bitte warte noch ${waitSeconds} Sekunde(n).`)
+    }
+
+    const epoche = sitzungsEpoche
+    const konto = angemeldetesKonto()
+    const istAbgebrochen = () => sitzungsEpoche !== epoche || angemeldetesKonto() !== konto
+
+    try {
+      let salt = getLocalVaultSalt()
+      if (!salt) {
+        const fetched = await get().fetchVaultSalt()
+        if (istAbgebrochen()) throw new TresorFehler(i18n.t('mss.vault.errors.unlockFailed'))
+        salt = getLocalVaultSalt()
+        if (!salt && fetched) {
+          if (/^[0-9a-fA-F]+$/.test(fetched) && fetched.length % 2 === 0) {
+            salt = new Uint8Array(fetched.length / 2)
+            for (let i = 0; i < salt.length; i++) {
+              salt[i] = parseInt(fetched.substr(i * 2, 2), 16)
+            }
+          } else {
+            try {
+              salt = base64ToBytes(fetched)
+            } catch {
+              salt = null
+            }
+          }
+        }
+      }
+      if (!salt) {
+        throw new TresorFehler(i18n.t('mss.vault.errors.keysMissing'))
+      }
+
+      const { userKey, keyBase64, bucketId, bucketAuthToken } = await deriveVaultTransferMaterial(
+        masterPassword,
+        salt,
+        get().kdfVersion,
+      )
+      if (istAbgebrochen()) throw new TresorFehler(i18n.t('mss.vault.errors.unlockFailed'))
+
+      const knownBucket =
+        get().bucketId ||
+        (typeof localStorage !== 'undefined' ? localStorage.getItem(VAULT_SERVER_BUCKET_KEY) : null)
+      if (knownBucket && bucketId !== knownBucket) {
+        throw new TresorFehler(i18n.t('mss.vault.errors.wrongMasterPassword'))
+      }
+
+      const { canaryCiphertext: kandidatCanary, ausBucketPrefixOderState } =
+        pruefeUndLeseCanaryKandidat(bucketId, get().vaultCanary)
+      let canaryCiphertext = kandidatCanary
+
+      let matchedCanary = false
+      if (canaryCiphertext) {
+        try {
+          await decryptVaultEntry(canaryCiphertext, userKey, 'vault-canary')
+          if (istAbgebrochen()) throw new TresorFehler(i18n.t('mss.vault.errors.unlockFailed'))
+          matchedCanary = true
+          if (typeof localStorage !== 'undefined') {
+            localStorage.setItem(VAULT_CANARY_KEY, canaryCiphertext)
+            localStorage.setItem(`${VAULT_CANARY_PREFIX}${bucketId}`, canaryCiphertext)
+          }
+        } catch (err) {
+          if (istAbgebrochen()) throw err
+          if (!ausBucketPrefixOderState && knownBucket && knownBucket === bucketId && typeof localStorage !== 'undefined') {
+            localStorage.removeItem(VAULT_CANARY_KEY)
+            canaryCiphertext = null
+          } else {
+            throw new TresorFehler(i18n.t('mss.vault.errors.wrongMasterPassword'))
+          }
+        }
+      }
+
+      if (!matchedCanary && !knownBucket) {
+        const passt = await blindVaultCheck(bucketId, bucketAuthToken)
+        if (istAbgebrochen()) throw new TresorFehler(i18n.t('mss.vault.errors.unlockFailed'))
+        if (!passt) {
+          throw new TresorFehler(i18n.t('mss.vault.errors.wrongMasterPassword'))
+        }
+      }
+
+      if (istAbgebrochen()) throw new TresorFehler(i18n.t('mss.vault.errors.unlockFailed'))
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(VAULT_DEVICE_AUTHORIZED_KEY, 'true')
+        localStorage.setItem(VAULT_SETUP_DONE_KEY, 'true')
+        localStorage.setItem(VAULT_SERVER_BUCKET_KEY, bucketId)
+      }
+
+      set({
+        isDeviceAuthorized: true,
+        failedUnlockAttempts: 0,
+        lockedUntilMs: 0,
+        unlockError: null,
+      })
+
+      return { keyBase64, bucketId, bucketAuthToken }
+    } catch (err: unknown) {
+      if (!istAbgebrochen()) {
+        const attempts = failedUnlockAttempts + 1
+        const backoffMs = attempts >= 3 ? Math.min(60000, Math.pow(2, attempts - 3) * 1000) : 0
+        set({
+          failedUnlockAttempts: attempts,
+          lockedUntilMs: Date.now() + backoffMs,
+        })
+      }
+      throw err instanceof Error ? err : new TresorFehler(i18n.t('mss.vault.errors.wrongMasterPassword'))
+    }
+  },
+
+  unlockWithTransferredKey: async ({ keyBase64, bucketId, bucketAuthToken, kdfVersion }) => {
+    const epoche = (sitzungsEpoche += 1)
+    const konto = angemeldetesKonto()
+    const istAbgebrochen = () => sitzungsEpoche !== epoche || angemeldetesKonto() !== konto
+    const abbrechen = (): false => {
+      if (sitzungsEpoche === epoche) set({ isUnlocking: false })
+      return false
+    }
+    set({ isUnlocking: true, unlockError: null })
+    try {
+      if (!keyBase64 || !bucketId || !bucketAuthToken) {
+        throw new TresorFehler(i18n.t('mss.vault.errors.unlockFailed'))
+      }
+
+      const userKey = await importVaultTransferKey(keyBase64)
+      if (istAbgebrochen()) return abbrechen()
+
+      const { canaryCiphertext, ausBucketPrefixOderState } =
+        pruefeUndLeseCanaryKandidat(bucketId, get().vaultCanary)
+      if (canaryCiphertext) {
+        try {
+          await decryptVaultEntry(canaryCiphertext, userKey, 'vault-canary')
+          if (istAbgebrochen()) return abbrechen()
+          if (typeof localStorage !== 'undefined') {
+            localStorage.setItem(VAULT_CANARY_KEY, canaryCiphertext)
+            localStorage.setItem(`${VAULT_CANARY_PREFIX}${bucketId}`, canaryCiphertext)
+          }
+        } catch {
+          if (istAbgebrochen()) return abbrechen()
+          if (!ausBucketPrefixOderState && typeof localStorage !== 'undefined') {
+            localStorage.removeItem(VAULT_CANARY_KEY)
+          } else {
+            throw new TresorFehler(i18n.t('mss.vault.errors.wrongMasterPassword'))
+          }
+        }
+      }
+
+      await ablageLaden(bucketId)
+      if (istAbgebrochen()) return abbrechen()
+      const cachedBlobs = getStoredBlobs(bucketId)
+      const decryptedItems: VaultItem[] = []
+      for (const blob of cachedBlobs) {
+        if (blob.is_deleted || blob.id === 'vault-canary') continue
+        try {
+          const payload = await decryptVaultEntry(blob.ciphertext, userKey, blob.id)
+          if (istAbgebrochen()) return abbrechen()
+          if (payload?.[VAULT_TOMBSTONE_MARKER] === true) continue
+          decryptedItems.push(itemAusUmschlag(blob.id, blob.revision, payload))
+        } catch (err) {
+          still(err, 'vaultStore.unlockWithTransferredKey.decryptItem')
+        }
+      }
+
+      if (istAbgebrochen()) return abbrechen()
+
+      const uebertrageneKdfVersion: KdfVersion | undefined =
+        kdfVersion === 2 ? 2 : kdfVersion === 1 ? 1 : undefined
+
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(VAULT_SETUP_DONE_KEY, 'true')
+        localStorage.setItem(VAULT_SERVER_BUCKET_KEY, bucketId)
+        localStorage.setItem(VAULT_DEVICE_AUTHORIZED_KEY, 'true')
+        if (uebertrageneKdfVersion !== undefined) {
+          localStorage.setItem(VAULT_KDF_VERSION_KEY, String(uebertrageneKdfVersion))
+        }
+      }
+
+      blobBasisSetzen(null)
+      set({
+        isInitialized: true,
+        isUnlocked: true,
+        isDeviceAuthorized: true,
+        isUnlocking: false,
+        failedUnlockAttempts: 0,
+        lockedUntilMs: 0,
+        lastActivityTime: Date.now(),
+        userKey,
+        bucketId,
+        bucketAuthToken,
+        ...(uebertrageneKdfVersion !== undefined ? { kdfVersion: uebertrageneKdfVersion } : {}),
+        items: decryptedItems,
+        selectedItemId: decryptedItems.length > 0 ? decryptedItems[0].id : null,
+      })
+
+      void get().fetchVaultSalt()
+      void get().syncWithServer()
+      return true
+    } catch (err: unknown) {
+      if (istAbgebrochen()) return abbrechen()
+      const msg = err instanceof Error ? err.message : i18n.t('mss.vault.errors.unlockFailed')
+      set({ isUnlocking: false, unlockError: msg })
       return false
     }
   },
@@ -1549,15 +2416,19 @@ export const useVaultStore = create<VaultState>((set, get) => {
   markUsed: (id: string) => get().aendern(id, { lastUsedAt: Date.now() }),
 
   syncWithServer: async () => {
+    if (aktiverSync && get().syncStatus === 'syncing') {
+      return aktiverSync
+    }
     const { userKey, bucketId, bucketAuthToken, syncStatus } = get()
     if (!userKey || !bucketId || syncStatus === 'syncing') return
 
     set({ syncStatus: 'syncing' })
 
-    // Hat der Server uns abgewiesen, bleibt das ein Auth-Fehler — auch wenn der
-    // anschließende Registrierungsversuch am Netz scheitert. „offline" wäre hier
-    // die falsche Auskunft: erreichbar war er ja.
-    let blindAbgewiesen = false
+    const lauf = (async () => {
+      // Hat der Server uns abgewiesen, bleibt das ein Auth-Fehler — auch wenn der
+      // anschließende Registrierungsversuch am Netz scheitert. „offline" wäre hier
+      // die falsche Auskunft: erreichbar war er ja.
+      let blindAbgewiesen = false
 
     const senden = async (
       mutations: VaultSyncPayload['mutations'],
@@ -1819,6 +2690,13 @@ export const useVaultStore = create<VaultState>((set, get) => {
         blindAbgewiesen || (err instanceof SanitizedApiError && (err.status === 401 || err.status === 426))
       set({ syncStatus: isAuthError ? 'error' : 'offline' })
     }
+    })().finally(() => {
+      if (aktiverSync === lauf) {
+        aktiverSync = null
+      }
+    })
+    aktiverSync = lauf
+    return lauf
   },
 
   saveHint: async (hint: string) => {
@@ -1925,10 +2803,13 @@ let abgleichNachholen = false
  * Entsperren oder Speichern hinaus. Nach einem Fehler (abgewiesen, App zu alt)
  * nicht von selbst: das klärt der Sync-Knopf.
  */
-export function abgleichAnstossen(anlass: 'netz' | 'vordergrund'): void {
-  const { userKey, bucketId, syncStatus, lastSyncTime } = useVaultStore.getState()
-  if (!userKey || !bucketId || syncStatus === 'error') return
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) return
+export function abgleichAnstossen(anlass: 'netz' | 'vordergrund' | 'sitzung'): void {
+  const { userKey, bucketId, syncStatus, lastSyncTime, zurueckgesetzt } = useVaultStore.getState()
+  if (!userKey || !bucketId || zurueckgesetzt) return
+  if (syncStatus === 'error') {
+    if (anlass !== 'sitzung') return
+    useVaultStore.setState({ syncStatus: 'offline' })
+  }
   if (syncStatus === 'syncing') {
     // Der laufende Abgleich kann noch am alten, toten Netz scheitern.
     abgleichNachholen = true
@@ -1942,14 +2823,43 @@ export function abgleichAnstossen(anlass: 'netz' | 'vordergrund'): void {
   void useVaultStore.getState().syncWithServer()
 }
 
+let offlineWiederholungTimer: ReturnType<typeof setInterval> | null = null
+const OFFLINE_WIEDERHOLUNG_MS = 20_000
+
+function offlineWiederholungSteuern(): void {
+  if (typeof window === 'undefined') return
+  const { isUnlocked, userKey, bucketId, syncStatus, zurueckgesetzt } = useVaultStore.getState()
+  const sollLaufen = isUnlocked && Boolean(userKey) && Boolean(bucketId) && syncStatus === 'offline' && !zurueckgesetzt
+  if (sollLaufen && offlineWiederholungTimer === null) {
+    offlineWiederholungTimer = setInterval(() => {
+      abgleichAnstossen('netz')
+    }, OFFLINE_WIEDERHOLUNG_MS)
+  } else if (!sollLaufen && offlineWiederholungTimer !== null) {
+    clearInterval(offlineWiederholungTimer)
+    offlineWiederholungTimer = null
+  }
+}
+
 useVaultStore.subscribe((jetzt, vorher) => {
+  offlineWiederholungSteuern()
   if (!abgleichNachholen || vorher.syncStatus !== 'syncing' || jetzt.syncStatus === 'syncing') return
   abgleichNachholen = false
   abgleichAnstossen('netz')
 })
 
+registerSessionCleanup(() => {
+  sitzungsEpoche += 1
+  if (offlineWiederholungTimer !== null) {
+    clearInterval(offlineWiederholungTimer)
+    offlineWiederholungTimer = null
+  }
+  useVaultStore.getState().lock()
+})
+
 if (typeof window !== 'undefined') {
   window.addEventListener('online', () => abgleichAnstossen('netz'))
+  window.addEventListener('msm:network-online', () => abgleichAnstossen('netz'))
+  window.addEventListener('msm:session-restored', () => abgleichAnstossen('sitzung'))
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') abgleichAnstossen('vordergrund')
   })
@@ -2013,9 +2923,11 @@ export async function kennungenDesKontos(konto: number | null): Promise<void> {
   }
   localStorage.setItem(VAULT_KONTO_KEY, String(konto))
   if (fremd || !lokalerBucket) {
+    sitzungsEpoche += 1
     lokaleKennungenLoeschen()
+    void Promise.resolve(biometrieLoeschen(FACH_TRESOR)).catch(() => {})
     useVaultStore.getState().lock()
-    useVaultStore.setState({ isInitialized: false, isBiometricsEnabled: false, failedUnlockAttempts: 0, lockedUntilMs: 0 })
+    useVaultStore.setState({ isInitialized: false, isBiometricsEnabled: false, failedUnlockAttempts: 0, lockedUntilMs: 0, kdfVersion: 1 })
     await useVaultStore.getState().fetchVaultSalt()
   }
 }

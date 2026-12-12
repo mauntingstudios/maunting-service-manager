@@ -1,8 +1,10 @@
 import { useTranslation } from 'react-i18next'
 import { Globe } from 'lucide-react'
-import { Abgleichzahl, Button, Dialog, DialogContent } from '@/Singra/UI'
+import { Abgleichzahl, Button, Dialog, DialogContent } from '@maunting/ui'
 import { oeffneBrowser } from '@/desktop/tauri'
+import { fehlerText } from '@/lib/fehlerText'
 import { useBrowserBestaetigung } from '@/stores/browserBestaetigung'
+import { toast } from '@/stores/toastStore'
 
 /**
  * Wartet auf die Passkey-Bestätigung im Browser (nur App, einmal in
@@ -16,7 +18,11 @@ export function BrowserBestaetigungDialog() {
   return (
     <Dialog open={offen !== null} onOpenChange={(auf) => { if (!auf) offen?.abbrechen() }}>
       {offen && (
-        <DialogContent className="max-w-sm p-6 text-center" aria-labelledby="browser-bestaetigung-titel">
+        <DialogContent
+          className="max-w-sm p-6 text-center"
+          overlayClassName="z-[130]"
+          aria-labelledby="browser-bestaetigung-titel"
+        >
           <Globe className="mx-auto mb-3 h-8 w-8 text-primary" aria-hidden="true" />
           <h2 id="browser-bestaetigung-titel" className="font-headline text-title-lg font-semibold text-on-surface">
             {t('auth.browserBestaetigung.appTitle')}
@@ -24,7 +30,15 @@ export function BrowserBestaetigungDialog() {
           <p className="mt-2 text-sm text-on-surface-variant">{t('auth.browserBestaetigung.appText')}</p>
           <Abgleichzahl zahl={offen.zahl} warteText={t('auth.browserBestaetigung.appWaiting')} />
           <div className="mt-6 flex flex-col gap-2 sm:flex-row sm:justify-center">
-            <Button variant="secondary" type="button" onClick={() => void oeffneBrowser(offen.adresse)}>
+            <Button
+              variant="secondary"
+              type="button"
+              onClick={() => {
+                void oeffneBrowser(offen.adresse).catch((fehler) =>
+                  toast.error(fehlerText(fehler, t('common.error'))),
+                )
+              }}
+            >
               {t('auth.browserBestaetigung.reopen')}
             </Button>
             <Button variant="ghost" type="button" onClick={offen.abbrechen}>

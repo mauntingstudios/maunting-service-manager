@@ -1,11 +1,29 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import i18n from '@/i18n'
 import { api } from '@/api/client'
+import { teamsApi } from '@/api/teams'
 import { usePermissionsStore } from '@/stores/permissionsStore'
 import { AiTab } from './AiTab'
+
+vi.mock('@/api/teams', () => ({
+  teamsApi: {
+    list: vi.fn().mockResolvedValue([
+      {
+        id: 1,
+        name: 'tester',
+        is_personal: true,
+        is_owner: true,
+        can_manage_skills: true,
+        can_manage_memory: true,
+        member_count: 1,
+        created_at: '2026-08-01T10:00:00Z',
+      },
+    ]),
+  },
+}))
 
 /**
  * Der Mock antwortet **pfadabhängig**, nicht pauschal mit `[]`.
@@ -37,6 +55,9 @@ vi.mock('@/api/client', async () => {
         return Promise.resolve([
           { family: 'fam-1', label: 'Arbeitsrechner', paired_at: '2026-08-21T10:00:00Z' },
         ])
+      }
+      if (path === '/ai/settings/personalization') {
+        return Promise.resolve({ style_preset: 'singra', custom_instructions: '' })
       }
       if (path === '/ai/usage/me') {
         return Promise.resolve({
@@ -75,9 +96,9 @@ describe('Profil → KI', () => {
     usePermissionsStore.setState({
       me: {
         is_owner: false, role_id: null, role_name: null,
-        // Beide Rechte gesetzt: die Abwesenheit der Skills soll an der Seite
-        // liegen und nicht daran, dass jemand sie ohnehin nicht sähe.
-        global_keys: ['ai.memory.use', 'ai.skills.use', 'ai.skills.manage'],
+        // Chat-, Memory- und Skill-Rechte gesetzt: der Reiter- und Bereichsvergleich soll
+        // am UI-Zustand liegen und nicht an fehlenden Rechten.
+        global_keys: ['ai.chat.use', 'ai.memory.use', 'ai.skills.use', 'ai.skills.manage'],
         server_keys: {},
       },
       isLoading: false, error: null,
@@ -118,12 +139,70 @@ describe('Profil → KI', () => {
     expect(api).not.toHaveBeenCalledWith('/auth/me/agent-name', expect.anything())
   })
 
-  it('zeigt keine Skill-Verwaltung mehr, sondern den Weg dorthin', async () => {
+  it('zeigt die persönlichen Skills direkt im Profil, wenn die Berechtigung vorhanden ist', async () => {
     render(<MemoryRouter><AiTab /></MemoryRouter>)
     await screen.findByLabelText('Persönliches KI-Memory')
 
-    await waitFor(() => expect(screen.queryByLabelText('Skills')).not.toBeInTheDocument())
-    expect(screen.queryByLabelText('Skills von Singra')).not.toBeInTheDocument()
-    expect(screen.getByRole('link', { name: /Teams/ })).toHaveAttribute('href', '/teams')
+    const skillsTab = await screen.findByRole('tab', { name: /Skills/i })
+    expect(skillsTab).toBeInTheDocument()
+    fireEvent.click(skillsTab)
+
+    expect(await screen.findByLabelText('Skills')).toBeInTheDocument()
+    expect(screen.getByText(/Deine eigenen Vorgehensweisen/)).toBeInTheDocument()
+  })
+
+  it('blendet die persönlichen Skills aus, wenn ai.skills.use fehlt', async () => {
+    usePermissionsStore.setState({
+      me: {
+        is_owner: false, role_id: null, role_name: null,
+        global_keys: ['ai.memory.use'],
+        server_keys: {},
+      },
+      isLoading: false, error: null,
+    })
+
+    render(<MemoryRouter><AiTab /></MemoryRouter>)
+    await screen.findByLabelText('Persönliches KI-Memory')
+
+    expect(screen.queryByLabelText('Skills')).not.toBeInTheDocument()
+  })
+
+  it('zeigt den Reiter Stil & Hinweise im Profil und oeffnet die Personalisierungskarte', async () => {
+    render(<MemoryRouter><AiTab /></MemoryRouter>)
+    const memoryCard = await screen.findByLabelText('Persönliches KI-Memory')
+    const memoryPanel = memoryCard.closest('div[class]')!
+    const personalizationHeading = screen.getByRole('heading', { name: 'Stil und eigene Hinweise' })
+    const personalizationPanel = personalizationHeading.closest('section')?.parentElement
+
+    expect(memoryPanel).toHaveClass('block')
+    expect(personalizationPanel).toHaveClass('hidden')
+
+    const tab = await screen.findByRole('tab', { name: /Stil & Hinweise/i })
+    fireEvent.click(tab)
+
+    await waitFor(() => {
+      expect(personalizationPanel).not.toHaveClass('hidden')
+      expect(personalizationPanel).toHaveClass('block')
+      expect(memoryPanel).toHaveClass('hidden')
+    })
+  })
+
+  it('blendet den Reiter Stil & Hinweise aus, wenn ai.chat.use fehlt', async () => {
+    vi.mocked(api).mockClear()
+    usePermissionsStore.setState({
+      me: {
+        is_owner: false, role_id: null, role_name: null,
+        global_keys: ['ai.memory.use'],
+        server_keys: {},
+      },
+      isLoading: false, error: null,
+    })
+
+    render(<MemoryRouter><AiTab /></MemoryRouter>)
+    await screen.findByLabelText('Persönliches KI-Memory')
+
+    expect(screen.queryByRole('tab', { name: /Stil & Hinweise/i })).not.toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Stil und eigene Hinweise' })).not.toBeInTheDocument()
+    expect(api).not.toHaveBeenCalledWith('/ai/settings/personalization')
   })
 })

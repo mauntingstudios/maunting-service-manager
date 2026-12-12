@@ -25,10 +25,14 @@ from schemas.ai_provider import (
     AiProviderAvailableResponse,
     AiProviderCreate,
     AiProviderKindResponse,
+    AiProviderModelOption,
     AiProviderResponse,
     AiProviderTestResponse,
     AiProviderUpdate,
+    AiRouterConfigResponse,
+    AiRouterConfigUpdate,
     AiSprachwegResponse,
+    CustomModelsPreviewRequest,
 )
 from services import (
     ai_limit_service,
@@ -36,9 +40,13 @@ from services import (
     ai_provider_registry,
     ai_provider_service,
     ai_reasoning,
+    ai_router_service,
+    ai_stt,
+    ai_stt_endpunkt,
     ai_tts,
     audit_service,
 )
+from services.ai_custom_ssrf import validate_custom_base_url
 from services.ai_provider_service import AiProviderConfigurationError
 from services.ai_voice import sprachwege
 from services.dis_client import DisSidecarError
@@ -89,6 +97,8 @@ def _admin_response(provider: AiProvider) -> AiProviderResponse:
         provider_kind=provider.provider_kind,
         base_url=_adresse_zum_anzeigen(provider),
         default_model=provider.default_model,
+        enabled_models=ai_provider_service.freigegebene_modelle(provider),
+        allow_all_models=bool(getattr(provider, "allow_all_models", False)),
         default_voice=provider.default_voice,
         transcription_model=provider.transcription_model,
         realtime_default=provider.realtime_default,
@@ -117,7 +127,14 @@ def _admin_response(provider: AiProvider) -> AiProviderResponse:
         ethics_mode=provider.ethics_mode or "auto",
         memory_model=provider.memory_model,
         search_summary_model=provider.search_summary_model,
+        search_summary_reasoning_effort=getattr(provider, "search_summary_reasoning_effort", None),
         azure_resource_name=provider.azure_resource_name,
+        custom_base_url=provider.custom_base_url,
+        custom_chat_protocol=getattr(provider, "custom_chat_protocol", None) or "chat_completions",
+        custom_reasoning_dialect=getattr(provider, "custom_reasoning_dialect", None) or "none",
+        custom_context_tokens=getattr(provider, "custom_context_tokens", None),
+        custom_max_output_tokens=getattr(provider, "custom_max_output_tokens", None),
+        custom_supports_vision=getattr(provider, "custom_supports_vision", None),
         disable_safety=bool(getattr(provider, "disable_safety", False)),
         enabled=provider.enabled,
         requires_api_key=provider.requires_api_key,
@@ -150,6 +167,59 @@ def list_provider_settings(
 ) -> list[AiProviderResponse]:
     providers = db.query(AiProvider).order_by(AiProvider.name.asc()).all()
     return [_admin_response(provider) for provider in providers]
+
+
+@router.get("/settings/router", response_model=AiRouterConfigResponse)
+def get_router_settings(
+    db: Session = Depends(get_db),
+    _: User = Depends(require_global("panel.settings.read")),
+) -> AiRouterConfigResponse:
+    """Konfiguration des eingebauten Singra KI-Routers inklusive nutzbarer Modelle."""
+    existing_router = (
+        db.query(AiProvider)
+        .filter(AiProvider.provider_kind == ai_router_service.ROUTER_PROVIDER_KIND)
+        .first()
+    )
+    existing_cfg = db.get(ai_router_service.AiRouterConfig, 1)
+    cfg = ai_router_service.get_or_create_router_config(db)
+    data = ai_router_service.serialize_router_config(db, cfg, ensure_provider=True)
+    if existing_router is None or existing_cfg is None:
+        db.commit()
+    return AiRouterConfigResponse(**data)
+
+
+@router.put("/settings/router", response_model=AiRouterConfigResponse)
+def update_router_settings(
+    payload: AiRouterConfigUpdate,
+    db: Session = Depends(get_db),
+    actor: User = Depends(require_global("panel.settings.write")),
+    _: None = Depends(verify_csrf),
+) -> AiRouterConfigResponse:
+    """Aktualisiert die Modellpools, Gewichte und Aktivierung des Singra KI-Routers."""
+    try:
+        data = ai_router_service.update_router_config(
+            db, payload.model_dump(exclude_unset=True)
+        )
+    except ValueError as exc:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    audit_service.record_privileged_action(
+        db,
+        user_id=actor.id,
+        action="ai.router.updated",
+        target_type="ai_router",
+        target_id=1,
+        details={
+            "enabled": data["enabled"],
+            "routing_mode": data["routing_mode"],
+            "eco_count": len(data["eco_models"]),
+            "standard_count": len(data["standard_models"]),
+            "flagship_count": len(data["flagship_models"]),
+            "fallback_count": len(data["fallback_models"]),
+        },
+    )
+    db.commit()
+    return AiRouterConfigResponse(**data)
 
 
 @contextmanager
@@ -258,7 +328,11 @@ def delete_provider(
     provider = db.get(AiProvider, provider_id)
     if provider is None:
         raise HTTPException(status_code=404, detail="Provider nicht gefunden")
+    if ai_provider_service.ist_virtuell(provider):
+        raise HTTPException(status_code=400, detail="Virtueller KI-Router kann nicht geloescht werden")
     try:
+        pid = provider.id
+        is_custom = provider.provider_kind == "custom"
         audit_service.record_privileged_action(
             db,
             user_id=actor.id,
@@ -269,6 +343,8 @@ def delete_provider(
         )
         db.delete(provider)
         db.commit()
+        if is_custom:
+            ai_model_catalog.cache_invalidieren(f"custom:{pid}")
         return Response(status_code=status.HTTP_204_NO_CONTENT)
     except SQLAlchemyError as exc:
         db.rollback()
@@ -298,6 +374,8 @@ async def test_provider(
     provider = db.get(AiProvider, provider_id)
     if provider is None:
         raise HTTPException(status_code=404, detail="Provider nicht gefunden")
+    if ai_provider_service.ist_virtuell(provider):
+        return AiProviderTestResponse(ok=True, code=None, detail=None)
     try:
         # Im Threadpool wie an jeder anderen Stelle dieses Routers: die
         # Entschluesselung ist ein synchroner HTTP-Gang zum DIS-Sidecar mit
@@ -322,11 +400,12 @@ async def test_provider(
     if ai_provider_service.spricht(provider, ai_provider_registry.TTS):
         return await _stimmzugang_pruefen(provider, api_key or "")
 
-    test_model = (
+    chat_model = (
         provider.default_model
         or provider.worker_model
         or provider.ethics_model
         or provider.memory_model
+        or provider.search_summary_model
         or (
             # `bekannt` und nicht `ALLE`: das Paket fuehrt keinen solchen
             # Namen. Die Zeile warf einen AttributeError, sobald ein Zugang
@@ -336,9 +415,39 @@ async def test_provider(
             if ai_provider_registry.bekannt(provider.provider_kind)
             else None
         )
-        or provider.transcription_model
-        or provider.realtime_model
     )
+    if not chat_model and (provider.transcription_model or "").strip():
+        stt_model = provider.transcription_model.strip()
+        spec = (
+            ai_provider_registry.anbieter(provider.provider_kind)
+            if ai_provider_registry.bekannt(provider.provider_kind)
+            else None
+        )
+        if spec is not None and ai_stt.WEG_ENDPUNKT in spec.gehoer_wege:
+            silent_wav = ai_stt.wav_verpacken(b"\x00\x00" * (ai_stt.ABTASTRATE // 2))
+            try:
+                await ai_stt_endpunkt.abschrift(
+                    request.app.state.ai_http_client,
+                    provider=provider,
+                    api_key=api_key,
+                    modell=stt_model,
+                    wav=silent_wav,
+                )
+                return AiProviderTestResponse(ok=True, code=None, detail=None)
+            except AiProviderConfigurationError as exc:
+                return AiProviderTestResponse(
+                    ok=False, code="AI_PROVIDER_URL_REJECTED", detail=str(exc)
+                )
+            except AiProviderRequestError as exc:
+                return AiProviderTestResponse(
+                    ok=False, code=exc.code, detail=exc.detail
+                )
+        if spec is not None and "chat" in spec.gehoer_wege:
+            chat_model = stt_model
+    if not chat_model:
+        return AiProviderTestResponse(
+            ok=False, code="AI_PROVIDER_MODEL_MISSING", detail=None
+        )
     usage = StreamUsage()
     try:
         received = False
@@ -349,7 +458,7 @@ async def test_provider(
             messages=[{"role": "user", "content": "ping"}],
             usage=usage,
             tools=None,
-            model=test_model,
+            model=chat_model,
         ):
             received = True
         return AiProviderTestResponse(
@@ -424,6 +533,7 @@ def list_provider_kinds(
             protokoll=spec.protokoll,
             katalog_braucht_schluessel=spec.katalog_braucht_schluessel,
             ressource_noetig=spec.ressource_noetig,
+            adresse_eintragbar=spec.adresse_eintragbar,
             realtime_tauglich=spec.realtime_tauglich,
             sprachwege=[
                 AiSprachwegResponse(**sprachwege.weg(name).als_dict())
@@ -484,14 +594,32 @@ async def list_catalog_models(
     if not ai_provider_registry.bekannt(kind):
         raise HTTPException(status_code=404, detail="Unbekannter KI-Anbieter")
 
+    spec = ai_provider_registry.anbieter(kind)
+    provider: AiProvider | None = None
     schluessel: str | None = None
     ephemeral_key = (request.headers.get("x-provider-api-key") or "").strip()
-    if ephemeral_key:
+
+    if spec.adresse_eintragbar:
+        provider = db.get(AiProvider, provider_id) if provider_id else None
+        if provider is None or provider.provider_kind != kind:
+            return []
+        if ephemeral_key:
+            schluessel = ephemeral_key
+        elif provider.operator_api_key_encrypted:
+            try:
+                schluessel = await run_in_threadpool(
+                    ai_provider_service.resolve_api_key, db, provider, user.id
+                )
+            except DisSidecarError as exc:
+                raise HTTPException(
+                    status_code=503, detail="Provider-Key konnte nicht gelesen werden"
+                ) from exc
+    elif ephemeral_key:
         try:
             schluessel = ai_provider_service._assert_key_passt(kind, ephemeral_key)
         except Exception:
             schluessel = ephemeral_key
-    elif ai_provider_registry.anbieter(kind).katalog_braucht_schluessel:
+    elif spec.katalog_braucht_schluessel:
         provider = db.get(AiProvider, provider_id) if provider_id else None
         # Der genannte Zugang muss zu **diesem** Anbieter gehoeren. Sonst holte
         # eine falsch gesetzte Kennung den Schluessel eines fremden Zugangs und
@@ -515,6 +643,7 @@ async def list_catalog_models(
             kind,
             erzwingen=refresh,
             schluessel=schluessel,
+            **({"provider": provider} if spec.adresse_eintragbar else {}),
         )
     except Exception as exc:
         logger.info("Katalogabruf fuer %s fehlgeschlagen: %s", kind, exc)
@@ -565,6 +694,8 @@ async def find_catalog_model(
     kind: str,
     name: str,
     request: Request,
+    provider_id: int | None = None,
+    db: Session = Depends(get_db),
     _: User = Depends(require_global("panel.settings.read")),
 ) -> AiCatalogModelResponse | None:
     """Ein **einzelnes** Modell, für Anbieter ohne Liste zum Durchblättern.
@@ -583,9 +714,9 @@ async def find_catalog_model(
     kommt ``null`` — und die Oberfläche zeigt dann eben keine Stufenauswahl
     statt einer erfundenen.
 
-    **Kein Schlüssel im Spiel.** Nachgeschlagen wird im fremden Katalog, und
-    der gehört nicht diesem Anbieter. Deshalb steht hier auch kein
-    ``provider_id``: es gäbe nichts, wofür er gebraucht würde.
+    Bei Custom-Providern (`adresse_eintragbar`) kann optional `provider_id`
+    mitgeschickt werden, um das Modell im gespeicherten Endpunkt-Katalog
+    samt Betreiber-Overrides aufzulösen.
     """
     if not ai_provider_registry.bekannt(kind):
         raise HTTPException(status_code=404, detail="Unbekannter KI-Anbieter")
@@ -593,6 +724,37 @@ async def find_catalog_model(
     kennung = name.strip()
     if not kennung:
         return None
+
+    spec = ai_provider_registry.anbieter(kind)
+    if spec.adresse_eintragbar:
+        if provider_id is None:
+            return None
+        provider = db.get(AiProvider, provider_id)
+        if provider is None or provider.provider_kind != kind:
+            return None
+        schluessel: str | None = None
+        if provider.operator_api_key_encrypted:
+            try:
+                schluessel = await run_in_threadpool(
+                    ai_provider_service.resolve_api_key,
+                    db,
+                    provider,
+                    getattr(_, "id", 0),
+                )
+            except DisSidecarError as exc:
+                raise HTTPException(
+                    status_code=503, detail="Provider-Key konnte nicht gelesen werden"
+                ) from exc
+        modell = await ai_model_catalog.finde(
+            request.app.state.ai_http_client,
+            kind,
+            kennung,
+            schluessel=schluessel,
+            provider=provider,
+        )
+        if modell is None:
+            return None
+        return _katalogantwort(kind, modell)
 
     modell = await ai_model_catalog.finde(
         request.app.state.ai_http_client, kind, kennung
@@ -602,7 +764,69 @@ async def find_catalog_model(
     return _katalogantwort(kind, modell)
 
 
+@router.post(
+    "/settings/providers/custom-models-preview",
+    response_model=list[AiCatalogModelResponse],
+)
+async def preview_custom_catalog_models(
+    payload: CustomModelsPreviewRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_global("panel.settings.write")),
+    _: None = Depends(verify_csrf),
+) -> list[AiCatalogModelResponse]:
+    """Laedt ``/models`` fuer eine noch ungespeicherte Custom-Konfiguration."""
+    try:
+        canonical_url = validate_custom_base_url(payload.custom_base_url)
+    except AiProviderConfigurationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    schluessel: str | None = (
+        request.headers.get("x-provider-api-key") or ""
+    ).strip() or None
+    if schluessel is None and payload.provider_id is not None:
+        provider = db.get(AiProvider, payload.provider_id)
+        if (
+            provider is not None
+            and provider.provider_kind == "custom"
+            and provider.operator_api_key_encrypted
+            and provider.custom_base_url
+        ):
+            try:
+                stored_canonical = validate_custom_base_url(provider.custom_base_url)
+            except AiProviderConfigurationError:
+                stored_canonical = None
+            if stored_canonical == canonical_url:
+                try:
+                    schluessel = await run_in_threadpool(
+                        ai_provider_service.resolve_api_key, db, provider, user.id
+                    )
+                except DisSidecarError as exc:
+                    raise HTTPException(
+                        status_code=503,
+                        detail="Provider-Key konnte nicht gelesen werden",
+                    ) from exc
+
+    try:
+        modelle = await ai_model_catalog.modelle_vorschau_custom(
+            request.app.state.ai_http_client,
+            custom_base_url=canonical_url,
+            custom_chat_protocol=payload.custom_chat_protocol,
+            schluessel=schluessel,
+        )
+    except AiProviderConfigurationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.info("Custom-Modellvorschau fehlgeschlagen: %s", exc)
+        raise HTTPException(
+            status_code=502,
+            detail="Der Modellkatalog des Endpunkts konnte nicht abgerufen werden",
+        ) from exc
+    return [_katalogantwort("custom", modell) for modell in modelle]
+
+
 @router.get("/providers", response_model=list[AiProviderAvailableResponse])
+@router.get("/providers/available", response_model=list[AiProviderAvailableResponse])
 async def list_available_providers(
     request: Request,
     db: Session = Depends(get_db),
@@ -634,14 +858,80 @@ async def list_available_providers(
         provider for provider in providers
         if ai_provider_service.fuer_chat(provider)
     ]
-    deckel = ai_limit_service.resolve_effective_limits(db, user).max_reasoning_effort
+    effective_limits = ai_limit_service.resolve_effective_limits(db, user)
+    deckel = effective_limits.max_reasoning_effort
+    effective_models = ai_limit_service.resolve_effective_allowed_models(db, user)
+    if effective_limits.router_only:
+        providers = [
+            provider for provider in providers
+            if ai_router_service.is_router_provider(provider)
+        ]
+    elif effective_models is not None:
+        providers = [
+            provider for provider in providers
+            if provider.id in effective_models and (bool(effective_models[provider.id]) or "*" in effective_models[provider.id])
+        ]
 
     antworten: list[AiProviderAvailableResponse] = []
     for provider in providers:
+        if ai_router_service.is_router_provider(provider):
+            router_candidates = ai_router_service.resolve_candidates(db, tier="standard")
+            effs = [
+                r for r in ai_reasoning.RANGFOLGE
+                if deckel is None or ai_reasoning.RANG.get(r, 99) <= deckel
+            ]
+            can_think = deckel is None or deckel > 0
+            router_opt = AiProviderModelOption(
+                model_id=ai_router_service.ROUTER_DEFAULT_MODEL,
+                name="Singra Router (Auto)",
+                reasoning=can_think,
+                efforts=effs if can_think else [],
+                can_disable=True,
+                default_effort=None,
+            )
+            antworten.append(
+                AiProviderAvailableResponse(
+                    id=provider.id,
+                    name=provider.name,
+                    provider_kind=provider.provider_kind,
+                    default_model=ai_router_service.ROUTER_DEFAULT_MODEL,
+                    enabled_models=[ai_router_service.ROUTER_DEFAULT_MODEL],
+                    allow_all_models=False,
+                    models=[router_opt],
+                    requires_api_key=False,
+                    operator_key_available=True,
+                    available=bool(provider.enabled and len(router_candidates) > 0),
+                    reasoning=can_think,
+                    efforts=effs if can_think else [],
+                    can_disable=True,
+                    default_effort=None,
+                )
+            )
+            continue
+
+        freigegeben = ai_provider_service.freigegebene_modelle(provider)
+        allow_all = bool(getattr(provider, "allow_all_models", False))
+        allowed_for_prov = effective_models.get(provider.id) if effective_models is not None else None
+
+        if allowed_for_prov is not None and "*" not in allowed_for_prov:
+            allow_all = False
+            if getattr(provider, "allow_all_models", False):
+                freigegeben = sorted(list(allowed_for_prov))
+            else:
+                freigegeben = [m for m in freigegeben if m in allowed_for_prov]
+
+        std_model = provider.default_model or (freigegeben[0] if freigegeben else "")
+        if allowed_for_prov is not None and "*" not in allowed_for_prov:
+            if std_model not in allowed_for_prov:
+                std_model = freigegeben[0] if freigegeben else ""
+
         antwort = AiProviderAvailableResponse(
             id=provider.id,
             name=provider.name,
-            default_model=provider.default_model,
+            provider_kind=provider.provider_kind,
+            default_model=std_model,
+            enabled_models=freigegeben,
+            allow_all_models=allow_all,
             requires_api_key=provider.requires_api_key,
             operator_key_available=bool(provider.operator_api_key_encrypted),
             available=(
@@ -649,37 +939,21 @@ async def list_available_providers(
                 or bool(provider.operator_api_key_encrypted)
             ),
         )
-        # Der Schluessel gehoert zum Katalogabruf, sobald der Anbieter seine
-        # Liste nur gegen einen herausgibt. Hier stand der Aufruf ohne — und
-        # das war fuer OpenRouter folgenlos (dessen Liste liegt offen), fuer
-        # OpenAI aber der Grund, warum die Denkstufen in der Oberflaeche
-        # fehlten: `finde` lief ins 401, gab `None` zurueck, und die drei
-        # Felder darunter blieben auf ihren Vorgaben stehen. Sichtbar war davon
-        # nichts — kein Fehler, nur eine Auswahl, die es nicht gab.
-        #
-        # `run_in_threadpool`, weil `resolve_api_key` ueber den DIS-Sidecar geht
-        # und das ein **synchrones** `httpx.post` ist; direkt aufgerufen stuende
-        # die Ereignisschleife des Panels so lange still (dieselbe Naht wie in
-        # `ai_run_service.lauf_beginnen_nebenher` und `_segment_anlaufen`).
-        # Genommen wird derselbe Weg wie beim Katalogendpunkt oben, nicht
-        # `asyncio.to_thread` — zwei Wege in einer Datei fuer dieselbe Sache
-        # sind eine Frage mehr, als der Leser beantworten muss.
-        #
-        # Nur wenn der Anbieter ihn wirklich braucht: fuer die uebrigen bleibt
-        # es beim schluessellosen Abruf, und ein Zugang ohne hinterlegten
-        # Schluessel laeuft weiter wie bisher — `finde` vertraegt `None`.
+        spec = ai_provider_registry.anbieter(provider.provider_kind)
         schluessel: str | None = None
-        if ai_provider_registry.anbieter(
-            provider.provider_kind
-        ).katalog_braucht_schluessel and provider.operator_api_key_encrypted:
+        if (
+            spec.katalog_braucht_schluessel or spec.adresse_eintragbar
+        ) and provider.operator_api_key_encrypted:
             schluessel = await run_in_threadpool(
                 ai_provider_service.resolve_api_key, db, provider, user.id
             )
+        extra_provider = {"provider": provider} if spec.adresse_eintragbar else {}
         modell = await ai_model_catalog.finde(
             request.app.state.ai_http_client,
             provider.provider_kind,
-            provider.default_model,
+            std_model,
             schluessel=schluessel,
+            **extra_provider,
         )
         if modell is not None:
             antwort.reasoning = ai_reasoning.darf_nachdenken(modell, deckel)
@@ -688,5 +962,84 @@ async def list_available_providers(
             antwort.default_effort = (
                 modell.standard_stufe if modell.standard_stufe in antwort.efforts else None
             )
+        model_options: list[AiProviderModelOption] = []
+        if allow_all:
+            try:
+                katalog_modelle = await ai_model_catalog.modelle(
+                    request.app.state.ai_http_client,
+                    provider.provider_kind,
+                    erzwingen=False,
+                    schluessel=schluessel,
+                    **extra_provider,
+                )
+            except Exception:
+                katalog_modelle = []
+            for km in katalog_modelle:
+                m_low = km.model_id.lower()
+                if any(x in m_low for x in ("embedding", "dall-e", "tts-", "text-moderation")):
+                    continue
+                effs = ai_reasoning.waehlbare_stufen(km, deckel)
+                model_options.append(
+                    AiProviderModelOption(
+                        model_id=km.model_id,
+                        name=km.name or km.model_id,
+                        reasoning=ai_reasoning.darf_nachdenken(km, deckel),
+                        efforts=effs,
+                        can_disable=ai_reasoning.darf_abschalten(km),
+                        default_effort=km.standard_stufe if km.standard_stufe in effs else None,
+                    )
+                )
+                if len(model_options) >= 120:
+                    break
+        else:
+            for mid in freigegeben:
+                km = await ai_model_catalog.finde(
+                    request.app.state.ai_http_client,
+                    provider.provider_kind,
+                    mid,
+                    schluessel=schluessel,
+                    **extra_provider,
+                )
+                if km is not None:
+                    effs = ai_reasoning.waehlbare_stufen(km, deckel)
+                    model_options.append(
+                        AiProviderModelOption(
+                            model_id=km.model_id,
+                            name=km.name or km.model_id,
+                            reasoning=ai_reasoning.darf_nachdenken(km, deckel),
+                            efforts=effs,
+                            can_disable=ai_reasoning.darf_abschalten(km),
+                            default_effort=km.standard_stufe if km.standard_stufe in effs else None,
+                        )
+                    )
+                else:
+                    model_options.append(
+                        AiProviderModelOption(
+                            model_id=mid,
+                            name=mid,
+                            reasoning=False,
+                            efforts=[],
+                            can_disable=True,
+                            default_effort=None,
+                        )
+                    )
+        if allowed_for_prov is not None and "*" not in allowed_for_prov:
+            model_options = [mo for mo in model_options if mo.model_id in allowed_for_prov]
+
+        if not model_options and std_model:
+            model_options.append(
+                AiProviderModelOption(
+                    model_id=std_model,
+                    name=std_model,
+                    reasoning=antwort.reasoning,
+                    efforts=antwort.efforts,
+                    can_disable=antwort.can_disable,
+                    default_effort=antwort.default_effort,
+                )
+            )
+        if not model_options:
+            continue
+        antwort.models = model_options
+        antwort.enabled_models = [mo.model_id for mo in model_options]
         antworten.append(antwort)
     return antworten

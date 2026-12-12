@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 import time
 
 import httpx
@@ -34,7 +35,25 @@ MAX_SEARCH_RESULTS = 10
 MAX_TITLE_CHARS = 120
 
 _UPDATE_CHECK_CACHE: dict[int, float] = {}
+_IN_FLIGHT_SERVERS: set[int] = set()
+_CHECK_LOCK = threading.Lock()
 UPDATE_CHECK_TTL_SECONDS = 300
+
+
+def is_update_check_due(server_id: int) -> bool:
+    """True, wenn fuer diesen Server aktuell ein Updatecheck faellig ist."""
+    now = time.time()
+    with _CHECK_LOCK:
+        if server_id in _IN_FLIGHT_SERVERS:
+            return False
+        return now - _UPDATE_CHECK_CACHE.get(server_id, 0) >= UPDATE_CHECK_TTL_SECONDS
+
+
+def reset_update_check_cache() -> None:
+    """Leert den Update-Check-Cache und laufende Prüfungen (für Tests)."""
+    with _CHECK_LOCK:
+        _UPDATE_CHECK_CACHE.clear()
+        _IN_FLIGHT_SERVERS.clear()
 
 
 class ModSearchUnavailable(RuntimeError):
@@ -83,14 +102,22 @@ def refresh_update_availability(
     if not plugin or not getattr(plugin, "supports_mods", False):
         return []
     now = time.time()
-    if not force and now - _UPDATE_CHECK_CACHE.get(server.id, 0) < UPDATE_CHECK_TTL_SECONDS:
-        return []
-    _UPDATE_CHECK_CACHE[server.id] = now
+    with _CHECK_LOCK:
+        if not force and (
+            server.id in _IN_FLIGHT_SERVERS
+            or now - _UPDATE_CHECK_CACHE.get(server.id, 0) < UPDATE_CHECK_TTL_SECONDS
+        ):
+            return []
+        _IN_FLIGHT_SERVERS.add(server.id)
+        _UPDATE_CHECK_CACHE[server.id] = now
     try:
         updates = plugin.check_for_mod_updates(server)
     except Exception as exc:
         logger.warning("Mod-Update-Check fehlgeschlagen fuer Server %s: %s", server.id, exc)
         return []
+    finally:
+        with _CHECK_LOCK:
+            _IN_FLIGHT_SERVERS.discard(server.id)
     if updates:
         mark_update_candidates(db, server.id, updates)
     return updates
@@ -104,13 +131,28 @@ def _minimized(mod_data: dict) -> dict:
         if isinstance(tag, dict) and tag.get("tag")
     ]
     raw_desc = str(mod_data.get("short_description") or "").strip()
+    wid = str(mod_data.get("publishedfileid") or "").strip()
+    child_ids: list[str] = []
+    seen_children: set[str] = set()
+    raw_children = mod_data.get("children") or []
+    if isinstance(raw_children, list):
+        dict_children = [ch for ch in raw_children if isinstance(ch, dict)]
+        dict_children.sort(key=lambda ch: int(ch.get("sortorder") or 0))
+        for ch in dict_children:
+            cid = str(ch.get("publishedfileid") or "").strip()
+            if cid and cid.isdigit() and cid != wid and cid not in seen_children:
+                seen_children.add(cid)
+                child_ids.append(cid)
     return {
-        "workshop_id": str(mod_data.get("publishedfileid") or ""),
+        "workshop_id": wid,
         "title": str(mod_data.get("title") or "")[:MAX_TITLE_CHARS],
         "description": raw_desc[:256] if raw_desc else None,
         "updated": mod_data.get("time_updated"),
         "subscriptions": mod_data.get("subscriptions"),
         "tags": tags[:8],
+        "direct_url": f"https://steamcommunity.com/sharedfiles/filedetails/?id={wid}" if wid else "",
+        "dependencies_count": len(child_ids),
+        "required_dependency_ids": child_ids[:10],
     }
 
 
@@ -141,6 +183,7 @@ def search_workshop(
         "return_previews": False,
         "return_details": True,
         "return_metadata": False,
+        "return_children": True,
     }
     if required_tags:
         query_data["requiredtags"] = ",".join(required_tags)

@@ -530,17 +530,16 @@ class StreamMailboxAbos(BaseModel):
 
 
 class StreamPraesenz(BaseModel):
-    """Ob ein laufender Stream gerade vorne oder hinten steht.
+    """Ob ein laufender Stream gerade vorne, hinten oder ein Dienst ist.
 
-    Zwei Werte, mehr nicht: der Client sagt über sich selbst, was er zeigen
-    kann. Wer vorne steht, sieht die Nachricht ohnehin; ein Hintergrunddienst
-    zeigt sie selbst; erst wenn keiner das kann, geht ein Push hinaus. Damit
-    kommt dieselbe Meldung **einmal** an, auch wenn zwei Fenster oder MSS und
-    Pontis auf demselben Gerät offen sind.
+    Der Client sagt über sich selbst, was er zeigen kann. Wer vorne steht,
+    sieht die Nachricht ohnehin; ein eigener Hintergrunddienst (`dienst`)
+    zeigt sie selbst und bekommt sie auch dann, wenn ein anderes Gerät vorne
+    steht. Ohne Dienst bleibt es beim bisherigen einen Hintergrund-Client.
     """
 
     conn_id: str = Field(..., min_length=4, max_length=64)
-    zustand: Literal["vordergrund", "hintergrund"]
+    zustand: Literal["vordergrund", "hintergrund", "dienst"]
 
 
 class E2eeMailboxSyncItem(BaseModel):
@@ -685,6 +684,10 @@ class E2eeDeviceItem(BaseModel):
     # Die Transportfaehigkeit des Geraets. "geraet-v1" heisst: es kennt die
     # Zustellung mit Quittung. Leer heisst: der alte Weg.
     transport: str = ""
+    # Nur in der eigenen Geraeteliste: haelt dieses Geraet ein verpacktes
+    # Konto-Schluesselpaket? Fuer Dritte bleibt das Feld weg
+    # (`response_model_exclude_none`), weil es das lohnendste Ziel markiert.
+    has_account_key: bool | None = None
 
 
 # ==========================================
@@ -782,6 +785,23 @@ class E2eeDeviceRemoveRequest(BaseModel):
     device_id: str = Field(..., min_length=8, max_length=64)
     approver_device_id: str = Field(default="", max_length=64)
     signature: str = Field(default="", max_length=256)
+    password: str | None = Field(default=None, max_length=512)
+    otp_code: str | None = Field(default=None, max_length=32)
+    passkey: Zweitnachweis | None = None
+
+
+class E2eeDeviceBatchTarget(BaseModel):
+    """Einzelnes Zielgeraet fuer die Mehrfachentfernung."""
+
+    device_id: str = Field(..., min_length=8, max_length=64)
+    approver_device_id: str = Field(default="", max_length=64)
+    signature: str = Field(default="", max_length=256)
+
+
+class E2eeDeviceBatchRemoveRequest(BaseModel):
+    """Entfernen mehrerer E2EE-Geraete in einem Schritt mit gemeinsamem Nachweis."""
+
+    devices: list[E2eeDeviceBatchTarget] = Field(..., min_length=1, max_length=100)
     password: str | None = Field(default=None, max_length=512)
     otp_code: str | None = Field(default=None, max_length=32)
     passkey: Zweitnachweis | None = None

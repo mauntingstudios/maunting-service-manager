@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Terminal } from 'lucide-react'
 import { Check, Clipboard } from 'lucide-react'
-import { Button } from '@/Singra/UI'
+import { Button } from '@maunting/ui'
 
 /**
  * Kopierbarer Code- oder Befehlsblock fuer die Doku-Seiten.
@@ -27,8 +27,8 @@ export function CodeBlock({
 }) {
   const { t } = useTranslation()
   const [copied, setCopied] = useState(false)
-  const copyText = copyLabel ?? t('docsCommon.copy')
-  const copiedText = copiedLabel ?? t('docsCommon.copied')
+  const copyText = copyLabel ?? t('common.copy')
+  const copiedText = copiedLabel ?? t('common.copied')
 
   const copy = async () => {
     try {

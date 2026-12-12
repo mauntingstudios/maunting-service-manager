@@ -1,11 +1,19 @@
 from .user import User
 from .user_role import UserRole
 from .role_ai_limit import RoleAiLimit
+from .role_ai_model_access import RoleAiModelAccess
 from .role_vault_quota import RoleVaultQuota
+from .role_frontend_quota import RoleFrontendBuildQuota
+from .role_ai_project_quota import RoleAiProjectQuota
+from .frontend_deployment import FrontendDeployment
+from .frontend_settings import FrontendSettings
 from .ai_usage_event import AiUsageEvent
 from .operation_task import OperationTask
 from .ai_provider import AiProvider
+from .ai_router_config import AiRouterConfig
 from .ai_conversation import AiConversation, AiMessage
+from .ai_project import AiProject, AiProjectFile, AiProjectWikiChunk, AiProjectWikiPage
+from .ai_mcp_server import AiMcpServer
 from .ai_run import AiRun
 from .ai_action_proposal import AiActionProposal
 from .ai_autonomy_grant import AiAutonomyGrant
@@ -30,7 +38,18 @@ from .node_enrollment import NodeEnrollment
 from .role import Role
 from .role_permission import RolePermission
 from .server_permission import ServerPermission
-from .team import Team, TeamInvitation, TeamMember, TeamServerGrant
+from .team import (
+    Team,
+    TeamInvitation,
+    TeamMember,
+    TeamMemberRole,
+    TeamRole,
+    TeamRolePermission,
+    TeamRoleServerGrant,
+    TeamServerGrant,
+    TeamVaultKey,
+)
+from .team_media import TeamMedia
 from .backup import Backup
 from .panel_backup import PanelBackup
 from .mod import Mod
@@ -59,7 +78,17 @@ from .user_mailbox import UserMailbox
 from .user_calendar import UserCalendar
 from .calendar_event import CalendarEvent
 from .note import Note
+from .doc import (
+    DocAsset,
+    DocComment,
+    DocFolder,
+    DocMember,
+    DocPendingEdit,
+    DocRevision,
+    Document,
+)
 from .panel_popup import PanelPopup, UserPopupState
+from .news_post import NewsPost
 from .vault_entry import VaultEntry
 from .vault_hint import VaultHint
 from .vault_user_setting import VaultUserSetting
@@ -100,6 +129,20 @@ from .hoster import (
     HosterService,
     HosterWebhookDelivery,
 )
+from .shop import (
+    ShopAddon,
+    ShopCoupon,
+    ShopCreditNoteSequence,
+    ShopEntitlement,
+    ShopInvoice,
+    ShopInvoiceLine,
+    ShopInvoiceSequence,
+    ShopOrder,
+    ShopOrderItem,
+    ShopPaymentEvent,
+    ShopPlan,
+    ShopSubscription,
+)
 
 from .chat_group import ChatGroup, ChatGroupMember
 from .chat_group_config import ChatGroupConfig
@@ -108,17 +151,23 @@ from .chat_group_background import ChatGroupBackground
 from .chat_story import ChatStory
 from .direct_chat import DirectChat
 from .chat_media import ChatMedia
+from .server_runtime_env import ServerRuntimeEnv
+from .singra_deployment import SingraDeployment
+from .singra_test_run import SingraTestRun
+from .game_wallpaper import GameWallpaper
+from .game_store_metadata import GameStoreMetadata
+from .lifecycle_notice import LifecycleDeletionNotice
 
 __all__ = [
-    "User", "UserRole", "RoleAiLimit", "RoleVaultQuota", "AiUsageEvent", "OperationTask",
-    "AiProvider", "AiConversation", "AiMessage", "AiActionProposal",
+    "User", "UserRole", "RoleAiLimit", "RoleAiModelAccess", "RoleVaultQuota", "RoleFrontendBuildQuota", "RoleAiProjectQuota", "AiUsageEvent", "OperationTask",
+    "AiProvider", "AiRouterConfig", "AiConversation", "AiMessage", "AiProject", "AiProjectFile", "AiProjectWikiPage", "AiProjectWikiChunk", "AiMcpServer", "AiActionProposal",
     "AiMemoryBegriff", "AiMemoryBeleg", "AiMemoryEntry", "AiMemoryPflege", "AiMemoryPreference", "AiMemoryTopic", "AiMemoryVersion",
     "AiSkill", "AiAttachment",
     "AiAutonomyGrant", "AiToolResult", "AiRun", "AiGuardianNotice",
     "AiGuardianRepair", "AiTask", "AiActionApproval",
     "AiMailOutbox", "AiMeldung", "DesktopJob", "DevicePairing",
-    "Server", "Node", "NodeEnrollment", "Role", "RolePermission", "ServerPermission",
-    "Team", "TeamInvitation", "TeamMember", "TeamServerGrant",
+    "Server", "ServerRuntimeEnv", "SingraDeployment", "SingraTestRun", "GameWallpaper", "GameStoreMetadata", "Node", "NodeEnrollment", "Role", "RolePermission", "ServerPermission",
+    "Team", "TeamInvitation", "TeamMember", "TeamMemberRole", "TeamRole", "TeamRolePermission", "TeamRoleServerGrant", "TeamServerGrant",
     "Backup", "PanelBackup", "Mod", "AuditLog", "RefreshToken", "JwtBlacklist",
     "EmailVerification", "BackupCode", "UserPasskey", "PanelSetting", "ServerPort",
     "OAuthProvider", "OAuthUserLink", "LoginChallenge",
@@ -130,12 +179,15 @@ __all__ = [
     "UserCredential", "ServerCredentialBinding",
     "CREDENTIAL_KINDS", "KIND_GITHUB_TOKEN", "KIND_STEAM_ACCOUNT",
     "UserMailbox", "UserCalendar", "CalendarEvent", "Note",
-    "PanelPopup", "UserPopupState",
+    "PanelPopup", "UserPopupState", "NewsPost",
     "VaultEntry", "VaultHint", "VaultUserSetting", "VaultBlindBucket", "VaultBlob", "VaultBucketFormat", "VaultBucketTombstone", "VaultEingang", "VaultSicherungszugang",
     "UserAchievement", "UserActivityTime", "UserFriend", "UserInfo", "UserPresence", "UserPresenceSession",
     "E2eeAccount", "E2eeAccountKeyVault", "E2eeChatKey", "E2eeChatState",
     "E2eeMessage", "E2eeMessageReaction", "DirectChatMember",
     "UserE2eeDevice", "PushSubscription",
     "ChatGroup", "ChatGroupMember", "ChatGroupConfig", "ChatGroupInfo", "ChatGroupBackground", "ChatStory", "DirectChat", "ChatMedia",
+    "ShopAddon", "ShopCoupon", "ShopPlan", "ShopOrder", "ShopOrderItem", "ShopSubscription", "ShopEntitlement", "ShopPaymentEvent",
+    "ShopInvoice", "ShopInvoiceLine", "ShopInvoiceSequence", "ShopCreditNoteSequence",
+    "LifecycleDeletionNotice",
 ]  # noqa: E501
 

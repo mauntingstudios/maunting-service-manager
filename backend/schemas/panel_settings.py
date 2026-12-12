@@ -1,6 +1,9 @@
-from typing import Literal
+from typing import Any, Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+
+BrandLogoMode = Literal["default", "custom"]
+BrandSeasonLogoMode = Literal["default", "custom", "disabled"]
 
 # Die beiden Panelsprachen. Das Panel schickt seit jeher nur diese zwei — es
 # leitet den Wert durch `normalizePanelLanguage` —, aber als freies `str` war
@@ -8,6 +11,21 @@ from pydantic import BaseModel
 # angenommen worden und hätte eine Sprache eingestellt, für die es keine Texte
 # gibt. Steht die Liste hier, sagt die API 422 statt stillschweigend ja.
 PanelLanguage = Literal["de", "en"]
+
+# Eine Saison ist entweder aus, folgt ihrem jaehrlichen Zeitfenster oder ist
+# dauerhaft an. Mehr Zustaende braucht die Oberflaeche nicht.
+SeasonMode = Literal["off", "auto", "on"]
+
+# Eine Quelle fuer die Vorgaben: Router-Validierung und Response-Schema lesen
+# beide hier, damit die Fenster nicht auseinanderlaufen koennen.
+SEASON_WINDOW_DEFAULTS = {
+    "season_birthday_start": "05-18T00:00",
+    "season_birthday_end": "05-22T23:59",
+    "season_halloween_start": "10-24T00:00",
+    "season_halloween_end": "11-01T06:00",
+    "season_christmas_start": "12-01T00:00",
+    "season_christmas_end": "01-06T23:59",
+}
 
 
 class PanelSettingsResponse(BaseModel):
@@ -30,10 +48,11 @@ class PanelSettingsResponse(BaseModel):
     curseforge_api_key: str = ""
     curseforge_api_configured: bool = False
     curseforge_api_source: str = "none"  # "env" | "panel" | "none"
+    modrinth_api_key: str = ""
+    modrinth_api_configured: bool = False
+    modrinth_api_source: str = "none"  # "env" | "panel" | "none"
     steam_account_username: str = ""
     steam_account_configured: bool = False
-    github_token_configured: bool = False
-    github_token_source: str = "none"  # "env" | "panel" | "none"
     time_format: str = "24h"
     support_widget_enabled: bool = False
     support_widget_mode: str = "singra"
@@ -52,8 +71,24 @@ class PanelSettingsResponse(BaseModel):
     story_fable_download_enabled: bool = False
     calendar_enabled: bool = True
     notes_enabled: bool = True
+    docs_enabled: bool = True
     vault_enabled: bool = True
     social_enabled: bool = True
+    # Nativer Shop: oeffentliche Storefront unter `/`. Standardmaessig deaktiviert; aus = `/` fuehrt ins Panel.
+    shop_enabled: bool = False
+    external_shop_url: str = ""
+    # Saisonale Akzente. Die Zeitfenster gelten jaehrlich und werden auf dem
+    # jeweiligen Geraet in dessen Ortszeit ausgewertet; `MM-DDTHH:MM`.
+    seasonal_enabled: bool = True
+    season_birthday_mode: SeasonMode = "auto"
+    season_birthday_start: str = SEASON_WINDOW_DEFAULTS["season_birthday_start"]
+    season_birthday_end: str = SEASON_WINDOW_DEFAULTS["season_birthday_end"]
+    season_halloween_mode: SeasonMode = "auto"
+    season_halloween_start: str = SEASON_WINDOW_DEFAULTS["season_halloween_start"]
+    season_halloween_end: str = SEASON_WINDOW_DEFAULTS["season_halloween_end"]
+    season_christmas_mode: SeasonMode = "auto"
+    season_christmas_start: str = SEASON_WINDOW_DEFAULTS["season_christmas_start"]
+    season_christmas_end: str = SEASON_WINDOW_DEFAULTS["season_christmas_end"]
     captcha_enabled: bool = True
     captcha_provider: str = "altcha"
     captcha_site_key: str = ""
@@ -66,7 +101,16 @@ class PanelSettingsResponse(BaseModel):
     proactive_enabled: bool = True
     # Rate-Limits (Anfragen pro Minute pro IP); Defaults = Runtime-Fallback
     rate_limit_auth: int = 10
-    rate_limit_global: int = 100
+    rate_limit_global: int = 300
+    allow_localhost_connections: bool = False
+    # Whitelabeling & Branding (Akzentfarben bleiben fest im Design-System).
+    brand_name: str = ""
+    brand_tagline: str = ""
+    brand_ai_name: str = ""
+    brand_ai_email: str = ""
+    brand_logo_mode: BrandLogoMode = "default"
+    brand_season_logo_mode: BrandSeasonLogoMode = "default"
+    brand_logos: dict[str, dict[str, Any]] = Field(default_factory=dict)
 
 
 class PanelSettingsUpdate(BaseModel):
@@ -75,8 +119,21 @@ class PanelSettingsUpdate(BaseModel):
     imprint_url: str | None = None
     calendar_enabled: bool | None = None
     notes_enabled: bool | None = None
+    docs_enabled: bool | None = None
     vault_enabled: bool | None = None
     social_enabled: bool | None = None
+    shop_enabled: bool | None = None
+    external_shop_url: str | None = None
+    seasonal_enabled: bool | None = None
+    season_birthday_mode: str | None = None
+    season_birthday_start: str | None = None
+    season_birthday_end: str | None = None
+    season_halloween_mode: str | None = None
+    season_halloween_start: str | None = None
+    season_halloween_end: str | None = None
+    season_christmas_mode: str | None = None
+    season_christmas_start: str | None = None
+    season_christmas_end: str | None = None
     smtp_host: str | None = None
     smtp_port: str | None = None
     smtp_user: str | None = None
@@ -106,6 +163,16 @@ class PanelSettingsUpdate(BaseModel):
     # Optional: nur mitsenden wenn der Security-Tab speichert
     rate_limit_auth: int | None = None
     rate_limit_global: int | None = None
+    allow_localhost_connections: bool | None = None
+    brand_name: str | None = None
+    brand_tagline: str | None = None
+    brand_ai_name: str | None = None
+    brand_ai_email: str | None = None
+    brand_logo_mode: BrandLogoMode | None = None
+    brand_season_logo_mode: BrandSeasonLogoMode | None = None
+    confirm_password: str | None = None
+    confirm_otp_code: str | None = None
+    confirm_passkey: dict | None = None
 
 
 class TestEmailRequest(BaseModel):
@@ -124,6 +191,10 @@ class CurseForgeApiKeyRequest(BaseModel):
     curseforge_api_key: str
 
 
+class ModrinthApiKeyRequest(BaseModel):
+    modrinth_api_key: str
+
+
 class CloudflareApiTokenRequest(BaseModel):
     cloudflare_api_token: str
 
@@ -131,20 +202,6 @@ class CloudflareApiTokenRequest(BaseModel):
 class SteamAccountRequest(BaseModel):
     username: str
     password: str
-
-
-class GitHubTokenRequest(BaseModel):
-    """GitHub Personal Access Token (klassisch mit ``repo``-Scope oder
-    fine-grained mit ``Contents: read``) für private Repos in
-    ``source.type=github``-Blueprints.
-    """
-
-    github_token: str
-
-
-class GitHubTokenStatus(BaseModel):
-    configured: bool
-    source: str  # "env" | "panel" | "none"
 
 
 class SingraWidgetInstallIdRequest(BaseModel):

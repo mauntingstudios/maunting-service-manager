@@ -19,22 +19,17 @@ class AiProvider(Base):
     Dienst, und ein eigener Schlüssel wäre ein zweiter Abrechnungspfad neben
     dem kalkulierten.
 
-    **Die frei eintragbare Basis-URL ist entfallen** (`provider_kind` statt
-    `base_url`). Sie war flexibel und teuer zugleich: MSM wusste nichts über
-    das Ziel, brauchte deshalb eine SSRF-Prüfung mit IP-Pinning, und konnte
-    über das Modell dahinter keine Aussage treffen — welche Denkstufen es
-    kennt, ob es abschaltbar ist, ob es überhaupt nachdenkt. Genau das braucht
-    ein Panel, das Denktiefe je Rolle begrenzen will.
+    **Die frei eintragbare Basis-URL bleibt für Standard-Anbieter entfallen**
+    (`provider_kind` statt `base_url`), damit feste Endpunkte ohne
+    Angriffsfläche aus `ai_provider_registry` kommen. Ausschließlich für
+    lokale bzw. selbst gehostete KI-Server (`provider_kind="custom"`) existiert
+    mit ``custom_base_url`` wieder eine konfigurierbare Zieladresse, die durch
+    `services.ai_custom_ssrf` (DNS-Auflösung, IP-Pinning, Link-Local-Sperre,
+    Opt-in für private Netze und Redirect-Verbot) abgesichert wird.
 
-    Mit einem Anbieter aus `ai_provider_registry` gehört die Adresse dem
-    Programm, und mit ihr kommt der Modellkatalog. Was ein Modell kann, steht
-    deshalb **nicht** in dieser Tabelle: es kommt bei Bedarf aus
-    `ai_model_catalog` und wäre hier eine Kopie, die still veraltet.
-
-    Seit Azure trägt die Tabelle mit `azure_resource_name` wieder **ein Stück**
+    Seit Azure trägt die Tabelle mit `azure_resource_name` außerdem **ein Stück**
     Adresse — ein DNS-Label, keine URL. Warum das nötig ist, was daran anders
-    ist als die alte `base_url` und was an Restrisiko bleibt, steht bei der
-    Spalte selbst.
+    ist und was an Restrisiko bleibt, steht bei der Spalte selbst.
     """
 
     __tablename__ = "ai_providers"
@@ -56,6 +51,17 @@ class AiProvider(Base):
     )
     default_model: Mapped[str | None] = mapped_column(
         String(256), nullable=True, default=None
+    )
+    # Optionale Multi-Modell-Freigabe je Anbieter-Zugang:
+    # - `enabled_models_json`: JSON-Array der zusätzlich/ausgewählt freigegebenen
+    #   Modell-IDs dieses Anbieters (z. B. ["gpt-5", "gpt-5-mini", "o4-mini"]).
+    # - `allow_all_models`: Wenn True, stehen im Chat alle Katalog-Modelle dieses
+    #   Anbieters zur Auswahl bereit.
+    enabled_models_json: Mapped[str | None] = mapped_column(
+        String(16384), nullable=True, default=None
+    )
+    allow_all_models: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False
     )
     # Die Stimme, mit der der Sprachmodus vorliest — eine Kennung aus dem
     # ElevenLabs-Konto des Betreibers. Sie steht hier und nicht im Katalog, weil
@@ -180,6 +186,10 @@ class AiProvider(Base):
     # ``None`` oder `search_summary_enabled=False` heisst: keine Zusammenfassung (deaktiviert).
     search_summary_model: Mapped[str | None] = mapped_column(String(256), nullable=True)
     search_summary_enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"), nullable=False)
+    # Die feste Denkstufe der Suchzusammenfassung (aus `ai_reasoning.RANGFOLGE`).
+    # ``None`` heisst: ohne Denken, die schnellste Antwort. Die Suche fragt nicht
+    # je Anfrage danach; das Rollenlimit kappt die Stufe nach oben.
+    search_summary_reasoning_effort: Mapped[str | None] = mapped_column(String(16), nullable=True)
     search_summary_input_price_micro_usd_per_million: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     search_summary_output_price_micro_usd_per_million: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     search_summary_cache_price_micro_usd_per_million: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
@@ -210,6 +220,19 @@ class AiProvider(Base):
     # und eine Spalte, die knapper ist als das Erlaubte, verwandelte einen
     # erklärbaren Formfehler in einen Datenbankfehler.
     azure_resource_name: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # Konfiguration ausschliesslich fuer ``provider_kind == "custom"``
+    # (lokale Runtimes wie Ollama/LM Studio/llama.cpp und eigene GPU-Server
+    # wie vLLM/SGLang/Speaches). Geprueft ueber `services.ai_custom_ssrf`.
+    custom_base_url: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    custom_chat_protocol: Mapped[str] = mapped_column(
+        String(32), default="chat_completions", server_default=text("'chat_completions'"), nullable=False
+    )
+    custom_reasoning_dialect: Mapped[str] = mapped_column(
+        String(32), default="none", server_default=text("'none'"), nullable=False
+    )
+    custom_context_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    custom_max_output_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    custom_supports_vision: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     requires_api_key: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     operator_api_key_encrypted: Mapped[str | None] = mapped_column(String(4096), nullable=True)

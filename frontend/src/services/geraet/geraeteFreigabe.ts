@@ -12,7 +12,9 @@ import {
   putEigenesGeraet,
   reapproveEigenesGeraet,
   removeEigenesGeraet,
+  removeEigeneGeraeteBatch,
   resetEigeneGeraete,
+  type E2eeGeraetBatchZiel,
   type E2eeGeraetItem,
   type EntfernenNachweis,
   type ReapproveEigenesGeraetInput,
@@ -20,7 +22,14 @@ import {
 } from '@/api/social'
 import { signiere } from '../absenderSignatur'
 import { STANDARD_BEZEICHNUNG, geraeteBezeichnung } from '../geraeteBezeichnung'
-import { eigenesGeraet, meinKonto, type EigenesGeraet } from './geraeteAblage'
+import {
+  eigenesGeraet,
+  GeraeteAblageUnlesbarError,
+  loescheGeraeteAblage,
+  loescheKontoPaar,
+  meinKonto,
+  type EigenesGeraet,
+} from './geraeteAblage'
 import { entfernenDaten, freigabeDaten, setzeEigeneFreigabe } from './geraeteVertrauen'
 import { vergessenGeraete } from './geraeteVerzeichnis'
 
@@ -169,6 +178,35 @@ export async function entferneGeraet(
 }
 
 /**
+ * Entfernt mehrere gewählte Geräte des eigenen Kontos auf einmal.
+ */
+export async function entferneGeraete(
+  geraete: E2eeGeraetItem[],
+  nachweis: EntfernenNachweis = {},
+): Promise<{ removed: string[]; not_found: string[] }> {
+  if (geraete.length === 0) return { removed: [], not_found: [] }
+  const konto = meinKonto()
+  const ziele: E2eeGeraetBatchZiel[] = []
+  for (const geraet of geraete) {
+    if (geraet.is_approved !== false) {
+      const unterschrift = await unterschreibeMitEigenem(
+        await entfernenDaten(konto, geraet.device_id, geraet.public_key),
+      )
+      ziele.push({
+        device_id: geraet.device_id,
+        approver_device_id: unterschrift.kennung,
+        signature: unterschrift.sig,
+      })
+    } else {
+      ziele.push({ device_id: geraet.device_id })
+    }
+  }
+  const res = await removeEigeneGeraeteBatch(ziele, nachweis)
+  vergessenGeraete(konto)
+  return { removed: res.removed, not_found: res.not_found }
+}
+
+/**
  * Holt dieses Gerät zurück, weil es das einzige ist.
  *
  * Der Fall dahinter: der Geräteschlüssel wurde neu erzeugt (verlorene Ablage,
@@ -203,8 +241,49 @@ export async function geraeteZuruecksetzen(
   const konto = meinKonto()
   await resetEigeneGeraete(input)
   veroeffentlichtAls = null
+
+  // Der serverseitige Reset loescht Konto, Bunde und eigene Chat-Schluessel.
+  // Ist die lokale Geraeteablage unlesbar (`GeraeteAblageUnlesbarError`),
+  // raeumen wir sie direkt ab, statt in `lies()` festzufahren.
+  try {
+    await loescheKontoPaar(konto)
+  } catch (fehler) {
+    if (fehler instanceof GeraeteAblageUnlesbarError) {
+      await loescheGeraeteAblage(konto).catch(() => {})
+    } else {
+      throw fehler
+    }
+  }
+  const { leereKontoCache, neueKontoIdentitaet } = await import('../accountKeys')
+  leereKontoCache()
+  const { leereChatSchluesselCache } = await import('../chatKrypto')
+  leereChatSchluesselCache()
+
   vergessenGeraete(konto)
   await geraetVeroeffentlichen()
+  // Erst das Geraet, dann die Identitaet: `publishE2eeAccount` verlangt ein
+  // freigegebenes Geraet. Nach dem Reset ist dieses hier das erste.
+  await neueKontoIdentitaet()
+
+  // Der serverseitige Reset macht alte Nachrichten unlesbar. Auf diesem Gerät
+  // lagen sie bis 10/2026 weiter im Klartext — der Dialog versprach das
+  // Gegenteil. Die Ablage räumen, aber den Schlüsselaufbau nicht daran
+  // scheitern lassen: die Wiederherstellung des Kontos ist wichtiger als ein
+  // fehlgeschlagenes lokales Aufräumen, das beim nächsten Start nachgeholt
+  // werden kann.
+  try {
+    const { clearLocalMessengerStore } = await import('../messengerLocalStore')
+    await clearLocalMessengerStore()
+  } catch {
+    // Siehe oben: Der Reset bleibt gültig; der lokale Speicher wird beim
+    // nächsten vollständigen Leeren erneut versucht.
+  }
+  const { leereKlartextSpeicher } = await import('../klartextSpeicher')
+  leereKlartextSpeicher()
+  const { leereGespraeche } = await import('../gespraechsListe')
+  leereGespraeche()
+  const { leereGruppenNamen } = await import('../gruppenName')
+  leereGruppenNamen()
 }
 
 /** Vergisst, dass dieses Gerät schon veröffentlicht wurde. */

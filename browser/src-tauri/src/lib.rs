@@ -29,8 +29,48 @@ pub mod sprachdaten;
 pub mod tabs;
 pub mod widget;
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::Manager;
 use tauri_plugin_notification::NotificationExt;
+
+/// Gesetzt, sobald das Hauptfenster (`main`) den Shutdown einleitet. Verhindert
+/// doppelte Cleanup-Läufe und erlaubt dem versteckten `kontextmenue`-Fenster
+/// das endgültige Schließen.
+static BEENDEN_LAEUFT: AtomicBool = AtomicBool::new(false);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FolgeaufrufAktion {
+    HauptfensterZeigen,
+    HauptfensterNeuAufbauen,
+    IgnorierenWaehrendExit,
+}
+
+fn folgeaufruf_aktion(beendet_gerade: bool, hauptfenster_da: bool) -> FolgeaufrufAktion {
+    if beendet_gerade {
+        FolgeaufrufAktion::IgnorierenWaehrendExit
+    } else if hauptfenster_da {
+        FolgeaufrufAktion::HauptfensterZeigen
+    } else {
+        FolgeaufrufAktion::HauptfensterNeuAufbauen
+    }
+}
+
+fn kontextmenue_darf_schliessen(beendet_gerade: bool) -> bool {
+    beendet_gerade
+}
+
+#[cfg(any(windows, test))]
+fn gpu_arg_ergaenzen(bisher: &str, hardwarebeschleunigung: bool) -> Option<String> {
+    if hardwarebeschleunigung || bisher.split_whitespace().any(|t| t == "--disable-gpu") {
+        return None;
+    }
+    let getrimmt = bisher.trim();
+    Some(if getrimmt.is_empty() {
+        "--disable-gpu".to_string()
+    } else {
+        format!("{getrimmt} --disable-gpu")
+    })
+}
 
 #[cfg(all(not(target_os = "android"), not(debug_assertions)))]
 const DIENST: &str = "MauntingSecureBrowser";
@@ -75,6 +115,29 @@ async fn benachrichtigung_senden(
         .map_err(|e| e.to_string())
 }
 
+/// Fragt die Systemberechtigung für Benachrichtigungen an, ohne eine Meldung
+/// zu zeigen. Der Aufruf beim Start ist der Unterschied zwischen „Dienst
+/// läuft“ und „Dienst darf auch etwas zeigen“.
+#[tauri::command]
+async fn benachrichtigung_berechtigung_anfragen(app: tauri::AppHandle) -> Result<bool, String> {
+    let notif = app.notification();
+    let zustand = notif.request_permission().map_err(|e| e.to_string())?;
+    Ok(zustand == tauri_plugin_notification::PermissionState::Granted)
+}
+
+/// Senkt fremde Audioquellen (externe Apps sowie Webseiten-Tabs, aber nicht
+/// die eigene Pontis-Oberfläche `main`) per WASAPI ab oder stellt sie wieder
+/// her. Auf Nicht-Windows-Systemen ein stiller No-Op.
+#[tauri::command(async)]
+fn ducking(an: bool, prozent: Option<u8>) -> Result<(), String> {
+    let staerke = prozent.unwrap_or(audio_ducking::PROZENT_STANDARD);
+    #[cfg(windows)]
+    let ausschluss = medien::haupt_webview_pid();
+    #[cfg(not(windows))]
+    let ausschluss: Vec<u32> = Vec::new();
+    audio_ducking::setzen(an, staerke, &ausschluss)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     schluesselfach::einrichten(schluesselfach::Dienst {
@@ -95,6 +158,17 @@ pub fn run() {
         kontext.package_info_mut().name = name.into();
     }
 
+    // Konsistent vor dem Bau von `main` und `kontextmenue` setzen, damit alle
+    // Tauri-WebViews dieselbe WebView2-Umgebung ohne Flag-Drift teilen.
+    #[cfg(windows)]
+    {
+        let gpu_an = konfig::hardwarebeschleunigung_vor_start(&kontext.config().identifier);
+        let curr = std::env::var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").unwrap_or_default();
+        if let Some(neu) = gpu_arg_ergaenzen(&curr, gpu_an) {
+            std::env::set_var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", neu);
+        }
+    }
+
     #[cfg(desktop)]
     let argumente: Vec<String> = std::env::args().collect();
     #[cfg(desktop)]
@@ -109,9 +183,36 @@ pub fn run() {
         builder
     } else {
         builder.plugin(tauri_plugin_single_instance::init(|app, argumente, _| {
-            widget::link_aufnehmen(app, &argumente);
-            if let Some(fenster) = app.get_webview_window("main") {
-                fenster::fenster_nach_vorn(&fenster);
+            let hauptfenster = app.get_webview_window("main");
+            match folgeaufruf_aktion(BEENDEN_LAEUFT.load(Ordering::SeqCst), hauptfenster.is_some()) {
+                FolgeaufrufAktion::IgnorierenWaehrendExit => {}
+                FolgeaufrufAktion::HauptfensterZeigen => {
+                    widget::link_aufnehmen(app, &argumente);
+                    if let Some(fenster) = hauptfenster {
+                        fenster::fenster_nach_vorn(&fenster);
+                    }
+                }
+                FolgeaufrufAktion::HauptfensterNeuAufbauen => {
+                    widget::link_aufnehmen(app, &argumente);
+                    if let Some(cfg) = app.config().app.windows.iter().find(|w| w.label == "main").cloned() {
+                        match tauri::WebviewWindowBuilder::from_config(app, &cfg).and_then(|b| b.build()) {
+                            Ok(fenster) => {
+                                #[cfg(windows)]
+                                if let Ok(hwnd) = fenster.hwnd() {
+                                    fensteroptik::runde_ecken(hwnd.0);
+                                }
+                                fenster::fenster_nach_vorn(&fenster);
+                            }
+                            Err(e) => {
+                                eprintln!("[MSB] Hauptfenster bei Folge-Aufruf nicht neu erstellt: {e}");
+                                app.exit(0);
+                            }
+                        }
+                    } else {
+                        eprintln!("[MSB] Hauptfenster-Konfiguration fehlt bei Folge-Aufruf; beende Hintergrundprozess");
+                        app.exit(0);
+                    }
+                }
             }
         }))
     };
@@ -143,6 +244,12 @@ pub fn run() {
         .manage(tabs::Tabs::default())
         .setup(|app| {
             let handle = app.handle();
+            #[cfg(windows)]
+            if let Some(fenster) = app.get_webview_window("main") {
+                if let Ok(hwnd) = fenster.hwnd() {
+                    fensteroptik::runde_ecken(hwnd.0);
+                }
+            }
             // Die Velopack-Hooks laufen nicht bei jeder Installation (etwa nach
             // dem Wechsel vom NSIS-Installer). Dann zeigt die Anmeldung noch auf
             // den alten Programmpfad, und Windows öffnet Links ins Leere. Der
@@ -153,18 +260,6 @@ pub fn run() {
                 let _ = widget::standardbrowser_registrieren();
             });
             let konfig = konfig::laden(handle);
-            #[cfg(windows)]
-            if !konfig.hardwarebeschleunigung {
-                let curr = std::env::var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").unwrap_or_default();
-                if !curr.contains("--disable-gpu") {
-                    let neu = if curr.is_empty() {
-                        "--disable-gpu".to_string()
-                    } else {
-                        format!("{curr} --disable-gpu")
-                    };
-                    std::env::set_var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", neu);
-                }
-            }
             browserdaten::beim_start(handle, konfig.vergessen_beim_schliessen);
             browserimport::beim_start(handle);
             #[cfg(windows)]
@@ -224,11 +319,14 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             konfig::konfig_laden,
             konfig::konfig_aendern,
+            ducking,
             benachrichtigung_senden,
+            benachrichtigung_berechtigung_anfragen,
             dienst::dienst_starten,
             dienst::dienst_stoppen,
             dienst::dienst_stand,
             dienst::dienst_akku_befreien,
+            dienst::dienst_einstellungen_oeffnen,
             schluesselfach::befehle::refresh_token_speichern,
             schluesselfach::befehle::refresh_token_laden,
             schluesselfach::befehle::refresh_token_loeschen,
@@ -285,6 +383,8 @@ pub fn run() {
             downloads::download_pruefen,
             fenster::fenster_aktion,
             fenster::fenster_start_info,
+            fenster::devtools_oeffnen,
+            fenster::oeffne_browser,
             kurzinfo::kurzinfo,
             browserdaten::seitendaten_loeschen,
             browserdaten::seitenrechte,
@@ -320,29 +420,77 @@ pub fn run() {
             browserimport::import_browser_data,
         ])
         .on_window_event(move |fenster, ereignis| {
-            // „Beim Schließen vergessen“: erst die Seitendaten löschen, dann
-            // beenden. Das Fenster bleibt dafür einen Moment stehen.
+            #[cfg(desktop)]
+            if fenster.label() == "kontextmenue" {
+                if let tauri::WindowEvent::Focused(false) = ereignis {
+                    let _ = fenster.hide();
+                }
+                if let tauri::WindowEvent::CloseRequested { api, .. } = ereignis {
+                    if !kontextmenue_darf_schliessen(BEENDEN_LAEUFT.load(Ordering::SeqCst)) {
+                        api.prevent_close();
+                        let _ = fenster.hide();
+                    }
+                    return;
+                }
+            }
+            // Beim Schließen von „main“ (normales Fenster sowie --neues-fenster):
+            // Tab-WebView2-Controller geordnet schließen (Cookies/SQLite flushen),
+            // verstecktes „kontextmenue“-Fenster zerstören und Tauri sauber beenden.
             if let tauri::WindowEvent::CloseRequested { api, .. } = ereignis {
+                if fenster.label() != "main" {
+                    return;
+                }
+                if BEENDEN_LAEUFT.swap(true, Ordering::SeqCst) {
+                    api.prevent_close();
+                    return;
+                }
                 let app = fenster.app_handle().clone();
                 #[cfg(desktop)]
                 let ist_unterfenster = ist_neues_fenster;
                 #[cfg(not(desktop))]
                 let ist_unterfenster = false;
 
-                if fenster.label() == "main" && !ist_unterfenster {
+                if !ist_unterfenster {
                     schild::gesamt::speichern(&app);
+                    #[cfg(windows)]
+                    {
+                        let (fertig, warten) = std::sync::mpsc::channel();
+                        std::thread::spawn(move || {
+                            let _ = audio_ducking::stoppen();
+                            let _ = fertig.send(());
+                        });
+                        let _ = warten.recv_timeout(std::time::Duration::from_secs(1));
+                    }
                 }
-                let vergessen = app
-                    .try_state::<konfig::KonfigZustand>()
-                    .is_some_and(|k| k.0.lock().unwrap().vergessen_beim_schliessen);
-                if fenster.label() == "main" && vergessen && !ist_unterfenster {
+                let vergessen = !ist_unterfenster
+                    && app
+                        .try_state::<konfig::KonfigZustand>()
+                        .is_some_and(|k| k.0.lock().unwrap().vergessen_beim_schliessen);
+                if vergessen {
                     api.prevent_close();
+                    let _ = fenster.hide();
+                    #[cfg(desktop)]
+                    if let Some(km) = app.get_webview_window("kontextmenue") {
+                        let _ = km.hide();
+                    }
                     std::thread::spawn(move || {
                         if let Err(fehler) = browserdaten::loeschen(&app) {
                             eprintln!("[MSB] Seitendaten beim Schließen nicht gelöscht: {fehler}");
                         }
+                        tabs::beim_schliessen_aus_hintergrund(&app);
+                        #[cfg(desktop)]
+                        if let Some(km) = app.get_webview_window("kontextmenue") {
+                            let _ = km.destroy();
+                        }
                         app.exit(0);
                     });
+                } else {
+                    tabs::beim_schliessen_auf_ui(&app);
+                    #[cfg(desktop)]
+                    if let Some(km) = app.get_webview_window("kontextmenue") {
+                        let _ = km.destroy();
+                    }
+                    app.exit(0);
                 }
             }
         })
@@ -408,7 +556,7 @@ mod tests {
         // dort `http: ws:` für jeden Host.
         assert_eq!(
             quelle("connect-src"),
-            "connect-src 'self' https: wss: http://localhost:* http://127.0.0.1:* ws://localhost:* ws://127.0.0.1:*"
+            "connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost https: wss: http://localhost:* http://127.0.0.1:* ws://localhost:* ws://127.0.0.1:*"
         );
         for d in ["object-src 'none'", "base-uri 'self'", "form-action 'none'"] {
             assert_eq!(quelle(d.split(' ').next().unwrap()), d);
@@ -517,5 +665,26 @@ mod tests {
             assert_eq!(ohne_paket(msb), ohne_paket(mss));
         }
         assert_eq!(ohne_paket(include_str!("dienst.rs")), ohne_paket(include_str!("../../../smart-system/src-tauri/src/dienst.rs")));
+    }
+
+    #[test]
+    fn folgeaufruf_erkennt_fehlendes_hauptfenster_und_shutdown() {
+        use super::{folgeaufruf_aktion, kontextmenue_darf_schliessen, FolgeaufrufAktion};
+        assert_eq!(folgeaufruf_aktion(false, true), FolgeaufrufAktion::HauptfensterZeigen);
+        assert_eq!(folgeaufruf_aktion(false, false), FolgeaufrufAktion::HauptfensterNeuAufbauen);
+        assert_eq!(folgeaufruf_aktion(true, true), FolgeaufrufAktion::IgnorierenWaehrendExit);
+        assert_eq!(folgeaufruf_aktion(true, false), FolgeaufrufAktion::IgnorierenWaehrendExit);
+        assert!(!kontextmenue_darf_schliessen(false));
+        assert!(kontextmenue_darf_schliessen(true));
+    }
+
+    #[test]
+    fn gpu_flag_wird_idempotent_und_konsistent_ergaenzt() {
+        use super::gpu_arg_ergaenzen;
+        assert_eq!(gpu_arg_ergaenzen("", true), None);
+        assert_eq!(gpu_arg_ergaenzen("", false).as_deref(), Some("--disable-gpu"));
+        assert_eq!(gpu_arg_ergaenzen("--foo=1", false).as_deref(), Some("--foo=1 --disable-gpu"));
+        assert_eq!(gpu_arg_ergaenzen("--disable-gpu", false), None);
+        assert_eq!(gpu_arg_ergaenzen("--foo --disable-gpu --bar", false), None);
     }
 }

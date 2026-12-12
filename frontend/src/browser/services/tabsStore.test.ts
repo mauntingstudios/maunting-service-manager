@@ -16,6 +16,7 @@ vi.mock('@tauri-apps/api/core', () => ({
 }))
 
 const { useTabsStore } = await import('./tabsStore')
+const { leererTab } = await import('./tab')
 const { useEinstellungenStore } = await import('./einstellungenStore')
 const { useVerlaufFrist, useVerlaufStore } = await import('./verlaufStore')
 const { kuerzelAusTaste } = await import('./kuerzel')
@@ -251,6 +252,34 @@ describe('Jugendschutz beim Start', () => {
     }
   })
 
+  it('macht einen fehlgeschlagenen tab_laden-Start sichtbar und erlaubt Neuladen', async () => {
+    abweisen.tab_laden = 'webview_umgebung: 0x8007139f'
+    try {
+      useTabsStore.getState().oeffnen('https://example.com/')
+      await warten()
+      await warten()
+      expect(aktiv()).toMatchObject({
+        url: 'https://example.com/',
+        laedt: false,
+        nativDa: false,
+        fehler: 'webviewUmgebung',
+      })
+      delete abweisen.tab_laden
+      gerufen.length = 0
+      useTabsStore.getState().aktion('neu_laden')
+      await warten()
+      await warten()
+      expect(befehle()).toContain('tab_laden')
+      expect(aktiv()).toMatchObject({
+        url: 'https://example.com/',
+        nativDa: true,
+        fehler: null,
+      })
+    } finally {
+      delete abweisen.tab_laden
+    }
+  })
+
   it('NICHT_BEREIT in Rust ist derselbe Code', async () => {
     const { readFileSync } = await import('node:fs')
     const { resolve } = await import('node:path')
@@ -263,6 +292,8 @@ describe('Jugendschutz beim Start', () => {
 describe('zurueckGehen und Verlauf', () => {
   beforeEach(() => {
     ;(window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {}
+    useEinstellungenStore.setState({ beimStart: 'letzte' })
+    sessionStorage.clear()
     const id = 'tab-1'
     useTabsStore.setState({
       tabs: [{ ...useTabsStore.getState().tabs[0], id, url: 'https://1.example/', nativDa: true, zurueck: false, vorher: null }],
@@ -499,3 +530,58 @@ describe('zurueckGehen und Verlauf', () => {
   })
 })
 
+
+describe('Nach dem Ende des Browserprozesses', () => {
+  beforeEach(() => {
+    ;(window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {}
+    useTabsStore.setState({
+      tabs: [
+        { ...leererTab('tab-start'), url: '', nativDa: false },
+        { ...leererTab('tab-a'), url: 'https://a.example/', nativDa: true, abgestuerzt: true },
+        { ...leererTab('tab-b'), url: 'pontis://einstellungen', nativDa: false },
+        { ...leererTab('tab-c', true, 'arbeit'), url: 'https://c.example/', nativDa: true },
+      ],
+      aktivId: 'tab-a',
+      split: null,
+      geschlossen: [],
+    })
+    gerufen.length = 0
+  })
+
+  it('baut jede offene Seite mit Adresse, Profil und Arbeitsbereich neu auf', async () => {
+    act(() => useTabsStore.getState().ereignis({ art: 'umgebung_neu' }))
+    await warten()
+
+    const geladen = gerufen.filter((g) => g.befehl === 'tab_laden').map((g) => g.args)
+    expect(geladen).toEqual([
+      { id: 'tab-a', url: 'https://a.example/', privat: false, workspace: 'standard' },
+      { id: 'tab-c', url: 'https://c.example/', privat: true, workspace: 'arbeit' },
+    ])
+    expect(useTabsStore.getState().tabs.find((t) => t.id === 'tab-a')).toMatchObject({ abgestuerzt: false, laedt: true })
+    // Eigene Seiten haben keine Webview und bleiben, wie sie sind.
+    expect(useTabsStore.getState().tabs.find((t) => t.id === 'tab-b')).toMatchObject({ nativDa: false, laedt: false })
+  })
+
+  it('zeigt den Schutzfehler statt einer Absturzseite, wenn die Sperre noch nicht steht', async () => {
+    abweisen.tab_laden = 'schutz'
+    act(() => useTabsStore.getState().ereignis({ art: 'umgebung_neu' }))
+    await warten()
+    delete abweisen.tab_laden
+
+    expect(useTabsStore.getState().tabs.find((t) => t.id === 'tab-a')).toMatchObject({
+      fehler: 'schutz',
+      abgestuerzt: false,
+      laedt: false,
+    })
+  })
+
+  it('zeigt die Absturzseite nur, wenn der Neuaufbau scheitert', async () => {
+    abweisen.tab_laden = 'kaputt'
+    act(() => useTabsStore.getState().ereignis({ art: 'umgebung_neu' }))
+    await warten()
+    delete abweisen.tab_laden
+
+    expect(useTabsStore.getState().tabs.find((t) => t.id === 'tab-a')).toMatchObject({ abgestuerzt: true, laedt: false })
+    expect(useTabsStore.getState().tabs.find((t) => t.id === 'tab-c')).toMatchObject({ abgestuerzt: true, laedt: false })
+  })
+})

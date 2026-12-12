@@ -46,6 +46,7 @@ function PublicApp({ initialPath = '/login' }: { initialPath?: string }) {
           </PublicOnlyRoute>
         } />
         <Route path="/" element={<div data-testid="dashboard">Dashboard</div>} />
+        <Route path="/dashboard" element={<div data-testid="dashboard">Dashboard</div>} />
       </Routes>
     </MemoryRouter>
   )
@@ -154,7 +155,7 @@ describe('ProtectedRoute: Namenswahl', () => {
     vi.mocked(client.api).mockReset()
   })
 
-  it('zeigt statt des Panels die Namenswahl und danach das Panel an derselben Stelle', async () => {
+  it('zeigt statt des Panels die Namenswahl, danach die Karte und dann das Panel an derselben Stelle', async () => {
     // Konten aus dem Social Login trugen bis 09/2026 die E-Mail ohne
     // Sonderzeichen als Namen. Jetzt waehlen sie einmal selbst.
     useAuthStore.setState({
@@ -175,13 +176,19 @@ describe('ProtectedRoute: Namenswahl', () => {
     expect(feld.value).toBe('')
 
     fireEvent.change(feld, { target: { value: 'maunting' } })
-    fireEvent.click(screen.getByRole('button', { name: i18n.t('benutzername.weiter') }))
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('common.continue') }))
 
-    await screen.findByTestId('protected-content')
+    // Danach steht die Maunting Card. Ohne Tresor gibt es nichts freizuschalten.
+    expect(await screen.findByText(i18n.t('mss.card.welcomeTitle'))).toBeInTheDocument()
+    expect(screen.queryByTestId('protected-content')).not.toBeInTheDocument()
     expect(client.api).toHaveBeenCalledWith('/auth/me/username', {
       method: 'PATCH',
       body: JSON.stringify({ username: 'maunting' }),
     })
+
+    fireEvent.click(await screen.findByRole('button', { name: i18n.t('common.continue') }))
+
+    await screen.findByTestId('protected-content')
   })
 
   it('laesst einen Namen mit @ gar nicht erst abschicken', async () => {
@@ -199,8 +206,14 @@ describe('ProtectedRoute: Namenswahl', () => {
     fireEvent.change(feld, { target: { value: 'max@web.de' } })
 
     expect(screen.getByText(i18n.t('benutzername.fehlerForm'))).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: i18n.t('benutzername.weiter') })).toBeDisabled()
-    expect(client.api).not.toHaveBeenCalled()
+    expect(screen.getByRole('button', { name: i18n.t('common.continue') })).toBeDisabled()
+    // Verboten ist das Speichern, nicht jeder Aufruf: die Karte traegt eine
+    // Fusszeile, die beim Mount Legal-Angaben und Version laedt. Ein pauschales
+    // „nie aufgerufen“ traf diese harmlosen Abrufe mit.
+    expect(client.api).not.toHaveBeenCalledWith(
+      '/auth/me/username',
+      expect.anything(),
+    )
   })
 })
 
@@ -210,7 +223,7 @@ describe('PublicOnlyRoute', () => {
     vi.mocked(client.api).mockReset()
   })
 
-  it('should redirect to / when already authenticated', async () => {
+  it('should redirect to /dashboard when already authenticated', async () => {
     useAuthStore.setState({
       user: { id: 1, username: 'test', is_owner: true } as any,
       isAuthenticated: true,

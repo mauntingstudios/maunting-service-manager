@@ -8,7 +8,7 @@ import { RegionalAnalysisLayout } from '../geo/RegionalAnalysisLayout'
 import { OffeneKarten } from './OffeneKarten'
 import { Schwarm, schwarmZustand } from './Schwarm'
 import { useSprachsitzung, type Beleg, type Sprachzustand } from './useSprachsitzung'
-import { Button } from '@/Singra/UI'
+import { Button } from '@maunting/ui'
 
 /**
  * Der Sprachmodus als eigener Modus — der Chat tritt zurück.
@@ -22,10 +22,12 @@ export function SprachAnsicht({
   konfiguration,
   aufChat,
   providerId,
+  documentUid,
 }: {
   konfiguration: AiVoiceConfig | null
   aufChat: () => void
   providerId?: number | null
+  documentUid?: string
 }) {
   const { t } = useTranslation()
   const {
@@ -50,7 +52,7 @@ export function SprachAnsicht({
     pegel,
     starten,
     beenden,
-  } = useSprachsitzung(providerId, konfiguration?.mode ?? 'legacy')
+  } = useSprachsitzung(providerId, konfiguration?.mode ?? 'legacy', documentUid)
   const [einstellungenOffen, setEinstellungenOffen] = useState(false)
   // Wartet eine Karte, rückt der Schwarm zusammen. In voller Größe liess er
   // ihr auf einem gewöhnlichen Bildschirm gut 100 Pixel, und der Knopf lag
@@ -377,7 +379,7 @@ function Werkzeuganzeige({ werkzeug }: { werkzeug: string }) {
   const { t } = useTranslation()
   return (
     <p className="flex items-center gap-2 rounded-full border border-outline-variant/40 bg-surface-container-low/60 px-3.5 py-1 text-xs text-on-surface-variant">
-      <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[hsl(var(--dna-voice-think))]" aria-hidden="true" />
+      <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[hsl(var(--mui-voice-think))]" aria-hidden="true" />
       {t(`ai.toolsRunning.${werkzeug}`, { defaultValue: t('ai.voice.werkzeug') })}
     </p>
   )

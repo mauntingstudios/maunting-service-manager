@@ -3,9 +3,7 @@ import { useTranslation } from 'react-i18next'
 
 import {
   AI_RUHENDE_LAUFZUSTAENDE,
-  aiApi,
   attachAiRun,
-  streamAiMessage,
   type AiActionProposal,
   type AiAttachment,
   type AiMessage,
@@ -19,6 +17,8 @@ import { toast } from '@/stores/toastStore'
 import { KI_NAME } from '@/lib/kiName'
 import { sendeGeraeteBenachrichtigung } from '@/lib/benachrichtigung'
 import { zustellungMelden } from '@/lib/aiZustellung'
+import { useAiGenerationStore } from '@/stores/aiGenerationStore'
+import { primaryChatApi, type ChatScopeApi } from './chatScope'
 
 /** Ein Eintrag im sichtbaren Verlauf — chronologisch, nicht nach Typ sortiert. */
 export type Entry =
@@ -84,8 +84,22 @@ function mitWerkzeug(
  * räumt ab). Eine Zwischenschicht dafür wäre die nächste Abstraktion ohne
  * Nutzen.
  */
-export function useAiLauf({ providerId, canAttach, denken, ladeKontext, setAttachments }: {
+export function useAiLauf({
+  conversationId,
+  providerId,
+  selectedModel,
+  canAttach,
+  denken,
+  ladeKontext,
+  setAttachments,
+  appFaehigkeiten,
+  onResolveConversationId,
+  api = primaryChatApi,
+}: {
+  conversationId?: string | null
+  api?: ChatScopeApi
   providerId: number | null
+  selectedModel?: string | null
   canAttach: boolean
   /**
    * Dieselben zwei Felder, die auf der Leitung stehen und in `ai_runs` landen:
@@ -95,6 +109,12 @@ export function useAiLauf({ providerId, canAttach, denken, ladeKontext, setAttac
   /** Den Füllstand neu holen — nach `done` und nach dem Falten. */
   ladeKontext: () => Promise<void>
   setAttachments: (rows: AiAttachment[]) => void
+  /** Nur in der App gesetzt; aus dem Panel `undefined`. */
+  appFaehigkeiten?: {
+    computer_use?: boolean | null
+    artifact_install?: boolean | null
+  }
+  onResolveConversationId?: (id: string) => void
 }) {
   const { t } = useTranslation()
 
@@ -125,7 +145,10 @@ export function useAiLauf({ providerId, canAttach, denken, ladeKontext, setAttac
     mountedRef.current = true
     return () => {
       mountedRef.current = false
-      abortRef.current?.abort()
+      // Bewusst kein abortRef.current?.abort() hier:
+      // Verlässt der Nutzer den Chat oder wechselt die Ansicht, wird die Antwort
+      // im Hintergrund weiter generiert und über den useAiGenerationStore gemeldet.
+      // Nur explizites Drücken auf 'stoppeLauf' bricht den Vorgang ab.
     }
   }, [])
 
@@ -163,11 +186,23 @@ export function useAiLauf({ providerId, canAttach, denken, ladeKontext, setAttac
   const machVerarbeiter = useCallback((
     optimistischeId: string | null,
     optimistischeBenutzerId: string | null = null,
+    mitAnhaengen = false,
   ) => {
     let aktuell: string | null = optimistischeId
     let offeneOptimistische = optimistischeId !== null
     let offeneBenutzerblase = optimistischeBenutzerId
     let gescheitert = false
+    let benutzerGelesen = false
+    const ersteStueckGesendet = new Set<string>()
+
+    const markiereBenutzerGelesen = () => {
+      if (benutzerGelesen) return
+      benutzerGelesen = true
+      const zielId = offeneBenutzerblase ?? optimistischeBenutzerId
+      if (zielId) {
+        aendere(zielId, (message) => ({ ...message, deliveryStatus: 'read' }))
+      }
+    }
     // Hier wurden einmal Kennungen für Werkzeugzeilen vergeben, damit eine live
     // gemeldete Zeile und dieselbe Zeile aus einem späteren Abzug als **eine**
     // erkannt wurden — sonst stand nach dem Wiederanhängen jede doppelt da.
@@ -207,14 +242,21 @@ export function useAiLauf({ providerId, canAttach, denken, ladeKontext, setAttac
     }
     const sammle = (id: string, art: 'text' | 'denken', inhalt: string) => {
       if (gesammelt && gesammelt.id !== id) spuele()
+      const warLeer = !ersteStueckGesendet.has(id)
       gesammelt ??= { id, stuecke: [] }
       gesammelt.stuecke.push({ art, inhalt })
+      if (warLeer) {
+        ersteStueckGesendet.add(id)
+        spuele()
+        return
+      }
       rahmen ??= requestAnimationFrame(spuele)
     }
 
     const verarbeite = ({ event: name, data }: AiStreamEvent) => {
       if (!mountedRef.current) return
       if (name !== 'delta' && name !== 'reasoning') spuele()
+      if (name !== 'run' && name !== 'error') markiereBenutzerGelesen()
       // Ganz oben und nicht bei den anderen Zweigen: das Leeren muss auch dann
       // geschehen, wenn `aktuell` noch leer ist und der `tool`-Zweig weiter
       // unten deshalb gar nicht erreicht wird. Sonst bliebe „Ich lese die
@@ -275,6 +317,14 @@ export function useAiLauf({ providerId, canAttach, denken, ladeKontext, setAttac
               reasoning: data.reasoning || null,
               question: data.question,
               status: laeuft ? 'streaming' : 'complete',
+              ...(data.routed_model
+                ? {
+                    routed_tier: data.routed_tier ?? null,
+                    routed_model: data.routed_model,
+                    routed_provider_name: data.routed_provider_name ?? null,
+                    routed_reason: data.routed_reason ?? null,
+                  }
+                : {}),
             })
             if (vorhanden) {
               return current.map((entry) => (
@@ -297,6 +347,9 @@ export function useAiLauf({ providerId, canAttach, denken, ladeKontext, setAttac
           offeneOptimistische = false
         }
         data.proposals.forEach(merkeVorschlag)
+        if (conversationId) {
+          useAiGenerationStore.getState().startGeneration(conversationId, data.run_id)
+        }
         return
       }
       if (name === 'run') {
@@ -305,6 +358,9 @@ export function useAiLauf({ providerId, canAttach, denken, ladeKontext, setAttac
         if (ruht) {
           setStreaming(false)
           setLaufendeWerkzeuge([])
+          if (conversationId) {
+            useAiGenerationStore.getState().finishGeneration(conversationId, data.status !== 'failed')
+          }
         }
         return
       }
@@ -324,14 +380,14 @@ export function useAiLauf({ providerId, canAttach, denken, ladeKontext, setAttac
           const alteId = offeneBenutzerblase
           setEntries((current) => current.map((entry) => (
             entry.kind === 'message' && entry.id === alteId
-              ? { ...entry, id: echteId, message: { ...entry.message, id: echteId } }
+              ? { ...entry, id: echteId, message: { ...entry.message, id: echteId, deliveryStatus: 'read' } }
               : entry
           )))
           offeneBenutzerblase = null
           // Jetzt tragen die Anhänge eine Nachricht — nachladen, damit sie aus
           // der Chipleiste in ihre Blase wandern.
-          if (canAttach) {
-            void aiApi.listAttachments()
+          if (canAttach && mitAnhaengen) {
+            void api.listAttachments()
               .then((rows) => { if (mountedRef.current) setAttachments(rows) })
               .catch(() => undefined)
           }
@@ -341,10 +397,40 @@ export function useAiLauf({ providerId, canAttach, denken, ladeKontext, setAttac
           const neueId = data.message_id
           setEntries((current) => current.map((entry) => (
             entry.kind === 'message' && entry.id === optimistischeId
-              ? { ...entry, id: neueId, message: { ...entry.message, id: neueId } }
+              ? {
+                  ...entry,
+                  id: neueId,
+                  message: {
+                    ...entry.message,
+                    id: neueId,
+                    ...(data.routed_model
+                      ? {
+                          routed_tier: data.routed_tier ?? null,
+                          routed_model: data.routed_model,
+                          routed_provider_name: data.routed_provider_name ?? null,
+                          routed_reason: data.routed_reason ?? null,
+                        }
+                      : {}),
+                  },
+                }
               : entry
           )))
           offeneOptimistische = false
+        } else if (aktuell === data.message_id && data.routed_model) {
+          setEntries((current) => current.map((entry) => (
+            entry.kind === 'message' && entry.id === data.message_id
+              ? {
+                  ...entry,
+                  message: {
+                    ...entry.message,
+                    routed_tier: data.routed_tier ?? null,
+                    routed_model: data.routed_model,
+                    routed_provider_name: data.routed_provider_name ?? null,
+                    routed_reason: data.routed_reason ?? null,
+                  },
+                }
+              : entry
+          )))
         } else {
           const id = data.message_id
           setEntries((current) => (
@@ -356,6 +442,10 @@ export function useAiLauf({ providerId, canAttach, denken, ladeKontext, setAttac
                   message: {
                     id, role: 'assistant', content: '', reasoning: null, question: null,
                     status: 'streaming', provider_id: providerId, model: null,
+                    routed_tier: data.routed_tier ?? null,
+                    routed_model: data.routed_model ?? null,
+                    routed_provider_name: data.routed_provider_name ?? null,
+                    routed_reason: data.routed_reason ?? null,
                     created_at: new Date().toISOString(),
                   },
                 }]
@@ -395,8 +485,11 @@ export function useAiLauf({ providerId, canAttach, denken, ladeKontext, setAttac
           return { ...message, question: data }
         })
       } else if (name === 'done') {
+        if (conversationId) {
+          useAiGenerationStore.getState().finishGeneration(conversationId, true)
+        }
         aendere(aktuell!, (message) => {
-          if (typeof document !== 'undefined' && document.hidden) {
+          if (typeof document !== 'undefined' && (!mountedRef.current || document.hidden)) {
             const titel = KI_NAME
             const vorschau = (message.content || 'Antwort bereit').slice(0, 160)
             void sendeGeraeteBenachrichtigung({
@@ -435,6 +528,9 @@ export function useAiLauf({ providerId, canAttach, denken, ladeKontext, setAttac
       } else if (name === 'proposal' || name === 'action') {
         merkeVorschlag(data)
       } else if (name === 'error') {
+        if (conversationId) {
+          useAiGenerationStore.getState().finishGeneration(conversationId, false)
+        }
         gescheitert = true
         // Der stabile Code sagt konkret, was fehlt (falscher Key, falsches
         // Modell, falsche Basis-URL). Der allgemeine `message_key` bleibt
@@ -453,7 +549,7 @@ export function useAiLauf({ providerId, canAttach, denken, ladeKontext, setAttac
       }
     }
     return { verarbeite, spuele, istGescheitert: () => gescheitert }
-  }, [aendere, canAttach, ladeKontext, merkeVorschlag, providerId, setAttachments, t])
+  }, [aendere, api, canAttach, conversationId, ladeKontext, merkeVorschlag, providerId, setAttachments, t])
 
   /**
    * Verfolgt einen Lauf, bis er ruht — oder bis der Benutzer weggeht.
@@ -465,22 +561,39 @@ export function useAiLauf({ providerId, canAttach, denken, ladeKontext, setAttac
     beginne: (verarbeite: (event: AiStreamEvent) => void, signal: AbortSignal) => Promise<void>,
     optimistischeId: string | null,
     optimistischeBenutzerId: string | null = null,
+    mitAnhaengen = false,
   ) => {
     const controller = new AbortController()
     abortRef.current = controller
-    const { verarbeite, spuele, istGescheitert } = machVerarbeiter(optimistischeId, optimistischeBenutzerId)
+    const { verarbeite, spuele, istGescheitert } = machVerarbeiter(optimistischeId, optimistischeBenutzerId, mitAnhaengen)
     // Zwei Wege enden im selben Bild: der Wurf aus dem Strom und der
     // `error`-Rahmen, hinter dem der Strom regulär ausläuft. In beiden Fällen
     // behauptet die halb geschriebene Blase sonst eine Antwort, die nie fertig
     // wurde — dieselbe Markierung, deshalb eine Funktion.
     const markiereGescheitert = () => {
-      setEntries((current) => current.map((entry) => (
-        entry.kind === 'message' && entry.message.status === 'streaming'
-          ? { ...entry, message: { ...entry.message, status: 'failed' } }
-          : entry
-      )))
+      setEntries((current) => current.map((entry) => {
+        if (entry.kind === 'message' && entry.message.status === 'streaming') {
+          return { ...entry, message: { ...entry.message, status: 'failed' } }
+        }
+        if (
+          entry.kind === 'message' &&
+          entry.message.role === 'user' &&
+          optimistischeBenutzerId !== null &&
+          entry.id === optimistischeBenutzerId &&
+          entry.message.deliveryStatus !== 'read'
+        ) {
+          return { ...entry, message: { ...entry.message, deliveryStatus: 'failed' } }
+        }
+        return entry
+      }))
     }
     let abgebrochen = false
+    if (optimistischeBenutzerId) {
+      aendere(optimistischeBenutzerId, (msg) => ({
+        ...msg,
+        deliveryStatus: msg.deliveryStatus === 'read' ? 'read' : 'delivered',
+      }))
+    }
     try {
       await beginne(verarbeite, controller.signal)
     } catch (error: unknown) {
@@ -500,15 +613,27 @@ export function useAiLauf({ providerId, canAttach, denken, ladeKontext, setAttac
         // `error` und kein ruhendes `run`, und die Ankündigung bliebe stehen.
         setLaufendeWerkzeuge([])
         if (istGescheitert()) markiereGescheitert()
+        if (conversationId) {
+          const info = useAiGenerationStore.getState().generations[conversationId]
+          if (info && info.status === 'generating') {
+            useAiGenerationStore.getState().finishGeneration(conversationId, !istGescheitert() && !abgebrochen)
+          }
+        }
       }
     }
-  }, [machVerarbeiter, t])
+  }, [conversationId, machVerarbeiter, t])
 
   /** Hängt sich an einen Lauf, der schon arbeitet. */
   const haengeAn = useCallback(async (id: string) => {
     if (streamingRef.current) return
+    if (conversationId) {
+      useAiGenerationStore.getState().startGeneration(conversationId, id)
+    }
     setStreaming(true)
     streamingRef.current = true
+    if (conversationId) {
+      useAiGenerationStore.getState().startGeneration(conversationId)
+    }
     try {
       await verfolge(
         (verarbeite, signal) => attachAiRun(id, verarbeite, signal),
@@ -517,7 +642,7 @@ export function useAiLauf({ providerId, canAttach, denken, ladeKontext, setAttac
     } finally {
       streamingRef.current = false
     }
-  }, [verfolge])
+  }, [conversationId, verfolge])
 
   /**
    * Eine Frage abschicken.
@@ -526,14 +651,17 @@ export function useAiLauf({ providerId, canAttach, denken, ladeKontext, setAttac
    * daran hängt: ein frisch gebauter Pfeil je Render machte den Vergleich dort
    * wertlos, und der ganze Verlauf zeichnete sich bei jedem Textstück neu.
    */
-  const sendContent = useCallback(async (content: string) => {
-    if (!content || !providerId || streaming) return
+  const sendContent = useCallback(async (content: string, mitAnhaengen = false) => {
+    // Leer ist erlaubt, wenn ein Anhang mitgeht: ein Bild ohne Text ist eine
+    // Frage. Der Server bindet die ungebundenen Anhaenge an diese Nachricht
+    // und lehnt eine leere Nachricht ohne Anhang weiterhin ab.
+    if ((!content && !mitAnhaengen) || !providerId || streaming) return
 
     const now = new Date().toISOString()
     const assistantId = crypto.randomUUID()
     const optimisticUser: AiMessage = {
       id: crypto.randomUUID(), role: 'user', content, reasoning: null, question: null,
-      status: 'complete', provider_id: null, model: null, created_at: now,
+      status: 'complete', deliveryStatus: 'queued', provider_id: null, model: null, created_at: now,
     }
     const optimisticAssistant: AiMessage = {
       id: assistantId, role: 'assistant', content: '', reasoning: null, question: null,
@@ -546,22 +674,31 @@ export function useAiLauf({ providerId, canAttach, denken, ladeKontext, setAttac
     ])
     setStreaming(true)
     streamingRef.current = true
+    if (conversationId) {
+      useAiGenerationStore.getState().startGeneration(conversationId)
+    }
     try {
       await verfolge(
-        (verarbeite, signal) => streamAiMessage({
+        (verarbeite, signal) => api.stream({
           content,
           provider_id: providerId,
           request_id: crypto.randomUUID(),
           reasoning: denken.an,
           reasoning_effort: denken.stufe,
-        }, verarbeite, signal),
+          ...(selectedModel ? { model: selectedModel } : {}),
+          ...(appFaehigkeiten ? { app_faehigkeiten: appFaehigkeiten } : {}),
+        }, verarbeite, signal, (newId) => {
+          useAiGenerationStore.getState().startGeneration(newId)
+          onResolveConversationId?.(newId)
+        }),
         assistantId,
         optimisticUser.id,
+        mitAnhaengen,
       )
     } finally {
       streamingRef.current = false
     }
-  }, [denken.an, denken.stufe, providerId, streaming, verfolge])
+  }, [api, appFaehigkeiten, conversationId, denken.an, denken.stufe, onResolveConversationId, providerId, selectedModel, streaming, verfolge])
 
   /** Bricht den laufenden Strom und den serverseitigen Lauf kontrolliert ab. */
   const stoppeLauf = useCallback(async () => {
@@ -570,17 +707,20 @@ export function useAiLauf({ providerId, canAttach, denken, ladeKontext, setAttac
     setStreaming(false)
     streamingRef.current = false
     setLaufendeWerkzeuge([])
+    if (conversationId) {
+      useAiGenerationStore.getState().clearGeneration(conversationId)
+    }
     setEntries((current) => current.map((entry) => (
       entry.kind === 'message' && entry.message.status === 'streaming'
         ? { ...entry, message: { ...entry.message, status: 'complete' } }
         : entry
     )))
     try {
-      await aiApi.stopRun('primary')
+      await api.stopRun()
     } catch {
       // Stoppen schlägt fehl, wenn der Lauf bereits ruht — harmlos
     }
-  }, [])
+  }, [api, conversationId])
 
   return {
     entries, setEntries, streaming, laufendeWerkzeuge, runId, setRunId,

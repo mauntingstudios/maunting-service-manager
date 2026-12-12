@@ -10,16 +10,21 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from pydantic import BaseModel, Field
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from database import get_db
-from dependencies import get_current_user
+from dependencies import get_current_user, verify_csrf
 from models import E2eeAccount, E2eeAccountKeyVault, User, UserE2eeDevice
-from routers.social.basis import _check_social_enabled
+from routers.social.basis import _require_messenger_access
 from schemas.social import validate_ecdsa_public_key_jwk, validate_rsa_public_key_jwk
 from services.social.messages_service import latest_chat_key_version, list_chat_keys, store_chat_keys
 
-router = APIRouter(dependencies=[Depends(_check_social_enabled)])
+# Kein Social-Gate auf Router-Ebene: Die Konto-Identitaet (veroeffentlichen,
+# lesen, nachschlagen, Geraete-Bund holen/uebertragen) ist geteilte
+# Infrastruktur fuer Messenger UND Team-Tresor — Teams funktionieren auch
+# ohne Social. Nur die Chat-Schluessel dahinter bleiben Messenger-Sache.
+router = APIRouter()
 
 
 class AccountPublish(BaseModel):
@@ -27,6 +32,7 @@ class AccountPublish(BaseModel):
     public_key: str = Field(..., min_length=16)
     signing_public_key: str = Field(..., min_length=16)
     encrypted_bundle: str = Field(..., min_length=1)
+    bundle_signature: str | None = Field(default=None, max_length=512)
 
 
 class AccountLookup(BaseModel):
@@ -35,11 +41,13 @@ class AccountLookup(BaseModel):
 
 class BundleUpload(BaseModel):
     encrypted_bundle: str = Field(..., min_length=1)
+    bundle_signature: str | None = Field(default=None, max_length=512)
 
 
 class ChatKeyItem(BaseModel):
     user_id: int = Field(..., gt=0)
     encrypted_chat_key: str = Field(..., min_length=1)
+    key_signature: str | None = Field(default=None, max_length=512)
 
 
 class ChatKeysUpload(BaseModel):
@@ -62,7 +70,7 @@ def _device(db: Session, user: User, device_id: str, *, require_approved: bool =
     return row
 
 
-@router.put("/e2ee/account")
+@router.put("/e2ee/account", dependencies=[Depends(verify_csrf)])
 def publish_account(
     req: AccountPublish,
     db: Session = Depends(get_db),
@@ -89,6 +97,7 @@ def publish_account(
                 detail="Die Konto-Identitaet steht bereits. Ein Wechsel braucht einen ausdruecklichen Reset.",
             )
 
+    sig = (req.bundle_signature or "").strip() or None
     vault = (
         db.query(E2eeAccountKeyVault)
         .filter_by(user_id=current_user.id, device_id=device.device_id)
@@ -100,11 +109,25 @@ def publish_account(
                 user_id=current_user.id,
                 device_id=device.device_id,
                 encrypted_bundle=req.encrypted_bundle,
+                sender_device_id=device.device_id,
+                bundle_signature=sig,
             )
         )
     else:
         vault.encrypted_bundle = req.encrypted_bundle
-    db.commit()
+        vault.sender_device_id = device.device_id
+        vault.bundle_signature = sig
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        # Zwei Geraete melden sich im selben Augenblick zum ersten Mal. Der
+        # Verlierer soll nicht als 500 enden; der Client holt den Bund dann
+        # vom Geschwister oder versucht es erneut.
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="Die Konto-Identitaet wurde gleichzeitig angelegt.",
+        ) from exc
     return {
         "user_id": current_user.id,
         "public_key": account.public_key_jwk,
@@ -131,10 +154,12 @@ def own_bundle(
         "user_id": current_user.id,
         "device_id": row.device_id,
         "encrypted_bundle": row.encrypted_bundle,
+        "sender_device_id": row.sender_device_id,
+        "bundle_signature": row.bundle_signature,
     }
 
 
-@router.post("/e2ee/account/bundle/{target_device_id}")
+@router.post("/e2ee/account/bundle/{target_device_id}", dependencies=[Depends(verify_csrf)])
 def transfer_bundle(
     target_device_id: str,
     req: BundleUpload,
@@ -171,11 +196,14 @@ def transfer_bundle(
     )
     if row is not None:
         raise HTTPException(status_code=409, detail="Dieses Geraet hat bereits einen Konto-Schluessel.")
+    sig = (req.bundle_signature or "").strip() or None
     db.add(
         E2eeAccountKeyVault(
             user_id=current_user.id,
             device_id=target.device_id,
             encrypted_bundle=req.encrypted_bundle,
+            sender_device_id=device_id,
+            bundle_signature=sig,
         )
     )
     db.commit()
@@ -222,7 +250,7 @@ def lookup_accounts(
     }
 
 
-@router.get("/e2ee/chat-keys")
+@router.get("/e2ee/chat-keys", dependencies=[Depends(_require_messenger_access)])
 def get_chat_keys(
     chat_type: str = Query(..., pattern="^(direct|group)$"),
     chat_id: int = Query(..., gt=0),
@@ -235,7 +263,7 @@ def get_chat_keys(
     }
 
 
-@router.put("/e2ee/chat-keys")
+@router.put("/e2ee/chat-keys", dependencies=[Depends(_require_messenger_access), Depends(verify_csrf)])
 def put_chat_keys(
     req: ChatKeysUpload,
     db: Session = Depends(get_db),
@@ -245,6 +273,7 @@ def put_chat_keys(
         {
             "user_id": item.user_id,
             "encrypted_chat_key": item.encrypted_chat_key,
+            "key_signature": item.key_signature,
         }
         for item in req.keys
     ]

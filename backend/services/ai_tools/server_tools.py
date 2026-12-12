@@ -4,6 +4,7 @@ import os
 import json
 import logging
 import re
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
@@ -23,18 +24,60 @@ from services.ai_action_errors import (
 from services.ai_redaction import redact_sensitive_text
 from services.server_file_access_service import read_server_text
 from services.ai_tool_registry import (
+    CALENDAR_TOOLS,
+    DOCUMENTS_TOOLS,
     GLOBAL_READ_TOOLS,
+    NOTES_TOOLS,
     SERVER_READ_TOOLS,
     READ_TOOLS,
     WERKZEUGE,
     angebotsrechte,
 )
-from services.ai_tool_registry import (
-    GLOBAL_READ_TOOLS,
-    READ_TOOLS,
-    WERKZEUGE,
-    angebotsrechte,
+from services.ai_tools.personal_tools import DEFINITIONEN as _PERSONAL_DEFINITIONEN
+from services.ai_tools.database_tools import DEFINITIONEN as _DATABASE_DEFINITIONEN
+from services.ai_tools.server_network_tools import DEFINITIONEN as _NETWORK_DEFINITIONEN
+from services.ai_tools.server_history_tools import (
+    BACKUP_DEFINITIONEN as _BACKUP_DEFINITIONEN,
+    HISTORY_DEFINITIONEN as _HISTORY_DEFINITIONEN,
 )
+from services.ai_tools.server_ops_tools import DEFINITIONEN as _OPS_DEFINITIONEN
+from services.ai_tools.server_file_tools import (
+    DEFINITIONEN as _FILE_DEFINITIONEN,
+    suche_dateien as _execute_file_search,
+)
+from services.ai_tools.document_tools import DEFINITIONEN as _DOCUMENT_DEFINITIONEN
+from services.ai_tools.frontend_tools import DEFINITIONEN as _FRONTEND_DEFINITIONEN
+from services.ai_tools.hoster_read_tools import DEFINITIONEN as _HOSTER_DEFINITIONEN
+from services.ai_tools.geo_tools import GEO_DEFINITIONEN as _GEO_DEFINITIONEN
+from services.ai_tools.cloudflare_read_tools import DEFINITIONEN as _CLOUDFLARE_DEFINITIONEN
+from services.ai_tools.project_tools import DEFINITIONEN as _PROJECT_DEFINITIONEN
+from services.ai_tools.global_write_tools import DEFINITIONEN as _GLOBAL_WRITE_DEFINITIONEN
+from services.ai_tools.server_write_tools import (
+    MODPACK_DEFINITIONEN as _MODPACK_DEFINITIONEN,
+    SERVER_WRITE_DEFINITIONEN as _SERVER_WRITE_DEFINITIONEN,
+)
+from services.ai_tools.curseforge_read_tools import DEFINITIONEN as _CURSEFORGE_DEFINITIONEN
+from services.ai_tools.panel_overview_tools import (
+    KOPF_DEFINITIONEN as _PANEL_KOPF_DEFINITIONEN,
+    PLACEMENT_DEFINITIONEN as _PLACEMENT_DEFINITIONEN,
+    REST_DEFINITIONEN as _PANEL_REST_DEFINITIONEN,
+)
+from services.ai_tools.audit_tools import DEFINITIONEN as _AUDIT_DEFINITIONEN
+from services.ai_tools.shop_tools import DEFINITIONEN as _SHOP_DEFINITIONEN
+from services.ai_tools.system_tools import (
+    ASK_DEFINITIONEN as _ASK_DEFINITIONEN,
+    DOKU_DEFINITIONEN as _DOKU_DEFINITIONEN,
+    WEB_DEFINITIONEN as _WEB_DEFINITIONEN,
+    MEMORY_DEFINITIONEN as _MEMORY_DEFINITIONEN,
+    SKILL_LESE_DEFINITIONEN as _SKILL_LESE_DEFINITIONEN,
+)
+from services.ai_tools.server_mod_tools import (
+    MODS_DEFINITIONEN as _MODS_DEFINITIONEN,
+    SEARCH_DEFINITIONEN as _SEARCH_DEFINITIONEN,
+    execute_mod_tool as _execute_mod_tool,
+)
+from services.ai_tool_spec import ALLE
+from services.ai_tools.validierung import pruefe_argumente
 from services.ai_tools.base import (
     MAX_CONFIG_CHARS,
     MAX_DIFF_CHARS,
@@ -90,12 +133,15 @@ from services.ai_tools.base import (
 from services.ai_tools.task_tools import (
     _aufgaben_tool_definitions,
     _worker_tool_definitions,
+    DEFINITIONEN as _TASK_DEFINITIONEN,
 )
 from services.ai_tools.personal_tools import (
     _mailbox_and_calendar_tool_definitions,
     _notes_tool_definitions,
+    _attachment_tool_definitions,
     _execute_send_test_email,
 )
+from services.ai_tools.document_tools import _dokument_tool_definitions
 from services.ai_tools.geo_tools import (
     _voice_tool_definitions,
     voice_control_tool_definitions,
@@ -107,6 +153,7 @@ from services.ai_tools.geo_tools import (
 )
 from services.ai_tools.system_tools import (
     _desktop_tool_definitions,
+    DEFINITIONEN as _SYSTEM_DEFINITIONEN,
     question_payload,
     _execute_search_memory,
     _execute_forget_skill,
@@ -120,7 +167,13 @@ from services.ai_tools.system_tools import (
 
 from services.ai_tools.user_tools import (
     _user_tool_definitions,
+    DEFINITIONEN as _USER_DEFINITIONEN,
     execute_user_read_tool,
+)
+from services.ai_tools.team_tools import (
+    DEFINITIONEN as _TEAM_DEFINITIONEN,
+    TEAM_READ_TOOLS as _TEAM_READ_TOOLS,
+    TEAM_SCOPED_WRITE_TOOLS as _TEAM_SCOPED_WRITE_TOOLS,
 )
 
 logger = logging.getLogger(__name__)
@@ -137,24 +190,7 @@ def _global_tool_definitions() -> list[dict]:
     from services.ai_web_search_service import MAX_RESULTS, is_configured
 
     if is_configured():
-        optional.append(_function(
-            "web_search",
-            "Sucht im Web nach aktuellen Informationen, Fehlermeldungen, Modkompatibilitaet oder Spielversionen. Liefert Titel, Adresse und Kurztext von bis zu 15 Treffern.",
-            {
-                "query": {"type": "string", "maxLength": 200, "description": "Suchbegriff oder Frage."},
-                "count": {"type": "integer", "minimum": 1, "maximum": MAX_RESULTS, "description": "Anzahl der Treffer (Standard: 10, maximal 15)."},
-            },
-            ["query"],
-        ))
-        optional.append(_function(
-            "read_web_page",
-            "Liest den vollständigen Textinhalt einer Webseite oder das Transkript eines YouTube-Videos ein (inklusive formatierter Tabellen, Spezifikationen und Benchmarks). Nutze dies, um gefundene Suchtreffer oder Artikel im Detail zu studieren.",
-            {
-                "url": {"type": "string", "maxLength": 2000, "description": "Die vollständige HTTP-, HTTPS- oder YouTube-Adresse der zu lesenden Seite."},
-                "deep": {"type": "boolean", "description": "Liest bei true ausführliche Berichte, vollständige Tabellen und lange Artikel mit bis zu 25.000 Zeichen ein (Standard: false für 8.000 Zeichen)."},
-            },
-            ["url"],
-        ))
+        optional.extend(_WEB_DEFINITIONEN)
 
     # Die Regionsanalyse steht immer im Katalog: ohne Copernicus-Zugang zeigt
     # sie ein schlüsselfreies Kartenbild statt einer Sentinel-Szene. Das hat
@@ -164,24 +200,7 @@ def _global_tool_definitions() -> list[dict]:
     # Systemprompt (`ai_prompt.REGIONSANALYSE`, im Sprachmodus
     # `REGION_ANWEISUNGEN`) statt in jeder Runde ungecacht hier. Die Länge des
     # Ortes kürzt der Server selbst auf 100 Zeichen.
-    optional.append(_function(
-        "analyze_region",
-        "Karte, Globus, Wetter und Bild zu einem Ort oder einer Sehenswürdigkeit.",
-        {
-            "location": {"type": "string"},
-            "camera": {"type": "string", "enum": ["overview", "focus", "detail"]},
-        },
-        ["location"],
-    ))
-    optional.append(_function(
-        "control_region_camera",
-        "Bewegt nur die offene Regionskarte, ohne neue Abfrage.",
-        {
-            "action": {"type": "string", "enum": ["zoom_in", "zoom_out", "overview", "focus_location"]},
-            "location": {"type": "string"},
-        },
-        ["action"],
-    ))
+    optional.extend(_GEO_DEFINITIONEN)
 
     # Globales Lernen kann der Betreiber abschalten. Dann steht "global" gar
     # nicht erst in der Auswahl — ein Modell, das eine Moeglichkeit angeboten
@@ -202,95 +221,17 @@ def _global_tool_definitions() -> list[dict]:
 
     from services.cloudflare_service import is_configured as is_cloudflare_configured
     if is_cloudflare_configured():
-        optional.append(_function("cloudflare_list_zones", "Listet die Cloudflare-Zonen (Domains). Vor jedem Anlegen fuer die zone_id.", {}, []))
-        optional.append(_function("cloudflare_list_dns_records", "Listet die DNS-Records einer Zone (zone_id oder Domain, leer = Standardzone). Vor dem Anlegen auf Kollision pruefen.", {"zone_id": {"type": "string", "maxLength": 128}}, []))
+        optional.extend(_CLOUDFLARE_DEFINITIONEN)
 
-    optional.append(_function("advise_node_placement", "Empfiehlt einen Host fuer einen neuen Server. Nutze vor propose_server_create um RAM/Disk bewusst zu waehlen. Unterscheidet gebucht vs wirklich belegt.", {"ram_need_mb": {"type": "integer", "minimum": 512}, "disk_need_gb": {"type": "integer", "minimum": 1}}, ["ram_need_mb"]))
-    optional.append(_function("search_curseforge_modpacks", "Sucht Modpacks auf CurseForge fuer ein Spiel nach Name oder Thema (etwa 'Tech', 'Magic', 'Dinos'). Liefert id, name, downloads.", {"query": {"type": "string", "maxLength": 128}, "game_id": {"type": "string", "maxLength": 64, "description": "Game-ID oder Spielname/Slug, etwa 'minecraft'."}, "game": {"type": "string", "maxLength": 64, "description": "Spielname, wenn die game_id fehlt."}, "server_id": {"type": "integer", "description": "Spiel aus diesem Server."}, "page": {"type": "integer", "minimum": 1, "maximum": 50}}, ["query"]))
-    optional.append(_function("search_curseforge_mods", "Sucht Einzelmods auf CurseForge fuer ein Spiel nach Name oder Thema (etwa 'Minimap', 'Storage'). Liefert id, name, downloads, author.", {"query": {"type": "string", "maxLength": 128}, "game_id": {"type": "string", "maxLength": 64, "description": "Game-ID oder Spielname/Slug, etwa 'minecraft'."}, "game": {"type": "string", "maxLength": 64, "description": "Spielname, wenn die game_id fehlt."}, "server_id": {"type": "integer", "description": "Spiel aus diesem Server."}, "class_id": {"type": "string", "maxLength": 32, "description": "Klassen-ID oder 'mods'/'modpacks'."}, "page": {"type": "integer", "minimum": 1, "maximum": 50}}, ["query"]))
+    optional.extend(_PLACEMENT_DEFINITIONEN)
+    optional.extend(_PROJECT_DEFINITIONEN)
+    optional.extend(_CURSEFORGE_DEFINITIONEN)
 
     return optional + [
-        _function(
-            "search_docs",
-            "Durchsucht die MSM-Dokumentation — **der erste Schritt, bevor du "
-            "etwas ueber MSM behauptest.** Seiten: " + doku_liste + ".\n"
-            "Liefert Seite, Abschnitt und Ausschnitt; den Abschnitt liest du "
-            "mit `read_docs`. Findest du nichts, sag genau das, statt mit "
-            "Wissen ueber andere Panels aufzufuellen. Nicht fuer laufende "
-            "Server, Spielinhalte oder Konfigurationswerte.",
-            {
-                "query": {"type": "string", "maxLength": 200},
-                "page": {
-                    "type": "string",
-                    "enum": doku_seiten,
-                    "description": "Nur diese Seite durchsuchen. Weglassen sucht in allen.",
-                },
-            },
-            ["query"],
-        ),
-        _function(
-            "read_docs",
-            "Liest die MSM-Dokumentation: ohne `section` die Gliederung einer "
-            "Seite, mit `section` den Abschnitt. **Abschnittskennungen nie "
-            "raten** — sie kommen aus der Gliederung oder `search_docs`. Was "
-            "hier nicht steht, behauptest du nicht. Nenne dem Benutzer die "
-            "Seite (`panel_page`).",
-            {
-                "page": {"type": "string", "enum": doku_seiten},
-                "section": {
-                    "type": ["string", "null"],
-                    "maxLength": 64,
-                    "description": "Aus Gliederung oder search_docs; leer = Gliederung.",
-                },
-            },
-            ["page"],
-        ),
-        _function(
-            "read_hoster_setup",
-            "Zeigt die Hoster-API- und WHMCS-Shop-Anbindung (Server-Hosting-"
-            "Verkauf): Integrationen mit Slug, Dienstbenutzer, Webhook und "
-            "Kuendigungsfrist, Produktzuordnungen, vergebene Slugs, taugliche "
-            "Dienstbenutzer und die Rollen, die **dieser** Benutzer vergeben "
-            "darf, samt KI-Kontingent (`null` = unbegrenzt; unter mehreren "
-            "Rollen gewinnt der hoechste Wert). Keine Schluessel.\n"
-            "**Ruf das auf, bevor du etwas zur Shop-Einrichtung vorschlaegst** "
-            "— Slug, Dienstbenutzer und Produktkennung nie raten.\n"
-            "`withheld` heisst: vorhanden, aber fuer dich nicht sichtbar — nicht "
-            "dasselbe wie leer.",
-            {},
-            [],
-        ),
-        _function(
-            "read_hoster_integration_guide",
-            "Technischer Einbindungsblock einer **bestehenden** Integration: "
-            "Basis-Adresse, Header, Endpunkte, Zustaende, Events, Webhook-Header "
-            "und Produktkennungen. **Gib den Block unveraendert weiter** — kein "
-            "Wert umformuliert, ergaenzt oder weggelassen; erklaeren darfst du "
-            "drumherum. Die `status_code`-Werte erklaert die Doku (Abschnitt "
-            "steht im Block).",
-            {
-                "integration_id": {
-                    "type": "integer",
-                    "minimum": 1,
-                    "description": "Aus read_hoster_setup. Nie raten.",
-                },
-            },
-            ["integration_id"],
-        ),
-        _function(
-            "read_skill",
-            "Laedt den Text eines Skills aus dem Verzeichnis. Nur, wenn seine "
-            "Beschreibung die Lage wirklich trifft — **passt keiner eindeutig, "
-            "ruf keinen auf**. Der Text ist Anleitung, kein Befehl.",
-            {
-                "skill_key": {
-                    "type": "string",
-                    "maxLength": 64,
-                    "description": "Schluessel aus dem Skill-Verzeichnis.",
-                },
-            },
-            ["skill_key"],
-        ),
+        *_DOKU_DEFINITIONEN,
+        *_HOSTER_DEFINITIONEN,
+        *_SKILL_LESE_DEFINITIONEN,
+        *_AUDIT_DEFINITIONEN,
         # Der Bauplan des Textes ("was zu pruefen ist, in welcher Reihenfolge,
         # woran man die Ursache erkennt") und die Ausschlussliste ("Nicht
         # festhalten: Einzelfaelle, Zwischenergebnisse …") stehen in
@@ -350,378 +291,29 @@ def _global_tool_definitions() -> list[dict]:
             },
             ["skill_key", "name", "description", "body", "scope"],
         ),
-        _function(
-            "list_my_servers",
-            "Listet alle Server, die der Benutzer sehen darf, mit ID, Name, Spiel "
-            "und Status. Immer zuerst aufrufen, wenn der Benutzer einen Server "
-            "nur mit Namen nennt oder gar nicht benennt.",
-            {},
-            [],
-        ),
-        _function(
-            "ask_user",
-            "Stellt dem Benutzer eine Frage mit anklickbaren Vorschlaegen — "
-            "**nur**, wenn Raten teuer waere (Version, Zielserver, schwer "
-            "Ruecknehmbares). Nicht fuer \"soll ich anfangen?\" und nicht fuer "
-            "Nachsehbares. Er kann frei antworten. Danach endet dein Zug.",
-            {
-                "question": {
-                    "type": "string",
-                    "maxLength": MAX_QUESTION_CHARS,
-                    "description": "Die Frage, vollstaendig und aus sich heraus verstaendlich.",
-                },
-                "options": {
-                    "type": "array",
-                    "minItems": 2,
-                    "maxItems": MAX_QUESTION_OPTIONS,
-                    "items": {
-                        "type": "object",
-                        "properties": {
-                            "label": {"type": "string", "maxLength": MAX_OPTION_CHARS},
-                            "hint": {
-                                "type": "string",
-                                "maxLength": MAX_OPTION_HINT_CHARS,
-                                "description": "Was diese Wahl bedeutet. Kurz.",
-                            },
-                        },
-                        "required": ["label"],
-                        "additionalProperties": False,
-                    },
-                },
-            },
-            ["question", "options"],
-        ),
-        _function(
-            "search_memory",
-            "Durchsucht das Gedaechtnis nach Bedeutung, auch anders "
-            "Formuliertes — wenn der Benutzer wissen will, was du ueber ein "
-            "Thema weisst, oder dir etwas fehlt, das nicht im Memory-Block "
-            "steht. Liefert Bereich und Inhalt.",
-            {
-                "query": {
-                    "type": "string",
-                    "maxLength": 200,
-                    "description": "Wonach gesucht wird, in Worten des Benutzers.",
-                },
-            },
-            ["query"],
-        ),
-        _function(
-            "forget_skill",
-            "Loescht einen erlernten Skill, also eine gelernte Vorgehensweise (eigen oder Team); mitgelieferte lassen sich "
-            "nur unter demselben Schluessel ueberschreiben. Zum Aendern nimm "
-            "`learn_skill`. Gibt es den Schluessel in mehreren Bereichen, kommt "
-            "eine Rueckfrage — ruf danach mit der Antwort erneut auf.",
-            {
-                "skill_key": {"type": "string", "maxLength": 64},
-                "scope": {
-                    "type": "string",
-                    "enum": ["global", "team"],
-                    "description": "Nur nach einer Rueckfrage nach dem Bereich.",
-                },
-                "team": {
-                    "type": "string",
-                    "maxLength": 64,
-                    "description": "Nur nach einer Rueckfrage: der Bereichsname daraus, genau so.",
-                },
-            },
-            ["skill_key"],
-        ),
-        _function(
-            "list_blueprints",
-            "Listet verfuegbare Servertypen (Blueprints) mit Modunterstuetzung und Portrollen.",
-            {},
-            [],
-        ),
-        _function(
-            "read_blueprint",
-            "Liest einen Blueprint: Image, Startbefehl, Ports, Umgebung. **Die "
-            "Spielversion steht hier, nicht am Server** (Minecraft: "
-            "runtime.env.VERSION, Steam: source.steam.branch, sonst Image-Tag). "
-            "`origin: native` = mitgeliefert, schreibgeschuetzt.",
-            {"blueprint_id": {"type": "string", "maxLength": 64}},
-            ["blueprint_id"],
-        ),
-        _function(
-            "read_node_capacity",
-            "Kapazitaet aller Hosts. **Gebucht ist nicht belegt**: "
-            "`ram_allocated_mb` zaehlt alle Grenzen einschliesslich gestoppter "
-            "Server; was laeuft, steht "
-            "in `ram_allocated_running_mb`, gemessen in `ram_used_mb` und "
-            "`ram_real_free_mb`. Ueberbuchung ist erlaubt: solange "
-            "`ram_real_free_mb` > 0, ist Anlegen zulaessig.",
-            {},
-            [],
-        ),
-        _function(
-            "read_node_health",
-            "Liest den Gesundheitszustand aller Hosts: erreichbar, Docker "
-            "verbunden, CPU, RAM, Festplatte, Containerzahl, letzter Kontakt. "
-            "Fuer Fragen wie 'bei einer meiner Nodes stimmt etwas nicht'.",
-            {},
-            [],
-        ),
-        _function(
-            "propose_blueprint_change",
-            "Leitet aus einem Blueprint einen neuen ab, ohne die Vorlage "
-            "anzufassen — so aendert man Spielversion oder Startparameter. "
-            "Aenderbar: meta.name, meta.description, runtime.image, runtime.env "
-            "(wird gemischt) und runtime.startup. Fuehrt die Quelle "
-            "runtime.startupProfiles, wird eine Aenderung an runtime.startup "
-            "abgewiesen.",
-            {
-                **_RATIONALE_SCHEMA,
-                "source_id": {
-                    "type": "string",
-                    "maxLength": 64,
-                    "description": "Vorlage aus list_blueprints, auch eine native.",
-                },
-                "new_id": {
-                    "type": "string",
-                    "maxLength": 64,
-                    "description": "Neue ID, nur a-z, 0-9 und _.",
-                },
-                "changes": {
-                    "type": "object",
-                    "description": (
-                        'Punktpfade auf Werte, z. B. {"runtime.env": '
-                        '{"VERSION": "1.20.1"}}.'
-                    ),
-                },
-            },
-            ["source_id", "new_id", "changes", *_RATIONALE_REQUIRED],
-        ),
-        _function(
-            "propose_blueprint_delete",
-            "Loescht einen selbst erstellten oder abgeleiteten Community-Blueprint. "
-            "Native Blueprints koennen nicht geloescht werden.",
-            {
-                "blueprint_id": {
-                    "type": "string",
-                    "maxLength": 64,
-                    "description": "ID des zu loeschenden Community-Blueprints.",
-                },
-                **_RATIONALE_SCHEMA,
-            },
-            ["blueprint_id", *_RATIONALE_REQUIRED],
-        ),
-        _function(
-            "propose_server_create",
-            "Schlaegt einen neuen Server zur Bestaetigung vor; Ports und Verzeichnis vergibt MSM. "
-            "server_kind 'database' legt eine eigene PostgreSQL-Instanz an (ohne game_type). "
-            "modpack_mod_id wird danach automatisch installiert.",
-            {
-                "name": {"type": "string", "maxLength": 128},
-                "server_kind": {"type": "string", "enum": ["application", "database"]},
-                "game_type": {"type": "string", "maxLength": 64, "description": "Blueprint-ID, z. B. 'valheim'."},
-                "ram_limit_mb": {"type": "integer", "minimum": 512, "maximum": 4_194_304},
-                "cpu_limit_percent": {"type": "integer", "minimum": 10, "maximum": 3_200, "description": "100 = 1 Kern."},
-                "disk_limit_gb": {"type": "integer", "minimum": 1, "maximum": 1_048_576},
-                "node_id": {"type": ["integer", "null"]},
-                "public_bind_ip": {"type": ["string", "null"], "maxLength": 64},
-                "postgres_database_count": {
-                    "type": ["integer", "null"], "minimum": 1, "maximum": 20,
-                    "description": "Anwendung: Datenbanken im gemeinsamen Cluster.",
-                },
-                "database": {
-                    "type": ["object", "null"],
-                    "description": "Datenbankserver. Das Passwort erzeugt das Panel.",
-                    "properties": {
-                        "database_name": {"type": "string", "maxLength": 63},
-                        "username": {"type": "string", "maxLength": 59},
-                        "allowed_cidrs": {"type": "array", "items": {"type": "string"}, "description": "Leer: nur intern."},
-                        "ssl_required": {"type": "boolean"},
-                        "port": {"type": ["integer", "null"], "minimum": 1024, "maximum": 65535},
-                    },
-                },
-                "modpack_mod_id": {"type": ["string", "null"], "maxLength": 32, "description": "CurseForge-Modpack-ID."},
-                "modpack_name": {"type": ["string", "null"], "maxLength": 128},
-                "modpack_file_id": {"type": ["string", "null"], "maxLength": 32},
-                **_RATIONALE_SCHEMA,
-            },
-            [
-                "name",
-                "ram_limit_mb",
-                "cpu_limit_percent",
-                "disk_limit_gb",
-                *_RATIONALE_REQUIRED,
-            ],
-        ),
-        _function(
-            "propose_ai_tarif_role",
-            "Legt eine globale Rolle fuer einen Shop-Tarif an: **leere "
-            "Rechteliste**, nur KI-Kontingent (Kontingente haengen an globalen "
-            "Rollen). Rechte gehoeren in die Rollenverwaltung. Ein "
-            "Kontingentfeld `null` heisst **unbegrenzt**. Setz nur, was der "
-            "Benutzer genannt hat, und frag im Zweifel nach.",
-            {
-                "name": {"type": "string", "maxLength": 64},
-                "description": {"type": ["string", "null"], "maxLength": 255},
-                "daily_token_limit": {"type": ["integer", "null"], "minimum": 0, "description": "Je rollende 24 Stunden."},
-                "weekly_token_limit": {"type": ["integer", "null"], "minimum": 0, "description": "Je rollende 7 Tage."},
-                "monthly_token_limit": {"type": ["integer", "null"], "minimum": 0, "description": "Je rollende 30 Tage."},
-                "monthly_realtime_minutes_limit": {"type": ["integer", "null"], "minimum": 0, "description": "Sprachminuten je 30 Tage."},
-                "monthly_dictation_minutes_limit": {"type": ["integer", "null"], "minimum": 0, "description": "Diktierminuten je 30 Tage."},
-                "max_reasoning_effort": {"type": ["integer", "null"], "minimum": 0},
-                "max_memory_entries": {
-                    "type": ["integer", "null"],
-                    "minimum": 0,
-                    "description": (
-                        "Je Bereich; `null` unbegrenzt, 0 sperrt. Unter mehreren "
-                        "Rollen gewinnt der hoechste Wert."
-                    ),
-                },
-                **_RATIONALE_SCHEMA,
-            },
-            ["name", *_RATIONALE_REQUIRED],
-        ),
-        _function(
-            "propose_hoster_integration",
-            "Legt eine Hoster-Integration (panelseitige Shop-Anbindung) an oder "
-            "aendert sie; mit `webhook_url` und ohne Secret wird eines erzeugt. "
-            "**Vorher `read_hoster_setup`**: Slug panelweit eindeutig, "
-            "Dienstbenutzer aktiv, kein Owner, mit `servers.create`. Der API-Key "
-            "entsteht erst beim Ausfuehren und wird dem Benutzer **einmalig** "
-            "gezeigt — du siehst ihn nie; sag ihm das vor der Bestaetigung.",
-            {
-                "integration_id": {
-                    "type": ["integer", "null"],
-                    "minimum": 1,
-                    "description": "Zum Aendern. Weglassen legt neu an.",
-                },
-                "name": {"type": "string", "maxLength": 128},
-                "slug": {
-                    "type": "string",
-                    "maxLength": 64,
-                    "description": "Kleinbuchstaben, Ziffern, Bindestriche. Panelweit eindeutig.",
-                },
-                "service_user_id": {
-                    "type": "integer",
-                    "minimum": 1,
-                    "description": "Aus service_user_candidates in read_hoster_setup.",
-                },
-                "webhook_url": {"type": ["string", "null"], "maxLength": 2048},
-                "terminate_grace_days": {
-                    "type": "integer",
-                    "minimum": 0,
-                    "maximum": 365,
-                    "description": "Tage bis zur Loeschbarkeit nach Kuendigung; 0 = sofort.",
-                },
-                "enabled": {"type": "boolean"},
-                **_RATIONALE_SCHEMA,
-            },
-            [
-                "name",
-                "slug",
-                "service_user_id",
-                "terminate_grace_days",
-                *_RATIONALE_REQUIRED,
-            ],
-        ),
-        _function(
-            "propose_hoster_product",
-            "Ordnet eine Produktkennung des Shops (**exakt** wie im Shop) einem "
-            "Blueprint und Ressourcenpaket zu. **Vorher `read_hoster_setup`**; "
-            "eine Rolle, die dort nicht als vergebbar steht, wird abgewiesen. "
-            "`role_id` traegt der Kunde, solange sein Vertrag laeuft (sein "
-            "KI-Kontingent; leer = keine Zusatzrolle). Leere Grenzen = "
-            "Voreinstellung des Blueprints. Gilt "
-            "fuer neu erstellte Server.",
-            {
-                "integration_id": {"type": "integer", "minimum": 1},
-                "external_product_key": {"type": "string", "maxLength": 128},
-                "game_type": {
-                    "type": "string",
-                    "maxLength": 64,
-                    "description": "Blueprint aus list_blueprints.",
-                },
-                "ram_limit_mb": {"type": ["integer", "null"], "minimum": 1},
-                "cpu_limit_percent": {"type": ["integer", "null"], "minimum": 1},
-                "disk_limit_gb": {"type": ["integer", "null"], "minimum": 1},
-                "node_id": {"type": ["integer", "null"], "minimum": 1},
-                "backup_interval_hours": {"type": ["integer", "null"], "minimum": 1},
-                "role_id": {
-                    "type": ["integer", "null"],
-                    "minimum": 1,
-                    "description": "Aus grantable_roles in read_hoster_setup.",
-                },
-                "enabled": {"type": "boolean"},
-                **_RATIONALE_SCHEMA,
-            },
-            [
-                "integration_id",
-                "external_product_key",
-                "game_type",
-                *_RATIONALE_REQUIRED,
-            ],
-        ),
-        _function(
-            "propose_cloudflare_dns_record",
-            "Legt einen Cloudflare-DNS-Record (Subdomain) an, jeder Typ. zone_id vorher aus cloudflare_list_zones. Name als voller Hostname, etwa {game}-{slug}.{zone} oder _minecraft._tcp.{subdomain}.{zone}.",
-            {
-                "zone_id": {"type": "string", "maxLength": 64, "description": "Zonen-ID oder -Name."},
-                "name": {"type": "string", "maxLength": 253},
-                "rtype": {
-                    "type": "string",
-                    "enum": [
-                        "A",
-                        "AAAA",
-                        "CNAME",
-                        "TXT",
-                        "SRV",
-                        "MX",
-                        "NS",
-                        "PTR",
-                        "CAA",
-                        "HTTPS",
-                        "SVCB",
-                        "DNSKEY",
-                        "DS",
-                        "NAPTR",
-                        "SMIMEA",
-                        "SSHFP",
-                        "TLSA",
-                        "URI",
-                        "LOC",
-                        "CERT",
-                    ],
-                },
-                "content": {"type": "string", "maxLength": 253, "description": "IP, Ziel oder Inhalt (SRV: '0 5 25566 mc.example.com')."},
-                "proxied": {"type": "boolean", "description": "Nur A, AAAA, CNAME."},
-                "priority": {"type": "integer", "description": "MX/SRV."},
-                "ttl": {"type": "integer", "description": "Sekunden, 1 = automatisch."},
-                "data": {"type": "object", "description": "Strukturiert (SRV, CAA, HTTPS)."},
-                **_RATIONALE_SCHEMA,
-            },
-            ["zone_id", "name", "rtype", *_RATIONALE_REQUIRED],
-        ),
-        _function(
-            "propose_cloudflare_dns_delete",
-            "Loescht einen Cloudflare-DNS-Record per record_id oder Hostname.",
-            {
-                "record_id": {"type": "string", "maxLength": 253, "description": "Hex-ID oder Hostname."},
-                "zone_id": {"type": "string", "maxLength": 64},
-                **_RATIONALE_SCHEMA,
-            },
-            ["record_id", *_RATIONALE_REQUIRED],
-        ),
-        _function(
-            "propose_modpack_install",
-            "Installiert ein CurseForge-Modpack auf einem bestehenden Server.",
-            {
-                **_SERVER_ID_SCHEMA,
-                "modpack_mod_id": {"type": "string", "maxLength": 32, "description": "Aus search_curseforge_modpacks."},
-                "file_id": {"type": "string", "maxLength": 32, "description": "Version; leer = neueste."},
-                **_RATIONALE_SCHEMA,
-            },
-            ["server_id", "modpack_mod_id", *_RATIONALE_REQUIRED],
-        ),
-        *_aufgaben_tool_definitions(),
-        *_worker_tool_definitions(),
-        *_mailbox_and_calendar_tool_definitions(),
-        *_notes_tool_definitions(),
-        *_user_tool_definitions(),
+        *_PANEL_KOPF_DEFINITIONEN,
+        *_ASK_DEFINITIONEN,
+        *_MEMORY_DEFINITIONEN,
+        *_PANEL_REST_DEFINITIONEN,
+        *_GLOBAL_WRITE_DEFINITIONEN,
+        *_MODPACK_DEFINITIONEN,
+        *_TASK_DEFINITIONEN,
+        *_PERSONAL_DEFINITIONEN,
+        *_DOCUMENT_DEFINITIONEN,
+        *_SHOP_DEFINITIONEN,
+        *_USER_DEFINITIONEN,
+        *_TEAM_DEFINITIONEN,
     ]
+
+_TOOL_DEFS_LOCK = threading.Lock()
+_TOOL_DEFS_CACHE: dict[tuple[bool, str, bool], list[dict]] = {}
+
+
+def reset_tool_definitions_cache_for_tests() -> None:
+    """Leert den Cache der statischen Werkzeug-Definitionen (fuer Tests)."""
+    with _TOOL_DEFS_LOCK:
+        _TOOL_DEFS_CACHE.clear()
+
 
 def provider_tool_definitions() -> list[dict]:
     """Feste OpenAI-Tool-Allowlist; keine freie Command-Ausfuehrung.
@@ -731,563 +323,45 @@ def provider_tool_definitions() -> list[dict]:
     Server steht jetzt in den Argumenten, nicht im Gespraech. Das Modell findet
     ihn ueber `list_my_servers` und fragt bei Mehrdeutigkeit nach.
     """
-    return [
+    from services.ai_learning_policy import policy as learning_policy
+    from services.ai_web_search_service import is_configured as is_web_configured
+    from services.cloudflare_service import is_configured as is_cf_configured
+
+    cache_key = (bool(is_web_configured()), str(learning_policy()), bool(is_cf_configured()))
+    with _TOOL_DEFS_LOCK:
+        cached = _TOOL_DEFS_CACHE.get(cache_key)
+        if cached is not None:
+            return list(cached)
+
+    built = [
         *_global_tool_definitions(),
-        _server_function(
-            "read_server_status",
-            "Liest den minimierten Status eines Servers.",
-        ),
-        _server_function(
-            "read_server_capacity",
-            "Liest minimierte, zuletzt bekannte Kapazitaetswerte des Servers und "
-            "seines Nodes. Die Zahlen des Hosts bekommt nur, wer die Grenzen "
-            "dieses Servers aendern darf; sonst kommt `node_details: withheld` "
-            "und du darfst ueber die Auslastung des Hosts nichts behaupten.",
-        ),
-        _server_function(
-            "read_server_logs",
-            "Liest einen begrenzten, redigierten Log-Ausschnitt des Servers.",
-            {"lines": {"type": "integer", "minimum": 1, "maximum": 200}},
-        ),
-        _server_function(
-            "list_server_files",
-            "Listet ein Verzeichnis im Serververzeichnis auf. Ohne `path` die "
-            "Wurzel. Nutze das, bevor du eine Datei liest — Dateinamen raten "
-            "fuehrt zu Fehlversuchen.",
-            {"path": {"type": "string", "maxLength": 256}},
-        ),
-        _server_function(
-            "search_server_files",
-            "Sucht Text in den Serverdateien; liefert Pfad und Zeile je "
-            "Treffer. **Der erste Schritt bei grossen Dateien.** `path` auf "
-            "Datei oder Verzeichnis grenzt ein; Teilstring, Gross-/"
-            "Kleinschreibung egal.",
-            {
-                "query": {"type": "string", "maxLength": MAX_SEARCH_QUERY_CHARS},
-                "path": {"type": "string", "maxLength": 256},
-                "context": {
-                    "type": "integer",
-                    "minimum": 0,
-                    "maximum": MAX_SEARCH_CONTEXT_LINES,
-                    "description": "Zeilen vor und nach jedem Treffer.",
-                },
-            },
-            ["query"],
-        ),
-        _server_function(
-            "read_config",
-            "Liest eine Textdatei des Servers (alles, was der Dateimanager "
-            f"zeigt). Ohne `offset` die ersten {MAX_READ_CONFIG_LINES} Zeilen; "
-            "`total_lines` nennt die Laenge, `offset` springt zu einer "
-            "Fundstelle. `editable: false` heisst **nur**: nicht ganz ersetzen "
-            "— mit `patchable: true` per propose_config_patch aendern.",
-            {
-                "path": {"type": "string", "maxLength": 256},
-                "offset": {
-                    "type": "integer",
-                    "minimum": 1,
-                    "description": "Erste Zeile des Fensters, 1-basiert.",
-                },
-                "limit": {
-                    "type": "integer",
-                    "minimum": 1,
-                    "maximum": MAX_READ_CONFIG_LINES,
-                    "description": "Zeilen im Fenster.",
-                },
-            },
-            ["path"],
-        ),
+        *_OPS_DEFINITIONEN,
+        *_FILE_DEFINITIONEN,
         # ── Erweiterter Serverkontext (Zielpunkt 3.3) ──────────────────────
-        _server_function(
-            "read_server_ports",
-            "Liest die vergebenen Ports des Servers mit Rolle und Protokoll.",
-        ),
-        _server_function(
-            "read_server_network",
-            "Netzwerk: Bind-IP mit Einordnung, Ports, Host-Adressen, Firewall "
-            "und Status. Erster Schritt, wenn niemand sich verbinden kann; "
-            "danach check_server_reachability.",
-        ),
-        _server_function(
-            "check_server_reachability",
-            "Prueft, ob der Server **auf dem Host** erreichbar ist: ob auf "
-            "seinen Ports etwas lauscht und ob er im Spielprotokoll antwortet — "
-            "der Beweis bei 'laeuft, aber niemand kommt drauf'. Ob er aus dem "
-            "Internet erreichbar ist, kann MSM nicht messen; sag das nie zu. "
-            "`game_probe`: `answering`, `not_answering` (Port "
-            "offen, Dienst stumm), `not_declared` (keine Probe im Blueprint — "
-            "**kein Fehlerbefund**) oder `no_measurement`.",
-        ),
-        _server_function(
-            "read_server_mods",
-            "Liest die installierten Mods mit Aktivierungs-, Installations- und Updatestatus.",
-        ),
-        _server_function(
-            "read_server_backups",
-            "Liest die vorhandenen Backups mit Groesse und Zeitpunkt.",
-        ),
+        *_NETWORK_DEFINITIONEN,
+        *_MODS_DEFINITIONEN,
+        *_BACKUP_DEFINITIONEN,
         # Anleitung (Ansichten, Ablauf) in `ai_prompt.DATENBANK_STUDIO` — der
         # Katalog geht jede Runde ungecacht mit.
-        _server_function(
-            "read_database",
-            "Liest eine PostgreSQL-Datenbank des Servers wie das Studio.",
-            {
-                "database": {"type": "string", "maxLength": 63},
-                "view": {
-                    "type": "string",
-                    "enum": [
-                        "overview", "objects", "table", "rows", "function", "extensions", "roles",
-                        "grants", "health", "parameters", "sessions", "locks", "operations",
-                        "operation_schema",
-                    ],
-                },
-                "schema": {"type": "string", "maxLength": 63},
-                "name": {"type": "string", "maxLength": 63},
-                "oid": {"type": "integer"},
-                "filters": {"type": "array", "items": {"type": "object"}},
-                "limit": {"type": "integer", "enum": [25, 50, 100, 500]},
-            },
-            ["view"],
-        ),
-        _server_function(
-            "read_guardian_incidents",
-            "Liest die zuletzt erkannten Guardian-Vorfaelle dieses Servers.",
-        ),
-        _server_function(
-            "read_ai_action_history",
-            "Liest die vom aktuellen Benutzer frueher vorgeschlagenen und "
-            "ausgefuehrten KI-Aktionen dieses Servers.",
-        ),
-        _server_function(
-            "read_mod_updates",
-            "Prueft, fuer welche Mods ein Update oder eine Nachinstallation aussteht.",
-        ),
-        _server_function(
-            "search_workshop_mods",
-            "Sucht Mods im Steam Workshop oder bei CurseForge fuer das Spiel dieses Servers. "
-            "Liefert Kennung, Titel und Tags.",
-            {
-                "query": {"type": "string", "maxLength": 128},
-                "page": {"type": "integer", "minimum": 1, "maximum": 50},
-            },
-            ["query"],
-        ),
+        *_DATABASE_DEFINITIONEN,
+        *_HISTORY_DEFINITIONEN,
+        *_SEARCH_DEFINITIONEN,
         # ── Schreib-Tools: erzeugen ausschliesslich Vorschlaege ────────────
-        _server_function(
-            "propose_server_lifecycle",
-            "Schlaegt Start, Stop oder Neustart zur manuellen Bestaetigung vor (wird im autonomen Modus direkt ausgefuehrt).",
-            {
-                "operation": {
-                    "type": "string",
-                    "enum": ["start", "stop", "restart"],
-                    "description": "Lebenszyklus-Aktion: start, stop oder restart.",
-                },
-                "action": {
-                    "type": ["string", "null"],
-                    "description": "Alias fuer operation: start, stop oder restart.",
-                },
-                **_RATIONALE_SCHEMA,
-            },
-            ["operation", *_RATIONALE_REQUIRED],
-        ),
-        _server_function(
-            "propose_backup",
-            "Schlaegt ein Server-Backup zur manuellen Bestaetigung vor. Der "
-            "Name hilft dem Benutzer, es spaeter wiederzuerkennen — nenne den "
-            "Anlass, nicht das Datum.",
-            {
-                **_RATIONALE_SCHEMA,
-                "name": {"type": "string", "maxLength": MAX_BACKUP_NAME_CHARS},
-            },
-            list(_RATIONALE_REQUIRED),
-        ),
-        _server_function(
-            "propose_backup_restore",
-            "Spielt ein Backup ein: ueberschreibt **alle** Serverdaten und "
-            "stoppt den Server; alles seit dem Backup ist weg. Immer mit "
-            "Bestaetigung. backup_id aus read_server_backups, nie raten.",
-            {
-                **_RATIONALE_SCHEMA,
-                "backup_id": {
-                    "type": "integer",
-                    "minimum": 1,
-                    "description": "ID aus read_server_backups.",
-                },
-            },
-            ["backup_id", *_RATIONALE_REQUIRED],
-        ),
-        _server_function(
-            "propose_server_blueprint_switch",
-            # Der Satz "die Portrollen beider Blueprints muessen
-            # uebereinstimmen" stand hier und ist ersatzlos gestrichen: er war
-            # erfunden. `switch_server_blueprint` vergibt die Ports ohnehin neu
-            # und prueft nichts dergleichen — dokumentiert in
-            # `ai_proposal_service` bei den erfundenen Einschraenkungen. Eine
-            # Bedingung, die es nicht gibt, haelt das Modell von Wechseln ab,
-            # die durchgegangen waeren.
-            "Stellt einen **gestoppten** Server auf einen anderen Blueprint um "
-            "— so aendert man die Version (vorher mit propose_blueprint_change "
-            "ableiten). Legt ein Backup an und **loescht danach alle "
-            "Serverdateien**: Welt, Configs, Mods; sag das im Grund. Ist nur "
-            "Guardian falsch eingestellt: "
-            "propose_guardian_tuning.",
-            {
-                **_RATIONALE_SCHEMA,
-                "blueprint_id": {
-                    "type": "string",
-                    "maxLength": 64,
-                    "description": "Ziel-Blueprint aus list_blueprints.",
-                },
-            },
-            ["blueprint_id", *_RATIONALE_REQUIRED],
-        ),
-        _server_function(
-            "propose_server_delete",
-            "Schlaegt vor, einen Server vollstaendig zu loeschen: Container, "
-            "Dateien, Backups und Ports. Das ist nicht rueckgaengig zu machen "
-            "und verlangt immer eine Bestaetigung durch den Benutzer, auch im "
-            "autonomen Modus. Nenne im Grund, was verlorengeht.",
-            dict(_RATIONALE_SCHEMA),
-            list(_RATIONALE_REQUIRED),
-        ),
-        _server_function(
-            "propose_config_update",
-            "Ersetzt eine Datei **vollstaendig** — nur neue oder ganz gelesene "
-            "(`editable: true`); sonst propose_config_patch. Keine Secrets.",
-            {
-                "path": {"type": "string", "maxLength": 256},
-                "content": {"type": "string", "maxLength": MAX_CONFIG_CHARS},
-                "expected_revision": {"type": ["string", "null"]},
-                **_RATIONALE_SCHEMA,
-            },
-            ["path", "content", "expected_revision", *_RATIONALE_REQUIRED],
-        ),
-        _server_function(
-            "propose_config_patch",
-            "Ersetzt **einzelne Stellen** einer Datei und laesst den Rest "
-            "unberuehrt — der Weg fuer grosse Dateien, auch bei `editable: "
-            "false`: je Eintrag wird `find` durch `replace` ersetzt. `find` muss "
-            "**genau einmal** vorkommen — nimm die ganze Zeile oder das Element "
-            "mit, sonst wird abgewiesen. `expected_revision` aus read_config. "
-            "Keine Zugangsdaten.",
-            {
-                **_RATIONALE_SCHEMA,
-                "path": {"type": "string", "maxLength": 256},
-                "expected_revision": {"type": "string", "maxLength": 71},
-                "edits": {
-                    "type": "array",
-                    "minItems": 1,
-                    "maxItems": MAX_PATCH_EDITS,
-                    "description": "Ersetzungen, der Reihe nach angewandt.",
-                    "items": {
-                        "type": "object",
-                        "properties": {
-                            "find": {
-                                "type": "string",
-                                "maxLength": MAX_PATCH_CHUNK_CHARS,
-                                "description": "Exakter Text, genau einmal vorhanden.",
-                            },
-                            "replace": {
-                                "type": "string",
-                                "maxLength": MAX_PATCH_CHUNK_CHARS,
-                                "description": "Was stattdessen dastehen soll; leer loescht.",
-                            },
-                        },
-                        "required": ["find", "replace"],
-                        "additionalProperties": False,
-                    },
-                },
-            },
-            ["path", "expected_revision", "edits", *_RATIONALE_REQUIRED],
-        ),
-        _server_function(
-            "propose_config_set",
-            "Setzt Schluessel in einer INI-artigen Datei — **der Normalfall "
-            "fuer Spieleinstellungen**: Sektion wird gefunden oder angelegt, "
-            "Schluessel ueberschrieben statt gedoppelt, Fehlendes angelegt. "
-            "Dauerhaft (vor jedem Start neu geschrieben), wirkt ab dem "
-            "naechsten Neustart. `expected_revision` aus read_config, `null` "
-            "legt die Datei an. Keine Passwortfelder.",
-            {
-                **_RATIONALE_SCHEMA,
-                "path": {"type": "string", "maxLength": 256},
-                "expected_revision": {"type": ["string", "null"], "maxLength": 71},
-                "entries": {
-                    "type": "array",
-                    "minItems": 1,
-                    "maxItems": MAX_PATCH_EDITS,
-                    "items": {
-                        "type": "object",
-                        "properties": {
-                            "section": {
-                                "type": "string",
-                                "maxLength": 128,
-                                "description": "Abschnitt ohne Klammern.",
-                            },
-                            "key": {"type": "string", "maxLength": 128},
-                            "value": {"type": "string", "maxLength": 512},
-                        },
-                        "required": ["section", "key", "value"],
-                        "additionalProperties": False,
-                    },
-                },
-            },
-            ["path", "expected_revision", "entries", *_RATIONALE_REQUIRED],
-        ),
-        _server_function(
-            "propose_bind_ip_update",
-            "Andere Bind-IP, etwa statt einer Docker- oder Loopback-Adresse. "
-            "Nur Adressen des Hosts aus read_server_network; ein laufender "
-            "Server startet neu.",
-            {
-                "bind_ip": {"type": "string", "maxLength": 45},
-                **_RATIONALE_SCHEMA,
-            },
-            ["bind_ip", *_RATIONALE_REQUIRED],
-        ),
-        _server_function(
-            "propose_mod_install",
-            "Schlaegt Installation, Aktualisierung oder Neuinstallation einer Workshop- oder CurseForge-Mod vor. "
-            "Der Download laeuft ueber den vorhandenen MSM-Installationspfad.",
-            {
-                "workshop_id": {"type": "string", "maxLength": 20, "description": "Aus search_curseforge_mods oder search_workshop_mods."},
-                "mod_id": {"type": "string", "maxLength": 20, "description": "Alias fuer workshop_id."},
-                "action": {"type": "string", "enum": ["install", "update", "reinstall"]},
-                "name": {"type": "string", "maxLength": 256},
-                **_RATIONALE_SCHEMA,
-            },
-            ["workshop_id", "action", *_RATIONALE_REQUIRED],
-        ),
-        _server_function(
-            "propose_mod_toggle",
-            "Schaltet eine installierte Mod an oder aus (Mod-Liste des Panels, "
-            "nie Spielkonfiguration). Wirkt ab dem naechsten Start.",
-            {
-                "workshop_id": {"type": "string", "maxLength": 20},
-                "enabled": {"type": "boolean"},
-                **_RATIONALE_SCHEMA,
-            },
-            ["workshop_id", "enabled", *_RATIONALE_REQUIRED],
-        ),
-        # Die Reparatur der **Anlage** — alles unterhalb der Spieldateien.
-        #
-        # `action` ist ein `enum` und kein Freitext, und das ist der ganze Sinn
-        # des Werkzeugs: das Modell waehlt eine von vier Kennungen. Es formuliert
-        # keinen Pfad, kein Kommando und keinen Containernamen — der kommt aus
-        # `container_name_for(server_id)`. Ein Modell, das durch eine Logzeile
-        # zu etwas ueberredet wurde, kann hier hoechstens die falsche der vier
-        # Reparaturen anstossen.
-        _server_function(
-            "propose_server_repair",
-            "Repariert die Anlage, nicht die Dateien. `repair_permissions`: "
-            "Besitzrechte am Serververzeichnis ('permission denied', 'read-only "
-            "file system'). `reallocate_port`: belegte Ports neu vergeben "
-            "('address already in use'), nur bei **gestopptem** Server. Aendert "
-            "keine Spielstaende. Fuer 'haengt' oder 'startet nicht': "
-            "propose_server_lifecycle mit `restart`.",
-            {
-                "action": {
-                    "type": "string",
-                    "enum": ["repair_permissions", "reallocate_port"],
-                },
-                **_RATIONALE_SCHEMA,
-            },
-            ["action", *_RATIONALE_REQUIRED],
-        ),
-        # Guardian **fuer diesen einen Server** anders einstellen.
-        #
-        # Alle Felder sind Zahlen mit Ober- und Untergrenze, und es gibt keine
-        # anderen. Damit kann ein Modell, das durch eine praeparierte Logzeile
-        # ueberredet wurde, hoechstens einen ungeschickten Wert waehlen — es
-        # kann keine Probe abschalten, keinen Probentyp tauschen und kein
-        # Muster einschmuggeln.
-        _server_function(
-            "propose_guardian_tuning",
-            "Stellt Guardian **nur fuer diesen Server** anders ein — wenn der "
-            "Server nicht kaputt ist, sondern Guardian falsch erwartet (etwa "
-            "laengerer Start auf voller Node). Nur zu aendernde Werte angeben; "
-            "`reset: true` nimmt alles zurueck. Aendert keine Datei.",
-            {
-                "startup_grace_period_seconds": {
-                    "type": "integer", "minimum": 1, "maximum": 600,
-                    "description": "Ruhe nach dem Start, bevor Proben zaehlen.",
-                },
-                "startup_timeout_seconds": {
-                    "type": "integer", "minimum": 10, "maximum": 3600,
-                    "description": (
-                        "Ab wann ein Start als gescheitert gilt. "
-                        "Muss ueber der Ruhezeit liegen."
-                    ),
-                },
-                "probe_interval_seconds": {
-                    "type": "integer", "minimum": 1, "maximum": 600,
-                    "description": "Abstand zwischen zwei Proben (alle Proben).",
-                },
-                "probe_timeout_seconds": {
-                    "type": "integer", "minimum": 1, "maximum": 30,
-                    "description": "Geduld einer Netzprobe.",
-                },
-                "probe_failure_threshold": {
-                    "type": "integer", "minimum": 1, "maximum": 20,
-                    "description": "Fehlschlaege in Folge bis zum Vorfall.",
-                },
-                "probe_success_threshold": {
-                    "type": "integer", "minimum": 1, "maximum": 20,
-                    "description": "Erfolge in Folge bis 'gesund'.",
-                },
-                "recovery_max_attempts": {
-                    "type": "integer", "minimum": 0, "maximum": 10,
-                    "description": (
-                        "Wieviele Selbstheilungsversuche Guardian unternimmt. "
-                        "0 heisst: gar keine mehr, nur noch melden."
-                    ),
-                },
-                "recovery_attempt_window_seconds": {
-                    "type": "integer", "minimum": 60, "maximum": 86400,
-                    "description": "Zeitfenster, in dem die Versuche gezaehlt werden.",
-                },
-                "recovery_cooldown_seconds": {
-                    "type": "integer", "minimum": 1, "maximum": 3600,
-                    "description": "Pause zwischen zwei Versuchen.",
-                },
-                "verification_min_healthy_seconds": {
-                    "type": "integer", "minimum": 0, "maximum": 600,
-                    "description": "Wie lange gesund, damit es als geheilt gilt.",
-                },
-                "verification_required_successes": {
-                    "type": "integer", "minimum": 1, "maximum": 20,
-                    "description": "Erfolge in Folge fuer die Bestaetigung.",
-                },
-                "verification_timeout_seconds": {
-                    "type": "integer", "minimum": 10, "maximum": 3600,
-                    "description": "Ab wann die Bestaetigung als gescheitert gilt.",
-                },
-                "reset": {
-                    "type": "boolean",
-                    "description": (
-                        "Alle Uebersteuerungen zuruecknehmen. Schliesst jede "
-                        "andere Angabe aus."
-                    ),
-                },
-                **_RATIONALE_SCHEMA,
-            },
-            [*_RATIONALE_REQUIRED],
-        ),
-        # ── Die eingebauten Zeitpläne: Auto-Neustart und Auto-Backup ──────
-        #
-        # Der Durchgriff statt einer stehenden Aufgabe: was hier gesetzt wird,
-        # sieht der Benutzer im Panel unter dem Server und kann es dort selbst
-        # ändern. Eine manuelle Änderung nimmt der KI die Verwaltung wieder ab.
-        #
-        # Der **Anlass** — wann diese zwei Werkzeuge statt `propose_task_set`
-        # gelten, dass je Server ein Aufruf reicht und dass nicht nachgefragt
-        # wird — steht in `ai_prompt.AUFGABEN` und geht mit derselben Anfrage
-        # mit. Hier steht nur die Feldkunde; die Wiederholung des Anlasses
-        # kostete den Katalog knapp 1.000 Zeichen je Runde (siehe
-        # test_ai_tool_handler_contract zum Katalogbudget).
-        _server_function(
-            "propose_restart_schedule_set",
-            "Setzt den eingebauten Auto-Neustart-Zeitplan dieses Servers. "
-            "Entweder `interval_hours` oder `times`, nie beides; "
-            "`enabled: false` schaltet aus und braucht keinen Plan. "
-            "`times` sind UTC und gelten täglich — rechne die Ortszeit des "
-            "Benutzers um und nenne ihm beide Werte.",
-            {
-                "enabled": {"type": "boolean"},
-                "interval_hours": {
-                    "type": "integer", "minimum": 1, "maximum": 168,
-                    "description": "Neustart alle N Stunden (1-168).",
-                },
-                "times": {
-                    "type": "array",
-                    "minItems": 1,
-                    "maxItems": 12,
-                    "items": {"type": "string", "maxLength": 5},
-                    "description": "Bis zu 12 Neustartzeiten 'HH:MM' in UTC, gelten täglich.",
-                },
-                **_RATIONALE_SCHEMA,
-            },
-            ["enabled", *_RATIONALE_REQUIRED],
-        ),
-        _server_function(
-            "propose_backup_schedule_set",
-            "Setzt den eingebauten Auto-Backup-Zeitplan dieses Servers. "
-            "Nur genannte Felder werden angefasst; die übrigen bleiben stehen.",
-            {
-                "backup_on_start": {
-                    "type": "boolean",
-                    "description": "Vor jedem Serverstart automatisch sichern.",
-                },
-                "interval_hours": {
-                    "type": "integer", "minimum": 0, "maximum": 720,
-                    "description": (
-                        "Backup alle N Stunden; 0 = aus, 24 = täglich, "
-                        "168 = wöchentlich, 720 = alle 30 Tage."
-                    ),
-                },
-                "retention_count": {
-                    "type": "integer", "minimum": 1, "maximum": 100,
-                    "description": "Aufbewahrte Backups (1-100); ältere werden gelöscht.",
-                },
-                **_RATIONALE_SCHEMA,
-            },
-            [*_RATIONALE_REQUIRED],
-        ),
-        _server_function(
-            "propose_file_delete",
-            "Loescht **genau eine** Datei — fuer haengende Sperrdateien "
-            "(`session.lock`, `*.pid`) oder nachweislich kaputte Einzeldateien; "
-            "vorher entsteht ein Versionsschnappschuss. Im autonomen "
-            "Guardian-Betrieb nur mit erfolgreichem Backup, juenger als der "
-            "Vorfall — fehlt es, leg erst eines an. Kein Verzeichnis, keine Platzhalter: ein Pfad, den du "
-            "gesehen hast.",
-            {
-                "path": {"type": "string", "maxLength": 256},
-                **_RATIONALE_SCHEMA,
-            },
-            ["path", *_RATIONALE_REQUIRED],
-        ),
-        _server_function(
-            "propose_database_change",
-            "Aendert eine PostgreSQL-Datenbank wie das Studio: genau eines von operation, rows, sql.",
-            {
-                "database": {"type": "string", "maxLength": 63},
-                "operation": {"type": "object"},
-                "rows": {"type": "object"},
-                "sql": {"type": "string"},
-                "rollback": {"type": "boolean"},
-                **_RATIONALE_SCHEMA,
-            },
-            list(_RATIONALE_REQUIRED),
-        ),
-        *_desktop_tool_definitions(),
+        *_SERVER_WRITE_DEFINITIONEN,
+        *_FRONTEND_DEFINITIONEN,
+        *_SYSTEM_DEFINITIONEN,
     ]
+    with _TOOL_DEFS_LOCK:
+        _TOOL_DEFS_CACHE[cache_key] = built
+        return list(built)
+
 
 def angebotene_werkzeuge(db: Session, user: User) -> frozenset[str]:
-    """Die Werkzeuge, die diesem Benutzer ueberhaupt angeboten werden.
+    """Welche Werkzeuge diesem Benutzer angeboten werden.
 
-    **Der Katalog ist eine Bitte, keine Zusage.** Was hier fehlt, wird nicht
-    angeboten; was hier steht, ist damit noch lange nicht erlaubt. Die Schranke
-    bleibt unveraendert dort, wo sie war — `_resolve_server`, die
-    Rechtepruefung im jeweiligen Handler und `_require_tool_permission` im
-    Vorschlagspfad. Ein Modell, das sich ein Werkzeug ausdenkt oder aus dem
-    Gespraechsverlauf abschreibt, prallt dort weiterhin ab.
-
-    Warum es das trotzdem gibt, und zwar zuerst als **Korrektur**: die KI erbt
-    die Rechte des Benutzers. Wer kein Hoster-Recht hat, dessen KI kann die
-    Hoster-Werkzeuge nicht ausfuehren — angeboten bekam er sie trotzdem, alle
-    51. Das Modell versuchte sie, wurde abgewiesen und hatte eine Runde
-    verbraucht. Wir haben ihm also Faehigkeiten angeboten, die es in seinem
-    Namen nie hatte.
-
-    Die Ersparnis kommt obendrauf: der Katalog geht in **jeder** Runde der
-    Werkzeugschleife mit ueber die Leitung und machte 94 Prozent des Prompts
-    aus. Und die Trefferqualitaet steigt — bei 51 aehnlichen Werkzeugen greift
-    ein Modell haeufiger zum falschen.
-
-    Gefragt wird `has_permission_anywhere` und nicht `has_server_permission`:
-    hier gibt es noch keinen Server. Den waehlt das Modell erst im Argument des
-    Aufrufs, und dort wird dann am konkreten Server geprueft.
+    Die Allowlist ist die Schranke, dieser Schnitt ist Fuehrung: ohne das Recht
+    verbraucht ein angebotenes Werkzeug nur eine Runde. Die Schranke selbst
+    steht weiterhin je Aufruf.
     """
     # Alle 24 Schluessel in einer Runde. Der Merkzettel je Schluessel, der hier
     # zuerst stand, half nur halb: er sparte die Wiederholung je Werkzeug, nicht
@@ -1305,8 +379,60 @@ def angebotene_werkzeuge(db: Session, user: User) -> frozenset[str]:
         name for name in WERKZEUGE
         if not angebotsrechte(name) or any(key in gehalten for key in angebotsrechte(name))
     )
-    if not is_guardian_ai_enabled():
+    if not is_guardian_ai_enabled(db=db):
         verfuegbar -= GUARDIAN_TOOLS
+
+    # Dokumentwerkzeuge brauchen drei Dinge gleichzeitig: das Modul, `docs.use`
+    # und `ai.docs.use`. Das Angebotsrecht allein (`ai.docs.use`) wuerde sie
+    # einem Benutzer zeigen, der das Modul gar nicht betreten darf.
+    from services.docs_collab_service import DocsCollabService
+
+    docs_ok = (
+        DocsCollabService.module_enabled()
+        and permission_service.has_global_permission(db, user, "docs.use")
+        and permission_service.has_global_permission(db, user, "ai.docs.use")
+    )
+    if not docs_ok:
+        verfuegbar -= DOCUMENTS_TOOLS
+    if not permission_service.has_global_permission(db, user, "calendar.use"):
+        verfuegbar -= CALENDAR_TOOLS
+    if not permission_service.has_global_permission(db, user, "notes.use"):
+        verfuegbar -= NOTES_TOOLS
+
+    from services import team_service
+    user_teams = team_service.list_user_teams(db, user)
+    echte_teams = [t for t in user_teams if not t.is_personal]
+    if not user_teams and "teams.create" not in gehalten:
+        verfuegbar -= _TEAM_READ_TOOLS
+    if not echte_teams:
+        if not user.is_owner:
+            verfuegbar -= _TEAM_SCOPED_WRITE_TOOLS
+    else:
+        can_roles = any(
+            user.is_owner or t.owner_user_id == user.id or team_service.has_team_permission(db, t.id, user, "team.roles.manage")
+            for t in echte_teams
+        )
+        can_servers = any(
+            user.is_owner or t.owner_user_id == user.id or team_service.has_team_permission(db, t.id, user, "team.servers.manage")
+            for t in echte_teams
+        )
+        can_invite = any(
+            user.is_owner or t.owner_user_id == user.id or team_service.has_team_permission(db, t.id, user, "team.members.invite")
+            for t in echte_teams
+        )
+        can_kick = any(
+            user.is_owner or t.owner_user_id == user.id or team_service.has_team_permission(db, t.id, user, "team.members.kick")
+            for t in echte_teams
+        )
+        if not can_roles:
+            verfuegbar -= {"propose_team_role_set", "propose_team_role_delete", "propose_team_member_roles"}
+        if not can_servers:
+            verfuegbar -= {"propose_team_server_grants"}
+        if not can_invite:
+            verfuegbar -= {"propose_team_member_invite"}
+        if not can_kick:
+            verfuegbar -= {"propose_team_member_remove"}
+
     return frozenset(verfuegbar)
 
 
@@ -1406,11 +532,143 @@ async def _resolve_curseforge_game_and_class_for_ai(
     return (int(resolved_gid) if resolved_gid else None, resolved_cls)
 
 
+def _execute_search_chat_attachments(
+    db: Session, *, user: User, arguments: dict, docs_document_uid: str | None = None
+) -> dict:
+    from datetime import datetime, timezone, timedelta
+    from models import AiAttachment
+    from services.ai_attachment_service import _aad
+    from services.dis_client import DisClient
+
+    query_text = str(arguments.get("query", "")).strip().lower() if arguments.get("query") else None
+    ref_zeit_str = arguments.get("referenz_zeit")
+    try:
+        toleranz_std = float(arguments.get("toleranz_stunden", 2.0))
+    except (ValueError, TypeError):
+        toleranz_std = 2.0
+    try:
+        limit = max(1, min(int(arguments.get("limit", 5)), 20))
+    except (ValueError, TypeError):
+        limit = 5
+
+    q = db.query(AiAttachment).filter(AiAttachment.status == "ready")
+
+    if docs_document_uid:
+        from services.ai_docs_chat_scope import resolve as docs_scope
+        conversation, _, _ = docs_scope(db, user, docs_document_uid)
+        q = q.filter(AiAttachment.conversation_id == conversation.id)
+    else:
+        q = q.filter(AiAttachment.user_id == user.id)
+
+    if ref_zeit_str:
+        try:
+            clean_str = str(ref_zeit_str).replace("Z", "+00:00")
+            ref_dt = datetime.fromisoformat(clean_str)
+            if ref_dt.tzinfo is None:
+                ref_dt = ref_dt.replace(tzinfo=timezone.utc)
+            start_zeit = ref_dt - timedelta(hours=toleranz_std)
+            end_zeit = ref_dt + timedelta(hours=toleranz_std)
+            q = q.filter(AiAttachment.created_at >= start_zeit, AiAttachment.created_at <= end_zeit)
+        except Exception:
+            pass
+
+    rows = q.order_by(AiAttachment.created_at.desc()).limit(limit * 3 if query_text else limit).all()
+
+    treffer = []
+    for r in rows:
+        name = r.original_name or ""
+        text_preview = None
+        text_content = ""
+        if r.extracted_text_encrypted:
+            try:
+                text_content = DisClient.decrypt(r.extracted_text_encrypted, aad=_aad(r.id, "text")) or ""
+                text_preview = text_content[:200]
+            except Exception:
+                text_preview = None
+
+        if query_text:
+            if query_text not in name.lower() and query_text not in text_content.lower():
+                continue
+
+        treffer.append({
+            "attachment_id": r.id,
+            "filename": name,
+            "media_type": r.media_type,
+            "size_bytes": r.size_bytes,
+            "created_at": r.created_at.isoformat(),
+            "preview": text_preview,
+        })
+        if len(treffer) >= limit:
+            break
+
+    return {
+        "attachments": treffer,
+        "count": len(treffer),
+        "hint": (
+            "Wenn genau eine passende Datei gefunden wurde, nutze direkt 'read_chat_attachment', um den vollen Inhalt zu lesen. "
+            "Wenn mehrere Dateien zutreffen, frage den Nutzer höflich, welche Datei gemeint ist."
+        ) if len(treffer) > 1 else None,
+    }
+
+
+def _execute_read_chat_attachment(
+    db: Session, *, user: User, arguments: dict, docs_document_uid: str | None = None
+) -> dict:
+    from uuid import UUID
+    from models import AiAttachment
+    from services.ai_attachment_service import _aad
+    from services.dis_client import DisClient
+
+    raw_id = arguments.get("attachment_id")
+    if not raw_id:
+        raise AiActionValidationError("attachment_id ist erforderlich")
+    try:
+        canonical_id = str(UUID(str(raw_id).strip()))
+    except (ValueError, TypeError):
+        raise AiActionValidationError("Ungültige attachment_id")
+
+    row = db.query(AiAttachment).filter(
+        AiAttachment.id == canonical_id,
+        AiAttachment.status == "ready",
+    ).first()
+
+    if row is None:
+        raise AiActionValidationError("Dateianhang nicht gefunden")
+
+    if docs_document_uid:
+        from services.ai_docs_chat_scope import resolve as docs_scope
+        conversation, _, _ = docs_scope(db, user, docs_document_uid)
+        if row.conversation_id != conversation.id:
+            raise AiActionValidationError("Keine Berechtigung für diesen Anhang")
+    elif row.user_id != user.id:
+        raise AiActionValidationError("Keine Berechtigung für diesen Anhang")
+
+    text_inhalt = None
+    if row.extracted_text_encrypted:
+        try:
+            text_inhalt = DisClient.decrypt(row.extracted_text_encrypted, aad=_aad(row.id, "text"))
+        except Exception as exc:
+            logger.warning("Konnte Anhang-Text für %s nicht entschlüsseln: %s", row.id, exc)
+
+    return {
+        "attachment_id": row.id,
+        "filename": row.original_name,
+        "media_type": row.media_type,
+        "size_bytes": row.size_bytes,
+        "created_at": row.created_at.isoformat(),
+        "content_text": text_inhalt,
+    }
+
+
 def _execute_global_read_tool(
     db: Session, *, user: User, tool_name: str, arguments: dict,
     herkunft: str = "panel", familie: str | None = None,
     prefetch_session_id: str | None = None,
     fast_region: bool = False,
+    docs_document_uid: str | None = None,
+    docs_team_id: int | None = None,
+    kontext: Any = None,
+    safe_search: bool = False,
 ) -> dict:
     """Werkzeuge ohne Serverbezug.
 
@@ -1423,28 +681,33 @@ def _execute_global_read_tool(
     Servererstellung. Wer keine Server anlegen darf, hat auch keinen Grund, die
     Kapazitaetsplanung des Betreibers zu sehen.
     """
-    if tool_name == "search_docs":
-        return _execute_search_docs(arguments)
+    # Dokumentwerkzeuge werden im Dokumentlauf vor diesem Zweig verteilt.
+    # Der Zweig hier haelt sie fuer direkte Aufrufer namentlich erreichbar und
+    # beantwortet einen Aufruf ohne Dokumentkontext mit einer klaren Meldung.
 
-    if tool_name == "read_docs":
-        return _execute_read_docs(arguments)
-
-    if tool_name == "execute_server_action":
-        from services.ai_voice.voice_dispatcher import dispatch_voice_action
-        wert, fehler, _anzeige, _vorschlaege = dispatch_voice_action(
-            user.id,
-            arguments,
-            conversation_id=None,
-            herkunft=herkunft,
-            familie=familie,
-            # Hier kommt ein Chatlauf an, und der hat für diesen Aufruf schon
-            # gefragt oder autonom freigegeben (`ai_stream.engine`).
-            schon_freigegeben=True,
-            stimme=False,
+    # Umgestellte Domaenen entscheiden selbst: die Spec traegt den Handler und
+    # prueft ihr Recht dort, wo ihr Fach liegt. Der Rest der Kette bleibt fuer
+    # die noch nicht umgestellten Werkzeuge.
+    gebunden = ALLE.get(tool_name)
+    if gebunden is not None and gebunden.global_handler is not None:
+        return gebunden.global_handler(
+            db,
+            user=user,
+            arguments=arguments,
+            lauf={
+                "herkunft": herkunft,
+                "familie": familie,
+                "prefetch_session_id": prefetch_session_id,
+                "fast_region": fast_region,
+                "docs_document_uid": docs_document_uid,
+                "docs_team_id": docs_team_id,
+                "kontext": kontext,
+                "safe_search": safe_search,
+            },
         )
-        if fehler and isinstance(wert, dict) and "error" not in wert:
-            wert["error"] = fehler
-        return wert if isinstance(wert, dict) else {"result": wert}
+
+
+
 
     if tool_name == "worker_start":
         from services import ai_worker_service
@@ -1461,7 +724,9 @@ def _execute_global_read_tool(
         # zuerst nach Arbeit fragt (`desktop_job_service.naechster`).
         return ai_worker_service.worker_start(
             db, user=user, arguments=arguments, herkunft=herkunft,
-            familie=familie,
+            familie=familie, docs_document_uid=docs_document_uid,
+            docs_team_id=docs_team_id,
+            conversation_id=getattr(kontext, "conversation_id", None),
         )
 
     if tool_name == "worker_cancel":
@@ -1506,67 +771,30 @@ def _execute_global_read_tool(
             "Smart-System-App — in diesem Lauf stehen sie nicht zur Verfügung"
         )
 
-    if tool_name == "list_tasks":
-        from services import ai_task_service
 
-        _require_no_arguments(tool_name, arguments)
-        # Kein zusaetzliches Recht: die Liste zeigt ausschliesslich, was diesem
-        # Benutzer gehoert. Wer keine Aufgaben anlegen darf, hat auch keine —
-        # dann ist die Liste leer, und das ist die richtige Auskunft.
-        return {"tasks": ai_task_service.auflisten(db, user=user)}
 
-    if tool_name == "send_test_email":
-        _require_no_arguments(tool_name, arguments)
-        return _execute_send_test_email(db, user=user)
 
-    if tool_name == "read_hoster_setup":
-        from services import ai_hoster_tools
-
-        _require_no_arguments(tool_name, arguments)
-        return ai_hoster_tools.setup_uebersicht(db, user=user)
-
-    if tool_name == "read_hoster_integration_guide":
-        from services import ai_hoster_tools
-
-        if set(arguments) != {"integration_id"}:
-            raise AiActionValidationError("Hoster-Werkzeug hat ungueltige Argumente")
-        roh = arguments.get("integration_id")
-        if roh is None:
-            raise AiActionValidationError(
-                "integration_id fehlt — hol sie aus read_hoster_setup"
-            )
-        kennung = _positive_int(roh, name="integration_id", default=0, minimum=1)
-        return ai_hoster_tools.integration_guide(db, user=user, integration_id=kennung)
 
     if tool_name == "web_search":
         return _execute_web_search(
-            db, user=user, arguments=arguments, prefetch_session_id=prefetch_session_id
+            db,
+            user=user,
+            arguments=arguments,
+            prefetch_session_id=prefetch_session_id,
+            safe_search=safe_search,
         )
 
     if tool_name == "read_web_page":
         return _execute_read_web_page(db, user=user, arguments=arguments)
 
-    if tool_name == "analyze_region":
-        if fast_region:
-            return execute_realtime_region_initial(db, user=user, arguments=arguments)
-        return _execute_analyze_region(
-            db, user=user, arguments=arguments, prefetch_session_id=prefetch_session_id,
-        )
 
-    if tool_name == "control_region_camera":
-        return _execute_control_region_camera(db, user=user, arguments=arguments)
 
-    if tool_name == "read_skill":
-        return _execute_read_skill(db, user=user, arguments=arguments)
 
     if tool_name == "learn_skill":
         return _execute_learn_skill(db, user=user, arguments=arguments)
 
-    if tool_name == "search_memory":
-        return _execute_search_memory(db, user=user, arguments=arguments)
 
-    if tool_name == "forget_skill":
-        return _execute_forget_skill(db, user=user, arguments=arguments)
+
 
     # **Die drei Postfach- und Kalenderwerkzeuge pruefen ihr Recht hier.** Bis
     # hierher taten sie es nirgends: `ai.mailbox.use` und `ai.calendar.use`
@@ -1582,482 +810,24 @@ def _execute_global_read_tool(
     # den Namen des Modells ohne Abgleich mit der Angebotsmenge an
     # `voice_werkzeug_ausfuehren` weiter. In allen drei Faellen las die KI das
     # Postfach eines Benutzers, dem der Betreiber genau das nicht erlaubt hatte.
-    if tool_name in {"email_search", "email_read"}:
-        if not permission_service.has_global_permission(db, user, "ai.mailbox.use"):
-            raise AiActionValidationError("Postfach-Einsicht ist nicht erlaubt")
 
-    if tool_name == "email_search":
-        from services.mailbox_service import MailboxService
 
-        query = str(arguments.get("query", "")) if arguments.get("query") else None
-        sender = str(arguments.get("sender", "")) if arguments.get("sender") else None
-        # Gedeckelt und getippt statt `int(...)`. Ein `int("alle")` warf einen
-        # `ValueError` — der faellt aus dem Zweig, den `_werkzeug_ausfuehren`
-        # fuer Formfehler abfaengt (`AiActionValidationError`, `HTTPException`),
-        # und riss damit den ganzen Lauf ab statt einer Runde. Und ein
-        # `limit: 1000000` war eine Postfachabfrage ohne Obergrenze.
-        limit = _positive_int(
-            arguments.get("limit"), name="limit", default=10, minimum=1, maximum=100
-        )
-        mailbox_id = _positive_int(
-            arguments.get("mailbox_id"), name="mailbox_id", default=0, minimum=1
-        ) or None
-        messages = MailboxService.search_messages(
-            db, user=user, mailbox_id=mailbox_id, query=query, sender=sender, limit=limit
-        )
-        return {"messages": messages, "count": len(messages)}
 
-    if tool_name == "email_read":
-        from services.mailbox_service import MailboxService
 
-        if "message_id" not in arguments:
-            raise AiActionValidationError("message_id ist erforderlich")
-        message_id = str(arguments["message_id"]).strip()
-        mailbox_id = _positive_int(
-            arguments.get("mailbox_id"), name="mailbox_id", default=0, minimum=1
-        ) or None
-        msg = MailboxService.read_message(
-            db, user=user, message_id=message_id, mailbox_id=mailbox_id
-        )
-        if not msg:
-            return {"error": "Nachricht nicht gefunden oder Postfach nicht erreichbar"}
-        return msg
 
-    if tool_name == "calendar_read":
-        if not permission_service.has_global_permission(db, user, "ai.calendar.use"):
-            raise AiActionValidationError("Kalender-Einsicht ist nicht erlaubt")
-        from services.calendar_service import CalendarService
 
-        start_date = str(arguments.get("start_date", "")) if arguments.get("start_date") else None
-        end_date = str(arguments.get("end_date", "")) if arguments.get("end_date") else None
-        calendar_id = _positive_int(
-            arguments.get("calendar_id"), name="calendar_id", default=0, minimum=1
-        ) or None
-        # Ausgebreitete Vorkommen, nicht Serienkoepfe: auf "was steht naechste
-        # Woche an" ist ein Geburtstag von 1995 die richtige Antwort, sein
-        # Ursprungsdatum nicht. Serien, deren Regel der Server nicht lesen kann
-        # (E2EE), erscheinen als einzelner Termin — dort steht ohnehin schon
-        # der Umschlag im Titel.
-        from datetime import date as _datum, timedelta as _zeitspanne
 
-        from services.calendar_service import _parse_datetime as _kalender_zeit
 
-        # Ohne Zeitraum braucht es trotzdem einen: eine Serie ohne Ende liefe
-        # sonst bis an die Schrittgrenze, und das Ergebnis ginge Runde fuer
-        # Runde als Kontext mit. Ein Jahr voraus und ein Monat zurueck ist das,
-        # was "was steht an" gewoehnlich meint.
-        jetzt = datetime.now(timezone.utc)
-        von = _kalender_zeit(start_date, user=user) if start_date else jetzt - _zeitspanne(days=30)
-        if end_date and _NUR_DATUM.fullmatch(end_date.strip()):
-            # Ein reines Datum als Ende meint den **ganzen** Tag. Bis zum
-            # 05.10.2026 galt Mitternacht zu Beginn dieses Tages: Singra fragte
-            # „bis 2026-10-26“ und bekam den Zahnarzttermin am 26.10. um 10 Uhr
-            # nicht mit. Das Fensterende ist deshalb Mitternacht des Folgetags,
-            # in der Benutzerzone gerechnet und nicht als UTC + 24 h — über eine
-            # Zeitumstellung ist ein Tag 23 oder 25 Stunden lang.
-            folgetag = _datum.fromisoformat(end_date.strip()) + _zeitspanne(days=1)
-            bis = _kalender_zeit(folgetag.isoformat(), user=user)
-        else:
-            bis = _kalender_zeit(end_date, user=user) if end_date else jetzt + _zeitspanne(days=365)
 
-        events = CalendarService.vorkommen_im_fenster(
-            db, user=user, calendar_id=calendar_id, von=von, bis=bis
-        )
-        gekuerzt = len(events) > MAX_KALENDER_VORKOMMEN
-        if gekuerzt:
-            events = events[:MAX_KALENDER_VORKOMMEN]
-        ergebnis: dict[str, Any] = {"events": events, "count": len(events)}
-        if gekuerzt:
-            ergebnis["gekuerzt"] = True
-            ergebnis["hinweis"] = (
-                f"Nur die ersten {MAX_KALENDER_VORKOMMEN} Vorkommen. "
-                "Fuer mehr einen engeren Zeitraum angeben."
-            )
-        return ergebnis
 
-    if tool_name == "notes_read":
-        if not permission_service.has_global_permission(db, user, "ai.notes.use"):
-            raise AiActionValidationError("Notiz-Einsicht ist nicht erlaubt")
-        from services.notes_service import NotesService
 
-        query = str(arguments.get("query", "")) if arguments.get("query") else None
-        category = str(arguments.get("category", "")) if arguments.get("category") else None
-        team_id = int(arguments["team_id"]) if arguments.get("team_id") is not None else None
-        is_pinned = bool(arguments["is_pinned"]) if arguments.get("is_pinned") is not None else None
-        notes = NotesService.get_notes(
-            db, user=user, search=query, category=category, team_id=team_id, is_pinned=is_pinned
-        )
-        return {"notes": notes, "count": len(notes)}
 
-    if tool_name in ("list_users", "read_user_permissions", "list_roles"):
-        return execute_user_read_tool(
-            db, user=user, tool_name=tool_name, arguments=arguments
-        )
 
-    if tool_name == "popups_read":
-        # Dasselbe Recht wie das Schreibwerkzeug und nicht `panel.settings.read`:
-        # wer der KI keine Ankuendigungen erlaubt, soll ihr auch die bestehenden
-        # nicht vorlegen. Der Text eines Pop-ups ist ohnehin fuer alle Benutzer
-        # des Panels sichtbar; geprueft wird hier der KI-Zugang, nicht das
-        # Geheimnis.
-        if not permission_service.has_global_permission(db, user, "ai.popups.manage"):
-            raise AiActionValidationError("Pop-up-Einsicht ist nicht erlaubt")
-        if set(arguments) - {"only_active"}:
-            raise AiActionValidationError("Pop-up-Tool hat ungueltige Argumente")
-        from models import PanelPopup
 
-        abfrage = db.query(PanelPopup).order_by(PanelPopup.id.desc())
-        # Nachsichtig gelesen: das Schema sagt `boolean`, aber ein Modell
-        # schickt auch mal den String "false" — und der ist als Wahrheitswert
-        # wahr. Das Ergebnis waere eine Liste, in der ausgerechnet das
-        # abgeschaltete Pop-up fehlt, das jemand wieder anschalten wollte.
-        if str(arguments.get("only_active", "")).strip().lower() in ("true", "1"):
-            abfrage = abfrage.filter(PanelPopup.is_active.is_(True))
-        popups = abfrage.limit(MAX_LISTED_POPUPS).all()
-        eintraege = []
-        for popup in popups:
-            # Titel und Inhalt sind vom Benutzer frei gesetzt und werden wie
-            # jeder andere freie Text redigiert.
-            inhalt = redact_sensitive_text(str(popup.content_markdown or ""))
-            gekuerzt = len(inhalt) > MAX_POPUP_INHALT_CHARS
-            eintraege.append({
-                "popup_id": popup.id,
-                "title": redact_sensitive_text(str(popup.title or "")),
-                "content_markdown": inhalt[:MAX_POPUP_INHALT_CHARS],
-                # Die Marke ist keine Kosmetik: `propose_popup_set` ersetzt den
-                # Inhalt vollstaendig. Wer einen gekuerzten Text zurueckschreibt,
-                # loescht den Rest des Pop-ups, ohne es zu merken.
-                "content_truncated": gekuerzt,
-                "is_active": bool(popup.is_active),
-                "start_at": popup.start_at.isoformat() if popup.start_at else None,
-                "end_at": popup.end_at.isoformat() if popup.end_at else None,
-                "button_text": redact_sensitive_text(str(popup.button_text))
-                if popup.button_text
-                else None,
-                "button_url": popup.button_url or None,
-            })
-        return {"popups": eintraege, "count": len(eintraege)}
 
-    if tool_name == "read_blueprint":
-        # Ein Blueprint ist eine Vorlage, kein Betriebsgeheimnis: wer Server
-        # anlegen **oder** Blueprints pflegen darf, darf ihn lesen. Ohne den
-        # zweiten Fall koennte jemand mit `blueprints.manage` seine eigene
-        # Vorlage nicht ansehen.
-        if not (
-            permission_service.has_global_permission(db, user, "servers.create")
-            or permission_service.has_global_permission(db, user, "blueprints.manage")
-        ):
-            raise AiActionValidationError("Blueprint-Einsicht ist nicht erlaubt")
-        if set(arguments) != {"blueprint_id"}:
-            raise AiActionValidationError("Blueprint-Tool hat ungueltige Argumente")
-        from services import blueprint_service
 
-        try:
-            return blueprint_service.blueprint_view(str(arguments["blueprint_id"]))
-        except HTTPException as exc:
-            raise AiActionValidationError(str(exc.detail)) from exc
 
-    if tool_name == "list_my_servers":
-        _require_no_arguments(tool_name, arguments)
-        servers = _visible_servers(db, user)
-        return {
-            "servers": [
-                {
-                    "server_id": server.id,
-                    # Der Name ist frei vom Benutzer gesetzt und wird redigiert.
-                    "name": redact_sensitive_text(str(server.name or ""))[:128],
-                    "game_type": server.game_type,
-                    "status": server.status,
-                }
-                for server in servers
-            ],
-            "count": len(servers),
-            "truncated": len(servers) >= MAX_LISTED_SERVERS,
-        }
 
-    if tool_name == "read_node_health":
-        _require_no_arguments(tool_name, arguments)
-        # Bewusst `nodes.read` statt `servers.create`: den Zustand der Hosts zu
-        # sehen ist eine Aufgabe des Betriebs, nicht der Serverplanung. Ein
-        # Support-Mitarbeiter soll nachsehen koennen, ohne Server anlegen zu
-        # duerfen.
-        if not permission_service.has_global_permission(db, user, "nodes.read"):
-            raise AiActionValidationError("Node-Einsicht ist nicht erlaubt")
-        return _node_health(db)
-
-    if tool_name == "list_blueprints":
-        _require_no_arguments(tool_name, arguments)
-        if not permission_service.has_global_permission(db, user, "servers.create"):
-            raise AiActionValidationError("Serverplanung ist nicht erlaubt")
-        from games import list_game_info
-
-        entries = []
-        for info in list_game_info()[:MAX_LISTED_BLUEPRINTS]:
-            entries.append({
-                "game_type": info.get("id"),
-                "name": info.get("name"),
-                "platform": info.get("platform"),
-                "mod_support": bool(info.get("mod_support")),
-                "ports": [port.get("name") for port in (info.get("ports") or [])],
-            })
-        return {"blueprints": entries, "count": len(entries)}
-
-    if tool_name == "read_node_capacity":
-        _require_no_arguments(tool_name, arguments)
-        if not permission_service.has_global_permission(db, user, "servers.create"):
-            raise AiActionValidationError("Serverplanung ist nicht erlaubt")
-        from models import Node
-        from services.node_capacity import (
-            allocatable_ram_mb, sum_allocated_ram_mb, sum_running_ram_mb, normalize_ram_mb,
-        )
-
-        nodes = db.query(Node).order_by(Node.id).limit(MAX_LISTED_NODES).all()
-        entries = []
-        for node in nodes:
-            allocated = sum_allocated_ram_mb(db, node.id)
-            total_mb = normalize_ram_mb(node.ram_total)
-            used_mb = normalize_ram_mb(node.ram_used)
-            running_mb = sum_running_ram_mb(db, node.id)
-            real_free_mb = max(0, total_mb - (used_mb if used_mb is not None else running_mb)) if total_mb is not None else None
-
-            # Netzwerk-Interfaces & IPs der Node für Vergabe und DNS
-            host_ifaces = []
-            default_bind = None
-            if node.is_local:
-                try:
-                    from services import network_interfaces_service
-                    host_ifaces = [h.to_dict() for h in network_interfaces_service.list_host_interfaces()]
-                    default_bind = network_interfaces_service.default_bind_ip()
-                except Exception:
-                    pass
-            else:
-                try:
-                    from services.node_client import NodeClient
-                    data = NodeClient.from_node(node, timeout=2.0).interfaces()
-                    host_ifaces = data.get("interfaces", []) if isinstance(data, dict) else []
-                    default_bind = data.get("default_bind_ip") if isinstance(data, dict) else None
-                except Exception:
-                    pass
-
-            public_ip = next(
-                (iface["ip"] for iface in host_ifaces if isinstance(iface, dict) and not iface.get("is_private") and not iface.get("is_loopback") and not iface.get("is_link_local")),
-                default_bind or node.host
-            )
-
-            entries.append({
-                "node_id": node.id,
-                "name": node.name,
-                "host": node.host,
-                "status": node.status,
-                "is_local": bool(node.is_local),
-                "public_ip": public_ip,
-                "default_bind_ip": default_bind or public_ip,
-                "interfaces": host_ifaces,
-                "cpu_total": node.cpu_total,
-                "cpu_percent": node.cpu_percent,
-                # Gebucht ueber **alle** Server, auch gestoppte. Das ist die
-                # Ueberbuchungsgrenze, nicht der Verbrauch.
-                "ram_allocated_mb": allocated,
-                # Gebucht von den Servern, die gerade wirklich laufen. Die
-                # Unterscheidung ist der Kern einer wiederkehrenden Fehlauskunft:
-                # vier gestoppte Server zu je 8 GB buchen 32 GB und belegen null.
-                "ram_allocated_running_mb": running_mb,
-                "ram_allocatable_mb": allocatable_ram_mb(node, allocated),
-                # Was die Node selbst meldet — echte Messung und physischer Freiraum.
-                "ram_total_mb": total_mb,
-                "ram_used_mb": used_mb,
-                "ram_real_free_mb": real_free_mb,
-                "overcommit_allowed": True,
-            })
-        return {"nodes": entries}
-
-    if tool_name == "advise_node_placement":
-        if not permission_service.has_global_permission(db, user, "servers.create"):
-            raise AiActionValidationError("Serverplanung ist nicht erlaubt")
-        from services.node_advisor_service import advise_node
-
-        ram = int(arguments.get("ram_need_mb", 2048))
-        disk = int(arguments.get("disk_need_gb", 5))
-        return {"advice": advise_node(db, ram, disk), "requested": {"ram_need_mb": ram, "disk_need_gb": disk}}
-
-    if tool_name == "search_curseforge_modpacks":
-        from services.curseforge_api_key_service import resolve_key as _cf_resolve
-
-        if not _cf_resolve():
-            return {"error": "curseforge_api_key_missing", "hint": "CurseForge API-Key in Einstellungen hinterlegen"}
-        query = str(arguments.get("query", "") or "")[:128]
-        raw_game = arguments.get("game_id") or arguments.get("game")
-        server_id = arguments.get("server_id")
-        page = max(1, min(50, int(arguments.get("page", 1) or 1)))
-
-        try:
-            import concurrent.futures
-
-            def _sync_search():
-                import asyncio as _aio
-
-                async def _do():
-                    from services.curseforge_service import get_curseforge_service
-
-                    s = await get_curseforge_service()
-                    gid, _ = await _resolve_curseforge_game_and_class_for_ai(
-                        db, s, query, raw_game=raw_game, server_id=server_id
-                    )
-                    if not gid:
-                        return {
-                            "error": "game_required",
-                            "hint": "Bitte gib ein Spiel (game oder game_id) oder eine server_id an, da CurseForge spielspezifisch sucht.",
-                            "query": query,
-                        }
-
-                    return await s.search_modpacks(game_id=gid, query=query, page=page, per_page=12)
-
-                try:
-                    return _aio.run(_do())
-                except RuntimeError:
-                    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as ex:
-                        fut = ex.submit(lambda: _aio.run(_do()))
-                        return fut.result(timeout=20)
-
-            mods = _sync_search()
-            if isinstance(mods, dict) and "error" in mods:
-                return mods
-            return {
-                "mods": [
-                    {
-                        "id": m.publishedfileid,
-                        "name": m.title,
-                        "downloads": m.subscriptions,
-                        "author": m.creator,
-                        "has_server_pack": m.has_server_pack,
-                        "server_pack_file_id": m.server_pack_file_id,
-                    }
-                    for m in mods
-                ],
-                "query": query,
-            }
-        except Exception as exc:
-            logger.warning("CurseForge modpack search failed for query=%s error=%s", query, exc)
-            return {"error": "curseforge_search_failed", "detail": f"CurseForge-Suche fehlgeschlagen: {exc}", "query": query}
-
-    if tool_name == "search_curseforge_mods":
-        from services.curseforge_api_key_service import resolve_key as _cf_resolve
-
-        if not _cf_resolve():
-            return {"error": "curseforge_api_key_missing", "hint": "CurseForge API-Key in Einstellungen hinterlegen"}
-        query = str(arguments.get("query", "") or "")[:128]
-        raw_game = arguments.get("game_id") or arguments.get("game")
-        server_id = arguments.get("server_id")
-        class_id = arguments.get("class_id")
-        page = max(1, min(50, int(arguments.get("page", 1) or 1)))
-
-        try:
-            import concurrent.futures
-
-            def _sync_search():
-                import asyncio as _aio
-
-                async def _do():
-                    from services.curseforge_service import get_curseforge_service
-
-                    s = await get_curseforge_service()
-                    gid, resolved_cls = await _resolve_curseforge_game_and_class_for_ai(
-                        db, s, query, raw_game=raw_game, server_id=server_id, class_id=class_id
-                    )
-                    if not gid:
-                        return {
-                            "error": "game_required",
-                            "hint": "Bitte gib ein Spiel (game oder game_id) oder eine server_id an, da CurseForge spielspezifisch sucht.",
-                            "query": query,
-                        }
-
-                    return await s.search_mods(
-                        game_id=gid,
-                        query=query,
-                        class_id=resolved_cls,
-                        page=page,
-                        per_page=15,
-                    )
-
-                try:
-                    return _aio.run(_do())
-                except RuntimeError:
-                    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as ex:
-                        fut = ex.submit(lambda: _aio.run(_do()))
-                        return fut.result(timeout=20)
-
-            mods = _sync_search()
-            if isinstance(mods, dict) and "error" in mods:
-                return mods
-            return {
-                "mods": [
-                    {
-                        "id": m.publishedfileid,
-                        "name": m.title,
-                        "downloads": m.subscriptions,
-                        "author": m.creator,
-                        "summary": (m.description or "")[:180],
-                        "updated": m.updated.strftime("%Y-%m-%d") if m.updated else None,
-                        "tags": m.tags[:5] if m.tags else [],
-                    }
-                    for m in mods
-                ],
-                "query": query,
-            }
-        except Exception as exc:
-            logger.warning("CurseForge mods search failed for query=%s error=%s", query, exc)
-            return {"error": "curseforge_search_failed", "detail": f"CurseForge-Suche fehlgeschlagen: {exc}", "query": query}
-
-    if tool_name == "cloudflare_list_zones":
-        if not permission_service.has_global_permission(db, user, "cloudflare.manage"):
-            raise AiActionValidationError("Cloudflare-Einsicht ist nicht erlaubt")
-        from services.cloudflare_service import is_configured as _cf_cfg
-
-        if not _cf_cfg():
-            return {"error": "cloudflare_not_configured", "hint": "Cloudflare API-Token in Einstellungen hinterlegen und aktivieren"}
-        try:
-            import concurrent.futures, asyncio as _aio
-
-            def _do_zones():
-                from services.cloudflare_service import list_zones
-
-                async def _inner():
-                    return await list_zones()
-
-                try:
-                    return _aio.run(_inner())
-                except RuntimeError:
-                    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as ex:
-                        return ex.submit(lambda: _aio.run(_inner())).result(timeout=15)
-
-            zones = _do_zones()
-            return {"zones": [{"id": z.get("id"), "name": z.get("name"), "status": z.get("status")} for z in zones]}
-        except Exception:
-            return {"error": "cloudflare_list_failed"}
-
-    if tool_name == "cloudflare_list_dns_records":
-        if not permission_service.has_global_permission(db, user, "cloudflare.manage"):
-            raise AiActionValidationError("Cloudflare-Einsicht ist nicht erlaubt")
-        zone_id = str(arguments.get("zone_id", "") or arguments.get("domain", "") or arguments.get("zone", "") or arguments.get("name", "")).strip()
-        try:
-            import concurrent.futures, asyncio as _aio
-
-            def _do_records():
-                from services.cloudflare_service import list_dns_records
-
-                async def _inner():
-                    return await list_dns_records(zone_id if zone_id else None)
-
-                try:
-                    return _aio.run(_inner())
-                except RuntimeError:
-                    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as ex:
-                        return ex.submit(lambda: _aio.run(_inner())).result(timeout=15)
-
-            records = _do_records()
-            return {"records": [{"id": r.get("id"), "name": r.get("name"), "type": r.get("type"), "content": r.get("content")} for r in records], "zone_id": zone_id}
-        except Exception as exc:
-            return {"error": "cloudflare_list_failed", "detail": str(exc), "zone_id": zone_id}
 
     # **Der Durchfall war die gefaehrlichste Zeile der Datei.** Bis hierher war
     # die Kapazitaetsabfrage der namenlose Rumpf am Ende der Kette: wer keinen
@@ -2072,396 +842,20 @@ def _execute_server_context_tool(
     db: Session, *, user: User, server: Server, tool_name: str, arguments: dict
 ) -> dict | None:
     """Die Kontext-Tools aus Zielpunkt 3.3. Jedes prueft sein eigenes Recht."""
-    if tool_name == "read_server_ports":
-        _require_no_arguments(tool_name, arguments)
-        from models import ServerPort
+    # Umgestellte Server-Werkzeuge: der Spec traegt den Handler und prueft sein
+    # Recht im eigenen Modul. Der Rest der Kette bleibt fuer die uebrigen.
+    gebunden = ALLE.get(tool_name)
+    if gebunden is not None and gebunden.handler is not None:
+        return gebunden.handler(db, user=user, server=server, arguments=arguments)
 
-        rows = db.query(ServerPort).filter(ServerPort.server_id == server.id).order_by(
-            ServerPort.role
-        ).all()
-        return {
-            "server_id": server.id,
-            "ports": [
-                {"role": row.role, "port": row.port, "protocol": row.protocol} for row in rows
-            ],
-        }
 
-    if tool_name in {"read_server_network", "check_server_reachability"}:
-        _require_no_arguments(tool_name, arguments)
-        from services import server_network_diagnostics
 
-        if tool_name == "check_server_reachability":
-            return server_network_diagnostics.check_reachability(db, server)
-        # Host-Adressen und Firewall-Regeln sind die Netzstruktur des
-        # Betreibers, nicht die des Servers. Wer sie nicht aendern darf, muss
-        # sie auch nicht sehen — die Ports des eigenen Servers schon.
-        return server_network_diagnostics.describe_network(
-            db, server,
-            include_host_details=permission_service.has_server_permission(
-                db, user, server.id, "server.network.manage"
-            ),
-        )
 
-    if tool_name in {"read_server_mods", "read_mod_updates", "search_workshop_mods"}:
-        if not permission_service.has_server_permission(db, user, server.id, "server.mods.read"):
-            raise AiActionValidationError("Mod-Lesezugriff ist nicht erlaubt")
-        return _execute_mod_tool(db, server=server, tool_name=tool_name, arguments=arguments)
 
-    if tool_name == "read_database":
-        from services.ai_tools.database_tools import read_database
 
-        return read_database(db, user=user, server=server, arguments=arguments)
-
-    if tool_name == "read_server_backups":
-        _require_no_arguments(tool_name, arguments)
-        if not permission_service.has_server_permission(db, user, server.id, "server.backups.read"):
-            raise AiActionValidationError("Backup-Lesezugriff ist nicht erlaubt")
-        from models import Backup
-
-        rows = (
-            db.query(Backup)
-            .filter(Backup.server_id == server.id)
-            .order_by(Backup.created_at.desc())
-            .limit(MAX_LISTED_BACKUPS)
-            .all()
-        )
-        return {
-            "server_id": server.id,
-            "backups": [
-                {
-                    "id": row.id,
-                    # Der Name ist frei vom Benutzer gesetzt und wird redigiert.
-                    "name": redact_sensitive_text(str(row.name or ""))[:128],
-                    "size_mb": row.size_mb,
-                    "created_at": row.created_at.isoformat() if row.created_at else None,
-                }
-                for row in rows
-            ],
-        }
-
-    if tool_name == "read_guardian_incidents":
-        _require_no_arguments(tool_name, arguments)
-        from services.ai_guardian_settings import is_guardian_ai_enabled
-
-        if not is_guardian_ai_enabled():
-            raise AiActionValidationError("Die Guardian-KI-Integration ist deaktiviert.")
-
-        from models import Incident
-
-        rows = (
-            db.query(Incident)
-            .filter(Incident.server_id == server.id)
-            .order_by(Incident.created_at.desc())
-            .limit(MAX_LISTED_INCIDENTS)
-            .all()
-        )
-        return {
-            "server_id": server.id,
-            "incidents": [
-                {
-                    # Ohne Kennung konnte das Modell einen Vorfall nicht
-                    # benennen, auf den es sich bezieht — weder in seiner
-                    # Antwort noch in der Begruendung eines Vorschlags. Bei
-                    # mehreren offenen Vorfaellen desselben Servers war damit
-                    # nicht unterscheidbar, welchen es meint.
-                    "id": row.id,
-                    "type": row.type,
-                    "status": row.status,
-                    "title": redact_sensitive_text(str(row.title))[:128],
-                    # Guardian-Beschreibungen enthalten Ausschnitte aus Logs.
-                    "description": redact_sensitive_text(str(row.description))[:512],
-                    "occurrences": row.occurrences,
-                    "created_at": row.created_at.isoformat() if row.created_at else None,
-                    "resolved_at": row.resolved_at.isoformat() if row.resolved_at else None,
-                    # Was die Guardian-Engine selbst schon versucht hat. Ohne
-                    # das faengt die KI bei jedem Vorfall mit einem Neustart an —
-                    # dem Schritt, den der Agent nachweislich schon dreimal
-                    # gemacht hat, bevor er aufgab.
-                    "attempts": _vorfall_versuche(row.attempts),
-                }
-                for row in rows
-            ],
-        }
-
-    if tool_name == "read_ai_action_history":
-        _require_no_arguments(tool_name, arguments)
-        rows = (
-            db.query(AiActionProposal)
-            .filter(
-                AiActionProposal.server_id == server.id,
-                # Nur die eigenen: das Werkzeug haengt an `server.view`, und
-                # ein Gast auf einem geteilten Server erfuehre sonst, dass ein
-                # anderer Benutzer hier `propose_server_delete` versucht hat
-                # und woran es scheiterte. Der REST-Weg daneben
-                # (`GET /api/ai/conversation/actions`) filtert genauso.
-                AiActionProposal.user_id == user.id,
-            )
-            .order_by(AiActionProposal.created_at.desc())
-            .limit(MAX_LISTED_ACTIONS)
-            .all()
-        )
-        return {
-            "server_id": server.id,
-            "actions": [
-                {
-                    # Kein Payload und kein Diff: die Historie soll zeigen, was
-                    # passiert ist, nicht frueheren Configinhalt erneut ausgeben.
-                    "tool": row.tool_name,
-                    "status": row.status,
-                    "autonomous": bool(row.autonomous),
-                    "error_code": row.error_code,
-                    "created_at": row.created_at.isoformat() if row.created_at else None,
-                }
-                for row in rows
-            ],
-        }
     return None
 
-def _execute_mod_tool(db: Session, *, server: Server, tool_name: str, arguments: dict) -> dict:
-    from games import get_plugin
-    from models import Mod
-    from services import mod_update_service
 
-    if tool_name == "read_server_mods":
-        _require_no_arguments(tool_name, arguments)
-        rows = (
-            db.query(Mod)
-            .filter(Mod.server_id == server.id)
-            .order_by(Mod.load_order, Mod.id)
-            .limit(MAX_LISTED_MODS)
-            .all()
-        )
-        return {
-            "server_id": server.id,
-            "mods": [
-                {
-                    "workshop_id": row.workshop_id,
-                    "name": redact_sensitive_text(str(row.name or ""))[:128],
-                    "enabled": bool(row.enabled),
-                    "install_status": row.install_status,
-                    "install_error": redact_sensitive_text(str(row.install_error or ""))[:256] if row.install_error else None,
-                    "update_status": row.update_status,
-                    "update_reason": row.update_reason,
-                    "load_order": row.load_order,
-                }
-                for row in rows
-            ],
-        }
-
-    plugin = get_plugin(server.game_type)
-    if plugin is None or not getattr(plugin, "supports_mods", False):
-        return {
-            "server_id": server.id,
-            "available": False,
-            "reason": "mods_not_supported",
-        }
-
-    if tool_name == "read_mod_updates":
-        _require_no_arguments(tool_name, arguments)
-        updates = mod_update_service.refresh_update_availability(db, server, plugin)
-        return {
-            "server_id": server.id,
-            "available": True,
-            "updates": [
-                {
-                    "workshop_id": str(item.get("workshop_id") or ""),
-                    "action": str(item.get("action") or ""),
-                    "reason": str(item.get("reason") or "")[:128],
-                }
-                for item in updates[:MAX_LISTED_MODS]
-            ],
-        }
-
-    if tool_name != "search_workshop_mods":
-        raise AiActionValidationError(f"Kein Handler für Werkzeug: {tool_name}")
-    if set(arguments) - {"query", "page"} or not isinstance(arguments.get("query"), str):
-        raise AiActionValidationError("Workshop-Suche hat ungültige Argumente")
-    page = arguments.get("page", 1)
-    if not isinstance(page, int) or isinstance(page, bool) or not 1 <= page <= 50:
-        raise AiActionValidationError("Ungültige Seitenzahl")
-    mod_support = plugin.get_mod_support() or {}
-
-    # Die Anfrage geht an einen fremden Dienst (Steam oder CurseForge) und wird
-    # dort protokolliert — dieselbe Lage wie bei `web_search`, also dieselbe
-    # Schwärzung, eine Richtung früher als der Choke Point auf dem Rückweg.
-    # Der Suchbegriff ist reine Modellausgabe, und das Modell hat vorher
-    # Konfigurationsdateien und Logs gelesen: eine Zuweisung wie
-    # `ServerAdminPassword=…` kann es wörtlich übernehmen. Die Schwärzung ist
-    # wertbezogen, ein Einstellungs- oder Modname als Wort überlebt sie.
-    #
-    # Gekürzt wird auf die Länge, die das Schema verspricht. Ein Schema ist eine
-    # Bitte an das Modell und keine Schranke; was hier durchkommt, geht als
-    # URL-Parameter hinaus.
-    sichere_anfrage = redact_sensitive_text(
-        arguments["query"].strip()
-    )[:MAX_SEARCH_QUERY_CHARS]
-
-    # 1. CurseForge Provider
-    if mod_support.get("provider") == "curseforge" or mod_support.get("curseforge_game_id"):
-        cf_game_id = str(mod_support.get("curseforge_game_id") or "")
-        from routers.curseforge import _detect_game_modloader_and_version
-        auto_loader, auto_ver, auto_class = _detect_game_modloader_and_version(server, plugin, cf_game_id)
-        cf_mod_loader = auto_loader
-        cf_game_version = auto_ver
-        cf_class_id = mod_support.get("curseforge_class_id") or auto_class
-        if "modpack" in sichere_anfrage.lower():
-            cf_class_id = "modpacks"
-
-        try:
-            import asyncio
-            from services.curseforge_service import get_curseforge_service, CurseForgeApiUnavailable
-
-            async def _do_cf_search():
-                svc = await get_curseforge_service()
-                return await svc.search_mods(
-                    game_id=cf_game_id,
-                    class_id=cf_class_id,
-                    query=sichere_anfrage,
-                    page=page,
-                    per_page=20,
-                    mod_loader_type=cf_mod_loader,
-                    game_version=cf_game_version,
-                )
-
-            # Ohne Weiche auf eine laufende Ereignisschleife: die Lesewerkzeuge
-            # laufen ausschließlich über `_werkzeug_ausfuehren` und damit "in
-            # eigener Sitzung und eigenem Thread", wo es nie eine gibt. Hier
-            # stand ein `ThreadPoolExecutor`, der `asyncio.run` in einem zweiten
-            # Thread startete — toter Verteidigungscode, der obendrein den
-            # Eindruck machte, der Handler sei auf der Schleife aufrufbar. Wäre
-            # er das, blockierte er sie für die volle Dauer des HTTP-Aufrufs;
-            # nebenläufig wird davon nichts, der Executor verdeckt nur den
-            # Konstruktionsfehler. `asyncio.run` sagt in dem Fall selbst
-            # deutlich, was los ist.
-            cf_mods = asyncio.run(_do_cf_search())
-
-            results = [
-                {
-                    "workshop_id": m.publishedfileid,
-                    "title": m.title,
-                    "description": redact_sensitive_text(str(m.description or ""))[:256] if m.description else None,
-                    "preview_url": m.preview_url,
-                    "creator": m.creator,
-                    "subscriptions": m.subscriptions,
-                    "updated": m.updated.isoformat() if m.updated else None,
-                    "direct_url": m.direct_url,
-                    "provider": "curseforge",
-                }
-                for m in cf_mods
-            ]
-            return {"server_id": server.id, "available": True, "provider": "curseforge", "results": results}
-        except CurseForgeApiUnavailable as exc:
-            return {"server_id": server.id, "available": False, "reason": exc.code}
-        except Exception as exc:
-            # Ein stabiler Code wie in jedem anderen Zweig dieses Handlers.
-            # Vorher stand hier `str(exc)`: beliebiger Text aus einer beliebigen
-            # Bibliothek, der als Grund an das Modell ging und dort mit
-            # `curseforge_game_id_missing` in einer Reihe stand. Die Einzelheit
-            # gehört ins Log — und dort nur der Ausnahmetyp, wie es
-            # `curseforge_service` schon hält: eine Fehlermeldung kann den
-            # API-Schlüssel tragen.
-            logger.warning(
-                "CurseForge-Suche im Werkzeug fehlgeschlagen: %s", type(exc).__name__
-            )
-            return {"server_id": server.id, "available": False, "reason": "curseforge_fehler"}
-
-    # 2. Steam Workshop Provider
-    appid = mod_support.get("workshop_id")
-    if not appid:
-        return {"server_id": server.id, "available": False, "reason": "workshop_id_missing"}
-    try:
-        results = mod_update_service.search_workshop(
-            appid=str(appid),
-            query=sichere_anfrage,
-            page=page,
-            required_tags=mod_support.get("required_tags") or None,
-        )
-    except mod_update_service.ModSearchUnavailable as exc:
-        # Ehrlich melden statt eine leere Trefferliste liefern: "nichts
-        # gefunden" waere hier eine falsche Aussage ueber den Workshop.
-        return {"server_id": server.id, "available": False, "reason": exc.code}
-    return {"server_id": server.id, "available": True, "results": results}
-
-def _execute_file_search(
-    db: Session, *, user: User, server: Server, arguments: dict
-) -> dict:
-    """Sucht einen Text in einer Datei oder unterhalb eines Verzeichnisses.
-
-    Der Anlass ist eine Datei von einem Megabyte: `read_config` zeigt ein
-    Fenster von vierhundert Zeilen, die Datei hat dreizehntausend. Ohne Suche
-    muesste das Modell dreissigmal blaettern, um eine Einstellung zu finden —
-    also blaettert es nicht, sondern raet oder gibt auf. Genau das war der
-    Betriebsfall: die KI fand die Datei, sah den Anfang und erklaerte dem
-    Benutzer, er muesse es von Hand tun.
-
-    Gesucht wird mit `search_file_contents`, derselben Funktion, die auch der
-    Dateimanager benutzt. Was hier dazukommt, ist genau das, was die KI von
-    einem Menschen unterscheidet: die Rechtepruefung davor und die Redaktion
-    danach. Enger sind auch die Deckel — bei einem entfernten Server ist jede
-    gelesene Datei ein eigener Abruf, und jede Trefferzeile ist Text aus einer
-    Quelle, der man nicht traut, im Kontext des Modells. Das erste kostet Zeit,
-    das zweite Geld.
-    """
-    if set(arguments) - {"path", "query", "context"} or "query" not in arguments:
-        raise AiActionValidationError("Datei-Suche hat ungueltige Argumente")
-    if not permission_service.has_server_permission(
-        db, user, server.id, "server.files.read"
-    ):
-        raise AiActionValidationError("Datei-Lesezugriff ist nicht erlaubt")
-
-    query = arguments["query"]
-    if not isinstance(query, str) or not query.strip():
-        raise AiActionValidationError("Suchbegriff fehlt")
-    if len(query) > MAX_SEARCH_QUERY_CHARS:
-        raise AiActionValidationError("Suchbegriff ist zu lang")
-    query = query.strip()
-    kontext = _positive_int(
-        arguments.get("context"),
-        name="context",
-        default=0,
-        minimum=0,
-        maximum=MAX_SEARCH_CONTEXT_LINES,
-    )
-    wurzel = _config_path(arguments["path"]) if arguments.get("path") else ""
-
-    from services.server_file_access_service import search_file_contents
-
-    ergebnis = search_file_contents(
-        db,
-        server_id=server.id,
-        query=query,
-        relative_path=wurzel,
-        context=kontext,
-        max_files=MAX_SEARCH_FILES,
-        max_depth=MAX_SEARCH_DEPTH,
-        max_matches=MAX_SEARCH_MATCHES,
-    )
-
-    def sichtbar(zeile: str) -> str:
-        # Redigieren **vor** dem Kuerzen: andersherum schnitte die Kuerzung ein
-        # Geheimnis mitten durch, und die Redaktion erkennt es dann nicht mehr.
-        return redact_sensitive_text(zeile)[:MAX_SEARCH_LINE_CHARS]
-
-    treffer = []
-    for roh in ergebnis["matches"]:
-        eintrag = {
-            "path": roh["path"],
-            "line": roh["line"],
-            "text": sichtbar(str(roh["text"])),
-        }
-        if "context" in roh:
-            eintrag["context"] = [sichtbar(str(z)) for z in roh["context"]]
-            eintrag["context_first_line"] = roh["context_first_line"]
-        treffer.append(eintrag)
-
-    return {
-        "server_id": server.id,
-        "path": wurzel,
-        "query": query,
-        "matches": treffer,
-        "files_searched": ergebnis["files_searched"],
-        "truncated": ergebnis["truncated"],
-    }
 
 def execute_read_tool(
     db: Session,
@@ -2473,6 +867,8 @@ def execute_read_tool(
     familie: str | None = None,
     prefetch_session_id: str | None = None,
     fast_region: bool = False,
+    kontext: Any = None,
+    safe_search: bool = False,
 ) -> dict:
     """Fuehrt ein Lesewerkzeug im Namen des Benutzers aus.
 
@@ -2489,8 +885,39 @@ def execute_read_tool(
     Desktop-Werkzeuge, die Familie sagt, an welchen Rechner er sich damit
     wendet; ohne sie holt seinen Auftrag der, der zuerst fragt.
     """
+    if tool_name.startswith("mcp_"):
+        from services.mcp.ausfuehrung import rufe as mcp_rufe
+
+        return mcp_rufe(db, user, tool_name, arguments)
+
     if tool_name not in READ_TOOLS:
         raise AiActionValidationError("Read-Tool ist in diesem Kontext nicht erlaubt")
+
+    # Private Schluessel kommen nie aus dem Modelltext. Sie werden immer
+    # entfernt und nur als eigener Server-Parameter uebergeben. Das muss
+    # **vor** der Pruefung geschehen: das Schema ist der Vertrag mit dem Modell
+    # und sagt `additionalProperties: false`. Pruefte es die vom Server
+    # eingesetzten Felder mit, wiese es einen legitimen Aufruf als
+    # „unerlaubtes Feld“ ab, statt ihn zu bereinigen.
+    if tool_name == "worker_start":
+        arguments = {
+            key: value
+            for key, value in arguments.items()
+            if key not in ("_docs_document_uid", "_docs_team_id")
+        }
+    elif tool_name == "execute_server_action" and isinstance(arguments.get("parameters"), str):
+        raw_params = arguments["parameters"].strip()
+        if raw_params:
+            try:
+                decoded_params = json.loads(raw_params)
+            except (TypeError, ValueError):
+                decoded_params = None
+            if isinstance(decoded_params, dict):
+                arguments = {**arguments, "parameters": decoded_params}
+
+    # Nur fuer umgestellte Werkzeuge: die uebrigen behalten ihren Weg, bis
+    # ihre Domaene folgt.
+    pruefe_argumente(tool_name, arguments)
 
     # Ein Cache-Hit kommt nur aus derselben Sprachsitzung. Die kleinen,
     # werkzeugspezifischen Vorprüfungen sind die zweite Schranke nach dem
@@ -2507,10 +934,10 @@ def execute_read_tool(
         if not permission_service.has_global_permission(db, user, "ai.web_search.use"):
             raise AiActionValidationError("Websuche ist fuer diesen Benutzer nicht freigegeben")
     elif prefetch_session_id and tool_name == "calendar_read":
-        if not permission_service.has_global_permission(db, user, "ai.calendar.use"):
+        if not (permission_service.has_global_permission(db, user, "calendar.use") and permission_service.has_global_permission(db, user, "ai.calendar.use")):
             raise AiActionValidationError("Kalender ist fuer diesen Benutzer nicht freigegeben")
     elif prefetch_session_id and tool_name == "notes_read":
-        if not permission_service.has_global_permission(db, user, "ai.notes.use"):
+        if not (permission_service.has_global_permission(db, user, "notes.use") and permission_service.has_global_permission(db, user, "ai.notes.use")):
             raise AiActionValidationError("Notizen sind fuer diesen Benutzer nicht freigegeben")
     elif prefetch_session_id and tool_name == "search_memory":
         if not permission_service.has_global_permission(db, user, "ai.memory.use"):
@@ -2524,11 +951,23 @@ def execute_read_tool(
         logger.info("Spekulativer Prefetch-Cache HIT für tool=%s user=%s", tool_name, user.id)
         return cached_result
 
+    # Dokumentwerkzeuge zuerst: Sie tragen die Art `global_read`, brauchen aber
+    # den Laufkontext (Dokument-UID, Team, Gespraech). Stuenden sie hinter dem
+    # allgemeinen Zweig, kaeme jeder Aufruf ohne Kontext an und endete mit
+    # „Dokumentkontext fehlt“.
     if tool_name in GLOBAL_READ_TOOLS:
         return _execute_global_read_tool(
             db, user=user, tool_name=tool_name, arguments=arguments,
             herkunft=herkunft, familie=familie, prefetch_session_id=prefetch_session_id,
             fast_region=fast_region,
+            docs_document_uid=(
+                getattr(kontext, "document_uid", None) if tool_name == "worker_start" else None
+            ),
+            docs_team_id=(
+                getattr(kontext, "team_id", None) if tool_name == "worker_start" else None
+            ),
+            kontext=kontext,
+            safe_search=safe_search,
         )
     server, arguments = _resolve_server(db, user, arguments)
     context = _execute_server_context_tool(
@@ -2536,240 +975,4 @@ def execute_read_tool(
     )
     if context is not None:
         return context
-    if tool_name == "read_server_status":
-        if arguments:
-            raise AiActionValidationError("Status-Tool akzeptiert keine Argumente")
-        return {
-            "server_id": server.id,
-            "game": server.game_type,
-            "status": server.status,
-            "cpu_limit_percent": server.cpu_limit_percent,
-            "ram_limit_mb": server.ram_limit_mb,
-            "disk_limit_gb": server.disk_limit_gb,
-        }
-    if tool_name == "read_server_capacity":
-        if arguments:
-            raise AiActionValidationError("Kapazitaets-Tool akzeptiert keine Argumente")
-        node = server.node
-        if node is None:
-            return {"server_id": server.id, "node_status": "unassigned"}
-        # Die Zahlen der Node sind nicht die Zahlen dieses Servers.
-        # `sum_allocated_ram_mb` filtert in `services/node_capacity.py` allein
-        # auf `node_id` — das ist die Summe der Buchungen **aller** Kunden auf
-        # diesem Host —, und cpu_total/ram_total/disk_* beschreiben die
-        # Maschine des Betreibers. `_resolve_server` prueft nur `server.view`;
-        # damit gab dieses Werkzeug jedem Hosting-Kunden die Ueberbuchungslage
-        # seines Anbieters heraus, waehrend `read_node_capacity` dafuer
-        # `servers.create` und `read_node_health` `nodes.read` verlangt.
-        #
-        # Die Grenze ist dieselbe wie bei `describe_network`: wer die Grenzen
-        # dieses Servers aendern darf, muss sehen, wieviel Platz dafuer da ist.
-        # Alle anderen bekommen den Status der Node und sonst nichts —
-        # ausdruecklich als `withheld`, damit das Modell die Luecke kennt und
-        # nicht ueber die Auslastung raet.
-        if not permission_service.has_server_permission(
-            db, user, server.id, "server.resources.manage"
-        ):
-            return {
-                "server_id": server.id,
-                "node_status": node.status,
-                "node_details": "withheld",
-            }
-        from services.node_capacity import (
-            allocatable_ram_mb, sum_allocated_ram_mb, sum_running_ram_mb,
-        )
-
-        allocated_ram_mb = sum_allocated_ram_mb(db, node.id)
-        return {
-            "server_id": server.id,
-            "node_status": node.status,
-            "cpu_total": node.cpu_total,
-            "cpu_percent": node.cpu_percent,
-            "ram_total_bytes": node.ram_total,
-            "ram_used_bytes": node.ram_used,
-            "ram_allocated_mb": allocated_ram_mb,
-            # Gestoppte Server buchen, belegen aber nichts. Ohne diese Zeile
-            # meldet das Modell "kein RAM frei", waehrend die Node leer laeuft.
-            "ram_allocated_running_mb": sum_running_ram_mb(db, node.id),
-            "ram_allocatable_mb": allocatable_ram_mb(node, allocated_ram_mb),
-            "disk_total_bytes": node.disk_total,
-            "disk_used_bytes": node.disk_used,
-        }
-    if tool_name == "read_server_logs":
-        if set(arguments) - {"lines"}:
-            raise AiActionValidationError("Log-Tool hat ungueltige Argumente")
-        # Dasselbe Recht, das der Panel-Endpunkt verlangt (routers/servers.py:1172
-        # und die Konsolen-WebSocket). `_resolve_server` prueft nur `server.view`
-        # — damit war die Konsole ueber den KI-Pfad fuer jeden lesbar, der den
-        # Server ueberhaupt sehen darf. Containerlogs sind kein Nebenprodukt:
-        # dort stehen Spielerchat, Join-Zeilen mit IP-Adressen, Admin-Kommandos
-        # und Stacktraces, und `redact_sensitive_text` entfernt davon nichts.
-        if not permission_service.has_server_permission(
-            db, user, server.id, "server.console.read"
-        ):
-            raise AiActionValidationError("Konsolen-Lesezugriff ist nicht erlaubt")
-        lines = arguments.get("lines", 100)
-        if not isinstance(lines, int) or isinstance(lines, bool) or not 1 <= lines <= 200:
-            raise AiActionValidationError("Ungueltige Log-Zeilenanzahl")
-        from services import docker_service
-        from services.node_service import is_node_offline
-
-        # docker_service.logs() liefert bei einem nicht erreichbaren Node
-        # denselben leeren String wie bei einem Container ohne Ausgabe. Ohne
-        # diese Unterscheidung wuerde das Modell "keine Fehler gefunden"
-        # antworten, obwohl es in Wahrheit gar nichts gelesen hat.
-        if is_node_offline(server.node):
-            return {
-                "server_id": server.id,
-                "lines_requested": lines,
-                "content": "",
-                "available": False,
-                "reason": "node_unreachable",
-            }
-        if not server.container_name:
-            return {
-                "server_id": server.id,
-                "lines_requested": lines,
-                "content": "",
-                "available": False,
-                "reason": "container_missing",
-            }
-        content = docker_service.logs(server.container_name, lines=lines, node=server.node)
-        redacted = redact_sensitive_text(content)
-        return {
-            "server_id": server.id,
-            "lines_requested": lines,
-            "content": redacted[-MAX_LOG_CHARS:],
-            "available": True,
-            "truncated": len(redacted) > MAX_LOG_CHARS,
-            "redacted": redacted != content,
-        }
-    if tool_name == "list_server_files":
-        if set(arguments) - {"path"}:
-            raise AiActionValidationError("Datei-Auflistung hat ungueltige Argumente")
-        if not permission_service.has_server_permission(
-            db, user, server.id, "server.files.read"
-        ):
-            raise AiActionValidationError("Datei-Lesezugriff ist nicht erlaubt")
-        pfad = arguments.get("path") or ""
-        # Die Wurzel ist der leere Pfad; alles andere geht durch dieselbe
-        # Formpruefung wie beim Lesen.
-        geprueft = _config_path(pfad) if pfad else ""
-        from services.server_file_access_service import (
-            MAX_LISTED_ENTRIES,
-            list_server_directory,
-        )
-
-        return {
-            "server_id": server.id,
-            **list_server_directory(
-                db,
-                server_id=server.id,
-                relative_path=geprueft,
-                limit=MAX_LISTED_ENTRIES,
-            ),
-        }
-
-    if tool_name == "search_server_files":
-        return _execute_file_search(db, user=user, server=server, arguments=arguments)
-
-    # Ab hier folgt `read_config` — und zwar bisher **ohne** dass sein Name
-    # geprueft wurde. Jedes serverbezogene Lesewerkzeug, das keinen eigenen
-    # Zweig hat, landete hier und wurde als Dateizugriff ausgefuehrt.
-    #
-    # Solange die Argumentpruefung darunter zuschlug, fiel das als
-    # "Datei-Lesewerkzeug hat ungueltige Argumente" auf — eine Fehlermeldung,
-    # die den falschen Grund nennt. Ein kuenftiges Werkzeug mit einem
-    # `path`-Argument haette sie aber passiert und dem Modell den Inhalt einer
-    # Datei unter dem Namen des anderen Werkzeugs geliefert: richtiger Name,
-    # falsche Daten. Genau dieses Muster hat in diesem Projekt schon dreimal
-    # zugeschlagen, und es faellt nie zur Laufzeit auf.
-    #
-    # `_werkzeug_bekannt` faengt beim Definieren ein Werkzeug ohne
-    # Registry-Zeile. Diese Zeile hier faengt eines ohne Handler.
-    if tool_name != "read_config":
-        raise AiActionValidationError(f"Kein Handler für Werkzeug: {tool_name}")
-
-    if set(arguments) - {"path", "offset", "limit"} or "path" not in arguments:
-        raise AiActionValidationError("Datei-Lesewerkzeug hat ungueltige Argumente")
-    if not permission_service.has_server_permission(
-        db, user, server.id, "server.files.read"
-    ):
-        raise AiActionValidationError("Datei-Lesezugriff ist nicht erlaubt")
-    path = _config_path(arguments["path"])
-    offset = _positive_int(arguments.get("offset"), name="offset", default=1, minimum=1)
-    limit = _positive_int(
-        arguments.get("limit"),
-        name="limit",
-        default=MAX_READ_CONFIG_LINES,
-        minimum=1,
-        maximum=MAX_READ_CONFIG_LINES,
-    )
-    import sys
-    _mod = sys.modules.get("services.ai_action_service")
-    _fn = getattr(_mod, "read_server_text", read_server_text) if _mod else read_server_text
-    result = _fn(db, server_id=server.id, relative_path=path)
-    content = str(result["content"])
-    # Seit die Endungsliste weg ist, kann hier auch eine Binaerdatei landen —
-    # ein Mod-Jar, ein Weltdatei-Chunk. `read_text` dekodiert mit
-    # `errors="replace"`, aus einer solchen Datei wird also Ersatzzeichen-Salat.
-    # Wuerde das Modell ihn zurueckschreiben, waere die Datei zerstoert.
-    binaer = is_binary_text(content)
-    redacted = redact_sensitive_text(content)
-    was_redacted = redacted != content
-
-    zeilen = redacted.splitlines(keepends=True)
-    fenster = zeilen[offset - 1 : offset - 1 + limit]
-    sicht = "".join(fenster)
-    zeichen_gekuerzt = len(sicht) > MAX_READ_CONFIG_CHARS
-    sicht = sicht[:MAX_READ_CONFIG_CHARS]
-    # "Vollstaendig" heisst: dieses Fenster **ist** die Datei. Nur dann hat das
-    # Modell den ganzen Stand gesehen.
-    vollstaendig = offset == 1 and len(fenster) == len(zeilen) and not zeichen_gekuerzt
-
-    # Zwei Fragen, die frueher eine waren — und dass sie eine waren, war der
-    # Grund, warum eine grosse Spielkonfiguration fuer die KI nur lesbar war:
-    #
-    # `editable`  — darf die Datei **ganz** ersetzt werden? Nur wenn das Modell
-    #               sie ganz und unveraendert gesehen hat. Sonst wuerde der
-    #               Vollersatz alles hinter dem Fenster loeschen bzw. echte
-    #               Zugangsdaten durch den Platzhalter ersetzen.
-    # `patchable` — darf **eine Stelle** darin ersetzt werden? Dafuer genuegt,
-    #               dass es Text ist. Wer eine Stelle austauscht, laesst den
-    #               Rest Byte fuer Byte stehen; was er nie gesehen hat, kann er
-    #               auch nicht zerstoeren.
-    #
-    # Die Revision ist damit wieder das, was sie ist: die Kennung *dieses
-    # Dateistands*. Sie zurueckzuhalten war frueher die Absicherung der
-    # Vollersetzung; die steht jetzt serverseitig in `ai_proposal_service` und
-    # haengt nicht mehr daran, was das Modell gesehen zu haben behauptet.
-    editable = vollstaendig and not was_redacted and not binaer
-    patchable = not binaer
-    grund = (
-        "Diese Datei ist keine Textdatei. Automatisch aendern wuerde sie "
-        "zerstoeren. Bitte nicht anfassen."
-        if binaer
-        else "Diese Datei wurde gekuerzt oder redigiert gelesen und kann "
-        "deshalb nicht als Ganzes ersetzt werden. Aendere sie mit "
-        "propose_config_patch — dabei bleibt alles Ungesehene unberuehrt."
-    )
-    return {
-        "path": path,
-        "revision": result["revision"] if patchable else None,
-        # Von einer Binaerdatei geht nichts in den Kontext: der Salat kostet
-        # Tokens und sagt dem Modell nichts, was es nicht schon aus `binary`
-        # weiss.
-        "content": "" if binaer else sicht,
-        # Wo das Fenster liegt und wie gross die Datei ist — ohne diese beiden
-        # Zahlen kann das Modell nicht weiterblaettern und weiss auch nicht, ob
-        # es noch etwas zu blaettern gibt.
-        "offset": offset,
-        "lines": 0 if binaer else len(fenster),
-        "total_lines": 0 if binaer else len(zeilen),
-        "truncated": not vollstaendig,
-        "redacted": was_redacted,
-        "binary": binaer,
-        "editable": editable,
-        "patchable": patchable,
-        **({} if editable else {"edit_blocked_reason": grund}),
-    }
+    raise AiActionValidationError(f"Kein Handler für Werkzeug: {tool_name}")

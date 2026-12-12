@@ -2,13 +2,13 @@
 
 import logging
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response, status
 from fastapi.responses import FileResponse
 from starlette.concurrency import run_in_threadpool
 from sqlalchemy.orm import Session
 
 from database import get_db
-from dependencies import get_current_user, session_familie, verify_csrf
+from dependencies import get_current_user, require_native_client, session_familie, verify_csrf
 from middleware.rate_limit import auth_rate_limit, limiter
 from models.user import User
 from schemas.vault import (
@@ -16,6 +16,9 @@ from schemas.vault import (
     VaultBlobLoeschen,
     VaultBlobsKlein,
     VaultBlobStatus,
+    VaultDeviceAuthPublicKey,
+    VaultDeviceAuthResolve,
+    VaultDeviceAuthSessionCreate,
     VaultEingangAnlegen,
     VaultEingangDatensatz,
     VaultEingangListe,
@@ -27,12 +30,21 @@ from schemas.vault import (
     VaultHintSetRequest,
     VaultHintStatusResponse,
     VaultResetRequest,
+    VaultRotationCommitRequest,
+    VaultRotationPrepareRequest,
     VaultSaltResponse,
     VaultSaltSetRequest,
     VaultSyncRequest,
     VaultSyncResponse,
 )
-from services import audit_service, passkey_service, vault_blob_service, vault_service, vault_sicherung_service
+from services import (
+    audit_service,
+    passkey_service,
+    vault_blob_service,
+    vault_device_auth_service,
+    vault_service,
+    vault_sicherung_service,
+)
 from services.dis_client import DisSidecarError
 from services.auth_service import AuthService
 from services.panel_settings_service import PanelSettingsService
@@ -56,10 +68,14 @@ def _check_vault_enabled() -> None:
 router = APIRouter(prefix="/api/vault", tags=["vault"], dependencies=[Depends(_check_vault_enabled)])
 
 
-def _tresor_konto(current_user: User = Depends(get_current_user)) -> vault_service.TresorKonto:
+def _tresor_konto(
+    current_user: User = Depends(get_current_user),
+    _: str = Depends(require_native_client),
+) -> vault_service.TresorKonto:
     """Das angemeldete Konto, wie die Tresortabellen es kennen (HMAC aus dem Sidecar).
 
     Ohne Sidecar gibt es keinen Index und damit keinen Tresor: 503 statt 500.
+    Nur native Clients (`require_native_client`) dürfen auf Tresor-Routen zugreifen.
     """
     return vault_service.tresor_konto_oder_503(current_user.id)
 
@@ -141,6 +157,8 @@ def sync_vault_blind(
         return vault_service.sync_vault_blind(db, payload)
     except vault_service.VaultZurueckgesetzt as exc:
         raise _mit_code(status.HTTP_410_GONE, "VAULT_ZURUECKGESETZT") from exc
+    except vault_service.VaultUngebundenVoll as exc:
+        raise _mit_code(status.HTTP_507_INSUFFICIENT_STORAGE, "VAULT_BUCKET_UNGEBUNDEN_VOLL") from exc
     except vault_service.VaultClientZuAlt as exc:
         raise HTTPException(status_code=status.HTTP_426_UPGRADE_REQUIRED, detail=str(exc)) from exc
     except vault_service.VaultBucketUnauthorized as exc:
@@ -153,8 +171,10 @@ def sync_vault_blind(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(exc),
         ) from exc
+    except HTTPException:
+        raise
     except Exception as exc:
-        logger.error("Fehler bei der blinden Tresor-Synchronisation: %s", exc)
+        logger.error("Fehler bei der blinden Tresor-Synchronisation: %s", exc.__class__.__name__)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Interner Fehler bei der blinden Tresor-Synchronisation.",
@@ -222,6 +242,8 @@ def sync_vault_entries(
     """
     try:
         return vault_service.sync_vault(db, konto, payload)
+    except HTTPException:
+        raise
     except vault_service.VaultZurueckgesetzt as exc:
         raise _mit_code(status.HTTP_410_GONE, "VAULT_ZURUECKGESETZT") from exc
     except vault_service.VaultClientZuAlt as exc:
@@ -237,7 +259,7 @@ def sync_vault_entries(
             detail=str(exc),
         ) from exc
     except Exception as exc:
-        logger.error("Fehler bei der Tresor-Synchronisation: %s", exc)
+        logger.error("Fehler bei der Tresor-Synchronisation: %s", exc.__class__.__name__)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Interner Fehler bei der Tresor-Synchronisation.",
@@ -271,6 +293,7 @@ def set_vault_salt(
             payload.kdf_salt,
             payload.bucket_id,
             payload.auth_token,
+            payload.kdf_version,
         )
     except vault_service.VaultZurueckgesetzt as exc:
         raise _mit_code(status.HTTP_410_GONE, "VAULT_ZURUECKGESETZT") from exc
@@ -286,6 +309,120 @@ def set_vault_salt(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(exc),
         ) from exc
+
+
+def _rotationsnachweis(
+    db: Session,
+    current_user: User,
+    payload: VaultRotationPrepareRequest | VaultRotationCommitRequest,
+) -> None:
+    """Frischer Kontonachweis vor prepare/commit/rollback: das Sitzungs-Token allein genuegt nicht.
+
+    Das Master-Passwort kennt der Server nicht; der Nachweis ist deshalb das
+    Kontopasswort oder ein eingerichteter zweiter Faktor. Alle drei Schritte
+    brauchen ihn, damit ein gestohlenes Token keine vorbereitete Rotation
+    abschliessen oder einen bereits aktivierten Stand zurueckrollen kann.
+    Nur Abort bricht ein unvollendetes Staging ohne Nachweis ab (mit Sperre
+    und Audit).
+    """
+    fehlt = passkey_service.frischer_nachweis_fehlt(
+        db,
+        current_user,
+        password=payload.password,
+        otp_code=payload.otp_code,
+        passkey=payload.passkey.model_dump() if payload.passkey else None,
+        zweck="vault_rotation",
+    )
+    if fehlt:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=fehlt)
+
+
+@router.post("/rotation/prepare", dependencies=[Depends(auth_rate_limit)])
+def rotation_prepare(
+    payload: VaultRotationPrepareRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    konto: vault_service.TresorKonto = Depends(_tresor_konto),
+    __=Depends(verify_csrf),
+) -> dict[str, str]:
+    _rotationsnachweis(db, current_user, payload)
+    vault_service.rotation_vorbereiten_privat(
+        db,
+        konto,
+        payload.bucket_id,
+        payload.salt,
+        payload.kdf_version,
+    )
+    audit_service.record_privileged_action(
+        db,
+        user_id=current_user.id,
+        action="vault.rotation.prepare",
+        target_type="user",
+        target_id=current_user.id,
+        commit=True,
+    )
+    return {"status": "ok"}
+
+
+@router.post("/rotation/commit", dependencies=[Depends(auth_rate_limit)])
+def rotation_commit(
+    payload: VaultRotationCommitRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    konto: vault_service.TresorKonto = Depends(_tresor_konto),
+    __=Depends(verify_csrf),
+) -> dict[str, str]:
+    _rotationsnachweis(db, current_user, payload)
+    vault_service.rotation_commit_privat(db, konto)
+    audit_service.record_privileged_action(
+        db,
+        user_id=current_user.id,
+        action="vault.rotation.commit",
+        target_type="user",
+        target_id=current_user.id,
+        commit=True,
+    )
+    return {"status": "ok"}
+
+
+@router.post("/rotation/abort")
+def rotation_abort(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    konto: vault_service.TresorKonto = Depends(_tresor_konto),
+    __=Depends(verify_csrf),
+) -> dict[str, str]:
+    vault_service.rotation_abbrechen_privat(db, konto)
+    audit_service.record_privileged_action(
+        db,
+        user_id=current_user.id,
+        action="vault.rotation.abort",
+        target_type="user",
+        target_id=current_user.id,
+        commit=True,
+    )
+    return {"status": "ok"}
+
+
+@router.post("/rotation/rollback", dependencies=[Depends(auth_rate_limit)])
+def rotation_rollback(
+    payload: VaultRotationCommitRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    konto: vault_service.TresorKonto = Depends(_tresor_konto),
+    __=Depends(verify_csrf),
+) -> dict[str, str]:
+    _rotationsnachweis(db, current_user, payload)
+    vault_service.rotation_rollback_privat(db, konto)
+    audit_service.record_privileged_action(
+        db,
+        user_id=current_user.id,
+        action="vault.rotation.rollback",
+        target_type="user",
+        target_id=current_user.id,
+        commit=True,
+    )
+    return {"status": "ok"}
 
 
 @router.post("/reset", dependencies=[Depends(auth_rate_limit)])
@@ -320,6 +457,8 @@ def reset_vault(
         zweck="vault_reset",
     ):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=passkey_service.nachweis_hinweis(current_user))
+    if not current_user.has_password and not current_user.two_factor_enabled:
+        vault_service.verify_and_consume_vault_reset_code(db, current_user, payload.email_code)
 
     vault_service.tresor_zuruecksetzen(db, konto)
     audit_service.record_privileged_action(
@@ -331,6 +470,23 @@ def reset_vault(
         commit=True,
     )
     return {"status": "ok"}
+
+
+@router.post("/reset-code", dependencies=[Depends(require_native_client)])
+@limiter.limit("5/minute")
+async def send_vault_reset_code(
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    __=Depends(verify_csrf),
+) -> dict[str, str]:
+    """Sendet einen 6-stelligen Bestätigungscode für den passwortlosen Tresor-Reset (N2)."""
+    ok, msg = await vault_service.request_vault_reset_code(db, current_user)
+    if not ok:
+        if "Sekunden" in msg or "Minute" in msg:
+            raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=msg)
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=msg)
+    return {"status": "ok", "message": msg}
 
 
 @router.post("/hint")
@@ -388,12 +544,7 @@ async def send_vault_hint(
 # gehoeren nur diesen Routen: ein Upload von tausend Fotos sind dreitausend
 # Blobs, und nichts davon darf die Anmeldegrenze aufbrauchen.
 
-# So viele Chunks nimmt ein Prozess zugleich entgegen. Jeder liegt bis zum
-# Schreiben im Speicher (gut 4 MiB); ohne Grenze hielten tausend gleichzeitige
-# Uploads Gigabytes. Darueber 503 mit Retry-After, der Client versucht es beim
-# naechsten Anstoss wieder.
-CHUNKS_ZUGLEICH = 16
-_chunks_laufend = 0
+from routers import vault_chunks
 
 
 def _blob_fehler(exc: vault_blob_service.BlobFehler) -> HTTPException:
@@ -413,7 +564,14 @@ def tresor_speicher(
     einstellung = vault_service.einstellung(db, konto)
     bucket = einstellung.bucket_id if einstellung is not None else None
     db.commit()
-    return VaultSpeicher(**vault_blob_service.speicher(db, current_user, bucket))
+    daten = vault_blob_service.speicher(db, current_user, bucket)
+    try:
+        daten["belegt"] = vault_blob_service.owner_belegt_gesamt(
+            db, current_user, extra_bucket=bucket, owner_konto=konto
+        )
+    except DisSidecarError as exc:
+        raise HTTPException(status_code=503, detail="Der Tresor ist gerade nicht erreichbar.") from exc
+    return VaultSpeicher(**daten)
 
 
 @router.post("/blobs", status_code=status.HTTP_201_CREATED)
@@ -432,6 +590,8 @@ def blob_anlegen(
         )
     except vault_blob_service.BlobFehler as exc:
         raise _blob_fehler(exc) from exc
+    except DisSidecarError as exc:
+        raise HTTPException(status_code=503, detail="Der Tresor ist gerade nicht erreichbar.") from exc
     return {"id": payload.id}
 
 
@@ -449,45 +609,7 @@ async def blob_chunk_hochladen(
 
 
 async def _chunk_annehmen(request: Request, db: Session, bucket: str, blob_id: str, index: int) -> Response:
-    """Nimmt einen Chunk als rohe Bytes an. Laenge exakt wie angemeldet, sonst 413/422.
-
-    Datenbank und Platte laufen im Threadpool. Die Sitzung ist frei, bevor der
-    Body gelesen wird; danach prueft ``chunk_ablegen`` den Blob noch einmal.
-    """
-    global _chunks_laufend
-    try:
-        erwartet = await run_in_threadpool(vault_blob_service.laenge_fuer_upload, db, bucket, blob_id, index)
-    except vault_blob_service.BlobFehler as exc:
-        raise _blob_fehler(exc) from exc
-    # Der Body kann langsam kommen. Solange er laeuft, haelt die Route keine
-    # Verbindung aus dem Pool, sonst legen ein paar langsame Uploads das Panel lahm.
-    await run_in_threadpool(db.rollback)
-
-    # Pruefen und Hochzaehlen ohne await dazwischen: in der einen
-    # Ereignisschleife kommt niemand dazwischen.
-    if _chunks_laufend >= CHUNKS_ZUGLEICH:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Der Tresor nimmt gerade zu viele Dateien zugleich an.",
-            headers={"Retry-After": "5"},
-        )
-    _chunks_laufend += 1
-    try:
-        daten = bytearray()
-        async for teil in request.stream():
-            daten += teil
-            if len(daten) > erwartet:
-                raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="Chunk zu gross.")
-        if len(daten) != erwartet:
-            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Chunk hat die falsche Laenge.")
-
-        try:
-            await run_in_threadpool(vault_blob_service.chunk_ablegen, db, bucket, blob_id, index, daten)
-        except vault_blob_service.BlobFehler as exc:
-            raise _blob_fehler(exc) from exc
-    finally:
-        _chunks_laufend -= 1
-    return Response(status_code=status.HTTP_204_NO_CONTENT)
+    return await vault_chunks.chunk_annehmen(request, db, bucket, blob_id, index, _blob_fehler)
 
 
 @router.get("/blobs/{blob_id}/status", response_model=VaultBlobStatus)
@@ -593,6 +715,8 @@ def eingang_ablegen(
         vault_blob_service.eingang_ablegen(db, current_user, bucket, payload.id, payload.ciphertext)
     except vault_blob_service.BlobFehler as exc:
         raise _blob_fehler(exc) from exc
+    except DisSidecarError as exc:
+        raise HTTPException(status_code=503, detail="Der Tresor ist gerade nicht erreichbar.") from exc
     return {"id": payload.id}
 
 
@@ -714,6 +838,8 @@ def sicherung_blob_anlegen(
         )
     except vault_blob_service.BlobFehler as exc:
         raise _blob_fehler(exc) from exc
+    except DisSidecarError as exc:
+        raise HTTPException(status_code=503, detail="Der Tresor ist gerade nicht erreichbar.") from exc
     return {"id": payload.id}
 
 
@@ -788,6 +914,8 @@ def sicherung_eingang_ablegen(
         vault_blob_service.eingang_ablegen(db, sicherung.user, sicherung.bucket, payload.id, payload.ciphertext)
     except vault_blob_service.BlobFehler as exc:
         raise _blob_fehler(exc) from exc
+    except DisSidecarError as exc:
+        raise HTTPException(status_code=503, detail="Der Tresor ist gerade nicht erreichbar.") from exc
     return {"id": payload.id}
 
 
@@ -802,3 +930,110 @@ def sicherung_eingang_loeschen(
     """Fuer einen Datensatz, dessen Datei sich beim Hochladen geaendert hat. Lesen kann der Zugang nichts."""
     vault_blob_service.eingang_loeschen(db, sicherung.bucket, eingang_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+# ── Smartcard E2EE Device-Auth Relay ──────────────────────────────────────
+
+
+@router.post("/device-auth/session", status_code=status.HTTP_201_CREATED, dependencies=[Depends(require_native_client)])
+@limiter.limit("60/minute")
+def create_device_auth_session(
+    payload: VaultDeviceAuthSessionCreate,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    __=Depends(verify_csrf),
+) -> dict:
+    session_id, token, resolve_token, expires = vault_device_auth_service.create_device_auth_session(
+        db=db,
+        user_id=current_user.id,
+        public_key=payload.public_key,
+        purpose=payload.purpose,
+        device_info=payload.device_info,
+    )
+    return {
+        "session_id": session_id,
+        "session_token": token,
+        # Nur hier und im QR-Code: wer auflöst, muss den Code gescannt haben.
+        "resolve_token": resolve_token,
+        "expires_at": expires.isoformat(),
+        "purpose": payload.purpose,
+    }
+
+
+@router.get("/device-auth/session/{session_id}", dependencies=[Depends(require_native_client)])
+@limiter.limit("300/minute")
+def get_device_auth_session_status(
+    session_id: str,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    x_msm_device_token: str | None = Header(default=None),
+) -> dict:
+    # Das Sitzungs-Token reist im Header, nicht in der URL: Query-Parameter
+    # landen in Verlauf, Logs und Diagnose-Paketen.
+    if not x_msm_device_token:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session nicht gefunden.")
+    res = vault_device_auth_service.get_device_auth_session_status(
+        db=db,
+        session_id=session_id,
+        session_token=x_msm_device_token,
+        user_id=current_user.id,
+    )
+    if res.get("status") == "not_found":
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session nicht gefunden.")
+    return res
+
+
+@router.post("/device-auth/public-key", dependencies=[Depends(require_native_client)])
+@limiter.limit("60/minute")
+def read_device_auth_public_key(
+    payload: VaultDeviceAuthPublicKey,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    __=Depends(verify_csrf),
+) -> dict:
+    """Holt den oeffentlichen Schluessel nach dem Scan nach.
+
+    Der QR-Code traegt nur Kennung, Zweck, Aufloese-Token und den
+    Fingerabdruck. Der Schluessel waere allein 392 Zeichen lang und machte
+    den Code so dicht, dass ihn eine Kamera erst nach Sekunden liest.
+    """
+    res = vault_device_auth_service.get_device_auth_public_key(
+        db=db,
+        session_id=payload.session_id,
+        user_id=current_user.id,
+        resolve_token=payload.resolve_token,
+    )
+    if res is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Session nicht gefunden, abgelaufen oder gehört zu einem anderen Benutzer.",
+        )
+    return res
+
+
+@router.post("/device-auth/resolve", dependencies=[Depends(require_native_client)])
+@limiter.limit("60/minute")
+def resolve_device_auth_session(
+    payload: VaultDeviceAuthResolve,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    __=Depends(verify_csrf),
+) -> dict[str, bool]:
+    ok = vault_device_auth_service.resolve_device_auth_session(
+        db=db,
+        session_id=payload.session_id,
+        user_id=current_user.id,
+        encrypted_payload=payload.encrypted_payload,
+        resolve_token=payload.resolve_token,
+    )
+    if not ok:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Session nicht gefunden, abgelaufen oder gehört zu einem anderen Benutzer.",
+        )
+    return {"success": True}
+

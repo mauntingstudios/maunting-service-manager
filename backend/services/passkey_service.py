@@ -52,10 +52,12 @@ from services import login_challenge_service
 ZWECKE_ANGEMELDET = frozenset({
     "2fa_disable", "device_pairing", "e2ee_reset", "e2ee_reapprove", "e2ee_remove",
     "password_change", "email_change", "account_delete", "data_export",
-    "oauth_link", "2fa_change", "vault_reset", "kamera_sicherung",
+    "oauth_link", "2fa_change", "vault_reset", "vault_rotation", "kamera_sicherung",
     # Ein dauerhafter Kanal-Ausweis für Benachrichtigungen bei geschlossener
     # App ist ein neuer Zugang — er entsteht nur gegen einen frischen Nachweis.
     "notification_channel",
+    # Freischaltung von lokalen Entwickler-Verbindungen (Localhost) über CORS.
+    "localhost_connections",
 })
 ZWECKE = ZWECKE_ANGEMELDET | {"login", "oauth_2fa"}
 
@@ -222,10 +224,12 @@ def anlege_optionen(db: Session, user: User, origin: str | None) -> dict:
     """`PublicKeyCredentialCreationOptions` als JSON (Binaerfelder Base64url)."""
     rp_id = rp_id_fuer(origin)
     challenge = _challenge_anlegen(db, user, _ZWECK_ANLEGEN, {"rp_id": rp_id})
+    from services import branding_service
+
     vorhandene = [p for p in user.passkeys if p.rp_id == rp_id]
     return {
         "challenge": challenge,
-        "rp": {"name": "Maunting Service Manager", "id": rp_id},
+        "rp": {"name": branding_service.get_effective_brand_name(db=db), "id": rp_id},
         "user": {
             "id": _user_handle(user),
             "name": user.username,

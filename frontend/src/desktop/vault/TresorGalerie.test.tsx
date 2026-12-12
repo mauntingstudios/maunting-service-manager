@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import i18n from '@/i18n'
 import { useToastStore } from '@/stores/toastStore'
 import { usePromptStore } from '@/stores/promptStore'
-import { nachbarKachel } from '@/Singra/UI/Rasterfokus'
+import { nachbarKachel } from '@maunting/ui'
 
 import { TresorGalerie, anDiesemTag } from './TresorGalerie'
 import { useVaultStore } from './vaultStore'
@@ -34,8 +34,13 @@ vi.mock('./tresorBlobApi', async (original) => ({
   speicherAbfragen,
 }))
 
-vi.mock('./tresorMiniaturen', () => ({
-  useMiniatur: () => null,
+const useMiniaturStatusMock = vi.hoisted(() =>
+  vi.fn(() => ({ url: null as string | null, status: 'leer' as const, erneut: vi.fn() })),
+)
+vi.mock('./tresorMiniaturen', async (original) => ({
+  ...(await original<typeof import('./tresorMiniaturen')>()),
+  useMiniatur: () => useMiniaturStatusMock().url,
+  useMiniaturStatus: useMiniaturStatusMock,
   miniaturenVorladen: vi.fn(async () => undefined),
 }))
 
@@ -99,6 +104,8 @@ describe('TresorGalerie', () => {
     blobLesen.mockReset()
     blobLesen.mockResolvedValue(new Blob(['bild'], { type: 'image/webp' }))
     useToastStore.setState({ toasts: [] })
+    useMiniaturStatusMock.mockReset()
+    useMiniaturStatusMock.mockReturnValue({ url: null, status: 'leer', erneut: vi.fn() })
     useVaultStore.setState({
       userKey: {} as CryptoKey,
       trashItem,
@@ -182,7 +189,7 @@ describe('TresorGalerie', () => {
       expect(kachel('b.jpg')).toHaveAttribute('aria-pressed', 'true')
       expect(kopfleiste()).toHaveAccessibleName(i18n.t('mss.vault.dateien.ausgewaehlt', { count: 3 }))
 
-      fireEvent.click(within(kopfleiste()).getByRole('button', { name: new RegExp(i18n.t('mss.vault.alle')) }))
+      fireEvent.click(within(kopfleiste()).getByRole('button', { name: new RegExp(i18n.t('common.all')) }))
       expect(kopfleiste()).toHaveAccessibleName(i18n.t('mss.vault.dateien.ausgewaehlt', { count: 4 }))
     })
 
@@ -396,7 +403,7 @@ describe('TresorGalerie', () => {
     it('zeigt die Filter als Reiter mit Auswahlzustand', () => {
       render(<TresorGalerie />)
       const filter = screen.getByRole('tablist', { name: i18n.t('mss.vault.fotos.filter') })
-      expect(within(filter).getByRole('tab', { name: new RegExp(i18n.t('mss.vault.alle')) })).toHaveAttribute('aria-selected', 'true')
+      expect(within(filter).getByRole('tab', { name: new RegExp(i18n.t('common.all')) })).toHaveAttribute('aria-selected', 'true')
       fireEvent.click(within(filter).getByRole('tab', { name: new RegExp(i18n.t('mss.vault.fotos.videos')) }))
       expect(screen.queryByRole('button', { name: 'a.jpg' })).toBeNull()
       expect(kachel('clip.mp4')).toBeInTheDocument()
@@ -420,6 +427,28 @@ describe('TresorGalerie', () => {
       // Ohne Nachbarn bleibt der Fokus stehen.
       fireEvent.keyDown(kacheln[0], { key: 'ArrowLeft' })
       expect(kacheln[0]).toHaveFocus()
+    })
+
+    it('zeigt bei fehlgeschlagener Miniatur einen Retry-Hinweis und lädt per Klick neu', () => {
+      const erneut = vi.fn()
+      useMiniaturStatusMock.mockReturnValue({ url: null, status: 'fehler' as never, erneut })
+      render(<TresorGalerie />)
+      const zelle = kachel('a.jpg')
+      expect(within(zelle).getByText(i18n.t('mss.vault.fotos.vorschauFehlt'))).toBeInTheDocument()
+      fireEvent.click(zelle)
+      expect(erneut).toHaveBeenCalledTimes(1)
+      expect(screen.queryByRole('dialog')).toBeNull()
+    })
+
+    it('nutzt dreispaltige mobile Rasterkacheln und öffnet das mobile Werkzeugblatt', async () => {
+      render(<TresorGalerie />)
+      const zelle = kachel('a.jpg')
+      expect(zelle.parentElement?.className).toContain('grid-cols-3')
+
+      fireEvent.click(screen.getByRole('button', { name: i18n.t('mss.vault.dashboard.mehr') }))
+      const blatt = screen.getByRole('dialog', { name: i18n.t('mss.vault.dashboard.werkzeuge') })
+      expect(within(blatt).getByRole('button', { name: i18n.t('mss.vault.dateien.auswaehlen') })).toBeInTheDocument()
+      expect(await within(blatt).findByRole('progressbar', { name: i18n.t('mss.vault.dateien.speicher') })).toBeInTheDocument()
     })
   })
 })

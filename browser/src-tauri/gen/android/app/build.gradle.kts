@@ -28,6 +28,7 @@ android {
         targetSdk = 36
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
         versionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     splits {
         abi {
@@ -76,6 +77,13 @@ rust {
 
 dependencies {
     implementation("androidx.webkit:webkit:1.14.0")
+    // Passkeys im WebView: die Seite delegiert an den Credential Manager der
+    // App. Die Zuordnung zur Panel-Domain steht in
+    // frontend/public/.well-known/assetlinks.json (Release-Zertifikat 5.8.0).
+    // Nach einer Schlüsselrotation dort aktualisieren; der Fingerabdruck ist
+    // die einzige Verbindung zwischen Panel-Domain und diesem Paket.
+    implementation("androidx.credentials:credentials:1.6.0")
+    implementation("androidx.credentials:credentials-play-services-auth:1.6.0")
     implementation("androidx.appcompat:appcompat:1.7.1")
     // BiometricPrompt vor dem Android-Keystore (Schluesselfach.kt), dieselbe
     // Fassung wie tauri-plugin-biometric.
@@ -86,6 +94,8 @@ dependencies {
     // Wetter-Widget aktualisiert auch bei geschlossener App (WetterWorker.kt).
     implementation("androidx.work:work-runtime-ktx:2.10.0")
     testImplementation("junit:junit:4.13.2")
+    androidTestImplementation("androidx.test:core:1.5.0")
+    androidTestImplementation("androidx.test:runner:1.5.2")
     androidTestImplementation("androidx.test.ext:junit:1.1.4")
     androidTestImplementation("androidx.test.espresso:espresso-core:3.5.0")
 }

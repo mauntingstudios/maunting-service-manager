@@ -3,7 +3,7 @@ import { open as ordnerDialog } from '@tauri-apps/plugin-dialog'
 import { AlertTriangle } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
-import { Badge, Button, Slider, Switch } from '@/Singra/UI'
+import { Badge, Button, Slider, Switch } from '@maunting/ui'
 import { toast } from '@/stores/toastStore'
 import { konfigAendern, konfigLaden, sandboxVerfuegbar, type AppKonfig } from '../tauri'
 
@@ -176,7 +176,7 @@ export function ArtefaktInstallationSektion({ onKonfigAenderung }: { onKonfigAen
             </p>
             <div className="flex items-center justify-end gap-2 pt-2">
               <Button variant="ghost" size="sm" onClick={() => setDialogOffen(false)}>
-                {t('mss.einstellungen.artefakte.abbrechen')}
+                {t('common.cancel')}
               </Button>
               <Button autoFocus size="sm" onClick={() => void bestaetigenAktivieren()}>
                 {t('mss.einstellungen.artefakte.aktivierenBestaetigen')}

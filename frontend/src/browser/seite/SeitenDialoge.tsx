@@ -3,16 +3,18 @@
  * Dialog des Browsers statt im Stil von Edge. Jeder nennt die Herkunft, damit
  * eine Seite sich nicht als Browser ausgeben kann.
  */
-import { useId, useState } from 'react'
+import { useEffect, useId, useState } from 'react'
+import { Shield } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
-import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, Input } from '@/Singra/UI'
-import { PasswordInput } from '@/components/ui/PasswordInput'
+import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, Input } from '@maunting/ui'
+import { PasswordInput } from '@maunting/ui'
 
 import { herkunftsName, useFrageDesTabs, useRueckfragen, type Rueckfrage } from '../services/rueckfragen'
 import type { Tab } from '../services/tab'
 import { useAktiverTab, useTabsStore } from '../services/tabsStore'
 import { useKlickSperre } from './klickSperre'
+import { SchwebendeKarte } from './SchwebendeKarte'
 
 /** Längere Texte einer Seite werden gekürzt; ein Dialog ist kein Leseort. */
 const TEXT_MAX = 2000
@@ -79,6 +81,46 @@ function Frage({ frage }: { frage: Exclude<Rueckfrage, { art: 'kontextmenue' }> 
     jaText = t('browser.anmeldung.anmelden')
   }
 
+  useEffect(() => {
+    if (frage.art !== 'recht') return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        abbrechen()
+      }
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => document.removeEventListener('keydown', onKeyDown)
+  }, [frage.art, frage.nr])
+
+  if (frage.art === 'recht') {
+    return (
+      <SchwebendeKarte
+        role="dialog"
+        ariaModal={false}
+        ariaLabelledBy={titelId}
+        ariaDescribedBy={textId}
+        icon={Shield}
+        titel={titel}
+        untertitel={beschreibung}
+        onSchliessen={abbrechen}
+        schliessenLabel={t('common.close')}
+        onClickCapture={sperre}
+        zIndexClass="z-50"
+      >
+        {/* Bei Rechten liegt der Fokus auf „Blockieren“: ein Enter, das der Seite galt, erlaubt nichts. */}
+        {neinText && (
+          <Button type="button" variant="ghost" size="sm" onClick={ablehnen} autoFocus>
+            {neinText}
+          </Button>
+        )}
+        <Button type="button" size="sm" onClick={ja}>
+          {jaText}
+        </Button>
+      </SchwebendeKarte>
+    )
+  }
+
   return (
     <Dialog open onOpenChange={(offen) => !offen && abbrechen()}>
       <DialogContent className="max-w-md" aria-labelledby={titelId} aria-describedby={textId}>
@@ -101,13 +143,12 @@ function Frage({ frage }: { frage: Exclude<Rueckfrage, { art: 'kontextmenue' }> 
           {frage.art === 'anmeldung' && (
             <div className="flex flex-col gap-3 px-5 py-4">
               <Input label={t('browser.anmeldung.benutzer')} value={benutzer} onChange={(e) => setBenutzer(e.target.value)} autoComplete="off" autoFocus />
-              <PasswordInput label={t('browser.anmeldung.passwort')} value={passwort} onChange={(e) => setPasswort(e.target.value)} autoComplete="off" />
+              <PasswordInput label={t('common.password')} value={passwort} onChange={(e) => setPasswort(e.target.value)} autoComplete="off" />
             </div>
           )}
           <DialogFooter>
-            {/* Bei Rechten liegt der Fokus auf „Blockieren“: ein Enter, das der Seite galt, erlaubt nichts. */}
             {neinText && (
-              <Button type="button" variant="ghost" onClick={ablehnen} autoFocus={frage.art === 'recht'}>
+              <Button type="button" variant="ghost" onClick={ablehnen}>
                 {neinText}
               </Button>
             )}

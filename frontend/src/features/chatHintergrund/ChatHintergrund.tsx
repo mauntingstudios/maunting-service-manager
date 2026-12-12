@@ -5,17 +5,19 @@ import { ladeGruppenHintergrund } from '@/services/gruppenInfo'
 import {
   beobachteChatHintergrund,
   ladeHintergrundFuerScope,
-  STANDARD_HINTERGRUND,
+  standardHintergrundFuerScope,
   type ChatHintergrundBereich,
   type ChatHintergrundKonfiguration,
   type ChatHintergrundScope,
 } from './speicher'
+import { useTageszeitBild } from '@/lib/tageszeit'
 import { vorlageMitId, STANDARD_VORLAGE, type HintergrundId } from './vorlagen'
 
 function alsKonfiguration(roh: {
   preset?: string | null
   bild?: string | null
   dim: number
+  blur?: number
 }): ChatHintergrundKonfiguration | null {
   const bild =
     typeof roh.bild === 'string' &&
@@ -35,6 +37,7 @@ function alsKonfiguration(roh: {
     preset,
     customDataUrl: preset === 'custom' ? bild : undefined,
     dimLevel: Math.min(75, Math.max(0, Math.round(roh.dim))),
+    blurLevel: typeof roh.blur === 'number' ? Math.min(100, Math.max(0, Math.round(roh.blur))) : 0,
   }
 }
 
@@ -55,8 +58,8 @@ export function useChatHintergrund(
         : { art: 'global', bereich },
     [bereich, peerId],
   )
-  const [konfiguration, setzeKonfiguration] = useState<ChatHintergrundKonfiguration>(
-    STANDARD_HINTERGRUND,
+  const [konfiguration, setzeKonfiguration] = useState<ChatHintergrundKonfiguration>(() =>
+    standardHintergrundFuerScope(scope),
   )
 
   useEffect(() => {
@@ -143,10 +146,22 @@ export function useGruppenHintergrund(
 export function HintergrundFlaeche({
   vorlage,
   eigenesBild,
+  blurLevel = 0,
 }: {
   vorlage: HintergrundId
   eigenesBild?: string
+  blurLevel?: number
 }) {
+  const dynamischesBild = useTageszeitBild(vorlage === 'dynamic_time')
+  const blurPx = blurLevel > 0 ? (blurLevel / 100) * 24 : 0
+  const bildStil: React.CSSProperties | undefined =
+    blurPx > 0
+      ? {
+          filter: `blur(${blurPx}px)`,
+          transform: 'scale(1.06)',
+        }
+      : undefined
+
   if (vorlage === 'custom') {
     if (!eigenesBild) return null
     return (
@@ -154,13 +169,39 @@ export function HintergrundFlaeche({
         src={eigenesBild}
         alt=""
         aria-hidden="true"
-        className="absolute inset-0 h-full w-full object-cover"
+        style={bildStil}
+        className="absolute inset-0 h-full w-full object-cover transition-all duration-300"
+      />
+    )
+  }
+
+  if (vorlage === 'dynamic_time') {
+    return (
+      <img
+        src={dynamischesBild}
+        alt=""
+        aria-hidden="true"
+        style={bildStil}
+        className="absolute inset-0 h-full w-full object-cover object-center transition-all duration-300"
       />
     )
   }
 
   const gefunden = vorlageMitId(vorlage)
   if (!gefunden) return null
+
+  if (gefunden.bildUrl) {
+    return (
+      <img
+        src={gefunden.bildUrl}
+        alt=""
+        aria-hidden="true"
+        style={bildStil}
+        className="absolute inset-0 h-full w-full object-cover object-center transition-all duration-300"
+      />
+    )
+  }
+
   return <div className={`absolute inset-0 ${gefunden.klassen}`} style={gefunden.stil} />
 }
 
@@ -200,13 +241,14 @@ export function ChatHintergrund({
 
   return (
     <div
-      className={`pointer-events-none absolute inset-0 z-0 overflow-hidden ${className}`}
+      className={`pointer-events-none absolute inset-0 z-0 overflow-hidden rounded-[inherit] ${className}`}
       aria-hidden="true"
       data-chat-hintergrund={konfiguration.preset}
     >
       <HintergrundFlaeche
         vorlage={konfiguration.preset}
         eigenesBild={konfiguration.customDataUrl}
+        blurLevel={konfiguration.blurLevel ?? 0}
       />
 
       {/* Abdunkeln, damit der Text auch auf einem hellen Foto lesbar bleibt. */}

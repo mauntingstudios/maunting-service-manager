@@ -15,8 +15,8 @@ import { HardDrive, Save } from 'lucide-react'
 
 import { api, SanitizedApiError } from '@/api/client'
 import { useHasPermission } from '@/hooks/useHasPermission'
-import { Button, Dropdown, NumberStepper } from '@/Singra/UI'
-import { Spinner } from '@/components/ui/Spinner'
+import { Button, Dropdown, NumberStepper } from '@maunting/ui'
+import { Spinner } from '@maunting/ui'
 import { toast } from '@/stores/toastStore'
 
 const GIB = 1024 ** 3
@@ -168,7 +168,7 @@ export function VaultStorageTab() {
             <div className="flex flex-wrap gap-2">
               <Button type="button" disabled={speichern} onClick={() => void setzen(exakt ?? gib * GIB)}>
                 <Save className="h-4 w-4" aria-hidden="true" />
-                {t('settings.save')}
+                {t('common.save')}
               </Button>
               {rolle.quota_bytes !== null && (
                 <Button type="button" variant="ghost" disabled={speichern} onClick={() => void setzen(null)}>

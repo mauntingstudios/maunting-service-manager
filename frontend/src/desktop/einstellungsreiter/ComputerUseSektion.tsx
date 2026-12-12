@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { AlertTriangle } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
-import { Badge, Button, Switch } from '@/Singra/UI'
+import { Badge, Button, Switch } from '@maunting/ui'
 import { toast } from '@/stores/toastStore'
 import { konfigAendern, konfigLaden, type AppKonfig } from '../tauri'
 
@@ -97,7 +97,7 @@ export function ComputerUseSektion({ onKonfigAenderung }: { onKonfigAenderung?: 
             </p>
             <div className="flex items-center justify-end gap-2 pt-2">
               <Button variant="ghost" size="sm" onClick={() => setDialogOffen(false)}>
-                {t('mss.einstellungen.computerUse.abbrechen')}
+                {t('common.cancel')}
               </Button>
               <Button autoFocus size="sm" onClick={() => void bestaetigenAktivieren()}>
                 {t('mss.einstellungen.computerUse.aktivierenBestaetigen')}

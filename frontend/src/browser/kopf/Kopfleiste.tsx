@@ -20,19 +20,23 @@ import {
   Square,
   Volume2,
   VolumeX,
+  WifiOff,
   X,
 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import { WorkspaceIcon } from './WorkspaceLeiste'
+import { SaisonLogo } from '@/season/SaisonLogo'
 import { STANDARD_WORKSPACE_ID, useWorkspacesStore } from '../services/workspacesStore'
 import { farbwahl } from '@/config/farbpalette'
-import { useAnkerLage } from '@/Singra/UI/Ankerlage'
+import { useAnkerLage } from '@maunting/ui'
 import { createPortal } from 'react-dom'
 
-import { Kurzinfo, UpdateBadge } from '@/Singra/UI'
+import { BenachrichtigungsGlocke } from '@/components/notifications/BenachrichtigungsGlocke'
+import { Badge, Kurzinfo, UpdateBadge } from '@maunting/ui'
 
 import { useEinstellungenStore } from '../services/einstellungenStore'
+import { istGekoppelt, useSitzung } from '../services/sitzung'
 import { useUpdateStore } from '../services/updateStore'
 import { interneSeite, msmSucheBegriff } from '../services/intern'
 import { decodePunycodeHost, formatiereAdresseZurAnzeige } from '../services/urlFormat'
@@ -261,7 +265,7 @@ function EinfuegeIndikator() {
     <div
       data-testid="tab-drop-indikator"
       aria-hidden="true"
-      className="relative flex h-8 w-2.5 shrink-0 items-center justify-center transition-all duration-150 ease-out animate-scale-in"
+      className="relative mb-1 flex h-8 w-2.5 shrink-0 items-center justify-center transition-all duration-150 ease-out animate-scale-in"
     >
       <div className="h-6 w-1 rounded-full bg-primary shadow-[0_0_8px_rgba(99,102,241,0.9)] ring-2 ring-primary/40 animate-pulse" />
     </div>
@@ -273,7 +277,7 @@ function PhantomTabVorschau({ tab }: { tab: { titel: string; favicon: string | n
     <div
       data-testid="phantom-tab-vorschau"
       aria-hidden="true"
-      className="flex h-8 min-w-[7.5rem] max-w-[14rem] flex-1 select-none items-center gap-2 rounded-t-lg px-2.5 text-label-md bg-surface-container-high/80 text-primary border border-dashed border-primary/60 shadow-[0_0_12px_rgba(99,102,241,0.25)] transition-all duration-150 ease-out animate-fade-in"
+      className="mb-1 flex h-8 min-w-[7.5rem] max-w-[14rem] flex-1 select-none items-center gap-2 rounded-lg px-2.5 text-label-md bg-surface-container-high/80 text-primary border border-dashed border-primary/60 shadow-[0_0_12px_rgba(99,102,241,0.25)] transition-all duration-150 ease-out animate-fade-in"
     >
       <span className="flex h-4 w-4 shrink-0 items-center justify-center">
         {tab.favicon ? (
@@ -300,7 +304,7 @@ interface TabReiterProps {
 function TabReiter({ tab, aktiv, index: _index, onHoverZieh, onDropTab }: TabReiterProps) {
   const { t } = useTranslation()
   const { aktivieren, schliessen } = useTabsStore.getState()
-  const titel = tabTitel(tab, { neu: t('browser.tabs.neu'), einstellungen: t('browser.einstellungen.titel') })
+  const titel = tabTitel(tab, { neu: t('browser.tabs.neu'), einstellungen: t('common.settings') })
 
   const dragStart = (e: DragEvent<HTMLDivElement>) => {
     const onKey = (ev: KeyboardEvent) => {
@@ -543,6 +547,7 @@ function TabReiter({ tab, aktiv, index: _index, onHoverZieh, onDropTab }: TabRei
     <div
       role="tab"
       aria-selected={aktiv}
+      data-msb-tab={aktiv ? 'aktiv' : 'inaktiv'}
       tabIndex={aktiv ? 0 : -1}
       draggable
       onDragStart={dragStart}
@@ -561,12 +566,12 @@ function TabReiter({ tab, aktiv, index: _index, onHoverZieh, onDropTab }: TabRei
       onKeyDown={(e) => {
         if (e.key === 'Enter' || e.key === ' ') aktivieren(tab.id)
       }}
-      className={`group flex h-8 min-w-[7.5rem] max-w-[14rem] flex-1 cursor-default items-center gap-2 rounded-t-lg px-2.5 text-label-md transition-all duration-150 ease-out ${
+      className={`group mb-1 flex h-8 min-w-[7.5rem] max-w-[14rem] flex-1 cursor-default items-center gap-2 rounded-lg px-2.5 text-label-md transition-all duration-150 ease-out ${
         aktiv
-          ? 'bg-surface-container text-on-surface'
+          ? 'bg-surface-container-high text-on-surface shadow-sm'
           : istImSplit
-          ? 'bg-surface-container/80 text-on-surface'
-          : 'text-on-surface-variant hover:bg-surface-container/60'
+          ? 'bg-surface-container-high/70 text-on-surface'
+          : 'text-on-surface-variant hover:bg-surface-container-high/45'
       }`}
     >
       <span className={`flex h-4 w-4 shrink-0 items-center justify-center ${tab.ruhe ? 'opacity-50' : ''}`}>
@@ -605,7 +610,7 @@ function TabReiter({ tab, aktiv, index: _index, onHoverZieh, onDropTab }: TabRei
         }`}
         aria-label={t('browser.tabs.schliessen', { titel })}
       >
-        <X className="h-3 w-3" aria-hidden="true" />
+        <X className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
       </button>
     </div>
   )
@@ -732,6 +737,8 @@ export function Kopfleiste() {
   const startseite = useTabsStore((s) => s.startseite)
   const privatAus = useEinstellungenStore((s) => s.ausgeblendet.includes('privaterTab'))
   const tabAusrichtung = useEinstellungenStore((s) => s.tabAusrichtung)
+  const sitzung = useSitzung((s) => s.stand)
+  const angemeldet = istGekoppelt(sitzung)
   const updateSichtbar = useUpdateStore((s) => s.sichtbar)
   const updateVersion = useUpdateStore((s) => s.neueVersion)
   const updatePhase = useUpdateStore((s) => s.phase)
@@ -929,6 +936,7 @@ export function Kopfleiste() {
   return (
     <div
       data-tauri-drag-region
+      data-msb-kopf=""
       onDoubleClick={(e) => e.target === e.currentTarget && void nativ.fensterAktion('maximieren')}
       onDragOver={(e) => {
         e.preventDefault()
@@ -943,7 +951,7 @@ export function Kopfleiste() {
       onDrop={(e) => {
         behandleDrop(e, dropZielIndex ?? sichtbareTabs.length)
       }}
-      className={`relative flex h-10 shrink-0 select-none gap-1 bg-surface-container-low pl-2 ${
+      className={`mui-fensterkopf relative z-30 flex h-10 shrink-0 select-none gap-1 border-b border-outline-variant/50 bg-surface-container-lowest/85 pl-2 backdrop-blur-xl ${
         tabAusrichtung === 'vertikal' ? 'items-center' : 'items-end'
       }`}
     >
@@ -954,14 +962,14 @@ export function Kopfleiste() {
 
           {/* Mittig platziertes Logo: Klick führt zur Startseite */}
           <div className="absolute inset-0 flex items-center justify-center pointer-events-none select-none">
-            <Kurzinfo text={t('browser.start.titel')} lage="unten">
+            <Kurzinfo text={t('browser.start.titel')} lage="unten" portal>
               <button
                 type="button"
                 onClick={() => startseite()}
                 className="pointer-events-auto flex h-7 w-7 items-center justify-center rounded-lg text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface transition-colors"
                 aria-label={t('browser.start.titel')}
               >
-                <img src="/msp.png" alt="" className="h-5 w-5 pointer-events-none" />
+                <SaisonLogo art="pontis" standardSrc="/msp.png" alt="" className="msb-logo h-5 w-5 pointer-events-none" />
               </button>
             </Kurzinfo>
           </div>
@@ -974,7 +982,7 @@ export function Kopfleiste() {
             className="mb-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg hover:bg-surface-container-high transition-colors"
             aria-label={t('browser.start.titel')}
           >
-            <img src="/msp.png" alt="" className="h-5 w-5 pointer-events-none" />
+            <SaisonLogo art="pontis" standardSrc="/msp.png" alt="" className="msb-logo h-5 w-5 pointer-events-none" />
           </button>
           <WorkspaceKopfDropdown />
           {kannScrollenLinks && (
@@ -1065,7 +1073,7 @@ export function Kopfleiste() {
               behandleDrop(e, sichtbareTabs.length)
             }}
           >
-            <Kurzinfo text={t('browser.tabs.neuKuerzel')} seite="anfang">
+            <Kurzinfo text={t('browser.tabs.neuKuerzel')} seite="anfang" portal>
               <button
                 type="button"
                 onClick={() => neuerTab()}
@@ -1076,7 +1084,7 @@ export function Kopfleiste() {
               </button>
             </Kurzinfo>
             {!privatAus && (
-              <Kurzinfo text={t('browser.tabs.privatKuerzel')} seite="anfang">
+              <Kurzinfo text={t('browser.tabs.privatKuerzel')} seite="anfang" portal>
                 <button
                   type="button"
                   onClick={() => neuerTab(undefined, { privat: true })}
@@ -1103,6 +1111,17 @@ export function Kopfleiste() {
           behandleDrop(e, tabs.length)
         }}
       />
+      {sitzung === 'offline' && (
+        <Badge variant="warning" role="status" className="mx-1 shrink-0 gap-1">
+          <WifiOff className="h-3.5 w-3.5" aria-hidden="true" />
+          {t('browser.kopplung.nichtErreichbar')}
+        </Badge>
+      )}
+      {angemeldet && (
+        <div className="flex items-center px-1">
+          <BenachrichtigungsGlocke placement="bottom" align="right" />
+        </div>
+      )}
       {updateSichtbar && (
         <div className="flex items-center px-2">
           <UpdateBadge
@@ -1121,23 +1140,23 @@ export function Kopfleiste() {
             ['maximieren', Square, t('browser.fenster.maximieren')],
           ] as const
         ).map(([aktion, Symbol, name]) => (
-          <Kurzinfo key={aktion} text={name} seite="ende" aussen="h-full">
+          <Kurzinfo key={aktion} text={name} seite="ende" aussen="h-full" portal>
             <button
               type="button"
               onClick={() => void nativ.fensterAktion(aktion)}
-              className="flex w-11 items-center justify-center text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface"
+              className="mui-fensterknopf flex w-11 items-center justify-center text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface"
               aria-label={name}
             >
               <Symbol className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
           </Kurzinfo>
         ))}
-        <Kurzinfo text={t('browser.fenster.schliessen')} seite="ende" aussen="h-full">
+        <Kurzinfo text={t('common.close')} seite="ende" aussen="h-full" portal>
           <button
             type="button"
             onClick={() => void nativ.fensterAktion('schliessen')}
-            className="flex w-11 items-center justify-center text-on-surface-variant hover:bg-status-destructive hover:text-white"
-            aria-label={t('browser.fenster.schliessen')}
+            className="mui-fensterknopf mui-fensterknopf--schliessen flex w-11 items-center justify-center text-on-surface-variant hover:bg-status-destructive hover:text-white"
+            aria-label={t('common.close')}
           >
             <X className="h-4 w-4" aria-hidden="true" />
           </button>

@@ -92,6 +92,12 @@ export type TabEreignis =
     }
   | { art: 'schild'; id: string; werbung: number; tracker: number }
   | { art: 'absturz'; id: string }
+  /**
+   * Der Browserprozess der Seiten ist beendet; Rust hat Umgebung und
+   * Webviews verworfen (`desktop/absturz.rs`). Kein Tabereignis: die
+   * Oberfläche baut jede offene Seite mit ihrer Adresse neu auf.
+   */
+  | { art: 'umgebung_neu' }
   | { art: 'vollbild'; id: string; an: boolean }
   /** `rahmen`: das Zahlungsfeld liegt in einem Rahmen dieser Herkunft (Stripe, Adyen). */
   | { art: 'formular'; id: string; url: string; meldung: FormularMeldung; rahmen?: string }
@@ -227,7 +233,7 @@ export const nativ = {
   sprachdatenLaden: (ort: string, fortschritt: (bytes: number) => void) => {
     const kanal = new Channel<number>()
     kanal.onmessage = fortschritt
-    return rufen<ArrayBuffer>('sprachdaten_laden', { ort, fortschritt: kanal })
+    return rufen<ArrayBuffer | Uint8Array | number[]>('sprachdaten_laden', { ort, fortschritt: kanal })
   },
   oberflaecheFokussieren: () => rufen('oberflaeche_fokussieren'),
   tabStumm: (id: string, stumm: boolean) => rufen('tab_stumm', { id, stumm }),
@@ -238,6 +244,7 @@ export const nativ = {
   tabsDarstellung: (an: boolean) => rufen('tabs_darstellung', { an }),
   fensterAktion: (aktion: 'minimieren' | 'maximieren' | 'schliessen' | 'neustarten') => rufen('fenster_aktion', { aktion }),
   neustarten: () => rufen('fenster_aktion', { aktion: 'neustarten' }),
+  devtoolsOeffnen: () => rufen('devtools_oeffnen'),
   /** Startinformationen dieses Browserfenster-Prozesses (z. B. ausgelagertes Einzelfenster). */
   fensterStartInfo: () => rufen<FensterStartInfo>('fenster_start_info'),
   /** Namensblase über der Seite (`kurzinfo.rs`); `null` verbirgt sie. */
@@ -357,6 +364,8 @@ export interface SchutzStand {
   serie: { tage: number; rekord: number }
   /** Die Schutzdatei war nicht zu lesen; es gilt alles gesperrt. */
   beschaedigt: boolean
+  /** Vom OS-/Router-DNS (z. B. 1.1.1.3) erzwungenes SafeSearch im aktuellen Netz. */
+  dns_safesearch?: boolean
   listen: { kategorie: SchutzKategorie; nachgeladen: boolean; alter_sekunden: number | null }[]
 }
 
@@ -364,6 +373,18 @@ export interface SchutzStand {
 export async function schutzEreignisse(rueckruf: () => void): Promise<() => void> {
   if (!istTauri()) return () => {}
   return listen('msb:schutz', () => rueckruf())
+}
+
+/** Rust meldet `msb:untersuchen`, wenn im nativen Menü "Untersuchen" gewählt wurde. */
+export async function untersuchenEreignisse(rueckruf: (daten: { tab: string; x: number; y: number }) => void): Promise<() => void> {
+  if (!istTauri()) return () => {}
+  return listen<{ tab: string; x: number; y: number }>('msb:untersuchen', (e) => rueckruf(e.payload))
+}
+
+/** Rust meldet `msb:neuer-tab`, wenn im nativen Menü ein Tab geöffnet werden soll (z. B. privat). */
+export async function neuerTabEreignisse(rueckruf: (daten: { url: string; privat?: boolean }) => void): Promise<() => void> {
+  if (!istTauri()) return () => {}
+  return listen<{ url: string; privat?: boolean }>('msb:neuer-tab', (e) => rueckruf(e.payload))
 }
 
 /** Ein installiertes Browserprofil (`browserimport/profile.rs`). */
@@ -433,6 +454,8 @@ export interface BrowserKonfig {
   download_fragen: boolean
   vergessen_beim_schliessen: boolean
   hardwarebeschleunigung?: boolean
+  audio_ducking_aktiv?: boolean
+  audio_ducking_prozent?: number
 }
 
 export const konfig = {

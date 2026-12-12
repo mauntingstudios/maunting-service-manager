@@ -45,6 +45,23 @@ class VaultUserSetting(Base):
         String(128),
         nullable=True,
     )
+    kdf_version: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=1,
+        server_default="1",
+    )
+    # Zwei-Phasen-Rotation (wie beim Team-Tresor).
+    pending_bucket_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    pending_salt: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    pending_kdf_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    rotation_state: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    old_bucket_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    old_salt: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    old_kdf_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    rotation_cleanup_after: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         default=_now,

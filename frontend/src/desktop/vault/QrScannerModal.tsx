@@ -2,7 +2,7 @@ import React, { useState, useRef, useEffect } from 'react'
 import { useTranslation } from 'react-i18next'
 import jsQR from 'jsqr'
 import { Camera, Upload, Keyboard, AlertCircle, CheckCircle2 } from 'lucide-react'
-import { Button, Dialog, DialogContent, DialogHeader, DialogTitle, Input } from '@/Singra/UI'
+import { Button, Dialog, DialogContent, DialogHeader, DialogTitle, Input } from '@maunting/ui'
 import { parseOtpauthUri } from './totpEngine'
 
 interface QrScannerModalProps {
@@ -212,7 +212,7 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
             }`}
           >
             <Camera className="h-3.5 w-3.5" />
-            <span>{t('mss.vault.qr.reiterKamera')}</span>
+            <span>{t('common.camera')}</span>
           </button>
           <button
             type="button"

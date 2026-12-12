@@ -16,6 +16,7 @@ from schemas.social import (
     E2eeDeviceItem,
     E2eeDeviceUpdate,
     E2eeDeviceApproveRequest,
+    E2eeDeviceBatchRemoveRequest,
     E2eeDeviceRemoveRequest,
     E2eeDeviceResetRequest,
     E2eeDeviceSelfApproveRequest,
@@ -64,7 +65,12 @@ def put_own_e2ee_device(
     return e2ee_device_service.eintrag_als_dict(eintrag, db)
 
 
-@router.get("/e2ee/devices/{target_user_id}", response_model=list[E2eeDeviceItem], dependencies=[Depends(_check_social_enabled)])
+@router.get(
+    "/e2ee/devices/{target_user_id}",
+    response_model=list[E2eeDeviceItem],
+    response_model_exclude_none=True,
+    dependencies=[Depends(_check_social_enabled)],
+)
 def get_e2ee_devices(
     target_user_id: int,
     include_unapproved: bool = False,
@@ -84,9 +90,12 @@ def get_e2ee_devices(
     if not target or not target.is_active:
         raise HTTPException(status_code=404, detail="Benutzer nicht gefunden")
     nur_bestaetigt = True
-    if include_unapproved and current_user.id == target_user_id:
+    ist_besitzer = current_user.id == target_user_id
+    if include_unapproved and ist_besitzer:
         nur_bestaetigt = False
-    return e2ee_device_service.geraete(db, target_user_id, nur_bestaetigt=nur_bestaetigt)
+    return e2ee_device_service.geraete(
+        db, target_user_id, nur_bestaetigt=nur_bestaetigt, fuer_besitzer=ist_besitzer
+    )
 
 
 def _entfernen_nachweis(
@@ -306,6 +315,17 @@ def remove_own_e2ee_device(
             status_code=403,
             detail="Dieses Gerät kann sich nicht selbst entfernen.",
         )
+    if hindernis == "letzter_schluesselhalter":
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "last_key_holder",
+                "message": (
+                    "Das ist der letzte freigegebene Schluesselhalter. Entfernen "
+                    "wuerde alle Nachrichten unlesbar machen. Setze das Konto neu auf."
+                ),
+            },
+        )
 
     # Erst der Beleg, dann der Nachweis: ein Einmalcode oder Passkey gilt genau
     # einmal und darf nicht fuer eine 403 verbrannt werden.
@@ -334,9 +354,105 @@ def remove_own_e2ee_device(
             signature=req.signature,
             anfrage_familie=familie,
         )
+    except e2ee_device_service.LetzterSchluesselhalterError as e:
+        raise HTTPException(
+            status_code=409,
+            detail={"code": "last_key_holder", "message": str(e)},
+        )
     except e2ee_device_service.GeraeteaenderungAbgelehntError as e:
         raise HTTPException(status_code=403, detail=str(e))
     return {"ok": entfernt}
+
+
+@router.post(
+    "/e2ee/devices/self/remove-batch",
+    dependencies=[Depends(_check_social_enabled), Depends(verify_csrf), Depends(auth_rate_limit)],
+)
+def remove_own_e2ee_devices_batch(
+    req: E2eeDeviceBatchRemoveRequest,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+    familie: str | None = Depends(session_familie),
+) -> dict:
+    """Entfernt mehrere gewählte E2EE-Geräte in einem Schritt mit gemeinsamem Nachweis."""
+    eindeutig: list = []
+    gesehen: set[str] = set()
+    for ziel in req.devices:
+        tid = (ziel.device_id or "").strip()
+        if not tid or tid in gesehen:
+            continue
+        gesehen.add(tid)
+        eindeutig.append(ziel)
+
+    hindernis, vorhandene_ids, nicht_gefunden = e2ee_device_service.entfernen_batch_hindernis(
+        db, user, [z.device_id for z in eindeutig], anfrage_familie=familie
+    )
+    if hindernis == "nicht_gefunden":
+        raise HTTPException(status_code=404, detail="Geräte nicht gefunden")
+    if hindernis == "selbst":
+        raise HTTPException(
+            status_code=403,
+            detail="Dieses Gerät kann sich nicht selbst entfernen.",
+        )
+    if hindernis == "letzter_schluesselhalter":
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "last_key_holder",
+                "message": (
+                    "Die Auswahl umfasst alle freigegebenen Schluesselhalter. Entfernen "
+                    "wuerde alle Nachrichten unlesbar machen. Setze das Konto neu auf."
+                ),
+            },
+        )
+
+    vorhandene_id_set = set(vorhandene_ids)
+    vorhandene_ziele = [z for z in eindeutig if z.device_id.strip() in vorhandene_id_set]
+    for ziel in vorhandene_ziele:
+        if (
+            e2ee_device_service.eintrag_ist_freigegeben(db, user, ziel.device_id)
+            and (ziel.approver_device_id or "").strip() in vorhandene_id_set
+        ):
+            raise HTTPException(
+                status_code=403,
+                detail="Ein freigegebenes Gerät entfernt nur ein freigegebenes Gerät.",
+            )
+        if not e2ee_device_service.entfernen_beleg_gilt(
+            db, user, ziel.device_id, ziel.approver_device_id, ziel.signature
+        ):
+            raise HTTPException(
+                status_code=403,
+                detail="Ein freigegebenes Gerät entfernt nur ein freigegebenes Gerät.",
+            )
+
+    if any(
+        e2ee_device_service.eintrag_ist_freigegeben(db, user, ziel.device_id)
+        for ziel in vorhandene_ziele
+    ):
+        _entfernen_nachweis(
+            db,
+            user,
+            password=req.password,
+            otp_code=req.otp_code,
+            passkey=req.passkey,
+        )
+
+    try:
+        removed, batch_nicht_gefunden = e2ee_device_service.vergessen_batch(
+            db,
+            user,
+            [(z.device_id, z.approver_device_id, z.signature) for z in vorhandene_ziele],
+            anfrage_familie=familie,
+        )
+    except e2ee_device_service.LetzterSchluesselhalterError as e:
+        raise HTTPException(
+            status_code=409,
+            detail={"code": "last_key_holder", "message": str(e)},
+        )
+    except e2ee_device_service.GeraeteaenderungAbgelehntError as e:
+        raise HTTPException(status_code=403, detail=str(e))
+    alle_nicht_gefunden = list(dict.fromkeys([*nicht_gefunden, *batch_nicht_gefunden]))
+    return {"ok": True, "removed": removed, "not_found": alle_nicht_gefunden}
 
 
 @router.post("/e2ee/devices/self/reset", dependencies=[Depends(_check_social_enabled), Depends(verify_csrf), Depends(auth_rate_limit)])
@@ -364,4 +480,5 @@ def reset_own_e2ee_devices(
         passkey=req.passkey,
     )
 
-    return {"ok": True, "removed": e2ee_device_service.zuruecksetzen(db, user, familie)}
+    ergebnis = e2ee_device_service.zuruecksetzen(db, user, familie)
+    return {"ok": True, **ergebnis}

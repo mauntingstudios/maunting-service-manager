@@ -8,7 +8,7 @@
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { Button } from '@/Singra/UI'
+import { Button } from '@maunting/ui'
 
 import { SCHLAFEN_NACH, useEinstellungenStore, type SchlafenNach } from '../services/einstellungenStore'
 import { useGeraetKonfig } from '../services/geraetKonfig'
@@ -74,7 +74,7 @@ export function Leistung() {
           name={t('browser.einstellungen.schlafenNach')}
           hinweis={t('browser.einstellungen.schlafenHinweis')}
           wert={String(schlafenNach)}
-          optionen={SCHLAFEN_NACH.map((m) => ({ value: String(m), label: m ? t('browser.einstellungen.minuten', { count: m }) : t('browser.einstellungen.nie') }))}
+          optionen={SCHLAFEN_NACH.map((m) => ({ value: String(m), label: m ? t('browser.einstellungen.minuten', { count: m }) : t('common.never') }))}
           aendern={(v) => setzen({ schlafenNach: Number(v) as SchlafenNach })}
         />
         <Schalterzeile

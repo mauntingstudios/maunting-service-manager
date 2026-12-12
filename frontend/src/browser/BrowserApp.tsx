@@ -12,22 +12,31 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom'
+import { listen } from '@tauri-apps/api/event'
 
-import { ThirdPartyPrivacyDialog } from '@/Singra/UI'
+import { ThirdPartyPrivacyDialog } from '@/features/privacy/ThirdPartyPrivacyDialog'
 import { BrowserBestaetigungDialog } from '@/components/BrowserBestaetigungDialog'
+import { PasskeyFernBestaetigung } from '@/components/PasskeyFernBestaetigung'
 import { AnrufEbene } from '@/components/calling/AnrufEbene'
 import { PanelPopupModal } from '@/components/popups/PanelPopupModal'
 import { ServerIncidentNotifier } from '@/components/notifications/ServerIncidentNotifier'
 import { FreundschaftsWache } from '@/components/social/FreundschaftsWache'
-import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
-import { PromptDialog } from '@/components/ui/PromptDialog'
+import { ConfirmDialog } from '@/components/app/ConfirmDialog'
+import { PromptDialog } from '@/components/app/PromptDialog'
+import { ABGEMELDET } from '@/desktop/auth'
+import { SmartcardWalletModal } from '@/desktop/vault/SmartcardWalletModal'
 import { eingangBeobachten } from '@/desktop/vault/tresorEingang'
 import { tresorAutoSperrQuelle, useVaultStore } from '@/desktop/vault/vaultStore'
+import { teamTresorAutoSperrQuelle, useTeamVaultStore } from '@/desktop/vault/teamVaultStore'
 import { useAutoSperre } from '@/hooks/useAutoSperre'
 import { useMessengerSperreBereitschaft } from '@/hooks/useMessengerSperre'
+import { useFensterRahmen } from '@/hooks/useFensterRahmen'
+import { useHasPermission } from '@/hooks/useHasPermission'
 import { usePresenceAndActivity } from '@/hooks/usePresenceAndActivity'
+import { useAuthStore } from '@/stores/authStore'
 import { usePublicSettingsStore } from '@/stores/publicSettingsStore'
 import { useCallStore } from '@/stores/useCallStore'
+import { useAndroidChatOpen } from '@/lib/androidChatRoute'
 
 import { Adresszeile, type AdresszeileGriff } from './kopf/Adresszeile'
 import { HandyLeiste } from './kopf/HandyLeiste'
@@ -43,13 +52,15 @@ import { useOhneEdgeMenue } from './seite/EigenesMenue'
 import { FormularLeiste } from './seite/FormularLeiste'
 import { Meldungsleiste } from './seite/Meldungsleiste'
 import { Seitenflaeche } from './seite/Seitenflaeche'
+import { WALLET_EREIGNIS } from './seite/start/walletEinstieg'
 import { useAktualisierung } from './services/aktualisierung'
 import { useDrittanbieterHinweisStore } from './services/drittanbieterHinweisStore'
 import { useEinstellungenStore } from './services/einstellungenStore'
 import { useDownloadHinweis } from './services/useDownloadHinweis'
 import { useGeraetKonfig } from './services/geraetKonfig'
+import { useAnsicht } from './entwickler/werkzeuge'
 import { kuerzelAusfuehren, useKuerzel, type KuerzelZiele } from './services/kuerzel'
-import { tabEreignisse } from './services/nativ'
+import { neuerTabEreignisse, tabEreignisse, untersuchenEreignisse } from './services/nativ'
 import { erweiterungenStarten } from './erweiterungen/erweiterungen'
 import { useLeistung } from './services/leistung'
 import { useDarstellung } from './services/darstellung'
@@ -62,10 +73,15 @@ import { einrichten as gesperrtEinrichten } from './services/tresorGesperrt'
 import { useWidget } from './services/widget'
 import { useUeberdeckungBeobachten } from './services/ueberdeckung'
 import { useVerlaufFrist } from './services/verlaufStore'
-import { zurueckSchliessenOffen } from '@/Singra/UI/useZurueckSchliesst'
+import { zurueckSchliessenOffen } from '@maunting/ui'
 import { Uebersetzungsleiste } from './uebersetzung/Uebersetzungsleiste'
+import { useUebersetzung } from './uebersetzung/ablauf'
+import { nativ } from './services/nativ'
+import { normalizePanelLanguage } from '@/config/panelLocales'
+import i18n from '@/i18n'
 import { vollbildHinweis } from './seite/vollbildHinweis'
 import { useSuche } from './services/suche'
+import { SaisonDeko } from '@/season/SaisonDeko'
 
 declare global {
   interface Window {
@@ -74,6 +90,7 @@ declare global {
 }
 
 export function BrowserApp() {
+  useFensterRahmen()
   return (
     <MemoryRouter initialEntries={['/']}>
       <Wurzel />
@@ -117,8 +134,11 @@ function Wurzel() {
   const stand = useSitzung((s) => s.stand)
   const gekoppelt = istGekoppelt(stand)
   const angemeldet = stand === 'an'
-  const social = usePublicSettingsStore((s) => s.social_enabled)
+  const socialEnabled = usePublicSettingsStore((s) => s.social_enabled)
+  const canUseMessenger = useHasPermission('messenger.use')
+  const social = socialEnabled && canUseMessenger
   const tresorOffen = useVaultStore((s) => s.isUnlocked)
+  const teamTresorOffen = useTeamVaultStore((s) => s.isUnlocked)
   const anruf = useCallStore((s) => s.state !== 'idle')
   const leiste = useEinstellungenStore((s) => s.leiste)
   const panelSeite = useEinstellungenStore((s) => s.panelSeite)
@@ -142,10 +162,37 @@ function Wurzel() {
   useWetterWidget()
   // Dieselben Schlösser wie in MSS: Tresor und Messenger sperren sich selbst.
   useAutoSperre(tresorAutoSperrQuelle, tresorOffen)
+  useAutoSperre(teamTresorAutoSperrQuelle, teamTresorOffen)
   useMessengerSperreBereitschaft()
   useTabWechselSperre()
   usePresenceAndActivity(angemeldet && social, angemeldet && social)
   useEffect(() => (gekoppelt ? eingangBeobachten() : undefined), [gekoppelt])
+  useAndroidChatOpen(gekoppelt && angemeldet, social, navigate)
+
+  // Gerätebenachrichtigungen sind am Konto an: den Android-Dienst nach dem
+  // Start sicherstellen. Er überlebt danach Neustart und Update.
+  useEffect(() => {
+    if (!angemeldet || !istAndroid() || !navigator.onLine) return
+    const user = useAuthStore.getState().user
+    if (!user) return
+    void import('@/services/hintergrunddienst')
+      .then((m) => m.sicherstellen(user.device_notifications !== false))
+      .catch(() => {})
+  }, [angemeldet])
+
+  // Die Android-Berechtigung gehört an den Anfang, nicht an eine Testmeldung:
+  // ohne sie läuft der Dienst, aber keine Meldung erscheint.
+  useEffect(() => {
+    if (!angemeldet || !istAndroid()) return
+    const user = useAuthStore.getState().user
+    if (!user || user.device_notifications === false) return
+    const timer = window.setTimeout(() => {
+      void import('@/lib/benachrichtigung')
+        .then((m) => m.pruefeUndFrageGeraeteBerechtigung())
+        .catch(() => {})
+    }, 1500)
+    return () => window.clearTimeout(timer)
+  }, [angemeldet])
   // Offen einmal eingerichtet, kann der Browser auch bei gesperrtem Tresor
   // speichern. Erst nach dem Abgleich: sonst fehlte das Schlüsselpaar des
   // Tresors noch, und es entstünde ein zweites.
@@ -159,6 +206,21 @@ function Wurzel() {
     void useTabsStore.getState().hochfahren()
   }, [])
   useEffect(() => {
+    const zurKopplung = () => {
+      navigate('/koppeln')
+    }
+    window.addEventListener(ABGEMELDET, zurKopplung)
+    return () => window.removeEventListener(ABGEMELDET, zurKopplung)
+  }, [navigate])
+  // Der Wallet-Einstieg (Suchleiste, Smartcard-Widget) öffnet per Ereignis —
+  // dasselbe wie in MSS, erst nach Geräte-Auth (`walletEinstieg.ts`).
+  const [walletOffen, setWalletOffen] = useState(false)
+  useEffect(() => {
+    const oeffnen = () => setWalletOffen(true)
+    window.addEventListener(WALLET_EREIGNIS, oeffnen)
+    return () => window.removeEventListener(WALLET_EREIGNIS, oeffnen)
+  }, [])
+  useEffect(() => {
     let aus: (() => void) | null = null
     let weg = false
     void erweiterungenStarten().then((f) => (weg ? f() : (aus = f)))
@@ -167,6 +229,83 @@ function Wurzel() {
       aus?.()
     }
   }, [])
+
+  useEffect(() => {
+    let unlistenUntersuchen: (() => void) | null = null
+    let unlistenNeuerTab: (() => void) | null = null
+    let unlistenKontextBefehl: (() => void) | null = null
+    let aktiv = true
+
+    void untersuchenEreignisse((daten) => {
+      const { setUntersuchen, setAnsicht } = useAnsicht.getState()
+      setUntersuchen({ tab: daten.tab, x: daten.x / window.devicePixelRatio, y: daten.y / window.devicePixelRatio })
+      setAnsicht('elemente')
+      navigate('/entwickler')
+    }).then((weg) => {
+      if (aktiv) unlistenUntersuchen = weg
+      else weg()
+    })
+
+    void neuerTabEreignisse((daten) => {
+      useTabsStore.getState().neuerTab(daten.url, { privat: daten.privat })
+    }).then((weg) => {
+      if (aktiv) unlistenNeuerTab = weg
+      else weg()
+    })
+
+    void listen<{ aktion: string; tab: string; url?: string; privat?: boolean; hintergrund?: boolean; x?: number; y?: number }>(
+      'msb:kontext-befehl',
+      (e) => {
+        const d = e.payload
+        if (d.aktion === 'neu_laden') {
+          useTabsStore.getState().aktion('neu_laden')
+        } else if (d.aktion === 'zurueck') {
+          useTabsStore.getState().aktion('zurueck')
+        } else if (d.aktion === 'vor') {
+          useTabsStore.getState().aktion('vor')
+        } else if (d.aktion === 'neuer_tab' && d.url) {
+          useTabsStore.getState().neuerTab(d.url, { nach: d.tab, privat: d.privat, hintergrund: d.hintergrund })
+        } else if (d.aktion === 'untersuchen') {
+          const { setUntersuchen, setAnsicht } = useAnsicht.getState()
+          setUntersuchen({ tab: d.tab, x: (d.x ?? 0) / window.devicePixelRatio, y: (d.y ?? 0) / window.devicePixelRatio })
+          setAnsicht('elemente')
+          navigate('/entwickler')
+        } else if (d.aktion === 'uebersetzen') {
+          const tab = useTabsStore.getState().tabs.find((t) => t.id === d.tab)
+          if (tab) {
+            const sprache = normalizePanelLanguage(i18n.language)
+            void useUebersetzung.getState().oeffnen(tab, sprache)
+          }
+        } else if (d.aktion === 'drucken') {
+          void nativ.tabDrucken(d.tab)
+        } else if (d.aktion === 'seite_speichern') {
+          const tab = useTabsStore.getState().tabs.find((t) => t.id === d.tab)
+          if (tab?.url) {
+            void nativ.downloadOeffnen(tab.url).catch(() => null)
+          }
+        } else if (d.aktion === 'bild_speichern' && d.url) {
+          void nativ.downloadOeffnen(d.url).catch(() => null)
+        }
+      },
+    ).then((weg) => {
+      if (aktiv) unlistenKontextBefehl = weg
+      else weg()
+    })
+
+    const aufGeheZu = (e: Event) => {
+      const ce = e as CustomEvent<string>
+      if (typeof ce.detail === 'string') navigate(ce.detail)
+    }
+    window.addEventListener('msb:gehe-zu', aufGeheZu)
+
+    return () => {
+      aktiv = false
+      window.removeEventListener('msb:gehe-zu', aufGeheZu)
+      unlistenUntersuchen?.()
+      unlistenNeuerTab?.()
+      unlistenKontextBefehl?.()
+    }
+  }, [navigate])
 
   const ziele = useMemo<KuerzelZiele>(
     () => ({
@@ -258,11 +397,11 @@ function Wurzel() {
 
   return (
     <div
-      className={`flex h-dvh flex-col overflow-hidden bg-background text-on-surface ${handy && !imVollbild ? 'pl-[var(--msm-links-sicher)] pr-[var(--msm-rechts-sicher)]' : ''}`}
+      className={`${handy ? '' : 'mui-window'} flex h-dvh flex-col overflow-hidden bg-background text-on-surface ${handy && !imVollbild ? 'pl-[var(--msm-links-sicher)] pr-[var(--msm-rechts-sicher)]' : ''}`}
     >
       {/* Dieselbe Meldestelle wie in Web und MSS: Zahl, Ton und Toast. */}
       {angemeldet && <ServerIncidentNotifier />}
-      {angemeldet && <FreundschaftsWache />}
+      {angemeldet && social && <FreundschaftsWache />}
       {/* Bei geschlossenem Messenger hält Pontis das Gerätepostfach offen. */}
       {angemeldet && social && gekoppelt && !messengerOffen && <MessengerHintergrund />}
       {handy ? (
@@ -284,7 +423,7 @@ function Wurzel() {
         {!imVollbild && !handy && tabAusrichtung === 'vertikal' && <VertikaleTableiste />}
         {!imVollbild && !handy && leiste === 'links' && <Seitenleiste seite="links" />}
         {!imVollbild && !handy && panelSeite === 'links' && <Panel seite="links" />}
-        <div className="flex min-w-0 flex-1 flex-col">
+        <div className="flex min-w-0 flex-1 flex-col relative">
           {!imVollbild && <Meldungsleiste />}
           {!imVollbild && <FormularLeiste />}
           {!imVollbild && <Uebersetzungsleiste />}
@@ -308,9 +447,17 @@ function Wurzel() {
           <AnrufEbene />
         </div>
       )}
+      <SaisonDeko gekoppelt={gekoppelt} />
+      {/* Vollbild Smartcard-Wallet-Modus, wie in MSS — nur per Geräte-Auth. */}
+      <SmartcardWalletModal isOpen={walletOffen} onClose={() => setWalletOffen(false)} />
       <ConfirmDialog />
       <PromptDialog />
       <BrowserBestaetigungDialog />
+      <PasskeyFernBestaetigung
+        onOeffnen={(url) => {
+          useTabsStore.getState().neuerTab(url)
+        }}
+      />
       <ThirdPartyPrivacyDialog
         open={!!ausstehenderDrittanbieter}
         onConfirm={() => {

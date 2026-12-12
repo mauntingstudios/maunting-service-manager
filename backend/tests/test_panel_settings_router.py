@@ -217,166 +217,39 @@ class TestSecretKeyFailFast:
         # Positive condition for secret_key fail-fast RuntimeError path exercised (actual raise on prod startup in config.py; reload avoided per testing-runtime stability)
 
 
-class TestGitHubTokenEndpoints:
-    """Coverage fuer Panel-weites GitHub-PAT (fuer source.type=github)."""
+class TestGitHubTokenEndpointsRemoved:
+    """Der panelweite GitHub-Token-Pfad wurde entfernt (nur Profil-Tokens)."""
 
-    def test_get_status_returns_no_token(
-        self, client: TestClient, owner_cookies: dict, monkeypatch: pytest.MonkeyPatch
+    def test_github_token_endpoints_return_404(
+        self, client: TestClient, owner_cookies: dict, csrf_token: str
     ):
-        monkeypatch.delenv("MSM_GITHUB_CLONE_TOKEN", raising=False)
-        from services.github_token_service import clear_panel_token
-
-        clear_panel_token()
-        res = client.get("/api/settings/github-token", cookies=owner_cookies)
-        assert res.status_code == 200
-        body = res.json()
-        assert body == {"configured": False, "source": "none"}
-
-    def test_post_token_requires_permission(
-        self, client: TestClient, regular_user: User, user_cookies: dict, user_csrf_token: str
-    ):
-        res = client.post(
-            "/api/settings/github-token",
-            cookies=user_cookies,
-            headers={"X-CSRF-Token": user_csrf_token},
-            json={"github_token": "ghp_test"},
+        assert client.get("/api/settings/github-token", cookies=owner_cookies).status_code == 404
+        assert (
+            client.post(
+                "/api/settings/github-token",
+                cookies=owner_cookies,
+                headers={"X-CSRF-Token": csrf_token},
+                json={"github_token": "ghp_test"},
+            ).status_code
+            == 404
         )
-        assert res.status_code == 403
+        assert (
+            client.delete(
+                "/api/settings/github-token",
+                cookies=owner_cookies,
+                headers={"X-CSRF-Token": csrf_token},
+            ).status_code
+            == 404
+        )
 
-    def test_post_token_requires_csrf(
+    def test_get_full_settings_excludes_github_token_fields(
         self, client: TestClient, owner_cookies: dict
     ):
-        res = client.post(
-            "/api/settings/github-token",
-            cookies=owner_cookies,
-            json={"github_token": "ghp_test"},
-        )
-        assert res.status_code == 403
-
-    def test_post_token_persists_and_status_reflects(
-        self, client: TestClient, owner_cookies: dict, csrf_token: str, monkeypatch: pytest.MonkeyPatch
-    ):
-        monkeypatch.delenv("MSM_GITHUB_CLONE_TOKEN", raising=False)
-        from services.github_token_service import clear_panel_token
-
-        clear_panel_token()
-        res = client.post(
-            "/api/settings/github-token",
-            cookies=owner_cookies,
-            headers={"X-CSRF-Token": csrf_token},
-            json={"github_token": "ghp_test_persisted"},
-        )
-        assert res.status_code == 200
-        body = res.json()
-        assert body["github_token_configured"] is True
-        assert body["github_token_source"] == "panel"
-        # Security: das Token darf NICHT in der Response erscheinen
-        assert "ghp_test_persisted" not in str(body)
-
-        status_res = client.get("/api/settings/github-token", cookies=owner_cookies)
-        assert status_res.status_code == 200
-        assert status_res.json() == {"configured": True, "source": "panel"}
-
-        # Cleanup
-        clear_panel_token()
-
-    def test_post_token_rejects_empty(
-        self, client: TestClient, owner_cookies: dict, csrf_token: str
-    ):
-        res = client.post(
-            "/api/settings/github-token",
-            cookies=owner_cookies,
-            headers={"X-CSRF-Token": csrf_token},
-            json={"github_token": ""},
-        )
-        assert res.status_code == 400
-
-    def test_post_token_rejects_too_long(
-        self, client: TestClient, owner_cookies: dict, csrf_token: str
-    ):
-        res = client.post(
-            "/api/settings/github-token",
-            cookies=owner_cookies,
-            headers={"X-CSRF-Token": csrf_token},
-            json={"github_token": "x" * 600},
-        )
-        assert res.status_code == 400
-
-    def test_post_token_rejects_control_chars(
-        self, client: TestClient, owner_cookies: dict, csrf_token: str
-    ):
-        res = client.post(
-            "/api/settings/github-token",
-            cookies=owner_cookies,
-            headers={"X-CSRF-Token": csrf_token},
-            json={"github_token": "abc\ndef"},
-        )
-        assert res.status_code == 400
-
-    def test_delete_token_requires_csrf(
-        self, client: TestClient, owner_cookies: dict
-    ):
-        res = client.delete("/api/settings/github-token", cookies=owner_cookies)
-        assert res.status_code == 403
-
-    def test_delete_token_ok(
-        self, client: TestClient, owner_cookies: dict, csrf_token: str
-    ):
-        from services.github_token_service import clear_panel_token, set_panel_token
-
-        set_panel_token("ghp_t")
-        res = client.delete(
-            "/api/settings/github-token",
-            cookies=owner_cookies,
-            headers={"X-CSRF-Token": csrf_token},
-        )
-        assert res.status_code == 200
-        body = res.json()
-        assert body["github_token_configured"] is False
-        assert body["github_token_source"] == "none"
-        clear_panel_token()
-
-    def test_panel_token_wins_over_env_and_env_fallback(
-        self, client: TestClient, owner_cookies: dict, csrf_token: str, monkeypatch: pytest.MonkeyPatch
-    ):
-        from services.github_token_service import clear_panel_token, set_panel_token
-
-        monkeypatch.setenv("MSM_GITHUB_CLONE_TOKEN", "ghp_env_wins")
-        set_panel_token("ghp_panel")
-        res = client.get("/api/settings/github-token", cookies=owner_cookies)
-        assert res.status_code == 200
-        body = res.json()
-        assert body["source"] == "panel"
-        assert body["configured"] is True
-
-        clear_panel_token()
-        res_fallback = client.get("/api/settings/github-token", cookies=owner_cookies)
-        assert res_fallback.status_code == 200
-        body_fallback = res_fallback.json()
-        assert body_fallback["source"] == "env"
-        assert body_fallback["configured"] is True
-        clear_panel_token()
-
-    def test_get_full_settings_includes_github_token_fields(
-        self, client: TestClient, owner_cookies: dict, monkeypatch: pytest.MonkeyPatch
-    ):
-        from services.github_token_service import clear_panel_token, set_panel_token
-
-        monkeypatch.delenv("MSM_GITHUB_CLONE_TOKEN", raising=False)
-        clear_panel_token()
         res = client.get("/api/settings", cookies=owner_cookies)
         assert res.status_code == 200
         body = res.json()
-        assert "github_token_configured" in body
-        assert "github_token_source" in body
-        set_panel_token("ghp_panel_present")
-        res = client.get("/api/settings", cookies=owner_cookies)
-        body = res.json()
-        assert body["github_token_configured"] is True
-        assert body["github_token_source"] == "panel"
-        # Token darf im Response nirgends auftauchen
-        assert "ghp_panel_present" not in str(body)
-        clear_panel_token()
+        assert "github_token_configured" not in body
+        assert "github_token_source" not in body
 
 
 class TestBooleanToggleRoundTrip:
@@ -398,11 +271,13 @@ class TestBooleanToggleRoundTrip:
         "notes_enabled",
         "vault_enabled",
         "social_enabled",
+        "shop_enabled",
         "desktop_app_download_enabled",
         "story_fable_download_enabled",
         "imprint_enabled",
         "support_widget_enabled",
         "captcha_enabled",
+        "seasonal_enabled",
     ]
 
     @pytest.mark.parametrize("key", TOGGLES)
@@ -425,9 +300,382 @@ class TestBooleanToggleRoundTrip:
             )
 
 
+class TestSeasonalSettings:
+    """Saisonale Akzente: Defaults, Roundtrip und die Form der Public-API."""
+
+    def test_get_settings_includes_auto_defaults(
+        self, client: TestClient, owner_cookies: dict
+    ):
+        body = client.get("/api/settings", cookies=owner_cookies).json()
+        assert body["seasonal_enabled"] is True
+        assert body["season_birthday_mode"] == "auto"
+        assert body["season_birthday_start"] == "05-18T00:00"
+        assert body["season_birthday_end"] == "05-22T23:59"
+        assert body["season_halloween_mode"] == "auto"
+        assert body["season_halloween_start"] == "10-24T00:00"
+        assert body["season_halloween_end"] == "11-01T06:00"
+        assert body["season_christmas_mode"] == "auto"
+        assert body["season_christmas_start"] == "12-01T00:00"
+        assert body["season_christmas_end"] == "01-06T23:59"
+
+    def test_modes_and_windows_survive_roundtrip(
+        self, client: TestClient, owner_cookies: dict, csrf_token: str
+    ):
+        payload = {
+            "season_halloween_mode": "on",
+            "season_halloween_start": "10-31T18:30",
+            "season_halloween_end": "11-01T02:00",
+            "season_christmas_mode": "off",
+            "season_christmas_start": "12-24T16:00",
+            "season_christmas_end": "12-26T23:59",
+        }
+        res = client.post(
+            "/api/settings",
+            cookies=owner_cookies,
+            headers={"X-CSRF-Token": csrf_token},
+            json=payload,
+        )
+        assert res.status_code == 200
+
+        body = client.get("/api/settings", cookies=owner_cookies).json()
+        for key, expected in payload.items():
+            assert body[key] == expected
+
+    @pytest.mark.parametrize("mode", ["off", "auto", "on"])
+    def test_all_modes_are_accepted(
+        self, client: TestClient, owner_cookies: dict, csrf_token: str, mode: str
+    ):
+        res = client.post(
+            "/api/settings",
+            cookies=owner_cookies,
+            headers={"X-CSRF-Token": csrf_token},
+            json={"season_halloween_mode": mode},
+        )
+        assert res.status_code == 200
+        body = client.get("/api/settings", cookies=owner_cookies).json()
+        assert body["season_halloween_mode"] == mode
+
+    def test_invalid_mode_is_rejected(
+        self, client: TestClient, owner_cookies: dict, csrf_token: str
+    ):
+        res = client.post(
+            "/api/settings",
+            cookies=owner_cookies,
+            headers={"X-CSRF-Token": csrf_token},
+            json={"season_halloween_mode": "immer"},
+        )
+        assert res.status_code == 400
+
+    @pytest.mark.parametrize(
+        "window",
+        [
+            "2026-10-24T00:00",
+            "13-01T00:00",
+            "02-30T12:00",
+            "10-24T24:00",
+            "10-24 00:00",
+        ],
+    )
+    def test_invalid_window_is_rejected(
+        self, client: TestClient, owner_cookies: dict, csrf_token: str, window: str
+    ):
+        res = client.post(
+            "/api/settings",
+            cookies=owner_cookies,
+            headers={"X-CSRF-Token": csrf_token},
+            json={"season_halloween_start": window},
+        )
+        assert res.status_code == 400
+
+    def test_seasonal_change_publishes_a_theme_event(
+        self, client: TestClient, owner_cookies: dict, csrf_token: str
+    ):
+        from services.sync_event_service import SyncEventService
+
+        conn_id, queue = SyncEventService.subscribe(user_id=999_999, is_admin=True)
+        try:
+            res = client.post(
+                "/api/settings",
+                cookies=owner_cookies,
+                headers={"X-CSRF-Token": csrf_token},
+                json={"season_halloween_mode": "on"},
+            )
+            assert res.status_code == 200
+            event = queue.get_nowait()
+            assert event["entity"] == "theme"
+            assert event["action"] == "changed"
+        finally:
+            SyncEventService.unsubscribe(conn_id)
+
+    def test_public_settings_expose_the_seasonal_block(self, client: TestClient):
+        body = client.get("/api/settings/public").json()
+        assert body["seasonal"]["enabled"] is True
+        assert body["seasonal"]["birthday"] == {
+            "mode": "auto",
+            "start": "05-18T00:00",
+            "end": "05-22T23:59",
+        }
+        assert body["seasonal"]["halloween"] == {
+            "mode": "auto",
+            "start": "10-24T00:00",
+            "end": "11-01T06:00",
+        }
+        assert body["seasonal"]["christmas"] == {
+            "mode": "auto",
+            "start": "12-01T00:00",
+            "end": "01-06T23:59",
+        }
+
+
+def test_public_settings_expose_shop_toggle(client: TestClient):
+    """Die oeffentliche Storefront liest den Schalter ohne Anmeldung (Default: aus)."""
+    body = client.get("/api/settings/public").json()
+    assert body.get("shop_enabled") is False
+    assert body.get("external_shop_url") == ""
+
+
+def test_external_shop_url_roundtrip_and_validation(
+    client: TestClient, owner_cookies: dict, csrf_token: str
+):
+    bad = client.post(
+        "/api/settings",
+        cookies=owner_cookies,
+        headers={"X-CSRF-Token": csrf_token},
+        json={"external_shop_url": "javascript:alert(1)"},
+    )
+    assert bad.status_code == 400
+
+    bad_ftp = client.post(
+        "/api/settings",
+        cookies=owner_cookies,
+        headers={"X-CSRF-Token": csrf_token},
+        json={"external_shop_url": "ftp://shop.example.com"},
+    )
+    assert bad_ftp.status_code == 400
+
+    ok = client.post(
+        "/api/settings",
+        cookies=owner_cookies,
+        headers={"X-CSRF-Token": csrf_token},
+        json={"external_shop_url": "https://shop.example.com/"},
+    )
+    assert ok.status_code == 200
+    assert client.get("/api/settings/public").json()["external_shop_url"] == "https://shop.example.com"
+
+    cleared = client.post(
+        "/api/settings",
+        cookies=owner_cookies,
+        headers={"X-CSRF-Token": csrf_token},
+        json={"external_shop_url": ""},
+    )
+    assert cleared.status_code == 200
+    assert client.get("/api/settings/public").json()["external_shop_url"] == ""
+
+
 def test_public_settings_expose_panel_url_without_trailing_slash(client: TestClient):
     from config import settings
 
     res = client.get("/api/settings/public")
     assert res.status_code == 200
     assert res.json()["panel_url"] == (settings.panel_url or "").rstrip("/")
+
+
+def test_localhost_connections_lifecycle(
+    client: TestClient, owner_user: User, owner_cookies: dict, csrf_token: str
+):
+    from config import is_localhost_origin, is_localhost_origin_allowed
+    from services.panel_settings_service import PanelSettingsService
+
+    assert is_localhost_origin("http://localhost:1430") is True
+    assert is_localhost_origin("http://localhost:1450") is True
+    assert is_localhost_origin("http://127.0.0.1:8080") is True
+    assert is_localhost_origin("https://[::1]:9000") is True
+    assert is_localhost_origin("https://example.com") is False
+
+    # Get settings initially shows allow_localhost_connections
+    res = client.get("/api/settings", cookies=owner_cookies)
+    assert res.status_code == 200
+    assert "allow_localhost_connections" in res.json()
+
+    # Wrong password is rejected
+    res_err = client.post(
+        "/api/settings",
+        cookies=owner_cookies,
+        headers={"X-CSRF-Token": csrf_token},
+        json={
+            "allow_localhost_connections": True,
+            "confirm_password": "WrongPassword999!",
+        },
+    )
+    assert res_err.status_code == 401
+
+    # Correct password enables it
+    res_ok = client.post(
+        "/api/settings",
+        cookies=owner_cookies,
+        headers={"X-CSRF-Token": csrf_token},
+        json={
+            "allow_localhost_connections": True,
+            "confirm_password": "OwnerPass123!",
+        },
+    )
+    assert res_ok.status_code == 200
+    settings_after = client.get("/api/settings", cookies=owner_cookies).json()
+    assert settings_after["allow_localhost_connections"] is True
+    assert is_localhost_origin_allowed("http://localhost:1430") is True
+    assert is_localhost_origin_allowed("http://localhost:9999") is True
+
+    # Disable without password
+    res_off = client.post(
+        "/api/settings",
+        cookies=owner_cookies,
+        headers={"X-CSRF-Token": csrf_token},
+        json={
+            "allow_localhost_connections": False,
+        },
+    )
+    assert res_off.status_code == 200
+    settings_off = client.get("/api/settings", cookies=owner_cookies).json()
+    assert settings_off["allow_localhost_connections"] is False
+
+
+class TestLocalhostFreigabeOhneNachweis:
+    """Befund 46: Rein social (kein Passwort, kein 2FA) schaltet die
+    Localhost-Freigabe nicht per Sitzung ein, sondern per Einmal-Link."""
+
+    def _sozialer_admin(self, db, owner_user):
+        owner_user.has_password = False
+        owner_user.two_factor_enabled = False
+        owner_user.email_verified = True
+        db.commit()
+
+    def _schalter_aus(self, db):
+        from services.panel_settings_service import PanelSettingsService
+
+        PanelSettingsService.delete("allow_localhost_connections", db=db)
+        db.commit()
+
+    def test_link_statt_schalter(self, client, db, owner_user, owner_cookies, csrf_token):
+        from unittest.mock import AsyncMock, patch
+
+        self._sozialer_admin(db, owner_user)
+        self._schalter_aus(db)
+        assert owner_user.passkeys == []
+
+        with patch("routers.panel_settings.EmailService.is_configured", return_value=True), patch(
+            "routers.panel_settings.EmailService.send_localhost_freigabe_email", new_callable=AsyncMock
+        ) as send:
+            res = client.post(
+                "/api/settings",
+                cookies=owner_cookies,
+                headers={"X-CSRF-Token": csrf_token},
+                json={"allow_localhost_connections": True},
+            )
+        assert res.status_code == 403
+        assert res.json()["detail"]["code"] == "LOCALHOST_LINK_GESENDET"
+        send.assert_awaited_once()
+        assert send.await_args.args[0] == owner_user.email
+        assert client.get("/api/settings", cookies=owner_cookies).json()["allow_localhost_connections"] is False
+
+    def test_bestaetigter_link_schaltet_einmal(self, client, db, owner_user, owner_cookies, csrf_token):
+        from unittest.mock import AsyncMock, patch
+
+        self._sozialer_admin(db, owner_user)
+        self._schalter_aus(db)
+
+        with patch("routers.panel_settings.EmailService.is_configured", return_value=True), patch(
+            "routers.panel_settings.EmailService.send_localhost_freigabe_email", new_callable=AsyncMock
+        ) as send:
+            assert client.post(
+                "/api/settings",
+                cookies=owner_cookies,
+                headers={"X-CSRF-Token": csrf_token},
+                json={"allow_localhost_connections": True},
+            ).status_code == 403
+        token = send.await_args.args[2]
+
+        kopf = {"X-CSRF-Token": csrf_token}
+        ok = client.post(
+            "/api/settings/localhost-connections/confirm",
+            cookies=owner_cookies, headers=kopf, json={"token": token},
+        )
+        assert ok.status_code == 200
+        assert ok.json() == {"freigeschaltet": True}
+        assert client.get("/api/settings", cookies=owner_cookies).json()["allow_localhost_connections"] is True
+
+        # Einmal heißt einmal; Raten findet nichts.
+        assert client.post(
+            "/api/settings/localhost-connections/confirm",
+            cookies=owner_cookies, headers=kopf, json={"token": token},
+        ).status_code == 403
+        assert client.post(
+            "/api/settings/localhost-connections/confirm",
+            cookies=owner_cookies, headers=kopf, json={"token": "f" * 43},
+        ).status_code == 403
+
+    def test_ohne_bestaetigte_email_kein_link(self, client, db, owner_user, owner_cookies, csrf_token):
+        from unittest.mock import AsyncMock, patch
+
+        self._sozialer_admin(db, owner_user)
+        owner_user.email_verified = False
+        db.commit()
+        self._schalter_aus(db)
+
+        with patch("routers.panel_settings.EmailService.is_configured", return_value=True), patch(
+            "routers.panel_settings.EmailService.send_localhost_freigabe_email", new_callable=AsyncMock
+        ) as send:
+            res = client.post(
+                "/api/settings",
+                cookies=owner_cookies,
+                headers={"X-CSRF-Token": csrf_token},
+                json={"allow_localhost_connections": True},
+            )
+        assert res.status_code == 403
+        send.assert_not_awaited()
+        assert client.get("/api/settings", cookies=owner_cookies).json()["allow_localhost_connections"] is False
+
+
+def test_modulpruefung_hat_einen_ort_und_vier_aufrufer():
+    """Befund 18: `docs_enabled()` ist einmal definiert und wird genau viermal
+    aufgerufen (Docs-Route, Collab-Dienst, zweimal Panel-Route). Rohvergleiche
+    des Schalters gibt es nur noch in der Definition selbst. Am alten Stand
+    standen vier geteilte Vergleiche im Code."""
+    import pathlib
+    import re
+
+    aufruf = re.compile(r"\bdocs_enabled\(")
+    root = pathlib.Path(__file__).resolve().parents[1]
+    dateien = [
+        root / "services" / "panel_settings_service.py",
+        root / "routers" / "docs.py",
+        root / "routers" / "panel_settings.py",
+        root / "services" / "docs_collab_service.py",
+    ]
+    definitionen: list[str] = []
+    aufrufe: list[str] = []
+    rohvergleiche: list[str] = []
+    for pfad in dateien:
+        for nummer, zeile in enumerate(pfad.read_text(encoding="utf-8").splitlines(), 1):
+            gestrippt = zeile.strip()
+            fund = f"{pfad.name}:{nummer}"
+            if gestrippt.startswith("def docs_enabled("):
+                definitionen.append(fund)
+            elif aufruf.search(gestrippt) and not gestrippt.startswith(
+                ("from ", "import ", "#", "def ")
+            ):
+                aufrufe.append(fund)
+            if 'get("docs_enabled"' in gestrippt or "get('docs_enabled'" in gestrippt:
+                rohvergleiche.append(fund)
+    assert definitionen != [] and all(
+        fund.startswith("panel_settings_service.py") for fund in definitionen
+    ), definitionen
+    assert len(definitionen) == 1, definitionen
+    assert len(aufrufe) == 4, aufrufe
+    assert {fund.rsplit(":", 1)[0] for fund in aufrufe} == {
+        "docs.py",
+        "panel_settings.py",
+        "docs_collab_service.py",
+    }, aufrufe
+    # Der einzige Rohvergleich steht in der Definition selbst.
+    assert len(rohvergleiche) == 1, rohvergleiche
+    assert rohvergleiche[0].startswith("panel_settings_service.py"), rohvergleiche

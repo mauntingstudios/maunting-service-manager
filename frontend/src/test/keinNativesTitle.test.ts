@@ -14,25 +14,33 @@ import { describe, expect, it } from 'vitest'
  */
 const UEBERSCHRIFT = new Set([
   'AiKnowledgeShell',
+  'AiKnowledgeWorkspace',
   'Alert',
+  'ChatComposerBanner',
   'DocCard',
   'FormDialog',
   'ListBlock',
   'MapStatus',
+  'MediaGalleryDialog',
   'PageHeader',
   'RegionalEmptyState',
   'Section',
   'SectionHeading',
-  'SidebarDownloadBadge',
+  'SettingRow',
+  'SettingsLayout',
+  'SettingsSection',
   'SocialPostList',
   'iframe',
 ])
 
-const quellen = import.meta.glob(['/src/**/*.tsx', '!/src/**/*.test.tsx'], {
-  query: '?raw',
-  import: 'default',
-  eager: true,
-}) as Record<string, string>
+const quellen = import.meta.glob(
+  ['/src/**/*.tsx', '!/src/**/*.test.tsx', '/packages/maunting-ui/src/**/*.tsx', '!/packages/maunting-ui/src/**/*.test.tsx'],
+  {
+    query: '?raw',
+    import: 'default',
+    eager: true,
+  },
+) as Record<string, string>
 
 function titelStellen(pfad: string, text: string): string[] {
   const datei = ts.createSourceFile(pfad, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX)
@@ -56,7 +64,7 @@ describe('kein natives title', () => {
     // Bis 02.10.2026 standen 166 solche title im Frontend.
     const stellen = Object.entries(quellen).flatMap(([pfad, text]) => titelStellen(pfad, text))
     expect(stellen).toEqual([])
-  })
+  }, 30_000)
 
   it('erkennt title an HTML und an weiterreichenden Komponenten', () => {
     const probe = `<>

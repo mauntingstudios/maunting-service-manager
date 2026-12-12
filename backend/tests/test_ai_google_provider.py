@@ -58,7 +58,7 @@ def test_google_catalog_gemini_models() -> None:
     assert m25.model_id == "gemini-2.5-flash"
     assert m25.sieht is True
     assert m25.denkt is True
-    assert m25.stufen == ("low", "medium", "high")
+    assert m25.stufen == ("none", "low", "medium", "high")
     assert m25.standard_stufe == "medium"
     assert m25.kontext_tokens == 1_048_576
 
@@ -67,7 +67,7 @@ def test_google_catalog_gemini_models() -> None:
     assert m20_think is not None
     assert m20_think.sieht is True
     assert m20_think.denkt is True
-    assert m20_think.stufen == ("low", "medium", "high")
+    assert m20_think.stufen == ("none", "low", "medium", "high")
 
     # Gemini 1.5 Flash (ohne Thinking)
     m15 = katalog_lesen({"id": "gemini-1.5-flash", "thinking": False})
@@ -606,6 +606,77 @@ def test_clean_gemini_schema() -> None:
     assert cleaned["properties"]["filter"]["nullable"] is True
 
 
+def test_clean_gemini_schema_array_items_guarantee() -> None:
+    """Prüft, dass Arrays ohne items oder mit unvollständigem items-Typ abgesichert werden,
+    um WebSocket 1007 (invalid frame payload data / missing field items) abzuwenden.
+    Prüft auch das echte Werkzeug-Schema von project_workspace (interactions)."""
+    from services.ai_voice.gemini_live_session import _clean_gemini_schema
+    from services.ai_tools.project_tools import _WORKSPACE
+
+    # 1. Array ohne items (exakter Absturz-Grund des Users)
+    raw_missing_items = {
+        "type": "object",
+        "properties": {
+            "interactions": {
+                "type": "array",
+            }
+        }
+    }
+    cleaned_missing = _clean_gemini_schema(raw_missing_items)
+    inter_prop = cleaned_missing["properties"]["interactions"]
+    assert inter_prop["type"] == "ARRAY"
+    assert "items" in inter_prop, "Array-Property muss ein items-Objekt besitzen!"
+    assert isinstance(inter_prop["items"], dict)
+    assert "type" in inter_prop["items"], "Array items muss ein type-Feld haben!"
+    assert inter_prop["items"]["type"] != ""
+
+    # 2. Array mit leerem items-Objekt {}
+    raw_empty_items = {
+        "type": "object",
+        "properties": {
+            "tags": {
+                "type": "array",
+                "items": {}
+            }
+        }
+    }
+    cleaned_empty = _clean_gemini_schema(raw_empty_items)
+    tags_prop = cleaned_empty["properties"]["tags"]
+    assert tags_prop["type"] == "ARRAY"
+    assert "items" in tags_prop
+    assert "type" in tags_prop["items"]
+    assert tags_prop["items"]["type"] == "STRING"
+
+    # 3. Array mit items ohne type aber mit properties
+    raw_obj_items = {
+        "type": "object",
+        "properties": {
+            "steps": {
+                "type": "array",
+                "items": {
+                    "properties": {
+                        "name": {"type": "string"}
+                    }
+                }
+            }
+        }
+    }
+    cleaned_obj = _clean_gemini_schema(raw_obj_items)
+    steps_prop = cleaned_obj["properties"]["steps"]
+    assert steps_prop["type"] == "ARRAY"
+    assert steps_prop["items"]["type"] == "OBJECT"
+    assert "name" in steps_prop["items"]["properties"]
+
+    # 4. Das reale Werkzeug project_workspace
+    cleaned_ws = _clean_gemini_schema(_WORKSPACE["function"]["parameters"])
+    ws_inter = cleaned_ws["properties"]["interactions"]
+    assert ws_inter["type"] == "ARRAY"
+    assert "items" in ws_inter
+    assert "type" in ws_inter["items"]
+    assert ws_inter["items"]["type"] == "OBJECT"
+    assert "selector" in ws_inter["items"]["properties"]
+
+
 def test_google_catalog_models_prefix_and_native_limits() -> None:
     """Prüft models/ Präfix-Bereinigung und Einlesen von Google-REST Token-Limits."""
     raw = {
@@ -622,7 +693,7 @@ def test_google_catalog_models_prefix_and_native_limits() -> None:
     assert m.kontext_tokens == 1_000_000
     assert m.max_ausgabe_tokens == 8_192
     assert m.denkt is True
-    assert m.stufen == ("low", "medium", "high")
+    assert m.stufen == ("none", "low", "medium", "high")
     assert m.standard_stufe == "medium"
 
 
@@ -644,7 +715,7 @@ def test_google_catalog_gemini_4_dynamic() -> None:
     assert m.kontext_tokens == 2_097_152
     assert m.max_ausgabe_tokens == 65_536
     assert m.denkt is True
-    assert m.stufen == ("low", "medium", "high")
+    assert m.stufen == ("none", "low", "medium", "high")
     assert m.standard_stufe == "medium"
     assert m.sieht is True
 
@@ -1454,6 +1525,40 @@ async def test_live_zeitlimit_meldet_ablauf_und_beendet_leser(monkeypatch):
     assert {"art": "abgelaufen"} in [c.args[0] for c in panel.send_json.call_args_list]
 
 
+@pytest.mark.asyncio
+async def test_client_audio_nicht_vor_setup_complete_senden() -> None:
+    """Verifiziert, dass Audiodaten vom Browser nicht vor Empfang von setupComplete an Google
+    gesendet werden, um Handshake-Blockaden und GEMINI_HANDSHAKE_TIMEOUT abzuwenden."""
+    sitzung, panel = _gemini_sitzung()
+    google_ws = AsyncMock()
+    google_ws.send = AsyncMock()
+    sitzung._google_ws = google_ws
+
+    fake_pcm = b"\x00\x00" * 300
+    nachrichten = [{"bytes": fake_pcm}]
+
+    async def fake_receive():
+        if nachrichten:
+            return nachrichten.pop(0)
+        sitzung._beendet = True
+        return {"bytes": b""}
+
+    panel.receive = AsyncMock(side_effect=fake_receive)
+
+    # 1. Fall: setup_fertig ist noch NICHT gesetzt -> darf NICHT an Google senden
+    assert not sitzung._setup_fertig.is_set()
+    await sitzung._client_lesen()
+    google_ws.send.assert_not_called()
+
+    # 2. Fall: setup_fertig ist gesetzt -> Audio wird weitergeleitet
+    sitzung._beendet = False
+    sitzung._setup_fertig.set()
+    nachrichten.append({"bytes": fake_pcm})
+    await sitzung._client_lesen()
+    google_ws.send.assert_called_once()
+
+
+
 @pytest.mark.parametrize("indices", [[1, 0], [0], [0, 0], [0, 2], [False, 1], [None, 1]])
 def test_embedding_antwort_ordnet_texte_eindeutig_zu(indices):
     response = MagicMock(status_code=200)
@@ -1472,3 +1577,104 @@ def test_embedding_antwort_ordnet_texte_eindeutig_zu(indices):
         assert result[1][:2] == [0.0, 1.0]
     else:
         assert result is None
+
+
+def test_consolidate_system_messages_preserves_single_and_empty() -> None:
+    from services.openai_compatible_adapter import consolidate_system_messages
+
+    no_sys = [{"role": "user", "content": "Hallo"}]
+    assert consolidate_system_messages(no_sys) is no_sys
+
+    single_leading = [
+        {"role": "system", "content": "Du bist Singra."},
+        {"role": "user", "content": "Hallo"},
+    ]
+    assert consolidate_system_messages(single_leading) is single_leading
+
+
+def test_consolidate_system_messages_merges_multiple_in_order_without_mutation() -> None:
+    from services.openai_compatible_adapter import consolidate_system_messages
+
+    original = [
+        {"role": "system", "content": "ROLLE: Du bist Singra."},
+        {"role": "system", "content": "Werkzeugverzeichnis: list_my_servers"},
+        {"role": "user", "content": "Hallo"},
+        {"role": "assistant", "content": "Hi"},
+        {"role": "system", "content": "Lage (Auskunft des Panels): 03:50 Uhr"},
+        {"role": "user", "content": "Wer bist du?"},
+    ]
+    snapshot = [dict(m) for m in original]
+
+    merged = consolidate_system_messages(original)
+
+    assert original == snapshot
+    assert [m["role"] for m in merged] == ["system", "user", "assistant", "user", "user"]
+    assert merged[0]["content"] == (
+        "ROLLE: Du bist Singra.\n\n"
+        "Werkzeugverzeichnis: list_my_servers"
+    )
+    assert merged[1:] == [
+        {"role": "user", "content": "Hallo"},
+        {"role": "assistant", "content": "Hi"},
+        {"role": "user", "content": "Lage (Auskunft des Panels): 03:50 Uhr"},
+        {"role": "user", "content": "Wer bist du?"},
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider_kind", ["google", "openrouter"])
+async def test_stream_chat_completion_consolidates_system_messages_for_chat_endpoints(
+    provider_kind: str,
+) -> None:
+    """Stellt sicher, dass Google (und andere chat_completions-Ziele) nur fuehrende Systembloecke an Index 0 konsolidieren."""
+    from services.openai_compatible_adapter import StreamUsage, stream_chat_completion
+
+    captured_request_json: dict = {}
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal captured_request_json
+        captured_request_json = json.loads(request.content.decode("utf-8"))
+        return httpx.Response(
+            200,
+            text='data: {"choices":[{"delta":{"content":"Ich bin Singra."}}]}\n\ndata: [DONE]\n\n',
+            headers={"content-type": "text/event-stream"},
+        )
+
+    provider = AiProvider(
+        id=101,
+        name=f"Test-{provider_kind}",
+        provider_kind=provider_kind,
+        default_model="gemini-2.5-flash" if provider_kind == "google" else "openai/gpt-4o-mini",
+        enabled=True,
+        requires_api_key=True,
+    )
+    outgoing_messages = [
+        {"role": "system", "content": "Du bist Singra im Maunting Service Manager (MSM)."},
+        {"role": "system", "content": "Werkzeugverzeichnis: list_my_servers"},
+        {"role": "user", "content": "Frühere Frage"},
+        {"role": "assistant", "content": "Frühere Antwort"},
+        {"role": "system", "content": "Lage (Auskunft des Panels): 03:55"},
+        {"role": "user", "content": "Welches KI-Modell bist du?"},
+    ]
+
+    usage = StreamUsage()
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http_client:
+        async for _ in stream_chat_completion(
+            http_client,
+            provider=provider,
+            api_key="test-api-key",
+            messages=outgoing_messages,
+            usage=usage,
+        ):
+            pass
+
+    sent_messages = captured_request_json["messages"]
+    system_msgs = [m for m in sent_messages if m.get("role") == "system"]
+    assert len(system_msgs) == 1
+    assert sent_messages[0]["role"] == "system"
+    assert "Du bist Singra im Maunting Service Manager (MSM)." in sent_messages[0]["content"]
+    assert "Werkzeugverzeichnis: list_my_servers" in sent_messages[0]["content"]
+    assert "Lage (Auskunft des Panels): 03:55" not in sent_messages[0]["content"]
+    assert [m["role"] for m in sent_messages] == ["system", "user", "assistant", "user", "user"]
+    assert sent_messages[-2]["content"] == "Lage (Auskunft des Panels): 03:55"
+    assert sent_messages[-1]["content"] == "Welches KI-Modell bist du?"

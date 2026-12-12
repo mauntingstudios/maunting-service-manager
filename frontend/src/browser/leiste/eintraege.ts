@@ -15,7 +15,7 @@ import { useEinstellungenStore, type Leistenziel } from '../services/einstellung
 import { interneSeite } from '../services/intern'
 import { istGekoppelt, useSitzung } from '../services/sitzung'
 import { useTabsStore } from '../services/tabsStore'
-import { istDrittanbieterHinweisBestaetigt } from '@/Singra/UI'
+import { istDrittanbieterHinweisBestaetigt } from '@/features/privacy/ThirdPartyPrivacyDialog'
 import { BROWSER_EINTRAEGE, MSM_EINTRAEGE, panelAusPfad, type Leisteneintrag, type PanelId } from './module'
 
 /** Unter diesem Namen steht ein Eintrag in `anordnung` und `ausgeblendet`. */
@@ -42,8 +42,10 @@ export function useSichtbareModule(): Set<PanelId> {
   const einstellungen = usePublicSettingsStore()
   // Rechteabfragen immer, nie hinter einer Bedingung (AGENTS.md Punkt 26).
   const chat = useHasPermission('ai.chat.use')
-  const kalender = useHasPermission('ai.calendar.use')
-  const notizen = useHasPermission('ai.notes.use')
+  const kalender = useHasPermission('calendar.use')
+  const notizen = useHasPermission('notes.use')
+  const dokumente = useHasPermission('docs.use')
+  const teams = useHasPermission('teams.read')
 
   const sichtbar = new Set<PanelId>()
   for (const e of MSM_EINTRAEGE) {
@@ -53,7 +55,9 @@ export function useSichtbareModule(): Set<PanelId> {
       if (e.id === 'chat' && !einstellungen.social_enabled) continue
       if (e.id === 'kalender' && !(einstellungen.calendar_enabled && kalender)) continue
       if (e.id === 'notizen' && !(einstellungen.notes_enabled && notizen)) continue
+      if (e.id === 'dokumente' && !(einstellungen.docs_enabled && dokumente)) continue
       if (e.id === 'tresor' && !einstellungen.vault_enabled) continue
+      if (e.id === 'teams' && !teams) continue
     }
     sichtbar.add(e.id)
   }

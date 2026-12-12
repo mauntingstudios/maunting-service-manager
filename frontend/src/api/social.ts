@@ -299,6 +299,11 @@ export interface E2eeGeraetItem {
   inbox_hash?: string
   /** Die Transportfähigkeit des Geräts. Leer heißt: der alte Weg. */
   transport?: string
+  /**
+   * Nur in der eigenen Liste: hält dieses Gerät ein Konto-Schlüsselpaket?
+   * Fehlt bei fremden Konten.
+   */
+  has_account_key?: boolean | null
 }
 
 /**
@@ -423,6 +428,37 @@ export async function removeEigenesGeraet(
       passkey: nachweis.passkey ?? null,
     }),
   })
+}
+
+export interface E2eeGeraetBatchZiel {
+  device_id: string
+  approver_device_id?: string
+  signature?: string
+}
+
+/**
+ * Entfernt mehrere gewählte Geräte in einem Schritt mit gemeinsamem Nachweis.
+ */
+export async function removeEigeneGeraeteBatch(
+  devices: E2eeGeraetBatchZiel[],
+  nachweis: EntfernenNachweis = {},
+): Promise<{ ok: boolean; removed: string[]; not_found: string[] }> {
+  return api<{ ok: boolean; removed: string[]; not_found: string[] }>(
+    '/social/e2ee/devices/self/remove-batch',
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        devices: devices.map((d) => ({
+          device_id: d.device_id,
+          approver_device_id: d.approver_device_id ?? '',
+          signature: d.signature ?? '',
+        })),
+        password: nachweis.password ?? null,
+        otp_code: nachweis.otp_code ?? null,
+        passkey: nachweis.passkey ?? null,
+      }),
+    },
+  )
 }
 
 export interface ResetEigeneGeraeteInput {
@@ -601,6 +637,10 @@ export async function startDirectChat(targetUserId: number): Promise<DirectChatI
   return api<DirectChatItem>(`/social/chat/start/${targetUserId}`, {
     method: 'POST',
   })
+}
+
+export async function getDirectChats(): Promise<DirectChatItem[]> {
+  return api<DirectChatItem[]>('/social/chat/conversations')
 }
 
 /**
@@ -1000,12 +1040,15 @@ export interface E2eeChatKeyItem {
   chat_id: number
   key_version: number
   encrypted_chat_key: string
+  sender_user_id?: number | null
+  key_signature?: string | null
   created_at: string
 }
 
 export interface E2eeReactionItem {
   user_id: number
   encrypted_reaction: string
+  key_version?: number | null
   created_at: string
 }
 
@@ -1046,6 +1089,7 @@ export async function publishE2eeAccount(payload: {
   public_key: string
   signing_public_key: string
   encrypted_bundle: string
+  bundle_signature?: string
 }): Promise<E2eeAccountItem & { device_id: string }> {
   return api('/social/e2ee/account', { method: 'PUT', body: JSON.stringify(payload) })
 }
@@ -1065,6 +1109,8 @@ export async function getOwnE2eeAccountBundle(deviceId: string): Promise<{
   user_id: number
   device_id: string
   encrypted_bundle: string
+  sender_device_id?: string | null
+  bundle_signature?: string | null
 }> {
   return api(`/social/e2ee/account/self/bundle?device_id=${encodeURIComponent(deviceId)}`)
 }
@@ -1073,10 +1119,14 @@ export async function transferE2eeAccountBundle(
   targetDeviceId: string,
   encryptedBundle: string,
   ownDeviceId: string,
+  bundleSignature?: string,
 ): Promise<{ ok: boolean }> {
   return api(`/social/e2ee/account/bundle/${encodeURIComponent(targetDeviceId)}`, {
     method: 'POST',
-    body: JSON.stringify({ encrypted_bundle: encryptedBundle }),
+    body: JSON.stringify({
+      encrypted_bundle: encryptedBundle,
+      ...(bundleSignature ? { bundle_signature: bundleSignature } : {}),
+    }),
     headers: { 'X-Device-Id': ownDeviceId },
   })
 }
@@ -1092,7 +1142,7 @@ export async function putE2eeChatKeys(payload: {
   chat_type: 'direct' | 'group'
   chat_id: number
   key_version: number
-  keys: { user_id: number; encrypted_chat_key: string }[]
+  keys: { user_id: number; encrypted_chat_key: string; key_signature?: string }[]
 }): Promise<{ keys: E2eeChatKeyItem[] }> {
   return api('/social/e2ee/chat-keys', {
     method: 'PUT',
@@ -1116,12 +1166,13 @@ export async function sendChatMessage(payload: {
 export async function fetchChatMessages(
   chatType: 'direct' | 'group',
   chatId: number,
-  options: { limit?: number; beforeId?: number; afterId?: number } = {},
+  options: { limit?: number; beforeId?: number; afterId?: number; updatedSince?: string } = {},
 ): Promise<E2eeMessagePage> {
   const params = new URLSearchParams({ chat_type: chatType, chat_id: String(chatId) })
   if (options.limit) params.set('limit', String(options.limit))
   if (options.beforeId) params.set('before_id', String(options.beforeId))
   if (options.afterId) params.set('after_id', String(options.afterId))
+  if (options.updatedSince) params.set('updated_since', options.updatedSince)
   return api(`/social/messages?${params.toString()}`)
 }
 
@@ -1142,10 +1193,14 @@ export async function deleteChatMessage(clientUuid: string): Promise<E2eeMessage
 export async function reactToChatMessage(
   clientUuid: string,
   encryptedReaction: string | null,
+  keyVersion?: number,
 ): Promise<E2eeMessageItem> {
   return api(`/social/messages/${encodeURIComponent(clientUuid)}/reaction`, {
     method: 'POST',
-    body: JSON.stringify({ encrypted_reaction: encryptedReaction }),
+    body: JSON.stringify({
+      encrypted_reaction: encryptedReaction,
+      ...(keyVersion !== undefined ? { key_version: keyVersion } : {}),
+    }),
   })
 }
 

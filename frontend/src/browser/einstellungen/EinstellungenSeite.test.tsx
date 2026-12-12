@@ -13,7 +13,7 @@ vi.mock('@tauri-apps/api/core', () => ({
 }))
 
 const { EinstellungenSeite } = await import('./EinstellungenSeite')
-const { ConfirmDialog } = await import('@/components/ui/ConfirmDialog')
+const { ConfirmDialog } = await import('@/components/app/ConfirmDialog')
 const { useTabsStore } = await import('../services/tabsStore')
 const { useVerlaufStore } = await import('../services/verlaufStore')
 
@@ -47,6 +47,12 @@ describe('Einstellungsseite', () => {
     expect(screen.getByText('Verlauf automatisch löschen')).toBeInTheDocument()
     // Der Import fragt die Profile asynchron ab; ohne Warten endete der Test mitten im setState.
     await screen.findByText('Kein unterstützter Browser mit einem benutzbaren Profil gefunden.')
+  })
+
+  it('gruppiert die mobile Kategorienleiste: ein Trenner vor „Über“, sonst keine', () => {
+    // Ungekoppelt: elf Browser-Kategorien in einer Gruppe, „Über“ allein.
+    const { container } = zeigen()
+    expect(container.querySelectorAll('[data-tab-gruppe]')).toHaveLength(1)
   })
 
   it('zeigt den Browserimport unter Verlauf und Daten und fragt die Profile ab', async () => {

@@ -908,10 +908,10 @@ Warum vorhandener Code reicht:
   Bausteinen, die seit dem ersten Tag im Baum liegen.
 
   - RFC 8291 (Nutzlast): ECDH auf P-256, HKDF-SHA256, AES-128-GCM. Alles in
-    `cryptography==42.0.8`, das ohnehin für DIS und `python-jose` da ist.
+    `cryptography==49.0.0`, das ohnehin für DIS und `PyJWT` da ist.
   - RFC 8188 (Kodierung): derselbe HKDF plus ein Kopf aus Salz, Satzlänge und
     Serverpunkt. Fünf Zeilen `struct.pack`.
-  - RFC 8292 (VAPID): ein ES256-JWT. `python-jose[cryptography]` signiert
+  - RFC 8292 (VAPID): ein ES256-JWT. `PyJWT[crypto]` signiert
     bereits jede Panel-Sitzung und liefert die JOSE-Signatur (r‖s) fertig, also
     entfällt auch die DER-Umrechnung, die man sonst selbst schreiben müsste.
   - Der POST: `httpx`.
@@ -952,10 +952,137 @@ Kapselung und Exit-Plan:
 ### Warum das Backend ohne `livekit-api` auskommt
 
 Ein LiveKit-Zugangstoken ist ein gewöhnliches HS256-JWT mit einem
-`video`-Anspruch; `python-jose` liegt seit dem ersten Tag im Baum und signiert
-bereits jede Panel-Sitzung. Die Room-API spricht Twirp über JSON, also
+`video`-Anspruch; `PyJWT` liegt seit dem Wechsel von `python-jose` im Baum und
+signiert bereits jede Panel-Sitzung. Die Room-API spricht Twirp über JSON, also
 gewöhnliches POST mit Bearer-Kopf, und dafür gibt es `httpx`. Das offizielle
 Python-SDK würde `aiohttp`, `protobuf` und `livekit-protocol` nachziehen — drei
 Pakete für rund vierzig Zeilen. Alles Nötige steht in
 `backend/services/livekit_service.py`; das ist zugleich der Exit-Punkt, falls
 die Entscheidung einmal kippt.
+
+### Warum Pillow, pillow-heif und pypdf fuer KI-Anhaenge
+
+Zweck:
+  Der KI-Chat soll Kamerafotos, Screenshots, PDFs und Office-Dateien annehmen
+  und dem Modell lesbar machen, ohne dass ein 256-KiB-Deckel oder ein fehlender
+  Decoder jede zweite Datei abweist.
+
+Notwendigkeit:
+  Python allein kann JPEG/PNG nicht sicher neu kodieren, keine EXIF-Daten
+  entfernen und kein HEIC lesen. Ein eigener Decoder waere fuer Bildformate
+  weder wartbar noch sicher. pypdf ist reines Python, liest Text ohne
+  Rendering und braucht keinen Netzzugriff. Pillow und pillow-heif liefern
+  geprüfte Decoder; die Dateien werden nur im Speicher verarbeitet.
+
+Security:
+  Keine Server-Credentials, keine Tokens, kein Netzzugriff. Die Bibliotheken
+  sehen ausschliesslich die vom Benutzer hochgeladene Datei. Pillow wird mit
+  Pixel-/Groessenlimits betrieben; EXIF/GPS wird durch Neu-Encoding entfernt.
+  PDF und Office werden nur als Text gelesen, nie gerendert oder ausgefuehrt.
+  Ausfuehrbare Signaturen, Archive, SVG und Makros bleiben gesperrt.
+
+Kapselung:
+  `services/ai_bild_normalisierung.py` und
+  `services/ai_attachment_extract.py` sind die einzigen Aufrufer. Der
+  Anhangdienst kennt nur `normalisiere_bild` und die Extraktionsfunktionen.
+
+Exit-Plan:
+  Faellt eine Bibliothek weg, liefert der Bildpfad fuer JPEG/PNG/WebP/GIF
+  weiter (Rohdurchreichen nach Magic-Pruefung), HEIC/AVIF/TIFF/BMP werden mit
+  einem benannten Fehler abgewiesen, PDF/Office auf den Textpfad reduziert.
+  Die Fassade bleibt; kein Router und kein Frontend muss angefasst werden.
+
+### E-Rechnungs-Toolchain: Ghostscript, OpenJDK Headless, KoSIT-Validator & veraPDF
+
+Zweck:
+  Erzeugt fuer Shop-Rechnungen und Gutschriften PDF/A-3b-Container mit
+  eingebettetem Factur-X-CII-XML und prueft ausgestelltes XRechnung-XML sowie
+  PDF/A-3b-Dateien gegen die offiziellen Regelwerke.
+
+Notwendigkeit:
+  Python allein und `pypdf` koennen weder PDF-Fonts/Farbprofile vollstaendig
+  in konformes PDF/A-3b mit XMP-Erweiterungsschemata umwandeln noch die
+  offiziellen KoSIT-XRechnung-Schematron-Regeln oder ISO-19005-3-Pruefregeln
+  abbilden. Ohne reale Pruefung durch veraPDF darf das System keine
+  PDF/A-3-Konformitaet behaupten.
+
+Security:
+  Keine Server-Credentials, keine Datenbank-Secrets, keine Runtime-Netzaufrufe.
+  Die Downloads (`validator-1.6.3-standalone.jar`,
+  `xrechnung-3.0.2-validator-configuration-2026-08-31.zip`,
+  `verapdf-greenfield-1.30.4-installer.zip`) passieren ausschliesslich in
+  `install.sh`/`update.sh` ueber `backend/scripts/fetch_einvoice_toolchain.py`
+  mit gepinnten Versionen, strenger SHA-256-Pruefung und Zip-Slip-/Symlink-Schutz.
+  Zur Laufzeit startet `shop_einvoice_toolchain_service.py` Subprozesse nur mit
+  expliziter Argumentliste (`shell=False`), Timeout (45s) und kurzlebigen
+  `TemporaryDirectory`-Arbeitsordnern.
+
+Wartung & Advisories:
+  `ghostscript`, `default-jre-headless`, `unzip` und `icc-profiles-free` kommen
+  aus den Debian/Ubuntu-Systempaketen und erhalten dort Sicherheitsupdates.
+  KoSIT-Validator (v1.6.3), KoSIT-XRechnung-Konfiguration (v2026-08-31) und
+  veraPDF Greenfield (1.30.4) werden bei gepinnten Release-Updates nach Pruefung
+  der Checksummen und Changelogs angehoben. Offene CVEs werden im Betrieb durch
+  isolierten Prozessstart pro Beleg ohne persistente Daemons begrenzt.
+
+Transitive Flaeche, API & Bundle:
+  Keine neuen Python- oder npm-Abhaengigkeiten. Die Systemwerkzeuge belegen auf
+  dem Host rund 300 MB (Headless JRE + Ghostscript + veraPDF/KoSIT) ausserhalb
+  des Python-`venv`.
+
+Lizenz:
+  Ghostscript (AGPL-3.0, kompatibel mit MSM AGPL-3.0), OpenJDK (GPLv2+CE),
+  KoSIT Validator (Apache-2.0), KoSIT XRechnung Config (Apache-2.0),
+  veraPDF Greenfield (GPLv3+/MPLv2+).
+
+Kapselung:
+  Ausschliesslich `backend/services/shop_einvoice_toolchain_service.py` kennt
+  Pfade, PostScript-Definitionen und CLI-Parameter. `shop_invoice_service.py`
+  und der Shop-Router nutzen nur die Fassadenfunktionen `toolchain_status`,
+  `build_facturx_pdfa3`, `validate_xrechnung_xml` und `validate_pdfa3`.
+
+Entfernbarkeit / Exit-Plan:
+  Fehlen Werkzeuge (z. B. Offline-Install oder fehlende JVM), liefert das Panel
+  weiterhin das schlichte lesbare Rechnungs-PDF plus XRechnung-XML und meldet
+  im Status/Pruefendpunkt explizit `available=False` / `pdfa3_ready=False`.
+  Router, Datenbankschema und Downloadpfade funktionieren ohne Umbau weiter.
+
+Alternativen:
+  Reine Python-PDF-Bibliotheken (z. B. ReportLab/WeasyPrint/factur-x) wurden
+  geprueft, liefern aber ohne veraPDF/KoSIT keinen pruefbaren Nachweis fuer
+  PDF/A-3b und XRechnung-3.0-Schematron.
+
+### Mermaid (`mermaid@^12.3.0`) im Frontend
+
+Zweck:
+  Rendert Architektur- und Ablaufdiagramme in ` ```mermaid``` `-Codebloecken
+  innerhalb von `AiMarkdown.tsx` (Projekt-Wiki Knowledge Cards und KI-Antworten)
+  als lokal generiertes SVG im Browser.
+
+Notwendigkeit:
+  `react-markdown` / Tailwind verfuegen ueber keinen Diagramm-Renderer; eigenes
+  SVG-Layout fuer Fluss-, Sequenz- und ER-Diagramme wuerde unverhaeltnismaessige
+  Parser- und Graphlayout-Logik duplizieren.
+
+Security:
+  Initialisierung erfolgt explizit mit `startOnLoad: false` und
+  `securityLevel: 'strict'` (DOMPurify-Bereinigung im Mermaid-Kern, keine
+  Script-Ausfuehrung oder Event-Handler im SVG). Keine Netzwerkaufrufe, keine
+  Credentials, kein Storage-Zugriff.
+
+Wartung & Advisories:
+  Aktiv gepflegtes Standardpaket (MIT-Lizenz, v12.3.0). Bei Renderfehlern
+  bereinigt `MermaidBlock.tsx` temporaere DOM-Reste und faellt auf den rohen
+  Quelltextblock (`<pre><code>`) zurueck.
+
+Transitive Flaeche, API & Bundle:
+  Wird ausschliesslich per dynamischem `import('mermaid')` in `MermaidBlock.tsx`
+  lazy geladen, sodass Haupt-Bundle und Login-Routen unbeeinflusst bleiben;
+  nur Seiten mit Mermaid-Bloecken laden die Render-Chunks nach.
+
+Lizenz:
+  MIT (kompatibel mit MSM AGPL-3.0).
+
+Kapselung:
+  Ausschließlich `frontend/src/components/ai/MermaidBlock.tsx` importiert
+  `mermaid`; `AiMarkdown.tsx` delegiert `language-mermaid`-Fences dorthin.

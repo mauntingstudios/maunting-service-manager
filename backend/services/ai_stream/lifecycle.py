@@ -4,9 +4,13 @@
 from __future__ import annotations
 
 import asyncio
+from collections import OrderedDict
 from datetime import datetime, timezone
+import hashlib
 import json
 import logging
+import threading
+import time
 from uuid import UUID, uuid4
 
 import httpx
@@ -22,6 +26,7 @@ from services import (
     ai_guardian_service,
     ai_meldestelle,
     ai_model_catalog,
+    ai_provider_registry,
     ai_provider_service,
     ai_reasoning,
     ai_run_broker,
@@ -30,6 +35,12 @@ from services import (
     desktop_job_service,
 )
 from services.ai_action_service import angebotene_werkzeuge, provider_tool_definitions
+from services.mcp.ausfuehrung import (
+    MAX_JE_TURN,
+    katalog as mcp_katalog,
+    semantisch_waehlen,
+    waehle_je_turn,
+)
 from services.ai_context_service import (
     MIN_HISTORY_CHARS,
     anlagenwissen_nachtrag,
@@ -63,14 +74,18 @@ from services.ai_stream.read_tools import (
     _runde_zaehlen,
     _rundenfehler_nachrichten,
 )
+from services.ai_latency_metrics import measure
+from services.ai_provider_errors import AiProviderConfigurationError
 from services.ai_stream.types import (
     KEIN_BLICK_GRUND,
     MAX_GLEICHE_AUFRUFE,
     MAX_GLEICHE_POLLING_AUFRUFE,
+    MAX_STICKY_TOOLS,
     MAX_TOOL_ROUNDS,
     POLLING_WERKZEUGE,
     GuardianRahmenUnlesbar,
     _Anlauf,
+    _FrischerStart,
     _Vorbereitung,
 )
 from services.ai_stream.write_tools import (
@@ -82,6 +97,8 @@ from services.ai_tool_registry import (
     ASK_TOOLS,
     CHAT_INTERACTION_TOOLS,
     DESKTOP_TOOLS,
+    DOCUMENTS_TOOLS,
+    DOCUMENTS_WRITE_TOOLS,
     GEHIRN_TOOLS,
     GUARDIAN_HEILUNG_TOOLS,
     NUR_WORKER,
@@ -93,6 +110,7 @@ from services.ai_tool_registry import (
     WORKER_STEUERUNG,
     WRITE_TOOLS,
     aufgaben_tools,
+    docs_kontext_schnitt,
     herkunft_schnitt,
     worker_ausschluss,
 )
@@ -111,6 +129,83 @@ from services.openai_compatible_adapter import (
 )
 
 logger = logging.getLogger(__name__)
+
+_FRISCHER_START_TTL_SEKUNDEN = 10.0
+_FRISCHER_START_MAX = 256
+_FRISCHER_START_LOCK = threading.Lock()
+_FRISCHER_START_CACHE: OrderedDict[str, _FrischerStart] = OrderedDict()
+
+_VORHERIGE_WERKZEUGE_MAX = 512
+_VORHERIGE_WERKZEUGE_LOCK = threading.Lock()
+_VORHERIGE_WERKZEUGE_CACHE: OrderedDict[str, tuple[str, tuple[str, ...]]] = OrderedDict()
+
+
+def frischer_start_registrieren(run_id: str, start: _FrischerStart) -> None:
+    """Legt einen einmaligen, kurzlebigen In-Process-Handoff fuer einen frischen Lauf ab."""
+    jetzt = time.monotonic()
+    with _FRISCHER_START_LOCK:
+        veraltet = [
+            rid
+            for rid, eintrag in _FRISCHER_START_CACHE.items()
+            if (jetzt - eintrag.erstellt_am) > _FRISCHER_START_TTL_SEKUNDEN
+        ]
+        for rid in veraltet:
+            _FRISCHER_START_CACHE.pop(rid, None)
+        _FRISCHER_START_CACHE[run_id] = start
+        _FRISCHER_START_CACHE.move_to_end(run_id)
+        while len(_FRISCHER_START_CACHE) > _FRISCHER_START_MAX:
+            _FRISCHER_START_CACHE.popitem(last=False)
+
+
+def frischer_start_konsumieren(run_id: str) -> _FrischerStart | None:
+    """Holt und loescht den Handoff sofort (einmaliger Konsum, abgelaufene werden verworfen)."""
+    with _FRISCHER_START_LOCK:
+        eintrag = _FRISCHER_START_CACHE.pop(run_id, None)
+    if eintrag is None:
+        return None
+    if (time.monotonic() - eintrag.erstellt_am) > _FRISCHER_START_TTL_SEKUNDEN:
+        return None
+    return eintrag
+
+
+def frischer_start_invalidieren(run_id: str | None) -> None:
+    """Entfernt einen Handoff, falls der Laufzustand nachtraeglich geaendert wurde."""
+    if not run_id:
+        return
+    with _FRISCHER_START_LOCK:
+        _FRISCHER_START_CACHE.pop(run_id, None)
+
+
+def vorherige_werkzeuge_cache_aktualisieren(
+    conversation_id: str | None,
+    run_id: str,
+    routed_tools: list[str] | tuple[str, ...],
+) -> None:
+    """Aktualisiert den In-Process-Cache fuer gemerkte Nicht-HOTSET-Werkzeuge."""
+    if not conversation_id:
+        return
+    gesehen: set[str] = set()
+    ergebnis: list[str] = []
+    for eintrag in routed_tools:
+        if isinstance(eintrag, str) and eintrag and eintrag not in gesehen:
+            gesehen.add(eintrag)
+            ergebnis.append(eintrag)
+            if len(ergebnis) >= MAX_STICKY_TOOLS:
+                break
+    wert = (run_id, tuple(ergebnis))
+    with _VORHERIGE_WERKZEUGE_LOCK:
+        _VORHERIGE_WERKZEUGE_CACHE[conversation_id] = wert
+        _VORHERIGE_WERKZEUGE_CACHE.move_to_end(conversation_id)
+        while len(_VORHERIGE_WERKZEUGE_CACHE) > _VORHERIGE_WERKZEUGE_MAX:
+            _VORHERIGE_WERKZEUGE_CACHE.popitem(last=False)
+
+
+def frischer_start_cache_leeren_fuer_tests() -> None:
+    """Leert Handoff- und Vorwerkzeug-Caches zwischen Tests."""
+    with _FRISCHER_START_LOCK:
+        _FRISCHER_START_CACHE.clear()
+    with _VORHERIGE_WERKZEUGE_LOCK:
+        _VORHERIGE_WERKZEUGE_CACHE.clear()
 
 
 def _abschnitt_fuer_ablage(abschnitt: dict) -> dict:
@@ -142,6 +237,8 @@ def _finalize_stream(
     reasoning: str = "",
     question: dict | None = None,
     abschnitte: list[dict] | None = None,
+    token_weight: float = 1.0,
+    vermerkte_gedaechtnis_ids: tuple[str, ...] = (),
 ) -> None:
     with SessionLocal() as db:
         message = db.get(AiMessage, message_id)
@@ -233,8 +330,73 @@ def _finalize_stream(
                 actual_cost_microunits=accounted_cost,
                 aufschluesselung=usage,
                 cost_source=herkunft,
+                token_weight=token_weight,
             )
+        if vermerkte_gedaechtnis_ids:
+            try:
+                from services import ai_gedaechtnis_abruf
+
+                ai_gedaechtnis_abruf.markiere_gebraucht(db, vermerkte_gedaechtnis_ids)
+            except Exception as exc:
+                logger.warning(
+                    "Gedaechtnis-UseCount nicht aktualisiert message_id=%s error=%s",
+                    message_id,
+                    type(exc).__name__,
+                )
         db.commit()
+
+
+def _vorherige_werkzeuge_laden(
+    db,
+    *,
+    conversation_id: str | None,
+    exclude_run_id: str,
+) -> tuple[str, ...]:
+    """Liest gemerkte Nicht-HOTSET-Werkzeuge aus dem letzten Lauf derselben Konversation."""
+    if not conversation_id:
+        return ()
+    try:
+        vorgaenger_id = (
+            db.query(AiRun.id)
+            .filter(
+                AiRun.conversation_id == conversation_id,
+                AiRun.id != exclude_run_id,
+            )
+            .order_by(AiRun.created_at.desc())
+            .limit(1)
+            .scalar()
+        )
+        if not vorgaenger_id:
+            return ()
+        with _VORHERIGE_WERKZEUGE_LOCK:
+            cached = _VORHERIGE_WERKZEUGE_CACHE.get(conversation_id)
+            if cached is not None and cached[0] == vorgaenger_id:
+                _VORHERIGE_WERKZEUGE_CACHE.move_to_end(conversation_id)
+                return cached[1]
+        vorgaenger = (
+            db.query(AiRun)
+            .filter(AiRun.id == vorgaenger_id)
+            .first()
+        )
+        if vorgaenger is None:
+            return ()
+        roh = ai_run_service.zustand_lesen(vorgaenger).get("routed_tools")
+        if not isinstance(roh, list):
+            vorherige_werkzeuge_cache_aktualisieren(conversation_id, vorgaenger_id, ())
+            return ()
+        gesehen: set[str] = set()
+        ergebnis: list[str] = []
+        for eintrag in roh:
+            if isinstance(eintrag, str) and eintrag and eintrag not in gesehen:
+                gesehen.add(eintrag)
+                ergebnis.append(eintrag)
+                if len(ergebnis) >= MAX_STICKY_TOOLS:
+                    break
+        result = tuple(ergebnis)
+        vorherige_werkzeuge_cache_aktualisieren(conversation_id, vorgaenger_id, result)
+        return result
+    except Exception:
+        return ()
 
 
 def _segment_beginnen(db, run: AiRun, zustand: dict) -> tuple[str, int, str] | None:
@@ -251,7 +413,8 @@ def _segment_beginnen(db, run: AiRun, zustand: dict) -> tuple[str, int, str] | N
         return None
     # Das Modell der Rolle, nicht pauschal `default_model`: ein Worker-Segment
     # bucht und beschriftet mit dem Arbeitsmodell des Betreibers.
-    modell = _modell_fuer(provider, rolle_aus_zustand(zustand))
+    modell = _modell_fuer(provider, rolle_aus_zustand(zustand), zustand)
+    routing_meta = zustand.get("routing") if isinstance(zustand.get("routing"), dict) else None
     request_id = str(uuid4())
     usage_event = ai_stream.reserve_ai_usage(
         db,
@@ -264,6 +427,7 @@ def _segment_beginnen(db, run: AiRun, zustand: dict) -> tuple[str, int, str] | N
         server_id=None,
         provider_id=provider.id,
         model=modell,
+        allow_five_hour_soft_cap=bool(routing_meta and routing_meta.get("soft_cap")),
     )
     message_id = str(uuid4())
     db.add(AiMessage(
@@ -274,6 +438,14 @@ def _segment_beginnen(db, run: AiRun, zustand: dict) -> tuple[str, int, str] | N
         status="streaming",
         provider_id=provider.id,
         model=modell,
+        routed_tier=str(routing_meta.get("tier"))[:16] if routing_meta and routing_meta.get("tier") else None,
+        routed_model=str(routing_meta.get("model"))[:256] if routing_meta and routing_meta.get("model") else None,
+        routed_provider_name=(
+            str(routing_meta.get("provider_name"))[:128]
+            if routing_meta and routing_meta.get("provider_name")
+            else None
+        ),
+        routed_reason=str(routing_meta.get("reason"))[:128] if routing_meta and routing_meta.get("reason") else None,
         request_id=request_id,
     ))
     db.flush()
@@ -286,6 +458,7 @@ def _segment_vorbereiten(run_id: str) -> tuple[_Vorbereitung | None, tuple[str, 
     Die Sitzung ist absichtlich kurz: waehrend der Anbieter streamt, darf keine
     Transaktion offen stehen. Genau dafuer ist der Zustand persistiert.
     """
+    handoff = frischer_start_konsumieren(run_id)
     with SessionLocal() as db:
         run = db.get(AiRun, run_id)
         if run is None:
@@ -301,7 +474,55 @@ def _segment_vorbereiten(run_id: str) -> tuple[_Vorbereitung | None, tuple[str, 
         if provider is None or not provider.enabled:
             return None, ("AI_RESOURCE_NOT_FOUND", "ai.chat.errors.notFound")
 
+        if (
+            handoff is not None
+            and (
+                not handoff.state_digest
+                or handoff.state_digest
+                == hashlib.sha256((run.state_json or "").encode("utf-8")).hexdigest()
+            )
+            and run.message_id
+            and handoff.zustand.get("usage_event_id") is not None
+            and not handoff.zustand.get("pending")
+            and not handoff.zustand.get("desktop")
+        ):
+            zustand = handoff.zustand
+            if handoff.api_key_aufgeloest:
+                api_key = handoff.api_key
+            else:
+                try:
+                    api_key = resolve_api_key(db, provider, user.id)
+                except DisSidecarError:
+                    return None, ("AI_CREDENTIAL_UNAVAILABLE", "ai.chat.errors.credential")
+                if provider.requires_api_key and not api_key:
+                    return None, ("AI_PROVIDER_KEY_MISSING", "ai.chat.errors.keyMissing")
+            message_id = run.message_id
+            usage_event_id = zustand["usage_event_id"]
+            request_id = zustand.get("request_id") or str(uuid4())
+            db.refresh(provider)
+            db.expunge(provider)
+            return _Vorbereitung(
+                run_id=run_id,
+                user_id=run.user_id,
+                conversation_id=run.conversation_id,
+                provider=provider,
+                api_key=api_key,
+                message_id=message_id,
+                usage_event_id=int(usage_event_id),
+                request_id=str(request_id),
+                reasoning=bool(run.reasoning),
+                reasoning_effort=run.reasoning_effort,
+                token_price_micro_usd_per_million=provider.token_price_micro_usd_per_million,
+                zustand=zustand,
+                angebotene_werkzeuge=handoff.angebotene_werkzeuge,
+                mcp_werkzeuge=handoff.mcp_werkzeuge,
+                mcp_schreib_werkzeuge=handoff.mcp_schreib_werkzeuge,
+                vorherige_werkzeuge=handoff.vorherige_werkzeuge,
+                vermerkte_gedaechtnis_ids=handoff.vermerkte_gedaechtnis_ids,
+            ), None
+
         zustand = ai_run_service.zustand_lesen(run)
+        zustand_geaendert = False
 
         # Fortsetzung: der Lauf erfaehrt, wie der Mensch entschieden hat.
         #
@@ -316,6 +537,7 @@ def _segment_vorbereiten(run_id: str) -> tuple[_Vorbereitung | None, tuple[str, 
             ergebnisse = _vorschlag_ergebnisse(db, list(pending.get("proposal_ids", [])))
             zustand["provider_messages"].append(_aktionsmeldung(ergebnisse))
             zustand["pending"] = None
+            zustand_geaendert = True
 
         # Dasselbe fuer den Rechner des Benutzers: was dort passiert ist,
         # erfaehrt das Modell beim Aufwachen — auch der Verfall, wenn der
@@ -340,6 +562,7 @@ def _segment_vorbereiten(run_id: str) -> tuple[_Vorbereitung | None, tuple[str, 
                     )
             zustand["provider_messages"].append(meldung)
             zustand["desktop"] = None
+            zustand_geaendert = True
 
         try:
             api_key = resolve_api_key(db, provider, user.id)
@@ -396,11 +619,21 @@ def _segment_vorbereiten(run_id: str) -> tuple[_Vorbereitung | None, tuple[str, 
             run.message_id = message_id
             zustand["usage_event_id"] = usage_event_id
             zustand["request_id"] = request_id
+            zustand_geaendert = True
 
-        ai_run_service.zustand_schreiben(run, zustand)
-        db.commit()
+        vorherige_werkzeuge = _vorherige_werkzeuge_laden(
+            db,
+            conversation_id=run.conversation_id,
+            exclude_run_id=run_id,
+        )
+        if zustand_geaendert:
+            ai_run_service.zustand_schreiben(run, zustand)
+            db.commit()
         db.refresh(provider)
         db.expunge(provider)
+        mcp_werkzeuge, mcp_schreib = mcp_katalog(
+            db, user, herkunft=str(zustand.get("herkunft") or "panel")
+        )
         return _Vorbereitung(
             run_id=run_id,
             user_id=run.user_id,
@@ -419,6 +652,10 @@ def _segment_vorbereiten(run_id: str) -> tuple[_Vorbereitung | None, tuple[str, 
             token_price_micro_usd_per_million=provider.token_price_micro_usd_per_million,
             zustand=zustand,
             angebotene_werkzeuge=angebotene_werkzeuge(db, user),
+            mcp_werkzeuge=tuple(mcp_werkzeuge),
+            mcp_schreib_werkzeuge=mcp_schreib,
+            vorherige_werkzeuge=vorherige_werkzeuge,
+            vermerkte_gedaechtnis_ids=handoff.vermerkte_gedaechtnis_ids if handoff is not None else (),
         ), None
 
 
@@ -426,6 +663,7 @@ def _lauf_abschliessen(
     run_id: str, *, status: str, stop_reason: str, zustand: dict | None = None,
     wake_at: datetime | None = None,
 ) -> None:
+    frischer_start_konsumieren(run_id)
     with SessionLocal() as db:
         run = db.get(AiRun, run_id)
         if run is None:
@@ -485,6 +723,8 @@ def _lauf_abschliessen(
             return
         run.status = status
         run.stop_reason = stop_reason
+        if status == "failed":
+            ai_run_service.protokolliere_fehlschlag(db, run, stop_reason)
         if wake_at is not None:
             # Nur beim Parken auf `waiting_wake` gesetzt (dritte Parkstelle,
             # `wait_until`). Der Takt (`faellige_wecken`) liest genau diese
@@ -603,6 +843,13 @@ def _lauf_nachbereiten(db, run: AiRun, zustand: dict | None) -> None:
         rahmen="worker", marke="worker_gemeldet",
         versenden=ai_meldestelle.lauf_beendet,
     )
+    try:
+        from services import ai_project_wiki_service
+
+        ai_project_wiki_service.on_worker_finished(db, run, zustand)
+    except Exception:
+        db.rollback()
+        logger.warning("Projekt-Wiki-Status nicht fortgeschrieben run_id=%s", run.id)
 
 
 def _bericht_zustellen(db, run: AiRun, zustand: dict, *, rahmen: str, marke: str,
@@ -784,25 +1031,19 @@ async def _segment_anlaufen(
     )
 
 
-async def _werkzeuge_und_grenze(
+def _erlaubte_werkzeuge_schneiden(
     *,
-    client: httpx.AsyncClient,
     vorbereitung: "_Vorbereitung",
     guardian: "GuardianKontext | None",
     aufgabe: "AufgabenKontext | None",
     rolle: str = "voll",
     herkunft: str = "panel",
     zustand: dict,
-) -> tuple[list, bool, int, bool, str | None]:
-    """Schneidet den Werkzeugkatalog zu und rechnet das Rundenbudget aus.
-
-    Rueckgabe ``(tools, cache_marke, kontextgrenze, denken, denkstufe)`` —
-    alles, was die Rundenschleife vom Katalog wissen muss. Einmal je Segment
-    und nicht je Runde: nach dem Zuschnitt aendert sich nichts davon mehr, und
-    auch die am Modell geklemmte Denkstufe (`_denken_am_modell`) gilt fuer das
-    ganze Segment.
-    """
+) -> tuple[list, set[str], set[str], object]:
+    """Filtert den gesamten Werkzeugkatalog auf die für diesen Lauf erlaubte Menge."""
     tools = provider_tool_definitions()
+    if vorbereitung.mcp_werkzeuge:
+        tools = [*tools, *vorbereitung.mcp_werkzeuge]
     # **Angeboten wird nur, was auch ausgefuehrt wuerde.**
     #
     # Die Schranke ist das nicht — die steht in `_tool_followup_messages`
@@ -829,19 +1070,43 @@ async def _werkzeuge_und_grenze(
     # Werkzeuge deshalb auch dann nicht sehen, wenn sie im zentralen Katalog
     # registriert sind. Realtime fuegt sie in seiner Sitzung gezielt hinzu.
     erlaubt = vorbereitung.angebotene_werkzeuge - VOICE_CONTROL_TOOLS
-    # Der Rollenschnitt zuerst (docs/agentic-framework.md, §3): das Gehirn
-    # behaelt nur Gedaechtnis und Worker-Steuerung, ein Worker verliert genau
-    # diese beiden Gruppen plus `ask_user`, und der heutige Voll-Betrieb
-    # verliert alles, was zum Hintergrund-Betrieb gehoert — ohne
-    # `worker_model` am Zugang gibt es kein Gehirn und damit auch keine
-    # Auftraege. Geschnitten, nicht ersetzt: die Rechtepruefung darueber
-    # bleibt die Autoritaet, keine Menge hier ersetzt ein fehlendes Recht.
-    if rolle == "gehirn":
-        erlaubt = erlaubt & GEHIRN_TOOLS
-    elif rolle == "worker":
-        erlaubt = erlaubt - worker_ausschluss()
+    # MCP-Werkzeuge stehen nicht in der Registry: ihre Namen kommen aus den
+    # Servern des Benutzers. Ohne sie in `erlaubt` faellt der Katalog weiter
+    # unten durch den Schnitt, und kein MCP-Aufruf kaeme je beim Modell an.
+    mcp_namen = {
+        str(eintrag.get("function", {}).get("name"))
+        for eintrag in vorbereitung.mcp_werkzeuge
+        if isinstance(eintrag, dict) and isinstance(eintrag.get("function"), dict)
+    }
+    erlaubt = erlaubt | mcp_namen
+    # Dokumentkontext zuerst und ohne Rollenschnitt: die Dokument-KI arbeitet
+    # direkt im Dokument, auch wenn am Zugang ein Arbeitsmodell haengt. Der
+    # Rollenschnitt wuerde ihr sonst die Dokument-Schreibwerkzeuge nehmen und
+    # die Arbeit an einen Worker geben — den es hier nicht gibt.
+    #
+    # Die Menge ist geschlossen. Ein praeparierter Dokumenttext darf keine
+    # Server-, Mail-, Desktop- oder Webaktion ausloesen; Teamwissen bekommt
+    # nur, wer wirklich Mitglied des Dokumentteams ist.
+    docs_kontext = zustand.get("docs") if isinstance(zustand, dict) else None
+    if isinstance(docs_kontext, dict) and docs_kontext.get("document_uid"):
+        erlaubt = erlaubt & docs_kontext_schnitt(
+            bool(docs_kontext.get("team_mitglied"))
+        )
     else:
-        erlaubt = erlaubt - (WORKER_STEUERUNG | NUR_WORKER)
+        # Der Rollenschnitt gilt nur ausserhalb eines Dokuments
+        # (docs/agentic-framework.md, §3): das Gehirn behaelt Gedaechtnis und
+        # Worker-Steuerung, ein Worker verliert beides plus `ask_user`, der
+        # Voll-Betrieb verliert den Hintergrundweg. Geschnitten, nicht ersetzt:
+        # die Rechtepruefung darueber bleibt die Autoritaet.
+        if rolle == "gehirn":
+            erlaubt = erlaubt & GEHIRN_TOOLS
+        elif rolle == "worker":
+            erlaubt = erlaubt - worker_ausschluss()
+        else:
+            erlaubt = erlaubt - (WORKER_STEUERUNG | NUR_WORKER)
+        erlaubt = erlaubt - DOCUMENTS_TOOLS
+        if rolle == "gehirn":
+            erlaubt = erlaubt - DOCUMENTS_WRITE_TOOLS
     # Danach die Herkunft: aus dem Panel kein Zugriff auf den Rechner des
     # Benutzers (siehe `herkunft_schnitt`; die Gegenrichtung schneidet nichts,
     # die App bekommt alles). Der Schnitt steht **vor** Guardian und Aufgaben,
@@ -855,54 +1120,292 @@ async def _werkzeuge_und_grenze(
         eintrag for eintrag in tools
         if str(eintrag.get("function", {}).get("name")) in erlaubt
     ]
+    return tools, set(erlaubt), mcp_namen, docs_kontext
+
+
+def _werkzeuge_kanonisch_sortieren(
+    tools: list[dict],
+    *,
+    hot: set[str],
+    mcp_namen: set[str],
+) -> list[dict]:
+    """Sortiert Werkzeuge deterministisch fuer stabile Prompt-Cache-Praefixe.
+
+    Reihenfolge: HOTSET (0) -> ueberige Panel-Werkzeuge (1) -> MCP-Werkzeuge (2),
+    innerhalb jeder Gruppe alphabetisch nach Funktionsnamen.
+    """
+    def _schluessel(eintrag: dict) -> tuple[int, str]:
+        name = str((eintrag.get("function") or {}).get("name") or eintrag.get("name") or "")
+        if name in hot:
+            rang = 0
+        elif name in mcp_namen:
+            rang = 2
+        else:
+            rang = 1
+        return (rang, name)
+
+    return sorted(tools, key=_schluessel)
+
+
+_PANEL_ROUTER_LOCK = threading.Lock()
+_PANEL_ROUTER_CACHE: "OrderedDict[str, Any]" = OrderedDict()
+_PANEL_ROUTER_MAX = 8
+
+
+def _panel_tool_router_fuer(schemas: dict[str, dict]):
+    """Thread-sichere Factory fuer gecachte Built-in-Tool-Router nach Schema-Signatur."""
+    from services.semantic_tool_router_adapter import SemanticToolRouterAdapter
+
+    signatur = hashlib.sha256(
+        json.dumps(sorted(schemas.items()), ensure_ascii=False, sort_keys=True).encode("utf-8")
+    ).hexdigest()
+    with _PANEL_ROUTER_LOCK:
+        cached = _PANEL_ROUTER_CACHE.get(signatur)
+        if cached is not None:
+            _PANEL_ROUTER_CACHE.move_to_end(signatur)
+            return cached
+        router = SemanticToolRouterAdapter(schemas)
+        _PANEL_ROUTER_CACHE[signatur] = router
+        while len(_PANEL_ROUTER_CACHE) > _PANEL_ROUTER_MAX:
+            _PANEL_ROUTER_CACHE.popitem(last=False)
+        return router
+
+
+def tool_router_cache_leeren_fuer_tests() -> None:
+    """Leert den Built-in-Tool-Router-Cache (fuer Tests)."""
+    with _PANEL_ROUTER_LOCK:
+        _PANEL_ROUTER_CACHE.clear()
+
+
+async def _werkzeuge_semantisch_routen(
+    *,
+    tools: list,
+    erlaubt: set[str],
+    mcp_namen: set[str],
+    docs_kontext,
+    herkunft: str,
+    zustand: dict,
+    vorherige_werkzeuge: tuple[str, ...] = (),
+    tool_search_aktiv: bool = False,
+) -> list:
+    """Wählt bei größeren Werkzeugmengen die für diese Anfrage relevanten Werkzeuge per Routing/Budget."""
+    with measure("ai_stream", "tool_routing"):
+        return await _werkzeuge_semantisch_routen_impl(
+            tools=tools,
+            erlaubt=erlaubt,
+            mcp_namen=mcp_namen,
+            docs_kontext=docs_kontext,
+            herkunft=herkunft,
+            zustand=zustand,
+            vorherige_werkzeuge=vorherige_werkzeuge,
+            tool_search_aktiv=tool_search_aktiv,
+        )
+
+
+async def _werkzeuge_semantisch_routen_impl(
+    *,
+    tools: list,
+    erlaubt: set[str],
+    mcp_namen: set[str],
+    docs_kontext,
+    herkunft: str,
+    zustand: dict,
+    vorherige_werkzeuge: tuple[str, ...] = (),
+    tool_search_aktiv: bool = False,
+) -> list:
+    def _content_text(c) -> str:
+        if isinstance(c, str):
+            return c
+        if isinstance(c, list):
+            parts = []
+            for p in c:
+                if isinstance(p, dict) and isinstance(p.get("text"), str):
+                    parts.append(p["text"])
+                elif isinstance(p, str):
+                    parts.append(p)
+            return " ".join(parts)
+        return ""
+
+    letzte = ""
+    msgs = zustand.get("provider_messages", []) if isinstance(zustand, dict) else []
+    for m in reversed(msgs):
+        if isinstance(m, dict) and m.get("role") == "user":
+            txt = _content_text(m.get("content")).strip()
+            if txt:
+                letzte = txt[:500]
+                break
+    if not letzte:
+        letzte = str(zustand.get("query", "") if isinstance(zustand, dict) else "").strip()[:500]
+
+    from services.ai_tool_registry import DESKTOP_TOOLS
+    from services.tool_selection_port import desktop_erlaubt
+
+    hat_anhaenge = bool(zustand.get("hat_anhaenge")) if isinstance(zustand, dict) else False
+    computer_use_aktiv = (
+        zustand.get("computer_use_aktiv") if isinstance(zustand, dict) else None
+    )
+    desktop_intent = (
+        zustand.get("desktop_absicht") if isinstance(zustand, dict) else None
+    )
+    # Aus der App bleiben die Desktop-Werkzeuge nur dann im Angebot, wenn
+    # Computer-Use nicht ausdruecklich aus ist und die Frage nicht bloß einen
+    # Anhang liest. Der Rechte- und Herkunftsschnitt oben bleibt die harte
+    # Grenze; hier wird nur enger geschnitten. ``desktop_intent`` ist die
+    # eingefrorene Absicht der Frage — `letzte` waere oft ein Gedaechtnis- oder
+    # Anhangsblock.
+    desktop_werkzeuge_erlaubt = desktop_erlaubt(
+        query=letzte,
+        hat_anhaenge=hat_anhaenge,
+        computer_use_aktiv=computer_use_aktiv,
+        desktop_intent=desktop_intent if isinstance(desktop_intent, bool) else None,
+    )
+    if not desktop_werkzeuge_erlaubt:
+        erlaubt = erlaubt - DESKTOP_TOOLS
+
+    # Der semantische Router sieht nur die Panel-Werkzeuge; MCP bekommt ein
+    # eigenes, kleines Budget. So ziehen 200 MCP-Werkzeuge nicht den ganzen
+    # Katalog auf, und die fuenf semantischen Treffer bleiben fuer die
+    # eingebauten Werkzeuge reserviert.
+    panel_erlaubt = frozenset(erlaubt) - mcp_namen
+    mcp_eintraege = [
+        eintrag for eintrag in tools
+        if str(eintrag.get("function", {}).get("name")) in mcp_namen
+    ]
+    mcp_gewaehlt = {
+        str(eintrag.get("function", {}).get("name")) for eintrag in mcp_eintraege
+    }
+    if len(mcp_eintraege) > MAX_JE_TURN:
+        # Semantischer Router, aber nur ueber die MCP-Eintraege: er laeuft im
+        # Executor, weil er Embeddings rechnet. Scheitert er, entscheiden
+        # Stichworte — lieber acht angebotene als gar keine.
+        semantisch: list[str] | None = None
+        if letzte:
+            try:
+                import asyncio
+
+                loop = asyncio.get_running_loop()
+                semantisch = await loop.run_in_executor(
+                    None, semantisch_waehlen, mcp_eintraege, letzte, MAX_JE_TURN
+                )
+            except Exception:
+                semantisch = None
+        mcp_gewaehlt = set(
+            waehle_je_turn(mcp_eintraege, letzte, semantisch=semantisch)
+        )
+
+    hot_all = set()
     try:
-        from services.semantic_tool_router_adapter import SemanticToolRouterAdapter, gruppen_nachbarn
+        from services.semantic_tool_router_adapter import gruppen_nachbarn
         from services.tool_selection_port import HOTSET, pflichtwerkzeuge
         import logging
         _log = logging.getLogger(__name__)
-        def _content_text(c) -> str:
-            if isinstance(c, str):
-                return c
-            if isinstance(c, list):
-                parts = []
-                for p in c:
-                    if isinstance(p, dict) and isinstance(p.get("text"), str):
-                        parts.append(p["text"])
-                    elif isinstance(p, str):
-                        parts.append(p)
-                return " ".join(parts)
-            return ""
-        letzte = ""
-        msgs = zustand.get("provider_messages", []) if isinstance(zustand, dict) else []
-        for m in reversed(msgs):
-            if isinstance(m, dict) and m.get("role") == "user":
-                txt = _content_text(m.get("content")).strip()
-                if txt:
-                    letzte = txt[:500]
-                    break
-        if not letzte:
-            letzte = str(zustand.get("query", "") if isinstance(zustand, dict) else "").strip()[:500]
+        hot_all = set(HOTSET)
         # Was der Router nie wegschneidet: der Grundstock und, aus der App,
         # die Desktop-Werkzeuge (`pflichtwerkzeuge`).
-        pflicht = pflichtwerkzeuge(frozenset(erlaubt), herkunft)
-        hot = [n for n in HOTSET if n in erlaubt]
-        hot_and_topk = len(set(hot) | pflicht) + 5
-        if letzte and len(erlaubt) > hot_and_topk:
-            router = SemanticToolRouterAdapter({str(e.get("function", {}).get("name")): e for e in tools})
-            import asyncio
-            try:
-                loop = asyncio.get_running_loop()
-                await loop.run_in_executor(None, router.warm, frozenset(erlaubt))
-                routed = await loop.run_in_executor(None, router.select, letzte, frozenset(erlaubt), 5)
-            except RuntimeError:
-                router.warm(frozenset(erlaubt))
-                routed = router.select(letzte, frozenset(erlaubt), top_k=5)
-            keep = set(hot) | pflicht | set(routed) | set(gruppen_nachbarn(routed, frozenset(erlaubt)))
-            tools = [e for e in tools if str(e.get("function", {}).get("name")) in keep]
-            _log.info("Tool-Routing: erlaubt=%d keep=%d routed=%s query=%.80s", len(erlaubt), len(keep), routed, letzte)
+        pflicht = pflichtwerkzeuge(
+            panel_erlaubt, herkunft,
+            hat_anhaenge=hat_anhaenge, query=letzte,
+            desktop_intent=desktop_intent if isinstance(desktop_intent, bool) else None,
+        )
+        if docs_kontext:
+            pflicht = pflicht | (
+                frozenset({"read_document", "read_document_selection", "edit_document"})
+                & panel_erlaubt
+            )
+        if isinstance(zustand, dict) and zustand.get("project_id"):
+            pflicht = pflicht | (frozenset({"project_workspace"}) & panel_erlaubt)
+        hot = [n for n in HOTSET if n in panel_erlaubt]
+        hot_set = set(hot)
+        hot_and_topk = len(hot_set | pflicht) + 5
+
+        if tool_search_aktiv and len(panel_erlaubt) > hot_and_topk:
+            deferred = sorted(n for n in panel_erlaubt if n not in hot_set and n not in pflicht)
+            if isinstance(zustand, dict):
+                zustand["defer_tool_names"] = deferred
+                zustand["routed_tools"] = []
+        else:
+            if isinstance(zustand, dict):
+                zustand["defer_tool_names"] = []
+            sticky_erlaubt = [
+                n for n in vorherige_werkzeuge
+                if n in panel_erlaubt and n not in hot_set and n not in pflicht
+            ]
+            if letzte and len(panel_erlaubt) > hot_and_topk:
+                router = _panel_tool_router_fuer(
+                    {
+                        str(e.get("function", {}).get("name")): e
+                        for e in tools
+                        if str(e.get("function", {}).get("name")) not in mcp_namen
+                    }
+                )
+                import asyncio
+                try:
+                    loop = asyncio.get_running_loop()
+                    await loop.run_in_executor(None, router.warm, panel_erlaubt)
+                    routed = await loop.run_in_executor(None, router.select, letzte, panel_erlaubt, 5)
+                except RuntimeError:
+                    router.warm(panel_erlaubt)
+                    routed = router.select(letzte, panel_erlaubt, top_k=5)
+                nachbarn = gruppen_nachbarn(routed, panel_erlaubt)
+                # Direkte Treffer stehen am Ende (hoechste Prioritaet beim Evicting),
+                # Nachbarn davor — aelteste zuerst, neueste zuletzt.
+                neu_extras = list(dict.fromkeys(
+                    n for n in (*nachbarn, *routed)
+                    if n not in hot_set and n not in pflicht
+                ))
+                neu_set = set(neu_extras)
+                sticky_unberuehrt = [n for n in sticky_erlaubt if n not in neu_set]
+                kombiniert = [*sticky_unberuehrt, *neu_extras]
+                if len(kombiniert) > MAX_STICKY_TOOLS:
+                    rest_platz = max(0, MAX_STICKY_TOOLS - len(neu_extras))
+                    kombiniert = (
+                        [*sticky_unberuehrt[-rest_platz:], *neu_extras]
+                        if rest_platz
+                        else neu_extras[-MAX_STICKY_TOOLS:]
+                    )
+                keep = hot_set | pflicht | set(kombiniert) | mcp_gewaehlt
+                tools = [e for e in tools if str(e.get("function", {}).get("name")) in keep]
+                if isinstance(zustand, dict):
+                    zustand["routed_tools"] = kombiniert
+                _log.info(
+                    "Tool-Routing: erlaubt=%d keep=%d routed=%s sticky=%d mcp=%d query=%.80s",
+                    len(panel_erlaubt), len(keep), routed, len(sticky_erlaubt), len(mcp_gewaehlt), letzte,
+                )
+            elif isinstance(zustand, dict) and sticky_erlaubt:
+                zustand["routed_tools"] = sticky_erlaubt[-MAX_STICKY_TOOLS:]
     except Exception as exc:
         import logging
         logging.getLogger(__name__).debug("Tool-Routing uebersprungen: %s", type(exc).__name__)
+    # Auch nach dem Routing und im Fehlerzweig: was hier nicht erlaubt ist,
+    # darf nicht durch `routed` oder `gruppen_nachbarn` zurueckkommen.
+    if not desktop_werkzeuge_erlaubt:
+        tools = [
+            e for e in tools
+            if str(e.get("function", {}).get("name")) not in DESKTOP_TOOLS
+        ]
+        if isinstance(zustand, dict) and zustand.get("defer_tool_names"):
+            zustand["defer_tool_names"] = [
+                n for n in zustand["defer_tool_names"] if n not in DESKTOP_TOOLS
+            ]
+    # Auch ohne Router (leere Frage, kleiner Katalog) gilt das MCP-Budget.
+    if len(mcp_eintraege) > MAX_JE_TURN:
+        tools = [
+            e for e in tools
+            if str(e.get("function", {}).get("name")) not in mcp_namen
+            or str(e.get("function", {}).get("name")) in mcp_gewaehlt
+        ]
+    return _werkzeuge_kanonisch_sortieren(tools, hot=hot_all, mcp_namen=mcp_namen)
+
+
+async def _modellfaehigkeiten_und_kontextgrenze(
+    *,
+    client: httpx.AsyncClient,
+    vorbereitung: "_Vorbereitung",
+    tools: list,
+    rolle: str,
+    zustand: dict,
+) -> tuple[bool, int, bool, str | None]:
+    """Ermittelt Modellfaehigkeiten (Cache, Vision, Denken) und das effektive Kontextbudget."""
     # Was der Katalog selbst kostet. Er geht in Zeile `tools=tools` neben den
     # Nachrichten über dieselbe Leitung, wurde aber in keinem Budget
     # mitgezählt: `message_character_count` summiert nur `content`. Bei 51
@@ -913,7 +1416,17 @@ async def _werkzeuge_und_grenze(
     # Der Wert wird hier einmal genommen und nicht in der Schleife: nach dem
     # Zuschnitt ändert sich `tools` nicht mehr — auch die Schlussrunde
     # schickt den Katalog mit und verbietet nur noch seine Benutzung.
-    katalog_zeichen = len(json.dumps(tools, ensure_ascii=False))
+    defer_set = set(zustand.get("defer_tool_names") or ()) if isinstance(zustand, dict) else set()
+    if defer_set:
+        # Zurueckgestellte Werkzeuge werden erst bei Bedarf per Tool Search in den
+        # Kontext geladen; im Startbudget zaehlen nur ihre Suchindex-Eintraege.
+        katalog_zeichen = sum(
+            200 if str((e.get("function") or {}).get("name")) in defer_set
+            else len(json.dumps(e, ensure_ascii=False))
+            for e in tools
+        )
+    else:
+        katalog_zeichen = len(json.dumps(tools, ensure_ascii=False))
     # Wie voll die erste Anfrage dieses Segments ist, Katalog eingeschlossen.
     # Daran entscheidet das Laufende, ob gefaltet wird
     # (`ai_compaction_service.needs_compaction`) — der Verlauf allein sagt das
@@ -944,14 +1457,22 @@ async def _werkzeuge_und_grenze(
     # danebenliegt. Ein schlüsselpflichtiger Katalog käme sonst zwar auch an
     # seinen (`ai_model_catalog.schluesselquelle_setzen`), aber über einen
     # zweiten Gang zum DIS-Sidecar für dasselbe Geheimnis.
+    finde_kwargs: dict[str, object] = {"schluessel": vorbereitung.api_key}
+    if (
+        ai_provider_registry.bekannt(vorbereitung.provider.provider_kind)
+        and ai_provider_registry.anbieter(
+            vorbereitung.provider.provider_kind
+        ).adresse_eintragbar
+    ):
+        finde_kwargs["provider"] = vorbereitung.provider
     modell = await ai_model_catalog.finde(
         client,
         vorbereitung.provider.provider_kind,
         # Das Modell der Rolle: ein Worker-Segment fragt den Katalog nach dem
         # Arbeitsmodell — Cache-Marke und Denkstufen-Klemme gehoeren zu dem
         # Modell, das gleich wirklich antwortet.
-        _modell_fuer(vorbereitung.provider, rolle),
-        schluessel=vorbereitung.api_key,
+        _modell_fuer(vorbereitung.provider, rolle, zustand),
+        **finde_kwargs,
     )
     cache_marke = modell is not None and modell.cache_marke_noetig
     # Ob dieses Modell Bilder lesen kann. Aus demselben Katalog und aus
@@ -959,6 +1480,7 @@ async def _werkzeuge_und_grenze(
     # gleich antwortet. `None` (Katalog nicht erreichbar, Modell unbekannt)
     # heisst „unbekannt" und niemals „blind": siehe `_sieht_nicht`.
     zustand["sieht"] = modell.sieht if modell is not None else None
+    zustand["max_ausgabe_tokens"] = modell.max_ausgabe_tokens if modell is not None else None
     # Die eingefrorene Denkstufe gilt weiter — aber nur, solange sie zu dem
     # Modell passt, das **jetzt** am Zugang steht.
     denken, denkstufe = _denken_am_modell(vorbereitung, modell)
@@ -985,6 +1507,62 @@ async def _werkzeuge_und_grenze(
             katalog_zeichen=katalog_zeichen,
         ),
         MIN_HISTORY_CHARS,
+    )
+    return cache_marke, kontextgrenze, denken, denkstufe
+
+
+async def _werkzeuge_und_grenze(
+    *,
+    client: httpx.AsyncClient,
+    vorbereitung: "_Vorbereitung",
+    guardian: "GuardianKontext | None",
+    aufgabe: "AufgabenKontext | None",
+    rolle: str = "voll",
+    herkunft: str = "panel",
+    zustand: dict,
+) -> tuple[list, bool, int, bool, str | None]:
+    """Schneidet den Werkzeugkatalog zu und rechnet das Rundenbudget aus.
+
+    Rueckgabe ``(tools, cache_marke, kontextgrenze, denken, denkstufe)`` —
+    alles, was die Rundenschleife vom Katalog wissen muss. Einmal je Segment
+    und nicht je Runde: nach dem Zuschnitt aendert sich nichts davon mehr, und
+    auch die am Modell geklemmte Denkstufe (`_denken_am_modell`) gilt fuer das
+    ganze Segment.
+    """
+    tools, erlaubt, mcp_namen, docs_kontext = _erlaubte_werkzeuge_schneiden(
+        vorbereitung=vorbereitung,
+        guardian=guardian,
+        aufgabe=aufgabe,
+        rolle=rolle,
+        herkunft=herkunft,
+        zustand=zustand,
+    )
+    tool_search_aktiv = False
+    try:
+        tool_search_aktiv = "tool_search" in ai_provider_service.effective_spec(
+            vorbereitung.provider
+        ).anfrage_erweiterungen
+    except (KeyError, AiProviderConfigurationError):
+        tool_search_aktiv = False
+
+    tools = await _werkzeuge_semantisch_routen(
+        tools=tools,
+        erlaubt=erlaubt,
+        mcp_namen=mcp_namen,
+        docs_kontext=docs_kontext,
+        herkunft=herkunft,
+        zustand=zustand,
+        vorherige_werkzeuge=vorbereitung.vorherige_werkzeuge,
+        tool_search_aktiv=tool_search_aktiv,
+    )
+    cache_marke, kontextgrenze, denken, denkstufe = (
+        await _modellfaehigkeiten_und_kontextgrenze(
+            client=client,
+            vorbereitung=vorbereitung,
+            tools=tools,
+            rolle=rolle,
+            zustand=zustand,
+        )
     )
     return tools, cache_marke, kontextgrenze, denken, denkstufe
 

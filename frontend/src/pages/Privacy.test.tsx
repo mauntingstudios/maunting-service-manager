@@ -66,6 +66,8 @@ const KI_PUNKTE = [
   'tasks',
   'mailboxes',
   'calendars',
+  'customProviders',
+  'projectWiki',
 ] as const;
 
 describe('Privacy page', () => {
@@ -149,12 +151,49 @@ describe('Privacy page', () => {
    * ist praktisch eine stille Aenderung — deshalb haengt die Zusage hier an den
    * konkreten Werten und nicht an "irgendeiner" Version.
    */
-  it('weist die Fassung 3.46 vom 2026-10-25 aus (ein Transportweg)', () => {
+  it('weist die Fassung 3.51 vom 2026-12-02 aus (Custom-KI, CalDAV-SSRF, signierte Schluessel und Android/WebPush)', () => {
     const { container } = renderPrivacy();
 
     expect(
-      screen.getByText(new RegExp(`${i18n.t('privacyPolicy.versionLabel')}\\s+v?3\\.46`)),
+      screen.getByText(new RegExp(`${i18n.t('privacyPolicy.versionLabel')}\\s+v?3\\.51`)),
     ).toBeInTheDocument();
+    expect(i18n.t('privacyPolicy.sections.ai.items.customProviders', { lng: 'de' })).toMatch(/niemals still auf einen externen Cloud-Anbieter aus/);
+    expect(i18n.t('privacyPolicy.sections.ai.items.customProviders', { lng: 'en' })).toMatch(/never falls back silently to an external cloud provider/i);
+    expect(i18n.t('privacyPolicy.sections.ai.items.calendars', { lng: 'de' })).toMatch(/SSRF-Prüfung/);
+    expect(i18n.t('privacyPolicy.sections.ai.items.calendars', { lng: 'en' })).toMatch(/SSRF validation/);
+    expect(i18n.t('privacyPolicy.sections.messenger.items.deviceKey', { lng: 'de' })).toMatch(/kryptographische Signatur/);
+    expect(i18n.t('privacyPolicy.sections.desktopApp.items.benachrichtigungen', { lng: 'de' })).toMatch(/POST_NOTIFICATIONS/);
+    // 3.49/3.50: Proxy-Client-IP-Auswertung fuer Rate-Limiting (fluechtig, max. 60s) und Betriebslogs.
+    const rateLimitDe = i18n.t('privacyPolicy.sections.accounts.items.rateLimit', { lng: 'de' });
+    expect(rateLimitDe).toMatch(/X-Forwarded-For/);
+    expect(rateLimitDe).toMatch(/60 Sekunden/);
+    expect(rateLimitDe).toMatch(/nicht in der Panel-Datenbank/);
+    expect(screen.getByText(rateLimitDe)).toBeInTheDocument();
+    const rateLimitEn = i18n.t('privacyPolicy.sections.accounts.items.rateLimit', { lng: 'en' });
+    expect(rateLimitEn).toMatch(/X-Forwarded-For/);
+    expect(rateLimitEn).toMatch(/60 seconds/);
+    expect(rateLimitEn).toMatch(/not stored in the panel database/);
+    // 3.48: die Denkstufe der Suchzusammenfassung legt der Betreiber je Anbieter
+    // fest, Denktexte bleiben flüchtig; die Suchseite holt Nachrichten zum Begriff.
+    const suchDe = i18n.t('privacyPolicy.sections.browser.items.suchzusammenfassung', { lng: 'de' });
+    expect(suchDe).toMatch(/einmal je Anbieter/);
+    expect(suchDe).toMatch(/Denktexte .* nicht gespeichert/);
+    const suchEn = i18n.t('privacyPolicy.sections.browser.items.suchzusammenfassung', { lng: 'en' });
+    expect(suchEn).toMatch(/once per provider/);
+    expect(suchEn).toMatch(/not stored/);
+    const newsDe = i18n.t('privacyPolicy.sections.browser.items.nachrichten', { lng: 'de' });
+    expect(newsDe).toMatch(/Nachrichten zum Suchbegriff/);
+    expect(newsDe).toMatch(/Kategorie „news“/);
+    const newsEn = i18n.t('privacyPolicy.sections.browser.items.nachrichten', { lng: 'en' });
+    expect(newsEn).toMatch(/news on the search term/);
+    const customDe = i18n.t('privacyPolicy.sections.ai.items.customProviders', { lng: 'de' });
+    expect(customDe).toMatch(/Panel-Backend/);
+    expect(customDe).toMatch(/keine Direktverbindung/);
+    expect(customDe).toMatch(/IP-Adresse/);
+    const customEn = i18n.t('privacyPolicy.sections.ai.items.customProviders', { lng: 'en' });
+    expect(customEn).toMatch(/panel backend/i);
+    expect(customEn).toMatch(/never connect directly/i);
+    expect(customEn).toMatch(/IP addresses/i);
     expect(
       i18n.t('privacyPolicy.sections.browser.items.mauntingSearch'),
     ).toMatch(/Maunting Search/);
@@ -173,7 +212,7 @@ describe('Privacy page', () => {
     expect(
       screen.getByText(i18n.t('privacyPolicy.sections.browser.items.mauntingSearchMedien')),
     ).toBeInTheDocument();
-    expect(i18n.t('privacyPolicy.sections.messenger.items.pushMetadata')).toMatch(/Gerät entfernst/);
+    expect(i18n.t('privacyPolicy.sections.messenger.items.pushMetadata')).toMatch(/Gerät entfernen/);
     // Die Zusage und ihre Grenze stehen zusammen: verschluesselt ist die
     // Datenbank, nicht der Weg durch das Panel.
     expect(i18n.t('privacyPolicy.sections.ai.items.messages')).toMatch(/nur verschlüsselt/);
@@ -381,7 +420,7 @@ describe('Privacy page', () => {
   });
 
   /**
-   * Die Download-Hinweise in der Seitenleiste sind der einzige Ort, an dem das Panel auf
+   * Die Download-Hinweise in der Kopfleiste sind der einzige Ort, an dem das Panel auf
    * einen Fremdserver verweist, den der Betreiber nicht selbst eingetragen hat. Wer darauf
    * klickt, gibt GitHub seine IP-Adresse — das gehoert benannt, und zwar bevor jemand klickt.
    */
@@ -418,8 +457,12 @@ describe('Privacy page', () => {
     // Sprachmodus, fuenfzehn seit die KI den Messenger nicht mehr erreicht,
     // sechzehn seit dem Google-Rückfall der Bedeutungssuche (24.09.2026),
     // siebzehn seit ein Hintergrundschritt das Gedächtnis schreibt (06.10.2026),
-    // achtzehn seit der Import mit dem Gedächtnis-Modell liest (07.10.2026).
-    expect(gerendert).toHaveLength(18);
+    // achtzehn seit der Import mit dem Gedächtnis-Modell liest (07.10.2026),
+    // neunzehn seit frei konfigurierbare lokale/eigene Endpunkte dokumentiert sind (11.11.2026),
+    // zwanzig seit das Projekt-Wiki im Datenschutzhinweis steht (26.11.2026).
+    expect(gerendert).toHaveLength(20);
+    expect(i18n.t('privacyPolicy.sections.ai.items.projectWiki', { lng: 'de' })).toMatch(/ai\.projects\.wiki/);
+    expect(i18n.t('privacyPolicy.sections.ai.items.projectWiki', { lng: 'en' })).toMatch(/\.singra\/wiki\//);
   });
 
   /**

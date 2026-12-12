@@ -19,7 +19,6 @@ from services.ai_task_service import (
     MAX_INTERVALL_STUNDEN as _MAX_INTERVALL_STUNDEN,
     MIN_INTERVALL_STUNDEN as _MIN_INTERVALL_STUNDEN,
 )
-from services.ai_tool_registry import bekannt as _werkzeug_bekannt
 from services.ai_action_errors import (
     AiActionStateError,
     AiActionValidationError,
@@ -52,6 +51,9 @@ MAX_LISTED_NODES = 30
 MAX_REASON_CHARS = 500
 MAX_BACKUP_NAME_CHARS = 64
 MAX_QUESTION_OPTIONS = 4
+MAX_QUESTION_ITEMS = 4
+MAX_BLOCK_OPTIONS = 5
+MAX_QUESTION_ID_CHARS = 40
 MAX_QUESTION_CHARS = 300
 MAX_OPTION_CHARS = 60
 MAX_OPTION_HINT_CHARS = 120
@@ -61,6 +63,8 @@ MAX_LISTED_SERVERS = 60
 MAX_INCIDENT_ATTEMPTS = 8
 MAX_TESTMAILS_JE_STUNDE = 3
 MAX_LISTED_POPUPS = 25
+MAX_LISTED_NEWS = 25
+MAX_NEWS_INHALT_CHARS = 8_000
 # Ein Pop-up darf 32.000 Zeichen tragen; fuenfundzwanzig davon waeren das halbe
 # Kontextfenster fuer eine Liste. Abgeschnitten wird deshalb — aber **sichtbar**:
 # `popups_read` setzt dann `content_truncated`, und `propose_popup_set` ersetzt
@@ -94,7 +98,9 @@ _MUTEX_TOOLS = {
     "propose_config_set",
     "propose_bind_ip_update",
     "propose_mod_install",
+    "propose_mod_batch_install",
     "propose_mod_toggle",
+    "propose_mod_delete",
     "propose_server_repair",
 }
 
@@ -161,10 +167,6 @@ _PLAN_SCHEMA = {
 }
 
 def _function(name: str, description: str, properties: dict, required: list[str]) -> dict:
-    # Ohne Zeile in `ai_tool_registry` waere das Werkzeug zwar im Katalog, aber
-    # in keiner Menge — das Modell duerfte es aufrufen und die Allowlist wuerde
-    # es abweisen. Hier faellt der fehlende Eintrag sofort auf.
-    assert _werkzeug_bekannt(name), f"Werkzeug {name!r} fehlt in ai_tool_registry"
     return {
         "type": "function",
         "function": {

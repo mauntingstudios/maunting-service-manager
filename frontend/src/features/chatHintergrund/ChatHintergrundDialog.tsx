@@ -1,18 +1,8 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Check, Image as ImageIcon, Layers, RotateCcw, Sliders, Upload } from 'lucide-react'
+import { Check, Image as ImageIcon, Layers, RotateCcw, Sliders, Sparkles, Upload } from 'lucide-react'
 
-import {
-  Button,
-  Checkbox,
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-  Kurzinfo,
-} from '@/Singra/UI'
+import { Button, Checkbox, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, FileButton, Kurzinfo, Slider } from '@maunting/ui'
 import { confirm } from '@/stores/confirmStore'
 
 import { bildAlsHintergrund } from './bild'
@@ -20,6 +10,7 @@ import {
   hatDirekteHintergruende,
   ladeHintergrundFuerScope,
   speichereHintergrundFuerScope,
+  standardHintergrundFuerScope,
   STANDARD_HINTERGRUND,
   wendeAufAlleDirektchatsAn,
   type ChatHintergrundBereich,
@@ -27,7 +18,14 @@ import {
   type ChatHintergrundScope,
 } from './speicher'
 import { HintergrundFlaeche } from './ChatHintergrund'
-import { HINTERGRUND_VORLAGEN, STANDARD_VORLAGE, type HintergrundId } from './vorlagen'
+import {
+  HINTERGRUND_VORLAGEN,
+  KI_VORLAGEN_IDS,
+  MESSENGER_VORLAGEN_IDS,
+  STANDARD_VORLAGE,
+  STANDARD_VORLAGE_KI,
+  type HintergrundId,
+} from './vorlagen'
 
 /** Was der Browser als eigenes Bild annimmt, und wie gross es werden darf. */
 const ERLAUBTE_TYPEN = 'image/png,image/jpeg,image/webp'
@@ -90,16 +88,24 @@ function DialogInhalt({
     [bereich, peerId],
   )
 
+  const standardPreset = bereich === 'ki' ? STANDARD_VORLAGE_KI : STANDARD_VORLAGE
+  const relevanteVorlagen = useMemo(() => {
+    if (bereich === 'ki') {
+      return HINTERGRUND_VORLAGEN.filter((v) => KI_VORLAGEN_IDS.includes(v.id))
+    }
+    return HINTERGRUND_VORLAGEN.filter((v) => MESSENGER_VORLAGEN_IDS.includes(v.id))
+  }, [bereich])
+
   const [gespeichert, setzeGespeichert] = useState<ChatHintergrundKonfiguration | null>(null)
-  const [gewaehlt, setzeGewaehlt] = useState<HintergrundId>(STANDARD_HINTERGRUND.preset)
+  const [gewaehlt, setzeGewaehlt] = useState<HintergrundId>(standardPreset)
   const [eigenesBild, setzeEigenesBild] = useState<string | undefined>(undefined)
   const [abdunkeln, setzeAbdunkeln] = useState<number>(STANDARD_HINTERGRUND.dimLevel)
+  const [blur, setzeBlur] = useState<number>(bereich === 'ki' ? 30 : 0)
   const [fuerAlle, setzeFuerAlle] = useState(false)
   const [speichert, setzeSpeichert] = useState(false)
   // Schlüssel, kein fertiger Satz — sonst bliebe die Meldung nach einem
   // Sprachwechsel in der alten Sprache stehen.
   const [fehler, setzeFehler] = useState<string | null>(null)
-  const dateiFeld = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
     let abgebrochen = false
@@ -110,17 +116,16 @@ function DialogInhalt({
       setzeGewaehlt(konfiguration.preset)
       setzeEigenesBild(konfiguration.customDataUrl)
       setzeAbdunkeln(konfiguration.dimLevel)
+      setzeBlur(konfiguration.blurLevel ?? (bereich === 'ki' ? 30 : 0))
       setzeFuerAlle(false)
     })
     return () => {
       abgebrochen = true
     }
-  }, [scope])
+  }, [scope, bereich])
 
-  const nimmDatei = async (ereignis: React.ChangeEvent<HTMLInputElement>) => {
+  const nimmDatei = async (datei: File) => {
     setzeFehler(null)
-    const datei = ereignis.target.files?.[0]
-    if (!datei) return
 
     if (!datei.type.startsWith('image/')) {
       setzeFehler('social.wallpaper.badType')
@@ -145,6 +150,7 @@ function DialogInhalt({
       preset: gewaehlt,
       customDataUrl: gewaehlt === 'custom' ? eigenesBild : undefined,
       dimLevel: abdunkeln,
+      blurLevel: blur,
     }
     setzeSpeichert(true)
     try {
@@ -172,10 +178,12 @@ function DialogInhalt({
   }
 
   const zuruecksetzen = async () => {
-    setzeGewaehlt(STANDARD_HINTERGRUND.preset)
+    const standard = standardHintergrundFuerScope(scope)
+    setzeGewaehlt(standard.preset)
     setzeEigenesBild(undefined)
-    setzeAbdunkeln(STANDARD_HINTERGRUND.dimLevel)
-    const ok = await speichereHintergrundFuerScope(scope, STANDARD_HINTERGRUND)
+    setzeAbdunkeln(standard.dimLevel)
+    setzeBlur(standard.blurLevel ?? (bereich === 'ki' ? 30 : 0))
+    const ok = await speichereHintergrundFuerScope(scope, standard)
     if (!ok) {
       setzeFehler('social.wallpaper.saveFailed')
       return
@@ -185,7 +193,7 @@ function DialogInhalt({
 
   if (!gespeichert) {
     return (
-      <DialogContent className="max-w-md w-full">
+      <DialogContent className="max-w-md w-full max-h-[calc(100dvh-2rem)]">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <ImageIcon className="w-5 h-5 shrink-0 text-primary" />
@@ -204,7 +212,7 @@ function DialogInhalt({
     // Fläche, Rand und Radius mit, und `DialogHeader`/`DialogFooter` sind
     // Bänder über die volle Breite. Mit `p-5` am Fenster schwebte die Kopfzeile
     // als Kasten darin — ein Kasten im Kasten, den niemand gemeint hat.
-    <DialogContent className="max-w-md w-full">
+    <DialogContent className="max-w-md w-full max-h-[calc(100dvh-2rem)]">
       <DialogHeader>
         <DialogTitle className="flex items-center gap-2">
           <ImageIcon className="w-5 h-5 shrink-0 text-primary" />
@@ -213,18 +221,19 @@ function DialogInhalt({
         <DialogDescription>{t('social.wallpaper.description')}</DialogDescription>
       </DialogHeader>
 
-      <div className="space-y-4 px-5 py-4">
+      <div className="min-h-0 overflow-y-auto overscroll-contain space-y-4 px-5 py-4">
         {/* Die Vorlagen — eine Kachel je Eintrag des Katalogs */}
         <div className="space-y-3">
           <label className="text-xs font-semibold text-on-surface flex items-center gap-1.5">
             <Layers className="w-3.5 h-3.5 text-primary" />
-            <span>{t('social.wallpaper.presets')}</span>
+            <span>{bereich === 'ki' ? t('social.wallpaper.kiPresets') : t('social.wallpaper.presets')}</span>
           </label>
 
           <div className="grid grid-cols-2 gap-2.5">
-            {HINTERGRUND_VORLAGEN.map((vorlage) => {
+            {relevanteVorlagen.map((vorlage) => {
               const aktiv = gewaehlt === vorlage.id
               const Zeichen = vorlage.icon
+              const isFullWidth = vorlage.id === 'dynamic_time'
               return (
                 <button
                   key={vorlage.id}
@@ -235,6 +244,8 @@ function DialogInhalt({
                   // „Farbverlauf von Maunting Studios" auf drei Zeilen um, und
                   // eine feste Höhe schnitt sie mitten im Wort ab.
                   className={`group relative p-3 rounded-xl border text-left flex flex-col justify-between gap-2 min-h-24 overflow-hidden transition-all ${
+                    isFullWidth ? 'col-span-2' : ''
+                  } ${
                     aktiv
                       ? 'border-primary ring-2 ring-primary/40 bg-primary/10'
                       : 'border-outline-variant/30 bg-surface-container-low hover:border-outline-variant/60'
@@ -243,29 +254,31 @@ function DialogInhalt({
                   {/* Dieselbe Fläche, die nachher im Chat steht — keine
                       nachgebaute Vorschau, die auseinanderlaufen könnte. */}
                   <div className="absolute inset-0 pointer-events-none">
-                    <HintergrundFlaeche vorlage={vorlage.id} />
+                    <HintergrundFlaeche vorlage={vorlage.id} blurLevel={blur} />
+                    {/* Dunkler Scrim, damit Text und Symbole vor jedem Foto gestochen scharf bleiben */}
+                    <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/55 to-black/35" />
                   </div>
 
                   <div className="relative z-10 flex items-center justify-between w-full">
-                    <div className={`p-1 rounded-md ${vorlage.iconKlassen ?? 'bg-primary/15 text-primary'}`}>
+                    <div className="p-1.5 rounded-lg bg-black/60 border border-white/20 text-white shadow-sm">
                       <Zeichen className="w-3.5 h-3.5" />
                     </div>
                     {aktiv && (
-                      <div className="w-4 h-4 rounded-full bg-primary text-on-primary flex items-center justify-center">
+                      <div className="w-4 h-4 rounded-full bg-primary text-on-primary ring-2 ring-black/40 flex items-center justify-center">
                         <Check className="w-2.5 h-2.5 stroke-[3]" />
                       </div>
                     )}
                   </div>
                   <div className="relative z-10">
-                    <p className="text-xs font-bold text-on-surface flex flex-wrap items-center gap-1">
+                    <p className="text-xs font-bold text-white drop-shadow flex flex-wrap items-center gap-1">
                       <span>{t(vorlage.nameKey)}</span>
-                      {vorlage.id === STANDARD_VORLAGE && (
-                        <span className="text-label-sm px-1 py-0.2 rounded bg-primary/20 text-primary font-mono">
+                      {vorlage.id === standardPreset && (
+                        <span className="text-label-sm px-1.5 py-0.5 rounded bg-primary text-on-primary font-mono">
                           {t('social.wallpaper.default')}
                         </span>
                       )}
                     </p>
-                    <p className="text-label-sm text-on-surface-variant/80">{t(vorlage.hinweisKey)}</p>
+                    <p className="text-label-sm text-white/85 drop-shadow">{t(vorlage.hinweisKey)}</p>
                   </div>
                 </button>
               )
@@ -288,25 +301,17 @@ function DialogInhalt({
             )}
           </div>
 
-          <input
-            ref={dateiFeld}
-            type="file"
-            accept={ERLAUBTE_TYPEN}
-            onChange={nimmDatei}
-            className="hidden"
-          />
-
           <div className="flex items-center gap-2">
-            <Button
-              type="button"
+            <FileButton
               variant={gewaehlt === 'custom' ? 'primary' : 'secondary'}
               size="sm"
-              onClick={() => dateiFeld.current?.click()}
+              accept={ERLAUBTE_TYPEN}
+              onFile={(file) => void nimmDatei(file)}
               className="text-xs gap-1.5 h-8 flex-1"
             >
               <Upload className="w-3.5 h-3.5" />
               <span>{eigenesBild ? t('social.wallpaper.pickOther') : t('social.wallpaper.pickFirst')}</span>
-            </Button>
+            </FileButton>
 
             {eigenesBild && (
               <Button
@@ -335,6 +340,30 @@ function DialogInhalt({
           {fehler && <p className="text-label-sm text-error">{t(fehler)}</p>}
         </div>
 
+        {/* Unschärfe (wie im Pontis Browser) */}
+        <div className="space-y-1.5 pt-1 border-t border-outline-variant/20">
+          <div className="flex items-center justify-between text-xs">
+            <span className="font-semibold text-on-surface flex items-center gap-1.5">
+              <Sparkles className="w-3.5 h-3.5 text-primary" />
+              <span>{t('social.wallpaper.blur', { defaultValue: 'Hintergrund-Unschärfe' })}</span>
+            </span>
+            <span className="font-mono text-label-sm text-primary">{blur}%</span>
+          </div>
+          <Slider
+            min={0}
+            max={100}
+            step={5}
+            value={blur}
+            onValueChange={setzeBlur}
+            ariaLabel={t('social.wallpaper.blur', { defaultValue: 'Hintergrund-Unschärfe' })}
+          />
+          <div className="flex justify-between text-label-sm text-on-surface-variant/60 font-mono">
+            <span>0% (Scharf)</span>
+            <span>30% (Standard)</span>
+            <span>100% (Sanft)</span>
+          </div>
+        </div>
+
         {/* Abdunkeln */}
         <div className="space-y-1.5 pt-1 border-t border-outline-variant/20">
           <div className="flex items-center justify-between text-xs">
@@ -344,15 +373,13 @@ function DialogInhalt({
             </span>
             <span className="font-mono text-label-sm text-primary">{abdunkeln}%</span>
           </div>
-          <input
-            type="range"
-            min="0"
-            max="75"
-            step="5"
+          <Slider
+            min={0}
+            max={75}
+            step={5}
             value={abdunkeln}
-            onChange={(ereignis) => setzeAbdunkeln(Number(ereignis.target.value))}
-            aria-label={t('social.wallpaper.dim')}
-            className="w-full accent-primary h-1.5 bg-surface-container-highest rounded-lg cursor-pointer"
+            onValueChange={setzeAbdunkeln}
+            ariaLabel={t('social.wallpaper.dim')}
           />
           <div className="flex justify-between text-label-sm text-on-surface-variant/60">
             <span>{t('social.wallpaper.dimLight')}</span>

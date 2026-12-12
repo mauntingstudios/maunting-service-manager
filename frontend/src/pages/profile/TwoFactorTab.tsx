@@ -3,9 +3,10 @@ import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { AlertTriangle, Download, Fingerprint, QrCode, RotateCcw, Shield, Trash2 } from 'lucide-react'
 import { api } from '@/api/client'
-import { Badge, Button, buttonClasses, Input, MauntingQrCard } from '@/Singra/UI'
-import { PasswordInput } from '@/components/ui/PasswordInput'
-import { Spinner } from '@/components/ui/Spinner'
+import { Badge, Button, buttonClasses, Input } from '@maunting/ui'
+import { MauntingQrCard } from '@/components/qr/MauntingQrCard'
+import { PasswordInput } from '@maunting/ui'
+import { Spinner } from '@maunting/ui'
 import { useZweitfaktor, ZweitfaktorFeld } from '@/components/auth/ZweitfaktorNachweis'
 import { useAuthStore } from '@/stores/authStore'
 import { confirm } from '@/stores/confirmStore'
@@ -110,7 +111,7 @@ export function TwoFactorTab() {
     confirm({
       title: t('profile.zweitfaktoren.letzterTitel'),
       message: t('profile.zweitfaktoren.letzterText'),
-      confirmText: t('profile.zweitfaktoren.entfernen'),
+      confirmText: t('common.remove'),
       danger: true,
     })
 
@@ -298,7 +299,7 @@ export function TwoFactorTab() {
                   className="text-error hover:bg-error/10 hover:text-error"
                 >
                   <Trash2 className="h-4 w-4" aria-hidden="true" />
-                  {t('profile.zweitfaktoren.entfernen')}
+                  {t('common.remove')}
                 </Button>
               </li>
             ))}

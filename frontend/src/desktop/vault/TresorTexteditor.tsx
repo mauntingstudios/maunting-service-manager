@@ -15,13 +15,14 @@
 import { lazy, Suspense, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { BookOpen, Download, FileText, History, LoaderCircle, Pencil, Table2, X } from 'lucide-react'
-import { Button, Dialog, DialogContent, Tabellenansicht, Versionsliste } from '@/Singra/UI'
+import { Button, Dialog, DialogContent, Tabellenansicht, Versionsliste } from '@maunting/ui'
 import { parseCsv } from '@/lib/csv'
 import { toast } from '@/stores/toastStore'
 import { confirm } from '@/stores/confirmStore'
 import { detectLineEnding, serializeLineEndings } from '@/components/server/fileHelpers'
 import type { EditorTab } from '@/components/server/fileWorkspaceTypes'
 import { useVaultStore } from './vaultStore'
+import { useTeamVaultStore } from './teamVaultStore'
 import { type VaultItem } from './vaultEintrag'
 import { blobLesen } from './tresorDateien'
 import { dateiAufsGeraet } from './tresorAnzeige'
@@ -29,7 +30,7 @@ import { fassungenVon } from './tresorOrdner'
 import { fehlerText } from './tresorFehler'
 
 const FileEditorWorkspace = lazy(() => import('@/components/server/FileEditorWorkspace').then((m) => ({ default: m.FileEditorWorkspace })))
-const Markdownansicht = lazy(() => import('@/Singra/UI/Markdownansicht').then((m) => ({ default: m.Markdownansicht })))
+const Markdownansicht = lazy(() => import('@/components/viewer/Markdownansicht').then((m) => ({ default: m.Markdownansicht })))
 
 /** Knöpfe der Kopfleiste: am Telefon 44 px, damit der Daumen trifft; `min-*` schlägt die Höhe aus `size`. */
 const KOPFKNOPF = 'min-h-11 min-w-11 sm:min-h-8 sm:min-w-0'
@@ -39,18 +40,20 @@ interface Props {
   text: string
   /** Ort der Datei für die Kopfzeile des Editors, etwa „Stammverzeichnis / Verträge“. */
   ort?: string
-  /** Markdown und Tabellen haben eine gelesene Ansicht neben dem Text. */
-  ansicht?: 'markdown' | 'tabelle'
+  /** Text-, Markdown- und Tabellendateien starten in einer lesefreundlichen Vorschau. */
+  ansicht?: 'text' | 'markdown' | 'tabelle'
   onFertig: (gespeichert: string | null) => void
+  isTeam?: boolean
 }
 
-export function TresorTexteditor({ item: anfang, text, ort, ansicht, onFertig }: Props) {
+export function TresorTexteditor({ item: anfang, text, ort, ansicht, onFertig, isTeam = false }: Props) {
   const { t } = useTranslation()
-  const dateiErsetzen = useVaultStore((s) => s.dateiErsetzen)
-  const fassungZurueckholen = useVaultStore((s) => s.fassungZurueckholen)
-  const userKey = useVaultStore((s) => s.userKey)
+  const dateiErsetzen = isTeam ? useTeamVaultStore((s) => s.dateiErsetzen) : useVaultStore((s) => s.dateiErsetzen)
+  const fassungZurueckholen = isTeam ? useTeamVaultStore((s) => s.fassungZurueckholen) : useVaultStore((s) => s.fassungZurueckholen)
+  const userKey = isTeam ? useTeamVaultStore((s) => s.userKey) : useVaultStore((s) => s.userKey)
+  const items = isTeam ? useTeamVaultStore((s) => s.items) : useVaultStore((s) => s.items)
   // Nach dem Speichern hat die Datei ein neues Original und neue frühere Fassungen.
-  const item = useVaultStore((s) => s.items.find((i) => i.id === anfang.id)) ?? anfang
+  const item = items.find((i) => i.id === anfang.id) ?? anfang
   const [versionenOffen, setVersionenOffen] = useState(false)
   const [lesen, setLesen] = useState(!!ansicht)
   const [holt, setHolt] = useState<string | null>(null)
@@ -103,7 +106,8 @@ export function TresorTexteditor({ item: anfang, text, ort, ansicht, onFertig }:
     setHolt(originalId)
     try {
       await fassungZurueckholen(item.id, originalId)
-      const neu = useVaultStore.getState().items.find((i) => i.id === item.id)?.datei
+      const aktuelleItems = isTeam ? useTeamVaultStore.getState().items : useVaultStore.getState().items
+      const neu = aktuelleItems.find((i) => i.id === item.id)?.datei
       if (!neu || !userKey) return
       const inhalt = await (await blobLesen(neu.original, item.id, userKey, neu.typ)).text()
       setTab((a) => ({ ...a, content: inhalt, savedContent: inhalt, saveState: 'clean', lineEnding: detectLineEnding(inhalt), size: inhalt.length }))
@@ -134,9 +138,9 @@ export function TresorTexteditor({ item: anfang, text, ort, ansicht, onFertig }:
               aria-label={lesen ? t('mss.vault.dateien.textBearbeiten') : t(ansicht === 'markdown' ? 'mss.vault.dateien.dokumentLesen' : 'mss.vault.dateien.alsTabelle')}
               onClick={() => setLesen((l) => !l)}
             >
-              {lesen ? <Pencil className="h-4 w-4" /> : ansicht === 'markdown' ? <BookOpen className="h-4 w-4" /> : <Table2 className="h-4 w-4" />}
+              {lesen ? <Pencil className="h-4 w-4" /> : ansicht === 'markdown' ? <BookOpen className="h-4 w-4" /> : ansicht === 'tabelle' ? <Table2 className="h-4 w-4" /> : <BookOpen className="h-4 w-4" />}
               <span className="hidden sm:inline">
-                {lesen ? t('mss.vault.dateien.textBearbeiten') : t(ansicht === 'markdown' ? 'mss.vault.dateien.dokumentLesen' : 'mss.vault.dateien.alsTabelle')}
+                {lesen ? t('mss.vault.dateien.textBearbeiten') : t(ansicht === 'tabelle' ? 'mss.vault.dateien.alsTabelle' : 'mss.vault.dateien.dokumentLesen')}
               </span>
             </Button>
           )}
@@ -173,8 +177,12 @@ export function TresorTexteditor({ item: anfang, text, ort, ansicht, onFertig }:
               <div className="min-h-0 min-w-0 flex-1 overflow-auto bg-surface" data-testid="tresor-leseansicht">
                 {ansicht === 'markdown' ? (
                   <Markdownansicht text={tab.content} />
-                ) : (
+                ) : ansicht === 'tabelle' ? (
                   <Tabellenansicht zeilen={zeilen} label={item.service} />
+                ) : (
+                  <pre className="whitespace-pre-wrap break-words p-4 font-mono text-sm leading-relaxed text-on-surface select-text sm:p-6">
+                    {tab.content}
+                  </pre>
                 )}
               </div>
             )}

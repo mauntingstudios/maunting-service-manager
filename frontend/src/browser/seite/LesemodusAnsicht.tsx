@@ -19,7 +19,7 @@ import {
 import { useNavigate } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 
-import { Kurzinfo } from '@/Singra/UI'
+import { Kurzinfo } from '@maunting/ui'
 import { toast } from '@/stores/toastStore'
 import { saveNoteOffline } from '@/lib/offlineSync'
 import { entwurfUebergeben } from '@/lib/aiEntwurf'
@@ -59,13 +59,19 @@ export function LesemodusAnsicht({ tab }: LesemodusAnsichtProps) {
     setSchriftart,
     setBreite,
     setLinksModus,
-    artikelCache,
-    artikelCachen,
   } = useLesemodusStore()
 
+  const cacheKey = `${tab.id}:${tab.url}`
+  const cachedArtikel = useLesemodusStore((s) => s.artikelCache[cacheKey])
+  const artikelCachen = useLesemodusStore((s) => s.artikelCachen)
+
   const [typografieOffen, setTypografieOffen] = useState(false)
-  const [laedt, setLaedt] = useState(false)
+  const [laedtExtraktion, setLaedtExtraktion] = useState(false)
   const [fehler, setFehler] = useState<string | null>(null)
+  const [lokalerArtikel, setLokalerArtikel] = useState<ExtrahierterArtikel | null>(cachedArtikel ?? null)
+
+  const artikel = cachedArtikel ?? lokalerArtikel
+  const laedt = !artikel && !fehler && laedtExtraktion
   const typografieKnopfRef = useRef<HTMLButtonElement | null>(null)
   const typografieMenueRef = useRef<HTMLDivElement | null>(null)
   const hauptRef = useRef<HTMLElement | null>(null)
@@ -110,19 +116,16 @@ export function LesemodusAnsicht({ tab }: LesemodusAnsichtProps) {
     }
   }, [typografieOffen])
 
-  const cacheKey = `${tab.id}:${tab.url}`
-  const cachedArtikel = artikelCache[cacheKey]
-  const [artikel, setArtikel] = useState<ExtrahierterArtikel | null>(cachedArtikel ?? null)
-
   useEffect(() => {
     if (cachedArtikel) {
-      setArtikel(cachedArtikel)
+      setLokalerArtikel(cachedArtikel)
       setFehler(null)
+      setLaedtExtraktion(false)
       return
     }
 
     let aktiv = true
-    setLaedt(true)
+    setLaedtExtraktion(true)
     setFehler(null)
 
     void artikelExtrahieren(tab.id, tab.url)
@@ -130,20 +133,22 @@ export function LesemodusAnsicht({ tab }: LesemodusAnsichtProps) {
         if (!aktiv) return
         if (!extrahiert || (!extrahiert.reintext && !extrahiert.inhaltHtml)) {
           setFehler(null)
-          setArtikel(null)
+          setLokalerArtikel(null)
           return
         }
         artikelCachen(cacheKey, extrahiert)
-        setArtikel(extrahiert)
+        setLokalerArtikel(extrahiert)
       })
       .catch((err) => {
         if (!aktiv) return
         console.warn('Fehler bei der Lese-Extraktion:', err)
         setFehler(err instanceof Error ? err.message : String(err || t('browser.lesemodus.nichtVerfuegbar')))
-        setArtikel(null)
+        setLokalerArtikel(null)
       })
       .finally(() => {
-        if (aktiv) setLaedt(false)
+        if (aktiv) {
+          setLaedtExtraktion(false)
+        }
       })
 
     return () => {
@@ -178,6 +183,10 @@ export function LesemodusAnsicht({ tab }: LesemodusAnsichtProps) {
 
   // An Singra Haupt-Chat übergeben
   const mitKiZusammenfassen = () => {
+    if (!gekoppelt) {
+      toast.error(t('browser.lesemodus.kiNurGekoppelt'))
+      return
+    }
     if (!artikel) return
     const text = `Fasse bitte folgenden Artikel verständlich und prägnant zusammen:\n\n${artikel.titel}\n${artikel.url}\n\n${artikel.reintext}`
     entwurfUebergeben(text)
@@ -503,7 +512,7 @@ export function LesemodusAnsicht({ tab }: LesemodusAnsichtProps) {
 
           {/* Mit KI zusammenfassen */}
           <Kurzinfo
-            text={t('browser.lesemodus.zusammenfassen')}
+            text={gekoppelt ? t('browser.lesemodus.zusammenfassen') : t('browser.lesemodus.kiNurGekoppelt')}
             lage="unten"
             seite="ende"
             className="max-w-[min(18rem,calc(100vw-2rem))]"
@@ -512,7 +521,12 @@ export function LesemodusAnsicht({ tab }: LesemodusAnsichtProps) {
               type="button"
               onClick={mitKiZusammenfassen}
               aria-label={t('browser.lesemodus.zusammenfassen')}
-              className="flex h-8 w-8 items-center justify-center rounded-lg text-primary transition-colors hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+              disabled={!gekoppelt}
+              className={`flex h-8 w-8 items-center justify-center rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
+                gekoppelt
+                  ? 'text-primary hover:bg-primary/10'
+                  : 'cursor-not-allowed opacity-40 text-on-surface-variant'
+              }`}
             >
               <Sparkles className="h-4 w-4" aria-hidden="true" />
             </button>

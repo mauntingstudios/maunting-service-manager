@@ -3,7 +3,10 @@
   "meta": {
     "id": "ark_ascended",
     "name": "ARK: Survival Ascended (ASA)",
+    "game": "ARK",
+    "edition": "Survival Ascended (ASA)",
     "category": "steam_game",
+    "platforms": ["pc", "ps5", "xbox", "crossplay"],
     "author": "Maunting Studios",
     "description": "ARK: Survival Ascended Dedicated Server (App-ID 2430930) via SteamCMD. Windows-Binary wird über GE-Proton in einem virtuellen Display (Xvfb) gestartet. Maps: TheIsland_WP, ScorchedEarth_WP, TheCenter_WP, Aberration_WP, Extinction_WP, Ragnarok_WP, Valguero_WP, Astraeos_WP, LostColony_WP, Fjordur_WP, ClubArk_WP."
   },
@@ -61,6 +64,7 @@
     "type": "steam",
     "steam": {
       "appId": "2430930",
+      "artworkAppId": "2399830",
       "platform": "windows",
       "compatibility": "proton",
       "requiresLogin": false,
@@ -148,5 +152,15 @@
       "ShooterGame/Saved/SavedArks",
       "ShooterGame/Saved/Logs"
     ]
+  },
+  "players": {
+    "min": 2,
+    "max": 127,
+    "configTarget": {
+      "type": "env",
+      "key": "MAX_PLAYERS"
+    },
+    "queryProtocol": "a2s",
+    "queryPortRole": "query"
   }
 }

@@ -12,6 +12,13 @@ class AiQuestionOption(BaseModel):
     hint: str | None = None
 
 
+class AiQuestionItem(BaseModel):
+    id: str
+    question: str
+    multi_select: bool = False
+    options: list[AiQuestionOption] = Field(default_factory=list)
+
+
 class AiQuestionPayload(BaseModel):
     """Eine Rueckfrage der KI, so wie sie im Chat erscheint.
 
@@ -22,6 +29,8 @@ class AiQuestionPayload(BaseModel):
 
     question: str
     options: list[AiQuestionOption] = Field(default_factory=list)
+    questions: list[AiQuestionItem] | None = None
+    allow_free_text: bool = True
 
 
 class AiConversationResponse(BaseModel):
@@ -29,9 +38,23 @@ class AiConversationResponse(BaseModel):
     #: Welches Fenster — ``primary`` (der Dauerchat) oder ``guardian`` (die
     #: Reparaturen im Hintergrund). Siehe `models.ai_conversation.ARTEN`.
     kind: str = "primary"
-    title: str
+    title: str = "Hauptchat"
+    project_id: str | None = None
+    pinned: bool = False
     created_at: datetime
     updated_at: datetime
+
+
+class AiConversationCreate(BaseModel):
+    title: str | None = Field(default=None, max_length=160)
+    project_id: str | None = Field(default=None, max_length=36)
+
+
+class AiConversationUpdate(BaseModel):
+    title: str | None = Field(default=None, max_length=160)
+    pinned: bool | None = None
+    project_id: str | None = Field(default=None, max_length=36)
+    clear_project: bool = False
 
 
 class AiSection(BaseModel):
@@ -82,6 +105,10 @@ class AiMessageResponse(BaseModel):
     status: str
     provider_id: int | None
     model: str | None
+    routed_tier: str | None = None
+    routed_model: str | None = None
+    routed_provider_name: str | None = None
+    routed_reason: str | None = None
     created_at: datetime
 
 
@@ -114,12 +141,42 @@ class AiWorkerInfo(BaseModel):
     #: so „räumt sie sich auf", ohne dass etwas gelöscht würde.
     status: str
     created_at: datetime
+    project_id: str | None = None
+    project_name: str | None = None
+    parent_conversation_id: str | None = None
+    parent_conversation_title: str | None = None
+    task_id: str | None = None
+    task_title: str | None = None
+
+
+class AiAppFaehigkeiten(BaseModel):
+    """Was die gekoppelte App in diesem Moment wirklich kann.
+
+    Die Werte duerfen das Werkzeugangebot **nur verkleinern**. Die tatsaechliche
+    Durchsetzung bleibt in der Tauri-App (`auftrag.rs`): ein Client, der hier
+    „aus“ behauptet, verliert Werkzeuge; einer, der „an“ behauptet, bekommt
+    dadurch keine Rechte. Deshalb ist das Feld kein Ersatz fuer die
+    Herkunftspruefung aus dem Token.
+    """
+
+    computer_use: bool | None = None
+    artifact_install: bool | None = None
 
 
 class AiChatRequest(BaseModel):
-    content: str = Field(min_length=1, max_length=16_000)
+    # Leer ist erlaubt, wenn mindestens ein Anhang offen ist: ein Bild ohne
+    # Begleittext ist eine vollstaendige Frage. Der Router prueft das zusammen
+    # mit den ungebundenen Anhaengen.
+    content: str = Field(min_length=0, max_length=16_000)
     provider_id: int = Field(ge=1)
+    model: str | None = Field(default=None, max_length=256)
+    conversation_id: str | None = Field(default=None, max_length=36)
+    project_id: str | None = Field(default=None, max_length=36)
     request_id: UUID
+    # Dokument-Chat: das Dokument kommt aus der Oberflaeche, nicht aus dem
+    # Modelltext. Die Auswahl ist fluechtig und landet nie im Laufzustand.
+    document_uid: str | None = Field(default=None, max_length=36)
+    selection: dict | None = None
     # Ob das Modell nachdenken soll. Bei 145 der 272 denkenden Modelle bei
     # OpenRouter ist das die einzige Wahl, die es gibt — sie kennen keine Stufen.
     reasoning: bool = False
@@ -127,6 +184,11 @@ class AiChatRequest(BaseModel):
     # ist ein Wunsch, keine Anweisung — `ai_reasoning.vorgabe` klemmt ihn auf
     # das, was Modell und Rolle hergeben, bevor er den Server verlaesst.
     reasoning_effort: str | None = Field(default=None, max_length=16)
+    # Nur die App sendet das. Aus dem Panel wird es ignoriert; die Herkunft
+    # kommt weiterhin aus dem Token.
+    app_faehigkeiten: AiAppFaehigkeiten | None = None
+    # Client-seitiger SafeSearch-Wunsch (z. B. Jugendschutz oder Netzwerk-DNS in Pontis).
+    safe_search: bool = False
     # Hier stand `herkunft: Literal["panel", "desktop"]`. Das Feld ist am
     # 21.08.2026 verschwunden, nicht umbenannt: die Herkunft entscheidet, ob
     # die KI die Werkzeuge fuer den Rechner des Benutzers ueberhaupt angeboten

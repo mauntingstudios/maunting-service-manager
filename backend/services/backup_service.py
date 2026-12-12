@@ -39,6 +39,11 @@ logger = logging.getLogger(__name__)
 # Note on concurrency (Issue 2 defense): unsynchronized; races possible on same server_id across threads (uvicorn + APScheduler).
 # Acceptable for ephemeral UX banner only (last-writer wins, resets on process restart). Adding Lock would violate KISS/no-new-complexity (see AGENTS, architecture.md "no global state without compelling reason").
 _active_backups: dict[int, dict] = {}
+_last_backup_errors: dict[int, str] = {}
+
+
+def _backup_dir_for(server_id: int) -> str:
+    return f"/opt/msm/backups/{server_id}"
 
 
 def run_backup(
@@ -75,12 +80,11 @@ def run_backup(
     if not server:
         raise ValueError(f"Server {server_id} nicht gefunden")
 
-    # Phase 2: remote node → stream archive from agent (S3 credentials stay on panel)
+    # Phase 2: delegated node (remote or local_agent_required) → stream archive from agent (S3 credentials stay on panel)
     node = getattr(server, "node", None)
-    use_agent_archive = (
-        node is not None
-        and not getattr(node, "is_local", False)
-    )
+    from services.node_capacity import agent_server_key, should_delegate_node_fs_to_agent
+
+    use_agent_archive = should_delegate_node_fs_to_agent(node)
     if not use_agent_archive and not os.path.isdir(server.install_dir):
         # Generische Nachricht (kein Leak von install_dir in Exception-String / HTTP-Details)
         raise FileNotFoundError("Server-Verzeichnis existiert nicht. Ist der Server installiert?")
@@ -90,7 +94,7 @@ def run_backup(
     last = db.query(Backup).filter(Backup.server_id == server_id).order_by(Backup.created_at.desc()).first()
     est = last.size_mb if last else None
 
-    backup_dir = f"/opt/msm/backups/{server_id}"
+    backup_dir = _backup_dir_for(server_id)
     os.makedirs(backup_dir, exist_ok=True)
 
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
@@ -159,8 +163,9 @@ def run_backup(
                     from services.postgres_service import backup_context
 
                     for chunk in client.files_archive(
-                        server_id,
+                        agent_server_key(server.id, server.install_dir),
                         postgres=backup_context(db, server_id),
+                        include_paths=list(plan.include_paths) if plan.scope == "selective" else None,
                     ):
                         out.write(chunk)
             except NodeClientError as exc:
@@ -189,16 +194,17 @@ def run_backup(
                 encryption_algorithm=encryption_algorithm,
             )
 
+        locally_encrypted = False
         if encrypt_local:
             # 0600-Permissions auf Plaintext tar.gz im 0700 temp-dir
             try:
                 os.chmod(tar_filepath, 0o600)
             except OSError:
                 pass  # Windows: chmod eingeschraenkt
-            # tar.gz via DIS zu .enc verschluesseln (Key-Lifecycle in Helper)
-            # Best-Effort: bei DIS-Fehler Fall back zu plaintext tar.gz (wie S3)
+            # tar.gz via DIS zu .enc verschluesseln (Key-Lifecycle in Helper) — fail-closed
             try:
                 _encrypt_local_backup(tar_filepath, final_filepath)
+                locally_encrypted = True
                 # Plaintext tar.gz sicher loeschen (shutil.rmtree tmp_dir unten
                 # ist redundant, aber explicit os.remove fuer Defense-in-Depth)
                 try:
@@ -206,19 +212,14 @@ def run_backup(
                 except OSError:
                     pass
             except Exception as enc_exc:
-                # DIS nicht erreichbar: lokales Backup als plaintext (Best-Effort).
-                # tar.gz aus temp-dir in backup_dir verschieben, final_filepath anpassen.
-                logger.warning(
-                    "Lokale Verschluesselung fehlgeschlagen (%s) — Backup als plaintext (backward compat)",
+                # Fail-closed: kein Plaintext-Backup ablegen und partielle Dateien entfernen.
+                logger.error(
+                    "Lokale Server-Backup-Verschluesselung fehlgeschlagen (%s) — Abbruch (fail-closed).",
                     type(enc_exc).__name__,
                 )
-                final_filepath = os.path.join(
-                    backup_dir, f"server_{server_id}_{timestamp}.tar.gz"
-                )
-                try:
-                    shutil.move(tar_filepath, final_filepath)
-                except OSError:
-                    pass
+                _cleanup_file(final_filepath)
+                _cleanup_file(tar_filepath)
+                raise RuntimeError("Lokale Server-Backup-Verschluesselung fehlgeschlagen.") from enc_exc
 
         # Der Nachweis wird **hier** gefuehrt, nicht spaeter: an dieser Stelle
         # ist das Archiv fertig geschrieben und noch keine Retention gelaufen.
@@ -256,6 +257,7 @@ def run_backup(
             filename=final_filepath,
             size_mb=size_mb,
             name=name or None,
+            encrypted=locally_encrypted,
             # Nachgemessen ist nachgemessen. Der Zeitpunkt wird hier gesetzt und
             # nicht spaeter durch den S3-Zweig ueberschrieben: der lokale
             # Nachweis steht fuer sich, auch wenn der Upload scheitert.
@@ -346,22 +348,75 @@ def cleanup_old_backups(
 
 
 def set_active_backup_status(server_id: int, operation: str, estimated_size_mb: int | None = None) -> None:
-    """Setzt Live-Status (aufgerufen von run_backup und restore)."""
-    _active_backups[server_id] = {
+    """Setzt Live-Status im Worker-Cache (Redis wenn aktiv) und lokalem Dict."""
+    entry = {
         "operation": operation,
         "started_at": datetime.now(timezone.utc).isoformat(),
         "estimated_size_mb": estimated_size_mb,
     }
+    _active_backups[server_id] = entry
+    _last_backup_errors.pop(server_id, None)
+    try:
+        from services import redis_backplane
+
+        redis_backplane.cache_set_json("backup_active", str(server_id), entry, ttl_seconds=3600)
+        redis_backplane.cache_delete("backup_error", str(server_id))
+    except Exception:
+        pass
 
 
 def clear_active_backup_status(server_id: int) -> None:
     """Entfernt Live-Status (auch bei Fehlern)."""
     _active_backups.pop(server_id, None)
+    try:
+        from services import redis_backplane
+
+        redis_backplane.cache_delete("backup_active", str(server_id))
+    except Exception:
+        pass
 
 
 def get_active_backup_status(server_id: int) -> dict | None:
-    """Liefert Snapshot oder None."""
+    """Liefert Snapshot über Redis (multi-worker) oder lokalen Fallback."""
+    try:
+        from services import redis_backplane
+
+        if redis_backplane.is_redis_enabled():
+            cached = redis_backplane.cache_get_json("backup_active", str(server_id))
+            if isinstance(cached, dict):
+                return cached
+            if redis_backplane.get_sync_redis() is not None:
+                return None
+    except Exception:
+        pass
     return _active_backups.get(server_id)
+
+
+def set_last_backup_error(server_id: int, message: str) -> None:
+    """Speichert eine kurze generische Fehlermeldung nach einem Hintergrund-Backup."""
+    _last_backup_errors[server_id] = message
+    try:
+        from services import redis_backplane
+
+        redis_backplane.cache_set_json("backup_error", str(server_id), {"message": message}, ttl_seconds=300)
+    except Exception:
+        pass
+
+
+def pop_last_backup_error(server_id: int) -> str | None:
+    """Liest und entfernt eine anstehende Hintergrund-Fehlermeldung (einmalig)."""
+    local = _last_backup_errors.pop(server_id, None)
+    try:
+        from services import redis_backplane
+
+        if redis_backplane.is_redis_enabled():
+            cached = redis_backplane.cache_get_json("backup_error", str(server_id))
+            if isinstance(cached, dict) and cached.get("message"):
+                redis_backplane.cache_delete("backup_error", str(server_id))
+                return str(cached["message"])
+    except Exception:
+        pass
+    return local
 
 
 def _sha256_of(filepath: str) -> str | None:
