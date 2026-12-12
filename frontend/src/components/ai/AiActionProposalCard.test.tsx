@@ -279,4 +279,58 @@ describe('AiActionProposalCard', () => {
     expect(screen.getByText('Desktop-Artefakt (Software/Mod/Installer)')).toBeInTheDocument()
     expect(screen.getByText('Aktion: download')).toBeInTheDocument()
   })
+
+  it('renders propose_mod_delete with mod facts and executes directly without double confirmation', async () => {
+    const deleteModsProposal: AiActionProposal = {
+      ...proposal,
+      id: 'proposal-mod-del-1',
+      tool_name: 'propose_mod_delete',
+      preview: {
+        operation: 'mod_delete',
+        path: 'Project Viewpoint, Viewpoint-Minimap',
+        server_name: 'Zomboid RP',
+        mod_count: 2,
+        mods: ['Project Viewpoint', 'Viewpoint-Minimap'],
+      },
+    }
+    const onChange = vi.fn()
+    render(<AiActionProposalCard proposal={deleteModsProposal} onChange={onChange} />)
+
+    expect(screen.getByText('Mods entfernen')).toBeInTheDocument()
+    expect(screen.getByText('Zomboid RP')).toBeInTheDocument()
+    expect(screen.getByText('2')).toBeInTheDocument()
+    expect(screen.getByText('Project Viewpoint, Viewpoint-Minimap', { selector: 'dd' })).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Jetzt ausführen' }))
+
+    await waitFor(() => expect(aiApi.confirmAction).toHaveBeenCalledWith('proposal-mod-del-1'))
+    await waitFor(() => expect(aiApi.executeAction).toHaveBeenCalledWith(
+      'proposal-mod-del-1',
+      'one-time-secret-token-value-123456789',
+    ))
+    expect(useConfirmStore.getState().pending).toBeNull()
+    expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ status: 'succeeded' }))
+  })
+
+  it('keeps large diffs collapsed initially on open proposals and collapses details after completion', () => {
+    const { rerender } = render(<AiActionProposalCard proposal={proposal} onChange={vi.fn()} />)
+
+    // Diff ist im offenen Action-Strip zunaechst eingeklappt und klappt per Klick aus.
+    expect(screen.queryByText(/\+port=2402/)).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Diff' }))
+    expect(screen.getByText(/\+port=2402/)).toBeInTheDocument()
+
+    // Nach Abschluss kollabiert die Karte auf die Kopfzeile, bis Details geoeffnet werden.
+    rerender(
+      <AiActionProposalCard
+        proposal={{ ...proposal, status: 'succeeded' }}
+        onChange={vi.fn()}
+      />,
+    )
+    expect(screen.getByText('Ausgeführt')).toBeInTheDocument()
+    expect(screen.queryByText(/Der Port kollidiert/)).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Details' }))
+    expect(screen.getByText(/Der Port kollidiert/)).toBeInTheDocument()
+    expect(screen.getByText(/\+port=2402/)).toBeInTheDocument()
+  })
 })

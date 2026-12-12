@@ -22,8 +22,9 @@ from services.ai_action_service import angebotene_werkzeuge, execute_read_tool
 from services.ai_chat_service import get_owned_conversation
 from services.ai_context_service import anlagenwissen_nachtrag, message_character_count
 from services.ai_proposal_service import AufgabenKontext, GuardianKontext
+from services.ai_guardrails import detect_injection_signals, wrap_untrusted_data
 from services.ai_redaction import ist_geheimer_schluessel, redact_freetext, redact_sensitive_text
-from services.ai_stream.context import familie_aus_zustand
+from services.ai_stream.context import familie_aus_zustand, safe_search_aus_zustand
 from services.ai_stream.types import (
     MAX_GLEICHE_AUFRUFE,
     MAX_GLEICHE_POLLING_AUFRUFE,
@@ -158,6 +159,60 @@ def _ergebnis_schwaerzen(
     return wert
 
 
+_FREITEXT_FELDER = frozenset({
+    "content", "text", "log", "logs", "body", "snippet",
+    "output", "markdown", "lines", "html", "description", "subject", "message",
+})
+
+
+def _freitext_kapseln(
+    wert: object,
+    tool_name: str,
+    *,
+    feldname: str | None = None,
+    _tiefe: int = 0,
+) -> object:
+    if _tiefe > 30:
+        return wert
+    if isinstance(wert, str):
+        if wert.startswith("<untrusted_data "):
+            return wert
+        if feldname is None or feldname in _FREITEXT_FELDER or len(wert) >= 40:
+            return wrap_untrusted_data(wert, source=tool_name)
+        return wert
+    if isinstance(wert, dict):
+        return {
+            k: _freitext_kapseln(
+                v,
+                tool_name,
+                feldname=k if isinstance(k, str) else None,
+                _tiefe=_tiefe + 1,
+            )
+            for k, v in wert.items()
+        }
+    if isinstance(wert, list):
+        return [
+            _freitext_kapseln(v, tool_name, feldname=feldname, _tiefe=_tiefe + 1)
+            for v in wert
+        ]
+    return wert
+
+
+def _signale_sammeln(wert: object, *, _tiefe: int = 0) -> list[str]:
+    if _tiefe > 30:
+        return []
+    if isinstance(wert, str):
+        return detect_injection_signals(wert)
+    hits: list[str] = []
+    if isinstance(wert, dict):
+        for v in wert.values():
+            hits.extend(_signale_sammeln(v, _tiefe=_tiefe + 1))
+    elif isinstance(wert, list):
+        for v in wert:
+            hits.extend(_signale_sammeln(v, _tiefe=_tiefe + 1))
+    return sorted(set(hits))
+
+
 def werkzeugergebnis_umschlag(tool_name: str, wert: object) -> dict:
     """Die Huelle, in der ein Werkzeugergebnis zum Modell zurueckgeht.
 
@@ -177,7 +232,21 @@ def werkzeugergebnis_umschlag(tool_name: str, wert: object) -> dict:
     dieselbe Entscheidung zu wiederholen ist genau die Bauart, bei der die
     vierte sie vergisst.
     """
-    return {"untrusted": True, "tool": tool_name, "data": wert}
+    signale = _signale_sammeln(wert)
+    verpackt = (
+        _freitext_kapseln(wert, tool_name)
+        if tool_name in _FREITEXT_WERKZEUGE
+        else wert
+    )
+    umschlag: dict[str, Any] = {"untrusted": True, "tool": tool_name, "data": verpackt}
+    if signale:
+        logger.warning(
+            "Indirect prompt injection signal detected tool=%s signals=%s",
+            tool_name,
+            ",".join(signale),
+        )
+        umschlag["injection_signals"] = signale
+    return umschlag
 
 
 def _werkzeug_nebenlaeufigkeit() -> int:
@@ -345,7 +414,7 @@ def _anzeigeeintrag(call, wert, fehlgeschlagen: str | None) -> dict:
 def _werkzeug_ausfuehren(
     user_id: int, call, herkunft: str = "panel", familie: str | None = None,
     prefetch_session_id: str | None = None, fast_region: bool = False,
-    kontext=None,
+    kontext=None, safe_search: bool = False,
 ) -> tuple[object, str | None]:
     """Genau **ein** Lesewerkzeug, in eigener Sitzung und eigenem Thread.
 
@@ -386,6 +455,7 @@ def _werkzeug_ausfuehren(
                 db, user=user, tool_name=call.name, arguments=call.arguments,
                 herkunft=herkunft, familie=familie, prefetch_session_id=prefetch_session_id,
                 fast_region=fast_region, kontext=kontext,
+                **({"safe_search": True} if safe_search else {}),
             )
             if call.name == "analyze_region" and isinstance(wert, dict) and wert.get("news_status") == "pending" and wert.get("status") == "success":
                 try:
@@ -613,12 +683,21 @@ def _gueltige_spekulative_argumente(call) -> bool:
     if call.name == "search_memory":
         return set(argumente) == {"query"} and isinstance(argumente.get("query"), str) and bool(argumente["query"].strip())
     if call.name == "web_search":
-        if set(argumente) - {"query", "count", "server_id"}:
+        if set(argumente) - {"query", "count", "page", "time_range", "server_id"}:
             return False
         if not isinstance(argumente.get("query"), str) or not argumente["query"].strip():
             return False
         count = argumente.get("count")
-        if count is not None and (isinstance(count, bool) or not isinstance(count, int) or count < 1):
+        if count is not None and (isinstance(count, bool) or not isinstance(count, int) or not 1 <= count <= 250):
+            return False
+        page = argumente.get("page", 1)
+        if isinstance(page, bool) or not isinstance(page, int) or not 1 <= page <= 1000:
+            return False
+        time_range = argumente.get("time_range")
+        if time_range is not None and (
+            not isinstance(time_range, str)
+            or time_range not in {"day", "week", "month", "year"}
+        ):
             return False
         server_id = argumente.get("server_id")
         return server_id is None or (isinstance(server_id, int) and not isinstance(server_id, bool) and server_id > 0)
@@ -687,7 +766,7 @@ def _fruehstart_lesewerkzeug_erlaubt(
 async def _lesewerkzeug_ausfuehren(
     *, user_id: int, call, herkunft: str, familie: str | None,
     prefetch_session_id: str | None, schloss: asyncio.Semaphore,
-    docs_kontext=None,
+    docs_kontext=None, safe_search: bool = False,
 ) -> tuple[object, object, dict]:
     def _ausfuehren():
         import sys
@@ -696,6 +775,7 @@ async def _lesewerkzeug_ausfuehren(
             return fn(
                 user_id, call, herkunft, familie, prefetch_session_id, True,
                 kontext=docs_kontext,
+                **({"safe_search": True} if safe_search else {}),
             )
         except TypeError:
             try:
@@ -864,97 +944,20 @@ def _aussortieren(tool_calls: list, deferred: list, *, erlaubt, grund: str) -> l
     return behalten
 
 
-async def _tool_followup_messages(
-    *, user_id: int, conversation_id: str, tool_calls, deferred=(),
-    correlation_id: str | None = None, run_id: str | None = None,
-    guardian: GuardianKontext | None = None,
-    aufgabe: AufgabenKontext | None = None,
-    rolle: str = "voll",
-    herkunft: str = "panel",
-    familie: str | None = None,
-    prefetch_session_id: str | None = None,
-    anlagenwissen_noetig: bool = True,
-    rundentext: str | None = None,
-    frage_id: str | None = None,
-    provider_messages: list[dict] | None = None,
-    vorab_aufgaben: dict[str, asyncio.Task] | None = None,
-    schloss: asyncio.Semaphore | None = None,
-    call_reihenfolge=None,
-    ethik_anbieter_id: int | None = None,
-    docs_kontext=None,
-) -> tuple[list[dict], list[dict], dict | None]:
-    """Fuehrt Lesewerkzeuge aus und baut daraus die Folge-Nachrichten.
-
-    **Nebenlaeufig und neben der Ereignisschleife, nicht auf ihr.** Diese
-    Funktion war einmal synchron und wurde geradewegs aus `segment_ausfuehren`
-    gerufen. Gemessen hiess das: neun Werkzeugaufrufe zu drei Sekunden ergaben
-    siebenundzwanzig Sekunden Laufzeit **und** siebenundzwanzig Sekunden, in
-    denen der Prozess keine einzige andere Anfrage beantwortete — von niemandem.
-    Genau das war die Beobachtung des Betreibers: "ich habe von jedem Server ein
-    Backup erstellen lassen, danach hat die Seite nicht mehr geladen".
-
-    Jeder Aufruf laeuft jetzt in `asyncio.to_thread` mit eigener Sitzung,
-    gemeinsam ueber `asyncio.gather`. Die Obergrenze steht in
-    `_werkzeug_nebenlaeufigkeit` und haengt an der Datenbank.
-
-    **Das Ereignis geht raus, sobald der einzelne Aufruf fertig ist** — nicht
-    erst, wenn die ganze Runde durch ist. Vorher erschienen alle Chips
-    gleichzeitig nach der letzten Antwort; jetzt erscheint jeder, sobald er
-    etwas bedeutet.
-
-    ``deferred`` sind Paare aus Aufruf und Begruendung: Aufrufe, die in dieser
-    Runde bewusst **nicht** laufen — ein Schreibwerkzeug, das das Modell mit
-    Lesewerkzeugen vermischt hat, oder ein Aufruf ueber der Rundengrenze. Sie
-    bekommen trotzdem eine Antwort: das Protokoll verlangt zu jeder
-    `tool_call_id` genau ein Ergebnis, und ohne Begruendung wuesste das Modell
-    nicht, warum sein Aufruf verschwunden ist.
-
-    Ein **einzelner** fehlgeschlagener Aufruf beendet den Stream nicht. Fragt
-    das Modell nebenbei nach einem Server, den der Benutzer nicht sehen darf,
-    ist das eine Auskunft an das Modell — kein Grund, dem Benutzer die ganze
-    Antwort wegzunehmen. Die Rechtepruefung hat ihre Arbeit getan: ausgefuehrt
-    wurde nichts.
-
-    Und ein **einzelner** hängender Aufruf hält die Antwort nicht mehr fest:
-    `WERKZEUG_ZEITGRENZE` deckelt jeden für sich. Was danach zurückgeht, ist
-    keine Fehlermeldung, sondern eine Aussage über den Zustand — der Aufruf
-    läuft im Threadpool weiter, und was er schreibt, schreibt er. Warum das so
-    formuliert ist und was es nicht leistet, steht bei der Konstanten.
-
-    Der dritte Rueckgabewert ist ein **Nachtrag zum Kontext**: das Wissen der
-    Anlage, um die es in dieser Runde ging. Vorher konnte es nicht dabei sein —
-    beim Anlegen des Laufs war der Server noch nicht bekannt. Ist nichts
-    nachzureichen, ist er None.
-
-    ``anlagenwissen_noetig=False`` heißt: der Lauf hat das Anlagenwissen schon
-    bekommen, das Lesen kann entfallen. Es entfiel bisher nicht — die
-    Entdopplung stand erst beim Aufrufer, und ab der zweiten Werkzeugrunde wurde
-    das Ergebnis weggeworfen, nachdem es das ganze sichtbare Gedächtnis gelesen,
-    jede Zeile einzeln gegen die Rechte geprüft und über den Sidecar
-    entschlüsselt hatte. Teurer als die Arbeit war die Nebenwirkung:
-    `server_shared_context` zählt bei jedem Aufruf `use_count` hoch, und der
-    Zähler entscheidet beim nächsten Engpass mit, was bleibt.
-
-    ``frage_id`` ist die Benutzernachricht dieses Laufs. Der Nachtrag wählt und
-    **zählt** nach der Frage; ohne sie fiel sein ``query`` auf ``""`` zurück,
-    jeder Reiz war null, und die Zählschleife in `server_shared_context` war auf
-    diesem Weg unerreichbar — ausgerechnet das Wissen, das nur über den Nachtrag
-    ankommt (der Normalfall bei der ersten Frage zu einer Anlage), wurde nie als
-    gebraucht vermerkt.
-
-    Übergeben wird die **Kennung** und nicht der Text: `arbeitsspeicher_leeren`
-    räumt am Ende eines Laufs alles Wörtliche aus `state_json`, weil dort auch
-    der entschlüsselte Gedächtnisblock stünde. Ein Laufzustand, der die Frage
-    zusätzlich im Klartext trüge, hätte genau diese Zusage gebrochen. Gelesen
-    wird sie deshalb dort, wo sie ohnehin liegt, und nur wenn der Nachtrag
-    wirklich ansteht.
-
-    Vor dem Ausführen berät die Ethik-Engine (`ai_ethics_service.beraten`),
-    ``ethik_anbieter_id`` ist der Anbieter des Laufs. Mit Freigabe kommen
-    Desktop-Werkzeuge und `worker_start` über diesen Weg und nicht über die
-    Schreibrunde; bis zum 23.09.2026 liefen sie hier ohne jede Beratung.
-    """
-    deferred = [(call, reason) for call, reason in deferred]
+def _leseaufrufe_filtern_und_pruefen(
+    *,
+    user_id: int,
+    conversation_id: str,
+    tool_calls,
+    deferred: list,
+    guardian: GuardianKontext | None,
+    aufgabe: AufgabenKontext | None,
+    rolle: str,
+    herkunft: str,
+    rundentext: str | None,
+    call_reihenfolge,
+) -> tuple[list, list, dict]:
+    """Prueft Leserechte, filtert unzulaessige Aufrufe nach ``deferred`` und ordnet Antworten."""
     if len(tool_calls) + len(deferred) > MAX_TOOL_CALLS:
         raise AiActionValidationError("Ungueltige Read-Tool-Sequenz")
     if any(
@@ -1101,9 +1104,27 @@ async def _tool_followup_messages(
             bekannte_call_ids.add(call.id)
             geordnete_aufrufe.append(call)
     assistant_call = _aufrufnachricht(geordnete_aufrufe, rundentext)
+    return list(tool_calls), geordnete_aufrufe, assistant_call
 
-    # ── Ausfuehren ───────────────────────────────────────────────────────
-    #
+
+async def _lesewellen_ausfuehren(
+    *,
+    user_id: int,
+    run_id: str | None,
+    tool_calls: list,
+    deferred: list,
+    geordnete_aufrufe: list,
+    assistant_call: dict,
+    herkunft: str,
+    familie: str | None,
+    prefetch_session_id: str | None,
+    vorab_aufgaben: dict[str, asyncio.Task] | None,
+    schloss: asyncio.Semaphore | None,
+    ethik_anbieter_id: int | None,
+    docs_kontext,
+    safe_search: bool = False,
+) -> tuple[list[dict], list[dict], list[tuple[object, object]]]:
+    """Fuehrt freigegebene Leseaufrufe in budgetierten Wellen aus und baut Antworten."""
     # Das Schloss entsteht je Runde und nicht als Modulwert. Ein
     # `asyncio.Semaphore` bindet sich an die Ereignisschleife, die ihn zuerst
     # benutzt; die Testsuite legt je Test eine neue an, und ein
@@ -1135,6 +1156,7 @@ async def _tool_followup_messages(
                     prefetch_session_id=prefetch_session_id,
                     schloss=schloss,
                     docs_kontext=docs_kontext,
+                    safe_search=safe_search,
                 )
         else:
             ergebnis = await _lesewerkzeug_ausfuehren(
@@ -1145,6 +1167,7 @@ async def _tool_followup_messages(
                 prefetch_session_id=prefetch_session_id,
                 schloss=schloss,
                 docs_kontext=docs_kontext,
+                safe_search=safe_search,
             )
         _, wert, anzeige = ergebnis
         # **Sofort melden.** Hier stand nichts — die Chips gingen erst raus,
@@ -1174,87 +1197,52 @@ async def _tool_followup_messages(
     # `ai.ethics.evaluated` für etwas, das nie geschah.
     from services import ai_ethics_service
 
-    ethik = await ai_ethics_service.beraten(
-        user_id=user_id, aufrufe=list(tool_calls),
+    ethik_runde = await ai_ethics_service.ethik_runde_starten(
+        user_id=user_id,
+        aufrufe=list(tool_calls),
         bevorzugt_id=ethik_anbieter_id,
     )
+    ethik = ethik_runde.hinweise
 
-    # **In Wellen, nicht alles auf einmal.** Das Budget hat zwei Aufgaben, und
-    # nur eine davon ist der Kontext.
-    #
-    # Die andere ist der Node: `read_server_logs` liefert bis zu 24.000 Zeichen,
-    # zwei davon fuellen die Runde. Ein Modell, das zehn Logauszuege nebeneinander
-    # anfordert, hat frueher **zwei** ausgeloest — die Pruefung stand vor der
-    # Ausfuehrung. Ein blosses `gather` ueber alle haette zehn Docker-Aufrufe
-    # gemacht und acht Ergebnisse weggeworfen. Gleich schnell, dreifache Last auf
-    # einem Rechner, der nebenbei Spieleserver bedient.
-    #
-    # Eine Welle ist so breit wie die Nebenlaeufigkeit. Der Normalfall — bis zu
-    # acht Aufrufe — laeuft damit vollstaendig gleichzeitig, und ein
-    # durchgedrehtes Modell wird nach der ersten Welle gebremst. In der
-    # Testsuite ist die Breite eins; dort ergibt sich exakt das alte Verhalten.
-    while offen:
-        if erledigt and spent >= ai_stream.MAX_TOOL_RESULT_CHARS_PER_ROUND:
-            for call in offen:
-                deferred.append((call, (
-                    "Fuer diese Runde war kein Platz mehr. Der Aufruf lief "
-                    "nicht — stelle ihn in der naechsten Runde erneut."
-                )))
-            break
-        welle, offen = offen[:breite], offen[breite:]
-        # `gather` haelt die **Aufrufreihenfolge** in seinem Ergebnis fest, auch
-        # wenn die Aufrufe in beliebiger Reihenfolge fertig werden. Das ist
-        # wichtig: das Budget und `_serverbezug` ("der letzte gewinnt") haengen
-        # daran. Gemeldet wird trotzdem in Fertigstellungsreihenfolge — das ist
-        # die Reihenfolge, in der es etwas zu sehen gibt.
-        for call, wert, anzeige in await asyncio.gather(
-            *(_einer(call) for call in welle)
-        ):
-            erledigt += 1
-            # Jeder ausgefuehrte Aufruf gehoert in den Verlauf und ins
-            # Protokoll — auch der, dessen Ergebnis gleich nicht mehr in die
-            # Runde passt. Er ist gelaufen, und das ist die Tatsache.
-            display.append(anzeige)
-            behalten.append((call, wert))
-            # Das Ergebnis wird ausdruecklich als unvertrauenswuerdig
-            # gekennzeichnet. Genau hier kommt der Text an, den ein Spieler ueber
-            # den Chat eines Gameservers in dessen Log geschrieben hat:
-            # read_server_logs liefert bis zu 24.000 Zeichen, die vollstaendig
-            # von aussen stammen koennen. Anhaenge tragen dieses Label seit jeher
-            # (ai_attachment_service), Tool-Ergebnisse bisher nicht — obwohl sie
-            # der offenere Kanal sind.
-            umschlag = werkzeugergebnis_umschlag(call.name, wert)
-            # Das Urteil der Ethik-Engine, wenn sie Bedenken hat. Neben den
-            # Daten und nicht in ihnen, wie in der Schreibrunde neben `outcomes`.
-            if hinweis := ethik.get(call.id):
-                umschlag["ethik"] = hinweis
-            serialized = json.dumps(
-                umschlag,
-                ensure_ascii=True,
-                separators=(",", ":"),
-            )
-            # Der erste Aufruf kommt immer durch: sonst kaeme ein einzelner
-            # grosser Logauszug nie an.
-            #
-            # Innerhalb einer Welle kann das Budget erst **nach** der Ausfuehrung
-            # reissen — die Groesse steht vorher nicht fest. Die Begruendung sagt
-            # deshalb etwas anderes als die oben: dort lief der Aufruf nicht,
-            # hier lief er und sein Ergebnis passte nicht mehr. Ein Modell, das
-            # die falsche Auskunft bekommt, holte ein bereits erledigtes
-            # `learn_skill` ein zweites Mal.
-            if erledigt > 1 and spent >= ai_stream.MAX_TOOL_RESULT_CHARS_PER_ROUND:
-                deferred.append((call, (
-                    "Der Aufruf lief, aber sein Ergebnis passte nicht mehr in "
-                    "diese Runde. Frag gezielter nach — weniger Zeilen, engerer "
-                    "Pfad — oder hol es in der naechsten Runde."
-                )))
-                continue
-            spent += len(serialized)
-            antworten[call.id] = {
-                "role": "tool",
-                "tool_call_id": call.id,
-                "content": serialized,
-            }
+    try:
+        while offen:
+            if erledigt and spent >= ai_stream.MAX_TOOL_RESULT_CHARS_PER_ROUND:
+                for call in offen:
+                    deferred.append((call, (
+                        "Fuer diese Runde war kein Platz mehr. Der Aufruf lief "
+                        "nicht — stelle ihn in der naechsten Runde erneut."
+                    )))
+                break
+            welle, offen = offen[:breite], offen[breite:]
+            welle_ergebnisse = await asyncio.gather(*(_einer(call) for call in welle))
+            await ethik_runde.abschliessen()
+            for call, wert, anzeige in welle_ergebnisse:
+                erledigt += 1
+                display.append(anzeige)
+                behalten.append((call, wert))
+                umschlag = werkzeugergebnis_umschlag(call.name, wert)
+                if hinweis := ethik.get(call.id):
+                    umschlag["ethik"] = hinweis
+                serialized = json.dumps(
+                    umschlag,
+                    ensure_ascii=True,
+                    separators=(",", ":"),
+                )
+                if erledigt > 1 and spent >= ai_stream.MAX_TOOL_RESULT_CHARS_PER_ROUND:
+                    deferred.append((call, (
+                        "Der Aufruf lief, aber sein Ergebnis passte nicht mehr in "
+                        "diese Runde. Frag gezielter nach — weniger Zeilen, engerer "
+                        "Pfad — oder hol es in der naechsten Runde."
+                    )))
+                    continue
+                spent += len(serialized)
+                antworten[call.id] = {
+                    "role": "tool",
+                    "tool_call_id": call.id,
+                    "content": serialized,
+                }
+    finally:
+        await ethik_runde.abschliessen()
     # Erst hier: die Schleife oben legt selbst weitere Aufrufe zurueck, sobald
     # das Budget aufgebraucht ist. Wuerden die Absagen vorher erzeugt, blieben
     # genau diese `tool_call_id` ohne Antwort — und manche Anbieter weisen die
@@ -1271,7 +1259,22 @@ async def _tool_followup_messages(
     # Ergebnisse erscheinen weiterhin bei Fertigstellung, der Rueckkanal
     # bleibt jedoch in der Reihenfolge des vom Anbieter gelieferten Calls.
     results = [assistant_call, *(antworten[call.id] for call in geordnete_aufrufe)]
+    return results, display, behalten
 
+
+async def _leserunde_festhalten(
+    *,
+    user_id: int,
+    conversation_id: str,
+    run_id: str | None,
+    correlation_id: str | None,
+    display: list[dict],
+    behalten: list[tuple[object, object]],
+    anlagenwissen_noetig: bool,
+    frage_id: str | None,
+    provider_messages: list[dict] | None,
+) -> dict | None:
+    """Persistiert Werkzeug-Ergebnisse, Zugriffsprotokoll und optionalen Wissensnachtrag."""
     def _festhalten() -> dict | None:
         """Protokoll, Ergebnisse und Serverbezug — in **einer** Transaktion.
 
@@ -1349,7 +1352,141 @@ async def _tool_followup_messages(
             db.commit()
             return nachtrag
 
-    nachtrag = await asyncio.to_thread(_festhalten)
+    return await asyncio.to_thread(_festhalten)
+
+
+async def _tool_followup_messages(
+    *, user_id: int, conversation_id: str, tool_calls, deferred=(),
+    correlation_id: str | None = None, run_id: str | None = None,
+    guardian: GuardianKontext | None = None,
+    aufgabe: AufgabenKontext | None = None,
+    rolle: str = "voll",
+    herkunft: str = "panel",
+    familie: str | None = None,
+    prefetch_session_id: str | None = None,
+    anlagenwissen_noetig: bool = True,
+    rundentext: str | None = None,
+    frage_id: str | None = None,
+    provider_messages: list[dict] | None = None,
+    vorab_aufgaben: dict[str, asyncio.Task] | None = None,
+    schloss: asyncio.Semaphore | None = None,
+    call_reihenfolge=None,
+    ethik_anbieter_id: int | None = None,
+    docs_kontext=None,
+    safe_search: bool = False,
+) -> tuple[list[dict], list[dict], dict | None]:
+    """Fuehrt Lesewerkzeuge aus und baut daraus die Folge-Nachrichten.
+
+    **Nebenlaeufig und neben der Ereignisschleife, nicht auf ihr.** Diese
+    Funktion war einmal synchron und wurde geradewegs aus `segment_ausfuehren`
+    gerufen. Gemessen hiess das: neun Werkzeugaufrufe zu drei Sekunden ergaben
+    siebenundzwanzig Sekunden Laufzeit **und** siebenundzwanzig Sekunden, in
+    denen der Prozess keine einzige andere Anfrage beantwortete — von niemandem.
+    Genau das war die Beobachtung des Betreibers: "ich habe von jedem Server ein
+    Backup erstellen lassen, danach hat die Seite nicht mehr geladen".
+
+    Jeder Aufruf laeuft jetzt in `asyncio.to_thread` mit eigener Sitzung,
+    gemeinsam ueber `asyncio.gather`. Die Obergrenze steht in
+    `_werkzeug_nebenlaeufigkeit` und haengt an der Datenbank.
+
+    **Das Ereignis geht raus, sobald der einzelne Aufruf fertig ist** — nicht
+    erst, wenn die ganze Runde durch ist. Vorher erschienen alle Chips
+    gleichzeitig nach der letzten Antwort; jetzt erscheint jeder, sobald er
+    etwas bedeutet.
+
+    ``deferred`` sind Paare aus Aufruf und Begruendung: Aufrufe, die in dieser
+    Runde bewusst **nicht** laufen — ein Schreibwerkzeug, das das Modell mit
+    Lesewerkzeugen vermischt hat, oder ein Aufruf ueber der Rundengrenze. Sie
+    bekommen trotzdem eine Antwort: das Protokoll verlangt zu jeder
+    `tool_call_id` genau ein Ergebnis, und ohne Begruendung wuesste das Modell
+    nicht, warum sein Aufruf verschwunden ist.
+
+    Ein **einzelner** fehlgeschlagener Aufruf beendet den Stream nicht. Fragt
+    das Modell nebenbei nach einem Server, den der Benutzer nicht sehen darf,
+    ist das eine Auskunft an das Modell — kein Grund, dem Benutzer die ganze
+    Antwort wegzunehmen. Die Rechtepruefung hat ihre Arbeit getan: ausgefuehrt
+    wurde nichts.
+
+    Und ein **einzelner** hängender Aufruf hält die Antwort nicht mehr fest:
+    `WERKZEUG_ZEITGRENZE` deckelt jeden für sich. Was danach zurückgeht, ist
+    keine Fehlermeldung, sondern eine Aussage über den Zustand — der Aufruf
+    läuft im Threadpool weiter, und was er schreibt, schreibt er. Warum das so
+    formuliert ist und was es nicht leistet, steht bei der Konstanten.
+
+    Der dritte Rueckgabewert ist ein **Nachtrag zum Kontext**: das Wissen der
+    Anlage, um die es in dieser Runde ging. Vorher konnte es nicht dabei sein —
+    beim Anlegen des Laufs war der Server noch nicht bekannt. Ist nichts
+    nachzureichen, ist er None.
+
+    ``anlagenwissen_noetig=False`` heißt: der Lauf hat das Anlagenwissen schon
+    bekommen, das Lesen kann entfallen. Es entfiel bisher nicht — die
+    Entdopplung stand erst beim Aufrufer, und ab der zweiten Werkzeugrunde wurde
+    das Ergebnis weggeworfen, nachdem es das ganze sichtbare Gedächtnis gelesen,
+    jede Zeile einzeln gegen die Rechte geprüft und über den Sidecar
+    entschlüsselt hatte. Teurer als die Arbeit war die Nebenwirkung:
+    `server_shared_context` zählt bei jedem Aufruf `use_count` hoch, und der
+    Zähler entscheidet beim nächsten Engpass mit, was bleibt.
+
+    ``frage_id`` ist die Benutzernachricht dieses Laufs. Der Nachtrag wählt und
+    **zählt** nach der Frage; ohne sie fiel sein ``query`` auf ``""`` zurück,
+    jeder Reiz war null, und die Zählschleife in `server_shared_context` war auf
+    diesem Weg unerreichbar — ausgerechnet das Wissen, das nur über den Nachtrag
+    ankommt (der Normalfall bei der ersten Frage zu einer Anlage), wurde nie als
+    gebraucht vermerkt.
+
+    Übergeben wird die **Kennung** und nicht der Text: `arbeitsspeicher_leeren`
+    räumt am Ende eines Laufs alles Wörtliche aus `state_json`, weil dort auch
+    der entschlüsselte Gedächtnisblock stünde. Ein Laufzustand, der die Frage
+    zusätzlich im Klartext trüge, hätte genau diese Zusage gebrochen. Gelesen
+    wird sie deshalb dort, wo sie ohnehin liegt, und nur wenn der Nachtrag
+    wirklich ansteht.
+
+    Vor dem Ausführen berät die Ethik-Engine (`ai_ethics_service.beraten`),
+    ``ethik_anbieter_id`` ist der Anbieter des Laufs. Mit Freigabe kommen
+    Desktop-Werkzeuge und `worker_start` über diesen Weg und nicht über die
+    Schreibrunde; bis zum 23.09.2026 liefen sie hier ohne jede Beratung.
+    """
+    deferred_liste = [(call, reason) for call, reason in deferred]
+    freigegeben, geordnete_aufrufe, assistant_call = await asyncio.to_thread(
+        _leseaufrufe_filtern_und_pruefen,
+        user_id=user_id,
+        conversation_id=conversation_id,
+        tool_calls=tool_calls,
+        deferred=deferred_liste,
+        guardian=guardian,
+        aufgabe=aufgabe,
+        rolle=rolle,
+        herkunft=herkunft,
+        rundentext=rundentext,
+        call_reihenfolge=call_reihenfolge,
+    )
+    results, display, behalten = await _lesewellen_ausfuehren(
+        user_id=user_id,
+        run_id=run_id,
+        tool_calls=freigegeben,
+        deferred=deferred_liste,
+        geordnete_aufrufe=geordnete_aufrufe,
+        assistant_call=assistant_call,
+        herkunft=herkunft,
+        familie=familie,
+        prefetch_session_id=prefetch_session_id,
+        vorab_aufgaben=vorab_aufgaben,
+        schloss=schloss,
+        ethik_anbieter_id=ethik_anbieter_id,
+        docs_kontext=docs_kontext,
+        safe_search=safe_search,
+    )
+    nachtrag = await _leserunde_festhalten(
+        user_id=user_id,
+        conversation_id=conversation_id,
+        run_id=run_id,
+        correlation_id=correlation_id,
+        display=display,
+        behalten=behalten,
+        anlagenwissen_noetig=anlagenwissen_noetig,
+        frage_id=frage_id,
+        provider_messages=provider_messages,
+    )
     return results, display, nachtrag
 
 
@@ -1535,6 +1672,7 @@ async def _leserunde_ausfuehren(
         call_reihenfolge=call_reihenfolge,
         ethik_anbieter_id=getattr(vorbereitung.provider, "id", None),
         docs_kontext=docs_kontext,
+        safe_search=safe_search_aus_zustand(zustand),
     )
     if docs_kontext is not None:
         from services import ai_docs_selection

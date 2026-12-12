@@ -535,7 +535,7 @@ _TABELLE: dict[str, Werkzeug] = {
 
 
 
-from services.ai_tools import audit_tools, cloudflare_read_tools, curseforge_read_tools, database_tools, document_tools, geo_tools, global_write_tools, hoster_read_tools, panel_overview_tools, project_tools, personal_tools, server_history_tools, server_network_tools, server_file_tools, server_mod_tools, server_ops_tools, server_write_tools, system_tools, task_tools, user_tools  # noqa: E402,F401
+from services.ai_tools import audit_tools, cloudflare_read_tools, curseforge_read_tools, database_tools, document_tools, frontend_tools, geo_tools, global_write_tools, hoster_read_tools, panel_overview_tools, project_tools, personal_tools, server_history_tools, server_network_tools, server_file_tools, server_mod_tools, server_ops_tools, server_write_tools, shop_tools, system_tools, task_tools, team_tools, user_tools  # noqa: E402,F401
 
 _DEKLARIERT = {name: spec.werkzeug for name, spec in ALLE.items()}
 _DOPPELT = set(_TABELLE) & set(_DEKLARIERT)
@@ -652,6 +652,8 @@ DOCS_TOOLS = _mit_gruppe("docs")
 MAIL_TOOLS = _mit_gruppe("mailbox")
 CALENDAR_TOOLS = _mit_gruppe("calendar")
 POPUP_TOOLS = _mit_gruppe("popup")
+NEWS_TOOLS = _mit_gruppe("news")
+SHOP_TOOLS = _mit_gruppe("shop")
 TASK_TOOLS = _mit_gruppe("tasks")
 NOTES_TOOLS = _mit_gruppe("notes")
 ATTACHMENT_TOOLS = _mit_gruppe("attachments")
@@ -660,7 +662,7 @@ ATTACHMENT_TOOLS = _mit_gruppe("attachments")
 # Werkzeug mehr, das den Messenger anfasst. Siehe docs/agent-rules/security.md,
 # Abschnitt 5.1.
 CHAT_INTERACTION_TOOLS = (
-    MAIL_TOOLS | CALENDAR_TOOLS | POPUP_TOOLS | TASK_TOOLS | NOTES_TOOLS | ATTACHMENT_TOOLS
+    MAIL_TOOLS | CALENDAR_TOOLS | POPUP_TOOLS | NEWS_TOOLS | SHOP_TOOLS | TASK_TOOLS | NOTES_TOOLS | ATTACHMENT_TOOLS | (SKILL_TOOLS & WRITE_TOOLS)
 )
 ASK_TOOLS = _mit_art("ask")
 DELEGATION_TOOLS = _mit_art("delegation")
@@ -673,17 +675,21 @@ ALWAYS_CONFIRM_TOOLS = (
     | set(GEPLANT_IMMER_BESTAETIGEN)
 )
 
-#: Was loescht und trotzdem im autonomen Modus ohne Karte laeuft: nur die
-#: eigenen Daten des Benutzers (Vorgabe des Betreibers vom 25.09.2026). Eine
-#: ausdrueckliche Aufzaehlung, keine Regel — ein neues Loeschwerkzeug muss hier
-#: oder bei `immer_bestaetigen` stehen
-#: (`test_jedes_loeschwerkzeug_ist_entschieden`).
+#: Was loescht und trotzdem im autonomen Modus ohne Karte laeuft: die
+#: eigenen Daten des Benutzers (Vorgabe des Betreibers vom 25.09.2026) sowie
+#: das Entfernen einzelner oder mehrerer Mods (`propose_mod_delete`, Vorgabe
+#: vom 18.11.2026: Mods sind unkritisch und ueber Workshop/CurseForge wieder
+#: herstellbar; kritische Loeschvorgaenge wie Server, Dateien, Backups, Blueprints
+#: und Rollen bleiben in `ALWAYS_CONFIRM_TOOLS`). Eine ausdrueckliche
+#: Aufzaehlung, keine Regel — ein neues Loeschwerkzeug muss hier oder bei
+#: `immer_bestaetigen` stehen (`test_jedes_loeschwerkzeug_ist_entschieden`).
 EIGENE_DATEN_LOESCHEN = frozenset({
     "forget_skill",
     "propose_note_delete",
     "propose_calendar_event_delete",
     "propose_task_delete",
     "propose_cloudflare_dns_delete",
+    "propose_mod_delete",
 })
 
 #: Was die Rechte anderer Benutzer aendert. Nur ein Worker (oder ein Chat ohne
@@ -696,6 +702,13 @@ RECHTE_SCHREIBEN = frozenset({
     "propose_role_set",
     "propose_user_roles",
     "propose_role_delete",
+    "propose_team_create",
+    "propose_team_role_set",
+    "propose_team_role_delete",
+    "propose_team_member_roles",
+    "propose_team_member_invite",
+    "propose_team_member_remove",
+    "propose_team_server_grants",
 })
 
 
@@ -754,7 +767,10 @@ GEHIRN_DESKTOP = frozenset({"desktop_system", "desktop_steuern", "desktop_launch
 # Das Gehirn hat vollen Lesezugriff auf alle Server-, System-, Doku-,
 # Recherche-, Skill- und Gedächtniswerkzeuge sowie Computer-Use und Dialoge.
 # Es führt keine direkten Server-Schreibaktionen aus (diese delegiert es an Worker),
-# kann aber alle realen Serverdaten, Logs, Metriken und Webquellen direkt abfragen.
+# kann aber alle realen Serverdaten, Logs, Metriken und Webquellen direkt abfragen
+# und im Gespräch Rückfragen bzw. Frageblöcke über `ask_user` stellen
+# (Worker, Guardian und geplante Aufgaben bleiben über `worker_ausschluss()`,
+# `GUARDIAN_HEILUNG_TOOLS` und `AUFGABEN_*` strikt ausgeschlossen).
 GEHIRN_TOOLS = (
     frozenset(SERVER_READ_TOOLS)
     | frozenset(_mit_art("global_read"))
@@ -764,7 +780,8 @@ GEHIRN_TOOLS = (
     | WORKER_STEUERUNG
     | GEHIRN_DESKTOP
     | CHAT_INTERACTION_TOOLS
-) - NUR_WORKER - {"ask_user"}
+    | frozenset({"ask_user"})
+) - NUR_WORKER
 
 
 def docs_kontext_schnitt(team_mitglied: bool = False) -> set[str]:
@@ -1022,6 +1039,7 @@ AUFGABEN_LESEN = frozenset({
     "email_search",
     "email_read",
     "calendar_read",
+    "news_read",
     # Damit ein Auftrag ueber die eigenen Auftraege berichten kann. Liest
     # ausschliesslich, was diesem Benutzer gehoert.
     "list_tasks",
@@ -1083,6 +1101,8 @@ AUFGABEN_HANDELN = frozenset({
     "propose_email_send",
     "propose_calendar_event_create",
     "propose_calendar_event_update",
+    # Redaktionelle News-Beiträge (bei aktivem Autonomie-Modus auch veröffentlicht).
+    "propose_news_upsert",
 })
 
 

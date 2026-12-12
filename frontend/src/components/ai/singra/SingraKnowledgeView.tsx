@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useTranslation } from 'react-i18next'
 import {
   BookOpen,
+  Check,
   ChevronDown,
   ChevronUp,
   Pencil,
@@ -11,9 +13,10 @@ import {
   User,
   Users,
 } from 'lucide-react'
-import { aiApi, type AiSkillManaged, type AiSkillSummary } from '@/api/ai'
+import { aiApi, type AiSkillManaged } from '@/api/ai'
 import { SanitizedApiError } from '@/api/client'
 import { teamsApi, type Team } from '@/api/teams'
+import { AiSkillDirectory } from '@/components/ai/AiSkillDirectory'
 import {
   Button,
   Dialog,
@@ -30,6 +33,14 @@ import {
 import { confirm } from '@/stores/confirmStore'
 import { toast } from '@/stores/toastStore'
 
+const EMPTY_DRAFT = {
+  name: '',
+  description: '',
+  body: '',
+  skill_key: '',
+  always_active: false,
+}
+
 function generateSkillKey(name: string): string {
   const slug = name
     .toLowerCase()
@@ -43,13 +54,13 @@ function generateSkillKey(name: string): string {
 }
 
 export function SingraKnowledgeView() {
+  const { t } = useTranslation()
   const [personalTeam, setPersonalTeam] = useState<Team | null>(null)
   const [sharedTeams, setSharedTeams] = useState<Team[]>([])
   const [selectedScope, setSelectedScope] = useState<string>('personal')
   const [loading, setLoading] = useState(true)
 
   const [managedSkills, setManagedSkills] = useState<AiSkillManaged[]>([])
-  const [directorySkills, setDirectorySkills] = useState<AiSkillSummary[]>([])
   const [searchQuery, setSearchQuery] = useState('')
   const [filterTab, setFilterTab] = useState<'own' | 'built_in'>('own')
   const [busy, setBusy] = useState(false)
@@ -58,20 +69,14 @@ export function SingraKnowledgeView() {
   const [modalOpen, setModalOpen] = useState(false)
   const [editingSkill, setEditingSkill] = useState<AiSkillManaged | null>(null)
   const [showCustomKey, setShowCustomKey] = useState(false)
-  const [draft, setDraft] = useState({
-    name: '',
-    description: '',
-    body: '',
-    skill_key: '',
-  })
+  const [draft, setDraft] = useState({ ...EMPTY_DRAFT })
 
   const loadData = useCallback(async () => {
     setLoading(true)
     try {
-      const [teamRows, managedRows, dirRows] = await Promise.all([
+      const [teamRows, managedRows] = await Promise.all([
         teamsApi.list().catch(() => [] as Team[]),
         aiApi.listManagedSkills().catch(() => [] as AiSkillManaged[]),
-        aiApi.listSkills().catch(() => [] as AiSkillSummary[]),
       ])
       const personal = teamRows.find((r) => r.is_personal) ?? null
       // Nur Teams anzeigen, bei denen der Benutzer für Skills berechtigt ist
@@ -79,7 +84,6 @@ export function SingraKnowledgeView() {
       setPersonalTeam(personal)
       setSharedTeams(shared)
       setManagedSkills(managedRows)
-      setDirectorySkills(dirRows)
     } catch (err: unknown) {
       toast.error(
         err instanceof SanitizedApiError
@@ -107,10 +111,6 @@ export function SingraKnowledgeView() {
     return managedSkills.filter((s) => s.team_id === activeTeamId)
   }, [managedSkills, activeTeamId])
 
-  const builtInSkills = useMemo(() => {
-    return directorySkills.filter((s) => s.scope === 'shipped')
-  }, [directorySkills])
-
   const filteredOwnSkills = useMemo(() => {
     const q = searchQuery.trim().toLowerCase()
     if (!q) return ownSkills
@@ -119,18 +119,10 @@ export function SingraKnowledgeView() {
     )
   }, [ownSkills, searchQuery])
 
-  const filteredBuiltInSkills = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase()
-    if (!q) return builtInSkills
-    return builtInSkills.filter((s) =>
-      `${s.name} ${s.description}`.toLowerCase().includes(q),
-    )
-  }, [builtInSkills, searchQuery])
-
   const openCreateModal = () => {
     setEditingSkill(null)
     setShowCustomKey(false)
-    setDraft({ name: '', description: '', body: '', skill_key: '' })
+    setDraft({ ...EMPTY_DRAFT })
     setModalOpen(true)
   }
 
@@ -142,6 +134,7 @@ export function SingraKnowledgeView() {
       description: skill.description,
       body: skill.body,
       skill_key: skill.skill_key,
+      always_active: Boolean(skill.always_active),
     })
     setModalOpen(true)
   }
@@ -162,6 +155,7 @@ export function SingraKnowledgeView() {
         body: draft.body.trim(),
         team_id: activeTeamId,
         enabled: editingSkill ? editingSkill.enabled : true,
+        always_active: draft.always_active,
       })
       setModalOpen(false)
       await loadData()
@@ -190,6 +184,43 @@ export function SingraKnowledgeView() {
         err instanceof SanitizedApiError
           ? err.message
           : 'Status konnte nicht geändert werden.',
+      )
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleToggleAlwaysActive = async (skill: AiSkillManaged, alwaysActive: boolean) => {
+    if (busy) return
+    setBusy(true)
+    try {
+      const updated = await aiApi.toggleSkillAlwaysActive(skill.id, alwaysActive)
+      setManagedSkills((prev) =>
+        prev.map((s) => (s.id === skill.id ? updated : s)),
+      )
+    } catch (err: unknown) {
+      toast.error(
+        err instanceof SanitizedApiError
+          ? err.message
+          : 'Status konnte nicht geändert werden.',
+      )
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleApprove = async (skill: AiSkillManaged) => {
+    if (busy) return
+    setBusy(true)
+    try {
+      const updated = await aiApi.approveSkill(skill.id, skill.fingerprint)
+      setManagedSkills((prev) => prev.map((s) => (s.id === updated.id ? updated : s)))
+      toast.success('Wissenseintrag freigegeben.')
+    } catch (err: unknown) {
+      toast.error(
+        err instanceof SanitizedApiError
+          ? err.message
+          : 'Eintrag konnte nicht freigegeben werden.',
       )
     } finally {
       setBusy(false)
@@ -315,11 +346,11 @@ export function SingraKnowledgeView() {
               ].join(' ')}
             >
               <Sparkles className="h-3.5 w-3.5" />
-              <span>Mitgeliefertes Grundwissen ({builtInSkills.length})</span>
+              <span>Verzeichnis & Grundwissen</span>
             </button>
           </div>
 
-          {(ownSkills.length > 2 || builtInSkills.length > 2 || searchQuery) && (
+          {filterTab === 'own' && (ownSkills.length > 2 || searchQuery) && (
             <div className="relative w-full sm:w-64">
               <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-on-surface-variant" />
               <input
@@ -366,7 +397,7 @@ export function SingraKnowledgeView() {
               {filteredOwnSkills.map((skill) => (
                 <div
                   key={skill.id}
-                  className="flex flex-col justify-between rounded-2xl border border-outline-variant/25 bg-surface-container-low/40 p-4 hover:border-outline-variant/45 transition-all"
+                  className="flex flex-col justify-between rounded-2xl border border-outline-variant/25 bg-surface-container-low/40 p-4 hover:border-outline-variant/45 transition-colors"
                 >
                   <div>
                     <div className="flex items-start justify-between gap-2">
@@ -394,6 +425,11 @@ export function SingraKnowledgeView() {
                           Von Singra gelernt
                         </span>
                       )}
+                      {(!canManage || skill.status === 'pending') && skill.always_active && (
+                        <span className="rounded-full border border-primary/40 bg-primary/10 px-2 py-0.5 text-label-sm font-medium text-primary">
+                          {t('ai.skills.alwaysActiveBadge')}
+                        </span>
+                      )}
                       {skill.status === 'pending' && (
                         <span className="rounded-full bg-status-warning/15 px-2 py-0.5 text-label-sm font-medium text-status-warning">
                           Wartet auf Freigabe
@@ -408,6 +444,33 @@ export function SingraKnowledgeView() {
 
                   {canManage && (
                     <div className="mt-4 flex items-center justify-end gap-1 border-t border-outline-variant/15 pt-2.5">
+                      {skill.status !== 'pending' && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant={skill.always_active ? 'secondary' : 'ghost'}
+                          disabled={busy}
+                          className="mr-auto h-7 px-2.5 text-xs"
+                          aria-pressed={Boolean(skill.always_active)}
+                          aria-label={`${t('ai.skills.alwaysActive')}: ${skill.name}`}
+                          onClick={() => void handleToggleAlwaysActive(skill, !skill.always_active)}
+                        >
+                          {skill.always_active ? t('ai.skills.alwaysActiveBadge') : t('ai.skills.onDemandBadge')}
+                        </Button>
+                      )}
+                      {skill.status === 'pending' && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="secondary"
+                          disabled={busy}
+                          className="h-7 px-2.5 text-xs"
+                          onClick={() => void handleApprove(skill)}
+                        >
+                          <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                          Freigeben
+                        </Button>
+                      )}
                       <Button
                         type="button"
                         size="sm"
@@ -435,28 +498,7 @@ export function SingraKnowledgeView() {
             </div>
           )
         ) : (
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            {filteredBuiltInSkills.map((skill) => (
-              <div
-                key={skill.skill_key}
-                className="flex flex-col justify-between rounded-2xl border border-outline-variant/20 bg-surface-container-low/25 p-4"
-              >
-                <div>
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-sm font-medium text-on-surface">
-                      {skill.name}
-                    </span>
-                    <span className="rounded-full bg-surface-container-high px-2 py-0.5 text-label-sm text-on-surface-variant">
-                      Standard
-                    </span>
-                  </div>
-                  <p className="mt-1.5 text-xs text-on-surface-variant leading-relaxed">
-                    {skill.description}
-                  </p>
-                </div>
-              </div>
-            ))}
-          </div>
+          <AiSkillDirectory />
         )}
       </div>
 
@@ -511,6 +553,24 @@ export function SingraKnowledgeView() {
                 placeholder="Schreibe hier Schritt für Schritt auf, worauf Singra achten soll…"
                 required
                 aria-label="Anleitung und Inhalt"
+              />
+            </div>
+
+            <div className="flex items-start justify-between gap-3 rounded-xl border border-outline-variant/30 bg-surface-container-low/40 px-3.5 py-2.5">
+              <div className="space-y-0.5">
+                <span className="block text-xs font-medium text-on-surface">
+                  {t('ai.skills.alwaysActive')}
+                </span>
+                <span className="block text-xs text-on-surface-variant leading-relaxed">
+                  {t('ai.skills.alwaysActiveHint')}
+                </span>
+              </div>
+              <Switch
+                className="mt-0.5"
+                checked={draft.always_active}
+                disabled={busy}
+                onCheckedChange={(checked) => setDraft((d) => ({ ...d, always_active: checked }))}
+                aria-label={t('ai.skills.alwaysActive')}
               />
             </div>
 

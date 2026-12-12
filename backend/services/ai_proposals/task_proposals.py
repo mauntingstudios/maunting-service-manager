@@ -8,7 +8,16 @@ from sqlalchemy.orm import Session
 from fastapi import HTTPException
 
 from models import User
-from services import audit_service, permission_service, ai_task_service
+from schemas.news import (
+    MAX_NEWS_SOURCES,
+    NEWS_CATEGORIES,
+    NEWS_GAME_TYPE_RE,
+    NewsPostCreate,
+    NewsPostUpdate,
+    NewsSourceItem,
+)
+from schemas.popup import POPUP_CONTENT_MAX_LENGTH, _validate_popup_button_url
+from services import audit_service, news_service, permission_service, ai_task_service
 from services.ai_action_errors import AiActionValidationError
 from services.ai_redaction import redact_sensitive_text
 from services.ai_proposals.base import _AusfuehrungsRahmen, _Ausgefuehrt
@@ -18,13 +27,32 @@ logger = logging.getLogger(__name__)
 _AUFGABEN_FELDER = frozenset({
     "task_id", "title", "instruction", "kind", "enabled", "plan_kind",
     "time_of_day", "weekdays", "interval_hours", "once_at", "timezone",
-    "channel",
+    "channel", "scope", "team_id",
 })
 
 _POPUP_FELDER = frozenset({
-    "popup_id", "title", "content_markdown", "is_active",
+    "popup_id", "title", "content_markdown", "audience", "tone", "is_active",
     "start_at", "end_at", "button_text", "button_url",
 })
+
+_POPUP_AUDIENCES = frozenset({"all", "shop", "panel"})
+_POPUP_TONES = frozenset({"info", "promo", "maintenance"})
+
+_NEWS_FELDER = frozenset({
+    "post_id",
+    "title",
+    "summary",
+    "content_markdown",
+    "category",
+    "related_game_type",
+    "sources",
+    "is_published",
+    "is_pinned",
+    "author_display_name",
+    "cover_image_url",
+    "remove_cover",
+})
+_NEWS_CATEGORIES = frozenset(NEWS_CATEGORIES)
 
 # Was beim Aendern unberuehrt bleibt, wenn das Modell es nicht nennt. Genannt
 # werden muss ein Feld auch dann, wenn es auf `null` soll — deshalb entscheidet
@@ -104,6 +132,23 @@ def _popup_set_payload(db: Session, user: User, rest: dict) -> tuple[dict, dict]
         raise AiActionValidationError("Der Titel darf nicht leer sein")
     if content_markdown == "":
         raise AiActionValidationError("Der Inhalt darf nicht leer sein")
+    if content_markdown is not None and len(content_markdown) > POPUP_CONTENT_MAX_LENGTH:
+        raise AiActionValidationError(
+            f"Der Inhalt darf hoechstens {POPUP_CONTENT_MAX_LENGTH} Zeichen lang sein"
+        )
+
+    audience: str | None = None
+    if "audience" in rest:
+        audience = str(rest["audience"]).strip() if rest["audience"] is not None else ""
+        if audience not in _POPUP_AUDIENCES:
+            raise AiActionValidationError("audience muss all, shop oder panel sein")
+
+    tone: str | None = None
+    if "tone" in rest:
+        tone = str(rest["tone"]).strip() if rest["tone"] is not None else ""
+        if tone not in _POPUP_TONES:
+            raise AiActionValidationError("tone muss info, promo oder maintenance sein")
+
     # Die Zeitpunkte werden **jetzt** geprueft und nicht erst beim Klick. Eine
     # Karte, die im Bestaetigungsmoment an einem Datumsformat scheitert, hat dem
     # Benutzer eine Zusage hingelegt, die nicht haelt.
@@ -116,6 +161,10 @@ def _popup_set_payload(db: Session, user: User, rest: dict) -> tuple[dict, dict]
         payload["title"] = redact_sensitive_text(title)
     if content_markdown is not None:
         payload["content_markdown"] = redact_sensitive_text(content_markdown)
+    if audience is not None:
+        payload["audience"] = audience
+    if tone is not None:
+        payload["tone"] = tone
     if "is_active" in rest:
         payload["is_active"] = bool(rest["is_active"])
     for feld in _POPUP_OPTIONAL:
@@ -123,6 +172,11 @@ def _popup_set_payload(db: Session, user: User, rest: dict) -> tuple[dict, dict]
             continue
         wert = rest[feld]
         text = str(wert).strip() if wert is not None and str(wert).strip() else None
+        if feld == "button_url" and text is not None:
+            try:
+                text = _validate_popup_button_url(text)
+            except ValueError as exc:
+                raise AiActionValidationError(str(exc)) from None
         payload[feld] = (
             redact_sensitive_text(text)
             if text is not None and feld == "button_text"
@@ -142,12 +196,199 @@ def _popup_set_payload(db: Session, user: User, rest: dict) -> tuple[dict, dict]
             "content_markdown",
             redact_sensitive_text(str(bestehend.content_markdown)) if bestehend else "",
         )[:300],
+        "audience": payload.get(
+            "audience",
+            str(bestehend.audience) if bestehend and bestehend.audience else "all",
+        ),
+        "tone": payload.get(
+            "tone",
+            str(bestehend.tone) if bestehend and bestehend.tone else "info",
+        ),
         "is_active": payload.get(
             "is_active", bool(bestehend.is_active) if bestehend else True
         ),
         "start_at": payload.get("start_at"),
         "end_at": payload.get("end_at"),
         "button_text": payload.get("button_text"),
+    }
+    return payload, preview
+
+
+def _news_upsert_payload(db: Session, user: User, rest: dict) -> tuple[dict, dict]:
+    """Nutzlast fuer `propose_news_upsert` (anlegen oder aktualisieren)."""
+    from models import NewsPost
+
+    if set(rest) - _NEWS_FELDER:
+        raise AiActionValidationError("News-Tool hat ungueltige Argumente")
+
+    roh_id = rest.get("post_id")
+    if isinstance(roh_id, str) and not roh_id.strip():
+        roh_id = None
+    post_id: int | None = None
+    bestehend: NewsPost | None = None
+    if roh_id is not None:
+        try:
+            post_id = int(roh_id)
+        except (TypeError, ValueError):
+            raise AiActionValidationError(
+                "post_id muss eine Kennung aus news_read sein"
+            ) from None
+        bestehend = news_service.get_admin_news_by_id(db, post_id)
+        if bestehend is None:
+            raise AiActionValidationError(f"News-Beitrag {post_id} gibt es nicht")
+
+    title = str(rest["title"]).strip() if rest.get("title") is not None else None
+    summary = str(rest["summary"]).strip() if rest.get("summary") is not None else None
+    content_markdown = (
+        str(rest["content_markdown"]).strip()
+        if rest.get("content_markdown") is not None
+        else None
+    )
+
+    if bestehend is None:
+        if not title or not content_markdown:
+            raise AiActionValidationError(
+                "Ein neuer News-Beitrag erfordert title und content_markdown"
+            )
+    elif not any(feld in rest for feld in _NEWS_FELDER - {"post_id"}):
+        raise AiActionValidationError(
+            "Es wurde nichts genannt, das geaendert werden soll"
+        )
+
+    if title == "":
+        raise AiActionValidationError("Der Titel darf nicht leer sein")
+    if content_markdown == "":
+        raise AiActionValidationError("Der Inhalt darf nicht leer sein")
+    if title is not None and len(title) > 200:
+        raise AiActionValidationError("Der Titel darf hoechstens 200 Zeichen lang sein")
+    if summary is not None and len(summary) > 400:
+        raise AiActionValidationError("Die Zusammenfassung darf hoechstens 400 Zeichen lang sein")
+
+    category: str | None = None
+    if "category" in rest and rest["category"] is not None:
+        category = str(rest["category"]).strip()
+        if category not in _NEWS_CATEGORIES:
+            raise AiActionValidationError("Ungueltige News-Kategorie")
+
+    related_game_type: str | None = None
+    has_game_type = "related_game_type" in rest
+    if has_game_type and rest["related_game_type"] is not None:
+        gt_clean = str(rest["related_game_type"]).strip().lower()
+        if gt_clean:
+            if not NEWS_GAME_TYPE_RE.fullmatch(gt_clean):
+                raise AiActionValidationError("Ungueltiges Spiel-Kuerzel")
+            related_game_type = gt_clean
+
+    sources_out: list[dict[str, str]] | None = None
+    if "sources" in rest:
+        raw_sources = rest["sources"]
+        if raw_sources is None:
+            sources_out = []
+        elif not isinstance(raw_sources, list):
+            raise AiActionValidationError("sources muss eine Liste sein")
+        else:
+            if len(raw_sources) > MAX_NEWS_SOURCES:
+                raise AiActionValidationError(f"Hoechstens {MAX_NEWS_SOURCES} Quellen erlaubt")
+            sources_out = []
+            for idx, entry in enumerate(raw_sources):
+                if not isinstance(entry, dict):
+                    raise AiActionValidationError(f"Quelle {idx + 1} muss ein Objekt sein")
+                try:
+                    item = NewsSourceItem(
+                        title=str(entry.get("title") or ""),
+                        url=str(entry.get("url") or ""),
+                    )
+                except ValueError as exc:
+                    raise AiActionValidationError(str(exc)) from None
+                sources_out.append({"title": item.title, "url": item.url})
+
+    author_display_name: str | None = None
+    has_author = "author_display_name" in rest
+    if has_author and rest["author_display_name"] is not None:
+        author_display_name = redact_sensitive_text(str(rest["author_display_name"]).strip())[:120] or None
+    if bestehend is None and author_display_name is None:
+        author_display_name = "Singra AI"
+        has_author = True
+
+    cover_image_url: str | None = None
+    has_cover_url = "cover_image_url" in rest
+    if has_cover_url and rest["cover_image_url"] is not None:
+        roh_cover = str(rest["cover_image_url"]).strip()
+        if roh_cover:
+            try:
+                cover_image_url = news_service.validate_cover_image_url(roh_cover)
+            except ValueError as exc:
+                raise AiActionValidationError(str(exc)) from None
+
+    remove_cover = bool(rest.get("remove_cover", False)) if "remove_cover" in rest else False
+    if remove_cover and cover_image_url is not None:
+        raise AiActionValidationError("cover_image_url und remove_cover schliessen sich aus")
+
+    payload: dict = {"post_id": post_id}
+    if title is not None:
+        payload["title"] = redact_sensitive_text(title)
+    if summary is not None:
+        payload["summary"] = redact_sensitive_text(summary)
+    if content_markdown is not None:
+        payload["content_markdown"] = redact_sensitive_text(content_markdown)
+    if category is not None:
+        payload["category"] = category
+    elif bestehend is None:
+        payload["category"] = "announcement"
+    if has_game_type:
+        payload["related_game_type"] = related_game_type
+    if sources_out is not None:
+        payload["sources"] = sources_out
+    if "is_published" in rest:
+        payload["is_published"] = bool(rest["is_published"])
+    elif bestehend is None:
+        payload["is_published"] = False
+    if "is_pinned" in rest:
+        payload["is_pinned"] = bool(rest["is_pinned"])
+    if has_author:
+        payload["author_display_name"] = author_display_name
+    if cover_image_url is not None:
+        payload["cover_image_url"] = cover_image_url
+    if remove_cover:
+        payload["remove_cover"] = True
+
+    effective_sources = (
+        payload["sources"]
+        if "sources" in payload
+        else [
+            {"title": s.title, "url": s.url}
+            for s in news_service.parse_sources(bestehend.sources_json if bestehend else None)
+        ]
+    )
+    preview: dict = {
+        "operation": "news_update" if bestehend is not None else "news_create",
+        "post_id": post_id,
+        "title": payload.get(
+            "title",
+            redact_sensitive_text(str(bestehend.title)) if bestehend else "",
+        ),
+        "summary": payload.get(
+            "summary",
+            redact_sensitive_text(str(bestehend.summary or "")) if bestehend else "",
+        ),
+        "category": payload.get(
+            "category",
+            str(bestehend.category) if bestehend else "announcement",
+        ),
+        "author_display_name": payload.get(
+            "author_display_name",
+            bestehend.author_display_name if bestehend is not None else "Singra AI",
+        ),
+        "has_cover_change": bool(payload.get("cover_image_url") or payload.get("remove_cover")),
+        "is_published": payload.get(
+            "is_published",
+            bool(bestehend.is_published) if bestehend else False,
+        ),
+        "sources_count": len(effective_sources),
+        "content_preview": payload.get(
+            "content_markdown",
+            redact_sensitive_text(str(bestehend.content_markdown)) if bestehend else "",
+        )[:300],
     }
     return payload, preview
 
@@ -185,6 +426,8 @@ def _task_set_payload(db: Session, user: User, arguments: dict) -> tuple[dict, d
         )
 
     preview = ai_task_service.vorschau(db, user=user, felder=felder, task_id=task_id)
+    if preview.get("scope") == "global":
+        preview["always_confirm"] = True
     return {"task_id": task_id, "felder": felder}, preview
 
 def _task_delete_payload(db: Session, user: User, arguments: dict) -> tuple[dict, dict]:
@@ -199,17 +442,19 @@ def _task_delete_payload(db: Session, user: User, arguments: dict) -> tuple[dict
     aufgabe = ai_task_service.eigene_aufgabe(
         db, user=user, task_id=arguments["task_id"]
     )
-    return (
-        {"task_id": aufgabe.id},
-        {
-            "operation": "task_delete",
-            "task_id": aufgabe.id,
-            "title": aufgabe.title,
-            "plan": ai_task_service.plan_text(aufgabe),
-            "kind": aufgabe.kind,
-            "enabled": bool(aufgabe.enabled),
-        },
-    )
+    preview = {
+        "operation": "task_delete",
+        "task_id": aufgabe.id,
+        "scope": aufgabe.scope or "personal",
+        "team_id": aufgabe.team_id,
+        "title": aufgabe.title,
+        "plan": ai_task_service.plan_text(aufgabe),
+        "kind": aufgabe.kind,
+        "enabled": bool(aufgabe.enabled),
+    }
+    if preview["scope"] == "global":
+        preview["always_confirm"] = True
+    return {"task_id": aufgabe.id}, preview
 
 def _ausfuehren_popup_set(db: Session, rahmen: _AusfuehrungsRahmen) -> _Ausgefuehrt:
     """Legt ein Pop-up an oder aendert das genannte.
@@ -235,6 +480,10 @@ def _ausfuehren_popup_set(db: Session, rahmen: _AusfuehrungsRahmen) -> _Ausgefue
             popup.title = str(p["title"])
         if "content_markdown" in p:
             popup.content_markdown = str(p["content_markdown"])
+        if "audience" in p:
+            popup.audience = str(p["audience"])
+        if "tone" in p:
+            popup.tone = str(p["tone"])
         if "is_active" in p:
             popup.is_active = bool(p["is_active"])
         if "start_at" in p:
@@ -255,6 +504,8 @@ def _ausfuehren_popup_set(db: Session, rahmen: _AusfuehrungsRahmen) -> _Ausgefue
     popup = PanelPopup(
         title=str(p["title"]),
         content_markdown=str(p["content_markdown"]),
+        audience=str(p.get("audience", "all")),
+        tone=str(p.get("tone", "info")),
         is_active=bool(p.get("is_active", True)),
         start_at=_popup_zeitpunkt(p.get("start_at")),
         end_at=_popup_zeitpunkt(p.get("end_at")),
@@ -266,6 +517,91 @@ def _ausfuehren_popup_set(db: Session, rahmen: _AusfuehrungsRahmen) -> _Ausgefue
     db.commit()
     db.refresh(popup)
     return _Ausgefuehrt(result={"created": True, "popup_id": popup.id, "title": popup.title})
+
+
+def _ausfuehren_news_upsert(db: Session, rahmen: _AusfuehrungsRahmen) -> _Ausgefuehrt:
+    p = dict(rahmen.payload)
+    post_id = p.pop("post_id", None)
+    cover_image_url = p.pop("cover_image_url", None)
+    remove_cover = bool(p.pop("remove_cover", False))
+    sources = [
+        NewsSourceItem(title=item["title"], url=item["url"])
+        for item in (p.pop("sources", None) or [])
+    ] if "sources" in p else None
+
+    ist_neu = post_id is None
+    if post_id is not None:
+        post = news_service.get_admin_news_by_id(db, int(post_id))
+        if post is None:
+            raise AiActionValidationError(
+                f"News-Beitrag {post_id} gibt es nicht mehr — er wurde inzwischen geloescht"
+            )
+        update_fields = dict(p)
+        if sources is not None:
+            update_fields["sources"] = sources
+        target = news_service.update_news_post(
+            db,
+            post,
+            NewsPostUpdate(**update_fields),
+            actor=rahmen.active_user,
+        )
+    else:
+        create_data = NewsPostCreate(
+            title=str(p["title"]),
+            summary=str(p.get("summary") or ""),
+            content_markdown=str(p["content_markdown"]),
+            category=p.get("category") or "announcement",
+            related_game_type=p.get("related_game_type"),
+            sources=sources or [],
+            is_published=bool(p.get("is_published", False)),
+            is_pinned=bool(p.get("is_pinned", False)),
+            author_display_name=p.get("author_display_name") or "Singra AI",
+        )
+        target = news_service.create_news_post(
+            db, create_data, author=rahmen.active_user
+        )
+
+    cover_error: str | None = None
+    if remove_cover:
+        target = news_service.delete_cover_image(db, target, actor=rahmen.active_user)
+    elif cover_image_url:
+        try:
+            target = news_service.save_cover_from_url(
+                db, target, str(cover_image_url), actor=rahmen.active_user
+            )
+        except Exception as exc:
+            logger.warning(
+                "News-Titelbild von URL fehlgeschlagen (post_id=%s): %s",
+                target.id,
+                exc,
+            )
+            cover_error = str(getattr(exc, "detail", exc))[:200]
+    elif ist_neu and target.related_game_type and not target.cover_image_filename:
+        try:
+            mit_bild = news_service.save_cover_from_game(
+                db, target, target.related_game_type, actor=rahmen.active_user
+            )
+            if mit_bild is not None:
+                target = mit_bild
+        except Exception as exc:
+            logger.debug(
+                "Spiel-Artwork-Fallback fehlgeschlagen (post_id=%s): %s",
+                target.id,
+                exc,
+            )
+
+    ergebnis: dict = {
+        ("created" if ist_neu else "updated"): True,
+        "post_id": target.id,
+        "slug": target.slug,
+        "title": target.title,
+        "is_published": bool(target.is_published),
+        "author_display_name": target.author_display_name,
+        "cover_url": bool(target.cover_image_filename),
+    }
+    if cover_error:
+        ergebnis["cover_error"] = cover_error
+    return _Ausgefuehrt(result=ergebnis)
 
 def _ausfuehren_task_set(db: Session, rahmen: _AusfuehrungsRahmen) -> _Ausgefuehrt:
     # **Die Felder werden hier erneut geprueft**, nicht nur
@@ -293,6 +629,8 @@ def _ausfuehren_task_set(db: Session, rahmen: _AusfuehrungsRahmen) -> _Ausgefueh
     # Operation-Task eines Lifecycles, und eine KI-Aufgabe ist keine.
     return _Ausgefuehrt(result={
         "task_id": aufgabe.id,
+        "scope": aufgabe.scope or "personal",
+        "team_id": aufgabe.team_id,
         "title": aufgabe.title,
         "plan": ai_task_service.plan_text(aufgabe),
         "enabled": bool(aufgabe.enabled),

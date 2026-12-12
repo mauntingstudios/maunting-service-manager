@@ -306,6 +306,7 @@ def test_effective_limits_endpoint_returns_union_rule(
 def _enable_usage(db: Session, user: User, role: Role, **overrides: int | None) -> None:
     """Gibt einem Testuser eine vollständig nutzbare, gezielt überschreibbare Quote."""
     values = _limits(
+        five_hour_token_limit=None,
         daily_token_limit=10_000,
         weekly_token_limit=10_000,
         monthly_token_limit=10_000,
@@ -842,9 +843,11 @@ def test_teamwissen_haengt_am_gruender_nicht_am_schreiber(
     _memory_role(db, mitglied, "ai-memory-mitglied", 50)
 
     team = team_service.create_team(db, user=gruender, name="Betrieb")
+    mem_role = team_service.create_team_role(
+        db, team=team, user=gruender, name="MemEditor", permission_keys=["ai.memory.write"],
+    )
     team_service.invite_member(
-        db, team=team, user=gruender, new_user_id=mitglied.id,
-        can_manage_skills=False, can_manage_memory=True,
+        db, team=team, user=gruender, new_user_id=mitglied.id, team_role_id=mem_role.id,
     )
     team_service.accept_invitation(db, user=mitglied, team_id=team.id)
 
@@ -1013,9 +1016,11 @@ def test_die_null_absage_schiebt_es_nicht_auf_den_tarif_des_schreibenden(
     _memory_role(db, mitglied, "ai-memory-null-mitglied", 500)
 
     team = team_service.create_team(db, user=gruender, name="Nullbetrieb")
+    mem_role = team_service.create_team_role(
+        db, team=team, user=gruender, name="MemEditor", permission_keys=["ai.memory.write"],
+    )
     team_service.invite_member(
-        db, team=team, user=gruender, new_user_id=mitglied.id,
-        can_manage_skills=False, can_manage_memory=True,
+        db, team=team, user=gruender, new_user_id=mitglied.id, team_role_id=mem_role.id,
     )
     team_service.accept_invitation(db, user=mitglied, team_id=team.id)
 
@@ -1665,3 +1670,130 @@ def test_der_hinweis_nennt_den_standarddeckel(sprache: str) -> None:
         f"Der Hinweis in {sprache}.json nennt nicht den Standarddeckel "
         f"({ai_context_window.ANFRAGE_DECKEL_TOKENS}): {hinweis!r}"
     )
+
+
+def test_owner_without_assigned_role_inherits_admin_context_ceiling(
+    db: Session,
+) -> None:
+    """Owner-Konten haben keine zuweisbare Rolle — die `admin`-Rolle regelt ihren Deckel."""
+    from services.auth_service import AuthService
+    from services.permission_catalog import SYSTEM_ROLE_ADMIN
+    from services.role_service import ensure_system_roles, get_role_by_name
+
+    ensure_system_roles(db)
+    admin_role = get_role_by_name(db, SYSTEM_ROLE_ADMIN)
+    assert admin_role is not None
+    owner = AuthService.create_owner(
+        db, "owner-kontext-test", "owner-kontext@example.invalid", "SuperSecret123!"
+    )
+    assert owner.role_id is None
+
+    # Ohne Eintrag an der `admin`-Rolle gilt weiterhin der Standarddeckel (44.000).
+    assert resolve_context_ceiling(db, owner) == ai_context_window.ANFRAGE_DECKEL_TOKENS
+
+    db.add(RoleAiLimit(role_id=admin_role.id))
+    db.commit()
+    set_role_context_ceiling(db, admin_role.id, 440_000)
+    db.commit()
+
+    assert resolve_context_ceiling(db, owner) == 440_000
+
+
+def test_five_hour_rolling_window_enforces_and_resets(
+    db: Session,
+    regular_user: User,
+) -> None:
+    """Das 5-Stunden-Fenster blockt Lastspitzen und gibt alte Tokens nach 5h frei."""
+    role = _role(db, f"ai-5h-{uuid4().hex[:6]}")
+    set_role_limit(db, role.id, _limits(five_hour_token_limit=1_000, daily_token_limit=10_000, weekly_token_limit=None, monthly_token_limit=None))
+    db.commit()
+    set_user_roles(db, regular_user, [role.id])
+
+    t0 = datetime(2026, 11, 26, 10, 0, tzinfo=timezone.utc)
+    event = reserve_ai_usage(
+        db,
+        regular_user,
+        request_id=uuid4(),
+        estimated_tokens=800,
+        estimated_cost_microunits=0,
+        now=t0,
+    )
+    complete_ai_usage(db, event, actual_tokens=800, actual_cost_microunits=0)
+    db.commit()
+
+    with pytest.raises(AiQuotaExceeded) as exc:
+        reserve_ai_usage(
+            db,
+            regular_user,
+            request_id=uuid4(),
+            estimated_tokens=300,
+            estimated_cost_microunits=0,
+            now=t0 + timedelta(hours=2),
+        )
+    assert exc.value.reason == "five_hour_token_limit"
+
+    # Nach exakt 5 Stunden + 1 Sekunde fällt der erste Verbrauch aus dem 5h-Fenster.
+    after_reset = reserve_ai_usage(
+        db,
+        regular_user,
+        request_id=uuid4(),
+        estimated_tokens=300,
+        estimated_cost_microunits=0,
+        now=t0 + timedelta(hours=5, seconds=1),
+    )
+    assert after_reset.accounted_tokens == 300
+
+
+def test_usage_me_returns_5h_usage_and_exact_reset_timestamp(
+    client: TestClient,
+    db: Session,
+    regular_user: User,
+    user_cookies: dict,
+) -> None:
+    """GET /api/ai/usage/me liefert tokens_5h sowie reset_5h_at (= ältester Event + 5h)."""
+    from services.ai_usage_service import next_window_resets
+
+    role = _role(db, f"ai-5h-me-{uuid4().hex[:6]}")
+    set_role_limit(
+        db,
+        role.id,
+        {
+            **{f: None for f in LIMIT_FIELDS},
+            "five_hour_token_limit": 5_000,
+        },
+    )
+    db.commit()
+    set_user_roles(db, regular_user, [role.id])
+
+    jetzt = datetime.now(timezone.utc)
+    erster = reserve_ai_usage(
+        db,
+        regular_user,
+        request_id=uuid4(),
+        estimated_tokens=1_200,
+        estimated_cost_microunits=0,
+        now=jetzt - timedelta(hours=2),
+    )
+    complete_ai_usage(db, erster, actual_tokens=1_200, actual_cost_microunits=0)
+    zweiter = reserve_ai_usage(
+        db,
+        regular_user,
+        request_id=uuid4(),
+        estimated_tokens=800,
+        estimated_cost_microunits=0,
+        now=jetzt - timedelta(minutes=30),
+    )
+    complete_ai_usage(db, zweiter, actual_tokens=800, actual_cost_microunits=0)
+    db.commit()
+
+    res = client.get("/api/ai/usage/me", cookies=user_cookies)
+    assert res.status_code == 200, res.text
+    data = res.json()
+    assert data["tokens_5h"] == 2_000
+    assert data["limits"]["five_hour_token_limit"] == 5_000
+    assert data["reset_5h_at"] is not None
+
+    expected = next_window_resets(db, regular_user.id, resolve_effective_limits(db, regular_user), now=jetzt)["reset_5h_at"]
+    assert expected is not None
+    parsed = datetime.fromisoformat(data["reset_5h_at"].replace("Z", "+00:00"))
+    assert abs((parsed - expected).total_seconds()) < 2

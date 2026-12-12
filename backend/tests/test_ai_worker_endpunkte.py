@@ -287,6 +287,54 @@ def test_der_dauerchat_zeigt_die_offenen_karten_seiner_auftraege(
     assert [k["id"] for k in im_fenster.json()] == [karte.id]
 
 
+def test_primary_chat_mit_expliziter_conversation_id_sieht_offene_worker_karten(
+    client: TestClient,
+    db: Session,
+    owner_user: User,
+    regular_user: User,
+    user_cookies: dict,
+) -> None:
+    """Auch ein explizit über `conversation_id` geladener Primary-Chat sieht offene Worker-Karten."""
+    primary_chat = AiConversation(
+        id=str(uuid4()), user_id=regular_user.id, kind="primary", title="Hauptchat"
+    )
+    db.add(primary_chat)
+    db.commit()
+
+    lebend_fenster, lebend_lauf = _worker_fenster(
+        db, regular_user, status="waiting_confirmation"
+    )
+    offene_karte = _wartende_karte(db, regular_user, lebend_fenster, lebend_lauf)
+    erledigte_karte = _wartende_karte(
+        db, regular_user, lebend_fenster, lebend_lauf, status="succeeded"
+    )
+
+    abgebrochen_fenster, abgebrochen_lauf = _worker_fenster(
+        db, regular_user, status="cancelled"
+    )
+    abgebrochene_karte = _wartende_karte(
+        db, regular_user, abgebrochen_fenster, abgebrochen_lauf
+    )
+
+    fremd_fenster, fremd_lauf = _worker_fenster(
+        db, owner_user, status="waiting_confirmation"
+    )
+    fremde_karte = _wartende_karte(db, owner_user, fremd_fenster, fremd_lauf)
+
+    antwort = client.get(
+        "/api/ai/conversation/actions",
+        params={"kind": "primary", "conversation_id": primary_chat.id},
+        cookies=user_cookies,
+    )
+
+    assert antwort.status_code == 200
+    geliefert = {k["id"] for k in antwort.json()}
+    assert offene_karte.id in geliefert
+    assert erledigte_karte.id not in geliefert
+    assert abgebrochene_karte.id not in geliefert
+    assert fremde_karte.id not in geliefert
+
+
 def test_der_dauerchat_zeigt_nur_die_offenen_karten(
     client: TestClient, db: Session, regular_user: User, user_cookies: dict
 ) -> None:
@@ -398,3 +446,68 @@ def test_offen_liefert_nur_die_karten_auf_die_jemand_wartet(
     # Ohne den Parameter bleibt der Verlauf, wie er war.
     alles = client.get("/api/ai/conversation/actions", cookies=user_cookies)
     assert {verlauf_karte.id, erledigt.id, stimme_alt.id} <= {k["id"] for k in alles.json()}
+
+
+def test_list_workers_liefert_herkunft_fuer_chat_und_projekt(
+    client: TestClient, db: Session, regular_user: User, user_cookies: dict
+) -> None:
+    """Worker-Liste liefert Eltern-Chat und Projekt für kontextbezogene Filter & Tools."""
+    from models import AiProject
+    from services import ai_chat_service
+
+    eltern_chat = AiConversation(
+        id=str(uuid4()),
+        user_id=regular_user.id,
+        kind="primary",
+        title="Haupt-Chat Analyse",
+    )
+    projekt = AiProject(
+        id=str(uuid4()),
+        user_id=regular_user.id,
+        name="Mein Projekt",
+        description="Test",
+    )
+    db.add_all([eltern_chat, projekt])
+    db.flush()
+
+    chat_worker = ai_chat_service.worker_unterhaltung_anlegen(
+        db,
+        regular_user,
+        "Log-Prüfung",
+        parent_conversation_id=eltern_chat.id,
+    )
+    proj_worker = ai_chat_service.worker_unterhaltung_anlegen(
+        db,
+        regular_user,
+        "Code-Build",
+        project_id=projekt.id,
+        parent_conversation_id=eltern_chat.id,
+    )
+    db.add_all([
+        AiRun(
+            id=str(uuid4()),
+            conversation_id=chat_worker.id,
+            user_id=regular_user.id,
+            status="running",
+        ),
+        AiRun(
+            id=str(uuid4()),
+            conversation_id=proj_worker.id,
+            user_id=regular_user.id,
+            status="running",
+        ),
+    ])
+    db.commit()
+
+    antwort = client.get("/api/ai/conversation/workers", cookies=user_cookies)
+    assert antwort.status_code == 200
+    eintraege = {e["conversation_id"]: e for e in antwort.json()}
+
+    assert eintraege[chat_worker.id]["parent_conversation_id"] == eltern_chat.id
+    assert eintraege[chat_worker.id]["parent_conversation_title"] == "Haupt-Chat Analyse"
+    assert eintraege[chat_worker.id]["project_id"] is None
+
+    assert eintraege[proj_worker.id]["project_id"] == projekt.id
+    assert eintraege[proj_worker.id]["project_name"] == "Mein Projekt"
+    assert eintraege[proj_worker.id]["parent_conversation_id"] == eltern_chat.id
+

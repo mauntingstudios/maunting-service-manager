@@ -30,19 +30,10 @@ import type { VideoNoteAufnahme } from '@/components/social/CircularVideoNoteRec
 import type { Versandauftrag } from '@/hooks/useKonversation'
 import type { AugenblickMarke, RettungsMarke } from './funkenService'
 import { enqueueMessageMutation } from '@/lib/offlineSync'
+import { readFileAsDataUrl } from '@/lib/imageCompression'
 import { chatMediaBlobCache } from './klartextSpeicher'
 import { speichereMedium } from './messengerLocalStore'
-/**
- * Legt den Anhang zusätzlich dauerhaft ab.
- *
- * Der Arbeitsspeicher allein reicht nicht: bis 10/2026 lag ein gesendetes Bild
- * nur im RAM und war nach dem Neuladen weg, obwohl der Server es noch 30 Tage
- * hält. Der lokale Bestand ist die Zusage, und der Arbeitsspeicher ist nur die
- * Optimierung darüber.
- *
- * Scheitert das Ablegen, geht die Nachricht trotzdem raus: der Anhang liegt
- * beim Server, und der Empfänger holt ihn sich von dort.
- */
+/** Legt den Anhang zusätzlich dauerhaft ab. */
 async function sichereLokal(
   mediaId: string,
   klartext: string,
@@ -53,16 +44,6 @@ async function sichereLokal(
   } catch {
     // Kein Grund, das Senden abzubrechen.
   }
-}
-
-/** Macht aus einer Aufnahme die Zeichenkette, die `medienKrypto` verschlüsselt. */
-function blobAlsDataUrl(blob: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const leser = new FileReader()
-    leser.onload = () => resolve(String(leser.result || ''))
-    leser.onerror = () => reject(leser.error ?? new Error('Aufnahme nicht lesbar'))
-    leser.readAsDataURL(blob)
-  })
 }
 
 /** Was an Anhängen aus dem Eingabefeld kommt, noch unverschlüsselt. */
@@ -143,15 +124,11 @@ export async function ladeAnhaengeHoch(
         name: img.name,
       }
     } else if (img.dataUrl) {
-      try {
-        const mimeType = img.dataUrl.split(';')[0]?.replace('data:', '') || 'image/png'
-        const zeiger = await anhangHochladen(img.dataUrl, img.name || 'bild.png', mimeType)
-        chatMediaBlobCache.set(zeiger.mediaId, img.dataUrl)
-        await sichereLokal(zeiger.mediaId, img.dataUrl, img.name)
-        finalImg = { ...zeiger, name: img.name }
-      } catch {
-        finalImg = { name: img.name }
-      }
+      const mimeType = img.dataUrl.split(';')[0]?.replace('data:', '') || 'image/png'
+      const zeiger = await anhangHochladen(img.dataUrl, img.name || 'bild.png', mimeType)
+      chatMediaBlobCache.set(zeiger.mediaId, img.dataUrl)
+      await sichereLokal(zeiger.mediaId, img.dataUrl, img.name)
+      finalImg = { ...zeiger, name: img.name }
     }
   }
 
@@ -166,22 +143,18 @@ export async function ladeAnhaengeHoch(
         mimeType: file.mimeType,
       }
     } else if (file.dataUrl) {
-      try {
-        const zeiger = await anhangHochladen(
-          file.dataUrl,
-          file.name || 'anhang.bin',
-          file.mimeType || 'application/octet-stream'
-        )
-        chatMediaBlobCache.set(zeiger.mediaId, file.dataUrl)
-        await sichereLokal(zeiger.mediaId, file.dataUrl, file.name)
-        finalFile = {
-          ...zeiger,
-          name: file.name,
-          sizeBytes: file.sizeBytes,
-          mimeType: file.mimeType,
-        }
-      } catch {
-        finalFile = { name: file.name, sizeBytes: file.sizeBytes, mimeType: file.mimeType }
+      const zeiger = await anhangHochladen(
+        file.dataUrl,
+        file.name || 'anhang.bin',
+        file.mimeType || 'application/octet-stream'
+      )
+      chatMediaBlobCache.set(zeiger.mediaId, file.dataUrl)
+      await sichereLokal(zeiger.mediaId, file.dataUrl, file.name)
+      finalFile = {
+        ...zeiger,
+        name: file.name,
+        sizeBytes: file.sizeBytes,
+        mimeType: file.mimeType,
       }
     }
   }
@@ -205,7 +178,7 @@ export async function ladeAnhaengeHoch(
   }
 
   if (videoNote) {
-    const dataUrl = await blobAlsDataUrl(videoNote.blob)
+    const dataUrl = await readFileAsDataUrl(videoNote.blob)
     const zeiger = await anhangHochladen(dataUrl, 'videonotiz.webm', videoNote.mimeType)
     chatMediaBlobCache.set(zeiger.mediaId, dataUrl)
     await sichereLokal(zeiger.mediaId, dataUrl, 'videonotiz.webm')

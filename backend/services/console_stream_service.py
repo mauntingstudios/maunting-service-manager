@@ -110,31 +110,53 @@ def cleanup_inactive_states(max_age_seconds: float = 300.0) -> int:
     return removed
 
 
-async def ingest_line(server_id: int, text: str, source: str, timestamp: str | None = None) -> None:
+async def ingest_line(
+    server_id: int,
+    text: str,
+    source: str,
+    timestamp: str | None = None,
+    *,
+    _from_redis: bool = False,
+    _remote_id: int | None = None,
+) -> None:
     """Einheitliche Log-Ingestion-Methode, die eingehende Zeilen an alle Clients broadcastet."""
     ts = timestamp or _utc_iso()
+    clean_text = text.rstrip("\r\n")
+    redis_seq: int | None = _remote_id
+    if not _from_redis:
+        from services import redis_backplane
+
+        redis_seq = await redis_backplane.console_append_and_publish_async(
+            server_id,
+            text=clean_text,
+            source=source,
+            timestamp=ts,
+            max_len=RING_BUFFER_SIZE,
+        )
+
     payload = None
-    
     async with _STATES_LOCK:
         state = _STATES.get(server_id)
         if not state:
             return
-            
+
         with state.lock:
+            line_id = int(redis_seq) if redis_seq is not None else state.next_id
+            if _from_redis and any(l.id == line_id for l in state.lines):
+                return
             line = _Line(
-                id=state.next_id,
-                text=text.rstrip("\r\n"),
+                id=line_id,
+                text=clean_text,
                 source=source,
                 timestamp=ts,
             )
-            state.next_id += 1
+            state.next_id = max(state.next_id + 1, line_id + 1)
             _NEXT_IDS[server_id] = state.next_id
             state.lines.append(line)
             payload = _serialize(line)
-            
-        # Copy websockets set to iterate safely
+
         targets = list(state.websockets)
-        
+
     for ws in targets:
         try:
             await ws.send_text(payload)
@@ -142,19 +164,50 @@ async def ingest_line(server_id: int, text: str, source: str, timestamp: str | N
             logger.debug("Broadcast to ws failed: %s", exc)
 
 
+async def handle_remote_console_message(channel: str, payload: dict[str, Any]) -> None:
+    """Delivers console lines published by another worker / ``msm-worker``."""
+    if payload.get("origin_pid") == os.getpid():
+        return
+    from services import redis_backplane
+
+    suffix = channel.removeprefix(redis_backplane.CHANNEL_CONSOLE_PREFIX)
+    if not suffix.isdigit():
+        return
+    server_id = int(suffix)
+    await ingest_line(
+        server_id,
+        str(payload.get("text") or ""),
+        str(payload.get("source") or "msm"),
+        str(payload.get("timestamp") or "") or None,
+        _from_redis=True,
+        _remote_id=int(payload["id"]) if payload.get("id") is not None else None,
+    )
+
+
 def append_msm_log_to_memory(server_id: int, text: str, timestamp: str | None = None) -> None:
     """Synchroner Eintrag in den Konsolen-Ringpuffer für System- und Deployment-Meldungen."""
+    from services import redis_backplane
+
     ts = timestamp or _utc_iso()
+    clean_text = text.rstrip("\r\n")
+    redis_seq = redis_backplane.console_append_and_publish_sync(
+        server_id,
+        text=clean_text,
+        source="msm",
+        timestamp=ts,
+        max_len=RING_BUFFER_SIZE,
+    )
     with _SYNC_STATES_LOCK:
         state = _get_state(server_id)
         with state.lock:
+            line_id = int(redis_seq) if redis_seq is not None else state.next_id
             line = _Line(
-                id=state.next_id,
-                text=text.rstrip("\r\n"),
+                id=line_id,
+                text=clean_text,
                 source="msm",
                 timestamp=ts,
             )
-            state.next_id += 1
+            state.next_id = max(state.next_id + 1, line_id + 1)
             _NEXT_IDS[server_id] = state.next_id
             state.lines.append(line)
 
@@ -373,46 +426,103 @@ def _read_declared_log_updates(
 ) -> list[str]:
     """Liest neue Zeilen aus sicheren relativen Blueprint-Logpfaden."""
     root = Path(config.root).resolve(strict=False)
-    remaining = config.max_tail_bytes
-    lines: list[str] = []
+    candidates: list[tuple[Path, str]] = []
+    seen_keys: set[str] = set()
     for source in config.sources:
-        if source == "stdout" or remaining <= 0:
+        if source == "stdout":
             continue
-        for raw in glob.glob(str(root / source), recursive=False)[:8]:
+        matched: list[tuple[float, Path, str]] = []
+        for raw in glob.glob(str(root / source), recursive=False):
             candidate = Path(raw)
             if candidate.is_symlink() or not candidate.is_file():
                 continue
             try:
                 resolved = candidate.resolve(strict=True)
                 resolved.relative_to(root)
+                st = resolved.stat()
             except (FileNotFoundError, OSError, ValueError):
                 continue
             key = str(resolved)
-            try:
-                size = resolved.stat().st_size
-                previous = positions.get(key)
-                start = max(0, size - remaining) if previous is None else previous
-                if size < start:
-                    start = 0
+            if key in seen_keys:
+                continue
+            matched.append((st.st_mtime, resolved, key))
+        matched.sort(key=lambda item: (item[0], item[2]), reverse=True)
+        for _, resolved, key in reversed(matched[:8]):
+            seen_keys.add(key)
+            candidates.append((resolved, key))
+
+    if not candidates or config.max_tail_bytes <= 0:
+        return []
+
+    unread_count = sum(1 for _, key in candidates if key not in positions)
+    initial_file_cap = (
+        max(1024, config.max_tail_bytes // unread_count)
+        if unread_count > 1
+        else config.max_tail_bytes
+    )
+
+    remaining = config.max_tail_bytes
+    lines: list[str] = []
+    for resolved, key in candidates:
+        if remaining <= 0:
+            break
+        try:
+            size = resolved.stat().st_size
+            previous = positions.get(key)
+            if previous is None:
+                budget = min(remaining, initial_file_cap)
+                start = max(0, size - budget)
+                jumped_mid_file = start > 0
+            elif size < previous:
+                start = 0
+                jumped_mid_file = False
+                if size > remaining:
+                    start = size - remaining
+                    jumped_mid_file = start > 0
+            else:
+                start = previous
+                jumped_mid_file = False
                 if size - start > remaining:
                     start = size - remaining
-                if size <= start:
-                    positions[key] = size
-                    continue
-                with resolved.open("rb") as stream:
-                    stream.seek(start)
-                    chunk = stream.read(min(size - start, remaining))
+                    jumped_mid_file = start > previous
+
+            if size <= start:
                 positions[key] = size
-            except OSError:
                 continue
-            remaining -= len(chunk)
-            decoded = chunk.decode("utf-8", errors="replace")
-            split = decoded.splitlines()
-            if start > 0 and split:
-                split = split[1:]
-            lines.extend(redact_console_text(line, config.redactors) for line in split if line)
-            if remaining <= 0:
-                break
+
+            with resolved.open("rb") as stream:
+                stream.seek(start)
+                chunk = stream.read(min(size - start, remaining))
+        except OSError:
+            continue
+
+        if not chunk:
+            positions[key] = start
+            continue
+
+        if jumped_mid_file:
+            first_nl = chunk.find(b"\n")
+            if first_nl == -1:
+                positions[key] = start + len(chunk)
+                remaining -= len(chunk)
+                continue
+            start += first_nl + 1
+            chunk = chunk[first_nl + 1 :]
+
+        if not chunk:
+            positions[key] = start
+            continue
+
+        if not chunk.endswith(b"\n"):
+            last_nl = chunk.rfind(b"\n")
+            if last_nl != -1:
+                chunk = chunk[: last_nl + 1]
+
+        positions[key] = start + len(chunk)
+        remaining -= len(chunk)
+        decoded = chunk.decode("utf-8", errors="replace")
+        split = decoded.splitlines()
+        lines.extend(redact_console_text(line, config.redactors) for line in split if line)
     return lines
 
 
@@ -495,6 +605,17 @@ async def _agent_proxy_loop(server_id: int, container: str, node: Any) -> None:
             backoff = min(backoff * 1.5, 5.0)
 
 
+async def _accept_websocket(ws: WebSocket) -> None:
+    """Akzeptiert den WebSocket und spiegelt das Bearer-Subprotokoll nur bei Bedarf."""
+    from dependencies import ws_subprotokoll
+
+    subproto = ws_subprotokoll(ws)
+    if subproto is not None:
+        await ws.accept(subprotocol=subproto)
+    else:
+        await ws.accept()
+
+
 async def connect(
     ws: WebSocket,
     server_id: int,
@@ -523,12 +644,12 @@ async def connect(
     # Abweisen ausserhalb des Schlosses: es gilt fuer alle Server, und ein
     # langsamer Client hielte sonst jede andere Konsole beim Verbinden auf.
     if voll:
-        await ws.accept()
+        await _accept_websocket(ws)
         await _close_safely(ws, code=1013)
         return
 
     try:
-        await ws.accept()
+        await _accept_websocket(ws)
         
         use_agent = False
         if node is not None and not getattr(node, "is_local", False):
@@ -584,13 +705,52 @@ async def connect(
             if not state.lines and server_status == "stopped":
                 await ingest_line(server_id, "[MSM] Server ist gestoppt.", "msm")
                 
-        # Send replay to THIS client only
+        # Send replay to THIS client only (merging Redis cross-worker ring buffer if available)
+        from services import redis_backplane
+
+        redis_raw = await redis_backplane.console_read_buffer_async(server_id)
         async with _STATES_LOCK:
             with state.lock:
-                if last_id is None:
-                    replay = list(state.lines)
+                local_lines = list(state.lines)
+                redis_lines: list[_Line] = []
+                for item in redis_raw:
+                    try:
+                        redis_lines.append(
+                            _Line(
+                                id=int(item["id"]),
+                                text=str(item.get("text", "")),
+                                source=str(item.get("source", "docker")),
+                                timestamp=str(item.get("timestamp", "")),
+                            )
+                        )
+                    except (KeyError, TypeError, ValueError):
+                        continue
+
+                if redis_lines:
+                    max_redis_id = max(line.id for line in redis_lines)
+                    state.next_id = max(state.next_id, max_redis_id + 1)
+                    _NEXT_IDS[server_id] = state.next_id
+                    redis_sigs = {(line.timestamp, line.text) for line in redis_lines}
+                    # Keep historical file backlog entries not yet superseded by Redis ring-buffer entries
+                    merged: list[_Line] = [
+                        line
+                        for line in local_lines
+                        if (line.timestamp, line.text) not in redis_sigs
+                        and line.id < min(r.id for r in redis_lines)
+                    ]
+                    seen_ids = {line.id for line in merged}
+                    for r_line in redis_lines:
+                        if r_line.id not in seen_ids:
+                            merged.append(r_line)
+                            seen_ids.add(r_line.id)
+                    combined = merged
                 else:
-                    replay = [l for l in state.lines if l.id > last_id]
+                    combined = local_lines
+
+                if last_id is None:
+                    replay = combined
+                else:
+                    replay = [l for l in combined if l.id > last_id]
         
         for line in replay:
             await ws.send_text(_serialize(line))

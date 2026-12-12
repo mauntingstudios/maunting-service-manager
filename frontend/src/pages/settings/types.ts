@@ -2,6 +2,14 @@ import { DEFAULT_SEASONAL_SETTINGS, type SeasonMode } from '@/season/typen'
 
 export type SupportWidgetProvider = 'singra' | 'crisp' | 'tawk' | 'custom'
 
+export type BrandLogoSlot = 'default' | 'birthday' | 'halloween' | 'christmas'
+
+export interface BrandLogoSlotInfo {
+  configured: boolean
+  version: string | null
+  url: string | null
+}
+
 export interface PanelSettings {
   panel_url: string
   smtp_host: string
@@ -20,10 +28,11 @@ export interface PanelSettings {
   curseforge_api_key: string
   curseforge_api_configured: boolean
   curseforge_api_source: 'env' | 'panel' | 'none'
+  modrinth_api_key: string
+  modrinth_api_configured: boolean
+  modrinth_api_source: 'env' | 'panel' | 'none'
   steam_account_username: string
   steam_account_configured: boolean
-  github_token_configured: boolean
-  github_token_source: 'env' | 'panel' | 'none'
   time_format: '24h' | '12h'
   imprint_enabled: boolean
   imprint_url: string
@@ -47,6 +56,9 @@ export interface PanelSettings {
   docs_enabled: boolean
   vault_enabled: boolean
   social_enabled: boolean
+  /** Nativer Shop: oeffentliche Storefront unter `/`; aus = `/` fuehrt ins Panel. */
+  shop_enabled: boolean
+  external_shop_url: string
   seasonal_enabled: boolean
   season_birthday_mode: SeasonMode
   season_birthday_start: string
@@ -67,21 +79,28 @@ export interface PanelSettings {
   cloudflare_api_source: 'env' | 'panel' | 'none'
   cloudflare_default_zone: string
   proactive_enabled: boolean
-  /** Login/Auth-Anfragen pro Minute pro IP (Default 10, Range 3–50) */
+  /** Login/Auth-Anfragen pro Minute pro IP (Default 10, Range 3–120) */
   rate_limit_auth: number
-  /** Globale API-Anfragen pro Minute pro IP (Default 100, Range 50–1000) */
+  /** Globale API-Anfragen pro Minute pro IP (Default 300, Range 50–5000) */
   rate_limit_global: number
   /** Ob eingehende Verbindungen von localhost auf allen Ports via CORS erlaubt sind */
   allow_localhost_connections: boolean
+  brand_name: string
+  brand_tagline: string
+  brand_ai_name: string
+  brand_ai_email: string
+  brand_logo_mode: 'default' | 'custom'
+  brand_season_logo_mode: 'default' | 'custom' | 'disabled'
+  brand_logos: Partial<Record<BrandLogoSlot, BrandLogoSlotInfo>>
 }
 
 /** Erlaubte Bereiche — spiegeln backend/services/rate_limit_settings.py */
 export const RATE_LIMIT_AUTH_MIN = 3
-export const RATE_LIMIT_AUTH_MAX = 50
+export const RATE_LIMIT_AUTH_MAX = 120
 export const RATE_LIMIT_AUTH_DEFAULT = 10
 export const RATE_LIMIT_GLOBAL_MIN = 50
-export const RATE_LIMIT_GLOBAL_MAX = 1000
-export const RATE_LIMIT_GLOBAL_DEFAULT = 100
+export const RATE_LIMIT_GLOBAL_MAX = 5000
+export const RATE_LIMIT_GLOBAL_DEFAULT = 300
 
 export const EMPTY_PANEL_SETTINGS: PanelSettings = {
   panel_url: '',
@@ -101,10 +120,11 @@ export const EMPTY_PANEL_SETTINGS: PanelSettings = {
   curseforge_api_key: '',
   curseforge_api_configured: false,
   curseforge_api_source: 'none',
+  modrinth_api_key: '',
+  modrinth_api_configured: false,
+  modrinth_api_source: 'none',
   steam_account_username: '',
   steam_account_configured: false,
-  github_token_configured: false,
-  github_token_source: 'none',
   time_format: '24h',
   imprint_enabled: false,
   imprint_url: '',
@@ -128,6 +148,8 @@ export const EMPTY_PANEL_SETTINGS: PanelSettings = {
   docs_enabled: true,
   vault_enabled: true,
   social_enabled: true,
+  shop_enabled: false,
+  external_shop_url: '',
   seasonal_enabled: DEFAULT_SEASONAL_SETTINGS.enabled,
   season_birthday_mode: DEFAULT_SEASONAL_SETTINGS.birthday.mode,
   season_birthday_start: DEFAULT_SEASONAL_SETTINGS.birthday.start,
@@ -151,4 +173,11 @@ export const EMPTY_PANEL_SETTINGS: PanelSettings = {
   rate_limit_auth: RATE_LIMIT_AUTH_DEFAULT,
   rate_limit_global: RATE_LIMIT_GLOBAL_DEFAULT,
   allow_localhost_connections: false,
+  brand_name: '',
+  brand_tagline: '',
+  brand_ai_name: '',
+  brand_ai_email: '',
+  brand_logo_mode: 'default',
+  brand_season_logo_mode: 'default',
+  brand_logos: {},
 }

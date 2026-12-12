@@ -30,7 +30,17 @@ from database import Base
 
 # Letzte Revision auf `main`. Alles danach ist neu in diesem Branch.
 BASE_REVISION = "20260731_01"
-HEAD_REVISION = "20261112_02"
+
+
+def _expected_head_revision() -> str:
+    cfg = Config()
+    cfg.set_main_option("script_location", str(Path(__file__).resolve().parent.parent / "migrations"))
+    head = ScriptDirectory.from_config(cfg).get_current_head()
+    assert head is not None
+    return head
+
+
+HEAD_REVISION = _expected_head_revision()
 
 BRANCH_TABLES = (
     "user_roles",
@@ -253,7 +263,7 @@ def test_team_roles_migration_repairs_create_all_columns_and_index(pg_wegwerf) -
             conn.execute(text("DROP INDEX IF EXISTS ix_team_roles_team_id"))
             for table in ("team_members", "team_invitations"):
                 conn.execute(text(f'ALTER TABLE "{table}" DROP COLUMN team_role_id'))
-                conn.execute(text(f'ALTER TABLE "{table}" DROP COLUMN can_access_vault'))
+                conn.execute(text(f'ALTER TABLE "{table}" DROP COLUMN IF EXISTS can_access_vault'))
         command.stamp(config, "20261102_01")
         command.upgrade(config, "20261102_02")
 

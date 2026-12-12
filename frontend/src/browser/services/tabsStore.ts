@@ -114,6 +114,13 @@ export interface TabsZustand {
 
 const START_ID = neueTabId()
 
+function tabLadenFehler(e: unknown): Partial<Tab> {
+  if (e === SCHUTZ_NICHT_BEREIT) {
+    return { laedt: false, nativDa: false, fehler: SCHUTZ_NICHT_BEREIT }
+  }
+  return { laedt: false, nativDa: false, fehler: 'webviewUmgebung' }
+}
+
 /**
  * Wahr nur beim ersten Hochfahren nach dem Start der App; ein Neuladen der
  * Oberfläche (nach der Kopplung) behält `sessionStorage` und ist keiner.
@@ -166,8 +173,20 @@ export const useTabsStore = create<TabsZustand>()(
         void nativ
           .tabLaden(id, url, tab.privat, tab.workspaceId)
           .then(() => zeigen(id))
-          // Steht der Jugendschutz noch nicht, lädt Rust nichts und sagt es.
-          .catch((e) => aendern(id, { laedt: false, ...(e === SCHUTZ_NICHT_BEREIT ? { fehler: e } : {}) }))
+          // Steht der Jugendschutz noch nicht oder schlägt der WebView-Aufbau fehl, bleibt das sichtbar.
+          .catch((e) => {
+            aendern(id, tabLadenFehler(e))
+            zeigen(id)
+          })
+      }
+
+      const splitTabLaden = (t: Tab) => {
+        if (!t.url || istIntern(t.url) || t.nativDa) return
+        aendern(t.id, { nativDa: true, laedt: true, fehler: null, abgestuerzt: false })
+        void nativ.tabLaden(t.id, t.url, t.privat, t.workspaceId).catch((e) => {
+          aendern(t.id, tabLadenFehler(e))
+          zeigen(t.id)
+        })
       }
 
       /**
@@ -338,11 +357,7 @@ export const useTabsStore = create<TabsZustand>()(
                   split: s.split ? { ...s.split, sekundaerId: id } : null,
                   verlaufIds: [...verlaufIds.filter((v) => v !== id), id],
                 }))
-                const seite = !!tab.url && !istIntern(tab.url)
-                if (seite && !tab.nativDa) {
-                  void nativ.tabLaden(tab.id, tab.url, tab.privat, tab.workspaceId).catch(() => null)
-                  aendern(tab.id, { nativDa: true })
-                }
+                splitTabLaden(tab)
                 return
               } else {
                 set({
@@ -426,14 +441,14 @@ export const useTabsStore = create<TabsZustand>()(
             laden(zielId, tab.vorher, true)
             return
           }
+          if (akt === 'neu_laden' && tab && (tab.abgestuerzt || tab.fehler) && tab.url && !istIntern(tab.url)) {
+            laden(zielId, tab.url)
+            return
+          }
           if (!tab?.nativDa) {
             if (akt === 'neu_laden' && tab) {
               aendern(zielId, { ladeZaehler: (tab.ladeZaehler ?? 0) + 1 })
             }
-            return
-          }
-          if (akt === 'neu_laden' && (tab.abgestuerzt || tab.fehler)) {
-            laden(zielId, tab.url)
             return
           }
           void nativ.tabAktion(zielId, akt)
@@ -578,15 +593,9 @@ export const useTabsStore = create<TabsZustand>()(
             },
           })
 
-          if (sek.url && !istIntern(sek.url) && !sek.nativDa) {
-            void nativ.tabLaden(sek.id, sek.url, sek.privat, sek.workspaceId).catch(() => null)
-            aendern(sek.id, { nativDa: true })
-          }
+          splitTabLaden(sek)
           const prim = tabs.find((t) => t.id === aktivId)
-          if (prim && prim.url && !istIntern(prim.url) && !prim.nativDa) {
-            void nativ.tabLaden(prim.id, prim.url, prim.privat, prim.workspaceId).catch(() => null)
-            aendern(prim.id, { nativDa: true })
-          }
+          if (prim) splitTabLaden(prim)
         },
 
         splitBeenden: () => {
@@ -621,10 +630,7 @@ export const useTabsStore = create<TabsZustand>()(
             },
           })
           const neuerAktiv = tabs.find((t) => t.id === neueAktivId)
-          if (neuerAktiv && neuerAktiv.url && !istIntern(neuerAktiv.url) && !neuerAktiv.nativDa) {
-            void nativ.tabLaden(neuerAktiv.id, neuerAktiv.url, neuerAktiv.privat, neuerAktiv.workspaceId).catch(() => null)
-            aendern(neuerAktiv.id, { nativDa: true })
-          }
+          if (neuerAktiv) splitTabLaden(neuerAktiv)
         },
 
         splitPositionSetzen: (primaerId, sekundaerId, richtung, anteil = 0.5) => {
@@ -646,14 +652,8 @@ export const useTabsStore = create<TabsZustand>()(
             },
           }))
 
-          if (prim.url && !istIntern(prim.url) && !prim.nativDa) {
-            void nativ.tabLaden(prim.id, prim.url, prim.privat, prim.workspaceId).catch(() => null)
-            aendern(prim.id, { nativDa: true })
-          }
-          if (sek.url && !istIntern(sek.url) && !sek.nativDa) {
-            void nativ.tabLaden(sek.id, sek.url, sek.privat, sek.workspaceId).catch(() => null)
-            aendern(sek.id, { nativDa: true })
-          }
+          splitTabLaden(prim)
+          splitTabLaden(sek)
         },
 
         splitFokusSetzen: (haelfte) => {

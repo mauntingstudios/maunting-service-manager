@@ -209,6 +209,30 @@ class TestWorkerStart:
         angeboten = schema["parameters"]["properties"]["kanal"]["enum"]
         assert angeboten == list(MELDESTELLE)
 
+    def test_auftrag_traegt_ausfuehrliche_briefings_ueber_2000_zeichen(self, db: Session) -> None:
+        """Auftrags-Briefings mit Vergleichstabellen duerfen ueber 2000 Zeichen lang sein."""
+        from models import AiMessage
+        from services import ai_action_service
+
+        schema = next(
+            eintrag["function"]
+            for eintrag in ai_action_service._worker_tool_definitions()
+            if eintrag["function"]["name"] == "worker_start"
+        )
+        assert schema["parameters"]["properties"]["auftrag"]["maxLength"] == 16_000
+
+        user = _benutzer(db, "langerauftrag")
+        _provider(db)
+        langer_text = "x" * 5_000
+        ergebnis = _start(db, user, auftrag=langer_text)
+        assert ergebnis["started"] is True
+        msg = (
+            db.query(AiMessage)
+            .filter(AiMessage.conversation_id == ergebnis["worker_id"], AiMessage.role == "user")
+            .one()
+        )
+        assert len(msg.content) == 5_000
+
     def test_ein_unbekannter_kanal_wird_abgelehnt(self, db: Session) -> None:
         """Kein stiller Rueckfall auf 'chat' im Handler.
 
@@ -744,10 +768,47 @@ def test_der_dispatch_kennt_die_delegationen(db: Session) -> None:
         )
 
 
-def test_worker_ohne_sondermodell_wechselt_nicht_den_anbieter(db, monkeypatch):
+def test_worker_wechselt_auf_anderen_anbieter_mit_aktivem_worker(db, monkeypatch):
     user = _benutzer(db, "anbietergrenze")
     chosen = _provider(db, name="Ausgewaehlt")
-    _provider(db, name="Anderer Zugang", worker_model="anderes-arbeitsmodell")
+    anderer = _provider(db, name="Anderer Zugang", worker_model="anderes-arbeitsmodell")
+    monkeypatch.setattr(ai_provider_service, "anbieter_ohne_auswahl", lambda *_: chosen)
+    result = _start(db, user)
+    assert result["started"] is True
+    run = db.query(AiRun).filter_by(conversation_id=result["worker_id"]).one()
+    assert run.provider_id == anderer.id
+
+
+def test_worker_bleibt_beim_chat_anbieter_wenn_kein_worker_aktiv_ist(db, monkeypatch):
+    user = _benutzer(db, "einmodell")
+    chosen = _provider(db, name="Ausgewaehlt")
+    _provider(
+        db,
+        name="Deaktivierter Worker",
+        worker_model="anderes-arbeitsmodell",
+        worker_enabled=False,
+    )
+    monkeypatch.setattr(ai_provider_service, "anbieter_ohne_auswahl", lambda *_: chosen)
+    result = _start(db, user)
+    assert result["started"] is True
+    run = db.query(AiRun).filter_by(conversation_id=result["worker_id"]).one()
+    assert run.provider_id == chosen.id
+
+
+def test_worker_ueberspringt_anbieter_ohne_api_schluessel(db, monkeypatch):
+    user = _benutzer(db, "ohnekek")
+    chosen = _provider(db, name="Ausgewaehlt")
+    ai_provider_service.create_provider(
+        db,
+        name="Ohne Schluessel",
+        provider_kind="openrouter",
+        default_model="schnelles-modell",
+        worker_model="anderes-arbeitsmodell",
+        enabled=True,
+        requires_api_key=True,
+        operator_api_key=None,
+    )
+    db.commit()
     monkeypatch.setattr(ai_provider_service, "anbieter_ohne_auswahl", lambda *_: chosen)
     result = _start(db, user)
     assert result["started"] is True

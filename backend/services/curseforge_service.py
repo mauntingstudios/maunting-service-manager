@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import re
+import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
@@ -141,6 +142,34 @@ def normalize_game_id(game_id: int | str | None, default: int | None = None) -> 
     return default
 
 
+_CURSEFORGE_URL_SLUG_RE = re.compile(
+    r"curseforge\.com/[^/\s]+/([^/\s]+)/([^/?#\s]+)",
+    re.IGNORECASE,
+)
+_CURSEFORGE_PROJECT_URL_RE = re.compile(
+    r"curseforge\.com/projects/(\d{1,20})",
+    re.IGNORECASE,
+)
+
+
+def extract_curseforge_url_query(query: Optional[str]) -> tuple[Optional[str], Optional[str]]:
+    """Extract (slug_or_id, class_hint) from a pasted CurseForge URL or numeric ID."""
+    if not query:
+        return None, None
+    text = query.strip()
+    if text.isdigit() and len(text) <= 20:
+        return text, None
+    project_match = _CURSEFORGE_PROJECT_URL_RE.search(text)
+    if project_match:
+        return project_match.group(1), None
+    slug_match = _CURSEFORGE_URL_SLUG_RE.search(text)
+    if slug_match:
+        class_slug = slug_match.group(1).strip().lower()
+        mod_slug = slug_match.group(2).strip()
+        return mod_slug, class_slug
+    return None, None
+
+
 @dataclass
 class CurseForgeModInfo:
     publishedfileid: str
@@ -161,6 +190,11 @@ class CurseForgeModInfo:
     server_pack_file_id: Optional[int] = None
     allow_mod_distribution: bool = True
     game_id: Optional[str] = None
+    class_id: Optional[int] = None
+    is_modpack: bool = False
+    issues_url: Optional[str] = None
+    wiki_url: Optional[str] = None
+    source_url: Optional[str] = None
 
 
 class CurseForgeService:
@@ -256,6 +290,9 @@ class CurseForgeService:
 
         links = item.get("links") or {}
         direct_url = links.get("websiteUrl") or "https://www.curseforge.com"
+        issues_url = links.get("issuesUrl") or None
+        wiki_url = links.get("wikiUrl") or None
+        source_url = links.get("sourceUrl") or None
 
         subscriptions = int(item.get("downloadCount") or 0)
         favorites = int(item.get("thumbsUpCount") or 0)
@@ -290,6 +327,8 @@ class CurseForgeService:
 
         raw_game_id = item.get("gameId")
         game_id_str = str(raw_game_id) if raw_game_id is not None else None
+        raw_class_id = item.get("classId")
+        class_id_int = int(raw_class_id) if raw_class_id is not None else None
 
         return CurseForgeModInfo(
             publishedfileid=mod_id,
@@ -310,6 +349,10 @@ class CurseForgeService:
             server_pack_file_id=server_pack_file_id,
             allow_mod_distribution=allow_dist,
             game_id=game_id_str,
+            class_id=class_id_int,
+            issues_url=issues_url,
+            wiki_url=wiki_url,
+            source_url=source_url,
         )
 
     async def get_games(self) -> List[Dict[str, Any]]:
@@ -327,7 +370,8 @@ class CurseForgeService:
             response.raise_for_status()
             data = response.json()
             games = data.get("data") or []
-            self._set_cache(cache_key, games)
+            if games:
+                self._set_cache(cache_key, games)
             return games
         except Exception as e:
             logger.warning("CurseForge get_games failed: %s", type(e).__name__)
@@ -507,6 +551,13 @@ class CurseForgeService:
 
         return None
 
+    _SORT_FIELD_MAP = {
+        "trending": SORT_FEATURED,
+        "popular": SORT_POPULAR,
+        "newest": SORT_TOTAL_DOWNLOADS,
+        "updated": SORT_UPDATED,
+    }
+
     async def search_mods(
         self,
         game_id: int | str,
@@ -516,6 +567,7 @@ class CurseForgeService:
         class_id: int | str | None = None,
         category_id: int | str | None = None,
         sort_field: int | None = None,
+        sort: str | None = None,
         sort_order: str = "desc",
         mod_loader_type: int | None = None,
         game_version: str | None = None,
@@ -529,6 +581,9 @@ class CurseForgeService:
         page = max(1, page)
         per_page = max(1, min(50, per_page))
         index = (page - 1) * per_page
+
+        if sort_field is None and sort is not None:
+            sort_field = self._SORT_FIELD_MAP.get(sort)
 
         if isinstance(game_id, str) and not game_id.strip().isdigit():
             resolved_gid = await self.resolve_game_id(game_id)
@@ -620,7 +675,8 @@ class CurseForgeService:
                         if fb_mods:
                             mods = fb_mods
 
-            self._set_cache(cache_key, mods)
+            if mods:
+                self._set_cache(cache_key, mods)
             return mods
         except httpx.HTTPStatusError as e:
             if e.response.status_code == 401 or e.response.status_code == 403:
@@ -644,13 +700,7 @@ class CurseForgeService:
         only_distributable: bool = False,
     ) -> List[CurseForgeModInfo]:
         """Liefert Mods nach Sortierkriterium (trending, popular, newest, updated)."""
-        sort_map = {
-            "trending": self.SORT_FEATURED,
-            "popular": self.SORT_POPULAR,
-            "newest": self.SORT_TOTAL_DOWNLOADS,
-            "updated": self.SORT_UPDATED,
-        }
-        sort_field = sort_map.get(sort, self.SORT_FEATURED)
+        sort_field = self._SORT_FIELD_MAP.get(sort, self.SORT_FEATURED)
         return await self.search_mods(
             game_id=game_id,
             query="",
@@ -695,6 +745,133 @@ class CurseForgeService:
         except Exception as e:
             logger.warning("CurseForge details failed: %s", type(e).__name__)
             raise CurseForgeApiUnavailable("curseforge_api_unavailable") from e
+
+    async def get_mod_description(self, mod_id: int | str) -> Optional[str]:
+        """Lädt die vollständige Mod-Beschreibung via GET /v1/mods/{modId}/description."""
+        if not self.api_key:
+            raise CurseForgeApiUnavailable("curseforge_api_key_missing")
+
+        mod_id_int = int(mod_id)
+        cache_key = f"cf_desc_{mod_id_int}"
+        cached = self._get_cache(cache_key)
+        if cached is not None:
+            return cached
+
+        try:
+            response = await self.client.get(f"{self.API_BASE}/mods/{mod_id_int}/description")
+            if response.status_code == 404:
+                return None
+            if response.status_code in (401, 403):
+                raise CurseForgeApiUnavailable("curseforge_api_key_invalid")
+            response.raise_for_status()
+            data = response.json()
+            raw_html = str((data or {}).get("data") or "")
+            if not raw_html.strip():
+                return ""
+            from services.ai_web_search_service import html_to_clean_text
+
+            cleaned = html_to_clean_text(raw_html, max_len=4000)
+            self._set_cache(cache_key, cleaned)
+            return cleaned
+        except CurseForgeApiUnavailable:
+            raise
+        except httpx.HTTPStatusError as e:
+            if e.response.status_code == 404:
+                return None
+            if e.response.status_code in (401, 403):
+                raise CurseForgeApiUnavailable("curseforge_api_key_invalid") from e
+            logger.warning("CurseForge description failed with HTTP status %s", e.response.status_code)
+            return None
+        except Exception as e:
+            logger.warning("CurseForge description failed: %s", type(e).__name__)
+            return None
+
+    async def get_mods_by_ids(self, mod_ids: List[int | str]) -> List[CurseForgeModInfo]:
+        """Lädt Details für mehrere Mods gebündelt via POST /v1/mods."""
+        if not self.api_key:
+            raise CurseForgeApiUnavailable("curseforge_api_key_missing")
+
+        unique_ids: List[int] = []
+        seen: set[int] = set()
+        for raw in mod_ids:
+            text = str(raw).strip()
+            if not text.isdigit():
+                continue
+            mid = int(text)
+            if mid > 0 and mid not in seen:
+                seen.add(mid)
+                unique_ids.append(mid)
+
+        if not unique_ids:
+            return []
+
+        resolved: Dict[str, CurseForgeModInfo] = {}
+        missing: List[int] = []
+        for mid in unique_ids:
+            cached = self._get_cache(f"cf_details_{mid}")
+            if cached is not None:
+                resolved[str(mid)] = cached
+            else:
+                missing.append(mid)
+
+        if missing:
+            try:
+                for offset in range(0, len(missing), 50):
+                    chunk = missing[offset:offset + 50]
+                    response = await self.client.post(
+                        f"{self.API_BASE}/mods",
+                        json={"modIds": chunk},
+                    )
+                    response.raise_for_status()
+                    data = response.json()
+                    for item in data.get("data") or []:
+                        mod = self._parse_mod_data(item)
+                        resolved[mod.publishedfileid] = mod
+                        self._set_cache(f"cf_details_{mod.publishedfileid}", mod)
+            except httpx.HTTPStatusError as e:
+                if e.response.status_code in (401, 403):
+                    raise CurseForgeApiUnavailable("curseforge_api_key_invalid") from e
+                raise CurseForgeApiUnavailable("curseforge_api_unavailable") from e
+            except Exception as e:
+                logger.warning("CurseForge batch mods lookup failed: %s", type(e).__name__)
+                raise CurseForgeApiUnavailable("curseforge_api_unavailable") from e
+
+        return [resolved[str(mid)] for mid in unique_ids if str(mid) in resolved]
+
+    async def get_game_classes(self, game_id: int | str) -> List[Dict[str, Any]]:
+        """Liefert die dynamischen Inhaltsklassen (z.B. Mods, Modpacks, Plugins) eines Spiels."""
+        classes = await self.get_categories(game_id, class_only=True)
+        normalized: List[Dict[str, Any]] = []
+        for entry in classes:
+            if not isinstance(entry, dict) or entry.get("id") is None:
+                continue
+            name = str(entry.get("name") or "").strip()
+            slug = str(entry.get("slug") or "").strip().lower()
+            lower_name = name.lower()
+            if "modpack" in slug or "modpack" in lower_name:
+                kind = "modpacks"
+            elif slug in ("mods", "mc-mods") or lower_name == "mods":
+                kind = "mods"
+            elif "plugin" in slug or "plugin" in lower_name:
+                kind = "plugins"
+            elif "world" in slug or "world" in lower_name:
+                kind = "worlds"
+            elif "resource" in slug or "texture" in slug:
+                kind = "resourcepacks"
+            else:
+                kind = "other"
+            normalized.append(
+                {
+                    "id": int(entry["id"]),
+                    "name": name or slug,
+                    "slug": slug,
+                    "icon_url": entry.get("iconUrl"),
+                    "kind": kind,
+                }
+            )
+        priority = {"mods": 0, "modpacks": 1, "plugins": 2, "worlds": 3, "resourcepacks": 4, "other": 5}
+        normalized.sort(key=lambda item: (priority.get(item["kind"], 9), item["name"].lower()))
+        return normalized
 
     async def get_mod_files(
         self,

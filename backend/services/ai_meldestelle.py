@@ -195,7 +195,7 @@ def sofort_zustellung_triggern(user_id: int) -> None:
         return
 
     async def _zustell_lauf() -> None:
-        await asyncio.sleep(0.3)
+        await asyncio.sleep(0.05)
         from database import SessionLocal
         db = SessionLocal()
         try:
@@ -518,6 +518,12 @@ def lauf_beendet(db: Session, *, run, zustand: dict) -> None:
     """
     from models import User as UserModell
     from services.ai_task_report import abschlusstext, sicherheitsstopp_vermerken
+
+    if isinstance(zustand.get("aufgabe"), dict):
+        # Geplante Aufgaben (ai_tasks) protokollieren in ihrem eigenen
+        # Aufgabenfenster und berichten per E-Mail (ai_task_report) — sie
+        # werden nie ueber die Meldestelle in den Dauerchat injiziert.
+        return
 
     rahmen = zustand.get("worker") or {}
     if str(run.stop_reason or "") in OHNE_MELDUNG:

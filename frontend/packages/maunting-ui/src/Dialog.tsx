@@ -63,6 +63,11 @@ export function tabImRahmen(e: KeyboardEvent, rahmen: HTMLElement) {
   if (ziele.length === 0) return
   const erstes = ziele[0]
   const letztes = ziele[ziele.length - 1]
+  if (!rahmen.contains(document.activeElement)) {
+    e.preventDefault()
+    ;(e.shiftKey ? letztes : erstes).focus()
+    return
+  }
   if (e.shiftKey && document.activeElement === erstes) {
     e.preventDefault()
     letztes.focus()
@@ -127,9 +132,9 @@ export function DialogContent({
       el.querySelector<HTMLElement>(FOCUSSABLE)?.focus()
     }
 
-    document.addEventListener('keydown', onKeyDown)
+    window.addEventListener('keydown', onKeyDown)
     return () => {
-      document.removeEventListener('keydown', onKeyDown)
+      window.removeEventListener('keydown', onKeyDown)
       if (previousFocus.current && previousFocus.current.isConnected) {
         previousFocus.current.focus()
       }
@@ -140,10 +145,11 @@ export function DialogContent({
   if (!ziel) return null
 
   const voll = size === 'voll'
+  const hasCustomMaxWidth = /\b(?:[a-z0-9-]+:)*!?max-w-/.test(className)
   const overlayBasis = voll ? 'items-stretch p-0 sm:items-center sm:p-4' : ''
   const karteBasis = voll
     ? 'msm-card relative flex w-full max-w-none flex-col overflow-hidden rounded-none border-0 h-full max-h-full'
-    : 'msm-card relative w-full max-w-lg overflow-hidden flex flex-col'
+    : `msm-card relative w-full ${hasCustomMaxWidth ? '' : 'max-w-lg '}overflow-hidden flex flex-col`
 
   return createPortal(
     <div

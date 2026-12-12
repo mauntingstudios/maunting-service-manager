@@ -32,6 +32,7 @@ class RoleAiLimit(Base):
         ForeignKey("roles.id", ondelete="CASCADE"),
         primary_key=True,
     )
+    five_hour_token_limit: Mapped[int | None] = mapped_column(Integer, nullable=True)
     daily_token_limit: Mapped[int | None] = mapped_column(Integer, nullable=True)
     weekly_token_limit: Mapped[int | None] = mapped_column(Integer, nullable=True)
     monthly_token_limit: Mapped[int | None] = mapped_column(Integer, nullable=True)
@@ -100,6 +101,21 @@ class RoleAiLimit(Base):
         Boolean,
         default=True,
         server_default=sa.true(),
+        nullable=False,
+    )
+    # Zwingt traegende Rollen ausschliesslich auf den virtuellen Singra KI-Router.
+    router_only: Mapped[bool] = mapped_column(
+        Boolean,
+        default=False,
+        server_default=sa.false(),
+        nullable=False,
+    )
+    # Schaltet beim Erreichen des 5h-Tokenlimits auf das Fallback-/Eco-Kontingent
+    # herunter, statt die Anfrage hart abzuweisen (Tages-/Wochen-/Monatslimits bleiben hart).
+    soft_cap_downgrade: Mapped[bool] = mapped_column(
+        Boolean,
+        default=False,
+        server_default=sa.false(),
         nullable=False,
     )
     updated_at: Mapped[datetime] = mapped_column(

@@ -253,7 +253,7 @@ function VertikalerTabKnoten({
           type="button"
           role="treeitem"
           aria-selected={aktiv}
-          data-msb-tab={aktiv ? 'aktiv' : undefined}
+          data-msb-tab={aktiv ? 'aktiv' : 'inaktiv'}
           draggable
           onDragStart={(e) => dragStart(e, tab, titel)}
           onDragEnd={(e) => dragEnde(e, tab, titel)}
@@ -308,7 +308,7 @@ function VertikalerTabKnoten({
       <div
         role="treeitem"
         aria-selected={aktiv}
-        data-msb-tab={aktiv ? 'aktiv' : undefined}
+        data-msb-tab={aktiv ? 'aktiv' : 'inaktiv'}
         tabIndex={aktiv ? 0 : -1}
         draggable
         onPointerDown={pDown}
@@ -435,7 +435,7 @@ function VertikalerTabKnoten({
           }`}
           aria-label={t('browser.tabs.schliessen', { titel })}
         >
-          <X className="h-3 w-3" aria-hidden="true" />
+          <X className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
         </button>
       </div>
       {kontextMenueJSX}

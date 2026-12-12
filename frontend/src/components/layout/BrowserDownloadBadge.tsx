@@ -1,9 +1,8 @@
-import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Globe, Smartphone } from 'lucide-react'
-import { api } from '@/api/client'
 import { geraeteArt } from '@/desktop/geraeteArt'
-import { SidebarDownloadBadge } from './SidebarDownloadBadge'
+import { usePublicSettingsStore } from '@/stores/publicSettingsStore'
+import { DownloadBadge } from './DownloadKnopf'
 
 /**
  * Hinweis auf Maunting Pontis fuer Windows und Android.
@@ -12,25 +11,9 @@ import { SidebarDownloadBadge } from './SidebarDownloadBadge'
  * Wer das Panel bereits im MSB benutzt (geraeteArt() === 'browser'), sieht den
  * Hinweis nicht — wer schon im Browser surft, muss ihn nicht nochmals laden.
  */
-export function BrowserDownloadBadge() {
+export function BrowserDownloadBadge({ variante = 'knopf' }: { variante?: 'knopf' | 'zeile' } = {}) {
   const { t } = useTranslation()
-  const [enabled, setEnabled] = useState<boolean>(true)
-
-  useEffect(() => {
-    let active = true
-    api<{ browser_download_enabled?: boolean }>('/settings/public')
-      .then((data) => {
-        if (active && data) {
-          setEnabled(data.browser_download_enabled ?? true)
-        }
-      })
-      .catch(() => {
-        // Rueckfall: aktiviert lassen
-      })
-    return () => {
-      active = false
-    }
-  }, [])
+  const enabled = usePublicSettingsStore((s) => s.browser_download_enabled)
 
   if (!enabled || geraeteArt() === 'browser') return null
 
@@ -40,21 +23,14 @@ export function BrowserDownloadBadge() {
     ? 'https://github.com/mauntingstudios/maunting-service-manager/releases/latest/download/MauntingSecureBrowser.apk'
     : 'https://github.com/mauntingstudios/maunting-service-manager/releases/latest/download/MauntingPontis-Setup.exe'
 
-  const titleText = isAndroid ? 'Pontis Mobile' : 'Maunting Pontis'
-  const subtext = isAndroid
-    ? t('browserBadge.androidLabel')
-    : t('browserBadge.label')
-  const tooltip = isAndroid
-    ? t('browserBadge.androidTooltip')
-    : t('browserBadge.tooltip')
-
   return (
-    <SidebarDownloadBadge
+    <DownloadBadge
+      variante={variante}
       href={downloadUrl}
       icon={isAndroid ? <Smartphone className="w-4 h-4" /> : <Globe className="w-4 h-4" />}
-      title={titleText}
-      subtext={subtext}
-      tooltip={tooltip}
+      titel={isAndroid ? 'Pontis Mobile' : 'Maunting Pontis'}
+      subtext={isAndroid ? t('browserBadge.androidLabel') : t('browserBadge.label')}
+      tooltip={isAndroid ? t('browserBadge.androidTooltip') : t('browserBadge.tooltip')}
     />
   )
 }

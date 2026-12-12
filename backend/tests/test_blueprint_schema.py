@@ -550,6 +550,43 @@ def test_steam_branch_rejects_invalid_chars() -> None:
         load_blueprint_dict(d)
 
 
+def test_steam_artwork_app_id_defaults_none() -> None:
+    bp = load_blueprint_dict(_minimal_valid_dict())
+    assert bp.source.steam is not None
+    assert bp.source.steam.artworkAppId is None
+
+
+def test_steam_artwork_app_id_accepts_numeric() -> None:
+    d = _minimal_valid_dict()
+    d["source"]["steam"]["artworkAppId"] = "108600"
+    bp = load_blueprint_dict(d)
+    assert bp.source.steam is not None
+    assert bp.source.steam.artworkAppId == "108600"
+
+
+def test_steam_artwork_app_id_allows_same_as_app_id() -> None:
+    d = _minimal_valid_dict()
+    d["source"]["steam"]["artworkAppId"] = d["source"]["steam"]["appId"]
+    bp = load_blueprint_dict(d)
+    assert bp.source.steam is not None
+    assert bp.source.steam.artworkAppId == bp.source.steam.appId
+
+
+def test_steam_artwork_app_id_empty_string_becomes_none() -> None:
+    d = _minimal_valid_dict()
+    d["source"]["steam"]["artworkAppId"] = "   "
+    bp = load_blueprint_dict(d)
+    assert bp.source.steam is not None
+    assert bp.source.steam.artworkAppId is None
+
+
+def test_steam_artwork_app_id_rejects_non_numeric() -> None:
+    d = _minimal_valid_dict()
+    d["source"]["steam"]["artworkAppId"] = "game-1"
+    with pytest.raises(BlueprintValidationError):
+        load_blueprint_dict(d)
+
+
 def test_allows_multiple_custom_ports_with_same_protocol() -> None:
     d = _minimal_valid_dict()
     d["ports"] = [
@@ -729,4 +766,193 @@ def test_blueprint_mods_curseforge_traversal_install_path_rejected() -> None:
     }
     with pytest.raises(BlueprintValidationError):
         load_blueprint_dict(d)
+
+
+@pytest.mark.parametrize(
+    "image_ref",
+    [
+        "evil.registry.example/attacker/backdoor:latest",
+        "127.0.0.1:5000/internal/image:1",
+        "localhost:5000/private/app:latest",
+        "ghcr.io/../escape/image:latest",
+    ],
+)
+def test_blueprint_unapproved_or_traversal_image_registry_rejected(image_ref: str) -> None:
+    d = _minimal_valid_dict()
+    d["runtime"]["image"] = image_ref
+    with pytest.raises(BlueprintValidationError):
+        load_blueprint_dict(d)
+
+
+@pytest.mark.parametrize(
+    "image_ref",
+    [
+        "alpine:3.20",
+        "itzg/minecraft-server:latest",
+        "ghcr.io/parkervcp/steamcmd:debian",
+        "mcr.microsoft.com/dotnet/runtime:8.0",
+    ],
+)
+def test_blueprint_allowlisted_image_registries_accepted(image_ref: str) -> None:
+    d = _minimal_valid_dict()
+    d["runtime"]["image"] = image_ref
+    bp = load_blueprint_dict(d)
+    assert bp.runtime.image == image_ref
+
+
+@pytest.mark.parametrize(
+    "env_key,env_val",
+    [
+        ("DOCKER_HOST", "unix:///var/run/docker.sock"),
+        ("DOCKER_CONTEXT", "host"),
+        ("LD_PRELOAD", "/data/evil.so"),
+        ("LD_AUDIT", "/data/audit.so"),
+        ("BASH_ENV", "/data/init.sh"),
+        ("LD_LIBRARY_PATH", ".:../../host/lib"),
+    ],
+)
+def test_blueprint_forbidden_runtime_env_rejected(env_key: str, env_val: str) -> None:
+    d = _minimal_valid_dict()
+    d["runtime"]["env"] = {env_key: env_val}
+    with pytest.raises(BlueprintValidationError):
+        load_blueprint_dict(d)
+
+
+def test_blueprint_allows_relative_ld_library_path() -> None:
+    d = _minimal_valid_dict()
+    d["runtime"]["env"] = {"LD_LIBRARY_PATH": ".:./linux64:/usr/lib/x86_64-linux-gnu"}
+    bp = load_blueprint_dict(d)
+    assert "linux64" in bp.runtime.env["LD_LIBRARY_PATH"]
+
+
+def test_blueprint_game_grouping_and_farming_simulator_editions() -> None:
+    d = _minimal_valid_dict()
+    d["meta"]["game"] = "   "
+    d["meta"]["edition"] = "  Custom Edition "
+    bp = load_blueprint_dict(d)
+    assert bp.meta.game is None
+    assert bp.meta.edition == "Custom Edition"
+
+    for bid in ("ark_ascended", "ark_survival_evolved"):
+        assert load_blueprint_file(_NATIVE_DIR / f"{bid}.blueprint.json").meta.game == "ARK"
+
+    expected_fs = {
+        "farming_simulator_15": ("313160", "2015"),
+        "farming_simulator_17": ("447020", "2017"),
+        "farming_simulator_19": ("787860", "2019"),
+        "farming_simulator_22": ("1248130", "2022"),
+        "farming_simulator_25": ("2300320", "2025"),
+    }
+    for bid, (app_id, edition) in expected_fs.items():
+        fs_bp = load_blueprint_file(_NATIVE_DIR / f"{bid}.blueprint.json")
+        assert fs_bp.meta.game == "Farming Simulator"
+        assert fs_bp.meta.edition == edition
+        assert fs_bp.source.steam is not None
+        assert fs_bp.source.steam.appId == app_id
+        assert fs_bp.source.steam.requiresLogin is True
+
+
+def test_2026_linux_native_blueprints_validate() -> None:
+    expected = {
+        "runescape_dragonwilds": ("4019830", False, "ghcr.io/parkervcp/steamcmd:debian"),
+        "romestead": ("4763510", True, "ghcr.io/ptero-eggs/yolks:dotnet_8"),
+        "vein": ("2131400", False, "ghcr.io/parkervcp/steamcmd:debian"),
+        "soulmask": ("3017300", False, "ghcr.io/parkervcp/steamcmd:debian"),
+    }
+    for bid, (app_id, requires_login, image) in expected.items():
+        bp = load_blueprint_file(_NATIVE_DIR / f"{bid}.blueprint.json")
+        assert bp.runtime.image == image
+        assert bp.source.steam is not None
+        assert bp.source.steam.appId == app_id
+        assert bp.source.steam.platform.value == "linux"
+        assert bp.source.steam.compatibility.value == "native"
+        assert bp.source.steam.requiresLogin is requires_login
+
+
+def test_proton_wine_and_arma_blueprints_validate() -> None:
+    expected = {
+        "v_rising": ("1829350", "windows", "wine", "ghcr.io/parkervcp/yolks:wine_10"),
+        "windrose": ("4129620", "windows", "proton", "ghcr.io/mauntingstudios/msm-proton-runtime:ge-proton10-34-umu1.4.0"),
+        "myth_of_empires": ("1794810", "windows", "proton", "ghcr.io/mauntingstudios/msm-proton-runtime:ge-proton10-34-umu1.4.0"),
+        "abiotic_factor": ("2857200", "windows", "proton", "ghcr.io/mauntingstudios/msm-proton-runtime:ge-proton10-34-umu1.4.0"),
+        "lotr_return_to_moria": ("3349480", "windows", "proton", "ghcr.io/mauntingstudios/msm-proton-runtime:ge-proton10-34-umu1.4.0"),
+        "aska": ("3246670", "windows", "wine", "ghcr.io/parkervcp/yolks:wine_10"),
+        "arma_reforger": ("1874900", "linux", "native", "ghcr.io/parkervcp/steamcmd:debian"),
+        "arma_3": ("233780", "linux", "native", "ghcr.io/parkervcp/games:arma3"),
+        "nightingale": ("3796810", "linux", "native", "ghcr.io/parkervcp/steamcmd:debian"),
+    }
+    for bid, (app_id, platform, compat, image) in expected.items():
+        bp = load_blueprint_file(_NATIVE_DIR / f"{bid}.blueprint.json")
+        assert bp.runtime.image == image
+        assert bp.source.steam is not None
+        assert bp.source.steam.appId == app_id
+        assert bp.source.steam.platform.value == platform
+        assert bp.source.steam.compatibility.value == compat
+
+    arma_reforger = load_blueprint_file(_NATIVE_DIR / "arma_reforger.blueprint.json")
+    assert arma_reforger.meta.game == "Arma"
+    assert arma_reforger.meta.edition == "Reforger"
+
+    arma_3 = load_blueprint_file(_NATIVE_DIR / "arma_3.blueprint.json")
+    assert arma_3.meta.game == "Arma"
+    assert arma_3.meta.edition == "3"
+    assert arma_3.mods.supportsSteamWorkshop is True
+    assert arma_3.mods.workshopAppId == "107410"
+
+
+def test_frontend_blueprints_and_branch_slashes_validate() -> None:
+    static_bp = load_blueprint_file(_NATIVE_DIR / "web_static.blueprint.json")
+    assert static_bp.meta.category.value == "frontend"
+    assert static_bp.runtime.image == "caddy:2-alpine"
+    assert static_bp.frontend is not None
+    assert static_bp.frontend.previewsAllowed is False
+
+    gh_bp = load_blueprint_file(_NATIVE_DIR / "web_frontend_github.blueprint.json")
+    assert gh_bp.meta.category.value == "frontend"
+    assert gh_bp.frontend is not None
+    assert gh_bp.frontend.previewsAllowed is True
+
+    raw = gh_bp.model_dump(mode="json")
+    raw["source"]["github"]["branch"] = "feature/login-v2"
+    raw["frontend"]["env"] = {"VITE_API_URL": "https://api.example.com"}
+    parsed = load_blueprint_dict(raw)
+    assert parsed.source.github is not None
+    assert parsed.source.github.branch == "feature/login-v2"
+
+
+def test_frontend_schema_rejects_misconfigurations() -> None:
+    gh_bp = load_blueprint_file(_NATIVE_DIR / "web_frontend_github.blueprint.json")
+
+    missing_block = gh_bp.model_dump(mode="json")
+    missing_block["frontend"] = None
+    with pytest.raises(BlueprintValidationError):
+        load_blueprint_dict(missing_block)
+
+    wrong_image = gh_bp.model_dump(mode="json")
+    wrong_image["runtime"]["image"] = "alpine:3.20"
+    with pytest.raises(BlueprintValidationError):
+        load_blueprint_dict(wrong_image)
+
+    bad_output = gh_bp.model_dump(mode="json")
+    bad_output["frontend"]["build"]["outputDir"] = "../etc"
+    with pytest.raises(BlueprintValidationError):
+        load_blueprint_dict(bad_output)
+
+    bad_cmd = gh_bp.model_dump(mode="json")
+    bad_cmd["frontend"]["build"]["buildCommand"] = ["npm", "run", "build;id"]
+    with pytest.raises(BlueprintValidationError):
+        load_blueprint_dict(bad_cmd)
+
+    bad_branch = gh_bp.model_dump(mode="json")
+    bad_branch["source"]["github"]["branch"] = "feature//bad"
+    with pytest.raises(BlueprintValidationError):
+        load_blueprint_dict(bad_branch)
+
+    static_bp = load_blueprint_file(_NATIVE_DIR / "web_static.blueprint.json")
+    bad_previews = static_bp.model_dump(mode="json")
+    bad_previews["frontend"]["previewsAllowed"] = True
+    with pytest.raises(BlueprintValidationError):
+        load_blueprint_dict(bad_previews)
+
+
 

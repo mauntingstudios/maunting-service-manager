@@ -2,7 +2,7 @@
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Maunting Smart System",
   "mainBinaryName": "MauntingSmartSystem",
-  "version": "6.1.0",
+  "version": "8.3.1",
   "identifier": "com.mauntingstudios.smart-system",
   "build": {
     "beforeDevCommand": "npm --prefix ../frontend run dev:desktop",
@@ -24,6 +24,7 @@
         "decorations": false,
         "transparent": false,
         "center": true,
+        "dragDropEnabled": false,
         "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows"
       },
       {
@@ -44,7 +45,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; connect-src 'self' https: http: ws: wss:; img-src 'self' data: https: http: blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; script-src 'self' 'wasm-unsafe-eval' 'unsafe-eval'"
+      "csp": "default-src 'self'; connect-src 'self' https: http: ws: wss:; img-src 'self' data: https: http: blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; script-src 'self' 'wasm-unsafe-eval'; object-src 'none'; base-uri 'self'; form-action 'none'"
     }
   },
   "bundle": {

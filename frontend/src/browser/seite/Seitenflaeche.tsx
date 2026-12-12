@@ -10,7 +10,7 @@ import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 're
 import { Columns2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
-import { Zustandsflaeche } from '@maunting/ui'
+import { Button, Zustandsflaeche } from '@maunting/ui'
 
 import { useSeitenflaeche } from '../entwickler/werkzeuge'
 import { seitenHost } from '../services/geraetKonfig'
@@ -79,7 +79,13 @@ function EinzelInhalt({ tab, aktion }: { tab?: Tab; aktion: (a: 'zurueck' | 'vor
           })}
           erneutLabel={t('common.reload')}
           onErneut={() => aktion('neu_laden', tab.id)}
-        />
+        >
+          {tab.fehler === 'webviewUmgebung' && (
+            <Button type="button" variant="primary" className="max-sm:min-h-11" onClick={() => void nativ.neustarten()}>
+              {t('browser.fehlerseite.neustarten')}
+            </Button>
+          )}
+        </Zustandsflaeche>
       </div>
     )
   }

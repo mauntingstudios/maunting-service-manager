@@ -35,6 +35,7 @@ export function Privacy({ zurueck, zurueckAktion }: { zurueck?: string; zurueckA
           t('privacyPolicy.sections.accounts.items.security'),
           t('privacyPolicy.sections.accounts.items.rbac'),
           t('privacyPolicy.sections.accounts.items.audit'),
+          t('privacyPolicy.sections.accounts.items.rateLimit'),
         ],
       },
       {
@@ -125,7 +126,7 @@ export function Privacy({ zurueck, zurueckAktion }: { zurueck?: string; zurueckA
           t('privacyPolicy.sections.providers.items.oauth'),
           t('privacyPolicy.sections.providers.items.support'),
           t('privacyPolicy.sections.providers.items.s3'),
-          // Die Download-Hinweise in der Seitenleiste sind der einzige Ort, an dem das Panel
+          // Die Download-Hinweise in der Kopfleiste sind der einzige Ort, an dem das Panel
           // auf einen Fremdserver verweist, ohne dass der Betreiber ihn konfiguriert hat.
           t('privacyPolicy.sections.providers.items.downloads'),
         ],
@@ -184,6 +185,7 @@ export function Privacy({ zurueck, zurueckAktion }: { zurueck?: string; zurueckA
           t('privacyPolicy.sections.ai.items.mailboxes'),
           t('privacyPolicy.sections.ai.items.calendars'),
           t('privacyPolicy.sections.ai.items.customProviders'),
+          t('privacyPolicy.sections.ai.items.projectWiki'),
         ],
       },
       {

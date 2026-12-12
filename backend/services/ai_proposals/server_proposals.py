@@ -93,9 +93,68 @@ _REPARATUR_FOLGEN = {
     "reallocate_port": ("Belegte Ports werden neu vergeben", False),
 }
 
+
+def _pruefe_schluessel(
+    arguments: dict,
+    *,
+    pflicht: tuple[str, ...],
+    label: str,
+    schema_hinweis: str,
+) -> None:
+    """Prueft erwartete Top-Level-Schluessel ohne Werte zu spiegeln und nennt Abweichungen."""
+    erwartet = set(pflicht)
+    vorhanden = set(arguments)
+    if vorhanden == erwartet:
+        return
+    details: list[str] = []
+    fehlend = [k for k in pflicht if k not in vorhanden]
+    unbekannt = sorted(vorhanden - erwartet)
+    if fehlend:
+        details.append(f"fehlend: {', '.join(fehlend)}")
+    if unbekannt:
+        details.append(f"unbekannt: {', '.join(unbekannt)}")
+    raise AiActionValidationError(
+        f"{label} hat ungueltige Argumente ({'; '.join(details)}). {schema_hinweis}"
+    )
+
+
+def _pruefe_eintrag_schluessel(
+    eintrag: object,
+    *,
+    nummer: int,
+    einheit: str,
+    pflicht: tuple[str, ...],
+    beschreibung: str,
+) -> None:
+    """Prueft Schluessel einzelner Listen-Eintraege ohne Werte zu spiegeln."""
+    if not isinstance(eintrag, dict):
+        raise AiActionValidationError(f"{einheit} {nummer} braucht genau {beschreibung}")
+    erwartet = set(pflicht)
+    vorhanden = set(eintrag)
+    if vorhanden == erwartet:
+        return
+    details: list[str] = []
+    fehlend = [k for k in pflicht if k not in vorhanden]
+    unbekannt = sorted(vorhanden - erwartet)
+    if fehlend:
+        details.append(f"fehlend: {', '.join(fehlend)}")
+    if unbekannt:
+        details.append(f"unbekannt: {', '.join(unbekannt)}")
+    raise AiActionValidationError(
+        f"{einheit} {nummer} braucht genau {beschreibung} ({'; '.join(details)})"
+    )
+
+
 def _config_payload(db: Session, server_id: int, arguments: dict) -> tuple[dict, dict, str | None]:
-    if set(arguments) != {"path", "content", "expected_revision"}:
-        raise AiActionValidationError("Config-Tool hat ungueltige Argumente")
+    _pruefe_schluessel(
+        arguments,
+        pflicht=("path", "content", "expected_revision"),
+        label="Config-Tool",
+        schema_hinweis=(
+            "Erwartet: path, content, expected_revision (sha256:... aus read_config, "
+            "oder null bei neuer Datei) sowie server_id, reason, expected_effect."
+        ),
+    )
     path = _config_path(arguments["path"])
     content = arguments["content"]
     expected = arguments["expected_revision"]
@@ -261,8 +320,15 @@ def _config_patch_payload(
     Ohne diese Lockerung waere eine `serverconfig.xml` dauerhaft nur von Hand
     aenderbar — der Fall, aus dem die ganze Aenderung entstanden ist.
     """
-    if set(arguments) != {"path", "expected_revision", "edits"}:
-        raise AiActionValidationError("Patch-Tool hat ungueltige Argumente")
+    _pruefe_schluessel(
+        arguments,
+        pflicht=("path", "expected_revision", "edits"),
+        label="Patch-Tool",
+        schema_hinweis=(
+            'Erwartet: path, expected_revision (sha256:... aus read_config), '
+            'edits: [{"find": "...", "replace": "..."}] sowie server_id, reason, expected_effect.'
+        ),
+    )
     path = _config_path(arguments["path"])
     expected = arguments["expected_revision"]
     if (
@@ -283,10 +349,13 @@ def _config_patch_payload(
         )
     edits: list[tuple[str, str]] = []
     for nummer, eintrag in enumerate(roh, start=1):
-        if not isinstance(eintrag, dict) or set(eintrag) != {"find", "replace"}:
-            raise AiActionValidationError(
-                f"Ersetzung {nummer} braucht genau 'find' und 'replace'"
-            )
+        _pruefe_eintrag_schluessel(
+            eintrag,
+            nummer=nummer,
+            einheit="Ersetzung",
+            pflicht=("find", "replace"),
+            beschreibung="'find' und 'replace'",
+        )
         find, replace = eintrag["find"], eintrag["replace"]
         if not isinstance(find, str) or not find:
             raise AiActionValidationError(f"Ersetzung {nummer} hat keinen Suchtext")
@@ -387,8 +456,15 @@ def _config_set_payload(
     ``expected_revision: null`` legt eine fehlende Datei an — derselbe Weg wie
     bei ``propose_config_update``.
     """
-    if set(arguments) != {"path", "expected_revision", "entries"}:
-        raise AiActionValidationError("Set-Tool hat ungueltige Argumente")
+    _pruefe_schluessel(
+        arguments,
+        pflicht=("path", "expected_revision", "entries"),
+        label="Set-Tool",
+        schema_hinweis=(
+            'Erwartet: path, expected_revision (sha256:... aus read_config, oder null bei neuer Datei), '
+            'entries: [{"section": "...", "key": "...", "value": "..."}] sowie server_id, reason, expected_effect.'
+        ),
+    )
     path = _config_path(arguments["path"])
     expected = arguments["expected_revision"]
     if expected is not None and (
@@ -410,10 +486,13 @@ def _config_set_payload(
 
     eintraege: list[tuple[str, str, str]] = []
     for nummer, eintrag in enumerate(roh, start=1):
-        if not isinstance(eintrag, dict) or set(eintrag) != {"section", "key", "value"}:
-            raise AiActionValidationError(
-                f"Eintrag {nummer} braucht genau 'section', 'key' und 'value'"
-            )
+        _pruefe_eintrag_schluessel(
+            eintrag,
+            nummer=nummer,
+            einheit="Eintrag",
+            pflicht=("section", "key", "value"),
+            beschreibung="'section', 'key' und 'value'",
+        )
         sektion, schluessel, wert = eintrag["section"], eintrag["key"], eintrag["value"]
         if not isinstance(sektion, str) or not isinstance(schluessel, str):
             raise AiActionValidationError(f"Eintrag {nummer} ist unvollstaendig")
@@ -1360,6 +1439,157 @@ def _mod_install_payload(db: Session, server: Server, arguments: dict) -> tuple[
     }
     return payload, preview
 
+
+def _run_coro_sync(coro_factory):
+    import asyncio
+    import concurrent.futures
+
+    try:
+        return asyncio.run(coro_factory())
+    except RuntimeError:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as ex:
+            return ex.submit(lambda: asyncio.run(coro_factory())).result(timeout=25)
+
+
+def _mod_batch_install_payload(db: Session, server: Server, arguments: dict) -> tuple[dict, dict]:
+    """Prueft eine Sammel-Mod-Installation (Steam-Kollektion oder Mod-Liste)."""
+    from games import get_plugin
+    from models import Mod
+    from services.mod_install_status_service import INSTALL_DONE, INSTALL_RUNNING
+    from services.steam_service import SteamApiUnavailable, SteamService, extract_steam_publishedfileid
+
+    allowed_keys = {"collection_id", "items", "skip_existing"}
+    if set(arguments) - allowed_keys:
+        raise AiActionValidationError("Mod-Batch-Tool hat ungueltige Argumente")
+
+    plugin = get_plugin(server.game_type)
+    if plugin is None or not getattr(plugin, "supports_mods", False):
+        raise AiActionValidationError("Dieses Spiel unterstuetzt keine Mods")
+
+    skip_existing = arguments.get("skip_existing", True)
+    if not isinstance(skip_existing, bool):
+        raise AiActionValidationError("`skip_existing` muss true oder false sein")
+
+    raw_col = arguments.get("collection_id")
+    raw_items = arguments.get("items")
+    if not raw_col and not raw_items:
+        raise AiActionValidationError("Entweder `collection_id` oder `items` ist erforderlich")
+
+    collection_title: str | None = None
+    collection_id_clean: str | None = None
+    resolved_items: list[dict[str, str]] = []
+    seen_wids: set[str] = set()
+
+    if raw_col is not None:
+        if not isinstance(raw_col, str) or not raw_col.strip():
+            raise AiActionValidationError("Ungueltige `collection_id`")
+        mod_support = plugin.get_mod_support() or {}
+        if mod_support.get("provider") == "curseforge" or mod_support.get("curseforge_game_id"):
+            raise AiActionValidationError(
+                "Dieses Spiel nutzt CurseForge — fuer ganze Pakete bitte propose_modpack_install nutzen"
+            )
+        appid = mod_support.get("workshop_id")
+        if not appid:
+            raise AiActionValidationError("Keine Steam-Workshop-App-ID fuer dieses Spiel konfiguriert")
+
+        clean_col = extract_steam_publishedfileid(raw_col.strip()) or (
+            raw_col.strip() if raw_col.strip().isdigit() else None
+        )
+        if not clean_col:
+            raise AiActionValidationError("Ungueltige Steam-Kollektions-ID oder URL")
+
+        async def _fetch():
+            svc = SteamService()
+            try:
+                return await svc.get_collection_details(str(appid), clean_col)
+            finally:
+                await svc.close()
+
+        try:
+            details = _run_coro_sync(_fetch)
+        except SteamApiUnavailable as exc:
+            raise AiActionValidationError(f"Steam-Kollektion nicht abrufbar: {exc.code}") from exc
+        if not details or not details.get("items"):
+            raise AiActionValidationError("Steam-Kollektion nicht gefunden oder enthaelt keine Mods")
+
+        collection_id_clean = clean_col
+        col_info = details["collection"]
+        collection_title = redact_sensitive_text(str(col_info.title or ""))[:128] or f"Kollektion {clean_col}"
+        for m in details["items"]:
+            wid = str(m.publishedfileid).strip()
+            if not wid.isdigit() or wid in seen_wids:
+                continue
+            seen_wids.add(wid)
+            title = redact_sensitive_text(str(m.title or ""))[:128]
+            entry: dict[str, str] = {"workshop_id": wid}
+            if title:
+                entry["name"] = title
+            resolved_items.append(entry)
+
+    if raw_items is not None:
+        if not isinstance(raw_items, list) or not raw_items:
+            raise AiActionValidationError("`items` muss eine nicht-leere Liste sein")
+        if len(raw_items) > 500:
+            raise AiActionValidationError("Hoechstens 500 Mods pro Sammel-Installation")
+        for idx, entry in enumerate(raw_items, start=1):
+            if not isinstance(entry, dict):
+                raise AiActionValidationError(f"Mod-Eintrag {idx} ist ungueltig")
+            if set(entry) - {"workshop_id", "name"}:
+                raise AiActionValidationError(f"Mod-Eintrag {idx} hat unbekannte Felder")
+            wid = str(entry.get("workshop_id") or "").strip()
+            if not wid.isdigit() or len(wid) > 20:
+                raise AiActionValidationError(f"Mod-Eintrag {idx} hat eine ungueltige workshop_id")
+            if wid in seen_wids:
+                continue
+            seen_wids.add(wid)
+            clean_entry: dict[str, str] = {"workshop_id": wid}
+            raw_name = entry.get("name")
+            if isinstance(raw_name, str) and raw_name.strip():
+                clean_entry["name"] = redact_sensitive_text(raw_name.strip())[:128]
+            resolved_items.append(clean_entry)
+
+    if not resolved_items:
+        raise AiActionValidationError("Keine installierbaren Mods gefunden")
+
+    existing_rows = db.query(Mod).filter(Mod.server_id == server.id).all()
+    existing_map = {m.workshop_id: m for m in existing_rows}
+    queued_count = 0
+    skipped_count = 0
+    for entry in resolved_items:
+        ex = existing_map.get(entry["workshop_id"])
+        if ex is not None and (
+            ex.install_status in (INSTALL_RUNNING, "pending")
+            or (skip_existing and ex.install_status in (INSTALL_DONE, "success", "installed"))
+        ):
+            skipped_count += 1
+        else:
+            queued_count += 1
+
+    payload: dict[str, Any] = {
+        "items": resolved_items,
+        "skip_existing": skip_existing,
+    }
+    if collection_id_clean:
+        payload["collection_id"] = collection_id_clean
+    if collection_title:
+        payload["collection_title"] = collection_title
+
+    sample_names = [e.get("name") or e["workshop_id"] for e in resolved_items[:5]]
+    label = collection_title or f"{len(resolved_items)} Mods"
+    preview = {
+        "operation": "mod_batch_install",
+        "path": label,
+        "server_name": server.name,
+        "collection_title": collection_title,
+        "mod_count": len(resolved_items),
+        "queued_count": queued_count,
+        "skipped_count": skipped_count,
+        "sample_mods": sample_names,
+        "current_status": server.status,
+        "restart_required": True,
+    }
+    return payload, preview
+
 def _mod_toggle_payload(db: Session, server: Server, arguments: dict) -> tuple[dict, dict]:
     """Erwartet die Argumente *ohne* Begruendung und ohne `server_id`.
 
@@ -1409,6 +1639,92 @@ def _mod_toggle_payload(db: Session, server: Server, arguments: dict) -> tuple[d
         "current_status": server.status,
         # Die aktive Modliste wird beim Bau des Containers in die Startzeile
         # gerendert (`games/base.active_mod_ids`). Vorher aendert sich nichts.
+        "restart_required": True,
+    }
+    return payload, preview
+
+def _mod_delete_payload(db: Session, server: Server, arguments: dict) -> tuple[dict, dict]:
+    """Prueft das Entfernen einer oder mehrerer installierter Mods."""
+    from games import get_plugin
+    from models import Mod
+    from services.mod_install_status_service import INSTALL_RUNNING
+
+    allowed_keys = {"workshop_id", "workshop_ids"}
+    if set(arguments) - allowed_keys:
+        raise AiActionValidationError("Mod-Loeschwerkzeug hat ungueltige Argumente")
+
+    requested_ids: list[str] = []
+    seen_wids: set[str] = set()
+
+    def _add_wid(raw: object) -> None:
+        if not isinstance(raw, str):
+            raise AiActionValidationError("Ungueltige Workshop-Kennung")
+        wid = raw.strip()
+        if not wid.isdigit() or len(wid) > 20:
+            raise AiActionValidationError("Ungueltige Workshop-Kennung")
+        if wid not in seen_wids:
+            seen_wids.add(wid)
+            requested_ids.append(wid)
+
+    raw_single = arguments.get("workshop_id")
+    if raw_single is not None:
+        _add_wid(raw_single)
+
+    raw_multi = arguments.get("workshop_ids")
+    if raw_multi is not None:
+        if not isinstance(raw_multi, list) or not raw_multi:
+            raise AiActionValidationError("`workshop_ids` muss eine nicht-leere Liste sein")
+        if len(raw_multi) > 500:
+            raise AiActionValidationError("Hoechstens 500 Mods pro Loeschvorgang")
+        for item in raw_multi:
+            _add_wid(item)
+
+    if not requested_ids:
+        raise AiActionValidationError("Entweder `workshop_id` oder `workshop_ids` ist erforderlich")
+
+    plugin = get_plugin(server.game_type)
+    if plugin is None or not getattr(plugin, "supports_mods", False):
+        raise AiActionValidationError("Dieses Spiel unterstuetzt keine Mods")
+
+    existing_rows = (
+        db.query(Mod)
+        .filter(Mod.server_id == server.id, Mod.workshop_id.in_(requested_ids))
+        .order_by(Mod.load_order.asc(), Mod.id.asc())
+        .all()
+    )
+    by_wid = {str(m.workshop_id): m for m in existing_rows}
+    missing = [wid for wid in requested_ids if wid not in by_wid]
+    if missing:
+        raise AiActionValidationError(
+            f"Mod(s) nicht auf diesem Server installiert: {', '.join(missing[:10])}"
+        )
+
+    ordered_mods = [by_wid[wid] for wid in requested_ids]
+    if any(m.install_status == INSTALL_RUNNING for m in ordered_mods):
+        raise AiActionValidationError(
+            "Laufende Mod-Installation kann derzeit nicht entfernt werden"
+        )
+
+    mod_labels = [
+        redact_sensitive_text(str(m.name or ""))[:128] or str(m.workshop_id)
+        for m in ordered_mods
+    ]
+    if len(mod_labels) == 1:
+        path_label = mod_labels[0]
+    else:
+        path_label = ", ".join(mod_labels[:5])
+        if len(mod_labels) > 5:
+            path_label += f" (+{len(mod_labels) - 5})"
+
+    payload = {"workshop_ids": requested_ids}
+    preview = {
+        "operation": "mod_delete",
+        "workshop_ids": requested_ids,
+        "path": path_label,
+        "server_name": server.name,
+        "mod_count": len(ordered_mods),
+        "mods": mod_labels[:10],
+        "current_status": server.status,
         "restart_required": True,
     }
     return payload, preview
@@ -2138,6 +2454,102 @@ def _execute_mod_toggle(db: Session, *, server_id: int, payload: dict) -> dict:
         "restart_required": True,
     }
 
+def _execute_mod_delete(db: Session, *, server_id: int, payload: dict) -> dict:
+    """Entfernt eine oder mehrere Mods ueber den vorhandenen Panel-Pfad."""
+    from sqlalchemy.orm import joinedload
+
+    from games import get_plugin
+    from models import Mod, Server
+    from services.mod_install_status_service import INSTALL_RUNNING
+
+    raw_ids = payload.get("workshop_ids")
+    if isinstance(raw_ids, list) and raw_ids:
+        workshop_ids = [str(x).strip() for x in raw_ids if str(x).strip()]
+    elif payload.get("workshop_id"):
+        workshop_ids = [str(payload["workshop_id"]).strip()]
+    else:
+        workshop_ids = []
+
+    if not workshop_ids:
+        raise AiActionStateError("AI_ACTION_EXECUTION_FAILED")
+
+    server = (
+        db.query(Server)
+        .options(joinedload(Server.node))
+        .filter(Server.id == server_id)
+        .first()
+    )
+    if server is None:
+        raise AiActionStateError("AI_ACTION_EXECUTION_FAILED")
+
+    targets = (
+        db.query(Mod)
+        .filter(Mod.server_id == server_id, Mod.workshop_id.in_(workshop_ids))
+        .order_by(Mod.load_order.asc(), Mod.id.asc())
+        .all()
+    )
+    if not targets:
+        raise AiActionStateError("AI_ACTION_EXECUTION_FAILED")
+    if any(m.install_status == INSTALL_RUNNING for m in targets):
+        raise AiActionStateError("AI_ACTION_SERVER_BUSY")
+
+    plugin = get_plugin(server.game_type)
+    removed: list[dict[str, str | None]] = []
+
+    for mod in targets:
+        if plugin is not None and getattr(plugin, "supports_mods", False):
+            try:
+                cleanup_res = plugin.cleanup_mod(server, mod.workshop_id)
+                if isinstance(cleanup_res, dict) and cleanup_res.get("ok") is False:
+                    raise RuntimeError("cleanup_failed")
+            except Exception as exc:
+                logger.warning(
+                    "Mod-Cleanup fehlgeschlagen fuer Server %s, Mod %s error_type=%s",
+                    server_id,
+                    mod.workshop_id,
+                    type(exc).__name__,
+                )
+                if removed:
+                    db.commit()
+                    try:
+                        plugin.update_modlist(server)
+                    except Exception:
+                        logger.warning(
+                            "Modliste nach Teil-Loeschung nicht aktualisiert server_id=%s",
+                            server_id,
+                        )
+                raise AiActionStateError("AI_ACTION_EXECUTION_FAILED") from exc
+        db.delete(mod)
+        removed.append(
+            {
+                "workshop_id": mod.workshop_id,
+                "name": redact_sensitive_text(str(mod.name or ""))[:128] or None,
+            }
+        )
+
+    # Zuerst committen, damit `plugin.update_modlist(server)` in seiner eigenen
+    # `SessionLocal()`-Sitzung (PostgreSQL READ COMMITTED) den geloeschten Stand sieht.
+    db.commit()
+
+    modlist_synced = False
+    if plugin is not None and getattr(plugin, "supports_mods", False):
+        try:
+            plugin.update_modlist(server)
+            modlist_synced = True
+        except Exception:
+            logger.warning(
+                "Modliste nach dem Entfernen nicht aktualisiert server_id=%s",
+                server_id,
+            )
+
+    return {
+        "server_id": server_id,
+        "removed_count": len(removed),
+        "removed": removed,
+        "modlist_synced": modlist_synced,
+        "restart_required": True,
+    }
+
 def _execute_file_delete(
     db: Session, *, user: User, server_id: int, payload: dict,
     expected_revision: str | None,
@@ -2213,15 +2625,15 @@ def _execute_server_repair(
         if aktion == "repair_permissions":
             if not server.install_dir:
                 raise AiActionStateError("AI_ACTION_TARGET_MISSING")
-            # `repair_bind_mount_permissions` kennt keinen `node`-Parameter und
-            # laeuft immer auf dem Panel-Host. Bei einem Server auf einem
-            # entfernten Node repariert sie also das falsche Verzeichnis — oder
-            # findet es nicht und meldet einen Fehlschlag, obwohl nichts kaputt
-            # ist. Denselben Schutz zieht `games/base.py` vor jedem Start.
+            from services.node_capacity import should_delegate_node_fs_to_agent
+
             node = getattr(server, "node", None)
-            if node is not None and not getattr(node, "is_local", False):
-                raise AiActionStateError("AI_ACTION_REPAIR_NOT_LOCAL")
-            ergebnis = docker_service.repair_bind_mount_permissions(server.install_dir)
+            if should_delegate_node_fs_to_agent(node):
+                ergebnis = docker_service.repair_bind_mount_permissions(
+                    server.install_dir, node=node, server_id=server.id
+                )
+            else:
+                ergebnis = docker_service.repair_bind_mount_permissions(server.install_dir)
             if not ergebnis.get("ok"):
                 raise AiActionStateError("AI_ACTION_EXECUTION_FAILED")
             return {"action": aktion, "repaired": True}
@@ -2589,8 +3001,58 @@ def _ausfuehren_mod_install(db: Session, rahmen: _AusfuehrungsRahmen) -> _Ausgef
     result = _execute_mod_install(db, server_id=rahmen.server_id, payload=rahmen.payload)
     return _Ausgefuehrt(result=result)
 
+
+def _ausfuehren_mod_batch_install(db: Session, rahmen: _AusfuehrungsRahmen) -> _Ausgefuehrt:
+    """Reiht eine Sammel-Mod-Installation ueber den Panel-Batch-Pfad ein."""
+    import threading
+    from routers.mods import install_mods_batch_bg, queue_mods_batch
+
+    if rahmen.server_id is None:
+        raise AiActionStateError("AI_ACTION_INVALID")
+    server = db.get(Server, rahmen.server_id)
+    if server is None:
+        raise AiActionStateError("AI_ACTION_TARGET_MISSING")
+
+    raw_items = rahmen.payload.get("items") or []
+    items = [
+        (str(entry["workshop_id"]), entry.get("name"))
+        for entry in raw_items
+        if isinstance(entry, dict) and entry.get("workshop_id")
+    ]
+    skip_existing = bool(rahmen.payload.get("skip_existing", True))
+
+    batch = queue_mods_batch(
+        db,
+        server_id=rahmen.server_id,
+        items=items,
+        skip_existing=skip_existing,
+        user_id=rahmen.active_user.id if rahmen.active_user else None,
+    )
+    queued_ids = batch["queued_ids"]
+    if queued_ids:
+        threading.Thread(
+            target=install_mods_batch_bg,
+            args=(rahmen.server_id, queued_ids),
+            daemon=True,
+            name=f"ai-mod-batch-{rahmen.server_id}",
+        ).start()
+
+    return _Ausgefuehrt(
+        result={
+            "server_id": rahmen.server_id,
+            "queued": len(queued_ids),
+            "skipped": len(batch["skipped_ids"]),
+            "total_requested": batch["total_requested"],
+            "installation": "running" if queued_ids else "nothing_to_install",
+        }
+    )
+
 def _ausfuehren_mod_toggle(db: Session, rahmen: _AusfuehrungsRahmen) -> _Ausgefuehrt:
     result = _execute_mod_toggle(db, server_id=rahmen.server_id, payload=rahmen.payload)
+    return _Ausgefuehrt(result=result)
+
+def _ausfuehren_mod_delete(db: Session, rahmen: _AusfuehrungsRahmen) -> _Ausgefuehrt:
+    result = _execute_mod_delete(db, server_id=rahmen.server_id, payload=rahmen.payload)
     return _Ausgefuehrt(result=result)
 
 def _ausfuehren_server_repair(db: Session, rahmen: _AusfuehrungsRahmen) -> _Ausgefuehrt:
@@ -2823,6 +3285,22 @@ def _install_modpack_on_server(db: Session, server_id: int, mod_id: str, name: s
         existing.install_status = "pending"
         existing.install_action = "install"
         db.commit()
+
+    srv_row = db.query(Server).filter(Server.id == server_id).first()
+    if srv_row is not None:
+        try:
+            from services import server_lifecycle_service
+            import logging
+
+            server_lifecycle_service._run_pre_update_backup(
+                db, srv_row, reason="modpack"
+            )
+        except Exception as exc:
+            logging.getLogger(__name__).warning(
+                "Modpack-Pre-Update-Backup fuer Server %s fehlgeschlagen: %s",
+                server_id,
+                type(exc).__name__,
+            )
 
     threading.Thread(target=install_mod_bg, args=(server_id, mod_id), daemon=True).start()
 

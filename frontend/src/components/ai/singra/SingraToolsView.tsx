@@ -1,15 +1,18 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import {
   Activity,
+  ArrowRight,
   Bot,
   CalendarClock,
   ChevronDown,
   ChevronUp,
   Cpu,
   ExternalLink,
+  Layers,
   LayoutGrid,
   Mail,
+  MessageSquare,
   Monitor,
   Plug,
   Plus,
@@ -48,13 +51,106 @@ import {
   DialogTitle,
   Dropdown,
   Input,
+  Kurzinfo,
   Spinner,
   Switch,
 } from '@maunting/ui'
+import { AI_ZUSTELLUNG_EVENT } from '@/lib/aiZustellung'
 import { confirm } from '@/stores/confirmStore'
 import { toast } from '@/stores/toastStore'
 
-type ToolSubTab = 'mcp' | 'tasks' | 'workers' | 'guardian'
+type WorkerGruppeKategorie = 'projekt' | 'chat' | 'aufgabe' | 'sonstige'
+
+export interface WorkerGruppe {
+  key: string
+  kategorie: WorkerGruppeKategorie
+  kategorieLabel: string
+  titel: string
+  workers: AiWorkerInfo[]
+}
+
+const KATEGORIE_RANG: Record<WorkerGruppeKategorie, number> = {
+  projekt: 0,
+  chat: 1,
+  aufgabe: 2,
+  sonstige: 3,
+}
+
+const WORKER_STATUS_META: Record<string, { label: string; badgeClass: string; dotClass: string }> = {
+  running: {
+    label: 'Läuft',
+    badgeClass: 'border-primary/35 bg-primary/10 text-primary',
+    dotClass: 'bg-primary animate-pulse',
+  },
+  waiting_confirmation: {
+    label: 'Wartet auf Freigabe',
+    badgeClass: 'border-status-warning/35 bg-status-warning/10 text-status-warning',
+    dotClass: 'bg-status-warning animate-pulse',
+  },
+  waiting_user: {
+    label: 'Rückfrage',
+    badgeClass: 'border-status-warning/35 bg-status-warning/10 text-status-warning',
+    dotClass: 'bg-status-warning animate-pulse',
+  },
+  waiting_wake: {
+    label: 'Pausiert',
+    badgeClass: 'border-outline-variant/40 bg-surface-container-high text-on-surface-variant',
+    dotClass: 'bg-on-surface-variant/60',
+  },
+}
+
+export function gruppiereWorker(workers: AiWorkerInfo[]): WorkerGruppe[] {
+  const gruppenMap = new Map<string, WorkerGruppe>()
+
+  for (const w of workers) {
+    let key: string
+    let kategorie: WorkerGruppeKategorie
+    let kategorieLabel: string
+    let titel: string
+
+    if (w.task_id) {
+      key = `aufgabe:${w.task_id}`
+      kategorie = 'aufgabe'
+      kategorieLabel = 'Geplante Aufgabe'
+      titel = w.task_title || 'Geplante Aufgabe'
+    } else if (w.project_id) {
+      key = `projekt:${w.project_id}`
+      kategorie = 'projekt'
+      kategorieLabel = 'Projekt'
+      titel = w.project_name || 'Projekt'
+    } else if (w.parent_conversation_id) {
+      key = `chat:${w.parent_conversation_id}`
+      kategorie = 'chat'
+      kategorieLabel = 'Chat'
+      titel = w.parent_conversation_title || 'Chat'
+    } else {
+      key = 'sonstige'
+      kategorie = 'sonstige'
+      kategorieLabel = 'Hintergrund'
+      titel = 'Weitere Aufträge'
+    }
+
+    const bestehend = gruppenMap.get(key)
+    if (bestehend) {
+      bestehend.workers.push(w)
+    } else {
+      gruppenMap.set(key, { key, kategorie, kategorieLabel, titel, workers: [w] })
+    }
+  }
+
+  const gruppen = Array.from(gruppenMap.values())
+  for (const gruppe of gruppen) {
+    gruppe.workers.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
+  }
+  gruppen.sort((a, b) => {
+    const rangDiff = KATEGORIE_RANG[a.kategorie] - KATEGORIE_RANG[b.kategorie]
+    if (rangDiff !== 0) return rangDiff
+    return a.titel.localeCompare(b.titel, 'de')
+  })
+  return gruppen
+}
+
+export type ToolSubTab = 'mcp' | 'tasks' | 'workers' | 'guardian'
 
 interface ServerOption {
   id: number
@@ -63,6 +159,7 @@ interface ServerOption {
 
 interface SingraToolsViewProps {
   initialSubTab?: ToolSubTab
+  onSubTabChange?: (tab: ToolSubTab) => void
   initialWorkerId?: string | null
   appFaehigkeiten?: {
     computer_use?: boolean | null
@@ -78,6 +175,7 @@ const TRANSPORT_OPTIONS: Array<{ value: 'http' | 'sse' | 'stdio'; label: string 
 
 export function SingraToolsView({
   initialSubTab = 'mcp',
+  onSubTabChange,
   initialWorkerId = null,
   appFaehigkeiten,
 }: SingraToolsViewProps) {
@@ -85,7 +183,9 @@ export function SingraToolsView({
   const canManageTasks = useHasPermission('ai.tasks.manage')
   const canManageGlobalSettings = useHasPermission('ai.settings.manage')
 
-  const [subTab, setSubTab] = useState<ToolSubTab>(initialSubTab)
+  const [subTab, setSubTab] = useState<ToolSubTab>(() =>
+    initialSubTab === 'tasks' && !canManageTasks ? 'mcp' : initialSubTab,
+  )
   const [selectedWorkerId, setSelectedWorkerId] = useState<string | null>(initialWorkerId)
   const [servers, setServers] = useState<ServerOption[]>([])
   const [workers, setWorkers] = useState<AiWorkerInfo[]>([])
@@ -102,6 +202,7 @@ export function SingraToolsView({
   const [showTechnicalMcp, setShowTechnicalMcp] = useState(false)
   const [savingMcp, setSavingMcp] = useState(false)
   const [pruefendMcp, setPruefendMcp] = useState<string | null>(null)
+  const [searchParams, setSearchParams] = useSearchParams()
   const [mcpDraft, setMcpDraft] = useState<
     AiMcpServerWrite & { name: string; scopeChoice: string }
   >({
@@ -128,9 +229,19 @@ export function SingraToolsView({
     [desktopApp, mcpDraft.transport],
   )
 
+  const selectSubTab = useCallback(
+    (nextTab: ToolSubTab) => {
+      const sanitized: ToolSubTab = nextTab === 'tasks' && !canManageTasks ? 'mcp' : nextTab
+      setSubTab(sanitized)
+      onSubTabChange?.(sanitized)
+    },
+    [canManageTasks, onSubTabChange],
+  )
+
   useEffect(() => {
-    if (initialSubTab) setSubTab(initialSubTab)
-  }, [initialSubTab])
+    const sanitized: ToolSubTab = initialSubTab === 'tasks' && !canManageTasks ? 'mcp' : initialSubTab
+    setSubTab(sanitized)
+  }, [initialSubTab, canManageTasks])
 
   useEffect(() => {
     if (initialWorkerId) {
@@ -141,10 +252,10 @@ export function SingraToolsView({
 
   useEffect(() => {
     let active = true
-    if (canUseAutonomy) {
+    if (canUseAutonomy && typeof api === 'function') {
       api<ServerOption[]>('/servers')
         .then((rows) => {
-          if (active) setServers(rows)
+          if (active && Array.isArray(rows)) setServers(rows)
         })
         .catch(() => undefined)
     }
@@ -157,9 +268,15 @@ export function SingraToolsView({
     setLoadingMcp(true)
     try {
       const [mcpRows, workerRows, teamRows] = await Promise.all([
-        aiApi.listMcpServers().catch(() => [] as AiMcpServer[]),
-        aiApi.listWorkers().catch(() => [] as AiWorkerInfo[]),
-        teamsApi.list().catch(() => [] as Team[]),
+        typeof aiApi?.listMcpServers === 'function'
+          ? aiApi.listMcpServers().catch(() => [] as AiMcpServer[])
+          : Promise.resolve([] as AiMcpServer[]),
+        typeof aiApi?.listWorkers === 'function'
+          ? aiApi.listWorkers().catch(() => [] as AiWorkerInfo[])
+          : Promise.resolve([] as AiWorkerInfo[]),
+        typeof teamsApi?.list === 'function'
+          ? teamsApi.list().catch(() => [] as Team[])
+          : Promise.resolve([] as Team[]),
       ])
       setMcpServers(mcpRows)
       setWorkers(workerRows)
@@ -172,6 +289,18 @@ export function SingraToolsView({
   useEffect(() => {
     void loadToolsData()
   }, [loadToolsData])
+
+  useEffect(() => {
+    const refreshWorkers = () => {
+      if (typeof aiApi?.listWorkers === 'function') {
+        aiApi.listWorkers().then(setWorkers).catch(() => undefined)
+      }
+    }
+    window.addEventListener(AI_ZUSTELLUNG_EVENT, refreshWorkers)
+    return () => window.removeEventListener(AI_ZUSTELLUNG_EVENT, refreshWorkers)
+  }, [])
+
+  const gruppierteWorker = useMemo(() => gruppiereWorker(workers), [workers])
 
   const handleApplyPreset = (preset: SingraMcpPreset) => {
     setSelectedPreset(preset)
@@ -214,6 +343,36 @@ export function SingraToolsView({
     setMcpModalOpen(true)
   }
 
+  useEffect(() => {
+    const oauthStatus = searchParams.get('mcp_oauth')
+    if (!oauthStatus) return
+    if (oauthStatus === '1') {
+      toast.success('MCP-Konto erfolgreich per OAuth verbunden.')
+      void loadToolsData()
+    } else if (oauthStatus === 'error') {
+      const reason = searchParams.get('reason') || 'unbekannt'
+      toast.error(`MCP-OAuth fehlgeschlagen: ${reason}`)
+    }
+    const next = new URLSearchParams(searchParams)
+    next.delete('mcp_oauth')
+    next.delete('reason')
+    next.delete('server_id')
+    setSearchParams(next, { replace: true })
+  }, [searchParams, setSearchParams, loadToolsData])
+
+  const handleStartMcpOAuth = async (serverId: string) => {
+    try {
+      const { authorize_url } = await aiApi.startMcpOAuth(serverId)
+      window.location.assign(authorize_url)
+    } catch (err: unknown) {
+      toast.error(
+        err instanceof SanitizedApiError
+          ? err.message
+          : 'OAuth-Anmeldung konnte nicht gestartet werden.',
+      )
+    }
+  }
+
   const handleCreateMcp = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!mcpDraft.name.trim() || savingMcp) return
@@ -228,22 +387,32 @@ export function SingraToolsView({
         .split(/\s+/)
         .map((s) => s.trim())
         .filter(Boolean)
+      const transport = mcpDraft.transport ?? 'http'
+      const authMode: 'none' | 'token' | 'oauth' =
+        selectedPreset?.authType === 'oauth' && transport !== 'stdio'
+          ? 'oauth'
+          : selectedPreset?.authType === 'none'
+          ? 'none'
+          : 'token'
 
       const created = await aiApi.createMcpServer({
         name: mcpDraft.name.trim(),
         description: mcpDraft.description?.trim() || null,
-        transport: mcpDraft.transport ?? 'http',
+        transport,
         endpoint_url:
-          mcpDraft.transport === 'stdio'
+          transport === 'stdio'
             ? null
             : mcpDraft.endpoint_url?.trim() || null,
         command:
-          mcpDraft.transport === 'stdio' ? mcpDraft.command?.trim() || null : null,
-        args: mcpDraft.transport === 'stdio' ? parsedArgs : [],
+          transport === 'stdio' ? mcpDraft.command?.trim() || null : null,
+        args: transport === 'stdio' ? parsedArgs : [],
         auth_header:
-          selectedPreset?.authType === 'none' || selectedPreset?.authType === 'connection_string'
+          authMode === 'oauth' ||
+          selectedPreset?.authType === 'none' ||
+          selectedPreset?.authType === 'connection_string'
             ? null
             : mcpDraft.auth_header?.trim() || null,
+        auth_mode: authMode,
         team_id: teamId,
         is_global: isGlobal,
         enabled: true,
@@ -251,6 +420,10 @@ export function SingraToolsView({
       setMcpServers((prev) => [created, ...prev])
       setMcpModalOpen(false)
       setSelectedPreset(null)
+      if (authMode === 'oauth' && transport !== 'stdio') {
+        await handleStartMcpOAuth(created.id)
+        return
+      }
       toast.success('Integration verbunden.')
     } catch (err: unknown) {
       toast.error(
@@ -438,7 +611,7 @@ export function SingraToolsView({
         <div className="grid grid-cols-2 gap-2 sm:hidden">
           <button
             type="button"
-            onClick={() => setSubTab('mcp')}
+            onClick={() => selectSubTab('mcp')}
             className={[
               'flex items-center justify-center gap-2 rounded-xl px-3 py-2 text-xs font-medium transition-colors border',
               subTab === 'mcp'
@@ -453,7 +626,7 @@ export function SingraToolsView({
           {canManageTasks && (
             <button
               type="button"
-              onClick={() => setSubTab('tasks')}
+              onClick={() => selectSubTab('tasks')}
               className={[
                 'flex items-center justify-center gap-2 rounded-xl px-3 py-2 text-xs font-medium transition-colors border',
                 subTab === 'tasks'
@@ -462,13 +635,13 @@ export function SingraToolsView({
               ].join(' ')}
             >
               <CalendarClock className="h-4 w-4 shrink-0" aria-hidden="true" />
-              <span className="truncate">Aufgaben</span>
+              <span className="truncate">Geplante Aufträge</span>
             </button>
           )}
 
           <button
             type="button"
-            onClick={() => setSubTab('workers')}
+            onClick={() => selectSubTab('workers')}
             className={[
               'flex items-center justify-center gap-2 rounded-xl px-3 py-2 text-xs font-medium transition-colors border',
               subTab === 'workers'
@@ -482,7 +655,7 @@ export function SingraToolsView({
 
           <button
             type="button"
-            onClick={() => setSubTab('guardian')}
+            onClick={() => selectSubTab('guardian')}
             className={[
               'flex items-center justify-center gap-2 rounded-xl px-3 py-2 text-xs font-medium transition-colors border',
               subTab === 'guardian'
@@ -498,7 +671,7 @@ export function SingraToolsView({
         <div className="hidden sm:flex items-center gap-1.5 overflow-x-auto msm-ohne-rollbalken pb-1">
           <button
             type="button"
-            onClick={() => setSubTab('mcp')}
+            onClick={() => selectSubTab('mcp')}
             className={[
               'inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium transition-colors shrink-0 border',
               subTab === 'mcp'
@@ -513,7 +686,7 @@ export function SingraToolsView({
           {canManageTasks && (
             <button
               type="button"
-              onClick={() => setSubTab('tasks')}
+              onClick={() => selectSubTab('tasks')}
               className={[
                 'inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium transition-colors shrink-0 border',
                 subTab === 'tasks'
@@ -522,13 +695,13 @@ export function SingraToolsView({
               ].join(' ')}
             >
               <CalendarClock className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Geplante Aufgaben</span>
+              <span>Geplante Aufträge</span>
             </button>
           )}
 
           <button
             type="button"
-            onClick={() => setSubTab('workers')}
+            onClick={() => selectSubTab('workers')}
             className={[
               'inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium transition-colors shrink-0 border',
               subTab === 'workers'
@@ -542,7 +715,7 @@ export function SingraToolsView({
 
           <button
             type="button"
-            onClick={() => setSubTab('guardian')}
+            onClick={() => selectSubTab('guardian')}
             className={[
               'inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium transition-colors shrink-0 border',
               subTab === 'guardian'
@@ -579,61 +752,104 @@ export function SingraToolsView({
                 </div>
               ) : (
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  {mcpServers.map((srv) => (
-                    <div
-                      key={srv.id}
-                      className="flex flex-col justify-between rounded-2xl border border-outline-variant/25 bg-surface-container-low/40 p-4"
-                    >
-                      <div className="flex items-start justify-between gap-3">
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-2">
-                            <span className="font-semibold text-sm text-on-surface truncate">
-                              {srv.name}
-                            </span>
-                            <span className="rounded-full bg-primary/12 px-2 py-0.5 text-label-sm font-medium text-primary">
-                              {srv.is_global
-                                ? 'Global'
-                                : srv.team_id
-                                  ? 'Team'
-                                  : 'Persönlich'}
-                            </span>
-                          </div>
-                          {srv.description && (
-                            <p className="mt-1 text-xs text-on-surface-variant leading-relaxed">
-                              {srv.description}
-                            </p>
-                          )}
-                        </div>
-                        <Switch
-                          checked={srv.enabled}
-                          onCheckedChange={(val) => void handleToggleMcp(srv, val)}
-                          aria-label={`${srv.name} aktivieren`}
+                  {mcpServers.map((srv) => {
+                    const nurDesktopStdio = srv.transport === 'stdio' && !desktopApp
+                    const pruefenButton = (
+                      <button
+                        type="button"
+                        onClick={() => void handlePruefenMcp(srv)}
+                        disabled={pruefendMcp === srv.id || nurDesktopStdio}
+                        aria-label={
+                          nurDesktopStdio
+                            ? 'Prüfen (nur in der Desktop-App verfügbar)'
+                            : undefined
+                        }
+                        className="inline-flex items-center gap-1 text-xs text-on-surface-variant hover:text-primary transition-colors disabled:opacity-50"
+                      >
+                        <RefreshCw
+                          className={`h-3.5 w-3.5 ${pruefendMcp === srv.id ? 'animate-spin' : ''}`}
+                          aria-hidden="true"
                         />
-                      </div>
-                      <div className="mt-3 flex items-center justify-end gap-3 border-t border-outline-variant/15 pt-2">
-                        <button
-                          type="button"
-                          onClick={() => void handlePruefenMcp(srv)}
-                          disabled={pruefendMcp === srv.id}
-                          className="inline-flex items-center gap-1 text-xs text-on-surface-variant hover:text-primary transition-colors disabled:opacity-50"
-                        >
-                          <RefreshCw
-                            className={`h-3.5 w-3.5 ${pruefendMcp === srv.id ? 'animate-spin' : ''}`}
-                            aria-hidden="true"
+                        Prüfen
+                      </button>
+                    )
+                    return (
+                      <div
+                        key={srv.id}
+                        className="flex flex-col justify-between rounded-2xl border border-outline-variant/25 bg-surface-container-low/40 p-4"
+                      >
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2">
+                              <span className="font-semibold text-sm text-on-surface truncate">
+                                {srv.name}
+                              </span>
+                              <span className="rounded-full bg-primary/12 px-2 py-0.5 text-label-sm font-medium text-primary">
+                                {srv.is_global
+                                  ? 'Global'
+                                  : srv.team_id
+                                    ? 'Team'
+                                    : 'Persönlich'}
+                              </span>
+                            </div>
+                            {srv.description && (
+                              <p className="mt-1 text-xs text-on-surface-variant leading-relaxed">
+                                {srv.description}
+                              </p>
+                            )}
+                          </div>
+                          <Switch
+                            checked={srv.enabled}
+                            onCheckedChange={(val) => void handleToggleMcp(srv, val)}
+                            aria-label={`${srv.name} aktivieren`}
                           />
-                          Prüfen
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleDeleteMcp(srv)}
-                          className="inline-flex items-center gap-1 text-xs text-on-surface-variant hover:text-status-destructive transition-colors"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                          Trennen
-                        </button>
+                        </div>
+                        <div className="mt-3 flex items-center justify-end gap-3 border-t border-outline-variant/15 pt-2">
+                          {nurDesktopStdio ? (
+                            <Kurzinfo
+                              text="Lokale stdio-Programme können nur in der Desktop-App geprüft und ausgeführt werden."
+                              lage="oben"
+                              seite="anfang"
+                              aussen="mr-auto"
+                            >
+                              <span className="text-xs text-on-surface-variant">
+                                Nur in der Desktop-App nutzbar
+                              </span>
+                            </Kurzinfo>
+                          ) : srv.transport !== 'stdio' &&
+                            (srv.auth_mode === 'oauth' || !srv.auth_header_configured) ? (
+                            <button
+                              type="button"
+                              onClick={() => void handleStartMcpOAuth(srv.id)}
+                              className="mr-auto inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
+                            >
+                              <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                              {srv.oauth_connected ? 'OAuth erneuern' : 'Mit Konto anmelden'}
+                            </button>
+                          ) : null}
+                          {nurDesktopStdio ? (
+                            <Kurzinfo
+                              text="Lokale stdio-Programme lassen sich nur in der Desktop-App prüfen."
+                              lage="oben"
+                              seite="ende"
+                            >
+                              {pruefenButton}
+                            </Kurzinfo>
+                          ) : (
+                            pruefenButton
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteMcp(srv)}
+                            className="inline-flex items-center gap-1 text-xs text-on-surface-variant hover:text-status-destructive transition-colors"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                            Trennen
+                          </button>
+                        </div>
                       </div>
-                    </div>
-                  ))}
+                    )
+                  })}
                 </div>
               )}
             </div>
@@ -649,15 +865,16 @@ export function SingraToolsView({
                     E-Mail & Kalender sind bereits nativ integriert
                   </div>
                   <p className="text-xs text-on-surface-variant">
-                    Postfächer (IMAP/SMTP) und Kalender (CalDAV) bindest du direkt unter Profil → Verbindungen an – ganz ohne externen MCP-Server.
+                    Postfächer (IMAP/SMTP) und Kalender (CalDAV) bindest du direkt unter Profil → Verbindungen an, ganz ohne externen MCP-Server.
                   </p>
                 </div>
               </div>
               <Link
                 to="/profile?tab=connections"
-                className="shrink-0 text-xs font-semibold text-primary hover:underline self-end sm:self-center"
+                className="inline-flex items-center gap-1 shrink-0 text-xs font-semibold text-primary hover:underline self-end sm:self-center"
               >
-                Zu den Verbindungen →
+                <span>Zu den Verbindungen</span>
+                <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
               </Link>
             </div>
 
@@ -745,7 +962,14 @@ export function SingraToolsView({
                           {preset.description}
                         </p>
                       </div>
-                      <div className="mt-3 flex justify-end pt-2 border-t border-outline-variant/15">
+                      <div className="mt-3 flex items-center justify-between gap-2 pt-2 border-t border-outline-variant/15">
+                        {preset.transport === 'stdio' && !desktopApp ? (
+                          <span className="text-label-sm text-on-surface-variant">
+                            Desktop-App
+                          </span>
+                        ) : (
+                          <span />
+                        )}
                         <Button
                           type="button"
                           size="sm"
@@ -788,10 +1012,12 @@ export function SingraToolsView({
                     Zurück zur Übersicht
                   </Button>
                 </div>
-                <div className="rounded-2xl border border-outline-variant/25 overflow-hidden min-h-[460px]">
+                <div className="h-[540px] flex flex-col">
                   <WorkerAnsicht
                     key={selectedWorkerId}
                     conversationId={selectedWorkerId}
+                    compact
+                    onClose={() => setSelectedWorkerId(null)}
                   />
                 </div>
               </div>
@@ -802,34 +1028,76 @@ export function SingraToolsView({
                   Momentan laufen keine Aufträge im Hintergrund
                 </p>
                 <p className="mt-1 text-xs text-on-surface-variant max-w-md mx-auto">
-                  Wenn Singra größere Aufgaben für dich im Hintergrund abarbeitet, kannst du den Fortschritt hier live verfolgen.
+                  Wenn Singra größere Aufgaben für dich im Hintergrund abarbeitet, kannst du den Fortschritt direkt im jeweiligen Chat oder hier sortiert nach Projekt, Chat und Aufgabe verfolgen.
                 </p>
               </div>
             ) : (
-              <div className="space-y-2">
-                {workers.map((w) => (
-                  <div
-                    key={w.conversation_id}
-                    className="flex items-center justify-between rounded-2xl border border-outline-variant/25 bg-surface-container-low/40 px-4 py-3"
-                  >
-                    <div>
-                      <div className="text-sm font-medium text-on-surface">
-                        {w.title}
+              <div className="space-y-5">
+                {gruppierteWorker.map((gruppe) => {
+                  const GruppeIcon =
+                    gruppe.kategorie === 'projekt'
+                      ? Layers
+                      : gruppe.kategorie === 'chat'
+                        ? MessageSquare
+                        : gruppe.kategorie === 'aufgabe'
+                          ? CalendarClock
+                          : Cpu
+                  return (
+                    <section key={gruppe.key} className="space-y-2">
+                      <div className="flex items-center justify-between px-1">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <GruppeIcon className="h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
+                          <span className="text-xs font-semibold uppercase tracking-wider text-on-surface-variant shrink-0">
+                            {gruppe.kategorieLabel}:
+                          </span>
+                          <h3 className="truncate text-sm font-semibold text-on-surface">
+                            {gruppe.titel}
+                          </h3>
+                        </div>
+                        <span className="shrink-0 rounded-full bg-surface-container-high px-2 py-0.5 text-xs font-medium text-on-surface-variant">
+                          {gruppe.workers.length}
+                        </span>
                       </div>
-                      <div className="text-xs text-on-surface-variant">
-                        Gestartet um {new Date(w.created_at).toLocaleTimeString()}
+
+                      <div className="space-y-2">
+                        {gruppe.workers.map((w) => {
+                          const meta = WORKER_STATUS_META[w.status] ?? WORKER_STATUS_META.running
+                          return (
+                            <div
+                              key={w.conversation_id}
+                              className="flex items-center justify-between gap-3 rounded-2xl border border-outline-variant/25 bg-surface-container-low/45 px-4 py-3 transition-colors hover:border-outline-variant/45"
+                            >
+                              <div className="min-w-0 flex-1">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="truncate text-sm font-medium text-on-surface">
+                                    {w.title}
+                                  </span>
+                                  <span
+                                    className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-xs font-medium ${meta.badgeClass}`}
+                                  >
+                                    <span className={`h-1.5 w-1.5 rounded-full ${meta.dotClass}`} aria-hidden="true" />
+                                    {meta.label}
+                                  </span>
+                                </div>
+                                <div className="mt-0.5 text-xs text-on-surface-variant">
+                                  Gestartet um {new Date(w.created_at).toLocaleTimeString()}
+                                </div>
+                              </div>
+                              <Button
+                                type="button"
+                                size="sm"
+                                className="shrink-0 rounded-full"
+                                onClick={() => setSelectedWorkerId(w.conversation_id)}
+                              >
+                                Ansehen
+                              </Button>
+                            </div>
+                          )
+                        })}
                       </div>
-                    </div>
-                    <Button
-                      type="button"
-                      size="sm"
-                      className="rounded-full"
-                      onClick={() => setSelectedWorkerId(w.conversation_id)}
-                    >
-                      Ansehen
-                    </Button>
-                  </div>
-                ))}
+                    </section>
+                  )
+                })}
               </div>
             )}
           </div>
@@ -862,6 +1130,13 @@ export function SingraToolsView({
             </DialogDescription>
           </DialogHeader>
           <form onSubmit={handleCreateMcp} className="space-y-4 px-6 pb-6 pt-5">
+            {isPresetModal && mcpDraft.transport === 'stdio' && !desktopApp && (
+              <div className="rounded-xl border border-status-warning/35 bg-status-warning/10 p-3 text-xs text-on-surface">
+                Dieses Preset startet ein lokales Programm und läuft nur in der Desktop-App
+                (Windows, macOS, Linux). Im Browser oder auf dem Handy funktionieren nur
+                Remote-MCP-Server über HTTP oder SSE.
+              </div>
+            )}
             {!isPresetModal && (
               <div>
                 <label className="block text-xs font-medium text-on-surface-variant mb-1">
@@ -915,6 +1190,10 @@ export function SingraToolsView({
                 {selectedPreset?.authType === 'none' ? (
                   <div className="flex h-10 items-center rounded-xl border border-outline-variant/30 bg-surface-container-high/40 px-3 text-xs text-on-surface-variant">
                     Kein Zugangsschlüssel nötig (Lokales Werkzeug)
+                  </div>
+                ) : selectedPreset?.authType === 'oauth' ? (
+                  <div className="flex h-10 items-center rounded-xl border border-primary/30 bg-primary/8 px-3 text-xs text-primary">
+                    Weiterleitung zur OAuth-Anmeldung beim Speichern
                   </div>
                 ) : (
                   <Input

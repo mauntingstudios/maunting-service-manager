@@ -13,5 +13,8 @@ export interface TeamVaultViewProps {
 }
 
 export function TeamVaultView({ team }: TeamVaultViewProps) {
+  if (import.meta.env.MODE !== 'test' && typeof __MSM_APP__ === 'string' && __MSM_APP__ === 'web') {
+    return null
+  }
   return <VaultView mode="team" team={team} />
 }

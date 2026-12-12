@@ -130,13 +130,21 @@ def test_sozialrouter_behaelt_allen_vertraegen() -> None:
     assert social_router.prefix == "/api/social"
 
     vertraege: list[tuple[str, str]] = []
-    for route in social_router.routes:
-        if hasattr(route, "methods"):
-            vertraege.extend((methode, route.path) for methode in route.methods)
+    for r in social_router.routes:
+        if hasattr(r, "effective_route_contexts"):
+            for ctx in r.effective_route_contexts():
+                orig = ctx.original_route
+                p = ctx.path or getattr(getattr(ctx, "starlette_route", None), "path", "") or getattr(orig, "path", "")
+                if hasattr(orig, "methods"):
+                    vertraege.extend((m, p) for m in orig.methods)
+                else:
+                    vertraege.append(("WEBSOCKET", p))
+        elif hasattr(r, "methods"):
+            vertraege.extend((m, r.path) for m in r.methods)
         else:
-            vertraege.append(("WEBSOCKET", route.path))
+            vertraege.append(("WEBSOCKET", r.path))
 
-    assert len(vertraege) == 84, f"Erwartet 84 Social-Routen, gefunden {len(vertraege)}"
+    assert len(vertraege) == 85, f"Erwartet 85 Social-Routen, gefunden {len(vertraege)}"
     doppelt = sorted({v for v in vertraege if vertraege.count(v) > 1})
     assert not doppelt, f"Doppelte Route-Verträge: {doppelt}"
 

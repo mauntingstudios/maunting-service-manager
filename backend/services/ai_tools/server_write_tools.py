@@ -288,6 +288,41 @@ _PROPOSE_MOD_INSTALL = _server_function(
             ["workshop_id", "action", *_RATIONALE_REQUIRED],
         )
 
+_PROPOSE_MOD_BATCH_INSTALL = _server_function(
+            "propose_mod_batch_install",
+            "Installiert mehrere Mods auf einmal oder eine komplette Steam-Kollektion "
+            "(Sammlung, Paket, Link oder eigene Zusammenstellung). Entweder `collection_id` "
+            "oder `items` angeben; bereits installierte Mods werden standardmaessig uebersprungen.",
+            {
+                "collection_id": {
+                    "type": "string",
+                    "maxLength": 256,
+                    "description": "Steam-Kollektions-ID oder Workshop-URL (loest alle enthaltenen Mods automatisch auf).",
+                },
+                "items": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 500,
+                    "description": "Liste einzelner Mods fuer eine Zusammenstellung (Steam oder CurseForge).",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "workshop_id": {"type": "string", "maxLength": 20},
+                            "name": {"type": "string", "maxLength": 256},
+                        },
+                        "required": ["workshop_id"],
+                        "additionalProperties": False,
+                    },
+                },
+                "skip_existing": {
+                    "type": "boolean",
+                    "description": "Bereits installierte Mods ueberspringen (Standard true).",
+                },
+                **_RATIONALE_SCHEMA,
+            },
+            list(_RATIONALE_REQUIRED),
+        )
+
 _PROPOSE_MOD_TOGGLE = _server_function(
             "propose_mod_toggle",
             "Schaltet eine installierte Mod an oder aus (Mod-Liste des Panels, "
@@ -298,6 +333,30 @@ _PROPOSE_MOD_TOGGLE = _server_function(
                 **_RATIONALE_SCHEMA,
             },
             ["workshop_id", "enabled", *_RATIONALE_REQUIRED],
+        )
+
+_PROPOSE_MOD_DELETE = _server_function(
+            "propose_mod_delete",
+            "Entfernt eine oder mehrere installierte Mods aus der Panel-Modliste "
+            "(inkl. Mod-Dateien und Modlisten-Sync, z. B. INI). "
+            "Entweder `workshop_id` oder `workshop_ids` aus read_server_mods angeben. "
+            "Wirkt ab dem naechsten Neustart.",
+            {
+                "workshop_id": {
+                    "type": "string",
+                    "maxLength": 20,
+                    "description": "Einzelne Workshop-/CurseForge-ID aus read_server_mods.",
+                },
+                "workshop_ids": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 500,
+                    "items": {"type": "string", "maxLength": 20},
+                    "description": "Mehrere Workshop-/CurseForge-IDs aus read_server_mods.",
+                },
+                **_RATIONALE_SCHEMA,
+            },
+            list(_RATIONALE_REQUIRED),
         )
 
 _PROPOSE_MODPACK_INSTALL = _function(
@@ -421,7 +480,9 @@ SERVER_WRITE_DEFINITIONEN = [
     _PROPOSE_CONFIG_SET,
     _PROPOSE_BIND_IP_UPDATE,
     _PROPOSE_MOD_INSTALL,
+    _PROPOSE_MOD_BATCH_INSTALL,
     _PROPOSE_MOD_TOGGLE,
+    _PROPOSE_MOD_DELETE,
     _PROPOSE_SERVER_REPAIR,
     _PROPOSE_GUARDIAN_TUNING,
     _PROPOSE_RESTART_SCHEDULE_SET,
@@ -430,7 +491,7 @@ SERVER_WRITE_DEFINITIONEN = [
     _PROPOSE_DATABASE_CHANGE,
 ]
 
-DEFINITIONEN = [_PROPOSE_BACKUP, _PROPOSE_BACKUP_RESTORE, _PROPOSE_BACKUP_SCHEDULE_SET, _PROPOSE_BIND_IP_UPDATE, _PROPOSE_CONFIG_PATCH, _PROPOSE_CONFIG_SET, _PROPOSE_CONFIG_UPDATE, _PROPOSE_DATABASE_CHANGE, _PROPOSE_FILE_DELETE, _PROPOSE_GUARDIAN_TUNING, _PROPOSE_MOD_INSTALL, _PROPOSE_MOD_TOGGLE, _PROPOSE_MODPACK_INSTALL, _PROPOSE_RESTART_SCHEDULE_SET, _PROPOSE_SERVER_BLUEPRINT_SWITCH, _PROPOSE_SERVER_DELETE, _PROPOSE_SERVER_LIFECYCLE, _PROPOSE_SERVER_REPAIR]
+DEFINITIONEN = [_PROPOSE_BACKUP, _PROPOSE_BACKUP_RESTORE, _PROPOSE_BACKUP_SCHEDULE_SET, _PROPOSE_BIND_IP_UPDATE, _PROPOSE_CONFIG_PATCH, _PROPOSE_CONFIG_SET, _PROPOSE_CONFIG_UPDATE, _PROPOSE_DATABASE_CHANGE, _PROPOSE_FILE_DELETE, _PROPOSE_GUARDIAN_TUNING, _PROPOSE_MOD_BATCH_INSTALL, _PROPOSE_MOD_DELETE, _PROPOSE_MOD_INSTALL, _PROPOSE_MOD_TOGGLE, _PROPOSE_MODPACK_INSTALL, _PROPOSE_RESTART_SCHEDULE_SET, _PROPOSE_SERVER_BLUEPRINT_SWITCH, _PROPOSE_SERVER_DELETE, _PROPOSE_SERVER_LIFECYCLE, _PROPOSE_SERVER_REPAIR]
 
 werkzeug(
     _PROPOSE_BACKUP,
@@ -471,7 +532,7 @@ werkzeug(
 werkzeug(
     _PROPOSE_CONFIG_PATCH,
     art="server_write",
-    recht="server.files.write",
+    recht="server.files.write", gruppe="files",
     hinweis="Ersetzt eine Stelle in einer Serverdatei.",
     vorschlag=vorschlag_server("propose_config_patch"),
     ausfuehren=ausfuehrung_aus_tabelle("propose_config_patch"),
@@ -480,7 +541,7 @@ werkzeug(
 werkzeug(
     _PROPOSE_CONFIG_SET,
     art="server_write",
-    recht="server.files.write",
+    recht="server.files.write", gruppe="files",
     hinweis="Setzt einen Wert in einer Serverdatei.",
     vorschlag=vorschlag_server("propose_config_set"),
     ausfuehren=ausfuehrung_aus_tabelle("propose_config_set"),
@@ -489,7 +550,7 @@ werkzeug(
 werkzeug(
     _PROPOSE_CONFIG_UPDATE,
     art="server_write",
-    recht="server.files.write",
+    recht="server.files.write", gruppe="files",
     hinweis="Aendert eine Konfigurationsdatei.",
     vorschlag=vorschlag_server("propose_config_update"),
     ausfuehren=ausfuehrung_aus_tabelle("propose_config_update"),
@@ -507,7 +568,7 @@ werkzeug(
 werkzeug(
     _PROPOSE_FILE_DELETE,
     art="server_write",
-    recht="server.files.delete", immer_bestaetigen=True,
+    recht="server.files.delete", gruppe="files", immer_bestaetigen=True,
     hinweis="Loescht eine Serverdatei nach Bestaetigung.",
     vorschlag=vorschlag_server("propose_file_delete"),
     ausfuehren=ausfuehrung_aus_tabelle("propose_file_delete"),
@@ -525,19 +586,37 @@ werkzeug(
 werkzeug(
     _PROPOSE_MOD_INSTALL,
     art="server_write",
-    recht="server.mods.write",
+    recht="server.mods.write", gruppe="mods",
     hinweis="Installiert eine Mod auf dem Server.",
     vorschlag=vorschlag_server("propose_mod_install"),
     ausfuehren=ausfuehrung_aus_tabelle("propose_mod_install"),
 )
 
 werkzeug(
+    _PROPOSE_MOD_BATCH_INSTALL,
+    art="server_write",
+    recht="server.mods.write", gruppe="mods",
+    hinweis="Installiert mehrere Mods oder eine komplette Steam-Kollektion (Sammlung, Paket) auf dem Server.",
+    vorschlag=vorschlag_server("propose_mod_batch_install"),
+    ausfuehren=ausfuehrung_aus_tabelle("propose_mod_batch_install"),
+)
+
+werkzeug(
     _PROPOSE_MOD_TOGGLE,
     art="server_write",
-    recht="server.mods.toggle",
+    recht="server.mods.toggle", gruppe="mods",
     hinweis="Schaltet eine installierte Mod an oder aus.",
     vorschlag=vorschlag_server("propose_mod_toggle"),
     ausfuehren=ausfuehrung_aus_tabelle("propose_mod_toggle"),
+)
+
+werkzeug(
+    _PROPOSE_MOD_DELETE,
+    art="server_write",
+    recht="server.mods.write", gruppe="mods",
+    hinweis="Entfernt eine oder mehrere installierte Mods aus der Panel-Modliste.",
+    vorschlag=vorschlag_server("propose_mod_delete"),
+    ausfuehren=ausfuehrung_aus_tabelle("propose_mod_delete"),
 )
 
 werkzeug(

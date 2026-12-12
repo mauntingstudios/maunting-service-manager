@@ -86,7 +86,7 @@ def test_das_gehirn_prompt_aufbau() -> None:
     assert ai_prompt.UNTRUSTED in prompt
     assert ai_prompt.WERKZEUGE in prompt
     assert ai_prompt.SKILLS in prompt
-    assert ai_prompt.RUECKFRAGEN not in prompt
+    assert ai_prompt.RUECKFRAGEN in prompt
     assert ai_prompt.GUARDIAN not in prompt
     assert ai_prompt.AUFGABEN in prompt
 
@@ -260,9 +260,24 @@ class TestKatalogschnitt:
         namen = _katalog("gehirn")
         assert namen == {
             "search_memory",
+            "ask_user",
             "worker_start", "worker_cancel", "worker_antwort",
             "list_my_servers", "read_server_status",
         }
+
+    def test_hotset_enthaelt_ask_user_und_read_web_page_nur_fuer_chat_rollen(self) -> None:
+        from services.tool_selection_port import HOTSET
+
+        assert {"ask_user", "read_web_page"} <= HOTSET
+        assert "ask_user" in _katalog("gehirn")
+        assert "ask_user" in _katalog("voll")
+        assert "ask_user" not in _katalog("worker")
+        guardian = GuardianKontext(
+            server_id=1,
+            incident_id=1,
+            incident_created_at=datetime.now(timezone.utc),
+        )
+        assert "ask_user" not in _katalog("voll", guardian=guardian)
 
     def test_der_worker_verliert_gedaechtnis_steuerung_und_ask_user(self) -> None:
         namen = _katalog("worker")

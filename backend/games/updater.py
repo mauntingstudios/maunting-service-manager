@@ -159,6 +159,118 @@ def _fetch_curseforge_mods_updated(mod_ids: list[str]) -> dict[str, datetime]:
     return results
 
 
+def _fetch_modrinth_mods_updated(mod_ids: list[str]) -> dict[str, datetime]:
+    """Ruft aktualisierte Timestamps fuer Modrinth-Projekte per Batch-Abfrage ab."""
+    from services.modrinth_api_key_service import resolve_key
+    from services.modrinth_service import MODRINTH_API_BASE, MODRINTH_USER_AGENT, strip_modrinth_prefix
+
+    wanted_by_lower = {strip_modrinth_prefix(mid).lower(): mid for mid in mod_ids if mid}
+    raw_ids = list(dict.fromkeys(strip_modrinth_prefix(mid) for mid in mod_ids if mid))
+    if not raw_ids:
+        return {}
+    headers = {"User-Agent": MODRINTH_USER_AGENT, "Accept": "application/json"}
+    token = resolve_key()
+    if token:
+        headers["Authorization"] = token
+    results: dict[str, datetime] = {}
+    try:
+        with httpx.Client(timeout=15.0, headers=headers, follow_redirects=False) as client:
+            resp = client.get(
+                f"{MODRINTH_API_BASE}/projects",
+                params={"ids": json.dumps(raw_ids, separators=(",", ":"))},
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            if isinstance(data, list):
+                for item in data:
+                    if not isinstance(item, dict):
+                        continue
+                    pid = str(item.get("id") or "")
+                    slug = str(item.get("slug") or "")
+                    dt_str = item.get("updated")
+                    if isinstance(dt_str, str) and (pid or slug):
+                        try:
+                            dt = datetime.fromisoformat(dt_str.replace("Z", "+00:00"))
+                            if dt.tzinfo is None:
+                                dt = dt.replace(tzinfo=timezone.utc)
+                            for key in (pid.lower(), slug.lower()):
+                                if key and key in wanted_by_lower:
+                                    results[wanted_by_lower[key]] = dt
+                        except ValueError:
+                            pass
+    except Exception as exc:
+        logger.warning("Modrinth-Details fuer Mods konnten nicht abgerufen werden: %s", type(exc).__name__)
+    return results
+
+
+def _fetch_thunderstore_mods_updated(community: str, mod_ids: list[str]) -> dict[str, datetime]:
+    """Ruft aktualisierte Timestamps fuer Thunderstore-Pakete einer Community ab."""
+    from urllib.parse import urljoin
+
+    from services.thunderstore_service import (
+        MAX_THUNDERSTORE_INDEX_BYTES,
+        THUNDERSTORE_USER_AGENT,
+        _COMMUNITY_RE,
+        is_allowed_thunderstore_download_url,
+        strip_thunderstore_prefix,
+    )
+
+    slug = str(community or "").strip().lower()
+    if not slug or not _COMMUNITY_RE.fullmatch(slug) or not mod_ids:
+        return {}
+    wanted = {strip_thunderstore_prefix(mid).lower(): mid for mid in mod_ids if mid}
+    if not wanted:
+        return {}
+    results: dict[str, datetime] = {}
+    try:
+        current_url = f"https://thunderstore.io/c/{slug}/api/v1/package/"
+        raw_bytes = bytearray()
+        with httpx.Client(
+            timeout=20.0,
+            headers={"User-Agent": THUNDERSTORE_USER_AGENT, "Accept": "application/json"},
+            follow_redirects=False,
+        ) as client:
+            for _hop in range(6):
+                with client.stream("GET", current_url) as resp:
+                    if resp.status_code in (301, 302, 303, 307, 308):
+                        location = resp.headers.get("location")
+                        if not location:
+                            return {}
+                        next_url = urljoin(current_url, location)
+                        if not is_allowed_thunderstore_download_url(next_url):
+                            raise ValueError("Redirect-Ziel liegt ausserhalb von thunderstore.io")
+                        current_url = next_url
+                        continue
+                    resp.raise_for_status()
+                    for chunk in resp.iter_bytes(chunk_size=65536):
+                        raw_bytes.extend(chunk)
+                        if len(raw_bytes) > MAX_THUNDERSTORE_INDEX_BYTES:
+                            raise ValueError("Thunderstore-Index ueberschreitet das Groessenlimit")
+                    break
+            else:
+                return {}
+        data = json.loads(bytes(raw_bytes).decode("utf-8"))
+        if isinstance(data, list):
+            for item in data:
+                if not isinstance(item, dict):
+                    continue
+                full_name = str(item.get("full_name") or "").strip().lower()
+                if full_name not in wanted:
+                    continue
+                dt_str = item.get("date_updated")
+                if isinstance(dt_str, str):
+                    try:
+                        dt = datetime.fromisoformat(dt_str.replace("Z", "+00:00"))
+                        if dt.tzinfo is None:
+                            dt = dt.replace(tzinfo=timezone.utc)
+                        results[wanted[full_name]] = dt
+                    except ValueError:
+                        pass
+    except Exception as exc:
+        logger.warning("Thunderstore-Details fuer %s konnten nicht abgerufen werden: %s", slug, type(exc).__name__)
+    return results
+
+
 def _fetch_steam_mod_updated(app_id: str, workshop_id: str) -> datetime | None:
     """
     Ruft time_updated (als UTC-Datetime) für eine Workshop-Mod über die
@@ -273,8 +385,16 @@ def _parse_appmanifest_build_id(manifest_path: Path) -> str | None:
     return _parse_appmanifest_content(text)
 
 
-def _steam_effective_branch(steam: Any | None) -> str:
-    """Blueprint ``source.steam.branch`` oder ``public``."""
+_STEAM_BRANCH_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$")
+
+
+def _steam_effective_branch(steam: Any | None, server: Any | None = None) -> str:
+    """Server-Override ``server.steam_branch`` oder Blueprint ``source.steam.branch`` bzw. ``public``."""
+    srv_branch = getattr(server, "steam_branch", None) if server is not None else None
+    if isinstance(srv_branch, str):
+        cleaned = srv_branch.strip()
+        if cleaned and _STEAM_BRANCH_RE.fullmatch(cleaned):
+            return cleaned
     if steam is None:
         return "public"
     raw = getattr(steam, "branch", None)
@@ -360,16 +480,23 @@ def check_workshop_mod_updates(
     Keine neuen Klassen, keine Pipelines.
     """
     bp_mods = blueprint.effective_mods()
-    if not (bp_mods.supportsSteamWorkshop or bp_mods.supportsCurseForge):
-        logger.debug("Mod-Update-Check übersprungen: kein Steam-Workshop- oder CurseForge-Support im Blueprint.")
+    if not (
+        bp_mods.supportsSteamWorkshop
+        or bp_mods.supportsCurseForge
+        or bp_mods.supportsModrinth
+        or bp_mods.supportsThunderstore
+    ):
+        logger.debug("Mod-Update-Check übersprungen: kein Mod-Provider-Support im Blueprint.")
         return []
 
+    from services.node_capacity import agent_server_key, should_delegate_node_fs_to_agent
     from services.node_service import client_for_server, resolve_server_node
     from services.node_client import NodeClientError
 
     node = resolve_server_node(server)
+    server_key = agent_server_key(server.id, getattr(server, "install_dir", None))
     client = None
-    if node is not None and not getattr(node, "is_local", False):
+    if should_delegate_node_fs_to_agent(node):
         try:
             client = client_for_server(server)
         except NodeClientError as exc:
@@ -392,10 +519,44 @@ def check_workshop_mod_updates(
 
     # Batch-Abfrage aller aktiven Mod-Timestamps vor der Schleife, um N+1 HTTP-Requests zu vermeiden
     mod_ids = [str(m.workshop_id) for m in active_mods if m.workshop_id]
-    if is_curseforge:
-        remote_updates = _fetch_curseforge_mods_updated(mod_ids) if (has_api_key and mod_ids) else {}
-    else:
-        remote_updates = _fetch_steam_mods_updated(workshop_app_id, mod_ids) if (has_api_key and mod_ids) else {}
+    modrinth_ids = [mid for mid in mod_ids if mid.lower().startswith("modrinth:")]
+    thunderstore_ids = [mid for mid in mod_ids if mid.lower().startswith("thunderstore:")]
+    default_ids = [mid for mid in mod_ids if not mid.lower().startswith(("modrinth:", "thunderstore:"))]
+
+    remote_updates: dict[str, datetime] = {}
+    if default_ids:
+        if is_curseforge:
+            remote_updates.update(_fetch_curseforge_mods_updated(default_ids) if has_api_key else {})
+        elif bp_mods.supportsSteamWorkshop:
+            remote_updates.update(_fetch_steam_mods_updated(workshop_app_id, default_ids) if has_api_key else {})
+    if modrinth_ids and bp_mods.supportsModrinth:
+        remote_updates.update(_fetch_modrinth_mods_updated(modrinth_ids))
+    if thunderstore_ids and bp_mods.supportsThunderstore and bp_mods.thunderstoreCommunity:
+        remote_updates.update(_fetch_thunderstore_mods_updated(bp_mods.thunderstoreCommunity, thunderstore_ids))
+
+    # Remote-Workshop-Verzeichnisse einmalig als Batch listen statt N Einzelabfragen an den Node-Agenten
+    remote_workshop_dirs: set[str] | None = None
+    batch_remote_checked = False
+    if client is not None and not is_curseforge and bp_mods.supportsSteamWorkshop and len(default_ids) > 1:
+        batch_remote_checked = True
+        try:
+            parent_entries = client.files_list(
+                server_key, f"steamapps/workshop/content/{workshop_app_id}"
+            )
+            remote_workshop_dirs = {
+                str(entry.get("name"))
+                for entry in parent_entries
+                if isinstance(entry, dict) and entry.get("name")
+            }
+        except NodeClientError as exc:
+            if exc.status_code == 404:
+                remote_workshop_dirs = set()
+            else:
+                remote_workshop_dirs = None
+                batch_remote_checked = False
+        except Exception:
+            remote_workshop_dirs = None
+            batch_remote_checked = False
 
     results: list[dict[str, Any]] = []
 
@@ -404,10 +565,73 @@ def check_workshop_mod_updates(
         if not workshop_id:
             continue
 
-        if is_curseforge:
+        is_modrinth_item = workshop_id.lower().startswith("modrinth:")
+        is_thunderstore_item = workshop_id.lower().startswith("thunderstore:")
+        item_has_api_key = True if (is_modrinth_item or is_thunderstore_item) else has_api_key
+
+        if is_modrinth_item:
+            from games.modrinth_installer import MODRINTH_META_DIR, read_modrinth_metadata
+            from services.modrinth_service import strip_modrinth_prefix
+
+            if client is not None:
+                try:
+                    entries = client.files_list(server_key, MODRINTH_META_DIR)
+                    expected = f"{strip_modrinth_prefix(workshop_id).lower()}.json"
+                    is_installed = any(str(e.get("name", "")).lower() == expected for e in entries)
+                except Exception:
+                    is_installed = False
+            else:
+                base_dir = Path(server.install_dir).resolve()
+                meta = read_modrinth_metadata(base_dir, workshop_id)
+                if meta and meta.get("files"):
+                    is_installed = any(
+                        (base_dir / str(f)).exists() or (base_dir / f"{f}.disabled").exists()
+                        for f in meta["files"]
+                    )
+                else:
+                    is_installed = False
+        elif is_thunderstore_item:
+            from games.thunderstore_installer import THUNDERSTORE_META_DIR, read_thunderstore_metadata
+            from services.thunderstore_service import strip_thunderstore_prefix
+
+            if client is not None:
+                try:
+                    entries = client.files_list(server_key, THUNDERSTORE_META_DIR)
+                    expected = f"{strip_thunderstore_prefix(workshop_id).lower()}.json"
+                    is_installed = any(str(e.get("name", "")).lower() == expected for e in entries)
+                except Exception:
+                    is_installed = False
+            else:
+                base_dir = Path(server.install_dir).resolve()
+                meta = read_thunderstore_metadata(base_dir, workshop_id)
+                if meta and meta.get("files"):
+                    is_installed = any(
+                        (base_dir / str(f)).exists() or (base_dir / f"{f}.disabled").exists()
+                        for f in meta["files"]
+                    )
+                else:
+                    is_installed = False
+        elif is_curseforge:
             if bp_mods.curseforgeInstallPath:
-                cf_target_dir = Path(server.install_dir) / bp_mods.curseforgeInstallPath
-                is_installed = cf_target_dir.exists() and any(cf_target_dir.glob(f"*{workshop_id}*"))
+                from services.node_capacity import agent_server_key, should_delegate_node_fs_to_agent
+                from services.node_client import NodeClient
+
+                node = getattr(server, "node", None)
+                if should_delegate_node_fs_to_agent(node):
+                    try:
+                        entries = NodeClient.from_node(node).files_list(
+                            agent_server_key(server.id, getattr(server, "install_dir", None)),
+                            bp_mods.curseforgeInstallPath,
+                        )
+                        is_installed = any(str(workshop_id) in str(entry.get("name", "")) for entry in entries)
+                    except Exception:
+                        is_installed = False
+                else:
+                    try:
+                        cf_target_dir = Path(server.install_dir) / bp_mods.curseforgeInstallPath
+                        is_installed = cf_target_dir.exists() and any(cf_target_dir.glob(f"*{workshop_id}*"))
+                    except OSError:
+                        is_installed = False
             else:
                 # Startup argument injected (e.g. ASA)
                 is_installed = True
@@ -423,17 +647,20 @@ def check_workshop_mod_updates(
             )
             is_installed = False
             if client is not None:
-                try:
-                    remote_path = f"steamapps/workshop/content/{workshop_app_id}/{workshop_id}"
-                    files = client.files_list(server.id, remote_path)
-                    is_installed = len(files) > 0
-                except NodeClientError as exc:
-                    if exc.status_code == 404:
-                        is_installed = False
-                    else:
+                if batch_remote_checked and remote_workshop_dirs is not None:
+                    is_installed = workshop_id in remote_workshop_dirs
+                else:
+                    try:
+                        remote_path = f"steamapps/workshop/content/{workshop_app_id}/{workshop_id}"
+                        files = client.files_list(server_key, remote_path)
+                        is_installed = len(files) > 0
+                    except NodeClientError as exc:
+                        if exc.status_code == 404:
+                            is_installed = False
+                        else:
+                            is_installed = True
+                    except Exception:
                         is_installed = True
-                except Exception:
-                    is_installed = True
             else:
                 if local_path.exists():
                     try:
@@ -488,10 +715,10 @@ def check_workshop_mod_updates(
                     remote_updated.isoformat() if remote_updated else "unbekannt",
                     db_updated.isoformat() if db_updated else "None",
                 )
-            elif remote_updated is None and has_api_key:
+            elif remote_updated is None and item_has_api_key:
                 update_status = "unknown"
                 update_reason = "steam_metadata_unavailable"
-            elif remote_updated is None and not has_api_key:
+            elif remote_updated is None and not item_has_api_key:
                 update_status = "unknown"
                 update_reason = "steam_api_key_missing"
 
@@ -576,6 +803,52 @@ def check_workshop_mod_updates(
 
 # ── Server-Datei-Update-Check (passiv, nur Restart-Zeit) ─────────────────────
 
+
+def _agent_local_repo_sha(client: Any, server_key: str | int) -> str | None:
+    """Liest den lokalen Git-HEAD-Commit über den Node-Agenten aus ``.git``."""
+    from services.node_client import NodeClientError
+
+    try:
+        head = (client.files_read(server_key, ".git/HEAD") or "").strip()
+    except NodeClientError as exc:
+        if exc.status_code == 404:
+            return None
+        logger.debug("Agent .git/HEAD-Abruf fehlgeschlagen (%s): %s", server_key, exc.message)
+        return None
+    except Exception:
+        return None
+
+    if not head:
+        return None
+    if head.startswith("ref:"):
+        ref_path = head.split(":", 1)[1].strip().lstrip("/")
+        if not ref_path or ".." in Path(ref_path).parts:
+            return None
+        try:
+            ref_val = (client.files_read(server_key, f".git/{ref_path}") or "").strip()
+            if ref_val:
+                return ref_val
+        except NodeClientError as exc:
+            if exc.status_code != 404:
+                return None
+        except Exception:
+            return None
+        # Fallback: gepackte Refs in .git/packed-refs durchsuchen
+        try:
+            packed = client.files_read(server_key, ".git/packed-refs") or ""
+        except Exception:
+            return None
+        for line in packed.splitlines():
+            s = line.strip()
+            if not s or s.startswith(("#", "^")):
+                continue
+            parts = s.split()
+            if len(parts) >= 2 and parts[1] == ref_path:
+                return parts[0]
+        return None
+    return head
+
+
 def check_server_file_update(server: Any, blueprint: Blueprint) -> dict[str, Any]:
     """
     Passive Erkennung, ob Server-Binaries (Game-Dateien) aktualisiert werden
@@ -616,12 +889,14 @@ def check_server_file_update(server: Any, blueprint: Blueprint) -> dict[str, Any
         "details": "",
     }
 
+    from services.node_capacity import agent_server_key, should_delegate_node_fs_to_agent
     from services.node_service import client_for_server, resolve_server_node
     from services.node_client import NodeClientError
 
     node = resolve_server_node(server)
+    server_key = agent_server_key(server.id, getattr(server, "install_dir", None))
     client = None
-    if node is not None and not getattr(node, "is_local", False):
+    if should_delegate_node_fs_to_agent(node):
         try:
             client = client_for_server(server)
         except NodeClientError as exc:
@@ -634,7 +909,7 @@ def check_server_file_update(server: Any, blueprint: Blueprint) -> dict[str, Any
 
     if client is not None:
         try:
-            files = client.files_list(server.id, "")
+            files = client.files_list(server_key, "")
             files_cache = files
             has_any_files = any(f.get("is_dir") or f.get("size", 0) > 0 for f in files)
         except NodeClientError as exc:
@@ -684,13 +959,13 @@ def check_server_file_update(server: Any, blueprint: Blueprint) -> dict[str, Any
     if src_type == "steam":
         steam_cfg = bp_source.steam
         steam_app_id = str(steam_cfg.appId or "") if steam_cfg else ""
-        depot_branch = _steam_effective_branch(steam_cfg)
+        depot_branch = _steam_effective_branch(steam_cfg, server=server)
         
         local_build = None
         if client is not None:
             try:
                 manifest_rel = f"steamapps/appmanifest_{steam_app_id}.acf"
-                content = client.files_read(server.id, manifest_rel)
+                content = client.files_read(server_key, manifest_rel)
                 local_build = _parse_appmanifest_content(content)
             except NodeClientError as exc:
                 if exc.status_code != 404:
@@ -771,7 +1046,7 @@ def check_server_file_update(server: Any, blueprint: Blueprint) -> dict[str, Any
         max_mtime = 0.0
         if client is not None:
             try:
-                files = files_cache if files_cache is not None else client.files_list(server.id, "")
+                files = files_cache if files_cache is not None else client.files_list(server_key, "")
                 for f in files:
                     name = f.get("name", "")
                     if name not in ("steamapps", "workshop"):
@@ -828,7 +1103,10 @@ def check_server_file_update(server: Any, blueprint: Blueprint) -> dict[str, Any
         branch = (gh.branch or "main").strip() or "main"
         token = _resolve_github_token_for_server(server_id) if server_id else None
         remote_sha = remote_branch_sha(repo, branch, token=token)
-        local_sha = local_repo_sha(install_dir)
+        if client is not None:
+            local_sha = _agent_local_repo_sha(client, server_key)
+        else:
+            local_sha = local_repo_sha(install_dir)
 
         result["remote_commit"] = remote_sha
         result["local_commit"] = local_sha
@@ -1123,20 +1401,23 @@ def _protect_manual_configs_and_run(
             return {"ok": False, "error": str(exc)}
 
     node = getattr(server, "node", None)
-    if node is not None and not getattr(node, "is_local", False):
+    from services.node_capacity import agent_server_key, should_delegate_node_fs_to_agent
+
+    if should_delegate_node_fs_to_agent(node):
         from services.node_client import NodeClient
 
+        server_key = agent_server_key(server_id, getattr(server, "install_dir", None))
         client = NodeClient.from_node(node)
         try:
-            client.files_cache_configs(server_id, get_protected_config_patterns())
+            client.files_cache_configs(server_key, get_protected_config_patterns())
             op_result = operation()
         except Exception as exc:
             op_result = {"ok": False, "error": str(exc)}
         finally:
             try:
-                client.files_restore_configs(server_id)
+                client.files_restore_configs(server_key)
             finally:
-                client.files_clear_config_cache(server_id)
+                client.files_clear_config_cache(server_key)
         return op_result
 
     # 1. Cache VOR Operation (Pflicht)
@@ -1309,31 +1590,16 @@ def apply_server_file_update(server: Any, blueprint: Blueprint) -> dict[str, Any
                 node=getattr(server, "node", None),
             )
         elif source_type == BlueprintSourceType.HTTP:
+            from blueprints.http_source import install_http_source_for_node
+
             _append_console_log(
                 server_id,
                 "[MSM] Server-Datei-Update: HTTP-Source-Download/Entpacken (synchron vor Start)\n"
             )
             node = getattr(server, "node", None)
-            if node is not None and not getattr(node, "is_local", False):
-                from blueprints.http_source import _detect_archive_type
-                from services.node_client import NodeClient
-                from urllib.parse import urlparse
-
-                cfg = blueprint.source.http
-                assert cfg is not None
-                archive_type = cfg.archiveType or _detect_archive_type(urlparse(cfg.url).path)
-                if archive_type is None:
-                    return {"ok": False, "error": "Archive-Typ konnte nicht erkannt werden"}
-                return NodeClient.from_node(node, timeout=600).install_http_source({
-                    "server_id": str(server_id),
-                    "url": cfg.url,
-                    "sha256": cfg.sha256,
-                    "archive_type": archive_type.value,
-                    "extract_to": cfg.extractTo,
-                })
-            return install_http_source(blueprint, install_dir)
+            return install_http_source_for_node(server_id, blueprint, install_dir, node)
         elif source_type == BlueprintSourceType.GITHUB:
-            from blueprints.github_source import install_github_source
+            from blueprints.github_source import install_github_source_for_node
 
             gh = bp_source.github
             branch = (gh.branch if gh else "main") or "main"
@@ -1346,21 +1612,7 @@ def apply_server_file_update(server: Any, blueprint: Blueprint) -> dict[str, Any
             from games.blueprint_plugin import _resolve_github_token_for_server
 
             token = _resolve_github_token_for_server(server_id)
-            if node is not None and not getattr(node, "is_local", False):
-                from services.node_client import NodeClient
-
-                cfg = blueprint.source.github
-                assert cfg is not None
-                return NodeClient.from_node(node, timeout=600).install_github_source({
-                    "server_id": str(server_id),
-                    "repo": cfg.repo,
-                    "branch": cfg.branch,
-                    "token": token,
-                    "setup_commands": cfg.setupCommands,
-                    "sub_path": cfg.subPath,
-                    "runtime_image": blueprint.runtime.image,
-                })
-            return install_github_source(blueprint, install_dir, token)
+            return install_github_source_for_node(server_id, blueprint, install_dir, token, node)
         else:
             # manualUpload / dockerOnly / custom → Check sollte nie "update" liefern.
             return {

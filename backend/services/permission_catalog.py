@@ -107,6 +107,7 @@ GLOBAL_PERMISSIONS: tuple[PermissionDef, ...] = (
     # `ai.autonomous.use` zu eng: eine Aufgabe, die nur liest und berichtet,
     # verlangt keine Autonomie. Handelnde Aufgaben prüfen sie zusätzlich.
     PermissionDef("ai.tasks.manage",           "ai",      "Wiederkehrende KI-Aufgaben anlegen und verwalten"),
+    PermissionDef("ai.tasks.manage_global",    "ai",      "Panelweite KI-Aufträge (News, Pop-ups, Infrastruktur) anlegen und verwalten"),
     # Durchgesetzt im worker_start-Handler (services/ai_action_service.py) und
     # bei jedem Wecken eines Worker-Laufs (services/ai_run_service.py). Ein
     # eigenes Recht, weil ein Worker etwas Eigenes ist: er arbeitet weiter,
@@ -143,6 +144,8 @@ GLOBAL_PERMISSIONS: tuple[PermissionDef, ...] = (
     PermissionDef("ai.notes.use",              "ai",      "Eigene Notizen über die KI verwenden (Notizen durch KI lesen/erstellen/bearbeiten)"),
     PermissionDef("ai.coding.use",             "ai",      "KI-Programmierung verwenden (Code generieren und in der Sandbox ausführen)"),
     PermissionDef("ai.projects.manage",        "ai",      "KI-Projekte und Sandboxes verwalten"),
+    PermissionDef("ai.projects.preview",       "ai",      "Live-Vorschau (Dev-Server) in KI-Projekten starten"),
+    PermissionDef("ai.projects.wiki",          "ai",      "Projekt-Wiki (DeepWiki) in KI-Projekten nutzen"),
     PermissionDef("ai.mcp.manage",             "ai",      "Eigene MCP-Server und externe KI-Werkzeuge verwalten"),
     # Dokumente: Modulzugang und KI-Freigabe sind getrennte Entscheidungen.
     # `docs.use` oeffnet das Modul; `ai.docs.use` erlaubt Singra zusaetzlich,
@@ -150,6 +153,7 @@ GLOBAL_PERMISSIONS: tuple[PermissionDef, ...] = (
     # jedem Tool-Aufruf erneut geprueft.
     PermissionDef("ai.docs.use",               "ai",      "Singra in Dokumenten verwenden"),
     PermissionDef("ai.popups.manage",          "ai",      "Pop-ups und Ankündigungen über die KI lesen, erstellen und ändern"),
+    PermissionDef("ai.shop.manage",            "ai",      "Shop-Tarife, Gutscheine und Add-ons über die KI lesen, erstellen und ändern"),
     # OAuth-Provider-Konfiguration (Phase 4 — Social Login).
     # `secret_update` ist bewusst separat: erfordert zusaetzliche Audit-Bestaetigung.
     # `test` ist read-only, damit ein Operator ohne write-Rechte die Konfiguration pruefen kann.
@@ -161,13 +165,23 @@ GLOBAL_PERMISSIONS: tuple[PermissionDef, ...] = (
     PermissionDef("panel.oauth.test",          "panel",   "OAuth-Provider-Verbindung testen"),
     # Panel Pop-ups & Ankündigungen
     PermissionDef("panel.popups.manage",       "panel",   "Panel-weite Pop-ups und Ankündigungen verwalten"),
+    PermissionDef("panel.news.manage",         "panel",   "Neuigkeiten und Artikel erstellen, bearbeiten und veröffentlichen"),
     # Hoster-Anbindung (Phase 6). Bewusst getrennt von panel.settings.*, damit
     # ein Support-Mitarbeiter Vertraege einsehen kann, ohne API-Keys rotieren
     # oder Produkte umkonfigurieren zu duerfen.
     PermissionDef("panel.hoster.read",          "panel",   "Hoster-Integrationen und Verträge einsehen"),
     PermissionDef("panel.hoster.write",         "panel",   "Hoster-Integrationen, Produkte und Schlüssel verwalten"),
+    # Nativer Shop (Phase 3.4). Erlauben feingranularen Betrieb ohne volles
+    # panel.settings.write; bestehende Inhaber von panel.settings.* behalten
+    # aus Kompatibilitaetsgruenden weiter Zugriff.
+    PermissionDef("shop.read",                  "panel",   "Shop-Einstellungen, Tarife, Add-ons und Gutscheine einsehen"),
+    PermissionDef("shop.write",                 "panel",   "Shop-Tarife, Add-ons, Gutscheine und Einstellungen verwalten"),
+    PermissionDef("shop.orders.read",           "panel",   "Shop-Bestellungen und Umsätze einsehen"),
+    PermissionDef("shop.invoices.read",         "panel",   "Shop-Rechnungen und Betriebsprüfungs-Export einsehen"),
+    PermissionDef("shop.refunds.write",         "panel",   "Shop-Erstattungen, Gutschriften und manuelle Bestellungen ausführen"),
     PermissionDef("calendar.use",               "panel",   "Kalender verwenden"),
     PermissionDef("notes.use",                  "panel",   "Notizen verwenden"),
+    PermissionDef("messenger.use",              "panel",   "Messenger und Freunde verwenden"),
     PermissionDef("cloudflare.manage",          "system",  "Cloudflare DNS verwalten"),
     # Dokumente-Modul (Rich-Text, Kollaboration). Die Feinrechte je Dokument
     # stehen nicht hier: die Dokumentrolle ist die einzige Wahrheit.
@@ -219,6 +233,10 @@ SERVER_PERMISSIONS: tuple[PermissionDef, ...] = (
     # Eigene Zugangsdaten anlegen darf jeder Benutzer im Profil; hier geht es
     # ausschliesslich um die Bindung an einen konkreten Server.
     PermissionDef("server.credentials.manage", "server", "Zugangsdaten für diesen Server zuweisen"),
+    PermissionDef("server.frontend.preview", "server", "Frontend-Vorschau-URLs aufrufen"),
+    # Game-scoped: Wer das Bild eines Servers aendert, aendert es fuer alle
+    # Server desselben Spiels — daher eigener Key, kein server.config.write.
+    PermissionDef("server.wallpaper.manage", "server", "Server-Titelbild verwalten"),
 )
 
 
@@ -235,6 +253,8 @@ TEAM_PERMISSIONS: tuple[PermissionDef, ...] = (
     PermissionDef("team.members.kick",    "team",  "Mitglieder entfernen"),
     PermissionDef("team.roles.manage",    "team",  "Team-Rollen verwalten"),
     PermissionDef("team.servers.manage",  "team",  "Team-Server verwalten"),
+    PermissionDef("team.avatar.manage",   "team",  "Team-Profilbild ändern"),
+    PermissionDef("team.banner.manage",   "team",  "Team-Hintergrundbanner ändern"),
     PermissionDef("ai.memory.read",       "ai",    "Team-Gedächtnis einsehen"),
     PermissionDef("ai.memory.write",      "ai",    "Team-Gedächtnis bearbeiten"),
     PermissionDef("ai.skills.use",        "ai",    "Team-Skills ausführen"),

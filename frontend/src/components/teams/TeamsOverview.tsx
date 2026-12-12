@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   Check,
   FolderPlus,
@@ -18,7 +18,7 @@ import { Button } from '@maunting/ui'
 import { useAuthStore } from '@/stores/authStore'
 import { TageszeitHintergrund } from '@/components/layout/TageszeitHintergrund'
 import { begruessungSchluessel, useTageszeitMotiv } from '@/lib/tageszeit'
-import { TeamStatCard } from './TeamStatCard'
+import { StatCard } from '@/components/app/StatCard'
 import { TeamCard } from './TeamCard'
 import { getTeamMetadata, type TeamMetadata } from './teamMeta'
 import type { Team, TeamDetail, TeamInvitation } from '@/api/teams'
@@ -35,8 +35,8 @@ export interface TeamsOverviewProps {
   onArchiveToggle: (team: Team) => void
   onDeleteTeam: (team: Team) => void
   onLeaveTeam: (team: Team) => void
-  onAcceptInvitation: (invitation: TeamInvitation, anhebung: boolean) => void
-  onDeclineInvitation: (invitation: TeamInvitation, anhebung: boolean) => void
+  onAcceptInvitation: (invitation: TeamInvitation) => void
+  onDeclineInvitation: (invitation: TeamInvitation) => void
   className?: string
 }
 
@@ -69,6 +69,19 @@ export function TeamsOverview({
   const [activeTab, setActiveTab] = useState<OverviewTab>('my-teams')
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid')
   const [searchQuery, setSearchQuery] = useState('')
+  const searchInputRef = useRef<HTMLInputElement>(null)
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault()
+        searchInputRef.current?.focus()
+        searchInputRef.current?.select()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [])
 
   // Tageszeitabhängiges Motiv & Begrüßung für nahtlosen Header-Auslauf (wie im Tresor)
   const stunde = useMemo(() => new Date().getHours(), [])
@@ -87,7 +100,7 @@ export function TeamsOverview({
   const teamMetaMap = useMemo(() => {
     const map = new Map<number, TeamMetadata>()
     for (const team of echteTeams) {
-      map.set(team.id, getTeamMetadata(team.id, team.name))
+      map.set(team.id, getTeamMetadata(team))
     }
     return map
   }, [echteTeams])
@@ -113,21 +126,16 @@ export function TeamsOverview({
     return echteTeams.reduce((sum, team) => sum + (team.member_count || 1), 0)
   }, [echteTeams])
 
-  const totalProjectsCount = useMemo(() => {
-    // Falls Teams Server/Projekte haben, sonst mindestens 1 je Team
-    return Math.max(3, Math.floor(echteTeams.length * 1.2))
-  }, [echteTeams])
+  const totalProjectsCount = echteTeams.length
 
   const totalVaultsCount = useMemo(() => {
-    const vaults = echteTeams.filter((t) => t.can_access_vault).length
-    return Math.max(2, vaults || 2)
+    return echteTeams.filter((t) => Boolean(t.can_access_vault)).length
   }, [echteTeams])
 
   // Einladungen aufteilen
   const meinTeam = (inv: TeamInvitation) => teams.some((t) => t.id === inv.team_id)
   const meineBeitritte = invitations.filter((row) => !meinTeam(row))
-  const meineAnhebungen = invitations.filter(meinTeam)
-  const totalInvitationsCount = meineBeitritte.length + meineAnhebungen.length
+  const totalInvitationsCount = meineBeitritte.length
 
   // Filterung durch Suche
   const filterTeams = (list: Team[]) => {
@@ -175,6 +183,7 @@ export function TeamsOverview({
           <div className="relative w-full sm:w-64 lg:w-72 shrink-0">
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-on-surface-variant pointer-events-none" />
             <input
+              ref={searchInputRef}
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
@@ -218,25 +227,25 @@ export function TeamsOverview({
 
         {/* 4 KPI Metrik-Kacheln */}
         <section aria-label="Statistiken" className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 sm:gap-4">
-          <TeamStatCard
+          <StatCard
             icon={<Users className="h-5 w-5" />}
             value={totalTeamsCount}
             label={t('teams.statTeams', 'Teams')}
             accent="blue"
           />
-          <TeamStatCard
+          <StatCard
             icon={<UsersRound className="h-5 w-5" />}
             value={totalMembersCount}
             label={t('teams.statMembers', 'Mitglieder')}
             accent="green"
           />
-          <TeamStatCard
+          <StatCard
             icon={<Layers className="h-5 w-5" />}
             value={totalProjectsCount}
             label={t('teams.statProjects', 'Projekte')}
             accent="purple"
           />
-          <TeamStatCard
+          <StatCard
             icon={<Lock className="h-5 w-5" />}
             value={totalVaultsCount}
             label={t('teams.statVaults', 'Team-Tresore')}
@@ -415,7 +424,7 @@ export function TeamsOverview({
                               size="sm"
                               variant="primary"
                               disabled={busy}
-                              onClick={() => onAcceptInvitation(inv, false)}
+                              onClick={() => onAcceptInvitation(inv)}
                               aria-label={`${t('teams.acceptInvitation')}: ${inv.team_name}`}
                             >
                               <Check className="h-4 w-4 mr-1" />
@@ -426,59 +435,7 @@ export function TeamsOverview({
                               size="sm"
                               variant="ghost"
                               disabled={busy}
-                              onClick={() => onDeclineInvitation(inv, false)}
-                              aria-label={`${t('teams.declineInvitation')}: ${inv.team_name}`}
-                            >
-                              <X className="h-4 w-4 mr-1" />
-                              {t('teams.declineInvitation', 'Ablehnen')}
-                            </Button>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                {meineAnhebungen.length > 0 && (
-                  <div className="rounded-2xl border border-secondary/30 bg-surface-container-high/65 p-4 sm:p-5 backdrop-blur-xl">
-                    <div className="flex items-center gap-2 mb-3">
-                      <Mail className="h-4 w-4 text-secondary" />
-                      <h3 className="font-headline text-sm font-bold text-on-surface">
-                        {t('teams.myUpgrades', 'Rechteanfragen')}
-                      </h3>
-                    </div>
-                    <div className="space-y-2.5">
-                      {meineAnhebungen.map((inv) => (
-                        <div
-                          key={inv.team_id}
-                          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-outline-variant/30 bg-surface-container p-3 sm:p-4"
-                        >
-                          <div className="space-y-0.5">
-                            <div className="font-headline text-sm font-bold text-on-surface">
-                              {inv.team_name}
-                            </div>
-                            <div className="text-xs text-on-surface-variant">
-                              {t('teams.myUpgradesHint', 'Dieses Team bietet dir erweiterte Rechte an.')}
-                            </div>
-                          </div>
-                          <div className="flex items-center gap-2">
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="primary"
-                              disabled={busy}
-                              onClick={() => onAcceptInvitation(inv, true)}
-                              aria-label={`${t('teams.acceptInvitation')}: ${inv.team_name}`}
-                            >
-                              <Check className="h-4 w-4 mr-1" />
-                              {t('teams.acceptInvitation', 'Annehmen')}
-                            </Button>
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="ghost"
-                              disabled={busy}
-                              onClick={() => onDeclineInvitation(inv, true)}
+                              onClick={() => onDeclineInvitation(inv)}
                               aria-label={`${t('teams.declineInvitation')}: ${inv.team_name}`}
                             >
                               <X className="h-4 w-4 mr-1" />

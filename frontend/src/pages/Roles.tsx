@@ -1,14 +1,17 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Plus, Trash2, Pencil, X } from 'lucide-react'
-import { rbacApi } from '@/api/rbac'
+import { useNavigate } from 'react-router-dom'
+import { Eye, Plus, Trash2, Pencil, X } from 'lucide-react'
+import { rbacApi, type RoleAiProjectQuota } from '@/api/rbac'
 import { toast } from '@/stores/toastStore'
 import { confirm } from '@/stores/confirmStore'
 import { useHasPermission } from '@/hooks/useHasPermission'
+import { useRolePreviewStore } from '@/stores/rolePreviewStore'
 import type { PermissionCatalog, Role } from '@/types/permissions'
 import { PermissionEditor } from '@/features/permissions/PermissionEditor'
+import { PANEL_HOME } from '@/lib/panelWege'
 import { PageHeader } from '@maunting/ui'
-import { Button, ColorPicker, IconPicker, Kurzinfo, RoleBadge, renderRoleIcon } from '@maunting/ui'
+import { Button, ColorPicker, IconPicker, Input, Kurzinfo, RoleBadge, renderRoleIcon } from '@maunting/ui'
 
 import { Spinner } from '@maunting/ui'
 /**
@@ -45,6 +48,7 @@ interface RoleFormProps {
     permissions: string[],
     color?: string,
     icon?: string | null,
+    aiProjectQuota?: RoleAiProjectQuota,
   ) => Promise<void>
   onCancel: () => void
 }
@@ -59,7 +63,32 @@ function RoleForm({ catalog, initial, onSubmit, onCancel }: RoleFormProps) {
   const [selected, setSelected] = useState<Set<string>>(
     new Set(initial?.permissions ?? []),
   )
+  const [maxProjects, setMaxProjects] = useState<number>(3)
+  const [maxStorageMb, setMaxStorageMb] = useState<number>(256)
   const [saving, setSaving] = useState(false)
+
+  useEffect(() => {
+    if (!initial?.id) {
+      setMaxProjects(3)
+      setMaxStorageMb(256)
+      return
+    }
+    let active = true
+    rbacApi
+      .getRoleAiProjectQuota(initial.id)
+      .then((q) => {
+        if (!active) return
+        setMaxProjects(q.max_projects)
+        setMaxStorageMb(q.max_storage_mb)
+      })
+      .catch((err: unknown) => {
+        if (!active) return
+        void err
+      })
+    return () => {
+      active = false
+    }
+  }, [initial?.id])
 
   const allPerms = useMemo(() => [
     ...catalog.global_permissions,
@@ -76,6 +105,7 @@ function RoleForm({ catalog, initial, onSubmit, onCancel }: RoleFormProps) {
         Array.from(selected).sort(),
         color,
         icon || null,
+        { max_projects: maxProjects, max_storage_mb: maxStorageMb },
       )
     } finally {
       setSaving(false)
@@ -115,23 +145,18 @@ function RoleForm({ catalog, initial, onSubmit, onCancel }: RoleFormProps) {
         <div className="msm-alert-warning text-sm">{t('roles.adminLocked')}</div>
       )}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        <div>
-          <label className="block font-label-md text-label-md text-on-surface-variant mb-1.5 uppercase tracking-wider">
-            {t('common.name')}
-          </label>
-          <input
-            type="text"
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            placeholder={t('roles.namePlaceholder')}
-            className="msm-input"
-            disabled={!!initial?.is_system}
-            required
-            minLength={2}
-            maxLength={64}
-            pattern={ROLLENNAME_MUSTER}
-          />
-        </div>
+        <Input
+          label={t('common.name')}
+          type="text"
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+          placeholder={t('roles.namePlaceholder')}
+          disabled={!!initial?.is_system}
+          required
+          minLength={2}
+          maxLength={64}
+          pattern={ROLLENNAME_MUSTER}
+        />
         <div>
           <label className="block font-label-md text-label-md text-on-surface-variant mb-1.5 uppercase tracking-wider">
             Farbe
@@ -155,18 +180,37 @@ function RoleForm({ catalog, initial, onSubmit, onCancel }: RoleFormProps) {
         />
       </div>
 
-      <div>
-        <label className="block font-label-md text-label-md text-on-surface-variant mb-1.5 uppercase tracking-wider">
-          {t('common.description')}
-        </label>
-        <input
-          type="text"
-          value={description}
-          onChange={(e) => setDescription(e.target.value)}
-          placeholder={t('roles.descriptionPlaceholder')}
-          className="msm-input"
-          maxLength={255}
+      <Input
+        label={t('common.description')}
+        type="text"
+        value={description}
+        onChange={(e) => setDescription(e.target.value)}
+        placeholder={t('roles.descriptionPlaceholder')}
+        maxLength={255}
+      />
+
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4 rounded-xl border border-outline-variant/30 bg-surface-container-low/40 p-4">
+        <Input
+          label={t('roles.aiProjectQuota.maxProjects')}
+          type="number"
+          min={0}
+          max={1000}
+          value={String(maxProjects)}
+          onChange={(e) => setMaxProjects(Math.max(0, Number(e.target.value) || 0))}
+          disabled={saving || isAdminRole}
         />
+        <Input
+          label={t('roles.aiProjectQuota.maxStorageMb')}
+          type="number"
+          min={0}
+          max={102400}
+          value={String(maxStorageMb)}
+          onChange={(e) => setMaxStorageMb(Math.max(0, Number(e.target.value) || 0))}
+          disabled={saving || isAdminRole}
+        />
+        <p className="md:col-span-2 text-xs text-on-surface-variant">
+          {t('roles.aiProjectQuota.hint')}
+        </p>
       </div>
 
       <div className="space-y-2">
@@ -199,7 +243,9 @@ function RoleForm({ catalog, initial, onSubmit, onCancel }: RoleFormProps) {
 
 export function Roles() {
   const { t } = useTranslation()
+  const navigate = useNavigate()
   const canManage = useHasPermission('roles.manage')
+  const startPanelRolePreview = useRolePreviewStore((s) => s.startPanelRolePreview)
   const [catalog, setCatalog] = useState<PermissionCatalog | null>(null)
   const [roles, setRoles] = useState<Role[]>([])
   const [loading, setLoading] = useState(true)
@@ -228,9 +274,13 @@ export function Roles() {
     permissions: string[],
     color?: string,
     icon?: string | null,
+    aiProjectQuota?: RoleAiProjectQuota,
   ) => {
     try {
-      await rbacApi.createRole({ name, description, permissions, color, icon })
+      const created = await rbacApi.createRole({ name, description, permissions, color, icon })
+      if (aiProjectQuota) {
+        await rbacApi.setRoleAiProjectQuota(created.id, aiProjectQuota)
+      }
       toast.success(t('roles.created'))
       setCreating(false)
       await refresh()
@@ -246,6 +296,7 @@ export function Roles() {
     permissions: string[],
     color?: string,
     icon?: string | null,
+    aiProjectQuota?: RoleAiProjectQuota,
   ) => {
     try {
       await rbacApi.updateRole(role.id, {
@@ -255,6 +306,9 @@ export function Roles() {
         color,
         icon,
       })
+      if (aiProjectQuota && !(role.is_system && role.name === 'admin')) {
+        await rbacApi.setRoleAiProjectQuota(role.id, aiProjectQuota)
+      }
       toast.success(t('roles.updated'))
       setEditing(null)
       await refresh()
@@ -278,6 +332,15 @@ export function Roles() {
     () => [...roles].sort((a, b) => Number(b.is_system) - Number(a.is_system) || a.name.localeCompare(b.name)),
     [roles],
   )
+
+  const handlePreviewRole = (role: Role) => {
+    const displayName = role.is_system
+      ? t(`roles.systemNames.${role.name}`, { defaultValue: role.name })
+      : role.name
+    startPanelRolePreview(role, '/roles')
+    toast.success(t('rolePreview.started', { name: displayName }))
+    navigate(PANEL_HOME)
+  }
 
   if (loading) {
     return (
@@ -314,7 +377,7 @@ export function Roles() {
         />
       )}
 
-      <div className="msm-card overflow-hidden">
+      <div className="rounded-2xl border border-outline-variant/35 bg-surface-container-high/55 shadow-sm backdrop-blur-xl overflow-hidden">
         <table className="w-full">
           <thead>
             <tr className="border-b border-outline-variant/50">
@@ -333,16 +396,37 @@ export function Roles() {
             </tr>
           </thead>
           <tbody>
-            {sortedRoles.map((role) => (
+            {sortedRoles.length === 0 ? (
+              <tr>
+                <td colSpan={4} className="p-8 text-center text-sm text-on-surface-variant font-body-md">
+                  {t('roles.noRoles', { defaultValue: 'Keine Rollen vorhanden.' })}
+                </td>
+              </tr>
+            ) : (
+              sortedRoles.map((role) => {
+              const displayName = role.is_system
+                ? t(`roles.systemNames.${role.name}`, { defaultValue: role.name })
+                : role.name
+              return (
               <tr key={role.id} className="border-b border-outline-variant/30 hover:bg-surface-container-high/50 transition-colors">
                 <td className="p-4">
                   <div className="flex items-center gap-2">
-                    <RoleBadge
-                      name={role.is_system ? t(`roles.systemNames.${role.name}`, { defaultValue: role.name }) : role.name}
-                      color={role.color}
-                      icon={role.icon}
-                      size="sm"
-                    />
+                    <Kurzinfo text={t('rolePreview.previewAction')} seite="anfang">
+                      <button
+                        type="button"
+                        onClick={() => handlePreviewRole(role)}
+                        className="group inline-flex items-center gap-1.5 rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                        aria-label={`${t('rolePreview.previewAction')}: ${displayName}`}
+                      >
+                        <RoleBadge
+                          name={displayName}
+                          color={role.color}
+                          icon={role.icon}
+                          size="sm"
+                        />
+                        <Eye className="h-3.5 w-3.5 text-on-surface-variant opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 transition-opacity" aria-hidden="true" />
+                      </button>
+                    </Kurzinfo>
                     {role.is_system ? (
                       <span className="text-xs px-1.5 py-0.5 rounded bg-status-warning/10 text-status-warning border border-status-warning/30">
                         {t('roles.system')}
@@ -361,9 +445,20 @@ export function Roles() {
                   {role.permissions.length}
                 </td>
                 <td className="p-4 text-right space-x-3">
+                  <Kurzinfo text={t('rolePreview.previewAction')} seite="ende">
+                    <button
+                      type="button"
+                      onClick={() => handlePreviewRole(role)}
+                      className="text-secondary hover:text-secondary/80 transition-colors inline-flex items-center"
+                      aria-label={`${t('rolePreview.previewAction')} (${displayName})`}
+                    >
+                      <Eye className="w-4 h-4" />
+                    </button>
+                  </Kurzinfo>
                   {canManage && (
                     <Kurzinfo text={t('common.edit')} seite="ende">
                       <button
+                        type="button"
                         onClick={() => {
                           setCreating(false)
                           setEditing(role)
@@ -378,6 +473,7 @@ export function Roles() {
                   {canManage && !role.is_system && (
                     <Kurzinfo text={t('common.delete')} seite="ende">
                       <button
+                        type="button"
                         onClick={() => handleDelete(role)}
                         className="text-status-destructive hover:text-status-destructive/80 transition-colors inline-flex items-center"
                         aria-label={t('common.delete')}
@@ -388,7 +484,9 @@ export function Roles() {
                   )}
                 </td>
               </tr>
-            ))}
+              )
+            })
+          )}
           </tbody>
         </table>
       </div>
@@ -397,7 +495,7 @@ export function Roles() {
         <RoleForm
           catalog={catalog}
           initial={editing}
-          onSubmit={(n, d, p, c, i) => handleUpdate(editing, n, d, p, c, i)}
+          onSubmit={(n, d, p, c, i, q) => handleUpdate(editing, n, d, p, c, i, q)}
           onCancel={() => setEditing(null)}
         />
       )}

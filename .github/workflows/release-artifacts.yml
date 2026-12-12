@@ -147,7 +147,7 @@ jobs:
           tar -tzf "msm-frontend-${{ steps.version.outputs.value }}.tar.gz" | grep -q '/dist/index.html$'
           tar -tzf "msm-agent-${{ steps.version.outputs.value }}.tar.gz" | grep -q '/msm-agent/main.py$'
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: msm-deployment-units
           path: |
@@ -222,7 +222,7 @@ jobs:
           python scripts/sync-tauri-version.py "${TAG}"
 
       - name: Set up .NET (for Velopack CLI)
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@v6
         with:
           dotnet-version: "8.0.x"
 
@@ -319,7 +319,7 @@ jobs:
         run: |
           python scripts/collect-desktop-artifacts.py "$TAG"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: msm-desktop-windows
           path: |
@@ -461,7 +461,7 @@ jobs:
           done
           ls -la android-release/
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: msm-mobile-android
           path: |
@@ -529,7 +529,7 @@ jobs:
           for kandidat in "docs/patchnotes/${TAG}-release-notes.md" "docs/patchnotes/${TAG}-hotfix-notes.md"; do
             if [ -f "$kandidat" ]; then notes="$kandidat"; break; fi
           done
-          title="MSM / MSS / MSB $TAG"
+          title="MSM / MSS / Pontis $TAG"
           if [ -n "$notes" ]; then
             # "# Hotfix v5.0.1 — Thema" wird zu "MSM / MSS v5.0.1 — Hotfix: Thema".
             kopf=$(head -n1 "$notes")

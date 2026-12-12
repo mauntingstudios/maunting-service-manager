@@ -72,7 +72,28 @@ def test_user_namespace_opt_in_only_relaxes_seccomp(monkeypatch) -> None:
 
     assert result["ok"] is True
     kwargs = docker_client.containers.run.call_args.kwargs
-    assert kwargs["security_opt"] == ["no-new-privileges", "seccomp=unconfined"]
+    sec_opts = kwargs["security_opt"]
+    assert "no-new-privileges" in sec_opts
+    assert "seccomp=unconfined" not in sec_opts
+    seccomp_opt = next((o for o in sec_opts if o.startswith("seccomp=")), None)
+    assert seccomp_opt is not None
+    import json as _json
+    profile = _json.loads(seccomp_opt.removeprefix("seccomp="))
+    allowed_syscalls = {
+        name
+        for rule in profile["syscalls"]
+        if rule.get("action") == "SCMP_ACT_ALLOW"
+        for name in rule.get("names", [])
+    }
+    denied_syscalls = {
+        name
+        for rule in profile["syscalls"]
+        if rule.get("action") == "SCMP_ACT_ERRNO"
+        for name in rule.get("names", [])
+    }
+    assert {"clone", "clone3", "unshare", "setns"}.issubset(allowed_syscalls)
+    assert {"bpf", "kexec_load", "io_uring_setup"}.isdisjoint(allowed_syscalls)
+    assert {"bpf", "kexec_load", "io_uring_setup"}.issubset(denied_syscalls)
     assert kwargs["cap_drop"] == ["ALL"]
     assert kwargs.get("cap_add") is None
     assert kwargs.get("privileged", False) is False
@@ -166,9 +187,41 @@ def test_create_preserves_runtime_hardening_and_attaches_extra_network(monkeypat
     assert result["ok"] is True
     kwargs = run.call_args.kwargs
     assert kwargs["read_only"] is True
-    assert kwargs["tmpfs"] == {"/tmp": "rw,exec,nosuid,nodev,size=128m,mode=1777"}
+    assert kwargs["tmpfs"] == {"/tmp": "rw,noexec,nosuid,nodev,size=128m,mode=1777"}
     assert kwargs["restart_policy"] == {"Name": "on-failure"}
     network.connect.assert_called_once_with(container)
+
+
+def test_create_attaches_extra_networks_before_container_start(monkeypatch) -> None:
+    events: list[str] = []
+    container = MagicMock(id="abcdef1234567890", attrs={"State": {"Status": "running"}})
+    container.start.side_effect = lambda: events.append("start")
+
+    def fake_create(**kwargs):
+        assert "detach" not in kwargs
+        events.append("create")
+        return container
+
+    network = MagicMock()
+    network.connect.side_effect = lambda _c: events.append("connect")
+    docker_client = SimpleNamespace(
+        containers=SimpleNamespace(
+            get=MagicMock(side_effect=NotFound("missing")),
+            create=fake_create,
+        ),
+        networks=SimpleNamespace(get=MagicMock(return_value=network)),
+    )
+    monkeypatch.setattr("services.docker_service._get_client", lambda: docker_client)
+
+    result = create_container(
+        name="msm-srv-80",
+        image="example.invalid/runtime:test",
+        network="msm-srv-net-80",
+        extra_networks=["msm-pg-hub"],
+    )
+
+    assert result["ok"] is True
+    assert events == ["create", "connect", "start"]
 
 
 def test_network_attach_failure_removes_started_container(monkeypatch) -> None:
@@ -305,3 +358,78 @@ def test_managed_postgres_avoids_default_bridge_and_attaches_internal_network(
     assert result["ok"] is True
     assert run.call_args.kwargs["network"] == "msm-internal-host"
     network.connect.assert_called_once_with(container)
+
+
+def test_create_container_and_run_ephemeral_enforce_isolation_limits(
+    monkeypatch, servers_dir: Path
+) -> None:
+    from services.docker_service import (
+        DEFAULT_CONTAINER_PIDS_LIMIT,
+        DEFAULT_EPHEMERAL_MEM_LIMIT,
+        DEFAULT_EPHEMERAL_NANO_CPUS,
+        DEFAULT_EPHEMERAL_PIDS_LIMIT,
+        create_container,
+        run_ephemeral,
+    )
+
+    target = servers_dir / "42"
+    target.mkdir()
+
+    fake_container = MagicMock(id="cont123456", status="running")
+    run_mock = MagicMock(return_value=fake_container)
+    fake_container.wait.return_value = {"StatusCode": 0}
+    fake_container.logs.return_value = b"done"
+    docker_client = SimpleNamespace(
+        containers=SimpleNamespace(
+            get=MagicMock(side_effect=NotFound("missing")),
+            run=run_mock,
+        ),
+        images=SimpleNamespace(get=MagicMock(return_value=MagicMock())),
+    )
+    monkeypatch.setattr("services.docker_service._get_client", lambda: docker_client)
+    monkeypatch.setattr(
+        "services.docker_service.repair_bind_mount_permissions",
+        lambda *_args, **_kwargs: {"ok": True},
+    )
+
+    create_container(
+        name="msm-srv-42",
+        image="alpine:3.20",
+        volumes={str(target): {"bind": "/data", "mode": "rw"}},
+    )
+    create_kwargs = run_mock.call_args.kwargs
+    assert create_kwargs["pids_limit"] == DEFAULT_CONTAINER_PIDS_LIMIT
+    assert any(
+        (u.get("Name") if isinstance(u, dict) else getattr(u, "name", None)) == "nofile"
+        for u in create_kwargs["ulimits"]
+    )
+
+    run_mock.reset_mock()
+    res = run_ephemeral(
+        image="alpine:3.20",
+        command=["sh", "-c", "echo ok"],
+        volumes={},
+    )
+    assert res["ok"] is True
+    eph_kwargs = run_mock.call_args.kwargs
+    assert eph_kwargs["pids_limit"] == DEFAULT_EPHEMERAL_PIDS_LIMIT
+    assert eph_kwargs["nano_cpus"] == DEFAULT_EPHEMERAL_NANO_CPUS
+    assert eph_kwargs["mem_limit"] == DEFAULT_EPHEMERAL_MEM_LIMIT
+    assert eph_kwargs["memswap_limit"] == DEFAULT_EPHEMERAL_MEM_LIMIT
+
+
+def test_permission_repair_prunes_pgdata_and_tls(monkeypatch, servers_dir: Path) -> None:
+    from services.docker_service import repair_bind_mount_permissions
+
+    target = servers_dir / "77"
+    (target / "pgdata").mkdir(parents=True)
+    (target / "tls").mkdir()
+    (target / "conf").mkdir()
+    run = MagicMock(return_value={"ok": True})
+    monkeypatch.setattr("services.docker_service.run_ephemeral", run)
+
+    repair_bind_mount_permissions(str(target))
+    script = run.call_args.kwargs["command"][1]
+    assert "/data/pgdata" in script and "-prune" in script
+    assert "/data/tls" in script
+    assert "chgrp -R" not in script

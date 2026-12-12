@@ -39,7 +39,8 @@ from sqlalchemy.orm import Session
 
 from models import AiProvider, Role, RoleAiLimit, RoleAiModelAccess, Team, User
 from services import ai_context_window, ai_provider_service
-from services.role_service import effective_user_role_ids
+from services.permission_catalog import SYSTEM_ROLE_ADMIN
+from services.role_service import effective_user_role_ids, get_role_by_name
 
 
 # Genau die Breite von PostgreSQL INTEGER (2^31-1). Die drei Tokenspalten in
@@ -140,6 +141,7 @@ MAX_SYSTEM_SCOPE_ENTRIES = 100
 # ab, und Anfragen pro Minute begrenzt das Panel ohnehin je IP; die Liste war
 # dem Betreiber zu lang und zur Hälfte unverständlich.
 LIMIT_FIELDS = (
+    "five_hour_token_limit",
     "daily_token_limit",
     "weekly_token_limit",
     "monthly_token_limit",
@@ -162,6 +164,7 @@ LIMIT_FIELDS = (
     "max_attachment_storage_mb",
 )
 LIMIT_MAXIMA = {
+    "five_hour_token_limit": TOKEN_LIMIT_MAX,
     "daily_token_limit": TOKEN_LIMIT_MAX,
     "weekly_token_limit": TOKEN_LIMIT_MAX,
     "monthly_token_limit": TOKEN_LIMIT_MAX,
@@ -192,6 +195,12 @@ class EffectiveAiLimits:
     max_memory_entries: int | None
     #: Maximaler Speicherplatz fuer KI-Dateianhaenge in MB; ``None`` heisst unbegrenzt.
     max_attachment_storage_mb: int | None
+    #: Optionales rollendes 5-Stunden-Tokenlimit (Spitzenschutz); ``None`` heisst unbegrenzt.
+    five_hour_token_limit: int | None = None
+    #: Zwingt die Rolle ausschliesslich auf den virtuellen Singra KI-Router.
+    router_only: bool = False
+    #: Schaltet beim Erreichen des 5h-Tokenlimits auf das Fallback-/Eco-Kontingent herunter.
+    soft_cap_downgrade: bool = False
 
 
 #: Felder eines Limit-Sets von vor dem 07.10.2026 (Migration 20261008_03).
@@ -215,6 +224,8 @@ def altes_set_umschreiben(werte: dict) -> dict:
     andere Betrag unbegrenzt. Ein Set ohne alte Felder kommt unverändert zurück.
     """
     if not set(werte) & set(ALTE_FELDER):
+        if set(werte) <= set(LIMIT_FIELDS):
+            return {feld: werte.get(feld) for feld in LIMIT_FIELDS}
         return dict(werte)
     neu = {feld: werte.get(feld) for feld in LIMIT_FIELDS}
     if "monthly_realtime_cost_limit_cents" in werte and "monthly_realtime_minutes_limit" not in werte:
@@ -223,8 +234,9 @@ def altes_set_umschreiben(werte: dict) -> dict:
         )
     if any(werte.get(feld) == 0 for feld in ALTE_FELDER[:3]):
         for feld in (
-            "daily_token_limit", "weekly_token_limit", "monthly_token_limit",
-            "monthly_realtime_minutes_limit", "monthly_dictation_minutes_limit",
+            "five_hour_token_limit", "daily_token_limit", "weekly_token_limit",
+            "monthly_token_limit", "monthly_realtime_minutes_limit",
+            "monthly_dictation_minutes_limit",
         ):
             neu[feld] = 0
     return neu
@@ -298,6 +310,8 @@ def set_role_limit(
     role_id: int,
     values: dict[str, int | None],
     allow_all_models: bool = True,
+    router_only: bool | None = None,
+    soft_cap_downgrade: bool | None = None,
 ) -> RoleAiLimit:
     """Ersetzt alle KI-Limits einer existierenden Rolle in der offenen Transaktion."""
     if db.query(Role.id).filter(Role.id == role_id).first() is None:
@@ -313,12 +327,22 @@ def set_role_limit(
 
     row = get_role_limit(db, role_id)
     if row is None:
-        row = RoleAiLimit(role_id=role_id, allow_all_models=bool(allow_all_models), **values)
+        row = RoleAiLimit(
+            role_id=role_id,
+            allow_all_models=bool(allow_all_models),
+            router_only=bool(router_only) if router_only is not None else False,
+            soft_cap_downgrade=bool(soft_cap_downgrade) if soft_cap_downgrade is not None else False,
+            **values,
+        )
         db.add(row)
     else:
         for field in LIMIT_FIELDS:
             setattr(row, field, values[field])
         row.allow_all_models = bool(allow_all_models)
+        if router_only is not None:
+            row.router_only = bool(router_only)
+        if soft_cap_downgrade is not None:
+            row.soft_cap_downgrade = bool(soft_cap_downgrade)
         row.updated_at = datetime.now(timezone.utc)
     db.flush()
     return row
@@ -364,7 +388,15 @@ def resolve_context_ceiling(db: Session, user: User | None) -> int:
     """
     if user is None:
         return KONTEXT_DECKEL_STANDARD
-    role_ids = effective_user_role_ids(db, user)
+    role_ids = list(effective_user_role_ids(db, user))
+    # Owner-Konten tragen in `users.role_id` / `user_roles` keine zuweisbare
+    # Rolle (`Owner-Account hat keine zuweisbare Rolle`). Ohne diese Ergaenzung
+    # bliebe der Owner dauerhaft auf 44.000 Token stehen, selbst wenn er fuer die
+    # `admin`-Rolle einen hoeheren Deckel freigegeben hat.
+    if getattr(user, "is_owner", False):
+        admin_role = get_role_by_name(db, SYSTEM_ROLE_ADMIN)
+        if admin_role is not None and admin_role.id not in role_ids:
+            role_ids.append(admin_role.id)
     if not role_ids:
         return KONTEXT_DECKEL_STANDARD
     gesetzt = [
@@ -411,6 +443,8 @@ def resolve_effective_limits(db: Session, user: User) -> EffectiveAiLimits:
         # Siehe Modul-Docstring: das ist „nicht konfiguriert“, nicht „gesperrt“.
         return UNLIMITED_AI_LIMITS
     return EffectiveAiLimits(
+        router_only=all(bool(getattr(r, "router_only", False)) for r in rows),
+        soft_cap_downgrade=any(bool(getattr(r, "soft_cap_downgrade", False)) for r in rows),
         **{field: _resolve_field(rows, field) for field in LIMIT_FIELDS}
     )
 

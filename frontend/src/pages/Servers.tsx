@@ -1,23 +1,41 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { useNavigate } from 'react-router-dom'
+import { Link, useNavigate, useOutletContext } from 'react-router-dom'
+import type { ShellOutletKontext } from '@/components/layout/Shell'
 import { api } from '@/api/client'
 import { toast } from '@/stores/toastStore'
 import { confirm } from '@/stores/confirmStore'
 import { useHostInterfaces } from '@/hooks/useHostInterfaces'
-import { useHasPermission } from '@/hooks/useHasPermission'
+import { useHasPermission, useIsOwner } from '@/hooks/useHasPermission'
+import { usePublicSettingsStore } from '@/stores/publicSettingsStore'
+import { sortServersByPriority, useServerPreferencesStore } from '@/stores/serverPreferencesStore'
+import { filterVisibleServersInPreview, useRolePreviewStore } from '@/stores/rolePreviewStore'
 import type { Server, GameInfo, PostgresCredential, ServerCreateResult, Node } from '@/types'
 import { labelRole, mapBlueprintPorts } from '@/utils/portRoles'
-import { Server as ServerIcon, Plus, Activity, AlertTriangle, Cpu, HardDrive, Database, Network, Store } from 'lucide-react'
+import { groupByGame, resolveBlueprintEditionLabel } from '@/utils/blueprintGroups'
+import { Server as ServerIcon, Plus, AlertTriangle, Database, Store } from 'lucide-react'
 import { PostgresCredentialsDialog } from '@/components/server/PostgresCredentialsDialog'
-import { Badge } from '@maunting/ui'
-import { Dropdown } from '@maunting/ui'
-import { TabBar } from '@maunting/ui'
+import { ServerCard } from '@/components/server/ServerCard'
+import { ServerStatusBlocks, useLazySlice } from '@/components/server/ServerStatusBlocks'
+import {
+  Button,
+  buttonClasses,
+  Checkbox,
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  Dropdown,
+  Input,
+  PasswordInput,
+  Spinner,
+  TabBar,
+  Switch,
+} from '@maunting/ui'
 import { TageszeitHintergrund } from '@/components/layout/TageszeitHintergrund'
 import { useTageszeitMotiv } from '@/lib/tageszeit'
-import { Button, Checkbox, Input, Kurzinfo, Switch } from '@maunting/ui'
-import { PasswordInput } from '@maunting/ui'
-import { Spinner } from '@maunting/ui'
 type ServerKind = 'application' | 'database'
 
 const POSTGRES_BLUEPRINT = 'postgres'
@@ -36,10 +54,17 @@ function splitCidrs(text: string): string[] {
 }
 
 export function Servers({ ohneHintergrund = false }: { ohneHintergrund?: boolean }) {
+  const huelle = useOutletContext<ShellOutletKontext | null>()
+  // Die Hülle trägt das Bild auf Dashboard-Routen; die Prop bleibt für die
+  // MSS-App, die dieselbe Seite einbettet.
+  const ohneEigenenHintergrund = ohneHintergrund || huelle?.ohneHintergrund === true
   const { t } = useTranslation()
   const navigate = useNavigate()
   const canCreateServer = useHasPermission('servers.create')
   const canCreateDatabaseServer = useHasPermission('servers.create.database')
+  const canViewHosterCustomers = useHasPermission('servers.hoster_customers.view')
+  const isOwner = useIsOwner()
+  const shopEnabled = usePublicSettingsStore((s) => s.shop_enabled)
   const [servers, setServers] = useState<Server[]>([])
   const [games, setGames] = useState<GameInfo[]>([])
   const [nodes, setNodes] = useState<Node[]>([])
@@ -141,7 +166,16 @@ export function Servers({ ohneHintergrund = false }: { ohneHintergrund?: boolean
       if (document.visibilityState !== 'visible') return
       fetchServers()
     }, 5000)
-    return () => clearInterval(interval)
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        fetchServers()
+      }
+    }
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    return () => {
+      clearInterval(interval)
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+    }
   }, [])
 
   // Node-Picker sobald mindestens ein Node geladen ist (Local + Remote).
@@ -332,56 +366,56 @@ export function Servers({ ohneHintergrund = false }: { ohneHintergrund?: boolean
     }
   }
 
-  const statusClasses = (status: string) => {
-    switch (status) {
-      case 'running':
-        return 'bg-status-success/10 border-status-success/30 text-status-success'
-      case 'stopped':
-        return 'bg-surface-container-highest border-outline text-on-surface-variant'
-      case 'starting':
-      case 'stopping':
-      case 'restarting':
-      case 'queued':
-        return 'bg-status-warning/10 border-status-warning/30 text-status-warning'
-      case 'installing':
-      case 'updating':
-      case 'awaiting_files':
-        return 'bg-status-warning/10 border-status-warning/30 text-status-warning'
-      case 'failed':
-        return 'bg-status-destructive/10 border-status-destructive/30 text-status-destructive'
-      default:
-        return 'bg-status-destructive/10 border-status-destructive/30 text-status-destructive'
-    }
-  }
-
   // PostgreSQL entsteht über „Datenbankserver", nicht als Spiel in der Liste.
   const applicationGames = (Array.isArray(games) ? games : []).filter((g) => g.category !== 'database')
+  const gameGroups = useMemo(() => groupByGame(applicationGames), [applicationGames])
+  const selectedGameGroup = useMemo(
+    () => gameGroups.find((grp) => grp.items.some((item) => item.id === form.game_type)) ?? null,
+    [gameGroups, form.game_type],
+  )
   const gameName = (id: string) => (Array.isArray(games) ? games : []).find((g) => g.id === id)?.name || id
 
-  // Datengetrieben statt rechtegetrieben: das Backend liefert Kundenserver nur
-  // an Berechtigte — wer keine bekommt, sieht auch keine Tabs. Eine eigene
-  // Permission-Abfrage hier waere eine zweite, driftende Wahrheit.
-  const ownServers = servers.filter((s) => !s.is_hoster_managed)
-  const customerServers = servers.filter((s) => s.is_hoster_managed)
+  const preview = useRolePreviewStore((s) => s.preview)
+  const visibleServers = useMemo(
+    () => filterVisibleServersInPreview(servers, preview),
+    [servers, preview],
+  )
+
+  // Hoster-Tabs nur für Betreiber (Owner oder `servers.hoster_customers.view`),
+  // wenn tatsächlich Kundenserver vorliegen. Shop-Kunden sehen ihre Mietserver
+  // direkt ohne leere "Eigene Server | Kundenserver"-Leiste.
+  const ownServers = visibleServers.filter((s) => !s.is_hoster_managed)
+  const customerServers = visibleServers.filter((s) => s.is_hoster_managed)
   const hasCustomerServers = customerServers.length > 0
-  const shownServers = hasCustomerServers
+  const showCustomerTabs = hasCustomerServers && (isOwner || canViewHosterCustomers)
+  const baseShownServers = showCustomerTabs
     ? activeTab === 'customers'
       ? customerServers
       : ownServers
-    : servers
+    : visibleServers
+  const { favoriteIds, lastVisitedId } = useServerPreferencesStore()
+  const shownServers = useMemo(
+    () => sortServersByPriority(baseShownServers, favoriteIds, lastVisitedId),
+    [baseShownServers, favoriteIds, lastVisitedId],
+  )
+  const shownRunningCount = shownServers.filter((s) => s.status === 'running').length
+  const shownStoppedCount = Math.max(0, shownServers.length - shownRunningCount)
+  const {
+    visibleItems: visibleShownServers,
+    hasMore: hasMoreShownServers,
+    remaining: remainingShownServers,
+    loadMore: loadMoreShownServers,
+    sentinelRef: shownServersSentinelRef,
+  } = useLazySlice(shownServers, 24)
 
-  // Der Shop-Kunde besitzt oft nur seinen Vertragsserver — auch fuer ihn traegt
-  // der eigene Server das Flag. Er soll nach dem Login nicht vor einem leeren
-  // "Eigene Server"-Tab stehen; die Erstauswahl folgt einmalig den Daten,
-  // danach gehoert der Tab dem Nutzer.
   const tabInitialized = useRef(false)
   useEffect(() => {
     if (loading || tabInitialized.current) return
     tabInitialized.current = true
-    if (hasCustomerServers && ownServers.length === 0) {
+    if (showCustomerTabs && ownServers.length === 0) {
       setActiveTab('customers')
     }
-  }, [loading, hasCustomerServers, ownServers.length])
+  }, [loading, showCustomerTabs, ownServers.length])
 
   if (loading) {
     return (
@@ -393,7 +427,7 @@ export function Servers({ ohneHintergrund = false }: { ohneHintergrund?: boolean
 
   return (
     <div className="relative isolate flex flex-col h-full w-full min-h-0 overflow-y-auto text-on-surface scrollbar-thin">
-      {!ohneHintergrund && (
+      {!ohneEigenenHintergrund && (
         <TageszeitHintergrund
           motiv={headerMotiv}
           hoehe="h-[520px] sm:h-[580px] lg:h-[640px]"
@@ -402,17 +436,19 @@ export function Servers({ ohneHintergrund = false }: { ohneHintergrund?: boolean
         />
       )}
 
-      <main className={`relative z-10 mx-auto w-full max-w-7xl 2xl:max-w-[1600px] px-3.5 ${ohneHintergrund ? 'pt-2 sm:pt-3' : 'pt-4 sm:pt-6'} pb-12 sm:px-6 lg:px-8 space-y-6`}>
+      <main className={`relative z-10 mx-auto w-full max-w-7xl 2xl:max-w-[1600px] px-3.5 ${ohneEigenenHintergrund ? 'pt-2 sm:pt-3' : 'pt-4 sm:pt-6'} pb-12 sm:px-6 lg:px-8 space-y-6`}>
         {/* Freischwebender Server-Header ohne doppelten Gruß oder Banner-Kasten */}
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 sm:gap-4">
           <div>
-            <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-primary">
-              <ServerIcon className="h-4 w-4" aria-hidden="true" />
-              <span>{t('nav.servers')}</span>
-            </div>
-            {!ohneHintergrund && (
-              <h1 className="mt-1 font-headline text-2xl sm:text-3xl font-extrabold tracking-tight text-on-surface">
-                {t('nav.servers')}
+            {ohneEigenenHintergrund ? (
+              <div className="flex items-center gap-2 text-xs font-semibold text-primary">
+                <ServerIcon className="h-4 w-4" aria-hidden="true" />
+                <span>{t('nav.servers')}</span>
+              </div>
+            ) : (
+              <h1 className="flex items-center gap-2.5 font-headline text-2xl sm:text-3xl font-extrabold tracking-tight text-on-surface">
+                <ServerIcon className="h-6 w-6 text-primary shrink-0" aria-hidden="true" />
+                <span>{t('nav.servers')}</span>
               </h1>
             )}
             <p className="mt-1 text-xs sm:text-sm text-on-surface-variant max-w-xl leading-relaxed">
@@ -423,15 +459,16 @@ export function Servers({ ohneHintergrund = false }: { ohneHintergrund?: boolean
           <div className="flex items-center gap-2 shrink-0">
             <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold border backdrop-blur-md shadow-sm bg-surface-container-high/80 border-outline-variant/30 text-on-surface-variant">
               <ServerIcon className="h-3.5 w-3.5 text-primary" />
-              {servers.length} {t('nav.servers')}
+              {visibleServers.length} {t('nav.servers')}
             </span>
             {canCreateServer && (
               <Button
+                fingerziel
                 onClick={() => {
                   setShowCreate(true)
                   void loadNodes()
                 }}
-                className="flex min-h-9 sm:min-h-10 items-center gap-2 rounded-xl shadow-sm"
+                className="flex items-center gap-2 rounded-xl shadow-sm"
               >
                 <Plus className="w-4 h-4" />
                 {t('servers.create')}
@@ -441,7 +478,7 @@ export function Servers({ ohneHintergrund = false }: { ohneHintergrund?: boolean
         </div>
 
       {loadError && (
-        <div className="msm-card p-12 text-center border-dashed border-2 border-outline-variant">
+        <div className="msm-card rounded-2xl border border-dashed border-outline bg-surface-container-low/80 backdrop-blur-xl p-12 text-center">
           <AlertTriangle className="w-10 h-10 text-status-destructive mx-auto mb-4" />
           <h3 className="font-headline text-body-lg text-on-surface mb-1">
             {t('servers.loadFailed')}
@@ -449,19 +486,28 @@ export function Servers({ ohneHintergrund = false }: { ohneHintergrund?: boolean
         </div>
       )}
 
-      {!loadError && servers.length === 0 && (
-        <div className="msm-card p-12 text-center border-dashed border-2 border-outline-variant">
+      {!loadError && visibleServers.length === 0 && (
+        <div className="msm-card rounded-2xl border border-dashed border-outline bg-surface-container-low/80 backdrop-blur-xl p-12 text-center">
           <ServerIcon className="w-10 h-10 text-on-surface-variant mx-auto mb-4" />
           <h3 className="font-headline text-body-lg text-on-surface mb-1">
             {t('servers.noServers')}
           </h3>
           <p className="font-body-md text-sm text-on-surface-variant">
-            {t('servers.createHint')}
+            {!canCreateServer && shopEnabled
+              ? t('dashboard.rentFirstServerHint')
+              : t('servers.createHint')}
           </p>
+          {!canCreateServer && shopEnabled && (
+            <div className="mt-4">
+              <Link to="/" className={buttonClasses('primary')}>
+                {t('servers.configureInShop')}
+              </Link>
+            </div>
+          )}
         </div>
       )}
 
-      {hasCustomerServers && (
+      {showCustomerTabs && (
         <TabBar
           tabs={[
             { id: 'own' as const, labelKey: 'servers.tabs.own', icon: ServerIcon },
@@ -472,14 +518,14 @@ export function Servers({ ohneHintergrund = false }: { ohneHintergrund?: boolean
           ariaLabel={t('nav.servers')}
           embedded
           einzeilig
-          className="backdrop-blur-md border border-outline-variant/30 shadow-sm bg-surface-container-low/60"
+          className="backdrop-blur-xl border border-outline shadow-sm bg-surface-container-low/80"
         />
       )}
 
       {/* Ein leergefilterter Tab braucht seinen eigenen Leerzustand — eine
           Tab-Leiste ueber leerer Flaeche liest sich als "Server weg". */}
       {!loadError && servers.length > 0 && shownServers.length === 0 && (
-        <div className="msm-card p-12 text-center border-dashed border-2 border-outline-variant">
+        <div className="msm-card rounded-2xl border border-dashed border-outline bg-surface-container-low/80 backdrop-blur-xl p-12 text-center">
           <ServerIcon className="w-10 h-10 text-on-surface-variant mx-auto mb-4" />
           <h3 className="font-headline text-body-lg text-on-surface mb-1">
             {t('servers.noServers')}
@@ -487,80 +533,75 @@ export function Servers({ ohneHintergrund = false }: { ohneHintergrund?: boolean
         </div>
       )}
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        {shownServers.map((server) => (
-          <div
-            key={server.id}
-            className="msm-card p-5 cursor-pointer hover:border-mint-accent/40 transition-all"
-            onClick={() => navigate(`/servers/${server.id}`)}
-          >
-            <div className="flex items-center justify-between mb-2">
-              <div className="flex items-center gap-2 min-w-0">
-                <ServerIcon className="w-4 h-4 text-on-surface-variant shrink-0" />
-                <h3 className="font-headline text-body-md text-on-surface truncate">{server.name}</h3>
-                {server.node_name && (
-                  <Kurzinfo text={t('servers.node')} aussen="shrink-0">
-                    <Badge variant="info" aria-description={t('servers.node')}>
-                      <Network className="w-3 h-3 mr-1 inline" />
-                      {server.node_name}
-                    </Badge>
-                  </Kurzinfo>
-                )}
-                {server.server_kind === 'database' && (
-                  <Badge variant="info" className="shrink-0">
-                    <Database className="w-3 h-3 mr-1 inline" />
-                    {t('servers.kind.database')}
-                  </Badge>
-                )}
-                {server.is_hoster_managed && (
-                  <Badge variant="info" className="shrink-0">
-                    <Store className="w-3 h-3 mr-1 inline" />
-                    {t('servers.customerBadge')}
-                  </Badge>
-                )}
-              </div>
-              <span className={`font-mono-sm text-mono-sm px-2 py-0.5 rounded-full border shrink-0 ${statusClasses(server.status)}`}>
-                {t(`servers.status.${server.status}`, { defaultValue: server.status })}
+      {!loadError && shownServers.length > 0 && (
+        <div
+          className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-outline bg-surface-container-low/80 backdrop-blur-xl px-3.5 py-2.5 sm:px-4 sm:py-3"
+          data-testid="servers-status-deck"
+        >
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span
+              className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border font-body-md ${
+                shownRunningCount > 0
+                  ? 'bg-status-success/10 border-status-success/30 text-status-success'
+                  : 'bg-surface-container-highest border-outline text-on-surface-variant'
+              }`}
+            >
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${
+                  shownRunningCount > 0 ? 'bg-status-success animate-pulse' : 'bg-on-surface-variant/50'
+                }`}
+              />
+              {shownRunningCount} {t('dashboard.running')}
+            </span>
+            {shownStoppedCount > 0 && (
+              <span className="font-body-md px-2.5 py-0.5 rounded-full border border-outline/70 bg-surface-container-highest/60 text-on-surface-variant">
+                {t('dashboard.stoppedCount', { count: shownStoppedCount })}
               </span>
-            </div>
-            <p className="font-body-md text-sm text-on-surface-variant mb-4">
-              {gameName(server.game_type)}
-            </p>
-            <div className="grid grid-cols-3 gap-3 text-xs text-on-surface-variant">
-              <div className="flex items-center gap-1.5">
-                <Cpu className="w-3.5 h-3.5" />
-                <span className="font-body-md">
-                  {server.cpu_limit_percent ? `${server.cpu_limit_percent}%` : t('common.unlimited')}
-                </span>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <Activity className="w-3.5 h-3.5" />
-                <span className="font-body-md">
-                  {server.ram_limit_mb ? `${server.ram_limit_mb} MB` : t('common.unlimited')}
-                </span>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <HardDrive className="w-3.5 h-3.5" />
-                <span className="font-body-md">
-                  {server.disk_limit_gb ? `${server.disk_limit_gb} GB` : t('common.unlimited')}
-                </span>
-              </div>
-            </div>
+            )}
           </div>
+
+          <ServerStatusBlocks
+            servers={shownServers}
+            maxVisible={24}
+            testIdPrefix="servers-page-block"
+          />
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 lg:grid-cols-2 2xl:grid-cols-3 gap-4">
+        {visibleShownServers.map((server) => (
+          <ServerCard
+            key={server.id}
+            server={server}
+            gameLabel={gameName(server.game_type)}
+            variant="list"
+          />
         ))}
       </div>
+      {hasMoreShownServers && (
+        <div ref={shownServersSentinelRef} className="flex justify-center pt-2">
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            fingerziel
+            onClick={loadMoreShownServers}
+            data-testid="servers-load-more"
+          >
+            {t('servers.loadMoreServers', { remaining: remainingShownServers })}
+          </Button>
+        </div>
+      )}
 
-      {/* Create Modal */}
-      {showCreate && (
-        <div className="msm-modal-overlay overflow-y-auto">
-          <div className="msm-card w-full max-w-lg p-6 my-8">
-            <h2 className="font-headline text-headline-md text-primary mb-1">
-              {t('servers.create')}
-            </h2>
-            <p className="font-body-md text-sm text-on-surface-variant mb-6">
-              {t('servers.createDescription')}
-            </p>
-            <form onSubmit={handleCreate} className="space-y-4">
+      {/* Create Modal (Design-DNA Dialog + Input) */}
+      <Dialog open={showCreate} onOpenChange={setShowCreate}>
+        <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>{t('servers.create')}</DialogTitle>
+            <DialogDescription>{t('servers.createDescription')}</DialogDescription>
+          </DialogHeader>
+          <form onSubmit={handleCreate}>
+            <div className="p-6 space-y-4">
               {canCreateDatabaseServer && (
               <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-label={t('servers.kind.label')}>
                 {(['application', 'database'] as const).map((kind) => (
@@ -579,35 +620,78 @@ export function Servers({ ohneHintergrund = false }: { ohneHintergrund?: boolean
                 ))}
               </div>
               )}
-              <div>
-                <label className="block font-label-md text-label-md text-on-surface-variant mb-1.5 uppercase tracking-wider">
-                  {t('common.name')}
-                </label>
-                <input
-                  type="text"
-                  value={form.name}
-                  onChange={(e) => setForm({ ...form, name: e.target.value })}
-                  className="msm-input"
-                  required
-                />
-              </div>
+              <Input
+                label={t('common.name')}
+                type="text"
+                value={form.name}
+                onChange={(e) => setForm({ ...form, name: e.target.value })}
+                required
+              />
               {!isDatabaseServer && (
-              <div>
-                <label className="block font-label-md text-label-md text-on-surface-variant mb-1.5 uppercase tracking-wider">
-                  {t('servers.game')}
-                </label>
-                <Dropdown
-                  value={form.game_type || null}
-                  onChange={(value) => setForm({ ...form, game_type: value })}
-                  options={applicationGames.map((g) => ({
-                    value: g.id,
-                    label: g.name,
-                  }))}
-                  searchable={applicationGames.length > 5}
-                  placeholder={t('servers.game')}
-                  aria-label={t('servers.game')}
-                  data-testid="create-server-game"
-                />
+              <div className="space-y-3">
+                <div>
+                  <label className="block font-label-md text-label-md text-on-surface-variant mb-1.5 uppercase tracking-wider">
+                    {t('servers.game')}
+                  </label>
+                  <Dropdown
+                    value={selectedGameGroup?.key ?? null}
+                    onChange={(groupKey) => {
+                      const group = gameGroups.find((grp) => grp.key === groupKey)
+                      if (!group || group.items.length === 0) return
+                      const preferred = group.items.find((item) => item.id === form.game_type) ?? group.items[0]
+                      setForm({
+                        ...form,
+                        game_type: preferred.id,
+                        game_port: '',
+                        query_port: '',
+                        rcon_port: '',
+                        ports: {},
+                      })
+                    }}
+                    options={gameGroups.map((grp) => ({
+                      value: grp.key,
+                      label: grp.name,
+                      hint: grp.items.length > 1
+                        ? t('servers.gameGroupHint', { count: grp.items.length })
+                        : undefined,
+                    }))}
+                    searchable={gameGroups.length > 5}
+                    placeholder={t('servers.game')}
+                    aria-label={t('servers.game')}
+                    data-testid="create-server-game"
+                  />
+                </div>
+                {selectedGameGroup && selectedGameGroup.items.length > 1 && (
+                  <div>
+                    <label className="block font-label-md text-label-md text-on-surface-variant mb-1.5 uppercase tracking-wider">
+                      {t('servers.blueprintEdition')}
+                    </label>
+                    <Dropdown
+                      value={form.game_type || null}
+                      onChange={(value) => setForm({
+                        ...form,
+                        game_type: value,
+                        game_port: '',
+                        query_port: '',
+                        rcon_port: '',
+                        ports: {},
+                      })}
+                      options={selectedGameGroup.items.map((g) => ({
+                        value: g.id,
+                        label: resolveBlueprintEditionLabel(g, selectedGameGroup.name),
+                        hint: [
+                          g.source === 'community' ? t('blueprints.originCommunity') : null,
+                          g.mod_support ? 'Mods' : null,
+                          g.supports_steam_workshop ? 'Workshop' : null,
+                        ].filter(Boolean).join(' · ') || undefined,
+                      }))}
+                      searchable={selectedGameGroup.items.length > 5}
+                      placeholder={t('servers.selectBlueprintEdition')}
+                      aria-label={t('servers.blueprintEdition')}
+                      data-testid="create-server-blueprint"
+                    />
+                  </div>
+                )}
               </div>
               )}
               {isDatabaseServer && (
@@ -686,47 +770,32 @@ export function Servers({ ohneHintergrund = false }: { ohneHintergrund?: boolean
                   </p>
                 </div>
               )}
-              <div className="grid grid-cols-3 gap-3">
-                <div>
-                  <label className="block font-label-md text-label-md text-on-surface-variant mb-1.5 uppercase tracking-wider">
-                    {t('servers.cpuLimit')}
-                  </label>
-                  <input
-                    type="number"
-                    min={10}
-                    max={3200}
-                    value={form.cpu_limit_percent}
-                    onChange={(e) => setForm({ ...form, cpu_limit_percent: e.target.value })}
-                    className="msm-input"
-                    placeholder="%"
-                  />
-                </div>
-                <div>
-                  <label className="block font-label-md text-label-md text-on-surface-variant mb-1.5 uppercase tracking-wider">
-                    {t('servers.ramLimit')}
-                  </label>
-                  <input
-                    type="number"
-                    min={512}
-                    value={form.ram_limit_mb}
-                    onChange={(e) => setForm({ ...form, ram_limit_mb: e.target.value })}
-                    className="msm-input"
-                    placeholder="MB"
-                  />
-                </div>
-                <div>
-                  <label className="block font-label-md text-label-md text-on-surface-variant mb-1.5 uppercase tracking-wider">
-                    {t('servers.diskLimit')}
-                  </label>
-                  <input
-                    type="number"
-                    min={1}
-                    value={form.disk_limit_gb}
-                    onChange={(e) => setForm({ ...form, disk_limit_gb: e.target.value })}
-                    className="msm-input"
-                    placeholder="GB"
-                  />
-                </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <Input
+                  label={t('servers.cpuLimit')}
+                  type="number"
+                  min={10}
+                  max={3200}
+                  value={form.cpu_limit_percent}
+                  onChange={(e) => setForm({ ...form, cpu_limit_percent: e.target.value })}
+                  placeholder="%"
+                />
+                <Input
+                  label={t('servers.ramLimit')}
+                  type="number"
+                  min={512}
+                  value={form.ram_limit_mb}
+                  onChange={(e) => setForm({ ...form, ram_limit_mb: e.target.value })}
+                  placeholder="MB"
+                />
+                <Input
+                  label={t('servers.diskLimit')}
+                  type="number"
+                  min={1}
+                  value={form.disk_limit_gb}
+                  onChange={(e) => setForm({ ...form, disk_limit_gb: e.target.value })}
+                  placeholder="GB"
+                />
               </div>
 
               {/* Phase 2: Bind-IP + Ports */}
@@ -777,14 +846,14 @@ export function Servers({ ohneHintergrund = false }: { ohneHintergrund?: boolean
                 const mappedPorts = mapBlueprintPorts(portDefs)
 
                 return (
-                  <div className="grid grid-cols-3 gap-3" data-testid="port-fields">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3" data-testid="port-fields">
                     {mappedPorts.map((p) => {
                       const role = p.mappedRole
                       const isLegacy = role === 'game' || role === 'query' || role === 'rcon'
                       const val = isLegacy
                         ? (role === 'game' ? form.game_port : role === 'query' ? form.query_port : form.rcon_port)
                         : (form.ports[role] || '')
-                      
+
                       const baseRole = labelRole(role)
                       const label = baseRole === 'game'
                         ? t('servers.gamePort')
@@ -797,34 +866,30 @@ export function Servers({ ohneHintergrund = false }: { ohneHintergrund?: boolean
                         : `${role.replace('_', ' ').toUpperCase()} (${p.protocol.toUpperCase()})`
 
                       return (
-                        <div key={role}>
-                          <label className="block font-label-md text-label-md text-on-surface-variant mb-1.5 uppercase tracking-wider">
-                            {label}
-                          </label>
-                          <input
-                            type="number"
-                            min={1024}
-                            max={65535}
-                            value={val}
-                            onChange={(e) => {
-                              if (isLegacy) {
-                                const fieldKey = role === 'game' ? 'game_port' : role === 'query' ? 'query_port' : 'rcon_port'
-                                setForm({ ...form, [fieldKey]: e.target.value })
-                              } else {
-                                setForm({
-                                  ...form,
-                                  ports: {
-                                    ...form.ports,
-                                    [role]: e.target.value,
-                                  },
-                                })
-                              }
-                            }}
-                            className="msm-input"
-                            placeholder={t('servers.portAuto')}
-                            data-testid={`port-input-${role}`}
-                          />
-                        </div>
+                        <Input
+                          key={role}
+                          label={label}
+                          type="number"
+                          min={1024}
+                          max={65535}
+                          value={val}
+                          onChange={(e) => {
+                            if (isLegacy) {
+                              const fieldKey = role === 'game' ? 'game_port' : role === 'query' ? 'query_port' : 'rcon_port'
+                              setForm({ ...form, [fieldKey]: e.target.value })
+                            } else {
+                              setForm({
+                                ...form,
+                                ports: {
+                                  ...form.ports,
+                                  [role]: e.target.value,
+                                },
+                              })
+                            }
+                          }}
+                          placeholder={t('servers.portAuto')}
+                          data-testid={`port-input-${role}`}
+                        />
                       )
                     })}
                   </div>
@@ -857,41 +922,37 @@ export function Servers({ ohneHintergrund = false }: { ohneHintergrund?: boolean
                 </label>
                 {form.postgres_enabled && (
                   <div className="mt-4 max-w-36">
-                    <label className="block font-label-md text-label-md text-on-surface-variant mb-1.5 uppercase tracking-wider">
-                      {t('servers.postgres.count')}
-                    </label>
-                    <input
+                    <Input
+                      label={t('servers.postgres.count')}
                       type="number"
                       min={1}
                       max={20}
                       value={form.postgres_database_count}
                       onChange={(e) => setForm({ ...form, postgres_database_count: e.target.value || '1' })}
-                      className="msm-input"
                     />
                   </div>
                 )}
               </div>
               )}
-              <div className="flex gap-3 pt-2">
-                <Button variant="secondary"
-                  type="button"
-                  className="flex-1"
-                  onClick={() => setShowCreate(false)}
-                >
-                  {t('common.cancel')}
-                </Button>
-                <Button
-                  type="submit"
-                  className="flex-1 disabled:opacity-50"
-                  disabled={creating || nodesLoading || interfacesLoading || interfaces.length === 0 || !(form.public_bind_ip || defaultBindIp)}
-                >
-                  {creating ? t('common.loading') : t('servers.create')}
-                </Button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+            </div>
+            <DialogFooter>
+              <Button
+                variant="secondary"
+                type="button"
+                onClick={() => setShowCreate(false)}
+              >
+                {t('common.cancel')}
+              </Button>
+              <Button
+                type="submit"
+                disabled={creating || nodesLoading || interfacesLoading || interfaces.length === 0 || !(form.public_bind_ip || defaultBindIp)}
+              >
+                {creating ? t('common.loading') : t('servers.create')}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
       </main>
       <PostgresCredentialsDialog credentials={oneTimeCredentials} onClose={() => setOneTimeCredentials([])} />
     </div>

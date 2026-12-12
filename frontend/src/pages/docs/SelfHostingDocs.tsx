@@ -56,7 +56,7 @@ export function SelfHostingDocs() {
   ]
 
   return (
-    <main className="msm-page mx-auto max-w-6xl">
+    <div className="msm-page mx-auto max-w-6xl">
       <PageHeader
         eyebrow={t('docsSelfHosting.eyebrow')}
         title={t('docsSelfHosting.title')}
@@ -83,6 +83,7 @@ export function SelfHostingDocs() {
           { id: 'component-migration', label: t('docsSelfHosting.migration.title') },
           { id: 'enrollment', label: t('docsSelfHosting.enrollment.title') },
           { id: 'guardian-state', label: t('docsSelfHosting.guardian.title') },
+          { id: 'node-isolation', label: t('docsSelfHosting.nodeIsolation.title') },
           { id: 'db-encryption', label: t('docsSelfHosting.encryption.title') },
           { id: 'vault-cloud', label: t('docsSelfHosting.vaultCloud.title') },
           { id: 'postgres-studio', label: t('docsSelfHosting.postgres.title') },
@@ -91,12 +92,14 @@ export function SelfHostingDocs() {
           { id: 'hoster-integration', label: t('docsSelfHosting.hoster.title') },
           { id: 'voice-mode', label: t('docsSelfHosting.voice.title') },
           { id: 'ai-custom-providers', label: t('docsSelfHosting.aiCustom.title') },
+          { id: 'ai-anthropic-guardrails', label: t('docsSelfHosting.aiAnthropic.title') },
           { id: 'messenger-calls', label: t('docsSelfHosting.calls.title') },
           { id: 'e2ee-delivery-state', label: t('docsSelfHosting.e2eeState.title') },
           { id: 'docs-sidecar', label: t('docsSelfHosting.docsSidecar.title') },
           { id: 'push-notifications', label: t('docsSelfHosting.push.title') },
           { id: 'smart-system', label: t('docsSelfHosting.smartSystem.title') },
           { id: 'secure-browser', label: t('docsSelfHosting.secureBrowser.title') },
+          { id: 'einvoice-toolchain', label: t('docsSelfHosting.einvoiceToolchain.title') },
         ]}
       />
 
@@ -150,6 +153,9 @@ export function SelfHostingDocs() {
         </p>
         <p className="mt-3 border-l-2 border-primary/50 pl-4 text-sm leading-6 text-on-surface-variant">
           {t('docsSelfHosting.install.caddyUpdate')}
+        </p>
+        <p className="mt-3 border-l-2 border-primary/50 pl-4 text-sm leading-6 text-on-surface-variant">
+          {t('docsSelfHosting.install.gracefulUpdate')}
         </p>
       </section>
 
@@ -269,6 +275,24 @@ export function SelfHostingDocs() {
             <div key={item} className="bg-surface-container p-4">
               <dt className="text-sm font-semibold text-on-surface">{t(`docsSelfHosting.guardian.${item}.title`)}</dt>
               <dd className="mt-1 text-sm leading-6 text-on-surface-variant">{t(`docsSelfHosting.guardian.${item}.body`)}</dd>
+            </div>
+          ))}
+        </dl>
+      </section>
+
+      <section aria-labelledby="node-isolation" className="msm-card mb-10 p-5 sm:p-6">
+        <div className="flex items-start gap-3">
+          <ShieldCheck className="mt-0.5 h-5 w-5 shrink-0 text-primary" />
+          <div>
+            <h2 id="node-isolation" className={`${SPRUNGZIEL_ABSTAND} font-headline text-headline-md text-on-surface`}>{t('docsSelfHosting.nodeIsolation.title')}</h2>
+            <p className="mt-2 max-w-3xl text-sm leading-6 text-on-surface-variant">{t('docsSelfHosting.nodeIsolation.intro')}</p>
+          </div>
+        </div>
+        <dl className="mt-5 grid gap-px overflow-hidden rounded-xl border border-outline-variant bg-outline-variant md:grid-cols-2">
+          {(['users', 'slices', 'multiworker', 'network', 'storage', 'runtime'] as const).map(item => (
+            <div key={item} className="bg-surface-container p-4">
+              <dt className="text-sm font-semibold text-on-surface">{t(`docsSelfHosting.nodeIsolation.${item}.title`)}</dt>
+              <dd className="mt-1 text-sm leading-6 text-on-surface-variant">{t(`docsSelfHosting.nodeIsolation.${item}.body`)}</dd>
             </div>
           ))}
         </dl>
@@ -472,6 +496,29 @@ export function SelfHostingDocs() {
         </div>
       </section>
 
+      {/* Nativer Anthropic-Provider, Prompt-Cache-stabiles Tool-Routing und Guardrails. */}
+      <section aria-labelledby="ai-anthropic-guardrails" className="msm-card mb-10 p-5 sm:p-6">
+        <div className="flex items-start gap-3">
+          <ShieldCheck className="mt-0.5 h-5 w-5 shrink-0 text-primary" />
+          <div>
+            <h2 id="ai-anthropic-guardrails" className={`${SPRUNGZIEL_ABSTAND} font-headline text-headline-md text-on-surface`}>
+              {t('docsSelfHosting.aiAnthropic.title')}
+            </h2>
+            <p className="mt-2 max-w-3xl text-sm leading-6 text-on-surface-variant">
+              {t('docsSelfHosting.aiAnthropic.intro')}
+            </p>
+          </div>
+        </div>
+        <dl className="mt-5 grid gap-px overflow-hidden rounded-xl border border-outline-variant bg-outline-variant md:grid-cols-2">
+          {(['directProvider', 'cachingRouting', 'guardrails', 'slimPrompt'] as const).map(item => (
+            <div key={item} className="bg-surface-container p-4">
+              <dt className="text-sm font-semibold text-on-surface">{t(`docsSelfHosting.aiAnthropic.${item}.title`)}</dt>
+              <dd className="mt-1 text-sm leading-6 text-on-surface-variant">{t(`docsSelfHosting.aiAnthropic.${item}.body`)}</dd>
+            </div>
+          ))}
+        </dl>
+      </section>
+
       {/* Anrufe im Messenger. Der Betreiber hat hier genau eine Entscheidung —
           eigener Medienserver oder fremder — und die hat eine Folge, die man
           ihm sagen muss: wo die Raum- und Zeitdaten liegen. */}
@@ -636,6 +683,28 @@ export function SelfHostingDocs() {
         ))}
       </section>
 
+      <section aria-labelledby="einvoice-toolchain" className="msm-card mb-10 p-5 sm:p-6">
+        <div className="flex items-start gap-3">
+          <FileArchive className="mt-0.5 h-5 w-5 shrink-0 text-primary" />
+          <div>
+            <h2 id="einvoice-toolchain" className={`${SPRUNGZIEL_ABSTAND} font-headline text-headline-md text-on-surface`}>
+              {t('docsSelfHosting.einvoiceToolchain.title')}
+            </h2>
+            <p className="mt-2 max-w-3xl text-sm leading-6 text-on-surface-variant">
+              {t('docsSelfHosting.einvoiceToolchain.intro')}
+            </p>
+          </div>
+        </div>
+        <dl className="mt-5 grid gap-px overflow-hidden rounded-xl border border-outline-variant bg-outline-variant md:grid-cols-2">
+          {(['packages', 'pinned', 'runtime', 'fallback'] as const).map(item => (
+            <div key={item} className="bg-surface-container p-4">
+              <dt className="text-sm font-semibold text-on-surface">{t(`docsSelfHosting.einvoiceToolchain.${item}.title`)}</dt>
+              <dd className="mt-1 text-sm leading-6 text-on-surface-variant">{t(`docsSelfHosting.einvoiceToolchain.${item}.body`)}</dd>
+            </div>
+          ))}
+        </dl>
+      </section>
+
       <aside className="mb-8 flex gap-3 rounded-xl border border-status-warning/30 bg-status-warning/10 p-4 text-status-warning" aria-labelledby="database-compatibility">
         <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0" />
         <div>
@@ -654,6 +723,6 @@ export function SelfHostingDocs() {
           {t('docsSelfHosting.navigation.docs')}
         </Link>
       </nav>
-    </main>
+    </div>
   )
 }

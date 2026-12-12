@@ -2,7 +2,7 @@
  * Die Server-Verwaltung der App.
  *
  * Sie zeigt die Seiten des Panels und liest ihre Sichtbarkeit aus derselben
- * Navigation wie die Web-Seitenleiste. Geprüft wird beides: welche Reiter aus
+ * Navigation wie die Web-Kopfleiste. Geprüft wird beides: welche Reiter aus
  * den Rechten folgen, und dass unter jedem Pfad die erwartete Panel-Seite
  * erscheint.
  */
@@ -13,14 +13,18 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import i18n from '@/i18n'
 import { useAuthStore } from '@/stores/authStore'
 import { usePermissionsStore } from '@/stores/permissionsStore'
+import { useServerWallpaperStore, wallpaperMotiv } from '@/stores/serverWallpaperStore'
 import type { User } from '@/types'
 import type { MePermissions } from '@/types/permissions'
 
 const { rechte } = vi.hoisted(() => ({ rechte: new Set<string>() }))
 
-vi.mock('@/hooks/useHasPermission', () => ({
-  useHasPermission: (key: string) => rechte.has(key),
-}))
+vi.mock('@/hooks/useHasPermission', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/hooks/useHasPermission')>()
+  // Nur die Schlüsselprüfung ist gestellt; useIsOwner und useEffectivePermissions
+  // lesen den echten Store, den rechteSetzen steuert.
+  return { ...actual, useHasPermission: (key: string) => rechte.has(key) }
+})
 
 vi.mock('@/pages/Dashboard', () => ({ Dashboard: () => <div data-testid="dashboard-seite" /> }))
 vi.mock('@/pages/Servers', () => ({ Servers: () => <div data-testid="server-seite" /> }))
@@ -70,6 +74,28 @@ describe('DashboardBereich', () => {
     rechte.clear()
     useAuthStore.setState({ user: MITGLIED, isAuthenticated: true, isLoading: false })
     rechteSetzen({})
+    useServerWallpaperStore.getState().clear()
+  })
+
+  it('zeigt das Server-Titelbild statt des Panoramas, wenn die Detailseite eines gesetzt hat', async () => {
+    useAuthStore.setState({ user: BETREIBER, isAuthenticated: true, isLoading: false })
+    rechteSetzen({ is_owner: true })
+    useServerWallpaperStore.setState({
+      activeWallpaper: wallpaperMotiv(7, '/api/servers/7/wallpaper'),
+    })
+    const { container } = zeige('/servers/7')
+    await screen.findByTestId('server-detail-seite')
+    const ebene = container.querySelector('div[style*="background-image"]')
+    expect(ebene?.getAttribute('style')).toContain('/api/servers/7/wallpaper')
+  })
+
+  it('fällt ohne Titelbild aufs Panorama zurück', async () => {
+    useAuthStore.setState({ user: BETREIBER, isAuthenticated: true, isLoading: false })
+    rechteSetzen({ is_owner: true })
+    const { container } = zeige('/servers/7')
+    await screen.findByTestId('server-detail-seite')
+    const ebene = container.querySelector('div[style*="background-image"]')
+    expect(ebene?.getAttribute('style')).not.toContain('/api/servers/7/wallpaper')
   })
 
   it('zeigt dem Betreiber die Reiter der Panel-Navigation und die Verwaltung im Mehr-Menü', async () => {
@@ -90,7 +116,7 @@ describe('DashboardBereich', () => {
     expect(await screen.findByTestId('dashboard-seite')).toBeInTheDocument()
   })
 
-  it('blendet Reiter ohne Recht aus — dieselben Regeln wie die Web-Seitenleiste', () => {
+  it('blendet Reiter ohne Recht aus — dieselben Regeln wie die Web-Kopfleiste', () => {
     rechte.add('nodes.read')
     rechteSetzen({ global_keys: ['nodes.read'] })
     zeige('/')

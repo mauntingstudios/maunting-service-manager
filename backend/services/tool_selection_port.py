@@ -6,9 +6,17 @@ HOTSET = frozenset({
     "list_my_servers",
     "read_server_status",
     "read_server_logs",
+    "list_server_files",
+    "search_server_files",
+    "read_config",
+    "propose_config_patch",
+    "propose_config_set",
+    "propose_config_update",
     "analyze_region",
     "control_region_camera",
     "web_search",
+    "read_web_page",
+    "ask_user",
     "search_docs",
     # Ohne `read_docs` findet `search_docs` nur Ausschnitte: den Abschnitt
     # selbst liest erst sie. Bis zum 07.10.2026 kam sie ueber die Seitentitel
@@ -43,7 +51,13 @@ DOMAIN_PACKS: dict[str, frozenset[str]] = {
         "propose_config_patch",
         "propose_config_set",
         "propose_mod_install",
+        "propose_mod_batch_install",
+        "propose_modpack_install",
         "propose_mod_toggle",
+        "propose_mod_delete",
+        "search_workshop_mods",
+        "read_steam_collection",
+        "read_mod_details",
         "search_curseforge_modpacks",
         "search_curseforge_mods",
     }),
@@ -75,6 +89,17 @@ DOMAIN_PACKS: dict[str, frozenset[str]] = {
         "analyze_region",
         "control_region_camera",
     }),
+    "teams": frozenset({
+        "list_teams",
+        "read_team_overview",
+        "propose_team_create",
+        "propose_team_role_set",
+        "propose_team_role_delete",
+        "propose_team_member_roles",
+        "propose_team_member_invite",
+        "propose_team_member_remove",
+        "propose_team_server_grants",
+    }),
 }
 
 
@@ -87,11 +112,23 @@ _DESKTOP_ABSICHT = (
     "öffne", "oeffne", "starte", "installiere", "programm",
 )
 
+_AUFGABEN_ABSICHT = (
+    "benachrichtig", "erinner", "sobald", "auf dem laufenden",
+    "bescheid", "überwach", "ueberwach", "informier", "alarm",
+    "geplante aufgabe", "stehenden auftrag", "stehender auftrag",
+)
+
 
 def desktop_absicht(query: str) -> bool:
     """Nennt die Frage ausdruecklich den Rechner oder eine Eingabe?"""
     text = (query or "").lower()
     return any(wort in text for wort in _DESKTOP_ABSICHT)
+
+
+def aufgaben_absicht(query: str) -> bool:
+    """Nennt die Anfrage eine Erinnerung, Ueberwachung oder geplante Aufgabe?"""
+    text = (query or "").lower()
+    return any(wort in text for wort in _AUFGABEN_ABSICHT)
 
 
 def desktop_erlaubt(
@@ -147,8 +184,13 @@ def pflichtwerkzeuge(
     Das gilt ausdruecklich auch fuer ``desktop_launch_app``: „oeffne das Bild“
     ist ein Rechnerauftrag, „was steht auf dem Bild?“ nicht.
     """
+    aufgaben_pflicht = (
+        frozenset({"list_tasks", "propose_task_set", "propose_task_delete"}) & erlaubt
+        if aufgaben_absicht(query)
+        else frozenset()
+    )
     if herkunft != "desktop":
-        return frozenset()
+        return aufgaben_pflicht
     from services.ai_tool_registry import DESKTOP_TOOLS, GEHIRN_DESKTOP
 
     pflicht = GEHIRN_DESKTOP & erlaubt
@@ -158,4 +200,4 @@ def pflichtwerkzeuge(
         # `desktop_launch_app` blieb hier frueher stehen und war genau der
         # Weg, auf dem ein hochgeladenes Bild als Rechnerauftrag endete.
         pflicht = pflicht - DESKTOP_TOOLS
-    return pflicht
+    return pflicht | aufgaben_pflicht

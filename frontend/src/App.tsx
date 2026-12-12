@@ -9,11 +9,25 @@ import { ToastContainer } from '@/components/app/ToastContainer'
 import { ConfirmDialog } from '@/components/app/ConfirmDialog'
 import { PromptDialog } from '@/components/app/PromptDialog'
 import { Loader } from '@/components/app/Loader'
-import { SmartcardWalletModal } from './desktop/vault/SmartcardWalletModal'
+const SmartcardWalletModal =
+  import.meta.env.MODE !== 'test' && typeof __MSM_APP__ === 'string' && __MSM_APP__ === 'web'
+    ? null
+    : lazy(() =>
+        import('./desktop/vault/SmartcardWalletModal').then((module) => ({
+          default: module.SmartcardWalletModal,
+        })),
+      )
 
 function WalletRoute() {
   const navigate = useNavigate()
-  return <SmartcardWalletModal isOpen={true} onClose={() => navigate(-1)} />
+  if (!SmartcardWalletModal) {
+    return <Navigate to={PANEL_HOME} replace />
+  }
+  return (
+    <Suspense fallback={<Loader />}>
+      <SmartcardWalletModal isOpen={true} onClose={() => navigate(-1)} />
+    </Suspense>
+  )
 }
 
 const SetupWizard = lazy(() => import('./pages/SetupWizard').then(module => ({ default: module.SetupWizard })))
@@ -31,12 +45,14 @@ const ServerDetail = lazy(() => import('./pages/ServerDetail').then(module => ({
 const Users = lazy(() => import('./pages/Users').then(module => ({ default: module.Users })))
 const Roles = lazy(() => import('./pages/Roles').then(module => ({ default: module.Roles })))
 const Settings = lazy(() => import('./pages/Settings').then(module => ({ default: module.Settings })))
+const AiProviders = lazy(() => import('./pages/settings/AiTab').then(module => ({ default: module.AiTab })))
 const Profile = lazy(() => import('./pages/Profile').then(module => ({ default: module.Profile })))
 const Docs = lazy(() => import('./pages/Docs').then(module => ({ default: module.Docs })))
 const BlueprintsDocs = lazy(() => import('./pages/docs/BlueprintsDocs').then(module => ({ default: module.BlueprintsDocs })))
 const OAuthDocs = lazy(() => import('./pages/docs/OAuthDocs').then(module => ({ default: module.OAuthDocs })))
 const SelfHostingDocs = lazy(() => import('./pages/docs/SelfHostingDocs').then(module => ({ default: module.SelfHostingDocs })))
 const HosterApiDocs = lazy(() => import('./pages/docs/HosterApiDocs').then(module => ({ default: module.HosterApiDocs })))
+const TroubleshootingDocs = lazy(() => import('./pages/docs/TroubleshootingDocs').then(module => ({ default: module.TroubleshootingDocs })))
 const Blueprints = lazy(() => import('./pages/Blueprints').then(module => ({ default: module.Blueprints })))
 const PanelBackups = lazy(() => import('./pages/PanelBackups').then(module => ({ default: module.PanelBackups })))
 const PanelDatabase = lazy(() => import('./pages/PanelDatabase').then(module => ({ default: module.PanelDatabase })))
@@ -50,7 +66,23 @@ const Messenger = lazy(() => import('./pages/Messenger').then(module => ({ defau
 const Documents = lazy(() => import('./pages/Documents').then(module => ({ default: module.Documents })))
 const DocumentShareClaim = lazy(() => import('./pages/DocumentShareClaim').then(module => ({ default: module.DocumentShareClaim })))
 const Benutzerprofil = lazy(() => import('./pages/Benutzerprofil').then(module => ({ default: module.Benutzerprofil })))
+const ShopWeiche = lazy(() => import('./shop/ShopWeiche').then(module => ({ default: module.ShopWeiche })))
+const ShopRahmen = lazy(() => import('./shop/ShopRahmen').then(module => ({ default: module.ShopRahmen })))
+const NewsWeiche = lazy(() => import('./pages/NewsWeiche').then(module => ({ default: module.NewsWeiche })))
+const NewsOverview = lazy(() => import('./pages/NewsOverview').then(module => ({ default: module.NewsOverview })))
+const NewsDetail = lazy(() => import('./pages/NewsDetail').then(module => ({ default: module.NewsDetail })))
+const ShopStart = lazy(() => import('./shop/pages/ShopStart').then(module => ({ default: module.ShopStart })))
+const ShopSpiel = lazy(() => import('./shop/pages/ShopSpiel').then(module => ({ default: module.ShopSpiel })))
+const ShopKasse = lazy(() => import('./shop/pages/ShopKasse').then(module => ({ default: module.ShopKasse })))
+const KontoWeiche = lazy(() => import('./shop/pages/konto/KontoWeiche').then(module => ({ default: module.KontoWeiche })))
+const KontoBestellungen = lazy(() => import('./shop/pages/konto/KontoBestellungen').then(module => ({ default: module.KontoBestellungen })))
+const KontoBestellungDetail = lazy(() => import('./shop/pages/konto/KontoBestellungDetail').then(module => ({ default: module.KontoBestellungDetail })))
+const KontoRechnungen = lazy(() => import('./shop/pages/konto/KontoRechnungen').then(module => ({ default: module.KontoRechnungen })))
+const KontoZahlungsmethoden = lazy(() => import('./shop/pages/konto/KontoZahlungsmethoden').then(module => ({ default: module.KontoZahlungsmethoden })))
+const KontoAbos = lazy(() => import('./shop/pages/konto/KontoAbos').then(module => ({ default: module.KontoAbos })))
+const KontoProfil = lazy(() => import('./shop/pages/konto/KontoProfil').then(module => ({ default: module.KontoProfil })))
 import { apiUrl } from '@/config/api'
+import { PANEL_HOME } from '@/lib/panelWege'
 import { useAuthStore } from '@/stores/authStore'
 import { usePublicSettingsStore } from '@/stores/publicSettingsStore'
 import { PrivacyAcknowledgementNotice } from '@/components/app/PrivacyAcknowledgementNotice'
@@ -58,20 +90,34 @@ import { PrivacyNoticeVisibilityContext } from '@/components/app/PrivacyNoticeVi
 import { SupportWidgetLoader } from './components/SupportWidgetLoader'
 import { initOfflineSync } from './lib/offlineSync'
 import { cleanupPreloadUrlParam } from './lib/preloadSelbstheilung'
+import { still } from './lib/still'
 import { useKontoBundNachholen } from './hooks/useKontoBundNachholen'
 import { SaisonDeko } from './season/SaisonDeko'
 
+const SETUP_COMPLETED_KEY = 'msm_setup_completed'
+
+function hasCachedSetupCompleted(): boolean {
+  try {
+    if (localStorage.getItem(SETUP_COMPLETED_KEY) === '1') return true
+  } catch (err) {
+    still(err, 'app:readSetupFlag')
+  }
+  return Boolean(useAuthStore.getState().user)
+}
+
 function App() {
-  const [setupRequired, setSetupRequired] = useState<boolean | null>(null)
-  const [setupEmailConfigured, setSetupEmailConfigured] = useState(false)
-  const [privacyNoticeVisible, setPrivacyNoticeVisible] = useState(true)
-  // Einzelne Felder statt des ganzen Stores: sonst zeichnete jede Änderung am
-  // Benutzer (Avatar, Status) den ganzen Routenbaum samt Shell neu.
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated)
   const calendarEnabled = usePublicSettingsStore((s) => s.calendar_enabled)
   const notesEnabled = usePublicSettingsStore((s) => s.notes_enabled)
   const docsEnabled = usePublicSettingsStore((s) => s.docs_enabled)
   const socialEnabled = usePublicSettingsStore((s) => s.social_enabled)
+  const [setupRequired, setSetupRequired] = useState<boolean | null>(() =>
+    hasCachedSetupCompleted() ? false : null,
+  )
+  const [setupEmailConfigured, setSetupEmailConfigured] = useState(false)
+  const [privacyNoticeVisible, setPrivacyNoticeVisible] = useState(true)
+  // Einzelne Felder statt des ganzen Stores: sonst zeichnete jede Änderung am
+  // Benutzer (Avatar, Status) den ganzen Routenbaum samt Shell neu.
 
   // Der Konto-Schluessel wird auch ausserhalb des Messengers nachgeholt. Der
   // Lauf ist idempotent und still; er sendet nur an freigegebene Geraete.
@@ -84,13 +130,46 @@ function App() {
   }, [])
 
   useEffect(() => {
-    fetch(apiUrl('/auth/setup-status'), { credentials: 'include' })
-      .then((res) => res.json())
-      .then((data) => {
-        setSetupRequired(data.setup_required)
-        setSetupEmailConfigured(Boolean(data.email_configured))
+    let active = true
+    const controller = new AbortController()
+    const timeoutId = setTimeout(() => controller.abort(), 4000)
+
+    fetch(apiUrl('/auth/setup-status'), {
+      credentials: 'include',
+      signal: controller.signal,
+    })
+      .then((res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`)
+        return res.json()
       })
-      .catch(() => setSetupRequired(false))
+      .then((data) => {
+        if (!active) return
+        const required = Boolean(data?.setup_required)
+        try {
+          if (required) {
+            localStorage.removeItem(SETUP_COMPLETED_KEY)
+          } else {
+            localStorage.setItem(SETUP_COMPLETED_KEY, '1')
+          }
+        } catch (err) {
+          still(err, 'app:writeSetupFlag')
+        }
+        setSetupRequired(required)
+        setSetupEmailConfigured(Boolean(data?.email_configured))
+      })
+      .catch(() => {
+        if (!active) return
+        setSetupRequired((prev) => (prev === null ? false : prev))
+      })
+      .finally(() => {
+        clearTimeout(timeoutId)
+      })
+
+    return () => {
+      active = false
+      clearTimeout(timeoutId)
+      controller.abort()
+    }
   }, [])
 
   // Den Anmeldezustand einmal beim Start klären. Ohne das bliebe isAuthenticated bei
@@ -110,7 +189,14 @@ function App() {
         <Loader fullScreen label="Maunting Service Manager" />
       }>
         <SetupWizard
-          onComplete={() => setSetupRequired(false)}
+          onComplete={() => {
+            try {
+              localStorage.setItem(SETUP_COMPLETED_KEY, '1')
+            } catch (err) {
+              still(err, 'app:completeSetupFlag')
+            }
+            setSetupRequired(false)
+          }}
           emailConfigured={setupEmailConfigured}
         />
       </Suspense>
@@ -125,6 +211,36 @@ function App() {
         <Loader fullScreen label="Maunting Service Manager" />
       }>
         <Routes>
+        {/* Oeffentliche Storefront. Der Shop-Schalter entscheidet, ob sie
+            sichtbar ist; aus = `/` fuehrt ins Panel. */}
+        <Route path="/" element={<ShopWeiche />}>
+          <Route index element={<ShopStart />} />
+          <Route path="shop" element={<Navigate to="/" replace />} />
+          <Route path="shop/:spielId" element={<ShopSpiel />} />
+          <Route path="shop/:spielId/kasse" element={<ShopKasse />} />
+          <Route path="shop/addon/:addonId/kasse" element={<ShopKasse />} />
+        </Route>
+
+        {/* Integriertes News-System für Storefront und Self-Hosted-Community */}
+        <Route element={<NewsWeiche />}>
+          <Route path="/news" element={<NewsOverview />} />
+          <Route path="/news/:slug" element={<NewsDetail />} />
+        </Route>
+
+        {/* Kundenbereich bleibt fuer bestehende Abos/Rechnungen/Profil auch
+            dann erreichbar, wenn die Storefront deaktiviert ist. */}
+        <Route path="/konto" element={<ShopRahmen />}>
+          <Route element={<KontoWeiche />}>
+            <Route index element={<Navigate to="bestellungen" replace />} />
+            <Route path="bestellungen" element={<KontoBestellungen />} />
+            <Route path="bestellungen/:id" element={<KontoBestellungDetail />} />
+            <Route path="rechnungen" element={<KontoRechnungen />} />
+            <Route path="zahlungsmethoden" element={<KontoZahlungsmethoden />} />
+            <Route path="abos" element={<KontoAbos />} />
+            <Route path="profil" element={<KontoProfil />} />
+          </Route>
+        </Route>
+
         {/* Oeffentliche Auth-Routen — nur fuer nicht-eingeloggte User */}
         <Route path="/login" element={<PublicOnlyRoute><Login /></PublicOnlyRoute>} />
         <Route path="/register" element={<PublicOnlyRoute><Register /></PublicOnlyRoute>} />
@@ -148,7 +264,7 @@ function App() {
 
         {/* Geschuetzte App-Routen */}
         <Route path="/*" element={<ProtectedRoute><Shell /></ProtectedRoute>}>
-          <Route index element={<Dashboard />} />
+          <Route path="dashboard" element={<Dashboard />} />
           <Route path="servers" element={<Servers />} />
           <Route path="servers/:id" element={<ServerDetail />} />
           <Route
@@ -175,10 +291,40 @@ function App() {
               </RequirePermission>
             }
           />
+          <Route
+            path="admin/ai-providers"
+            element={
+              <RequirePermission routeKey="settings">
+                <AiProviders />
+              </RequirePermission>
+            }
+          />
           <Route path="profile" element={<Profile />} />
           <Route path="einstellungen" element={<Navigate to="/profile" replace />} />
-          <Route path="calendar" element={calendarEnabled ? <Calendar /> : <Navigate to="/" replace />} />
-          <Route path="notes" element={notesEnabled ? <Notes /> : <Navigate to="/" replace />} />
+          <Route
+            path="calendar"
+            element={
+              calendarEnabled ? (
+                <RequirePermission routeKey="calendar">
+                  <Calendar />
+                </RequirePermission>
+              ) : (
+                <Navigate to={PANEL_HOME} replace />
+              )
+            }
+          />
+          <Route
+            path="notes"
+            element={
+              notesEnabled ? (
+                <RequirePermission routeKey="notes">
+                  <Notes />
+                </RequirePermission>
+              ) : (
+                <Navigate to={PANEL_HOME} replace />
+              )
+            }
+          />
           <Route
             path="dokumente"
             element={
@@ -187,13 +333,13 @@ function App() {
                   <Documents />
                 </RequirePermission>
               ) : (
-                <Navigate to="/" replace />
+                <Navigate to={PANEL_HOME} replace />
               )
             }
           />
           <Route
             path="dokumente/freigabe/:token"
-            element={docsEnabled ? <DocumentShareClaim /> : <Navigate to="/" replace />}
+            element={docsEnabled ? <DocumentShareClaim /> : <Navigate to={PANEL_HOME} replace />}
           />
           <Route
             path="dokumente/:uid"
@@ -203,23 +349,60 @@ function App() {
                   <Documents />
                 </RequirePermission>
               ) : (
-                <Navigate to="/" replace />
+                <Navigate to={PANEL_HOME} replace />
               )
             }
           />
           <Route path="social" element={<Navigate to="/profile" replace />} />
-          <Route path="chat" element={socialEnabled ? <Messenger /> : <Navigate to="/" replace />} />
-          <Route path="chat/join/:inviteCode" element={socialEnabled ? <Messenger /> : <Navigate to="/" replace />} />
-          <Route path="messenger" element={<Navigate to={socialEnabled ? '/chat' : '/'} replace />} />
-          <Route path="user/:userId" element={socialEnabled ? <Benutzerprofil /> : <Navigate to="/" replace />} />
+          <Route
+            path="chat"
+            element={
+              socialEnabled ? (
+                <RequirePermission routeKey="chat">
+                  <Messenger />
+                </RequirePermission>
+              ) : (
+                <Navigate to={PANEL_HOME} replace />
+              )
+            }
+          />
+          <Route
+            path="chat/join/:inviteCode"
+            element={
+              socialEnabled ? (
+                <RequirePermission routeKey="chat">
+                  <Messenger />
+                </RequirePermission>
+              ) : (
+                <Navigate to={PANEL_HOME} replace />
+              )
+            }
+          />
+          <Route path="messenger" element={<Navigate to={socialEnabled ? '/chat' : PANEL_HOME} replace />} />
+          <Route
+            path="user/:userId"
+            element={
+              socialEnabled ? (
+                <RequirePermission routeKey="chat">
+                  <Benutzerprofil />
+                </RequirePermission>
+              ) : (
+                <Navigate to={PANEL_HOME} replace />
+              )
+            }
+          />
           <Route path="ai" element={<RequirePermission routeKey="ai"><Ai /></RequirePermission>} />
           <Route path="teams" element={<Teams />} />
-          <Route path="wallet" element={<WalletRoute />} />
-          <Route path="docs" element={<Docs />} />
-          <Route path="docs/blueprints" element={<BlueprintsDocs />} />
-          <Route path="docs/oauth" element={<OAuthDocs />} />
-          <Route path="docs/self-hosting" element={<SelfHostingDocs />} />
-          <Route path="docs/hoster-api" element={<HosterApiDocs />} />
+          <Route
+            path="wallet"
+            element={SmartcardWalletModal ? <WalletRoute /> : <Navigate to={PANEL_HOME} replace />}
+          />
+          <Route path="docs" element={<RequirePermission routeKey="docs"><Docs /></RequirePermission>} />
+          <Route path="docs/blueprints" element={<RequirePermission routeKey="docs"><BlueprintsDocs /></RequirePermission>} />
+          <Route path="docs/oauth" element={<RequirePermission routeKey="docs"><OAuthDocs /></RequirePermission>} />
+          <Route path="docs/self-hosting" element={<RequirePermission routeKey="docs"><SelfHostingDocs /></RequirePermission>} />
+          <Route path="docs/hoster-api" element={<RequirePermission routeKey="docs"><HosterApiDocs /></RequirePermission>} />
+          <Route path="docs/troubleshooting" element={<RequirePermission routeKey="docs"><TroubleshootingDocs /></RequirePermission>} />
           <Route path="privacy" element={<Privacy />} />
           <Route
             path="blueprints"

@@ -228,12 +228,9 @@ def test_server_binding_wins_over_the_panel_default(
     )
     db.commit()
 
-    with patch(
-        "services.github_token_service.resolve_token", return_value="panel-token-0000"
-    ):
-        resolved = credential_service.resolve_for_server(
-            db, server.id, KIND_GITHUB_TOKEN
-        )
+    resolved = credential_service.resolve_for_server(
+        db, server.id, KIND_GITHUB_TOKEN
+    )
 
     assert resolved is not None
     assert resolved.secret == "kunden-token-1111"
@@ -256,12 +253,9 @@ def test_operator_can_switch_off_the_central_fallback(db: Session) -> None:
     server = _server(db)
     credential_service.set_panel_fallback_allowed(False)
 
-    with patch(
-        "services.github_token_service.resolve_token", return_value="panel-token-0000"
-    ):
-        resolved = credential_service.resolve_for_server(
-            db, server.id, KIND_GITHUB_TOKEN
-        )
+    resolved = credential_service.resolve_for_server(
+        db, server.id, KIND_GITHUB_TOKEN
+    )
 
     assert resolved is None
 
@@ -323,8 +317,6 @@ def test_undecryptable_binding_never_falls_back_to_the_panel_account(
     with patch(
         "services.auth_service.AuthService.decrypt_secret",
         side_effect=DisDecryptionError("kaputt"),
-    ), patch(
-        "services.github_token_service.resolve_token", return_value="panel-token-0000"
     ):
         with pytest.raises(HTTPException) as excinfo:
             credential_service.resolve_for_server(db, server.id, KIND_GITHUB_TOKEN)
@@ -548,3 +540,28 @@ def test_the_panelwide_steam_username_stays_behind_the_settings_permission(
     assert row["configured"] is True
     assert row["username"] is None
     assert "betreiber-konto" not in response.text
+
+
+def test_singra_project_git_token_roundtrip_via_user_credentials(
+    db: Session, regular_user: User
+) -> None:
+    """Persoenliche GitHub-Tokens aus Verbindungen lassen sich fuer AI-Projekte speichern und entschluesseln."""
+    from models.ai_project import AiProject
+    from services.ai_project_git import resolve_git_token_for_user
+    from services.ai_project_service import update_project
+
+    project = AiProject(id="proj-cred-test", name="Mein Projekt (v1)", user_id=regular_user.id)
+    db.add(project)
+    db.commit()
+
+    updated = update_project(
+        db,
+        regular_user,
+        project.id,
+        git_provider="github",
+        git_token="ghp_test_user_token_9999",
+    )
+
+    assert updated.git_credential_id is not None
+    assert resolve_git_token_for_user(db, regular_user, "github") == "ghp_test_user_token_9999"
+

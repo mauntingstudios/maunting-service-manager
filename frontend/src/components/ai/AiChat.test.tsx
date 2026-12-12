@@ -776,6 +776,29 @@ describe('AiChat', () => {
       .toHaveAccessibleName(expect.stringContaining('50k Token (10 %)'))
   })
 
+  it('lädt den Kontext-Ring sofort neu, wenn KI-Einstellungen geändert wurden', async () => {
+    let aktuellerStand: AiContextStatus = {
+      known: true, window_tokens: 1_100_000, usable_tokens: 44_000,
+      used_tokens: 14_000, compaction_percent: 75, summarized: false,
+    }
+    vi.mocked(aiApi.getContextStatus).mockImplementation(() => Promise.resolve(aktuellerStand))
+    render(<MemoryRouter><AiChat /></MemoryRouter>)
+    await screen.findByText('synthetic-note.txt')
+
+    expect(await screen.findByRole('img', { name: /Frei: etwa 30k Token/ })).toBeInTheDocument()
+
+    aktuellerStand = {
+      known: true, window_tokens: 1_100_000, usable_tokens: 440_000,
+      used_tokens: 14_000, compaction_percent: 85, summarized: false,
+    }
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent('msm:ai-context-settings-changed'))
+    })
+
+    const ring = await screen.findByRole('img', { name: /Frei: etwa 426k Token/ })
+    expect(ring).toHaveAccessibleName(expect.stringContaining('Zusammenfassung ab 85 % Belegung'))
+  })
+
   it('bietet bei einem Modell mit Denkzwang kein „aus" an', async () => {
     // 82 der 402 Katalogmodelle tragen `mandatory: true` — dort ist Nachdenken
     // nicht abschaltbar. Ein „aus" in der Liste waere eine Wahl, die der
@@ -935,7 +958,7 @@ describe('AiChat', () => {
     fireEvent.change(screen.getByLabelText('Nachricht'), { target: { value: 'Was ist los?' } })
     fireEvent.click(screen.getByRole('button', { name: 'Senden' }))
 
-    await screen.findByText('Antwort wird erstellt …')
+    await screen.findByRole('status', { name: 'Antwort wird erstellt …' })
     expect(screen.queryByText('Denkt nach …')).not.toBeInTheDocument()
   })
 
@@ -956,7 +979,7 @@ describe('AiChat', () => {
 
     // Solange nichts bekannt ist, steht der allgemeine Hinweis da — genau
     // einer, und kein Kasten daneben.
-    await screen.findByText('Antwort wird erstellt …')
+    await screen.findByRole('status', { name: 'Antwort wird erstellt …' })
     expect(screen.queryByText('Denkt nach …')).not.toBeInTheDocument()
   })
 
@@ -1048,8 +1071,8 @@ describe('AiChat', () => {
     // und darunter genau eine Wartezeile, nicht zwei.
     await screen.findByText('Logs gelesen')
     expect(screen.queryByText('Ich lese die Logs')).not.toBeInTheDocument()
-    await screen.findByText('Antwort wird erstellt …')
-    expect(screen.getAllByText('Antwort wird erstellt …')).toHaveLength(1)
+    await screen.findByRole('status', { name: 'Antwort wird erstellt …' })
+    expect(screen.getAllByRole('status', { name: 'Antwort wird erstellt …' })).toHaveLength(1)
   })
 
   it('zeigt die Gedanken einer alten Nachricht weiterhin an', async () => {
@@ -1152,6 +1175,60 @@ describe('AiChat', () => {
     await screen.findByText('Beantwortet.')
   })
 
+  it('zeigt einen dynamischen Frageblock im Verlauf und sendet die strukturierte Auswahl ab', async () => {
+    const { streamAiMessage } = await import('@/api/ai')
+    vi.mocked(streamAiMessage).mockReset().mockImplementationOnce(async (_p, onEvent) => {
+      onEvent({
+        event: 'question',
+        data: {
+          question: 'Welche Schwerpunkte sind dir wichtig?',
+          options: [],
+          allow_free_text: true,
+          questions: [
+            {
+              id: 'bauform',
+              question: 'Bauform',
+              multi_select: false,
+              options: [
+                { label: 'Over-Ear', hint: 'bequem' },
+                { label: 'In-Ear', hint: null },
+              ],
+            },
+            {
+              id: 'features',
+              question: 'Funktionen',
+              multi_select: true,
+              options: [
+                { label: 'ANC', hint: null },
+                { label: 'Multipoint', hint: null },
+              ],
+            },
+          ],
+        },
+      })
+    }).mockResolvedValue(undefined)
+    render(<MemoryRouter><AiChat /></MemoryRouter>)
+    await screen.findByText('synthetic-note.txt')
+
+    fireEvent.change(screen.getByLabelText('Nachricht'), { target: { value: 'kopfhoerer beratung' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Senden' }))
+
+    await screen.findByText('Welche Schwerpunkte sind dir wichtig?')
+    fireEvent.click(screen.getByRole('button', { name: /Over-Ear/ }))
+    fireEvent.click(screen.getByRole('checkbox', { name: /ANC/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Auswahl absenden' }))
+
+    await waitFor(() => expect(streamAiMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        content: '- Bauform: Over-Ear\n- Funktionen: ANC',
+      }),
+      expect.any(Function),
+      expect.any(AbortSignal),
+      expect.any(Function),
+    ))
+    await screen.findByText('Beantwortet.')
+  })
+
   /**
    * Den Verlaufskasten für die Scrollprüfungen vorbereiten.
    *
@@ -1190,7 +1267,7 @@ describe('AiChat', () => {
 
     fireEvent.change(screen.getByLabelText('Nachricht'), { target: { value: 'Was ist los?' } })
     fireEvent.click(screen.getByRole('button', { name: 'Senden' }))
-    await screen.findByText('Antwort wird erstellt …')
+    await screen.findByRole('status', { name: 'Antwort wird erstellt …' })
 
     // Der Benutzer blättert zurück.
     kasten.scrollTop = 100
@@ -1219,7 +1296,7 @@ describe('AiChat', () => {
 
     fireEvent.change(screen.getByLabelText('Nachricht'), { target: { value: 'Was ist los?' } })
     fireEvent.click(screen.getByRole('button', { name: 'Senden' }))
-    await screen.findByText('Antwort wird erstellt …')
+    await screen.findByRole('status', { name: 'Antwort wird erstellt …' })
 
     // Fast unten heißt unten — dieselben 50 Pixel Spielraum wie in der Konsole.
     kasten.scrollTop = 1680

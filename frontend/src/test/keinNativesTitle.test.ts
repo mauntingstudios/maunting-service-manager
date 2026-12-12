@@ -21,6 +21,7 @@ const UEBERSCHRIFT = new Set([
   'FormDialog',
   'ListBlock',
   'MapStatus',
+  'MediaGalleryDialog',
   'PageHeader',
   'RegionalEmptyState',
   'Section',
@@ -28,7 +29,6 @@ const UEBERSCHRIFT = new Set([
   'SettingRow',
   'SettingsLayout',
   'SettingsSection',
-  'SidebarDownloadBadge',
   'SocialPostList',
   'iframe',
 ])

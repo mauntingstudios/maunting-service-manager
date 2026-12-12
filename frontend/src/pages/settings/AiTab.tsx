@@ -9,10 +9,10 @@
  */
 import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { BarChart3, Bot, KeyRound, Save, Sliders, Sparkles } from 'lucide-react'
+import { BarChart3, Bot, KeyRound, Save, Search, Sliders, Sparkles } from 'lucide-react'
 
 import { api, SanitizedApiError } from '@/api/client'
-import { type AiProviderAdmin, type RoleAiModelAccessItem } from '@/api/ai'
+import { type AiProviderAdmin, type AiRoleLimitsResponse, type RoleAiModelAccessItem } from '@/api/ai'
 import { AiMemoryManager } from '@/components/ai/AiMemoryManager'
 import { AiSkillManager } from '@/components/ai/AiSkillManager'
 import { TabBar, TabDef } from '@maunting/ui'
@@ -26,76 +26,32 @@ import { AiGuardianSettings } from './AiGuardianSettings'
 import { AiMemorySearchSettings } from './AiMemorySearchSettings'
 import { AiLearningSettings } from './AiLearningSettings'
 import { AiProvidersSettings } from './AiProvidersSettings'
+import { AiRouterSettingsCard } from './AiRouterSettingsCard'
 import { AiUsageSettings } from './AiUsageSettings'
 import { AiWebSearchSettings } from './AiWebSearchSettings'
 import { AiSatelliteSettings } from './AiSatelliteSettings'
 import { AiMapTilerSettings } from './AiMapTilerSettings'
 import { AiTomTomSettings } from './AiTomTomSettings'
+import { SearchEngineTab } from './SearchEngineTab'
 
 import { Spinner } from '@maunting/ui'
-export type AiSubTab = 'providers' | 'features' | 'limits' | 'usage'
+export type AiSubTab = 'providers' | 'features' | 'limits' | 'usage' | 'searchEngine'
+
+export interface AiTabProps {
+  includeSearchEngine?: boolean
+  initialTab?: AiSubTab
+}
 
 const AI_TABS: TabDef<AiSubTab>[] = [
   { id: 'providers', labelKey: 'aiSettings.subtabs.providers', icon: KeyRound },
   { id: 'features', labelKey: 'aiSettings.subtabs.features', icon: Sparkles },
   { id: 'limits', labelKey: 'aiSettings.subtabs.limits', icon: Sliders },
   { id: 'usage', labelKey: 'aiSettings.subtabs.usage', icon: BarChart3 },
+  { id: 'searchEngine', labelKey: 'settings.tabs.searchEngine', icon: Search },
 ]
 
-export interface AiRoleLimits {
-  role_id: number
-  role_name: string
-  /** False heisst: für diese Rolle ist nichts gespeichert (alle Werte null). */
-  configured: boolean
-  daily_token_limit: number | null
-  weekly_token_limit: number | null
-  monthly_token_limit: number | null
-  monthly_realtime_minutes_limit: number | null
-  monthly_dictation_minutes_limit: number | null
-  /**
-   * Wieviele Memory-Eintraege in **je einem Bereich** liegen duerfen — hier
-   * stand vorher „was ein Benutzer dieser Rolle anlegen darf", und das war
-   * falsch. Gezaehlt wird je scope_identity: persoenlich allgemein, je Server
-   * und je Team. „Je Server" meint dabei die persoenlichen Notizen zu einem
-   * Server; das geteilte „Wissen dieses Servers" ist ein anderer Bereich und
-   * haengt wie das panelweite Gedaechtnis an gar keiner Rolle. Wieviele
-   * Bereiche es gibt, bestimmt der Benutzer selbst; wer 20 Server sieht, hat
-   * bei „25" nicht 25 Eintraege, sondern 25 persoenliche plus 25 je Server
-   * plus 25 je selbst gegruendetem Team.
-   *
-   * `null` heisst unbegrenzt — dieselbe Bedeutung wie bei den Kontingenten
-   * darueber, 0 sperrt. Bis zum 05.10.2026 machte das Backend aus `null` hier
-   * still die Systemgrenze von 100, waehrend der Schalter „Unbegrenzt" zeigte.
-   * Der Kontextaufbau bleibt auch bei unbegrenztem Vorrat ueber
-   * `MAX_CONTEXT_ROWS` gedeckelt.
-   *
-   * Team-Gedaechtnis zaehlt gegen das Limit des Team-Gruenders, nicht gegen das
-   * des schreibenden Mitglieds. Das ist an der Oberflaeche sonst nicht zu
-   * erraten: wer hier eine Rolle knapp haelt, begrenzt damit auch die Teams,
-   * die ein Traeger dieser Rolle gegruendet hat.
-   */
-  max_memory_entries: number | null
-  /**
-   * Hoechste erlaubte Denktiefe als Rang: 0 = gar nicht, 1 = minimal … 6 = max.
-   * `null` heisst unbegrenzt — dieselbe Bedeutung wie bei den Kontingenten.
-   *
-   * Ein Rang und kein Wort, weil jedes Modell andere Stufen kennt: gemessen
-   * gibt es bei OpenRouter 20 verschiedene Stufenlisten. Gewaehlt wird spaeter
-   * aus den echten Stufen des Modells, der Rang vergleicht nur.
-   */
-  max_reasoning_effort: number | null
-  max_attachment_storage_mb: number | null
-  /**
-   * Obergrenze fuer die Eingabe **einer** Anfrage in Token, unabhaengig vom
-   * Fenster des gewaehlten Modells. `null` heisst hier „nichts hinterlegt" —
-   * dann gilt der Standard von 44.000. Anders als bei den Feldern darueber
-   * heisst `null` **nicht** unbegrenzt: ein unbegrenzter Deckel waere genau
-   * der Zustand, den diese Einstellung beendet.
-   */
-  max_context_tokens: number | null
-  allow_all_models: boolean
+export type AiRoleLimits = Omit<AiRoleLimitsResponse, 'model_access'> & {
   model_access?: RoleAiModelAccessItem[]
-  updated_at: string | null
 }
 
 /**
@@ -127,6 +83,8 @@ type LimitField = Exclude<
   | 'configured'
   | 'updated_at'
   | 'allow_all_models'
+  | 'router_only'
+  | 'soft_cap_downgrade'
   | 'model_access'
   | 'max_context_tokens'
 >
@@ -164,6 +122,7 @@ const FIELD_DEFINITIONS: Array<{
 }> = [
   // Muss `TOKEN_LIMIT_MAX` im Backend entsprechen: die Tokenspalten sind
   // PostgreSQL INTEGER, höhere Werte würden beim Speichern abbrechen.
+  { key: 'five_hour_token_limit', labelKey: 'aiSettings.fiveHourTokens', max: 2_147_483_647, step: 1_000, hintKey: 'aiSettings.fiveHourTokensHint' },
   { key: 'daily_token_limit', labelKey: 'aiSettings.dailyTokens', max: 2_147_483_647, step: 1_000 },
   { key: 'weekly_token_limit', labelKey: 'aiSettings.weeklyTokens', max: 2_147_483_647, step: 10_000 },
   { key: 'monthly_token_limit', labelKey: 'aiSettings.monthlyTokens', max: 2_147_483_647, step: 10_000 },
@@ -227,7 +186,7 @@ function parseLimitValue(raw: string, max: number, min = 0): number | null {
   return Number.isSafeInteger(value) && value >= min && value <= max ? value : null
 }
 
-export function AiTab() {
+export function AiTab({ includeSearchEngine = false, initialTab }: AiTabProps = {}) {
   const { t } = useTranslation()
   const canRead = useHasPermission('panel.settings.read')
   const canWrite = useHasPermission('panel.settings.write')
@@ -235,16 +194,34 @@ export function AiTab() {
   // Eigenes Recht, nicht `panel.settings.read`: wer Verbraeuche sieht, sieht
   // das Nutzungsverhalten fremder Benutzer.
   const canReadUsage = useHasPermission('ai.usage.read.all')
-  const [activeTab, setActiveTab] = useState<AiSubTab>('providers')
+  const resolvedInitialTab: AiSubTab =
+    initialTab === 'searchEngine' && !includeSearchEngine ? 'providers' : (initialTab ?? 'providers')
+  const [activeTab, setActiveTab] = useState<AiSubTab>(resolvedInitialTab)
   const [rows, setRows] = useState<AiRoleLimits[]>([])
   const [providers, setProviders] = useState<AiProviderAdmin[]>([])
   const [selectedRoleId, setSelectedRoleId] = useState<number | null>(null)
+  const [contextDraft, setContextDraft] = useState<string | null>(null)
   const [loading, setLoading] = useState(canRead)
   const [saving, setSaving] = useState(false)
 
+  useEffect(() => {
+    setContextDraft(null)
+  }, [selectedRoleId])
+
+  useEffect(() => {
+    if (!initialTab) return
+    if (initialTab === 'searchEngine' && !includeSearchEngine) return
+    if (initialTab === 'usage' && !canReadUsage) return
+    setActiveTab(initialTab)
+  }, [initialTab, includeSearchEngine, canReadUsage])
+
   const visibleTabs = useMemo(() => {
-    return AI_TABS.filter((tab) => tab.id !== 'usage' || canReadUsage)
-  }, [canReadUsage])
+    return AI_TABS.filter((tab) => {
+      if (tab.id === 'usage') return canReadUsage
+      if (tab.id === 'searchEngine') return includeSearchEngine
+      return true
+    })
+  }, [canReadUsage, includeSearchEngine])
 
   useEffect(() => {
     if (!visibleTabs.some((tab) => tab.id === activeTab)) {
@@ -293,7 +270,9 @@ export function AiTab() {
   )
 
   const chatProviders = useMemo(() => {
-    return providers.filter((p) => p.enabled && p.standard_enabled !== false)
+    return providers.filter(
+      (p) => p.enabled && p.standard_enabled !== false && p.provider_kind !== 'singra_router',
+    )
   }, [providers])
 
   /** Ändert genau ein Feld lokal; gespeichert wird anschließend das Vollset. */
@@ -313,6 +292,16 @@ export function AiTab() {
   const updateRoleAllowAllModels = (roleId: number, allowAll: boolean) => {
     setRows((current) => current.map((row) => (
       row.role_id === roleId ? { ...row, allow_all_models: allowAll } : row
+    )))
+  }
+
+  const updateRoleRouterFlag = (
+    roleId: number,
+    flag: 'router_only' | 'soft_cap_downgrade',
+    value: boolean,
+  ) => {
+    setRows((current) => current.map((row) => (
+      row.role_id === roleId ? { ...row, [flag]: value } : row
     )))
   }
 
@@ -373,9 +362,11 @@ export function AiTab() {
     try {
       const payload = {
         ...Object.fromEntries(
-          FIELD_DEFINITIONS.map(({ key }) => [key, row[key]]),
+          FIELD_DEFINITIONS.map(({ key }) => [key, row[key] ?? null]),
         ),
         allow_all_models: row.allow_all_models ?? true,
+        router_only: row.router_only ?? false,
+        soft_cap_downgrade: row.soft_cap_downgrade ?? false,
         model_access: row.model_access ?? [],
         max_context_tokens: row.max_context_tokens,
       }
@@ -386,6 +377,8 @@ export function AiTab() {
       setRows((current) => current.map((item) => (
         item.role_id === updated.role_id ? updated : item
       )))
+      setContextDraft(null)
+      window.dispatchEvent(new CustomEvent('msm:ai-context-settings-changed'))
       toast.success(t('aiSettings.saved'))
     } catch (error: unknown) {
       // Wie beim Laden: ein roher Laufzeitfehler bekommt den übersetzten Satz.
@@ -413,6 +406,7 @@ export function AiTab() {
 
       {activeTab === 'providers' && (
         <div className="space-y-6">
+          <AiRouterSettingsCard canWrite={canWrite} />
           <AiProvidersSettings canWrite={canWrite} />
           {/* Die Deckel der Hintergrund-Aufträge stehen bei den Zugängen, weil
               sie zusammen die Worker-Rolle ergeben: das Modell je Zugang oben,
@@ -510,7 +504,7 @@ export function AiTab() {
 
               <div className="grid grid-cols-1 gap-5 md:grid-cols-2 xl:grid-cols-3">
                 {FIELD_DEFINITIONS.map(({ key, labelKey, max, step, ranks, hintKey }) => {
-                  const unlimited = selected[key] === null
+                  const unlimited = (selected[key] ?? null) === null
                   const label = t(labelKey)
                   const fieldId = `ai-${selected.role_id}-${key}`
                   const hintId = hintKey ? `${fieldId}-hint` : undefined
@@ -587,12 +581,14 @@ export function AiTab() {
                       min={KONTEXT_DECKEL_MIN}
                       max={KONTEXT_DECKEL_MAX}
                       step={10_000}
-                      value={selected.max_context_tokens ?? KONTEXT_DECKEL_MIN}
+                      value={contextDraft ?? (selected.max_context_tokens ?? KONTEXT_DECKEL_MIN)}
                       disabled={!canWrite || saving}
                       onValueChange={(raw) => {
+                        setContextDraft(raw)
                         const parsed = parseLimitValue(raw, KONTEXT_DECKEL_MAX, KONTEXT_DECKEL_MIN)
                         if (parsed !== null) updateContextCeiling(selected.role_id, parsed)
                       }}
+                      onBlur={() => setContextDraft(null)}
                       aria-label={`${t('aiSettings.maxContextTokens')}: ${selected.role_name}`}
                       aria-describedby={`ai-${selected.role_id}-max-context-hint`}
                     />
@@ -623,6 +619,46 @@ export function AiTab() {
                     onCheckedChange={(next) => updateRoleAllowAllModels(selected.role_id, next)}
                     aria-label={`${t('aiSettings.allowAllModels')}: ${selected.role_name}`}
                   />
+                </div>
+              </div>
+
+              {/* Router-Zwang & Soft-Cap bei 5h-Limit */}
+              <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-2">
+                <div className="rounded-xl border border-outline-variant/40 bg-surface-container-low/35 p-5">
+                  <div className="flex items-start justify-between gap-4">
+                    <div className="space-y-1">
+                      <h4 className="text-sm font-semibold text-on-surface">
+                        {t('aiSettings.routerOnly')}
+                      </h4>
+                      <p className="text-xs text-on-surface-variant">
+                        {t('aiSettings.routerOnlyHint')}
+                      </p>
+                    </div>
+                    <Switch
+                      checked={selected.router_only ?? false}
+                      disabled={!canWrite || saving}
+                      onCheckedChange={(next) => updateRoleRouterFlag(selected.role_id, 'router_only', next)}
+                      aria-label={`${t('aiSettings.routerOnly')}: ${selected.role_name}`}
+                    />
+                  </div>
+                </div>
+                <div className="rounded-xl border border-outline-variant/40 bg-surface-container-low/35 p-5">
+                  <div className="flex items-start justify-between gap-4">
+                    <div className="space-y-1">
+                      <h4 className="text-sm font-semibold text-on-surface">
+                        {t('aiSettings.softCapDowngrade')}
+                      </h4>
+                      <p className="text-xs text-on-surface-variant">
+                        {t('aiSettings.softCapDowngradeHint')}
+                      </p>
+                    </div>
+                    <Switch
+                      checked={selected.soft_cap_downgrade ?? false}
+                      disabled={!canWrite || saving}
+                      onCheckedChange={(next) => updateRoleRouterFlag(selected.role_id, 'soft_cap_downgrade', next)}
+                      aria-label={`${t('aiSettings.softCapDowngrade')}: ${selected.role_name}`}
+                    />
+                  </div>
                 </div>
               </div>
 
@@ -743,6 +779,10 @@ export function AiTab() {
         <div className="space-y-6">
           <AiUsageSettings />
         </div>
+      )}
+
+      {activeTab === 'searchEngine' && includeSearchEngine && (
+        <SearchEngineTab />
       )}
     </div>
   )

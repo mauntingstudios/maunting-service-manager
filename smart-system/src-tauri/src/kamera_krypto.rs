@@ -261,7 +261,7 @@ mod jni_bruecke {
     }
 
     fn text(env: &mut JNIEnv, wert: &JString) -> Result<String, String> {
-        env.get_string(wert).map(String::from).map_err(|_| "Text nicht lesbar".to_string())
+        env.get_string(wert).map(|s| s.to_string()).map_err(|_| "Text nicht lesbar".to_string())
     }
 
     fn zurueck(env: &mut JNIEnv, ergebnis: Result<Vec<u8>, String>) -> jbyteArray {

@@ -1,3 +1,9 @@
+@property --mui-ring-value {
+  syntax: '<number>';
+  inherits: true;
+  initial-value: 0;
+}
+
 /*
  * Komponenten-Rezepte der Maunting-DNA.
  *
@@ -56,7 +62,7 @@
   /* ── Knöpfe ────────────────────────────────────────────────────────── */
 
   .msm-btn-primary {
-    @apply rounded-control bg-primary font-label-md text-on-primary transition-all duration-200
+    @apply rounded-control bg-primary font-label-md text-on-primary transition-[background-color,color,transform,filter,box-shadow] duration-200
            hover:brightness-105 active:scale-[0.99]
            disabled:pointer-events-none disabled:opacity-50;
     box-shadow: 0 1px 0 hsl(0 0% 100% / 0.35) inset, 0 8px 22px hsl(var(--mui-focus) / 0.18);
@@ -64,21 +70,21 @@
 
   .msm-btn-secondary {
     @apply rounded-control border border-outline-variant bg-surface-container-high/55
-           font-label-md text-on-surface-variant transition-all duration-200
+           font-label-md text-on-surface-variant transition-[background-color,border-color,color,transform] duration-200
            hover:border-outline hover:bg-surface-container-high hover:text-on-surface
            active:scale-[0.99] disabled:pointer-events-none disabled:opacity-50;
   }
 
   .msm-btn-ghost {
     @apply rounded-control border border-transparent bg-transparent
-           font-label-md text-on-surface-variant transition-all duration-200
+           font-label-md text-on-surface-variant transition-[background-color,color,transform] duration-200
            hover:bg-primary/10 hover:text-primary
            active:scale-[0.99] disabled:pointer-events-none disabled:opacity-50;
   }
 
   .msm-btn-destructive {
     @apply rounded-control border border-status-destructive/60
-           font-label-md text-status-destructive transition-all duration-200
+           font-label-md text-status-destructive transition-[background-color,border-color,color,transform] duration-200
            hover:bg-status-destructive/10
            active:scale-[0.99] disabled:pointer-events-none disabled:opacity-50;
   }
@@ -88,7 +94,7 @@
   .msm-input {
     @apply w-full rounded-control border border-outline-variant/75 bg-surface-container-low/70
            font-body-md text-sm text-on-surface placeholder-on-surface-variant
-           transition-all duration-200
+           outline-none transition-[border-color,background-color,box-shadow] duration-200
            focus:border-primary/60 focus:bg-surface-container-low focus:ring-2 focus:ring-primary/15;
     padding: 0.625rem 0.875rem;
   }
@@ -164,24 +170,6 @@
            bg-primary/[0.06] p-3 font-body-md text-sm text-primary;
   }
 
-  /* ── Navigation: die Maunting-Rail ─────────────────────────────────── */
-
-  .msm-nav-link {
-    @apply relative mx-2 my-0.5 flex items-center gap-3 rounded-control px-3 py-2.5
-           font-label-md text-label-md text-on-surface-variant
-           transition-colors duration-150
-           hover:bg-surface-container-high/55 hover:text-on-surface;
-  }
-
-  .msm-nav-link-active {
-    @apply msm-nav-link bg-primary/10 font-semibold text-primary;
-  }
-
-  .msm-nav-link-active::before {
-    content: '';
-    @apply absolute left-0 top-1/2 h-5 w-0.5 -translate-y-1/2 rounded-full bg-primary;
-  }
-
   /* ── Einstellungen: Zeilen statt Kärtchen ──────────────────────────── */
 
   .mui-settings .msm-card {
@@ -210,5 +198,72 @@
 
   .mui-signal {
     background: linear-gradient(90deg, hsl(var(--mui-line) / 0.9), hsl(var(--mui-line) / 0));
+  }
+
+  /* ── Fortschrittsring ──────────────────────────────────────────────── */
+
+  .msm-progress-ring {
+    --ring-size: 48px;
+    --ring-thickness: 4.5px;
+    --ring-track: hsl(var(--mui-line-strong) / 0.35);
+    --ring-fill: hsl(var(--mui-focus));
+    --mui-ring-value: 0;
+    display: block;
+    inline-size: var(--ring-size);
+    block-size: var(--ring-size);
+    appearance: none;
+    border-radius: 50%;
+    border: var(--ring-thickness) solid transparent;
+    background: conic-gradient(
+      var(--ring-fill) calc(var(--mui-ring-value) * 1%),
+      var(--ring-track) 0
+    );
+    background-origin: border-box;
+    background-clip: border-area;
+    transition: --mui-ring-value 0s ease-in-out;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .msm-progress-ring {
+      transition-duration: 0.45s;
+      transition-timing-function: var(--mui-ease-out);
+    }
+  }
+
+  @supports not (background-clip: border-area) {
+    .msm-progress-ring {
+      border: 0;
+      -webkit-mask-image: radial-gradient(
+        transparent calc(50% - var(--ring-thickness)),
+        black calc(50% - var(--ring-thickness) + 0.5px)
+      );
+      mask-image: radial-gradient(
+        transparent calc(50% - var(--ring-thickness)),
+        black calc(50% - var(--ring-thickness) + 0.5px)
+      );
+    }
+  }
+
+  @media (forced-colors: active) {
+    .msm-progress-ring {
+      forced-color-adjust: none;
+      --ring-fill: CanvasText;
+      --ring-track: Canvas;
+    }
+  }
+
+  .msm-progress-ring::-webkit-progress-bar {
+    display: none;
+    background: none;
+  }
+
+  .msm-progress-ring::-webkit-progress-value {
+    display: none;
+    background: none;
+  }
+
+  .msm-progress-ring::-moz-progress-bar {
+    display: none;
+    background: none;
   }
 }

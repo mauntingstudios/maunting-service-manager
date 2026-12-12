@@ -2,6 +2,7 @@ import { useState } from 'react'
 import {
   Bookmark,
   BookOpen,
+  ChevronLeft,
   Folder,
   FolderGit2,
   History,
@@ -16,6 +17,7 @@ import {
 } from 'lucide-react'
 import { type AiConversationSummary } from '@/api/ai'
 import { Avatar } from '@/components/app/Avatar'
+import { SaisonLogo } from '@/season/SaisonLogo'
 import { useAuthStore } from '@/stores/authStore'
 import { AiGenerationBadge } from './AiGenerationBadge'
 
@@ -52,6 +54,7 @@ export const SINGRA_MOBILE_TABS: SingraNavDef[] = [
 
 interface SingraSidebarProps {
   isCollapsed?: boolean
+  onToggleCollapse?: () => void
   activeSection: SingraSection
   onSelectSection: (section: SingraSection) => void
   conversations: AiConversationSummary[]
@@ -75,6 +78,7 @@ function SidebarContent({
   onRenameConversation,
   onTogglePinConversation,
   onDeleteConversation,
+  onToggleCollapse,
   onCloseMobile,
 }: {
   activeSection: SingraSection
@@ -86,6 +90,7 @@ function SidebarContent({
   onRenameConversation?: (conv: AiConversationSummary, newTitle: string) => Promise<void>
   onTogglePinConversation?: (conv: AiConversationSummary) => void
   onDeleteConversation?: (conv: AiConversationSummary) => void
+  onToggleCollapse?: () => void
   onCloseMobile?: () => void
 }) {
   const user = useAuthStore((s) => s.user)
@@ -100,11 +105,12 @@ function SidebarContent({
       <div className="flex flex-col gap-3 px-3.5 pt-4 pb-2">
         <div className="flex items-center justify-between gap-2 px-1">
           <div className="flex items-center gap-3 min-w-0">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-primary/35 bg-black/60 shadow-[0_0_16px_rgba(56,189,248,0.3)] overflow-hidden">
-              <img
-                src="/singra-logo.png"
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center">
+              <SaisonLogo
+                art="singra"
+                standardSrc="/singra-logo.png"
                 alt="Singra Logo"
-                className="h-full w-full object-contain rounded-full"
+                className="h-full w-full object-contain drop-shadow-[0_0_10px_rgba(56,189,248,0.35)]"
               />
             </div>
             <div className="min-w-0">
@@ -127,6 +133,16 @@ function SidebarContent({
               <Plus className="h-3.5 w-3.5" aria-hidden="true" />
               <span>Neu</span>
             </button>
+            {onToggleCollapse && !onCloseMobile && (
+              <button
+                type="button"
+                onClick={onToggleCollapse}
+                className="hidden lg:flex h-8 w-8 items-center justify-center rounded-lg text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface transition-colors"
+                aria-label="Seitenleiste einklappen"
+              >
+                <ChevronLeft className="h-4 w-4" aria-hidden="true" />
+              </button>
+            )}
             {onCloseMobile && (
               <button
                 type="button"
@@ -293,7 +309,7 @@ function SidebarContent({
                       className="rounded p-1 text-on-surface-variant hover:text-primary"
                       aria-label="Unterhaltung umbenennen"
                     >
-                      <Pencil className="h-3 w-3" />
+                      <Pencil className="h-3.5 w-3.5 shrink-0" />
                     </button>
                   )}
                   {onTogglePinConversation && (
@@ -306,7 +322,7 @@ function SidebarContent({
                       className="rounded p-1 text-on-surface-variant hover:text-primary"
                       aria-label={conv.pinned ? 'Anheftung lösen' : 'Anheften'}
                     >
-                      <Pin className="h-3 w-3" />
+                      <Pin className="h-3.5 w-3.5 shrink-0" />
                     </button>
                   )}
                   {onDeleteConversation && (
@@ -319,7 +335,7 @@ function SidebarContent({
                       className="rounded p-1 text-on-surface-variant hover:text-status-destructive"
                       aria-label="Unterhaltung löschen"
                     >
-                      <Trash2 className="h-3 w-3" />
+                      <Trash2 className="h-3.5 w-3.5 shrink-0" />
                     </button>
                   )}
                 </div>

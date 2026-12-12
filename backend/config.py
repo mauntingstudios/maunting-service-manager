@@ -85,8 +85,19 @@ class Settings(BaseSettings):
     # Falls back to panel_url + /logo.png when empty.
     logo_url: str = ""
 
-    # Redis (fuer verteiltes Rate-Limiting via slowapi)
+    # Redis (fuer verteiltes Rate-Limiting via slowapi + Backplane)
     redis_url: str = ""
+
+    # Worker- & Connection-Pool-Steuerung (Multi-Worker HA)
+    # "all": Einzelprozess (Dev/Test/Default ohne separaten Worker)
+    # "api": Nur HTTP/WebSocket/SSE (ohne APScheduler / Hintergrund-Pumpen)
+    # "worker": Dedizierter Hintergrund-Worker (APScheduler + Task-/AI-Pump + Heartbeats)
+    worker_mode: str = "all"
+    db_pool_size: int = 10
+    db_max_overflow: int = 20
+    db_pool_timeout: int = 30
+    db_pool_recycle: int = 1800
+    db_statement_timeout_ms: int = 15000
 
     # LiveKit — Medienserver fuer Sprach-, Video- und Gruppenanrufe.
     # install.sh erzeugt Schluessel und Geheimnis einmalig und schreibt sie
@@ -113,7 +124,24 @@ class Settings(BaseSettings):
     # Chiffrat der Tresor-Cloud (nur verschluesselte Chunks, ohne Namen).
     # Gehoert ins Backup: ohne diese Dateien sind die Tresor-Eintraege Verweise ins Leere.
     vault_blob_dir: str = "/opt/msm/vault-blobs"
+    # Server-Wallpapers: Custom-Uploads pro Spiel (data/wallpapers/{game_type}/)
+    # und Cache des Steam-Store-Artworks. Dev/Test via MSM_WALLPAPER_DIR bzw.
+    # MSM_STEAM_WALLPAPER_CACHE_DIR ueberschreiben (z.B. auf tmp_path).
+    wallpaper_dir: str = "/opt/msm/wallpapers"
+    steam_wallpaper_cache_dir: str = "/opt/msm/cache/steam_wallpapers"
+    # Team-Medien (Profilbilder & Banner, streng von Server-Wallpapers getrennt):
+    # team_media_dir/{team_id}/{avatar|banner}/. Dev/Test via MSM_TEAM_MEDIA_DIR.
+    team_media_dir: str = "/opt/msm/team-media"
+    # Eigene Whitelabel-Logos (default, birthday, halloween, christmas) als WebP.
+    # Dev/Test via MSM_BRANDING_DIR ueberschreibbar (z. B. tmp_path).
+    branding_dir: str = "/opt/msm/branding"
+    # Titelbilder fuer Neuigkeiten-Artikel (WebP, sanitisiert).
+    # Dev/Test via MSM_NEWS_COVERS_DIR ueberschreibbar (z. B. tmp_path).
+    news_covers_dir: str = "/opt/msm/news-covers"
     local_agent_env_file: str = "/opt/msm/msm-agent/.env"
+    # Direkter Enrollment-/Handshake-Token fuer den lokalen Agent (bei 3-User-Isolation
+    # kann msm die msm-agent/.env nicht direkt lesen; install.sh setzt ihn hier).
+    local_agent_token: str = ""
     # false = reine Control Plane ohne Docker/Agent auf demselben Host.
     # Ein bestehender lokaler Node muss vor dem Start kontrolliert in einen
     # verifizierten Remote-Node umgewandelt werden; kein stiller Fallback.
@@ -182,7 +210,8 @@ class Settings(BaseSettings):
     # erreichen PostgreSQL ueber das interne Docker-Netz und msm-postgres:5432.
     managed_postgres_image: str = "postgres:17-alpine"
     managed_postgres_container_name: str = "msm-postgres"
-    managed_postgres_network: str = "msm-internal"
+    managed_postgres_network: str = "msm-pg-hub"
+    require_network_isolation: bool = False
     managed_postgres_host: str = "127.0.0.1"
     managed_postgres_port: int = 15432
     managed_postgres_data_dir: str = "/opt/msm/postgres"
@@ -221,6 +250,40 @@ class Settings(BaseSettings):
     # RAM left free for OS/agent/docker when booking server.ram_limit_mb on a node.
     # Guard skips entirely when node.ram_total is still unknown (no heartbeat).
     node_ram_headroom_mb: int = 1024
+
+    # Workload container defaults & multi-tenant safety ceilings (never uncapped)
+    default_container_cpu_percent: float = 200.0
+    default_container_ram_mb: int = 2048
+    default_container_pids_limit: int = 512
+    host_reserved_ram_mb: int = 1536
+    allowed_container_runtimes: str = "runc,runsc,kata,kata-qemu,kata-fc"
+    default_untrusted_runtime: str = "runc"
+
+    # Never execute blueprint setupCommands bare-metal inside msm-panel unless
+    # explicitly opted-in for legacy single-binary dev environments.
+    allow_legacy_bare_metal_setup: bool = False
+
+    # Isolated Docker coding sandbox for Singra AI projects (`project_workspace`).
+    coding_sandbox_image: str = "node:22-bookworm-slim"
+    coding_sandbox_python_image: str = "python:3.12-slim"
+    coding_sandbox_runtime: str = ""
+    coding_sandbox_allow_package_network: bool = True
+    coding_sandbox_allow_host_fallback: bool = False
+    coding_sandbox_mem_limit: str = "1024m"
+    coding_sandbox_nano_cpus: int = 1_000_000_000
+    coding_sandbox_pids_limit: int = 128
+
+    # Enforce strict node RAM/disk capacity ceilings on provisioning/update (409 on overbook)
+    strict_resource_capacity_guard: bool = False
+    default_container_disk_limit_gb: int = 20
+
+    # Route local node container/filesystem/quota mutations through local msm-agent (3-user isolation)
+    local_agent_required: bool = False
+
+    # Allowed OCI image registries for blueprints (comma-separated; "*" allows any registry)
+    allowed_image_registries: str = (
+        "docker.io,ghcr.io,lscr.io,mcr.microsoft.com,quay.io,gcr.io,public.ecr.aws,registry.gitlab.com"
+    )
 
     model_config = SettingsConfigDict(
         env_prefix="MSM_",

@@ -107,85 +107,103 @@ export interface TeamMetadata {
   category: TeamCategoryKey
   description: string
   coverImage: string
+  avatarPreset?: string | null
+  bannerPreset?: string | null
+  bannerImage?: string | null
   archived?: boolean
 }
 
-const STORAGE_KEY = 'msm_teams_metadata_v1'
+export function presetUrlForId(presetId: string | null | undefined): string | null {
+  if (!presetId) return null
+  return TEAM_COVER_PRESETS.find((p) => p.id === presetId)?.url ?? null
+}
 
-function getInitialStore(): Record<number, TeamMetadata> {
+const STORAGE_KEY = 'msm_teams_archive_v1'
+const LEGACY_STORAGE_KEY = 'msm_teams_metadata_v1'
+
+function getArchiveStore(): Record<number, boolean> {
   if (typeof window === 'undefined') return {}
   try {
     const raw = localStorage.getItem(STORAGE_KEY)
     if (raw) return JSON.parse(raw)
+    const legacy = localStorage.getItem(LEGACY_STORAGE_KEY)
+    if (legacy) {
+      const parsed = JSON.parse(legacy) as Record<string, { archived?: boolean }>
+      const migrated: Record<number, boolean> = {}
+      for (const [id, entry] of Object.entries(parsed)) {
+        if (entry?.archived) migrated[Number(id)] = true
+      }
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(migrated))
+      localStorage.removeItem(LEGACY_STORAGE_KEY)
+      return migrated
+    }
   } catch (err) {
-    still(err, 'teams.getInitialStore')
+    still(err, 'teams.getArchiveStore')
   }
   return {}
 }
 
-export function getTeamMetadata(teamId: number, teamName: string): TeamMetadata {
-  const store = getInitialStore()
-  if (store[teamId]) {
-    return store[teamId]
-  }
+export function getTeamMetadata(
+  teamIdOrTeam: number | {
+    id: number
+    name: string
+    category?: string | null
+    description?: string | null
+    avatar_source?: string | null
+    avatar_preset?: string | null
+    avatar_url?: string | null
+    avatar_version?: string | null
+    banner_source?: string | null
+    banner_preset?: string | null
+    banner_url?: string | null
+    banner_version?: string | null
+  },
+  _teamName?: string,
+): TeamMetadata {
+  const teamId = typeof teamIdOrTeam === 'number' ? teamIdOrTeam : teamIdOrTeam.id
+  const backendTeam = typeof teamIdOrTeam === 'number' ? null : teamIdOrTeam
+  const archivedMap = getArchiveStore()
 
-  const lower = teamName.toLowerCase()
-  if (lower.includes('echofall')) {
-    return {
-      category: 'projekt',
-      description: 'Community, Server und Entwicklung.',
-      coverImage: '/assets/teams/team-cover-holiday.jpg',
-    }
-  }
-  if (lower.includes('msm') || lower.includes('entwickl')) {
-    return {
-      category: 'entwicklung',
-      description: 'Maunting Service Manager & System-Tools.',
-      coverImage: '/assets/teams/team-cover-msm.jpg',
-    }
-  }
-  if (lower.includes('server') || lower.includes('infra')) {
-    return {
-      category: 'infrastruktur',
-      description: 'Game-Server, Wartung und Monitoring.',
-      coverImage: '/assets/teams/team-cover-server.jpg',
-    }
-  }
-  if (lower.includes('privat') || lower.includes('intern')) {
-    return {
-      category: 'intern',
-      description: 'Notizen, Planung und gemeinsame Ideen.',
-      coverImage: '/assets/teams/team-cover-privat.jpg',
-    }
-  }
+  const category: TeamCategoryKey =
+    backendTeam?.category && backendTeam.category in TEAM_CATEGORIES
+      ? (backendTeam.category as TeamCategoryKey)
+      : 'projekt'
+
+  const description = backendTeam?.description ?? ''
+
+  const avatarUrl =
+    backendTeam?.avatar_source === 'custom' && backendTeam.avatar_url
+      ? `${backendTeam.avatar_url}${backendTeam.avatar_version ? `?v=${backendTeam.avatar_version}` : ''}`
+      : (presetUrlForId(backendTeam?.avatar_preset) ?? TEAM_COVER_PRESETS[0].url)
+
+  const bannerUrl =
+    backendTeam?.banner_source === 'custom' && backendTeam.banner_url
+      ? `${backendTeam.banner_url}${backendTeam.banner_version ? `?v=${backendTeam.banner_version}` : ''}`
+      : presetUrlForId(backendTeam?.banner_preset)
 
   return {
-    category: 'projekt',
-    description: 'Gemeinsame Projekte, Server und Wissensaustausch.',
-    coverImage: '/assets/teams/team-cover-holiday.jpg',
+    category,
+    description,
+    coverImage: avatarUrl,
+    avatarPreset: backendTeam?.avatar_preset ?? null,
+    bannerPreset: backendTeam?.banner_preset ?? null,
+    bannerImage: bannerUrl,
+    archived: Boolean(archivedMap[teamId]),
   }
 }
 
-export function setTeamMetadata(teamId: number, meta: Partial<TeamMetadata>): TeamMetadata {
-  const store = getInitialStore()
-  const existing = store[teamId] ?? {
-    category: 'projekt' as TeamCategoryKey,
-    description: '',
-    coverImage: '/assets/teams/team-cover-holiday.jpg',
+export function toggleTeamArchived(teamId: number, _teamName?: string): boolean {
+  const archivedMap = getArchiveStore()
+  const nextArchived = !archivedMap[teamId]
+  if (nextArchived) {
+    archivedMap[teamId] = true
+  } else {
+    delete archivedMap[teamId]
   }
-  const updated: TeamMetadata = { ...existing, ...meta }
-  store[teamId] = updated
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(store))
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(archivedMap))
   } catch (err) {
-    still(err, 'teams.setTeamMetadata')
+    still(err, 'teams.toggleTeamArchived')
   }
-  return updated
-}
-
-export function toggleTeamArchived(teamId: number, teamName: string): boolean {
-  const meta = getTeamMetadata(teamId, teamName)
-  const nextArchived = !meta.archived
-  setTeamMetadata(teamId, { archived: nextArchived })
   return nextArchived
 }

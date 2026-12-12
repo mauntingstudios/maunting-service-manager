@@ -26,6 +26,8 @@ from typing import Any
 from urllib.parse import urlencode
 
 import httpx
+import jwt
+from jwt import PyJWTError
 from sqlalchemy.orm import Session
 
 from config import settings
@@ -65,6 +67,7 @@ class NormalizedProfile:
     name: str | None
     avatar: str | None
     raw: dict[str, Any]
+    email_verified_assumed: bool = False
 
 
 @dataclass(frozen=True)
@@ -200,6 +203,7 @@ def normalize_profile(
     if not subject:
         raise ValueError("Profile does not contain a subject identifier")
     email = _claim(claim_map, raw_profile, "email")
+    email_verified_assumed = claim_map.get("email_verified") == "_msm_default_true"
     email_verified = bool(_claim(claim_map, raw_profile, "email_verified"))
     username = _claim(claim_map, raw_profile, "username")
     name = _claim(claim_map, raw_profile, "name")
@@ -213,6 +217,7 @@ def normalize_profile(
         name=str(name) if name else None,
         avatar=str(avatar) if avatar else None,
         raw=raw_profile,
+        email_verified_assumed=email_verified_assumed,
     )
 
 
@@ -266,6 +271,9 @@ _HTTP_CLIENT_LOCK = threading.Lock()
 _DISCOVERY_CACHE_TTL = 3600.0  # 1 Stunde TTL fuer OIDC Discovery-Dokumente
 _discovery_cache: dict[str, tuple[float, dict[str, Any]]] = {}
 _discovery_cache_lock = threading.Lock()
+_jwks_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+_jwks_cache_lock = threading.Lock()
+_OIDC_ALLOWED_ALGS = ("RS256", "RS384", "RS512", "ES256", "ES384", "ES512", "PS256", "EdDSA")
 
 
 def get_http_client() -> httpx.Client:
@@ -292,12 +300,21 @@ def close_http_client() -> None:
 
 
 def clear_oidc_discovery_cache(issuer: str | None = None) -> None:
-    """Leert den OIDC-Discovery-Cache (fuer Tests und Provider-Updates)."""
+    """Leert den OIDC-Discovery- und JWKS-Cache (fuer Tests und Provider-Updates)."""
+    jwks_uri: str | None = None
     with _discovery_cache_lock:
         if issuer:
-            _discovery_cache.pop(issuer.rstrip("/"), None)
+            popped = _discovery_cache.pop(issuer.rstrip("/"), None)
+            if popped is not None:
+                jwks_uri = popped[1].get("jwks_uri")
         else:
             _discovery_cache.clear()
+    with _jwks_cache_lock:
+        if issuer:
+            if isinstance(jwks_uri, str) and jwks_uri:
+                _jwks_cache.pop(jwks_uri, None)
+        else:
+            _jwks_cache.clear()
 
 
 def _fetch_oidc_discovery(issuer: str) -> dict[str, Any]:
@@ -684,48 +701,168 @@ def exchange_code(
         raise ValueError("Token-Endpoint lieferte kein JSON") from e
 
 
+def _fetch_jwks(jwks_uri: str, *, force_refresh: bool = False) -> dict[str, Any]:
+    """Holt JWKS-Schluessel vom IdP mit Thread-sicherem TTL-Cache."""
+    now = time.monotonic()
+    if not force_refresh:
+        with _jwks_cache_lock:
+            cached = _jwks_cache.get(jwks_uri)
+            if cached is not None and (now - cached[0]) < _DISCOVERY_CACHE_TTL:
+                return dict(cached[1])
+    try:
+        client = get_http_client()
+        resp = client.get(jwks_uri, timeout=httpx.Timeout(5.0, connect=3.0))
+        resp.raise_for_status()
+        data = resp.json()
+        if not isinstance(data, dict) or not isinstance(data.get("keys"), list):
+            raise ValueError("Ungueltiges JWKS-Dokument")
+    except Exception as e:
+        raise ValueError(f"JWKS-Abruf fehlgeschlagen: {e}") from e
+    with _jwks_cache_lock:
+        _jwks_cache[jwks_uri] = (now, data)
+    return dict(data)
+
+
+def _resolve_expected_issuer(issuer: str | None, id_token: str) -> str | None:
+    if not issuer:
+        return None
+    if "{tenantid}" not in issuer:
+        return issuer
+    payload = _decode_jwt_payload(id_token) or {}
+    tid = payload.get("tid")
+    if (
+        not isinstance(tid, str)
+        or not tid
+        or any(ch in tid for ch in "/?#\\")
+        or ".." in tid
+    ):
+        raise ValueError("OIDC ID-Token enthaelt keine gueltige Tenant-ID")
+    return issuer.replace("{tenantid}", tid)
+
+
+def _find_jwk(jwks_dict: dict[str, Any], kid: Any):
+    try:
+        jwk_set = jwt.PyJWKSet.from_dict(jwks_dict)
+    except Exception:
+        return None
+    if not jwk_set.keys:
+        return None
+    if kid is not None:
+        for key in jwk_set.keys:
+            if key.key_id == kid:
+                return key
+        return None
+    return jwk_set.keys[0] if len(jwk_set.keys) == 1 else None
+
+
+def _verify_oidc_id_token(
+    id_token: str, issuer: str | None, jwks_uri: str, client_id: str
+) -> dict[str, Any]:
+    """Verifiziert Signatur, Algorithmus, Audience, Issuer und Ablauf eines OIDC-ID-Tokens."""
+    try:
+        header = jwt.get_unverified_header(id_token)
+    except PyJWTError as e:
+        raise ValueError("OIDC ID-Token-Header ungueltig") from e
+    alg = header.get("alg")
+    if not isinstance(alg, str) or alg not in _OIDC_ALLOWED_ALGS:
+        raise ValueError(f"Nicht erlaubter OIDC ID-Token-Algorithmus: {alg!r}")
+
+    expected_issuer = _resolve_expected_issuer(issuer, id_token)
+    kid = header.get("kid")
+    jwks_dict = _fetch_jwks(jwks_uri)
+    signing_key = _find_jwk(jwks_dict, kid)
+    if signing_key is None and kid:
+        jwks_dict = _fetch_jwks(jwks_uri, force_refresh=True)
+        signing_key = _find_jwk(jwks_dict, kid)
+    if signing_key is None:
+        raise ValueError("Kein passender OIDC JWKS-Schluessel gefunden")
+
+    try:
+        claims = jwt.decode(
+            id_token,
+            signing_key.key,
+            algorithms=[alg],
+            audience=client_id,
+            issuer=expected_issuer,
+            options={
+                "require": ["exp", "sub"],
+                "verify_exp": True,
+                "verify_aud": True,
+                "verify_iss": bool(expected_issuer),
+            },
+        )
+    except PyJWTError as e:
+        raise ValueError("OIDC ID-Token Verifikation fehlgeschlagen") from e
+    if not isinstance(claims, dict) or not claims.get("sub"):
+        raise ValueError("OIDC ID-Token ohne gueltiges sub-Claim")
+    return claims
+
+
 def fetch_user_profile(
     db: Session, provider: OAuthProvider, tokens: dict[str, Any]
 ) -> dict[str, Any]:
-    """Holt das User-Profil: bei OIDC bevorzugt aus dem ID-Token, sonst /userinfo.
-
-    Wir validieren das ID-Token NICHT vollstaendig (JWKS-Cache, Sig-Check).
-    Stattdessen nutzen wir die IdP-typische Heuristik: wenn der Token-Endpunkt
-    ein ``id_token`` liefert UND der Provider OIDC-faehig ist, dekodieren wir
-    die ungesicherten Claims (fuer Profil-Anzeige) und verifizieren die
-    Authentizitaet ueber einen parallelen /userinfo-Call.
-    """
+    """Holt das User-Profil (JWKS-verifiziertes ID-Token und/oder /userinfo, fail-closed)."""
     _, endpoints = _effective_endpoints(provider)
     preset = get_preset(provider.preset)
     assert preset is not None
 
-    # 1) ID-Token-Claims (dekodiert, ungeprueft — nur als Heuristik)
     id_token = tokens.get("id_token")
+    userinfo_url = endpoints.get("userinfo_endpoint")
+
     if id_token and preset.is_oidc:
-        claims = _decode_jwt_payload(id_token)
-        if claims and claims.get("sub"):
-            # 2) Wenn /userinfo verfuegbar, mergen (schneller Timeout 2.5s, da ID-Token bereits vorliegt)
-            userinfo_url = endpoints.get("userinfo_endpoint")
+        jwks_uri: str | None = None
+        discovery_issuer: str | None = endpoints.get("issuer")
+        if discovery_issuer:
+            try:
+                discovery = _fetch_oidc_discovery(str(discovery_issuer))
+                if isinstance(discovery.get("jwks_uri"), str) and discovery["jwks_uri"]:
+                    jwks_uri = discovery["jwks_uri"]
+                if isinstance(discovery.get("issuer"), str) and discovery["issuer"]:
+                    discovery_issuer = discovery["issuer"]
+            except ValueError:
+                jwks_uri = None
+
+        if jwks_uri:
+            claims = _verify_oidc_id_token(
+                str(id_token), discovery_issuer, jwks_uri, provider.client_id
+            )
             if userinfo_url:
-                try:
-                    userinfo = _fetch_userinfo(
-                        str(userinfo_url),
-                        tokens.get("access_token", ""),
-                        timeout=2.5,
-                        client_id=provider.client_id,
-                        client_id_header=preset.client_id_header,
-                    )
-                    if userinfo:
-                        # Behaupte vom IdP: sub MUSS gleich sein (OpenID-Spec)
-                        if not userinfo.get("sub") or userinfo.get("sub") == claims.get("sub"):
-                            merged = {**userinfo, **{k: v for k, v in claims.items() if v is not None}}
-                            return merged
-                except Exception:
-                    pass
+                userinfo = _fetch_userinfo(
+                    str(userinfo_url),
+                    tokens.get("access_token", ""),
+                    timeout=2.5,
+                    client_id=provider.client_id,
+                    client_id_header=preset.client_id_header,
+                )
+                if userinfo:
+                    if userinfo.get("sub") and userinfo["sub"] != claims.get("sub"):
+                        raise ValueError("OIDC sub mismatch zwischen ID-Token und UserInfo")
+                    return {**userinfo, **{k: v for k, v in claims.items() if v is not None}}
             return claims
 
-    # 3) Fallback: /userinfo (wenn kein ID-Token vorhanden ist, z. B. reines OAuth2)
-    userinfo_url = endpoints.get("userinfo_endpoint")
+        # Ohne JWKS ist /userinfo verbindlich; unverified id_token darf nie durchfallen
+        # und nie gepruefte /userinfo-Claims ueberschreiben.
+        unverified_claims = _decode_jwt_payload(str(id_token))
+        if not userinfo_url:
+            raise ValueError("OIDC-Profil konnte weder ueber JWKS noch /userinfo verifiziert werden")
+        userinfo = _fetch_userinfo(
+            str(userinfo_url),
+            tokens.get("access_token", ""),
+            timeout=5.0,
+            client_id=provider.client_id,
+            client_id_header=preset.client_id_header,
+        )
+        if not userinfo:
+            raise ValueError("OIDC /userinfo-Abruf fehlgeschlagen")
+        if (
+            unverified_claims
+            and unverified_claims.get("sub")
+            and userinfo.get("sub")
+            and userinfo["sub"] != unverified_claims["sub"]
+        ):
+            raise ValueError("OIDC sub mismatch zwischen ID-Token und UserInfo")
+        return userinfo
+
     if not userinfo_url:
         raise ValueError("Provider liefert weder ID-Token noch /userinfo-Endpoint")
     userinfo = _fetch_userinfo(
@@ -862,15 +999,15 @@ def resolve_user(
             return ResolutionResult(None, "forbidden", "linking_disabled")
         return ResolutionResult(current_user, "link")
 
-    # Email-Match (nur wenn linking erlaubt UND E-Mail vom IdP verifiziert).
-    # Defense-in-Depth: ohne den verified-Check koennte ein Angreifer ueber
-    # einen schwach konfigurierten Custom-IdP ein OAuth-Profil mit der Mail
-    # eines bestehenden Users einspielen und sich so ohne Wissen des Victims
-    # einlinken. Auto-Registration prueft denselben Switch (requires_verified_email)
-    # bereits — hier war die Luecke.
-    if is_linking_allowed() and profile.email and profile.email_verified:
+    # Email-Match (nur wenn Linking erlaubt UND IdP + lokales Konto E-Mail explizit bestaetigt haben).
+    if (
+        is_linking_allowed()
+        and profile.email
+        and profile.email_verified
+        and not profile.email_verified_assumed
+    ):
         existing = db.query(User).filter(User.email_hash == User._email_hash(profile.email)).first()
-        if existing is not None and existing.is_active:
+        if existing is not None and existing.is_active and existing.email_verified:
             return ResolutionResult(existing, "link")
 
     # Auto-Registration
@@ -991,14 +1128,42 @@ def list_user_links(db: Session, user_id: int) -> list[OAuthUserLink]:
     )
 
 
+def has_conflicting_link(db: Session, provider_id: int, user_id: int, subject: str) -> bool:
+    """Prueft, ob fuer (provider_id, user_id) bereits ein anderes Subject verknuepft ist."""
+    subj_hash = OAuthUserLink._hash_subject(subject)
+    return (
+        db.query(OAuthUserLink.id)
+        .filter(
+            OAuthUserLink.provider_id == provider_id,
+            OAuthUserLink.user_id == user_id,
+            OAuthUserLink.subject != subj_hash,
+        )
+        .first()
+        is not None
+    )
+
+
 # ── 2FA-Challenge: erzeugen + abschliessen ────────────────────────────
 
-def create_2fa_challenge(db: Session, user: User, provider: OAuthProvider) -> str:
+def create_2fa_challenge(
+    db: Session,
+    user: User,
+    provider: OAuthProvider,
+    *,
+    pending_link: NormalizedProfile | None = None,
+) -> str:
+    payload: dict[str, Any] = {"provider_slug": provider.slug, "provider_id": provider.id}
+    if pending_link is not None:
+        payload["pending_link"] = {
+            "subject": pending_link.subject,
+            "email": pending_link.email,
+            "username": pending_link.username,
+        }
     return login_challenge_service.create_challenge(
         db,
         purpose="oauth_2fa",
         user_id=user.id,
-        payload={"provider_slug": provider.slug, "provider_id": provider.id},
+        payload=payload,
     )
 
 
@@ -1016,19 +1181,10 @@ def user_fuer_2fa_challenge(db: Session, challenge_token: str) -> User | None:
 OAUTH_2FA_VERSUCHE = 3
 
 
-def complete_2fa_challenge(
+def complete_2fa_challenge_with_link(
     db: Session, challenge_token: str, otp_code: str = "", passkey: dict | None = None
-) -> tuple[User, OAuthProvider] | None:
-    """Validiert einen eingerichteten Faktor gegen den Challenge-User. Konsumiert die Challenge bei Erfolg.
-
-    Returns (User, Provider) oder None (Challenge ungueltig/Nachweis falsch).
-    Bis 09/2026 genuegte hier ``passkey_verified=True`` aus dem Request-Body.
-
-    Ein Backup-Code gilt wie beim Passwort-Login. Nach
-    `OAUTH_2FA_VERSUCHE` Fehlversuchen ist die Challenge verbraucht: bis
-    09/2026 blieb sie bei falschem Code fuenf Minuten offen, und der Endpunkt
-    hatte keine Ratenbegrenzung — TOTP liess sich ohne Grenze durchprobieren.
-    """
+) -> tuple[User, OAuthProvider, bool] | None:
+    """Wie complete_2fa_challenge, meldet zusaetzlich ob ein offener Auto-Link vollzogen wurde."""
     from services import passkey_service
     from services.backup_code_service import BackupCodeService
 
@@ -1052,7 +1208,6 @@ def complete_2fa_challenge(
         if nummer >= OAUTH_2FA_VERSUCHE:
             login_challenge_service.consume(db, row)
         return None
-    # Provider aus Payload
     provider_id = payload.get("provider_id")
     provider = (
         db.query(OAuthProvider).filter(OAuthProvider.id == provider_id).first()
@@ -1061,9 +1216,45 @@ def complete_2fa_challenge(
     )
     if provider is None:
         return None
+
+    did_link = False
+    pending_link = payload.get("pending_link")
+    if isinstance(pending_link, dict) and pending_link.get("subject"):
+        if not is_linking_allowed() or not user.email_verified:
+            login_challenge_service.consume(db, row)
+            return None
+        pending_profile = NormalizedProfile(
+            subject=str(pending_link["subject"]),
+            email=pending_link.get("email"),
+            email_verified=True,
+            username=pending_link.get("username"),
+            name=None,
+            avatar=None,
+            raw={},
+        )
+        try:
+            link_provider_to_user(db, provider, user, pending_profile)
+        except ValueError:
+            login_challenge_service.consume(db, row)
+            return None
+        did_link = True
+
     if methode is not None:
         user.two_factor_last_method = methode
     login_challenge_service.consume(db, row)
+    return user, provider, did_link
+
+
+def complete_2fa_challenge(
+    db: Session, challenge_token: str, otp_code: str = "", passkey: dict | None = None
+) -> tuple[User, OAuthProvider] | None:
+    """Validiert einen eingerichteten Faktor gegen den Challenge-User. Konsumiert die Challenge bei Erfolg."""
+    completed = complete_2fa_challenge_with_link(
+        db, challenge_token, otp_code=otp_code, passkey=passkey
+    )
+    if completed is None:
+        return None
+    user, provider, _ = completed
     return user, provider
 
 
@@ -1107,6 +1298,8 @@ __all__ = [
     "list_user_links",
     "create_2fa_challenge",
     "complete_2fa_challenge",
+    "complete_2fa_challenge_with_link",
+    "has_conflicting_link",
     "clear_oidc_discovery_cache",
     "get_http_client",
     "close_http_client",

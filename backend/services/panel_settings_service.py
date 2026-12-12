@@ -1,4 +1,5 @@
 import secrets
+import time
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy.orm import Session
@@ -21,21 +22,66 @@ class PanelSettingsService:
 
     _cache: dict[str, str] = {}
     _cache_loaded: bool = False
+    _cache_version: str | None = None
+    _last_remote_check: float = 0.0
+    _REMOTE_VERSION_CHECK_INTERVAL_S: float = 5.0
+
+    @classmethod
+    def _remote_version(cls) -> str | None:
+        from services import redis_backplane
+
+        client = redis_backplane.get_sync_redis()
+        if client is None:
+            return None
+        try:
+            val = client.get("msm:panel_settings:version")
+            return str(val) if val is not None else "0"
+        except Exception:
+            return None
+
+    @classmethod
+    def _bump_remote_version(cls) -> None:
+        from services import redis_backplane
+
+        client = redis_backplane.get_sync_redis()
+        if client is None:
+            return
+        try:
+            ver = client.incr("msm:panel_settings:version")
+            cls._cache_version = str(ver)
+            redis_backplane.publish_sync(
+                redis_backplane.CHANNEL_SETTINGS_INVALIDATE,
+                {"version": str(ver)},
+            )
+        except Exception:
+            pass
 
     @classmethod
     def _load_cache(cls, db: Session | None = None) -> None:
-        if cls._cache_loaded:
+        now = time.monotonic()
+        if cls._cache_loaded and (now - cls._last_remote_check) < cls._REMOTE_VERSION_CHECK_INTERVAL_S:
             return
+        remote_ver = cls._remote_version()
+        cls._last_remote_check = now
+        if cls._cache_loaded:
+            if remote_ver is None or remote_ver == cls._cache_version:
+                return
+            cls._cache.clear()
+            cls._cache_loaded = False
         if db is not None:
             for row in db.query(PanelSetting).all():
                 cls._cache[row.key] = row.value
             cls._cache_loaded = True
+            cls._cache_version = remote_ver
+            cls._last_remote_check = time.monotonic()
             return
         db_session = SessionLocal()
         try:
             for row in db_session.query(PanelSetting).all():
                 cls._cache[row.key] = row.value
             cls._cache_loaded = True
+            cls._cache_version = remote_ver
+            cls._last_remote_check = time.monotonic()
         finally:
             db_session.close()
 
@@ -43,6 +89,46 @@ class PanelSettingsService:
     def get(cls, key: str, default: str = "", db: Session | None = None) -> str:
         cls._load_cache(db)
         return cls._cache.get(key, default)
+
+    @classmethod
+    def set_many(
+        cls,
+        updates: dict[str, str],
+        db: Session | None = None,
+        *,
+        bump_remote: bool = True,
+    ) -> None:
+        """Schreibt mehrere Panel-Einstellungen in genau einem Batch-SELECT.
+
+        Wird ``db`` übergeben, überlässt die Methode ``db.commit()`` dem
+        Aufrufer (z. B. zusammen mit dem Audit-Log in einer Transaktion).
+        """
+        if not updates:
+            return
+        keys = list(updates.keys())
+        own_session = db is None
+        target_db = SessionLocal() if own_session else db
+        try:
+            existing_rows = (
+                target_db.query(PanelSetting)
+                .filter(PanelSetting.key.in_(keys))
+                .all()
+            )
+            by_key = {row.key: row for row in existing_rows}
+            for key, value in updates.items():
+                cls._cache[key] = value
+                row = by_key.get(key)
+                if row is not None:
+                    row.value = value
+                else:
+                    target_db.add(PanelSetting(key=key, value=value))
+            if own_session:
+                target_db.commit()
+            if bump_remote:
+                cls._bump_remote_version()
+        finally:
+            if own_session:
+                target_db.close()
 
     @classmethod
     def set(cls, key: str, value: str, db: Session | None = None) -> None:
@@ -53,6 +139,7 @@ class PanelSettingsService:
                 row.value = value
             else:
                 db.add(PanelSetting(key=key, value=value))
+            cls._bump_remote_version()
             return
         db_session = SessionLocal()
         try:
@@ -62,6 +149,7 @@ class PanelSettingsService:
             else:
                 db_session.add(PanelSetting(key=key, value=value))
             db_session.commit()
+            cls._bump_remote_version()
         finally:
             db_session.close()
 
@@ -77,6 +165,7 @@ class PanelSettingsService:
             row = db.query(PanelSetting).filter_by(key=key).first()
             if row:
                 db.delete(row)
+            cls._bump_remote_version()
             return
         db_session = SessionLocal()
         try:
@@ -84,12 +173,15 @@ class PanelSettingsService:
             if row:
                 db_session.delete(row)
                 db_session.commit()
+            cls._bump_remote_version()
         finally:
             db_session.close()
 
     @classmethod
     def invalidate_cache(cls) -> None:
         cls._cache_loaded = False
+        cls._cache_version = None
+        cls._last_remote_check = 0.0
         cls._cache.clear()
 
     # ── Localhost-Freigabe per Einmal-Link (Befund 46) ─────────────────────
@@ -166,5 +258,83 @@ def docs_enabled() -> bool:
     Vorgabe an, nur der gespeicherte Wert "false" schaltet ab (Befund 18).
     """
     return PanelSettingsService.get("docs_enabled", "true") != "false"
+
+
+class PanelEncryptedKeySetting:
+    """Gemeinsame Verwaltung DIS-verschlüsselter Panel-API-Keys mit ENV-Fallback.
+
+    Ersetzt identische Kopien in `steam_api_key_service`,
+    `curseforge_api_key_service` und `cloudflare_api_key_service`.
+    """
+
+    def __init__(
+        self,
+        *,
+        enc_key: str,
+        legacy_key: str,
+        aad: str,
+        settings_attr: str,
+        env_vars: tuple[str, ...],
+    ) -> None:
+        self.enc_key = enc_key
+        self.legacy_key = legacy_key
+        self.aad = aad
+        self.settings_attr = settings_attr
+        self.env_vars = env_vars
+
+    def env_key(self) -> str:
+        import os
+        from config import settings
+
+        direct = (getattr(settings, self.settings_attr, "") or "").strip()
+        if direct:
+            return direct
+        for var in self.env_vars:
+            val = os.getenv(var, "").strip()
+            if val:
+                return val
+        return ""
+
+    def panel_key(self) -> str:
+        from services.auth_service import AuthService
+
+        enc = PanelSettingsService.get(self.enc_key, "")
+        if enc:
+            try:
+                dec = AuthService.decrypt_secret(enc, aad=self.aad).strip()
+                if dec:
+                    return dec
+            except Exception:
+                pass
+        return PanelSettingsService.get(self.legacy_key, "").strip()
+
+    def resolve_key(self) -> str:
+        return self.panel_key() or self.env_key()
+
+    def current_source(self) -> str:
+        if self.panel_key():
+            return "panel"
+        if self.env_key():
+            return "env"
+        return "none"
+
+    def status(self) -> dict[str, str | bool]:
+        key = self.resolve_key()
+        return {"configured": bool(key), "source": self.current_source()}
+
+    def set_panel_key(self, key: str) -> None:
+        from services.auth_service import AuthService
+
+        clean = (key or "").strip()
+        if not clean:
+            self.clear_panel_key()
+            return
+        enc = AuthService.encrypt_secret(clean, aad=self.aad)
+        PanelSettingsService.set(self.enc_key, enc)
+        PanelSettingsService.set(self.legacy_key, "")
+
+    def clear_panel_key(self) -> None:
+        PanelSettingsService.set(self.enc_key, "")
+        PanelSettingsService.set(self.legacy_key, "")
 
 

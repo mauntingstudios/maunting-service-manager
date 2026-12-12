@@ -102,17 +102,29 @@ def restore_server_backup(
         # Weder lokale Datei noch S3-Backup → 404 (kein State-Change).
         raise HTTPException(status_code=404, detail="Backup-Datei nicht gefunden")
 
-    # Phase 6: remote node + S3 → agent-direct restore (no panel data plane)
+    # Phase 6: agent-managed node + S3 → agent-direct restore (no panel data plane)
     node = getattr(server, "node", None)
-    is_remote = bool(node is not None and not getattr(node, "is_local", False))
-    use_agent_s3_restore = is_remote and bool(backup.s3_key)
+    from services.node_capacity import agent_server_key, should_delegate_node_fs_to_agent
 
+    is_remote = should_delegate_node_fs_to_agent(node)
+    resolved_server_key = agent_server_key(server.id, getattr(server, "install_dir", None))
+    # Lokal-vor-S3: wenn die lokale Backup-Datei existiert, immer diese zuerst einspielen.
+    use_agent_s3_restore = is_remote and (not local_exists) and bool(backup.s3_key)
+
+    from services import redis_backplane
     from services.server_lifecycle_service import get_server_lifecycle_lock, guardian_recovery_suspension_lease
 
     lock = get_server_lifecycle_lock(server.id)
     # Non-blocking acquire: concurrent Restore / Lifecycle-Op → 409.
     if not lock.acquire(blocking=False):
         raise HTTPException(status_code=409, detail="Server ist belegt — eine andere Operation läuft")
+
+    backup_lock_token = redis_backplane.acquire_distributed_lock(
+        f"backup-op:{server.id}", ttl_seconds=1800
+    )
+    if backup_lock_token is None:
+        lock.release()
+        raise HTTPException(status_code=409, detail="Für diesen Server läuft bereits eine Sicherung oder Wiederherstellung.")
 
     # tar_path: Pfad zum tar.gz das extrahiert wird.
     # Bei .enc Backups: temp tar.gz nach DIS-Entschluesselung.
@@ -126,35 +138,38 @@ def restore_server_backup(
             db.refresh(server)
 
             if use_agent_s3_restore:
-                from games.base import container_name_for
-                from services import docker_service
+                from services import audit_service
                 from services.backup_orchestrator import restore_via_agent_s3
                 from services.backup_crypto_service import BackupDecryptionError, BackupCryptoError
                 from services.backup_service import set_active_backup_status, clear_active_backup_status
                 from services.node_client import NodeClientError
                 from services.s3_service import S3NotConfiguredError, S3OperationError
 
-                # Stop container on the remote node before agent extracts
-                container = container_name_for(server.id)
-                try:
-                    if docker_service.is_running(container, node=node):
-                        docker_service.stop(container, timeout=30, node=node)
-                    docker_service.remove(container, force=True, node=node)
-                except Exception:
-                    logger.warning(
-                        "Container-Stop vor Agent-Restore (Server %s) fehlgeschlagen — fortsetzen",
-                        server_id,
-                    )
-
+                # Agent laedt S3-Objekt, entschluesselt und prueft das Archiv
+                # VOR Container-Stop/Remove, sodass Fehler den laufenden Server
+                # nicht unterbrechen.
                 set_active_backup_status(server_id, "restoring", backup.size_mb)
                 try:
-                    restore_via_agent_s3(server, backup, db)
+                    restore_via_agent_s3(server, backup, db, stop_container=True)
                 except BackupDecryptionError:
                     raise HTTPException(
                         status_code=400,
                         detail="Entschlüsselung fehlgeschlagen: falsches Passwort oder manipuliertes Backup",
                     )
-                except (S3NotConfiguredError, S3OperationError, NodeClientError, BackupCryptoError):
+                except NodeClientError as exc:
+                    if exc.status_code == 400:
+                        msg = (exc.message or "").lower()
+                        if "decryption" in msg:
+                            raise HTTPException(
+                                status_code=400,
+                                detail="Entschlüsselung fehlgeschlagen: falsches Passwort oder manipuliertes Backup",
+                            )
+                        raise HTTPException(
+                            status_code=400,
+                            detail="Wiederherstellung fehlgeschlagen: ungültiges Backup-Archiv",
+                        )
+                    raise HTTPException(status_code=502, detail="Cloud-Backup nicht verfügbar")
+                except (S3NotConfiguredError, S3OperationError, BackupCryptoError):
                     raise HTTPException(status_code=502, detail="Cloud-Backup nicht verfügbar")
                 except Exception:
                     logger.warning(
@@ -168,6 +183,16 @@ def restore_server_backup(
                 server.status = "stopped"
                 server.status_message = "Wiederhergestellt (Remote-Node)"
                 db.commit()
+                audit_service.record_privileged_action(
+                    db,
+                    user_id=actor.user.id,
+                    action="server.backups.restore",
+                    target_type="server",
+                    target_id=server_id,
+                    origin=actor.origin,
+                    details={"backup_id": backup_id, "backup_name": backup.name, "source": "agent_s3"},
+                    commit=True,
+                )
                 return {"message": "Backup wiederhergestellt", "server_id": server_id, "backup_id": backup_id}
 
             # S3-Restore: Download (+ ggf. Decrypt) VOR Container-Stop.
@@ -253,7 +278,9 @@ def restore_server_backup(
                 if is_remote:
                     from services.node_client import NodeClient
 
-                    NodeClient.from_node(node).files_restore_archive(server.id, tar_path)
+                    NodeClient.from_node(node).files_restore_archive(
+                        resolved_server_key, tar_path
+                    )
                     remote_restore_pending = True
                 elif scope == "selective":
                     os.makedirs(server.install_dir, exist_ok=True)
@@ -307,7 +334,7 @@ def restore_server_backup(
                             try:
                                 from services.node_client import NodeClient
 
-                                NodeClient.from_node(node).files_delete(server.id, ".msm/postgres")
+                                NodeClient.from_node(node).files_delete(resolved_server_key, ".msm/postgres")
                             except Exception:
                                 logger.warning("Remote Postgres-Dump-Cleanup fuer Server %s fehlgeschlagen", server.id)
                     elif result.get("skipped"):
@@ -328,7 +355,7 @@ def restore_server_backup(
                     try:
                         from services.node_client import NodeClient
 
-                        NodeClient.from_node(node).files_rollback_restore(server.id)
+                        NodeClient.from_node(node).files_rollback_restore(resolved_server_key)
                     except Exception:
                         logger.error("Remote Datei-Rollback fuer Server %s fehlgeschlagen", server.id)
                 elif old_backup and os.path.exists(old_backup):
@@ -350,7 +377,7 @@ def restore_server_backup(
             if remote_restore_pending:
                 from services.node_client import NodeClient
 
-                NodeClient.from_node(node).files_finalize_restore(server.id)
+                NodeClient.from_node(node).files_finalize_restore(resolved_server_key)
             elif old_backup and os.path.exists(old_backup):
                 shutil.rmtree(old_backup, ignore_errors=True)
 
@@ -373,6 +400,7 @@ def restore_server_backup(
             )
     finally:
         # Lock IMMER freigeben (Erfolg, Fehler, HTTPException) — kein Deadlock.
+        redis_backplane.release_distributed_lock(f"backup-op:{server.id}", backup_lock_token)
         lock.release()
         # Temp-dir der .enc-Entschluesselung immer aufraeumen (VAL-FIX-004).
         # Entfernt das temp tar.gz (Plaintext liegt nur temporaer vor).

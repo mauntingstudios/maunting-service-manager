@@ -5,7 +5,7 @@ umask 077
 # ═══════════════════════════════════════════════════════════════
 #  Maunting Service Manager — Updater
 #
-#  Usage:  sudo bash update.sh [--check-only] [--force]
+#  Usage:  sudo bash update.sh [--check-only] [--force] [--restart-all] [--no-drain]
 #
 #  Prüft zuerst GitHub-Releases, falls keine existieren
 #  wird der neueste main-Branch-Commit verwendet.
@@ -16,6 +16,10 @@ umask 077
 
 MSM_DIR="/opt/msm"
 MSM_USER="msm"
+MSM_AGENT_USER="msm-agent"
+MSM_DOCKER_USER="msm-docker"
+MSM_SERVERS_GROUP="msm-servers"
+MSM_DOCKER_HOME="/var/lib/msm-docker"
 LOG_FILE="/tmp/msm-update.log"
 BACKUP_DIR="/opt/msm/backups"
 ENV_FILE="$MSM_DIR/backend/.env"
@@ -65,15 +69,26 @@ restore_panel_ownership() {
     # aber manuelle "Sauberkeit" Befehle sind riskant. Immer --dry-run zuerst.
     # Es gibt helper-scripts/recover-docker-storage.sh als Recovery (für den Docker-Store-Corruption-Fall).
     mkdir -p "$MSM_DIR/blueprints/community" 2>/dev/null || true
-    for sub in backend frontend docs dis-sidecar docs-sidecar searxng-sidecar livekit-sidecar wetter-sidecar msm-agent scripts helper-scripts blueprints; do
+    for sub in backend frontend docs dis-sidecar docs-sidecar scripts helper-scripts blueprints; do
         if [[ -d "$MSM_DIR/$sub" ]]; then
-            # Hard fail for code trees used by venv setup — silent || true left
-            # root-owned msm-agent after git pull and caused PEP 668 cascades.
             chown -R "$MSM_USER:$MSM_USER" "$MSM_DIR/$sub" \
                 || err "chown $MSM_USER:$MSM_USER auf $MSM_DIR/$sub fehlgeschlagen"
             if [[ "$sub" == "blueprints" ]]; then
                 chmod -R u+rwX,g+rwX "$MSM_DIR/$sub" 2>/dev/null || true
             fi
+        fi
+    done
+    local agent_owner="$MSM_USER"
+    id "$MSM_AGENT_USER" &>/dev/null && agent_owner="$MSM_AGENT_USER"
+    if [[ -d "$MSM_DIR/msm-agent" ]]; then
+        chown -R "$agent_owner:$agent_owner" "$MSM_DIR/msm-agent" \
+            || err "chown $agent_owner:$agent_owner auf $MSM_DIR/msm-agent fehlgeschlagen"
+    fi
+    local docker_owner="$MSM_USER"
+    id "$MSM_DOCKER_USER" &>/dev/null && docker_owner="$MSM_DOCKER_USER"
+    for dsub in searxng-sidecar livekit-sidecar wetter-sidecar; do
+        if [[ -d "$MSM_DIR/$dsub" ]]; then
+            chown -R "$docker_owner:$docker_owner" "$MSM_DIR/$dsub" 2>/dev/null || true
         fi
     done
     # npm-Cache des msm-Users (HOME=/opt/msm). Falls ein frueherer fehlge-
@@ -88,33 +103,34 @@ restore_panel_ownership() {
         -exec chown "$MSM_USER:$MSM_USER" {} + 2>/dev/null || true
 }
 
-# Create/repair a per-app Python venv as $MSM_USER only (no system pip / PEP 668).
+# Create/repair a per-app Python venv as target_user (defaults to $MSM_USER; no system pip / PEP 668).
 prepare_app_venv() {
     local app_dir="$1"
     local label="$2"
     local recreate="${3:-false}"
+    local target_user="${4:-$MSM_USER}"
 
     [[ -d "$app_dir" ]] || err "$label: Verzeichnis fehlt: $app_dir"
-    id "$MSM_USER" &>/dev/null || err "$label: Systemuser $MSM_USER existiert nicht"
+    id "$target_user" &>/dev/null || err "$label: Systemuser $target_user existiert nicht"
     command -v python3 &>/dev/null || err "$label: python3 fehlt"
     if ! python3 -c "import venv" 2>/dev/null; then
         err "$label: python3-venv fehlt (apt install python3-venv)"
     fi
 
-    chown -R "$MSM_USER:$MSM_USER" "$app_dir" \
-        || err "$label: chown $MSM_USER:$MSM_USER auf $app_dir fehlgeschlagen"
+    chown -R "$target_user:$target_user" "$app_dir" \
+        || err "$label: chown $target_user:$target_user auf $app_dir fehlgeschlagen"
 
     if [[ -e "$app_dir/venv" ]]; then
         local vowner
         vowner=$(stat -c '%U' "$app_dir/venv" 2>/dev/null || echo "")
         if [[ "$recreate" == "true" ]] \
-            || [[ "$vowner" != "$MSM_USER" ]] \
+            || [[ "$vowner" != "$target_user" ]] \
             || [[ ! -x "$app_dir/venv/bin/python" ]]; then
             rm -rf "$app_dir/venv"
         fi
     fi
 
-    if ! su - "$MSM_USER" -c "
+    if ! su -s /bin/bash "$target_user" -c "
         set -euo pipefail
         cd $(printf '%q' "$app_dir")
         if [[ ! -x venv/bin/python ]]; then
@@ -138,26 +154,55 @@ prepare_app_venv() {
     [[ -x "$app_dir/venv/bin/python" ]] || err "$label: venv/bin/python fehlt nach Setup"
     local venv_owner
     venv_owner=$(stat -c '%U' "$app_dir/venv" 2>/dev/null || echo "")
-    [[ "$venv_owner" == "$MSM_USER" ]] || err "$label: venv gehört $venv_owner, nicht $MSM_USER"
+    [[ "$venv_owner" == "$target_user" ]] || err "$label: venv gehört $venv_owner, nicht $target_user"
 }
 
 CHECK_ONLY=false
 FORCE=false
+RESTART_ALL=false
+SKIP_DRAIN=false
 UPDATE_SUCCEEDED=false
 PANEL_WAS_ACTIVE=false
 DB_BACKUP_FILE=""
+DRAIN_FLAG_FILE="$MSM_DIR/.msm-draining.json"
+MSM_UPDATE_DRAIN_TIMEOUT="${MSM_UPDATE_DRAIN_TIMEOUT:-60}"
+
+NEED_FRONTEND=true
+NEED_BACKEND=true
+NEED_AGENT=true
+NEED_DIS=true
+NEED_DOCS=true
+NEED_SEARXNG=true
+NEED_WETTER=true
+NEED_LIVEKIT=true
+FRONTEND_STAGED=false
+DRAIN_ENABLED_BY_UPDATER=false
 
 cleanup_on_failure() {
     local exit_code=$?
+    if $DRAIN_ENABLED_BY_UPDATER; then
+        rm -f "$DRAIN_FLAG_FILE" 2>/dev/null || true
+    fi
+    rm -rf "$MSM_DIR/frontend/dist.next" 2>/dev/null || true
     if [[ "$UPDATE_SUCCEEDED" != "true" && $exit_code -ne 0 ]]; then
         warn "Update nicht abgeschlossen. Es wird bewusst kein Erfolg gemeldet."
         [[ -n "$DB_BACKUP_FILE" ]] && warn "PostgreSQL-Sicherung: $DB_BACKUP_FILE"
         if ${SYSTEMD_AVAILABLE:-false} && $PANEL_WAS_ACTIVE; then
             # Sidecar zuerst: der Code ist womoeglich schon neu, und das neue
             # Panel verweigert den Dienst mit einem alten Sidecar.
-            systemctl restart msm-dis-sidecar.service 2>/dev/null || true
-            [[ -f /etc/systemd/system/msm-docs-sidecar.service ]]                 && systemctl restart msm-docs-sidecar.service 2>/dev/null || true
-            systemctl restart msm-panel.service 2>/dev/null || true
+            if $NEED_DIS || ! systemctl is-active --quiet msm-dis-sidecar.service 2>/dev/null; then
+                systemctl restart msm-dis-sidecar.service 2>/dev/null || true
+            fi
+            if [[ -f /etc/systemd/system/msm-docs-sidecar.service ]] \
+                && { $NEED_DOCS || ! systemctl is-active --quiet msm-docs-sidecar.service 2>/dev/null; }; then
+                systemctl restart msm-docs-sidecar.service 2>/dev/null || true
+            fi
+            if $NEED_BACKEND || $NEED_DIS || ! systemctl is-active --quiet msm-panel.service 2>/dev/null; then
+                systemctl restart msm-panel.service 2>/dev/null || true
+                if [[ -f /etc/systemd/system/msm-worker.service ]] && systemctl is-enabled --quiet msm-worker.service 2>/dev/null; then
+                    systemctl restart msm-worker.service 2>/dev/null || true
+                fi
+            fi
         fi
     fi
 }
@@ -167,6 +212,8 @@ for arg in "$@"; do
     case "$arg" in
         --check-only) CHECK_ONLY=true ;;
         --force) FORCE=true ;;
+        --restart-all) RESTART_ALL=true ;;
+        --no-drain) SKIP_DRAIN=true ;;
     esac
 done
 
@@ -419,6 +466,10 @@ ok "Datenbank-Backup erstellt und verifiziert: $DB_BACKUP_FILE"
 
 # ── Git Pull oder Tarball ──
 cd "$MSM_DIR"
+OLD_COMMIT_SHA=""
+if [[ -d "$MSM_DIR/.git" ]]; then
+    OLD_COMMIT_SHA=$(git rev-parse HEAD 2>/dev/null || echo "")
+fi
 
 if [[ "$UPDATE_MODE" == "git" ]]; then
     log "Aktualisiere via Git pull..."
@@ -427,8 +478,7 @@ if [[ "$UPDATE_MODE" == "git" ]]; then
     fi
     git pull --ff-only origin "$CURRENT_BRANCH" \
         || err "Git-Update ist kein sicherer Fast-Forward und wurde abgebrochen."
-    # Alte Build-Artefakte entfernen (nur dist/, keine Server-Daten!)
-    rm -rf frontend/dist 2>/dev/null || true
+    # Bestehendes frontend/dist bleibt bis zum atomaren Swap aktiv!
     # git pull lief als root -> neue/geaenderte Dateien sind jetzt root-owned.
     # Ohne den folgenden Chown scheitert `su - msm -c 'npm install'` mit EACCES
     # auf z.B. frontend/package-lock.json.
@@ -491,18 +541,61 @@ print(checksum_url)
     restore_panel_ownership
 fi
 
+NEW_COMMIT_SHA=""
+if [[ -d "$MSM_DIR/.git" ]]; then
+    NEW_COMMIT_SHA=$(git rev-parse HEAD 2>/dev/null || echo "")
+fi
+
+if ! $RESTART_ALL && [[ -n "$OLD_COMMIT_SHA" && -n "$NEW_COMMIT_SHA" && "$OLD_COMMIT_SHA" != "$NEW_COMMIT_SHA" ]]; then
+    CHANGED_FILES=$(git diff --name-only "$OLD_COMMIT_SHA" "$NEW_COMMIT_SHA" 2>/dev/null || true)
+    if [[ -n "$CHANGED_FILES" ]]; then
+        NEED_FRONTEND=false
+        NEED_BACKEND=false
+        NEED_AGENT=false
+        NEED_DIS=false
+        NEED_DOCS=false
+        NEED_SEARXNG=false
+        NEED_WETTER=false
+        NEED_LIVEKIT=false
+        while IFS= read -r _cf; do
+            case "$_cf" in
+                frontend/*) NEED_FRONTEND=true ;;
+                backend/*|scripts/*|update.sh|msm.service.template) NEED_BACKEND=true ;;
+                msm-agent/*|helper-scripts/install-msm-agent.sh) NEED_AGENT=true ;;
+                dis-sidecar/*) NEED_DIS=true ;;
+                docs-sidecar/*) NEED_DOCS=true ;;
+                searxng-sidecar/*) NEED_SEARXNG=true ;;
+                wetter-sidecar/*) NEED_WETTER=true ;;
+                livekit-sidecar/*) NEED_LIVEKIT=true ;;
+            esac
+        done <<< "$CHANGED_FILES"
+        log "Betroffene Bereiche: frontend=$NEED_FRONTEND backend=$NEED_BACKEND agent=$NEED_AGENT dis=$NEED_DIS docs=$NEED_DOCS"
+    fi
+fi
+
+# Fehlende Artefakte oder nicht laufende Dienste sicherheitshalber mitziehen
+if [[ ! -f "$MSM_DIR/frontend/dist/index.html" ]]; then
+    NEED_FRONTEND=true
+fi
+if $SYSTEMD_AVAILABLE; then
+    systemctl is-active --quiet msm-panel.service 2>/dev/null || NEED_BACKEND=true
+    systemctl is-active --quiet msm-dis-sidecar.service 2>/dev/null || NEED_DIS=true
+fi
+
 # ── sudoers + iptables-Wrapper direkt als root schreiben (Sicherheitsfix) ──
 # Nie aus dem (nach restore_panel_ownership) msm-owned $MSM_DIR lesen.
 # Direkte Heredocs als root (Wrapper + Policy). SSOT im Repo bleibt Review-Master.
 if [[ -d /etc/sudoers.d ]]; then
     log "Aktualisiere sudoers-Regeln..."
     mkdir -p /usr/local/sbin
-    # Wrapper direkt als root
+    # Wrapper direkt als root (inkl. apply-isolation + quota)
     cat > /usr/local/sbin/msm-iptables <<'WRAPEOF'
 #!/bin/sh
-# MSM iptables wrapper — thin, root-owned privilege gate for DOCKER-USER defense-in-depth.
 set -eu
 IPT="/usr/sbin/iptables"
+if [ ! -x "$IPT" ]; then
+    IPT="$(command -v iptables 2>/dev/null || echo /usr/sbin/iptables)"
+fi
 if [ $# -eq 0 ]; then
     printf 'msm-iptables: refused disallowed invocation (no args)\n' >&2
     exit 1
@@ -512,26 +605,293 @@ case "${1:-}" in
         exec "$IPT" "$@"
         ;;
     -L)
-        if [ $# -eq 3 ] && [ "$2" = "DOCKER-USER" ] && [ "$3" = "-n" ]; then
+        if [ $# -eq 3 ] && [ "${2:-}" = "DOCKER-USER" ] && [ "${3:-}" = "-n" ]; then
             exec "$IPT" "$@"
         fi
         ;;
-    -C|-A|-D)
-        if [ "$2" = "DOCKER-USER" ]; then
+    -C|-A|-D|-I)
+        if [ "${2:-}" = "DOCKER-USER" ]; then
             exec "$IPT" "$@"
         fi
         ;;
-    -I)
-        if [ "$2" = "DOCKER-USER" ]; then
-            exec "$IPT" "$@"
+    apply-isolation)
+        if [ $# -eq 2 ]; then
+            exec /usr/bin/python3 - "$2" <<'PYEOF'
+import ipaddress, json, os, pwd, re, shutil, subprocess, sys
+IPT = shutil.which("iptables") or "/usr/sbin/iptables"
+IPT6 = shutil.which("ip6tables") or "/usr/sbin/ip6tables"
+NSENTER = shutil.which("nsenter") or "/usr/bin/nsenter"
+CHAIN_EGRESS, CHAIN_ISO, CHAIN_OUT = "MSM-EGRESS-BLOCK", "MSM-ISOLATION", "MSM-DOCKER-OUTPUT"
+BRIDGE_RE = re.compile(r"^(docker0|br-[0-9a-f]{12})$")
+
+def _norm_nets(items, *, v6=False, limit=128):
+    if not isinstance(items, list) or len(items) > limit:
+        raise ValueError("invalid network list")
+    cls = ipaddress.IPv6Network if v6 else ipaddress.IPv4Network
+    return [str(cls(str(i).strip(), strict=False)) for i in items]
+
+def _parse(raw):
+    p = json.loads(raw)
+    if not isinstance(p, dict):
+        raise ValueError("plan must be JSON object")
+    grants = []
+    for g in (p.get("db_allows") or [])[:512]:
+        port = int(g["port"])
+        if port < 1 or port > 65535:
+            raise ValueError("invalid port")
+        grants.append((
+            str(ipaddress.IPv4Network(str(g["src"]).strip(), strict=False)),
+            str(ipaddress.IPv4Network(str(g["dst"]).strip(), strict=False)),
+            str(port),
+        ))
+    bridges = []
+    for b in (p.get("icc_drop_bridges") or [])[:512]:
+        bs = str(b).strip()
+        if not BRIDGE_RE.match(bs):
+            raise ValueError("invalid bridge")
+        bridges.append(bs)
+    gws = [f"{ipaddress.IPv4Address(str(g).strip().split('/', 1)[0])}/32" for g in (p.get("dns_gateways") or [])[:128]]
+    return {
+        "blocked_v4": _norm_nets(p.get("blocked_v4") or []),
+        "blocked_v6": _norm_nets(p.get("blocked_v6") or [], v6=True),
+        "sources": _norm_nets(p.get("container_sources") or [], limit=64),
+        "gateways": list(dict.fromkeys(gws)),
+        "grants": grants,
+        "bridges": list(dict.fromkeys(bridges)),
+    }
+
+def _run(cmd):
+    return subprocess.run(cmd, capture_output=True, text=True, timeout=10)
+
+def _apply_nf(prefix, binary, data, *, v6=False):
+    cmds = [["-N", CHAIN_EGRESS], ["-F", CHAIN_EGRESS], ["-N", CHAIN_ISO], ["-F", CHAIN_ISO], ["-N", "DOCKER-USER"]]
+    if v6:
+        for c in data["blocked_v6"]:
+            cmds.append(["-A", CHAIN_EGRESS, "-d", c, "-j", "DROP"])
+        cmds += [["-A", CHAIN_EGRESS, "-j", "RETURN"], ["-A", CHAIN_ISO, "-m", "conntrack", "--ctstate", "ESTABLISHED,RELATED", "-j", "ACCEPT"], ["-A", CHAIN_ISO, "-i", "br-+", "-j", CHAIN_EGRESS], ["-A", CHAIN_ISO, "-i", "docker0", "-j", CHAIN_EGRESS], ["-A", CHAIN_ISO, "-j", "RETURN"]]
+    else:
+        for c in data["blocked_v4"]:
+            cmds.append(["-A", CHAIN_EGRESS, "-d", c, "-j", "DROP"])
+        cmds += [["-A", CHAIN_EGRESS, "-j", "RETURN"], ["-A", CHAIN_ISO, "-m", "conntrack", "--ctstate", "ESTABLISHED,RELATED", "-j", "ACCEPT"]]
+        for s, d, port in data["grants"]:
+            cmds.append(["-A", CHAIN_ISO, "-s", s, "-d", d, "-p", "tcp", "--dport", port, "-j", "ACCEPT"])
+        for gw in data["gateways"]:
+            for proto in ("udp", "tcp"):
+                cmds.append(["-A", CHAIN_ISO, "-d", gw, "-p", proto, "--dport", "53", "-j", "ACCEPT"])
+        for br in data["bridges"]:
+            cmds.append(["-A", CHAIN_ISO, "-i", br, "-o", br, "-j", "DROP"])
+        for sn in data["sources"]:
+            cmds.append(["-A", CHAIN_ISO, "-s", sn, "-j", CHAIN_EGRESS])
+        cmds += [["-A", CHAIN_ISO, "-i", "br-+", "-j", CHAIN_EGRESS], ["-A", CHAIN_ISO, "-i", "docker0", "-j", CHAIN_EGRESS], ["-A", CHAIN_ISO, "-j", "RETURN"]]
+    for a in cmds:
+        r = _run([*prefix, binary, "-w", "5", *a])
+        if r.returncode != 0 and a[0] != "-N":
+            return False
+    if _run([*prefix, binary, "-w", "5", "-C", "DOCKER-USER", "-j", CHAIN_ISO]).returncode != 0:
+        if _run([*prefix, binary, "-w", "5", "-I", "DOCKER-USER", "1", "-j", CHAIN_ISO]).returncode != 0:
+            return False
+    return True
+
+def _resolv_ns():
+    v4, v6 = ["127.0.0.53", "127.0.0.1"], ["::1"]
+    try:
+        with open("/etc/resolv.conf", "r", encoding="utf-8") as fh:
+            for line in fh:
+                parts = line.strip().split()
+                if len(parts) >= 2 and parts[0] == "nameserver":
+                    try:
+                        ip = ipaddress.ip_address(parts[1])
+                        (v4 if ip.version == 4 else v6).append(str(ip))
+                    except ValueError:
+                        pass
+    except OSError:
+        pass
+    return list(dict.fromkeys(v4)), list(dict.fromkeys(v6))
+
+def _apply_output_guard(data):
+    try:
+        uid = str(pwd.getpwnam("msm-docker").pw_uid)
+    except KeyError:
+        return True
+    ns4, ns6 = _resolv_ns()
+    cmds = [["-N", CHAIN_OUT], ["-F", CHAIN_OUT], ["-A", CHAIN_OUT, "-m", "conntrack", "--ctstate", "ESTABLISHED,RELATED", "-j", "ACCEPT"]]
+    for ns in ns4:
+        for proto in ("udp", "tcp"):
+            cmds.append(["-A", CHAIN_OUT, "-d", f"{ns}/32", "-p", proto, "--dport", "53", "-j", "ACCEPT"])
+    for c in data["blocked_v4"]:
+        cmds.append(["-A", CHAIN_OUT, "-d", c, "-j", "DROP"])
+    cmds.append(["-A", CHAIN_OUT, "-j", "RETURN"])
+    for a in cmds:
+        r = _run([IPT, "-w", "5", *a])
+        if r.returncode != 0 and a[0] != "-N":
+            return False
+    if _run([IPT, "-w", "5", "-C", "OUTPUT", "-m", "owner", "--uid-owner", uid, "-j", CHAIN_OUT]).returncode != 0:
+        _run([IPT, "-w", "5", "-I", "OUTPUT", "1", "-m", "owner", "--uid-owner", uid, "-j", CHAIN_OUT])
+    if os.path.exists(IPT6):
+        c6 = [["-N", CHAIN_OUT], ["-F", CHAIN_OUT], ["-A", CHAIN_OUT, "-m", "conntrack", "--ctstate", "ESTABLISHED,RELATED", "-j", "ACCEPT"]]
+        for ns in ns6:
+            for proto in ("udp", "tcp"):
+                c6.append(["-A", CHAIN_OUT, "-d", f"{ns}/128", "-p", proto, "--dport", "53", "-j", "ACCEPT"])
+        for c in data["blocked_v6"]:
+            c6.append(["-A", CHAIN_OUT, "-d", c, "-j", "DROP"])
+        c6.append(["-A", CHAIN_OUT, "-j", "RETURN"])
+        for a in c6:
+            _run([IPT6, "-w", "5", *a])
+        if _run([IPT6, "-w", "5", "-C", "OUTPUT", "-m", "owner", "--uid-owner", uid, "-j", CHAIN_OUT]).returncode != 0:
+            _run([IPT6, "-w", "5", "-I", "OUTPUT", "1", "-m", "owner", "--uid-owner", uid, "-j", CHAIN_OUT])
+    return True
+
+def _rootless_pids():
+    try:
+        self_ns = os.readlink("/proc/self/ns/net")
+    except OSError:
+        return []
+    out = []
+    for ent in os.listdir("/proc"):
+        if not ent.isdigit():
+            continue
+        pid = int(ent)
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as fh:
+                cmd = fh.read().replace(b"\x00", b" ").decode("utf-8", "ignore").lower()
+            if ("rootlesskit" in cmd or "dockerd-rootless" in cmd) and os.readlink(f"/proc/{pid}/ns/net") != self_ns:
+                out.append(pid)
+        except OSError:
+            continue
+    return out
+
+parsed = _parse(sys.argv[1])
+ok = _apply_nf([], IPT, parsed, v6=False)
+if os.path.exists(IPT6):
+    _apply_nf([], IPT6, parsed, v6=True)
+for rpid in _rootless_pids():
+    pfx = [NSENTER, "--user", "--net", "-t", str(rpid)]
+    if _apply_nf(pfx, IPT, parsed, v6=False):
+        ok = True
+    if os.path.exists(IPT6):
+        _apply_nf(pfx, IPT6, parsed, v6=True)
+sys.exit(0 if (ok and _apply_output_guard(parsed)) else 1)
+PYEOF
         fi
         ;;
 esac
-printf 'msm-iptables: refused disallowed invocation: %s\n' "$*" >&2
+printf 'msm-iptables: refused disallowed invocation\n' >&2
 exit 1
 WRAPEOF
     chown root:root /usr/local/sbin/msm-iptables
     chmod 755 /usr/local/sbin/msm-iptables
+
+    cat > /usr/local/sbin/msm-quota <<'QUOTAEOF'
+#!/usr/bin/env bash
+set -euo pipefail
+BASE_DIR="${MSM_QUOTA_SERVERS_DIR:-/opt/msm/servers}"
+IMG_DIR="${MSM_QUOTA_IMAGE_DIR:-/var/lib/msm-quotas}"
+FSTAB_FILE="/etc/fstab"
+validate_sid() { case "${1:-}" in ""|*[!0-9]*|0*) return 1 ;; esac; }
+validate_limit_mb() { case "${1:-}" in ""|*[!0-9]*|0*) return 1 ;; esac; [ "$1" -ge 1024 ] && [ "$1" -le 104857600 ]; }
+resolve_owners() {
+    AGENT_USER=$(id -u msm-agent >/dev/null 2>&1 && echo msm-agent || echo msm)
+    DOCKER_USER=$(id -u msm-docker >/dev/null 2>&1 && echo msm-docker || echo "$AGENT_USER")
+    SERVERS_GROUP=$(getent group msm-servers >/dev/null 2>&1 && echo msm-servers || echo "$AGENT_USER")
+}
+apply_shared_acl() {
+    local target="$1"
+    resolve_owners
+    chown "$DOCKER_USER:$SERVERS_GROUP" "$target"
+    chmod 2770 "$target"
+    command -v setfacl >/dev/null 2>&1 && setfacl -R -m "u:${AGENT_USER}:rwX,u:${DOCKER_USER}:rwX,d:u:${AGENT_USER}:rwX,d:u:${DOCKER_USER}:rwX,m::rwx" "$target" 2>/dev/null || true
+}
+ensure_safe_dir() {
+    local sid="$1"
+    [ ! -L "$BASE_DIR" ] || exit 1
+    mkdir -p "$BASE_DIR"
+    local srv_dir="${BASE_DIR}/${sid}"
+    [ ! -L "$srv_dir" ] || exit 1
+    mkdir -p "$srv_dir"
+    local rb rs
+    rb="$(readlink -f "$BASE_DIR")"; rs="$(readlink -f "$srv_dir")"
+    [ "$rs" = "${rb}/${sid}" ] || exit 1
+    SRV_DIR="$rs"
+}
+rm_fstab() {
+    local marker="# MSM-QUOTA-SRV-${1}"
+    [ -f "$FSTAB_FILE" ] || return 0
+    if grep -qF "$marker" "$FSTAB_FILE" 2>/dev/null; then
+        local t; t="$(mktemp /tmp/msm-fstab.XXXXXX)"
+        grep -vF "$marker" "$FSTAB_FILE" > "$t" || true
+        cat "$t" > "$FSTAB_FILE"; rm -f "$t"
+    fi
+}
+case "${1:-}" in
+    --version) printf 'msm-quota 1.0\n'; exit 0 ;;
+    apply-prjquota)
+        [ $# -eq 3 ] && validate_sid "$2" && validate_limit_mb "$3" || exit 2
+        ensure_safe_dir "$2"; proj_id=$((10000 + $2))
+        mnt="$(findmnt -rn -T "$SRV_DIR" -o TARGET | head -n1)"
+        fstype="$(findmnt -rn -T "$SRV_DIR" -o FSTYPE | head -n1)"
+        opts="$(findmnt -rn -T "$SRV_DIR" -o OPTIONS | head -n1)"
+        case ",${opts}," in *,prjquota,*|*,pquota,*|*,uqnoenforce,*) ;; *) exit 3 ;; esac
+        apply_shared_acl "$SRV_DIR"
+        if [ "$fstype" = "xfs" ] && command -v xfs_quota >/dev/null 2>&1; then
+            xfs_quota -x -c "project -s -p ${SRV_DIR} ${proj_id}" "$mnt"
+            xfs_quota -x -c "limit -p bsoft=${3}m bhard=${3}m ${proj_id}" "$mnt"
+            exit 0
+        elif [ "$fstype" = "ext4" ] && command -v chattr >/dev/null 2>&1 && command -v setquota >/dev/null 2>&1; then
+            chattr -R +P -p "$proj_id" "$SRV_DIR"; kb=$(($3 * 1024))
+            setquota -P "$proj_id" "$kb" "$kb" 0 0 "$mnt"
+            exit 0
+        fi
+        exit 3
+        ;;
+    apply-loopback)
+        [ $# -eq 3 ] && validate_sid "$2" && validate_limit_mb "$3" || exit 2
+        ensure_safe_dir "$2"; mkdir -p "$IMG_DIR"; chmod 0700 "$IMG_DIR"
+        img="${IMG_DIR}/srv-${2}.img"; marker="# MSM-QUOTA-SRV-${2}"
+        msrc="$(findmnt -rn -M "$SRV_DIR" -o SOURCE 2>/dev/null | head -n1 || true)"
+        if [ -n "$msrc" ]; then
+            cb="$(stat -c '%s' "$img" 2>/dev/null || echo 0)"; cm=$((cb / 1048576))
+            if [ "$3" -gt "$cm" ]; then
+                truncate -s "${3}M" "$img"; losetup -c "$msrc" 2>/dev/null || true; resize2fs "$msrc" >/dev/null
+            elif [ "$3" -lt "$cm" ]; then
+                umount "$SRV_DIR"; e2fsck -fy "$img" >/dev/null 2>&1 || true; resize2fs "$img" "${3}M" >/dev/null
+                truncate -s "${3}M" "$img"; mount -o loop,nosuid,nodev "$img" "$SRV_DIR"
+            fi
+        else
+            [ -f "$img" ] || { truncate -s "${3}M" "$img"; mkfs.ext4 -q -F "$img"; }
+            if [ -n "$(ls -A "$SRV_DIR" 2>/dev/null || true)" ]; then
+                st="$(mktemp -d /run/msm-quota-stage.XXXXXX)"
+                mount -o loop,nosuid,nodev "$img" "$st"
+                cp -a "${SRV_DIR}/." "${st}/"
+                umount "$st"; rmdir "$st"
+                find "$SRV_DIR" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+            fi
+            mount -o loop,nosuid,nodev "$img" "$SRV_DIR"
+        fi
+        rm_fstab "$2"; printf '%s %s ext4 loop,nosuid,nodev,nofail 0 0 %s\n' "$img" "$SRV_DIR" "$marker" >> "$FSTAB_FILE"
+        apply_shared_acl "$SRV_DIR"
+        ;;
+    remove)
+        [ $# -eq 2 ] && validate_sid "$2" || exit 2
+        srv_dir="${BASE_DIR}/${2}"; img="${IMG_DIR}/srv-${2}.img"
+        mountpoint -q "$srv_dir" 2>/dev/null && { umount "$srv_dir" 2>/dev/null || umount -l "$srv_dir" 2>/dev/null || true; }
+        rm_fstab "$2"
+        if [ -f "$img" ]; then
+            command -v losetup >/dev/null 2>&1 && for dev in $(losetup -j "$img" | cut -d: -f1); do losetup -d "$dev" 2>/dev/null || true; done
+            rm -f "$img"
+        fi
+        if [ -d "$srv_dir" ] && [ ! -L "$srv_dir" ]; then
+            mnt="$(findmnt -rn -T "$srv_dir" -o TARGET | head -n1 || true)"
+            fstype="$(findmnt -rn -T "$srv_dir" -o FSTYPE | head -n1 || true)"
+            proj_id=$((10000 + $2))
+            [ "$fstype" = "xfs" ] && command -v xfs_quota >/dev/null 2>&1 && [ -n "$mnt" ] && xfs_quota -x -c "limit -p bsoft=0 bhard=0 ${proj_id}" "$mnt" 2>/dev/null || true
+            [ "$fstype" = "ext4" ] && command -v setquota >/dev/null 2>&1 && [ -n "$mnt" ] && setquota -P "$proj_id" 0 0 0 0 "$mnt" 2>/dev/null || true
+        fi
+        ;;
+    *) printf 'msm-quota: disallowed invocation\n' >&2; exit 1 ;;
+esac
+QUOTAEOF
+    chown root:root /usr/local/sbin/msm-quota
+    chmod 755 /usr/local/sbin/msm-quota
 
     # Caddy-Wrapper (Root-Gate für Caddyfile-Konfigurationen)
     cat > /usr/local/sbin/msm-caddy <<'CADDYEOF'
@@ -659,6 +1019,17 @@ msm ALL=(root) NOPASSWD: /usr/local/sbin/msm-caddy
 msm ALL=(root) NOPASSWD: /opt/msm/update.sh
 SUDOEOF
     chmod 440 /etc/sudoers.d/msm-panel
+
+    cat > /etc/sudoers.d/msm-agent <<'AGENTSUDOEOF'
+# MSM Agent — Firewall & Disk Quota Privilege Boundary
+Defaults:msm-agent !authenticate
+
+msm-agent ALL=(root) NOPASSWD: /usr/local/sbin/msm-iptables
+msm-agent ALL=(root) NOPASSWD: /usr/local/sbin/msm-quota
+msm-agent ALL=(root) NOPASSWD: /usr/local/sbin/msm-agent-firewall *
+AGENTSUDOEOF
+    chmod 440 /etc/sudoers.d/msm-agent
+
     # Validierung des Caddy-Root-Helfers
     sudo -u msm sudo -n /usr/local/sbin/msm-caddy reload >/dev/null 2>&1 || true
     ok "sudoers aktualisiert (direkt als root + Wrapper, ohne Container-systemctl)"
@@ -673,9 +1044,13 @@ chown msm:msm /opt/msm/backups 2>/dev/null || true
 install -d -o msm -g msm -m 700 /opt/msm/vault-blobs 2>/dev/null || true
 
 # ── Backend aktualisieren ──
-log "Aktualisiere Python-Abhängigkeiten..."
-prepare_app_venv "$MSM_DIR/backend" "Python-Backend" false
-ok "Backend Dependencies aktualisiert"
+if $NEED_BACKEND || [[ ! -x "$MSM_DIR/backend/venv/bin/python" ]]; then
+    log "Aktualisiere Python-Abhängigkeiten..."
+    prepare_app_venv "$MSM_DIR/backend" "Python-Backend" false
+    ok "Backend Dependencies aktualisiert"
+else
+    log "Backend unverändert — überspringe venv/pip-Sync."
+fi
 
 # Lokales Embeddingmodell fuer die KI-Gedaechtnissuche (~470 MB).
 # Bewusst hier und nicht zur Laufzeit: das Panel laedt im Betrieb niemals
@@ -688,45 +1063,497 @@ su - msm -c "
     python3 scripts/fetch_embedding_model.py
 " 2>&1 | tee -a "$LOG_FILE" || warn "Embeddingmodell nicht verfuegbar - KI-Gedaechtnis laeuft ohne Vektoren."
 
+if ! command -v gs &>/dev/null || ! command -v java &>/dev/null || ! command -v unzip &>/dev/null; then
+    apt-get install -y -qq ghostscript default-jre-headless unzip icc-profiles-free 2>/dev/null || true
+fi
 
-# ── MSM Agent aktualisieren (Monorepo, rootless Node) ──
+log "Stelle E-Rechnungs-Toolchain bereit (KoSIT-Validator & veraPDF)..."
+su - msm -c "
+    cd $MSM_DIR/backend
+    source venv/bin/activate
+    python3 scripts/fetch_einvoice_toolchain.py
+" 2>&1 | tee -a "$LOG_FILE" || warn "E-Rechnungs-Toolchain nicht verfuegbar - PDF/A-3-Validierung deaktiviert."
+
+
+# ── 3-User-Privilegientrennung & Kernel/Systemd/DB-Härten sicherstellen ──
+if ! command -v setfacl &>/dev/null || ! command -v quota &>/dev/null; then
+    apt-get install -y -qq acl quota e2fsprogs 2>/dev/null || true
+fi
+if ! id "$MSM_AGENT_USER" &>/dev/null; then
+    useradd -r -m -s /usr/sbin/nologin -d /var/lib/msm-agent "$MSM_AGENT_USER"
+fi
+if ! id "$MSM_DOCKER_USER" &>/dev/null; then
+    useradd -r -m -s /bin/bash -d "$MSM_DOCKER_HOME" "$MSM_DOCKER_USER"
+fi
+if ! getent group "$MSM_SERVERS_GROUP" &>/dev/null; then
+    groupadd -r "$MSM_SERVERS_GROUP"
+fi
+usermod -aG "$MSM_SERVERS_GROUP" "$MSM_AGENT_USER" 2>/dev/null || true
+usermod -aG "$MSM_SERVERS_GROUP" "$MSM_DOCKER_USER" 2>/dev/null || true
+install -d -o "$MSM_AGENT_USER" -g "$MSM_AGENT_USER" -m 750 /var/lib/msm-agent/guardian 2>/dev/null || true
+install -d -o "$MSM_DOCKER_USER" -g "$MSM_DOCKER_USER" -m 750 "$MSM_DOCKER_HOME" 2>/dev/null || true
+
+# PG max_connections & RAM-skaliertes Tuning sicherstellen
+PG_CONF_DIR=$(find /etc/postgresql -name "conf.d" -type d 2>/dev/null | head -1)
+if [[ -n "$PG_CONF_DIR" ]]; then
+    _pg_conf_updated=0
+    if [[ ! -f "${PG_CONF_DIR}/99-msm.conf" ]] || ! grep -q "msm-pg-tuning-v1" "${PG_CONF_DIR}/99-msm.conf" 2>/dev/null; then
+        _pg_mem_kb=$(awk '/^MemTotal:/ {print $2; exit}' /proc/meminfo 2>/dev/null || echo 0)
+        _pg_mem_mb=$(( ${_pg_mem_kb:-0} / 1024 ))
+        _pg_shared_mb=$(( _pg_mem_mb * 15 / 100 ))
+        (( _pg_shared_mb < 256 )) && _pg_shared_mb=256
+        (( _pg_shared_mb > 2048 )) && _pg_shared_mb=2048
+        _pg_eff_cache_mb=$(( _pg_mem_mb * 50 / 100 ))
+        (( _pg_eff_cache_mb < 512 )) && _pg_eff_cache_mb=512
+        (( _pg_eff_cache_mb > 6144 )) && _pg_eff_cache_mb=6144
+        if (( _pg_mem_mb >= 8192 )); then
+            _pg_work_mem="16MB"
+            _pg_maint_mem="256MB"
+        else
+            _pg_work_mem="8MB"
+            _pg_maint_mem="128MB"
+        fi
+        cat > "${PG_CONF_DIR}/99-msm.conf" <<PGCONF
+# msm-pg-tuning-v1: Multi-Worker HA + SSD/NVMe- & RAM-skalierte Defaults
+max_connections = 250
+shared_buffers = ${_pg_shared_mb}MB
+effective_cache_size = ${_pg_eff_cache_mb}MB
+work_mem = ${_pg_work_mem}
+maintenance_work_mem = ${_pg_maint_mem}
+random_page_cost = 1.1
+effective_io_concurrency = 200
+checkpoint_completion_target = 0.9
+wal_buffers = 16MB
+log_min_duration_statement = 200
+idle_in_transaction_session_timeout = '60s'
+PGCONF
+        _pg_conf_updated=1
+    fi
+    chown postgres:postgres "${PG_CONF_DIR}/99-msm.conf" 2>/dev/null || true
+    chmod 0644 "${PG_CONF_DIR}/99-msm.conf" 2>/dev/null || true
+    if [[ "$_pg_conf_updated" -eq 1 ]]; then
+        systemctl reload-or-restart postgresql 2>/dev/null || true
+    fi
+fi
+
+# Kernel Hardening sysctl
+if [[ -d /etc/sysctl.d ]]; then
+    cat > /etc/sysctl.d/99-msm-hardening.conf <<'SYSCTLEOF'
+fs.protected_symlinks = 1
+fs.protected_hardlinks = 1
+fs.protected_fifos = 2
+fs.protected_regular = 2
+fs.suid_dumpable = 0
+kernel.kptr_restrict = 2
+kernel.dmesg_restrict = 1
+kernel.unprivileged_bpf_disabled = 1
+net.ipv4.conf.all.rp_filter = 1
+net.ipv4.conf.default.rp_filter = 1
+SYSCTLEOF
+    sysctl --system >/dev/null 2>&1 || true
+fi
+
+# Hilfsfunktion: laufende MSM-Server-Container vor einem unvermeidbaren Docker-Neustart sichern
+_write_docker_restart_snapshot() {
+    local docker_user="$1"
+    local docker_uid="$2"
+    local out_file="$MSM_DIR/backend/.update-restart-servers.json"
+    local tmp_file="${out_file}.tmp"
+    mkdir -p "$MSM_DIR/backend" 2>/dev/null || return 0
+    su -s /bin/bash "$docker_user" -c \
+        "DOCKER_HOST=unix:///run/user/${docker_uid}/docker.sock docker ps --filter 'name=msm-srv-' --format '{{.Names}}'" 2>/dev/null \
+    | python3 -c '
+import json, re, sys
+from datetime import datetime, timezone
+ids = []
+for line in sys.stdin:
+    m = re.match(r"^msm-srv-(\d+)$", line.strip())
+    if m:
+        ids.append(int(m.group(1)))
+ids = sorted(set(ids))
+if ids:
+    print(json.dumps({"server_ids": ids, "created_at": datetime.now(timezone.utc).isoformat()}))
+' > "$tmp_file" 2>/dev/null || true
+    if [[ -s "$tmp_file" ]]; then
+        chown "$MSM_USER:$MSM_USER" "$tmp_file" 2>/dev/null || true
+        chmod 0600 "$tmp_file" 2>/dev/null || true
+        mv -f "$tmp_file" "$out_file"
+        log "Laufende Server vor Docker-Neustart vorgemerkt: $(cat "$out_file")"
+    else
+        rm -f "$tmp_file"
+    fi
+}
+
+# Rootless Docker Migration nach $MSM_DOCKER_USER (falls bisher unter $MSM_USER)
+DOCKER_HOST_ACTIVE="unix:///run/user/$(id -u "$MSM_DOCKER_USER")/docker.sock"
+DOCKER_RESTART_NEEDED=false
 if [[ -d "$MSM_DIR/msm-agent" ]]; then
-    log "Aktualisiere MSM Agent..."
-    prepare_app_venv "$MSM_DIR/msm-agent" "MSM Agent" false
-    # .env nur anlegen wenn fehlend — Token niemals ueberschreiben/loggen
-    if [[ ! -f "$MSM_DIR/msm-agent/.env" ]]; then
+    for f in /etc/subuid /etc/subgid; do
+        if ! grep -qE "^${MSM_DOCKER_USER}:" "$f" 2>/dev/null; then
+            START_ID=$(awk -F: 'BEGIN{m=99999} NF>=3{e=$2+$3-1; if(e>m)m=e} END{print m+1}' "$f" 2>/dev/null || echo 100000)
+            echo "${MSM_DOCKER_USER}:${START_ID}:65536" >> "$f"
+        fi
+    done
+    MSM_DOCKER_UID=$(id -u "$MSM_DOCKER_USER")
+    if [[ -d "$MSM_DIR/.local/share/docker" ]] && [[ ! -d "$MSM_DOCKER_HOME/.local/share/docker" ]]; then
+        log "Migriere Rootless Docker nach $MSM_DOCKER_USER..."
+        MSM_UID_OLD=$(id -u "$MSM_USER" 2>/dev/null || echo 0)
+        _write_docker_restart_snapshot "$MSM_USER" "$MSM_UID_OLD"
+        DOCKER_RESTART_NEEDED=true
+        systemctl stop msm-searxng msm-wetter msm-livekit msm-agent 2>/dev/null || true
+        su -s /bin/bash "$MSM_USER" -c "export XDG_RUNTIME_DIR=/run/user/${MSM_UID_OLD}; systemctl --user stop docker.service" 2>/dev/null || true
+        mkdir -p "$MSM_DOCKER_HOME/.local/share"
+        mv "$MSM_DIR/.local/share/docker" "$MSM_DOCKER_HOME/.local/share/docker"
+        chown -R "$MSM_DOCKER_USER:$MSM_DOCKER_USER" "$MSM_DOCKER_HOME"
+    fi
+    if $SYSTEMD_AVAILABLE && command -v dockerd-rootless-setuptool.sh &>/dev/null; then
+        modprobe br_netfilter 2>/dev/null || true
+        if [[ ! -f /etc/modules-load.d/msm-docker.conf ]] || ! grep -qxF 'br_netfilter' /etc/modules-load.d/msm-docker.conf 2>/dev/null; then
+            printf 'br_netfilter\n' > /etc/modules-load.d/msm-docker.conf
+            chmod 0644 /etc/modules-load.d/msm-docker.conf 2>/dev/null || true
+        fi
+        mkdir -p /etc/systemd/system/user@.service.d "/etc/systemd/system/user@${MSM_DOCKER_UID}.service.d"
+        SYSTEMD_ROOT_RELOAD_NEEDED=false
+        TMP_DELEGATE_CONF=$(mktemp /tmp/msm-delegate-conf.XXXXXX)
+        printf '[Service]\nDelegate=cpu cpuset io memory pids\n' > "$TMP_DELEGATE_CONF"
+        if [[ ! -f /etc/systemd/system/user@.service.d/delegate.conf ]] || ! cmp -s "$TMP_DELEGATE_CONF" /etc/systemd/system/user@.service.d/delegate.conf; then
+            cp "$TMP_DELEGATE_CONF" /etc/systemd/system/user@.service.d/delegate.conf
+            chmod 0644 /etc/systemd/system/user@.service.d/delegate.conf 2>/dev/null || true
+            SYSTEMD_ROOT_RELOAD_NEEDED=true
+        fi
+        rm -f "$TMP_DELEGATE_CONF"
+        # Keep user@UID.service in its default user-UID.slice so runc can detect OwnerUID from /proc/self/cgroup
+        TMP_WORKLOADS_CONF=$(mktemp /tmp/msm-workloads-conf.XXXXXX)
+        printf '[Service]\nOOMScoreAdjust=500\n' > "$TMP_WORKLOADS_CONF"
+        if [[ ! -f "/etc/systemd/system/user@${MSM_DOCKER_UID}.service.d/msm-workloads.conf" ]] || ! cmp -s "$TMP_WORKLOADS_CONF" "/etc/systemd/system/user@${MSM_DOCKER_UID}.service.d/msm-workloads.conf"; then
+            cp "$TMP_WORKLOADS_CONF" "/etc/systemd/system/user@${MSM_DOCKER_UID}.service.d/msm-workloads.conf"
+            chmod 0644 "/etc/systemd/system/user@${MSM_DOCKER_UID}.service.d/msm-workloads.conf" 2>/dev/null || true
+            SYSTEMD_ROOT_RELOAD_NEEDED=true
+        fi
+        rm -f "$TMP_WORKLOADS_CONF"
+        if $SYSTEMD_ROOT_RELOAD_NEEDED; then
+            systemctl daemon-reload
+        fi
+        loginctl enable-linger "$MSM_DOCKER_USER" 2>/dev/null || true
+        if systemctl show -p ControlGroup --value "user@${MSM_DOCKER_UID}.service" 2>/dev/null | grep -q "msm-workloads.slice"; then
+            _write_docker_restart_snapshot "$MSM_DOCKER_USER" "$MSM_DOCKER_UID"
+            DOCKER_RESTART_NEEDED=true
+            systemctl restart "user@${MSM_DOCKER_UID}.service" 2>/dev/null || true
+        else
+            systemctl start "user@${MSM_DOCKER_UID}.service" 2>/dev/null || true
+        fi
+        install -d -o "$MSM_DOCKER_USER" -g "$MSM_DOCKER_USER" -m 710 "/run/user/${MSM_DOCKER_UID}" 2>/dev/null || true
+        if [[ ! -f "${MSM_DOCKER_HOME}/.config/systemd/user/docker.service" ]]; then
+            su -s /bin/bash "$MSM_DOCKER_USER" -c "export XDG_RUNTIME_DIR=/run/user/${MSM_DOCKER_UID}; dockerd-rootless-setuptool.sh install" 2>/dev/null || true
+            DOCKER_RESTART_NEEDED=true
+        fi
+        install -d -o "$MSM_DOCKER_USER" -g "$MSM_DOCKER_USER" -m 700 "${MSM_DOCKER_HOME}/.config/docker"
+        DAEMON_JSON="${MSM_DOCKER_HOME}/.config/docker/daemon.json"
+        TMP_DAEMON_JSON=$(mktemp /tmp/msm-daemon-json.XXXXXX)
+        if [[ ! -f "$DAEMON_JSON" ]]; then
+            cat > "$TMP_DAEMON_JSON" <<'EOF'
+{
+  "icc": false,
+  "no-new-privileges": true,
+  "userland-proxy": false,
+  "exec-opts": ["native.cgroupdriver=systemd"],
+  "log-driver": "json-file",
+  "log-opts": {
+    "max-size": "20m",
+    "max-file": "3"
+  }
+}
+EOF
+        else
+            python3 - "$DAEMON_JSON" "$TMP_DAEMON_JSON" <<'PYEOF'
+import json, shutil, sys
+src_path, dst_path = sys.argv[1], sys.argv[2]
+try:
+    with open(src_path, "r", encoding="utf-8") as fh:
+        cfg = json.load(fh)
+    if isinstance(cfg, dict):
+        opts = [o for o in cfg.get("exec-opts", []) if not str(o).startswith("native.cgroupdriver=")]
+        opts.append("native.cgroupdriver=systemd")
+        if cfg.get("exec-opts") == opts:
+            shutil.copyfile(src_path, dst_path)
+        else:
+            cfg["exec-opts"] = opts
+            with open(dst_path, "w", encoding="utf-8") as fh:
+                json.dump(cfg, fh, indent=2)
+                fh.write("\n")
+    else:
+        shutil.copyfile(src_path, dst_path)
+except Exception:
+    shutil.copyfile(src_path, dst_path)
+PYEOF
+        fi
+        if [[ -s "$TMP_DAEMON_JSON" ]] && { [[ ! -f "$DAEMON_JSON" ]] || ! cmp -s "$TMP_DAEMON_JSON" "$DAEMON_JSON"; }; then
+            cp "$TMP_DAEMON_JSON" "$DAEMON_JSON"
+            chown "$MSM_DOCKER_USER:$MSM_DOCKER_USER" "$DAEMON_JSON"
+            chmod 0644 "$DAEMON_JSON" 2>/dev/null || true
+            DOCKER_RESTART_NEEDED=true
+        fi
+        rm -f "$TMP_DAEMON_JSON"
+
+        if ! command -v slirp4netns &>/dev/null; then
+            log "Installiere slirp4netns für UDP Source-IP Erhalt..."
+            apt-get install -y -qq slirp4netns 2>/dev/null || true
+        fi
+        MSM_OVERRIDE_CONF="${MSM_DOCKER_HOME}/.config/systemd/user/docker.service.d/override.conf"
+        TMP_OVERRIDE_CONF=$(mktemp /tmp/msm-docker-override.XXXXXX)
+        cat > "$TMP_OVERRIDE_CONF" <<EOF
+[Service]
+Environment="DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/${MSM_DOCKER_UID}/bus"
+Environment="DOCKERD_ROOTLESS_ROOTLESSKIT_PORT_DRIVER=slirp4netns"
+Environment="DOCKERD_ROOTLESS_ROOTLESSKIT_DISABLE_HOST_LOOPBACK=true"
+EOF
+        DOCKER_OVERRIDE_CHANGED=false
+        if [[ ! -f "$MSM_OVERRIDE_CONF" ]] || ! cmp -s "$TMP_OVERRIDE_CONF" "$MSM_OVERRIDE_CONF"; then
+            su -s /bin/bash "$MSM_DOCKER_USER" -c "mkdir -p ~/.config/systemd/user/docker.service.d" 2>/dev/null || true
+            cp "$TMP_OVERRIDE_CONF" "$MSM_OVERRIDE_CONF"
+            chown "$MSM_DOCKER_USER:$MSM_DOCKER_USER" "$MSM_OVERRIDE_CONF"
+            chmod 0644 "$MSM_OVERRIDE_CONF" 2>/dev/null || true
+            DOCKER_OVERRIDE_CHANGED=true
+            DOCKER_RESTART_NEEDED=true
+        fi
+        rm -f "$TMP_OVERRIDE_CONF"
+
+        if ! su -s /bin/bash "$MSM_DOCKER_USER" -c "export XDG_RUNTIME_DIR=/run/user/${MSM_DOCKER_UID} DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/${MSM_DOCKER_UID}/bus; systemctl --user is-active --quiet docker.service" 2>/dev/null; then
+            DOCKER_RESTART_NEEDED=true
+        fi
+
+        if $DOCKER_RESTART_NEEDED; then
+            _write_docker_restart_snapshot "$MSM_DOCKER_USER" "$MSM_DOCKER_UID"
+            log "Starte Rootless Docker für $MSM_DOCKER_USER aufgrund geänderter Konfiguration neu..."
+            su -s /bin/bash "$MSM_DOCKER_USER" -c "export XDG_RUNTIME_DIR=/run/user/${MSM_DOCKER_UID} DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/${MSM_DOCKER_UID}/bus; systemctl --user daemon-reload && systemctl --user enable docker.service && systemctl --user restart docker.service" 2>/dev/null || true
+        else
+            if $DOCKER_OVERRIDE_CHANGED; then
+                su -s /bin/bash "$MSM_DOCKER_USER" -c "export XDG_RUNTIME_DIR=/run/user/${MSM_DOCKER_UID} DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/${MSM_DOCKER_UID}/bus; systemctl --user daemon-reload" 2>/dev/null || true
+            fi
+            su -s /bin/bash "$MSM_DOCKER_USER" -c "export XDG_RUNTIME_DIR=/run/user/${MSM_DOCKER_UID} DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/${MSM_DOCKER_UID}/bus; systemctl --user is-enabled --quiet docker.service || systemctl --user enable docker.service" 2>/dev/null || true
+            log "Rootless-Docker-Konfiguration unverändert – Daemon bleibt ohne Unterbrechung aktiv."
+        fi
+    fi
+    cat > /usr/local/sbin/msm-docker-socket-acl <<ACLEOF
+#!/bin/sh
+set -eu
+DOCKER_UID="$(id -u "$MSM_DOCKER_USER")"
+AGENT_USER="$MSM_AGENT_USER"
+RUNTIME_DIR="/run/user/\${DOCKER_UID}"
+SOCK="\${RUNTIME_DIR}/docker.sock"
+[ -d "\$RUNTIME_DIR" ] && command -v setfacl >/dev/null 2>&1 && { chmod 0710 "\$RUNTIME_DIR" || true; setfacl -m "u:\${AGENT_USER}:x" "\$RUNTIME_DIR" || true; }
+[ -S "\$SOCK" ] && command -v setfacl >/dev/null 2>&1 && { chmod 0660 "\$SOCK" || true; setfacl -m "u:\${AGENT_USER}:rw" "\$SOCK" || true; }
+ACLEOF
+    chown root:root /usr/local/sbin/msm-docker-socket-acl
+    chmod 0755 /usr/local/sbin/msm-docker-socket-acl
+    /usr/local/sbin/msm-docker-socket-acl || true
+    if [[ -d /opt/msm/servers ]]; then
+        chown "$MSM_AGENT_USER:$MSM_SERVERS_GROUP" /opt/msm/servers
+        chmod 0710 /opt/msm/servers
+    fi
+    if [[ -d /opt/msm/servers || -d /opt/msm/postgres ]]; then
+        python3 - "$MSM_USER" "$MSM_DOCKER_USER" "$MSM_AGENT_USER" "$MSM_SERVERS_GROUP" <<'UIDMAPEOF' || true
+import grp
+import os
+import pwd
+import sys
+
+old_user, new_user, agent_user, servers_group = sys.argv[1:5]
+
+def read_subid(path: str, username: str):
+    if not os.path.isfile(path):
+        return None
+    with open(path, "r", encoding="utf-8", errors="ignore") as f:
+        for line in f:
+            parts = line.strip().split(":")
+            if len(parts) == 3 and parts[0] == username:
+                try:
+                    return int(parts[1]), int(parts[2])
+                except ValueError:
+                    return None
+    return None
+
+old_subuid = read_subid("/etc/subuid", old_user)
+new_subuid = read_subid("/etc/subuid", new_user)
+old_subgid = read_subid("/etc/subgid", old_user)
+new_subgid = read_subid("/etc/subgid", new_user)
+try:
+    old_host_uid = pwd.getpwnam(old_user).pw_uid
+    old_host_gid = pwd.getpwnam(old_user).pw_gid
+    new_host_uid = pwd.getpwnam(new_user).pw_uid
+    new_host_gid = pwd.getpwnam(new_user).pw_gid
+    servers_gid = grp.getgrnam(servers_group).gr_gid
+except KeyError:
+    sys.exit(0)
+
+if not old_subuid or not new_subuid or old_subuid[0] == new_subuid[0]:
+    sys.exit(0)
+
+old_u0, old_uc = old_subuid
+new_u0, _ = new_subuid
+old_g0, old_gc = old_subgid or old_subuid
+new_g0, _ = new_subgid or new_subuid
+
+def map_uid(uid: int) -> int:
+    if old_u0 <= uid < old_u0 + old_uc:
+        return new_u0 + (uid - old_u0)
+    if uid == old_host_uid:
+        return new_host_uid
+    return uid
+
+def map_gid(gid: int, host_gid_target: int) -> int:
+    if old_g0 <= gid < old_g0 + old_gc:
+        return new_g0 + (gid - old_g0)
+    if gid == old_host_gid:
+        return host_gid_target
+    return gid
+
+def remap_tree(base: str, host_gid_target: int, include_root: bool = False) -> None:
+    if not os.path.isdir(base):
+        return
+    for root, dirs, files in os.walk(base, followlinks=False):
+        entries = ([root] if include_root and root == base else []) + [
+            os.path.join(root, name) for name in dirs + files
+        ]
+        for p in entries:
+            try:
+                st = os.lstat(p)
+            except OSError:
+                continue
+            nu = map_uid(st.st_uid)
+            ng = map_gid(st.st_gid, host_gid_target)
+            if nu != st.st_uid or ng != st.st_gid:
+                try:
+                    os.lchown(p, nu, ng)
+                except OSError:
+                    pass
+
+remap_tree("/opt/msm/servers", servers_gid, include_root=False)
+# Keep postgres data strictly under msm-docker subUID/subGID (no setfacl / 0700 intact).
+remap_tree("/opt/msm/postgres", new_host_gid, include_root=True)
+UIDMAPEOF
+        if [[ -d /opt/msm/servers ]] && command -v setfacl &>/dev/null; then
+            for _sd in /opt/msm/servers/*/; do
+                [[ -d "$_sd" && ! -L "${_sd%/}" ]] && setfacl -R -m "u:${MSM_AGENT_USER}:rwX,u:${MSM_DOCKER_USER}:rwX,d:u:${MSM_AGENT_USER}:rwX,d:u:${MSM_DOCKER_USER}:rwX,m::rwx" "$_sd" 2>/dev/null || true
+            done
+        fi
+    fi
+fi
+
+# ── MSM Agent aktualisieren (Monorepo, rootless Node, User $MSM_AGENT_USER) ──
+if [[ -d "$MSM_DIR/msm-agent" ]]; then
+    if $NEED_AGENT || [[ ! -x "$MSM_DIR/msm-agent/venv/bin/python" ]]; then
+        log "Aktualisiere MSM Agent..."
+        prepare_app_venv "$MSM_DIR/msm-agent" "MSM Agent" false "$MSM_AGENT_USER"
+    else
+        log "MSM Agent unverändert — überspringe venv/pip-Sync."
+    fi
+    AGENT_ENV="$MSM_DIR/msm-agent/.env"
+    if [[ ! -f "$AGENT_ENV" ]]; then
         AGENT_TOKEN=$(python3 -c "import secrets; print(secrets.token_urlsafe(32))")
-        MSM_UID=$(id -u msm 2>/dev/null || echo 0)
-        cat > "$MSM_DIR/msm-agent/.env" <<EOF
+        cat > "$AGENT_ENV" <<EOF
 # Automatisch generiert. Dokumentation: $MSM_DIR/msm-agent/.env.example
 MSM_AGENT_TOKEN="$AGENT_TOKEN"
 MSM_AGENT_HOST="127.0.0.1"
 MSM_AGENT_PORT="9000"
 MSM_SERVERS_DIR="$MSM_DIR/servers"
-MSM_DOCKER_HOST="unix:///run/user/${MSM_UID}/docker.sock"
+MSM_DOCKER_HOST="$DOCKER_HOST_ACTIVE"
+MSM_REQUIRE_NETWORK_ISOLATION=true
+MSM_QUOTA_DRIVER="auto"
+MSM_GUARDIAN_STATE_DIR="/var/lib/msm-agent/guardian"
 MSM_AGENT_LOG_LEVEL="INFO"
 EOF
-        chmod 600 "$MSM_DIR/msm-agent/.env"
-        chown msm:msm "$MSM_DIR/msm-agent/.env"
-        ok "MSM Agent .env erzeugt"
     else
-        chown msm:msm "$MSM_DIR/msm-agent/.env" 2>/dev/null || true
+        AGENT_TOKEN=$(grep -E '^MSM_AGENT_TOKEN=' "$AGENT_ENV" | cut -d'=' -f2- | sed 's/^"//;s/"$//' || true)
+        if grep -qE '^MSM_DOCKER_HOST=' "$AGENT_ENV"; then
+            sed -i -E "s|^MSM_DOCKER_HOST=.*|MSM_DOCKER_HOST=\"${DOCKER_HOST_ACTIVE}\"|" "$AGENT_ENV"
+        else
+            printf 'MSM_DOCKER_HOST="%s"\n' "$DOCKER_HOST_ACTIVE" >> "$AGENT_ENV"
+        fi
+        if ! grep -qE '^MSM_REQUIRE_NETWORK_ISOLATION=' "$AGENT_ENV"; then
+            printf 'MSM_REQUIRE_NETWORK_ISOLATION=true\n' >> "$AGENT_ENV"
+        fi
+        if ! grep -qE '^MSM_QUOTA_DRIVER=' "$AGENT_ENV"; then
+            printf 'MSM_QUOTA_DRIVER="auto"\n' >> "$AGENT_ENV"
+        fi
     fi
-    ok "MSM Agent Dependencies aktualisiert"
+    chmod 600 "$AGENT_ENV"
+    chown "$MSM_AGENT_USER:$MSM_AGENT_USER" "$AGENT_ENV"
+    # Backend .env mit lokalem Agent-Token & Hardening-Flags synchronisieren
+    if [[ -f "$ENV_FILE" ]]; then
+        if [[ -n "${AGENT_TOKEN:-}" ]]; then
+            if grep -qE '^MSM_LOCAL_AGENT_TOKEN=' "$ENV_FILE"; then
+                sed -i -E "s|^MSM_LOCAL_AGENT_TOKEN=.*|MSM_LOCAL_AGENT_TOKEN=\"${AGENT_TOKEN}\"|" "$ENV_FILE"
+            else
+                printf 'MSM_LOCAL_AGENT_TOKEN="%s"\n' "$AGENT_TOKEN" >> "$ENV_FILE"
+            fi
+        fi
+        for _kv in "MSM_LOCAL_AGENT_REQUIRED=true" "MSM_REQUIRE_NETWORK_ISOLATION=true" "MSM_ALLOW_LEGACY_BARE_METAL_SETUP=false" "MSM_CODING_SANDBOX_ALLOW_HOST_FALLBACK=false"; do
+            _k="${_kv%%=*}"
+            grep -qE "^${_k}=" "$ENV_FILE" || printf '%s\n' "$_kv" >> "$ENV_FILE"
+        done
+    fi
+    if [[ -d "$MSM_DIR/containers/coding-sandbox" ]] && id "$MSM_DOCKER_USER" &>/dev/null; then
+        _sandbox_uid_host=$(id -u "$MSM_DOCKER_USER" 2>/dev/null || echo "")
+        _sandbox_ctx=$(mktemp -d /tmp/msm-coding-sandbox.XXXXXX 2>/dev/null || true)
+        if [[ -n "$_sandbox_ctx" ]]; then
+            cp -a "$MSM_DIR/containers/coding-sandbox/." "$_sandbox_ctx/"
+            chown -R "$MSM_DOCKER_USER:$MSM_DOCKER_USER" "$_sandbox_ctx" 2>/dev/null || true
+            _sandbox_build_out=$(
+                su -s /bin/bash "$MSM_DOCKER_USER" -c "export HOME='${MSM_DOCKER_HOME}' XDG_RUNTIME_DIR='/run/user/${_sandbox_uid_host}' DOCKER_HOST='${DOCKER_HOST_ACTIVE}'; docker build -q -t msm-coding-sandbox:latest '$_sandbox_ctx'" 2>&1
+            )
+            _sandbox_rc=$?
+            rm -rf "$_sandbox_ctx"
+            if [[ $_sandbox_rc -eq 0 ]]; then
+                ok "Coding-Sandbox-Image (msm-coding-sandbox:latest) aktualisiert."
+            else
+                warn "Coding-Sandbox-Image konnte beim Update nicht gebaut werden (Exit $_sandbox_rc)."
+                if [[ -n "$_sandbox_build_out" ]]; then
+                    printf '%s\n' "$_sandbox_build_out" | tail -n 3 | sed 's/^/  [WARN]   /'
+                fi
+            fi
+        else
+            warn "Coding-Sandbox-Image konnte beim Update nicht gebaut werden (kein Temp-Verzeichnis)."
+        fi
+    fi
+    if [[ -d /opt/msm/servers ]]; then
+        mkdir -p /opt/msm/servers/_ai_projects
+        chown "$MSM_USER:$MSM_SERVERS_GROUP" /opt/msm/servers/_ai_projects 2>/dev/null || true
+        chmod 2770 /opt/msm/servers/_ai_projects 2>/dev/null || true
+        if command -v setfacl >/dev/null 2>&1; then
+            _subuid_start=$(awk -F: -v u="$MSM_DOCKER_USER" '$1 == u {print $2; exit}' /etc/subuid 2>/dev/null || true)
+            _sandbox_acl="u:${MSM_USER}:rwX,u:${MSM_AGENT_USER}:rwX,u:${MSM_DOCKER_USER}:rwX,d:u:${MSM_USER}:rwX,d:u:${MSM_AGENT_USER}:rwX,d:u:${MSM_DOCKER_USER}:rwX,m::rwx"
+            if [[ "${_subuid_start:-}" =~ ^[0-9]+$ ]]; then
+                _sandbox_uid=$((_subuid_start + 999))
+                _sandbox_acl="${_sandbox_acl},u:${_sandbox_uid}:rwX,d:u:${_sandbox_uid}:rwX"
+            fi
+            setfacl -m "u:${MSM_USER}:x" /opt/msm/servers 2>/dev/null || true
+            setfacl -R -m "$_sandbox_acl" /opt/msm/servers/_ai_projects 2>/dev/null || true
+        fi
+    fi
+    for _pg_env in "$ENV_FILE" "$AGENT_ENV"; do
+        if [[ -f "$_pg_env" ]] && grep -qE '^MSM_MANAGED_POSTGRES_NETWORK=["'\'']?msm-internal["'\'']?([[:space:]]*#.*)?$' "$_pg_env"; then
+            sed -i -E 's|^MSM_MANAGED_POSTGRES_NETWORK=.*|MSM_MANAGED_POSTGRES_NETWORK="msm-pg-hub"|' "$_pg_env"
+        fi
+    done
+    [[ -f "$ENV_FILE" ]] && { chown "$MSM_USER:$MSM_USER" "$ENV_FILE" || true; chmod 600 "$ENV_FILE" || true; }
+    ok "MSM Agent Dependencies & 3-User Isolation aktualisiert"
 fi
 
-# ── Datenbank-Migrationen ──
+# ── Datenbank-Migrationen (online vor dem kurzen Neustart) ──
 if $SYSTEMD_AVAILABLE && systemctl is-active --quiet msm-panel.service; then
     PANEL_WAS_ACTIVE=true
-    log "Nehme Panel für das Schema-Upgrade kurz in Wartung..."
-    systemctl stop msm-panel.service || err "Panel konnte nicht in Wartung genommen werden."
 fi
-log "Führe geprüfte PostgreSQL-Schemamigration durch..."
-su - msm -c "
-    cd $MSM_DIR/backend
-    source venv/bin/activate
-    python3 scripts/prepare_phase8_schema.py
-" 2>&1 | tee -a "$LOG_FILE" || err "PostgreSQL-Schemamigration fehlgeschlagen."
+if $NEED_BACKEND; then
+    log "Führe geprüfte PostgreSQL-Schemamigration durch (Panel läuft währenddessen weiter)..."
+    su - msm -c "
+        cd $MSM_DIR/backend
+        source venv/bin/activate
+        python3 scripts/prepare_phase8_schema.py
+    " 2>&1 | tee -a "$LOG_FILE" || err "PostgreSQL-Schemamigration fehlgeschlagen."
+else
+    log "Backend unverändert — überspringe Schema-Upgrade."
+fi
 
 # ── DIS Config laden/generieren ──
 log "Lade/Generiere kryptografischen DIS-Config..."
@@ -950,39 +1777,125 @@ for _kandidat in /etc/caddy/conf.d/msm.caddy /etc/caddy/conf.d/msm.conf; do
         warn "  $MSM_DIR/install.sh erneut ausfuehren (behaelt die vorhandenen Werte und schreibt die Site neu)"
         warn "  oder in $_kandidat die Bloecke 'handle /assets/*' und 'handle' aus $MSM_DIR/Caddyfile.template uebernehmen."
     fi
+    if ! grep -q "request_body" "$_kandidat" 2>/dev/null; then
+        warn "Caddy konfiguriert noch kein request_body-Limit (max_size 128MB) — uebergrosse Anfragen erreichen ungefiltert das Backend."
+        warn "  $MSM_DIR/install.sh erneut ausfuehren oder in $_kandidat 'request_body { max_size 128MB }' ergaenzen."
+    fi
     break
 done
 
 # ── DIS Sidecar Abhängigkeiten installieren ──
-log "Installiere DIS Sidecar-Abhängigkeiten..."
-if ! su - "$MSM_USER" -c "
-    set -e
-    cd $MSM_DIR/dis-sidecar
-    npm ci -q --omit=dev
-" 2>&1 | tee -a "$LOG_FILE"; then
-    err "DIS Sidecar npm ci fehlgeschlagen. Prüfe dis-sidecar/package.json und package-lock.json."
+if $NEED_DIS || [[ ! -d "$MSM_DIR/dis-sidecar/node_modules" ]]; then
+    log "Installiere DIS Sidecar-Abhängigkeiten..."
+    if ! su - "$MSM_USER" -c "
+        set -e
+        cd $MSM_DIR/dis-sidecar
+        npm ci -q --omit=dev
+    " 2>&1 | tee -a "$LOG_FILE"; then
+        err "DIS Sidecar npm ci fehlgeschlagen. Prüfe dis-sidecar/package.json und package-lock.json."
+    fi
+    ok "DIS Sidecar Abhängigkeiten installiert."
 fi
-ok "DIS Sidecar Abhängigkeiten installiert."
 
 # ── Dokumente-Sidecar Abhängigkeiten ──
-if [[ "$(node -v | cut -d'v' -f2 | cut -d'.' -f1)" -lt 22 ]]; then
-    err "Node >=22 wird fuer den Dokumente-Sidecar benoetigt (gefunden: $(node -v))."
+if $NEED_DOCS || [[ ! -d "$MSM_DIR/docs-sidecar/node_modules" ]]; then
+    if [[ "$(node -v | cut -d'v' -f2 | cut -d'.' -f1)" -lt 22 ]]; then
+        err "Node >=22 wird fuer den Dokumente-Sidecar benoetigt (gefunden: $(node -v))."
+    fi
+    log "Installiere Dokumente-Sidecar-Abhaengigkeiten..."
+    if ! su - "$MSM_USER" -c "
+        set -e
+        cd $MSM_DIR/docs-sidecar
+        npm ci -q --omit=dev --install-links
+    " 2>&1 | tee -a "$LOG_FILE"; then
+        err "Dokumente-Sidecar npm ci fehlgeschlagen. Pruefe docs-sidecar/package.json und package-lock.json."
+    fi
+    ok "Dokumente-Sidecar Abhaengigkeiten installiert."
 fi
-log "Installiere Dokumente-Sidecar-Abhaengigkeiten..."
-if ! su - "$MSM_USER" -c "
-    set -e
-    cd $MSM_DIR/docs-sidecar
-    npm ci -q --omit=dev --install-links
-" 2>&1 | tee -a "$LOG_FILE"; then
-    err "Dokumente-Sidecar npm ci fehlgeschlagen. Pruefe docs-sidecar/package.json und package-lock.json."
-fi
-ok "Dokumente-Sidecar Abhaengigkeiten installiert."
 
 # ── systemd Services registrieren ──
 if $SYSTEMD_AVAILABLE; then
-    log "Aktualisiere systemd Services..."
+    log "Aktualisiere systemd Services & QoS-Slices..."
     MSM_UID=$(id -u "$MSM_USER")
-    MSM_DOCKER_HOST="unix:///run/user/${MSM_UID}/docker.sock"
+    MSM_DOCKER_UID=$(id -u "$MSM_DOCKER_USER" 2>/dev/null || echo "$MSM_UID")
+    MSM_DOCKER_HOST="unix:///run/user/${MSM_DOCKER_UID}/docker.sock"
+
+    TOTAL_MEM_MB=$(awk '/MemTotal:/ {print int($2/1024)}' /proc/meminfo 2>/dev/null || echo 4096)
+    RESERVE_MEM_MB=$(( TOTAL_MEM_MB * 15 / 100 ))
+    if [[ "$RESERVE_MEM_MB" -lt 1536 ]]; then RESERVE_MEM_MB=1536; fi
+    if [[ "$TOTAL_MEM_MB" -gt $(( RESERVE_MEM_MB + 512 )) ]]; then
+        WORKLOAD_MAX_MB=$(( TOTAL_MEM_MB - RESERVE_MEM_MB ))
+    else
+        WORKLOAD_MAX_MB=512
+    fi
+    WORKLOAD_HIGH_MB=$(( WORKLOAD_MAX_MB * 92 / 100 ))
+
+    cat > /etc/systemd/system/msm-control.slice <<EOF
+[Unit]
+Description=MSM Control Plane Slice (Backend, Worker, DB, Redis, Agent)
+
+[Slice]
+CPUWeight=200
+MemoryMin=512M
+EOF
+    cat > /etc/systemd/system/msm-workloads.slice <<EOF
+[Unit]
+Description=MSM Tenant Workload Slice (Rootless Docker Gameserver & Apps)
+
+[Slice]
+CPUWeight=50
+IOWeight=50
+MemoryHigh=${WORKLOAD_HIGH_MB}M
+MemoryMax=${WORKLOAD_MAX_MB}M
+EOF
+    mkdir -p /etc/systemd/system/postgresql.service.d /etc/systemd/system/redis-server.service.d /etc/systemd/system/msm-docs-sidecar.service.d
+    printf '[Service]\nSlice=msm-control.slice\nOOMScoreAdjust=-900\n' > /etc/systemd/system/postgresql.service.d/msm-oom.conf
+    printf '[Service]\nSlice=msm-control.slice\nOOMScoreAdjust=-850\n' > /etc/systemd/system/redis-server.service.d/msm-oom.conf
+    printf '[Service]\nSlice=msm-control.slice\nOOMScoreAdjust=-750\n' > /etc/systemd/system/msm-docs-sidecar.service.d/msm-slice.conf
+
+    cat > /etc/systemd/system/msm-docker-socket-acl.service <<'EOF'
+[Unit]
+Description=MSM Docker Socket ACL Sync
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/msm-docker-socket-acl
+EOF
+    cat > /etc/systemd/system/msm-docker-socket-acl.path <<PATHEOF
+[Unit]
+Description=Watch msm-docker Rootless Socket for ACL Sync
+
+[Path]
+PathExists=/run/user/${MSM_DOCKER_UID}/docker.sock
+
+[Install]
+WantedBy=multi-user.target
+PATHEOF
+    systemctl enable msm-docker-socket-acl.path >/dev/null 2>&1 || true
+    systemctl start msm-docker-socket-acl.path >/dev/null 2>&1 || true
+
+    EFFECTIVE_REDIS_URL=""
+    if [[ -f "$ENV_FILE" ]]; then
+        EFFECTIVE_REDIS_URL=$(grep -E '^MSM_REDIS_URL=' "$ENV_FILE" | cut -d'=' -f2- | sed 's/^"//;s/"$//' || true)
+    fi
+    if [[ -n "$EFFECTIVE_REDIS_URL" ]]; then
+        PANEL_WORKER_MODE="api"
+        CPU_CORES=$(nproc 2>/dev/null || echo 2)
+        if [[ "$CPU_CORES" -lt 2 ]]; then MSM_UVICORN_WORKERS=2
+        elif [[ "$CPU_CORES" -gt 4 ]]; then MSM_UVICORN_WORKERS=4
+        else MSM_UVICORN_WORKERS="$CPU_CORES"
+        fi
+    else
+        PANEL_WORKER_MODE="all"
+        MSM_UVICORN_WORKERS=1
+    fi
+    if [[ -f "$ENV_FILE" ]]; then
+        if grep -qE '^MSM_WORKER_MODE=' "$ENV_FILE"; then
+            sed -i -E "s|^MSM_WORKER_MODE=.*|MSM_WORKER_MODE=\"${PANEL_WORKER_MODE}\"|" "$ENV_FILE"
+        else
+            printf 'MSM_WORKER_MODE="%s"\n' "$PANEL_WORKER_MODE" >> "$ENV_FILE"
+        fi
+    fi
 
     # Dokumente-Sidecar Service
     cat > /etc/systemd/system/msm-docs-sidecar.service <<EOF
@@ -1023,6 +1936,8 @@ After=network.target
 Type=simple
 User=$MSM_USER
 Group=$MSM_USER
+Slice=msm-control.slice
+OOMScoreAdjust=-750
 WorkingDirectory=$MSM_DIR/dis-sidecar
 Environment="NODE_ENV=production"
 Environment="PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
@@ -1041,8 +1956,9 @@ EOF
     # Docker den angelegten Container liegen. Der naechste Versuch startete ihn
     # dann ohne jede Portfreigabe, und systemd meldete „Started“ (27.09.2026).
     # Frisch angelegt scheitert jeder Versuch sichtbar, bis der Port frei ist.
-    # SearXNG Search Sidecar Service
+    # SearXNG Search Sidecar Service (isoliert unter $MSM_DOCKER_USER)
     if [[ -d "$MSM_DIR/searxng-sidecar" ]]; then
+        chown -R "$MSM_DOCKER_USER:$MSM_DOCKER_USER" "$MSM_DIR/searxng-sidecar" 2>/dev/null || true
         cat > /etc/systemd/system/msm-searxng.service <<EOF
 [Unit]
 Description=MSM SearXNG Search Sidecar
@@ -1051,8 +1967,9 @@ Wants=network.target
 
 [Service]
 Type=simple
-User=$MSM_USER
-Group=$MSM_USER
+User=$MSM_DOCKER_USER
+Group=$MSM_DOCKER_USER
+Slice=msm-control.slice
 WorkingDirectory=$MSM_DIR/searxng-sidecar
 Environment="DOCKER_HOST=$MSM_DOCKER_HOST"
 Environment="PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
@@ -1068,8 +1985,9 @@ WantedBy=multi-user.target
 EOF
     fi
 
-    # Wetter Sidecar Service (Vorhersage über MSM)
+    # Wetter Sidecar Service (Vorhersage über MSM, isoliert unter $MSM_DOCKER_USER)
     if [[ -d "$MSM_DIR/wetter-sidecar" ]]; then
+        chown -R "$MSM_DOCKER_USER:$MSM_DOCKER_USER" "$MSM_DIR/wetter-sidecar" 2>/dev/null || true
         cat > /etc/systemd/system/msm-wetter.service <<EOF
 [Unit]
 Description=MSM Weather Sidecar
@@ -1078,8 +1996,9 @@ Wants=network.target
 
 [Service]
 Type=simple
-User=$MSM_USER
-Group=$MSM_USER
+User=$MSM_DOCKER_USER
+Group=$MSM_DOCKER_USER
+Slice=msm-control.slice
 WorkingDirectory=$MSM_DIR/wetter-sidecar
 Environment="DOCKER_HOST=$MSM_DOCKER_HOST"
 Environment="PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
@@ -1095,8 +2014,9 @@ WantedBy=multi-user.target
 EOF
     fi
 
-    # LiveKit Media Sidecar Service (Anrufe im Messenger)
+    # LiveKit Media Sidecar Service (Anrufe im Messenger, isoliert unter $MSM_DOCKER_USER)
     if [[ -d "$MSM_DIR/livekit-sidecar" ]]; then
+        chown -R "$MSM_DOCKER_USER:$MSM_DOCKER_USER" "$MSM_DIR/livekit-sidecar" 2>/dev/null || true
         cat > /etc/systemd/system/msm-livekit.service <<EOF
 [Unit]
 Description=MSM LiveKit Media Sidecar
@@ -1105,8 +2025,9 @@ Wants=network.target
 
 [Service]
 Type=simple
-User=$MSM_USER
-Group=$MSM_USER
+User=$MSM_DOCKER_USER
+Group=$MSM_DOCKER_USER
+Slice=msm-control.slice
 WorkingDirectory=$MSM_DIR/livekit-sidecar
 Environment="DOCKER_HOST=$MSM_DOCKER_HOST"
 Environment="PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
@@ -1128,7 +2049,7 @@ EOF
         fi
     fi
 
-    # Panel Service
+    # Panel Service (Multi-Worker API)
     cat > /etc/systemd/system/msm-panel.service <<EOF
 [Unit]
 Description=Maunting Service Manager Panel
@@ -1140,13 +2061,16 @@ Requires=msm-dis-sidecar.service
 Type=simple
 User=msm
 Group=msm
+Slice=msm-control.slice
+OOMScoreAdjust=-800
 WorkingDirectory=/opt/msm/backend
 Environment="PATH=/opt/msm/backend/venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
-Environment="DOCKER_HOST=$MSM_DOCKER_HOST"
-ExecStart=/opt/msm/backend/venv/bin/uvicorn main:app --host 127.0.0.1 --port 8000 --workers 1 --timeout-graceful-shutdown 2
+Environment="MSM_WORKER_MODE=${PANEL_WORKER_MODE}"
+Environment="MSM_DRAIN_FLAG_FILE=${DRAIN_FLAG_FILE}"
+ExecStart=/opt/msm/backend/venv/bin/uvicorn main:app --host 127.0.0.1 --port 8000 --workers ${MSM_UVICORN_WORKERS} --proxy-headers --forwarded-allow-ips=127.0.0.1 --timeout-graceful-shutdown 30
 Restart=on-failure
 RestartSec=5
-TimeoutStopSec=10
+TimeoutStopSec=45
 StandardOutput=journal
 StandardError=journal
 
@@ -1159,21 +2083,57 @@ ReadWritePaths=/opt/msm -/etc/ufw -/var/lib/ufw -/run/ufw -/run/ufw.lock -/run/u
 WantedBy=multi-user.target
 EOF
 
-    # MSM Agent (local node)
+    # Dedizierter Hintergrund-Worker (APScheduler / Pumpen / Node Heartbeats)
+    cat > /etc/systemd/system/msm-worker.service <<EOF
+[Unit]
+Description=Maunting Service Manager Background Worker
+After=network.target postgresql.service redis-server.service msm-dis-sidecar.service msm-docs-sidecar.service
+Wants=redis-server.service msm-docs-sidecar.service
+Requires=msm-dis-sidecar.service
+
+[Service]
+Type=simple
+User=msm
+Group=msm
+Slice=msm-control.slice
+OOMScoreAdjust=-300
+WorkingDirectory=/opt/msm/backend
+Environment="PATH=/opt/msm/backend/venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+Environment="MSM_WORKER_MODE=worker"
+Environment="MSM_DRAIN_FLAG_FILE=${DRAIN_FLAG_FILE}"
+ExecStart=/opt/msm/backend/venv/bin/python -u worker.py
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=45
+StandardOutput=journal
+StandardError=journal
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=false
+ReadWritePaths=/opt/msm -/etc/ufw -/var/lib/ufw -/run/ufw -/run/ufw.lock -/run/sudo -/etc/caddy -/run/caddy
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+    # MSM Agent (local node, isolierter User $MSM_AGENT_USER)
     if [[ -d "$MSM_DIR/msm-agent" ]]; then
         cat > /etc/systemd/system/msm-agent.service <<EOF
 [Unit]
 Description=MSM Agent (Node Runtime)
-After=network.target
+After=network.target msm-docker-socket-acl.service
 
 [Service]
 Type=simple
-User=$MSM_USER
-Group=$MSM_USER
+User=$MSM_AGENT_USER
+Group=$MSM_AGENT_USER
+Slice=msm-control.slice
+OOMScoreAdjust=-500
 WorkingDirectory=$MSM_DIR/msm-agent
 Environment="PATH=$MSM_DIR/msm-agent/venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 Environment="DOCKER_HOST=$MSM_DOCKER_HOST"
 EnvironmentFile=-$MSM_DIR/msm-agent/.env
+ExecStartPre=+/usr/local/sbin/msm-docker-socket-acl
 ExecStart=$MSM_DIR/msm-agent/venv/bin/python main.py
 Restart=on-failure
 RestartSec=5
@@ -1183,7 +2143,7 @@ PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=false
 StateDirectory=msm-agent
-ReadWritePaths=$MSM_DIR -/run/user -/var/lib/msm-agent
+ReadWritePaths=$MSM_DIR/msm-agent $MSM_DIR/servers -/run/user -/run/sudo -/var/lib/msm-agent -/var/lib/msm-quotas
 
 [Install]
 WantedBy=multi-user.target
@@ -1205,26 +2165,39 @@ EOF
         systemctl enable msm-livekit.service 2>/dev/null || true
     fi
     systemctl enable msm-panel.service
+    if [[ "$PANEL_WORKER_MODE" == "api" ]]; then
+        systemctl enable msm-worker.service
+    else
+        systemctl disable msm-worker.service >/dev/null 2>&1 || true
+        systemctl stop msm-worker.service >/dev/null 2>&1 || true
+    fi
     if [[ -f /etc/systemd/system/msm-agent.service ]]; then
         systemctl enable msm-agent.service
     fi
     ok "systemd Services registriert."
 fi
 
-# ── Frontend bauen ──
-# Letzte Verteidigungslinie: selbst wenn alle vorherigen Pfade einen Chown
-# ausgelassen haben sollten (z.B. unerwarteter Code-Pfad), stellen wir hier
-# noch einmal sicher, dass der msm-User in frontend/ schreiben kann. Idempotent
-# und billig.
+# ── Frontend bauen (in Staging-Ordner dist.next, laufendes dist bleibt online) ──
 restore_panel_ownership
-log "Baue Frontend..."
-if ! su - msm -c "
-    set -e
-    cd $MSM_DIR/frontend
-    npm install -q
-    npm run build
-" 2>&1 | tee -a "$LOG_FILE"; then
-    err "Frontend-Build fehlgeschlagen. Update abgebrochen."
+if $NEED_FRONTEND || [[ ! -f "$MSM_DIR/frontend/dist/index.html" ]]; then
+    log "Baue Frontend in Staging-Verzeichnis (dist.next)..."
+    rm -rf "$MSM_DIR/frontend/dist.next" 2>/dev/null || true
+    if ! su - msm -c "
+        set -e
+        cd $MSM_DIR/frontend
+        npm install -q
+        npm run check
+        npx tsc
+        npx vite build --outDir dist.next
+    " 2>&1 | tee -a "$LOG_FILE"; then
+        rm -rf "$MSM_DIR/frontend/dist.next" 2>/dev/null || true
+        err "Frontend-Build fehlgeschlagen. Bestehendes Frontend bleibt aktiv; Update abgebrochen."
+    fi
+    [[ -f "$MSM_DIR/frontend/dist.next/index.html" ]] \
+        || err "Frontend-Build unvollständig (dist.next/index.html fehlt)."
+    FRONTEND_STAGED=true
+else
+    log "Frontend unverändert — überspringe Build."
 fi
 
 # ── Panel-Service reparieren: NoNewPrivileges entfernen (blockiert sudo) ──
@@ -1305,102 +2278,225 @@ if [[ -f "$PANEL_UNIT" ]] && grep -q 'ProtectHome=true' "$PANEL_UNIT"; then
     ok "Panel-Service ProtectHome deaktiviert"
 fi
 
-# ── Rootless Docker reparieren: UDP Source-IP Fix (slirp4netns) ──
-# Rootless Docker's default 'builtin' port driver drops Source-IPs for UDP connections.
-# This prevents games like DayZ or Ark from functioning properly. We force slirp4netns.
-if ! command -v slirp4netns &>/dev/null; then
-    log "Installiere slirp4netns für UDP Source-IP Erhalt..."
-    apt-get install -y -qq slirp4netns 2>/dev/null || true
-fi
-if id "msm" &>/dev/null; then
-    MSM_UID=$(id -u "msm")
-    MSM_OVERRIDE_CONF="/opt/msm/.config/systemd/user/docker.service.d/override.conf"
-    if ! su - msm -c "grep -q 'DOCKERD_ROOTLESS_ROOTLESSKIT_PORT_DRIVER=slirp4netns' $MSM_OVERRIDE_CONF 2>/dev/null"; then
-        log "Konfiguriere Rootless Docker für Source-IP Erhalt bei UDP (slirp4netns)..."
-        su - msm -c "mkdir -p /opt/msm/.config/systemd/user/docker.service.d && echo -e '[Service]\nEnvironment=\"DOCKERD_ROOTLESS_ROOTLESSKIT_PORT_DRIVER=slirp4netns\"' > $MSM_OVERRIDE_CONF" 2>/dev/null || true
-        if $SYSTEMD_AVAILABLE; then
-            su - msm -c "export XDG_RUNTIME_DIR=/run/user/${MSM_UID}; systemctl --user daemon-reload && systemctl --user restart docker.service" 2>/dev/null || true
-            ok "Rootless Docker mit slirp4netns neugestartet"
+# ── Rootless Docker Konfiguration (Legacy-Fallback ohne $MSM_DIR/msm-agent) ──
+# Im Standard-Setup mit msm-agent erfolgt die idempotente Konfiguration inklusive
+# daemon.json, slirp4netns-override.conf und Snapshot-geschütztem Restart oben.
+if [[ ! -d "$MSM_DIR/msm-agent" ]]; then
+    if ! command -v slirp4netns &>/dev/null; then
+        log "Installiere slirp4netns für UDP Source-IP Erhalt..."
+        apt-get install -y -qq slirp4netns 2>/dev/null || true
+    fi
+    TARGET_DOCKER_USER="$(id "$MSM_DOCKER_USER" &>/dev/null && echo "$MSM_DOCKER_USER" || echo "$MSM_USER")"
+    TARGET_DOCKER_HOME="$(getent passwd "$TARGET_DOCKER_USER" | cut -d: -f6 || echo "$MSM_DOCKER_HOME")"
+    if id "$TARGET_DOCKER_USER" &>/dev/null; then
+        TARGET_DOCKER_UID=$(id -u "$TARGET_DOCKER_USER")
+        MSM_OVERRIDE_CONF="${TARGET_DOCKER_HOME}/.config/systemd/user/docker.service.d/override.conf"
+        TMP_OVERRIDE_CONF=$(mktemp /tmp/msm-docker-override-legacy.XXXXXX)
+        cat > "$TMP_OVERRIDE_CONF" <<EOF
+[Service]
+Environment="DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/${TARGET_DOCKER_UID}/bus"
+Environment="DOCKERD_ROOTLESS_ROOTLESSKIT_PORT_DRIVER=slirp4netns"
+Environment="DOCKERD_ROOTLESS_ROOTLESSKIT_DISABLE_HOST_LOOPBACK=true"
+EOF
+        if [[ ! -f "$MSM_OVERRIDE_CONF" ]] || ! cmp -s "$TMP_OVERRIDE_CONF" "$MSM_OVERRIDE_CONF"; then
+            log "Konfiguriere Rootless Docker für $TARGET_DOCKER_USER (slirp4netns + disable-host-loopback)..."
+            su -s /bin/bash "$TARGET_DOCKER_USER" -c "mkdir -p ~/.config/systemd/user/docker.service.d" 2>/dev/null || true
+            cp "$TMP_OVERRIDE_CONF" "$MSM_OVERRIDE_CONF"
+            chown "$TARGET_DOCKER_USER:$TARGET_DOCKER_USER" "$MSM_OVERRIDE_CONF"
+            chmod 0644 "$MSM_OVERRIDE_CONF" 2>/dev/null || true
+            if $SYSTEMD_AVAILABLE; then
+                _write_docker_restart_snapshot "$TARGET_DOCKER_USER" "$TARGET_DOCKER_UID"
+                su -s /bin/bash "$TARGET_DOCKER_USER" -c "export XDG_RUNTIME_DIR=/run/user/${TARGET_DOCKER_UID} DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/${TARGET_DOCKER_UID}/bus; systemctl --user daemon-reload && systemctl --user restart docker.service" 2>/dev/null || true
+                /usr/local/sbin/msm-docker-socket-acl 2>/dev/null || true
+                ok "Rootless Docker mit slirp4netns und Loopback-Isolation neugestartet"
+            fi
         fi
+        rm -f "$TMP_OVERRIDE_CONF"
     fi
 fi
 
-# ── Service neustarten ──
-log "Starte Services neu..."
+swap_frontend_dist() {
+    $FRONTEND_STAGED || return 0
+    local fe_dir="$MSM_DIR/frontend"
+    [[ -f "$fe_dir/dist.next/index.html" ]] || return 0
+    rm -rf "$fe_dir/dist.prev"
+    if [[ -e "$fe_dir/dist" ]]; then
+        mv "$fe_dir/dist" "$fe_dir/dist.prev"
+    fi
+    if ! mv "$fe_dir/dist.next" "$fe_dir/dist"; then
+        if [[ -e "$fe_dir/dist.prev" && ! -e "$fe_dir/dist" ]]; then
+            mv "$fe_dir/dist.prev" "$fe_dir/dist" 2>/dev/null || true
+        fi
+        err "Frontend-Tausch fehlgeschlagen; vorheriges frontend/dist wiederhergestellt."
+    fi
+    rm -rf "$fe_dir/dist.prev"
+    FRONTEND_STAGED=false
+    ok "Frontend aktualisiert (staged swap)."
+}
+
+drain_backend_workloads() {
+    $SKIP_DRAIN && return 0
+    systemctl is-active --quiet msm-panel.service 2>/dev/null || return 0
+    local timeout_sec="$MSM_UPDATE_DRAIN_TIMEOUT"
+    [[ "$timeout_sec" =~ ^[0-9]+$ ]] || timeout_sec=60
+    if (( timeout_sec <= 0 )); then
+        return 0
+    fi
+    if (( timeout_sec > 780 )); then
+        timeout_sec=780
+    fi
+
+    log "Aktiviere Graceful Drain (max. ${timeout_sec}s Wartezeit für laufende KI-Streams & Builds)..."
+    local py_bin="$MSM_DIR/backend/venv/bin/python"
+    if ! su -s /bin/bash "$MSM_USER" -c "
+        cd $(printf '%q' "$MSM_DIR/backend")
+        MSM_DRAIN_FLAG_FILE=$(printf '%q' "$DRAIN_FLAG_FILE") $(printf '%q' "$py_bin") -c \"from services.drain_service import enable_drain; enable_drain(reason='panel_update', ttl_seconds=$((timeout_sec + 120)))\"
+    " >>"$LOG_FILE" 2>&1; then
+        warn "Graceful Drain konnte nicht aktiviert werden — fahre ohne Wartezeit fort."
+        return 0
+    fi
+    DRAIN_ENABLED_BY_UPDATER=true
+
+    local drain_rc=0
+    su -s /bin/bash "$MSM_USER" -c "
+        cd $(printf '%q' "$MSM_DIR/backend")
+        MSM_DRAIN_FLAG_FILE=$(printf '%q' "$DRAIN_FLAG_FILE") $(printf '%q' "$py_bin") - \"$timeout_sec\" <<'PY'
+import sys, time
+from database import SessionLocal
+from services.drain_service import count_active_workloads
+
+timeout = int(sys.argv[1])
+deadline = time.monotonic() + timeout
+while True:
+    db = SessionLocal()
+    try:
+        c = count_active_workloads(db)
+    finally:
+        db.close()
+    total = int(c.get('active_total') or 0)
+    if total == 0:
+        print('DRAIN_IDLE', flush=True)
+        sys.exit(0)
+    if time.monotonic() >= deadline:
+        print(f\"DRAIN_TIMEOUT total={total} ai={c.get('active_ai_runs', 0)} builds={c.get('active_frontend_builds', 0)}\", flush=True)
+        sys.exit(2)
+    print(f\"Graceful Drain aktiv (total={total}, ai={c.get('active_ai_runs', 0)}, builds={c.get('active_frontend_builds', 0)}) — warte kurz auf Abschluss...\", flush=True)
+    time.sleep(2)
+PY
+    " 2>>"$LOG_FILE" | while IFS= read -r _line; do
+        case "$_line" in
+            DRAIN_IDLE) ok "Alle laufenden KI-/Sandbox-Aufgaben abgeschlossen; starte Panel sauber neu." ;;
+            DRAIN_TIMEOUT*) warn "Drain-Timeout (${timeout_sec}s) erreicht (${_line#DRAIN_TIMEOUT }) — fahre mit kontrolliertem Service-Neustart fort." ;;
+            *) log "$_line" ;;
+        esac
+    done || drain_rc=$?
+    if (( drain_rc != 0 )); then
+        warn "Drain-Statusprüfung beendet (Exit ${drain_rc}) — fahre mit Service-Neustart fort."
+    fi
+}
+
+# ── Service neustarten (selektiv nach geänderten Bereichen) ──
+log "Prüfe und starte betroffene Services neu..."
 if $SYSTEMD_AVAILABLE; then
-    log "Starte DIS Sidecar..."
-    systemctl restart msm-dis-sidecar.service 2>/dev/null \
-        || systemctl start msm-dis-sidecar.service 2>/dev/null \
-        || err "DIS Sidecar konnte nicht gestartet werden."
-    if ! systemctl is-active --quiet msm-dis-sidecar.service; then
-        err "DIS Sidecar ist nicht aktiv. Prüfe: journalctl -u msm-dis-sidecar -n 50"
+    NEED_PANEL_CYCLE=false
+    if $NEED_BACKEND || $NEED_DIS || ! systemctl is-active --quiet msm-panel.service 2>/dev/null; then
+        NEED_PANEL_CYCLE=true
+    fi
+    if $NEED_PANEL_CYCLE; then
+        drain_backend_workloads
+    fi
+
+    if $NEED_DIS || ! systemctl is-active --quiet msm-dis-sidecar.service 2>/dev/null; then
+        log "Starte DIS Sidecar..."
+        systemctl restart msm-dis-sidecar.service 2>/dev/null \
+            || systemctl start msm-dis-sidecar.service 2>/dev/null \
+            || err "DIS Sidecar konnte nicht gestartet werden."
+        if ! systemctl is-active --quiet msm-dis-sidecar.service; then
+            err "DIS Sidecar ist nicht aktiv. Prüfe: journalctl -u msm-dis-sidecar -n 50"
+        fi
+    else
+        ok "DIS Sidecar unverändert — kein Neustart nötig."
     fi
 
     if [[ -f /etc/systemd/system/msm-docs-sidecar.service ]]; then
-        log "Starte Dokumente-Sidecar..."
-        systemctl restart msm-docs-sidecar.service 2>/dev/null \
-            || systemctl start msm-docs-sidecar.service 2>/dev/null || true
-        systemctl is-active --quiet msm-docs-sidecar.service \
-            || warn "Dokumente-Sidecar ist nicht aktiv. Pruefe: journalctl -u msm-docs-sidecar -n 50"
+        if $NEED_DOCS || ! systemctl is-active --quiet msm-docs-sidecar.service 2>/dev/null; then
+            log "Starte Dokumente-Sidecar..."
+            systemctl restart msm-docs-sidecar.service 2>/dev/null \
+                || systemctl start msm-docs-sidecar.service 2>/dev/null || true
+            systemctl is-active --quiet msm-docs-sidecar.service \
+                || warn "Dokumente-Sidecar ist nicht aktiv. Pruefe: journalctl -u msm-docs-sidecar -n 50"
+        else
+            ok "Dokumente-Sidecar unverändert — kein Neustart nötig."
+        fi
     fi
 
     if [[ -f /etc/systemd/system/msm-searxng.service ]]; then
-        log "Starte SearXNG Search Sidecar..."
-        systemctl restart msm-searxng.service 2>/dev/null \
-            || systemctl start msm-searxng.service 2>/dev/null || true
-        ok "SearXNG Sidecar bereit."
+        if $NEED_SEARXNG || ! systemctl is-active --quiet msm-searxng.service 2>/dev/null; then
+            log "Starte SearXNG Search Sidecar..."
+            systemctl restart msm-searxng.service 2>/dev/null \
+                || systemctl start msm-searxng.service 2>/dev/null || true
+            ok "SearXNG Sidecar bereit."
+        else
+            ok "SearXNG Sidecar unverändert — kein Neustart nötig."
+        fi
     fi
 
     # Wetter Sidecar starten
     if [[ -f /etc/systemd/system/msm-wetter.service ]]; then
-        log "Starte Wetter Sidecar..."
-        systemctl restart msm-wetter.service 2>/dev/null             || systemctl start msm-wetter.service 2>/dev/null || true
-        _wetter_ok=false
-        for _ in $(seq 1 20); do
-            if curl -fsS --max-time 2 http://127.0.0.1:8890/health >/dev/null 2>&1; then
-                _wetter_ok=true
-                break
+        if $NEED_WETTER || ! systemctl is-active --quiet msm-wetter.service 2>/dev/null; then
+            log "Starte Wetter Sidecar..."
+            systemctl restart msm-wetter.service 2>/dev/null \
+                || systemctl start msm-wetter.service 2>/dev/null || true
+            _wetter_ok=false
+            for _ in $(seq 1 20); do
+                if curl -fsS --max-time 2 http://127.0.0.1:8890/health >/dev/null 2>&1; then
+                    _wetter_ok=true
+                    break
+                fi
+                sleep 2
+            done
+            if [[ "$_wetter_ok" == true ]]; then
+                ok "Wetter Sidecar bereit."
+            else
+                warn "Wetter Sidecar antwortet nicht auf 127.0.0.1:8890. Ursache: journalctl -u msm-wetter -n 30"
             fi
-            sleep 2
-        done
-        if [[ "$_wetter_ok" == true ]]; then
-            ok "Wetter Sidecar bereit."
         else
-            warn "Wetter Sidecar antwortet nicht auf 127.0.0.1:8890. Ursache: journalctl -u msm-wetter -n 30"
+            ok "Wetter Sidecar unverändert — kein Neustart nötig."
         fi
     fi
 
     if [[ -f /etc/systemd/system/msm-livekit.service ]]; then
-        log "Starte LiveKit Media Sidecar..."
-        systemctl restart msm-livekit.service 2>/dev/null \
-            || systemctl start msm-livekit.service 2>/dev/null || true
-        # Erst pruefen, dann „bereit“ sagen: systemctl gelingt auch, wenn der
-        # Container darin an belegten Ports scheitert. Am 27.09.2026 hielt ein
-        # fremder LiveKit 7881/7882, und nichts im Lauf sagte das.
-        _livekit_ok=false
-        for _ in $(seq 1 15); do
-            if curl -fsS --max-time 2 http://127.0.0.1:7880 >/dev/null 2>&1; then
-                _livekit_ok=true
-                break
+        if $NEED_LIVEKIT || ! systemctl is-active --quiet msm-livekit.service 2>/dev/null; then
+            log "Starte LiveKit Media Sidecar..."
+            systemctl restart msm-livekit.service 2>/dev/null \
+                || systemctl start msm-livekit.service 2>/dev/null || true
+            _livekit_ok=false
+            for _ in $(seq 1 15); do
+                if curl -fsS --max-time 2 http://127.0.0.1:7880 >/dev/null 2>&1; then
+                    _livekit_ok=true
+                    break
+                fi
+                sleep 1
+            done
+            if [[ "$_livekit_ok" == true ]]; then
+                ok "LiveKit Sidecar bereit."
+            else
+                warn "LiveKit Sidecar antwortet nicht auf 127.0.0.1:7880. Anrufe im Messenger gehen so nicht."
+                _livekit_belegt=$(ss -Hlntup '( sport = :7880 or sport = :7881 or sport = :7882 )' 2>/dev/null || true)
+                if [[ -n "$_livekit_belegt" ]]; then
+                    warn "  Auf seinen Ports lauscht bereits:"
+                    while IFS= read -r _zeile; do warn "    $_zeile"; done <<< "$_livekit_belegt"
+                    warn "  Diesen Dienst anhalten oder auf andere Ports legen, dann: systemctl restart msm-livekit"
+                fi
+                warn "  Ursache im Journal: journalctl -u msm-livekit -n 30"
             fi
-            sleep 1
-        done
-        if [[ "$_livekit_ok" == true ]]; then
-            ok "LiveKit Sidecar bereit."
         else
-            warn "LiveKit Sidecar antwortet nicht auf 127.0.0.1:7880. Anrufe im Messenger gehen so nicht."
-            _livekit_belegt=$(ss -Hlntup '( sport = :7880 or sport = :7881 or sport = :7882 )' 2>/dev/null || true)
-            if [[ -n "$_livekit_belegt" ]]; then
-                warn "  Auf seinen Ports lauscht bereits:"
-                while IFS= read -r _zeile; do warn "    $_zeile"; done <<< "$_livekit_belegt"
-                warn "  Diesen Dienst anhalten oder auf andere Ports legen, dann: systemctl restart msm-livekit"
-            fi
-            warn "  Ursache im Journal: journalctl -u msm-livekit -n 30"
+            ok "LiveKit Sidecar unverändert — kein Neustart nötig."
         fi
     fi
 
-    # DIS Migration: Fernet -> DIS (einmalig, nur wenn alte Daten vorhanden)
-    if grep -q '^MSM_DATABASE_URL=.*postgresql' "$ENV_FILE" 2>/dev/null; then
+    # DIS Migration: Fernet -> DIS (einmalig, nur wenn Backend aktualisiert und alte Daten vorhanden)
+    if $NEED_BACKEND && grep -q '^MSM_DATABASE_URL=.*postgresql' "$ENV_FILE" 2>/dev/null; then
         log "Pruefe DIS-Migration (Fernet -> DIS)..."
         su - "$MSM_USER" -c "
             cd $MSM_DIR/backend
@@ -1410,32 +2506,66 @@ if $SYSTEMD_AVAILABLE; then
     fi
 
     if [[ -f /etc/systemd/system/msm-agent.service ]]; then
-        systemctl restart msm-agent.service 2>/dev/null \
-            || systemctl start msm-agent.service 2>/dev/null \
-            || err "Lokaler MSM Agent konnte nicht gestartet werden."
-        AGENT_READY=false
+        if $NEED_AGENT || ! systemctl is-active --quiet msm-agent.service 2>/dev/null; then
+            systemctl restart msm-agent.service 2>/dev/null \
+                || systemctl start msm-agent.service 2>/dev/null \
+                || err "Lokaler MSM Agent konnte nicht gestartet werden."
+            AGENT_READY=false
+            for _attempt in $(seq 1 30); do
+                if curl -fsS --max-time 2 http://127.0.0.1:9000/health >/dev/null 2>&1; then
+                    AGENT_READY=true
+                    break
+                fi
+                sleep 1
+            done
+            $AGENT_READY || err "Lokaler MSM Agent ist nicht erreichbar. Prüfe: journalctl -u msm-agent -n 50"
+        else
+            ok "Lokaler MSM Agent unverändert — kein Neustart nötig."
+        fi
+    fi
+
+    if $NEED_PANEL_CYCLE; then
+        systemctl restart msm-panel.service || err "Panel konnte nicht gestartet werden."
+        if [[ -f /etc/systemd/system/msm-worker.service ]] && systemctl is-enabled --quiet msm-worker.service 2>/dev/null; then
+            systemctl restart msm-worker.service \
+                || systemctl start msm-worker.service \
+                || err "Hintergrund-Worker (msm-worker) konnte nicht gestartet werden."
+            ok "Hintergrund-Worker aktiv (msm-worker)"
+        fi
+        PANEL_READY=false
         for _attempt in $(seq 1 30); do
-            if curl -fsS --max-time 2 http://127.0.0.1:9000/health >/dev/null 2>&1; then
-                AGENT_READY=true
+            if curl -fsS --max-time 2 http://127.0.0.1:8000/api/health >/dev/null 2>&1; then
+                PANEL_READY=true
                 break
             fi
             sleep 1
         done
-        $AGENT_READY || err "Lokaler MSM Agent ist nicht erreichbar. Prüfe: journalctl -u msm-agent -n 50"
+        $PANEL_READY || err "Panel-Healthcheck fehlgeschlagen. Prüfe: journalctl -u msm-panel -n 50"
+        if $DRAIN_ENABLED_BY_UPDATER; then
+            rm -f "$DRAIN_FLAG_FILE" 2>/dev/null || true
+            DRAIN_ENABLED_BY_UPDATER=false
+        fi
+    else
+        if [[ -f /etc/systemd/system/msm-worker.service ]] \
+            && systemctl is-enabled --quiet msm-worker.service 2>/dev/null \
+            && ! systemctl is-active --quiet msm-worker.service 2>/dev/null; then
+            systemctl start msm-worker.service \
+                || err "Hintergrund-Worker (msm-worker) konnte nicht gestartet werden."
+            ok "Hintergrund-Worker gestartet (msm-worker)"
+        fi
+        ok "Backend unverändert — Panel und Worker laufen ohne Neustart weiter."
     fi
 
-    systemctl restart msm-panel.service || err "Panel konnte nicht gestartet werden."
-    PANEL_READY=false
-    for _attempt in $(seq 1 30); do
-        if curl -fsS --max-time 2 http://127.0.0.1:8000/api/health >/dev/null 2>&1; then
-            PANEL_READY=true
-            break
-        fi
-        sleep 1
-    done
-    $PANEL_READY || err "Panel-Healthcheck fehlgeschlagen. Prüfe: journalctl -u msm-panel -n 50"
-    systemctl restart caddy 2>/dev/null \
-        || err "Caddy konnte nicht neu gestartet werden."
+    swap_frontend_dist
+
+    if systemctl is-active --quiet caddy 2>/dev/null; then
+        systemctl reload caddy 2>/dev/null \
+            || systemctl restart caddy 2>/dev/null \
+            || err "Caddy konnte nicht neu geladen werden."
+    else
+        systemctl restart caddy 2>/dev/null \
+            || err "Caddy konnte nicht neu gestartet werden."
+    fi
     systemctl is-active --quiet caddy \
         || err "Caddy ist nach dem Update nicht aktiv."
 else

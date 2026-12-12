@@ -1,20 +1,21 @@
 import { useTranslation } from 'react-i18next'
 
-import { useHasPermission } from '@/hooks/useHasPermission'
+import { useEffectivePermissions, useHasPermission, useIsOwner } from '@/hooks/useHasPermission'
 import { useIsOnline } from '@/hooks/useIsOnline'
 import { useAuthStore } from '@/stores/authStore'
 import { usePublicSettingsStore } from '@/stores/publicSettingsStore'
+import { useRolePreviewStore } from '@/stores/rolePreviewStore'
 import { useTeamInvitationStore } from '@/stores/teamInvitationStore'
 import { buildNavigation, type NavigationItem } from './navigation'
 
 /**
  * Die Navigation des Panels samt ihrer Sichtbarkeitsregeln.
  *
- * Die Seitenleiste im Web und das Dashboard in der App lesen dieselbe Quelle.
+ * Die Kopfleiste im Web und das Dashboard in der App lesen dieselbe Quelle.
  * Wer eine Route, ein Recht oder eine Gruppe ändert, ändert damit beide
  * Oberflächen — es gibt keinen zweiten Nachbau der Regeln.
  */
-export function usePanelNavigation(): { items: NavigationItem[]; isOnline: boolean } {
+export function usePanelNavigation(dashboardPath = '/'): { items: NavigationItem[]; isOnline: boolean } {
   const { t } = useTranslation()
   const user = useAuthStore((s) => s.user)
 
@@ -33,12 +34,31 @@ export function usePanelNavigation(): { items: NavigationItem[]; isOnline: boole
   const canChatWithAi = useHasPermission('ai.chat.use')
   const canManageAiSkills = useHasPermission('ai.skills.manage')
   const canUseSkills = useHasPermission('ai.skills.use')
+  const canUseCalendar = useHasPermission('calendar.use')
+  const canUseNotes = useHasPermission('notes.use')
+  const canUseMessenger = useHasPermission('messenger.use')
   const canUseDocs = useHasPermission('docs.use')
   const canCreateTeams = useHasPermission('teams.create')
+  const canManageBlueprints = useHasPermission('blueprints.manage')
+  const canCreateServers = useHasPermission('servers.create')
+  const canReadHoster = useHasPermission('panel.hoster.read')
+  const canReadShop = useHasPermission('shop.read')
   const canUseAi = canChatWithAi || canManageAiSkills
+  const canViewOperatorDocs =
+    canViewSettings ||
+    canManageBlueprints ||
+    canReadNodes ||
+    canCreateServers ||
+    canReadHoster ||
+    canReadShop
+  const effectivePermissions = useEffectivePermissions()
+  const hasTeamMembership = Boolean(effectivePermissions?.has_team_membership)
   const isOnline = useIsOnline()
+  const preview = useRolePreviewStore((s) => s.preview)
+  const isOwnerViaStore = useIsOwner()
   const teamInvitationCount = useTeamInvitationStore((s) => s.count)
   const publicSettings = usePublicSettingsStore()
+  const owner = preview ? false : Boolean(user?.is_owner) || isOwnerViaStore
 
   const items = buildNavigation(
     {
@@ -61,7 +81,7 @@ export function usePanelNavigation(): { items: NavigationItem[]; isOnline: boole
       ai: t('nav.ai'),
     },
     {
-      owner: Boolean(user?.is_owner),
+      owner,
       canManageUsers,
       canManageRoles,
       canViewAudit,
@@ -70,14 +90,20 @@ export function usePanelNavigation(): { items: NavigationItem[]; isOnline: boole
       canReadPanelDatabase,
       canViewNodes: canReadNodes || canManageNodes,
       canUseAi,
-      canUseSkills,
+      canUseSkills: canUseSkills || preview?.kind === 'team',
       canCreateTeams,
+      hasTeamMembership,
       teamInvitationCount,
       calendarEnabled: publicSettings.calendar_enabled,
+      canUseCalendar,
       notesEnabled: publicSettings.notes_enabled,
+      canUseNotes,
       docsEnabled: publicSettings.docs_enabled,
       canUseDocs,
       socialEnabled: publicSettings.social_enabled,
+      canUseMessenger,
+      canViewOperatorDocs,
+      dashboardPath,
       isOnline,
     },
   )
