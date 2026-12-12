@@ -699,11 +699,31 @@ def _message_content_for_provider(row: AiMessage, user_zone: str = "UTC") -> str
     if row.role == "assistant" and getattr(row, "question_json", None):
         try:
             frage = json.loads(row.question_json)
-            zeilen = [f"Rueckfrage an den Benutzer: {frage.get('question', '')}"]
-            for option in frage.get("options") or []:
-                beschriftung = option.get("label", "")
-                hinweis = option.get("hint")
-                zeilen.append(f"- {beschriftung}" + (f" ({hinweis})" if hinweis else ""))
+            unterfragen = frage.get("questions")
+            if isinstance(unterfragen, list) and unterfragen:
+                zeilen = [f"Rueckfrageblock an den Benutzer: {frage.get('question', '')}"]
+                for uf in unterfragen:
+                    if not isinstance(uf, dict):
+                        continue
+                    uf_id = uf.get("id", "")
+                    uf_text = uf.get("question", "")
+                    modus = "Mehrfachauswahl" if uf.get("multi_select") else "Einzelauswahl"
+                    opt_texte = []
+                    for option in uf.get("options") or []:
+                        if not isinstance(option, dict):
+                            continue
+                        beschriftung = option.get("label", "")
+                        hinweis = option.get("hint")
+                        opt_texte.append(
+                            f"{beschriftung} ({hinweis})" if hinweis else beschriftung
+                        )
+                    zeilen.append(f"- [{uf_id}] {uf_text} ({modus}): {', '.join(opt_texte)}")
+            else:
+                zeilen = [f"Rueckfrage an den Benutzer: {frage.get('question', '')}"]
+                for option in frage.get("options") or []:
+                    beschriftung = option.get("label", "")
+                    hinweis = option.get("hint")
+                    zeilen.append(f"- {beschriftung}" + (f" ({hinweis})" if hinweis else ""))
             frageblock = "\n".join(zeilen)
             text = f"{text}\n{frageblock}" if text else frageblock
         except (ValueError, TypeError):
@@ -1114,6 +1134,17 @@ def _nachspann_bauen(
             nachspann.append(projekt_query)
 
     if user is not None:
+        if (
+            not unbeaufsichtigt
+            and rolle != "worker"
+            and getattr(conversation, "kind", None) != "guardian"
+        ):
+            stil_text = ai_lage.persoenlicher_stil_abschnitt(user)
+            if stil_text:
+                nachspann.append({
+                    "role": "system",
+                    "content": stil_text,
+                })
         # Die Lage: Uhrzeit, Zeitzone, autonomer Modus. Bewusst **nicht** im
         # Systemprompt — der ist der stabile Vorspann und genau das, was der
         # Zwischenspeicher des Anbieters wiederverwendet; eine Uhrzeit darin

@@ -28,6 +28,7 @@ from schemas.ai_settings import (
     AiMapTilerStatus,
     AiMemorySearchStatus,
     AiMemorySearchUpdate,
+    AiPersonalizationSettings,
     AiRoleLimitsResponse,
     AiRoleLimitsUpdate,
     RoleAiModelAccessResponse,
@@ -1016,3 +1017,46 @@ def set_desktop_settings(
     )
     db.commit()
     return AiDesktopSettings(systembereich=payload.systembereich)
+
+
+@router.get("/settings/personalization", response_model=AiPersonalizationSettings)
+def get_personalization_settings(
+    user: User = Depends(require_global("ai.chat.use")),
+) -> AiPersonalizationSettings:
+    """Liest die persoenlichen KI-Stilvorgaben des angemeldeten Kontos."""
+    from models.user import ai_style_preset_des_benutzers
+
+    return AiPersonalizationSettings(
+        style_preset=ai_style_preset_des_benutzers(user),
+        custom_instructions=getattr(user, "ai_custom_instructions", None) or "",
+    )
+
+
+@router.put("/settings/personalization", response_model=AiPersonalizationSettings)
+def update_personalization_settings(
+    payload: AiPersonalizationSettings,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_global("ai.chat.use")),
+    _: None = Depends(verify_csrf),
+) -> AiPersonalizationSettings:
+    """Speichert Stil-Preset und eigene Hinweise fuer das eigene Konto."""
+    bereinigt = payload.custom_instructions.strip()
+    user.ai_style_preset = payload.style_preset
+    user.ai_custom_instructions = bereinigt or None
+    audit_service.record_privileged_action(
+        db,
+        user_id=user.id,
+        action="ai.personalization.updated",
+        target_type="user",
+        target_id=user.id,
+        details={
+            "style_preset": payload.style_preset,
+            "has_custom_instructions": bool(bereinigt),
+            "custom_instructions_length": len(bereinigt),
+        },
+    )
+    db.commit()
+    return AiPersonalizationSettings(
+        style_preset=payload.style_preset,
+        custom_instructions=bereinigt,
+    )

@@ -567,23 +567,40 @@ class Sprachbruecke:
         """
         frage = str(daten.get("question") or "").strip()
         moeglichkeiten = daten.get("options")
+        unterfragen = daten.get("questions")
         teile = [frage] if frage else []
-        if isinstance(moeglichkeiten, list):
+
+        def _optionen_satz(optionen: list) -> str | None:
             beschriftungen = [
                 str(eintrag["label"]).strip()
-                for eintrag in moeglichkeiten
+                for eintrag in optionen
                 if isinstance(eintrag, dict) and str(eintrag.get("label") or "").strip()
             ]
-            if beschriftungen:
-                # Als Aufzählung im Satz und nicht als Liste: „A, B oder C?".
-                # Eine vorgelesene Nummerierung („Erstens …") klingt nach
-                # Formular und lädt nicht zum Antworten ein.
-                if len(beschriftungen) == 1:
-                    teile.append(beschriftungen[0] + "?")
-                else:
-                    teile.append(
-                        ", ".join(beschriftungen[:-1]) + " oder " + beschriftungen[-1] + "?"
-                    )
+            if not beschriftungen:
+                return None
+            # Als Aufzählung im Satz und nicht als Liste: „A, B oder C?".
+            # Eine vorgelesene Nummerierung („Erstens …") klingt nach
+            # Formular und lädt nicht zum Antworten ein.
+            if len(beschriftungen) == 1:
+                return beschriftungen[0] + "?"
+            return ", ".join(beschriftungen[:-1]) + " oder " + beschriftungen[-1] + "?"
+
+        if isinstance(moeglichkeiten, list) and moeglichkeiten:
+            satz = _optionen_satz(moeglichkeiten)
+            if satz:
+                teile.append(satz)
+        elif isinstance(unterfragen, list) and unterfragen:
+            for eintrag in unterfragen:
+                if not isinstance(eintrag, dict):
+                    continue
+                uf_text = str(eintrag.get("question") or "").strip()
+                if uf_text:
+                    teile.append(uf_text)
+                uf_opts = eintrag.get("options")
+                if isinstance(uf_opts, list) and uf_opts:
+                    satz = _optionen_satz(uf_opts)
+                    if satz:
+                        teile.append(satz)
         text = " ".join(teile).strip()
         if not text:
             return
