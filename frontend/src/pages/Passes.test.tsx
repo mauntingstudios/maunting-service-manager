@@ -324,4 +324,62 @@ describe('Passes', () => {
     expect(screen.getByText('+50 XP')).toBeInTheDocument()
     expect(screen.getByText('0 / 1')).toBeInTheDocument()
   })
+
+  it('sendet Gutschein und Rechnungsanschrift im Pass-Checkout und blockt unvollstaendige Rechnungsdaten', async () => {
+    vi.mocked(passesApi.getPassesOverview).mockResolvedValue({
+      ...makeOverview([makePass()], 'demo'),
+      billing_defaults: {
+        buyer_name: 'Erika Beispiel',
+        buyer_street: 'Ringstr. 12',
+        buyer_postal_code: '50667',
+        buyer_city: 'Köln',
+        buyer_country: 'DE',
+        buyer_email: 'erika@example.test',
+      },
+    })
+    vi.mocked(passesApi.checkoutPass).mockResolvedValue({
+      order_id: 105,
+      order_number: 'MSM-2026-000105',
+      status: 'paid',
+      pass_order_status: 'granted',
+      gross_cents: 799,
+      currency: 'EUR',
+      checkout_url: null,
+    })
+
+    renderPasses()
+    await screen.findByRole('heading', { name: 'Season 1 Pass' })
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('passes.actions.unlockPaid') }))
+    const dialog = await screen.findByRole('dialog')
+
+    // Vorbelegte Rechnungsdaten erkennen -> unvollstaendiges Leeren eines Feldes blockt Submit
+    const nameInput = within(dialog).getByLabelText(i18n.t('passes.checkout.buyerName'))
+    expect(nameInput).toHaveValue('Erika Beispiel')
+    fireEvent.change(nameInput, { target: { value: '' } })
+    expect(within(dialog).getByText(i18n.t('passes.checkout.billingIncomplete'))).toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: i18n.t('passes.checkout.submit') })).toBeDisabled()
+
+    // Wieder ausfuellen + Gutschein angeben -> Checkout uebernimmt beides
+    fireEvent.change(nameInput, { target: { value: 'Erika Beispiel' } })
+    fireEvent.change(within(dialog).getByLabelText(i18n.t('passes.checkout.couponLabel')), {
+      target: { value: 'pass20' },
+    })
+    fireEvent.click(within(dialog).getByRole('button', { name: i18n.t('passes.checkout.submit') }))
+
+    await waitFor(() =>
+      expect(passesApi.checkoutPass).toHaveBeenCalledWith(
+        1,
+        expect.objectContaining({
+          kind: 'paid_pass',
+          coupon_code: 'PASS20',
+          buyer_name: 'Erika Beispiel',
+          buyer_street: 'Ringstr. 12',
+          buyer_postal_code: '50667',
+          buyer_city: 'Köln',
+          buyer_country: 'DE',
+          buyer_email: 'erika@example.test',
+        }),
+      ),
+    )
+  })
 })

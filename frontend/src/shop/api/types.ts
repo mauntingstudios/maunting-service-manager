@@ -28,7 +28,7 @@ export interface Addon {
 
 export interface OrderItem {
   id: string
-  kind: 'plan' | 'addon'
+  kind: 'plan' | 'addon' | 'pass'
   bezeichnung: string
   menge: number
   einzelpreisCent: number

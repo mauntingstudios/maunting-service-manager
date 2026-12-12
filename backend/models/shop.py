@@ -403,7 +403,7 @@ class ShopOrderItem(Base):
 
     __tablename__ = "shop_order_items"
     __table_args__ = (
-        CheckConstraint("kind IN ('plan', 'addon')", name="ck_shop_order_items_kind"),
+        CheckConstraint("kind IN ('plan', 'addon', 'pass')", name="ck_shop_order_items_kind"),
         CheckConstraint("quantity > 0", name="ck_shop_order_items_quantity"),
         CheckConstraint(
             "node_surcharge_cents >= 0",

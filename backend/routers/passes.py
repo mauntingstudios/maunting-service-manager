@@ -393,6 +393,13 @@ def checkout_pass(
             target_user_id=payload.target_user_id,
             target_username=payload.target_username,
             use_demo=payload.use_demo,
+            coupon_code=payload.coupon_code,
+            buyer_name=payload.buyer_name,
+            buyer_street=payload.buyer_street,
+            buyer_postal_code=payload.buyer_postal_code,
+            buyer_city=payload.buyer_city,
+            buyer_country=payload.buyer_country,
+            buyer_email=payload.buyer_email,
             return_url=payload.return_url,
             cancel_url=payload.cancel_url,
         )

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useNavigate } from 'react-router-dom'
-import { CreditCard, Info } from 'lucide-react'
+import { ChevronDown, CreditCard, Info } from 'lucide-react'
 import {
   Button,
   Dialog,
@@ -14,6 +14,7 @@ import {
 } from '@maunting/ui'
 import {
   checkoutPass,
+  type PassBillingDefaults,
   type PassDetailResponse,
   type PassOrderKind,
   type PassPaymentMode,
@@ -34,8 +35,21 @@ export interface PassCheckoutDialogProps {
   pass: PassDetailResponse
   kind: PassOrderKind
   paymentMode: PassPaymentMode
+  billingDefaults?: PassBillingDefaults | null
   currentUsername?: string | null
   onCompleted: () => void
+}
+
+function hasCompleteBillingDefaults(defaults?: PassBillingDefaults | null): boolean {
+  if (!defaults) return false
+  return Boolean(
+    defaults.buyer_name?.trim() &&
+      defaults.buyer_street?.trim() &&
+      defaults.buyer_postal_code?.trim() &&
+      defaults.buyer_city?.trim() &&
+      defaults.buyer_country?.trim() &&
+      defaults.buyer_email?.trim(),
+  )
 }
 
 export function PassCheckoutDialog({
@@ -44,6 +58,7 @@ export function PassCheckoutDialog({
   pass,
   kind,
   paymentMode,
+  billingDefaults,
   currentUsername,
   onCompleted,
 }: PassCheckoutDialogProps) {
@@ -53,20 +68,42 @@ export function PassCheckoutDialog({
   const locale = i18n.language || 'de-DE'
   const [levelsInput, setLevelsInput] = useState('1')
   const [recipientUsername, setRecipientUsername] = useState('')
+  const [couponCode, setCouponCode] = useState('')
+  const [showBilling, setShowBilling] = useState(false)
+  const [buyerName, setBuyerName] = useState('')
+  const [buyerStreet, setBuyerStreet] = useState('')
+  const [buyerPostalCode, setBuyerPostalCode] = useState('')
+  const [buyerCity, setBuyerCity] = useState('')
+  const [buyerCountry, setBuyerCountry] = useState('DE')
+  const [buyerEmail, setBuyerEmail] = useState('')
   const [submitting, setSubmitting] = useState(false)
 
   useEffect(() => {
     if (open) {
+      const completeDefaults = hasCompleteBillingDefaults(billingDefaults)
       setLevelsInput('1')
       setRecipientUsername('')
+      setCouponCode('')
+      setShowBilling(completeDefaults)
+      setBuyerName(billingDefaults?.buyer_name ?? '')
+      setBuyerStreet(billingDefaults?.buyer_street ?? '')
+      setBuyerPostalCode(billingDefaults?.buyer_postal_code ?? '')
+      setBuyerCity(billingDefaults?.buyer_city ?? '')
+      setBuyerCountry(billingDefaults?.buyer_country ?? (completeDefaults ? 'DE' : ''))
+      setBuyerEmail(billingDefaults?.buyer_email ?? '')
       setSubmitting(false)
     }
-  }, [open, kind, pass.id])
+  }, [open, kind, pass.id, billingDefaults])
 
   const levelValidation = validateLevelPurchaseCount(levelsInput, pass.progress.level, pass.max_level)
   const selfGift = kind === 'gift_pass' && isSelfGiftTarget(recipientUsername, currentUsername)
   const recipientMissing = kind === 'gift_pass' && !recipientUsername.trim()
   const paymentBlocked = paymentMode === 'unconfigured'
+
+  const billingFields = [buyerName, buyerStreet, buyerPostalCode, buyerCity, buyerCountry, buyerEmail]
+  const anyBillingFilled = showBilling && billingFields.some((v) => v.trim().length > 0)
+  const allBillingFilled = showBilling && billingFields.every((v) => v.trim().length > 0)
+  const billingIncomplete = anyBillingFilled && !allBillingFilled
 
   const grossCents =
     kind === 'levels'
@@ -76,6 +113,7 @@ export function PassCheckoutDialog({
   const canSubmit =
     !submitting &&
     !paymentBlocked &&
+    !billingIncomplete &&
     (kind === 'paid_pass' ||
       (kind === 'levels' && levelValidation.valid) ||
       (kind === 'gift_pass' && !recipientMissing && !selfGift))
@@ -97,6 +135,17 @@ export function PassCheckoutDialog({
         levels_count: kind === 'levels' ? levelValidation.count : 1,
         target_username: kind === 'gift_pass' ? recipientUsername.trim() : undefined,
         use_demo: paymentMode === 'demo',
+        coupon_code: couponCode.trim() ? couponCode.trim().toUpperCase() : undefined,
+        ...(allBillingFilled
+          ? {
+              buyer_name: buyerName.trim(),
+              buyer_street: buyerStreet.trim(),
+              buyer_postal_code: buyerPostalCode.trim(),
+              buyer_city: buyerCity.trim(),
+              buyer_country: buyerCountry.trim().toUpperCase(),
+              buyer_email: buyerEmail.trim(),
+            }
+          : {}),
         return_url: '/passes?checkout=success',
         cancel_url: '/passes?checkout=cancel',
       })
@@ -124,7 +173,7 @@ export function PassCheckoutDialog({
         </DialogHeader>
 
         <form onSubmit={(e) => void handleSubmit(e)}>
-          <div className="space-y-4 p-6">
+          <div className="max-h-[70vh] space-y-4 overflow-y-auto p-6">
             <div className="flex items-center justify-between rounded-xl border border-outline-variant/30 bg-surface-container/70 px-4 py-3 text-sm">
               <span className="text-on-surface-variant">{t('passes.checkout.priceLabel')}</span>
               <span className="font-headline text-base font-bold text-primary tabular-nums">
@@ -179,6 +228,107 @@ export function PassCheckoutDialog({
                 />
               </div>
             )}
+
+            <Input
+              label={t('passes.checkout.couponLabel')}
+              placeholder={t('passes.checkout.couponPlaceholder')}
+              value={couponCode}
+              maxLength={48}
+              autoComplete="off"
+              autoCorrect="off"
+              autoCapitalize="characters"
+              spellCheck={false}
+              onChange={(e) => setCouponCode(e.target.value)}
+            />
+
+            <div className="rounded-xl border border-outline-variant/30 bg-surface-container/40 p-3">
+              <button
+                type="button"
+                aria-expanded={showBilling}
+                onClick={() => {
+                  const next = !showBilling
+                  setShowBilling(next)
+                  if (next && !buyerCountry.trim()) setBuyerCountry('DE')
+                }}
+                className="flex w-full items-center justify-between text-left text-xs font-semibold text-on-surface focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+              >
+                <span>{t('passes.checkout.billingToggle')}</span>
+                <ChevronDown
+                  className={`h-4 w-4 text-on-surface-variant transition-transform ${showBilling ? 'rotate-180' : ''}`}
+                  aria-hidden="true"
+                />
+              </button>
+
+              {showBilling && (
+                <fieldset className="mt-3 space-y-2.5 border-t border-outline-variant/25 pt-3">
+                  <legend className="sr-only">{t('passes.checkout.billingLegend')}</legend>
+                  <Input
+                    label={t('passes.checkout.buyerName')}
+                    value={buyerName}
+                    maxLength={160}
+                    autoComplete="name"
+                    onChange={(e) => setBuyerName(e.target.value)}
+                  />
+                  <Input
+                    label={t('passes.checkout.buyerStreet')}
+                    value={buyerStreet}
+                    maxLength={160}
+                    autoComplete="street-address"
+                    onChange={(e) => setBuyerStreet(e.target.value)}
+                  />
+                  <div className="grid grid-cols-3 gap-2">
+                    <Input
+                      label={t('passes.checkout.buyerPostalCode')}
+                      value={buyerPostalCode}
+                      maxLength={16}
+                      autoComplete="postal-code"
+                      autoCorrect="off"
+                      spellCheck={false}
+                      onChange={(e) => setBuyerPostalCode(e.target.value)}
+                    />
+                    <div className="col-span-2">
+                      <Input
+                        label={t('passes.checkout.buyerCity')}
+                        value={buyerCity}
+                        maxLength={120}
+                        autoComplete="address-level2"
+                        onChange={(e) => setBuyerCity(e.target.value)}
+                      />
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-3 gap-2">
+                    <Input
+                      label={t('passes.checkout.buyerCountry')}
+                      value={buyerCountry}
+                      maxLength={2}
+                      autoComplete="country"
+                      autoCorrect="off"
+                      autoCapitalize="characters"
+                      spellCheck={false}
+                      onChange={(e) => setBuyerCountry(e.target.value.toUpperCase())}
+                    />
+                    <div className="col-span-2">
+                      <Input
+                        label={t('passes.checkout.buyerEmail')}
+                        type="email"
+                        value={buyerEmail}
+                        maxLength={254}
+                        autoComplete="email"
+                        autoCorrect="off"
+                        autoCapitalize="none"
+                        spellCheck={false}
+                        onChange={(e) => setBuyerEmail(e.target.value)}
+                      />
+                    </div>
+                  </div>
+                  {billingIncomplete && (
+                    <p className="text-xs font-medium text-status-destructive" role="alert">
+                      {t('passes.checkout.billingIncomplete')}
+                    </p>
+                  )}
+                </fieldset>
+              )}
+            </div>
 
             {paymentMode === 'stripe' && (
               <div className="flex items-start gap-2.5 rounded-xl border border-outline-variant/30 bg-surface-container/60 p-3 text-xs text-on-surface-variant">

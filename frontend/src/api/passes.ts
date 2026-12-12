@@ -198,9 +198,19 @@ export interface PassDetailResponse {
   quests: PassQuestResponse[]
 }
 
+export interface PassBillingDefaults {
+  buyer_name?: string | null
+  buyer_street?: string | null
+  buyer_postal_code?: string | null
+  buyer_city?: string | null
+  buyer_country?: string | null
+  buyer_email?: string | null
+}
+
 export interface PassesOverviewResponse {
   default_pass_name: string
   payment_mode?: PassPaymentMode
+  billing_defaults?: PassBillingDefaults | null
   account_level: AccountLevelResponse
   active_modules: Record<string, boolean>
   passes: PassDetailResponse[]
@@ -261,6 +271,13 @@ export interface PassCheckoutRequest {
   target_user_id?: number | null
   target_username?: string | null
   use_demo?: boolean
+  coupon_code?: string | null
+  buyer_name?: string | null
+  buyer_street?: string | null
+  buyer_postal_code?: string | null
+  buyer_city?: string | null
+  buyer_country?: string | null
+  buyer_email?: string | null
   return_url?: string | null
   cancel_url?: string | null
 }

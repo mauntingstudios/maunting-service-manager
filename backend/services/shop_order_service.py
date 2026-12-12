@@ -345,6 +345,10 @@ def _cancel_stripe_subscriptions(
                     raise
 
 
+def next_order_number(order: ShopOrder) -> str:
+    return f"MSM-{_now().year}-{order.id:06d}"
+
+
 def create_order(
     db: Session,
     user: User,
@@ -467,7 +471,7 @@ def create_order(
     )
     if existing is not None:
         return existing
-    order.number = f"MSM-{_now().year}-{order.id:06d}"
+    order.number = next_order_number(order)
 
     item_name = (
         f"{spec['name']} · {duration_days} Tage Prepaid"
@@ -659,6 +663,8 @@ def _grant_entitlements(db: Session, order: ShopOrder, jetzt: datetime) -> None:
     billing_mode = getattr(order, "billing_mode", "subscription")
     order_days = getattr(order, "duration_days", None)
     for item in items:
+        if item.kind == "pass":
+            continue
         vorhanden = (
             db.query(ShopSubscription)
             .filter(ShopSubscription.order_item_id == item.id)
@@ -2023,7 +2029,7 @@ def extend_subscription(
     )
     if existing is not None:
         return existing
-    order.number = f"MSM-{_now().year}-{order.id:06d}"
+    order.number = next_order_number(order)
 
     item_kind = orig_item.kind if orig_item is not None else ("addon" if subscription.addon_id else "plan")
     db.add(

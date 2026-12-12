@@ -1261,3 +1261,145 @@ def test_admin_username_search_grant_rewards_and_payment_mode(
     )
     assert rw_res.status_code == 200
     assert rw_res.json() == []
+
+
+def test_pass_checkout_writes_shop_order_item_invoice_coupon_and_blocks_partial_billing(
+    client: TestClient, db: Session, owner_user: User, owner_cookies: dict, monkeypatch
+):
+    from models import ShopInvoice, ShopOrderItem, ShopSubscription
+    from services import shop_seller_settings_service
+
+    monkeypatch.setattr(
+        "services.pass_service.settings.debug",
+        True,
+        raising=False,
+    )
+    monkeypatch.setattr(
+        "services.stripe_settings_service.configured",
+        lambda: False,
+    )
+    shop_seller_settings_service.update(
+        {
+            "name": "MauntingStudios GmbH",
+            "street": "Testweg 1",
+            "postal_code": "10115",
+            "city": "Berlin",
+            "country": "DE",
+            "email": "billing@example.test",
+            "phone": "+493012345",
+            "vat_id": "DE123456789",
+            "tax_number": "30/123/12345",
+            "iban": "DE89370400440532013000",
+            "bic": "COBADEFFXXX",
+            "small_business": False,
+            "invoice_prefix": "RE",
+            "payment_terms_days": 14,
+        }
+    )
+
+    p = _create_sample_pass(db, owner_user)
+    user, pw = _make_user(db, perms=("passes.use", "shop.read"))
+    u_cookies, u_csrf = _login(client, user.username, pw)
+
+    # Shop-Gutscheine anlegen: 1 gueltig (all, 20%), 1 nur fuer Server-Tarife (plans)
+    c_all = ShopCoupon(
+        code="PASS20",
+        name="Pass 20%",
+        discount_type="percent",
+        discount_value=20,
+        scope="all",
+        active=True,
+    )
+    c_plan = ShopCoupon(
+        code="ONLYPLAN",
+        name="Nur Server",
+        discount_type="percent",
+        discount_value=50,
+        scope="plans",
+        active=True,
+    )
+    db.add_all([c_all, c_plan])
+    db.commit()
+
+    # Negativtests: unvollstaendige Rechnungsadresse (422), falsches Land (422), Plan-Gutschein (422)
+    partial_res = client.post(
+        f"/api/passes/{p.id}/checkout",
+        cookies=u_cookies,
+        headers={"X-CSRF-Token": u_csrf},
+        json={"kind": "paid_pass", "use_demo": True, "buyer_name": "Max Mustermann"},
+    )
+    assert partial_res.status_code == 422
+
+    bad_country = client.post(
+        f"/api/passes/{p.id}/checkout",
+        cookies=u_cookies,
+        headers={"X-CSRF-Token": u_csrf},
+        json={
+            "kind": "paid_pass",
+            "use_demo": True,
+            "buyer_name": "Max Mustermann",
+            "buyer_street": "Musterstr. 5",
+            "buyer_postal_code": "10115",
+            "buyer_city": "Berlin",
+            "buyer_country": "DEU",
+            "buyer_email": "max@example.test",
+        },
+    )
+    assert bad_country.status_code == 422
+
+    wrong_scope = client.post(
+        f"/api/passes/{p.id}/checkout",
+        cookies=u_cookies,
+        headers={"X-CSRF-Token": u_csrf},
+        json={"kind": "paid_pass", "use_demo": True, "coupon_code": "ONLYPLAN"},
+    )
+    assert wrong_scope.status_code == 422
+
+    # Positivtest: Checkout mit PASS20 + vollstaendiger Rechnungsanschrift
+    ok_res = client.post(
+        f"/api/passes/{p.id}/checkout",
+        cookies=u_cookies,
+        headers={"X-CSRF-Token": u_csrf},
+        json={
+            "kind": "paid_pass",
+            "use_demo": True,
+            "coupon_code": "pass20",
+            "buyer_name": "Max Mustermann",
+            "buyer_street": "Musterstr. 5",
+            "buyer_postal_code": "10115",
+            "buyer_city": "Berlin",
+            "buyer_country": "de",
+            "buyer_email": "max@example.test",
+        },
+    )
+    assert ok_res.status_code == 200
+    body = ok_res.json()
+    assert body["gross_cents"] == 799  # 20% auf 999 Cent (round -> 200 Cent Rabatt)
+
+    order_id = body["order_id"]
+    item = db.query(ShopOrderItem).filter_by(order_id=order_id).one()
+    assert item.kind == "pass"
+    assert item.game_type == "paesse"
+    assert item.gross_cents == 799
+    # Pass-Bestellung darf niemals Server-Abos erzeugen
+    assert db.query(ShopSubscription).filter_by(order_id=order_id).count() == 0
+
+    # Rechnung wurde automatisch generiert & im Shop abrufbar
+    invoice = db.query(ShopInvoice).filter_by(order_id=order_id).one()
+    assert invoice.gross_cents == 799
+    assert invoice.buyer_country == "DE"
+    orders_res = client.get("/api/shop/orders", cookies=u_cookies)
+    assert orders_res.status_code == 200
+    shop_order = next(o for o in orders_res.json() if o["id"] == order_id)
+    assert len(shop_order["items"]) == 1
+    assert shop_order["items"][0]["kind"] == "pass"
+
+    # Gutschein wurde gezaehlt
+    db.refresh(c_all)
+    assert c_all.redemption_count == 1
+
+    # billing_defaults stehen ab sofort in GET /api/passes bereit
+    ov_res = client.get("/api/passes", cookies=u_cookies)
+    assert ov_res.status_code == 200
+    assert ov_res.json()["billing_defaults"]["buyer_name"] == "Max Mustermann"
+    assert ov_res.json()["billing_defaults"]["buyer_country"] == "DE"

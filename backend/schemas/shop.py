@@ -469,7 +469,7 @@ class ShopStatsResponse(BaseModel):
 
 class ShopOrderItemResponse(BaseModel):
     id: int
-    kind: Literal["plan", "addon"]
+    kind: Literal["plan", "addon", "pass"]
     plan_id: int | None = None
     addon_id: int | None = None
     game_type: str

@@ -6,7 +6,6 @@ from datetime import date, datetime, timedelta, timezone
 import json
 import logging
 import secrets
-from types import SimpleNamespace
 from typing import Any
 
 from sqlalchemy import func
@@ -23,6 +22,7 @@ from models import (
     PassUserProgress,
     ShopCoupon,
     ShopOrder,
+    ShopOrderItem,
     User,
     UserPassReward,
 )
@@ -529,6 +529,7 @@ def get_passes_overview(
     return {
         "default_pass_name": branding_service.get_default_pass_name(),
         "payment_mode": payment_mode,
+        "billing_defaults": _load_billing_defaults(db, user),
         "account_level": account_level,
         "active_modules": flags,
         "passes": [
@@ -1095,8 +1096,63 @@ def claim_all_tiers(db: Session, user: User, pass_id: int) -> dict[str, Any]:
     }
 
 
-def _next_order_number(db: Session, order: ShopOrder) -> str:
-    return f"MSM-{_now().year}-{order.id:06d}"
+def _load_billing_defaults(db: Session, user: User) -> dict[str, str | None] | None:
+    """Liest vorhandene Rechnungsdaten aus der letzten Bestellung oder der Konto-E-Mail."""
+    last_order = (
+        db.query(ShopOrder)
+        .filter(
+            ShopOrder.user_id == user.id,
+            ShopOrder.buyer_name.isnot(None),
+            ShopOrder.buyer_street.isnot(None),
+            ShopOrder.buyer_postal_code.isnot(None),
+            ShopOrder.buyer_city.isnot(None),
+            ShopOrder.buyer_country.isnot(None),
+            ShopOrder.buyer_email.isnot(None),
+        )
+        .order_by(ShopOrder.created_at.desc(), ShopOrder.id.desc())
+        .first()
+    )
+    if last_order is not None:
+        return {
+            "buyer_name": last_order.buyer_name,
+            "buyer_street": last_order.buyer_street,
+            "buyer_postal_code": last_order.buyer_postal_code,
+            "buyer_city": last_order.buyer_city,
+            "buyer_country": last_order.buyer_country,
+            "buyer_email": last_order.buyer_email,
+        }
+    user_email = getattr(user, "email", None)
+    if isinstance(user_email, str) and user_email.strip():
+        return {"buyer_email": user_email.strip()}
+    return None
+
+
+def _normalize_buyer_fields(
+    *,
+    buyer_name: str | None,
+    buyer_street: str | None,
+    buyer_postal_code: str | None,
+    buyer_city: str | None,
+    buyer_country: str | None,
+    buyer_email: str | None,
+) -> dict[str, str | None]:
+    vals = {
+        "buyer_name": (buyer_name or "").strip() or None,
+        "buyer_street": (buyer_street or "").strip() or None,
+        "buyer_postal_code": (buyer_postal_code or "").strip() or None,
+        "buyer_city": (buyer_city or "").strip() or None,
+        "buyer_country": ((buyer_country or "").strip().upper() or None),
+        "buyer_email": (buyer_email or "").strip() or None,
+    }
+    if any(vals.values()) and not all(vals.values()):
+        raise PassValidationError("Bitte alle Rechnungsfelder vollständig ausfüllen")
+    if vals["buyer_country"] and (
+        len(vals["buyer_country"]) != 2 or not vals["buyer_country"].isalpha()
+    ):
+        raise PassValidationError("Ländercode muss aus genau 2 Buchstaben bestehen (z. B. DE)")
+    if vals["buyer_email"] and "@" not in vals["buyer_email"]:
+        raise PassValidationError("Bitte eine gültige Rechnungs-E-Mail angeben")
+    return vals
 
 
 def create_pass_checkout(
@@ -1109,6 +1165,13 @@ def create_pass_checkout(
     target_user_id: int | None = None,
     target_username: str | None = None,
     use_demo: bool = False,
+    coupon_code: str | None = None,
+    buyer_name: str | None = None,
+    buyer_street: str | None = None,
+    buyer_postal_code: str | None = None,
+    buyer_city: str | None = None,
+    buyer_country: str | None = None,
+    buyer_email: str | None = None,
     return_url: str | None = None,
     cancel_url: str | None = None,
 ) -> dict[str, Any]:
@@ -1155,7 +1218,7 @@ def create_pass_checkout(
         if progress is not None and bool(progress.has_paid):
             raise PassConflictError("Der Paid-Pass ist für dieses Konto bereits freigeschaltet")
         effective_levels = 0
-        gross_cents = int(pass_row.paid_price_cents)
+        gross_before_coupon = int(pass_row.paid_price_cents)
         item_label = (
             f"{pass_row.title} (Geschenk für {target_user.username})"
             if kind == "gift_pass"
@@ -1168,10 +1231,43 @@ def create_pass_checkout(
         if current_level + levels_count > int(pass_row.max_level):
             raise PassValidationError("Stufenkauf überschreitet das maximale Pass-Level")
         effective_levels = int(levels_count)
-        gross_cents = int(pass_row.level_price_cents) * effective_levels
+        gross_before_coupon = int(pass_row.level_price_cents) * effective_levels
         item_label = f"{pass_row.title} (+{effective_levels} Stufen)"
 
-    from services import shop_order_service, shop_seller_settings_service, stripe_service, stripe_settings_service
+    from services import (
+        shop_order_service,
+        shop_seller_settings_service,
+        stripe_service,
+        stripe_settings_service,
+    )
+    from services.shop_catalog_service import ShopConfigurationError
+
+    buyer = _normalize_buyer_fields(
+        buyer_name=buyer_name,
+        buyer_street=buyer_street,
+        buyer_postal_code=buyer_postal_code,
+        buyer_city=buyer_city,
+        buyer_country=buyer_country,
+        buyer_email=buyer_email,
+    )
+
+    coupon: ShopCoupon | None = None
+    clean_coupon_code: str | None = None
+    coupon_discount_cents = 0
+    if coupon_code and coupon_code.strip():
+        try:
+            coupon, coupon_discount_cents = shop_coupon_service.validate_coupon_for_order(
+                db,
+                coupon_code,
+                kind="pass",
+                plan_id=None,
+                gross_before_coupon_cents=gross_before_coupon,
+            )
+            clean_coupon_code = coupon.code
+        except ShopConfigurationError as exc:
+            raise PassValidationError(str(exc)) from exc
+
+    gross_cents = max(0, gross_before_coupon - coupon_discount_cents)
 
     if use_demo:
         if not settings.debug:
@@ -1181,7 +1277,7 @@ def create_pass_checkout(
 
     resolved_return_url: str | None = None
     resolved_cancel_url: str | None = None
-    if not use_demo:
+    if not use_demo and gross_cents > 0:
         try:
             resolved_return_url = stripe_service.validate_redirect_url(return_url)
             resolved_cancel_url = stripe_service.validate_redirect_url(cancel_url)
@@ -1202,15 +1298,38 @@ def create_pass_checkout(
         billing_mode="prepaid",
         months=1,
         discount_percent=0,
-        coupon_discount_cents=0,
+        coupon_code=clean_coupon_code,
+        coupon_discount_cents=coupon_discount_cents,
+        buyer_name=buyer["buyer_name"],
+        buyer_street=buyer["buyer_street"],
+        buyer_postal_code=buyer["buyer_postal_code"],
+        buyer_city=buyer["buyer_city"],
+        buyer_country=buyer["buyer_country"],
+        buyer_email=buyer["buyer_email"],
         net_cents=net_cents,
         tax_cents=tax_cents,
         gross_cents=gross_cents,
-        payment_provider="demo" if use_demo else "stripe",
+        payment_provider="demo" if use_demo else ("coupon" if gross_cents == 0 else "stripe"),
     )
     db.add(order)
     db.flush()
-    order.number = _next_order_number(db, order)
+    order.number = shop_order_service.next_order_number(order)
+
+    order_item = ShopOrderItem(
+        order_id=order.id,
+        kind="pass",
+        plan_id=None,
+        addon_id=None,
+        game_type="paesse",
+        name=item_label[:255],
+        quantity=1,
+        unit_price_cents=gross_before_coupon,
+        tax_rate_percent=tax_rate,
+        net_cents=net_cents,
+        tax_cents=tax_cents,
+        gross_cents=gross_cents,
+    )
+    db.add(order_item)
 
     pass_order = PassOrder(
         order_id=order.id,
@@ -1237,13 +1356,46 @@ def create_pass_checkout(
             "checkout_url": None,
         }
 
+    if gross_cents == 0:
+        order = shop_order_service.apply_payment(
+            db, order, provider="coupon", reference=f"coupon-{order.number}"
+        )
+        db.commit()
+        db.refresh(pass_order)
+        return {
+            "order_id": order.id,
+            "order_number": order.number,
+            "status": order.status,
+            "pass_order_status": pass_order.status,
+            "gross_cents": order.gross_cents,
+            "currency": order.currency,
+            "checkout_url": None,
+        }
+
+    stripe_promo_id: str | None = None
+    if coupon is not None:
+        if (
+            coupon.max_redemptions is not None
+            and not coupon.stripe_promotion_code_id
+            and stripe_settings_service.resolve_secret_key()
+        ):
+            try:
+                coupon = shop_coupon_service.sync_coupon_to_stripe(
+                    db, coupon, actor_id=user.id, commit=False
+                )
+            except stripe_service.StripeError as exc:
+                db.rollback()
+                raise PassServiceError(str(exc)) from exc
+        if coupon.stripe_promotion_code_id:
+            stripe_promo_id = coupon.stripe_promotion_code_id
+
     try:
-        pseudo_item = SimpleNamespace(name=item_label[:255], game_type="paesse")
         session_id, url = stripe_service.create_checkout_session(
             order,
-            pseudo_item,  # type: ignore[arg-type]
+            order_item,
             success_url=resolved_return_url,
             cancel_url=resolved_cancel_url,
+            stripe_promotion_code_id=stripe_promo_id,
             idempotency_key=f"pass-checkout-{order.id}",
         )
     except stripe_service.StripeNotConfigured as exc:

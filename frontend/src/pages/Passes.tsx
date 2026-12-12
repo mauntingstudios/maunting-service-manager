@@ -304,6 +304,7 @@ export function Passes() {
                 pass={selectedPass}
                 kind={checkoutKind}
                 paymentMode={paymentMode}
+                billingDefaults={overview?.billing_defaults}
                 currentUsername={user?.username}
                 onCompleted={() => void loadPasses()}
               />
