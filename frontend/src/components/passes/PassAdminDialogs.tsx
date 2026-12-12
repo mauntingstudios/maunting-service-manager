@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { X } from 'lucide-react'
 import {
   Button,
+  DateTimePicker,
   Dialog,
   DialogContent,
   DialogFooter,
@@ -10,6 +12,7 @@ import {
   Dropdown,
   IconPicker,
   Input,
+  NumberStepper,
   Switch,
   Textarea,
 } from '@maunting/ui'
@@ -32,6 +35,21 @@ import {
 } from '@/api/passes'
 import { SanitizedApiError } from '@/api/client'
 import { toast } from '@/stores/toastStore'
+
+function toSlug(raw: string): string {
+  const ascii = raw
+    .trim()
+    .toLowerCase()
+    .replace(/ä/g, 'ae')
+    .replace(/ö/g, 'oe')
+    .replace(/ü/g, 'ue')
+    .replace(/ß/g, 'ss')
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+  return ascii.slice(0, 80)
+}
 
 function toLocalInput(iso?: string | null): string {
   if (!iso) return ''
@@ -56,14 +74,17 @@ export interface PassFormDialogProps {
 }
 
 export function PassFormDialog({ open, onOpenChange, passToEdit, onSaved }: PassFormDialogProps) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const pickerLocale = i18n.language?.startsWith('en') ? 'en' : 'de'
+
   const [slug, setSlug] = useState('')
+  const [slugEdited, setSlugEdited] = useState(false)
   const [title, setTitle] = useState('')
   const [seasonName, setSeasonName] = useState('')
   const [chapterName, setChapterName] = useState('')
   const [tokenName, setTokenName] = useState('Pass-Token')
   const [description, setDescription] = useState('')
-  const [status, setStatus] = useState<PassStatus>('draft')
+  const [status, setStatus] = useState<PassStatus>('active')
   const [startsAt, setStartsAt] = useState('')
   const [endsAt, setEndsAt] = useState('')
   const [paidPriceEuro, setPaidPriceEuro] = useState('9.99')
@@ -74,12 +95,15 @@ export function PassFormDialog({ open, onOpenChange, passToEdit, onSaved }: Pass
   const [streakBonusXp, setStreakBonusXp] = useState('50')
   const [isFeatured, setIsFeatured] = useState(false)
   const [notifyUsers, setNotifyUsers] = useState(true)
+  const [formError, setFormError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
 
   useEffect(() => {
     if (!open) return
+    setFormError(null)
     if (passToEdit) {
       setSlug(passToEdit.slug)
+      setSlugEdited(true)
       setTitle(passToEdit.title)
       setSeasonName(passToEdit.season_name)
       setChapterName(passToEdit.chapter_name ?? '')
@@ -98,12 +122,13 @@ export function PassFormDialog({ open, onOpenChange, passToEdit, onSaved }: Pass
       setNotifyUsers(true)
     } else {
       setSlug('')
+      setSlugEdited(false)
       setTitle('')
       setSeasonName('')
       setChapterName('')
       setTokenName('Pass-Token')
       setDescription('')
-      setStatus('draft')
+      setStatus('active')
       setStartsAt('')
       setEndsAt('')
       setPaidPriceEuro('9.99')
@@ -117,9 +142,33 @@ export function PassFormDialog({ open, onOpenChange, passToEdit, onSaved }: Pass
     }
   }, [open, passToEdit])
 
+  const handleTitleChange = (nextTitle: string) => {
+    setTitle(nextTitle)
+    setFormError(null)
+    if (!passToEdit && !slugEdited) {
+      setSlug(toSlug(nextTitle))
+    }
+  }
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!title.trim() || !seasonName.trim() || (!passToEdit && !slug.trim())) return
+    setFormError(null)
+    const effectiveSlug = toSlug(slug || title)
+    if (!title.trim() || !seasonName.trim()) {
+      setFormError(t('passes.admin.errors.titleAndSeasonRequired'))
+      return
+    }
+    if (!passToEdit && effectiveSlug.length < 2) {
+      setFormError(t('passes.admin.errors.slugInvalid'))
+      return
+    }
+    const startIso = toIsoOrNull(startsAt)
+    const endIso = toIsoOrNull(endsAt)
+    if (startIso && endIso && new Date(endIso).getTime() <= new Date(startIso).getTime()) {
+      setFormError(t('passes.admin.errors.endBeforeStart'))
+      return
+    }
+
     setSaving(true)
     try {
       const paidCents = Math.max(0, Math.round(Number(paidPriceEuro.replace(',', '.')) * 100) || 0)
@@ -131,8 +180,8 @@ export function PassFormDialog({ open, onOpenChange, passToEdit, onSaved }: Pass
         token_name: tokenName.trim() || 'Pass-Token',
         description: description.trim() || null,
         status,
-        starts_at: toIsoOrNull(startsAt),
-        ends_at: toIsoOrNull(endsAt),
+        starts_at: startIso,
+        ends_at: endIso,
         paid_price_cents: paidCents,
         level_price_cents: levelCents,
         max_level: Math.max(1, Number(maxLevel) || 50),
@@ -143,12 +192,14 @@ export function PassFormDialog({ open, onOpenChange, passToEdit, onSaved }: Pass
       }
       const saved = passToEdit
         ? await updatePassAdmin(passToEdit.id, { ...shared, notify_users: notifyUsers })
-        : await createPassAdmin({ ...shared, slug: slug.trim().toLowerCase() })
+        : await createPassAdmin({ ...shared, slug: effectiveSlug })
       toast.success(t('passes.admin.passSaved'))
       onSaved(saved)
       onOpenChange(false)
     } catch (err: unknown) {
-      toast.error(err instanceof SanitizedApiError ? err.message : t('passes.loadFailed'))
+      const message = err instanceof SanitizedApiError ? err.message : t('passes.loadFailed')
+      setFormError(message)
+      toast.error(message)
     } finally {
       setSaving(false)
     }
@@ -162,152 +213,265 @@ export function PassFormDialog({ open, onOpenChange, passToEdit, onSaved }: Pass
             {passToEdit ? t('passes.admin.editPass') : t('passes.admin.createPass')}
           </DialogTitle>
         </DialogHeader>
-        <form onSubmit={(e) => void handleSubmit(e)} className="flex min-h-0 flex-1 flex-col">
-          <div className="flex-1 space-y-4 overflow-y-auto p-6">
-            <div className="grid gap-3 sm:grid-cols-2">
-              {!passToEdit && (
+        <form onSubmit={(e) => void handleSubmit(e)} className="flex min-h-0 flex-1 flex-col" noValidate>
+          <div className="flex-1 space-y-6 overflow-y-auto p-6">
+            {formError && (
+              <div
+                role="alert"
+                className="rounded-xl border border-status-destructive/40 bg-status-destructive/10 px-3.5 py-2.5 text-sm text-status-destructive"
+              >
+                {formError}
+              </div>
+            )}
+
+            <fieldset className="space-y-4">
+              <legend className="font-headline text-xs font-semibold uppercase tracking-wider text-primary">
+                {t('passes.admin.fieldsetBasis')}
+              </legend>
+
+              <div className="grid gap-3 sm:grid-cols-2">
                 <Input
-                  label={t('passes.admin.fields.slug')}
-                  value={slug}
-                  onChange={(e) => setSlug(e.target.value.toLowerCase())}
+                  label={t('passes.admin.fields.title')}
+                  value={title}
+                  onChange={(e) => handleTitleChange(e.target.value)}
+                  maxLength={160}
+                  required
+                />
+                <Input
+                  label={t('passes.admin.fields.seasonName')}
+                  value={seasonName}
+                  onChange={(e) => {
+                    setSeasonName(e.target.value)
+                    setFormError(null)
+                  }}
                   maxLength={80}
                   required
                 />
-              )}
-              <Input
-                label={t('passes.admin.fields.title')}
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-                maxLength={160}
-                required
+                {!passToEdit && (
+                  <div className="space-y-1">
+                    <Input
+                      label={t('passes.admin.fields.slug')}
+                      value={slug}
+                      onChange={(e) => {
+                        setSlugEdited(true)
+                        setSlug(e.target.value.toLowerCase().replace(/[^a-z0-9_-]/g, ''))
+                        setFormError(null)
+                      }}
+                      maxLength={80}
+                    />
+                    <p className="text-xs text-on-surface-variant">
+                      {t('passes.admin.fields.slugHint')}
+                    </p>
+                  </div>
+                )}
+                <div className="space-y-1.5">
+                  <span className="block text-sm font-medium text-on-surface">
+                    {t('passes.admin.fields.status')}
+                  </span>
+                  <Dropdown
+                    value={status}
+                    onChange={(v) => setStatus(v as PassStatus)}
+                    options={(['active', 'draft', 'ended', 'archived'] as const).map((s) => ({
+                      value: s,
+                      label: t(`passes.status.${s}`),
+                    }))}
+                    aria-label={t('passes.admin.fields.status')}
+                  />
+                </div>
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="block text-sm font-medium text-on-surface">
+                      {t('passes.admin.fields.startsAt')}
+                    </span>
+                    {startsAt && (
+                      <button
+                        type="button"
+                        onClick={() => setStartsAt('')}
+                        className="inline-flex items-center gap-1 text-xs text-on-surface-variant hover:text-on-surface"
+                        aria-label={t('passes.admin.fields.clearDate')}
+                      >
+                        <X className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>{t('passes.admin.fields.clearDate')}</span>
+                      </button>
+                    )}
+                  </div>
+                  <DateTimePicker
+                    value={startsAt}
+                    onChange={(val) => {
+                      setStartsAt(val)
+                      setFormError(null)
+                    }}
+                    locale={pickerLocale}
+                    aria-label={t('passes.admin.fields.startsAt')}
+                    data-testid="pass-starts-at-picker"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="block text-sm font-medium text-on-surface">
+                      {t('passes.admin.fields.endsAt')}
+                    </span>
+                    {endsAt && (
+                      <button
+                        type="button"
+                        onClick={() => setEndsAt('')}
+                        className="inline-flex items-center gap-1 text-xs text-on-surface-variant hover:text-on-surface"
+                        aria-label={t('passes.admin.fields.clearDate')}
+                      >
+                        <X className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>{t('passes.admin.fields.clearDate')}</span>
+                      </button>
+                    )}
+                  </div>
+                  <DateTimePicker
+                    value={endsAt}
+                    onChange={(val) => {
+                      setEndsAt(val)
+                      setFormError(null)
+                    }}
+                    locale={pickerLocale}
+                    aria-label={t('passes.admin.fields.endsAt')}
+                    data-testid="pass-ends-at-picker"
+                  />
+                </div>
+              </div>
+
+              <Textarea
+                id="pass-form-description"
+                label={t('passes.admin.fields.description')}
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+                rows={2}
               />
-              <Input
-                label={t('passes.admin.fields.seasonName')}
-                value={seasonName}
-                onChange={(e) => setSeasonName(e.target.value)}
-                maxLength={80}
-                required
-              />
-              <Input
-                label={t('passes.admin.fields.chapterName')}
-                value={chapterName}
-                onChange={(e) => setChapterName(e.target.value)}
-                maxLength={80}
-              />
-              <Input
-                label={t('passes.admin.fields.tokenName')}
-                value={tokenName}
-                onChange={(e) => setTokenName(e.target.value)}
-                maxLength={64}
-              />
-              <label className="space-y-1.5">
-                <span className="block text-sm font-medium text-on-surface">
-                  {t('passes.admin.fields.status')}
-                </span>
-                <Dropdown
-                  value={status}
-                  onChange={(v) => setStatus(v as PassStatus)}
-                  options={(['draft', 'active', 'ended', 'archived'] as const).map((s) => ({
-                    value: s,
-                    label: t(`passes.status.${s}`),
-                  }))}
-                  aria-label={t('passes.admin.fields.status')}
+            </fieldset>
+
+            <fieldset className="space-y-4 border-t border-outline-variant/25 pt-5">
+              <legend className="font-headline text-xs font-semibold uppercase tracking-wider text-primary">
+                {t('passes.admin.fieldsetPricing')}
+              </legend>
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <Input
+                  label={t('passes.admin.fields.paidPriceEuro')}
+                  type="text"
+                  inputMode="decimal"
+                  value={paidPriceEuro}
+                  onChange={(e) => setPaidPriceEuro(e.target.value)}
                 />
-              </label>
-            </div>
-
-            <Textarea
-              id="pass-form-description"
-              label={t('passes.admin.fields.description')}
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-              rows={2}
-            />
-
-            <div className="grid gap-3 sm:grid-cols-2">
-              <Input
-                label={t('passes.admin.fields.startsAt')}
-                type="datetime-local"
-                value={startsAt}
-                onChange={(e) => setStartsAt(e.target.value)}
-              />
-              <Input
-                label={t('passes.admin.fields.endsAt')}
-                type="datetime-local"
-                value={endsAt}
-                onChange={(e) => setEndsAt(e.target.value)}
-              />
-              <Input
-                label={t('passes.admin.fields.paidPriceEuro')}
-                type="number"
-                min="0"
-                step="0.01"
-                value={paidPriceEuro}
-                onChange={(e) => setPaidPriceEuro(e.target.value)}
-              />
-              <Input
-                label={t('passes.admin.fields.levelPriceEuro')}
-                type="number"
-                min="0"
-                step="0.01"
-                value={levelPriceEuro}
-                onChange={(e) => setLevelPriceEuro(e.target.value)}
-              />
-              <Input
-                label={t('passes.admin.fields.maxLevel')}
-                type="number"
-                min="1"
-                max="500"
-                value={maxLevel}
-                onChange={(e) => setMaxLevel(e.target.value)}
-              />
-              <Input
-                label={t('passes.admin.fields.xpPerLevel')}
-                type="number"
-                min="1"
-                value={xpPerLevel}
-                onChange={(e) => setXpPerLevel(e.target.value)}
-              />
-              <Input
-                label={t('passes.admin.fields.dailyCheckinXp')}
-                type="number"
-                min="0"
-                value={dailyCheckinXp}
-                onChange={(e) => setDailyCheckinXp(e.target.value)}
-              />
-              <Input
-                label={t('passes.admin.fields.streakBonusXp')}
-                type="number"
-                min="0"
-                value={streakBonusXp}
-                onChange={(e) => setStreakBonusXp(e.target.value)}
-              />
-            </div>
-
-            <div className="grid gap-3 sm:grid-cols-2">
-              <label className="flex items-center justify-between gap-3 rounded-xl border border-outline-variant/30 bg-surface-container p-3">
-                <span className="text-sm font-medium text-on-surface">
-                  {t('passes.admin.fields.isFeatured')}
-                </span>
-                <Switch
-                  checked={isFeatured}
-                  onCheckedChange={setIsFeatured}
-                  aria-label={t('passes.admin.fields.isFeatured')}
+                <Input
+                  label={t('passes.admin.fields.levelPriceEuro')}
+                  type="text"
+                  inputMode="decimal"
+                  value={levelPriceEuro}
+                  onChange={(e) => setLevelPriceEuro(e.target.value)}
                 />
-              </label>
-              {passToEdit && (
+
+                <div className="space-y-1.5">
+                  <span className="block text-sm font-medium text-on-surface">
+                    {t('passes.admin.fields.maxLevel')}
+                  </span>
+                  <NumberStepper
+                    value={maxLevel}
+                    onValueChange={setMaxLevel}
+                    min={1}
+                    max={500}
+                    aria-label={t('passes.admin.fields.maxLevel')}
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <span className="block text-sm font-medium text-on-surface">
+                    {t('passes.admin.fields.xpPerLevel')}
+                  </span>
+                  <NumberStepper
+                    value={xpPerLevel}
+                    onValueChange={setXpPerLevel}
+                    min={1}
+                    max={100000}
+                    step={25}
+                    aria-label={t('passes.admin.fields.xpPerLevel')}
+                  />
+                </div>
+              </div>
+            </fieldset>
+
+            <fieldset className="space-y-4 border-t border-outline-variant/25 pt-5">
+              <legend className="font-headline text-xs font-semibold uppercase tracking-wider text-primary">
+                {t('passes.admin.fieldsetCheckin')}
+              </legend>
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div className="space-y-1.5">
+                  <span className="block text-sm font-medium text-on-surface">
+                    {t('passes.admin.fields.dailyCheckinXp')}
+                  </span>
+                  <NumberStepper
+                    value={dailyCheckinXp}
+                    onValueChange={setDailyCheckinXp}
+                    min={0}
+                    max={10000}
+                    step={5}
+                    aria-label={t('passes.admin.fields.dailyCheckinXp')}
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <span className="block text-sm font-medium text-on-surface">
+                    {t('passes.admin.fields.streakBonusXp')}
+                  </span>
+                  <NumberStepper
+                    value={streakBonusXp}
+                    onValueChange={setStreakBonusXp}
+                    min={0}
+                    max={10000}
+                    step={5}
+                    aria-label={t('passes.admin.fields.streakBonusXp')}
+                  />
+                </div>
+
+                <Input
+                  label={t('passes.admin.fields.tokenName')}
+                  value={tokenName}
+                  onChange={(e) => setTokenName(e.target.value)}
+                  maxLength={64}
+                />
+                <Input
+                  label={t('passes.admin.fields.chapterName')}
+                  value={chapterName}
+                  onChange={(e) => setChapterName(e.target.value)}
+                  maxLength={80}
+                />
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-2">
                 <label className="flex items-center justify-between gap-3 rounded-xl border border-outline-variant/30 bg-surface-container p-3">
                   <span className="text-sm font-medium text-on-surface">
-                    {t('passes.admin.fields.notifyUsers')}
+                    {t('passes.admin.fields.isFeatured')}
                   </span>
                   <Switch
-                    checked={notifyUsers}
-                    onCheckedChange={setNotifyUsers}
-                    aria-label={t('passes.admin.fields.notifyUsers')}
+                    checked={isFeatured}
+                    onCheckedChange={setIsFeatured}
+                    aria-label={t('passes.admin.fields.isFeatured')}
                   />
                 </label>
-              )}
-            </div>
+                {passToEdit && (
+                  <label className="flex items-center justify-between gap-3 rounded-xl border border-outline-variant/30 bg-surface-container p-3">
+                    <span className="text-sm font-medium text-on-surface">
+                      {t('passes.admin.fields.notifyUsers')}
+                    </span>
+                    <Switch
+                      checked={notifyUsers}
+                      onCheckedChange={setNotifyUsers}
+                      aria-label={t('passes.admin.fields.notifyUsers')}
+                    />
+                  </label>
+                )}
+              </div>
+            </fieldset>
           </div>
 
           <DialogFooter>
@@ -408,16 +572,20 @@ export function TierFormDialog({
         <form onSubmit={(e) => void handleSubmit(e)} className="flex min-h-0 flex-1 flex-col">
           <div className="flex-1 space-y-4 overflow-y-auto p-6">
             <div className="grid gap-3 sm:grid-cols-2">
-              <Input
-                label={t('passes.admin.tierFields.level')}
-                type="number"
-                min="1"
-                max={maxLevel}
-                value={level}
-                onChange={(e) => setLevel(e.target.value)}
-                required
-              />
-              <label className="space-y-1.5">
+              <div className="space-y-1.5">
+                <span className="block text-sm font-medium text-on-surface">
+                  {t('passes.admin.tierFields.level')}
+                </span>
+                <NumberStepper
+                  value={level}
+                  onValueChange={setLevel}
+                  min={1}
+                  max={maxLevel}
+                  aria-label={t('passes.admin.tierFields.level')}
+                />
+              </div>
+
+              <div className="space-y-1.5">
                 <span className="block text-sm font-medium text-on-surface">
                   {t('passes.admin.tierFields.track')}
                 </span>
@@ -430,10 +598,10 @@ export function TierFormDialog({
                   ]}
                   aria-label={t('passes.admin.tierFields.track')}
                 />
-              </label>
+              </div>
             </div>
 
-            <label className="block space-y-1.5">
+            <div className="space-y-1.5">
               <span className="block text-sm font-medium text-on-surface">
                 {t('passes.admin.tierFields.rewardType')}
               </span>
@@ -448,7 +616,7 @@ export function TierFormDialog({
                 }))}
                 aria-label={t('passes.admin.tierFields.rewardType')}
               />
-            </label>
+            </div>
 
             <Input
               label={t('passes.admin.tierFields.rewardLabel')}
@@ -579,7 +747,7 @@ export function QuestFormDialog({
             />
 
             <div className="grid gap-3 sm:grid-cols-2">
-              <label className="space-y-1.5">
+              <div className="space-y-1.5">
                 <span className="block text-sm font-medium text-on-surface">
                   {t('passes.admin.questFields.questType')}
                 </span>
@@ -602,9 +770,9 @@ export function QuestFormDialog({
                   }))}
                   aria-label={t('passes.admin.questFields.questType')}
                 />
-              </label>
+              </div>
 
-              <label className="space-y-1.5">
+              <div className="space-y-1.5">
                 <span className="block text-sm font-medium text-on-surface">
                   {t('passes.admin.questFields.requiredModule')}
                 </span>
@@ -619,26 +787,37 @@ export function QuestFormDialog({
                   )}
                   aria-label={t('passes.admin.questFields.requiredModule')}
                 />
-              </label>
+              </div>
 
-              <Input
-                label={t('passes.admin.questFields.xpReward')}
-                type="number"
-                min="1"
-                value={xpReward}
-                onChange={(e) => setXpReward(e.target.value)}
-              />
-              <Input
-                label={t('passes.admin.questFields.maxCompletions')}
-                type="number"
-                min="1"
-                max="100"
-                value={maxCompletions}
-                onChange={(e) => setMaxCompletions(e.target.value)}
-              />
+              <div className="space-y-1.5">
+                <span className="block text-sm font-medium text-on-surface">
+                  {t('passes.admin.questFields.xpReward')}
+                </span>
+                <NumberStepper
+                  value={xpReward}
+                  onValueChange={setXpReward}
+                  min={1}
+                  max={100000}
+                  step={10}
+                  aria-label={t('passes.admin.questFields.xpReward')}
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <span className="block text-sm font-medium text-on-surface">
+                  {t('passes.admin.questFields.maxCompletions')}
+                </span>
+                <NumberStepper
+                  value={maxCompletions}
+                  onValueChange={setMaxCompletions}
+                  min={1}
+                  max={100}
+                  aria-label={t('passes.admin.questFields.maxCompletions')}
+                />
+              </div>
             </div>
 
-            <label className="block space-y-1.5">
+            <div className="space-y-1.5">
               <span className="block text-sm font-medium text-on-surface">
                 {t('passes.admin.questFields.period')}
               </span>
@@ -651,7 +830,7 @@ export function QuestFormDialog({
                 }))}
                 aria-label={t('passes.admin.questFields.period')}
               />
-            </label>
+            </div>
 
             <label className="flex items-center justify-between gap-3 rounded-xl border border-outline-variant/30 bg-surface-container p-3">
               <span className="text-sm font-medium text-on-surface">

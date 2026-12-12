@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useNavigate } from 'react-router-dom'
+import { CreditCard, Info } from 'lucide-react'
 import {
   Button,
   Dialog,
@@ -8,10 +10,16 @@ import {
   DialogHeader,
   DialogTitle,
   Input,
-  Switch,
+  NumberStepper,
 } from '@maunting/ui'
-import { checkoutPass, type PassDetailResponse, type PassOrderKind } from '@/api/passes'
+import {
+  checkoutPass,
+  type PassDetailResponse,
+  type PassOrderKind,
+  type PassPaymentMode,
+} from '@/api/passes'
 import { SanitizedApiError } from '@/api/client'
+import { useHasPermission } from '@/hooks/useHasPermission'
 import { toast } from '@/stores/toastStore'
 import {
   formatPassCurrency,
@@ -25,6 +33,7 @@ export interface PassCheckoutDialogProps {
   onOpenChange: (open: boolean) => void
   pass: PassDetailResponse
   kind: PassOrderKind
+  paymentMode: PassPaymentMode
   currentUsername?: string | null
   onCompleted: () => void
 }
@@ -34,21 +43,22 @@ export function PassCheckoutDialog({
   onOpenChange,
   pass,
   kind,
+  paymentMode,
   currentUsername,
   onCompleted,
 }: PassCheckoutDialogProps) {
   const { t, i18n } = useTranslation()
+  const navigate = useNavigate()
+  const canOpenShopSettings = useHasPermission('panel.settings.write')
   const locale = i18n.language || 'de-DE'
   const [levelsInput, setLevelsInput] = useState('1')
   const [recipientUsername, setRecipientUsername] = useState('')
-  const [useDemo, setUseDemo] = useState(false)
   const [submitting, setSubmitting] = useState(false)
 
   useEffect(() => {
     if (open) {
       setLevelsInput('1')
       setRecipientUsername('')
-      setUseDemo(false)
       setSubmitting(false)
     }
   }, [open, kind, pass.id])
@@ -56,6 +66,7 @@ export function PassCheckoutDialog({
   const levelValidation = validateLevelPurchaseCount(levelsInput, pass.progress.level, pass.max_level)
   const selfGift = kind === 'gift_pass' && isSelfGiftTarget(recipientUsername, currentUsername)
   const recipientMissing = kind === 'gift_pass' && !recipientUsername.trim()
+  const paymentBlocked = paymentMode === 'unconfigured'
 
   const grossCents =
     kind === 'levels'
@@ -64,6 +75,7 @@ export function PassCheckoutDialog({
 
   const canSubmit =
     !submitting &&
+    !paymentBlocked &&
     (kind === 'paid_pass' ||
       (kind === 'levels' && levelValidation.valid) ||
       (kind === 'gift_pass' && !recipientMissing && !selfGift))
@@ -84,7 +96,7 @@ export function PassCheckoutDialog({
         kind,
         levels_count: kind === 'levels' ? levelValidation.count : 1,
         target_username: kind === 'gift_pass' ? recipientUsername.trim() : undefined,
-        use_demo: useDemo,
+        use_demo: paymentMode === 'demo',
         return_url: '/passes?checkout=success',
         cancel_url: '/passes?checkout=cancel',
       })
@@ -122,23 +134,25 @@ export function PassCheckoutDialog({
 
             {kind === 'levels' && (
               <div className="space-y-1.5">
-                <Input
-                  label={t('passes.checkout.levelsCountLabel')}
-                  type="number"
-                  min={1}
-                  max={Math.max(1, levelValidation.remaining)}
-                  step={1}
-                  inputMode="numeric"
-                  value={levelsInput}
-                  onChange={(e) => setLevelsInput(e.target.value)}
-                  error={
-                    levelValidation.remaining === 0
+                <div className="space-y-1.5">
+                  <span className="block text-sm font-medium text-on-surface">
+                    {t('passes.checkout.levelsCountLabel')}
+                  </span>
+                  <NumberStepper
+                    value={levelsInput}
+                    onValueChange={setLevelsInput}
+                    min={1}
+                    max={Math.max(1, levelValidation.remaining)}
+                    aria-label={t('passes.checkout.levelsCountLabel')}
+                  />
+                </div>
+                {(levelValidation.remaining === 0 || !levelValidation.valid) && (
+                  <p className="text-xs font-medium text-status-destructive" role="alert">
+                    {levelValidation.remaining === 0
                       ? t('passes.checkout.noLevelsRemaining')
-                      : !levelValidation.valid
-                        ? t('passes.checkout.levelsInvalid', { remaining: levelValidation.remaining })
-                        : undefined
-                  }
-                />
+                      : t('passes.checkout.levelsInvalid', { remaining: levelValidation.remaining })}
+                  </p>
+                )}
                 <p className="text-xs text-on-surface-variant">
                   {t('passes.checkout.levelsHint', {
                     current: pass.progress.level,
@@ -156,22 +170,48 @@ export function PassCheckoutDialog({
                   placeholder={t('passes.checkout.recipientPlaceholder')}
                   value={recipientUsername}
                   maxLength={64}
+                  autoComplete="off"
+                  autoCorrect="off"
+                  autoCapitalize="none"
+                  spellCheck={false}
                   onChange={(e) => setRecipientUsername(e.target.value)}
                   error={selfGift ? t('passes.checkout.selfGiftBlocked') : undefined}
                 />
               </div>
             )}
 
-            <label className="flex items-center justify-between gap-3 rounded-xl border border-outline-variant/30 bg-surface-container/60 p-3">
-              <span className="text-xs font-medium text-on-surface">
-                {t('passes.checkout.demoPayment')}
-              </span>
-              <Switch
-                checked={useDemo}
-                onCheckedChange={setUseDemo}
-                aria-label={t('passes.checkout.demoPayment')}
-              />
-            </label>
+            {paymentMode === 'stripe' && (
+              <div className="flex items-start gap-2.5 rounded-xl border border-outline-variant/30 bg-surface-container/60 p-3 text-xs text-on-surface-variant">
+                <CreditCard className="mt-0.5 h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
+                <span>{t('passes.checkout.stripeHint')}</span>
+              </div>
+            )}
+
+            {paymentMode === 'demo' && (
+              <div className="flex items-start gap-2.5 rounded-xl border border-primary/30 bg-primary/10 p-3 text-xs text-on-surface">
+                <Info className="mt-0.5 h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
+                <span>{t('passes.checkout.devAutoModeHint')}</span>
+              </div>
+            )}
+
+            {paymentMode === 'unconfigured' && (
+              <div className="space-y-2 rounded-xl border border-status-warning/40 bg-status-warning/10 p-3 text-xs text-on-surface">
+                <p>{t('passes.checkout.stripeMissingHint')}</p>
+                {canOpenShopSettings && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => {
+                      onOpenChange(false)
+                      navigate('/settings?tab=shop')
+                    }}
+                  >
+                    {t('passes.admin.openShopPaymentSettings')}
+                  </Button>
+                )}
+              </div>
+            )}
           </div>
 
           <DialogFooter>

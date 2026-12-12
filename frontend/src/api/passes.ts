@@ -24,6 +24,7 @@ export type PassQuestType =
 export type PassQuestModule = 'vault' | 'docs' | 'ai' | 'shop' | 'social' | 'server'
 export type PassQuestPeriod = 'daily' | 'weekly' | 'season'
 export type PassOrderKind = 'paid_pass' | 'levels' | 'gift_pass'
+export type PassPaymentMode = 'stripe' | 'demo' | 'unconfigured'
 
 export interface AccountLevelResponse {
   account_level: number
@@ -199,9 +200,16 @@ export interface PassDetailResponse {
 
 export interface PassesOverviewResponse {
   default_pass_name: string
+  payment_mode?: PassPaymentMode
   account_level: AccountLevelResponse
   active_modules: Record<string, boolean>
   passes: PassDetailResponse[]
+}
+
+export interface PassAdminUserOption {
+  id: number
+  username: string
+  display_name?: string | null
 }
 
 export interface PassCheckinResponse {
@@ -302,6 +310,15 @@ export async function listPassesAdmin(): Promise<PassDetailResponse[]> {
   return api<PassDetailResponse[]>('/passes/admin/passes')
 }
 
+export async function searchPassUsersAdmin(query = ''): Promise<PassAdminUserOption[]> {
+  const qs = query.trim() ? `?q=${encodeURIComponent(query.trim())}` : ''
+  return api<PassAdminUserOption[]>(`/passes/admin/users${qs}`)
+}
+
+export async function listUserRewardsAdmin(userId: number): Promise<UserPassRewardResponse[]> {
+  return api<UserPassRewardResponse[]>(`/passes/admin/users/${userId}/rewards`)
+}
+
 export async function createPassAdmin(payload: PassCreateRequest): Promise<PassDetailResponse> {
   return api<PassDetailResponse>('/passes/admin/passes', {
     method: 'POST',
@@ -373,11 +390,15 @@ export async function deleteQuestAdmin(questId: number): Promise<void> {
 
 export async function grantPaidPassAdmin(
   passId: number,
-  userId: number,
+  userIdOrUsername: number | string,
 ): Promise<PassProgressResponse> {
+  const body =
+    typeof userIdOrUsername === 'number'
+      ? { user_id: userIdOrUsername }
+      : { target_username: userIdOrUsername.trim() }
   return api<PassProgressResponse>(`/passes/admin/passes/${passId}/grant`, {
     method: 'POST',
-    body: JSON.stringify({ user_id: userId }),
+    body: JSON.stringify(body),
   })
 }
 

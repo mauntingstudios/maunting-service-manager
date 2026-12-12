@@ -38,6 +38,7 @@ describe('Settings', () => {
       'oauth',
       'gameIntegrations',
       'shopAndHoster',
+      'passes',
       'communication',
       'aiAndSearch',
       'storage',

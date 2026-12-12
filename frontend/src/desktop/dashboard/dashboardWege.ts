@@ -1,5 +1,6 @@
 import type { LucideIcon } from 'lucide-react'
 import {
+  Award,
   Bot,
   FileText,
   Gamepad2,
@@ -61,6 +62,7 @@ export type SettingsSectionId =
   | 'oauth'
   | 'gameIntegrations'
   | 'shop'
+  | 'passes'
   | 'communication'
   | 'ai'
   | 'storage'
@@ -102,6 +104,7 @@ export const SETTINGS_SEKTIONEN: readonly SettingsBereichDef[] = [
     icon: ShoppingBag,
     groupKey: 'settings.groups.verbindungen',
   },
+  { id: 'passes', to: '/settings?tab=passes', labelKey: 'settings.tabs.passes', icon: Award, groupKey: 'settings.groups.verbindungen' },
   { id: 'communication', to: '/settings?tab=communication', labelKey: 'settings.tabs.communication', icon: Mail, groupKey: 'settings.groups.verbindungen' },
   { id: 'ai', to: '/settings?tab=ai', labelKey: 'settings.tabs.aiAndSearch', icon: Bot, groupKey: 'settings.groups.verbindungen' },
   { id: 'storage', to: '/settings?tab=storage', labelKey: 'settings.tabs.storage', icon: HardDrive, groupKey: 'settings.groups.daten' },
@@ -153,6 +156,8 @@ export function resolveSettingsTarget(rawTab: string | null): ResolvedSettingsTa
       return { section: 'gameIntegrations', gameIntegrations: 'modrinth' }
     case 'shop':
       return { section: 'shop', shop: 'overview' }
+    case 'passes':
+      return { section: 'passes' }
     case 'hoster':
       return { section: 'shop', shop: 'hoster' }
     case 'communication':

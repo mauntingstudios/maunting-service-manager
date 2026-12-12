@@ -1,11 +1,12 @@
 import { lazy, Suspense } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useSearchParams } from 'react-router-dom'
-import { User, Users, Shield, Link2, AlertTriangle, Bot, Mail, Volume2, Clock, Smartphone } from 'lucide-react'
+import { User, Users, Shield, Link2, AlertTriangle, Bot, Mail, Volume2, Clock, Smartphone, Layers } from 'lucide-react'
 import { SettingsLayout, type SettingsSectionEintrag } from '@maunting/ui'
 import { ProfilTab } from './profile/ProfilTab'
 import { KontoTab } from './profile/KontoTab'
 import { AktivitaetTab } from './profile/AktivitaetTab'
+import { SammlungTab } from './profile/SammlungTab'
 import { SocialTab } from './profile/SocialTab'
 import { AudioTab } from './profile/AudioTab'
 import { PasswordTab } from './profile/PasswordTab'
@@ -28,7 +29,7 @@ const TresorSicherheitTab =
       )
 import { usePublicSettingsStore } from '@/stores/publicSettingsStore'
 
-type TabId = 'profile' | 'account' | 'activity' | 'security' | 'devices' | 'social' | 'connections' | 'audio' | 'ai' | 'danger'
+type TabId = 'profile' | 'account' | 'activity' | 'collection' | 'security' | 'devices' | 'social' | 'connections' | 'audio' | 'ai' | 'danger'
 
 const FRUEHERE_REITER: Record<string, TabId> = {
   password: 'security',
@@ -39,6 +40,7 @@ const FRUEHERE_REITER: Record<string, TabId> = {
   milestones: 'activity',
   achievements: 'activity',
   stats: 'activity',
+  sammlung: 'collection',
 }
 
 export interface ProfileProps {
@@ -53,8 +55,10 @@ export function Profile({ eingebettet = false }: ProfileProps = {}) {
   const canUseMessenger = useHasPermission('messenger.use')
   const canUseNotes = useHasPermission('notes.use')
   const canUseCalendar = useHasPermission('calendar.use')
+  const canUsePasses = useHasPermission('passes.use')
   const publicSettings = usePublicSettingsStore()
   const social = publicSettings.social_enabled && canUseMessenger
+  const showCollection = publicSettings.passes_enabled && canUsePasses
   const showDeviceE2ee = social || (publicSettings.social_enabled && (canUseNotes || canUseCalendar))
   const canAccessAudio = canUseAi || social
 
@@ -62,6 +66,7 @@ export function Profile({ eingebettet = false }: ProfileProps = {}) {
     { id: 'profile', label: t('profile.tabs.profile'), icon: User, group: t('profile.groups.identitaet') },
     { id: 'account', label: t('profile.tabs.account'), icon: Mail, group: t('profile.groups.identitaet') },
     ...(social ? [{ id: 'activity' as const, label: t('profile.tabs.activity'), icon: Clock, group: t('profile.groups.identitaet') }] : []),
+    ...(showCollection ? [{ id: 'collection' as const, label: t('profile.tabs.collection'), icon: Layers, group: t('profile.groups.identitaet') }] : []),
     { id: 'security', label: t('profile.tabs.security'), icon: Shield, group: t('profile.groups.schutz') },
     { id: 'devices', label: t('profile.tabs.devices'), icon: Smartphone, group: t('profile.groups.schutz') },
     ...(social ? [{ id: 'social' as const, label: t('profile.tabs.social'), icon: Users, group: t('profile.groups.schutz') }] : []),
@@ -89,6 +94,7 @@ export function Profile({ eingebettet = false }: ProfileProps = {}) {
       {activeTab === 'profile' && <ProfilTab social={social} />}
       {activeTab === 'account' && <KontoTab />}
       {activeTab === 'activity' && <AktivitaetTab />}
+      {activeTab === 'collection' && showCollection && <SammlungTab />}
       {activeTab === 'security' && (
         <div className="space-y-6">
           <PasswordTab />

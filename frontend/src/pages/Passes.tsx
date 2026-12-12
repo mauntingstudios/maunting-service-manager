@@ -1,23 +1,18 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
-import { Award, Layers, Settings2, Target } from 'lucide-react'
-import { Dropdown, Spinner, TabBar, Zustandsflaeche, type TabDef } from '@maunting/ui'
+import { Award, Layers, Target } from 'lucide-react'
+import { Button, Dropdown, Spinner, TabBar, Zustandsflaeche, type TabDef } from '@maunting/ui'
 import {
   checkinPass,
   claimAllPassTiers,
   claimPassTier,
-  getPassCollection,
   getPassesOverview,
-  listPassesAdmin,
-  type PassCollectionResponse,
-  type PassDetailResponse,
   type PassOrderKind,
   type PassesOverviewResponse,
 } from '@/api/passes'
 import { SanitizedApiError } from '@/api/client'
-import { PassAdminPanel } from '@/components/passes/PassAdminPanel'
 import { PassCheckoutDialog } from '@/components/passes/PassCheckoutDialog'
-import { PassCollectionPanel } from '@/components/passes/PassCollectionPanel'
 import { PassHero } from '@/components/passes/PassHero'
 import { PassQuestsPanel } from '@/components/passes/PassQuestsPanel'
 import { PassTierRail } from '@/components/passes/PassTierRail'
@@ -27,21 +22,21 @@ import { selectPrimaryPass, usePassSummaryStore } from '@/stores/passSummaryStor
 import { usePublicSettingsStore } from '@/stores/publicSettingsStore'
 import { toast } from '@/stores/toastStore'
 
-type PassTabId = 'active' | 'quests' | 'collection' | 'admin'
+type PassTabId = 'active' | 'quests'
 
 export function Passes() {
   const { t } = useTranslation()
+  const navigate = useNavigate()
   const user = useAuthStore((s) => s.user)
   const passesEnabled = usePublicSettingsStore((s) => s.passes_enabled)
   const defaultPassName = usePublicSettingsStore((s) => s.default_pass_name)
   const canUsePasses = useHasPermission('passes.use')
   const canManagePasses = useHasPermission('passes.manage')
 
-  const [activeTab, setActiveTab] = useState<PassTabId>(canUsePasses ? 'active' : 'admin')
+  const [activeTab, setActiveTab] = useState<PassTabId>('active')
   const [overview, setOverview] = useState<PassesOverviewResponse | null>(null)
-  const [collection, setCollection] = useState<PassCollectionResponse | null>(null)
-  const [adminPasses, setAdminPasses] = useState<PassDetailResponse[] | null>(null)
   const [selectedPassId, setSelectedPassId] = useState<number | null>(null)
+  const [selectedTierId, setSelectedTierId] = useState<number | null>(null)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [checkingIn, setCheckingIn] = useState(false)
@@ -50,28 +45,22 @@ export function Passes() {
   const [checkoutKind, setCheckoutKind] = useState<PassOrderKind | null>(null)
 
   const loadPasses = useCallback(async () => {
-    if (!passesEnabled) {
+    if (!passesEnabled || !canUsePasses) {
       setLoading(false)
       return
     }
     setLoading(true)
     setLoadError(null)
     try {
-      const [ov, col, adm] = await Promise.all([
-        canUsePasses ? getPassesOverview() : Promise.resolve(null),
-        canUsePasses ? getPassCollection().catch(() => null) : Promise.resolve(null),
-        canManagePasses ? listPassesAdmin().catch(() => null) : Promise.resolve(null),
-      ])
+      const ov = await getPassesOverview()
       setOverview(ov)
       usePassSummaryStore.getState().setFromOverview(ov)
-      setCollection(col)
-      setAdminPasses(adm)
     } catch (err: unknown) {
       setLoadError(err instanceof SanitizedApiError ? err.message : t('passes.loadFailed'))
     } finally {
       setLoading(false)
     }
-  }, [passesEnabled, canUsePasses, canManagePasses, t])
+  }, [passesEnabled, canUsePasses, t])
 
   useEffect(() => {
     void loadPasses()
@@ -86,6 +75,20 @@ export function Passes() {
     }
     return selectPrimaryPass(passes)
   }, [passes, selectedPassId])
+
+  const featuredTier = useMemo(() => {
+    if (!selectedPass || selectedPass.tiers.length === 0) return null
+    if (selectedTierId !== null) {
+      const hit = selectedPass.tiers.find((tier) => tier.id === selectedTierId)
+      if (hit) return hit
+    }
+    const sorted = [...selectedPass.tiers].sort((a, b) => a.level - b.level)
+    return (
+      sorted.find((tier) => tier.claimable) ??
+      sorted.find((tier) => tier.level >= selectedPass.progress.level) ??
+      sorted[0]
+    )
+  }, [selectedPass, selectedTierId])
 
   const claimableCount = useMemo(
     () => (selectedPass ? selectedPass.tiers.filter((tier) => tier.claimable).length : 0),
@@ -138,16 +141,8 @@ export function Passes() {
   }
 
   const tabs: TabDef<PassTabId>[] = [
-    ...(canUsePasses
-      ? [
-          { id: 'active' as const, labelKey: 'passes.tabs.active', icon: Award },
-          { id: 'quests' as const, labelKey: 'passes.tabs.quests', icon: Target },
-          { id: 'collection' as const, labelKey: 'passes.tabs.collection', icon: Layers },
-        ]
-      : []),
-    ...(canManagePasses
-      ? [{ id: 'admin' as const, labelKey: 'passes.tabs.admin', icon: Settings2, group: 'admin' }]
-      : []),
+    { id: 'active', labelKey: 'passes.tabs.active', icon: Award },
+    { id: 'quests', labelKey: 'passes.tabs.quests', icon: Target },
   ]
 
   if (!passesEnabled) {
@@ -158,6 +153,25 @@ export function Passes() {
           titel={t('passes.emptyTitle')}
           text={t('passes.emptyHint')}
         />
+      </div>
+    )
+  }
+
+  if (!canUsePasses) {
+    return (
+      <div className="mx-auto w-full max-w-4xl space-y-4 py-8">
+        <Zustandsflaeche
+          art="leer"
+          titel={t('passes.emptyTitle')}
+          text={canManagePasses ? t('passes.manageMovedToSettingsHint') : t('passes.emptyHint')}
+        />
+        {canManagePasses && (
+          <div className="flex justify-center">
+            <Button type="button" variant="secondary" onClick={() => navigate('/settings?tab=passes')}>
+              {t('passes.openAdminSettings')}
+            </Button>
+          </div>
+        )}
       </div>
     )
   }
@@ -185,6 +199,7 @@ export function Passes() {
   }
 
   const effectiveDefaultName = overview?.default_pass_name || defaultPassName
+  const paymentMode = overview?.payment_mode ?? 'unconfigured'
   const accountLevel = overview?.account_level ?? {
     account_level: 1,
     earned_points: 0,
@@ -194,11 +209,28 @@ export function Passes() {
 
   return (
     <div className="mx-auto w-full max-w-6xl space-y-6 pb-10">
+      {/* Topbar: Links Titel + Pass-Switcher, Mitte Tabs (Pässe | Aufgaben), Rechts Konto-Level & Sammlung */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="font-headline text-2xl font-bold text-on-surface">
+        <div className="flex flex-wrap items-center gap-3">
+          <h1 className="font-headline text-xl font-bold tracking-tight text-on-surface">
             {effectiveDefaultName}
           </h1>
+          {passes.length > 1 && selectedPass && (
+            <div className="w-60 max-w-full">
+              <Dropdown
+                value={String(selectedPass.id)}
+                onChange={(val) => {
+                  setSelectedPassId(Number(val))
+                  setSelectedTierId(null)
+                }}
+                options={passes.map((p) => ({
+                  value: String(p.id),
+                  label: `${p.title} · ${p.season_name}`,
+                }))}
+                aria-label={t('passes.selectorLabel')}
+              />
+            </div>
+          )}
         </div>
 
         <TabBar
@@ -208,45 +240,59 @@ export function Passes() {
           ariaLabel={t('passes.title')}
           einzeilig
         />
+
+        <div className="flex items-center gap-2">
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={() => navigate('/profile?tab=collection')}
+            className="gap-1.5"
+          >
+            <Layers className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{t('passes.tabs.collection')}</span>
+          </Button>
+          <button
+            type="button"
+            onClick={() => navigate('/profile?tab=collection')}
+            className="flex items-center gap-2 rounded-full border border-outline-variant/35 bg-surface-container-high/75 px-3 py-1.5 text-left transition-colors hover:border-primary/50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+          >
+            <span className="font-mono text-xs font-bold text-primary tabular-nums">
+              {t('passes.hero.accountLevelShort', { level: accountLevel.account_level })}
+            </span>
+            {user?.username && (
+              <span className="max-w-[8rem] truncate text-xs font-medium text-on-surface">
+                {user.username}
+              </span>
+            )}
+          </button>
+        </div>
       </div>
 
       {activeTab === 'active' && (
         selectedPass ? (
           <div className="space-y-6">
-            {passes.length > 1 && (
-              <div className="flex flex-wrap items-center gap-3">
-                <div className="w-72 max-w-full">
-                  <Dropdown
-                    value={String(selectedPass.id)}
-                    onChange={(val) => setSelectedPassId(Number(val))}
-                    options={passes.map((p) => ({
-                      value: String(p.id),
-                      label: `${p.title} · ${p.season_name}`,
-                    }))}
-                    aria-label={t('passes.selectorLabel')}
-                  />
-                </div>
-              </div>
-            )}
-
             <PassHero
               pass={selectedPass}
               defaultPassName={effectiveDefaultName}
-              accountLevel={accountLevel}
-              claimableCount={claimableCount}
+              featuredTier={featuredTier}
               checkingIn={checkingIn}
-              claimingAll={claimingAll}
+              claimingTierId={claimingTierId}
               onCheckin={() => void handleCheckin()}
-              onClaimAll={() => void handleClaimAll()}
+              onClaimTier={(tierId) => void handleClaimTier(tierId)}
               onOpenCheckout={(kind) => setCheckoutKind(kind)}
             />
 
             <PassTierRail
               tiers={selectedPass.tiers}
-              userLevel={selectedPass.progress.level}
               hasPaid={selectedPass.progress.has_paid}
+              selectedTierId={featuredTier?.id ?? null}
               claimingTierId={claimingTierId}
+              claimingAll={claimingAll}
+              claimableCount={claimableCount}
+              onSelectTier={setSelectedTierId}
               onClaimTier={(tierId) => void handleClaimTier(tierId)}
+              onClaimAll={() => void handleClaimAll()}
             />
 
             {checkoutKind && (
@@ -257,6 +303,7 @@ export function Passes() {
                 }}
                 pass={selectedPass}
                 kind={checkoutKind}
+                paymentMode={paymentMode}
                 currentUsername={user?.username}
                 onCompleted={() => void loadPasses()}
               />
@@ -281,27 +328,6 @@ export function Passes() {
             text={t('passes.emptyHint')}
           />
         )
-      )}
-
-      {activeTab === 'collection' && (
-        collection ? (
-          <PassCollectionPanel collection={collection} />
-        ) : (
-          <Zustandsflaeche
-            art="leer"
-            titel={t('passes.collection.rewardsHeading')}
-            text={t('passes.collection.empty')}
-          />
-        )
-      )}
-
-      {activeTab === 'admin' && canManagePasses && (
-        <PassAdminPanel
-          passes={adminPasses ?? passes}
-          defaultPassName={effectiveDefaultName}
-          accountLevel={accountLevel}
-          onRefresh={loadPasses}
-        />
       )}
     </div>
   )

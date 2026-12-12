@@ -505,7 +505,14 @@ def _serialize_pass(
 def get_passes_overview(
     db: Session, user: User, *, include_archived: bool = False
 ) -> dict[str, Any]:
+    from services import stripe_settings_service
+
     flags = active_module_flags(db=db)
+    payment_mode = (
+        "stripe"
+        if stripe_settings_service.configured()
+        else ("demo" if settings.debug else "unconfigured")
+    )
     allowed_statuses = ("active", "ended", "archived") if include_archived else ("active", "ended")
     rows = (
         db.query(Pass)
@@ -518,6 +525,7 @@ def get_passes_overview(
     now = _now()
     return {
         "default_pass_name": branding_service.get_default_pass_name(),
+        "payment_mode": payment_mode,
         "account_level": account_level,
         "active_modules": flags,
         "passes": [
@@ -534,10 +542,12 @@ def get_passes_overview(
     }
 
 
-def get_user_collection(db: Session, user: User) -> dict[str, Any]:
+def _load_user_rewards_with_coupons(
+    db: Session, user_id: int
+) -> tuple[list[UserPassReward], dict[int, ShopCoupon]]:
     rows = (
         db.query(UserPassReward)
-        .filter(UserPassReward.user_id == user.id)
+        .filter(UserPassReward.user_id == user_id)
         .order_by(UserPassReward.granted_at.desc(), UserPassReward.id.desc())
         .all()
     )
@@ -546,6 +556,11 @@ def get_user_collection(db: Session, user: User) -> dict[str, Any]:
     if coupon_ids:
         for cp in db.query(ShopCoupon).filter(ShopCoupon.id.in_(coupon_ids)).all():
             coupons_map[cp.id] = cp
+    return rows, coupons_map
+
+
+def get_user_collection(db: Session, user: User) -> dict[str, Any]:
+    rows, coupons_map = _load_user_rewards_with_coupons(db, user.id)
 
     earliest_progress = (
         db.query(Pass.season_name)
@@ -1424,6 +1439,42 @@ def list_all_passes_admin(db: Session) -> list[dict[str, Any]]:
     ]
 
 
+def search_users_admin(
+    db: Session, query: str = "", limit: int = 40
+) -> list[dict[str, Any]]:
+    """Listet aktive Benutzer nach Benutzername fuer die Admin-Auswahl."""
+    clean = (query or "").strip()
+    q = db.query(User).filter(User.is_active.is_(True))
+    if clean:
+        escaped = clean.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        like = f"%{escaped}%"
+        q = q.filter(User.username.ilike(like, escape="\\"))
+    capped = max(1, min(int(limit), 100))
+    users = q.order_by(User.username.asc(), User.id.asc()).limit(capped).all()
+    return [
+        {
+            "id": u.id,
+            "username": u.username,
+            "display_name": None,
+        }
+        for u in users
+    ]
+
+
+def list_user_rewards_admin(db: Session, target_user_id: int) -> list[dict[str, Any]]:
+    """Liefert erhaltene Pass-Belohnungen eines Benutzers fuer Admin-Verwaltung."""
+    target = db.query(User).filter(User.id == target_user_id).first()
+    if target is None or not target.is_active:
+        raise PassNotFoundError("Zielbenutzer nicht gefunden")
+    rows, coupons_map = _load_user_rewards_with_coupons(db, target.id)
+    return [
+        _serialize_reward(
+            r, coupons_map.get(r.coupon_id) if r.coupon_id is not None else None
+        )
+        for r in rows
+    ]
+
+
 def create_pass_admin(
     db: Session, actor: User, payload: PassCreateRequest
 ) -> dict[str, Any]:
@@ -1772,12 +1823,26 @@ def delete_quest_admin(db: Session, actor: User, quest_id: int) -> None:
 
 
 def grant_paid_pass_admin(
-    db: Session, actor: User, pass_id: int, target_user_id: int
+    db: Session,
+    actor: User,
+    pass_id: int,
+    target_user_id: int | None = None,
+    *,
+    target_username: str | None = None,
 ) -> dict[str, Any]:
     pass_row = db.query(Pass).filter(Pass.id == pass_id).first()
     if pass_row is None:
         raise PassNotFoundError("Pass nicht gefunden")
-    target = db.query(User).filter(User.id == target_user_id).first()
+    if target_user_id is not None:
+        target = db.query(User).filter(User.id == target_user_id).first()
+    elif target_username and target_username.strip():
+        target = (
+            db.query(User)
+            .filter(func.lower(User.username) == target_username.strip().lower())
+            .first()
+        )
+    else:
+        target = None
     if target is None or not target.is_active:
         raise PassNotFoundError("Zielbenutzer nicht gefunden")
 

@@ -10,6 +10,7 @@ from dependencies import get_current_user, verify_csrf
 from models import User
 from schemas.passes import (
     PassAdminGrantRequest,
+    PassAdminUserOption,
     PassCheckinResponse,
     PassCheckoutRequest,
     PassCheckoutResponse,
@@ -107,6 +108,31 @@ def admin_list_passes(
     _: User = Depends(_passes_admin),
 ) -> list[dict]:
     return pass_service.list_all_passes_admin(db)
+
+
+@router.get("/admin/users", response_model=list[PassAdminUserOption])
+def admin_search_users(
+    q: str = "",
+    limit: int = 40,
+    db: Session = Depends(get_db),
+    _: User = Depends(_passes_admin),
+) -> list[dict]:
+    return pass_service.search_users_admin(db, query=q, limit=limit)
+
+
+@router.get(
+    "/admin/users/{user_id}/rewards",
+    response_model=list[UserPassRewardResponse],
+)
+def admin_list_user_rewards(
+    user_id: int,
+    db: Session = Depends(get_db),
+    _: User = Depends(_passes_admin),
+) -> list[dict]:
+    try:
+        return pass_service.list_user_rewards_admin(db, user_id)
+    except pass_service.PassServiceError as exc:
+        raise _handle_pass_error(exc) from exc
 
 
 @router.post(
@@ -273,7 +299,11 @@ def admin_grant_paid_pass(
 ) -> dict:
     try:
         return pass_service.grant_paid_pass_admin(
-            db, actor, pass_id, payload.user_id
+            db,
+            actor,
+            pass_id,
+            payload.user_id,
+            target_username=payload.target_username,
         )
     except pass_service.PassServiceError as exc:
         db.rollback()

@@ -1135,3 +1135,97 @@ def test_checkout_rejects_untrusted_redirect_url(
     )
     assert resp.status_code == 422
     assert db.query(PassOrder).count() == before_orders
+
+
+def test_admin_username_search_grant_rewards_and_payment_mode(
+    client: TestClient,
+    db: Session,
+    owner_user: User,
+    owner_cookies: dict,
+    csrf_token: str,
+    monkeypatch,
+) -> None:
+    from config import settings
+    from services import stripe_settings_service
+
+    user, pw = _make_user(db, perms=("passes.use",))
+    u_cookies, _ = _login(client, user.username, pw)
+    hdrs = {"X-CSRF-Token": csrf_token}
+    p = _create_sample_pass(db, owner_user, status="active")
+
+    # payment_mode spiegelt Stripe/Debug-Zustand
+    monkeypatch.setattr(stripe_settings_service, "configured", lambda: False)
+    monkeypatch.setattr(settings, "debug", True)
+    ov_demo = client.get("/api/passes", cookies=u_cookies)
+    assert ov_demo.status_code == 200
+    assert ov_demo.json()["payment_mode"] == "demo"
+
+    monkeypatch.setattr(settings, "debug", False)
+    ov_unconf = client.get("/api/passes", cookies=u_cookies)
+    assert ov_unconf.json()["payment_mode"] == "unconfigured"
+
+    monkeypatch.setattr(stripe_settings_service, "configured", lambda: True)
+    ov_stripe = client.get("/api/passes", cookies=u_cookies)
+    assert ov_stripe.json()["payment_mode"] == "stripe"
+
+    # Admin-User-Suche nach Benutzername & Rewards-Liste (403 fuer normale Nutzer)
+    assert (
+        client.get("/api/passes/admin/users", cookies=u_cookies).status_code == 403
+    )
+    assert (
+        client.get(
+            f"/api/passes/admin/users/{user.id}/rewards", cookies=u_cookies
+        ).status_code
+        == 403
+    )
+
+    found = client.get(
+        f"/api/passes/admin/users?q={user.username[:4]}", cookies=owner_cookies
+    )
+    assert found.status_code == 200
+    items = found.json()
+    assert any(entry["username"] == user.username for entry in items)
+    assert all("email" not in entry for entry in items)
+
+    # Paid-Pass per target_username (case-insensitiv) freischalten
+    grant = client.post(
+        f"/api/passes/admin/passes/{p.id}/grant",
+        cookies=owner_cookies,
+        headers=hdrs,
+        json={"target_username": user.username.upper()},
+    )
+    assert grant.status_code == 200
+    assert grant.json()["has_paid"] is True
+    assert grant.json()["paid_source"] == "admin"
+
+    # Negativtests: leeres Payload -> 422, unbekannter Benutzername -> 404, unbekannte User-Rewards -> 404
+    assert (
+        client.post(
+            f"/api/passes/admin/passes/{p.id}/grant",
+            cookies=owner_cookies,
+            headers=hdrs,
+            json={},
+        ).status_code
+        == 422
+    )
+    assert (
+        client.post(
+            f"/api/passes/admin/passes/{p.id}/grant",
+            cookies=owner_cookies,
+            headers=hdrs,
+            json={"target_username": "gibts-nicht-xyz"},
+        ).status_code
+        == 404
+    )
+    assert (
+        client.get(
+            "/api/passes/admin/users/999999/rewards", cookies=owner_cookies
+        ).status_code
+        == 404
+    )
+
+    rw_res = client.get(
+        f"/api/passes/admin/users/{user.id}/rewards", cookies=owner_cookies
+    )
+    assert rw_res.status_code == 200
+    assert rw_res.json() == []

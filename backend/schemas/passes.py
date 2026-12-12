@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, StrictBool, StrictInt
+from pydantic import BaseModel, Field, StrictBool, StrictInt, model_validator
 
 
 PassStatus = Literal["draft", "active", "ended", "archived"]
@@ -30,6 +30,7 @@ PassQuestType = Literal[
 PassQuestModule = Literal["vault", "docs", "ai", "shop", "social", "server"]
 PassQuestPeriod = Literal["daily", "weekly", "season"]
 PassOrderKind = Literal["paid_pass", "levels", "gift_pass"]
+PassPaymentMode = Literal["stripe", "demo", "unconfigured"]
 
 
 class AccountLevelResponse(BaseModel):
@@ -206,6 +207,7 @@ class PassDetailResponse(BaseModel):
 
 class PassesOverviewResponse(BaseModel):
     default_pass_name: str
+    payment_mode: PassPaymentMode = "unconfigured"
     account_level: AccountLevelResponse
     active_modules: dict[str, bool]
     passes: list[PassDetailResponse] = Field(default_factory=list)
@@ -274,8 +276,21 @@ class PassCheckoutResponse(BaseModel):
     checkout_url: str | None = None
 
 
+class PassAdminUserOption(BaseModel):
+    id: int
+    username: str
+    display_name: str | None = None
+
+
 class PassAdminGrantRequest(BaseModel):
-    user_id: StrictInt = Field(..., ge=1)
+    user_id: StrictInt | None = Field(default=None, ge=1)
+    target_username: str | None = Field(default=None, max_length=64)
+
+    @model_validator(mode="after")
+    def _validate_target(self) -> "PassAdminGrantRequest":
+        if self.user_id is None and not (self.target_username or "").strip():
+            raise ValueError("Benutzername oder Benutzer-ID erforderlich")
+        return self
 
 
 class PassRewardRevokeRequest(BaseModel):

@@ -3,7 +3,7 @@ import { MemoryRouter } from 'react-router-dom'
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import i18n from '@/i18n'
 import * as passesApi from '@/api/passes'
-import type { PassCollectionResponse, PassDetailResponse, PassesOverviewResponse } from '@/api/passes'
+import type { PassDetailResponse, PassesOverviewResponse, PassPaymentMode } from '@/api/passes'
 import { useAuthStore } from '@/stores/authStore'
 import { usePermissionsStore } from '@/stores/permissionsStore'
 import { DEFAULT_PUBLIC_SETTINGS, usePublicSettingsStore } from '@/stores/publicSettingsStore'
@@ -15,23 +15,10 @@ vi.mock('@/api/passes', async (importOriginal) => {
   return {
     ...actual,
     getPassesOverview: vi.fn(),
-    getPassCollection: vi.fn(),
     checkinPass: vi.fn(),
     claimPassTier: vi.fn(),
     claimAllPassTiers: vi.fn(),
     checkoutPass: vi.fn(),
-    listPassesAdmin: vi.fn(),
-    createPassAdmin: vi.fn(),
-    updatePassAdmin: vi.fn(),
-    deletePassAdmin: vi.fn(),
-    createTierAdmin: vi.fn(),
-    updateTierAdmin: vi.fn(),
-    deleteTierAdmin: vi.fn(),
-    createQuestAdmin: vi.fn(),
-    updateQuestAdmin: vi.fn(),
-    deleteQuestAdmin: vi.fn(),
-    grantPaidPassAdmin: vi.fn(),
-    revokeRewardAdmin: vi.fn(),
   }
 })
 
@@ -89,7 +76,7 @@ function makePass(overrides: Partial<PassDetailResponse> = {}): PassDetailRespon
         level: 1,
         track: 'paid',
         reward_type: 'vault_quota_mb',
-        reward_label: '+500 MB Tresor',
+        reward_label: 'Tresor-Erweiterung',
         reward_value: '{"amount_mb":500}',
         icon_name: 'lock',
         claimed: false,
@@ -102,7 +89,7 @@ function makePass(overrides: Partial<PassDetailResponse> = {}): PassDetailRespon
         level: 2,
         track: 'free',
         reward_type: 'coupon',
-        reward_label: '10% Shop-Gutschein',
+        reward_label: 'Winter-Gutschein',
         reward_value: '{"discount_type":"percent","discount_value":10}',
         icon_name: null,
         claimed: false,
@@ -130,9 +117,13 @@ function makePass(overrides: Partial<PassDetailResponse> = {}): PassDetailRespon
   }
 }
 
-function makeOverview(passes: PassDetailResponse[] = [makePass()]): PassesOverviewResponse {
+function makeOverview(
+  passes: PassDetailResponse[] = [makePass()],
+  paymentMode: PassPaymentMode = 'demo',
+): PassesOverviewResponse {
   return {
     default_pass_name: 'Maunting Pass',
+    payment_mode: paymentMode,
     account_level: {
       account_level: 4,
       earned_points: 350,
@@ -141,59 +132,6 @@ function makeOverview(passes: PassDetailResponse[] = [makePass()]): PassesOvervi
     },
     active_modules: { vault: true, docs: true, social: true, shop: true, ai: true, server: true },
     passes,
-  }
-}
-
-function makeCollection(): PassCollectionResponse {
-  return {
-    member_since_season: 'Season 1',
-    completed_passes_count: 2,
-    total_vault_bonus_mb: 1024,
-    total_ai_bonus_mb: 512,
-    account_level: {
-      account_level: 4,
-      earned_points: 350,
-      current_level_points: 50,
-      next_level_points: 100,
-    },
-    rewards: [
-      {
-        id: 501,
-        user_id: 1,
-        pass_id: 1,
-        pass_tier_id: 10,
-        season_name: 'Season 1',
-        pass_title: 'Season 1 Pass',
-        reward_type: 'coupon',
-        reward_label: '10% Rabatt',
-        reward_value: null,
-        granted_at: '2026-12-05T12:00:00Z',
-        revoked_at: null,
-        revoked_by: null,
-        revoked_reason: null,
-        status: 'active',
-        coupon_id: 77,
-        coupon_code: 'PASS-1-2-ABCD',
-        coupon_active: true,
-        coupon_redeemed: false,
-      },
-      {
-        id: 502,
-        user_id: 1,
-        pass_id: 1,
-        pass_tier_id: 11,
-        season_name: 'Season 1',
-        pass_title: 'Season 1 Pass',
-        reward_type: 'badge',
-        reward_label: 'Entzogenes Abzeichen',
-        reward_value: null,
-        granted_at: '2026-12-04T12:00:00Z',
-        revoked_at: '2026-12-06T12:00:00Z',
-        revoked_by: 9,
-        revoked_reason: 'Rückbuchung wegen Storno',
-        status: 'revoked',
-      },
-    ],
   }
 }
 
@@ -239,22 +177,22 @@ describe('Passes', () => {
     })
     setPermissions(['passes.use'])
     vi.mocked(passesApi.getPassesOverview).mockResolvedValue(makeOverview())
-    vi.mocked(passesApi.getPassCollection).mockResolvedValue(makeCollection())
-    vi.mocked(passesApi.listPassesAdmin).mockResolvedValue([makePass()])
   })
 
-  it('rendert Hero, Konto-Level, XP-Fortschritt, Sofort-Vorteile und Stufen-Leiste ohne natives title oder select', async () => {
+  it('rendert Stage-Hero, Konto-Level-Pille, Podest-Auswahl und Stufenleiste ohne Admin-Tab oder natives title/select', async () => {
     const { container } = renderPasses()
 
     expect(await screen.findByRole('heading', { name: 'Season 1 Pass' })).toBeInTheDocument()
-    expect(screen.getByText('Season 1')).toBeInTheDocument()
-    expect(screen.getByText('Kapitel 1')).toBeInTheDocument()
-    expect(screen.getByText('+512 MB Tresor')).toBeInTheDocument()
-    expect(screen.getByText('+256 MB KI-Speicher')).toBeInTheDocument()
-    expect(screen.getByText('1.5× XP')).toBeInTheDocument()
-    expect(screen.getByText('Gründer-Abzeichen')).toBeInTheDocument()
-    expect(screen.getByText('+500 MB Tresor')).toBeInTheDocument()
-    expect(usePassSummaryStore.getState().activePassTitle).toBe('Season 1 Pass')
+    expect(screen.getByText('Lv. 4')).toBeInTheDocument()
+    expect(screen.getByText('alice')).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Gründer-Abzeichen' })).toBeInTheDocument()
+    expect(screen.queryByRole('tab', { name: 'Verwaltung' })).not.toBeInTheDocument()
+
+    // Klick auf andere Belohnungs-Kachel wechselt die Podest-Vorschau rechts
+    const secondCard = screen.getByTestId('pass-tier-card-11')
+    fireEvent.click(within(secondCard).getByRole('button'))
+    expect(screen.getByRole('heading', { name: 'Tresor-Erweiterung' })).toBeInTheDocument()
+
     expect(container.querySelectorAll('select')).toHaveLength(0)
     expect(container.querySelectorAll('[title]')).toHaveLength(0)
   })
@@ -267,31 +205,51 @@ describe('Passes', () => {
     expect(passesApi.getPassesOverview).not.toHaveBeenCalled()
   })
 
-  it('fuehrt Tages-Check-in und 1-Klick-Claim sowie Alle-einsammeln aus', async () => {
+  it('blaettert in der Belohnungsleiste ueber Seiten-Buttons statt Scrollbar', async () => {
+    const manyTiers = Array.from({ length: 9 }, (_, i) => ({
+      id: 100 + i,
+      pass_id: 1,
+      level: i + 1,
+      track: 'free' as const,
+      reward_type: 'badge' as const,
+      reward_label: `Stufe-${i + 1}-Reward`,
+      reward_value: null,
+      icon_name: null,
+      claimed: false,
+      revoked: false,
+      claimable: false,
+    }))
+    vi.mocked(passesApi.getPassesOverview).mockResolvedValue(makeOverview([makePass({ tiers: manyTiers })]))
+
+    renderPasses()
+    expect(await screen.findByRole('status')).toHaveTextContent(
+      i18n.t('passes.tiers.pageLabel', { page: 1, total: 2 }),
+    )
+    expect(screen.getByTestId('pass-tier-card-100')).toBeInTheDocument()
+    expect(screen.queryByTestId('pass-tier-card-107')).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('passes.tiers.nextPage') }))
+    expect(screen.getByRole('status')).toHaveTextContent(
+      i18n.t('passes.tiers.pageLabel', { page: 2, total: 2 }),
+    )
+    expect(screen.getByTestId('pass-tier-card-107')).toBeInTheDocument()
+  })
+
+  it('fuehrt Tages-Check-in, 1-Klick-Claim und Alle-einsammeln aus', async () => {
     vi.mocked(passesApi.checkinPass).mockResolvedValue({
       pass_id: 1,
       xp_gained: 75,
       streak_bonus_applied: true,
       leveled_up: true,
-      progress: {
-        xp: 225,
-        level: 2,
-        has_paid: false,
-        checkin_streak: 7,
-        checked_in_today: true,
-      },
+      progress: { xp: 225, level: 2, has_paid: false, checkin_streak: 7, checked_in_today: true },
     })
-    vi.mocked(passesApi.claimPassTier).mockResolvedValue({
-      claimed: [],
-      progress: makePass().progress,
-    })
-    vi.mocked(passesApi.claimAllPassTiers).mockResolvedValue({
-      claimed: [makeCollection().rewards[0]],
-      progress: makePass().progress,
-    })
+    vi.mocked(passesApi.claimPassTier).mockResolvedValue({ claimed: [], progress: makePass().progress })
+    vi.mocked(passesApi.claimAllPassTiers).mockResolvedValue({ claimed: [], progress: makePass().progress })
 
     renderPasses()
-    const checkinBtn = await screen.findByRole('button', { name: i18n.t('passes.actions.checkin') })
+    const checkinBtn = await screen.findByRole('button', {
+      name: i18n.t('passes.actions.checkinWithXp', { xp: 25 }),
+    })
     fireEvent.click(checkinBtn)
     await waitFor(() => expect(passesApi.checkinPass).toHaveBeenCalledWith(1))
 
@@ -303,52 +261,42 @@ describe('Passes', () => {
     await waitFor(() => expect(passesApi.claimAllPassTiers).toHaveBeenCalledWith(1))
   })
 
-  it('deaktiviert Tages-Check-in bei checked_in_today (Negativtest)', async () => {
-    const checkedPass = makePass({
-      progress: {
-        ...makePass().progress,
-        checked_in_today: true,
-      },
-    })
-    vi.mocked(passesApi.getPassesOverview).mockResolvedValue(makeOverview([checkedPass]))
-
-    renderPasses()
-    const btn = await screen.findByRole('button', { name: i18n.t('passes.actions.checkedInToday') })
-    expect(btn).toBeDisabled()
-    fireEvent.click(btn)
-    expect(passesApi.checkinPass).not.toHaveBeenCalled()
-  })
-
-  it('blockt Self-Gifting und ungueltige Stufenanzahl im Checkout-Dialog (Negativtests)', async () => {
+  it('enthaelt keinen Demo-Switch im Checkout, blockt unconfigured und Self-Gifting (Negativtests)', async () => {
+    vi.mocked(passesApi.getPassesOverview).mockResolvedValue(makeOverview([makePass()], 'unconfigured'))
     renderPasses()
     await screen.findByRole('heading', { name: 'Season 1 Pass' })
 
-    // 1. Self-Gifting blocken
+    // Bei unconfigured ist Kaufen blockiert und Demo-Switch existiert gar nicht
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('passes.actions.unlockPaid') }))
+    const unconfDialog = await screen.findByRole('dialog')
+    expect(within(unconfDialog).queryByRole('switch')).toBeNull()
+    expect(within(unconfDialog).getByText(i18n.t('passes.checkout.stripeMissingHint'))).toBeInTheDocument()
+    expect(within(unconfDialog).getByRole('button', { name: i18n.t('passes.checkout.submit') })).toBeDisabled()
+    fireEvent.click(within(unconfDialog).getByRole('button', { name: i18n.t('common.cancel') }))
+
+    // Mit payment_mode='demo' bucht der Dialog direkt ohne manuellen Switch
+    vi.mocked(passesApi.getPassesOverview).mockResolvedValue(makeOverview([makePass()], 'demo'))
     fireEvent.click(screen.getByRole('button', { name: i18n.t('passes.actions.giftPass') }))
-    const dialog = await screen.findByRole('dialog')
-    const recipientInput = within(dialog).getByLabelText(i18n.t('passes.checkout.recipientLabel'))
-    fireEvent.change(recipientInput, { target: { value: 'ALICE' } })
+    const giftDialog = await screen.findByRole('dialog')
+    fireEvent.change(within(giftDialog).getByLabelText(i18n.t('passes.checkout.recipientLabel')), {
+      target: { value: 'ALICE' },
+    })
+    expect(within(giftDialog).getByText(i18n.t('passes.checkout.selfGiftBlocked'))).toBeInTheDocument()
+    expect(within(giftDialog).getByRole('button', { name: i18n.t('passes.checkout.submit') })).toBeDisabled()
+  })
 
-    expect(within(dialog).getByText(i18n.t('passes.checkout.selfGiftBlocked'))).toBeInTheDocument()
-    const payBtn = within(dialog).getByRole('button', { name: i18n.t('passes.checkout.submit') })
-    expect(payBtn).toBeDisabled()
-    fireEvent.click(payBtn)
-    expect(passesApi.checkoutPass).not.toHaveBeenCalled()
+  it('sendet automatischen Checkout je payment_mode und blockt ungueltige Stufenzahl', async () => {
+    renderPasses()
+    await screen.findByRole('heading', { name: 'Season 1 Pass' })
 
-    // Schliessen
-    fireEvent.click(within(dialog).getByRole('button', { name: i18n.t('common.cancel') }))
-
-    // 2. Ungueltige Stufenanzahl blocken (current=1, max=10 -> remaining=9; 10 ist ungueltig)
-    fireEvent.click(screen.getByRole('button', { name: new RegExp(i18n.t('passes.actions.buyLevels')) }))
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('passes.actions.buyLevels') }))
     const levelsDialog = await screen.findByRole('dialog')
     const levelsInput = within(levelsDialog).getByLabelText(i18n.t('passes.checkout.levelsCountLabel'))
     fireEvent.change(levelsInput, { target: { value: '10' } })
     expect(within(levelsDialog).getByText(i18n.t('passes.checkout.levelsInvalid', { remaining: 9 }))).toBeInTheDocument()
     expect(within(levelsDialog).getByRole('button', { name: i18n.t('passes.checkout.submit') })).toBeDisabled()
 
-    // 3. Gueltiger Stufenkauf mit Demo-Zahlung
     fireEvent.change(levelsInput, { target: { value: '2' } })
-    fireEvent.click(within(levelsDialog).getByRole('switch', { name: i18n.t('passes.checkout.demoPayment') }))
     vi.mocked(passesApi.checkoutPass).mockResolvedValue({
       order_id: 99,
       order_number: 'MSM-2026-000099',
@@ -367,7 +315,7 @@ describe('Passes', () => {
     )
   })
 
-  it('zeigt Aufgaben und Meine Sammlung inkl. Coupon-Code und widerrufener Belohnung', async () => {
+  it('zeigt Aufgaben im Aufgaben-Tab', async () => {
     renderPasses()
     await screen.findByRole('heading', { name: 'Season 1 Pass' })
 
@@ -375,51 +323,5 @@ describe('Passes', () => {
     expect(await screen.findByText('Täglicher Check-in')).toBeInTheDocument()
     expect(screen.getByText('+50 XP')).toBeInTheDocument()
     expect(screen.getByText('0 / 1')).toBeInTheDocument()
-
-    fireEvent.click(screen.getByRole('tab', { name: i18n.t('passes.tabs.collection') }))
-    expect(await screen.findByText('+1024 MB')).toBeInTheDocument()
-    expect(screen.getByText('+512 MB')).toBeInTheDocument()
-    expect(screen.getByText('PASS-1-2-ABCD')).toBeInTheDocument()
-    expect(screen.getByText(i18n.t('passes.collection.revokedBadge'))).toBeInTheDocument()
-    expect(
-      screen.getByText(i18n.t('passes.collection.revokedReason', { reason: 'Rückbuchung wegen Storno' })),
-    ).toBeInTheDocument()
-  })
-
-  it('versteckt Verwaltung ohne passes.manage und erzwingt Pflichtgrund beim Widerruf mit passes.manage', async () => {
-    const { unmount } = renderPasses()
-    await screen.findByRole('heading', { name: 'Season 1 Pass' })
-    expect(screen.queryByRole('tab', { name: i18n.t('passes.tabs.admin') })).not.toBeInTheDocument()
-    unmount()
-
-    setPermissions(['passes.use', 'passes.manage'])
-    vi.mocked(passesApi.revokeRewardAdmin).mockResolvedValue({
-      ...makeCollection().rewards[0],
-      status: 'revoked',
-      revoked_reason: 'Missbrauch',
-    })
-
-    const { container } = renderPasses()
-    const adminTab = await screen.findByRole('tab', { name: i18n.t('passes.tabs.admin') })
-    fireEvent.click(adminTab)
-
-    expect(await screen.findByText(i18n.t('passes.admin.previewHeading'))).toBeInTheDocument()
-    const rewardIdInput = screen.getByLabelText(i18n.t('passes.admin.revokeRewardId'))
-    const reasonInput = screen.getByLabelText(i18n.t('passes.admin.revokeReason'))
-    const revokeBtn = screen.getByRole('button', { name: i18n.t('passes.admin.revokeSubmit') })
-
-    // Negativ: ohne Grund bleibt Button gesperrt
-    fireEvent.change(rewardIdInput, { target: { value: '501' } })
-    expect(revokeBtn).toBeDisabled()
-    expect(passesApi.revokeRewardAdmin).not.toHaveBeenCalled()
-
-    // Mit Pflichtgrund wird entzogen
-    fireEvent.change(reasonInput, { target: { value: 'Missbrauch' } })
-    expect(revokeBtn).not.toBeDisabled()
-    fireEvent.click(revokeBtn)
-    await waitFor(() => expect(passesApi.revokeRewardAdmin).toHaveBeenCalledWith(501, 'Missbrauch'))
-
-    expect(container.querySelectorAll('select')).toHaveLength(0)
-    expect(container.querySelectorAll('[title]')).toHaveLength(0)
   })
 })

@@ -38,6 +38,7 @@ const AiTab = lazy(() => import('./settings/AiTab').then((m) => ({ default: m.Ai
 const MessengerTab = lazy(() => import('./settings/MessengerTab').then((m) => ({ default: m.MessengerTab })))
 const PopupTab = lazy(() => import('./settings/PopupTab').then((m) => ({ default: m.PopupTab })))
 const NewsTab = lazy(() => import('./settings/NewsTab').then((m) => ({ default: m.NewsTab })))
+const PassSettingsTab = lazy(() => import('./settings/PassSettingsTab').then((m) => ({ default: m.PassSettingsTab })))
 const VaultStorageTab = lazy(() => import('./settings/VaultStorageTab').then((m) => ({ default: m.VaultStorageTab })))
 
 const TAB_FALLBACK = (
@@ -122,6 +123,7 @@ export function Settings() {
     useHasPermission('shop.write')
   const canReadHoster = useHasPermission('panel.hoster.read')
   const canWriteHoster = useHasPermission('panel.hoster.write')
+  const canManagePasses = useHasPermission('passes.manage')
 
   const initial = resolveSettingsTarget(searchParams.get('tab'))
   const [activeTab, setActiveTab] = useState<SettingsSectionId>(initial.section)
@@ -195,7 +197,7 @@ export function Settings() {
 
   const sections: SettingsSectionEintrag<SettingsSectionId>[] = useMemo(
     () =>
-      SETTINGS_SEKTIONEN.map((sektion) => {
+      SETTINGS_SEKTIONEN.filter((sektion) => sektion.id !== 'passes' || canManagePasses).map((sektion) => {
         const label = sektion.altLabelKey && canReadHoster ? t(sektion.altLabelKey) : t(sektion.labelKey)
         const isPinned = pinnedSet.has(sektion.to)
         return {
@@ -207,7 +209,7 @@ export function Settings() {
           trailing: renderPinButton(sektion.to, label, isPinned, `pin-settings-${sektion.id}`),
         }
       }),
-    [canReadHoster, pinnedSet, renderPinButton, t],
+    [canManagePasses, canReadHoster, pinnedSet, renderPinButton, t],
   )
 
   const aktiv = sections.some((section) => section.id === activeTab) ? activeTab : 'general'
@@ -309,6 +311,16 @@ export function Settings() {
             canWriteHoster={canWriteHoster}
             initialTab={shopSubTab}
           />
+        )}
+        {aktiv === 'passes' && canManagePasses && (
+          <Suspense fallback={TAB_FALLBACK}>
+            <PassSettingsTab
+              onOpenShopSetup={() => {
+                setActiveTab('shop')
+                setShopSubTab('setup')
+              }}
+            />
+          </Suspense>
         )}
         {aktiv === 'communication' && (
           <SettingsSubTabs
