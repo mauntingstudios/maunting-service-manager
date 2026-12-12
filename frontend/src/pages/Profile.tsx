@@ -1,3 +1,4 @@
+import { lazy, Suspense } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useSearchParams } from 'react-router-dom'
 import { User, Users, Shield, Link2, AlertTriangle, Bot, Mail, Volume2 } from 'lucide-react'
@@ -14,8 +15,16 @@ import { AiTab } from './profile/AiTab'
 import { DevicesTab } from './profile/DevicesTab'
 import { CredentialsTab } from './profile/CredentialsTab'
 import { MessengerSicherheitTab } from './profile/MessengerSicherheitTab'
-import { TresorSicherheitTab } from '@/desktop/vault/TresorSicherheitTab'
 import { useHasPermission } from '@/hooks/useHasPermission'
+
+const TresorSicherheitTab =
+  import.meta.env.MODE !== 'test' && typeof __MSM_APP__ === 'string' && __MSM_APP__ === 'web'
+    ? null
+    : lazy(() =>
+        import('@/desktop/vault/TresorSicherheitTab').then((m) => ({
+          default: m.TresorSicherheitTab,
+        })),
+      )
 import { usePublicSettingsStore } from '@/stores/publicSettingsStore'
 
 type TabId = 'profile' | 'account' | 'security' | 'social' | 'connections' | 'audio' | 'ai' | 'danger'
@@ -79,9 +88,14 @@ export function Profile({ eingebettet = false }: ProfileProps = {}) {
           <PasswordTab />
           <TwoFactorTab />
           {social && <MessengerSicherheitTab />}
-          {typeof window !== 'undefined' &&
+          {TresorSicherheitTab &&
+            typeof window !== 'undefined' &&
             ('__TAURI_INTERNALS__' in window || '__TAURI__' in window) &&
-            publicSettings.vault_enabled && <TresorSicherheitTab />}
+            publicSettings.vault_enabled && (
+              <Suspense fallback={null}>
+                <TresorSicherheitTab />
+              </Suspense>
+            )}
           <DevicesTab social={showDeviceE2ee} />
         </div>
       )}

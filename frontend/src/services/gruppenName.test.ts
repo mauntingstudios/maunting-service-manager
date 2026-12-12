@@ -182,7 +182,7 @@ describe('Der örtliche Namensspeicher', () => {
 
     await merkeGruppenName(7, { name: 'Anwalt Sorgerecht', beschreibung: 'Termine' })
 
-    const roh = platte.get('msm:gruppennamen')
+    const roh = platte.get('msm:gruppennamen:10')
     expect(roh).toBeTruthy()
     expect(roh).not.toContain('Anwalt')
     expect(roh).not.toContain('Sorgerecht')
@@ -225,13 +225,13 @@ describe('Der örtliche Namensspeicher', () => {
   it('schreibt keinen Klartext, wenn das Siegel aktiv, aber zu ist', async () => {
     const modul = await mitSiegel()
     await modul.merkeGruppenName(7, { name: 'Küchenplanung' })
-    const vorher = platte.get('msm:gruppennamen')
+    const vorher = platte.get('msm:gruppennamen:10')
 
     modul.setzeInhaltsSchluessel(null)
     await modul.merkeGruppenName(8, { name: 'Steuerberater' })
 
     // Nichts geschrieben — kein Klartext, und auch die bestehende Zeile bleibt.
-    expect(platte.get('msm:gruppennamen')).toBe(vorher)
+    expect(platte.get('msm:gruppennamen:10')).toBe(vorher)
     expect(vorher).not.toContain('Steuerberater')
   })
 
@@ -242,8 +242,8 @@ describe('Der örtliche Namensspeicher', () => {
     const erst = await mitSiegel()
     await erst.merkeGruppenName(7, { name: 'Küchenplanung' })
 
-    const vertauscht = JSON.parse(platte.get('msm:gruppennamen')!)
-    platte.set('msm:gruppennamen', JSON.stringify({ '9': vertauscht['7'] }))
+    const vertauscht = JSON.parse(platte.get('msm:gruppennamen:10')!)
+    platte.set('msm:gruppennamen:10', JSON.stringify({ '9': vertauscht['7'] }))
 
     const zweit = await frischImportieren(erst.schluessel)
     const [gruppe] = await zweit.benenneGruppen([
@@ -257,9 +257,9 @@ describe('Der örtliche Namensspeicher', () => {
     await erst.merkeGruppenName(7, { name: 'Küchenplanung' })
     await erst.merkeGruppenName(8, { name: 'Sportverein' })
 
-    const roh = JSON.parse(platte.get('msm:gruppennamen')!)
+    const roh = JSON.parse(platte.get('msm:gruppennamen:10')!)
     roh['7'] = { v: 1, blob: 'nicht-entschluesselbar' }
-    platte.set('msm:gruppennamen', JSON.stringify(roh))
+    platte.set('msm:gruppennamen:10', JSON.stringify(roh))
 
     const zweit = await frischImportieren(erst.schluessel)
     const liste = [
@@ -286,10 +286,10 @@ describe('Der örtliche Namensspeicher', () => {
     expect(benannt.find((g) => g.id === 7)!.name).toBeNull()
     expect(benannt.find((g) => g.id === 8)!.name).toBe('Sportverein')
     // Und die Platte, nicht nur der Arbeitsspeicher.
-    expect(Object.keys(JSON.parse(platte.get('msm:gruppennamen')!))).toEqual(['8'])
+    expect(Object.keys(JSON.parse(platte.get('msm:gruppennamen:10')!))).toEqual(['8'])
 
     modul.leereGruppenNamen()
-    expect(platte.get('msm:gruppennamen')).toBeUndefined()
+    expect(platte.get('msm:gruppennamen:10')).toBeUndefined()
     benannt = await modul.benenneGruppen(liste)
     expect(benannt.find((g) => g.id === 8)!.name).toBeNull()
   })
@@ -299,7 +299,7 @@ describe('Der örtliche Namensspeicher', () => {
     // Liste der Gruppen dieses Menschen, ohne einen einzigen Namen darin.
     const { benenneGruppen, merkeGruppenName } = await frischImportieren()
     await merkeGruppenName(7, { name: '   ', beschreibung: null, logo: null })
-    expect(platte.get('msm:gruppennamen')).toBeUndefined()
+    expect(platte.get('msm:gruppennamen:10')).toBeUndefined()
 
     const [gruppe] = await benenneGruppen([
       { id: 7, name: null, description: null, avatar_url: null } as never,

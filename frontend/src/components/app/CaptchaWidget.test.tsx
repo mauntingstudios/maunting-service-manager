@@ -1,8 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { act, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import * as client from '@/api/client'
 import i18n from '@/i18n'
-import { CaptchaWidget, type CaptchaStatus } from './CaptchaWidget'
+import { CaptchaWidget, captchaSperrt, type CaptchaStatus } from './CaptchaWidget'
 
 vi.mock('@/api/client', () => ({
   api: vi.fn(),
@@ -54,9 +54,16 @@ describe('CaptchaWidget', () => {
     skript()?.remove()
   })
 
-  it('zeigt einen Hinweis, wenn das Anbieterskript gar nicht laedt', async () => {
-    render(<CaptchaWidget onVerify={() => {}} />)
+  it('laedt Turnstile nicht vor expliziter Nutzerfreigabe und zeigt einen Hinweis bei Script-Fehler', async () => {
+    const status: CaptchaStatus[] = []
+    render(<CaptchaWidget onVerify={() => {}} onStatusChange={(s) => status.push(s)} />)
 
+    const ladenKnopf = await screen.findByRole('button', { name: i18n.t('captcha.external.loadButton') })
+    expect(skript()).toBeNull()
+    expect(status.at(-1)).toBe('ready')
+    expect(captchaSperrt(status.at(-1)!)).toBe(true)
+
+    fireEvent.click(ladenKnopf)
     await waitFor(() => expect(skript()).not.toBeNull())
     await act(async () => {
       skript()!.dispatchEvent(new Event('error'))
@@ -64,6 +71,7 @@ describe('CaptchaWidget', () => {
 
     const hinweis = await screen.findByRole('alert')
     expect(hinweis.textContent).toContain('Sicherheitsabfrage konnte nicht geladen werden')
+    expect(status.at(-1)).toBe('failed')
   })
 
   it('zeigt den Hinweis auch, wenn das Skript laedt, der Anbieter sich aber nie meldet', async () => {
@@ -73,6 +81,9 @@ describe('CaptchaWidget', () => {
       await act(async () => {
         await vi.advanceTimersByTimeAsync(0)
       })
+
+      expect(skript()).toBeNull()
+      fireEvent.click(screen.getByRole('button', { name: i18n.t('captcha.external.loadButton') }))
 
       const geladenes = skript()
       expect(geladenes).not.toBeNull()
@@ -111,6 +122,9 @@ describe('CaptchaWidget', () => {
   it('meldet failed, wenn das Anbieterskript geblockt wird', async () => {
     const status: CaptchaStatus[] = []
     render(<CaptchaWidget onVerify={() => {}} onStatusChange={(s) => status.push(s)} />)
+    const ladenKnopf = await screen.findByRole('button', { name: i18n.t('captcha.external.loadButton') })
+    expect(skript()).toBeNull()
+    fireEvent.click(ladenKnopf)
     await waitFor(() => expect(skript()).not.toBeNull())
     await act(async () => {
       skript()!.dispatchEvent(new Event('error'))
@@ -118,18 +132,26 @@ describe('CaptchaWidget', () => {
     expect(status.at(-1)).toBe('failed')
   })
 
-  it('geht von ready ueber verified zurueck auf ready, wenn das Token ablaeuft', async () => {
+  it('geht von ready ueber verified zurueck auf ready, wenn das Token ablaeuft und behaelt Einwilligung bei resetKey', async () => {
     let optionen: Record<string, (token?: string) => void> = {}
+    const resetSpy = vi.fn()
     ;(window as unknown as { turnstile: unknown }).turnstile = {
       render: (_el: HTMLElement, opts: Record<string, (token?: string) => void>) => {
         optionen = opts
         return 'widget-1'
       },
+      reset: resetSpy,
       remove: () => {},
     }
     const status: CaptchaStatus[] = []
     const tokens: string[] = []
-    render(<CaptchaWidget onVerify={(t) => tokens.push(t)} onStatusChange={(s) => status.push(s)} />)
+    const { rerender } = render(
+      <CaptchaWidget onVerify={(t) => tokens.push(t)} onStatusChange={(s) => status.push(s)} resetKey={0} />,
+    )
+    const ladenKnopf = await screen.findByRole('button', { name: i18n.t('captcha.external.loadButton') })
+    expect(optionen.callback).toBeUndefined()
+    fireEvent.click(ladenKnopf)
+
     await waitFor(() => expect(status.at(-1)).toBe('ready'))
 
     await act(async () => optionen.callback('token-abc'))
@@ -139,6 +161,30 @@ describe('CaptchaWidget', () => {
     await act(async () => optionen['expired-callback']())
     expect(status.at(-1)).toBe('ready')
     expect(tokens.at(-1)).toBe('')
+
+    rerender(
+      <CaptchaWidget onVerify={(t) => tokens.push(t)} onStatusChange={(s) => status.push(s)} resetKey={1} />,
+    )
+    expect(resetSpy).toHaveBeenCalledWith('widget-1')
+    expect(screen.queryByRole('button', { name: i18n.t('captcha.external.loadButton') })).toBeNull()
+  })
+
+  it.each([
+    ['hcaptcha', 'https://js.hcaptcha.com/1/api.js', 'hCaptcha'],
+    ['recaptcha', 'https://www.google.com/recaptcha/api.js', 'Google reCAPTCHA'],
+  ] as const)('blockiert %s vor Klick auf Lade-Button und injiziert Skript erst danach', async (provider, baseUrl, label) => {
+    vi.mocked(client.api).mockResolvedValue({ enabled: true, provider, site_key: 'test-key' })
+    render(<CaptchaWidget onVerify={vi.fn()} />)
+
+    const ladenKnopf = await screen.findByRole('button', { name: i18n.t('captcha.external.loadButton') })
+    expect(screen.getByText(new RegExp(label))).toBeInTheDocument()
+    expect(document.querySelector(`script[src^="${baseUrl}"]`)).toBeNull()
+
+    fireEvent.click(ladenKnopf)
+    await waitFor(() => {
+      expect(document.querySelector(`script[src^="${baseUrl}"]`)).not.toBeNull()
+    })
+    document.querySelector(`script[src^="${baseUrl}"]`)?.remove()
   })
 
   it.each([

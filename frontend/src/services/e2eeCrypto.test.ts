@@ -355,5 +355,25 @@ describe('e2eeCrypto (@msdis/shield Zero-Knowledge)', () => {
       expect(validateEnvelopeIntegrity('').valid).toBe(false)
       expect(validateEnvelopeIntegrity('sv-e2ee-group-v1:00112233445566ff.short').valid).toBe(false)
     })
+
+    it('lehnt Legacy-JSON-Array-Hybrid-Umschläge ab sobald extraAad gefordert ist', async () => {
+      const { encryptString, importAesGcmRawKey } = await import('@msdis/shield/aead')
+      const { rsaOaepEncrypt, importRsaOaepPublicKey } = await import('@msdis/shield/asymmetric')
+      const { formatEnvelope } = await import('@msdis/shield/format-versioning')
+      const { E2EE_HYBRID_ENVELOPE_SPEC } = await import('./e2eeCrypto')
+
+      const paar = await generateLocalE2eeKeyPair()
+      const rawKey = crypto.getRandomValues(new Uint8Array(32))
+      const symKey = await importAesGcmRawKey(rawKey, ['encrypt'])
+      const rsaPub = await importRsaOaepPublicKey(JSON.parse(paar.publicKeyJwk) as JsonWebKey)
+      const wrappedKey = await rsaOaepEncrypt(JSON.stringify(Array.from(rawKey)), rsaPub)
+      const ciphertext = await encryptString('legacy-secret', symKey, 'msm:hybrid:aad')
+      const legacyEnvelope = formatEnvelope(E2EE_HYBRID_ENVELOPE_SPEC, `${wrappedKey}.${ciphertext}`)
+
+      expect(await decryptE2eeHybrid(legacyEnvelope, paar.privateKeyJwk)).toBe('legacy-secret')
+      await expect(
+        decryptE2eeHybrid(legacyEnvelope, paar.privateKeyJwk, 'msm:team-vault-keyslot:v2:1:1'),
+      ).rejects.toThrow()
+    }, 30_000)
   })
 })

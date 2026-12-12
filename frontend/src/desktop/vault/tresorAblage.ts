@@ -104,6 +104,7 @@ interface Fach {
 }
 
 let fach: Fach | null = null
+let ladeEpoche = 0
 
 function dbName(konto: number): string {
   return `${DB_PRAEFIX}${konto}`
@@ -211,7 +212,9 @@ function altVorhanden(bucket: string): boolean {
  */
 export async function ablageLaden(bucket: string): Promise<void> {
   ablageSchliessen()
+  const epoche = ladeEpoche
   const konto = angemeldetesKonto()
+  const nochAktuell = () => epoche === ladeEpoche && angemeldetesKonto() === konto
   const alt: Fach = {
     bucket,
     konto,
@@ -233,13 +236,22 @@ export async function ablageLaden(bucket: string): Promise<void> {
   let warte: WarteZeile[]
   try {
     db = await oeffnen(konto)
+    if (!nochAktuell()) {
+      db.close()
+      return
+    }
     const tx = db.transaction([EINTRAEGE, WARTESCHLANGE, STAND], 'readonly')
     ;[stand, eintraege, warte] = await Promise.all([
       anfrage(tx.objectStore(STAND).get(bucket)) as Promise<{ rev: number; umgezogen: boolean } | undefined>,
       anfrage(tx.objectStore(EINTRAEGE).getAll(bucketBereich(bucket))) as Promise<Zeile[]>,
       anfrage(tx.objectStore(WARTESCHLANGE).getAll(bucketBereich(bucket))) as Promise<WarteZeile[]>,
     ])
+    if (!nochAktuell()) {
+      db.close()
+      return
+    }
   } catch (err) {
+    if (!nochAktuell()) return
     console.warn('Tresor-Ablage: IndexedDB nicht nutzbar, bleibe beim localStorage.', err)
     fach = alt
     return
@@ -249,7 +261,7 @@ export async function ablageLaden(bucket: string): Promise<void> {
     // Erster Umzug. Mit ungesendeten Änderungen wird gewartet, bis ein
     // vollständiger Abgleich die Warteschlange geleert hat (`ablageUmziehen`).
     fach = alt
-    if (alt.queue.length === 0) await umziehen(db)
+    if (alt.queue.length === 0) await umziehen(db, false, epoche, konto)
     else db.close()
     return
   }
@@ -282,7 +294,7 @@ export async function ablageLaden(bucket: string): Promise<void> {
     neu.queue.push(eintrag)
   }
   neu.rev = Math.min(neu.rev, alt.rev)
-  await umziehen(db, true)
+  await umziehen(db, true, epoche, konto)
 }
 
 /**
@@ -291,9 +303,19 @@ export async function ablageLaden(bucket: string): Promise<void> {
  * Warteschlange: fiele die App danach auf eine ältere Fassung zurück, gingen
  * ungesendete Änderungen sonst verloren.
  */
-async function umziehen(db: IDBDatabase, bereitsUmgezogen = false): Promise<void> {
+async function umziehen(
+  db: IDBDatabase,
+  bereitsUmgezogen = false,
+  epoche = ladeEpoche,
+  konto = angemeldetesKonto(),
+): Promise<void> {
   const aktuell = fach
-  if (!aktuell || (!bereitsUmgezogen && aktuell.queue.length > 0)) {
+  if (
+    !aktuell ||
+    epoche !== ladeEpoche ||
+    angemeldetesKonto() !== konto ||
+    (!bereitsUmgezogen && aktuell.queue.length > 0)
+  ) {
     db.close()
     return
   }
@@ -349,17 +371,24 @@ async function umziehen(db: IDBDatabase, bereitsUmgezogen = false): Promise<void
 /** Nach einem vollständigen Abgleich: zieht um, falls noch nicht geschehen. */
 export async function ablageUmziehen(): Promise<void> {
   const aktuell = fach
+  const epoche = ladeEpoche
   const konto = angemeldetesKonto()
   if (!aktuell || aktuell.db || konto === null || typeof indexedDB === 'undefined') return
   if (aktuell.queue.length > 0) return
   try {
-    await umziehen(await oeffnen(konto))
+    const db = await oeffnen(konto)
+    if (epoche !== ladeEpoche || angemeldetesKonto() !== konto || fach !== aktuell) {
+      db.close()
+      return
+    }
+    await umziehen(db, false, epoche, konto)
   } catch (err) {
     console.warn('Tresor-Ablage: IndexedDB nicht nutzbar.', err)
   }
 }
 
 export function ablageSchliessen(): void {
+  ladeEpoche += 1
   fach?.db?.close()
   fach = null
 }

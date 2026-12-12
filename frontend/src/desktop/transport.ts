@@ -11,8 +11,13 @@ import { invoke } from '@tauri-apps/api/core'
 
 import { registriereNativeSitzung, AuthExpiredError } from '@/api/client'
 import { apiUrl } from '@/config/api'
+import { still } from '@/lib/still'
+
+export const SESSION_RESTORED_EVENT = 'msm:session-restored'
+const NACHZIEH_WARTEZEIT_MS = 300
 
 let accessToken: string | null = null
+let sitzungsReconnectHandler: (() => Promise<boolean>) | null = null
 
 export function setzeAccessToken(token: string | null): void {
   accessToken = token
@@ -20,6 +25,41 @@ export function setzeAccessToken(token: string | null): void {
 
 export function istAngemeldet(): boolean {
   return accessToken !== null
+}
+
+/** Benachrichtigt laufende Module (Tresor, Bild-Hooks, Sockets), dass die Sitzung wieder steht. */
+export function benachrichtigeSitzungWiederhergestellt(): void {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(SESSION_RESTORED_EVENT))
+  }
+}
+
+/** Registriert die zentrale Wiederanmelde-Routine der aktiven App-Hülle (MSS oder Pontis). */
+export function registriereSitzungsReconnect(handler: (() => Promise<boolean>) | null): void {
+  sitzungsReconnectHandler = handler
+}
+
+/** Versucht, die Sitzung über die aktive App-Hülle (oder direkt per Refresh) neu aufzubauen. */
+export async function sitzungNeuVerbinden(): Promise<boolean> {
+  if (sitzungsReconnectHandler) {
+    return sitzungsReconnectHandler()
+  }
+  const res = await stillAnmeldenDetail(REFRESH_TIMEOUT_MS)
+  if (res.status !== 'erfolg') {
+    return false
+  }
+  try {
+    const { useAuthStore } = await import('@/stores/authStore')
+    await useAuthStore.getState().checkAuth()
+    const state = useAuthStore.getState()
+    if (state.isAuthenticated && state.user) {
+      benachrichtigeSitzungWiederhergestellt()
+      return true
+    }
+    return false
+  } catch {
+    return false
+  }
 }
 
 /** Beim Abmelden: alles vergessen — Speicher und Tresor. */
@@ -55,6 +95,24 @@ let refreshPromise: Promise<AnmeldeErgebnis> | null = null
 
 export function stillAnmeldenDetail(timeoutMs = REFRESH_TIMEOUT_MS): Promise<AnmeldeErgebnis> {
   if (refreshPromise) {
+    return refreshPromise
+  }
+  const locks = typeof navigator !== 'undefined' ? navigator.locks : undefined
+  if (locks && typeof locks.request === 'function') {
+    let lockEntered = false
+    refreshPromise = (async () => {
+      try {
+        return await locks.request('msm:auth:refresh', () => {
+          lockEntered = true
+          return _stillAnmeldenDetailIntern(timeoutMs)
+        })
+      } catch (err) {
+        if (lockEntered) throw err
+        return await _stillAnmeldenDetailIntern(timeoutMs)
+      } finally {
+        refreshPromise = null
+      }
+    })()
     return refreshPromise
   }
   refreshPromise = (async () => {
@@ -107,7 +165,9 @@ async function _stillAnmeldenDetailIntern(timeoutMs: number): Promise<AnmeldeErg
   try {
     refresh = await invoke<string | null>('refresh_token_laden')
   } catch {
-    return { status: 'abgelehnt', grund: 'verweigert' }
+    // Vorübergehender Schlüsselfach-Aussetzer (z. B. Credential Manager nach Standby)
+    // darf niemals zur Neukopplung führen — als offline behandeln.
+    return { status: 'offline' }
   }
 
   if (!refresh) {
@@ -116,12 +176,16 @@ async function _stillAnmeldenDetailIntern(timeoutMs: number): Promise<AnmeldeErg
 
   let res = await _sendeRefresh(refresh, timeoutMs)
 
-  // Hat inzwischen ein Geschwisterfenster (Hauptfenster / Overlay / Browser) das
-  // gemeinsame Schluesselfach-Token weiterrotiert, einmal mit dem neueren Token
-  // nachziehen, statt das Geraet vorschnell auf `abgelehnt` zu setzen.
+  // Hat inzwischen ein Geschwisterfenster (Hauptfenster / Overlay / zweites Pontis-Fenster)
+  // das gemeinsame Schluesselfach-Token weiterrotiert, einmal mit dem neueren Token
+  // nachziehen — bei Cross-Process-Races ggf. nach kurzer Wartezeit erneut lesen.
   if (res.stand === 'verweigert') {
     try {
-      const aktueller = await invoke<string | null>('refresh_token_laden')
+      let aktueller = await invoke<string | null>('refresh_token_laden')
+      if (!aktueller || aktueller === refresh) {
+        await new Promise((resolve) => setTimeout(resolve, NACHZIEH_WARTEZEIT_MS))
+        aktueller = await invoke<string | null>('refresh_token_laden')
+      }
       if (aktueller && aktueller !== refresh) {
         res = await _sendeRefresh(aktueller, timeoutMs)
       }
@@ -143,7 +207,19 @@ async function _stillAnmeldenDetailIntern(timeoutMs: number): Promise<AnmeldeErg
   }
 
   accessToken = res.tokens.access_token
-  await invoke('refresh_token_speichern', { token: res.tokens.refresh_token })
+  // Die Rotation ist gelungen — die Sitzung steht, auch wenn der OS-Tresor den
+  // neuen Refresh-Token nicht ablegt (Windows Hello/KCM gesperrt, Credential
+  // Manager verweigert das Ueberschreiben). Bis 12.12.2026 warf dieser
+  // Schreibfehler die ganze Wiederherstellung weg: Pontis blieb danach im
+  // Pruefzustand haengen, der wie "gekoppelt" aussah, waehrend keine Anfrage
+  // mehr durchging. Der alte Token im Tresor bleibt gueltig — fuer gekoppelte
+  // Geraete gibt das Panel denselben, noch unbenutzten Nachfolger erneut aus
+  // (`find_used_refresh_token`).
+  try {
+    await invoke('refresh_token_speichern', { token: res.tokens.refresh_token })
+  } catch (fehler) {
+    still(fehler, 'transport:refreshTokenSpeichern')
+  }
   return { status: 'erfolg' }
 }
 

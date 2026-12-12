@@ -5,6 +5,7 @@ und `routers/browser_suche.py`).
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from types import SimpleNamespace
@@ -225,12 +226,13 @@ async def test_stream_suchzusammenfassung_erfolg(db, monkeypatch, caplog) -> Non
             )
         ]
 
-    # start, content 1, content 2, done
-    assert len(events) == 4
-    assert '"type": "start"' in events[0]
-    assert '"text": "Hier ist "' in events[1]
-    assert '"text": "die Zusammenfassung [1]."' in events[2]
-    assert '"type": "done"' in events[3]
+    # Optionales Keepalive-Kommentar-Event vorab zulassen; danach start, content 1, content 2, done
+    data_events = [e for e in events if e.lstrip().startswith("data:")]
+    assert len(data_events) == 4
+    assert '"type": "start"' in data_events[0]
+    assert '"text": "Hier ist "' in data_events[1]
+    assert '"text": "die Zusammenfassung [1]."' in data_events[2]
+    assert '"type": "done"' in data_events[3]
     # Fertig-Lauf ist mit Modell und Zeichenzahl nachvollziehbar, ohne Inhalt.
     assert "Suchzusammenfassung fertig modell=gpt-4o-mini" in caplog.text
     assert "zeichen=33" in caplog.text
@@ -411,40 +413,47 @@ async def test_stream_suchzusammenfassung_leere_antwort(db, monkeypatch, caplog)
             )
         ]
 
-    assert '"type": "start"' in events[0]
-    assert '"type": "error"' in events[-1]
-    assert "AI_PROVIDER_EMPTY_RESPONSE" in events[-1]
+    data_events = [e for e in events if e.lstrip().startswith("data:")]
+    assert '"type": "start"' in data_events[0]
+    assert '"type": "error"' in data_events[-1]
+    assert "AI_PROVIDER_EMPTY_RESPONSE" in data_events[-1]
     assert "fehler=leere_antwort" in caplog.text
 
 
-def test_deute_umschreibung_gueltig_und_rueckfall() -> None:
-    gut = ai_search_summary_service._deute_umschreibung(
-        '{"suchanfragen": ["GTA 6 Release Datum", "GTA 6 Preis"], "themenwechsel": true}',
+def test_deute_recherche_plan_gueltig_und_rueckfall() -> None:
+    gut = ai_search_summary_service._deute_recherche_plan(
+        '{"genuegt_kontext": false, "themenwechsel": true, "suchanfragen": ["GTA 6 Release Datum", "GTA 6 Preis", "GTA 6 Editionen", "GTA 6 Trailer"], "seiten_lesen": [1, 14], "deep_dive_indices": [14], "folgefragen": ["Welche Edition lohnt sich?"], "verwandte_suchen": ["GTA 6 Systemanforderungen"]}',
         "Wann kommt das raus?",
+        True,
     )
-    assert gut == {"suchanfragen": ["GTA 6 Release Datum", "GTA 6 Preis"], "themenwechsel": True}
+    assert gut["genuegt_kontext"] is False
+    assert gut["themenwechsel"] is True
+    # Keine kuenstliche 3er-Kappe auf Suchanfragen
+    assert len(gut["suchanfragen"]) == 4
+    assert gut["seiten_lesen"] == [1, 14]
+    assert gut["deep_dive_indices"] == [14]
+    assert gut["folgefragen"] == ["Welche Edition lohnt sich?"]
+    assert gut["verwandte_suchen"] == ["GTA 6 Systemanforderungen"]
 
     # Markdown-Zaun wird abgestreift
-    zaun = ai_search_summary_service._deute_umschreibung(
+    zaun = ai_search_summary_service._deute_recherche_plan(
         '```json\n{"suchanfragen": ["Gulasch Rezept"], "themenwechsel": true}\n```',
         "Gulaschrezept?",
+        True,
     )
     assert zaun["suchanfragen"] == ["Gulasch Rezept"]
     assert zaun["themenwechsel"] is True
+    assert zaun["genuegt_kontext"] is False
 
-    # Mehr als drei Anfragen werden beschnitten
-    viele = ai_search_summary_service._deute_umschreibung(
-        json.dumps({"suchanfragen": ["a", "b", "c", "d", "e"], "themenwechsel": False}),
-        "q",
-    )
-    assert viele["suchanfragen"] == ["a", "b", "c"]
+    # Kaputter Output fällt im Verlauf auf wörtliche Nachsuche und bei Erstsuche auf genuegt_kontext=True zurück
+    for kaputt in ["", "kein json", "[1, 2]"]:
+        fb_verlauf = ai_search_summary_service._deute_recherche_plan(kaputt, "Originalfrage", True)
+        assert fb_verlauf["suchanfragen"] == ["Originalfrage"]
+        assert fb_verlauf["genuegt_kontext"] is False
 
-    # Jede Abweichung fällt auf die wörtliche Nachsuche ohne Themenwechsel zurück
-    for kaputt in ["", "kein json", "[1, 2]", '{"anders": 1}', '{"suchanfragen": []}']:
-        assert ai_search_summary_service._deute_umschreibung(kaputt, "Originalfrage") == {
-            "suchanfragen": ["Originalfrage"],
-            "themenwechsel": False,
-        }
+        fb_erst = ai_search_summary_service._deute_recherche_plan(kaputt, "Originalfrage", False)
+        assert fb_erst["suchanfragen"] == []
+        assert fb_erst["genuegt_kontext"] is True
 
 
 def _nutzer_mit_anbieter(db) -> tuple:
@@ -469,37 +478,58 @@ async def _ereignisse_sammeln(service, **kwargs) -> list[str]:
 
 
 def _ereignis_typen(events: list[str]) -> list[str]:
-    return [json.loads(e.split("data:", 1)[1])["type"] for e in events]
+    return [json.loads(e.split("data:", 1)[1])["type"] for e in events if e.lstrip().startswith("data:")]
 
 
 @pytest.mark.asyncio
-async def test_folgefrage_schreibt_um_sucht_zweimal_und_oeffnet_zwei_seiten(db, monkeypatch) -> None:
+async def test_folgefrage_plant_frei_ohne_2er_oder_3er_kappe(db, monkeypatch) -> None:
     user, _ = _nutzer_mit_anbieter(db)
     monkeypatch.setattr("services.permission_service.has_global_permission", lambda _db, _u, _k: True)
 
-    anfragen: list[str] = []
+    anfragen: list[dict] = []
 
-    def fake_treffer(query: str, limit: int = 5):
-        anfragen.append(query)
-        return [{"title": f"Treffer zu {query}", "url": f"https://example.com/{query}", "snippet": "Auszug"}]
+    def fake_ergebnis(query: str, *, limit=None, sicher: bool = False, sprache=None, **_kwargs):
+        anfragen.append({"query": query, "limit": limit, "sicher": sicher, "sprache": sprache})
+        return {
+            "treffer": [
+                {"title": f"Treffer zu {query}", "url": f"https://example.com/{len(anfragen)}", "snippet": "Auszug"}
+            ]
+        }
 
-    monkeypatch.setattr(ai_search_summary_service.ai_web_search_service, "searxng_treffer", fake_treffer)
+    monkeypatch.setattr(ai_search_summary_service.ai_web_search_service, "searxng_ergebnis", fake_ergebnis)
 
     ge_scrapet: list[str] = []
 
-    def fake_scrape(url: str, max_chars: int = 3500, *args, **kwargs):
-        ge_scrapet.append(url)
-        return {"title": "Seite", "url": url, "content": "Voller Seiteninhalt"}
+    def fake_scrape_parallel(urls, max_chars=3000, limit=8, deep=False, timeout=3.5):
+        ge_scrapet.extend(urls)
+        return {u: f"Voller Seiteninhalt {u}" for u in urls}
 
-    monkeypatch.setattr(ai_search_summary_service.ai_web_search_service, "scrape_url", fake_scrape)
+    monkeypatch.setattr(ai_search_summary_service.ai_web_search_service, "scrape_top_urls_parallel", fake_scrape_parallel)
+
+    planer_runden = {"n": 0}
 
     async def fake_stream(*args, **kwargs) -> AsyncIterator[StreamChunk]:
         messages = kwargs.get("messages", [])
-        if messages and messages[0].get("role") == "system" and "Metasuche" in messages[0].get("content", ""):
-            yield StreamChunk(
-                kind="content",
-                text='{"suchanfragen": ["Grafikkarte einbauen Anleitung", "Grafikkarte Stromanschluss", "dritte Anfrage"], "themenwechsel": true}',
-            )
+        if messages and messages[0].get("role") == "system" and "Recherche-Planer" in messages[0].get("content", ""):
+            planer_runden["n"] += 1
+            if planer_runden["n"] == 1:
+                yield StreamChunk(
+                    kind="content",
+                    text=json.dumps({
+                        "genuegt_kontext": False,
+                        "themenwechsel": True,
+                        "suchanfragen": [
+                            "Grafikkarte einbauen Anleitung",
+                            "Grafikkarte Stromanschluss 12VHPWR",
+                            "PCIe Slot Verriegelung",
+                        ],
+                        "seiten_lesen": [1, 2, 3],
+                        "folgefragen": ["Welches Netzteil reicht aus?"],
+                        "verwandte_suchen": ["PCIe 5.0 Netzteil"],
+                    }),
+                )
+            else:
+                yield StreamChunk(kind="content", text='{"genuegt_kontext": true, "suchanfragen": []}')
         else:
             yield StreamChunk(kind="content", text="Antwort [3].")
 
@@ -512,19 +542,25 @@ async def test_folgefrage_schreibt_um_sucht_zweimal_und_oeffnet_zwei_seiten(db, 
         q="Und wie baue ich eine Grafikkarte ein?",
         treffer=[{"index": 1, "titel": "GTA 6", "url": "https://example.com/gta", "inhalt": "Release"}],
         verlauf=[{"role": "user", "content": "Wann kommt GTA 6?"}],
+        sicher=True,
+        sprache="de",
     )
     typen = _ereignis_typen(events)
 
-    # Zwei Nachsuchen (nicht drei), danach neue Treffer, dann Antwort
-    assert anfragen == ["Grafikkarte einbauen Anleitung", "Grafikkarte Stromanschluss"]
-    assert typen.count("recherche") == 2
+    assert [a["query"] for a in anfragen] == [
+        "Grafikkarte einbauen Anleitung",
+        "Grafikkarte Stromanschluss 12VHPWR",
+        "PCIe Slot Verriegelung",
+    ]
+    assert all(a["limit"] is None and a["sicher"] is True and a["sprache"] == "de" for a in anfragen)
+    assert typen.count("recherche") == 3
     assert "neue_treffer" in typen
+    assert "vorschlaege" in typen
     assert "done" in typen
-    # Höchstens zwei Seiten geöffnet
-    assert len(ge_scrapet) == 2
-    # Themenwechsel: alte GTA-Treffer sind raus, Kennziffern beginnen frisch
+    assert len(ge_scrapet) == 3
+    # Themenwechsel: alte GTA-Treffer sind raus, Kennziffern beginnen frisch mit [1, 2, 3]
     treffer_event = json.loads([e for e in events if '"neue_treffer"' in e][0].split("data:", 1)[1])
-    assert [t["index"] for t in treffer_event["treffer"]] == [1, 2]
+    assert [t["index"] for t in treffer_event["treffer"]] == [1, 2, 3]
 
 
 @pytest.mark.asyncio
@@ -533,21 +569,26 @@ async def test_vertiefung_behaelt_alte_treffer_und_trennt_abschnitte(db, monkeyp
     monkeypatch.setattr("services.permission_service.has_global_permission", lambda _db, _u, _k: True)
     monkeypatch.setattr(
         ai_search_summary_service.ai_web_search_service,
-        "searxng_treffer",
-        lambda query, limit=5: [{"title": "Neu", "url": "https://example.com/neu", "snippet": "Frisch"}],
+        "searxng_ergebnis",
+        lambda query, limit=None, **_kw: {"treffer": [{"title": "Neu", "url": "https://example.com/neu", "snippet": "Frisch"}]},
     )
     monkeypatch.setattr(
         ai_search_summary_service.ai_web_search_service,
-        "scrape_url",
-        lambda url, max_chars=3500, *args, **kwargs: {"title": "S", "url": url, "content": ""},
+        "scrape_top_urls_parallel",
+        lambda urls, *a, **kw: {},
     )
 
     gesehen: dict = {}
+    planer_runden = {"n": 0}
 
     async def fake_stream(*args, **kwargs) -> AsyncIterator[StreamChunk]:
         messages = kwargs.get("messages", [])
-        if messages and messages[0].get("role") == "system" and "Metasuche" in messages[0].get("content", ""):
-            yield StreamChunk(kind="content", text='{"suchanfragen": ["Brot Wasser Menge"], "themenwechsel": false}')
+        if messages and messages[0].get("role") == "system" and "Recherche-Planer" in messages[0].get("content", ""):
+            planer_runden["n"] += 1
+            if planer_runden["n"] == 1:
+                yield StreamChunk(kind="content", text='{"genuegt_kontext": false, "suchanfragen": ["Brot Wasser Menge"], "themenwechsel": false}')
+            else:
+                yield StreamChunk(kind="content", text='{"genuegt_kontext": true, "suchanfragen": []}')
         else:
             gesehen["messages"] = messages
             yield StreamChunk(kind="content", text="Antwort [1] [2].")
@@ -577,16 +618,16 @@ async def test_kaputtes_umschreiben_faellt_auf_woertliche_suche_zurueck(db, monk
     monkeypatch.setattr("services.permission_service.has_global_permission", lambda _db, _u, _k: True)
     monkeypatch.setattr(
         ai_search_summary_service.ai_web_search_service,
-        "searxng_treffer",
-        lambda query, limit=5: [],
+        "searxng_ergebnis",
+        lambda query, limit=None, **_kw: {"treffer": []},
     )
     monkeypatch.setattr(
         ai_search_summary_service.ai_web_search_service,
-        "scrape_url",
-        lambda url, max_chars=3500, *args, **kwargs: {"title": "S", "url": url, "content": ""},
+        "scrape_top_urls_parallel",
+        lambda urls, *a, **kw: {},
     )
 
-    # Umschreiben liefert kein JSON, die Antwort danach läuft normal
+    # Planer liefert kein JSON, die Antwort danach läuft normal
     aufrufe = {"n": 0}
 
     async def zaehlender_stream(*args, **kwargs) -> AsyncIterator[StreamChunk]:
@@ -607,7 +648,7 @@ async def test_kaputtes_umschreiben_faellt_auf_woertliche_suche_zurueck(db, monk
         verlauf=[{"role": "user", "content": "Hallo"}],
     )
     assert "done" in _ereignis_typen(events)
-    assert aufrufe["n"] == 2  # Umschreiben + Antwort, kein Abbruch
+    assert aufrufe["n"] == 2  # Planer + Antwort, kein Abbruch
 
 
 def test_browser_suche_zusammenfassung_route(db, monkeypatch) -> None:
@@ -766,7 +807,7 @@ async def test_stream_suchzusammenfassung_scrapes_initial_top_results(db, monkey
 
     scraped_urls = []
 
-    def fake_scrape_parallel(urls, max_chars=2500, limit=4):
+    def fake_scrape_parallel(urls, max_chars=2500, limit=4, **_kwargs):
         scraped_urls.extend(urls)
         return {u: f"Extrahierter Volltext fuer {u}" for u in urls}
 
@@ -810,27 +851,46 @@ async def test_stream_suchzusammenfassung_followup_preserves_fulltext(db, monkey
     user, _ = _nutzer_mit_anbieter(db)
     monkeypatch.setattr("services.permission_service.has_global_permission", lambda _db, _u, _k: True)
 
-    async def fake_umschreiben(*args, **kwargs):
-        return {"suchanfragen": ["Witcher 4 Release"], "themenwechsel": False}
+    runden = {"n": 0}
 
-    monkeypatch.setattr(
-        ai_search_summary_service,
-        "suchanfragen_umschreiben",
-        fake_umschreiben,
-    )
+    async def fake_planer(*args, **kwargs):
+        runden["n"] += 1
+        if runden["n"] == 1:
+            return {
+                "genuegt_kontext": False,
+                "themenwechsel": False,
+                "suchanfragen": ["Witcher 4 Release"],
+                "seiten_lesen": [1, 2],
+                "deep_dive_indices": [],
+                "folgefragen": [],
+                "verwandte_suchen": [],
+            }
+        return {
+            "genuegt_kontext": True,
+            "themenwechsel": False,
+            "suchanfragen": [],
+            "seiten_lesen": [2],
+            "deep_dive_indices": [],
+            "folgefragen": [],
+            "verwandte_suchen": [],
+        }
 
-    def fake_searx_treffer(query, limit=5):
-        return [{
-            "title": "Frische News",
-            "url": "https://example.com/frisch",
-            "snippet": "Neuer Snippet-Text",
-        }]
-
-    monkeypatch.setattr(ai_search_summary_service.ai_web_search_service, "searxng_treffer", fake_searx_treffer)
+    monkeypatch.setattr(ai_search_summary_service, "plane_recherche", fake_planer)
     monkeypatch.setattr(
         ai_search_summary_service.ai_web_search_service,
-        "scrape_url",
-        lambda url, max_chars=3500, *args, **kwargs: {"title": "Frische News", "url": url, "content": "Volltext ueber 1000 Zeichen: " + ("Detail " * 150)},
+        "searxng_ergebnis",
+        lambda query, limit=None, **_kw: {
+            "treffer": [{
+                "title": "Frische News",
+                "url": "https://example.com/frisch",
+                "snippet": "Neuer Snippet-Text",
+            }]
+        },
+    )
+    monkeypatch.setattr(
+        ai_search_summary_service.ai_web_search_service,
+        "scrape_top_urls_parallel",
+        lambda urls, *a, **kw: {u: "Volltext ueber 1000 Zeichen: " + ("Detail " * 150) for u in urls},
     )
 
     gesehen: dict = {}
@@ -857,54 +917,368 @@ async def test_stream_suchzusammenfassung_followup_preserves_fulltext(db, monkey
     assert "Volltext-Auszug: Volltext ueber 1000 Zeichen:" in nutzer_msg
 
 
-def test_erkenne_deep_dive_quellen() -> None:
-    treffer = [
-        {"index": 1, "titel": "Tom's Hardware RTX 5090", "url": "https://www.tomshardware.com/gpu/5090"},
-        {"index": 2, "titel": "Heise Online Benchmark", "url": "https://www.heise.de/news/benchmarks"},
-        {"index": 3, "titel": "ComputerBase Test", "url": "https://www.computerbase.de/artikel"},
+@pytest.mark.asyncio
+async def test_autonome_erstsuche_und_quellen_jenseits_15_mit_map_vorverdichtung(db, monkeypatch) -> None:
+    """Positivtest: Autonome Nachrecherche auf Erstsuche (ohne Verlauf) + 25. Quelle und Map-Vorverdichtung."""
+    user, _ = _nutzer_mit_anbieter(db)
+    monkeypatch.setattr("services.permission_service.has_global_permission", lambda _db, _u, _k: True)
+    monkeypatch.setattr(
+        ai_search_summary_service.ai_web_search_service,
+        "scrape_top_urls_parallel",
+        lambda urls, *a, **kw: {},
+    )
+    monkeypatch.setattr(
+        ai_search_summary_service.ai_web_search_service,
+        "searxng_ergebnis",
+        lambda query, limit=None, **_kw: {
+            "treffer": [
+                {"title": f"Zusatzquelle zu {query}", "url": "https://example.org/26", "snippet": "Wichtiger Zusatzfakt"}
+            ]
+        },
+    )
+    # Niedriges direktes Budget erzwingt die parallele Map-Vorverdichtung
+    monkeypatch.setattr(ai_search_summary_service, "DIREKT_KONTEXT_ZEICHEN", 1200)
+    monkeypatch.setattr(ai_search_summary_service, "MAP_BATCH_ZEICHEN", 900)
+
+    gesehen: dict = {"planer": 0, "map": 0}
+
+    async def fake_stream(*args, **kwargs) -> AsyncIterator[StreamChunk]:
+        messages = kwargs.get("messages", [])
+        sys_prompt = messages[0].get("content", "") if messages else ""
+        if "Recherche-Planer" in sys_prompt:
+            gesehen["planer"] += 1
+            if gesehen["planer"] == 1:
+                yield StreamChunk(
+                    kind="content",
+                    text=json.dumps({
+                        "genuegt_kontext": False,
+                        "suchanfragen": ["Nischen-Detailfrage"],
+                        "folgefragen": ["Welche Alternative gibt es?"],
+                        "verwandte_suchen": ["Kopfhörer Test 2026"],
+                    }),
+                )
+            else:
+                yield StreamChunk(kind="content", text='{"genuegt_kontext": true, "suchanfragen": []}')
+        elif "verdichtest einen Teilblock" in sys_prompt:
+            gesehen["map"] += 1
+            user_txt = messages[1].get("content", "")
+            if "[25]" in user_txt:
+                yield StreamChunk(kind="content", text="- Fakt aus Quelle 25: Schluesselwert=999 [25]")
+            else:
+                yield StreamChunk(kind="content", text="- Allgemeine Eckdaten")
+        else:
+            gesehen["final_messages"] = messages
+            yield StreamChunk(kind="content", text="Empfehlung auf Basis von [25] und [26].")
+
+    monkeypatch.setattr(ai_search_summary_service, "stream_chat_completion", fake_stream)
+
+    grosse_treffer = [
+        {
+            "index": i + 1,
+            "titel": f"Quelle {i + 1}",
+            "url": f"https://example.org/{i + 1}",
+            "inhalt": f"Langer Text Nr {i + 1} " * 25,
+        }
+        for i in range(25)
     ]
-    # 1. Direkte Indizes [1] oder [2]
-    q1 = ai_search_summary_service.erkenne_deep_dive_quellen("Lies bitte Quelle [2] genauer.", treffer)
-    assert len(q1) == 1
-    assert q1[0]["index"] == 2
 
-    # 2. Textuelle Referenzen ("erste Quelle")
-    q2 = ai_search_summary_service.erkenne_deep_dive_quellen("Was steht in der ersten Quelle zu Benchmarks?", treffer)
-    assert len(q2) == 1
-    assert q2[0]["index"] == 1
-
-    # 3. Domain-Bezug
-    q3 = ai_search_summary_service.erkenne_deep_dive_quellen("Was berichtet heise ueber die Ergebnisse?", treffer)
-    assert len(q3) == 1
-    assert q3[0]["index"] == 2
-
-    # 4. Allgemeine Detailanfrage -> Top 2 Quellen
-    q4 = ai_search_summary_service.erkenne_deep_dive_quellen("Zeige mir die genauen FPS und Benchmarks im Detail", treffer)
-    assert len(q4) == 2
-    assert [t["index"] for t in q4] == [1, 2]
-
-    # 5. Keine Detailanfrage
-    q5 = ai_search_summary_service.erkenne_deep_dive_quellen("Danke fuer die Antwort!", treffer)
-    assert len(q5) == 0
+    events = await _ereignisse_sammeln(
+        ai_search_summary_service,
+        db=db,
+        user=user,
+        q="Welche Option ist besser?",
+        treffer=grosse_treffer,
+        verlauf=[],
+    )
+    typen = _ereignis_typen(events)
+    assert "recherche" in typen
+    assert "neue_treffer" in typen
+    assert "vorschlaege" in typen
+    assert "done" in typen
+    assert gesehen["map"] >= 2
+    final_user = [m for m in gesehen["final_messages"] if m["role"] == "user"][0]["content"]
+    assert "Schluesselwert=999 [25]" in final_user
 
 
-def test_baue_suchkontext_deep_dive() -> None:
-    normaler_text = "Standard " * 400
-    deep_text = "Benchmark Tabellenwerte " * 500
+@pytest.mark.asyncio
+async def test_endlosschleifen_schutz_und_batch_rueckfall_und_architektur_guards(db, monkeypatch) -> None:
+    """Negativ- & Guard-Tests: Planer-Schleife wird per Deduplizierung gestoppt; Batch-Ausfall fällt sicher zurück."""
+    user, _ = _nutzer_mit_anbieter(db)
+    monkeypatch.setattr("services.permission_service.has_global_permission", lambda _db, _u, _k: True)
+    monkeypatch.setattr(
+        ai_search_summary_service.ai_web_search_service,
+        "scrape_top_urls_parallel",
+        lambda urls, *a, **kw: {},
+    )
+
+    suche_calls = {"n": 0}
+    planer_calls = {"n": 0}
+
+    def fake_search(query, limit=None, **_kw):
+        suche_calls["n"] += 1
+        return {"treffer": [{"title": "Hit", "url": "https://example.org/loop", "snippet": "Text"}]}
+
+    monkeypatch.setattr(ai_search_summary_service.ai_web_search_service, "searxng_ergebnis", fake_search)
+    monkeypatch.setattr(ai_search_summary_service, "DIREKT_KONTEXT_ZEICHEN", 500)
+    monkeypatch.setattr(ai_search_summary_service, "MAP_BATCH_ZEICHEN", 400)
+
+    async def boser_planer_stream(*args, **kwargs) -> AsyncIterator[StreamChunk]:
+        messages = kwargs.get("messages", [])
+        sys_prompt = messages[0].get("content", "") if messages else ""
+        if "Recherche-Planer" in sys_prompt:
+            planer_calls["n"] += 1
+            # Schlägt endlos dieselbe Query vor
+            yield StreamChunk(kind="content", text='{"genuegt_kontext": false, "suchanfragen": ["Endlos Query"]}')
+        elif "verdichtest einen Teilblock" in sys_prompt:
+            raise RuntimeError("Map-Modell kurzzeitig nicht erreichbar")
+        else:
+            yield StreamChunk(kind="content", text="Finale Antwort trotz Map-Ausfall [1].")
+
+    monkeypatch.setattr(ai_search_summary_service, "stream_chat_completion", boser_planer_stream)
 
     treffer = [
-        {"index": 1, "titel": "Normaler Treffer", "url": "https://example.com/1", "inhalt": "Auszug", "volltext": normaler_text, "deep": False},
-        {"index": 2, "titel": "Deep Treffer", "url": "https://example.com/2", "inhalt": "Auszug", "volltext": deep_text, "deep": True},
+        {"index": i + 1, "titel": f"T{i+1}", "url": f"https://example.org/{i+1}", "inhalt": "Inhalt " * 30}
+        for i in range(6)
     ]
+    events = await _ereignisse_sammeln(
+        ai_search_summary_service,
+        db=db,
+        user=user,
+        q="Start",
+        treffer=treffer,
+        verlauf=[],
+    )
+    assert planer_calls["n"] == 2
+    assert suche_calls["n"] == 1  # Danach durch Deduplizierung gestoppt
+    assert "neue_treffer" in _ereignis_typen(events)
+    assert "done" in _ereignis_typen(events)
 
-    kontext = ai_search_summary_service.baue_suchkontext(treffer)
-    assert "[1] Normaler Treffer" in kontext
-    assert "Volltext-Auszug:" in kontext
-    assert len(kontext.split("[2]")[0]) < 3000
+    # Architektur-Guard: alte harte Kappen & Regex-Listen existieren nicht mehr
+    for alt in (
+        "NACHSUCHE_MAX_RUNDEN",
+        "UMSCHREIBEN_MAX_ANFRAGEN",
+        "SEITEN_MAX",
+        "KONTEXT_MAX_TREFFER",
+        "_MEHRFACH_FRAGE_MUSTER",
+        "erkenne_deep_dive_quellen",
+        "ist_zusammengesetzte_anfrage",
+    ):
+        assert not hasattr(ai_search_summary_service, alt)
 
-    assert "[2] Deep Treffer" in kontext
-    assert "Volltext-Auszug (Deep-Dive):" in kontext
-    assert len(kontext.split("[2]")[1]) > 5000
+
+@pytest.mark.asyncio
+async def test_endlos_umformulierung_stoppt_an_schutz_runden(db, monkeypatch) -> None:
+    """Negativtest: Ein Modell, das in jeder Runde leicht andere Queries liefert, läuft nie endlos."""
+    user, _ = _nutzer_mit_anbieter(db)
+    monkeypatch.setattr("services.permission_service.has_global_permission", lambda _db, _u, _k: True)
+    monkeypatch.setattr(ai_search_summary_service, "_PLANER_SCHUTZ_RUNDEN", 3)
+    monkeypatch.setattr(
+        ai_search_summary_service.ai_web_search_service,
+        "scrape_top_urls_parallel",
+        lambda urls, *a, **kw: {},
+    )
+    monkeypatch.setattr(
+        ai_search_summary_service.ai_web_search_service,
+        "searxng_ergebnis",
+        lambda query, **_kw: {"treffer": [{"title": query, "url": f"https://example.org/{query}", "snippet": "ok"}]},
+    )
+
+    planer_runden = {"n": 0}
+
+    async def umformulier_stream(*args, **kwargs) -> AsyncIterator[StreamChunk]:
+        sys_prompt = (kwargs.get("messages") or [{}])[0].get("content", "")
+        if "Recherche-Planer" in sys_prompt:
+            planer_runden["n"] += 1
+            yield StreamChunk(
+                kind="content",
+                text=json.dumps({"genuegt_kontext": False, "suchanfragen": [f"Variante-{planer_runden['n']}"]}),
+            )
+        else:
+            yield StreamChunk(kind="content", text="Abgeschlossen [1].")
+
+    monkeypatch.setattr(ai_search_summary_service, "stream_chat_completion", umformulier_stream)
+    events = await _ereignisse_sammeln(
+        ai_search_summary_service,
+        db=db,
+        user=user,
+        q="Start",
+        treffer=[{"index": 1, "titel": "T1", "url": "https://example.org/0", "inhalt": "Basis"}],
+        verlauf=[],
+    )
+    assert planer_runden["n"] == 3
+    assert "done" in _ereignis_typen(events)
+
+
+@pytest.mark.asyncio
+async def test_scraping_teilergebnis_und_map_semaphore_und_frische_ab_optimierung(db, monkeypatch) -> None:
+    """Positivtest: Hängende Seite verwirft fertige Seite nicht; Map respektiert Semaphore; frische_ab spart Map."""
+    import time as pytime
+
+    user, _ = _nutzer_mit_anbieter(db)
+    monkeypatch.setattr("services.permission_service.has_global_permission", lambda _db, _u, _k: True)
+    monkeypatch.setattr(ai_search_summary_service, "MAP_PARALLEL_LIMIT", 2)
+
+    def fake_scrape_url(url: str, max_chars: int = 3000, deep: bool = False):
+        if "slow" in url:
+            pytime.sleep(0.5)
+            return {"title": "Slow", "url": url, "content": "Langsam"}
+        return {"title": "Fast", "url": url, "content": "Schneller Volltext Inhalt"}
+
+    monkeypatch.setattr(ai_search_summary_service.ai_web_search_service, "scrape_url", fake_scrape_url)
+    monkeypatch.setattr(ai_search_summary_service.ai_web_search_service, "_is_safe_public_url", lambda _u: True)
+
+    partial = ai_search_summary_service.ai_web_search_service.scrape_top_urls_parallel(
+        ["https://fast.example.org/1", "https://slow.example.org/2"],
+        max_chars=3000,
+        limit=2,
+        timeout=0.15,
+    )
+    assert partial == {"https://fast.example.org/1": "Schneller Volltext Inhalt"}
+
+    # Map-Semaphore-Test
+    aktiv = {"jetzt": 0, "max": 0}
+    map_calls = {"n": 0}
+
+    async def fake_stream_map(*args, **kwargs) -> AsyncIterator[StreamChunk]:
+        sys_prompt = (kwargs.get("messages") or [{}])[0].get("content", "")
+        if "verdichtest einen Teilblock" in sys_prompt:
+            map_calls["n"] += 1
+            aktiv["jetzt"] += 1
+            aktiv["max"] = max(aktiv["max"], aktiv["jetzt"])
+            await asyncio.sleep(0.02)
+            aktiv["jetzt"] -= 1
+            yield StreamChunk(kind="content", text="- Verdichtet [1]")
+        elif "Recherche-Planer" in sys_prompt:
+            yield StreamChunk(kind="content", text='{"genuegt_kontext": true, "suchanfragen": []}')
+        else:
+            yield StreamChunk(kind="content", text="Fertig [1].")
+
+    monkeypatch.setattr(ai_search_summary_service, "stream_chat_completion", fake_stream_map)
+    monkeypatch.setattr(ai_search_summary_service, "DIREKT_KONTEXT_ZEICHEN", 400)
+    monkeypatch.setattr(ai_search_summary_service, "MAP_BATCH_ZEICHEN", 250)
+
+    viele = [
+        {"index": i + 1, "titel": f"Q{i+1}", "url": f"https://example.org/{i+1}", "inhalt": "Fakt " * 25}
+        for i in range(8)
+    ]
+    events = await _ereignisse_sammeln(
+        ai_search_summary_service, db=db, user=user, q="Vergleich", treffer=viele, verlauf=[]
+    )
+    assert map_calls["n"] >= 3
+    assert aktiv["max"] <= 2
+    assert "done" in _ereignis_typen(events)
+
+    # frische_ab-Optimierung: passt Gesamttext ins Direktbudget, wird kein Map ausgelöst
+    map_calls["n"] = 0
+    monkeypatch.setattr(ai_search_summary_service, "DIREKT_KONTEXT_ZEICHEN", 60_000)
+    monkeypatch.setattr(
+        ai_search_summary_service.ai_web_search_service,
+        "scrape_top_urls_parallel",
+        lambda urls, *a, **kw: {},
+    )
+    monkeypatch.setattr(
+        ai_search_summary_service.ai_web_search_service,
+        "searxng_ergebnis",
+        lambda query, **_kw: {"treffer": [{"title": "Neu", "url": "https://example.org/neu", "snippet": "Kurzer Text"}]},
+    )
+
+    runden = {"n": 0}
+
+    async def fake_stream_direct(*args, **kwargs) -> AsyncIterator[StreamChunk]:
+        sys_prompt = (kwargs.get("messages") or [{}])[0].get("content", "")
+        if "Recherche-Planer" in sys_prompt:
+            runden["n"] += 1
+            if runden["n"] == 1:
+                yield StreamChunk(kind="content", text='{"genuegt_kontext": false, "suchanfragen": ["Nachfrage"]}')
+            else:
+                yield StreamChunk(kind="content", text='{"genuegt_kontext": true, "suchanfragen": []}')
+        elif "verdichtest einen Teilblock" in sys_prompt:
+            map_calls["n"] += 1
+            yield StreamChunk(kind="content", text="- sollte nicht laufen")
+        else:
+            yield StreamChunk(kind="content", text="Direkt [1].")
+
+    monkeypatch.setattr(ai_search_summary_service, "stream_chat_completion", fake_stream_direct)
+    await _ereignisse_sammeln(
+        ai_search_summary_service,
+        db=db,
+        user=user,
+        q="Und mehr?",
+        treffer=[{"index": 1, "titel": "Alt", "url": "https://example.org/alt", "inhalt": "Kurz"}],
+        verlauf=[{"role": "user", "content": "Vorher"}],
+    )
+    assert map_calls["n"] == 0
+
+
+@pytest.mark.asyncio
+async def test_themenwechsel_verwirft_alte_deep_dive_und_seiten_indizes(db, monkeypatch) -> None:
+    """Negativtest: Bei themenwechsel=True dürfen seiten_lesen/deep_dive_indices derselben Runde nicht auf neue Treffer zeigen."""
+    user, _ = _nutzer_mit_anbieter(db)
+    monkeypatch.setattr("services.permission_service.has_global_permission", lambda _db, _u, _k: True)
+    monkeypatch.setattr(
+        ai_search_summary_service.ai_web_search_service,
+        "searxng_ergebnis",
+        lambda query, **_kw: {
+            "treffer": [
+                {"title": "Neu 1", "url": "https://example.org/neu1", "snippet": "Erster neuer Treffer"},
+                {"title": "Neu 2", "url": "https://example.org/neu2", "snippet": "Zweiter neuer Treffer"},
+            ]
+        },
+    )
+    deep_aufrufe: list[list[str]] = []
+
+    def fake_scrape_parallel(urls, *_a, **kw):
+        if kw.get("deep"):
+            deep_aufrufe.append(list(urls))
+        return {u: f"Volltext {u}" for u in urls}
+
+    monkeypatch.setattr(
+        ai_search_summary_service.ai_web_search_service,
+        "scrape_top_urls_parallel",
+        fake_scrape_parallel,
+    )
+
+    runden = {"n": 0}
+
+    async def fake_stream(*args, **kwargs) -> AsyncIterator[StreamChunk]:
+        sys_prompt = (kwargs.get("messages") or [{}])[0].get("content", "")
+        if "Recherche-Planer" in sys_prompt:
+            runden["n"] += 1
+            if runden["n"] == 1:
+                yield StreamChunk(
+                    kind="content",
+                    text=json.dumps({
+                        "genuegt_kontext": False,
+                        "themenwechsel": True,
+                        "suchanfragen": ["Neues Thema"],
+                        "seiten_lesen": [1],
+                        "deep_dive_indices": [1],
+                    }),
+                )
+            else:
+                yield StreamChunk(
+                    kind="content",
+                    text=json.dumps({
+                        "genuegt_kontext": True,
+                        "suchanfragen": [],
+                        "deep_dive_indices": [2],
+                    }),
+                )
+        else:
+            yield StreamChunk(kind="content", text="Antwort [2].")
+
+    monkeypatch.setattr(ai_search_summary_service, "stream_chat_completion", fake_stream)
+    events = await _ereignisse_sammeln(
+        ai_search_summary_service,
+        db=db,
+        user=user,
+        q="Komplett anderes Thema?",
+        treffer=[{"index": 1, "titel": "Alt 1", "url": "https://example.org/alt1", "inhalt": "Alt"}],
+        verlauf=[{"role": "user", "content": "Altes Thema"}],
+    )
+    assert "done" in _ereignis_typen(events)
+    assert deep_aufrufe == [["https://example.org/neu2"]]
+
 
 
 

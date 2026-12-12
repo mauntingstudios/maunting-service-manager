@@ -13,11 +13,13 @@ from typing import Any
 
 import httpx
 
+from services.ai_custom_ssrf import PinnedSyncTransport
 from services.mcp.sicherheit import (
     MAX_ANTWORT_BYTES,
     MAX_SCHEMA_BYTES,
     MAX_WERKZEUGE_JE_SERVER,
     McpZielFehler,
+    aufgeloestes_ziel,
     pruefe_endpunkt,
 )
 
@@ -69,14 +71,27 @@ class McpClient:
         timeout: float = 30.0,
         erlaube_loopback: bool = False,
     ) -> None:
-        self._endpunkt = pruefe_endpunkt(endpunkt, erlaube_loopback=erlaube_loopback)
+        self._endpunkt, pinned_ip, port, original_host, is_https = aufgeloestes_ziel(
+            endpunkt, erlaube_loopback=erlaube_loopback
+        )
         self._token = token
         self._session: str | None = None
         self._naechste_id = 0
+        effektiver_transport = (
+            transport
+            if transport is not None
+            else PinnedSyncTransport(
+                pinned_ip=pinned_ip,
+                original_host=original_host,
+                port=port,
+                is_https=is_https,
+            )
+        )
         self._client = httpx.Client(
             timeout=httpx.Timeout(timeout, connect=min(10.0, timeout)),
             follow_redirects=False,
-            transport=transport,
+            trust_env=False,
+            transport=effektiver_transport,
         )
 
     def __enter__(self) -> "McpClient":

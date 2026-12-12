@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react'
 import { Server, Shield, ShieldCheck, Users } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { Spinner, type TabDef } from '@maunting/ui'
@@ -15,7 +15,15 @@ import {
   type TeamServer,
 } from '@/api/teams'
 import { mitServerSicht } from '@/components/teams/teamPermissionsCatalog'
-import { TeamVaultView } from '@/desktop/vault/TeamVaultView'
+
+const TeamVaultView =
+  import.meta.env.MODE !== 'test' && typeof __MSM_APP__ === 'string' && __MSM_APP__ === 'web'
+    ? null
+    : lazy(() =>
+        import('@/desktop/vault/TeamVaultView').then((m) => ({
+          default: m.TeamVaultView,
+        })),
+      )
 import { useHasPermission } from '@/hooks/useHasPermission'
 import { useAuthStore } from '@/stores/authStore'
 import { resolveTeamPreviewAccess, useRolePreviewStore } from '@/stores/rolePreviewStore'
@@ -529,7 +537,7 @@ export function Teams() {
       ? [{ id: 'servers' as const, labelKey: 'teams.tabServers', icon: Server, badge: team.servers.length }]
       : []),
     { id: 'roles' as const, labelKey: 'teams.roles', icon: Shield, badge: team?.roles?.length ?? 0 },
-    ...(inTauri ? [{ id: 'vault' as const, labelKey: 'teams.vault', icon: ShieldCheck }] : []),
+    ...(TeamVaultView && inTauri ? [{ id: 'vault' as const, labelKey: 'teams.vault', icon: ShieldCheck }] : []),
   ]
   const aktiverReiter: TeamWorkspaceTab = teamReiter.some((row) => row.id === reiter) ? reiter : 'members'
 
@@ -589,11 +597,13 @@ export function Teams() {
           {invitationsNode}
           <div className="flex flex-1 min-h-0 w-full overflow-hidden" data-testid="team-workspace">
             <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
-              {team && (
+              {team && TeamVaultView && (
                 <section className="flex-1 min-h-0 flex flex-col h-full w-full" aria-labelledby="team-vault">
-                  <TeamVaultView
-                    team={access ? { ...team, is_owner: access.isFounder, can_access_vault: access.canAccessVault } : team}
-                  />
+                  <Suspense fallback={<div className="flex flex-1 items-center justify-center"><Spinner /></div>}>
+                    <TeamVaultView
+                      team={access ? { ...team, is_owner: access.isFounder, can_access_vault: access.canAccessVault } : team}
+                    />
+                  </Suspense>
                 </section>
               )}
             </main>

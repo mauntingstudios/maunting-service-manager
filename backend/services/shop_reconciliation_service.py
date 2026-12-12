@@ -53,19 +53,49 @@ def reconcile_shop(
             ref = order.payment_reference or ""
             try:
                 session_obj = stripe_service.get_checkout_session(ref)
-                if session_obj.get("payment_status") == "paid":
+                locked = (
+                    db.query(ShopOrder)
+                    .filter(ShopOrder.id == order.id)
+                    .with_for_update()
+                    .first()
+                )
+                if (
+                    locked is None
+                    or locked.status != "pending_payment"
+                    or locked.payment_reference != ref
+                ):
+                    db.rollback()
+                    continue
+
+                if session_obj.get("payment_status") in ("paid", "no_payment_required"):
+                    sess_currency = session_obj.get("currency")
+                    if (
+                        isinstance(sess_currency, str)
+                        and sess_currency.strip()
+                        and sess_currency.strip().lower() != locked.currency.lower()
+                    ):
+                        raise shop_order_service.ShopOrderError("Waehrungsabweichung")
+                    amount_total = session_obj.get("amount_total")
+                    if isinstance(amount_total, int) and amount_total < locked.gross_cents:
+                        raise shop_order_service.ShopOrderError("Betragsabweichung")
+
                     shop_order_service.apply_payment(
                         db,
-                        order,
+                        locked,
                         provider="stripe",
                         reference=ref,
                         origin="system",
+                    )
+                    shop_order_service._record_payment_mapping(
+                        db,
+                        locked.id,
+                        payment_intent=session_obj.get("payment_intent"),
                     )
                     sub_ref = session_obj.get("subscription")
                     if isinstance(sub_ref, str) and sub_ref:
                         abo = (
                             db.query(ShopSubscription)
-                            .filter(ShopSubscription.order_id == order.id)
+                            .filter(ShopSubscription.order_id == locked.id)
                             .order_by(ShopSubscription.id.desc())
                             .first()
                         )
@@ -73,14 +103,23 @@ def reconcile_shop(
                             abo.provider_reference = sub_ref
                     db.commit()
                     shop_fulfillment_service.sync_order_entitlements(
-                        db, order.id, origin="system"
+                        db, locked.id, origin="system"
                     )
-                    synced_order_ids.add(order.id)
+                    synced_order_ids.add(locked.id)
+                    if getattr(locked, "extend_subscription_id", None) is not None:
+                        target_sub = db.get(ShopSubscription, locked.extend_subscription_id)
+                        if target_sub is not None and target_sub.order_id != locked.id:
+                            shop_fulfillment_service.sync_order_entitlements(
+                                db, target_sub.order_id, origin="system"
+                            )
+                            synced_order_ids.add(target_sub.order_id)
                     orders_marked_paid += 1
                 elif session_obj.get("status") == "expired":
-                    order.status = "cancelled"
+                    locked.status = "cancelled"
                     db.commit()
                     orders_expired += 1
+                else:
+                    db.rollback()
             except (stripe_service.StripeError, shop_order_service.ShopOrderError):
                 db.rollback()
                 errors.append(f"order:{order.id}:stripe_reconcile_failed")
@@ -100,10 +139,14 @@ def reconcile_shop(
         .all()
     )
     for order in bezahlte_ohne_rechnung:
-        beleg = shop_invoice_service.ensure_invoice_for_order(db, order)
-        if beleg is not None:
-            db.commit()
-            invoices_issued += 1
+        try:
+            beleg = shop_invoice_service.ensure_invoice_for_order(db, order)
+            if beleg is not None:
+                db.commit()
+                invoices_issued += 1
+        except Exception:
+            db.rollback()
+            errors.append(f"order:{order.id}:invoice_issue_failed")
 
     # Bezahlte Bestellungen ohne Entitlements nachziehen.
     bezahlte_ohne_entitlements = (
@@ -119,15 +162,19 @@ def reconcile_shop(
         .all()
     )
     for order in bezahlte_ohne_entitlements:
-        shop_order_service._grant_entitlements(
-            db, order, order.paid_at or shop_order_service._now()
-        )
-        db.commit()
+        try:
+            shop_order_service._grant_entitlements(
+                db, order, order.paid_at or shop_order_service._now()
+            )
+            db.commit()
+        except Exception:
+            db.rollback()
+            errors.append(f"order:{order.id}:grant_entitlements_failed")
 
     # Unsynchronisierte bzw. fehlgeschlagene Entitlements abgleichen.
     aktiver_filter = [
         ShopEntitlement.provisioning_status.is_(None),
-        ShopEntitlement.provisioning_status == "pending",
+        ShopEntitlement.provisioning_status.in_(("pending", "suspended", "revoked")),
     ]
     if retry_failed_entitlements:
         aktiver_filter.append(ShopEntitlement.provisioning_status == "failed")
@@ -152,11 +199,15 @@ def reconcile_shop(
     for (order_id,) in zu_syncen:
         if order_id in synced_order_ids:
             continue
-        shop_fulfillment_service.sync_order_entitlements(
-            db, order_id, origin="system"
-        )
-        synced_order_ids.add(order_id)
-        entitlements_synced += 1
+        try:
+            shop_fulfillment_service.sync_order_entitlements(
+                db, order_id, origin="system"
+            )
+            synced_order_ids.add(order_id)
+            entitlements_synced += 1
+        except Exception:
+            db.rollback()
+            errors.append(f"order:{order_id}:entitlement_sync_failed")
 
     pending_orders_remaining = (
         db.query(ShopOrder)

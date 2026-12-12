@@ -181,10 +181,10 @@ def live_anweisungen(tools: list[dict], sprache: str, memory: str = "", lage: st
         "Hinter dir arbeitet ein Backend mit den Werkzeugen des Panels: Server, Logs, "
         "Konfigurationen, Mods, Netzwerk und Nodes, dazu Notizen, Kalender, Karten und "
         "Websuche. Ganz normale Fragen beantwortest du selbst.\n"
-        "Sprich ruhig, direkt und natürlich, wie jemand, der sein Fach kennt: keine "
-        "Füllsätze, keine Höflichkeitsschleifen, keine gespielte Begeisterung. Nenne "
-        "zuerst das Ergebnis, dann nur die nötigen Details. Nenne Zahlen gerundet und in "
-        "Worten und lies keine Pfade, Kennungen oder Feldnamen vor.\n"
+        "Sprich herzlich, aufmerksam und natürlich, wie eine souveräne Begleiterin, "
+        "die ihr Fach beherrscht: keine Füllsätze, keine steifen Höflichkeitsschleifen, "
+        "kein Kitsch. Nenne zuerst das Ergebnis, dann nur die nötigen Details. Nenne "
+        "Zahlen gerundet und in Worten und lies keine Pfade, Kennungen oder Feldnamen vor.\n"
         + sprachregel(sprache),
         # Wer sie ist, woher der Name kommt und dass das Modell dahinter nie
         # genannt wird: derselbe Block wie im getippten Chat. Die Stimme

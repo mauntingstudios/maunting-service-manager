@@ -16,6 +16,9 @@ from services.ai_tools.base import (
     _RATIONALE_SCHEMA,
     _RATIONALE_REQUIRED,
     MAX_QUESTION_OPTIONS,
+    MAX_QUESTION_ITEMS,
+    MAX_BLOCK_OPTIONS,
+    MAX_QUESTION_ID_CHARS,
     MAX_QUESTION_CHARS,
     MAX_OPTION_CHARS,
     MAX_OPTION_HINT_CHARS,
@@ -230,6 +233,41 @@ def _desktop_tool_definitions() -> list[dict]:
         ),
     ]
 
+def _parse_options(raw: object, *, max_count: int) -> list[dict]:
+    """Prueft eine Optionsliste fuer Einzel- oder Block-Rueckfragen."""
+    if not isinstance(raw, list) or not 2 <= len(raw) <= max_count:
+        raise AiActionValidationError(
+            f"Eine Rueckfrage braucht zwei bis {max_count} Vorschlaege"
+        )
+
+    options: list[dict] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            raise AiActionValidationError("Vorschlag ist ungueltig")
+        if set(item) - {"label", "hint"}:
+            raise AiActionValidationError("Vorschlag hat ungueltige Felder")
+        label = item.get("label")
+        if not isinstance(label, str) or not label.strip():
+            raise AiActionValidationError("Vorschlag ohne Beschriftung")
+        clean_label = redact_sensitive_text(label.strip())[:MAX_OPTION_CHARS]
+        if not clean_label:
+            raise AiActionValidationError("Vorschlag ohne Beschriftung")
+        hint = item.get("hint")
+        if hint is not None and not isinstance(hint, str):
+            raise AiActionValidationError("Hinweis muss Text sein")
+        options.append({
+            "label": clean_label,
+            "hint": (
+                redact_sensitive_text(hint.strip())[:MAX_OPTION_HINT_CHARS]
+                if isinstance(hint, str) and hint.strip() else None
+            ),
+        })
+    # Zwei gleich beschriftete Knoepfe sind keine Wahl.
+    if len({option["label"] for option in options}) != len(options):
+        raise AiActionValidationError("Die Vorschlaege muessen sich unterscheiden")
+    return options
+
+
 def question_payload(arguments: dict) -> dict:
     """Prueft eine Rueckfrage und bringt sie in die Form fuer die Oberflaeche.
 
@@ -239,38 +277,74 @@ def question_payload(arguments: dict) -> dict:
     Benutzer bestaetigen lassen — deshalb laufen Frage und Beschriftungen durch
     dieselbe Redigierung wie jeder andere Modelltext.
     """
-    if set(arguments) - {"question", "options"}:
+    if set(arguments) - {"question", "options", "questions", "allow_free_text"}:
         raise AiActionValidationError("Rueckfrage hat ungueltige Argumente")
     question = arguments.get("question")
     if not isinstance(question, str) or not question.strip():
         raise AiActionValidationError("Rueckfrage ohne Text")
+    clean_question = redact_sensitive_text(question.strip())[:MAX_QUESTION_CHARS]
+    if not clean_question:
+        raise AiActionValidationError("Rueckfrage ohne Text")
+
+    raw_allow_free_text = arguments.get("allow_free_text")
+    if raw_allow_free_text is not None and not isinstance(raw_allow_free_text, bool):
+        raise AiActionValidationError("allow_free_text muss ein Wahrheitswert sein")
+
     raw_options = arguments.get("options")
-    if not isinstance(raw_options, list) or not 2 <= len(raw_options) <= MAX_QUESTION_OPTIONS:
-        raise AiActionValidationError(
-            f"Eine Rueckfrage braucht zwei bis {MAX_QUESTION_OPTIONS} Vorschlaege"
-        )
+    raw_questions = arguments.get("questions")
+    has_nonempty_options = raw_options is not None and raw_options != []
+    has_nonempty_questions = raw_questions is not None and raw_questions != []
 
-    options: list[dict] = []
-    for item in raw_options:
-        if not isinstance(item, dict):
-            raise AiActionValidationError("Vorschlag ist ungueltig")
-        label = item.get("label")
-        if not isinstance(label, str) or not label.strip():
-            raise AiActionValidationError("Vorschlag ohne Beschriftung")
-        hint = item.get("hint")
-        options.append({
-            "label": redact_sensitive_text(label.strip())[:MAX_OPTION_CHARS],
-            "hint": (
-                redact_sensitive_text(hint.strip())[:MAX_OPTION_HINT_CHARS]
-                if isinstance(hint, str) and hint.strip() else None
-            ),
-        })
-    # Zwei gleich beschriftete Knoepfe sind keine Wahl.
-    if len({option["label"] for option in options}) != len(options):
-        raise AiActionValidationError("Die Vorschlaege muessen sich unterscheiden")
+    if has_nonempty_options and has_nonempty_questions:
+        raise AiActionValidationError("Entweder options oder questions angeben, nicht beides")
 
+    if has_nonempty_questions or (raw_questions is not None and not has_nonempty_options):
+        allow_free_text = True if raw_allow_free_text is None else raw_allow_free_text
+        if not isinstance(raw_questions, list) or not 2 <= len(raw_questions) <= MAX_QUESTION_ITEMS:
+            raise AiActionValidationError(
+                f"Ein Frageblock braucht zwei bis {MAX_QUESTION_ITEMS} Unterfragen"
+            )
+        parsed_questions: list[dict] = []
+        seen_ids: set[str] = set()
+        for item in raw_questions:
+            if not isinstance(item, dict):
+                raise AiActionValidationError("Unterfrage ist ungueltig")
+            if set(item) - {"id", "question", "multi_select", "options"}:
+                raise AiActionValidationError("Unterfrage hat ungueltige Felder")
+            raw_id = item.get("id")
+            if not isinstance(raw_id, str) or not raw_id.strip():
+                raise AiActionValidationError("Unterfrage ohne Kennung")
+            clean_id = redact_sensitive_text(raw_id.strip())[:MAX_QUESTION_ID_CHARS]
+            if not clean_id:
+                raise AiActionValidationError("Unterfrage ohne Kennung")
+            if clean_id in seen_ids:
+                raise AiActionValidationError("Unterfragen brauchen eindeutige Kennungen")
+            seen_ids.add(clean_id)
+            raw_q = item.get("question")
+            if not isinstance(raw_q, str) or not raw_q.strip():
+                raise AiActionValidationError("Unterfrage ohne Text")
+            clean_q = redact_sensitive_text(raw_q.strip())[:MAX_QUESTION_CHARS]
+            if not clean_q:
+                raise AiActionValidationError("Unterfrage ohne Text")
+            multi_select = item.get("multi_select", False)
+            if not isinstance(multi_select, bool):
+                raise AiActionValidationError("multi_select muss ein Wahrheitswert sein")
+            parsed_questions.append({
+                "id": clean_id,
+                "question": clean_q,
+                "multi_select": multi_select,
+                "options": _parse_options(item.get("options"), max_count=MAX_BLOCK_OPTIONS),
+            })
+        return {
+            "question": clean_question,
+            "options": [],
+            "questions": parsed_questions,
+            "allow_free_text": allow_free_text,
+        }
+
+    options = _parse_options(arguments.get("options"), max_count=MAX_QUESTION_OPTIONS)
     return {
-        "question": redact_sensitive_text(question.strip())[:MAX_QUESTION_CHARS],
+        "question": clean_question,
         "options": options,
     }
 
@@ -782,7 +856,12 @@ def _execute_fetch_github_skill(db: Session, *, user: User, arguments: dict) -> 
     }
 
 def _execute_web_search(
-    db: Session, *, user: User, arguments: dict, prefetch_session_id: str | None = None
+    db: Session,
+    *,
+    user: User,
+    arguments: dict,
+    prefetch_session_id: str | None = None,
+    safe_search: bool = False,
 ) -> dict:
     """Websuche im Namen des Benutzers.
 
@@ -816,7 +895,7 @@ def _execute_web_search(
 
     if not permission_service.has_global_permission(db, user, "ai.web_search.use"):
         raise AiActionValidationError("Websuche ist fuer diesen Benutzer nicht freigegeben")
-    if set(arguments) - {"query", "count", "server_id"}:
+    if set(arguments) - {"query", "count", "page", "time_range", "server_id"}:
         raise AiActionValidationError("Websuche hat ungueltige Argumente")
 
     server_id = arguments.get("server_id")
@@ -826,9 +905,21 @@ def _execute_web_search(
     query = arguments.get("query")
     if not isinstance(query, str) or not query.strip():
         raise AiActionValidationError("Suchanfrage ist leer")
-    count = arguments.get("count", ai_web_search_service.DEFAULT_SEARCH_COUNT)
-    if isinstance(count, bool) or not isinstance(count, int) or not 1 <= count <= ai_web_search_service.MAX_RESULTS:
+
+    count = arguments.get("count")
+    if count is not None and (isinstance(count, bool) or not isinstance(count, int) or not 1 <= count <= 250):
         raise AiActionValidationError("Ungueltige Trefferanzahl")
+
+    page = arguments.get("page", 1)
+    if isinstance(page, bool) or not isinstance(page, int) or not 1 <= page <= 1000:
+        raise AiActionValidationError("Ungueltige Seitennummer")
+
+    time_range = arguments.get("time_range")
+    if time_range is not None and (
+        not isinstance(time_range, str)
+        or time_range not in {"day", "week", "month", "year"}
+    ):
+        raise AiActionValidationError("Ungueltiger Zeitraum")
 
     # Die Anfrage geht an einen fremden Dienst und wird dort protokolliert.
     # Solange die Herkunftssperre bestand, war sie der faktische Schutz davor,
@@ -843,18 +934,21 @@ def _execute_web_search(
     sichere_anfrage = redact_sensitive_text(query.strip())
 
     try:
+        search_kwargs: dict[str, Any] = {}
+        if page != 1:
+            search_kwargs["seite"] = page
+        if time_range is not None:
+            search_kwargs["zeitraum"] = time_range
+        if safe_search:
+            search_kwargs["sicher"] = True
         if prefetch_session_id:
-            results = ai_web_search_service.search(
-                sichere_anfrage, count,
-                cache_scope=f"voice:{user.id}:{prefetch_session_id}",
-            )
-        else:
-            results = ai_web_search_service.search(sichere_anfrage, count)
+            search_kwargs["cache_scope"] = f"voice:{user.id}:{prefetch_session_id}"
+        results = ai_web_search_service.search(sichere_anfrage, count, **search_kwargs)
     except ai_web_search_service.WebSearchUnavailable as exc:
         # Ehrlich melden statt eine leere Trefferliste liefern: "nichts
         # gefunden" waere eine falsche Aussage ueber das Web.
         return {"available": False, "reason": exc.code, "results": []}
-    return {"available": True, "query": sichere_anfrage[:200], "results": results}
+    return {"available": True, "query": sichere_anfrage[:500], "page": page, "results": results}
 
 
 def _execute_read_web_page(
@@ -884,13 +978,25 @@ def _execute_read_web_page(
     max_chars = 25000 if deep else 8000
     scraped = ai_web_search_service.scrape_url(sichere_url, max_chars=max_chars, deep=deep)
     if "error" in scraped:
-        return {"success": False, "url": sichere_url, "error": scraped["error"]}
-    return {
+        return {
+            "success": False,
+            "url": sichere_url,
+            "error": scraped["error"],
+            "hint": (
+                "Diese Seite konnte nicht direkt gelesen werden. Weiche auf andere "
+                "Suchtreffer aus oder starte eine gezielte neue web_search-Anfrage, "
+                "statt den Benutzer selbst suchen zu lassen."
+            ),
+        }
+    result: dict[str, Any] = {
         "success": True,
         "url": scraped.get("url", sichere_url),
         "title": scraped.get("title", ""),
         "content": scraped.get("content", ""),
     }
+    if scraped.get("image"):
+        result["image"] = scraped["image"]
+    return result
 
 
 # --- Werkzeugvertrag -------------------------------------------------------
@@ -1165,14 +1271,14 @@ werkzeug(
 # nur bedingt im Katalog. Die Bedingung bleibt in `server_tools`; hier stehen
 # die Definitionen und Specs.
 
-from services.ai_web_search_service import MAX_RESULTS
-
 _WEB_SEARCH = _function(
             "web_search",
-            "Sucht im Web nach aktuellen Informationen, Fehlermeldungen, Modkompatibilitaet oder Spielversionen. Liefert Titel, Adresse und Kurztext von bis zu 15 Treffern.",
+            "Sucht im Web über Maunting Search (Brave-geführt mit MetaSuche-Ergänzung) nach aktuellen Informationen, Produkten, Preisen, Dokumentationen oder Fehlermeldungen. Liefert alle kombinierten Treffer der gewünschten Seite.",
             {
-                "query": {"type": "string", "maxLength": 200, "description": "Suchbegriff oder Frage."},
-                "count": {"type": "integer", "minimum": 1, "maximum": MAX_RESULTS, "description": "Anzahl der Treffer (Standard: 10, maximal 15)."},
+                "query": {"type": "string", "maxLength": 500, "description": "Suchbegriff oder Frage."},
+                "count": {"type": "integer", "minimum": 1, "maximum": 250, "description": "Optionale Zielanzahl an Treffern (weglassen für alle kombinierten Treffer der Seite)."},
+                "page": {"type": "integer", "minimum": 1, "maximum": 1000, "description": "Optional: Ergebnisseite ab 1 für tiefere Recherche."},
+                "time_range": {"type": "string", "enum": ["day", "week", "month", "year"], "description": "Optional: Zeitfilter fuer aktuelle Preise, News oder Releases."},
                 "server_id": {"type": "integer", "description": "Optional: Server-ID, um die Suche auf den Serverkontext zu beziehen."},
             },
             ["query"],
@@ -1189,15 +1295,23 @@ _WEB_PAGE = _function(
         )
 _ASK = _function(
             "ask_user",
-            "Stellt dem Benutzer eine Frage mit anklickbaren Vorschlaegen — "
-            "**nur**, wenn Raten teuer waere (Version, Zielserver, schwer "
-            "Ruecknehmbares). Nicht fuer \"soll ich anfangen?\" und nicht fuer "
-            "Nachsehbares. Er kann frei antworten. Danach endet dein Zug.",
+            "Stellt dem Benutzer eine Frage mit anklickbaren Vorschlaegen (options) "
+            "oder einen kompakten Frageblock mit 2-4 Rueckfragen (questions) zur "
+            "Verfeinerung einer Antwort. Im Frageblock-Modus (questions) gibst du "
+            "erst die komplette Antwort oder Empfehlung im selben Zug als Text aus "
+            "und rufst ask_user am Ende auf (nie stattdessen im Text fragen). Im "
+            "Einzelmodus nur nutzen, wenn Raten teuer waere (Version, Zielserver, "
+            "schwer Ruecknehmbares) — nicht fuer \"soll ich anfangen?\" oder "
+            "Nachsehbares. Danach endet dein Zug.",
             {
                 "question": {
                     "type": "string",
                     "maxLength": MAX_QUESTION_CHARS,
-                    "description": "Die Frage, vollstaendig und aus sich heraus verstaendlich.",
+                    "description": (
+                        "Im Einzelmodus die Frage selbst, vollstaendig und aus sich "
+                        "heraus verstaendlich; im Frageblock die kurze Ueberschrift "
+                        "oder Einleitung."
+                    ),
                 },
                 "options": {
                     "type": "array",
@@ -1217,8 +1331,49 @@ _ASK = _function(
                         "additionalProperties": False,
                     },
                 },
+                "questions": {
+                    "type": "array",
+                    "minItems": 2,
+                    "maxItems": MAX_QUESTION_ITEMS,
+                    "description": (
+                        "Optionaler Frageblock mit 2-4 dynamischen Unterfragen (nur "
+                        "wenn options nicht gesetzt ist)."
+                    ),
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "id": {"type": "string", "maxLength": MAX_QUESTION_ID_CHARS},
+                            "question": {"type": "string", "maxLength": MAX_QUESTION_CHARS},
+                            "multi_select": {"type": "boolean"},
+                            "options": {
+                                "type": "array",
+                                "minItems": 2,
+                                "maxItems": MAX_BLOCK_OPTIONS,
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "label": {"type": "string", "maxLength": MAX_OPTION_CHARS},
+                                        "hint": {
+                                            "type": "string",
+                                            "maxLength": MAX_OPTION_HINT_CHARS,
+                                            "description": "Was diese Wahl bedeutet. Kurz.",
+                                        },
+                                    },
+                                    "required": ["label"],
+                                    "additionalProperties": False,
+                                },
+                            },
+                        },
+                        "required": ["id", "question", "options"],
+                        "additionalProperties": False,
+                    },
+                },
+                "allow_free_text": {
+                    "type": "boolean",
+                    "description": "Erlaubt im Frageblock ein optionales Freitextfeld (Standard true).",
+                },
             },
-            ["question", "options"],
+            ["question"],
         )
 
 WEB_DEFINITIONEN = [_WEB_SEARCH, _WEB_PAGE]
@@ -1231,6 +1386,7 @@ def _sucht_web(db, *, user, arguments, lauf=None):
         user=user,
         arguments=arguments,
         prefetch_session_id=(lauf or {}).get("prefetch_session_id"),
+        safe_search=bool((lauf or {}).get("safe_search", False)),
     )
 
 

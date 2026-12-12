@@ -151,12 +151,18 @@ describe('Privacy page', () => {
    * ist praktisch eine stille Aenderung — deshalb haengt die Zusage hier an den
    * konkreten Werten und nicht an "irgendeiner" Version.
    */
-  it('weist die Fassung 3.50 vom 2026-11-26 aus (Projekt-Wiki und Rate-Limiting)', () => {
+  it('weist die Fassung 3.51 vom 2026-12-02 aus (Custom-KI, CalDAV-SSRF, signierte Schluessel und Android/WebPush)', () => {
     const { container } = renderPrivacy();
 
     expect(
-      screen.getByText(new RegExp(`${i18n.t('privacyPolicy.versionLabel')}\\s+v?3\\.50`)),
+      screen.getByText(new RegExp(`${i18n.t('privacyPolicy.versionLabel')}\\s+v?3\\.51`)),
     ).toBeInTheDocument();
+    expect(i18n.t('privacyPolicy.sections.ai.items.customProviders', { lng: 'de' })).toMatch(/niemals still auf einen externen Cloud-Anbieter aus/);
+    expect(i18n.t('privacyPolicy.sections.ai.items.customProviders', { lng: 'en' })).toMatch(/never falls back silently to an external cloud provider/i);
+    expect(i18n.t('privacyPolicy.sections.ai.items.calendars', { lng: 'de' })).toMatch(/SSRF-Prüfung/);
+    expect(i18n.t('privacyPolicy.sections.ai.items.calendars', { lng: 'en' })).toMatch(/SSRF validation/);
+    expect(i18n.t('privacyPolicy.sections.messenger.items.deviceKey', { lng: 'de' })).toMatch(/kryptographische Signatur/);
+    expect(i18n.t('privacyPolicy.sections.desktopApp.items.benachrichtigungen', { lng: 'de' })).toMatch(/POST_NOTIFICATIONS/);
     // 3.49/3.50: Proxy-Client-IP-Auswertung fuer Rate-Limiting (fluechtig, max. 60s) und Betriebslogs.
     const rateLimitDe = i18n.t('privacyPolicy.sections.accounts.items.rateLimit', { lng: 'de' });
     expect(rateLimitDe).toMatch(/X-Forwarded-For/);

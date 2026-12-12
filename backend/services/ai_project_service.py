@@ -36,6 +36,8 @@ from services.ai_project_git import (
     git_status,
     merge_to_main,
     resolve_git_token_for_user,
+    validate_git_branch,
+    validate_git_remote_url,
 )
 from services.ai_project_command import (
     _ALLOWED_DEV_BINARIES,
@@ -82,6 +84,28 @@ def ensure_project_workspace(project: AiProject) -> Path:
     return ws
 
 
+_RESERVED_WORKSPACE_SEGMENTS = frozenset({".git", ".singra"})
+_RESERVED_WORKSPACE_FILES = frozenset({".singra-env.json"})
+
+
+def _ist_reservierter_workspace_pfad(parts: list[str]) -> bool:
+    low = [p.lower() for p in parts if p]
+    if any(p == ".git" or is_internal_release_dir(p) for p in low):
+        return True
+    if ".singra" in low:
+        # Das Standard-Wiki (.singra/wiki/...) im Projekt-Wurzelverzeichnis bleibt beschreibbar;
+        # alle uebrigen .singra-Pfade (z. B. .singra/state.json oder verschachtelte .singra/) sind gesperrt.
+        if (
+            low[0] == ".singra"
+            and len(low) >= 3
+            and low[1] == "wiki"
+            and ".singra" not in low[1:]
+        ):
+            return False
+        return True
+    return False
+
+
 def normalize_rel_path(rel_path: str) -> str:
     cleaned = (rel_path or "").replace("\\", "/").strip().lstrip("/")
     if not cleaned:
@@ -92,8 +116,14 @@ def normalize_rel_path(rel_path: str) -> str:
     if not _SAFE_REL_PATH_RE.match(norm):
         raise AiProjectError("Dateipfad enthält nicht unterstützte Sonderzeichen")
 
-    # Regelwerke gehören ausschließlich in das Stammverzeichnis
+    parts = [p for p in norm.split("/") if p]
+    if _ist_reservierter_workspace_pfad(parts):
+        raise AiProjectError("Interne Git- und Singra-Verzeichnisse dürfen nicht direkt beschrieben werden")
     basename = posixpath.basename(norm).lower()
+    if basename in _RESERVED_WORKSPACE_FILES:
+        raise AiProjectError("Interne Singra-Metadatendateien dürfen nicht direkt beschrieben werden")
+
+    # Regelwerke gehören ausschließlich in das Stammverzeichnis
     if basename in ("agents.md", "gemini.md") and "/" in norm:
         return "AGENTS.md" if basename == "agents.md" else "GEMINI.md"
 
@@ -259,6 +289,11 @@ def create_project(
 
     eff_local = (local_path or local_directory or "").strip() or None
 
+    clean_repo_url = (git_repo_url or "").strip() or None
+    if clean_repo_url:
+        validate_git_remote_url(clean_repo_url)
+    clean_branch = validate_git_branch(git_branch)
+
     project = AiProject(
         id=str(uuid4()),
         user_id=user.id,
@@ -271,8 +306,8 @@ def create_project(
         workspace_mode=ws_mode,
         local_path=eff_local,
         git_provider=git_provider if git_provider in ("github", "gitlab", "custom", None) else None,
-        git_repo_url=(git_repo_url or "").strip() or None,
-        git_branch=(git_branch or "main").strip()[:120] or "main",
+        git_repo_url=clean_repo_url,
+        git_branch=clean_branch,
     )
     db.add(project)
     db.flush()
@@ -353,9 +388,12 @@ def update_project(
     if git_provider is not None:
         project.git_provider = git_provider if git_provider in ("github", "gitlab", "custom") else None
     if git_repo_url is not None:
-        project.git_repo_url = git_repo_url.strip() or None
+        clean_repo_url = git_repo_url.strip() or None
+        if clean_repo_url:
+            validate_git_remote_url(clean_repo_url)
+        project.git_repo_url = clean_repo_url
     if git_branch is not None:
-        project.git_branch = git_branch.strip()[:120] or "main"
+        project.git_branch = validate_git_branch(git_branch)
     if git_token and git_token.strip():
         try:
             from models.credential import KIND_GITHUB_TOKEN
@@ -469,10 +507,30 @@ def is_internal_release_path(rel_path: str) -> bool:
     return is_internal_release_dir(first)
 
 
+def _ist_sicherer_workspace_pfad(ws_root: Path, fpath: Path) -> bool:
+    """Prueft, dass weder Datei noch Zwischenordner ein Symlink nach aussen sind."""
+    try:
+        if fpath.is_symlink():
+            return False
+        root_resolved = ws_root.resolve(strict=True)
+        rel = fpath.relative_to(ws_root)
+        aktuell = ws_root
+        for part in rel.parts[:-1]:
+            aktuell = aktuell / part
+            if aktuell.is_symlink():
+                return False
+        return fpath.resolve(strict=True).is_relative_to(root_resolved)
+    except (OSError, ValueError):
+        return False
+
+
 def _should_purge_synced_path(rel_path: str) -> bool:
+    parts = [p for p in rel_path.replace("\\", "/").split("/") if p]
     return (
         ("/" in rel_path and posixpath.basename(rel_path).lower() in ("agents.md", "gemini.md"))
         or is_internal_release_path(rel_path)
+        or _ist_reservierter_workspace_pfad(parts)
+        or posixpath.basename(rel_path).lower() in _RESERVED_WORKSPACE_FILES
     )
 
 
@@ -528,6 +586,8 @@ def _sync_workspace_files_to_db(
             if count >= 150:
                 break
             fpath = Path(root) / fname
+            if not _ist_sicherer_workspace_pfad(ws, fpath):
+                continue
             # Regelwerke gehören ausschließlich in das Root-Verzeichnis; Duplikate entfernen
             if fname.lower() in ("agents.md", "gemini.md") and fpath.parent != ws:
                 try:
@@ -897,7 +957,7 @@ def get_project_agents_rules(
     candidates = ("AGENTS.md", "agents.md", "GEMINI.md", "CLAUDE.md", ".cursorrules")
     for name in candidates:
         target = ws / name
-        if target.is_file():
+        if _ist_sicherer_workspace_pfad(ws, target) and target.is_file():
             try:
                 content = target.read_text(encoding="utf-8", errors="replace")
                 return {
@@ -1082,10 +1142,16 @@ def ensure_dev_database(
 
     node_id = local_node.id if local_node else None
 
-    dev_server_id = meta.get("dev_server_id")
+    from services import permission_service
+
+    dev_server_id = getattr(project, "bound_dev_server_id", None) or meta.get("dev_server_id")
     dev_server: Server | None = None
     if isinstance(dev_server_id, int) and dev_server_id > 0:
-        dev_server = db.get(Server, dev_server_id)
+        kandidat = db.get(Server, dev_server_id)
+        if kandidat is not None:
+            if not permission_service.has_server_permission(db, user, kandidat.id, "server.databases.write"):
+                raise AiProjectError("Schreibzugriff auf die Datenbank des Entwicklungsservers erforderlich.")
+            dev_server = kandidat
 
     if dev_server is None:
         dev_server = Server(
@@ -1132,6 +1198,9 @@ def ensure_dev_database(
 
     meta["dev_database_id"] = pg_db.id
     meta["dev_database_name"] = pg_db.name
+    project.bound_dev_server_id = dev_server.id
+    project.bound_dev_database_id = pg_db.id
+    db.commit()
     _save_env_metadata(ws, meta)
 
     migration_result = None
