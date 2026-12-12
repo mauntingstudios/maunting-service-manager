@@ -480,11 +480,9 @@ async def _hole(
         if spec.katalog_schluessel_praefix is not None
         else spec.schluessel_praefix
     )
-    kopf = (
-        {kopf_name: f"{praefix}{schluessel}"}
-        if (spec.katalog_braucht_schluessel or spec.adresse_eintragbar) and schluessel
-        else None
-    )
+    kopf: dict[str, str] = dict(spec.katalog_extra_headers)
+    if (spec.katalog_braucht_schluessel or spec.adresse_eintragbar) and schluessel:
+        kopf[kopf_name] = f"{praefix}{schluessel}"
     eff_client, owned_client = (
         await pinned_http_client_async(client, spec.catalog_url or "")
         if spec.adresse_eintragbar
@@ -496,7 +494,7 @@ async def _hole(
     roh = bytearray()
     try:
         async with eff_client.stream(
-            "GET", spec.catalog_url, timeout=ABRUF_TIMEOUT, headers=kopf
+            "GET", spec.catalog_url, timeout=ABRUF_TIMEOUT, headers=kopf or None
         ) as antwort:
             antwort.raise_for_status()
             async for stueck in antwort.aiter_bytes():
@@ -565,7 +563,10 @@ def _mit_custom_ueberschreibung(modell: Modell, provider: Any | None) -> Modell:
     standard_stufe = modell.standard_stufe
     if dialekt != "none":
         denkt = True
-        if dialekt in {"reasoning_effort", "anthropic_thinking"} and not stufen:
+        if dialekt == "anthropic_thinking" and not stufen:
+            stufen = ("low", "medium", "high", "xhigh", "max")
+            standard_stufe = standard_stufe or "medium"
+        elif dialekt == "reasoning_effort" and not stufen:
             stufen = ("low", "medium", "high")
             standard_stufe = standard_stufe or "medium"
 
@@ -641,6 +642,11 @@ async def modelle_vorschau_custom(
     spec = anbieter("custom")
     kopf = "x-api-key" if proto == "anthropic_messages" else spec.schluessel_kopf
     praefix = "" if proto == "anthropic_messages" else spec.schluessel_praefix
+    extra_headers = (
+        (("anthropic-version", "2023-06-01"),)
+        if proto == "anthropic_messages"
+        else spec.katalog_extra_headers
+    )
     temp_spec = replace(
         spec,
         base_url=canonical,
@@ -648,6 +654,7 @@ async def modelle_vorschau_custom(
         protokoll_chat=proto,
         schluessel_kopf=kopf,
         schluessel_praefix=praefix,
+        katalog_extra_headers=extra_headers,
     )
     return await _hole(client, temp_spec, schluessel=schluessel)
 
@@ -1031,6 +1038,48 @@ async def _besorgen(
         return frisch
 
 
+def cached_finde(
+    kind: str,
+    model_id: str,
+    *,
+    provider: Any | None = None,
+) -> Modell | None:
+    """Rein synchroner Cache-Nachschlag ohne Netz-, DB- oder DIS-Zugriff."""
+    gesucht = (model_id or "").strip()
+    if not gesucht:
+        return None
+    spec = anbieter(kind)
+    schluessel_cache = _cache_key(kind, provider) if spec.adresse_eintragbar and provider is not None else kind
+    eintrag = _cache.get(schluessel_cache)
+    fremd_eintrag = _cache.get(spec.faehigkeiten_aus) if spec.faehigkeiten_aus else None
+    fremd_map = {m.model_id: m for m in fremd_eintrag.modelle} if fremd_eintrag and fremd_eintrag.modelle else {}
+
+    if eintrag and eintrag.modelle:
+        for modell in eintrag.modelle:
+            if modell.model_id == gesucht:
+                angereichert = (
+                    _anreichern(modell, fremd_map.get(f"{spec.faehigkeiten_praefix}{modell.model_id}"))
+                    if fremd_map
+                    else modell
+                )
+                if provider is not None and spec.adresse_eintragbar:
+                    return _mit_custom_ueberschreibung(angereichert, provider)
+                return angereichert
+
+    if spec.adresse_eintragbar:
+        if provider is not None and _custom_overrides_aktiv(provider):
+            return _mit_custom_ueberschreibung(
+                Modell(model_id=gesucht, name=gesucht, denkt=None), provider
+            )
+        return None
+    if spec.catalog_url is not None:
+        return None
+    fremd = fremd_map.get(f"{spec.faehigkeiten_praefix}{gesucht}")
+    if fremd is None:
+        return None
+    return _anreichern(Modell(model_id=gesucht, name=gesucht, denkt=None), fremd)
+
+
 async def finde(
     client: httpx.AsyncClient,
     kind: str,
@@ -1106,6 +1155,7 @@ async def fuer_provider(
     *,
     user_id: int,
     model_id: str | None = None,
+    schluessel: str | None = None,
 ) -> Modell | None:
     """Das eingestellte Modell eines Providers — mit Schlüssel, wenn nötig.
 
@@ -1140,14 +1190,17 @@ async def fuer_provider(
     if not modell_id:
         return None
 
-    schluessel: str | None = None
+    eff_schluessel: str | None = schluessel
     spec = ai_provider_registry.anbieter(kind)
-    if spec.katalog_braucht_schluessel or (
-        spec.adresse_eintragbar
-        and getattr(provider, "operator_api_key_encrypted", None)
+    if eff_schluessel is None and (
+        spec.katalog_braucht_schluessel
+        or (
+            spec.adresse_eintragbar
+            and getattr(provider, "operator_api_key_encrypted", None)
+        )
     ):
         try:
-            schluessel = await run_in_threadpool(
+            eff_schluessel = await run_in_threadpool(
                 resolve_api_key, db, provider, user_id
             )
         except Exception as exc:
@@ -1156,7 +1209,7 @@ async def fuer_provider(
                 kind, type(exc).__name__,
             )
 
-    finde_kwargs: dict[str, Any] = {"schluessel": schluessel}
+    finde_kwargs: dict[str, Any] = {"schluessel": eff_schluessel}
     if spec.adresse_eintragbar:
         finde_kwargs["provider"] = provider
     return await finde(client, kind, modell_id, **finde_kwargs)

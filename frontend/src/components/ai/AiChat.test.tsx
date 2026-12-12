@@ -958,7 +958,7 @@ describe('AiChat', () => {
     fireEvent.change(screen.getByLabelText('Nachricht'), { target: { value: 'Was ist los?' } })
     fireEvent.click(screen.getByRole('button', { name: 'Senden' }))
 
-    await screen.findByText('Antwort wird erstellt …')
+    await screen.findByRole('status', { name: 'Antwort wird erstellt …' })
     expect(screen.queryByText('Denkt nach …')).not.toBeInTheDocument()
   })
 
@@ -979,7 +979,7 @@ describe('AiChat', () => {
 
     // Solange nichts bekannt ist, steht der allgemeine Hinweis da — genau
     // einer, und kein Kasten daneben.
-    await screen.findByText('Antwort wird erstellt …')
+    await screen.findByRole('status', { name: 'Antwort wird erstellt …' })
     expect(screen.queryByText('Denkt nach …')).not.toBeInTheDocument()
   })
 
@@ -1071,8 +1071,8 @@ describe('AiChat', () => {
     // und darunter genau eine Wartezeile, nicht zwei.
     await screen.findByText('Logs gelesen')
     expect(screen.queryByText('Ich lese die Logs')).not.toBeInTheDocument()
-    await screen.findByText('Antwort wird erstellt …')
-    expect(screen.getAllByText('Antwort wird erstellt …')).toHaveLength(1)
+    await screen.findByRole('status', { name: 'Antwort wird erstellt …' })
+    expect(screen.getAllByRole('status', { name: 'Antwort wird erstellt …' })).toHaveLength(1)
   })
 
   it('zeigt die Gedanken einer alten Nachricht weiterhin an', async () => {
@@ -1175,6 +1175,60 @@ describe('AiChat', () => {
     await screen.findByText('Beantwortet.')
   })
 
+  it('zeigt einen dynamischen Frageblock im Verlauf und sendet die strukturierte Auswahl ab', async () => {
+    const { streamAiMessage } = await import('@/api/ai')
+    vi.mocked(streamAiMessage).mockReset().mockImplementationOnce(async (_p, onEvent) => {
+      onEvent({
+        event: 'question',
+        data: {
+          question: 'Welche Schwerpunkte sind dir wichtig?',
+          options: [],
+          allow_free_text: true,
+          questions: [
+            {
+              id: 'bauform',
+              question: 'Bauform',
+              multi_select: false,
+              options: [
+                { label: 'Over-Ear', hint: 'bequem' },
+                { label: 'In-Ear', hint: null },
+              ],
+            },
+            {
+              id: 'features',
+              question: 'Funktionen',
+              multi_select: true,
+              options: [
+                { label: 'ANC', hint: null },
+                { label: 'Multipoint', hint: null },
+              ],
+            },
+          ],
+        },
+      })
+    }).mockResolvedValue(undefined)
+    render(<MemoryRouter><AiChat /></MemoryRouter>)
+    await screen.findByText('synthetic-note.txt')
+
+    fireEvent.change(screen.getByLabelText('Nachricht'), { target: { value: 'kopfhoerer beratung' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Senden' }))
+
+    await screen.findByText('Welche Schwerpunkte sind dir wichtig?')
+    fireEvent.click(screen.getByRole('button', { name: /Over-Ear/ }))
+    fireEvent.click(screen.getByRole('checkbox', { name: /ANC/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Auswahl absenden' }))
+
+    await waitFor(() => expect(streamAiMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        content: '- Bauform: Over-Ear\n- Funktionen: ANC',
+      }),
+      expect.any(Function),
+      expect.any(AbortSignal),
+      expect.any(Function),
+    ))
+    await screen.findByText('Beantwortet.')
+  })
+
   /**
    * Den Verlaufskasten für die Scrollprüfungen vorbereiten.
    *
@@ -1213,7 +1267,7 @@ describe('AiChat', () => {
 
     fireEvent.change(screen.getByLabelText('Nachricht'), { target: { value: 'Was ist los?' } })
     fireEvent.click(screen.getByRole('button', { name: 'Senden' }))
-    await screen.findByText('Antwort wird erstellt …')
+    await screen.findByRole('status', { name: 'Antwort wird erstellt …' })
 
     // Der Benutzer blättert zurück.
     kasten.scrollTop = 100
@@ -1242,7 +1296,7 @@ describe('AiChat', () => {
 
     fireEvent.change(screen.getByLabelText('Nachricht'), { target: { value: 'Was ist los?' } })
     fireEvent.click(screen.getByRole('button', { name: 'Senden' }))
-    await screen.findByText('Antwort wird erstellt …')
+    await screen.findByRole('status', { name: 'Antwort wird erstellt …' })
 
     // Fast unten heißt unten — dieselben 50 Pixel Spielraum wie in der Konsole.
     kasten.scrollTop = 1680

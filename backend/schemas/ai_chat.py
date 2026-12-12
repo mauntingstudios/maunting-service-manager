@@ -12,6 +12,13 @@ class AiQuestionOption(BaseModel):
     hint: str | None = None
 
 
+class AiQuestionItem(BaseModel):
+    id: str
+    question: str
+    multi_select: bool = False
+    options: list[AiQuestionOption] = Field(default_factory=list)
+
+
 class AiQuestionPayload(BaseModel):
     """Eine Rueckfrage der KI, so wie sie im Chat erscheint.
 
@@ -22,6 +29,8 @@ class AiQuestionPayload(BaseModel):
 
     question: str
     options: list[AiQuestionOption] = Field(default_factory=list)
+    questions: list[AiQuestionItem] | None = None
+    allow_free_text: bool = True
 
 
 class AiConversationResponse(BaseModel):
@@ -96,6 +105,10 @@ class AiMessageResponse(BaseModel):
     status: str
     provider_id: int | None
     model: str | None
+    routed_tier: str | None = None
+    routed_model: str | None = None
+    routed_provider_name: str | None = None
+    routed_reason: str | None = None
     created_at: datetime
 
 
@@ -174,6 +187,8 @@ class AiChatRequest(BaseModel):
     # Nur die App sendet das. Aus dem Panel wird es ignoriert; die Herkunft
     # kommt weiterhin aus dem Token.
     app_faehigkeiten: AiAppFaehigkeiten | None = None
+    # Client-seitiger SafeSearch-Wunsch (z. B. Jugendschutz oder Netzwerk-DNS in Pontis).
+    safe_search: bool = False
     # Hier stand `herkunft: Literal["panel", "desktop"]`. Das Feld ist am
     # 21.08.2026 verschwunden, nicht umbenannt: die Herkunft entscheidet, ob
     # die KI die Werkzeuge fuer den Rechner des Benutzers ueberhaupt angeboten

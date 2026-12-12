@@ -5,7 +5,10 @@
     "name": "V Rising",
     "category": "steam_game",
     "author": "Maunting Studios",
-    "description": "V Rising Dedicated Server (Steam App-ID 1829350). Windows-Server-Binary läuft zuverlässig über Wine 10 mit persisitentDataPath save-data."
+    "description": "V Rising Dedicated Server (Steam App-ID 1829350). Windows-Server-Binary läuft zuverlässig über Wine 10 mit persisitentDataPath save-data.",
+    "platforms": [
+      "pc"
+    ]
   },
   "runtime": {
     "image": "ghcr.io/parkervcp/yolks:wine_10",
@@ -69,9 +72,12 @@
     "updateStrategy": "checkBased"
   },
   "mods": {
-    "supportsMods": false,
+    "supportsMods": true,
     "supportsSteamWorkshop": false,
     "workshopAppId": null,
+    "supportsThunderstore": true,
+    "thunderstoreCommunity": "v-rising",
+    "thunderstoreInstallPath": "BepInEx/plugins",
     "modInjection": "none",
     "modStartupArgumentFormat": null,
     "modListFilePath": null,
@@ -139,5 +145,17 @@
     "includePaths": [
       "save-data"
     ]
+  },
+  "players": {
+    "min": 2,
+    "max": 60,
+    "configTarget": {
+      "type": "regex",
+      "file": "save-data/Settings/ServerHostSettings.json",
+      "regex": "\"MaxConnectedUsers\"\\s*:\\s*\\d+",
+      "replacement": "\"MaxConnectedUsers\": {SLOTS}"
+    },
+    "queryProtocol": "a2s",
+    "queryPortRole": "query"
   }
 }

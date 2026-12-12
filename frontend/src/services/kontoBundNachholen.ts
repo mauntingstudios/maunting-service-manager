@@ -10,6 +10,8 @@
 import { getOwnE2eeAccountBundle } from '@/api/social'
 import { angemeldetesKonto } from '@/lib/angemeldetesKonto'
 import { sendeKontoSchluesselAnGeraet } from './accountKeys'
+import { eigenesGeraet } from './e2eeGeraet'
+import { freigabeBelegt } from './geraet/geraeteVertrauen'
 import { geraeteVon } from './geraet/geraeteVerzeichnis'
 
 let laeuft: Promise<void> | null = null
@@ -43,10 +45,13 @@ function statusVon(fehler: unknown): number | null {
 async function einLauf(): Promise<void> {
   const konto = angemeldetesKonto()
   if (konto === null) return
+  const meins = await eigenesGeraet().catch(() => null)
   const geraete = await geraeteVon(konto)
   for (const geraet of geraete) {
     if (angemeldetesKonto() !== konto) return
     if (geraet.is_approved === false) continue
+    const istEigenes = meins?.kennung === geraet.device_id && meins?.paar.publicKeyJwk === geraet.public_key
+    if (!istEigenes && !(await freigabeBelegt(konto, geraet, geraete))) continue
     try {
       // 200: der Bund liegt bereits. 404: nachholen. 409 im Transfer ist
       // ebenfalls Erfolg.

@@ -38,14 +38,22 @@ const FRAME_LEN_FIELD = 4; // big-endian uint32
 const NONCE_LEN = 12; // AES-GCM 96-bit nonce
 const TAG_LEN = 16; // AES-GCM auth tag (appended to ciphertext)
 const STREAM_CHUNK = 64 * 1024;
-const MAX_FRAME_LEN = NONCE_LEN + STREAM_CHUNK + TAG_LEN + 64;
 const STREAM_MAGIC_V2 = new Uint8Array([0x4d, 0x53, 0x4d, 0x42, 0x4b, 0x50, 0x32, 0x0a]); // "MSMBKP2\n"
 
-function buildFrameAad(index: number, isFinal: boolean): Uint8Array {
-  const aad = new Uint8Array(9);
+export interface DecryptFramesOptions {
+  contextHash?: Uint8Array;
+  maxFramePayload?: number;
+  requireV2?: boolean;
+}
+
+function buildFrameAad(index: number, isFinal: boolean, contextHash?: Uint8Array): Uint8Array {
+  const aad = new Uint8Array(9 + (contextHash?.length ?? 0));
   const view = new DataView(aad.buffer);
   view.setBigUint64(0, BigInt(index), false);
   aad[8] = isFinal ? 1 : 0;
+  if (contextHash) {
+    aad.set(contextHash, 9);
+  }
   return aad;
 }
 
@@ -87,9 +95,11 @@ export async function deriveKey(
     salt,
     ...KDF_PARAMS,
   });
-  const key = await importAesGcmKey(rawKey);
-  rawKey.fill(0); // wipe raw key material
-  return key;
+  try {
+    return await importAesGcmKey(rawKey);
+  } finally {
+    rawKey.fill(0); // wipe raw key material even if import throws
+  }
 }
 
 /**
@@ -108,8 +118,14 @@ export async function* decryptFrames(
   data: Uint8Array,
   key: CryptoKey,
   onProgress?: (progress: number) => void,
+  options?: DecryptFramesOptions,
 ): AsyncGenerator<Uint8Array> {
-  const version: 1 | 2 = hasMagicV2(data) ? 2 : 1;
+  const isV2 = hasMagicV2(data);
+  if (options?.requireV2 && !isV2) {
+    throw new Error('Invalid frame format: missing v2 stream header');
+  }
+  const version: 1 | 2 = isV2 ? 2 : 1;
+  const maxFrameLen = NONCE_LEN + (options?.maxFramePayload ?? STREAM_CHUNK) + TAG_LEN + 64;
   let offset = version === 2 ? STREAM_MAGIC_V2.length : 0;
   let frameIndex = 0;
   let sawFinalFrame = false;
@@ -128,7 +144,7 @@ export async function* decryptFrames(
     if (frameLength < NONCE_LEN) {
       throw new Error('Invalid frame format: frame length too small for nonce');
     }
-    if (frameLength > MAX_FRAME_LEN) {
+    if (frameLength > maxFrameLen) {
       throw new Error('Invalid frame format: frame length exceeds maximum');
     }
     if (offset + frameLength > data.length) {
@@ -148,9 +164,19 @@ export async function* decryptFrames(
     } else {
       let plain: Uint8Array | null = null;
       try {
-        plain = await aesGcmDecrypt(key, nonce, ciphertext, buildFrameAad(frameIndex, false));
+        plain = await aesGcmDecrypt(
+          key,
+          nonce,
+          ciphertext,
+          buildFrameAad(frameIndex, false, options?.contextHash),
+        );
       } catch {
-        plain = await aesGcmDecrypt(key, nonce, ciphertext, buildFrameAad(frameIndex, true));
+        plain = await aesGcmDecrypt(
+          key,
+          nonce,
+          ciphertext,
+          buildFrameAad(frameIndex, true, options?.contextHash),
+        );
         sawFinalFrame = true;
       }
       frameIndex += 1;
@@ -212,23 +238,24 @@ export async function decryptBackup(
 
   const chunks: Uint8Array[] = [];
   let totalLength = 0;
-  for await (const chunk of decryptFrames(encryptedFile, key, (p) => {
-    onProgress?.({ stage: 'decrypting', progress: p });
-  })) {
-    chunks.push(chunk);
-    totalLength += chunk.length;
-  }
+  try {
+    for await (const chunk of decryptFrames(encryptedFile, key, (p) => {
+      onProgress?.({ stage: 'decrypting', progress: p });
+    })) {
+      chunks.push(chunk);
+      totalLength += chunk.length;
+    }
 
-  // Single-frame fast path: avoid copying when only one chunk was produced.
-  if (chunks.length === 1) {
-    return chunks[0];
+    const result = new Uint8Array(totalLength);
+    let offset = 0;
+    for (const chunk of chunks) {
+      result.set(chunk, offset);
+      offset += chunk.length;
+    }
+    return result;
+  } finally {
+    for (const chunk of chunks) {
+      chunk.fill(0);
+    }
   }
-
-  const result = new Uint8Array(totalLength);
-  let offset = 0;
-  for (const chunk of chunks) {
-    result.set(chunk, offset);
-    offset += chunk.length;
-  }
-  return result;
 }

@@ -16,8 +16,71 @@ export interface AiProject {
   git_branch: string
   git_token_configured: boolean
   file_count: number
+  wiki_enabled?: boolean
+  wiki_auto_update?: boolean
+  wiki_path?: string
+  wiki_status?: 'idle' | 'generating' | 'updating' | 'error' | string
   created_at: string
   updated_at: string
+}
+
+export type WikiCategory =
+  | 'overview'
+  | 'architecture'
+  | 'module'
+  | 'api'
+  | 'data'
+  | 'workflow'
+  | 'pitfalls'
+
+export interface AiProjectWikiPageSummary {
+  id: string
+  slug: string
+  title: string
+  category: WikiCategory | string
+  summary: string
+  file_path: string
+  doc_uid: string | null
+  source_files: string[]
+  sort_order: number
+  updated_by: string
+  updated_at: string | null
+}
+
+export interface AiProjectWikiPageDetail extends AiProjectWikiPageSummary {
+  content_markdown: string
+  content_hash: string
+}
+
+export interface AiProjectWikiOverview {
+  project_id: string
+  wiki_enabled: boolean
+  wiki_auto_update: boolean
+  wiki_path: string
+  wiki_status: 'idle' | 'generating' | 'updating' | 'error' | string
+  wiki_last_indexed_commit: string | null
+  wiki_last_updated_at: string | null
+  wiki_last_error: string | null
+  docs_collab_available: boolean
+  git_configured: boolean
+  page_count: number
+  pages: AiProjectWikiPageSummary[]
+}
+
+export interface AiProjectWikiSearchHit {
+  slug: string
+  title: string
+  category: string
+  heading: string
+  content: string
+  score: number
+  source_files: string[]
+}
+
+export interface AiProjectWikiDocSession {
+  mode: 'docs' | 'markdown'
+  doc_uid: string | null
+  page: AiProjectWikiPageDetail
 }
 
 export interface AiProjectWrite {
@@ -118,7 +181,27 @@ export interface AiProjectEnvironmentState {
   }
 }
 
+export interface AiProjectRentedTargetServer {
+  id: number
+  name: string
+  game_type: string
+  status: string
+  role_hint: 'frontend' | 'backend' | 'bot' | string
+}
+
+export interface AiProjectQuotaSummary {
+  max_projects: number
+  max_storage_mb: number
+  max_storage_bytes: number
+  unlimited_projects: boolean
+  unlimited_storage: boolean
+  project_count: number
+  used_bytes: number
+  used_mb: number
+}
+
 export interface AiProjectPublishOptions {
+  mode?: 'operator' | 'rented_server'
   nodes: Array<{
     id: number
     name: string
@@ -126,7 +209,7 @@ export interface AiProjectPublishOptions {
     public_bind_ip?: string | null
   }>
   chosen_node_id: number | null
-  chosen_node_name: string
+  chosen_node_name: string | null
   public_ips: Array<{
     ip: string
     interface: string
@@ -134,7 +217,7 @@ export interface AiProjectPublishOptions {
     is_private: boolean
     is_link_local: boolean
   }>
-  default_ip: string
+  default_ip: string | null
   cloudflare_configured: boolean
   cloudflare_zones: Array<{
     id: string
@@ -142,21 +225,31 @@ export interface AiProjectPublishOptions {
     status: string
   }>
   github_configured: boolean
+  target_servers?: AiProjectRentedTargetServer[]
 }
 
 export interface AiProjectPublishResult {
   ok: boolean
+  status?: string
   project_id: string
   deployment_id?: string | null
   task_id?: string | null
   phase?: string
-  server_id: number
+  server_id?: number | null
   frontend_server_id?: number | null
   backend_server_id?: number | null
-  node_id: string
-  node_name: string
+  node_id?: string | null
+  node_name?: string | null
   mode?: string
-  published_files: number
+  published_files?: number
+  deployed_servers?: Array<{
+    server_id: number
+    server_name: string
+    game_type: string
+    role: string
+    files_written: number
+    task_id?: string | null
+  }>
   migrations_applied?: number
   release_count?: number
   version?: number
@@ -166,7 +259,7 @@ export interface AiProjectPublishResult {
   api_path?: string
   database_provisioned?: boolean
   published_at?: string
-  environment: AiProjectEnvironmentState
+  environment?: AiProjectEnvironmentState
 }
 
 export interface AiCrossProjectComponent {
@@ -289,6 +382,9 @@ export interface AiMcpServer {
   command: string | null
   args: string[]
   auth_header_configured: boolean
+  auth_mode?: 'none' | 'token' | 'oauth'
+  oauth_connected?: boolean
+  oauth_expires_at?: string | null
   enabled: boolean
   created_at: string
   updated_at: string
@@ -315,6 +411,7 @@ export interface AiMcpServerWrite {
   command?: string | null
   args?: string[]
   auth_header?: string | null
+  auth_mode?: 'none' | 'token' | 'oauth'
   clear_auth_header?: boolean
   team_id?: number | null
   is_global?: boolean

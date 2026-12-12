@@ -31,10 +31,12 @@ import { teamTresorAutoSperrQuelle, useTeamVaultStore } from '@/desktop/vault/te
 import { useAutoSperre } from '@/hooks/useAutoSperre'
 import { useMessengerSperreBereitschaft } from '@/hooks/useMessengerSperre'
 import { useFensterRahmen } from '@/hooks/useFensterRahmen'
+import { useHasPermission } from '@/hooks/useHasPermission'
 import { usePresenceAndActivity } from '@/hooks/usePresenceAndActivity'
 import { useAuthStore } from '@/stores/authStore'
 import { usePublicSettingsStore } from '@/stores/publicSettingsStore'
 import { useCallStore } from '@/stores/useCallStore'
+import { useAndroidChatOpen } from '@/lib/androidChatRoute'
 
 import { Adresszeile, type AdresszeileGriff } from './kopf/Adresszeile'
 import { HandyLeiste } from './kopf/HandyLeiste'
@@ -132,7 +134,9 @@ function Wurzel() {
   const stand = useSitzung((s) => s.stand)
   const gekoppelt = istGekoppelt(stand)
   const angemeldet = stand === 'an'
-  const social = usePublicSettingsStore((s) => s.social_enabled)
+  const socialEnabled = usePublicSettingsStore((s) => s.social_enabled)
+  const canUseMessenger = useHasPermission('messenger.use')
+  const social = socialEnabled && canUseMessenger
   const tresorOffen = useVaultStore((s) => s.isUnlocked)
   const teamTresorOffen = useTeamVaultStore((s) => s.isUnlocked)
   const anruf = useCallStore((s) => s.state !== 'idle')
@@ -163,6 +167,7 @@ function Wurzel() {
   useTabWechselSperre()
   usePresenceAndActivity(angemeldet && social, angemeldet && social)
   useEffect(() => (gekoppelt ? eingangBeobachten() : undefined), [gekoppelt])
+  useAndroidChatOpen(gekoppelt && angemeldet, social, navigate)
 
   // Gerätebenachrichtigungen sind am Konto an: den Android-Dienst nach dem
   // Start sicherstellen. Er überlebt danach Neustart und Update.
@@ -396,7 +401,7 @@ function Wurzel() {
     >
       {/* Dieselbe Meldestelle wie in Web und MSS: Zahl, Ton und Toast. */}
       {angemeldet && <ServerIncidentNotifier />}
-      {angemeldet && <FreundschaftsWache />}
+      {angemeldet && social && <FreundschaftsWache />}
       {/* Bei geschlossenem Messenger hält Pontis das Gerätepostfach offen. */}
       {angemeldet && social && gekoppelt && !messengerOffen && <MessengerHintergrund />}
       {handy ? (

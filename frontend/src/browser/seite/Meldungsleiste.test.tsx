@@ -47,4 +47,13 @@ describe('Meldungsleiste', () => {
     fireEvent.click(within(meldung).getByRole('button', { name: 'Schließen' }))
     expect(useToastStore.getState().toasts).toHaveLength(0)
   })
+
+  it('rendert Meldungen als abgerundete Glaskarte ohne breiten Rand-zu-Rand-Balken', () => {
+    useToastStore.getState().addToast('Hinweis.', 'info')
+    const { container } = render(<Meldungsleiste />)
+    const meldung = screen.getByRole('status')
+    expect(meldung.className).toContain('rounded-2xl')
+    expect(meldung.className).not.toContain('border-b')
+    expect(container.querySelector('[data-ankerfenster="true"]')).toBeNull()
+  })
 })

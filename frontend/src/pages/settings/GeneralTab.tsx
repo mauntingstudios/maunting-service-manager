@@ -11,6 +11,7 @@ import { Dropdown } from '@maunting/ui'
 import { Switch } from '@maunting/ui'
 import { normalizePanelLanguage } from '@/config/panelLocales'
 import { PanelSettings, EMPTY_PANEL_SETTINGS } from './types'
+import { BrandingSettings } from './BrandingSettings'
 import { SeasonalSettings } from './SeasonalSettings'
 import { usePublicSettingsStore } from '@/stores/publicSettingsStore'
 
@@ -139,8 +140,16 @@ export function GeneralTab() {
           // den Social-Hub um, bekam "Gespeichert" zu sehen und fand beim naechsten Laden alles
           // beim Alten. Ein stummer Schalter ist schlimmer als gar keiner.
           social_enabled: settings.social_enabled,
+          shop_enabled: settings.shop_enabled,
+          external_shop_url: settings.external_shop_url,
           vault_enabled: settings.vault_enabled,
           cloudflare_enabled: settings.cloudflare_enabled,
+          brand_name: settings.brand_name,
+          brand_tagline: settings.brand_tagline,
+          brand_ai_name: settings.brand_ai_name,
+          brand_ai_email: settings.brand_ai_email,
+          brand_logo_mode: settings.brand_logo_mode,
+          brand_season_logo_mode: settings.brand_season_logo_mode,
           ...saisonalAlsPayload(settings),
         }),
       })
@@ -150,11 +159,39 @@ export function GeneralTab() {
         notes_enabled: settings.notes_enabled,
         docs_enabled: settings.docs_enabled,
         social_enabled: settings.social_enabled,
+        shop_enabled: settings.shop_enabled,
+        external_shop_url: settings.external_shop_url,
         vault_enabled: settings.vault_enabled,
         desktop_app_download_enabled: settings.desktop_app_download_enabled,
         browser_download_enabled: settings.browser_download_enabled,
         story_fable_download_enabled: settings.story_fable_download_enabled,
         seasonal: saisonalAlsStore(settings),
+        branding: {
+          name: settings.brand_name.trim() || 'Maunting Service Manager',
+          custom_name: settings.brand_name.trim(),
+          tagline: settings.brand_tagline.trim(),
+          ai_name: settings.brand_ai_name.trim() || 'Singra',
+          logo_mode: settings.brand_logo_mode,
+          season_logo_mode: settings.brand_season_logo_mode,
+          logo_url:
+            settings.brand_logo_mode === 'custom'
+              ? (settings.brand_logos?.default?.url ?? null)
+              : null,
+          season_logos: {
+            birthday:
+              settings.brand_season_logo_mode === 'custom'
+                ? (settings.brand_logos?.birthday?.url ?? null)
+                : null,
+            halloween:
+              settings.brand_season_logo_mode === 'custom'
+                ? (settings.brand_logos?.halloween?.url ?? null)
+                : null,
+            christmas:
+              settings.brand_season_logo_mode === 'custom'
+                ? (settings.brand_logos?.christmas?.url ?? null)
+                : null,
+          },
+        },
       })
       void usePublicSettingsStore.getState().refresh()
     } catch (err: any) {
@@ -402,6 +439,38 @@ export function GeneralTab() {
               <label className="flex items-center justify-between gap-4">
                 <span className="block">
                   <span className="block font-headline text-body-md text-primary font-semibold">
+                    {t('settings.shopEnabled')}
+                  </span>
+                  <span className="block font-body text-xs text-on-surface-variant">
+                    {t('settings.shopEnabledHint')}
+                  </span>
+                </span>
+                <Switch
+                  checked={settings.shop_enabled}
+                  onCheckedChange={(checked) => setSettings({ ...settings, shop_enabled: checked })}
+                  disabled={!canWrite}
+                  aria-label={t('settings.shopEnabled')}
+                />
+              </label>
+              <div className="mt-4">
+                <label className="block font-label-md text-label-md text-on-surface-variant mb-1.5 uppercase tracking-wider">
+                  {t('settings.externalShopUrl')}
+                </label>
+                <input
+                  type="url"
+                  value={settings.external_shop_url}
+                  onChange={(e) => setSettings({ ...settings, external_shop_url: e.target.value })}
+                  disabled={!canWrite}
+                  placeholder="https://shop.example.com"
+                  className="msm-input w-full max-w-xl"
+                />
+                <p className="msm-field-help">{t('settings.externalShopUrlHint')}</p>
+              </div>
+            </div>
+            <div className="md:col-span-2 border-t border-outline-variant/30 pt-6">
+              <label className="flex items-center justify-between gap-4">
+                <span className="block">
+                  <span className="block font-headline text-body-md text-primary font-semibold">
                     {t('settings.cloudflareEnabled')}
                   </span>
                   <span className="block font-body text-xs text-on-surface-variant">
@@ -418,6 +487,12 @@ export function GeneralTab() {
             </div>
           </div>
         </div>
+
+        <BrandingSettings
+          settings={settings}
+          canWrite={canWrite}
+          onChange={(patch) => setSettings((prev) => ({ ...prev, ...patch }))}
+        />
 
         <SeasonalSettings
           settings={settings}

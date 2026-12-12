@@ -11,14 +11,19 @@ import { Abschnitt, Schalterzeile } from './bausteine'
 
 export function Passwoerter() {
   const { t } = useTranslation()
-  const gekoppelt = istGekoppelt(useSitzung((s) => s.stand))
+  const stand = useSitzung((s) => s.stand)
+  const gekoppelt = istGekoppelt(stand)
   const ausfuellen = useEinstellungenStore((s) => s.ausfuellen)
   const erzeugen = useEinstellungenStore((s) => s.erzeugen)
   const zahlungen = useEinstellungenStore((s) => s.zahlungen)
   const setzen = useEinstellungenStore((s) => s.setzen)
   return (
     <Abschnitt titel={t('browser.einstellungen.kategorie.passwoerter')}>
-      {!gekoppelt && <p className="text-body-sm text-on-surface-variant">{t('browser.einstellungen.brauchtKopplung')}</p>}
+      {!gekoppelt && (
+        <p className="text-body-sm text-on-surface-variant">
+          {t(stand === 'abgelehnt' ? 'browser.kopplung.abgelehnt' : 'browser.einstellungen.brauchtKopplung')}
+        </p>
+      )}
       <Schalterzeile name={t('browser.einstellungen.ausfuellen')} an={ausfuellen} aendern={(v) => setzen({ ausfuellen: v })} />
       <Schalterzeile
         name={t('browser.einstellungen.erzeugen')}

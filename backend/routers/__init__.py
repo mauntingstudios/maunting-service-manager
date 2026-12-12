@@ -6,6 +6,8 @@ from .mods import router as mods_router
 from .system import router as system_router
 from .steam import router as steam_router
 from .curseforge import router as curseforge_router
+from .modrinth import router as modrinth_router
+from .thunderstore import router as thunderstore_router
 from .panel_settings import router as panel_settings_router
 from .files import router as files_router
 from .roles import router as roles_router
@@ -46,8 +48,10 @@ from .credentials import router as credentials_router
 from .teams import router as teams_router
 from .hoster_admin import router as hoster_admin_router
 from .hoster_api import router as hoster_api_router, redeem_router as hoster_handoff_router
+from .shop import router as shop_router
 from .user_integrations import router as user_integrations_router
 from .popups import router as popups_router
+from .news import router as news_router
 from .calendar import router as calendar_router
 from .notes import router as notes_router
 from .docs import router as docs_router
@@ -69,6 +73,8 @@ __all__ = [
     "system_router",
     "steam_router",
     "curseforge_router",
+    "modrinth_router",
+    "thunderstore_router",
     "panel_settings_router",
     "files_router",
     "roles_router",
@@ -109,8 +115,10 @@ __all__ = [
     "hoster_admin_router",
     "hoster_api_router",
     "hoster_handoff_router",
+    "shop_router",
     "user_integrations_router",
     "popups_router",
+    "news_router",
     "calendar_router",
     "notes_router",
     "docs_router",

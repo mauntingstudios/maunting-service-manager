@@ -134,12 +134,16 @@ export function AiRunNotice() {
   // gemountet) und keine Glocke (unterdrueckt).
   const suchParameter = new URLSearchParams(ort.search)
   const ansichtParam = ort.pathname.startsWith('/ai') ? suchParameter.get('ansicht') : null
+  const bereichParam = ort.pathname.startsWith('/ai') ? suchParameter.get('bereich') : null
+  const toolParam = ort.pathname.startsWith('/ai') ? suchParameter.get('tool') : null
   const offenesFenster: AiConversationKind | null = ort.pathname.startsWith('/ai')
     ? (ansichtParam === 'guardian'
         ? 'guardian'
         : ansichtParam === 'worker'
           ? 'worker'
-          : ansichtParam === 'sprache' || ansichtParam === 'aufgaben'
+          : ansichtParam === 'sprache' ||
+              ansichtParam === 'aufgaben' ||
+              (bereichParam === 'tools' && toolParam === 'tasks')
             ? null
             : 'primary')
     : null
@@ -262,7 +266,7 @@ export function AiRunNotice() {
     const takt = async () => {
       if (!aktiv) return
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
-        timer = setTimeout(takt, RUHETAKT_MS)
+        // Im Hintergrund-Tab keinen Timer planen — onVisibilityChange weckt wieder auf.
         return
       }
       const rlWait = getRateLimitRemainingMs()

@@ -4,6 +4,7 @@ import os
 import json
 import logging
 import re
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
@@ -62,6 +63,7 @@ from services.ai_tools.panel_overview_tools import (
     REST_DEFINITIONEN as _PANEL_REST_DEFINITIONEN,
 )
 from services.ai_tools.audit_tools import DEFINITIONEN as _AUDIT_DEFINITIONEN
+from services.ai_tools.shop_tools import DEFINITIONEN as _SHOP_DEFINITIONEN
 from services.ai_tools.system_tools import (
     ASK_DEFINITIONEN as _ASK_DEFINITIONEN,
     DOKU_DEFINITIONEN as _DOKU_DEFINITIONEN,
@@ -298,9 +300,20 @@ def _global_tool_definitions() -> list[dict]:
         *_TASK_DEFINITIONEN,
         *_PERSONAL_DEFINITIONEN,
         *_DOCUMENT_DEFINITIONEN,
+        *_SHOP_DEFINITIONEN,
         *_USER_DEFINITIONEN,
         *_TEAM_DEFINITIONEN,
     ]
+
+_TOOL_DEFS_LOCK = threading.Lock()
+_TOOL_DEFS_CACHE: dict[tuple[bool, str, bool], list[dict]] = {}
+
+
+def reset_tool_definitions_cache_for_tests() -> None:
+    """Leert den Cache der statischen Werkzeug-Definitionen (fuer Tests)."""
+    with _TOOL_DEFS_LOCK:
+        _TOOL_DEFS_CACHE.clear()
+
 
 def provider_tool_definitions() -> list[dict]:
     """Feste OpenAI-Tool-Allowlist; keine freie Command-Ausfuehrung.
@@ -310,7 +323,17 @@ def provider_tool_definitions() -> list[dict]:
     Server steht jetzt in den Argumenten, nicht im Gespraech. Das Modell findet
     ihn ueber `list_my_servers` und fragt bei Mehrdeutigkeit nach.
     """
-    return [
+    from services.ai_learning_policy import policy as learning_policy
+    from services.ai_web_search_service import is_configured as is_web_configured
+    from services.cloudflare_service import is_configured as is_cf_configured
+
+    cache_key = (bool(is_web_configured()), str(learning_policy()), bool(is_cf_configured()))
+    with _TOOL_DEFS_LOCK:
+        cached = _TOOL_DEFS_CACHE.get(cache_key)
+        if cached is not None:
+            return list(cached)
+
+    built = [
         *_global_tool_definitions(),
         *_OPS_DEFINITIONEN,
         *_FILE_DEFINITIONEN,
@@ -328,6 +351,9 @@ def provider_tool_definitions() -> list[dict]:
         *_FRONTEND_DEFINITIONEN,
         *_SYSTEM_DEFINITIONEN,
     ]
+    with _TOOL_DEFS_LOCK:
+        _TOOL_DEFS_CACHE[cache_key] = built
+        return list(built)
 
 
 def angebotene_werkzeuge(db: Session, user: User) -> frozenset[str]:
@@ -353,7 +379,7 @@ def angebotene_werkzeuge(db: Session, user: User) -> frozenset[str]:
         name for name in WERKZEUGE
         if not angebotsrechte(name) or any(key in gehalten for key in angebotsrechte(name))
     )
-    if not is_guardian_ai_enabled():
+    if not is_guardian_ai_enabled(db=db):
         verfuegbar -= GUARDIAN_TOOLS
 
     # Dokumentwerkzeuge brauchen drei Dinge gleichzeitig: das Modul, `docs.use`
@@ -642,6 +668,7 @@ def _execute_global_read_tool(
     docs_document_uid: str | None = None,
     docs_team_id: int | None = None,
     kontext: Any = None,
+    safe_search: bool = False,
 ) -> dict:
     """Werkzeuge ohne Serverbezug.
 
@@ -675,6 +702,7 @@ def _execute_global_read_tool(
                 "docs_document_uid": docs_document_uid,
                 "docs_team_id": docs_team_id,
                 "kontext": kontext,
+                "safe_search": safe_search,
             },
         )
 
@@ -749,7 +777,11 @@ def _execute_global_read_tool(
 
     if tool_name == "web_search":
         return _execute_web_search(
-            db, user=user, arguments=arguments, prefetch_session_id=prefetch_session_id
+            db,
+            user=user,
+            arguments=arguments,
+            prefetch_session_id=prefetch_session_id,
+            safe_search=safe_search,
         )
 
     if tool_name == "read_web_page":
@@ -836,6 +868,7 @@ def execute_read_tool(
     prefetch_session_id: str | None = None,
     fast_region: bool = False,
     kontext: Any = None,
+    safe_search: bool = False,
 ) -> dict:
     """Fuehrt ein Lesewerkzeug im Namen des Benutzers aus.
 
@@ -934,6 +967,7 @@ def execute_read_tool(
                 getattr(kontext, "team_id", None) if tool_name == "worker_start" else None
             ),
             kontext=kontext,
+            safe_search=safe_search,
         )
     server, arguments = _resolve_server(db, user, arguments)
     context = _execute_server_context_tool(

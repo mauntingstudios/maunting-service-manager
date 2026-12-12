@@ -158,6 +158,8 @@ class Anbieter:
     #: anderen Schlüsselkopf erwartet als am Chat/Embeddings-Endpunkt (z. B. Google).
     katalog_schluessel_kopf: str | None = None
     katalog_schluessel_praefix: str | None = None
+    #: Zusätzliche feste Kopfzeilen für den Katalogabruf (z. B. ``anthropic-version``).
+    katalog_extra_headers: tuple[tuple[str, str], ...] = ()
     #: Unter welchem Feld die Modellliste in der Antwort steht. ``None`` heißt:
     #: die Antwort **ist** die Liste. Auch das ist keine Marotte eines einzelnen
     #: Anbieters, sondern die Stelle, an der ein sonst fehlerfreier Katalogabruf
@@ -308,6 +310,8 @@ class Anbieter:
     #: darf (``custom_base_url`` in ``ai_providers``). Nur für ``custom`` wahr —
     #: alle übrigen Anbieter behalten ihre programmfeste Zieladresse.
     adresse_eintragbar: bool = False
+    #: Virtueller Router-Provider ohne eigene HTTP-Adresse/Katalog (``singra_router``).
+    virtuell: bool = False
 
     @property
     def realtime_tauglich(self) -> bool:

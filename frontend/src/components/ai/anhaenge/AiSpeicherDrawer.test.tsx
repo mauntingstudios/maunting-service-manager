@@ -2,7 +2,8 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
 import type { AiAttachment } from '@/api/ai'
-import { AiSpeicherDrawer } from './AiSpeicherDrawer'
+import { useVaultStore } from '@/desktop/vault/vaultStore'
+import { AiSpeicherDrawer, entferneAnhangAusTresor } from './AiSpeicherDrawer'
 
 const anhaengeTest: AiAttachment[] = [
   {
@@ -152,5 +153,71 @@ describe('AiSpeicherDrawer', () => {
       expect(onLoeschen).toHaveBeenCalledWith(anhaengeTest[0], false)
       expect(onLoeschen).toHaveBeenCalledWith(anhaengeTest[1], false)
     })
+  })
+
+  it('entferneAnhangAusTresor loescht nur Dateien im Ordner KI-Anhänge und keine Login-Eintraege oder fremde Dateien', async () => {
+    const deleteItemMock = vi.fn().mockResolvedValue(undefined)
+    useVaultStore.setState({
+      isUnlocked: true,
+      items: [
+        {
+          id: 'ordner-ki',
+          service: 'KI-Anhänge',
+          category: 'ordner',
+          username: '',
+          password: '',
+          createdAt: 1,
+          updatedAt: 1,
+          revision: 1,
+        },
+        {
+          id: 'ordner-privat',
+          service: 'Privat',
+          category: 'ordner',
+          username: '',
+          password: '',
+          createdAt: 1,
+          updatedAt: 1,
+          revision: 1,
+        },
+        {
+          id: 'login-github',
+          service: 'GitHub',
+          category: 'login',
+          username: 'user@example.com',
+          password: 'secret',
+          createdAt: 1,
+          updatedAt: 1,
+          revision: 1,
+        },
+        {
+          id: 'datei-fremd',
+          service: 'GitHub',
+          category: 'datei',
+          ordner: 'ordner-privat',
+          username: '',
+          password: '',
+          createdAt: 1,
+          updatedAt: 1,
+          revision: 1,
+        },
+        {
+          id: 'datei-ki',
+          service: 'GitHub',
+          category: 'datei',
+          ordner: 'ordner-ki',
+          username: '',
+          password: '',
+          createdAt: 1,
+          updatedAt: 1,
+          revision: 1,
+        },
+      ],
+      deleteItem: deleteItemMock,
+    })
+
+    await entferneAnhangAusTresor('GitHub')
+    expect(deleteItemMock).toHaveBeenCalledTimes(1)
+    expect(deleteItemMock).toHaveBeenCalledWith('datei-ki')
   })
 })

@@ -1,4 +1,5 @@
 from datetime import datetime
+from urllib.parse import urlparse
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -37,6 +38,18 @@ class NodeUpdate(BaseModel):
     host: str | None = Field(default=None, min_length=1, max_length=255)
     auth_token: str | None = Field(default=None, min_length=16, max_length=512)
     tls_fingerprint: str | None = Field(default=None, max_length=128)
+    location_label: str | None = Field(default=None, max_length=120)
+    ram_type: str | None = Field(default=None, max_length=32)
+    storage_type: str | None = Field(default=None, max_length=64)
+    public_ping_url: str | None = Field(default=None, max_length=255)
+    ddos_provider: str | None = Field(default=None, max_length=100)
+    ddos_profile: str | None = Field(default=None, max_length=160)
+    ddos_game_aware: bool | None = Field(default=None)
+    shop_enabled: bool | None = Field(default=None)
+    shop_show_cpu: bool | None = Field(default=None)
+    hardware_tier_label: str | None = Field(default=None, max_length=64)
+    shop_surcharge_cents: int | None = Field(default=None, ge=0, le=10_000_000)
+    cpu_overcommit_factor: float | None = Field(default=None, ge=1.0, le=8.0)
 
     @field_validator("name", mode="before")
     @classmethod
@@ -47,6 +60,29 @@ class NodeUpdate(BaseModel):
         if not name:
             raise ValueError("name darf nicht leer sein")
         return name
+
+    @field_validator("location_label", "ram_type", "storage_type", "ddos_provider", "ddos_profile", "hardware_tier_label", mode="before")
+    @classmethod
+    def _trim_optional_metadata(cls, value: object) -> str | None:
+        if value is None:
+            return None
+        cleaned = str(value).strip()
+        return cleaned or None
+
+    @field_validator("public_ping_url", mode="before")
+    @classmethod
+    def _validate_public_ping_url(cls, value: object) -> str | None:
+        if value is None:
+            return None
+        raw = str(value).strip()
+        if not raw:
+            return None
+        if any(ch.isspace() for ch in raw):
+            raise ValueError("public_ping_url darf keine Leerzeichen enthalten")
+        parsed = urlparse(raw)
+        if parsed.scheme != "https" or not parsed.netloc or parsed.username or parsed.password:
+            raise ValueError("public_ping_url muss eine gueltige https://-URL ohne Zugangsdaten sein")
+        return raw.rstrip("/")
 
     @field_validator("tls_fingerprint", mode="before")
     @classmethod
@@ -69,7 +105,20 @@ class NodeOut(BaseModel):
     status: str
     tls_fingerprint: str | None = None
     cpu_total: float | None = None
+    cpu_overcommit_factor: float = 1.0
     cpu_model: str | None = None
+    location_label: str | None = None
+    ram_type: str | None = None
+    storage_type: str | None = None
+    cpu_steal_percent: float | None = None
+    public_ping_url: str | None = None
+    ddos_provider: str | None = None
+    ddos_profile: str | None = None
+    ddos_game_aware: bool = False
+    shop_enabled: bool = True
+    shop_show_cpu: bool = True
+    hardware_tier_label: str | None = None
+    shop_surcharge_cents: int = 0
     ram_total: int | None = None
     disk_total: int | None = None
     disk_used: int | None = None

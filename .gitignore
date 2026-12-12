@@ -115,6 +115,8 @@ claude.md
 
 # Lokale Smart System Konzeptnotizen (nicht in Git committen)
 docs/smart-system-notes.md
+# Lokale Roadmap fuer den nativen Shop (Arbeitsstand, nicht committen)
+/docs/native-shop-roadmap.md
 GEMINI.md
 /smart-system/.idea
 
@@ -177,3 +179,13 @@ logdump.txt
 /vault-dashboard-template*
 vault-dashboard-template*/
 sign_and_tag.ps1
+/docs/podcast-quellen
+/example-with-test/.venv/
+/example-with-test/.env
+/example-with-test/data/
+/example-with-test/**/__pycache__/
+/example-with-test/.pytest_cache/
+.hallmark/salt
+
+# Lokale Zukunfts-Roadmap (nicht ins Repository committen)
+/docs/future-roadmap.md

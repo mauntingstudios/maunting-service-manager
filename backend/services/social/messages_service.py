@@ -156,6 +156,7 @@ def _message_dict(message: E2eeMessage, reactions: Iterable[E2eeMessageReaction]
             {
                 "user_id": int(r.user_id),
                 "encrypted_reaction": r.encrypted_reaction,
+                "key_version": int(r.key_version) if r.key_version else None,
                 "created_at": r.created_at.isoformat(),
             }
             for r in reactions
@@ -190,18 +191,21 @@ def _publish_message(db: Session, message: E2eeMessage, typ: str = "message_crea
             User.id.in_(empfaenger), User.device_notifications.is_(True)
         )} if empfaenger else set()
         zusteller: set[str] = set()
+        bereits_zugestellt: set[int] = set()
         for uid in empfaenger:
             if uid not in erlaubt:
                 continue
             ziele, _ = SyncEventService.zustelllage(user_id=uid)
             zusteller |= ziele
+            if ziele:
+                bereits_zugestellt.add(uid)
         SyncEventService.publish(
             payload,
             user_ids=mitglieder,
             zusteller=zusteller,
             melden_markieren=True,
         )
-        push_message(db, message, mitglieder)
+        push_message(db, message, mitglieder, bereits_zugestellt=bereits_zugestellt)
     else:
         SyncEventService.publish(payload, user_ids=mitglieder)
 
@@ -248,12 +252,7 @@ def ensure_direct_members(db: Session, chat: DirectChat, user_a: int, user_b: in
 
 
 def store_chat_keys(
-    db: Session,
-    user: User,
-    chat_type: str,
-    chat_id: int,
-    key_version: int,
-    rows: list[dict[str, Any]],
+    db: Session, user: User, chat_type: str, chat_id: int, key_version: int, rows: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
     chat_type = _clean_chat_type(chat_type)
     if key_version <= 0 or key_version > 1_000_000:
@@ -273,83 +272,49 @@ def store_chat_keys(
     if len(set(ziele)) != len(ziele) or set(ziele) != mitglieder:
         raise HTTPException(status_code=403, detail="Schluessel muessen alle Mitglieder genau einmal nennen.")
     if chat_type == "group" and key_version > 1:
-        mitglied = (
-            db.query(ChatGroupMember)
-            .filter_by(group_id=chat_id, user_id=user.id)
-            .first()
-        )
+        mitglied = db.query(ChatGroupMember).filter_by(group_id=chat_id, user_id=user.id).first()
         if mitglied is None or mitglied.role not in ("owner", "admin"):
             _assert_group_permission(db, user.id, chat_id, "manage_roles")
 
-    vorhanden = (
-        db.query(E2eeChatKey)
-        .filter_by(chat_type=chat_type, chat_id=chat_id, key_version=key_version)
-        .count()
-    )
-    if vorhanden:
+    if db.query(E2eeChatKey).filter_by(chat_type=chat_type, chat_id=chat_id, key_version=key_version).count():
         raise HTTPException(status_code=409, detail="Diese Schluesselversion existiert bereits.")
 
     for row in rows:
         encrypted = str(row.get("encrypted_chat_key") or "").strip()
         if not encrypted or len(encrypted) > MAX_PAYLOAD_CHARS:
             raise HTTPException(status_code=400, detail="Ungueltiger Chat-Schluessel.")
-        db.add(
-            E2eeChatKey(
-                chat_type=chat_type,
-                chat_id=chat_id,
-                user_id=int(row["user_id"]),
-                key_version=key_version,
-                encrypted_chat_key=encrypted,
-            )
-        )
+        sig_raw = row.get("key_signature")
+        sig = (str(sig_raw).strip() or None) if sig_raw else None
+        db.add(E2eeChatKey(
+            chat_type=chat_type, chat_id=chat_id, user_id=int(row["user_id"]),
+            key_version=key_version, encrypted_chat_key=encrypted, sender_user_id=user.id, key_signature=sig,
+        ))
     db.commit()
     return list_chat_keys(db, user.id, chat_type, chat_id)
 
 
 def latest_chat_key_version(db: Session, chat_type: str, chat_id: int) -> int:
-    value = (
-        db.query(E2eeChatKey.key_version)
-        .filter_by(chat_type=chat_type, chat_id=chat_id)
-        .order_by(E2eeChatKey.key_version.desc())
-        .limit(1)
-        .scalar()
-    )
+    value = db.query(E2eeChatKey.key_version).filter_by(chat_type=chat_type, chat_id=chat_id).order_by(E2eeChatKey.key_version.desc()).limit(1).scalar()
     return int(value or 0)
 
 
 def list_chat_keys(db: Session, user_id: int, chat_type: str, chat_id: int) -> list[dict[str, Any]]:
     chat_type = _clean_chat_type(chat_type)
     assert_member(db, user_id, chat_type, chat_id)
-    rows = (
-        db.query(E2eeChatKey)
-        .filter_by(chat_type=chat_type, chat_id=chat_id, user_id=user_id)
-        .order_by(E2eeChatKey.key_version.asc())
-        .all()
-    )
+    rows = db.query(E2eeChatKey).filter_by(chat_type=chat_type, chat_id=chat_id, user_id=user_id).order_by(E2eeChatKey.key_version.asc()).all()
     return [
         {
-            "chat_type": row.chat_type,
-            "chat_id": int(row.chat_id),
-            "key_version": int(row.key_version),
+            "chat_type": row.chat_type, "chat_id": int(row.chat_id), "key_version": int(row.key_version),
             "encrypted_chat_key": row.encrypted_chat_key,
-            "created_at": row.created_at.isoformat(),
+            "sender_user_id": int(row.sender_user_id) if row.sender_user_id else None,
+            "key_signature": row.key_signature, "created_at": row.created_at.isoformat(),
         }
         for row in rows
     ]
 
 
 def _has_chat_key(db: Session, user_id: int, chat_type: str, chat_id: int, key_version: int) -> bool:
-    return (
-        db.query(E2eeChatKey.id)
-        .filter_by(
-            chat_type=chat_type,
-            chat_id=chat_id,
-            user_id=user_id,
-            key_version=key_version,
-        )
-        .first()
-        is not None
-    )
+    return db.query(E2eeChatKey.id).filter_by(chat_type=chat_type, chat_id=chat_id, user_id=user_id, key_version=key_version).first() is not None
 
 
 def _assert_key_shared_by_members(
@@ -471,12 +436,28 @@ def list_messages(
     limit: int = 50,
     before_id: int | None = None,
     after_id: int | None = None,
+    updated_since: datetime | None = None,
 ) -> dict[str, Any]:
     chat_type = _clean_chat_type(chat_type)
     mitglieder = assert_member(db, user.id, chat_type, chat_id)
     limit = max(1, min(int(limit or 50), MAX_PAGE))
     query = db.query(E2eeMessage).filter_by(chat_type=chat_type, chat_id=chat_id)
-    if after_id and after_id > 0:
+    if updated_since is not None:
+        if updated_since.tzinfo is None:
+            updated_since = updated_since.replace(tzinfo=timezone.utc)
+        reaktion_ids = db.query(E2eeMessageReaction.message_id).filter(
+            E2eeMessageReaction.created_at >= updated_since
+        )
+        query = query.filter(
+            or_(
+                E2eeMessage.created_at >= updated_since,
+                E2eeMessage.edited_at >= updated_since,
+                E2eeMessage.deleted_at >= updated_since,
+                E2eeMessage.pinned_at >= updated_since,
+                E2eeMessage.id.in_(reaktion_ids),
+            )
+        ).order_by(E2eeMessage.id.asc())
+    elif after_id and after_id > 0:
         query = query.filter(E2eeMessage.id > after_id).order_by(E2eeMessage.id.asc())
     else:
         if before_id and before_id > 0:
@@ -485,7 +466,8 @@ def list_messages(
     rows = query.limit(limit + 1).all()
     has_more = len(rows) > limit
     rows = rows[:limit]
-    rows.reverse()
+    if not (after_id and after_id > 0) and updated_since is None:
+        rows.reverse()
     reaktionen = reaktionen_fuer(db, [int(r.id) for r in rows])
     messages = [
         _message_dict(row, reaktionen.get(int(row.id), []))
@@ -580,7 +562,13 @@ def delete_message(db: Session, user: User, client_uuid: str) -> dict[str, Any]:
     return _message_dict(message)
 
 
-def set_reaction(db: Session, user: User, client_uuid: str, encrypted_reaction: str | None) -> dict[str, Any]:
+def set_reaction(
+    db: Session,
+    user: User,
+    client_uuid: str,
+    encrypted_reaction: str | None,
+    key_version: int | None = None,
+) -> dict[str, Any]:
     message = db.query(E2eeMessage).filter_by(client_uuid=client_uuid).first()
     if message is None:
         raise HTTPException(status_code=404, detail="Nachricht nicht gefunden.")
@@ -595,16 +583,19 @@ def set_reaction(db: Session, user: User, client_uuid: str, encrypted_reaction: 
     else:
         if len(encrypted_reaction) > 4096:
             raise HTTPException(status_code=413, detail="Reaktion ist zu gross.")
+        eff_version = int(key_version) if key_version is not None else int(message.key_version)
         if bestand is None:
             db.add(
                 E2eeMessageReaction(
                     message_id=message.id,
                     user_id=user.id,
                     encrypted_reaction=encrypted_reaction,
+                    key_version=eff_version,
                 )
             )
         else:
             bestand.encrypted_reaction = encrypted_reaction
+            bestand.key_version = eff_version
         db.commit()
     db.refresh(message)
     _publish_message(db, message, "message_updated")
@@ -733,9 +724,7 @@ def get_ephemeral(db: Session, user: User, chat_type: str, chat_id: int) -> dict
     }
 
 
-def set_ephemeral(
-    db: Session, user: User, chat_type: str, chat_id: int, ttl_seconds: int
-) -> dict[str, Any]:
+def set_ephemeral(db: Session, user: User, chat_type: str, chat_id: int, ttl_seconds: int) -> dict[str, Any]:
     chat_type = _clean_chat_type(chat_type)
     assert_member(db, user.id, chat_type, chat_id)
     chat = _chat_row(db, chat_type, chat_id)
@@ -751,10 +740,7 @@ def set_ephemeral(
 
     if aktiviert_von and aktiviert_von != user.id:
         if chat_type == "direct":
-            raise HTTPException(
-                status_code=403,
-                detail="Nur wer die verschwindenden Nachrichten eingeschaltet hat, darf sie aendern.",
-            )
+            raise HTTPException(status_code=403, detail="Nur wer die verschwindenden Nachrichten eingeschaltet hat, darf sie aendern.")
         if int(getattr(chat, "owner_user_id", 0) or 0) != user.id:
             _assert_group_permission(db, user.id, chat_id, "set_disappearing_messages")
     elif chat_type == "group" and ttl_seconds > 0:
@@ -770,9 +756,7 @@ def set_ephemeral(
     db.commit()
     SyncEventService.publish(
         {
-            "type": "chat_ephemeral",
-            "chat_type": chat_type,
-            "chat_id": chat_id,
+            "type": "chat_ephemeral", "chat_type": chat_type, "chat_id": chat_id,
             "ephemeral_ttl_seconds": int(chat.ephemeral_ttl_seconds or 0),
             "ephemeral_enabled_by_user_id": chat.ephemeral_enabled_by_user_id,
         },
@@ -783,12 +767,7 @@ def set_ephemeral(
 
 def cleanup_expired(db: Session) -> int:
     """Loescht nur, was ausdruecklich eine Frist hat. Normale Nachrichten bleiben."""
-    jetzt = _now()
-    rows = (
-        db.query(E2eeMessage)
-        .filter(E2eeMessage.expires_at.is_not(None), E2eeMessage.expires_at <= jetzt)
-        .all()
-    )
+    rows = db.query(E2eeMessage).filter(E2eeMessage.expires_at.is_not(None), E2eeMessage.expires_at <= _now()).all()
     for row in rows:
         db.delete(row)
     if rows:

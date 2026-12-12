@@ -476,38 +476,93 @@ class TestRestoreEncryptedLocal:
             app.dependency_overrides.clear()
 
 
-# ── DIS-Fehler → Fall back zu plaintext ──────────────────────────────────
+# ── DIS-Fehler → Fail-Closed (kein Plaintext-Fallback) ───────────────────
 
 
-class TestDisFailureFallback:
-    """DIS-Fehler beim lokalen Verschluesseln → plaintext Fall back."""
+class TestDisFailureFailClosed:
+    """DIS-Fehler beim lokalen Verschluesseln → Abbruch ohne Klartext-Artefakt."""
 
-    def test_dis_failure_falls_back_to_plaintext(self, db, test_server, tmp_path):
-        """DIS nicht erreichbar → run_backup faellt auf plaintext .tar.gz zurueck."""
+    def test_dis_failure_fails_closed_no_plaintext(self, db, test_server, tmp_path):
+        """DIS nicht erreichbar → run_backup bricht fail-closed ab, ohne .tar.gz oder .enc."""
         _setup_backup_password()
 
-        _make_install_dir(tmp_path, test_server, db, content="dis fallback test")
+        _make_install_dir(tmp_path, test_server, db, content="dis fail closed test")
         db.commit()
 
+        from models.backup import Backup
         from services.backup_service import run_backup
 
-        # Patch: makedirs no-op, mkdtemp returns real tmp dir,
-        # init_key fails (DIS down), backup_plan full scope
+        backup_dir = tmp_path / "backup_out"
+        backup_dir.mkdir(parents=True, exist_ok=True)
         enc_tmp = tmp_path / "fallback_tmp"
         enc_tmp.mkdir(parents=True, exist_ok=True)
 
-        with patch("services.backup_service.os.makedirs"), \
+        with patch("services.backup_service._backup_dir_for", return_value=str(backup_dir)), \
              patch("services.backup_service.tempfile.mkdtemp", return_value=str(enc_tmp)), \
              patch("services.backup_service.backup_plan_for_server", return_value=_FULL_BACKUP_PLAN), \
              patch("services.backup_service.cleanup_old_backups"), \
-             patch("services.backup_service.os.path.getsize", return_value=1), \
              patch("services.backup_crypto_service.BackupCryptoService.init_key",
                    side_effect=Exception("DIS down")):
-            backup = run_backup(test_server.id, db, encrypt_local=True)
+            with pytest.raises(RuntimeError, match="Backup fehlgeschlagen"):
+                run_backup(test_server.id, db, encrypt_local=True)
 
-        # Fall back: .tar.gz (nicht .enc)
-        assert backup.filename.endswith(".tar.gz")
-        # encrypted flag nicht gesetzt (plaintext fallback)
+        assert list(backup_dir.glob("*")) == []
+        assert not enc_tmp.exists()
+        assert db.query(Backup).filter(Backup.server_id == test_server.id).count() == 0
+
+    def test_dis_mid_stream_failure_deletes_partial_enc_and_tar_for_server_and_panel(
+        self, db, test_server, tmp_path, monkeypatch
+    ):
+        """Mid-stream Abbruch in encrypt_file_stream entfernt partielle .enc UND Klartext-.tar.gz."""
+        _setup_backup_password()
+        _make_install_dir(tmp_path, test_server, db, content="mid stream test")
+        db.commit()
+
+        from models.backup import Backup
+        from models.panel_backup import PanelBackup
+        from services.backup_crypto_service import BackupCryptoError
+        from services.backup_service import run_backup
+        import services.panel_backup_service as pbs
+
+        def _failing_stream(_tar_path, _key_id):
+            yield b"partial-enc-bytes"
+            raise BackupCryptoError("Mid-stream TLS drop")
+
+        srv_backup_dir = tmp_path / "srv_backup_out"
+        srv_backup_dir.mkdir(parents=True, exist_ok=True)
+        srv_tmp = tmp_path / "srv_tmp"
+        srv_tmp.mkdir(parents=True, exist_ok=True)
+
+        with patch("services.backup_service._backup_dir_for", return_value=str(srv_backup_dir)), \
+             patch("services.backup_service.tempfile.mkdtemp", return_value=str(srv_tmp)), \
+             patch("services.backup_service.backup_plan_for_server", return_value=_FULL_BACKUP_PLAN), \
+             patch("services.backup_service.cleanup_old_backups"), \
+             patch("services.backup_crypto_service.BackupCryptoService.init_key", return_value="kid-mid"), \
+             patch("services.backup_crypto_service.BackupCryptoService.encrypt_file_stream", side_effect=_failing_stream):
+            with pytest.raises(RuntimeError, match="Backup fehlgeschlagen"):
+                run_backup(test_server.id, db, encrypt_local=True)
+
+        assert list(srv_backup_dir.glob("*")) == []
+        assert not srv_tmp.exists()
+        assert db.query(Backup).filter(Backup.server_id == test_server.id).count() == 0
+
+        cfg_dir = tmp_path / "panel_cfg"
+        cfg_dir.mkdir(exist_ok=True)
+        (cfg_dir / ".env").write_text("SECRET_KEY=test")
+        panel_dir = tmp_path / "panel_backups"
+        panel_dir.mkdir(parents=True, exist_ok=True)
+        monkeypatch.setattr(pbs.settings, "panel_config_dir", str(cfg_dir))
+        monkeypatch.setattr(pbs.settings, "panel_backup_dir", str(panel_dir))
+
+        with patch.object(pbs, "_dump_database", return_value=b"-- dump\nCREATE TABLE x();"), \
+             patch.object(pbs.settings, "database_url", "postgresql://msm:test@localhost/msm"), \
+             patch("services.backup_crypto_service.BackupCryptoService.init_key", return_value="kid-mid-p"), \
+             patch("services.backup_crypto_service.BackupCryptoService.encrypt_file_stream", side_effect=_failing_stream):
+            with pytest.raises(RuntimeError, match="Panel-Backup-Verschluesselung fehlgeschlagen"):
+                pbs.create_panel_backup(db)
+
+        assert list(panel_dir.glob("*")) == []
+        assert db.query(PanelBackup).count() == 0
 
 
 # ── S3-Upload von .enc (direkt, keine Re-Verschluesselung) ──────────────
@@ -696,9 +751,10 @@ class TestPanelBackupEncrypted:
         assert backup.local_path.endswith(".tar.gz")
         assert os.path.exists(backup.local_path)
 
-    def test_panel_backup_dis_failure_fallback(self, db, tmp_path, monkeypatch):
-        """DIS-Fehler bei Panel-Backup → plaintext .tar.gz (Best-Effort)."""
+    def test_panel_backup_dis_failure_fails_closed(self, db, tmp_path, monkeypatch):
+        """DIS-Fehler bei Panel-Backup → fail-closed ohne .tar.gz oder partielle .enc."""
         import services.panel_backup_service as pbs
+        from models.panel_backup import PanelBackup
 
         config_dir = tmp_path / "config"
         config_dir.mkdir()
@@ -717,11 +773,11 @@ class TestPanelBackupEncrypted:
              patch.object(pbs.settings, "database_url", "postgresql://msm:test@localhost/msm"), \
              patch("services.backup_crypto_service.BackupCryptoService.init_key",
                    side_effect=BackupCryptoError("DIS down")):
-            backup = pbs.create_panel_backup(db)
+            with pytest.raises(RuntimeError, match="Panel-Backup-Verschluesselung fehlgeschlagen"):
+                pbs.create_panel_backup(db)
 
-        # Fall back: .tar.gz (nicht .enc)
-        assert backup.local_path.endswith(".tar.gz")
-        assert os.path.exists(backup.local_path)
+        assert list(backup_dir.glob("*")) == []
+        assert db.query(PanelBackup).count() == 0
 
 
 # ── Panel-Restore mit .enc ──────────────────────────────────────────────

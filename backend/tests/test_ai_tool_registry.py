@@ -212,6 +212,12 @@ def test_die_sperre_ist_ausgeschrieben() -> None:
         "propose_hoster_integration",
         "propose_hoster_product",
         "propose_ai_tarif_role",
+        # Shop-Preise, Add-ons und Gutscheine
+        "propose_shop_addon_upsert",
+        "propose_shop_coupon_upsert",
+        "propose_shop_plan_upsert",
+        # Externe Skills (Prompt-Injection-Schutz)
+        "propose_skill_import",
     }
     assert ai_tool_registry.GEPLANT_IMMER_BESTAETIGEN == {
         "propose_server_wipe",
@@ -493,7 +499,7 @@ def test_das_gehirn_hat_alle_lesewerkzeuge_aber_keine_server_schreibwerkzeuge() 
         ai_tool_registry.GEHIRN_TOOLS & ai_tool_registry.WRITE_TOOLS
         == ai_tool_registry.CHAT_INTERACTION_TOOLS & ai_tool_registry.WRITE_TOOLS
     )
-    assert "ask_user" not in ai_tool_registry.GEHIRN_TOOLS
+    assert "ask_user" in ai_tool_registry.GEHIRN_TOOLS
 
 
 def test_dem_gehirn_gehoert_das_sehen_und_zeigen_nicht_die_arbeit() -> None:
@@ -567,6 +573,16 @@ def test_gehirn_und_worker_koennen_pop_ups_lesen_und_aendern() -> None:
         assert popups <= ai_tool_registry.herkunft_schnitt(
             ai_tool_registry.GEHIRN_TOOLS, herkunft
         )
+
+
+def test_gehirn_worker_und_aufgaben_koennen_news_kuratieren() -> None:
+    """Singularity darf sowohl im Chat als auch ueber Aufgaben News lesen und entwerfen."""
+    news = ai_tool_registry.NEWS_TOOLS
+    assert news == {"news_read", "propose_news_upsert"}
+    assert news <= ai_tool_registry.GEHIRN_TOOLS
+    assert news & ai_tool_registry.worker_ausschluss() == set()
+    assert "news_read" in ai_tool_registry.aufgaben_tools("report")
+    assert news <= ai_tool_registry.aufgaben_tools("act")
 
 
 def test_der_worker_fragt_ueber_die_meldestelle_nie_direkt() -> None:

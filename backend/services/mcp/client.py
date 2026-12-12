@@ -8,15 +8,18 @@ Kein `stdio` hier — das laeuft ausschliesslich in der Desktop-App.
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
 import httpx
 
+from services.ai_custom_ssrf import PinnedSyncTransport
 from services.mcp.sicherheit import (
     MAX_ANTWORT_BYTES,
     MAX_SCHEMA_BYTES,
     MAX_WERKZEUGE_JE_SERVER,
     McpZielFehler,
+    aufgeloestes_ziel,
     pruefe_endpunkt,
 )
 
@@ -68,14 +71,27 @@ class McpClient:
         timeout: float = 30.0,
         erlaube_loopback: bool = False,
     ) -> None:
-        self._endpunkt = pruefe_endpunkt(endpunkt, erlaube_loopback=erlaube_loopback)
+        self._endpunkt, pinned_ip, port, original_host, is_https = aufgeloestes_ziel(
+            endpunkt, erlaube_loopback=erlaube_loopback
+        )
         self._token = token
         self._session: str | None = None
         self._naechste_id = 0
+        effektiver_transport = (
+            transport
+            if transport is not None
+            else PinnedSyncTransport(
+                pinned_ip=pinned_ip,
+                original_host=original_host,
+                port=port,
+                is_https=is_https,
+            )
+        )
         self._client = httpx.Client(
             timeout=httpx.Timeout(timeout, connect=min(10.0, timeout)),
             follow_redirects=False,
-            transport=transport,
+            trust_env=False,
+            transport=effektiver_transport,
         )
 
     def __enter__(self) -> "McpClient":
@@ -101,7 +117,11 @@ class McpClient:
         if self._session:
             kopf["Mcp-Session-Id"] = self._session
         if self._token:
-            kopf["Authorization"] = f"Bearer {self._token}"
+            token = self._token.strip()
+            if re.match(r"^[A-Za-z][A-Za-z0-9_-]*\s+\S", token):
+                kopf["Authorization"] = token
+            else:
+                kopf["Authorization"] = f"Bearer {token}"
         try:
             antwort = self._client.post(self._endpunkt, json=paket, headers=kopf)
         except httpx.TimeoutException as exc:

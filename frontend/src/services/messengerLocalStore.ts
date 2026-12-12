@@ -171,6 +171,7 @@ export interface LocalStoredMessage {
  */
 export interface OffeneNachricht {
   id: string
+  messageId?: number
   chatType: 'direct' | 'group'
   chatId: number
   clientUuid: string
