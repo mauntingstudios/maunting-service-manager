@@ -13471,7 +13471,8 @@
       "erklaerung": "Gekoppelt mit deinem MSM-Panel hast du hier Singra, den Messenger, Notizen, Kalender und den Tresor, synchron mit MSS. Zum Surfen braucht der Browser keine Kopplung.",
       "abgelehnt": "Das Panel hat die Sitzung dieses Browsers abgelehnt. Vielleicht wurde das Gerät dort entfernt. Koppel neu oder vergiss die alte Kopplung.",
       "erneutVerbinden": "Erneut verbinden",
-      "vergessen": "Alte Kopplung vergessen"
+      "vergessen": "Alte Kopplung vergessen",
+      "nichtErreichbar": "Panel nicht erreichbar"
     },
     "menue": {
       "name": "Menü der Seite",

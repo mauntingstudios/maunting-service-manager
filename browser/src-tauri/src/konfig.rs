@@ -196,8 +196,14 @@ pub fn felder_einmischen(basis: &Konfig, felder: serde_json::Value) -> Result<Ko
 }
 
 #[tauri::command(async)]
-pub fn konfig_laden(zustand: State<'_, KonfigZustand>) -> Konfig {
-    zustand.0.lock().unwrap().clone()
+pub fn konfig_laden(app: AppHandle) -> Konfig {
+    // Immer die Datei: der Zustand daneben entsteht erst im Setup des
+    // Programms, die Oberflaeche fragt aber schon beim Laden nach der
+    // Panel-Adresse (`__MSM_API_URL` in `browser/main.tsx`). Aus dem
+    // Zustand kam dann der leere Standard, die Adresse blieb leer und der
+    // Refresh ging an die eigene Herkunft (404) — die Sitzung kam nach einem
+    // Neustart nie wieder, ohne dass die Oberflaeche es zeigte (bis 12.12.2026).
+    laden(&app)
 }
 
 #[tauri::command(async)]

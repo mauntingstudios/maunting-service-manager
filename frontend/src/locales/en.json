@@ -13471,7 +13471,8 @@
       "erklaerung": "Paired with your MSM panel, you get Singra, the Messenger, notes, calendar and the vault here, in sync with MSS. Browsing works without pairing.",
       "abgelehnt": "The panel rejected this browser's session. The device may have been removed there. Pair again or forget the old pairing.",
       "erneutVerbinden": "Reconnect",
-      "vergessen": "Forget old pairing"
+      "vergessen": "Forget old pairing",
+      "nichtErreichbar": "Panel unreachable"
     },
     "menue": {
       "name": "Page menu",
