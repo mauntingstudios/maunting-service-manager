@@ -1932,7 +1932,7 @@ dependencies = [
 
 [[package]]
 name = "msm-backup-recovery"
-version = "8.3.1"
+version = "8.4.0"
 dependencies = [
  "flate2",
  "serde",
