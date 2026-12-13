@@ -1,10 +1,14 @@
 import { beforeEach, describe, expect, it } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { cleanup, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import i18n from '@/i18n'
 import { COMPONENT_MIGRATION_COMMAND, PANEL_BOOTSTRAP_COMMAND, SelfHostingDocs } from './SelfHostingDocs'
 
 function renderPage() {
+  // Jede Fassung startet in einem leeren DOM: nach dem Sprachwechsel zieht
+  // auch die schon gezeichnete Fassung um, sonst stuenden zwei gleiche
+  // Ueberschriften da.
+  cleanup()
   return render(
     <MemoryRouter>
       <SelfHostingDocs />
