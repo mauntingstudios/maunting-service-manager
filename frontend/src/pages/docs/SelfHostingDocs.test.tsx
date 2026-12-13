@@ -5,9 +5,9 @@ import i18n from '@/i18n'
 import { COMPONENT_MIGRATION_COMMAND, PANEL_BOOTSTRAP_COMMAND, SelfHostingDocs } from './SelfHostingDocs'
 
 function renderPage() {
-  // Jede Fassung startet in einem leeren DOM: nach dem Sprachwechsel zieht
-  // auch die schon gezeichnete Fassung um, sonst stuenden zwei gleiche
-  // Ueberschriften da.
+  // Jede Fassung startet in einem leeren DOM: seit i18next 27 zieht auch die
+  // schon gezeichnete Fassung beim Sprachwechsel um, sonst stuenden zwei
+  // gleiche Ueberschriften da.
   cleanup()
   return render(
     <MemoryRouter>

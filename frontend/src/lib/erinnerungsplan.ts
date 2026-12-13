@@ -1,3 +1,4 @@
+import type { TFunction } from 'i18next'
 /**
  * Terminerinnerungen, die Android selbst zur rechten Zeit zeigt.
  *
@@ -31,7 +32,7 @@ export const HOECHSTENS = 100
 
 const STUNDE = 3_600_000
 
-type Texte = (schluessel: string, werte?: Record<string, unknown>) => string
+type Texte = TFunction
 
 export function erinnerungenAus(
   termine: KalenderVorkommen[],

@@ -268,6 +268,10 @@ describe('ServerIncidentNotifier — Chat über den Hub', () => {
   })
 
   it('klingelt und zählt die Nachricht des Gegenübers', async () => {
+    // jsdom 31 meldet den Fokus eines Fensters als „ja". Ein Fenster im
+    // Hintergrund ist der Fall, den diese Zusage prüft: Ton, Zähler und eine
+    // Meldung des Betriebssystems.
+    vi.spyOn(document, 'hasFocus').mockReturnValue(false)
     render(<ServerIncidentNotifier />)
     await schicke()
     await waitFor(() => expect(nachrichtenStore.chime).toHaveBeenCalledTimes(1))

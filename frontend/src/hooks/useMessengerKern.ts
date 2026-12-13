@@ -1,3 +1,4 @@
+import type { TFunction } from 'i18next'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Dispatch, SetStateAction } from 'react'
 
@@ -34,7 +35,7 @@ import { useMessengerNotificationStore } from '@/stores/messengerNotificationSto
 import { setzeAnrufIdentitaet } from '@/stores/useCallStore'
 
 interface Optionen {
-  t: (schluessel: string, optionen?: Record<string, unknown>) => string
+  t: TFunction
   currentUserId: number
   friends: { user_id?: number; friend_user_id?: number; id: number; status?: string; created_at?: string }[]
   activeContact: ChatContact | null

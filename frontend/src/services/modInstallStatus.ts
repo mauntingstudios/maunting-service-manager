@@ -1,3 +1,4 @@
+import type { TFunction } from 'i18next'
 export type ModInstallStatus = 'pending' | 'installing' | 'installed' | 'error'
 export type ModInstallAction = 'install' | 'update' | string
 export type ModUpdateStatus = 'missing' | 'outdated' | 'up_to_date' | 'unknown' | 'failed'
@@ -12,7 +13,7 @@ export interface ModInstallState {
   update_reason?: string | null
 }
 
-type Translate = (key: string, options?: Record<string, unknown>) => string
+type Translate = TFunction
 
 export interface ModInstallPresentation {
   kind: 'success' | 'warning' | 'info' | 'error'

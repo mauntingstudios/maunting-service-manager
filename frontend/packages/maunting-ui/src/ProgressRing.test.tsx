@@ -47,9 +47,11 @@ describe('ProgressRing', () => {
         heat
       />,
     )
-    expect(screen.getByRole('progressbar')).toHaveStyle({
-      '--ring-fill': 'hsl(var(--mui-warning))',
-    })
+    // jsdom 31 loest CSS-Variablen in `toHaveStyle` nicht auf; die Zusage gilt
+    // dem gesetzten Wert selbst.
+    expect(screen.getByRole('progressbar').style.getPropertyValue('--ring-fill')).toBe(
+      'hsl(var(--mui-warning))',
+    )
 
     rerender(
       <ProgressRing
@@ -60,8 +62,8 @@ describe('ProgressRing', () => {
         heat
       />,
     )
-    expect(screen.getByRole('progressbar')).toHaveStyle({
-      '--ring-fill': 'hsl(var(--mui-danger))',
-    })
+    expect(screen.getByRole('progressbar').style.getPropertyValue('--ring-fill')).toBe(
+      'hsl(var(--mui-danger))',
+    )
   })
 })

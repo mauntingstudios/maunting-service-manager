@@ -1,3 +1,4 @@
+import type { TFunction } from 'i18next'
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Dialog, DialogContent, Button, Badge, ColorPicker, Dropdown, FileButton, IconPicker, Input, Textarea, Kurzinfo, RoleBadge, renderRoleIcon, DropdownOption, RechteAbschnitte, RechteAbschnittDefinition, RechteZeile } from '@maunting/ui'
@@ -88,7 +89,7 @@ type Uebersetzer = ReturnType<typeof useTranslation>['t']
 function rollentext(
   wert: string,
   istSystem: boolean,
-  t: (schluessel: string) => string,
+  t: TFunction,
 ): string {
   return istSystem ? t(wert) : wert
 }
