@@ -1086,3 +1086,44 @@ Lizenz:
 Kapselung:
   Ausschließlich `frontend/src/components/ai/MermaidBlock.tsx` importiert
   `mermaid`; `AiMarkdown.tsx` delegiert `language-mermaid`-Fences dorthin.
+
+## `candle-core` / `candle-nn` als Repo-Kopie ohne Zip-Lader — 13.12.2026
+
+Problem:
+  Dependabot meldete `zip 0.6.6` als kritisch (#150, GHSA-m665-v7pm-7grj) und
+  mittel (#239, GHSA-8hxf-qr8p-62x4). Kette: `rustpotter 3.0.2` ->
+  `candle-nn 0.2.2` -> `candle-core 0.2.2` -> `zip 0.6.6`.
+
+Warum kein Update:
+  `rustpotter 3.0.2` ist die letzte Fassung (2023-10-01) und pinnt
+  `candle-core ^0.2.2`; `candle-core 0.2.2` ist die letzte 0.2.x-Fassung. Eine
+  gepatchte zip-0.6.x gibt es nicht, `zip 9.0.5` hat eine andere API, und `zip`
+  ist in `candle-core` keine optionale Abhaengigkeit, sondern fest eingetragen.
+  Die beiden Nutzer sind `src/npy.rs` (npz) und `src/pickle.rs` (`read_pth_*`,
+  `PthTensors`).
+
+Entscheidung:
+  `candle-core` und `candle-nn` liegen als Kopien dieses Stands unter
+  `smart-system/src-tauri/vendor/`, jeweils ohne die Zip-Lader: `candle-core`
+  ohne `src/npy.rs`, `src/pickle.rs` und ohne die `zip`-Abhaengigkeit,
+  `candle-nn` ohne `VarBuilder::from_npz`. `[patch.crates-io]` im Manifest
+  bindet die Kopien ein; damit faellt `zip 0.6.6` vollstaendig aus dem Lock.
+  Alles andere in beiden Crates ist unveraendert.
+
+Security:
+  Beide Streichungen betreffen ausschliesslich das Lesen von `.npz`- und
+  `.pth`-Dateien. `rustpotter` rechnet nur mit Tensoren und laedt seine Modelle
+  als `.rpw`, ruft also weder `NpzTensors` noch `PthTensors` noch
+  `VarBuilder::from_npz` auf - `candle-nn` importiert `pickle` an keiner
+  Stelle. Es wird keine fremde Datei gelesen; die Zip-Angriffsflaeche
+  verschwindet, statt unerreichbar mitkompiliert zu werden.
+
+Flaeche und Lizenz:
+  rund 880 KiB Quelltext beider Kopien (MIT/Apache-2.0). `zip 9.0.5` bleibt
+  ueber `velopack` im Baum und erfuellt beide Alarme.
+
+Kapselung und Exit-Plan:
+  Nur der Wake-Word-Pfad (`smart-system/src-tauri/src/wakeword.rs`,
+  `konfig.rs`) nutzt rustpotter. Erscheint eine rustpotter-Fassung mit
+  `candle-core >= 0.3`, fallen beide Kopien, der `[patch]`-Block und diese
+  Sektion ersatzlos weg.
