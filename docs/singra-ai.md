@@ -643,6 +643,13 @@ Operates through the Maunting Smart System (MSS) desktop companion app running o
 | `propose_backup` | Server Write | `server.backups.create` | `server_id`, `name`, `rationale` | Enforces the mandatory emergency backup prerequisite before any mutating self-healing actions. |
 | `read_server_logs` | Server Read | `server.logs.view` | `server_id`, `lines`, `tail` | Live log stream inspection for stack trace identification, error codes, and crash root-cause diagnosis. |
 
+#### 7.6.19 Pass Planning & Drafts (2 Tools)
+
+| Tool Name | Type | RBAC Permission | Primary Parameters | Purpose & Rationale |
+|---|---|---|---|---|
+| `read_pass_planning_context` | Global Read | `passes.manage` | *None* | Reads recent passes (up to 25), active shop coupons (when `shop_enabled`), active cosmetics (up to 40), DIS code pools (up to 30), active `panel_modules`, and redacted personal/team Singra memories via `ai_memory_service` (up to 20 each). |
+| `propose_pass_draft` | Global Write | `passes.manage` | `title`, `season_name`, `tiers`, `quests`, `rationale` | Proposes a pass draft with up to 100 tiers and 50 quests (`immer_bestaetigen=True`). Strictly creates new passes as `status="draft"` and never activates or publishes a pass automatically. |
+
 ---
 
 ## 8. Model Context Protocol (MCP) Integration

@@ -1,0 +1,176 @@
+# Modular Passes, Cosmetics Catalog, Profile Level & Webhooks
+
+This document is the technical reference for MSM Phase 3 features: the modular pass system, permanent account leveling and granular profile privacy, the unified cosmetics catalog shared between passes and the shop, DIS-encrypted code pools, signed outbound webhooks, and Singra's pass drafting tools.
+
+The German edition is available at [docs/de-docs/paesse.md](de-docs/paesse.md). A compact reference is also built into the panel under **Documentation → Passes** (`/docs/passes`).
+
+---
+
+## Overview, Activation & Whitelabeling
+
+### Module Toggle (`passes_enabled`)
+
+The pass module is enabled by default (`passes_enabled = true`) and can be toggled at any time under **Settings → General** or in the header of **Settings → Passes** (requires `panel.settings.write`).
+
+Setting `passes_enabled = false` gates the entire feature across backend, web panel, desktop app, and browser:
+
+- All endpoints under `/api/passes*` respond with HTTP `404`.
+- `pass_service.record_quest_event` returns `0` immediately without writing to the database.
+- The web panel redirects `/passes` and `/paesse` to the home page; **Maunting Smart System (MSS)** hides the navigation item and redirects away; **Maunting Pontis** hides the passes side panel.
+- Profile privacy hides the `social_show_passes` switch, and public profile responses omit `pass_summary`.
+
+### Three-Tier Naming Model
+
+1. **System section:** Navigation and sidebars use **Passes** (`Pässe`).
+2. **Whitelabel default pass name (`default_pass_name`):** Defaults to `Maunting Pass`. When a custom panel `brand_name` (`branding.custom_name`) is configured, `branding_service.get_default_pass_name()` resolves to `<custom_name> Pass`.
+3. **Per-pass labels:** Each `Pass` defines its own `title`, `season_name`, optional `chapter_name`, and `token_name` (default `Pass-Token`).
+
+### Client Availability & Module Coupling
+
+- **Web panel:** `/passes` (alias `/paesse`), personal collection at `/profile?tab=collection`, administration at `/settings?tab=passes`.
+- **Maunting Smart System (MSS):** Dedicated section (`paesse`), active while online.
+- **Maunting Pontis:** Side panel (`id: "paesse"`) mapped to `/paesse` and `/passes`.
+- **Automatic module coupling:** Quests may specify `required_module` (`vault`, `docs`, `ai`, `shop`, `social`, `server`). `pass_service.active_module_flags` checks `vault_enabled`, `docs_enabled`, `social_enabled`, and `shop_enabled` (`ai` and `server` are always enabled); disabled modules filter out matching quests from overviews and skip quest progression. `read_pass_planning_context` additionally reports `notes_enabled` and `calendar_enabled`.
+
+---
+
+## Progression, Shop Billing & Account Level
+
+### Tracks, Claiming & Collection
+
+Each pass supports a `free` track and a `paid` track up to `max_level` (default `50`, range `1..500`, `xp_per_level` default `100`).
+
+- **Single & batch claim:** Claim individual unlocked tiers via `POST /api/passes/{pass_id}/claims/{tier_id}` or claim all unlocked tiers retroactively via `POST /api/passes/{pass_id}/claim-all`. `claim_all_tiers` loops until no additional tiers become claimable, so an `xp_boost` reward claimed in the batch can unlock higher tiers within the same request.
+- **Reward types (`PASS_REWARD_TYPES`):** `coupon`, `vault_quota_mb`, `ai_quota_mb`, `xp_boost`, `badge`, `title`, `cosmetic`, `code_pool`.
+- **My collection (`/profile?tab=collection`):** `GET /api/passes/collection` returns `member_since_season`, `completed_passes_count`, summed `total_vault_bonus_mb` and `total_ai_bonus_mb`, `account_level`, and all `UserPassReward` entries. Active `vault_quota_mb` and `ai_quota_mb` rewards apply additively on top of `RoleVaultQuota` and `RoleAiProjectQuota`.
+
+### Daily Check-In & Capped Quests
+
+- **Daily check-in (`POST /api/passes/{pass_id}/checkin`):** Available once per UTC date, granting `daily_checkin_xp` (default `25`). Consecutive UTC days advance `checkin_streak`; every seventh consecutive day (`checkin_streak % 7 == 0`) adds `streak_bonus_xp` (default `50`).
+- **Capped quests (`PassQuest`):** Quest types are `daily_checkin`, `backup_action`, `ai_chat`, `docs_action`, `shop_order`, `vault_check`, and `manual`, scoped to `daily`, `weekly`, or `season` periods with `max_completions_per_period` (`1..100`). Completions are locked and counted per `(quest_id, user_id, period_key)` in `PassQuestCompletion`. Automated hooks are wired into `ai_chat.py`, `backups.py`, `docs_service.py`, `shop_order_service.py`, and `vault.py`.
+
+### Checkout, Gifting & Refunds
+
+`POST /api/passes/{pass_id}/checkout` accepts `kind` in `("paid_pass", "levels", "gift_pass")`:
+
+- `paid_pass` unlocks the paid track for the caller; `levels` purchases `1..500` levels (capped at `max_level`); `gift_pass` unlocks the paid track for `target_user_id` or `target_username` (self-gifting is rejected).
+- Orders route through the native billing pipeline (`ShopOrder`, `ShopOrderItem` with `kind="pass"`, `ShopCoupon`, and optional `ShopInvoice` / XRechnung fields) using Stripe in production or demo mode (`use_demo`) when `settings.debug` is enabled.
+- On refund or chargeback (`on_order_refunded`), MSM revokes the paid grant or purchased levels and revokes unused rewards fail-closed (redeemed coupons stay intact and revealed code-pool entries remain consumed).
+
+### Permanent Account Level & Anti-Abuse
+
+Across seasons, `achievement_service.berechne_konto_level` calculates a permanent account level from achievement points and verified active time:
+
+$$\text{Total XP} = \text{earned\_points} + \left\lfloor \frac{\text{active\_time\_seconds}}{60} \right\rfloor \cdot 2$$
+
+Advancing from level $L$ to $L+1$ requires `200 + 10 * (L - 1)` XP (`BASE_LEVEL_STEP_XP = 200`, `LEVEL_STEP_INCREMENT_XP = 10`), totaling 68,310 XP for level 100 (over 500 active hours plus achievements).
+
+`record_activity_time` (`POST /api/social/activity/ping` / `/activity-time`) and `claim_self_reported` enforce server-side anti-abuse limits:
+
+- **Per-ping cap:** `MAX_ACTIVITY_PING_SECONDS = 300` seconds across `general`, `ai_chat`, `server_admin`, and `command_exec`.
+- **Global wall-clock lock:** Credits at most the elapsed wall-clock seconds since `last_active_at` across all categories combined, preventing multi-tab or multi-category inflation.
+- **Daily cap:** `MAX_DAILY_ACTIVITY_SECONDS = 50,400` seconds (14 hours) per UTC day across all categories.
+- **Account-age & startup reconciliation:** Total active time cannot exceed physical account age; self-reported friend streaks (`social_streak_10`, `100`, `1000`, `10000`) verify minimum account age; `reconcile_account_xp_integrity` clamps implausible legacy records on startup.
+
+---
+
+## Profile Privacy & Section Toggles
+
+Profile visibility keeps the three-level baseline (`social_privacy`: `private`, `friends`, `public`) and adds four per-section switches via `PATCH /api/social/privacy`:
+
+| Flag | Default | Controlled profile section |
+| --- | --- | --- |
+| `social_show_info` | `true` | Presence status and voluntary info text |
+| `social_show_activity` | `true` | Active usage time statistics |
+| `social_show_achievements` | `true` | Unlocked achievements and `account_level` |
+| `social_show_passes` | `true` | Pass summary and earned pass badges (only when `passes_enabled`) |
+
+Owners always see their full profile (`is_self = True`). Setting `social_privacy = "private"` disables section toggles and blocks external viewers (`restricted` / HTTP `404`). Security-sensitive badges (`nur_fuer_den_inhaber`, such as 2FA, vault, biometrics, or auto-lock) are always excluded from external views and point totals.
+
+`ProfilKopf.tsx`, `Benutzerprofil.tsx`, `TageszeitHintergrund.tsx`, and `MauntingCardView.tsx` share this rendering consistently across Web, MSS, and Pontis.
+
+---
+
+## Shared Cosmetics Catalog & 1:1 Templates
+
+Passes and the native shop share a single catalog (`CosmeticItem`, `UserCosmetic`). An uploaded cosmetic can be awarded in pass tiers (`source="pass"`), sold in the shop (`shop_enabled = true`, `source="shop"`), or granted by admins (`source="admin"`).
+
+### Graphics Specifications & Sanitization
+
+Every admin upload (`POST /api/cosmetics/admin`, requires `passes.manage`) is validated by `cosmetic_service.sanitize_cosmetic_upload`:
+
+| Kind | Exact Dimensions | Max File Size | Allowed Formats | Extra Validation |
+| --- | --- | --- | --- | --- |
+| `avatar_frame` | `512 × 512 px` | 2 MiB (`2,097,152` bytes) | PNG, APNG, WebP, GIF | JPEG rejected; requires alpha channel with >= 95% transparency inside center circle (radius 32% of width, alpha <= 10) |
+| `profile_banner` | `1200 × 320 px` | 4 MiB (`4,194,304` bytes) | PNG, APNG, WebP, GIF, JPEG | Exact dimensions on every frame |
+| `profile_background` | `1920 × 1080 px` | 6 MiB (`6,291,456` bytes) | PNG, APNG, WebP, GIF, JPEG | Exact dimensions on every frame |
+
+Upload pipeline limits: minimum `MIN_MEDIA_BYTES = 32` bytes, maximum `MAX_COSMETIC_FRAMES = 120` frames (frame durations clamped to `20..10,000` ms), Pillow `Image.verify()` followed by a clean pixel copy stripping EXIF/ICC/text metadata, encoded as WebP (`WEBP_QUALITY = 85`) alongside a static first-frame `_static.webp`.
+
+### Templates, Delivery & Cross-Client Rendering
+
+- **1:1 templates:** `GET /api/cosmetics/templates/{kind}` (requires `passes.manage`) generates exact-dimension PNG guide templates (`512×512`, `1200×320`, `1920×1080`).
+- **Delivery & reduced motion:** `GET /api/cosmetics/{cosmetic_id}/asset` serves WebP assets with ETag caching. `useReducedMotionUrl` appends `?static=1` when `prefers-reduced-motion: reduce` is active, and `useBildquelle` fetches images directly in the web app or via authenticated `apiStream` blobs in Tauri/split-origin builds.
+- **UI integration:** Equipped cosmetics render in `Avatar.tsx`, `ProfilKopf.tsx`, `SeitenTageszeitHintergrund` (`TageszeitHintergrund.tsx`), and `MauntingCardView.tsx`. Revoking a pass reward or refunding a shop order calls `revoke_cosmetic_for_source` and unequips the slot only if no other active ownership remains.
+
+---
+
+## Code Pools (DIS-Encrypted Key Stock)
+
+`PassCodePool` and `PassCodeEntry` let operators attach external activation keys or partner vouchers to pass tiers (`reward_type="code_pool"`) without persisting plaintext codes in database columns or logs.
+
+- **Bulk import (`POST /api/passes/admin/code-pools/{pool_id}/codes`):** Splits newline/comma-separated input, trims whitespace, allows up to `MAX_BULK_IMPORT_CODES = 5000` codes per request (`MAX_CODE_LENGTH = 256`, no ASCII control characters), deduplicates via SHA-256 `code_hash` (`uq_pass_code_entries_pool_hash`), and encrypts each entry via `DisClient.encrypt` using AAD `msm:pass:code-pool:{pool_id}:entry`. Only `code_hint` (last characters) is stored unencrypted.
+- **Atomic claim & exhaustion:** `claim_code_entry_for_reward` acquires one available entry using `SELECT ... FOR UPDATE SKIP LOCKED`, decrypts it via DIS, and binds it to the user's `UserPassReward`. Empty pools fail cleanly with HTTP `409 Conflict`.
+- **Owner-only reveal & safe revocation:** `decrypt_reward_codes_map` decrypts codes only for `claimed_by_user_id == user_id` in **My collection** (`/profile?tab=collection`), masked until toggled. Admin endpoints never return plaintext codes. Revoking a reward marks `UserPassReward.revoked_at` without returning the revealed entry to the pool; pools still referenced by tiers cannot be deleted (`409 Conflict`).
+
+---
+
+## Signed Outbound Webhooks
+
+Operators can register HTTPS webhook receivers under **Settings → Passes → Webhooks** (`/api/passes/admin/webhooks`).
+
+### Events, SSRF Protection & Delivery Semantics
+
+- **Events (`PASS_WEBHOOK_EVENTS`):** `pass.tier_claimed`, `pass.level_up`, `pass.completed`, `pass.paid_unlocked`, plus on-demand `pass.test` (`POST /api/passes/admin/webhooks/{endpoint_id}/test`). Endpoints can optionally filter by `pass_id`.
+- **HTTPS & SSRF checks:** URLs (max `500` chars) must pass `validate_webhook_url` (strict `https://`, no credentials, no zone IDs, no local hostnames or private/loopback/link-local/multicast/non-global IPs). Before every delivery attempt, `_assert_public_webhook_target` resolves DNS and re-validates every target IP. Requests run with `follow_redirects=False` and `httpx.Timeout(connect=3.0, read=5.0, write=5.0, pool=3.0)`.
+- **Retries & secret hygiene:** Transient errors (`5xx` or network errors) retry persistently up to `MAX_ATTEMPTS = 5` with `RETRY_BACKOFF_SECONDS = (30, 120, 600, 3600)`; `4xx` responses fail permanently. Payloads exceeding `64 KiB` fall back to a minimal truncated summary, and `_FORBIDDEN_PAYLOAD_KEYS` (`revealed_code`, `code_encrypted`, `raw_code`, `secret`, `secret_encrypted`, `plaintext_code`) are stripped recursively so `code_pool` events emit only metadata (`code_pool_id`, `code_pool_name`, `code_entry_id`, `code_hint`).
+
+### Headers & HMAC-SHA256 Verification
+
+Requests include `Content-Type: application/json`, `X-MSM-Event`, `X-MSM-Timestamp`, `X-MSM-Signature`, `X-MSM-Delivery-Id`, and `User-Agent: MSM-Pass-Webhook/1.0`. The signing secret (`whsec_...`) is DIS-encrypted with AAD `msm:pass:webhook:{endpoint_id}:secret` and shown once upon creation or rotation (`POST /api/passes/admin/webhooks/{endpoint_id}/rotate-secret`).
+
+Python signature verification example:
+
+```python
+import hashlib
+import hmac
+import time
+
+
+def verify_pass_webhook(raw_body: bytes, timestamp: str, signature: str, secret: str) -> bool:
+    if not timestamp.isdigit() or abs(time.time() - int(timestamp)) > 300:
+        return False
+    signed = f"{timestamp}.".encode("utf-8") + raw_body
+    expected = "sha256=" + hmac.new(secret.encode("utf-8"), signed, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(expected, signature)
+```
+
+---
+
+## Singra Pass Tools, Permissions & Moderation
+
+### Singra Operator Drafting (`pass_tools.py`, `pass_proposals.py`)
+
+Singra provides two global tools gated on `passes.manage` and `passes_enabled = true`:
+
+- **`read_pass_planning_context` (`global_read`):** Reads recent passes (up to 25), active `ShopCoupon` records (when `shop_enabled`), active `CosmeticItem` records (up to 40), `PassCodePool` summaries (up to 30), active `panel_modules`, and up to 20 personal plus 20 team active memories via `ai_memory_service` (redacted; sets `memories_unavailable: true` if DIS is unreachable).
+- **`propose_pass_draft` (`global_write`, `immer_bestaetigen=True`):** Validates up to `100` tiers (`level` `1..500`, `free`/`paid`, verified `cosmetic_id`/`code_pool_id`/`coupon_id` links) and up to `50` quests, prompts for human confirmation, and hard-enforces `status="draft"` inside `_ausfuehren_pass_draft`. Singra can never publish or activate a pass directly.
+
+### Permissions & Reward Revocation
+
+| Permission | Scope | Purpose |
+| --- | --- | --- |
+| `passes.use` | Global (also allowed in `SHOP_ALLOWED_ROLE_PERMISSIONS`) | View passes, run daily check-ins, claim rewards, access collection |
+| `passes.manage` | Global | Manage passes/tiers/quests, cosmetics & templates, code pools, webhooks, Singra pass tools, grant paid passes, and revoke rewards |
+
+Operators can manually unlock paid access via `POST /api/passes/admin/passes/{pass_id}/grant` (`paid_source = "admin"`) or revoke an issued reward via `POST /api/passes/admin/rewards/{reward_id}/revoke` with a mandatory `reason` (`1..500` chars), recorded via `audit_service.record_privileged_action` (`passes.reward.revoked`).

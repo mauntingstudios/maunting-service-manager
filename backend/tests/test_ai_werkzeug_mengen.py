@@ -232,14 +232,14 @@ MENGEN = {
 }
 
 KATALOG = [
-    (False, False, "off", 144, "ce6ee9116efb779d0d822e68189c4441581232f41b76f5246ce42c77d81d8fee"),
-    (False, False, "review", 144, "fe0dbdfb6527abb51d21442ddccdfc78ae20515b6f305ed03146912fa3532e93"),
-    (False, True, "off", 146, "57a7f466a62aa2098c10926513563c603e03c7d1edce6883f89cddbde0f7155b"),
-    (False, True, "review", 146, "3d583459d833d860f60bc25209c1bb4dd228f89da683df52e1b0ee6930e9fe62"),
-    (True, False, "off", 146, "697b7ff36a0049b60edd03ac5c13c1bcf4a455adb812b9c2e509d7390228ee12"),
-    (True, False, "review", 146, "ef69eee11e4847e586e19b3ad1c9d127aca0e5b23d0df911cc22b7b159317ae2"),
-    (True, True, "off", 148, "5a93e69ed02e75f243b960dc0dd4996da1ed49cc6c40eaa909f155191eb88f32"),
-    (True, True, "review", 148, "b2dfb5e161a1de315d3472a700f4408b183659c20dead49b76803ec16d9caa1f"),
+    (False, False, "off", 144, "c6d0145162c90b88e845d9623bba8dd064728caa9b9606bfaa84248861155ef3"),
+    (False, False, "review", 144, "b00594bb330b3403f959b691dd13a231c81a0c1c0271927140a55078ba95c739"),
+    (False, True, "off", 146, "aa6499b2543570e6cfd598a4f01964bbb2bc1e0bc472ece305f4f4d23a89e2fe"),
+    (False, True, "review", 146, "6694134070efcb6c5e27fde4bcb39d7d49463500c26e64e82541700d04728b3e"),
+    (True, False, "off", 146, "4439e5cfbf225aaac755c8ad18993bb448469e5626c1965a9fce25408adf3aae"),
+    (True, False, "review", 146, "0007a70d6554bfb433504efe5a45ebbff2daad67647861c001b14523dfa2683a"),
+    (True, True, "off", 148, "d7346fb15e3527d6c63a5a4e250b6fa993ba73d30a51c58dbb176d7f9d422681"),
+    (True, True, "review", 148, "c205bcb111e38939a29a780dc529b60e2c98e7352a022f0460ee9a4089d9ca05"),
 ]
 
 SPRACHE_KATALOG_HASH = "d616c67eee2793c462ef37b9540cffa53dc445688fbd8a890aa3e82bc41cf266"

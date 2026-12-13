@@ -631,6 +631,13 @@ Für gemeinsames Arbeiten an strukturierten Dokumenten, Notizen und Architekture
 | `propose_backup` | Server Write | `server.backups.create` | `server_id`, `name`, `rationale` | Erzwingt das obligatorische Notfall-Backup als Schranke vor jeder mutierenden Selbstheilungsaktion. |
 | `read_server_logs` | Server Read | `server.logs.view` | `server_id`, `lines`, `tail` | Direkte Protokollanalyse zur Stacktrace-Extraktion, Fehlercode-Ermittlung und Ursachendiagnose. |
 
+#### 7.6.19 Pass-Planung und Entwürfe (2 Werkzeuge)
+
+| Werkzeug | Art | Berechtigung | Parameter | Funktion |
+|---|---|---|---|---|
+| `read_pass_planning_context` | Global Read | `passes.manage` | Keine | Liest bestehende Pässe (bis 25), aktive Shop-Gutscheine (bei `shop_enabled`), aktive Kosmetik-Artikel (bis 40), DIS-Code-Pools (bis 30), aktive `panel_modules` sowie bereinigte persönliche und Team-Memories aus `ai_memory_service` (jeweils bis 20). |
+| `propose_pass_draft` | Global Write | `passes.manage` | `title`, `season_name`, `tiers`, `quests`, `rationale` | Schlägt einen Pass-Entwurf mit bis zu 100 Stufen und 50 Quests vor (`immer_bestaetigen=True`). Legt neue Pässe strikt mit `status="draft"` an und aktiviert keinen Pass automatisch. |
+
 ---
 
 ## 8. Model Context Protocol (MCP) Integration

@@ -341,6 +341,7 @@ Der Tresor ist mit der **Maunting Smartcard** verzahnt:
 Administratoren können Speicherlimits rollenbasiert festlegen (z. B. 20 GB für Standardbenutzer, 500 GB für Projektleitungen):
 * Die Quotenberechnung erfolgt auf Basis der serverseitig verwalteten Chunk-Bytezahlen.
 * Der Server verwaltet die Quoten zuverlässig über den blinden Index (`konto_index`), ohne Einsicht in Dateiinhalte nehmen zu müssen.
+* **Additive Pass-Speicherboni:** Aktive `vault_quota_mb`-Belohnungen aus dem Pass-System (`pass_service.active_bonus_bytes`) werden additiv auf das höchste `RoleVaultQuota` des Kontos aufgeschlagen, ohne Verschlüsselung oder Blind-Indexierung zu berühren.
 
 ### D. Papierkorb & Schlüsselrotation ([`vaultRotation.ts`](file:///e:/Github-Projekte/maunting-server-manager/frontend/src/desktop/vault/vaultRotation.ts))
 * **Papierkorb:** Gelöschte Einträge werden in einen Tombstone-Zustand überführt und können bis zur endgültigen Bereinigung wiederhergestellt werden.

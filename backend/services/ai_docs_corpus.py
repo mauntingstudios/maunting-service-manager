@@ -116,6 +116,17 @@ SEITEN: dict[str, Seite] = {
             else WURZEL / "docs" / "self-hosting.md"
         ),
     ),
+    "passes": Seite(
+        schluessel="passes",
+        titel="Pässe, Kosmetik und Code-Pools",
+        route="/docs/passes",
+        quelle="markdown",
+        datei=(
+            WURZEL / "docs" / "de-docs" / "paesse.md"
+            if (WURZEL / "docs" / "de-docs" / "paesse.md").is_file()
+            else WURZEL / "docs" / "passes.md"
+        ),
+    ),
     "oauth": Seite(
         schluessel="oauth",
         titel="Social-Login (OAuth / OIDC)",

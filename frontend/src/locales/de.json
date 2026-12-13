@@ -6734,6 +6734,9 @@
     "hosterApiTitle": "Hoster-API",
     "hosterApiDesc": "Endpunkte, Webhooks und Signaturprüfung für die Anbindung eines externen Shops.",
     "hosterApiLink": "Referenz öffnen",
+    "passesTitle": "Pässe, Kosmetik & Webhooks",
+    "passesDesc": "Modulares Pass-System, 1:1-Kosmetik-Vorlagen, Konto-Level, DIS-Code-Pools, signierte Webhooks und Singra-Entwürfe.",
+    "passesLink": "Dokumentation öffnen",
     "troubleshootingTitle": "Fehler-Handbuch",
     "troubleshootingDesc": "Häufige SteamCMD- und Server-Fehlercodes verständlich erklärt, inklusive Lösungen für Speicher-, Port- und Berechtigungsprobleme.",
     "troubleshootingLink": "Handbuch öffnen"
@@ -14944,6 +14947,171 @@
         "chooseFile": "Bilddatei wählen",
         "shopToggle": "Shop",
         "activeToggle": "Aktiv"
+      }
+    }
+  },
+  "docsPasses": {
+    "eyebrow": "Phase 3 · Betrieb & Integration",
+    "title": "Pässe, Kosmetik-Katalog & Webhooks",
+    "subtitle": "Modulares Season- und Belohnungssystem mit 1:1-Kosmetik-Vorlagen, Konto-Level-Kurve, DIS-verschlüsselten Code-Pools und signierten Webhooks.",
+    "backToDocs": "Zurück zur Dokumentation",
+    "navigationLabel": "Abschnitte dieser Seite",
+    "optionalNote": "Das Pass-Modul lässt sich unter Einstellungen -> Allgemein (passes_enabled) global an- oder abschalten. Im deaktivierten Zustand antworten alle /api/passes-Endpunkte mit HTTP 404, bestehende Belohnungen bleiben in der Datenbank erhalten.",
+    "openPassesLink": "Pässe öffnen",
+    "openHosterLink": "Hoster-API ansehen",
+    "activation": {
+      "title": "Aktivierung, Whitelabeling & Modulkopplung",
+      "intro": "Pässe greifen automatisch auf ein dreistufiges Namensmodell zurück und blenden Quests sowie Belohnungen passend zu den aktiven Panel-Modulen ein.",
+      "namingTitle": "Dreistufiges Namensmodell",
+      "namingItems": {
+        "passes_enabled": {
+          "badge": "Standard: true",
+          "body": "Schaltet das Modul global in Web (/passes), Smart System (MSS) und dem Pontis-Side-Panel um."
+        },
+        "branding.custom_name": {
+          "badge": "Whitelabel",
+          "body": "Standardname Maunting Pass wird mit gesetztem Branding zu <custom_name> Pass."
+        },
+        "title / season_name": {
+          "badge": "Pass-Ebene",
+          "body": "Jeder Pass definiert eigene Namen für Pass-Titel, Season, Kapitel und Token-Einheit."
+        },
+        "active_module_flags": {
+          "badge": "6 Module",
+          "body": "Filtert Quests und Speicher-Boni live anhand von vault, docs, social, shop (plus ai und server)."
+        }
+      }
+    },
+    "progression": {
+      "title": "Fortschritt, Shop-Abrechnung & Konto-Level",
+      "tracks": "Jeder Pass bietet eine kostenlose Free-Spur und eine optionale Paid-Spur. Freigeschaltete Stufen lassen sich einzeln oder rückwirkend per Alle einsammeln einlösen; Stufenkauf, Paid-Freischaltung und Verschenken laufen über die native Shop-Abrechnung (ShopOrder, ShopInvoice, ShopCoupon).",
+      "quests": "Tägliche Check-ins zählen den Streak hoch (jeder 7. Tag löst einen konfigurierbaren Bonus aus). Quests sind periodisch gedeckelt (daily, weekly, season) und berücksichtigen optionale XP-Boost-Multiplikatoren beim Einsammeln.",
+      "levelItems": {
+        "200 + 10 * (L - 1)": {
+          "badge": "XP je Stufe",
+          "body": "Progressive Konto-XP-Kurve aus Errungenschaften und aktiver Nutzungszeit (ca. 68.310 XP für Level 100)."
+        },
+        "ACTIVITY_XP_PER_MINUTE = 2": {
+          "badge": "Aktivität",
+          "body": "Maximal 300 s pro Ping und 14 h pro UTC-Tag, geschützt durch Wanduhr-Sperre und Kontoalter-Deckel."
+        },
+        "/profile?tab=collection": {
+          "badge": "Meine Sammlung",
+          "body": "Zeigt dem Eigentümer freigeschaltete Abzeichen, Titel, Kosmetik, Gutscheine, Boni und aufgedeckte Code-Pool-Keys."
+        },
+        "reconcile_account_xp_integrity": {
+          "badge": "Integrität",
+          "body": "Begrenzt unplausible Altbestände auf das physische Kontoalter und entfernt unmögliche Streak-Abzeichen."
+        }
+      }
+    },
+    "privacy": {
+      "title": "Profil-Privatsphäre & Bereichsschalter",
+      "intro": "Neben der Grundsichtbarkeit (public, friends, private) steuern vier Schalter exakt, welche Blöcke andere Nutzer unter ProfilKopf, Benutzerprofil und MauntingCardView sehen. Sicherheitsabzeichen bleiben durch nur_fuer_den_inhaber immer auf den Eigentümer beschränkt.",
+      "items": {
+        "social_show_info": {
+          "badge": "Info & Präsenz",
+          "body": "Steuert Status-Info und Online-Präsenz für berechtigte Betrachter."
+        },
+        "social_show_activity": {
+          "badge": "Nutzungszeit",
+          "body": "Blendet Aktivitätszeiten nach Kategorie ein oder aus."
+        },
+        "social_show_achievements": {
+          "badge": "Meilensteine & Level",
+          "body": "Steuert sichtbare Errungenschaften sowie das berechnete Konto-Level (ohne Sicherheitsabzeichen)."
+        },
+        "social_show_passes": {
+          "badge": "Pass-Übersicht",
+          "body": "Zeigt oder verbirgt die aktive Pass-Zusammenfassung im öffentlichen Profil und auf Karten."
+        }
+      }
+    },
+    "cosmetics": {
+      "title": "Gemeinsamer Kosmetik-Katalog & 1:1-Vorlagen",
+      "intro": "Kosmetik-Artikel (CosmeticItem) dienen gemeinsam als Shop-Produkte und als Pass-Belohnungen. Jeder Upload wird mit Pillow neu kodiert, auf exakte Pixelmaße geprüft und bei Animationen (bis 120 Frames als WebP, APNG oder GIF) zusätzlich als Standbild _static.webp für prefers-reduced-motion gespeichert. Die Auslieferung läuft über authentifizierte Endpunkte (useBildquelle).",
+      "specs": {
+        "avatar_frame": {
+          "badge": "512 × 512 px · max. 2 MiB",
+          "body": "PNG, WebP, APNG oder GIF (kein JPEG). Der Innenkreis (32 % Radius) muss zu mindestens 95 % transparent bleiben (Alpha <= 10)."
+        },
+        "profile_banner": {
+          "badge": "1200 × 320 px · max. 4 MiB",
+          "body": "PNG, WebP, APNG, GIF oder JPEG. Darstellung im Profilkopf (ProfilKopf) und in der Maunting-Card."
+        },
+        "profile_background": {
+          "badge": "1920 × 1080 px · max. 6 MiB",
+          "body": "PNG, WebP, APNG, GIF oder JPEG. Darstellung im Profilkopf, TageszeitHintergrund und auf Karten."
+        },
+        "GET /api/cosmetics/templates/{kind}": {
+          "badge": "passes.manage",
+          "body": "Liefert verbindliche 1:1-PNG-Vorlagen inklusive Raster und Transparenz-Hinweis direkt aus dem Backend."
+        }
+      }
+    },
+    "codePools": {
+      "title": "Code-Pools (DIS-verschlüsselte Gutscheinvorräte)",
+      "intro": "Betreiber importieren bis zu 5.000 Codes (jeweils max. 256 Zeichen) pro Bulk-Import in einen PassCodePool. Duplikate werden über SHA-256 (code_hash) verworfen; der Klartext wird vor der Speicherung über DIS mit Pool-Kontext (msm:pass:code-pool:{pool_id}:entry) verschlüsselt.",
+      "items": {
+        "atomic": {
+          "term": "SELECT ... FOR UPDATE SKIP LOCKED",
+          "badge": "Atomare Vergabe",
+          "body": "Beim Claim einer code_pool-Stufe wird genau ein freier Eintrag gesperrt und eindeutig dem Empfänger zugewiesen."
+        },
+        "emptyPool": {
+          "term": "HTTP 409 Conflict",
+          "badge": "Leerer Vorrat",
+          "body": "Ist ein Code-Pool erschöpft, schlägt der Claim mit HTTP 409 fehl, bevor ein doppelter oder leerer Eintrag entsteht."
+        },
+        "noRecycle": {
+          "term": "Kein Code-Recycling",
+          "badge": "Widerruf",
+          "body": "Ein bereits aufgedeckter Code wird beim Moderations-Widerruf gesperrt und niemals an einen zweiten Nutzer neu ausgegeben."
+        },
+        "ownerDecrypt": {
+          "term": "Eigentümer-Anzeige",
+          "badge": "Meine Sammlung",
+          "body": "Administratoren sehen nur maskierte Hinweise (...xxxx); den Klartext entschlüsselt das Backend ausschließlich für den Eigentümer."
+        }
+      }
+    },
+    "webhooks": {
+      "title": "Signierte Outbound-Webhooks",
+      "intro": "Für angebundene Shops, Game-Server oder Automationsdienste sendet MSM signierte POST-Benachrichtigungen an HTTPS-Endpunkte. Ziel-URLs durchlaufen vorab und bei jedem Zustellversuch die SSRF-Prüfung (validate_webhook_url, nur öffentliche IPs, follow_redirects=False); Schlüsselwörter wie revealed_code oder secret werden aus dem Payload gefiltert.",
+      "eventsLabel": "Unterstützte Webhook-Ereignisse",
+      "headersLabel": "Signatur- und Tracking-Header",
+      "verifyLabel": "Python-Signaturprüfung (HMAC-SHA256 über timestamp.body)",
+      "delivery": {
+        "secret": {
+          "term": "whsec_... (Einmal-Anzeige)",
+          "body": "Das Webhook-Secret wird mit DIS kontextgebunden verschlüsselt (msm:pass:webhook:{id}:secret) und nur beim Erstellen oder Rotieren im Klartext gezeigt."
+        },
+        "retries": {
+          "term": "5 Versuche · Backoff",
+          "body": "MAX_ATTEMPTS = 5 mit Wartezeiten von 30 s, 120 s, 600 s und 3.600 s; Payload-Obergrenze 64 KiB."
+        }
+      }
+    },
+    "singra": {
+      "title": "Singra-Pass-Werkzeug, Rechte & Moderation",
+      "intro": "Singra unterstützt Administratoren beim Entwerfen neuer Pässe, darf jedoch niemals eigenmächtig eine Season freischalten oder Preise live schalten.",
+      "items": {
+        "read_pass_planning_context": {
+          "badge": "Global Read · passes.manage",
+          "body": "Liest bestehende Pässe, aktive Shop-Gutscheine, Kosmetik, Code-Pools, aktive Panel-Module sowie bereinigte persönliche und Team-Memories aus ai_memory_service."
+        },
+        "propose_pass_draft": {
+          "badge": "Global Write · immer_bestaetigen",
+          "body": "Schlägt einen Entwurf (max. 100 Stufen, 50 Quests) vor und legt ihn nach Bestätigung strikt mit status=\"draft\" an."
+        },
+        "passes.use / passes.manage": {
+          "badge": "RBAC-Rechte",
+          "body": "passes.use steuert den Nutzerzugang (auch über Shop-Rollenprodukte freischaltbar); passes.manage schützt Katalog, Pools, Webhooks, Zuweisung und Moderation."
+        },
+        "POST /api/passes/admin/rewards/{id}/revoke": {
+          "badge": "Pflichtgrund & Audit",
+          "body": "Entzieht vergebene Belohnungen samt gekoppelter Kosmetik mit Pflichtbegründung und unveränderlichem Audit-Eintrag."
+        }
       }
     }
   }

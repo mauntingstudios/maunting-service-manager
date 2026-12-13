@@ -25,3 +25,4 @@ Welcome to the technical documentation of **Maunting Service Manager** and the *
 - [self-hosting.md](file:///e:/Github-Projekte/maunting-server-manager/docs/self-hosting.md): Deployment, Docker Compose, rootless operation, and DIS integration.
 - [blueprints.md](file:///e:/Github-Projekte/maunting-server-manager/docs/blueprints.md): Declarative server topologies and multi-game blueprints.
 - [hoster-api.md](file:///e:/Github-Projekte/maunting-server-manager/docs/hoster-api.md): Integration API for hosting providers.
+- [passes.md](passes.md): Modular passes, shared 1:1 cosmetics catalog, account XP/privacy, DIS-encrypted code pools, signed webhooks, and Singra pass drafting.

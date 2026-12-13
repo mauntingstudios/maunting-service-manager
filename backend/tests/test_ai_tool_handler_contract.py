@@ -524,6 +524,9 @@ def test_the_tool_catalogue_stays_within_a_stated_budget(
         # Stand 13.12.2026 (Pass-Planung & Drafts): 122.198 Zeichen Desktop-App
         # (148 Werkzeuge) / 117.126 Zeichen Panel (142 Werkzeuge) mit
         # `read_pass_planning_context` und `propose_pass_draft`.
+        # Stand 13.12.2026 (Pass-Doku im Korpus): 122.259 Zeichen Desktop-App
+        # (151 Werkzeuge) / 117.187 Zeichen Panel (145 Werkzeuge) mit
+        # `passes` in `search_docs`/`read_docs`.
         assert len(katalog) < 123_500, (
             f"Der Werkzeugkatalog der Herkunft '{herkunft}' ist auf "
             f"{len(katalog)} Zeichen gewachsen. Er geht in jeder Runde mit und "

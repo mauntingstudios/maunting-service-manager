@@ -54,6 +54,12 @@ describe('Docs index page', () => {
     expect(link.getAttribute('href')).toBe('/docs/troubleshooting')
   })
 
+  it('links to the Passes & Cosmetics sub-docs', () => {
+    renderIndex()
+    const link = screen.getByRole('link', { name: /open documentation/i })
+    expect(link.getAttribute('href')).toBe('/docs/passes')
+  })
+
   it('always links to privacy and hides imprint when disabled', () => {
     renderIndex()
     expect(screen.getByRole('link', { name: /open privacy policy/i })).toHaveAttribute('href', '/privacy')

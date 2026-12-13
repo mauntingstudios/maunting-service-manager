@@ -6734,6 +6734,9 @@
     "hosterApiTitle": "Hoster API",
     "hosterApiDesc": "Endpoints, webhooks and signature verification for connecting an external shop.",
     "hosterApiLink": "Open reference",
+    "passesTitle": "Passes, Cosmetics & Webhooks",
+    "passesDesc": "Modular pass system, 1:1 cosmetic templates, account level, DIS code pools, signed webhooks, and Singra drafts.",
+    "passesLink": "Open documentation",
     "troubleshootingTitle": "Error handbook",
     "troubleshootingDesc": "Common SteamCMD and server error codes explained, including fixes for storage, port and permission issues.",
     "troubleshootingLink": "Open handbook"
@@ -14944,6 +14947,171 @@
         "chooseFile": "Choose image file",
         "shopToggle": "Shop",
         "activeToggle": "Active"
+      }
+    }
+  },
+  "docsPasses": {
+    "eyebrow": "Phase 3 · Operations & Integration",
+    "title": "Passes, Cosmetics Catalog & Webhooks",
+    "subtitle": "Modular season and reward system featuring 1:1 cosmetic templates, account level progression, DIS-encrypted code pools, and signed webhooks.",
+    "backToDocs": "Back to documentation",
+    "navigationLabel": "Page sections",
+    "optionalNote": "The pass module can be toggled globally under Settings -> General (passes_enabled). When disabled, all /api/passes endpoints respond with HTTP 404 while preserving previously granted rewards in the database.",
+    "openPassesLink": "Open passes",
+    "openHosterLink": "View Hoster API",
+    "activation": {
+      "title": "Activation, Whitelabeling & Module Coupling",
+      "intro": "Passes use a three-tier naming model and dynamically filter quests and rewards based on enabled panel modules.",
+      "namingTitle": "Three-tier naming model",
+      "namingItems": {
+        "passes_enabled": {
+          "badge": "Default: true",
+          "body": "Toggles the module globally across Web (/passes), Smart System (MSS), and the Pontis side panel."
+        },
+        "branding.custom_name": {
+          "badge": "Whitelabel",
+          "body": "Default name Maunting Pass becomes <custom_name> Pass when custom branding is configured."
+        },
+        "title / season_name": {
+          "badge": "Pass level",
+          "body": "Each pass defines custom labels for its title, season, optional chapter, and token unit."
+        },
+        "active_module_flags": {
+          "badge": "6 modules",
+          "body": "Filters quests and storage bonuses live from vault, docs, social, shop (plus core ai and server)."
+        }
+      }
+    },
+    "progression": {
+      "title": "Progression, Shop Billing & Account Level",
+      "tracks": "Each pass supports a free track and an optional paid track. Unlocked tiers can be claimed individually or retroactively via Claim All; tier purchases, paid pass unlocks, and gifting route through native Shop billing (ShopOrder, ShopInvoice, ShopCoupon).",
+      "quests": "Daily check-ins advance the streak counter (every 7th day grants a configurable streak bonus). Quests enforce period caps (daily, weekly, season) and apply active XP boost multipliers during claiming.",
+      "levelItems": {
+        "200 + 10 * (L - 1)": {
+          "badge": "XP per level",
+          "body": "Progressive account XP curve fueled by achievements and verified active time (~68,310 XP for Level 100)."
+        },
+        "ACTIVITY_XP_PER_MINUTE = 2": {
+          "badge": "Activity",
+          "body": "Capped at 300 s per ping and 14 h per UTC day, enforced by a global wall-clock lock and account-age ceiling."
+        },
+        "/profile?tab=collection": {
+          "badge": "My Collection",
+          "body": "Shows the owner unlocked badges, titles, cosmetics, coupons, quota bonuses, and revealed code-pool keys."
+        },
+        "reconcile_account_xp_integrity": {
+          "badge": "Integrity",
+          "body": "Clamps implausible legacy activity records to physical account age and revokes impossible streak badges."
+        }
+      }
+    },
+    "privacy": {
+      "title": "Profile Privacy & Section Toggles",
+      "intro": "Alongside base visibility (public, friends, private), four section switches control what visitors see in ProfilKopf, user profiles, and MauntingCardView. Security badges remain owner-only via nur_fuer_den_inhaber.",
+      "items": {
+        "social_show_info": {
+          "badge": "Info & Presence",
+          "body": "Controls status bio and online presence visibility for allowed viewers."
+        },
+        "social_show_activity": {
+          "badge": "Active Time",
+          "body": "Shows or hides per-category platform activity totals."
+        },
+        "social_show_achievements": {
+          "badge": "Milestones & Level",
+          "body": "Controls visible achievements and the computed account level (excluding security badges)."
+        },
+        "social_show_passes": {
+          "badge": "Pass Summary",
+          "body": "Shows or hides active pass progress on public profiles and cards."
+        }
+      }
+    },
+    "cosmetics": {
+      "title": "Shared Cosmetics Catalog & 1:1 Templates",
+      "intro": "CosmeticItem records serve both as standalone Shop products and Pass rewards. Uploads are re-encoded with Pillow, validated against exact dimensions, and animated uploads (up to 120 frames in WebP, APNG, or GIF) automatically store a _static.webp still frame for prefers-reduced-motion. Assets stream via authenticated endpoints (useBildquelle).",
+      "specs": {
+        "avatar_frame": {
+          "badge": "512 × 512 px · max 2 MiB",
+          "body": "PNG, WebP, APNG, or GIF (no JPEG). The inner circle (32% radius) must remain at least 95% transparent (alpha <= 10)."
+        },
+        "profile_banner": {
+          "badge": "1200 × 320 px · max 4 MiB",
+          "body": "PNG, WebP, APNG, GIF, or JPEG. Rendered in the profile header (ProfilKopf) and Maunting Card."
+        },
+        "profile_background": {
+          "badge": "1920 × 1080 px · max 6 MiB",
+          "body": "PNG, WebP, APNG, GIF, or JPEG. Rendered in profile headers, TageszeitHintergrund, and cards."
+        },
+        "GET /api/cosmetics/templates/{kind}": {
+          "badge": "passes.manage",
+          "body": "Downloads exact 1:1 PNG starter templates with guidelines and safe zones directly from the backend."
+        }
+      }
+    },
+    "codePools": {
+      "title": "Code Pools (DIS-Encrypted Key Stock)",
+      "intro": "Operators bulk-import up to 5,000 codes (max 256 chars each) into a PassCodePool. Duplicates are skipped via SHA-256 (code_hash); plaintext codes are DIS-encrypted using pool context AAD (msm:pass:code-pool:{pool_id}:entry).",
+      "items": {
+        "atomic": {
+          "term": "SELECT ... FOR UPDATE SKIP LOCKED",
+          "badge": "Atomic claim",
+          "body": "Claiming a code_pool tier locks one available entry and binds it exclusively to the recipient."
+        },
+        "emptyPool": {
+          "term": "HTTP 409 Conflict",
+          "badge": "Empty pool",
+          "body": "When a pool has no remaining codes, claiming fails cleanly with HTTP 409 instead of issuing duplicates."
+        },
+        "noRecycle": {
+          "term": "No key recycling",
+          "badge": "Revocation",
+          "body": "Codes already revealed to a user are marked revoked during moderation and are never re-issued to another user."
+        },
+        "ownerDecrypt": {
+          "term": "Owner decryption",
+          "badge": "My Collection",
+          "body": "Admins see masked hints (...xxxx) only; plaintext codes decrypt strictly for the owning user."
+        }
+      }
+    },
+    "webhooks": {
+      "title": "Signed Outbound Webhooks",
+      "intro": "Connected shops, game servers, and automation services receive signed POST notifications over HTTPS. Target URLs pass SSRF validation on registration and delivery (validate_webhook_url, public IPs only, follow_redirects=False), while sensitive keys such as revealed_code or secret are stripped from payloads.",
+      "eventsLabel": "Supported webhook events",
+      "headersLabel": "Signature and delivery headers",
+      "verifyLabel": "Python signature verification (HMAC-SHA256 over timestamp.body)",
+      "delivery": {
+        "secret": {
+          "term": "whsec_... (One-time display)",
+          "body": "Webhook secrets are encrypted with DIS context AAD (msm:pass:webhook:{id}:secret) and shown in plaintext only on creation or rotation."
+        },
+        "retries": {
+          "term": "5 attempts · Backoff",
+          "body": "MAX_ATTEMPTS = 5 with 30 s, 120 s, 600 s, and 3,600 s backoff intervals; 64 KiB payload cap."
+        }
+      }
+    },
+    "singra": {
+      "title": "Singra Pass Tools, Permissions & Moderation",
+      "intro": "Singra assists operators in planning seasons and drafting structures, without ever activating or publishing a pass autonomously.",
+      "items": {
+        "read_pass_planning_context": {
+          "badge": "Global Read · passes.manage",
+          "body": "Reads existing passes, active shop coupons, cosmetics, code pools, panel module flags, and redacted personal/team memories from ai_memory_service."
+        },
+        "propose_pass_draft": {
+          "badge": "Global Write · immer_bestaetigen",
+          "body": "Proposes a pass draft (up to 100 tiers, 50 quests) and creates it strictly with status=\"draft\" after operator approval."
+        },
+        "passes.use / passes.manage": {
+          "badge": "RBAC permissions",
+          "body": "passes.use gates user access (also grantable via Shop role items); passes.manage protects catalog, pools, webhooks, grants, and moderation."
+        },
+        "POST /api/passes/admin/rewards/{id}/revoke": {
+          "badge": "Reason & Audit Log",
+          "body": "Revokes granted rewards and linked cosmetics with a mandatory reason recorded to the immutable audit log."
+        }
       }
     }
   }
