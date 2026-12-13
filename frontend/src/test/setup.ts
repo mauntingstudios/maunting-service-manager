@@ -44,3 +44,23 @@ if (typeof globalThis.ResizeObserver === 'undefined') {
     disconnect() {}
   } as unknown as typeof ResizeObserver
 }
+
+// jsdom 31 wirft in `URL.createObjectURL(blob)` einen TypeError („_buffer").
+// Tresor-Bilder, Lichtbox und Downloads brauchen die Adresse aber. Der Ersatz
+// vergibt eigene Adressen und vergisst sie bei `revokeObjectURL` wieder.
+if (typeof URL.createObjectURL === 'function') {
+  try {
+    URL.createObjectURL(new Blob(['probe']))
+  } catch {
+    const adressen = new Map<string, Blob>()
+    let nummer = 0
+    URL.createObjectURL = (blob: Blob) => {
+      const adresse = `blob:msm-test/${(nummer += 1)}`
+      adressen.set(adresse, blob)
+      return adresse
+    }
+    URL.revokeObjectURL = (adresse: string) => {
+      adressen.delete(adresse)
+    }
+  }
+}
