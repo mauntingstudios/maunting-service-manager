@@ -77,7 +77,8 @@ beforeEach(() => {
 
 describe('MSM-Suche', () => {
   it('zeigt Host, Titel und Text und schickt den Begriff in seiner Schreibweise', async () => {
-    suchAntwort = () => Promise.resolve({ treffer: treffer(2), vorschlaege: [] })
+    suchAntwort = (daten) =>
+      Promise.resolve(daten.kategorie === 'news' ? { treffer: [] } : { treffer: treffer(2), vorschlaege: [] })
     render(<MsmSuche tab={tab()} />)
     expect(await screen.findByText('Titel 0')).toBeInTheDocument()
     expect(screen.getByText('seite0.example')).toBeInTheDocument()
@@ -87,7 +88,8 @@ describe('MSM-Suche', () => {
   })
 
   it('öffnet einen Treffer im selben Tab, mit Strg in einem neuen', async () => {
-    suchAntwort = () => Promise.resolve({ treffer: treffer(2), vorschlaege: [] })
+    suchAntwort = (daten) =>
+      Promise.resolve(daten.kategorie === 'news' ? { treffer: [] } : { treffer: treffer(2), vorschlaege: [] })
     render(<MsmSuche tab={tab()} />)
     fireEvent.click(await screen.findByText('Titel 1'), { ctrlKey: true })
     expect(useTabsStore.getState().tabs.map((t) => t.url)).toEqual([ADRESSE, 'https://seite1.example/pfad'])

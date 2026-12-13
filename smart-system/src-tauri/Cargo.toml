@@ -30,11 +30,10 @@ tauri-build = { version = "2", features = [] }
 # loszuwerden. Ohne dieses Feature weist Tauri `data:` beim Fensterbau ab. Es
 # zieht nur `data-url` neu in den Baum (Servo, MIT/Apache-2.0, reines Parsen,
 # kein I/O); `dom_query` fuer die CSP-Einbettung steht ohnehin schon im Lock.
-# Dependabot: `glib 0.18.5` kommt ueber `gtk 0.18` aus Tauri 2. Die gepatchte
-# Fassung 0.20 gehoert zu gtk 0.20 und ist mit Tauri 2 nicht aufloesbar
-# (`cargo update -p glib --precise 0.20.0` scheitert an `gtk = "^0.18"`).
-# Bleibt offen, bis Tauri auf den neueren GTK-Stack wechselt; betrifft nur
-# Linux-Bauten, nicht Windows oder Android.
+# Dependabot glib 0.18.5 (#105/#106) ist erledigt: Tauri 2.13 zieht gtk 0.19
+# und damit glib 0.22.11. Die eigenen Locks von `crates/updater_core` und
+# `crates/schluesselfach` standen noch auf Tauri 2.12 und sind mitgezogen.
+# Betrifft nur Linux-Bauten, nicht Windows oder Android.
 tauri = { version = "2", features = [
     "image-png",
     "webview-data-url",
@@ -80,10 +79,12 @@ zeroize = "1.9"
 # cpal ist der Standard fuer plattformuebergreifendes Audio-I/O in Rust,
 # hound schreibt die Kalibrierungs-WAVs. Keiner der drei beruehrt Secrets.
 #
-# Dependabot #150 (zip 0.6.6 via rustpotter 3.0.2 -> candle-core 0.2.2) bleibt
-# offen: 3.0.2 ist die neueste rustpotter-Fassung. Das ZIP wird nur fuer
-# mitgelieferte Wake-Word-Modelle gelesen, nicht fuer Nutzereingaben. Ein
-# Ersatz der Engine ist ein eigenes Vorhaben.
+# Dependabot #150/#239 (zip 0.6.6 via rustpotter 3.0.2 -> candle-core 0.2.2)
+# bleibt offen: 3.0.2 ist die neueste rustpotter-Fassung, candle-core 0.2.2 die
+# letzte 0.2.x. Eine gepatchte 0.6.x gibt es nicht; 9.0.5 hat eine andere API.
+# rustpotter nutzt von candle nur die Tensor-Rechnung, nie den `.npz`-Lader mit
+# zip: der Code ist mitkompiliert, aber nicht erreichbar. Ein Ersatz der Engine
+# ist ein eigenes Vorhaben.
 rustpotter = "3.0.2"
 cpal = "0.18"
 hound = "3.5"

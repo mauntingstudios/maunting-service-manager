@@ -121,7 +121,8 @@ describe('ShopSpiel', () => {
     zeige('/shop/palworld')
     await screen.findByRole('heading', { level: 1, name: 'Palworld' })
     fireEvent.click(screen.getByRole('button', { name: i18n.t('shop.spiel.monate', { count: 12 }) }))
-    expect(screen.getByText(/67,10/)).toBeInTheDocument()
+    // React 19 legt den Stand erst nach dem Ereignis ab.
+    expect(await screen.findByText(/67,10/)).toBeInTheDocument()
   })
 
   it('zeigt bei unbekannter ID eine Fehlerflaeche', async () => {
@@ -168,7 +169,7 @@ describe('ShopSpiel', () => {
     ).toBeInTheDocument()
 
     fireEvent.click(aboBtn)
-    expect(aboBtn).toHaveAttribute('aria-pressed', 'true')
+    await waitFor(() => expect(aboBtn).toHaveAttribute('aria-pressed', 'true'))
     expect(
       screen.getByRole('button', { name: i18n.t('shop.spiel.monate', { count: 3 }) }),
     ).toBeDisabled()
@@ -204,7 +205,7 @@ describe('ShopSpiel', () => {
     expect(screen.getAllByText('Game-Aware DDoS (Path.net)').length).toBeGreaterThanOrEqual(1)
 
     fireEvent.click(lifeBtn)
-    expect(lifeBtn).toHaveAttribute('aria-pressed', 'true')
+    await waitFor(() => expect(lifeBtn).toHaveAttribute('aria-pressed', 'true'))
     expect(screen.queryByRole('button', { name: i18n.t('shop.spiel.monate', { count: 3 }) })).toBeNull()
     expect(screen.getByText(i18n.t('shop.preis.keineFolgekosten'))).toBeInTheDocument()
     expect(screen.queryByText(i18n.t('shop.kasse.aboHinweis'))).toBeNull()
