@@ -27,9 +27,9 @@ interface AiChatVerlaufListeProps {
   onBulkCopy: () => void
   onBulkStar: () => void
   onClearSelection: () => void
-  verlaufRef: RefObject<HTMLDivElement>
-  messagesContainerRef: RefObject<HTMLDivElement>
-  bottomMarkerRef: RefObject<HTMLDivElement>
+  verlaufRef: RefObject<HTMLDivElement | null>
+  messagesContainerRef: RefObject<HTMLDivElement | null>
+  bottomMarkerRef: RefObject<HTMLDivElement | null>
   onScroll: (event: UIEvent<HTMLDivElement>) => void
   starredIds: Set<string>
   editingMessageId?: string | null

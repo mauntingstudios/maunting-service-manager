@@ -12,8 +12,8 @@ export interface PartnerAktivitaet {
 }
 
 interface ChatTimelineProps {
-  scrollRef: React.RefObject<HTMLDivElement>
-  endeRef: React.RefObject<HTMLDivElement>
+  scrollRef: React.RefObject<HTMLDivElement | null>
+  endeRef: React.RefObject<HTMLDivElement | null>
   nachrichten: ChatMessage[]
   laedt: boolean
   /** Vor dieser Nachricht steht „Neue Nachrichten". */

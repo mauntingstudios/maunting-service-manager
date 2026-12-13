@@ -136,7 +136,7 @@ export function PdfAnsicht({ daten, label, aufDunkel = false }: PdfAnsichtProps)
 interface PdfSeiteProps {
   dokument: PDFDocumentProxy
   /** Die Scrollfläche: nur an ihr wirkt der Vorlauf, am Fenster schneidet sie ihn ab. */
-  flaeche: RefObject<HTMLDivElement>
+  flaeche: RefObject<HTMLDivElement | null>
   nummer: number
   massstab: number
   vorgabe: { b: number; h: number }

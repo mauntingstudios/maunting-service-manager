@@ -31,9 +31,9 @@ export interface MessengerComposerFooterProps {
   handleInputChange: (text: string) => void
   selectedImage: ImageAttachment | null
   stagedFile: FileAttachment | null
-  fileInputRef: RefObject<HTMLInputElement>
-  docInputRef: RefObject<HTMLInputElement>
-  chatInputRef: RefObject<ChatInputBarRef>
+  fileInputRef: RefObject<HTMLInputElement | null>
+  docInputRef: RefObject<HTMLInputElement | null>
+  chatInputRef: RefObject<ChatInputBarRef | null>
   handleFileChange: (e: ChangeEvent<HTMLInputElement>) => Promise<void>
   handleFileAttachment: (file: File) => void
   erwaehnungsVorschlaege: Erwaehnungsvorschlag[]

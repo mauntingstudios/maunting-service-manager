@@ -12,7 +12,7 @@ export interface UseBackgroundQrScannerOptions {
 }
 
 export interface UseBackgroundQrScannerReturn {
-  videoRef: React.RefObject<HTMLVideoElement>
+  videoRef: React.RefObject<HTMLVideoElement | null>
   isScanning: boolean
   isDetected: boolean
   error: string | null

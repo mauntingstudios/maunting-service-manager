@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import i18n from '@/i18n'
@@ -350,7 +350,8 @@ describe('ShopSpiel', () => {
     expect(screen.queryByRole('button', { name: (name) => name.includes('14 Tage') })).toBeNull()
 
     fireEvent.click(dreitageBtn)
-    expect(dreitageBtn).toHaveAttribute('aria-pressed', 'true')
+    // React 19 legt den Stand erst nach dem Ereignis ab.
+    await waitFor(() => expect(dreitageBtn).toHaveAttribute('aria-pressed', 'true'))
     expect(screen.getAllByText(/2,50/).length).toBeGreaterThanOrEqual(2)
 
     const aboBtn = screen.getByRole('button', {

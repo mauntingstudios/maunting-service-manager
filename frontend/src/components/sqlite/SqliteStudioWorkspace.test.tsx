@@ -93,7 +93,7 @@ describe('SqliteStudioWorkspace', () => {
 
     await screen.findByText('players')
 
-    const structureBtn = screen.getByRole('button', { name: i18n.t('sqliteStudio.viewStructure') })
+    const structureBtn = await screen.findByRole('button', { name: i18n.t('sqliteStudio.viewStructure') })
     fireEvent.click(structureBtn)
 
     // In Strukturansicht sollte Spaltenüberschrift oder Typ sichtbar sein

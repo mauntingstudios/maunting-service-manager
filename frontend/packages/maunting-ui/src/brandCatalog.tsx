@@ -1,3 +1,4 @@
+import type { JSX } from 'react'
 import { KeyRound } from 'lucide-react'
 
 export interface BrandInfo {

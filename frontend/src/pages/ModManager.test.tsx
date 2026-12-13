@@ -831,7 +831,7 @@ describe('ModManager Reorder, Multi-Select & Bulk Operations', () => {
 
     // Installed metadata thumbnail, description & size appear in Aktive Mods + Bottom live install bar renders
     expect((await screen.findAllByText('12.5 MB')).length).toBeGreaterThanOrEqual(1)
-    expect(screen.getByText('Core vehicle expansion description')).toBeInTheDocument()
+    expect(await screen.findByText('Core vehicle expansion description')).toBeInTheDocument()
     const liveStatusBar = screen.getByRole('status')
     expect(liveStatusBar).toHaveTextContent('Outdated Core Mod')
     expect(liveStatusBar).toHaveTextContent('64%')
