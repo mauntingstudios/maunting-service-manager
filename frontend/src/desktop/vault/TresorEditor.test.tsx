@@ -112,6 +112,9 @@ describe('Texteditor', () => {
     expect(await blob.text()).toBe('eins\r\nzwei\r\ndrei')
     expect(blob.type).toBe('text/plain')
 
+    // React 19 legt den Stand erst nach der Zusage des Speicherns ab; sonst
+    // gilt der Text beim Schliessen noch als ungespeichert.
+    await act(async () => {})
     fireEvent.click(screen.getByRole('button', { name: i18n.t('common.close') }))
     await vi.waitFor(() => expect(fertig).toHaveBeenCalledWith('eins\nzwei\ndrei'))
   })

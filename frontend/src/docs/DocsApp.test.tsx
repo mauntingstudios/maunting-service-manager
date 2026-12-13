@@ -308,7 +308,7 @@ describe('DocsApp', () => {
       items: [zusammenfassung(1)],
       next_cursor: null,
     })
-    vi.mocked(docsApi.getDocument).mockRejectedValueOnce(
+    vi.mocked(docsApi.getDocument).mockRejectedValue(
       new SanitizedApiError('verboten', { status: 403, code: 'DOCS_FORBIDDEN' }),
     )
     render(
