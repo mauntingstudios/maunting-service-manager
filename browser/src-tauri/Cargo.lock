@@ -2421,7 +2421,7 @@ dependencies = [
  "base64 0.23.1",
  "fensteroptik",
  "image",
- "jni 0.22.4",
+ "jni 0.21.1",
  "keyring",
  "psl",
  "reqwest",
