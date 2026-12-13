@@ -16,7 +16,7 @@ import {
   type UserCredential,
 } from '@/api/credentials'
 import { SanitizedApiError } from '@/api/client'
-import { Button, Dropdown, PasswordInput, Spinner } from '@maunting/ui'
+import { Button, Dropdown, Input, PasswordInput, Spinner } from '@maunting/ui'
 import { confirm } from '@/stores/confirmStore'
 import { toast } from '@/stores/toastStore'
 const KINDS: CredentialKind[] = ['steam_account', 'github_token']
@@ -176,30 +176,20 @@ export function CredentialsTab() {
               aria-label={t('credentials.kind')}
             />
           </div>
-          <label className="space-y-1.5">
-            <span className="block text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
-              {t('credentials.label')}
-            </span>
-            <input
-              className="msm-input"
-              value={label}
-              onChange={(event) => setLabel(event.target.value)}
-              maxLength={64}
-            />
-          </label>
+          <Input
+            label={t('credentials.label')}
+            value={label}
+            onChange={(event) => setLabel(event.target.value)}
+            maxLength={64}
+          />
           {kind === 'steam_account' && (
-            <label className="space-y-1.5">
-              <span className="block text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
-                {t('credentials.username')}
-              </span>
-              <input
-                className="msm-input"
-                value={username}
-                onChange={(event) => setUsername(event.target.value)}
-                autoComplete="off"
-                maxLength={256}
-              />
-            </label>
+            <Input
+              label={t('credentials.username')}
+              value={username}
+              onChange={(event) => setUsername(event.target.value)}
+              autoComplete="off"
+              maxLength={256}
+            />
           )}
           <div className="space-y-1.5">
             <PasswordInput

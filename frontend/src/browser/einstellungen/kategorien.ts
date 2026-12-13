@@ -4,10 +4,13 @@ import {
   Bot,
   Clock,
   Download,
+  EyeOff,
   Gauge,
   History,
   Info,
   KeyRound,
+  Layers,
+  Link2,
   Mail,
   Palette,
   Puzzle,
@@ -16,6 +19,7 @@ import {
   ShieldBan,
   ShieldCheck,
   SlidersHorizontal,
+  Smartphone,
   User,
   Users,
 } from 'lucide-react'
@@ -34,10 +38,14 @@ export type Kategorie =
   | 'dienste'
   | 'profil'
   | 'konto'
-  | 'sicherheit'
-  | 'soziales'
-  | 'ki'
   | 'aktivitaet'
+  | 'sammlung'
+  | 'sicherheit'
+  | 'geraete'
+  | 'privatsphaere'
+  | 'soziales'
+  | 'verbindungen'
+  | 'ki'
   | 'ueber'
 
 export const KATEGORIEN: { id: Kategorie; symbol: LucideIcon; unterpunkt?: boolean }[] = [
@@ -54,24 +62,45 @@ export const KATEGORIEN: { id: Kategorie; symbol: LucideIcon; unterpunkt?: boole
   { id: 'dienste', symbol: Blocks },
   { id: 'profil', symbol: User, unterpunkt: true },
   { id: 'konto', symbol: Mail, unterpunkt: true },
-  { id: 'sicherheit', symbol: Shield, unterpunkt: true },
-  { id: 'soziales', symbol: Users, unterpunkt: true },
-  { id: 'ki', symbol: Bot, unterpunkt: true },
   { id: 'aktivitaet', symbol: Clock, unterpunkt: true },
+  { id: 'sammlung', symbol: Layers, unterpunkt: true },
+  { id: 'sicherheit', symbol: Shield, unterpunkt: true },
+  { id: 'geraete', symbol: Smartphone, unterpunkt: true },
+  { id: 'privatsphaere', symbol: EyeOff, unterpunkt: true },
+  { id: 'soziales', symbol: Users, unterpunkt: true },
+  { id: 'verbindungen', symbol: Link2, unterpunkt: true },
+  { id: 'ki', symbol: Bot, unterpunkt: true },
   { id: 'ueber', symbol: Info },
 ]
 
 /**
  * Was das Gerät kann: auf Android schlafen Tabs nicht nach Regeln des Browsers,
- * und Erweiterungen kennt die WebView nicht. Profil, Konto, Sicherheit und
- * Soziales gehören zum MSM-Konto und brauchen die Kopplung.
+ * und Erweiterungen kennt die WebView nicht. Konto-Unterpunkte gehören zum
+ * gekoppelten MSM-Konto.
  */
-export function sichtbareKategorien(android: boolean, gekoppelt = false, social = true) {
+export function sichtbareKategorien(
+  android: boolean,
+  gekoppelt = false,
+  social = true,
+  passes = true,
+) {
   return KATEGORIEN.filter((k) => {
     if (android && (k.id === 'leistung' || k.id === 'erweiterungen')) return false
-    if ((k.id === 'sicherheit' || k.id === 'profil' || k.id === 'konto' || k.id === 'ki') && !gekoppelt) return false
-    if (k.id === 'soziales' && (!gekoppelt || !social)) return false
-    if (k.id === 'aktivitaet' && (!gekoppelt || !social)) return false
+    if (
+      (k.id === 'sicherheit' ||
+        k.id === 'geraete' ||
+        k.id === 'verbindungen' ||
+        k.id === 'profil' ||
+        k.id === 'konto' ||
+        k.id === 'ki') &&
+      !gekoppelt
+    ) {
+      return false
+    }
+    if ((k.id === 'soziales' || k.id === 'aktivitaet' || k.id === 'privatsphaere') && (!gekoppelt || !social)) {
+      return false
+    }
+    if (k.id === 'sammlung' && (!gekoppelt || !passes)) return false
     return true
   })
 }

@@ -14,13 +14,9 @@ import { Spinner } from '@maunting/ui'
 import { useAuthStore } from '@/stores/authStore'
 import { useZweitfaktor, ZweitfaktorFeld } from '@/components/auth/ZweitfaktorNachweis'
 /**
- * Tab: Verknuepfte Accounts & Dienste.
- * Enthält:
- * 1. OAuth / SSO Login-Provider (Google, Discord, GitHub ...)
- * 2. E-Mail-Postfächer (IMAP / SMTP / Google) für den KI-Assistenten
- * 3. Kalender (CalDAV) für den KI-Assistenten
+ * Tab: OAuth / SSO Login-Provider, optional ergaenzt um Postfaecher und Kalender.
  */
-export function LinkedAccountsTab() {
+export function OAuthLinksSection() {
   const { t, i18n } = useTranslation()
   const [searchParams, setSearchParams] = useSearchParams()
   const { oauthLinks, oauthAvailable, loading, reload } = useOAuthLinks()
@@ -156,11 +152,15 @@ export function LinkedAccountsTab() {
       {linkZiel && (
         <VerknuepfenDialog key={linkZiel.slug} provider={linkZiel} onClose={() => setLinkZiel(null)} />
       )}
+    </div>
+  )
+}
 
-      {/* Connected Mailboxes for AI */}
+export function LinkedAccountsTab() {
+  return (
+    <div className="space-y-6">
+      <OAuthLinksSection />
       <ConnectedMailboxesSection />
-
-      {/* Connected Calendars for AI */}
       <ConnectedCalendarsSection />
     </div>
   )

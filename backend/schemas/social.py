@@ -133,7 +133,7 @@ class UserInfoResponse(BaseModel):
 class UserInfoUpdateRequest(BaseModel):
     """Setzt oder loescht die Info. Leerer Text loescht sie."""
 
-    text: str = Field("", max_length=139)
+    text: str = Field("", max_length=500)
     visibility: str = Field("friends", pattern="^(friends|public|nobody)$")
     #: 0 heisst „fuer immer“; hoechstens ein Jahr.
     dauer_sekunden: int = Field(0, ge=0, le=365 * 24 * 3600)

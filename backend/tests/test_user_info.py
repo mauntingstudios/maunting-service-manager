@@ -104,8 +104,24 @@ def test_ungueltige_sichtbarkeit_und_dauer_werden_abgewiesen(db: Session, owner_
 
 
 def test_zu_langer_text_wird_gekuerzt(db: Session, owner_user: User):
-    gesetzt = _info(db, owner_user, text_wert="x" * 200)
-    assert len(gesetzt["text"]) == 139
+    gesetzt = _info(db, owner_user, text_wert="x" * 600)
+    assert len(gesetzt["text"]) == 500
+
+
+def test_mehrzeilige_profilbeschreibung_wird_gespeichert(db: Session, owner_user: User):
+    text_wert = "Zeile 1\nZeile 2\n" + ("a" * 300)
+    gesetzt = _info(db, owner_user, text_wert=text_wert)
+    assert gesetzt["text"] == text_wert
+
+
+def test_info_api_lehnt_ueberlange_beschreibung_ab(client, owner_cookies, csrf_token):
+    res = client.put(
+        "/api/social/info",
+        cookies=owner_cookies,
+        headers={"X-CSRF-Token": csrf_token},
+        json={"text": "a" * 501, "visibility": "public", "dauer_sekunden": 0},
+    )
+    assert res.status_code == 422
 
 
 def test_rohwert_ist_chiffrat(db: Session, owner_user: User):
@@ -220,7 +236,7 @@ def test_blockierte_bekommen_kein_info_ereignis(db: Session, owner_user: User):
 
 
 def test_emoji_am_limit_ueberlebt_speichern_und_lesen(db: Session, owner_user: User):
-    text_wert = "🌙" * 139
+    text_wert = "🌙" * 500
     gesetzt = _info(db, owner_user, text_wert=text_wert)
     assert gesetzt["text"] == text_wert
     assert SocialService.get_own_info(db, owner_user.id)["text"] == text_wert

@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import { CalendarDays } from 'lucide-react'
+import { CalendarDays, Camera, Loader2, Pencil } from 'lucide-react'
 
 import { Avatar } from '@/components/app/Avatar'
 import { useBildquelle } from '@/hooks/useBildquelle'
@@ -27,20 +27,31 @@ export interface ProfilKopfProps {
   titleTag?: 'h1' | 'h2'
   /** Kleinere Fassung für die Vorschau in der Info-Karte. */
   kompakt?: boolean
-  /** Optionales Profil-Banner (Vorbereitung für spätere Stufen). */
+  /** Optionales Profil-Banner. */
   bannerUrl?: string | null
-  /** Optionaler Avatar-Rahmen (Vorbereitung für spätere Stufen). */
+  /** Fallback-Bild fuer den Kopfbereich, wenn kein eigenes Banner gesetzt ist. */
+  backgroundFallbackUrl?: string | null
+  /** Optionaler Avatar-Rahmen. */
   frameUrl?: string | null
-  /** Optionale Konto-Stufe (Vorbereitung für spätere Stufen). */
+  /** Optionale Konto-Stufe. */
   accountLevel?: number | null
+  /** WYSIWYG-Modus: Klick auf Avatar oeffnet Foto-/Rahmen-Dialog. */
+  onEditAvatar?: () => void
+  uploadingAvatar?: boolean
+  /** WYSIWYG-Modus: Klick auf Banner oeffnet Banner-/Hintergrund-Dialog. */
+  onEditBanner?: () => void
+  /** Optionaler eigener Namens-Slot (z. B. BenutzernameInline im eigenen Profil). */
+  nameSlot?: ReactNode
+  /** Optionaler eigener Beschreibungs-Slot inkl. Bearbeiten-Stift im eigenen Profil. */
+  bioSlot?: ReactNode
 }
 
 /**
  * Der Kopf eines Profils: ruhiger Banner-Kopfbereich, überlappender Avatar,
- * Name, Info, Status, Mitgliedszeit und die Aktionen daneben.
+ * Name, Profilbeschreibung, Status, Mitgliedszeit und die Aktionen daneben.
  *
- * Dieselbe Darstellung steht auf der Profilseite (`Benutzerprofil`) und in der
- * Vorschau der Info-Karte.
+ * Dieselbe Darstellung steht auf der Profilseite (`Benutzerprofil`), im
+ * eigenen WYSIWYG-Profil (`ProfilTab`) und in der Vorschau der Info-Karte.
  */
 export function ProfilKopf({
   username,
@@ -58,36 +69,72 @@ export function ProfilKopf({
   titleTag: Titel = 'h1',
   kompakt = false,
   bannerUrl = null,
+  backgroundFallbackUrl = null,
   frameUrl = null,
   accountLevel = null,
+  onEditAvatar,
+  uploadingAvatar = false,
+  onEditBanner,
+  nameSlot,
+  bioSlot,
 }: ProfilKopfProps) {
   const { t } = useTranslation()
   const aktivitaet = presence ? aktivitaetText(presence.activity_key, t) : ''
-  const effektivesBanner = useReducedMotionUrl(bannerUrl)
+  const effektivesBanner = useReducedMotionUrl(bannerUrl || backgroundFallbackUrl || null)
   const {
     quelle: bannerQuelle,
     fehlgeschlagen: bannerFehlgeschlagen,
     bildFehler: bannerBildFehler,
   } = useBildquelle(effektivesBanner)
 
+  const avatarElement = (
+    <Avatar
+      src={avatarUrl}
+      frameSrc={frameUrl}
+      name={username}
+      size={kompakt ? 'lg' : '2xl'}
+    />
+  )
+
   return (
     <div>
       {/* Ruhiger Banner-Kopfbereich */}
       <div
-        className={`relative overflow-hidden border-b border-outline-variant/20 bg-gradient-to-br from-primary/15 via-surface-container-high/80 to-secondary/10 ${
-          kompakt ? 'h-14' : 'h-24 sm:h-32'
+        className={`group/banner relative overflow-hidden border-b border-outline-variant/20 bg-gradient-to-br from-primary/15 via-surface-container-high/80 to-secondary/10 ${
+          kompakt ? 'h-14' : 'h-28 sm:h-36'
         }`}
-        aria-hidden="true"
       >
         {bannerQuelle && !bannerFehlgeschlagen && (
           <img
             src={bannerQuelle}
             alt=""
+            aria-hidden="true"
             onError={bannerBildFehler}
             className="h-full w-full object-cover"
           />
         )}
-        <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-surface-container-low/75 via-transparent to-transparent" />
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 bg-gradient-to-t from-surface-container/85 via-transparent to-transparent"
+        />
+        {onEditBanner && (
+          <>
+            <button
+              type="button"
+              onClick={onEditBanner}
+              aria-label={t('profile.appearance.editBannerAria')}
+              className="absolute inset-0 z-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary"
+            />
+            <button
+              type="button"
+              onClick={onEditBanner}
+              className="absolute right-3 top-3 z-10 inline-flex min-h-8 items-center gap-1.5 rounded-full border border-outline-variant/40 bg-surface-container-high/85 px-3 py-1 text-xs font-medium text-on-surface shadow-sm backdrop-blur-md transition-colors hover:border-primary/50 hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+            >
+              <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{t('profile.appearance.editBannerButton')}</span>
+            </button>
+          </>
+        )}
       </div>
 
       {/* Inhalt strikt unter dem Banner — nur der Avatar ueberlappt den unteren Bannerrand */}
@@ -99,13 +146,36 @@ export function ProfilKopf({
                 kompakt ? '-mt-8' : '-mt-14 sm:-mt-16'
               }`}
             >
-              <Avatar
-                src={avatarUrl}
-                frameSrc={frameUrl}
-                name={username}
-                size={kompakt ? 'lg' : '2xl'}
-              />
-              {status && (
+              {onEditAvatar ? (
+                <button
+                  type="button"
+                  onClick={onEditAvatar}
+                  disabled={uploadingAvatar}
+                  aria-label={t('profile.appearance.editAvatarAria')}
+                  className="group/avatar relative block cursor-pointer rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container"
+                >
+                  {avatarElement}
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-0 flex items-center justify-center rounded-full bg-black/50 opacity-0 transition-opacity group-hover/avatar:opacity-100 group-focus-visible/avatar:opacity-100"
+                  >
+                    {uploadingAvatar ? (
+                      <Loader2 className="h-5 w-5 animate-spin text-white" />
+                    ) : (
+                      <Camera className="h-5 w-5 text-white" />
+                    )}
+                  </span>
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute -bottom-0.5 -right-0.5 flex h-6 w-6 items-center justify-center rounded-full border border-outline-variant/40 bg-surface-container-high text-on-surface shadow-sm transition-colors group-hover/avatar:text-primary"
+                  >
+                    <Pencil className="h-3 w-3" />
+                  </span>
+                </button>
+              ) : (
+                avatarElement
+              )}
+              {status && !onEditAvatar && (
                 <StatusDot
                   status={status}
                   size={kompakt ? 'md' : 'lg'}
@@ -116,12 +186,16 @@ export function ProfilKopf({
 
             <div className="min-w-0">
               <div className="flex min-w-0 flex-wrap items-center gap-2">
-                <Titel
-                  id={titleId}
-                  className={`min-w-0 truncate font-headline font-bold text-on-surface ${kompakt ? 'text-lg' : 'text-2xl'}`}
-                >
-                  {username}
-                </Titel>
+                {nameSlot ? (
+                  <div className="min-w-0">{nameSlot}</div>
+                ) : (
+                  <Titel
+                    id={titleId}
+                    className={`min-w-0 truncate font-headline font-bold text-on-surface ${kompakt ? 'text-lg' : 'text-2xl'}`}
+                  >
+                    {username}
+                  </Titel>
+                )}
                 {typeof accountLevel === 'number' && (
                   <span className="inline-flex shrink-0 items-center rounded-full border border-outline-variant/40 bg-surface-container-high/80 px-2 py-0.5 text-label-sm font-medium text-on-surface-variant">
                     {t('social.profile.levelBadge', { level: accountLevel })}
@@ -139,12 +213,14 @@ export function ProfilKopf({
           )}
         </div>
 
-        {(infoVerborgen || infoText || presence || memberSince || (istFreund && !selbst)) && (
+        {(bioSlot || infoVerborgen || infoText || presence || memberSince || (istFreund && !selbst)) && (
           <div className="mt-3 space-y-1.5">
-            {infoVerborgen ? (
+            {bioSlot ? (
+              bioSlot
+            ) : infoVerborgen ? (
               <p className="truncate text-sm italic text-on-surface-variant">{t('social.info.previewHidden')}</p>
             ) : infoText ? (
-              <p className="text-sm text-on-surface break-words">{infoText}</p>
+              <p className="whitespace-pre-line text-sm text-on-surface break-words">{infoText}</p>
             ) : null}
 
             {presence && (

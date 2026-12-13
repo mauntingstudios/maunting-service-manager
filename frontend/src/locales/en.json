@@ -5892,6 +5892,7 @@
       "audio": "Audio & video",
       "security": "Security",
       "devices": "Devices",
+      "privacy": "Privacy",
       "connections": "Connections",
       "ai": "AI",
       "danger": "Danger zone"
@@ -5905,8 +5906,37 @@
       "frame": "Avatar frame",
       "banner": "Profile banner",
       "background": "Page background",
+      "backgroundShort": "Background",
+      "avatarDialogTitle": "Profile picture & avatar frame",
+      "editAvatarAria": "Edit profile picture and frame",
+      "editBannerAria": "Customize banner and page background",
+      "editBannerButton": "Banner & background",
+      "bannerHint": "Appears at the top of your profile and to visitors.",
+      "backgroundHint": "Covers your account area as well as your public profile.",
+      "emptyFrames": "No avatar frames unlocked yet. Discover frames via",
+      "emptySlot": "No cosmetic items unlocked for this slot yet. Browse",
       "saved": "Appearance updated.",
       "saveFailed": "Could not update appearance."
+    },
+    "bio": {
+      "dialogTitle": "Edit profile bio",
+      "dialogHint": "Shown directly on your profile and as status bio for your contacts.",
+      "fieldLabel": "About me",
+      "placeholder": "Write a short bio or status …",
+      "emptyPlaceholder": "No profile bio added yet.",
+      "editButton": "Edit bio"
+    },
+    "showcase": {
+      "levelTitle": "Account level & achievements",
+      "openActivity": "All activity",
+      "openCollection": "Open collection"
+    },
+    "connections": {
+      "tabs": {
+        "oauth": "Login accounts",
+        "credentials": "Credentials",
+        "ai": "AI services"
+      }
     },
     "dataExport": {
       "title": "Export my data",
@@ -11329,6 +11359,8 @@
       "accept": "Accept",
       "decline": "Decline",
       "tabFriends": "Your friends ({{count}})",
+      "tabRequests": "Requests ({{count}})",
+      "noRequests": "No pending friend requests right now.",
       "tabBlocked": "Blocked ({{count}})",
       "tabMuted": "Muted ({{count}})",
       "myContacts": "My contacts ({{count}})",
@@ -13315,9 +13347,13 @@
         "dienste": "MSM services",
         "profil": "Profile",
         "konto": "Account",
-        "sicherheit": "Security",
-        "soziales": "Social",
         "aktivitaet": "Activity",
+        "sammlung": "Collection",
+        "sicherheit": "Security",
+        "geraete": "Devices",
+        "privatsphaere": "Privacy",
+        "soziales": "Social",
+        "verbindungen": "Connections",
         "ki": "AI",
         "ueber": "About",
         "leistung": "Performance",

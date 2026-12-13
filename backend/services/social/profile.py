@@ -21,8 +21,8 @@ from services.sync_event_service import SyncEventService
 logger = logging.getLogger(__name__)
 
 
-#: So lang darf eine Info sein (WhatsApp: 139 Zeichen).
-INFO_MAX_ZEICHEN = 139
+#: So lang darf eine Profilbeschreibung bzw. Info sein.
+INFO_MAX_ZEICHEN = 500
 #: Hoechste Frist: ein Jahr. 0 heisst „fuer immer“.
 INFO_DAUER_MAX_SEKUNDEN = 365 * 24 * 3600
 INFO_SICHTBARKEITEN = ("friends", "public", "nobody")

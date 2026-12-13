@@ -23,6 +23,14 @@ vi.mock('./DeviceAuthQrView', () => ({
   DeviceAuthQrView: () => <div data-testid="mock-device-auth-qr">QR Scanner View</div>,
 }))
 
+vi.mock('@/hooks/useBildquelle', () => ({
+  useBildquelle: (url?: string | null) => ({
+    quelle: url ?? null,
+    fehlgeschlagen: false,
+    bildFehler: vi.fn(),
+  }),
+}))
+
 describe('MauntingCard Component', () => {
   beforeEach(() => {
     vi.clearAllMocks()
@@ -198,5 +206,25 @@ describe('MauntingCard Component', () => {
     fireEvent.click(qrTabBtn)
 
     expect(screen.getByTestId('mock-device-auth-qr')).toBeInTheDocument()
+  })
+
+  it('rendert zwar den Avatar-Rahmen, aber kein Profilbanner auf der Maunting Card', () => {
+    vi.mocked(useAuthStore).mockReturnValue({
+      user: {
+        id: 1,
+        username: 'MaikAdmin',
+        avatar_url: '/test-avatar.png',
+        avatar_frame_url: '/cosmetics/frame-emerald.png',
+        profile_banner_url: '/cosmetics/banner-forbidden.png',
+        profile_background_url: '/cosmetics/bg-forbidden.png',
+        created_at: '2026-01-01T00:00:00Z',
+      },
+    } as any)
+
+    const { container } = render(<MauntingCard />)
+    const imgs = Array.from(container.querySelectorAll('img')).map((el) => el.getAttribute('src') ?? '')
+    expect(imgs).toContain('/cosmetics/frame-emerald.png')
+    expect(imgs).not.toContain('/cosmetics/banner-forbidden.png')
+    expect(imgs).not.toContain('/cosmetics/bg-forbidden.png')
   })
 })

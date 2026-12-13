@@ -13,8 +13,6 @@ import {
 } from 'lucide-react'
 
 import { Avatar } from '@/components/app/Avatar'
-import { useBildquelle } from '@/hooks/useBildquelle'
-import { useReducedMotionUrl } from '@/lib/useReducedMotionUrl'
 import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, PasswordInput } from '@maunting/ui'
 import { useAuthStore } from '@/stores/authStore'
 import { toast } from '@/stores/toastStore'
@@ -68,8 +66,6 @@ export function MauntingCard({
   const { t } = useTranslation()
   const { user: angemeldetesKonto } = useAuthStore()
   const user = userOverride ?? angemeldetesKonto
-  const kartenBannerUrl = useReducedMotionUrl(user?.profile_banner_url)
-  const { quelle: kartenBannerQuelle, fehlgeschlagen: kartenBannerFehlgeschlagen } = useBildquelle(kartenBannerUrl)
 
   const {
     isInitialized,
@@ -330,20 +326,6 @@ export function MauntingCard({
               className="w-full h-full object-cover pointer-events-none rounded-2xl"
               draggable={false}
             />
-
-            {kartenBannerQuelle && !kartenBannerFehlgeschlagen && (
-              <img
-                src={kartenBannerQuelle}
-                alt=""
-                aria-hidden="true"
-                draggable={false}
-                className="pointer-events-none absolute inset-x-0 top-0 h-[38%] w-full rounded-t-2xl object-cover opacity-35"
-                style={{
-                  maskImage: 'linear-gradient(to bottom, rgba(0,0,0,0.9), transparent)',
-                  WebkitMaskImage: 'linear-gradient(to bottom, rgba(0,0,0,0.9), transparent)',
-                }}
-              />
-            )}
 
             {/* Avatar in der Neon-Box — mathematisch zentriert */}
             <div

@@ -5,8 +5,20 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { SicherheitEinstellungen } from './SicherheitEinstellungen'
 import { usePublicSettingsStore } from '@/stores/publicSettingsStore'
 
+vi.mock('@/pages/profile/PasswordTab', () => ({
+  PasswordTab: () => <div data-testid="mock-password-tab">Passwort</div>,
+}))
+
+vi.mock('@/pages/profile/TwoFactorTab', () => ({
+  TwoFactorTab: () => <div data-testid="mock-2fa-tab">2FA</div>,
+}))
+
 vi.mock('@/pages/profile/MessengerSicherheitTab', () => ({
   MessengerSicherheitTab: () => <div data-testid="mock-messenger-tab">Messenger-Karten</div>,
+}))
+
+vi.mock('../vault/MauntingCardView', () => ({
+  MauntingCard: () => <div data-testid="mock-maunting-card">Maunting Card</div>,
 }))
 
 vi.mock('../vault/TresorSicherheitTab', () => ({
@@ -17,43 +29,35 @@ vi.mock('../vault/TresorSicherheitTab', () => ({
   ),
 }))
 
-vi.mock('@/pages/profile/DevicesTab', () => ({
-  DevicesTab: () => <div data-testid="mock-devices-tab">Geräte</div>,
-}))
-
 describe('SicherheitEinstellungen', () => {
   beforeEach(() => {
     vi.restoreAllMocks()
     usePublicSettingsStore.setState({ social_enabled: true, vault_enabled: true })
   })
 
-  it('rendert alle Bereiche bei aktiven Modulen', () => {
+  it('rendert Passwort, 2FA, Messenger und Tresor bei aktiven Modulen ohne doppelte Geräteliste', async () => {
     render(
       <MemoryRouter>
         <SicherheitEinstellungen />
       </MemoryRouter>,
     )
+    expect(screen.getByTestId('mock-password-tab')).toBeInTheDocument()
+    expect(screen.getByTestId('mock-2fa-tab')).toBeInTheDocument()
     expect(screen.getByTestId('mock-messenger-tab')).toBeInTheDocument()
-    expect(screen.getByTestId('mock-tresor-tab')).toBeInTheDocument()
-    expect(screen.getByTestId('mock-devices-tab')).toBeInTheDocument()
-    expect(screen.getByText('Messenger')).toBeInTheDocument()
-    expect(screen.getByText('Tresor')).toBeInTheDocument()
-    // Geräte gehören hierher und nicht nur ins Profil: in der App und im
-    // Pondys Browser sucht man sie unter Sicherheit.
-    expect(screen.getByRole('heading', { name: 'Geräte' })).toBeInTheDocument()
+    expect(await screen.findByTestId('mock-maunting-card')).toBeInTheDocument()
+    expect(await screen.findByTestId('mock-tresor-tab')).toBeInTheDocument()
   })
 
-  it('blendet Messenger aus, wenn social inaktiv ist', () => {
+  it('blendet Messenger aus, wenn social inaktiv ist', async () => {
     render(
       <MemoryRouter>
         <SicherheitEinstellungen social={false} />
       </MemoryRouter>,
     )
+    expect(screen.getByTestId('mock-password-tab')).toBeInTheDocument()
+    expect(screen.getByTestId('mock-2fa-tab')).toBeInTheDocument()
     expect(screen.queryByTestId('mock-messenger-tab')).not.toBeInTheDocument()
-    expect(screen.getByTestId('mock-tresor-tab')).toBeInTheDocument()
-    // Kopplung ist eine Kontofunktion und bleibt sichtbar; die
-    // Messenger-Geräteliste entscheidet die Karte selbst.
-    expect(screen.getByTestId('mock-devices-tab')).toBeInTheDocument()
+    expect(await screen.findByTestId('mock-tresor-tab')).toBeInTheDocument()
   })
 
   it('blendet Tresor aus, wenn vault_enabled inaktiv ist', () => {
@@ -63,27 +67,19 @@ describe('SicherheitEinstellungen', () => {
       </MemoryRouter>,
     )
     expect(screen.getByTestId('mock-messenger-tab')).toBeInTheDocument()
+    expect(screen.queryByTestId('mock-maunting-card')).not.toBeInTheDocument()
     expect(screen.queryByTestId('mock-tresor-tab')).not.toBeInTheDocument()
   })
 
-  it('zeigt beide Tresore in einer Tresor-Sektion statt in zwei getrennten', () => {
-    render(
-      <MemoryRouter>
-        <SicherheitEinstellungen />
-      </MemoryRouter>,
-    )
-    // Eine Überschrift für beide Tresore; die Team-Karte hängt darunter.
-    expect(screen.getByRole('heading', { name: 'Tresor' })).toBeInTheDocument()
-    expect(screen.queryByRole('heading', { name: 'Team-Tresor' })).not.toBeInTheDocument()
-  })
-
-  it('reicht offline an TresorSicherheitTab weiter und blendet Geraete aus', () => {
+  it('reicht offline an TresorSicherheitTab weiter und blendet Passwort/2FA offline aus', async () => {
     render(
       <MemoryRouter>
         <SicherheitEinstellungen offline={true} />
       </MemoryRouter>,
     )
+    expect(await screen.findByTestId('mock-maunting-card')).toBeInTheDocument()
     expect(screen.getByTestId('mock-tresor-tab')).toHaveAttribute('data-offline', 'true')
-    expect(screen.queryByTestId('mock-devices-tab')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('mock-password-tab')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('mock-2fa-tab')).not.toBeInTheDocument()
   })
 })

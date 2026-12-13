@@ -1,35 +1,49 @@
-import { lazy, Suspense } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useSearchParams } from 'react-router-dom'
-import { User, Users, Shield, Link2, AlertTriangle, Bot, Mail, Volume2, Clock, Smartphone, Layers } from 'lucide-react'
+import {
+  AlertTriangle,
+  Bot,
+  Clock,
+  EyeOff,
+  Layers,
+  Link2,
+  Mail,
+  Shield,
+  Smartphone,
+  User,
+  Users,
+  Volume2,
+} from 'lucide-react'
 import { SettingsLayout, type SettingsSectionEintrag } from '@maunting/ui'
-import { ProfilTab } from './profile/ProfilTab'
+
+import { ProfilTab, type ProfilZielTab } from './profile/ProfilTab'
 import { KontoTab } from './profile/KontoTab'
 import { AktivitaetTab } from './profile/AktivitaetTab'
 import { SammlungTab } from './profile/SammlungTab'
-import { SocialTab } from './profile/SocialTab'
-import { AudioTab } from './profile/AudioTab'
-import { PasswordTab } from './profile/PasswordTab'
-import { TwoFactorTab } from './profile/TwoFactorTab'
-import { LinkedAccountsTab } from './profile/LinkedAccountsTab'
-import { DangerZoneTab } from './profile/DangerZoneTab'
-import { AiTab } from './profile/AiTab'
+import { SicherheitTab } from './profile/SicherheitTab'
 import { DevicesTab } from './profile/DevicesTab'
-import { CredentialsTab } from './profile/CredentialsTab'
-import { MessengerSicherheitTab } from './profile/MessengerSicherheitTab'
+import { PrivatsphaereTab } from './profile/PrivatsphaereTab'
+import { SocialTab } from './profile/SocialTab'
+import { VerbindungenTab } from './profile/VerbindungenTab'
+import { AudioTab } from './profile/AudioTab'
+import { AiTab } from './profile/AiTab'
+import { DangerZoneTab } from './profile/DangerZoneTab'
 import { useHasPermission } from '@/hooks/useHasPermission'
-
-const TresorSicherheitTab =
-  import.meta.env.MODE !== 'test' && typeof __MSM_APP__ === 'string' && __MSM_APP__ === 'web'
-    ? null
-    : lazy(() =>
-        import('@/desktop/vault/TresorSicherheitTab').then((m) => ({
-          default: m.TresorSicherheitTab,
-        })),
-      )
 import { usePublicSettingsStore } from '@/stores/publicSettingsStore'
 
-type TabId = 'profile' | 'account' | 'activity' | 'collection' | 'security' | 'devices' | 'social' | 'connections' | 'audio' | 'ai' | 'danger'
+type TabId =
+  | 'profile'
+  | 'account'
+  | 'activity'
+  | 'collection'
+  | 'security'
+  | 'devices'
+  | 'privacy'
+  | 'social'
+  | 'connections'
+  | 'audio'
+  | 'ai'
+  | 'danger'
 
 const FRUEHERE_REITER: Record<string, TabId> = {
   password: 'security',
@@ -41,10 +55,12 @@ const FRUEHERE_REITER: Record<string, TabId> = {
   achievements: 'activity',
   stats: 'activity',
   sammlung: 'collection',
+  privatsphaere: 'privacy',
+  geraete: 'devices',
 }
 
 export interface ProfileProps {
-  /** Wenn innerhalb von `KontoRahmen` eingebettet, wird keine zweite Seitenhülle oder H1 gerendert. */
+  /** Wenn innerhalb von `KontoRahmen` eingebettet, wird keine zweite Seitenhülle oder H1 gerert. */
   eingebettet?: boolean
 }
 
@@ -65,22 +81,43 @@ export function Profile({ eingebettet = false }: ProfileProps = {}) {
   const sections: SettingsSectionEintrag<TabId>[] = [
     { id: 'profile', label: t('profile.tabs.profile'), icon: User, group: t('profile.groups.identitaet') },
     { id: 'account', label: t('profile.tabs.account'), icon: Mail, group: t('profile.groups.identitaet') },
-    ...(social ? [{ id: 'activity' as const, label: t('profile.tabs.activity'), icon: Clock, group: t('profile.groups.identitaet') }] : []),
-    ...(showCollection ? [{ id: 'collection' as const, label: t('profile.tabs.collection'), icon: Layers, group: t('profile.groups.identitaet') }] : []),
+    ...(social
+      ? [{ id: 'activity' as const, label: t('profile.tabs.activity'), icon: Clock, group: t('profile.groups.identitaet') }]
+      : []),
+    ...(showCollection
+      ? [{ id: 'collection' as const, label: t('profile.tabs.collection'), icon: Layers, group: t('profile.groups.identitaet') }]
+      : []),
     { id: 'security', label: t('profile.tabs.security'), icon: Shield, group: t('profile.groups.schutz') },
     { id: 'devices', label: t('profile.tabs.devices'), icon: Smartphone, group: t('profile.groups.schutz') },
-    ...(social ? [{ id: 'social' as const, label: t('profile.tabs.social'), icon: Users, group: t('profile.groups.schutz') }] : []),
+    ...(social
+      ? [{ id: 'privacy' as const, label: t('profile.tabs.privacy'), icon: EyeOff, group: t('profile.groups.schutz') }]
+      : []),
+    ...(social
+      ? [{ id: 'social' as const, label: t('profile.tabs.social'), icon: Users, group: t('profile.groups.schutz') }]
+      : []),
     { id: 'connections', label: t('profile.tabs.connections'), icon: Link2, group: t('profile.groups.schutz') },
-    ...(canAccessAudio ? [{ id: 'audio' as const, label: t('profile.tabs.audio'), icon: Volume2, group: t('profile.groups.arbeit') }] : []),
-    ...(canUseAi ? [{ id: 'ai' as const, label: t('profile.tabs.ai'), icon: Bot, group: t('profile.groups.arbeit') }] : []),
+    ...(canAccessAudio
+      ? [{ id: 'audio' as const, label: t('profile.tabs.audio'), icon: Volume2, group: t('profile.groups.arbeit') }]
+      : []),
+    ...(canUseAi
+      ? [{ id: 'ai' as const, label: t('profile.tabs.ai'), icon: Bot, group: t('profile.groups.arbeit') }]
+      : []),
     { id: 'danger', label: t('profile.tabs.danger'), icon: AlertTriangle, tone: 'danger', group: t('profile.groups.gefahr') },
   ]
 
   const wunsch = searchParams.get('tab') ?? ''
   const aufgeloest = FRUEHERE_REITER[wunsch] ?? wunsch
-  const activeTab: TabId = sections.some((section) => section.id === aufgeloest) ? (aufgeloest as TabId) : 'profile'
+  const activeTab: TabId = sections.some((section) => section.id === aufgeloest)
+    ? (aufgeloest as TabId)
+    : 'profile'
 
   const waehle = (tab: TabId) => setSearchParams({ tab }, { replace: true })
+
+  const handleOpenProfileTab = (target: ProfilZielTab) => {
+    if (sections.some((section) => section.id === target)) {
+      waehle(target)
+    }
+  }
 
   const inhalt = (
     <SettingsLayout
@@ -91,33 +128,15 @@ export function Profile({ eingebettet = false }: ProfileProps = {}) {
       description={t('profile.subtitle')}
       hideHeader={eingebettet}
     >
-      {activeTab === 'profile' && <ProfilTab social={social} />}
+      {activeTab === 'profile' && <ProfilTab social={social} onOpenTab={handleOpenProfileTab} />}
       {activeTab === 'account' && <KontoTab />}
       {activeTab === 'activity' && <AktivitaetTab />}
       {activeTab === 'collection' && showCollection && <SammlungTab />}
-      {activeTab === 'security' && (
-        <div className="space-y-6">
-          <PasswordTab />
-          <TwoFactorTab />
-          {social && <MessengerSicherheitTab />}
-          {TresorSicherheitTab &&
-            typeof window !== 'undefined' &&
-            ('__TAURI_INTERNALS__' in window || '__TAURI__' in window) &&
-            publicSettings.vault_enabled && (
-              <Suspense fallback={null}>
-                <TresorSicherheitTab />
-              </Suspense>
-            )}
-        </div>
-      )}
+      {activeTab === 'security' && <SicherheitTab social={social} showVault={false} />}
       {activeTab === 'devices' && <DevicesTab social={showDeviceE2ee} />}
-      {activeTab === 'social' && <SocialTab />}
-      {activeTab === 'connections' && (
-        <div className="space-y-6">
-          <LinkedAccountsTab />
-          <CredentialsTab />
-        </div>
-      )}
+      {activeTab === 'privacy' && social && <PrivatsphaereTab />}
+      {activeTab === 'social' && social && <SocialTab />}
+      {activeTab === 'connections' && <VerbindungenTab />}
       {activeTab === 'audio' && <AudioTab />}
       {activeTab === 'ai' && <AiTab />}
       {activeTab === 'danger' && <DangerZoneTab />}

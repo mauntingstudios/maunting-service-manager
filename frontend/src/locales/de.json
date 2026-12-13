@@ -5892,6 +5892,7 @@
       "audio": "Audio & Video",
       "security": "Sicherheit",
       "devices": "Geräte",
+      "privacy": "Privatsphäre",
       "connections": "Verbindungen",
       "ai": "KI",
       "danger": "Gefahrenzone"
@@ -5905,8 +5906,37 @@
       "frame": "Avatar-Rahmen",
       "banner": "Profil-Banner",
       "background": "Seitenhintergrund",
+      "backgroundShort": "Hintergrund",
+      "avatarDialogTitle": "Profilbild & Avatar-Rahmen",
+      "editAvatarAria": "Profilbild und Rahmen bearbeiten",
+      "editBannerAria": "Banner und Seitenhintergrund anpassen",
+      "editBannerButton": "Banner & Hintergrund",
+      "bannerHint": "Zeigt sich oben auf deinem Profil und für andere Besucher.",
+      "backgroundHint": "Färbt deine gesamte Kontoseite sowie dein öffentliches Profil.",
+      "emptyFrames": "Noch keine Avatar-Rahmen freigeschaltet. Neue Rahmen findest du über",
+      "emptySlot": "Für diesen Bereich ist noch keine Kosmetik freigeschaltet. Schau vorbei in",
       "saved": "Aussehen aktualisiert.",
       "saveFailed": "Aussehen konnte nicht gespeichert werden."
+    },
+    "bio": {
+      "dialogTitle": "Profilbeschreibung bearbeiten",
+      "dialogHint": "Steht direkt auf deinem Profil und als Kurzinfo für deine Kontakte.",
+      "fieldLabel": "Über mich",
+      "placeholder": "Erzähl kurz etwas über dich oder setze einen Status …",
+      "emptyPlaceholder": "Noch keine Profilbeschreibung hinterlegt.",
+      "editButton": "Beschreibung"
+    },
+    "showcase": {
+      "levelTitle": "Konto-Level & Erfolge",
+      "openActivity": "Alle Aktivitäten",
+      "openCollection": "Zur Sammlung"
+    },
+    "connections": {
+      "tabs": {
+        "oauth": "Login-Konten",
+        "credentials": "Zugangsdaten",
+        "ai": "KI-Dienste"
+      }
     },
     "dataExport": {
       "title": "Meine Daten exportieren",
@@ -11329,6 +11359,8 @@
       "accept": "Annehmen",
       "decline": "Ablehnen",
       "tabFriends": "Deine Freunde ({{count}})",
+      "tabRequests": "Anfragen ({{count}})",
+      "noRequests": "Aktuell liegen keine offenen Freundschaftsanfragen vor.",
       "tabBlocked": "Blockiert ({{count}})",
       "tabMuted": "Stummgeschaltet ({{count}})",
       "myContacts": "Meine Kontakte ({{count}})",
@@ -13315,9 +13347,13 @@
         "dienste": "MSM-Dienste",
         "profil": "Profil",
         "konto": "Konto",
-        "sicherheit": "Sicherheit",
-        "soziales": "Soziales",
         "aktivitaet": "Aktivität",
+        "sammlung": "Sammlung",
+        "sicherheit": "Sicherheit",
+        "geraete": "Geräte",
+        "privatsphaere": "Privatsphäre",
+        "soziales": "Soziales",
+        "verbindungen": "Verbindungen",
         "ki": "KI",
         "ueber": "Über",
         "leistung": "Leistung",

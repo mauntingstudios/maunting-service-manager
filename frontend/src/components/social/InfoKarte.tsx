@@ -43,7 +43,8 @@ const VORSCHLAEGE = [
   { key: 'sport', emoji: '🏋️' },
 ] as const
 
-export const INFO_MAX_ZEICHEN = 139
+export const INFO_VORSCHLAEGE = VORSCHLAEGE
+export const INFO_MAX_ZEICHEN = 500
 
 export function InfoKarte({ className = '' }: { className?: string }) {
   const { t, i18n } = useTranslation()
@@ -313,6 +314,9 @@ export function InfoKarte({ className = '' }: { className?: string }) {
                 <ProfilKopf
                   username={ich?.username ?? ''}
                   avatarUrl={ich?.avatar_url}
+                  frameUrl={ich?.avatar_frame_url}
+                  bannerUrl={ich?.profile_banner_url}
+                  backgroundFallbackUrl={ich?.profile_background_url}
                   status="online"
                   presence={{ client: 'web', device_type: 'web', activity_key: null }}
                   infoText={text.trim() || t('social.info.previewEmpty')}
@@ -336,7 +340,7 @@ export function InfoKarte({ className = '' }: { className?: string }) {
 }
 
 /** „Läuft ab in 3 Stunden“ / „Gilt für immer“ — grob, aber verständlich. */
-function ablaufText(ablauf: string, t: (schluessel: string, werte?: Record<string, unknown>) => string): string {
+export function ablaufText(ablauf: string, t: (schluessel: string, werte?: Record<string, unknown>) => string): string {
   const rest = Date.parse(ablauf) - Date.now()
   if (!Number.isFinite(rest) || rest <= 0) return t('social.info.forever')
   const minuten = Math.max(1, Math.round(rest / 60_000))

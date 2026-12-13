@@ -7,7 +7,7 @@ import * as socialApi from '@/api/social'
 import i18n from '@/i18n'
 import { useAuthStore } from '@/stores/authStore'
 import { DEFAULT_PUBLIC_SETTINGS, usePublicSettingsStore } from '@/stores/publicSettingsStore'
-import { ProfilTab } from './ProfilTab'
+import { ProfilTab, type ProfilZielTab } from './ProfilTab'
 
 vi.mock('@/api/client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/api/client')>()
@@ -21,14 +21,22 @@ vi.mock('@/api/cosmetics', async (importOriginal) => {
     equipMyCosmetics: vi.fn(),
   }
 })
-vi.mock('@/components/social/InfoKarte', () => ({ InfoKarte: () => <div>inhalt:info</div> }))
 vi.mock('@/api/social', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/api/social')>()
   return {
     ...actual,
-    updatePrivacy: vi.fn(),
+    getOwnInfo: vi.fn(),
+    setOwnInfo: vi.fn(),
+    getProfile: vi.fn(),
   }
 })
+vi.mock('@/hooks/useBildquelle', () => ({
+  useBildquelle: (url?: string | null) => ({
+    quelle: url ?? null,
+    fehlgeschlagen: false,
+    bildFehler: vi.fn(),
+  }),
+}))
 
 const t = (key: string) => i18n.t(key)
 
@@ -56,109 +64,24 @@ function setUser(overrides: Partial<ReturnType<typeof useAuthStore.getState>['us
   })
 }
 
-function renderProfilTab(social = true) {
+function renderProfilTab(social = true, onOpenTab?: (tab: ProfilZielTab) => void) {
   return render(
     <MemoryRouter initialEntries={['/profile']}>
       <Routes>
-        <Route path="/profile" element={<ProfilTab social={social} />} />
+        <Route path="/profile" element={<ProfilTab social={social} onOpenTab={onOpenTab} />} />
         <Route path="/user/:userId" element={<div>ziel:public-profile</div>} />
       </Routes>
     </MemoryRouter>,
   )
 }
 
-describe('Profil-Reiter', () => {
-  beforeEach(() => {
+describe('ProfilTab (WYSIWYG-Profil)', () => {
+  beforeEach(async () => {
     vi.clearAllMocks()
+    await i18n.changeLanguage('de')
     usePublicSettingsStore.setState({ ...DEFAULT_PUBLIC_SETTINGS, passes_enabled: true })
     setUser()
-  })
 
-  it('sagt neben der Profil-Sichtbarkeit, dass Anrufe Freunden vorbehalten bleiben', () => {
-    // Der Irrtum entsteht genau hier: „Öffentlich" klingt danach, als dürfte
-    // dann jeder anrufen. Das Backend weist solche Anrufe ab — die Oberfläche
-    // muss es sagen, sonst erfährt man es nie.
-    renderProfilTab()
-
-    expect(screen.getByText(t('profile.privacyCallsFriendsOnly'))).toBeInTheDocument()
-    expect(screen.getByText('inhalt:info')).toBeInTheDocument()
-  })
-
-  it('ohne Social gibt es weder Info, Sichtbarkeit noch öffentlichen Profil-Link', () => {
-    renderProfilTab(false)
-
-    expect(screen.queryByText('inhalt:info')).toBeNull()
-    expect(screen.queryByText(t('profile.privacyCallsFriendsOnly'))).toBeNull()
-    expect(screen.queryByRole('button', { name: t('profile.viewPublicProfile') })).toBeNull()
-    expect(screen.getByRole('heading', { name: t('profile.tabs.profile') })).toBeInTheDocument()
-  })
-
-  it('öffnet über „Mein öffentliches Profil“ die eigene Profilseite', () => {
-    renderProfilTab()
-
-    const btn = screen.getByRole('button', { name: t('profile.viewPublicProfile') })
-    fireEvent.click(btn)
-
-    expect(screen.getByText('ziel:public-profile')).toBeInTheDocument()
-  })
-
-  it('schaltet einzelne Profilbereiche über Switch-Schalter um', async () => {
-    vi.mocked(socialApi.updatePrivacy).mockResolvedValue({
-      ok: true,
-      social_privacy: 'friends',
-      social_show_info: true,
-      social_show_activity: false,
-      social_show_achievements: true,
-    })
-
-    renderProfilTab()
-
-    const activitySwitch = screen.getByRole('switch', { name: t('profile.privacySections.activityLabel') })
-    expect(activitySwitch).toHaveAttribute('aria-checked', 'true')
-
-    fireEvent.click(activitySwitch)
-
-    await waitFor(() => {
-      expect(socialApi.updatePrivacy).toHaveBeenCalledWith({ social_show_activity: false })
-    })
-    expect(useAuthStore.getState().user?.social_show_activity).toBe(false)
-  })
-
-  it('deaktiviert Bereichs-Schalter, wenn das Profil auf Privat steht', () => {
-    setUser({ social_privacy: 'private' })
-    renderProfilTab()
-
-    expect(screen.getByText(t('profile.privacySections.privateHint'))).toBeInTheDocument()
-    expect(screen.getByRole('switch', { name: t('profile.privacySections.infoLabel') })).toBeDisabled()
-    expect(screen.getByRole('switch', { name: t('profile.privacySections.activityLabel') })).toBeDisabled()
-    expect(screen.getByRole('switch', { name: t('profile.privacySections.achievementsLabel') })).toBeDisabled()
-    expect(screen.getByRole('switch', { name: t('profile.privacySections.passesLabel') })).toBeDisabled()
-  })
-
-  it('schaltet social_show_passes um und blendet es bei deaktiviertem Pass-Modul aus', async () => {
-    vi.mocked(socialApi.updatePrivacy).mockResolvedValue({
-      ok: true,
-      social_privacy: 'friends',
-      social_show_passes: false,
-    })
-
-    const { unmount } = renderProfilTab()
-    const passesSwitch = screen.getByRole('switch', { name: t('profile.privacySections.passesLabel') })
-    expect(passesSwitch).toHaveAttribute('aria-checked', 'true')
-
-    fireEvent.click(passesSwitch)
-    await waitFor(() => {
-      expect(socialApi.updatePrivacy).toHaveBeenCalledWith({ social_show_passes: false })
-    })
-    expect(useAuthStore.getState().user?.social_show_passes).toBe(false)
-    unmount()
-
-    usePublicSettingsStore.setState({ ...DEFAULT_PUBLIC_SETTINGS, passes_enabled: false })
-    renderProfilTab()
-    expect(screen.queryByRole('switch', { name: t('profile.privacySections.passesLabel') })).toBeNull()
-  })
-
-  it('lädt eigene Kosmetik und aktualisiert AuthStore sofort nach Auswahl', async () => {
     vi.mocked(cosmeticsApi.getMyCosmetics).mockResolvedValue({
       items: [
         {
@@ -179,6 +102,24 @@ describe('Profil-Reiter', () => {
           granted_at: '2026-12-12T00:00:00Z',
           equipped: false,
         },
+        {
+          id: 2,
+          cosmetic_id: 31,
+          slug: 'aurora-banner',
+          title: 'Nordlicht Banner',
+          description: null,
+          kind: 'profile_banner',
+          is_animated: false,
+          width: 1200,
+          height: 320,
+          asset_url: '/api/cosmetics/31/asset',
+          static_asset_url: '/api/cosmetics/31/asset?static=1',
+          active: true,
+          source: 'shop',
+          source_ref_id: 2,
+          granted_at: '2026-12-12T00:00:00Z',
+          equipped: false,
+        },
       ],
       equipped: {
         frame_id: null,
@@ -189,6 +130,104 @@ describe('Profil-Reiter', () => {
         profile_background_url: null,
       },
     })
+    vi.mocked(socialApi.getOwnInfo).mockResolvedValue({
+      text: 'Zocke am liebsten Survival-Server.',
+      visibility: 'public',
+      expires_at: null,
+    })
+    vi.mocked(socialApi.getProfile).mockResolvedValue({
+      user_id: 1,
+      username: 'test-user',
+      member_since: '2026-08-28',
+      stats: {
+        total_achievements: 1,
+        unlocked_achievements: 1,
+        total_points: 50,
+        earned_points: 50,
+        active_time_seconds: 3600,
+        active_time_by_category: { ai_chat: 3600 },
+        achievements_unlocked: 1,
+        total_activity_seconds: 3600,
+        categories: { ai_chat: 3600 },
+      },
+      achievements: [
+        {
+          id: 'ach-1',
+          title: 'Erster Server',
+          description: 'Server erstellt',
+          category: 'server',
+          points: 50,
+          icon: 'server',
+          unlocked: true,
+        },
+      ],
+      account_level: {
+        account_level: 7,
+        earned_points: 1200,
+        current_level_points: 120,
+        next_level_points: 260,
+      },
+      pass_summary: {
+        member_since_season: 'Season 1',
+        completed_passes_count: 1,
+        active_passes_count: 1,
+        earned_rewards_count: 5,
+        badges: [
+          {
+            reward_id: 10,
+            reward_label: 'Saison-Sieger',
+            pass_title: 'Maunting Pass',
+            season_name: 'Season 1',
+            granted_at: '2026-12-12T00:00:00Z',
+          },
+        ],
+      },
+    })
+  })
+
+  it('zeigt Banner, Profilbeschreibung und alle öffentlichen Sektionen im msm-panel ohne doppelten Hintergrund-Button', async () => {
+    const { container } = renderProfilTab()
+
+    expect(await screen.findByText('Zocke am liebsten Survival-Server.')).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: t('social.profile.activityTitle') })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: t('social.profile.achievementsTitle') })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: t('social.profile.passesTitle') })).toBeInTheDocument()
+    expect(screen.getByText('Erster Server')).toBeInTheDocument()
+    expect(screen.getByText('Saison-Sieger')).toBeInTheDocument()
+
+    // msm-panel statt msm-card, damit .mui-settings die abgerundete Banner-Karte nicht plattdrückt
+    expect(container.querySelector('section.msm-panel')).not.toBeNull()
+    expect(container.querySelector('section.msm-card')).toBeNull()
+
+    // Nur der eine „Banner & Hintergrund“-Button im Banner, kein doppelter „Hintergrund“-Button
+    expect(screen.getByRole('button', { name: t('profile.appearance.editBannerButton') })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: t('profile.appearance.backgroundShort') })).toBeNull()
+
+    // Keine Kosmetik-Text-Dropdowns mehr in der Profilansicht, und Maunting Card gehört in Sicherheit
+    expect(screen.queryByRole('heading', { name: t('mss.card.sectionTitle') })).toBeNull()
+    expect(screen.queryByRole('button', { name: t('profile.appearance.frame') })).toBeNull()
+    expect(screen.queryByRole('button', { name: t('profile.appearance.banner') })).toBeNull()
+    expect(screen.queryByRole('button', { name: t('profile.appearance.background') })).toBeNull()
+  })
+
+  it('ohne Social gibt es weder Bio noch öffentlichen Profil-Link und keinen doppelten Hintergrund-Button', () => {
+    renderProfilTab(false)
+
+    expect(screen.queryByRole('button', { name: t('profile.viewPublicProfile') })).toBeNull()
+    expect(screen.queryByRole('button', { name: t('profile.bio.editButton') })).toBeNull()
+    expect(screen.queryByRole('button', { name: t('profile.appearance.backgroundShort') })).toBeNull()
+    expect(screen.getByRole('button', { name: t('profile.appearance.editBannerButton') })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: t('profile.appearance.editAvatarAria') })).toBeInTheDocument()
+  })
+
+  it('öffnet über „Mein öffentliches Profil“ die eigene Profilseite', () => {
+    renderProfilTab()
+
+    fireEvent.click(screen.getByRole('button', { name: t('profile.viewPublicProfile') }))
+    expect(screen.getByText('ziel:public-profile')).toBeInTheDocument()
+  })
+
+  it('öffnet Avatar- & Rahmen-Dialog per Klick auf das Profilbild und rüstet einen Rahmen visuell aus', async () => {
     vi.mocked(cosmeticsApi.equipMyCosmetics).mockResolvedValue({
       items: [],
       equipped: {
@@ -203,15 +242,84 @@ describe('Profil-Reiter', () => {
 
     renderProfilTab()
 
-    const frameDropdown = await screen.findByRole('button', {
-      name: t('profile.appearance.frame'),
-    })
-    fireEvent.click(frameDropdown)
-    fireEvent.click(await screen.findByRole('option', { name: 'Goldener Ring' }))
+    fireEvent.click(screen.getByRole('button', { name: t('profile.appearance.editAvatarAria') }))
+    expect(
+      await screen.findByRole('heading', { name: t('profile.appearance.avatarDialogTitle') }),
+    ).toBeInTheDocument()
 
-    await waitFor(() =>
-      expect(cosmeticsApi.equipMyCosmetics).toHaveBeenCalledWith({ frame_id: 21 }),
-    )
+    fireEvent.click(await screen.findByRole('button', { name: /Goldener Ring/i }))
+    await waitFor(() => {
+      expect(cosmeticsApi.equipMyCosmetics).toHaveBeenCalledWith({ frame_id: 21 })
+    })
     expect(useAuthStore.getState().user?.avatar_frame_url).toBe('/api/cosmetics/21/asset')
+  })
+
+  it('öffnet Banner- & Hintergrund-Galerie per Klick auf das Banner und speichert Banner', async () => {
+    vi.mocked(cosmeticsApi.equipMyCosmetics).mockResolvedValue({
+      items: [],
+      equipped: {
+        frame_id: null,
+        banner_id: 31,
+        background_id: null,
+        avatar_frame_url: null,
+        profile_banner_url: '/api/cosmetics/31/asset',
+        profile_background_url: null,
+      },
+    })
+
+    renderProfilTab()
+
+    fireEvent.click(screen.getByRole('button', { name: t('profile.appearance.editBannerAria') }))
+    expect(
+      await screen.findByRole('heading', { name: t('profile.appearance.title') }),
+    ).toBeInTheDocument()
+
+    fireEvent.click(await screen.findByRole('button', { name: /Nordlicht Banner/i }))
+    await waitFor(() => {
+      expect(cosmeticsApi.equipMyCosmetics).toHaveBeenCalledWith({ banner_id: 31 })
+    })
+    expect(useAuthStore.getState().user?.profile_banner_url).toBe('/api/cosmetics/31/asset')
+  })
+
+  it('bearbeitet die Profilbeschreibung über den Bio-Dialog mit 500 Zeichen Limit', async () => {
+    vi.mocked(socialApi.setOwnInfo).mockResolvedValue({
+      text: 'Neuer Über-mich-Text',
+      visibility: 'public',
+      expires_at: null,
+    })
+
+    renderProfilTab()
+    await screen.findByText('Zocke am liebsten Survival-Server.')
+
+    fireEvent.click(screen.getByRole('button', { name: t('profile.bio.editButton') }))
+    const textarea = await screen.findByLabelText(t('profile.bio.fieldLabel'))
+    expect(textarea).toHaveAttribute('maxLength', '500')
+
+    fireEvent.change(textarea, { target: { value: 'Neuer Über-mich-Text' } })
+    fireEvent.click(screen.getByRole('button', { name: t('social.info.save') }))
+
+    await waitFor(() => {
+      expect(socialApi.setOwnInfo).toHaveBeenCalledWith({
+        text: 'Neuer Über-mich-Text',
+        visibility: 'public',
+        dauer_sekunden: 0,
+      })
+    })
+    expect(await screen.findByText('Neuer Über-mich-Text')).toBeInTheDocument()
+  })
+
+  it('springt vom Schaufenster über onOpenTab in Aktivität, Sammlung und Privatsphäre', async () => {
+    const onOpenTab = vi.fn()
+    renderProfilTab(true, onOpenTab)
+
+    await screen.findByText('Erster Server')
+
+    fireEvent.click(screen.getByRole('button', { name: t('profile.tabs.privacy') }))
+    fireEvent.click(screen.getByRole('button', { name: t('profile.showcase.openActivity') }))
+    fireEvent.click(screen.getByRole('button', { name: t('profile.showcase.openCollection') }))
+
+    expect(onOpenTab).toHaveBeenCalledWith('privacy')
+    expect(onOpenTab).toHaveBeenCalledWith('activity')
+    expect(onOpenTab).toHaveBeenCalledWith('collection')
   })
 })

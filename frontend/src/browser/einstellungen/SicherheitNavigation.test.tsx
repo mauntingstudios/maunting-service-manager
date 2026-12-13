@@ -71,17 +71,24 @@ describe('Sicherheit in den Browsereinstellungen', () => {
     })
   })
 
-  it('Metadaten: Profil, Konto, Sicherheit, Soziales und KI sind Unterpunkte von MSM-Dienste', () => {
+  it('Metadaten: Profil, Konto, Aktivität, Sammlung, Sicherheit, Geräte, Privatsphäre, Soziales, Verbindungen und KI sind Unterpunkte von MSM-Dienste', () => {
     const diensteIndex = KATEGORIEN.findIndex((k) => k.id === 'dienste')
-    expect(KATEGORIEN.findIndex((k) => k.id === 'profil')).toBe(diensteIndex + 1)
-    expect(KATEGORIEN.findIndex((k) => k.id === 'konto')).toBe(diensteIndex + 2)
-    expect(KATEGORIEN.findIndex((k) => k.id === 'sicherheit')).toBe(diensteIndex + 3)
-    expect(KATEGORIEN.findIndex((k) => k.id === 'soziales')).toBe(diensteIndex + 4)
-    expect(KATEGORIEN.findIndex((k) => k.id === 'ki')).toBe(diensteIndex + 5)
-    expect(KATEGORIEN.findIndex((k) => k.id === 'aktivitaet')).toBe(diensteIndex + 6)
-    for (const id of ['profil', 'konto', 'sicherheit', 'soziales', 'ki', 'aktivitaet'] as const) {
+    const erwartet = [
+      'profil',
+      'konto',
+      'aktivitaet',
+      'sammlung',
+      'sicherheit',
+      'geraete',
+      'privatsphaere',
+      'soziales',
+      'verbindungen',
+      'ki',
+    ] as const
+    erwartet.forEach((id, offset) => {
+      expect(KATEGORIEN.findIndex((k) => k.id === id)).toBe(diensteIndex + 1 + offset)
       expect(KATEGORIEN.find((k) => k.id === id)?.unterpunkt).toBe(true)
-    }
+    })
   })
 
   it('sichtbareKategorien filtert die MSM-Unterpunkte heraus, wenn nicht gekoppelt', () => {
@@ -89,18 +96,23 @@ describe('Sicherheit in den Browsereinstellungen', () => {
     expect(sichtbareKategorien(true, false).some((k) => k.id === 'sicherheit')).toBe(false)
     expect(sichtbareKategorien(false, true).some((k) => k.id === 'sicherheit')).toBe(true)
     expect(sichtbareKategorien(true, true).some((k) => k.id === 'sicherheit')).toBe(true)
+    expect(sichtbareKategorien(true, true).some((k) => k.id === 'geraete')).toBe(true)
+    expect(sichtbareKategorien(true, true).some((k) => k.id === 'verbindungen')).toBe(true)
     expect(sichtbareKategorien(true, true).some((k) => k.id === 'profil')).toBe(true)
     expect(sichtbareKategorien(true, true).some((k) => k.id === 'konto')).toBe(true)
     expect(sichtbareKategorien(true, true).some((k) => k.id === 'ki')).toBe(true)
     expect(sichtbareKategorien(true, false).some((k) => k.id === 'profil')).toBe(false)
+    expect(sichtbareKategorien(true, false).some((k) => k.id === 'geraete')).toBe(false)
     expect(sichtbareKategorien(true, false).some((k) => k.id === 'konto')).toBe(false)
     expect(sichtbareKategorien(true, false).some((k) => k.id === 'ki')).toBe(false)
   })
 
-  it('Soziales und Aktivität erscheinen nur mit Kopplung und eingeschaltetem Messenger', () => {
+  it('Soziales, Privatsphäre und Aktivität erscheinen nur mit Kopplung und eingeschaltetem Messenger', () => {
     expect(sichtbareKategorien(false, true, true).some((k) => k.id === 'soziales')).toBe(true)
+    expect(sichtbareKategorien(false, true, true).some((k) => k.id === 'privatsphaere')).toBe(true)
     expect(sichtbareKategorien(false, true, true).some((k) => k.id === 'aktivitaet')).toBe(true)
     expect(sichtbareKategorien(false, true, false).some((k) => k.id === 'soziales')).toBe(false)
+    expect(sichtbareKategorien(false, true, false).some((k) => k.id === 'privatsphaere')).toBe(false)
     expect(sichtbareKategorien(false, true, false).some((k) => k.id === 'aktivitaet')).toBe(false)
     expect(sichtbareKategorien(false, false, true).some((k) => k.id === 'soziales')).toBe(false)
     expect(sichtbareKategorien(false, false, true).some((k) => k.id === 'aktivitaet')).toBe(false)

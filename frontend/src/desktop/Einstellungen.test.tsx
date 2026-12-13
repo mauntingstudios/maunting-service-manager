@@ -139,10 +139,12 @@ describe('Einstellungen Component', () => {
     expect(await screen.findByRole('tab', { name: txt('profile.tabs.profile') })).toBeInTheDocument()
     expect(screen.getByRole('tab', { name: txt('profile.tabs.account') })).toBeInTheDocument()
     expect(screen.getByRole('tab', { name: txt('profile.tabs.activity') })).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: txt('profile.tabs.security') })).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: txt('profile.tabs.devices') })).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: txt('profile.tabs.privacy') })).toBeInTheDocument()
     expect(screen.getByRole('tab', { name: txt('profile.tabs.social') })).toBeInTheDocument()
     expect(screen.getByRole('tab', { name: txt('profile.tabs.connections') })).toBeInTheDocument()
     expect(screen.getByRole('tab', { name: txt('mss.einstellungen.tab.desktop') })).toBeInTheDocument()
-    expect(screen.getByRole('tab', { name: txt('profile.tabs.security') })).toBeInTheDocument()
     expect(screen.getByRole('tab', { name: txt('mss.einstellungen.tab.audio') })).toBeInTheDocument()
     expect(screen.getByRole('tab', { name: txt('mss.einstellungen.tab.rechtliches') })).toBeInTheDocument()
     expect(screen.getByRole('tab', { name: txt('mss.einstellungen.tab.gefahr') })).toBeInTheDocument()
@@ -278,7 +280,7 @@ describe('Einstellungen Component', () => {
     })
   })
 
-  it('blendet Social- und Sicherheits-Reiter aus, wenn Social und Tresor deaktiviert sind', async () => {
+  it('blendet Social-, Aktivitäten- und Privatsphäre-Reiter aus, wenn Social deaktiviert ist', async () => {
     usePublicSettingsStore.setState({
       ...DEFAULT_PUBLIC_SETTINGS,
       social_enabled: false,
@@ -293,9 +295,11 @@ describe('Einstellungen Component', () => {
 
     expect(await screen.findByRole('tab', { name: txt('profile.tabs.profile') })).toBeInTheDocument()
     expect(screen.getByRole('tab', { name: txt('profile.tabs.account') })).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: txt('profile.tabs.security') })).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: txt('profile.tabs.devices') })).toBeInTheDocument()
+    expect(screen.queryByRole('tab', { name: txt('profile.tabs.privacy') })).not.toBeInTheDocument()
     expect(screen.queryByRole('tab', { name: txt('profile.tabs.social') })).not.toBeInTheDocument()
     expect(screen.queryByRole('tab', { name: txt('profile.tabs.activity') })).not.toBeInTheDocument()
-    expect(screen.queryByRole('tab', { name: txt('profile.tabs.security') })).not.toBeInTheDocument()
     expect(screen.getByRole('tab', { name: txt('mss.einstellungen.tab.desktop') })).toBeInTheDocument()
   })
 
@@ -320,7 +324,8 @@ describe('Einstellungen Component', () => {
   it.each([
     ['wakeword', 'mss.einstellungen.tab.audio'],
     ['messenger', 'profile.tabs.security'],
-    ['devices', 'profile.tabs.security'],
+    ['devices', 'profile.tabs.devices'],
+    ['privacy', 'profile.tabs.privacy'],
     ['tresor', 'profile.tabs.security'],
     ['account', 'profile.tabs.account'],
     ['activity', 'profile.tabs.activity'],
@@ -362,7 +367,8 @@ describe('Einstellungen Component', () => {
     it('alle Reiter bleiben offline sichtbar', async () => {
       zeichne('/einstellungen')
       for (const name of [
-        'profile.tabs.profile', 'profile.tabs.account', 'profile.tabs.activity', 'profile.tabs.security', 'profile.tabs.social',
+        'profile.tabs.profile', 'profile.tabs.account', 'profile.tabs.activity', 'profile.tabs.security',
+        'profile.tabs.devices', 'profile.tabs.privacy', 'profile.tabs.social', 'profile.tabs.connections',
         'mss.einstellungen.tab.desktop', 'mss.einstellungen.tab.audio', 'mss.einstellungen.tab.rechtliches',
         'mss.einstellungen.tab.gefahr',
       ]) {
@@ -387,8 +393,8 @@ describe('Einstellungen Component', () => {
       usePublicSettingsStore.setState({ ...DEFAULT_PUBLIC_SETTINGS, social_enabled: true, vault_enabled: true, isLoading: false, error: null })
       zeichne('/einstellungen?tab=sicherheit')
 
-      expect(await screen.findByRole('heading', { name: txt('mss.einstellungen.sicherheit.messenger') })).toBeInTheDocument()
-      expect(screen.getByRole('heading', { name: txt('mss.einstellungen.sicherheit.tresor') })).toBeInTheDocument()
+      expect(await screen.findByRole('heading', { name: txt('profile.messengerLock.title') })).toBeInTheDocument()
+      expect(await screen.findByRole('heading', { name: txt('mss.vault.titel') })).toBeInTheDocument()
       expect(screen.queryByText(txt('mss.einstellungen.offline.titel'))).not.toBeInTheDocument()
     })
 

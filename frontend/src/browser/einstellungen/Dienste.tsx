@@ -10,7 +10,6 @@ import { api } from '@/api/client'
 import { Button } from '@maunting/ui'
 import { confirm } from '@/stores/confirmStore'
 import { abmelden } from '@/desktop/auth'
-import { DevicesTab } from '@/pages/profile/DevicesTab'
 
 import { istGekoppelt, useSitzung, verbindeErneut } from '../services/sitzung'
 import { Abschnitt, Aktionszeile } from './bausteine'
@@ -98,19 +97,12 @@ function Wetterdienst() {
 
 export function Dienste() {
   const { t } = useTranslation()
-  const stand = useSitzung((s) => s.stand)
-  const gekoppelt = stand === 'an'
 
   return (
     <>
       <Abschnitt titel={t('browser.einstellungen.kopplung')}>
         <Kopplung />
       </Abschnitt>
-      {gekoppelt && (
-        <Abschnitt titel={t('profile.devicesTitle')}>
-          <DevicesTab />
-        </Abschnitt>
-      )}
       <Wetterdienst />
     </>
   )

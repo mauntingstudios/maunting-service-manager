@@ -67,7 +67,7 @@ describe('SocialTab (Profile page)', () => {
     })
   })
 
-  it('rendert Freundesliste und Anfragen ohne Meilenstein-Ballast', async () => {
+  it('rendert Freundesliste und Anfragen im eigenen Reiter ohne Privatsphäre-Ballast', async () => {
     render(
       <MemoryRouter>
         <SocialTab />
@@ -76,6 +76,7 @@ describe('SocialTab (Profile page)', () => {
 
     expect(screen.getByText(i18n.t('social.contacts.title'))).toBeInTheDocument()
     expect(screen.queryByText(i18n.t('social.milestones.title'))).not.toBeInTheDocument()
+    expect(screen.queryByText(i18n.t('social.privacy.title'))).not.toBeInTheDocument()
 
     // Confirmed friend
     await waitFor(() => {
@@ -91,7 +92,8 @@ describe('SocialTab (Profile page)', () => {
       expect(knopf).not.toHaveAttribute('title')
     }
 
-    // Incoming request
+    // Incoming request lebt im Tab „Anfragen“
+    fireEvent.click(screen.getByRole('tab', { name: i18n.t('social.contacts.tabRequests', { count: 1 }) }))
     expect(screen.getByText('bob')).toBeInTheDocument()
     expect(screen.getByText(i18n.t('social.contacts.pendingRequests', { count: 1 }))).toBeInTheDocument()
   })
@@ -109,6 +111,7 @@ describe('SocialTab (Profile page)', () => {
       </MemoryRouter>,
     )
 
+    fireEvent.click(await screen.findByRole('tab', { name: i18n.t('social.contacts.tabRequests', { count: 1 }) }))
     await waitFor(() => {
       expect(screen.getByText('bob')).toBeInTheDocument()
     })

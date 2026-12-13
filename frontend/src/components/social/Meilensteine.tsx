@@ -25,6 +25,7 @@ export function Meilensteine({
   titel,
   beschreibung,
   startFilter = 'all',
+  cardClassName = 'msm-card',
 }: {
   achievements: AchievementItem[]
   freigeschaltet: number
@@ -33,6 +34,7 @@ export function Meilensteine({
   titel: string
   beschreibung?: string
   startFilter?: Filter
+  cardClassName?: string
 }) {
   const { t } = useTranslation()
   const [filter, setFilter] = useState<Filter>(startFilter)
@@ -52,7 +54,7 @@ export function Meilensteine({
   }
 
   return (
-    <section className="msm-card p-6" aria-labelledby="milestones-title">
+    <section className={`${cardClassName} p-6`} aria-labelledby="milestones-title">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-4">
         <div className="flex items-center gap-2">
           <Trophy className="h-5 w-5 text-secondary" aria-hidden="true" />

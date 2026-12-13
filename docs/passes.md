@@ -87,7 +87,7 @@ Profile visibility keeps the three-level baseline (`social_privacy`: `private`, 
 
 Owners always see their full profile (`is_self = True`). Setting `social_privacy = "private"` disables section toggles and blocks external viewers (`restricted` / HTTP `404`). Security-sensitive badges (`nur_fuer_den_inhaber`, such as 2FA, vault, biometrics, or auto-lock) are always excluded from external views and point totals.
 
-`ProfilKopf.tsx`, `Benutzerprofil.tsx`, `TageszeitHintergrund.tsx`, and `MauntingCardView.tsx` share this rendering consistently across Web, MSS, and Pontis.
+`ProfilKopf.tsx`, `Benutzerprofil.tsx`, `TageszeitHintergrund.tsx`, and `MauntingCardView.tsx` (avatar frame only, no banner) share this rendering consistently across Web, MSS, and Pontis.
 
 ---
 
@@ -111,7 +111,7 @@ Upload pipeline limits: minimum `MIN_MEDIA_BYTES = 32` bytes, maximum `MAX_COSME
 
 - **1:1 templates:** `GET /api/cosmetics/templates/{kind}` (requires `passes.manage`) generates exact-dimension PNG guide templates (`512×512`, `1200×320`, `1920×1080`).
 - **Delivery & reduced motion:** `GET /api/cosmetics/{cosmetic_id}/asset` serves WebP assets with ETag caching. `useReducedMotionUrl` appends `?static=1` when `prefers-reduced-motion: reduce` is active, and `useBildquelle` fetches images directly in the web app or via authenticated `apiStream` blobs in Tauri/split-origin builds.
-- **UI integration:** Equipped cosmetics render in `Avatar.tsx`, `ProfilKopf.tsx`, `SeitenTageszeitHintergrund` (`TageszeitHintergrund.tsx`), and `MauntingCardView.tsx`. Revoking a pass reward or refunding a shop order calls `revoke_cosmetic_for_source` and unequips the slot only if no other active ownership remains.
+- **UI integration:** Equipped cosmetics render in `Avatar.tsx` (including `MauntingCardView.tsx` with avatar frame only, no banner), `ProfilKopf.tsx`, and `SeitenTageszeitHintergrund` (`TageszeitHintergrund.tsx`). Revoking a pass reward or refunding a shop order calls `revoke_cosmetic_for_source` and unequips the slot only if no other active ownership remains.
 
 ---
 

@@ -94,7 +94,7 @@ Die Profilsichtbarkeit nutzt weiterhin ein dreistufiges Grundmodell (`social_pri
 
 Der Kontoinhaber sieht sein eigenes Profil immer vollständig (`is_self = True`). Bei `social_privacy = "private"` bleiben alle Bereichsschalter deaktiviert und fremde Zugriffe erhalten eine abgewiesene Ansicht (`restricted` / HTTP `404`). Sicherheitsrelevante Errungenschaften (`nur_fuer_den_inhaber`, z. B. 2FA, Tresor, Biometrie, Auto-Sperre) werden fremden Betrachtern unabhängig von den Schaltern niemals angezeigt und auch nicht in deren Punktezählung eingerechnet.
 
-Die Darstellung ist über **Web**, **MSS** und **Pontis** hinweg vereinheitlicht: `ProfilKopf.tsx` rendert Banner, Avatar mit Rahmen und das `account_level`-Abzeichen, `Benutzerprofil.tsx` nutzt bei gesetztem Hintergrund `SeitenTageszeitHintergrund`, und `MauntingCardView.tsx` übernimmt das aktive Profil-Banner auf die Smartcard.
+Die Darstellung ist über **Web**, **MSS** und **Pontis** hinweg vereinheitlicht: `ProfilKopf.tsx` rendert Banner, Avatar mit Rahmen und das `account_level`-Abzeichen, `Benutzerprofil.tsx` nutzt bei gesetztem Hintergrund `SeitenTageszeitHintergrund`, und `MauntingCardView.tsx` übernimmt ausschließlich den aktiven Avatar-Rahmen auf die Smartcard (ohne Banner).
 
 ---
 
@@ -122,7 +122,7 @@ Weitere technische Grenzen der Upload-Pipeline (`cosmetic_service.py`):
 
 Unter **Einstellungen → Pässe → Kosmetik** lassen sich über `GET /api/cosmetics/templates/{kind}` maßgenaue PNG-Vorlagen (`avatar_frame-template.png`, `profile_banner-template.png`, `profile_background-template.png`) mit Hilfslinien und Sicherheitsrändern herunterladen.
 
-Die Auslieferung erfolgt ausschließlich über `GET /api/cosmetics/{cosmetic_id}/asset` (mit `ETag` und `Cache-Control`). Im Frontend prüft `useReducedMotionUrl` die Systemeinstellung `prefers-reduced-motion: reduce` und hängt bei Bedarf `?static=1` an, sodass animierte Dekorationen als ruhiges Standbild laden. Der Hook `useBildquelle` lädt Bilder im Web direkt und in Tauri/getrennten Frontends als authentifizierten Blob über `apiStream`. Angezeigt werden ausgerüstete Artikel durchgängig in `Avatar.tsx`, `ProfilKopf.tsx`, `TageszeitHintergrund.tsx` und `MauntingCardView.tsx`.
+Die Auslieferung erfolgt ausschließlich über `GET /api/cosmetics/{cosmetic_id}/asset` (mit `ETag` und `Cache-Control`). Im Frontend prüft `useReducedMotionUrl` die Systemeinstellung `prefers-reduced-motion: reduce` und hängt bei Bedarf `?static=1` an, sodass animierte Dekorationen als ruhiges Standbild laden. Der Hook `useBildquelle` lädt Bilder im Web direkt und in Tauri/getrennten Frontends als authentifizierten Blob über `apiStream`. Angezeigt werden ausgerüstete Artikel durchgängig in `Avatar.tsx` (samt `MauntingCardView.tsx` ohne Banner), `ProfilKopf.tsx` und `TageszeitHintergrund.tsx`.
 
 ---
 

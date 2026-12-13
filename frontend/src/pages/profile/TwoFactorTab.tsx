@@ -70,7 +70,8 @@ export function TwoFactorTab() {
 
   const passkeysLaden = useCallback(async () => {
     try {
-      setPasskeys(await api<PasskeyEintrag[]>('/auth/2fa/passkeys'))
+      const daten = await api<PasskeyEintrag[]>('/auth/2fa/passkeys')
+      setPasskeys(Array.isArray(daten) ? daten : [])
     } catch {
       // Die Liste bleibt, wie sie war. Die Aktionen melden ihre Fehler selbst.
     }

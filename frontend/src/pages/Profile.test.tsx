@@ -13,10 +13,10 @@ vi.mock('./profile/AktivitaetTab', () => ({ AktivitaetTab: () => <div>inhalt:akt
 vi.mock('./profile/PasswordTab', () => ({ PasswordTab: () => <div>inhalt:passwort</div> }))
 vi.mock('./profile/TwoFactorTab', () => ({ TwoFactorTab: () => <div>inhalt:2fa</div> }))
 vi.mock('./profile/MessengerSicherheitTab', () => ({ MessengerSicherheitTab: () => <div>inhalt:messenger</div> }))
-vi.mock('./profile/LinkedAccountsTab', () => ({ LinkedAccountsTab: () => <div>inhalt:verknuepft</div> }))
-vi.mock('./profile/CredentialsTab', () => ({ CredentialsTab: () => <div>inhalt:zugangsdaten</div> }))
 vi.mock('./profile/DevicesTab', () => ({ DevicesTab: () => <div>inhalt:geraete</div> }))
+vi.mock('./profile/PrivatsphaereTab', () => ({ PrivatsphaereTab: () => <div>inhalt:privatsphaere</div> }))
 vi.mock('./profile/SocialTab', () => ({ SocialTab: () => <div>inhalt:freunde</div> }))
+vi.mock('./profile/VerbindungenTab', () => ({ VerbindungenTab: () => <div>inhalt:verbindungen</div> }))
 vi.mock('./profile/AudioTab', () => ({ AudioTab: () => <div>inhalt:audio</div> }))
 vi.mock('./profile/AiTab', () => ({ AiTab: () => <div>inhalt:ki</div> }))
 vi.mock('./profile/DangerZoneTab', () => ({ DangerZoneTab: () => <div>inhalt:gefahr</div> }))
@@ -71,10 +71,10 @@ describe('Profile', () => {
     expect(screen.getByRole('tab', { name: 'Profile' })).toHaveAttribute('aria-selected', 'true')
   })
 
-  it('entzerrt die Reiter inklusive Aktivität und Geräte und startet im Profil', () => {
+  it('entzerrt die Reiter inklusive Aktivität, Geräte und Privatsphäre und startet im Profil', () => {
     renderProfile()
     expect(screen.getAllByRole('tab').map((tab) => tab.textContent)).toEqual([
-      'Profile', 'Account', 'Activity', 'Security', 'Devices', 'Social', 'Connections', 'Audio & video', 'AI', 'Danger zone',
+      'Profile', 'Account', 'Activity', 'Collection', 'Security', 'Devices', 'Privacy', 'Social', 'Connections', 'Audio & video', 'AI', 'Danger zone',
     ])
     expect(screen.getByText('inhalt:profil')).toBeInTheDocument()
   })
@@ -92,12 +92,14 @@ describe('Profile', () => {
     ['password', 'Security', ['inhalt:passwort']],
     ['messenger', 'Security', ['inhalt:messenger']],
     ['devices', 'Devices', ['inhalt:geraete']],
+    ['privacy', 'Privacy', ['inhalt:privatsphaere']],
+    ['privatsphaere', 'Privacy', ['inhalt:privatsphaere']],
     ['account', 'Account', ['inhalt:konto']],
     ['social', 'Social', ['inhalt:freunde']],
     ['activity', 'Activity', ['inhalt:aktivitaet']],
     ['milestones', 'Activity', ['inhalt:aktivitaet']],
-    ['linked', 'Connections', ['inhalt:verknuepft', 'inhalt:zugangsdaten']],
-    ['credentials', 'Connections', ['inhalt:zugangsdaten']],
+    ['linked', 'Connections', ['inhalt:verbindungen']],
+    ['credentials', 'Connections', ['inhalt:verbindungen']],
   ])('Link ?tab=%s landet unter %s', (alt, reiter, inhalte) => {
     renderProfile(`/profile?tab=${alt}`)
     expect(screen.getByRole('tab', { name: reiter })).toHaveAttribute('aria-selected', 'true')
@@ -129,7 +131,7 @@ describe('Profile', () => {
     renderProfile()
     fireEvent.click(screen.getByRole('tab', { name: 'Connections' }))
     expect(suche).toBe('?tab=connections')
-    expect(screen.getByText('inhalt:verknuepft')).toBeInTheDocument()
+    expect(screen.getByText('inhalt:verbindungen')).toBeInTheDocument()
   })
 
   it('blendet Social, Audio & KI ohne passende Berechtigungen auch bei aktivem social_enabled aus', () => {
