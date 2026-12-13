@@ -1,6 +1,9 @@
-from typing import Literal
+from typing import Any, Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+
+BrandLogoMode = Literal["default", "custom"]
+BrandSeasonLogoMode = Literal["default", "custom", "disabled"]
 
 # Die beiden Panelsprachen. Das Panel schickt seit jeher nur diese zwei — es
 # leitet den Wert durch `normalizePanelLanguage` —, aber als freies `str` war
@@ -45,6 +48,9 @@ class PanelSettingsResponse(BaseModel):
     curseforge_api_key: str = ""
     curseforge_api_configured: bool = False
     curseforge_api_source: str = "none"  # "env" | "panel" | "none"
+    modrinth_api_key: str = ""
+    modrinth_api_configured: bool = False
+    modrinth_api_source: str = "none"  # "env" | "panel" | "none"
     steam_account_username: str = ""
     steam_account_configured: bool = False
     time_format: str = "24h"
@@ -68,6 +74,9 @@ class PanelSettingsResponse(BaseModel):
     docs_enabled: bool = True
     vault_enabled: bool = True
     social_enabled: bool = True
+    # Nativer Shop: oeffentliche Storefront unter `/`. Standardmaessig deaktiviert; aus = `/` fuehrt ins Panel.
+    shop_enabled: bool = False
+    external_shop_url: str = ""
     # Saisonale Akzente. Die Zeitfenster gelten jaehrlich und werden auf dem
     # jeweiligen Geraet in dessen Ortszeit ausgewertet; `MM-DDTHH:MM`.
     seasonal_enabled: bool = True
@@ -92,8 +101,16 @@ class PanelSettingsResponse(BaseModel):
     proactive_enabled: bool = True
     # Rate-Limits (Anfragen pro Minute pro IP); Defaults = Runtime-Fallback
     rate_limit_auth: int = 10
-    rate_limit_global: int = 100
+    rate_limit_global: int = 300
     allow_localhost_connections: bool = False
+    # Whitelabeling & Branding (Akzentfarben bleiben fest im Design-System).
+    brand_name: str = ""
+    brand_tagline: str = ""
+    brand_ai_name: str = ""
+    brand_ai_email: str = ""
+    brand_logo_mode: BrandLogoMode = "default"
+    brand_season_logo_mode: BrandSeasonLogoMode = "default"
+    brand_logos: dict[str, dict[str, Any]] = Field(default_factory=dict)
 
 
 class PanelSettingsUpdate(BaseModel):
@@ -105,6 +122,8 @@ class PanelSettingsUpdate(BaseModel):
     docs_enabled: bool | None = None
     vault_enabled: bool | None = None
     social_enabled: bool | None = None
+    shop_enabled: bool | None = None
+    external_shop_url: str | None = None
     seasonal_enabled: bool | None = None
     season_birthday_mode: str | None = None
     season_birthday_start: str | None = None
@@ -145,6 +164,12 @@ class PanelSettingsUpdate(BaseModel):
     rate_limit_auth: int | None = None
     rate_limit_global: int | None = None
     allow_localhost_connections: bool | None = None
+    brand_name: str | None = None
+    brand_tagline: str | None = None
+    brand_ai_name: str | None = None
+    brand_ai_email: str | None = None
+    brand_logo_mode: BrandLogoMode | None = None
+    brand_season_logo_mode: BrandSeasonLogoMode | None = None
     confirm_password: str | None = None
     confirm_otp_code: str | None = None
     confirm_passkey: dict | None = None
@@ -164,6 +189,10 @@ class SteamApiKeyRequest(BaseModel):
 
 class CurseForgeApiKeyRequest(BaseModel):
     curseforge_api_key: str
+
+
+class ModrinthApiKeyRequest(BaseModel):
+    modrinth_api_key: str
 
 
 class CloudflareApiTokenRequest(BaseModel):

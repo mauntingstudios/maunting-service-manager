@@ -15,6 +15,10 @@ export interface KontoschluesselStand {
   stand: number
   geraet: string | null
   signatur: string | null
+  envelope?: string | null
+  envelope_signature?: string | null
+  envelope_signer_device_id?: string | null
+  envelope_updated_at?: string | null
 }
 
 function stand(antwort: Partial<KontoschluesselStand> | null | undefined): KontoschluesselStand {
@@ -23,6 +27,10 @@ function stand(antwort: Partial<KontoschluesselStand> | null | undefined): Konto
     stand: typeof antwort?.stand === 'number' ? antwort.stand : 0,
     geraet: antwort?.geraet ?? null,
     signatur: antwort?.signatur ?? null,
+    envelope: antwort?.envelope ?? null,
+    envelope_signature: antwort?.envelope_signature ?? null,
+    envelope_signer_device_id: antwort?.envelope_signer_device_id ?? null,
+    envelope_updated_at: antwort?.envelope_updated_at ?? null,
   }
 }
 
@@ -41,6 +49,8 @@ export async function setzeKontoschluessel(neu: {
   stand: number
   geraet: string
   signatur: string
+  envelope?: string | null
+  envelope_signature?: string | null
 }): Promise<KontoschluesselStand> {
   try {
     return stand(

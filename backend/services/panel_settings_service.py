@@ -1,4 +1,5 @@
 import secrets
+import time
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy.orm import Session
@@ -22,6 +23,8 @@ class PanelSettingsService:
     _cache: dict[str, str] = {}
     _cache_loaded: bool = False
     _cache_version: str | None = None
+    _last_remote_check: float = 0.0
+    _REMOTE_VERSION_CHECK_INTERVAL_S: float = 5.0
 
     @classmethod
     def _remote_version(cls) -> str | None:
@@ -55,7 +58,11 @@ class PanelSettingsService:
 
     @classmethod
     def _load_cache(cls, db: Session | None = None) -> None:
+        now = time.monotonic()
+        if cls._cache_loaded and (now - cls._last_remote_check) < cls._REMOTE_VERSION_CHECK_INTERVAL_S:
+            return
         remote_ver = cls._remote_version()
+        cls._last_remote_check = now
         if cls._cache_loaded:
             if remote_ver is None or remote_ver == cls._cache_version:
                 return
@@ -66,6 +73,7 @@ class PanelSettingsService:
                 cls._cache[row.key] = row.value
             cls._cache_loaded = True
             cls._cache_version = remote_ver
+            cls._last_remote_check = time.monotonic()
             return
         db_session = SessionLocal()
         try:
@@ -73,6 +81,7 @@ class PanelSettingsService:
                 cls._cache[row.key] = row.value
             cls._cache_loaded = True
             cls._cache_version = remote_ver
+            cls._last_remote_check = time.monotonic()
         finally:
             db_session.close()
 
@@ -80,6 +89,46 @@ class PanelSettingsService:
     def get(cls, key: str, default: str = "", db: Session | None = None) -> str:
         cls._load_cache(db)
         return cls._cache.get(key, default)
+
+    @classmethod
+    def set_many(
+        cls,
+        updates: dict[str, str],
+        db: Session | None = None,
+        *,
+        bump_remote: bool = True,
+    ) -> None:
+        """Schreibt mehrere Panel-Einstellungen in genau einem Batch-SELECT.
+
+        Wird ``db`` übergeben, überlässt die Methode ``db.commit()`` dem
+        Aufrufer (z. B. zusammen mit dem Audit-Log in einer Transaktion).
+        """
+        if not updates:
+            return
+        keys = list(updates.keys())
+        own_session = db is None
+        target_db = SessionLocal() if own_session else db
+        try:
+            existing_rows = (
+                target_db.query(PanelSetting)
+                .filter(PanelSetting.key.in_(keys))
+                .all()
+            )
+            by_key = {row.key: row for row in existing_rows}
+            for key, value in updates.items():
+                cls._cache[key] = value
+                row = by_key.get(key)
+                if row is not None:
+                    row.value = value
+                else:
+                    target_db.add(PanelSetting(key=key, value=value))
+            if own_session:
+                target_db.commit()
+            if bump_remote:
+                cls._bump_remote_version()
+        finally:
+            if own_session:
+                target_db.close()
 
     @classmethod
     def set(cls, key: str, value: str, db: Session | None = None) -> None:
@@ -132,6 +181,7 @@ class PanelSettingsService:
     def invalidate_cache(cls) -> None:
         cls._cache_loaded = False
         cls._cache_version = None
+        cls._last_remote_check = 0.0
         cls._cache.clear()
 
     # ── Localhost-Freigabe per Einmal-Link (Befund 46) ─────────────────────

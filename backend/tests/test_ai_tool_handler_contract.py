@@ -508,7 +508,20 @@ def test_the_tool_catalogue_stays_within_a_stated_budget(
         # 99.417 Zeichen Panel (134 Werkzeuge) mit `read_mod_details`.
         # Stand 18.11.2026 (Mod-Entfernen): 105.542 Zeichen App (141 Werkzeuge),
         # 100.470 Zeichen Panel (135 Werkzeuge) mit `propose_mod_delete`.
-        assert len(katalog) < 106_000, (
+        # Stand 21.11.2026 (Nativer Shop): 112.293 Zeichen App (142 Werkzeuge),
+        # 107.221 Zeichen Panel (136 Werkzeuge) mit `read_shop_catalog`,
+        # `propose_shop_plan_upsert` (maxItems=100, currency/billing_interval),
+        # `propose_shop_coupon_upsert`, `propose_shop_addon_upsert`.
+        # Stand 24.11.2026 (News-System): 114.531 Zeichen App (147 Werkzeuge),
+        # 109.459 Zeichen Panel (141 Werkzeuge) mit `news_read` und
+        # `propose_news_upsert`.
+        # Stand 26.11.2026 (GitHub-Skills-Import & Always-Active): 117.096 Zeichen
+        # Desktop-App / 112.024 Zeichen Panel mit `fetch_github_skill`,
+        # `propose_skill_import` und `learn_skill.always_active`.
+        # Stand 10.12.2026 (Frageblock & web_search.time_range): 119.519 Zeichen
+        # Desktop-App (146 Werkzeuge) / 114.447 Zeichen Panel (140 Werkzeuge) mit
+        # `ask_user` (`questions`, `allow_free_text`) und `web_search.time_range`.
+        assert len(katalog) < 120_500, (
             f"Der Werkzeugkatalog der Herkunft '{herkunft}' ist auf "
             f"{len(katalog)} Zeichen gewachsen. Er geht in jeder Runde mit und "
             "taucht in keiner Budgetrechnung auf. Wer die Grenze anhebt, misst "

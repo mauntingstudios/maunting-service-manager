@@ -1,6 +1,12 @@
 /** Ein zweiter Faktor. Ein Konto kann beide gleichzeitig haben. */
 export type Zweitfaktor = 'passkey' | 'totp'
 
+export interface UiPreferences {
+  server_favorites: number[]
+  node_favorites: number[]
+  dashboard_tabs: string[] | null
+}
+
 export interface User {
   id: number
   username: string
@@ -38,6 +44,8 @@ export interface User {
   /** URL zum hochgeladenen Profilbild */
   avatar_url?: string | null
   social_privacy?: 'private' | 'friends' | 'public'
+  /** Geräteübergreifende UI-Vorlieben (Favoriten & angepinnte Reiter). */
+  ui_preferences?: UiPreferences | null
   /** Zeitstempel der letzten Tresorschlüssel-Rotation (für Smartcard-Gültigkeit). */
   vault_keys_rotated_at?: string | null
   created_at: string
@@ -57,7 +65,11 @@ export interface Server {
   // True waehrend der Server-Container auf einen interaktiven Auth-Flow wartet
   // (z.B. Hytale OAuth-Refresh expired). UI rendert dann einen Warn-Banner.
   auth_required: boolean
+  is_deactivated?: boolean
+  deactivated_at?: string | null
   auto_restart: boolean
+  auto_update_paused?: boolean
+  public_hostname?: string | null
   restart_interval_hours: number | null
   restart_time_utc: string | null
   restart_times_utc: string | null
@@ -106,6 +118,9 @@ export interface Server {
   wallpaper_source?: WallpaperSource
   /** Inhalts-Version für `?v=` (`custom-{id}` / `steam-{app_id}`, null = Panorama). */
   wallpaper_version?: string | null
+  steam_branch?: string | null
+  has_branch_password?: boolean
+  last_blueprint_switch_at?: string | null
 }
 
 export type WallpaperSource = 'custom' | 'steam' | 'panorama'
@@ -167,6 +182,19 @@ export interface Node {
   cpu_total: number | null
   /** Host CPU model string from agent inventory (e.g. "AMD EPYC 7763…"). */
   cpu_model?: string | null
+  location_label?: string | null
+  ram_type?: string | null
+  storage_type?: string | null
+  cpu_steal_percent?: number | null
+  public_ping_url?: string | null
+  ddos_provider?: string | null
+  ddos_profile?: string | null
+  ddos_game_aware?: boolean
+  shop_enabled?: boolean
+  shop_show_cpu?: boolean
+  hardware_tier_label?: string | null
+  shop_surcharge_cents?: number
+  cpu_overcommit_factor?: number
   ram_total: number | null
   disk_total: number | null
   disk_used?: number | null
@@ -186,7 +214,9 @@ export interface Node {
   metrics?: {
     cpu_count?: number
     cpu_percent?: number
+    cpu_steal_percent?: number | null
     cpu_model?: string | null
+    ram_type?: string | null
     ram_total_bytes?: number
     ram_used_bytes?: number
     ram_percent?: number
@@ -277,6 +307,15 @@ export interface BlueprintPortDef {
   role?: string
 }
 
+export interface SteamBranchOption {
+  id: string
+  label: string
+  description?: string | null
+  requires_password: boolean
+}
+
+export type ModProvider = 'curseforge' | 'modrinth' | 'steam' | 'thunderstore'
+
 export interface GameInfo {
   id: string
   name: string
@@ -284,13 +323,22 @@ export interface GameInfo {
   edition?: string | null
   platform: string
   category?: string
+  source_type?: 'steam' | 'http' | 'github' | 'dockerOnly' | 'custom' | 'manualUpload'
+  supports_version_switch?: boolean
+  steam_branches?: SteamBranchOption[]
   mod_support: boolean
   supports_steam_workshop: boolean
   supports_curseforge?: boolean
+  supports_modrinth?: boolean
+  supports_thunderstore?: boolean
   curseforge_game_id?: string | null
   curseforge_class_id?: string | null
+  modrinth_project_types?: string[]
+  modrinth_loaders?: string[]
+  thunderstore_community?: string | null
   supports_modpacks?: boolean
-  mod_provider?: 'curseforge' | 'steam' | null
+  mod_providers?: ModProvider[]
+  mod_provider?: ModProvider | null
   supports_server_file_updates?: boolean
   // v1.4.7+: Exec-Tab-Opt-in aus dem Blueprint (runtime.enableExec).
   enable_exec?: boolean
@@ -316,6 +364,61 @@ export interface BlueprintListEntry {
   mod_provider?: 'curseforge' | 'steam' | null
   mod_injection: 'none' | 'startupArg' | 'file'
   ports: BlueprintPortDef[]
+}
+
+export interface SwitchOptionItem {
+  id: string
+  name: string
+  description?: string | null
+  tagline?: string | null
+  category: string
+  platforms: string[]
+  artwork_url?: string | null
+  min_ram_mb?: number | null
+  min_cpu?: number | null
+  min_price_cents?: number | null
+  is_current: boolean
+  selectable: boolean
+  blocked_reason?: string | null
+}
+
+export interface SwitchOptionsResponse {
+  mode: 'shop_customer' | 'full'
+  current_game_type: string
+  switch_allowed: boolean
+  cooldown_hours: number
+  cooldown_remaining_seconds: number
+  max_per_30d: number
+  switches_last_30d: number
+  allow_higher_price_plan: boolean
+  current_plan_price_cents?: number | null
+  options: SwitchOptionItem[]
+}
+
+export interface MinecraftVersionItem {
+  version: string
+  release_type: 'release' | 'snapshot' | 'latest'
+  published_at?: string | null
+  relation: 'upgrade' | 'same' | 'downgrade' | 'latest'
+}
+
+export interface MinecraftEditionItem {
+  id: string
+  name: string
+  provider: string
+  is_current: boolean
+  selectable: boolean
+  blocked_reason?: string | null
+}
+
+export interface MinecraftVersionsResponse {
+  provider: string
+  env_key: string
+  current_version: string
+  supports_downgrade_warning: boolean
+  is_shop_customer: boolean
+  versions: MinecraftVersionItem[]
+  editions: MinecraftEditionItem[]
 }
 
 export interface VersionInfo {

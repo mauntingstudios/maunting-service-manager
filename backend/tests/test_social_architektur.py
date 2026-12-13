@@ -144,7 +144,7 @@ def test_sozialrouter_behaelt_allen_vertraegen() -> None:
         else:
             vertraege.append(("WEBSOCKET", r.path))
 
-    assert len(vertraege) == 84, f"Erwartet 84 Social-Routen, gefunden {len(vertraege)}"
+    assert len(vertraege) == 85, f"Erwartet 85 Social-Routen, gefunden {len(vertraege)}"
     doppelt = sorted({v for v in vertraege if vertraege.count(v) > 1})
     assert not doppelt, f"Doppelte Route-Verträge: {doppelt}"
 

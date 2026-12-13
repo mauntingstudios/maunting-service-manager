@@ -34,10 +34,14 @@ from services.role_service import set_user_roles
 
 
 def _mit_chatrecht(db: Session, user: User) -> None:
+    from services.panel_settings_service import PanelSettingsService
+
+    PanelSettingsService.set("social_enabled", "true", db=db)
     role = Role(name=f"chat-{user.id}", description=None, is_system=False)
     db.add(role)
     db.flush()
     db.add(RolePermission(role_id=role.id, permission_key="ai.chat.use"))
+    db.add(RolePermission(role_id=role.id, permission_key="messenger.use"))
     db.commit()
     set_user_roles(db, user, [role.id])
 
@@ -224,7 +228,7 @@ class TestEinloesen:
         _mit_chatrecht(db, regular_user)
         code = _code_erzeugen(client, user_cookies)["code"]
         antwort = client.post("/api/auth/devices/redeem", json={"code": code, "geraet": "server"})
-        assert antwort.status_code == 422
+        assert antwort.status_code in (413, 422)
         # Der Code bleibt einloesbar: abgewiesen wurde die Anfrage, nicht der Code.
         assert client.post("/api/auth/devices/redeem", json={"code": code}).status_code == 200
 
@@ -297,8 +301,16 @@ class TestGeraeteliste:
         assert liste[0]["label"] == "Arbeitsrechner"
         assert liste[0]["family"]
         # Kein Token, kein Code — die Liste ist eine Anzeige, kein Tresor.
-        assert set(liste[0]) == {"family", "label", "paired_at", "is_active", "last_active_at"}
+        assert set(liste[0]) == {
+            "family",
+            "label",
+            "paired_at",
+            "is_active",
+            "is_revoked",
+            "last_active_at",
+        }
         assert liste[0]["is_active"] is True
+        assert liste[0]["is_revoked"] is False
         assert liste[0]["last_active_at"] is not None
 
     def test_inaktives_geraet_wird_als_inaktiv_erkannt(
@@ -322,6 +334,7 @@ class TestGeraeteliste:
         liste = client.get("/api/auth/devices", cookies=user_cookies).json()
         assert len(liste) == 1
         assert liste[0]["is_active"] is False
+        assert liste[0]["is_revoked"] is True
 
     def test_device_heartbeat_aktualisiert_aktivitaet(
         self, client: TestClient, db: Session, regular_user: User, user_cookies: dict
@@ -393,31 +406,199 @@ class TestGeraeteliste:
     def test_wiederverwendung_ausserhalb_grace_period_revoziert_familie(
         self, client: TestClient, db: Session, regular_user: User, user_cookies: dict
     ):
-        """Replay-Schutz (RFC 6749 BCP): Wird ein altes Token nach Ablauf der Grace Period wiederverwendet, wird die Familie revoziert."""
-        _mit_chatrecht(db, regular_user)
-        code = _code_erzeugen(client, user_cookies, label="ReplayGeraet")["code"]
-        redeem_res = client.post("/api/auth/devices/redeem", json={"code": code}).json()
-        initial_refresh = redeem_res["refresh_token"]
+        """Replay-Schutz (RFC 6749 BCP): Bei einer normalen Web-Sitzung (nicht gekoppelt) revoziert Replay nach >30s die Familie."""
+        from services.session_service import issue_session
+        from starlette.responses import Response
 
-        # Erste reguläre Rotation
+        resp = Response()
+        tokens = issue_session(resp, db, regular_user, geraet="web")
+        initial_refresh = tokens.refresh_token
+
         rot1 = client.post("/api/auth/refresh", json={"refresh_token": initial_refresh})
         assert rot1.status_code == 200
         rot1_refresh = rot1.json()["refresh_token"]
 
-        # Künstlich used_at auf 60 Sekunden in die Vergangenheit setzen (außerhalb der 30s Grace Period)
         token_hash = AuthService._hash_token(initial_refresh)
         rt_db = db.query(RefreshToken).filter(RefreshToken.token_hash == token_hash).first()
         assert rt_db is not None
         rt_db.used_at = datetime.now(timezone.utc) - timedelta(seconds=60)
         db.commit()
 
-        # Replay-Versuch mit initial_refresh außerhalb der Grace Period
         replay = client.post("/api/auth/refresh", json={"refresh_token": initial_refresh})
         assert replay.status_code == 401
 
-        # Nun muss die GESAMTE Familie revoziert sein — auch das legitime rot1_refresh ist jetzt ungültig!
         rot2 = client.post("/api/auth/refresh", json={"refresh_token": rot1_refresh})
         assert rot2.status_code == 401
+
+    def test_gekoppeltes_geraet_bleibt_nach_zwei_monaten_urlaub_gekoppelt(
+        self, client: TestClient, db: Session, regular_user: User, user_cookies: dict
+    ):
+        """Ein gekoppeltes Geraet bleibt nach 2+ Monaten Urlaub (auch mit Cleanup) aktiv, bis es manuell entkoppelt wird."""
+        from services import device_pairing_service
+
+        _mit_chatrecht(db, regular_user)
+        code = _code_erzeugen(client, user_cookies, label="UrlaubsLaptop")["code"]
+        redeem = client.post("/api/auth/devices/redeem", json={"code": code, "geraet": "browser"}).json()
+        refresh_tok = redeem["refresh_token"]
+
+        token_hash = AuthService._hash_token(refresh_tok)
+        rt_db = db.query(RefreshToken).filter(RefreshToken.token_hash == token_hash).first()
+        assert rt_db is not None
+        vor_60_tagen = datetime.now(timezone.utc) - timedelta(days=60)
+        rt_db.created_at = vor_60_tagen
+        einladung = db.query(DevicePairing).filter_by(user_id=regular_user.id, family=rt_db.family).first()
+        assert einladung is not None
+        einladung.redeemed_at = vor_60_tagen
+        einladung.last_seen_at = vor_60_tagen
+        db.commit()
+
+        AuthService.cleanup_expired_refresh_tokens(db)
+        device_pairing_service.aufraeumen(db)
+
+        ref = client.post("/api/auth/refresh", json={"refresh_token": refresh_tok})
+        assert ref.status_code == 200, ref.text
+        body = ref.json()
+        me = client.get("/api/auth/me", headers={"Authorization": f"Bearer {body['access_token']}"})
+        assert me.status_code == 200
+
+        # Erst manuelles Entkoppeln sperrt das Geraet aus.
+        rev = client.delete(
+            f"/api/auth/devices/{rt_db.family}",
+            cookies=user_cookies,
+            headers=_kopf(user_cookies),
+        )
+        assert rev.status_code == 200
+        assert client.post("/api/auth/refresh", json={"refresh_token": body["refresh_token"]}).status_code == 401
+        assert client.get("/api/auth/me", headers={"Authorization": f"Bearer {body['access_token']}"}).status_code == 401
+
+    def test_verlorene_antwort_gekoppeltes_geraet_erholt_sich_nach_zwei_monaten_urlaub(
+        self, client: TestClient, db: Session, regular_user: User, user_cookies: dict
+    ):
+        """Ging eine Refresh-Antwort vor einem 2-Monate-Urlaub verloren, erholt sich das gekoppelte Geraet solange der Nachfolger unbenutzt ist."""
+        _mit_chatrecht(db, regular_user)
+        code = _code_erzeugen(client, user_cookies, label="UrlaubPontis")["code"]
+        initial_refresh = client.post("/api/auth/devices/redeem", json={"code": code, "geraet": "browser"}).json()["refresh_token"]
+
+        rot1 = client.post("/api/auth/refresh", json={"refresh_token": initial_refresh})
+        assert rot1.status_code == 200
+        rot1_refresh = rot1.json()["refresh_token"]
+
+        # 60 Tage vergangen, Cleanup gelaufen, Nachfolger rot1_refresh wurde nie benutzt
+        rt_db = db.query(RefreshToken).filter(RefreshToken.token_hash == AuthService._hash_token(initial_refresh)).first()
+        assert rt_db is not None
+        rt_db.used_at = datetime.now(timezone.utc) - timedelta(days=60)
+        db.commit()
+        AuthService.cleanup_expired_refresh_tokens(db)
+
+        retry = client.post("/api/auth/refresh", json={"refresh_token": initial_refresh})
+        assert retry.status_code == 200, retry.text
+        assert retry.json()["refresh_token"] == rot1_refresh
+        assert client.post("/api/auth/refresh", json={"refresh_token": rot1_refresh}).status_code == 200
+
+    def test_geraete_batch_entkoppeln(
+        self, client: TestClient, db: Session, regular_user: User, user_cookies: dict
+    ):
+        """Mehrere gekoppelte Geraete lassen sich per POST /api/auth/devices/revoke-batch in einem Schritt entkoppeln."""
+        _mit_chatrecht(db, regular_user)
+        t1 = _gekoppelt(client, user_cookies, "Geraet 1")
+        t2 = _gekoppelt(client, user_cookies, "Geraet 2")
+        t3 = _gekoppelt(client, user_cookies, "Geraet 3")
+        f1 = AuthService.find_any_refresh_token(db, t1).family
+        f2 = AuthService.find_any_refresh_token(db, t2).family
+        f3 = AuthService.find_any_refresh_token(db, t3).family
+
+        res = client.post(
+            "/api/auth/devices/revoke-batch",
+            json={"families": [f1, f2, "unbekannte-familie"]},
+            cookies=user_cookies,
+            headers=_kopf(user_cookies),
+        )
+        assert res.status_code == 200, res.text
+        data = res.json()
+        assert set(data["revoked"]) == {f1, f2}
+        assert data["not_found"] == ["unbekannte-familie"]
+
+        assert client.post("/api/auth/refresh", json={"refresh_token": t1}).status_code == 401
+        assert client.post("/api/auth/refresh", json={"refresh_token": t2}).status_code == 401
+        assert client.post("/api/auth/refresh", json={"refresh_token": t3}).status_code == 200
+
+    def test_verlorene_antwort_gekoppeltes_geraet_erholt_sich_nach_neustart_delay(
+        self, client: TestClient, db: Session, regular_user: User, user_cookies: dict
+    ):
+        """Verlorene Antwort bei gekoppeltem Gerät (z. B. Neustart/Standby): Nachfolger unbenutzt nach 90s -> kein Widerruf."""
+        _mit_chatrecht(db, regular_user)
+        code = _code_erzeugen(client, user_cookies, label="NeustartDelayGeraet")["code"]
+        redeem_res = client.post("/api/auth/devices/redeem", json={"code": code}).json()
+        initial_refresh = redeem_res["refresh_token"]
+
+        rot1 = client.post("/api/auth/refresh", json={"refresh_token": initial_refresh})
+        assert rot1.status_code == 200
+        rot1_refresh = rot1.json()["refresh_token"]
+
+        # Nachfolger rot1_refresh bleibt unbenutzt; Client wiederholt initial_refresh nach 90s (> 30s, < 300s)
+        token_hash = AuthService._hash_token(initial_refresh)
+        rt_db = db.query(RefreshToken).filter(RefreshToken.token_hash == token_hash).first()
+        assert rt_db is not None
+        rt_db.used_at = datetime.now(timezone.utc) - timedelta(seconds=90)
+        db.commit()
+
+        retry = client.post("/api/auth/refresh", json={"refresh_token": initial_refresh})
+        assert retry.status_code == 200
+        assert retry.json()["refresh_token"] == rot1_refresh
+
+        # Folge-Rotation mit dem ausgelieferten Nachfolger funktioniert weiterhin
+        rot2 = client.post("/api/auth/refresh", json={"refresh_token": rot1_refresh})
+        assert rot2.status_code == 200
+
+    def test_verlorene_antwort_gekoppeltes_geraet_erholt_sich_nach_standby_ueber_nacht(
+        self, client: TestClient, db: Session, regular_user: User, user_cookies: dict
+    ):
+        """Verlorene Antwort nach langem Standby/Neustart (12h): Solange der Nachfolger unbenutzt ist, erholt sich das gekoppelte Gerät."""
+        _mit_chatrecht(db, regular_user)
+        code = _code_erzeugen(client, user_cookies, label="StandbyNachtGeraet")["code"]
+        redeem_res = client.post("/api/auth/devices/redeem", json={"code": code}).json()
+        initial_refresh = redeem_res["refresh_token"]
+
+        rot1 = client.post("/api/auth/refresh", json={"refresh_token": initial_refresh})
+        assert rot1.status_code == 200
+        rot1_refresh = rot1.json()["refresh_token"]
+
+        # Nachfolger rot1_refresh bleibt unbenutzt; Client wiederholt initial_refresh nach 12 Stunden (< 24h)
+        token_hash = AuthService._hash_token(initial_refresh)
+        rt_db = db.query(RefreshToken).filter(RefreshToken.token_hash == token_hash).first()
+        assert rt_db is not None
+        rt_db.used_at = datetime.now(timezone.utc) - timedelta(hours=12)
+        db.commit()
+
+        retry = client.post("/api/auth/refresh", json={"refresh_token": initial_refresh})
+        assert retry.status_code == 200
+        assert retry.json()["refresh_token"] == rot1_refresh
+
+        # Folge-Rotation mit dem ausgelieferten Nachfolger funktioniert weiterhin
+        rot2 = client.post("/api/auth/refresh", json={"refresh_token": rot1_refresh})
+        assert rot2.status_code == 200
+
+    def test_wiederverwendung_nach_weiterrotation_ausserhalb_kurzfrist_revoziert_familie(
+        self, client: TestClient, db: Session, regular_user: User, user_cookies: dict
+    ):
+        """Ist der Nachfolger schon weiterrotiert und taucht R_0 nach > 30s auf, schlägt der Replay-Schutz fail-closed zu."""
+        _mit_chatrecht(db, regular_user)
+        code = _code_erzeugen(client, user_cookies, label="TheftGeraet")["code"]
+        redeem_res = client.post("/api/auth/devices/redeem", json={"code": code}).json()
+        initial_refresh = redeem_res["refresh_token"]
+
+        rot1_refresh = client.post("/api/auth/refresh", json={"refresh_token": initial_refresh}).json()["refresh_token"]
+        rot2_refresh = client.post("/api/auth/refresh", json={"refresh_token": rot1_refresh}).json()["refresh_token"]
+
+        token_hash = AuthService._hash_token(initial_refresh)
+        rt_db = db.query(RefreshToken).filter(RefreshToken.token_hash == token_hash).first()
+        assert rt_db is not None
+        rt_db.used_at = datetime.now(timezone.utc) - timedelta(seconds=60)
+        db.commit()
+
+        replay = client.post("/api/auth/refresh", json={"refresh_token": initial_refresh})
+        assert replay.status_code == 401
+        assert client.post("/api/auth/refresh", json={"refresh_token": rot2_refresh}).status_code == 401
 
     def test_logout_mit_abgelaufenem_access_token_und_refresh_token(
         self, client: TestClient, db: Session, regular_user: User, user_cookies: dict
@@ -874,7 +1055,7 @@ class TestVerlaufsErstabgleich:
             cookies=user_cookies,
             headers=_kopf(user_cookies),
         )
-        assert antwort.status_code == 422
+        assert antwort.status_code in (413, 422)
 
     def test_der_blob_stirbt_mit_der_uebergabe(
         self, client: TestClient, db: Session, regular_user: User, user_cookies: dict

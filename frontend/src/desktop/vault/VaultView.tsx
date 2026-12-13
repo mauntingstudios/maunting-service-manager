@@ -37,6 +37,7 @@ import { begruessungSchluessel } from '@/lib/tageszeit'
 import { setzeTresorSchutz } from '../tauri'
 import { useShallow } from 'zustand/react/shallow'
 import { useMedienabfrage } from '@/hooks/useMedienabfrage'
+import { sitzungNeuVerbinden } from '@/desktop/transport'
 import { getLocalVaultSalt, useVaultStore } from './vaultStore'
 import { PAPIERKORB_TAGE, istBekannteKategorie, type VaultItem } from './vaultEintrag'
 import { fehlerText } from './tresorFehler'
@@ -138,10 +139,14 @@ export function VaultView({ mode = 'personal', team }: VaultViewProps = {}) {
       syncStatus: s.syncStatus,
       error: s.error,
       needsSlot: s.needsSlot,
+      needsRotation: s.needsRotation,
       keyVersion: s.keyVersion,
+      fingerprint: s.fingerprint,
+      anchorConflictFingerprint: s.anchorConflictFingerprint,
       loadStatus: s.loadStatus,
       setup: s.setup,
       unlock: s.unlock,
+      ankerBestaetigen: s.ankerBestaetigen,
       rotateVault: s.rotateVault,
       rotationState: s.rotationState,
       abortRotation: s.abortRotation,
@@ -224,6 +229,7 @@ export function VaultView({ mode = 'personal', team }: VaultViewProps = {}) {
 
   const [teamBusy, setTeamBusy] = useState(false)
   const [teamSearchQuery, setTeamSearchQuery] = useState('')
+  const [isReconnecting, setIsReconnecting] = useState(false)
 
   const isInitialized = isTeam ? teamStore.isInitialized : personalStore.isInitialized
   const isUnlocked = isTeam ? teamStore.isUnlocked : personalStore.isUnlocked
@@ -240,10 +246,8 @@ export function VaultView({ mode = 'personal', team }: VaultViewProps = {}) {
   const isDeviceAuthorized = personalStore.isDeviceAuthorized
 
   // Team-Tresor angleichen: Schlüsselstand überholt (Rotation lief anderswo)?
-  // Dann lautlos mit der neuen Hülle neu öffnen. Der Gründer rotiert bei
-  // Rotations-Bedarf automatisch — einmal je Schlüsselstand, bei Fehlschlag
-  // erneut beim nächsten Öffnen. Einen Hinweis gibt es nicht mehr.
-  const autoRotiertFuer = useRef<string | null>(null)
+  // Dann lautlos mit der neuen Hülle neu öffnen. Stille Auto-Rotation für den
+  // Gründer entfällt (M3: Rotation erfordert frischen Kontonachweis via Banner/Dialog).
   useEffect(() => {
     if (!isTeam || !team?.id || !isUnlocked) return
     const tid = team.id
@@ -261,22 +265,6 @@ export function VaultView({ mode = 'personal', team }: VaultViewProps = {}) {
         status.key_version !== neu.keyVersion
       ) {
         await useTeamVaultStore.getState().unlock(tid)
-        return
-      }
-      const marke = `${tid}:${status.key_version ?? '?'}`
-      if (neu.needsRotation && neu.isOwner && autoRotiertFuer.current !== marke) {
-        autoRotiertFuer.current = marke
-        const ok = await useTeamVaultStore.getState().rotateVault(tid)
-        if (abgebrochen) return
-        if (ok) {
-          toast.success(t('teams.vaultKeyRotated'))
-        } else {
-          // Freigeben, damit das nächste Öffnen es erneut versucht — sonst
-          // bliebe der Bedarf ohne Banner für immer unerledigt liegen.
-          autoRotiertFuer.current = null
-          const fehler = useTeamVaultStore.getState().error
-          if (fehler) toast.error(fehler)
-        }
       }
     }
     void angleichen()
@@ -285,7 +273,7 @@ export function VaultView({ mode = 'personal', team }: VaultViewProps = {}) {
       abgebrochen = true
       window.removeEventListener('focus', angleichen)
     }
-  }, [isTeam, team?.id, isUnlocked, t])
+  }, [isTeam, team?.id, isUnlocked])
 
   // Team-Tresor: richtet sich beim Gründer von selbst ein — einen
   // Einrichtungs-Klick gibt es nicht mehr. Einzige Voraussetzung ist die
@@ -367,23 +355,60 @@ export function VaultView({ mode = 'personal', team }: VaultViewProps = {}) {
   const activeDateiHinzufuegen = isTeam ? teamStore.dateiHinzufuegen : personalStore.dateiHinzufuegen
 
   const activeSyncWithServer = async () => {
-    if (isTeam) {
-      if (team?.id) await teamStore.syncWithServer(team.id)
-    } else {
+    if (isReconnecting) return
+    setIsReconnecting(true)
+    try {
+      const istTauri = typeof window !== 'undefined' && ('__TAURI_INTERNALS__' in window || '__TAURI__' in window)
+      if (istTauri) {
+        await sitzungNeuVerbinden().catch(() => false)
+      } else {
+        const auth = useAuthStore.getState()
+        if (syncStatus === 'error') {
+          await auth.checkAuth().catch(() => {})
+        } else if (!auth.isAuthenticated) {
+          void auth.checkAuth().catch(() => {})
+        }
+      }
+      const zeigeSyncHinweis = (davor: boolean, danachStatus: string) => {
+        if (!davor) return
+        if (danachStatus === 'offline') {
+          toast.info(t('mss.vault.offlineHinweis'))
+        } else if (danachStatus === 'error') {
+          toast.error(t('mss.vault.abgleichAbgelehnt'))
+        }
+      }
+      const davorOfflineOderFehler = syncStatus === 'offline' || syncStatus === 'error'
+      if (isTeam) {
+        if (team?.id) {
+          if (useTeamVaultStore.getState().syncStatus === 'error') {
+            useTeamVaultStore.setState({ syncStatus: 'idle', error: null })
+          }
+          await teamStore.syncWithServer(team.id)
+          zeigeSyncHinweis(davorOfflineOderFehler, useTeamVaultStore.getState().syncStatus)
+        }
+        return
+      }
+      if (useVaultStore.getState().syncStatus === 'error' && !useVaultStore.getState().zurueckgesetzt) {
+        useVaultStore.setState({ syncStatus: 'offline' })
+      }
       await personalStore.syncWithServer()
+      const danach = useVaultStore.getState()
+      zeigeSyncHinweis(davorOfflineOderFehler && !danach.zurueckgesetzt, danach.syncStatus)
+    } finally {
+      setIsReconnecting(false)
     }
   }
 
-  const handleTeamRotate = async () => {
+  const handleTeamRotate = async (nachweis: import('./teamVaultStore').TeamVaultRotationNachweis) => {
     if (!team?.id || rotBusy) return
     setRotBusy(true)
     try {
-      const ok = await teamStore.rotateVault(team.id)
+      const ok = await teamStore.rotateVault(team.id, nachweis)
       if (ok) {
         toast.success(t('teams.vaultKeyRotated'))
         setRotationOpen(false)
       } else {
-        toast.error(teamStore.error || t('mss.vault.speichernFehlgeschlagen'))
+        toast.error(useTeamVaultStore.getState().error || t('mss.vault.speichernFehlgeschlagen'))
       }
     } finally {
       setRotBusy(false)
@@ -411,6 +436,27 @@ export function VaultView({ mode = 'personal', team }: VaultViewProps = {}) {
   const [ansicht, setAnsicht] = useState<Ansicht>('uebersicht')
   const [filter, setFilter] = useState<TresorFilter>('alle')
   const [ordnerFilter, setOrdnerFilter] = useState<string | null>(null)
+  const [kopfVersteckt, setKopfVersteckt] = useState(false)
+  const letzteScrollY = useRef(0)
+
+  useEffect(() => {
+    setKopfVersteckt(false)
+    letzteScrollY.current = 0
+  }, [ansicht])
+
+  const beiInhaltScroll = (e: React.UIEvent<HTMLDivElement>) => {
+    const ziel = e.target
+    if (!(ziel instanceof HTMLElement)) return
+    const y = Math.max(0, ziel.scrollTop)
+    if (y <= 16) {
+      setKopfVersteckt(false)
+    } else if (y > letzteScrollY.current + 6 && y > 56) {
+      setKopfVersteckt(true)
+    } else if (y < letzteScrollY.current - 6) {
+      setKopfVersteckt(false)
+    }
+    letzteScrollY.current = y
+  }
   const [lokalOeffnen, setLokalOeffnen] = useState<TresorOeffnenAnfrage | null>(null)
   const offnenAnfrage = useTresorOeffnenAnfrage((s) => (isTeam ? null : s.anfrage))
   const aktivesOeffnenZiel = offnenAnfrage ?? lokalOeffnen
@@ -1010,7 +1056,12 @@ export function VaultView({ mode = 'personal', team }: VaultViewProps = {}) {
         .sort((a, b) => a.service.localeCompare(b.service))
     }
     const sichtbar = bekannt.filter((item) => !item.trashedAt && !item.archivedAt)
-    const gefiltert = sichtbar.filter((item) => passtZumFilter(item, filter))
+    // Medien gehören in „Fotos“, lose Dateien in „Dateien“ — in „Tresor → Alle“ bleibt nur Text/Zugang.
+    const ohneMedienInTresor =
+      ansicht === 'tresor' && !ordnerFilter
+        ? sichtbar.filter((item) => !istMedium(item) && (filter !== 'alle' || item.category !== 'datei'))
+        : sichtbar
+    const gefiltert = ohneMedienInTresor.filter((item) => passtZumFilter(item, filter))
     if (ordnerFilter) {
       return gefiltert
         .filter((item) => item.id !== ordnerFilter && pfadVon(item.ordner, ordnerListe).some((ordner) => ordner.id === ordnerFilter))
@@ -1122,6 +1173,8 @@ export function VaultView({ mode = 'personal', team }: VaultViewProps = {}) {
         teamUnlock={teamStore.unlock}
         teamLoadStatus={teamStore.loadStatus}
         teamNeedsSlot={teamStore.needsSlot}
+        teamAnchorConflictFingerprint={teamStore.anchorConflictFingerprint}
+        onTeamConfirmAnchor={teamStore.ankerBestaetigen}
         isBiometricsEnabled={isBiometricsEnabled}
         isBiometricsSupported={isBiometricsSupported}
         isDeviceAuthorized={isDeviceAuthorized}
@@ -1201,11 +1254,15 @@ export function VaultView({ mode = 'personal', team }: VaultViewProps = {}) {
         }
       />
 
-      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+      <div
+        onScrollCapture={beiInhaltScroll}
+        className="flex min-w-0 flex-1 flex-col overflow-hidden"
+      >
       <VaultHeaderBereich
         ansichtsTitel={ansichtsTitel}
         isTeam={isTeam}
         teamName={team?.name}
+        teamFingerprint={isTeam ? teamStore.fingerprint : null}
         ansicht={ansicht}
         filter={filter}
         onFilterChange={setFilter}
@@ -1224,8 +1281,10 @@ export function VaultView({ mode = 'personal', team }: VaultViewProps = {}) {
           }
         }}
         syncStatus={syncStatus}
+        isReconnecting={isReconnecting}
         onSyncWithServer={activeSyncWithServer}
         showRotationPreparedBanner={isTeam && teamStore.rotationState === 'prepared'}
+        showRotationNeededBanner={isTeam && teamStore.needsRotation && isOwner}
         isOwner={isOwner}
         onOpenRotation={() => setRotationOpen(true)}
         onAbortRotation={() => {
@@ -1241,6 +1300,7 @@ export function VaultView({ mode = 'personal', team }: VaultViewProps = {}) {
         onSavingHintChange={setIsSavingHint}
         onSaveHint={activeSaveHint}
         onClearEditHintInput={() => setEditHintInput('')}
+        kopfVersteckt={kopfVersteckt}
       />
 
       {/* ÜBERSICHT / LISTE */}
@@ -1291,6 +1351,10 @@ export function VaultView({ mode = 'personal', team }: VaultViewProps = {}) {
           onAlleEintraege={() => {
             setAnsicht('tresor')
             setFilter('alle')
+            setOrdnerFilter(null)
+          }}
+          onAlleFotos={() => {
+            setAnsicht('fotos')
             setOrdnerFilter(null)
           }}
           onFilterAnsicht={(zielFilter) => {
@@ -1440,14 +1504,6 @@ export function VaultView({ mode = 'personal', team }: VaultViewProps = {}) {
             setAnsicht(naechste)
             if (naechste === 'tresor') setFilter('alle')
             if (naechste !== 'tresor') setOrdnerFilter(null)
-          }}
-          onNeuerEintrag={() => {
-            if (ansicht === 'tresor' && filter === 'notizen') {
-              setNotizBearbeitet(null)
-              setNotizDialogOffen(true)
-            } else {
-              openNewEntryModal()
-            }
           }}
           anzahlImPapierkorb={anzahlImPapierkorb}
           notizenAktiv={ansicht === 'tresor' && filter === 'notizen'}

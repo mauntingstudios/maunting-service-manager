@@ -31,12 +31,27 @@ vi.mock('@/browser/MessengerHintergrund', () => ({
 
 describe('Shell', () => {
   it('hält das Gerätepostfach auch außerhalb des Messengers offen', () => {
-    render(
-      <MemoryRouter initialEntries={['/servers']}>
-        <Routes><Route path="/servers" element={<Shell />} /></Routes>
-      </MemoryRouter>,
-    )
-    expect(screen.getByTestId('queue-background')).toBeInTheDocument()
+    usePermissionsStore.setState({
+      me: {
+        is_owner: false,
+        role_id: 1,
+        role_name: 'user',
+        global_keys: ['messenger.use'],
+        server_keys: {},
+      },
+      isLoading: false,
+      error: null,
+    })
+    try {
+      render(
+        <MemoryRouter initialEntries={['/servers']}>
+          <Routes><Route path="/servers" element={<Shell />} /></Routes>
+        </MemoryRouter>,
+      )
+      expect(screen.getByTestId('queue-background')).toBeInTheDocument()
+    } finally {
+      usePermissionsStore.setState({ me: null, isLoading: false, error: null })
+    }
   })
 
   const renderShell = (path = '/audit') => render(
@@ -44,6 +59,7 @@ describe('Shell', () => {
       <Routes>
         <Route path="/" element={<Shell />}>
           <Route index element={<div>Dashboard</div>} />
+          <Route path="dashboard" element={<div>Dashboard</div>} />
           <Route path="audit" element={<div>Audit</div>} />
           <Route path="admin/audit" element={<div>Audit</div>} />
           <Route path="docs" element={<div>Hilfe</div>} />
@@ -65,7 +81,7 @@ describe('Shell', () => {
   })
 
   it('zeigt auf Dashboard-Routen die Reiterzeile der Server-Verwaltung', () => {
-    renderShell('/')
+    renderShell('/dashboard')
     expect(screen.getByRole('tablist', { name: i18n.t('mss.dashboard.bereiche') })).toBeInTheDocument()
     expect(screen.getByRole('tab', { name: i18n.t('nav.dashboard') })).toHaveAttribute('aria-selected', 'true')
   })

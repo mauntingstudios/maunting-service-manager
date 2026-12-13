@@ -92,7 +92,7 @@ curl -fsSL https://raw.githubusercontent.com/mauntingstudios/maunting-service-ma
 3. **Database Configuration:** Configures a dedicated, unprivileged PostgreSQL database and role (`msm`), enforcing secure authentication.
 4. **Rootless Docker:** Configures user namespaces and rootless Docker to ensure hosted containers execute without host root privileges.
 5. **Systemd Services:** Registers and enables systemd service units for the FastAPI backend, sidecars, and local agent.
-6. **TLS Reverse Proxy:** Configures Caddy to reverse-proxy traffic to the internal backend and frontend while provisioning automatic SSL certificates.
+6. **TLS Reverse Proxy:** Configures Caddy to reverse-proxy traffic to the internal backend and frontend while provisioning automatic SSL certificates and enforcing an outer `request_body { max_size 128MB }` limit (the backend middleware enforces tighter per-route limits such as 16 MiB default, 9 MiB for `/api/vault/blind-sync`, and 112 MiB for file uploads).
 
 ### Resuming a Partial Installation
 
@@ -197,7 +197,7 @@ MSM provides a dedicated API contract for external billing platforms (WHMCS, Ble
 
 MSM structures credentials across three strict isolation layers:
 
-1. **Panel-Wide Credentials:** System-level API keys (e.g. OpenAI, ElevenLabs, DWD, weather providers) managed exclusively by Root administrators.
+1. **Panel-Wide Credentials:** System-level API keys (e.g. Anthropic, OpenAI, OpenRouter, ElevenLabs, DWD, weather providers) managed exclusively by Root administrators.
 2. **User Credentials:** Personal API tokens, SSH keys, and encrypted vault secrets owned by individual accounts.
 3. **Server Credentials:** Instance-specific environment variables, database passwords, and webhook secrets bound to a single container instance.
 
@@ -244,6 +244,17 @@ The documents module edits texts together in realtime. The Node process `docs-si
 - **Secrets:** `MSM_DOCS_SIDECAR_TOKEN` and `MSM_DOCS_COLLAB_SECRET` must match in `backend/.env` and `docs-sidecar/.env`; install/update generate missing values. `MSM_DOCS_SIGNING_SECRET` is read by the backend only and belongs in `backend/.env`.
 - **Service:** `msm-docs-sidecar.service`, exactly one instance (process-local collab state).
 - **Release:** shipped in the panel tarball under `docs-sidecar/` (`server.mjs`, `package.json`, `package-lock.json`); verified on every build.
+- **Project Wiki:** The optional AI project wiki (`ai.projects.wiki`, off by default per project) reuses `docs-sidecar` when teams co-edit a Knowledge Card via Maunting Docs (`docs_enabled` required). Without `docs-sidecar`, workspace storage (`.singra/wiki/`), Markdown editing, Mermaid diagrams, worker generation, and semantic search via `ai_embedding_service` remain available.
+
+---
+
+## E-Invoice Toolchain (Factur-X / PDF/A-3 and KoSIT Validator)
+
+For the native shop, `install.sh` and `update.sh` provision the system tools required to embed Factur-X CII XML into PDF/A-3b containers and validate XRechnung documents:
+
+- **System packages (`apt-get`):** `ghostscript`, `default-jre-headless` (Java 11+), `unzip`, and `icc-profiles-free`.
+- **Pinned artifacts (`backend/scripts/fetch_einvoice_toolchain.py`):** Installs SHA-256-verified releases of the KoSIT Validator (`v1.6.3`), XRechnung `3.0.2` validation configuration (`v2026-08-31`), and veraPDF Greenfield CLI (`1.30.4`) under `/opt/msm/backend/tools/einvoice/` during setup and updates. Archive extraction rejects path traversal and symlinks.
+- **No runtime downloads & fail-closed reporting:** The panel never downloads binaries during runtime. In air-gapped environments, setup/updates emit a warning and continue; the shop still issues human-readable PDFs alongside XRechnung XML, and never claims PDF/A-3 compliance unless veraPDF validates the output (`GET /api/shop/admin/einvoice-toolchain`, `POST /api/shop/admin/invoices/{id}/validate`).
 
 ---
 

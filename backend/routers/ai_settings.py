@@ -28,6 +28,7 @@ from schemas.ai_settings import (
     AiMapTilerStatus,
     AiMemorySearchStatus,
     AiMemorySearchUpdate,
+    AiPersonalizationSettings,
     AiRoleLimitsResponse,
     AiRoleLimitsUpdate,
     RoleAiModelAccessResponse,
@@ -96,6 +97,8 @@ def _role_response(db: Session, role: Role) -> AiRoleLimitsResponse:
         role_name=role.name,
         configured=row is not None,
         allow_all_models=row.allow_all_models if row is not None else True,
+        router_only=bool(getattr(row, "router_only", False)) if row is not None else False,
+        soft_cap_downgrade=bool(getattr(row, "soft_cap_downgrade", False)) if row is not None else False,
         model_access=model_access,
         updated_at=row.updated_at if row is not None else None,
         max_context_tokens=row.max_context_tokens if row is not None else None,
@@ -148,6 +151,16 @@ def update_role_limits(
         if "allow_all_models" in genannt
         else (bisher.allow_all_models if bisher else True)
     )
+    router_only = (
+        bool(genannt["router_only"])
+        if "router_only" in genannt
+        else (bool(getattr(bisher, "router_only", False)) if bisher else False)
+    )
+    soft_cap_downgrade = (
+        bool(genannt["soft_cap_downgrade"])
+        if "soft_cap_downgrade" in genannt
+        else (bool(getattr(bisher, "soft_cap_downgrade", False)) if bisher else False)
+    )
     # Wie bei `allow_all_models`: ein fehlendes Feld behaelt den gespeicherten
     # Wert. Ein ausdrueckliches ``null`` heisst hier „nichts hinterlegt“ —
     # dann gilt der Standarddeckel, nicht „unbegrenzt“.
@@ -157,7 +170,14 @@ def update_role_limits(
         else (bisher.max_context_tokens if bisher else None)
     )
     try:
-        ai_limit_service.set_role_limit(db, role.id, values, allow_all_models=allow_all_models)
+        ai_limit_service.set_role_limit(
+            db,
+            role.id,
+            values,
+            allow_all_models=allow_all_models,
+            router_only=router_only,
+            soft_cap_downgrade=soft_cap_downgrade,
+        )
         ai_limit_service.set_role_context_ceiling(db, role.id, deckel)
         if "model_access" in genannt and genannt["model_access"] is not None:
             ai_limit_service.set_role_model_access(db, role.id, genannt["model_access"])
@@ -802,6 +822,7 @@ def _entry(row: ai_usage_service.AiUsageSummary) -> AiUsageEntry:
     return AiUsageEntry(
         user_id=row.user_id,
         username=row.username,
+        tokens_5h=row.tokens_5h,
         tokens_today=row.tokens_today,
         tokens_week=row.tokens_week,
         tokens_month=row.tokens_month,
@@ -829,12 +850,14 @@ def get_my_usage(
     zur KI selbst haengt an `ai.chat.use`; das hier ist die Rechnung dazu.
     """
     limits = ai_limit_service.resolve_effective_limits(db, user)
+    resets = ai_usage_service.next_window_resets(db, user.id, limits)
     return AiUsageMine(
         **_entry(ai_usage_service.usage_for_user(db, user)).model_dump(),
         limits=EffectiveAiLimitsResponse(
             role_ids=effective_user_role_ids(db, user), **limits.__dict__
         ),
         cost_policy=_kostenpolitik(),
+        **resets,
     )
 
 
@@ -994,3 +1017,46 @@ def set_desktop_settings(
     )
     db.commit()
     return AiDesktopSettings(systembereich=payload.systembereich)
+
+
+@router.get("/settings/personalization", response_model=AiPersonalizationSettings)
+def get_personalization_settings(
+    user: User = Depends(require_global("ai.chat.use")),
+) -> AiPersonalizationSettings:
+    """Liest die persoenlichen KI-Stilvorgaben des angemeldeten Kontos."""
+    from models.user import ai_style_preset_des_benutzers
+
+    return AiPersonalizationSettings(
+        style_preset=ai_style_preset_des_benutzers(user),
+        custom_instructions=getattr(user, "ai_custom_instructions", None) or "",
+    )
+
+
+@router.put("/settings/personalization", response_model=AiPersonalizationSettings)
+def update_personalization_settings(
+    payload: AiPersonalizationSettings,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_global("ai.chat.use")),
+    _: None = Depends(verify_csrf),
+) -> AiPersonalizationSettings:
+    """Speichert Stil-Preset und eigene Hinweise fuer das eigene Konto."""
+    bereinigt = payload.custom_instructions.strip()
+    user.ai_style_preset = payload.style_preset
+    user.ai_custom_instructions = bereinigt or None
+    audit_service.record_privileged_action(
+        db,
+        user_id=user.id,
+        action="ai.personalization.updated",
+        target_type="user",
+        target_id=user.id,
+        details={
+            "style_preset": payload.style_preset,
+            "has_custom_instructions": bool(bereinigt),
+            "custom_instructions_length": len(bereinigt),
+        },
+    )
+    db.commit()
+    return AiPersonalizationSettings(
+        style_preset=payload.style_preset,
+        custom_instructions=bereinigt,
+    )

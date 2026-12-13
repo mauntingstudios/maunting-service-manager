@@ -364,6 +364,8 @@ export interface SchutzStand {
   serie: { tage: number; rekord: number }
   /** Die Schutzdatei war nicht zu lesen; es gilt alles gesperrt. */
   beschaedigt: boolean
+  /** Vom OS-/Router-DNS (z. B. 1.1.1.3) erzwungenes SafeSearch im aktuellen Netz. */
+  dns_safesearch?: boolean
   listen: { kategorie: SchutzKategorie; nachgeladen: boolean; alter_sekunden: number | null }[]
 }
 

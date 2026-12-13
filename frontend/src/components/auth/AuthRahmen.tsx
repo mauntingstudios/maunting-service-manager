@@ -37,9 +37,13 @@ export function AuthRahmen({ children, breite = 'max-w-md' }: AuthRahmenProps) {
       <div className="relative z-10 flex flex-1 flex-col items-center justify-center px-4 py-16 sm:py-20">
         <main className={`w-full ${breite}`}>
           <section className="relative rounded-panel border border-outline-variant/30 bg-surface-container/95 shadow-[0_30px_90px_-45px_hsl(var(--mui-focus)/0.55)]">
-            <div className="absolute -top-9 left-1/2 -translate-x-1/2">
-              <div className="rounded-full border border-outline-variant/40 bg-surface-container p-1.5 shadow-[0_12px_32px_-14px_rgba(0,0,0,0.9)]">
+            <div className="absolute -top-8 left-1/2 -translate-x-1/2">
+              <div className="relative rounded-full shadow-[0_12px_32px_-14px_rgba(0,0,0,0.9)]">
                 <Logo size="lg" />
+                <div
+                  className="pointer-events-none absolute -inset-px bottom-1/2 rounded-t-full border-t border-x border-outline-variant/30"
+                  aria-hidden="true"
+                />
               </div>
             </div>
 

@@ -1,4 +1,5 @@
 import { api, apiStream } from '../client'
+import { ermittleSuchSchutz } from '../../browser/services/sichereSuche'
 import {
   STREAM_EVENTS,
   type AiActionProposal,
@@ -10,6 +11,7 @@ import {
   type AiRunInfo,
   type AiStreamEvent,
   type AiTaskEntry,
+  type AiTaskScope,
   type AiTaskWrite,
   type AiWorkerInfo,
 } from './chatTypes'
@@ -164,7 +166,17 @@ export const chatApi = {
    * Chat-Werkzeuge gehen. Alles, was die KI kann, kann der Benutzer hier auch;
    * alle vier verlangen `ai.tasks.manage`.
    */
-  listTasks: () => api<AiTaskEntry[]>('/ai/tasks'),
+  listTasks: (params?: { scope?: AiTaskScope; team_id?: number }) => {
+    const query = new URLSearchParams()
+    if (params?.scope) {
+      query.set('scope', params.scope)
+    }
+    if (params?.team_id !== undefined) {
+      query.set('team_id', String(params.team_id))
+    }
+    const qs = query.toString()
+    return api<AiTaskEntry[]>(qs ? `/ai/tasks?${qs}` : '/ai/tasks')
+  },
   createTask: (payload: AiTaskWrite) =>
     api<AiTaskEntry>('/ai/tasks', { method: 'POST', body: JSON.stringify(payload) }),
   updateTask: (taskId: string, payload: AiTaskWrite) =>
@@ -301,14 +313,30 @@ export async function streamAiMessage(
       computer_use?: boolean | null
       artifact_install?: boolean | null
     }
+    /** SafeSearch-Status für Singras Websuche (z. B. aus Jugendschutz oder Netzwerk-DNS). */
+    safe_search?: boolean
   },
   onEvent: (event: AiStreamEvent) => void,
   signal?: AbortSignal,
   onConversationResolved?: (conversationId: string) => void,
 ): Promise<void> {
+  let effektivesSafeSearch = payload.safe_search
+  if (effektivesSafeSearch === undefined) {
+    try {
+      const schutz = await ermittleSuchSchutz({ timeoutMs: 750, nurWennPontis: true })
+      if (schutz.sicher) {
+        effektivesSafeSearch = true
+      }
+    } catch {
+      // SafeSearch-Prüfung darf einen normalen Chat-Stream nie blockieren.
+    }
+  }
+  const bodyPayload = effektivesSafeSearch !== undefined
+    ? { ...payload, safe_search: effektivesSafeSearch }
+    : payload
   const response = await apiStream('/ai/conversation/messages/stream', {
     method: 'POST',
-    body: JSON.stringify(payload),
+    body: JSON.stringify(bodyPayload),
     signal,
   })
   const resolvedConvId = response.headers.get('x-conversation-id')

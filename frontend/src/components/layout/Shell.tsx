@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { lazy, Suspense, useEffect, useState } from 'react'
 import { Outlet, useLocation } from 'react-router-dom'
 import { Topbar } from './Topbar'
 import { DashboardReiter } from './DashboardReiter'
@@ -17,12 +17,22 @@ import { TageszeitHintergrund } from './TageszeitHintergrund'
 import { useTageszeitMotiv } from '@/lib/tageszeit'
 import { useAufgeloestesServerWallpaper } from '@/stores/serverWallpaperStore'
 import { usePublicSettingsStore } from '@/stores/publicSettingsStore'
+import { useHasPermission } from '@/hooks/useHasPermission'
 import { useMessengerSperreBereitschaft } from '@/hooks/useMessengerSperre'
 import { usePresenceAndActivity } from '@/hooks/usePresenceAndActivity'
 import { MessengerHintergrund } from '@/browser/MessengerHintergrund'
 import { chatIstOffen } from '@/lib/chatVollbild'
-import { SmartcardWalletModal } from '@/desktop/vault/SmartcardWalletModal'
 import { istDashboardRoute } from '@/desktop/dashboard/dashboardWege'
+import { PANEL_HOME } from '@/lib/panelWege'
+
+const SmartcardWalletModal =
+  import.meta.env.MODE !== 'test' && typeof __MSM_APP__ === 'string' && __MSM_APP__ === 'web'
+    ? null
+    : lazy(() =>
+        import('@/desktop/vault/SmartcardWalletModal').then((m) => ({
+          default: m.SmartcardWalletModal,
+        })),
+      )
 
 /** Was die Hülle ihren Seiten über den Outlet-Kontext mitteilt. */
 export interface ShellOutletKontext {
@@ -34,11 +44,14 @@ export function Shell() {
   useMessengerSperreBereitschaft()
 
   const socialEnabled = usePublicSettingsStore((s) => s.social_enabled)
+  const canUseMessenger = useHasPermission('messenger.use')
+  const canAccessSocial = socialEnabled && canUseMessenger
   const [walletOpen, setWalletOpen] = useState(false)
 
-  const { status: presenceStatus, effectiveStatus: presenceEffektiv, changeStatus: handlePresenceChange } = usePresenceAndActivity(socialEnabled, true)
+  const { status: presenceStatus, effectiveStatus: presenceEffektiv, changeStatus: handlePresenceChange } = usePresenceAndActivity(canAccessSocial, true)
 
   useEffect(() => {
+    if (!SmartcardWalletModal) return
     const handleOpenWallet = () => setWalletOpen(true)
     window.addEventListener('msm:open-wallet', handleOpenWallet)
     return () => window.removeEventListener('msm:open-wallet', handleOpenWallet)
@@ -130,7 +143,7 @@ export function Shell() {
           onPresenceChange={handlePresenceChange}
         />
       )}
-      {!chatVollbild && zeigeDashboardReiter && <DashboardReiter />}
+      {!chatVollbild && zeigeDashboardReiter && <DashboardReiter dashboardPath={PANEL_HOME} />}
 
       <OfflineBanner />
       <RolePreviewBanner />
@@ -168,18 +181,22 @@ export function Shell() {
 
       {/* Push- & Pop-up-Benachrichtigungen bei Server-Vorfällen & Kalender-Erinnerungen */}
       <ServerIncidentNotifier />
-      <FreundschaftsWache />
+      {canAccessSocial && <FreundschaftsWache />}
       <PasskeyFernBestaetigung />
-      {socialEnabled && !isChatPage && <MessengerHintergrund />}
+      {canAccessSocial && !isChatPage && <MessengerHintergrund />}
 
       {/* Aktive Pop-ups / Ankündigungen des Panels */}
-      <PanelPopupModal />
+      <PanelPopupModal surface="panel" />
 
       {/* Anruf-Overlay für Direkt- und Gruppenanrufe (global im Shell verfügbar) */}
-      <AnrufEbene />
+      {canAccessSocial && <AnrufEbene />}
 
       {/* Vollbild Smartcard-Wallet-Modus für Mobilgeräte */}
-      <SmartcardWalletModal isOpen={walletOpen} onClose={() => setWalletOpen(false)} />
+      {walletOpen && SmartcardWalletModal && (
+        <Suspense fallback={null}>
+          <SmartcardWalletModal isOpen={true} onClose={() => setWalletOpen(false)} />
+        </Suspense>
+      )}
     </div>
   )
 }

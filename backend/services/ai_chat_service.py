@@ -210,24 +210,34 @@ async def generate_conversation_title_llm(
     first_prompt: str,
     provider_id: int,
     model: str | None = None,
+    user_id: int | None = None,
 ) -> None:
     """Erzeugt im Hintergrund ueber das gewaehlte KI-Modell einen praegnanten 3-5 Woerter Titel."""
     import httpx
     from database import SessionLocal
     from models.ai_provider import AiProvider
     from models.ai_conversation import AiConversation
+    from services import ai_custom_ssrf, ai_provider_registry, ai_provider_service
     from services.ai_provider_service import resolve_api_key
+    from services.ai_redaction import redact_sensitive_text
 
     db = SessionLocal()
+    client: httpx.AsyncClient | None = None
     try:
         conv = db.get(AiConversation, conversation_id)
         provider = db.get(AiProvider, provider_id)
         if conv is None or provider is None or not provider.enabled:
             return
+        uid = user_id or conv.user_id
+        if uid is None or not ai_provider_service.spricht(provider, ai_provider_registry.CHAT):
+            return
+        if (provider.provider_kind or "").lower() == "anthropic":
+            return
 
-        api_key = resolve_api_key(provider)
-        base_url = (provider.api_base_url or "https://api.openai.com/v1").rstrip("/")
+        api_key = resolve_api_key(db, provider, uid)
+        base_url = ai_provider_service.base_url(provider).rstrip("/")
         chosen_model = model or provider.default_model or "gpt-4o-mini"
+        safe_prompt = redact_sensitive_text(first_prompt)[:500]
 
         headers = {"Content-Type": "application/json"}
         if api_key:
@@ -244,7 +254,7 @@ async def generate_conversation_title_llm(
             },
             {
                 "role": "user",
-                "content": first_prompt[:500],
+                "content": safe_prompt,
             },
         ]
         payload = {
@@ -254,18 +264,24 @@ async def generate_conversation_title_llm(
             "temperature": 0.3,
         }
 
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            resp = await client.post(f"{base_url}/chat/completions", headers=headers, json=payload)
-            if resp.status_code == 200:
-                data = resp.json()
-                raw_title = data.get("choices", [{}])[0].get("message", {}).get("content", "").strip()
-                raw_title = raw_title.strip('"\'`').rstrip(".!?:")
-                if raw_title and len(raw_title) >= 3:
-                    conv.title = raw_title[:80]
-                    db.commit()
+        if (provider.provider_kind or "").lower() == "custom":
+            client, _ = await ai_custom_ssrf.pinned_http_client_async(None, base_url)
+        else:
+            client = httpx.AsyncClient(timeout=10.0, follow_redirects=False)
+
+        resp = await client.post(f"{base_url}/chat/completions", headers=headers, json=payload)
+        if resp.status_code == 200:
+            data = resp.json()
+            raw_title = data.get("choices", [{}])[0].get("message", {}).get("content", "").strip()
+            raw_title = redact_sensitive_text(raw_title).strip('"\'`').rstrip(".!?:")
+            if raw_title and len(raw_title) >= 3:
+                conv.title = raw_title[:80]
+                db.commit()
     except Exception as exc:
-        logger.debug("Hintergrund-Titelgenerierung fehlgeschlagen: %s", exc)
+        logger.debug("Hintergrund-Titelgenerierung fehlgeschlagen: %s", type(exc).__name__)
     finally:
+        if client is not None:
+            await client.aclose()
         db.close()
 
 

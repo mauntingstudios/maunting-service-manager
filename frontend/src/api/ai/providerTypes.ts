@@ -165,6 +165,7 @@ export interface AiRoleLimitsResponse {
   role_id: number
   role_name: string
   configured: boolean
+  five_hour_token_limit?: number | null
   daily_token_limit: number | null
   weekly_token_limit: number | null
   monthly_token_limit: number | null
@@ -175,11 +176,14 @@ export interface AiRoleLimitsResponse {
   max_attachment_storage_mb: number | null
   max_context_tokens: number | null
   allow_all_models: boolean
+  router_only?: boolean
+  soft_cap_downgrade?: boolean
   model_access: RoleAiModelAccessItem[]
   updated_at: string | null
 }
 
 export interface AiRoleLimitsUpdate {
+  five_hour_token_limit?: number | null
   daily_token_limit: number | null
   weekly_token_limit: number | null
   monthly_token_limit: number | null
@@ -190,6 +194,8 @@ export interface AiRoleLimitsUpdate {
   max_attachment_storage_mb?: number | null
   max_context_tokens?: number | null
   allow_all_models?: boolean
+  router_only?: boolean
+  soft_cap_downgrade?: boolean
   model_access?: RoleAiModelAccessItem[]
 }
 
@@ -574,6 +580,7 @@ export interface AiCostPolicy {
 export interface AiUsageEntry {
   user_id: number
   username: string
+  tokens_5h?: number
   tokens_today: number
   tokens_week: number
   tokens_month: number
@@ -641,7 +648,12 @@ export interface AiUsageEvents {
 /** Der eigene Verbrauch — mit den Grenzen daneben, gegen die er läuft. */
 export interface AiUsageMine extends AiUsageEntry {
   cost_policy: AiCostPolicy
+  reset_5h_at?: string | null
+  reset_today_at?: string | null
+  reset_week_at?: string | null
+  reset_month_at?: string | null
   limits: {
+    five_hour_token_limit?: number | null
     daily_token_limit: number | null
     weekly_token_limit: number | null
     monthly_token_limit: number | null
@@ -731,4 +743,51 @@ export interface AiProviderWrite {
   allow_all_models?: boolean
   operator_api_key?: string
   clear_operator_api_key?: boolean
+}
+
+export type AiRouterRoutingMode = 'quality' | 'free_first_tier' | 'free_first_global'
+
+export interface AiRouterPoolEntry {
+  provider_id: number
+  model: string
+  is_free?: boolean
+  provider_name?: string
+  available?: boolean
+}
+
+export interface AiRouterAvailableProviderModels {
+  provider_id: number
+  provider_name: string
+  provider_kind: string
+  models: string[]
+}
+
+export interface AiRouterConfig {
+  enabled: boolean
+  routing_mode?: AiRouterRoutingMode
+  router_provider_id: number | null
+  ready: boolean
+  eco_models: AiRouterPoolEntry[]
+  standard_models: AiRouterPoolEntry[]
+  flagship_models: AiRouterPoolEntry[]
+  fallback_models: AiRouterPoolEntry[]
+  eco_weight: number
+  standard_weight: number
+  flagship_weight: number
+  fallback_weight: number
+  available_providers: AiRouterAvailableProviderModels[]
+  updated_at: string | null
+}
+
+export interface AiRouterConfigUpdate {
+  enabled?: boolean
+  routing_mode?: AiRouterRoutingMode
+  eco_models?: Array<{ provider_id: number; model: string; is_free?: boolean }>
+  standard_models?: Array<{ provider_id: number; model: string; is_free?: boolean }>
+  flagship_models?: Array<{ provider_id: number; model: string; is_free?: boolean }>
+  fallback_models?: Array<{ provider_id: number; model: string; is_free?: boolean }>
+  eco_weight?: number
+  standard_weight?: number
+  flagship_weight?: number
+  fallback_weight?: number
 }

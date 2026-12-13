@@ -36,6 +36,8 @@ from services.ai_project_git import (
     git_status,
     merge_to_main,
     resolve_git_token_for_user,
+    validate_git_branch,
+    validate_git_remote_url,
 )
 from services.ai_project_command import (
     _ALLOWED_DEV_BINARIES,
@@ -82,6 +84,28 @@ def ensure_project_workspace(project: AiProject) -> Path:
     return ws
 
 
+_RESERVED_WORKSPACE_SEGMENTS = frozenset({".git", ".singra"})
+_RESERVED_WORKSPACE_FILES = frozenset({".singra-env.json"})
+
+
+def _ist_reservierter_workspace_pfad(parts: list[str]) -> bool:
+    low = [p.lower() for p in parts if p]
+    if any(p == ".git" or is_internal_release_dir(p) for p in low):
+        return True
+    if ".singra" in low:
+        # Das Standard-Wiki (.singra/wiki/...) im Projekt-Wurzelverzeichnis bleibt beschreibbar;
+        # alle uebrigen .singra-Pfade (z. B. .singra/state.json oder verschachtelte .singra/) sind gesperrt.
+        if (
+            low[0] == ".singra"
+            and len(low) >= 3
+            and low[1] == "wiki"
+            and ".singra" not in low[1:]
+        ):
+            return False
+        return True
+    return False
+
+
 def normalize_rel_path(rel_path: str) -> str:
     cleaned = (rel_path or "").replace("\\", "/").strip().lstrip("/")
     if not cleaned:
@@ -92,8 +116,14 @@ def normalize_rel_path(rel_path: str) -> str:
     if not _SAFE_REL_PATH_RE.match(norm):
         raise AiProjectError("Dateipfad enthält nicht unterstützte Sonderzeichen")
 
-    # Regelwerke gehören ausschließlich in das Stammverzeichnis
+    parts = [p for p in norm.split("/") if p]
+    if _ist_reservierter_workspace_pfad(parts):
+        raise AiProjectError("Interne Git- und Singra-Verzeichnisse dürfen nicht direkt beschrieben werden")
     basename = posixpath.basename(norm).lower()
+    if basename in _RESERVED_WORKSPACE_FILES:
+        raise AiProjectError("Interne Singra-Metadatendateien dürfen nicht direkt beschrieben werden")
+
+    # Regelwerke gehören ausschließlich in das Stammverzeichnis
     if basename in ("agents.md", "gemini.md") and "/" in norm:
         return "AGENTS.md" if basename == "agents.md" else "GEMINI.md"
 
@@ -227,6 +257,9 @@ def create_project(
     clean_name = (name or "").strip()
     if not clean_name:
         raise AiProjectError("Projektname darf nicht leer sein")
+    from services import ai_project_quota_service
+
+    ai_project_quota_service.check_can_create_project(db, user)
     if team_id is not None:
         member = (
             db.query(TeamMember)
@@ -256,6 +289,11 @@ def create_project(
 
     eff_local = (local_path or local_directory or "").strip() or None
 
+    clean_repo_url = (git_repo_url or "").strip() or None
+    if clean_repo_url:
+        validate_git_remote_url(clean_repo_url)
+    clean_branch = validate_git_branch(git_branch)
+
     project = AiProject(
         id=str(uuid4()),
         user_id=user.id,
@@ -268,8 +306,8 @@ def create_project(
         workspace_mode=ws_mode,
         local_path=eff_local,
         git_provider=git_provider if git_provider in ("github", "gitlab", "custom", None) else None,
-        git_repo_url=(git_repo_url or "").strip() or None,
-        git_branch=(git_branch or "main").strip()[:120] or "main",
+        git_repo_url=clean_repo_url,
+        git_branch=clean_branch,
     )
     db.add(project)
     db.flush()
@@ -350,9 +388,12 @@ def update_project(
     if git_provider is not None:
         project.git_provider = git_provider if git_provider in ("github", "gitlab", "custom") else None
     if git_repo_url is not None:
-        project.git_repo_url = git_repo_url.strip() or None
+        clean_repo_url = git_repo_url.strip() or None
+        if clean_repo_url:
+            validate_git_remote_url(clean_repo_url)
+        project.git_repo_url = clean_repo_url
     if git_branch is not None:
-        project.git_branch = git_branch.strip()[:120] or "main"
+        project.git_branch = validate_git_branch(git_branch)
     if git_token and git_token.strip():
         try:
             from models.credential import KIND_GITHUB_TOKEN
@@ -447,8 +488,62 @@ def list_project_files(db: Session, user: User, project_id: str) -> list[AiProje
         return q.all()
 
 
-def _sync_workspace_files_to_db(db: Session, project: AiProject, ws: Path) -> None:
+_INTERNAL_RELEASE_DIRS = frozenset({"_release_build", "_dev_release", "_prod_release"})
+_INTERNAL_RELEASE_PREFIXES = ("_dev_release_old_", "_prod_release_old_")
+
+
+def is_internal_release_dir(name: str) -> bool:
+    """True fuer interne Singra-Build- und Release-Verzeichnisse im Workspace."""
+    clean = (name or "").strip()
+    return clean in _INTERNAL_RELEASE_DIRS or clean.startswith(_INTERNAL_RELEASE_PREFIXES)
+
+
+def is_internal_release_path(rel_path: str) -> bool:
+    """True, wenn der relative Projektpfad in einem internen Release-Ordner liegt."""
+    normalized = (rel_path or "").strip().lstrip("/").replace("\\", "/")
+    if not normalized:
+        return False
+    first = normalized.split("/", 1)[0]
+    return is_internal_release_dir(first)
+
+
+def _ist_sicherer_workspace_pfad(ws_root: Path, fpath: Path) -> bool:
+    """Prueft, dass weder Datei noch Zwischenordner ein Symlink nach aussen sind."""
+    try:
+        if fpath.is_symlink():
+            return False
+        root_resolved = ws_root.resolve(strict=True)
+        rel = fpath.relative_to(ws_root)
+        aktuell = ws_root
+        for part in rel.parts[:-1]:
+            aktuell = aktuell / part
+            if aktuell.is_symlink():
+                return False
+        return fpath.resolve(strict=True).is_relative_to(root_resolved)
+    except (OSError, ValueError):
+        return False
+
+
+def _should_purge_synced_path(rel_path: str) -> bool:
+    parts = [p for p in rel_path.replace("\\", "/").split("/") if p]
+    return (
+        ("/" in rel_path and posixpath.basename(rel_path).lower() in ("agents.md", "gemini.md"))
+        or is_internal_release_path(rel_path)
+        or _ist_reservierter_workspace_pfad(parts)
+        or posixpath.basename(rel_path).lower() in _RESERVED_WORKSPACE_FILES
+    )
+
+
+def _sync_workspace_files_to_db(
+    db: Session,
+    project: AiProject,
+    ws: Path,
+    *,
+    enforce_quota: bool = False,
+) -> None:
     """Synchronisiert Dateien aus dem Sandbox-Verzeichnis in die verschluesselte DB."""
+    from sqlalchemy.exc import IntegrityError
+
     if not ws.exists() or not ws.is_dir():
         return
     existing = {
@@ -457,19 +552,33 @@ def _sync_workspace_files_to_db(db: Session, project: AiProject, ws: Path) -> No
     }
     changed = False
 
-    # Veraltete/fehlerhafte Unterordner-AGENTS.md in DB und Cache bereinigen
+    # Veraltete Unterordner-Regelwerke sowie versehentlich in die DB gesyncte
+    # interne Build-/Release-Verzeichnisse automatisch bereinigen.
     for p, row in list(existing.items()):
-        if "/" in p and posixpath.basename(p).lower() in ("agents.md", "gemini.md"):
+        if _should_purge_synced_path(p):
             db.delete(row)
             existing.pop(p, None)
             changed = True
 
+    pending_new: list[tuple[str, str, int]] = []
+    added_bytes = 0
     count = 0
+    ignored_dirs = {
+        ".git",
+        ".singra",
+        "node_modules",
+        "__pycache__",
+        ".venv",
+        "venv",
+        "dist",
+        "build",
+        "target",
+    }
     for root, dirs, files in os.walk(ws):
         dirs[:] = [
             d
             for d in dirs
-            if d not in {".git", ".singra", "_prod_release", "node_modules", "__pycache__", ".venv", "venv", "dist", "build", "target"}
+            if d not in ignored_dirs and not is_internal_release_dir(d)
         ]
         for fname in files:
             if fname == ".singra-env.json":
@@ -477,6 +586,8 @@ def _sync_workspace_files_to_db(db: Session, project: AiProject, ws: Path) -> No
             if count >= 150:
                 break
             fpath = Path(root) / fname
+            if not _ist_sicherer_workspace_pfad(ws, fpath):
+                continue
             # Regelwerke gehören ausschließlich in das Root-Verzeichnis; Duplikate entfernen
             if fname.lower() in ("agents.md", "gemini.md") and fpath.parent != ws:
                 try:
@@ -486,26 +597,75 @@ def _sync_workspace_files_to_db(db: Session, project: AiProject, ws: Path) -> No
                 continue
             try:
                 rel = fpath.relative_to(ws).as_posix()
-                if not _SAFE_REL_PATH_RE.match(rel):
+                if is_internal_release_path(rel) or not _SAFE_REL_PATH_RE.match(rel):
                     continue
                 stat = fpath.stat()
                 if stat.st_size > _MAX_FILE_BYTES:
                     continue
                 if rel not in existing:
                     text = fpath.read_text(encoding="utf-8", errors="replace")
-                    row = AiProjectFile(
-                        id=str(uuid4()),
-                        project_id=project.id,
-                        path=rel,
-                        content=text,
-                        size_bytes=len(text.encode("utf-8")),
-                    )
-                    db.add(row)
-                    changed = True
+                    size_b = len(text.encode("utf-8"))
+                    pending_new.append((rel, text, size_b))
+                    added_bytes += size_b
                 count += 1
             except OSError:
                 continue
-    if changed:
+
+    if enforce_quota and added_bytes > 0:
+        from services import ai_project_quota_service
+
+        owner = db.get(User, project.user_id)
+        if owner is not None:
+            ai_project_quota_service.check_can_write_bytes(db, owner, added_bytes)
+
+    for rel, text, size_b in pending_new:
+        db.add(
+            AiProjectFile(
+                id=str(uuid4()),
+                project_id=project.id,
+                path=rel,
+                content=text,
+                size_bytes=size_b,
+            )
+        )
+        changed = True
+    if not changed:
+        return
+
+    try:
+        db.commit()
+    except IntegrityError:
+        # Parallele Requests koennen dieselbe neue Workspace-Datei gleichzeitig syncen.
+        db.rollback()
+        current_rows = (
+            db.query(AiProjectFile)
+            .filter(AiProjectFile.project_id == project.id)
+            .all()
+        )
+        current_paths: set[str] = set()
+        for row in current_rows:
+            if _should_purge_synced_path(row.path):
+                db.delete(row)
+            else:
+                current_paths.add(row.path)
+        for rel, text, size_b in pending_new:
+            if rel in current_paths:
+                continue
+            try:
+                with db.begin_nested():
+                    db.add(
+                        AiProjectFile(
+                            id=str(uuid4()),
+                            project_id=project.id,
+                            path=rel,
+                            content=text,
+                            size_bytes=size_b,
+                        )
+                    )
+                    db.flush()
+                current_paths.add(rel)
+            except IntegrityError:
+                continue
         db.commit()
 
 
@@ -606,13 +766,22 @@ def write_project_file(
         .first()
     )
     old_content: str | None = None
+    old_size_bytes = 0
     if row is not None:
         old_content = row.content
+        old_size_bytes = int(row.size_bytes or 0)
     elif disk_file.is_file():
         try:
             old_content = disk_file.read_text(encoding="utf-8", errors="replace")
         except OSError:
             old_content = None
+
+    delta_bytes = max(0, len(encoded) - old_size_bytes)
+    if delta_bytes > 0:
+        from services import ai_project_quota_service
+
+        quota_owner = db.get(User, project.user_id) or user
+        ai_project_quota_service.check_can_write_bytes(db, quota_owner, delta_bytes)
 
     try:
         disk_file.parent.mkdir(parents=True, exist_ok=True)
@@ -788,7 +957,7 @@ def get_project_agents_rules(
     candidates = ("AGENTS.md", "agents.md", "GEMINI.md", "CLAUDE.md", ".cursorrules")
     for name in candidates:
         target = ws / name
-        if target.is_file():
+        if _ist_sicherer_workspace_pfad(ws, target) and target.is_file():
             try:
                 content = target.read_text(encoding="utf-8", errors="replace")
                 return {
@@ -973,10 +1142,16 @@ def ensure_dev_database(
 
     node_id = local_node.id if local_node else None
 
-    dev_server_id = meta.get("dev_server_id")
+    from services import permission_service
+
+    dev_server_id = getattr(project, "bound_dev_server_id", None) or meta.get("dev_server_id")
     dev_server: Server | None = None
     if isinstance(dev_server_id, int) and dev_server_id > 0:
-        dev_server = db.get(Server, dev_server_id)
+        kandidat = db.get(Server, dev_server_id)
+        if kandidat is not None:
+            if not permission_service.has_server_permission(db, user, kandidat.id, "server.databases.write"):
+                raise AiProjectError("Schreibzugriff auf die Datenbank des Entwicklungsservers erforderlich.")
+            dev_server = kandidat
 
     if dev_server is None:
         dev_server = Server(
@@ -1023,6 +1198,9 @@ def ensure_dev_database(
 
     meta["dev_database_id"] = pg_db.id
     meta["dev_database_name"] = pg_db.name
+    project.bound_dev_server_id = dev_server.id
+    project.bound_dev_database_id = pg_db.id
+    db.commit()
     _save_env_metadata(ws, meta)
 
     migration_result = None

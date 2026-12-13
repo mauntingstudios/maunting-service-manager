@@ -148,4 +148,21 @@ describe('meldeChat', () => {
     expect(useMessengerNotificationStore.getState().unreadCounts[MID]).toBeUndefined()
     expect(hub.melde).not.toHaveBeenCalled()
   })
+
+  it('holt Systemmeldung ueber SSE nach, wenn WS im Hintergrund zuvor meldenErlaubt=false brachte', () => {
+    const fokus = vi.spyOn(document, 'hasFocus').mockReturnValue(false)
+    try {
+      meldeChat(eingang({ clientUuid: 'race-uuid-1', meldenErlaubt: false }))
+      meldeChat(eingang({ clientUuid: 'race-uuid-1', meldenErlaubt: true }))
+
+      expect(useMessengerNotificationStore.getState().unreadCounts[MID]).toBe(1)
+      expect(hub.melde).toHaveBeenCalledTimes(2)
+      const [lage1] = hub.melde.mock.calls[0] as unknown as [{ meldenErlaubt: boolean }]
+      const [lage2] = hub.melde.mock.calls[1] as unknown as [{ meldenErlaubt: boolean }]
+      expect(lage1.meldenErlaubt).toBe(false)
+      expect(lage2.meldenErlaubt).toBe(true)
+    } finally {
+      fokus.mockRestore()
+    }
+  })
 })

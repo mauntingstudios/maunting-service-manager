@@ -1,6 +1,6 @@
 [package]
 name = "maunting-secure-browser"
-version = "7.0.0"
+version = "8.3.1"
 description = "Maunting Pontis auf Tauri v2"
 edition = "2021"
 rust-version = "1.88"
@@ -84,7 +84,7 @@ windows = { version = "0.62", features = [
     "Win32_UI_Shell_Common",
     "Win32_UI_WindowsAndMessaging",
 ] }
-windows-core = "0.62"
+windows-core = "0.100"
 # Erweiterungen aus dem Web Store (`erweiterungen/`): ring prüft die
 # Signaturen des CRX3-Pakets, zip entpackt es. Beide liegen über rustls und
 # den Updater schon im Baum.
@@ -95,7 +95,7 @@ zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 tauri-plugin-biometric = "2"
 # JNI für die Tab-WebViews (`tabs/android/bruecke.rs`), dieselbe Fassung wie
 # die Kamera-Krypto des Smart Systems.
-jni = "0.21"
+jni = "0.22"
 # reqwest prüft Zertifikate per rustls-platform-verifier; unter Android braucht
 # der eine Initialisierung samt Kotlin-Teil und wirft ohne sie bei jeder
 # Anfrage. Wie das Smart System (`erstelle_android_client`): rustls mit den

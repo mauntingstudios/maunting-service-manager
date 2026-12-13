@@ -4,7 +4,7 @@ import threading
 import time
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, UploadFile, WebSocket
+from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, Request, UploadFile, WebSocket
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import Response
 from pydantic import BaseModel, Field, field_validator
@@ -13,8 +13,24 @@ from sqlalchemy.orm import Session
 from database import SessionLocal
 from database import get_db
 from models import Server, User
-from schemas import ServerCreate, ServerCreateResponse, ServerResponse, ServerUpdate, ServerStatusResponse, WallpaperGalleryItem
+from schemas import (
+    ServerCreate,
+    ServerCreateResponse,
+    ServerResponse,
+    ServerUpdate,
+    ServerStatusResponse,
+    ServerVariablesResponse,
+    ServerVariablesUpdateRequest,
+    ServerVariablesUpdateResponse,
+    WallpaperGalleryItem,
+)
 from schemas.postgres import PostgresOneTimeCredential
+from schemas.server import (
+    MinecraftSwitchVersionRequest,
+    MinecraftVersionsResponse,
+    SwitchBranchRequest,
+    SwitchOptionsResponse,
+)
 from dependencies import (
     get_current_user,
     get_current_user_for_ws,
@@ -22,7 +38,7 @@ from dependencies import (
     verify_csrf,
     ws_origin_erlaubt,
 )
-from services import audit_service, permission_service, postgres_service, wallpaper_service
+from services import audit_service, permission_service, postgres_service, server_variables_service, wallpaper_service
 from services.media_gallery_service import build_webp_response
 from games import get_plugin
 from games.base import container_name_for, _console_log_path, _append_console_log
@@ -172,13 +188,20 @@ def _is_guardian_enabled(server: Server) -> bool:
     return False
 
 
-def _server_response(server: Server, db: Session | None = None) -> ServerResponse:
+def _server_response(
+    server: Server,
+    db: Session | None = None,
+    *,
+    wallpaper: wallpaper_service.WallpaperDescriptor | None = None,
+) -> ServerResponse:
     """Serialize server including safe node label (never auth tokens)."""
     from services.node_service import effective_server_runtime_status, is_node_offline
 
     data = ServerResponse.model_validate(server)
-    if db is not None:
+    desk = wallpaper
+    if desk is None and db is not None:
         desk = wallpaper_service.resolve_wallpaper(db, server)
+    if desk is not None:
         data.has_custom_wallpaper = desk.source == "custom"
         data.wallpaper_url = desk.url
         data.wallpaper_source = desk.source
@@ -213,9 +236,10 @@ def list_servers(db: Session = Depends(get_db), user: User = Depends(get_current
     # Liste wird alle fuenf Sekunden abgefragt.
     hoster_ids = permission_service.hoster_customer_server_ids(db)
     active_builds = get_active_frontend_builds_map(db, [s.id for s in servers])
+    wallpapers = wallpaper_service.resolve_wallpapers_batch(db, servers)
     responses = []
     for s in servers:
-        data = _server_response(s, db)
+        data = _server_response(s, db, wallpaper=wallpapers.get(s.id))
         data.is_hoster_managed = s.id in hoster_ids
         if s.id in active_builds:
             from schemas.server import FrontendBuildBadge
@@ -334,6 +358,144 @@ def restart_server(
         idempotency_key=idempotency_key,
         retry_of_id=retry_of_id,
     )
+
+
+@router.post("/{server_id}/deactivate", response_model=ServerResponse)
+def deactivate_server(
+    server_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+    _: None = Depends(verify_csrf),
+) -> ServerResponse:
+    """Deaktiviert einen Self-Hosted-Server und gibt gebuchtes RAM/CPU frei.
+
+    Disk-Limit, Ports, Dateien und Backups bleiben erhalten. Kundenserver
+    mit aktivem oder suspendiertem Shop-/Hoster-Vertrag sind gesperrt, damit
+    bezahlte Kapazitaet nicht doppelt vergeben wird.
+    """
+    require_server_permission(user, server_id, db, "server.resources.manage")
+    server = db.query(Server).filter(Server.id == server_id).first()
+    if not server:
+        raise HTTPException(status_code=404, detail="Server nicht gefunden")
+
+    if permission_service.is_hoster_customer_server(db, server_id):
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "customer_server_cannot_be_deactivated",
+                "message": "errors.customer_server_cannot_be_deactivated",
+            },
+        )
+
+    if server.is_deactivated:
+        resp = _server_response(server, db)
+        resp.is_hoster_managed = False
+        return resp
+
+    transient_or_running = {"running", "starting", "stopping", "restarting", "installing", "updating", "queued"}
+    container_running = False
+    try:
+        container_running = bool(
+            docker_service.is_running(container_name_for(server.id), node=server.node)
+        )
+    except Exception:
+        container_running = False
+
+    if (
+        server.status in transient_or_running
+        or is_lifecycle_job_active(server_id)
+        or container_running
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "server_must_be_stopped_to_deactivate",
+                "message": "errors.server_must_be_stopped_to_deactivate",
+            },
+        )
+
+    server.is_deactivated = True
+    server.deactivated_at = datetime.now(timezone.utc)
+    server.desired_power_state = "stopped"
+    server.status = "stopped"
+    audit_service.record_privileged_action(
+        db,
+        user_id=user.id,
+        action="server.deactivate",
+        target_type="server",
+        target_id=server.id,
+        details={
+            "ram_freed_mb": server.ram_limit_mb,
+            "cpu_freed_percent": server.cpu_limit_percent,
+        },
+    )
+    db.commit()
+    db.refresh(server)
+    resp = _server_response(server, db)
+    resp.is_hoster_managed = False
+    return resp
+
+
+@router.post("/{server_id}/reactivate", response_model=ServerResponse)
+def reactivate_server(
+    server_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+    _: None = Depends(verify_csrf),
+) -> ServerResponse:
+    """Reaktiviert einen deaktivierten Server nach harter RAM-/CPU-Kapazitaetspruefung."""
+    from models import Node
+    from services.node_capacity import ensure_strict_capacity_fits
+    from services.node_service import NODE_OFFLINE_MSG, is_node_offline
+
+    require_server_permission(user, server_id, db, "server.resources.manage")
+    server = db.query(Server).filter(Server.id == server_id).first()
+    if not server:
+        raise HTTPException(status_code=404, detail="Server nicht gefunden")
+
+    if not server.is_deactivated:
+        resp = _server_response(server, db)
+        resp.is_hoster_managed = permission_service.is_hoster_customer_server(db, server_id)
+        return resp
+
+    node = None
+    if server.node_id is not None:
+        node = (
+            db.query(Node)
+            .filter(Node.id == server.node_id)
+            .with_for_update()
+            .first()
+        )
+    if node is not None and is_node_offline(node):
+        raise HTTPException(status_code=503, detail=NODE_OFFLINE_MSG)
+
+    ensure_strict_capacity_fits(
+        db,
+        node,
+        new_ram_limit_mb=server.ram_limit_mb,
+        new_cpu_limit_percent=server.cpu_limit_percent,
+        exclude_server_id=server.id,
+        force=True,
+    )
+
+    server.is_deactivated = False
+    server.deactivated_at = None
+    audit_service.record_privileged_action(
+        db,
+        user_id=user.id,
+        action="server.reactivate",
+        target_type="server",
+        target_id=server.id,
+        details={
+            "ram_mb": server.ram_limit_mb,
+            "cpu_percent": server.cpu_limit_percent,
+        },
+    )
+    db.commit()
+    db.refresh(server)
+    resp = _server_response(server, db)
+    resp.is_hoster_managed = permission_service.is_hoster_customer_server(db, server_id)
+    return resp
 
 
 @router.post("/{server_id}/auth-setup/cancel")
@@ -487,20 +649,35 @@ class ServerFileUpdateCheckResponse(BaseModel):
 
 
 @router.get("/{server_id}/status", response_model=ServerStatusResponse)
-def server_status(server_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)) -> dict:
-    require_server_permission(user, server_id, db, "server.view")
-    server = db.query(Server).filter(Server.id == server_id).first()
-    if not server:
-        raise HTTPException(status_code=404, detail="Server nicht gefunden")
+def server_status(server_id: int, request: Request) -> dict:
+    import database
+    from sqlalchemy.orm import joinedload
+
+    with database.SessionLocal() as read_db:
+        user = get_current_user(request=request, db=read_db)
+        require_server_permission(user, server_id, read_db, "server.view")
+        server = (
+            read_db.query(Server)
+            .options(joinedload(Server.node))
+            .filter(Server.id == server_id)
+            .first()
+        )
+        if not server:
+            raise HTTPException(status_code=404, detail="Server nicht gefunden")
+        node = server.node
+        if node is not None:
+            read_db.expunge(node)
+        read_db.expunge(server)
+
     plugin = get_plugin(server.game_type)
     disk_used = server.disk_usage_mb
     from services.node_capacity import agent_server_key, should_delegate_node_fs_to_agent
 
-    if should_delegate_node_fs_to_agent(server.node):
+    if should_delegate_node_fs_to_agent(node):
         try:
             from services.node_client import NodeClient
 
-            disk_data = NodeClient.from_node(server.node).files_disk_info(
+            disk_data = NodeClient.from_node(node).files_disk_info(
                 agent_server_key(server.id, server.install_dir)
             )
             disk_free = int(disk_data["free_bytes"]) // (1024 * 1024)
@@ -511,8 +688,6 @@ def server_status(server_id: int, db: Session = Depends(get_db), user: User = De
     else:
         disk_free = _disk_free_mb(server.install_dir) if server.install_dir else None
 
-    # Update-Info leichtgewichtig + cached (nicht bei jedem Status-Call teuer).
-    # Ergebnisse von check_for_server_file_update + check_for_mod_updates.
     update_info = _get_cached_update_availability(server, plugin)
 
     if not plugin:
@@ -529,22 +704,49 @@ def server_status(server_id: int, db: Session = Depends(get_db), user: User = De
             "disk_limit_gb": server.disk_limit_gb,
             "disk_used_mb": disk_used,
             "disk_free_mb": disk_free,
+            "node_cpu_steal_percent": getattr(node, "cpu_steal_percent", None),
             "server_file_update_available": update_info["server_file_update_available"],
             "server_file_update_reason": update_info["server_file_update_reason"],
             "mod_updates_available": update_info["mod_updates_available"],
             **_server_restart_status_fields(server),
         }
+
     plugin_status = plugin.get_status(server)
-    # installing/updating/error/failed nicht ueberschreiben. Laufende Lifecycle-
-    # Jobs behalten ihre transienten Stati, bis der Background-Worker finalisiert.
-    if server.status not in ("installing", "updating", "error", "failed") and not should_preserve_lifecycle_status(server.id, server.status):
-        server.status = plugin_status.status
-        server.status_message = plugin_status.message or ""
+    new_status = server.status
+    new_message = server.status_message
+    new_started_at = server.last_started_at
+    if (
+        server.status not in ("installing", "updating", "error", "failed")
+        and not should_preserve_lifecycle_status(server.id, server.status)
+    ):
+        new_status = plugin_status.status
+        new_message = plugin_status.message or ""
         if plugin_status.status == "running" and plugin_status.started_at is not None:
-            server.last_started_at = plugin_status.started_at
+            new_started_at = plugin_status.started_at
         elif plugin_status.status != "running":
-            server.last_started_at = None
-    db.commit()
+            new_started_at = None
+
+    changed = (
+        new_status != server.status
+        or (new_message or "") != (server.status_message or "")
+        or new_started_at != server.last_started_at
+    )
+    if changed:
+        with database.SessionLocal() as write_db:
+            write_srv = write_db.get(Server, server.id)
+            if (
+                write_srv is not None
+                and write_srv.status not in ("installing", "updating", "error", "failed")
+                and not should_preserve_lifecycle_status(write_srv.id, write_srv.status)
+            ):
+                write_srv.status = new_status
+                write_srv.status_message = new_message
+                write_srv.last_started_at = new_started_at
+                write_db.commit()
+        server.status = new_status
+        server.status_message = new_message
+        server.last_started_at = new_started_at
+
     return {
         "id": server.id,
         "status": server.status,
@@ -560,6 +762,7 @@ def server_status(server_id: int, db: Session = Depends(get_db), user: User = De
         "disk_limit_gb": server.disk_limit_gb,
         "disk_used_mb": disk_used,
         "disk_free_mb": disk_free,
+        "node_cpu_steal_percent": getattr(node, "cpu_steal_percent", None),
         "server_file_update_available": update_info["server_file_update_available"],
         "server_file_update_reason": update_info["server_file_update_reason"],
         "mod_updates_available": update_info["mod_updates_available"],
@@ -965,6 +1168,139 @@ def switch_server_blueprint_endpoint(
     return switch_server_blueprint(db, server, body.new_blueprint_id, user_id=user.id)
 
 
+@router.get("/{server_id}/switch-options", response_model=SwitchOptionsResponse)
+def get_switch_options_endpoint(
+    server_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict:
+    """Liefert verfügbare Spiele/Blueprints inkl. Kunden-Cooldown und Kompatibilität."""
+    require_server_permission(user, server_id, db, "server.config.write")
+
+    server = db.query(Server).filter(Server.id == server_id).first()
+    if not server:
+        raise HTTPException(status_code=404, detail="Server nicht gefunden")
+
+    from services.server_lifecycle_service import get_switch_options
+    return get_switch_options(db, server, user_id=user.id)
+
+
+@router.post("/{server_id}/switch-branch")
+def switch_steam_branch_endpoint(
+    server_id: int,
+    body: SwitchBranchRequest,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+    _: None = Depends(verify_csrf),
+) -> dict:
+    """Wechselt den Steam-Depot-Branch eines gestoppten Steam-Servers inkl. Pflicht-Backup."""
+    require_server_permission(user, server_id, db, "server.config.write")
+
+    server = db.query(Server).filter(Server.id == server_id).first()
+    if not server:
+        raise HTTPException(status_code=404, detail="Server nicht gefunden")
+
+    from services.server_lifecycle_service import switch_steam_branch
+    return switch_steam_branch(
+        db,
+        server,
+        body.branch,
+        branch_password=body.branch_password,
+        clear_password=body.clear_password,
+        user_id=user.id,
+    )
+
+
+@router.get("/{server_id}/minecraft/versions", response_model=MinecraftVersionsResponse)
+def list_minecraft_versions_endpoint(
+    server_id: int,
+    include_snapshots: bool = Query(False),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict:
+    """Liefert unterstützte Minecraft-Versionen und verfügbare Server-Editionen."""
+    require_server_permission(user, server_id, db, "server.config.write")
+
+    server = db.query(Server).filter(Server.id == server_id).first()
+    if not server:
+        raise HTTPException(status_code=404, detail="Server nicht gefunden")
+
+    from services.minecraft_version_service import list_minecraft_versions
+    return list_minecraft_versions(
+        db,
+        server,
+        include_snapshots=include_snapshots,
+        user_id=user.id,
+    )
+
+
+@router.post("/{server_id}/minecraft/switch-version")
+def switch_minecraft_version_endpoint(
+    server_id: int,
+    body: MinecraftSwitchVersionRequest,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+    _: None = Depends(verify_csrf),
+) -> dict:
+    """Wechselt die Minecraft-Version inkl. Pflicht-Backup und optionalem Welt-Reset."""
+    require_server_permission(user, server_id, db, "server.config.write")
+
+    server = db.query(Server).filter(Server.id == server_id).first()
+    if not server:
+        raise HTTPException(status_code=404, detail="Server nicht gefunden")
+
+    from services.minecraft_version_service import switch_minecraft_version
+    return switch_minecraft_version(
+        db,
+        server,
+        body.target_version,
+        reset_world=body.reset_world,
+        confirm_downgrade_keep_world=body.confirm_downgrade_keep_world,
+        user_id=user.id,
+    )
+
+
+@router.get("/{server_id}/config-files")
+def list_server_config_files(
+    server_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict:
+    """Listet bekannte Blueprint-Konfigurationsdateien fuer den Schnellzugriff im Dateimanager."""
+    require_server_permission(user, server_id, db, "server.files.read")
+
+    server = db.query(Server).filter(Server.id == server_id).first()
+    if not server:
+        raise HTTPException(status_code=404, detail="Server nicht gefunden")
+
+    from blueprints import get_registry
+
+    entry = get_registry().get(server.game_type)
+    seen: set[str] = set()
+    paths: list[str] = []
+    if entry is not None:
+        rt = entry.blueprint.runtime
+        for patch in getattr(rt, "configPatches", None) or []:
+            rel = getattr(patch, "file", None)
+            if isinstance(rel, str) and rel and rel not in seen:
+                seen.add(rel)
+                paths.append(rel)
+        for seed in getattr(rt, "seedFiles", None) or []:
+            rel = getattr(seed, "file", None)
+            if isinstance(rel, str) and rel and rel not in seen:
+                seen.add(rel)
+                paths.append(rel)
+
+    return {
+        "server_id": server.id,
+        "game_type": server.game_type,
+        "files": [
+            {"path": p, "label": p.rsplit("/", 1)[-1]}
+            for p in paths
+        ],
+    }
+
+
 # ── Server-Wallpaper (Titelbild pro Spiel) ───────────────────────────────
 # Die Wirkung ist game-scoped: Wer hier hochlaedt, aendert das Bild fuer
 # alle Server desselben Spiels — daher der eigene Key server.wallpaper.manage.
@@ -1151,3 +1487,54 @@ def delete_server_wallpaper(
         commit=True,
     )
     return {"deleted": True}
+
+
+@router.get("/{server_id}/variables", response_model=ServerVariablesResponse)
+def get_server_variables(
+    server_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> ServerVariablesResponse:
+    """Liefert Blueprint-Variablen und aktuelle Overrides (Secrets immer maskiert)."""
+    require_server_permission(user, server_id, db, "server.view")
+    server = db.query(Server).filter(Server.id == server_id).first()
+    if not server:
+        raise HTTPException(status_code=404, detail="Server nicht gefunden")
+    return server_variables_service.get_server_variables(db, server)
+
+
+@router.put("/{server_id}/variables", response_model=ServerVariablesUpdateResponse)
+def update_server_variables(
+    server_id: int,
+    payload: ServerVariablesUpdateRequest,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+    _: None = Depends(verify_csrf),
+) -> ServerVariablesUpdateResponse:
+    """Speichert erlaubte Server-Variablen DIS-verschluesselt in ServerRuntimeEnv."""
+    require_server_permission(user, server_id, db, "server.config.write")
+    server = db.query(Server).filter(Server.id == server_id).first()
+    if not server:
+        raise HTTPException(status_code=404, detail="Server nicht gefunden")
+    is_operator = (
+        permission_service.has_global_permission(db, user, "panel.settings.write")
+        or permission_service.has_global_permission(db, user, "blueprints.manage")
+    )
+    try:
+        result = server_variables_service.update_server_variables(
+            db, server, payload.values, is_operator=is_operator
+        )
+    except server_variables_service.ServerVariableValidationError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+    if result.changed_keys:
+        audit_service.record_privileged_action(
+            db,
+            user_id=user.id,
+            action="server.variables.updated",
+            target_type="server",
+            target_id=server_id,
+            details={"changed_keys": result.changed_keys},
+            commit=True,
+        )
+    return result
