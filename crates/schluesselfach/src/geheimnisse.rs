@@ -17,10 +17,19 @@ use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Manager};
 
 #[cfg(not(target_os = "android"))]
+use std::sync::Mutex;
+
+#[cfg(not(target_os = "android"))]
 use keyring::Entry;
 
 #[cfg(not(target_os = "android"))]
 const KONTO: &str = "refresh_token";
+
+/// Serialisiert prozessinterne Schlüsselbund-Zugriffe, damit parallele Fenster
+/// (Hauptfenster / Overlay / Browser) nicht gleichzeitig gegen Windows Credential
+/// Manager lesen, schreiben und löschen.
+#[cfg(not(target_os = "android"))]
+static SCHLUESSELBUND_SPERRE: Mutex<()> = Mutex::new(());
 
 /// Das Fach des Tokens unter Android. Nur hier benutzt, nie von der Oberfläche
 /// erreichbar (`biometrie::pruefe_fach` kennt es nicht).
@@ -98,6 +107,7 @@ fn mit_altbestand(
 
 #[cfg(not(target_os = "android"))]
 fn ablegen(_app: &AppHandle, token: &str) -> Result<(), String> {
+    let _sperre = SCHLUESSELBUND_SPERRE.lock().unwrap_or_else(|e| e.into_inner());
     Entry::new(crate::dienst()?.name, KONTO)
         .and_then(|eintrag| eintrag.set_password(token))
         .map_err(|e| format!("Token konnte nicht im Schlüsselbund gespeichert werden: {e}"))
@@ -105,6 +115,7 @@ fn ablegen(_app: &AppHandle, token: &str) -> Result<(), String> {
 
 #[cfg(not(target_os = "android"))]
 fn lesen(_app: &AppHandle) -> Result<Option<String>, String> {
+    let _sperre = SCHLUESSELBUND_SPERRE.lock().unwrap_or_else(|e| e.into_inner());
     let dienst = crate::dienst()?;
     for name in std::iter::once(dienst.name).chain(dienst.frueher) {
         if let Ok(token) = Entry::new(name, KONTO).and_then(|e| e.get_password()) {
@@ -135,6 +146,7 @@ fn lesen(app: &AppHandle) -> Result<Option<String>, String> {
 
 #[cfg(not(target_os = "android"))]
 fn eintrag_loeschen(dienst: &str) -> Result<(), String> {
+    let _sperre = SCHLUESSELBUND_SPERRE.lock().unwrap_or_else(|e| e.into_inner());
     if let Ok(eintrag) = Entry::new(dienst, KONTO) {
         match eintrag.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),

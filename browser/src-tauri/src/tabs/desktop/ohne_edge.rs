@@ -62,7 +62,9 @@ pub unsafe fn anbinden(app: &AppHandle, id: &str, core: &ICoreWebView2) -> windo
                     if let Some(unverschluesselt) = crate::tabs::https::rueckfall(&url) {
                         return core.Navigate(&windows::core::HSTRING::from(unverschluesselt));
                     }
-                    melden(&app, TabEreignis::Fehlerseite { id: id.clone(), url, grund: fehler_art(status).into() });
+                    let grund = fehler_art(status);
+                    eprintln!("[MSB] Navigation fehlgeschlagen (Tab {id}, Grund {grund}, WebErrorStatus={}, HTTP={http})", status.0);
+                    melden(&app, TabEreignis::Fehlerseite { id: id.clone(), url, grund: grund.into() });
                 }
                 Ok(())
             })),

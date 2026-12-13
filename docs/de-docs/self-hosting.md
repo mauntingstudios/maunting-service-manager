@@ -367,9 +367,7 @@ alles andere im `dist` (Icons, Manifest, Erdtextur) einen Tag. Das gilt seit
 09/2026. Vorher setzte die Site gar keinen Cache-Kopf. Ein Browser durfte eine
 alte `index.html` dann nach eigener Schätzung weiterverwenden, und einen
 fehlenden Chunk beantwortete Caddy mit der `index.html`: Die Oberfläche konnte
-nach einem Update leer bleiben. `update.sh` schreibt die Site nicht neu,
-sondern meldet eine ohne diese Regeln. `install.sh` erneut auszuführen behält
-die vorhandenen Werte und schreibt die Site neu.
+nach einem Update leer bleiben. Zudem setzt `install.sh` seit 11/2026 ein äußeres HTTP-Body-Limit (`request_body { max_size 128MB }`) in der Caddy-Site, während die Backend-Middleware engere Limits je Route erzwingt (Standard 16 MiB, Datei-Uploads bis 112 MiB, `/api/vault/blind-sync` 9 MiB, `/api/vault/blind-check` 64 KiB). `update.sh` schreibt die Site nicht neu, sondern meldet fehlende Cache-Regeln oder ein fehlendes `request_body`-Limit. `install.sh` erneut auszuführen behält die vorhandenen Werte und schreibt die Site neu.
 
 Prüfen lässt sich das am gebauten Frontend. Die Ausgabe muss leer bleiben:
 
@@ -663,6 +661,30 @@ Verbrauchsübersicht):
 
 Ohne eingerichteten KI-Zugang passiert nichts; die Umstellung beginnt, sobald
 einer da ist.
+
+## Schonende Updates ohne harte Unterbrechung (`update.sh`)
+
+`update.sh` baut Frontend und Abhängigkeiten, während das laufende Panel weiter
+erreichbar bleibt, und tauscht bzw. startet Dienste erst am Ende gezielt neu:
+
+- **Gestaffelter Frontend-Tausch:** `frontend/dist` wird nicht vor dem Build
+  gelöscht, sondern in `frontend/dist.next` gebaut und erst nach erfolgreichem
+  Build per kurzem Verzeichnis-Tausch (`mv` mit Fallback-Wiederherstellung)
+  aktiviert. Reine Frontend-Updates laufen damit ohne Backend-Neustart und
+  ohne spürbare Ausfallzeit.
+- **Gezielte Dienst-Neustarts (`git diff`):** Anhand der geänderten Pfade werden
+  nur tatsächlich betroffene Dienste (`msm-panel`, `msm-worker`, `msm-agent`,
+  Sidecars) neu gestartet; Caddy wird per `systemctl reload caddy` ohne
+  Verbindungsabbruch neu geladen. `--restart-all` erzwingt bei Bedarf einen
+  vollständigen Neustart.
+- **Graceful Drain für KI-Läufe & Sandbox-Builds:** Steht ein Backend-Neustart
+  an, setzt `update.sh` das Drain-Flag (`MSM_DRAIN_FLAG_FILE`, Standard
+  `/opt/msm/.msm-draining.json`), blockiert neue lange Aufgaben mit HTTP `503`
+  (`panel_draining`, `Retry-After: 5`) und wartet bis zu
+  `MSM_UPDATE_DRAIN_TIMEOUT` Sekunden (Standard `60`, mit `--no-drain`
+  überspringbar), bis laufende KI-Streams (`AiRun`) und Sandbox-Builds
+  (`FrontendDeployment`) sauber beendet sind. Systemd- und Uvicorn-Stop-Fristen
+  liegen bei `30s` / `45s`.
 
 ## Tresor-Cloud: Dateien im Tresor
 
@@ -1486,6 +1508,17 @@ einer in ein Gameserver-Log geschriebenen Anweisung folgt, scheitert die
 Umsetzung an RBAC, der Tool-Allowlist, den Pfadgrenzen und der
 Bestätigungspflicht.
 
+### Anthropic (Claude) direkt
+
+Der Eintrag **Anthropic (Claude)** (`provider_kind="anthropic"`) spricht ohne Umweg über OpenRouter oder Azure direkt mit `https://api.anthropic.com` (`POST /v1/messages`, Kopf `x-api-key` und `anthropic-version: 2023-06-01`):
+
+| Feld | Wert |
+|---|---|
+| Anbieter | *Anthropic (Claude)* |
+| Schlüssel | API-Schlüssel aus <https://platform.claude.com/settings/keys> (`sk-ant-…`) |
+
+Die Modellliste wird live über `GET /v1/models?limit=1000` abgerufen (ohne abgeschaltete `retired`-Modelle) und liefert Kontextfenster (`max_input_tokens`), Ausgabegrenzen (`max_tokens`) und optionale Ruhestandstermine (`retires_at`); fehlende Denk- oder Vision-Metadaten ergänzt MSM über OpenRouter. Top-Level Prompt-Caching (`cache_control: {"type": "ephemeral"}`), Adaptive Thinking (`display: "summarized"` mit `output_config.effort`), Structured Outputs (`output_config.format`) sowie `stop_reason`-/`refusal`-Erkennung greifen nativ.
+
 ### Azure als Anbieter
 
 Zwei Einträge unter *Einstellungen → KI → Anbieter*: **Azure OpenAI** für die
@@ -2150,6 +2183,14 @@ einer Frist von zehn Sekunden. Im Panel-Tarball liegt der Sidecar unter
 `docs-sidecar/` (`server.mjs`, `package.json`, `package-lock.json`); die
 Release-Pipeline prüft das bei jedem Build.
 
+Das optionale **Projekt-Wiki** in Singra-Projekten (`ai.projects.wiki`,
+standardmäßig je Projekt deaktiviert) nutzt denselben `docs-sidecar`, wenn
+Benutzer eine Wissenskarte gleichzeitig im Team bearbeiten (`docs_enabled` vorausgesetzt).
+Ohne `docs-sidecar` bleiben Speicherung im Workspace (`.singra/wiki/`), Markdown-Bearbeitung,
+Mermaid-Diagramme, Worker-Generierung und rein semantische Suche über `ai_embedding_service`
+(lokales Modell zuerst, optional konfigurierter Ersatzanbieter nur bei fehlendem Lokalmodell)
+vollständig nutzbar.
+
 ## Messenger: Sprach-, Video- und Gruppenanrufe
 
 Anrufe im Messenger laufen über einen Medienserver (LiveKit). Er nimmt die
@@ -2513,6 +2554,17 @@ CDN darf sie also nicht speichern. Bis 09/2026 stand dort `public,
 max-age=86400`, auch für `/api/auth/me` und jede 401 — und `public` erlaubt
 einem geteilten Cache ausdrücklich, die Antwort auf eine angemeldete Anfrage
 anderen auszuliefern.
+
+---
+
+## E-Rechnungs-Toolchain (Factur-X / PDF/A-3 und KoSIT-Validator)
+
+Für den nativen Shop installieren `install.sh` und `update.sh` Systemwerkzeuge für
+PDF/A-3b (Factur-X CII) und die offizielle XRechnung-Prüfung:
+
+- **Systempakete (`apt-get`):** `ghostscript`, `default-jre-headless` (Java 11+), `unzip` und `icc-profiles-free` (sRGB-ICC-Profil für den PDF/A-3-OutputIntent).
+- **Gepinnte Werkzeuge (`backend/scripts/fetch_einvoice_toolchain.py`):** Lädt während Installation und Update die fest gepinnten Versionen von KoSIT Validator (`v1.6.3`), KoSIT XRechnung-Konfiguration (`3.0.2`, Stand `v2026-08-31`) und veraPDF Greenfield CLI (`1.30.4`) unter `/opt/msm/backend/tools/einvoice/` herunter, prüft jede Datei per SHA-256 und schützt beim Entpacken gegen Zip-Slip und Symlinks.
+- **Kein Download im laufenden Betrieb:** Das Backend lädt zur Laufzeit niemals Archive aus dem Internet nach. Auf Offline-Systemen schließt der Lauf trotzdem mit einer Warnung ab; das Panel stellt dann weiter das schlichte lesbare PDF neben dem XRechnung-XML bereit und meldet unter `GET /api/shop/admin/einvoice-toolchain` sowie `POST /api/shop/admin/invoices/{id}/validate` ausdrücklich fehlende PDF/A-3-Bereitschaft, statt Konformität zu behaupten.
 
 ---
 

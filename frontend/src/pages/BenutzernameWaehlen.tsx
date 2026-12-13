@@ -1,13 +1,21 @@
-import { useState } from 'react'
+import { lazy, Suspense, useState } from 'react'
 import { AtSign } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import { BenutzernameFeld } from '@/components/BenutzernameFeld'
 import { AuthRahmen } from '@/components/auth/AuthRahmen'
-import { Kartenbegruessung } from '@/desktop/vault/Kartenbegruessung'
 import { benutzernameVorschlag } from '@/lib/benutzername'
 import { useAuthStore } from '@/stores/authStore'
 import type { User } from '@/types'
+
+const Kartenbegruessung =
+  import.meta.env.MODE !== 'test' && typeof __MSM_APP__ === 'string' && __MSM_APP__ === 'web'
+    ? null
+    : lazy(() =>
+        import('@/desktop/vault/Kartenbegruessung').then((m) => ({
+          default: m.Kartenbegruessung,
+        })),
+      )
 
 /**
  * Einmalige Namenswahl für Konten aus Social Login und Hoster-Shop, nur im
@@ -33,10 +41,12 @@ export function BenutzernameWaehlen() {
   const [konto, setKonto] = useState<User | null>(null)
 
   return (
-    <AuthRahmen breite={konto ? 'max-w-2xl' : 'max-w-md'}>
+    <AuthRahmen breite={konto && Kartenbegruessung ? 'max-w-2xl' : 'max-w-md'}>
       <div className="space-y-5">
-        {konto ? (
-          <Kartenbegruessung user={konto} onFertig={() => setUser(konto)} />
+        {konto && Kartenbegruessung ? (
+          <Suspense fallback={null}>
+            <Kartenbegruessung user={konto} onFertig={() => setUser(konto)} />
+          </Suspense>
         ) : (
           <>
             <div className="flex items-center gap-3">
@@ -49,7 +59,10 @@ export function BenutzernameWaehlen() {
             <BenutzernameFeld
               start={benutzernameVorschlag(vorlaeufig, email)}
               uebernehmen={false}
-              onGespeichert={setKonto}
+              onGespeichert={(gespeichert) => {
+                if (!Kartenbegruessung) setUser(gespeichert)
+                else setKonto(gespeichert)
+              }}
             />
           </>
         )}

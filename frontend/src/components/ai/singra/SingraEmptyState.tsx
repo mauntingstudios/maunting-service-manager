@@ -11,6 +11,7 @@ import {
   Sparkles,
   X,
 } from 'lucide-react'
+import { SaisonLogo } from '@/season/SaisonLogo'
 import {
   getSingraTimeOfDay,
   SINGRA_STARTER_CATEGORIES,
@@ -94,11 +95,12 @@ export function SingraEmptyState({
   return (
     <div className="relative z-10 flex flex-col items-center justify-center px-3 py-8 sm:px-6 sm:py-14 text-center">
       {/* Glowing Singra Logo Emblem */}
-      <div className="mb-5 flex h-20 w-20 sm:h-24 sm:w-24 items-center justify-center rounded-full border border-primary/40 bg-black/70 shadow-[0_0_36px_rgba(56,189,248,0.35)] backdrop-blur-md overflow-hidden p-1.5">
-        <img
-          src="/singra-logo.png"
+      <div className="mb-5 flex h-24 w-24 sm:h-28 sm:w-28 items-center justify-center">
+        <SaisonLogo
+          art="singra"
+          standardSrc="/singra-logo.png"
           alt="Singra Logo"
-          className="h-full w-full object-contain rounded-full drop-shadow-[0_0_20px_rgba(56,189,248,0.65)]"
+          className="h-full w-full object-contain drop-shadow-[0_0_20px_rgba(56,189,248,0.5)]"
         />
       </div>
 

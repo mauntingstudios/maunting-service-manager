@@ -80,6 +80,10 @@ pub fn fenster_aktion(app: AppHandle, aktion: String) -> Result<(), String> {
         }
         "schliessen" => fenster.close(),
         "neustarten" => {
+            crate::tabs::beim_schliessen_aus_hintergrund(&app);
+            if let Some(km) = app.get_webview_window("kontextmenue") {
+                let _ = km.destroy();
+            }
             tauri::process::restart(&app.env());
         }
         _ => return Err("Unbekannte Fensteraktion".into()),

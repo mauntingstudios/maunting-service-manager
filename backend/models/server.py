@@ -102,6 +102,8 @@ class Server(Base):
     # Auth-Setup-Recovery-Thread gesetzt und vom Cancel-Endpoint zurueckgesetzt.
     # UI rendert einen Warn-Banner solange True. Default False (kein laufender Auth-Flow).
     auth_required: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    is_deactivated: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false", nullable=False)
+    deactivated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     restart_interval_hours: Mapped[int | None] = mapped_column(Integer, nullable=True)
     restart_time_utc: Mapped[str | None] = mapped_column(String(8), nullable=True)  # HH:MM
     restart_times_utc: Mapped[str | None] = mapped_column(String(256), nullable=True)  # HH:MM,HH:MM
@@ -191,6 +193,22 @@ class Server(Base):
     def rcon_port(self, val: int | None) -> None:
         self.set_port("rcon", val, "tcp")
 
+    # Update-Pinning: schützt gemoddete Server vor automatischen Spiel-Updates.
+    auto_update_paused: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false", nullable=False
+    )
+    last_blueprint_switch_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    steam_branch: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    steam_branch_password_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    # Stabile öffentliche Verbindungs-Subdomain & Cloudflare-DNS-Referenzen (Phase 6).
+    public_hostname: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    cloudflare_zone_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    cloudflare_a_record_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    cloudflare_srv_record_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+
     # Optional: bestimmte Host-IP, an die Container-Ports gebunden werden.
     # None = alle Interfaces (Docker-Default 0.0.0.0). Empfehlung im UI:
     # NUR setzen, wenn der Host mehrere externe IPs hat.
@@ -230,6 +248,10 @@ class Server(Base):
         Instanz), sonst ``application``. Beides entsteht nur zusammen
         (``ServerCreate`` erzwingt es, der Blueprint-Wechsel sperrt es)."""
         return "database" if self.game_type == "postgres" else "application"
+
+    @property
+    def has_branch_password(self) -> bool:
+        return bool(self.steam_branch_password_encrypted)
 
     @property
     def started_at(self) -> datetime | None:

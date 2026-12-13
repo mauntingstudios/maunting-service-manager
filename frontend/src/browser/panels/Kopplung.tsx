@@ -16,7 +16,7 @@ import { SchrittBackend, SchrittKopplung } from '@/desktop/Wizard'
 
 import { MSM_EINTRAEGE, type PanelId } from '../leiste/module'
 import { useGeraetKonfig } from '../services/geraetKonfig'
-import { useSitzung } from '../services/sitzung'
+import { useSitzung, verbindeErneut } from '../services/sitzung'
 
 export function KopplungPanel({ grund }: { grund?: PanelId }) {
   const { t } = useTranslation()
@@ -47,9 +47,14 @@ export function KopplungPanel({ grund }: { grund?: PanelId }) {
       {stand === 'abgelehnt' && (
         <div className="mb-4 rounded-md border border-status-warning/40 bg-status-warning/10 p-3 text-body-sm">
           <p>{t('browser.kopplung.abgelehnt')}</p>
-          <Button variant="secondary" size="sm" className="mt-2" onClick={() => void abmelden()}>
-            {t('browser.kopplung.vergessen')}
-          </Button>
+          <div className="mt-2 flex flex-wrap gap-2">
+            <Button variant="primary" size="sm" onClick={() => void verbindeErneut()}>
+              {t('browser.kopplung.erneutVerbinden')}
+            </Button>
+            <Button variant="secondary" size="sm" onClick={() => void abmelden()}>
+              {t('browser.kopplung.vergessen')}
+            </Button>
+          </div>
         </div>
       )}
 

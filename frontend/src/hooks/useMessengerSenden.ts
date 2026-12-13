@@ -351,6 +351,7 @@ export function useMessengerSenden(optionen: Optionen) {
           type: 'edit_message',
           target_id: msg.id,
           target_client_uuid: msg.clientUuid,
+          key_version: msg.keyVersion,
           new_text: cleanText,
           edited_at: bearbeitetAm,
           nutzlast,

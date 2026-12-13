@@ -80,6 +80,10 @@ export interface AiMessage {
   deliveryStatus?: 'queued' | 'sent' | 'delivered' | 'read' | 'failed'
   provider_id: number | null
   model: string | null
+  routed_tier?: string | null
+  routed_model?: string | null
+  routed_provider_name?: string | null
+  routed_reason?: string | null
   created_at: string
 }
 
@@ -185,6 +189,13 @@ export interface AiAutonomyGrant {
   updated_at: string
 }
 
+export interface AiQuestionItem {
+  id: string
+  question: string
+  multi_select?: boolean
+  options: Array<{ label: string; hint: string | null }>
+}
+
 /**
  * Eine Rückfrage der KI mit anklickbaren Vorschlägen.
  *
@@ -195,6 +206,8 @@ export interface AiAutonomyGrant {
 export interface AiQuestion {
   question: string
   options: Array<{ label: string; hint: string | null }>
+  questions?: AiQuestionItem[] | null
+  allow_free_text?: boolean
 }
 
 export interface AiAttachment {
@@ -226,6 +239,10 @@ export type AiStreamEvent =
         request_id: string
         /** Die Kennung der Benutzernachricht — ersetzt die optimistisch vergebene. */
         user_message_id?: string | null
+        routed_tier?: string | null
+        routed_model?: string | null
+        routed_provider_name?: string | null
+        routed_reason?: string | null
       }
     }
   | { event: 'delta'; data: { content: string } }
@@ -322,6 +339,10 @@ export interface AiRunSnapshot {
   question: AiQuestion | null
   proposals: AiActionProposal[]
   stop_reason: string | null
+  routed_tier?: string | null
+  routed_model?: string | null
+  routed_provider_name?: string | null
+  routed_reason?: string | null
 }
 
 export interface AiRunInfo {
@@ -388,8 +409,16 @@ export interface AiWorkerInfo {
  * beide Sprachen bedienen zu können. `conversation_id` ist das
  * Hintergrundfenster der Aufgabe — der Link auf `?ansicht=worker&id=…`.
  */
+export type AiTaskScope = 'personal' | 'team' | 'global'
+
 export interface AiTaskEntry {
   task_id: string
+  scope: AiTaskScope
+  team_id: number | null
+  team_name: string | null
+  created_by_user_id?: number | null
+  created_by?: string | null
+  updated_by?: string | null
   title: string
   instruction: string
   /** `act` heisst: darf Schreibwerkzeuge nutzen — setzt den autonomen Modus voraus. */
@@ -419,6 +448,8 @@ export interface AiTaskEntry {
  * Aufgabe nur pausieren will, schickt allein `enabled`.
  */
 export interface AiTaskWrite {
+  scope?: AiTaskScope
+  team_id?: number | null
   title?: string
   instruction?: string
   kind?: 'report' | 'act'

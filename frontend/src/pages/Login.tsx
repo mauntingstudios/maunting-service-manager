@@ -15,7 +15,8 @@ import { CaptchaWidget, captchaSperrt, CaptchaStatus } from '@/components/app/Ca
 import { ArrowRight, KeyRound, Mail, Check, Fingerprint } from 'lucide-react'
 import { Button, buttonClasses, Input } from '@maunting/ui'
 import { Spinner } from '@maunting/ui'
-import { sicheresZiel } from '@/lib/sicheresZiel'
+import { abschliessenUndWeiterleiten, sicheresZiel } from '@/lib/sicheresZiel'
+import { PANEL_HOME } from '@/lib/panelWege'
 import { passkeyBestaetigen, type PasskeyBestaetigungsOptionen } from '@/services/passkeyService'
 export function Login() {
   const { t } = useTranslation()
@@ -112,8 +113,7 @@ export function Login() {
       }
 
       const user = await api<User>('/auth/me')
-      await finishLogin(user)
-      navigate(zielNachLogin, { replace: true })
+      await abschliessenUndWeiterleiten(zielNachLogin, () => finishLogin(user), navigate)
     } catch (err: any) {
       setError(err.message || t('auth.loginFailed'))
       setSubmitting(false)
@@ -174,8 +174,7 @@ export function Login() {
         }),
       })
       const user = await api<User>('/auth/me')
-      await finishLogin(user)
-      navigate(zielNachLogin, { replace: true })
+      await abschliessenUndWeiterleiten(zielNachLogin, () => finishLogin(user), navigate)
     } catch (err: any) {
       setError(err.message || t('auth.loginFailed'))
       if (err?.status === 403) {
@@ -285,7 +284,11 @@ export function Login() {
             <Button size="lg"
               onClick={() => {
                 if (!pendingVerifiedUser) return
-                void finishLogin(pendingVerifiedUser).then(() => navigate(zielNachLogin, { replace: true }))
+                void abschliessenUndWeiterleiten(
+                  zielNachLogin,
+                  () => finishLogin(pendingVerifiedUser),
+                  navigate,
+                )
               }}
               className="inline-flex items-center gap-2"
             >
@@ -483,7 +486,7 @@ export function Login() {
                     }`
                     const inhalt = (
                       <>
-                        <AnbieterSymbol slug={p.slug} name={p.name} />
+                        <AnbieterSymbol slug={p.slug} name={p.name} preset={p.preset} />
                         <span className="min-w-0 whitespace-normal break-words text-center leading-tight">
                           {p.name}
                         </span>
@@ -503,7 +506,7 @@ export function Login() {
                     ) : (
                       <a
                         key={p.slug}
-                        href={apiUrl(`/oauth/${p.slug}/start?next=/&cb=${Date.now().toString(36)}`)}
+                        href={apiUrl(`/oauth/${p.slug}/start?next=${PANEL_HOME}&cb=${Date.now().toString(36)}`)}
                         className={buttonClasses('secondary', 'lg', anbieterKlasse)}
                         aria-label={t('auth.signInWith', { provider: p.name })}
                       >
@@ -623,7 +626,7 @@ function OAuth2FAStep({
         redirect: 'manual',
       })
       if (res.status === 0 || res.type === 'opaqueredirect' || (res.status >= 200 && res.status < 400)) {
-        window.location.href = '/'
+        window.location.href = PANEL_HOME
         return
       }
       const data = await res.json().catch(() => null)
@@ -653,7 +656,7 @@ function OAuth2FAStep({
         redirect: 'manual',
       })
       if (res.status === 0 || res.type === 'opaqueredirect' || (res.status >= 200 && res.status < 400)) {
-        window.location.href = '/'
+        window.location.href = PANEL_HOME
         return
       }
       const data = await res.json().catch(() => null)

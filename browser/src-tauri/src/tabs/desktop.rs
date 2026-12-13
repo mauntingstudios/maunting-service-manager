@@ -226,10 +226,92 @@ fn abbauen(app: AppHandle) {
 /// hoch. Was danach noch aus dem alten Stand meldet, trifft keine Webview
 /// dieses Tabs mehr.
 fn umgebung_verwerfen() {
-    HELFER.with(|h| h.borrow_mut().take());
-    HELFER_NAMED.with(|h| h.borrow_mut().clear());
+    helfer_schliessen();
     UMGEBUNG.with(|u| u.borrow_mut().take());
     GENERATION.with(|g| g.set(g.get() + 1));
+}
+
+/// UI-Faden: schließt unsichtbare Profilhelfer sauber, bevor sie verworfen werden.
+fn helfer_schliessen() {
+    HELFER.with(|h| {
+        if let Some(helfer) = h.borrow_mut().take() {
+            unsafe {
+                let _ = helfer.Close();
+            }
+        }
+    });
+    HELFER_NAMED.with(|h| {
+        for (_, helfer) in h.borrow_mut().drain() {
+            unsafe {
+                let _ = helfer.Close();
+            }
+        }
+    });
+}
+
+/// UI-Faden: entfernt verwaiste/defekte Einträge aus `NATIV`, deren COM-Kern
+/// oder Browserprozess nicht mehr antwortet.
+fn verwaiste_entfernen() -> usize {
+    let verwaist: Vec<String> = NATIV.with(|n| {
+        n.borrow()
+            .iter()
+            .filter_map(|(id, tab)| {
+                let mut pid = 0u32;
+                let tot = unsafe {
+                    tab.core.BrowserProcessId(&mut pid).is_err()
+                        || tab.controller.CoreWebView2().is_err()
+                };
+                tot.then(|| id.clone())
+            })
+            .collect()
+    });
+    let anzahl = verwaist.len();
+    for id in verwaist {
+        tab_entfernen_auf_ui(&id);
+    }
+    anzahl
+}
+
+fn tab_entfernen_auf_ui(id: &str) {
+    rueckfragen::vergessen(id);
+    cookies::vergessen(id);
+    formulare::vergessen(id);
+    crate::tabs::seite_vergessen(id);
+    crate::schild::tab_vergessen(id);
+    if let Some(tab) = NATIV.with(|n| n.borrow_mut().remove(id)) {
+        unsafe {
+            herunterladen::schliessen(id, tab.controller);
+        }
+    }
+}
+
+/// UI-Faden beim Beenden der App: schließt alle Tab- und Helfer-Controller
+/// geordnet, damit WebView2 Cookies und Profildaten sauber auf die Platte schreibt.
+pub fn alle_schliessen_auf_ui(app: &AppHandle) {
+    let eintraege: Vec<(String, Nativ)> = NATIV.with(|n| n.borrow_mut().drain().collect());
+    for (id, tab) in eintraege {
+        rueckfragen::vergessen(&id);
+        cookies::vergessen(&id);
+        formulare::vergessen(&id);
+        crate::tabs::seite_vergessen(&id);
+        crate::schild::tab_vergessen(&id);
+        unsafe {
+            herunterladen::schliessen(&id, tab.controller);
+        }
+    }
+    helfer_schliessen();
+    unsafe {
+        herunterladen::alle_schliessen();
+    }
+    grundereignisse::verwerfen();
+    umgebung_verwerfen();
+    let tabs = app.state::<Tabs>();
+    let mut z = tabs.0.lock().unwrap();
+    z.tabs.clear();
+    z.aktiv = None;
+    z.split = None;
+    z.vollbild = None;
+    z.panel = None;
 }
 
 /// Gehört eine Meldung noch zur Webview, die der Tab gerade hat? Ohne Webview
@@ -335,10 +417,19 @@ pub fn laden(app: &AppHandle, tabs: &Tabs, id: &str, ziel: url::Url, privat: boo
     let ws = workspace.map(|s| s.to_string());
     auf_ui(app, move || {
         let da = NATIV.with(|n| n.borrow().get(&id2).map(|t| t.core.clone()));
-        let core = match da {
-            Some(core) => core,
-            None => anlegen(&app2, &id2, privat, ws.as_deref())?,
-        };
+        if let Some(core) = da {
+            match unsafe { core.Navigate(&HSTRING::from(ziel.as_str())).map_err(fehler) } {
+                Ok(()) => return Ok(()),
+                Err(erster) => {
+                    eprintln!("[MSB] Navigation fehlgeschlagen ({id2}), baue Tab-WebView neu auf: {erster}");
+                    tab_entfernen_auf_ui(&id2);
+                    verwaiste_entfernen();
+                    let neu_core = anlegen(&app2, &id2, privat, ws.as_deref())?;
+                    return unsafe { neu_core.Navigate(&HSTRING::from(ziel.as_str())).map_err(fehler) };
+                }
+            }
+        }
+        let core = anlegen(&app2, &id2, privat, ws.as_deref())?;
         unsafe { core.Navigate(&HSTRING::from(ziel.as_str())).map_err(fehler) }
     })?;
     rahmen_anwenden(app, tabs);
@@ -362,17 +453,33 @@ fn chrome_user_agent(version: &str) -> Option<String> {
     Some(format!("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{version} Safari/537.36"))
 }
 
-/// Legt den Controller eines Tabs an. Scheitert der Aufbau, während keine
-/// Webview offen ist, kann der Browserprozess still beendet sein: Ohne Webview
-/// meldet ihn niemand, und die gemerkte Umgebung ist tot. Ein zweiter Versuch
-/// mit frischer Umgebung ist dann gefahrlos, weil nichts daran hängt.
+fn neuaufbau_nach_fehler_moeglich(nativ_leer: bool, fehler_text: &str) -> bool {
+    nativ_leer && fehler_text != "Hauptfenster fehlt"
+}
+
+/// Legt den Controller eines Tabs an. Scheitert der Aufbau, räumt er zuerst
+/// verwaiste/defekte Einträge und Helfer ab. Ist keine lebende Webview mehr
+/// offen (oder nach einem Umgebungsfehler ohne aktive Tabs), wird die
+/// gemerkte Umgebung verworfen und ein sauberer Neuaufbau versucht.
 fn anlegen(app: &AppHandle, id: &str, privat: bool, workspace: Option<&str>) -> Result<ICoreWebView2, String> {
     match anlegen_mit_umgebung(app, id, privat, workspace) {
-        Err(erster) if NATIV.with(|n| n.borrow().is_empty()) => {
-            umgebung_verwerfen();
-            anlegen_mit_umgebung(app, id, privat, workspace).map_err(|zweiter| format!("{erster}; beim zweiten Versuch: {zweiter}"))
+        Ok(core) => Ok(core),
+        Err(erster) => {
+            eprintln!("[MSB] Tab-WebView Aufbau fehlgeschlagen ({id}): {erster}");
+            let verwaiste = verwaiste_entfernen();
+            if verwaiste > 0 {
+                eprintln!("[MSB] {verwaiste} verwaiste Tab-WebView(s) entfernt");
+            }
+            helfer_schliessen();
+            let nativ_leer = NATIV.with(|n| n.borrow().is_empty());
+            if neuaufbau_nach_fehler_moeglich(nativ_leer, &erster) {
+                umgebung_verwerfen();
+            }
+            anlegen_mit_umgebung(app, id, privat, workspace).map_err(|zweiter| {
+                eprintln!("[MSB] Tab-WebView Neuaufbau fehlgeschlagen ({id}): {zweiter}");
+                format!("webview_umgebung: {erster}; beim zweiten Versuch: {zweiter}")
+            })
         }
-        ergebnis => ergebnis,
     }
 }
 
@@ -894,5 +1001,12 @@ mod tests {
         assert!(!ua.contains("Edg/"));
         assert!(chrome_user_agent("").is_none());
         assert!(chrome_user_agent("141.0.3537.57-beta").is_none());
+    }
+
+    #[test]
+    fn umgebungsreset_greift_ohne_lebende_tabs_aber_nicht_ohne_hauptfenster() {
+        assert!(neuaufbau_nach_fehler_moeglich(true, "0x8007139f"));
+        assert!(!neuaufbau_nach_fehler_moeglich(false, "0x8007139f"));
+        assert!(!neuaufbau_nach_fehler_moeglich(true, "Hauptfenster fehlt"));
     }
 }

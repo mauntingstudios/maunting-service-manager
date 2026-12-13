@@ -83,6 +83,8 @@ class E2eeAccountKeyVault(Base):
     )
     device_id: Mapped[str] = mapped_column(String(64), nullable=False)
     encrypted_bundle: Mapped[str] = mapped_column(Text, nullable=False)
+    sender_device_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    bundle_signature: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_now, nullable=False
     )
@@ -140,6 +142,12 @@ class E2eeChatKey(Base):
     )
     key_version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
     encrypted_chat_key: Mapped[str] = mapped_column(Text, nullable=False)
+    sender_user_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    key_signature: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_now, nullable=False
     )
@@ -214,6 +222,7 @@ class E2eeMessageReaction(Base):
         nullable=False,
     )
     encrypted_reaction: Mapped[str] = mapped_column(Text, nullable=False)
+    key_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_now, nullable=False
     )

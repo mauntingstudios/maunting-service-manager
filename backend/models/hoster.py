@@ -11,6 +11,7 @@ Handoff-Token nur als SHA-256-Hash.
 
 from datetime import datetime, timezone
 import hashlib
+from typing import TYPE_CHECKING
 
 from sqlalchemy import (
     Boolean,
@@ -26,6 +27,9 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from database import Base
+
+if TYPE_CHECKING:
+    from models.shop import ShopAddon, ShopPlan
 
 
 def hash_token(value: str) -> str:
@@ -50,6 +54,10 @@ class HosterIntegration(Base):
             "terminate_grace_days >= 0 AND terminate_grace_days <= 365",
             name="ck_hoster_integrations_grace",
         ),
+        CheckConstraint(
+            "unpaid_delete_days IS NULL OR (unpaid_delete_days >= 0 AND unpaid_delete_days <= 365)",
+            name="ck_hoster_integrations_unpaid_delete",
+        ),
         UniqueConstraint("slug", name="uq_hoster_integrations_slug"),
         UniqueConstraint("api_key_hash", name="uq_hoster_integrations_api_key"),
     )
@@ -73,6 +81,9 @@ class HosterIntegration(Base):
     # Nach einer Kuendigung bleibt der Service so viele Tage erhalten, bevor er
     # geloescht werden darf. 0 bedeutet: sofort loeschbar.
     terminate_grace_days: Mapped[int] = mapped_column(Integer, default=7, nullable=False)
+    # Optionaler Override fuer automatische Loeschung bei Zahlungsverzug
+    # (`suspended`): None = globaler Shop-Standard, 0 = deaktiviert, 1..365 = Tage.
+    unpaid_delete_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_now, nullable=False
     )
@@ -170,9 +181,17 @@ class HosterService(Base):
             name="ck_hoster_services_desired_state",
         ),
         CheckConstraint(
+            "item_kind IN ('server', 'addon')",
+            name="ck_hoster_services_item_kind",
+        ),
+        CheckConstraint(
             "status IN ('pending', 'provisioning', 'ready', 'suspended', "
             "'failed', 'terminating', 'terminated')",
             name="ck_hoster_services_status",
+        ),
+        CheckConstraint(
+            "purge_reason IS NULL OR purge_reason IN ('voluntary_cancel', 'unpaid')",
+            name="ck_hoster_services_purge_reason",
         ),
         UniqueConstraint(
             "integration_id", "external_service_id", name="uq_hoster_services_external_id"
@@ -190,8 +209,15 @@ class HosterService(Base):
     identity_id: Mapped[int] = mapped_column(
         Integer, ForeignKey("hoster_identities.id", ondelete="CASCADE"), nullable=False
     )
+    item_kind: Mapped[str] = mapped_column(String(16), default="server", nullable=False)
     product_id: Mapped[int | None] = mapped_column(
         Integer, ForeignKey("hoster_products.id", ondelete="SET NULL"), nullable=True
+    )
+    shop_plan_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("shop_plans.id", ondelete="SET NULL"), nullable=True
+    )
+    addon_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("shop_addons.id", ondelete="SET NULL"), nullable=True
     )
     server_id: Mapped[int | None] = mapped_column(
         Integer, ForeignKey("servers.id", ondelete="SET NULL"), nullable=True, index=True
@@ -217,6 +243,14 @@ class HosterService(Base):
     terminate_after: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    suspended_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    purge_reason: Mapped[str | None] = mapped_column(String(24), nullable=True)
+    purge_cycle_token: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    purged_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_now, nullable=False
     )
@@ -226,6 +260,8 @@ class HosterService(Base):
 
     identity: Mapped["HosterIdentity"] = relationship("HosterIdentity", lazy="joined")
     product: Mapped["HosterProduct | None"] = relationship("HosterProduct", lazy="joined")
+    shop_plan: Mapped["ShopPlan | None"] = relationship("ShopPlan", lazy="joined")
+    addon: Mapped["ShopAddon | None"] = relationship("ShopAddon", lazy="joined")
 
 
 class HosterHandoff(Base):

@@ -32,8 +32,14 @@ import { cleanupPreloadUrlParam } from '@/lib/preloadSelbstheilung'
 import { transportEinrichten } from './transport'
 import { DesktopRoot } from './DesktopRoot'
 
+const istOverlayFenster =
+  typeof window !== 'undefined' &&
+  new URLSearchParams(window.location.search).get('fenster') === 'overlay'
+
 transportEinrichten()
-initOfflineSync()
+if (!istOverlayFenster) {
+  initOfflineSync()
+}
 // Die Marke steht, bevor das erste Bild gezeichnet wird.
 fensterStilAnwenden()
 

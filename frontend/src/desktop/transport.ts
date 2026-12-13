@@ -11,8 +11,13 @@ import { invoke } from '@tauri-apps/api/core'
 
 import { registriereNativeSitzung, AuthExpiredError } from '@/api/client'
 import { apiUrl } from '@/config/api'
+import { still } from '@/lib/still'
+
+export const SESSION_RESTORED_EVENT = 'msm:session-restored'
+const NACHZIEH_WARTEZEIT_MS = 300
 
 let accessToken: string | null = null
+let sitzungsReconnectHandler: (() => Promise<boolean>) | null = null
 
 export function setzeAccessToken(token: string | null): void {
   accessToken = token
@@ -20,6 +25,41 @@ export function setzeAccessToken(token: string | null): void {
 
 export function istAngemeldet(): boolean {
   return accessToken !== null
+}
+
+/** Benachrichtigt laufende Module (Tresor, Bild-Hooks, Sockets), dass die Sitzung wieder steht. */
+export function benachrichtigeSitzungWiederhergestellt(): void {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(SESSION_RESTORED_EVENT))
+  }
+}
+
+/** Registriert die zentrale Wiederanmelde-Routine der aktiven App-Hülle (MSS oder Pontis). */
+export function registriereSitzungsReconnect(handler: (() => Promise<boolean>) | null): void {
+  sitzungsReconnectHandler = handler
+}
+
+/** Versucht, die Sitzung über die aktive App-Hülle (oder direkt per Refresh) neu aufzubauen. */
+export async function sitzungNeuVerbinden(): Promise<boolean> {
+  if (sitzungsReconnectHandler) {
+    return sitzungsReconnectHandler()
+  }
+  const res = await stillAnmeldenDetail(REFRESH_TIMEOUT_MS)
+  if (res.status !== 'erfolg') {
+    return false
+  }
+  try {
+    const { useAuthStore } = await import('@/stores/authStore')
+    await useAuthStore.getState().checkAuth()
+    const state = useAuthStore.getState()
+    if (state.isAuthenticated && state.user) {
+      benachrichtigeSitzungWiederhergestellt()
+      return true
+    }
+    return false
+  } catch {
+    return false
+  }
 }
 
 /** Beim Abmelden: alles vergessen — Speicher und Tresor. */
@@ -49,10 +89,30 @@ export type AnmeldeErgebnis = {
  *   Das Token im Tresor bleibt erhalten, damit die App offline starten und bei
  *   Wiederverbindung nahtlos synchronisieren kann.
  */
+export const REFRESH_TIMEOUT_MS = 15_000
+
 let refreshPromise: Promise<AnmeldeErgebnis> | null = null
 
-export function stillAnmeldenDetail(timeoutMs = 5000): Promise<AnmeldeErgebnis> {
+export function stillAnmeldenDetail(timeoutMs = REFRESH_TIMEOUT_MS): Promise<AnmeldeErgebnis> {
   if (refreshPromise) {
+    return refreshPromise
+  }
+  const locks = typeof navigator !== 'undefined' ? navigator.locks : undefined
+  if (locks && typeof locks.request === 'function') {
+    let lockEntered = false
+    refreshPromise = (async () => {
+      try {
+        return await locks.request('msm:auth:refresh', () => {
+          lockEntered = true
+          return _stillAnmeldenDetailIntern(timeoutMs)
+        })
+      } catch (err) {
+        if (lockEntered) throw err
+        return await _stillAnmeldenDetailIntern(timeoutMs)
+      } finally {
+        refreshPromise = null
+      }
+    })()
     return refreshPromise
   }
   refreshPromise = (async () => {
@@ -65,59 +125,102 @@ export function stillAnmeldenDetail(timeoutMs = 5000): Promise<AnmeldeErgebnis> 
   return refreshPromise
 }
 
+type RefreshAntwort =
+  | { stand: 'ok'; tokens: { access_token: string; refresh_token: string } }
+  | { stand: 'verweigert' }
+  | { stand: 'offline' }
+
+async function _sendeRefresh(token: string, timeoutMs: number): Promise<RefreshAntwort> {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  try {
+    const antwort = await fetch(apiUrl('/auth/refresh'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refresh_token: token }),
+      signal: controller.signal,
+    })
+    clearTimeout(timer)
+
+    if (antwort.status === 401 || antwort.status === 403) {
+      return { stand: 'verweigert' }
+    }
+    if (!antwort.ok) {
+      return { stand: 'offline' }
+    }
+    try {
+      const tokens = (await antwort.json()) as { access_token: string; refresh_token: string }
+      return { stand: 'ok', tokens }
+    } catch {
+      return { stand: 'offline' }
+    }
+  } catch {
+    clearTimeout(timer)
+    return { stand: 'offline' }
+  }
+}
+
 async function _stillAnmeldenDetailIntern(timeoutMs: number): Promise<AnmeldeErgebnis> {
   let refresh: string | null = null
   try {
     refresh = await invoke<string | null>('refresh_token_laden')
   } catch {
-    return { status: 'abgelehnt', grund: 'verweigert' }
+    // Vorübergehender Schlüsselfach-Aussetzer (z. B. Credential Manager nach Standby)
+    // darf niemals zur Neukopplung führen — als offline behandeln.
+    return { status: 'offline' }
   }
 
   if (!refresh) {
     return { status: 'abgelehnt', grund: 'kein_token' }
   }
 
-  const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  let res = await _sendeRefresh(refresh, timeoutMs)
 
-  try {
-    const antwort = await fetch(apiUrl('/auth/refresh'), {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ refresh_token: refresh }),
-      signal: controller.signal,
-    })
-    clearTimeout(timer)
-
-    if (antwort.status === 401 || antwort.status === 403) {
-      // Abgelehnte Rotation im Hintergrund: refresh_token_loeschen darf hier NIEMALS
-      // automatisch aufgerufen werden, damit gekoppelte Geräte dauerhaft gekoppelt
-      // bleiben. refresh_token_loeschen wird ausschließlich beim expliziten
-      // Abmelden (abmelden()) aufgerufen.
-      return { status: 'abgelehnt', grund: 'verweigert' }
-    }
-
-    if (!antwort.ok) {
-      // 502/503/504 Proxy-Fehler oder Backend temporär down: Token im Tresor lassen!
-      return { status: 'offline' }
-    }
-
-    let tokens: { access_token: string; refresh_token: string }
+  // Hat inzwischen ein Geschwisterfenster (Hauptfenster / Overlay / zweites Pontis-Fenster)
+  // das gemeinsame Schluesselfach-Token weiterrotiert, einmal mit dem neueren Token
+  // nachziehen — bei Cross-Process-Races ggf. nach kurzer Wartezeit erneut lesen.
+  if (res.stand === 'verweigert') {
     try {
-      tokens = (await antwort.json()) as { access_token: string; refresh_token: string }
+      let aktueller = await invoke<string | null>('refresh_token_laden')
+      if (!aktueller || aktueller === refresh) {
+        await new Promise((resolve) => setTimeout(resolve, NACHZIEH_WARTEZEIT_MS))
+        aktueller = await invoke<string | null>('refresh_token_laden')
+      }
+      if (aktueller && aktueller !== refresh) {
+        res = await _sendeRefresh(aktueller, timeoutMs)
+      }
     } catch {
-      // Falsche Antwort oder Captive Portal -> offline werten
-      return { status: 'offline' }
+      // Schluesselfach nicht lesbar: unten als verweigert behandeln.
     }
+  }
 
-    accessToken = tokens.access_token
-    await invoke('refresh_token_speichern', { token: tokens.refresh_token })
-    return { status: 'erfolg' }
-  } catch {
-    clearTimeout(timer)
-    // Netzwerkfehler, DNS-Fehler oder Timeout -> offline
+  if (res.stand === 'verweigert') {
+    // Abgelehnte Rotation im Hintergrund: refresh_token_loeschen darf hier NIEMALS
+    // automatisch aufgerufen werden, damit gekoppelte Geräte dauerhaft gekoppelt
+    // bleiben. refresh_token_loeschen wird ausschließlich beim expliziten
+    // Abmelden (abmelden()) aufgerufen.
+    return { status: 'abgelehnt', grund: 'verweigert' }
+  }
+
+  if (res.stand === 'offline') {
     return { status: 'offline' }
   }
+
+  accessToken = res.tokens.access_token
+  // Die Rotation ist gelungen — die Sitzung steht, auch wenn der OS-Tresor den
+  // neuen Refresh-Token nicht ablegt (Windows Hello/KCM gesperrt, Credential
+  // Manager verweigert das Ueberschreiben). Bis 12.12.2026 warf dieser
+  // Schreibfehler die ganze Wiederherstellung weg: Pontis blieb danach im
+  // Pruefzustand haengen, der wie "gekoppelt" aussah, waehrend keine Anfrage
+  // mehr durchging. Der alte Token im Tresor bleibt gueltig — fuer gekoppelte
+  // Geraete gibt das Panel denselben, noch unbenutzten Nachfolger erneut aus
+  // (`find_used_refresh_token`).
+  try {
+    await invoke('refresh_token_speichern', { token: res.tokens.refresh_token })
+  } catch (fehler) {
+    still(fehler, 'transport:refreshTokenSpeichern')
+  }
+  return { status: 'erfolg' }
 }
 
 /**
@@ -125,7 +228,7 @@ async function _stillAnmeldenDetailIntern(timeoutMs: number): Promise<AnmeldeErg
  * Rotation zurück.
  */
 export async function stillAnmelden(): Promise<boolean> {
-  const res = await stillAnmeldenDetail(5000)
+  const res = await stillAnmeldenDetail(REFRESH_TIMEOUT_MS)
   return res.status === 'erfolg'
 }
 
@@ -134,7 +237,7 @@ export function transportEinrichten(): void {
   registriereNativeSitzung({
     token: () => accessToken,
     erneuern: async () => {
-      const res = await stillAnmeldenDetail(5000)
+      const res = await stillAnmeldenDetail(REFRESH_TIMEOUT_MS)
       if (res.status === 'abgelehnt') {
         throw new AuthExpiredError('Session abgelaufen')
       }

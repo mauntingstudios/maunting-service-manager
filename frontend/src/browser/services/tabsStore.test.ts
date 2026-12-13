@@ -252,6 +252,34 @@ describe('Jugendschutz beim Start', () => {
     }
   })
 
+  it('macht einen fehlgeschlagenen tab_laden-Start sichtbar und erlaubt Neuladen', async () => {
+    abweisen.tab_laden = 'webview_umgebung: 0x8007139f'
+    try {
+      useTabsStore.getState().oeffnen('https://example.com/')
+      await warten()
+      await warten()
+      expect(aktiv()).toMatchObject({
+        url: 'https://example.com/',
+        laedt: false,
+        nativDa: false,
+        fehler: 'webviewUmgebung',
+      })
+      delete abweisen.tab_laden
+      gerufen.length = 0
+      useTabsStore.getState().aktion('neu_laden')
+      await warten()
+      await warten()
+      expect(befehle()).toContain('tab_laden')
+      expect(aktiv()).toMatchObject({
+        url: 'https://example.com/',
+        nativDa: true,
+        fehler: null,
+      })
+    } finally {
+      delete abweisen.tab_laden
+    }
+  })
+
   it('NICHT_BEREIT in Rust ist derselbe Code', async () => {
     const { readFileSync } = await import('node:fs')
     const { resolve } = await import('node:path')

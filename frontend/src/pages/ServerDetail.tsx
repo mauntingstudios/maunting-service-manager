@@ -1,13 +1,15 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import {
   AlertTriangle,
   ArrowLeft,
+  BookOpen,
   Brain,
   Database,
   Download,
   FileText,
+  GitBranch,
   Hammer,
   HardDrive,
   History,
@@ -16,11 +18,15 @@ import {
   Network,
   Package,
   Play,
+  Power,
+  PowerOff,
+  ReceiptText,
   RefreshCw,
   Rocket,
   RotateCcw,
   Shield,
   Sliders,
+  SlidersHorizontal,
   Square,
   Star,
   Terminal,
@@ -28,6 +34,7 @@ import {
   Webhook,
 } from "lucide-react";
 import { api, getRateLimitRemainingMs } from "@/api/client";
+import { ServerAboKarte } from "@/shop/components/ServerAboKarte";
 import { toast } from "@/stores/toastStore";
 import { confirm } from "@/stores/confirmStore";
 import { usePermissionsStore } from "@/stores/permissionsStore";
@@ -36,11 +43,7 @@ import { useHostInterfaces } from "@/hooks/useHostInterfaces";
 import { useHasPermission } from "@/hooks/useHasPermission";
 import { filterVisibleServersInPreview, useRolePreviewStore } from "@/stores/rolePreviewStore";
 import { ResourceEditorDialog } from "@/components/server/ResourceEditorDialog";
-import { FileManager } from "./FileManager";
-import { ModManager } from "./ModManager";
-import { Backups } from "./Backups";
 import { ServerConsolePanel } from "@/components/server/ServerConsolePanel";
-import { ServerRestartPanel } from "@/components/server/ServerRestartPanel";
 import { AuthSetupBanner } from "@/components/server/AuthSetupBanner";
 import { ServerConnectChip } from "@/components/server/ServerConnectChip";
 import { ServerStatusIcon } from "@/components/server/ServerStatusBlocks";
@@ -50,6 +53,7 @@ import {
   ActionMenu,
   Badge,
   Button,
+  buttonClasses,
   Dialog,
   DialogContent,
   DialogDescription,
@@ -64,13 +68,19 @@ import {
   type ActionMenuItem,
   type DropdownOption,
 } from '@maunting/ui'
-import { DatabaseManager } from "@/components/server/DatabaseManager";
-import { OutgoingWebhooksPanel } from "@/components/server/OutgoingWebhooksPanel";
 import { frontendApi, type FrontendOverview } from "@/api/frontend";
 import { SwitchBlueprintDialog } from "@/components/server/SwitchBlueprintDialog";
+import { ServerVersionBranchDialog } from "@/components/server/ServerVersionBranchDialog";
 import { ServerWallpaperDialog } from "@/components/server/ServerWallpaperDialog";
 import { useServerWallpaperStore, wallpaperMotiv, wallpaperNavigationsState, type WallpaperNavigationsState } from "@/stores/serverWallpaperStore";
 
+const FileManager = lazy(() => import("./FileManager").then((m) => ({ default: m.FileManager })));
+const ModManager = lazy(() => import("./ModManager").then((m) => ({ default: m.ModManager })));
+const Backups = lazy(() => import("./Backups").then((m) => ({ default: m.Backups })));
+const ServerRestartPanel = lazy(() => import("@/components/server/ServerRestartPanel").then((m) => ({ default: m.ServerRestartPanel })));
+const ServerVariablesTab = lazy(() => import("@/components/server/ServerVariablesTab").then((m) => ({ default: m.ServerVariablesTab })));
+const DatabaseManager = lazy(() => import("@/components/server/DatabaseManager").then((m) => ({ default: m.DatabaseManager })));
+const OutgoingWebhooksPanel = lazy(() => import("@/components/server/OutgoingWebhooksPanel").then((m) => ({ default: m.OutgoingWebhooksPanel })));
 const DeploymentsPanel = lazy(() =>
   import("@/components/frontend/DeploymentsPanel").then((m) => ({
     default: m.DeploymentsPanel,
@@ -81,17 +91,19 @@ const FrontendSettingsPanel = lazy(() =>
     default: m.FrontendSettingsPanel,
   })),
 );
+const GuardianTab = lazy(() => import("@/features/guardian/GuardianTab").then((m) => ({ default: m.GuardianTab })));
+const AiMemoryManager = lazy(() => import("@/components/ai/AiMemoryManager").then((m) => ({ default: m.AiMemoryManager })));
 import { GuardianBadge } from "@/features/guardian/GuardianBadge";
 import { GuardianQuarantineBanner } from "@/features/guardian/GuardianQuarantineBanner";
-import { GuardianTab } from "@/features/guardian/GuardianTab";
-import { AiMemoryManager } from "@/components/ai/AiMemoryManager";
 import type { GameInfo, Server } from "@/types";
 import { mapBlueprintPorts } from "@/utils/portRoles";
 import { formatPortRoleLabel } from "@/lib/serverConnect";
+import { entwurfUebergeben } from "@/lib/aiEntwurf";
 import { meldeErrungenschaft } from "@/lib/errungenschaft";
 type TabKey =
   | "deployments"
   | "frontend_settings"
+  | "variables"
   | "files"
   | "console"
   | "exec"
@@ -99,12 +111,14 @@ type TabKey =
   | "restarts"
   | "backups"
   | "databases" | "webhooks"
+  | "abo"
   | "memory"
   | "guardian";
 
 const VALID_TABS: TabKey[] = [
   "deployments",
   "frontend_settings",
+  "variables",
   "files",
   "console",
   "exec",
@@ -113,6 +127,7 @@ const VALID_TABS: TabKey[] = [
   "backups",
   "databases",
   "webhooks",
+  "abo",
   "memory",
   "guardian",
 ];
@@ -196,6 +211,7 @@ export function ServerDetail() {
 
   const [showEditNetwork, setShowEditNetwork] = useState(false);
   const [showSwitchBlueprint, setShowSwitchBlueprint] = useState(false);
+  const [showVersionBranch, setShowVersionBranch] = useState(false);
   const [showWallpaper, setShowWallpaper] = useState(false);
   const [savingNetwork, setSavingNetwork] = useState(false);
   // Optimistic transient status for instant UI feedback (overwritten by next poll/fetch)
@@ -240,7 +256,17 @@ export function ServerDetail() {
   // entscheidet nur, ob die Knoepfe zum Aendern dabei sind; lesen darf
   // jeder, der bis hierher gekommen ist.
   const canUseAiMemory = useHasPermission("ai.memory.use");
+  const canUseAiChat = useHasPermission("ai.chat.use");
   const canWriteServerConfig = useHasPermission("server.config.write", serverId);
+  useEffect(() => {
+    if (searchParams.get("action") === "switch" && server && canWriteServerConfig) {
+      setShowSwitchBlueprint(true);
+      const next = new URLSearchParams(searchParams);
+      next.delete("action");
+      setSearchParams(next, { replace: true });
+    }
+  }, [searchParams, server, canWriteServerConfig, setSearchParams]);
+  const [savingAutoUpdatePaused, setSavingAutoUpdatePaused] = useState(false);
   const preview = useRolePreviewStore((s) => s.preview);
   const isRolePreviewActive = preview !== null;
   const canViewInPreview = useHasPermission("server.view", serverId);
@@ -323,6 +349,7 @@ export function ServerDetail() {
     setShowEditNetwork(false);
     setShowEditResource(false);
     setShowSwitchBlueprint(false);
+    setShowVersionBranch(false);
     setShowWallpaper(false);
   }, [serverId]);
 
@@ -418,19 +445,21 @@ export function ServerDetail() {
   useEffect(() => {
     fullRefreshTickRef.current = 0;
     void fetchAll();
-    const handle = setInterval(() => {
-      // Im Hintergrundtab schaut niemand hin: kein Takt, keine Anfragen.
+    const runPoll = () => {
       if (document.visibilityState !== "visible") return;
       if (getRateLimitRemainingMs() > 0) return;
-      // Ist der vorherige Durchlauf noch unterwegs, wird dieser Takt
-      // ausgelassen, statt die Anfragen zu stapeln.
       if (pollLaeuft.current) return;
       pollLaeuft.current = true;
       void pollStatus().finally(() => {
         pollLaeuft.current = false;
       });
-    }, 8000);
-    return () => clearInterval(handle);
+    };
+    const handle = setInterval(runPoll, 8000);
+    document.addEventListener("visibilitychange", runPoll);
+    return () => {
+      clearInterval(handle);
+      document.removeEventListener("visibilitychange", runPoll);
+    };
   }, [serverId]);
 
 
@@ -469,6 +498,14 @@ export function ServerDetail() {
   const showServerFileUpdates = !!gameInfo?.supports_server_file_updates;
 
   const isDatabaseServer = server?.server_kind === "database";
+  const isMinecraftVersionServer = Boolean(
+    gameInfo?.supports_version_switch || server?.game_type?.startsWith("minecraft_"),
+  );
+  const isSteamBranchServer = Boolean(
+    gameInfo?.source_type === "steam" || server?.steam_branch,
+  );
+  const showVersionBranchAction =
+    !isDatabaseServer && (isMinecraftVersionServer || isSteamBranchServer);
   const isFrontendServer = gameInfo?.category === "frontend";
   const [frontendOverview, setFrontendOverview] = useState<FrontendOverview | null>(null);
 
@@ -491,6 +528,7 @@ export function ServerDetail() {
     const filterPreviewTabs = (candidate: ServerDetailTab<TabKey>[]) => {
       if (!isRolePreviewActive) return candidate
       const allowedByTab: Partial<Record<TabKey, boolean>> = {
+        variables: canViewInPreview,
         files: canReadFilesInPreview,
         console: canReadConsoleInPreview,
         exec: canExecInPreview,
@@ -510,6 +548,7 @@ export function ServerDetail() {
         { key: "files", label: t("tabs.files"), icon: FileText },
         { key: "backups", label: t("tabs.backups"), icon: HardDrive },
         { key: "frontend_settings", label: t("tabs.frontendSettings"), icon: Sliders },
+        { key: "variables", label: t("tabs.variables"), icon: SlidersHorizontal },
         { key: "console", label: t("tabs.console"), icon: Terminal, secondary: true },
         {
           key: "restarts",
@@ -521,6 +560,12 @@ export function ServerDetail() {
           key: "webhooks",
           label: t("tabs.webhooks", { defaultValue: "Webhooks" }),
           icon: Webhook,
+          secondary: true,
+        },
+        {
+          key: "abo",
+          label: t("tabs.abo", { defaultValue: "Abo & Tarif" }),
+          icon: ReceiptText,
           secondary: true,
         },
       ];
@@ -546,6 +591,9 @@ export function ServerDetail() {
       ...(isDatabaseServer ? [{ key: "databases" as TabKey, label: t("tabs.databases"), icon: Database }] : []),
       { key: "files", label: t("tabs.files"), icon: FileText },
       { key: "console", label: t("tabs.console"), icon: Terminal },
+      ...(!isDatabaseServer
+        ? [{ key: "variables" as TabKey, label: t("tabs.variables"), icon: Sliders }]
+        : []),
     ];
     // v1.4.7+: Exec-Tab nur anzeigen, wenn der Server-Blueprint Exec aktiviert
     // hat (runtime.enableExec=true). Backend erzwungen das nochmal beim
@@ -572,6 +620,12 @@ export function ServerDetail() {
       key: "webhooks",
       label: t("tabs.webhooks", { defaultValue: "Webhooks" }),
       icon: Webhook,
+      secondary: true,
+    });
+    list.push({
+      key: "abo",
+      label: t("tabs.abo", { defaultValue: "Abo & Tarif" }),
+      icon: ReceiptText,
       secondary: true,
     });
     if (showMemoryTab) {
@@ -821,6 +875,43 @@ export function ServerDetail() {
     }
   };
 
+  const handleDeactivate = async () => {
+    const aktionsId = serverId;
+    const nochAktuell = () => aktionsId === serverIdRef.current;
+    const ok = await confirm({
+      message: t("servers.deactivateConfirm"),
+      confirmText: t("servers.deactivateAction"),
+    });
+    if (!ok) return;
+    if (nochAktuell()) setActionLoading("deactivate");
+    try {
+      await api(`/servers/${aktionsId}/deactivate`, { method: "POST" });
+      toast.success(t("servers.deactivatedSuccess"));
+      await fetchAll();
+    } catch (err: unknown) {
+      const raw = err instanceof Error ? err.message : String(err);
+      toast.error(t(raw, { defaultValue: raw }) || t("common.error"));
+    } finally {
+      if (nochAktuell()) setActionLoading(null);
+    }
+  };
+
+  const handleReactivate = async () => {
+    const aktionsId = serverId;
+    const nochAktuell = () => aktionsId === serverIdRef.current;
+    if (nochAktuell()) setActionLoading("reactivate");
+    try {
+      await api(`/servers/${aktionsId}/reactivate`, { method: "POST" });
+      toast.success(t("servers.reactivatedSuccess"));
+      await fetchAll();
+    } catch (err: unknown) {
+      const raw = err instanceof Error ? err.message : String(err);
+      toast.error(t(raw, { defaultValue: raw }) || t("common.error"));
+    } finally {
+      if (nochAktuell()) setActionLoading(null);
+    }
+  };
+
   const gameName = (gameId: string) =>
     (Array.isArray(games) ? games : []).find((g) => g.id === gameId)?.name || gameId;
 
@@ -922,6 +1013,36 @@ export function ServerDetail() {
   const openNetworkEditor = () => setShowEditNetwork(true);
   const closeResourceEditor = () => setShowEditResource(false);
   const onResourceSaved = () => void fetchAll();
+
+  const handleToggleAutoUpdatePaused = async (paused: boolean) => {
+    if (!serverId || savingAutoUpdatePaused) return;
+    setSavingAutoUpdatePaused(true);
+    try {
+      await api(`/servers/${serverId}`, {
+        method: "PATCH",
+        body: JSON.stringify({ auto_update_paused: paused }),
+      });
+      await fetchAll();
+      toast.success(t("servers.autoUpdatePausedSaved"));
+    } catch (err: unknown) {
+      const raw = err instanceof Error ? err.message : String(err);
+      toast.error(t(raw, { defaultValue: raw }) || t("common.error"));
+    } finally {
+      setSavingAutoUpdatePaused(false);
+    }
+  };
+
+  const handleDiagnoseWithSingra = () => {
+    entwurfUebergeben(
+      t("servers.singraCrashPrompt", {
+        name: server.name,
+        game: gameName(server.game_type),
+        status: effectiveStatus,
+      }),
+      { neuerChat: true },
+    );
+    navigate("/ai", { state: { newChat: true } });
+  };
 
   // KISS: Install vs Reinstall Button-Logik + Update-Badge (genau nach Spec)
   // - Keine Server-Dateien (awaiting_files oder Disk <= 0) → servers.install
@@ -1081,9 +1202,11 @@ export function ServerDetail() {
     "restarting",
     "queued",
   ].includes(effectiveStatus);
-  const canShowStart = !isTransientLifecycle && effectiveStatus !== "running";
+  const isDeactivated = Boolean(server.is_deactivated);
+  const canShowStart = !isTransientLifecycle && effectiveStatus !== "running" && !isDeactivated;
   const canKill = ["starting", "running", "stopping", "restarting"].includes(effectiveStatus);
   const canInstallOrSwitch = effectiveStatus !== "installing" && effectiveStatus !== "queued";
+  const canToggleDeactivate = showResourceEdit && !server.is_hoster_managed;
 
   const showStartAction = !isRolePreviewActive || canStartInPreview;
   const showStopAction = !isRolePreviewActive || canStopInPreview;
@@ -1134,6 +1257,19 @@ export function ServerDetail() {
             disabled: !!actionLoading || isNodeUnreachable || effectiveStatus !== "stopped",
             onSelect: () => setShowSwitchBlueprint(true),
           } satisfies ActionMenuItem,
+          ...(showVersionBranchAction
+            ? [
+                {
+                  key: "version-branch",
+                  label: isSteamBranchServer
+                    ? t("servers.steamBranchAction")
+                    : t("servers.minecraftVersionAction"),
+                  icon: <GitBranch className="h-4 w-4" />,
+                  disabled: !!actionLoading || isNodeUnreachable || effectiveStatus !== "stopped",
+                  onSelect: () => setShowVersionBranch(true),
+                } satisfies ActionMenuItem,
+              ]
+            : []),
         ]
       : []),
     ...(hasServerFiles && showServerFileUpdates && showInstallAction
@@ -1156,6 +1292,31 @@ export function ServerDetail() {
             disabled: !!actionLoading,
             onSelect: () => setShowWallpaper(true),
           } satisfies ActionMenuItem,
+        ]
+      : []),
+    ...(canToggleDeactivate
+      ? [
+          isDeactivated
+            ? ({
+                key: "reactivate",
+                label:
+                  actionLoading === "reactivate"
+                    ? t("common.loading")
+                    : t("servers.reactivateAction"),
+                icon: <Power className="h-4 w-4" />,
+                disabled: !!actionLoading || isNodeUnreachable,
+                onSelect: () => void handleReactivate(),
+              } satisfies ActionMenuItem)
+            : ({
+                key: "deactivate",
+                label:
+                  actionLoading === "deactivate"
+                    ? t("common.loading")
+                    : t("servers.deactivateAction"),
+                icon: <PowerOff className="h-4 w-4" />,
+                disabled: !!actionLoading || effectiveStatus !== "stopped",
+                onSelect: () => void handleDeactivate(),
+              } satisfies ActionMenuItem),
         ]
       : []),
     ...(showDeleteAction
@@ -1244,6 +1405,16 @@ export function ServerDetail() {
             <span className={`font-mono-sm text-mono-sm px-2.5 py-1 rounded-full border ${statusClasses(displayStatus)}`}>
               {t(`servers.status.${displayStatus}`, { defaultValue: displayStatus })}
             </span>
+
+            {isDeactivated && (
+              <span
+                className="inline-flex items-center gap-1.5 font-mono-sm text-mono-sm px-2.5 py-1 rounded-full border bg-status-warning/10 border-status-warning/30 text-status-warning"
+                data-testid="server-deactivated-badge"
+              >
+                <PowerOff className="w-3 h-3" aria-hidden="true" />
+                {t("servers.deactivatedBadge")}
+              </span>
+            )}
 
             {server.active_frontend_build && (
               <span className="inline-flex items-center gap-1.5 font-mono-sm text-mono-sm px-2.5 py-1 rounded-full border bg-status-warning/10 border-status-warning/30 text-status-warning animate-pulse">
@@ -1354,7 +1525,7 @@ export function ServerDetail() {
                   <Button
                     variant="secondary"
                     onClick={() => doAction("restart")}
-                    disabled={!!actionLoading || isNodeUnreachable || isTransientLifecycle}
+                    disabled={!!actionLoading || isNodeUnreachable || isTransientLifecycle || isDeactivated}
                     className="inline-flex min-h-[44px] md:min-h-[38px] items-center gap-2 disabled:opacity-50"
                   >
                     <RefreshCw className="w-4 h-4" />
@@ -1363,6 +1534,24 @@ export function ServerDetail() {
                 )}
               </>
             )}
+
+            {canInstallOrSwitch &&
+              showInstallAction &&
+              showVersionBranchAction &&
+              canWriteServerConfig && (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  type="button"
+                  onClick={() => setShowVersionBranch(true)}
+                  disabled={!!actionLoading || isNodeUnreachable || effectiveStatus !== "stopped"}
+                  aria-label={t("servers.versionBranchButton")}
+                  className="inline-flex min-h-[44px] md:min-h-[38px] items-center gap-1.5 disabled:opacity-50"
+                >
+                  <GitBranch className="w-4 h-4" />
+                  <span className="hidden md:inline">{t("servers.versionBranchButton")}</span>
+                </Button>
+              )}
 
             {moreActionItems.length > 0 && (
               <ActionMenu
@@ -1382,6 +1571,39 @@ export function ServerDetail() {
         {/* Ruhiger Ressourcen-, Node- & Netzwerk-Streifen direkt im oberen Deck */}
         <ServerTechnikPanel {...technikPanelProps} />
       </header>
+
+      {/* Deaktiviert-Hinweis: RAM & CPU freigegeben, Speicherplatz, Dateien, Backups & Ports bleiben reserviert */}
+      {isDeactivated && (
+        <div
+          className="msm-card p-4 border-status-warning/40 bg-status-warning/5 flex flex-wrap items-start justify-between gap-3"
+          data-testid="server-deactivated-banner"
+        >
+          <div className="flex items-start gap-3 min-w-0 flex-1">
+            <PowerOff className="w-5 h-5 text-status-warning flex-shrink-0 mt-0.5" aria-hidden="true" />
+            <div>
+              <p className="font-headline text-body-md text-on-surface mb-1">
+                {t("servers.deactivatedBannerTitle")}
+              </p>
+              <p className="font-body-md text-body-sm text-on-surface-variant">
+                {t("servers.deactivatedBannerDescription")}
+              </p>
+            </div>
+          </div>
+          {canToggleDeactivate && (
+            <Button
+              variant="secondary"
+              size="sm"
+              type="button"
+              onClick={() => void handleReactivate()}
+              disabled={!!actionLoading || isNodeUnreachable}
+              className="inline-flex min-h-[38px] items-center gap-2 shrink-0"
+            >
+              <Power className="w-4 h-4" />
+              {actionLoading === "reactivate" ? t("common.loading") : t("servers.reactivateAction")}
+            </Button>
+          )}
+        </div>
+      )}
 
       {/* Auth-Setup-Banner: sichtbar waehrend der Container auf interaktiven Auth-Flow wartet */}
       {server.auth_required && <AuthSetupBanner serverId={server.id} />}
@@ -1415,6 +1637,36 @@ export function ServerDetail() {
           <p className="font-body-md text-sm text-on-surface-variant">
             {t("servers.nodeUnreachableHint")}
           </p>
+        </div>
+      )}
+
+      {effectiveStatus === "error" && canUseAiChat && (
+        <div className="msm-card p-4 border-status-destructive/40 bg-status-destructive/5 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <AlertTriangle className="w-5 h-5 text-status-destructive flex-shrink-0 mt-0.5" />
+            <p className="font-body-md text-sm text-on-surface-variant">
+              {server.status_message || t(`servers.status.${effectiveStatus}`, { defaultValue: effectiveStatus })}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Link
+              to="/docs/troubleshooting"
+              className={`${buttonClasses("ghost", "sm")} inline-flex items-center gap-2`}
+            >
+              <BookOpen className="w-4 h-4" aria-hidden="true" />
+              {t("servers.errorHandbook")}
+            </Link>
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={handleDiagnoseWithSingra}
+              className="inline-flex items-center gap-2"
+            >
+              <Brain className="w-4 h-4" aria-hidden="true" />
+              {t("servers.diagnoseWithSingra")}
+            </Button>
+          </div>
         </div>
       )}
 
@@ -1478,35 +1730,93 @@ export function ServerDetail() {
                 />
               </Suspense>
             )}
-            {activeTab === "files" && <FileManager serverId={serverId} />}
+            {activeTab === "files" && (
+              <Suspense fallback={<div className="flex justify-center py-8"><Spinner size="md" /></div>}>
+                <FileManager
+                  serverId={serverId}
+                  initialFile={searchParams.get("file")}
+                />
+              </Suspense>
+            )}
             {activeTab === "console" && <ServerConsolePanel serverId={serverId} />}
+            {activeTab === "variables" && !isDatabaseServer && (
+              <Suspense fallback={<div className="flex justify-center py-8"><Spinner size="md" /></div>}>
+                <ServerVariablesTab
+                  serverId={serverId}
+                  canEdit={canWriteServerConfig}
+                  onOpenFiles={() => setActiveTab("files")}
+                  onRestart={
+                    showRestartAction ? () => void doAction("restart") : undefined
+                  }
+                />
+              </Suspense>
+            )}
             {activeTab === "exec" && gameInfo?.enable_exec && (
               <ServerConsolePanel serverId={serverId} mode="exec" />
             )}
             {activeTab === "mods" && showModTab && (
-              <ModManager serverId={serverId} gameInfo={gameInfo} />
+              <Suspense fallback={<div className="flex justify-center py-8"><Spinner size="md" /></div>}>
+                <ModManager serverId={serverId} gameInfo={gameInfo} />
+              </Suspense>
             )}
             {activeTab === "restarts" && (
-              <ServerRestartPanel
-                server={server}
-                serverId={serverId}
-                onSaved={fetchAll}
-              />
+              <div className="space-y-4">
+                <div className="msm-card p-4 border-outline flex items-start justify-between gap-4">
+                  <div className="space-y-1">
+                    <span className="block font-headline text-sm font-semibold text-on-surface">
+                      {t("servers.autoUpdatePausedLabel")}
+                    </span>
+                    <p className="text-xs text-on-surface-variant">
+                      {t("servers.autoUpdatePausedHint")}
+                    </p>
+                  </div>
+                  <Switch
+                    checked={Boolean(server.auto_update_paused)}
+                    onCheckedChange={(checked) => void handleToggleAutoUpdatePaused(checked)}
+                    disabled={!canWriteServerConfig || savingAutoUpdatePaused || isLifecycleBusy}
+                    aria-label={t("servers.autoUpdatePausedLabel")}
+                  />
+                </div>
+                <Suspense fallback={<div className="flex justify-center py-8"><Spinner size="md" /></div>}>
+                  <ServerRestartPanel
+                    server={server}
+                    serverId={serverId}
+                    onSaved={fetchAll}
+                  />
+                </Suspense>
+              </div>
             )}
-            {activeTab === "backups" && <Backups serverId={serverId} />}
-            {activeTab === "databases" && <DatabaseManager serverId={serverId} dedicated={isDatabaseServer} />}
-            {activeTab === "webhooks" && <OutgoingWebhooksPanel serverId={serverId} />}
+            {activeTab === "backups" && (
+              <Suspense fallback={<div className="flex justify-center py-8"><Spinner size="md" /></div>}>
+                <Backups serverId={serverId} />
+              </Suspense>
+            )}
+            {activeTab === "databases" && (
+              <Suspense fallback={<div className="flex justify-center py-8"><Spinner size="md" /></div>}>
+                <DatabaseManager serverId={serverId} dedicated={isDatabaseServer} />
+              </Suspense>
+            )}
+            {activeTab === "webhooks" && (
+              <Suspense fallback={<div className="flex justify-center py-8"><Spinner size="md" /></div>}>
+                <OutgoingWebhooksPanel serverId={serverId} />
+              </Suspense>
+            )}
+            {activeTab === "abo" && <ServerAboKarte serverId={serverId} />}
             {activeTab === "memory" && showMemoryTab && (
-              <AiMemoryManager
-                scope={{
-                  kind: "server_shared",
-                  serverId,
-                  canManage: canWriteServerConfig,
-                }}
-              />
+              <Suspense fallback={<div className="flex justify-center py-8"><Spinner size="md" /></div>}>
+                <AiMemoryManager
+                  scope={{
+                    kind: "server_shared",
+                    serverId,
+                    canManage: canWriteServerConfig,
+                  }}
+                />
+              </Suspense>
             )}
             {activeTab === "guardian" && (
-              <GuardianTab server={server} onRefreshServer={fetchAll} />
+              <Suspense fallback={<div className="flex justify-center py-8"><Spinner size="md" /></div>}>
+                <GuardianTab server={server} onRefreshServer={fetchAll} />
+              </Suspense>
             )}
           </div>
         </>
@@ -1683,6 +1993,18 @@ export function ServerDetail() {
           onClose={() => setShowSwitchBlueprint(false)}
           server={server}
           onSwitched={fetchAll}
+        />
+      )}
+
+      {server && showVersionBranchAction && (
+        <ServerVersionBranchDialog
+          open={showVersionBranch}
+          onClose={() => setShowVersionBranch(false)}
+          server={server}
+          gameInfo={gameInfo}
+          isMinecraft={isMinecraftVersionServer}
+          isSteam={isSteamBranchServer}
+          onUpdated={fetchAll}
         />
       )}
 

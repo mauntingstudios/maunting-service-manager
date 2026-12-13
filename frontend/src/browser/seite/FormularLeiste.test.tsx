@@ -122,4 +122,19 @@ describe('Leiste für Anmeldungen', () => {
     await act(() => Promise.resolve())
     expect(screen.queryByRole('button', { name: 'Speichern' })).not.toBeInTheDocument()
   })
+
+  // Ein Ankerfenster blendet den Tab aus (`ueberdeckung.ts`). Der Hinweis kommt
+  // beim Tippen ins Feld: er muss im Fluss liegen, sonst sind Seite und Fokus weg.
+  it('zeigt den Hinweis im Fluss der Seite statt als Ankerfenster darüber', () => {
+    act(() => useFormulare.setState({ feld: { [tab]: { url: 'https://example.com/login', neu: false } } }))
+    const { container } = leiste()
+    expect(container.querySelector('[data-ankerfenster="true"]')).toBeNull()
+    const region = screen.getByRole('region')
+    let el: HTMLElement | null = region
+    while (el && el !== container) {
+      expect(el.className).not.toContain('absolute')
+      el = el.parentElement
+    }
+    expect(region).toContainElement(screen.getByRole('button', { name: 'Als ada einfügen' }))
+  })
 })

@@ -1,10 +1,17 @@
 from datetime import datetime, timezone
 import hashlib
+import json
+from typing import Any
 
 from sqlalchemy import BigInteger, Boolean, CheckConstraint, String, DateTime, ForeignKey, Integer, text, true, false, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from database import Base
+
+
+AI_STYLE_PRESETS = ("singra", "casual", "professional", "concise")
+AI_STYLE_PRESET_STANDARD = "singra"
+AI_CUSTOM_INSTRUCTIONS_MAX_CHARS = 1500
 
 
 #: Wie weit die KI auf dem Rechner des Benutzers **ausserhalb** des freigegebenen
@@ -34,6 +41,73 @@ SYSTEMBEREICH_STANDARD = "lesen"
 #: Praefix sagt in der Tabelle, was es ist. Bis 09/2026 stand dort
 #: ``msm-dis-v1:`` oder gar nichts (Migration 20260928_01).
 EMAIL_PRAEFIX = "msm-email-v1:"
+
+MAX_FAVORITE_IDS = 200
+MAX_DASHBOARD_TABS = 5
+VALID_DASHBOARD_TABS: frozenset[str] = frozenset({
+    "/servers",
+    "/admin/nodes",
+    "/admin/ai-providers",
+    "/users",
+    "/roles",
+    "/admin/audit",
+    "/settings",
+    "/blueprints",
+    "/panel-backups",
+    "/panel-database",
+    "/settings?tab=general",
+    "/settings?tab=imprint",
+    "/settings?tab=announcements",
+    "/settings?tab=security",
+    "/settings?tab=oauth",
+    "/settings?tab=gameIntegrations",
+    "/settings?tab=shop",
+    "/settings?tab=communication",
+    "/settings?tab=ai",
+    "/settings?tab=storage",
+})
+
+
+def _dedupe_limited(items: Any, predicate: Any, limit: int) -> list[Any]:
+    if not isinstance(items, list):
+        return []
+    seen: set[Any] = set()
+    result: list[Any] = []
+    for item in items:
+        if predicate(item) and item not in seen:
+            seen.add(item)
+            result.append(item)
+            if len(result) >= limit:
+                break
+    return result
+
+
+def _is_positive_int(item: Any) -> bool:
+    return type(item) is int and item > 0
+
+
+def _is_valid_dashboard_tab(item: Any) -> bool:
+    return isinstance(item, str) and item in VALID_DASHBOARD_TABS
+
+
+def normalize_ui_preferences(raw: Any) -> dict[str, Any]:
+    """Bereinigt gespeicherte oder eingehende UI-Vorlieben auf minimale IDs/Routen."""
+    data = raw if isinstance(raw, dict) else {}
+    raw_tabs = data.get("dashboard_tabs")
+    tabs = (
+        _dedupe_limited(raw_tabs, _is_valid_dashboard_tab, MAX_DASHBOARD_TABS)
+        if isinstance(raw_tabs, list)
+        else None
+    )
+    return {
+        "server_favorites": _dedupe_limited(
+            data.get("server_favorites"), _is_positive_int, MAX_FAVORITE_IDS
+        ),
+        "node_favorites": _dedupe_limited(
+            data.get("node_favorites"), _is_positive_int, MAX_FAVORITE_IDS
+        ),
+        "dashboard_tabs": tabs,
+    }
 
 
 def email_chiffrat_speichern(dis_chiffrat: str) -> str:
@@ -80,6 +154,16 @@ def systembereich_des_benutzers(user: "User") -> str:
     return SYSTEMBEREICH_STANDARD
 
 
+def ai_style_preset_des_benutzers(user: "User | None") -> str:
+    """Liefert das gespeicherte Stil-Preset des Kontos oder sicher ``singra``."""
+    if user is None:
+        return AI_STYLE_PRESET_STANDARD
+    wert = (getattr(user, "ai_style_preset", None) or "").strip()
+    if wert in AI_STYLE_PRESETS:
+        return wert
+    return AI_STYLE_PRESET_STANDARD
+
+
 class User(Base):
     __tablename__ = "users"
     __table_args__ = (
@@ -88,6 +172,12 @@ class User(Base):
             + ", ".join(f"'{bereich}'" for bereich in SYSTEMBEREICHE)
             + ")",
             name="ck_users_ai_desktop_systembereich",
+        ),
+        CheckConstraint(
+            "ai_style_preset IN ("
+            + ", ".join(f"'{preset}'" for preset in AI_STYLE_PRESETS)
+            + ")",
+            name="ck_users_ai_style_preset",
         ),
     )
 
@@ -152,6 +242,9 @@ class User(Base):
     notes_key_stand: Mapped[int | None] = mapped_column(Integer, nullable=True)
     notes_key_geraet: Mapped[str | None] = mapped_column(String(64), nullable=True)
     notes_key_signatur: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    notes_key_envelope: Mapped[str | None] = mapped_column(Text, nullable=True)
+    notes_key_envelope_device: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    notes_key_envelope_sig: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     email_notifications: Mapped[bool] = mapped_column(Boolean, default=True)
     # Meldungen der KI im Panel — getrennt von den E-Mails, weil es zwei
@@ -199,6 +292,13 @@ class User(Base):
         default=SYSTEMBEREICH_STANDARD,
         server_default=SYSTEMBEREICH_STANDARD,
     )
+    ai_style_preset: Mapped[str] = mapped_column(
+        String(24),
+        nullable=False,
+        default=AI_STYLE_PRESET_STANDARD,
+        server_default=AI_STYLE_PRESET_STANDARD,
+    )
+    ai_custom_instructions: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     password_reset_token: Mapped[str | None] = mapped_column(String(255), nullable=True)
     password_reset_expires: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -216,6 +316,10 @@ class User(Base):
     # dieselbe Nachricht und driften auseinander.
 
     avatar_url: Mapped[str | None] = mapped_column(String(512), nullable=True)
+
+    # Kompakte geraeteuebergreifende UI-Vorlieben (Server-/Node-Favoriten-IDs und
+    # angepinnte Dashboard-Reiter). Enthaelt ausschliesslich IDs/Routen-Schluessel.
+    ui_preferences_json: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
@@ -238,6 +342,15 @@ class User(Base):
     passkeys: Mapped[list["UserPasskey"]] = relationship(
         "UserPasskey", back_populates="user", cascade="all, delete-orphan", passive_deletes=True
     )
+
+    @property
+    def ui_preferences(self) -> dict[str, Any] | None:
+        if not self.ui_preferences_json:
+            return None
+        try:
+            return normalize_ui_preferences(json.loads(self.ui_preferences_json))
+        except (ValueError, TypeError):
+            return None
 
     @property
     def two_factor_totp_aktiv(self) -> bool:
@@ -276,6 +389,9 @@ class User(Base):
 
     @property
     def email(self) -> str | None:
+        cached = getattr(self, "_predecrypted_email_pair", None)
+        if cached is not None and cached[0] == self.email_encrypted:
+            return cached[1]
         if self.email_encrypted:
             from services.dis_client import DisClient
             return DisClient.decrypt(email_chiffrat_fuer_dis(self.email_encrypted), aad="msm:user:email")
@@ -291,6 +407,8 @@ class User(Base):
             from services.dis_client import DisClient
             self.email_encrypted = email_chiffrat_speichern(DisClient.encrypt(value, aad="msm:user:email"))
             self.email_hash = self._email_hash(value)
+            self._predecrypted_email_pair = (self.email_encrypted, value)
         else:
             self.email_encrypted = None
             self.email_hash = None
+            self._predecrypted_email_pair = None
