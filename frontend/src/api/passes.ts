@@ -17,13 +17,35 @@ export type PassRewardType =
   | 'code_pool'
 export type PassQuestType =
   | 'daily_checkin'
+  | 'profile_update'
+  | 'server_start'
+  | 'server_command'
   | 'backup_action'
+  | 'mod_install'
   | 'ai_chat'
+  | 'ai_voice'
+  | 'social_message'
+  | 'social_story'
+  | 'social_friend'
   | 'docs_action'
-  | 'shop_order'
+  | 'notes_action'
+  | 'calendar_action'
+  | 'team_action'
   | 'vault_check'
+  | 'shop_order'
+  | 'link_visit'
+  | 'secret_code'
   | 'manual'
-export type PassQuestModule = 'vault' | 'docs' | 'ai' | 'shop' | 'social' | 'server'
+export type PassQuestModule =
+  | 'vault'
+  | 'docs'
+  | 'ai'
+  | 'shop'
+  | 'social'
+  | 'server'
+  | 'notes'
+  | 'calendar'
+  | 'teams'
 export type PassQuestPeriod = 'daily' | 'weekly' | 'season'
 export type PassOrderKind = 'paid_pass' | 'levels' | 'gift_pass'
 export type PassPaymentMode = 'stripe' | 'demo' | 'unconfigured'
@@ -91,37 +113,64 @@ export interface PassTierResponse {
 
 export interface PassQuestWrite {
   title: string
+  description?: string | null
   quest_type: PassQuestType
   required_module?: PassQuestModule | null
   xp_reward: number
+  target_count?: number
   max_completions_per_period?: number
   period?: PassQuestPeriod
+  sort_order?: number
   active?: boolean
+  action_url?: string | null
+  action_label?: string | null
+  secret_code?: string | null
 }
 
 export interface PassQuestUpdate {
   title?: string
+  description?: string | null
   quest_type?: PassQuestType
   required_module?: PassQuestModule | null
   xp_reward?: number
+  target_count?: number
   max_completions_per_period?: number
   period?: PassQuestPeriod
+  sort_order?: number
   active?: boolean
+  action_url?: string | null
+  action_label?: string | null
+  secret_code?: string | null
 }
 
 export interface PassQuestResponse {
   id: number
   pass_id: number
   title: string
+  description?: string | null
   quest_type: PassQuestType
   required_module?: PassQuestModule | null
   xp_reward: number
+  target_count: number
   max_completions_per_period: number
   period: PassQuestPeriod
+  sort_order: number
   active: boolean
+  current_progress: number
   completion_count: number
   completed: boolean
   period_key?: string | null
+  action_url?: string | null
+  action_label?: string | null
+  has_secret_code: boolean
+  route_hint?: string | null
+}
+
+export interface PassQuestCompleteResponse {
+  quest: PassQuestResponse
+  xp_gained: number
+  leveled_up: boolean
+  progress: PassProgressResponse
 }
 
 export interface PassCreateRequest {
@@ -318,6 +367,17 @@ export async function checkinPass(passId: number): Promise<PassCheckinResponse> 
   return api<PassCheckinResponse>(`/passes/${passId}/checkin`, { method: 'POST' })
 }
 
+export async function completePassQuest(
+  passId: number,
+  questId: number,
+  payload?: { code?: string },
+): Promise<PassQuestCompleteResponse> {
+  return api<PassQuestCompleteResponse>(`/passes/${passId}/quests/${questId}/complete`, {
+    method: 'POST',
+    body: JSON.stringify(payload ?? {}),
+  })
+}
+
 export async function claimPassTier(passId: number, tierId: number): Promise<PassClaimResponse> {
   return api<PassClaimResponse>(`/passes/${passId}/claims/${tierId}`, { method: 'POST' })
 }
@@ -416,6 +476,20 @@ export async function updateQuestAdmin(
 
 export async function deleteQuestAdmin(questId: number): Promise<void> {
   await api<void>(`/passes/admin/quests/${questId}`, { method: 'DELETE' })
+}
+
+export async function grantQuestAdmin(
+  questId: number,
+  userIdOrUsername: number | string,
+): Promise<PassQuestCompleteResponse> {
+  const body =
+    typeof userIdOrUsername === 'number'
+      ? { user_id: userIdOrUsername }
+      : { target_username: userIdOrUsername.trim() }
+  return api<PassQuestCompleteResponse>(`/passes/admin/quests/${questId}/grant`, {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
 }
 
 export async function grantPaidPassAdmin(

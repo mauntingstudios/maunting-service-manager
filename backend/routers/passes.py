@@ -25,6 +25,8 @@ from schemas.passes import (
     PassDetailResponse,
     PassesOverviewResponse,
     PassProgressResponse,
+    PassQuestCompleteRequest,
+    PassQuestCompleteResponse,
     PassQuestResponse,
     PassQuestUpdate,
     PassQuestWrite,
@@ -302,6 +304,29 @@ def admin_delete_quest(
         db.rollback()
         raise _handle_pass_error(exc) from exc
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post(
+    "/admin/quests/{quest_id}/grant", response_model=PassQuestCompleteResponse
+)
+def admin_grant_quest(
+    quest_id: int,
+    payload: PassAdminGrantRequest,
+    db: Session = Depends(get_db),
+    actor: User = Depends(_passes_admin),
+    _: None = Depends(verify_csrf),
+) -> dict:
+    try:
+        return pass_service.grant_quest_admin(
+            db,
+            actor,
+            quest_id,
+            payload.user_id,
+            target_username=payload.target_username,
+        )
+    except pass_service.PassServiceError as exc:
+        db.rollback()
+        raise _handle_pass_error(exc) from exc
 
 
 @router.post(
@@ -683,6 +708,31 @@ def checkin_pass(
 ) -> dict:
     try:
         return pass_service.daily_checkin(db, user, pass_id)
+    except pass_service.PassServiceError as exc:
+        db.rollback()
+        raise _handle_pass_error(exc) from exc
+
+
+@router.post(
+    "/{pass_id}/quests/{quest_id}/complete",
+    response_model=PassQuestCompleteResponse,
+)
+def complete_pass_quest(
+    pass_id: int,
+    quest_id: int,
+    payload: PassQuestCompleteRequest | None = None,
+    db: Session = Depends(get_db),
+    user: User = Depends(_passes_user),
+    _: None = Depends(verify_csrf),
+) -> dict:
+    try:
+        return pass_service.complete_quest(
+            db,
+            user,
+            pass_id,
+            quest_id,
+            code=payload.code if payload is not None else None,
+        )
     except pass_service.PassServiceError as exc:
         db.rollback()
         raise _handle_pass_error(exc) from exc

@@ -25,6 +25,8 @@ interface ChatTimelineProps {
   partnerName?: string
   /** Profilbild oder Gruppenlogo */
   partnerAvatar?: string | null
+  /** Avatar-Rahmen des Partners */
+  partnerAvatarFrame?: string | null
   /** Aktion fuer Begruessungs-Chips */
   onSchnellNachricht?: (text: string) => void
 }
@@ -123,6 +125,7 @@ export function ChatTimeline({
   zeichneNachricht,
   partnerName,
   partnerAvatar,
+  partnerAvatarFrame,
   onSchnellNachricht,
 }: ChatTimelineProps) {
   const { t, i18n } = useTranslation()
@@ -168,6 +171,7 @@ export function ChatTimeline({
         <ChatEmptyWelcome
           name={partnerName}
           avatarUrl={partnerAvatar}
+          avatarFrameUrl={partnerAvatarFrame}
           istGruppe={istGruppe}
           onSchnellNachricht={onSchnellNachricht}
         />

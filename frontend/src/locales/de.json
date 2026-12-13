@@ -14610,7 +14610,8 @@
       "perkAiMb": "+{{mb}} MB KI-Speicher",
       "perkXpMultiplier": "{{factor}}× XP",
       "streak": "Serie: {{count}} Tag",
-      "streak_other": "Serie: {{count}} Tage"
+      "streak_other": "Serie: {{count}} Tage",
+      "checkinNow": "Jetzt einchecken"
     },
     "actions": {
       "checkin": "Tages-Check-in",
@@ -14658,20 +14659,47 @@
       "empty": "Für diesen Pass gibt es aktuell keine aktiven Aufgaben.",
       "completed": "Erledigt",
       "progress": "{{count}} / {{max}}",
+      "stepProgress": "{{current}} / {{target}} Schritte",
+      "periodRepeats": "Abschlüsse: {{count}} / {{max}}",
       "xpBadge": "+{{xp}} XP",
+      "completedWithXp": "Aufgabe abgeschlossen (+{{xp}} XP)",
+      "completedToast": "Aufgabe abgeschlossen",
+      "openLink": "Link öffnen",
+      "goToModule": "Dorthin",
+      "secretCodePlaceholder": "Codewort eingeben …",
+      "redeemCode": "Einlösen",
+      "manualPendingHint": "Wird vom Team bestätigt",
       "period": {
         "daily": "Täglich",
         "weekly": "Wöchentlich",
         "season": "Season"
       },
+      "periodGroups": {
+        "daily": "Tägliche Aufgaben",
+        "weekly": "Wöchentliche Aufgaben",
+        "season": "Season-Aufgaben"
+      },
       "types": {
         "daily_checkin": "Tages-Check-in",
-        "backup_action": "Backup-Aktion",
-        "ai_chat": "KI-Chat",
-        "docs_action": "Dokument-Aktion",
-        "shop_order": "Shop-Bestellung",
-        "vault_check": "Tresor-Prüfung",
-        "manual": "Manuell"
+        "profile_update": "Profil oder Kosmetik anpassen",
+        "server_start": "Server starten oder neustarten",
+        "server_command": "Server-Konsole nutzen",
+        "backup_action": "Server-Backup erstellen",
+        "mod_install": "Mod oder Modpack installieren",
+        "ai_chat": "Mit Singra schreiben",
+        "ai_voice": "Sprachchat mit Singra",
+        "social_message": "Nachricht im Messenger senden",
+        "social_story": "Story veröffentlichen",
+        "social_friend": "Freundschaft annehmen",
+        "docs_action": "Dokument anlegen oder bearbeiten",
+        "notes_action": "Notiz erstellen",
+        "calendar_action": "Kalendereintrag anlegen",
+        "team_action": "Team erstellen oder beitreten",
+        "vault_check": "Tresor nutzen",
+        "shop_order": "Shop-Bestellung abschließen",
+        "link_visit": "Externen Link besuchen",
+        "secret_code": "Geheimes Codewort einlösen",
+        "manual": "Team-Bestätigung"
       },
       "modules": {
         "none": "Kein Modul",
@@ -14680,7 +14708,10 @@
         "ai": "KI",
         "shop": "Shop",
         "social": "Social",
-        "server": "Server"
+        "server": "Server",
+        "notes": "Notizen",
+        "calendar": "Kalender",
+        "teams": "Teams"
       }
     },
     "collection": {
@@ -14850,14 +14881,127 @@
       "questsHeading": "Aufgaben verwalten",
       "questInactive": "Pausiert",
       "questMaxCount": "Max. {{count}}×",
+      "questTargetSummary": "{{count}} Schritte je Abschluss",
+      "grantQuestAction": "Für Benutzer abhaken",
+      "grantQuestTitle": "Aufgabe für Benutzer abhaken",
+      "grantQuestSubmit": "Aufgabe gutschreiben",
+      "questGranted": "Aufgabe gutgeschrieben (+{{xp}} XP für @{{username}}).",
+      "questCategories": {
+        "general": "Allgemein & Profil",
+        "server": "Server",
+        "ai": "Singra KI",
+        "social": "Messenger & Social",
+        "docs": "Maunting Docs",
+        "notes": "Notizen",
+        "calendar": "Kalender",
+        "teams": "Teams",
+        "vault": "Tresor",
+        "shop": "Shop",
+        "custom": "Eigene Betreiber-Aufgabe"
+      },
       "questTypeHints": {
-        "daily_checkin": "Zählt, wenn der Nutzer auf der Pass-Seite den täglichen Check-in drückt.",
-        "backup_action": "Zählt bei Backup-Aktionen oder kann manuell vergeben werden.",
-        "ai_chat": "Zählt bei Nutzung des KI-Chats oder kann manuell vergeben werden.",
+        "daily_checkin": "Zählt automatisch, sobald der Nutzer auf der Pass-Seite den täglichen Check-in drückt.",
+        "profile_update": "Zählt automatisch, wenn Profilbild, Privatsphäre, Info oder Kosmetik aktualisiert wird.",
+        "server_start": "Zählt automatisch beim Starten oder Neustarten eines Servers.",
+        "server_command": "Zählt automatisch beim Senden eines Befehls in der Server-Konsole.",
+        "backup_action": "Zählt automatisch, sobald ein Server-Backup angelegt wird.",
+        "mod_install": "Zählt automatisch beim Installieren einer Mod oder eines Modpacks.",
+        "ai_chat": "Zählt automatisch beim Schreiben einer Nachricht an Singra.",
+        "ai_voice": "Zählt automatisch bei Nutzung des Sprachchats mit Singra.",
+        "social_message": "Zählt automatisch für jede gesendete Nachricht im Messenger.",
+        "social_story": "Zählt automatisch beim Veröffentlichen einer 24h-Story.",
+        "social_friend": "Zählt automatisch, wenn zwei Konten eine Freundschaftsanfrage annehmen.",
         "docs_action": "Zählt automatisch, sobald ein Dokument in Maunting Docs erstellt oder bearbeitet wird.",
+        "notes_action": "Zählt automatisch beim Anlegen einer neuen Notiz.",
+        "calendar_action": "Zählt automatisch beim Erstellen eines Kalendereintrags.",
+        "team_action": "Zählt automatisch beim Gründen eines Teams oder Annehmen einer Team-Einladung.",
+        "vault_check": "Zählt automatisch beim Speichern oder Aktualisieren im Tresor.",
         "shop_order": "Zählt automatisch nach einer abgeschlossenen Bestellung im Shop.",
-        "vault_check": "Zählt bei Sicherheitsprüfungen im Tresor.",
-        "manual": "Wird bei Bedarf über Automatisierungen oder manuell gutgeschrieben."
+        "link_visit": "Spieler öffnen den hinterlegten HTTPS-Link direkt auf der Aufgabe und erhalten die XP.",
+        "secret_code": "Spieler geben ein geheimes Codewort (z. B. aus Stream, Discord oder Event) direkt ein.",
+        "manual": "Für individuelle Events außerhalb des Panels: Ein Admin hakt die Aufgabe direkt für den Nutzer ab."
+      },
+      "questSuggestions": {
+        "daily_checkin": {
+          "title": "Täglicher Check-in",
+          "description": "Öffne den Pass und hol dir deinen täglichen Bonus ab."
+        },
+        "profile_update": {
+          "title": "Profil gestalten",
+          "description": "Passe dein Profil, deinen Avatar oder deine Kosmetik an."
+        },
+        "server_start": {
+          "title": "Server starten",
+          "description": "Starte deinen Spielserver oder führe einen Neustart durch."
+        },
+        "server_command": {
+          "title": "Konsole bedienen",
+          "description": "Führe Befehle direkt in der Server-Konsole aus."
+        },
+        "backup_action": {
+          "title": "Sicherung anlegen",
+          "description": "Erstelle ein frisches Backup für einen deiner Server."
+        },
+        "mod_install": {
+          "title": "Mods erweitern",
+          "description": "Installiere eine Mod oder ein Modpack auf deinem Server."
+        },
+        "ai_chat": {
+          "title": "Singra fragen",
+          "description": "Schreibe Nachrichten mit Singra KI im Chat."
+        },
+        "ai_voice": {
+          "title": "Mit Singra sprechen",
+          "description": "Starte eine Sprachsitzung mit Singra."
+        },
+        "social_message": {
+          "title": "Im Messenger schreiben",
+          "description": "Schicke Nachrichten an deine Kontakte oder Gruppen."
+        },
+        "social_story": {
+          "title": "Story teilen",
+          "description": "Veröffentliche einen kurzen Status im Messenger."
+        },
+        "social_friend": {
+          "title": "Freundschaft schließen",
+          "description": "Nimm eine Freundschaftsanfrage im Messenger an."
+        },
+        "docs_action": {
+          "title": "Dokument pflegen",
+          "description": "Lege ein Dokument in Maunting Docs an oder bearbeite es."
+        },
+        "notes_action": {
+          "title": "Notizen sammeln",
+          "description": "Erstelle eine persönliche oder Team-Notiz."
+        },
+        "calendar_action": {
+          "title": "Termin planen",
+          "description": "Trage ein Ereignis im Kalender ein."
+        },
+        "team_action": {
+          "title": "Teamwork starten",
+          "description": "Gründe ein Team oder nimm eine Einladung an."
+        },
+        "vault_check": {
+          "title": "Tresor absichern",
+          "description": "Lege einen Eintrag im verschlüsselten Tresor an oder prüfe ihn."
+        },
+        "shop_order": {
+          "title": "Shop unterstützen",
+          "description": "Schließe eine Bestellung im Shop ab."
+        },
+        "link_visit": {
+          "title": "Community besuchen",
+          "description": "Schau bei unserer Community-Seite vorbei."
+        },
+        "secret_code": {
+          "title": "Event-Codewort einlösen",
+          "description": "Gib das geheime Codewort aus dem aktuellen Event ein."
+        },
+        "manual": {
+          "title": "Community-Event",
+          "description": "Wird nach erfolgreicher Teilnahme vom Team bestätigt."
+        }
       },
       "addQuest": "Aufgabe hinzufügen",
       "editQuest": "Aufgabe bearbeiten",
@@ -14865,13 +15009,25 @@
       "questSaved": "Aufgabe gespeichert",
       "questDeleted": "Aufgabe gelöscht",
       "questFields": {
+        "category": "Bereich",
         "title": "Titel",
-        "questType": "Aufgabentyp",
+        "description": "Erklärung für Spieler (optional)",
+        "descriptionPlaceholder": "Kurzer Satz, was genau zu tun ist …",
+        "questType": "Aktion",
         "requiredModule": "Benötigtes Modul",
+        "targetCount": "Schritte bis zum Abschluss",
         "xpReward": "XP-Belohnung",
-        "maxCompletions": "Max. je Zeitraum",
+        "maxCompletions": "Wie oft je Zeitraum",
         "period": "Zeitraum",
-        "active": "Aktiv"
+        "active": "Aktiv",
+        "actionUrl": "Ziel-Link (https://)",
+        "actionLabel": "Button-Text (optional)",
+        "actionLabelPlaceholder": "z. B. Discord öffnen",
+        "secretCode": "Geheimes Codewort",
+        "secretCodePlaceholder": "Mindestens 3 Zeichen …",
+        "secretCodeKeepPlaceholder": "Leer lassen, um bestehendes Codewort zu behalten",
+        "secretCodeHint": "Wird verschlüsselt geprüft und niemals im Klartext an Spieler gesendet.",
+        "liveSummary": "Vorschau: Spieler erhalten +{{xp}} XP nach {{target}}× „{{action}}“ (max. {{max}}× {{period}})."
       },
       "grantHeading": "Premium-Pass freischalten",
       "grantUsername": "Benutzername",
@@ -15075,8 +15231,8 @@
           "body": "Jeder Pass definiert eigene Namen für Pass-Titel, Season, Kapitel und Token-Einheit."
         },
         "active_module_flags": {
-          "badge": "6 Module",
-          "body": "Filtert Quests und Speicher-Boni live anhand von vault, docs, social, shop (plus ai und server)."
+          "badge": "9 Module",
+          "body": "Filtert Quests und Speicher-Boni live anhand von vault, docs, social, shop, notes, calendar, teams, ai und server."
         }
       }
     },
@@ -15127,23 +15283,23 @@
     },
     "cosmetics": {
       "title": "Gemeinsamer Kosmetik-Katalog & 1:1-Vorlagen",
-      "intro": "Kosmetik-Artikel (CosmeticItem) dienen gemeinsam als Shop-Produkte und als Pass-Belohnungen. Jeder Upload wird mit Pillow neu kodiert, auf exakte Pixelmaße geprüft und bei Animationen (bis 120 Frames als WebP, APNG oder GIF) zusätzlich als Standbild _static.webp für prefers-reduced-motion gespeichert. Die Auslieferung läuft über authentifizierte Endpunkte (useBildquelle).",
+      "intro": "Kosmetik-Artikel (CosmeticItem) dienen gemeinsam als Shop-Produkte und als Pass-Belohnungen. Jeder Upload wird mit Pillow neu kodiert, bei passendem Seitenverhältnis (±10 %) per Lanczos skaliert und bei Animationen (bis 180 Frames als WebP, APNG oder GIF) zusätzlich als Standbild _static.webp für prefers-reduced-motion gespeichert.",
       "specs": {
         "avatar_frame": {
-          "badge": "512 × 512 px · max. 2 MiB",
+          "badge": "512 × 512 px · max. 10 MiB",
           "body": "PNG, WebP, APNG oder GIF (kein JPEG). Der Innenkreis (32 % Radius) muss zu mindestens 95 % transparent bleiben (Alpha <= 10)."
         },
         "profile_banner": {
-          "badge": "1200 × 320 px · max. 4 MiB",
-          "body": "PNG, WebP, APNG, GIF oder JPEG. Darstellung im Profilkopf (ProfilKopf) und in der Maunting-Card."
+          "badge": "1200 × 320 px · max. 15 MiB",
+          "body": "PNG, WebP, APNG, GIF oder JPEG. Darstellung im Profilkopf (ProfilKopf)."
         },
         "profile_background": {
-          "badge": "1920 × 1080 px · max. 6 MiB",
-          "body": "PNG, WebP, APNG, GIF oder JPEG. Darstellung im Profilkopf, TageszeitHintergrund und auf Karten."
+          "badge": "1920 × 1080 px · max. 25 MiB",
+          "body": "PNG, WebP, APNG, GIF oder JPEG. Darstellung als Seitenhintergrund über TageszeitHintergrund."
         },
         "GET /api/cosmetics/templates/{kind}": {
-          "badge": "passes.manage",
-          "body": "Liefert verbindliche 1:1-PNG-Vorlagen inklusive Raster und Transparenz-Hinweis direkt aus dem Backend."
+          "badge": "passes.manage / shop.read",
+          "body": "Liefert farblich markierte Zonen-Vorlagen (Rot = verdeckt, Grün = Hauptmotiv, Gelb = Auslauf) als PNG."
         }
       }
     },
@@ -15192,19 +15348,23 @@
     },
     "singra": {
       "title": "Singra-Pass-Werkzeug, Rechte & Moderation",
-      "intro": "Singra unterstützt Administratoren beim Entwerfen neuer Pässe, darf jedoch niemals eigenmächtig eine Season freischalten oder Preise live schalten.",
+      "intro": "Singra unterstützt Administratoren beim Entwerfen und Erweitern von Pässen. Die Nutzung setzt zwingend beide Berechtigungen voraus (passes.manage und ai.passes.manage), und schreibende Vorschläge brauchen immer eine Bestätigung.",
       "items": {
         "read_pass_planning_context": {
-          "badge": "Global Read · passes.manage",
-          "body": "Liest bestehende Pässe, aktive Shop-Gutscheine, Kosmetik, Code-Pools, aktive Panel-Module sowie bereinigte persönliche und Team-Memories aus ai_memory_service."
+          "badge": "Global Read · passes.manage + ai.passes.manage",
+          "body": "Liest bestehende Pässe, aktive Module, den verfügbaren Aufgabenkatalog, Coupons, Kosmetik, Code-Pools sowie bereinigte Memories."
         },
         "propose_pass_draft": {
           "badge": "Global Write · immer_bestaetigen",
-          "body": "Schlägt einen Entwurf (max. 100 Stufen, 50 Quests) vor und legt ihn nach Bestätigung strikt mit status=\"draft\" an."
+          "body": "Schlägt einen vollständigen Pass (optional ohne Enddatum, bis 200 Stufen und 200 Aufgaben, Standard status=\"draft\") zur Bestätigung vor."
         },
-        "passes.use / passes.manage": {
+        "propose_pass_update": {
+          "badge": "Global Write · immer_bestaetigen",
+          "body": "Passt bestehende Pässe an oder ergänzt Stufen und Aufgaben nach Bestätigung durch den Administrator."
+        },
+        "passes.use / passes.manage / ai.passes.manage": {
           "badge": "RBAC-Rechte",
-          "body": "passes.use steuert den Nutzerzugang (auch über Shop-Rollenprodukte freischaltbar); passes.manage schützt Katalog, Pools, Webhooks, Zuweisung und Moderation."
+          "body": "passes.use steuert den Nutzerzugang; passes.manage schützt die Pass-Verwaltung; erst zusammen mit ai.passes.manage darf Singra Pässe planen."
         },
         "POST /api/passes/admin/rewards/{id}/revoke": {
           "badge": "Pflichtgrund & Audit",

@@ -22,6 +22,7 @@ import { useMessengerSperreBereitschaft } from '@/hooks/useMessengerSperre'
 import { usePresenceAndActivity } from '@/hooks/usePresenceAndActivity'
 import { MessengerHintergrund } from '@/browser/MessengerHintergrund'
 import { chatIstOffen } from '@/lib/chatVollbild'
+import { useMedienabfrage } from '@/hooks/useMedienabfrage'
 import { istDashboardRoute } from '@/desktop/dashboard/dashboardWege'
 import { PANEL_HOME } from '@/lib/panelWege'
 
@@ -78,9 +79,11 @@ export function Shell() {
   /*
    * Der offene Chat beginnt am Handy ganz oben: die eigene Kopfzeile der Hülle
    * fällt weg, der Chat-Kopf trägt den Zurück-Pfeil. Zurück führt in die Liste,
-   * dort ist die Leiste wieder da.
+   * dort ist die Leiste wieder da. Am Desktop bleibt die Kopfleiste sichtbar,
+   * damit man im Webbrowser jederzeit zum Dashboard zurückkehren kann.
    */
-  const chatVollbild = isChatPage && chatIstOffen(location.search)
+  const istMobil = useMedienabfrage('(max-width: 767px)')
+  const chatVollbild = istMobil && isChatPage && chatIstOffen(location.search)
 
   /*
    * Dieselbe Tageszeit-Szene wie im Dashboard, aber für die Seiten, die keine

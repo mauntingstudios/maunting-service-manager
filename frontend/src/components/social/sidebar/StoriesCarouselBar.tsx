@@ -8,6 +8,7 @@ export interface StoryGruppe {
   userId: number
   username: string
   avatarUrl?: string | null
+  avatarFrameUrl?: string | null
   stories: ChatStoryItem[]
   latestStory?: ChatStoryItem
   hasUnseen: boolean
@@ -15,6 +16,7 @@ export interface StoryGruppe {
 
 export interface StoryIch {
   avatarUrl?: string | null
+  avatarFrameUrl?: string | null
   username?: string | null
 }
 
@@ -46,7 +48,7 @@ export function StoriesCarouselBar({ ich, eigeneStories, freunde, onOeffnen, onE
                   : 'border-2 border-dashed border-primary/40 group-hover:border-primary'
               }`}
             >
-              <Avatar src={ich.avatarUrl} name={ich.username || 'Ich'} size="md" />
+              <Avatar src={ich.avatarUrl} frameSrc={ich.avatarFrameUrl} name={ich.username || 'Ich'} size="md" />
             </div>
             {eigeneStories.length === 0 ? (
               <div className="absolute -bottom-0.5 -right-0.5 w-4 h-4 rounded-full bg-primary text-on-primary flex items-center justify-center text-label-sm shadow-sm border-2 border-surface">
@@ -77,7 +79,7 @@ export function StoriesCarouselBar({ ich, eigeneStories, freunde, onOeffnen, onE
                     : 'bg-surface-container-highest ring-1 ring-outline-variant/50 opacity-85'
                 }`}
               >
-                <Avatar src={gruppe.avatarUrl} name={gruppe.username} size="md" />
+                <Avatar src={gruppe.avatarUrl} frameSrc={gruppe.avatarFrameUrl} name={gruppe.username} size="md" />
               </div>
               {gruppe.stories.length > 1 && (
                 <span className="absolute -top-0.5 -right-0.5 w-4 h-4 rounded-full bg-primary text-on-primary text-label-sm font-bold flex items-center justify-center border-2 border-surface">

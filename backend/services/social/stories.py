@@ -84,6 +84,9 @@ class StoriesMixin:
         db.add(story)
         # Stories verfallen nach 24 Stunden; die Zustandsprüfung sähe sie nur so lange.
         AchievementService.melde(db, user.id, "social_status_story")
+        from services import pass_service
+
+        pass_service.record_quest_event(db, user.id, "social_story")
         db.commit()
         db.refresh(story)
         return story
@@ -145,12 +148,19 @@ class StoriesMixin:
         with vorab_entschluesselt(db, stories_query, ChatStory.content, ChatStory.media_url):
             stories = stories_query.all()
 
+        from services import cosmetic_service
+
+        frame_urls = cosmetic_service.resolve_users_frame_urls(
+            db, [s.user_id for s, _, _, _ in stories]
+        )
+
         return [
             {
                 "id": s.id,
                 "user_id": s.user_id,
                 "username": uname,
                 "avatar_url": uavatar,
+                "avatar_frame_url": frame_urls.get(s.user_id),
                 "content": s.content,
                 "media_url": s.media_url,
                 "background": s.background,

@@ -640,6 +640,21 @@ passendem RAM/CPU waehlen und nennen. Flash Sales nutzen `valid_until`, \
 `is_new`, `pinned_in_hero`, `promo_highlight_text`."""
 
 
+PASS_PLANUNG = """\
+Battle-Pass & Aufgabenplanung: Lies immer zuerst `read_pass_planning_context` \
+(bestehende Paesse, aktive Panel-Module, `available_quest_types`, Kosmetik, \
+Code-Pools, Coupons, Memories). Erstelle nur Aufgaben fuer wirklich aktive \
+Module (plus `general` und `link_visit`/`manual`) und passe die XP-Oekonomie \
+realistisch an (`max_level * xp_per_level` passend zur Laufzeit oder bei \
+endlosen Paessen ohne `ends_at` auf ca. 6 bis 8 Wochen regelmaessige Nutzung). \
+Erfinde niemals Kosmetik-Artikel: nutze vorhandene `cosmetic_id` aus dem \
+Kontext oder lass Stufen frei, wenn der Betreiber sie selbst pflegt. Schlage \
+ohne Preisangabe realistische Marktpreise vor und setze standardmaessig \
+`status='draft'`, ausser der Nutzer verlangt ausdruecklich eine direkte \
+Freischaltung. Fuer neue Paesse `propose_pass_draft`, zum Erweitern oder \
+Anpassen bestehender Paesse `propose_pass_update` nutzen."""
+
+
 NOTIZEN = """\
 Notizen und Einkaufslisten: `notes_read`, `propose_note_create`, \
 `propose_note_update`, `propose_note_delete` (`category`: personal, shopping, \
@@ -1604,6 +1619,7 @@ KEIN_CODING: str = (
 
 _BLOCK_GRUPPEN: dict[str, frozenset[str]] = {
     NATIVER_SHOP: frozenset({"shop"}),
+    PASS_PLANUNG: frozenset({"passes"}),
     CLOUDFLARE: frozenset({"domains"}),
     NEWS_REDAKTION: frozenset({"news"}),
     POPUPS_UND_ANKUENDIGUNGEN: frozenset({"popup"}),

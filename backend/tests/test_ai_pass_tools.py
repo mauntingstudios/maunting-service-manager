@@ -71,8 +71,9 @@ def test_pass_tools_require_permission_and_active_module(
     angeboten_ohne = ai_action_service.angebotene_werkzeuge(db, regular_user)
     assert "read_pass_planning_context" not in angeboten_ohne
     assert "propose_pass_draft" not in angeboten_ohne
+    assert "propose_pass_update" not in angeboten_ohne
 
-    with pytest.raises(AiActionValidationError, match="passes.manage"):
+    with pytest.raises(AiActionValidationError, match="ai.passes.manage"):
         ai_action_service.execute_read_tool(
             db, user=regular_user, tool_name="read_pass_planning_context", arguments={}
         )
@@ -91,11 +92,33 @@ def test_pass_tools_require_permission_and_active_module(
             correlation_id=str(uuid4()),
         )
 
-    # Mit passes.manage erscheinen beide Werkzeuge im Angebot.
+    # Nur passes.manage ohne ai.passes.manage reicht fuer KI-Werkzeuge NICHT aus.
     _grant_perms(db, regular_user, "passes.manage", "ai.chat.use")
+    angeboten_nur_pass = ai_action_service.angebotene_werkzeuge(db, regular_user)
+    assert "read_pass_planning_context" not in angeboten_nur_pass
+    assert "propose_pass_draft" not in angeboten_nur_pass
+    assert "propose_pass_update" not in angeboten_nur_pass
+    with pytest.raises(AiActionValidationError, match="ai.passes.manage"):
+        ai_action_service.execute_read_tool(
+            db, user=regular_user, tool_name="read_pass_planning_context", arguments={}
+        )
+
+    # Nur ai.passes.manage ohne passes.manage reicht ebenfalls NICHT aus.
+    _grant_perms(db, regular_user, "ai.passes.manage", "ai.chat.use")
+    angeboten_nur_ai = ai_action_service.angebotene_werkzeuge(db, regular_user)
+    assert "read_pass_planning_context" not in angeboten_nur_ai
+    assert "propose_pass_draft" not in angeboten_nur_ai
+    with pytest.raises(AiActionValidationError, match="passes.manage"):
+        ai_action_service.execute_read_tool(
+            db, user=regular_user, tool_name="read_pass_planning_context", arguments={}
+        )
+
+    # Erst beide Rechte zusammen (passes.manage + ai.passes.manage) schalten die Werkzeuge frei.
+    _grant_perms(db, regular_user, "passes.manage", "ai.passes.manage", "ai.chat.use")
     angeboten_mit = ai_action_service.angebotene_werkzeuge(db, regular_user)
     assert "read_pass_planning_context" in angeboten_mit
     assert "propose_pass_draft" in angeboten_mit
+    assert "propose_pass_update" in angeboten_mit
 
     # Ist das Pass-Modul deaktiviert, lehnen beide Werkzeuge ab.
     _set_panel_flag(db, "passes_enabled", "false")
@@ -224,6 +247,12 @@ def test_read_pass_planning_context_reads_resources_memories_and_redacts(
     assert any("Frühlings-Pass" in m["content"] for m in ctx["team_memories"])
     assert ctx["memories_unavailable"] is False
     assert ctx["panel_modules"]["shop_enabled"] is True
+    assert ctx["panel_modules"]["notes_enabled"] is True
+    assert ctx["panel_modules"]["calendar_enabled"] is True
+    quest_types_in_ctx = {q["quest_type"] for q in ctx["available_quest_types"]}
+    assert "social_message" in quest_types_in_ctx
+    assert "notes_action" in quest_types_in_ctx
+    assert "secret_code" not in quest_types_in_ctx
 
     # DIS-Ausfall bei Memories darf keinen 500er ausloesen.
     monkeypatch.setattr(
@@ -323,7 +352,7 @@ def test_propose_pass_draft_validates_and_enforces_strict_draft_status(
 
     with pytest.raises(
         AiActionValidationError,
-        match=r"(Ungueltige Argumente|Unbekannte Pass-Entwurf-Felder)",
+        match=r"(Ungültiger Status|Ungueltige Argumente)",
     ):
         ai_proposal_service.create_proposal(
             db,
@@ -333,14 +362,42 @@ def test_propose_pass_draft_validates_and_enforces_strict_draft_status(
             arguments={
                 "title": "Status-Trick",
                 "season_name": "Frühling",
-                "status": "active",
+                "status": "published",
                 "reason": "Test",
                 "expected_effect": "Pass-Entwurf",
             },
             correlation_id=str(uuid4()),
         )
 
-    # Gueltiger Vorschlag mit Stufen und Quests.
+    # Deaktiviertes Modul darf per Quest nicht eingeplant werden.
+    _set_panel_flag(db, "notes_enabled", "false")
+    try:
+        with pytest.raises(AiActionValidationError, match="deaktiviert"):
+            ai_proposal_service.create_proposal(
+                db,
+                user=owner_user,
+                conversation=conv,
+                tool_name="propose_pass_draft",
+                arguments={
+                    "title": "Notiz-Trick",
+                    "season_name": "Frühling",
+                    "quests": [
+                        {
+                            "title": "Notiz anlegen",
+                            "quest_type": "notes_action",
+                            "xp_reward": 20,
+                            "period": "daily",
+                        }
+                    ],
+                    "reason": "Test",
+                    "expected_effect": "Pass-Entwurf",
+                },
+                correlation_id=str(uuid4()),
+            )
+    finally:
+        _set_panel_flag(db, "notes_enabled", "true")
+
+    # Gueltiger Vorschlag mit Stufen, Sofort-Vorteilen, Quests (inkl. target_count vs max_completions_per_period).
     proposal = ai_proposal_service.create_proposal(
         db,
         user=owner_user,
@@ -354,9 +411,15 @@ def test_propose_pass_draft_validates_and_enforces_strict_draft_status(
             "starts_at": now.isoformat(),
             "ends_at": (now + timedelta(days=30)).isoformat(),
             "paid_price_cents": 1290,
+            "level_price_cents": 249,
             "currency": "EUR",
+            "max_level": 25,
             "xp_per_level": 120,
+            "daily_checkin_xp": 30,
+            "streak_bonus_xp": 70,
             "token_name": "Blüten-Token",
+            "is_featured": True,
+            "instant_perks": {"vault_quota_mb": 500, "xp_multiplier": 1.25},
             "tiers": [
                 {
                     "level": 1,
@@ -390,8 +453,10 @@ def test_propose_pass_draft_validates_and_enforces_strict_draft_status(
                 },
                 {
                     "title": "Backup anlegen",
+                    "description": "Erstelle 2 Server-Sicherungen in dieser Woche.",
                     "quest_type": "backup_action",
                     "target_count": 2,
+                    "max_completions_per_period": 3,
                     "xp_reward": 100,
                     "period": "weekly",
                     "required_module": "server",
@@ -404,7 +469,6 @@ def test_propose_pass_draft_validates_and_enforces_strict_draft_status(
     )
     assert proposal.requires_confirmation is True
 
-    # Ausfuehrung erzeugt Pass + Stufen + Quests strikt im Status 'draft'.
     _, token = ai_proposal_service.confirm_proposal(
         db, proposal_id=proposal.id, user=owner_user
     )
@@ -419,35 +483,105 @@ def test_propose_pass_draft_validates_and_enforces_strict_draft_status(
     created_pass = db.query(Pass).filter(Pass.id == exec_result["pass_id"]).first()
     assert created_pass is not None
     assert created_pass.status == "draft"
+    assert created_pass.max_level == 25
+    assert created_pass.daily_checkin_xp == 30
+    assert created_pass.streak_bonus_xp == 70
+    assert created_pass.is_featured is True
+    assert json.loads(created_pass.instant_perks_json or "{}") == {
+        "vault_quota_mb": 500,
+        "xp_multiplier": 1.25,
+    }
     assert db.query(PassTier).filter(PassTier.pass_id == created_pass.id).count() == 3
-    assert db.query(PassQuest).filter(PassQuest.pass_id == created_pass.id).count() == 2
+    quests_db = (
+        db.query(PassQuest)
+        .filter(PassQuest.pass_id == created_pass.id)
+        .order_by(PassQuest.id.asc())
+        .all()
+    )
+    assert len(quests_db) == 2
+    assert quests_db[1].target_count == 2
+    assert quests_db[1].max_completions_per_period == 3
+    assert quests_db[1].description == "Erstelle 2 Server-Sicherungen in dieser Woche."
 
-    # Selbst bei manipulierter Payload mit status="active" erzwingt der Executor "draft".
-    from services.ai_proposals.base import _AusfuehrungsRahmen
-    from services.ai_proposals.pass_proposals import _ausfuehren_pass_draft
-
-    manipulated_res = _ausfuehren_pass_draft(
+    # Endloser Pass (ohne ends_at), expliziter status='active' nach Bestaetigung und 120 Aufgaben.
+    quests_120 = [
+        {
+            "title": f"Aufgabe #{i + 1}",
+            "quest_type": "social_message" if i % 2 == 0 else "server_command",
+            "target_count": (i % 5) + 1,
+            "xp_reward": 25 + (i % 4) * 10,
+            "period": "daily" if i % 3 == 0 else ("weekly" if i % 3 == 1 else "season"),
+        }
+        for i in range(120)
+    ]
+    endless_prop = ai_proposal_service.create_proposal(
         db,
-        _AusfuehrungsRahmen(
-            payload={
-                "title": "Manipulierter Live-Versuch",
-                "season_name": "Test 2027",
-                "status": "active",
-                "tiers": [],
-                "quests": [],
-            },
-            server_id=None,
-            active_user=owner_user,
-            correlation_id=str(uuid4()),
-            expected_revision=None,
-            row_id="tampered-row",
-            guardian=None,
-            tool_name="propose_pass_draft",
-        ),
+        user=owner_user,
+        conversation=conv,
+        tool_name="propose_pass_draft",
+        arguments={
+            "title": "Dauer-Pass Community",
+            "season_name": "Immergruen",
+            "status": "active",
+            "paid_price_cents": 0,
+            "max_level": 100,
+            "xp_per_level": 150,
+            "quests": quests_120,
+            "reason": "120 Oekosystem-Aufgaben ohne Enddatum",
+            "expected_effect": "Aktiver Endlos-Pass mit 120 Aufgaben",
+        },
+        correlation_id=str(uuid4()),
     )
-    assert manipulated_res.result["status"] == "draft"
-    tampered_pass = (
-        db.query(Pass).filter(Pass.id == manipulated_res.result["pass_id"]).first()
+    _, endless_tok = ai_proposal_service.confirm_proposal(
+        db, proposal_id=endless_prop.id, user=owner_user
     )
-    assert tampered_pass is not None
-    assert tampered_pass.status == "draft"
+    endless_done, endless_res = ai_proposal_service.execute_proposal(
+        db, proposal_id=endless_prop.id, user=owner_user, confirmation_token=endless_tok
+    )
+    assert endless_done.status == "succeeded"
+    assert endless_res["status"] == "active"
+    assert endless_res["quests_count"] == 120
+    endless_pass = db.query(Pass).filter(Pass.id == endless_res["pass_id"]).first()
+    assert endless_pass is not None
+    assert endless_pass.ends_at is None
+    assert endless_pass.status == "active"
+    assert db.query(PassQuest).filter(PassQuest.pass_id == endless_pass.id).count() == 120
+
+    # propose_pass_update erweitert bestehenden Pass um Preis-Update + neue Aufgaben.
+    update_prop = ai_proposal_service.create_proposal(
+        db,
+        user=owner_user,
+        conversation=conv,
+        tool_name="propose_pass_update",
+        arguments={
+            "pass_id": created_pass.id,
+            "status": "active",
+            "paid_price_cents": 1490,
+            "add_quests": [
+                {
+                    "title": "Discord-Link besuchen",
+                    "quest_type": "link_visit",
+                    "xp_reward": 50,
+                    "period": "season",
+                    "action_url": "https://discord.example.org/join",
+                    "action_label": "Discord oeffnen",
+                }
+            ],
+            "reason": "Pass veroeffentlichen und Link-Aufgabe ergaenzen",
+            "expected_effect": "Pass aktiv und +1 Aufgabe",
+        },
+        correlation_id=str(uuid4()),
+    )
+    assert update_prop.requires_confirmation is True
+    _, upd_tok = ai_proposal_service.confirm_proposal(
+        db, proposal_id=update_prop.id, user=owner_user
+    )
+    upd_done, upd_res = ai_proposal_service.execute_proposal(
+        db, proposal_id=update_prop.id, user=owner_user, confirmation_token=upd_tok
+    )
+    assert upd_done.status == "succeeded"
+    assert upd_res["status"] == "active"
+    assert upd_res["added_quests_count"] == 1
+    db.refresh(created_pass)
+    assert created_pass.paid_price_cents == 1490
+    assert db.query(PassQuest).filter(PassQuest.pass_id == created_pass.id).count() == 3

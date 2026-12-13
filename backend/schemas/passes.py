@@ -24,14 +24,37 @@ PassRewardType = Literal[
 ]
 PassQuestType = Literal[
     "daily_checkin",
+    "profile_update",
+    "server_start",
+    "server_command",
     "backup_action",
+    "mod_install",
     "ai_chat",
+    "ai_voice",
+    "social_message",
+    "social_story",
+    "social_friend",
     "docs_action",
-    "shop_order",
+    "notes_action",
+    "calendar_action",
+    "team_action",
     "vault_check",
+    "shop_order",
+    "link_visit",
+    "secret_code",
     "manual",
 ]
-PassQuestModule = Literal["vault", "docs", "ai", "shop", "social", "server"]
+PassQuestModule = Literal[
+    "vault",
+    "docs",
+    "ai",
+    "shop",
+    "social",
+    "server",
+    "notes",
+    "calendar",
+    "teams",
+]
 PassQuestPeriod = Literal["daily", "weekly", "season"]
 PassOrderKind = Literal["paid_pass", "levels", "gift_pass"]
 PassPaymentMode = Literal["stripe", "demo", "unconfigured"]
@@ -100,37 +123,68 @@ class PassTierResponse(BaseModel):
 
 class PassQuestWrite(BaseModel):
     title: str = Field(..., min_length=1, max_length=160)
+    description: str | None = Field(default=None, max_length=500)
     quest_type: PassQuestType
     required_module: PassQuestModule | None = None
     xp_reward: StrictInt = Field(..., ge=1, le=100_000)
+    target_count: StrictInt = Field(default=1, ge=1, le=1000)
     max_completions_per_period: StrictInt = Field(default=1, ge=1, le=100)
     period: PassQuestPeriod = "daily"
+    sort_order: StrictInt = Field(default=0, ge=0, le=10_000)
     active: StrictBool = True
+    action_url: str | None = Field(default=None, max_length=500)
+    action_label: str | None = Field(default=None, max_length=64)
+    secret_code: str | None = Field(default=None, max_length=64)
 
 
 class PassQuestUpdate(BaseModel):
     title: str | None = Field(default=None, min_length=1, max_length=160)
+    description: str | None = Field(default=None, max_length=500)
     quest_type: PassQuestType | None = None
     required_module: PassQuestModule | None = None
     xp_reward: StrictInt | None = Field(default=None, ge=1, le=100_000)
+    target_count: StrictInt | None = Field(default=None, ge=1, le=1000)
     max_completions_per_period: StrictInt | None = Field(default=None, ge=1, le=100)
     period: PassQuestPeriod | None = None
+    sort_order: StrictInt | None = Field(default=None, ge=0, le=10_000)
     active: StrictBool | None = None
+    action_url: str | None = Field(default=None, max_length=500)
+    action_label: str | None = Field(default=None, max_length=64)
+    secret_code: str | None = Field(default=None, max_length=64)
 
 
 class PassQuestResponse(BaseModel):
     id: int
     pass_id: int
     title: str
+    description: str | None = None
     quest_type: PassQuestType
     required_module: PassQuestModule | None = None
     xp_reward: int
+    target_count: int = 1
     max_completions_per_period: int
     period: PassQuestPeriod
+    sort_order: int = 0
     active: bool
+    current_progress: int = 0
     completion_count: int = 0
     completed: bool = False
     period_key: str | None = None
+    action_url: str | None = None
+    action_label: str | None = None
+    has_secret_code: bool = False
+    route_hint: str | None = None
+
+
+class PassQuestCompleteRequest(BaseModel):
+    code: str | None = Field(default=None, max_length=64)
+
+
+class PassQuestCompleteResponse(BaseModel):
+    quest: PassQuestResponse
+    xp_gained: int = 0
+    leveled_up: bool = False
+    progress: PassProgressResponse
 
 
 class PassCreateRequest(BaseModel):

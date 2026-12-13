@@ -304,8 +304,9 @@ def start_server(
     retry_of_id: str | None = Header(None, alias="X-Task-Retry-Of"),
 ) -> dict:
     from services.server_lifecycle_service import LifecycleNotification
+    from services import pass_service
 
-    return request_lifecycle_operation(
+    res = request_lifecycle_operation(
         db,
         server_id=server_id,
         operation="start",
@@ -314,6 +315,9 @@ def start_server(
         idempotency_key=idempotency_key,
         retry_of_id=retry_of_id,
     )
+    if pass_service.record_quest_event(db, user.id, "server_start"):
+        db.commit()
+    return res
 
 
 @router.post("/{server_id}/stop")
@@ -348,8 +352,9 @@ def restart_server(
     retry_of_id: str | None = Header(None, alias="X-Task-Retry-Of"),
 ) -> dict:
     from services.server_lifecycle_service import LifecycleNotification
+    from services import pass_service
 
-    return request_lifecycle_operation(
+    res = request_lifecycle_operation(
         db,
         server_id=server_id,
         operation="restart",
@@ -358,6 +363,9 @@ def restart_server(
         idempotency_key=idempotency_key,
         retry_of_id=retry_of_id,
     )
+    if pass_service.record_quest_event(db, user.id, "server_start"):
+        db.commit()
+    return res
 
 
 @router.post("/{server_id}/deactivate", response_model=ServerResponse)
@@ -1011,6 +1019,10 @@ def server_console_input(
         # Generische Fehlermeldung - keine Container-Internas leaken.
         raise HTTPException(status_code=500, detail="Eingabe konnte nicht zugestellt werden")
     AchievementService.melde(db, user.id, "terminal_commander", commit=True)
+    from services import pass_service
+
+    if pass_service.record_quest_event(db, user.id, "server_command"):
+        db.commit()
     return {"ok": True}
 
 
@@ -1106,6 +1118,10 @@ def server_exec(
         raise HTTPException(status_code=500, detail="Exec fehlgeschlagen")
 
     AchievementService.melde(db, user.id, "terminal_commander", commit=True)
+    from services import pass_service
+
+    if pass_service.record_quest_event(db, user.id, "server_command"):
+        db.commit()
     return {
         "ok": True,
         "stdout": result["stdout"],

@@ -47,11 +47,15 @@ def create_story(
         media_url=req.media_url,
         background=req.background,
     )
+    from services import cosmetic_service
+
+    frame_urls = cosmetic_service.resolve_users_frame_urls(db, [user.id])
     return {
         "id": story.id,
         "user_id": story.user_id,
         "username": user.username,
         "avatar_url": user.avatar_url,
+        "avatar_frame_url": frame_urls.get(user.id),
         "content": story.content,
         "media_url": story.media_url,
         "background": story.background,

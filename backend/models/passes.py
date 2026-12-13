@@ -40,15 +40,34 @@ PASS_REWARD_TYPES = (
     "code_pool",
 )
 PASS_QUEST_TYPES = (
+    # Allgemein / Pass
     "daily_checkin",
+    "profile_update",
+    # Server
+    "server_start",
+    "server_command",
     "backup_action",
+    "mod_install",
+    # Singra KI
     "ai_chat",
+    "ai_voice",
+    # Messenger & Social
+    "social_message",
+    "social_story",
+    "social_friend",
+    # Docs / Notizen / Kalender / Teams / Tresor / Shop
     "docs_action",
-    "shop_order",
+    "notes_action",
+    "calendar_action",
+    "team_action",
     "vault_check",
+    "shop_order",
+    # Eigene Betreiber-Aufgaben (auch ausserhalb des Oekosystems)
+    "link_visit",
+    "secret_code",
     "manual",
 )
-PASS_QUEST_MODULES = ("vault", "docs", "ai", "shop", "social", "server")
+PASS_QUEST_MODULES = ("vault", "docs", "ai", "shop", "social", "server", "notes", "calendar", "teams")
 PASS_QUEST_PERIODS = ("daily", "weekly", "season")
 PASS_PAID_SOURCES = ("purchase", "gift", "admin")
 PASS_ORDER_KINDS = ("paid_pass", "levels", "gift_pass")
@@ -160,14 +179,15 @@ class PassQuest(Base):
     __tablename__ = "pass_quests"
     __table_args__ = (
         CheckConstraint(
-            "quest_type IN ('daily_checkin', 'backup_action', 'ai_chat', 'docs_action', 'shop_order', 'vault_check', 'manual')",
+            "quest_type IN ('daily_checkin', 'profile_update', 'server_start', 'server_command', 'backup_action', 'mod_install', 'ai_chat', 'ai_voice', 'social_message', 'social_story', 'social_friend', 'docs_action', 'notes_action', 'calendar_action', 'team_action', 'vault_check', 'shop_order', 'link_visit', 'secret_code', 'manual')",
             name="ck_pass_quests_type",
         ),
         CheckConstraint(
-            "required_module IS NULL OR required_module IN ('vault', 'docs', 'ai', 'shop', 'social', 'server')",
+            "required_module IS NULL OR required_module IN ('vault', 'docs', 'ai', 'shop', 'social', 'server', 'notes', 'calendar', 'teams')",
             name="ck_pass_quests_module",
         ),
         CheckConstraint("xp_reward > 0", name="ck_pass_quests_xp_reward"),
+        CheckConstraint("target_count >= 1", name="ck_pass_quests_target_count"),
         CheckConstraint(
             "max_completions_per_period >= 1",
             name="ck_pass_quests_max_completions",
@@ -183,14 +203,22 @@ class PassQuest(Base):
         Integer, ForeignKey("passes.id", ondelete="CASCADE"), nullable=False, index=True
     )
     title: Mapped[str] = mapped_column(String(160), nullable=False)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
     quest_type: Mapped[str] = mapped_column(String(32), nullable=False)
     required_module: Mapped[str | None] = mapped_column(String(32), nullable=True)
     xp_reward: Mapped[int] = mapped_column(Integer, nullable=False)
+    target_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=1, server_default="1"
+    )
     max_completions_per_period: Mapped[int] = mapped_column(
         Integer, nullable=False, default=1, server_default="1"
     )
     period: Mapped[str] = mapped_column(
         String(16), nullable=False, default="daily", server_default="daily"
+    )
+    config_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    sort_order: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
     )
     active: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=True, server_default=true()
@@ -253,6 +281,9 @@ class PassQuestCompletion(Base):
             "quest_id", "user_id", "period_key", name="uq_pass_quest_completions_key"
         ),
         CheckConstraint(
+            "current_progress >= 0", name="ck_pass_quest_completions_progress"
+        ),
+        CheckConstraint(
             "completion_count >= 0", name="ck_pass_quest_completions_count"
         ),
     )
@@ -268,6 +299,9 @@ class PassQuestCompletion(Base):
         Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
     )
     period_key: Mapped[str] = mapped_column(String(32), nullable=False)
+    current_progress: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
     completion_count: Mapped[int] = mapped_column(
         Integer, nullable=False, default=0, server_default="0"
     )

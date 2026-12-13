@@ -460,6 +460,27 @@ def test_chat_stories_creation_and_expiration(db: Session, owner_user: User, reg
     req = SocialService.send_friend_request(db, owner_user.id, regular_user.username)
     SocialService.accept_friend_request(db, regular_user.id, req["id"])
 
+    # 1b. Avatar-Rahmen ausrüsten -> muss in Stories mitgeliefert werden
+    from models import CosmeticItem, UserCosmetic
+
+    frame = CosmeticItem(
+        slug=f"story-frame-{uuid4().hex[:6]}",
+        title="Story Rahmen",
+        kind="avatar_frame",
+        file_name="story_frame.webp",
+        static_file_name="story_frame_static.webp",
+        is_animated=False,
+        width=512,
+        height=512,
+        active=True,
+        created_by=owner_user.id,
+    )
+    db.add(frame)
+    db.flush()
+    db.add(UserCosmetic(user_id=owner_user.id, cosmetic_id=frame.id, source="admin"))
+    owner_user.equipped_frame_id = frame.id
+    db.commit()
+
     # 2. Story anlegen
     story = SocialService.create_story(
         db,
@@ -471,13 +492,14 @@ def test_chat_stories_creation_and_expiration(db: Session, owner_user: User, reg
     assert story.id is not None
     assert story.expires_at > story.created_at
 
-    # 3. Freund sieht die aktive Story
+    # 3. Freund sieht die aktive Story inkl. Avatar-Rahmen
     stories = SocialService.list_active_stories(db, regular_user.id)
     assert len(stories) >= 1
     my_story = next(s for s in stories if s["id"] == story.id)
     assert my_story["content"] == "Guten Morgen Panel!"
     assert my_story["username"] == owner_user.username
     assert my_story["is_self"] is False
+    assert my_story["avatar_frame_url"] == f"/api/cosmetics/{frame.id}/asset"
 
     # 4. Ersteller sieht sie mit is_self=True
     owner_stories = SocialService.list_active_stories(db, owner_user.id)

@@ -52,7 +52,7 @@ export interface MessengerOverlaysProps {
   setWeiterzuleiten: Dispatch<SetStateAction<ChatMessage[] | null>>
   wlFortschritt: { gesamt: number; fertig: number } | null
   setWlFortschritt: Dispatch<SetStateAction<{ gesamt: number; fertig: number } | null>>
-  weiterleitungsZiele: (Weiterleitungsziel & { avatarUrl?: string | null; istGruppe?: boolean })[]
+  weiterleitungsZiele: (Weiterleitungsziel & { avatarUrl?: string | null; avatarFrameUrl?: string | null; istGruppe?: boolean })[]
   handleWeiterleiten: (ziele: Weiterleitungsziel[]) => Promise<void>
   handleKopieren: (msg: ChatMessage) => Promise<void>
   handleMarkieren: (msg: ChatMessage) => void

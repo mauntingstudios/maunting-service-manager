@@ -218,8 +218,9 @@ def test_die_sperre_ist_ausgeschrieben() -> None:
         "propose_shop_plan_upsert",
         # Externe Skills (Prompt-Injection-Schutz)
         "propose_skill_import",
-        # Pass-Entwuerfe (immer Bestaetigung erforderlich, immer Draft)
+        # Pass-Planung (immer Bestaetigung erforderlich)
         "propose_pass_draft",
+        "propose_pass_update",
     }
     assert ai_tool_registry.GEPLANT_IMMER_BESTAETIGEN == {
         "propose_server_wipe",

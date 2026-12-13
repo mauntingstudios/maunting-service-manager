@@ -130,6 +130,9 @@ class ProfilMixin:
             user.social_show_achievements = bool(show_achievements)
         if show_passes is not None:
             user.social_show_passes = bool(show_passes)
+        from services import pass_service
+
+        pass_service.record_quest_event(db, user_id, "profile_update")
         db.commit()
         return user.social_privacy
 
@@ -175,6 +178,9 @@ class ProfilMixin:
             _now() + timedelta(seconds=dauer_sekunden) if dauer_sekunden > 0 else None
         )
         zeile.updated_at = _now()
+        from services import pass_service
+
+        pass_service.record_quest_event(db, user_id, "profile_update")
         db.commit()
         db.refresh(zeile)
         ergebnis = _info_dict(zeile)

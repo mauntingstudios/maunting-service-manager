@@ -88,7 +88,12 @@ export function FreundschaftsanfragenKarte() {
       <ul className="max-h-48 space-y-1.5 overflow-y-auto pr-0.5">
         {incoming.map((anfrage) => (
           <li key={anfrage.id} className="flex items-center gap-2 px-1">
-            <Avatar src={anfrage.avatar_url} name={anfrage.username} size="sm" />
+            <Avatar
+              src={anfrage.avatar_url}
+              frameSrc={anfrage.avatar_frame_url}
+              name={anfrage.username}
+              size="sm"
+            />
             <span className="min-w-0 flex-1 truncate text-xs font-semibold text-on-surface">
               {anfrage.username}
             </span>

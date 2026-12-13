@@ -1402,6 +1402,9 @@ class CalendarService:
                 server_id=final_server_id,
             )
             db.add(ev)
+            from services import pass_service
+
+            pass_service.record_quest_event(db, user.id, "calendar_action")
             db.commit()
             db.refresh(ev)
             res = {

@@ -20,13 +20,15 @@ import {
   createPassAdmin,
   createQuestAdmin,
   createTierAdmin,
+  grantQuestAdmin,
   listCodePoolsAdmin,
+  searchPassUsersAdmin,
   updatePassAdmin,
   updateQuestAdmin,
   updateTierAdmin,
+  type PassAdminUserOption,
   type PassCodePoolResponse,
   type PassDetailResponse,
-  type PassQuestModule,
   type PassQuestPeriod,
   type PassQuestResponse,
   type PassQuestType,
@@ -39,8 +41,16 @@ import { SanitizedApiError } from '@/api/client'
 import { listCosmeticsAdmin, type CosmeticItemDto } from '@/api/cosmetics'
 import { CosmeticPreview } from '@/components/cosmetics/CosmeticPreview'
 import { still } from '@/lib/still'
+import { usePublicSettingsStore } from '@/stores/publicSettingsStore'
 import { toast } from '@/stores/toastStore'
 import { parseInstantPerks } from './passHelpers'
+import {
+  findQuestCatalogEntry,
+  isCategoryEnabled,
+  QUEST_CATEGORY_ORDER,
+  QUEST_TYPE_CATALOG,
+  type QuestCategoryId,
+} from './questCatalog'
 
 function toSlug(raw: string): string {
   const ascii = raw
@@ -1223,46 +1233,139 @@ export interface QuestFormDialogProps {
   onOpenChange: (open: boolean) => void
   passId: number
   questToEdit: PassQuestResponse | null
+  activeModules?: Record<string, boolean>
   onSaved: () => void
 }
+
+const XP_QUICK_CHIPS = ['25', '50', '100', '250'] as const
 
 export function QuestFormDialog({
   open,
   onOpenChange,
   passId,
   questToEdit,
+  activeModules,
   onSaved,
 }: QuestFormDialogProps) {
   const { t } = useTranslation()
-  const [title, setTitle] = useState('')
+  const socialEnabled = usePublicSettingsStore((s) => s.social_enabled)
+  const docsEnabled = usePublicSettingsStore((s) => s.docs_enabled)
+  const vaultEnabled = usePublicSettingsStore((s) => s.vault_enabled)
+  const shopEnabled = usePublicSettingsStore((s) => s.shop_enabled)
+  const notesEnabled = usePublicSettingsStore((s) => s.notes_enabled)
+  const calendarEnabled = usePublicSettingsStore((s) => s.calendar_enabled)
+
+  const effectiveModules: Record<string, boolean> = activeModules ?? {
+    social: socialEnabled,
+    docs: docsEnabled,
+    vault: vaultEnabled,
+    shop: shopEnabled,
+    notes: notesEnabled,
+    calendar: calendarEnabled,
+    teams: true,
+    ai: true,
+    server: true,
+  }
+
+  const [category, setCategory] = useState<QuestCategoryId>('general')
   const [questType, setQuestType] = useState<PassQuestType>('daily_checkin')
-  const [requiredModule, setRequiredModule] = useState<string>('none')
+  const [title, setTitle] = useState('')
+  const [description, setDescription] = useState('')
+  const [textEditedManually, setTextEditedManually] = useState(false)
+  const [targetCount, setTargetCount] = useState('1')
   const [xpReward, setXpReward] = useState('50')
   const [maxCompletions, setMaxCompletions] = useState('1')
   const [period, setPeriod] = useState<PassQuestPeriod>('daily')
+  const [actionUrl, setActionUrl] = useState('')
+  const [actionLabel, setActionLabel] = useState('')
+  const [secretCode, setSecretCode] = useState('')
   const [active, setActive] = useState(true)
   const [saving, setSaving] = useState(false)
 
   useEffect(() => {
     if (!open) return
     if (questToEdit) {
-      setTitle(questToEdit.title)
+      const meta = findQuestCatalogEntry(questToEdit.quest_type)
+      setCategory(meta.category)
       setQuestType(questToEdit.quest_type)
-      setRequiredModule(questToEdit.required_module ?? 'none')
+      setTitle(questToEdit.title)
+      setDescription(questToEdit.description ?? '')
+      setTextEditedManually(true)
+      setTargetCount(String(Math.max(1, questToEdit.target_count ?? 1)))
       setXpReward(String(questToEdit.xp_reward))
       setMaxCompletions(String(questToEdit.max_completions_per_period))
       setPeriod(questToEdit.period)
+      setActionUrl(questToEdit.action_url ?? '')
+      setActionLabel(questToEdit.action_label ?? '')
+      setSecretCode('')
       setActive(questToEdit.active)
     } else {
-      setTitle('')
-      setQuestType('daily_checkin')
-      setRequiredModule('none')
-      setXpReward('50')
+      const firstMeta = findQuestCatalogEntry('daily_checkin')
+      setCategory(firstMeta.category)
+      setQuestType(firstMeta.questType)
+      setTitle(t(`passes.admin.questSuggestions.${firstMeta.questType}.title`, { defaultValue: '' }))
+      setDescription(t(`passes.admin.questSuggestions.${firstMeta.questType}.description`, { defaultValue: '' }))
+      setTextEditedManually(false)
+      setTargetCount(String(firstMeta.defaultTargetCount))
+      setXpReward(String(firstMeta.defaultXp))
       setMaxCompletions('1')
-      setPeriod('daily')
+      setPeriod(firstMeta.defaultPeriod)
+      setActionUrl('')
+      setActionLabel('')
+      setSecretCode('')
       setActive(true)
     }
-  }, [open, questToEdit])
+  }, [open, questToEdit, t])
+
+  const selectedMeta = findQuestCatalogEntry(questType)
+
+  const handleCategoryChange = (nextCategory: QuestCategoryId) => {
+    setCategory(nextCategory)
+    const firstInCat = QUEST_TYPE_CATALOG.find((e) => e.category === nextCategory)
+    if (!firstInCat) return
+    setQuestType(firstInCat.questType)
+    if (!questToEdit) {
+      setTargetCount(String(firstInCat.defaultTargetCount))
+      setXpReward(String(firstInCat.defaultXp))
+      setPeriod(firstInCat.defaultPeriod)
+      if (!textEditedManually) {
+        setTitle(t(`passes.admin.questSuggestions.${firstInCat.questType}.title`, { defaultValue: '' }))
+        setDescription(t(`passes.admin.questSuggestions.${firstInCat.questType}.description`, { defaultValue: '' }))
+      }
+    }
+  }
+
+  const handleQuestTypeChange = (nextType: PassQuestType) => {
+    setQuestType(nextType)
+    const meta = findQuestCatalogEntry(nextType)
+    if (!questToEdit) {
+      setTargetCount(String(meta.defaultTargetCount))
+      setXpReward(String(meta.defaultXp))
+      setPeriod(meta.defaultPeriod)
+      if (!textEditedManually) {
+        setTitle(t(`passes.admin.questSuggestions.${nextType}.title`, { defaultValue: '' }))
+        setDescription(t(`passes.admin.questSuggestions.${nextType}.description`, { defaultValue: '' }))
+      }
+    }
+  }
+
+  const categoryOptions = QUEST_CATEGORY_ORDER.filter(
+    (cat) => cat === category || isCategoryEnabled(cat, effectiveModules),
+  ).map((cat) => ({
+    value: cat,
+    label: t(`passes.admin.questCategories.${cat}`),
+  }))
+
+  const typeOptions = QUEST_TYPE_CATALOG.filter((e) => e.category === category).map((e) => ({
+    value: e.questType,
+    label: t(`passes.quests.types.${e.questType}`),
+  }))
+
+  const safeTargetCount = selectedMeta.supportsTargetCount
+    ? Math.max(1, Math.min(1000, Number(targetCount) || 1))
+    : 1
+  const safeXp = Math.max(1, Number(xpReward) || 50)
+  const safeMaxComp = Math.max(1, Number(maxCompletions) || 1)
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -1271,12 +1374,23 @@ export function QuestFormDialog({
     try {
       const payload = {
         title: title.trim(),
+        description: description.trim() || null,
         quest_type: questType,
-        required_module: requiredModule === 'none' ? null : (requiredModule as PassQuestModule),
-        xp_reward: Math.max(1, Number(xpReward) || 50),
-        max_completions_per_period: Math.max(1, Number(maxCompletions) || 1),
+        required_module: selectedMeta.requiredModule,
+        xp_reward: safeXp,
+        target_count: safeTargetCount,
+        max_completions_per_period: safeMaxComp,
         period,
         active,
+        ...(questType === 'link_visit'
+          ? {
+              action_url: actionUrl.trim(),
+              action_label: actionLabel.trim() || null,
+            }
+          : {}),
+        ...(questType === 'secret_code' && secretCode.trim()
+          ? { secret_code: secretCode.trim() }
+          : {}),
       }
       if (questToEdit) {
         await updateQuestAdmin(questToEdit.id, payload)
@@ -1293,6 +1407,12 @@ export function QuestFormDialog({
     }
   }
 
+  const missingLinkUrl = questType === 'link_visit' && !actionUrl.trim().toLowerCase().startsWith('https://')
+  const missingSecretOnCreate =
+    questType === 'secret_code' &&
+    (!questToEdit || !questToEdit.has_secret_code) &&
+    secretCode.trim().length < 3
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-lg max-h-[90dvh]" aria-labelledby="quest-form-title">
@@ -1303,73 +1423,156 @@ export function QuestFormDialog({
         </DialogHeader>
         <form onSubmit={(e) => void handleSubmit(e)} className="flex min-h-0 flex-1 flex-col">
           <div className="flex-1 space-y-4 overflow-y-auto p-6">
-            <Input
-              label={t('passes.admin.questFields.title')}
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              maxLength={160}
-              required
-            />
-
             <div className="grid gap-3 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <span className="block text-sm font-medium text-on-surface">
+                  {t('passes.admin.questFields.category')}
+                </span>
+                <Dropdown
+                  value={category}
+                  onChange={(v) => handleCategoryChange(v as QuestCategoryId)}
+                  options={categoryOptions}
+                  aria-label={t('passes.admin.questFields.category')}
+                />
+              </div>
+
               <div className="space-y-1.5">
                 <span className="block text-sm font-medium text-on-surface">
                   {t('passes.admin.questFields.questType')}
                 </span>
                 <Dropdown
                   value={questType}
-                  onChange={(v) => setQuestType(v as PassQuestType)}
-                  options={(
-                    [
-                      'daily_checkin',
-                      'backup_action',
-                      'ai_chat',
-                      'docs_action',
-                      'shop_order',
-                      'vault_check',
-                      'manual',
-                    ] as const
-                  ).map((qt) => ({
-                    value: qt,
-                    label: t(`passes.quests.types.${qt}`),
-                  }))}
+                  onChange={(v) => handleQuestTypeChange(v as PassQuestType)}
+                  options={typeOptions}
                   aria-label={t('passes.admin.questFields.questType')}
                 />
               </div>
+            </div>
 
-              <div className="space-y-1.5">
-                <span className="block text-sm font-medium text-on-surface">
-                  {t('passes.admin.questFields.requiredModule')}
-                </span>
-                <Dropdown
-                  value={requiredModule}
-                  onChange={setRequiredModule}
-                  options={(['none', 'vault', 'docs', 'ai', 'shop', 'social', 'server'] as const).map(
-                    (mod) => ({
-                      value: mod,
-                      label: t(`passes.quests.modules.${mod}`),
-                    }),
-                  )}
-                  aria-label={t('passes.admin.questFields.requiredModule')}
+            <div className="flex items-start gap-2 rounded-xl border border-outline-variant/25 bg-surface-container-low/60 px-3 py-2 text-xs text-on-surface-variant">
+              <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-primary" aria-hidden="true" />
+              <span>{t(`passes.admin.questTypeHints.${questType}`)}</span>
+            </div>
+
+            <Input
+              label={t('passes.admin.questFields.title')}
+              value={title}
+              onChange={(e) => {
+                setTextEditedManually(true)
+                setTitle(e.target.value)
+              }}
+              maxLength={160}
+              required
+            />
+
+            <Textarea
+              id="quest-form-description"
+              label={t('passes.admin.questFields.description')}
+              placeholder={t('passes.admin.questFields.descriptionPlaceholder')}
+              value={description}
+              onChange={(e) => {
+                setTextEditedManually(true)
+                setDescription(e.target.value)
+              }}
+              rows={2}
+              maxLength={500}
+            />
+
+            {questType === 'link_visit' && (
+              <div className="space-y-3 rounded-2xl border border-outline-variant/30 bg-surface-container-low/60 p-3.5">
+                <Input
+                  label={t('passes.admin.questFields.actionUrl')}
+                  placeholder="https://discord.gg/..."
+                  value={actionUrl}
+                  onChange={(e) => setActionUrl(e.target.value)}
+                  maxLength={500}
+                  required
+                />
+                <Input
+                  label={t('passes.admin.questFields.actionLabel')}
+                  placeholder={t('passes.admin.questFields.actionLabelPlaceholder')}
+                  value={actionLabel}
+                  onChange={(e) => setActionLabel(e.target.value)}
+                  maxLength={64}
                 />
               </div>
+            )}
 
-              <div className="col-span-full flex items-start gap-2 rounded-xl border border-outline-variant/25 bg-surface-container-low/60 px-3 py-2 text-xs text-on-surface-variant">
-                <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-primary" aria-hidden="true" />
-                <span>{t(`passes.admin.questTypeHints.${questType}`)}</span>
+            {questType === 'secret_code' && (
+              <div className="space-y-1.5 rounded-2xl border border-outline-variant/30 bg-surface-container-low/60 p-3.5">
+                <Input
+                  label={t('passes.admin.questFields.secretCode')}
+                  placeholder={
+                    questToEdit?.has_secret_code
+                      ? t('passes.admin.questFields.secretCodeKeepPlaceholder')
+                      : t('passes.admin.questFields.secretCodePlaceholder')
+                  }
+                  value={secretCode}
+                  onChange={(e) => setSecretCode(e.target.value)}
+                  maxLength={64}
+                  required={!questToEdit || !questToEdit.has_secret_code}
+                />
+                <p className="text-xs text-on-surface-variant">
+                  {t('passes.admin.questFields.secretCodeHint')}
+                </p>
               </div>
+            )}
+
+            <div className="space-y-2">
+              <span className="block text-sm font-medium text-on-surface">
+                {t('passes.admin.questFields.xpReward')}
+              </span>
+              <NumberStepper
+                value={xpReward}
+                onValueChange={setXpReward}
+                min={1}
+                max={100000}
+                step={10}
+                aria-label={t('passes.admin.questFields.xpReward')}
+              />
+              <div className="flex flex-wrap gap-1.5">
+                {XP_QUICK_CHIPS.map((val) => (
+                  <Button
+                    key={val}
+                    type="button"
+                    size="sm"
+                    variant={xpReward === val ? 'primary' : 'secondary'}
+                    onClick={() => setXpReward(val)}
+                  >
+                    +{val} XP
+                  </Button>
+                ))}
+              </div>
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              {selectedMeta.supportsTargetCount && (
+                <div className="space-y-1.5">
+                  <span className="block text-sm font-medium text-on-surface">
+                    {t('passes.admin.questFields.targetCount')}
+                  </span>
+                  <NumberStepper
+                    value={targetCount}
+                    onValueChange={setTargetCount}
+                    min={1}
+                    max={1000}
+                    aria-label={t('passes.admin.questFields.targetCount')}
+                  />
+                </div>
+              )}
 
               <div className="space-y-1.5">
                 <span className="block text-sm font-medium text-on-surface">
-                  {t('passes.admin.questFields.xpReward')}
+                  {t('passes.admin.questFields.period')}
                 </span>
-                <NumberStepper
-                  value={xpReward}
-                  onValueChange={setXpReward}
-                  min={1}
-                  max={100000}
-                  step={10}
-                  aria-label={t('passes.admin.questFields.xpReward')}
+                <Dropdown
+                  value={period}
+                  onChange={(v) => setPeriod(v as PassQuestPeriod)}
+                  options={(['daily', 'weekly', 'season'] as const).map((p) => ({
+                    value: p,
+                    label: t(`passes.quests.period.${p}`),
+                  }))}
+                  aria-label={t('passes.admin.questFields.period')}
                 />
               </div>
 
@@ -1387,21 +1590,6 @@ export function QuestFormDialog({
               </div>
             </div>
 
-            <div className="space-y-1.5">
-              <span className="block text-sm font-medium text-on-surface">
-                {t('passes.admin.questFields.period')}
-              </span>
-              <Dropdown
-                value={period}
-                onChange={(v) => setPeriod(v as PassQuestPeriod)}
-                options={(['daily', 'weekly', 'season'] as const).map((p) => ({
-                  value: p,
-                  label: t(`passes.quests.period.${p}`),
-                }))}
-                aria-label={t('passes.admin.questFields.period')}
-              />
-            </div>
-
             <label className="flex items-center justify-between gap-3 rounded-xl border border-outline-variant/30 bg-surface-container p-3">
               <span className="text-sm font-medium text-on-surface">
                 {t('passes.admin.questFields.active')}
@@ -1412,14 +1600,125 @@ export function QuestFormDialog({
                 aria-label={t('passes.admin.questFields.active')}
               />
             </label>
+
+            <div className="rounded-xl border border-primary/25 bg-primary/5 px-3.5 py-2.5 text-xs text-on-surface">
+              {t('passes.admin.questFields.liveSummary', {
+                xp: safeXp,
+                target: safeTargetCount,
+                max: safeMaxComp,
+                period: t(`passes.quests.period.${period}`),
+                action: t(`passes.quests.types.${questType}`),
+              })}
+            </div>
           </div>
 
           <DialogFooter>
             <Button type="button" variant="secondary" onClick={() => onOpenChange(false)} disabled={saving}>
               {t('common.cancel')}
             </Button>
-            <Button type="submit" variant="primary" disabled={saving}>
+            <Button
+              type="submit"
+              variant="primary"
+              disabled={saving || !title.trim() || missingLinkUrl || missingSecretOnCreate}
+            >
               {t('common.save')}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+export interface GrantQuestDialogProps {
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  quest: PassQuestResponse | null
+  onGranted: () => void
+}
+
+export function GrantQuestDialog({
+  open,
+  onOpenChange,
+  quest,
+  onGranted,
+}: GrantQuestDialogProps) {
+  const { t } = useTranslation()
+  const [users, setUsers] = useState<PassAdminUserOption[]>([])
+  const [loadingUsers, setLoadingUsers] = useState(false)
+  const [selectedUsername, setSelectedUsername] = useState('')
+  const [saving, setSaving] = useState(false)
+
+  useEffect(() => {
+    if (!open) return
+    setSelectedUsername('')
+    setLoadingUsers(true)
+    void searchPassUsersAdmin('')
+      .then((rows) => setUsers(Array.isArray(rows) ? rows : []))
+      .catch((err) => {
+        still(err, 'GrantQuestDialog.searchPassUsersAdmin')
+      })
+      .finally(() => setLoadingUsers(false))
+  }, [open])
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!quest || !selectedUsername.trim()) return
+    setSaving(true)
+    try {
+      const res = await grantQuestAdmin(quest.id, selectedUsername.trim())
+      toast.success(t('passes.admin.questGranted', { xp: res.xp_gained, username: selectedUsername }))
+      onGranted()
+      onOpenChange(false)
+    } catch (err: unknown) {
+      toast.error(err instanceof SanitizedApiError ? err.message : t('passes.loadFailed'))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="max-w-md" aria-labelledby="grant-quest-title">
+        <DialogHeader>
+          <DialogTitle id="grant-quest-title">{t('passes.admin.grantQuestTitle')}</DialogTitle>
+        </DialogHeader>
+        <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4 p-6">
+          {quest && (
+            <div className="rounded-xl border border-outline-variant/25 bg-surface-container-low/70 px-3.5 py-2.5">
+              <p className="text-sm font-semibold text-on-surface">{quest.title}</p>
+              <p className="text-xs text-on-surface-variant">
+                +{quest.xp_reward} XP · {t(`passes.quests.period.${quest.period}`)}
+              </p>
+            </div>
+          )}
+
+          <div className="space-y-1.5">
+            <span className="block text-sm font-medium text-on-surface">
+              {t('passes.admin.grantUsername')}
+            </span>
+            <Dropdown
+              value={selectedUsername}
+              onChange={setSelectedUsername}
+              options={users.map((u) => ({
+                value: u.username,
+                label: u.display_name ? `${u.username} (${u.display_name})` : u.username,
+              }))}
+              searchable
+              disabled={loadingUsers}
+              placeholder={t('passes.admin.selectUserPlaceholder')}
+              searchPlaceholder={t('passes.admin.searchUserPlaceholder')}
+              emptyText={t('passes.admin.noUsersFound')}
+              aria-label={t('passes.admin.grantUsername')}
+            />
+          </div>
+
+          <DialogFooter className="p-0 pt-2">
+            <Button type="button" variant="secondary" onClick={() => onOpenChange(false)} disabled={saving}>
+              {t('common.cancel')}
+            </Button>
+            <Button type="submit" variant="primary" disabled={saving || !selectedUsername.trim()}>
+              {t('passes.admin.grantQuestSubmit')}
             </Button>
           </DialogFooter>
         </form>

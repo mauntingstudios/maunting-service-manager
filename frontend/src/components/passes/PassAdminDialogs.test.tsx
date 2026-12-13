@@ -4,7 +4,7 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import i18n from '@/i18n'
 import * as passesApi from '@/api/passes'
 import * as cosmeticsApi from '@/api/cosmetics'
-import { PassFormDialog, QuestFormDialog, TierFormDialog } from './PassAdminDialogs'
+import { PassFormDialog, QuestFormDialog, TierFormDialog, GrantQuestDialog } from './PassAdminDialogs'
 import { summarizeRewardValue } from './passHelpers'
 
 vi.mock('@/api/passes', async (importOriginal) => {
@@ -14,6 +14,9 @@ vi.mock('@/api/passes', async (importOriginal) => {
     createPassAdmin: vi.fn(),
     createTierAdmin: vi.fn(),
     updateTierAdmin: vi.fn(),
+    createQuestAdmin: vi.fn(),
+    grantQuestAdmin: vi.fn(),
+    searchPassUsersAdmin: vi.fn(),
     listCodePoolsAdmin: vi.fn(),
   }
 })
@@ -137,7 +140,9 @@ describe('PassAdminDialogs (ohne JSON-Konfiguration)', () => {
     )
   })
 
-  it('QuestFormDialog erklärt den gewählten Aufgabentyp in einem Satz', async () => {
+  it('QuestFormDialog führt über Bereich -> Aktion ohne Modul-Technik und legt Link-Aufgabe an', async () => {
+    vi.mocked(passesApi.createQuestAdmin).mockResolvedValue({ id: 99 } as passesApi.PassQuestResponse)
+
     render(
       <QuestFormDialog
         open
@@ -148,7 +153,80 @@ describe('PassAdminDialogs (ohne JSON-Konfiguration)', () => {
       />,
     )
 
-    expect(await screen.findByText(i18n.t('passes.admin.questTypeHints.daily_checkin'))).toBeInTheDocument()
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText(i18n.t('passes.admin.questTypeHints.daily_checkin'))).toBeInTheDocument()
+    // Kein technisches "Benötigtes Modul"-Dropdown mehr
+    expect(within(dialog).queryByRole('button', { name: i18n.t('passes.admin.questFields.requiredModule') })).toBeNull()
+
+    // Bereich auf "Eigene Betreiber-Aufgabe" wechseln -> Aktion automatisch "Externen Link besuchen"
+    fireEvent.click(within(dialog).getByRole('button', { name: i18n.t('passes.admin.questFields.category') }))
+    fireEvent.click(await screen.findByRole('option', { name: i18n.t('passes.admin.questCategories.custom') }))
+
+    fireEvent.change(within(dialog).getByLabelText(i18n.t('passes.admin.questFields.actionUrl')), {
+      target: { value: 'https://community.example.org' },
+    })
+    fireEvent.change(within(dialog).getByLabelText(i18n.t('passes.admin.questFields.actionLabel')), {
+      target: { value: 'Community öffnen' },
+    })
+    fireEvent.click(within(dialog).getByRole('button', { name: '+100 XP' }))
+
+    fireEvent.click(within(dialog).getByRole('button', { name: i18n.t('common.save') }))
+    await waitFor(() =>
+      expect(passesApi.createQuestAdmin).toHaveBeenCalledWith(
+        1,
+        expect.objectContaining({
+          quest_type: 'link_visit',
+          required_module: null,
+          xp_reward: 100,
+          target_count: 1,
+          action_url: 'https://community.example.org',
+          action_label: 'Community öffnen',
+        }),
+      ),
+    )
+  })
+
+  it('GrantQuestDialog wählt Spieler per Benutzername und hakt Aufgabe ab', async () => {
+    vi.mocked(passesApi.searchPassUsersAdmin).mockResolvedValue([
+      { id: 7, username: 'alice', display_name: 'Alice' },
+    ])
+    vi.mocked(passesApi.grantQuestAdmin).mockResolvedValue({
+      xp_gained: 100,
+    } as passesApi.PassQuestCompleteResponse)
+
+    render(
+      <GrantQuestDialog
+        open
+        onOpenChange={vi.fn()}
+        quest={{
+          id: 50,
+          pass_id: 1,
+          title: 'Event-Sieg',
+          quest_type: 'manual',
+          xp_reward: 100,
+          target_count: 1,
+          max_completions_per_period: 1,
+          period: 'season',
+          sort_order: 0,
+          active: true,
+          current_progress: 0,
+          completion_count: 0,
+          completed: false,
+          has_secret_code: false,
+        }}
+        onGranted={vi.fn()}
+      />,
+    )
+
+    const dialog = await screen.findByRole('dialog')
+    await waitFor(() =>
+      expect(within(dialog).getByRole('button', { name: i18n.t('passes.admin.grantUsername') })).not.toBeDisabled(),
+    )
+    fireEvent.click(within(dialog).getByRole('button', { name: i18n.t('passes.admin.grantUsername') }))
+    fireEvent.click(await screen.findByRole('option', { name: 'alice (Alice)' }))
+    fireEvent.click(within(dialog).getByRole('button', { name: i18n.t('passes.admin.grantQuestSubmit') }))
+
+    await waitFor(() => expect(passesApi.grantQuestAdmin).toHaveBeenCalledWith(50, 'alice'))
   })
 
   it('summarizeRewardValue formatiert feste Euro-Gutscheine, bare MB-Werte und unterdrückt technische Badge-Keys', () => {

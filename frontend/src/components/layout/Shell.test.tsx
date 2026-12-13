@@ -164,9 +164,27 @@ describe('Shell', () => {
     expect(bild).toBeUndefined()
   })
 
-  it('blendet die Kopfzeile im offenen Chat aus', () => {
+  it('blendet die Kopfzeile im offenen Chat nur am Handy aus und lässt sie am Desktop sichtbar', () => {
     // Am Handy beginnt der Chat damit ganz oben; der Chat-Kopf trägt den
-    // Zurück-Pfeil. In der Liste ist die Leiste wieder da.
+    // Zurück-Pfeil. Am Desktop bleibt die Topbar sichtbar, damit man im
+    // Webbrowser zurück zum Dashboard kommt.
+    const originalMatchMedia = window.matchMedia
+    const mockViewport = (mobil: boolean) => {
+      Object.defineProperty(window, 'matchMedia', {
+        writable: true,
+        configurable: true,
+        value: vi.fn().mockImplementation((query: string) => ({
+          matches: mobil && query.includes('max-width: 767px'),
+          media: query,
+          onchange: null,
+          addListener: vi.fn(),
+          removeListener: vi.fn(),
+          addEventListener: vi.fn(),
+          removeEventListener: vi.fn(),
+          dispatchEvent: vi.fn(),
+        })),
+      })
+    }
     const zeige = (pfad: string) =>
       render(
         <MemoryRouter initialEntries={[pfad]}>
@@ -178,12 +196,27 @@ describe('Shell', () => {
         </MemoryRouter>,
       )
 
-    const mitChat = zeige('/chat?userId=7')
-    expect(screen.queryByRole('banner')).toBeNull()
-    mitChat.unmount()
+    try {
+      mockViewport(true)
+      const mitChatMobil = zeige('/chat?userId=7')
+      expect(screen.queryByRole('banner')).toBeNull()
+      mitChatMobil.unmount()
 
-    zeige('/chat')
-    expect(screen.getByRole('button', { name: i18n.t('mss.app.menueOeffnen') })).toBeInTheDocument()
+      const listeMobil = zeige('/chat')
+      expect(screen.getByRole('button', { name: i18n.t('mss.app.menueOeffnen') })).toBeInTheDocument()
+      listeMobil.unmount()
+
+      mockViewport(false)
+      const mitChatDesktop = zeige('/chat?userId=7')
+      expect(screen.getByRole('banner')).toBeInTheDocument()
+      mitChatDesktop.unmount()
+    } finally {
+      Object.defineProperty(window, 'matchMedia', {
+        writable: true,
+        configurable: true,
+        value: originalMatchMedia,
+      })
+    }
   })
 
   it('öffnet das Menü-Blatt, schließt mit Escape und gibt den Fokus zurück', async () => {

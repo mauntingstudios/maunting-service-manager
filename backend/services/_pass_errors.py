@@ -28,3 +28,8 @@ class PassConflictError(PassServiceError):
 class PassValidationError(PassServiceError):
     status_code = 422
     code = "pass_validation_error"
+
+
+class PassRateLimitError(PassServiceError):
+    status_code = 429
+    code = "pass_rate_limited"

@@ -2,11 +2,17 @@
 
 from __future__ import annotations
 
+from collections import deque
 from datetime import date, datetime, timedelta, timezone
+import hashlib
+import hmac
 import json
 import logging
 import secrets
+import threading
+import time
 from typing import Any
+from urllib.parse import urlparse
 
 from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
@@ -50,12 +56,18 @@ from services._pass_errors import (
     PassConflictError,
     PassForbiddenError,
     PassNotFoundError,
+    PassRateLimitError,
     PassServiceError,
     PassValidationError,
 )
 from services.achievement_service import AchievementService, berechne_konto_level
 from services.notification_service import NotificationService
 from services.panel_settings_service import PanelSettingsService, docs_enabled, passes_enabled
+from services.pass_quest_catalog import (
+    SELF_COMPLETABLE_QUEST_TYPES,
+    default_module_for_quest_type,
+    get_quest_type_meta,
+)
 from services.sync_event_service import SyncEventService
 
 logger = logging.getLogger(__name__)
@@ -233,6 +245,9 @@ def active_module_flags(
         "docs": docs_enabled(db=db),
         "social": data.get("social_enabled", "true") != "false",
         "shop": data.get("shop_enabled", "false") == "true",
+        "notes": data.get("notes_enabled", "true") != "false",
+        "calendar": data.get("calendar_enabled", "true") != "false",
+        "teams": True,
         "ai": True,
         "server": True,
     }
@@ -598,6 +613,166 @@ def _serialize_reward(
     }
 
 
+_QUEST_CODE_RATE_LOCK = threading.Lock()
+_QUEST_CODE_FAILURES: dict[tuple[int, int], deque[float]] = {}
+_QUEST_CODE_WINDOW_SEC = 60.0
+_QUEST_CODE_MAX_FAILURES = 5
+
+
+def _assert_quest_code_rate_limit(user_id: int, quest_id: int) -> None:
+    now = time.monotonic()
+    key = (int(user_id), int(quest_id))
+    with _QUEST_CODE_RATE_LOCK:
+        bucket = _QUEST_CODE_FAILURES.get(key)
+        if bucket is None:
+            return
+        while bucket and (now - bucket[0]) > _QUEST_CODE_WINDOW_SEC:
+            bucket.popleft()
+        if not bucket:
+            _QUEST_CODE_FAILURES.pop(key, None)
+            return
+        if len(bucket) >= _QUEST_CODE_MAX_FAILURES:
+            raise PassRateLimitError(
+                "Zu viele falsche Codewort-Versuche. Bitte warte eine Minute."
+            )
+
+
+def _record_quest_code_failure(user_id: int, quest_id: int) -> None:
+    now = time.monotonic()
+    key = (int(user_id), int(quest_id))
+    with _QUEST_CODE_RATE_LOCK:
+        if len(_QUEST_CODE_FAILURES) > 4096:
+            _QUEST_CODE_FAILURES.clear()
+        bucket = _QUEST_CODE_FAILURES.setdefault(key, deque())
+        while bucket and (now - bucket[0]) > _QUEST_CODE_WINDOW_SEC:
+            bucket.popleft()
+        bucket.append(now)
+
+
+def _clear_quest_code_failures(user_id: int, quest_id: int) -> None:
+    with _QUEST_CODE_RATE_LOCK:
+        _QUEST_CODE_FAILURES.pop((int(user_id), int(quest_id)), None)
+
+
+def _hash_quest_secret_code(raw_code: str, *, salt: str | None = None) -> tuple[str, str]:
+    normalized = raw_code.strip().casefold()
+    code_salt = salt or secrets.token_hex(16)
+    secret_bytes = str(settings.secret_key).encode("utf-8")
+    digest = hmac.new(
+        secret_bytes,
+        f"{code_salt}:{normalized}".encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+    return digest, code_salt
+
+
+def _verify_quest_secret_code(config_json: str | None, raw_code: str | None) -> bool:
+    if not raw_code or not raw_code.strip():
+        return False
+    cfg = _parse_json_dict(config_json) or {}
+    stored_hash = str(cfg.get("code_hash") or "")
+    stored_salt = str(cfg.get("code_salt") or "")
+    if not stored_hash or not stored_salt:
+        return False
+    candidate_hash, _ = _hash_quest_secret_code(raw_code, salt=stored_salt)
+    return hmac.compare_digest(stored_hash, candidate_hash)
+
+
+def _validate_and_build_quest_config(
+    quest_type: str,
+    *,
+    action_url: str | None,
+    action_label: str | None,
+    secret_code: str | None,
+    existing_config_json: str | None = None,
+    fields_set: set[str] | None = None,
+) -> str | None:
+    if quest_type == "link_visit":
+        existing_cfg = _parse_json_dict(existing_config_json) or {}
+        if fields_set is None or "action_url" in fields_set:
+            raw_url = (action_url or "").strip()
+        else:
+            raw_url = str(existing_cfg.get("action_url") or "").strip()
+        parsed = urlparse(raw_url)
+        if parsed.scheme.lower() != "https" or not parsed.netloc or len(raw_url) > 500:
+            raise PassValidationError(
+                "Für Link-Aufgaben ist eine gültige https://-Adresse erforderlich"
+            )
+        if fields_set is None or "action_label" in fields_set:
+            clean_label = (action_label or "").strip()[:64] or None
+        else:
+            clean_label = str(existing_cfg.get("action_label") or "").strip()[:64] or None
+        return json.dumps(
+            {"action_url": raw_url, "action_label": clean_label},
+            ensure_ascii=False,
+        )
+
+    if quest_type == "secret_code":
+        raw_secret = (secret_code or "").strip()
+        if raw_secret:
+            if not (3 <= len(raw_secret) <= 64):
+                raise PassValidationError(
+                    "Das Codewort muss zwischen 3 und 64 Zeichen lang sein"
+                )
+            digest, code_salt = _hash_quest_secret_code(raw_secret)
+            return json.dumps(
+                {"code_hash": digest, "code_salt": code_salt},
+                ensure_ascii=False,
+            )
+        existing_cfg = _parse_json_dict(existing_config_json) or {}
+        if existing_cfg.get("code_hash") and existing_cfg.get("code_salt"):
+            return json.dumps(
+                {
+                    "code_hash": existing_cfg["code_hash"],
+                    "code_salt": existing_cfg["code_salt"],
+                },
+                ensure_ascii=False,
+            )
+        raise PassValidationError(
+            "Für Codewort-Aufgaben muss ein Codewort (mindestens 3 Zeichen) hinterlegt sein"
+        )
+
+    return None
+
+
+def _serialize_quest(
+    q: PassQuest,
+    *,
+    comp_count: int = 0,
+    current_progress: int = 0,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    cfg = _parse_json_dict(q.config_json) or {}
+    meta = get_quest_type_meta(q.quest_type)
+    target_count = max(1, int(getattr(q, "target_count", 1) or 1))
+    max_comp = max(1, int(q.max_completions_per_period))
+    action_url = str(cfg.get("action_url")) if q.quest_type == "link_visit" and cfg.get("action_url") else None
+    action_label = str(cfg.get("action_label")) if q.quest_type == "link_visit" and cfg.get("action_label") else None
+    has_secret_code = bool(q.quest_type == "secret_code" and cfg.get("code_hash"))
+    return {
+        "id": q.id,
+        "pass_id": q.pass_id,
+        "title": q.title,
+        "description": getattr(q, "description", None),
+        "quest_type": q.quest_type,
+        "required_module": q.required_module,
+        "xp_reward": int(q.xp_reward),
+        "target_count": target_count,
+        "max_completions_per_period": max_comp,
+        "period": q.period,
+        "sort_order": int(getattr(q, "sort_order", 0) or 0),
+        "active": bool(q.active),
+        "current_progress": max(0, int(current_progress)),
+        "completion_count": max(0, int(comp_count)),
+        "completed": comp_count >= max_comp,
+        "period_key": _period_key(q.period, now),
+        "action_url": action_url,
+        "action_label": action_label,
+        "has_secret_code": has_secret_code,
+        "route_hint": meta.route_hint if meta is not None else None,
+    }
+
+
 def _serialize_tier(
     tier: PassTier,
     *,
@@ -696,9 +871,9 @@ def _serialize_pass(
     quests_q = db.query(PassQuest).filter(PassQuest.pass_id == pass_row.id)
     if filter_modules:
         quests_q = quests_q.filter(PassQuest.active.is_(True))
-    quests = quests_q.order_by(PassQuest.id.asc()).all()
+    quests = quests_q.order_by(PassQuest.sort_order.asc(), PassQuest.id.asc()).all()
 
-    completions_map: dict[tuple[int, str], int] = {}
+    completions_map: dict[tuple[int, str], tuple[int, int]] = {}
     if user_id is not None and quests:
         q_ids = [q.id for q in quests]
         for comp in (
@@ -709,29 +884,24 @@ def _serialize_pass(
             )
             .all()
         ):
-            completions_map[(comp.quest_id, comp.period_key)] = int(comp.completion_count)
+            completions_map[(comp.quest_id, comp.period_key)] = (
+                int(comp.completion_count),
+                int(getattr(comp, "current_progress", 0) or 0),
+            )
 
     serialized_quests = []
     for q in quests:
         if filter_modules and not _is_module_enabled(q.required_module, flags):
             continue
         p_key = _period_key(q.period, jetzt)
-        comp_count = completions_map.get((q.id, p_key), 0)
+        comp_count, curr_prog = completions_map.get((q.id, p_key), (0, 0))
         serialized_quests.append(
-            {
-                "id": q.id,
-                "pass_id": q.pass_id,
-                "title": q.title,
-                "quest_type": q.quest_type,
-                "required_module": q.required_module,
-                "xp_reward": q.xp_reward,
-                "max_completions_per_period": q.max_completions_per_period,
-                "period": q.period,
-                "active": bool(q.active),
-                "completion_count": comp_count,
-                "completed": comp_count >= q.max_completions_per_period,
-                "period_key": p_key,
-            }
+            _serialize_quest(
+                q,
+                comp_count=comp_count,
+                current_progress=curr_prog,
+                now=jetzt,
+            )
         )
 
     return {
@@ -1037,13 +1207,94 @@ def daily_checkin(db: Session, user: User, pass_id: int) -> dict[str, Any]:
             commit=True,
         )
 
+    if record_quest_event(db, user.id, "daily_checkin"):
+        db.commit()
+        db.refresh(progress)
+
     return {
         "pass_id": pass_row.id,
         "xp_gained": xp_gained,
         "streak_bonus_applied": streak_bonus_applied,
-        "leveled_up": leveled_up,
+        "leveled_up": int(progress.level) > old_level,
         "progress": _serialize_progress(progress, today=today),
     }
+
+
+def _get_or_create_quest_completion(
+    db: Session, quest_id: int, user_id: int, period_key: str
+) -> PassQuestCompletion | None:
+    comp = (
+        db.query(PassQuestCompletion)
+        .filter(
+            PassQuestCompletion.quest_id == quest_id,
+            PassQuestCompletion.user_id == user_id,
+            PassQuestCompletion.period_key == period_key,
+        )
+        .with_for_update()
+        .first()
+    )
+    if comp is not None:
+        return comp
+    comp = PassQuestCompletion(
+        quest_id=quest_id,
+        user_id=user_id,
+        period_key=period_key,
+        current_progress=0,
+        completion_count=0,
+    )
+    try:
+        with db.begin_nested():
+            db.add(comp)
+            db.flush()
+    except IntegrityError:
+        comp = (
+            db.query(PassQuestCompletion)
+            .filter(
+                PassQuestCompletion.quest_id == quest_id,
+                PassQuestCompletion.user_id == user_id,
+                PassQuestCompletion.period_key == period_key,
+            )
+            .with_for_update()
+            .first()
+        )
+    return comp
+
+
+def _advance_quest_completion(
+    db: Session,
+    *,
+    quest: PassQuest,
+    pass_row: Pass,
+    user_id: int,
+    now: datetime,
+    complete_immediately: bool = False,
+) -> tuple[PassQuestCompletion | None, PassUserProgress | None, int, int, int]:
+    """Zaehlt 1 Schritt (oder vollen Abschluss) fuer eine Aufgabe unter Lock.
+
+    Rueckgabe: ``(comp, progress, xp_gained, old_level, new_level)``.
+    """
+    p_key = _period_key(quest.period, now)
+    comp = _get_or_create_quest_completion(db, quest.id, user_id, p_key)
+    if comp is None or comp.completion_count >= quest.max_completions_per_period:
+        return comp, None, 0, 0, 0
+
+    target = max(1, int(getattr(quest, "target_count", 1) or 1))
+    if complete_immediately:
+        comp.current_progress = target
+    else:
+        comp.current_progress = int(getattr(comp, "current_progress", 0) or 0) + 1
+
+    if comp.current_progress < target:
+        return comp, None, 0, 0, 0
+
+    comp.current_progress = 0
+    comp.completion_count += 1
+    progress = _get_or_create_progress(db, pass_row.id, user_id, lock=True)
+    old_level = int(progress.level)
+    xp_gained = int(quest.xp_reward)
+    progress.xp = int(progress.xp) + xp_gained
+    progress.level = _calc_level(pass_row, progress.xp)
+    return comp, progress, xp_gained, old_level, int(progress.level)
 
 
 def record_quest_event(db: Session, user_id: int | None, quest_type: str) -> int:
@@ -1077,51 +1328,22 @@ def record_quest_event(db: Session, user_id: int | None, quest_type: str) -> int
             for q in quests:
                 if not _is_module_enabled(q.required_module, flags):
                     continue
-                p_key = _period_key(q.period, now)
-                comp = (
-                    db.query(PassQuestCompletion)
-                    .filter(
-                        PassQuestCompletion.quest_id == q.id,
-                        PassQuestCompletion.user_id == user_id,
-                        PassQuestCompletion.period_key == p_key,
-                    )
-                    .with_for_update()
-                    .first()
-                )
-                if comp is None:
-                    comp = PassQuestCompletion(
-                        quest_id=q.id,
-                        user_id=user_id,
-                        period_key=p_key,
-                        completion_count=0,
-                    )
-                    try:
-                        with db.begin_nested():
-                            db.add(comp)
-                            db.flush()
-                    except IntegrityError:
-                        comp = (
-                            db.query(PassQuestCompletion)
-                            .filter(
-                                PassQuestCompletion.quest_id == q.id,
-                                PassQuestCompletion.user_id == user_id,
-                                PassQuestCompletion.period_key == p_key,
-                            )
-                            .with_for_update()
-                            .first()
-                        )
-                if comp is None or comp.completion_count >= q.max_completions_per_period:
-                    continue
-
-                comp.completion_count += 1
                 pass_row = open_passes[q.pass_id]
-                progress = _get_or_create_progress(db, pass_row.id, user_id, lock=True)
-                old_level = int(progress.level)
-                progress.xp = int(progress.xp) + int(q.xp_reward)
-                progress.level = _calc_level(pass_row, progress.xp)
+                comp, progress, _xp_gained, old_level, new_level = _advance_quest_completion(
+                    db,
+                    quest=q,
+                    pass_row=pass_row,
+                    user_id=user_id,
+                    now=now,
+                    complete_immediately=False,
+                )
+                if comp is None or (
+                    comp.completion_count >= q.max_completions_per_period and progress is None
+                ):
+                    continue
                 incremented += 1
-                if progress.level > old_level:
-                    level_ups.append((pass_row, old_level, int(progress.level)))
+                if progress is not None and new_level > old_level:
+                    level_ups.append((pass_row, old_level, new_level))
     except Exception:
         logger.warning("Pass-Quest-Ereignis %s fehlgeschlagen", quest_type, exc_info=True)
         return 0
@@ -1144,6 +1366,99 @@ def record_quest_event(db: Session, user_id: int | None, quest_type: str) -> int
             commit=False,
         )
     return incremented
+
+
+def complete_quest(
+    db: Session,
+    user: User,
+    pass_id: int,
+    quest_id: int,
+    *,
+    code: str | None = None,
+) -> dict[str, Any]:
+    """Schliesst eine interaktive Betreiber-Aufgabe (`link_visit` oder `secret_code`) ab."""
+    pass_row = db.query(Pass).filter(Pass.id == pass_id).first()
+    if pass_row is None:
+        raise PassNotFoundError("Pass nicht gefunden")
+    now = _now()
+    if not _is_pass_currently_open(pass_row, now):
+        raise PassConflictError("Dieser Pass ist derzeit nicht aktiv oder bereits abgelaufen")
+
+    quest = (
+        db.query(PassQuest)
+        .filter(PassQuest.id == quest_id, PassQuest.pass_id == pass_id)
+        .first()
+    )
+    if quest is None:
+        raise PassNotFoundError("Aufgabe nicht gefunden")
+    if not bool(quest.active):
+        raise PassConflictError("Diese Aufgabe ist derzeit deaktiviert")
+    if quest.quest_type not in SELF_COMPLETABLE_QUEST_TYPES:
+        raise PassForbiddenError(
+            "Diese Aufgabe wird automatisch durch Aktivitäten oder durch das Team bestätigt"
+        )
+    flags = active_module_flags(db=db)
+    if not _is_module_enabled(quest.required_module, flags):
+        raise PassConflictError("Das zugehörige Modul dieser Aufgabe ist deaktiviert")
+
+    p_key = _period_key(quest.period, now)
+    existing_comp = _get_or_create_quest_completion(db, quest.id, user.id, p_key)
+    if existing_comp is not None and existing_comp.completion_count >= quest.max_completions_per_period:
+        raise PassConflictError("Diese Aufgabe wurde in diesem Zeitraum bereits abgeschlossen")
+
+    if quest.quest_type == "secret_code":
+        _assert_quest_code_rate_limit(user.id, quest.id)
+        if not _verify_quest_secret_code(quest.config_json, code):
+            _record_quest_code_failure(user.id, quest.id)
+            raise PassValidationError("Ungültiges Codewort")
+        _clear_quest_code_failures(user.id, quest.id)
+
+    comp, progress, xp_gained, old_level, new_level = _advance_quest_completion(
+        db,
+        quest=quest,
+        pass_row=pass_row,
+        user_id=user.id,
+        now=now,
+        complete_immediately=True,
+    )
+    if progress is None:
+        raise PassConflictError("Diese Aufgabe konnte nicht abgeschlossen werden")
+
+    db.commit()
+    db.refresh(progress)
+    if comp is not None:
+        db.refresh(comp)
+
+    leveled_up = new_level > old_level
+    if leveled_up:
+        _dispatch_pass_notification(
+            db,
+            user_id=user.id,
+            event_type="pass_level_up",
+            title=f"Level {new_level} erreicht",
+            body=f"Du hast in {pass_row.title} Stufe {new_level} erreicht.",
+            extra={"pass_id": pass_row.id, "level": new_level},
+        )
+        _emit_level_progress_webhooks(
+            db,
+            pass_row=pass_row,
+            user_id=user.id,
+            old_level=old_level,
+            new_level=new_level,
+            commit=True,
+        )
+
+    return {
+        "quest": _serialize_quest(
+            quest,
+            comp_count=int(comp.completion_count) if comp is not None else 1,
+            current_progress=int(getattr(comp, "current_progress", 0) or 0) if comp is not None else 0,
+            now=now,
+        ),
+        "xp_gained": xp_gained,
+        "leveled_up": leveled_up,
+        "progress": _serialize_progress(progress, today=now.date()),
+    }
 
 
 def _create_reward_coupon(
@@ -2226,14 +2541,28 @@ def create_quest_admin(
     pass_row = db.query(Pass).filter(Pass.id == pass_id).first()
     if pass_row is None:
         raise PassNotFoundError("Pass nicht gefunden")
+    required_module = payload.required_module
+    if "required_module" not in payload.model_fields_set and required_module is None:
+        required_module = default_module_for_quest_type(payload.quest_type)
+    config_json = _validate_and_build_quest_config(
+        payload.quest_type,
+        action_url=payload.action_url,
+        action_label=payload.action_label,
+        secret_code=payload.secret_code,
+    )
+    clean_desc = payload.description.strip() if isinstance(payload.description, str) and payload.description.strip() else None
     quest = PassQuest(
         pass_id=pass_id,
         title=payload.title.strip(),
+        description=clean_desc,
         quest_type=payload.quest_type,
-        required_module=payload.required_module,
+        required_module=required_module,
         xp_reward=int(payload.xp_reward),
+        target_count=max(1, int(payload.target_count)),
         max_completions_per_period=int(payload.max_completions_per_period),
         period=payload.period,
+        config_json=config_json,
+        sort_order=int(payload.sort_order),
         active=bool(payload.active),
     )
     db.add(quest)
@@ -2248,20 +2577,7 @@ def create_quest_admin(
     )
     db.commit()
     db.refresh(quest)
-    return {
-        "id": quest.id,
-        "pass_id": quest.pass_id,
-        "title": quest.title,
-        "quest_type": quest.quest_type,
-        "required_module": quest.required_module,
-        "xp_reward": quest.xp_reward,
-        "max_completions_per_period": quest.max_completions_per_period,
-        "period": quest.period,
-        "active": bool(quest.active),
-        "completion_count": 0,
-        "completed": False,
-        "period_key": _period_key(quest.period),
-    }
+    return _serialize_quest(quest)
 
 
 def update_quest_admin(
@@ -2270,11 +2586,30 @@ def update_quest_admin(
     quest = db.query(PassQuest).filter(PassQuest.id == quest_id).first()
     if quest is None:
         raise PassNotFoundError("Quest nicht gefunden")
+    fields_set = set(payload.model_fields_set)
     data = payload.model_dump(exclude_unset=True)
+    new_type = str(data.get("quest_type") or quest.quest_type)
+    config_json = _validate_and_build_quest_config(
+        new_type,
+        action_url=data.get("action_url"),
+        action_label=data.get("action_label"),
+        secret_code=data.get("secret_code"),
+        existing_config_json=quest.config_json,
+        fields_set=fields_set,
+    )
+    for key in ("action_url", "action_label", "secret_code"):
+        data.pop(key, None)
+
+    if "quest_type" in fields_set and "required_module" not in fields_set:
+        quest.required_module = default_module_for_quest_type(new_type)
+
     for key, val in data.items():
-        if isinstance(val, str) and key == "title":
+        if key == "title" and isinstance(val, str):
             val = val.strip()
+        elif key == "description":
+            val = val.strip() if isinstance(val, str) and val.strip() else None
         setattr(quest, key, val)
+    quest.config_json = config_json
     audit_service.record_privileged_action(
         db,
         user_id=actor.id,
@@ -2285,19 +2620,100 @@ def update_quest_admin(
     )
     db.commit()
     db.refresh(quest)
+    return _serialize_quest(quest)
+
+
+def grant_quest_admin(
+    db: Session,
+    actor: User,
+    quest_id: int,
+    target_user_id: int | None = None,
+    *,
+    target_username: str | None = None,
+) -> dict[str, Any]:
+    quest = db.query(PassQuest).filter(PassQuest.id == quest_id).first()
+    if quest is None:
+        raise PassNotFoundError("Aufgabe nicht gefunden")
+    pass_row = db.query(Pass).filter(Pass.id == quest.pass_id).first()
+    if pass_row is None:
+        raise PassNotFoundError("Pass nicht gefunden")
+    now = _now()
+    if not _is_pass_currently_open(pass_row, now):
+        raise PassConflictError("Dieser Pass ist derzeit nicht aktiv oder bereits abgelaufen")
+    if not bool(quest.active):
+        raise PassConflictError("Diese Aufgabe ist derzeit deaktiviert")
+
+    if target_user_id is not None:
+        target = db.query(User).filter(User.id == target_user_id).first()
+    elif target_username and target_username.strip():
+        target = (
+            db.query(User)
+            .filter(func.lower(User.username) == target_username.strip().lower())
+            .first()
+        )
+    else:
+        target = None
+    if target is None or not target.is_active:
+        raise PassNotFoundError("Zielbenutzer nicht gefunden")
+
+    p_key = _period_key(quest.period, now)
+    existing_comp = _get_or_create_quest_completion(db, quest.id, target.id, p_key)
+    if existing_comp is not None and existing_comp.completion_count >= quest.max_completions_per_period:
+        raise PassConflictError("Diese Aufgabe wurde in diesem Zeitraum bereits abgeschlossen")
+
+    comp, progress, xp_gained, old_level, new_level = _advance_quest_completion(
+        db,
+        quest=quest,
+        pass_row=pass_row,
+        user_id=target.id,
+        now=now,
+        complete_immediately=True,
+    )
+    if progress is None:
+        raise PassConflictError("Aufgabe konnte nicht gutgeschrieben werden")
+
+    audit_service.record_privileged_action(
+        db,
+        user_id=actor.id,
+        action="passes.quest.granted",
+        target_type="pass_quest",
+        target_id=quest.id,
+        details={"pass_id": pass_row.id, "target_user_id": target.id, "xp_gained": xp_gained},
+    )
+    db.commit()
+    db.refresh(progress)
+    if comp is not None:
+        db.refresh(comp)
+
+    leveled_up = new_level > old_level
+    if leveled_up:
+        _dispatch_pass_notification(
+            db,
+            user_id=target.id,
+            event_type="pass_level_up",
+            title=f"Level {new_level} erreicht",
+            body=f"Du hast in {pass_row.title} Stufe {new_level} erreicht.",
+            extra={"pass_id": pass_row.id, "level": new_level},
+        )
+        _emit_level_progress_webhooks(
+            db,
+            pass_row=pass_row,
+            user_id=target.id,
+            old_level=old_level,
+            new_level=new_level,
+            commit=True,
+        )
+
     return {
-        "id": quest.id,
-        "pass_id": quest.pass_id,
-        "title": quest.title,
-        "quest_type": quest.quest_type,
-        "required_module": quest.required_module,
-        "xp_reward": quest.xp_reward,
-        "max_completions_per_period": quest.max_completions_per_period,
-        "period": quest.period,
-        "active": bool(quest.active),
-        "completion_count": 0,
-        "completed": False,
-        "period_key": _period_key(quest.period),
+        "quest": _serialize_quest(
+            quest,
+            comp_count=int(comp.completion_count) if comp is not None else 1,
+            current_progress=int(getattr(comp, "current_progress", 0) or 0) if comp is not None else 0,
+            now=now,
+        ),
+        "xp_gained": xp_gained,
+        "leveled_up": leveled_up,
+        "progress": _serialize_progress(progress, today=now.date()),
     }
 
 

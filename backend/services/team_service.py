@@ -601,6 +601,9 @@ def create_team(
         db, user_id=user.id, action="team.created", target_type="team",
         target_id=team.id, details={"name": safe_name}, origin="direct",
     )
+    from services import pass_service
+
+    pass_service.record_quest_event(db, user.id, "team_action")
     db.commit()
     db.refresh(team)
     publish_team_updated(team.id, scope="created", user_ids={user.id})
@@ -845,6 +848,9 @@ def accept_invitation(db: Session, *, user: User, team_id: int) -> TeamMember:
         target_id=team_id,
         details={"member_user_id": user.id}, origin="direct",
     )
+    from services import pass_service
+
+    pass_service.record_quest_event(db, user.id, "team_action")
     try:
         db.commit()
     except IntegrityError as exc:

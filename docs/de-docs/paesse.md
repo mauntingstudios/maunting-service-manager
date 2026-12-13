@@ -35,7 +35,7 @@ MSM trennt die Bezeichnungen sauber in drei Ebenen:
 
 ### Automatische Modul-Kopplung
 
-Quests können optional ein `required_module` angeben (`vault`, `docs`, `ai`, `shop`, `social`, `server`). Über `pass_service.active_module_flags` prüft das Backend `vault_enabled`, `docs_enabled`, `social_enabled` und `shop_enabled` (während `ai` und `server` immer aktiv sind). Ist ein gekoppeltes Modul deaktiviert, blendet `/api/passes` betroffene Quests aus und `record_quest_event` zählt keine Abschlüsse für dieses Modul. Das Singra-Kontextwerkzeug `read_pass_planning_context` berücksichtigt zusätzlich `notes_enabled` und `calendar_enabled`.
+Quests können optional ein `required_module` angeben (`vault`, `docs`, `ai`, `shop`, `social`, `server`, `notes`, `calendar`, `teams`). Über `pass_service.active_module_flags` prüft das Backend `vault_enabled`, `docs_enabled`, `social_enabled`, `shop_enabled`, `notes_enabled` und `calendar_enabled` (`ai`, `server` und `teams` sind stets aktiv). Ist ein gekoppeltes Modul deaktiviert, blendet `/api/passes` betroffene Quests aus und `record_quest_event` zählt keine Abschlüsse für dieses Modul.
 
 ---
 
@@ -49,10 +49,14 @@ Jeder Pass besitzt eine kostenlose Spur (`free`) und eine kostenpflichtige Spur 
 - **Belohnungstypen (`PASS_REWARD_TYPES`):** `coupon`, `vault_quota_mb`, `ai_quota_mb`, `xp_boost`, `badge`, `title`, `cosmetic`, `code_pool`.
 - **Meine Sammlung (`/profile?tab=collection`):** `GET /api/passes/collection` fasst `member_since_season`, `completed_passes_count`, addierte `total_vault_bonus_mb` und `total_ai_bonus_mb`, das `account_level` sowie alle erhaltenen Belohnungen zusammen. Speicherboni (`vault_quota_mb` und `ai_quota_mb`) wirken additiv auf die jeweilige Rollen-Quote (`RoleVaultQuota` bzw. `RoleAiProjectQuota`).
 
-### Täglicher Check-in und gedeckelte Quests
+### Täglicher Check-in, Ökosystem-Quests und Betreiber-Aufgaben
 
-- **Tages-Check-in (`POST /api/passes/{pass_id}/checkin`):** Einmal je UTC-Kalendertag möglich. Vergibt `daily_checkin_xp` (Standard `25`). Aufeinanderfolgende Tage erhöhen `checkin_streak`; an jedem siebten Tag in Folge (`checkin_streak % 7 == 0`) kommt `streak_bonus_xp` (Standard `50`) hinzu.
-- **Gedeckelte Quests (`PassQuest`):** Unterstützte Typen sind `daily_checkin`, `backup_action`, `ai_chat`, `docs_action`, `shop_order`, `vault_check` und `manual` mit Periode `daily`, `weekly` oder `season` und `max_completions_per_period` (`1..100`). Abschlüsse werden je `(quest_id, user_id, period_key)` unter Zeilen-Lock (`SELECT ... FOR UPDATE`) in `PassQuestCompletion` gezählt. Automatische Hooks sitzen in `ai_chat.py`, `backups.py`, `docs_service.py`, `shop_order_service.py` und `vault.py`.
+- **Tages-Check-in (`POST /api/passes/{pass_id}/checkin`):** Einmal je UTC-Kalendertag möglich. Vergibt `daily_checkin_xp` (Standard `25`). Aufeinanderfolgende Tage erhöhen `checkin_streak`; an jedem siebten Tag in Folge (`checkin_streak % 7 == 0`) kommt `streak_bonus_xp` (Standard `50`) hinzu. Löst zusätzlich `daily_checkin`-Quests automatisch aus.
+- **Ökosystem-Quests (`PassQuest`):** Jede Aufgabe besitzt `target_count` (`1..1000`, Schritte pro Abschluss), `max_completions_per_period` (`1..100`, wie oft pro Periode lösbar), `period` (`daily`, `weekly`, `season`), eine optionale `description` und eine sichere `config_json`. Fortschritte und Abschlüsse werden je `(quest_id, user_id, period_key)` unter Zeilen-Lock (`SELECT ... FOR UPDATE`) in `PassQuestCompletion` (`current_progress`, `completion_count`) erfasst. Automatische Hooks decken alle Module ab: `daily_checkin`, `profile_update`, `server_start`, `server_command`, `backup_action`, `mod_install`, `ai_chat`, `ai_voice`, `social_message`, `social_story`, `social_friend`, `docs_action`, `notes_action`, `calendar_action`, `team_action`, `vault_check` und `shop_order`.
+- **Erfüllbare Betreiber-Aufgaben (`link_visit`, `secret_code`, `manual`):**
+  - `link_visit`: Hinterlegt eine strikte `https://`-Adresse sowie einen optionalen Button-Text; Nutzer schließen sie beim Öffnen über `POST /api/passes/{pass_id}/quests/{quest_id}/complete` ab.
+  - `secret_code`: Speichert ein Codewort ausschließlich per `HMAC-SHA256` mit Zufalls-Salt (`config_json`), ohne Klartext an Spieler auszuliefern; ein Rate-Limit begrenzt Fehlversuche (max. 5 je Minute).
+  - `manual`: Administratoren können Team-Aufgaben direkt per Benutzername über `POST /api/passes/admin/quests/{quest_id}/grant` für einzelne Spieler abhaken (mit Audit-Eintrag `passes.quest.granted`).
 
 ### Stufenkauf, Verschenken und gemeinsame Shop-Abrechnung
 
@@ -190,16 +194,18 @@ def verify_pass_webhook(raw_body: bytes, timestamp: str, signature: str, secret:
 
 ### KI-gestützte Pass-Planung (`pass_tools.py`, `pass_proposals.py`)
 
-Singra stellt Betreibern zwei Werkzeuge zur Saisonplanung bereit. Beide erfordern `passes.manage` und ein aktives Pass-Modul (`passes_enabled = true`):
+Singra stellt Betreibern drei Werkzeuge zur vollständigen Saison- und Aufgabenplanung bereit. Voraussetzung sind immer das aktive Pass-Modul (`passes_enabled = true`) sowie **beide** globalen Berechtigungen (`passes.manage` und `ai.passes.manage`):
 
-- **`read_pass_planning_context` (`global_read`):** Lädt bestehende Pässe (bis zu 25), aktive Shop-Coupons (falls `shop_enabled`), aktive Kosmetik-Artikel (bis zu 40), Code-Pools samt freiem Bestand (bis zu 30), den Status der Panel-Module sowie persönliche und Team-Memories aus `ai_memory_service` (je bis zu 20 Einträge, redigiert). Ist der DIS-Sidecar nicht erreichbar, meldet das Werkzeug sauber `memories_unavailable: true`.
-- **`propose_pass_draft` (`global_write`, `immer_bestaetigen=True`):** Erzeugt eine Bestätigungskarte für einen neuen Pass mit bis zu `100` Stufen (`level` `1..500`, `free`/`paid`, geprüfte `cosmetic_id`, `code_pool_id` oder `coupon_id`) und bis zu `50` Quests. Die Ausführungsfunktion `_ausfuehren_pass_draft` erzwingt unabhängig von den Eingaben hart `status="draft"`. Ein von Singra angelegter Pass geht also nie automatisch live, sondern muss von einem Menschen geprüft und gestartet werden.
+- **`read_pass_planning_context` (`global_read`):** Lädt bestehende Pässe (bis zu 25) samt Preisen, Laufzeiten und Sofort-Vorteilen, den Katalog aktuell verfügbarer Aufgabentypen (`available_quest_types`), aktive Shop-Coupons (falls `shop_enabled`), aktive Kosmetik-Artikel (bis zu 40), Code-Pools samt freiem Bestand (bis zu 30), den Status aller Panel-Module sowie persönliche und Team-Memories aus `ai_memory_service` (je bis zu 20 Einträge, redigiert).
+- **`propose_pass_draft` (`global_write`, `immer_bestaetigen=True`):** Erzeugt eine Bestätigungskarte für einen vollständigen Pass (1:1 zur manuellen UI: optional ohne Enddatum für endlose Pässe, `status` standardmäßig `draft`, `paid_price_cents`, `level_price_cents`, `max_level`, `xp_per_level`, `daily_checkin_xp`, `streak_bonus_xp`, `token_name`, `is_featured`, `instant_perks`) mit bis zu `200` Stufen und bis zu `200` Aufgaben. Nicht existierende `cosmetic_id`-Referenzen werden strikt abgewiesen.
+- **`propose_pass_update` (`global_write`, `immer_bestaetigen=True`):** Aktualisiert einen bestehenden Pass (Metadaten, Laufzeit, Preise, Vorteile) oder ergänzt bis zu `200` neue Stufen bzw. `200` Aufgaben nach Bestätigung.
 
 ### Berechtigungen und Moderations-Entzug
 
 | Recht | Geltungsbereich | Zweck |
 | --- | --- | --- |
-| `passes.use` | Global (auch als Shop-Tarifrecht zulässig) | Pässe ansehen, Tages-Check-in ausführen, Belohnungen abholen, Sammlung nutzen |
-| `passes.manage` | Global | Pässe, Stufen und Quests verwalten, Kosmetik und Vorlagen pflegen, Code-Pools und Webhooks verwalten, Singra-Pass-Werkzeuge nutzen, Paid-Pässe gewähren und Belohnungen entziehen |
+| `passes.use` | Global (auch als Shop-Tarifrecht zulässig) | Pässe ansehen, Tages-Check-in ausführen, Aufgaben einlösen, Belohnungen abholen, Sammlung nutzen |
+| `passes.manage` | Global | Pässe, Stufen und Quests manuell verwalten, Kosmetik und Vorlagen pflegen, Code-Pools und Webhooks verwalten, Paid-Pässe/Quests gewähren und Belohnungen entziehen |
+| `ai.passes.manage` | Global (zusammen mit `passes.manage`) | Erlaubt Singra den Aufruf von `read_pass_planning_context`, `propose_pass_draft` und `propose_pass_update` |
 
 Über `POST /api/passes/admin/passes/{pass_id}/grant` können Administratoren einem Konto den Paid-Status manuell gewähren (`paid_source = "admin"`). Über `POST /api/passes/admin/rewards/{reward_id}/revoke` lassen sich einzelne Belohnungen moderativ entziehen. Dafür ist ein nicht-leerer `reason` (`1..500` Zeichen) Pflicht; alle Eingriffe werden über `audit_service.record_privileged_action` (`passes.reward.revoked`) revisionssicher protokolliert.

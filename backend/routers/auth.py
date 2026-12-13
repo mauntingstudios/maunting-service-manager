@@ -1304,6 +1304,9 @@ async def upload_avatar(
 
     bild_upload.loesche_bild(user.avatar_url)
     user.avatar_url = f"/api/auth/avatar/{filename}"
+    from services import pass_service
+
+    pass_service.record_quest_event(db, user.id, "profile_update")
     db.commit()
     db.refresh(user)
     return user

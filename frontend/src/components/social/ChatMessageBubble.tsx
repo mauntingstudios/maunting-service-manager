@@ -244,10 +244,11 @@ function getWaveformBars(msgId: number, count = 28): number[] {
 export interface BlasenKontext {
   activeGroup: ChatGroupItem | null
   /** Nur das, was an der Blase gebraucht wird, nicht der ganze Kontakteintrag. */
-  activeContact: { username: string; avatarUrl?: string | null } | null
+  activeContact: { username: string; avatarUrl?: string | null; avatarFrameUrl?: string | null } | null
   eigeneId: number
   eigenerName: string
   eigenesBild?: string | null
+  eigenerRahmen?: string | null
   /** Ohne Lesebestätigungen bleibt es beim einfachen Haken. */
   readReceiptsEnabled: boolean
   /** Schon in eigene Notizen oder den eigenen Kalender übernommen. */
@@ -695,6 +696,7 @@ function ChatMessageBubbleContent({
               >
                 <Avatar
                   src={msg.isSelf ? eigenesBild : activeContact?.avatarUrl || null}
+                  frameSrc={msg.isSelf ? kontext.eigenerRahmen ?? null : activeContact?.avatarFrameUrl ?? null}
                   name={msg.isSelf ? eigenerName : msg.senderName || activeContact?.username || t('messenger.userFallback')}
                   size="md"
                   className="w-10 h-10"

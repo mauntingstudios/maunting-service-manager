@@ -102,7 +102,7 @@ MENGEN = {
         "propose_guardian_tuning", "propose_hoster_integration", "propose_hoster_product",
         "propose_mod_batch_install", "propose_mod_delete", "propose_mod_install", "propose_mod_toggle", "propose_modpack_install",
         "propose_news_upsert", "propose_note_create", "propose_note_delete", "propose_note_update",
-        "propose_pass_draft", "propose_popup_set", "propose_restart_schedule_set", "propose_role_delete",
+        "propose_pass_draft", "propose_pass_update", "propose_popup_set", "propose_restart_schedule_set", "propose_role_delete",
         "propose_role_set", "propose_server_blueprint_switch", "propose_server_create",
         "propose_server_delete", "propose_server_lifecycle", "propose_server_repair",
         "propose_shop_addon_upsert", "propose_shop_coupon_upsert", "propose_shop_plan_upsert",
@@ -115,7 +115,7 @@ MENGEN = {
     "ALWAYS_CONFIRM_TOOLS": [
         "propose_ai_tarif_role", "propose_backup_restore", "propose_blueprint_delete",
         "propose_file_delete", "propose_hoster_integration", "propose_hoster_product",
-        "propose_pass_draft", "propose_role_delete", "propose_secret_rotation", "propose_server_delete",
+        "propose_pass_draft", "propose_pass_update", "propose_role_delete", "propose_secret_rotation", "propose_server_delete",
         "propose_server_reinstall", "propose_server_wipe", "propose_shop_addon_upsert",
         "propose_shop_coupon_upsert", "propose_shop_plan_upsert", "propose_skill_import",
         "propose_team_member_remove", "propose_team_role_delete",
@@ -232,14 +232,14 @@ MENGEN = {
 }
 
 KATALOG = [
-    (False, False, "off", 144, "c6d0145162c90b88e845d9623bba8dd064728caa9b9606bfaa84248861155ef3"),
-    (False, False, "review", 144, "b00594bb330b3403f959b691dd13a231c81a0c1c0271927140a55078ba95c739"),
-    (False, True, "off", 146, "aa6499b2543570e6cfd598a4f01964bbb2bc1e0bc472ece305f4f4d23a89e2fe"),
-    (False, True, "review", 146, "6694134070efcb6c5e27fde4bcb39d7d49463500c26e64e82541700d04728b3e"),
-    (True, False, "off", 146, "4439e5cfbf225aaac755c8ad18993bb448469e5626c1965a9fce25408adf3aae"),
-    (True, False, "review", 146, "0007a70d6554bfb433504efe5a45ebbff2daad67647861c001b14523dfa2683a"),
-    (True, True, "off", 148, "d7346fb15e3527d6c63a5a4e250b6fa993ba73d30a51c58dbb176d7f9d422681"),
-    (True, True, "review", 148, "c205bcb111e38939a29a780dc529b60e2c98e7352a022f0460ee9a4089d9ca05"),
+    (False, False, "off", 145, "6baa45bfd7315d41ac62a8ea907c36f6e63c742f0acce85b43b2ef3e1a199fb8"),
+    (False, False, "review", 145, "f403f8552ee29292b7d27b0f8abc949767751c1a9edae60084a789048d4f291a"),
+    (False, True, "off", 147, "de56d5a02077843dd71b333f651f0c0b14974d0a5331543fb34303f3be8cb67b"),
+    (False, True, "review", 147, "79c9dae4f8d0b4df2b676534cb1223f520c2b85dab1d70410f841f0222974688"),
+    (True, False, "off", 147, "2799ea82a255b29828a2c0d459f5262fed90aef19441ad778277c27f28b54e05"),
+    (True, False, "review", 147, "e8f4ca237beb5520c38d01e037e7c03d0b6462bcb8fe89d6406a7e5811041ed5"),
+    (True, True, "off", 149, "33eb6ded7ca3e43947a3eb39085b58de91ff0c83128d9fc681b3b9974fea799b"),
+    (True, True, "review", 149, "e397ebc48b8bf705a99422a5f89f50c9a45f47aa99672d58b612bbef74884fa0"),
 ]
 
 SPRACHE_KATALOG_HASH = "d616c67eee2793c462ef37b9540cffa53dc445688fbd8a890aa3e82bc41cf266"
@@ -349,4 +349,4 @@ def test_der_import_der_ki_schicht_bleibt_moeglich() -> None:
         "services.ai_tool_compat",
     ):
         importlib.import_module(modul)
-    assert len(registry.WERKZEUGE) == 151
+    assert len(registry.WERKZEUGE) == 152

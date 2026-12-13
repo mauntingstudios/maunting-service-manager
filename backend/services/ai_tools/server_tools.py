@@ -401,6 +401,20 @@ def angebotene_werkzeuge(db: Session, user: User) -> frozenset[str]:
     if not permission_service.has_global_permission(db, user, "notes.use"):
         verfuegbar -= NOTES_TOOLS
 
+    from services.panel_settings_service import passes_enabled
+
+    passes_ok = (
+        passes_enabled(db=db)
+        and permission_service.has_global_permission(db, user, "passes.manage")
+        and permission_service.has_global_permission(db, user, "ai.passes.manage")
+    )
+    if not passes_ok:
+        verfuegbar -= {
+            "read_pass_planning_context",
+            "propose_pass_draft",
+            "propose_pass_update",
+        }
+
     from services import team_service
     user_teams = team_service.list_user_teams(db, user)
     echte_teams = [t for t in user_teams if not t.is_personal]

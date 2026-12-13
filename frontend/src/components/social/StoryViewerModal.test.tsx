@@ -117,4 +117,12 @@ describe('StoryViewerModal', () => {
     warte(6_000)
     expect(screen.getByText('mit Foto').closest('[class*="aspect-"]')).toHaveClass('aspect-[9/16]')
   })
+
+  it('rendert den Avatar-Rahmen der Story-Autorin im Viewer', () => {
+    const mitRahmen = { ...story(3, 'mit Rahmen'), avatar_frame_url: '/api/cosmetics/77/asset' }
+    render(<Seite stories={[mitRahmen]} onZu={vi.fn()} />)
+    fireEvent.click(screen.getByText('öffnen'))
+    const imgs = document.body.querySelectorAll('img[aria-hidden="true"]')
+    expect(Array.from(imgs).some((img) => img.getAttribute('src')?.includes('/api/cosmetics/77/asset'))).toBe(true)
+  })
 })

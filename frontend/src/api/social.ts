@@ -1018,6 +1018,7 @@ export interface ChatStoryItem {
   user_id: number
   username: string
   avatar_url?: string | null
+  avatar_frame_url?: string | null
   content: string
   media_url?: string | null
   background: string

@@ -204,7 +204,12 @@ export function StoryViewerModal({
           {/* User Info & Controls */}
           <div className="flex items-center justify-between text-white drop-shadow-md">
             <div className="flex items-center gap-2.5 min-w-0">
-              <Avatar src={currentStory.avatar_url} name={currentStory.username} size="sm" />
+              <Avatar
+                src={currentStory.avatar_url}
+                frameSrc={currentStory.avatar_frame_url}
+                name={currentStory.username}
+                size="sm"
+              />
               <div className="min-w-0">
                 <div className="font-headline text-xs font-bold truncate flex items-center gap-1.5">
                   <span>{currentStory.username}</span>

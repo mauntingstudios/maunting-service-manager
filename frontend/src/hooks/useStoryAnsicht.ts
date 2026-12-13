@@ -14,7 +14,12 @@ import type { StoryGruppe } from '@/components/social/sidebar/StoriesCarouselBar
 
 const SEEN_STORIES_PREFIX = 'msm_seen_story_ids'
 
-type Kontakt = { userId: number; username: string; avatarUrl?: string | null }
+type Kontakt = {
+  userId: number
+  username: string
+  avatarUrl?: string | null
+  avatarFrameUrl?: string | null
+}
 
 function speicherSchluessel(currentUserId: number): string {
   return `${SEEN_STORIES_PREFIX}:${currentUserId}`
@@ -86,6 +91,7 @@ export function useStoryAnsicht(stories: ChatStoryItem[], currentUserId: number,
         userId,
         username: contact?.username || first?.username || 'Freund',
         avatarUrl: contact?.avatarUrl || first?.avatar_url,
+        avatarFrameUrl: contact?.avatarFrameUrl ?? first?.avatar_frame_url ?? null,
         stories: sortiert,
         latestStory: sortiert[sortiert.length - 1],
         hasUnseen,

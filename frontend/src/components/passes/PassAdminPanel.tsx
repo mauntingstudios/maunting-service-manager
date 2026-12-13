@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   Ban,
+  CheckCircle2,
   CreditCard,
   KeyRound,
   LayoutDashboard,
@@ -48,7 +49,12 @@ import { SanitizedApiError } from '@/api/client'
 import { CosmeticPreview } from '@/components/cosmetics/CosmeticPreview'
 import { confirm } from '@/stores/confirmStore'
 import { toast } from '@/stores/toastStore'
-import { PassFormDialog, QuestFormDialog, TierFormDialog } from './PassAdminDialogs'
+import {
+  GrantQuestDialog,
+  PassFormDialog,
+  QuestFormDialog,
+  TierFormDialog,
+} from './PassAdminDialogs'
 import { PassCodePoolsTab } from './PassCodePoolsTab'
 import { PassCosmeticsTab } from './PassCosmeticsTab'
 import { PassWebhooksTab } from './PassWebhooksTab'
@@ -118,6 +124,7 @@ export function PassAdminPanel({
 
   const [questDialogOpen, setQuestDialogOpen] = useState(false)
   const [editingQuest, setEditingQuest] = useState<PassQuestResponse | null>(null)
+  const [grantQuestTarget, setGrantQuestTarget] = useState<PassQuestResponse | null>(null)
 
   const [users, setUsers] = useState<PassAdminUserOption[]>([])
   const [usersLoading, setUsersLoading] = useState(false)
@@ -698,8 +705,15 @@ export function PassAdminPanel({
                           )}
                         </div>
                         <p className="truncate text-sm font-semibold text-on-surface">{quest.title}</p>
+                        {quest.description && (
+                          <p className="line-clamp-2 text-xs text-on-surface-variant">{quest.description}</p>
+                        )}
                         <p className="text-xs text-on-surface-variant">
-                          {t(`passes.quests.types.${quest.quest_type}`)} ·{' '}
+                          {t(`passes.quests.types.${quest.quest_type}`)}
+                          {quest.target_count > 1
+                            ? ` · ${t('passes.admin.questTargetSummary', { count: quest.target_count })}`
+                            : ''}
+                          {' · '}
                           {t('passes.admin.questMaxCount', {
                             count: quest.max_completions_per_period,
                           })}
@@ -707,6 +721,18 @@ export function PassAdminPanel({
                       </div>
 
                       <div className="flex shrink-0 items-center gap-1">
+                        {quest.quest_type === 'manual' && quest.active && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="secondary"
+                            className="gap-1"
+                            onClick={() => setGrantQuestTarget(quest)}
+                          >
+                            <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>{t('passes.admin.grantQuestAction')}</span>
+                          </Button>
+                        )}
                         <Button
                           type="button"
                           size="icon"
@@ -906,6 +932,14 @@ export function PassAdminPanel({
             passId={selectedPass.id}
             questToEdit={editingQuest}
             onSaved={() => void onRefresh()}
+          />
+          <GrantQuestDialog
+            open={grantQuestTarget !== null}
+            onOpenChange={(open) => {
+              if (!open) setGrantQuestTarget(null)
+            }}
+            quest={grantQuestTarget}
+            onGranted={() => void onRefresh()}
           />
         </>
       )}

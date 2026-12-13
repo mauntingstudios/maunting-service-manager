@@ -31,7 +31,7 @@ export interface WeiterleitenAnsichtProps {
   offen: boolean
   onSchliessen: () => void
   /** Alle möglichen Ziele, schon in der Reihenfolge „zuletzt genutzt zuerst". */
-  ziele: readonly (Weiterleitungsziel & { avatarUrl?: string | null; istGruppe?: boolean })[]
+  ziele: readonly (Weiterleitungsziel & { avatarUrl?: string | null; avatarFrameUrl?: string | null; istGruppe?: boolean })[]
   /** Wie viele Nachrichten mitgehen — steht im Knopf. */
   anzahlNachrichten: number
   onSenden: (gewaehlt: Weiterleitungsziel[]) => Promise<void>
@@ -143,7 +143,13 @@ export function WeiterleitenAnsicht({
                         <Users className="w-4 h-4 text-tertiary" />
                       </span>
                     ) : (
-                      <Avatar src={z.avatarUrl ?? null} name={z.name} size="sm" className="w-9 h-9 shrink-0" />
+                      <Avatar
+                        src={z.avatarUrl ?? null}
+                        frameSrc={z.avatarFrameUrl ?? null}
+                        name={z.name}
+                        size="sm"
+                        className="w-9 h-9 shrink-0"
+                      />
                     )}
                     <span className="min-w-0 flex-1 truncate text-xs font-semibold text-on-surface">{z.name}</span>
                     <span

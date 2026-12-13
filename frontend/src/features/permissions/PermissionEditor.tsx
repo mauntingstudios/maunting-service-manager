@@ -102,6 +102,7 @@ const SUBGROUPS = [
       'ai.docs.use',
       'ai.popups.manage',
       'ai.shop.manage',
+      'ai.passes.manage',
       'ai.usage.read.all',
     ],
   },

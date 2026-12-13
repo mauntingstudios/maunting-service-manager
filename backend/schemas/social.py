@@ -1144,6 +1144,7 @@ class ChatStoryResponse(BaseModel):
     user_id: int
     username: str
     avatar_url: str | None = None
+    avatar_frame_url: str | None = None
     content: str
     media_url: str | None = None
     background: str

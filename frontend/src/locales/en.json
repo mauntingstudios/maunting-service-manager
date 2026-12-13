@@ -14610,7 +14610,8 @@
       "perkAiMb": "+{{mb}} MB AI storage",
       "perkXpMultiplier": "{{factor}}× XP",
       "streak": "Streak: {{count}} day",
-      "streak_other": "Streak: {{count}} days"
+      "streak_other": "Streak: {{count}} days",
+      "checkinNow": "Check in now"
     },
     "actions": {
       "checkin": "Daily check-in",
@@ -14658,20 +14659,47 @@
       "empty": "There are no active quests for this pass right now.",
       "completed": "Completed",
       "progress": "{{count}} / {{max}}",
+      "stepProgress": "{{current}} / {{target}} steps",
+      "periodRepeats": "Completions: {{count}} / {{max}}",
       "xpBadge": "+{{xp}} XP",
+      "completedWithXp": "Quest completed (+{{xp}} XP)",
+      "completedToast": "Quest completed",
+      "openLink": "Open link",
+      "goToModule": "Go there",
+      "secretCodePlaceholder": "Enter secret code…",
+      "redeemCode": "Redeem",
+      "manualPendingHint": "Confirmed by team",
       "period": {
         "daily": "Daily",
         "weekly": "Weekly",
         "season": "Season"
       },
+      "periodGroups": {
+        "daily": "Daily quests",
+        "weekly": "Weekly quests",
+        "season": "Season quests"
+      },
       "types": {
         "daily_checkin": "Daily check-in",
-        "backup_action": "Backup action",
-        "ai_chat": "AI chat",
-        "docs_action": "Document action",
-        "shop_order": "Shop order",
-        "vault_check": "Vault check",
-        "manual": "Manual"
+        "profile_update": "Update profile or cosmetics",
+        "server_start": "Start or restart server",
+        "server_command": "Use server console",
+        "backup_action": "Create server backup",
+        "mod_install": "Install mod or modpack",
+        "ai_chat": "Chat with Singra",
+        "ai_voice": "Voice session with Singra",
+        "social_message": "Send messenger message",
+        "social_story": "Publish story",
+        "social_friend": "Accept friend request",
+        "docs_action": "Create or edit document",
+        "notes_action": "Create note",
+        "calendar_action": "Create calendar event",
+        "team_action": "Create or join team",
+        "vault_check": "Use vault",
+        "shop_order": "Complete shop order",
+        "link_visit": "Visit external link",
+        "secret_code": "Redeem secret code",
+        "manual": "Team verification"
       },
       "modules": {
         "none": "No module",
@@ -14680,7 +14708,10 @@
         "ai": "AI",
         "shop": "Shop",
         "social": "Social",
-        "server": "Server"
+        "server": "Server",
+        "notes": "Notes",
+        "calendar": "Calendar",
+        "teams": "Teams"
       }
     },
     "collection": {
@@ -14850,14 +14881,127 @@
       "questsHeading": "Manage quests",
       "questInactive": "Paused",
       "questMaxCount": "Max {{count}}×",
+      "questTargetSummary": "{{count}} steps per completion",
+      "grantQuestAction": "Mark complete for user",
+      "grantQuestTitle": "Complete quest for user",
+      "grantQuestSubmit": "Credit quest",
+      "questGranted": "Quest credited (+{{xp}} XP for @{{username}}).",
+      "questCategories": {
+        "general": "General & profile",
+        "server": "Server",
+        "ai": "Singra AI",
+        "social": "Messenger & social",
+        "docs": "Maunting Docs",
+        "notes": "Notes",
+        "calendar": "Calendar",
+        "teams": "Teams",
+        "vault": "Vault",
+        "shop": "Shop",
+        "custom": "Custom operator quest"
+      },
       "questTypeHints": {
-        "daily_checkin": "Counts when the user clicks Daily Check-in on the pass page.",
-        "backup_action": "Counts on backup actions or can be credited manually.",
-        "ai_chat": "Counts on AI chat usage or can be credited manually.",
+        "daily_checkin": "Counts automatically when the user clicks Daily check-in on the pass page.",
+        "profile_update": "Counts automatically when profile image, privacy, bio, or cosmetics are updated.",
+        "server_start": "Counts automatically when starting or restarting a server.",
+        "server_command": "Counts automatically when sending a command in the server console.",
+        "backup_action": "Counts automatically whenever a server backup is created.",
+        "mod_install": "Counts automatically when installing a mod or modpack.",
+        "ai_chat": "Counts automatically when sending a message to Singra.",
+        "ai_voice": "Counts automatically when using voice chat with Singra.",
+        "social_message": "Counts automatically for each message sent in Messenger.",
+        "social_story": "Counts automatically when publishing a 24h story.",
+        "social_friend": "Counts automatically when accepting a friend request.",
         "docs_action": "Counts automatically whenever a document is created or edited in Maunting Docs.",
+        "notes_action": "Counts automatically when creating a new note.",
+        "calendar_action": "Counts automatically when creating a calendar event.",
+        "team_action": "Counts automatically when creating a team or accepting a team invitation.",
+        "vault_check": "Counts automatically when adding or updating entries in the Vault.",
         "shop_order": "Counts automatically after a completed shop order.",
-        "vault_check": "Counts on vault security checks.",
-        "manual": "Credited manually or via automations when needed."
+        "link_visit": "Players open the configured HTTPS link directly from the quest card to claim XP.",
+        "secret_code": "Players enter a secret passphrase (for example from a stream, Discord, or event).",
+        "manual": "For off-panel community tasks: an admin marks this quest completed for the user."
+      },
+      "questSuggestions": {
+        "daily_checkin": {
+          "title": "Daily check-in",
+          "description": "Open the pass and claim your daily bonus."
+        },
+        "profile_update": {
+          "title": "Customize profile",
+          "description": "Update your profile, avatar, or equipped cosmetics."
+        },
+        "server_start": {
+          "title": "Start server",
+          "description": "Start or restart your game server."
+        },
+        "server_command": {
+          "title": "Use console",
+          "description": "Run commands directly in the server console."
+        },
+        "backup_action": {
+          "title": "Create backup",
+          "description": "Create a fresh backup for one of your servers."
+        },
+        "mod_install": {
+          "title": "Install mods",
+          "description": "Install a mod or modpack on your server."
+        },
+        "ai_chat": {
+          "title": "Ask Singra",
+          "description": "Send messages to Singra AI in chat."
+        },
+        "ai_voice": {
+          "title": "Talk with Singra",
+          "description": "Start a voice session with Singra."
+        },
+        "social_message": {
+          "title": "Message a friend",
+          "description": "Send messages in Messenger to contacts or groups."
+        },
+        "social_story": {
+          "title": "Share a story",
+          "description": "Publish a short status update in Messenger."
+        },
+        "social_friend": {
+          "title": "Add a friend",
+          "description": "Accept a friend request in Messenger."
+        },
+        "docs_action": {
+          "title": "Work in Docs",
+          "description": "Create or edit a document in Maunting Docs."
+        },
+        "notes_action": {
+          "title": "Write notes",
+          "description": "Create a personal or team note."
+        },
+        "calendar_action": {
+          "title": "Schedule an event",
+          "description": "Add an event in the calendar."
+        },
+        "team_action": {
+          "title": "Join teamwork",
+          "description": "Create a team or accept a team invite."
+        },
+        "vault_check": {
+          "title": "Check Vault",
+          "description": "Create or update an entry in your encrypted Vault."
+        },
+        "shop_order": {
+          "title": "Support the shop",
+          "description": "Complete an order in the shop."
+        },
+        "link_visit": {
+          "title": "Visit community",
+          "description": "Check out our community link."
+        },
+        "secret_code": {
+          "title": "Redeem event code",
+          "description": "Enter the secret passphrase from the current event."
+        },
+        "manual": {
+          "title": "Community event",
+          "description": "Verified by an admin after participation."
+        }
       },
       "addQuest": "Add quest",
       "editQuest": "Edit quest",
@@ -14865,13 +15009,25 @@
       "questSaved": "Quest saved",
       "questDeleted": "Quest deleted",
       "questFields": {
+        "category": "Area",
         "title": "Title",
-        "questType": "Quest type",
+        "description": "Player description (optional)",
+        "descriptionPlaceholder": "Short explanation of what to do…",
+        "questType": "Action",
         "requiredModule": "Required module",
+        "targetCount": "Steps to complete",
         "xpReward": "XP reward",
-        "maxCompletions": "Max per period",
+        "maxCompletions": "Times per period",
         "period": "Period",
-        "active": "Active"
+        "active": "Active",
+        "actionUrl": "Target URL (https://)",
+        "actionLabel": "Button label (optional)",
+        "actionLabelPlaceholder": "e.g. Open Discord",
+        "secretCode": "Secret passphrase",
+        "secretCodePlaceholder": "At least 3 characters…",
+        "secretCodeKeepPlaceholder": "Leave empty to keep existing passphrase",
+        "secretCodeHint": "Verified with a keyed hash and never sent in plaintext to players.",
+        "liveSummary": "Preview: players earn +{{xp}} XP after {{target}}× “{{action}}” (max {{max}}× {{period}})."
       },
       "grantHeading": "Grant Premium pass",
       "grantUsername": "Username",
@@ -15075,8 +15231,8 @@
           "body": "Each pass defines custom labels for its title, season, optional chapter, and token unit."
         },
         "active_module_flags": {
-          "badge": "6 modules",
-          "body": "Filters quests and storage bonuses live from vault, docs, social, shop (plus core ai and server)."
+          "badge": "9 modules",
+          "body": "Filters quests and storage bonuses live from vault, docs, social, shop, notes, calendar, teams, ai, and server."
         }
       }
     },
@@ -15127,23 +15283,23 @@
     },
     "cosmetics": {
       "title": "Shared Cosmetics Catalog & 1:1 Templates",
-      "intro": "CosmeticItem records serve both as standalone Shop products and Pass rewards. Uploads are re-encoded with Pillow, validated against exact dimensions, and animated uploads (up to 120 frames in WebP, APNG, or GIF) automatically store a _static.webp still frame for prefers-reduced-motion. Assets stream via authenticated endpoints (useBildquelle).",
+      "intro": "CosmeticItem records serve both as standalone Shop products and Pass rewards. Uploads are re-encoded with Pillow, auto-scaled via Lanczos on matching aspect ratios (±10%), and animated uploads (up to 180 frames in WebP, APNG, or GIF) also store a _static.webp still frame for prefers-reduced-motion.",
       "specs": {
         "avatar_frame": {
-          "badge": "512 × 512 px · max 2 MiB",
+          "badge": "512 × 512 px · max 10 MiB",
           "body": "PNG, WebP, APNG, or GIF (no JPEG). The inner circle (32% radius) must remain at least 95% transparent (alpha <= 10)."
         },
         "profile_banner": {
-          "badge": "1200 × 320 px · max 4 MiB",
-          "body": "PNG, WebP, APNG, GIF, or JPEG. Rendered in the profile header (ProfilKopf) and Maunting Card."
+          "badge": "1200 × 320 px · max 15 MiB",
+          "body": "PNG, WebP, APNG, GIF, or JPEG. Rendered in the profile header (ProfilKopf)."
         },
         "profile_background": {
-          "badge": "1920 × 1080 px · max 6 MiB",
-          "body": "PNG, WebP, APNG, GIF, or JPEG. Rendered in profile headers, TageszeitHintergrund, and cards."
+          "badge": "1920 × 1080 px · max 25 MiB",
+          "body": "PNG, WebP, APNG, GIF, or JPEG. Rendered as page background via TageszeitHintergrund."
         },
         "GET /api/cosmetics/templates/{kind}": {
-          "badge": "passes.manage",
-          "body": "Downloads exact 1:1 PNG starter templates with guidelines and safe zones directly from the backend."
+          "badge": "passes.manage / shop.read",
+          "body": "Downloads color-coded PNG zone guides (Red = covered, Green = main artwork, Amber = bleed edges)."
         }
       }
     },
@@ -15192,19 +15348,23 @@
     },
     "singra": {
       "title": "Singra Pass Tools, Permissions & Moderation",
-      "intro": "Singra assists operators in planning seasons and drafting structures, without ever activating or publishing a pass autonomously.",
+      "intro": "Singra assists operators in drafting and updating passes. Using these tools requires both passes.manage and ai.passes.manage, and every write proposal requires explicit confirmation.",
       "items": {
         "read_pass_planning_context": {
-          "badge": "Global Read · passes.manage",
-          "body": "Reads existing passes, active shop coupons, cosmetics, code pools, panel module flags, and redacted personal/team memories from ai_memory_service."
+          "badge": "Global Read · passes.manage + ai.passes.manage",
+          "body": "Reads existing passes, active modules, available quest catalog, coupons, cosmetics, code pools, and redacted memories."
         },
         "propose_pass_draft": {
           "badge": "Global Write · immer_bestaetigen",
-          "body": "Proposes a pass draft (up to 100 tiers, 50 quests) and creates it strictly with status=\"draft\" after operator approval."
+          "body": "Proposes a complete pass (optionally open-ended without ends_at, up to 200 tiers and 200 quests, default status=\"draft\") for confirmation."
         },
-        "passes.use / passes.manage": {
+        "propose_pass_update": {
+          "badge": "Global Write · immer_bestaetigen",
+          "body": "Updates an existing pass or appends additional tiers and quests after operator confirmation."
+        },
+        "passes.use / passes.manage / ai.passes.manage": {
           "badge": "RBAC permissions",
-          "body": "passes.use gates user access (also grantable via Shop role items); passes.manage protects catalog, pools, webhooks, grants, and moderation."
+          "body": "passes.use gates user access; passes.manage protects pass administration; combined with ai.passes.manage it authorizes Singra pass planning."
         },
         "POST /api/passes/admin/rewards/{id}/revoke": {
           "badge": "Reason & Audit Log",

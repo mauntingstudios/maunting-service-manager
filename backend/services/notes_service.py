@@ -326,6 +326,9 @@ class NotesService:
             team_id=final_team_id,
         )
         db.add(note)
+        from services import pass_service
+
+        pass_service.record_quest_event(db, user.id, "notes_action")
         db.commit()
         db.refresh(note)
         formatted = cls._format_note(note, user, db=db)

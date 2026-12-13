@@ -19,6 +19,7 @@ vi.mock('@/api/passes', async (importOriginal) => {
     claimPassTier: vi.fn(),
     claimAllPassTiers: vi.fn(),
     checkoutPass: vi.fn(),
+    completePassQuest: vi.fn(),
   }
 })
 
@@ -102,15 +103,21 @@ function makePass(overrides: Partial<PassDetailResponse> = {}): PassDetailRespon
         id: 100,
         pass_id: 1,
         title: 'Täglicher Check-in',
+        description: 'Täglicher Bonus im Pass',
         quest_type: 'daily_checkin',
         required_module: null,
         xp_reward: 50,
+        target_count: 1,
         max_completions_per_period: 1,
         period: 'daily',
+        sort_order: 0,
         active: true,
+        current_progress: 0,
         completion_count: 0,
         completed: false,
         period_key: '2026-12-12',
+        has_secret_code: false,
+        route_hint: '/paesse',
       },
     ],
     ...overrides,
@@ -429,5 +436,109 @@ describe('Passes', () => {
     const { container } = renderPasses()
     expect(await screen.findByRole('heading', { name: 'Diamant-Rahmen' })).toBeInTheDocument()
     expect(container.querySelector('img[src="/api/cosmetics/8/asset"]')).toBeInTheDocument()
+  })
+
+  it('zeigt interaktive Betreiber-Aufgaben (Link & Codewort) sowie Schritt-Fortschritt und löst sie ein', async () => {
+    const base = makePass()
+    const passWithCustomQuests = makePass({
+      quests: [
+        ...base.quests,
+        {
+          id: 101,
+          pass_id: 1,
+          title: 'Discord beitreten',
+          description: 'Besuche unseren Discord',
+          quest_type: 'link_visit',
+          required_module: null,
+          xp_reward: 50,
+          target_count: 1,
+          max_completions_per_period: 1,
+          period: 'season',
+          sort_order: 1,
+          active: true,
+          current_progress: 0,
+          completion_count: 0,
+          completed: false,
+          period_key: 'season',
+          action_url: 'https://discord.example.org/invite',
+          action_label: 'Discord öffnen',
+          has_secret_code: false,
+          route_hint: null,
+        },
+        {
+          id: 102,
+          pass_id: 1,
+          title: 'Stream-Codewort',
+          quest_type: 'secret_code',
+          required_module: null,
+          xp_reward: 100,
+          target_count: 1,
+          max_completions_per_period: 1,
+          period: 'season',
+          sort_order: 2,
+          active: true,
+          current_progress: 0,
+          completion_count: 0,
+          completed: false,
+          period_key: 'season',
+          has_secret_code: true,
+          route_hint: null,
+        },
+        {
+          id: 103,
+          pass_id: 1,
+          title: 'Im Messenger schreiben',
+          quest_type: 'social_message',
+          required_module: 'social',
+          xp_reward: 60,
+          target_count: 5,
+          max_completions_per_period: 1,
+          period: 'daily',
+          sort_order: 3,
+          active: true,
+          current_progress: 2,
+          completion_count: 0,
+          completed: false,
+          period_key: '2026-12-12',
+          has_secret_code: false,
+          route_hint: '/chat',
+        },
+      ],
+    })
+    vi.mocked(passesApi.getPassesOverview).mockResolvedValue(makeOverview([passWithCustomQuests]))
+    vi.mocked(passesApi.completePassQuest).mockResolvedValue({
+      quest: { ...passWithCustomQuests.quests[2], completion_count: 1, completed: true },
+      xp_gained: 100,
+      leveled_up: false,
+      progress: passWithCustomQuests.progress,
+    })
+
+    const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null)
+    try {
+      renderPasses()
+      const questsTab = await screen.findByRole('tab', { name: i18n.t('passes.tabs.quests') })
+      fireEvent.click(questsTab)
+
+      expect(await screen.findByText('2 / 5 Schritte')).toBeInTheDocument()
+      const linkBtn = screen.getByRole('button', { name: 'Discord öffnen' })
+      fireEvent.click(linkBtn)
+      expect(openSpy).toHaveBeenCalledWith(
+        'https://discord.example.org/invite',
+        '_blank',
+        'noopener,noreferrer',
+      )
+      await waitFor(() =>
+        expect(passesApi.completePassQuest).toHaveBeenCalledWith(1, 101, undefined),
+      )
+
+      const codeInput = screen.getByPlaceholderText(i18n.t('passes.quests.secretCodePlaceholder'))
+      fireEvent.change(codeInput, { target: { value: 'WINTER27' } })
+      fireEvent.click(screen.getByRole('button', { name: i18n.t('passes.quests.redeemCode') }))
+      await waitFor(() =>
+        expect(passesApi.completePassQuest).toHaveBeenCalledWith(1, 102, { code: 'WINTER27' }),
+      )
+    } finally {
+      openSpy.mockRestore()
+    }
   })
 })

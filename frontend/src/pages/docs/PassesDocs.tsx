@@ -59,7 +59,8 @@ const CODE_POOL_KEYS = ['atomic', 'emptyPool', 'noRecycle', 'ownerDecrypt'] as c
 const SINGRA_ITEMS = [
   'read_pass_planning_context',
   'propose_pass_draft',
-  'passes.use / passes.manage',
+  'propose_pass_update',
+  'passes.use / passes.manage / ai.passes.manage',
   'POST /api/passes/admin/rewards/{id}/revoke',
 ] as const
 

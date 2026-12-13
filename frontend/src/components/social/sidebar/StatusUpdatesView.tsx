@@ -76,7 +76,7 @@ export function StatusUpdatesView({
                 ? 'bg-primary/15 ring-2 ring-primary/70 ring-offset-2 ring-offset-surface'
                 : 'border-2 border-dashed border-outline-variant/40'
             }`}>
-              <Avatar src={ich.avatarUrl} name={ich.username || 'Ich'} size="md" />
+              <Avatar src={ich.avatarUrl} frameSrc={ich.avatarFrameUrl} name={ich.username || 'Ich'} size="md" />
             </div>
             <div className="absolute -bottom-1 -right-1 w-5 h-5 rounded-full bg-primary text-on-primary flex items-center justify-center text-xs shadow-md border-2 border-surface">
               <Plus className="w-3 h-3" />
@@ -124,7 +124,7 @@ export function StatusUpdatesView({
                         : 'bg-white/10 ring-1 ring-white/20 opacity-85'
                     }`}
                   >
-                    <Avatar src={grp.avatarUrl} name={grp.username} size="md" />
+                    <Avatar src={grp.avatarUrl} frameSrc={grp.avatarFrameUrl} name={grp.username} size="md" />
                   </div>
                   {grp.stories.length > 1 && (
                     <span className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-primary text-on-primary text-label-sm font-bold flex items-center justify-center border border-surface">
@@ -171,7 +171,7 @@ export function StatusUpdatesView({
             >
               <div className="flex items-center gap-3 min-w-0">
                 <div className="relative shrink-0">
-                  <Avatar src={c.avatarUrl} name={c.username} size="sm" />
+                  <Avatar src={c.avatarUrl} frameSrc={c.avatarFrameUrl} name={c.username} size="sm" />
                   <StatusDot status={c.status} size="sm" className="absolute bottom-0 right-0" />
                 </div>
                 <div className="min-w-0 flex-1">

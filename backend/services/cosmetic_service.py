@@ -792,6 +792,9 @@ def equip_cosmetics(
     for col_name, value in updates.items():
         setattr(user, col_name, value)
     _invalidate_user_cache(user)
+    from services import pass_service
+
+    pass_service.record_quest_event(db, user.id, "profile_update")
     db.commit()
     db.refresh(user)
     _invalidate_user_cache(user)

@@ -5,6 +5,7 @@ import { Avatar } from '@/components/app/Avatar'
 interface ChatEmptyWelcomeProps {
   name?: string
   avatarUrl?: string | null
+  avatarFrameUrl?: string | null
   istGruppe?: boolean
   onSchnellNachricht?: (text: string) => void
 }
@@ -12,6 +13,7 @@ interface ChatEmptyWelcomeProps {
 export function ChatEmptyWelcome({
   name,
   avatarUrl,
+  avatarFrameUrl,
   istGruppe = false,
   onSchnellNachricht,
 }: ChatEmptyWelcomeProps) {
@@ -27,7 +29,13 @@ export function ChatEmptyWelcome({
       <div className="max-w-sm w-full p-6 rounded-3xl bg-surface-container/70 backdrop-blur-md border border-outline-variant/30 shadow-xl space-y-4 transition-all">
         <div className="relative inline-block mx-auto">
           <div className="w-16 h-16 rounded-full p-1 bg-gradient-to-tr from-primary to-accent ring-2 ring-primary/30 ring-offset-2 ring-offset-surface shadow-md shadow-primary/20 flex items-center justify-center">
-            <Avatar src={avatarUrl} name={name || 'Chat'} size="lg" className="w-full h-full" />
+            <Avatar
+              src={avatarUrl}
+              frameSrc={avatarFrameUrl}
+              name={name || 'Chat'}
+              size="lg"
+              className="w-full h-full"
+            />
           </div>
           <div className="absolute -bottom-1 -right-1 w-6 h-6 rounded-full bg-primary text-white flex items-center justify-center shadow-sm border-2 border-surface">
             <Sparkles className="w-3.5 h-3.5" />

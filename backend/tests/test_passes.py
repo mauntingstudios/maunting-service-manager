@@ -14,6 +14,8 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
+from schemas.passes import PassQuestWrite
+
 from models import (
     AuditLog,
     PanelSetting,
@@ -1403,3 +1405,236 @@ def test_pass_checkout_writes_shop_order_item_invoice_coupon_and_blocks_partial_
     assert ov_res.status_code == 200
     assert ov_res.json()["billing_defaults"]["buyer_name"] == "Max Mustermann"
     assert ov_res.json()["billing_defaults"]["buyer_country"] == "DE"
+
+
+def test_quests_v2_steps_ecosystem_hooks_operator_tasks_and_security(
+    client: TestClient, db: Session, owner_user: User, owner_cookies: dict, csrf_token: str
+):
+    user, pw = _make_user(db, perms=("passes.use", "notes.use", "calendar.use"))
+    u_cookies, u_csrf = _login(client, user.username, pw)
+    p = _create_sample_pass(
+        db,
+        owner_user,
+        max_level=10,
+        xp_per_level=100,
+        daily_checkin_xp=20,
+    )
+
+    # 1. Admin erstellt mehrstufige Notiz-Aufgabe (target_count=3) + Check-in-Aufgabe + Kalender-Aufgabe
+    q_checkin = pass_service.create_quest_admin(
+        db,
+        owner_user,
+        p.id,
+        PassQuestWrite(
+            title="Check-in holen",
+            description="Jeden Tag im Pass einchecken.",
+            quest_type="daily_checkin",
+            xp_reward=30,
+            period="daily",
+        ),
+    )
+    assert q_checkin["required_module"] is None
+
+    q_notes = pass_service.create_quest_admin(
+        db,
+        owner_user,
+        p.id,
+        PassQuestWrite(
+            title="Notizen sammeln",
+            description="Erstelle 3 Notizen.",
+            quest_type="notes_action",
+            xp_reward=60,
+            target_count=3,
+            max_completions_per_period=1,
+            period="daily",
+        ),
+    )
+    assert q_notes["required_module"] == "notes"
+    assert q_notes["route_hint"] == "/notizen"
+
+    # Unsichere Links fuer link_visit werden abgelehnt
+    for bad_url in ("http://example.org", "javascript:alert(1)", "not-a-url"):
+        bad_res = client.post(
+            f"/api/passes/admin/passes/{p.id}/quests",
+            cookies=owner_cookies,
+            headers={"X-CSRF-Token": csrf_token},
+            json={
+                "title": "Unsicherer Link",
+                "quest_type": "link_visit",
+                "xp_reward": 25,
+                "period": "season",
+                "action_url": bad_url,
+            },
+        )
+        assert bad_res.status_code == 422
+
+    # Gültige link_visit, secret_code und manual Aufgaben über API anlegen
+    link_res = client.post(
+        f"/api/passes/admin/passes/{p.id}/quests",
+        cookies=owner_cookies,
+        headers={"X-CSRF-Token": csrf_token},
+        json={
+            "title": "Discord besuchen",
+            "quest_type": "link_visit",
+            "xp_reward": 40,
+            "period": "season",
+            "action_url": "https://discord.example.org/server",
+            "action_label": "Discord öffnen",
+        },
+    )
+    assert link_res.status_code == 201
+    q_link = link_res.json()
+
+    secret_res = client.post(
+        f"/api/passes/admin/passes/{p.id}/quests",
+        cookies=owner_cookies,
+        headers={"X-CSRF-Token": csrf_token},
+        json={
+            "title": "Stream-Codewort",
+            "quest_type": "secret_code",
+            "xp_reward": 80,
+            "period": "season",
+            "secret_code": "WinterPass2027",
+        },
+    )
+    assert secret_res.status_code == 201
+    q_secret = secret_res.json()
+    assert q_secret["has_secret_code"] is True
+    assert "WinterPass2027" not in json.dumps(q_secret)
+
+    manual_res = client.post(
+        f"/api/passes/admin/passes/{p.id}/quests",
+        cookies=owner_cookies,
+        headers={"X-CSRF-Token": csrf_token},
+        json={
+            "title": "Community-Turnier",
+            "quest_type": "manual",
+            "xp_reward": 90,
+            "period": "season",
+        },
+    )
+    assert manual_res.status_code == 201
+    q_manual = manual_res.json()
+
+    # Geheimcode darf auch in GET-Antworten niemals leaken
+    ov_raw = json.dumps(client.get("/api/passes", cookies=u_cookies).json())
+    admin_raw = json.dumps(client.get("/api/passes/admin/passes", cookies=owner_cookies).json())
+    assert "WinterPass2027" not in ov_raw
+    assert "WinterPass2027" not in admin_raw
+    assert "code_hash" not in ov_raw
+    assert "code_hash" not in admin_raw
+
+    # 2. daily_checkin löst daily_checkin-Quest automatisch aus (+20 Check-in + 30 Quest = 50 XP)
+    checkin_res = client.post(
+        f"/api/passes/{p.id}/checkin",
+        cookies=u_cookies,
+        headers={"X-CSRF-Token": u_csrf},
+    )
+    assert checkin_res.status_code == 200
+    assert checkin_res.json()["progress"]["xp"] == 50
+
+    # 3. Mehrschritt-Fortschritt (target_count=3) ueber notes_action: 1/3 -> 2/3 -> 3/3 (+60 XP)
+    assert pass_service.record_quest_event(db, user.id, "notes_action") == 1
+    db.commit()
+    ov_step1 = client.get("/api/passes", cookies=u_cookies).json()["passes"][0]
+    notes_q1 = next(q for q in ov_step1["quests"] if q["id"] == q_notes["id"])
+    assert notes_q1["current_progress"] == 1
+    assert notes_q1["completion_count"] == 0
+    assert ov_step1["progress"]["xp"] == 50
+
+    assert pass_service.record_quest_event(db, user.id, "notes_action") == 1
+    assert pass_service.record_quest_event(db, user.id, "notes_action") == 1
+    db.commit()
+    ov_step3 = client.get("/api/passes", cookies=u_cookies).json()["passes"][0]
+    notes_q3 = next(q for q in ov_step3["quests"] if q["id"] == q_notes["id"])
+    assert notes_q3["current_progress"] == 0
+    assert notes_q3["completion_count"] == 1
+    assert notes_q3["completed"] is True
+    assert ov_step3["progress"]["xp"] == 110  # 50 + 60
+
+    # Modul-Deaktivierung für notes blendet Notiz-Aufgabe sauber aus
+    client.patch(
+        "/api/settings",
+        cookies=owner_cookies,
+        headers={"X-CSRF-Token": csrf_token},
+        json={"notes_enabled": False},
+    )
+    try:
+        ov_no_notes = client.get("/api/passes", cookies=u_cookies).json()["passes"][0]
+        assert not any(q["id"] == q_notes["id"] for q in ov_no_notes["quests"])
+    finally:
+        client.patch(
+            "/api/settings",
+            cookies=owner_cookies,
+            headers={"X-CSRF-Token": csrf_token},
+            json={"notes_enabled": True},
+        )
+
+    # 4. Spieler dürfen automatische oder manuelle Quests NICHT selbst über /complete abhaken
+    for blocked_id in (q_notes["id"], q_manual["id"]):
+        self_claim_err = client.post(
+            f"/api/passes/{p.id}/quests/{blocked_id}/complete",
+            cookies=u_cookies,
+            headers={"X-CSRF-Token": u_csrf},
+            json={},
+        )
+        assert self_claim_err.status_code == 403
+
+    # 5. link_visit einlösen (+40 XP) & doppeltes Einlösen blockieren (409)
+    l_ok = client.post(
+        f"/api/passes/{p.id}/quests/{q_link['id']}/complete",
+        cookies=u_cookies,
+        headers={"X-CSRF-Token": u_csrf},
+        json={},
+    )
+    assert l_ok.status_code == 200
+    assert l_ok.json()["xp_gained"] == 40
+    assert l_ok.json()["quest"]["completed"] is True
+
+    l_dup = client.post(
+        f"/api/passes/{p.id}/quests/{q_link['id']}/complete",
+        cookies=u_cookies,
+        headers={"X-CSRF-Token": u_csrf},
+        json={},
+    )
+    assert l_dup.status_code == 409
+
+    # 6. secret_code: falscher Code -> 422, 5 Fehlversuche -> 429, richtiger Code (case-insensitiv) -> 200 (+80 XP)
+    for _ in range(5):
+        wrong = client.post(
+            f"/api/passes/{p.id}/quests/{q_secret['id']}/complete",
+            cookies=u_cookies,
+            headers={"X-CSRF-Token": u_csrf},
+            json={"code": "falsch"},
+        )
+        assert wrong.status_code == 422
+    rate_limited = client.post(
+        f"/api/passes/{p.id}/quests/{q_secret['id']}/complete",
+        cookies=u_cookies,
+        headers={"X-CSRF-Token": u_csrf},
+        json={"code": "winterpass2027"},
+    )
+    assert rate_limited.status_code == 429
+
+    # Rate-Limit-Cache zurücksetzen und richtiges Codewort testen
+    pass_service._clear_quest_code_failures(user.id, q_secret["id"])
+    sec_ok = client.post(
+        f"/api/passes/{p.id}/quests/{q_secret['id']}/complete",
+        cookies=u_cookies,
+        headers={"X-CSRF-Token": u_csrf},
+        json={"code": "winterpass2027"},
+    )
+    assert sec_ok.status_code == 200
+    assert sec_ok.json()["xp_gained"] == 80
+
+    # 7. Admin hakt manuelle Aufgabe per Benutzername für Spieler ab (+90 XP -> 320 XP total)
+    grant_res = client.post(
+        f"/api/passes/admin/quests/{q_manual['id']}/grant",
+        cookies=owner_cookies,
+        headers={"X-CSRF-Token": csrf_token},
+        json={"target_username": user.username},
+    )
+    assert grant_res.status_code == 200
+    assert grant_res.json()["xp_gained"] == 90
+    assert grant_res.json()["progress"]["xp"] == 320  # 50 + 60 + 40 + 80 + 90
+    assert grant_res.json()["quest"]["completed"] is True

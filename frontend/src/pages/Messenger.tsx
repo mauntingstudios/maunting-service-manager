@@ -876,9 +876,9 @@ function MessengerSeite() {
 
   /** Alle Chats, in die sich weiterleiten lässt — zuletzt genutzte zuerst. */
   const weiterleitungsZiele = useMemo<
-    (Weiterleitungsziel & { avatarUrl?: string | null; istGruppe?: boolean })[]
+    (Weiterleitungsziel & { avatarUrl?: string | null; avatarFrameUrl?: string | null; istGruppe?: boolean })[]
   >(() => {
-    const ziele: (Weiterleitungsziel & { avatarUrl?: string | null; istGruppe?: boolean })[] = []
+    const ziele: (Weiterleitungsziel & { avatarUrl?: string | null; avatarFrameUrl?: string | null; istGruppe?: boolean })[] = []
     for (const g of groups) {
       const mid = groupMailboxMap[g.id]
       if (mid) ziele.push({ blindMailboxId: mid, groupId: g.id, name: gruppenTitel(g), istGruppe: true })
@@ -891,6 +891,7 @@ function MessengerSeite() {
         recipientId: c.userId,
         name: c.username,
         avatarUrl: c.avatarUrl,
+        avatarFrameUrl: c.avatarFrameUrl ?? null,
       })
     }
     // Angeheftete zuerst — das sind die Chats, die jemand selbst als wichtig
@@ -1580,7 +1581,11 @@ function MessengerSeite() {
 
   const isChatOpen = Boolean(activeContact || activeGroup)
 
-  const storyIch = { avatarUrl: user?.avatar_url, username: user?.username }
+  const storyIch = {
+    avatarUrl: user?.avatar_url,
+    avatarFrameUrl: user?.avatar_frame_url ?? null,
+    username: user?.username,
+  }
 
   /** Ein Anruf an den offenen Kontakt; nur unter Freunden angeboten. */
   const starteAnruf = async (art: 'audio' | 'video') => {
@@ -1715,6 +1720,7 @@ function MessengerSeite() {
         istGruppe={Boolean(activeGroup)}
         partnerName={activeGroup ? gruppenTitel(activeGroup) : activeContact?.username}
         partnerAvatar={activeGroup ? activeGroup.avatar_url : activeContact?.avatarUrl}
+        partnerAvatarFrame={activeGroup ? null : activeContact?.avatarFrameUrl ?? null}
         onSchnellNachricht={(text) => setInputText(text)}
         zeichneNachricht={(msg) => (
           <ChatMessageBubble
@@ -1725,6 +1731,7 @@ function MessengerSeite() {
               eigeneId: currentUserId,
               eigenerName: user?.username || 'Ich',
               eigenesBild: user?.avatar_url,
+              eigenerRahmen: user?.avatar_frame_url ?? null,
               readReceiptsEnabled,
               importedAttachmentIds,
               // Die Rechteprüfung für `@everyone` steht hier, beim

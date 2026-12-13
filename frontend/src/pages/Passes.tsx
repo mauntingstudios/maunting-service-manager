@@ -327,7 +327,15 @@ export function Passes() {
 
       {activeTab === 'quests' && (
         selectedPass ? (
-          <PassQuestsPanel quests={selectedPass.quests} />
+          <PassQuestsPanel
+            passId={selectedPass.id}
+            isOpen={selectedPass.is_currently_open}
+            checkedInToday={selectedPass.progress.checked_in_today}
+            checkingIn={checkingIn}
+            quests={selectedPass.quests}
+            onCheckin={() => void handleCheckin()}
+            onQuestCompleted={() => void loadPasses()}
+          />
         ) : (
           <Zustandsflaeche
             art="leer"

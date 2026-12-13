@@ -30,7 +30,7 @@ Setting `passes_enabled = false` gates the entire feature across backend, web pa
 - **Web panel:** `/passes` (alias `/paesse`), personal collection at `/profile?tab=collection`, administration at `/settings?tab=passes`.
 - **Maunting Smart System (MSS):** Dedicated section (`paesse`), active while online.
 - **Maunting Pontis:** Side panel (`id: "paesse"`) mapped to `/paesse` and `/passes`.
-- **Automatic module coupling:** Quests may specify `required_module` (`vault`, `docs`, `ai`, `shop`, `social`, `server`). `pass_service.active_module_flags` checks `vault_enabled`, `docs_enabled`, `social_enabled`, and `shop_enabled` (`ai` and `server` are always enabled); disabled modules filter out matching quests from overviews and skip quest progression. `read_pass_planning_context` additionally reports `notes_enabled` and `calendar_enabled`.
+- **Automatic module coupling:** Quests may specify `required_module` (`vault`, `docs`, `ai`, `shop`, `social`, `server`, `notes`, `calendar`, `teams`). `pass_service.active_module_flags` checks `vault_enabled`, `docs_enabled`, `social_enabled`, `shop_enabled`, `notes_enabled`, and `calendar_enabled` (`ai`, `server`, and `teams` are always enabled); disabled modules filter out matching quests from overviews and skip quest progression.
 
 ---
 
@@ -44,10 +44,14 @@ Each pass supports a `free` track and a `paid` track up to `max_level` (default 
 - **Reward types (`PASS_REWARD_TYPES`):** `coupon`, `vault_quota_mb`, `ai_quota_mb`, `xp_boost`, `badge`, `title`, `cosmetic`, `code_pool`.
 - **My collection (`/profile?tab=collection`):** `GET /api/passes/collection` returns `member_since_season`, `completed_passes_count`, summed `total_vault_bonus_mb` and `total_ai_bonus_mb`, `account_level`, and all `UserPassReward` entries. Active `vault_quota_mb` and `ai_quota_mb` rewards apply additively on top of `RoleVaultQuota` and `RoleAiProjectQuota`.
 
-### Daily Check-In & Capped Quests
+### Daily Check-In, Ecosystem Quests & Operator Tasks
 
-- **Daily check-in (`POST /api/passes/{pass_id}/checkin`):** Available once per UTC date, granting `daily_checkin_xp` (default `25`). Consecutive UTC days advance `checkin_streak`; every seventh consecutive day (`checkin_streak % 7 == 0`) adds `streak_bonus_xp` (default `50`).
-- **Capped quests (`PassQuest`):** Quest types are `daily_checkin`, `backup_action`, `ai_chat`, `docs_action`, `shop_order`, `vault_check`, and `manual`, scoped to `daily`, `weekly`, or `season` periods with `max_completions_per_period` (`1..100`). Completions are locked and counted per `(quest_id, user_id, period_key)` in `PassQuestCompletion`. Automated hooks are wired into `ai_chat.py`, `backups.py`, `docs_service.py`, `shop_order_service.py`, and `vault.py`.
+- **Daily check-in (`POST /api/passes/{pass_id}/checkin`):** Available once per UTC date, granting `daily_checkin_xp` (default `25`). Consecutive UTC days advance `checkin_streak`; every seventh consecutive day (`checkin_streak % 7 == 0`) adds `streak_bonus_xp` (default `50`), and triggers any active `daily_checkin` quest.
+- **Ecosystem quests (`PassQuest`):** Each quest tracks `target_count` (`1..1000` steps per completion), `max_completions_per_period` (`1..100`), `period` (`daily`, `weekly`, `season`), optional `description`, and structured `config_json`. Progress (`current_progress` and `completion_count`) is locked and counted per `(quest_id, user_id, period_key)` in `PassQuestCompletion`. Automated hooks cover all native modules: `daily_checkin`, `profile_update`, `server_start`, `server_command`, `backup_action`, `mod_install`, `ai_chat`, `ai_voice`, `social_message`, `social_story`, `social_friend`, `docs_action`, `notes_action`, `calendar_action`, `team_action`, `vault_check`, and `shop_order`.
+- **Interactive operator quests (`link_visit`, `secret_code`, `manual`):**
+  - `link_visit`: Stores a strict `https://` URL plus optional button label; players complete it from the quest card via `POST /api/passes/{pass_id}/quests/{quest_id}/complete`.
+  - `secret_code`: Stores only an `HMAC-SHA256` hash + per-quest salt in `config_json`, never exposing plaintext codes in read APIs, with per-user rate limiting (max 5 wrong attempts per minute).
+  - `manual`: Admins can credit manual quests for players by username via `POST /api/passes/admin/quests/{quest_id}/grant` (`passes.quest.granted` audit log).
 
 ### Checkout, Gifting & Refunds
 
@@ -161,16 +165,18 @@ def verify_pass_webhook(raw_body: bytes, timestamp: str, signature: str, secret:
 
 ### Singra Operator Drafting (`pass_tools.py`, `pass_proposals.py`)
 
-Singra provides two global tools gated on `passes.manage` and `passes_enabled = true`:
+Singra provides three global tools gated on `passes_enabled = true` plus **both** permissions (`passes.manage` and `ai.passes.manage`):
 
-- **`read_pass_planning_context` (`global_read`):** Reads recent passes (up to 25), active `ShopCoupon` records (when `shop_enabled`), active `CosmeticItem` records (up to 40), `PassCodePool` summaries (up to 30), active `panel_modules`, and up to 20 personal plus 20 team active memories via `ai_memory_service` (redacted; sets `memories_unavailable: true` if DIS is unreachable).
-- **`propose_pass_draft` (`global_write`, `immer_bestaetigen=True`):** Validates up to `100` tiers (`level` `1..500`, `free`/`paid`, verified `cosmetic_id`/`code_pool_id`/`coupon_id` links) and up to `50` quests, prompts for human confirmation, and hard-enforces `status="draft"` inside `_ausfuehren_pass_draft`. Singra can never publish or activate a pass directly.
+- **`read_pass_planning_context` (`global_read`):** Reads recent passes (up to 25, including pricing, schedules, and instant perks), the filtered `available_quest_types` catalog, active `ShopCoupon` records (when `shop_enabled`), active `CosmeticItem` records (up to 40), `PassCodePool` summaries (up to 30), active `panel_modules`, and up to 20 personal plus 20 team active memories via `ai_memory_service` (redacted; sets `memories_unavailable: true` if DIS is unreachable).
+- **`propose_pass_draft` (`global_write`, `immer_bestaetigen=True`):** Proposes a complete pass (1:1 parity with manual UI including optional open-ended schedule without `ends_at`, `instant_perks`, `level_price_cents`, `daily_checkin_xp`, `streak_bonus_xp`, default `status="draft"`), up to `200` tiers and `200` quests. Non-existent `cosmetic_id` references are strictly rejected.
+- **`propose_pass_update` (`global_write`, `immer_bestaetigen=True`):** Updates an existing pass's metadata/pricing/schedule/perks and optionally appends up to `200` new tiers or `200` quests after confirmation.
 
 ### Permissions & Reward Revocation
 
 | Permission | Scope | Purpose |
 | --- | --- | --- |
-| `passes.use` | Global (also allowed in `SHOP_ALLOWED_ROLE_PERMISSIONS`) | View passes, run daily check-ins, claim rewards, access collection |
-| `passes.manage` | Global | Manage passes/tiers/quests, cosmetics & templates, code pools, webhooks, Singra pass tools, grant paid passes, and revoke rewards |
+| `passes.use` | Global (also allowed in `SHOP_ALLOWED_ROLE_PERMISSIONS`) | View passes, run daily check-ins, complete quests, claim rewards, access collection |
+| `passes.manage` | Global | Manually manage passes/tiers/quests, cosmetics & templates, code pools, webhooks, grant paid passes/quests, and revoke rewards |
+| `ai.passes.manage` | Global (combined with `passes.manage`) | Authorizes Singra to run `read_pass_planning_context`, `propose_pass_draft`, and `propose_pass_update` |
 
 Operators can manually unlock paid access via `POST /api/passes/admin/passes/{pass_id}/grant` (`paid_source = "admin"`) or revoke an issued reward via `POST /api/passes/admin/rewards/{reward_id}/revoke` with a mandatory `reason` (`1..500` chars), recorded via `audit_service.record_privileged_action` (`passes.reward.revoked`).
