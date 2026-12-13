@@ -172,6 +172,15 @@ from .cosmetics import (
     CosmeticItem,
     UserCosmetic,
 )
+from .pass_extensions import (
+    PASS_WEBHOOK_DELIVERY_STATUSES,
+    PASS_WEBHOOK_EVENTS,
+    PASS_WEBHOOK_TEST_EVENT,
+    PassCodeEntry,
+    PassCodePool,
+    PassWebhookDelivery,
+    PassWebhookEndpoint,
+)
 
 __all__ = [
     "User", "UserRole", "RoleAiLimit", "RoleAiModelAccess", "RoleVaultQuota", "RoleFrontendBuildQuota", "RoleAiProjectQuota", "AiUsageEvent", "OperationTask",
@@ -205,6 +214,8 @@ __all__ = [
     "ShopInvoice", "ShopInvoiceLine", "ShopInvoiceSequence", "ShopCreditNoteSequence",
     "LifecycleDeletionNotice",
     "Pass", "PassTier", "PassQuest", "PassUserProgress", "PassQuestCompletion", "UserPassReward", "PassOrder",
+    "PassCodePool", "PassCodeEntry", "PassWebhookEndpoint", "PassWebhookDelivery",
+    "PASS_WEBHOOK_EVENTS", "PASS_WEBHOOK_TEST_EVENT", "PASS_WEBHOOK_DELIVERY_STATUSES",
     "CosmeticItem", "UserCosmetic", "COSMETIC_KINDS", "COSMETIC_SOURCES",
 ]  # noqa: E501
 

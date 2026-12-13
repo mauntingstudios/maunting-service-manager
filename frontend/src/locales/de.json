@@ -1523,7 +1523,8 @@
         "propose_team_member_invite": "In Team einladen",
         "propose_team_member_remove": "Mitglied aus Team entfernen",
         "propose_team_server_grants": "Team-Serverrechte aktualisieren",
-        "propose_database_change": "Datenbank ändern"
+        "propose_database_change": "Datenbank ändern",
+        "propose_pass_draft": "Pass-Entwurf anlegen"
       },
       "type": {
         "read": "Lese-Zugriff",
@@ -1596,7 +1597,8 @@
         "propose_team_member_invite": "Diesen Benutzer mit den angezeigten Team-Rollen einladen?",
         "propose_team_member_remove": "Dieses Mitglied aus dem Team entfernen? Der Team-Zugriff endet sofort.",
         "propose_team_server_grants": "Die Serverrechte des Teams wie angezeigt übernehmen?",
-        "propose_database_change": "Diese Änderung an der Datenbank ausführen? Es läuft genau das angezeigte SQL, wie im PostgreSQL-Studio."
+        "propose_database_change": "Diese Änderung an der Datenbank ausführen? Es läuft genau das angezeigte SQL, wie im PostgreSQL-Studio.",
+        "propose_pass_draft": "Den vorgeschlagenen Pass als Entwurf anlegen?"
       },
       "executed": "KI-Vorschlag wurde autorisiert und ausgeführt.",
       "failed": "Die Aktion wurde sicher beendet. Details sind im Audit-Log verfügbar.",
@@ -1807,6 +1809,8 @@
       "propose_shop_plan_upsert": "Shop-Tarife vorbereitet",
       "propose_shop_coupon_upsert": "Shop-Gutschein vorbereitet",
       "propose_shop_addon_upsert": "Shop-Add-on vorbereitet",
+      "read_pass_planning_context": "Pass-Planungsdaten geladen",
+      "propose_pass_draft": "Pass-Entwurf vorbereitet",
       "voice_leave_region_view": "Regionenansicht beendet",
       "voice_set_region_view": "Regionenansicht geöffnet",
       "propose_note_create": "Notizerstellung vorbereitet",
@@ -1986,6 +1990,8 @@
       "propose_team_server_grants": "Ich bereite die Team-Serverrechte vor",
       "read_database": "Ich sehe mir die Datenbank an",
       "propose_database_change": "Ich bereite die Datenbankänderung vor",
+      "read_pass_planning_context": "Ich lese Daten für die Pass-Planung",
+      "propose_pass_draft": "Ich bereite den Pass-Entwurf vor",
       "list_documents": "Ich sehe die Dokumente durch",
       "read_document": "Ich lese das Dokument",
       "read_document_selection": "Ich lese die markierte Stelle",
@@ -14579,7 +14585,8 @@
       "claimedSuccess_other": "{{count}} Belohnungen eingesammelt",
       "unlockPaid": "Premium freischalten",
       "buyLevels": "Stufe kaufen",
-      "giftPass": "Verschenken"
+      "giftPass": "Verschenken",
+      "codeInCollection": "Dein persönlicher Code liegt jetzt in deiner Sammlung bereit."
     },
     "tiers": {
       "heading": "Belohnungen",
@@ -14603,7 +14610,8 @@
       "xp_boost": "XP-Boost",
       "badge": "Abzeichen",
       "title": "Titel",
-      "cosmetic": "Kosmetik"
+      "cosmetic": "Kosmetik",
+      "code_pool": "Code-Pool"
     },
     "quests": {
       "heading": "Aktive Aufgaben",
@@ -14647,6 +14655,9 @@
       "couponCode": "Gutschein-Code",
       "copyCode": "Code kopieren",
       "copiedCode": "Gutschein-Code kopiert",
+      "copiedPoolCode": "Code kopiert",
+      "revealCode": "Anzeigen",
+      "hideCode": "Verbergen",
       "couponRedeemed": "Eingelöst",
       "couponActive": "Aktiv",
       "couponInactive": "Inaktiv",
@@ -14693,6 +14704,8 @@
         "tiers": "Stufen",
         "quests": "Aufgaben",
         "cosmetics": "Kosmetik",
+        "codePools": "Code-Pools",
+        "webhooks": "Webhooks",
         "users": "Benutzer"
       },
       "overviewTimeframe": "Laufzeit",
@@ -14789,6 +14802,84 @@
       "revokeSubmit": "Belohnung entziehen",
       "revokeReasonRequired": "Bitte gib einen Grund für den Entzug an.",
       "revokeSuccess": "Belohnung wurde widerrufen."
+    },
+    "codePools": {
+      "heading": "Code-Pools",
+      "subtitle": "Vorrat für Steam-, Gutschein- oder Partner-Codes verwalten.",
+      "create": "Pool anlegen",
+      "edit": "Pool bearbeiten",
+      "delete": "Pool löschen",
+      "deleteConfirm": "Soll der Code-Pool „{{name}}“ samt unbenutzten Codes gelöscht werden?",
+      "saved": "Code-Pool gespeichert.",
+      "deleted": "Code-Pool gelöscht.",
+      "emptyTitle": "Noch keine Code-Pools",
+      "emptyText": "Lege einen Pool an und importiere Codes per Zeilenumbruch oder Komma.",
+      "stockCounter": "{{available}} / {{total}} verfügbar",
+      "claimedCount": "Bereits ausgegeben: {{count}}",
+      "referencedTiers": "{{count}} Stufe verknüpft",
+      "referencedTiers_other": "{{count}} Stufen verknüpft",
+      "importCodes": "Codes importieren",
+      "importTitle": "Codes in „{{name}}“ importieren",
+      "importHint": "Codes per Zeilenumbruch oder Komma trennen (max. 5.000 pro Import). Duplikate werden übersprungen.",
+      "importSubmit": "Importieren",
+      "importSummary": "{{added}} hinzugefügt, {{duplicates}} Duplikate übersprungen, {{invalid}} ungültig.",
+      "tierSelectLabel": "Code-Pool",
+      "tierSelectPlaceholder": "Code-Pool wählen …",
+      "selectOption": "{{name}} ({{available}} verfügbar)",
+      "fields": {
+        "name": "Name",
+        "formatHint": "Format-Hinweis (optional)",
+        "description": "Beschreibung (optional)",
+        "codes": "Codes"
+      }
+    },
+    "webhooks": {
+      "heading": "Pass-Webhooks",
+      "subtitle": "Signierte HTTPS-Benachrichtigungen für externe Bots und Systeme.",
+      "create": "Webhook anlegen",
+      "edit": "Webhook bearbeiten",
+      "delete": "Webhook löschen",
+      "deleteConfirm": "Soll der Webhook „{{name}}“ dauerhaft entfernt werden?",
+      "saved": "Webhook gespeichert.",
+      "deleted": "Webhook gelöscht.",
+      "emptyTitle": "Keine Webhooks eingerichtet",
+      "emptyText": "Erhalte signierte Ereignisse bei Stufen-Claims, Level-Ups oder Paid-Freischaltungen.",
+      "active": "Aktiv",
+      "inactive": "Inaktiv",
+      "allPasses": "Alle Pässe",
+      "toggleActive": "Webhook {{name}} aktivieren oder pausieren",
+      "sendTest": "Test senden",
+      "testDelivered": "Test-Webhook erfolgreich zugestellt (HTTP {{status}}).",
+      "testFailed": "Test-Webhook fehlgeschlagen: {{error}}",
+      "deliveries": "Zustellungen",
+      "recentDeliveries": "Letzte Zustellversuche",
+      "noDeliveries": "Noch keine Zustellversuche protokolliert.",
+      "attemptCount": "Versuch {{count}}",
+      "rotateSecret": "Secret rotieren",
+      "rotateConfirm": "Für „{{name}}“ ein neues Signing-Secret erzeugen? Das bisherige Secret wird sofort ungültig.",
+      "secretRotated": "Neues Signing-Secret erstellt.",
+      "secretOnceTitle": "Neues Signing-Secret für „{{name}}“",
+      "secretOnceHint": "Dieses Secret wird nur jetzt einmalig angezeigt. Hinterlege es sicher in deinem Empfängerdienst.",
+      "copySecret": "Secret kopieren",
+      "secretCopied": "Signing-Secret kopiert.",
+      "fields": {
+        "name": "Name",
+        "url": "HTTPS-Ziel-URL",
+        "passFilter": "Pass-Filter",
+        "events": "Abonnierte Ereignisse",
+        "active": "Webhook aktiv"
+      },
+      "events": {
+        "pass.tier_claimed": "Stufe eingelöst",
+        "pass.level_up": "Level-Up",
+        "pass.completed": "Pass abgeschlossen",
+        "pass.paid_unlocked": "Paid-Pass freigeschaltet"
+      },
+      "deliveryStatus": {
+        "pending": "Ausstehend",
+        "delivered": "Zugestellt",
+        "failed": "Fehlgeschlagen"
+      }
     }
   },
   "cosmetics": {

@@ -37,6 +37,7 @@ PASS_REWARD_TYPES = (
     "badge",
     "title",
     "cosmetic",
+    "code_pool",
 )
 PASS_QUEST_TYPES = (
     "daily_checkin",
@@ -136,7 +137,7 @@ class PassTier(Base):
         CheckConstraint("level >= 1", name="ck_pass_tiers_level"),
         CheckConstraint("track IN ('free', 'paid')", name="ck_pass_tiers_track"),
         CheckConstraint(
-            "reward_type IN ('coupon', 'vault_quota_mb', 'ai_quota_mb', 'xp_boost', 'badge', 'title', 'cosmetic')",
+            "reward_type IN ('coupon', 'vault_quota_mb', 'ai_quota_mb', 'xp_boost', 'badge', 'title', 'cosmetic', 'code_pool')",
             name="ck_pass_tiers_reward_type",
         ),
     )

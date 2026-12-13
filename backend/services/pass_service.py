@@ -16,6 +16,7 @@ from config import settings
 from models import (
     CosmeticItem,
     Pass,
+    PassCodePool,
     PassOrder,
     PassQuest,
     PassQuestCompletion,
@@ -45,6 +46,13 @@ from schemas.passes import (
     PassUpdateRequest,
 )
 from services import audit_service, branding_service, shop_coupon_service
+from services._pass_errors import (
+    PassConflictError,
+    PassForbiddenError,
+    PassNotFoundError,
+    PassServiceError,
+    PassValidationError,
+)
 from services.achievement_service import AchievementService, berechne_konto_level
 from services.notification_service import NotificationService
 from services.panel_settings_service import PanelSettingsService, docs_enabled, passes_enabled
@@ -53,31 +61,109 @@ from services.sync_event_service import SyncEventService
 logger = logging.getLogger(__name__)
 
 
-class PassServiceError(ValueError):
-    """Basisfehler fuer Pass-Operationen."""
+def _safe_enqueue_webhook(
+    db: Session,
+    *,
+    event_type: str,
+    pass_id: int | None,
+    payload: dict[str, Any],
+    commit: bool,
+) -> None:
+    try:
+        from services import pass_webhook_service
 
-    status_code = 400
-    code = "pass_error"
+        if commit:
+            pass_webhook_service.enqueue_pass_event(
+                db,
+                event_type=event_type,
+                pass_id=pass_id,
+                payload=payload,
+                commit=True,
+            )
+        else:
+            with db.begin_nested():
+                pass_webhook_service.enqueue_pass_event(
+                    db,
+                    event_type=event_type,
+                    pass_id=pass_id,
+                    payload=payload,
+                    commit=False,
+                )
+    except Exception:
+        logger.warning(
+            "Pass-Webhook %s konnte nicht eingereiht werden", event_type, exc_info=True
+        )
 
 
-class PassNotFoundError(PassServiceError):
-    status_code = 404
-    code = "pass_not_found"
+def _emit_level_progress_webhooks(
+    db: Session,
+    *,
+    pass_row: Pass,
+    user_id: int,
+    old_level: int,
+    new_level: int,
+    commit: bool,
+) -> None:
+    if new_level <= old_level:
+        return
+    payload = {
+        "pass_id": pass_row.id,
+        "pass_title": pass_row.title,
+        "season_name": pass_row.season_name,
+        "user_id": user_id,
+        "old_level": old_level,
+        "level": new_level,
+        "max_level": int(pass_row.max_level),
+    }
+    _safe_enqueue_webhook(
+        db,
+        event_type="pass.level_up",
+        pass_id=pass_row.id,
+        payload=payload,
+        commit=commit,
+    )
+    if old_level < int(pass_row.max_level) <= new_level:
+        _safe_enqueue_webhook(
+            db,
+            event_type="pass.completed",
+            pass_id=pass_row.id,
+            payload=payload,
+            commit=commit,
+        )
 
 
-class PassForbiddenError(PassServiceError):
-    status_code = 403
-    code = "pass_forbidden"
-
-
-class PassConflictError(PassServiceError):
-    status_code = 409
-    code = "pass_conflict"
-
-
-class PassValidationError(PassServiceError):
-    status_code = 422
-    code = "pass_validation_error"
+def _emit_tier_claimed_webhook(
+    db: Session,
+    *,
+    pass_row: Pass,
+    user: User,
+    reward: UserPassReward,
+    commit: bool = True,
+) -> None:
+    payload: dict[str, Any] = {
+        "pass_id": pass_row.id,
+        "pass_title": pass_row.title,
+        "season_name": pass_row.season_name,
+        "user_id": user.id,
+        "username": user.username,
+        "reward_id": reward.id,
+        "pass_tier_id": reward.pass_tier_id,
+        "reward_type": reward.reward_type,
+        "reward_label": reward.reward_label,
+    }
+    if reward.reward_type == "code_pool":
+        meta = _parse_json_dict(reward.reward_value) or {}
+        payload["code_pool_id"] = meta.get("pool_id")
+        payload["code_pool_name"] = meta.get("pool_name")
+        payload["code_entry_id"] = meta.get("code_entry_id")
+        payload["code_hint"] = meta.get("code_hint")
+    _safe_enqueue_webhook(
+        db,
+        event_type="pass.tier_claimed",
+        pass_id=pass_row.id,
+        payload=payload,
+        commit=commit,
+    )
 
 
 def _now() -> datetime:
@@ -354,6 +440,11 @@ def _validate_and_normalize_tier_cosmetic(
     reward_type: str,
     reward_value: str | dict[str, Any] | None,
 ) -> str | None:
+    if reward_type == "code_pool":
+        from services import pass_code_pool_service
+
+        normalized, _ = pass_code_pool_service.validate_tier_code_pool(db, reward_value)
+        return normalized
     if reward_type != "cosmetic":
         return _serialize_reward_value(reward_value)
     cid = _extract_cosmetic_id(reward_value)
@@ -365,6 +456,61 @@ def _validate_and_normalize_tier_cosmetic(
     if not exists:
         raise PassValidationError("Ausgewählter Kosmetik-Artikel existiert nicht")
     return json.dumps({"cosmetic_id": cid}, ensure_ascii=False)
+
+
+def _extract_code_pool_id(raw: str | dict[str, Any] | None) -> int:
+    if raw is None:
+        return 0
+    if isinstance(raw, dict):
+        for key in ("code_pool_id", "pool_id"):
+            val = raw.get(key)
+            if val is not None and not isinstance(val, bool):
+                try:
+                    return max(0, int(val))
+                except (ValueError, TypeError):
+                    return 0
+        return 0
+    parsed = _parse_json_dict(raw)
+    if parsed is not None:
+        return _extract_code_pool_id(parsed)
+    return _parse_int_field(raw, "code_pool_id", "pool_id")
+
+
+def _load_code_pools_for_items(db: Session, rows: list[Any]) -> dict[int, PassCodePool]:
+    pids: set[int] = set()
+    for row in rows:
+        if getattr(row, "reward_type", None) == "code_pool":
+            pid = _extract_code_pool_id(getattr(row, "reward_value", None))
+            if pid > 0:
+                pids.add(pid)
+    if not pids:
+        return {}
+    return {
+        pool.id: pool
+        for pool in db.query(PassCodePool).filter(PassCodePool.id.in_(list(pids))).all()
+    }
+
+
+def _code_pool_meta_fields(
+    reward_type: str,
+    reward_value: str | None,
+    code_pools_map: dict[int, PassCodePool] | None = None,
+) -> dict[str, Any]:
+    if reward_type != "code_pool":
+        return {"code_pool_id": None, "code_pool_name": None}
+    pid = _extract_code_pool_id(reward_value)
+    if pid <= 0:
+        return {"code_pool_id": None, "code_pool_name": None}
+    pool = (code_pools_map or {}).get(pid)
+    fallback_name = None
+    if pool is None:
+        parsed = _parse_json_dict(reward_value)
+        if parsed and parsed.get("pool_name"):
+            fallback_name = str(parsed["pool_name"])
+    return {
+        "code_pool_id": pid,
+        "code_pool_name": pool.name if pool is not None else fallback_name,
+    }
 
 
 def _load_cosmetics_by_ids(
@@ -424,6 +570,8 @@ def _serialize_reward(
     row: UserPassReward,
     coupon: ShopCoupon | None = None,
     cosmetics_map: dict[int, CosmeticItem] | None = None,
+    code_pools_map: dict[int, PassCodePool] | None = None,
+    revealed_codes: dict[int, str] | None = None,
 ) -> dict[str, Any]:
     return {
         "id": row.id,
@@ -445,6 +593,34 @@ def _serialize_reward(
         "coupon_active": bool(coupon.active) if coupon is not None else None,
         "coupon_redeemed": (coupon.redemption_count > 0) if coupon is not None else None,
         **_cosmetic_meta_fields(row.reward_type, row.reward_value, cosmetics_map),
+        **_code_pool_meta_fields(row.reward_type, row.reward_value, code_pools_map),
+        "revealed_code": (revealed_codes or {}).get(row.id),
+    }
+
+
+def _serialize_tier(
+    tier: PassTier,
+    *,
+    cosmetics_map: dict[int, CosmeticItem] | None = None,
+    code_pools_map: dict[int, PassCodePool] | None = None,
+    claimed: bool = False,
+    revoked: bool = False,
+    claimable: bool = False,
+) -> dict[str, Any]:
+    return {
+        "id": tier.id,
+        "pass_id": tier.pass_id,
+        "level": tier.level,
+        "track": tier.track,
+        "reward_type": tier.reward_type,
+        "reward_label": tier.reward_label,
+        "reward_value": tier.reward_value,
+        "icon_name": tier.icon_name,
+        **_cosmetic_meta_fields(tier.reward_type, tier.reward_value, cosmetics_map),
+        **_code_pool_meta_fields(tier.reward_type, tier.reward_value, code_pools_map),
+        "claimed": claimed,
+        "revoked": revoked,
+        "claimable": claimable,
     }
 
 
@@ -491,6 +667,7 @@ def _serialize_pass(
         .all()
     )
     cosmetics_map = _load_cosmetics_for_items(db, tiers)
+    code_pools_map = _load_code_pools_for_items(db, tiers)
     user_level = int(progress.level) if progress is not None else 0
     has_paid = bool(progress.has_paid) if progress is not None else False
     serialized_tiers = []
@@ -506,20 +683,14 @@ def _serialize_pass(
             and user_level >= int(t.level)
         )
         serialized_tiers.append(
-            {
-                "id": t.id,
-                "pass_id": t.pass_id,
-                "level": t.level,
-                "track": t.track,
-                "reward_type": t.reward_type,
-                "reward_label": t.reward_label,
-                "reward_value": t.reward_value,
-                "icon_name": t.icon_name,
-                **_cosmetic_meta_fields(t.reward_type, t.reward_value, cosmetics_map),
-                "claimed": claimed,
-                "revoked": revoked,
-                "claimable": claimable,
-            }
+            _serialize_tier(
+                t,
+                cosmetics_map=cosmetics_map,
+                code_pools_map=code_pools_map,
+                claimed=claimed,
+                revoked=revoked,
+                claimable=claimable,
+            )
         )
 
     quests_q = db.query(PassQuest).filter(PassQuest.pass_id == pass_row.id)
@@ -650,8 +821,19 @@ def _load_user_rewards_with_coupons(
 
 
 def get_user_collection(db: Session, user: User) -> dict[str, Any]:
+    from services import pass_code_pool_service
+
     rows, coupons_map = _load_user_rewards_with_coupons(db, user.id)
     cosmetics_map = _load_cosmetics_for_items(db, rows)
+    code_pools_map = _load_code_pools_for_items(db, rows)
+    code_reward_ids = [
+        rw.id
+        for rw in rows
+        if rw.reward_type == "code_pool" and rw.revoked_at is None
+    ]
+    revealed_codes = pass_code_pool_service.decrypt_reward_codes_map(
+        db, user.id, code_reward_ids
+    )
 
     earliest_progress = (
         db.query(Pass.season_name)
@@ -711,6 +893,8 @@ def get_user_collection(db: Session, user: User) -> dict[str, Any]:
                 r,
                 coupons_map.get(r.coupon_id) if r.coupon_id is not None else None,
                 cosmetics_map,
+                code_pools_map,
+                revealed_codes,
             )
             for r in rows
         ],
@@ -844,6 +1028,14 @@ def daily_checkin(db: Session, user: User, pass_id: int) -> dict[str, Any]:
             body=f"Du hast in {pass_row.title} Stufe {progress.level} erreicht.",
             extra={"pass_id": pass_row.id, "level": progress.level},
         )
+        _emit_level_progress_webhooks(
+            db,
+            pass_row=pass_row,
+            user_id=user.id,
+            old_level=old_level,
+            new_level=int(progress.level),
+            commit=True,
+        )
 
     return {
         "pass_id": pass_row.id,
@@ -860,7 +1052,7 @@ def record_quest_event(db: Session, user_id: int | None, quest_type: str) -> int
         return 0
     now = _now()
     flags = active_module_flags(db=db)
-    level_ups: list[tuple[int, str, int]] = []
+    level_ups: list[tuple[Pass, int, int]] = []
     incremented = 0
     try:
         with db.begin_nested():
@@ -929,19 +1121,27 @@ def record_quest_event(db: Session, user_id: int | None, quest_type: str) -> int
                 progress.level = _calc_level(pass_row, progress.xp)
                 incremented += 1
                 if progress.level > old_level:
-                    level_ups.append((pass_row.id, pass_row.title, int(progress.level)))
+                    level_ups.append((pass_row, old_level, int(progress.level)))
     except Exception:
         logger.warning("Pass-Quest-Ereignis %s fehlgeschlagen", quest_type, exc_info=True)
         return 0
 
-    for pid, ptitle, lvl in level_ups:
+    for pass_obj, prev_lvl, lvl in level_ups:
         _dispatch_pass_notification(
             db,
             user_id=user_id,
             event_type="pass_level_up",
             title=f"Level {lvl} erreicht",
-            body=f"Du hast in {ptitle} Stufe {lvl} erreicht.",
-            extra={"pass_id": pid, "level": lvl},
+            body=f"Du hast in {pass_obj.title} Stufe {lvl} erreicht.",
+            extra={"pass_id": pass_obj.id, "level": lvl},
+        )
+        _emit_level_progress_webhooks(
+            db,
+            pass_row=pass_obj,
+            user_id=user_id,
+            old_level=prev_lvl,
+            new_level=lvl,
+            commit=False,
         )
     return incremented
 
@@ -1025,6 +1225,7 @@ def _grant_single_tier(
     progress: PassUserProgress,
     user: User,
     now: datetime,
+    revealed_codes: dict[int, str] | None = None,
 ) -> tuple[UserPassReward, ShopCoupon | None]:
     existing = (
         db.query(UserPassReward)
@@ -1081,6 +1282,33 @@ def _grant_single_tier(
                     )
                 except cosmetic_service.CosmeticNotFoundError as exc:
                     raise PassValidationError(str(exc)) from exc
+            elif tier.reward_type == "code_pool":
+                from services import pass_code_pool_service
+
+                pool_id = pass_code_pool_service.parse_pool_id_from_tier_value(
+                    tier.reward_value
+                )
+                if pool_id is None or pool_id <= 0:
+                    raise PassValidationError("Ungültige Code-Pool-Stufe")
+                entry, pool, plaintext = pass_code_pool_service.claim_code_entry_for_reward(
+                    db,
+                    pool_id=pool_id,
+                    user_id=user.id,
+                    reward_id=reward.id,
+                    now=now,
+                )
+                # Niemals Klartext-Code in reward_value oder Audit/Snapshot ablegen.
+                reward.reward_value = json.dumps(
+                    {
+                        "pool_id": pool.id,
+                        "pool_name": pool.name,
+                        "code_entry_id": entry.id,
+                        "code_hint": entry.code_hint,
+                    },
+                    ensure_ascii=False,
+                )
+                if revealed_codes is not None:
+                    revealed_codes[reward.id] = plaintext
     except IntegrityError as exc:
         raise PassConflictError("Belohnung wurde bereits eingelöst") from exc
     return reward, coupon
@@ -1118,15 +1346,45 @@ def claim_tier(
     if tier.track == "paid" and not bool(progress.has_paid):
         raise PassForbiddenError("Für diese Belohnung ist der Paid-Pass erforderlich")
 
+    old_level = int(progress.level)
+    revealed_codes: dict[int, str] = {}
     reward, coupon = _grant_single_tier(
-        db, pass_row=pass_row, tier=tier, progress=progress, user=user, now=now
+        db,
+        pass_row=pass_row,
+        tier=tier,
+        progress=progress,
+        user=user,
+        now=now,
+        revealed_codes=revealed_codes,
     )
     db.commit()
     db.refresh(reward)
     db.refresh(progress)
+
+    _emit_tier_claimed_webhook(
+        db, pass_row=pass_row, user=user, reward=reward, commit=True
+    )
+    _emit_level_progress_webhooks(
+        db,
+        pass_row=pass_row,
+        user_id=user.id,
+        old_level=old_level,
+        new_level=int(progress.level),
+        commit=True,
+    )
+
     cosmetics_map = _load_cosmetics_for_items(db, [reward])
+    code_pools_map = _load_code_pools_for_items(db, [reward])
     return {
-        "claimed": [_serialize_reward(reward, coupon, cosmetics_map)],
+        "claimed": [
+            _serialize_reward(
+                reward,
+                coupon,
+                cosmetics_map,
+                code_pools_map,
+                revealed_codes,
+            )
+        ],
         "progress": _serialize_progress(progress, today=now.date()),
     }
 
@@ -1172,6 +1430,8 @@ def claim_all_tiers(db: Session, user: User, pass_id: int) -> dict[str, Any]:
         if row[0] is not None
     }
 
+    old_level = int(progress.level)
+    revealed_codes: dict[int, str] = {}
     claimed_pairs: list[tuple[UserPassReward, ShopCoupon | None]] = []
     # Wiederholen, falls ein XP-Boost eine hoehere Stufe im selben Zug freischaltet.
     while True:
@@ -1184,7 +1444,13 @@ def claim_all_tiers(db: Session, user: User, pass_id: int) -> dict[str, Any]:
             if tier.track == "paid" and not bool(progress.has_paid):
                 continue
             reward, coupon = _grant_single_tier(
-                db, pass_row=pass_row, tier=tier, progress=progress, user=user, now=now
+                db,
+                pass_row=pass_row,
+                tier=tier,
+                progress=progress,
+                user=user,
+                now=now,
+                revealed_codes=revealed_codes,
             )
             existing_tier_ids.add(tier.id)
             claimed_pairs.append((reward, coupon))
@@ -1196,9 +1462,28 @@ def claim_all_tiers(db: Session, user: User, pass_id: int) -> dict[str, Any]:
     for reward, _ in claimed_pairs:
         db.refresh(reward)
     db.refresh(progress)
-    cosmetics_map = _load_cosmetics_for_items(db, [rw for rw, _ in claimed_pairs])
+
+    for reward, _ in claimed_pairs:
+        _emit_tier_claimed_webhook(
+            db, pass_row=pass_row, user=user, reward=reward, commit=True
+        )
+    _emit_level_progress_webhooks(
+        db,
+        pass_row=pass_row,
+        user_id=user.id,
+        old_level=old_level,
+        new_level=int(progress.level),
+        commit=True,
+    )
+
+    reward_rows = [rw for rw, _ in claimed_pairs]
+    cosmetics_map = _load_cosmetics_for_items(db, reward_rows)
+    code_pools_map = _load_code_pools_for_items(db, reward_rows)
     return {
-        "claimed": [_serialize_reward(rw, cp, cosmetics_map) for rw, cp in claimed_pairs],
+        "claimed": [
+            _serialize_reward(rw, cp, cosmetics_map, code_pools_map, revealed_codes)
+            for rw, cp in claimed_pairs
+        ],
         "progress": _serialize_progress(progress, today=now.date()),
     }
 
@@ -1451,6 +1736,8 @@ def on_order_paid(db: Session, order: ShopOrder) -> None:
     progress = _get_or_create_progress(
         db, pass_row.id, pass_order.target_user_id, lock=True
     )
+    was_paid = bool(progress.has_paid)
+    old_level = int(progress.level)
     if pass_order.kind == "paid_pass":
         progress.has_paid = True
         progress.paid_source = "purchase"
@@ -1477,6 +1764,30 @@ def on_order_paid(db: Session, order: ShopOrder) -> None:
             title="Pass-Geschenk erhalten",
             body=f"{sender_name} hat dir den Paid-Pass für {pass_row.title} geschenkt.",
             extra={"pass_id": pass_row.id, "from_user_id": pass_order.user_id},
+        )
+
+    if pass_order.kind in ("paid_pass", "gift_pass") and not was_paid:
+        _safe_enqueue_webhook(
+            db,
+            event_type="pass.paid_unlocked",
+            pass_id=pass_row.id,
+            payload={
+                "pass_id": pass_row.id,
+                "pass_title": pass_row.title,
+                "season_name": pass_row.season_name,
+                "user_id": pass_order.target_user_id,
+                "source": progress.paid_source,
+            },
+            commit=False,
+        )
+    elif pass_order.kind == "levels":
+        _emit_level_progress_webhooks(
+            db,
+            pass_row=pass_row,
+            user_id=pass_order.target_user_id,
+            old_level=old_level,
+            new_level=int(progress.level),
+            commit=False,
         )
 
 
@@ -1518,6 +1829,8 @@ def _revoke_reward_row(
                 actor_user_id=actor_user_id,
                 reason=reason,
             )
+    # code_pool-Eintraege bleiben beim Entzug bewusst als ausgegeben markiert,
+    # damit ein bereits aufgedeckter Code niemals an einen zweiten Nutzer geht.
     reward.revoked_at = now
     reward.revoked_by = actor_user_id
     reward.revoked_reason = reason
@@ -1648,17 +1961,19 @@ def search_users_admin(
 
 
 def list_user_rewards_admin(db: Session, target_user_id: int) -> list[dict[str, Any]]:
-    """Liefert erhaltene Pass-Belohnungen eines Benutzers fuer Admin-Verwaltung."""
+    """Liefert erhaltene Pass-Belohnungen eines Benutzers fuer Admin-Verwaltung (ohne Klartext-Codes)."""
     target = db.query(User).filter(User.id == target_user_id).first()
     if target is None or not target.is_active:
         raise PassNotFoundError("Zielbenutzer nicht gefunden")
     rows, coupons_map = _load_user_rewards_with_coupons(db, target.id)
     cosmetics_map = _load_cosmetics_for_items(db, rows)
+    code_pools_map = _load_code_pools_for_items(db, rows)
     return [
         _serialize_reward(
             r,
             coupons_map.get(r.coupon_id) if r.coupon_id is not None else None,
             cosmetics_map,
+            code_pools_map,
         )
         for r in rows
     ]
@@ -1841,20 +2156,10 @@ def create_tier_admin(
     db.commit()
     db.refresh(tier)
     cosmetics_map = _load_cosmetics_for_items(db, [tier])
-    return {
-        "id": tier.id,
-        "pass_id": tier.pass_id,
-        "level": tier.level,
-        "track": tier.track,
-        "reward_type": tier.reward_type,
-        "reward_label": tier.reward_label,
-        "reward_value": tier.reward_value,
-        "icon_name": tier.icon_name,
-        **_cosmetic_meta_fields(tier.reward_type, tier.reward_value, cosmetics_map),
-        "claimed": False,
-        "revoked": False,
-        "claimable": False,
-    }
+    code_pools_map = _load_code_pools_for_items(db, [tier])
+    return _serialize_tier(
+        tier, cosmetics_map=cosmetics_map, code_pools_map=code_pools_map
+    )
 
 
 def update_tier_admin(
@@ -1868,7 +2173,7 @@ def update_tier_admin(
     if "level" in data and pass_row is not None and int(data["level"]) > pass_row.max_level:
         raise PassValidationError("Stufe darf max_level des Passes nicht überschreiten")
     next_reward_type = str(data.get("reward_type", tier.reward_type))
-    if "reward_value" in data or next_reward_type == "cosmetic":
+    if "reward_value" in data or next_reward_type in ("cosmetic", "code_pool"):
         raw_val = data.pop("reward_value") if "reward_value" in data else tier.reward_value
         tier.reward_value = _validate_and_normalize_tier_cosmetic(
             db, next_reward_type, raw_val
@@ -1893,20 +2198,10 @@ def update_tier_admin(
     db.commit()
     db.refresh(tier)
     cosmetics_map = _load_cosmetics_for_items(db, [tier])
-    return {
-        "id": tier.id,
-        "pass_id": tier.pass_id,
-        "level": tier.level,
-        "track": tier.track,
-        "reward_type": tier.reward_type,
-        "reward_label": tier.reward_label,
-        "reward_value": tier.reward_value,
-        "icon_name": tier.icon_name,
-        **_cosmetic_meta_fields(tier.reward_type, tier.reward_value, cosmetics_map),
-        "claimed": False,
-        "revoked": False,
-        "claimable": False,
-    }
+    code_pools_map = _load_code_pools_for_items(db, [tier])
+    return _serialize_tier(
+        tier, cosmetics_map=cosmetics_map, code_pools_map=code_pools_map
+    )
 
 
 def delete_tier_admin(db: Session, actor: User, tier_id: int) -> None:
@@ -2047,6 +2342,7 @@ def grant_paid_pass_admin(
         raise PassNotFoundError("Zielbenutzer nicht gefunden")
 
     progress = _get_or_create_progress(db, pass_row.id, target.id, lock=True)
+    was_paid = bool(progress.has_paid)
     progress.has_paid = True
     progress.paid_source = "admin"
     progress.gifted_by_user_id = None
@@ -2060,6 +2356,20 @@ def grant_paid_pass_admin(
     )
     db.commit()
     db.refresh(progress)
+    if not was_paid:
+        _safe_enqueue_webhook(
+            db,
+            event_type="pass.paid_unlocked",
+            pass_id=pass_row.id,
+            payload={
+                "pass_id": pass_row.id,
+                "pass_title": pass_row.title,
+                "season_name": pass_row.season_name,
+                "user_id": target.id,
+                "source": "admin",
+            },
+            commit=True,
+        )
     return _serialize_progress(progress)
 
 
@@ -2110,4 +2420,5 @@ def revoke_reward_admin(
         else None
     )
     cosmetics_map = _load_cosmetics_for_items(db, [reward])
-    return _serialize_reward(reward, coupon, cosmetics_map)
+    code_pools_map = _load_code_pools_for_items(db, [reward])
+    return _serialize_reward(reward, coupon, cosmetics_map, code_pools_map)

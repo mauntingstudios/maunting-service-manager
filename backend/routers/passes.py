@@ -15,6 +15,11 @@ from schemas.passes import (
     PassCheckoutRequest,
     PassCheckoutResponse,
     PassClaimResponse,
+    PassCodeBulkImportRequest,
+    PassCodeBulkImportResponse,
+    PassCodePoolCreateRequest,
+    PassCodePoolResponse,
+    PassCodePoolUpdateRequest,
     PassCollectionResponse,
     PassCreateRequest,
     PassDetailResponse,
@@ -28,9 +33,21 @@ from schemas.passes import (
     PassTierUpdate,
     PassTierWrite,
     PassUpdateRequest,
+    PassWebhookCreatedResponse,
+    PassWebhookCreateRequest,
+    PassWebhookDeliveryResponse,
+    PassWebhookEndpointResponse,
+    PassWebhookSecretRotateResponse,
+    PassWebhookUpdateRequest,
     UserPassRewardResponse,
 )
-from services import pass_service, permission_service
+from services import (
+    audit_service,
+    pass_code_pool_service,
+    pass_service,
+    pass_webhook_service,
+    permission_service,
+)
 from services.panel_settings_service import passes_enabled
 
 router = APIRouter(prefix="/api/passes", tags=["passes"])
@@ -327,6 +344,331 @@ def admin_revoke_reward(
     except pass_service.PassServiceError as exc:
         db.rollback()
         raise _handle_pass_error(exc) from exc
+
+
+# ── Admin: Code-Pools ────────────────────────────────────────────────────────
+
+
+@router.get("/admin/code-pools", response_model=list[PassCodePoolResponse])
+def admin_list_code_pools(
+    db: Session = Depends(get_db),
+    _: User = Depends(_passes_admin),
+) -> list[dict]:
+    return pass_code_pool_service.list_pools(db)
+
+
+@router.post(
+    "/admin/code-pools",
+    response_model=PassCodePoolResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def admin_create_code_pool(
+    payload: PassCodePoolCreateRequest,
+    db: Session = Depends(get_db),
+    actor: User = Depends(_passes_admin),
+    _: None = Depends(verify_csrf),
+) -> dict:
+    try:
+        pool = pass_code_pool_service.create_pool(
+            db,
+            actor=actor,
+            name=payload.name,
+            description=payload.description,
+            code_format_hint=payload.code_format_hint,
+        )
+        audit_service.record_privileged_action(
+            db,
+            user_id=actor.id,
+            action="passes.code_pool.created",
+            target_type="pass_code_pool",
+            target_id=pool["id"],
+            details={"name": pool["name"]},
+        )
+        db.commit()
+        return pool
+    except pass_service.PassServiceError as exc:
+        db.rollback()
+        raise _handle_pass_error(exc) from exc
+
+
+@router.patch(
+    "/admin/code-pools/{pool_id}",
+    response_model=PassCodePoolResponse,
+)
+def admin_update_code_pool(
+    pool_id: int,
+    payload: PassCodePoolUpdateRequest,
+    db: Session = Depends(get_db),
+    actor: User = Depends(_passes_admin),
+    _: None = Depends(verify_csrf),
+) -> dict:
+    fields = payload.model_fields_set
+    kwargs: dict = {}
+    if "name" in fields:
+        kwargs["name"] = payload.name
+    if "description" in fields:
+        kwargs["description"] = payload.description
+    if "code_format_hint" in fields:
+        kwargs["code_format_hint"] = payload.code_format_hint
+    try:
+        pool = pass_code_pool_service.update_pool(db, pool_id=pool_id, **kwargs)
+        audit_service.record_privileged_action(
+            db,
+            user_id=actor.id,
+            action="passes.code_pool.updated",
+            target_type="pass_code_pool",
+            target_id=pool_id,
+            details={"name": pool["name"]},
+        )
+        db.commit()
+        return pool
+    except pass_service.PassServiceError as exc:
+        db.rollback()
+        raise _handle_pass_error(exc) from exc
+
+
+@router.delete("/admin/code-pools/{pool_id}", status_code=status.HTTP_204_NO_CONTENT)
+def admin_delete_code_pool(
+    pool_id: int,
+    db: Session = Depends(get_db),
+    actor: User = Depends(_passes_admin),
+    _: None = Depends(verify_csrf),
+) -> Response:
+    try:
+        pass_code_pool_service.delete_pool(db, pool_id=pool_id)
+        audit_service.record_privileged_action(
+            db,
+            user_id=actor.id,
+            action="passes.code_pool.deleted",
+            target_type="pass_code_pool",
+            target_id=pool_id,
+        )
+        db.commit()
+    except pass_service.PassServiceError as exc:
+        db.rollback()
+        raise _handle_pass_error(exc) from exc
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post(
+    "/admin/code-pools/{pool_id}/codes",
+    response_model=PassCodeBulkImportResponse,
+)
+def admin_bulk_import_codes(
+    pool_id: int,
+    payload: PassCodeBulkImportRequest,
+    db: Session = Depends(get_db),
+    actor: User = Depends(_passes_admin),
+    _: None = Depends(verify_csrf),
+) -> dict:
+    try:
+        result = pass_code_pool_service.bulk_import_codes(
+            db, pool_id=pool_id, raw_text=payload.codes
+        )
+        audit_service.record_privileged_action(
+            db,
+            user_id=actor.id,
+            action="passes.code_pool.imported",
+            target_type="pass_code_pool",
+            target_id=pool_id,
+            details={
+                "added": result["added"],
+                "duplicates_skipped": result["duplicates_skipped"],
+                "invalid_skipped": result["invalid_skipped"],
+            },
+        )
+        db.commit()
+        return result
+    except pass_service.PassServiceError as exc:
+        db.rollback()
+        raise _handle_pass_error(exc) from exc
+
+
+# ── Admin: Outbound-Webhooks ─────────────────────────────────────────────────
+
+
+@router.get("/admin/webhooks", response_model=list[PassWebhookEndpointResponse])
+def admin_list_pass_webhooks(
+    db: Session = Depends(get_db),
+    _: User = Depends(_passes_admin),
+) -> list[dict]:
+    return pass_webhook_service.list_webhook_endpoints(db)
+
+
+@router.post(
+    "/admin/webhooks",
+    response_model=PassWebhookCreatedResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def admin_create_pass_webhook(
+    payload: PassWebhookCreateRequest,
+    db: Session = Depends(get_db),
+    actor: User = Depends(_passes_admin),
+    _: None = Depends(verify_csrf),
+) -> dict:
+    try:
+        created = pass_webhook_service.create_webhook_endpoint(
+            db,
+            name=payload.name,
+            url=payload.url,
+            events=list(payload.events),
+            pass_id=payload.pass_id,
+            active=payload.active,
+        )
+        audit_service.record_privileged_action(
+            db,
+            user_id=actor.id,
+            action="passes.webhook.created",
+            target_type="pass_webhook_endpoint",
+            target_id=created["id"],
+            details={"name": created["name"], "events": created["events"]},
+        )
+        db.commit()
+        return created
+    except pass_service.PassServiceError as exc:
+        db.rollback()
+        raise _handle_pass_error(exc) from exc
+
+
+@router.patch(
+    "/admin/webhooks/{endpoint_id}",
+    response_model=PassWebhookEndpointResponse,
+)
+def admin_update_pass_webhook(
+    endpoint_id: int,
+    payload: PassWebhookUpdateRequest,
+    db: Session = Depends(get_db),
+    actor: User = Depends(_passes_admin),
+    _: None = Depends(verify_csrf),
+) -> dict:
+    fields = payload.model_fields_set
+    kwargs: dict = {}
+    if "name" in fields:
+        kwargs["name"] = payload.name
+    if "url" in fields:
+        kwargs["url"] = payload.url
+    if "events" in fields:
+        kwargs["events"] = list(payload.events) if payload.events is not None else None
+    if "pass_id" in fields:
+        kwargs["pass_id"] = payload.pass_id
+    if "active" in fields:
+        kwargs["active"] = payload.active
+    try:
+        updated = pass_webhook_service.update_webhook_endpoint(
+            db, endpoint_id=endpoint_id, **kwargs
+        )
+        audit_service.record_privileged_action(
+            db,
+            user_id=actor.id,
+            action="passes.webhook.updated",
+            target_type="pass_webhook_endpoint",
+            target_id=endpoint_id,
+            details={"name": updated["name"], "active": updated["active"]},
+        )
+        db.commit()
+        return updated
+    except pass_service.PassServiceError as exc:
+        db.rollback()
+        raise _handle_pass_error(exc) from exc
+
+
+@router.post(
+    "/admin/webhooks/{endpoint_id}/rotate-secret",
+    response_model=PassWebhookSecretRotateResponse,
+)
+def admin_rotate_pass_webhook_secret(
+    endpoint_id: int,
+    db: Session = Depends(get_db),
+    actor: User = Depends(_passes_admin),
+    _: None = Depends(verify_csrf),
+) -> dict:
+    try:
+        rotated = pass_webhook_service.rotate_webhook_secret(
+            db, endpoint_id=endpoint_id
+        )
+        audit_service.record_privileged_action(
+            db,
+            user_id=actor.id,
+            action="passes.webhook.secret_rotated",
+            target_type="pass_webhook_endpoint",
+            target_id=endpoint_id,
+        )
+        db.commit()
+        return rotated
+    except pass_service.PassServiceError as exc:
+        db.rollback()
+        raise _handle_pass_error(exc) from exc
+
+
+@router.post(
+    "/admin/webhooks/{endpoint_id}/test",
+    response_model=PassWebhookDeliveryResponse,
+)
+def admin_test_pass_webhook(
+    endpoint_id: int,
+    db: Session = Depends(get_db),
+    actor: User = Depends(_passes_admin),
+    _: None = Depends(verify_csrf),
+) -> dict:
+    try:
+        result = pass_webhook_service.send_test_webhook(db, endpoint_id=endpoint_id)
+        audit_service.record_privileged_action(
+            db,
+            user_id=actor.id,
+            action="passes.webhook.tested",
+            target_type="pass_webhook_endpoint",
+            target_id=endpoint_id,
+            details={"status": result["status"]},
+        )
+        db.commit()
+        return result
+    except pass_service.PassServiceError as exc:
+        db.rollback()
+        raise _handle_pass_error(exc) from exc
+
+
+@router.get(
+    "/admin/webhooks/{endpoint_id}/deliveries",
+    response_model=list[PassWebhookDeliveryResponse],
+)
+def admin_list_pass_webhook_deliveries(
+    endpoint_id: int,
+    limit: int = 50,
+    db: Session = Depends(get_db),
+    _: User = Depends(_passes_admin),
+) -> list[dict]:
+    try:
+        return pass_webhook_service.list_webhook_deliveries(
+            db, endpoint_id=endpoint_id, limit=limit
+        )
+    except pass_service.PassServiceError as exc:
+        raise _handle_pass_error(exc) from exc
+
+
+@router.delete(
+    "/admin/webhooks/{endpoint_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+def admin_delete_pass_webhook(
+    endpoint_id: int,
+    db: Session = Depends(get_db),
+    actor: User = Depends(_passes_admin),
+    _: None = Depends(verify_csrf),
+) -> Response:
+    try:
+        pass_webhook_service.delete_webhook_endpoint(db, endpoint_id=endpoint_id)
+        audit_service.record_privileged_action(
+            db,
+            user_id=actor.id,
+            action="passes.webhook.deleted",
+            target_type="pass_webhook_endpoint",
+            target_id=endpoint_id,
+        )
+        db.commit()
+    except pass_service.PassServiceError as exc:
+        db.rollback()
+        raise _handle_pass_error(exc) from exc
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 # ── Pass-Aktionen (Check-in, Claim, Checkout) ────────────────────────────────

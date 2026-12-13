@@ -126,6 +126,7 @@ export const SCHREIBWERKZEUGE = [
   'propose_team_member_invite',
   'propose_team_member_remove',
   'propose_team_server_grants',
+  'propose_pass_draft',
 ] as const
 
 export type AiWriteTool = (typeof SCHREIBWERKZEUGE)[number]

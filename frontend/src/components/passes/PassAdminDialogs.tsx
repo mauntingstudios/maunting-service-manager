@@ -20,9 +20,11 @@ import {
   createPassAdmin,
   createQuestAdmin,
   createTierAdmin,
+  listCodePoolsAdmin,
   updatePassAdmin,
   updateQuestAdmin,
   updateTierAdmin,
+  type PassCodePoolResponse,
   type PassDetailResponse,
   type PassQuestModule,
   type PassQuestPeriod,
@@ -515,6 +517,8 @@ export function TierFormDialog({
   const [rewardValue, setRewardValue] = useState('')
   const [cosmetics, setCosmetics] = useState<CosmeticItemDto[]>([])
   const [selectedCosmeticId, setSelectedCosmeticId] = useState('')
+  const [codePools, setCodePools] = useState<PassCodePoolResponse[]>([])
+  const [selectedPoolId, setSelectedPoolId] = useState('')
   const [iconName, setIconName] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
 
@@ -527,6 +531,7 @@ export function TierFormDialog({
       setRewardLabel(tierToEdit.reward_label)
       setRewardValue(tierToEdit.reward_value ?? '')
       setSelectedCosmeticId(tierToEdit.cosmetic_id ? String(tierToEdit.cosmetic_id) : '')
+      setSelectedPoolId(tierToEdit.code_pool_id ? String(tierToEdit.code_pool_id) : '')
       setIconName(tierToEdit.icon_name ?? null)
     } else {
       setLevel('1')
@@ -535,6 +540,7 @@ export function TierFormDialog({
       setRewardLabel('')
       setRewardValue('')
       setSelectedCosmeticId('')
+      setSelectedPoolId('')
       setIconName(null)
     }
   }, [open, tierToEdit])
@@ -554,10 +560,26 @@ export function TierFormDialog({
     }
   }, [open, rewardType])
 
+  useEffect(() => {
+    if (!open || rewardType !== 'code_pool') return
+    let active = true
+    void listCodePoolsAdmin()
+      .then((rows) => {
+        if (active) setCodePools(Array.isArray(rows) ? rows : [])
+      })
+      .catch((err) => {
+        still(err, 'TierFormDialog.listCodePoolsAdmin')
+      })
+    return () => {
+      active = false
+    }
+  }, [open, rewardType])
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!rewardLabel.trim()) return
     if (rewardType === 'cosmetic' && !selectedCosmeticId) return
+    if (rewardType === 'code_pool' && !selectedPoolId) return
     setSaving(true)
     try {
       const payload = {
@@ -568,7 +590,9 @@ export function TierFormDialog({
         reward_value:
           rewardType === 'cosmetic'
             ? { cosmetic_id: Number(selectedCosmeticId) }
-            : rewardValue.trim() || null,
+            : rewardType === 'code_pool'
+              ? { code_pool_id: Number(selectedPoolId) }
+              : rewardValue.trim() || null,
         icon_name: iconName,
       }
       if (tierToEdit) {
@@ -642,6 +666,7 @@ export function TierFormDialog({
                     'xp_boost',
                     'title',
                     'cosmetic',
+                    'code_pool',
                   ] as const
                 ).map((rt) => ({
                   value: rt,
@@ -677,6 +702,35 @@ export function TierFormDialog({
               </div>
             )}
 
+            {rewardType === 'code_pool' && (
+              <div className="space-y-1.5">
+                <span className="block text-sm font-medium text-on-surface">
+                  {t('passes.codePools.tierSelectLabel')}
+                </span>
+                <Dropdown
+                  value={selectedPoolId}
+                  onChange={(val) => {
+                    setSelectedPoolId(val)
+                    const chosen = codePools.find((p) => String(p.id) === val)
+                    if (chosen && !rewardLabel.trim()) {
+                      setRewardLabel(chosen.name)
+                    }
+                  }}
+                  options={codePools.map((p) => ({
+                    value: String(p.id),
+                    label: t('passes.codePools.selectOption', {
+                      name: p.name,
+                      available: p.available_codes,
+                    }),
+                  }))}
+                  searchable
+                  placeholder={t('passes.codePools.tierSelectPlaceholder')}
+                  emptyText={t('passes.codePools.emptyTitle')}
+                  aria-label={t('passes.codePools.tierSelectLabel')}
+                />
+              </div>
+            )}
+
             <Input
               label={t('passes.admin.tierFields.rewardLabel')}
               value={rewardLabel}
@@ -685,7 +739,7 @@ export function TierFormDialog({
               required
             />
 
-            {rewardType !== 'cosmetic' && (
+            {rewardType !== 'cosmetic' && rewardType !== 'code_pool' && (
               <Input
                 label={t('passes.admin.tierFields.rewardValue')}
                 value={rewardValue}
@@ -707,7 +761,11 @@ export function TierFormDialog({
             <Button
               type="submit"
               variant="primary"
-              disabled={saving || (rewardType === 'cosmetic' && !selectedCosmeticId)}
+              disabled={
+                saving ||
+                (rewardType === 'cosmetic' && !selectedCosmeticId) ||
+                (rewardType === 'code_pool' && !selectedPoolId)
+              }
             >
               {t('common.save')}
             </Button>

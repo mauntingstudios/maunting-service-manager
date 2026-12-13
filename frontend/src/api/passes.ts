@@ -14,6 +14,7 @@ export type PassRewardType =
   | 'badge'
   | 'title'
   | 'cosmetic'
+  | 'code_pool'
 export type PassQuestType =
   | 'daily_checkin'
   | 'backup_action'
@@ -84,6 +85,8 @@ export interface PassTierResponse {
   cosmetic_id?: number | null
   cosmetic_kind?: string | null
   cosmetic_asset_url?: string | null
+  code_pool_id?: number | null
+  code_pool_name?: string | null
 }
 
 export interface PassQuestWrite {
@@ -256,6 +259,9 @@ export interface UserPassRewardResponse {
   cosmetic_id?: number | null
   cosmetic_kind?: string | null
   cosmetic_asset_url?: string | null
+  code_pool_id?: number | null
+  code_pool_name?: string | null
+  revealed_code?: string | null
 }
 
 export interface PassCollectionResponse {
@@ -434,4 +440,188 @@ export async function revokeRewardAdmin(
     method: 'POST',
     body: JSON.stringify({ reason }),
   })
+}
+
+export interface PassCodePoolResponse {
+  id: number
+  name: string
+  description?: string | null
+  code_format_hint?: string | null
+  created_by_user_id?: number | null
+  total_codes: number
+  available_codes: number
+  claimed_codes: number
+  referenced_tiers_count: number
+  created_at: string
+  updated_at: string
+}
+
+export interface PassCodePoolCreateRequest {
+  name: string
+  description?: string | null
+  code_format_hint?: string | null
+}
+
+export interface PassCodePoolUpdateRequest {
+  name?: string
+  description?: string | null
+  code_format_hint?: string | null
+}
+
+export interface PassCodeBulkImportResponse {
+  added: number
+  duplicates_skipped: number
+  invalid_skipped: number
+  total_codes: number
+  available_codes: number
+}
+
+export type PassWebhookEvent =
+  | 'pass.tier_claimed'
+  | 'pass.level_up'
+  | 'pass.completed'
+  | 'pass.paid_unlocked'
+
+export interface PassWebhookEndpointResponse {
+  id: number
+  name: string
+  url: string
+  secret_hint: string
+  events: PassWebhookEvent[]
+  pass_id?: number | null
+  pass_title?: string | null
+  active: boolean
+  created_at: string
+  updated_at: string
+}
+
+export interface PassWebhookCreatedResponse extends PassWebhookEndpointResponse {
+  secret: string
+}
+
+export interface PassWebhookSecretRotateResponse {
+  endpoint_id: number
+  secret_hint: string
+  secret: string
+}
+
+export interface PassWebhookDeliveryResponse {
+  id: number
+  endpoint_id: number
+  event_type: string
+  payload_hash: string
+  status: 'pending' | 'delivered' | 'failed'
+  attempt: number
+  next_attempt_at?: string | null
+  last_http_status?: number | null
+  last_error?: string | null
+  correlation_id: string
+  created_at: string
+  delivered_at?: string | null
+}
+
+export interface PassWebhookCreateRequest {
+  name: string
+  url: string
+  events: PassWebhookEvent[]
+  pass_id?: number | null
+  active?: boolean
+}
+
+export interface PassWebhookUpdateRequest {
+  name?: string
+  url?: string
+  events?: PassWebhookEvent[]
+  pass_id?: number | null
+  active?: boolean
+}
+
+export async function listCodePoolsAdmin(): Promise<PassCodePoolResponse[]> {
+  return api<PassCodePoolResponse[]>('/passes/admin/code-pools')
+}
+
+export async function createCodePoolAdmin(
+  payload: PassCodePoolCreateRequest,
+): Promise<PassCodePoolResponse> {
+  return api<PassCodePoolResponse>('/passes/admin/code-pools', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+}
+
+export async function updateCodePoolAdmin(
+  poolId: number,
+  payload: PassCodePoolUpdateRequest,
+): Promise<PassCodePoolResponse> {
+  return api<PassCodePoolResponse>(`/passes/admin/code-pools/${poolId}`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  })
+}
+
+export async function deleteCodePoolAdmin(poolId: number): Promise<void> {
+  return api<void>(`/passes/admin/code-pools/${poolId}`, { method: 'DELETE' })
+}
+
+export async function bulkImportPoolCodesAdmin(
+  poolId: number,
+  codes: string,
+): Promise<PassCodeBulkImportResponse> {
+  return api<PassCodeBulkImportResponse>(`/passes/admin/code-pools/${poolId}/codes`, {
+    method: 'POST',
+    body: JSON.stringify({ codes }),
+  })
+}
+
+export async function listPassWebhooksAdmin(): Promise<PassWebhookEndpointResponse[]> {
+  return api<PassWebhookEndpointResponse[]>('/passes/admin/webhooks')
+}
+
+export async function createPassWebhookAdmin(
+  payload: PassWebhookCreateRequest,
+): Promise<PassWebhookCreatedResponse> {
+  return api<PassWebhookCreatedResponse>('/passes/admin/webhooks', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+}
+
+export async function updatePassWebhookAdmin(
+  endpointId: number,
+  payload: PassWebhookUpdateRequest,
+): Promise<PassWebhookEndpointResponse> {
+  return api<PassWebhookEndpointResponse>(`/passes/admin/webhooks/${endpointId}`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  })
+}
+
+export async function rotatePassWebhookSecretAdmin(
+  endpointId: number,
+): Promise<PassWebhookSecretRotateResponse> {
+  return api<PassWebhookSecretRotateResponse>(
+    `/passes/admin/webhooks/${endpointId}/rotate-secret`,
+    { method: 'POST' },
+  )
+}
+
+export async function testPassWebhookAdmin(
+  endpointId: number,
+): Promise<PassWebhookDeliveryResponse> {
+  return api<PassWebhookDeliveryResponse>(`/passes/admin/webhooks/${endpointId}/test`, {
+    method: 'POST',
+  })
+}
+
+export async function listPassWebhookDeliveriesAdmin(
+  endpointId: number,
+  limit = 30,
+): Promise<PassWebhookDeliveryResponse[]> {
+  return api<PassWebhookDeliveryResponse[]>(
+    `/passes/admin/webhooks/${endpointId}/deliveries?limit=${limit}`,
+  )
+}
+
+export async function deletePassWebhookAdmin(endpointId: number): Promise<void> {
+  return api<void>(`/passes/admin/webhooks/${endpointId}`, { method: 'DELETE' })
 }

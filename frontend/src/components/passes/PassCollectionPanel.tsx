@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Copy, ShieldAlert } from 'lucide-react'
+import { Copy, Eye, EyeOff, KeyRound, ShieldAlert } from 'lucide-react'
 import { Badge, Button, Zustandsflaeche } from '@maunting/ui'
 import { SanitizedApiError } from '@/api/client'
 import {
@@ -32,6 +32,7 @@ export function PassCollectionPanel({ collection }: { collection: PassCollection
   const user = useAuthStore((s) => s.user)
   const updateUser = useAuthStore((s) => s.updateUser)
   const [equippingId, setEquippingId] = useState<number | null>(null)
+  const [revealedPoolIds, setRevealedPoolIds] = useState<Record<number, boolean>>({})
 
   const metrics = [
     {
@@ -56,9 +57,9 @@ export function PassCollectionPanel({ collection }: { collection: PassCollection
     },
   ]
 
-  const copyCode = (code: string) => {
+  const copyCode = (code: string, messageKey: 'passes.collection.copiedCode' | 'passes.collection.copiedPoolCode' = 'passes.collection.copiedCode') => {
     void navigator.clipboard?.writeText(code)
-    toast.success(t('passes.collection.copiedCode'))
+    toast.success(t(messageKey))
   }
 
   const toggleEquipCosmetic = async (
@@ -164,7 +165,8 @@ export function PassCollectionPanel({ collection }: { collection: PassCollection
                       <p className="text-xs text-on-surface-variant">
                         {reward.pass_title} · {reward.season_name} ·{' '}
                         {new Date(reward.granted_at).toLocaleDateString(locale)}
-                        {valueHint && !reward.coupon_code ? ` · ${valueHint}` : ''}
+                        {valueHint && !reward.coupon_code && !reward.revealed_code ? ` · ${valueHint}` : ''}
+                        {!valueHint && reward.code_pool_name ? ` · ${reward.code_pool_name}` : ''}
                       </p>
                       {isRevoked && reward.revoked_reason && (
                         <p className="text-xs font-medium text-status-destructive">
@@ -227,6 +229,59 @@ export function PassCollectionPanel({ collection }: { collection: PassCollection
                         size="sm"
                         variant="secondary"
                         onClick={() => copyCode(reward.coupon_code!)}
+                        aria-label={t('passes.collection.copyCode')}
+                        className="gap-1.5"
+                      >
+                        <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>{t('passes.collection.copyCode')}</span>
+                      </Button>
+                    </div>
+                  )}
+
+                  {reward.reward_type === 'code_pool' && !isRevoked && reward.revealed_code && (
+                    <div
+                      data-testid={`pass-collection-pool-code-${reward.id}`}
+                      className="flex shrink-0 flex-wrap items-center gap-2"
+                    >
+                      <span className="inline-flex items-center gap-1.5 rounded-lg border border-outline-variant/40 bg-surface-container-high px-2.5 py-1 font-mono text-xs font-semibold text-primary">
+                        <KeyRound className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        <span>
+                          {revealedPoolIds[reward.id] ? reward.revealed_code : '••••••••••••'}
+                        </span>
+                      </span>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="secondary"
+                        onClick={() =>
+                          setRevealedPoolIds((prev) => ({
+                            ...prev,
+                            [reward.id]: !prev[reward.id],
+                          }))
+                        }
+                        aria-label={
+                          revealedPoolIds[reward.id]
+                            ? t('passes.collection.hideCode')
+                            : t('passes.collection.revealCode')
+                        }
+                        className="gap-1.5"
+                      >
+                        {revealedPoolIds[reward.id] ? (
+                          <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
+                        ) : (
+                          <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                        )}
+                        <span>
+                          {revealedPoolIds[reward.id]
+                            ? t('passes.collection.hideCode')
+                            : t('passes.collection.revealCode')}
+                        </span>
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => copyCode(reward.revealed_code!, 'passes.collection.copiedPoolCode')}
                         aria-label={t('passes.collection.copyCode')}
                         className="gap-1.5"
                       >

@@ -1523,7 +1523,8 @@
         "propose_team_member_invite": "Invite to team",
         "propose_team_member_remove": "Remove team member",
         "propose_team_server_grants": "Update team server permissions",
-        "propose_database_change": "Change database"
+        "propose_database_change": "Change database",
+        "propose_pass_draft": "Create pass draft"
       },
       "type": {
         "read": "Read access",
@@ -1596,7 +1597,8 @@
         "propose_team_member_invite": "Invite this user with the displayed team roles?",
         "propose_team_member_remove": "Remove this member from the team? Their team access ends immediately.",
         "propose_team_server_grants": "Apply the displayed team server permissions?",
-        "propose_database_change": "Run this change on the database? Exactly the SQL shown will run, as in the PostgreSQL Studio."
+        "propose_database_change": "Run this change on the database? Exactly the SQL shown will run, as in the PostgreSQL Studio.",
+        "propose_pass_draft": "Create the proposed pass as a draft?"
       },
       "executed": "AI proposal was authorized and executed.",
       "failed": "The action was stopped safely. Details are available in the audit log.",
@@ -1807,6 +1809,8 @@
       "propose_shop_plan_upsert": "Shop plans prepared",
       "propose_shop_coupon_upsert": "Shop coupon prepared",
       "propose_shop_addon_upsert": "Shop add-on prepared",
+      "read_pass_planning_context": "Pass planning context loaded",
+      "propose_pass_draft": "Pass draft prepared",
       "voice_leave_region_view": "Exited region view",
       "voice_set_region_view": "Opened region view",
       "propose_note_create": "Note creation prepared",
@@ -1986,6 +1990,8 @@
       "propose_team_server_grants": "Preparing the team server permissions",
       "read_database": "Looking at the database",
       "propose_database_change": "Preparing the database change",
+      "read_pass_planning_context": "Loading context for pass planning",
+      "propose_pass_draft": "Preparing the pass draft",
       "list_documents": "Looking through the documents",
       "read_document": "Reading the document",
       "read_document_selection": "Reading the selected passage",
@@ -14579,7 +14585,8 @@
       "claimedSuccess_other": "Claimed {{count}} rewards",
       "unlockPaid": "Unlock Premium",
       "buyLevels": "Buy levels",
-      "giftPass": "Gift pass"
+      "giftPass": "Gift pass",
+      "codeInCollection": "Your personal code is now available in your collection."
     },
     "tiers": {
       "heading": "Rewards",
@@ -14603,7 +14610,8 @@
       "xp_boost": "XP boost",
       "badge": "Badge",
       "title": "Title",
-      "cosmetic": "Cosmetic"
+      "cosmetic": "Cosmetic",
+      "code_pool": "Code pool"
     },
     "quests": {
       "heading": "Active quests",
@@ -14647,6 +14655,9 @@
       "couponCode": "Coupon code",
       "copyCode": "Copy code",
       "copiedCode": "Coupon code copied",
+      "copiedPoolCode": "Code copied",
+      "revealCode": "Reveal",
+      "hideCode": "Hide",
       "couponRedeemed": "Redeemed",
       "couponActive": "Active",
       "couponInactive": "Inactive",
@@ -14693,6 +14704,8 @@
         "tiers": "Tiers",
         "quests": "Quests",
         "cosmetics": "Cosmetics",
+        "codePools": "Code pools",
+        "webhooks": "Webhooks",
         "users": "Users"
       },
       "overviewTimeframe": "Schedule",
@@ -14789,6 +14802,84 @@
       "revokeSubmit": "Revoke reward",
       "revokeReasonRequired": "Please provide a reason for revoking this reward.",
       "revokeSuccess": "Reward revoked."
+    },
+    "codePools": {
+      "heading": "Code pools",
+      "subtitle": "Manage reserves for Steam, partner, or promo codes.",
+      "create": "Create pool",
+      "edit": "Edit pool",
+      "delete": "Delete pool",
+      "deleteConfirm": "Delete code pool “{{name}}” and its remaining unused codes?",
+      "saved": "Code pool saved.",
+      "deleted": "Code pool deleted.",
+      "emptyTitle": "No code pools yet",
+      "emptyText": "Create a pool and bulk-import codes separated by newlines or commas.",
+      "stockCounter": "{{available}} / {{total}} available",
+      "claimedCount": "Already claimed: {{count}}",
+      "referencedTiers": "{{count}} tier linked",
+      "referencedTiers_other": "{{count}} tiers linked",
+      "importCodes": "Import codes",
+      "importTitle": "Import codes into “{{name}}”",
+      "importHint": "Separate codes by newline or comma (max 5,000 per import). Duplicates are skipped.",
+      "importSubmit": "Import",
+      "importSummary": "{{added}} added, {{duplicates}} duplicates skipped, {{invalid}} invalid.",
+      "tierSelectLabel": "Code pool",
+      "tierSelectPlaceholder": "Choose code pool …",
+      "selectOption": "{{name}} ({{available}} available)",
+      "fields": {
+        "name": "Name",
+        "formatHint": "Format hint (optional)",
+        "description": "Description (optional)",
+        "codes": "Codes"
+      }
+    },
+    "webhooks": {
+      "heading": "Pass webhooks",
+      "subtitle": "Signed HTTPS notifications for external bots and integrations.",
+      "create": "Add webhook",
+      "edit": "Edit webhook",
+      "delete": "Delete webhook",
+      "deleteConfirm": "Permanently remove webhook “{{name}}”?",
+      "saved": "Webhook saved.",
+      "deleted": "Webhook deleted.",
+      "emptyTitle": "No webhooks configured",
+      "emptyText": "Receive signed events on tier claims, level-ups, pass completions, and paid unlocks.",
+      "active": "Active",
+      "inactive": "Inactive",
+      "allPasses": "All passes",
+      "toggleActive": "Toggle active state for webhook {{name}}",
+      "sendTest": "Send test",
+      "testDelivered": "Test webhook delivered (HTTP {{status}}).",
+      "testFailed": "Test webhook failed: {{error}}",
+      "deliveries": "Deliveries",
+      "recentDeliveries": "Recent deliveries",
+      "noDeliveries": "No delivery attempts recorded yet.",
+      "attemptCount": "Attempt {{count}}",
+      "rotateSecret": "Rotate secret",
+      "rotateConfirm": "Generate a new signing secret for “{{name}}”? The previous secret stops working immediately.",
+      "secretRotated": "New signing secret generated.",
+      "secretOnceTitle": "New signing secret for “{{name}}”",
+      "secretOnceHint": "This secret is shown only once. Store it safely in your receiver service.",
+      "copySecret": "Copy secret",
+      "secretCopied": "Signing secret copied.",
+      "fields": {
+        "name": "Name",
+        "url": "HTTPS target URL",
+        "passFilter": "Pass filter",
+        "events": "Subscribed events",
+        "active": "Webhook active"
+      },
+      "events": {
+        "pass.tier_claimed": "Tier claimed",
+        "pass.level_up": "Level up",
+        "pass.completed": "Pass completed",
+        "pass.paid_unlocked": "Paid pass unlocked"
+      },
+      "deliveryStatus": {
+        "pending": "Pending",
+        "delivered": "Delivered",
+        "failed": "Failed"
+      }
     }
   },
   "cosmetics": {

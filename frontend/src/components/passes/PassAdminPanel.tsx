@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import {
   Ban,
   CreditCard,
+  KeyRound,
   LayoutDashboard,
   Layers,
   Pencil,
@@ -15,6 +16,7 @@ import {
   Trash2,
   Unlock,
   Users,
+  Webhook,
 } from 'lucide-react'
 import {
   Badge,
@@ -45,10 +47,19 @@ import { SanitizedApiError } from '@/api/client'
 import { confirm } from '@/stores/confirmStore'
 import { toast } from '@/stores/toastStore'
 import { PassFormDialog, QuestFormDialog, TierFormDialog } from './PassAdminDialogs'
+import { PassCodePoolsTab } from './PassCodePoolsTab'
 import { PassCosmeticsTab } from './PassCosmeticsTab'
+import { PassWebhooksTab } from './PassWebhooksTab'
 import { formatPassCurrency, renderPassRewardIcon, summarizeRewardValue } from './passHelpers'
 
-type AdminSubTabId = 'overview' | 'tiers' | 'quests' | 'cosmetics' | 'users'
+type AdminSubTabId =
+  | 'overview'
+  | 'tiers'
+  | 'quests'
+  | 'cosmetics'
+  | 'codePools'
+  | 'webhooks'
+  | 'users'
 
 export interface PassAdminPanelProps {
   passes: PassDetailResponse[]
@@ -199,6 +210,8 @@ export function PassAdminPanel({
         badge: selectedPass?.quests.length ?? 0,
       },
       { id: 'cosmetics', labelKey: 'passes.admin.subtabs.cosmetics', icon: Sparkles },
+      { id: 'codePools', labelKey: 'passes.admin.subtabs.codePools', icon: KeyRound },
+      { id: 'webhooks', labelKey: 'passes.admin.subtabs.webhooks', icon: Webhook },
       { id: 'users', labelKey: 'passes.admin.subtabs.users', icon: Users },
     ],
     [selectedPass],
@@ -311,7 +324,9 @@ export function PassAdminPanel({
               </span>
             </div>
             <p className="mt-0.5 truncate text-xs text-on-surface-variant">
-              {valueHint ?? t(`passes.rewardTypes.${tier.reward_type}`, { defaultValue: tier.reward_type })}
+              {valueHint ??
+                tier.code_pool_name ??
+                t(`passes.rewardTypes.${tier.reward_type}`, { defaultValue: tier.reward_type })}
             </p>
           </div>
         </div>
@@ -450,7 +465,10 @@ export function PassAdminPanel({
           />
         </div>
 
-        {!selectedPass && subTab !== 'cosmetics' ? (
+        {!selectedPass &&
+        subTab !== 'cosmetics' &&
+        subTab !== 'codePools' &&
+        subTab !== 'webhooks' ? (
           <Zustandsflaeche
             art="leer"
             titel={t('passes.admin.heading')}
@@ -459,6 +477,8 @@ export function PassAdminPanel({
         ) : (
           <>
             {subTab === 'cosmetics' && <PassCosmeticsTab />}
+            {subTab === 'codePools' && <PassCodePoolsTab />}
+            {subTab === 'webhooks' && <PassWebhooksTab passes={passes} />}
 
           {/* 1. Übersicht & Eckdaten */}
           {selectedPass && subTab === 'overview' && (

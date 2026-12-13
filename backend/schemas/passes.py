@@ -20,6 +20,7 @@ PassRewardType = Literal[
     "badge",
     "title",
     "cosmetic",
+    "code_pool",
 ]
 PassQuestType = Literal[
     "daily_checkin",
@@ -90,6 +91,8 @@ class PassTierResponse(BaseModel):
     cosmetic_id: int | None = None
     cosmetic_kind: str | None = None
     cosmetic_asset_url: str | None = None
+    code_pool_id: int | None = None
+    code_pool_name: str | None = None
     claimed: bool = False
     revoked: bool = False
     claimable: bool = False
@@ -253,6 +256,9 @@ class UserPassRewardResponse(BaseModel):
     cosmetic_id: int | None = None
     cosmetic_kind: str | None = None
     cosmetic_asset_url: str | None = None
+    code_pool_id: int | None = None
+    code_pool_name: str | None = None
+    revealed_code: str | None = None
 
 
 class PassCollectionResponse(BaseModel):
@@ -305,3 +311,103 @@ class PassAdminGrantRequest(BaseModel):
 
 class PassRewardRevokeRequest(BaseModel):
     reason: str = Field(..., min_length=1, max_length=500)
+
+
+class PassCodePoolCreateRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=120)
+    description: str | None = Field(default=None, max_length=2000)
+    code_format_hint: str | None = Field(default=None, max_length=120)
+
+
+class PassCodePoolUpdateRequest(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    description: str | None = Field(default=None, max_length=2000)
+    code_format_hint: str | None = Field(default=None, max_length=120)
+
+
+class PassCodePoolResponse(BaseModel):
+    id: int
+    name: str
+    description: str | None = None
+    code_format_hint: str | None = None
+    created_by_user_id: int | None = None
+    total_codes: int = 0
+    available_codes: int = 0
+    claimed_codes: int = 0
+    referenced_tiers_count: int = 0
+    created_at: datetime
+    updated_at: datetime
+
+
+class PassCodeBulkImportRequest(BaseModel):
+    codes: str = Field(..., min_length=1, max_length=2_000_000)
+
+
+class PassCodeBulkImportResponse(BaseModel):
+    added: int
+    duplicates_skipped: int
+    invalid_skipped: int
+    total_codes: int
+    available_codes: int
+
+
+PassWebhookEvent = Literal[
+    "pass.tier_claimed",
+    "pass.level_up",
+    "pass.completed",
+    "pass.paid_unlocked",
+]
+
+
+class PassWebhookCreateRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=120)
+    url: str = Field(..., min_length=8, max_length=500)
+    events: list[PassWebhookEvent] = Field(..., min_length=1, max_length=10)
+    pass_id: StrictInt | None = Field(default=None, ge=1)
+    active: StrictBool = True
+
+
+class PassWebhookUpdateRequest(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    url: str | None = Field(default=None, min_length=8, max_length=500)
+    events: list[PassWebhookEvent] | None = Field(default=None, min_length=1, max_length=10)
+    pass_id: StrictInt | None = Field(default=None, ge=1)
+    active: StrictBool | None = None
+
+
+class PassWebhookEndpointResponse(BaseModel):
+    id: int
+    name: str
+    url: str
+    secret_hint: str
+    events: list[str]
+    pass_id: int | None = None
+    pass_title: str | None = None
+    active: bool
+    created_at: datetime
+    updated_at: datetime
+
+
+class PassWebhookCreatedResponse(PassWebhookEndpointResponse):
+    secret: str
+
+
+class PassWebhookSecretRotateResponse(BaseModel):
+    endpoint_id: int
+    secret_hint: str
+    secret: str
+
+
+class PassWebhookDeliveryResponse(BaseModel):
+    id: int
+    endpoint_id: int
+    event_type: str
+    payload_hash: str
+    status: str
+    attempt: int
+    next_attempt_at: datetime | None = None
+    last_http_status: int | None = None
+    last_error: str | None = None
+    correlation_id: str
+    created_at: datetime
+    delivered_at: datetime | None = None

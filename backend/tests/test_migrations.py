@@ -1633,7 +1633,7 @@ def test_cosmetics_catalog_migration_roundtrip(pg_wegwerf):
     }
     try:
         script = ScriptDirectory.from_config(config)
-        assert script.get_heads() == ["20261213_01"]
+        assert len(script.get_heads()) == 1
 
         Base.metadata.create_all(engine)
         command.stamp(config, "head")
@@ -1655,6 +1655,47 @@ def test_cosmetics_catalog_migration_roundtrip(pg_wegwerf):
         assert "cosmetic_id" in {
             c["name"] for c in inspect(engine).get_columns("shop_order_items")
         }
+    finally:
+        engine.dispose()
+        settings.database_url = vorher
+
+
+def test_pass_code_pools_and_webhooks_migration_roundtrip(pg_wegwerf):
+    """Migration 20261213_02 legt Code-Pool- und Pass-Webhook-Tabellen idempotent an."""
+    from pathlib import Path
+
+    from alembic import command
+    from alembic.script import ScriptDirectory
+    from sqlalchemy import create_engine, inspect
+
+    import models  # noqa: F401
+    from config import settings
+    from database import Base
+
+    db_url = pg_wegwerf("pass-code-pools-webhooks")
+    vorher = settings.database_url
+    settings.database_url = db_url
+    backend_dir = Path(__file__).resolve().parent.parent
+    config = _memory_migration_config(backend_dir)
+    engine = create_engine(db_url)
+    ext_tables = {
+        "pass_code_pools",
+        "pass_code_entries",
+        "pass_webhook_endpoints",
+        "pass_webhook_deliveries",
+    }
+    try:
+        script = ScriptDirectory.from_config(config)
+        assert script.get_heads() == ["20261213_02"]
+
+        Base.metadata.create_all(engine)
+        command.stamp(config, "head")
+        command.downgrade(config, "20261213_01")
+
+        assert ext_tables.isdisjoint(set(inspect(engine).get_table_names()))
+
+        command.upgrade(config, "head")
+        assert ext_tables <= set(inspect(engine).get_table_names())
     finally:
         engine.dispose()
         settings.database_url = vorher

@@ -118,6 +118,9 @@ export function Passes() {
     try {
       const res = await claimPassTier(selectedPass.id, tierId)
       toast.success(t('passes.actions.claimedSuccess', { count: res.claimed.length || 1 }))
+      if (res.claimed.some((r) => Boolean(r.revealed_code))) {
+        toast.info(t('passes.actions.codeInCollection'))
+      }
       await loadPasses()
     } catch (err: unknown) {
       toast.error(err instanceof SanitizedApiError ? err.message : t('passes.loadFailed'))
@@ -132,6 +135,9 @@ export function Passes() {
     try {
       const res = await claimAllPassTiers(selectedPass.id)
       toast.success(t('passes.actions.claimedSuccess', { count: res.claimed.length }))
+      if (res.claimed.some((r) => Boolean(r.revealed_code))) {
+        toast.info(t('passes.actions.codeInCollection'))
+      }
       await loadPasses()
     } catch (err: unknown) {
       toast.error(err instanceof SanitizedApiError ? err.message : t('passes.loadFailed'))

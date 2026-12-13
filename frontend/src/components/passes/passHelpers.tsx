@@ -1,5 +1,15 @@
 import type { ReactNode } from 'react'
-import { Award, Cpu, Crown, Gift, HardDrive, Sparkles, TicketPercent, Zap } from 'lucide-react'
+import {
+  Award,
+  Cpu,
+  Crown,
+  Gift,
+  HardDrive,
+  KeyRound,
+  Sparkles,
+  TicketPercent,
+  Zap,
+} from 'lucide-react'
 import { getRoleIconComponent } from '@maunting/ui'
 import type { PassDetailResponse, PassRewardType } from '@/api/passes'
 
@@ -83,6 +93,8 @@ export function renderPassRewardIcon(
       return <Award className={className} aria-hidden="true" />
     case 'cosmetic':
       return <Sparkles className={className} aria-hidden="true" />
+    case 'code_pool':
+      return <KeyRound className={className} aria-hidden="true" />
     default:
       return <Gift className={className} aria-hidden="true" />
   }
@@ -112,6 +124,14 @@ export function summarizeRewardValue(
         if (Number.isFinite(val) && val > 0) {
           return parsed.discount_type === 'fixed_cents' ? `${(val / 100).toFixed(2)} EUR` : `${val}%`
         }
+      }
+      if (rewardType === 'code_pool') {
+        if (typeof parsed.pool_name === 'string' && parsed.pool_name) {
+          return typeof parsed.code_hint === 'string' && parsed.code_hint
+            ? `${parsed.pool_name} (${parsed.code_hint})`
+            : parsed.pool_name
+        }
+        return null
       }
       if (typeof parsed.title === 'string' && parsed.title) return parsed.title
       if (typeof parsed.badge_key === 'string' && parsed.badge_key) return parsed.badge_key

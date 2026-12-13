@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import i18n from '@/i18n'
@@ -77,8 +77,27 @@ describe('SammlungTab (Profileinstellungen)', () => {
           revoked_reason: 'Rückbuchung',
           status: 'revoked',
         },
+        {
+          id: 503,
+          user_id: 1,
+          pass_id: 1,
+          pass_tier_id: 12,
+          season_name: 'Season 1',
+          pass_title: 'Season 1 Pass',
+          reward_type: 'code_pool',
+          reward_label: 'Partner-Spielkey',
+          reward_value: JSON.stringify({ pool_id: 5, pool_name: 'Partner Pool', code_hint: '...8899' }),
+          granted_at: '2026-12-06T12:00:00Z',
+          status: 'active',
+          code_pool_id: 5,
+          code_pool_name: 'Partner Pool',
+          revealed_code: 'STEAM-ABCD-EFGH-8899',
+        },
       ],
     })
+
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.assign(navigator, { clipboard: { writeText } })
 
     render(
       <MemoryRouter>
@@ -91,6 +110,15 @@ describe('SammlungTab (Profileinstellungen)', () => {
     expect(screen.getByText('+512 MB')).toBeInTheDocument()
     expect(screen.getByText(i18n.t('passes.collection.revokedBadge'))).toBeInTheDocument()
     expect(screen.getByText(i18n.t('passes.collection.revokedReason', { reason: 'Rückbuchung' }))).toBeInTheDocument()
+
+    // Code-Pool-Belohnung ist zunaechst verborgen und laesst sich aufdecken und kopieren.
+    expect(screen.queryByText('STEAM-ABCD-EFGH-8899')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('passes.collection.revealCode') }))
+    expect(screen.getByText('STEAM-ABCD-EFGH-8899')).toBeInTheDocument()
+    const poolRow = screen.getByTestId('pass-collection-pool-code-503')
+    const copyBtns = poolRow.querySelectorAll('button')
+    fireEvent.click(copyBtns[copyBtns.length - 1]!)
+    expect(writeText).toHaveBeenCalledWith('STEAM-ABCD-EFGH-8899')
   })
 
   it('fragt bei deaktiviertem Pass-Modul keine Sammlung ab (Negativtest)', async () => {
