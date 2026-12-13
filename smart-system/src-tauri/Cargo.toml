@@ -79,12 +79,15 @@ zeroize = "1.9"
 # cpal ist der Standard fuer plattformuebergreifendes Audio-I/O in Rust,
 # hound schreibt die Kalibrierungs-WAVs. Keiner der drei beruehrt Secrets.
 #
-# Dependabot #150/#239 (zip 0.6.6 via rustpotter 3.0.2 -> candle-core 0.2.2)
-# bleibt offen: 3.0.2 ist die neueste rustpotter-Fassung, candle-core 0.2.2 die
-# letzte 0.2.x. Eine gepatchte 0.6.x gibt es nicht; 9.0.5 hat eine andere API.
-# rustpotter nutzt von candle nur die Tensor-Rechnung, nie den `.npz`-Lader mit
-# zip: der Code ist mitkompiliert, aber nicht erreichbar. Ein Ersatz der Engine
-# ist ein eigenes Vorhaben.
+# Dependabot #150/#239 (zip 0.6.6 via rustpotter 3.0.2 -> candle-core 0.2.2):
+# 3.0.2 ist die letzte rustpotter-Fassung (2023) und pinnt candle-core ^0.2.2,
+# eine gepatchte zip-0.6.x gibt es nicht. Deshalb liegen candle-core und
+# candle-nn unter vendor/ als Kopien dieses Stands ohne die beiden Zip-Lader:
+# candle-core ohne `npy.rs` (npz) und `pickle.rs` (pth) und ohne die
+# zip-Abhaengigkeit, candle-nn ohne `VarBuilder::from_npz`. rustpotter rechnet
+# nur mit Tensoren und laedt seine Modelle als .rpw; beide Lader sind fuer MSM
+# toter Code. Der [patch] unten haelt die Kopien im Baum, sonst kommen
+# zip 0.6.6 und die Alarme zurueck.
 rustpotter = "3.0.2"
 cpal = "0.18"
 hound = "3.5"
@@ -191,3 +194,8 @@ default = ["custom-protocol"]
 # This feature is used for production builds or when a dev server is not
 # specified, DO NOT REMOVE!!
 custom-protocol = ["tauri/custom-protocol"]
+
+[patch.crates-io]
+# Begruendung steht beim Kommentar zu `rustpotter` weiter oben.
+candle-core = { path = "vendor/candle-core" }
+candle-nn = { path = "vendor/candle-nn" }
