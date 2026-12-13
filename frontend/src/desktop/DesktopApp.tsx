@@ -1493,6 +1493,7 @@ function Hauptseite({
               <div className="flex items-center gap-3 min-w-0">
                 <Avatar
                   src={user?.avatar_url}
+                  frameSrc={user?.avatar_frame_url}
                   name={user?.username}
                   size="md"
                 />

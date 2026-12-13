@@ -16,6 +16,7 @@ export interface ProfileDropdownUser {
   username?: string | null
   email?: string | null
   avatar_url?: string | null
+  avatar_frame_url?: string | null
 }
 
 export interface ProfileDropdownProps {
@@ -131,6 +132,7 @@ export function ProfileDropdown({
           <div className="relative inline-flex shrink-0">
             <Avatar
               src={user?.avatar_url}
+              frameSrc={user?.avatar_frame_url}
               name={user?.username}
               size={avatarSize}
             />
@@ -149,6 +151,7 @@ export function ProfileDropdown({
           <div className="relative inline-flex shrink-0">
             <Avatar
               src={user?.avatar_url}
+              frameSrc={user?.avatar_frame_url}
               name={user?.username}
               size={avatarSize}
             />
@@ -183,6 +186,7 @@ export function ProfileDropdown({
               <div className="relative inline-flex shrink-0">
                 <Avatar
                   src={user?.avatar_url}
+                  frameSrc={user?.avatar_frame_url}
                   name={user?.username}
                   size="md"
                 />

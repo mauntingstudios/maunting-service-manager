@@ -362,7 +362,12 @@ export function Topbar({ onOpenWallet, presenceStatus: propPresenceStatus, effec
         <div className="px-4 pb-6">
           <div className="flex items-center justify-between gap-3 border-b border-outline-variant/30 py-3">
             <div className="flex min-w-0 items-center gap-3">
-              <Avatar src={user?.avatar_url} name={user?.username} size="md" />
+              <Avatar
+                src={user?.avatar_url}
+                frameSrc={user?.avatar_frame_url}
+                name={user?.username}
+                size="md"
+              />
               <div className="min-w-0">
                 <span className="block truncate font-headline text-sm font-semibold text-on-surface">{user?.username}</span>
                 <p className="truncate text-xs text-on-surface-variant">{user?.email}</p>

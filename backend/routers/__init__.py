@@ -64,6 +64,7 @@ from .social_calls import router as social_calls_router, admin_router as livekit
 from .browser_suche import router as browser_suche_router
 from .browser_wetter import router as browser_wetter_router
 from .passes import router as passes_router
+from .cosmetics import router as cosmetics_router
 
 __all__ = [
     "auth_router",
@@ -135,4 +136,5 @@ __all__ = [
     "browser_wetter_router",
     "sqlite_studio_router",
     "passes_router",
+    "cosmetics_router",
 ]  # noqa: E501

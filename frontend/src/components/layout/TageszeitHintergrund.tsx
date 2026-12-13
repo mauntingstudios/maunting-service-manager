@@ -1,4 +1,7 @@
+import { useBildquelle } from '@/hooks/useBildquelle'
+import { useReducedMotionUrl } from '@/lib/useReducedMotionUrl'
 import { useTageszeitMotiv, type HeaderHintergrundVariante } from '@/lib/tageszeit'
+import { useAuthStore } from '@/stores/authStore'
 
 export interface TageszeitHintergrundProps {
   motiv: HeaderHintergrundVariante
@@ -67,11 +70,26 @@ export function TageszeitHintergrund({
  * Einheitlicher ruhiger Seitenhintergrund für Profil-, Konto- und Einstellungsseiten
  * über Web, MSS und Pontis hinweg.
  */
-export function SeitenTageszeitHintergrund({ motiv }: { motiv?: HeaderHintergrundVariante }) {
+export function SeitenTageszeitHintergrund({
+  motiv,
+  customUrl,
+}: {
+  motiv?: HeaderHintergrundVariante
+  customUrl?: string | null
+}) {
   const standardMotiv = useTageszeitMotiv()
+  const eigeneUrl = useAuthStore((s) => s.user?.profile_background_url)
+  const zielUrl = customUrl !== undefined ? customUrl : (eigeneUrl ?? null)
+  const statischeOderAnimierteUrl = useReducedMotionUrl(zielUrl)
+  const { quelle, fehlgeschlagen } = useBildquelle(statischeOderAnimierteUrl)
+  const basisMotiv = motiv ?? standardMotiv
+  const effektivesMotiv =
+    quelle && !fehlgeschlagen
+      ? { ...basisMotiv, pfad: quelle, position: 'center', ueberlagerung: '' }
+      : basisMotiv
   return (
     <TageszeitHintergrund
-      motiv={motiv ?? standardMotiv}
+      motiv={effektivesMotiv}
       hoehe="h-[420px] sm:h-[520px] lg:h-[600px]"
       deckkraft="opacity-45"
       ebene="-z-10"

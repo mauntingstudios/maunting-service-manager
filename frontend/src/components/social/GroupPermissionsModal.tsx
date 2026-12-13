@@ -1393,7 +1393,7 @@ export function GroupPermissionsModal({
                         className="p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4 hover:bg-surface-container-high/50 transition-colors"
                       >
                         <div className="flex items-center gap-3.5 min-w-0">
-                          <Avatar src={member.avatar_url} name={member.username} size="md" />
+                          <Avatar src={member.avatar_url} frameSrc={member.avatar_frame_url} name={member.username} size="md" />
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center gap-2 flex-wrap">
                               <span className="text-xs sm:text-sm font-bold text-primary truncate">

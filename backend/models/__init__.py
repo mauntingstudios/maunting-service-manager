@@ -166,6 +166,12 @@ from .passes import (
     PassUserProgress,
     UserPassReward,
 )
+from .cosmetics import (
+    COSMETIC_KINDS,
+    COSMETIC_SOURCES,
+    CosmeticItem,
+    UserCosmetic,
+)
 
 __all__ = [
     "User", "UserRole", "RoleAiLimit", "RoleAiModelAccess", "RoleVaultQuota", "RoleFrontendBuildQuota", "RoleAiProjectQuota", "AiUsageEvent", "OperationTask",
@@ -199,5 +205,6 @@ __all__ = [
     "ShopInvoice", "ShopInvoiceLine", "ShopInvoiceSequence", "ShopCreditNoteSequence",
     "LifecycleDeletionNotice",
     "Pass", "PassTier", "PassQuest", "PassUserProgress", "PassQuestCompletion", "UserPassReward", "PassOrder",
+    "CosmeticItem", "UserCosmetic", "COSMETIC_KINDS", "COSMETIC_SOURCES",
 ]  # noqa: E501
 

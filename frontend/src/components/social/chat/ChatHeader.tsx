@@ -11,6 +11,8 @@ interface ChatHeaderProps {
   info?: string | null
   /** Profil- oder Gruppenbild; `null` zeigt die Initialen. */
   bild?: string | null
+  /** Optionaler Avatar-Rahmen im Direktchat. */
+  rahmen?: string | null
   stumm: boolean
   blockiert: boolean
   onZurueck: () => void
@@ -58,6 +60,7 @@ export function ChatHeader({
   titel,
   info,
   bild,
+  rahmen,
   stumm,
   blockiert,
   onZurueck,
@@ -114,10 +117,10 @@ export function ChatHeader({
       </Kurzinfo>
 
       <div className="relative shrink-0">
-        <Avatar src={bild} name={titel} size="md" />
+        <Avatar src={bild} frameSrc={rahmen} name={titel} size="md" />
         {online && (
           <span
-            className="absolute bottom-0 right-0 w-3 h-3 rounded-full bg-status-success ring-2 ring-surface shadow-sm"
+            className="absolute bottom-0 right-0 z-10 w-3 h-3 rounded-full bg-status-success ring-2 ring-surface shadow-sm"
             aria-hidden="true"
           />
         )}

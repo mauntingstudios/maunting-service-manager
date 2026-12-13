@@ -73,6 +73,45 @@ describe('Avatar Component', () => {
     const img = screen.getByRole('img')
     expect(img).toHaveAttribute('src', 'https://panel.example.com/api/auth/avatar/avatar_1_test.png')
   })
+
+  it('rendert einen Avatar-Rahmen als dekoratives Overlay unterhalb des Status-Punkts', () => {
+    const { container } = render(
+      <Avatar
+        src="/api/auth/avatar/u.png"
+        frameSrc="/api/cosmetics/7/asset"
+        name="Max"
+        status="online"
+      />,
+    )
+    const imgs = container.querySelectorAll('img')
+    expect(imgs).toHaveLength(2)
+    expect(imgs[1]).toHaveAttribute('src', '/api/cosmetics/7/asset')
+    expect(imgs[1]).toHaveAttribute('aria-hidden', 'true')
+    expect(imgs[1].className).toContain('pointer-events-none')
+  })
+
+  it('hängt bei prefers-reduced-motion: reduce ?static=1 an den Rahmen an', () => {
+    const origMatchMedia = window.matchMedia
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: query === '(prefers-reduced-motion: reduce)',
+      media: query,
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }))
+    try {
+      const { container } = render(
+        <Avatar src="/api/auth/avatar/u.png" frameSrc="/api/cosmetics/9/asset" name="Max" />,
+      )
+      const frameImg = container.querySelector('img[aria-hidden="true"]')
+      expect(frameImg).toHaveAttribute('src', '/api/cosmetics/9/asset?static=1')
+    } finally {
+      window.matchMedia = origMatchMedia
+    }
+  })
 })
 
 describe('Avatar in der Desktop-App', () => {

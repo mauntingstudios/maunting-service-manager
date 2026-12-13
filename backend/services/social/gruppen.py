@@ -87,6 +87,11 @@ class GruppenMixin:
         )
 
         default_by_group = {g.id: g.default_permissions for g in groups}
+        from services import cosmetic_service
+
+        frame_urls = cosmetic_service.resolve_users_frame_urls(
+            db, [mem.user_id for mem, _, _ in all_members]
+        )
 
         members_by_group: dict[int, list[dict[str, Any]]] = {}
         for mem, uname, uavatar in all_members:
@@ -101,6 +106,7 @@ class GruppenMixin:
                 "user_id": mem.user_id,
                 "username": uname,
                 "avatar_url": uavatar,
+                "avatar_frame_url": frame_urls.get(mem.user_id),
                 "role": mem.role,
                 # Kanonisch nach aussen, damit die Oberflaeche nur ein
                 # Vokabular kennt. Was in der Spalte steht, kann noch alt sein.

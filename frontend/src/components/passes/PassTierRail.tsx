@@ -3,6 +3,8 @@ import { useTranslation } from 'react-i18next'
 import { Ban, Check, ChevronLeft, ChevronRight, Gift, Lock } from 'lucide-react'
 import { Badge, Button, Zustandsflaeche } from '@maunting/ui'
 import type { PassTierResponse } from '@/api/passes'
+import { CosmeticPreview } from '@/components/cosmetics/CosmeticPreview'
+import { useAuthStore } from '@/stores/authStore'
 import { renderPassRewardIcon, summarizeRewardValue } from './passHelpers'
 
 export interface PassTierRailProps {
@@ -31,6 +33,7 @@ export function PassTierRail({
   onClaimAll,
 }: PassTierRailProps) {
   const { t } = useTranslation()
+  const user = useAuthStore((s) => s.user)
   const prevBtnRef = useRef<HTMLButtonElement>(null)
   const nextBtnRef = useRef<HTMLButtonElement>(null)
 
@@ -180,15 +183,26 @@ export function PassTierRail({
                   </div>
 
                   <div className="my-4 flex flex-1 items-center justify-center">
-                    <span
-                      className={`grid h-12 w-12 place-items-center rounded-xl border ${
-                        tier.claimable || isSelected
-                          ? 'border-primary/45 bg-primary/15 text-primary'
-                          : 'border-outline-variant/35 bg-surface-container-high/75 text-on-surface-variant'
-                      }`}
-                    >
-                      {renderPassRewardIcon(tier.icon_name, tier.reward_type, 'h-6 w-6')}
-                    </span>
+                    {tier.reward_type === 'cosmetic' && tier.cosmetic_asset_url && tier.cosmetic_kind ? (
+                      <CosmeticPreview
+                        kind={tier.cosmetic_kind}
+                        assetUrl={tier.cosmetic_asset_url}
+                        label={tier.reward_label}
+                        avatarUrl={user?.avatar_url}
+                        avatarName={user?.username}
+                        size="sm"
+                      />
+                    ) : (
+                      <span
+                        className={`grid h-12 w-12 place-items-center rounded-xl border ${
+                          tier.claimable || isSelected
+                            ? 'border-primary/45 bg-primary/15 text-primary'
+                            : 'border-outline-variant/35 bg-surface-container-high/75 text-on-surface-variant'
+                        }`}
+                      >
+                        {renderPassRewardIcon(tier.icon_name, tier.reward_type, 'h-6 w-6')}
+                      </span>
+                    )}
                   </div>
 
                   <p className="w-full truncate text-center text-xs font-semibold text-on-surface">

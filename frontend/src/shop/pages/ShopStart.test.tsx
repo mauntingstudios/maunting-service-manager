@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import i18n from '@/i18n'
@@ -10,7 +10,18 @@ const hoisted = vi.hoisted(() => ({
   getNodeStatus: vi.fn(),
   getPublicPolicy: vi.fn(),
   listPublicNews: vi.fn(),
+  listCosmeticsShop: vi.fn(),
+  checkoutCosmetic: vi.fn(),
 }))
+
+vi.mock('@/api/cosmetics', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/api/cosmetics')>()
+  return {
+    ...actual,
+    listCosmeticsShop: hoisted.listCosmeticsShop,
+    checkoutCosmetic: hoisted.checkoutCosmetic,
+  }
+})
 
 vi.mock('@/api/shop', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/api/shop')>()
@@ -144,6 +155,12 @@ describe('ShopStart', () => {
     hoisted.listAddons.mockReset().mockResolvedValue(SAMPLE_ADDONS)
     hoisted.getNodeStatus.mockReset().mockResolvedValue([])
     hoisted.listPublicNews.mockReset().mockResolvedValue({ items: [], total: 0 })
+    hoisted.listCosmeticsShop.mockReset().mockResolvedValue({
+      items: [],
+      payment_mode: 'demo',
+      billing_defaults: null,
+    })
+    hoisted.checkoutCosmetic.mockReset()
     hoisted.getPublicPolicy.mockReset().mockResolvedValue({
       default_billing_mode: 'prepaid',
       subscription_discount_percent: 0,
@@ -433,5 +450,96 @@ describe('ShopStart', () => {
       await screen.findByRole('heading', { name: i18n.t('shop.newsTeaser.titel') }),
     ).toBeInTheDocument()
     expect(screen.getByText('Palworld Crossplay-Update')).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: i18n.t('shop.cosmetics.titel') })).toBeNull()
+  })
+
+  it('zeigt Kosmetik-Sektion bei Shop-Artikeln und führt Einmalkauf-Checkout aus', async () => {
+    const prevAuth = {
+      isAuthenticated: useAuthStore.getState().isAuthenticated,
+      user: useAuthStore.getState().user,
+    }
+    try {
+      useAuthStore.setState({
+        isAuthenticated: true,
+        user: {
+          id: 7,
+          username: 'kaeufer',
+          email: 'kaeufer@example.de',
+          is_owner: false,
+          is_active: true,
+          email_verified: true,
+          two_factor_enabled: false,
+          email_notifications: true,
+          ai_notifications: true,
+          role_id: null,
+          created_at: '2026-12-01T00:00:00Z',
+        },
+      })
+      hoisted.listCosmeticsShop.mockResolvedValue({
+        items: [
+          {
+            id: 33,
+            slug: 'aurora-banner',
+            title: 'Aurora Banner',
+            description: 'Animiertes Nordlicht',
+            kind: 'profile_banner',
+            is_animated: true,
+            width: 1200,
+            height: 320,
+            asset_url: '/api/cosmetics/33/asset',
+            static_asset_url: '/api/cosmetics/33/asset?static=1',
+            shop_enabled: true,
+            price_cents: 499,
+            currency: 'EUR',
+            active: true,
+            owned: false,
+            created_at: '2026-12-12T00:00:00Z',
+            updated_at: '2026-12-12T00:00:00Z',
+          },
+        ],
+        payment_mode: 'demo',
+        billing_defaults: {
+          buyer_name: 'Klara Kaeufer',
+          buyer_street: 'Weg 3',
+          buyer_postal_code: '10115',
+          buyer_city: 'Berlin',
+          buyer_country: 'DE',
+          buyer_email: 'klara@example.de',
+        },
+      })
+      hoisted.checkoutCosmetic.mockResolvedValue({
+        order_id: 88,
+        order_number: 'MSM-2026-000088',
+        status: 'paid',
+        cosmetic_id: 33,
+        gross_cents: 499,
+        currency: 'EUR',
+        checkout_url: null,
+      })
+
+      zeige()
+      expect(await screen.findByRole('heading', { name: 'Aurora Banner' })).toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: i18n.t('shop.cosmetics.kaufen') }))
+
+      const dialog = await screen.findByRole('dialog')
+      fireEvent.change(within(dialog).getByLabelText(i18n.t('passes.checkout.couponLabel')), {
+        target: { value: 'cos10' },
+      })
+      fireEvent.click(within(dialog).getByRole('button', { name: i18n.t('cosmetics.checkout.submit') }))
+
+      await waitFor(() =>
+        expect(hoisted.checkoutCosmetic).toHaveBeenCalledWith(
+          33,
+          expect.objectContaining({
+            use_demo: true,
+            coupon_code: 'COS10',
+            buyer_name: 'Klara Kaeufer',
+            buyer_country: 'DE',
+          }),
+        ),
+      )
+    } finally {
+      useAuthStore.setState(prevAuth)
+    }
   })
 })

@@ -79,6 +79,7 @@ def list_users(
     _: User = Depends(require_global("users.read")),
 ) -> list[User]:
     from models.user import email_chiffrat_fuer_dis
+    from services import cosmetic_service
     from services.dis_client import DisClient
 
     # Rollen, Passkeys und E-Mail-Entschluesselung im Batch laden (kein N+1).
@@ -90,6 +91,7 @@ def list_users(
         )
         .all()
     )
+    cosmetic_service.attach_users_cosmetic_urls(db, users)
     to_decrypt = [
         (u, email_chiffrat_fuer_dis(u.email_encrypted))
         for u in users

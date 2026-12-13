@@ -553,13 +553,14 @@ def apply_payment(
         _apply_subscription_extension(db, order, jetzt)
     else:
         _grant_entitlements(db, order, jetzt)
-    from services import pass_service
+    from services import cosmetic_service, pass_service
     from models import PassOrder
 
     if db.query(PassOrder.id).filter(PassOrder.order_id == order.id).first() is not None:
         pass_service.on_order_paid(db, order)
     else:
         pass_service.record_quest_event(db, order.user_id, "shop_order")
+    cosmetic_service.on_order_paid(db, order)
     # Die Test- und Produktions-Session laeuft ohne Autoflush; der Webhook
     # braucht die frischen Abo-/Entitlement-Zeilen fuer seine Zuordnung.
     db.flush()
@@ -663,7 +664,7 @@ def _grant_entitlements(db: Session, order: ShopOrder, jetzt: datetime) -> None:
     billing_mode = getattr(order, "billing_mode", "subscription")
     order_days = getattr(order, "duration_days", None)
     for item in items:
-        if item.kind == "pass":
+        if item.kind in ("pass", "cosmetic"):
             continue
         vorhanden = (
             db.query(ShopSubscription)
@@ -1633,9 +1634,10 @@ def _handle_dispute_event(db: Session, dispute: dict, *, closed: bool) -> int | 
         _revert_extension_on_refund_or_dispute(
             db, order, reason="dispute_lost", now=jetzt
         )
-        from services import pass_service
+        from services import cosmetic_service, pass_service
 
         pass_service.on_order_refunded(db, order)
+        cosmetic_service.on_order_refunded(db, order)
         if order.status == "paid":
             order.status = "refunded"
             disputed_inv_id = _resolve_refunded_stripe_invoice_id(db, dispute)
@@ -2152,9 +2154,10 @@ def refund_order(
     _revert_extension_on_refund_or_dispute(
         db, order, reason="refund", now=jetzt
     )
-    from services import pass_service
+    from services import cosmetic_service, pass_service
 
     pass_service.on_order_refunded(db, order)
+    cosmetic_service.on_order_refunded(db, order)
 
     from services import shop_invoice_service
 
@@ -2331,6 +2334,7 @@ def order_response(db: Session, order: ShopOrder) -> ShopOrderResponse:
                 kind=item.kind,
                 plan_id=item.plan_id,
                 addon_id=item.addon_id,
+                cosmetic_id=getattr(item, "cosmetic_id", None),
                 game_type=item.game_type,
                 name=item.name,
                 quantity=item.quantity,

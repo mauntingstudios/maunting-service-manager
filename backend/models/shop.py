@@ -403,7 +403,7 @@ class ShopOrderItem(Base):
 
     __tablename__ = "shop_order_items"
     __table_args__ = (
-        CheckConstraint("kind IN ('plan', 'addon', 'pass')", name="ck_shop_order_items_kind"),
+        CheckConstraint("kind IN ('plan', 'addon', 'pass', 'cosmetic')", name="ck_shop_order_items_kind"),
         CheckConstraint("quantity > 0", name="ck_shop_order_items_quantity"),
         CheckConstraint(
             "node_surcharge_cents >= 0",
@@ -428,6 +428,15 @@ class ShopOrderItem(Base):
     )
     addon_id: Mapped[int | None] = mapped_column(
         Integer, ForeignKey("shop_addons.id", ondelete="SET NULL"), nullable=True
+    )
+    cosmetic_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey(
+            "cosmetic_items.id",
+            ondelete="SET NULL",
+            name="fk_shop_order_items_cosmetic_id",
+        ),
+        nullable=True,
     )
     game_type: Mapped[str] = mapped_column(String(64), nullable=False)
     name: Mapped[str] = mapped_column(String(255), nullable=False)

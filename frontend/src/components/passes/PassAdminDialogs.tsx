@@ -34,6 +34,8 @@ import {
   type PassTrack,
 } from '@/api/passes'
 import { SanitizedApiError } from '@/api/client'
+import { listCosmeticsAdmin, type CosmeticItemDto } from '@/api/cosmetics'
+import { still } from '@/lib/still'
 import { toast } from '@/stores/toastStore'
 
 function toSlug(raw: string): string {
@@ -511,6 +513,8 @@ export function TierFormDialog({
   const [rewardType, setRewardType] = useState<PassRewardType>('badge')
   const [rewardLabel, setRewardLabel] = useState('')
   const [rewardValue, setRewardValue] = useState('')
+  const [cosmetics, setCosmetics] = useState<CosmeticItemDto[]>([])
+  const [selectedCosmeticId, setSelectedCosmeticId] = useState('')
   const [iconName, setIconName] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
 
@@ -522,6 +526,7 @@ export function TierFormDialog({
       setRewardType(tierToEdit.reward_type)
       setRewardLabel(tierToEdit.reward_label)
       setRewardValue(tierToEdit.reward_value ?? '')
+      setSelectedCosmeticId(tierToEdit.cosmetic_id ? String(tierToEdit.cosmetic_id) : '')
       setIconName(tierToEdit.icon_name ?? null)
     } else {
       setLevel('1')
@@ -529,13 +534,30 @@ export function TierFormDialog({
       setRewardType('badge')
       setRewardLabel('')
       setRewardValue('')
+      setSelectedCosmeticId('')
       setIconName(null)
     }
   }, [open, tierToEdit])
 
+  useEffect(() => {
+    if (!open || rewardType !== 'cosmetic') return
+    let active = true
+    void listCosmeticsAdmin()
+      .then((rows) => {
+        if (active) setCosmetics(Array.isArray(rows) ? rows : [])
+      })
+      .catch((err) => {
+        still(err, 'TierFormDialog.listCosmeticsAdmin')
+      })
+    return () => {
+      active = false
+    }
+  }, [open, rewardType])
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!rewardLabel.trim()) return
+    if (rewardType === 'cosmetic' && !selectedCosmeticId) return
     setSaving(true)
     try {
       const payload = {
@@ -543,7 +565,10 @@ export function TierFormDialog({
         track,
         reward_type: rewardType,
         reward_label: rewardLabel.trim(),
-        reward_value: rewardValue.trim() || null,
+        reward_value:
+          rewardType === 'cosmetic'
+            ? { cosmetic_id: Number(selectedCosmeticId) }
+            : rewardValue.trim() || null,
         icon_name: iconName,
       }
       if (tierToEdit) {
@@ -609,7 +634,15 @@ export function TierFormDialog({
                 value={rewardType}
                 onChange={(v) => setRewardType(v as PassRewardType)}
                 options={(
-                  ['badge', 'coupon', 'vault_quota_mb', 'ai_quota_mb', 'xp_boost', 'title'] as const
+                  [
+                    'badge',
+                    'coupon',
+                    'vault_quota_mb',
+                    'ai_quota_mb',
+                    'xp_boost',
+                    'title',
+                    'cosmetic',
+                  ] as const
                 ).map((rt) => ({
                   value: rt,
                   label: t(`passes.rewardTypes.${rt}`),
@@ -617,6 +650,32 @@ export function TierFormDialog({
                 aria-label={t('passes.admin.tierFields.rewardType')}
               />
             </div>
+
+            {rewardType === 'cosmetic' && (
+              <div className="space-y-1.5">
+                <span className="block text-sm font-medium text-on-surface">
+                  {t('cosmetics.admin.tierSelectLabel')}
+                </span>
+                <Dropdown
+                  value={selectedCosmeticId}
+                  onChange={(val) => {
+                    setSelectedCosmeticId(val)
+                    const chosen = cosmetics.find((c) => String(c.id) === val)
+                    if (chosen && !rewardLabel.trim()) {
+                      setRewardLabel(chosen.title)
+                    }
+                  }}
+                  options={cosmetics.map((c) => ({
+                    value: String(c.id),
+                    label: `${c.title} (${t(`cosmetics.kinds.${c.kind}`)})`,
+                  }))}
+                  searchable
+                  placeholder={t('cosmetics.admin.tierSelectPlaceholder')}
+                  emptyText={t('cosmetics.admin.emptyText')}
+                  aria-label={t('cosmetics.admin.tierSelectLabel')}
+                />
+              </div>
+            )}
 
             <Input
               label={t('passes.admin.tierFields.rewardLabel')}
@@ -626,11 +685,13 @@ export function TierFormDialog({
               required
             />
 
-            <Input
-              label={t('passes.admin.tierFields.rewardValue')}
-              value={rewardValue}
-              onChange={(e) => setRewardValue(e.target.value)}
-            />
+            {rewardType !== 'cosmetic' && (
+              <Input
+                label={t('passes.admin.tierFields.rewardValue')}
+                value={rewardValue}
+                onChange={(e) => setRewardValue(e.target.value)}
+              />
+            )}
 
             <IconPicker
               label={t('passes.admin.tierFields.icon')}
@@ -643,7 +704,11 @@ export function TierFormDialog({
             <Button type="button" variant="secondary" onClick={() => onOpenChange(false)} disabled={saving}>
               {t('common.cancel')}
             </Button>
-            <Button type="submit" variant="primary" disabled={saving}>
+            <Button
+              type="submit"
+              variant="primary"
+              disabled={saving || (rewardType === 'cosmetic' && !selectedCosmeticId)}
+            >
               {t('common.save')}
             </Button>
           </DialogFooter>

@@ -13,6 +13,7 @@ export type PassRewardType =
   | 'xp_boost'
   | 'badge'
   | 'title'
+  | 'cosmetic'
 export type PassQuestType =
   | 'daily_checkin'
   | 'backup_action'
@@ -80,6 +81,9 @@ export interface PassTierResponse {
   claimed: boolean
   revoked: boolean
   claimable: boolean
+  cosmetic_id?: number | null
+  cosmetic_kind?: string | null
+  cosmetic_asset_url?: string | null
 }
 
 export interface PassQuestWrite {
@@ -249,6 +253,9 @@ export interface UserPassRewardResponse {
   coupon_code?: string | null
   coupon_active?: boolean | null
   coupon_redeemed?: boolean | null
+  cosmetic_id?: number | null
+  cosmetic_kind?: string | null
+  cosmetic_asset_url?: string | null
 }
 
 export interface PassCollectionResponse {

@@ -276,7 +276,7 @@ export function SocialTab() {
                   className="flex items-center justify-between p-3 rounded-xl bg-surface-container-high/50 border border-status-warning/30 shadow-sm"
                 >
                   <div className="flex items-center gap-2.5">
-                    <Avatar src={req.avatar_url} name={req.username} size="sm" />
+                    <Avatar src={req.avatar_url} frameSrc={req.avatar_frame_url} name={req.username} size="sm" />
                     <span className="text-xs font-semibold text-primary">{req.username}</span>
                   </div>
                   <div className="flex items-center gap-1.5">
@@ -383,7 +383,7 @@ export function SocialTab() {
                             className="relative rounded-full"
                             aria-label={t('social.profile.open', { name: f.username })}
                           >
-                            <Avatar src={f.avatar_url} name={f.username} size="sm" />
+                            <Avatar src={f.avatar_url} frameSrc={f.avatar_frame_url} name={f.username} size="sm" />
                             <StatusDot
                               status={f.presence?.status || 'invisible'}
                               size="sm"

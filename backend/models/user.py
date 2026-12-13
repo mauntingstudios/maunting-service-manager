@@ -331,6 +331,37 @@ class User(Base):
 
     avatar_url: Mapped[str | None] = mapped_column(String(512), nullable=True)
 
+    equipped_frame_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey(
+            "cosmetic_items.id",
+            ondelete="SET NULL",
+            use_alter=True,
+            name="fk_users_equipped_frame_id",
+        ),
+        nullable=True,
+    )
+    equipped_banner_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey(
+            "cosmetic_items.id",
+            ondelete="SET NULL",
+            use_alter=True,
+            name="fk_users_equipped_banner_id",
+        ),
+        nullable=True,
+    )
+    equipped_background_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey(
+            "cosmetic_items.id",
+            ondelete="SET NULL",
+            use_alter=True,
+            name="fk_users_equipped_background_id",
+        ),
+        nullable=True,
+    )
+
     # Kompakte geraeteuebergreifende UI-Vorlieben (Server-/Node-Favoriten-IDs und
     # angepinnte Dashboard-Reiter). Enthaelt ausschliesslich IDs/Routen-Schluessel.
     ui_preferences_json: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -392,6 +423,50 @@ class User(Base):
         if self.role_id is not None:
             assigned.add(self.role_id)
         return sorted(assigned)
+
+    def _resolved_cosmetic_urls(self) -> dict[str, str | None]:
+        key = (
+            self.equipped_frame_id,
+            self.equipped_banner_id,
+            self.equipped_background_id,
+        )
+        cached = self.__dict__.get("_resolved_cosmetics_pair")
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        if key == (None, None, None):
+            urls = {
+                "avatar_frame_url": None,
+                "profile_banner_url": None,
+                "profile_background_url": None,
+            }
+            self.__dict__["_resolved_cosmetics_pair"] = (key, urls)
+            return urls
+        from sqlalchemy.orm import object_session
+
+        sess = object_session(self)
+        if sess is None:
+            return {
+                "avatar_frame_url": None,
+                "profile_banner_url": None,
+                "profile_background_url": None,
+            }
+        from services import cosmetic_service
+
+        urls = cosmetic_service.resolve_user_cosmetic_urls(sess, self)
+        self.__dict__["_resolved_cosmetics_pair"] = (key, urls)
+        return urls
+
+    @property
+    def avatar_frame_url(self) -> str | None:
+        return self._resolved_cosmetic_urls()["avatar_frame_url"]
+
+    @property
+    def profile_banner_url(self) -> str | None:
+        return self._resolved_cosmetic_urls()["profile_banner_url"]
+
+    @property
+    def profile_background_url(self) -> str | None:
+        return self._resolved_cosmetic_urls()["profile_background_url"]
 
     # ── E-Mail Property (transparente DIS-Ver-/Entschluesselung) ──
 

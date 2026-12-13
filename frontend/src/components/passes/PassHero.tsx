@@ -2,6 +2,9 @@ import { useTranslation } from 'react-i18next'
 import { CalendarClock, CheckCircle2, Flame, Gift, Layers, Sparkles, Unlock } from 'lucide-react'
 import { Badge, Button, ProgressBar } from '@maunting/ui'
 import type { PassDetailResponse, PassOrderKind, PassTierResponse } from '@/api/passes'
+import { Avatar } from '@/components/app/Avatar'
+import { CosmeticPreview } from '@/components/cosmetics/CosmeticPreview'
+import { useAuthStore } from '@/stores/authStore'
 import {
   computePassXpProgress,
   formatPassRemainingTime,
@@ -32,6 +35,7 @@ export function PassHero({
   onOpenCheckout,
 }: PassHeroProps) {
   const { t } = useTranslation()
+  const user = useAuthStore((s) => s.user)
   const title = pass.title?.trim() || defaultPassName
   const xpProgress = computePassXpProgress(pass)
   const remainingLabel = formatPassRemainingTime(pass.ends_at, t)
@@ -198,17 +202,39 @@ export function PassHero({
             <>
               <div className="relative flex flex-col items-center">
                 {/* Medaillon / Rahmen-Vorschau */}
-                <div
-                  className={`relative z-10 grid h-28 w-28 place-items-center rounded-2xl border-2 shadow-panel ${
-                    featuredTier.track === 'paid'
-                      ? 'border-primary/65 bg-gradient-to-b from-primary/25 via-surface-container-high to-surface-container'
-                      : 'border-outline-variant/60 bg-gradient-to-b from-surface-container-high to-surface-container'
-                  }`}
-                >
-                  <span className="text-primary">
-                    {renderPassRewardIcon(featuredTier.icon_name, featuredTier.reward_type, 'h-12 w-12')}
-                  </span>
-                </div>
+                {featuredTier.reward_type === 'cosmetic' &&
+                featuredTier.cosmetic_asset_url &&
+                featuredTier.cosmetic_kind ? (
+                  <div className="relative z-10 flex items-center justify-center">
+                    {featuredTier.cosmetic_kind === 'avatar_frame' ? (
+                      <Avatar
+                        src={user?.avatar_url}
+                        frameSrc={featuredTier.cosmetic_asset_url}
+                        name={user?.username}
+                        size="2xl"
+                      />
+                    ) : (
+                      <CosmeticPreview
+                        kind={featuredTier.cosmetic_kind}
+                        assetUrl={featuredTier.cosmetic_asset_url}
+                        label={featuredTier.reward_label}
+                        size="lg"
+                      />
+                    )}
+                  </div>
+                ) : (
+                  <div
+                    className={`relative z-10 grid h-28 w-28 place-items-center rounded-2xl border-2 shadow-panel ${
+                      featuredTier.track === 'paid'
+                        ? 'border-primary/65 bg-gradient-to-b from-primary/25 via-surface-container-high to-surface-container'
+                        : 'border-outline-variant/60 bg-gradient-to-b from-surface-container-high to-surface-container'
+                    }`}
+                  >
+                    <span className="text-primary">
+                      {renderPassRewardIcon(featuredTier.icon_name, featuredTier.reward_type, 'h-12 w-12')}
+                    </span>
+                  </div>
+                )}
 
                 {/* Podest-Ringe unter der Belohnung */}
                 <div aria-hidden="true" className="-mt-2 flex flex-col items-center">
@@ -225,10 +251,14 @@ export function PassHero({
                   {featuredTier.reward_label}
                 </h3>
                 <p className="text-xs text-on-surface-variant">
-                  {featuredValueHint ??
-                    t(`passes.rewardTypes.${featuredTier.reward_type}`, {
-                      defaultValue: featuredTier.reward_type,
-                    })}
+                  {featuredTier.reward_type === 'cosmetic' && featuredTier.cosmetic_kind
+                    ? t(`cosmetics.kinds.${featuredTier.cosmetic_kind}`, {
+                        defaultValue: featuredTier.cosmetic_kind,
+                      })
+                    : featuredValueHint ??
+                      t(`passes.rewardTypes.${featuredTier.reward_type}`, {
+                        defaultValue: featuredTier.reward_type,
+                      })}
                 </p>
                 <div className="flex items-center justify-center gap-2 pt-1.5">
                   <Badge variant={featuredTier.track === 'paid' ? 'warning' : 'default'}>

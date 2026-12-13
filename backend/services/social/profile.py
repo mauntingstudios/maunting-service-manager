@@ -286,6 +286,9 @@ class ProfilMixin:
                     "user_id": target_user.id,
                     "username": target_user.username,
                     "avatar_url": None,
+                    "avatar_frame_url": None,
+                    "profile_banner_url": None,
+                    "profile_background_url": None,
                     "privacy": privacy,
                     "restricted": True,
                     "is_friend": False,
@@ -308,6 +311,9 @@ class ProfilMixin:
                 "user_id": target_user.id,
                 "username": target_user.username,
                 "avatar_url": target_user.avatar_url,
+                "avatar_frame_url": None,
+                "profile_banner_url": None,
+                "profile_background_url": None,
                 "privacy": privacy,
                 "restricted": True,
                 "is_friend": is_friend,
@@ -359,6 +365,9 @@ class ProfilMixin:
             "user_id": target_user.id,
             "username": target_user.username,
             "avatar_url": target_user.avatar_url,
+            "avatar_frame_url": target_user.avatar_frame_url,
+            "profile_banner_url": target_user.profile_banner_url,
+            "profile_background_url": target_user.profile_background_url,
             "privacy": privacy,
             "restricted": False,
             "is_friend": is_friend,
@@ -408,6 +417,9 @@ class ProfilMixin:
             query = query.filter(User.username.ilike(term))
 
         users = query.order_by(User.username.asc()).offset(offset).limit(limit).all()
+        from services import cosmetic_service
+
+        cosmetic_service.attach_users_cosmetic_urls(db, users)
         results = []
         for u in users:
             results.append(cls.get_profile(db, viewer_user_id, u, mit_erfolgen=False))

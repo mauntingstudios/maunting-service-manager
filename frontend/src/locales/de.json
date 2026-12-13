@@ -5893,6 +5893,15 @@
     "collectionSubtitle": "Deine verdienten Belohnungen, Gutschein-Codes und Konto-Boni aus dem {{passName}}.",
     "devicesTitle": "Geräte",
     "viewPublicProfile": "Mein öffentliches Profil",
+    "appearance": {
+      "title": "Aussehen & Kosmetik",
+      "none": "Kein / Standard",
+      "frame": "Avatar-Rahmen",
+      "banner": "Profil-Banner",
+      "background": "Seitenhintergrund",
+      "saved": "Aussehen aktualisiert.",
+      "saveFailed": "Aussehen konnte nicht gespeichert werden."
+    },
     "dataExport": {
       "title": "Meine Daten exportieren",
       "description": "Deine Kontodaten als eine ZIP-Datei: KI-Chats, Notizen, Termine, Einstellungen, Freunde, Verbindungen, Messenger-Verlauf. Alles im Klartext.",
@@ -7748,6 +7757,12 @@
       "extraBackups_other": "+{{count}} Backup-Plätze inklusive",
       "extraStorage": "+{{gb}} GB Speicher inklusive",
       "grantsRole": "Schaltet zugehörige Panel-Rolle sofort frei"
+    },
+    "cosmetics": {
+      "titel": "Kosmetik",
+      "untertitel": "Einmalig freischalten und dauerhaft für Profil, Avatar und Hintergrund nutzen.",
+      "owned": "Im Besitz",
+      "kaufen": "Kaufen"
     },
     "karte": {
       "blueprint": "Blueprint",
@@ -14587,7 +14602,8 @@
       "ai_quota_mb": "KI-Speicher",
       "xp_boost": "XP-Boost",
       "badge": "Abzeichen",
-      "title": "Titel"
+      "title": "Titel",
+      "cosmetic": "Kosmetik"
     },
     "quests": {
       "heading": "Aktive Aufgaben",
@@ -14676,6 +14692,7 @@
         "overview": "Übersicht",
         "tiers": "Stufen",
         "quests": "Aufgaben",
+        "cosmetics": "Kosmetik",
         "users": "Benutzer"
       },
       "overviewTimeframe": "Laufzeit",
@@ -14772,6 +14789,71 @@
       "revokeSubmit": "Belohnung entziehen",
       "revokeReasonRequired": "Bitte gib einen Grund für den Entzug an.",
       "revokeSuccess": "Belohnung wurde widerrufen."
+    }
+  },
+  "cosmetics": {
+    "kinds": {
+      "avatar_frame": "Avatar-Rahmen",
+      "profile_banner": "Profil-Banner",
+      "profile_background": "Seitenhintergrund"
+    },
+    "specs": {
+      "avatar_frame": "512 × 512 px, max. 2 MB (PNG, APNG, WebP, GIF mit transparentem Innenkreis)",
+      "profile_banner": "1200 × 320 px, max. 4 MB (PNG, APNG, WebP, GIF, JPEG)",
+      "profile_background": "1920 × 1080 px, max. 6 MB (PNG, APNG, WebP, GIF, JPEG)"
+    },
+    "badges": {
+      "animated": "Animiert",
+      "inactive": "Inaktiv"
+    },
+    "actions": {
+      "equip": "Anlegen",
+      "unequip": "Ablegen",
+      "equipped": "Kosmetik angelegt.",
+      "unequipped": "Kosmetik abgelegt.",
+      "equipFailed": "Kosmetik konnte nicht geändert werden."
+    },
+    "checkout": {
+      "submit": "Jetzt kaufen",
+      "success": "Bestellung {{number}} abgeschlossen.",
+      "failed": "Checkout konnte nicht gestartet werden."
+    },
+    "admin": {
+      "templatesTitle": "1:1-Grafikvorlagen",
+      "templatesHint": "Lade passende PNG-Vorlagen in exakt den erforderlichen Pixelmaßen herunter.",
+      "templateButton": {
+        "avatar_frame": "Rahmen-Vorlage (512×512)",
+        "profile_banner": "Banner-Vorlage (1200×320)",
+        "profile_background": "Hintergrund-Vorlage (1920×1080)"
+      },
+      "templateFailed": "Vorlage konnte nicht heruntergeladen werden.",
+      "createTitle": "Neuen Kosmetik-Artikel hochladen",
+      "createSubmit": "Hochladen & anlegen",
+      "created": "Kosmetik-Artikel angelegt.",
+      "createFailed": "Upload fehlgeschlagen.",
+      "updated": "Kosmetik-Artikel aktualisiert.",
+      "updateFailed": "Aktualisierung fehlgeschlagen.",
+      "deleted": "Kosmetik-Artikel gelöscht.",
+      "deleteFailed": "Löschen fehlgeschlagen.",
+      "loadFailed": "Kosmetik-Katalog konnte nicht geladen werden.",
+      "deleteTitle": "Kosmetik-Artikel löschen",
+      "deleteConfirm": "Soll „{{title}}“ dauerhaft entfernt werden?",
+      "emptyTitle": "Keine Kosmetik-Artikel",
+      "emptyText": "Lade oben einen ersten Rahmen, ein Banner oder einen Hintergrund hoch.",
+      "tierSelectLabel": "Kosmetik-Artikel auswählen",
+      "tierSelectPlaceholder": "Artikel wählen …",
+      "fields": {
+        "kind": "Typ",
+        "title": "Titel",
+        "slug": "Slug (optional)",
+        "slugPlaceholder": "z. B. neon-ring",
+        "description": "Beschreibung (optional)",
+        "shopEnabled": "Im Shop verkaufen",
+        "priceEuro": "Preis (EUR)",
+        "chooseFile": "Bilddatei wählen",
+        "shopToggle": "Shop",
+        "activeToggle": "Aktiv"
+      }
     }
   }
 }

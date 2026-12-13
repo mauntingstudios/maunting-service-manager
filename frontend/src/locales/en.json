@@ -5893,6 +5893,15 @@
     "collectionSubtitle": "Your earned rewards, coupon codes, and account bonuses from {{passName}}.",
     "devicesTitle": "Devices",
     "viewPublicProfile": "My public profile",
+    "appearance": {
+      "title": "Appearance & cosmetics",
+      "none": "None / Default",
+      "frame": "Avatar frame",
+      "banner": "Profile banner",
+      "background": "Page background",
+      "saved": "Appearance updated.",
+      "saveFailed": "Could not update appearance."
+    },
     "dataExport": {
       "title": "Export my data",
       "description": "Your account data in one ZIP: AI chats, notes, events, settings, friends, connections, messenger history. All in plain text.",
@@ -7748,6 +7757,12 @@
       "extraBackups_other": "+{{count}} backup slots",
       "extraStorage": "+{{gb}} GB extra storage",
       "grantsRole": "Unlocks the assigned panel role right away"
+    },
+    "cosmetics": {
+      "titel": "Cosmetics",
+      "untertitel": "Unlock once and use permanently across your profile, avatar, and background.",
+      "owned": "Owned",
+      "kaufen": "Buy"
     },
     "karte": {
       "blueprint": "Blueprint",
@@ -14587,7 +14602,8 @@
       "ai_quota_mb": "AI storage",
       "xp_boost": "XP boost",
       "badge": "Badge",
-      "title": "Title"
+      "title": "Title",
+      "cosmetic": "Cosmetic"
     },
     "quests": {
       "heading": "Active quests",
@@ -14676,6 +14692,7 @@
         "overview": "Overview",
         "tiers": "Tiers",
         "quests": "Quests",
+        "cosmetics": "Cosmetics",
         "users": "Users"
       },
       "overviewTimeframe": "Schedule",
@@ -14772,6 +14789,71 @@
       "revokeSubmit": "Revoke reward",
       "revokeReasonRequired": "Please provide a reason for revoking this reward.",
       "revokeSuccess": "Reward revoked."
+    }
+  },
+  "cosmetics": {
+    "kinds": {
+      "avatar_frame": "Avatar frame",
+      "profile_banner": "Profile banner",
+      "profile_background": "Page background"
+    },
+    "specs": {
+      "avatar_frame": "512 × 512 px, max. 2 MB (PNG, APNG, WebP, GIF with transparent inner circle)",
+      "profile_banner": "1200 × 320 px, max. 4 MB (PNG, APNG, WebP, GIF, JPEG)",
+      "profile_background": "1920 × 1080 px, max. 6 MB (PNG, APNG, WebP, GIF, JPEG)"
+    },
+    "badges": {
+      "animated": "Animated",
+      "inactive": "Inactive"
+    },
+    "actions": {
+      "equip": "Equip",
+      "unequip": "Unequip",
+      "equipped": "Cosmetic equipped.",
+      "unequipped": "Cosmetic unequipped.",
+      "equipFailed": "Could not update cosmetic."
+    },
+    "checkout": {
+      "submit": "Buy now",
+      "success": "Order {{number}} completed.",
+      "failed": "Could not start checkout."
+    },
+    "admin": {
+      "templatesTitle": "1:1 graphics templates",
+      "templatesHint": "Download exact-dimension PNG templates ready for editing.",
+      "templateButton": {
+        "avatar_frame": "Frame template (512×512)",
+        "profile_banner": "Banner template (1200×320)",
+        "profile_background": "Background template (1920×1080)"
+      },
+      "templateFailed": "Could not download template.",
+      "createTitle": "Upload new cosmetic item",
+      "createSubmit": "Upload & create",
+      "created": "Cosmetic item created.",
+      "createFailed": "Upload failed.",
+      "updated": "Cosmetic item updated.",
+      "updateFailed": "Update failed.",
+      "deleted": "Cosmetic item deleted.",
+      "deleteFailed": "Delete failed.",
+      "loadFailed": "Could not load cosmetics catalog.",
+      "deleteTitle": "Delete cosmetic item",
+      "deleteConfirm": "Permanently delete \"{{title}}\"?",
+      "emptyTitle": "No cosmetic items",
+      "emptyText": "Upload a first frame, banner, or background above.",
+      "tierSelectLabel": "Select cosmetic item",
+      "tierSelectPlaceholder": "Choose item…",
+      "fields": {
+        "kind": "Type",
+        "title": "Title",
+        "slug": "Slug (optional)",
+        "slugPlaceholder": "e.g. neon-ring",
+        "description": "Description (optional)",
+        "shopEnabled": "Sell in shop",
+        "priceEuro": "Price (EUR)",
+        "chooseFile": "Choose image file",
+        "shopToggle": "Shop",
+        "activeToggle": "Active"
+      }
     }
   }
 }

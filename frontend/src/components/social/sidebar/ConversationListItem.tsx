@@ -23,6 +23,7 @@ export interface ChatContact {
   userId: number
   username: string
   avatarUrl?: string | null
+  avatarFrameUrl?: string | null
   status: PresenceStatus
   deviceType?: string | null
   client?: string | null
@@ -167,8 +168,8 @@ export function ContactListItem({ kontakt: c, entwurf, ...zeile }: ZeileProps & 
   return (
     <Zeile name={c.username} {...zeile}>
       <div className="relative shrink-0">
-        <Avatar src={c.avatarUrl} name={c.username} size="sm" />
-        <StatusDot status={c.status} size="sm" className="absolute bottom-0 right-0" />
+        <Avatar src={c.avatarUrl} frameSrc={c.avatarFrameUrl} name={c.username} size="sm" />
+        <StatusDot status={c.status} size="sm" className="absolute bottom-0 right-0 z-10" />
       </div>
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-1.5">

@@ -349,7 +349,7 @@ function SidebarContent({
       <div className="shrink-0 border-t border-outline-variant/20 px-3.5 py-3">
         <div className="flex items-center justify-between gap-2.5 rounded-xl bg-surface-container-high/30 px-2.5 py-2">
           <div className="flex min-w-0 items-center gap-2.5">
-            <Avatar src={user?.avatar_url} name={displayName} size="xs" />
+            <Avatar src={user?.avatar_url} frameSrc={user?.avatar_frame_url} name={displayName} size="xs" />
             <div className="min-w-0">
               <div className="flex items-center gap-1.5">
                 <span className="truncate text-xs font-medium text-on-surface">

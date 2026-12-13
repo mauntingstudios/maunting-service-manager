@@ -43,6 +43,9 @@ export interface User {
   role_ids?: number[]
   /** URL zum hochgeladenen Profilbild */
   avatar_url?: string | null
+  avatar_frame_url?: string | null
+  profile_banner_url?: string | null
+  profile_background_url?: string | null
   social_privacy?: 'private' | 'friends' | 'public'
   social_show_info?: boolean
   social_show_activity?: boolean

@@ -4,6 +4,7 @@ import { CalendarDays } from 'lucide-react'
 
 import { Avatar } from '@/components/app/Avatar'
 import { useBildquelle } from '@/hooks/useBildquelle'
+import { useReducedMotionUrl } from '@/lib/useReducedMotionUrl'
 import { aktivitaetText } from '@/services/praesenz/aktivitaeten'
 import { DeviceBadge } from './DeviceBadge'
 import { StatusDot } from './StatusIndicator'
@@ -62,16 +63,12 @@ export function ProfilKopf({
 }: ProfilKopfProps) {
   const { t } = useTranslation()
   const aktivitaet = presence ? aktivitaetText(presence.activity_key, t) : ''
+  const effektivesBanner = useReducedMotionUrl(bannerUrl)
   const {
     quelle: bannerQuelle,
     fehlgeschlagen: bannerFehlgeschlagen,
     bildFehler: bannerBildFehler,
-  } = useBildquelle(bannerUrl ?? null)
-  const {
-    quelle: frameQuelle,
-    fehlgeschlagen: frameFehlgeschlagen,
-    bildFehler: frameBildFehler,
-  } = useBildquelle(frameUrl ?? null)
+  } = useBildquelle(effektivesBanner)
 
   return (
     <div>
@@ -102,21 +99,17 @@ export function ProfilKopf({
                 kompakt ? '-mt-8' : '-mt-14 sm:-mt-16'
               }`}
             >
-              <Avatar src={avatarUrl} name={username} size={kompakt ? 'lg' : '2xl'} />
-              {frameQuelle && !frameFehlgeschlagen && (
-                <img
-                  src={frameQuelle}
-                  alt=""
-                  aria-hidden="true"
-                  onError={frameBildFehler}
-                  className="pointer-events-none absolute inset-0 h-full w-full object-contain"
-                />
-              )}
+              <Avatar
+                src={avatarUrl}
+                frameSrc={frameUrl}
+                name={username}
+                size={kompakt ? 'lg' : '2xl'}
+              />
               {status && (
                 <StatusDot
                   status={status}
                   size={kompakt ? 'md' : 'lg'}
-                  className="absolute bottom-1.5 right-1.5"
+                  className="absolute bottom-1.5 right-1.5 z-10"
                 />
               )}
             </div>

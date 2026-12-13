@@ -1161,24 +1161,19 @@ def test_shop_payment_hardening_migration_roundtrip(pg_wegwerf):
             )
             session.add(o)
             session.flush()
-            oi = ShopOrderItem(
-                order_id=o.id,
-                kind="plan",
-                game_type="palworld",
-                name="Test",
-                quantity=1,
-                unit_price_cents=119,
-                tax_rate_percent=19,
-                net_cents=100,
-                tax_cents=19,
-                gross_cents=119,
-            )
-            session.add(oi)
-            session.flush()
+            oi_id = session.execute(
+                text(
+                    "INSERT INTO shop_order_items "
+                    "(order_id, kind, game_type, name, quantity, unit_price_cents, tax_rate_percent, net_cents, tax_cents, gross_cents, node_surcharge_cents) "
+                    "VALUES (:oid, 'plan', 'palworld', 'Test', 1, 119, 19, 100, 19, 119, 0) "
+                    "RETURNING id"
+                ),
+                {"oid": o.id},
+            ).scalar_one()
             ent = ShopEntitlement(
                 user_id=uid,
                 order_id=o.id,
-                order_item_id=oi.id,
+                order_item_id=oi_id,
                 kind="server",
                 label="Test",
                 status="revoked",
@@ -1566,7 +1561,7 @@ def test_passes_core_migration_roundtrip(pg_wegwerf):
     }
     try:
         script = ScriptDirectory.from_config(config)
-        assert script.get_heads() == ["20261211_02"]
+        assert len(script.get_heads()) == 1
 
         Base.metadata.create_all(engine)
         command.stamp(config, "head")
@@ -1607,6 +1602,59 @@ def test_passes_core_migration_roundtrip(pg_wegwerf):
 
         command.upgrade(config, "head")
         assert pass_tables <= set(inspect(engine).get_table_names())
+    finally:
+        engine.dispose()
+        settings.database_url = vorher
+
+
+def test_cosmetics_catalog_migration_roundtrip(pg_wegwerf):
+    """Migration 20261213_01 legt Kosmetik-Tabellen, FK-Spalten und Constraints idempotent an."""
+    from pathlib import Path
+
+    from alembic import command
+    from alembic.script import ScriptDirectory
+    from sqlalchemy import create_engine, inspect
+
+    import models  # noqa: F401
+    from config import settings
+    from database import Base
+
+    db_url = pg_wegwerf("cosmetics-catalog")
+    vorher = settings.database_url
+    settings.database_url = db_url
+    backend_dir = Path(__file__).resolve().parent.parent
+    config = _memory_migration_config(backend_dir)
+    engine = create_engine(db_url)
+    cosmetic_tables = {"cosmetic_items", "user_cosmetics"}
+    cosmetic_user_cols = {
+        "equipped_frame_id",
+        "equipped_banner_id",
+        "equipped_background_id",
+    }
+    try:
+        script = ScriptDirectory.from_config(config)
+        assert script.get_heads() == ["20261213_01"]
+
+        Base.metadata.create_all(engine)
+        command.stamp(config, "head")
+        command.downgrade(config, "20261212_02")
+
+        assert cosmetic_tables.isdisjoint(set(inspect(engine).get_table_names()))
+        assert cosmetic_user_cols.isdisjoint(
+            {c["name"] for c in inspect(engine).get_columns("users")}
+        )
+        assert "cosmetic_id" not in {
+            c["name"] for c in inspect(engine).get_columns("shop_order_items")
+        }
+
+        command.upgrade(config, "head")
+        assert cosmetic_tables <= set(inspect(engine).get_table_names())
+        assert cosmetic_user_cols <= {
+            c["name"] for c in inspect(engine).get_columns("users")
+        }
+        assert "cosmetic_id" in {
+            c["name"] for c in inspect(engine).get_columns("shop_order_items")
+        }
     finally:
         engine.dispose()
         settings.database_url = vorher

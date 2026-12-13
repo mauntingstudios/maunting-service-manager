@@ -9,6 +9,7 @@ import {
   Play,
   Plus,
   ShieldAlert,
+  Sparkles,
   Square,
   Target,
   Trash2,
@@ -44,9 +45,10 @@ import { SanitizedApiError } from '@/api/client'
 import { confirm } from '@/stores/confirmStore'
 import { toast } from '@/stores/toastStore'
 import { PassFormDialog, QuestFormDialog, TierFormDialog } from './PassAdminDialogs'
+import { PassCosmeticsTab } from './PassCosmeticsTab'
 import { formatPassCurrency, renderPassRewardIcon, summarizeRewardValue } from './passHelpers'
 
-type AdminSubTabId = 'overview' | 'tiers' | 'quests' | 'users'
+type AdminSubTabId = 'overview' | 'tiers' | 'quests' | 'cosmetics' | 'users'
 
 export interface PassAdminPanelProps {
   passes: PassDetailResponse[]
@@ -196,6 +198,7 @@ export function PassAdminPanel({
         icon: Target,
         badge: selectedPass?.quests.length ?? 0,
       },
+      { id: 'cosmetics', labelKey: 'passes.admin.subtabs.cosmetics', icon: Sparkles },
       { id: 'users', labelKey: 'passes.admin.subtabs.users', icon: Users },
     ],
     [selectedPass],
@@ -435,27 +438,30 @@ export function PassAdminPanel({
         </div>
       </div>
 
-      {!selectedPass ? (
-        <Zustandsflaeche
-          art="leer"
-          titel={t('passes.admin.heading')}
-          text={t('passes.admin.selectPassPrompt')}
-        />
-      ) : (
-        <div className="space-y-6">
-          <div className="border-b border-outline-variant/25 pb-1">
-            <TabBar
-              tabs={subTabs}
-              active={subTab}
-              onChange={setSubTab}
-              variante="underline"
-              einzeilig
-              ariaLabel={t('passes.admin.subtabs.aria')}
-            />
-          </div>
+      <div className="space-y-6">
+        <div className="border-b border-outline-variant/25 pb-1">
+          <TabBar
+            tabs={subTabs}
+            active={subTab}
+            onChange={setSubTab}
+            variante="underline"
+            einzeilig
+            ariaLabel={t('passes.admin.subtabs.aria')}
+          />
+        </div>
+
+        {!selectedPass && subTab !== 'cosmetics' ? (
+          <Zustandsflaeche
+            art="leer"
+            titel={t('passes.admin.heading')}
+            text={t('passes.admin.selectPassPrompt')}
+          />
+        ) : (
+          <>
+            {subTab === 'cosmetics' && <PassCosmeticsTab />}
 
           {/* 1. Übersicht & Eckdaten */}
-          {subTab === 'overview' && (
+          {selectedPass && subTab === 'overview' && (
             <div className="space-y-4">
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
                 <div className="rounded-xl border border-outline-variant/30 bg-surface-container-low/75 p-4">
@@ -816,8 +822,9 @@ export function PassAdminPanel({
               )}
             </div>
           )}
-        </div>
-      )}
+          </>
+        )}
+      </div>
 
       <PassFormDialog
         open={passDialogOpen}

@@ -1,10 +1,20 @@
-import { lazy, Suspense, useEffect, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useNavigate } from 'react-router-dom'
-import { Camera, ExternalLink, Loader2, Phone, Shield, Trash2, User } from 'lucide-react'
+import { Camera, ExternalLink, Loader2, Phone, Shield, Sparkles, Trash2, User } from 'lucide-react'
 
 import { api } from '@/api/client'
+import {
+  cosmeticSlotKey,
+  equipMyCosmetics,
+  equippedCosmeticUrlsPatch,
+  getMyCosmetics,
+  type CosmeticEquippedState,
+  type CosmeticKind,
+  type UserCosmeticEntryDto,
+} from '@/api/cosmetics'
 import { updatePrivacy } from '@/api/social'
+import { still } from '@/lib/still'
 import { BenutzernameInline } from '@/components/BenutzernameInline'
 import { InfoKarte } from '@/components/social/InfoKarte'
 import { Avatar } from '@/components/app/Avatar'
@@ -36,6 +46,56 @@ export function ProfilTab({ social = true }: { social?: boolean }) {
   const passesEnabled = usePublicSettingsStore((s) => s.passes_enabled)
 
   const [uploadingAvatar, setUploadingAvatar] = useState(false)
+  const [myCosmetics, setMyCosmetics] = useState<UserCosmeticEntryDto[]>([])
+  const [equippedCosmetics, setEquippedCosmetics] = useState<CosmeticEquippedState>({})
+  const [savingCosmeticSlot, setSavingCosmeticSlot] = useState<CosmeticKind | null>(null)
+
+  useEffect(() => {
+    if (!user?.id) return
+    let active = true
+    Promise.resolve(getMyCosmetics())
+      .then((res) => {
+        if (!active || !res || !Array.isArray(res.items)) return
+        setMyCosmetics(res.items.filter((item) => item.active))
+        setEquippedCosmetics(res.equipped ?? {})
+      })
+      .catch((err) => {
+        still(err, 'ProfilTab.getMyCosmetics')
+      })
+    return () => {
+      active = false
+    }
+  }, [user?.id, user?.avatar_frame_url, user?.profile_banner_url, user?.profile_background_url])
+
+  const cosmeticSlots: Array<{
+    kind: CosmeticKind
+    stateKey: 'frame_id' | 'banner_id' | 'background_id'
+    labelKey: string
+  }> = useMemo(
+    () => [
+      { kind: 'avatar_frame', stateKey: 'frame_id', labelKey: 'profile.appearance.frame' },
+      { kind: 'profile_banner', stateKey: 'banner_id', labelKey: 'profile.appearance.banner' },
+      { kind: 'profile_background', stateKey: 'background_id', labelKey: 'profile.appearance.background' },
+    ],
+    [],
+  )
+
+  const handleEquipSlot = async (kind: CosmeticKind, rawId: string) => {
+    const payloadKey = cosmeticSlotKey(kind)
+    if (!payloadKey) return
+    setSavingCosmeticSlot(kind)
+    try {
+      const parsedId = rawId ? Number(rawId) : null
+      const res = await equipMyCosmetics({ [payloadKey]: parsedId })
+      setEquippedCosmetics(res.equipped ?? {})
+      updateUser(equippedCosmeticUrlsPatch(res.equipped))
+      toast.success(t('profile.appearance.saved'))
+    } catch {
+      toast.error(t('profile.appearance.saveFailed'))
+    } finally {
+      setSavingCosmeticSlot(null)
+    }
+  }
 
   const handleAvatarChange = async (file?: File | null) => {
     if (!file) return
@@ -193,6 +253,7 @@ export function ProfilTab({ social = true }: { social?: boolean }) {
           <div className="relative group">
             <Avatar
               src={user?.avatar_url}
+              frameSrc={user?.avatar_frame_url}
               name={user?.username}
               size="xl"
             />
@@ -236,6 +297,41 @@ export function ProfilTab({ social = true }: { social?: boolean }) {
             <p className="text-xs text-on-surface-variant/70">
               {t('profile.avatarHint')}
             </p>
+          </div>
+        </div>
+
+        <div className="mt-5 border-t border-outline-variant/25 pt-5 space-y-3">
+          <div className="flex items-center gap-2">
+            <Sparkles className="h-4 w-4 text-primary" aria-hidden="true" />
+            <h3 className="font-label-md text-label-md uppercase tracking-wider text-on-surface-variant">
+              {t('profile.appearance.title')}
+            </h3>
+          </div>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            {cosmeticSlots.map(({ kind, stateKey, labelKey }) => {
+              const itemsForSlot = myCosmetics.filter((c) => c.kind === kind)
+              const options: DropdownOption[] = [
+                { value: '', label: t('profile.appearance.none') },
+                ...itemsForSlot.map((item) => ({
+                  value: String(item.cosmetic_id),
+                  label: item.title,
+                })),
+              ]
+              return (
+                <div key={kind} className="space-y-1.5">
+                  <span className="block text-xs font-medium text-on-surface-variant">
+                    {t(labelKey)}
+                  </span>
+                  <Dropdown
+                    value={equippedCosmetics[stateKey] ? String(equippedCosmetics[stateKey]) : ''}
+                    onChange={(val) => void handleEquipSlot(kind, val)}
+                    options={options}
+                    disabled={savingCosmeticSlot === kind}
+                    aria-label={t(labelKey)}
+                  />
+                </div>
+              )
+            })}
           </div>
         </div>
       </section>

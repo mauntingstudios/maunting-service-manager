@@ -74,6 +74,7 @@ class FriendResponse(BaseModel):
     user_id: int
     username: str
     avatar_url: str | None = None
+    avatar_frame_url: str | None = None
     status: str
     is_requester: bool = False
     created_at: datetime
@@ -614,6 +615,7 @@ class DirectChatResponse(BaseModel):
     other_user_id: int
     other_username: str
     other_avatar_url: str | None = None
+    other_avatar_frame_url: str | None = None
     blind_mailbox_id: str
     is_friend: bool = False
     is_blocked: bool = False
@@ -844,6 +846,9 @@ class SocialProfileResponse(BaseModel):
     user_id: int
     username: str
     avatar_url: str | None = None
+    avatar_frame_url: str | None = None
+    profile_banner_url: str | None = None
+    profile_background_url: str | None = None
     privacy: str
     restricted: bool = False
     is_friend: bool = False
@@ -874,6 +879,7 @@ class ChatGroupMemberResponse(BaseModel):
     user_id: int
     username: str
     avatar_url: str | None = None
+    avatar_frame_url: str | None = None
     role: str
     permissions: str | None = None
     # Der Server liest den Inhalt einer Nachricht nicht und kann deshalb nicht

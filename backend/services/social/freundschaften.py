@@ -105,6 +105,9 @@ class FreundschaftenMixin:
             return []
 
         users = {u.id: u for u in db.query(User).filter(User.id.in_(friend_user_ids)).all()}
+        from services import cosmetic_service
+
+        cosmetic_service.attach_users_cosmetic_urls(db, list(users.values()))
         # Eine Abfrage für alle Sitzungen; die Aggregation maskiert Unsichtbare.
         zustaende = cls.get_presence_bulk(db, friend_user_ids)
         infos = cls.infos_fuer(db, user_id, {fid: True for fid in friend_user_ids})
@@ -133,6 +136,7 @@ class FreundschaftenMixin:
                 "user_id": u.id,
                 "username": u.username,
                 "avatar_url": u.avatar_url,
+                "avatar_frame_url": u.avatar_frame_url,
                 "status": r.status,
                 "is_requester": r.user_id == user_id,
                 "created_at": r.created_at,
@@ -157,6 +161,10 @@ class FreundschaftenMixin:
 
         all_user_ids = {r.user_id for r in incoming_rows} | {r.friend_id for r in outgoing_rows}
         users = {u.id: u for u in db.query(User).filter(User.id.in_(all_user_ids)).all()} if all_user_ids else {}
+        if users:
+            from services import cosmetic_service
+
+            cosmetic_service.attach_users_cosmetic_urls(db, list(users.values()))
 
         def _format(r: UserFriend, other_id: int, is_req: bool):
             u = users.get(other_id)
@@ -165,6 +173,7 @@ class FreundschaftenMixin:
                 "user_id": other_id,
                 "username": u.username if u else "Unbekannt",
                 "avatar_url": u.avatar_url if u else None,
+                "avatar_frame_url": u.avatar_frame_url if u else None,
                 "status": r.status,
                 "is_requester": is_req,
                 "created_at": r.created_at,

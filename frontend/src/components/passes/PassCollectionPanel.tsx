@@ -1,13 +1,37 @@
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Copy, ShieldAlert } from 'lucide-react'
 import { Badge, Button, Zustandsflaeche } from '@maunting/ui'
+import { SanitizedApiError } from '@/api/client'
+import {
+  cosmeticSlotKey,
+  equipMyCosmetics,
+  equippedCosmeticUrlsPatch,
+} from '@/api/cosmetics'
 import type { PassCollectionResponse } from '@/api/passes'
+import { CosmeticPreview } from '@/components/cosmetics/CosmeticPreview'
+import { useAuthStore } from '@/stores/authStore'
 import { toast } from '@/stores/toastStore'
 import { renderPassRewardIcon, summarizeRewardValue } from './passHelpers'
+
+function isCosmeticRewardEquipped(
+  user: ReturnType<typeof useAuthStore.getState>['user'],
+  kind?: string | null,
+  assetUrl?: string | null,
+): boolean {
+  if (!user || !assetUrl) return false
+  if (kind === 'avatar_frame') return user.avatar_frame_url === assetUrl
+  if (kind === 'profile_banner') return user.profile_banner_url === assetUrl
+  if (kind === 'profile_background') return user.profile_background_url === assetUrl
+  return false
+}
 
 export function PassCollectionPanel({ collection }: { collection: PassCollectionResponse }) {
   const { t, i18n } = useTranslation()
   const locale = i18n.language || 'de-DE'
+  const user = useAuthStore((s) => s.user)
+  const updateUser = useAuthStore((s) => s.updateUser)
+  const [equippingId, setEquippingId] = useState<number | null>(null)
 
   const metrics = [
     {
@@ -35,6 +59,29 @@ export function PassCollectionPanel({ collection }: { collection: PassCollection
   const copyCode = (code: string) => {
     void navigator.clipboard?.writeText(code)
     toast.success(t('passes.collection.copiedCode'))
+  }
+
+  const toggleEquipCosmetic = async (
+    cosmeticId: number,
+    kind: string,
+    currentlyEquipped: boolean,
+  ) => {
+    const slotKey = cosmeticSlotKey(kind)
+    if (!slotKey) return
+    setEquippingId(cosmeticId)
+    try {
+      const res = await equipMyCosmetics({
+        [slotKey]: currentlyEquipped ? null : cosmeticId,
+      })
+      updateUser(equippedCosmeticUrlsPatch(res.equipped))
+      toast.success(
+        currentlyEquipped ? t('cosmetics.actions.unequipped') : t('cosmetics.actions.equipped'),
+      )
+    } catch (err: unknown) {
+      toast.error(err instanceof SanitizedApiError ? err.message : t('cosmetics.actions.equipFailed'))
+    } finally {
+      setEquippingId(null)
+    }
   }
 
   return (
@@ -83,9 +130,20 @@ export function PassCollectionPanel({ collection }: { collection: PassCollection
                   }`}
                 >
                   <div className="flex min-w-0 items-start gap-3">
-                    <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl border border-outline-variant/35 bg-surface-container-high text-primary">
-                      {renderPassRewardIcon(null, reward.reward_type, 'h-5 w-5')}
-                    </span>
+                    {reward.reward_type === 'cosmetic' && reward.cosmetic_asset_url && reward.cosmetic_kind ? (
+                      <CosmeticPreview
+                        kind={reward.cosmetic_kind}
+                        assetUrl={reward.cosmetic_asset_url}
+                        label={reward.reward_label}
+                        avatarUrl={user?.avatar_url}
+                        avatarName={user?.username}
+                        size="sm"
+                      />
+                    ) : (
+                      <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl border border-outline-variant/35 bg-surface-container-high text-primary">
+                        {renderPassRewardIcon(null, reward.reward_type, 'h-5 w-5')}
+                      </span>
+                    )}
                     <div className="min-w-0 space-y-1">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="font-headline text-sm font-semibold text-on-surface">
@@ -115,6 +173,40 @@ export function PassCollectionPanel({ collection }: { collection: PassCollection
                       )}
                     </div>
                   </div>
+
+                  {reward.reward_type === 'cosmetic' &&
+                    !isRevoked &&
+                    reward.cosmetic_id &&
+                    reward.cosmetic_kind && (
+                      <div className="flex shrink-0 items-center gap-2">
+                        {(() => {
+                          const equipped = isCosmeticRewardEquipped(
+                            user,
+                            reward.cosmetic_kind,
+                            reward.cosmetic_asset_url,
+                          )
+                          return (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant={equipped ? 'secondary' : 'primary'}
+                              disabled={equippingId === reward.cosmetic_id}
+                              onClick={() =>
+                                void toggleEquipCosmetic(
+                                  reward.cosmetic_id!,
+                                  reward.cosmetic_kind!,
+                                  equipped,
+                                )
+                              }
+                            >
+                              {equipped
+                                ? t('cosmetics.actions.unequip')
+                                : t('cosmetics.actions.equip')}
+                            </Button>
+                          )
+                        })()}
+                      </div>
+                    )}
 
                   {reward.coupon_code && (
                     <div className="flex shrink-0 flex-wrap items-center gap-2">

@@ -7,6 +7,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, StrictBool, StrictInt, model_validator
 
+from schemas._billing import BuyerBillingCheckoutBase, BuyerBillingDefaults
+
 
 PassStatus = Literal["draft", "active", "ended", "archived"]
 PassTrack = Literal["free", "paid"]
@@ -17,6 +19,7 @@ PassRewardType = Literal[
     "xp_boost",
     "badge",
     "title",
+    "cosmetic",
 ]
 PassQuestType = Literal[
     "daily_checkin",
@@ -84,6 +87,9 @@ class PassTierResponse(BaseModel):
     reward_label: str
     reward_value: str | None = None
     icon_name: str | None = None
+    cosmetic_id: int | None = None
+    cosmetic_kind: str | None = None
+    cosmetic_asset_url: str | None = None
     claimed: bool = False
     revoked: bool = False
     claimable: bool = False
@@ -205,13 +211,7 @@ class PassDetailResponse(BaseModel):
     quests: list[PassQuestResponse] = Field(default_factory=list)
 
 
-class PassBillingDefaultsResponse(BaseModel):
-    buyer_name: str | None = None
-    buyer_street: str | None = None
-    buyer_postal_code: str | None = None
-    buyer_city: str | None = None
-    buyer_country: str | None = None
-    buyer_email: str | None = None
+PassBillingDefaultsResponse = BuyerBillingDefaults
 
 
 class PassesOverviewResponse(BaseModel):
@@ -250,6 +250,9 @@ class UserPassRewardResponse(BaseModel):
     coupon_code: str | None = None
     coupon_active: bool | None = None
     coupon_redeemed: bool | None = None
+    cosmetic_id: int | None = None
+    cosmetic_kind: str | None = None
+    cosmetic_asset_url: str | None = None
 
 
 class PassCollectionResponse(BaseModel):
@@ -266,54 +269,11 @@ class PassClaimResponse(BaseModel):
     progress: PassProgressResponse
 
 
-class PassCheckoutRequest(BaseModel):
+class PassCheckoutRequest(BuyerBillingCheckoutBase):
     kind: PassOrderKind
     levels_count: StrictInt = Field(default=1, ge=1, le=500)
     target_user_id: StrictInt | None = Field(default=None, ge=1)
     target_username: str | None = Field(default=None, max_length=64)
-    use_demo: StrictBool = False
-    coupon_code: str | None = Field(default=None, max_length=48)
-    buyer_name: str | None = Field(default=None, max_length=160)
-    buyer_street: str | None = Field(default=None, max_length=160)
-    buyer_postal_code: str | None = Field(default=None, max_length=16)
-    buyer_city: str | None = Field(default=None, max_length=120)
-    buyer_country: str | None = Field(default=None, max_length=2)
-    buyer_email: str | None = Field(default=None, max_length=254)
-    return_url: str | None = Field(default=None, max_length=512)
-    cancel_url: str | None = Field(default=None, max_length=512)
-
-    @model_validator(mode="after")
-    def _validate_billing(self) -> "PassCheckoutRequest":
-        for field_name in (
-            "coupon_code",
-            "buyer_name",
-            "buyer_street",
-            "buyer_postal_code",
-            "buyer_city",
-            "buyer_country",
-            "buyer_email",
-        ):
-            val = getattr(self, field_name)
-            if isinstance(val, str):
-                cleaned = val.strip()
-                setattr(self, field_name, cleaned or None)
-        if self.buyer_country:
-            self.buyer_country = self.buyer_country.upper()
-            if len(self.buyer_country) != 2 or not self.buyer_country.isalpha():
-                raise ValueError("Ländercode muss aus genau 2 Buchstaben bestehen (z. B. DE)")
-        billing_vals = (
-            self.buyer_name,
-            self.buyer_street,
-            self.buyer_postal_code,
-            self.buyer_city,
-            self.buyer_country,
-            self.buyer_email,
-        )
-        if any(billing_vals) and not all(billing_vals):
-            raise ValueError("Bitte alle Rechnungsfelder vollständig ausfüllen")
-        if self.buyer_email and "@" not in self.buyer_email:
-            raise ValueError("Bitte eine gültige Rechnungs-E-Mail angeben")
-        return self
 
 
 class PassCheckoutResponse(BaseModel):

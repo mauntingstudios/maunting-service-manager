@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from 'react'
-import { Link, useLocation } from 'react-router-dom'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import {
   ArrowRight,
@@ -9,9 +9,12 @@ import {
   HardDrive,
   Search,
   ShieldCheck,
+  Sparkles,
   Users,
 } from 'lucide-react'
-import { Badge, buttonClasses, Spinner, Zustandsflaeche } from '@maunting/ui'
+import { Badge, Button, buttonClasses, Spinner, Zustandsflaeche } from '@maunting/ui'
+import { listCosmeticsShop, type CosmeticShopItemDto } from '@/api/cosmetics'
+import type { PassBillingDefaults, PassPaymentMode } from '@/api/passes'
 import {
   shopCatalogApi,
   type ShopAddonCategory,
@@ -20,9 +23,12 @@ import {
   type ShopPublicNodeStatusDto,
   type ShopPublicPolicyDto,
 } from '@/api/shop'
+import { CosmeticCheckoutDialog } from '@/components/cosmetics/CosmeticCheckoutDialog'
+import { CosmeticPreview } from '@/components/cosmetics/CosmeticPreview'
 import { useHasPermission } from '@/hooks/useHasPermission'
 import { still } from '@/lib/still'
 import { useTageszeitMotiv } from '@/lib/tageszeit'
+import { useAuthStore } from '@/stores/authStore'
 import { formatAddonBenefits } from '../addonBenefits'
 import { berechneDdosSummary } from '../ddosSummary'
 import { HeroShowcase } from '../components/HeroShowcase'
@@ -63,6 +69,9 @@ export function ShopStart() {
   const { t, i18n } = useTranslation()
   const sprache = i18n.language.startsWith('de') ? 'de' : 'en'
   const location = useLocation()
+  const navigate = useNavigate()
+  const authUser = useAuthStore((s) => s.user)
+  const isAuthenticated = useAuthStore((s) => s.isAuthenticated)
   const headerMotiv = useTageszeitMotiv('dashboard')
   const { spiele, addons, tarifeFuer, loading, fehler } = useShopKatalog()
   const canManageShop =
@@ -74,6 +83,27 @@ export function ShopStart() {
   const [badges, setBadges] = useState<ShopPublicBadgePromo[]>([])
   const [nodeStatuses, setNodeStatuses] = useState<ShopPublicNodeStatusDto[]>([])
   const [publicPolicy, setPublicPolicy] = useState<ShopPublicPolicyDto | null>(null)
+  const [shopCosmetics, setShopCosmetics] = useState<CosmeticShopItemDto[]>([])
+  const [cosmeticPayMode, setCosmeticPayMode] = useState<PassPaymentMode>('unconfigured')
+  const [cosmeticBillingDefaults, setCosmeticBillingDefaults] = useState<PassBillingDefaults | null>(null)
+  const [checkoutCosmeticItem, setCheckoutCosmeticItem] = useState<CosmeticShopItemDto | null>(null)
+
+  const loadShopCosmetics = useCallback(async () => {
+    try {
+      const res = await listCosmeticsShop()
+      if (res && Array.isArray(res.items)) {
+        setShopCosmetics(res.items)
+        setCosmeticPayMode(res.payment_mode ?? 'unconfigured')
+        setCosmeticBillingDefaults(res.billing_defaults ?? null)
+      }
+    } catch (err) {
+      still(err, 'ShopStart.listCosmeticsShop')
+    }
+  }, [])
+
+  useEffect(() => {
+    void loadShopCosmetics()
+  }, [loadShopCosmetics])
 
   useEffect(() => {
     let aktiv = true
@@ -508,6 +538,102 @@ export function ShopStart() {
           </div>
         </section>
       )}
+
+      {shopCosmetics.length > 0 && (
+        <section
+          id="shop-cosmetics"
+          data-shop-reveal
+          className="msm-shop-reveal msm-shop-reveal-fallback msm-shop-deferred border-t border-white/10 bg-surface-container/30"
+        >
+          <div className="mx-auto max-w-7xl px-4 py-14 sm:px-6 lg:px-8">
+            <div className="flex flex-wrap items-end justify-between gap-4">
+              <div>
+                <h2 className="font-headline text-2xl font-bold text-on-surface sm:text-3xl">
+                  {t('shop.cosmetics.titel')}
+                </h2>
+                <p className="mt-1 text-sm text-on-surface-variant">
+                  {t('shop.cosmetics.untertitel')}
+                </p>
+              </div>
+            </div>
+
+            <div className="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+              {shopCosmetics.map((item) => (
+                <article
+                  key={item.id}
+                  data-testid={`shop-cosmetic-card-${item.id}`}
+                  className="msm-card msm-shop-card-lift flex flex-col rounded-2xl border border-white/10 bg-surface-container-low/85 p-5 shadow-md"
+                >
+                  <div className="mb-4 flex items-center justify-center rounded-xl border border-white/10 bg-surface-container-high/55 p-4 min-h-[7.5rem]">
+                    <CosmeticPreview
+                      kind={item.kind}
+                      assetUrl={item.asset_url}
+                      label={item.title}
+                      avatarUrl={authUser?.avatar_url}
+                      avatarName={authUser?.username}
+                      size="md"
+                    />
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="font-headline text-base font-bold text-on-surface">
+                      {item.title}
+                    </h3>
+                    <Badge variant="default">{t(`cosmetics.kinds.${item.kind}`)}</Badge>
+                    {item.is_animated && (
+                      <Badge variant="info">
+                        <Sparkles className="mr-1 h-3 w-3" aria-hidden="true" />
+                        {t('cosmetics.badges.animated')}
+                      </Badge>
+                    )}
+                  </div>
+
+                  {item.description && (
+                    <p className="mt-2 text-sm text-on-surface-variant">{item.description}</p>
+                  )}
+
+                  <footer className="mt-auto flex items-center justify-between gap-3 border-t border-white/10 pt-4 mt-4">
+                    <PreisAuszeichnung variant="card" cent={item.price_cents} />
+                    {item.owned ? (
+                      <Badge variant="success">{t('shop.cosmetics.owned')}</Badge>
+                    ) : (
+                      <Button
+                        type="button"
+                        variant="primary"
+                        size="sm"
+                        className="gap-1.5"
+                        onClick={() => {
+                          if (!isAuthenticated) {
+                            navigate('/login?redirect=/shop%23shop-cosmetics')
+                            return
+                          }
+                          setCheckoutCosmeticItem(item)
+                        }}
+                      >
+                        <span>{t('shop.cosmetics.kaufen')}</span>
+                        <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                      </Button>
+                    )}
+                  </footer>
+                </article>
+              ))}
+            </div>
+          </div>
+        </section>
+      )}
+
+      <CosmeticCheckoutDialog
+        open={checkoutCosmeticItem !== null}
+        onOpenChange={(open) => {
+          if (!open) setCheckoutCosmeticItem(null)
+        }}
+        item={checkoutCosmeticItem}
+        paymentMode={cosmeticPayMode}
+        billingDefaults={cosmeticBillingDefaults}
+        onCompleted={() => {
+          void loadShopCosmetics()
+        }}
+      />
     </>
   )
 }

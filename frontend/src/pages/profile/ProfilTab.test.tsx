@@ -2,13 +2,25 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+import * as cosmeticsApi from '@/api/cosmetics'
 import * as socialApi from '@/api/social'
 import i18n from '@/i18n'
 import { useAuthStore } from '@/stores/authStore'
 import { DEFAULT_PUBLIC_SETTINGS, usePublicSettingsStore } from '@/stores/publicSettingsStore'
 import { ProfilTab } from './ProfilTab'
 
-vi.mock('@/api/client', () => ({ api: vi.fn() }))
+vi.mock('@/api/client', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/api/client')>()
+  return { ...actual, api: vi.fn() }
+})
+vi.mock('@/api/cosmetics', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/api/cosmetics')>()
+  return {
+    ...actual,
+    getMyCosmetics: vi.fn(),
+    equipMyCosmetics: vi.fn(),
+  }
+})
 vi.mock('@/components/social/InfoKarte', () => ({ InfoKarte: () => <div>inhalt:info</div> }))
 vi.mock('@/api/social', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/api/social')>()
@@ -144,5 +156,62 @@ describe('Profil-Reiter', () => {
     usePublicSettingsStore.setState({ ...DEFAULT_PUBLIC_SETTINGS, passes_enabled: false })
     renderProfilTab()
     expect(screen.queryByRole('switch', { name: t('profile.privacySections.passesLabel') })).toBeNull()
+  })
+
+  it('lädt eigene Kosmetik und aktualisiert AuthStore sofort nach Auswahl', async () => {
+    vi.mocked(cosmeticsApi.getMyCosmetics).mockResolvedValue({
+      items: [
+        {
+          id: 1,
+          cosmetic_id: 21,
+          slug: 'gold-ring',
+          title: 'Goldener Ring',
+          description: null,
+          kind: 'avatar_frame',
+          is_animated: false,
+          width: 512,
+          height: 512,
+          asset_url: '/api/cosmetics/21/asset',
+          static_asset_url: '/api/cosmetics/21/asset?static=1',
+          active: true,
+          source: 'pass',
+          source_ref_id: 1,
+          granted_at: '2026-12-12T00:00:00Z',
+          equipped: false,
+        },
+      ],
+      equipped: {
+        frame_id: null,
+        banner_id: null,
+        background_id: null,
+        avatar_frame_url: null,
+        profile_banner_url: null,
+        profile_background_url: null,
+      },
+    })
+    vi.mocked(cosmeticsApi.equipMyCosmetics).mockResolvedValue({
+      items: [],
+      equipped: {
+        frame_id: 21,
+        banner_id: null,
+        background_id: null,
+        avatar_frame_url: '/api/cosmetics/21/asset',
+        profile_banner_url: null,
+        profile_background_url: null,
+      },
+    })
+
+    renderProfilTab()
+
+    const frameDropdown = await screen.findByRole('button', {
+      name: t('profile.appearance.frame'),
+    })
+    fireEvent.click(frameDropdown)
+    fireEvent.click(await screen.findByRole('option', { name: 'Goldener Ring' }))
+
+    await waitFor(() =>
+      expect(cosmeticsApi.equipMyCosmetics).toHaveBeenCalledWith({ frame_id: 21 }),
+    )
+    expect(useAuthStore.getState().user?.avatar_frame_url).toBe('/api/cosmetics/21/asset')
   })
 })

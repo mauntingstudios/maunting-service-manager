@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 
 from config import settings
 from models import (
+    CosmeticItem,
     Pass,
     PassOrder,
     PassQuest,
@@ -335,8 +336,94 @@ def _serialize_progress(
     }
 
 
+def _extract_cosmetic_id(raw: str | dict[str, Any] | None) -> int:
+    if isinstance(raw, dict):
+        for key in ("cosmetic_id", "id"):
+            val = raw.get(key)
+            if val is not None and not isinstance(val, bool):
+                try:
+                    return max(0, int(val))
+                except (ValueError, TypeError):
+                    return 0
+        return 0
+    return _parse_int_field(raw, "cosmetic_id", "id")
+
+
+def _validate_and_normalize_tier_cosmetic(
+    db: Session,
+    reward_type: str,
+    reward_value: str | dict[str, Any] | None,
+) -> str | None:
+    if reward_type != "cosmetic":
+        return _serialize_reward_value(reward_value)
+    cid = _extract_cosmetic_id(reward_value)
+    if cid <= 0:
+        raise PassValidationError(
+            "Für Kosmetik-Belohnungen ist ein gültiger Kosmetik-Artikel erforderlich"
+        )
+    exists = db.query(CosmeticItem.id).filter(CosmeticItem.id == cid).first() is not None
+    if not exists:
+        raise PassValidationError("Ausgewählter Kosmetik-Artikel existiert nicht")
+    return json.dumps({"cosmetic_id": cid}, ensure_ascii=False)
+
+
+def _load_cosmetics_by_ids(
+    db: Session, cosmetic_ids: set[int]
+) -> dict[int, CosmeticItem]:
+    if not cosmetic_ids:
+        return {}
+    return {
+        item.id: item
+        for item in db.query(CosmeticItem)
+        .filter(CosmeticItem.id.in_(list(cosmetic_ids)))
+        .all()
+    }
+
+
+def _load_cosmetics_for_items(db: Session, rows: list[Any]) -> dict[int, CosmeticItem]:
+    cids: set[int] = set()
+    for row in rows:
+        if getattr(row, "reward_type", None) == "cosmetic":
+            cid = _extract_cosmetic_id(getattr(row, "reward_value", None))
+            if cid > 0:
+                cids.add(cid)
+    return _load_cosmetics_by_ids(db, cids)
+
+
+def _cosmetic_meta_fields(
+    reward_type: str,
+    reward_value: str | None,
+    cosmetics_map: dict[int, CosmeticItem] | None = None,
+) -> dict[str, Any]:
+    if reward_type != "cosmetic":
+        return {
+            "cosmetic_id": None,
+            "cosmetic_kind": None,
+            "cosmetic_asset_url": None,
+        }
+    cid = _extract_cosmetic_id(reward_value)
+    if cid <= 0:
+        return {
+            "cosmetic_id": None,
+            "cosmetic_kind": None,
+            "cosmetic_asset_url": None,
+        }
+    item = (cosmetics_map or {}).get(cid)
+    return {
+        "cosmetic_id": cid,
+        "cosmetic_kind": item.kind if item is not None else None,
+        "cosmetic_asset_url": (
+            f"/api/cosmetics/{item.id}/asset"
+            if (item is not None and item.active)
+            else None
+        ),
+    }
+
+
 def _serialize_reward(
-    row: UserPassReward, coupon: ShopCoupon | None = None
+    row: UserPassReward,
+    coupon: ShopCoupon | None = None,
+    cosmetics_map: dict[int, CosmeticItem] | None = None,
 ) -> dict[str, Any]:
     return {
         "id": row.id,
@@ -357,6 +444,7 @@ def _serialize_reward(
         "coupon_code": coupon.code if coupon is not None else None,
         "coupon_active": bool(coupon.active) if coupon is not None else None,
         "coupon_redeemed": (coupon.redemption_count > 0) if coupon is not None else None,
+        **_cosmetic_meta_fields(row.reward_type, row.reward_value, cosmetics_map),
     }
 
 
@@ -402,6 +490,7 @@ def _serialize_pass(
         .order_by(PassTier.level.asc(), PassTier.track.asc(), PassTier.id.asc())
         .all()
     )
+    cosmetics_map = _load_cosmetics_for_items(db, tiers)
     user_level = int(progress.level) if progress is not None else 0
     has_paid = bool(progress.has_paid) if progress is not None else False
     serialized_tiers = []
@@ -426,6 +515,7 @@ def _serialize_pass(
                 "reward_label": t.reward_label,
                 "reward_value": t.reward_value,
                 "icon_name": t.icon_name,
+                **_cosmetic_meta_fields(t.reward_type, t.reward_value, cosmetics_map),
                 "claimed": claimed,
                 "revoked": revoked,
                 "claimable": claimable,
@@ -505,14 +595,10 @@ def _serialize_pass(
 def get_passes_overview(
     db: Session, user: User, *, include_archived: bool = False
 ) -> dict[str, Any]:
-    from services import stripe_settings_service
+    from services import _billing_helpers
 
     flags = active_module_flags(db=db)
-    payment_mode = (
-        "stripe"
-        if stripe_settings_service.configured()
-        else ("demo" if settings.debug else "unconfigured")
-    )
+    payment_mode = _billing_helpers.resolve_payment_mode(debug_mode=bool(settings.debug))
     allowed_statuses = ("active", "ended", "archived") if include_archived else ("active", "ended")
     rows = (
         db.query(Pass)
@@ -565,6 +651,7 @@ def _load_user_rewards_with_coupons(
 
 def get_user_collection(db: Session, user: User) -> dict[str, Any]:
     rows, coupons_map = _load_user_rewards_with_coupons(db, user.id)
+    cosmetics_map = _load_cosmetics_for_items(db, rows)
 
     earliest_progress = (
         db.query(Pass.season_name)
@@ -621,7 +708,9 @@ def get_user_collection(db: Session, user: User) -> dict[str, Any]:
         "account_level": account_level,
         "rewards": [
             _serialize_reward(
-                r, coupons_map.get(r.coupon_id) if r.coupon_id is not None else None
+                r,
+                coupons_map.get(r.coupon_id) if r.coupon_id is not None else None,
+                cosmetics_map,
             )
             for r in rows
         ],
@@ -976,6 +1065,22 @@ def _grant_single_tier(
         with db.begin_nested():
             db.add(reward)
             db.flush()
+            if tier.reward_type == "cosmetic":
+                from services import cosmetic_service
+
+                cid = _extract_cosmetic_id(reward.reward_value)
+                if cid <= 0:
+                    raise PassValidationError("Ungültige Kosmetik-Stufe")
+                try:
+                    cosmetic_service.grant_cosmetic(
+                        db,
+                        user_id=user.id,
+                        cosmetic_id=cid,
+                        source="pass",
+                        source_ref_id=reward.id,
+                    )
+                except cosmetic_service.CosmeticNotFoundError as exc:
+                    raise PassValidationError(str(exc)) from exc
     except IntegrityError as exc:
         raise PassConflictError("Belohnung wurde bereits eingelöst") from exc
     return reward, coupon
@@ -1019,8 +1124,9 @@ def claim_tier(
     db.commit()
     db.refresh(reward)
     db.refresh(progress)
+    cosmetics_map = _load_cosmetics_for_items(db, [reward])
     return {
-        "claimed": [_serialize_reward(reward, coupon)],
+        "claimed": [_serialize_reward(reward, coupon, cosmetics_map)],
         "progress": _serialize_progress(progress, today=now.date()),
     }
 
@@ -1090,41 +1196,18 @@ def claim_all_tiers(db: Session, user: User, pass_id: int) -> dict[str, Any]:
     for reward, _ in claimed_pairs:
         db.refresh(reward)
     db.refresh(progress)
+    cosmetics_map = _load_cosmetics_for_items(db, [rw for rw, _ in claimed_pairs])
     return {
-        "claimed": [_serialize_reward(rw, cp) for rw, cp in claimed_pairs],
+        "claimed": [_serialize_reward(rw, cp, cosmetics_map) for rw, cp in claimed_pairs],
         "progress": _serialize_progress(progress, today=now.date()),
     }
 
 
 def _load_billing_defaults(db: Session, user: User) -> dict[str, str | None] | None:
     """Liest vorhandene Rechnungsdaten aus der letzten Bestellung oder der Konto-E-Mail."""
-    last_order = (
-        db.query(ShopOrder)
-        .filter(
-            ShopOrder.user_id == user.id,
-            ShopOrder.buyer_name.isnot(None),
-            ShopOrder.buyer_street.isnot(None),
-            ShopOrder.buyer_postal_code.isnot(None),
-            ShopOrder.buyer_city.isnot(None),
-            ShopOrder.buyer_country.isnot(None),
-            ShopOrder.buyer_email.isnot(None),
-        )
-        .order_by(ShopOrder.created_at.desc(), ShopOrder.id.desc())
-        .first()
-    )
-    if last_order is not None:
-        return {
-            "buyer_name": last_order.buyer_name,
-            "buyer_street": last_order.buyer_street,
-            "buyer_postal_code": last_order.buyer_postal_code,
-            "buyer_city": last_order.buyer_city,
-            "buyer_country": last_order.buyer_country,
-            "buyer_email": last_order.buyer_email,
-        }
-    user_email = getattr(user, "email", None)
-    if isinstance(user_email, str) and user_email.strip():
-        return {"buyer_email": user_email.strip()}
-    return None
+    from services import _billing_helpers
+
+    return _billing_helpers.load_billing_defaults(db, user)
 
 
 def _normalize_buyer_fields(
@@ -1136,23 +1219,19 @@ def _normalize_buyer_fields(
     buyer_country: str | None,
     buyer_email: str | None,
 ) -> dict[str, str | None]:
-    vals = {
-        "buyer_name": (buyer_name or "").strip() or None,
-        "buyer_street": (buyer_street or "").strip() or None,
-        "buyer_postal_code": (buyer_postal_code or "").strip() or None,
-        "buyer_city": (buyer_city or "").strip() or None,
-        "buyer_country": ((buyer_country or "").strip().upper() or None),
-        "buyer_email": (buyer_email or "").strip() or None,
-    }
-    if any(vals.values()) and not all(vals.values()):
-        raise PassValidationError("Bitte alle Rechnungsfelder vollständig ausfüllen")
-    if vals["buyer_country"] and (
-        len(vals["buyer_country"]) != 2 or not vals["buyer_country"].isalpha()
-    ):
-        raise PassValidationError("Ländercode muss aus genau 2 Buchstaben bestehen (z. B. DE)")
-    if vals["buyer_email"] and "@" not in vals["buyer_email"]:
-        raise PassValidationError("Bitte eine gültige Rechnungs-E-Mail angeben")
-    return vals
+    from services import _billing_helpers
+
+    try:
+        return _billing_helpers.normalize_buyer_fields(
+            buyer_name=buyer_name,
+            buyer_street=buyer_street,
+            buyer_postal_code=buyer_postal_code,
+            buyer_city=buyer_city,
+            buyer_country=buyer_country,
+            buyer_email=buyer_email,
+        )
+    except _billing_helpers.BillingValidationError as exc:
+        raise PassValidationError(str(exc)) from exc
 
 
 def create_pass_checkout(
@@ -1234,60 +1313,42 @@ def create_pass_checkout(
         gross_before_coupon = int(pass_row.level_price_cents) * effective_levels
         item_label = f"{pass_row.title} (+{effective_levels} Stufen)"
 
-    from services import (
-        shop_order_service,
-        shop_seller_settings_service,
-        stripe_service,
-        stripe_settings_service,
-    )
-    from services.shop_catalog_service import ShopConfigurationError
+    from services import _billing_helpers, shop_order_service
 
-    buyer = _normalize_buyer_fields(
-        buyer_name=buyer_name,
-        buyer_street=buyer_street,
-        buyer_postal_code=buyer_postal_code,
-        buyer_city=buyer_city,
-        buyer_country=buyer_country,
-        buyer_email=buyer_email,
-    )
+    try:
+        buyer = _billing_helpers.normalize_buyer_fields(
+            buyer_name=buyer_name,
+            buyer_street=buyer_street,
+            buyer_postal_code=buyer_postal_code,
+            buyer_city=buyer_city,
+            buyer_country=buyer_country,
+            buyer_email=buyer_email,
+        )
+        (
+            coupon,
+            clean_coupon_code,
+            coupon_discount_cents,
+            gross_cents,
+            resolved_return_url,
+            resolved_cancel_url,
+        ) = _billing_helpers.validate_coupon_and_urls(
+            db,
+            coupon_code=coupon_code,
+            kind="pass",
+            gross_before_coupon_cents=gross_before_coupon,
+            use_demo=use_demo,
+            debug_mode=bool(settings.debug),
+            return_url=return_url,
+            cancel_url=cancel_url,
+        )
+    except _billing_helpers.BillingConflictError as exc:
+        if "Produktivbetrieb" in str(exc):
+            raise PassForbiddenError(str(exc)) from exc
+        raise PassConflictError(str(exc)) from exc
+    except _billing_helpers.BillingValidationError as exc:
+        raise PassValidationError(str(exc)) from exc
 
-    coupon: ShopCoupon | None = None
-    clean_coupon_code: str | None = None
-    coupon_discount_cents = 0
-    if coupon_code and coupon_code.strip():
-        try:
-            coupon, coupon_discount_cents = shop_coupon_service.validate_coupon_for_order(
-                db,
-                coupon_code,
-                kind="pass",
-                plan_id=None,
-                gross_before_coupon_cents=gross_before_coupon,
-            )
-            clean_coupon_code = coupon.code
-        except ShopConfigurationError as exc:
-            raise PassValidationError(str(exc)) from exc
-
-    gross_cents = max(0, gross_before_coupon - coupon_discount_cents)
-
-    if use_demo:
-        if not settings.debug:
-            raise PassForbiddenError("Demo-Zahlung ist im Produktivbetrieb deaktiviert")
-        if stripe_settings_service.configured():
-            raise PassConflictError("Stripe ist konfiguriert; Demo-Zahlung ist deaktiviert")
-
-    resolved_return_url: str | None = None
-    resolved_cancel_url: str | None = None
-    if not use_demo and gross_cents > 0:
-        try:
-            resolved_return_url = stripe_service.validate_redirect_url(return_url)
-            resolved_cancel_url = stripe_service.validate_redirect_url(cancel_url)
-        except stripe_service.StripeError as exc:
-            raise PassValidationError(str(exc)) from exc
-
-    small_business = bool(shop_seller_settings_service.read().get("small_business"))
-    tax_rate = 0 if small_business else 19
-    net_cents = round(gross_cents * 100 / (100 + tax_rate)) if tax_rate else gross_cents
-    tax_cents = gross_cents - net_cents
+    tax_rate, net_cents, tax_cents = _billing_helpers.compute_tax_breakdown(gross_cents)
 
     order = ShopOrder(
         number=f"PASS-TMP-{secrets.token_hex(6).upper()}",
@@ -1343,79 +1404,32 @@ def create_pass_checkout(
     db.add(pass_order)
     db.flush()
 
-    if use_demo:
-        order = shop_order_service.mark_demo_paid(db, order)
-        db.refresh(pass_order)
-        return {
-            "order_id": order.id,
-            "order_number": order.number,
-            "status": order.status,
-            "pass_order_status": pass_order.status,
-            "gross_cents": order.gross_cents,
-            "currency": order.currency,
-            "checkout_url": None,
-        }
-
-    if gross_cents == 0:
-        order = shop_order_service.apply_payment(
-            db, order, provider="coupon", reference=f"coupon-{order.number}"
-        )
-        db.commit()
-        db.refresh(pass_order)
-        return {
-            "order_id": order.id,
-            "order_number": order.number,
-            "status": order.status,
-            "pass_order_status": pass_order.status,
-            "gross_cents": order.gross_cents,
-            "currency": order.currency,
-            "checkout_url": None,
-        }
-
-    stripe_promo_id: str | None = None
-    if coupon is not None:
-        if (
-            coupon.max_redemptions is not None
-            and not coupon.stripe_promotion_code_id
-            and stripe_settings_service.resolve_secret_key()
-        ):
-            try:
-                coupon = shop_coupon_service.sync_coupon_to_stripe(
-                    db, coupon, actor_id=user.id, commit=False
-                )
-            except stripe_service.StripeError as exc:
-                db.rollback()
-                raise PassServiceError(str(exc)) from exc
-        if coupon.stripe_promotion_code_id:
-            stripe_promo_id = coupon.stripe_promotion_code_id
-
     try:
-        session_id, url = stripe_service.create_checkout_session(
-            order,
-            order_item,
-            success_url=resolved_return_url,
-            cancel_url=resolved_cancel_url,
-            stripe_promotion_code_id=stripe_promo_id,
-            idempotency_key=f"pass-checkout-{order.id}",
+        paid_or_pending_order, checkout_url = _billing_helpers.finalize_one_time_order_checkout(
+            db,
+            order=order,
+            order_item=order_item,
+            user=user,
+            coupon=coupon,
+            use_demo=use_demo,
+            resolved_return_url=resolved_return_url,
+            resolved_cancel_url=resolved_cancel_url,
+            idempotency_prefix="pass-checkout",
         )
-    except stripe_service.StripeNotConfigured as exc:
-        db.rollback()
+    except _billing_helpers.BillingConflictError as exc:
         raise PassConflictError(str(exc)) from exc
-    except stripe_service.StripeError as exc:
-        db.rollback()
+    except _billing_helpers.BillingServiceError as exc:
         raise PassServiceError(str(exc)) from exc
 
-    order.payment_reference = session_id
-    db.commit()
     db.refresh(pass_order)
     return {
-        "order_id": order.id,
-        "order_number": order.number,
-        "status": order.status,
+        "order_id": paid_or_pending_order.id,
+        "order_number": paid_or_pending_order.number,
+        "status": paid_or_pending_order.status,
         "pass_order_status": pass_order.status,
-        "gross_cents": order.gross_cents,
-        "currency": order.currency,
-        "checkout_url": url,
+        "gross_cents": paid_or_pending_order.gross_cents,
+        "currency": paid_or_pending_order.currency,
+        "checkout_url": checkout_url,
     }
 
 
@@ -1490,6 +1504,20 @@ def _revoke_reward_row(
             if int(coupon.redemption_count) == 0:
                 coupon.active = False
                 shop_coupon_service._deactivate_stripe_promo_best_effort(coupon)
+    elif reward.reward_type == "cosmetic":
+        from services import cosmetic_service
+
+        cid = _extract_cosmetic_id(reward.reward_value)
+        if cid > 0:
+            cosmetic_service.revoke_cosmetic_for_source(
+                db,
+                user_id=reward.user_id,
+                cosmetic_id=cid,
+                source="pass",
+                source_ref_id=reward.id,
+                actor_user_id=actor_user_id,
+                reason=reason,
+            )
     reward.revoked_at = now
     reward.revoked_by = actor_user_id
     reward.revoked_reason = reason
@@ -1625,9 +1653,12 @@ def list_user_rewards_admin(db: Session, target_user_id: int) -> list[dict[str, 
     if target is None or not target.is_active:
         raise PassNotFoundError("Zielbenutzer nicht gefunden")
     rows, coupons_map = _load_user_rewards_with_coupons(db, target.id)
+    cosmetics_map = _load_cosmetics_for_items(db, rows)
     return [
         _serialize_reward(
-            r, coupons_map.get(r.coupon_id) if r.coupon_id is not None else None
+            r,
+            coupons_map.get(r.coupon_id) if r.coupon_id is not None else None,
+            cosmetics_map,
         )
         for r in rows
     ]
@@ -1781,13 +1812,16 @@ def create_tier_admin(
         raise PassNotFoundError("Pass nicht gefunden")
     if payload.level > pass_row.max_level:
         raise PassValidationError("Stufe darf max_level des Passes nicht überschreiten")
+    normalized_value = _validate_and_normalize_tier_cosmetic(
+        db, payload.reward_type, payload.reward_value
+    )
     tier = PassTier(
         pass_id=pass_id,
         level=int(payload.level),
         track=payload.track,
         reward_type=payload.reward_type,
         reward_label=payload.reward_label.strip(),
-        reward_value=_serialize_reward_value(payload.reward_value),
+        reward_value=normalized_value,
         icon_name=payload.icon_name.strip() if payload.icon_name else None,
     )
     db.add(tier)
@@ -1806,6 +1840,7 @@ def create_tier_admin(
     )
     db.commit()
     db.refresh(tier)
+    cosmetics_map = _load_cosmetics_for_items(db, [tier])
     return {
         "id": tier.id,
         "pass_id": tier.pass_id,
@@ -1815,6 +1850,7 @@ def create_tier_admin(
         "reward_label": tier.reward_label,
         "reward_value": tier.reward_value,
         "icon_name": tier.icon_name,
+        **_cosmetic_meta_fields(tier.reward_type, tier.reward_value, cosmetics_map),
         "claimed": False,
         "revoked": False,
         "claimable": False,
@@ -1831,8 +1867,12 @@ def update_tier_admin(
     data = payload.model_dump(exclude_unset=True)
     if "level" in data and pass_row is not None and int(data["level"]) > pass_row.max_level:
         raise PassValidationError("Stufe darf max_level des Passes nicht überschreiten")
-    if "reward_value" in data:
-        tier.reward_value = _serialize_reward_value(data.pop("reward_value"))
+    next_reward_type = str(data.get("reward_type", tier.reward_type))
+    if "reward_value" in data or next_reward_type == "cosmetic":
+        raw_val = data.pop("reward_value") if "reward_value" in data else tier.reward_value
+        tier.reward_value = _validate_and_normalize_tier_cosmetic(
+            db, next_reward_type, raw_val
+        )
     for key, val in data.items():
         if isinstance(val, str):
             val = val.strip()
@@ -1852,6 +1892,7 @@ def update_tier_admin(
     )
     db.commit()
     db.refresh(tier)
+    cosmetics_map = _load_cosmetics_for_items(db, [tier])
     return {
         "id": tier.id,
         "pass_id": tier.pass_id,
@@ -1861,6 +1902,7 @@ def update_tier_admin(
         "reward_label": tier.reward_label,
         "reward_value": tier.reward_value,
         "icon_name": tier.icon_name,
+        **_cosmetic_meta_fields(tier.reward_type, tier.reward_value, cosmetics_map),
         "claimed": False,
         "revoked": False,
         "claimable": False,
@@ -2067,4 +2109,5 @@ def revoke_reward_admin(
         if reward.coupon_id is not None
         else None
     )
-    return _serialize_reward(reward, coupon)
+    cosmetics_map = _load_cosmetics_for_items(db, [reward])
+    return _serialize_reward(reward, coupon, cosmetics_map)

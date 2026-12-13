@@ -55,6 +55,7 @@ def start_direct_chat(
         "other_user_id": other.id,
         "other_username": other.username,
         "other_avatar_url": other.avatar_url,
+        "other_avatar_frame_url": other.avatar_frame_url,
         "blind_mailbox_id": chat.blind_mailbox_id,
         "is_friend": is_friend,
         "other_privacy": getattr(other, "social_privacy", "friends"),
@@ -97,6 +98,9 @@ def list_direct_chats(
     chats = db.query(DirectChat).filter(DirectChat.id.in_(chat_ids)).all()
     user_ids = list(other_by_chat.values())
     users = {u.id: u for u in db.query(User).filter(User.id.in_(user_ids)).all()}
+    from services import cosmetic_service
+
+    cosmetic_service.attach_users_cosmetic_urls(db, list(users.values()))
 
     results = []
     for chat in chats:
@@ -112,6 +116,7 @@ def list_direct_chats(
             "other_user_id": other.id,
             "other_username": other.username,
             "other_avatar_url": other.avatar_url,
+            "other_avatar_frame_url": other.avatar_frame_url,
             "blind_mailbox_id": chat.blind_mailbox_id,
             "is_friend": is_friend,
             "is_blocked": is_blocked,

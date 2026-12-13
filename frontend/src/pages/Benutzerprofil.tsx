@@ -9,6 +9,7 @@ import { FunkenAbzeichen } from '@/components/social/FunkenBadge'
 import { Meilensteine } from '@/components/social/Meilensteine'
 import { Nutzungszeit } from '@/components/social/Nutzungszeit'
 import { ProfilKopf } from '@/components/social/ProfilKopf'
+import { SeitenTageszeitHintergrund } from '@/components/layout/TageszeitHintergrund'
 import { istDesktopApp } from '@/services/appUmgebung'
 import { Badge, Button, Kurzinfo, Spinner } from '@maunting/ui'
 import { useAuthStore } from '@/stores/authStore'
@@ -210,7 +211,23 @@ export function Benutzerprofil({ onProfilBearbeiten }: BenutzerprofilProps = {})
   }
 
   return (
-    <div className="mx-auto w-full max-w-4xl space-y-6 pb-8">
+    <div
+      className={
+        profil.profile_background_url
+          ? 'relative isolate -mx-margin-mobile -mt-margin-mobile px-margin-mobile pt-margin-mobile md:-mx-margin-desktop md:-mt-margin-desktop md:px-margin-desktop md:pt-margin-desktop'
+          : undefined
+      }
+    >
+      {profil.profile_background_url && (
+        <>
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-x-0 top-0 -z-20 h-[620px] bg-gradient-to-b from-background via-background/95 to-transparent"
+          />
+          <SeitenTageszeitHintergrund customUrl={profil.profile_background_url} />
+        </>
+      )}
+      <div className="mx-auto w-full max-w-4xl space-y-6 pb-8">
       <Button variant="ghost" size="sm" onClick={() => navigate(-1)} className="gap-1.5 -ml-2">
         <ArrowLeft className="h-4 w-4" />
         <span>{t('common.back')}</span>
@@ -220,6 +237,8 @@ export function Benutzerprofil({ onProfilBearbeiten }: BenutzerprofilProps = {})
         <ProfilKopf
           username={profil.username}
           avatarUrl={profil.avatar_url}
+          frameUrl={profil.avatar_frame_url}
+          bannerUrl={profil.profile_banner_url}
           status={status}
           presence={profil.presence}
           infoText={profil.info?.text}
@@ -351,6 +370,7 @@ export function Benutzerprofil({ onProfilBearbeiten }: BenutzerprofilProps = {})
           )}
         </section>
       )}
+      </div>
     </div>
   )
 }

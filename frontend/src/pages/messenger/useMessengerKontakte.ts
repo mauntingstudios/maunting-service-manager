@@ -60,6 +60,7 @@ export function useMessengerKontakte({ currentUserId, messengerGesperrt, gruppen
       seen.add(uid)
       list.push({
         listKey: key(uid), id: f.id, userId: uid, username: f.username, avatarUrl: f.avatar_url,
+        avatarFrameUrl: f.avatar_frame_url ?? null,
         status: (f.presence?.status as PresenceStatus) || 'invisible',
         deviceType: f.presence?.device_type, client: f.presence?.client ?? null,
         activityKey: f.presence?.activity_key, info: f.info ?? null,
@@ -87,6 +88,7 @@ export function useMessengerKontakte({ currentUserId, messengerGesperrt, gruppen
       list.push({
         listKey: key(dc.other_user_id), id: dc.other_user_id, userId: dc.other_user_id,
         username: dc.other_username, avatarUrl: dc.other_avatar_url || null,
+        avatarFrameUrl: dc.other_avatar_frame_url ?? null,
         status: (dc.presence?.status as PresenceStatus) || 'invisible',
         deviceType: dc.presence?.device_type, client: dc.presence?.client ?? null,
         activityKey: dc.presence?.activity_key, info: dc.info ?? null,
@@ -99,6 +101,7 @@ export function useMessengerKontakte({ currentUserId, messengerGesperrt, gruppen
         list.push({
           listKey: key(p.user_id), id: p.user_id, userId: p.user_id, username: p.username,
           avatarUrl: p.avatar_url || null,
+          avatarFrameUrl: p.avatar_frame_url ?? null,
           status: (p.presence?.status as PresenceStatus) || 'invisible',
           deviceType: p.presence?.device_type, client: p.presence?.client ?? null,
           activityKey: p.presence?.activity_key, info: p.info ?? null,
@@ -109,6 +112,7 @@ export function useMessengerKontakte({ currentUserId, messengerGesperrt, gruppen
         if (existing) {
           existing.isPublicUser = true
           if (p.avatar_url && !existing.avatarUrl) existing.avatarUrl = p.avatar_url
+          if (p.avatar_frame_url && !existing.avatarFrameUrl) existing.avatarFrameUrl = p.avatar_frame_url
         }
       }
     }

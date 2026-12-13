@@ -311,7 +311,7 @@ function Smartcard() {
       )}
       {gekoppelt && user && (
         <div className="flex items-center gap-3 px-2">
-          <Avatar src={user.avatar_url} name={user.username} size="lg" className="shrink-0" />
+          <Avatar src={user.avatar_url} frameSrc={user.avatar_frame_url} name={user.username} size="lg" className="shrink-0" />
           <div className="min-w-0 flex-1">
             <p className="truncate text-body-sm font-medium text-on-surface">{user.username}</p>
             <p className="truncate text-label-sm text-on-surface-variant">{t('browser.wallet.untertitel')}</p>

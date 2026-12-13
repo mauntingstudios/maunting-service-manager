@@ -133,6 +133,7 @@ export function MessengerChatHeader({
       titel={(activeGroup ? gruppenTitel(activeGroup) : activeContact?.username) ?? ''}
       info={activeGroup ? null : activeContact?.info?.text ?? null}
       bild={activeGroup ? activeGroup.avatar_url ?? null : activeContact?.avatarUrl ?? null}
+      rahmen={activeGroup ? null : activeContact?.avatarFrameUrl ?? null}
       stumm={Boolean(blindMailboxId && isChatMuted(blindMailboxId))}
       blockiert={Boolean(activeContact && isBlocked(activeContact.userId))}
       onZurueck={onZurueck}

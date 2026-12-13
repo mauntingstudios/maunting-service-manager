@@ -546,9 +546,10 @@ export type ShopOrderStatus =
 
 export interface ShopOrderItemDto {
   id: number
-  kind: 'plan' | 'addon' | 'pass'
+  kind: 'plan' | 'addon' | 'pass' | 'cosmetic'
   plan_id?: number | null
   addon_id?: number | null
+  cosmetic_id?: number | null
   game_type: string
   name: string
   quantity: number

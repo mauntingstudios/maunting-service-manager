@@ -1,0 +1,1128 @@
+"""Geschäftslogik für den Kosmetik-Katalog (Stufe 3b — Teil 1).
+
+Verwaltet 1:1-Vorlagen, strikte Upload-Sanitisierung (Pillow -> WebP + _static.webp),
+Besitz/Widerruf, sicheres Ausrüsten sowie Pass- und Shop-Einmalkäufe.
+"""
+
+from __future__ import annotations
+
+import io
+import logging
+import math
+import re
+import secrets
+from datetime import datetime, timezone
+from functools import lru_cache
+from pathlib import Path
+from typing import Any
+from uuid import uuid4
+
+from sqlalchemy import func
+from sqlalchemy.orm import Session
+
+from config import settings
+from models import (
+    COSMETIC_KINDS,
+    COSMETIC_SOURCES,
+    CosmeticItem,
+    ShopOrder,
+    ShopOrderItem,
+    User,
+    UserCosmetic,
+)
+from services import _billing_helpers, audit_service, shop_order_service
+from services.media_gallery_service import (
+    MIN_MEDIA_BYTES,
+    WEBP_QUALITY,
+    MediaValidationError,
+    magic_ok,
+    read_scoped_file_bytes,
+    resolve_scoped_dir,
+    unlink_scoped_file,
+)
+
+
+_log = logging.getLogger("msm.cosmetics")
+
+MAX_COSMETIC_FRAMES = 120
+_SAFE_FILE_NAME_RE = re.compile(r"^[a-f0-9]{32}(?:_static)?\.webp$")
+_SLUG_INVALID_RE = re.compile(r"[^a-z0-9-]+")
+_CIRCULAR_TRANSPARENCY_RATIO = 0.95
+_CIRCULAR_RADIUS_RATIO = 0.32
+_ALPHA_TRANSPARENT_THRESHOLD = 10
+
+COSMETIC_SPECS: dict[str, dict[str, Any]] = {
+    "avatar_frame": {
+        "width": 512,
+        "height": 512,
+        "max_bytes": 2 * 1024 * 1024,
+        "allows_jpeg": False,
+        "require_transparent_center": True,
+    },
+    "profile_banner": {
+        "width": 1200,
+        "height": 320,
+        "max_bytes": 4 * 1024 * 1024,
+        "allows_jpeg": True,
+        "require_transparent_center": False,
+    },
+    "profile_background": {
+        "width": 1920,
+        "height": 1080,
+        "max_bytes": 6 * 1024 * 1024,
+        "allows_jpeg": True,
+        "require_transparent_center": False,
+    },
+}
+
+# (request_field, kind, user_column, response_url_field)
+_SLOT_DEFS: tuple[tuple[str, str, str, str], ...] = (
+    ("frame_id", "avatar_frame", "equipped_frame_id", "avatar_frame_url"),
+    ("banner_id", "profile_banner", "equipped_banner_id", "profile_banner_url"),
+    ("background_id", "profile_background", "equipped_background_id", "profile_background_url"),
+)
+
+
+class CosmeticError(Exception):
+    """Basisfehler im Kosmetik-System."""
+
+
+class CosmeticNotFoundError(CosmeticError):
+    """Gesuchter Kosmetik-Artikel existiert nicht (HTTP 404)."""
+
+
+class CosmeticValidationError(CosmeticError):
+    """Ungültige Eingaben oder falsches Slot-Format (HTTP 400/422)."""
+
+
+class CosmeticConflictError(CosmeticError):
+    """Konflikt wie Doppelkauf oder doppelter Slug (HTTP 409)."""
+
+
+class CosmeticForbiddenError(CosmeticError):
+    """Fehlender Besitz oder deaktiviertes Objekt (HTTP 403)."""
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def cosmetics_dir() -> Path:
+    basis = settings.panel_config_dir if settings.panel_config_dir else "."
+    directory = Path(basis) / "data" / "cosmetics"
+    directory.mkdir(parents=True, exist_ok=True)
+    return directory.resolve()
+
+
+def build_asset_url(cosmetic_id: int, *, static: bool = False) -> str:
+    suffix = "?static=1" if static else ""
+    return f"/api/cosmetics/{cosmetic_id}/asset{suffix}"
+
+
+def _normalize_slug(raw_slug: str | None, fallback_title: str) -> str:
+    base = (raw_slug or fallback_title or "").strip().lower()
+    base = _SLUG_INVALID_RE.sub("-", base).strip("-")
+    if len(base) < 2:
+        base = f"cosmetic-{uuid4().hex[:8]}"
+    return base[:80]
+
+
+def _check_avatar_frame_transparency(frame: Any) -> None:
+    width, height = frame.size
+    if "A" not in frame.getbands() and frame.info.get("transparency") is None:
+        raise MediaValidationError(
+            "Avatar-Rahmen erfordert einen Alpha-Kanal mit transparentem Innenkreis."
+        )
+    rgba = frame.convert("RGBA")
+    alpha_bytes = rgba.getchannel("A").tobytes()
+    cx = (width - 1) / 2.0
+    cy = (height - 1) / 2.0
+    r_sq = (_CIRCULAR_RADIUS_RATIO * width) ** 2
+
+    total_pixels = 0
+    transparent_pixels = 0
+    for y in range(height):
+        dy = y - cy
+        dy_sq = dy * dy
+        if dy_sq > r_sq:
+            continue
+        max_dx = math.sqrt(r_sq - dy_sq)
+        x_start = max(0, int(math.floor(cx - max_dx)))
+        x_end = min(width - 1, int(math.ceil(cx + max_dx)))
+        row_offset = y * width
+        for x in range(x_start, x_end + 1):
+            dx = x - cx
+            if dx * dx + dy_sq <= r_sq:
+                total_pixels += 1
+                if alpha_bytes[row_offset + x] <= _ALPHA_TRANSPARENT_THRESHOLD:
+                    transparent_pixels += 1
+
+    if total_pixels == 0 or (transparent_pixels / total_pixels) < _CIRCULAR_TRANSPARENCY_RATIO:
+        raise MediaValidationError(
+            "Avatar-Rahmen muss im Innenkreis (Radius 32 %) zu mindestens 95 % transparent sein."
+        )
+
+
+def sanitize_cosmetic_upload(
+    raw_bytes: bytes,
+    kind: str,
+) -> tuple[bytes, bytes, bool, int, int]:
+    """Prüft Upload-Bytes gegen 1:1-Specs und kodiert sicher zu WebP + _static.webp."""
+    if kind not in COSMETIC_SPECS:
+        raise MediaValidationError("Ungültiger Kosmetik-Typ.")
+    spec = COSMETIC_SPECS[kind]
+    max_bytes = int(spec["max_bytes"])
+    expected_w = int(spec["width"])
+    expected_h = int(spec["height"])
+
+    if not raw_bytes or len(raw_bytes) < MIN_MEDIA_BYTES or len(raw_bytes) > max_bytes:
+        max_mb = max(1, max_bytes // (1024 * 1024))
+        raise MediaValidationError(f"Ungültige Dateigröße (erlaubt bis max. {max_mb} MB).")
+
+    if not magic_ok(raw_bytes, allow_gif=True):
+        raise MediaValidationError(
+            "Ungültiges Dateiformat. Erlaubt sind nur Rasterbilder (PNG, APNG, WebP, GIF"
+            + (", JPEG)." if spec["allows_jpeg"] else ").")
+        )
+    if not spec["allows_jpeg"] and raw_bytes.startswith(b"\xff\xd8\xff"):
+        raise MediaValidationError(
+            "JPEG wird für Avatar-Rahmen wegen fehlender Transparenz nicht unterstützt."
+        )
+
+    try:
+        from PIL import Image, ImageSequence
+    except ImportError as exc:
+        raise MediaValidationError("Bildverarbeitung (Pillow) ist nicht verfügbar.") from exc
+
+    try:
+        with Image.open(io.BytesIO(raw_bytes)) as probe:
+            probe.verify()
+
+        with Image.open(io.BytesIO(raw_bytes)) as img:
+            allowed_formats = (
+                {"PNG", "WEBP", "GIF", "JPEG", "MPO"}
+                if spec["allows_jpeg"]
+                else {"PNG", "WEBP", "GIF"}
+            )
+            if (img.format or "").upper() not in allowed_formats:
+                raise MediaValidationError("Nicht unterstütztes Bildformat.")
+
+            n_frames = int(getattr(img, "n_frames", 1) or 1)
+            if n_frames > MAX_COSMETIC_FRAMES:
+                raise MediaValidationError(
+                    f"Animation darf maximal {MAX_COSMETIC_FRAMES} Frames umfassen."
+                )
+
+            container_has_transparency = img.info.get("transparency") is not None
+            first_frame_has_alpha = (
+                "A" in img.getbands()
+                or container_has_transparency
+                or bool(spec["require_transparent_center"])
+            )
+
+            sanitized_frames: list[Any] = []
+            durations: list[int] = []
+            for idx, frame in enumerate(ImageSequence.Iterator(img)):
+                if idx >= MAX_COSMETIC_FRAMES:
+                    raise MediaValidationError(
+                        f"Animation darf maximal {MAX_COSMETIC_FRAMES} Frames umfassen."
+                    )
+                if frame.size != (expected_w, expected_h):
+                    raise MediaValidationError(
+                        f"Bildmaße müssen exakt {expected_w} × {expected_h} px betragen."
+                    )
+                if idx == 0:
+                    if spec["require_transparent_center"]:
+                        if (
+                            "A" not in frame.getbands()
+                            and frame.info.get("transparency") is None
+                            and not container_has_transparency
+                        ):
+                            raise MediaValidationError(
+                                "Avatar-Rahmen erfordert einen Alpha-Kanal mit transparentem Innenkreis."
+                            )
+                        if container_has_transparency and frame.info.get("transparency") is None:
+                            frame = frame.copy()
+                            frame.info["transparency"] = img.info["transparency"]
+                        _check_avatar_frame_transparency(frame)
+
+                frame_alpha = (
+                    first_frame_has_alpha
+                    or "A" in frame.getbands()
+                    or frame.info.get("transparency") is not None
+                    or container_has_transparency
+                )
+                target_mode = "RGBA" if frame_alpha else "RGB"
+                converted = frame.convert(target_mode)
+                # Frische Pixelkopie ohne EXIF-, ICC- oder Text-Metadaten
+                clean = Image.frombytes(target_mode, converted.size, converted.tobytes())
+                sanitized_frames.append(clean)
+                raw_dur = frame.info.get("duration") or img.info.get("duration") or 100
+                durations.append(max(20, min(10_000, int(raw_dur))))
+
+            if not sanitized_frames:
+                raise MediaValidationError("Bilddatei enthält keine lesbaren Frames.")
+
+            if any(f.mode == "RGBA" for f in sanitized_frames):
+                sanitized_frames = [
+                    f if f.mode == "RGBA" else f.convert("RGBA")
+                    for f in sanitized_frames
+                ]
+
+            static_buf = io.BytesIO()
+            sanitized_frames[0].save(
+                static_buf,
+                format="WEBP",
+                quality=WEBP_QUALITY,
+                method=6,
+            )
+            static_bytes = static_buf.getvalue()
+
+            is_animated = len(sanitized_frames) > 1
+            if is_animated:
+                anim_buf = io.BytesIO()
+                sanitized_frames[0].save(
+                    anim_buf,
+                    format="WEBP",
+                    save_all=True,
+                    append_images=sanitized_frames[1:],
+                    loop=0,
+                    duration=durations,
+                    quality=WEBP_QUALITY,
+                    method=4,
+                )
+                main_bytes = anim_buf.getvalue()
+            else:
+                main_bytes = static_bytes
+
+            return main_bytes, static_bytes, is_animated, expected_w, expected_h
+    except MediaValidationError:
+        raise
+    except Exception as exc:
+        raise MediaValidationError("Bilddatei beschädigt oder nicht lesbar.") from exc
+
+
+@lru_cache(maxsize=8)
+def generate_template_png(kind: str) -> bytes:
+    """Erzeugt exakte 1:1-PNG-Vorlagen (512×512, 1200×320, 1920×1080)."""
+    if kind not in COSMETIC_SPECS:
+        raise CosmeticValidationError("Ungültiger Vorlagen-Typ.")
+
+    from PIL import Image, ImageDraw
+
+    spec = COSMETIC_SPECS[kind]
+    width = int(spec["width"])
+    height = int(spec["height"])
+
+    if kind == "avatar_frame":
+        img = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(img)
+        outer_pad = 12
+        draw.ellipse(
+            [outer_pad, outer_pad, width - outer_pad - 1, height - outer_pad - 1],
+            outline=(99, 102, 241, 220),
+            width=28,
+        )
+        inner_r = int(math.ceil(_CIRCULAR_RADIUS_RATIO * width)) + 6
+        cx = width // 2
+        cy = height // 2
+        draw.ellipse(
+            [cx - inner_r, cy - inner_r, cx + inner_r, cy + inner_r],
+            outline=(16, 185, 129, 200),
+            width=4,
+        )
+        for corner_x, corner_y, sx, sy in (
+            (8, 8, 1, 1),
+            (width - 9, 8, -1, 1),
+            (8, height - 9, 1, -1),
+            (width - 9, height - 9, -1, -1),
+        ):
+            draw.line(
+                [(corner_x, corner_y), (corner_x + 28 * sx, corner_y)],
+                fill=(148, 163, 184, 180),
+                width=3,
+            )
+            draw.line(
+                [(corner_x, corner_y), (corner_x, corner_y + 28 * sy)],
+                fill=(148, 163, 184, 180),
+                width=3,
+            )
+    else:
+        img = Image.new("RGBA", (width, height), (15, 23, 42, 255))
+        draw = ImageDraw.Draw(img)
+        draw.rectangle([0, 0, width - 1, height - 1], outline=(99, 102, 241, 220), width=4)
+        margin_x = 64 if kind == "profile_banner" else 120
+        margin_y = 32 if kind == "profile_banner" else 90
+        draw.rectangle(
+            [margin_x, margin_y, width - margin_x - 1, height - margin_y - 1],
+            outline=(16, 185, 129, 160),
+            width=2,
+        )
+        draw.line([(width // 2, 0), (width // 2, height)], fill=(148, 163, 184, 90), width=2)
+        draw.line([(0, height // 2), (width, height // 2)], fill=(148, 163, 184, 90), width=2)
+
+    out = io.BytesIO()
+    img.save(out, format="PNG", optimize=True)
+    return out.getvalue()
+
+
+def serialize_cosmetic_item(item: CosmeticItem) -> dict[str, Any]:
+    return {
+        "id": item.id,
+        "slug": item.slug,
+        "title": item.title,
+        "description": item.description,
+        "kind": item.kind,
+        "is_animated": bool(item.is_animated),
+        "width": int(item.width),
+        "height": int(item.height),
+        "asset_url": build_asset_url(item.id, static=False),
+        "static_asset_url": build_asset_url(item.id, static=True),
+        "shop_enabled": bool(item.shop_enabled),
+        "price_cents": int(item.price_cents),
+        "currency": item.currency or "EUR",
+        "active": bool(item.active),
+        "created_at": item.created_at,
+        "updated_at": item.updated_at,
+    }
+
+
+def _invalidate_user_cache(user: User) -> None:
+    user.__dict__.pop("_resolved_cosmetics_pair", None)
+
+
+def grant_cosmetic(
+    db: Session,
+    *,
+    user_id: int,
+    cosmetic_id: int,
+    source: str,
+    source_ref_id: int | None = None,
+) -> UserCosmetic:
+    if source not in COSMETIC_SOURCES:
+        raise CosmeticValidationError("Ungültige Herkunft für Kosmetik-Freischaltung.")
+    cosmetic = db.query(CosmeticItem).filter(CosmeticItem.id == cosmetic_id).first()
+    if cosmetic is None:
+        raise CosmeticNotFoundError("Kosmetik-Artikel nicht gefunden.")
+
+    existing = (
+        db.query(UserCosmetic)
+        .filter(
+            UserCosmetic.user_id == user_id,
+            UserCosmetic.cosmetic_id == cosmetic_id,
+            UserCosmetic.source == source,
+            UserCosmetic.source_ref_id == source_ref_id
+            if source_ref_id is not None
+            else UserCosmetic.source_ref_id.is_(None),
+            UserCosmetic.revoked_at.is_(None),
+        )
+        .first()
+    )
+    if existing is not None:
+        return existing
+
+    row = UserCosmetic(
+        user_id=user_id,
+        cosmetic_id=cosmetic_id,
+        source=source,
+        source_ref_id=source_ref_id,
+        granted_at=_now(),
+    )
+    db.add(row)
+    db.flush()
+    user = db.query(User).filter(User.id == user_id).first()
+    if user is not None:
+        _invalidate_user_cache(user)
+    return row
+
+
+def revoke_cosmetic_for_source(
+    db: Session,
+    *,
+    user_id: int,
+    cosmetic_id: int,
+    source: str,
+    source_ref_id: int | None = None,
+    actor_user_id: int | None = None,
+    reason: str = "Widerrufen",
+) -> int:
+    query = db.query(UserCosmetic).filter(
+        UserCosmetic.user_id == user_id,
+        UserCosmetic.cosmetic_id == cosmetic_id,
+        UserCosmetic.source == source,
+        UserCosmetic.revoked_at.is_(None),
+    )
+    if source_ref_id is not None:
+        query = query.filter(UserCosmetic.source_ref_id == source_ref_id)
+
+    rows = query.with_for_update().all()
+    if not rows:
+        return 0
+
+    now = _now()
+    clean_reason = (reason or "Widerrufen").strip()[:500]
+    for row in rows:
+        row.revoked_at = now
+        row.revoked_by = actor_user_id
+        row.revoked_reason = clean_reason
+    db.flush()
+
+    still_owned = (
+        db.query(UserCosmetic.id)
+        .filter(
+            UserCosmetic.user_id == user_id,
+            UserCosmetic.cosmetic_id == cosmetic_id,
+            UserCosmetic.revoked_at.is_(None),
+        )
+        .first()
+        is not None
+    )
+    if not still_owned:
+        user = db.query(User).filter(User.id == user_id).first()
+        if user is not None:
+            for _field, _expected_kind, col_name, _url_key in _SLOT_DEFS:
+                if getattr(user, col_name, None) == cosmetic_id:
+                    setattr(user, col_name, None)
+            _invalidate_user_cache(user)
+    return len(rows)
+
+
+def resolve_users_cosmetic_urls(
+    db: Session, users: list[User]
+) -> dict[int, dict[str, str | None]]:
+    """Löst ausgerüstete Kosmetik-URLs fail-closed im Batch für viele Benutzer auf."""
+    empty = {
+        "avatar_frame_url": None,
+        "profile_banner_url": None,
+        "profile_background_url": None,
+    }
+    if not users:
+        return {}
+
+    result: dict[int, dict[str, str | None]] = {u.id: dict(empty) for u in users}
+    requested_ids: set[int] = set()
+    user_ids: list[int] = []
+    for u in users:
+        has_any = False
+        for cid in (
+            getattr(u, "equipped_frame_id", None),
+            getattr(u, "equipped_banner_id", None),
+            getattr(u, "equipped_background_id", None),
+        ):
+            if cid is not None:
+                requested_ids.add(int(cid))
+                has_any = True
+        if has_any:
+            user_ids.append(u.id)
+
+    if not requested_ids:
+        return result
+
+    active_items = {
+        item.id: item
+        for item in (
+            db.query(CosmeticItem)
+            .filter(CosmeticItem.id.in_(requested_ids), CosmeticItem.active.is_(True))
+            .all()
+        )
+    }
+    if not active_items:
+        return result
+
+    owned_pairs = set(
+        db.query(UserCosmetic.user_id, UserCosmetic.cosmetic_id)
+        .filter(
+            UserCosmetic.user_id.in_(user_ids),
+            UserCosmetic.cosmetic_id.in_(list(active_items.keys())),
+            UserCosmetic.revoked_at.is_(None),
+        )
+        .all()
+    )
+
+    for u in users:
+        urls = result[u.id]
+        for _field, expected_kind, col_name, out_key in _SLOT_DEFS:
+            cid = getattr(u, col_name, None)
+            if cid is None:
+                continue
+            item = active_items.get(int(cid))
+            if item is None or item.kind != expected_kind:
+                continue
+            if (u.id, item.id) in owned_pairs:
+                urls[out_key] = build_asset_url(item.id, static=False)
+    return result
+
+
+def resolve_user_cosmetic_urls(db: Session, user: User) -> dict[str, str | None]:
+    return resolve_users_cosmetic_urls(db, [user]).get(
+        user.id,
+        {
+            "avatar_frame_url": None,
+            "profile_banner_url": None,
+            "profile_background_url": None,
+        },
+    )
+
+
+def attach_users_cosmetic_urls(db: Session, users: list[User]) -> None:
+    """Befüllt das User-Cache-Attribut im Batch (vermeidet N+1 bei Listen)."""
+    if not users:
+        return
+    resolved = resolve_users_cosmetic_urls(db, users)
+    for u in users:
+        key = (
+            getattr(u, "equipped_frame_id", None),
+            getattr(u, "equipped_banner_id", None),
+            getattr(u, "equipped_background_id", None),
+        )
+        u.__dict__["_resolved_cosmetics_pair"] = (key, resolved[u.id])
+
+
+def resolve_users_frame_urls(db: Session, user_ids: list[int]) -> dict[int, str | None]:
+    clean_ids = sorted({int(uid) for uid in user_ids if uid})
+    if not clean_ids:
+        return {}
+    rows = db.query(User).filter(User.id.in_(clean_ids)).all()
+    resolved = resolve_users_cosmetic_urls(db, rows)
+    return {uid: resolved.get(uid, {}).get("avatar_frame_url") for uid in clean_ids}
+
+
+def equip_cosmetics(
+    db: Session,
+    user: User,
+    *,
+    fields_set: set[str],
+    frame_id: int | None = None,
+    banner_id: int | None = None,
+    background_id: int | None = None,
+) -> dict[str, Any]:
+    requested = {
+        "frame_id": frame_id,
+        "banner_id": banner_id,
+        "background_id": background_id,
+    }
+    updates: dict[str, int | None] = {}
+    for field_name, expected_kind, col_name, _url_key in _SLOT_DEFS:
+        if field_name not in fields_set:
+            continue
+        cid = requested[field_name]
+        if cid is None:
+            updates[col_name] = None
+            continue
+        item = db.query(CosmeticItem).filter(CosmeticItem.id == cid).first()
+        if item is None:
+            raise CosmeticNotFoundError("Kosmetik-Artikel nicht gefunden.")
+        if item.kind != expected_kind:
+            raise CosmeticValidationError("Dieser Artikel passt nicht zu diesem Profilbereich.")
+        if not item.active:
+            raise CosmeticForbiddenError("Dieser Artikel ist derzeit deaktiviert.")
+        owned = (
+            db.query(UserCosmetic.id)
+            .filter(
+                UserCosmetic.user_id == user.id,
+                UserCosmetic.cosmetic_id == item.id,
+                UserCosmetic.revoked_at.is_(None),
+            )
+            .first()
+            is not None
+        )
+        if not owned:
+            raise CosmeticForbiddenError("Du besitzt diesen Kosmetik-Artikel nicht.")
+        updates[col_name] = item.id
+
+    for col_name, value in updates.items():
+        setattr(user, col_name, value)
+    _invalidate_user_cache(user)
+    db.commit()
+    db.refresh(user)
+    _invalidate_user_cache(user)
+    return get_user_cosmetics_me(db, user)
+
+
+def get_user_cosmetics_me(db: Session, user: User) -> dict[str, Any]:
+    rows = (
+        db.query(UserCosmetic, CosmeticItem)
+        .join(CosmeticItem, CosmeticItem.id == UserCosmetic.cosmetic_id)
+        .filter(
+            UserCosmetic.user_id == user.id,
+            UserCosmetic.revoked_at.is_(None),
+        )
+        .order_by(UserCosmetic.granted_at.desc(), UserCosmetic.id.desc())
+        .all()
+    )
+
+    urls = resolve_user_cosmetic_urls(db, user)
+    equipped_ids = {
+        "avatar_frame": user.equipped_frame_id if urls["avatar_frame_url"] else None,
+        "profile_banner": user.equipped_banner_id if urls["profile_banner_url"] else None,
+        "profile_background": (
+            user.equipped_background_id if urls["profile_background_url"] else None
+        ),
+    }
+
+    seen_cosmetics: set[int] = set()
+    items_out: list[dict[str, Any]] = []
+    for uc, item in rows:
+        if item.id in seen_cosmetics:
+            continue
+        seen_cosmetics.add(item.id)
+        items_out.append(
+            {
+                "id": uc.id,
+                "cosmetic_id": item.id,
+                "slug": item.slug,
+                "title": item.title,
+                "description": item.description,
+                "kind": item.kind,
+                "is_animated": bool(item.is_animated),
+                "width": int(item.width),
+                "height": int(item.height),
+                "asset_url": build_asset_url(item.id, static=False),
+                "static_asset_url": build_asset_url(item.id, static=True),
+                "active": bool(item.active),
+                "source": uc.source,
+                "source_ref_id": uc.source_ref_id,
+                "granted_at": uc.granted_at,
+                "equipped": equipped_ids.get(item.kind) == item.id,
+            }
+        )
+
+    return {
+        "items": items_out,
+        "equipped": {
+            "frame_id": equipped_ids["avatar_frame"],
+            "banner_id": equipped_ids["profile_banner"],
+            "background_id": equipped_ids["profile_background"],
+            **urls,
+        },
+    }
+
+
+def get_cosmetics_shop(db: Session, user: User | None) -> dict[str, Any]:
+    rows = (
+        db.query(CosmeticItem)
+        .filter(CosmeticItem.active.is_(True), CosmeticItem.shop_enabled.is_(True))
+        .order_by(CosmeticItem.kind.asc(), CosmeticItem.price_cents.asc(), CosmeticItem.id.desc())
+        .all()
+    )
+    owned_ids: set[int] = set()
+    if user is not None and rows:
+        owned_ids = {
+            cid
+            for (cid,) in (
+                db.query(UserCosmetic.cosmetic_id)
+                .filter(
+                    UserCosmetic.user_id == user.id,
+                    UserCosmetic.cosmetic_id.in_([r.id for r in rows]),
+                    UserCosmetic.revoked_at.is_(None),
+                )
+                .all()
+            )
+        }
+
+    return {
+        "items": [
+            {
+                **serialize_cosmetic_item(row),
+                "owned": row.id in owned_ids,
+            }
+            for row in rows
+        ],
+        "payment_mode": _billing_helpers.resolve_payment_mode(
+            debug_mode=bool(settings.debug)
+        ),
+        "billing_defaults": (
+            _billing_helpers.load_billing_defaults(db, user) if user is not None else None
+        ),
+    }
+
+
+def list_cosmetics_admin(db: Session) -> list[dict[str, Any]]:
+    rows = (
+        db.query(CosmeticItem)
+        .order_by(CosmeticItem.created_at.desc(), CosmeticItem.id.desc())
+        .all()
+    )
+    return [serialize_cosmetic_item(row) for row in rows]
+
+
+def create_cosmetic_admin(
+    db: Session,
+    actor: User,
+    *,
+    title: str,
+    kind: str,
+    raw_bytes: bytes,
+    slug: str | None = None,
+    description: str | None = None,
+    shop_enabled: bool = False,
+    price_cents: int = 0,
+    currency: str = "EUR",
+    active: bool = True,
+) -> dict[str, Any]:
+    clean_title = (title or "").strip()
+    if not clean_title or len(clean_title) > 160:
+        raise CosmeticValidationError("Titel muss zwischen 1 und 160 Zeichen lang sein.")
+    if kind not in COSMETIC_KINDS:
+        raise CosmeticValidationError("Ungültiger Kosmetik-Typ.")
+    if price_cents < 0 or price_cents > 1_000_000:
+        raise CosmeticValidationError("Ungültiger Preis.")
+
+    clean_slug = _normalize_slug(slug, clean_title)
+    if (
+        db.query(CosmeticItem.id)
+        .filter(func.lower(CosmeticItem.slug) == clean_slug.lower())
+        .first()
+        is not None
+    ):
+        raise CosmeticConflictError("Ein Kosmetik-Artikel mit diesem Slug existiert bereits.")
+
+    main_bytes, static_bytes, is_animated, width, height = sanitize_cosmetic_upload(
+        raw_bytes, kind
+    )
+
+    base_id = uuid4().hex
+    file_name = f"{base_id}.webp"
+    static_file_name = f"{base_id}_static.webp"
+    target_dir = cosmetics_dir()
+    main_path = resolve_scoped_dir(target_dir, file_name)
+    static_path = resolve_scoped_dir(target_dir, static_file_name)
+    main_path.write_bytes(main_bytes)
+    static_path.write_bytes(static_bytes)
+
+    now = _now()
+    item = CosmeticItem(
+        slug=clean_slug,
+        title=clean_title,
+        description=(description or "").strip() or None,
+        kind=kind,
+        file_name=file_name,
+        static_file_name=static_file_name,
+        is_animated=is_animated,
+        width=width,
+        height=height,
+        shop_enabled=bool(shop_enabled),
+        price_cents=int(price_cents),
+        currency=(currency or "EUR").strip().upper()[:8] or "EUR",
+        active=bool(active),
+        created_by=actor.id,
+        created_at=now,
+        updated_at=now,
+    )
+    try:
+        db.add(item)
+        db.flush()
+    except Exception:
+        unlink_scoped_file(target_dir, file_name)
+        unlink_scoped_file(target_dir, static_file_name)
+        db.rollback()
+        raise
+
+    audit_service.record_privileged_action(
+        db,
+        user_id=actor.id,
+        action="cosmetics.item.created",
+        target_type="cosmetic_item",
+        target_id=item.id,
+        details={"slug": item.slug, "kind": item.kind, "is_animated": item.is_animated},
+    )
+    db.commit()
+    db.refresh(item)
+    return serialize_cosmetic_item(item)
+
+
+def update_cosmetic_admin(
+    db: Session,
+    actor: User,
+    cosmetic_id: int,
+    *,
+    fields_set: set[str],
+    title: str | None = None,
+    description: str | None = None,
+    shop_enabled: bool | None = None,
+    price_cents: int | None = None,
+    currency: str | None = None,
+    active: bool | None = None,
+) -> dict[str, Any]:
+    item = db.query(CosmeticItem).filter(CosmeticItem.id == cosmetic_id).first()
+    if item is None:
+        raise CosmeticNotFoundError("Kosmetik-Artikel nicht gefunden.")
+
+    if "title" in fields_set and title is not None:
+        clean_title = title.strip()
+        if not clean_title:
+            raise CosmeticValidationError("Titel darf nicht leer sein.")
+        item.title = clean_title
+    if "description" in fields_set:
+        item.description = (description or "").strip() or None
+    if "shop_enabled" in fields_set and shop_enabled is not None:
+        item.shop_enabled = bool(shop_enabled)
+    if "price_cents" in fields_set and price_cents is not None:
+        if price_cents < 0:
+            raise CosmeticValidationError("Preis darf nicht negativ sein.")
+        item.price_cents = int(price_cents)
+    if "currency" in fields_set and currency is not None:
+        item.currency = currency.strip().upper()[:8] or "EUR"
+    if "active" in fields_set and active is not None:
+        item.active = bool(active)
+
+    item.updated_at = _now()
+    audit_service.record_privileged_action(
+        db,
+        user_id=actor.id,
+        action="cosmetics.item.updated",
+        target_type="cosmetic_item",
+        target_id=item.id,
+        details={"active": item.active, "shop_enabled": item.shop_enabled},
+    )
+    db.commit()
+    db.refresh(item)
+    return serialize_cosmetic_item(item)
+
+
+def delete_cosmetic_admin(
+    db: Session,
+    actor: User,
+    cosmetic_id: int,
+) -> None:
+    item = db.query(CosmeticItem).filter(CosmeticItem.id == cosmetic_id).first()
+    if item is None:
+        raise CosmeticNotFoundError("Kosmetik-Artikel nicht gefunden.")
+
+    file_name = item.file_name
+    static_file_name = item.static_file_name
+    slug = item.slug
+
+    for col in (
+        User.equipped_frame_id,
+        User.equipped_banner_id,
+        User.equipped_background_id,
+    ):
+        db.query(User).filter(col == item.id).update({col: None}, synchronize_session=False)
+
+    db.delete(item)
+    audit_service.record_privileged_action(
+        db,
+        user_id=actor.id,
+        action="cosmetics.item.deleted",
+        target_type="cosmetic_item",
+        target_id=cosmetic_id,
+        details={"slug": slug},
+    )
+    db.commit()
+
+    target_dir = cosmetics_dir()
+    unlink_scoped_file(target_dir, file_name)
+    unlink_scoped_file(target_dir, static_file_name)
+
+
+def get_cosmetic_asset_bytes(
+    db: Session, cosmetic_id: int, *, static: bool = False
+) -> tuple[bytes, str]:
+    item = (
+        db.query(CosmeticItem)
+        .filter(CosmeticItem.id == cosmetic_id, CosmeticItem.active.is_(True))
+        .first()
+    )
+    if item is None:
+        raise CosmeticNotFoundError("Kosmetik-Artikel nicht gefunden.")
+
+    chosen_name = item.static_file_name if (static or not item.is_animated) else item.file_name
+    if not _SAFE_FILE_NAME_RE.match(chosen_name):
+        raise CosmeticNotFoundError("Asset-Datei ungültig.")
+
+    raw = read_scoped_file_bytes(cosmetics_dir(), chosen_name)
+    if raw is None:
+        raise CosmeticNotFoundError("Asset-Datei nicht gefunden.")
+
+    etag = f'"{item.id}-{"s" if static else "a"}-{chosen_name}"'
+    return raw, etag
+
+
+def create_cosmetic_checkout(
+    db: Session,
+    user: User,
+    cosmetic_id: int,
+    *,
+    use_demo: bool = False,
+    coupon_code: str | None = None,
+    buyer_name: str | None = None,
+    buyer_street: str | None = None,
+    buyer_postal_code: str | None = None,
+    buyer_city: str | None = None,
+    buyer_country: str | None = None,
+    buyer_email: str | None = None,
+    return_url: str | None = None,
+    cancel_url: str | None = None,
+) -> dict[str, Any]:
+    cosmetic = db.query(CosmeticItem).filter(CosmeticItem.id == cosmetic_id).first()
+    if cosmetic is None:
+        raise CosmeticNotFoundError("Kosmetik-Artikel nicht gefunden.")
+    if not cosmetic.active or not cosmetic.shop_enabled:
+        raise CosmeticConflictError("Dieser Kosmetik-Artikel ist im Shop nicht verfügbar.")
+
+    already_owned = (
+        db.query(UserCosmetic.id)
+        .filter(
+            UserCosmetic.user_id == user.id,
+            UserCosmetic.cosmetic_id == cosmetic.id,
+            UserCosmetic.revoked_at.is_(None),
+        )
+        .first()
+        is not None
+    )
+    if already_owned:
+        raise CosmeticConflictError("Dieser Kosmetik-Artikel befindet sich bereits in deinem Besitz.")
+
+    try:
+        buyer = _billing_helpers.normalize_buyer_fields(
+            buyer_name=buyer_name,
+            buyer_street=buyer_street,
+            buyer_postal_code=buyer_postal_code,
+            buyer_city=buyer_city,
+            buyer_country=buyer_country,
+            buyer_email=buyer_email,
+        )
+        (
+            coupon,
+            clean_coupon_code,
+            coupon_discount_cents,
+            gross_cents,
+            resolved_return_url,
+            resolved_cancel_url,
+        ) = _billing_helpers.validate_coupon_and_urls(
+            db,
+            coupon_code=coupon_code,
+            kind="cosmetic",
+            gross_before_coupon_cents=int(cosmetic.price_cents),
+            use_demo=use_demo,
+            debug_mode=bool(settings.debug),
+            return_url=return_url,
+            cancel_url=cancel_url,
+        )
+    except _billing_helpers.BillingConflictError as exc:
+        raise CosmeticConflictError(str(exc)) from exc
+    except _billing_helpers.BillingValidationError as exc:
+        raise CosmeticValidationError(str(exc)) from exc
+
+    tax_rate, net_cents, tax_cents = _billing_helpers.compute_tax_breakdown(gross_cents)
+
+    order = ShopOrder(
+        number=f"COSM-TMP-{secrets.token_hex(6).upper()}",
+        user_id=user.id,
+        status="pending_payment",
+        currency=cosmetic.currency or "EUR",
+        billing_interval="month",
+        billing_mode="prepaid",
+        months=1,
+        discount_percent=0,
+        coupon_code=clean_coupon_code,
+        coupon_discount_cents=coupon_discount_cents,
+        buyer_name=buyer["buyer_name"],
+        buyer_street=buyer["buyer_street"],
+        buyer_postal_code=buyer["buyer_postal_code"],
+        buyer_city=buyer["buyer_city"],
+        buyer_country=buyer["buyer_country"],
+        buyer_email=buyer["buyer_email"],
+        net_cents=net_cents,
+        tax_cents=tax_cents,
+        gross_cents=gross_cents,
+        payment_provider="demo" if use_demo else ("coupon" if gross_cents == 0 else "stripe"),
+    )
+    db.add(order)
+    db.flush()
+    order.number = shop_order_service.next_order_number(order)
+
+    order_item = ShopOrderItem(
+        order_id=order.id,
+        kind="cosmetic",
+        plan_id=None,
+        addon_id=None,
+        cosmetic_id=cosmetic.id,
+        game_type="kosmetik",
+        name=cosmetic.title[:255],
+        quantity=1,
+        unit_price_cents=int(cosmetic.price_cents),
+        tax_rate_percent=tax_rate,
+        net_cents=net_cents,
+        tax_cents=tax_cents,
+        gross_cents=gross_cents,
+    )
+    db.add(order_item)
+    db.flush()
+
+    try:
+        paid_or_pending_order, checkout_url = _billing_helpers.finalize_one_time_order_checkout(
+            db,
+            order=order,
+            order_item=order_item,
+            user=user,
+            coupon=coupon,
+            use_demo=use_demo,
+            resolved_return_url=resolved_return_url,
+            resolved_cancel_url=resolved_cancel_url or "/shop?checkout=abgebrochen",
+            idempotency_prefix="cosmetic-checkout",
+        )
+    except _billing_helpers.BillingConflictError as exc:
+        raise CosmeticConflictError(str(exc)) from exc
+    except _billing_helpers.BillingServiceError as exc:
+        raise CosmeticError(str(exc)) from exc
+
+    return {
+        "order_id": paid_or_pending_order.id,
+        "order_number": paid_or_pending_order.number,
+        "status": paid_or_pending_order.status,
+        "cosmetic_id": cosmetic.id,
+        "gross_cents": paid_or_pending_order.gross_cents,
+        "currency": paid_or_pending_order.currency,
+        "checkout_url": checkout_url,
+    }
+
+
+def on_order_paid(db: Session, order: ShopOrder) -> None:
+    """Gewährt gekaufte Kosmetik-Artikel idempotent bei Zahlungseingang."""
+    items = (
+        db.query(ShopOrderItem)
+        .filter(
+            ShopOrderItem.order_id == order.id,
+            ShopOrderItem.kind == "cosmetic",
+            ShopOrderItem.cosmetic_id.isnot(None),
+        )
+        .all()
+    )
+    for item in items:
+        if item.cosmetic_id is None:
+            continue
+        if db.query(CosmeticItem.id).filter(CosmeticItem.id == item.cosmetic_id).first() is None:
+            continue
+        grant_cosmetic(
+            db,
+            user_id=order.user_id,
+            cosmetic_id=int(item.cosmetic_id),
+            source="shop",
+            source_ref_id=order.id,
+        )
+
+
+def on_order_refunded(db: Session, order: ShopOrder) -> None:
+    """Widerruft gekaufte Kosmetik-Artikel bei Erstattung/Chargeback fail-closed."""
+    items = (
+        db.query(ShopOrderItem)
+        .filter(
+            ShopOrderItem.order_id == order.id,
+            ShopOrderItem.kind == "cosmetic",
+            ShopOrderItem.cosmetic_id.isnot(None),
+        )
+        .all()
+    )
+    for item in items:
+        if item.cosmetic_id is None:
+            continue
+        revoke_cosmetic_for_source(
+            db,
+            user_id=order.user_id,
+            cosmetic_id=int(item.cosmetic_id),
+            source="shop",
+            source_ref_id=order.id,
+            reason="Shop-Bestellung erstattet",
+        )

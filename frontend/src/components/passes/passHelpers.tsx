@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { Award, Cpu, Crown, Gift, HardDrive, TicketPercent, Zap } from 'lucide-react'
+import { Award, Cpu, Crown, Gift, HardDrive, Sparkles, TicketPercent, Zap } from 'lucide-react'
 import { getRoleIconComponent } from '@maunting/ui'
 import type { PassDetailResponse, PassRewardType } from '@/api/passes'
 
@@ -81,6 +81,8 @@ export function renderPassRewardIcon(
       return <Crown className={className} aria-hidden="true" />
     case 'badge':
       return <Award className={className} aria-hidden="true" />
+    case 'cosmetic':
+      return <Sparkles className={className} aria-hidden="true" />
     default:
       return <Gift className={className} aria-hidden="true" />
   }
@@ -90,7 +92,7 @@ export function summarizeRewardValue(
   rewardType: PassRewardType | string,
   rewardValue: string | null | undefined,
 ): string | null {
-  if (!rewardValue) return null
+  if (!rewardValue || rewardType === 'cosmetic') return null
   const trimmed = rewardValue.trim()
   if (!trimmed) return null
   try {

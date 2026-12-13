@@ -73,6 +73,7 @@ export function KontoRahmen() {
           {user && (
             <Avatar
               src={user.avatar_url}
+              frameSrc={user.avatar_frame_url}
               name={user.username}
               size="lg"
               className="shrink-0"

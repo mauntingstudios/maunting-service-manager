@@ -12,6 +12,7 @@ export interface FriendItem {
   user_id: number
   username: string
   avatar_url?: string | null
+  avatar_frame_url?: string | null
   status: 'pending' | 'accepted' | 'blocked'
   is_requester: boolean
   presence?: PresenceItem | null
@@ -115,6 +116,9 @@ export interface PublicProfileResponse {
   user_id: number
   username: string
   avatar_url?: string | null
+  avatar_frame_url?: string | null
+  profile_banner_url?: string | null
+  profile_background_url?: string | null
   privacy: 'private' | 'friends' | 'public'
   is_friend?: boolean
   /** Tag der Registrierung (`YYYY-MM-DD`), ohne Uhrzeit. */
@@ -533,6 +537,7 @@ export interface ChatGroupMemberItem {
   user_id: number
   username: string
   avatar_url?: string | null
+  avatar_frame_url?: string | null
   role: string
   permissions?: string | null
   /**
@@ -625,6 +630,7 @@ export interface DirectChatItem {
   other_user_id: number
   other_username: string
   other_avatar_url?: string | null
+  other_avatar_frame_url?: string | null
   blind_mailbox_id: string
   is_friend: boolean
   is_blocked?: boolean

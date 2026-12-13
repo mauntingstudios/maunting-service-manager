@@ -1,8 +1,10 @@
 import { User as UserIcon } from 'lucide-react'
 import { useBildquelle } from '@/hooks/useBildquelle'
+import { useReducedMotionUrl } from '@/lib/useReducedMotionUrl'
 
 export interface AvatarProps {
   src?: string | null
+  frameSrc?: string | null
   name?: string | null
   size?: 'xs' | 'sm' | 'md' | 'lg' | 'xl' | '2xl'
   status?: 'online' | 'offline' | 'idle' | 'dnd' | null
@@ -59,6 +61,7 @@ const statusColors = {
 
 export function Avatar({
   src,
+  frameSrc,
   name,
   size = 'md',
   status,
@@ -67,12 +70,19 @@ export function Avatar({
   resolveUrl,
 }: AvatarProps) {
   const { quelle, fehlgeschlagen, bildFehler } = useBildquelle(src ?? null, resolveUrl)
+  const effektiverRahmen = useReducedMotionUrl(frameSrc)
+  const {
+    quelle: rahmenQuelle,
+    fehlgeschlagen: rahmenFehlgeschlagen,
+    bildFehler: rahmenBildFehler,
+  } = useBildquelle(effektiverRahmen, resolveUrl)
 
   const initials = name
     ? name.trim().slice(0, 2).toUpperCase()
     : ''
 
   const showImage = Boolean(quelle) && !fehlgeschlagen
+  const showFrame = Boolean(rahmenQuelle) && !rahmenFehlgeschlagen
 
   return (
     <div
@@ -94,9 +104,19 @@ export function Avatar({
         )}
       </div>
 
+      {showFrame && (
+        <img
+          src={rahmenQuelle!}
+          alt=""
+          aria-hidden="true"
+          onError={rahmenBildFehler}
+          className="pointer-events-none absolute inset-0 z-[5] h-full w-full object-contain"
+        />
+      )}
+
       {status && (
         <span
-          className={`absolute rounded-full border-background ${statusColors[status]} ${statusIndicatorSizes[size]}`}
+          className={`absolute z-10 rounded-full border-background ${statusColors[status]} ${statusIndicatorSizes[size]}`}
           aria-label={status}
         />
       )}

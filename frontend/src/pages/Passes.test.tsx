@@ -382,4 +382,52 @@ describe('Passes', () => {
       ),
     )
   })
+
+  it('zeigt Kosmetik-Stufe mit echter Grafik im Podest des Pass-Hero', async () => {
+    vi.stubEnv('VITE_API_URL', '')
+    useAuthStore.setState({
+      user: {
+        id: 1,
+        username: 'testuser',
+        email: 'test@example.de',
+        is_owner: false,
+        is_active: true,
+        email_verified: true,
+        two_factor_enabled: false,
+        email_notifications: true,
+        ai_notifications: true,
+        role_id: null,
+        avatar_url: '/api/auth/avatar/u.png',
+        created_at: '2026-12-01T00:00:00Z',
+      },
+    })
+    vi.mocked(passesApi.getPassesOverview).mockResolvedValue(
+      makeOverview([
+        makePass({
+          tiers: [
+            {
+              id: 50,
+              pass_id: 1,
+              level: 1,
+              track: 'free',
+              reward_type: 'cosmetic',
+              reward_label: 'Diamant-Rahmen',
+              reward_value: '{"cosmetic_id":8}',
+              icon_name: null,
+              cosmetic_id: 8,
+              cosmetic_kind: 'avatar_frame',
+              cosmetic_asset_url: '/api/cosmetics/8/asset',
+              claimed: false,
+              revoked: false,
+              claimable: true,
+            },
+          ],
+        }),
+      ]),
+    )
+
+    const { container } = renderPasses()
+    expect(await screen.findByRole('heading', { name: 'Diamant-Rahmen' })).toBeInTheDocument()
+    expect(container.querySelector('img[src="/api/cosmetics/8/asset"]')).toBeInTheDocument()
+  })
 })
