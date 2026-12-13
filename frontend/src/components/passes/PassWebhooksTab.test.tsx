@@ -132,7 +132,9 @@ describe('PassWebhooksTab', () => {
     // Test senden & Zustellungen pruefen.
     fireEvent.click(screen.getByRole('button', { name: i18n.t('passes.webhooks.sendTest') }))
     await waitFor(() => expect(passesApi.testPassWebhookAdmin).toHaveBeenCalledWith(3))
-    expect(await screen.findByTestId('webhook-deliveries-3')).toHaveTextContent('pass.test')
+    expect(await screen.findByTestId('webhook-deliveries-3')).toHaveTextContent(
+      i18n.t('passes.webhooks.events.pass.test'),
+    )
 
     // Secret-Rotation
     fireEvent.click(screen.getByRole('button', { name: i18n.t('passes.webhooks.rotateSecret') }))

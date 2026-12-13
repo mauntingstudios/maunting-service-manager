@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { X } from 'lucide-react'
+import { Info, X } from 'lucide-react'
 import {
   Button,
   DateTimePicker,
@@ -37,8 +37,10 @@ import {
 } from '@/api/passes'
 import { SanitizedApiError } from '@/api/client'
 import { listCosmeticsAdmin, type CosmeticItemDto } from '@/api/cosmetics'
+import { CosmeticPreview } from '@/components/cosmetics/CosmeticPreview'
 import { still } from '@/lib/still'
 import { toast } from '@/stores/toastStore'
+import { parseInstantPerks } from './passHelpers'
 
 function toSlug(raw: string): string {
   const ascii = raw
@@ -70,6 +72,81 @@ function toIsoOrNull(val: string): string | null {
   return Number.isNaN(d.getTime()) ? null : d.toISOString()
 }
 
+function parsePositiveIntFromRaw(raw: string | null | undefined, keys: string[], fallback: number): number {
+  if (!raw) return fallback
+  const trimmed = raw.trim()
+  if (/^\d+$/.test(trimmed)) {
+    const num = Number(trimmed)
+    return num > 0 ? num : fallback
+  }
+  try {
+    const parsed = JSON.parse(trimmed) as Record<string, unknown>
+    if (parsed && typeof parsed === 'object') {
+      for (const k of keys) {
+        const val = Number(parsed[k] ?? 0)
+        if (Number.isFinite(val) && val > 0) return Math.floor(val)
+      }
+    }
+  } catch {
+    return fallback
+  }
+  return fallback
+}
+
+type CouponScope = 'all' | 'plans' | 'addons'
+type CouponMode = 'percent' | 'fixed_cents'
+
+interface ParsedCouponSpec {
+  mode: CouponMode
+  percent: string
+  fixedEuro: string
+  scope: CouponScope
+  minOrderEuro: string
+  validDays: string
+}
+
+function parseCouponSpec(raw: string | null | undefined): ParsedCouponSpec {
+  const defaults: ParsedCouponSpec = {
+    mode: 'percent',
+    percent: '15',
+    fixedEuro: '5.00',
+    scope: 'all',
+    minOrderEuro: '',
+    validDays: '30',
+  }
+  if (!raw) return defaults
+  try {
+    const parsed = JSON.parse(raw.trim()) as Record<string, unknown>
+    if (!parsed || typeof parsed !== 'object') return defaults
+    const isFixed =
+      parsed.discount_type === 'fixed_cents' ||
+      (parsed.fixed_cents !== undefined && parsed.discount_type !== 'percent')
+    const rawPercent = Number(parsed.discount_value ?? parsed.discount_percent ?? parsed.percent ?? parsed.value ?? 15)
+    const rawCents = Number(parsed.discount_value ?? parsed.fixed_cents ?? parsed.amount_cents ?? parsed.value ?? 500)
+    const rawScope = String(parsed.scope ?? 'all')
+    const scope: CouponScope =
+      rawScope === 'plans' || rawScope === 'addons' ? rawScope : 'all'
+    const minGross = Number(parsed.min_gross_cents ?? 0)
+    const validDays = Number(parsed.valid_days ?? 0)
+    return {
+      mode: isFixed ? 'fixed_cents' : 'percent',
+      percent: String(Math.min(99, Math.max(1, Number.isFinite(rawPercent) && rawPercent > 0 ? Math.floor(rawPercent) : 15))),
+      fixedEuro: ((Number.isFinite(rawCents) && rawCents > 0 ? rawCents : 500) / 100).toFixed(2),
+      scope,
+      minOrderEuro: Number.isFinite(minGross) && minGross > 0 ? (minGross / 100).toFixed(2) : '',
+      validDays: String(Number.isFinite(validDays) && validDays > 0 ? Math.floor(validDays) : 0),
+    }
+  } catch {
+    return defaults
+  }
+}
+
+function parseEuroInputToCents(raw: string): number {
+  const num = Number(raw.trim().replace(',', '.'))
+  if (!Number.isFinite(num) || num <= 0) return 0
+  return Math.round(num * 100)
+}
+
 export interface PassFormDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -81,12 +158,10 @@ export function PassFormDialog({ open, onOpenChange, passToEdit, onSaved }: Pass
   const { t, i18n } = useTranslation()
   const pickerLocale = i18n.language?.startsWith('en') ? 'en' : 'de'
 
-  const [slug, setSlug] = useState('')
-  const [slugEdited, setSlugEdited] = useState(false)
   const [title, setTitle] = useState('')
   const [seasonName, setSeasonName] = useState('')
   const [chapterName, setChapterName] = useState('')
-  const [tokenName, setTokenName] = useState('Pass-Token')
+  const [tokenName, setTokenName] = useState('Pass-Punkte')
   const [description, setDescription] = useState('')
   const [status, setStatus] = useState<PassStatus>('active')
   const [startsAt, setStartsAt] = useState('')
@@ -97,6 +172,9 @@ export function PassFormDialog({ open, onOpenChange, passToEdit, onSaved }: Pass
   const [xpPerLevel, setXpPerLevel] = useState('100')
   const [dailyCheckinXp, setDailyCheckinXp] = useState('25')
   const [streakBonusXp, setStreakBonusXp] = useState('50')
+  const [perkVaultMb, setPerkVaultMb] = useState('0')
+  const [perkAiMb, setPerkAiMb] = useState('0')
+  const [perkXpMultiplier, setPerkXpMultiplier] = useState('1')
   const [isFeatured, setIsFeatured] = useState(false)
   const [notifyUsers, setNotifyUsers] = useState(true)
   const [formError, setFormError] = useState<string | null>(null)
@@ -106,8 +184,7 @@ export function PassFormDialog({ open, onOpenChange, passToEdit, onSaved }: Pass
     if (!open) return
     setFormError(null)
     if (passToEdit) {
-      setSlug(passToEdit.slug)
-      setSlugEdited(true)
+      const perks = parseInstantPerks(passToEdit.instant_perks)
       setTitle(passToEdit.title)
       setSeasonName(passToEdit.season_name)
       setChapterName(passToEdit.chapter_name ?? '')
@@ -122,15 +199,16 @@ export function PassFormDialog({ open, onOpenChange, passToEdit, onSaved }: Pass
       setXpPerLevel(String(passToEdit.xp_per_level))
       setDailyCheckinXp(String(passToEdit.daily_checkin_xp))
       setStreakBonusXp(String(passToEdit.streak_bonus_xp))
+      setPerkVaultMb(String(perks.vaultMb))
+      setPerkAiMb(String(perks.aiMb))
+      setPerkXpMultiplier(perks.xpMultiplier ? String(perks.xpMultiplier) : '1')
       setIsFeatured(passToEdit.is_featured)
       setNotifyUsers(true)
     } else {
-      setSlug('')
-      setSlugEdited(false)
       setTitle('')
       setSeasonName('')
       setChapterName('')
-      setTokenName('Pass-Token')
+      setTokenName('Pass-Punkte')
       setDescription('')
       setStatus('active')
       setStartsAt('')
@@ -141,23 +219,18 @@ export function PassFormDialog({ open, onOpenChange, passToEdit, onSaved }: Pass
       setXpPerLevel('100')
       setDailyCheckinXp('25')
       setStreakBonusXp('50')
+      setPerkVaultMb('0')
+      setPerkAiMb('0')
+      setPerkXpMultiplier('1')
       setIsFeatured(false)
       setNotifyUsers(true)
     }
   }, [open, passToEdit])
 
-  const handleTitleChange = (nextTitle: string) => {
-    setTitle(nextTitle)
-    setFormError(null)
-    if (!passToEdit && !slugEdited) {
-      setSlug(toSlug(nextTitle))
-    }
-  }
-
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     setFormError(null)
-    const effectiveSlug = toSlug(slug || title)
+    const effectiveSlug = toSlug(title)
     if (!title.trim() || !seasonName.trim()) {
       setFormError(t('passes.admin.errors.titleAndSeasonRequired'))
       return
@@ -173,6 +246,14 @@ export function PassFormDialog({ open, onOpenChange, passToEdit, onSaved }: Pass
       return
     }
 
+    const vaultMb = Math.max(0, Math.floor(Number(perkVaultMb) || 0))
+    const aiMb = Math.max(0, Math.floor(Number(perkAiMb) || 0))
+    const xpMult = Number(perkXpMultiplier) || 1
+    const perksPayload: Record<string, unknown> = {}
+    if (vaultMb > 0) perksPayload.vault_quota_mb = vaultMb
+    if (aiMb > 0) perksPayload.ai_quota_mb = aiMb
+    if (xpMult > 1) perksPayload.xp_multiplier = xpMult
+
     setSaving(true)
     try {
       const paidCents = Math.max(0, Math.round(Number(paidPriceEuro.replace(',', '.')) * 100) || 0)
@@ -181,7 +262,7 @@ export function PassFormDialog({ open, onOpenChange, passToEdit, onSaved }: Pass
         title: title.trim(),
         season_name: seasonName.trim(),
         chapter_name: chapterName.trim() || null,
-        token_name: tokenName.trim() || 'Pass-Token',
+        token_name: tokenName.trim() || 'Pass-Punkte',
         description: description.trim() || null,
         status,
         starts_at: startIso,
@@ -192,6 +273,7 @@ export function PassFormDialog({ open, onOpenChange, passToEdit, onSaved }: Pass
         xp_per_level: Math.max(1, Number(xpPerLevel) || 100),
         daily_checkin_xp: Math.max(0, Number(dailyCheckinXp) || 0),
         streak_bonus_xp: Math.max(0, Number(streakBonusXp) || 0),
+        instant_perks: Object.keys(perksPayload).length > 0 ? perksPayload : null,
         is_featured: isFeatured,
       }
       const saved = passToEdit
@@ -237,7 +319,10 @@ export function PassFormDialog({ open, onOpenChange, passToEdit, onSaved }: Pass
                 <Input
                   label={t('passes.admin.fields.title')}
                   value={title}
-                  onChange={(e) => handleTitleChange(e.target.value)}
+                  onChange={(e) => {
+                    setTitle(e.target.value)
+                    setFormError(null)
+                  }}
                   maxLength={160}
                   required
                 />
@@ -251,23 +336,6 @@ export function PassFormDialog({ open, onOpenChange, passToEdit, onSaved }: Pass
                   maxLength={80}
                   required
                 />
-                {!passToEdit && (
-                  <div className="space-y-1">
-                    <Input
-                      label={t('passes.admin.fields.slug')}
-                      value={slug}
-                      onChange={(e) => {
-                        setSlugEdited(true)
-                        setSlug(e.target.value.toLowerCase().replace(/[^a-z0-9_-]/g, ''))
-                        setFormError(null)
-                      }}
-                      maxLength={80}
-                    />
-                    <p className="text-xs text-on-surface-variant">
-                      {t('passes.admin.fields.slugHint')}
-                    </p>
-                  </div>
-                )}
                 <div className="space-y-1.5">
                   <span className="block text-sm font-medium text-on-surface">
                     {t('passes.admin.fields.status')}
@@ -282,6 +350,12 @@ export function PassFormDialog({ open, onOpenChange, passToEdit, onSaved }: Pass
                     aria-label={t('passes.admin.fields.status')}
                   />
                 </div>
+                <Input
+                  label={t('passes.admin.fields.chapterName')}
+                  value={chapterName}
+                  onChange={(e) => setChapterName(e.target.value)}
+                  maxLength={80}
+                />
               </div>
 
               <div className="grid gap-3 sm:grid-cols-2">
@@ -439,16 +513,61 @@ export function PassFormDialog({ open, onOpenChange, passToEdit, onSaved }: Pass
 
                 <Input
                   label={t('passes.admin.fields.tokenName')}
+                  placeholder={t('passes.admin.fields.tokenNamePlaceholder')}
                   value={tokenName}
                   onChange={(e) => setTokenName(e.target.value)}
                   maxLength={64}
                 />
-                <Input
-                  label={t('passes.admin.fields.chapterName')}
-                  value={chapterName}
-                  onChange={(e) => setChapterName(e.target.value)}
-                  maxLength={80}
-                />
+              </div>
+
+              <div className="space-y-3 rounded-2xl border border-outline-variant/25 bg-surface-container-low/60 p-4">
+                <p className="text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
+                  {t('passes.admin.fieldsetPerks')}
+                </p>
+                <div className="grid gap-3 sm:grid-cols-3">
+                  <div className="space-y-1.5">
+                    <span className="block text-xs font-medium text-on-surface">
+                      {t('passes.admin.fields.perkVaultMb')}
+                    </span>
+                    <NumberStepper
+                      value={perkVaultMb}
+                      onValueChange={setPerkVaultMb}
+                      min={0}
+                      max={100000}
+                      step={100}
+                      aria-label={t('passes.admin.fields.perkVaultMb')}
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <span className="block text-xs font-medium text-on-surface">
+                      {t('passes.admin.fields.perkAiMb')}
+                    </span>
+                    <NumberStepper
+                      value={perkAiMb}
+                      onValueChange={setPerkAiMb}
+                      min={0}
+                      max={100000}
+                      step={100}
+                      aria-label={t('passes.admin.fields.perkAiMb')}
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <span className="block text-xs font-medium text-on-surface">
+                      {t('passes.admin.fields.perkXpMultiplier')}
+                    </span>
+                    <Dropdown
+                      value={perkXpMultiplier}
+                      onChange={setPerkXpMultiplier}
+                      options={[
+                        { value: '1', label: t('passes.admin.fields.perkXpOptions.none') },
+                        { value: '1.25', label: t('passes.admin.fields.perkXpOptions.x125') },
+                        { value: '1.5', label: t('passes.admin.fields.perkXpOptions.x150') },
+                        { value: '2', label: t('passes.admin.fields.perkXpOptions.x200') },
+                      ]}
+                      aria-label={t('passes.admin.fields.perkXpMultiplier')}
+                    />
+                  </div>
+                </div>
               </div>
 
               <div className="grid gap-3 sm:grid-cols-2">
@@ -514,7 +633,21 @@ export function TierFormDialog({
   const [track, setTrack] = useState<PassTrack>('free')
   const [rewardType, setRewardType] = useState<PassRewardType>('badge')
   const [rewardLabel, setRewardLabel] = useState('')
-  const [rewardValue, setRewardValue] = useState('')
+  const [labelEditedManually, setLabelEditedManually] = useState(false)
+
+  // Strukturierte Belohnungsfelder — kein JSON nötig
+  const [couponMode, setCouponMode] = useState<CouponMode>('percent')
+  const [couponPercent, setCouponPercent] = useState('15')
+  const [couponFixedEuro, setCouponFixedEuro] = useState('5.00')
+  const [couponScope, setCouponScope] = useState<CouponScope>('all')
+  const [couponMinOrderEuro, setCouponMinOrderEuro] = useState('')
+  const [couponValidDays, setCouponValidDays] = useState('30')
+
+  const [quotaMb, setQuotaMb] = useState('250')
+  const [xpAmount, setXpAmount] = useState('100')
+  const [titleValue, setTitleValue] = useState('')
+  const [preservedBadgeKey, setPreservedBadgeKey] = useState<string | null>(null)
+
   const [cosmetics, setCosmetics] = useState<CosmeticItemDto[]>([])
   const [selectedCosmeticId, setSelectedCosmeticId] = useState('')
   const [codePools, setCodePools] = useState<PassCodePoolResponse[]>([])
@@ -529,7 +662,39 @@ export function TierFormDialog({
       setTrack(tierToEdit.track)
       setRewardType(tierToEdit.reward_type)
       setRewardLabel(tierToEdit.reward_label)
-      setRewardValue(tierToEdit.reward_value ?? '')
+      setLabelEditedManually(true)
+
+      const coupon = parseCouponSpec(tierToEdit.reward_value)
+      setCouponMode(coupon.mode)
+      setCouponPercent(coupon.percent)
+      setCouponFixedEuro(coupon.fixedEuro)
+      setCouponScope(coupon.scope)
+      setCouponMinOrderEuro(coupon.minOrderEuro)
+      setCouponValidDays(coupon.validDays)
+
+      setQuotaMb(String(parsePositiveIntFromRaw(tierToEdit.reward_value, ['amount_mb', 'mb', 'value'], 250)))
+      setXpAmount(String(parsePositiveIntFromRaw(tierToEdit.reward_value, ['xp', 'amount', 'value'], 100)))
+
+      let extractedTitle = tierToEdit.reward_label
+      let extractedBadgeKey: string | null = null
+      if (tierToEdit.reward_value) {
+        try {
+          const parsed = JSON.parse(tierToEdit.reward_value) as Record<string, unknown>
+          if (typeof parsed.title === 'string' && parsed.title.trim()) {
+            extractedTitle = parsed.title.trim()
+          }
+          if (typeof parsed.badge_key === 'string' && parsed.badge_key.trim()) {
+            extractedBadgeKey = parsed.badge_key.trim()
+          }
+        } catch {
+          if (tierToEdit.reward_type === 'title') {
+            extractedTitle = tierToEdit.reward_value
+          }
+        }
+      }
+      setTitleValue(tierToEdit.reward_type === 'title' ? extractedTitle : '')
+      setPreservedBadgeKey(extractedBadgeKey)
+
       setSelectedCosmeticId(tierToEdit.cosmetic_id ? String(tierToEdit.cosmetic_id) : '')
       setSelectedPoolId(tierToEdit.code_pool_id ? String(tierToEdit.code_pool_id) : '')
       setIconName(tierToEdit.icon_name ?? null)
@@ -538,7 +703,20 @@ export function TierFormDialog({
       setTrack('free')
       setRewardType('badge')
       setRewardLabel('')
-      setRewardValue('')
+      setLabelEditedManually(false)
+
+      setCouponMode('percent')
+      setCouponPercent('15')
+      setCouponFixedEuro('5.00')
+      setCouponScope('all')
+      setCouponMinOrderEuro('')
+      setCouponValidDays('30')
+
+      setQuotaMb('250')
+      setXpAmount('100')
+      setTitleValue('')
+      setPreservedBadgeKey(null)
+
       setSelectedCosmeticId('')
       setSelectedPoolId('')
       setIconName(null)
@@ -575,6 +753,77 @@ export function TierFormDialog({
     }
   }, [open, rewardType])
 
+  // Schlägt bei neuen Stufen automatisch einen klaren Spielernamen vor, solange nicht manuell editiert.
+  useEffect(() => {
+    if (!open || labelEditedManually || tierToEdit) return
+    if (rewardType === 'coupon') {
+      const prefix =
+        couponMode === 'percent'
+          ? `${Math.min(99, Math.max(1, Number(couponPercent) || 10))} %`
+          : `${((parseEuroInputToCents(couponFixedEuro) || 500) / 100).toFixed(2).replace('.', ',')} €`
+      setRewardLabel(`${prefix} ${t('passes.rewardTypes.coupon')}`)
+    } else if (rewardType === 'vault_quota_mb' || rewardType === 'ai_quota_mb') {
+      const mb = Math.max(1, Number(quotaMb) || 250)
+      setRewardLabel(`+${mb} MB ${t(`passes.rewardTypes.${rewardType}`)}`)
+    } else if (rewardType === 'xp_boost') {
+      const xp = Math.max(1, Number(xpAmount) || 100)
+      setRewardLabel(`+${xp} XP ${t('passes.rewardTypes.xp_boost')}`)
+    } else if (rewardType === 'title' && titleValue.trim()) {
+      setRewardLabel(titleValue.trim())
+    }
+  }, [
+    open,
+    tierToEdit,
+    labelEditedManually,
+    rewardType,
+    couponMode,
+    couponPercent,
+    couponFixedEuro,
+    quotaMb,
+    xpAmount,
+    titleValue,
+    t,
+  ])
+
+  const selectedCosmetic = cosmetics.find((c) => String(c.id) === selectedCosmeticId) ?? null
+
+  const buildRewardValuePayload = (): string | Record<string, unknown> | null => {
+    switch (rewardType) {
+      case 'cosmetic':
+        return { cosmetic_id: Number(selectedCosmeticId) }
+      case 'code_pool':
+        return { code_pool_id: Number(selectedPoolId) }
+      case 'coupon': {
+        const spec: Record<string, unknown> = {
+          discount_type: couponMode,
+          discount_value:
+            couponMode === 'percent'
+              ? Math.min(99, Math.max(1, Math.floor(Number(couponPercent) || 10)))
+              : Math.max(1, parseEuroInputToCents(couponFixedEuro) || 500),
+          scope: couponScope,
+        }
+        const minCents = parseEuroInputToCents(couponMinOrderEuro)
+        if (minCents > 0) spec.min_gross_cents = minCents
+        const days = Math.floor(Number(couponValidDays) || 0)
+        if (days > 0) spec.valid_days = days
+        return spec
+      }
+      case 'vault_quota_mb':
+      case 'ai_quota_mb':
+        return { amount_mb: Math.max(1, Math.floor(Number(quotaMb) || 250)) }
+      case 'xp_boost':
+        return { xp: Math.max(1, Math.floor(Number(xpAmount) || 100)) }
+      case 'title': {
+        const cleanTitle = (titleValue || rewardLabel).trim()
+        return cleanTitle ? { title: cleanTitle } : null
+      }
+      case 'badge':
+        return preservedBadgeKey ? { badge_key: preservedBadgeKey } : null
+      default:
+        return null
+    }
+  }
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!rewardLabel.trim()) return
@@ -587,12 +836,7 @@ export function TierFormDialog({
         track,
         reward_type: rewardType,
         reward_label: rewardLabel.trim(),
-        reward_value:
-          rewardType === 'cosmetic'
-            ? { cosmetic_id: Number(selectedCosmeticId) }
-            : rewardType === 'code_pool'
-              ? { code_pool_id: Number(selectedPoolId) }
-              : rewardValue.trim() || null,
+        reward_value: buildRewardValuePayload(),
         icon_name: iconName,
       }
       if (tierToEdit) {
@@ -609,6 +853,13 @@ export function TierFormDialog({
       setSaving(false)
     }
   }
+
+  const scopeLabel =
+    couponScope === 'plans'
+      ? t('passes.admin.tierFields.couponScopePlans')
+      : couponScope === 'addons'
+        ? t('passes.admin.tierFields.couponScopeAddons')
+        : t('passes.admin.tierFields.couponScopeAll')
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -677,28 +928,44 @@ export function TierFormDialog({
             </div>
 
             {rewardType === 'cosmetic' && (
-              <div className="space-y-1.5">
-                <span className="block text-sm font-medium text-on-surface">
-                  {t('cosmetics.admin.tierSelectLabel')}
-                </span>
-                <Dropdown
-                  value={selectedCosmeticId}
-                  onChange={(val) => {
-                    setSelectedCosmeticId(val)
-                    const chosen = cosmetics.find((c) => String(c.id) === val)
-                    if (chosen && !rewardLabel.trim()) {
-                      setRewardLabel(chosen.title)
-                    }
-                  }}
-                  options={cosmetics.map((c) => ({
-                    value: String(c.id),
-                    label: `${c.title} (${t(`cosmetics.kinds.${c.kind}`)})`,
-                  }))}
-                  searchable
-                  placeholder={t('cosmetics.admin.tierSelectPlaceholder')}
-                  emptyText={t('cosmetics.admin.emptyText')}
-                  aria-label={t('cosmetics.admin.tierSelectLabel')}
-                />
+              <div className="space-y-3">
+                <div className="space-y-1.5">
+                  <span className="block text-sm font-medium text-on-surface">
+                    {t('cosmetics.admin.tierSelectLabel')}
+                  </span>
+                  <Dropdown
+                    value={selectedCosmeticId}
+                    onChange={(val) => {
+                      setSelectedCosmeticId(val)
+                      const chosen = cosmetics.find((c) => String(c.id) === val)
+                      if (chosen && (!rewardLabel.trim() || !labelEditedManually)) {
+                        setRewardLabel(chosen.title)
+                      }
+                    }}
+                    options={cosmetics.map((c) => ({
+                      value: String(c.id),
+                      label: `${c.title} (${t(`cosmetics.kinds.${c.kind}`)})`,
+                    }))}
+                    searchable
+                    placeholder={t('cosmetics.admin.tierSelectPlaceholder')}
+                    emptyText={t('cosmetics.admin.emptyText')}
+                    aria-label={t('cosmetics.admin.tierSelectLabel')}
+                  />
+                </div>
+                {selectedCosmetic && (
+                  <div className="flex items-center gap-3 rounded-xl border border-outline-variant/25 bg-surface-container-low/60 p-3">
+                    <CosmeticPreview
+                      kind={selectedCosmetic.kind}
+                      assetUrl={selectedCosmetic.asset_url}
+                      label={selectedCosmetic.title}
+                      size="md"
+                    />
+                    <div className="min-w-0 text-xs">
+                      <p className="font-semibold text-on-surface">{selectedCosmetic.title}</p>
+                      <p className="text-on-surface-variant">{t(`cosmetics.kinds.${selectedCosmetic.kind}`)}</p>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 
@@ -712,7 +979,7 @@ export function TierFormDialog({
                   onChange={(val) => {
                     setSelectedPoolId(val)
                     const chosen = codePools.find((p) => String(p.id) === val)
-                    if (chosen && !rewardLabel.trim()) {
+                    if (chosen && (!rewardLabel.trim() || !labelEditedManually)) {
                       setRewardLabel(chosen.name)
                     }
                   }}
@@ -731,21 +998,195 @@ export function TierFormDialog({
               </div>
             )}
 
+            {rewardType === 'coupon' && (
+              <div className="space-y-3 rounded-2xl border border-outline-variant/30 bg-surface-container-low/60 p-4">
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div className="space-y-1.5">
+                    <span className="block text-sm font-medium text-on-surface">
+                      {t('passes.admin.tierFields.couponMode')}
+                    </span>
+                    <Dropdown
+                      value={couponMode}
+                      onChange={(v) => setCouponMode(v as CouponMode)}
+                      options={[
+                        { value: 'percent', label: t('passes.admin.tierFields.couponPercentMode') },
+                        { value: 'fixed_cents', label: t('passes.admin.tierFields.couponFixedMode') },
+                      ]}
+                      aria-label={t('passes.admin.tierFields.couponMode')}
+                    />
+                  </div>
+
+                  {couponMode === 'percent' ? (
+                    <div className="space-y-1.5">
+                      <span className="block text-sm font-medium text-on-surface">
+                        {t('passes.admin.tierFields.couponPercentAmount')}
+                      </span>
+                      <NumberStepper
+                        value={couponPercent}
+                        onValueChange={setCouponPercent}
+                        min={1}
+                        max={99}
+                        step={5}
+                        aria-label={t('passes.admin.tierFields.couponPercentAmount')}
+                      />
+                    </div>
+                  ) : (
+                    <Input
+                      label={t('passes.admin.tierFields.couponFixedEuro')}
+                      type="text"
+                      inputMode="decimal"
+                      value={couponFixedEuro}
+                      onChange={(e) => setCouponFixedEuro(e.target.value)}
+                    />
+                  )}
+
+                  <div className="space-y-1.5 sm:col-span-2">
+                    <span className="block text-sm font-medium text-on-surface">
+                      {t('passes.admin.tierFields.couponScope')}
+                    </span>
+                    <Dropdown
+                      value={couponScope}
+                      onChange={(v) => setCouponScope(v as CouponScope)}
+                      options={[
+                        { value: 'all', label: t('passes.admin.tierFields.couponScopeAll') },
+                        { value: 'plans', label: t('passes.admin.tierFields.couponScopePlans') },
+                        { value: 'addons', label: t('passes.admin.tierFields.couponScopeAddons') },
+                      ]}
+                      aria-label={t('passes.admin.tierFields.couponScope')}
+                    />
+                  </div>
+
+                  <Input
+                    label={t('passes.admin.tierFields.couponMinOrderEuro')}
+                    type="text"
+                    inputMode="decimal"
+                    placeholder="0.00"
+                    value={couponMinOrderEuro}
+                    onChange={(e) => setCouponMinOrderEuro(e.target.value)}
+                  />
+
+                  <div className="space-y-1.5">
+                    <span className="block text-sm font-medium text-on-surface">
+                      {t('passes.admin.tierFields.couponValidDays')}
+                    </span>
+                    <NumberStepper
+                      value={couponValidDays}
+                      onValueChange={setCouponValidDays}
+                      min={0}
+                      max={3650}
+                      step={5}
+                      aria-label={t('passes.admin.tierFields.couponValidDays')}
+                    />
+                  </div>
+                </div>
+
+                <p className="rounded-xl border border-outline-variant/25 bg-surface-container px-3 py-2 text-xs text-on-surface-variant">
+                  {couponMode === 'percent'
+                    ? t('passes.admin.tierFields.couponPreviewPercent', {
+                        value: Math.min(99, Math.max(1, Number(couponPercent) || 10)),
+                        scope: scopeLabel,
+                      })
+                    : t('passes.admin.tierFields.couponPreviewFixed', {
+                        value: ((parseEuroInputToCents(couponFixedEuro) || 500) / 100).toFixed(2).replace('.', ','),
+                        scope: scopeLabel,
+                      })}
+                </p>
+              </div>
+            )}
+
+            {(rewardType === 'vault_quota_mb' || rewardType === 'ai_quota_mb') && (
+              <div className="space-y-2.5 rounded-2xl border border-outline-variant/30 bg-surface-container-low/60 p-4">
+                <span className="block text-sm font-medium text-on-surface">
+                  {t('passes.admin.tierFields.quotaAmountMb')}
+                </span>
+                <NumberStepper
+                  value={quotaMb}
+                  onValueChange={setQuotaMb}
+                  min={1}
+                  max={100000}
+                  step={50}
+                  aria-label={t('passes.admin.tierFields.quotaAmountMb')}
+                />
+                <div className="flex flex-wrap gap-1.5">
+                  {[
+                    { val: '100', label: '+100 MB' },
+                    { val: '250', label: '+250 MB' },
+                    { val: '500', label: '+500 MB' },
+                    { val: '1024', label: '+1 GB' },
+                  ].map((preset) => (
+                    <Button
+                      key={preset.val}
+                      type="button"
+                      size="sm"
+                      variant={quotaMb === preset.val ? 'primary' : 'secondary'}
+                      onClick={() => setQuotaMb(preset.val)}
+                    >
+                      {preset.label}
+                    </Button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {rewardType === 'xp_boost' && (
+              <div className="space-y-2.5 rounded-2xl border border-outline-variant/30 bg-surface-container-low/60 p-4">
+                <span className="block text-sm font-medium text-on-surface">
+                  {t('passes.admin.tierFields.xpBoostAmount')}
+                </span>
+                <NumberStepper
+                  value={xpAmount}
+                  onValueChange={setXpAmount}
+                  min={1}
+                  max={100000}
+                  step={25}
+                  aria-label={t('passes.admin.tierFields.xpBoostAmount')}
+                />
+                <div className="flex flex-wrap gap-1.5">
+                  {['50', '100', '250', '500'].map((val) => (
+                    <Button
+                      key={val}
+                      type="button"
+                      size="sm"
+                      variant={xpAmount === val ? 'primary' : 'secondary'}
+                      onClick={() => setXpAmount(val)}
+                    >
+                      +{val} XP
+                    </Button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {rewardType === 'title' && (
+              <div className="space-y-1.5">
+                <Input
+                  label={t('passes.admin.tierFields.titleRewardValue')}
+                  value={titleValue}
+                  onChange={(e) => setTitleValue(e.target.value)}
+                  maxLength={120}
+                />
+                <p className="text-xs text-on-surface-variant">
+                  {t('passes.admin.tierFields.titleRewardHint')}
+                </p>
+              </div>
+            )}
+
+            {rewardType === 'badge' && (
+              <p className="rounded-xl border border-outline-variant/25 bg-surface-container-low/60 px-3 py-2 text-xs text-on-surface-variant">
+                {t('passes.admin.tierFields.badgeHint')}
+              </p>
+            )}
+
             <Input
               label={t('passes.admin.tierFields.rewardLabel')}
               value={rewardLabel}
-              onChange={(e) => setRewardLabel(e.target.value)}
+              onChange={(e) => {
+                setLabelEditedManually(true)
+                setRewardLabel(e.target.value)
+              }}
               maxLength={160}
               required
             />
-
-            {rewardType !== 'cosmetic' && rewardType !== 'code_pool' && (
-              <Input
-                label={t('passes.admin.tierFields.rewardValue')}
-                value={rewardValue}
-                onChange={(e) => setRewardValue(e.target.value)}
-              />
-            )}
 
             <IconPicker
               label={t('passes.admin.tierFields.icon')}
@@ -763,6 +1204,7 @@ export function TierFormDialog({
               variant="primary"
               disabled={
                 saving ||
+                !rewardLabel.trim() ||
                 (rewardType === 'cosmetic' && !selectedCosmeticId) ||
                 (rewardType === 'code_pool' && !selectedPoolId)
               }
@@ -910,6 +1352,11 @@ export function QuestFormDialog({
                   )}
                   aria-label={t('passes.admin.questFields.requiredModule')}
                 />
+              </div>
+
+              <div className="col-span-full flex items-start gap-2 rounded-xl border border-outline-variant/25 bg-surface-container-low/60 px-3 py-2 text-xs text-on-surface-variant">
+                <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-primary" aria-hidden="true" />
+                <span>{t(`passes.admin.questTypeHints.${questType}`)}</span>
               </div>
 
               <div className="space-y-1.5">

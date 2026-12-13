@@ -44,32 +44,33 @@ from services.media_gallery_service import (
 
 _log = logging.getLogger("msm.cosmetics")
 
-MAX_COSMETIC_FRAMES = 120
+MAX_COSMETIC_FRAMES = 180
 _SAFE_FILE_NAME_RE = re.compile(r"^[a-f0-9]{32}(?:_static)?\.webp$")
 _SLUG_INVALID_RE = re.compile(r"[^a-z0-9-]+")
 _CIRCULAR_TRANSPARENCY_RATIO = 0.95
 _CIRCULAR_RADIUS_RATIO = 0.32
 _ALPHA_TRANSPARENT_THRESHOLD = 10
+_MAX_ASPECT_RATIO_DRIFT = 0.10
 
 COSMETIC_SPECS: dict[str, dict[str, Any]] = {
     "avatar_frame": {
         "width": 512,
         "height": 512,
-        "max_bytes": 2 * 1024 * 1024,
+        "max_bytes": 10 * 1024 * 1024,
         "allows_jpeg": False,
         "require_transparent_center": True,
     },
     "profile_banner": {
         "width": 1200,
         "height": 320,
-        "max_bytes": 4 * 1024 * 1024,
+        "max_bytes": 15 * 1024 * 1024,
         "allows_jpeg": True,
         "require_transparent_center": False,
     },
     "profile_background": {
         "width": 1920,
         "height": 1080,
-        "max_bytes": 6 * 1024 * 1024,
+        "max_bytes": 25 * 1024 * 1024,
         "allows_jpeg": True,
         "require_transparent_center": False,
     },
@@ -190,7 +191,7 @@ def sanitize_cosmetic_upload(
         )
 
     try:
-        from PIL import Image, ImageSequence
+        from PIL import Image, ImageOps, ImageSequence
     except ImportError as exc:
         raise MediaValidationError("Bildverarbeitung (Pillow) ist nicht verfügbar.") from exc
 
@@ -219,6 +220,7 @@ def sanitize_cosmetic_upload(
                 or container_has_transparency
                 or bool(spec["require_transparent_center"])
             )
+            expected_ratio = expected_w / expected_h
 
             sanitized_frames: list[Any] = []
             durations: list[int] = []
@@ -227,33 +229,51 @@ def sanitize_cosmetic_upload(
                     raise MediaValidationError(
                         f"Animation darf maximal {MAX_COSMETIC_FRAMES} Frames umfassen."
                     )
-                if frame.size != (expected_w, expected_h):
+                frame_w, frame_h = frame.size
+                if frame_w < expected_w or frame_h < expected_h:
                     raise MediaValidationError(
-                        f"Bildmaße müssen exakt {expected_w} × {expected_h} px betragen."
+                        f"Das Bild ist zu klein. Mindestens {expected_w} × {expected_h} px erforderlich (aktuell {frame_w} × {frame_h} px)."
                     )
-                if idx == 0:
-                    if spec["require_transparent_center"]:
-                        if (
-                            "A" not in frame.getbands()
-                            and frame.info.get("transparency") is None
-                            and not container_has_transparency
-                        ):
-                            raise MediaValidationError(
-                                "Avatar-Rahmen erfordert einen Alpha-Kanal mit transparentem Innenkreis."
-                            )
-                        if container_has_transparency and frame.info.get("transparency") is None:
-                            frame = frame.copy()
-                            frame.info["transparency"] = img.info["transparency"]
-                        _check_avatar_frame_transparency(frame)
+                actual_ratio = frame_w / max(frame_h, 1)
+                if abs(actual_ratio - expected_ratio) / expected_ratio > _MAX_ASPECT_RATIO_DRIFT:
+                    raise MediaValidationError(
+                        f"Das Seitenverhältnis passt nicht. Benötigt wird das Format der Vorlage ({expected_w} × {expected_h} px)."
+                    )
+
+                if (
+                    idx == 0
+                    and spec["require_transparent_center"]
+                    and "A" not in frame.getbands()
+                    and frame.info.get("transparency") is None
+                    and not container_has_transparency
+                ):
+                    raise MediaValidationError(
+                        "Avatar-Rahmen erfordert einen Alpha-Kanal mit transparentem Innenkreis."
+                    )
+
+                working_frame = frame
+                if container_has_transparency and working_frame.info.get("transparency") is None:
+                    working_frame = working_frame.copy()
+                    working_frame.info["transparency"] = img.info["transparency"]
 
                 frame_alpha = (
                     first_frame_has_alpha
-                    or "A" in frame.getbands()
-                    or frame.info.get("transparency") is not None
+                    or "A" in working_frame.getbands()
+                    or working_frame.info.get("transparency") is not None
                     or container_has_transparency
                 )
                 target_mode = "RGBA" if frame_alpha else "RGB"
-                converted = frame.convert(target_mode)
+                converted = working_frame.convert(target_mode)
+                if converted.size != (expected_w, expected_h):
+                    converted = ImageOps.fit(
+                        converted,
+                        (expected_w, expected_h),
+                        method=Image.Resampling.LANCZOS,
+                    )
+
+                if idx == 0 and spec["require_transparent_center"]:
+                    _check_avatar_frame_transparency(converted)
+
                 # Frische Pixelkopie ohne EXIF-, ICC- oder Text-Metadaten
                 clean = Image.frombytes(target_mode, converted.size, converted.tobytes())
                 sanitized_frames.append(clean)
@@ -302,9 +322,51 @@ def sanitize_cosmetic_upload(
         raise MediaValidationError("Bilddatei beschädigt oder nicht lesbar.") from exc
 
 
+def _load_template_font(size: int):
+    from PIL import ImageFont
+
+    candidates = (
+        "DejaVuSans-Bold.ttf",
+        "DejaVuSans.ttf",
+        "arialbd.ttf",
+        "arial.ttf",
+        "segoeui.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "C:/Windows/Fonts/arialbd.ttf",
+        "C:/Windows/Fonts/segoeui.ttf",
+    )
+    for path in candidates:
+        try:
+            return ImageFont.truetype(path, size=size)
+        except OSError:
+            continue
+    return ImageFont.load_default(size=size)
+
+
+def _draw_label(
+    draw: Any,
+    xy: tuple[int, int],
+    text: str,
+    *,
+    font: Any,
+    text_color: tuple[int, int, int, int] = (248, 250, 252, 255),
+    bg_color: tuple[int, int, int, int] | None = (15, 23, 42, 210),
+    border_color: tuple[int, int, int, int] | None = None,
+    anchor: str = "mm",
+    pad_x: int = 10,
+    pad_y: int = 5,
+) -> None:
+    bbox = draw.textbbox(xy, text, font=font, anchor=anchor)
+    if bg_color is not None:
+        rect = [bbox[0] - pad_x, bbox[1] - pad_y, bbox[2] + pad_x, bbox[3] + pad_y]
+        draw.rounded_rectangle(rect, radius=6, fill=bg_color, outline=border_color, width=2 if border_color else 0)
+    draw.text(xy, text, font=font, fill=text_color, anchor=anchor)
+
+
 @lru_cache(maxsize=8)
 def generate_template_png(kind: str) -> bytes:
-    """Erzeugt exakte 1:1-PNG-Vorlagen (512×512, 1200×320, 1920×1080)."""
+    """Erzeugt klar beschriftete Vorlagen-PNGs mit Zonen-Farbschema (Rot/Grün/Gelb)."""
     if kind not in COSMETIC_SPECS:
         raise CosmeticValidationError("Ungültiger Vorlagen-Typ.")
 
@@ -314,52 +376,149 @@ def generate_template_png(kind: str) -> bytes:
     width = int(spec["width"])
     height = int(spec["height"])
 
+    red_fill = (239, 68, 68, 68)
+    red_line = (248, 113, 113, 240)
+    green_fill = (16, 185, 129, 54)
+    green_line = (52, 211, 153, 240)
+    amber_fill = (245, 158, 11, 56)
+    amber_line = (251, 191, 36, 235)
+
     if kind == "avatar_frame":
         img = Image.new("RGBA", (width, height), (0, 0, 0, 0))
-        draw = ImageDraw.Draw(img)
-        outer_pad = 12
-        draw.ellipse(
-            [outer_pad, outer_pad, width - outer_pad - 1, height - outer_pad - 1],
-            outline=(99, 102, 241, 220),
-            width=28,
-        )
-        inner_r = int(math.ceil(_CIRCULAR_RADIUS_RATIO * width)) + 6
-        cx = width // 2
-        cy = height // 2
+        overlay = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(overlay)
+        cx, cy = width // 2, height // 2
+        inner_r = int(math.ceil(_CIRCULAR_RADIUS_RATIO * width))  # 164 px (64% Ø)
+
+        # Gelbe Ecken (außerhalb des runden Avatars: Deko darf leicht überstehen)
+        draw.rectangle([0, 0, width - 1, height - 1], fill=amber_fill, outline=amber_line, width=3)
+        # Grüne Haupt-Rahmenzone zwischen r=164 und r=256 (mit leicht überstehendem Kreis bis Rand)
+        draw.ellipse([0, 0, width - 1, height - 1], fill=green_fill, outline=green_line, width=5)
+        # Roter Kreisbogen direkt außen an der 64-%-Grenze (Innenkreis <= r=164 px bleibt >95% transparent!)
         draw.ellipse(
             [cx - inner_r, cy - inner_r, cx + inner_r, cy + inner_r],
-            outline=(16, 185, 129, 200),
+            fill=(0, 0, 0, 0),
+        )
+        draw.ellipse(
+            [cx - inner_r - 4, cy - inner_r - 4, cx + inner_r + 4, cy + inner_r + 4],
+            outline=red_line,
             width=4,
         )
-        for corner_x, corner_y, sx, sy in (
-            (8, 8, 1, 1),
-            (width - 9, 8, -1, 1),
-            (8, height - 9, 1, -1),
-            (width - 9, height - 9, -1, -1),
-        ):
-            draw.line(
-                [(corner_x, corner_y), (corner_x + 28 * sx, corner_y)],
-                fill=(148, 163, 184, 180),
-                width=3,
-            )
-            draw.line(
-                [(corner_x, corner_y), (corner_x, corner_y + 28 * sy)],
-                fill=(148, 163, 184, 180),
-                width=3,
-            )
-    else:
-        img = Image.new("RGBA", (width, height), (15, 23, 42, 255))
-        draw = ImageDraw.Draw(img)
-        draw.rectangle([0, 0, width - 1, height - 1], outline=(99, 102, 241, 220), width=4)
-        margin_x = 64 if kind == "profile_banner" else 120
-        margin_y = 32 if kind == "profile_banner" else 90
-        draw.rectangle(
-            [margin_x, margin_y, width - margin_x - 1, height - margin_y - 1],
-            outline=(16, 185, 129, 160),
-            width=2,
+        # Zusätzliche Orientierung bei Ø 100% des runden Profilbild-Rands
+        draw.ellipse([16, 16, width - 17, height - 17], outline=green_line, width=2)
+
+        font_title = _load_template_font(16)
+        font_sub = _load_template_font(13)
+        # Kompakter roter Text in der Mitte (<2% Flächenanteil -> Template besteht selbst den Alpha-Validator!)
+        draw.text((cx, cy - 11), "PROFILBILD (TABU)", font=font_title, fill=(252, 165, 165, 255), anchor="mm")
+        draw.text((cx, cy + 11), "Muss transparent bleiben!", font=font_sub, fill=(254, 202, 202, 255), anchor="mm")
+
+        _draw_label(
+            draw,
+            (cx, 54),
+            "GRUEN = RAHMEN-ZONE",
+            font=font_title,
+            border_color=green_line,
         )
-        draw.line([(width // 2, 0), (width // 2, height)], fill=(148, 163, 184, 90), width=2)
-        draw.line([(0, height // 2), (width, height // 2)], fill=(148, 163, 184, 90), width=2)
+        _draw_label(
+            draw,
+            (cx, height - 48),
+            "512 x 512 px · Vorlage ausblenden",
+            font=font_sub,
+            border_color=green_line,
+        )
+        _draw_label(
+            draw,
+            (72, 24),
+            "GELB: ECKEN",
+            font=font_sub,
+            border_color=amber_line,
+            pad_x=6,
+            pad_y=3,
+        )
+        img = overlay
+
+    elif kind == "profile_banner":
+        img = Image.new("RGBA", (width, height), (15, 23, 42, 255))
+        overlay = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(overlay)
+
+        # Gelber Desktop-Beschnitt oben & unten + Handy-Beschnitt links & rechts
+        draw.rectangle([0, 0, width - 1, 55], fill=amber_fill, outline=amber_line, width=2)
+        draw.rectangle([0, 265, width - 1, height - 1], fill=amber_fill, outline=amber_line, width=2)
+        draw.rectangle([0, 56, 130, 264], fill=amber_fill, outline=amber_line, width=2)
+        draw.rectangle([1070, 56, width - 1, 264], fill=amber_fill, outline=amber_line, width=2)
+
+        # Grüne sichere Hauptmotiv-Zone
+        draw.rectangle([220, 65, 950, 245], fill=green_fill, outline=green_line, width=4)
+
+        # Rote verdeckte UI-Zonen: Avatar unten links + Bearbeiten-Button oben rechts
+        draw.rectangle([20, 190, 210, height - 1], fill=red_fill, outline=red_line, width=4)
+        draw.rectangle([960, 12, 1185, 68], fill=red_fill, outline=red_line, width=4)
+
+        font_title = _load_template_font(20)
+        font_sub = _load_template_font(15)
+        _draw_label(
+            draw,
+            (585, 145),
+            "GRUEN = HAUPTMOTIV (auf Handy & Desktop voll sichtbar)",
+            font=font_title,
+            border_color=green_line,
+        )
+        _draw_label(
+            draw,
+            (585, 180),
+            "1200 x 320 px · Gruen = sicher · Gelb = Beschnitt · Rot = verdeckt",
+            font=font_sub,
+            border_color=green_line,
+        )
+        _draw_label(draw, (115, 255), "ROT: PROFILBILD", font=font_sub, border_color=red_line)
+        _draw_label(draw, (1072, 40), "ROT: BUTTON", font=font_sub, border_color=red_line)
+        _draw_label(draw, (480, 28), "GELB = DESKTOP-BESCHNITT (oben/unten evtl. abgeschnitten)", font=font_sub, border_color=amber_line)
+        _draw_label(draw, (65, 130), "HANDY", font=font_sub, border_color=amber_line, pad_x=6, pad_y=3)
+        _draw_label(draw, (1135, 130), "HANDY", font=font_sub, border_color=amber_line, pad_x=6, pad_y=3)
+        img = Image.alpha_composite(img, overlay)
+
+    else:
+        # profile_background (1920 x 1080)
+        img = Image.new("RGBA", (width, height), (15, 23, 42, 255))
+        overlay = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(overlay)
+
+        # Grüne Seitenflügel (links & rechts der 896-px-Profilkarte im sichtbaren Bereich y=60..600)
+        draw.rectangle([0, 60, 511, 599], fill=green_fill, outline=green_line, width=4)
+        draw.rectangle([1409, 60, width - 1, 599], fill=green_fill, outline=green_line, width=4)
+
+        # Gelber Auslauf-Bereich unterhalb y=600 (sanfter Gradient nach unten)
+        draw.rectangle([0, 600, 511, height - 1], fill=amber_fill, outline=amber_line, width=2)
+        draw.rectangle([1409, 600, width - 1, height - 1], fill=amber_fill, outline=amber_line, width=2)
+
+        # Rote verdeckte Mitte (Profilkarte max-w-4xl = 896 px breit: x=512..1408)
+        draw.rectangle([512, 60, 1408, height - 1], fill=red_fill, outline=red_line, width=4)
+
+        # Obere Legende
+        draw.rectangle([0, 0, width - 1, 59], fill=(15, 23, 42, 240), outline=(99, 102, 241, 220), width=2)
+
+        font_lg = _load_template_font(28)
+        font_md = _load_template_font(22)
+        font_sm = _load_template_font(18)
+
+        _draw_label(
+            draw,
+            (width // 2, 30),
+            "1920 x 1080 px · GRUEN = sichtbar · ROT = Profilkarte · GELB = Auslauf · Vorlage vor Export ausblenden!",
+            font=font_md,
+            bg_color=None,
+        )
+        _draw_label(draw, (256, 305), "GRUEN: HAUPTSICHTBAR", font=font_md, border_color=green_line)
+        _draw_label(draw, (256, 350), "(Desktop linker Rand)", font=font_sm, border_color=green_line)
+        _draw_label(draw, (1664, 305), "GRUEN: HAUPTSICHTBAR", font=font_md, border_color=green_line)
+        _draw_label(draw, (1664, 350), "(Desktop rechter Rand)", font=font_sm, border_color=green_line)
+        _draw_label(draw, (960, 440), "ROT: VERDECKT DURCH PROFILKARTE", font=font_lg, border_color=red_line)
+        _draw_label(draw, (960, 490), "Mitte ruhig halten — hier liegt Inhalt auf Handy & Desktop", font=font_sm, border_color=red_line)
+        _draw_label(draw, (256, 820), "GELB: AUSLAUF AB 600 PX", font=font_sm, border_color=amber_line)
+        _draw_label(draw, (1664, 820), "GELB: AUSLAUF AB 600 PX", font=font_sm, border_color=amber_line)
+        img = Image.alpha_composite(img, overlay)
 
     out = io.BytesIO()
     img.save(out, format="PNG", optimize=True)

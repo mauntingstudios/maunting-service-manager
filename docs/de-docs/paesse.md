@@ -98,31 +98,31 @@ Die Darstellung ist über **Web**, **MSS** und **Pontis** hinweg vereinheitlicht
 
 ---
 
-## Gemeinsamer Kosmetik-Katalog und 1:1-Vorlagen
+## Gemeinsamer Kosmetik-Katalog, Zonen-Vorlagen & Shop-Sortiment
 
-Pässe und Shop teilen sich ein einziges Katalogmodell (`CosmeticItem` und `UserCosmetic`). Ein hochgeladener Artikel kann sowohl als Pass-Stufe (`reward_type="cosmetic"`) vergeben als auch direkt im Shop (`shop_enabled = true`) verkauft werden.
+Pässe und Shop teilen sich ein einziges Katalogmodell (`CosmeticItem` und `UserCosmetic`). Unter **Einstellungen → Pässe → Kosmetik** lädst du Rahmen, Banner und Hintergründe für Pässe hoch; Verkaufspreise (€) und Shop-Sichtbarkeit pflegst du getrennt unter **Einstellungen → Shop & Hoster → Sortiment → Kosmetik** (auch wenn Pässe deaktiviert sind, über `passes.manage` oder `shop.read`/`shop.write`).
 
-### Verbindliche Grafikvorgaben und Sanitisierung
+### Verbindliche Grafikvorgaben, Auto-Skalierung und Sanitisierung
 
-Jeder Admin-Upload (`POST /api/cosmetics/admin`, benötigt `passes.manage`) durchläuft `cosmetic_service.sanitize_cosmetic_upload` mit strengen Pixel- und Größenlimits:
+Jeder Admin-Upload (`POST /api/cosmetics/admin`) durchläuft `cosmetic_service.sanitize_cosmetic_upload` mit klaren Limits und automatischer Herunterskalierung bei passendem Seitenverhältnis (`±10 %`):
 
-| Typ (`kind`) | Exakte Maße | Max. Dateigröße | Erlaubte Formate | Zusatzprüfung |
+| Typ (`kind`) | Zielmaß (Mindestmaß) | Max. Dateigröße | Erlaubte Formate | Zusatzprüfung |
 | --- | --- | --- | --- | --- |
-| `avatar_frame` | `512 × 512 px` | 2 MiB (`2.097.152` Bytes) | PNG, APNG, WebP, GIF | Kein JPEG; Alpha-Kanal mit mind. 95 % Transparenz im Innenkreis (Radius 32 % der Breite, Alpha ≤ 10) |
-| `profile_banner` | `1200 × 320 px` | 4 MiB (`4.194.304` Bytes) | PNG, APNG, WebP, GIF, JPEG | Exakte Pixelmaße je Frame |
-| `profile_background` | `1920 × 1080 px` | 6 MiB (`6.291.456` Bytes) | PNG, APNG, WebP, GIF, JPEG | Exakte Pixelmaße je Frame |
+| `avatar_frame` | `512 × 512 px` | 10 MiB (`10.485.760` Bytes) | PNG, APNG, WebP, GIF | Kein JPEG; Alpha-Kanal mit mind. 95 % Transparenz im Innenkreis (Radius 32 % der Breite, Alpha ≤ 10) |
+| `profile_banner` | `1200 × 320 px` | 15 MiB (`15.728.640` Bytes) | PNG, APNG, WebP, GIF, JPEG | Größere Bilder mit 15:4-Verhältnis werden je Frame per Lanczos skaliert |
+| `profile_background` | `1920 × 1080 px` | 25 MiB (`26.214.400` Bytes) | PNG, APNG, WebP, GIF, JPEG | Größere Bilder mit 16:9-Verhältnis werden je Frame per Lanczos skaliert |
 
-Weitere technische Grenzen der Upload-Pipeline (`cosmetic_service.py`):
+Weitere technische Grenzen der Upload-Pipeline (`cosmetic_service.py` / `body_limit.py` mit 30 MiB Limit):
 
-- Mindestgröße `MIN_MEDIA_BYTES = 32` Bytes, maximal `MAX_COSMETIC_FRAMES = 120` Animationsframes (Frame-Dauer auf `20..10.000` ms begrenzt).
+- Mindestgröße `MIN_MEDIA_BYTES = 32` Bytes, maximal `MAX_COSMETIC_FRAMES = 180` Animationsframes (Frame-Dauer auf `20..10.000` ms begrenzt).
 - Nach `Image.verify()` kopiert MSM ausschließlich die rohen Pixeldaten in ein frisches Bild ohne EXIF-, ICC- oder Text-Metadaten und speichert alles als WebP (`WEBP_QUALITY = 85`).
 - Zusätzlich zur Hauptdatei entsteht immer eine statische Standbild-Fassung (`_static.webp` aus Frame 0).
 
-### 1:1-Vorlagen, Auslieferung und Darstellung
+### Zonen-Vorlagen, Auslieferung und Darstellung
 
-Unter **Einstellungen → Pässe → Kosmetik** lassen sich über `GET /api/cosmetics/templates/{kind}` maßgenaue PNG-Vorlagen (`avatar_frame-template.png`, `profile_banner-template.png`, `profile_background-template.png`) mit Hilfslinien und Sicherheitsrändern herunterladen.
+Unter **Einstellungen → Pässe → Kosmetik** sowie **Shop & Hoster → Sortiment → Kosmetik** stehen über `GET /api/cosmetics/templates/{kind}` farblich markierte und beschriftete Zonen-Vorlagen (`avatar_frame-template.png`, `profile_banner-template.png`, `profile_background-template.png`) bereit: **Rot** markiert verdeckte bzw. zwingend freie Bereiche (Profilbild-Mitte, Banner-Avatar/Button, Profilkarten-Spalte), **Grün** markiert die überall sichtbare Hauptmotiv-Zone und **Gelb** die Beschnitt-/Auslauf-Ränder.
 
-Die Auslieferung erfolgt ausschließlich über `GET /api/cosmetics/{cosmetic_id}/asset` (mit `ETag` und `Cache-Control`). Im Frontend prüft `useReducedMotionUrl` die Systemeinstellung `prefers-reduced-motion: reduce` und hängt bei Bedarf `?static=1` an, sodass animierte Dekorationen als ruhiges Standbild laden. Der Hook `useBildquelle` lädt Bilder im Web direkt und in Tauri/getrennten Frontends als authentifizierten Blob über `apiStream`. Angezeigt werden ausgerüstete Artikel durchgängig in `Avatar.tsx` (samt `MauntingCardView.tsx` ohne Banner), `ProfilKopf.tsx` und `TageszeitHintergrund.tsx`.
+Die Auslieferung erfolgt ausschließlich über `GET /api/cosmetics/{cosmetic_id}/asset` (mit `ETag` und `Cache-Control`). Im Frontend prüft `useReducedMotionUrl` die Systemeinstellung `prefers-reduced-motion: reduce` (lässt lokale `blob:`/`data:`-Vorschauen unberührt) und hängt bei API-URLs `?static=1` an, sodass animierte Dekorationen als ruhiges Standbild laden. Der Hook `useBildquelle` lädt Bilder im Web direkt und in Tauri/getrennten Frontends als authentifizierten Blob über `apiStream`. Angezeigt werden ausgerüstete Artikel durchgängig in `Avatar.tsx` (samt `MauntingCardView.tsx` ohne Banner), `ProfilKopf.tsx` und `SeitenTageszeitHintergrund` (`TageszeitHintergrund.tsx` mit `<img>` für flüssige animierte Hintergründe).
 
 ---
 

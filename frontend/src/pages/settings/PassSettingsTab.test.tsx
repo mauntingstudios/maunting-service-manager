@@ -171,14 +171,23 @@ describe('PassSettingsTab', () => {
     expect(within(dialog).getByTestId('pass-starts-at-picker')).toBeInTheDocument()
     expect(within(dialog).getByTestId('pass-ends-at-picker')).toBeInTheDocument()
 
-    // Auto-Slug aus Titel
+    // Auto-Slug im Hintergrund (kein technisches Slug-Feld mehr sichtbar)
+    vi.mocked(passesApi.createPassAdmin).mockResolvedValue(
+      makeDraftPass({ id: 2, slug: 'winter-saison-2026', title: 'Winter Saison 2026' }),
+    )
+    expect(within(dialog).queryByLabelText(i18n.t('passes.admin.fields.slug'))).toBeNull()
     fireEvent.change(within(dialog).getByLabelText(i18n.t('passes.admin.fields.title')), {
       target: { value: 'Winter Saison 2026' },
     })
-    expect((within(dialog).getByLabelText(i18n.t('passes.admin.fields.slug')) as HTMLInputElement).value).toBe(
-      'winter-saison-2026',
+    fireEvent.change(within(dialog).getByLabelText(i18n.t('passes.admin.fields.seasonName')), {
+      target: { value: 'Winter 2026' },
+    })
+    fireEvent.click(within(dialog).getByRole('button', { name: i18n.t('common.save') }))
+    await waitFor(() =>
+      expect(passesApi.createPassAdmin).toHaveBeenCalledWith(
+        expect.objectContaining({ slug: 'winter-saison-2026', title: 'Winter Saison 2026' }),
+      ),
     )
-    fireEvent.click(within(dialog).getByRole('button', { name: i18n.t('common.cancel') }))
 
     // Auf Sub-Tab "Benutzer" wechseln: 1 Benutzername-Auswahl steuert Grant & Reward-Widerruf
     fireEvent.click(screen.getByRole('tab', { name: i18n.t('passes.admin.subtabs.users') }))

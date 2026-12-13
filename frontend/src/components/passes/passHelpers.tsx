@@ -107,6 +107,18 @@ export function summarizeRewardValue(
   if (!rewardValue || rewardType === 'cosmetic') return null
   const trimmed = rewardValue.trim()
   if (!trimmed) return null
+  if (/^\d+$/.test(trimmed)) {
+    const num = Number(trimmed)
+    if (num > 0) {
+      if (rewardType === 'vault_quota_mb' || rewardType === 'ai_quota_mb') {
+        return `+${num} MB`
+      }
+      if (rewardType === 'xp_boost') {
+        return `+${num} XP`
+      }
+    }
+    return rewardType === 'badge' ? null : trimmed
+  }
   try {
     const parsed = JSON.parse(trimmed) as Record<string, unknown>
     if (parsed && typeof parsed === 'object') {
@@ -120,9 +132,18 @@ export function summarizeRewardValue(
       }
       if (rewardType === 'coupon') {
         if (typeof parsed.code === 'string' && parsed.code) return parsed.code
-        const val = Number(parsed.discount_value ?? parsed.discount_percent ?? parsed.percent ?? 0)
+        const isFixed =
+          parsed.discount_type === 'fixed_cents' ||
+          (parsed.fixed_cents !== undefined && parsed.discount_type !== 'percent')
+        const val = Number(
+          parsed.discount_value ??
+            (isFixed
+              ? parsed.fixed_cents ?? parsed.amount_cents ?? parsed.value
+              : parsed.discount_percent ?? parsed.percent ?? parsed.value) ??
+            0,
+        )
         if (Number.isFinite(val) && val > 0) {
-          return parsed.discount_type === 'fixed_cents' ? `${(val / 100).toFixed(2)} EUR` : `${val}%`
+          return isFixed ? `${(val / 100).toFixed(2)} €` : `${val}%`
         }
       }
       if (rewardType === 'code_pool') {
@@ -133,10 +154,20 @@ export function summarizeRewardValue(
         }
         return null
       }
+      if (rewardType === 'badge') {
+        return null
+      }
       if (typeof parsed.title === 'string' && parsed.title) return parsed.title
-      if (typeof parsed.badge_key === 'string' && parsed.badge_key) return parsed.badge_key
     }
   } catch {
+    if (/^\d+$/.test(trimmed) && Number(trimmed) > 0) {
+      if (rewardType === 'vault_quota_mb' || rewardType === 'ai_quota_mb') {
+        return `+${trimmed} MB`
+      }
+      if (rewardType === 'xp_boost') {
+        return `+${trimmed} XP`
+      }
+    }
     return trimmed
   }
   return null

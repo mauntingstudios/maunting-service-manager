@@ -149,7 +149,7 @@ def test_cosmetic_templates_and_admin_uploads_and_assets(
 ):
     csrf = owner_cookies.get("__Secure-csrf_token") or ""
 
-    # 1. Templates in exakt 1:1 Maßen (und Frame-Template selbst validierbar!)
+    # 1. Templates in exakten Maßen (und Frame-Template selbst validierbar!)
     for kind, expected_size in (
         ("avatar_frame", (512, 512)),
         ("profile_banner", (1200, 320)),
@@ -161,6 +161,8 @@ def test_cosmetic_templates_and_admin_uploads_and_assets(
         assert tpl.headers["x-content-type-options"] == "nosniff"
         with Image.open(io.BytesIO(tpl.content)) as im:
             assert im.size == expected_size
+            if kind == "avatar_frame":
+                cosmetic_service._check_avatar_frame_transparency(im)
 
     # 2. Statischer Upload aller 3 Typen
     frame_res = client.post(
@@ -327,15 +329,32 @@ def test_cosmetic_upload_validation_and_security_negatives(
         == 400
     )
 
-    # Animation > 120 Frames -> 400
-    too_many = _make_animated_webp(512, 512, frames=121, transparent_center=True)
+    # Animation > MAX_COSMETIC_FRAMES Frames -> 400
+    too_many = _make_animated_webp(
+        512,
+        512,
+        frames=cosmetic_service.MAX_COSMETIC_FRAMES + 1,
+        transparent_center=True,
+    )
     assert (
         client.post(
             "/api/cosmetics/admin",
             cookies=owner_cookies,
             headers={"X-CSRF-Token": csrf},
-            data={"title": "121 Frames", "kind": "avatar_frame"},
+            data={"title": "Too Many Frames", "kind": "avatar_frame"},
             files={"file": ("many.webp", too_many, "image/webp")},
+        ).status_code
+        == 400
+    )
+
+    # Zu breites/falsches Seitenverhältnis bleibt abgelehnt
+    assert (
+        client.post(
+            "/api/cosmetics/admin",
+            cookies=owner_cookies,
+            headers={"X-CSRF-Token": csrf},
+            data={"title": "Wrong Ratio Background", "kind": "profile_background"},
+            files={"file": ("ratio.png", _make_rect_image(2000, 2000), "image/png")},
         ).status_code
         == 400
     )
@@ -621,3 +640,102 @@ def test_shop_cosmetic_checkout_invoice_coupon_duplicate_and_refund(
     )
     assert del_res.status_code == 204
     assert db.query(CosmeticItem).filter_by(id=cos_id).first() is None
+
+
+def test_cosmetic_auto_resize_higher_limits_and_shop_permissions(
+    client: TestClient, db: Session, owner_cookies: dict
+):
+    from middleware.body_limit import resolve_body_limit
+
+    assert cosmetic_service.COSMETIC_SPECS["avatar_frame"]["max_bytes"] == 10 * 1024 * 1024
+    assert cosmetic_service.COSMETIC_SPECS["profile_banner"]["max_bytes"] == 15 * 1024 * 1024
+    assert cosmetic_service.COSMETIC_SPECS["profile_background"]["max_bytes"] == 25 * 1024 * 1024
+    assert resolve_body_limit("/api/cosmetics/admin") == 30 * 1024 * 1024
+
+    csrf = owner_cookies.get("__Secure-csrf_token") or ""
+
+    # 1. Größere PNG/WebP mit passendem Seitenverhältnis werden automatisch auf Zielmaß skaliert
+    hi_frame = client.post(
+        "/api/cosmetics/admin",
+        cookies=owner_cookies,
+        headers={"X-CSRF-Token": csrf},
+        data={"title": "HiRes Frame", "kind": "avatar_frame"},
+        files={"file": ("hires.png", _make_frame_png(width=1024, height=1024), "image/png")},
+    )
+    assert hi_frame.status_code == 201, hi_frame.text
+    assert hi_frame.json()["width"] == 512
+    assert hi_frame.json()["height"] == 512
+
+    anim_hi_frame = client.post(
+        "/api/cosmetics/admin",
+        cookies=owner_cookies,
+        headers={"X-CSRF-Token": csrf},
+        data={"title": "Anim HiRes Frame", "kind": "avatar_frame"},
+        files={"file": ("anim-hi.webp", _make_animated_webp(1024, 1024, frames=3, transparent_center=True), "image/webp")},
+    )
+    assert anim_hi_frame.status_code == 201, anim_hi_frame.text
+    assert anim_hi_frame.json()["width"] == 512
+    assert anim_hi_frame.json()["height"] == 512
+    assert anim_hi_frame.json()["is_animated"] is True
+
+    hi_bg = client.post(
+        "/api/cosmetics/admin",
+        cookies=owner_cookies,
+        headers={"X-CSRF-Token": csrf},
+        data={"title": "WQHD Background", "kind": "profile_background"},
+        files={"file": ("wqhd.png", _make_rect_image(2560, 1440), "image/png")},
+    )
+    assert hi_bg.status_code == 201, hi_bg.text
+    assert hi_bg.json()["width"] == 1920
+    assert hi_bg.json()["height"] == 1080
+
+    # 2. Shop-Admin (shop.read + shop.write, ohne passes.manage) darf Sortiment-Kosmetik verwalten
+    shop_admin, pw = _make_user(db, perms=("shop.read", "shop.write"))
+    s_cookies, s_csrf = _login(client, shop_admin.username, pw)
+
+    assert client.get("/api/cosmetics/templates/profile_banner", cookies=s_cookies).status_code == 200
+    assert client.get("/api/cosmetics/admin", cookies=s_cookies).status_code == 200
+
+    created = client.post(
+        "/api/cosmetics/admin",
+        cookies=s_cookies,
+        headers={"X-CSRF-Token": s_csrf},
+        data={"title": "Shop Banner", "kind": "profile_banner", "shop_enabled": "true", "price_cents": "499"},
+        files={"file": ("banner.png", _make_rect_image(1200, 320), "image/png")},
+    )
+    assert created.status_code == 201, created.text
+    cid = created.json()["id"]
+
+    updated = client.patch(
+        f"/api/cosmetics/admin/{cid}",
+        cookies=s_cookies,
+        headers={"X-CSRF-Token": s_csrf},
+        json={"price_cents": 699, "title": "Shop Banner Deluxe"},
+    )
+    assert updated.status_code == 200
+    assert updated.json()["price_cents"] == 699
+    assert updated.json()["title"] == "Shop Banner Deluxe"
+
+    assert (
+        client.delete(
+            f"/api/cosmetics/admin/{cid}",
+            cookies=s_cookies,
+            headers={"X-CSRF-Token": s_csrf},
+        ).status_code
+        == 204
+    )
+
+    # Read-only Shop-Recht darf keine Schreiboperation
+    ro_shop, ro_pw = _make_user(db, perms=("shop.read",))
+    ro_cookies, ro_csrf = _login(client, ro_shop.username, ro_pw)
+    assert client.get("/api/cosmetics/admin", cookies=ro_cookies).status_code == 200
+    assert (
+        client.post(
+            "/api/cosmetics/admin",
+            cookies=ro_cookies,
+            headers={"X-CSRF-Token": ro_csrf},
+            data={"title": "Forbidden", "kind": "profile_banner"},
+            files={"file": ("banner.png", _make_rect_image(1200, 320), "image/png")},
+        ).status_code
+        == 403
+    )

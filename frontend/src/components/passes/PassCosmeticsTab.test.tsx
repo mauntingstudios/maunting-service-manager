@@ -104,14 +104,28 @@ describe('PassAdminPanel Kosmetik-Verwaltung', () => {
     vi.mocked(passesApi.searchPassUsersAdmin).mockResolvedValue([])
   })
 
-  it('lädt 1:1-Vorlagen, lädt Kosmetik hoch, schaltet Status um und wählt Kosmetik im Stufen-Dialog', async () => {
+  it('lädt Zonen-Vorlagen, lädt Pass-Kosmetik ohne Shop/Slug-Felder hoch, bearbeitet und wählt im Stufen-Dialog', async () => {
     const onRefresh = vi.fn().mockResolvedValue(undefined)
+    const onOpenShopCosmetics = vi.fn()
     const { container } = render(
-      <PassAdminPanel passes={[makePass()]} stripeConfigured={false} onRefresh={onRefresh} />,
+      <PassAdminPanel
+        passes={[makePass()]}
+        stripeConfigured={false}
+        onOpenShopCosmetics={onOpenShopCosmetics}
+        onRefresh={onRefresh}
+      />,
     )
 
     fireEvent.click(screen.getByRole('tab', { name: i18n.t('passes.admin.subtabs.cosmetics') }))
     expect(await screen.findByText('Neon Ring')).toBeInTheDocument()
+
+    // Im Pass-Bereich gibt es weder technisches Slug-Feld noch Shop-Preis-Schalter beim Upload
+    expect(screen.queryByLabelText(i18n.t('cosmetics.admin.fields.slug'))).toBeNull()
+    expect(screen.queryByLabelText(i18n.t('cosmetics.admin.fields.shopEnabled'))).toBeNull()
+
+    // Sprung-Link ins Shop-Sortiment funktioniert
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('cosmetics.admin.manageInShop') }))
+    expect(onOpenShopCosmetics).toHaveBeenCalled()
 
     // Template-Download
     fireEvent.click(
@@ -130,7 +144,26 @@ describe('PassAdminPanel Kosmetik-Verwaltung', () => {
       expect(cosmeticsApi.updateCosmeticAdmin).toHaveBeenCalledWith(11, { active: false }),
     )
 
-    // Upload-Formular via FileButton
+    // Bearbeiten-Dialog öffnet Titel & speichert über updateCosmeticAdmin
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: `${i18n.t('cosmetics.admin.editAction')}: Neon Ring`,
+      }),
+    )
+    const editDialog = await screen.findByRole('dialog')
+    fireEvent.change(within(editDialog).getByLabelText(i18n.t('cosmetics.admin.fields.title')), {
+      target: { value: 'Neon Ring Pro' },
+    })
+    fireEvent.click(within(editDialog).getByRole('button', { name: i18n.t('common.save') }))
+    await waitFor(() =>
+      expect(cosmeticsApi.updateCosmeticAdmin).toHaveBeenCalledWith(11, {
+        title: 'Neon Ring Pro',
+        description: 'Leuchtender Rahmen',
+        active: false,
+      }),
+    )
+
+    // Upload-Formular via FileButton (Pass-Upload immer mit shop_enabled=false, price_cents=0)
     vi.mocked(cosmeticsApi.createCosmeticAdmin).mockResolvedValue({
       ...SAMPLE_COSMETIC,
       id: 12,

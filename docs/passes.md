@@ -91,27 +91,27 @@ Owners always see their full profile (`is_self = True`). Setting `social_privacy
 
 ---
 
-## Shared Cosmetics Catalog & 1:1 Templates
+## Shared Cosmetics Catalog, Zoned Templates & Shop Assortment
 
-Passes and the native shop share a single catalog (`CosmeticItem`, `UserCosmetic`). An uploaded cosmetic can be awarded in pass tiers (`source="pass"`), sold in the shop (`shop_enabled = true`, `source="shop"`), or granted by admins (`source="admin"`).
+Passes and the native shop share a single catalog (`CosmeticItem`, `UserCosmetic`). Operators upload pass rewards under **Settings → Passes → Cosmetics**, and manage storefront pricing and shop availability separately under **Settings → Shop & Hoster → Catalog → Cosmetics** (accessible with either `passes.manage` or `shop.read`/`shop.write`, even when passes are disabled).
 
-### Graphics Specifications & Sanitization
+### Graphics Specifications, Auto-Resize & Sanitization
 
-Every admin upload (`POST /api/cosmetics/admin`, requires `passes.manage`) is validated by `cosmetic_service.sanitize_cosmetic_upload`:
+Every admin upload (`POST /api/cosmetics/admin`) is validated by `cosmetic_service.sanitize_cosmetic_upload` with higher limits and automatic downscaling when aspect ratios match (`±10%`):
 
-| Kind | Exact Dimensions | Max File Size | Allowed Formats | Extra Validation |
+| Kind | Target Dimensions (Min) | Max File Size | Allowed Formats | Extra Validation |
 | --- | --- | --- | --- | --- |
-| `avatar_frame` | `512 × 512 px` | 2 MiB (`2,097,152` bytes) | PNG, APNG, WebP, GIF | JPEG rejected; requires alpha channel with >= 95% transparency inside center circle (radius 32% of width, alpha <= 10) |
-| `profile_banner` | `1200 × 320 px` | 4 MiB (`4,194,304` bytes) | PNG, APNG, WebP, GIF, JPEG | Exact dimensions on every frame |
-| `profile_background` | `1920 × 1080 px` | 6 MiB (`6,291,456` bytes) | PNG, APNG, WebP, GIF, JPEG | Exact dimensions on every frame |
+| `avatar_frame` | `512 × 512 px` | 10 MiB (`10,485,760` bytes) | PNG, APNG, WebP, GIF | JPEG rejected; requires alpha channel with >= 95% transparency inside center circle (radius 32% of width, alpha <= 10) |
+| `profile_banner` | `1200 × 320 px` | 15 MiB (`15,728,640` bytes) | PNG, APNG, WebP, GIF, JPEG | Larger 15:4 images scale cleanly per frame via Lanczos |
+| `profile_background` | `1920 × 1080 px` | 25 MiB (`26,214,400` bytes) | PNG, APNG, WebP, GIF, JPEG | Larger 16:9 images scale cleanly per frame via Lanczos |
 
-Upload pipeline limits: minimum `MIN_MEDIA_BYTES = 32` bytes, maximum `MAX_COSMETIC_FRAMES = 120` frames (frame durations clamped to `20..10,000` ms), Pillow `Image.verify()` followed by a clean pixel copy stripping EXIF/ICC/text metadata, encoded as WebP (`WEBP_QUALITY = 85`) alongside a static first-frame `_static.webp`.
+Upload pipeline limits (`cosmetic_service.py`, `body_limit.py` allowing 30 MiB): minimum `MIN_MEDIA_BYTES = 32` bytes, maximum `MAX_COSMETIC_FRAMES = 180` frames (frame durations clamped to `20..10,000` ms), Pillow `Image.verify()` followed by a clean pixel copy stripping EXIF/ICC/text metadata, encoded as WebP (`WEBP_QUALITY = 85`) alongside a static first-frame `_static.webp`.
 
-### Templates, Delivery & Cross-Client Rendering
+### Labeled Zone Templates, Delivery & Cross-Client Rendering
 
-- **1:1 templates:** `GET /api/cosmetics/templates/{kind}` (requires `passes.manage`) generates exact-dimension PNG guide templates (`512×512`, `1200×320`, `1920×1080`).
-- **Delivery & reduced motion:** `GET /api/cosmetics/{cosmetic_id}/asset` serves WebP assets with ETag caching. `useReducedMotionUrl` appends `?static=1` when `prefers-reduced-motion: reduce` is active, and `useBildquelle` fetches images directly in the web app or via authenticated `apiStream` blobs in Tauri/split-origin builds.
-- **UI integration:** Equipped cosmetics render in `Avatar.tsx` (including `MauntingCardView.tsx` with avatar frame only, no banner), `ProfilKopf.tsx`, and `SeitenTageszeitHintergrund` (`TageszeitHintergrund.tsx`). Revoking a pass reward or refunding a shop order calls `revoke_cosmetic_for_source` and unequips the slot only if no other active ownership remains.
+- **Zoned templates:** `GET /api/cosmetics/templates/{kind}` (accessible for `passes.manage`, `shop.read`, or `panel.settings.read`) generates labeled PNG guide templates (`512×512`, `1200×320`, `1920×1080`): **Red** marks covered/mandatory clear areas, **Green** marks the main safe area visible across devices, and **Amber** marks crop/fade edges.
+- **Delivery & reduced motion:** `GET /api/cosmetics/{cosmetic_id}/asset` serves WebP assets with ETag caching. `useReducedMotionUrl` leaves `blob:`/`data:` preview URLs untouched and appends `?static=1` to API URLs when `prefers-reduced-motion: reduce` is active, while `useBildquelle` fetches assets directly or via authenticated `apiStream` blobs.
+- **UI integration:** Equipped cosmetics render in `Avatar.tsx` (including `MauntingCardView.tsx` with avatar frame only, no banner), `ProfilKopf.tsx`, and `SeitenTageszeitHintergrund` (`TageszeitHintergrund.tsx` rendering an `<img>` for reliable animated backgrounds). Revoking a pass reward or refunding a shop order calls `revoke_cosmetic_for_source` and unequips the slot only if no other active ownership remains.
 
 ---
 

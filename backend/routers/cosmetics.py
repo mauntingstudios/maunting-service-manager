@@ -16,7 +16,7 @@ from fastapi import (
 from sqlalchemy.orm import Session
 
 from database import get_db
-from dependencies import get_current_user, get_optional_user, require_global, verify_csrf
+from dependencies import get_current_user, get_optional_user, verify_csrf
 from models import COSMETIC_KINDS, User
 from schemas.cosmetics import (
     CosmeticAdminUpdate,
@@ -27,13 +27,30 @@ from schemas.cosmetics import (
     CosmeticMeResponse,
     CosmeticShopListResponse,
 )
-from services import cosmetic_service
+from services import cosmetic_service, permission_service
 from services.media_gallery_service import MediaValidationError, build_webp_response
 
 
 router = APIRouter(prefix="/api/cosmetics", tags=["cosmetics"])
 
-_MAX_UPLOAD_READ_BYTES = 7 * 1024 * 1024
+_MAX_UPLOAD_READ_BYTES = 26 * 1024 * 1024
+
+
+def _require_cosmetic_admin_perm(*keys: str):
+    """Erlaubt Pass-Admins sowie Shop-/Settings-Admins den Zugriff auf den gemeinsamen Kosmetik-Katalog."""
+
+    def _dep(
+        user: User = Depends(get_current_user),
+        db: Session = Depends(get_db),
+    ) -> User:
+        if any(permission_service.has_global_permission(db, user, key) for key in keys):
+            return user
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Keine Berechtigung",
+        )
+
+    return _dep
 
 
 def _handle_cosmetic_error(exc: Exception) -> HTTPException:
@@ -53,7 +70,7 @@ def _handle_cosmetic_error(exc: Exception) -> HTTPException:
 @router.get("/templates/{kind}")
 def download_cosmetic_template(
     kind: str,
-    _: User = Depends(require_global("passes.manage")),
+    _: User = Depends(_require_cosmetic_admin_perm("passes.manage", "shop.read", "panel.settings.read")),
 ) -> Response:
     if kind not in COSMETIC_KINDS:
         raise HTTPException(
@@ -117,7 +134,7 @@ def equip_my_cosmetics(
 @router.get("/admin", response_model=list[CosmeticItemResponse])
 def list_cosmetics_admin(
     db: Session = Depends(get_db),
-    _: User = Depends(require_global("passes.manage")),
+    _: User = Depends(_require_cosmetic_admin_perm("passes.manage", "shop.read", "panel.settings.read")),
 ) -> list[dict]:
     return cosmetic_service.list_cosmetics_admin(db)
 
@@ -139,13 +156,13 @@ async def create_cosmetic_admin(
     currency: str = Form(default="EUR"),
     active: bool = Form(default=True),
     db: Session = Depends(get_db),
-    actor: User = Depends(require_global("passes.manage")),
+    actor: User = Depends(_require_cosmetic_admin_perm("passes.manage", "shop.write", "panel.settings.write")),
 ) -> dict:
     raw_bytes = await file.read(_MAX_UPLOAD_READ_BYTES + 1)
     if len(raw_bytes) > _MAX_UPLOAD_READ_BYTES:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Datei überschreitet die maximal zulässige Größe.",
+            detail="Die Datei ist zu groß (maximal 25 MB erlaubt).",
         )
     try:
         return cosmetic_service.create_cosmetic_admin(
@@ -174,7 +191,7 @@ def update_cosmetic_admin(
     cosmetic_id: int,
     payload: CosmeticAdminUpdate,
     db: Session = Depends(get_db),
-    actor: User = Depends(require_global("passes.manage")),
+    actor: User = Depends(_require_cosmetic_admin_perm("passes.manage", "shop.write", "panel.settings.write")),
 ) -> dict:
     try:
         return cosmetic_service.update_cosmetic_admin(
@@ -201,7 +218,7 @@ def update_cosmetic_admin(
 def delete_cosmetic_admin(
     cosmetic_id: int,
     db: Session = Depends(get_db),
-    actor: User = Depends(require_global("passes.manage")),
+    actor: User = Depends(_require_cosmetic_admin_perm("passes.manage", "shop.write", "panel.settings.write")),
 ) -> Response:
     try:
         cosmetic_service.delete_cosmetic_admin(db, actor, cosmetic_id)

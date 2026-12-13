@@ -13,6 +13,7 @@ export function applyReducedMotionStaticParam(
 ): string | null {
   if (!url) return null
   if (!reducedMotion) return url
+  if (url.startsWith('blob:') || url.startsWith('data:')) return url
   if (/[?&]static=1(?:&|$)/.test(url)) return url
   return `${url}${url.includes('?') ? '&' : '?'}static=1`
 }

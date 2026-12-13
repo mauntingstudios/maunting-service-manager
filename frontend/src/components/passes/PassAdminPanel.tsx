@@ -43,7 +43,9 @@ import {
   type PassTierResponse,
   type UserPassRewardResponse,
 } from '@/api/passes'
+import type { CosmeticKind } from '@/api/cosmetics'
 import { SanitizedApiError } from '@/api/client'
+import { CosmeticPreview } from '@/components/cosmetics/CosmeticPreview'
 import { confirm } from '@/stores/confirmStore'
 import { toast } from '@/stores/toastStore'
 import { PassFormDialog, QuestFormDialog, TierFormDialog } from './PassAdminDialogs'
@@ -65,6 +67,7 @@ export interface PassAdminPanelProps {
   passes: PassDetailResponse[]
   stripeConfigured?: boolean | null
   onOpenShopSetup?: () => void
+  onOpenShopCosmetics?: () => void
   onRefresh: () => Promise<void>
 }
 
@@ -80,6 +83,7 @@ function formatSchedule(
   endsAt: string | null | undefined,
   locale: string,
   fallback: string,
+  t: (key: string, opts?: Record<string, unknown>) => string,
 ): string {
   if (!startsAt && !endsAt) return fallback
   const fmt = (iso: string) =>
@@ -88,14 +92,15 @@ function formatSchedule(
       timeStyle: 'short',
     })
   if (startsAt && endsAt) return `${fmt(startsAt)} – ${fmt(endsAt)}`
-  if (startsAt) return `ab ${fmt(startsAt)}`
-  return `bis ${fmt(endsAt!)}`
+  if (startsAt) return t('passes.admin.overviewScheduleFrom', { date: fmt(startsAt) })
+  return t('passes.admin.overviewScheduleUntil', { date: fmt(endsAt!) })
 }
 
 export function PassAdminPanel({
   passes,
   stripeConfigured = null,
   onOpenShopSetup,
+  onOpenShopCosmetics,
   onRefresh,
 }: PassAdminPanelProps) {
   const { t, i18n } = useTranslation()
@@ -311,9 +316,18 @@ export function PassAdminPanel({
     return (
       <div className="flex items-center justify-between gap-2 rounded-xl border border-outline-variant/30 bg-surface-container/60 p-3">
         <div className="flex min-w-0 items-center gap-2.5">
-          <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-surface-container-high text-primary">
-            {renderPassRewardIcon(tier.icon_name, tier.reward_type)}
-          </span>
+          {tier.reward_type === 'cosmetic' && tier.cosmetic_asset_url ? (
+            <CosmeticPreview
+              kind={(tier.cosmetic_kind as CosmeticKind) ?? 'avatar_frame'}
+              assetUrl={tier.cosmetic_asset_url}
+              label={tier.reward_label}
+              size="sm"
+            />
+          ) : (
+            <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-surface-container-high text-primary">
+              {renderPassRewardIcon(tier.icon_name, tier.reward_type)}
+            </span>
+          )}
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-1.5">
               <Badge variant={tier.track === 'paid' ? 'warning' : 'default'}>
@@ -476,7 +490,9 @@ export function PassAdminPanel({
           />
         ) : (
           <>
-            {subTab === 'cosmetics' && <PassCosmeticsTab />}
+            {subTab === 'cosmetics' && (
+              <PassCosmeticsTab onOpenShopCosmetics={onOpenShopCosmetics} />
+            )}
             {subTab === 'codePools' && <PassCodePoolsTab />}
             {subTab === 'webhooks' && <PassWebhooksTab passes={passes} />}
 
@@ -492,6 +508,7 @@ export function PassAdminPanel({
                       selectedPass.ends_at,
                       locale,
                       t('passes.admin.overviewNoDates'),
+                      t,
                     )}
                   </p>
                 </div>
@@ -499,24 +516,38 @@ export function PassAdminPanel({
                 <div className="rounded-xl border border-outline-variant/30 bg-surface-container-low/75 p-4">
                   <p className="text-xs text-on-surface-variant">{t('passes.admin.overviewPricing')}</p>
                   <p className="mt-1 text-sm font-semibold text-on-surface tabular-nums">
-                    {formatPassCurrency(selectedPass.paid_price_cents, selectedPass.currency, locale)}
-                    {' · '}
-                    {formatPassCurrency(selectedPass.level_price_cents, selectedPass.currency, locale)}
-                    /Lv
+                    {t('passes.admin.overviewPricingValue', {
+                      paid: formatPassCurrency(
+                        selectedPass.paid_price_cents,
+                        selectedPass.currency,
+                        locale,
+                      ),
+                      level: formatPassCurrency(
+                        selectedPass.level_price_cents,
+                        selectedPass.currency,
+                        locale,
+                      ),
+                    })}
                   </p>
                 </div>
 
                 <div className="rounded-xl border border-outline-variant/30 bg-surface-container-low/75 p-4">
                   <p className="text-xs text-on-surface-variant">{t('passes.admin.overviewProgress')}</p>
                   <p className="mt-1 text-sm font-semibold text-on-surface tabular-nums">
-                    {selectedPass.max_level} Level · {selectedPass.xp_per_level} XP/Lv
+                    {t('passes.admin.overviewProgressValue', {
+                      levels: selectedPass.max_level,
+                      xp: selectedPass.xp_per_level,
+                    })}
                   </p>
                 </div>
 
                 <div className="rounded-xl border border-outline-variant/30 bg-surface-container-low/75 p-4">
                   <p className="text-xs text-on-surface-variant">{t('passes.admin.overviewCheckin')}</p>
                   <p className="mt-1 text-sm font-semibold text-on-surface tabular-nums">
-                    +{selectedPass.daily_checkin_xp} XP (Streak +{selectedPass.streak_bonus_xp} XP)
+                    {t('passes.admin.overviewCheckinValue', {
+                      daily: selectedPass.daily_checkin_xp,
+                      streak: selectedPass.streak_bonus_xp,
+                    })}
                   </p>
                 </div>
               </div>
@@ -596,14 +627,14 @@ export function PassAdminPanel({
                           renderTierSlot(pair.free)
                         ) : (
                           <div className="flex items-center justify-center rounded-xl border border-dashed border-outline-variant/30 p-3 text-xs text-on-surface-variant">
-                            {t('passes.tiers.trackFree')} — —
+                            {t('passes.admin.emptyTrackFree')}
                           </div>
                         )}
                         {pair.paid ? (
                           renderTierSlot(pair.paid)
                         ) : (
                           <div className="flex items-center justify-center rounded-xl border border-dashed border-outline-variant/30 p-3 text-xs text-on-surface-variant">
-                            {t('passes.tiers.trackPaid')} — —
+                            {t('passes.admin.emptyTrackPaid')}
                           </div>
                         )}
                       </div>
@@ -663,12 +694,15 @@ export function PassAdminPanel({
                             </Badge>
                           )}
                           {!quest.active && (
-                            <Badge variant="warning">{t('passes.collection.couponInactive')}</Badge>
+                            <Badge variant="warning">{t('passes.admin.questInactive')}</Badge>
                           )}
                         </div>
                         <p className="truncate text-sm font-semibold text-on-surface">{quest.title}</p>
                         <p className="text-xs text-on-surface-variant">
-                          {t(`passes.quests.types.${quest.quest_type}`)} · Max {quest.max_completions_per_period}
+                          {t(`passes.quests.types.${quest.quest_type}`)} ·{' '}
+                          {t('passes.admin.questMaxCount', {
+                            count: quest.max_completions_per_period,
+                          })}
                         </p>
                       </div>
 

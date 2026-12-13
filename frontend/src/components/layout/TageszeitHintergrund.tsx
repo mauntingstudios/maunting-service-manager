@@ -81,15 +81,39 @@ export function SeitenTageszeitHintergrund({
   const eigeneUrl = useAuthStore((s) => s.user?.profile_background_url)
   const zielUrl = customUrl !== undefined ? customUrl : (eigeneUrl ?? null)
   const statischeOderAnimierteUrl = useReducedMotionUrl(zielUrl)
-  const { quelle, fehlgeschlagen } = useBildquelle(statischeOderAnimierteUrl)
+  const { quelle, fehlgeschlagen, bildFehler } = useBildquelle(statischeOderAnimierteUrl)
   const basisMotiv = motiv ?? standardMotiv
-  const effektivesMotiv =
-    quelle && !fehlgeschlagen
-      ? { ...basisMotiv, pfad: quelle, position: 'center', ueberlagerung: '' }
-      : basisMotiv
+
+  if (quelle && !fehlgeschlagen) {
+    return (
+      <>
+        <div
+          className="pointer-events-none absolute inset-x-0 top-0 -z-10 h-[420px] sm:h-[520px] lg:h-[600px] overflow-hidden opacity-45 transition-opacity duration-700"
+          style={{
+            maskImage: AUSLAUF,
+            WebkitMaskImage: AUSLAUF,
+          }}
+          aria-hidden="true"
+        >
+          <img
+            src={quelle}
+            alt=""
+            aria-hidden="true"
+            onError={bildFehler}
+            className="h-full w-full object-cover object-center"
+          />
+        </div>
+        <div
+          className="pointer-events-none absolute inset-x-0 top-0 -z-10 h-[420px] sm:h-[520px] lg:h-[600px] msm-tageszeit-verlauf"
+          aria-hidden="true"
+        />
+      </>
+    )
+  }
+
   return (
     <TageszeitHintergrund
-      motiv={effektivesMotiv}
+      motiv={basisMotiv}
       hoehe="h-[420px] sm:h-[520px] lg:h-[600px]"
       deckkraft="opacity-45"
       ebene="-z-10"

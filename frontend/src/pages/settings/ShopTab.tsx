@@ -23,39 +23,52 @@ import {
   useShopBetriebData,
   type ShopSectionId,
 } from './ShopBetriebKarten'
+import { ShopCosmeticsEditor } from './ShopCosmeticsEditor'
 import { ShopCouponsEditor } from './ShopCouponsEditor'
 import { ShopLifecycleKarte } from './ShopLifecycleKarte'
 import { ShopPlansEditor } from './ShopPlansEditor'
 import { StripeZahlungenKarte } from './StripeZahlungenKarte'
 
-type CatalogSubTabId = 'plans' | 'addons' | 'coupons'
+export type CatalogSubTabId = 'plans' | 'addons' | 'cosmetics' | 'coupons'
 export type ShopSubTabId = ShopSectionId | 'hoster'
 
 export interface ShopTabProps {
   canReadHoster?: boolean
   canWriteHoster?: boolean
   initialTab?: ShopSubTabId
+  initialCatalogTab?: CatalogSubTabId
 }
 
 const CATALOG_TABS: TabDef<CatalogSubTabId>[] = [
   { id: 'plans', labelKey: 'settings.shop.catalogTabs.plans' },
   { id: 'addons', labelKey: 'settings.shop.catalogTabs.addons' },
+  { id: 'cosmetics', labelKey: 'settings.shop.catalogTabs.cosmetics' },
   { id: 'coupons', labelKey: 'settings.shop.catalogTabs.coupons' },
 ]
 
-export function ShopTab({ canReadHoster = false, canWriteHoster = false, initialTab }: ShopTabProps = {}) {
+export function ShopTab({
+  canReadHoster = false,
+  canWriteHoster = false,
+  initialTab,
+  initialCatalogTab,
+}: ShopTabProps = {}) {
   const { t } = useTranslation()
   const aktiv = usePublicSettingsStore((s) => s.shop_enabled)
   const resolvedInitialTab: ShopSubTabId =
     initialTab === 'hoster' && !canReadHoster ? 'overview' : (initialTab ?? 'overview')
   const [activeTab, setActiveTab] = useState<ShopSubTabId>(resolvedInitialTab)
-  const [catalogTab, setCatalogTab] = useState<CatalogSubTabId>('plans')
+  const [catalogTab, setCatalogTab] = useState<CatalogSubTabId>(initialCatalogTab ?? 'plans')
   const betrieb = useShopBetriebData()
 
   useEffect(() => {
     if (!initialTab) return
     setActiveTab(initialTab === 'hoster' && !canReadHoster ? 'overview' : initialTab)
   }, [initialTab, canReadHoster])
+
+  useEffect(() => {
+    if (!initialCatalogTab) return
+    setCatalogTab(initialCatalogTab)
+  }, [initialCatalogTab])
 
   useEffect(() => {
     if (activeTab === 'hoster' && !canReadHoster) {
@@ -204,6 +217,7 @@ export function ShopTab({ canReadHoster = false, canWriteHoster = false, initial
                 />
               )}
               {catalogTab === 'addons' && <ShopAddonsEditor />}
+              {catalogTab === 'cosmetics' && <ShopCosmeticsEditor />}
               {catalogTab === 'coupons' && <ShopCouponsEditor />}
             </div>
           </div>

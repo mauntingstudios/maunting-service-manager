@@ -467,8 +467,10 @@ export function PassWebhooksTab({ passes }: PassWebhooksTabProps) {
                               >
                                 {t(`passes.webhooks.deliveryStatus.${d.status}`)}
                               </Badge>
-                              <span className="font-mono font-medium text-on-surface">
-                                {d.event_type}
+                              <span className="font-medium text-on-surface">
+                                {t(`passes.webhooks.events.${d.event_type}`, {
+                                  defaultValue: d.event_type,
+                                })}
                               </span>
                               <span className="text-on-surface-variant">
                                 {t('passes.webhooks.attemptCount', { count: d.attempt })}

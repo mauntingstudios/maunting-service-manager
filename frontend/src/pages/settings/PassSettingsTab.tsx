@@ -12,9 +12,13 @@ import { toast } from '@/stores/toastStore'
 
 export interface PassSettingsTabProps {
   onOpenShopSetup?: () => void
+  onOpenShopCosmetics?: () => void
 }
 
-export function PassSettingsTab({ onOpenShopSetup }: PassSettingsTabProps = {}) {
+export function PassSettingsTab({
+  onOpenShopSetup,
+  onOpenShopCosmetics,
+}: PassSettingsTabProps = {}) {
   const { t } = useTranslation()
   const passesEnabled = usePublicSettingsStore((s) => s.passes_enabled)
   const canWriteSettings = useHasPermission('panel.settings.write')
@@ -132,6 +136,7 @@ export function PassSettingsTab({ onOpenShopSetup }: PassSettingsTabProps = {}) 
           passes={passes}
           stripeConfigured={stripeConfigured}
           onOpenShopSetup={onOpenShopSetup}
+          onOpenShopCosmetics={onOpenShopCosmetics}
           onRefresh={loadPasses}
         />
       )}

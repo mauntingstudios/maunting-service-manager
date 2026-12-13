@@ -20,7 +20,7 @@ import {
 import { SettingsLayout, Spinner, TabBar, type SettingsSectionEintrag, type TabDef } from '@maunting/ui'
 import { FavoriteButton } from '@/components/FavoriteButton'
 import { GeneralTab } from './settings/GeneralTab'
-import { ShopTab, type ShopSubTabId } from './settings/ShopTab'
+import { ShopTab, type CatalogSubTabId, type ShopSubTabId } from './settings/ShopTab'
 import type { AiSubTab } from './settings/AiTab'
 
 const EmailTab = lazy(() => import('./settings/EmailTab').then((m) => ({ default: m.EmailTab })))
@@ -163,6 +163,7 @@ export function Settings() {
     initial.gameIntegrations ?? 'steam',
   )
   const [shopSubTab, setShopSubTab] = useState<ShopSubTabId | undefined>(initial.shop)
+  const [shopCatalogTab, setShopCatalogTab] = useState<CatalogSubTabId | undefined>(undefined)
   const [communicationTab, setCommunicationTab] = useState<CommunicationSubTab>(
     initial.communication ?? 'email',
   )
@@ -310,6 +311,7 @@ export function Settings() {
             canReadHoster={canReadHoster}
             canWriteHoster={canWriteHoster}
             initialTab={shopSubTab}
+            initialCatalogTab={shopCatalogTab}
           />
         )}
         {aktiv === 'passes' && canManagePasses && (
@@ -318,6 +320,11 @@ export function Settings() {
               onOpenShopSetup={() => {
                 setActiveTab('shop')
                 setShopSubTab('setup')
+              }}
+              onOpenShopCosmetics={() => {
+                setActiveTab('shop')
+                setShopSubTab('catalog')
+                setShopCatalogTab('cosmetics')
               }}
             />
           </Suspense>

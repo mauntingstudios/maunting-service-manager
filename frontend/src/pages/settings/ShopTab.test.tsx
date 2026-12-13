@@ -3,6 +3,7 @@ import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import i18n from '@/i18n'
 import { ShopTab } from './ShopTab'
+import { usePermissionsStore } from '@/stores/permissionsStore'
 import { usePublicSettingsStore } from '@/stores/publicSettingsStore'
 
 const { apiMock } = vi.hoisted(() => ({
@@ -382,5 +383,85 @@ describe('ShopTab', () => {
     await waitFor(() => {
       expect(apiMock).toHaveBeenCalledWith('/hoster/integrations')
     })
+  })
+
+  it('verwaltet Shop-Kosmetik im eigenen Sortiment-Reiter inklusive Preis-Bearbeitung', async () => {
+    usePermissionsStore.setState({
+      me: {
+        user_id: 1,
+        username: 'admin',
+        is_owner: true,
+        global_keys: ['panel.settings.write', 'shop.write'],
+        server_keys: {},
+        roles: [],
+      },
+    })
+    const cosmeticItem = {
+      id: 77,
+      slug: 'smaragd-rahmen',
+      title: 'Smaragd Rahmen',
+      description: 'Leuchtet grün',
+      kind: 'avatar_frame',
+      is_animated: false,
+      width: 512,
+      height: 512,
+      asset_url: '/api/cosmetics/77/asset',
+      static_asset_url: '/api/cosmetics/77/asset?static=1',
+      shop_enabled: true,
+      price_cents: 499,
+      currency: 'EUR',
+      active: true,
+      created_at: '2026-12-12T00:00:00Z',
+      updated_at: '2026-12-12T00:00:00Z',
+    }
+    const prevImpl = apiMock.getMockImplementation()
+    apiMock.mockImplementation(async (pfad: string, init?: RequestInit) => {
+      if (pfad === '/cosmetics/admin') return [cosmeticItem]
+      if (pfad === '/cosmetics/admin/77' && init?.method === 'PATCH') {
+        const body = JSON.parse(String(init.body || '{}')) as Record<string, unknown>
+        return { ...cosmeticItem, ...body }
+      }
+      return prevImpl ? prevImpl(pfad, init) : []
+    })
+
+    render(
+      <MemoryRouter>
+        <ShopTab initialTab="catalog" />
+      </MemoryRouter>,
+    )
+
+    fireEvent.click(
+      await screen.findByRole('tab', { name: i18n.t('settings.shop.catalogTabs.cosmetics') }),
+    )
+    expect(await screen.findByText('Smaragd Rahmen')).toBeInTheDocument()
+
+    // Preis über Bearbeiten-Dialog anpassen
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: `${i18n.t('cosmetics.admin.editAction')}: Smaragd Rahmen`,
+      }),
+    )
+    const dialog = await screen.findByRole('dialog')
+    fireEvent.change(
+      dialog.querySelector('input[inputmode="decimal"]') as HTMLInputElement,
+      { target: { value: '7.50' } },
+    )
+    fireEvent.click(dialog.querySelector('button[type="submit"]') as HTMLButtonElement)
+
+    await waitFor(() =>
+      expect(apiMock).toHaveBeenCalledWith(
+        '/cosmetics/admin/77',
+        expect.objectContaining({
+          method: 'PATCH',
+          body: JSON.stringify({
+            title: 'Smaragd Rahmen',
+            description: 'Leuchtet grün',
+            active: true,
+            shop_enabled: true,
+            price_cents: 750,
+          }),
+        }),
+      ),
+    )
   })
 })
