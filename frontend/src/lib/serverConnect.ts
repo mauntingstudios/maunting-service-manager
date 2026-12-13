@@ -1,3 +1,4 @@
+import type { TFunction } from 'i18next'
 import type { Server } from '@/types'
 import { portRoleBase } from '@/utils/portRoles'
 
@@ -64,7 +65,7 @@ const PORT_ROLE_I18N_KEYS: Record<string, string> = {
  */
 export function formatPortRoleLabel(
   role: string,
-  translate: (key: string, options?: { defaultValue?: string }) => string,
+  translate: TFunction,
 ): string {
   const base = portRoleBase(role.toLowerCase())
   const i18nKey = PORT_ROLE_I18N_KEYS[base]

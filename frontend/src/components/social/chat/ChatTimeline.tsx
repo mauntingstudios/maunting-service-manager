@@ -1,3 +1,4 @@
+import type { TFunction } from 'i18next'
 import React from 'react'
 import { useTranslation } from 'react-i18next'
 import { Lock, Mic, Shield, Sparkles } from 'lucide-react'
@@ -52,7 +53,7 @@ export function tagesSchluessel(iso: string | null | undefined): string {
 /** „Heute", „Gestern" oder das Datum in der Sprache der Oberfläche. */
 export function formatChatDateBadge(
   isoDateString: string,
-  t: (schluessel: string) => string,
+  t: TFunction,
   sprache: string,
   jetzt: Date = new Date(),
 ): string {

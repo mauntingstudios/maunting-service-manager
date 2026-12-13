@@ -1,3 +1,4 @@
+import type { TFunction } from 'i18next'
 import { useEffect, useId, useMemo, useState, type ReactNode } from 'react'
 import { AlertCircle, Brain, CheckCircle2, Ear, Eye, KeyRound, MessageSquare, Mic, PlugZap, Plus, RefreshCw, Save, Scale, Sparkles, Star, Trash2, Volume2, Wrench } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
@@ -199,7 +200,7 @@ function sprachwegStufen(
 function sprachwegStimmen(
   wege: AiSprachweg[],
   weg: AiSprachweg | null,
-  t: (schluessel: string) => string,
+  t: TFunction,
 ) {
   const gesehen = new Set<string>()
   const optionen: { value: string; label: string; hint?: string }[] = []
@@ -218,7 +219,7 @@ function sprachwegStimmen(
 }
 
 /** Der Name einer Denkstufe; `none` ist dasselbe „aus" wie überall im Panel. */
-function stufenName(stufe: string, t: (schluessel: string, werte?: Record<string, unknown>) => string): string {
+function stufenName(stufe: string, t: TFunction): string {
   return stufe === 'none' ? t('ai.reasoning.off') : t(`ai.reasoning.levels.${stufe}`, { defaultValue: stufe })
 }
 
@@ -235,7 +236,7 @@ function isGoogleLiveModel(modelId: string): boolean {
 
 function realtimeModellOptionen(
   models: AiCatalogModel[] | null | undefined,
-  t: (key: string) => string,
+  t: TFunction,
   wege: AiSprachweg[],
   isGoogle = false,
   currentModel?: string | null,
@@ -308,7 +309,7 @@ function sortiereModelleAlphabetisch<T extends { model_id: string }>(a: T, b: T)
  */
 function modellHinweis(
   item: AiCatalogModel,
-  t: (schluessel: string, werte?: Record<string, unknown>) => string,
+  t: TFunction,
 ): string | undefined {
   const teile = [
     item.name !== item.model_id ? item.name : null,

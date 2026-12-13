@@ -1,3 +1,4 @@
+import type { TFunction } from 'i18next'
 import { useCallback, useEffect, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 
@@ -11,7 +12,7 @@ interface Optionen {
   kontakte: readonly ChatContact[]
   gruppen: readonly ChatGroupItem[]
   kontakteGeladen: boolean
-  t: (schluessel: string, optionen?: Record<string, unknown>) => string
+  t: TFunction
 }
 
 /** Welches Gespräch offen ist und wie die Adresse dazu steht. */

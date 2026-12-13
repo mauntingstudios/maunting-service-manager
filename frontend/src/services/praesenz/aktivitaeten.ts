@@ -1,3 +1,4 @@
+import type { TFunction } from 'i18next'
 /**
  * Was jemand gerade tut — an einer Stelle.
  *
@@ -64,7 +65,7 @@ export function aktivitaetTextKey(key: string | null | undefined): string | null
 /** Der fertige Text in der App-Sprache; `null`, wenn der Schlüssel unbekannt ist. */
 export function aktivitaetText(
   key: string | null | undefined,
-  t: (schluessel: string) => string,
+  t: TFunction,
 ): string | null {
   const schluessel = aktivitaetTextKey(key)
   return schluessel ? t(schluessel) : null

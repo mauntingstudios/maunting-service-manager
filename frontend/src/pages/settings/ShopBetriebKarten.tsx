@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import {
   ArrowRight,
@@ -40,28 +41,28 @@ function orderStatusBadge(status: ShopAdminOrderDto['status']) {
 
 function orderStatusLabel(
   status: ShopAdminOrderDto['status'],
-  t: (key: string, opts?: Record<string, unknown>) => string,
+  t: TFunction,
 ): string {
   return t(`settings.shop.betrieb.status.${status}`, { defaultValue: status })
 }
 
 function entitlementStatusLabel(
   status: string,
-  t: (key: string, opts?: Record<string, unknown>) => string,
+  t: TFunction,
 ): string {
   return t(`settings.shop.betrieb.freischaltung.${status}`, { defaultValue: status })
 }
 
 function entitlementKindLabel(
   kind: string,
-  t: (key: string, opts?: Record<string, unknown>) => string,
+  t: TFunction,
 ): string {
   return t(`settings.shop.betrieb.freischaltungArt.${kind}`, { defaultValue: kind })
 }
 
 function entitlementErrorLabel(
   code: string,
-  t: (key: string, opts?: Record<string, unknown>) => string,
+  t: TFunction,
 ): string {
   const translated = t(`settings.shop.betrieb.freischaltungFehler.${code}`, { defaultValue: '' })
   return translated && translated !== code ? `${translated} (${code})` : code
