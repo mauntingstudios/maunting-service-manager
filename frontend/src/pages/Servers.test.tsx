@@ -752,7 +752,11 @@ describe('Servers — Sortierung, Favoriten, Zuletzt geöffnet & feste IP-Zeile'
     const loadMoreBtn = screen.getByTestId('servers-load-more')
     expect(loadMoreBtn).toHaveTextContent('6')
     fireEvent.click(loadMoreBtn)
-    expect(screen.getAllByRole('heading', { level: 3 })).toHaveLength(30)
+    // Der Nachladestapel kann in einem zweiten Render landen; erst den
+    // Endzustand abwarten, dann genau zaehlen.
+    await vi.waitFor(() =>
+      expect(screen.getAllByRole('heading', { level: 3 })).toHaveLength(30),
+    )
 
     // +N-Button öffnet den Schnellzugriff mit Suchfilter für alle 30 Server
     const moreBtn = screen.getByTestId('servers-page-block-more')
