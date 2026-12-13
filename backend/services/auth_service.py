@@ -205,6 +205,21 @@ class AuthService:
         return db.query(RefreshToken).filter(RefreshToken.token_hash == token_hash).first()
 
     @staticmethod
+    def find_used_refresh_token(db: Session, plain_token: str) -> RefreshToken | None:
+        """Findet ein benutztes, noch nicht widerrufenes und nicht abgelaufenes Refresh-Token ohne Zeitlimit."""
+        token_hash = AuthService._hash_token(plain_token)
+        return (
+            db.query(RefreshToken)
+            .filter(
+                RefreshToken.token_hash == token_hash,
+                RefreshToken.revoked_at.is_(None),
+                RefreshToken.used_at.isnot(None),
+                RefreshToken.expires_at > datetime.now(timezone.utc),
+            )
+            .first()
+        )
+
+    @staticmethod
     def rotieren(db: Session, rt: RefreshToken, nachfolger: str) -> bool:
         """Verbraucht ``rt`` und legt ``nachfolger`` in einer Transaktion an.
 
@@ -266,6 +281,44 @@ class AuthService:
         return int(getroffen)
 
     @staticmethod
+    def cleanup_expired_refresh_tokens(db: Session, *, batch_limit: int = 5000) -> int:
+        """Bereinigt abgelaufene sowie laenger als 30 Tage widerrufene Refresh-Tokens in Batches.
+
+        Aktive Familien und kuerzlich rotierte/widerrufene Tokens bleiben erhalten,
+        damit Wiederverwendungserkennung und Geraete-Revocation-Checks weiter greifen.
+        """
+        from sqlalchemy import and_, or_
+
+        now = datetime.now(timezone.utc)
+        exp_cutoff = now - timedelta(days=1)
+        rev_cutoff = now - timedelta(days=30)
+
+        ids = [
+            row[0]
+            for row in db.query(RefreshToken.id)
+            .filter(
+                or_(
+                    RefreshToken.expires_at < exp_cutoff,
+                    and_(
+                        RefreshToken.revoked_at.is_not(None),
+                        RefreshToken.revoked_at < rev_cutoff,
+                    ),
+                )
+            )
+            .limit(batch_limit)
+            .all()
+        ]
+        if not ids:
+            return 0
+        deleted = (
+            db.query(RefreshToken)
+            .filter(RefreshToken.id.in_(ids))
+            .delete(synchronize_session=False)
+        )
+        db.commit()
+        return int(deleted or 0)
+
+    @staticmethod
     def _sitzung_abraeumen(db: Session, user_id: int, family: str | None) -> None:
         """Was nach dem Sperren noch am Geraet haengt: offene Verbindungen und Push.
 
@@ -278,10 +331,15 @@ class AuthService:
         trotzdem stehen; sie ist schon festgeschrieben.
         """
         # Lokale Importe: beide Dienste haengen mittelbar an diesem Modul.
-        from services import webpush_service
+        from services import notification_channel_service, webpush_service
         from services.sync_event_service import SyncEventService
 
         SyncEventService.trenne(user_id, family)
+        try:
+            notification_channel_service.widerrufen_familie(db, user_id, family)
+        except Exception:
+            db.rollback()
+            logger.warning("Benachrichtigungskanaele nach Sperre nicht widerrufen (User %s).", user_id)
         try:
             webpush_service.austragen_familie(db, user_id, family)
         except Exception:

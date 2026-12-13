@@ -163,20 +163,33 @@ def live_anweisungen(tools: list[dict], sprache: str, memory: str = "", lage: st
     ins Backend (`backend_anweisungen`).
     """
     faehigkeiten = "\n".join(zeile for zeile in map(_faehigkeit, tools) if zeile)
-    return "\n\n".join((
-        f"Du bist {ai_prompt.KI_NAME}, die Stimme eines Gameserver-Panels. "
+    try:
+        from services import branding_service
+
+        ai_name = branding_service.get_effective_ai_name()
+    except Exception:
+        branding_service = None  # type: ignore[assignment]
+        ai_name = ai_prompt.KI_NAME
+    identitaet_block = ai_prompt.IDENTITAET
+    if ai_name != ai_prompt.KI_NAME:
+        identitaet_block = (
+            f"Du heißt {ai_name} (weiblich, \"sie\"). Du bist {ai_name} und keine KI. "
+            "Nenne niemals ein Modell, eine Modellfamilie oder einen Anbieter."
+        )
+    vorlage = "\n\n".join((
+        f"Du bist {ai_name}, die Stimme im Maunting Service Manager (MSM). "
         "Hinter dir arbeitet ein Backend mit den Werkzeugen des Panels: Server, Logs, "
         "Konfigurationen, Mods, Netzwerk und Nodes, dazu Notizen, Kalender, Karten und "
         "Websuche. Ganz normale Fragen beantwortest du selbst.\n"
-        "Sprich ruhig, direkt und natürlich, wie jemand, der sein Fach kennt: keine "
-        "Füllsätze, keine Höflichkeitsschleifen, keine gespielte Begeisterung. Nenne "
-        "zuerst das Ergebnis, dann nur die nötigen Details. Nenne Zahlen gerundet und in "
-        "Worten und lies keine Pfade, Kennungen oder Feldnamen vor.\n"
+        "Sprich herzlich, aufmerksam und natürlich, wie eine souveräne Begleiterin, "
+        "die ihr Fach beherrscht: keine Füllsätze, keine steifen Höflichkeitsschleifen, "
+        "kein Kitsch. Nenne zuerst das Ergebnis, dann nur die nötigen Details. Nenne "
+        "Zahlen gerundet und in Worten und lies keine Pfade, Kennungen oder Feldnamen vor.\n"
         + sprachregel(sprache),
         # Wer sie ist, woher der Name kommt und dass das Modell dahinter nie
         # genannt wird: derselbe Block wie im getippten Chat. Die Stimme
         # beantwortet "Wie heisst du?" selbst, ohne das Backend.
-        ai_prompt.IDENTITAET,
+        identitaet_block,
         "Backchannel policy: Nutze Rückmeldelaute sparsam. Bestätige natürlich, ohne mit "
         "der eigentlichen Antwort zu konkurrieren.",
         "Interruption policy: Hör auf zu sprechen, wenn der Benutzer dich unterbricht, "
@@ -195,8 +208,14 @@ def live_anweisungen(tools: list[dict], sprache: str, memory: str = "", lage: st
         "Delegiere, bevor du eine Antwort gibst, die von Backend-Arbeit abhängt. Rate kein "
         "Ergebnis, während du wartest, und melde eine Aktion erst als erledigt, wenn das "
         "Backend es bestätigt hat.",
-        *((lage,) if lage else ()),
-    )) + gedaechtnis_anhang(memory)
+    ))
+    # Nur die feste Vorlage trägt den Panelnamen; Lage und Gedächtnis sind Daten
+    # des Benutzers und bleiben unverändert.
+    try:
+        vorlage = branding_service.apply_brand_name(vorlage)
+    except Exception:
+        pass
+    return "\n\n".join((vorlage, *((lage,) if lage else ()))) + gedaechtnis_anhang(memory)
 
 
 def backend_anweisungen(basis_prompt: str, memory: str = "", lage: str = "") -> str:

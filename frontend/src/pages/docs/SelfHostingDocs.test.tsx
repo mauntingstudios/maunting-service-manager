@@ -49,7 +49,7 @@ describe('SelfHostingDocs', () => {
   it('tells operators of existing installs how they get the cache rules', () => {
     renderPage()
 
-    expect(screen.getByText(/update\.sh does not rewrite an existing site; it reports one without these rules/i)).toBeInTheDocument()
+    expect(screen.getByText(/update\.sh does not rewrite an existing site; it reports missing cache rules or a missing request_body limit/i)).toBeInTheDocument()
     expect(screen.getByText(/Run install\.sh again in that case: it keeps the existing settings/i)).toBeInTheDocument()
   })
 
@@ -243,5 +243,32 @@ describe('SelfHostingDocs', () => {
     await i18n.changeLanguage('de')
     renderPage()
     expect(screen.getByRole('heading', { name: 'Lokale und eigene KI-Endpunkte (Custom Provider)' })).toBeInTheDocument()
+  })
+
+  it('dokumentiert E-Rechnungs-Toolchain, SHA-256-Pinning und Offline-Fallback', async () => {
+    renderPage()
+
+    expect(document.querySelector('a[href="#einvoice-toolchain"]')).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'E-invoice toolchain (PDF/A-3 and XRechnung)' })).toBeInTheDocument()
+    expect(screen.getByText(/ghostscript, default-jre-headless/i)).toBeInTheDocument()
+    expect(screen.getByText(/never claims PDF\/A-3 compliance/i)).toBeInTheDocument()
+
+    await i18n.changeLanguage('de')
+    renderPage()
+    expect(screen.getByRole('heading', { name: 'E-Rechnungs-Toolchain (PDF/A-3 und XRechnung)' })).toBeInTheDocument()
+  })
+
+  it('dokumentiert nativen Anthropic-Provider, Cache-Routing und 2026-Guardrails', async () => {
+    renderPage()
+
+    expect(document.querySelector('a[href="#ai-anthropic-guardrails"]')).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Anthropic (Claude) & AI guardrails' })).toBeInTheDocument()
+    expect(screen.getByText(/api\.anthropic\.com/)).toBeInTheDocument()
+    expect(screen.getByText(/defer_loading/)).toBeInTheDocument()
+    expect(screen.getByText(/untrusted_data/)).toBeInTheDocument()
+
+    await i18n.changeLanguage('de')
+    renderPage()
+    expect(screen.getByRole('heading', { name: 'Anthropic (Claude) & KI-Schutzmaßnahmen' })).toBeInTheDocument()
   })
 })

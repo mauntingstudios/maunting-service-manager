@@ -16,7 +16,7 @@ from database import get_db
 from dependencies import _bearer_token, _user_from_token, verify_csrf
 from models.user import User
 from routers.auth import get_current_user
-from services.calendar_service import CalendarService
+from services.calendar_service import CalendarConflictError, CalendarService
 from services.panel_settings_service import PanelSettingsService
 
 router = APIRouter(prefix="/api/calendar", tags=["calendar"])
@@ -59,6 +59,7 @@ class CalendarEventUpdate(BaseModel):
     team_id: int | None = None
     server_id: int | None = None
     recurrence: str | None = Field(default=None, max_length=_WIEDERHOLUNG_MAX)
+    expected_updated_at: str | None = None
 
 
 _CHIFFRAT_MAX = 1_000_000
@@ -143,6 +144,7 @@ def create_event(
     payload: CalendarEventCreate,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
+    __=Depends(verify_csrf),
 ) -> dict[str, Any]:
     """Erstellt einen neuen Termin im Kalender des Benutzers."""
     _check_calendar_access(db, user)
@@ -174,6 +176,7 @@ def update_event(
     payload: CalendarEventUpdate,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
+    __=Depends(verify_csrf),
 ) -> dict[str, Any]:
     """Aktualisiert einen bestehenden Termin."""
     _check_calendar_access(db, user)
@@ -194,7 +197,10 @@ def update_event(
             team_id=payload.team_id,
             server_id=payload.server_id,
             recurrence=payload.recurrence,
+            expected_updated_at=payload.expected_updated_at,
         )
+    except CalendarConflictError as e:
+        raise HTTPException(status_code=409, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
     except Exception as e:
@@ -233,6 +239,7 @@ def delete_event(
     calendar_id: int | None = Query(None),
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
+    __=Depends(verify_csrf),
 ) -> dict[str, Any]:
     """Löscht einen Termin aus dem Kalender."""
     _check_calendar_access(db, user)
@@ -312,6 +319,7 @@ def export_ical_feed(
 async def test_calendar_reminder(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
+    __=Depends(verify_csrf),
 ) -> dict[str, Any]:
     """Sendet eine Test-Terminerinnerung per E-Mail und gibt die Push-Payload zurück."""
     _check_calendar_access(db, user)

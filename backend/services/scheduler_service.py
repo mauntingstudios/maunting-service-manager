@@ -7,6 +7,8 @@ Simple, reliable, and extensible.
 
 import asyncio
 import logging
+import os
+import sys
 from typing import Optional
 from datetime import datetime, timedelta, timezone
 
@@ -73,6 +75,8 @@ def start_scheduler():
     scheduler = get_scheduler()
     if not scheduler.running:
         scheduler.start()
+    if os.getenv("MSM_TESTING") == "true" or "pytest" in sys.modules:
+        return
     # Globalen passiven Background-Update-Check-Job sicherstellen (auch hier,
     # damit der Job nach Scheduler-Restart/Neustart aktiv ist; KISS, idempotent).
     _ensure_background_update_check_job()
@@ -153,6 +157,9 @@ async def _restart_server_task(server_id: int) -> None:
         # Guard gegen gleichzeitige Auto-Restarts und falsche Trigger bei nicht-laufenden Servern
         # (verhindert Fehler bei mehreren gleichzeitig aktiven Servern und falsche 4-Uhr-Neustarts
         # durch veraltete Jobs oder Scheduler-Drift).
+        if getattr(server, "is_deactivated", False):
+            logger.info("Auto-restart für deaktivierten Server %s übersprungen", server_id)
+            return
         if server.status != "running":
             logger.info("Auto-restart für Server %s übersprungen (Status=%s)", server_id, server.status)
             return
@@ -765,10 +772,16 @@ async def _background_update_check_task() -> None:
                     try:
                         fresh = st_db.query(Server).filter(Server.id == server_id).first()
                         current_status = fresh.status if fresh else None
+                        auto_paused = bool(getattr(fresh, "auto_update_paused", False)) if fresh else False
                     finally:
                         st_db.close()
 
-                    if fresh and current_status not in ("running", "starting", "stopping"):
+                    if auto_paused:
+                        _append_console_log(
+                            server_id,
+                            "[MSM] Autonome Workshop-Mod-Updates pausiert (Update-Pinning aktiv).\n",
+                        )
+                    elif fresh and current_status not in ("running", "starting", "stopping"):
                         from services.install_update_lock_service import (
                             try_acquire_install_update_lock,
                             release_install_update_lock,
@@ -784,6 +797,17 @@ async def _background_update_check_task() -> None:
                             )
                         else:
                             try:
+                                def _pre_backup_sync() -> None:
+                                    from services.server_lifecycle_service import _run_pre_update_backup
+                                    b_db = SessionLocal()
+                                    try:
+                                        b_srv = b_db.query(Server).filter(Server.id == server_id).first()
+                                        if b_srv is not None:
+                                            _run_pre_update_backup(b_db, b_srv, reason="scheduler_mod")
+                                    finally:
+                                        b_db.close()
+
+                                await asyncio.to_thread(_pre_backup_sync)
                                 mod_res = await asyncio.to_thread(
                                     plugin.perform_workshop_mod_updates,
                                     server,
@@ -1186,6 +1210,39 @@ def _run_sync_ai_tasks_maintenance() -> None:
         except Exception as exc:
             db.rollback()
             logger.warning("Error in desktop job expiry: %s", exc)
+    finally:
+        db.close()
+
+
+async def _ai_tasks_task() -> None:
+    """Sieht nach, ob ein stehender Auftrag der KI faellig geworden ist.
+
+    Der zweite Ausloeser fuer einen Lauf ohne Zuschauer, neben der
+    Guardian-Heilung: dort ist es eine Stoerung, hier die Uhr. Beide teilen sich
+    die Vorsicht — eigene Session, alles abgefangen, nichts schlaegt nach oben
+    durch.
+
+    Der Takt betraegt 60 Sekunden und ist damit zugleich die Genauigkeit, mit
+    der ein Termin eingehalten wird. Feiner waere unehrlich: der Lauf selbst
+    dauert laenger als eine Minute.
+    """
+    from database import SessionLocal
+    from services import (
+        ai_gedaechtnis_abruf,
+        ai_gedaechtnis_altbestand,
+        ai_gedaechtnis_pflege,
+        ai_gedaechtnis_schreiber,
+        ai_meldestelle,
+    )
+    from services.ai_task_service import faellige_aufgaben_bearbeiten
+
+    await asyncio.to_thread(_run_sync_ai_tasks_maintenance)
+
+    db = SessionLocal()
+    try:
+        # Die drei Gedaechtnis-Starter erzeugen asyncio-Tasks auf dem laufenden
+        # Event-Loop („Nur im Ereignisloop“) und duerfen deshalb nicht im
+        # `to_thread`-Worker laufen.
         try:
             begonnen = ai_gedaechtnis_schreiber.faellige_starten(db)
             if begonnen:
@@ -1207,30 +1264,6 @@ def _run_sync_ai_tasks_maintenance() -> None:
         except Exception as exc:
             db.rollback()
             logger.warning("Error in AI memory care: %s", exc)
-    finally:
-        db.close()
-
-
-async def _ai_tasks_task() -> None:
-    """Sieht nach, ob ein stehender Auftrag der KI faellig geworden ist.
-
-    Der zweite Ausloeser fuer einen Lauf ohne Zuschauer, neben der
-    Guardian-Heilung: dort ist es eine Stoerung, hier die Uhr. Beide teilen sich
-    die Vorsicht — eigene Session, alles abgefangen, nichts schlaegt nach oben
-    durch.
-
-    Der Takt betraegt 60 Sekunden und ist damit zugleich die Genauigkeit, mit
-    der ein Termin eingehalten wird. Feiner waere unehrlich: der Lauf selbst
-    dauert laenger als eine Minute.
-    """
-    from database import SessionLocal
-    from services import ai_gedaechtnis_abruf, ai_gedaechtnis_pflege, ai_meldestelle
-    from services.ai_task_service import faellige_aufgaben_bearbeiten
-
-    await asyncio.to_thread(_run_sync_ai_tasks_maintenance)
-
-    db = SessionLocal()
-    try:
         try:
             anzahl = await faellige_aufgaben_bearbeiten(db)
             if anzahl:
@@ -1291,18 +1324,33 @@ def _run_hoster_maintenance_sync() -> None:
 
     from database import SessionLocal
 
+    log = logging.getLogger(__name__)
     db = SessionLocal()
     try:
         from services.hoster_service_lifecycle import purge_terminated_services
         from services.hoster_webhook_service import deliver_pending
-
-        deliver_pending(db)
-        purge_terminated_services(db)
-    except Exception as exc:
-        db.rollback()
-        logging.getLogger(__name__).warning(
-            "Hoster-Wartungslauf fehlgeschlagen: %s", type(exc).__name__
+        from services.lifecycle_purge_service import (
+            expire_due_prepaid_subscriptions,
+            process_unpaid_deletion_reminders,
+            purge_expired_shop_entitlements,
         )
+
+        for step_name, step_fn in (
+            ("deliver_pending", deliver_pending),
+            ("expire_due_prepaid_subscriptions", expire_due_prepaid_subscriptions),
+            ("purge_terminated_services", purge_terminated_services),
+            ("process_unpaid_deletion_reminders", process_unpaid_deletion_reminders),
+            ("purge_expired_shop_entitlements", purge_expired_shop_entitlements),
+        ):
+            try:
+                step_fn(db)
+            except Exception as exc:
+                db.rollback()
+                log.warning(
+                    "Wartungsschritt %s fehlgeschlagen: %s",
+                    step_name,
+                    type(exc).__name__,
+                )
     finally:
         db.close()
 
@@ -1384,6 +1432,7 @@ async def _e2ee_envelope_cleanup_task() -> None:
     from services.chat_media_service import ChatMediaService
     from services.social.messages_service import cleanup_expired
     from services.social_service import SocialService
+    from services.auth_service import AuthService
     from services import ai_memory_service, login_challenge_service, vault_blob_service, vault_service
     def _worker() -> None:
         db = SessionLocal()
@@ -1403,6 +1452,8 @@ async def _e2ee_envelope_cleanup_task() -> None:
                 ("Vergessene-Erinnerung", ai_memory_service.vergessene_aufraeumen),
                 # Abgelaufene Login- und ZK-Device-Auth-Relais-Sitzungen periodisch raeumen
                 ("Login-Challenges", login_challenge_service.cleanup_expired),
+                # Abgelaufene und >30 Tage widerrufene Refresh-Tokens in Batches abraeumen
+                ("Refresh-Tokens", AuthService.cleanup_expired_refresh_tokens),
             ):
                 try:
                     cleanup(db)
@@ -1468,6 +1519,111 @@ def _ensure_singra_dev_idle_job() -> None:
     )
 
 
+def _run_shop_reconcile_sync() -> None:
+    from database import SessionLocal
+    from sqlalchemy import or_
+    from models import ShopEntitlement, ShopInvoice, ShopOrder, User
+    from services import shop_reconciliation_service
+
+    db = SessionLocal()
+    try:
+        owner = (
+            db.query(User.id)
+            .filter(User.is_owner.is_(True), User.is_active.is_(True))
+            .order_by(User.id.asc())
+            .first()
+        )
+        if owner is None:
+            return
+        has_work = (
+            db.query(ShopOrder.id)
+            .filter(
+                ShopOrder.status == "pending_payment",
+                ShopOrder.payment_provider == "stripe",
+                ShopOrder.payment_reference.like("cs_%"),
+            )
+            .first()
+            is not None
+            or db.query(ShopOrder.id)
+            .filter(
+                ShopOrder.status == "paid",
+                ~db.query(ShopInvoice.id)
+                .filter(
+                    ShopInvoice.order_id == ShopOrder.id,
+                    ShopInvoice.type == "invoice",
+                )
+                .exists(),
+            )
+            .first()
+            is not None
+            or db.query(ShopOrder.id)
+            .filter(
+                ShopOrder.status == "paid",
+                ShopOrder.extend_subscription_id.is_(None),
+                ~db.query(ShopEntitlement.id)
+                .filter(ShopEntitlement.order_id == ShopOrder.id)
+                .exists(),
+            )
+            .first()
+            is not None
+            or db.query(ShopEntitlement.id)
+            .filter(
+                or_(
+                    ShopEntitlement.provisioning_status.is_(None),
+                    ShopEntitlement.provisioning_status != "purged",
+                ),
+                or_(
+                    (ShopEntitlement.status == "active")
+                    & or_(
+                        ShopEntitlement.provisioning_status.is_(None),
+                        ShopEntitlement.provisioning_status.in_(
+                            ("pending", "failed", "suspended", "revoked")
+                        ),
+                    ),
+                    ShopEntitlement.status.in_(("suspended", "revoked"))
+                    & (
+                        ShopEntitlement.provisioning_status.is_(None)
+                        | (ShopEntitlement.provisioning_status != ShopEntitlement.status)
+                    ),
+                ),
+            )
+            .first()
+            is not None
+        )
+        if not has_work:
+            return
+        shop_reconciliation_service.reconcile_shop(
+            db, actor_user_id=int(owner[0]), check_stripe=True, retry_failed_entitlements=True
+        )
+    except Exception as exc:
+        db.rollback()
+        logger.warning("Shop-Reconcile-Job fehlgeschlagen: %s", type(exc).__name__)
+    finally:
+        db.close()
+
+
+async def _shop_reconcile_task() -> None:
+    await asyncio.to_thread(_run_shop_reconcile_sync)
+
+
+def _ensure_shop_reconcile_job() -> None:
+    scheduler = get_scheduler()
+    job_id = "global_shop_reconcile"
+    try:
+        scheduler.remove_job(job_id)
+    except Exception:
+        pass
+    scheduler.add_job(
+        func=_shop_reconcile_task,
+        trigger=IntervalTrigger(seconds=300),
+        id=job_id,
+        name="Shop-Abgleich (offene Sessions und fehlgeschlagene Entitlements)",
+        replace_existing=True,
+        max_instances=1,
+        coalesce=True,
+    )
+
+
 def init_server_schedules(db):
     """Initialize schedules for all servers on startup."""
     from models import Server
@@ -1483,6 +1639,7 @@ def init_server_schedules(db):
     _ensure_calendar_reminder_job()
     _ensure_e2ee_envelope_cleanup_job()
     _ensure_singra_dev_idle_job()
+    _ensure_shop_reconcile_job()
 
     servers = db.query(Server).all()
     for server in servers:

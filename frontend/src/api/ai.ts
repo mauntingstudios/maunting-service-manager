@@ -2,11 +2,13 @@ import type { AiGeoCameraCommand, AiRegionalAnalysis } from './ai/providerTypes'
 import { providersApi } from './ai/providersApi'
 import { chatApi, attachAiRun, streamAiMessage } from './ai/chatApi'
 import { memoryApi } from './ai/memoryApi'
+import { personalizationApi } from './ai/personalizationApi'
 import { projectsApi } from './ai/projectsApi'
 
 export * from './ai/providerTypes'
 export * from './ai/chatTypes'
 export * from './ai/memoryTypes'
+export * from './ai/personalizationApi'
 export * from './ai/projectTypes'
 export { attachAiRun, streamAiMessage }
 
@@ -105,6 +107,11 @@ export const SCHREIBWERKZEUGE = [
   'propose_note_update',
   'propose_note_delete',
   'propose_popup_set',
+  'propose_news_upsert',
+  'propose_skill_import',
+  'propose_shop_plan_upsert',
+  'propose_shop_coupon_upsert',
+  'propose_shop_addon_upsert',
   'propose_cloudflare_dns_record',
   'propose_cloudflare_dns_delete',
   'propose_modpack_install',
@@ -127,5 +134,6 @@ export const aiApi = {
   ...providersApi,
   ...chatApi,
   ...memoryApi,
+  ...personalizationApi,
   ...projectsApi,
 }

@@ -93,8 +93,8 @@ class Settings(BaseSettings):
     # "api": Nur HTTP/WebSocket/SSE (ohne APScheduler / Hintergrund-Pumpen)
     # "worker": Dedizierter Hintergrund-Worker (APScheduler + Task-/AI-Pump + Heartbeats)
     worker_mode: str = "all"
-    db_pool_size: int = 5
-    db_max_overflow: int = 10
+    db_pool_size: int = 10
+    db_max_overflow: int = 20
     db_pool_timeout: int = 30
     db_pool_recycle: int = 1800
     db_statement_timeout_ms: int = 15000
@@ -132,6 +132,12 @@ class Settings(BaseSettings):
     # Team-Medien (Profilbilder & Banner, streng von Server-Wallpapers getrennt):
     # team_media_dir/{team_id}/{avatar|banner}/. Dev/Test via MSM_TEAM_MEDIA_DIR.
     team_media_dir: str = "/opt/msm/team-media"
+    # Eigene Whitelabel-Logos (default, birthday, halloween, christmas) als WebP.
+    # Dev/Test via MSM_BRANDING_DIR ueberschreibbar (z. B. tmp_path).
+    branding_dir: str = "/opt/msm/branding"
+    # Titelbilder fuer Neuigkeiten-Artikel (WebP, sanitisiert).
+    # Dev/Test via MSM_NEWS_COVERS_DIR ueberschreibbar (z. B. tmp_path).
+    news_covers_dir: str = "/opt/msm/news-covers"
     local_agent_env_file: str = "/opt/msm/msm-agent/.env"
     # Direkter Enrollment-/Handshake-Token fuer den lokalen Agent (bei 3-User-Isolation
     # kann msm die msm-agent/.env nicht direkt lesen; install.sh setzt ihn hier).
@@ -258,7 +264,8 @@ class Settings(BaseSettings):
     allow_legacy_bare_metal_setup: bool = False
 
     # Isolated Docker coding sandbox for Singra AI projects (`project_workspace`).
-    coding_sandbox_image: str = "msm-coding-sandbox:latest"
+    coding_sandbox_image: str = "node:22-bookworm-slim"
+    coding_sandbox_python_image: str = "python:3.12-slim"
     coding_sandbox_runtime: str = ""
     coding_sandbox_allow_package_network: bool = True
     coding_sandbox_allow_host_fallback: bool = False

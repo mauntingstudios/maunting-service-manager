@@ -7,6 +7,7 @@
 /* Sichere Ränder: env() oder, wo ein alter Android-WebView Gestenleiste
    oder Statusleiste verschweigt, die Werte aus der App (lib/gestenleiste.ts). */
 :root {
+  --msm-focus-ring: var(--mui-focus);
   --msm-unten-sicher: max(env(safe-area-inset-bottom, 0px), var(--msm-gestenleiste, 0px));
   --msm-oben-sicher: max(env(safe-area-inset-top, 0px), var(--msm-statusleiste, 0px));
   --msm-links-sicher: max(env(safe-area-inset-left, 0px), var(--msm-rand-links, 0px));
@@ -52,12 +53,12 @@
   }
 
   ::selection {
-    background: hsl(var(--mui-focus) / 0.28);
+    background: hsl(var(--msm-focus-ring) / 0.28);
     color: hsl(var(--mui-foreground));
   }
 
   :focus-visible {
-    outline: 2px solid hsl(var(--mui-focus));
+    outline: 2px solid hsl(var(--msm-focus-ring));
     outline-offset: 2px;
   }
 
@@ -513,6 +514,10 @@
    unangetastet. Die Farbwerte selbst stehen als Tokens in
    `@maunting/ui/tokens.css`. */
 
+html[data-season] {
+  --msm-focus-ring: var(--season-accent);
+}
+
 html[data-season] body {
   background:
     radial-gradient(70rem 32rem at 50% -12rem, hsl(var(--season-glow) / .10), transparent 68%),
@@ -520,21 +525,12 @@ html[data-season] body {
     hsl(var(--mui-background));
 }
 
-html[data-season] .msm-deep-grid {
-  background-image: none;
-}
-
 html[data-season] .msm-page-header::before {
-  background: linear-gradient(90deg, transparent, hsl(var(--season-accent) / .78), transparent);
+  background: linear-gradient(180deg, hsl(var(--season-accent) / .9), hsl(var(--season-accent) / 0));
 }
 
 html[data-season] .msm-page-header {
-  background:
-    radial-gradient(32rem 14rem at 100% 0%, hsl(var(--season-accent) / .06), transparent 70%),
-    hsl(var(--mui-panel) / .8);
-  box-shadow:
-    inset 0 -1px 0 hsl(var(--season-accent) / .08),
-    var(--mui-shadow-panel);
+  border-bottom-color: hsl(var(--season-accent) / .28);
 }
 
 html[data-season] .msm-topbar::after {
@@ -553,40 +549,37 @@ html[data-season] .msm-btn-secondary:hover {
   border-color: hsl(var(--season-accent) / .30);
 }
 
-/* Ein Akzent fuer jeden neutralen Knopf: derselbe Ton wie der aktive Tab. */
-html[data-season] button:hover:not(:disabled) {
-  box-shadow:
-    0 0 0 1px hsl(var(--season-accent) / .30),
-    0 0 18px hsl(var(--season-accent) / .12);
-}
-
-html[data-season] button:not([class*="msm-btn-primary"]):not([class*="msm-btn-destructive"]):not([class*="status-destructive"]):hover:not(:disabled) {
-  color: hsl(var(--season-accent-strong));
-}
-
-html[data-season] [data-msb-tab]:not([data-msb-tab="aktiv"]):hover {
+html[data-season] [data-msb-tab="inaktiv"]:hover {
   color: hsl(var(--season-accent-strong));
   background-color: hsl(var(--season-accent) / .06);
 }
 
 /* Fokus gehoert zum selben Akzent wie Hover und aktiver Tab. */
-html[data-season] .msm-input:focus {
+html[data-season] .msm-input:not(.border-status-destructive):focus {
   border-color: hsl(var(--season-accent));
   box-shadow: 0 0 0 2px hsl(var(--season-accent) / .22);
 }
 
-html[data-season] .msm-omnibox:focus-within {
+html[data-season] .msm-omnibox:focus-within,
+html[data-season] [data-season-focus]:focus-within {
   border-color: hsl(var(--season-accent) / .65);
   box-shadow: 0 0 0 2px hsl(var(--season-accent) / .18);
 }
 
-html[data-season] input:focus-visible,
-html[data-season] textarea:focus-visible,
-html[data-season] select:focus-visible {
-  outline-color: hsl(var(--season-accent));
+html[data-season] [data-season-submit] {
+  background-color: hsl(var(--season-accent));
+  color: hsl(var(--season-on-accent));
 }
 
-html[data-season] [data-mss-reiter]:hover {
+html[data-season] [data-season-submit]:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+
+html[data-season] .msm-suchleiste-rollbalken::-webkit-scrollbar-thumb:hover {
+  background: hsl(var(--season-accent) / .55);
+}
+
+html[data-season] [data-mss-reiter="inaktiv"]:hover {
   color: hsl(var(--season-accent-strong));
   background-color: hsl(var(--season-accent) / .10);
 }
@@ -768,7 +761,7 @@ html[data-season="christmas"] .season-partikel {
 @media (prefers-reduced-motion: reduce) {
   .season-partikel {
     animation: none;
-    display: none;
+    display: none !important;
   }
 }
 
@@ -790,13 +783,6 @@ html[data-season="birthday"] .season-logo-birthday,
 html[data-season="halloween"] .season-logo-halloween,
 html[data-season="christmas"] .season-logo-christmas {
   display: block;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .season-partikel {
-    display: none !important;
-    animation: none;
-  }
 }
 
 /* Maunting Search: ruhige Disclosure-Bewegung für „Weitere Fragen“ (Progressive Enhancement). */
@@ -1034,6 +1020,37 @@ html[data-season="christmas"] .season-logo-christmas {
   gap: 1rem;
 }
 
+.msm-shop-poster-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 14.5rem), 1fr));
+  gap: 1.25rem;
+}
+
+.msm-platform-popover {
+  transform-origin: top right;
+  animation: msm-popover-fade 150ms ease-out both;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .msm-platform-popover {
+    animation:
+      msm-popover-grow 240ms linear(0, 0.45 15%, 1.08 35%, 0.97 55%, 1.01 75%, 1) both,
+      msm-popover-fade 150ms ease-out both;
+  }
+}
+
+@keyframes msm-popover-grow {
+  from {
+    scale: 0.92;
+  }
+}
+
+@keyframes msm-popover-fade {
+  from {
+    opacity: 0;
+  }
+}
+
 .msm-game-card,
 .msm-bp-card {
   container-type: inline-size;
@@ -1087,6 +1104,32 @@ html[data-season="christmas"] .season-logo-christmas {
   }
 }
 
+/* Nicht-modale Bottom-Right-Ankündigungskarte (Shop & Panel) */
+.msm-popup-card {
+  top: auto;
+  left: auto;
+  margin: 0;
+  opacity: 1;
+  translate: 0 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .msm-popup-card {
+    transition:
+      opacity 220ms cubic-bezier(0.22, 1, 0.36, 1),
+      translate 240ms cubic-bezier(0.22, 1, 0.36, 1),
+      display 220ms allow-discrete,
+      overlay 220ms allow-discrete;
+  }
+
+  @starting-style {
+    .msm-popup-card {
+      opacity: 0;
+      translate: 0 0.75rem;
+    }
+  }
+}
+
 /* Native Modal Scroll-Containment (keine Hintergrund-Scrolls unter offenen Dialogen) */
 dialog:modal {
   overscroll-behavior: contain;
@@ -1103,8 +1146,191 @@ dialog::backdrop {
   contain-intrinsic-size: auto none auto 84px;
 }
 
+.msm-shop-deferred {
+  content-visibility: auto;
+  contain-intrinsic-size: auto none auto 480px;
+}
+
 @supports not (content-visibility: auto) {
-  .msm-deferred-card {
+  .msm-deferred-card,
+  .msm-shop-deferred {
     contain: layout style paint;
+  }
+}
+
+/* Storefront 2.0: Horizontale Katalog-Schienen, Scroll-Reveals, DDoS-Spotlight & Hero */
+.msm-shop-rail {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(17rem, 19.5rem);
+  gap: 1rem;
+  overflow-x: auto;
+  scroll-snap-type: x mandatory;
+  overscroll-behavior-x: contain;
+  touch-action: manipulation;
+  padding-bottom: 0.5rem;
+  scrollbar-width: thin;
+}
+
+.msm-shop-rail > * {
+  scroll-snap-align: start;
+  min-inline-size: 0;
+}
+
+.msm-shop-ddos-pill {
+  border-color: rgba(52, 211, 153, 0.6);
+  background: linear-gradient(
+    90deg,
+    rgba(16, 185, 129, 0.24) 0%,
+    rgba(6, 182, 212, 0.2) 100%
+  );
+  box-shadow:
+    0 0 0 1px rgba(16, 185, 129, 0.22),
+    0 6px 20px -6px rgba(16, 185, 129, 0.45);
+}
+
+.msm-shop-hero-progress {
+  transform-origin: left center;
+}
+
+.msm-shop-reveal {
+  opacity: 1;
+}
+
+.msm-shop-reveal-fallback {
+  opacity: 1;
+}
+
+.msm-shop-card-lift {
+  transition:
+    border-color 220ms ease,
+    background-color 220ms ease,
+    box-shadow 220ms ease;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .msm-shop-rail {
+    scroll-behavior: smooth;
+  }
+
+  @keyframes msm-shop-hero-enter {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+
+  @keyframes msm-shop-hero-kenburns {
+    from {
+      transform: scale(1);
+    }
+    to {
+      transform: scale(1.05);
+    }
+  }
+
+  .msm-shop-hero-layer {
+    animation: msm-shop-hero-enter 650ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  }
+
+  .msm-shop-hero-kenburns {
+    animation: msm-shop-hero-kenburns 7s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  }
+
+  .msm-shop-hero-layer.msm-shop-hero-kenburns {
+    animation:
+      msm-shop-hero-enter 650ms cubic-bezier(0.22, 1, 0.36, 1) forwards,
+      msm-shop-hero-kenburns 7s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  }
+
+  @keyframes msm-shop-hero-progress {
+    from {
+      transform: scaleX(0);
+    }
+    to {
+      transform: scaleX(1);
+    }
+  }
+
+  .msm-shop-hero-progress {
+    animation: msm-shop-hero-progress 7s linear forwards;
+  }
+
+  @supports ((animation-timeline: view()) and (animation-range: entry)) {
+    @keyframes msm-shop-reveal-in {
+      from {
+        opacity: 0;
+        transform: translateY(24px) scale(0.985);
+      }
+      to {
+        opacity: 1;
+        transform: translateY(0) scale(1);
+      }
+    }
+
+    .msm-shop-reveal {
+      animation: msm-shop-reveal-in auto ease-out both;
+      animation-timeline: view();
+      animation-range: entry 0% cover 20%;
+    }
+  }
+
+  @supports not ((animation-timeline: view()) and (animation-range: entry)) {
+    .msm-shop-reveal-fallback[data-reveal='hidden'] {
+      opacity: 0;
+      transform: translateY(20px);
+    }
+
+    .msm-shop-reveal-fallback[data-reveal='visible'] {
+      opacity: 1;
+      transform: translateY(0);
+      transition:
+        opacity 480ms cubic-bezier(0.22, 1, 0.36, 1),
+        transform 480ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+  }
+
+  .msm-shop-card-lift {
+    transition:
+      transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+      border-color 220ms ease,
+      background-color 220ms ease,
+      box-shadow 220ms ease;
+  }
+
+  .msm-shop-card-lift:hover {
+    transform: translateY(-3px);
+  }
+
+  /* Singra Chat: ruhige Licht-Welle waehrend der Modell-Vorbereitung */
+  @keyframes singra-shimmer {
+    0% {
+      background-position: 200% 0;
+    }
+    100% {
+      background-position: -200% 0;
+    }
+  }
+
+  .singra-shimmer-bar {
+    height: 0.5rem;
+    border-radius: 9999px;
+    background: linear-gradient(
+      90deg,
+      hsl(var(--mui-foreground) / 0.08) 0%,
+      hsl(var(--mui-primary) / 0.34) 45%,
+      hsl(var(--mui-foreground) / 0.08) 90%
+    );
+    background-size: 220% 100%;
+    animation: singra-shimmer 1.8s ease-in-out infinite;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .singra-shimmer-bar {
+      animation: none;
+      background: hsl(var(--mui-foreground) / 0.14);
+    }
   }
 }

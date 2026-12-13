@@ -5,7 +5,7 @@ import pytest
 from fastapi.testclient import TestClient
 from dependencies import get_db, get_current_user
 from main import app
-from models import User
+from models import Team, TeamMember, User
 from services.calendar_service import CalendarService
 from services.notes_service import NotesService
 from services.sync_event_service import SyncEventService
@@ -159,7 +159,7 @@ def test_sse_endpoint_authentication():
 
 
 def test_admin_note_mutation_notifies_owner(db_session, test_user):
-    """Prüft, dass der Notizen-Eigentümer auch dann SSE-Events erhält, wenn ein Admin die Notiz ändert/löscht."""
+    """Prüft Isolation persönlicher Notizen vor Admins und SSE-Zustellung bei autorisierter Team-Notiz-Mutation."""
     admin_user = User(
         id=99,
         username="adminuser",
@@ -181,30 +181,64 @@ def test_admin_note_mutation_notifies_owner(db_session, test_user):
     )
     _ = queue.get_nowait()  # consume create event
 
-    # Admin updates user's note
-    NotesService.update_note(
-        db=db_session,
-        user=admin_user,
-        note_id_or_uid=note["note_uid"],
-        title="Persönliche Notiz (Admin Edit)",
-    )
-    assert not queue.empty()
-    update_evt = queue.get_nowait()
-    assert update_evt["entity"] == "notes"
-    assert update_evt["action"] == "updated"
-    assert update_evt["id"] == note["note_uid"]
+    # Persönliche Notiz ist für Admins/Owner gesperrt (Datensouveränität)
+    with pytest.raises(ValueError, match="Keine Berechtigung"):
+        NotesService.update_note(
+            db=db_session,
+            user=admin_user,
+            note_id_or_uid=note["note_uid"],
+            title="Persönliche Notiz (Admin Edit)",
+        )
+    with pytest.raises(ValueError, match="Keine Berechtigung"):
+        NotesService.delete_note(db=db_session, user=admin_user, note_id_or_uid=note["note_uid"])
+    assert queue.empty()
+    SyncEventService.unsubscribe(conn_id)
 
-    # Admin deletes user's note
-    NotesService.delete_note(db=db_session, user=admin_user, note_id_or_uid=note["note_uid"])
-    assert not queue.empty()
-    delete_evt = queue.get_nowait()
-    assert delete_evt["entity"] == "notes"
-    assert delete_evt["action"] == "deleted"
-    assert delete_evt["id"] == note["note_uid"]
+    # Autorisierte Cross-Actor-Mutation in einem gemeinsamen Team benachrichtigt den Eigentümer per SSE
+    team = Team(name="SyncTeamNote", owner_user_id=admin_user.id)
+    db_session.add(team)
+    db_session.flush()
+    db_session.add(TeamMember(team_id=team.id, user_id=test_user.id, role="member"))
+    db_session.commit()
+
+    team_conn_id, team_queue = SyncEventService.subscribe(
+        user_id=test_user.id, team_ids=[team.id], is_admin=False
+    )
+    try:
+        team_note = NotesService.create_note(
+            db=db_session,
+            user=test_user,
+            title="Team-Notiz",
+            content="Inhalt",
+            note_type="team",
+            team_id=team.id,
+        )
+        _ = team_queue.get_nowait()  # consume create event
+
+        NotesService.update_note(
+            db=db_session,
+            user=admin_user,
+            note_id_or_uid=team_note["note_uid"],
+            title="Team-Notiz (Owner Edit)",
+        )
+        assert not team_queue.empty()
+        update_evt = team_queue.get_nowait()
+        assert update_evt["entity"] == "notes"
+        assert update_evt["action"] == "updated"
+        assert update_evt["id"] == team_note["note_uid"]
+
+        NotesService.delete_note(db=db_session, user=admin_user, note_id_or_uid=team_note["note_uid"])
+        assert not team_queue.empty()
+        delete_evt = team_queue.get_nowait()
+        assert delete_evt["entity"] == "notes"
+        assert delete_evt["action"] == "deleted"
+        assert delete_evt["id"] == team_note["note_uid"]
+    finally:
+        SyncEventService.unsubscribe(team_conn_id)
 
 
 def test_admin_calendar_mutation_notifies_owner(db_session, test_user):
-    """Prüft, dass der Kalender-Eigentümer auch dann SSE-Events erhält, wenn ein Admin den Termin ändert/löscht."""
+    """Prüft Isolation persönlicher Termine vor Admins und SSE-Zustellung bei autorisierter Team-Termin-Mutation."""
     admin_user = User(
         id=99,
         username="adminuser2",
@@ -227,30 +261,69 @@ def test_admin_calendar_mutation_notifies_owner(db_session, test_user):
     )
     _ = queue.get_nowait()  # consume create event
 
-    # Admin updates user's event
-    CalendarService.update_event(
-        db=db_session,
-        user=admin_user,
-        event_id=ev["event_id"],
-        title="Persönlicher Termin (Admin Edit)",
-    )
-    assert not queue.empty()
-    update_evt = queue.get_nowait()
-    assert update_evt["entity"] == "calendar"
-    assert update_evt["action"] == "updated"
-    assert update_evt["id"] == ev["event_id"]
+    # Persönlicher Termin ist für Admins/Owner gesperrt (Datensouveränität)
+    with pytest.raises(ValueError, match="Keine Berechtigung"):
+        CalendarService.update_event(
+            db=db_session,
+            user=admin_user,
+            event_id=ev["event_id"],
+            title="Persönlicher Termin (Admin Edit)",
+        )
+    with pytest.raises(ValueError, match="Keine Berechtigung"):
+        CalendarService.delete_event(
+            db=db_session,
+            user=admin_user,
+            event_id=ev["event_id"],
+        )
+    assert queue.empty()
+    SyncEventService.unsubscribe(conn_id)
 
-    # Admin deletes user's event
-    CalendarService.delete_event(
-        db=db_session,
-        user=admin_user,
-        event_id=ev["event_id"],
+    # Autorisierte Cross-Actor-Mutation in einem gemeinsamen Team benachrichtigt den Eigentümer per SSE
+    team = Team(name="SyncTeamCalendar", owner_user_id=admin_user.id)
+    db_session.add(team)
+    db_session.flush()
+    db_session.add(TeamMember(team_id=team.id, user_id=test_user.id, role="member"))
+    db_session.commit()
+
+    team_conn_id, team_queue = SyncEventService.subscribe(
+        user_id=test_user.id, team_ids=[team.id], is_admin=False
     )
-    assert not queue.empty()
-    delete_evt = queue.get_nowait()
-    assert delete_evt["entity"] == "calendar"
-    assert delete_evt["action"] == "deleted"
-    assert delete_evt["id"] == ev["event_id"]
+    try:
+        team_ev = CalendarService.create_event(
+            db=db_session,
+            user=test_user,
+            title="Team-Termin",
+            start_time="2026-09-02T10:00:00Z",
+            end_time="2026-09-02T11:00:00Z",
+            event_type="team",
+            team_id=team.id,
+        )
+        _ = team_queue.get_nowait()  # consume create event
+
+        CalendarService.update_event(
+            db=db_session,
+            user=admin_user,
+            event_id=team_ev["event_id"],
+            title="Team-Termin (Owner Edit)",
+        )
+        assert not team_queue.empty()
+        update_evt = team_queue.get_nowait()
+        assert update_evt["entity"] == "calendar"
+        assert update_evt["action"] == "updated"
+        assert update_evt["id"] == team_ev["event_id"]
+
+        CalendarService.delete_event(
+            db=db_session,
+            user=admin_user,
+            event_id=team_ev["event_id"],
+        )
+        assert not team_queue.empty()
+        delete_evt = team_queue.get_nowait()
+        assert delete_evt["entity"] == "calendar"
+        assert delete_evt["action"] == "deleted"
+        assert delete_evt["id"] == team_ev["event_id"]
+    finally:
+        SyncEventService.unsubscribe(team_conn_id)
 
 
 def test_threadsafe_publish():

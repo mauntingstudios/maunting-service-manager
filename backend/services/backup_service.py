@@ -201,8 +201,7 @@ def run_backup(
                 os.chmod(tar_filepath, 0o600)
             except OSError:
                 pass  # Windows: chmod eingeschraenkt
-            # tar.gz via DIS zu .enc verschluesseln (Key-Lifecycle in Helper)
-            # Best-Effort: bei DIS-Fehler Fall back zu plaintext tar.gz (wie S3)
+            # tar.gz via DIS zu .enc verschluesseln (Key-Lifecycle in Helper) — fail-closed
             try:
                 _encrypt_local_backup(tar_filepath, final_filepath)
                 locally_encrypted = True
@@ -213,20 +212,14 @@ def run_backup(
                 except OSError:
                     pass
             except Exception as enc_exc:
-                # DIS nicht erreichbar: lokales Backup als plaintext (Best-Effort).
-                # tar.gz aus temp-dir in backup_dir verschieben, final_filepath anpassen.
-                logger.warning(
-                    "Lokale Verschluesselung fehlgeschlagen (%s) — Backup als plaintext (backward compat)",
+                # Fail-closed: kein Plaintext-Backup ablegen und partielle Dateien entfernen.
+                logger.error(
+                    "Lokale Server-Backup-Verschluesselung fehlgeschlagen (%s) — Abbruch (fail-closed).",
                     type(enc_exc).__name__,
                 )
-                locally_encrypted = False
-                final_filepath = os.path.join(
-                    backup_dir, f"server_{server_id}_{timestamp}.tar.gz"
-                )
-                try:
-                    shutil.move(tar_filepath, final_filepath)
-                except OSError:
-                    pass
+                _cleanup_file(final_filepath)
+                _cleanup_file(tar_filepath)
+                raise RuntimeError("Lokale Server-Backup-Verschluesselung fehlgeschlagen.") from enc_exc
 
         # Der Nachweis wird **hier** gefuehrt, nicht spaeter: an dieser Stelle
         # ist das Archiv fertig geschrieben und noch keine Retention gelaufen.

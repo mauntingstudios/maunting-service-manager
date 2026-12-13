@@ -266,11 +266,8 @@ def effective_permissions_for_teams(
     return result
 
 
-def has_team_permission(db: Session, team_id: int, user: User, permission_key: str) -> bool:
-    """Prüft, ob der Benutzer im Team dieses Recht hält (Owner oder zugewiesene Rolle)."""
-    if user.is_owner:
-        return True
-    member = membership(db, team_id, user.id)
+def has_member_team_permission(db: Session, member: TeamMember | None, permission_key: str) -> bool:
+    """Prueft eine Team-Berechtigung direkt ueber das Mitglied (ohne globalen Admin-Bypass)."""
     if member is None:
         return False
     if member.role == "owner":
@@ -291,6 +288,14 @@ def has_team_permission(db: Session, team_id: int, user: User, permission_key: s
         .first()
     )
     return has_perm is not None
+
+
+def has_team_permission(db: Session, team_id: int, user: User, permission_key: str) -> bool:
+    """Prüft, ob der Benutzer im Team dieses Recht hält (Owner oder zugewiesene Rolle)."""
+    if user.is_owner:
+        return True
+    member = membership(db, team_id, user.id)
+    return has_member_team_permission(db, member, permission_key)
 
 
 def assert_team_permission(db: Session, team: Team, user: User, permission_key: str) -> None:
@@ -679,6 +684,13 @@ def delete_team(db: Session, *, team: Team, user: User) -> None:
         db, user_id=user.id, action="team.deleted", target_type="team",
         target_id=team.id, details={"name": team.name}, origin="direct",
     )
+    from models import TeamVaultKey
+    from services import vault_service
+
+    for b_id in (team.vault_bucket_id, team.vault_pending_bucket_id, team.vault_old_bucket_id):
+        if b_id:
+            vault_service._bucket_entfernen(db, b_id)
+    db.query(TeamVaultKey).filter(TeamVaultKey.team_id == team.id).delete(synchronize_session=False)
     try:
         from models.doc import Document
         from services.docs_collab_service import DocsCollabService

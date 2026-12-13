@@ -1,5 +1,6 @@
 import type { Dispatch, RefObject, SetStateAction } from 'react'
 import {
+  Check,
   ChevronDown,
   ChevronUp,
   ExternalLink,
@@ -74,6 +75,7 @@ export interface SingraPreviewTabProps {
   onFixPreviewWithSingra: () => void
   onStartDevSandbox: () => void
   onStopDevSandbox: () => void
+  canStartDevPreview?: boolean
   onOpenProjectChat: (projectId: string, conversationId?: string) => void
 }
 
@@ -118,6 +120,7 @@ export function SingraPreviewTab({
   onFixPreviewWithSingra,
   onStartDevSandbox,
   onStopDevSandbox,
+  canStartDevPreview = true,
   onOpenProjectChat,
 }: SingraPreviewTabProps) {
   return (
@@ -417,7 +420,7 @@ export function SingraPreviewTab({
                         <Pause className="h-3.5 w-3.5 shrink-0" />
                         <span>Sandbox pausieren</span>
                       </Button>
-                    ) : (
+                    ) : canStartDevPreview ? (
                       <Button
                         type="button"
                         size="sm"
@@ -428,6 +431,10 @@ export function SingraPreviewTab({
                         {devStatusLoading ? <Spinner className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5 shrink-0" />}
                         <span>Sandbox starten</span>
                       </Button>
+                    ) : (
+                      <span className="text-xs text-on-surface-variant">
+                        Live-Vorschau nicht freigeschaltet
+                      </span>
                     )}
                   </div>
                 </div>
@@ -437,11 +444,12 @@ export function SingraPreviewTab({
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-outline-variant/20 bg-surface-container-high/60 px-4 py-2 text-xs text-on-surface shrink-0">
                   <div className="flex items-center gap-2 flex-wrap">
                     <Badge variant="success" className="text-xs gap-1">
-                      ✓ Live (v{envState.production.release_count || 1})
+                      <Check className="h-3 w-3" aria-hidden="true" />
+                      <span>Live (v{envState.production.release_count || 1})</span>
                     </Badge>
                     <span className="text-on-surface-variant">Node:</span>
                     <span className="font-medium text-on-surface">{envState.production.node_id || 'Haupt-Node'}</span>
-                    <span className="text-on-surface-variant">• Modus:</span>
+                    <span className="text-on-surface-variant">Modus:</span>
                     <span className="font-medium text-on-surface">
                       {envState.production.mode === 'fullstack_split'
                         ? 'Fullstack getrennt'
@@ -451,7 +459,7 @@ export function SingraPreviewTab({
                     </span>
                     {envState.production.web_url && (
                       <>
-                        <span className="text-on-surface-variant">• Adresse:</span>
+                        <span className="text-on-surface-variant">Adresse:</span>
                         <a
                           href={envState.production.web_url}
                           target="_blank"
@@ -499,7 +507,7 @@ export function SingraPreviewTab({
                   srcDoc={previewSrcDoc ?? undefined}
                   title="Projekt-Vorschau"
                   className="w-full flex-1 border-0 min-h-[400px] bg-white"
-                  sandbox="allow-scripts allow-forms allow-modals allow-same-origin"
+                  sandbox="allow-scripts allow-forms allow-modals"
                 />
               )}
               {previewError && !previewErrorDismissed && (

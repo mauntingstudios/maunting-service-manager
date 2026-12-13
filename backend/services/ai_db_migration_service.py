@@ -199,6 +199,8 @@ def _resolve_project_db_context(
     user_or_server_id: Any,
     project_id_or_database_id: Any,
     target_env: str = "dev",
+    *,
+    required_permission: str = "server.databases.read",
 ) -> tuple[int, int]:
     """Ermittelt (server_id, database_id) entweder direkt oder über User und Projekt."""
     if isinstance(user_or_server_id, int):
@@ -208,42 +210,50 @@ def _resolve_project_db_context(
             return pg_db.server_id, pg_db.id
         return user_or_server_id, database_id
 
-    from services import ai_project_service
+    from services import ai_project_service, permission_service
     project = ai_project_service.get_project(db, user_or_server_id, str(project_id_or_database_id))
     ws = ai_project_service.ensure_project_workspace(project)
     meta = ai_project_service._ensure_env_metadata(project, ws)
 
     is_prod = target_env.lower() in ("prod", "production")
     if is_prod:
-        database_id = meta.get("prod_database_id")
-        server_id = meta.get("prod_backend_server_id") or meta.get("prod_server_id")
+        database_id = getattr(project, "bound_prod_database_id", None) or meta.get("prod_database_id")
+        server_id = (
+            getattr(project, "bound_prod_server_id", None)
+            or meta.get("prod_backend_server_id")
+            or meta.get("prod_server_id")
+        )
     else:
-        database_id = meta.get("dev_database_id") or meta.get("prod_database_id")
-        server_id = meta.get("dev_backend_server_id") or meta.get("dev_server_id") or meta.get("prod_backend_server_id")
+        database_id = (
+            getattr(project, "bound_dev_database_id", None)
+            or meta.get("dev_database_id")
+            or getattr(project, "bound_prod_database_id", None)
+            or meta.get("prod_database_id")
+        )
+        server_id = (
+            getattr(project, "bound_dev_server_id", None)
+            or meta.get("dev_backend_server_id")
+            or meta.get("dev_server_id")
+            or getattr(project, "bound_prod_server_id", None)
+            or meta.get("prod_backend_server_id")
+        )
 
     if not database_id or not server_id:
         raise AiDbMigrationError(
             f"Für das Projekt '{project.name}' ist in Umgebung '{target_env}' keine PostgreSQL-Datenbank hinterlegt."
         )
 
+    target_srv_id = int(server_id)
+    if not permission_service.has_server_permission(db, user_or_server_id, target_srv_id, required_permission):
+        raise AiDbMigrationError("Keine Berechtigung für die hinterlegte Projekt-Datenbank.")
+
     pg_db = db.get(PostgresDatabase, int(database_id))
     if pg_db is not None:
-        target_srv_id = int(server_id)
         if pg_db.server_id != target_srv_id:
-            logger.info(
-                "Passe PostgresDatabase %s server_id von %s auf Projekt-Server %s an",
-                pg_db.id,
-                pg_db.server_id,
-                target_srv_id,
-            )
-            try:
-                pg_db.server_id = target_srv_id
-                db.commit()
-            except Exception:
-                db.rollback()
+            raise AiDbMigrationError("Datenbank gehört nicht zum zugewiesenen Projekt-Server.")
         return pg_db.server_id, pg_db.id
 
-    return int(server_id), int(database_id)
+    return target_srv_id, int(database_id)
 
 
 def execute_project_sql(
@@ -267,7 +277,11 @@ def execute_project_sql(
     effective_first = server_id if server_id is not None else user_or_server_id
     effective_second = database_id if database_id is not None else project_id_or_database_id
     res_server_id, res_database_id = _resolve_project_db_context(
-        db, effective_first, effective_second, target_env=target_env
+        db,
+        effective_first,
+        effective_second,
+        target_env=target_env,
+        required_permission="server.databases.write" if write else "server.databases.read",
     )
 
     if write and not isinstance(effective_first, int):
@@ -370,7 +384,13 @@ def apply_project_migrations(
 ) -> dict[str, Any]:
     """Wendet offene Migrationen für das angegebene Projekt an."""
     from services import ai_project_service
-    server_id, database_id = _resolve_project_db_context(db, user, project_id, target_env=target_env)
+    server_id, database_id = _resolve_project_db_context(
+        db,
+        user,
+        project_id,
+        target_env=target_env,
+        required_permission="server.databases.write",
+    )
     files = ai_project_service.list_project_files(db, user, project_id)
     return run_migrations_for_database(db, server_id, database_id, files, target_env=target_env)
 

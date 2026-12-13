@@ -3,6 +3,7 @@ import { detectLineEnding, parentPath, pathSegments } from '@/components/server/
 import type { EditorTab, SearchResult } from '@/components/server/fileWorkspaceTypes'
 import {
   ArrowLeft,
+  BookOpen,
   Database,
   Eye,
   FileCode,
@@ -30,8 +31,10 @@ import {
   type AiProjectFile,
   type AiProjectGitStatus,
   type AiProjectPublishOptions,
+  type AiProjectQuotaSummary,
   type AiProjectWrite,
 } from '@/api/ai'
+import { useHasPermission } from '@/hooks/useHasPermission'
 import { api, SanitizedApiError } from '@/api/client'
 import { still } from '@/lib/still'
 import { SingraVisualInspectionModal } from './SingraVisualInspectionModal'
@@ -62,6 +65,7 @@ import { SingraFilesTab } from './SingraFilesTab'
 import { SingraPreviewTab } from './SingraPreviewTab'
 import { useSingraPreview } from './useSingraPreview'
 import { SingraSettingsTab } from './SingraSettingsTab'
+import { SingraWikiTab } from './SingraWikiTab'
 import { SingraProjectModals } from './SingraProjectModals'
 import { SingraCreateProjectModal } from './SingraCreateProjectModal'
 import { SingraPublishModal } from './SingraPublishModal'
@@ -70,7 +74,10 @@ export function SingraProjectsView({
   initialProjectId,
   onOpenProjectChat,
 }: SingraProjectsViewProps) {
+  const canStartDevPreview = useHasPermission('ai.projects.preview')
+  const canUseWiki = useHasPermission('ai.projects.wiki')
   const [projects, setProjects] = useState<AiProject[]>([])
+  const [projectQuota, setProjectQuota] = useState<AiProjectQuotaSummary | null>(null)
   const [teams, setTeams] = useState<Team[]>([])
   const [selectedId, setSelectedId] = useState<string | null>(initialProjectId ?? null)
   const [projectOpen, setProjectOpen] = useState<boolean>(Boolean(initialProjectId))
@@ -137,6 +144,7 @@ export function SingraProjectsView({
     Array<{ id: string; name: string; status?: string }>
   >([])
   const [selectedNodeId, setSelectedNodeId] = useState<string>('__auto__')
+  const [selectedTargetServerId, setSelectedTargetServerId] = useState<string>('')
   const [releaseNotes, setReleaseNotes] = useState('')
   const [publishing, setPublishing] = useState(false)
   const [publishDomainMode, setPublishDomainMode] = useState<'ip' | 'cloudflare' | 'external'>('ip')
@@ -382,15 +390,35 @@ export function SingraProjectsView({
     }
   }
 
+  const refreshQuota = useCallback(async () => {
+    try {
+      const q = await aiApi.getProjectQuota()
+      setProjectQuota(q)
+    } catch (err: unknown) {
+      still(err, 'singra.projects.quota')
+    }
+  }, [])
+
   const loadProjects = useCallback(async () => {
     setLoading(true)
     try {
-      const [projRows, teamRows, nodeRows] = await Promise.all([
+      const [projRows, teamRows, nodeRows, quotaData] = await Promise.all([
         aiApi.listProjects(),
-        teamsApi.list().catch(() => [] as Team[]),
-        api<Array<{ id: string; name: string; status?: string }>>('/nodes').catch(() => []),
+        teamsApi.list().catch((err: unknown) => {
+          still(err, 'singra.projects.teams')
+          return [] as Team[]
+        }),
+        api<Array<{ id: string; name: string; status?: string }>>('/nodes').catch((err: unknown) => {
+          still(err, 'singra.projects.nodes')
+          return []
+        }),
+        aiApi.getProjectQuota().catch((err: unknown) => {
+          still(err, 'singra.projects.quota')
+          return null
+        }),
       ])
       setProjects(projRows)
+      setProjectQuota(quotaData)
       setTeams(teamRows.filter((t) => !t.is_personal))
       setAvailableNodes(nodeRows)
       if (nodeRows.length > 0) {
@@ -709,6 +737,9 @@ export function SingraProjectsView({
         .getPublishOptions(selectedId, selectedNodeId === '__auto__' ? undefined : selectedNodeId)
         .then((opts) => {
           setPublishOptions(opts)
+          if (opts.target_servers && opts.target_servers.length > 0 && !selectedTargetServerId) {
+            setSelectedTargetServerId(String(opts.target_servers[0].id))
+          }
           if (!publishBindIp && opts.default_ip) {
             setPublishBindIp(opts.default_ip)
           }
@@ -716,9 +747,11 @@ export function SingraProjectsView({
             setPublishCfZoneId(opts.cloudflare_zones[0].id)
           }
         })
-        .catch(() => {})
+        .catch((err: unknown) => {
+          still(err, 'singra.projects.publishOptions')
+        })
     }
-  }, [publishModalOpen, selectedId, selectedNodeId, publishBindIp, publishCfZoneId])
+  }, [publishModalOpen, selectedId, selectedNodeId, publishBindIp, publishCfZoneId, selectedTargetServerId])
 
   useEffect(() => {
     if (publishDomainMode === 'cloudflare' && publishOptions?.cloudflare_zones) {
@@ -1198,6 +1231,7 @@ export function SingraProjectsView({
         backend_proxy_url: publishBackendProxyUrl.trim() || null,
         bind_ip: publishBindIp.trim() || null,
         merge_to_main: publishMergeToMain,
+        target_server_id: selectedTargetServerId ? Number(selectedTargetServerId) : null,
       })
       if (res.environment) {
         setEnvState(res.environment)
@@ -1208,13 +1242,18 @@ export function SingraProjectsView({
       }
       const prodFiles = await aiApi
         .listProjectProductionFiles(selectedProject.id)
-        .catch(() => [])
+        .catch((err: unknown) => {
+          still(err, 'singra.projects.productionFiles')
+          return []
+        })
       setProductionFiles(prodFiles)
       setPreviewEnv('production')
       setPublishModalOpen(false)
       setReleaseNotes('')
       toast.success(
-        `Bereitstellung gestartet (Phase: ${res.phase || 'Snapshot'}). Phasen-Fortschritt wird überwacht.`,
+        res.mode === 'rented_server'
+          ? 'Projekt auf deinen gewählten Server übertragen und Neustart ausgelöst.'
+          : `Bereitstellung gestartet (Phase: ${res.phase || 'Snapshot'}). Phasen-Fortschritt wird überwacht.`,
       )
     } catch (err: unknown) {
       toast.error(
@@ -1251,9 +1290,11 @@ export function SingraProjectsView({
       {!projectOpen || !selectedProject ? (
         <SingraProjectList
           projects={projects}
+          quota={projectQuota}
           onSelectProject={(projectId) => {
             setSelectedId(projectId)
             setProjectOpen(true)
+            void refreshQuota()
           }}
           onOpenCreate={() => setCreateOpen(true)}
         />
@@ -1388,7 +1429,7 @@ export function SingraProjectsView({
                     type="button"
                     onClick={() => void handleDeleteProject(selectedProject)}
                     aria-label="Projekt löschen"
-                    className="grid h-10 w-10 sm:h-9 sm:w-9 shrink-0 place-items-center rounded-full border border-outline-variant/30 bg-surface-container-high/85 text-on-surface-variant hover:border-status-destructive/40 hover:bg-status-destructive/15 hover:text-status-destructive backdrop-blur-md shadow-sm transition-all active:scale-95"
+                    className="grid h-10 w-10 sm:h-9 sm:w-9 shrink-0 place-items-center rounded-full border border-outline-variant/30 bg-surface-container-high/85 text-on-surface-variant hover:border-status-destructive/40 hover:bg-status-destructive/15 hover:text-status-destructive backdrop-blur-md shadow-sm transition-colors active:scale-95"
                   >
                     <Trash2 className="h-4 w-4" aria-hidden="true" />
                   </button>
@@ -1396,17 +1437,18 @@ export function SingraProjectsView({
               </div>
             </div>
 
-            {/* 6 Cozy Workspace Tabs: Mobile 6-Column Control, Desktop Pills */}
-            <div className="grid grid-cols-6 gap-1 border-b border-outline-variant/20 bg-surface-container-low/30 p-1 sm:hidden shrink-0">
+            {/* Workspace Tabs: Mobile Responsive Grid, Desktop Pills */}
+            <div className={`grid gap-1 border-b border-outline-variant/20 bg-surface-container-low/30 p-1 sm:hidden shrink-0 ${canUseWiki ? 'grid-cols-7' : 'grid-cols-6'}`}>
               {(
                 [
                   { id: 'chats', label: 'Unterhaltungen', mobileLabel: 'Chats', icon: MessageSquare },
                   { id: 'files', label: 'Dateien', mobileLabel: 'Dateien', icon: FileCode },
                   { id: 'preview', label: 'Vorschau', mobileLabel: 'Vorschau', icon: Globe },
                   { id: 'database', label: 'Datenbank', mobileLabel: 'DB', icon: Database },
+                  ...(canUseWiki ? [{ id: 'wiki' as const, label: 'Wiki', mobileLabel: 'Wiki', icon: BookOpen }] : []),
                   { id: 'tests', label: 'Tests & Gate', mobileLabel: 'Tests', icon: ShieldCheck },
                   { id: 'settings', label: 'Einstellungen', mobileLabel: 'Optionen', icon: Settings2 },
-                ] as const
+                ] satisfies ReadonlyArray<{ id: ProjectTab; label: string; mobileLabel: string; icon: typeof MessageSquare }>
               ).map((tab) => {
                 const Icon = tab.icon
                 const active = activeTab === tab.id
@@ -1436,9 +1478,10 @@ export function SingraProjectsView({
                   { id: 'files', label: 'Dateien', icon: FileCode },
                   { id: 'preview', label: 'Vorschau', icon: Globe },
                   { id: 'database', label: 'Datenbank', icon: Database },
+                  ...(canUseWiki ? [{ id: 'wiki' as const, label: 'Wiki', icon: BookOpen }] : []),
                   { id: 'tests', label: 'Tests & Gate', icon: ShieldCheck },
                   { id: 'settings', label: 'Einstellungen', icon: Settings2 },
-                ] as const
+                ] satisfies ReadonlyArray<{ id: ProjectTab; label: string; icon: typeof MessageSquare }>
               ).map((tab) => {
                 const Icon = tab.icon
                 const active = activeTab === tab.id
@@ -1581,6 +1624,16 @@ export function SingraProjectsView({
                 />
               )}
 
+              {activeTab === 'wiki' && canUseWiki && (
+                <SingraWikiTab
+                  selectedProject={selectedProject}
+                  onOpenSourceFile={(filePath) => {
+                    void openFileInEditor(filePath)
+                    setActiveTab('files')
+                  }}
+                />
+              )}
+
               {activeTab === 'preview' && (
                 <SingraPreviewTab
                   selectedProject={selectedProject}
@@ -1623,6 +1676,7 @@ export function SingraProjectsView({
                   onFixPreviewWithSingra={() => void handleFixPreviewWithSingra()}
                   onStartDevSandbox={() => void handleStartDevSandbox()}
                   onStopDevSandbox={() => void handleStopDevSandbox()}
+                  canStartDevPreview={canStartDevPreview}
                   onOpenProjectChat={onOpenProjectChat}
                 />
               )}
@@ -1642,16 +1696,18 @@ export function SingraProjectsView({
                           </span>
                         </div>
                       </div>
-                      <Button
-                        type="button"
-                        size="sm"
-                        className="h-7 text-xs px-3 gap-1 rounded-full"
-                        onClick={handleStartDevSandbox}
-                        disabled={devStatusLoading}
-                      >
-                        {devStatusLoading ? <Spinner className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5 shrink-0" />}
-                        <span>Dev-Sandbox starten</span>
-                      </Button>
+                      {canStartDevPreview && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          className="h-7 text-xs px-3 gap-1 rounded-full"
+                          onClick={handleStartDevSandbox}
+                          disabled={devStatusLoading}
+                        >
+                          {devStatusLoading ? <Spinner className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5 shrink-0" />}
+                          <span>Dev-Sandbox starten</span>
+                        </Button>
+                      )}
                     </div>
                   )}
                   {envState?.dev?.dev_has_db && envState.dev.dev_server_id && envState.dev.dev_database_id ? (
@@ -1802,6 +1858,8 @@ export function SingraProjectsView({
         selectedNodeId={selectedNodeId}
         setSelectedNodeId={setSelectedNodeId}
         availableNodes={availableNodes}
+        selectedTargetServerId={selectedTargetServerId}
+        setSelectedTargetServerId={setSelectedTargetServerId}
         publishBindIp={publishBindIp}
         setPublishBindIp={setPublishBindIp}
         publishOptions={publishOptions}
@@ -1842,7 +1900,7 @@ export function SingraProjectsView({
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
               <Rocket className="h-5 w-5 text-primary" />
-              <span>Bereitstellungs-Status — „{selectedProject?.name}“</span>
+              <span>Bereitstellungs-Status: „{selectedProject?.name}“</span>
             </DialogTitle>
             <DialogDescription>
               Verfolgt die 14 Phasen von Quellcode-Erfassung und Tests bis zur produktiven Freigabe.

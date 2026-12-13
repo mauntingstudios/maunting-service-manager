@@ -4,21 +4,31 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timezone
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from urllib.parse import quote
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
+from config import settings
 from database import get_db
 from dependencies import require_global, verify_csrf
-from models import AiMcpServer, TeamMember, User
+from models import AiMcpServer, Team, TeamMember, User
 from models.dis_text import vorab_entschluesselt
-from services import permission_service
+from services import oauth_service, permission_service
+from services.mcp.client import McpFehler
 from services.mcp.entdeckung import (
     normalisiere_werkzeuge,
     pruefen_und_speichern,
     speichere_werkzeuge,
 )
+from services.mcp.oauth import (
+    MCP_OAUTH_STATE_COOKIE,
+    complete_oauth_callback,
+    start_oauth_flow,
+)
+from services.mcp.sicherheit import McpZielFehler
 
 router = APIRouter(prefix="/api/ai/mcp", tags=["ai-mcp"])
 
@@ -34,6 +44,7 @@ class AiMcpServerCreatePayload(BaseModel):
     auth_header: str | None = Field(default=None, max_length=2000)
     command: str | None = Field(default=None, max_length=4000)
     args: list[str] | None = None
+    auth_mode: str = Field(default="token", pattern="^(none|token|oauth)$")
     is_global: bool | None = None
     enabled: bool = True
 
@@ -47,6 +58,7 @@ class AiMcpServerUpdatePayload(BaseModel):
     auth_header: str | None = Field(default=None, max_length=2000)
     command: str | None = Field(default=None, max_length=4000)
     args: list[str] | None = None
+    auth_mode: str | None = Field(default=None, pattern="^(none|token|oauth)$")
     is_global: bool | None = None
     enabled: bool | None = None
 
@@ -86,6 +98,9 @@ class AiMcpServerResponse(BaseModel):
     is_global: bool = False
     has_auth_header: bool = False
     auth_header_configured: bool = False
+    auth_mode: str = "token"
+    oauth_connected: bool = False
+    oauth_expires_at: datetime | None = None
     enabled: bool
     tools_cache_json: str | None = None
     created_at: datetime
@@ -146,6 +161,9 @@ def _to_response(row: AiMcpServer) -> AiMcpServerResponse:
         is_global=row.scope == "global",
         has_auth_header=bool(row.auth_token_hint),
         auth_header_configured=bool(row.auth_token_hint),
+        auth_mode=getattr(row, "auth_mode", "token") or "token",
+        oauth_connected=bool(getattr(row, "auth_mode", "token") == "oauth" and row.auth_token_hint),
+        oauth_expires_at=getattr(row, "oauth_expires_at", None),
         enabled=row.enabled,
         tools_cache_json=row.cached_tools_json,
         created_at=row.created_at,
@@ -162,7 +180,15 @@ def _can_manage_mcp(db: Session, user: User, row: AiMcpServer) -> bool:
             .filter(TeamMember.team_id == row.team_id, TeamMember.user_id == user.id)
             .first()
         )
-        return member is not None
+        if member is None:
+            return False
+        if row.transport == "stdio":
+            team = db.get(Team, row.team_id)
+            return bool(
+                (team is not None and team.owner_user_id == user.id)
+                or permission_service.has_global_permission(db, user, "panel.settings.write")
+            )
+        return True
     return row.user_id == user.id and permission_service.has_global_permission(db, user, "ai.mcp.manage")
 
 
@@ -193,12 +219,10 @@ def list_mcp_servers(
     with vorab_entschluesselt(
         db,
         q,
-        AiMcpServer.name,
-        AiMcpServer.description,
         AiMcpServer.endpoint_url,
-        AiMcpServer.command_json,
-        AiMcpServer.auth_header,
-        AiMcpServer.tools_cache_json,
+        AiMcpServer.command,
+        AiMcpServer.args_json,
+        AiMcpServer.auth_token_encrypted,
     ):
         rows = q.all()
     return [_to_response(r) for r in rows]
@@ -211,10 +235,16 @@ def create_mcp_server(
     user: User = Depends(require_global("ai.chat.use")),
     _: None = Depends(verify_csrf),
 ) -> AiMcpServerResponse:
-    if payload.scope == "global":
+    scope = payload.scope
+    if payload.is_global is True:
+        scope = "global"
+    elif payload.team_id is not None and payload.scope == "user":
+        scope = "team"
+
+    if scope == "global":
         if not permission_service.has_global_permission(db, user, "panel.settings.write"):
             raise HTTPException(status_code=403, detail="Nur Administratoren koennen globale MCP-Server anlegen")
-    elif payload.scope == "team":
+    elif scope == "team":
         if not payload.team_id:
             raise HTTPException(status_code=400, detail="Team-ID erforderlich fuer Team-MCP-Server")
         member = (
@@ -224,22 +254,25 @@ def create_mcp_server(
         )
         if member is None:
             raise HTTPException(status_code=403, detail="Kein Zugriff auf dieses Team")
-    elif payload.scope == "user":
+        if payload.transport == "stdio":
+            team = db.get(Team, payload.team_id)
+            if (
+                team is None or team.owner_user_id != user.id
+            ) and not permission_service.has_global_permission(db, user, "panel.settings.write"):
+                raise HTTPException(
+                    status_code=403,
+                    detail="Nur Team-Inhaber oder Administratoren koennen Team-Stdio-MCP-Server anlegen",
+                )
+    elif scope == "user":
         if not permission_service.has_global_permission(db, user, "ai.mcp.manage"):
             raise HTTPException(status_code=403, detail="Keine Berechtigung zum Verwalten von MCP-Servern (ai.mcp.manage)")
-
-    scope = payload.scope
-    if payload.is_global is True:
-        scope = "global"
-    elif payload.team_id is not None and payload.scope == "user":
-        scope = "team"
     befehl = payload.command_json
     if not befehl and payload.command:
         befehl = json.dumps({"command": payload.command, "args": payload.args or []}, ensure_ascii=False)
 
     if payload.transport in ("http", "sse") and not (payload.endpoint_url or "").strip():
         raise HTTPException(status_code=400, detail="Endpunkt-URL ist fuer HTTP/SSE MCP-Server erforderlich")
-    if payload.transport == "stdio" and not (payload.command_json or "").strip():
+    if payload.transport == "stdio" and not (befehl or "").strip():
         raise HTTPException(status_code=400, detail="Startbefehl ist fuer lokale Stdio-MCP-Server erforderlich")
 
     row = AiMcpServer(
@@ -254,6 +287,7 @@ def create_mcp_server(
         args_json=_command_teile(befehl)[1],
         auth_token_encrypted=(payload.auth_header or "").strip() or None,
         auth_token_hint=((payload.auth_header or "").strip()[-4:] or None),
+        auth_mode=payload.auth_mode,
         enabled=payload.enabled,
         cached_tools_json="[]",
     )
@@ -280,14 +314,29 @@ def update_mcp_server(
     if "description" in values:
         row.description = (values["description"] or "").strip() or None
     if "transport" in values and values["transport"] is not None:
+        if values["transport"] == "stdio" and row.scope == "team":
+            team = db.get(Team, row.team_id) if row.team_id is not None else None
+            if (
+                team is None or team.owner_user_id != user.id
+            ) and not permission_service.has_global_permission(db, user, "panel.settings.write"):
+                raise HTTPException(
+                    status_code=403,
+                    detail="Nur Team-Inhaber oder Administratoren koennen Team-Stdio-MCP-Server nutzen",
+                )
         row.transport = values["transport"]
     if "endpoint_url" in values:
         row.endpoint_url = (values["endpoint_url"] or "").strip() or None
     if values.get("is_global") is True:
+        if not permission_service.has_global_permission(db, user, "panel.settings.write"):
+            raise HTTPException(status_code=403, detail="Nur Administratoren koennen MCP-Server global freigeben")
         row.scope = "global"
         row.user_id = None
     elif values.get("is_global") is False and row.scope == "global":
-        row.scope = "team" if row.team_id is not None else "user"
+        if row.team_id is not None:
+            row.scope = "team"
+        else:
+            row.scope = "user"
+            row.user_id = row.user_id or user.id
     befehl = values.get("command_json")
     if not befehl and values.get("command"):
         befehl = json.dumps({"command": values["command"], "args": values.get("args") or []}, ensure_ascii=False)
@@ -299,6 +348,8 @@ def update_mcp_server(
         geheim = (values["auth_header"] or "").strip()
         row.auth_token_encrypted = geheim or None
         row.auth_token_hint = geheim[-4:] if geheim else None
+    if "auth_mode" in values and values["auth_mode"] is not None:
+        row.auth_mode = values["auth_mode"]
     if "enabled" in values and values["enabled"] is not None:
         row.enabled = bool(values["enabled"])
     row.updated_at = datetime.now(timezone.utc)
@@ -374,3 +425,88 @@ def delete_mcp_server(
     db.delete(row)
     db.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+def _mcp_public_base(request: Request) -> str:
+    cfg = (getattr(settings, "OAUTH_PUBLIC_BASE_URL", None) or "").strip().rstrip("/")
+    if cfg:
+        return cfg
+    return str(request.base_url).rstrip("/")
+
+
+@router.post("/{server_id}/oauth/start")
+def start_mcp_oauth(
+    server_id: int,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_global("ai.chat.use")),
+    _: None = Depends(verify_csrf),
+) -> dict[str, str]:
+    """Startet den generischen OAuth-2.1-Flow fuer einen Remote-MCP-Server."""
+    row = db.get(AiMcpServer, server_id)
+    if row is None or not _can_manage_mcp(db, user, row):
+        raise HTTPException(status_code=404, detail="MCP-Server nicht gefunden oder keine Berechtigung")
+    if (row.transport or "http") not in {"http", "sse"} or not row.endpoint_url:
+        raise HTTPException(status_code=400, detail="OAuth ist nur fuer HTTP/SSE MCP-Server verfuegbar")
+
+    redirect_uri = f"{_mcp_public_base(request)}/api/ai/mcp/oauth/callback"
+    try:
+        authorize_url, cookie_value = start_oauth_flow(row, user, redirect_uri)
+    except (McpFehler, McpZielFehler) as exc:
+        grund = getattr(exc, "grund", None) or str(exc)
+        raise HTTPException(status_code=400, detail=f"MCP-OAuth konnte nicht gestartet werden: {grund}") from exc
+
+    response.set_cookie(
+        key=MCP_OAUTH_STATE_COOKIE,
+        value=cookie_value,
+        httponly=True,
+        samesite="lax",
+        secure=redirect_uri.startswith("https://"),
+        max_age=oauth_service.STATE_TTL_SECONDS,
+        path="/api/ai/mcp/oauth",
+    )
+    return {"authorize_url": authorize_url}
+
+
+@router.get("/oauth/callback")
+def mcp_oauth_callback(
+    request: Request,
+    code: str | None = Query(default=None),
+    state: str | None = Query(default=None),
+    error: str | None = Query(default=None),
+    db: Session = Depends(get_db),
+) -> RedirectResponse:
+    """Callback fuer MCP-OAuth-2.1: tauscht Code gegen Tokens und entdeckt Werkzeuge."""
+    base = _mcp_public_base(request)
+    if error:
+        resp = RedirectResponse(
+            url=f"{base}/ai?tab=tools&mcp_oauth=error&reason={quote(error[:64])}",
+            status_code=302,
+        )
+        resp.delete_cookie(MCP_OAUTH_STATE_COOKIE, path="/api/ai/mcp/oauth")
+        return resp
+    if not code or not state:
+        resp = RedirectResponse(
+            url=f"{base}/ai?tab=tools&mcp_oauth=error&reason=missing_params",
+            status_code=302,
+        )
+        resp.delete_cookie(MCP_OAUTH_STATE_COOKIE, path="/api/ai/mcp/oauth")
+        return resp
+
+    cookie = request.cookies.get(MCP_OAUTH_STATE_COOKIE)
+    try:
+        server = complete_oauth_callback(db, code=code, state=state, packed_cookie=cookie)
+        pruefen_und_speichern(db, server)
+        resp = RedirectResponse(
+            url=f"{base}/ai?tab=tools&mcp_oauth=1&server_id={server.id}",
+            status_code=302,
+        )
+    except (McpFehler, McpZielFehler) as exc:
+        grund = getattr(exc, "grund", None) or "oauth_fehler"
+        resp = RedirectResponse(
+            url=f"{base}/ai?tab=tools&mcp_oauth=error&reason={quote(str(grund)[:64])}",
+            status_code=302,
+        )
+    resp.delete_cookie(MCP_OAUTH_STATE_COOKIE, path="/api/ai/mcp/oauth")
+    return resp

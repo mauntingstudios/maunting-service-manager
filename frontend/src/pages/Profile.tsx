@@ -1,3 +1,4 @@
+import { lazy, Suspense } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useSearchParams } from 'react-router-dom'
 import { User, Users, Shield, Link2, AlertTriangle, Bot, Mail, Volume2 } from 'lucide-react'
@@ -14,8 +15,16 @@ import { AiTab } from './profile/AiTab'
 import { DevicesTab } from './profile/DevicesTab'
 import { CredentialsTab } from './profile/CredentialsTab'
 import { MessengerSicherheitTab } from './profile/MessengerSicherheitTab'
-import { TresorSicherheitTab } from '@/desktop/vault/TresorSicherheitTab'
 import { useHasPermission } from '@/hooks/useHasPermission'
+
+const TresorSicherheitTab =
+  import.meta.env.MODE !== 'test' && typeof __MSM_APP__ === 'string' && __MSM_APP__ === 'web'
+    ? null
+    : lazy(() =>
+        import('@/desktop/vault/TresorSicherheitTab').then((m) => ({
+          default: m.TresorSicherheitTab,
+        })),
+      )
 import { usePublicSettingsStore } from '@/stores/publicSettingsStore'
 
 type TabId = 'profile' | 'account' | 'security' | 'social' | 'connections' | 'audio' | 'ai' | 'danger'
@@ -29,12 +38,22 @@ const FRUEHERE_REITER: Record<string, TabId> = {
   credentials: 'connections',
 }
 
-export function Profile() {
+export interface ProfileProps {
+  /** Wenn innerhalb von `KontoRahmen` eingebettet, wird keine zweite Seitenhülle oder H1 gerendert. */
+  eingebettet?: boolean
+}
+
+export function Profile({ eingebettet = false }: ProfileProps = {}) {
   const { t } = useTranslation()
   const [searchParams, setSearchParams] = useSearchParams()
   const canUseAi = useHasPermission('ai.chat.use')
+  const canUseMessenger = useHasPermission('messenger.use')
+  const canUseNotes = useHasPermission('notes.use')
+  const canUseCalendar = useHasPermission('calendar.use')
   const publicSettings = usePublicSettingsStore()
-  const social = publicSettings.social_enabled
+  const social = publicSettings.social_enabled && canUseMessenger
+  const showDeviceE2ee = social || (publicSettings.social_enabled && (canUseNotes || canUseCalendar))
+  const canAccessAudio = canUseAi || social
 
   const sections: SettingsSectionEintrag<TabId>[] = [
     { id: 'profile', label: t('profile.tabs.profile'), icon: User, group: t('profile.groups.identitaet') },
@@ -42,7 +61,7 @@ export function Profile() {
     { id: 'security', label: t('profile.tabs.security'), icon: Shield, group: t('profile.groups.schutz') },
     ...(social ? [{ id: 'social' as const, label: t('profile.tabs.social'), icon: Users, group: t('profile.groups.schutz') }] : []),
     { id: 'connections', label: t('profile.tabs.connections'), icon: Link2, group: t('profile.groups.schutz') },
-    { id: 'audio', label: t('profile.tabs.audio'), icon: Volume2, group: t('profile.groups.arbeit') },
+    ...(canAccessAudio ? [{ id: 'audio' as const, label: t('profile.tabs.audio'), icon: Volume2, group: t('profile.groups.arbeit') }] : []),
     ...(canUseAi ? [{ id: 'ai' as const, label: t('profile.tabs.ai'), icon: Bot, group: t('profile.groups.arbeit') }] : []),
     { id: 'danger', label: t('profile.tabs.danger'), icon: AlertTriangle, tone: 'danger', group: t('profile.groups.gefahr') },
   ]
@@ -53,39 +72,49 @@ export function Profile() {
 
   const waehle = (tab: TabId) => setSearchParams({ tab }, { replace: true })
 
-  return (
-    <div className="msm-page">
-      <SettingsLayout
-        sections={sections}
-        active={activeTab}
-        onChange={waehle}
-        title={t('profile.title')}
-        description={t('profile.subtitle')}
-      >
-        {activeTab === 'profile' && <ProfilTab social={social} />}
-        {activeTab === 'account' && <KontoTab />}
-        {activeTab === 'security' && (
-          <div className="space-y-6">
-            <PasswordTab />
-            <TwoFactorTab />
-            {social && <MessengerSicherheitTab />}
-            {typeof window !== 'undefined' &&
-              ('__TAURI_INTERNALS__' in window || '__TAURI__' in window) &&
-              publicSettings.vault_enabled && <TresorSicherheitTab />}
-            <DevicesTab />
-          </div>
-        )}
-        {activeTab === 'social' && <SocialTab />}
-        {activeTab === 'connections' && (
-          <div className="space-y-6">
-            <LinkedAccountsTab />
-            <CredentialsTab />
-          </div>
-        )}
-        {activeTab === 'audio' && <AudioTab />}
-        {activeTab === 'ai' && <AiTab />}
-        {activeTab === 'danger' && <DangerZoneTab />}
-      </SettingsLayout>
-    </div>
+  const inhalt = (
+    <SettingsLayout
+      sections={sections}
+      active={activeTab}
+      onChange={waehle}
+      title={t('profile.title')}
+      description={t('profile.subtitle')}
+      hideHeader={eingebettet}
+    >
+      {activeTab === 'profile' && <ProfilTab social={social} />}
+      {activeTab === 'account' && <KontoTab />}
+      {activeTab === 'security' && (
+        <div className="space-y-6">
+          <PasswordTab />
+          <TwoFactorTab />
+          {social && <MessengerSicherheitTab />}
+          {TresorSicherheitTab &&
+            typeof window !== 'undefined' &&
+            ('__TAURI_INTERNALS__' in window || '__TAURI__' in window) &&
+            publicSettings.vault_enabled && (
+              <Suspense fallback={null}>
+                <TresorSicherheitTab />
+              </Suspense>
+            )}
+          <DevicesTab social={showDeviceE2ee} />
+        </div>
+      )}
+      {activeTab === 'social' && <SocialTab />}
+      {activeTab === 'connections' && (
+        <div className="space-y-6">
+          <LinkedAccountsTab />
+          <CredentialsTab />
+        </div>
+      )}
+      {activeTab === 'audio' && <AudioTab />}
+      {activeTab === 'ai' && <AiTab />}
+      {activeTab === 'danger' && <DangerZoneTab />}
+    </SettingsLayout>
   )
+
+  if (eingebettet) {
+    return inhalt
+  }
+
+  return <div className="msm-page">{inhalt}</div>
 }

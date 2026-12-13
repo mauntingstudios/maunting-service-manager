@@ -20,7 +20,7 @@ import { ArrowLeft, BookOpen, Bot, Calendar as CalendarIcon, Eye, FileText, Glob
 import { useTranslation } from 'react-i18next'
 
 import { api, isNetworkOrOfflineError } from '@/api/client'
-import { istAbbruch } from '@/lib/networkErrors'
+import { istAbbruch, istZeitueberschreitung } from '@/lib/networkErrors'
 import { syncNativeDuckingSettings } from '@/lib/audioSettings'
 import { still } from '@/lib/still'
 import { AiTab } from '@/pages/profile/AiTab'
@@ -40,7 +40,7 @@ import { Avatar } from '@/components/app/Avatar'
 import { BenachrichtigungsGlocke } from '@/components/notifications/BenachrichtigungsGlocke'
 import { Button, Kurzinfo, UpdateBadge } from '@maunting/ui'
 import { ProfileDropdown, ProfileDropdownItem } from '@/components/app/ProfileDropdown'
-import { useHasPermission } from '@/hooks/useHasPermission'
+import { useEffectivePermissions, useHasPermission } from '@/hooks/useHasPermission'
 import { KI_NAME } from '@/lib/kiName'
 import { Ai } from '@/pages/Ai'
 import { AI_IS_BETA } from '@/components/ai/AiBetaBanner'
@@ -48,6 +48,7 @@ import { Messenger } from '@/pages/Messenger'
 import { MESSENGER_IS_BETA } from '@/components/social/MessengerBetaBanner'
 import { DOCS_IS_BETA } from '@/docs/DocsBetaBanner'
 import { chatIstOffen } from '@/lib/chatVollbild'
+import { useAndroidChatOpen } from '@/lib/androidChatRoute'
 import { Benutzerprofil } from '@/pages/Benutzerprofil'
 import { Calendar } from '@/pages/Calendar'
 import { DocsEmbedded } from '@/docs/DocsEmbedded'
@@ -100,7 +101,12 @@ import {
   type UpdateStatusEvent,
 } from './tauri'
 import { KalibrierungsHinweis } from './KalibrierungsHinweis'
-import { stillAnmeldenDetail } from './transport'
+import {
+  benachrichtigeSitzungWiederhergestellt,
+  registriereSitzungsReconnect,
+  sitzungNeuVerbinden,
+  stillAnmeldenDetail,
+} from './transport'
 import { useAuftragsschleife } from './useAuftragsschleife'
 
 import { Spinner } from '@maunting/ui'
@@ -228,20 +234,75 @@ export function DesktopApp() {
     void konfigAendern({ splash_gesehen: true }).catch(() => {})
   }, [])
 
+  const isOfflineRef = useRef(isOffline)
+  isOfflineRef.current = isOffline
+  const phaseRef = useRef(phase)
+  phaseRef.current = phase
+  const reconnectLaeuftRef = useRef<Promise<boolean> | null>(null)
+
+  const verbindeErneut = useCallback((): Promise<boolean> => {
+    if (reconnectLaeuftRef.current) {
+      return reconnectLaeuftRef.current
+    }
+    const istSetupPhase = () => phaseRef.current === 'kopplung' || phaseRef.current === 'einrichtung'
+    const lauf = (async (): Promise<boolean> => {
+      const pruefung = await stillAnmeldenDetail()
+      if (istSetupPhase()) {
+        return false
+      }
+      if (pruefung.grund === 'kein_token') {
+        setIsOffline(false)
+        setPhase('kopplung')
+        return false
+      }
+      if (pruefung.status !== 'erfolg') {
+        if (phaseRef.current === 'bereit' || phaseRef.current === 'sandbox') {
+          setIsOffline(true)
+        }
+        return false
+      }
+      try {
+        await Promise.race([
+          useAuthStore.getState().checkAuth(),
+          new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 15_000)),
+        ])
+      } catch {
+        setIsOffline(true)
+        return false
+      }
+      if (istSetupPhase()) {
+        return false
+      }
+      const auth = useAuthStore.getState()
+      if (!auth.isAuthenticated || !auth.user) {
+        setIsOffline(true)
+        return false
+      }
+      setIsOffline(false)
+      void usePublicSettingsStore.getState().refresh()
+      benachrichtigeSitzungWiederhergestellt()
+      return true
+    })().finally(() => {
+      if (reconnectLaeuftRef.current === lauf) {
+        reconnectLaeuftRef.current = null
+      }
+    })
+    reconnectLaeuftRef.current = lauf
+    return lauf
+  }, [])
+
+  useEffect(() => {
+    registriereSitzungsReconnect(verbindeErneut)
+    return () => registriereSitzungsReconnect(null)
+  }, [verbindeErneut])
+
   useEffect(() => {
     void usePublicSettingsStore.getState().refresh()
     const handleOnline = () => {
       void usePublicSettingsStore.getState().refresh()
-      setIsOffline((prev) => {
-        if (!prev) return false
-        void (async () => {
-          const res = await stillAnmeldenDetail(5000)
-          if (res.status === 'erfolg') {
-            void useAuthStore.getState().checkAuth()
-          }
-        })()
-        return false
-      })
+      if (isOfflineRef.current) {
+        void verbindeErneut()
+      }
     }
     const handleOffline = () => {
       setIsOffline(true)
@@ -256,7 +317,7 @@ export function DesktopApp() {
       window.removeEventListener('msm:network-online', handleOnline)
       window.removeEventListener('msm:network-offline', handleOffline)
     }
-  }, [])
+  }, [verbindeErneut])
 
   useEffect(() => {
     void (async () => {
@@ -275,8 +336,8 @@ export function DesktopApp() {
           return
         }
 
-        // Stille Anmeldung über OS-Tresor mit 5s Timeout
-        const anmeldung = await stillAnmeldenDetail(5000)
+        // Stille Anmeldung über OS-Tresor mit gemeinsamem Standard-Timeout (15s)
+        const anmeldung = await stillAnmeldenDetail()
         if (anmeldung.status === 'abgelehnt') {
           setPhase('kopplung')
           return
@@ -298,14 +359,22 @@ export function DesktopApp() {
           void konfigAendern({ eingerichtet: true }).then(setKonfig).catch(() => {})
         }
 
-        // checkAuth mit Timeout absichern
+        // checkAuth mit Timeout absichern (analog 15s-Standardtimeout in transport.ts)
+        let authOk = false
         try {
           await Promise.race([
             useAuthStore.getState().checkAuth(),
-            new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 5000)),
+            new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 15_000)),
           ])
+          const auth = useAuthStore.getState()
+          authOk = auth.isAuthenticated && Boolean(auth.user)
         } catch {
+          authOk = false
+        }
+        if (!authOk) {
           setIsOffline(true)
+        } else {
+          benachrichtigeSitzungWiederhergestellt()
         }
 
         // Zero-Delay Kaltstart: Die Update-Prüfung erfolgt nicht-blockierend
@@ -345,7 +414,8 @@ export function DesktopApp() {
           herzschlagFehler.current = 0
         })
         .catch((err) => {
-          if (!isNetworkOrOfflineError(err) || istAbbruch(err)) return
+          const zeit = istZeitueberschreitung(err)
+          if (!zeit && (!isNetworkOrOfflineError(err) || istAbbruch(err))) return
           herzschlagFehler.current += 1
           if (herzschlagFehler.current >= 2) setIsOffline(true)
         })
@@ -372,55 +442,27 @@ export function DesktopApp() {
    */
   useEffect(() => {
     if (!isOffline) return
-    let aktiv = true
-
-    const nachfragen = async () => {
-      const pruefung = await stillAnmeldenDetail(8000)
-      if (!aktiv || pruefung.status === 'offline') return
-      if (pruefung.grund === 'kein_token') {
-        // Abgemeldet: kein Token, auf das ein naechster Takt hoffen koennte.
-        setIsOffline(false)
-        setPhase('kopplung')
-        return
+    const beiSichtbarkeit = () => {
+      if (document.visibilityState === 'visible') {
+        void verbindeErneut()
       }
-      if (pruefung.status === 'abgelehnt') {
-        // Nicht sofort die Kopplung verwerfen: Bei vorübergehenden Störungen bleibt
-        // das gekoppelte Gerät offline und versucht es im nächsten Takt erneut.
-        return
-      }
-      setIsOffline(false)
-      void useAuthStore.getState().checkAuth()
     }
-
-    const takt = setInterval(() => void nachfragen(), 20000)
+    const takt = setInterval(() => void verbindeErneut(), 20_000)
+    document.addEventListener('visibilitychange', beiSichtbarkeit)
     return () => {
-      aktiv = false
       clearInterval(takt)
+      document.removeEventListener('visibilitychange', beiSichtbarkeit)
     }
-  }, [isOffline])
+  }, [isOffline, verbindeErneut])
 
   useEffect(() => {
     if (phase === 'bereit' && !angemeldet && !isOffline) {
       // Wenn das authStore-Flag im laufenden Betrieb nicht gesetzt ist, transiente
       // Fehler abfangen: Statt sofort zur Neukopplung zu zwingen, in den Offline-Modus
       // wechseln, damit Tresor, Kalender und Notizen lokal benutzbar bleiben.
-      void (async () => {
-        const pruefung = await stillAnmeldenDetail(3000)
-        if (pruefung.grund === 'kein_token') {
-          // Nach dem Abmelden ist der Tresor leer: zurueck zur Kopplung, sofort.
-          // Bis 5.0.3 landete die App hier im Offline-Modus und kam erst nach
-          // einem Neustart zur Kopplung.
-          setPhase('kopplung')
-        } else if (pruefung.status === 'abgelehnt') {
-          setIsOffline(true)
-        } else if (pruefung.status === 'offline') {
-          setIsOffline(true)
-        } else if (pruefung.status === 'erfolg') {
-          void useAuthStore.getState().checkAuth()
-        }
-      })()
+      void verbindeErneut()
     }
-  }, [phase, angemeldet, isOffline])
+  }, [phase, angemeldet, isOffline, verbindeErneut])
 
   // Gerätebenachrichtigungen sind am Konto an: den Android-Dienst nach dem
   // Start sicherstellen. Er überlebt danach Neustart und Update.
@@ -460,6 +502,8 @@ export function DesktopApp() {
   }
 
   const publicSettings = usePublicSettingsStore()
+  const canUseMessenger = useHasPermission('messenger.use')
+  const canAccessSocial = publicSettings.social_enabled && canUseMessenger
   const fallbackRoute = isOffline ? getFallbackOfflineRoute(publicSettings) : '/ai'
 
   let inhalt: ReactNode
@@ -711,7 +755,7 @@ export function DesktopApp() {
       <NavigationEmpfaenger isOffline={isOffline} />
       <div className={`${isAndroid ? '' : 'mui-window'} relative h-[100dvh] max-h-[100dvh] w-full overflow-hidden bg-background text-on-surface pb-[var(--msm-unten-sicher)] pl-[env(safe-area-inset-left,0px)] pr-[env(safe-area-inset-right,0px)] flex flex-col`}>
         <Titelleiste />
-        {phase === 'bereit' && publicSettings.social_enabled && <CrossDeviceCallBanner />}
+        {phase === 'bereit' && canAccessSocial && <CrossDeviceCallBanner />}
         <div className="relative z-10 flex h-full max-h-full min-h-0 flex-1 flex-col overflow-hidden">{inhalt}</div>
 
         {phase === 'bereit' && (
@@ -720,9 +764,9 @@ export function DesktopApp() {
             <KalibrierungsHinweis />
             <AiRunNotice />
             <ServerIncidentNotifier />
-            <FreundschaftsWache />
+            {canAccessSocial && <FreundschaftsWache />}
             <PanelPopupModal />
-            {publicSettings.social_enabled && <AnrufEbene />}
+            {canAccessSocial && <AnrufEbene />}
             {isAndroid && <OverlayFenster inApp={true} />}
           </>
         )}
@@ -746,6 +790,7 @@ function NavigationEmpfaenger({ isOffline }: { isOffline: boolean }) {
   const navigate = useNavigate()
   const location = useLocation()
   const publicSettings = usePublicSettingsStore()
+  const canUseMessenger = useHasPermission('messenger.use')
   const vaultUnlocked = useVaultStore((s) => s.isUnlocked)
 
   /*
@@ -820,13 +865,15 @@ function NavigationEmpfaenger({ isOffline }: { isOffline: boolean }) {
     return () => window.removeEventListener('msm:open-vault', oeffneTresor)
   }, [navigate])
 
+  useAndroidChatOpen(true, publicSettings.social_enabled && canUseMessenger, navigate)
+
   useEffect(() => {
     const unlisten = listen<string>('mss:navigiere-zu', (event) => {
       if (event.payload) {
         const ziel = event.payload
         // Die Server-Verwaltung braucht das Panel; offline bleibt sie zu.
         if (isOffline && istDashboardRoute(ziel.split(/[?#]/)[0])) return
-        if (ziel.startsWith('/chat') && !publicSettings.social_enabled) return
+        if (ziel.startsWith('/chat') && (!publicSettings.social_enabled || !canUseMessenger)) return
         if (ziel.startsWith('/kalender') && !publicSettings.calendar_enabled) return
         if (ziel.startsWith('/notizen') && !publicSettings.notes_enabled) return
         if (ziel.startsWith('/dokumente') && !publicSettings.docs_enabled) return
@@ -842,8 +889,8 @@ function NavigationEmpfaenger({ isOffline }: { isOffline: boolean }) {
     return () => {
       void unlisten.then((u) => u())
     }
-  }, [navigate, publicSettings])
-  return !isOffline && publicSettings.social_enabled && !location.pathname.startsWith('/chat')
+  }, [navigate, publicSettings, canUseMessenger])
+  return !isOffline && publicSettings.social_enabled && canUseMessenger && !location.pathname.startsWith('/chat')
     ? <MessengerHintergrund />
     : null
 }
@@ -1021,16 +1068,35 @@ function Hauptseite({
   const hasPermissionKalender = useHasPermission('calendar.use')
   const hasPermissionNotizen = useHasPermission('notes.use')
   const hasPermissionDokumente = useHasPermission('docs.use')
+  const hasPermissionMessenger = useHasPermission('messenger.use')
+  const hasPermissionSkills = useHasPermission('ai.skills.use')
+  const hasPermissionTeamsCreate = useHasPermission('teams.create')
+  const hasPermissionPanelSettings = useHasPermission('panel.settings.read')
+  const hasPermissionBlueprints = useHasPermission('blueprints.manage')
+  const hasPermissionNodes = useHasPermission('nodes.read')
+  const hasPermissionServersCreate = useHasPermission('servers.create')
+  const hasPermissionHosterRead = useHasPermission('panel.hoster.read')
+  const hasPermissionShopRead = useHasPermission('shop.read')
+  const effectivePermissions = useEffectivePermissions()
+  const hasTeamMembership = Boolean(effectivePermissions?.has_team_membership)
+  const teamInvitationCount = useTeamInvitationStore((s) => s.count)
   const darfChatten = !isOffline && hasPermissionChat
   const darfKalender = publicSettings.calendar_enabled && (isOffline || hasPermissionKalender)
   const darfNotizen = publicSettings.notes_enabled && (isOffline || hasPermissionNotizen)
   const darfDokumente = publicSettings.docs_enabled && (isOffline || hasPermissionDokumente)
   const darfTresor = publicSettings.vault_enabled
-  const darfTeams = !isOffline
-  const darfMessenger = publicSettings.social_enabled
+  const darfTeams = !isOffline && (hasPermissionSkills || hasPermissionTeamsCreate || hasTeamMembership || teamInvitationCount > 0)
+  const darfMessenger = publicSettings.social_enabled && hasPermissionMessenger
+  const darfHilfe =
+    !isOffline &&
+    (hasPermissionPanelSettings ||
+      hasPermissionBlueprints ||
+      hasPermissionNodes ||
+      hasPermissionServersCreate ||
+      hasPermissionHosterRead ||
+      hasPermissionShopRead)
   const [mobileMenuOffen, setMobileMenuOffen] = useState(false)
   const totalMessengerUnread = useMessengerNotificationStore((s) => s.totalUnreadCount)
-  const teamInvitationCount = useTeamInvitationStore((s) => s.count)
 
   const offlineRouten = useMemo(() => {
     const routen: string[] = []
@@ -1062,10 +1128,13 @@ function Hauptseite({
     if (!darfDokumente && bereich === 'dokumente') {
       navigate(fallbackRoute, { replace: true })
     }
-    if (isOffline && bereich === 'teams') {
+    if (!darfTeams && bereich === 'teams') {
       navigate(fallbackRoute, { replace: true })
     }
-  }, [darfTresor, darfMessenger, darfKalender, darfNotizen, darfDokumente, isOffline, bereich, navigate, fallbackRoute])
+    if (!darfHilfe && bereich === 'hilfe') {
+      navigate(fallbackRoute, { replace: true })
+    }
+  }, [darfTresor, darfMessenger, darfKalender, darfNotizen, darfDokumente, darfTeams, darfHilfe, bereich, navigate, fallbackRoute])
 
   // Am Handy fehlt die Reiterleiste; die Kopfzeile nennt deshalb den offenen Bereich.
   const kopfTitel = bereich === 'ki'
@@ -1202,10 +1271,14 @@ function Hauptseite({
               )}
             </div>
             {isOffline && (
-              <div className="flex items-center gap-1 rounded-full border border-outline-variant/50 bg-surface-container-high/60 px-2 py-0.5 text-label-sm font-medium text-on-surface-variant">
+              <button
+                type="button"
+                onClick={() => void sitzungNeuVerbinden()}
+                className="flex items-center gap-1 rounded-full border border-outline-variant/50 bg-surface-container-high/60 px-2 py-0.5 text-label-sm font-medium text-on-surface-variant transition-colors hover:bg-surface-container-high hover:text-on-surface"
+              >
                 <WifiOff className="h-3 w-3" aria-hidden="true" />
                 <span>{t('common.offline')}</span>
-              </div>
+              </button>
             )}
             {offeneUebernahme && !isOffline && (
               <div className="flex items-center gap-1 rounded-full border border-status-warning/40 bg-status-warning/10 px-2 py-0.5 text-label-sm font-medium text-status-warning animate-pulse">
@@ -1288,7 +1361,7 @@ function Hauptseite({
                 pulse={teamInvitationCount > 0}
               />
             )}
-            {!isOffline && (
+            {darfHilfe && (
               <Reiter
                 aktiv={bereich === 'hilfe'}
                 onClick={() => navigate('/docs')}
@@ -1330,9 +1403,9 @@ function Hauptseite({
               user={user}
               items={profileItems}
               placement="bottom-right"
-              status={!isOffline ? presenceStatus : undefined}
-              onStatusChange={!isOffline ? handlePresenceChange : undefined}
-              effectiveStatus={!isOffline ? presenceEffektiv : undefined}
+              status={!isOffline && darfMessenger ? presenceStatus : undefined}
+              onStatusChange={!isOffline && darfMessenger ? handlePresenceChange : undefined}
+              effectiveStatus={!isOffline && darfMessenger ? presenceEffektiv : undefined}
             />
 
             {/* Mobile Menü-Knopf */}
@@ -1542,7 +1615,7 @@ function Hauptseite({
                   </button>
                 )}
 
-                {!isOffline && (
+                {darfHilfe && (
                   <button
                     type="button"
                     onClick={() => { navigate('/docs'); setMobileMenuOffen(false); }}
@@ -1707,7 +1780,7 @@ function Reiter({
         onClick={onClick}
         aria-pressed={aktiv}
         aria-label={label}
-        data-mss-reiter={aktiv ? 'aktiv' : undefined}
+        data-mss-reiter={aktiv ? 'aktiv' : 'inaktiv'}
         className={`group relative flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-all ${
           aktiv
             ? 'bg-surface-container-high text-primary shadow-sm font-semibold'

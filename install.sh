@@ -424,7 +424,7 @@ prepare_app_venv() {
         pip install -r requirements.txt -q
         test -x venv/bin/python
     " 2>&1 | tee -a "$LOG_FILE"; then
-        err "$label: venv-Setup fehlgeschlagen. Ownership jetzt: $(stat -c '%U:%G' "$app_dir" 2>/dev/null || echo '?') — erwarte $MSM_USER:$MSM_USER"
+        err "$label: venv-Setup fehlgeschlagen. Ownership jetzt: $(stat -c '%U:%G' "$app_dir" 2>/dev/null || echo '?') — erwarte $target_user:$target_user"
     fi
 
     if [[ ! -x "$app_dir/venv/bin/python" ]]; then
@@ -435,8 +435,8 @@ prepare_app_venv() {
     # python is often a symlink; ownership of the link target may vary — check venv dir
     local venv_owner
     venv_owner=$(stat -c '%U' "$app_dir/venv" 2>/dev/null || echo "")
-    if [[ "$venv_owner" != "$MSM_USER" ]]; then
-        err "$label: venv gehört $venv_owner, nicht $MSM_USER"
+    if [[ "$venv_owner" != "$target_user" ]]; then
+        err "$label: venv gehört $venv_owner, nicht $target_user"
     fi
 }
 
@@ -634,10 +634,25 @@ PATHEOF
         su -s /bin/bash "$MSM_DOCKER_USER" -c "export DOCKER_HOST='${MSM_DOCKER_HOST}'; docker pull cm2network/steamcmd:root" 2>&1 | tee -a "$LOG_FILE" || \
             warn "Konnte SteamCMD-Image nicht vorziehen — wird beim ersten Server-Install nachgeholt."
         su -s /bin/bash "$MSM_DOCKER_USER" -c "export DOCKER_HOST='${MSM_DOCKER_HOST}'; docker pull alpine/git:latest" 2>/dev/null || true
+        local _sandbox_src=""
         if [[ -f "$MSM_DIR/containers/coding-sandbox/Dockerfile" ]]; then
+            _sandbox_src="$MSM_DIR/containers/coding-sandbox"
+        elif [[ -n "${SCRIPT_DIR:-}" && -f "$SCRIPT_DIR/containers/coding-sandbox/Dockerfile" ]]; then
+            _sandbox_src="$SCRIPT_DIR/containers/coding-sandbox"
+        fi
+        if [[ -n "$_sandbox_src" ]]; then
             log "Baue Coding-Sandbox-Image (msm-coding-sandbox:latest)..."
-            su -s /bin/bash "$MSM_DOCKER_USER" -c "export DOCKER_HOST='${MSM_DOCKER_HOST}'; docker build -t msm-coding-sandbox:latest '$MSM_DIR/containers/coding-sandbox'" 2>&1 | tee -a "$LOG_FILE" || \
-                warn "Konnte Coding-Sandbox-Image nicht vorab bauen."
+            local _sandbox_ctx
+            _sandbox_ctx=$(mktemp -d /tmp/msm-coding-sandbox.XXXXXX 2>/dev/null || true)
+            if [[ -n "$_sandbox_ctx" ]]; then
+                cp -a "$_sandbox_src/." "$_sandbox_ctx/"
+                chown -R "$MSM_DOCKER_USER:$MSM_DOCKER_USER" "$_sandbox_ctx" 2>/dev/null || true
+                su -s /bin/bash "$MSM_DOCKER_USER" -c "export DOCKER_HOST='${MSM_DOCKER_HOST}'; docker build -t msm-coding-sandbox:latest '$_sandbox_ctx'" 2>&1 | tee -a "$LOG_FILE" || \
+                    warn "Konnte Coding-Sandbox-Image nicht vorab bauen."
+                rm -rf "$_sandbox_ctx"
+            else
+                warn "Konnte temporaeren Build-Kontext fuer Coding-Sandbox-Image nicht anlegen."
+            fi
         fi
     else
         warn "systemd nicht verfügbar. Rootless Docker wird vorbereitet, aber der User-Service kann nicht aktiviert werden."
@@ -733,6 +748,7 @@ apt-get install -y -qq \
     debian-keyring debian-archive-keyring apt-transport-https \
     uidmap dbus-user-session slirp4netns ufw iptables \
     acl quota e2fsprogs apparmor apparmor-utils \
+    ghostscript default-jre-headless unzip icc-profiles-free \
     2>&1 | tee -a "$LOG_FILE"
 
 # ── Node.js 20 (nicht das veraltete aus apt) ──
@@ -1376,12 +1392,37 @@ else
     log "PostgreSQL bleibt bestehend — User/DB nicht neu angelegt."
 fi
 
-# pg_hba.conf & Connection-Pool-Dimensionierung sicherstellen (auch bei Re-Install)
+# pg_hba.conf & Connection-Pool-Dimensionierung + RAM-basiertes Tuning sicherstellen (auch bei Re-Install)
 PG_CONF_DIR=$(find /etc/postgresql -name "conf.d" -type d 2>/dev/null | head -1)
 if [[ -n "$PG_CONF_DIR" ]]; then
-    cat > "${PG_CONF_DIR}/99-msm.conf" <<'PGCONF'
-# Multi-Worker HA + Connection-Pool Reserve (Panel + Worker + Admin)
+    _pg_mem_kb=$(awk '/^MemTotal:/ {print $2; exit}' /proc/meminfo 2>/dev/null || echo 0)
+    _pg_mem_mb=$(( ${_pg_mem_kb:-0} / 1024 ))
+    _pg_shared_mb=$(( _pg_mem_mb * 15 / 100 ))
+    (( _pg_shared_mb < 256 )) && _pg_shared_mb=256
+    (( _pg_shared_mb > 2048 )) && _pg_shared_mb=2048
+    _pg_eff_cache_mb=$(( _pg_mem_mb * 50 / 100 ))
+    (( _pg_eff_cache_mb < 512 )) && _pg_eff_cache_mb=512
+    (( _pg_eff_cache_mb > 6144 )) && _pg_eff_cache_mb=6144
+    if (( _pg_mem_mb >= 8192 )); then
+        _pg_work_mem="16MB"
+        _pg_maint_mem="256MB"
+    else
+        _pg_work_mem="8MB"
+        _pg_maint_mem="128MB"
+    fi
+    cat > "${PG_CONF_DIR}/99-msm.conf" <<PGCONF
+# msm-pg-tuning-v1: Multi-Worker HA + SSD/NVMe- & RAM-skalierte Defaults
 max_connections = 250
+shared_buffers = ${_pg_shared_mb}MB
+effective_cache_size = ${_pg_eff_cache_mb}MB
+work_mem = ${_pg_work_mem}
+maintenance_work_mem = ${_pg_maint_mem}
+random_page_cost = 1.1
+effective_io_concurrency = 200
+checkpoint_completion_target = 0.9
+wal_buffers = 16MB
+log_min_duration_statement = 200
+idle_in_transaction_session_timeout = '60s'
 PGCONF
     chown postgres:postgres "${PG_CONF_DIR}/99-msm.conf" 2>/dev/null || true
     chmod 0644 "${PG_CONF_DIR}/99-msm.conf" 2>/dev/null || true
@@ -1624,8 +1665,8 @@ MSM_VAULT_BLOB_DIR="$MSM_DIR/vault-blobs"
 MSM_BLUEPRINTS_DIR="$MSM_DIR/blueprints/community"
 MSM_DOCKER_HOST="$MSM_DOCKER_HOST"
 MSM_WORKER_MODE="$PANEL_WORKER_MODE"
-MSM_DB_POOL_SIZE=5
-MSM_DB_MAX_OVERFLOW=10
+MSM_DB_POOL_SIZE=10
+MSM_DB_MAX_OVERFLOW=20
 MSM_DB_POOL_TIMEOUT=30
 MSM_DB_POOL_RECYCLE=1800
 MSM_DB_STATEMENT_TIMEOUT_MS=15000
@@ -1776,6 +1817,13 @@ if $RUN_BACKEND_SETUP; then
         source venv/bin/activate
         python3 scripts/fetch_embedding_model.py
     " 2>&1 | tee -a "$LOG_FILE" || warn "Embeddingmodell nicht verfuegbar - KI-Gedaechtnis laeuft ohne Vektoren."
+
+    log "Stelle E-Rechnungs-Toolchain bereit (KoSIT-Validator & veraPDF)..."
+    su - msm -c "
+        cd $MSM_DIR/backend
+        source venv/bin/activate
+        python3 scripts/fetch_einvoice_toolchain.py
+    " 2>&1 | tee -a "$LOG_FILE" || warn "E-Rechnungs-Toolchain nicht verfuegbar - PDF/A-3-Validierung deaktiviert."
 
     ok "Python-Backend bereit"
 
@@ -2015,7 +2063,11 @@ EOF
 # MSM API — managed by install.sh
 # Das Frontend wird extern ausgeliefert; diese Site veröffentlicht nur API/WS.
 $DOMAIN {
-    encode gzip
+    encode zstd gzip
+
+    request_body {
+        max_size 128MB
+    }
 
     header {
         X-Content-Type-Options nosniff
@@ -2066,7 +2118,11 @@ EOF
 $DOMAIN {
     root * /opt/msm/frontend/dist
 
-    encode gzip
+    encode zstd gzip
+
+    request_body {
+        max_size 128MB
+    }
 
     header {
         X-Content-Type-Options nosniff
@@ -2143,7 +2199,11 @@ EOF
 :80 {
     root * /opt/msm/frontend/dist
 
-    encode gzip
+    encode zstd gzip
+
+    request_body {
+        max_size 128MB
+    }
 
     header {
         X-Content-Type-Options nosniff
@@ -2495,10 +2555,11 @@ WorkingDirectory=/opt/msm/backend
 # Systemd-Units erben kein PATH vom Login-Shell. venv zuerst, danach System-Pfade.
 Environment="PATH=/opt/msm/backend/venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 Environment="MSM_WORKER_MODE=${PANEL_WORKER_MODE}"
-ExecStart=/opt/msm/backend/venv/bin/uvicorn main:app --host 127.0.0.1 --port 8000 --workers ${MSM_UVICORN_WORKERS} --timeout-graceful-shutdown 5
+Environment="MSM_DRAIN_FLAG_FILE=${MSM_DIR}/.msm-draining.json"
+ExecStart=/opt/msm/backend/venv/bin/uvicorn main:app --host 127.0.0.1 --port 8000 --workers ${MSM_UVICORN_WORKERS} --proxy-headers --forwarded-allow-ips=127.0.0.1 --timeout-graceful-shutdown 30
 Restart=on-failure
 RestartSec=5
-TimeoutStopSec=10
+TimeoutStopSec=45
 StandardOutput=journal
 StandardError=journal
 
@@ -2513,7 +2574,7 @@ ReadWritePaths=/opt/msm -/etc/ufw -/var/lib/ufw -/run/ufw -/run/ufw.lock -/run/s
 WantedBy=multi-user.target
 EOF
 
-    cat > /etc/systemd/system/msm-worker.service <<'EOF'
+    cat > /etc/systemd/system/msm-worker.service <<EOF
 [Unit]
 Description=Maunting Service Manager Background Worker
 After=network.target postgresql.service redis-server.service msm-dis-sidecar.service msm-docs-sidecar.service
@@ -2529,10 +2590,11 @@ OOMScoreAdjust=-300
 WorkingDirectory=/opt/msm/backend
 Environment="PATH=/opt/msm/backend/venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 Environment="MSM_WORKER_MODE=worker"
+Environment="MSM_DRAIN_FLAG_FILE=${MSM_DIR}/.msm-draining.json"
 ExecStart=/opt/msm/backend/venv/bin/python -u worker.py
 Restart=on-failure
 RestartSec=5
-TimeoutStopSec=15
+TimeoutStopSec=45
 StandardOutput=journal
 StandardError=journal
 PrivateTmp=true
