@@ -443,92 +443,15 @@ def resolve_effective_allowed_models(
     db: Session,
     user: User,
 ) -> dict[int, set[str]] | None:
-    """Ermittelt die effektiven Provider- und Modell-Freigaben für einen Benutzer.
+    """Erlaubte Provider und Modelle; gerechnet in `ai_quota_service`.
 
-    Rückgabe:
-    - ``None``: Unbeschränkter Zugriff (Owner, Pass mit ``ai_allow_all_models=True``,
-      Benutzer ohne Rollen-Limits oder mindestens eine Rolle mit ``allow_all_models=True``).
-    - ``dict[int, set[str]]``: Mapping von ``provider_id`` auf die nicht-leere Menge der
-      erlaubten Modell-IDs. Enthält ``"*"``, wenn für diesen Provider alle
-      global freigegebenen Modelle erlaubt sind.
+    ``None`` heisst unbeschraenkt. Pass an entscheidet die Stufe, Pass aus die
+    Rollen — dieselbe Verzweigung wie bei den Mengen. Add-ons aendern die
+    Modellwahl nicht.
     """
-    from services import pass_entitlement_service
+    from services import ai_quota_service
 
-    if getattr(user, "is_owner", False) and pass_entitlement_service.is_passes_enabled(db):
-        return None
-    pass_plan = pass_entitlement_service.get_effective_pass_plan(db, user)
-    if pass_plan is not None:
-        return pass_entitlement_service.resolve_allowed_models_from_plan(db, pass_plan)
-
-    role_ids = effective_user_role_ids(db, user)
-    if not role_ids:
-        return None
-
-    rows = (
-        db.query(RoleAiLimit).filter(RoleAiLimit.role_id.in_(role_ids)).all()
-    )
-    if not rows:
-        # Keine einzige Rolle des Benutzers hat ein KI-Limit konfiguriert (nicht konfiguriert).
-        # Siehe Modul-Docstring: unkonfiguriert bedeutet unbeschränkt.
-        return None
-
-    # Hat der Benutzer mindestens eine konfigurierte Rolle mit allow_all_models=True,
-    # gilt uneingeschränkter Zugriff (Rollen-Erhöhung):
-    if any(bool(r.allow_all_models) for r in rows):
-        return None
-
-    # Alle konfigurierten Rollen des Benutzers haben allow_all_models=False.
-    # Unkonfigurierte Rollen tragen nichts bei (wie bei den Kontingenten in resolve_effective_limits).
-    configured_restricted_role_ids = [r.role_id for r in rows if not r.allow_all_models]
-    access_rows = (
-        db.query(RoleAiModelAccess)
-        .filter(RoleAiModelAccess.role_id.in_(configured_restricted_role_ids))
-        .all()
-    )
-    if not access_rows:
-        return {}
-
-    by_prov: dict[int, list[RoleAiModelAccess]] = {}
-    for ar in access_rows:
-        by_prov.setdefault(ar.provider_id, []).append(ar)
-
-    result: dict[int, set[str]] = {}
-    for prov_id, accesses in by_prov.items():
-        provider = db.get(AiProvider, prov_id)
-        if provider is None or not provider.enabled or not ai_provider_service.fuer_chat(provider):
-            continue
-
-        prov_allow_all = bool(getattr(provider, "allow_all_models", False))
-        prov_freigegeben = set(ai_provider_service.freigegebene_modelle(provider))
-        has_allow_all = any(a.allow_all for a in accesses)
-
-        if has_allow_all:
-            if prov_allow_all:
-                # Provider und Rolle erlauben alles
-                result[prov_id] = set(prov_freigegeben) | {"*"}
-            else:
-                # Rolle erlaubt alle, aber Provider erlaubt nur seine freigegebenen Modelle
-                if prov_freigegeben:
-                    result[prov_id] = set(prov_freigegeben)
-        else:
-            # Vereinigung der expliziten Modelle aus allen Rollen
-            union_models: set[str] = set()
-            for a in accesses:
-                if a.allowed_models_json:
-                    try:
-                        parsed = json.loads(a.allowed_models_json)
-                        if isinstance(parsed, list):
-                            for m in parsed:
-                                if isinstance(m, str) and m.strip():
-                                    union_models.add(m.strip())
-                    except Exception:
-                        pass
-            # Schnittmenge mit globalen Provider-Modellen (Sicherheit gegen fremde/deaktivierte Modelle)
-            allowed_set = union_models if prov_allow_all else (union_models & prov_freigegeben)
-            if allowed_set:
-                result[prov_id] = allowed_set
-
-    return result
+    return ai_quota_service.resolve(db, user).allowed_models
 
 
 def resolve_scope_memory_limit(

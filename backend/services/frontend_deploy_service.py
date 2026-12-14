@@ -27,11 +27,9 @@ from models import (
     KIND_GITHUB_TOKEN,
     FrontendDeployment,
     FrontendSettings,
-    RoleFrontendBuildQuota,
     Server,
     ServerPort,
     User,
-    UserRole,
 )
 from services import credential_service, docker_service, port_allocation_service
 from services.auth_service import AuthService
@@ -104,13 +102,7 @@ def _tail_summary(combined: str, fallback: str = "") -> str:
     return text[-800:]
 
 
-@dataclass(frozen=True)
-class BuildQuota:
-    max_cpu_cores: int = 2
-    max_memory_mb: int = 2048
-    build_timeout_seconds: int = 900
-    max_concurrent_builds: int = 1
-    max_previews_per_server: int = 5
+from services.build_quota_service import BuildQuota
 
 
 def _now() -> datetime:
@@ -134,53 +126,12 @@ def _mask_secret_values(text: str, secrets_to_mask: list[str]) -> str:
 
 
 def resolve_build_quota(db: Session, user_id: int | None) -> BuildQuota:
-    """Ermittelt das Build-Kontingent (Pass-Stufe falls aktiv, sonst höchste Rolle)."""
+    """Build-Grenzen dieses Kontos; gerechnet in `build_quota_service`."""
     if not user_id:
         return BuildQuota()
-    user = db.get(User, user_id)
-    if user is not None:
-        from models import PassPlan
-        from services import pass_entitlement_service
+    from services import build_quota_service
 
-        if getattr(user, "is_owner", False) and pass_entitlement_service.is_passes_enabled(db) and db.query(PassPlan.id).first() is not None:
-            return BuildQuota(
-                max_cpu_cores=8,
-                max_memory_mb=16384,
-                build_timeout_seconds=1800,
-                max_concurrent_builds=10,
-                max_previews_per_server=50,
-            )
-        pass_plan = pass_entitlement_service.get_effective_pass_plan(db, user)
-        if pass_plan is not None:
-            return pass_entitlement_service.resolve_frontend_build_quota_from_pass(pass_plan)
-
-    role_ids = list(
-        db.scalars(select(UserRole.role_id).where(UserRole.user_id == user_id)).all()
-    )
-    primary_role_id = db.scalar(select(User.role_id).where(User.id == user_id))
-    if primary_role_id is not None and primary_role_id not in role_ids:
-        role_ids.append(primary_role_id)
-    if not role_ids:
-        return BuildQuota()
-
-    rows = db.execute(
-        select(
-            func.max(RoleFrontendBuildQuota.max_cpu_cores),
-            func.max(RoleFrontendBuildQuota.max_memory_mb),
-            func.max(RoleFrontendBuildQuota.build_timeout_seconds),
-            func.max(RoleFrontendBuildQuota.max_concurrent_builds),
-            func.max(RoleFrontendBuildQuota.max_previews_per_server),
-        ).where(RoleFrontendBuildQuota.role_id.in_(role_ids))
-    ).first()
-    if rows is None or rows[0] is None:
-        return BuildQuota()
-    return BuildQuota(
-        max_cpu_cores=int(rows[0] or 2),
-        max_memory_mb=int(rows[1] or 2048),
-        build_timeout_seconds=int(rows[2] or 900),
-        max_concurrent_builds=int(rows[3] or 1),
-        max_previews_per_server=int(rows[4] or 5),
-    )
+    return build_quota_service.resolve(db, db.get(User, user_id))
 
 
 def get_or_create_settings(db: Session, server: Server) -> FrontendSettings:

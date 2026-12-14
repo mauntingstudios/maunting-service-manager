@@ -294,7 +294,7 @@ class TestShopAddonAdminAndCatalog:
 
 
 class TestStandaloneAddonLifecycleAndRoles:
-    def test_order_and_pay_quota_addon_without_server(
+    def test_order_and_pay_server_addon_without_provisioning(
         self,
         client: TestClient,
         db: Session,
@@ -314,6 +314,15 @@ class TestStandaloneAddonLifecycleAndRoles:
             extra_ai_tokens=None,
             extra_backups=5,
         )
+        # Extra-Backups sind servergebunden (Maik, 14.12.2026): die Bestellung
+        # traegt den Server mit, legt aber keinen neuen an.
+        server = Server(
+            name=f"addon-srv-{uuid4().hex[:6]}",
+            game_type="minecraft",
+            install_dir=f"/srv/{uuid4().hex[:8]}",
+        )
+        db.add(server)
+        db.commit()
         server_count_before = db.query(Server).count()
 
         with patch(
@@ -324,7 +333,11 @@ class TestStandaloneAddonLifecycleAndRoles:
                 "/api/shop/orders",
                 cookies=user_cookies,
                 headers={"X-CSRF-Token": user_csrf_token},
-                json={"addon_id": addon["id"], "months": 1},
+                json={
+                    "addon_id": addon["id"],
+                    "months": 1,
+                    "server_id": server.id,
+                },
             )
             assert order_res.status_code == 200, order_res.text
             order = order_res.json()
@@ -343,7 +356,7 @@ class TestStandaloneAddonLifecycleAndRoles:
         assert len(entitlements) == 1
         assert entitlements[0]["kind"] == "addon"
         assert entitlements[0]["addon_id"] == addon["id"]
-        assert entitlements[0]["server_id"] is None
+        assert entitlements[0]["server_id"] == server.id
         assert entitlements[0]["provisioning_status"] == "ready"
         assert entitlements[0]["provisioning_error"] is None
 

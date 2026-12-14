@@ -10,7 +10,13 @@ from pydantic import BaseModel, Field, model_validator
 ArtworkMode = Literal["steam", "custom", "none"]
 BillingInterval = Literal["month"]
 HeroMode = Literal["auto_paid", "manual"]
-AddonCategory = Literal["ai_quota", "slots", "backups", "storage", "role"]
+AddonCategory = Literal[
+    "ai_quota", "slots", "backups", "disk", "vault", "role", "storage"
+]
+#: "account" haengt am Konto, "server" an genau einem Server.
+AddonScope = Literal["account", "server"]
+#: Zeitraum eines KI-Kontingents; getrennt verkauft, nie umgerechnet.
+AiPeriod = Literal["day", "month"]
 CouponDiscountType = Literal["percent", "fixed_cents"]
 CouponScope = Literal["all", "plans", "addons"]
 
@@ -169,6 +175,9 @@ class ShopAddonWrite(BaseModel):
     extra_storage_mb: int | None = Field(None, ge=0, le=100_000_000)
     extra_backups: int | None = Field(None, ge=0, le=10_000)
     extra_ai_tokens: int | None = Field(None, ge=0, le=1_000_000_000)
+    extra_vault_mb: int | None = Field(None, ge=0, le=100_000_000)
+    ai_period: AiPeriod = "month"
+    scope: AddonScope | None = None
     role_id: int | None = Field(None, ge=1)
 
     active: bool = True
@@ -189,6 +198,9 @@ class ShopAddonUpdate(BaseModel):
     extra_storage_mb: int | None = Field(None, ge=0, le=100_000_000)
     extra_backups: int | None = Field(None, ge=0, le=10_000)
     extra_ai_tokens: int | None = Field(None, ge=0, le=1_000_000_000)
+    extra_vault_mb: int | None = Field(None, ge=0, le=100_000_000)
+    ai_period: AiPeriod | None = None
+    scope: AddonScope | None = None
     role_id: int | None = Field(None, ge=1)
 
     active: bool | None = None
@@ -220,6 +232,9 @@ class ShopAddonResponse(BaseModel):
     extra_storage_mb: int | None
     extra_backups: int | None
     extra_ai_tokens: int | None
+    extra_vault_mb: int | None
+    ai_period: str
+    scope: AddonScope | None
     role_id: int | None
     role_benefits: ShopRoleBenefits | None = None
     active: bool
@@ -244,6 +259,9 @@ class ShopCatalogAddon(BaseModel):
     extra_storage_mb: int | None
     extra_backups: int | None
     extra_ai_tokens: int | None
+    extra_vault_mb: int | None
+    ai_period: str
+    scope: AddonScope | None
     grants_role: bool = False
     role_benefits: ShopRoleBenefits | None = None
 
@@ -281,6 +299,8 @@ class ShopOrderCreate(BaseModel):
 
     plan_id: int | None = Field(None, ge=1)
     addon_id: int | None = Field(None, ge=1)
+    #: Nur fuer servergebundene Add-ons; sonst leer.
+    server_id: int | None = Field(None, ge=1)
     months: OrderMonths = 1
     duration_days: ShortDurationDays | None = None
     billing_mode: BillingMode = "subscription"

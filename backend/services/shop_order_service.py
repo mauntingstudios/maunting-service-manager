@@ -275,6 +275,19 @@ def _resolve_addon_spec(db: Session, payload: ShopOrderCreate) -> dict[str, obje
     )
     if addon is None:
         raise ShopOrderError("Add-on ist nicht verfuegbar")
+
+    # Servergebundene Add-ons brauchen den Server, kontoweite duerfen keinen
+    # tragen. Alte Add-ons ohne Umfang bleiben kontoweit wie bisher.
+    server_id = getattr(payload, "server_id", None)
+    if addon.scope == "server":
+        if server_id is None:
+            raise ShopOrderError("Dieses Add-on braucht einen Server")
+        server = db.query(Server).filter(Server.id == server_id).first()
+        if server is None:
+            raise ShopOrderError("Server nicht gefunden")
+    elif server_id is not None:
+        raise ShopOrderError("Dieses Add-on haengt am Konto, nicht an einem Server")
+
     return {
         "kind": "addon",
         "plan_id": None,
@@ -289,6 +302,7 @@ def _resolve_addon_spec(db: Session, payload: ShopOrderCreate) -> dict[str, obje
         "cpu": None,
         "slots": addon.extra_slots,
         "disk_gb": None,
+        "server_id": server_id if addon.scope == "server" else None,
         "preferred_node_id": None,
         "node_surcharge_cents": 0,
     }
@@ -496,6 +510,7 @@ def create_order(
             cpu=spec["cpu"],  # type: ignore[arg-type]
             slots=spec["slots"],  # type: ignore[arg-type]
             disk_gb=spec.get("disk_gb"),  # type: ignore[arg-type]
+            server_id=spec.get("server_id"),  # type: ignore[arg-type]
             preferred_node_id=spec.get("preferred_node_id"),  # type: ignore[arg-type]
             node_surcharge_cents=int(spec.get("node_surcharge_cents") or 0),  # type: ignore[arg-type]
             duration_days=duration_days,
@@ -768,6 +783,7 @@ def _grant_entitlements(db: Session, order: ShopOrder, jetzt: datetime) -> None:
                         addon_id=item.addon_id,
                         role_id=addon.role_id if addon is not None else None,
                         slots=item.slots,
+                        server_id=item.server_id,
                     )
                 )
             continue

@@ -273,7 +273,8 @@ class ShopAddon(Base):
     __table_args__ = (
         UniqueConstraint("slug", name="uq_shop_addons_slug"),
         CheckConstraint(
-            "category IN ('ai_quota', 'slots', 'backups', 'storage', 'role')",
+            "category IN ('ai_quota', 'slots', 'backups', 'disk', 'vault', 'role', "
+            "'storage')",
             name="ck_shop_addons_category",
         ),
         CheckConstraint("price_cents >= 0", name="ck_shop_addons_price"),
@@ -322,6 +323,15 @@ class ShopAddon(Base):
     role_id: Mapped[int | None] = mapped_column(
         Integer, ForeignKey("roles.id", ondelete="SET NULL"), nullable=True
     )
+    # "account" haengt am Konto, "server" an genau einem Server. NULL heisst
+    # "nicht eindeutig" (alte `storage`-Add-ons) und steht auf der Legacy-Liste.
+    scope: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    # Zeitraum eines KI-Kontingents: "day" oder "month". Getrennt verkauft,
+    # nie still umgerechnet.
+    ai_period: Mapped[str] = mapped_column(
+        String(8), default="month", server_default="month", nullable=False
+    )
+    extra_vault_mb: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
     active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     sort_order: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
@@ -453,6 +463,17 @@ class ShopOrderItem(Base):
     cpu: Mapped[int | None] = mapped_column(Integer, nullable=True)
     slots: Mapped[int | None] = mapped_column(Integer, nullable=True)
     disk_gb: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Bei servergebundenen Add-ons: fuer welchen Server gekauft wurde.
+    server_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey(
+            "servers.id",
+            ondelete="SET NULL",
+            name="fk_shop_order_items_server_id",
+        ),
+        nullable=True,
+        index=True,
+    )
     preferred_node_id: Mapped[int | None] = mapped_column(
         Integer, ForeignKey("nodes.id", ondelete="SET NULL"), nullable=True
     )

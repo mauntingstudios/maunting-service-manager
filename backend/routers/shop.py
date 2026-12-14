@@ -1362,6 +1362,18 @@ def list_addons(
     ]
 
 
+@router.get("/addons/legacy", response_model=list[ShopAddonResponse])
+def list_legacy_addons(
+    db: Session = Depends(get_db),
+    _: User = Depends(_require_shop_perm("shop.read", "panel.settings.read")),
+) -> list[ShopAddonResponse]:
+    """Add-ons ohne eindeutigen Umfang (alte `storage`-Zeilen)."""
+    return [
+        shop_addon_service.addon_response(addon, db)
+        for addon in shop_addon_service.legacy_review_list(db)
+    ]
+
+
 @router.post("/addons", response_model=ShopAddonResponse)
 def create_addon(
     payload: ShopAddonWrite,

@@ -83,7 +83,13 @@ def read_configured_slots(db: Session, server: Server) -> int | None:
         .order_by(ShopEntitlement.id.desc())
         .first()
     )
-    return ent.slots if ent is not None else None
+    # Gebuchte Slots des Servers plus gekaufte Extra-Slots dieses Servers.
+    from services import storage_quota_service
+
+    extra = storage_quota_service.resolve_server(db, server.id).slots
+    if ent is None:
+        return extra if extra > 0 else None
+    return int(ent.slots or 0) + extra
 
 
 def apply_server_slots(

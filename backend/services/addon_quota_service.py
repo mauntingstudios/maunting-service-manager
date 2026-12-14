@@ -27,12 +27,16 @@ class AddonRow:
 
     entitlement_id: int
     category: str
+    scope: str | None
     role_id: int | None
     server_id: int | None
-    extra_ai_tokens: int
+    #: KI-Tokens, getrennt nach Zeitraum. Nie umgerechnet.
+    extra_ai_tokens_day: int
+    extra_ai_tokens_month: int
     extra_slots: int
     extra_backups: int
     extra_storage_mb: int
+    extra_vault_mb: int
 
 
 def _rows(
@@ -63,6 +67,7 @@ def _rows(
         AddonRow(
             entitlement_id=int(entitlement.id),
             category=str(addon.category),
+            scope=addon.scope,
             role_id=(
                 int(entitlement.role_id)
                 if entitlement.role_id is not None
@@ -71,10 +76,20 @@ def _rows(
             server_id=(
                 int(entitlement.server_id) if entitlement.server_id is not None else None
             ),
-            extra_ai_tokens=max(0, int(addon.extra_ai_tokens or 0)),
+            extra_ai_tokens_day=(
+                max(0, int(addon.extra_ai_tokens or 0))
+                if addon.ai_period == "day"
+                else 0
+            ),
+            extra_ai_tokens_month=(
+                max(0, int(addon.extra_ai_tokens or 0))
+                if addon.ai_period != "day"
+                else 0
+            ),
             extra_slots=max(0, int(addon.extra_slots or 0)),
             extra_backups=max(0, int(addon.extra_backups or 0)),
             extra_storage_mb=max(0, int(addon.extra_storage_mb or 0)),
+            extra_vault_mb=max(0, int(addon.extra_vault_mb or 0)),
         )
         for entitlement, addon in query.order_by(ShopEntitlement.id.asc()).all()
     ]

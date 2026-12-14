@@ -69,6 +69,19 @@ class AccountStorage:
 
 
 @dataclass(frozen=True)
+class ServerQuota:
+    """Servergebundene Zusatzmengen eines Servers (nur Add-ons)."""
+
+    slots: int
+    disk_mb: int
+    backups: int
+    sources: dict[str, str] = field(default_factory=dict)
+
+    def source_of(self, field_name: str) -> str:
+        return self.sources.get(field_name, ORIGIN_NONE)
+
+
+@dataclass(frozen=True)
 class BackupPolicy:
     """Backup-Grenzen eines Servers.
 
@@ -154,7 +167,11 @@ def resolve_account(
     role_ids = role_service.effective_user_role_ids(db, user)
     # Rollen sind bei aktivem Pass stumm; die gekaufte Rolle zaehlt hier.
     # Ohne Pass steckt sie schon in den Rollen und darf nicht zweimal zaehlen.
-    addon_vault = _addon_vault_bytes(db, addon_role_ids) if plan is not None else 0
+    # Gekaufte Tresor-MB gelten immer; eine Add-on-Rolle nur bei aktivem Pass,
+    # weil sie ohne Pass schon in den Rollen steckt.
+    addon_vault = sum(row.extra_vault_mb for row in addon_rows) * BYTES_PER_MB
+    if plan is not None:
+        addon_vault += _addon_vault_bytes(db, addon_role_ids)
 
     if plan is not None:
         origin = ORIGIN_PASS
@@ -182,6 +199,31 @@ def resolve_account(
         sources={
             "vault_bytes": f"{origin}+{ORIGIN_ADDONS}" if addon_vault else origin,
             "project_storage_mb": origin,
+        },
+    )
+
+
+def resolve_server(db: Session, server_id: int) -> ServerQuota:
+    """Was dieser Server an Slots, Platte und Backups dazugekauft hat.
+
+    Nur Add-ons mit ``server_id`` zaehlen. Die Werte des Server-Tarifs selbst
+    stehen am Entitlement und bleiben dort.
+    """
+    rows = addon_quota_service.server_rows(db, server_id)
+    slots = sum(row.extra_slots for row in rows)
+    disk_mb = sum(row.extra_storage_mb for row in rows)
+    backups = sum(row.extra_backups for row in rows)
+    return ServerQuota(
+        slots=slots,
+        disk_mb=disk_mb,
+        backups=backups,
+        sources={
+            name: (ORIGIN_ADDONS if value > 0 else ORIGIN_NONE)
+            for name, value in (
+                ("slots", slots),
+                ("disk_mb", disk_mb),
+                ("backups", backups),
+            )
         },
     )
 
@@ -216,9 +258,7 @@ def resolve_backup_policy(
             auto_backups_enabled=True,
         )
 
-    extra_backups = sum(
-        row.extra_backups for row in addon_quota_service.server_rows(db, server_id)
-    )
+    extra_backups = resolve_server(db, server_id).backups
     slots = (
         None
         if plan.max_backups_per_server is None

@@ -205,6 +205,36 @@ def test_addon_rolle_ohne_kontingent_gibt_nichts_dazu(db: Session, regular_user:
     assert quota.source_of("monthly_token_limit") == ai_quota_service.ORIGIN_PASS
 
 
+def test_pass_an_entscheidet_modellwahl_und_router(db: Session, regular_user: User):
+    role = _role(db)
+    db.add(RoleAiLimit(role_id=role.id, allow_all_models=False))
+    role_service.set_user_roles(db, regular_user, [role.id])
+    db.commit()
+    _set_passes(db, True)
+
+    quota = ai_quota_service.resolve(db, regular_user)
+
+    # Die Free-Stufe erlaubt alle Modelle und nur den Singra-Router.
+    assert quota.allowed_models is None
+    assert quota.router_only is True
+    assert quota.source_of("router_only") == ai_quota_service.ORIGIN_PASS
+    assert quota.source_of("allowed_models") == ai_quota_service.ORIGIN_PASS
+
+
+def test_pass_aus_entscheidet_die_rolle_ueber_modelle(db: Session, regular_user: User):
+    role = _role(db)
+    db.add(RoleAiLimit(role_id=role.id, allow_all_models=False))
+    role_service.set_user_roles(db, regular_user, [role.id])
+    db.commit()
+
+    quota = ai_quota_service.resolve(db, regular_user)
+
+    # Rolle ohne Freigaben: keine Modelle. Dieselbe Regel wie vor dem Pass.
+    assert quota.allowed_models == {}
+    assert quota.router_only is False
+    assert quota.source_of("allowed_models") == ai_quota_service.ORIGIN_ROLES
+
+
 def test_owner_ist_unbegrenzt(db: Session, owner_user: User):
     quota = ai_quota_service.resolve(db, owner_user)
 

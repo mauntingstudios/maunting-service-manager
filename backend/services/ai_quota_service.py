@@ -32,12 +32,13 @@ Zwei bewusste Ausnahmen:
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 
 from sqlalchemy.orm import Session
 
-from models import RoleAiLimit, RoleAiProjectQuota, User
-from services import addon_quota_service, role_service
+from models import AiProvider, RoleAiLimit, RoleAiModelAccess, RoleAiProjectQuota, User
+from services import addon_quota_service, ai_provider_service, role_service
 from services.ai_limit_service import LIMIT_MAXIMA
 
 ORIGIN_OWNER = "owner"
@@ -73,7 +74,12 @@ _PLAN_FIELDS = {
     "max_attachment_storage_mb": "ai_max_attachment_storage_mb",
 }
 
-_SOURCE_FIELDS = AMOUNT_FIELDS + ("max_reasoning_effort", "project_count")
+_SOURCE_FIELDS = AMOUNT_FIELDS + (
+    "max_reasoning_effort",
+    "project_count",
+    "allowed_models",
+    "router_only",
+)
 
 
 @dataclass(frozen=True)
@@ -91,8 +97,11 @@ class AiQuota:
     max_attachment_storage_mb: int | None
     #: Zahl der KI-Projekte; ``0`` heisst unbegrenzt.
     project_count: int
+    #: Zwingt auf den Singra-Router; kommt aus dem Grundwert (Pass oder Rolle).
     router_only: bool
     soft_cap_downgrade: bool
+    #: Erlaubte Provider/Modelle; ``None`` heisst unbeschraenkt.
+    allowed_models: dict[int, set[str]] | None = None
     #: Je Feld die Herkunft, z. B. ``pass``, ``roles`` oder ``pass+addons``.
     sources: dict[str, str] = field(default_factory=dict)
 
@@ -166,6 +175,113 @@ def _role_project_count(db: Session, role_ids: list[int]) -> int:
     return 0 if any(value == 0 for value in values) else max(values)
 
 
+def _plan_allowed_models(db: Session, plan) -> dict[int, set[str]] | None:
+    """Erlaubte Modelle einer Pass-Stufe; ``None`` heisst unbeschraenkt."""
+    if plan.ai_allow_all_models:
+        return None
+    if not plan.ai_allowed_models_json:
+        return {}
+    try:
+        raw = json.loads(plan.ai_allowed_models_json)
+    except Exception:
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+
+    result: dict[int, set[str]] = {}
+    for raw_pid, raw_models in raw.items():
+        try:
+            pid = int(raw_pid)
+        except (TypeError, ValueError):
+            continue
+        provider = db.get(AiProvider, pid)
+        if (
+            provider is None
+            or not provider.enabled
+            or not ai_provider_service.fuer_chat(provider)
+        ):
+            continue
+        prov_allow_all = bool(getattr(provider, "allow_all_models", False))
+        prov_models = set(ai_provider_service.freigegebene_modelle(provider))
+        if raw_models == "*" or raw_models == ["*"]:
+            if prov_allow_all:
+                result[pid] = set(prov_models) | {"*"}
+            elif prov_models:
+                result[pid] = set(prov_models)
+        elif isinstance(raw_models, list):
+            wanted = {
+                str(m).strip()
+                for m in raw_models
+                if isinstance(m, str) and m.strip()
+            }
+            allowed = wanted if prov_allow_all else (wanted & prov_models)
+            if allowed:
+                result[pid] = allowed
+    return result
+
+
+def _role_allowed_models(
+    db: Session,
+    role_ids: list[int],
+    rows: list[RoleAiLimit],
+) -> dict[int, set[str]] | None:
+    """Erlaubte Modelle der Rollen; ``None`` heisst unbeschraenkt."""
+    if not role_ids or not rows:
+        return None
+    if any(bool(row.allow_all_models) for row in rows):
+        return None
+
+    restricted = [row.role_id for row in rows if not row.allow_all_models]
+    access_rows = (
+        db.query(RoleAiModelAccess)
+        .filter(RoleAiModelAccess.role_id.in_(restricted))
+        .all()
+    )
+    if not access_rows:
+        return {}
+
+    by_prov: dict[int, list[RoleAiModelAccess]] = {}
+    for access in access_rows:
+        by_prov.setdefault(access.provider_id, []).append(access)
+
+    result: dict[int, set[str]] = {}
+    for prov_id, accesses in by_prov.items():
+        provider = db.get(AiProvider, prov_id)
+        if (
+            provider is None
+            or not provider.enabled
+            or not ai_provider_service.fuer_chat(provider)
+        ):
+            continue
+        prov_allow_all = bool(getattr(provider, "allow_all_models", False))
+        prov_models = set(ai_provider_service.freigegebene_modelle(provider))
+
+        if any(access.allow_all for access in accesses):
+            if prov_allow_all:
+                result[prov_id] = set(prov_models) | {"*"}
+            elif prov_models:
+                result[prov_id] = set(prov_models)
+            continue
+
+        union_models: set[str] = set()
+        for access in accesses:
+            if not access.allowed_models_json:
+                continue
+            try:
+                parsed = json.loads(access.allowed_models_json)
+            except Exception:
+                continue
+            if isinstance(parsed, list):
+                for model in parsed:
+                    if isinstance(model, str) and model.strip():
+                        union_models.add(model.strip())
+        allowed = union_models if prov_allow_all else (union_models & prov_models)
+        if allowed:
+            result[prov_id] = allowed
+
+    return result
+
+
 def resolve(db: Session, user: User | None) -> AiQuota:
     """Die gueltigen KI-Mengen dieses Kontos, mit Herkunft je Wert."""
     if user is None:
@@ -178,7 +294,8 @@ def resolve(db: Session, user: User | None) -> AiQuota:
     plan = pass_entitlement_service.get_effective_pass_plan(db, user)
     addon_rows = addon_quota_service.account_rows(db, user.id)
     addon_role_ids = set(addon_quota_service.role_ids(addon_rows))
-    addon_tokens = sum(row.extra_ai_tokens for row in addon_rows)
+    addon_tokens_day = sum(row.extra_ai_tokens_day for row in addon_rows)
+    addon_tokens_month = sum(row.extra_ai_tokens_month for row in addon_rows)
 
     if plan is not None:
         origin = ORIGIN_PASS
@@ -188,6 +305,7 @@ def resolve(db: Session, user: User | None) -> AiQuota:
         )
         router_only = bool(plan.ai_router_only)
         soft_cap_downgrade = bool(plan.ai_soft_cap_downgrade)
+        allowed_models = _plan_allowed_models(db, plan)
         # Rollen sind bei aktivem Pass stumm; die gekaufte Rolle zaehlt hier.
         addon_limits = _role_limits(db, sorted(addon_role_ids))
     else:
@@ -202,11 +320,14 @@ def resolve(db: Session, user: User | None) -> AiQuota:
         soft_cap_downgrade = any(
             bool(row.soft_cap_downgrade) for row in role_rows
         )
+        allowed_models = _role_allowed_models(db, role_ids, role_rows)
         # Die Add-on-Rolle steckt schon in den Rollen; nicht zweimal zaehlen.
         addon_limits = []
 
     bonus = {name: _addon_amount(addon_limits, name) for name in AMOUNT_FIELDS}
-    bonus["monthly_token_limit"] += addon_tokens
+    # Getrennt verkauft, getrennt gebucht: kein stilles Umrechnen.
+    bonus["daily_token_limit"] += addon_tokens_day
+    bonus["monthly_token_limit"] += addon_tokens_month
 
     values: dict[str, int | None] = {}
     sources: dict[str, str] = {}
@@ -228,11 +349,14 @@ def resolve(db: Session, user: User | None) -> AiQuota:
 
     sources["max_reasoning_effort"] = origin
     sources["project_count"] = origin
+    sources["allowed_models"] = origin
+    sources["router_only"] = origin
 
     return AiQuota(
         project_count=project_count,
         router_only=router_only,
         soft_cap_downgrade=soft_cap_downgrade,
+        allowed_models=allowed_models,
         sources=sources,
         max_reasoning_effort=max_reasoning_effort,
         **values,

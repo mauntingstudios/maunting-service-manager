@@ -9,7 +9,6 @@ Rollen-Kontingente unverändert als Fallback greifen.
 
 from __future__ import annotations
 
-import json
 import logging
 from datetime import datetime, timezone
 from typing import Any
@@ -18,7 +17,6 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from models import (
-    AiProvider,
     Backup,
     CosmeticItem,
     PassPlan,
@@ -30,7 +28,6 @@ from models import (
     UserPassSubscription,
 )
 from services import (
-    ai_provider_service,
     audit_service,
     branding_service,
     storage_quota_service,
@@ -369,58 +366,6 @@ def get_effective_pass_plan(
         .filter(PassPlan.is_default_free.is_(True))
         .order_by(PassPlan.id.asc())
         .first()
-    )
-
-
-def resolve_allowed_models_from_plan(
-    db: Session,
-    plan: PassPlan,
-) -> dict[int, set[str]] | None:
-    """Ermittelt erlaubte Provider/Modelle der Pass-Stufe (`None` = unbeschränkt)."""
-    if plan.ai_allow_all_models:
-        return None
-    if not plan.ai_allowed_models_json:
-        return {}
-    try:
-        raw = json.loads(plan.ai_allowed_models_json)
-    except Exception:
-        return {}
-    if not isinstance(raw, dict):
-        return {}
-
-    result: dict[int, set[str]] = {}
-    for raw_pid, raw_models in raw.items():
-        try:
-            pid = int(raw_pid)
-        except (TypeError, ValueError):
-            continue
-        provider = db.get(AiProvider, pid)
-        if provider is None or not provider.enabled or not ai_provider_service.fuer_chat(provider):
-            continue
-        prov_allow_all = bool(getattr(provider, "allow_all_models", False))
-        prov_models = set(ai_provider_service.freigegebene_modelle(provider))
-        if raw_models == "*" or raw_models == ["*"]:
-            if prov_allow_all:
-                result[pid] = set(prov_models) | {"*"}
-            elif prov_models:
-                result[pid] = set(prov_models)
-        elif isinstance(raw_models, list):
-            wanted = {str(m).strip() for m in raw_models if isinstance(m, str) and m.strip()}
-            allowed = wanted if prov_allow_all else (wanted & prov_models)
-            if allowed:
-                result[pid] = allowed
-    return result
-
-
-def resolve_frontend_build_quota_from_pass(plan: PassPlan):
-    from services.frontend_deploy_service import BuildQuota
-
-    return BuildQuota(
-        max_cpu_cores=max(1, int(plan.frontend_max_cpu_cores or 2)),
-        max_memory_mb=max(512, int(plan.frontend_max_memory_mb or 2048)),
-        build_timeout_seconds=max(60, int(plan.frontend_build_timeout_seconds or 900)),
-        max_concurrent_builds=max(1, int(plan.frontend_max_concurrent_builds or 1)),
-        max_previews_per_server=max(1, int(plan.frontend_max_previews_per_server or 5)),
     )
 
 
