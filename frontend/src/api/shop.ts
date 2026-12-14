@@ -795,6 +795,10 @@ export const shopOrderApi = {
         : {}),
     }),
   listEntitlements: () => api<ShopEntitlementDto[]>('/shop/entitlements'),
+  applyEntitlementDisk: (id: number | string) =>
+    api<ShopServerDiskApplyResult>(`/shop/entitlements/${id}/disk/apply`, {
+      method: 'POST',
+    }),
   listEntitlementBackups: (id: number | string) =>
     api<ShopGraceBackupDto[]>(`/shop/entitlements/${id}/backups`),
   entitlementBackupDownloadUrl: (entitlementId: number | string, backupId: number | string) =>

@@ -744,6 +744,29 @@ def sync_order_entitlements(
             )
         db.commit()
 
+    # Servergebundene Add-ons gelten laufend: die Platte des Servers auf den
+    # gebuchten Stand ziehen. Kauf, Verlaengerung, Auslauf und Kuendigung landen
+    # alle hier. Ein Fehler ist sichtbar (`disk_pending`) und wiederholbar.
+    from services import shop_server_apply_service
+
+    betroffene_server = {
+        int(ent.server_id)
+        for ent in db.query(ShopEntitlement)
+        .filter(
+            ShopEntitlement.order_id == effective_order_id,
+            ShopEntitlement.kind == "addon",
+            ShopEntitlement.server_id.isnot(None),
+        )
+        .all()
+    }
+    for server_id in sorted(betroffene_server):
+        try:
+            shop_server_apply_service.reconcile_server(db, server_id)
+        except Exception:  # noqa: BLE001 - Abgleich darf den Kauf nicht kippen
+            logger.warning(
+                "Add-on-Abgleich fuer Server %s fehlgeschlagen", server_id
+            )
+
     return (
         db.query(ShopEntitlement)
         .filter(ShopEntitlement.order_id == effective_order_id)

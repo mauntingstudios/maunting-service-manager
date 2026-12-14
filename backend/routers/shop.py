@@ -1382,6 +1382,37 @@ def list_legacy_addons(
 
 
 @router.post(
+    "/entitlements/{entitlement_id}/disk/apply",
+    response_model=ShopServerDiskApplyResponse,
+)
+def apply_entitlement_disk(
+    entitlement_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+    _: None = Depends(verify_csrf),
+) -> ShopServerDiskApplyResponse:
+    """Kunde wendet die Platte seines Add-ons selbst an (wiederholbar)."""
+    ent = (
+        db.query(ShopEntitlement)
+        .filter(ShopEntitlement.id == entitlement_id)
+        .first()
+    )
+    if ent is None:
+        raise HTTPException(status_code=404, detail="Freischaltung nicht gefunden")
+    erlaubt = ent.user_id == user.id or permission_service.has_global_permission(
+        db, user, "shop.write"
+    )
+    if not erlaubt:
+        raise HTTPException(status_code=403, detail="Kein Zugriff auf diese Freischaltung")
+    if ent.server_id is None:
+        raise HTTPException(
+            status_code=422, detail="Diese Freischaltung haengt an keinem Server"
+        )
+    ergebnis = shop_server_apply_service.apply_disk_addons(db, ent.server_id, user)
+    return ShopServerDiskApplyResponse(**ergebnis)
+
+
+@router.post(
     "/servers/{server_id}/disk/apply",
     response_model=ShopServerDiskApplyResponse,
 )

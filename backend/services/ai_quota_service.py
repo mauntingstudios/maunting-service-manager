@@ -70,12 +70,14 @@ _PLAN_FIELDS = {
     "monthly_realtime_minutes_limit": "ai_monthly_realtime_minutes_limit",
     "monthly_dictation_minutes_limit": "ai_monthly_dictation_minutes_limit",
     "max_reasoning_effort": "ai_max_reasoning_effort",
+    "max_context_tokens": "ai_max_context_tokens",
     "max_memory_entries": "ai_max_memory_entries",
     "max_attachment_storage_mb": "ai_max_attachment_storage_mb",
 }
 
 _SOURCE_FIELDS = AMOUNT_FIELDS + (
     "max_reasoning_effort",
+    "max_context_tokens",
     "project_count",
     "allowed_models",
     "router_only",
@@ -93,6 +95,8 @@ class AiQuota:
     monthly_realtime_minutes_limit: int | None
     monthly_dictation_minutes_limit: int | None
     max_reasoning_effort: int | None
+    #: Kontextgroesse einer Anfrage; ``None`` heisst "nichts hinterlegt".
+    max_context_tokens: int | None
     max_memory_entries: int | None
     max_attachment_storage_mb: int | None
     #: Zahl der KI-Projekte; ``0`` heisst unbegrenzt.
@@ -119,6 +123,7 @@ def _unlimited(origin: str) -> AiQuota:
         monthly_realtime_minutes_limit=None,
         monthly_dictation_minutes_limit=None,
         max_reasoning_effort=None,
+        max_context_tokens=None,
         max_memory_entries=None,
         max_attachment_storage_mb=None,
         project_count=0,
@@ -372,6 +377,23 @@ def resolve(db: Session, user: User | None) -> AiQuota:
         if reasoning_base is not None and addon_reasoning > int(reasoning_base)
         else origin
     )
+
+    # Kontextgroesse ist ein Deckel wie die Denkstufe: der hoechste Wert gilt.
+    context_base = base["max_context_tokens"]
+    addon_context = max(
+        (int(row.max_context_tokens or 0) for row in addon_limits), default=0
+    )
+    if context_base is None:
+        # Nichts hinterlegt; die Huelle nimmt dann den Standard.
+        max_context_tokens = None
+        sources["max_context_tokens"] = origin
+    else:
+        max_context_tokens = max(int(context_base), addon_context)
+        sources["max_context_tokens"] = (
+            f"{origin}+{ORIGIN_ADDONS}"
+            if addon_context > int(context_base)
+            else origin
+        )
     sources["project_count"] = origin
     sources["allowed_models"] = origin
     sources["router_only"] = origin
@@ -383,5 +405,6 @@ def resolve(db: Session, user: User | None) -> AiQuota:
         allowed_models=allowed_models,
         sources=sources,
         max_reasoning_effort=max_reasoning_effort,
+        max_context_tokens=max_context_tokens,
         **values,
     )

@@ -42,6 +42,7 @@ class PassPlanBase(BaseModel):
     ai_monthly_realtime_minutes_limit: StrictInt | None = Field(default=None, ge=0, le=100_000)
     ai_monthly_dictation_minutes_limit: StrictInt | None = Field(default=None, ge=0, le=100_000)
     ai_max_reasoning_effort: StrictInt | None = Field(default=None, ge=0, le=5)
+    ai_max_context_tokens: StrictInt | None = Field(default=None, ge=1024, le=2_000_000)
     ai_max_memory_entries: StrictInt | None = Field(default=None, ge=0, le=100_000)
     ai_max_attachment_storage_mb: StrictInt | None = Field(default=None, ge=0, le=102_400)
     ai_router_only: StrictBool = False
@@ -105,6 +106,7 @@ class PassPlanUpdateRequest(BaseModel):
     ai_monthly_realtime_minutes_limit: StrictInt | None = Field(default=None, ge=0, le=100_000)
     ai_monthly_dictation_minutes_limit: StrictInt | None = Field(default=None, ge=0, le=100_000)
     ai_max_reasoning_effort: StrictInt | None = Field(default=None, ge=0, le=5)
+    ai_max_context_tokens: StrictInt | None = Field(default=None, ge=1024, le=2_000_000)
     ai_max_memory_entries: StrictInt | None = Field(default=None, ge=0, le=100_000)
     ai_max_attachment_storage_mb: StrictInt | None = Field(default=None, ge=0, le=102_400)
     ai_router_only: StrictBool | None = None
@@ -161,6 +163,7 @@ class PassPlanResponse(BaseModel):
     ai_monthly_realtime_minutes_limit: int | None = None
     ai_monthly_dictation_minutes_limit: int | None = None
     ai_max_reasoning_effort: int | None = None
+    ai_max_context_tokens: int | None = None
     ai_max_memory_entries: int | None = None
     ai_max_attachment_storage_mb: int | None = None
     ai_router_only: bool

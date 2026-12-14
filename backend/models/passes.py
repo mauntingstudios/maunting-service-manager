@@ -91,6 +91,7 @@ class PassPlan(Base):
         Integer, nullable=True
     )
     ai_max_reasoning_effort: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    ai_max_context_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
     ai_max_memory_entries: Mapped[int | None] = mapped_column(Integer, nullable=True)
     ai_max_attachment_storage_mb: Mapped[int | None] = mapped_column(
         Integer, nullable=True

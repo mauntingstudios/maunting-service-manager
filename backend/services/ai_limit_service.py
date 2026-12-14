@@ -373,22 +373,8 @@ def set_role_context_ceiling(db: Session, role_id: int, tokens: int | None) -> R
     return row
 
 
-def resolve_context_ceiling(db: Session, user: User | None) -> int:
-    """Der Anfragedeckel dieses Benutzers in Token — nie ``None``.
-
-    Ohne Benutzer gilt der Standard. Sonst der hoechste ausdruecklich gesetzte
-    Wert seiner Rollen; hat keine Rolle einen, ebenfalls der Standard. ``None``
-    in der Spalte heisst „nichts hinterlegt“ und nicht „unbegrenzt“ (siehe
-    ``models/role_ai_limit``); deshalb kann diese Funktion auch nie ``None``
-    zurueckgeben.
-
-    Der Wert wird zusaetzlich auf die Grenzen geklemmt: eine gespeicherte Zeile
-    kann aus einer Fassung mit anderen Grenzen stammen, und ein unmoeglicher
-    Deckel darf weder eine Anfrage sprengen noch sie auf null setzen.
-
-    Bewusste Ausnahme: Die Pass-Stufe hat kein Feld fuer den Kontextdeckel.
-    Darum kommt dieser eine Wert weiter aus den Rollen, auch bei aktivem Pass.
-    """
+def _role_context_ceiling(db: Session, user: User) -> int:
+    """Der Rollendeckel in Token. Ohne gesetzten Wert gilt der Standard."""
     if user is None:
         return KONTEXT_DECKEL_STANDARD
     role_ids = list(effective_user_role_ids(db, user))
@@ -412,6 +398,26 @@ def resolve_context_ceiling(db: Session, user: User | None) -> int:
     if not gesetzt:
         return KONTEXT_DECKEL_STANDARD
     return max(KONTEXT_DECKEL_MIN, min(max(gesetzt), KONTEXT_DECKEL_MAX))
+
+
+def resolve_context_ceiling(db: Session, user: User | None) -> int:
+    """Der Anfragedeckel dieses Benutzers in Token — nie ``None``.
+
+    Gerechnet wird in `ai_quota_service`: Pass an -> Stufe, Pass aus -> Rollen.
+    Hat niemand einen Wert hinterlegt (oder ist das Konto unbegrenzt), gilt der
+    Standard. Der Wert wird auf die Grenzen geklemmt, damit eine alte Zeile
+    weder eine Anfrage sprengt noch sie auf null setzt.
+    """
+    if user is None:
+        return KONTEXT_DECKEL_STANDARD
+    from services import ai_quota_service
+
+    wert = ai_quota_service.resolve(db, user).max_context_tokens
+    if wert is None:
+        # Unbegrenztes Konto oder nichts hinterlegt: wie bisher der hoechste
+        # Rollenwert, sonst der Standard.
+        return _role_context_ceiling(db, user)
+    return max(KONTEXT_DECKEL_MIN, min(int(wert), KONTEXT_DECKEL_MAX))
 
 
 UNLIMITED_AI_LIMITS = EffectiveAiLimits(**{field: None for field in LIMIT_FIELDS})
