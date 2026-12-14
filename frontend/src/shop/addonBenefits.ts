@@ -33,10 +33,20 @@ export function mbInGb(mb: number, sprache: 'de' | 'en' = 'de'): string {
   return `${wert} GB`
 }
 
+export interface AddonPreviewSource {
+  scope?: 'account' | 'server'
+  unit?: 'tokens' | 'mb' | 'count'
+  period?: string | null
+  current?: number
+  after?: number
+  unlimited?: boolean
+}
+
 export function formatAddonBenefits(
   addon: AddonBenefitSource,
   t: TFunction,
   sprache: 'de' | 'en' = 'de',
+  preview?: AddonPreviewSource | null,
 ): string[] {
   const locale = sprache === 'de' ? 'de-DE' : 'en-US'
   const zeilen: string[] = []
@@ -111,6 +121,39 @@ export function formatAddonBenefits(
   if (addon.grants_role || rb) {
     zeilen.push(t('shop.addons.grantsRole'))
   }
+  const gesamt = gesamtZeile(preview, t, sprache)
+  if (gesamt) {
+    zeilen.push(gesamt)
+  }
 
   return zeilen
+}
+
+/** \u201eDein Kontingent steigt von X auf Y\u201c bzw. \u201eDieser Server hat danach Y\u201c. */
+function gesamtZeile(
+  preview: AddonPreviewSource | null | undefined,
+  t: TFunction,
+  sprache: 'de' | 'en',
+): string | null {
+  if (!preview) return null
+  if (preview.unlimited) return t('shop.addons.gesamtUnbegrenzt')
+
+  const zahl = (wert: number) =>
+    preview.unit === 'mb'
+      ? mbInGb(wert, sprache)
+      : wert.toLocaleString(sprache === 'de' ? 'de-DE' : 'en-US')
+  const zeitraum =
+    preview.period === 'day'
+      ? ` ${t('shop.addons.gesamtProTag')}`
+      : preview.period === 'month'
+        ? ` ${t('shop.addons.gesamtProMonat')}`
+        : ''
+
+  if (preview.scope === 'server') {
+    return t('shop.addons.gesamtServer', { danach: `${zahl(preview.after ?? 0)}${zeitraum}` })
+  }
+  return t('shop.addons.gesamtSteigt', {
+    jetzt: `${zahl(preview.current ?? 0)}${zeitraum}`,
+    danach: `${zahl(preview.after ?? 0)}${zeitraum}`,
+  })
 }

@@ -7862,6 +7862,11 @@
       "extraBackups_one": "+{{count}} backup slot",
       "extraBackups_other": "+{{count}} backup slots",
       "extraStorage": "+{{gb}} GB extra storage",
+      "gesamtSteigt": "Your quota rises from {{jetzt}} to {{danach}}.",
+      "gesamtServer": "This server has {{danach}} after that.",
+      "gesamtUnbegrenzt": "Your quota is unlimited after that.",
+      "gesamtProTag": "per day",
+      "gesamtProMonat": "per month",
       "extraVault": "+{{gb}} GB extra vault storage",
       "grantsRole": "Unlocks the assigned panel role right away"
     },

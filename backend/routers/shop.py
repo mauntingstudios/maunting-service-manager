@@ -38,6 +38,7 @@ from models import (
     User,
 )
 from schemas.shop import (
+    ShopAddonPreview,
     ShopAddonResponse,
     ShopLegacyAddonResponse,
     ShopLegacyBuyer,
@@ -106,6 +107,7 @@ from services import (
     lifecycle_purge_service,
     permission_service,
     player_query_service,
+    shop_addon_preview_service,
     shop_addon_service,
     shop_catalog_service,
     shop_coupon_service,
@@ -315,6 +317,16 @@ def get_catalog_addons(
             db, active_only=True, category=category, exclude_legacy=True
         )
     ]
+
+
+@router.get("/addons/previews", response_model=list[ShopAddonPreview])
+def get_addon_previews(
+    server_id: int | None = Query(default=None),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> list[ShopAddonPreview]:
+    """Was der Kunde nach dem Kauf hat, als Zahlen fuer die Storefront."""
+    return shop_addon_preview_service.list_previews(db, user, server_id=server_id)
 
 
 @router.get("/promos", response_model=ShopPublicPromosResponse)

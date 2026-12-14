@@ -687,6 +687,16 @@ export interface ShopSubscriptionDto {
   can_immediate_delete?: boolean
 }
 
+export interface ShopAddonPreviewDto {
+  addon_id: number
+  scope: 'account' | 'server'
+  unit: 'tokens' | 'mb' | 'count'
+  period?: string | null
+  current: number
+  after: number
+  unlimited: boolean
+}
+
 export interface ShopEntitlementDto {
   id: number
   kind: 'server' | 'role' | 'addon'
@@ -799,6 +809,10 @@ export const shopOrderApi = {
         : {}),
     }),
   listEntitlements: () => api<ShopEntitlementDto[]>('/shop/entitlements'),
+  listAddonPreviews: (serverId?: number) =>
+    api<ShopAddonPreviewDto[]>(
+      serverId ? `/shop/addons/previews?server_id=${serverId}` : '/shop/addons/previews',
+    ),
   applyEntitlementDisk: (id: number | string) =>
     api<ShopServerDiskApplyResult>(`/shop/entitlements/${id}/disk/apply`, {
       method: 'POST',

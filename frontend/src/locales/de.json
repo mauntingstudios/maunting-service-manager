@@ -7862,6 +7862,11 @@
       "extraBackups_one": "+{{count}} Backup-Platz inklusive",
       "extraBackups_other": "+{{count}} Backup-Plätze inklusive",
       "extraStorage": "+{{gb}} GB Speicher inklusive",
+      "gesamtSteigt": "Dein Kontingent steigt von {{jetzt}} auf {{danach}}.",
+      "gesamtServer": "Dieser Server hat danach {{danach}}.",
+      "gesamtUnbegrenzt": "Dein Kontingent ist danach unbegrenzt.",
+      "gesamtProTag": "pro Tag",
+      "gesamtProMonat": "pro Monat",
       "extraVault": "+{{gb}} GB Tresor inklusive",
       "grantsRole": "Schaltet zugehörige Panel-Rolle sofort frei"
     },

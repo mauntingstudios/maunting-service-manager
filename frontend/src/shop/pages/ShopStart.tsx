@@ -32,6 +32,7 @@ import { useAuthStore } from '@/stores/authStore'
 import { getPassBrandName } from '@/stores/passSummaryStore'
 import { usePublicSettingsStore } from '@/stores/publicSettingsStore'
 import { formatAddonBenefits } from '../addonBenefits'
+import { useAddonPreviews } from '../useAddonPreviews'
 import { berechneDdosSummary } from '../ddosSummary'
 import { HeroShowcase } from '../components/HeroShowcase'
 import { PreisAuszeichnung } from '../components/PreisAuszeichnung'
@@ -79,6 +80,7 @@ export function ShopStart() {
   const passBrandName = getPassBrandName(customBrand)
   const headerMotiv = useTageszeitMotiv('dashboard')
   const { spiele, addons, tarifeFuer, loading, fehler } = useShopKatalog()
+  const vorschauen = useAddonPreviews()
   const canManageShop =
     useHasPermission('shop.write') || useHasPermission('panel.settings.write')
   const [suche, setSuche] = useState('')
@@ -231,7 +233,7 @@ export function ShopStart() {
   }, [suche, filter, plattformFilter, spiele])
 
   const renderAddonVorteile = (addon: ShopCatalogAddon) =>
-    formatAddonBenefits(addon, t, sprache)
+    formatAddonBenefits(addon, t, sprache, vorschauen[addon.id])
 
   const onlineNodesCount = nodeStatuses.filter((n) => n.status === 'online').length
   const ddosSummary = useMemo(() => berechneDdosSummary(nodeStatuses), [nodeStatuses])

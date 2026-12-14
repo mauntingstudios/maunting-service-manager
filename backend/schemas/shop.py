@@ -243,6 +243,22 @@ class ShopAddonResponse(BaseModel):
     updated_at: datetime
 
 
+class ShopAddonPreview(BaseModel):
+    """Was der Kunde nach dem Kauf hat. Nur Zahlen, keine Saetze."""
+
+    addon_id: int
+    #: ``account`` rechnet kontoweit, ``server`` fuer einen Server.
+    scope: Literal["account", "server"] = "account"
+    #: ``tokens``, ``mb`` oder ``count``.
+    unit: Literal["tokens", "mb", "count"] = "count"
+    #: Nur bei KI: ``day``, ``week`` oder ``month``.
+    period: str | None = None
+    current: int = 0
+    after: int = 0
+    #: Bei unbegrenzt kein Zahlenvergleich.
+    unlimited: bool = False
+
+
 class ShopLegacyBuyer(BaseModel):
     user_id: int
     username: str
