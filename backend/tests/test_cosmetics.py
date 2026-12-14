@@ -12,9 +12,7 @@ from sqlalchemy.orm import Session
 
 from models import (
     CosmeticItem,
-    Pass,
-    PassTier,
-    PassUserProgress,
+    PassPlan,
     Role,
     RolePermission,
     ShopCoupon,
@@ -24,7 +22,7 @@ from models import (
     User,
     UserCosmetic,
 )
-from services import cosmetic_service, pass_service, role_service, shop_order_service, shop_seller_settings_service
+from services import cosmetic_service, pass_entitlement_service, pass_service, role_service, shop_order_service, shop_seller_settings_service
 from services.auth_service import AuthService
 from services.media_gallery_service import MediaValidationError
 
@@ -248,8 +246,9 @@ def test_cosmetic_upload_validation_and_security_negatives(
     regular_user, pw = _make_user(db, perms=("passes.use",))
     u_cookies, u_csrf = _login(client, regular_user.username, pw)
 
-    # Unberechtigte Admin-Calls -> 403
-    assert client.get("/api/cosmetics/templates/avatar_frame", cookies=u_cookies).status_code == 403
+    # Vorlagen stehen jedem angemeldeten Benutzer offen, Admin-Endpunkte bleiben geschützt -> 403
+    assert client.get("/api/cosmetics/templates/avatar_frame").status_code == 401
+    assert client.get("/api/cosmetics/templates/avatar_frame", cookies=u_cookies).status_code == 200
     assert client.get("/api/cosmetics/admin", cookies=u_cookies).status_code == 403
     assert (
         client.post(
@@ -367,78 +366,56 @@ def test_cosmetic_upload_validation_and_security_negatives(
     assert read_scoped_file_bytes(cosmetic_service.cosmetics_dir(), "../../etc/passwd") is None
 
 
-def test_pass_cosmetic_claim_equip_social_visibility_and_revoke(
+def test_pass_cosmetic_catalog_equip_social_visibility_and_downgrade(
     client: TestClient, db: Session, owner_user: User, owner_cookies: dict
 ):
     csrf = owner_cookies.get("__Secure-csrf_token") or ""
+    pass_entitlement_service.ensure_default_pass_plans(db)
+    db.commit()
+    pro_plan = db.query(PassPlan).filter(PassPlan.slug == "pro").one()
+
     frame_res = client.post(
         "/api/cosmetics/admin",
         cookies=owner_cookies,
         headers={"X-CSRF-Token": csrf},
-        data={"title": "Saison-Rahmen", "kind": "avatar_frame"},
+        data={"title": "Pro-Katalog-Rahmen", "kind": "avatar_frame"},
         files={"file": ("frame.png", _make_frame_png(), "image/png")},
     )
     banner_res = client.post(
         "/api/cosmetics/admin",
         cookies=owner_cookies,
         headers={"X-CSRF-Token": csrf},
-        data={"title": "Saison-Banner", "kind": "profile_banner"},
+        data={"title": "Inaktives Banner", "kind": "profile_banner", "active": "false"},
         files={"file": ("banner.png", _make_rect_image(1200, 320), "image/png")},
     )
     frame_id = frame_res.json()["id"]
     banner_id = banner_res.json()["id"]
 
-    # Pass + Stufe anlegen
-    p = Pass(
-        slug=f"cos-pass-{uuid4().hex[:6]}",
-        title="Kosmetik Saison",
-        season_name="Saison K",
-        status="active",
-        paid_price_cents=999,
-        level_price_cents=199,
-        max_level=5,
-        xp_per_level=100,
-    )
-    db.add(p)
-    db.flush()
-
-    tier_res = client.post(
-        f"/api/passes/admin/passes/{p.id}/tiers",
-        cookies=owner_cookies,
-        headers={"X-CSRF-Token": csrf},
-        json={
-            "level": 1,
-            "track": "free",
-            "reward_type": "cosmetic",
-            "reward_label": "Saison-Rahmen",
-            "reward_value": {"cosmetic_id": frame_id},
-        },
-    )
-    assert tier_res.status_code == 201, tier_res.text
-    tier_json = tier_res.json()
-    assert tier_json["cosmetic_id"] == frame_id
-    assert tier_json["cosmetic_kind"] == "avatar_frame"
-    assert tier_json["cosmetic_asset_url"] == f"/api/cosmetics/{frame_id}/asset"
-
-    # Nutzer erreicht Level 1 und claimt
+    # Nutzer auf Free vs. Pro: Free darf Katalog-Rahmen nicht ausrüsten -> 403
     buyer, pw = _make_user(db, perms=("passes.use", "messenger.use"), social_privacy="public")
     viewer, v_pw = _make_user(db, perms=("passes.use", "messenger.use"), social_privacy="public")
-    db.add(PassUserProgress(pass_id=p.id, user_id=buyer.id, xp=120, level=1, has_paid=False))
-    db.commit()
-
     b_cookies, b_csrf = _login(client, buyer.username, pw)
     v_cookies, _ = _login(client, viewer.username, v_pw)
 
-    claim = client.post(
-        f"/api/passes/{p.id}/claims/{tier_json['id']}",
-        cookies=b_cookies,
-        headers={"X-CSRF-Token": b_csrf},
+    assert (
+        client.patch(
+            "/api/cosmetics/me/equip",
+            cookies=b_cookies,
+            headers={"X-CSRF-Token": b_csrf},
+            json={"frame_id": frame_id},
+        ).status_code
+        == 403
     )
-    assert claim.status_code == 200
-    claimed_reward = claim.json()["claimed"][0]
-    assert claimed_reward["cosmetic_id"] == frame_id
 
-    # Negativ: nicht besessenen Banner ausrüsten -> 403; Banner in Rahmen-Slot -> 400
+    # Pro zuweisen -> Katalog-Rahmen erscheint in /api/cosmetics/me und lässt sich ausrüsten
+    pass_service.assign_plan_admin(db, owner_user, username=buyer.username, plan_id=pro_plan.id)
+
+    me_cos = client.get("/api/cosmetics/me", cookies=b_cookies)
+    assert me_cos.status_code == 200
+    assert any(item["cosmetic_id"] == frame_id for item in me_cos.json()["items"])
+    assert me_cos.json()["rights"]["includes_catalog_cosmetics"] is True
+
+    # Negativ: nicht besessenen inaktiven Banner / falschen Slot -> 403 / 400
     assert (
         client.patch(
             "/api/cosmetics/me/equip",
@@ -458,7 +435,6 @@ def test_pass_cosmetic_claim_equip_social_visibility_and_revoke(
         == 400
     )
 
-    # Positiv: Rahmen ausrüsten -> /auth/me & /social/profile zeigen URL
     equip = client.patch(
         "/api/cosmetics/me/equip",
         cookies=b_cookies,
@@ -472,7 +448,6 @@ def test_pass_cosmetic_claim_equip_social_visibility_and_revoke(
     assert me.status_code == 200
     assert me.json()["avatar_frame_url"] == f"/api/cosmetics/{frame_id}/asset"
 
-    # Freundschaft anlegen und prüfen, ob avatar_frame_url in /social/friends erscheint
     from models import UserFriend
     db.add(UserFriend(user_id=buyer.id, friend_id=viewer.id, status="accepted"))
     db.commit()
@@ -495,10 +470,10 @@ def test_pass_cosmetic_claim_equip_social_visibility_and_revoke(
     assert priv_prof["restricted"] is True
     assert priv_prof["avatar_frame_url"] is None
 
-    # Admin-Entzug der Pass-Belohnung legt ausgerüstetes Item automatisch ab
+    # Pass-Entzug / Downgrade auf Free legt unbesessene Katalog-Kosmetik automatisch ab
     buyer.social_privacy = "public"
     db.commit()
-    pass_service.revoke_reward_admin(db, owner_user, claimed_reward["id"], reason="Test-Entzug")
+    pass_service.revoke_plan_admin(db, owner_user, username=buyer.username, reason="Downgrade-Test")
 
     me_after = client.get("/api/auth/me", cookies=b_cookies)
     assert me_after.json()["avatar_frame_url"] is None
@@ -508,6 +483,102 @@ def test_pass_cosmetic_claim_equip_social_visibility_and_revoke(
         ]
         is None
     )
+
+
+def test_custom_cosmetic_uploads_gating_isolation_and_downgrade(
+    client: TestClient, db: Session, owner_user: User, owner_cookies: dict
+):
+    pass_entitlement_service.ensure_default_pass_plans(db)
+    db.commit()
+    plus_plan = db.query(PassPlan).filter(PassPlan.slug == "plus").one()
+    plus_plan.max_custom_cosmetics = 1
+    db.commit()
+
+    user, pw = _make_user(db, perms=("passes.use",))
+    u_cookies, u_csrf = _login(client, user.username, pw)
+
+    # Free-Stufe: eigener Upload verboten -> 403
+    res_free = client.post(
+        "/api/cosmetics/me/custom",
+        cookies=u_cookies,
+        headers={"X-CSRF-Token": u_csrf},
+        data={"title": "Mein Rahmen", "kind": "avatar_frame"},
+        files={"file": ("frame.png", _make_frame_png(), "image/png")},
+    )
+    assert res_free.status_code == 403
+
+    # Plus aktivieren -> statischer Upload funktioniert, nicht-transparenter Rahmen scheitert mit 400
+    pass_service.assign_plan_admin(db, owner_user, username=user.username, plan_id=plus_plan.id)
+
+    bad_frame = client.post(
+        "/api/cosmetics/me/custom",
+        cookies=u_cookies,
+        headers={"X-CSRF-Token": u_csrf},
+        data={"title": "Opak", "kind": "avatar_frame"},
+        files={"file": ("op.png", _make_frame_png(opaque_center=True, has_alpha=True), "image/png")},
+    )
+    assert bad_frame.status_code == 400
+
+    ok_custom = client.post(
+        "/api/cosmetics/me/custom",
+        cookies=u_cookies,
+        headers={"X-CSRF-Token": u_csrf},
+        data={"title": "Eigenes Design", "kind": "avatar_frame"},
+        files={"file": ("custom.png", _make_frame_png(), "image/png")},
+    )
+    assert ok_custom.status_code == 201, ok_custom.text
+    custom_cosmetic_id = ok_custom.json()["cosmetic_id"]
+    assert ok_custom.json()["is_custom"] is True
+
+    # Zweiter Upload überschreitet Limit (max_custom_cosmetics = 1) -> 403
+    limit_res = client.post(
+        "/api/cosmetics/me/custom",
+        cookies=u_cookies,
+        headers={"X-CSRF-Token": u_csrf},
+        data={"title": "Zu viel", "kind": "profile_banner"},
+        files={"file": ("banner.png", _make_rect_image(1200, 320), "image/png")},
+    )
+    assert limit_res.status_code == 403
+
+    # Isolation: privater Upload taucht NIEMALS im Shop oder Admin-Katalog auf
+    shop_ids = [item["id"] for item in client.get("/api/cosmetics/shop", cookies=u_cookies).json()["items"]]
+    admin_ids = [item["id"] for item in client.get("/api/cosmetics/admin", cookies=owner_cookies).json()]
+    assert custom_cosmetic_id not in shop_ids
+    assert custom_cosmetic_id not in admin_ids
+
+    # Ausrüsten + Downgrade auf Free: privater Upload bleibt erhalten und ausgerüstet, neuer Upload -> 403
+    assert (
+        client.patch(
+            "/api/cosmetics/me/equip",
+            cookies=u_cookies,
+            headers={"X-CSRF-Token": u_csrf},
+            json={"frame_id": custom_cosmetic_id},
+        ).status_code
+        == 200
+    )
+    pass_service.revoke_plan_admin(db, owner_user, username=user.username, reason="Downgrade")
+    me_after = client.get("/api/cosmetics/me", cookies=u_cookies).json()
+    assert any(item["cosmetic_id"] == custom_cosmetic_id for item in me_after["items"])
+    assert me_after["equipped"]["frame_id"] == custom_cosmetic_id
+
+    # Animierter Upload bleibt bei can_use_animated_cosmetics=False blockiert (403)
+    free_anim = client.post(
+        "/api/cosmetics/me/custom",
+        cookies=u_cookies,
+        headers={"X-CSRF-Token": u_csrf},
+        data={"title": "Animiert", "kind": "avatar_frame"},
+        files={"file": ("anim.webp", _make_animated_webp(512, 512, frames=3, transparent_center=True), "image/webp")},
+    )
+    assert free_anim.status_code == 403
+
+    # Eigentümer kann eigenes Design jederzeit löschen -> 204 & ausgerüsteter Slot wird geleert
+    del_custom = client.delete(
+        f"/api/cosmetics/me/custom/{custom_cosmetic_id}",
+        cookies=u_cookies,
+        headers={"X-CSRF-Token": u_csrf},
+    )
+    assert del_custom.status_code == 204
+    assert client.get("/api/auth/me", cookies=u_cookies).json()["avatar_frame_url"] is None
 
 
 def test_shop_cosmetic_checkout_invoice_coupon_duplicate_and_refund(

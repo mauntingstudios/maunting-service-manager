@@ -4,40 +4,36 @@ import {
   ArrowLeft,
   Award,
   Bot,
+  CreditCard,
   Eye,
-  KeyRound,
   Layers,
   Palette,
   Plug,
-  Radio,
   ShieldCheck,
   Ticket,
 } from 'lucide-react'
-import { CodeBlock } from '@/components/docs/CodeBlock'
 import { PageHeader, Sprungleiste, SPRUNGZIEL_ABSTAND, buttonClasses } from '@maunting/ui'
 
 const SECTIONS = [
   ['activation', 'activation'],
-  ['progression', 'progression'],
+  ['plans', 'plans'],
   ['privacy', 'privacy'],
   ['cosmetics', 'cosmetics'],
-  ['codePools', 'codePools'],
-  ['webhooks', 'webhooks'],
   ['singra', 'singra'],
 ] as const
 
 const NAMING_ITEMS = [
   'passes_enabled',
   'branding.custom_name',
-  'title / season_name',
-  'active_module_flags',
+  'roles_vs_passes',
+  'passes_disabled_fallback',
 ] as const
 
-const LEVEL_ITEMS = [
-  '200 + 10 * (L - 1)',
-  'ACTIVITY_XP_PER_MINUTE = 2',
-  '/profile?tab=collection',
-  'reconcile_account_xp_integrity',
+const PLAN_ITEMS = [
+  'presets',
+  'billing_intervals',
+  'reconcile_user_after_pass_change',
+  'account_level',
 ] as const
 
 const PRIVACY_ITEMS = [
@@ -51,50 +47,16 @@ const COSMETIC_SPECS = [
   'avatar_frame',
   'profile_banner',
   'profile_background',
+  'custom_uploads',
   'GET /api/cosmetics/templates/{kind}',
 ] as const
 
-const CODE_POOL_KEYS = ['atomic', 'emptyPool', 'noRecycle', 'ownerDecrypt'] as const
-
 const SINGRA_ITEMS = [
   'read_pass_planning_context',
-  'propose_pass_draft',
-  'propose_pass_update',
+  'propose_pass_plan_upsert',
   'passes.use / passes.manage / ai.passes.manage',
-  'POST /api/passes/admin/rewards/{id}/revoke',
+  'POST /api/passes/admin/assign & revoke',
 ] as const
-
-const PASS_WEBHOOK_EVENTS = [
-  'pass.tier_claimed',
-  'pass.level_up',
-  'pass.completed',
-  'pass.paid_unlocked',
-  'pass.test',
-].join('\n')
-
-const PASS_WEBHOOK_HEADERS = `Content-Type: application/json
-X-MSM-Event: pass.tier_claimed
-X-MSM-Timestamp: 1786120930
-X-MSM-Signature: sha256=<hex>
-X-MSM-Delivery-Id: <uuid4>
-User-Agent: MSM-Pass-Webhook/1.0`
-
-const VERIFY_PASS_WEBHOOK_PYTHON = `import hashlib
-import hmac
-import os
-import time
-
-SECRET = os.environ["MSM_PASS_WEBHOOK_SECRET"].encode()
-TOLERANCE_SECONDS = 300
-
-
-def verify(raw_body: bytes, timestamp: str, signature: str) -> bool:
-    if not timestamp.isdigit() or abs(time.time() - int(timestamp)) > TOLERANCE_SECONDS:
-        return False
-    expected = "sha256=" + hmac.new(
-        SECRET, f"{timestamp}.".encode() + raw_body, hashlib.sha256
-    ).hexdigest()
-    return hmac.compare_digest(expected, signature)`
 
 function SectionHeading({ id, icon, title }: { id: string; icon: React.ReactNode; title: string }) {
   return (
@@ -185,19 +147,19 @@ export function PassesDocs() {
         />
       </section>
 
-      <section aria-labelledby="progression" className="mb-10">
-        <SectionHeading id="progression" icon={<Award className="h-5 w-5" />} title={t('docsPasses.progression.title')} />
+      <section aria-labelledby="plans" className="mb-10">
+        <SectionHeading id="plans" icon={<CreditCard className="h-5 w-5" />} title={t('docsPasses.plans.title')} />
         <p className="mb-3 max-w-3xl text-sm leading-6 text-on-surface-variant">
-          {t('docsPasses.progression.tracks')}
+          {t('docsPasses.plans.tiersIntro')}
         </p>
         <p className="mb-4 max-w-3xl text-sm leading-6 text-on-surface-variant">
-          {t('docsPasses.progression.quests')}
+          {t('docsPasses.plans.billingIntro')}
         </p>
         <DefinitionTable
-          rows={LEVEL_ITEMS.map((item) => ({
+          rows={PLAN_ITEMS.map((item) => ({
             term: item,
-            badge: t(`docsPasses.progression.levelItems.${item}.badge`),
-            body: t(`docsPasses.progression.levelItems.${item}.body`),
+            badge: t(`docsPasses.plans.items.${item}.badge`),
+            body: t(`docsPasses.plans.items.${item}.body`),
           }))}
         />
       </section>
@@ -227,42 +189,6 @@ export function PassesDocs() {
             badge: t(`docsPasses.cosmetics.specs.${spec}.badge`),
             body: t(`docsPasses.cosmetics.specs.${spec}.body`),
           }))}
-        />
-      </section>
-
-      <section aria-labelledby="codePools" className="mb-10">
-        <SectionHeading id="codePools" icon={<KeyRound className="h-5 w-5" />} title={t('docsPasses.codePools.title')} />
-        <p className="mb-4 max-w-3xl text-sm leading-6 text-on-surface-variant">
-          {t('docsPasses.codePools.intro')}
-        </p>
-        <DefinitionTable
-          rows={CODE_POOL_KEYS.map((key) => ({
-            term: t(`docsPasses.codePools.items.${key}.term`),
-            badge: t(`docsPasses.codePools.items.${key}.badge`),
-            body: t(`docsPasses.codePools.items.${key}.body`),
-          }))}
-        />
-      </section>
-
-      <section aria-labelledby="webhooks" className="mb-10">
-        <SectionHeading id="webhooks" icon={<Radio className="h-5 w-5" />} title={t('docsPasses.webhooks.title')} />
-        <p className="mb-4 max-w-3xl text-sm leading-6 text-on-surface-variant">
-          {t('docsPasses.webhooks.intro')}
-        </p>
-        <CodeBlock code={PASS_WEBHOOK_EVENTS} label={t('docsPasses.webhooks.eventsLabel')} testId="passes-webhook-events" />
-        <CodeBlock code={PASS_WEBHOOK_HEADERS} label={t('docsPasses.webhooks.headersLabel')} testId="passes-webhook-headers" />
-        <div className="my-4">
-          <DefinitionTable
-            rows={(['secret', 'retries'] as const).map((key) => ({
-              term: t(`docsPasses.webhooks.delivery.${key}.term`),
-              body: t(`docsPasses.webhooks.delivery.${key}.body`),
-            }))}
-          />
-        </div>
-        <CodeBlock
-          code={VERIFY_PASS_WEBHOOK_PYTHON}
-          label={t('docsPasses.webhooks.verifyLabel')}
-          testId="passes-webhook-verify-python"
         />
       </section>
 

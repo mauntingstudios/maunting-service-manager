@@ -188,7 +188,11 @@ def create_checkout_session(
     # Monatliche Abos nutzen Stripe-Subscription (Renewal + Dunning); Prepaid und
     # mehr-monatige Laufzeiten nutzen Einmalzahlung ohne Auto-Verlaengerung.
     billing_mode = getattr(order, "billing_mode", "subscription")
-    abo = order.months == 1 and billing_mode == "subscription"
+    billing_interval = getattr(order, "billing_interval", "month")
+    abo = billing_mode == "subscription" and (
+        (order.months == 1 and billing_interval == "month")
+        or (order.months == 12 and billing_interval == "year")
+    )
     if stripe_promotion_code_id:
         unit_amount = order.gross_cents + order.coupon_discount_cents
     elif order.coupon_discount_cents > 0 and abo:
@@ -214,9 +218,10 @@ def create_checkout_session(
         promo_id = _validate_stripe_id(stripe_promotion_code_id, "Promotion-Code-ID")
         data.append(("discounts[0][promotion_code]", promo_id))
     if abo:
+        recurring_interval = "year" if billing_interval == "year" else "month"
         data.extend(
             [
-                ("line_items[0][price_data][recurring][interval]", "month"),
+                ("line_items[0][price_data][recurring][interval]", recurring_interval),
                 ("subscription_data[metadata][order_id]", str(order.id)),
             ]
         )
@@ -285,6 +290,17 @@ def cancel_subscription_at_period_end(subscription_id: str) -> dict[str, Any]:
     return _post_form(
         f"/subscriptions/{clean_id}",
         [("cancel_at_period_end", "true")],
+        secret,
+    )
+
+
+def reactivate_subscription(subscription_id: str) -> dict[str, Any]:
+    """Hebt eine zum Laufzeitende vorgemerkte Kuendigung eines Stripe-Abos wieder auf."""
+    secret = _require_secret()
+    clean_id = _validate_stripe_id(subscription_id, "Stripe-Abo-ID")
+    return _post_form(
+        f"/subscriptions/{clean_id}",
+        [("cancel_at_period_end", "false")],
         secret,
     )
 

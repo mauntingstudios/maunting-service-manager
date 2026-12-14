@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { useNavigate } from 'react-router-dom'
 import { Eye, Plus, Trash2, Pencil, X } from 'lucide-react'
 import { rbacApi, type RoleAiProjectQuota } from '@/api/rbac'
+import { PassActiveQuotaBanner } from '@/components/passes/PassActiveQuotaBanner'
 import { toast } from '@/stores/toastStore'
 import { confirm } from '@/stores/confirmStore'
 import { useHasPermission } from '@/hooks/useHasPermission'
@@ -211,6 +212,9 @@ function RoleForm({ catalog, initial, onSubmit, onCancel }: RoleFormProps) {
         <p className="md:col-span-2 text-xs text-on-surface-variant">
           {t('roles.aiProjectQuota.hint')}
         </p>
+        <div className="md:col-span-2">
+          <PassActiveQuotaBanner />
+        </div>
       </div>
 
       <div className="space-y-2">

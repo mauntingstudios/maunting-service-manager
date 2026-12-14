@@ -947,9 +947,6 @@ def subscribe_mod(
     )
     db.add(mod)
     AchievementService.melde(db, user.id, "server_modpack_installer")
-    from services import pass_service
-
-    pass_service.record_quest_event(db, user.id, "mod_install")
     db.commit()
     db.refresh(mod)
 
@@ -1026,9 +1023,6 @@ def queue_mods_batch(
 
     if queued_ids and user_id is not None:
         AchievementService.melde(db, user_id, "server_modpack_installer")
-        from services import pass_service
-
-        pass_service.record_quest_event(db, user_id, "mod_install")
     db.commit()
 
     return {

@@ -554,12 +554,14 @@ def apply_payment(
     else:
         _grant_entitlements(db, order, jetzt)
     from services import cosmetic_service, pass_service
-    from models import PassOrder
 
-    if db.query(PassOrder.id).filter(PassOrder.order_id == order.id).first() is not None:
+    if (
+        db.query(ShopOrderItem.id)
+        .filter(ShopOrderItem.order_id == order.id, ShopOrderItem.kind == "pass")
+        .first()
+        is not None
+    ):
         pass_service.on_order_paid(db, order)
-    else:
-        pass_service.record_quest_event(db, order.user_id, "shop_order")
     cosmetic_service.on_order_paid(db, order)
     # Die Test- und Produktions-Session laeuft ohne Autoflush; der Webhook
     # braucht die frischen Abo-/Entitlement-Zeilen fuer seine Zuordnung.
@@ -664,7 +666,7 @@ def _grant_entitlements(db: Session, order: ShopOrder, jetzt: datetime) -> None:
     billing_mode = getattr(order, "billing_mode", "subscription")
     order_days = getattr(order, "duration_days", None)
     for item in items:
-        if item.kind in ("pass", "cosmetic"):
+        if item.kind == "cosmetic":
             continue
         vorhanden = (
             db.query(ShopSubscription)
@@ -682,7 +684,11 @@ def _grant_entitlements(db: Session, order: ShopOrder, jetzt: datetime) -> None:
                     game_type=item.game_type,
                     name=item.name,
                     status="active",
-                    billing_interval=order.billing_interval,
+                    billing_interval=(
+                        order.billing_interval
+                        if order.billing_interval in ("month", "year")
+                        else "month"
+                    ),
                     billing_mode=billing_mode,
                     monthly_gross_cents=(
                         0
@@ -693,18 +699,27 @@ def _grant_entitlements(db: Session, order: ShopOrder, jetzt: datetime) -> None:
                             else (
                                 max(
                                     1,
-                                    round(
-                                        item.unit_price_cents
-                                        * (1 - order.discount_percent / 100)
-                                    ),
+                                    round(item.gross_cents / max(1, order.months)),
                                 )
                                 if billing_mode == "subscription"
-                                and order.months == 1
-                                and item.unit_price_cents > 0
+                                and order.billing_interval == "year"
+                                and item.gross_cents > 0
                                 else (
-                                    max(1, round(item.gross_cents / order.months))
-                                    if item.gross_cents > 0
-                                    else 0
+                                    max(
+                                        1,
+                                        round(
+                                            item.unit_price_cents
+                                            * (1 - order.discount_percent / 100)
+                                        ),
+                                    )
+                                    if billing_mode == "subscription"
+                                    and order.months == 1
+                                    and item.unit_price_cents > 0
+                                    else (
+                                        max(1, round(item.gross_cents / order.months))
+                                        if item.gross_cents > 0
+                                        else 0
+                                    )
                                 )
                             )
                         )
@@ -723,6 +738,10 @@ def _grant_entitlements(db: Session, order: ShopOrder, jetzt: datetime) -> None:
                     cancel_at_period_end=(billing_mode == "prepaid"),
                 )
             )
+            db.flush()
+
+        if item.kind == "pass":
+            continue
 
         if item.kind == "addon":
             addon = (
@@ -1272,6 +1291,10 @@ def _handle_checkout_completed(db: Session, event_id: str, session: dict) -> int
         )
         if abo is not None and not abo.provider_reference:
             abo.provider_reference = referenz
+            if (abo.game_type or "").startswith("pass:"):
+                from services import pass_service
+
+                pass_service.sync_from_shop_subscription(db, abo)
     return order.id
 
 
@@ -1304,6 +1327,10 @@ def _handle_invoice_paid(db: Session, invoice: dict) -> int | None:
     if ende is not None and ende > abo.current_period_end:
         abo.current_period_end = ende
     _set_entitlements_status(db, abo, "active")
+    if (abo.game_type or "").startswith("pass:"):
+        from services import pass_service
+
+        pass_service.sync_from_shop_subscription(db, abo)
 
     if invoice.get("billing_reason") == "subscription_cycle":
         order = db.query(ShopOrder).filter(ShopOrder.id == abo.order_id).first()
@@ -1320,6 +1347,10 @@ def _handle_invoice_failed(db: Session, invoice: dict) -> int | None:
         return None
     # Kulanz: Der Anspruch bleibt, bis Stripe das Abo auf unpaid/canceled setzt.
     abo.status = "past_due"
+    if (abo.game_type or "").startswith("pass:"):
+        from services import pass_service
+
+        pass_service.sync_from_shop_subscription(db, abo)
     return abo.order_id
 
 
@@ -1360,6 +1391,10 @@ def _handle_subscription_changed(db: Session, obj: dict, deleted: bool) -> int |
         _set_entitlements_status(db, abo, "suspended", reason="unpaid")
     elif abo.status == "active":
         _set_entitlements_status(db, abo, "active")
+    if (abo.game_type or "").startswith("pass:"):
+        from services import pass_service
+
+        pass_service.sync_from_shop_subscription(db, abo)
     return abo.order_id
 
 

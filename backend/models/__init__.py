@@ -158,28 +158,17 @@ from .game_wallpaper import GameWallpaper
 from .game_store_metadata import GameStoreMetadata
 from .lifecycle_notice import LifecycleDeletionNotice
 from .passes import (
-    Pass,
-    PassOrder,
-    PassQuest,
-    PassQuestCompletion,
-    PassTier,
-    PassUserProgress,
-    UserPassReward,
+    PASS_BILLING_INTERVALS,
+    PASS_SUB_SOURCES,
+    PASS_SUB_STATUSES,
+    PassPlan,
+    UserPassSubscription,
 )
 from .cosmetics import (
     COSMETIC_KINDS,
     COSMETIC_SOURCES,
     CosmeticItem,
     UserCosmetic,
-)
-from .pass_extensions import (
-    PASS_WEBHOOK_DELIVERY_STATUSES,
-    PASS_WEBHOOK_EVENTS,
-    PASS_WEBHOOK_TEST_EVENT,
-    PassCodeEntry,
-    PassCodePool,
-    PassWebhookDelivery,
-    PassWebhookEndpoint,
 )
 
 __all__ = [
@@ -213,9 +202,7 @@ __all__ = [
     "ShopAddon", "ShopCoupon", "ShopPlan", "ShopOrder", "ShopOrderItem", "ShopSubscription", "ShopEntitlement", "ShopPaymentEvent",
     "ShopInvoice", "ShopInvoiceLine", "ShopInvoiceSequence", "ShopCreditNoteSequence",
     "LifecycleDeletionNotice",
-    "Pass", "PassTier", "PassQuest", "PassUserProgress", "PassQuestCompletion", "UserPassReward", "PassOrder",
-    "PassCodePool", "PassCodeEntry", "PassWebhookEndpoint", "PassWebhookDelivery",
-    "PASS_WEBHOOK_EVENTS", "PASS_WEBHOOK_TEST_EVENT", "PASS_WEBHOOK_DELIVERY_STATUSES",
+    "PassPlan", "UserPassSubscription", "PASS_SUB_STATUSES", "PASS_SUB_SOURCES", "PASS_BILLING_INTERVALS",
     "CosmeticItem", "UserCosmetic", "COSMETIC_KINDS", "COSMETIC_SOURCES",
 ]  # noqa: E501
 

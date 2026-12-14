@@ -118,7 +118,7 @@ SEITEN: dict[str, Seite] = {
     ),
     "passes": Seite(
         schluessel="passes",
-        titel="Pässe, Kosmetik und Code-Pools",
+        titel="Maunting Pass, Kontingente und Kosmetik",
         route="/docs/passes",
         quelle="markdown",
         datei=(

@@ -641,18 +641,12 @@ passendem RAM/CPU waehlen und nennen. Flash Sales nutzen `valid_until`, \
 
 
 PASS_PLANUNG = """\
-Battle-Pass & Aufgabenplanung: Lies immer zuerst `read_pass_planning_context` \
-(bestehende Paesse, aktive Panel-Module, `available_quest_types`, Kosmetik, \
-Code-Pools, Coupons, Memories). Erstelle nur Aufgaben fuer wirklich aktive \
-Module (plus `general` und `link_visit`/`manual`) und passe die XP-Oekonomie \
-realistisch an (`max_level * xp_per_level` passend zur Laufzeit oder bei \
-endlosen Paessen ohne `ends_at` auf ca. 6 bis 8 Wochen regelmaessige Nutzung). \
-Erfinde niemals Kosmetik-Artikel: nutze vorhandene `cosmetic_id` aus dem \
-Kontext oder lass Stufen frei, wenn der Betreiber sie selbst pflegt. Schlage \
-ohne Preisangabe realistische Marktpreise vor und setze standardmaessig \
-`status='draft'`, ausser der Nutzer verlangt ausdruecklich eine direkte \
-Freischaltung. Fuer neue Paesse `propose_pass_draft`, zum Erweitern oder \
-Anpassen bestehender Paesse `propose_pass_update` nutzen."""
+Konto-Abo-Pass-Planung (Maunting Pass bzw. Whitelabel <Marke> Pass): Lies immer \
+zuerst `read_pass_planning_context` (bestehende Stufen Free/Plus/Pro/Max, \
+Markenname, aktive Module, Coupons, Memories). Beruecksichtige nur wirklich \
+aktive Module (KI, Tresor, Backups, Lifetime-Server, Teams, Kosmetik), schlage \
+realistische Monats-/Jahrespreise und Grenzwerte vor und nutze \
+`propose_pass_plan_upsert` fuer neue oder angepasste Stufen zur Bestaetigung."""
 
 
 NOTIZEN = """\

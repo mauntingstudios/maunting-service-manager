@@ -139,10 +139,6 @@ def _run_background_backup_job(server_id: int, name: str | None, user_id: int) -
             details={"backup_id": backup.id, "name": backup.name, "size_mb": backup.size_mb, "background": True},
             commit=True,
         )
-        from services import pass_service
-
-        if pass_service.record_quest_event(job_db, user_id, "backup_action"):
-            job_db.commit()
         _notify_backup_result(
             job_db,
             user_id=user_id,
@@ -188,6 +184,14 @@ def create_backup(
             detail="Für diesen Server läuft bereits eine Sicherung oder Wiederherstellung.",
         )
 
+    from services._pass_errors import PassForbiddenError
+    from services.pass_entitlement_service import check_backup_creation_allowed
+
+    try:
+        check_backup_creation_allowed(db, user, server_id)
+    except PassForbiddenError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+
     backup_name = body.name if body else None
     if body and body.background:
         node = getattr(server, "node", None)
@@ -232,10 +236,6 @@ def create_backup(
         details={"backup_id": backup.id, "name": backup.name, "size_mb": backup.size_mb},
         commit=True,
     )
-    from services import pass_service
-
-    if pass_service.record_quest_event(db, user.id, "backup_action"):
-        db.commit()
     return {"message": "Backup erstellt", "backup_id": backup.id, "size_mb": backup.size_mb}
 
 
@@ -245,6 +245,19 @@ def get_backup_settings(server_id: int, db: Session = Depends(get_db), user: Use
     server = db.query(Server).filter(Server.id == server_id).first()
     if not server:
         raise HTTPException(status_code=404, detail="Server nicht gefunden")
+    from services._pass_errors import PassForbiddenError
+    from services.pass_entitlement_service import check_backup_settings_allowed
+
+    try:
+        check_backup_settings_allowed(
+            db,
+            user,
+            backup_on_start=body.backup_on_start,
+            interval_hours=body.backup_interval_hours,
+            retention_count=body.backup_retention_count,
+        )
+    except PassForbiddenError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
     task_title = None
     if server.backup_ai_task_id:
         from models import AiTask
@@ -293,6 +306,19 @@ def update_backup_settings(server_id: int, body: BackupSettingsRequest, db: Sess
     server = db.query(Server).filter(Server.id == server_id).first()
     if not server:
         raise HTTPException(status_code=404, detail="Server nicht gefunden")
+    from services._pass_errors import PassForbiddenError
+    from services.pass_entitlement_service import check_backup_settings_allowed
+
+    try:
+        check_backup_settings_allowed(
+            db,
+            user,
+            backup_on_start=body.backup_on_start,
+            interval_hours=body.backup_interval_hours,
+            retention_count=body.backup_retention_count,
+        )
+    except PassForbiddenError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
     geaendert = any(
         wert is not None
         for wert in (body.backup_on_start, body.backup_interval_hours, body.backup_retention_count)

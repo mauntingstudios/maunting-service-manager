@@ -20,7 +20,7 @@ from database import Base
 
 
 COSMETIC_KINDS = ("avatar_frame", "profile_banner", "profile_background")
-COSMETIC_SOURCES = ("pass", "shop", "admin")
+COSMETIC_SOURCES = ("pass", "shop", "admin", "custom")
 
 
 class CosmeticItem(Base):
@@ -53,6 +53,9 @@ class CosmeticItem(Base):
     created_by: Mapped[int | None] = mapped_column(
         Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
+    owner_user_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=True, index=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         default=lambda: datetime.now(timezone.utc),
@@ -72,7 +75,7 @@ class UserCosmetic(Base):
     __tablename__ = "user_cosmetics"
     __table_args__ = (
         CheckConstraint(
-            "source IN ('pass', 'shop', 'admin')",
+            "source IN ('pass', 'shop', 'admin', 'custom')",
             name="ck_user_cosmetics_source",
         ),
         Index("ix_user_cosmetics_user_cosmetic", "user_id", "cosmetic_id"),

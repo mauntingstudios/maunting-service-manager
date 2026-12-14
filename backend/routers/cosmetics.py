@@ -26,6 +26,7 @@ from schemas.cosmetics import (
     CosmeticItemResponse,
     CosmeticMeResponse,
     CosmeticShopListResponse,
+    UserCosmeticEntryResponse,
 )
 from services import cosmetic_service, permission_service
 from services.media_gallery_service import MediaValidationError, build_webp_response
@@ -70,7 +71,7 @@ def _handle_cosmetic_error(exc: Exception) -> HTTPException:
 @router.get("/templates/{kind}")
 def download_cosmetic_template(
     kind: str,
-    _: User = Depends(_require_cosmetic_admin_perm("passes.manage", "shop.read", "panel.settings.read")),
+    _: User = Depends(get_current_user),
 ) -> Response:
     if kind not in COSMETIC_KINDS:
         raise HTTPException(
@@ -129,6 +130,54 @@ def equip_my_cosmetics(
         )
     except cosmetic_service.CosmeticError as exc:
         raise _handle_cosmetic_error(exc) from exc
+
+
+@router.post(
+    "/me/custom",
+    response_model=UserCosmeticEntryResponse,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(verify_csrf)],
+)
+async def upload_my_custom_cosmetic(
+    file: UploadFile = File(...),
+    title: str = Form(...),
+    kind: str = Form(...),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict:
+    raw_bytes = await file.read(_MAX_UPLOAD_READ_BYTES + 1)
+    if len(raw_bytes) > _MAX_UPLOAD_READ_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Die Datei ist zu groß (maximal 25 MB erlaubt).",
+        )
+    try:
+        return cosmetic_service.create_custom_cosmetic(
+            db,
+            user,
+            title=title,
+            kind=kind,
+            raw_bytes=raw_bytes,
+        )
+    except (MediaValidationError, cosmetic_service.CosmeticError) as exc:
+        raise _handle_cosmetic_error(exc) from exc
+
+
+@router.delete(
+    "/me/custom/{cosmetic_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[Depends(verify_csrf)],
+)
+def delete_my_custom_cosmetic(
+    cosmetic_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> Response:
+    try:
+        cosmetic_service.delete_custom_cosmetic(db, user, cosmetic_id)
+    except cosmetic_service.CosmeticError as exc:
+        raise _handle_cosmetic_error(exc) from exc
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.get("/admin", response_model=list[CosmeticItemResponse])

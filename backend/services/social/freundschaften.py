@@ -303,10 +303,6 @@ class FreundschaftenMixin:
             UserFriend.status == "pending",
             UserFriend.id != req.id,
         ).delete(synchronize_session=False)
-        from services import pass_service
-
-        pass_service.record_quest_event(db, user_id, "social_friend")
-        pass_service.record_quest_event(db, req.user_id, "social_friend")
         db.commit()
 
         AchievementService.unlock_achievement(db, user_id, "social_handshake")

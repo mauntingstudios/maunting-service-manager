@@ -411,8 +411,7 @@ def angebotene_werkzeuge(db: Session, user: User) -> frozenset[str]:
     if not passes_ok:
         verfuegbar -= {
             "read_pass_planning_context",
-            "propose_pass_draft",
-            "propose_pass_update",
+            "propose_pass_plan_upsert",
         }
 
     from services import team_service

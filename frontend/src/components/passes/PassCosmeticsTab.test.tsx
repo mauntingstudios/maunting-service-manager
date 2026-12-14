@@ -4,7 +4,7 @@ import i18n from '@/i18n'
 import * as cosmeticsApi from '@/api/cosmetics'
 import * as passesApi from '@/api/passes'
 import type { CosmeticItemDto } from '@/api/cosmetics'
-import type { PassDetailResponse } from '@/api/passes'
+import type { PassPlanDto } from '@/api/passes'
 import { PassAdminPanel } from './PassAdminPanel'
 
 vi.mock('@/api/cosmetics', async (importOriginal) => {
@@ -23,9 +23,8 @@ vi.mock('@/api/passes', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/api/passes')>()
   return {
     ...actual,
-    createTierAdmin: vi.fn(),
+    listPassSubscribersAdmin: vi.fn(),
     searchPassUsersAdmin: vi.fn(),
-    listUserRewardsAdmin: vi.fn(),
   }
 })
 
@@ -48,42 +47,50 @@ const SAMPLE_COSMETIC: CosmeticItemDto = {
   updated_at: '2026-12-12T00:00:00Z',
 }
 
-function makePass(): PassDetailResponse {
+function makePlan(): PassPlanDto {
   return {
     id: 1,
-    slug: 'season-1',
-    title: 'Season 1 Pass',
-    season_name: 'Season 1',
-    chapter_name: null,
-    token_name: 'Pass-Token',
+    slug: 'pro',
+    name: 'Pro',
+    tagline: null,
     description: null,
-    status: 'active',
-    starts_at: null,
-    ends_at: null,
-    paid_price_cents: 999,
-    level_price_cents: 199,
-    currency: 'EUR',
-    max_level: 10,
-    xp_per_level: 100,
-    daily_checkin_xp: 25,
-    streak_bonus_xp: 50,
-    instant_perks: null,
+    accent_color: '#8b5cf6',
+    badge_label: 'PRO',
+    sort_order: 2,
+    is_default_free: false,
     is_featured: true,
-    is_currently_open: true,
-    created_at: '2026-12-01T00:00:00Z',
-    updated_at: '2026-12-01T00:00:00Z',
-    progress: {
-      xp: 0,
-      level: 0,
-      has_paid: false,
-      paid_source: null,
-      gifted_by_user_id: null,
-      last_checkin_date: null,
-      checkin_streak: 0,
-      checked_in_today: false,
-    },
-    tiers: [],
-    quests: [],
+    active: true,
+    monthly_price_cents: 999,
+    yearly_price_cents: 9990,
+    currency: 'EUR',
+    tax_rate_percent: 19,
+    ai_five_hour_token_limit: null,
+    ai_daily_token_limit: 500000,
+    ai_weekly_token_limit: null,
+    ai_monthly_token_limit: 5000000,
+    ai_monthly_realtime_minutes_limit: 60,
+    ai_monthly_dictation_minutes_limit: 120,
+    ai_max_reasoning_effort: 2,
+    ai_max_memory_entries: 500,
+    ai_max_attachment_storage_mb: 1024,
+    ai_router_only: false,
+    ai_soft_cap_downgrade: true,
+    ai_allow_all_models: true,
+    vault_quota_mb: 10240,
+    ai_max_projects: 15,
+    ai_project_storage_mb: 2048,
+    max_backups_per_server: 15,
+    max_backup_storage_mb: 20480,
+    auto_backups_enabled: true,
+    max_active_lifetime_servers: 8,
+    max_teams_owned: 8,
+    max_team_members: 25,
+    can_use_animated_cosmetics: true,
+    can_upload_custom_cosmetics: true,
+    max_custom_cosmetics: 10,
+    includes_catalog_cosmetics: true,
+    profile_badge_text: 'PRO',
+    subscriber_count: 2,
   }
 }
 
@@ -101,33 +108,30 @@ describe('PassAdminPanel Kosmetik-Verwaltung', () => {
       ...SAMPLE_COSMETIC,
       active: false,
     })
+    vi.mocked(passesApi.listPassSubscribersAdmin).mockResolvedValue([])
     vi.mocked(passesApi.searchPassUsersAdmin).mockResolvedValue([])
   })
 
-  it('lädt Zonen-Vorlagen, lädt Pass-Kosmetik ohne Shop/Slug-Felder hoch, bearbeitet und wählt im Stufen-Dialog', async () => {
+  it('lädt Zonen-Vorlagen, lädt Pass-Kosmetik ohne Shop/Slug-Felder hoch und bearbeitet Einträge', async () => {
     const onRefresh = vi.fn().mockResolvedValue(undefined)
     const onOpenShopCosmetics = vi.fn()
     const { container } = render(
       <PassAdminPanel
-        passes={[makePass()]}
-        stripeConfigured={false}
+        plans={[makePlan()]}
         onOpenShopCosmetics={onOpenShopCosmetics}
         onRefresh={onRefresh}
       />,
     )
 
-    fireEvent.click(screen.getByRole('tab', { name: i18n.t('passes.admin.subtabs.cosmetics') }))
+    fireEvent.click(screen.getByRole('tab', { name: i18n.t('passes.admin.tabs.cosmetics') }))
     expect(await screen.findByText('Neon Ring')).toBeInTheDocument()
 
-    // Im Pass-Bereich gibt es weder technisches Slug-Feld noch Shop-Preis-Schalter beim Upload
     expect(screen.queryByLabelText(i18n.t('cosmetics.admin.fields.slug'))).toBeNull()
     expect(screen.queryByLabelText(i18n.t('cosmetics.admin.fields.shopEnabled'))).toBeNull()
 
-    // Sprung-Link ins Shop-Sortiment funktioniert
     fireEvent.click(screen.getByRole('button', { name: i18n.t('cosmetics.admin.manageInShop') }))
     expect(onOpenShopCosmetics).toHaveBeenCalled()
 
-    // Template-Download
     fireEvent.click(
       screen.getByRole('button', { name: i18n.t('cosmetics.admin.templateButton.avatar_frame') }),
     )
@@ -135,7 +139,6 @@ describe('PassAdminPanel Kosmetik-Verwaltung', () => {
       expect(cosmeticsApi.downloadCosmeticTemplate).toHaveBeenCalledWith('avatar_frame'),
     )
 
-    // Aktiv-Switch umschalten
     const activeSwitch = screen.getByRole('switch', {
       name: `${i18n.t('cosmetics.admin.fields.activeToggle')}: Neon Ring`,
     })
@@ -144,7 +147,6 @@ describe('PassAdminPanel Kosmetik-Verwaltung', () => {
       expect(cosmeticsApi.updateCosmeticAdmin).toHaveBeenCalledWith(11, { active: false }),
     )
 
-    // Bearbeiten-Dialog öffnet Titel & speichert über updateCosmeticAdmin
     fireEvent.click(
       screen.getByRole('button', {
         name: `${i18n.t('cosmetics.admin.editAction')}: Neon Ring`,
@@ -163,7 +165,6 @@ describe('PassAdminPanel Kosmetik-Verwaltung', () => {
       }),
     )
 
-    // Upload-Formular via FileButton (Pass-Upload immer mit shop_enabled=false, price_cents=0)
     vi.mocked(cosmeticsApi.createCosmeticAdmin).mockResolvedValue({
       ...SAMPLE_COSMETIC,
       id: 12,
@@ -177,48 +178,5 @@ describe('PassAdminPanel Kosmetik-Verwaltung', () => {
     fireEvent.change(fileInput, { target: { files: [mockFile] } })
     fireEvent.click(screen.getByRole('button', { name: i18n.t('cosmetics.admin.createSubmit') }))
     await waitFor(() => expect(cosmeticsApi.createCosmeticAdmin).toHaveBeenCalled())
-
-    // Stufen-Tab: Kosmetik-Belohnung über Dropdown auswählen
-    fireEvent.click(screen.getByRole('tab', { name: /Stufen/i }))
-    fireEvent.click(screen.getByRole('button', { name: i18n.t('passes.admin.addTier') }))
-    const dialog = await screen.findByRole('dialog')
-    fireEvent.click(
-      within(dialog).getByRole('button', { name: i18n.t('passes.admin.tierFields.rewardType') }),
-    )
-    fireEvent.click(
-      await screen.findByRole('option', { name: i18n.t('passes.rewardTypes.cosmetic') }),
-    )
-
-    const cosDropdown = await within(dialog).findByRole('button', {
-      name: i18n.t('cosmetics.admin.tierSelectLabel'),
-    })
-    fireEvent.click(cosDropdown)
-    fireEvent.click(await screen.findByRole('option', { name: /Neon Ring/i }))
-
-    vi.mocked(passesApi.createTierAdmin).mockResolvedValue({
-      id: 99,
-      pass_id: 1,
-      level: 1,
-      track: 'free',
-      reward_type: 'cosmetic',
-      reward_label: 'Neon Ring',
-      reward_value: '{"cosmetic_id":11}',
-      cosmetic_id: 11,
-      cosmetic_kind: 'avatar_frame',
-      cosmetic_asset_url: '/api/cosmetics/11/asset',
-      claimed: false,
-      revoked: false,
-      claimable: false,
-    })
-    fireEvent.click(within(dialog).getByRole('button', { name: i18n.t('common.save') }))
-    await waitFor(() =>
-      expect(passesApi.createTierAdmin).toHaveBeenCalledWith(
-        1,
-        expect.objectContaining({
-          reward_type: 'cosmetic',
-          reward_value: { cosmetic_id: 11 },
-        }),
-      ),
-    )
   })
 })

@@ -577,7 +577,15 @@ def create_team(
         .filter(Team.owner_user_id == user.id, Team.personal_for_user_id.is_(None))
         .count()
     )
-    if owned >= MAX_TEAMS_PER_OWNER:
+    from services.pass_entitlement_service import resolve_team_limits_for_user
+
+    pass_limits = resolve_team_limits_for_user(db, user)
+    max_teams = (
+        pass_limits[0]
+        if pass_limits is not None
+        else MAX_TEAMS_PER_OWNER
+    )
+    if max_teams is not None and owned >= max_teams:
         raise HTTPException(status_code=409, detail="Zu viele Teams")
 
     team = Team(
@@ -601,9 +609,6 @@ def create_team(
         db, user_id=user.id, action="team.created", target_type="team",
         target_id=team.id, details={"name": safe_name}, origin="direct",
     )
-    from services import pass_service
-
-    pass_service.record_quest_event(db, user.id, "team_action")
     db.commit()
     db.refresh(team)
     publish_team_updated(team.id, scope="created", user_ids={user.id})
@@ -763,11 +768,20 @@ def invite_member(
 
     offen = invitation(db, team.id, new_user_id)
     if offen is None:
+        from services.pass_entitlement_service import resolve_team_limits_for_user
+
+        gruender = db.get(User, team.owner_user_id)
+        pass_limits = resolve_team_limits_for_user(db, gruender)
+        max_members = (
+            pass_limits[1]
+            if pass_limits is not None
+            else MAX_MEMBERS_PER_TEAM
+        )
         belegt = (
             db.query(TeamMember).filter(TeamMember.team_id == team.id).count()
             + db.query(TeamInvitation).filter(TeamInvitation.team_id == team.id).count()
         )
-        if belegt >= MAX_MEMBERS_PER_TEAM:
+        if max_members is not None and belegt >= max_members:
             raise HTTPException(status_code=409, detail="Team ist voll")
         offen = TeamInvitation(team_id=team.id, user_id=new_user_id)
         db.add(offen)
@@ -823,7 +837,16 @@ def accept_invitation(db: Session, *, user: User, team_id: int) -> TeamMember:
         publish_team_updated(team.id, scope="members", user_ids={user.id})
         return bestehend
 
-    if db.query(TeamMember).filter(TeamMember.team_id == team_id).count() >= MAX_MEMBERS_PER_TEAM:
+    from services.pass_entitlement_service import resolve_team_limits_for_user
+
+    gruender = db.get(User, team.owner_user_id)
+    pass_limits = resolve_team_limits_for_user(db, gruender)
+    max_members = (
+        pass_limits[1]
+        if pass_limits is not None
+        else MAX_MEMBERS_PER_TEAM
+    )
+    if max_members is not None and db.query(TeamMember).filter(TeamMember.team_id == team_id).count() >= max_members:
         raise HTTPException(status_code=409, detail="Team ist voll")
 
     member = TeamMember(
@@ -848,9 +871,6 @@ def accept_invitation(db: Session, *, user: User, team_id: int) -> TeamMember:
         target_id=team_id,
         details={"member_user_id": user.id}, origin="direct",
     )
-    from services import pass_service
-
-    pass_service.record_quest_event(db, user.id, "team_action")
     try:
         db.commit()
     except IntegrityError as exc:

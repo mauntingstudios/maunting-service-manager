@@ -3221,6 +3221,19 @@ def _ausfuehren_backup_schedule_set(db: Session, rahmen: _AusfuehrungsRahmen) ->
         raise AiActionStateError("AI_ACTION_INVALID")
 
     p = rahmen.payload
+    from services._pass_errors import PassForbiddenError
+    from services.pass_entitlement_service import check_backup_settings_allowed
+
+    try:
+        check_backup_settings_allowed(
+            db,
+            rahmen.active_user,
+            backup_on_start=bool(p["backup_on_start"]) if "backup_on_start" in p else None,
+            interval_hours=int(p["interval_hours"]) if "interval_hours" in p else None,
+            retention_count=int(p["retention_count"]) if "retention_count" in p else None,
+        )
+    except PassForbiddenError as exc:
+        raise AiActionValidationError(str(exc)) from exc
     if "backup_on_start" in p:
         server.backup_on_start = bool(p["backup_on_start"])
     if "interval_hours" in p:

@@ -1,238 +1,172 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-
 import i18n from '@/i18n'
 import * as passesApi from '@/api/passes'
-import * as cosmeticsApi from '@/api/cosmetics'
-import { PassFormDialog, QuestFormDialog, TierFormDialog, GrantQuestDialog } from './PassAdminDialogs'
-import { summarizeRewardValue } from './passHelpers'
+import type { PassPlanDto } from '@/api/passes'
+import { DEFAULT_PUBLIC_SETTINGS, usePublicSettingsStore } from '@/stores/publicSettingsStore'
+import { AssignPlanDialog, PlanFormDialog, RevokePlanDialog } from './PassAdminDialogs'
 
 vi.mock('@/api/passes', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/api/passes')>()
   return {
     ...actual,
-    createPassAdmin: vi.fn(),
-    createTierAdmin: vi.fn(),
-    updateTierAdmin: vi.fn(),
-    createQuestAdmin: vi.fn(),
-    grantQuestAdmin: vi.fn(),
+    createPassPlanAdmin: vi.fn(),
+    updatePassPlanAdmin: vi.fn(),
+    assignPassPlanAdmin: vi.fn(),
+    revokePassPlanAdmin: vi.fn(),
     searchPassUsersAdmin: vi.fn(),
-    listCodePoolsAdmin: vi.fn(),
   }
 })
 
-vi.mock('@/api/cosmetics', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@/api/cosmetics')>()
+function makePlan(overrides: Partial<PassPlanDto> = {}): PassPlanDto {
   return {
-    ...actual,
-    listCosmeticsAdmin: vi.fn(),
+    id: 2,
+    slug: 'plus',
+    name: 'Plus',
+    tagline: 'Für aktive Communities',
+    description: null,
+    accent_color: '#10b981',
+    badge_label: null,
+    sort_order: 1,
+    is_default_free: false,
+    is_featured: false,
+    active: true,
+    monthly_price_cents: 499,
+    yearly_price_cents: 4990,
+    currency: 'EUR',
+    tax_rate_percent: 19,
+    ai_five_hour_token_limit: null,
+    ai_daily_token_limit: 200000,
+    ai_weekly_token_limit: null,
+    ai_monthly_token_limit: 2000000,
+    ai_monthly_realtime_minutes_limit: 30,
+    ai_monthly_dictation_minutes_limit: 60,
+    ai_max_reasoning_effort: 2,
+    ai_max_memory_entries: 200,
+    ai_max_attachment_storage_mb: 512,
+    ai_router_only: false,
+    ai_soft_cap_downgrade: true,
+    ai_allow_all_models: false,
+    vault_quota_mb: 2048,
+    ai_max_projects: 5,
+    ai_project_storage_mb: 512,
+    max_backups_per_server: 5,
+    max_backup_storage_mb: 4096,
+    auto_backups_enabled: true,
+    max_active_lifetime_servers: 3,
+    max_teams_owned: 3,
+    max_team_members: 10,
+    can_use_animated_cosmetics: true,
+    can_upload_custom_cosmetics: true,
+    max_custom_cosmetics: 2,
+    includes_catalog_cosmetics: false,
+    profile_badge_text: 'PLUS',
+    subscriber_count: 1,
+    ...overrides,
   }
-})
+}
 
-describe('PassAdminDialogs (ohne JSON-Konfiguration)', () => {
+describe('PassAdminDialogs (Tarife & Benutzer-Moderation)', () => {
   beforeAll(async () => {
     await i18n.changeLanguage('de')
   })
 
   beforeEach(() => {
     vi.clearAllMocks()
-    vi.mocked(cosmeticsApi.listCosmeticsAdmin).mockResolvedValue([])
-    vi.mocked(passesApi.listCodePoolsAdmin).mockResolvedValue([])
+    usePublicSettingsStore.setState({
+      ...DEFAULT_PUBLIC_SETTINGS,
+      passes_enabled: true,
+      vault_enabled: true,
+    })
   })
 
-  it('PassFormDialog blendet Slug aus und speichert Sofort-Vorteile (instant_perks) über einfache Felder', async () => {
-    vi.mocked(passesApi.createPassAdmin).mockResolvedValue({
-      id: 10,
-      slug: 'fruehlings-pass',
-      title: 'Frühlings Pass',
-      season_name: 'Frühling 2027',
-    } as passesApi.PassDetailResponse)
+  it('PlanFormDialog erstellt neue Pass-Stufe mit klaren Feldern und ohne natives select', async () => {
+    vi.mocked(passesApi.createPassPlanAdmin).mockResolvedValue(makePlan({ id: 9, name: 'Studio' }))
 
-    render(<PassFormDialog open onOpenChange={vi.fn()} passToEdit={null} onSaved={vi.fn()} />)
+    render(<PlanFormDialog open onOpenChange={vi.fn()} initial={null} onSaved={vi.fn()} />)
 
     const dialog = await screen.findByRole('dialog')
-    expect(within(dialog).queryByLabelText(i18n.t('passes.admin.fields.slug'))).toBeNull()
+    expect(dialog.querySelectorAll('select')).toHaveLength(0)
 
-    fireEvent.change(within(dialog).getByLabelText(i18n.t('passes.admin.fields.title')), {
-      target: { value: 'Frühlings Pass' },
+    fireEvent.change(within(dialog).getByLabelText(i18n.t('passes.admin.fieldName')), {
+      target: { value: 'Studio' },
     })
-    fireEvent.change(within(dialog).getByLabelText(i18n.t('passes.admin.fields.seasonName')), {
-      target: { value: 'Frühling 2027' },
+    fireEvent.change(within(dialog).getByLabelText(i18n.t('passes.admin.fieldMonthlyPrice')), {
+      target: { value: '19.99' },
     })
-    fireEvent.change(within(dialog).getByLabelText(i18n.t('passes.admin.fields.perkVaultMb')), {
-      target: { value: '500' },
+    fireEvent.change(within(dialog).getByLabelText(i18n.t('passes.admin.fieldLifetimeSlots')), {
+      target: { value: '12' },
     })
-    fireEvent.click(within(dialog).getByRole('button', { name: i18n.t('passes.admin.fields.perkXpMultiplier') }))
-    fireEvent.click(await screen.findByRole('option', { name: i18n.t('passes.admin.fields.perkXpOptions.x150') }))
 
     fireEvent.click(within(dialog).getByRole('button', { name: i18n.t('common.save') }))
     await waitFor(() =>
-      expect(passesApi.createPassAdmin).toHaveBeenCalledWith(
+      expect(passesApi.createPassPlanAdmin).toHaveBeenCalledWith(
         expect.objectContaining({
-          slug: 'fruehlings-pass',
-          instant_perks: {
-            vault_quota_mb: 500,
-            xp_multiplier: 1.5,
-          },
+          name: 'Studio',
+          monthly_price_cents: 1999,
+          max_active_lifetime_servers: 12,
         }),
       ),
     )
   })
 
-  it('TierFormDialog konfiguriert Gutschein und Tresor-Speicher visuell ohne JSON-Textfeld', async () => {
-    vi.mocked(passesApi.createTierAdmin).mockResolvedValue({ id: 5 } as passesApi.PassTierResponse)
-
-    render(
-      <TierFormDialog
-        open
-        onOpenChange={vi.fn()}
-        passId={1}
-        maxLevel={50}
-        tierToEdit={null}
-        onSaved={vi.fn()}
-      />,
-    )
-
-    const dialog = await screen.findByRole('dialog')
-    // Kein rohes "Wert / JSON-Konfiguration"-Feld mehr vorhanden
-    expect(within(dialog).queryByText(/JSON/i)).toBeNull()
-
-    // Typ auf Gutschein wechseln
-    fireEvent.click(within(dialog).getByRole('button', { name: i18n.t('passes.admin.tierFields.rewardType') }))
-    fireEvent.click(await screen.findByRole('option', { name: i18n.t('passes.rewardTypes.coupon') }))
-
-    fireEvent.change(within(dialog).getByLabelText(i18n.t('passes.admin.tierFields.couponPercentAmount')), {
-      target: { value: '20' },
-    })
-    // Vorschau bestätigt Einstellung in normaler Sprache
-    expect(await within(dialog).findByText(/20 % Rabatt/i)).toBeInTheDocument()
-
-    fireEvent.click(within(dialog).getByRole('button', { name: i18n.t('common.save') }))
-    await waitFor(() =>
-      expect(passesApi.createTierAdmin).toHaveBeenCalledWith(
-        1,
-        expect.objectContaining({
-          reward_type: 'coupon',
-          reward_value: {
-            discount_type: 'percent',
-            discount_value: 20,
-            scope: 'all',
-            valid_days: 30,
-          },
-        }),
-      ),
-    )
-
-    // Typ auf Extra Tresor-Speicher wechseln und Schnellwahl-Button +500 MB nutzen
-    fireEvent.click(within(dialog).getByRole('button', { name: i18n.t('passes.admin.tierFields.rewardType') }))
-    fireEvent.click(await screen.findByRole('option', { name: i18n.t('passes.rewardTypes.vault_quota_mb') }))
-    fireEvent.click(within(dialog).getByRole('button', { name: '+500 MB' }))
-
-    fireEvent.click(within(dialog).getByRole('button', { name: i18n.t('common.save') }))
-    await waitFor(() =>
-      expect(passesApi.createTierAdmin).toHaveBeenLastCalledWith(
-        1,
-        expect.objectContaining({
-          reward_type: 'vault_quota_mb',
-          reward_value: { amount_mb: 500 },
-        }),
-      ),
-    )
-  })
-
-  it('QuestFormDialog führt über Bereich -> Aktion ohne Modul-Technik und legt Link-Aufgabe an', async () => {
-    vi.mocked(passesApi.createQuestAdmin).mockResolvedValue({ id: 99 } as passesApi.PassQuestResponse)
-
-    render(
-      <QuestFormDialog
-        open
-        onOpenChange={vi.fn()}
-        passId={1}
-        questToEdit={null}
-        onSaved={vi.fn()}
-      />,
-    )
-
-    const dialog = await screen.findByRole('dialog')
-    expect(within(dialog).getByText(i18n.t('passes.admin.questTypeHints.daily_checkin'))).toBeInTheDocument()
-    // Kein technisches "Benötigtes Modul"-Dropdown mehr
-    expect(within(dialog).queryByRole('button', { name: i18n.t('passes.admin.questFields.requiredModule') })).toBeNull()
-
-    // Bereich auf "Eigene Betreiber-Aufgabe" wechseln -> Aktion automatisch "Externen Link besuchen"
-    fireEvent.click(within(dialog).getByRole('button', { name: i18n.t('passes.admin.questFields.category') }))
-    fireEvent.click(await screen.findByRole('option', { name: i18n.t('passes.admin.questCategories.custom') }))
-
-    fireEvent.change(within(dialog).getByLabelText(i18n.t('passes.admin.questFields.actionUrl')), {
-      target: { value: 'https://community.example.org' },
-    })
-    fireEvent.change(within(dialog).getByLabelText(i18n.t('passes.admin.questFields.actionLabel')), {
-      target: { value: 'Community öffnen' },
-    })
-    fireEvent.click(within(dialog).getByRole('button', { name: '+100 XP' }))
-
-    fireEvent.click(within(dialog).getByRole('button', { name: i18n.t('common.save') }))
-    await waitFor(() =>
-      expect(passesApi.createQuestAdmin).toHaveBeenCalledWith(
-        1,
-        expect.objectContaining({
-          quest_type: 'link_visit',
-          required_module: null,
-          xp_reward: 100,
-          target_count: 1,
-          action_url: 'https://community.example.org',
-          action_label: 'Community öffnen',
-        }),
-      ),
-    )
-  })
-
-  it('GrantQuestDialog wählt Spieler per Benutzername und hakt Aufgabe ab', async () => {
+  it('AssignPlanDialog und RevokePlanDialog arbeiten ausschließlich über Benutzernamen', async () => {
     vi.mocked(passesApi.searchPassUsersAdmin).mockResolvedValue([
       { id: 7, username: 'alice', display_name: 'Alice' },
     ])
-    vi.mocked(passesApi.grantQuestAdmin).mockResolvedValue({
-      xp_gained: 100,
-    } as passesApi.PassQuestCompleteResponse)
+    vi.mocked(passesApi.assignPassPlanAdmin).mockResolvedValue({} as never)
+    vi.mocked(passesApi.revokePassPlanAdmin).mockResolvedValue({ ok: true, revoked_username: 'alice' })
+
+    const { unmount } = render(
+      <AssignPlanDialog open onOpenChange={vi.fn()} plans={[makePlan()]} onSaved={vi.fn()} />,
+    )
+
+    const assignDialog = await screen.findByRole('dialog')
+    fireEvent.change(within(assignDialog).getByLabelText(i18n.t('passes.admin.assignUsername')), {
+      target: { value: 'alice' },
+    })
+    fireEvent.click(within(assignDialog).getByRole('button', { name: i18n.t('passes.admin.assignSubmit') }))
+    await waitFor(() =>
+      expect(passesApi.assignPassPlanAdmin).toHaveBeenCalledWith(
+        expect.objectContaining({ username: 'alice', plan_id: 2 }),
+      ),
+    )
+    unmount()
 
     render(
-      <GrantQuestDialog
+      <RevokePlanDialog
         open
-        onOpenChange={vi.fn()}
-        quest={{
-          id: 50,
-          pass_id: 1,
-          title: 'Event-Sieg',
-          quest_type: 'manual',
-          xp_reward: 100,
-          target_count: 1,
-          max_completions_per_period: 1,
-          period: 'season',
-          sort_order: 0,
-          active: true,
-          current_progress: 0,
-          completion_count: 0,
-          completed: false,
-          has_secret_code: false,
+        subscriber={{
+          subscription_id: 5,
+          user_id: 7,
+          username: 'alice',
+          display_name: 'Alice',
+          plan_id: 2,
+          plan_slug: 'plus',
+          plan_name: 'Plus',
+          status: 'active',
+          source: 'admin',
+          billing_interval: 'month',
+          started_at: '2026-12-01T00:00:00Z',
+          current_period_end: null,
+          cancel_at_period_end: false,
+          note: null,
         }}
-        onGranted={vi.fn()}
+        onOpenChange={vi.fn()}
+        onRevoked={vi.fn()}
       />,
     )
 
-    const dialog = await screen.findByRole('dialog')
+    const revokeDialog = await screen.findByRole('dialog')
+    fireEvent.change(within(revokeDialog).getByLabelText(i18n.t('passes.admin.revokeReason')), {
+      target: { value: 'Missbrauch' },
+    })
+    fireEvent.click(within(revokeDialog).getByRole('button', { name: i18n.t('passes.admin.revokeSubmit') }))
     await waitFor(() =>
-      expect(within(dialog).getByRole('button', { name: i18n.t('passes.admin.grantUsername') })).not.toBeDisabled(),
+      expect(passesApi.revokePassPlanAdmin).toHaveBeenCalledWith({
+        username: 'alice',
+        reason: 'Missbrauch',
+      }),
     )
-    fireEvent.click(within(dialog).getByRole('button', { name: i18n.t('passes.admin.grantUsername') }))
-    fireEvent.click(await screen.findByRole('option', { name: 'alice (Alice)' }))
-    fireEvent.click(within(dialog).getByRole('button', { name: i18n.t('passes.admin.grantQuestSubmit') }))
-
-    await waitFor(() => expect(passesApi.grantQuestAdmin).toHaveBeenCalledWith(50, 'alice'))
-  })
-
-  it('summarizeRewardValue formatiert feste Euro-Gutscheine, bare MB-Werte und unterdrückt technische Badge-Keys', () => {
-    expect(summarizeRewardValue('coupon', JSON.stringify({ fixed_cents: 500 }))).toBe('5.00 €')
-    expect(summarizeRewardValue('vault_quota_mb', '250')).toBe('+250 MB')
-    expect(summarizeRewardValue('xp_boost', '150')).toBe('+150 XP')
-    expect(summarizeRewardValue('badge', JSON.stringify({ badge_key: 'internal_key' }))).toBeNull()
   })
 })

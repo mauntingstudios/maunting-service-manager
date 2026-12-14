@@ -11,7 +11,7 @@ from schemas._billing import BuyerBillingCheckoutBase, BuyerBillingDefaults
 
 
 CosmeticKind = Literal["avatar_frame", "profile_banner", "profile_background"]
-CosmeticSource = Literal["pass", "shop", "admin"]
+CosmeticSource = Literal["pass", "shop", "admin", "custom"]
 CosmeticPaymentMode = Literal["stripe", "demo", "unconfigured"]
 
 
@@ -70,6 +70,17 @@ class UserCosmeticEntryResponse(BaseModel):
     source_ref_id: int | None = None
     granted_at: datetime
     equipped: bool = False
+    is_custom: bool = False
+
+
+class CosmeticRightsResponse(BaseModel):
+    passes_enabled: bool = False
+    can_use_animated_cosmetics: bool = True
+    can_upload_custom_cosmetics: bool = False
+    max_custom_cosmetics: int = 0
+    custom_count: int = 0
+    includes_catalog_cosmetics: bool = False
+    profile_badge_text: str | None = None
 
 
 class CosmeticEquippedState(BaseModel):
@@ -84,6 +95,7 @@ class CosmeticEquippedState(BaseModel):
 class CosmeticMeResponse(BaseModel):
     items: list[UserCosmeticEntryResponse] = Field(default_factory=list)
     equipped: CosmeticEquippedState
+    rights: CosmeticRightsResponse | None = None
 
 
 class CosmeticEquipRequest(BaseModel):

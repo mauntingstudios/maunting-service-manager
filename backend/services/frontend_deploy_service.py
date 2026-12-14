@@ -134,9 +134,26 @@ def _mask_secret_values(text: str, secrets_to_mask: list[str]) -> str:
 
 
 def resolve_build_quota(db: Session, user_id: int | None) -> BuildQuota:
-    """Ermittelt das hoechste Build-Kontingent ueber alle Rollen eines Benutzers."""
+    """Ermittelt das Build-Kontingent (Pass-Stufe falls aktiv, sonst höchste Rolle)."""
     if not user_id:
         return BuildQuota()
+    user = db.get(User, user_id)
+    if user is not None:
+        from models import PassPlan
+        from services import pass_entitlement_service
+
+        if getattr(user, "is_owner", False) and pass_entitlement_service.is_passes_enabled(db) and db.query(PassPlan.id).first() is not None:
+            return BuildQuota(
+                max_cpu_cores=8,
+                max_memory_mb=16384,
+                build_timeout_seconds=1800,
+                max_concurrent_builds=10,
+                max_previews_per_server=50,
+            )
+        pass_plan = pass_entitlement_service.get_effective_pass_plan(db, user)
+        if pass_plan is not None:
+            return pass_entitlement_service.resolve_frontend_build_quota_from_pass(pass_plan)
+
     role_ids = list(
         db.scalars(select(UserRole.role_id).where(UserRole.user_id == user_id)).all()
     )

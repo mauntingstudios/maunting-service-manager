@@ -58,7 +58,7 @@ def upsert_role_quota(
 
 
 def get_effective_user_quota(db: Session, user: User) -> dict[str, object]:
-    """Effektives Projekt-/Speicherlimit eines Benutzers (hoechste Rolle + Pass-Bonus; 0 = unbegrenzt)."""
+    """Effektives Projekt-/Speicherlimit eines Benutzers (Pass-Stufe falls aktiv, sonst höchste Rolle; 0 = unbegrenzt)."""
     if getattr(user, "is_owner", False):
         return {
             "max_projects": 0,
@@ -67,6 +67,12 @@ def get_effective_user_quota(db: Session, user: User) -> dict[str, object]:
             "unlimited_projects": True,
             "unlimited_storage": True,
         }
+
+    from services import pass_entitlement_service
+
+    pass_plan = pass_entitlement_service.get_effective_pass_plan(db, user)
+    if pass_plan is not None:
+        return pass_entitlement_service.resolve_ai_project_quota_from_pass(pass_plan)
 
     role_ids = list(role_service.effective_user_role_ids(db, user))
     if not role_ids:
@@ -91,11 +97,8 @@ def get_effective_user_quota(db: Session, user: User) -> dict[str, object]:
         max_storage_bytes = 0
         eff_storage_mb = 0
     else:
-        from services import pass_service
-
-        bonus_bytes = pass_service.active_bonus_bytes(db, user.id, "ai_quota_mb")
-        max_storage_bytes = eff_storage * 1024 * 1024 + bonus_bytes
-        eff_storage_mb = max_storage_bytes // (1024 * 1024)
+        max_storage_bytes = eff_storage * 1024 * 1024
+        eff_storage_mb = eff_storage
 
     return {
         "max_projects": eff_projects,

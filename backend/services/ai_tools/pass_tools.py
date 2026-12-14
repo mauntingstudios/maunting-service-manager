@@ -1,8 +1,7 @@
-"""Singra-Werkzeuge fuer die Pass-Planung (Kontext lesen, Pass anlegen & anpassen)."""
+"""Singra-Werkzeuge für die Pass-Planung (Konto-Abo-Stufen lesen & vorschlagen)."""
 
 from __future__ import annotations
 
-import json
 from typing import Any
 
 from fastapi import HTTPException
@@ -10,29 +9,19 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from models import (
-    CosmeticItem,
-    Pass,
-    PassQuest,
-    PassTier,
+    PassPlan,
     ShopCoupon,
     Team,
     TeamMember,
     User,
+    UserPassSubscription,
 )
-from models.passes import (
-    PASS_QUEST_MODULES,
-    PASS_QUEST_PERIODS,
-    PASS_QUEST_TYPES,
-    PASS_REWARD_TYPES,
-    PASS_STATUSES,
-)
-from services import ai_memory_service, pass_code_pool_service, pass_service
+from services import ai_memory_service, pass_entitlement_service, pass_service
 from services.ai_redaction import redact_sensitive_text
 from services.ai_tool_spec import spaet, spaet_vorschlag, werkzeug
 from services.ai_tools.base import _RATIONALE_REQUIRED, _RATIONALE_SCHEMA, _function
 from services.dis_client import DisDecryptionError, DisSidecarError
-from services.panel_settings_service import PanelSettingsService
-from services.pass_quest_catalog import available_quest_catalog_for_flags
+
 
 _MAX_PERSONAL_MEMORIES = 20
 _MAX_TEAM_MEMORIES = 20
@@ -95,83 +84,66 @@ def _read_pass_planning_context(
     from services.ai_proposals.pass_proposals import require_pass_manage
 
     require_pass_manage(db, user)
+    pass_entitlement_service.ensure_default_pass_plans(db)
 
-    all_settings = PanelSettingsService.get_all(db=db)
-    flags = pass_service.active_module_flags(all_settings, db=db)
-    panel_modules = {
-        "social_enabled": flags["social"],
-        "docs_enabled": flags["docs"],
-        "vault_enabled": flags["vault"],
-        "shop_enabled": flags["shop"],
-        "notes_enabled": flags["notes"],
-        "calendar_enabled": flags["calendar"],
-        "teams_enabled": flags["teams"],
-        "ai_enabled": flags["ai"],
-        "server_enabled": flags["server"],
-    }
+    active_modules = pass_service._active_modules(db)
+    plans = (
+        db.query(PassPlan)
+        .order_by(PassPlan.sort_order.asc(), PassPlan.id.asc())
+        .all()
+    )
+    sub_counts = dict(
+        db.query(
+            UserPassSubscription.plan_id,
+            func.count(UserPassSubscription.id),
+        )
+        .filter(UserPassSubscription.status.in_(("active", "past_due")))
+        .group_by(UserPassSubscription.plan_id)
+        .all()
+    )
 
-    passes = db.query(Pass).order_by(Pass.id.desc()).limit(25).all()
-    pass_ids = [p.id for p in passes]
-    tier_counts: dict[int, int] = {}
-    quest_counts: dict[int, int] = {}
-    if pass_ids:
-        tier_counts = {
-            int(pid): int(cnt)
-            for pid, cnt in db.query(PassTier.pass_id, func.count(PassTier.id))
-            .filter(PassTier.pass_id.in_(pass_ids))
-            .group_by(PassTier.pass_id)
-            .all()
-        }
-        quest_counts = {
-            int(pid): int(cnt)
-            for pid, cnt in db.query(PassQuest.pass_id, func.count(PassQuest.id))
-            .filter(PassQuest.pass_id.in_(pass_ids))
-            .group_by(PassQuest.pass_id)
-            .all()
-        }
-
-    def _perks_dict(raw: str | None) -> dict[str, Any] | None:
-        if not raw:
-            return None
-        try:
-            parsed = json.loads(raw)
-            return parsed if isinstance(parsed, dict) else None
-        except (ValueError, TypeError):
-            return None
-
-    passes_summary = [
+    plans_summary = [
         {
             "id": p.id,
             "slug": p.slug,
-            "title": p.title,
-            "season_name": p.season_name,
-            "chapter_name": p.chapter_name,
-            "status": p.status,
-            "starts_at": p.starts_at.isoformat() if p.starts_at else None,
-            "ends_at": p.ends_at.isoformat() if p.ends_at else None,
-            "paid_price_cents": int(p.paid_price_cents),
-            "level_price_cents": int(p.level_price_cents),
-            "currency": p.currency,
-            "max_level": int(p.max_level),
-            "xp_per_level": int(p.xp_per_level),
-            "daily_checkin_xp": int(p.daily_checkin_xp),
-            "streak_bonus_xp": int(p.streak_bonus_xp),
-            "token_name": p.token_name,
+            "name": p.name,
+            "tagline": p.tagline,
+            "sort_order": int(p.sort_order),
+            "is_default_free": bool(p.is_default_free),
             "is_featured": bool(p.is_featured),
-            "instant_perks": _perks_dict(p.instant_perks_json),
-            "tiers_count": tier_counts.get(p.id, 0),
-            "quests_count": quest_counts.get(p.id, 0),
+            "active": bool(p.active),
+            "monthly_price_cents": int(p.monthly_price_cents),
+            "yearly_price_cents": p.yearly_price_cents,
+            "currency": p.currency,
+            "ai_daily_token_limit": p.ai_daily_token_limit,
+            "ai_monthly_token_limit": p.ai_monthly_token_limit,
+            "ai_router_only": bool(p.ai_router_only),
+            "vault_quota_mb": p.vault_quota_mb,
+            "ai_max_projects": p.ai_max_projects,
+            "ai_project_storage_mb": p.ai_project_storage_mb,
+            "max_backups_per_server": p.max_backups_per_server,
+            "max_backup_storage_mb": p.max_backup_storage_mb,
+            "auto_backups_enabled": bool(p.auto_backups_enabled),
+            "max_active_lifetime_servers": p.max_active_lifetime_servers,
+            "max_teams_owned": p.max_teams_owned,
+            "max_team_members": p.max_team_members,
+            "can_use_animated_cosmetics": bool(p.can_use_animated_cosmetics),
+            "can_upload_custom_cosmetics": bool(p.can_upload_custom_cosmetics),
+            "max_custom_cosmetics": int(p.max_custom_cosmetics),
+            "includes_catalog_cosmetics": bool(p.includes_catalog_cosmetics),
+            "profile_badge_text": p.profile_badge_text,
+            "subscriber_count": int(sub_counts.get(p.id, 0)),
         }
-        for p in passes
+        for p in plans
     ]
 
     coupons: list[dict[str, Any]] = []
-    if panel_modules["shop_enabled"]:
+    if active_modules["shop"]:
         for cp in (
             db.query(ShopCoupon)
             .filter(ShopCoupon.active.is_(True))
             .order_by(ShopCoupon.id.desc())
-            .limit(25)
+            .limit(20)
             .all()
         ):
             coupons.append(
@@ -186,154 +158,82 @@ def _read_pass_planning_context(
                 }
             )
 
-    cosmetics = [
-        {
-            "id": item.id,
-            "slug": item.slug,
-            "title": item.title,
-            "kind": item.kind,
-            "is_animated": bool(item.is_animated),
-            "shop_enabled": bool(item.shop_enabled),
-        }
-        for item in db.query(CosmeticItem)
-        .filter(CosmeticItem.active.is_(True))
-        .order_by(CosmeticItem.id.desc())
-        .limit(40)
-        .all()
-    ]
-
-    code_pools = [
-        {
-            "id": pool["id"],
-            "name": pool["name"],
-            "available_codes": pool["available_codes"],
-            "code_format_hint": pool["code_format_hint"],
-        }
-        for pool in pass_code_pool_service.list_pools(db)[:30]
-    ]
-
     personal_memories, team_memories, memories_unavailable = _collect_planning_memories(
         db, user
     )
 
     return {
-        "passes": passes_summary,
+        "brand_name": pass_entitlement_service.pass_brand_name(db),
+        "plans": plans_summary,
         "active_coupons": coupons,
-        "cosmetics": cosmetics,
-        "code_pools": code_pools,
-        "panel_modules": panel_modules,
-        "available_quest_types": available_quest_catalog_for_flags(
-            flags, include_secret_code=False
-        ),
+        "active_modules": active_modules,
         "personal_memories": personal_memories,
         "team_memories": team_memories,
         "memories_unavailable": memories_unavailable,
     }
 
 
-_INSTANT_PERKS_SCHEMA: dict[str, Any] = {
-    "type": "object",
-    "properties": {
-        "vault_quota_mb": {"type": "integer", "minimum": 0, "maximum": 100000},
-        "ai_quota_mb": {"type": "integer", "minimum": 0, "maximum": 100000},
-        "xp_multiplier": {"type": "number", "enum": [1, 1.25, 1.5, 2]},
-    },
-    "additionalProperties": False,
-}
-
-_TIER_ITEM_SCHEMA: dict[str, Any] = {
-    "type": "object",
-    "properties": {
-        "level": {"type": "integer", "minimum": 1, "maximum": 500},
-        "track": {"type": "string", "enum": ["free", "paid"]},
-        "title": {"type": "string", "minLength": 1, "maxLength": 160},
-        "reward_type": {"type": "string", "enum": list(PASS_REWARD_TYPES)},
-        "reward_value": {"type": ["string", "object"]},
-        "cosmetic_id": {"type": "integer", "minimum": 1},
-        "coupon_id": {"type": "integer", "minimum": 1},
-        "code_pool_id": {"type": "integer", "minimum": 1},
-    },
-    "required": ["level", "track", "title", "reward_type"],
-    "additionalProperties": False,
-}
-
-_QUEST_ITEM_SCHEMA: dict[str, Any] = {
-    "type": "object",
-    "properties": {
-        "title": {"type": "string", "minLength": 1, "maxLength": 160},
-        "description": {"type": "string", "maxLength": 500},
-        "quest_type": {"type": "string", "enum": list(PASS_QUEST_TYPES)},
-        "target_count": {"type": "integer", "minimum": 1, "maximum": 1000},
-        "max_completions_per_period": {"type": "integer", "minimum": 1, "maximum": 100},
-        "xp_reward": {"type": "integer", "minimum": 1, "maximum": 100000},
-        "period": {"type": "string", "enum": list(PASS_QUEST_PERIODS)},
-        "required_module": {"type": "string", "enum": list(PASS_QUEST_MODULES)},
-        "sort_order": {"type": "integer", "minimum": 0, "maximum": 10000},
-        "action_url": {"type": "string", "maxLength": 500},
-        "action_label": {"type": "string", "maxLength": 64},
-        "active": {"type": "boolean"},
-    },
-    "required": ["title", "quest_type", "xp_reward", "period"],
-    "additionalProperties": False,
-}
-
-_PASS_COMMON_PROPS: dict[str, Any] = {
-    "title": {"type": "string", "minLength": 1, "maxLength": 160},
-    "season_name": {"type": "string", "minLength": 1, "maxLength": 80},
-    "chapter_name": {"type": ["string", "null"], "maxLength": 80},
-    "description": {"type": ["string", "null"], "maxLength": 4000},
-    "status": {"type": "string", "enum": list(PASS_STATUSES)},
-    "starts_at": {"type": ["string", "null"]},
-    "ends_at": {"type": ["string", "null"]},
-    "paid_price_cents": {"type": "integer", "minimum": 0},
-    "level_price_cents": {"type": "integer", "minimum": 0},
-    "currency": {"type": "string", "maxLength": 3},
-    "max_level": {"type": "integer", "minimum": 1, "maximum": 500},
-    "xp_per_level": {"type": "integer", "minimum": 1, "maximum": 100000},
-    "daily_checkin_xp": {"type": "integer", "minimum": 0, "maximum": 100000},
-    "streak_bonus_xp": {"type": "integer", "minimum": 0, "maximum": 100000},
-    "token_name": {"type": "string", "maxLength": 64},
+_PASS_PLAN_PROPS: dict[str, Any] = {
+    "plan_id": {"type": "integer", "minimum": 1},
+    "slug": {"type": "string", "minLength": 2, "maxLength": 64},
+    "name": {"type": "string", "minLength": 1, "maxLength": 120},
+    "tagline": {"type": ["string", "null"], "maxLength": 200},
+    "description": {"type": ["string", "null"], "maxLength": 2000},
+    "accent_color": {"type": "string", "maxLength": 24},
+    "badge_label": {"type": ["string", "null"], "maxLength": 64},
+    "sort_order": {"type": "integer", "minimum": 0, "maximum": 1000},
     "is_featured": {"type": "boolean"},
-    "instant_perks": _INSTANT_PERKS_SCHEMA,
+    "active": {"type": "boolean"},
+    "monthly_price_cents": {"type": "integer", "minimum": 0, "maximum": 10000000},
+    "yearly_price_cents": {"type": ["integer", "null"], "minimum": 0, "maximum": 50000000},
+    "currency": {"type": "string", "maxLength": 8},
+    "ai_five_hour_token_limit": {"type": ["integer", "null"], "minimum": 0},
+    "ai_daily_token_limit": {"type": ["integer", "null"], "minimum": 0},
+    "ai_weekly_token_limit": {"type": ["integer", "null"], "minimum": 0},
+    "ai_monthly_token_limit": {"type": ["integer", "null"], "minimum": 0},
+    "ai_monthly_realtime_minutes_limit": {"type": ["integer", "null"], "minimum": 0},
+    "ai_monthly_dictation_minutes_limit": {"type": ["integer", "null"], "minimum": 0},
+    "ai_max_reasoning_effort": {"type": ["integer", "null"], "minimum": 0, "maximum": 5},
+    "ai_max_memory_entries": {"type": ["integer", "null"], "minimum": 0},
+    "ai_max_attachment_storage_mb": {"type": ["integer", "null"], "minimum": 0},
+    "ai_router_only": {"type": "boolean"},
+    "ai_soft_cap_downgrade": {"type": "boolean"},
+    "vault_quota_mb": {"type": ["integer", "null"], "minimum": 0},
+    "ai_max_projects": {"type": ["integer", "null"], "minimum": 0},
+    "ai_project_storage_mb": {"type": ["integer", "null"], "minimum": 0},
+    "max_backups_per_server": {"type": ["integer", "null"], "minimum": 1, "maximum": 500},
+    "max_backup_storage_mb": {"type": ["integer", "null"], "minimum": 0},
+    "auto_backups_enabled": {"type": "boolean"},
+    "max_active_lifetime_servers": {"type": ["integer", "null"], "minimum": 0, "maximum": 1000},
+    "max_teams_owned": {"type": ["integer", "null"], "minimum": 0, "maximum": 500},
+    "max_team_members": {"type": ["integer", "null"], "minimum": 1, "maximum": 1000},
+    "can_use_animated_cosmetics": {"type": "boolean"},
+    "can_upload_custom_cosmetics": {"type": "boolean"},
+    "max_custom_cosmetics": {"type": "integer", "minimum": 0, "maximum": 500},
+    "includes_catalog_cosmetics": {"type": "boolean"},
+    "profile_badge_text": {"type": ["string", "null"], "maxLength": 40},
 }
 
 _READ_PASS_PLANNING_CONTEXT = _function(
     "read_pass_planning_context",
-    "Liest Paesse, aktive Module, verfuegbare Aufgabentypen, Coupons, Kosmetik, Code-Pools und Memories.",
+    "Liest aktuelle Konto-Pass-Stufen, Markenname, aktive Module, Coupons und Memories.",
     {},
     [],
 )
 
-_PROPOSE_PASS_DRAFT = _function(
-    "propose_pass_draft",
-    "Schlaegt einen neuen Pass (optional endlos ohne ends_at) samt Stufen und Aufgaben vor (Standard status='draft').",
+_PROPOSE_PASS_PLAN_UPSERT = _function(
+    "propose_pass_plan_upsert",
+    "Schlägt eine neue Konto-Pass-Stufe vor oder passt eine bestehende Stufe (inkl. KI-, Speicher-, Backup-, Lifetime- und Kosmetik-Grenzen) zur Bestätigung an.",
     {
-        **_PASS_COMMON_PROPS,
-        "tiers": {"type": "array", "maxItems": 200, "items": _TIER_ITEM_SCHEMA},
-        "quests": {"type": "array", "maxItems": 200, "items": _QUEST_ITEM_SCHEMA},
+        **_PASS_PLAN_PROPS,
         **_RATIONALE_SCHEMA,
     },
-    ["title", "season_name", *_RATIONALE_REQUIRED],
-)
-
-_PROPOSE_PASS_UPDATE = _function(
-    "propose_pass_update",
-    "Aktualisiert einen bestehenden Pass (Metadaten, Laufzeit, Preise, Vorteile) und ergaenzt optional Stufen oder Aufgaben.",
-    {
-        "pass_id": {"type": "integer", "minimum": 1},
-        **_PASS_COMMON_PROPS,
-        "notify_users": {"type": "boolean"},
-        "add_tiers": {"type": "array", "maxItems": 200, "items": _TIER_ITEM_SCHEMA},
-        "add_quests": {"type": "array", "maxItems": 200, "items": _QUEST_ITEM_SCHEMA},
-        **_RATIONALE_SCHEMA,
-    },
-    ["pass_id", *_RATIONALE_REQUIRED],
+    [*_RATIONALE_REQUIRED],
 )
 
 DEFINITIONEN = [
     _READ_PASS_PLANNING_CONTEXT,
-    _PROPOSE_PASS_DRAFT,
-    _PROPOSE_PASS_UPDATE,
+    _PROPOSE_PASS_PLAN_UPSERT,
 ]
 
 werkzeug(
@@ -342,36 +242,21 @@ werkzeug(
     gruppe="passes",
     recht="ai.passes.manage",
     recht_global=True,
-    hinweis="Liest Paesse, aktive Module, Aufgabentypen, Coupons, Kosmetik, Code-Pools und Memories.",
+    hinweis="Liest Pass-Stufen, aktive Module, Coupons und Memories.",
     global_handler=_read_pass_planning_context,
 )
 werkzeug(
-    _PROPOSE_PASS_DRAFT,
+    _PROPOSE_PASS_PLAN_UPSERT,
     art="global_write",
     gruppe="passes",
     recht="ai.passes.manage",
     recht_global=True,
     immer_bestaetigen=True,
-    hinweis="Schlaegt einen neuen Pass samt Stufen und Aufgaben zur Bestaetigung vor.",
+    hinweis="Schlägt eine Pass-Stufe (neu oder geändert) zur Bestätigung vor.",
     vorschlag=spaet_vorschlag(
-        "services.ai_proposals.pass_proposals._pass_draft_payload"
+        "services.ai_proposals.pass_proposals._pass_plan_upsert_payload"
     ),
     ausfuehren=spaet(
-        "services.ai_proposals.pass_proposals._ausfuehren_pass_draft"
-    ),
-)
-werkzeug(
-    _PROPOSE_PASS_UPDATE,
-    art="global_write",
-    gruppe="passes",
-    recht="ai.passes.manage",
-    recht_global=True,
-    immer_bestaetigen=True,
-    hinweis="Passt einen bestehenden Pass an oder ergaenzt Stufen und Aufgaben zur Bestaetigung.",
-    vorschlag=spaet_vorschlag(
-        "services.ai_proposals.pass_proposals._pass_update_payload"
-    ),
-    ausfuehren=spaet(
-        "services.ai_proposals.pass_proposals._ausfuehren_pass_update"
+        "services.ai_proposals.pass_proposals._ausfuehren_pass_plan_upsert"
     ),
 )

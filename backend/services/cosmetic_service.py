@@ -698,8 +698,20 @@ def resolve_users_cosmetic_urls(
         .all()
     )
 
+    from services.pass_entitlement_service import resolve_cosmetic_rights_for_user
+
+    rights_cache: dict[int, dict[str, Any]] = {}
     for u in users:
         urls = result[u.id]
+        has_equipped = any(
+            getattr(u, col_name, None) is not None
+            for _f, _ek, col_name, _ok in _SLOT_DEFS
+        )
+        if not has_equipped:
+            continue
+        rights = rights_cache.setdefault(
+            u.id, resolve_cosmetic_rights_for_user(db, u)
+        )
         for _field, expected_kind, col_name, out_key in _SLOT_DEFS:
             cid = getattr(u, col_name, None)
             if cid is None:
@@ -707,7 +719,14 @@ def resolve_users_cosmetic_urls(
             item = active_items.get(int(cid))
             if item is None or item.kind != expected_kind:
                 continue
-            if (u.id, item.id) in owned_pairs:
+            if item.is_animated and not rights["can_use_animated_cosmetics"]:
+                continue
+            allowed = (
+                item.owner_user_id == u.id
+                or (item.owner_user_id is None and (u.id, item.id) in owned_pairs)
+                or (item.owner_user_id is None and bool(rights["includes_catalog_cosmetics"]))
+            )
+            if allowed:
                 urls[out_key] = build_asset_url(item.id, static=False)
     return result
 
@@ -755,6 +774,9 @@ def equip_cosmetics(
     banner_id: int | None = None,
     background_id: int | None = None,
 ) -> dict[str, Any]:
+    from services.pass_entitlement_service import resolve_cosmetic_rights_for_user
+
+    rights = resolve_cosmetic_rights_for_user(db, user)
     requested = {
         "frame_id": frame_id,
         "banner_id": banner_id,
@@ -771,19 +793,29 @@ def equip_cosmetics(
         item = db.query(CosmeticItem).filter(CosmeticItem.id == cid).first()
         if item is None:
             raise CosmeticNotFoundError("Kosmetik-Artikel nicht gefunden.")
+        if item.owner_user_id is not None and item.owner_user_id != user.id:
+            raise CosmeticForbiddenError("Du besitzt diesen Kosmetik-Artikel nicht.")
         if item.kind != expected_kind:
             raise CosmeticValidationError("Dieser Artikel passt nicht zu diesem Profilbereich.")
         if not item.active:
             raise CosmeticForbiddenError("Dieser Artikel ist derzeit deaktiviert.")
-        owned = (
-            db.query(UserCosmetic.id)
-            .filter(
-                UserCosmetic.user_id == user.id,
-                UserCosmetic.cosmetic_id == item.id,
-                UserCosmetic.revoked_at.is_(None),
+        if item.is_animated and not rights["can_use_animated_cosmetics"]:
+            raise CosmeticForbiddenError(
+                "Animierte Kosmetik erfordert eine höhere Pass-Stufe."
             )
-            .first()
-            is not None
+        owned = (
+            item.owner_user_id == user.id
+            or (
+                db.query(UserCosmetic.id)
+                .filter(
+                    UserCosmetic.user_id == user.id,
+                    UserCosmetic.cosmetic_id == item.id,
+                    UserCosmetic.revoked_at.is_(None),
+                )
+                .first()
+                is not None
+            )
+            or (item.owner_user_id is None and bool(rights["includes_catalog_cosmetics"]))
         )
         if not owned:
             raise CosmeticForbiddenError("Du besitzt diesen Kosmetik-Artikel nicht.")
@@ -792,9 +824,6 @@ def equip_cosmetics(
     for col_name, value in updates.items():
         setattr(user, col_name, value)
     _invalidate_user_cache(user)
-    from services import pass_service
-
-    pass_service.record_quest_event(db, user.id, "profile_update")
     db.commit()
     db.refresh(user)
     _invalidate_user_cache(user)
@@ -802,12 +831,17 @@ def equip_cosmetics(
 
 
 def get_user_cosmetics_me(db: Session, user: User) -> dict[str, Any]:
+    from services.pass_entitlement_service import resolve_cosmetic_rights_for_user
+
+    rights = resolve_cosmetic_rights_for_user(db, user)
     rows = (
         db.query(UserCosmetic, CosmeticItem)
         .join(CosmeticItem, CosmeticItem.id == UserCosmetic.cosmetic_id)
         .filter(
             UserCosmetic.user_id == user.id,
             UserCosmetic.revoked_at.is_(None),
+            (CosmeticItem.owner_user_id.is_(None))
+            | (CosmeticItem.owner_user_id == user.id),
         )
         .order_by(UserCosmetic.granted_at.desc(), UserCosmetic.id.desc())
         .all()
@@ -824,10 +858,14 @@ def get_user_cosmetics_me(db: Session, user: User) -> dict[str, Any]:
 
     seen_cosmetics: set[int] = set()
     items_out: list[dict[str, Any]] = []
+    custom_count = 0
     for uc, item in rows:
         if item.id in seen_cosmetics:
             continue
         seen_cosmetics.add(item.id)
+        is_custom = item.owner_user_id == user.id
+        if is_custom:
+            custom_count += 1
         items_out.append(
             {
                 "id": uc.id,
@@ -842,12 +880,49 @@ def get_user_cosmetics_me(db: Session, user: User) -> dict[str, Any]:
                 "asset_url": build_asset_url(item.id, static=False),
                 "static_asset_url": build_asset_url(item.id, static=True),
                 "active": bool(item.active),
-                "source": uc.source,
+                "source": "custom" if is_custom else uc.source,
                 "source_ref_id": uc.source_ref_id,
                 "granted_at": uc.granted_at,
                 "equipped": equipped_ids.get(item.kind) == item.id,
+                "is_custom": is_custom,
             }
         )
+
+    if rights["includes_catalog_cosmetics"]:
+        catalog_rows = (
+            db.query(CosmeticItem)
+            .filter(
+                CosmeticItem.owner_user_id.is_(None),
+                CosmeticItem.active.is_(True),
+            )
+            .order_by(CosmeticItem.kind.asc(), CosmeticItem.id.asc())
+            .all()
+        )
+        for item in catalog_rows:
+            if item.id in seen_cosmetics:
+                continue
+            seen_cosmetics.add(item.id)
+            items_out.append(
+                {
+                    "id": -item.id,
+                    "cosmetic_id": item.id,
+                    "slug": item.slug,
+                    "title": item.title,
+                    "description": item.description,
+                    "kind": item.kind,
+                    "is_animated": bool(item.is_animated),
+                    "width": int(item.width),
+                    "height": int(item.height),
+                    "asset_url": build_asset_url(item.id, static=False),
+                    "static_asset_url": build_asset_url(item.id, static=True),
+                    "active": bool(item.active),
+                    "source": "pass",
+                    "source_ref_id": None,
+                    "granted_at": item.created_at,
+                    "equipped": equipped_ids.get(item.kind) == item.id,
+                    "is_custom": False,
+                }
+            )
 
     return {
         "items": items_out,
@@ -857,13 +932,21 @@ def get_user_cosmetics_me(db: Session, user: User) -> dict[str, Any]:
             "background_id": equipped_ids["profile_background"],
             **urls,
         },
+        "rights": {
+            **rights,
+            "custom_count": custom_count,
+        },
     }
 
 
 def get_cosmetics_shop(db: Session, user: User | None) -> dict[str, Any]:
     rows = (
         db.query(CosmeticItem)
-        .filter(CosmeticItem.active.is_(True), CosmeticItem.shop_enabled.is_(True))
+        .filter(
+            CosmeticItem.owner_user_id.is_(None),
+            CosmeticItem.active.is_(True),
+            CosmeticItem.shop_enabled.is_(True),
+        )
         .order_by(CosmeticItem.kind.asc(), CosmeticItem.price_cents.asc(), CosmeticItem.id.desc())
         .all()
     )
@@ -902,6 +985,7 @@ def get_cosmetics_shop(db: Session, user: User | None) -> dict[str, Any]:
 def list_cosmetics_admin(db: Session) -> list[dict[str, Any]]:
     rows = (
         db.query(CosmeticItem)
+        .filter(CosmeticItem.owner_user_id.is_(None))
         .order_by(CosmeticItem.created_at.desc(), CosmeticItem.id.desc())
         .all()
     )
@@ -1006,7 +1090,11 @@ def update_cosmetic_admin(
     currency: str | None = None,
     active: bool | None = None,
 ) -> dict[str, Any]:
-    item = db.query(CosmeticItem).filter(CosmeticItem.id == cosmetic_id).first()
+    item = (
+        db.query(CosmeticItem)
+        .filter(CosmeticItem.id == cosmetic_id, CosmeticItem.owner_user_id.is_(None))
+        .first()
+    )
     if item is None:
         raise CosmeticNotFoundError("Kosmetik-Artikel nicht gefunden.")
 
@@ -1047,7 +1135,11 @@ def delete_cosmetic_admin(
     actor: User,
     cosmetic_id: int,
 ) -> None:
-    item = db.query(CosmeticItem).filter(CosmeticItem.id == cosmetic_id).first()
+    item = (
+        db.query(CosmeticItem)
+        .filter(CosmeticItem.id == cosmetic_id, CosmeticItem.owner_user_id.is_(None))
+        .first()
+    )
     if item is None:
         raise CosmeticNotFoundError("Kosmetik-Artikel nicht gefunden.")
 
@@ -1101,6 +1193,159 @@ def get_cosmetic_asset_bytes(
     return raw, etag
 
 
+def create_custom_cosmetic(
+    db: Session,
+    user: User,
+    *,
+    title: str,
+    kind: str,
+    raw_bytes: bytes,
+) -> dict[str, Any]:
+    """Ermöglicht berechtigten Pass-Nutzern eigene Rahmen/Banner/Hintergründe über die 1:1-Vorlage."""
+    from services.pass_entitlement_service import resolve_cosmetic_rights_for_user
+
+    rights = resolve_cosmetic_rights_for_user(db, user)
+    if not rights["can_upload_custom_cosmetics"]:
+        raise CosmeticForbiddenError(
+            "Eigene Kosmetik-Uploads sind in deiner aktuellen Pass-Stufe nicht enthalten."
+        )
+    max_custom = int(rights["max_custom_cosmetics"] or 0)
+    current_custom = int(
+        db.query(func.count(CosmeticItem.id))
+        .filter(CosmeticItem.owner_user_id == user.id)
+        .scalar()
+        or 0
+    )
+    if max_custom > 0 and current_custom >= max_custom:
+        raise CosmeticForbiddenError(
+            f"Upload-Limit erreicht ({current_custom}/{max_custom} eigene Designs)."
+        )
+
+    clean_title = (title or "").strip()
+    if not clean_title or len(clean_title) > 160:
+        raise CosmeticValidationError("Titel muss zwischen 1 und 160 Zeichen lang sein.")
+    if kind not in COSMETIC_KINDS:
+        raise CosmeticValidationError("Ungültiger Kosmetik-Typ.")
+
+    main_bytes, static_bytes, is_animated, width, height = sanitize_cosmetic_upload(
+        raw_bytes, kind
+    )
+    if is_animated and not rights["can_use_animated_cosmetics"]:
+        raise CosmeticForbiddenError(
+            "Animierte Grafiken erfordern eine passende Pass-Stufe."
+        )
+
+    base_id = uuid4().hex
+    file_name = f"{base_id}.webp"
+    static_file_name = f"{base_id}_static.webp"
+    target_dir = cosmetics_dir()
+    main_path = resolve_scoped_dir(target_dir, file_name)
+    static_path = resolve_scoped_dir(target_dir, static_file_name)
+    main_path.write_bytes(main_bytes)
+    static_path.write_bytes(static_bytes)
+
+    now = _now()
+    item = CosmeticItem(
+        slug=f"custom-{user.id}-{base_id[:12]}",
+        title=clean_title,
+        description=None,
+        kind=kind,
+        file_name=file_name,
+        static_file_name=static_file_name,
+        is_animated=is_animated,
+        width=width,
+        height=height,
+        shop_enabled=False,
+        price_cents=0,
+        currency="EUR",
+        active=True,
+        created_by=user.id,
+        owner_user_id=user.id,
+        created_at=now,
+        updated_at=now,
+    )
+    try:
+        db.add(item)
+        db.flush()
+        uc = UserCosmetic(
+            user_id=user.id,
+            cosmetic_id=item.id,
+            source="custom",
+            source_ref_id=None,
+            granted_at=now,
+        )
+        db.add(uc)
+        db.flush()
+    except Exception:
+        unlink_scoped_file(target_dir, file_name)
+        unlink_scoped_file(target_dir, static_file_name)
+        db.rollback()
+        raise
+
+    audit_service.record_privileged_action(
+        db,
+        user_id=user.id,
+        action="cosmetics.custom.uploaded",
+        target_type="cosmetic_item",
+        target_id=item.id,
+        details={"kind": kind, "is_animated": is_animated},
+    )
+    db.commit()
+    db.refresh(item)
+    return {
+        "id": uc.id,
+        "cosmetic_id": item.id,
+        "slug": item.slug,
+        "title": item.title,
+        "description": item.description,
+        "kind": item.kind,
+        "is_animated": bool(item.is_animated),
+        "width": int(item.width),
+        "height": int(item.height),
+        "asset_url": build_asset_url(item.id, static=False),
+        "static_asset_url": build_asset_url(item.id, static=True),
+        "active": bool(item.active),
+        "source": "custom",
+        "source_ref_id": None,
+        "granted_at": uc.granted_at,
+        "equipped": False,
+        "is_custom": True,
+    }
+
+
+def delete_custom_cosmetic(db: Session, user: User, cosmetic_id: int) -> None:
+    item = (
+        db.query(CosmeticItem)
+        .filter(
+            CosmeticItem.id == cosmetic_id,
+            CosmeticItem.owner_user_id == user.id,
+        )
+        .first()
+    )
+    if item is None:
+        raise CosmeticNotFoundError("Eigenes Kosmetik-Design nicht gefunden.")
+
+    file_name = item.file_name
+    static_file_name = item.static_file_name
+    for _f, _k, col_name, _uk in _SLOT_DEFS:
+        if getattr(user, col_name, None) == item.id:
+            setattr(user, col_name, None)
+    _invalidate_user_cache(user)
+    db.delete(item)
+    audit_service.record_privileged_action(
+        db,
+        user_id=user.id,
+        action="cosmetics.custom.deleted",
+        target_type="cosmetic_item",
+        target_id=cosmetic_id,
+        details={"kind": item.kind},
+    )
+    db.commit()
+    target_dir = cosmetics_dir()
+    unlink_scoped_file(target_dir, file_name)
+    unlink_scoped_file(target_dir, static_file_name)
+
+
 def create_cosmetic_checkout(
     db: Session,
     user: User,
@@ -1117,7 +1362,11 @@ def create_cosmetic_checkout(
     return_url: str | None = None,
     cancel_url: str | None = None,
 ) -> dict[str, Any]:
-    cosmetic = db.query(CosmeticItem).filter(CosmeticItem.id == cosmetic_id).first()
+    cosmetic = (
+        db.query(CosmeticItem)
+        .filter(CosmeticItem.id == cosmetic_id, CosmeticItem.owner_user_id.is_(None))
+        .first()
+    )
     if cosmetic is None:
         raise CosmeticNotFoundError("Kosmetik-Artikel nicht gefunden.")
     if not cosmetic.active or not cosmetic.shop_enabled:

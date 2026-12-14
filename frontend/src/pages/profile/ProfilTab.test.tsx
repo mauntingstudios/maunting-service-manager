@@ -168,19 +168,12 @@ describe('ProfilTab (WYSIWYG-Profil)', () => {
         next_level_points: 260,
       },
       pass_summary: {
-        member_since_season: 'Season 1',
-        completed_passes_count: 1,
-        active_passes_count: 1,
-        earned_rewards_count: 5,
-        badges: [
-          {
-            reward_id: 10,
-            reward_label: 'Saison-Sieger',
-            pass_title: 'Maunting Pass',
-            season_name: 'Season 1',
-            granted_at: '2026-12-12T00:00:00Z',
-          },
-        ],
+        brand_name: 'Maunting Pass',
+        plan_name: 'Pro',
+        plan_slug: 'pro',
+        badge_text: 'PRO',
+        accent_color: '#8b5cf6',
+        is_paid: true,
       },
     })
   })
@@ -191,9 +184,9 @@ describe('ProfilTab (WYSIWYG-Profil)', () => {
     expect(await screen.findByText('Zocke am liebsten Survival-Server.')).toBeInTheDocument()
     expect(screen.getByRole('heading', { name: t('social.profile.activityTitle') })).toBeInTheDocument()
     expect(screen.getByRole('heading', { name: t('social.profile.achievementsTitle') })).toBeInTheDocument()
-    expect(screen.getByRole('heading', { name: t('social.profile.passesTitle') })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Maunting Pass' })).toBeInTheDocument()
     expect(screen.getByText('Erster Server')).toBeInTheDocument()
-    expect(screen.getByText('Saison-Sieger')).toBeInTheDocument()
+    expect(screen.getByText('PRO')).toBeInTheDocument()
 
     // msm-panel statt msm-card, damit .mui-settings die abgerundete Banner-Karte nicht plattdrückt
     expect(container.querySelector('section.msm-panel')).not.toBeNull()

@@ -4338,7 +4338,8 @@
       "reset": "Reset to default",
       "done": "Done",
       "limitReached": "You can pin at most {{max}} tabs at once."
-    }
+    },
+    "passesSummaryLine": "{{tokens}} AI tokens/mo · {{vault}} Vault · {{lifetime}} lifetime servers"
   },
   "auth": {
     "login": "Sign in",
@@ -5085,10 +5086,10 @@
     "socialEnabled": "Social, friends & E2EE chat hub",
     "socialEnabledHint": "Enables community, friends, achievements and E2EE direct messages.",
     "passesEnabled": "Modular pass system",
-    "passesEnabledHint": "Enables seasonal passes, daily check-ins, quests and rewards.",
+    "passesEnabledHint": "Enables the account subscription pass for AI quotas, storage, backups, lifetime slots, and cosmetics.",
     "passesModuleActivated": "Pass system enabled.",
     "passesModuleDeactivated": "Pass system disabled.",
-    "passesDisabledManageHint": "The pass system is disabled. Enable it above to manage passes and seasons.",
+    "passesDisabledManageHint": "The pass system is disabled. Enable it above to manage pass tiers and subscribers.",
     "shopEnabled": "Native shop",
     "shopEnabledHint": "Shows the public storefront at `/`. Off hides it and sends visitors straight to the panel.",
     "externalShopUrl": "External shop URL",
@@ -5917,7 +5918,26 @@
       "emptyFrames": "No avatar frames unlocked yet. Discover frames via",
       "emptySlot": "No cosmetic items unlocked for this slot yet. Browse",
       "saved": "Appearance updated.",
-      "saveFailed": "Could not update appearance."
+      "saveFailed": "Could not update appearance.",
+      "framesTitle": "Avatar frames",
+      "bannerTab": "Profile banners",
+      "backgroundTab": "Page backgrounds",
+      "equip": "Equip",
+      "unequip": "Unequip",
+      "downloadTemplate": "Download 1:1 template",
+      "templateDownloadFailed": "Template download failed.",
+      "customUploadHeading": "Upload custom artwork",
+      "customTitleLabel": "Title (optional)",
+      "customTitlePlaceholder": "e.g. My custom frame",
+      "customDefaultTitle": "Custom design",
+      "customUploadButton": "Choose file & upload",
+      "customUploaded": "Custom artwork saved.",
+      "customUploadFailed": "Upload failed. Please verify dimensions, format, and quota.",
+      "customDeleted": "Custom artwork removed.",
+      "customDeleteFailed": "Could not delete custom artwork.",
+      "customUploadHint": "Using {{count}} of {{max}} custom upload slots (0 means unlimited). Download the 1:1 zone guide first for exact fit.",
+      "customLimitReached": "Custom upload limit reached ({{count}} / {{max}}). Delete an item or upgrade your pass tier.",
+      "customUploadLocked": "Custom uploads are not included in your current {{brand}} tier."
     },
     "bio": {
       "dialogTitle": "Edit profile bio",
@@ -6336,6 +6356,11 @@
       "letzterText": "Two-factor sign-in will be off afterwards, and your backup codes expire.",
       "ausschaltenTitel": "Turn off two-factor sign-in?",
       "ausschaltenText": "All passkeys, the authenticator app and the backup codes will be removed."
+    },
+    "collection": {
+      "loadFailed": "Could not load your collection.",
+      "emptyTitle": "No cosmetics in this category yet",
+      "emptyHint": "Unlock items through the Shop, a Pass tier, or custom uploads."
     }
   },
   "errorBoundary": {
@@ -6661,7 +6686,9 @@
       "tagKurz": "Hello {{name}}",
       "abendKurz": "Good evening, {{name}}",
       "nachtKurz": "Hello {{name}}"
-    }
+    },
+    "saveFailed": "Changes could not be saved.",
+    "deleteFailed": "Entry could not be deleted."
   },
   "serverWallpaper": {
     "menuAction": "Customize cover image",
@@ -6765,8 +6792,8 @@
     "hosterApiTitle": "Hoster API",
     "hosterApiDesc": "Endpoints, webhooks and signature verification for connecting an external shop.",
     "hosterApiLink": "Open reference",
-    "passesTitle": "Passes, Cosmetics & Webhooks",
-    "passesDesc": "Modular pass system, 1:1 cosmetic templates, account level, DIS code pools, signed webhooks, and Singra drafts.",
+    "passesTitle": "Account Pass, Quotas & Cosmetics",
+    "passesDesc": "Account subscription tiers, Role vs. Pass separation, unified limits, 1:1 cosmetic templates, and Singra planning.",
     "passesLink": "Open documentation",
     "troubleshootingTitle": "Error handbook",
     "troubleshootingDesc": "Common SteamCMD and server error codes explained, including fixes for storage, port and permission issues.",
@@ -14573,557 +14600,192 @@
   },
   "passes": {
     "title": "Passes",
-    "loadFailed": "Could not load pass data.",
-    "emptyTitle": "No pass available right now",
-    "emptyHint": "Once a season starts, your progress, quests and rewards will appear here.",
-    "manageMovedToSettingsHint": "Pass management is located under \"Passes\" in Panel settings.",
+    "subtitle": "With {{brand}}, unlock quotas for AI, Vault, server backups, lifetime slots, and cosmetics across your entire account.",
+    "loadFailed": "Could not load pass details.",
+    "emptyTitle": "No pass tiers configured yet",
+    "emptyHint": "Once tiers are enabled, pricing, quotas, and your current subscription appear here.",
+    "disabledMessage": "The pass module is currently disabled.",
     "openAdminSettings": "Open pass settings",
-    "selectorLabel": "Select pass",
+    "openPassSettingsAction": "Go to pass settings",
+    "openCosmetics": "My collection & templates",
+    "roleQuotaNotice": "Managed via {{brand}}: While passes are active, AI, Vault, project, backup, and lifetime limits follow each account's active pass tier. Roles control permissions only.",
+    "activeNow": "Active plan",
+    "currentBadge": "Active",
+    "includedByDefault": "Included by default",
+    "choosePlan": "Choose plan",
+    "switchPlan": "Switch to this plan",
+    "freePrice": "Free",
+    "perMonth": "/ month",
+    "perYear": "/ year",
+    "unlimited": "Unlimited",
+    "locked": "Not included",
+    "plansHeading": "Compare {{brand}} tiers",
+    "plansSubheading": "Pick monthly or annual billing. Downgrading never deletes your files or servers.",
     "tabs": {
-      "active": "Passes",
-      "quests": "Quests",
       "collection": "Collection"
-    },
-    "status": {
-      "draft": "Draft",
-      "active": "Active",
-      "ended": "Ended",
-      "archived": "Archived"
     },
     "hero": {
       "accountLevel": "Account level",
       "accountLevelShort": "Lv. {{level}}",
-      "accountPoints": "{{earned}} / {{next}} XP",
-      "stageLevel": "Level {{level}}",
-      "passLevel": "Level {{level}} / {{max}}",
-      "xpProgress": "{{xp}} {{token}} ({{current}} / {{step}} to next level)",
-      "endsInDays": "{{count}} day left",
-      "endsInDays_other": "{{count}} days left",
-      "endsInHours": "{{count}} hr left",
-      "endsSoon": "Ending soon",
-      "ended": "Ended",
-      "noEndDate": "No end date",
-      "paidActive": "Premium active",
-      "paidGifted": "Premium (gifted)",
-      "instantPerksTitle": "Instant perks",
-      "perkVaultMb": "+{{mb}} MB Vault",
-      "perkAiMb": "+{{mb}} MB AI storage",
-      "perkXpMultiplier": "{{factor}}× XP",
-      "streak": "Streak: {{count}} day",
-      "streak_other": "Streak: {{count}} days",
-      "checkinNow": "Check in now"
+      "accountPoints": "{{earned}} / {{next}} XP"
     },
-    "actions": {
-      "checkin": "Daily check-in",
-      "checkinWithXp": "Check-in: +{{xp}} XP",
-      "checkedInToday": "Checked in today",
-      "checkinSuccess": "+{{xp}} XP earned",
-      "checkinStreakBonus": " (+streak bonus!)",
-      "checkinLevelUp": "Reached level {{level}}!",
-      "claimAll": "Claim all ({{count}})",
-      "claim": "Claim",
-      "claimedSuccess": "Claimed {{count}} reward",
-      "claimedSuccess_other": "Claimed {{count}} rewards",
-      "unlockPaid": "Unlock Premium",
-      "buyLevels": "Buy levels",
-      "giftPass": "Gift pass",
-      "codeInCollection": "Your personal code is now available in your collection."
+    "interval": {
+      "label": "Billing interval",
+      "monthly": "Monthly",
+      "yearly": "Yearly"
     },
-    "tiers": {
-      "heading": "Rewards",
-      "empty": "No tiers have been configured for this pass yet.",
-      "levelLabel": "Level {{level}}",
-      "trackFree": "Free",
-      "trackPaid": "Premium",
-      "claimed": "Claimed",
-      "revoked": "Revoked",
-      "locked": "Locked",
-      "paidRequired": "Premium required",
-      "claimable": "Claimable",
-      "prevPage": "Previous page",
-      "nextPage": "Next page",
-      "pageLabel": "Page {{page}} / {{total}}"
+    "usage": {
+      "aiMonthly": "AI tokens (monthly)",
+      "vault": "Vault storage",
+      "lifetimeServers": "Active lifetime servers",
+      "customCosmetics": "Custom cosmetics"
     },
-    "rewardTypes": {
-      "coupon": "Shop coupon",
-      "vault_quota_mb": "Vault storage",
-      "ai_quota_mb": "AI storage",
-      "xp_boost": "XP boost",
-      "badge": "Badge",
-      "title": "Title",
-      "cosmetic": "Cosmetic",
-      "code_pool": "Code pool"
+    "subscription": {
+      "endsAt": "Ends on {{date}}",
+      "renewsAt": "Renews on {{date}}",
+      "assignedUnlimited": "Permanently assigned by staff",
+      "cancelButton": "Cancel at period end",
+      "cancelConfirmTitle": "Cancel subscription at period end?",
+      "cancelConfirmMessage": "Your paid tier stays active until the current billing period finishes, then safely falls back to the free tier.",
+      "cancelSuccess": "Cancellation scheduled.",
+      "reactivateButton": "Keep subscription active",
+      "reactivateSuccess": "Subscription reactivated."
     },
-    "quests": {
-      "heading": "Active quests",
-      "empty": "There are no active quests for this pass right now.",
-      "completed": "Completed",
-      "progress": "{{count}} / {{max}}",
-      "stepProgress": "{{current}} / {{target}} steps",
-      "periodRepeats": "Completions: {{count}} / {{max}}",
-      "xpBadge": "+{{xp}} XP",
-      "completedWithXp": "Quest completed (+{{xp}} XP)",
-      "completedToast": "Quest completed",
-      "openLink": "Open link",
-      "goToModule": "Go there",
-      "secretCodePlaceholder": "Enter secret code…",
-      "redeemCode": "Redeem",
-      "manualPendingHint": "Confirmed by team",
-      "period": {
-        "daily": "Daily",
-        "weekly": "Weekly",
-        "season": "Season"
-      },
-      "periodGroups": {
-        "daily": "Daily quests",
-        "weekly": "Weekly quests",
-        "season": "Season quests"
-      },
-      "types": {
-        "daily_checkin": "Daily check-in",
-        "profile_update": "Update profile or cosmetics",
-        "server_start": "Start or restart server",
-        "server_command": "Use server console",
-        "backup_action": "Create server backup",
-        "mod_install": "Install mod or modpack",
-        "ai_chat": "Chat with Singra",
-        "ai_voice": "Voice session with Singra",
-        "social_message": "Send messenger message",
-        "social_story": "Publish story",
-        "social_friend": "Accept friend request",
-        "docs_action": "Create or edit document",
-        "notes_action": "Create note",
-        "calendar_action": "Create calendar event",
-        "team_action": "Create or join team",
-        "vault_check": "Use vault",
-        "shop_order": "Complete shop order",
-        "link_visit": "Visit external link",
-        "secret_code": "Redeem secret code",
-        "manual": "Team verification"
-      },
-      "modules": {
-        "none": "No module",
-        "vault": "Vault",
-        "docs": "Documents",
-        "ai": "AI",
-        "shop": "Shop",
-        "social": "Social",
-        "server": "Server",
-        "notes": "Notes",
-        "calendar": "Calendar",
-        "teams": "Teams"
+    "features": {
+      "aiTokensMonthly": "{{value}} AI tokens per month",
+      "aiTokensDaily": "{{value}} AI tokens per day",
+      "allModelsUnlocked": "All AI models & custom selection unlocked",
+      "aiProjects": "{{count}} AI projects · {{storage}} project storage",
+      "vaultStorage": "Vault storage: {{value}}",
+      "backupSlots": "{{count}} backups per server",
+      "autoBackups": "Automated backup schedules enabled",
+      "lifetimeSlots": "{{count}} active lifetime servers",
+      "teamsLimit": "{{teams}} owned teams (up to {{members}} members)",
+      "catalogCosmetics": "Full access to global cosmetics catalog",
+      "customUploads": "{{count}} custom cosmetic uploads (0 = unlimited)",
+      "animatedCosmetics": "Animated frames, banners & backgrounds"
+    },
+    "cosmetics": {
+      "animated": "Animated",
+      "source": {
+        "pass": "Included with Pass",
+        "shop": "Purchased in Shop",
+        "admin": "Granted by staff",
+        "custom": "Custom upload"
       }
     },
-    "collection": {
-      "memberSince": "Member since season",
-      "memberSinceEmpty": "No season yet",
-      "completedPasses": "Completed passes",
-      "vaultBonus": "Earned vault bonus",
-      "aiBonus": "Earned AI bonus",
-      "accountLevel": "Account level",
-      "rewardsHeading": "Earned rewards",
-      "empty": "You haven't claimed any pass rewards yet.",
-      "couponCode": "Coupon code",
-      "copyCode": "Copy code",
-      "copiedCode": "Coupon code copied",
-      "copiedPoolCode": "Code copied",
-      "revealCode": "Reveal",
-      "hideCode": "Hide",
-      "couponRedeemed": "Redeemed",
-      "couponActive": "Active",
-      "couponInactive": "Inactive",
-      "revokedBadge": "Revoked",
-      "revokedReason": "Reason: {{reason}}"
-    },
     "checkout": {
-      "titlePaid": "Unlock Premium pass",
-      "titleLevels": "Buy pass levels",
-      "titleGift": "Gift Premium pass",
-      "priceLabel": "Price",
-      "levelsCountLabel": "Number of levels",
-      "levelsHint": "Current level {{current}} of {{max}} ({{remaining}} remaining).",
-      "levelsInvalid": "Please enter a valid number of levels between 1 and {{remaining}}.",
-      "noLevelsRemaining": "You have already reached the maximum pass level.",
+      "planTitle": "{{brand}}: {{plan}}",
+      "priceLabel": "Total",
+      "giftToggle": "Gift this tier to another user",
+      "giftHint": "Prepaid duration is credited once to the recipient account.",
+      "giftSummary": "Gift access will be credited immediately to the recipient.",
       "recipientLabel": "Recipient username",
       "recipientPlaceholder": "Enter username",
-      "selfGiftBlocked": "You cannot gift a pass to yourself.",
+      "selfGiftError": "You cannot gift a subscription to yourself.",
       "recipientRequired": "Please enter a recipient username.",
-      "stripeHint": "Payment runs through the Stripe connection configured in Shop settings.",
-      "devAutoModeHint": "Development mode without Stripe: order completes locally.",
+      "stripeHint": "Billing runs securely via the Stripe integration configured in Shop settings.",
+      "devAutoModeHint": "Development mode active: Without live Stripe, this order settles locally.",
       "stripeMissingHint": "Stripe is not configured in Shop settings yet.",
-      "couponLabel": "Shop coupon code (optional)",
-      "couponPlaceholder": "e.g. SUMMER10",
-      "billingToggle": "Billing address (for PDF/XRechnung invoice)",
+      "couponLabel": "Coupon code (optional)",
+      "couponPlaceholder": "e.g. WELCOME10",
+      "billingToggle": "Add billing address (optional for PDF / XRechnung invoice)",
       "billingLegend": "Billing details",
-      "buyerName": "Name / company",
-      "buyerStreet": "Street & number",
+      "buyerName": "Name / Company",
+      "buyerStreet": "Street & house number",
       "buyerPostalCode": "Postal code",
       "buyerCity": "City",
       "buyerCountry": "Country (ISO-2)",
       "buyerEmail": "Billing email",
-      "billingIncomplete": "Please complete all six billing fields or leave the billing section empty.",
-      "submit": "Pay now",
+      "billingIncomplete": "Please complete all six billing fields or disable billing details.",
+      "submit": "Complete order",
       "success": "Order {{number}} completed.",
       "failed": "Could not start checkout."
     },
     "admin": {
-      "heading": "Passes & seasons",
-      "subtitle": "Configure seasons, manage reward tiers and quests, and handle user grants.",
-      "subtabs": {
-        "aria": "Pass management sections",
-        "overview": "Overview",
-        "tiers": "Tiers",
-        "quests": "Quests",
-        "cosmetics": "Cosmetics",
-        "codePools": "Code stock",
-        "webhooks": "Webhooks",
-        "users": "Users"
+      "heading": "Pass administration",
+      "headingBrand": "Manage {{brand}}",
+      "subtitle": "Configure subscription tiers for AI quotas, storage, backups, lifetime slots, and cosmetics.",
+      "paymentLinkHint": "Payment providers and Stripe webhooks are configured centrally in Shop settings.",
+      "openShopPaymentSettings": "Open payment settings",
+      "tabs": {
+        "plans": "Tiers",
+        "subscribers": "Subscribers",
+        "cosmetics": "Cosmetics"
       },
-      "overviewTimeframe": "Schedule",
-      "overviewNoDates": "Open-ended",
-      "overviewScheduleFrom": "From {{date}}",
-      "overviewScheduleUntil": "Until {{date}}",
-      "overviewPricing": "Pricing",
-      "overviewPricingValue": "{{paid}} · {{level}}/tier",
-      "overviewProgress": "Progression",
-      "overviewProgressValue": "{{levels}} tiers · {{xp}} XP/tier",
-      "overviewCheckin": "Daily check-in",
-      "overviewCheckinValue": "+{{daily}} XP (streak +{{streak}} XP)",
-      "overviewModulesReady": "Quests by module",
-      "fieldsetBasis": "Basics & schedule",
-      "fieldsetPricing": "Pricing & progression",
-      "fieldsetCheckin": "Check-in & options",
-      "fieldsetPerks": "Instant perks for Premium buyers (optional)",
-      "selectUserToModerate": "Select a user above to unlock the Premium pass or inspect rewards.",
-      "paymentLinkTitle": "Payment processing via Shop",
-      "paymentLinkHint": "Pass purchases and gifts automatically use the Stripe keys from Shop settings.",
-      "openShopPaymentSettings": "Open shop payments",
-      "passesList": "All passes",
-      "createPass": "New pass",
-      "activatePass": "Start pass",
-      "endPass": "End pass",
-      "editPass": "Edit pass",
-      "deletePass": "Delete pass",
-      "deletePassConfirm": "Really delete the pass \"{{title}}\"?",
-      "passSaved": "Pass saved",
-      "passDeleted": "Pass deleted",
-      "selectPassPrompt": "Select a pass above or create a new one.",
-      "errors": {
-        "titleAndSeasonRequired": "Please enter both a title and a season name.",
-        "slugInvalid": "Please enter a valid title with at least 2 letters or numbers.",
-        "endBeforeStart": "End time must be after start time."
-      },
-      "fields": {
-        "slug": "Short name",
-        "slugHint": "Generated automatically from title",
-        "title": "Title",
-        "seasonName": "Season",
-        "chapterName": "Chapter (optional)",
-        "tokenName": "Points name",
-        "tokenNamePlaceholder": "e.g. Stars or Pass Points",
-        "description": "Description",
-        "status": "Status",
-        "startsAt": "Starts at",
-        "endsAt": "Ends at",
-        "clearDate": "Clear",
-        "paidPriceEuro": "Premium price (EUR)",
-        "levelPriceEuro": "Price per tier (EUR)",
-        "maxLevel": "Number of tiers",
-        "xpPerLevel": "XP per tier",
-        "dailyCheckinXp": "Daily bonus (XP)",
-        "streakBonusXp": "Streak bonus (XP)",
-        "perkVaultMb": "Extra vault storage (MB)",
-        "perkAiMb": "Extra AI storage (MB)",
-        "perkXpMultiplier": "XP multiplier",
-        "perkXpOptions": {
-          "none": "No bonus (1.0×)",
-          "x125": "+25% XP (1.25×)",
-          "x150": "+50% XP (1.5×)",
-          "x200": "Double XP (2.0×)"
-        },
-        "isFeatured": "Feature as primary pass",
-        "notifyUsers": "Notify users when activated"
-      },
-      "tiersHeading": "Manage tiers",
-      "emptyTrackFree": "Free: empty",
-      "emptyTrackPaid": "Premium: empty",
-      "addTier": "Add tier",
-      "editTier": "Edit tier",
-      "deleteTier": "Delete tier",
-      "tierSaved": "Tier saved",
-      "tierDeleted": "Tier deleted",
-      "tierFields": {
-        "level": "Level",
-        "track": "Track",
-        "rewardType": "Reward type",
-        "rewardLabel": "Display name",
-        "rewardValue": "Value",
-        "icon": "Icon",
-        "couponMode": "Discount type",
-        "couponPercentMode": "Percent (%)",
-        "couponFixedMode": "Fixed amount (EUR)",
-        "couponPercentAmount": "Discount in %",
-        "couponFixedEuro": "Discount in EUR",
-        "couponScope": "Where does the coupon apply?",
-        "couponScopeAll": "Everything in shop",
-        "couponScopePlans": "Game servers & plans only",
-        "couponScopeAddons": "Add-ons only",
-        "couponMinOrderEuro": "Minimum order EUR (optional)",
-        "couponValidDays": "Valid for days (0 = unlimited)",
-        "couponPreviewPercent": "When claimed, users automatically receive a personal code for {{value}}% off ({{scope}}).",
-        "couponPreviewFixed": "When claimed, users automatically receive a personal code for {{value}} EUR off ({{scope}}).",
-        "quotaAmountMb": "Extra storage in MB",
-        "xpBoostAmount": "Bonus XP",
-        "titleRewardValue": "Profile title (visible text)",
-        "titleRewardHint": "This title will appear on the user's profile once claimed.",
-        "badgeHint": "The badge appears with its display name and chosen icon inside the pass and profile."
-      },
-      "questsHeading": "Manage quests",
-      "questInactive": "Paused",
-      "questMaxCount": "Max {{count}}×",
-      "questTargetSummary": "{{count}} steps per completion",
-      "grantQuestAction": "Mark complete for user",
-      "grantQuestTitle": "Complete quest for user",
-      "grantQuestSubmit": "Credit quest",
-      "questGranted": "Quest credited (+{{xp}} XP for @{{username}}).",
-      "questCategories": {
-        "general": "General & profile",
-        "server": "Server",
-        "ai": "Singra AI",
-        "social": "Messenger & social",
-        "docs": "Maunting Docs",
-        "notes": "Notes",
-        "calendar": "Calendar",
-        "teams": "Teams",
-        "vault": "Vault",
-        "shop": "Shop",
-        "custom": "Custom operator quest"
-      },
-      "questTypeHints": {
-        "daily_checkin": "Counts automatically when the user clicks Daily check-in on the pass page.",
-        "profile_update": "Counts automatically when profile image, privacy, bio, or cosmetics are updated.",
-        "server_start": "Counts automatically when starting or restarting a server.",
-        "server_command": "Counts automatically when sending a command in the server console.",
-        "backup_action": "Counts automatically whenever a server backup is created.",
-        "mod_install": "Counts automatically when installing a mod or modpack.",
-        "ai_chat": "Counts automatically when sending a message to Singra.",
-        "ai_voice": "Counts automatically when using voice chat with Singra.",
-        "social_message": "Counts automatically for each message sent in Messenger.",
-        "social_story": "Counts automatically when publishing a 24h story.",
-        "social_friend": "Counts automatically when accepting a friend request.",
-        "docs_action": "Counts automatically whenever a document is created or edited in Maunting Docs.",
-        "notes_action": "Counts automatically when creating a new note.",
-        "calendar_action": "Counts automatically when creating a calendar event.",
-        "team_action": "Counts automatically when creating a team or accepting a team invitation.",
-        "vault_check": "Counts automatically when adding or updating entries in the Vault.",
-        "shop_order": "Counts automatically after a completed shop order.",
-        "link_visit": "Players open the configured HTTPS link directly from the quest card to claim XP.",
-        "secret_code": "Players enter a secret passphrase (for example from a stream, Discord, or event).",
-        "manual": "For off-panel community tasks: an admin marks this quest completed for the user."
-      },
-      "questSuggestions": {
-        "daily_checkin": {
-          "title": "Daily check-in",
-          "description": "Open the pass and claim your daily bonus."
-        },
-        "profile_update": {
-          "title": "Customize profile",
-          "description": "Update your profile, avatar, or equipped cosmetics."
-        },
-        "server_start": {
-          "title": "Start server",
-          "description": "Start or restart your game server."
-        },
-        "server_command": {
-          "title": "Use console",
-          "description": "Run commands directly in the server console."
-        },
-        "backup_action": {
-          "title": "Create backup",
-          "description": "Create a fresh backup for one of your servers."
-        },
-        "mod_install": {
-          "title": "Install mods",
-          "description": "Install a mod or modpack on your server."
-        },
-        "ai_chat": {
-          "title": "Ask Singra",
-          "description": "Send messages to Singra AI in chat."
-        },
-        "ai_voice": {
-          "title": "Talk with Singra",
-          "description": "Start a voice session with Singra."
-        },
-        "social_message": {
-          "title": "Message a friend",
-          "description": "Send messages in Messenger to contacts or groups."
-        },
-        "social_story": {
-          "title": "Share a story",
-          "description": "Publish a short status update in Messenger."
-        },
-        "social_friend": {
-          "title": "Add a friend",
-          "description": "Accept a friend request in Messenger."
-        },
-        "docs_action": {
-          "title": "Work in Docs",
-          "description": "Create or edit a document in Maunting Docs."
-        },
-        "notes_action": {
-          "title": "Write notes",
-          "description": "Create a personal or team note."
-        },
-        "calendar_action": {
-          "title": "Schedule an event",
-          "description": "Add an event in the calendar."
-        },
-        "team_action": {
-          "title": "Join teamwork",
-          "description": "Create a team or accept a team invite."
-        },
-        "vault_check": {
-          "title": "Check Vault",
-          "description": "Create or update an entry in your encrypted Vault."
-        },
-        "shop_order": {
-          "title": "Support the shop",
-          "description": "Complete an order in the shop."
-        },
-        "link_visit": {
-          "title": "Visit community",
-          "description": "Check out our community link."
-        },
-        "secret_code": {
-          "title": "Redeem event code",
-          "description": "Enter the secret passphrase from the current event."
-        },
-        "manual": {
-          "title": "Community event",
-          "description": "Verified by an admin after participation."
-        }
-      },
-      "addQuest": "Add quest",
-      "editQuest": "Edit quest",
-      "deleteQuest": "Delete quest",
-      "questSaved": "Quest saved",
-      "questDeleted": "Quest deleted",
-      "questFields": {
-        "category": "Area",
-        "title": "Title",
-        "description": "Player description (optional)",
-        "descriptionPlaceholder": "Short explanation of what to do…",
-        "questType": "Action",
-        "requiredModule": "Required module",
-        "targetCount": "Steps to complete",
-        "xpReward": "XP reward",
-        "maxCompletions": "Times per period",
-        "period": "Period",
-        "active": "Active",
-        "actionUrl": "Target URL (https://)",
-        "actionLabel": "Button label (optional)",
-        "actionLabelPlaceholder": "e.g. Open Discord",
-        "secretCode": "Secret passphrase",
-        "secretCodePlaceholder": "At least 3 characters…",
-        "secretCodeKeepPlaceholder": "Leave empty to keep existing passphrase",
-        "secretCodeHint": "Verified with a keyed hash and never sent in plaintext to players.",
-        "liveSummary": "Preview: players earn +{{xp}} XP after {{target}}× “{{action}}” (max {{max}}× {{period}})."
-      },
-      "grantHeading": "Grant Premium pass",
-      "grantUsername": "Username",
-      "grantSubmit": "Grant Premium pass",
-      "grantSuccess": "Premium pass granted.",
-      "revokeHeading": "Revoke reward",
-      "revokeSelectUser": "Select user",
-      "selectUserPlaceholder": "Select user…",
-      "searchUserPlaceholder": "Search username…",
-      "noUsersFound": "No matching users found.",
-      "noUserRewards": "This user has no pass rewards yet.",
-      "revokeAction": "Revoke",
-      "revokeReason": "Reason for revocation",
-      "revokeReasonPlaceholder": "Enter a short reason …",
-      "revokeSubmit": "Revoke reward",
-      "revokeReasonRequired": "Please provide a reason for revoking this reward.",
-      "revokeSuccess": "Reward revoked."
-    },
-    "codePools": {
-      "heading": "Code stock",
-      "subtitle": "Manage reserves for Steam, partner, or promo codes.",
-      "create": "Create stock",
-      "edit": "Edit stock",
-      "delete": "Delete stock",
-      "deleteConfirm": "Delete code stock “{{name}}” and its remaining unused codes?",
-      "saved": "Code stock saved.",
-      "deleted": "Code stock deleted.",
-      "emptyTitle": "No code stock yet",
-      "emptyText": "Create a stock list and bulk-import codes separated by newlines or commas.",
-      "stockCounter": "{{available}} / {{total}} available",
-      "claimedCount": "Already claimed: {{count}}",
-      "referencedTiers": "{{count}} tier linked",
-      "referencedTiers_other": "{{count}} tiers linked",
-      "importCodes": "Import codes",
-      "importTitle": "Import codes into “{{name}}”",
-      "importHint": "Separate codes by newline or comma (max 5,000 per import). Duplicates are skipped.",
-      "importSubmit": "Import",
-      "importSummary": "{{added}} added, {{duplicates}} duplicates skipped, {{invalid}} invalid.",
-      "tierSelectLabel": "Code stock",
-      "tierSelectPlaceholder": "Choose code stock …",
-      "selectOption": "{{name}} ({{available}} available)",
-      "fields": {
-        "name": "Name",
-        "formatHint": "Format hint (optional)",
-        "description": "Description (optional)",
-        "codes": "Codes"
-      }
-    },
-    "webhooks": {
-      "heading": "External notifications (Webhooks)",
-      "subtitle": "Optional for external bots or services: sends signed events on pass activity.",
-      "create": "Add webhook",
-      "edit": "Edit webhook",
-      "delete": "Delete webhook",
-      "deleteConfirm": "Permanently remove webhook “{{name}}”?",
-      "saved": "Webhook saved.",
-      "deleted": "Webhook deleted.",
-      "emptyTitle": "No webhooks configured",
-      "emptyText": "Only needed if an external bot or service should react to pass events.",
-      "active": "Active",
-      "inactive": "Inactive",
-      "allPasses": "All passes",
-      "toggleActive": "Toggle active state for webhook {{name}}",
-      "sendTest": "Send test",
-      "testDelivered": "Test webhook delivered (HTTP {{status}}).",
-      "testFailed": "Test webhook failed: {{error}}",
-      "deliveries": "Deliveries",
-      "recentDeliveries": "Recent deliveries",
-      "noDeliveries": "No delivery attempts recorded yet.",
-      "attemptCount": "Attempt {{count}}",
-      "rotateSecret": "Rotate key",
-      "rotateConfirm": "Generate a new signing key for “{{name}}”? The previous key stops working immediately.",
-      "secretRotated": "New signing key generated.",
-      "secretOnceTitle": "New signing key for “{{name}}”",
-      "secretOnceHint": "This key is shown only once. Store it safely in your receiver service.",
-      "copySecret": "Copy key",
-      "secretCopied": "Signing key copied.",
-      "fields": {
-        "name": "Name",
-        "url": "HTTPS target URL",
-        "passFilter": "Pass filter",
-        "events": "Subscribed events",
-        "active": "Webhook active"
-      },
-      "events": {
-        "pass.tier_claimed": "Tier claimed",
-        "pass.level_up": "Level up",
-        "pass.completed": "Pass completed",
-        "pass.paid_unlocked": "Premium pass unlocked",
-        "pass.test": "Test message"
-      },
-      "deliveryStatus": {
-        "pending": "Pending",
-        "delivered": "Delivered",
-        "failed": "Failed"
-      }
+      "plansHint": "When passes are enabled, each tier governs account quotas across modules. Leave limits blank for unlimited.",
+      "newPlan": "New tier",
+      "restoreDefaults": "Restore default tiers",
+      "defaultsRestored": "Default tiers (Free, Plus, Pro, Max) restored.",
+      "defaultFreeBadge": "Default free",
+      "featuredBadge": "Recommended",
+      "subscriberCount": "{{count}} subscribers",
+      "summaryAi": "AI/month: {{value}}",
+      "summaryVault": "Vault: {{value}}",
+      "summaryBackups": "Backups/server: {{value}}",
+      "summaryLifetime": "Lifetime slots: {{value}}",
+      "planCreated": "Tier created.",
+      "planUpdated": "Tier updated.",
+      "planDeleted": "Tier deleted.",
+      "deletePlanTitle": "Delete tier?",
+      "deletePlanMessage": "Delete the \"{{name}}\" tier? Tiers with active subscribers cannot be removed.",
+      "createPlanTitle": "Create pass tier",
+      "editPlanTitle": "Edit \"{{name}}\" tier",
+      "emptyUnlimitedHint": "Leave blank for unlimited.",
+      "optionalPlaceholder": "Blank = unlimited",
+      "sectionBasic": "Basics & pricing",
+      "sectionAi": "AI quotas",
+      "sectionStorage": "Vault & AI projects",
+      "sectionServers": "Backups, lifetime & teams",
+      "sectionCosmetics": "Cosmetics & badges",
+      "fieldName": "Tier name",
+      "fieldTagline": "Tagline",
+      "fieldColor": "Accent color",
+      "fieldBadge": "Tier badge",
+      "fieldMonthlyPrice": "Monthly price (EUR)",
+      "fieldYearlyPrice": "Yearly price (EUR, optional)",
+      "fieldSortOrder": "Sort order",
+      "fieldFeatured": "Highlight as recommended",
+      "fieldActive": "Tier active & visible",
+      "fieldAiDaily": "Daily tokens",
+      "fieldAiMonthly": "Monthly tokens",
+      "fieldAiRealtime": "Voice/realtime minutes per month",
+      "fieldAiRouterOnly": "Restrict to Singularity router",
+      "fieldAiSoftCap": "Downgrade to lighter model at limit",
+      "fieldVaultMb": "Vault storage (MB)",
+      "fieldAiProjects": "Max AI projects",
+      "fieldAiProjectMb": "AI project storage (MB)",
+      "fieldBackupSlots": "Max backups per server",
+      "fieldBackupStorageMb": "Total backup storage (MB)",
+      "fieldAutoBackups": "Allow automated backup schedules",
+      "fieldLifetimeSlots": "Max active lifetime servers",
+      "fieldMaxTeams": "Max owned teams",
+      "fieldMaxTeamMembers": "Max members per team",
+      "fieldIncludesCatalog": "Include global cosmetics catalog",
+      "fieldAnimatedCosmetics": "Allow animated cosmetics",
+      "fieldCustomUpload": "Allow custom uploads",
+      "fieldMaxCustomCosmetics": "Max custom uploads (0 = unlimited)",
+      "fieldProfileBadge": "Profile badge label",
+      "subscribersHint": "Accounts currently holding an active paid or staff-assigned subscription tier.",
+      "subscribersEmptyTitle": "No active paid or assigned subscriptions",
+      "subscribersEmptyText": "Accounts without a paid or assigned tier automatically use the default free tier.",
+      "assignButton": "Assign tier",
+      "assignTitle": "Assign pass tier by username",
+      "assignUsername": "Username",
+      "assignUsernamePlaceholder": "Search username …",
+      "assignSelectPlan": "Pass tier",
+      "assignDurationDays": "Duration in days (optional)",
+      "assignUnlimitedPlaceholder": "Blank = indefinite",
+      "assignNote": "Internal note (optional)",
+      "assignSubmit": "Assign now",
+      "assignSuccess": "Tier saved for {{username}}.",
+      "revokeButton": "Revoke",
+      "revokeTitle": "Revoke subscription for {{username}}?",
+      "revokeHint": "The \"{{plan}}\" tier will end immediately. The account falls back to Free and excess lifetime servers are stopped safely.",
+      "revokeReason": "Reason",
+      "revokeReasonPlaceholder": "Why is this subscription being revoked?",
+      "revokeSubmit": "Revoke now",
+      "revokeSuccess": "Subscription revoked for {{username}}."
     }
   },
   "cosmetics": {
@@ -15206,169 +14868,125 @@
   },
   "docsPasses": {
     "eyebrow": "Phase 3 · Operations & Integration",
-    "title": "Passes, Cosmetics Catalog & Webhooks",
-    "subtitle": "Modular season and reward system featuring 1:1 cosmetic templates, account level progression, DIS-encrypted code pools, and signed webhooks.",
+    "title": "Passes, Cosmetics Catalog & Quotas",
+    "subtitle": "Whitelabel account subscription pass with strict Role vs. Pass separation, unified quota enforcement, and private 1:1 cosmetic uploads.",
     "backToDocs": "Back to documentation",
-    "navigationLabel": "Page sections",
-    "optionalNote": "The pass module can be toggled globally under Settings -> General (passes_enabled). When disabled, all /api/passes endpoints respond with HTTP 404 while preserving previously granted rewards in the database.",
-    "openPassesLink": "Open passes",
+    "navigationLabel": "On this page",
+    "optionalNote": "Under Settings → General, passes_enabled toggles the entire pass system. When disabled, /api/passes* returns HTTP 404 and account quotas fall back to Role limits.",
+    "openPassesLink": "Open Passes",
     "openHosterLink": "View Hoster API",
     "activation": {
-      "title": "Activation, Whitelabeling & Module Coupling",
-      "intro": "Passes use a three-tier naming model and dynamically filter quests and rewards based on enabled panel modules.",
-      "namingTitle": "Three-tier naming model",
+      "title": "Activation, Whitelabeling & Role Separation",
+      "intro": "The account pass keeps RBAC permissions (Roles) cleanly separate from resource quotas and perks (Pass tiers).",
       "namingItems": {
         "passes_enabled": {
           "badge": "Default: true",
-          "body": "Toggles the module globally across Web (/passes), Smart System (MSS), and the Pontis side panel."
+          "body": "Toggles the module across Web (/passes), Maunting Smart System (MSS), and the Maunting Pontis sidebar."
         },
         "branding.custom_name": {
           "badge": "Whitelabel",
-          "body": "Default name Maunting Pass becomes <custom_name> Pass when custom branding is configured."
+          "body": "Maunting Pass becomes <custom_name> Pass when custom branding is set (the word Pass always stays)."
         },
-        "title / season_name": {
-          "badge": "Pass level",
-          "body": "Each pass defines custom labels for its title, season, optional chapter, and token unit."
+        "roles_vs_passes": {
+          "badge": "Single source of truth",
+          "body": "While passes are active, Roles control permissions only; AI, Vault, backup, lifetime, and team limits come from the user's active Pass tier."
         },
-        "active_module_flags": {
-          "badge": "9 modules",
-          "body": "Filters quests and storage bonuses live from vault, docs, social, shop, notes, calendar, teams, ai, and server."
+        "passes_disabled_fallback": {
+          "badge": "Fallback",
+          "body": "When disabled or when no pass tiers exist, existing Role quotas continue applying without changes."
         }
       }
     },
-    "progression": {
-      "title": "Progression, Shop Billing & Account Level",
-      "tracks": "Each pass supports a free track and an optional paid track. Unlocked tiers can be claimed individually or retroactively via Claim All; tier purchases, paid pass unlocks, and gifting route through native Shop billing (ShopOrder, ShopInvoice, ShopCoupon).",
-      "quests": "Daily check-ins advance the streak counter (every 7th day grants a configurable streak bonus). Quests enforce period caps (daily, weekly, season) and apply active XP boost multipliers during claiming.",
-      "levelItems": {
-        "200 + 10 * (L - 1)": {
-          "badge": "XP per level",
-          "body": "Progressive account XP curve fueled by achievements and verified active time (~68,310 XP for Level 100)."
+    "plans": {
+      "title": "Tiers, Billing & Safe Downgrades",
+      "tiersIntro": "Four default presets (Free, Plus, Pro, Max) govern AI tokens, Vault storage, AI projects, per-server backups, automated schedules, lifetime server slots, teams, and cosmetics.",
+      "billingIntro": "Paid tiers support monthly and yearly Stripe subscriptions (plus optional local demo checkout in debug mode), username gifting, coupons, and XRechnung invoices.",
+      "items": {
+        "presets": {
+          "badge": "Free / Plus / Pro / Max",
+          "body": "Customize any tier in Settings or restore defaults via /api/passes/admin/plans/reset-defaults."
         },
-        "ACTIVITY_XP_PER_MINUTE = 2": {
-          "badge": "Activity",
-          "body": "Capped at 300 s per ping and 14 h per UTC day, enforced by a global wall-clock lock and account-age ceiling."
+        "billing_intervals": {
+          "badge": "Monthly & Yearly",
+          "body": "Recurring Stripe billing with webhook sync, end-of-period cancellation, and reactivation."
         },
-        "/profile?tab=collection": {
-          "badge": "My Collection",
-          "body": "Shows the owner unlocked badges, titles, cosmetics, coupons, quota bonuses, and revealed code-pool keys."
+        "reconcile_user_after_pass_change": {
+          "badge": "Zero data loss",
+          "body": "On expiry or revocation, excess lifetime servers are stopped (never deleted), private custom uploads stay intact, and unowned catalog cosmetics are unequipped."
         },
-        "reconcile_account_xp_integrity": {
-          "badge": "Integrity",
-          "body": "Clamps implausible legacy activity records to physical account age and revokes impossible streak badges."
+        "account_level": {
+          "badge": "200 + 10 * (L - 1)",
+          "body": "Independent of subscriptions, MSM tracks a permanent account level from achievements and verified active time (2 XP/min, capped at 14h/day)."
         }
       }
     },
     "privacy": {
       "title": "Profile Privacy & Section Toggles",
-      "intro": "Alongside base visibility (public, friends, private), four section switches control what visitors see in ProfilKopf, user profiles, and MauntingCardView. Security badges remain owner-only via nur_fuer_den_inhaber.",
+      "intro": "Four switches via PATCH /api/social/privacy control exactly which sections visitors can see on Benutzerprofil and MauntingCard.",
       "items": {
         "social_show_info": {
-          "badge": "Info & Presence",
-          "body": "Controls status bio and online presence visibility for allowed viewers."
+          "badge": "Default: true",
+          "body": "Controls presence indicator and voluntary profile bio text."
         },
         "social_show_activity": {
-          "badge": "Active Time",
-          "body": "Shows or hides per-category platform activity totals."
+          "badge": "Default: true",
+          "body": "Shows or hides tracked platform activity time."
         },
         "social_show_achievements": {
-          "badge": "Milestones & Level",
-          "body": "Controls visible achievements and the computed account level (excluding security badges)."
+          "badge": "Default: true",
+          "body": "Controls public achievements and permanent account level."
         },
         "social_show_passes": {
-          "badge": "Pass Summary",
-          "body": "Shows or hides active pass progress on public profiles and cards."
+          "badge": "Requires passes_enabled",
+          "body": "Displays the active pass tier and configured profile badge on public profiles."
         }
       }
     },
     "cosmetics": {
-      "title": "Shared Cosmetics Catalog & 1:1 Templates",
-      "intro": "CosmeticItem records serve both as standalone Shop products and Pass rewards. Uploads are re-encoded with Pillow, auto-scaled via Lanczos on matching aspect ratios (±10%), and animated uploads (up to 180 frames in WebP, APNG, or GIF) also store a _static.webp still frame for prefers-reduced-motion.",
+      "title": "Cosmetics Catalog, Custom Uploads & 1:1 Templates",
+      "intro": "Both admin catalog items and private user uploads are re-encoded with Pillow, auto-scaled on matching aspect ratios, and stored as WebP plus a _static.webp still frame for reduced motion.",
       "specs": {
         "avatar_frame": {
           "badge": "512 × 512 px · max 10 MiB",
-          "body": "PNG, WebP, APNG, or GIF (no JPEG). The inner circle (32% radius) must remain at least 95% transparent (alpha <= 10)."
+          "body": "PNG, WebP, APNG, or GIF (no JPEG). Center circle (32% radius) must remain at least 95% transparent (alpha <= 10)."
         },
         "profile_banner": {
           "badge": "1200 × 320 px · max 15 MiB",
-          "body": "PNG, WebP, APNG, GIF, or JPEG. Rendered in the profile header (ProfilKopf)."
+          "body": "PNG, WebP, APNG, GIF, or JPEG in 15:4 aspect ratio for the profile header."
         },
         "profile_background": {
           "badge": "1920 × 1080 px · max 25 MiB",
-          "body": "PNG, WebP, APNG, GIF, or JPEG. Rendered as page background via TageszeitHintergrund."
+          "body": "PNG, WebP, APNG, GIF, or JPEG in 16:9 aspect ratio for page backgrounds."
+        },
+        "custom_uploads": {
+          "badge": "POST /api/cosmetics/me/custom",
+          "body": "Custom user uploads stay private to owner_user_id and never leak into the public Shop or admin catalog."
         },
         "GET /api/cosmetics/templates/{kind}": {
-          "badge": "passes.manage / shop.read",
-          "body": "Downloads color-coded PNG zone guides (Red = covered, Green = main artwork, Amber = bleed edges)."
-        }
-      }
-    },
-    "codePools": {
-      "title": "Code Pools (DIS-Encrypted Key Stock)",
-      "intro": "Operators bulk-import up to 5,000 codes (max 256 chars each) into a PassCodePool. Duplicates are skipped via SHA-256 (code_hash); plaintext codes are DIS-encrypted using pool context AAD (msm:pass:code-pool:{pool_id}:entry).",
-      "items": {
-        "atomic": {
-          "term": "SELECT ... FOR UPDATE SKIP LOCKED",
-          "badge": "Atomic claim",
-          "body": "Claiming a code_pool tier locks one available entry and binds it exclusively to the recipient."
-        },
-        "emptyPool": {
-          "term": "HTTP 409 Conflict",
-          "badge": "Empty pool",
-          "body": "When a pool has no remaining codes, claiming fails cleanly with HTTP 409 instead of issuing duplicates."
-        },
-        "noRecycle": {
-          "term": "No key recycling",
-          "badge": "Revocation",
-          "body": "Codes already revealed to a user are marked revoked during moderation and are never re-issued to another user."
-        },
-        "ownerDecrypt": {
-          "term": "Owner decryption",
-          "badge": "My Collection",
-          "body": "Admins see masked hints (...xxxx) only; plaintext codes decrypt strictly for the owning user."
-        }
-      }
-    },
-    "webhooks": {
-      "title": "Signed Outbound Webhooks",
-      "intro": "Connected shops, game servers, and automation services receive signed POST notifications over HTTPS. Target URLs pass SSRF validation on registration and delivery (validate_webhook_url, public IPs only, follow_redirects=False), while sensitive keys such as revealed_code or secret are stripped from payloads.",
-      "eventsLabel": "Supported webhook events",
-      "headersLabel": "Signature and delivery headers",
-      "verifyLabel": "Python signature verification (HMAC-SHA256 over timestamp.body)",
-      "delivery": {
-        "secret": {
-          "term": "whsec_... (One-time display)",
-          "body": "Webhook secrets are encrypted with DIS context AAD (msm:pass:webhook:{id}:secret) and shown in plaintext only on creation or rotation."
-        },
-        "retries": {
-          "term": "5 attempts · Backoff",
-          "body": "MAX_ATTEMPTS = 5 with 30 s, 120 s, 600 s, and 3,600 s backoff intervals; 64 KiB payload cap."
+          "badge": "All signed-in users",
+          "body": "Downloads color-coded PNG 1:1 zone guides (Red = covered, Green = main artwork, Amber = bleed edges) right inside collection and dialogs."
         }
       }
     },
     "singra": {
       "title": "Singra Pass Tools, Permissions & Moderation",
-      "intro": "Singra assists operators in drafting and updating passes. Using these tools requires both passes.manage and ai.passes.manage, and every write proposal requires explicit confirmation.",
+      "intro": "Singra assists operators in designing pass tiers. Calling these tools requires both passes.manage and ai.passes.manage, with confirmation required for writes.",
       "items": {
         "read_pass_planning_context": {
           "badge": "Global Read · passes.manage + ai.passes.manage",
-          "body": "Reads existing passes, active modules, available quest catalog, coupons, cosmetics, code pools, and redacted memories."
+          "body": "Reads current pass tiers, subscriber counts, active panel modules, coupons, and redacted memories."
         },
-        "propose_pass_draft": {
+        "propose_pass_plan_upsert": {
           "badge": "Global Write · immer_bestaetigen",
-          "body": "Proposes a complete pass (optionally open-ended without ends_at, up to 200 tiers and 200 quests, default status=\"draft\") for confirmation."
-        },
-        "propose_pass_update": {
-          "badge": "Global Write · immer_bestaetigen",
-          "body": "Updates an existing pass or appends additional tiers and quests after operator confirmation."
+          "body": "Proposes creating a new tier or updating an existing tier's pricing and quotas for explicit confirmation."
         },
         "passes.use / passes.manage / ai.passes.manage": {
           "badge": "RBAC permissions",
-          "body": "passes.use gates user access; passes.manage protects pass administration; combined with ai.passes.manage it authorizes Singra pass planning."
+          "body": "passes.use gates pass access; passes.manage administers tiers and cosmetics; combined with ai.passes.manage it authorizes Singra pass planning."
         },
-        "POST /api/passes/admin/rewards/{id}/revoke": {
-          "badge": "Reason & Audit Log",
-          "body": "Revokes granted rewards and linked cosmetics with a mandatory reason recorded to the immutable audit log."
+        "POST /api/passes/admin/assign & revoke": {
+          "badge": "Username & Audit Log",
+          "body": "Operators assign or revoke tiers strictly by username; revocations require a reason and write immutable audit entries."
         }
       }
     }

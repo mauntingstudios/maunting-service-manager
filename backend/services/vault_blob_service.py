@@ -167,23 +167,27 @@ def _groesse_passt(chunk_count: int, bytes_total: int) -> bool:
 
 
 def quote_fuer(db: Session, user: User) -> int:
-    """Der Speicher eines Kontos: der hoechste Wert seiner Rollen plus Pass-Boni.
+    """Der Speicher eines Kontos: Pass-Stufe (falls aktiv) oder der höchste Wert seiner Rollen.
 
-    Ohne Rolle mit Speicher ist es 0 (zuzueglich etwaiger Pass-Boni); der Owner
-    ist wie bei den Rechten nicht begrenzt.
+    Ohne Rolle mit Speicher ist es 0; der Owner ist wie bei den Rechten nicht begrenzt.
     """
     if user.is_owner:
         return MAX_QUOTE
+    from services import pass_entitlement_service
+
+    pass_plan = pass_entitlement_service.get_effective_pass_plan(db, user)
+    if pass_plan is not None:
+        return pass_entitlement_service.resolve_vault_quota_bytes_from_plan(
+            pass_plan, max_quote=MAX_QUOTE
+        )
+
     rollen = effective_user_role_ids(db, user)
     if rollen:
         hoechste = db.scalar(select(func.max(RoleVaultQuota.quota_bytes)).where(RoleVaultQuota.role_id.in_(rollen)))
         basis = max(0, int(hoechste or 0))
     else:
         basis = 0
-    from services import pass_service
-
-    bonus = pass_service.active_bonus_bytes(db, user.id, "vault_quota_mb")
-    return min(MAX_QUOTE, basis + bonus)
+    return min(MAX_QUOTE, basis)
 
 
 def rollen_speicher(db: Session) -> list[dict]:

@@ -1334,11 +1334,11 @@ def _run_hoster_maintenance_sync() -> None:
             process_unpaid_deletion_reminders,
             purge_expired_shop_entitlements,
         )
-        from services.pass_webhook_service import deliver_pending_pass_webhooks
+        from services.pass_service import expire_due_pass_subscriptions
 
         for step_name, step_fn in (
             ("deliver_pending", deliver_pending),
-            ("deliver_pending_pass_webhooks", deliver_pending_pass_webhooks),
+            ("expire_due_pass_subscriptions", expire_due_pass_subscriptions),
             ("expire_due_prepaid_subscriptions", expire_due_prepaid_subscriptions),
             ("purge_terminated_services", purge_terminated_services),
             ("process_unpaid_deletion_reminders", process_unpaid_deletion_reminders),

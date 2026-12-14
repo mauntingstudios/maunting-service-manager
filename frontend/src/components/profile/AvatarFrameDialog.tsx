@@ -11,8 +11,9 @@ import {
   FileButton,
 } from '@maunting/ui'
 
-import type { UserCosmeticEntryDto } from '@/api/cosmetics'
+import type { CosmeticRightsDto, UserCosmeticEntryDto } from '@/api/cosmetics'
 import { Avatar } from '@/components/app/Avatar'
+import { CustomCosmeticUploadSection } from '@/components/cosmetics/CustomCosmeticUploadSection'
 import { usePublicSettingsStore } from '@/stores/publicSettingsStore'
 import type { User } from '@/types'
 
@@ -22,11 +23,14 @@ export interface AvatarFrameDialogProps {
   user: User | null
   frames: UserCosmeticEntryDto[]
   equippedFrameId?: number | null
+  rights?: CosmeticRightsDto | null
   uploadingAvatar: boolean
   savingFrame: boolean
   onUploadAvatar: (file?: File | null) => void
   onDeleteAvatar: () => void
   onSelectFrame: (cosmeticId: string) => void
+  onDeleteCustom?: (cosmeticId: number) => void
+  onRefreshCosmetics?: () => Promise<void> | void
 }
 
 /**
@@ -39,11 +43,14 @@ export function AvatarFrameDialog({
   user,
   frames,
   equippedFrameId,
+  rights,
   uploadingAvatar,
   savingFrame,
   onUploadAvatar,
   onDeleteAvatar,
   onSelectFrame,
+  onDeleteCustom,
+  onRefreshCosmetics,
 }: AvatarFrameDialogProps) {
   const { t } = useTranslation()
   const passesEnabled = usePublicSettingsStore((s) => s.passes_enabled)
@@ -131,34 +138,45 @@ export function AvatarFrameDialog({
               {frames.map((item) => {
                 const active = equippedFrameId === item.cosmetic_id
                 return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    disabled={savingFrame}
-                    aria-pressed={active}
-                    onClick={() => onSelectFrame(String(item.cosmetic_id))}
-                    className={`group relative flex flex-col items-center gap-2.5 rounded-2xl border p-3 text-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
-                      active
-                        ? 'border-primary bg-primary/10 text-on-surface'
-                        : 'border-outline-variant/35 bg-surface-container-low/80 text-on-surface-variant hover:border-primary/40 hover:text-on-surface'
-                    }`}
-                  >
-                    <Avatar
-                      src={user?.avatar_url}
-                      frameSrc={item.asset_url}
-                      name={user?.username}
-                      size="lg"
-                    />
-                    <span className="text-xs font-medium line-clamp-1">{item.title}</span>
-                    {active && (
-                      <span
-                        aria-hidden="true"
-                        className="absolute right-2.5 top-2.5 flex h-5 w-5 items-center justify-center rounded-full bg-primary text-on-primary"
+                  <div key={item.id} className="relative">
+                    <button
+                      type="button"
+                      disabled={savingFrame}
+                      aria-pressed={active}
+                      onClick={() => onSelectFrame(String(item.cosmetic_id))}
+                      className={`group relative flex w-full flex-col items-center gap-2.5 rounded-2xl border p-3 text-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
+                        active
+                          ? 'border-primary bg-primary/10 text-on-surface'
+                          : 'border-outline-variant/35 bg-surface-container-low/80 text-on-surface-variant hover:border-primary/40 hover:text-on-surface'
+                      }`}
+                    >
+                      <Avatar
+                        src={user?.avatar_url}
+                        frameSrc={item.asset_url}
+                        name={user?.username}
+                        size="lg"
+                      />
+                      <span className="text-xs font-medium line-clamp-1">{item.title}</span>
+                      {active && (
+                        <span
+                          aria-hidden="true"
+                          className="absolute right-2.5 top-2.5 flex h-5 w-5 items-center justify-center rounded-full bg-primary text-on-primary"
+                        >
+                          <Check className="h-3 w-3" />
+                        </span>
+                      )}
+                    </button>
+                    {item.is_custom && onDeleteCustom && (
+                      <button
+                        type="button"
+                        aria-label={t('common.delete')}
+                        onClick={() => onDeleteCustom(item.cosmetic_id)}
+                        className="absolute left-2 top-2 grid h-6 w-6 place-items-center rounded-full bg-surface-container-high/90 text-status-destructive hover:bg-status-destructive/15"
                       >
-                        <Check className="h-3 w-3" />
-                      </span>
+                        <Trash2 className="h-3 w-3" aria-hidden="true" />
+                      </button>
                     )}
-                  </button>
+                  </div>
                 )
               })}
             </div>
@@ -186,6 +204,15 @@ export function AvatarFrameDialog({
                   </Link>
                 )}
               </p>
+            )}
+
+            {onRefreshCosmetics && (
+              <CustomCosmeticUploadSection
+                kind="avatar_frame"
+                rights={rights}
+                onUploaded={onRefreshCosmetics}
+                onNavigateAway={() => onOpenChange(false)}
+              />
             )}
           </div>
         </div>

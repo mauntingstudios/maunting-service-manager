@@ -17,6 +17,7 @@ import { AiMemoryManager } from '@/components/ai/AiMemoryManager'
 import { AiSkillManager } from '@/components/ai/AiSkillManager'
 import { TabBar, TabDef } from '@maunting/ui'
 import { useHasPermission } from '@/hooks/useHasPermission'
+import { PassActiveQuotaBanner } from '@/components/passes/PassActiveQuotaBanner'
 import { Button, Dropdown, NumberStepper, Switch } from '@maunting/ui'
 import { toast } from '@/stores/toastStore'
 import { AiContextSettings } from './AiContextSettings'
@@ -459,6 +460,8 @@ export function AiTab({ includeSearchEngine = false, initialTab }: AiTabProps = 
             <p className="max-w-3xl text-sm text-on-surface-variant">{t('aiSettings.description')}</p>
             <p className="mt-2 max-w-3xl text-xs text-on-surface-variant">{t('aiSettings.ruleHelp')}</p>
           </div>
+
+          <PassActiveQuotaBanner />
 
           {rows.length === 0 && (
             <div className="msm-card p-6 text-sm text-on-surface-variant">{t('aiSettings.noRoles')}</div>

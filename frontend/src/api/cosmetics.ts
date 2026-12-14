@@ -6,7 +6,7 @@ import { api, apiStream } from './client'
 import type { PassBillingDefaults, PassPaymentMode } from './passes'
 
 export type CosmeticKind = 'avatar_frame' | 'profile_banner' | 'profile_background'
-export type CosmeticSource = 'pass' | 'shop' | 'admin'
+export type CosmeticSource = 'pass' | 'shop' | 'admin' | 'custom'
 
 export interface CosmeticItemDto {
   id: number
@@ -54,6 +54,17 @@ export interface UserCosmeticEntryDto {
   source_ref_id?: number | null
   granted_at: string
   equipped: boolean
+  is_custom?: boolean
+}
+
+export interface CosmeticRightsDto {
+  passes_enabled: boolean
+  can_use_animated_cosmetics: boolean
+  can_upload_custom_cosmetics: boolean
+  max_custom_cosmetics: number
+  custom_count: number
+  includes_catalog_cosmetics: boolean
+  profile_badge_text?: string | null
 }
 
 export interface CosmeticEquippedState {
@@ -68,6 +79,7 @@ export interface CosmeticEquippedState {
 export interface CosmeticMeResponse {
   items: UserCosmeticEntryDto[]
   equipped: CosmeticEquippedState
+  rights?: CosmeticRightsDto | null
 }
 
 export interface CosmeticEquipRequest {
@@ -120,6 +132,19 @@ export function equipMyCosmetics(payload: CosmeticEquipRequest): Promise<Cosmeti
   return api<CosmeticMeResponse>('/cosmetics/me/equip', {
     method: 'PATCH',
     body: JSON.stringify(payload),
+  })
+}
+
+export function uploadMyCustomCosmetic(formData: FormData): Promise<UserCosmeticEntryDto> {
+  return api<UserCosmeticEntryDto>('/cosmetics/me/custom', {
+    method: 'POST',
+    body: formData,
+  })
+}
+
+export function deleteMyCustomCosmetic(cosmeticId: number): Promise<void> {
+  return api<void>(`/cosmetics/me/custom/${cosmeticId}`, {
+    method: 'DELETE',
   })
 }
 

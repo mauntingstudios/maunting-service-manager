@@ -13,6 +13,7 @@ import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { HardDrive, Save } from 'lucide-react'
 
+import { PassActiveQuotaBanner } from '@/components/passes/PassActiveQuotaBanner'
 import { api, SanitizedApiError } from '@/api/client'
 import { useHasPermission } from '@/hooks/useHasPermission'
 import { Button, Dropdown, NumberStepper } from '@maunting/ui'
@@ -113,6 +114,8 @@ export function VaultStorageTab() {
         </div>
         <p className="max-w-3xl text-sm text-on-surface-variant">{t('vaultStorage.description')}</p>
       </div>
+
+      <PassActiveQuotaBanner />
 
       {rollen.length === 0 && <div className="msm-card p-6 text-sm text-on-surface-variant">{t('vaultStorage.noRoles')}</div>}
 

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useNavigate } from 'react-router-dom'
 import { ExternalLink, Lock, Pencil, Shield } from 'lucide-react'
@@ -6,11 +6,13 @@ import { ExternalLink, Lock, Pencil, Shield } from 'lucide-react'
 import { api } from '@/api/client'
 import {
   cosmeticSlotKey,
+  deleteMyCustomCosmetic,
   equipMyCosmetics,
   equippedCosmeticUrlsPatch,
   getMyCosmetics,
   type CosmeticEquippedState,
   type CosmeticKind,
+  type CosmeticRightsDto,
   type UserCosmeticEntryDto,
 } from '@/api/cosmetics'
 import {
@@ -52,6 +54,7 @@ export function ProfilTab({ social = true, onOpenTab }: ProfilTabProps) {
   const [uploadingAvatar, setUploadingAvatar] = useState(false)
   const [myCosmetics, setMyCosmetics] = useState<UserCosmeticEntryDto[]>([])
   const [equippedCosmetics, setEquippedCosmetics] = useState<CosmeticEquippedState>({})
+  const [cosmeticRights, setCosmeticRights] = useState<CosmeticRightsDto | null>(null)
   const [savingCosmeticSlot, setSavingCosmeticSlot] = useState<CosmeticKind | null>(null)
 
   const [publicProfile, setPublicProfile] = useState<PublicProfileResponse | null>(null)
@@ -69,6 +72,19 @@ export function ProfilTab({ social = true, onOpenTab }: ProfilTabProps) {
   const [appearanceDialogOpen, setAppearanceDialogOpen] = useState(false)
   const [bioDialogOpen, setBioDialogOpen] = useState(false)
 
+  const refreshCosmetics = useCallback(async () => {
+    if (!user?.id) return
+    try {
+      const res = await getMyCosmetics()
+      if (!res || !Array.isArray(res.items)) return
+      setMyCosmetics(res.items.filter((item) => item.active))
+      setEquippedCosmetics(res.equipped ?? {})
+      setCosmeticRights(res.rights ?? null)
+    } catch (err) {
+      still(err, 'ProfilTab.getMyCosmetics')
+    }
+  }, [user?.id])
+
   useEffect(() => {
     if (!user?.id) return
     let active = true
@@ -77,6 +93,7 @@ export function ProfilTab({ social = true, onOpenTab }: ProfilTabProps) {
         if (!active || !res || !Array.isArray(res.items)) return
         setMyCosmetics(res.items.filter((item) => item.active))
         setEquippedCosmetics(res.equipped ?? {})
+        setCosmeticRights(res.rights ?? null)
       })
       .catch((err) => {
         still(err, 'ProfilTab.getMyCosmetics')
@@ -130,12 +147,23 @@ export function ProfilTab({ social = true, onOpenTab }: ProfilTabProps) {
       const parsedId = rawId ? Number(rawId) : null
       const res = await equipMyCosmetics({ [payloadKey]: parsedId })
       setEquippedCosmetics(res.equipped ?? {})
+      if (res.rights) setCosmeticRights(res.rights)
       updateUser(equippedCosmeticUrlsPatch(res.equipped))
       toast.success(t('profile.appearance.saved'))
     } catch {
       toast.error(t('profile.appearance.saveFailed'))
     } finally {
       setSavingCosmeticSlot(null)
+    }
+  }
+
+  const handleDeleteCustomCosmetic = async (cosmeticId: number) => {
+    try {
+      await deleteMyCustomCosmetic(cosmeticId)
+      toast.success(t('profile.appearance.customDeleted'))
+      await refreshCosmetics()
+    } catch {
+      toast.error(t('profile.appearance.customDeleteFailed'))
     }
   }
 
@@ -319,11 +347,14 @@ export function ProfilTab({ social = true, onOpenTab }: ProfilTabProps) {
         user={user}
         frames={frames}
         equippedFrameId={equippedCosmetics.frame_id}
+        rights={cosmeticRights}
         uploadingAvatar={uploadingAvatar}
         savingFrame={savingCosmeticSlot === 'avatar_frame'}
         onUploadAvatar={(file) => void handleAvatarChange(file)}
         onDeleteAvatar={() => void handleDeleteAvatar()}
         onSelectFrame={(id) => void handleEquipSlot('avatar_frame', id)}
+        onDeleteCustom={(id) => void handleDeleteCustomCosmetic(id)}
+        onRefreshCosmetics={refreshCosmetics}
       />
 
       <ProfileAppearanceDialog
@@ -331,8 +362,11 @@ export function ProfilTab({ social = true, onOpenTab }: ProfilTabProps) {
         onOpenChange={setAppearanceDialogOpen}
         items={myCosmetics}
         equipped={equippedCosmetics}
+        rights={cosmeticRights}
         savingKind={savingCosmeticSlot}
         onSelect={(kind, id) => void handleEquipSlot(kind, id)}
+        onDeleteCustom={(id) => void handleDeleteCustomCosmetic(id)}
+        onRefreshCosmetics={refreshCosmetics}
       />
 
       <ProfileBioDialog

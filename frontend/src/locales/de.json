@@ -4338,7 +4338,8 @@
       "reset": "Auf Standard zurücksetzen",
       "done": "Fertig",
       "limitReached": "Es können maximal {{max}} Reiter gleichzeitig angepinnt werden."
-    }
+    },
+    "passesSummaryLine": "{{tokens}} KI-Tokens/Monat · {{vault}} Tresor · {{lifetime}} Lifetime-Server"
   },
   "auth": {
     "login": "Anmelden",
@@ -5085,10 +5086,10 @@
     "socialEnabled": "Social-, Freundes- & E2EE-Chat-Hub",
     "socialEnabledHint": "Schaltet Community, Freunde, Achievements und E2EE-Direktnachrichten ein.",
     "passesEnabled": "Modulares Pass-System",
-    "passesEnabledHint": "Schaltet saisonale Pässe, Tages-Check-in, Aufgaben und Belohnungen ein.",
+    "passesEnabledHint": "Schaltet den Konto-Abo-Pass für KI-Kontingente, Speicher, Backups, Lifetime-Slots und Kosmetik ein.",
     "passesModuleActivated": "Pass-System aktiviert.",
     "passesModuleDeactivated": "Pass-System deaktiviert.",
-    "passesDisabledManageHint": "Das Pass-System ist deaktiviert. Aktiviere es oben, um Pässe und Seasons zu verwalten.",
+    "passesDisabledManageHint": "Das Pass-System ist deaktiviert. Aktiviere es oben, um Konto-Tarife und Abonnenten zu verwalten.",
     "shopEnabled": "Nativer Shop",
     "shopEnabledHint": "Zeigt die öffentliche Storefront unter `/`. Aus schaltet sie ab und führt direkt ins Panel.",
     "externalShopUrl": "Externe Shop-URL",
@@ -5917,7 +5918,26 @@
       "emptyFrames": "Noch keine Avatar-Rahmen freigeschaltet. Neue Rahmen findest du über",
       "emptySlot": "Für diesen Bereich ist noch keine Kosmetik freigeschaltet. Schau vorbei in",
       "saved": "Aussehen aktualisiert.",
-      "saveFailed": "Aussehen konnte nicht gespeichert werden."
+      "saveFailed": "Aussehen konnte nicht gespeichert werden.",
+      "framesTitle": "Avatar-Rahmen",
+      "bannerTab": "Profil-Banner",
+      "backgroundTab": "Seitenhintergrund",
+      "equip": "Ausrüsten",
+      "unequip": "Ablegen",
+      "downloadTemplate": "1:1-Vorlage herunterladen",
+      "templateDownloadFailed": "Vorlage konnte nicht heruntergeladen werden.",
+      "customUploadHeading": "Eigenes Design hochladen",
+      "customTitleLabel": "Titel (optional)",
+      "customTitlePlaceholder": "z. B. Mein Rahmen",
+      "customDefaultTitle": "Eigenes Design",
+      "customUploadButton": "Datei auswählen & hochladen",
+      "customUploaded": "Eigenes Design gespeichert.",
+      "customUploadFailed": "Upload fehlgeschlagen. Bitte Maße, Format und Limit prüfen.",
+      "customDeleted": "Eigenes Design gelöscht.",
+      "customDeleteFailed": "Eigenes Design konnte nicht gelöscht werden.",
+      "customUploadHint": "Du nutzt {{count}} von {{max}} eigenen Upload-Plätzen (0 = unbegrenzt möglich). Lade dir zuerst die 1:1-Zonenvorlage herunter.",
+      "customLimitReached": "Upload-Limit erreicht ({{count}} / {{max}}). Lösche ein eigenes Design oder wechsle auf einen größeren Tarif.",
+      "customUploadLocked": "Eigene Uploads sind in deinem aktuellen {{brand}}-Tarif nicht enthalten."
     },
     "bio": {
       "dialogTitle": "Profilbeschreibung bearbeiten",
@@ -6336,6 +6356,11 @@
       "letzterText": "Danach ist die Zwei-Faktor-Anmeldung aus, und deine Backup-Codes verfallen.",
       "ausschaltenTitel": "Zwei-Faktor-Anmeldung ausschalten?",
       "ausschaltenText": "Alle Passkeys, die Authenticator-App und die Backup-Codes werden entfernt."
+    },
+    "collection": {
+      "loadFailed": "Sammlung konnte nicht geladen werden.",
+      "emptyTitle": "Noch keine Kosmetik in dieser Kategorie",
+      "emptyHint": "Schalte Artikel über den Shop, einen Pass-Tarif oder eigene Uploads frei."
     }
   },
   "errorBoundary": {
@@ -6661,7 +6686,9 @@
       "tagKurz": "Hallo {{name}}",
       "abendKurz": "Guten Abend, {{name}}",
       "nachtKurz": "Hallo {{name}}"
-    }
+    },
+    "saveFailed": "Änderungen konnten nicht gespeichert werden.",
+    "deleteFailed": "Eintrag konnte nicht gelöscht werden."
   },
   "serverWallpaper": {
     "menuAction": "Titelbild anpassen",
@@ -6765,8 +6792,8 @@
     "hosterApiTitle": "Hoster-API",
     "hosterApiDesc": "Endpunkte, Webhooks und Signaturprüfung für die Anbindung eines externen Shops.",
     "hosterApiLink": "Referenz öffnen",
-    "passesTitle": "Pässe, Kosmetik & Webhooks",
-    "passesDesc": "Modulares Pass-System, 1:1-Kosmetik-Vorlagen, Konto-Level, DIS-Code-Pools, signierte Webhooks und Singra-Entwürfe.",
+    "passesTitle": "Konto-Pass, Kontingente & Kosmetik",
+    "passesDesc": "Konto-Abonnement-Stufen, Rollen-vs.-Pass-Trennung, gemeinsame Limits, 1:1-Kosmetik-Vorlagen und Singra-Planung.",
     "passesLink": "Dokumentation öffnen",
     "troubleshootingTitle": "Fehler-Handbuch",
     "troubleshootingDesc": "Häufige SteamCMD- und Server-Fehlercodes verständlich erklärt, inklusive Lösungen für Speicher-, Port- und Berechtigungsprobleme.",
@@ -14573,187 +14600,96 @@
   },
   "passes": {
     "title": "Pässe",
+    "subtitle": "Mit {{brand}} schaltest du Kontingente für KI, Tresor, Server-Backups, Lifetime-Slots und Kosmetik für dein gesamtes Konto frei.",
     "loadFailed": "Pass-Daten konnten nicht geladen werden.",
-    "emptyTitle": "Aktuell kein Pass verfügbar",
-    "emptyHint": "Sobald eine Season gestartet wird, findest du hier Fortschritt, Aufgaben und Belohnungen.",
-    "manageMovedToSettingsHint": "Die Pass-Verwaltung liegt jetzt in den Panel-Einstellungen unter „Pässe“.",
+    "emptyTitle": "Aktuell keine Pass-Stufen aktiv",
+    "emptyHint": "Sobald Stufen eingerichtet sind, erscheinen hier Preise, Kontingente und dein aktuelles Abo.",
+    "disabledMessage": "Das Pass-Modul ist deaktiviert.",
     "openAdminSettings": "Pass-Einstellungen öffnen",
-    "selectorLabel": "Pass auswählen",
+    "openPassSettingsAction": "Zu den Pass-Einstellungen",
+    "openCosmetics": "Meine Sammlung & Vorlagen",
+    "roleQuotaNotice": "Aktiv über {{brand}}: Bei eingeschaltetem Pass-System kommen KI-, Tresor-, Projekt-, Backup- und Lifetime-Grenzen direkt aus deiner aktiven Pass-Stufe. Rollen legen weiterhin nur Berechtigungen fest.",
+    "activeNow": "Aktiver Tarif",
+    "currentBadge": "Aktiv",
+    "includedByDefault": "Standardmäßig enthalten",
+    "choosePlan": "Tarif wählen",
+    "switchPlan": "Zu diesem Tarif wechseln",
+    "freePrice": "Kostenlos",
+    "perMonth": "/ Monat",
+    "perYear": "/ Jahr",
+    "unlimited": "Unbegrenzt",
+    "locked": "Nicht enthalten",
+    "plansHeading": "{{brand}}-Tarife im Vergleich",
+    "plansSubheading": "Wähle monatliche oder jährliche Abrechnung. Beim Herabstufen gehen keine Dateien oder Server verloren.",
     "tabs": {
-      "active": "Pässe",
-      "quests": "Aufgaben",
       "collection": "Sammlung"
-    },
-    "status": {
-      "draft": "Entwurf",
-      "active": "Aktiv",
-      "ended": "Beendet",
-      "archived": "Archiviert"
     },
     "hero": {
       "accountLevel": "Konto-Level",
       "accountLevelShort": "Lv. {{level}}",
-      "accountPoints": "{{earned}} / {{next}} XP",
-      "stageLevel": "Stufe {{level}}",
-      "passLevel": "Stufe {{level}} / {{max}}",
-      "xpProgress": "{{xp}} {{token}} ({{current}} / {{step}} bis zur nächsten Stufe)",
-      "endsInDays": "Noch {{count}} Tag",
-      "endsInDays_other": "Noch {{count}} Tage",
-      "endsInHours": "Noch {{count}} Std.",
-      "endsSoon": "Endet bald",
-      "ended": "Beendet",
-      "noEndDate": "Ohne Enddatum",
-      "paidActive": "Premium aktiv",
-      "paidGifted": "Premium (Geschenk)",
-      "instantPerksTitle": "Sofort-Vorteile",
-      "perkVaultMb": "+{{mb}} MB Tresor",
-      "perkAiMb": "+{{mb}} MB KI-Speicher",
-      "perkXpMultiplier": "{{factor}}× XP",
-      "streak": "Serie: {{count}} Tag",
-      "streak_other": "Serie: {{count}} Tage",
-      "checkinNow": "Jetzt einchecken"
+      "accountPoints": "{{earned}} / {{next}} XP"
     },
-    "actions": {
-      "checkin": "Tages-Check-in",
-      "checkinWithXp": "Check-in: +{{xp}} XP",
-      "checkedInToday": "Heute eingecheckt",
-      "checkinSuccess": "+{{xp}} XP erhalten",
-      "checkinStreakBonus": " (+Streak-Bonus!)",
-      "checkinLevelUp": "Stufe {{level}} erreicht!",
-      "claimAll": "Alle einsammeln ({{count}})",
-      "claim": "Abholen",
-      "claimedSuccess": "{{count}} Belohnung eingesammelt",
-      "claimedSuccess_other": "{{count}} Belohnungen eingesammelt",
-      "unlockPaid": "Premium freischalten",
-      "buyLevels": "Stufe kaufen",
-      "giftPass": "Verschenken",
-      "codeInCollection": "Dein persönlicher Code liegt jetzt in deiner Sammlung bereit."
+    "interval": {
+      "label": "Abrechnungsintervall",
+      "monthly": "Monatlich",
+      "yearly": "Jährlich"
     },
-    "tiers": {
-      "heading": "Belohnungen",
-      "empty": "Für diesen Pass sind noch keine Stufen hinterlegt.",
-      "levelLabel": "Stufe {{level}}",
-      "trackFree": "Gratis",
-      "trackPaid": "Premium",
-      "claimed": "Eingesammelt",
-      "revoked": "Widerrufen",
-      "locked": "Gesperrt",
-      "paidRequired": "Premium benötigt",
-      "claimable": "Abholbar",
-      "prevPage": "Vorherige Seite",
-      "nextPage": "Nächste Seite",
-      "pageLabel": "Seite {{page}} / {{total}}"
+    "usage": {
+      "aiMonthly": "KI-Tokens (Monat)",
+      "vault": "Tresor-Speicher",
+      "lifetimeServers": "Aktive Lifetime-Server",
+      "customCosmetics": "Eigene Kosmetik"
     },
-    "rewardTypes": {
-      "coupon": "Shop-Gutschein",
-      "vault_quota_mb": "Tresor-Speicher",
-      "ai_quota_mb": "KI-Speicher",
-      "xp_boost": "XP-Boost",
-      "badge": "Abzeichen",
-      "title": "Titel",
-      "cosmetic": "Kosmetik",
-      "code_pool": "Code-Pool"
+    "subscription": {
+      "endsAt": "Läuft aus am {{date}}",
+      "renewsAt": "Verlängert sich am {{date}}",
+      "assignedUnlimited": "Vom Team dauerhaft zugewiesen",
+      "cancelButton": "Zum Laufzeitende kündigen",
+      "cancelConfirmTitle": "Abo zum Laufzeitende kündigen?",
+      "cancelConfirmMessage": "Dein bezahlter Tarif bleibt bis zum Ende des aktuellen Abrechnungszeitraums aktiv und wechselt danach automatisch zurück auf den Gratis-Tarif.",
+      "cancelSuccess": "Kündigung vorgemerkt.",
+      "reactivateButton": "Kündigung zurücknehmen",
+      "reactivateSuccess": "Abonnement bleibt aktiv."
     },
-    "quests": {
-      "heading": "Aktive Aufgaben",
-      "empty": "Für diesen Pass gibt es aktuell keine aktiven Aufgaben.",
-      "completed": "Erledigt",
-      "progress": "{{count}} / {{max}}",
-      "stepProgress": "{{current}} / {{target}} Schritte",
-      "periodRepeats": "Abschlüsse: {{count}} / {{max}}",
-      "xpBadge": "+{{xp}} XP",
-      "completedWithXp": "Aufgabe abgeschlossen (+{{xp}} XP)",
-      "completedToast": "Aufgabe abgeschlossen",
-      "openLink": "Link öffnen",
-      "goToModule": "Dorthin",
-      "secretCodePlaceholder": "Codewort eingeben …",
-      "redeemCode": "Einlösen",
-      "manualPendingHint": "Wird vom Team bestätigt",
-      "period": {
-        "daily": "Täglich",
-        "weekly": "Wöchentlich",
-        "season": "Season"
-      },
-      "periodGroups": {
-        "daily": "Tägliche Aufgaben",
-        "weekly": "Wöchentliche Aufgaben",
-        "season": "Season-Aufgaben"
-      },
-      "types": {
-        "daily_checkin": "Tages-Check-in",
-        "profile_update": "Profil oder Kosmetik anpassen",
-        "server_start": "Server starten oder neustarten",
-        "server_command": "Server-Konsole nutzen",
-        "backup_action": "Server-Backup erstellen",
-        "mod_install": "Mod oder Modpack installieren",
-        "ai_chat": "Mit Singra schreiben",
-        "ai_voice": "Sprachchat mit Singra",
-        "social_message": "Nachricht im Messenger senden",
-        "social_story": "Story veröffentlichen",
-        "social_friend": "Freundschaft annehmen",
-        "docs_action": "Dokument anlegen oder bearbeiten",
-        "notes_action": "Notiz erstellen",
-        "calendar_action": "Kalendereintrag anlegen",
-        "team_action": "Team erstellen oder beitreten",
-        "vault_check": "Tresor nutzen",
-        "shop_order": "Shop-Bestellung abschließen",
-        "link_visit": "Externen Link besuchen",
-        "secret_code": "Geheimes Codewort einlösen",
-        "manual": "Team-Bestätigung"
-      },
-      "modules": {
-        "none": "Kein Modul",
-        "vault": "Tresor",
-        "docs": "Dokumente",
-        "ai": "KI",
-        "shop": "Shop",
-        "social": "Social",
-        "server": "Server",
-        "notes": "Notizen",
-        "calendar": "Kalender",
-        "teams": "Teams"
+    "features": {
+      "aiTokensMonthly": "{{value}} KI-Tokens pro Monat",
+      "aiTokensDaily": "{{value}} KI-Tokens pro Tag",
+      "allModelsUnlocked": "Alle KI-Modelle & freie Wahl freigeschaltet",
+      "aiProjects": "{{count}} KI-Projekte · {{storage}} Projektspeicher",
+      "vaultStorage": "Tresor-Speicher: {{value}}",
+      "backupSlots": "{{count}} Backups je Server",
+      "autoBackups": "Automatische Backup-Zeitpläne aktiv",
+      "lifetimeSlots": "{{count}} aktive Lifetime-Server",
+      "teamsLimit": "{{teams}} eigene Teams (bis {{members}} Mitglieder)",
+      "catalogCosmetics": "Voller Zugriff auf den Kosmetik-Katalog",
+      "customUploads": "{{count}} eigene Kosmetik-Uploads (0 = unbegrenzt)",
+      "animatedCosmetics": "Animierte Rahmen, Banner & Hintergründe"
+    },
+    "cosmetics": {
+      "animated": "Animiert",
+      "source": {
+        "pass": "Im Pass enthalten",
+        "shop": "Im Shop gekauft",
+        "admin": "Vom Team zugewiesen",
+        "custom": "Eigenes Design"
       }
     },
-    "collection": {
-      "memberSince": "Dabei seit Season",
-      "memberSinceEmpty": "Noch keine Season",
-      "completedPasses": "Abgeschlossene Pässe",
-      "vaultBonus": "Verdienter Tresor-Bonus",
-      "aiBonus": "Verdienter KI-Bonus",
-      "accountLevel": "Konto-Level",
-      "rewardsHeading": "Erhaltene Belohnungen",
-      "empty": "Du hast noch keine Pass-Belohnungen eingesammelt.",
-      "couponCode": "Gutschein-Code",
-      "copyCode": "Code kopieren",
-      "copiedCode": "Gutschein-Code kopiert",
-      "copiedPoolCode": "Code kopiert",
-      "revealCode": "Anzeigen",
-      "hideCode": "Verbergen",
-      "couponRedeemed": "Eingelöst",
-      "couponActive": "Aktiv",
-      "couponInactive": "Inaktiv",
-      "revokedBadge": "Widerrufen",
-      "revokedReason": "Grund: {{reason}}"
-    },
     "checkout": {
-      "titlePaid": "Premium-Pass freischalten",
-      "titleLevels": "Pass-Stufen kaufen",
-      "titleGift": "Premium-Pass verschenken",
-      "priceLabel": "Preis",
-      "levelsCountLabel": "Anzahl der Stufen",
-      "levelsHint": "Aktuelle Stufe {{current}} von {{max}} (maximal {{remaining}} zukaufbar).",
-      "levelsInvalid": "Bitte gib eine gültige Stufenanzahl zwischen 1 und {{remaining}} an.",
-      "noLevelsRemaining": "Du hast bereits das maximale Pass-Level erreicht.",
+      "planTitle": "{{brand}}: {{plan}}",
+      "priceLabel": "Betrag",
+      "giftToggle": "Tarif für ein anderes Konto verschenken",
+      "giftHint": "Die Laufzeit wird einmalig als Geschenk gutgeschrieben.",
+      "giftSummary": "Geschenklaufzeit wird dem Zielkonto direkt gutgeschrieben.",
       "recipientLabel": "Empfänger-Benutzername",
-      "recipientPlaceholder": "Benutzername eingeben",
-      "selfGiftBlocked": "Du kannst dir den Pass nicht selbst schenken.",
-      "recipientRequired": "Bitte gib einen Empfänger-Benutzernamen an.",
-      "stripeHint": "Die Zahlung läuft über die in den Shop-Einstellungen konfigurierte Stripe-Anbindung.",
-      "devAutoModeHint": "Entwicklungsmodus ohne Stripe: Die Bestellung wird direkt lokal gebucht.",
+      "recipientPlaceholder": "Benutzernamen eingeben",
+      "selfGiftError": "Du kannst den Tarif nicht an dich selbst verschenken.",
+      "recipientRequired": "Bitte gib einen Empfänger-Benutzernamen ein.",
+      "stripeHint": "Die Abrechnung erfolgt sicher über das in den Shop-Einstellungen konfigurierte Stripe-Konto.",
+      "devAutoModeHint": "Entwicklungsmodus aktiv: Ohne produktives Stripe wird die Bestellung lokal gebucht.",
       "stripeMissingHint": "Stripe ist in den Shop-Einstellungen noch nicht eingerichtet.",
-      "couponLabel": "Shop-Gutscheincode (optional)",
-      "couponPlaceholder": "z. B. SOMMER10",
-      "billingToggle": "Rechnungsdaten (für PDF-/XRechnung-Beleg)",
+      "couponLabel": "Gutschein-Code (optional)",
+      "couponPlaceholder": "z. B. WILLKOMMEN10",
+      "billingToggle": "Rechnungsanschrift angeben (optional für PDF-/XRechnung)",
       "billingLegend": "Rechnungsanschrift",
       "buyerName": "Name / Firma",
       "buyerStreet": "Straße & Hausnummer",
@@ -14761,369 +14697,95 @@
       "buyerCity": "Ort",
       "buyerCountry": "Land (ISO-2)",
       "buyerEmail": "Rechnungs-E-Mail",
-      "billingIncomplete": "Bitte fülle alle sechs Rechnungsfelder vollständig aus oder lasse den Bereich leer.",
-      "submit": "Jetzt bezahlen",
+      "billingIncomplete": "Bitte fülle alle sechs Rechnungsfelder aus oder deaktiviere die Rechnungsanschrift.",
+      "submit": "Jetzt buchen",
       "success": "Bestellung {{number}} abgeschlossen.",
       "failed": "Checkout konnte nicht gestartet werden."
     },
     "admin": {
-      "heading": "Pässe & Seasons",
-      "subtitle": "Lege Seasons fest, pflege Belohnungsstufen und Aufgaben und verwalte Nutzer-Freischaltungen.",
-      "subtabs": {
-        "aria": "Pass-Verwaltungsbereiche",
-        "overview": "Übersicht",
-        "tiers": "Stufen",
-        "quests": "Aufgaben",
-        "cosmetics": "Kosmetik",
-        "codePools": "Code-Vorrat",
-        "webhooks": "Webhooks",
-        "users": "Benutzer"
+      "heading": "Pass-Verwaltung",
+      "headingBrand": "{{brand}} verwalten",
+      "subtitle": "Lege Tarif-Stufen für KI, Speicher, Backups, Lifetime-Server und Kosmetik fest.",
+      "paymentLinkHint": "Zahlungsanbieter und Stripe-Webhooks werden zentral im Shop konfiguriert.",
+      "openShopPaymentSettings": "Zahlungseinstellungen öffnen",
+      "tabs": {
+        "plans": "Stufen",
+        "subscribers": "Abonnenten",
+        "cosmetics": "Kosmetik"
       },
-      "overviewTimeframe": "Laufzeit",
-      "overviewNoDates": "Ohne festes Enddatum",
-      "overviewScheduleFrom": "Ab {{date}}",
-      "overviewScheduleUntil": "Bis {{date}}",
-      "overviewPricing": "Preise",
-      "overviewPricingValue": "{{paid}} · {{level}}/Stufe",
-      "overviewProgress": "Level-System",
-      "overviewProgressValue": "{{levels}} Stufen · {{xp}} XP/Stufe",
-      "overviewCheckin": "Tages-Check-in",
-      "overviewCheckinValue": "+{{daily}} XP (Serie +{{streak}} XP)",
-      "overviewModulesReady": "Aufgaben pro Modul",
-      "fieldsetBasis": "Grunddaten & Laufzeit",
-      "fieldsetPricing": "Preise & Stufen",
-      "fieldsetCheckin": "Check-in & Optionen",
-      "fieldsetPerks": "Sofort-Vorteile für Premium-Käufer (optional)",
-      "selectUserToModerate": "Wähle oben einen Benutzer aus, um den Premium-Pass freizuschalten oder Belohnungen zu prüfen.",
-      "paymentLinkTitle": "Zahlungsabwicklung über Shop",
-      "paymentLinkHint": "Pass-Käufe und Geschenke nutzen automatisch die Stripe-Schlüssel aus den Shop-Einstellungen.",
-      "openShopPaymentSettings": "Zu den Shop-Zahlungen",
-      "passesList": "Alle Pässe",
-      "createPass": "Neuer Pass",
-      "activatePass": "Pass starten",
-      "endPass": "Pass beenden",
-      "editPass": "Pass bearbeiten",
-      "deletePass": "Pass löschen",
-      "deletePassConfirm": "Soll der Pass „{{title}}“ wirklich gelöscht werden?",
-      "passSaved": "Pass gespeichert",
-      "passDeleted": "Pass gelöscht",
-      "selectPassPrompt": "Wähle oben einen Pass aus oder lege einen neuen an.",
-      "errors": {
-        "titleAndSeasonRequired": "Bitte Titel und Season angeben.",
-        "slugInvalid": "Bitte gib einen gültigen Titel mit mindestens 2 Buchstaben oder Zahlen ein.",
-        "endBeforeStart": "Der Endzeitpunkt muss nach dem Startzeitpunkt liegen."
-      },
-      "fields": {
-        "slug": "Kurzname",
-        "slugHint": "Wird automatisch aus dem Titel erzeugt",
-        "title": "Titel",
-        "seasonName": "Season",
-        "chapterName": "Kapitel (optional)",
-        "tokenName": "Punkte-Name",
-        "tokenNamePlaceholder": "z. B. Sterne oder Pass-Punkte",
-        "description": "Beschreibung",
-        "status": "Status",
-        "startsAt": "Startzeitpunkt",
-        "endsAt": "Endzeitpunkt",
-        "clearDate": "Leeren",
-        "paidPriceEuro": "Premium-Preis (EUR)",
-        "levelPriceEuro": "Preis pro Stufe (EUR)",
-        "maxLevel": "Anzahl Stufen",
-        "xpPerLevel": "XP je Stufe",
-        "dailyCheckinXp": "Tages-Bonus (XP)",
-        "streakBonusXp": "Serien-Bonus (XP)",
-        "perkVaultMb": "Extra Tresor-Speicher (MB)",
-        "perkAiMb": "Extra KI-Speicher (MB)",
-        "perkXpMultiplier": "XP-Multiplikator",
-        "perkXpOptions": {
-          "none": "Kein Bonus (1,0×)",
-          "x125": "+25 % XP (1,25×)",
-          "x150": "+50 % XP (1,5×)",
-          "x200": "Doppelte XP (2,0×)"
-        },
-        "isFeatured": "Als Hauptpass hervorheben",
-        "notifyUsers": "Benutzer bei Aktivierung benachrichtigen"
-      },
-      "tiersHeading": "Stufen verwalten",
-      "emptyTrackFree": "Gratis: noch leer",
-      "emptyTrackPaid": "Premium: noch leer",
-      "addTier": "Stufe hinzufügen",
-      "editTier": "Stufe bearbeiten",
-      "deleteTier": "Stufe löschen",
-      "tierSaved": "Stufe gespeichert",
-      "tierDeleted": "Stufe gelöscht",
-      "tierFields": {
-        "level": "Level",
-        "track": "Spur",
-        "rewardType": "Belohnungstyp",
-        "rewardLabel": "Anzeigename für Spieler",
-        "rewardValue": "Wert",
-        "icon": "Symbol",
-        "couponMode": "Rabatt-Art",
-        "couponPercentMode": "Prozent (%)",
-        "couponFixedMode": "Fester Betrag (EUR)",
-        "couponPercentAmount": "Rabatt in %",
-        "couponFixedEuro": "Rabatt in EUR",
-        "couponScope": "Wo gilt der Gutschein?",
-        "couponScopeAll": "Alles im Shop",
-        "couponScopePlans": "Nur Spieleserver & Tarife",
-        "couponScopeAddons": "Nur Zusatzpakete",
-        "couponMinOrderEuro": "Mindestbestellwert in EUR (optional)",
-        "couponValidDays": "Gültig für Tage (0 = unbegrenzt)",
-        "couponPreviewPercent": "Nutzer erhalten beim Einlösen automatisch einen persönlichen Code über {{value}} % Rabatt ({{scope}}).",
-        "couponPreviewFixed": "Nutzer erhalten beim Einlösen automatisch einen persönlichen Code über {{value}} EUR Rabatt ({{scope}}).",
-        "quotaAmountMb": "Zusatzspeicher in MB",
-        "xpBoostAmount": "Bonus-XP",
-        "titleRewardValue": "Profil-Titel (sichtbarer Text)",
-        "titleRewardHint": "Dieser Titel erscheint nach dem Einlösen im Profil des Nutzers.",
-        "badgeHint": "Das Abzeichen erscheint mit seinem Anzeigenamen und dem gewählten Symbol im Pass und Profil."
-      },
-      "questsHeading": "Aufgaben verwalten",
-      "questInactive": "Pausiert",
-      "questMaxCount": "Max. {{count}}×",
-      "questTargetSummary": "{{count}} Schritte je Abschluss",
-      "grantQuestAction": "Für Benutzer abhaken",
-      "grantQuestTitle": "Aufgabe für Benutzer abhaken",
-      "grantQuestSubmit": "Aufgabe gutschreiben",
-      "questGranted": "Aufgabe gutgeschrieben (+{{xp}} XP für @{{username}}).",
-      "questCategories": {
-        "general": "Allgemein & Profil",
-        "server": "Server",
-        "ai": "Singra KI",
-        "social": "Messenger & Social",
-        "docs": "Maunting Docs",
-        "notes": "Notizen",
-        "calendar": "Kalender",
-        "teams": "Teams",
-        "vault": "Tresor",
-        "shop": "Shop",
-        "custom": "Eigene Betreiber-Aufgabe"
-      },
-      "questTypeHints": {
-        "daily_checkin": "Zählt automatisch, sobald der Nutzer auf der Pass-Seite den täglichen Check-in drückt.",
-        "profile_update": "Zählt automatisch, wenn Profilbild, Privatsphäre, Info oder Kosmetik aktualisiert wird.",
-        "server_start": "Zählt automatisch beim Starten oder Neustarten eines Servers.",
-        "server_command": "Zählt automatisch beim Senden eines Befehls in der Server-Konsole.",
-        "backup_action": "Zählt automatisch, sobald ein Server-Backup angelegt wird.",
-        "mod_install": "Zählt automatisch beim Installieren einer Mod oder eines Modpacks.",
-        "ai_chat": "Zählt automatisch beim Schreiben einer Nachricht an Singra.",
-        "ai_voice": "Zählt automatisch bei Nutzung des Sprachchats mit Singra.",
-        "social_message": "Zählt automatisch für jede gesendete Nachricht im Messenger.",
-        "social_story": "Zählt automatisch beim Veröffentlichen einer 24h-Story.",
-        "social_friend": "Zählt automatisch, wenn zwei Konten eine Freundschaftsanfrage annehmen.",
-        "docs_action": "Zählt automatisch, sobald ein Dokument in Maunting Docs erstellt oder bearbeitet wird.",
-        "notes_action": "Zählt automatisch beim Anlegen einer neuen Notiz.",
-        "calendar_action": "Zählt automatisch beim Erstellen eines Kalendereintrags.",
-        "team_action": "Zählt automatisch beim Gründen eines Teams oder Annehmen einer Team-Einladung.",
-        "vault_check": "Zählt automatisch beim Speichern oder Aktualisieren im Tresor.",
-        "shop_order": "Zählt automatisch nach einer abgeschlossenen Bestellung im Shop.",
-        "link_visit": "Spieler öffnen den hinterlegten HTTPS-Link direkt auf der Aufgabe und erhalten die XP.",
-        "secret_code": "Spieler geben ein geheimes Codewort (z. B. aus Stream, Discord oder Event) direkt ein.",
-        "manual": "Für individuelle Events außerhalb des Panels: Ein Admin hakt die Aufgabe direkt für den Nutzer ab."
-      },
-      "questSuggestions": {
-        "daily_checkin": {
-          "title": "Täglicher Check-in",
-          "description": "Öffne den Pass und hol dir deinen täglichen Bonus ab."
-        },
-        "profile_update": {
-          "title": "Profil gestalten",
-          "description": "Passe dein Profil, deinen Avatar oder deine Kosmetik an."
-        },
-        "server_start": {
-          "title": "Server starten",
-          "description": "Starte deinen Spielserver oder führe einen Neustart durch."
-        },
-        "server_command": {
-          "title": "Konsole bedienen",
-          "description": "Führe Befehle direkt in der Server-Konsole aus."
-        },
-        "backup_action": {
-          "title": "Sicherung anlegen",
-          "description": "Erstelle ein frisches Backup für einen deiner Server."
-        },
-        "mod_install": {
-          "title": "Mods erweitern",
-          "description": "Installiere eine Mod oder ein Modpack auf deinem Server."
-        },
-        "ai_chat": {
-          "title": "Singra fragen",
-          "description": "Schreibe Nachrichten mit Singra KI im Chat."
-        },
-        "ai_voice": {
-          "title": "Mit Singra sprechen",
-          "description": "Starte eine Sprachsitzung mit Singra."
-        },
-        "social_message": {
-          "title": "Im Messenger schreiben",
-          "description": "Schicke Nachrichten an deine Kontakte oder Gruppen."
-        },
-        "social_story": {
-          "title": "Story teilen",
-          "description": "Veröffentliche einen kurzen Status im Messenger."
-        },
-        "social_friend": {
-          "title": "Freundschaft schließen",
-          "description": "Nimm eine Freundschaftsanfrage im Messenger an."
-        },
-        "docs_action": {
-          "title": "Dokument pflegen",
-          "description": "Lege ein Dokument in Maunting Docs an oder bearbeite es."
-        },
-        "notes_action": {
-          "title": "Notizen sammeln",
-          "description": "Erstelle eine persönliche oder Team-Notiz."
-        },
-        "calendar_action": {
-          "title": "Termin planen",
-          "description": "Trage ein Ereignis im Kalender ein."
-        },
-        "team_action": {
-          "title": "Teamwork starten",
-          "description": "Gründe ein Team oder nimm eine Einladung an."
-        },
-        "vault_check": {
-          "title": "Tresor absichern",
-          "description": "Lege einen Eintrag im verschlüsselten Tresor an oder prüfe ihn."
-        },
-        "shop_order": {
-          "title": "Shop unterstützen",
-          "description": "Schließe eine Bestellung im Shop ab."
-        },
-        "link_visit": {
-          "title": "Community besuchen",
-          "description": "Schau bei unserer Community-Seite vorbei."
-        },
-        "secret_code": {
-          "title": "Event-Codewort einlösen",
-          "description": "Gib das geheime Codewort aus dem aktuellen Event ein."
-        },
-        "manual": {
-          "title": "Community-Event",
-          "description": "Wird nach erfolgreicher Teilnahme vom Team bestätigt."
-        }
-      },
-      "addQuest": "Aufgabe hinzufügen",
-      "editQuest": "Aufgabe bearbeiten",
-      "deleteQuest": "Aufgabe löschen",
-      "questSaved": "Aufgabe gespeichert",
-      "questDeleted": "Aufgabe gelöscht",
-      "questFields": {
-        "category": "Bereich",
-        "title": "Titel",
-        "description": "Erklärung für Spieler (optional)",
-        "descriptionPlaceholder": "Kurzer Satz, was genau zu tun ist …",
-        "questType": "Aktion",
-        "requiredModule": "Benötigtes Modul",
-        "targetCount": "Schritte bis zum Abschluss",
-        "xpReward": "XP-Belohnung",
-        "maxCompletions": "Wie oft je Zeitraum",
-        "period": "Zeitraum",
-        "active": "Aktiv",
-        "actionUrl": "Ziel-Link (https://)",
-        "actionLabel": "Button-Text (optional)",
-        "actionLabelPlaceholder": "z. B. Discord öffnen",
-        "secretCode": "Geheimes Codewort",
-        "secretCodePlaceholder": "Mindestens 3 Zeichen …",
-        "secretCodeKeepPlaceholder": "Leer lassen, um bestehendes Codewort zu behalten",
-        "secretCodeHint": "Wird verschlüsselt geprüft und niemals im Klartext an Spieler gesendet.",
-        "liveSummary": "Vorschau: Spieler erhalten +{{xp}} XP nach {{target}}× „{{action}}“ (max. {{max}}× {{period}})."
-      },
-      "grantHeading": "Premium-Pass freischalten",
-      "grantUsername": "Benutzername",
-      "grantSubmit": "Premium-Pass freischalten",
-      "grantSuccess": "Premium-Pass wurde freigeschaltet.",
-      "revokeHeading": "Belohnung entziehen",
-      "revokeSelectUser": "Benutzer auswählen",
-      "selectUserPlaceholder": "Benutzer auswählen …",
-      "searchUserPlaceholder": "Benutzername suchen …",
-      "noUsersFound": "Keine passenden Benutzer gefunden.",
-      "noUserRewards": "Dieser Benutzer hat bisher keine Pass-Belohnungen.",
-      "revokeAction": "Entziehen",
-      "revokeReason": "Grund für den Entzug",
-      "revokeReasonPlaceholder": "Kurzen Grund angeben …",
-      "revokeSubmit": "Belohnung entziehen",
-      "revokeReasonRequired": "Bitte gib einen Grund für den Entzug an.",
-      "revokeSuccess": "Belohnung wurde widerrufen."
-    },
-    "codePools": {
-      "heading": "Code-Vorrat",
-      "subtitle": "Vorrat für Steam-, Gutschein- oder Partner-Codes verwalten.",
-      "create": "Vorrat anlegen",
-      "edit": "Vorrat bearbeiten",
-      "delete": "Vorrat löschen",
-      "deleteConfirm": "Soll der Code-Vorrat „{{name}}“ samt unbenutzten Codes gelöscht werden?",
-      "saved": "Code-Vorrat gespeichert.",
-      "deleted": "Code-Vorrat gelöscht.",
-      "emptyTitle": "Noch kein Code-Vorrat",
-      "emptyText": "Lege einen Vorrat an und importiere Codes per Zeilenumbruch oder Komma.",
-      "stockCounter": "{{available}} / {{total}} verfügbar",
-      "claimedCount": "Bereits ausgegeben: {{count}}",
-      "referencedTiers": "{{count}} Stufe verknüpft",
-      "referencedTiers_other": "{{count}} Stufen verknüpft",
-      "importCodes": "Codes importieren",
-      "importTitle": "Codes in „{{name}}“ importieren",
-      "importHint": "Codes per Zeilenumbruch oder Komma trennen (max. 5.000 pro Import). Duplikate werden übersprungen.",
-      "importSubmit": "Importieren",
-      "importSummary": "{{added}} hinzugefügt, {{duplicates}} Duplikate übersprungen, {{invalid}} ungültig.",
-      "tierSelectLabel": "Code-Vorrat",
-      "tierSelectPlaceholder": "Code-Vorrat wählen …",
-      "selectOption": "{{name}} ({{available}} verfügbar)",
-      "fields": {
-        "name": "Name",
-        "formatHint": "Format-Hinweis (optional)",
-        "description": "Beschreibung (optional)",
-        "codes": "Codes"
-      }
-    },
-    "webhooks": {
-      "heading": "Externe Benachrichtigungen (Webhooks)",
-      "subtitle": "Optional für eigene Bots oder externe Systeme: sendet signierte Ereignisse bei Pass-Aktionen.",
-      "create": "Webhook anlegen",
-      "edit": "Webhook bearbeiten",
-      "delete": "Webhook löschen",
-      "deleteConfirm": "Soll der Webhook „{{name}}“ dauerhaft entfernt werden?",
-      "saved": "Webhook gespeichert.",
-      "deleted": "Webhook gelöscht.",
-      "emptyTitle": "Keine Webhooks eingerichtet",
-      "emptyText": "Nur nötig, wenn ein externer Bot oder Dienst auf Pass-Ereignisse reagieren soll.",
-      "active": "Aktiv",
-      "inactive": "Inaktiv",
-      "allPasses": "Alle Pässe",
-      "toggleActive": "Webhook {{name}} aktivieren oder pausieren",
-      "sendTest": "Test senden",
-      "testDelivered": "Test-Webhook erfolgreich zugestellt (HTTP {{status}}).",
-      "testFailed": "Test-Webhook fehlgeschlagen: {{error}}",
-      "deliveries": "Zustellungen",
-      "recentDeliveries": "Letzte Zustellversuche",
-      "noDeliveries": "Noch keine Zustellversuche protokolliert.",
-      "attemptCount": "Versuch {{count}}",
-      "rotateSecret": "Schlüssel erneuern",
-      "rotateConfirm": "Für „{{name}}“ einen neuen Sicherheitsschlüssel erzeugen? Der bisherige Schlüssel wird sofort ungültig.",
-      "secretRotated": "Neuer Sicherheitsschlüssel erstellt.",
-      "secretOnceTitle": "Neuer Sicherheitsschlüssel für „{{name}}“",
-      "secretOnceHint": "Dieser Schlüssel wird nur jetzt einmalig angezeigt. Hinterlege ihn sicher in deinem Empfängerdienst.",
-      "copySecret": "Schlüssel kopieren",
-      "secretCopied": "Sicherheitsschlüssel kopiert.",
-      "fields": {
-        "name": "Name",
-        "url": "HTTPS-Ziel-URL",
-        "passFilter": "Pass-Auswahl",
-        "events": "Abonnierte Ereignisse",
-        "active": "Webhook aktiv"
-      },
-      "events": {
-        "pass.tier_claimed": "Stufe eingelöst",
-        "pass.level_up": "Level-Up",
-        "pass.completed": "Pass abgeschlossen",
-        "pass.paid_unlocked": "Premium-Pass freigeschaltet",
-        "pass.test": "Test-Nachricht"
-      },
-      "deliveryStatus": {
-        "pending": "Ausstehend",
-        "delivered": "Zugestellt",
-        "failed": "Fehlgeschlagen"
-      }
+      "plansHint": "Jeder Tarif steuert bei aktiviertem Pass-System sämtliche Konto-Kontingente. Leere Felder bedeuten unbegrenzt.",
+      "newPlan": "Neue Stufe",
+      "restoreDefaults": "Standard-Stufen wiederherstellen",
+      "defaultsRestored": "Standard-Stufen (Free, Plus, Pro, Max) wiederhergestellt.",
+      "defaultFreeBadge": "Basis-Gratis",
+      "featuredBadge": "Empfohlen",
+      "subscriberCount": "{{count}} Abonnenten",
+      "summaryAi": "KI/Monat: {{value}}",
+      "summaryVault": "Tresor: {{value}}",
+      "summaryBackups": "Backups/Server: {{value}}",
+      "summaryLifetime": "Lifetime-Slots: {{value}}",
+      "planCreated": "Tarif erstellt.",
+      "planUpdated": "Tarif aktualisiert.",
+      "planDeleted": "Tarif gelöscht.",
+      "deletePlanTitle": "Tarif löschen?",
+      "deletePlanMessage": "Möchtest du den Tarif „{{name}}“ wirklich entfernen? Aktive Abonnements blockieren das Löschen.",
+      "createPlanTitle": "Pass-Stufe anlegen",
+      "editPlanTitle": "Stufe „{{name}}“ bearbeiten",
+      "emptyUnlimitedHint": "Leer lassen = unbegrenzt.",
+      "optionalPlaceholder": "Leer = unbegrenzt",
+      "sectionBasic": "Grunddaten & Preise",
+      "sectionAi": "KI-Kontingente",
+      "sectionStorage": "Tresor & KI-Projekte",
+      "sectionServers": "Backups, Lifetime & Teams",
+      "sectionCosmetics": "Kosmetik & Abzeichen",
+      "fieldName": "Tarifname",
+      "fieldTagline": "Kurzbeschreibung",
+      "fieldColor": "Akzentfarbe",
+      "fieldBadge": "Tarif-Badge",
+      "fieldMonthlyPrice": "Monatspreis (EUR)",
+      "fieldYearlyPrice": "Jahrespreis (EUR, optional)",
+      "fieldSortOrder": "Reihenfolge",
+      "fieldFeatured": "Als empfohlen hervorheben",
+      "fieldActive": "Tarif aktiv & sichtbar",
+      "fieldAiDaily": "Tages-Tokens",
+      "fieldAiMonthly": "Monats-Tokens",
+      "fieldAiRealtime": "Sprach-/Realtime-Minuten pro Monat",
+      "fieldAiRouterOnly": "Nur Singularity-Router erlauben",
+      "fieldAiSoftCap": "Bei Limit-Ende auf günstiges Modell drosseln",
+      "fieldVaultMb": "Tresor-Speicher (MB)",
+      "fieldAiProjects": "Max. KI-Projekte",
+      "fieldAiProjectMb": "KI-Projektspeicher (MB)",
+      "fieldBackupSlots": "Max. Backups je Server",
+      "fieldBackupStorageMb": "Backup-Speicher gesamt (MB)",
+      "fieldAutoBackups": "Automatische Backup-Zeitpläne erlauben",
+      "fieldLifetimeSlots": "Max. aktive Lifetime-Server",
+      "fieldMaxTeams": "Max. eigene Teams",
+      "fieldMaxTeamMembers": "Max. Mitglieder je Team",
+      "fieldIncludesCatalog": "Globalen Kosmetik-Katalog einschließen",
+      "fieldAnimatedCosmetics": "Animierte Kosmetik erlauben",
+      "fieldCustomUpload": "Eigene Uploads erlauben",
+      "fieldMaxCustomCosmetics": "Max. eigene Uploads (0 = unbegrenzt)",
+      "fieldProfileBadge": "Profil-Abzeichen-Text",
+      "subscribersHint": "Übersicht aller aktuell aktiven bezahlten oder vom Team zugewiesenen Pass-Abonnements.",
+      "subscribersEmptyTitle": "Keine aktiven Zusatz-Abos",
+      "subscribersEmptyText": "Konten ohne bezahltes oder zugewiesenes Abo nutzen automatisch den Basis-Gratistarif.",
+      "assignButton": "Stufe zuweisen",
+      "assignTitle": "Pass-Stufe per Benutzername zuweisen",
+      "assignUsername": "Benutzername",
+      "assignUsernamePlaceholder": "Benutzername suchen …",
+      "assignSelectPlan": "Pass-Stufe",
+      "assignDurationDays": "Laufzeit in Tagen (optional)",
+      "assignUnlimitedPlaceholder": "Leer = unbefristet",
+      "assignNote": "Interne Notiz (optional)",
+      "assignSubmit": "Jetzt zuweisen",
+      "assignSuccess": "Tarif für {{username}} gespeichert.",
+      "revokeButton": "Entziehen",
+      "revokeTitle": "Abo von {{username}} entziehen?",
+      "revokeHint": "Der Tarif „{{plan}}“ wird beendet. Das Konto fällt auf den Gratis-Tarif zurück und überzählige Lifetime-Server werden schonend gestoppt.",
+      "revokeReason": "Begründung",
+      "revokeReasonPlaceholder": "Warum wird der Pass entzogen?",
+      "revokeSubmit": "Jetzt entziehen",
+      "revokeSuccess": "Abo von {{username}} entzogen."
     }
   },
   "cosmetics": {
@@ -15206,169 +14868,125 @@
   },
   "docsPasses": {
     "eyebrow": "Phase 3 · Betrieb & Integration",
-    "title": "Pässe, Kosmetik-Katalog & Webhooks",
-    "subtitle": "Modulares Season- und Belohnungssystem mit 1:1-Kosmetik-Vorlagen, Konto-Level-Kurve, DIS-verschlüsselten Code-Pools und signierten Webhooks.",
+    "title": "Pässe, Kosmetik-Katalog & Kontingente",
+    "subtitle": "Konto-Abonnement-System mit Whitelabel-Branding, sauberer Rollen-Trennung, durchgängigen Kontingenten und eigenen 1:1-Kosmetik-Uploads.",
     "backToDocs": "Zurück zur Dokumentation",
     "navigationLabel": "Abschnitte dieser Seite",
-    "optionalNote": "Das Pass-Modul lässt sich unter Einstellungen -> Allgemein (passes_enabled) global an- oder abschalten. Im deaktivierten Zustand antworten alle /api/passes-Endpunkte mit HTTP 404, bestehende Belohnungen bleiben in der Datenbank erhalten.",
+    "optionalNote": "Unter Einstellungen → Allgemein schaltet passes_enabled das Pass-System global an oder ab. Im deaktivierten Zustand liefern /api/passes-Endpunkte HTTP 404 und sämtliche Grenzen laufen über Rollen-Quoten.",
     "openPassesLink": "Pässe öffnen",
     "openHosterLink": "Hoster-API ansehen",
     "activation": {
-      "title": "Aktivierung, Whitelabeling & Modulkopplung",
-      "intro": "Pässe greifen automatisch auf ein dreistufiges Namensmodell zurück und blenden Quests sowie Belohnungen passend zu den aktiven Panel-Modulen ein.",
-      "namingTitle": "Dreistufiges Namensmodell",
+      "title": "Aktivierung, Whitelabeling & Rollen-Trennung",
+      "intro": "Der Konto-Pass trennt Berechtigungen (Rollen) strikt von Verbrauchs- und Funktionsgrenzen (Pass-Stufen).",
       "namingItems": {
         "passes_enabled": {
           "badge": "Standard: true",
-          "body": "Schaltet das Modul global in Web (/passes), Smart System (MSS) und dem Pontis-Side-Panel um."
+          "body": "Schaltet das Modul im Web-Panel (/passes), in Maunting Smart System (MSS) und in Maunting Pontis um."
         },
         "branding.custom_name": {
           "badge": "Whitelabel",
-          "body": "Standardname Maunting Pass wird mit gesetztem Branding zu <custom_name> Pass."
+          "body": "Aus Maunting Pass wird mit eigenem Marken-Namen automatisch <Markenname> Pass (das Wort Pass bleibt erhalten)."
         },
-        "title / season_name": {
-          "badge": "Pass-Ebene",
-          "body": "Jeder Pass definiert eigene Namen für Pass-Titel, Season, Kapitel und Token-Einheit."
+        "roles_vs_passes": {
+          "badge": "Saubere Trennung",
+          "body": "Rollen steuern bei aktiviertem Pass-Modul nur noch Berechtigungen; KI-, Tresor-, Backup-, Lifetime- und Team-Grenzen kommen aus dem aktiven Pass."
         },
-        "active_module_flags": {
-          "badge": "9 Module",
-          "body": "Filtert Quests und Speicher-Boni live anhand von vault, docs, social, shop, notes, calendar, teams, ai und server."
+        "passes_disabled_fallback": {
+          "badge": "Fallback",
+          "body": "Ist das Pass-System aus oder existieren keine Stufen, greifen unverändert die bestehenden Rollen-Kontingente."
         }
       }
     },
-    "progression": {
-      "title": "Fortschritt, Shop-Abrechnung & Konto-Level",
-      "tracks": "Jeder Pass bietet eine kostenlose Free-Spur und eine optionale Paid-Spur. Freigeschaltete Stufen lassen sich einzeln oder rückwirkend per Alle einsammeln einlösen; Stufenkauf, Paid-Freischaltung und Verschenken laufen über die native Shop-Abrechnung (ShopOrder, ShopInvoice, ShopCoupon).",
-      "quests": "Tägliche Check-ins zählen den Streak hoch (jeder 7. Tag löst einen konfigurierbaren Bonus aus). Quests sind periodisch gedeckelt (daily, weekly, season) und berücksichtigen optionale XP-Boost-Multiplikatoren beim Einsammeln.",
-      "levelItems": {
-        "200 + 10 * (L - 1)": {
-          "badge": "XP je Stufe",
-          "body": "Progressive Konto-XP-Kurve aus Errungenschaften und aktiver Nutzungszeit (ca. 68.310 XP für Level 100)."
+    "plans": {
+      "title": "Stufen, Abrechnung & Downgrade-Schutz",
+      "tiersIntro": "Vier Standard-Stufen (Free, Plus, Pro, Max) decken KI-Tokens, Tresor-Speicher, KI-Projekte, Backups je Server, automatische Backup-Zeitpläne, aktive Lifetime-Server, Teams und Kosmetik ab.",
+      "billingIntro": "Bezahlte Tarife laufen monatlich oder jährlich über Stripe (im Entwicklungsmodus optional per lokalem Demo-Checkout), unterstützen Geschenke per Benutzername sowie Shop-Gutscheine und XRechnung-Belege.",
+      "items": {
+        "presets": {
+          "badge": "Free / Plus / Pro / Max",
+          "body": "Lassen sich beliebig anpassen oder über /api/passes/admin/plans/reset-defaults wiederherstellen."
         },
-        "ACTIVITY_XP_PER_MINUTE = 2": {
-          "badge": "Aktivität",
-          "body": "Maximal 300 s pro Ping und 14 h pro UTC-Tag, geschützt durch Wanduhr-Sperre und Kontoalter-Deckel."
+        "billing_intervals": {
+          "badge": "Monatlich & Jährlich",
+          "body": "Wiederkehrende Stripe-Abos mit automatischem Webhook-Abgleich und Kündigung zum Periodenende."
         },
-        "/profile?tab=collection": {
-          "badge": "Meine Sammlung",
-          "body": "Zeigt dem Eigentümer freigeschaltete Abzeichen, Titel, Kosmetik, Gutscheine, Boni und aufgedeckte Code-Pool-Keys."
+        "reconcile_user_after_pass_change": {
+          "badge": "Kein Datenverlust",
+          "body": "Bei Ablauf oder Entzug stoppt MSM nur überzählige Lifetime-Server, bewahrt eigene Designs und legt nicht mehr gedeckte Katalog-Kosmetik ab."
         },
-        "reconcile_account_xp_integrity": {
-          "badge": "Integrität",
-          "body": "Begrenzt unplausible Altbestände auf das physische Kontoalter und entfernt unmögliche Streak-Abzeichen."
+        "account_level": {
+          "badge": "200 + 10 * (L - 1)",
+          "body": "Unabhängig vom Abo berechnet MSM ein dauerhaftes Konto-Level aus Errungenschaften und aktiver Nutzungszeit (2 XP je Minute, max. 14 h/Tag)."
         }
       }
     },
     "privacy": {
       "title": "Profil-Privatsphäre & Bereichsschalter",
-      "intro": "Neben der Grundsichtbarkeit (public, friends, private) steuern vier Schalter exakt, welche Blöcke andere Nutzer unter ProfilKopf, Benutzerprofil und MauntingCardView sehen. Sicherheitsabzeichen bleiben durch nur_fuer_den_inhaber immer auf den Eigentümer beschränkt.",
+      "intro": "Vier Schalter unter PATCH /api/social/privacy legen fest, welche Profilbereiche andere Besucher auf Benutzerprofil und MauntingCard sehen.",
       "items": {
         "social_show_info": {
-          "badge": "Info & Präsenz",
-          "body": "Steuert Status-Info und Online-Präsenz für berechtigte Betrachter."
+          "badge": "Standard: true",
+          "body": "Steuert Online-Status und freiwilligen Profiltext."
         },
         "social_show_activity": {
-          "badge": "Nutzungszeit",
-          "body": "Blendet Aktivitätszeiten nach Kategorie ein oder aus."
+          "badge": "Standard: true",
+          "body": "Zeigt oder verbirgt erfasste aktive Nutzungszeit."
         },
         "social_show_achievements": {
-          "badge": "Meilensteine & Level",
-          "body": "Steuert sichtbare Errungenschaften sowie das berechnete Konto-Level (ohne Sicherheitsabzeichen)."
+          "badge": "Standard: true",
+          "body": "Steuert öffentliche Errungenschaften und das dauerhafte Konto-Level."
         },
         "social_show_passes": {
-          "badge": "Pass-Übersicht",
-          "body": "Zeigt oder verbirgt die aktive Pass-Zusammenfassung im öffentlichen Profil und auf Karten."
+          "badge": "Nur bei passes_enabled",
+          "body": "Zeigt den aktuellen Pass-Tarif und das konfigurierte Profil-Abzeichen im öffentlichen Profil."
         }
       }
     },
     "cosmetics": {
-      "title": "Gemeinsamer Kosmetik-Katalog & 1:1-Vorlagen",
-      "intro": "Kosmetik-Artikel (CosmeticItem) dienen gemeinsam als Shop-Produkte und als Pass-Belohnungen. Jeder Upload wird mit Pillow neu kodiert, bei passendem Seitenverhältnis (±10 %) per Lanczos skaliert und bei Animationen (bis 180 Frames als WebP, APNG oder GIF) zusätzlich als Standbild _static.webp für prefers-reduced-motion gespeichert.",
+      "title": "Kosmetik-Katalog, eigene Uploads & 1:1-Vorlagen",
+      "intro": "Sowohl Admin-Katalogartikel als auch private Nutzer-Uploads werden mit Pillow neu kodiert, verlustarm skaliert und als WebP plus Standbild (_static.webp für prefers-reduced-motion) gespeichert.",
       "specs": {
         "avatar_frame": {
           "badge": "512 × 512 px · max. 10 MiB",
-          "body": "PNG, WebP, APNG oder GIF (kein JPEG). Der Innenkreis (32 % Radius) muss zu mindestens 95 % transparent bleiben (Alpha <= 10)."
+          "body": "PNG, WebP, APNG oder GIF (kein JPEG). Der Innenkreis (32 % Radius) braucht mindestens 95 % Transparenz (Alpha <= 10)."
         },
         "profile_banner": {
           "badge": "1200 × 320 px · max. 15 MiB",
-          "body": "PNG, WebP, APNG, GIF oder JPEG. Darstellung im Profilkopf (ProfilKopf)."
+          "body": "PNG, WebP, APNG, GIF oder JPEG im 15:4-Format für den Profilkopf."
         },
         "profile_background": {
           "badge": "1920 × 1080 px · max. 25 MiB",
-          "body": "PNG, WebP, APNG, GIF oder JPEG. Darstellung als Seitenhintergrund über TageszeitHintergrund."
+          "body": "PNG, WebP, APNG, GIF oder JPEG im 16:9-Format als Seitenhintergrund."
+        },
+        "custom_uploads": {
+          "badge": "POST /api/cosmetics/me/custom",
+          "body": "Nutzer-Uploads gehören strikt dem jeweiligen Konto (owner_user_id) und erscheinen nie im Shop oder Admin-Katalog."
         },
         "GET /api/cosmetics/templates/{kind}": {
-          "badge": "passes.manage / shop.read",
-          "body": "Liefert farblich markierte Zonen-Vorlagen (Rot = verdeckt, Grün = Hauptmotiv, Gelb = Auslauf) als PNG."
-        }
-      }
-    },
-    "codePools": {
-      "title": "Code-Pools (DIS-verschlüsselte Gutscheinvorräte)",
-      "intro": "Betreiber importieren bis zu 5.000 Codes (jeweils max. 256 Zeichen) pro Bulk-Import in einen PassCodePool. Duplikate werden über SHA-256 (code_hash) verworfen; der Klartext wird vor der Speicherung über DIS mit Pool-Kontext (msm:pass:code-pool:{pool_id}:entry) verschlüsselt.",
-      "items": {
-        "atomic": {
-          "term": "SELECT ... FOR UPDATE SKIP LOCKED",
-          "badge": "Atomare Vergabe",
-          "body": "Beim Claim einer code_pool-Stufe wird genau ein freier Eintrag gesperrt und eindeutig dem Empfänger zugewiesen."
-        },
-        "emptyPool": {
-          "term": "HTTP 409 Conflict",
-          "badge": "Leerer Vorrat",
-          "body": "Ist ein Code-Pool erschöpft, schlägt der Claim mit HTTP 409 fehl, bevor ein doppelter oder leerer Eintrag entsteht."
-        },
-        "noRecycle": {
-          "term": "Kein Code-Recycling",
-          "badge": "Widerruf",
-          "body": "Ein bereits aufgedeckter Code wird beim Moderations-Widerruf gesperrt und niemals an einen zweiten Nutzer neu ausgegeben."
-        },
-        "ownerDecrypt": {
-          "term": "Eigentümer-Anzeige",
-          "badge": "Meine Sammlung",
-          "body": "Administratoren sehen nur maskierte Hinweise (...xxxx); den Klartext entschlüsselt das Backend ausschließlich für den Eigentümer."
-        }
-      }
-    },
-    "webhooks": {
-      "title": "Signierte Outbound-Webhooks",
-      "intro": "Für angebundene Shops, Game-Server oder Automationsdienste sendet MSM signierte POST-Benachrichtigungen an HTTPS-Endpunkte. Ziel-URLs durchlaufen vorab und bei jedem Zustellversuch die SSRF-Prüfung (validate_webhook_url, nur öffentliche IPs, follow_redirects=False); Schlüsselwörter wie revealed_code oder secret werden aus dem Payload gefiltert.",
-      "eventsLabel": "Unterstützte Webhook-Ereignisse",
-      "headersLabel": "Signatur- und Tracking-Header",
-      "verifyLabel": "Python-Signaturprüfung (HMAC-SHA256 über timestamp.body)",
-      "delivery": {
-        "secret": {
-          "term": "whsec_... (Einmal-Anzeige)",
-          "body": "Das Webhook-Secret wird mit DIS kontextgebunden verschlüsselt (msm:pass:webhook:{id}:secret) und nur beim Erstellen oder Rotieren im Klartext gezeigt."
-        },
-        "retries": {
-          "term": "5 Versuche · Backoff",
-          "body": "MAX_ATTEMPTS = 5 mit Wartezeiten von 30 s, 120 s, 600 s und 3.600 s; Payload-Obergrenze 64 KiB."
+          "badge": "Alle angemeldeten Konten",
+          "body": "Liefert farblich markierte 1:1-Zonenvorlagen (Rot = verdeckt, Grün = Hauptmotiv, Gelb = Rand) direkt in Sammlung und Dialog."
         }
       }
     },
     "singra": {
       "title": "Singra-Pass-Werkzeug, Rechte & Moderation",
-      "intro": "Singra unterstützt Administratoren beim Entwerfen und Erweitern von Pässen. Die Nutzung setzt zwingend beide Berechtigungen voraus (passes.manage und ai.passes.manage), und schreibende Vorschläge brauchen immer eine Bestätigung.",
+      "intro": "Singra plant oder ändert Pass-Stufen nur nach Bestätigung und benötigt dazu sowohl passes.manage als auch ai.passes.manage.",
       "items": {
         "read_pass_planning_context": {
           "badge": "Global Read · passes.manage + ai.passes.manage",
-          "body": "Liest bestehende Pässe, aktive Module, den verfügbaren Aufgabenkatalog, Coupons, Kosmetik, Code-Pools sowie bereinigte Memories."
+          "body": "Liest aktuelle Pass-Stufen, Abonnentenzahlen, aktive Panel-Module, Shop-Coupons sowie redigierte Memories."
         },
-        "propose_pass_draft": {
+        "propose_pass_plan_upsert": {
           "badge": "Global Write · immer_bestaetigen",
-          "body": "Schlägt einen vollständigen Pass (optional ohne Enddatum, bis 200 Stufen und 200 Aufgaben, Standard status=\"draft\") zur Bestätigung vor."
-        },
-        "propose_pass_update": {
-          "badge": "Global Write · immer_bestaetigen",
-          "body": "Passt bestehende Pässe an oder ergänzt Stufen und Aufgaben nach Bestätigung durch den Administrator."
+          "body": "Schlägt eine neue Pass-Stufe oder Änderungen an einer bestehenden Stufe inklusive aller Kontingente zur Bestätigung vor."
         },
         "passes.use / passes.manage / ai.passes.manage": {
           "badge": "RBAC-Rechte",
-          "body": "passes.use steuert den Nutzerzugang; passes.manage schützt die Pass-Verwaltung; erst zusammen mit ai.passes.manage darf Singra Pässe planen."
+          "body": "passes.use steuert den Nutzerzugang; passes.manage verwaltet Tarife und Katalog-Kosmetik; ai.passes.manage schaltet Singras Pass-Planung frei."
         },
-        "POST /api/passes/admin/rewards/{id}/revoke": {
-          "badge": "Pflichtgrund & Audit",
-          "body": "Entzieht vergebene Belohnungen samt gekoppelter Kosmetik mit Pflichtbegründung und unveränderlichem Audit-Eintrag."
+        "POST /api/passes/admin/assign & revoke": {
+          "badge": "Per Benutzername & Audit",
+          "body": "Admins vergeben oder entziehen Stufen ausschließlich über den Benutzernamen; jede Änderung wird mit Pflichtgrund protokolliert."
         }
       }
     }

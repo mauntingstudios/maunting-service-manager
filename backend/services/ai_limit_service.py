@@ -431,7 +431,15 @@ UNLIMITED_AI_LIMITS = EffectiveAiLimits(**{field: None for field in LIMIT_FIELDS
 
 
 def resolve_effective_limits(db: Session, user: User) -> EffectiveAiLimits:
-    """Vereinigt Limits aller effektiven Rollen, ohne eine Anfrage zu zählen."""
+    """Vereinigt Pass-Stufe (falls aktiv) oder Rollen-Limits, ohne eine Anfrage zu zählen."""
+    from services import pass_entitlement_service
+
+    if getattr(user, "is_owner", False) and pass_entitlement_service.is_passes_enabled(db):
+        return UNLIMITED_AI_LIMITS
+    pass_plan = pass_entitlement_service.get_effective_pass_plan(db, user)
+    if pass_plan is not None:
+        return pass_entitlement_service.resolve_ai_limits_from_plan(pass_plan)
+
     role_ids = effective_user_role_ids(db, user)
     rows = (
         db.query(RoleAiLimit).filter(RoleAiLimit.role_id.in_(role_ids)).all()
@@ -456,13 +464,20 @@ def resolve_effective_allowed_models(
     """Ermittelt die effektiven Provider- und Modell-Freigaben für einen Benutzer.
 
     Rückgabe:
-    - ``None``: Unbeschränkter Zugriff (Benutzer hat keine Rollen, oder keine einzige
-      Rolle hat ein KI-Limit konfiguriert, oder mindestens eine Rolle hat
-      ``allow_all_models=True``). Es gelten nur die globalen Provider-Freigaben.
+    - ``None``: Unbeschränkter Zugriff (Owner, Pass mit ``ai_allow_all_models=True``,
+      Benutzer ohne Rollen-Limits oder mindestens eine Rolle mit ``allow_all_models=True``).
     - ``dict[int, set[str]]``: Mapping von ``provider_id`` auf die nicht-leere Menge der
       erlaubten Modell-IDs. Enthält ``"*"``, wenn für diesen Provider alle
       global freigegebenen Modelle erlaubt sind.
     """
+    from services import pass_entitlement_service
+
+    if getattr(user, "is_owner", False) and pass_entitlement_service.is_passes_enabled(db):
+        return None
+    pass_plan = pass_entitlement_service.get_effective_pass_plan(db, user)
+    if pass_plan is not None:
+        return pass_entitlement_service.resolve_allowed_models_from_plan(db, pass_plan)
+
     role_ids = effective_user_role_ids(db, user)
     if not role_ids:
         return None

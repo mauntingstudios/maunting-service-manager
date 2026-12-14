@@ -1,211 +1,131 @@
-# Modulares Pass-System, Kosmetik-Katalog und Profil-Level
+# Konto-Abo-Pass, Kontingente, Kosmetik & Profil-Level
 
-Diese Dokumentation beschreibt die Phase-3-Funktionen von Maunting Service Manager (MSM): das modulare Pass-System, das dauerhafte Konto-Level samt Profil-Privatsphäre, den gemeinsamen Kosmetik-Katalog für Shop und Pässe, DIS-verschlüsselte Code-Pools, signierte Outbound-Webhooks sowie das Singra-Planungswerkzeug.
+Diese Dokumentation beschreibt das Konto-Abonnement-System von Maunting Service Manager (MSM Phase 3): den whitelabel-fähigen Konto-Pass (`Maunting Pass` bzw. `<Markenname> Pass`), die saubere Trennung zwischen Rollen und Pass-Stufen, die zentrale Kontingentprüfung über alle Module, benutzerdefinierte Kosmetik mit 1:1-Zonen-Vorlagen, das dauerhafte Konto-Level sowie Singras Planungswerkzeug.
 
-Die englische Fassung liegt unter [docs/passes.md](../passes.md). Im Panel sind die wichtigsten Verträge zusätzlich unter **Dokumentation → Pässe** (`/docs/passes`) abrufbar.
+Die englische Fassung liegt unter [docs/passes.md](../passes.md). Im Panel steht die kompakte Referenz unter **Dokumentation → Pässe** (`/docs/passes`) bereit.
 
 ---
 
-## Überblick, Aktivierung und Whitelabeling
+## Aktivierung, Whitelabeling & Rollen-Trennung
 
 ### Modul-Schalter (`passes_enabled`)
 
-Das Pass-System ist standardmäßig aktiv (`passes_enabled = true`) und lässt sich jederzeit unter **Einstellungen → Allgemein** (`GeneralTab`) oder direkt im Kopf von **Einstellungen → Pässe** (`PassSettingsTab`, benötigt `panel.settings.write`) umschalten.
+Das Pass-Modul lässt sich jederzeit unter **Einstellungen → Allgemein** oder direkt im Kopf von **Einstellungen → Pässe** (`panel.settings.write`) umschalten.
 
-Bei `passes_enabled = false` greift der Schalter durchgängig auf API, Oberfläche und Hintergrund-Hooks:
+- **`passes_enabled = false`:** Alle Endpunkte unter `/api/passes*` antworten mit HTTP `404` (`Das Pass-Modul ist deaktiviert.`). `pass_entitlement_service.get_effective_pass_plan` gibt `None` zurück, wodurch sämtliche Kontingente wieder über die jeweiligen Rollen-Limits (`RoleAiLimit`, `RoleVaultQuota`, `RoleAiProjectQuota`, `RoleFrontendBuildQuota`) laufen.
+- **Oberflächen-Steuerung:** Web-Panel (`/passes`, `/paesse`), Maunting Smart System (`MSS`) und Maunting Pontis blenden Pass-Navigation aus; in den Privatsphäre-Einstellungen entfällt `social_show_passes` und öffentliche Profile liefern keinen `pass_summary`-Block aus.
 
-- Sämtliche Endpunkte unter `/api/passes*` antworten mit HTTP `404` (`Das Pass-Modul ist deaktiviert.`).
-- Der Quest-Hook `pass_service.record_quest_event` bricht sofort wirkungslos ab (`0`).
-- Im Web-Panel leiten `/passes` und `/paesse` auf die Startseite um; in **Maunting Smart System (MSS)** verschwindet der Navigationspunkt und die Route leitet um; in **Maunting Pontis** blendet die Seitenleiste das Pass-Panel aus.
-- In den Profileinstellungen entfällt der Privatsphäre-Schalter `social_show_passes`, und öffentliche Profile liefern kein `pass_summary`-Objekt mehr aus.
+### Whitelabel-Namensregel
 
-### Dreistufiges Namensmodell
+Beim Whitelabeling ersetzt MSM ausschließlich das Wort **`Maunting`** durch `branding.custom_name` — **`Pass`** bleibt stets erhalten (`branding_service.get_default_pass_name`):
 
-MSM trennt die Bezeichnungen sauber in drei Ebenen:
+- Ohne eigenes Branding: **`Maunting Pass`**
+- Mit Branding (z. B. `CloudForge`): **`CloudForge Pass`**
 
-1. **Systembereich:** Die Navigation und die Seitenleiste führen den Bereich stabil als **Pässe** (`Passes`).
-2. **Whitelabel-Standardname (`default_pass_name`):** Ohne eigenes Branding heißt der Haupt-Pass `Maunting Pass`. Sobald in den Branding-Einstellungen ein `brand_name` (`branding.custom_name`) gesetzt ist, erzeugt `branding_service.get_default_pass_name()` automatisch `<custom_name> Pass`.
-3. **Freie Pass-Felder:** Jeder einzelne `Pass` trägt frei wählbare Werte für `title`, `season_name`, optional `chapter_name` sowie `token_name` (Standard `Pass-Token`).
+### Saubere Trennung: Rollen vs. Pass-Stufen
 
-### Erreichbarkeit auf allen Clients
+Bei aktivem Pass-System (`passes_enabled = true`) und vorhandenen `PassPlan`-Einträgen gilt:
 
-- **Web-Panel:** Nutzeransicht unter `/passes` (Alias `/paesse`), Sammlung unter `/profile?tab=collection`, Betreiberverwaltung unter `/settings?tab=passes`.
-- **Maunting Smart System (MSS):** Eigener Navigationsbereich (`paesse`, `/paesse`), nur im Online-Modus aktiv.
-- **Maunting Pontis:** Eingebunden als Seitenpanel (`id: "paesse"`) über `/paesse` oder `/passes` in der Seitenleiste.
-
-### Automatische Modul-Kopplung
-
-Quests können optional ein `required_module` angeben (`vault`, `docs`, `ai`, `shop`, `social`, `server`, `notes`, `calendar`, `teams`). Über `pass_service.active_module_flags` prüft das Backend `vault_enabled`, `docs_enabled`, `social_enabled`, `shop_enabled`, `notes_enabled` und `calendar_enabled` (`ai`, `server` und `teams` sind stets aktiv). Ist ein gekoppeltes Modul deaktiviert, blendet `/api/passes` betroffene Quests aus und `record_quest_event` zählt keine Abschlüsse für dieses Modul.
+- **Rollen (`Role`)** steuern ausschließlich **Berechtigungen** (Zugriff auf Seiten, Serveraktionen und Verwaltungsbereiche).
+- **Pass-Stufen (`PassPlan`)** liefern als einzige Quelle (`pass_entitlement_service`) sämtliche Konto-**Kontingente und Vorteile**: KI-Token-Fenster, erlaubte KI-Modelle, Echtzeit-/Diktatminuten, Reasoning-Stufe, Memory-Limit, Tresor-Speicher, KI-Coding-Projekte, Frontend-Deploy-Builds, Server-Backup-Slots & -Speicher, automatische Backup-Zeitpläne, Lifetime-Server-Slots, Team-Limits, eigene Kosmetik-Uploads, Animationen sowie das Profil-Abzeichen.
+- **Inhaber-Konten (`is_owner = true`):** Besitzen immer unbegrenzte Kontingente.
 
 ---
 
-## Fortschritt, Shop-Abrechnung und Konto-Level
+## Pass-Stufen, Abrechnung & Downgrade-Verhalten
 
-### Free-Track, Paid-Track und Belohnungsabholung
+### Standard-Tarife (`pass_plans`)
 
-Jeder Pass besitzt eine kostenlose Spur (`free`) und eine kostenpflichtige Spur (`paid`) bis `max_level` (Standard `50`, zulässig `1` bis `500`, `xp_per_level` Standard `100`).
+Administratoren können alle Stufen unter **Einstellungen → Pässe → Stufen** (`passes.manage`) anpassen oder über `POST /api/passes/admin/plans/reset-defaults` wiederherstellen:
 
-- **Einzelabholung & Sammel-Claim:** Erreichte Stufen lassen sich einzeln über `POST /api/passes/{pass_id}/claims/{tier_id}` oder rückwirkend gesammelt über `POST /api/passes/{pass_id}/claim-all` einlösen. `claim_all_tiers` prüft nach jedem Durchlauf erneut, ob eine `xp_boost`-Belohnung weitere Stufen im selben Pass freigeschaltet hat.
-- **Belohnungstypen (`PASS_REWARD_TYPES`):** `coupon`, `vault_quota_mb`, `ai_quota_mb`, `xp_boost`, `badge`, `title`, `cosmetic`, `code_pool`.
-- **Meine Sammlung (`/profile?tab=collection`):** `GET /api/passes/collection` fasst `member_since_season`, `completed_passes_count`, addierte `total_vault_bonus_mb` und `total_ai_bonus_mb`, das `account_level` sowie alle erhaltenen Belohnungen zusammen. Speicherboni (`vault_quota_mb` und `ai_quota_mb`) wirken additiv auf die jeweilige Rollen-Quote (`RoleVaultQuota` bzw. `RoleAiProjectQuota`).
+| Stufe | Standardpreis | Tresor / Backups | Lifetime-Slots | Teams | Kosmetik |
+| --- | --- | --- | --- | --- | --- |
+| `free` (`is_default_free`) | `0 €` | `256 MB` / `2` je Server (`512 MB`), manuell | `1` aktiver Lifetime-Server | `1` eigenes Team (max. `3` Mitglieder) | Kein Katalog-Zugang, keine eigenen Uploads |
+| `plus` | `4,99 €/Monat` (`49,90 €/Jahr`) | `2 GB` / `5` je Server (`4 GB`), Auto-Backups | `3` aktive Lifetime-Server | `3` eigene Teams (max. `10` Mitglieder) | `2` eigene Uploads + Animation (`PLUS`) |
+| `pro` (`is_featured`) | `9,99 €/Monat` (`99,90 €/Jahr`) | `10 GB` / `15` je Server (`20 GB`), Auto-Backups, alle KI-Modelle | `8` aktive Lifetime-Server | `8` eigene Teams (max. `25` Mitglieder) | `10` eigene Uploads + Katalog + Animation (`PRO`) |
+| `max` | `14,99 €/Monat` (`149,90 €/Jahr`) | `25 GB` / unbegrenzte Backups, alle KI-Modelle & Reasoning | `20` aktive Lifetime-Server | Unbegrenzt (`50` Mitglieder) | Unbegrenzt + Katalog + Animation (`MAX`) |
 
-### Täglicher Check-in, Ökosystem-Quests und Betreiber-Aufgaben
+Leere Zahlenfelder stehen für unbegrenzte Kontingente (`null`).
 
-- **Tages-Check-in (`POST /api/passes/{pass_id}/checkin`):** Einmal je UTC-Kalendertag möglich. Vergibt `daily_checkin_xp` (Standard `25`). Aufeinanderfolgende Tage erhöhen `checkin_streak`; an jedem siebten Tag in Folge (`checkin_streak % 7 == 0`) kommt `streak_bonus_xp` (Standard `50`) hinzu. Löst zusätzlich `daily_checkin`-Quests automatisch aus.
-- **Ökosystem-Quests (`PassQuest`):** Jede Aufgabe besitzt `target_count` (`1..1000`, Schritte pro Abschluss), `max_completions_per_period` (`1..100`, wie oft pro Periode lösbar), `period` (`daily`, `weekly`, `season`), eine optionale `description` und eine sichere `config_json`. Fortschritte und Abschlüsse werden je `(quest_id, user_id, period_key)` unter Zeilen-Lock (`SELECT ... FOR UPDATE`) in `PassQuestCompletion` (`current_progress`, `completion_count`) erfasst. Automatische Hooks decken alle Module ab: `daily_checkin`, `profile_update`, `server_start`, `server_command`, `backup_action`, `mod_install`, `ai_chat`, `ai_voice`, `social_message`, `social_story`, `social_friend`, `docs_action`, `notes_action`, `calendar_action`, `team_action`, `vault_check` und `shop_order`.
-- **Erfüllbare Betreiber-Aufgaben (`link_visit`, `secret_code`, `manual`):**
-  - `link_visit`: Hinterlegt eine strikte `https://`-Adresse sowie einen optionalen Button-Text; Nutzer schließen sie beim Öffnen über `POST /api/passes/{pass_id}/quests/{quest_id}/complete` ab.
-  - `secret_code`: Speichert ein Codewort ausschließlich per `HMAC-SHA256` mit Zufalls-Salt (`config_json`), ohne Klartext an Spieler auszuliefern; ein Rate-Limit begrenzt Fehlversuche (max. 5 je Minute).
-  - `manual`: Administratoren können Team-Aufgaben direkt per Benutzername über `POST /api/passes/admin/quests/{quest_id}/grant` für einzelne Spieler abhaken (mit Audit-Eintrag `passes.quest.granted`).
+### Monats-/Jahres-Checkout, Geschenke & Stripe-Abgleich
 
-### Stufenkauf, Verschenken und gemeinsame Shop-Abrechnung
+- **`GET /api/passes/overview`:** Liefert `brand_name`, alle aktiven `plans`, den aktuellen Abo-Status (`subscription`), Live-Verbrauchswerte (`usage` für KI-Monatstokens, Tresor-MB, aktive Lifetime-Server, eigene Kosmetik-Uploads), das dauerhafte `account_level`, `payment_mode` sowie gespeicherte `billing_defaults`.
+- **`POST /api/passes/checkout`:** Unterstützt `billing_interval` (`"month"` oder `"year"`), optionales Verschenken per `target_username` (Selbstbeschenkung wird mit HTTP `400` abgewiesen), Shop-Gutscheine (`ShopCoupon`) und Rechnungsdaten (`ShopOrder`, `ShopOrderItem` mit `kind="pass"`, `ShopSubscription`). Produktiv erfolgt die Abrechnung wiederkehrend über Stripe (`stripe_service`); im Entwicklungsmodus (`settings.debug = True`) steht `use_demo` bereit.
+- **`POST /api/passes/cancel` & `/reactivate`:** Beendet das Abo zum Periodenende (`cancel_at_period_end = true`) oder reaktiviert es vorher wieder.
+- **Doppel-Abo-Schutz & Scheduler:** Ein partieller Unique-Index (`uq_user_pass_subs_active_user` auf `status IN ('active', 'past_due')`) verhindert zwei parallele aktive Pässe pro Konto. Stripe-Webhooks (`on_order_paid`, `sync_from_shop_subscription`, `on_order_refunded`) sowie der Scheduler (`expire_due_pass_subscriptions`) halten den Status automatisch synchron.
 
-`POST /api/passes/{pass_id}/checkout` unterstützt drei Bestellarten (`PASS_ORDER_KINDS`):
+### Schonendes Downgrade (`reconcile_user_after_pass_change`)
 
-- `paid_pass`: Schaltet die `paid`-Spur für das eigene Konto frei.
-- `levels`: Kauft `levels_count` Stufen (`1..500`, gedeckelt auf `max_level`) als XP-Gutschrift.
-- `gift_pass`: Kauft den Paid-Pass für `target_user_id` oder `target_username` (Selbstbeschenkung wird abgelehnt).
+Läuft ein bezahlter Pass ab, wird erstattet oder vom Betreiber entzogen, greift ein sicheres Downgrade ohne Datenverlust:
 
-Alle Käufe laufen über den nativen Shop (`ShopOrder`, `ShopOrderItem` mit `kind="pass"`, `ShopCoupon` und optionale Rechnungsdaten für `ShopInvoice` / XRechnung). Im Produktivbetrieb erfolgt die Zahlung über Stripe; bei `settings.debug = True` steht optional der lokale Demo-Checkout (`use_demo`) bereit. Bei Erstattungen (`on_order_refunded`) entzieht MSM den Paid-Status bzw. betroffene Stufen fail-closed und widerruft ungenutzte Belohnungen (bereits eingelöste Coupons bleiben unberührt, aufgedeckte Code-Pool-Einträge werden nicht zurückgegeben).
+1. **Lifetime-Server:** Überzählige aktive Lifetime-Server oberhalb von `max_lifetime_servers` werden **gestoppt** (neueste zuerst) — Serverdateien und Welten bleiben vollständig erhalten. Neue oder weitere Lifetime-Starts über dem Limit werden mit HTTP `403` abgelehnt.
+2. **Eigene Kosmetik-Uploads:** Bereits hochgeladene private Rahmen, Banner und Hintergründe (`owner_user_id == user.id`) bleiben erhalten; lediglich neue Uploads oberhalb des kleineren Limits werden blockiert (`403`).
+3. **Katalog-Kosmetik:** Artikel, die nur über `includes_catalog_cosmetics` genutzt wurden (ohne eigenen Shop- oder Admin-Besitz), werden automatisch abgelegt.
+4. **Backup- & KI-Grenzen:** Überschreitet ein Backup `max_backups_per_server` bzw. `max_backup_storage_mb` oder sind automatische Backups in der Stufe deaktiviert, blockieren Server-Endpunkte mit HTTP `403` und Singras Server-Planer wirft `AiActionValidationError`.
 
-### Dauerhaftes Konto-Level und Anti-Abuse
+### Dauerhaftes Konto-Level & Anti-Abuse
 
-Unabhängig von zeitlich begrenzten Pass-Seasons berechnet `achievement_service.berechne_konto_level` ein kontoweites Prestige-Level aus Errungenschaftspunkten und verifizierter Aktivitätszeit:
+Unabhängig vom Pass-Abonnement berechnet `achievement_service.berechne_konto_level` ein kontoweites Prestige-Level aus Errungenschaftspunkten und verifizierter Aktivitätszeit:
 
 $$\text{Gesamt-XP} = \text{earned\_points} + \left\lfloor \frac{\text{active\_time\_seconds}}{60} \right\rfloor \cdot 2$$
 
-Der Übergang von Stufe $L$ nach $L+1$ kostet `200 + 10 * (L - 1)` XP (`BASE_LEVEL_STEP_XP = 200`, `LEVEL_STEP_INCREMENT_XP = 10`). Für Level 100 summiert sich das auf 68.310 XP (über 500 echte aktive Plattformstunden zuzüglich Errungenschaften).
-
-Gegen Manipulationen bei `POST /api/social/activity/ping` (Alias `/activity-time`) und selbst gemeldeten Meilensteinen gelten serverseitige Schranken:
-
-- **Ping-Deckel:** Einzelne Pings dürfen höchstens `MAX_ACTIVITY_PING_SECONDS = 300` Sekunden melden (Kategorien: `general`, `ai_chat`, `server_admin`, `command_exec`).
-- **Globales Wanduhr-Lock:** Über alle Kategorien eines Kontos hinweg wird die Zeit seit `last_active_at` geprüft (`elapsed`), sodass parallele Tabs oder Kategorien keine Zeit verdoppeln.
-- **Tagesdeckel:** Maximal `MAX_DAILY_ACTIVITY_SECONDS = 50.400` Sekunden (14 Stunden) pro UTC-Tag über alle Kategorien zusammen.
-- **Kontoalter & Startup-Abgleich:** Gutgeschriebene Gesamtzeit darf das physische Kontoalter nie überschreiten. Selbst gemeldete Funken-Streaks (`social_streak_10`, `100`, `1000`, `10000`) prüfen das Mindestalter des Kontos; beim Serverstart bereinigt `reconcile_account_xp_integrity` unplausible Altbestände.
+Der Übergang von Stufe $L$ nach $L+1$ kostet `200 + 10 * (L - 1)` XP (`BASE_LEVEL_STEP_XP = 200`, `LEVEL_STEP_INCREMENT_XP = 10`). Serverseitige Kontrollen (`MAX_ACTIVITY_PING_SECONDS = 300`, globales Wanduhr-Lock über alle Kategorien, Tagesdeckel `MAX_DAILY_ACTIVITY_SECONDS = 50.400` Sekunden, Kontoalter-Deckel und `reconcile_account_xp_integrity`) verhindern Manipulationen.
 
 ---
 
-## Profil-Privatsphäre und Bereichsschalter
+## Profil-Privatsphäre & Bereichsschalter
 
-Die Profilsichtbarkeit nutzt weiterhin ein dreistufiges Grundmodell (`social_privacy`: `private`, `friends`, `public`), ergänzt um vier feingranulare Bereichsschalter unter `PATCH /api/social/privacy`:
+Die Profilsichtbarkeit ergänzt `social_privacy` (`private`, `friends`, `public`) um vier granulare Schalter unter `PATCH /api/social/privacy`:
 
 | Schalter | Standard | Gesteuerter Profilbereich |
 | --- | --- | --- |
 | `social_show_info` | `true` | Online-Präsenz und freiwilliger Info-Text |
 | `social_show_activity` | `true` | Erfasste aktive Nutzungszeit nach Kategorien |
 | `social_show_achievements` | `true` | Errungenschaften sowie Anzeige des Konto-Levels |
-| `social_show_passes` | `true` | Pass-Zusammenfassung und gesammelte Abzeichen (nur bei `passes_enabled`) |
+| `social_show_passes` | `true` | Aktive Pass-Stufe und Profil-Abzeichen (nur bei `passes_enabled`) |
 
-Der Kontoinhaber sieht sein eigenes Profil immer vollständig (`is_self = True`). Bei `social_privacy = "private"` bleiben alle Bereichsschalter deaktiviert und fremde Zugriffe erhalten eine abgewiesene Ansicht (`restricted` / HTTP `404`). Sicherheitsrelevante Errungenschaften (`nur_fuer_den_inhaber`, z. B. 2FA, Tresor, Biometrie, Auto-Sperre) werden fremden Betrachtern unabhängig von den Schaltern niemals angezeigt und auch nicht in deren Punktezählung eingerechnet.
-
-Die Darstellung ist über **Web**, **MSS** und **Pontis** hinweg vereinheitlicht: `ProfilKopf.tsx` rendert Banner, Avatar mit Rahmen und das `account_level`-Abzeichen, `Benutzerprofil.tsx` nutzt bei gesetztem Hintergrund `SeitenTageszeitHintergrund`, und `MauntingCardView.tsx` übernimmt ausschließlich den aktiven Avatar-Rahmen auf die Smartcard (ohne Banner).
+Kontoinhaber sehen ihr Profil im WYSIWYG-Modus (`ProfilTab.tsx`) genauso wie externe Besucher (`ProfilKopf.tsx`, `Benutzerprofil.tsx`, `TageszeitHintergrund.tsx`, `MauntingCardView.tsx`). Bei `social_privacy = "private"` bleiben alle Bereichsschalter deaktiviert; sicherheitsrelevante Abzeichen (`nur_fuer_den_inhaber`) werden Dritten nie angezeigt.
 
 ---
 
-## Gemeinsamer Kosmetik-Katalog, Zonen-Vorlagen & Shop-Sortiment
+## Gemeinsamer Kosmetik-Katalog, eigene Uploads & 1:1-Vorlagen
 
-Pässe und Shop teilen sich ein einziges Katalogmodell (`CosmeticItem` und `UserCosmetic`). Unter **Einstellungen → Pässe → Kosmetik** lädst du Rahmen, Banner und Hintergründe für Pässe hoch; Verkaufspreise (€) und Shop-Sichtbarkeit pflegst du getrennt unter **Einstellungen → Shop & Hoster → Sortiment → Kosmetik** (auch wenn Pässe deaktiviert sind, über `passes.manage` oder `shop.read`/`shop.write`).
+Globale Kosmetik verwalten Betreiber unter **Einstellungen → Pässe → Kosmetik** sowie für den Einzelverkauf unter **Einstellungen → Shop & Hoster → Sortiment → Kosmetik**. Je nach Pass-Stufe erhalten Konten Zugriff auf den gesamten globalen Katalog (`includes_catalog_cosmetics`) und/oder das Hochladen eigener Designs (`can_upload_custom_cosmetics`, `max_custom_cosmetics`, `can_use_animated_cosmetics`).
 
-### Verbindliche Grafikvorgaben, Auto-Skalierung und Sanitisierung
+### Grafikvorgaben, Auto-Skalierung & Sanitisierung
 
-Jeder Admin-Upload (`POST /api/cosmetics/admin`) durchläuft `cosmetic_service.sanitize_cosmetic_upload` mit klaren Limits und automatischer Herunterskalierung bei passendem Seitenverhältnis (`±10 %`):
+Sowohl Admin-Uploads (`POST /api/cosmetics/admin`) als auch private Nutzer-Uploads (`POST /api/cosmetics/me/custom`) durchlaufen `cosmetic_service.sanitize_cosmetic_upload`:
 
 | Typ (`kind`) | Zielmaß (Mindestmaß) | Max. Dateigröße | Erlaubte Formate | Zusatzprüfung |
 | --- | --- | --- | --- | --- |
 | `avatar_frame` | `512 × 512 px` | 10 MiB (`10.485.760` Bytes) | PNG, APNG, WebP, GIF | Kein JPEG; Alpha-Kanal mit mind. 95 % Transparenz im Innenkreis (Radius 32 % der Breite, Alpha ≤ 10) |
-| `profile_banner` | `1200 × 320 px` | 15 MiB (`15.728.640` Bytes) | PNG, APNG, WebP, GIF, JPEG | Größere Bilder mit 15:4-Verhältnis werden je Frame per Lanczos skaliert |
-| `profile_background` | `1920 × 1080 px` | 25 MiB (`26.214.400` Bytes) | PNG, APNG, WebP, GIF, JPEG | Größere Bilder mit 16:9-Verhältnis werden je Frame per Lanczos skaliert |
+| `profile_banner` | `1200 × 320 px` | 15 MiB (`15.728.640` Bytes) | PNG, APNG, WebP, GIF, JPEG | Größere 15:4-Bilder werden je Frame per Lanczos skaliert |
+| `profile_background` | `1920 × 1080 px` | 25 MiB (`26.214.400` Bytes) | PNG, APNG, WebP, GIF, JPEG | Größere 16:9-Bilder werden je Frame per Lanczos skaliert |
 
-Weitere technische Grenzen der Upload-Pipeline (`cosmetic_service.py` / `body_limit.py` mit 30 MiB Limit):
+Weitere Grenzen (`cosmetic_service.py` / `body_limit.py` mit 30 MiB Limit): `MIN_MEDIA_BYTES = 32` Bytes, maximal `MAX_COSMETIC_FRAMES = 180` Animationsframes (`20..10.000` ms je Frame), Entfernen sämtlicher EXIF-/ICC-Metadaten, Kodierung als WebP (`WEBP_QUALITY = 85`) sowie zusätzliches Standbild `_static.webp` für `prefers-reduced-motion: reduce`.
 
-- Mindestgröße `MIN_MEDIA_BYTES = 32` Bytes, maximal `MAX_COSMETIC_FRAMES = 180` Animationsframes (Frame-Dauer auf `20..10.000` ms begrenzt).
-- Nach `Image.verify()` kopiert MSM ausschließlich die rohen Pixeldaten in ein frisches Bild ohne EXIF-, ICC- oder Text-Metadaten und speichert alles als WebP (`WEBP_QUALITY = 85`).
-- Zusätzlich zur Hauptdatei entsteht immer eine statische Standbild-Fassung (`_static.webp` aus Frame 0).
+### Zonen-Vorlagen & Private Isolation
 
-### Zonen-Vorlagen, Auslieferung und Darstellung
-
-Unter **Einstellungen → Pässe → Kosmetik** sowie **Shop & Hoster → Sortiment → Kosmetik** stehen über `GET /api/cosmetics/templates/{kind}` farblich markierte und beschriftete Zonen-Vorlagen (`avatar_frame-template.png`, `profile_banner-template.png`, `profile_background-template.png`) bereit: **Rot** markiert verdeckte bzw. zwingend freie Bereiche (Profilbild-Mitte, Banner-Avatar/Button, Profilkarten-Spalte), **Grün** markiert die überall sichtbare Hauptmotiv-Zone und **Gelb** die Beschnitt-/Auslauf-Ränder.
-
-Die Auslieferung erfolgt ausschließlich über `GET /api/cosmetics/{cosmetic_id}/asset` (mit `ETag` und `Cache-Control`). Im Frontend prüft `useReducedMotionUrl` die Systemeinstellung `prefers-reduced-motion: reduce` (lässt lokale `blob:`/`data:`-Vorschauen unberührt) und hängt bei API-URLs `?static=1` an, sodass animierte Dekorationen als ruhiges Standbild laden. Der Hook `useBildquelle` lädt Bilder im Web direkt und in Tauri/getrennten Frontends als authentifizierten Blob über `apiStream`. Angezeigt werden ausgerüstete Artikel durchgängig in `Avatar.tsx` (samt `MauntingCardView.tsx` ohne Banner), `ProfilKopf.tsx` und `SeitenTageszeitHintergrund` (`TageszeitHintergrund.tsx` mit `<img>` für flüssige animierte Hintergründe).
-
----
-
-## Code-Pools (DIS-verschlüsselte Gutscheinvorräte)
-
-Über Code-Pools (`PassCodePool`, `PassCodeEntry`) können Betreiber eigene Aktivierungsschlüssel, Steam-Keys oder externe Gutscheincodes als Pass-Belohnung (`reward_type="code_pool"`) vergeben, ohne dass Klartext-Codes ungeschützt in der Datenbank oder in Logs landen.
-
-### Bulk-Import und DIS-Speicherung
-
-- **Endpunkt:** `POST /api/passes/admin/code-pools/{pool_id}/codes` (benötigt `passes.manage`).
-- **Parsing & Limits:** Eingaben werden an Zeilenumbrüchen und Kommas getrennt, getrimmt und leere Einträge ignoriert. Maximal `MAX_BULK_IMPORT_CODES = 5000` Codes je Import; jeder Code darf höchstens `MAX_CODE_LENGTH = 256` Zeichen lang sein und keine Steuerzeichen (`\x00-\x1f`, `\x7f`) enthalten.
-- **Deduplizierung & Verschlüsselung:** Jeder Code wird über SHA-256 (`code_hash`) gegen bereits im Pool vorhandene Einträge und gegen Duplikate im selben Import abgeglichen (`uq_pass_code_entries_pool_hash`). Neue Einträge werden über `DisClient.encrypt` mit kontextgebundener AAD `msm:pass:code-pool:{pool_id}:entry` verschlüsselt; in Klartext-Spalten steht lediglich `code_hint` (z. B. `...ABCD`).
-
-### Atomare Vergabe, Eigentümer-Ansicht und Widerruf
-
-- Beim Claim einer `code_pool`-Stufe sperrt `claim_code_entry_for_reward` genau einen freien Eintrag mit `SELECT ... FOR UPDATE SKIP LOCKED` (`with_for_update(skip_locked=True)`), entschlüsselt ihn und ordnet ihn der `UserPassReward`-Zeile zu.
-- Ist kein freier Code mehr vorhanden, schlägt der Claim mit HTTP `409 Conflict` (`Code-Pool ist erschöpft`) fehl.
-- In **Meine Sammlung** (`/profile?tab=collection`) entschlüsselt `decrypt_reward_codes_map` Codes ausschließlich für den eingetragenen Eigentümer (`claimed_by_user_id == user_id`); die UI maskiert den Code bis zum Klick auf **Anzeigen**. Admin-Ansichten sehen niemals Klartext-Codes.
-- Beim Entzug einer Belohnung oder bei einem Refund wird `UserPassReward.revoked_at` gesetzt, der zugehörige `PassCodeEntry` bleibt aber als vergeben markiert, damit ein bereits aufgedeckter Code niemals an ein zweites Konto ausgegeben wird. Pools, die noch von mindestens einer Pass-Stufe referenziert werden, lassen sich nicht löschen (`409 Conflict`).
-
----
-
-## Signierte Outbound-Webhooks
-
-Betreiber können unter **Einstellungen → Pässe → Webhooks** (oder `/api/passes/admin/webhooks`) externe Systeme in Echtzeit über Pass-Ereignisse informieren.
-
-### Ereignisse, Zielprüfung und Zustellgarantien
-
-- **Abonnierbare Ereignisse (`PASS_WEBHOOK_EVENTS`):** `pass.tier_claimed`, `pass.level_up`, `pass.completed`, `pass.paid_unlocked`. Über `POST /api/passes/admin/webhooks/{endpoint_id}/test` lässt sich unabhängig vom `active`-Status ein signiertes Test-Ereignis `pass.test` auslösen. Endpunkte können optional auf eine `pass_id` gefiltert werden.
-- **HTTPS-Pflicht & SSRF-Schutz:** URLs sind auf 500 Zeichen begrenzt und müssen `validate_webhook_url` passieren (nur `https://`, keine eingebetteten Zugangsdaten, keine Zone-IDs, keine lokalen Hostnamen oder privaten/internen IP-Bereiche). Vor jedem Zustellversuch prüft `_assert_public_webhook_target` erneut die DNS-Auflösung auf öffentliche Ziel-IPs; HTTP-Clients laufen mit `follow_redirects=False` und kurzen Timeouts (`connect=3.0s`, `read=5.0s`, `write=5.0s`, `pool=3.0s`).
-- **Retries & Payload-Schutz:** Bei Netzwerkfehlern oder `5xx`-Antworten greift ein dauerhafter Scheduler-Retry mit maximal `MAX_ATTEMPTS = 5` Versuchen und Backoff von `30`, `120`, `600` und `3600` Sekunden. HTTP `4xx`-Antworten markieren die Zustellung endgültig als `failed`. Payloads über `64 KiB` (`65.536` Bytes) fallen auf eine gekürzte Minimalnutzlast (`truncated: true`) zurück; verbotene Felder (`_FORBIDDEN_PAYLOAD_KEYS`: `revealed_code`, `code_encrypted`, `raw_code`, `secret`, `secret_encrypted`, `plaintext_code`) werden vor dem Versand rekursiv entfernt. Bei `code_pool`-Claims enthält das Event lediglich Metadaten (`code_pool_id`, `code_pool_name`, `code_entry_id`, `code_hint`).
-
-### Header und HMAC-SHA256-Signaturprüfung
-
-Jede Anfrage trägt folgende HTTP-Header:
-
-- `Content-Type: application/json`
-- `X-MSM-Event`: Ereignistyp (z. B. `pass.tier_claimed` oder `pass.test`)
-- `X-MSM-Timestamp`: Unix-Zeitstempel in Sekunden (String)
-- `X-MSM-Signature`: `sha256=<hex>` über `"{timestamp}.{raw_body}"`
-- `X-MSM-Delivery-Id`: eindeutige Korrelations-UUID der Zustellung
-- `User-Agent: MSM-Pass-Webhook/1.0`
-
-Das Signing-Secret (`whsec_...`) wird DIS-verschlüsselt mit AAD `msm:pass:webhook:{endpoint_id}:secret` gespeichert und nur beim Anlegen sowie bei einer Rotation (`POST /api/passes/admin/webhooks/{endpoint_id}/rotate-secret`) genau einmal im Klartext angezeigt.
-
-Beispiel zur Signaturprüfung in Python:
-
-```python
-import hashlib
-import hmac
-import time
-
-
-def verify_pass_webhook(raw_body: bytes, timestamp: str, signature: str, secret: str) -> bool:
-    if not timestamp.isdigit() or abs(time.time() - int(timestamp)) > 300:
-        return False
-    signed = f"{timestamp}.".encode("utf-8") + raw_body
-    expected = "sha256=" + hmac.new(secret.encode("utf-8"), signed, hashlib.sha256).hexdigest()
-    return hmac.compare_digest(expected, signature)
-```
+- **Offene 1:1-Vorlagen:** `GET /api/cosmetics/templates/{kind}` steht jedem angemeldeten Benutzer (`get_current_user`) in der Profil-Sammlung und im Aussehen-Dialog zur Verfügung: **Rot** markiert verdeckte Flächen (Avatar-Mitte, Profilkarten-Spalte), **Grün** das Hauptmotiv und **Gelb** Beschnitt-Ränder.
+- **Saubere Isolation (`owner_user_id`):** Eigene Uploads speichern `owner_user_id = user.id` und `source = "custom"` und bleiben im Shop (`/api/cosmetics/shop`) sowie in der Admin-Katalogliste (`/api/cosmetics/admin`) konsequent ausgefiltert (`owner_user_id IS NULL`). Über `DELETE /api/cosmetics/me/custom/{cosmetic_id}` lassen sich eigene Dateien jederzeit entfernen.
 
 ---
 
 ## Singra-Pass-Werkzeug, Rechte und Moderation
 
-### KI-gestützte Pass-Planung (`pass_tools.py`, `pass_proposals.py`)
+### KI-gestützte Tarifplanung (`pass_tools.py`, `pass_proposals.py`)
 
-Singra stellt Betreibern drei Werkzeuge zur vollständigen Saison- und Aufgabenplanung bereit. Voraussetzung sind immer das aktive Pass-Modul (`passes_enabled = true`) sowie **beide** globalen Berechtigungen (`passes.manage` und `ai.passes.manage`):
+Singra unterstützt Administratoren bei der Gestaltung und Anpassung von Pass-Stufen. Voraussetzung sind immer das aktive Pass-Modul (`passes_enabled = true`) sowie **beide** globalen Berechtigungen (`passes.manage` und `ai.passes.manage`):
 
-- **`read_pass_planning_context` (`global_read`):** Lädt bestehende Pässe (bis zu 25) samt Preisen, Laufzeiten und Sofort-Vorteilen, den Katalog aktuell verfügbarer Aufgabentypen (`available_quest_types`), aktive Shop-Coupons (falls `shop_enabled`), aktive Kosmetik-Artikel (bis zu 40), Code-Pools samt freiem Bestand (bis zu 30), den Status aller Panel-Module sowie persönliche und Team-Memories aus `ai_memory_service` (je bis zu 20 Einträge, redigiert).
-- **`propose_pass_draft` (`global_write`, `immer_bestaetigen=True`):** Erzeugt eine Bestätigungskarte für einen vollständigen Pass (1:1 zur manuellen UI: optional ohne Enddatum für endlose Pässe, `status` standardmäßig `draft`, `paid_price_cents`, `level_price_cents`, `max_level`, `xp_per_level`, `daily_checkin_xp`, `streak_bonus_xp`, `token_name`, `is_featured`, `instant_perks`) mit bis zu `200` Stufen und bis zu `200` Aufgaben. Nicht existierende `cosmetic_id`-Referenzen werden strikt abgewiesen.
-- **`propose_pass_update` (`global_write`, `immer_bestaetigen=True`):** Aktualisiert einen bestehenden Pass (Metadaten, Laufzeit, Preise, Vorteile) oder ergänzt bis zu `200` neue Stufen bzw. `200` Aufgaben nach Bestätigung.
+- **`read_pass_planning_context` (`global_read`):** Liest aktuelle `PassPlan`-Tarife (bis zu 50) inklusive Abonnentenzahlen, Nutzerzahlen, aktiver Panel-Module, Shop-Coupons sowie bis zu 20 persönliche und 20 Team-Memories (redigiert).
+- **`propose_pass_plan_upsert` (`global_write`, `immer_bestaetigen=True`):** Erstellt nach ausdrücklicher Bestätigung eine neue Pass-Stufe oder aktualisiert einen bestehenden Tarif anhand von `plan_id` bzw. `slug` (Preise für Monat/Jahr, KI-, Tresor-, Backup-, Lifetime-, Team- und Kosmetik-Grenzen).
 
-### Berechtigungen und Moderations-Entzug
+### Berechtigungen & Benutzername-Moderation
 
 | Recht | Geltungsbereich | Zweck |
 | --- | --- | --- |
-| `passes.use` | Global (auch als Shop-Tarifrecht zulässig) | Pässe ansehen, Tages-Check-in ausführen, Aufgaben einlösen, Belohnungen abholen, Sammlung nutzen |
-| `passes.manage` | Global | Pässe, Stufen und Quests manuell verwalten, Kosmetik und Vorlagen pflegen, Code-Pools und Webhooks verwalten, Paid-Pässe/Quests gewähren und Belohnungen entziehen |
-| `ai.passes.manage` | Global (zusammen mit `passes.manage`) | Erlaubt Singra den Aufruf von `read_pass_planning_context`, `propose_pass_draft` und `propose_pass_update` |
+| `passes.use` | Global (auch als Shop-Tarifrecht zulässig) | Pass-Übersicht ansehen, Abo abschließen/verschenken, Kündigung oder Reaktivierung verwalten |
+| `passes.manage` | Global | Pass-Stufen pflegen, Standards zurücksetzen, Abonnenten einsehen, Stufen per Benutzername zuweisen oder entziehen, Katalog-Kosmetik verwalten |
+| `ai.passes.manage` | Global (zusammen mit `passes.manage`) | Erlaubt Singra den Aufruf von `read_pass_planning_context` und `propose_pass_plan_upsert` |
 
-Über `POST /api/passes/admin/passes/{pass_id}/grant` können Administratoren einem Konto den Paid-Status manuell gewähren (`paid_source = "admin"`). Über `POST /api/passes/admin/rewards/{reward_id}/revoke` lassen sich einzelne Belohnungen moderativ entziehen. Dafür ist ein nicht-leerer `reason` (`1..500` Zeichen) Pflicht; alle Eingriffe werden über `audit_service.record_privileged_action` (`passes.reward.revoked`) revisionssicher protokolliert.
+Betreiber vergeben oder entziehen Pass-Stufen über `POST /api/passes/admin/assign` (per `username`, optional mit `duration_days`) und `POST /api/passes/admin/revoke` (mit Pflichtgrund `reason`). Jeder Eingriff löst `reconcile_user_after_pass_change` sowie einen Audit-Eintrag (`audit_service.record_privileged_action`) aus.

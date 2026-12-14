@@ -226,52 +226,45 @@ describe('Benutzerprofil', () => {
     expect(screen.queryByText(i18n.t('social.profile.achievementsTitle'))).not.toBeInTheDocument()
   })
 
-  it('zeigt Konto-Level im Profilkopf und Pass- & Season-Karte bei aktivem Modul und gelieferter pass_summary', async () => {
+  it('zeigt Konto-Level im Profilkopf und Account-Pass-Karte bei aktivem Modul und gelieferter pass_summary', async () => {
     antwort.profil = profil({
       account_level: { account_level: 7, earned_points: 620, current_level_points: 20, next_level_points: 100 },
       pass_summary: {
-        member_since_season: 'Season 1',
-        completed_passes_count: 2,
-        active_passes_count: 1,
-        earned_rewards_count: 9,
-        badges: [
-          {
-            reward_id: 1,
-            reward_label: 'Saison-Pionier',
-            season_name: 'Season 1',
-            pass_title: 'Season 1 Pass',
-            badge_key: 'pioneer',
-            granted_at: '2026-12-01T00:00:00Z',
-          },
-        ],
+        brand_name: 'Maunting Pass',
+        plan_name: 'Pro',
+        plan_slug: 'pro',
+        badge_text: 'PRO',
+        accent_color: '#8b5cf6',
+        is_paid: true,
       },
     })
     zeige()
     expect(await screen.findByText(i18n.t('social.profile.levelBadge', { level: 7 }))).toBeInTheDocument()
-    expect(screen.getByRole('heading', { name: i18n.t('social.profile.passesTitle') })).toBeInTheDocument()
-    expect(screen.getByText(i18n.t('social.profile.passesSinceSeason', { season: 'Season 1' }))).toBeInTheDocument()
-    expect(screen.getByText('Saison-Pionier')).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Maunting Pass' })).toBeInTheDocument()
+    expect(screen.getByText('Pro')).toBeInTheDocument()
+    expect(screen.getByText('PRO')).toBeInTheDocument()
   })
 
-  it('verbirgt Pass- & Season-Karte bei null pass_summary oder deaktiviertem Pass-Modul (Negativtest)', async () => {
+  it('verbirgt Pass-Karte bei null pass_summary oder deaktiviertem Pass-Modul (Negativtest)', async () => {
     antwort.profil = profil({ pass_summary: null })
     const { unmount } = zeige()
     await screen.findByRole('heading', { name: 'mara' })
-    expect(screen.queryByRole('heading', { name: i18n.t('social.profile.passesTitle') })).not.toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Maunting Pass' })).not.toBeInTheDocument()
     unmount()
 
     usePublicSettingsStore.setState({ ...DEFAULT_PUBLIC_SETTINGS, passes_enabled: false })
     antwort.profil = profil({
       pass_summary: {
-        member_since_season: 'Season 1',
-        completed_passes_count: 1,
-        active_passes_count: 0,
-        earned_rewards_count: 3,
-        badges: [],
+        brand_name: 'Maunting Pass',
+        plan_name: 'Pro',
+        plan_slug: 'pro',
+        badge_text: 'PRO',
+        accent_color: '#8b5cf6',
+        is_paid: true,
       },
     })
     zeige()
     await screen.findByRole('heading', { name: 'mara' })
-    expect(screen.queryByRole('heading', { name: i18n.t('social.profile.passesTitle') })).not.toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Maunting Pass' })).not.toBeInTheDocument()
   })
 })

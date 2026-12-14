@@ -472,7 +472,7 @@ class ShopSubscription(Base):
             name="ck_shop_subscriptions_status",
         ),
         CheckConstraint(
-            "billing_interval IN ('month')",
+            "billing_interval IN ('month', 'year')",
             name="ck_shop_subscriptions_interval",
         ),
         CheckConstraint(

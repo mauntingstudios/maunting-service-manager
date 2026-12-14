@@ -924,12 +924,9 @@ class Sprachbruecke:
         # Die Brücke hinterlässt keinen Zählerstand wie die Realtime-Wege
         # (`realtime_text_input_tokens`); das Abzeichen kommt deshalb von hier.
         from services.achievement_service import AchievementService
-        from services import pass_service
 
         with SessionLocal() as db:
             AchievementService.melde(db, self._user_id, "ai_voice_dialog", commit=True)
-            if pass_service.record_quest_event(db, self._user_id, "ai_voice"):
-                db.commit()
 
     async def _ausgabe_unterbrechen(self) -> None:
         """Stoppt sofort nur die Ausgabe; Tool-Runs laufen kontrolliert weiter."""

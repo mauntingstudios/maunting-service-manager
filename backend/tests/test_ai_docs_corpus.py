@@ -122,7 +122,7 @@ def test_the_dead_privacy_namespace_never_shows_up() -> None:
         # Fehlercodes sind in i18n nur JSON-Schluessel, nie Text.
         ("port_conflict", "hoster-api", "fehler-und-statuscodes"),
         ("Redirect-URI", "oauth", "create"),
-        ("X-MSM-Delivery-Id", "passes", "signierte-outbound-webhooks"),
+        ("propose_pass_plan_upsert", "passes", "singra-pas-werkzeug-rechte-und-moderation"),
     ],
 )
 def test_hard_contract_facts_are_findable(begriff: str, seite: str, abschnitt: str) -> None:

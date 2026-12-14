@@ -411,12 +411,10 @@ def send_message(
     )
     db.add(message)
     from services.achievement_service import AchievementService
-    from services import pass_service
 
     # Die erste E2EE-Nachricht ist der Weg zu "Kryptographischer Pakt". Der
     # Savepoint von `melde` traegt die Zeile mit dem Commit dieser Nachricht.
     AchievementService.melde(db, user.id, "social_zero_knowledge")
-    pass_service.record_quest_event(db, user.id, "social_message")
     try:
         db.commit()
     except IntegrityError:

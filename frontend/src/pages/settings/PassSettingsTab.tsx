@@ -2,11 +2,12 @@ import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Badge, Button, Spinner, Switch, Zustandsflaeche } from '@maunting/ui'
 import { api, SanitizedApiError } from '@/api/client'
-import { listPassesAdmin, type PassDetailResponse } from '@/api/passes'
+import { listPassPlansAdmin, type PassPlanDto } from '@/api/passes'
 import { shopStripeApi } from '@/api/shop'
 import { PassAdminPanel } from '@/components/passes/PassAdminPanel'
 import { useHasPermission } from '@/hooks/useHasPermission'
 import { still } from '@/lib/still'
+import { getPassBrandName } from '@/stores/passSummaryStore'
 import { usePublicSettingsStore } from '@/stores/publicSettingsStore'
 import { toast } from '@/stores/toastStore'
 
@@ -21,22 +22,26 @@ export function PassSettingsTab({
 }: PassSettingsTabProps = {}) {
   const { t } = useTranslation()
   const passesEnabled = usePublicSettingsStore((s) => s.passes_enabled)
+  const defaultPassName = usePublicSettingsStore((s) => s.default_pass_name)
+  const customName = usePublicSettingsStore((s) => s.branding?.custom_name)
   const canWriteSettings = useHasPermission('panel.settings.write')
-  const [passes, setPasses] = useState<PassDetailResponse[]>([])
+  const [plans, setPlans] = useState<PassPlanDto[]>([])
   const [loading, setLoading] = useState(true)
   const [toggling, setToggling] = useState(false)
   const [stripeConfigured, setStripeConfigured] = useState<boolean | null>(null)
 
-  const loadPasses = useCallback(async () => {
+  const brandName = defaultPassName || getPassBrandName(customName)
+
+  const loadPlans = useCallback(async () => {
     if (!passesEnabled) {
-      setPasses([])
+      setPlans([])
       setLoading(false)
       return
     }
     setLoading(true)
     try {
-      const data = await listPassesAdmin()
-      setPasses(data)
+      const data = await listPassPlansAdmin()
+      setPlans(data)
     } catch (err: unknown) {
       toast.error(err instanceof SanitizedApiError ? err.message : t('passes.loadFailed'))
     } finally {
@@ -45,8 +50,8 @@ export function PassSettingsTab({
   }, [passesEnabled, t])
 
   useEffect(() => {
-    void loadPasses()
-  }, [loadPasses])
+    void loadPlans()
+  }, [loadPlans])
 
   useEffect(() => {
     let active = true
@@ -90,7 +95,7 @@ export function PassSettingsTab({
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div className="min-w-0">
           <h2 className="font-headline text-lg font-bold text-on-surface">
-            {t('passes.admin.heading')}
+            {t('passes.admin.headingBrand', { brand: brandName })}
           </h2>
           <p className="mt-1 max-w-3xl text-sm leading-relaxed text-on-surface-variant">
             {t('passes.admin.subtitle')}
@@ -127,17 +132,15 @@ export function PassSettingsTab({
           titel={t('passes.emptyTitle')}
           text={t('settings.passesDisabledManageHint')}
         />
-      ) : loading && passes.length === 0 ? (
+      ) : loading && plans.length === 0 ? (
         <div className="flex min-h-[12rem] items-center justify-center">
           <Spinner size="lg" className="text-primary" />
         </div>
       ) : (
         <PassAdminPanel
-          passes={passes}
-          stripeConfigured={stripeConfigured}
-          onOpenShopSetup={onOpenShopSetup}
+          plans={plans}
           onOpenShopCosmetics={onOpenShopCosmetics}
-          onRefresh={loadPasses}
+          onRefresh={loadPlans}
         />
       )}
     </div>

@@ -26,7 +26,7 @@ describe('PassesDocs', () => {
     const { container } = renderPage()
 
     expect(
-      screen.getByRole('heading', { name: 'Passes, Cosmetics Catalog & Webhooks' }),
+      screen.getByRole('heading', { name: 'Passes, Cosmetics Catalog & Quotas' }),
     ).toBeInTheDocument()
     expect(screen.getByRole('link', { name: /back to documentation/i })).toHaveAttribute(
       'href',
@@ -35,36 +35,15 @@ describe('PassesDocs', () => {
     expect(container.querySelectorAll('select, input[type="file"], [title]')).toHaveLength(0)
   })
 
-  it('documents cosmetic specs, webhook events, headers, and Singra tools', () => {
+  it('documents role separation, downgrade safety, cosmetic specs, and Singra tools', () => {
     renderPage()
 
     expect(screen.getByText(/512 × 512 px/i)).toBeInTheDocument()
     expect(screen.getByText(/1200 × 320 px/i)).toBeInTheDocument()
     expect(screen.getByText(/1920 × 1080 px/i)).toBeInTheDocument()
-
-    const events = screen.getByTestId('passes-webhook-events').textContent ?? ''
-    for (const ev of [
-      'pass.tier_claimed',
-      'pass.level_up',
-      'pass.completed',
-      'pass.paid_unlocked',
-      'pass.test',
-    ]) {
-      expect(events).toContain(ev)
-    }
-
-    const headers = screen.getByTestId('passes-webhook-headers').textContent ?? ''
-    for (const h of [
-      'X-MSM-Event',
-      'X-MSM-Timestamp',
-      'X-MSM-Signature',
-      'X-MSM-Delivery-Id',
-    ]) {
-      expect(headers).toContain(h)
-    }
-
+    expect(screen.getByText('reconcile_user_after_pass_change')).toBeInTheDocument()
     expect(screen.getByText('read_pass_planning_context')).toBeInTheDocument()
-    expect(screen.getByText('propose_pass_draft')).toBeInTheDocument()
+    expect(screen.getByText('propose_pass_plan_upsert')).toBeInTheDocument()
   })
 
   it('renders German translations without missing keys', async () => {
@@ -72,7 +51,7 @@ describe('PassesDocs', () => {
     renderPage()
 
     expect(
-      screen.getByRole('heading', { name: 'Pässe, Kosmetik-Katalog & Webhooks' }),
+      screen.getByRole('heading', { name: 'Pässe, Kosmetik-Katalog & Kontingente' }),
     ).toBeInTheDocument()
     expect(screen.getByRole('link', { name: /zurück zur dokumentation/i })).toHaveAttribute(
       'href',

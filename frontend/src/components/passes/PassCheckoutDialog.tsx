@@ -8,14 +8,14 @@ import {
   DialogHeader,
   DialogTitle,
   Input,
-  NumberStepper,
+  Switch,
 } from '@maunting/ui'
 import {
-  checkoutPass,
+  checkoutPassPlan,
   type PassBillingDefaults,
-  type PassDetailResponse,
-  type PassOrderKind,
+  type PassBillingInterval,
   type PassPaymentMode,
+  type PassPlanDto,
 } from '@/api/passes'
 import { SanitizedApiError } from '@/api/client'
 import { useHasPermission } from '@/hooks/useHasPermission'
@@ -25,14 +25,14 @@ import {
   formatPassCurrency,
   isSafeCheckoutRedirectUrl,
   isSelfGiftTarget,
-  validateLevelPurchaseCount,
 } from './passHelpers'
 
 export interface PassCheckoutDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
-  pass: PassDetailResponse
-  kind: PassOrderKind
+  brandName: string
+  plan: PassPlanDto
+  billingInterval: PassBillingInterval
   paymentMode: PassPaymentMode
   billingDefaults?: PassBillingDefaults | null
   currentUsername?: string | null
@@ -42,8 +42,9 @@ export interface PassCheckoutDialogProps {
 export function PassCheckoutDialog({
   open,
   onOpenChange,
-  pass,
-  kind,
+  brandName,
+  plan,
+  billingInterval,
   paymentMode,
   billingDefaults,
   currentUsername,
@@ -52,53 +53,43 @@ export function PassCheckoutDialog({
   const { t, i18n } = useTranslation()
   const canOpenShopSettings = useHasPermission('panel.settings.write')
   const locale = i18n.language || 'de-DE'
-  const [levelsInput, setLevelsInput] = useState('1')
+  const [asGift, setAsGift] = useState(false)
   const [recipientUsername, setRecipientUsername] = useState('')
   const [submitting, setSubmitting] = useState(false)
-  const billing = useCheckoutBillingState(open, billingDefaults, `${pass.id}-${kind}`)
+  const billing = useCheckoutBillingState(open, billingDefaults, `${plan.id}-${billingInterval}`)
 
   useEffect(() => {
     if (open) {
-      setLevelsInput('1')
+      setAsGift(false)
       setRecipientUsername('')
       setSubmitting(false)
     }
-  }, [open, pass.id, kind])
+  }, [open, plan.id, billingInterval])
 
-  const levelValidation = validateLevelPurchaseCount(levelsInput, pass.progress.level, pass.max_level)
-  const selfGift = kind === 'gift_pass' && isSelfGiftTarget(recipientUsername, currentUsername)
-  const recipientMissing = kind === 'gift_pass' && !recipientUsername.trim()
-  const paymentBlocked = paymentMode === 'unconfigured'
+  const isYearly = billingInterval === 'year' && plan.yearly_price_cents != null
+  const grossCents = isYearly
+    ? Number(plan.yearly_price_cents ?? 0)
+    : Number(plan.monthly_price_cents ?? 0)
 
-  const grossCents =
-    kind === 'levels'
-      ? pass.level_price_cents * (levelValidation.valid ? levelValidation.count : 0)
-      : pass.paid_price_cents
+  const selfGift = asGift && isSelfGiftTarget(recipientUsername, currentUsername)
+  const recipientMissing = asGift && !recipientUsername.trim()
+  const paymentBlocked = paymentMode === 'unconfigured' && grossCents > 0
 
   const canSubmit =
     !submitting &&
     !paymentBlocked &&
     !billing.billingIncomplete &&
-    (kind === 'paid_pass' ||
-      (kind === 'levels' && levelValidation.valid) ||
-      (kind === 'gift_pass' && !recipientMissing && !selfGift))
-
-  const titleKey =
-    kind === 'paid_pass'
-      ? 'passes.checkout.titlePaid'
-      : kind === 'levels'
-        ? 'passes.checkout.titleLevels'
-        : 'passes.checkout.titleGift'
+    (!asGift || (!recipientMissing && !selfGift))
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!canSubmit) return
     setSubmitting(true)
     try {
-      const res = await checkoutPass(pass.id, {
-        kind,
-        levels_count: kind === 'levels' ? levelValidation.count : 1,
-        target_username: kind === 'gift_pass' ? recipientUsername.trim() : undefined,
+      const res = await checkoutPassPlan({
+        plan_id: plan.id,
+        billing_interval: isYearly ? 'year' : 'month',
+        target_username: asGift ? recipientUsername.trim() : undefined,
         use_demo: paymentMode === 'demo',
         ...billing.buildPayloadFields(),
         return_url: '/passes?checkout=success',
@@ -124,63 +115,64 @@ export function PassCheckoutDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-md" aria-labelledby="pass-checkout-title">
         <DialogHeader>
-          <DialogTitle id="pass-checkout-title">{t(titleKey)}</DialogTitle>
+          <DialogTitle id="pass-checkout-title">
+            {t('passes.checkout.planTitle', { brand: brandName, plan: plan.name })}
+          </DialogTitle>
         </DialogHeader>
 
         <form onSubmit={(e) => void handleSubmit(e)}>
           <div className="max-h-[70vh] space-y-4 overflow-y-auto p-6">
             <div className="flex items-center justify-between rounded-xl border border-outline-variant/30 bg-surface-container/70 px-4 py-3 text-sm">
-              <span className="text-on-surface-variant">{t('passes.checkout.priceLabel')}</span>
+              <div>
+                <div className="font-medium text-on-surface">{plan.name}</div>
+                <div className="text-xs text-on-surface-variant">
+                  {asGift
+                    ? t('passes.checkout.giftSummary')
+                    : isYearly
+                      ? t('passes.interval.yearly')
+                      : t('passes.interval.monthly')}
+                </div>
+              </div>
               <span className="font-headline text-base font-bold text-primary tabular-nums">
-                {formatPassCurrency(grossCents, pass.currency, locale)}
+                {formatPassCurrency(grossCents, plan.currency, locale)}
               </span>
             </div>
 
-            {kind === 'levels' && (
-              <div className="space-y-1.5">
-                <div className="space-y-1.5">
-                  <span className="block text-sm font-medium text-on-surface">
-                    {t('passes.checkout.levelsCountLabel')}
-                  </span>
-                  <NumberStepper
-                    value={levelsInput}
-                    onValueChange={setLevelsInput}
-                    min={1}
-                    max={Math.max(1, levelValidation.remaining)}
-                    aria-label={t('passes.checkout.levelsCountLabel')}
-                  />
+            <div className="flex items-center justify-between gap-3 rounded-xl border border-outline-variant/25 bg-surface-container-low/60 px-3.5 py-2.5">
+              <div>
+                <div className="text-sm font-medium text-on-surface">
+                  {t('passes.checkout.giftToggle')}
                 </div>
-                {(levelValidation.remaining === 0 || !levelValidation.valid) && (
-                  <p className="text-xs font-medium text-status-destructive" role="alert">
-                    {levelValidation.remaining === 0
-                      ? t('passes.checkout.noLevelsRemaining')
-                      : t('passes.checkout.levelsInvalid', { remaining: levelValidation.remaining })}
-                  </p>
-                )}
-                <p className="text-xs text-on-surface-variant">
-                  {t('passes.checkout.levelsHint', {
-                    current: pass.progress.level,
-                    max: pass.max_level,
-                    remaining: levelValidation.remaining,
-                  })}
-                </p>
+                <div className="text-xs text-on-surface-variant">
+                  {t('passes.checkout.giftHint')}
+                </div>
               </div>
-            )}
+              <Switch
+                checked={asGift}
+                onCheckedChange={setAsGift}
+                aria-label={t('passes.checkout.giftToggle')}
+              />
+            </div>
 
-            {kind === 'gift_pass' && (
+            {asGift && (
               <div className="space-y-1.5">
+                <label
+                  htmlFor="pass-gift-username"
+                  className="text-xs font-semibold uppercase tracking-wider text-on-surface-variant"
+                >
+                  {t('passes.checkout.recipientLabel')}
+                </label>
                 <Input
-                  label={t('passes.checkout.recipientLabel')}
-                  placeholder={t('passes.checkout.recipientPlaceholder')}
+                  id="pass-gift-username"
                   value={recipientUsername}
-                  maxLength={64}
-                  autoComplete="off"
-                  autoCorrect="off"
-                  autoCapitalize="none"
-                  spellCheck={false}
                   onChange={(e) => setRecipientUsername(e.target.value)}
-                  error={selfGift ? t('passes.checkout.selfGiftBlocked') : undefined}
+                  placeholder={t('passes.checkout.recipientPlaceholder')}
+                  maxLength={64}
+                  required
                 />
+                {selfGift && (
+                  <p className="text-xs text-error">{t('passes.checkout.selfGiftError')}</p>
+                )}
               </div>
             )}
 
@@ -195,14 +187,14 @@ export function PassCheckoutDialog({
           <DialogFooter>
             <Button
               type="button"
-              variant="secondary"
-              onClick={() => onOpenChange(false)}
+              variant="ghost"
               disabled={submitting}
+              onClick={() => onOpenChange(false)}
             >
               {t('common.cancel')}
             </Button>
             <Button type="submit" variant="primary" disabled={!canSubmit}>
-              {t('passes.checkout.submit')}
+              {submitting ? t('common.saving') : t('passes.checkout.submit')}
             </Button>
           </DialogFooter>
         </form>

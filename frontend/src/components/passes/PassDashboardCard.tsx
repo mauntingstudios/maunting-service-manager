@@ -1,23 +1,25 @@
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Link } from 'react-router-dom'
-import { ArrowRight, Award, CheckCircle2 } from 'lucide-react'
-import { Badge, ProgressBar } from '@maunting/ui'
+import { ArrowRight, Award } from 'lucide-react'
+import { Badge } from '@maunting/ui'
 import { getPassesOverview } from '@/api/passes'
 import { useHasPermission } from '@/hooks/useHasPermission'
 import { useIsOnline } from '@/hooks/useIsOnline'
 import { useAuthStore } from '@/stores/authStore'
-import { usePassSummaryStore } from '@/stores/passSummaryStore'
+import { getPassBrandName, usePassSummaryStore } from '@/stores/passSummaryStore'
 import { usePublicSettingsStore } from '@/stores/publicSettingsStore'
+import { formatPassStorageMb, formatPassTokens } from './passHelpers'
 
 /**
- * Kompakte Pass-Kachel fuer das Web- und MSS-Dashboard.
- * Laedt nur bei aktiviertem Modul, Online-Status und passender Berechtigung.
+ * Kompakte Pass-Kachel für das Web- und MSS-Dashboard.
+ * Zeigt aktive Stufe, Markenname (<Marke> Pass) und direkte Öffnen-Aktion.
  */
 export function PassDashboardCard() {
   const { t } = useTranslation()
   const isOnline = useIsOnline()
   const passesEnabled = usePublicSettingsStore((s) => s.passes_enabled)
+  const customName = usePublicSettingsStore((s) => s.branding?.custom_name)
   const defaultPassName = usePublicSettingsStore((s) => s.default_pass_name)
   const isOwner = useAuthStore((s) => Boolean(s.user?.is_owner))
   const canUsePasses = useHasPermission('passes.use')
@@ -45,18 +47,16 @@ export function PassDashboardCard() {
   }, [allowed])
 
   if (!allowed) return null
-  if (!loaded && !summary.activePassTitle && !summary.accountLevel) return null
+  if (!loaded && !summary.currentPlan) return null
 
-  const title = summary.activePassTitle || defaultPassName
-  const hasPass = summary.activePassLevel !== null && summary.activePassMaxLevel !== null
-  const percent = hasPass
-    ? Math.min(100, Math.round(((summary.activePassLevel ?? 0) / Math.max(1, summary.activePassMaxLevel ?? 1)) * 100))
-    : null
+  const brandName = summary.brandName || defaultPassName || getPassBrandName(customName)
+  const plan = summary.currentPlan
+  const unlimitedLabel = t('passes.unlimited')
 
   return (
     <section
       data-testid="dashboard-pass-card"
-      aria-label={title}
+      aria-label={brandName}
       className="msm-card rounded-2xl border border-outline bg-surface-container-low/80 backdrop-blur-xl px-4 py-3.5 sm:px-5 sm:py-4"
     >
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -67,34 +67,27 @@ export function PassDashboardCard() {
           <div className="min-w-0 space-y-1">
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="truncate font-headline text-sm font-semibold text-on-surface">
-                {title}
+                {brandName}
               </h2>
-              {summary.accountLevel && (
-                <Badge variant="default">
-                  {t('dashboard.passesAccountLevel', { level: summary.accountLevel.account_level })}
+              {plan && (
+                <Badge variant={plan.is_default_free ? 'default' : 'success'}>
+                  {plan.name}
                 </Badge>
               )}
-              {summary.checkedInToday !== null && (
-                <Badge variant={summary.checkedInToday ? 'success' : 'info'}>
-                  {summary.checkedInToday && (
-                    <CheckCircle2 className="mr-1 h-3 w-3" aria-hidden="true" />
-                  )}
-                  {summary.checkedInToday
-                    ? t('dashboard.passesCheckedIn')
-                    : t('dashboard.passesCheckinReady')}
-                </Badge>
-              )}
+              {isOwner && <Badge variant="info">Owner</Badge>}
             </div>
-            {hasPass && (
-              <div className="flex items-center gap-3 max-w-xs">
-                <span className="shrink-0 text-xs text-on-surface-variant tabular-nums">
-                  {t('dashboard.passesLevelShort', {
-                    level: summary.activePassLevel,
-                    max: summary.activePassMaxLevel,
-                  })}
-                </span>
-                <ProgressBar value={percent} ariaLabel={title} className="w-28" />
-              </div>
+            {plan && (
+              <p className="text-xs text-on-surface-variant">
+                {t('dashboard.passesSummaryLine', {
+                  tokens: formatPassTokens(plan.ai_monthly_token_limit, unlimitedLabel),
+                  vault: formatPassStorageMb(plan.vault_quota_mb, unlimitedLabel),
+                  lifetime:
+                    plan.max_active_lifetime_servers === null ||
+                    plan.max_active_lifetime_servers === undefined
+                      ? unlimitedLabel
+                      : String(plan.max_active_lifetime_servers),
+                })}
+              </p>
             )}
           </div>
         </div>

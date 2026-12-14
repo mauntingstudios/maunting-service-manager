@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Check, ImageOff } from 'lucide-react'
+import { Check, ImageOff, Trash2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { Link } from 'react-router-dom'
 import {
@@ -12,8 +12,14 @@ import {
   TabBar,
 } from '@maunting/ui'
 
-import type { CosmeticEquippedState, CosmeticKind, UserCosmeticEntryDto } from '@/api/cosmetics'
+import type {
+  CosmeticEquippedState,
+  CosmeticKind,
+  CosmeticRightsDto,
+  UserCosmeticEntryDto,
+} from '@/api/cosmetics'
 import { CosmeticPreview } from '@/components/cosmetics/CosmeticPreview'
+import { CustomCosmeticUploadSection } from '@/components/cosmetics/CustomCosmeticUploadSection'
 import { usePublicSettingsStore } from '@/stores/publicSettingsStore'
 
 export interface ProfileAppearanceDialogProps {
@@ -22,8 +28,11 @@ export interface ProfileAppearanceDialogProps {
   initialKind?: 'profile_banner' | 'profile_background'
   items: UserCosmeticEntryDto[]
   equipped: CosmeticEquippedState
+  rights?: CosmeticRightsDto | null
   savingKind: CosmeticKind | null
   onSelect: (kind: 'profile_banner' | 'profile_background', cosmeticId: string) => void
+  onDeleteCustom?: (cosmeticId: number) => void
+  onRefreshCosmetics?: () => Promise<void> | void
 }
 
 /**
@@ -35,8 +44,11 @@ export function ProfileAppearanceDialog({
   initialKind = 'profile_banner',
   items,
   equipped,
+  rights,
   savingKind,
   onSelect,
+  onDeleteCustom,
+  onRefreshCosmetics,
 }: ProfileAppearanceDialogProps) {
   const { t } = useTranslation()
   const [activeKind, setActiveKind] = useState<'profile_banner' | 'profile_background'>(initialKind)
@@ -104,35 +116,46 @@ export function ProfileAppearanceDialog({
             {slotItems.map((item) => {
               const active = equippedId === item.cosmetic_id
               return (
-                <button
-                  key={item.id}
-                  type="button"
-                  disabled={savingKind === activeKind}
-                  aria-pressed={active}
-                  onClick={() => onSelect(activeKind, String(item.cosmetic_id))}
-                  className={`relative flex flex-col gap-2.5 rounded-2xl border p-3 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
-                    active
-                      ? 'border-primary bg-primary/10 text-on-surface'
-                      : 'border-outline-variant/35 bg-surface-container-low/80 text-on-surface-variant hover:border-primary/40 hover:text-on-surface'
-                  }`}
-                >
-                  <CosmeticPreview
-                    kind={activeKind}
-                    assetUrl={item.asset_url}
-                    label={item.title}
-                    size="md"
-                    className="!w-full"
-                  />
-                  <span className="text-xs font-medium line-clamp-1">{item.title}</span>
-                  {active && (
-                    <span
-                      aria-hidden="true"
-                      className="absolute right-2.5 top-2.5 flex h-5 w-5 items-center justify-center rounded-full bg-primary text-on-primary"
+                <div key={item.id} className="relative">
+                  <button
+                    type="button"
+                    disabled={savingKind === activeKind}
+                    aria-pressed={active}
+                    onClick={() => onSelect(activeKind, String(item.cosmetic_id))}
+                    className={`relative flex w-full flex-col gap-2.5 rounded-2xl border p-3 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
+                      active
+                        ? 'border-primary bg-primary/10 text-on-surface'
+                        : 'border-outline-variant/35 bg-surface-container-low/80 text-on-surface-variant hover:border-primary/40 hover:text-on-surface'
+                    }`}
+                  >
+                    <CosmeticPreview
+                      kind={activeKind}
+                      assetUrl={item.asset_url}
+                      label={item.title}
+                      size="md"
+                      className="!w-full"
+                    />
+                    <span className="text-xs font-medium line-clamp-1">{item.title}</span>
+                    {active && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute right-2.5 top-2.5 flex h-5 w-5 items-center justify-center rounded-full bg-primary text-on-primary"
+                      >
+                        <Check className="h-3 w-3" />
+                      </span>
+                    )}
+                  </button>
+                  {item.is_custom && onDeleteCustom && (
+                    <button
+                      type="button"
+                      aria-label={t('common.delete')}
+                      onClick={() => onDeleteCustom(item.cosmetic_id)}
+                      className="absolute left-4 top-4 grid h-6 w-6 place-items-center rounded-full bg-surface-container-high/90 text-status-destructive hover:bg-status-destructive/15"
                     >
-                      <Check className="h-3 w-3" />
-                    </span>
+                      <Trash2 className="h-3 w-3" aria-hidden="true" />
+                    </button>
                   )}
-                </button>
+                </div>
               )
             })}
           </div>
@@ -160,6 +183,15 @@ export function ProfileAppearanceDialog({
                 </Link>
               )}
             </p>
+          )}
+
+          {onRefreshCosmetics && (
+            <CustomCosmeticUploadSection
+              kind={activeKind}
+              rights={rights}
+              onUploaded={onRefreshCosmetics}
+              onNavigateAway={() => onOpenChange(false)}
+            />
           )}
         </div>
 

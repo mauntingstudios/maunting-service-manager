@@ -84,9 +84,6 @@ class StoriesMixin:
         db.add(story)
         # Stories verfallen nach 24 Stunden; die Zustandsprüfung sähe sie nur so lange.
         AchievementService.melde(db, user.id, "social_status_story")
-        from services import pass_service
-
-        pass_service.record_quest_event(db, user.id, "social_story")
         db.commit()
         db.refresh(story)
         return story
