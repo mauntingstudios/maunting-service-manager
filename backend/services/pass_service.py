@@ -849,10 +849,12 @@ def reactivate_my_pass_subscription(db: Session, user: User) -> dict[str, Any]:
 def expire_due_pass_subscriptions(db: Session, *, now: datetime | None = None) -> int:
     """Beendet abgelaufene befristete/Prepaid-/gekündigte Pass-Abos und räumt Ansprüche auf."""
     jetzt = now or _now()
+    # `past_due` gehoert dazu: sonst bliebe ein Konto mit fehlgeschlagener
+    # Abbuchung fuer immer im Kulanz-Zustand.
     due_rows = (
         db.query(UserPassSubscription)
         .filter(
-            UserPassSubscription.status == "active",
+            UserPassSubscription.status.in_(("active", "past_due")),
             UserPassSubscription.current_period_end.isnot(None),
             UserPassSubscription.current_period_end <= jetzt,
         )
@@ -862,6 +864,10 @@ def expire_due_pass_subscriptions(db: Session, *, now: datetime | None = None) -
         return 0
     expired_users: list[int] = []
     for sub in due_rows:
+        if sub.status == "past_due":
+            ende = _utc(sub.current_period_end)
+            if ende is not None and ende + pass_entitlement_service.PAST_DUE_GRACE > jetzt:
+                continue
         # Laufende Stripe-Abos ohne Kündigung warten noch kurz auf `invoice.paid`,
         # sofern sie nicht bereits auf `cancel_at_period_end` stehen.
         if (

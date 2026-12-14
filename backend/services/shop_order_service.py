@@ -1205,10 +1205,28 @@ def _handle_checkout_completed(db: Session, event_id: str, session: dict) -> int
         .first()
     )
     if order is None:
-        return None
+        # Die Session gehoert zu uns, die Bestellung ist aber noch nicht
+        # sichtbar. Nicht verschlucken, sondern erneut zustellen lassen.
+        raise ShopWebhookDeferredError(
+            "Bestellung zur Stripe-Session existiert noch nicht"
+        )
 
     payment_status = session.get("payment_status")
     if payment_status not in ("paid", "no_payment_required"):
+        return order.id
+
+    if order.status == "refunded":
+        # Das Geld kam zurueck, bevor die Gutschrift lief (z. B. SEPA-Rueckgabe).
+        # Es wird nichts ausgeliefert und nichts erneut gebucht.
+        audit_service.record_privileged_action(
+            db,
+            user_id=order.user_id,
+            action="shop.order.checkout_after_refund",
+            target_type="shop_order",
+            target_id=order.id,
+            details={"session_id": str(session.get("id") or "")[:64]},
+            origin="external",
+        )
         return order.id
 
     session_currency = session.get("currency")
@@ -1634,6 +1652,20 @@ def _handle_charge_refunded(db: Session, charge: dict) -> int | None:
 
     if order is None:
         return None
+    if order.status == "pending_payment":
+        # Noch nicht bezahlt, aber das Geld ist schon zurueck: die Bestellung
+        # wird storniert. Eine spaetere Gutschrift lehnt `apply_payment` ab.
+        order.status = "refunded"
+        audit_service.record_privileged_action(
+            db,
+            user_id=order.user_id,
+            action="shop.order.refunded_before_checkout",
+            target_type="shop_order",
+            target_id=order.id,
+            details={"number": order.number, "gross_cents": order.gross_cents},
+            origin="external",
+        )
+        return order.id
     if order.status == "paid":
         refunded_inv_id = _resolve_refunded_stripe_invoice_id(db, charge)
         refund_order(

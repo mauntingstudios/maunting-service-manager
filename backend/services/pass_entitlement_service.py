@@ -10,7 +10,7 @@ Rollen-Kontingente unverändert als Fallback greifen.
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from sqlalchemy import func, select
@@ -39,6 +39,9 @@ from services.panel_settings_service import PanelSettingsService, passes_enabled
 _log = logging.getLogger("msm.pass_entitlements")
 
 _ACTIVE_LIFETIME_STATUSES = ("running", "installing", "updating")
+
+#: Kulanz nach einer fehlgeschlagenen Abbuchung: so lange bleibt der Pass nutzbar.
+PAST_DUE_GRACE = timedelta(days=7)
 
 
 def _now() -> datetime:
@@ -331,8 +334,12 @@ def get_active_subscription(
     if sub is None:
         return None
     end = _utc(sub.current_period_end)
-    if end is not None and end <= jetzt and sub.status == "active":
-        return None
+    if end is not None:
+        # `past_due` heisst: die Abbuchung ist fehlgeschlagen. Der Pass laeuft
+        # noch sieben Tage weiter, danach sperrt auch diese Stufe.
+        grenze = end + PAST_DUE_GRACE if sub.status == "past_due" else end
+        if grenze <= jetzt:
+            return None
     if sub.plan is None or not sub.plan.active:
         return None
     return sub

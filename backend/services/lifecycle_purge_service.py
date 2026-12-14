@@ -579,6 +579,31 @@ def process_unpaid_deletion_reminders(
     return sent_count
 
 
+def _pause_credit_days(db: Session, sub: ShopSubscription, current: datetime) -> int:
+    """Tage, die eine laufende Pause dem Abo noch gutschreibt.
+
+    Die Pause setzt ``paused_at`` am Server-Vertrag und verlaengert das Abo erst
+    beim Fortsetzen. Bis dahin darf ein pausiertes Prepaid-Abo nicht auslaufen.
+    """
+    ent = (
+        db.query(ShopEntitlement)
+        .filter(
+            ShopEntitlement.order_item_id == sub.order_item_id,
+            ShopEntitlement.kind == "server",
+            ShopEntitlement.paused_at.isnot(None),
+        )
+        .first()
+    )
+    if ent is None:
+        return 0
+    paused_at = _as_utc(ent.paused_at)
+    if paused_at is None:
+        return 0
+    budget = shop_lifecycle_settings_service.pause_freeze_max_days_per_90d(db=db)
+    rest = max(0, budget - int(getattr(ent, "pause_days_used", 0) or 0))
+    return min(max(0, (current - paused_at).days), rest)
+
+
 def expire_due_prepaid_subscriptions(
     db: Session, *, now: datetime | None = None
 ) -> int:
@@ -617,6 +642,11 @@ def expire_due_prepaid_subscriptions(
                 continue
             period_end = _as_utc(sub.current_period_end)
             if period_end is None or period_end > current:
+                continue
+            # Eine laufende Pause schiebt das Laufzeitende nach hinten; nur was
+            # auch nach der Gutschrift abgelaufen ist, wird beendet.
+            pause_days = _pause_credit_days(db, sub, current)
+            if pause_days and period_end + timedelta(days=pause_days) > current:
                 continue
 
             sub.status = "cancelled"
