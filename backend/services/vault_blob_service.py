@@ -47,7 +47,6 @@ from models.vault_blob import VaultBlob
 from models.vault_bucket_tombstone import VaultBucketTombstone
 from models.vault_eingang import VaultEingang
 from services import audit_service
-from services.role_service import effective_user_role_ids
 
 CHUNK_KLARTEXT = 4 * 1024 * 1024
 CHUNK_UEBERHANG = 12 + 16
@@ -167,27 +166,16 @@ def _groesse_passt(chunk_count: int, bytes_total: int) -> bool:
 
 
 def quote_fuer(db: Session, user: User) -> int:
-    """Der Speicher eines Kontos: Pass-Stufe (falls aktiv) oder der höchste Wert seiner Rollen.
+    """Der Tresor-Speicher eines Kontos; gerechnet in `storage_quota_service`.
 
-    Ohne Rolle mit Speicher ist es 0; der Owner ist wie bei den Rechten nicht begrenzt.
+    ``MAX_QUOTE`` ist der Deckel, der hier "unbegrenzt" bedeutet (Owner und
+    Pass-Stufen ohne Grenze). Ohne Rolle und ohne Pass ist der Speicher 0.
     """
-    if user.is_owner:
-        return MAX_QUOTE
-    from services import pass_entitlement_service
+    from services import storage_quota_service
 
-    pass_plan = pass_entitlement_service.get_effective_pass_plan(db, user)
-    if pass_plan is not None:
-        return pass_entitlement_service.resolve_vault_quota_bytes_from_plan(
-            pass_plan, max_quote=MAX_QUOTE
-        )
-
-    rollen = effective_user_role_ids(db, user)
-    if rollen:
-        hoechste = db.scalar(select(func.max(RoleVaultQuota.quota_bytes)).where(RoleVaultQuota.role_id.in_(rollen)))
-        basis = max(0, int(hoechste or 0))
-    else:
-        basis = 0
-    return min(MAX_QUOTE, basis)
+    return storage_quota_service.resolve_account(
+        db, user, max_vault_bytes=MAX_QUOTE
+    ).vault_bytes
 
 
 def rollen_speicher(db: Session) -> list[dict]:

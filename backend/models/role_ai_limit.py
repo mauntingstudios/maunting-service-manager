@@ -49,7 +49,7 @@ class RoleAiLimit(Base):
     # aus `ai_reasoning.RANGFOLGE`: 0 = gar nicht, 1 = minimal … 6 = max.
     #
     # Ein Rang und kein Wort, damit die Grenze zu den übrigen Feldern dieser
-    # Tabelle passt: `ai_limit_service._resolve_field` löst sie mit ``max()``
+    # Tabelle passt: `ai_quota_service._role_max` löst sie mit ``max()``
     # auf, samt der Regeln „None heißt unbegrenzt“ und „mehrere Rollen erhöhen“.
     # Ein Wort bräuchte eine zweite Auflösung neben dieser — und zwei
     # Auflösungen für dasselbe Rechtemodell driften auseinander.

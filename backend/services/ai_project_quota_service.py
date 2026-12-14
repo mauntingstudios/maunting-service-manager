@@ -10,11 +10,13 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from models import AiProject, AiProjectFile, RoleAiProjectQuota, User
-from services import role_service
+from services import ai_quota_service, storage_quota_service
 from services.ai_project_errors import AiProjectError
 
-DEFAULT_MAX_PROJECTS = 3
-DEFAULT_MAX_STORAGE_MB = 256
+#: Dieselben Vorgaben wie in den beiden Rechnern; hier nur fuer Rollen ohne
+#: eigene Zeile in der Maske, damit es keine dritte Zahl gibt.
+DEFAULT_MAX_PROJECTS = ai_quota_service.DEFAULT_PROJECT_COUNT
+DEFAULT_MAX_STORAGE_MB = storage_quota_service.DEFAULT_PROJECT_STORAGE_MB
 MAX_PROJECTS_LIMIT = 1000
 MAX_STORAGE_MB_LIMIT = 102_400
 
@@ -58,54 +60,23 @@ def upsert_role_quota(
 
 
 def get_effective_user_quota(db: Session, user: User) -> dict[str, object]:
-    """Effektives Projekt-/Speicherlimit eines Benutzers (Pass-Stufe falls aktiv, sonst höchste Rolle; 0 = unbegrenzt)."""
-    if getattr(user, "is_owner", False):
-        return {
-            "max_projects": 0,
-            "max_storage_mb": 0,
-            "max_storage_bytes": 0,
-            "unlimited_projects": True,
-            "unlimited_storage": True,
-        }
+    """Projektzahl und Projekt-Speicher; gerechnet in den beiden Rechnern.
 
-    from services import pass_entitlement_service
-
-    pass_plan = pass_entitlement_service.get_effective_pass_plan(db, user)
-    if pass_plan is not None:
-        return pass_entitlement_service.resolve_ai_project_quota_from_pass(pass_plan)
-
-    role_ids = list(role_service.effective_user_role_ids(db, user))
-    if not role_ids:
-        eff_projects = DEFAULT_MAX_PROJECTS
-        eff_storage = DEFAULT_MAX_STORAGE_MB
-    else:
-        rows = (
-            db.query(RoleAiProjectQuota)
-            .filter(RoleAiProjectQuota.role_id.in_(role_ids))
-            .all()
-        )
-        if not rows:
-            eff_projects = DEFAULT_MAX_PROJECTS
-            eff_storage = DEFAULT_MAX_STORAGE_MB
-        else:
-            proj_vals = [int(r.max_projects) for r in rows]
-            stor_vals = [int(r.max_storage_mb) for r in rows]
-            eff_projects = 0 if any(v == 0 for v in proj_vals) else max(proj_vals)
-            eff_storage = 0 if any(v == 0 for v in stor_vals) else max(stor_vals)
-
-    if eff_storage <= 0:
-        max_storage_bytes = 0
-        eff_storage_mb = 0
-    else:
-        max_storage_bytes = eff_storage * 1024 * 1024
-        eff_storage_mb = eff_storage
+    Die Zahl der Projekte kommt aus `ai_quota_service`, der Speicher aus
+    `storage_quota_service`. Hier steht keine eigene Pass-/Rollen-Regel mehr.
+    ``0`` heisst in beiden Feldern unbegrenzt.
+    """
+    project_count = max(0, int(ai_quota_service.resolve(db, user).project_count))
+    storage_mb = max(
+        0, int(storage_quota_service.resolve_account(db, user).project_storage_mb)
+    )
 
     return {
-        "max_projects": eff_projects,
-        "max_storage_mb": eff_storage_mb,
-        "max_storage_bytes": max_storage_bytes,
-        "unlimited_projects": eff_projects == 0,
-        "unlimited_storage": eff_storage == 0,
+        "max_projects": project_count,
+        "max_storage_mb": storage_mb,
+        "max_storage_bytes": 0 if storage_mb == 0 else storage_mb * 1024 * 1024,
+        "unlimited_projects": project_count == 0,
+        "unlimited_storage": storage_mb == 0,
     }
 
 

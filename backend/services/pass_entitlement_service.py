@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import json
 import logging
-from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 
@@ -30,14 +29,18 @@ from models import (
     UserCosmetic,
     UserPassSubscription,
 )
-from services import ai_provider_service, audit_service, branding_service
+from services import (
+    ai_provider_service,
+    audit_service,
+    branding_service,
+    storage_quota_service,
+)
 from services._pass_errors import PassForbiddenError
 from services.panel_settings_service import PanelSettingsService, passes_enabled
 
 
 _log = logging.getLogger("msm.pass_entitlements")
 
-_BYTES_PER_MB = 1024 * 1024
 _ACTIVE_LIFETIME_STATUSES = ("running", "installing", "updating")
 
 
@@ -51,12 +54,8 @@ def _utc(dt: datetime | None) -> datetime | None:
     return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
 
 
-@dataclass(frozen=True)
-class BackupPassPolicy:
-    unlimited: bool
-    max_backups_per_server: int | None
-    max_backup_storage_mb: int | None
-    auto_backups_enabled: bool
+#: Backup-Grenzen eines Servers. Gerechnet wird in `storage_quota_service`.
+BackupPassPolicy = storage_quota_service.BackupPolicy
 
 
 def is_passes_enabled(db: Session | None = None) -> bool:
@@ -373,24 +372,6 @@ def get_effective_pass_plan(
     )
 
 
-def resolve_ai_limits_from_plan(plan: PassPlan):
-    from services.ai_limit_service import EffectiveAiLimits
-
-    return EffectiveAiLimits(
-        five_hour_token_limit=plan.ai_five_hour_token_limit,
-        daily_token_limit=plan.ai_daily_token_limit,
-        weekly_token_limit=plan.ai_weekly_token_limit,
-        monthly_token_limit=plan.ai_monthly_token_limit,
-        monthly_realtime_minutes_limit=plan.ai_monthly_realtime_minutes_limit,
-        monthly_dictation_minutes_limit=plan.ai_monthly_dictation_minutes_limit,
-        max_reasoning_effort=plan.ai_max_reasoning_effort,
-        max_memory_entries=plan.ai_max_memory_entries,
-        max_attachment_storage_mb=plan.ai_max_attachment_storage_mb,
-        router_only=bool(plan.ai_router_only),
-        soft_cap_downgrade=bool(plan.ai_soft_cap_downgrade),
-    )
-
-
 def resolve_allowed_models_from_plan(
     db: Session,
     plan: PassPlan,
@@ -431,25 +412,6 @@ def resolve_allowed_models_from_plan(
     return result
 
 
-def resolve_vault_quota_bytes_from_plan(plan: PassPlan, *, max_quote: int) -> int:
-    if plan.vault_quota_mb is None:
-        return max_quote
-    return max(0, min(max_quote, int(plan.vault_quota_mb) * _BYTES_PER_MB))
-
-
-def resolve_ai_project_quota_from_pass(plan: PassPlan) -> dict[str, object]:
-    max_projects = 0 if plan.ai_max_projects is None else max(0, int(plan.ai_max_projects))
-    storage_mb = 0 if plan.ai_project_storage_mb is None else max(0, int(plan.ai_project_storage_mb))
-    max_storage_bytes = 0 if storage_mb == 0 else storage_mb * _BYTES_PER_MB
-    return {
-        "max_projects": max_projects,
-        "max_storage_mb": storage_mb,
-        "max_storage_bytes": max_storage_bytes,
-        "unlimited_projects": max_projects == 0,
-        "unlimited_storage": storage_mb == 0,
-    }
-
-
 def resolve_frontend_build_quota_from_pass(plan: PassPlan):
     from services.frontend_deploy_service import BuildQuota
 
@@ -462,26 +424,22 @@ def resolve_frontend_build_quota_from_pass(plan: PassPlan):
     )
 
 
-def resolve_backup_policy_for_user(db: Session, user: User | None) -> BackupPassPolicy:
-    plan = get_effective_pass_plan(db, user)
-    if plan is None:
-        return BackupPassPolicy(
-            unlimited=True,
-            max_backups_per_server=None,
-            max_backup_storage_mb=None,
-            auto_backups_enabled=True,
-        )
-    return BackupPassPolicy(
-        unlimited=False,
-        max_backups_per_server=plan.max_backups_per_server,
-        max_backup_storage_mb=plan.max_backup_storage_mb,
-        auto_backups_enabled=bool(plan.auto_backups_enabled),
-    )
+def resolve_backup_policy_for_user(
+    db: Session,
+    user: User | None,
+    server_id: int,
+) -> BackupPassPolicy:
+    """Backup-Grenzen dieses Servers; gerechnet in `storage_quota_service`.
+
+    Der Pass ist kontoweit, Extra-Backups sind pro Server. Darum braucht die
+    Frage einen Server und nicht nur ein Konto.
+    """
+    return storage_quota_service.resolve_backup_policy(db, user, server_id)
 
 
 def check_backup_creation_allowed(db: Session, user: User | None, server_id: int) -> None:
     """Prüft Slot- und Backup-Speicher-Limits vor dem Erstellen einer neuen Sicherung."""
-    policy = resolve_backup_policy_for_user(db, user)
+    policy = resolve_backup_policy_for_user(db, user, server_id)
     if policy.unlimited:
         return
     if policy.max_backups_per_server is not None:
@@ -497,26 +455,8 @@ def check_backup_creation_allowed(db: Session, user: User | None, server_id: int
                 f"Lösche ein altes Backup oder upgrade deinen {pass_brand_name(db)}."
             )
     if policy.max_backup_storage_mb is not None and user is not None:
-        server_ids = [
-            sid
-            for (sid,) in db.query(ShopEntitlement.server_id)
-            .filter(
-                ShopEntitlement.user_id == user.id,
-                ShopEntitlement.kind == "server",
-                ShopEntitlement.status == "active",
-                ShopEntitlement.server_id.isnot(None),
-            )
-            .all()
-        ]
-        if server_id not in server_ids:
-            server_ids.append(server_id)
-        used_mb = int(
-            db.scalar(
-                select(func.coalesce(func.sum(Backup.size_mb), 0)).where(
-                    Backup.server_id.in_(server_ids)
-                )
-            )
-            or 0
+        used_mb = storage_quota_service.used_backup_storage_mb(
+            db, user.id, server_id
         )
         if used_mb >= policy.max_backup_storage_mb:
             raise PassForbiddenError(
@@ -528,13 +468,14 @@ def check_backup_creation_allowed(db: Session, user: User | None, server_id: int
 def check_backup_settings_allowed(
     db: Session,
     user: User | None,
+    server_id: int,
     *,
     backup_on_start: bool | None,
     interval_hours: int | None,
     retention_count: int | None,
 ) -> int | None:
     """Validiert automatische Backups und Aufbewahrungs-Slots gegen die Pass-Stufe."""
-    policy = resolve_backup_policy_for_user(db, user)
+    policy = resolve_backup_policy_for_user(db, user, server_id)
     if policy.unlimited:
         return retention_count
     if not policy.auto_backups_enabled:

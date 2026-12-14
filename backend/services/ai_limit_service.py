@@ -411,49 +411,31 @@ def resolve_context_ceiling(db: Session, user: User | None) -> int:
     return max(KONTEXT_DECKEL_MIN, min(max(gesetzt), KONTEXT_DECKEL_MAX))
 
 
-def _resolve_field(rows: list[RoleAiLimit], field: str) -> int | None:
-    """Löst ein Feld unter den *konfigurierten* Rollen auf.
-
-    ``rows`` ist hier garantiert nicht leer — den leeren Fall behandelt
-    ``resolve_effective_limits`` vorher, weil er eine andere Bedeutung hat
-    („gar keine Politik hinterlegt“ statt „auf 0 gesetzt“).
-
-    Aufgelöst wird für alle Felder gleich: der höchste Wert gewinnt, und
-    ``None`` („unbegrenzt“) ist der höchste.
-    """
-    configured = [getattr(row, field) for row in rows]
-    if any(value is None for value in configured):
-        return None
-    return max(int(value) for value in configured)
-
-
 UNLIMITED_AI_LIMITS = EffectiveAiLimits(**{field: None for field in LIMIT_FIELDS})
 
 
 def resolve_effective_limits(db: Session, user: User) -> EffectiveAiLimits:
-    """Vereinigt Pass-Stufe (falls aktiv) oder Rollen-Limits, ohne eine Anfrage zu zählen."""
-    from services import pass_entitlement_service
+    """Die gültigen KI-Grenzen; gerechnet wird in `ai_quota_service`.
 
-    if getattr(user, "is_owner", False) and pass_entitlement_service.is_passes_enabled(db):
-        return UNLIMITED_AI_LIMITS
-    pass_plan = pass_entitlement_service.get_effective_pass_plan(db, user)
-    if pass_plan is not None:
-        return pass_entitlement_service.resolve_ai_limits_from_plan(pass_plan)
+    Diese Funktion ist nur noch die Hülle für die bestehenden Aufrufer
+    (Abrechnung, Anhänge, Anzeige). Pass, Rollen und Add-ons verbindet
+    `ai_quota_service.resolve`; hier steht keine zweite Regel.
+    """
+    from services import ai_quota_service
 
-    role_ids = effective_user_role_ids(db, user)
-    rows = (
-        db.query(RoleAiLimit).filter(RoleAiLimit.role_id.in_(role_ids)).all()
-        if role_ids
-        else []
-    )
-    if not rows:
-        # Keine einzige Rolle des Benutzers hat ein KI-Kontingent hinterlegt.
-        # Siehe Modul-Docstring: das ist „nicht konfiguriert“, nicht „gesperrt“.
-        return UNLIMITED_AI_LIMITS
+    quota = ai_quota_service.resolve(db, user)
     return EffectiveAiLimits(
-        router_only=all(bool(getattr(r, "router_only", False)) for r in rows),
-        soft_cap_downgrade=any(bool(getattr(r, "soft_cap_downgrade", False)) for r in rows),
-        **{field: _resolve_field(rows, field) for field in LIMIT_FIELDS}
+        five_hour_token_limit=quota.five_hour_token_limit,
+        daily_token_limit=quota.daily_token_limit,
+        weekly_token_limit=quota.weekly_token_limit,
+        monthly_token_limit=quota.monthly_token_limit,
+        monthly_realtime_minutes_limit=quota.monthly_realtime_minutes_limit,
+        monthly_dictation_minutes_limit=quota.monthly_dictation_minutes_limit,
+        max_reasoning_effort=quota.max_reasoning_effort,
+        max_memory_entries=quota.max_memory_entries,
+        max_attachment_storage_mb=quota.max_attachment_storage_mb,
+        router_only=quota.router_only,
+        soft_cap_downgrade=quota.soft_cap_downgrade,
     )
 
 

@@ -9,7 +9,7 @@ Deshalb hier eine Rangfolge. Sie ist der einzige Ort, an dem MSM den Stufen
 eine Bedeutung gibt; überall sonst werden die Wörter des Modells unverändert
 durchgereicht.
 
-**Warum der Rollendeckel eine Zahl ist.** ``ai_limit_service._resolve_field``
+**Warum der Rollendeckel eine Zahl ist.** ``ai_quota_service._role_max``
 löst Rollengrenzen mit ``max()`` auf und kennt dabei zwei Sonderregeln — „None
 gewinnt als unbegrenzt“ und „keine Rolle konfiguriert heißt unbegrenzt“. Als
 Rang reiht sich die Denkgrenze in ``LIMIT_FIELDS`` ein und erbt beides

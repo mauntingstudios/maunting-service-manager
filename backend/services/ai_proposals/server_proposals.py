@@ -3228,6 +3228,7 @@ def _ausfuehren_backup_schedule_set(db: Session, rahmen: _AusfuehrungsRahmen) ->
         check_backup_settings_allowed(
             db,
             rahmen.active_user,
+            server.id,
             backup_on_start=bool(p["backup_on_start"]) if "backup_on_start" in p else None,
             interval_hours=int(p["interval_hours"]) if "interval_hours" in p else None,
             retention_count=int(p["retention_count"]) if "retention_count" in p else None,

@@ -245,19 +245,7 @@ def get_backup_settings(server_id: int, db: Session = Depends(get_db), user: Use
     server = db.query(Server).filter(Server.id == server_id).first()
     if not server:
         raise HTTPException(status_code=404, detail="Server nicht gefunden")
-    from services._pass_errors import PassForbiddenError
-    from services.pass_entitlement_service import check_backup_settings_allowed
-
-    try:
-        check_backup_settings_allowed(
-            db,
-            user,
-            backup_on_start=body.backup_on_start,
-            interval_hours=body.backup_interval_hours,
-            retention_count=body.backup_retention_count,
-        )
-    except PassForbiddenError as exc:
-        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    # Ein Lesen prueft keine Grenzen: die gelten beim Setzen (PATCH).
     task_title = None
     if server.backup_ai_task_id:
         from models import AiTask
@@ -313,6 +301,7 @@ def update_backup_settings(server_id: int, body: BackupSettingsRequest, db: Sess
         check_backup_settings_allowed(
             db,
             user,
+            server_id,
             backup_on_start=body.backup_on_start,
             interval_hours=body.backup_interval_hours,
             retention_count=body.backup_retention_count,
