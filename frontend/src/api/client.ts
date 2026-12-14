@@ -291,6 +291,19 @@ export function translateErrorCode(code: string): string | null {
   return i18n.exists(key) ? i18n.t(key) : null
 }
 
+/** Ein stabiler Fehlercode: Großbuchstaben, Ziffern, Unterstriche. */
+const ERROR_CODE_PATTERN = /^[A-Z][A-Z0-9_]+$/
+
+/**
+ * Manche Routen legen den Code als `detail`-Text ab (z. B.
+ * `AI_ROUTER_ONLY_REQUIRED`). Der Kunde soll den Satz lesen, nicht den Code.
+ */
+function satzFuerCode(text: string | null): string | null {
+  const code = (text ?? '').trim()
+  if (!ERROR_CODE_PATTERN.test(code)) return null
+  return translateErrorCode(code)
+}
+
 export class AuthExpiredError extends Error {
   constructor(message = 'Session abgelaufen') {
     super(message)
@@ -752,7 +765,9 @@ export async function api<T>(path: string, options?: ApiOptions): Promise<T> {
         // `message` bleibt null, der Rückfall auf statusText greift von allein.
       }
       if (message) {
-        message = i18n.t(message)
+        message = i18n.exists(message)
+          ? i18n.t(message)
+          : (satzFuerCode(message) ?? message)
       }
     }
     // Bewusst erst nach `i18n.t(message)`: der Satz aus dem Katalog ist bereits

@@ -574,6 +574,28 @@ describe('api client', () => {
     })
   })
 
+  describe('Fehlercodes ohne Satz im Backend', () => {
+    it('macht aus einem bekannten Code in detail einen Satz', async () => {
+      fetchSpy.mockReturnValueOnce(mockResponse(403, { detail: 'AI_ROUTER_ONLY_REQUIRED' }))
+
+      let fehler: SanitizedApiError | null = null
+      try {
+        await api('/test')
+      } catch (err) {
+        fehler = err as SanitizedApiError
+      }
+
+      expect(fehler?.message).toBe(i18n.t('ai.errors.codes.AI_ROUTER_ONLY_REQUIRED'))
+      expect(fehler?.message).not.toBe('AI_ROUTER_ONLY_REQUIRED')
+    })
+
+    it('laesst einen unbekannten Code stehen statt ihn zu verschlucken', async () => {
+      fetchSpy.mockReturnValueOnce(mockResponse(400, { detail: 'SOMETHING_UNKNOWN' }))
+
+      await expect(api('/test')).rejects.toThrow('SOMETHING_UNKNOWN')
+    })
+  })
+
   describe('apiStream Verbindungsfrist', () => {
     it('bricht einen Aufbau ab, der die Frist reißt, statt ewig zu warten', async () => {
       vi.useFakeTimers()

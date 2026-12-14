@@ -24,13 +24,22 @@ export function formatVaultBytes(bytes: number, sprache: 'de' | 'en' = 'de'): st
   return `${mib.toLocaleString(sprache === 'de' ? 'de-DE' : 'en-US')} MB`
 }
 
+/**
+ * Die eine GB-Regel des Shops: ganze GB, abgerundet.
+ *
+ * Der Server speichert ganze GB (`disk_limit_gb`) und rechnet MB // 1024.
+ * Karte, Kaufmaske, Abo-Zeile und Server zeigen darum dieselbe Zahl; aus
+ * 1536 MB werden 1 GB, nicht 2 und nicht 1,5.
+ */
+export function ganzeGB(mb: number | null | undefined): number {
+  const wert = Number(mb ?? 0)
+  if (!Number.isFinite(wert) || wert <= 0) return 0
+  return Math.floor(wert / 1024)
+}
+
 /** MB in eine kurze GB-Angabe umrechnen, z. B. 2048 -> "2 GB". */
 export function mbInGb(mb: number, sprache: 'de' | 'en' = 'de'): string {
-  const gib = mb / 1024
-  const wert = gib.toLocaleString(sprache === 'de' ? 'de-DE' : 'en-US', {
-    maximumFractionDigits: 1,
-  })
-  return `${wert} GB`
+  return `${ganzeGB(mb).toLocaleString(sprache === 'de' ? 'de-DE' : 'en-US')} GB`
 }
 
 export interface AddonPreviewSource {
@@ -108,15 +117,13 @@ export function formatAddonBenefits(
   if (addon.extra_backups) {
     zeilen.push(t('shop.addons.extraBackups', { count: addon.extra_backups }))
   }
-  if (addon.extra_storage_mb) {
-    zeilen.push(
-      t('shop.addons.extraStorage', { gb: Math.max(1, Math.round(addon.extra_storage_mb / 1024)) }),
-    )
+  const platteGb = ganzeGB(addon.extra_storage_mb)
+  if (platteGb > 0) {
+    zeilen.push(t('shop.addons.extraStorage', { gb: platteGb }))
   }
-  if (addon.extra_vault_mb) {
-    zeilen.push(
-      t('shop.addons.extraVault', { gb: Math.max(1, Math.round(addon.extra_vault_mb / 1024)) }),
-    )
+  const tresorGb = ganzeGB(addon.extra_vault_mb)
+  if (tresorGb > 0) {
+    zeilen.push(t('shop.addons.extraVault', { gb: tresorGb }))
   }
   if (addon.grants_role || rb) {
     zeilen.push(t('shop.addons.grantsRole'))

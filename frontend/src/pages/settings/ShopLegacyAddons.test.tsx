@@ -58,7 +58,7 @@ describe('ShopLegacyAddons', () => {
     updateAddonMock.mockResolvedValue({})
   })
 
-  it('zeigt Kunde und Server und speichert den gewählten Umfang', async () => {
+  it('zeigt Kunde und Server und speichert Umfang passend zur Kategorie', async () => {
     render(<ShopLegacyAddons />)
 
     expect(await screen.findByText('Alter Speicher')).toBeInTheDocument()
@@ -70,9 +70,10 @@ describe('ShopLegacyAddons', () => {
       .forEach((knopf) => knopf.click())
 
     await waitFor(() => {
+      // Die Platte gilt pro Server; `account` lehnt das Backend mit 422 ab.
       expect(updateAddonMock).toHaveBeenCalledWith(9, {
         category: 'disk',
-        scope: 'account',
+        scope: 'server',
       })
     })
   })

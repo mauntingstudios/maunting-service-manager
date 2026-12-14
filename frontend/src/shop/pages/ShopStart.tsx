@@ -60,6 +60,10 @@ function addonKategorieLabelKey(category: ShopAddonCategory): string {
       return 'settings.shop.addons.katSlots'
     case 'backups':
       return 'settings.shop.addons.katBackups'
+    case 'disk':
+      return 'settings.shop.addons.katDisk'
+    case 'vault':
+      return 'settings.shop.addons.katVault'
     case 'storage':
       return 'settings.shop.addons.katStorage'
     case 'role':

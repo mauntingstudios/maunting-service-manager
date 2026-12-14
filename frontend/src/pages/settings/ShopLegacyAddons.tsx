@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Badge, Button, Dropdown, Spinner, Zustandsflaeche } from '@maunting/ui'
-import { SanitizedApiError } from '@/api/client'
 import {
   shopAdminApi,
   type AddonScope,
@@ -10,13 +9,21 @@ import {
 } from '@/api/shop'
 import { useHasPermission } from '@/hooks/useHasPermission'
 import { toast } from '@/stores/toastStore'
+import { shopFehlerText } from '@/shop/fehler'
 
 interface LegacyDraft {
   category: ShopAddonCategory
-  scope: AddonScope
 }
 
 const KATEGORIEN: ShopAddonCategory[] = ['disk', 'vault']
+
+/**
+ * Der Umfang folgt der Kategorie, nicht der Klickreihenfolge: die Platte gilt
+ * pro Server, der Tresor fuer das Konto. Ein anderer Umfang wird abgelehnt.
+ */
+function umfangFuerKategorie(category: ShopAddonCategory): AddonScope {
+  return category === 'disk' ? 'server' : 'account'
+}
 
 /**
  * Alte Add-ons ohne Umfang. Maik entscheidet pro Zeile, ob die Platte oder der
@@ -39,16 +46,13 @@ export function ShopLegacyAddons() {
         for (const addon of liste) {
           next[addon.id] = {
             category: addon.category === 'vault' ? 'vault' : 'disk',
-            scope: addon.scope ?? 'account',
           }
         }
         setEntwuerfe(next)
       })
       .catch((error: unknown) => {
         toast.error(
-          error instanceof SanitizedApiError
-            ? error.message
-            : t('settings.shop.addons.legacy.fehler'),
+          shopFehlerText(error, t('settings.shop.addons.legacy.fehler')),
         )
         setRows([])
       })
@@ -58,11 +62,8 @@ export function ShopLegacyAddons() {
     laden()
   }, [])
 
-  const setze = (id: number, feld: keyof LegacyDraft, wert: string) => {
-    setEntwuerfe((alt) => ({
-      ...alt,
-      [id]: { ...alt[id], [feld]: wert },
-    }))
+  const setze = (id: number, kategorie: ShopAddonCategory) => {
+    setEntwuerfe((alt) => ({ ...alt, [id]: { category: kategorie } }))
   }
 
   const speichern = async (addon: ShopLegacyAddon) => {
@@ -72,15 +73,13 @@ export function ShopLegacyAddons() {
     try {
       await shopAdminApi.updateAddon(addon.id, {
         category: entwurf.category,
-        scope: entwurf.scope,
+        scope: umfangFuerKategorie(entwurf.category),
       })
       toast.success(t('settings.shop.addons.legacy.gespeichert'))
       laden()
     } catch (error: unknown) {
       toast.error(
-        error instanceof SanitizedApiError
-          ? error.message
-          : t('settings.shop.addons.legacy.fehler'),
+        shopFehlerText(error, t('settings.shop.addons.legacy.fehler')),
       )
     } finally {
       setBusyId(null)
@@ -96,11 +95,6 @@ export function ShopLegacyAddons() {
     value: kat,
     label: kategorieLabel(kat),
   }))
-
-  const umfangOptionen = [
-    { value: 'account', label: t('settings.shop.addons.umfangKonto') },
-    { value: 'server', label: t('settings.shop.addons.umfangServer') },
-  ]
 
   return (
     <section className="space-y-4">
@@ -172,22 +166,18 @@ export function ShopLegacyAddons() {
                       </span>
                       <Dropdown
                         value={entwurf.category}
-                        onChange={(wert) => setze(addon.id, 'category', wert)}
+                        onChange={(wert) => setze(addon.id, wert as ShopAddonCategory)}
                         options={kategorieOptionen}
                         aria-label={t('settings.shop.addons.kategorie')}
                       />
                     </label>
-                    <label className="space-y-1.5">
-                      <span className="block text-xs font-medium text-on-surface">
-                        {t('settings.shop.addons.umfang')}
-                      </span>
-                      <Dropdown
-                        value={entwurf.scope}
-                        onChange={(wert) => setze(addon.id, 'scope', wert)}
-                        options={umfangOptionen}
-                        aria-label={t('settings.shop.addons.umfang')}
-                      />
-                    </label>
+                    <p className="self-end text-xs text-on-surface-variant sm:col-span-1">
+                      {t(
+                        entwurf.category === 'disk'
+                          ? 'settings.shop.addons.umfangServerHinweis'
+                          : 'settings.shop.addons.umfangKontoHinweis',
+                      )}
+                    </p>
                     <div className="flex items-end">
                       <Button
                         variant="primary"

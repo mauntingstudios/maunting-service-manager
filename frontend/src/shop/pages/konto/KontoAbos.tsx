@@ -22,6 +22,7 @@ import {
   shopOrderApi,
 } from '@/api/shop'
 import { still } from '@/lib/still'
+import { shopFehlerText } from '../../fehler'
 import { shopApi } from '../../api/shopApi'
 import type {
   Entitlement,
@@ -76,9 +77,7 @@ export function KontoAbos() {
     } catch (error) {
       still(error, 'kontoAbos.togglePause')
       setFehler(
-        error instanceof SanitizedApiError
-          ? error.message
-          : t('shop.konto.abos.pauseFehler'),
+        shopFehlerText(error, t('shop.konto.abos.pauseFehler')),
       )
     } finally {
       setPauseBusyId(null)
@@ -93,9 +92,7 @@ export function KontoAbos() {
       await neuladen()
     } catch (error) {
       setFehler(
-        error instanceof SanitizedApiError
-          ? error.message
-          : t('shop.konto.abos.platteFehler'),
+        shopFehlerText(error, t('shop.konto.abos.platteFehler')),
       )
     }
   }
@@ -150,9 +147,7 @@ export function KontoAbos() {
       )
     } catch (error) {
       setFehler(
-        error instanceof SanitizedApiError
-          ? error.message
-          : t('shop.konto.abos.verlaengernFehler'),
+        shopFehlerText(error, t('shop.konto.abos.verlaengernFehler')),
       )
     } finally {
       if (!redirected) {
@@ -244,9 +239,7 @@ export function KontoAbos() {
       setConfirmServerName('')
     } catch (err) {
       setFehler(
-        err instanceof SanitizedApiError
-          ? err.message
-          : t('shop.konto.abos.kuendigenFehler'),
+        shopFehlerText(err, t('shop.konto.abos.kuendigenFehler')),
       )
     } finally {
       setLaufendAboId(null)
@@ -275,9 +268,7 @@ export function KontoAbos() {
       setPurgeConfirmName('')
     } catch (err) {
       setFehler(
-        err instanceof SanitizedApiError
-          ? err.message
-          : t('shop.konto.abos.sofortLoeschenFehler'),
+        shopFehlerText(err, t('shop.konto.abos.sofortLoeschenFehler')),
       )
     } finally {
       setLaufendPurgeId(null)

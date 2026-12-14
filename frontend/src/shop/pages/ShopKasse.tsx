@@ -14,6 +14,7 @@ import { SanitizedApiError, api } from '@/api/client'
 import { CaptchaWidget, captchaSperrt, type CaptchaStatus } from '@/components/app/CaptchaWidget'
 import { still } from '@/lib/still'
 import { useAuthStore } from '@/stores/authStore'
+import { shopFehlerText } from '../fehler'
 import { formatCpuLabel, formatEuro, preisAufschluesselung, RABATT_PROZENT } from '../preis'
 import { standardKonfiguration, type KassenEntwurf, type LaufzeitMonate } from '../typen'
 import { useShopKatalog } from '../useShopKatalog'
@@ -100,6 +101,11 @@ export function ShopKasse() {
 
   // Servergebundene Add-ons gelten fuer genau einen Server. Der Kunde waehlt
   // ihn hier, damit die Bestellung ihn mittragen kann.
+  // Wechselt der Kunde das Add-on, gilt keine alte Serverwahl weiter.
+  useEffect(() => {
+    setServerId('')
+  }, [addon?.id, brauchtServer])
+
   useEffect(() => {
     if (!brauchtServer || !istAngemeldet) return
     let aktiv = true
@@ -353,11 +359,11 @@ export function ShopKasse() {
       setErfolg(bezahlt.number)
     } catch (err) {
       still(err, 'shopKasse.absenden')
-      if (istCheckoutCaptchaAktiv) {
+                  if (istCheckoutCaptchaAktiv) {
         setCaptchaToken('')
         setCaptchaResetKey((prev) => prev + 1)
       }
-      setFehler(err instanceof SanitizedApiError ? err.message : t('shop.kasse.fehler'))
+      setFehler(shopFehlerText(err, t('shop.kasse.fehler')))
     } finally {
       if (!redirected) {
         submittingRef.current = false
@@ -664,6 +670,17 @@ export function ShopKasse() {
                     {t('shop.spiel.monate', { count: addonMonate })}
                   </dd>
                 </div>
+                {brauchtServer && (
+                  <div className="flex justify-between gap-3">
+                    <dt className="text-on-surface-variant">
+                      {t('shop.kasse.serverWahl')}
+                    </dt>
+                    <dd className="text-on-surface">
+                      {serverListe.find((server) => String(server.id) === serverId)
+                        ?.name ?? t('shop.kasse.serverWaehlen')}
+                    </dd>
+                  </div>
+                )}
                 {gutscheinVorschau?.valid && (
                   <div className="flex justify-between gap-3 text-status-success">
                     <dt>

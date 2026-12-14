@@ -262,7 +262,9 @@ describe('ShopKasse', () => {
 
     zeige('/shop/addon/13/kasse')
     expect(await screen.findByText('Slots Plus')).toBeInTheDocument()
-    expect(screen.getByText(i18n.t('shop.kasse.serverWahl'))).toBeInTheDocument()
+    expect(
+      screen.getByRole('button', { name: i18n.t('shop.kasse.serverWahl') }),
+    ).toBeInTheDocument()
 
     fuelleFormular()
 
