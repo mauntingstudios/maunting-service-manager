@@ -2478,6 +2478,13 @@ def entitlement_response(
 ) -> ShopEntitlementResponse:
     server_name: str | None = None
     can_purge_now = False
+    extra_storage_mb: int | None = None
+    if db is not None and row.addon_id is not None:
+        from models import ShopAddon
+
+        addon = db.query(ShopAddon).filter(ShopAddon.id == row.addon_id).first()
+        if addon is not None:
+            extra_storage_mb = addon.extra_storage_mb
     if db is not None and row.server_id is not None:
         srv = db.query(Server).filter(Server.id == row.server_id).first()
         if srv is not None:
@@ -2494,6 +2501,8 @@ def entitlement_response(
         provisioning_status=row.provisioning_status,
         provisioning_error=row.provisioning_error,
         disk_gb=getattr(row, "disk_gb", None),
+        extra_storage_mb=extra_storage_mb,
+        disk_applied_gb=getattr(row, "disk_applied_gb", None),
         purge_after=getattr(row, "purge_after", None),
         purge_reason=getattr(row, "purge_reason", None),
         purged_at=getattr(row, "purged_at", None),

@@ -698,6 +698,8 @@ export interface ShopEntitlementDto {
   provisioning_status: string | null
   provisioning_error: string | null
   disk_gb?: number | null
+  extra_storage_mb?: number | null
+  disk_applied_gb?: number | null
   purge_after?: string | null
   purge_reason?: 'voluntary_cancel' | 'unpaid' | 'refund' | string | null
   purged_at?: string | null

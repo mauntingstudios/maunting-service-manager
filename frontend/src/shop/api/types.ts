@@ -92,6 +92,10 @@ export interface Entitlement {
   serverId?: number
   serverName?: string | null
   provisioningStatus?: string | null
+  provisioningError?: string | null
+  /** Gebuchte Add-on-Platte in MB und was davon schon am Server ist (GB). */
+  extraStorageMb?: number | null
+  diskAppliedGb?: number | null
   purgeAfter?: string | null
   purgeReason?: string | null
   purgedAt?: string | null

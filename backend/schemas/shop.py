@@ -806,6 +806,9 @@ class ShopEntitlementResponse(BaseModel):
     provisioning_status: str | None = None
     provisioning_error: str | None = None
     disk_gb: int | None = None
+    #: Gebuchte Add-on-Platte in MB und was davon schon am Server ist.
+    extra_storage_mb: int | None = None
+    disk_applied_gb: int | None = None
     purge_after: datetime | None = None
     purge_reason: str | None = None
     purged_at: datetime | None = None

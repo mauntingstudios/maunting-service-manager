@@ -19,6 +19,7 @@ import {
   shopCatalogApi,
   type ShortDurationDays,
   type ShopPublicPolicyDto,
+  shopOrderApi,
 } from '@/api/shop'
 import { still } from '@/lib/still'
 import { shopApi } from '../../api/shopApi'
@@ -81,6 +82,21 @@ export function KontoAbos() {
       )
     } finally {
       setPauseBusyId(null)
+    }
+  }
+
+  async function platteAnwenden(entitlement: { id: string }) {
+    if (!shopOrderApi.applyEntitlementDisk) return
+    setFehler(null)
+    try {
+      await shopOrderApi.applyEntitlementDisk(entitlement.id)
+      await neuladen()
+    } catch (error) {
+      setFehler(
+        error instanceof SanitizedApiError
+          ? error.message
+          : t('shop.konto.abos.platteFehler'),
+      )
     }
   }
 
@@ -545,6 +561,39 @@ export function KontoAbos() {
                   </Badge>
                 </div>
               </div>
+
+              {entitlement.art === 'addon' &&
+                entitlement.extraStorageMb != null &&
+                entitlement.serverId != null && (
+                  <div className="space-y-2 border-t border-outline-variant/25 pt-3">
+                    <p className="text-xs text-on-surface-variant">
+                      {t('shop.konto.abos.platteGebucht', {
+                        gebucht: Math.floor(entitlement.extraStorageMb / 1024),
+                        angekommen: entitlement.diskAppliedGb ?? 0,
+                      })}
+                    </p>
+                    {entitlement.provisioningError === 'disk_over_quota' && (
+                      <p className="text-xs text-status-warning">
+                        {t('shop.konto.abos.platteZuVoll')}
+                      </p>
+                    )}
+                    {entitlement.provisioningError === 'disk_pending' && (
+                      <p className="text-xs text-status-warning">
+                        {t('shop.konto.abos.platteAusstehend')}
+                      </p>
+                    )}
+                    {(entitlement.diskAppliedGb ?? 0) !==
+                      Math.floor(entitlement.extraStorageMb / 1024) && (
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => void platteAnwenden(entitlement)}
+                      >
+                        {t('shop.konto.abos.platteAnwenden')}
+                      </Button>
+                    )}
+                  </div>
+                )}
 
               {hatAktionen && (
                 <div className="flex flex-wrap items-center justify-between gap-2 border-t border-outline-variant/25 pt-3">

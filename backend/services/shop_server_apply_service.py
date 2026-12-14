@@ -30,6 +30,8 @@ logger = logging.getLogger(__name__)
 
 #: Sichtbarer Zustand, wenn der Hoster-Aufruf nicht durchging.
 DISK_PENDING = "disk_pending"
+#: Die Ruecknahme passt nicht, weil der belegte Platz groesser ist.
+DISK_OVER_QUOTA = "disk_over_quota"
 
 
 def _all_disk_rows(
@@ -125,7 +127,10 @@ def reconcile_server(db: Session, server_id: int) -> dict[str, object]:
         _set_disk(db, server, ziel)
     except HTTPException as exc:
         db.rollback()
-        _mark_pending(db, rows)
+        # Verkleinern, das der belegte Platz nicht zulaesst: eigener Hinweis.
+        _mark_pending(
+            db, rows, code=DISK_OVER_QUOTA if delta < 0 else DISK_PENDING
+        )
         logger.warning(
             "Add-on-Platte fuer Server %s nicht angewendet: %s",
             server_id,
@@ -140,7 +145,9 @@ def reconcile_server(db: Session, server_id: int) -> dict[str, object]:
         }
     except Exception as exc:  # noqa: BLE001 - Hoster-Aufruf darf den Kauf nicht kippen
         db.rollback()
-        _mark_pending(db, rows)
+        _mark_pending(
+            db, rows, code=DISK_OVER_QUOTA if delta < 0 else DISK_PENDING
+        )
         logger.warning(
             "Add-on-Platte fuer Server %s nicht angewendet (%s)",
             server_id,
@@ -163,11 +170,23 @@ def reconcile_server(db: Session, server_id: int) -> dict[str, object]:
 
 
 def _mark_pending(
-    db: Session, rows: list[tuple[ShopEntitlement, ShopAddon]]
+    db: Session,
+    rows: list[tuple[ShopEntitlement, ShopAddon]],
+    *,
+    code: str = DISK_PENDING,
 ) -> None:
-    """Merkt den Fehlschlag sichtbar, damit der naechste Lauf es erneut versucht."""
+    """Merkt den Fehlschlag sichtbar, damit der naechste Lauf es erneut versucht.
+
+    Ein gescheiterter Abgleich betrifft auch die schon ausgelaufenen Zeilen, weil
+    deren ``disk_applied_gb`` noch auf dem Server liegt.
+    """
+    server_ids = {int(ent.server_id) for ent, _ in rows if ent.server_id is not None}
     for ent, _ in rows:
-        ent.provisioning_error = DISK_PENDING
+        ent.provisioning_error = code
+    # Die ausgelaufenen Zeilen desselben Servers tragen den Wert noch.
+    for server_id in server_ids:
+        for ent, _ in _all_disk_rows(db, server_id):
+            ent.provisioning_error = code
     try:
         db.commit()
     except Exception:  # noqa: BLE001 - Zustand ist nur ein Hinweis
