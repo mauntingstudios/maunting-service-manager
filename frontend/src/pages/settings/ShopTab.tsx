@@ -15,6 +15,7 @@ import { usePublicSettingsStore } from '@/stores/publicSettingsStore'
 import { HosterTab } from './HosterTab'
 import { SellerDatenKarte } from './SellerDatenKarte'
 import { ShopAddonsEditor } from './ShopAddonsEditor'
+import { ShopLegacyAddons } from './ShopLegacyAddons'
 import {
   ShopInvoicesSection,
   ShopOrdersSection,
@@ -216,7 +217,14 @@ export function ShopTab({
                   }
                 />
               )}
-              {catalogTab === 'addons' && <ShopAddonsEditor />}
+              {catalogTab === 'addons' && (
+                <div className="space-y-8">
+                  <ShopAddonsEditor />
+                  <div className="border-t border-outline-variant/25 pt-6">
+                    <ShopLegacyAddons />
+                  </div>
+                </div>
+              )}
               {catalogTab === 'cosmetics' && <ShopCosmeticsEditor />}
               {catalogTab === 'coupons' && <ShopCouponsEditor />}
             </div>

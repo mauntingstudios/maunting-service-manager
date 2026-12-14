@@ -252,7 +252,17 @@ export interface ShopPlanWrite {
   promo_highlight_text?: string | null
 }
 
-export type ShopAddonCategory = 'ai_quota' | 'slots' | 'backups' | 'storage' | 'role'
+export type ShopAddonCategory =
+  | 'ai_quota'
+  | 'slots'
+  | 'backups'
+  | 'disk'
+  | 'vault'
+  | 'storage'
+  | 'role'
+/** Konto-Add-on gilt fuer den Kunden, Server-Add-on fuer genau einen Server. */
+export type AddonScope = 'account' | 'server'
+export type AiPeriod = 'day' | 'month'
 
 export interface ShopRoleBenefits {
   role_name: string
@@ -279,12 +289,33 @@ export interface ShopAddon {
   extra_storage_mb: number | null
   extra_backups: number | null
   extra_ai_tokens: number | null
+  extra_vault_mb: number | null
+  ai_period: AiPeriod
+  scope: AddonScope | null
   role_id: number | null
   role_benefits?: ShopRoleBenefits | null
   active: boolean
   sort_order: number
   created_at: string
   updated_at: string
+}
+
+export interface ShopLegacyBuyer {
+  user_id: number
+  username: string
+  server_id: number | null
+  server_name: string | null
+}
+
+/** Altes Add-on ohne Umfang, mit den Kaeufern fuer die Admin-Liste. */
+export interface ShopLegacyAddon extends ShopAddon {
+  buyers: ShopLegacyBuyer[]
+}
+
+export interface ShopServerDiskApplyResult {
+  changed: boolean
+  disk_limit_gb: number | null
+  applied_gb: number
 }
 
 export interface ShopAddonWrite {
@@ -300,6 +331,9 @@ export interface ShopAddonWrite {
   extra_storage_mb: number | null
   extra_backups: number | null
   extra_ai_tokens: number | null
+  extra_vault_mb: number | null
+  ai_period: AiPeriod
+  scope: AddonScope | null
   role_id: number | null
   active: boolean
   sort_order: number
@@ -471,6 +505,11 @@ export const shopAdminApi = {
       method: 'POST',
     }),
   listAddons: () => api<ShopAddon[]>('/shop/addons'),
+  listLegacyAddons: () => api<ShopLegacyAddon[]>('/shop/addons/legacy'),
+  applyServerDisk: (serverId: number) =>
+    api<ShopServerDiskApplyResult>(`/shop/servers/${serverId}/disk/apply`, {
+      method: 'POST',
+    }),
   createAddon: (payload: ShopAddonWrite) =>
     api<ShopAddon>('/shop/addons', {
       method: 'POST',

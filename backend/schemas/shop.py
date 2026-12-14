@@ -243,6 +243,25 @@ class ShopAddonResponse(BaseModel):
     updated_at: datetime
 
 
+class ShopLegacyBuyer(BaseModel):
+    user_id: int
+    username: str
+    server_id: int | None = None
+    server_name: str | None = None
+
+
+class ShopLegacyAddonResponse(ShopAddonResponse):
+    """Legacy-Add-on mit den Kaeufern, damit Maik den Umfang setzen kann."""
+
+    buyers: list[ShopLegacyBuyer] = []
+
+
+class ShopServerDiskApplyResponse(BaseModel):
+    changed: bool
+    disk_limit_gb: int | None = None
+    applied_gb: int
+
+
 class ShopCatalogAddon(BaseModel):
     """Oeffentliche Sicht auf eigenstaendige Add-ons ohne interne Rollen-ID."""
 

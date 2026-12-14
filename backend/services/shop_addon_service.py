@@ -214,6 +214,36 @@ def legacy_review_list(db: Session) -> list[ShopAddon]:
     )
 
 
+def legacy_review_rows(db: Session) -> list[tuple[ShopAddon, list[dict[str, Any]]]]:
+    """Legacy-Add-ons mit Kaeufern und Servern fuer die Admin-Liste."""
+    from models import Server, ShopEntitlement, User
+
+    addons = legacy_review_list(db)
+    if not addons:
+        return []
+    rows = (
+        db.query(ShopEntitlement, User.username, Server.name)
+        .join(User, User.id == ShopEntitlement.user_id)
+        .outerjoin(Server, Server.id == ShopEntitlement.server_id)
+        .filter(
+            ShopEntitlement.addon_id.in_([addon.id for addon in addons]),
+            ShopEntitlement.kind == "addon",
+        )
+        .all()
+    )
+    buyers: dict[int, list[dict[str, Any]]] = {}
+    for ent, username, server_name in rows:
+        buyers.setdefault(ent.addon_id, []).append(
+            {
+                "user_id": ent.user_id,
+                "username": username,
+                "server_id": ent.server_id,
+                "server_name": server_name,
+            }
+        )
+    return [(addon, buyers.get(addon.id, [])) for addon in addons]
+
+
 def create_addon(
     db: Session, payload: ShopAddonWrite, *, actor_id: int
 ) -> ShopAddon:

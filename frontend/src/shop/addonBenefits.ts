@@ -1,5 +1,5 @@
 import type { TFunction } from 'i18next'
-import type { ShopAddonCategory, ShopRoleBenefits } from '@/api/shop'
+import type { AiPeriod, ShopAddonCategory, ShopRoleBenefits } from '@/api/shop'
 
 export interface AddonBenefitSource {
   category?: ShopAddonCategory
@@ -7,6 +7,8 @@ export interface AddonBenefitSource {
   extra_slots?: number | null
   extra_backups?: number | null
   extra_storage_mb?: number | null
+  extra_vault_mb?: number | null
+  ai_period?: AiPeriod
   grants_role?: boolean
   role_benefits?: ShopRoleBenefits | null
 }
@@ -20,6 +22,15 @@ export function formatVaultBytes(bytes: number, sprache: 'de' | 'en' = 'de'): st
   }
   const mib = Math.max(1, Math.round(bytes / (1024 * 1024)))
   return `${mib.toLocaleString(sprache === 'de' ? 'de-DE' : 'en-US')} MB`
+}
+
+/** MB in eine kurze GB-Angabe umrechnen, z. B. 2048 -> "2 GB". */
+export function mbInGb(mb: number, sprache: 'de' | 'en' = 'de'): string {
+  const gib = mb / 1024
+  const wert = gib.toLocaleString(sprache === 'de' ? 'de-DE' : 'en-US', {
+    maximumFractionDigits: 1,
+  })
+  return `${wert} GB`
 }
 
 export function formatAddonBenefits(
@@ -74,32 +85,31 @@ export function formatAddonBenefits(
     }
   }
 
-  if (zeilen.length === 0) {
-    if (addon.extra_ai_tokens) {
-      zeilen.push(
-        t('shop.addons.aiTokens', { wert: addon.extra_ai_tokens.toLocaleString(locale) }),
-      )
-    }
-    if (addon.extra_slots) {
-      zeilen.push(t('shop.addons.extraSlots', { count: addon.extra_slots }))
-    }
-    if (addon.extra_backups) {
-      zeilen.push(t('shop.addons.extraBackups', { count: addon.extra_backups }))
-    }
-    if (addon.extra_storage_mb) {
-      const gb = Math.max(1, Math.round(addon.extra_storage_mb / 1024))
-      zeilen.push(t('shop.addons.extraStorage', { gb }))
-    }
-    if (addon.grants_role || rb) {
-      zeilen.push(t('shop.addons.grantsRole'))
-    }
-  } else {
-    if (addon.extra_slots) {
-      zeilen.push(t('shop.addons.extraSlots', { count: addon.extra_slots }))
-    }
-    if (addon.extra_backups) {
-      zeilen.push(t('shop.addons.extraBackups', { count: addon.extra_backups }))
-    }
+  if (addon.extra_ai_tokens) {
+    zeilen.push(
+      t(addon.ai_period === 'day' ? 'shop.addons.kiTag' : 'shop.addons.aiTokens', {
+        wert: addon.extra_ai_tokens.toLocaleString(locale),
+      }),
+    )
+  }
+  if (addon.extra_slots) {
+    zeilen.push(t('shop.addons.extraSlots', { count: addon.extra_slots }))
+  }
+  if (addon.extra_backups) {
+    zeilen.push(t('shop.addons.extraBackups', { count: addon.extra_backups }))
+  }
+  if (addon.extra_storage_mb) {
+    zeilen.push(
+      t('shop.addons.extraStorage', { gb: Math.max(1, Math.round(addon.extra_storage_mb / 1024)) }),
+    )
+  }
+  if (addon.extra_vault_mb) {
+    zeilen.push(
+      t('shop.addons.extraVault', { gb: Math.max(1, Math.round(addon.extra_vault_mb / 1024)) }),
+    )
+  }
+  if (addon.grants_role || rb) {
+    zeilen.push(t('shop.addons.grantsRole'))
   }
 
   return zeilen

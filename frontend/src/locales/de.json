@@ -5431,7 +5431,41 @@
         "slugFehler": "Der Slug muss mindestens 2 Zeichen lang sein und darf nur Kleinbuchstaben, Ziffern und Bindestriche enthalten.",
         "steuerFehler": "Preis und Steuersatz müssen gültig sein (Steuer 0 bis 100).",
         "kontingentFehler": "Für diese Kategorie muss ein positives Kontingent angegeben werden.",
-        "rolleFehler": "Für ein Rollen-Add-on muss eine gültige Rolle gewählt werden."
+        "rolleFehler": "Für ein Rollen-Add-on muss eine gültige Rolle gewählt werden.",
+        "katDisk": "Extra-Platte",
+        "katVault": "Extra-Tresor",
+        "katHinweis": {
+          "role": "Der Kunde bekommt eine fertige Rolle mit Tresor- und KI-Kontingent. Die Werte pflegst du bei der Rolle.",
+          "ai_quota": "Der Kunde bekommt mehr KI-Tokens. Tag heißt: das Kontingent gilt jeden Tag neu.",
+          "slots": "Der Server darf mehr Spieler aufnehmen. Gilt für genau einen Server.",
+          "backups": "Der Server behält mehr Sicherungen. Gilt für genau einen Server.",
+          "disk": "Der Server bekommt mehr Plattenplatz. Gilt für genau einen Server.",
+          "vault": "Der Kunde bekommt mehr Platz im Tresor. Gilt für das ganze Konto.",
+          "storage": "Altes Add-on: Platte und Tresor waren hier gemischt. Bitte auf der Legacy-Liste neu zuordnen."
+        },
+        "umfang": "Gilt für",
+        "umfangKonto": "Konto",
+        "umfangServer": "Ein Server",
+        "umfangUnklar": "Umfang unklar",
+        "umfangKontoHinweis": "Der Kunde bekommt das Extra für sein Konto.",
+        "umfangServerHinweis": "Das Extra gilt für genau einen Server. Der Kunde wählt den Server bei der Bestellung.",
+        "zeitraum": "Zeitraum",
+        "zeitraumTag": "Pro Tag",
+        "zeitraumMonat": "Pro Monat",
+        "extraVaultMb": "Zusätzlicher Tresor (MB)",
+        "gbHilfe": "1 GB sind 1024 MB. Beispiel: 2048 MB sind 2 GB.",
+        "gbHinweis": "Das sind {{gb}}.",
+        "legacy": {
+          "titel": "Alte Add-ons ohne Umfang",
+          "untertitel": "Diese Add-ons kommen aus der Zeit vor der Trennung von Platte und Tresor. Wähle pro Zeile, was gemeint ist. Nichts wird automatisch geändert.",
+          "leer": "Keine alten Add-ons offen",
+          "leerText": "Alle Add-ons haben einen klaren Umfang.",
+          "keineKaeufer": "Noch nicht gebucht.",
+          "ohneServer": "ohne Server",
+          "uebernehmen": "Übernehmen",
+          "gespeichert": "Umfang gespeichert.",
+          "fehler": "Umfang konnte nicht gespeichert werden."
+        }
       },
       "coupons": {
         "titel": "Gutscheine & Aktionen",
@@ -7825,6 +7859,7 @@
       "extraBackups_one": "+{{count}} Backup-Platz inklusive",
       "extraBackups_other": "+{{count}} Backup-Plätze inklusive",
       "extraStorage": "+{{gb}} GB Speicher inklusive",
+      "extraVault": "+{{gb}} GB Tresor inklusive",
       "grantsRole": "Schaltet zugehörige Panel-Rolle sofort frei"
     },
     "cosmetics": {

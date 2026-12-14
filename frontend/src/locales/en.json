@@ -5431,7 +5431,41 @@
         "slugFehler": "Slug must be at least 2 characters long and contain only lowercase letters, numbers and hyphens.",
         "steuerFehler": "Price and tax rate must be valid (tax 0 to 100).",
         "kontingentFehler": "This category requires a positive quota value.",
-        "rolleFehler": "A role add-on requires selecting a valid role."
+        "rolleFehler": "A role add-on requires selecting a valid role.",
+        "katDisk": "Extra disk",
+        "katVault": "Extra vault",
+        "katHinweis": {
+          "role": "The customer gets a ready role with vault and AI quotas. You keep the values on the role.",
+          "ai_quota": "The customer gets more AI tokens. Day means the quota renews every day.",
+          "slots": "The server can hold more players. Applies to exactly one server.",
+          "backups": "The server keeps more backups. Applies to exactly one server.",
+          "disk": "The server gets more disk space. Applies to exactly one server.",
+          "vault": "The customer gets more vault space. Applies to the whole account.",
+          "storage": "Old add-on: disk and vault were mixed here. Please assign it again in the legacy list."
+        },
+        "umfang": "Applies to",
+        "umfangKonto": "Account",
+        "umfangServer": "One server",
+        "umfangUnklar": "Scope unclear",
+        "umfangKontoHinweis": "The customer gets the extra for the account.",
+        "umfangServerHinweis": "The extra applies to exactly one server. The customer picks the server at checkout.",
+        "zeitraum": "Period",
+        "zeitraumTag": "Per day",
+        "zeitraumMonat": "Per month",
+        "extraVaultMb": "Extra vault (MB)",
+        "gbHilfe": "1 GB is 1024 MB. Example: 2048 MB is 2 GB.",
+        "gbHinweis": "That is {{gb}}.",
+        "legacy": {
+          "titel": "Old add-ons without scope",
+          "untertitel": "These add-ons come from before disk and vault were split. Pick what each one means. Nothing changes automatically.",
+          "leer": "No old add-ons open",
+          "leerText": "All add-ons have a clear scope.",
+          "keineKaeufer": "Not booked yet.",
+          "ohneServer": "without server",
+          "uebernehmen": "Apply",
+          "gespeichert": "Scope saved.",
+          "fehler": "Could not save the scope."
+        }
       },
       "coupons": {
         "titel": "Coupons & promos",
@@ -7825,6 +7859,7 @@
       "extraBackups_one": "+{{count}} backup slot",
       "extraBackups_other": "+{{count}} backup slots",
       "extraStorage": "+{{gb}} GB extra storage",
+      "extraVault": "+{{gb}} GB extra vault storage",
       "grantsRole": "Unlocks the assigned panel role right away"
     },
     "cosmetics": {

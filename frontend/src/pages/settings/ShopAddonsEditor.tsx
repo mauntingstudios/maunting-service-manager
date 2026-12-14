@@ -19,6 +19,8 @@ import { SanitizedApiError, api } from '@/api/client'
 import { rbacApi } from '@/api/rbac'
 import {
   shopAdminApi,
+  type AddonScope,
+  type AiPeriod,
   type ShopAddon,
   type ShopAddonCategory,
   type ShopAddonWrite,
@@ -26,7 +28,7 @@ import {
 } from '@/api/shop'
 import { useHasPermission } from '@/hooks/useHasPermission'
 import { still } from '@/lib/still'
-import { formatAddonBenefits } from '@/shop/addonBenefits'
+import { formatAddonBenefits, mbInGb } from '@/shop/addonBenefits'
 import { formatEuro } from '@/shop/preis'
 import { confirm } from '@/stores/confirmStore'
 import { toast } from '@/stores/toastStore'
@@ -56,10 +58,13 @@ interface AddonDraft {
   slug: string
   description: string
   category: ShopAddonCategory
+  scope: AddonScope
+  aiPeriod: AiPeriod
   priceEuro: string
   taxRate: string
   extraSlots: string
   extraStorageMb: string
+  extraVaultMb: string
   extraBackups: string
   extraAiTokens: string
   roleId: string
@@ -74,10 +79,13 @@ const LEER: AddonDraft = {
   slug: '',
   description: '',
   category: 'role',
+  scope: 'account',
+  aiPeriod: 'month',
   priceEuro: '4.99',
   taxRate: '19',
   extraSlots: '',
   extraStorageMb: '',
+  extraVaultMb: '',
   extraBackups: '',
   extraAiTokens: '',
   roleId: '',
@@ -88,9 +96,11 @@ const LEER: AddonDraft = {
 const KATEGORIE_REIHENFOLGE: ShopAddonCategory[] = [
   'role',
   'ai_quota',
-  'storage',
   'slots',
   'backups',
+  'disk',
+  'vault',
+  'storage',
 ]
 
 function nameZuSlug(text: string): string {
@@ -123,11 +133,15 @@ function addonZuDraft(addon: ShopAddon): AddonDraft {
     slug: addon.slug,
     description: addon.description ?? '',
     category: addon.category,
+    scope: addon.scope ?? 'account',
+    aiPeriod: addon.ai_period ?? 'month',
     priceEuro: (addon.price_cents / 100).toFixed(2),
     taxRate: String(addon.tax_rate_percent),
     extraSlots: addon.extra_slots === null ? '' : String(addon.extra_slots),
     extraStorageMb:
       addon.extra_storage_mb === null ? '' : String(addon.extra_storage_mb),
+    extraVaultMb:
+      addon.extra_vault_mb === null ? '' : String(addon.extra_vault_mb),
     extraBackups: addon.extra_backups === null ? '' : String(addon.extra_backups),
     extraAiTokens:
       addon.extra_ai_tokens === null ? '' : String(addon.extra_ai_tokens),
@@ -143,6 +157,7 @@ function draftZuPayload(draft: AddonDraft): ShopAddonWrite {
     return num === null ? null : Math.round(num)
   }
   const sortNum = Number(draft.sortOrder.trim() || '0')
+  const istRolle = draft.category === 'role'
   return {
     slug: draft.slug.trim(),
     name: draft.name.trim(),
@@ -154,11 +169,17 @@ function draftZuPayload(draft: AddonDraft): ShopAddonWrite {
     tax_rate_percent: Math.round(zahl(draft.taxRate) ?? 19),
     extra_slots: draft.category === 'slots' ? intOderNull(draft.extraSlots) : null,
     extra_storage_mb:
-      draft.category === 'storage' ? intOderNull(draft.extraStorageMb) : null,
+      draft.category === 'disk' || draft.category === 'storage'
+        ? intOderNull(draft.extraStorageMb)
+        : null,
+    extra_vault_mb:
+      draft.category === 'vault' ? intOderNull(draft.extraVaultMb) : null,
     extra_backups:
       draft.category === 'backups' ? intOderNull(draft.extraBackups) : null,
     extra_ai_tokens:
       draft.category === 'ai_quota' ? intOderNull(draft.extraAiTokens) : null,
+    ai_period: draft.aiPeriod,
+    scope: istRolle ? null : draft.scope,
     role_id: draft.roleId ? Number(draft.roleId) : null,
     active: draft.active,
     sort_order: Number.isFinite(sortNum) ? Math.round(sortNum) : 0,
@@ -185,7 +206,13 @@ function pruefeDraft(draft: AddonDraft): string | null {
   if (draft.category === 'backups' && (zahl(draft.extraBackups) ?? 0) <= 0) {
     return 'quota'
   }
-  if (draft.category === 'storage' && (zahl(draft.extraStorageMb) ?? 0) <= 0) {
+  if (
+    (draft.category === 'disk' || draft.category === 'storage') &&
+    (zahl(draft.extraStorageMb) ?? 0) <= 0
+  ) {
+    return 'quota'
+  }
+  if (draft.category === 'vault' && (zahl(draft.extraVaultMb) ?? 0) <= 0) {
     return 'quota'
   }
   return null
@@ -282,11 +309,24 @@ export function ShopAddonsEditor() {
         return t('settings.shop.addons.katSlots')
       case 'backups':
         return t('settings.shop.addons.katBackups')
+      case 'disk':
+        return t('settings.shop.addons.katDisk')
+      case 'vault':
+        return t('settings.shop.addons.katVault')
       case 'storage':
         return t('settings.shop.addons.katStorage')
       case 'role':
         return t('settings.shop.addons.katRole')
     }
+  }
+
+  const kategorieHinweis = (category: ShopAddonCategory) =>
+    t(`settings.shop.addons.katHinweis.${category}`)
+
+  const umfangLabel = (scope: AddonScope | null) => {
+    if (scope === 'server') return t('settings.shop.addons.umfangServer')
+    if (scope === 'account') return t('settings.shop.addons.umfangKonto')
+    return t('settings.shop.addons.umfangUnklar')
   }
 
   const rollenName = (roleId: number | null) => {
@@ -413,6 +453,16 @@ export function ShopAddonsEditor() {
     label: kategorieLabel(kat),
   }))
 
+  const umfangOptionen = [
+    { value: 'account', label: t('settings.shop.addons.umfangKonto') },
+    { value: 'server', label: t('settings.shop.addons.umfangServer') },
+  ]
+
+  const zeitraumOptionen = [
+    { value: 'month', label: t('settings.shop.addons.zeitraumMonat') },
+    { value: 'day', label: t('settings.shop.addons.zeitraumTag') },
+  ]
+
   const rollenOptionen = [
     { value: '', label: t('settings.shop.addons.keineRolle') },
     ...roles
@@ -442,6 +492,11 @@ export function ShopAddonsEditor() {
         sprache,
       )
     : []
+
+  const mbFeld = (wert: string) => {
+    const mb = zahl(wert)
+    return mb === null || mb <= 0 ? null : mbInGb(mb, sprache)
+  }
 
   return (
     <section className="space-y-4">
@@ -498,6 +553,9 @@ export function ShopAddonsEditor() {
                           : t('settings.shop.addons.inaktiv')}
                       </Badge>
                       <Badge variant="info">{kategorieLabel(addon.category)}</Badge>
+                      {addon.category !== 'role' && (
+                        <Badge variant="default">{umfangLabel(addon.scope)}</Badge>
+                      )}
                       {rollenLabel && <Badge variant="default">{rollenLabel}</Badge>}
                     </div>
                     <p className="mt-1 text-xs text-on-surface-variant">
@@ -594,7 +652,30 @@ export function ShopAddonsEditor() {
               />
             </div>
 
+            <p className="rounded-xl border border-outline-variant/30 bg-surface-container-low/50 px-4 py-2.5 text-xs text-on-surface-variant">
+              {kategorieHinweis(draft.category)}
+            </p>
+
             <div className="space-y-3 rounded-xl border border-outline-variant/30 bg-surface-container/60 p-4">
+              {draft.category !== 'role' && (
+                <label className="block space-y-1.5">
+                  <span className="block text-sm font-medium text-on-surface">
+                    {t('settings.shop.addons.umfang')}
+                  </span>
+                  <Dropdown
+                    value={draft.scope}
+                    onChange={(wert) => setze('scope', wert as AddonScope)}
+                    options={umfangOptionen}
+                    aria-label={t('settings.shop.addons.umfang')}
+                  />
+                  <span className="block text-label-sm text-on-surface-variant">
+                    {draft.scope === 'server'
+                      ? t('settings.shop.addons.umfangServerHinweis')
+                      : t('settings.shop.addons.umfangKontoHinweis')}
+                  </span>
+                </label>
+              )}
+
               <label className="block space-y-1.5">
                 <span className="block text-sm font-medium text-on-surface">
                   {t('settings.shop.addons.rolle')}
@@ -634,16 +715,29 @@ export function ShopAddonsEditor() {
               )}
 
               {draft.category !== 'role' && (
-                <div className="pt-1">
+                <div className="space-y-3 pt-1">
                   {draft.category === 'ai_quota' && (
-                    <Input
-                      label={t('settings.shop.addons.extraAiTokens')}
-                      type="number"
-                      min="1"
-                      inputMode="numeric"
-                      value={draft.extraAiTokens}
-                      onChange={(event) => setze('extraAiTokens', event.target.value)}
-                    />
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <Input
+                        label={t('settings.shop.addons.extraAiTokens')}
+                        type="number"
+                        min="1"
+                        inputMode="numeric"
+                        value={draft.extraAiTokens}
+                        onChange={(event) => setze('extraAiTokens', event.target.value)}
+                      />
+                      <label className="space-y-1.5">
+                        <span className="block text-sm font-medium text-on-surface">
+                          {t('settings.shop.addons.zeitraum')}
+                        </span>
+                        <Dropdown
+                          value={draft.aiPeriod}
+                          onChange={(wert) => setze('aiPeriod', wert as AiPeriod)}
+                          options={zeitraumOptionen}
+                          aria-label={t('settings.shop.addons.zeitraum')}
+                        />
+                      </label>
+                    </div>
                   )}
                   {draft.category === 'slots' && (
                     <Input
@@ -665,15 +759,43 @@ export function ShopAddonsEditor() {
                       onChange={(event) => setze('extraBackups', event.target.value)}
                     />
                   )}
-                  {draft.category === 'storage' && (
-                    <Input
-                      label={t('settings.shop.addons.extraStorageMb')}
-                      type="number"
-                      min="1"
-                      inputMode="numeric"
-                      value={draft.extraStorageMb}
-                      onChange={(event) => setze('extraStorageMb', event.target.value)}
-                    />
+                  {(draft.category === 'disk' || draft.category === 'storage') && (
+                    <div className="space-y-1.5">
+                      <Input
+                        label={t('settings.shop.addons.extraStorageMb')}
+                        type="number"
+                        min="1"
+                        inputMode="numeric"
+                        value={draft.extraStorageMb}
+                        onChange={(event) => setze('extraStorageMb', event.target.value)}
+                      />
+                      <span className="block text-label-sm text-on-surface-variant">
+                        {mbFeld(draft.extraStorageMb)
+                          ? t('settings.shop.addons.gbHinweis', {
+                              gb: mbFeld(draft.extraStorageMb),
+                            })
+                          : t('settings.shop.addons.gbHilfe')}
+                      </span>
+                    </div>
+                  )}
+                  {draft.category === 'vault' && (
+                    <div className="space-y-1.5">
+                      <Input
+                        label={t('settings.shop.addons.extraVaultMb')}
+                        type="number"
+                        min="1"
+                        inputMode="numeric"
+                        value={draft.extraVaultMb}
+                        onChange={(event) => setze('extraVaultMb', event.target.value)}
+                      />
+                      <span className="block text-label-sm text-on-surface-variant">
+                        {mbFeld(draft.extraVaultMb)
+                          ? t('settings.shop.addons.gbHinweis', {
+                              gb: mbFeld(draft.extraVaultMb),
+                            })
+                          : t('settings.shop.addons.gbHilfe')}
+                      </span>
+                    </div>
                   )}
                 </div>
               )}

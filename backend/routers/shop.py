@@ -39,6 +39,9 @@ from models import (
 )
 from schemas.shop import (
     ShopAddonResponse,
+    ShopLegacyAddonResponse,
+    ShopLegacyBuyer,
+    ShopServerDiskApplyResponse,
     ShopAddonSwitchRequest,
     ShopAddonSwitchResponse,
     ShopAddonUpdate,
@@ -111,6 +114,7 @@ from services import (
     shop_invoice_export_service,
     shop_invoice_service,
     shop_lifecycle_settings_service,
+    shop_server_apply_service,
     shop_order_service,
     node_placement_service,
     shop_reconciliation_service,
@@ -1362,16 +1366,34 @@ def list_addons(
     ]
 
 
-@router.get("/addons/legacy", response_model=list[ShopAddonResponse])
+@router.get("/addons/legacy", response_model=list[ShopLegacyAddonResponse])
 def list_legacy_addons(
     db: Session = Depends(get_db),
     _: User = Depends(_require_shop_perm("shop.read", "panel.settings.read")),
-) -> list[ShopAddonResponse]:
-    """Add-ons ohne eindeutigen Umfang (alte `storage`-Zeilen)."""
+) -> list[ShopLegacyAddonResponse]:
+    """Add-ons ohne eindeutigen Umfang (alte `storage`-Zeilen) mit Kaeufern."""
     return [
-        shop_addon_service.addon_response(addon, db)
-        for addon in shop_addon_service.legacy_review_list(db)
+        ShopLegacyAddonResponse(
+            **shop_addon_service.addon_response(addon, db).model_dump(),
+            buyers=[ShopLegacyBuyer(**buyer) for buyer in buyers],
+        )
+        for addon, buyers in shop_addon_service.legacy_review_rows(db)
     ]
+
+
+@router.post(
+    "/servers/{server_id}/disk/apply",
+    response_model=ShopServerDiskApplyResponse,
+)
+def apply_server_disk_addons(
+    server_id: int,
+    db: Session = Depends(get_db),
+    actor: User = Depends(_require_shop_perm("shop.write", "panel.settings.write")),
+    _: None = Depends(verify_csrf),
+) -> ShopServerDiskApplyResponse:
+    """Legt die gebuchte Extra-Platte auf einen bestehenden Server."""
+    ergebnis = shop_server_apply_service.apply_disk_addons(db, server_id, actor)
+    return ShopServerDiskApplyResponse(**ergebnis)
 
 
 @router.post("/addons", response_model=ShopAddonResponse)
