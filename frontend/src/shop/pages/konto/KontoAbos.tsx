@@ -563,6 +563,7 @@ export function KontoAbos() {
               </div>
 
               {entitlement.art === 'addon' &&
+                entitlement.status === 'active' &&
                 entitlement.extraStorageMb != null &&
                 entitlement.serverId != null && (
                   <div className="space-y-2 border-t border-outline-variant/25 pt-3">
@@ -596,6 +597,7 @@ export function KontoAbos() {
                 )}
 
               {entitlement.art === 'addon' &&
+                entitlement.status === 'active' &&
                 entitlement.extraBackups != null &&
                 entitlement.serverId != null && (
                   <div className="space-y-2 border-t border-outline-variant/25 pt-3">

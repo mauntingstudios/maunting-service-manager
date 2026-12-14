@@ -148,7 +148,7 @@ def test_zweiter_aufruf_legt_nichts_doppelt(db: Session, monkeypatch):
     assert zweites["applied_gb"] == 5
 
 
-def test_verkleinern_wird_abgelehnt(db: Session, monkeypatch):
+def test_verkleinern_nimmt_zurueck_statt_fehler(db: Session, monkeypatch):
     user = _owner(db)
     server = _server(db, disk_gb=20)
     addon = _disk_addon(db, user, mb=5 * 1024)
@@ -162,10 +162,13 @@ def test_verkleinern_wird_abgelehnt(db: Session, monkeypatch):
         lambda *args, **kwargs: pytest.fail("darf nicht aufgerufen werden"),
     )
 
-    with pytest.raises(HTTPException) as fehler:
-        shop_server_apply_service.apply_disk_addons(db, server.id, user)
+    # Kein 409 mehr: der Knopf nimmt wie der Lauf der Freischaltung zurueck.
+    ergebnis = shop_server_apply_service.apply_disk_addons(db, server.id, user)
 
-    assert fehler.value.status_code == 409
+    db.refresh(server)
+    assert server.disk_limit_gb == 15
+    assert ent.disk_applied_gb == 5
+    assert ergebnis["changed"] is True
 
 
 def test_legacy_liste_zeigt_kunde_und_server(db: Session):

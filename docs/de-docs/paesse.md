@@ -181,6 +181,7 @@ Der Pass gilt für dein Konto. Extras gelten für einen Server.
 ### Extras am Server
 
 - Platte und Backups hängen an einem Server.
-- Kauf, Verlängerung, Auslauf und Kündigung ziehen die Menge nach.
+- Die Platte wird bei Kauf, Verlängerung, Auslauf und Kündigung nachgezogen. Eine Pause setzt sie für die Dauer der Pause aus.
+- Backups werden nicht nachgezogen. Ihre Grenze gilt ab dem nächsten Backup.
 - Passt die kleinere Menge nicht in die Daten, bleibt die Platte groß. In den Abos steht dann ein Hinweis, und der Knopf setzt es erneut.
 - Ist der Backup-Platz voll, bleibt alles liegen. Nur ein neues Backup geht nicht.

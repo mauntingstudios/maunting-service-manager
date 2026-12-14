@@ -1,8 +1,8 @@
 """Bestand der Shop-Freischaltungen lesen (Schritt 4).
 
 Ohne Argumente zaehlt das Skript nur und aendert nichts. Mit ``--apply`` werden
-danach die offenen Platten der gebuchten Extras erneut gesetzt. Es wird nichts
-geloescht und nichts herabgesetzt.
+danach **nur Erhoehungen** gesetzt: Server, deren gebuchte Platte groesser ist
+als die angekommene. Nichts wird geloescht. Verkleinert wird hier nie.
 
     python -m scripts.shop_inventory_report
     python -m scripts.shop_inventory_report --apply --json
@@ -19,19 +19,15 @@ from database import SessionLocal
 from models import ShopAddon, ShopEntitlement
 
 #: Kategorien, die das System kennt. Alles andere bleibt auf der Legacy-Liste.
+#: Genau die Werte aus ``schemas.shop.AddonCategory``. Alles andere ist unklar.
 BEKANNTE_KATEGORIEN = {
-    "role",
     "ai_quota",
-    "ai_project",
-    "frontend_build",
-    "storage",
+    "slots",
+    "backups",
     "disk",
     "vault",
-    "backups",
-    "backup_storage",
-    "servers",
-    "teams",
-    "cosmetic",
+    "role",
+    "storage",
 }
 
 
@@ -40,12 +36,21 @@ def bericht(db: Session) -> dict:
     addons = db.query(ShopAddon).all()
     freischaltungen = db.query(ShopEntitlement).all()
 
-    bekannt = {a.id for a in addons}
+    bekannt = {a.id: a for a in addons}
     unklare_addons = [
         a for a in addons if (a.category or "").strip().lower() not in BEKANNTE_KATEGORIEN
     ]
-    addon_ids_mit_zeile = {e.addon_id for e in freischaltungen if e.addon_id is not None}
-    ohne_zeugnis = sorted(addon_ids_mit_zeile - bekannt)
+    # Aktive Freischaltungen, deren Add-on es nicht mehr gibt oder aus ist.
+    # Nur die koennen beim Umstieg etwas verlieren.
+    ohne_verkauf = sorted(
+        {
+            e.addon_id
+            for e in freischaltungen
+            if e.status == "active"
+            and e.addon_id is not None
+            and (e.addon_id not in bekannt or not bekannt[e.addon_id].active)
+        }
+    )
 
     servergebunden = [e for e in freischaltungen if e.addon_id is not None and e.server_id]
     offene_platte = [e for e in servergebunden if (e.provisioning_error or "").startswith("disk_")]
@@ -59,30 +64,33 @@ def bericht(db: Session) -> dict:
         "freischaltungen_aktiv": sum(1 for e in freischaltungen if e.status == "active"),
         "servergebunden": len(servergebunden),
         "offene_platte": len(offene_platte),
-        "verwaiste_zeilen": ohne_zeugnis,
-        "koennte_verloren_gehen": len(ohne_zeugnis),
+        "aktive_ohne_verkauf": ohne_verkauf,
+        "koennte_verloren_gehen": len(ohne_verkauf),
     }
 
 
 def anwenden(db: Session) -> dict:
-    """Setzt offene Platten erneut. Aendert nichts anderes."""
+    """Setzt nur Erhoehungen. Verkleinert und loescht nichts."""
     from services import shop_server_apply_service
 
     server_ids = sorted(
         {
             int(e.server_id)
             for e in db.query(ShopEntitlement).all()
-            if e.addon_id is not None
-            and e.server_id is not None
-            and (e.provisioning_error or "").startswith("disk_")
+            if e.addon_id is not None and e.server_id is not None
         }
     )
+    versucht = 0
     erledigt = 0
     for server_id in server_ids:
+        gebucht, bereits = shop_server_apply_service.disk_totals(db, server_id)
+        if gebucht <= bereits:
+            continue
+        versucht += 1
         result = shop_server_apply_service.reconcile_server(db, server_id)
-        if not result.get("error"):
+        if result.get("changed"):
             erledigt += 1
-    return {"server_versucht": len(server_ids), "server_ok": erledigt}
+    return {"server_versucht": versucht, "server_ok": erledigt}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -110,7 +118,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Unklare Add-ons (Legacy, Maik entscheidet): {len(daten['addons_unklar_legacy'])}")
         for row in daten["addons_unklar_legacy"]:
             print(f"  - {row['slug']} ({row['kategorie']})")
-        print(f"Zeilen ohne Add-on: {daten['koennte_verloren_gehen']}")
+        print(f"Aktive Zeilen ohne verkaufbares Add-on: {daten['koennte_verloren_gehen']}")
     return 0
 
 

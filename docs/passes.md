@@ -181,6 +181,7 @@ The pass belongs to your account. Extras belong to one server.
 ### Extras on a server
 
 - Disk and backups belong to one server.
-- Purchase, renewal, expiry and cancel move the amount with it.
+- The disk moves with purchase, renewal, expiry and cancel. A pause sets it aside for the length of the pause.
+- Backups do not move. Their limit applies from the next backup.
 - If the smaller amount does not fit the data, the disk stays large. The subscriptions page then shows a note, and the button sets it again.
 - When the backup space is full, everything stays. Only a new backup fails.

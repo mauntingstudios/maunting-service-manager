@@ -55,12 +55,58 @@ def _all_disk_rows(
     )
 
 
+def _pausiert(db: Session, server_id: int) -> bool:
+    """Ein pausierter Server zaehlt seine Extras nicht als gebucht.
+
+    Die Pause setzt ``paused_at`` am Server-Vertrag, der Status bleibt dabei
+    ``active``. Ohne diese Pruefung bliebe die Platte waehrend der Pause stehen.
+    """
+    return (
+        db.query(ShopEntitlement.id)
+        .filter(
+            ShopEntitlement.kind == "server",
+            ShopEntitlement.server_id == server_id,
+            ShopEntitlement.paused_at.isnot(None),
+        )
+        .first()
+        is not None
+    )
+
+
 def _disk_rows(db: Session, server_id: int) -> list[tuple[ShopEntitlement, ShopAddon]]:
+    if _pausiert(db, server_id):
+        return []
     return [
         (ent, addon)
         for ent, addon in _all_disk_rows(db, server_id)
-        if ent.status == "active"
+        if ent.status == "active" and getattr(ent, "paused_at", None) is None
     ]
+
+
+def disk_totals(db: Session, server_id: int) -> tuple[int, int]:
+    """Gebuchte und schon angekommene GB dieses Servers.
+
+    Fuer Berichte und Aufraeumlaeufe, die nur erhoehen wollen.
+    """
+    gebucht = sum(_gb(addon.extra_storage_mb) for _, addon in _disk_rows(db, server_id))
+    bereits = sum(
+        int(ent.disk_applied_gb or 0) for ent, _ in _all_disk_rows(db, server_id)
+    )
+    return gebucht, bereits
+
+
+def _set_applied(db: Session, server_id: int) -> None:
+    """Schreibt den angekommenen Stand je Zeile.
+
+    Auch ausgelaufene und pausierte Zeilen werden auf 0 gesetzt. Sonst zaehlt
+    ein alter Wert beim naechsten Lauf noch mit und die Platte schrumpft erneut.
+    """
+    rows = _all_disk_rows(db, server_id)
+    aktiv = {(ent.id, addon.id): (ent, addon) for ent, addon in rows}
+    zaehlt = {ent.id for ent, _ in _disk_rows(db, server_id)}
+    for (ent_id, _), (ent, addon) in aktiv.items():
+        ent.disk_applied_gb = _gb(addon.extra_storage_mb) if ent_id in zaehlt else 0
+        ent.provisioning_error = None
 
 
 def _gb(mb: int | None) -> int:
@@ -161,9 +207,7 @@ def reconcile_server(db: Session, server_id: int) -> dict[str, object]:
             "applied_gb": bereits,
         }
 
-    for ent, addon in rows:
-        ent.disk_applied_gb = _gb(addon.extra_storage_mb)
-        ent.provisioning_error = None
+    _set_applied(db, server_id)
     db.commit()
 
     return {"changed": True, "disk_limit_gb": ziel, "applied_gb": gebucht}
@@ -213,14 +257,9 @@ def apply_disk_addons(db: Session, server_id: int, user: User) -> dict[str, obje
             "applied_gb": bereits,
         }
     if delta < 0:
-        raise HTTPException(
-            status_code=409,
-            detail=(
-                "Die gebuchte Platte ist kleiner als die bereits gesetzte. "
-                "Verkleinern geht nur ueber den Lauf der Freischaltung, weil dort "
-                "der belegte Platz geprueft wird."
-            ),
-        )
+        # Ruecknahme laeuft wie im Freischaltungs-Lauf: deckeln statt Fehler.
+        # Passt die kleinere Platte nicht, bleibt sie gross und der Hinweis steht.
+        return reconcile_server(db, server_id)
 
     # Manueller Weg: derselbe Ressourcen-Pfad wie im Server-Dialog, samt Recht.
     ziel = int(server.disk_limit_gb or 0) + delta
@@ -228,9 +267,7 @@ def apply_disk_addons(db: Session, server_id: int, user: User) -> dict[str, obje
         server_id, ServerUpdate(disk_limit_gb=ziel), db, user
     )
 
-    for ent, addon in rows:
-        ent.disk_applied_gb = _gb(addon.extra_storage_mb)
-        ent.provisioning_error = None
+    _set_applied(db, server_id)
     db.commit()
 
     return {"changed": True, "disk_limit_gb": ziel, "applied_gb": gebucht}

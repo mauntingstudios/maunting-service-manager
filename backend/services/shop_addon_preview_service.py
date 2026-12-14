@@ -11,12 +11,7 @@ from sqlalchemy.orm import Session
 
 from models import Server, ShopAddon, ShopEntitlement, User
 from schemas.shop import ShopAddonPreview
-from services import (
-    ai_quota_service,
-    build_quota_service,
-    shop_addon_service,
-    storage_quota_service,
-)
+from services import ai_quota_service, shop_addon_service, storage_quota_service
 
 _MB = 1024
 
@@ -46,11 +41,16 @@ def _ai(db: Session, user: User, addon: ShopAddon) -> tuple[int, int, bool, str 
     return basis, basis + (addon.extra_ai_tokens or 0), False, addon.ai_period
 
 
-def _tresor(db: Session, user: User, addon: ShopAddon) -> tuple[int, int, bool, str | None]:
+def _tresor(
+    db: Session, user: User, addon: ShopAddon
+) -> tuple[int, int, bool, str | None] | None:
     konto = storage_quota_service.resolve_account(db, user)
     if not konto.vault_bytes:
-        # 0 heisst gesperrt oder unbekannt: kein Zahlenvergleich.
-        return 0, 0, True, None
+        # 0 heisst nur beim Inhaber wirklich unbegrenzt. Sonst gesperrt oder
+        # unbekannt: dann lieber keine Zeile als ein falsches "unbegrenzt".
+        if konto.sources.get("vault_bytes") == storage_quota_service.ORIGIN_OWNER:
+            return 0, 0, True, None
+        return None
     return konto.vault_bytes, konto.vault_bytes + (addon.extra_vault_mb or 0) * _MB, False, None
 
 
@@ -71,12 +71,6 @@ def _server_backups(
     return jetzt, jetzt + (addon.extra_backups or 0), False, None
 
 
-def _build(db: Session, user: User, addon: ShopAddon) -> tuple[int, int, bool, str | None]:
-    quota = build_quota_service.resolve(db, user)
-    jetzt = int(quota.max_concurrent_builds)
-    return jetzt, jetzt + 1, False, None
-
-
 def _eine_vorschau(
     db: Session, user: User, addon: ShopAddon, server: Server | None
 ) -> ShopAddonPreview | None:
@@ -88,18 +82,17 @@ def _eine_vorschau(
         einheit = "tokens"
         umfang = "account"
     elif kategorie in ("vault", "storage"):
-        jetzt, danach, unbegrenzt, zeitraum = _tresor(db, user, addon)
+        tresor = _tresor(db, user, addon)
+        if tresor is None:
+            return None
+        jetzt, danach, unbegrenzt, zeitraum = tresor
         einheit = "mb"
-        umfang = "account"
-    elif kategorie == "build":
-        jetzt, danach, unbegrenzt, zeitraum = _build(db, user, addon)
-        einheit = "count"
         umfang = "account"
     elif kategorie == "disk" and server is not None:
         jetzt, danach, unbegrenzt, zeitraum = _server_platte(db, server, addon)
         einheit = "mb"
         umfang = "server"
-    elif kategorie in ("backups", "backup_storage") and server is not None:
+    elif kategorie == "backups" and server is not None:
         jetzt, danach, unbegrenzt, zeitraum = _server_backups(db, user, server, addon)
         einheit = "count"
         umfang = "server"

@@ -182,3 +182,18 @@ def test_unbegrenzt_ohne_zahlenvergleich(db: Session, monkeypatch):
     assert zeile is not None
     assert zeile.unlimited is True
     assert (zeile.current, zeile.after) == (0, 0)
+
+
+def test_schon_angewendetes_extra_zaehlt_nicht_doppelt(db: Session):
+    user = _user(db)
+    # 30 GB heisst: die 10 GB Extra sind schon auf dem Server angekommen.
+    server = _server(db, user)
+    server.disk_limit_gb = 30
+    db.commit()
+    addon = _addon(db, user, category="disk", extra_storage_mb=10 * 1024)
+
+    zeile = _zeile(shop_addon_preview_service.list_previews(db, user, server_id=server.id), addon.id)
+
+    assert zeile is not None
+    # Der Stand kommt aus dem Server, das Extra kommt einmal oben drauf.
+    assert (zeile.current, zeile.after) == (30 * 1024, 40 * 1024)
