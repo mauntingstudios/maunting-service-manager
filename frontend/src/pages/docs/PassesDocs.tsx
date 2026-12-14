@@ -9,7 +9,9 @@ import {
   Layers,
   Palette,
   Plug,
+  Plus,
   ShieldCheck,
+  Store,
   Ticket,
 } from 'lucide-react'
 import { PageHeader, Sprungleiste, SPRUNGZIEL_ABSTAND, buttonClasses } from '@maunting/ui'
@@ -17,6 +19,8 @@ import { PageHeader, Sprungleiste, SPRUNGZIEL_ABSTAND, buttonClasses } from '@ma
 const SECTIONS = [
   ['activation', 'activation'],
   ['plans', 'plans'],
+  ['storefront', 'storefront'],
+  ['addons', 'addons'],
   ['privacy', 'privacy'],
   ['cosmetics', 'cosmetics'],
   ['singra', 'singra'],
@@ -34,6 +38,18 @@ const PLAN_ITEMS = [
   'billing_intervals',
   'reconcile_user_after_pass_change',
   'account_level',
+] as const
+
+const STOREFRONT_ITEMS = [
+  '/pass',
+  'GET /api/passes/public',
+  'PassShowcase',
+] as const
+
+const ADDON_ITEMS = [
+  'extra_*',
+  'ShopEntitlement',
+  'pass_entitlement_service',
 ] as const
 
 const PRIVACY_ITEMS = [
@@ -160,6 +176,42 @@ export function PassesDocs() {
             term: item,
             badge: t(`docsPasses.plans.items.${item}.badge`),
             body: t(`docsPasses.plans.items.${item}.body`),
+          }))}
+        />
+      </section>
+
+      <section aria-labelledby="storefront" className="mb-10">
+        <SectionHeading
+          id="storefront"
+          icon={<Store className="h-5 w-5" />}
+          title={t('docsPasses.storefront.title')}
+        />
+        <p className="mb-4 max-w-3xl text-sm leading-6 text-on-surface-variant">
+          {t('docsPasses.storefront.intro')}
+        </p>
+        <DefinitionTable
+          rows={STOREFRONT_ITEMS.map((item) => ({
+            term: item,
+            badge: t(`docsPasses.storefront.items.${item}.badge`),
+            body: t(`docsPasses.storefront.items.${item}.body`),
+          }))}
+        />
+      </section>
+
+      <section aria-labelledby="addons" className="mb-10">
+        <SectionHeading
+          id="addons"
+          icon={<Plus className="h-5 w-5" />}
+          title={t('docsPasses.addons.title')}
+        />
+        <p className="mb-4 max-w-3xl text-sm leading-6 text-on-surface-variant">
+          {t('docsPasses.addons.intro')}
+        </p>
+        <DefinitionTable
+          rows={ADDON_ITEMS.map((item) => ({
+            term: item,
+            badge: t(`docsPasses.addons.items.${item}.badge`),
+            body: t(`docsPasses.addons.items.${item}.body`),
           }))}
         />
       </section>

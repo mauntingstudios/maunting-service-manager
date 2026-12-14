@@ -15071,6 +15071,42 @@
         }
       }
     },
+    "storefront": {
+      "title": "Public shop storefront",
+      "intro": "The hoster shop serves a public pass page that needs no account. It reuses the same display components as the account pass page.",
+      "items": {
+        "/pass": {
+          "badge": "No login",
+          "body": "Own route inside the shop layout. The shop header, the footer, and a teaser on the shop start page link to it, each only while passes_enabled is true."
+        },
+        "GET /api/passes/public": {
+          "badge": "HTTP 404 without passes",
+          "body": "Returns brand name, active modules, and every active tier in sort order. Subscriber counts and other accounts' data stay out."
+        },
+        "PassShowcase": {
+          "badge": "Shared",
+          "body": "Pricing cards, feature explorer, and FAQ live in one place, so /passes and /pass show the same prices, perks, and answers."
+        }
+      }
+    },
+    "addons": {
+      "title": "Shop add-ons on top of the pass",
+      "intro": "Pass tier plus purchased extras make the quota. The tier covers the whole account; add-ons cover one rented server.",
+      "items": {
+        "extra_*": {
+          "badge": "Added on top",
+          "body": "extra_ai_tokens, extra_backups, extra_storage_mb, and extra_slots add to the tier values. An add-on never replaces a tier and never sells the same quota twice."
+        },
+        "ShopEntitlement": {
+          "badge": "Per server",
+          "body": "Bought extra player slots reach the server configuration through shop_slot_service."
+        },
+        "pass_entitlement_service": {
+          "badge": "Open implementation",
+          "body": "Extra AI tokens, backup slots, and backup storage are not part of the quota calculation yet. That merge is still open."
+        }
+      }
+    },
     "privacy": {
       "title": "Profile Privacy & Section Toggles",
       "intro": "Four switches via PATCH /api/social/privacy control exactly which sections visitors can see on Benutzerprofil and MauntingCard.",

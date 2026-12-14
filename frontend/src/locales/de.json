@@ -15071,6 +15071,42 @@
         }
       }
     },
+    "storefront": {
+      "title": "Öffentliche Verkaufsseite im Shop",
+      "intro": "Der Hoster-Shop bietet eine öffentliche Pass-Seite ohne Anmeldung. Sie nutzt dieselben Anzeige-Komponenten wie die eigene Pass-Seite.",
+      "items": {
+        "/pass": {
+          "badge": "Ohne Login",
+          "body": "Eigene Route im Shop-Layout. Shop-Kopf, Footer und ein Teaser auf der Shop-Startseite verweisen darauf, jeweils nur bei aktivem passes_enabled."
+        },
+        "GET /api/passes/public": {
+          "badge": "HTTP 404 ohne Pass-Modul",
+          "body": "Liefert Markenname, aktive Module und alle aktiven Stufen in Sortierreihenfolge. Abonnentenzahlen und fremde Kontodaten bleiben draußen."
+        },
+        "PassShowcase": {
+          "badge": "Gemeinsam genutzt",
+          "body": "Preiskarten, Modul-Explorer und FAQ liegen zentral. /passes und /pass zeigen dadurch dieselben Preise, Vorteile und Antworten."
+        }
+      }
+    },
+    "addons": {
+      "title": "Add-ons zusätzlich zum Pass",
+      "intro": "Pass-Stufe plus gekaufte Extras ergeben das Kontingent. Die Stufe gilt für das ganze Konto, Add-ons gelten für einen bestimmten gemieteten Server.",
+      "items": {
+        "extra_*": {
+          "badge": "Aufschlag",
+          "body": "extra_ai_tokens, extra_backups, extra_storage_mb und extra_slots kommen auf die Werte der Pass-Stufe oben drauf. Ein Add-on ersetzt keine Stufe und verkauft kein Kontingent doppelt."
+        },
+        "ShopEntitlement": {
+          "badge": "Pro Server",
+          "body": "Gekaufte Extra-Spielerplätze schreibt shop_slot_service in die Konfiguration des jeweiligen Servers."
+        },
+        "pass_entitlement_service": {
+          "badge": "Umsetzung offen",
+          "body": "Die extra-Werte für KI-Tokens, Backup-Slots und Backup-Speicher sind noch nicht in die Kontingentberechnung eingerechnet. Diese Zusammenführung steht aus."
+        }
+      }
+    },
     "privacy": {
       "title": "Profil-Privatsphäre & Bereichsschalter",
       "intro": "Vier Schalter unter PATCH /api/social/privacy legen fest, welche Profilbereiche andere Besucher auf Benutzerprofil und MauntingCard sehen.",

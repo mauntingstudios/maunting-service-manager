@@ -54,6 +54,25 @@ Leere Zahlenfelder stehen für unbegrenzte Kontingente (`null`).
 - **`POST /api/passes/cancel` & `/reactivate`:** Beendet das Abo zum Periodenende (`cancel_at_period_end = true`) oder reaktiviert es vorher wieder.
 - **Doppel-Abo-Schutz & Scheduler:** Ein partieller Unique-Index (`uq_user_pass_subs_active_user` auf `status IN ('active', 'past_due')`) verhindert zwei parallele aktive Pässe pro Konto. Stripe-Webhooks (`on_order_paid`, `sync_from_shop_subscription`, `on_order_refunded`) sowie der Scheduler (`expire_due_pass_subscriptions`) halten den Status automatisch synchron.
 
+### Öffentliche Verkaufsseite im Shop (`/pass`)
+
+Der Hoster-Shop bietet eine öffentliche Pass-Seite, die ohne Konto funktioniert. Sie liegt im Shop-Layout und nutzt die Darstellung der eigenen Pass-Seite.
+
+- **Route:** `/pass` (`frontend/src/shop/pages/ShopPass.tsx`), nachgeladen neben den übrigen Shop-Routen in `App.tsx`. Der Shop-Kopf (`ShopKopf.tsx`), der Footer (`ShopRahmen.tsx`) und ein Teaser auf der Shop-Startseite (`ShopStart.tsx`) verweisen darauf — jeweils nur, solange `passes_enabled` aktiv ist.
+- **Katalog-Endpunkt:** `GET /api/passes/public` liefert eine `PublicPassesCatalogResponse` (`enabled`, `brand_name`, `active_modules`, `plans`) ohne Anmeldung. Bei `passes_enabled = false` antwortet er mit HTTP `404` ("Das Pass-Modul ist deaktiviert.") und serialisiert Stufen mit `subscriber_count=0`, damit Abonnentenzahlen das Panel nie verlassen. Fehlende Standard-Stufen legt der erste Aufruf an (`ensure_default_pass_plans`).
+- **Gemeinsame Komponenten:** `frontend/src/components/passes/PassShowcase.tsx` enthält `PassPricingSection`, `PassFeatureExplorer` und `PassFaqSection`. `/passes` und `/pass` rendern dieselben Bausteine, damit Preise, Modul-Vorteile und FAQ auf beiden Seiten gleich bleiben.
+- **Rückverweis aus dem Profil:** Bei aktivem Pass verlinkt die KI-Verbrauchskarte (`AiUsageCard.tsx`) auf `/passes` und nennt die Marken-Stufe im Beschreibungstext.
+
+### Add-ons zusätzlich zum Pass
+
+Shop-Add-ons bleiben neben dem Konto-Pass verfügbar. Verbindliche Regel: **Pass-Stufe plus gekaufte Extras ergeben das Kontingent**.
+
+- **Geltungsbereich:** Die Pass-Stufe gehört zum Konto und liefert die kontoweiten Grenzen (`pass_entitlement_service`). Ein `ShopAddon` gehört zu einem gemieteten Server; Extras werden also für genau diesen Server gekauft.
+- **Additive Werte:** `extra_slots`, `extra_ai_tokens`, `extra_backups` und `extra_storage_mb` kommen auf die Werte der Pass-Stufe oben drauf. Kein Add-on ersetzt einen Stufenwert oder verkauft dasselbe Kontingent doppelt.
+- **Wirkung pro Server:** Gekaufte Extra-Spielerplätze schreiben `shop_slot_service.read_configured_slots` und `apply_server_slots` in die Konfiguration des jeweiligen Servers.
+- **Umsetzungsstand:** Die `extra_*`-Werte für KI-Tokens, Backup-Slots und Backup-Speicher sind noch nicht in die Berechnung in `pass_entitlement_service.py` eingerechnet. Diese Zusammenführung steht aus; bis dahin ist die Aufschlagsregel dokumentiert, für diese drei Werte aber noch nicht durchgesetzt.
+- **Abos:** Add-ons behalten ihr eigenes `ShopSubscription` und wechseln über `switch_addon_subscription` auf ein günstigeres Add-on; die Pass-Stufe ändern sie nie.
+
 ### Schonendes Downgrade (`reconcile_user_after_pass_change`)
 
 Läuft ein bezahlter Pass ab, wird erstattet oder vom Betreiber entzogen, greift ein sicheres Downgrade ohne Datenverlust:

@@ -54,6 +54,25 @@ Empty quota inputs represent unlimited (`null`).
 - **`POST /api/passes/cancel` & `/reactivate`:** Cancels at period end (`cancel_at_period_end = true`) or reactivates before expiration.
 - **Uniqueness & Webhook Sync:** `user_pass_subscriptions` enforces partial unique index `uq_user_pass_subs_active_user` (`WHERE status IN ('active', 'past_due')`) so a user cannot hold two active subscriptions simultaneously. Stripe renewal, cancellation, refund (`on_order_refunded`), and periodic scheduler expiration (`expire_due_pass_subscriptions`) update subscription status automatically.
 
+### Public Storefront (`/pass`)
+
+The hoster shop serves a public pass page that works without an account. It sits inside the shop layout and reuses the presentation of the account pass page.
+
+- **Route:** `/pass` (`frontend/src/shop/pages/ShopPass.tsx`), lazy-loaded next to the other shop routes in `App.tsx`. The shop header (`ShopKopf.tsx`), the footer (`ShopRahmen.tsx`), and a teaser section on the shop start page (`ShopStart.tsx`) link to it, each only while `passes_enabled` is true.
+- **Catalog endpoint:** `GET /api/passes/public` returns a `PublicPassesCatalogResponse` (`enabled`, `brand_name`, `active_modules`, `plans`) without a login. It answers HTTP `404` ("Das Pass-Modul ist deaktiviert.") while `passes_enabled` is false, and serializes plans with `subscriber_count=0`, so subscriber numbers never leave the panel. Missing default tiers are created on the first call (`ensure_default_pass_plans`).
+- **Shared components:** `frontend/src/components/passes/PassShowcase.tsx` provides `PassPricingSection`, `PassFeatureExplorer`, and `PassFaqSection`. `/passes` and `/pass` both render them, so prices, module features, and FAQ stay identical on both pages.
+- **Link-back from the profile:** With passes enabled, the AI usage card (`AiUsageCard.tsx`) links to `/passes` and names the brand tier in its description.
+
+### Shop Add-ons on Top of the Pass
+
+Shop add-ons stay available next to the account pass. The binding rule: **pass tier plus purchased extras make the quota**.
+
+- **Scope:** The pass tier belongs to the account and supplies the account-wide limits (`pass_entitlement_service`). A `ShopAddon` belongs to one rented server, so a customer buys extras for that server only.
+- **Additive values:** `extra_slots`, `extra_ai_tokens`, `extra_backups`, and `extra_storage_mb` add on top of the tier values. No add-on replaces a tier value or sells the same quota twice.
+- **Per-server effect:** Purchased player slots reach the server configuration through `shop_slot_service.read_configured_slots` and `apply_server_slots`.
+- **Implementation status:** The `extra_*` values for AI tokens, backup slots, and backup storage are not part of the calculation in `pass_entitlement_service.py` yet. That merge is still open; until it lands, the additive rule is documented but not enforced for these three values.
+- **Subscriptions:** Add-ons keep their own `ShopSubscription` and can move to a cheaper add-on through `switch_addon_subscription`; they never change the pass tier.
+
 ### Graceful Downgrade (`reconcile_user_after_pass_change`)
 
 When an account expires, cancels at period end, is refunded, or is revoked:
