@@ -700,6 +700,8 @@ export interface ShopEntitlementDto {
   disk_gb?: number | null
   extra_storage_mb?: number | null
   disk_applied_gb?: number | null
+  extra_backups?: number | null
+  backup_used?: number | null
   purge_after?: string | null
   purge_reason?: 'voluntary_cancel' | 'unpaid' | 'refund' | string | null
   purged_at?: string | null

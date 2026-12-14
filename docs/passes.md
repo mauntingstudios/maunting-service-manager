@@ -148,3 +148,39 @@ Singra provides two global tools gated on `passes_enabled = true` plus **both** 
 | `ai.passes.manage` | Global (combined with `passes.manage`) | Authorizes Singra to run `read_pass_planning_context` and `propose_pass_plan_upsert` |
 
 Administrators assign or revoke tiers by **`username`** (never raw numeric IDs in the UI) via `POST /api/passes/admin/assign` (`source = "admin"`, optional `duration_days`) and `POST /api/passes/admin/revoke` (mandatory `reason`), triggering `reconcile_user_after_pass_change` and immutable audit logs (`audit_service.record_privileged_action`).
+
+---
+
+## Account-wide or server-bound
+
+The pass belongs to your account. Extras belong to one server.
+
+### Pass on and pass off
+
+- **Pass on:** All quotas come from the pass tier. The role no longer sets limits.
+- **Pass off:** The role limits apply again.
+- **One extra counts once:** It sits on the server and is not counted twice.
+
+### Models and routers
+
+- Models and routers come only from the base value: pass tier or role.
+- Extras do not change the model choice.
+
+### Context size
+
+- The pass tier has a field for the context size.
+- The AI calculator returns it with its source, like every other amount.
+- If the tier holds no value, the role value applies.
+
+### Vault full
+
+- When the vault is full, you can still read.
+- Saving works again after you free space.
+- Nothing is deleted.
+
+### Extras on a server
+
+- Disk and backups belong to one server.
+- Purchase, renewal, expiry and cancel move the amount with it.
+- If the smaller amount does not fit the data, the disk stays large. The subscriptions page then shows a note, and the button sets it again.
+- When the backup space is full, everything stays. Only a new backup fails.

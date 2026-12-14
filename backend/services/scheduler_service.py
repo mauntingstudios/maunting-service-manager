@@ -601,8 +601,63 @@ async def _disk_soft_limit_task() -> None:
         server_ids = await asyncio.to_thread(_list_server_ids_sync)
         for server_id in server_ids:
             await asyncio.to_thread(_run_disk_soft_limit_for_server_sync, server_id)
+        # Offene Add-on-Platten (disk_pending / disk_over_quota) erneut versuchen.
+        await asyncio.to_thread(_retry_pending_disk_sync)
     except Exception as e:
         logger.warning("disk soft-limit task crashed: %s", e)
+
+
+#: Versuche je Server, danach bleibt es beim Knopf im Konto.
+_DISK_RETRY_MAX = 5
+#: Pause zwischen zwei Versuchen (der Job laeuft alle DISK_CHECK_INTERVAL_MINUTES).
+_DISK_RETRY_COOLDOWN_SECONDS = 1800
+_DISK_RETRY_STATE: dict[int, tuple[int, float]] = {}
+
+
+def _retry_pending_disk_sync() -> None:
+    """Setzt offene Add-on-Platten erneut, begrenzt pro Server.
+
+    Laeuft mit dem bestehenden Disk-Job, baut keinen eigenen Scheduler. Nach
+    ``_DISK_RETRY_MAX`` Versuchen bleibt der Zustand stehen und der Kunde nutzt
+    den Knopf in den Abos.
+    """
+    import time
+
+    from database import SessionLocal
+    from models import ShopEntitlement
+    from services import shop_server_apply_service
+
+    jetzt = time.monotonic()
+    db = SessionLocal()
+    try:
+        offene = (
+            db.query(ShopEntitlement.server_id)
+            .filter(
+                ShopEntitlement.kind == "addon",
+                ShopEntitlement.server_id.isnot(None),
+                ShopEntitlement.provisioning_error.in_(
+                    (
+                        shop_server_apply_service.DISK_PENDING,
+                        shop_server_apply_service.DISK_OVER_QUOTA,
+                    )
+                ),
+            )
+            .distinct()
+            .all()
+        )
+        for (server_id,) in offene:
+            attempts, zuletzt = _DISK_RETRY_STATE.get(int(server_id), (0, 0.0))
+            if attempts >= _DISK_RETRY_MAX:
+                continue
+            if jetzt - zuletzt < _DISK_RETRY_COOLDOWN_SECONDS:
+                continue
+            _DISK_RETRY_STATE[int(server_id)] = (attempts + 1, jetzt)
+            try:
+                shop_server_apply_service.reconcile_server(db, int(server_id))
+            except Exception:
+                logger.warning("Disk-Retry fuer Server %s fehlgeschlagen", server_id)
+    finally:
+        db.close()
 
 
 async def _docs_purge_task() -> None:

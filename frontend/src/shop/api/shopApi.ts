@@ -69,6 +69,8 @@ function entitlementAusApi(dto: ShopEntitlementDto): Entitlement {
     provisioningError: dto.provisioning_error ?? null,
     extraStorageMb: dto.extra_storage_mb ?? null,
     diskAppliedGb: dto.disk_applied_gb ?? null,
+    extraBackups: dto.extra_backups ?? null,
+    backupUsed: dto.backup_used ?? null,
     purgeAfter: dto.purge_after ?? null,
     purgeReason: dto.purge_reason ?? null,
     purgedAt: dto.purged_at ?? null,

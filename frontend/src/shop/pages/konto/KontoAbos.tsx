@@ -595,6 +595,19 @@ export function KontoAbos() {
                   </div>
                 )}
 
+              {entitlement.art === 'addon' &&
+                entitlement.extraBackups != null &&
+                entitlement.serverId != null && (
+                  <div className="space-y-2 border-t border-outline-variant/25 pt-3">
+                    <p className="text-xs text-on-surface-variant">
+                      {t('shop.konto.abos.backupGebucht', {
+                        gebucht: entitlement.extraBackups,
+                        verbraucht: entitlement.backupUsed ?? 0,
+                      })}
+                    </p>
+                  </div>
+                )}
+
               {hatAktionen && (
                 <div className="flex flex-wrap items-center justify-between gap-2 border-t border-outline-variant/25 pt-3">
                   <div className="flex flex-wrap items-center gap-2">

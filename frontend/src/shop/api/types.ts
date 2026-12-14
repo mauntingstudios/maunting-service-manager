@@ -96,6 +96,8 @@ export interface Entitlement {
   /** Gebuchte Add-on-Platte in MB und was davon schon am Server ist (GB). */
   extraStorageMb?: number | null
   diskAppliedGb?: number | null
+  extraBackups?: number | null
+  backupUsed?: number | null
   purgeAfter?: string | null
   purgeReason?: string | null
   purgedAt?: string | null

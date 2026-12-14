@@ -148,3 +148,39 @@ Singra unterstützt Administratoren bei der Gestaltung und Anpassung von Pass-St
 | `ai.passes.manage` | Global (zusammen mit `passes.manage`) | Erlaubt Singra den Aufruf von `read_pass_planning_context` und `propose_pass_plan_upsert` |
 
 Betreiber vergeben oder entziehen Pass-Stufen über `POST /api/passes/admin/assign` (per `username`, optional mit `duration_days`) und `POST /api/passes/admin/revoke` (mit Pflichtgrund `reason`). Jeder Eingriff löst `reconcile_user_after_pass_change` sowie einen Audit-Eintrag (`audit_service.record_privileged_action`) aus.
+
+---
+
+## Kontoweit oder servergebunden
+
+Der Pass gilt für dein Konto. Extras gelten für einen Server.
+
+### Pass an und Pass aus
+
+- **Pass an:** Alle Kontingente kommen aus der Pass-Stufe. Die Rolle gibt dann keine Grenzen vor.
+- **Pass aus:** Es gelten wieder die Grenzen der Rolle.
+- **Ein Extra zählt genau einmal:** Es hängt am Server und wird nicht doppelt gerechnet.
+
+### Modelle und Router
+
+- Modelle und Router kommen nur aus dem Grundwert: Pass-Stufe oder Rolle.
+- Extras ändern die Modellwahl nicht.
+
+### Kontextgröße
+
+- Die Pass-Stufe hat ein Feld für die Kontextgröße.
+- Der KI-Rechner liefert sie mit Herkunft, so wie jede andere Menge.
+- Ist in der Stufe nichts gesetzt, gilt der Wert der Rolle.
+
+### Tresor voll
+
+- Ist der Tresor voll, kannst du weiter lesen.
+- Speichern geht erst wieder, wenn du Platz frei machst.
+- Nichts wird gelöscht.
+
+### Extras am Server
+
+- Platte und Backups hängen an einem Server.
+- Kauf, Verlängerung, Auslauf und Kündigung ziehen die Menge nach.
+- Passt die kleinere Menge nicht in die Daten, bleibt die Platte groß. In den Abos steht dann ein Hinweis, und der Knopf setzt es erneut.
+- Ist der Backup-Platz voll, bleibt alles liegen. Nur ein neues Backup geht nicht.

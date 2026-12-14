@@ -809,6 +809,9 @@ class ShopEntitlementResponse(BaseModel):
     #: Gebuchte Add-on-Platte in MB und was davon schon am Server ist.
     extra_storage_mb: int | None = None
     disk_applied_gb: int | None = None
+    #: Gebuchte Extra-Backups dieses Servers und wie viele es gerade gibt.
+    extra_backups: int | None = None
+    backup_used: int | None = None
     purge_after: datetime | None = None
     purge_reason: str | None = None
     purged_at: datetime | None = None
