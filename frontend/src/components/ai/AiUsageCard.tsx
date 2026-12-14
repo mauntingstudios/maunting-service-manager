@@ -1,9 +1,12 @@
 import { useEffect, useState } from 'react'
 import { Gauge } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
+import { Link, useInRouterContext } from 'react-router-dom'
 
 import { aiApi, type AiUsageMine } from '@/api/ai'
 import { ProgressBar } from '@maunting/ui'
+import { getPassBrandName } from '@/stores/passSummaryStore'
+import { usePublicSettingsStore } from '@/stores/publicSettingsStore'
 import { betragFormatieren } from '@/utils/geld'
 
 function formatResetZeit(iso: string, language: string): string {
@@ -32,6 +35,10 @@ function formatResetZeit(iso: string, language: string): string {
  */
 export function AiUsageCard() {
   const { t, i18n } = useTranslation()
+  const inRouter = useInRouterContext()
+  const passesEnabled = usePublicSettingsStore((s) => s.passes_enabled)
+  const customBrand = usePublicSettingsStore((s) => s.branding?.custom_name)
+  const passBrandName = getPassBrandName(customBrand)
   const [data, setData] = useState<AiUsageMine | null>(null)
   const [failed, setFailed] = useState(false)
 
@@ -85,13 +92,27 @@ export function AiUsageCard() {
 
   return (
     <section className="msm-card space-y-4 p-6" aria-labelledby="ai-usage-mine-title">
-      <div className="flex items-center gap-2">
-        <Gauge className="h-5 w-5 text-secondary" aria-hidden="true" />
-        <h2 id="ai-usage-mine-title" className="font-headline text-title-lg font-semibold text-on-surface">
-          {t('ai.usage.mineTitle')}
-        </h2>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <Gauge className="h-5 w-5 text-secondary" aria-hidden="true" />
+          <h2 id="ai-usage-mine-title" className="font-headline text-title-lg font-semibold text-on-surface">
+            {t('ai.usage.mineTitle')}
+          </h2>
+        </div>
+        {passesEnabled && inRouter && (
+          <Link
+            to="/passes"
+            className="text-xs font-medium text-primary underline-offset-4 hover:underline"
+          >
+            {t('ai.usage.viewPassAction', { brand: passBrandName })}
+          </Link>
+        )}
       </div>
-      <p className="max-w-3xl text-sm text-on-surface-variant">{t('ai.usage.mineDescription')}</p>
+      <p className="max-w-3xl text-sm text-on-surface-variant">
+        {passesEnabled
+          ? t('ai.usage.mineDescriptionPass', { brand: passBrandName })
+          : t('ai.usage.mineDescription')}
+      </p>
 
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
         {periods.map(({ key, used, limit, resetAt, format }) => {

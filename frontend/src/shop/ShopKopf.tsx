@@ -17,6 +17,7 @@ import { Logo } from '@/components/Logo'
 import { ProfileDropdown, type ProfileDropdownItem } from '@/components/app/ProfileDropdown'
 import { useHasPermission } from '@/hooks/useHasPermission'
 import { PANEL_HOME } from '@/lib/panelWege'
+import { getPassBrandName } from '@/stores/passSummaryStore'
 import { useAuthStore } from '@/stores/authStore'
 import { usePublicSettingsStore } from '@/stores/publicSettingsStore'
 
@@ -35,6 +36,7 @@ export function ShopKopf() {
   const { isAuthenticated, user, logout } = useAuthStore()
   const canUseAi = useHasPermission('ai.chat.use')
   const shopEnabled = usePublicSettingsStore((s) => s.shop_enabled)
+  const passesEnabled = usePublicSettingsStore((s) => s.passes_enabled)
   const customBrand = usePublicSettingsStore((s) => s.branding?.custom_name || '')
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
 
@@ -98,6 +100,15 @@ export function ShopKopf() {
       label: t('shop.kopf.addons'),
       active: location.pathname === '/' && location.hash === '#shop-addons',
     },
+    ...(passesEnabled
+      ? [
+          {
+            to: '/pass',
+            label: getPassBrandName(customBrand),
+            active: location.pathname === '/pass',
+          },
+        ]
+      : []),
     {
       to: '/news',
       label: t('shop.kopf.news'),

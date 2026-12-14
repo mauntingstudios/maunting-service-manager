@@ -74,6 +74,7 @@ const NewsWeiche = lazy(() => import('./pages/NewsWeiche').then(module => ({ def
 const NewsOverview = lazy(() => import('./pages/NewsOverview').then(module => ({ default: module.NewsOverview })))
 const NewsDetail = lazy(() => import('./pages/NewsDetail').then(module => ({ default: module.NewsDetail })))
 const ShopStart = lazy(() => import('./shop/pages/ShopStart').then(module => ({ default: module.ShopStart })))
+const ShopPass = lazy(() => import('./shop/pages/ShopPass').then(module => ({ default: module.ShopPass })))
 const ShopSpiel = lazy(() => import('./shop/pages/ShopSpiel').then(module => ({ default: module.ShopSpiel })))
 const ShopKasse = lazy(() => import('./shop/pages/ShopKasse').then(module => ({ default: module.ShopKasse })))
 const KontoWeiche = lazy(() => import('./shop/pages/konto/KontoWeiche').then(module => ({ default: module.KontoWeiche })))
@@ -222,6 +223,7 @@ function App() {
           <Route path="shop/:spielId" element={<ShopSpiel />} />
           <Route path="shop/:spielId/kasse" element={<ShopKasse />} />
           <Route path="shop/addon/:addonId/kasse" element={<ShopKasse />} />
+          <Route path="pass" element={<ShopPass />} />
         </Route>
 
         {/* Integriertes News-System für Storefront und Self-Hosted-Community */}

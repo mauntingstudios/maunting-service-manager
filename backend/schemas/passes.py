@@ -240,6 +240,13 @@ class PassesOverviewResponse(BaseModel):
     billing_defaults: BuyerBillingDefaults | None = None
 
 
+class PublicPassesCatalogResponse(BaseModel):
+    enabled: bool
+    brand_name: str
+    active_modules: dict[str, bool] = Field(default_factory=dict)
+    plans: list[PassPlanResponse] = Field(default_factory=list)
+
+
 class PassCheckoutRequest(BuyerBillingCheckoutBase):
     plan_id: StrictInt = Field(..., ge=1)
     billing_interval: PassBillingInterval = "month"

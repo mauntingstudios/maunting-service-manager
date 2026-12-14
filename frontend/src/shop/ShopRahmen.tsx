@@ -10,6 +10,7 @@ import {
   openSupportWidget,
   subscribeSupportWidgetState,
 } from '@/lib/supportWidgetLoader'
+import { getPassBrandName } from '@/stores/passSummaryStore'
 import { usePublicSettingsStore } from '@/stores/publicSettingsStore'
 import { ShopPromoBanner } from './components/ShopPromoBanner'
 import { ShopKopf } from './ShopKopf'
@@ -20,6 +21,7 @@ export function ShopRahmen() {
   const location = useLocation()
   const mainRef = useRef<HTMLElement>(null)
   const shopEnabled = usePublicSettingsStore((s) => s.shop_enabled)
+  const passesEnabled = usePublicSettingsStore((s) => s.passes_enabled)
   const customBrand = usePublicSettingsStore((s) => s.branding?.custom_name || '')
   const legal = usePublicLegalSettings()
   const rawImprint = legal.imprint_enabled ? legal.imprint_url.trim() : ''
@@ -87,6 +89,13 @@ export function ShopRahmen() {
                       {t('shop.kopf.addons')}
                     </Link>
                   </li>
+                  {passesEnabled && (
+                    <li>
+                      <Link to="/pass" className="hover:text-on-surface">
+                        {getPassBrandName(customBrand)}
+                      </Link>
+                    </li>
+                  )}
                 </ul>
               </div>
 

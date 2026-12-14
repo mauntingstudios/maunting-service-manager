@@ -2516,6 +2516,8 @@
       "hint": "Wer nichts verbraucht hat, steht nicht in der Liste. Alle Zeiträume sind rollend und enden jetzt. Tokens sind angerechnete Tokens: aus dem Cache gelesene zählen zu 10 %.",
       "mineTitle": "Dein KI-Kontingent",
       "mineDescription": "Persönlicher Verbrauch und Kontingentgrenzen deiner Rollen.",
+      "mineDescriptionPass": "Persönlicher Verbrauch und Kontingentgrenzen über {{brand}}.",
+      "viewPassAction": "{{brand}} ansehen",
       "noLimit": "Keine Grenze hinterlegt",
       "availableAt": "Wieder verfügbar ab {{time}}",
       "nextRefillAt": "Nächster Teil frei ab {{time}}",
@@ -14600,7 +14602,7 @@
   },
   "passes": {
     "title": "Pässe",
-    "subtitle": "Mit {{brand}} schaltest du Kontingente für KI, Tresor, Server-Backups, Lifetime-Slots und Kosmetik für dein gesamtes Konto frei.",
+    "subtitle": "Ein klares Abo für KI, Tresor, Backups, Lifetime-Server und Profil-Kosmetik. Sofort aktiv, jederzeit kündbar.",
     "loadFailed": "Pass-Daten konnten nicht geladen werden.",
     "emptyTitle": "Aktuell keine Pass-Stufen aktiv",
     "emptyHint": "Sobald Stufen eingerichtet sind, erscheinen hier Preise, Kontingente und dein aktuelles Abo.",
@@ -14612,13 +14614,16 @@
     "activeNow": "Aktiver Tarif",
     "currentBadge": "Aktiv",
     "includedByDefault": "Standardmäßig enthalten",
-    "choosePlan": "Tarif wählen",
+    "choosePlan": "Jetzt upgraden",
     "switchPlan": "Zu diesem Tarif wechseln",
     "freePrice": "Kostenlos",
     "perMonth": "/ Monat",
     "perYear": "/ Jahr",
     "unlimited": "Unbegrenzt",
     "locked": "Nicht enthalten",
+    "currentTierPill": "Dein Tarif: {{plan}}",
+    "perMonthEquivalent": "entspr. {{price}} / Monat",
+    "reassurance": "Jederzeit zum Laufzeitende kündbar. Beim Wechsel bleiben Dateien und Server erhalten.",
     "plansHeading": "{{brand}}-Tarife im Vergleich",
     "plansSubheading": "Wähle monatliche oder jährliche Abrechnung. Beim Herabstufen gehen keine Dateien oder Server verloren.",
     "tabs": {
@@ -14632,7 +14637,8 @@
     "interval": {
       "label": "Abrechnungsintervall",
       "monthly": "Monatlich",
-      "yearly": "Jährlich"
+      "yearly": "Jährlich",
+      "saveUpTo": "Bis zu {{percent}} % sparen"
     },
     "usage": {
       "aiMonthly": "KI-Tokens (Monat)",
@@ -14662,8 +14668,153 @@
       "lifetimeSlots": "{{count}} aktive Lifetime-Server",
       "teamsLimit": "{{teams}} eigene Teams (bis {{members}} Mitglieder)",
       "catalogCosmetics": "Voller Zugriff auf den Kosmetik-Katalog",
-      "customUploads": "{{count}} eigene Kosmetik-Uploads (0 = unbegrenzt)",
+      "customUploads": "Bis zu {{count}} eigene Kosmetik-Uploads",
+      "customUploadsUnlimited": "Unbegrenzte eigene Kosmetik-Uploads",
       "animatedCosmetics": "Animierte Rahmen, Banner & Hintergründe"
+    },
+    "highlights": {
+      "aiTokensLabel": "KI-Tokens / Monat",
+      "aiAllModels": "Freie Modellwahl",
+      "aiAllModelsValue": "Alle KI-Modelle",
+      "aiAllModelsLabel": "freigeschaltet",
+      "aiAttachmentsLabel": "KI-Datei- & Fotospeicher",
+      "vaultLabel": "Tresor-Speicher",
+      "backupsLabel": "Backups pro Server",
+      "backupsAutoLabel": "Backups · Auto-Backups",
+      "lifetimeOneLabel": "aktiver Lifetime-Server",
+      "lifetimeManyLabel": "aktive Lifetime-Server",
+      "customUploadsLabel": "eigene Kosmetik-Uploads",
+      "cosmeticsAnimatedValue": "Animierte",
+      "cosmeticsCatalogLabel": "Kosmetik & Katalog",
+      "cosmeticsFramesLabel": "Rahmen & Banner",
+      "cosmeticsCatalogValue": "Voller",
+      "cosmeticsCatalogOnlyLabel": "Kosmetik-Katalog"
+    },
+    "details": {
+      "compareSummary": "Alle Kontingente im Detail vergleichen",
+      "usageSummary": "Mein aktueller Verbrauch",
+      "metricColumn": "Leistung",
+      "included": "Enthalten",
+      "notIncluded": "-",
+      "routerOnly": "Nur Router",
+      "rows": {
+        "aiMonthly": "KI-Tokens pro Monat",
+        "aiDaily": "KI-Tokens pro Tag",
+        "aiModels": "Modellauswahl",
+        "aiAttachments": "KI-Foto- & Dateispeicher",
+        "aiProjects": "KI-Projekte & Projektspeicher",
+        "aiMemory": "KI-Erinnerungen",
+        "vault": "Tresor-Speicher",
+        "backupsPerServer": "Backups pro Server",
+        "autoBackups": "Automatische Backup-Zeitpläne",
+        "lifetimeServers": "Aktive Lifetime-Server",
+        "teams": "Eigene Teams & Mitglieder",
+        "cosmeticsAnimated": "Animierte Rahmen & Banner",
+        "cosmeticsCustom": "Eigene Kosmetik-Uploads",
+        "cosmeticsCatalog": "Globaler Kosmetik-Katalog",
+        "profileBadge": "Profil-Abzeichen"
+      }
+    },
+    "storefront": {
+      "cardTag": "Konto-Abo",
+      "recommendedSuffix": "empfohlen",
+      "heroLead": "Ein zentrales Abo für dein Konto: schalte höhere Limits für Singra KI, Tresor, Backups, Lifetime-Server und Profil-Kosmetik frei.",
+      "heroPrimaryCta": "Jetzt {{brand}} holen",
+      "heroSecondaryCta": "Stufen ansehen",
+      "heroFacts": {
+        "instant": "Sofort nach Buchung aktiv",
+        "cancelAnytime": "Jederzeit zum Laufzeitende kündbar",
+        "accountWide": "Gilt für das gesamte Konto"
+      },
+      "whatIsHeading": "Was bringt {{brand}}?",
+      "whatIsSubheading": "Statt Einzelpakete mühsam zu kombinieren, steuert eine Stufe alle Kontingente deines Kontos.",
+      "principles": {
+        "one": {
+          "title": "Ein Abo fürs gesamte Konto",
+          "text": "KI-Budgets, Tresor-Speicher, Server-Backups und Kosmetik werden zentral an einer Stelle erweitert."
+        },
+        "two": {
+          "title": "Ohne Umwege einsatzbereit",
+          "text": "Nach dem Abschluss greifen alle Limits und Werkzeuge direkt auf deinen vorhandenen Servern und Chats."
+        },
+        "three": {
+          "title": "Kein Datenverlust beim Wechsel",
+          "text": "Läuft eine bezahlte Stufe aus, bleiben Dateien, Tresor-Inhalte und angelegte Server vollständig erhalten."
+        }
+      },
+      "explorer": {
+        "tablistLabel": "{{brand}} Bereiche",
+        "ai": {
+          "tab": "Singra KI & Medien",
+          "title": "Mehr Token-Budget und Speicher für Fotos und Dateien",
+          "description": "Höhere Stufen geben mehr monatliche Tokens, volle Modellwahl und mehr Speicher für hochgeladene Bilder im KI-Chat frei.",
+          "mediaSuffix": "Dateien"
+        },
+        "vault": {
+          "tab": "Tresor-Speicher",
+          "title": "Ende-zu-Ende-verschlüsselter Speicherplatz",
+          "description": "Bewahre Konfigurationsdaten, Schlüssel und Dokumente direkt im eigenen Tresor auf.",
+          "encrypted": "Clientseitig verschlüsselt"
+        },
+        "server": {
+          "tab": "Backups & Lifetime",
+          "title": "Mehr Backup-Slots, Zeitpläne und aktive Lifetime-Server",
+          "description": "Automatisierte Backup-Zeitpläne und zusätzliche aktive Lifetime-Instanzen wachsen direkt mit deiner Stufe.",
+          "backupsWord": "Backups"
+        },
+        "teams": {
+          "tab": "Teams",
+          "title": "Eigene Teams und gemeinsame Server-Verwaltung",
+          "description": "Organisiere Freunde oder Projekt-Mitglieder mit mehr eigenen Teams und größeren Mitglieder-Limits.",
+          "upTo": "bis"
+        },
+        "cosmetics": {
+          "tab": "Kosmetik & 1:1-Uploads",
+          "title": "Animierte Rahmen, Banner und eigene Designs",
+          "description": "Nutze den globalen Katalog oder lade anhand der 1:1-Vorlagen eigene Profil-Designs hoch.",
+          "catalog": "Katalog inklusive"
+        }
+      },
+      "plansTitle": "Finde deine Stufe",
+      "faq": {
+        "heading": "Häufige Fragen zu {{brand}}",
+        "subheading": "Kurz beantwortet vor dem Start.",
+        "items": {
+          "scope": {
+            "q": "Wofür gilt mein {{brand}}?",
+            "a": "Die gewählte Stufe zählt für dein gesamtes Konto auf dieser Instanz, über alle aktivierten Module hinweg."
+          },
+          "downgrade": {
+            "q": "Was passiert, wenn ich kündige oder herabstufe?",
+            "a": "Dateien, Tresor-Einträge und Server werden nie gelöscht. Überzählige Lifetime-Server werden höchstens pausiert, bis wieder Platz frei ist."
+          },
+          "lifetime": {
+            "q": "Wie funktionieren aktive Lifetime-Server-Slots?",
+            "a": "Jede Stufe legt fest, wie viele deiner Lifetime-Server gleichzeitig laufen dürfen. Alle angelegten Server bleiben im Konto erhalten."
+          },
+          "gift": {
+            "q": "Kann ich {{brand}} verschenken oder einen Gutschein nutzen?",
+            "a": "Ja. Im Checkout kannst du Gutschein-Codes einlösen oder eine Laufzeit direkt per Benutzernamen verschenken."
+          },
+          "roles": {
+            "q": "Überschreibt der Pass meine Admin- oder Team-Rechte?",
+            "a": "Nein. Rollen regeln weiterhin alle Berechtigungen. Der Pass steuert ausschließlich deine Konto-Kontingente und Extras."
+          },
+          "customCosmetics": {
+            "q": "Was hat es mit den 1:1-Kosmetik-Vorlagen auf sich?",
+            "a": "Mit passendem Upload-Recht kannst du eigene Rahmen, Banner und Hintergründe in deinen Sammlungs-Tab hochladen."
+          }
+        }
+      },
+      "bottomCta": {
+        "heading": "Bereit für {{brand}}?",
+        "subheading": "Wähle deine Stufe direkt im Konto oder starte kostenlos mit der Basis-Ausstattung."
+      },
+      "shopTeaser": {
+        "heading": "Ein Abo für KI, Tresor, Backups & Kosmetik",
+        "text": "Mit {{brand}} bündelst du höhere Limits und Extras für dein gesamtes Konto auf einen Blick.",
+        "cta": "{{brand}} entdecken"
+      }
     },
     "cosmetics": {
       "animated": "Animiert",

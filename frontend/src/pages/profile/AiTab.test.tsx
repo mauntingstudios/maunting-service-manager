@@ -6,6 +6,7 @@ import i18n from '@/i18n'
 import { api } from '@/api/client'
 import { teamsApi } from '@/api/teams'
 import { usePermissionsStore } from '@/stores/permissionsStore'
+import { DEFAULT_PUBLIC_SETTINGS, usePublicSettingsStore } from '@/stores/publicSettingsStore'
 import { AiTab } from './AiTab'
 
 vi.mock('@/api/teams', () => ({
@@ -204,5 +205,28 @@ describe('Profil → KI', () => {
     expect(screen.queryByRole('tab', { name: /Stil & Hinweise/i })).not.toBeInTheDocument()
     expect(screen.queryByRole('heading', { name: 'Stil und eigene Hinweise' })).not.toBeInTheDocument()
     expect(api).not.toHaveBeenCalledWith('/ai/settings/personalization')
+  })
+
+  it('zeigt im KI-Kontingent den Pass-Hinweis und Link zu /passes bei aktivem Pass-System', async () => {
+    usePublicSettingsStore.setState({
+      ...DEFAULT_PUBLIC_SETTINGS,
+      passes_enabled: true,
+      branding: { ...DEFAULT_PUBLIC_SETTINGS.branding, custom_name: 'CloudForge' },
+    })
+
+    try {
+      render(<MemoryRouter><AiTab /></MemoryRouter>)
+      expect(
+        await screen.findByText(
+          i18n.t('ai.usage.mineDescriptionPass', { brand: 'CloudForge Pass' }),
+        ),
+      ).toBeInTheDocument()
+      const passLink = screen.getByRole('link', {
+        name: i18n.t('ai.usage.viewPassAction', { brand: 'CloudForge Pass' }),
+      })
+      expect(passLink).toHaveAttribute('href', '/passes')
+    } finally {
+      usePublicSettingsStore.setState(DEFAULT_PUBLIC_SETTINGS)
+    }
   })
 })

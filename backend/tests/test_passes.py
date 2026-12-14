@@ -697,3 +697,28 @@ def test_admin_plan_crud_username_assign_revoke_and_permissions(
         ).status_code
         == 204
     )
+
+
+def test_public_pass_catalog_endpoint_and_privacy(
+    client: TestClient, db: Session
+) -> None:
+    pass_entitlement_service.ensure_default_pass_plans(db)
+    db.commit()
+
+    _set_flag(db, "brand_name", "NordHosting")
+    try:
+        res = client.get("/api/passes/public")
+        assert res.status_code == 200, res.text
+        body = res.json()
+        assert body["enabled"] is True
+        assert body["brand_name"] == "NordHosting Pass"
+        assert isinstance(body["active_modules"], dict)
+        assert [p["slug"] for p in body["plans"]] == ["free", "plus", "pro", "max"]
+        assert all(p["subscriber_count"] == 0 for p in body["plans"])
+
+        _set_flag(db, "passes_enabled", "false")
+        disabled_res = client.get("/api/passes/public")
+        assert disabled_res.status_code == 404
+    finally:
+        _set_flag(db, "passes_enabled", "true")
+        _set_flag(db, "brand_name", "")

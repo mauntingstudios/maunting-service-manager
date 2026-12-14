@@ -140,6 +140,13 @@ export interface PassesOverviewResponse {
   billing_defaults?: PassBillingDefaults | null
 }
 
+export interface PublicPassesCatalogResponse {
+  enabled: boolean
+  brand_name: string
+  active_modules: Record<string, boolean>
+  plans: PassPlanDto[]
+}
+
 export interface PassCheckoutRequest {
   plan_id: number
   billing_interval: PassBillingInterval
@@ -186,6 +193,10 @@ export interface PassUserLookupEntry {
   username: string
   is_active: boolean
   current_plan_name?: string | null
+}
+
+export function getPublicPassCatalog(): Promise<PublicPassesCatalogResponse> {
+  return api<PublicPassesCatalogResponse>('/passes/public')
 }
 
 export function getPassesOverview(): Promise<PassesOverviewResponse> {

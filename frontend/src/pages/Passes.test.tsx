@@ -175,8 +175,11 @@ describe('Passes Seite (Konto-Abo-Pass)', () => {
 
     expect(await screen.findByRole('heading', { name: 'CloudForge Pass' })).toBeInTheDocument()
     expect(screen.getAllByText('Free').length).toBeGreaterThanOrEqual(1)
-    expect(screen.getByText('Pro')).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Pro' })).toBeInTheDocument()
     expect(screen.getByText(/9,99 €|9.99 €/)).toBeInTheDocument()
+    expect(
+      screen.getByText(i18n.t('passes.interval.saveUpTo', { percent: 17 })),
+    ).toBeInTheDocument()
 
     // Auf jährliche Abrechnung wechseln
     fireEvent.click(screen.getByRole('tab', { name: i18n.t('passes.interval.yearly') }))
@@ -289,5 +292,50 @@ describe('Passes Seite (Konto-Abo-Pass)', () => {
       </MemoryRouter>,
     )
     expect(screen.getByText(i18n.t('passes.disabledMessage'))).toBeInTheDocument()
+  })
+
+  it('zeigt unbegrenzte Kosmetik-Uploads ohne 0-Hinweis und öffnet Vergleich sowie Verbrauch per details', async () => {
+    const base = makeOverview()
+    const maxPlan = makePlan({
+      id: 4,
+      slug: 'max',
+      name: 'Max',
+      is_default_free: false,
+      monthly_price_cents: 1999,
+      yearly_price_cents: null,
+      ai_max_attachment_storage_mb: 2048,
+      can_upload_custom_cosmetics: true,
+      max_custom_cosmetics: 0,
+      can_use_animated_cosmetics: true,
+      includes_catalog_cosmetics: true,
+    })
+    vi.mocked(passesApi.getPassesOverview).mockResolvedValue({
+      ...base,
+      plans: [...base.plans, maxPlan],
+    })
+
+    render(
+      <MemoryRouter>
+        <Passes />
+      </MemoryRouter>,
+    )
+
+    const maxCard = (await screen.findByRole('heading', { name: 'Max' })).closest('article')!
+    expect(within(maxCard).getByText(i18n.t('passes.unlimited'))).toBeInTheDocument()
+    expect(
+      within(maxCard).getByText(i18n.t('passes.highlights.customUploadsLabel')),
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/0\s*=\s*unbegrenzt/i)).not.toBeInTheDocument()
+
+    const compareSummary = screen.getByText(i18n.t('passes.details.compareSummary'))
+    const compareDetails = compareSummary.closest('details') as HTMLDetailsElement
+    expect(compareDetails.open).toBe(false)
+    fireEvent.click(compareSummary)
+    expect(within(compareDetails).getByRole('table')).toBeInTheDocument()
+    expect(
+      within(compareDetails).getByText(i18n.t('passes.details.rows.aiAttachments')),
+    ).toBeInTheDocument()
+    expect(within(compareDetails).getAllByText('100 MB').length).toBeGreaterThanOrEqual(1)
+    expect(within(compareDetails).getByText('2 GB')).toBeInTheDocument()
   })
 })

@@ -22,6 +22,7 @@ from schemas.passes import (
     PassPlanUpdateRequest,
     PassSubscriptionSummary,
     PassUserLookupEntry,
+    PublicPassesCatalogResponse,
 )
 from services import pass_service
 
@@ -68,6 +69,16 @@ def _require_passes_manage(
             detail="Keine Berechtigung",
         )
     return user
+
+
+@router.get("/public", response_model=PublicPassesCatalogResponse)
+def get_public_pass_catalog(db: Session = Depends(get_db)) -> dict:
+    if not passes_enabled(db=db):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Das Pass-Modul ist deaktiviert.",
+        )
+    return pass_service.get_public_pass_catalog(db)
 
 
 @router.get("/overview", response_model=PassesOverviewResponse)

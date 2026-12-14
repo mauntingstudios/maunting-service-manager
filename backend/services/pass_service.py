@@ -363,6 +363,34 @@ def get_passes_overview(db: Session, user: User) -> dict[str, Any]:
     }
 
 
+def get_public_pass_catalog(db: Session) -> dict[str, Any]:
+    """Öffentlicher, schreibgeschützter Tarif-Katalog für die Storefront (`/pass`)."""
+    enabled = passes_enabled(db=db)
+    brand_name = pass_entitlement_service.pass_brand_name(db)
+    if not enabled:
+        return {
+            "enabled": False,
+            "brand_name": brand_name,
+            "active_modules": _active_modules(db),
+            "plans": [],
+        }
+
+    pass_entitlement_service.ensure_default_pass_plans(db)
+    db.commit()
+    plans = (
+        db.query(PassPlan)
+        .filter(PassPlan.active.is_(True))
+        .order_by(PassPlan.sort_order.asc(), PassPlan.id.asc())
+        .all()
+    )
+    return {
+        "enabled": True,
+        "brand_name": brand_name,
+        "active_modules": _active_modules(db),
+        "plans": [_serialize_plan(p, subscriber_count=0) for p in plans],
+    }
+
+
 def _cancel_prior_active_subscriptions(
     db: Session,
     *,

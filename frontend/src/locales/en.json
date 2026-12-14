@@ -2516,6 +2516,8 @@
       "hint": "Users without consumption are not listed. All periods are rolling and end now. Tokens are counted tokens: tokens read from the cache count at 10%.",
       "mineTitle": "Your AI quota",
       "mineDescription": "Personal consumption and quota limits for your assigned roles.",
+      "mineDescriptionPass": "Personal usage and quota limits via {{brand}}.",
+      "viewPassAction": "View {{brand}}",
       "noLimit": "No limit configured",
       "availableAt": "Available again at {{time}}",
       "nextRefillAt": "Next refill at {{time}}",
@@ -14600,7 +14602,7 @@
   },
   "passes": {
     "title": "Passes",
-    "subtitle": "With {{brand}}, unlock quotas for AI, Vault, server backups, lifetime slots, and cosmetics across your entire account.",
+    "subtitle": "One clear subscription for AI, Vault, backups, lifetime servers, and profile cosmetics. Active right away, cancel anytime.",
     "loadFailed": "Could not load pass details.",
     "emptyTitle": "No pass tiers configured yet",
     "emptyHint": "Once tiers are enabled, pricing, quotas, and your current subscription appear here.",
@@ -14612,13 +14614,16 @@
     "activeNow": "Active plan",
     "currentBadge": "Active",
     "includedByDefault": "Included by default",
-    "choosePlan": "Choose plan",
+    "choosePlan": "Upgrade now",
     "switchPlan": "Switch to this plan",
     "freePrice": "Free",
     "perMonth": "/ month",
     "perYear": "/ year",
     "unlimited": "Unlimited",
     "locked": "Not included",
+    "currentTierPill": "Your plan: {{plan}}",
+    "perMonthEquivalent": "{{price}} / month equivalent",
+    "reassurance": "Cancel anytime at period end. Switching plans never deletes your files or servers.",
     "plansHeading": "Compare {{brand}} tiers",
     "plansSubheading": "Pick monthly or annual billing. Downgrading never deletes your files or servers.",
     "tabs": {
@@ -14632,7 +14637,8 @@
     "interval": {
       "label": "Billing interval",
       "monthly": "Monthly",
-      "yearly": "Yearly"
+      "yearly": "Yearly",
+      "saveUpTo": "Save up to {{percent}}%"
     },
     "usage": {
       "aiMonthly": "AI tokens (monthly)",
@@ -14662,8 +14668,153 @@
       "lifetimeSlots": "{{count}} active lifetime servers",
       "teamsLimit": "{{teams}} owned teams (up to {{members}} members)",
       "catalogCosmetics": "Full access to global cosmetics catalog",
-      "customUploads": "{{count}} custom cosmetic uploads (0 = unlimited)",
+      "customUploads": "Up to {{count}} custom cosmetic uploads",
+      "customUploadsUnlimited": "Unlimited custom cosmetic uploads",
       "animatedCosmetics": "Animated frames, banners & backgrounds"
+    },
+    "highlights": {
+      "aiTokensLabel": "AI tokens / month",
+      "aiAllModels": "All AI models unlocked",
+      "aiAllModelsValue": "All AI models",
+      "aiAllModelsLabel": "unlocked",
+      "aiAttachmentsLabel": "AI file & photo storage",
+      "vaultLabel": "Vault storage",
+      "backupsLabel": "backups per server",
+      "backupsAutoLabel": "backups · Auto-backups",
+      "lifetimeOneLabel": "active lifetime server",
+      "lifetimeManyLabel": "active lifetime servers",
+      "customUploadsLabel": "custom cosmetic uploads",
+      "cosmeticsAnimatedValue": "Animated",
+      "cosmeticsCatalogLabel": "cosmetics & catalog",
+      "cosmeticsFramesLabel": "frames & banners",
+      "cosmeticsCatalogValue": "Full",
+      "cosmeticsCatalogOnlyLabel": "cosmetics catalog"
+    },
+    "details": {
+      "compareSummary": "Compare all limits in detail",
+      "usageSummary": "My current usage",
+      "metricColumn": "Feature",
+      "included": "Included",
+      "notIncluded": "-",
+      "routerOnly": "Router only",
+      "rows": {
+        "aiMonthly": "AI tokens per month",
+        "aiDaily": "AI tokens per day",
+        "aiModels": "Model selection",
+        "aiAttachments": "AI photo & file storage",
+        "aiProjects": "AI projects & project storage",
+        "aiMemory": "AI memories",
+        "vault": "Vault storage",
+        "backupsPerServer": "Backups per server",
+        "autoBackups": "Automated backup schedules",
+        "lifetimeServers": "Active lifetime servers",
+        "teams": "Owned teams & members",
+        "cosmeticsAnimated": "Animated frames & banners",
+        "cosmeticsCustom": "Custom cosmetic uploads",
+        "cosmeticsCatalog": "Global cosmetics catalog",
+        "profileBadge": "Profile badge"
+      }
+    },
+    "storefront": {
+      "cardTag": "Account Pass",
+      "recommendedSuffix": "recommended",
+      "heroLead": "One central subscription for your account: unlock higher limits for Singra AI, Vault, backups, lifetime servers, and profile cosmetics.",
+      "heroPrimaryCta": "Get {{brand}}",
+      "heroSecondaryCta": "Compare tiers",
+      "heroFacts": {
+        "instant": "Active right after checkout",
+        "cancelAnytime": "Cancel anytime at period end",
+        "accountWide": "Applies across your entire account"
+      },
+      "whatIsHeading": "What do you get with {{brand}}?",
+      "whatIsSubheading": "Instead of juggling single add-ons, one tier governs quotas across every enabled module.",
+      "principles": {
+        "one": {
+          "title": "One plan for your account",
+          "text": "AI budgets, Vault storage, server backups, and cosmetics scale together in one place."
+        },
+        "two": {
+          "title": "Ready immediately",
+          "text": "After checkout, all unlocked quotas apply directly across your existing servers and chats."
+        },
+        "three": {
+          "title": "No data loss on downgrade",
+          "text": "If a paid tier ends, your files, Vault entries, and servers stay completely intact."
+        }
+      },
+      "explorer": {
+        "tablistLabel": "{{brand}} modules",
+        "ai": {
+          "tab": "Singra AI & Media",
+          "title": "Higher token budgets plus photo and file storage",
+          "description": "Higher tiers unlock more monthly tokens, full model selection, and extra storage for uploaded chat attachments.",
+          "mediaSuffix": "files"
+        },
+        "vault": {
+          "tab": "Vault Storage",
+          "title": "End-to-end encrypted storage",
+          "description": "Keep configuration backups, keys, and private files encrypted inside your Vault.",
+          "encrypted": "Client-side encrypted"
+        },
+        "server": {
+          "tab": "Backups & Lifetime",
+          "title": "More backup slots, schedules, and lifetime servers",
+          "description": "Automated backup schedules and active lifetime server capacity grow directly with your tier.",
+          "backupsWord": "backups"
+        },
+        "teams": {
+          "tab": "Teams",
+          "title": "Shared teams and server collaboration",
+          "description": "Manage friends or project collaborators with higher team and member limits.",
+          "upTo": "up to"
+        },
+        "cosmetics": {
+          "tab": "Cosmetics & 1:1 Uploads",
+          "title": "Animated frames, banners, and custom designs",
+          "description": "Use the global catalog or upload your own profile designs built with the 1:1 templates.",
+          "catalog": "Catalog included"
+        }
+      },
+      "plansTitle": "Choose your tier",
+      "faq": {
+        "heading": "Frequently asked questions about {{brand}}",
+        "subheading": "Quick answers before you subscribe.",
+        "items": {
+          "scope": {
+            "q": "Where does my {{brand}} apply?",
+            "a": "Your active tier covers your whole account on this instance across every enabled module."
+          },
+          "downgrade": {
+            "q": "What happens if I cancel or downgrade?",
+            "a": "Files, Vault entries, and servers are never deleted. Excess lifetime servers are only paused until capacity is available again."
+          },
+          "lifetime": {
+            "q": "How do active lifetime server slots work?",
+            "a": "Each tier sets how many of your lifetime servers may run at the same time. All created servers remain stored."
+          },
+          "gift": {
+            "q": "Can I gift {{brand}} or apply a coupon code?",
+            "a": "Yes. During checkout you can apply coupon codes or gift prepaid access directly by recipient username."
+          },
+          "roles": {
+            "q": "Does a pass change my admin or team permissions?",
+            "a": "No. Roles still control all permissions. Passes only manage account-wide quotas and perks."
+          },
+          "customCosmetics": {
+            "q": "How do the 1:1 cosmetic templates work?",
+            "a": "With upload rights unlocked, you can upload custom frames, banners, and backgrounds directly in your collection tab."
+          }
+        }
+      },
+      "bottomCta": {
+        "heading": "Ready for {{brand}}?",
+        "subheading": "Pick your tier now or start free with the built-in starter quotas."
+      },
+      "shopTeaser": {
+        "heading": "One subscription for AI, Vault, backups & cosmetics",
+        "text": "Bundle higher quotas and account perks cleanly with {{brand}}.",
+        "cta": "Explore {{brand}}"
+      }
     },
     "cosmetics": {
       "animated": "Animated",

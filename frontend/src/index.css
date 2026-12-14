@@ -1333,4 +1333,124 @@ dialog::backdrop {
       background: hsl(var(--mui-foreground) / 0.14);
     }
   }
+
+  /* Konto-Abo-Pass Storefront: Subgrid-Kartenausrichtung & native Details-Sektionen */
+  .msm-pass-grid {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 1rem;
+    align-items: stretch;
+  }
+
+  .msm-pass-card {
+    display: grid;
+    grid-template-rows: auto auto 1fr auto;
+    row-gap: 0;
+  }
+
+  @media (min-width: 768px) {
+    .msm-pass-grid {
+      grid-template-columns: repeat(auto-fit, minmax(235px, 1fr));
+      gap: 1.125rem;
+    }
+
+    .msm-pass-card {
+      grid-row: span 4;
+      display: grid;
+      /* Same-cascade fallback: wird bei subgrid-Support überschrieben. */
+      grid-template-rows: auto auto 1fr auto;
+      grid-template-rows: subgrid;
+      row-gap: 0;
+    }
+  }
+
+  .msm-pass-card-featured {
+    border-color: hsl(var(--mui-primary) / 0.55);
+    background: linear-gradient(
+      180deg,
+      hsl(var(--mui-primary) / 0.1) 0%,
+      hsl(var(--mui-panel)) 44%
+    );
+    box-shadow: 0 22px 48px -24px hsl(var(--mui-primary) / 0.4);
+  }
+
+  @media (min-width: 1024px) {
+    .msm-pass-card-featured {
+      transform: translateY(-4px);
+    }
+  }
+
+  .msm-pass-details > summary,
+  .msm-pass-faq-item > summary {
+    list-style: none;
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    cursor: pointer;
+    user-select: none;
+  }
+
+  .msm-pass-details > summary::-webkit-details-marker,
+  .msm-pass-faq-item > summary::-webkit-details-marker {
+    display: none;
+  }
+
+  .msm-pass-faq-item {
+    border-bottom: 1px solid hsl(var(--mui-foreground) / 0.1);
+    padding-block: 0.9rem;
+  }
+
+  .msm-pass-details-chevron {
+    flex-shrink: 0;
+    transform: rotate(-90deg);
+  }
+
+  .msm-pass-details[open] > summary .msm-pass-details-chevron,
+  .msm-pass-faq-item[open] > summary .msm-pass-details-chevron {
+    transform: rotate(0deg);
+  }
+
+  .msm-pass-details::details-content,
+  .msm-pass-faq-item::details-content {
+    interpolate-size: allow-keywords;
+    overflow: clip;
+    contain: layout;
+  }
+
+  .msm-pass-details:not([open])::details-content,
+  .msm-pass-faq-item:not([open])::details-content {
+    block-size: 0;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .msm-pass-details-chevron {
+      transition: transform 0.2s ease;
+    }
+
+    .msm-pass-details::details-content,
+    .msm-pass-faq-item::details-content {
+      transition: block-size, content-visibility, display;
+      transition-duration: 0.25s;
+      transition-timing-function: ease-in-out;
+      transition-behavior: allow-discrete;
+    }
+  }
+
+  .msm-pass-hero-aura {
+    background:
+      radial-gradient(52rem 22rem at 76% 18%, hsl(var(--mui-primary) / 0.13), transparent 62%),
+      radial-gradient(36rem 18rem at 14% 10%, hsl(var(--mui-focus) / 0.09), transparent 60%);
+  }
+
+  .msm-pass-explorer-tab {
+    position: relative;
+  }
+
+  .msm-pass-explorer-tab[aria-selected='true']::after {
+    content: '';
+    position: absolute;
+    inset-inline: 0.75rem;
+    inset-block-end: 0;
+    border-block-end: 2px solid hsl(var(--mui-primary));
+  }
 }

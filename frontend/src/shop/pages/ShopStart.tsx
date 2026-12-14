@@ -29,6 +29,8 @@ import { useHasPermission } from '@/hooks/useHasPermission'
 import { still } from '@/lib/still'
 import { useTageszeitMotiv } from '@/lib/tageszeit'
 import { useAuthStore } from '@/stores/authStore'
+import { getPassBrandName } from '@/stores/passSummaryStore'
+import { usePublicSettingsStore } from '@/stores/publicSettingsStore'
 import { formatAddonBenefits } from '../addonBenefits'
 import { berechneDdosSummary } from '../ddosSummary'
 import { HeroShowcase } from '../components/HeroShowcase'
@@ -72,6 +74,9 @@ export function ShopStart() {
   const navigate = useNavigate()
   const authUser = useAuthStore((s) => s.user)
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated)
+  const passesEnabled = usePublicSettingsStore((s) => s.passes_enabled)
+  const customBrand = usePublicSettingsStore((s) => s.branding?.custom_name)
+  const passBrandName = getPassBrandName(customBrand)
   const headerMotiv = useTageszeitMotiv('dashboard')
   const { spiele, addons, tarifeFuer, loading, fehler } = useShopKatalog()
   const canManageShop =
@@ -440,6 +445,31 @@ export function ShopStart() {
       </section>
 
       <ShopNewsTeaser />
+
+      {passesEnabled && (
+        <section
+          data-shop-reveal
+          className="msm-shop-reveal msm-shop-reveal-fallback msm-shop-deferred border-t border-white/10"
+        >
+          <div className="mx-auto max-w-7xl px-4 py-12 sm:px-6 lg:px-8">
+            <div className="msm-pass-hero-aura msm-panel flex flex-col items-start justify-between gap-6 rounded-2xl p-6 sm:p-8 lg:flex-row lg:items-center">
+              <div className="space-y-3">
+                <Badge variant="success">{passBrandName}</Badge>
+                <h2 className="font-headline text-2xl font-bold text-on-surface sm:text-3xl">
+                  {t('passes.storefront.shopTeaser.heading', { brand: passBrandName })}
+                </h2>
+                <p className="max-w-xl text-sm text-on-surface-variant">
+                  {t('passes.storefront.shopTeaser.text', { brand: passBrandName })}
+                </p>
+              </div>
+              <Link to="/pass" className={buttonClasses('primary', 'md', 'shrink-0 gap-2')}>
+                <span>{t('passes.storefront.shopTeaser.cta', { brand: passBrandName })}</span>
+                <ArrowRight className="h-4 w-4" aria-hidden="true" />
+              </Link>
+            </div>
+          </div>
+        </section>
+      )}
 
       {addons.length > 0 && (
         <section
