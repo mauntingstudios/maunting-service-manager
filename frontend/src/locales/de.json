@@ -5459,6 +5459,8 @@
         "legacy": {
           "titel": "Alte Add-ons ohne Umfang",
           "untertitel": "Diese Add-ons kommen aus der Zeit vor der Trennung von Platte und Tresor. Wähle pro Zeile, was gemeint ist. Nichts wird automatisch geändert.",
+          "hinweis_one": "Dieses {{count}} Add-on muss noch zugeordnet werden und wird bis dahin nicht verkauft.",
+          "hinweis_other": "Diese {{count}} Add-ons müssen noch zugeordnet werden und werden bis dahin nicht verkauft.",
           "leer": "Keine alten Add-ons offen",
           "leerText": "Alle Add-ons haben einen klaren Umfang.",
           "keineKaeufer": "Noch nicht gebucht.",

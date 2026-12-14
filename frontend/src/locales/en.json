@@ -5459,6 +5459,8 @@
         "legacy": {
           "titel": "Old add-ons without scope",
           "untertitel": "These add-ons come from before disk and vault were split. Pick what each one means. Nothing changes automatically.",
+          "hinweis_one": "This {{count}} add-on still needs a category and is not sold until then.",
+          "hinweis_other": "These {{count}} add-ons still need a category and are not sold until then.",
           "leer": "No old add-ons open",
           "leerText": "All add-ons have a clear scope.",
           "keineKaeufer": "Not booked yet.",

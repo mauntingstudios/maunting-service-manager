@@ -111,6 +111,11 @@ export function ShopLegacyAddons() {
         <p className="mt-1 text-sm text-on-surface-variant">
           {t('settings.shop.addons.legacy.untertitel')}
         </p>
+        {rows !== null && rows.length > 0 && (
+          <p className="mt-2 rounded-xl border border-status-warning/40 bg-status-warning/10 px-3 py-2 text-sm font-medium text-on-surface">
+            {t('settings.shop.addons.legacy.hinweis', { count: rows.length })}
+          </p>
+        )}
       </div>
 
       {rows === null ? (
