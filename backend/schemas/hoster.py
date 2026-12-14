@@ -203,6 +203,9 @@ class HosterCatalogAddonItem(BaseModel):
     extra_storage_mb: int | None = None
     extra_backups: int | None = None
     extra_ai_tokens: int | None = None
+    extra_vault_mb: int | None = None
+    ai_period: str = "month"
+    scope: str | None = None
     role_id: int | None = None
     role_quota: HosterCatalogRoleQuota | None = None
 

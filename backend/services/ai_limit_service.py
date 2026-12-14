@@ -385,6 +385,9 @@ def resolve_context_ceiling(db: Session, user: User | None) -> int:
     Der Wert wird zusaetzlich auf die Grenzen geklemmt: eine gespeicherte Zeile
     kann aus einer Fassung mit anderen Grenzen stammen, und ein unmoeglicher
     Deckel darf weder eine Anfrage sprengen noch sie auf null setzen.
+
+    Bewusste Ausnahme: Die Pass-Stufe hat kein Feld fuer den Kontextdeckel.
+    Darum kommt dieser eine Wert weiter aus den Rollen, auch bei aktivem Pass.
     """
     if user is None:
         return KONTEXT_DECKEL_STANDARD

@@ -73,10 +73,13 @@ def read_configured_slots(db: Session, server: Server) -> int | None:
             if raw and raw.isdigit():
                 return int(raw)
 
+    # Grundwert ist die Server-Freischaltung. Add-on-Freischaltungen tragen
+    # ihre Extra-Slots selbst und wuerden sonst doppelt zaehlen.
     ent = (
         db.query(ShopEntitlement)
         .filter(
             ShopEntitlement.server_id == server.id,
+            ShopEntitlement.kind == "server",
             ShopEntitlement.status == "active",
             ShopEntitlement.slots.isnot(None),
         )

@@ -193,6 +193,10 @@ function pruefeDraft(draft: AddonDraft): string | null {
   if (zahl(draft.priceEuro) === null) return 'price'
   const tax = zahl(draft.taxRate)
   if (tax === null || tax < 0 || tax > 100) return 'tax'
+  if (draft.category === 'storage') {
+    // Alte Add-ons werden auf der Legacy-Liste zugeordnet, nicht hier.
+    return 'legacy'
+  }
   if (draft.category === 'role') {
     return draft.roleId ? null : 'role'
   }
@@ -206,10 +210,7 @@ function pruefeDraft(draft: AddonDraft): string | null {
   if (draft.category === 'backups' && (zahl(draft.extraBackups) ?? 0) <= 0) {
     return 'quota'
   }
-  if (
-    (draft.category === 'disk' || draft.category === 'storage') &&
-    (zahl(draft.extraStorageMb) ?? 0) <= 0
-  ) {
+  if (draft.category === 'disk' && (zahl(draft.extraStorageMb) ?? 0) <= 0) {
     return 'quota'
   }
   if (draft.category === 'vault' && (zahl(draft.extraVaultMb) ?? 0) <= 0) {
@@ -405,6 +406,10 @@ export function ShopAddonsEditor() {
     }
     if (problem === 'role') {
       toast.error(t('settings.shop.addons.rolleFehler'))
+      return
+    }
+    if (problem === 'legacy') {
+      toast.error(t('settings.shop.addons.legacyHinweis'))
       return
     }
     setBusy(true)
@@ -655,6 +660,12 @@ export function ShopAddonsEditor() {
             <p className="rounded-xl border border-outline-variant/30 bg-surface-container-low/50 px-4 py-2.5 text-xs text-on-surface-variant">
               {kategorieHinweis(draft.category)}
             </p>
+
+            {draft.category === 'storage' && (
+              <p className="rounded-xl border border-status-warning/40 bg-status-warning/10 px-4 py-2.5 text-xs text-on-surface">
+                {t('settings.shop.addons.legacyHinweis')}
+              </p>
+            )}
 
             <div className="space-y-3 rounded-xl border border-outline-variant/30 bg-surface-container/60 p-4">
               {draft.category !== 'role' && (

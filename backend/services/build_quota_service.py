@@ -128,7 +128,7 @@ def resolve(db: Session, user: User | None) -> BuildQuota:
     sources: dict[str, str] = {}
     for name in FIELDS:
         bonus = _addon_sum(addon_rows, name)
-        values[name] = max(1, base[name] + bonus)
+        values[name] = max(0, base[name] + bonus)
         sources[name] = f"{origin}+{ORIGIN_ADDONS}" if bonus > 0 else origin
 
     return BuildQuota(**values, sources=sources)

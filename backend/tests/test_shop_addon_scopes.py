@@ -79,6 +79,51 @@ def _server(db: Session) -> Server:
     return server
 
 
+def _besitze_server(db: Session, user: User, server: Server) -> ShopEntitlement:
+    """Shop-Vertrag: dieser Server gehoert diesem Konto."""
+    order = ShopOrder(
+        number=f"ORD-{uuid4().hex[:8].upper()}",
+        user_id=user.id,
+        status="paid",
+        months=1,
+        net_cents=587,
+        tax_cents=112,
+        gross_cents=699,
+    )
+    db.add(order)
+    db.flush()
+    item = ShopOrderItem(
+        order_id=order.id,
+        kind="plan",
+        game_type="minecraft",
+        name="Server",
+        quantity=1,
+        unit_price_cents=699,
+        tax_rate_percent=19,
+        net_cents=587,
+        tax_cents=112,
+        gross_cents=699,
+        slots=10,
+        server_id=server.id,
+    )
+    db.add(item)
+    db.flush()
+    ent = ShopEntitlement(
+        user_id=user.id,
+        order_id=order.id,
+        order_item_id=item.id,
+        kind="server",
+        label="Server",
+        slots=10,
+        server_id=server.id,
+        status="active",
+        provisioning_status="ready",
+    )
+    db.add(ent)
+    db.commit()
+    return ent
+
+
 def _entitlement(
     db: Session,
     user: User,
@@ -301,6 +346,7 @@ def test_addon_zeilen_trennen_tag_und_monat(db: Session, regular_user: User):
 
 def test_bestellung_traegt_den_server_mit(db: Session, regular_user: User):
     server = _server(db)
+    _besitze_server(db, regular_user, server)
     addon = shop_addon_service.create_addon(
         db, _write(category="slots", extra_slots=5), actor_id=regular_user.id
     )
@@ -313,6 +359,33 @@ def test_bestellung_traegt_den_server_mit(db: Session, regular_user: User):
     item = db.query(ShopOrderItem).filter(ShopOrderItem.order_id == order.id).one()
 
     assert item.server_id == server.id
+
+
+def test_fremder_server_wird_abgelehnt(db: Session, regular_user: User):
+    fremder = _server(db)
+    addon = shop_addon_service.create_addon(
+        db, _write(category="slots", extra_slots=5), actor_id=regular_user.id
+    )
+
+    with pytest.raises(shop_order_service.ShopOrderError):
+        shop_order_service.create_order(
+            db,
+            regular_user,
+            ShopOrderCreate(addon_id=addon.id, months=1, server_id=fremder.id),
+        )
+
+
+def test_slots_addon_zaehlt_genau_einmal(db: Session, regular_user: User):
+    server = _server(db)
+    _besitze_server(db, regular_user, server)
+
+    addon = shop_addon_service.create_addon(
+        db, _write(category="slots", extra_slots=5), actor_id=regular_user.id
+    )
+    _entitlement(db, regular_user, addon, server=server)
+
+    # Grundwert 10 aus dem Server-Vertrag, 5 aus dem Add-on — genau einmal.
+    assert shop_slot_service.read_configured_slots(db, server) == 15
 
 
 def test_servergebundenes_addon_ohne_server_wird_abgelehnt(
@@ -328,10 +401,52 @@ def test_servergebundenes_addon_ohne_server_wird_abgelehnt(
         )
 
 
+def test_serverkategorie_ohne_rolle(db: Session, regular_user: User):
+    rolle = Role(name=f"rolle-{uuid4().hex[:6]}", is_system=False)
+    db.add(rolle)
+    db.commit()
+
+    with pytest.raises(ShopConfigurationError):
+        shop_addon_service.create_addon(
+            db,
+            _write(category="slots", extra_slots=5, role_id=rolle.id),
+            actor_id=regular_user.id,
+        )
+
+
+@pytest.mark.parametrize("mb", [1, 512, 1023])
+def test_platte_unter_einer_gb_wird_abgelehnt(
+    db: Session, regular_user: User, mb: int
+):
+    with pytest.raises(ShopConfigurationError):
+        shop_addon_service.create_addon(
+            db, _write(category="disk", extra_storage_mb=mb), actor_id=regular_user.id
+        )
+
+
+def test_alte_speicher_addons_stehen_nicht_im_katalog(
+    db: Session, regular_user: User
+):
+    alt = shop_addon_service.create_addon(
+        db, _write(category="storage", extra_storage_mb=2048), actor_id=regular_user.id
+    )
+    neu = shop_addon_service.create_addon(
+        db, _write(category="disk", extra_storage_mb=2048), actor_id=regular_user.id
+    )
+
+    katalog = shop_addon_service.list_addons(
+        db, active_only=True, exclude_legacy=True
+    )
+
+    ids = {addon.id for addon in katalog}
+    assert neu.id in ids
+    assert alt.id not in ids
+
+
 def test_kontoaddon_mit_server_wird_abgelehnt(db: Session, regular_user: User):
     server = _server(db)
     addon = shop_addon_service.create_addon(
-        db, _write(category="vault", extra_vault_mb=512), actor_id=regular_user.id
+        db, _write(category="vault", extra_vault_mb=2048), actor_id=regular_user.id
     )
 
     with pytest.raises(shop_order_service.ShopOrderError):

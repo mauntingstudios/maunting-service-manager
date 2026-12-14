@@ -140,6 +140,22 @@ def _validate_addon_values(
             "oder 'vault' neu anlegen"
         )
 
+    # Eine Rolle gilt fuer das Konto. Ein servergebundenes Add-on darf darum
+    # keine Rolle vergeben, sonst zaehlt sie kontoweit mit (Maik, 14.12.2026).
+    if category in _SERVER_CATEGORIES and effective_role_id is not None:
+        raise ShopConfigurationError(
+            "Servergebundene Add-ons koennen keine Rolle vergeben; "
+            "Rollen gelten fuer das Konto"
+        )
+
+    # Unter 1024 MB ergibt keine ganze GB. Statt still abzurunden lehnen wir ab.
+    if category in {"disk", "vault"}:
+        mb = extra_storage_mb if category == "disk" else extra_vault_mb
+        if 0 < mb < 1024:
+            raise ShopConfigurationError(
+                "Bitte mindestens 1024 MB angeben; kleinere Werte ergeben keine ganze GB"
+            )
+
     category_checks = (
         ("ai_quota", extra_ai_tokens > 0 or effective_role_id is not None, "KI-Kontingent muss groesser als 0 sein"),
         ("slots", extra_slots > 0, "Extra-Slots muessen groesser als 0 sein"),
@@ -186,13 +202,21 @@ def _audit(
 
 
 def list_addons(
-    db: Session, *, active_only: bool = False, category: str | None = None
+    db: Session,
+    *,
+    active_only: bool = False,
+    category: str | None = None,
+    exclude_legacy: bool = False,
 ) -> list[ShopAddon]:
     query = db.query(ShopAddon)
     if active_only:
         query = query.filter(ShopAddon.active.is_(True))
     if category:
         query = query.filter(ShopAddon.category == category)
+    if exclude_legacy:
+        # Alte 'storage'-Add-ons geben keinem Rechner mehr eine Menge. Sie
+        # werden nicht mehr verkauft, bis Maik sie zugeordnet hat.
+        query = query.filter(ShopAddon.category.notin_(sorted(_LEGACY_CATEGORIES)))
     return query.order_by(ShopAddon.sort_order.asc(), ShopAddon.name.asc()).all()
 
 

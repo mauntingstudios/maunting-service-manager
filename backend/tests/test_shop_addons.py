@@ -21,6 +21,7 @@ from models import (
     Server,
     ShopEntitlement,
     ShopOrder,
+    ShopOrderItem,
     ShopSubscription,
     User,
 )
@@ -323,6 +324,45 @@ class TestStandaloneAddonLifecycleAndRoles:
         )
         db.add(server)
         db.commit()
+        # Der Server gehoert dem Kunden: eine Shop-Freischaltung verbindet beide.
+        order_row = ShopOrder(
+            number=f"ORD-{uuid4().hex[:8].upper()}",
+            user_id=regular_user.id,
+            status="paid",
+            months=1,
+            net_cents=587,
+            tax_cents=112,
+            gross_cents=699,
+        )
+        db.add(order_row)
+        db.flush()
+        item_row = ShopOrderItem(
+            order_id=order_row.id,
+            kind="plan",
+            game_type="minecraft",
+            name="Server",
+            quantity=1,
+            unit_price_cents=699,
+            tax_rate_percent=19,
+            net_cents=587,
+            tax_cents=112,
+            gross_cents=699,
+            server_id=server.id,
+        )
+        db.add(item_row)
+        db.flush()
+        db.add(
+            ShopEntitlement(
+                user_id=regular_user.id,
+                order_id=order_row.id,
+                order_item_id=item_row.id,
+                kind="server",
+                label="Server",
+                server_id=server.id,
+                status="active",
+            )
+        )
+        db.commit()
         server_count_before = db.query(Server).count()
 
         with patch(
@@ -353,12 +393,12 @@ class TestStandaloneAddonLifecycleAndRoles:
 
         assert db.query(Server).count() == server_count_before
         entitlements = client.get("/api/shop/entitlements", cookies=user_cookies).json()
-        assert len(entitlements) == 1
-        assert entitlements[0]["kind"] == "addon"
-        assert entitlements[0]["addon_id"] == addon["id"]
-        assert entitlements[0]["server_id"] == server.id
-        assert entitlements[0]["provisioning_status"] == "ready"
-        assert entitlements[0]["provisioning_error"] is None
+        addon_entitlements = [row for row in entitlements if row["kind"] == "addon"]
+        assert len(addon_entitlements) == 1
+        assert addon_entitlements[0]["addon_id"] == addon["id"]
+        assert addon_entitlements[0]["server_id"] == server.id
+        assert addon_entitlements[0]["provisioning_status"] == "ready"
+        assert addon_entitlements[0]["provisioning_error"] is None
 
     def test_negative_order_validation_for_addons(
         self,

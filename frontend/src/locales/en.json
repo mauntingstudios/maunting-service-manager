@@ -5455,6 +5455,7 @@
         "extraVaultMb": "Extra vault (MB)",
         "gbHilfe": "1 GB is 1024 MB. Example: 2048 MB is 2 GB.",
         "gbHinweis": "That is {{gb}}.",
+        "legacyHinweis": "Old storage add-ons are no longer sold. Assign them as disk or vault in the legacy list.",
         "legacy": {
           "titel": "Old add-ons without scope",
           "untertitel": "These add-ons come from before disk and vault were split. Pick what each one means. Nothing changes automatically.",
@@ -7985,6 +7986,10 @@
     },
     "kasse": {
       "titel": "Checkout",
+      "serverWahl": "Which server?",
+      "serverWaehlen": "Choose a server",
+      "serverHinweis": "This extra applies to exactly one server. You cannot move it to another server later.",
+      "serverFehlt": "Please choose the server you buy this extra for.",
       "zusammenfassung": "Summary",
       "spiel": "Game",
       "produkt": "Product",

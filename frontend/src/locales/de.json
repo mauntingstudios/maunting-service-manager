@@ -5455,6 +5455,7 @@
         "extraVaultMb": "Zusätzlicher Tresor (MB)",
         "gbHilfe": "1 GB sind 1024 MB. Beispiel: 2048 MB sind 2 GB.",
         "gbHinweis": "Das sind {{gb}}.",
+        "legacyHinweis": "Alte Speicher-Add-ons werden nicht mehr verkauft. Ordne sie auf der Legacy-Liste als Platte oder Tresor zu.",
         "legacy": {
           "titel": "Alte Add-ons ohne Umfang",
           "untertitel": "Diese Add-ons kommen aus der Zeit vor der Trennung von Platte und Tresor. Wähle pro Zeile, was gemeint ist. Nichts wird automatisch geändert.",
@@ -7985,6 +7986,10 @@
     },
     "kasse": {
       "titel": "Kasse",
+      "serverWahl": "Für welchen Server?",
+      "serverWaehlen": "Server wählen",
+      "serverHinweis": "Dieses Extra gilt für genau einen Server. Du kannst es später nicht auf einen anderen Server übertragen.",
+      "serverFehlt": "Bitte wähle den Server, für den du das Extra kaufst.",
       "zusammenfassung": "Zusammenfassung",
       "spiel": "Spiel",
       "produkt": "Produkt",

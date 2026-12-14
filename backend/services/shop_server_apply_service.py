@@ -38,11 +38,6 @@ def _gb(mb: int | None) -> int:
     return int(mb or 0) // 1024
 
 
-def disk_addon_gb(db: Session, server_id: int) -> int:
-    """Summe der gebuchten Add-on-Platte in GB (abgerundet)."""
-    return sum(_gb(addon.extra_storage_mb) for _, addon in _disk_rows(db, server_id))
-
-
 def apply_disk_addons(db: Session, server_id: int, user: User) -> dict[str, object]:
     """Setzt die gebuchte Add-on-Platte auf den Server. Gibt den Stand zurueck."""
     server = db.query(Server).filter(Server.id == server_id).first()

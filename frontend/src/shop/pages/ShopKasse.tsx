@@ -10,7 +10,7 @@ import {
   type ShopCouponPreviewResponse,
   type ShopPublicPolicyDto,
 } from '@/api/shop'
-import { SanitizedApiError } from '@/api/client'
+import { SanitizedApiError, api } from '@/api/client'
 import { CaptchaWidget, captchaSperrt, type CaptchaStatus } from '@/components/app/CaptchaWidget'
 import { still } from '@/lib/still'
 import { useAuthStore } from '@/stores/authStore'
@@ -51,6 +51,9 @@ export function ShopKasse() {
   const appReturn = (searchParams.get('app_return') ?? '').trim()
 
   const [addonMonate, setAddonMonate] = useState<LaufzeitMonate>(1)
+  const [serverId, setServerId] = useState('')
+  const [serverListe, setServerListe] = useState<Array<{ id: number; name: string }>>([])
+  const brauchtServer = istAddon && addon?.scope === 'server'
   const [email, setEmail] = useState('')
   const [name, setName] = useState('')
   const [strasse, setStrasse] = useState('')
@@ -94,6 +97,24 @@ export function ShopKasse() {
       setEmail(user.email)
     }
   }, [istAngemeldet, user?.email, email])
+
+  // Servergebundene Add-ons gelten fuer genau einen Server. Der Kunde waehlt
+  // ihn hier, damit die Bestellung ihn mittragen kann.
+  useEffect(() => {
+    if (!brauchtServer || !istAngemeldet) return
+    let aktiv = true
+    api<Array<{ id: number; name: string }>>('/servers')
+      .then((rows) => {
+        if (aktiv) setServerListe(Array.isArray(rows) ? rows : [])
+      })
+      .catch((err: unknown) => {
+        still(err, 'ShopKasse.servers')
+        if (aktiv) setServerListe([])
+      })
+    return () => {
+      aktiv = false
+    }
+  }, [brauchtServer, istAngemeldet])
 
   const kurzzeitStufen =
     publicPolicy?.shop_short_durations_enabled && spiel?.allowShortDurations !== false
@@ -248,6 +269,10 @@ export function ShopKasse() {
       setFehler(t('shop.kasse.adresseFehlt'))
       return
     }
+    if (brauchtServer && !serverId) {
+      setFehler(t('shop.kasse.serverFehlt'))
+      return
+    }
     if (istCheckoutCaptchaAktiv && captchaSperrt(captchaStatus)) {
       setFehler(t('shop.kasse.captchaFehlt'))
       return
@@ -288,7 +313,11 @@ export function ShopKasse() {
 
       const order = await shopOrderApi.createOrder(
         istAddon && addon
-          ? { ...baseOrderPayload, addon_id: addon.id }
+          ? {
+              ...baseOrderPayload,
+              addon_id: addon.id,
+              ...(brauchtServer && serverId ? { server_id: Number(serverId) } : {}),
+            }
           : {
               ...baseOrderPayload,
               plan_id: ausgewaehlt!.plan.id,
@@ -460,6 +489,29 @@ export function ShopKasse() {
                       </button>
                     ))}
                   </div>
+                </div>
+              )}
+
+              {brauchtServer && (
+                <div className="space-y-1.5 border-b border-outline-variant/30 pb-4">
+                  <span className="block text-sm font-semibold text-on-surface">
+                    {t('shop.kasse.serverWahl')}
+                  </span>
+                  <Dropdown
+                    value={serverId}
+                    onChange={setServerId}
+                    aria-label={t('shop.kasse.serverWahl')}
+                    options={[
+                      { value: '', label: t('shop.kasse.serverWaehlen') },
+                      ...serverListe.map((server) => ({
+                        value: String(server.id),
+                        label: server.name,
+                      })),
+                    ]}
+                  />
+                  <p className="text-xs text-on-surface-variant">
+                    {t('shop.kasse.serverHinweis')}
+                  </p>
                 </div>
               )}
 

@@ -189,6 +189,9 @@ def build_hoster_catalog(db: Session) -> HosterCatalogResponse:
                 extra_storage_mb=addon.extra_storage_mb,
                 extra_backups=addon.extra_backups,
                 extra_ai_tokens=addon.extra_ai_tokens,
+                extra_vault_mb=addon.extra_vault_mb,
+                ai_period=addon.ai_period,
+                scope=addon.scope,
                 role_id=addon.role_id,
                 role_quota=role_quota,
             )

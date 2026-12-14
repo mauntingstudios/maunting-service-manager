@@ -175,6 +175,21 @@ def _role_project_count(db: Session, role_ids: list[int]) -> int:
     return 0 if any(value == 0 for value in values) else max(values)
 
 
+def _addon_project_count(db: Session, addon_role_ids: set[int]) -> int:
+    """Projektzahl der Add-on-Rollen; ``0`` heisst unbegrenzt."""
+    if not addon_role_ids:
+        return 0
+    rows = (
+        db.query(RoleAiProjectQuota)
+        .filter(RoleAiProjectQuota.role_id.in_(sorted(addon_role_ids)))
+        .all()
+    )
+    if not rows:
+        return 0
+    values = [int(row.max_projects) for row in rows]
+    return 0 if any(value == 0 for value in values) else max(values)
+
+
 def _plan_allowed_models(db: Session, plan) -> dict[int, set[str]] | None:
     """Erlaubte Modelle einer Pass-Stufe; ``None`` heisst unbeschraenkt."""
     if plan.ai_allow_all_models:
@@ -308,6 +323,11 @@ def resolve(db: Session, user: User | None) -> AiQuota:
         allowed_models = _plan_allowed_models(db, plan)
         # Rollen sind bei aktivem Pass stumm; die gekaufte Rolle zaehlt hier.
         addon_limits = _role_limits(db, sorted(addon_role_ids))
+        # Eine Add-on-Rolle mit Projektkontingent hebt den Deckel an. ``0``
+        # heisst unbegrenzt und laesst den Deckel bewusst stehen.
+        addon_projects = _addon_project_count(db, addon_role_ids)
+        if addon_projects > 0:
+            project_count = max(project_count, addon_projects)
     else:
         origin = ORIGIN_ROLES
         role_ids = role_service.effective_user_role_ids(db, user)
@@ -347,7 +367,11 @@ def resolve(db: Session, user: User | None) -> AiQuota:
         None if reasoning_base is None else max(int(reasoning_base), addon_reasoning)
     )
 
-    sources["max_reasoning_effort"] = origin
+    sources["max_reasoning_effort"] = (
+        f"{origin}+{ORIGIN_ADDONS}"
+        if reasoning_base is not None and addon_reasoning > int(reasoning_base)
+        else origin
+    )
     sources["project_count"] = origin
     sources["allowed_models"] = origin
     sources["router_only"] = origin

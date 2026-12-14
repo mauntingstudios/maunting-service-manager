@@ -244,16 +244,16 @@ def _compute_usage_summary(
         vault_used = int(vault_blob_service.owner_belegt_gesamt(db, user))
     except Exception:
         vault_used = 0
+    # Tresor, KI und Projekte kommen aus den Rechnern, damit die Anzeige
+    # dieselben Add-ons und Rollen sieht wie die Pruefungen.
+    from services import ai_quota_service, storage_quota_service
+
     if getattr(user, "is_owner", False):
         vault_quota_bytes = None
-    elif plan is not None:
-        vault_quota_bytes = (
-            None
-            if plan.vault_quota_mb is None
-            else max(0, int(plan.vault_quota_mb)) * 1024 * 1024
-        )
     else:
-        vault_quota_bytes = None
+        vault_quota_bytes = storage_quota_service.resolve_account(db, user).vault_bytes
+    ai_quota = ai_quota_service.resolve(db, user)
+    projekt_quota = ai_project_quota_service.get_effective_user_quota(db, user)
 
     proj_usage = ai_project_quota_service.get_user_usage(db, user.id)
     lifetime_active = pass_entitlement_service.count_active_lifetime_servers(db, user.id)
@@ -282,20 +282,20 @@ def _compute_usage_summary(
 
     return {
         "ai_monthly_tokens_used": ai_monthly_used,
-        "ai_monthly_tokens_limit": plan.ai_monthly_token_limit if plan else None,
+        "ai_monthly_tokens_limit": ai_quota.monthly_token_limit,
         "vault_used_bytes": vault_used,
         "vault_quota_bytes": vault_quota_bytes,
         "ai_projects_count": int(proj_usage.get("project_count", 0)),
         "ai_projects_limit": (
-            plan.ai_max_projects
-            if (plan is not None and plan.ai_max_projects not in (None, 0))
-            else None
+            None
+            if projekt_quota["unlimited_projects"]
+            else int(projekt_quota["max_projects"])
         ),
         "ai_project_used_bytes": int(proj_usage.get("used_bytes", 0)),
         "ai_project_quota_bytes": (
-            plan.ai_project_storage_mb * 1024 * 1024
-            if (plan is not None and plan.ai_project_storage_mb not in (None, 0))
-            else None
+            None
+            if projekt_quota["unlimited_storage"]
+            else int(projekt_quota["max_storage_bytes"])
         ),
         "lifetime_servers_active": lifetime_active,
         "lifetime_servers_limit": (

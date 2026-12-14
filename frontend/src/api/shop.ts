@@ -353,6 +353,9 @@ export interface ShopCatalogAddon {
   extra_storage_mb: number | null
   extra_backups: number | null
   extra_ai_tokens: number | null
+  extra_vault_mb?: number | null
+  ai_period?: AiPeriod
+  scope?: AddonScope | null
   grants_role: boolean
   role_benefits?: ShopRoleBenefits | null
 }
@@ -644,6 +647,8 @@ export function createIdempotencyKey(): string {
 export interface ShopOrderCreate {
   plan_id?: number | null
   addon_id?: number | null
+  /** Nur bei servergebundenen Add-ons: der Server, fuer den gekauft wird. */
+  server_id?: number | null
   months: 1 | 3 | 12
   duration_days?: ShortDurationDays | null
   billing_mode?: ShopBillingMode

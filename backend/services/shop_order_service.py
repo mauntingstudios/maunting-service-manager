@@ -254,7 +254,9 @@ def _resolve_plan_spec(
     }
 
 
-def _resolve_addon_spec(db: Session, payload: ShopOrderCreate) -> dict[str, object]:
+def _resolve_addon_spec(
+    db: Session, payload: ShopOrderCreate, user: User
+) -> dict[str, object]:
     if getattr(payload, "billing_mode", "subscription") == "lifetime":
         raise ShopOrderError("Add-ons unterstuetzen keinen Lifetime-Tarif")
     if getattr(payload, "preferred_node_id", None) is not None:
@@ -285,6 +287,21 @@ def _resolve_addon_spec(db: Session, payload: ShopOrderCreate) -> dict[str, obje
         server = db.query(Server).filter(Server.id == server_id).first()
         if server is None:
             raise ShopOrderError("Server nicht gefunden")
+        # Ein servergebundenes Add-on gilt fuer genau einen Server. Ein fremder
+        # Server wuerde die Extra-Slots, Backups und Platte einem anderen Konto
+        # gutschreiben. Der Server muss darum aus dem eigenen Shop-Vertrag
+        # stammen (Shop-Freischaltung `kind="server"` dieses Benutzers).
+        eigene = (
+            db.query(ShopEntitlement.id)
+            .filter(
+                ShopEntitlement.server_id == server_id,
+                ShopEntitlement.user_id == user.id,
+                ShopEntitlement.kind == "server",
+            )
+            .first()
+        )
+        if eigene is None:
+            raise ShopOrderError("Dieser Server gehoert nicht zu deinem Konto")
     elif server_id is not None:
         raise ShopOrderError("Dieses Add-on haengt am Konto, nicht an einem Server")
 
@@ -379,7 +396,7 @@ def create_order(
     spec = (
         _resolve_plan_spec(db, payload, check_capacity=check_capacity)
         if payload.plan_id is not None
-        else _resolve_addon_spec(db, payload)
+        else _resolve_addon_spec(db, payload, user)
     )
 
     raw_mode = getattr(payload, "billing_mode", "subscription")

@@ -239,6 +239,39 @@ describe('ShopKasse', () => {
     ).toHaveAttribute('href', 'maunting://checkout/done')
   })
 
+  it('verlangt einen Server fuer ein servergebundenes Add-on', async () => {
+    hoisted.addons = [
+      {
+        ...KI_ADDON,
+        id: 13,
+        slug: 'slots-plus',
+        name: 'Slots Plus',
+        category: 'slots',
+        extra_ai_tokens: null,
+        extra_slots: 5,
+        grants_role: false,
+        scope: 'server',
+      },
+    ]
+    hoisted.createOrder.mockResolvedValue({ id: 90, number: 'MSM-2026-000090' })
+    useAuthStore.setState({
+      isAuthenticated: true,
+      user: { id: 1, username: 'kunde', is_owner: false } as never,
+      isLoading: false,
+    })
+
+    zeige('/shop/addon/13/kasse')
+    expect(await screen.findByText('Slots Plus')).toBeInTheDocument()
+    expect(screen.getByText(i18n.t('shop.kasse.serverWahl'))).toBeInTheDocument()
+
+    fuelleFormular()
+
+    expect(
+      await screen.findByText(i18n.t('shop.kasse.serverFehlt')),
+    ).toBeInTheDocument()
+    expect(hoisted.createOrder).not.toHaveBeenCalled()
+  })
+
   it('unterstuetzt den direkten Checkout eines eigenstaendigen Add-ons', async () => {
     hoisted.createOrder.mockResolvedValue({ id: 88, number: 'MSM-2026-000088' })
     hoisted.checkout.mockRejectedValue(

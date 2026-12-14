@@ -312,7 +312,7 @@ def get_catalog_addons(
     return [
         shop_addon_service.catalog_addon(addon, db)
         for addon in shop_addon_service.list_addons(
-            db, active_only=True, category=category
+            db, active_only=True, category=category, exclude_legacy=True
         )
     ]
 
