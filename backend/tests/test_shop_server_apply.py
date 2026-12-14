@@ -109,15 +109,12 @@ def test_platte_waechst_um_die_gebuchten_gb(db: Session, monkeypatch):
 
     aufrufe: list[int] = []
 
-    def _fake_update(server_id, req, db_, user_):
-        aufrufe.append(req.disk_limit_gb)
-        return None
+    def _fake_set_disk(db_, server_, ziel):
+        aufrufe.append(ziel)
+        server_.disk_limit_gb = ziel
+        db_.flush()
 
-    monkeypatch.setattr(
-        shop_server_apply_service.server_update_service,
-        "execute_server_update",
-        _fake_update,
-    )
+    monkeypatch.setattr(shop_server_apply_service, "_set_disk", _fake_set_disk)
 
     ergebnis = shop_server_apply_service.apply_disk_addons(db, server.id, user)
 
@@ -134,11 +131,13 @@ def test_zweiter_aufruf_legt_nichts_doppelt(db: Session, monkeypatch):
     _entitlement(db, user, addon, server)
 
     aufrufe: list[int] = []
-    monkeypatch.setattr(
-        shop_server_apply_service.server_update_service,
-        "execute_server_update",
-        lambda server_id, req, db_, user_: aufrufe.append(req.disk_limit_gb),
-    )
+
+    def _fake_set_disk(db_, server_, ziel):
+        aufrufe.append(ziel)
+        server_.disk_limit_gb = ziel
+        db_.flush()
+
+    monkeypatch.setattr(shop_server_apply_service, "_set_disk", _fake_set_disk)
 
     shop_server_apply_service.apply_disk_addons(db, server.id, user)
     zweites = shop_server_apply_service.apply_disk_addons(db, server.id, user)
@@ -156,11 +155,11 @@ def test_verkleinern_nimmt_zurueck_statt_fehler(db: Session, monkeypatch):
     ent.disk_applied_gb = 10
     db.commit()
 
-    monkeypatch.setattr(
-        shop_server_apply_service.server_update_service,
-        "execute_server_update",
-        lambda *args, **kwargs: pytest.fail("darf nicht aufgerufen werden"),
-    )
+    def _fake_set_disk(db_, server_, ziel):
+        server_.disk_limit_gb = ziel
+        db_.flush()
+
+    monkeypatch.setattr(shop_server_apply_service, "_set_disk", _fake_set_disk)
 
     # Kein 409 mehr: der Knopf nimmt wie der Lauf der Freischaltung zurueck.
     ergebnis = shop_server_apply_service.apply_disk_addons(db, server.id, user)

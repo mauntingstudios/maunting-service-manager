@@ -507,6 +507,7 @@ def _sync_server_entitlement(
                     .first()
                 )
                 if ent is not None:
+                    vorheriger_server_id = ent.server_id
                     ent.server_id = result.server.id
                     ent.provisioning_status = "ready"
                     ent.provisioning_error = None
@@ -541,6 +542,20 @@ def _sync_server_entitlement(
                         correlation_id=correlation_id,
                     )
                     db.commit()
+                    if (
+                        vorheriger_server_id is not None
+                        and vorheriger_server_id != result.server.id
+                    ):
+                        # Serverwechsel: die Add-ons wandern mit, der alte Server
+                        # gibt seine Extra-Platte zurueck.
+                        from services import shop_server_apply_service
+
+                        shop_server_apply_service.move_server_addons(
+                            db,
+                            ent.order_id,
+                            int(vorheriger_server_id),
+                            int(result.server.id),
+                        )
                     try:
                         from services import server_dns_service
 

@@ -2633,6 +2633,16 @@ def pause_entitlement(
         db, user.id, srv.id, paused_perms, granted_by=None
     )
     ent.paused_at = _now()
+    db.flush()
+    # Alle servergebundenen Mengen folgen der Pause, nicht nur die Anzeige.
+    from services import shop_server_apply_service
+
+    try:
+        shop_server_apply_service.reconcile_server(db, srv.id, commit=False)
+    except Exception:  # noqa: BLE001 - die Pause darf daran nicht scheitern
+        _log.warning(
+            "Platten-Abgleich beim Pausieren fehlgeschlagen (server_id=%s)", srv.id
+        )
     audit_service.record_privileged_action(
         db,
         user_id=user.id,
@@ -2715,6 +2725,16 @@ def resume_entitlement(
             ent.pause_days_used = used_days + credit_days
 
     ent.paused_at = None
+    db.flush()
+    # Fortsetzen legt die gebuchten Extras wieder auf den Server.
+    from services import shop_server_apply_service
+
+    try:
+        shop_server_apply_service.reconcile_server(db, srv.id, commit=False)
+    except Exception:  # noqa: BLE001 - das Fortsetzen darf daran nicht scheitern
+        _log.warning(
+            "Platten-Abgleich beim Fortsetzen fehlgeschlagen (server_id=%s)", srv.id
+        )
     audit_service.record_privileged_action(
         db,
         user_id=user.id,

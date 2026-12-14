@@ -607,73 +607,19 @@ async def _disk_soft_limit_task() -> None:
         logger.warning("disk soft-limit task crashed: %s", e)
 
 
-#: Versuche je Server, danach bleibt es beim Knopf im Konto.
-_DISK_RETRY_MAX = 5
-#: Pause zwischen zwei Versuchen (der Job laeuft alle DISK_CHECK_INTERVAL_MINUTES).
-_DISK_RETRY_COOLDOWN_SECONDS = 1800
-_DISK_RETRY_STATE: dict[int, tuple[int, float]] = {}
-#: Server, bei denen der automatische Lauf aufgegeben hat. Nur ein neuer Kauf
-#: oder ein Erfolg ueber den Knopf nimmt sie wieder auf.
-_DISK_RETRY_GIVE_UP: set[int] = set()
-
-
 def _retry_pending_disk_sync() -> None:
     """Setzt offene Add-on-Platten erneut, begrenzt pro Server.
 
-    Laeuft mit dem bestehenden Disk-Job, baut keinen eigenen Scheduler. Nach
-    ``_DISK_RETRY_MAX`` Versuchen bleibt der Zustand stehen und der Kunde nutzt
-    den Knopf in den Abos.
+    Laeuft mit dem bestehenden Disk-Job, baut keinen eigenen Scheduler. Zaehler
+    und Aufgabe-Merker liegen beim Abgleich selbst, damit ein neuer Kauf oder
+    ein Klick sie wieder raeumt.
     """
-    import time
-
     from database import SessionLocal
-    from models import ShopEntitlement
     from services import shop_server_apply_service
 
-    jetzt = time.monotonic()
     db = SessionLocal()
     try:
-        offene = (
-            db.query(ShopEntitlement.server_id)
-            .filter(
-                ShopEntitlement.kind == "addon",
-                ShopEntitlement.server_id.isnot(None),
-                ShopEntitlement.provisioning_error.in_(
-                    (
-                        shop_server_apply_service.DISK_PENDING,
-                        shop_server_apply_service.DISK_OVER_QUOTA,
-                    )
-                ),
-            )
-            .distinct()
-            .all()
-        )
-        for (server_id,) in offene:
-            server_id = int(server_id)
-            if server_id in _DISK_RETRY_GIVE_UP:
-                continue
-            attempts, zuletzt = _DISK_RETRY_STATE.get(server_id, (0, 0.0))
-            if jetzt - zuletzt < _DISK_RETRY_COOLDOWN_SECONDS:
-                continue
-            _DISK_RETRY_STATE[server_id] = (attempts + 1, jetzt)
-            try:
-                ergebnis = shop_server_apply_service.reconcile_server(db, server_id)
-            except Exception:
-                logger.warning("Disk-Retry fuer Server %s fehlgeschlagen", server_id)
-                continue
-            if not ergebnis.get("pending"):
-                # Durch: Zaehler und Aufgabe-Merker weg, naechster Kauf ist frisch.
-                _DISK_RETRY_STATE.pop(server_id, None)
-                _DISK_RETRY_GIVE_UP.discard(server_id)
-            elif attempts + 1 >= _DISK_RETRY_MAX:
-                # Endgueltig aufgeben: Hinweis bleibt, der Kunde nutzt den Knopf.
-                _DISK_RETRY_STATE.pop(server_id, None)
-                _DISK_RETRY_GIVE_UP.add(server_id)
-                logger.info(
-                    "Disk-Retry fuer Server %s nach %s Versuchen beendet",
-                    server_id,
-                    _DISK_RETRY_MAX,
-                )
+        shop_server_apply_service.retry_pending_disk(db)
     finally:
         db.close()
 

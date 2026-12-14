@@ -39,6 +39,38 @@ class AddonRow:
     extra_vault_mb: int
 
 
+def zaehlt(entitlement: ShopEntitlement, *, server_pausiert: bool = False) -> bool:
+    """Die eine Regel, welche Add-on-Zeile ein Kontingent gibt.
+
+    Aktiv, nicht pausiert, und nicht waehrend einer Serverpause. Alle Rechner
+    (KI, Tresor, Platte, Backups) fragen hier, damit die Regel nur einmal steht.
+    """
+    return (
+        entitlement.kind == "addon"
+        and entitlement.status == "active"
+        and getattr(entitlement, "paused_at", None) is None
+        and not server_pausiert
+    )
+
+
+def server_pausiert(db: Session, server_id: int) -> bool:
+    """Ein pausierter Server zaehlt seine Extras nicht als gebucht.
+
+    Die Pause setzt ``paused_at`` am Server-Vertrag; der Status bleibt dabei
+    ``active``. Ohne diese Pruefung bliebe die Platte waehrend der Pause stehen.
+    """
+    return (
+        db.query(ShopEntitlement.id)
+        .filter(
+            ShopEntitlement.kind == "server",
+            ShopEntitlement.server_id == server_id,
+            ShopEntitlement.paused_at.isnot(None),
+        )
+        .first()
+        is not None
+    )
+
+
 def _rows(
     db: Session,
     *,
@@ -96,13 +128,25 @@ def _rows(
 
 
 def account_rows(db: Session, user_id: int) -> list[AddonRow]:
-    """Alle aktiven Add-ons eines Kontos."""
-    return _rows(db, user_id=user_id)
+    """Alle aktiven **kontoweiten** Add-ons eines Kontos.
+
+    Ein servergebundenes Add-on erhoeht kein Konto-Kontingent: es gilt fuer
+    genau seinen Server (Slots, Platte, Backups).
+    """
+    return [row for row in _rows(db, user_id=user_id) if row.server_id is None]
 
 
 def server_rows(db: Session, server_id: int) -> list[AddonRow]:
-    """Alle aktiven Add-ons, die an genau diesen Server gebunden sind."""
-    return _rows(db, server_id=server_id)
+    """Alle aktiven Add-ons, die an genau diesen Server gebunden sind.
+
+    Ein pausierter Server gibt nichts: ``paused_at`` am Server-Vertrag schaltet
+    alle servergebundenen Mengen aus, nicht nur die Platte.
+    """
+    if server_pausiert(db, server_id):
+        return []
+    return [
+        row for row in _rows(db, server_id=server_id) if row.server_id == server_id
+    ]
 
 
 def role_ids(rows: list[AddonRow]) -> list[int]:
