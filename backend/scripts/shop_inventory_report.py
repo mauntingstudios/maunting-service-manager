@@ -4,6 +4,10 @@ Ohne Argumente zaehlt das Skript nur und aendert nichts. Mit ``--apply`` werden
 danach **nur Erhoehungen** gesetzt: Server, deren gebuchte Platte groesser ist
 als die angekommene. Nichts wird geloescht. Verkleinert wird hier nie.
 
+Welche Add-ons "unklar" sind, entscheidet bewusst nicht dieses Skript, sondern
+``shop_addon_service.legacy_review_list``: dieselbe Liste, die der Betreiber im
+Admin sieht. So zeigen Bericht und Legacy-Liste immer denselben Bestand.
+
     python -m scripts.shop_inventory_report
     python -m scripts.shop_inventory_report --apply --json
 """
@@ -16,30 +20,21 @@ import json
 from sqlalchemy.orm import Session
 
 from database import SessionLocal
-from models import ShopAddon, ShopEntitlement
-
-#: Kategorien, die das System kennt. Alles andere bleibt auf der Legacy-Liste.
-#: Genau die Werte aus ``schemas.shop.AddonCategory``. Alles andere ist unklar.
-BEKANNTE_KATEGORIEN = {
-    "ai_quota",
-    "slots",
-    "backups",
-    "disk",
-    "vault",
-    "role",
-    "storage",
-}
+from models import ShopAddon, ShopEntitlement, ShopOrder
 
 
 def bericht(db: Session) -> dict:
     """Zaehlt den Bestand, ohne ihn zu aendern."""
+    from services import shop_addon_service
+
     addons = db.query(ShopAddon).all()
     freischaltungen = db.query(ShopEntitlement).all()
+    bestellungen = db.query(ShopOrder).count()
 
     bekannt = {a.id: a for a in addons}
-    unklare_addons = [
-        a for a in addons if (a.category or "").strip().lower() not in BEKANNTE_KATEGORIEN
-    ]
+    # Eine Definition fuer Bericht und Admin-Liste (`scope IS NULL`, also die
+    # alte `storage`-Kategorie ohne Umfang).
+    unklare_addons = shop_addon_service.legacy_review_list(db)
     # Aktive Freischaltungen, deren Add-on es nicht mehr gibt oder aus ist.
     # Nur die koennen beim Umstieg etwas verlieren.
     ohne_verkauf = sorted(
@@ -53,7 +48,26 @@ def bericht(db: Session) -> dict:
     )
 
     servergebunden = [e for e in freischaltungen if e.addon_id is not None and e.server_id]
-    offene_platte = [e for e in servergebunden if (e.provisioning_error or "").startswith("disk_")]
+    # Nur aktive Zeilen sind offen; gesperrte oder widerrufene Zeilen warten
+    # auf keine Platte mehr.
+    offene_platte = [
+        e
+        for e in servergebunden
+        if e.status == "active" and (e.provisioning_error or "").startswith("disk_")
+    ]
+    pause_je_vertrag = sorted(
+        (
+            {
+                "entitlement_id": e.id,
+                "server_id": e.server_id,
+                "paused_at": e.paused_at.isoformat() if e.paused_at else None,
+                "pause_days_used": int(getattr(e, "pause_days_used", 0) or 0),
+            }
+            for e in freischaltungen
+            if e.kind == "server" and getattr(e, "paused_at", None) is not None
+        ),
+        key=lambda row: row["entitlement_id"],
+    )
 
     return {
         "addons_gesamt": len(addons),
@@ -62,8 +76,11 @@ def bericht(db: Session) -> dict:
         ],
         "freischaltungen_gesamt": len(freischaltungen),
         "freischaltungen_aktiv": sum(1 for e in freischaltungen if e.status == "active"),
+        "bestellungen_gesamt": bestellungen,
         "servergebunden": len(servergebunden),
         "offene_platte": len(offene_platte),
+        "pausierte_vertraege": len(pause_je_vertrag),
+        "pause_je_vertrag": pause_je_vertrag,
         "aktive_ohne_verkauf": ohne_verkauf,
         "koennte_verloren_gehen": len(ohne_verkauf),
     }
@@ -113,8 +130,15 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Add-ons: {daten['addons_gesamt']}")
         print(f"Freischaltungen: {daten['freischaltungen_gesamt']} "
               f"({daten['freischaltungen_aktiv']} aktiv)")
+        print(f"Bestellungen: {daten['bestellungen_gesamt']}")
         print(f"Servergebunden: {daten['servergebunden']}")
         print(f"Offene Platte: {daten['offene_platte']}")
+        print(f"Pausierte Vertraege: {daten['pausierte_vertraege']}")
+        for row in daten["pause_je_vertrag"]:
+            print(
+                f"  - Freischaltung {row['entitlement_id']} (Server {row['server_id']}), "
+                f"pausiert seit {row['paused_at']}, {row['pause_days_used']} Tage genutzt"
+            )
         print(f"Unklare Add-ons (Legacy, Maik entscheidet): {len(daten['addons_unklar_legacy'])}")
         for row in daten["addons_unklar_legacy"]:
             print(f"  - {row['slug']} ({row['kategorie']})")

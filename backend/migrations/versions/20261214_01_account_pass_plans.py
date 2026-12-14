@@ -3,6 +3,25 @@
 Revision ID: 20261214_01
 Revises: 20261213_03
 Create Date: 2026-12-14
+
+WARNUNG — der Downgrade ist Datenverlust, keine Ruecknahme:
+
+- ``user_pass_subscriptions`` wird geloescht. Das sind alle laufenden und
+  vergangenen Pass-Abos der Kunden samt Laufzeit und Stripe-Referenz.
+- ``pass_plans`` wird geloescht. Das sind alle konfigurierten Stufen mit
+  Preisen, KI-/Tresor-/Backup-/Lifetime-/Team-Limits und Abzeichen. Nach dem
+  Downgrade legt der naechste Start wieder die Standardwerte an, nicht den
+  Stand des Betreibers.
+- ``cosmetic_items.owner_user_id`` wird geloescht. Damit verlieren eigene
+  Kosmetik-Uploads ihre Zuordnung und gelten als Katalog-Artikel.
+- Die elf alten Battle-Pass-Tabellen aus ``_OLD_BATTLE_PASS_TABLES`` (Stufen,
+  Quests, Code-Pools, Webhook-Zustellungen, Fortschritt, Belohnungen, alte
+  Pass-Bestellungen) werden **nicht** wiederhergestellt. Ihre Daten hat schon
+  das Upgrade geloescht.
+
+Vor jedem Update auf diese Revision und vor jedem Downgrade darueber: ein
+Datenbank-Backup ziehen. Ein Downgrade ohne Backup laesst sich nicht rueckgaengig
+machen.
 """
 
 from __future__ import annotations

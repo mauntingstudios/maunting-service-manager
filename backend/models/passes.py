@@ -52,6 +52,13 @@ class PassPlan(Base):
             name="ck_pass_plans_max_custom_cosmetics",
         ),
         Index("ix_pass_plans_active_sort", "active", "sort_order"),
+        # Genau eine Standard-Stufe, wie in Migration 20261214_01 angelegt.
+        Index(
+            "uq_pass_plans_default_free",
+            "is_default_free",
+            unique=True,
+            postgresql_where=text("is_default_free IS TRUE"),
+        ),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)

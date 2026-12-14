@@ -68,16 +68,18 @@ Der Hoster-Shop bietet eine öffentliche Pass-Seite, die ohne Konto funktioniert
 Shop-Add-ons bleiben neben dem Konto-Pass verfügbar. Verbindliche Regel: **Pass-Stufe plus gekaufte Extras ergeben das Kontingent**.
 
 - **Geltungsbereich:** Die Pass-Stufe gehört zum Konto und liefert die kontoweiten Grenzen (`pass_entitlement_service`). Ein `ShopAddon` gehört zu einem gemieteten Server; Extras werden also für genau diesen Server gekauft.
-- **Additive Werte:** `extra_slots`, `extra_ai_tokens`, `extra_backups` und `extra_storage_mb` kommen auf die Werte der Pass-Stufe oben drauf. Kein Add-on ersetzt einen Stufenwert oder verkauft dasselbe Kontingent doppelt.
+- **Additive Werte:** `extra_slots`, `extra_ai_tokens` (je Tag oder je Monat), `extra_backups`, `extra_storage_mb` und `extra_vault_mb` kommen auf den Wert der Pass-Stufe oben drauf. Kein Add-on ersetzt einen Stufenwert oder verkauft dasselbe Kontingent doppelt.
+- **Wo die Extras landen:** `ai_quota_service` addiert die KI-Tokens mit ihrem Zeitraum sowie die Grenzen einer Rolle, die ein Add-on vergibt. `storage_quota_service` addiert Tresor-Speicher auf das Konto und Backup-Slots je Server (`resolve_backup_policy`). `shop_server_apply_service` hält die Platte eines Servers auf der gebuchten Menge. Kontoweite Zeilen zählen nur kontoweit: ein servergebundenes Add-on hebt nie ein Kontingent des ganzen Kontos.
 - **Wirkung pro Server:** Gekaufte Extra-Spielerplätze schreiben `shop_slot_service.read_configured_slots` und `apply_server_slots` in die Konfiguration des jeweiligen Servers.
-- **Umsetzungsstand:** Die `extra_*`-Werte für KI-Tokens, Backup-Slots und Backup-Speicher sind noch nicht in die Berechnung in `pass_entitlement_service.py` eingerechnet. Diese Zusammenführung steht aus; bis dahin ist die Aufschlagsregel dokumentiert, für diese drei Werte aber noch nicht durchgesetzt.
+- **Backup-Speicher nur aus der Stufe:** `max_backup_storage_mb` kommt allein aus der Pass-Stufe; ein Add-on für Backup-Speicher gibt es nicht.
+- **Team-Server (offene Entscheidung):** Nur der Eigentümer eines Serververtrags kann für diesen Server Add-ons kaufen. Ein Teammitglied erhält HTTP `422`. Das ist der aktuelle Stand; ob Team-Verträge ein eigenes Modell bekommen, entscheidet Maik.
 - **Abos:** Add-ons behalten ihr eigenes `ShopSubscription` und wechseln über `switch_addon_subscription` auf ein günstigeres Add-on; die Pass-Stufe ändern sie nie.
 
 ### Schonendes Downgrade (`reconcile_user_after_pass_change`)
 
 Läuft ein bezahlter Pass ab, wird erstattet oder vom Betreiber entzogen, greift ein sicheres Downgrade ohne Datenverlust:
 
-1. **Lifetime-Server:** Überzählige aktive Lifetime-Server oberhalb von `max_lifetime_servers` werden **gestoppt** (neueste zuerst) — Serverdateien und Welten bleiben vollständig erhalten. Neue oder weitere Lifetime-Starts über dem Limit werden mit HTTP `403` abgelehnt.
+1. **Lifetime-Server:** Überzählige aktive Lifetime-Server oberhalb von `max_active_lifetime_servers` werden **gestoppt** (neueste zuerst) — Serverdateien und Welten bleiben vollständig erhalten. Neue oder weitere Lifetime-Starts über dem Limit werden mit HTTP `403` abgelehnt.
 2. **Eigene Kosmetik-Uploads:** Bereits hochgeladene private Rahmen, Banner und Hintergründe (`owner_user_id == user.id`) bleiben erhalten; lediglich neue Uploads oberhalb des kleineren Limits werden blockiert (`403`).
 3. **Katalog-Kosmetik:** Artikel, die nur über `includes_catalog_cosmetics` genutzt wurden (ohne eigenen Shop- oder Admin-Besitz), werden automatisch abgelegt.
 4. **Backup- & KI-Grenzen:** Überschreitet ein Backup `max_backups_per_server` bzw. `max_backup_storage_mb` oder sind automatische Backups in der Stufe deaktiviert, blockieren Server-Endpunkte mit HTTP `403` und Singras Server-Planer wirft `AiActionValidationError`.

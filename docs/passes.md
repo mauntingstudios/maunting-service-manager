@@ -68,16 +68,18 @@ The hoster shop serves a public pass page that works without an account. It sits
 Shop add-ons stay available next to the account pass. The binding rule: **pass tier plus purchased extras make the quota**.
 
 - **Scope:** The pass tier belongs to the account and supplies the account-wide limits (`pass_entitlement_service`). A `ShopAddon` belongs to one rented server, so a customer buys extras for that server only.
-- **Additive values:** `extra_slots`, `extra_ai_tokens`, `extra_backups`, and `extra_storage_mb` add on top of the tier values. No add-on replaces a tier value or sells the same quota twice.
+- **Additive values:** `extra_slots`, `extra_ai_tokens` (per day or per month), `extra_backups`, `extra_storage_mb`, and `extra_vault_mb` add on top of the tier value. No add-on replaces a tier value or sells the same quota twice.
+- **Where the extras land:** `ai_quota_service` adds the AI tokens for their period, plus the limits of a role that an add-on grants. `storage_quota_service` adds vault space to the account and backup slots to each server (`resolve_backup_policy`). `shop_server_apply_service` keeps the disk of a server on the booked amount. Account-wide rows only count account-wide: a server-bound add-on never raises a quota of the whole account.
 - **Per-server effect:** Purchased player slots reach the server configuration through `shop_slot_service.read_configured_slots` and `apply_server_slots`.
-- **Implementation status:** The `extra_*` values for AI tokens, backup slots, and backup storage are not part of the calculation in `pass_entitlement_service.py` yet. That merge is still open; until it lands, the additive rule is documented but not enforced for these three values.
+- **Backup storage is tier-only:** `max_backup_storage_mb` comes from the pass tier alone; there is no add-on that sells backup storage.
+- **Team servers (open decision):** Only the owner of a server contract can buy add-ons for that server. A team member receives HTTP `422`. This is the current state; whether team contracts get their own model is Maik's decision.
 - **Subscriptions:** Add-ons keep their own `ShopSubscription` and can move to a cheaper add-on through `switch_addon_subscription`; they never change the pass tier.
 
 ### Graceful Downgrade (`reconcile_user_after_pass_change`)
 
 When an account expires, cancels at period end, is refunded, or is revoked:
 
-1. **Lifetime servers:** Excess active lifetime servers above the new tier's `max_lifetime_servers` cap are **stopped** (newest first) — never deleted, preserving all world files and server data. Creating or starting additional lifetime servers beyond the cap returns HTTP `403`.
+1. **Lifetime servers:** Excess active lifetime servers above the new tier's `max_active_lifetime_servers` cap are **stopped** (newest first) — never deleted, preserving all world files and server data. Creating or starting additional lifetime servers beyond the cap returns HTTP `403`.
 2. **Private custom cosmetics:** Existing uploaded custom frames, banners, and backgrounds (`owner_user_id == user.id`) remain intact and equippable; new uploads are blocked (`403`) until the account regains capacity.
 3. **Catalog cosmetics:** Cosmetics granted via `includes_catalog_cosmetics` (without standalone `shop` or `admin` ownership) are unequipped automatically across avatar frame, banner, and background slots.
 4. **Backup & AI enforcement:** Manual backup creation exceeding `max_backups_per_server` or `max_backup_storage_mb`, scheduled auto-backups (`ai_proposals/server_proposals.py` raising `AiActionValidationError`), and backup creation on unauthorized tiers fail with HTTP `403`.

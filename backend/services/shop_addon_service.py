@@ -229,6 +229,10 @@ def legacy_review_list(db: Session) -> list[ShopAddon]:
 
     Das sind die alten `storage`-Zeilen: dort standen Tresor und Platte
     gemischt. Sie laufen unveraendert weiter und werden nicht umgedeutet.
+
+    Diese Liste ist die eine Definition fuer den Bestand: der Bericht
+    (`scripts/shop_inventory_report.py`) zaehlt genau diese Zeilen, damit
+    Bericht und Admin-Liste nie auseinanderlaufen.
     """
     return (
         db.query(ShopAddon)

@@ -9,6 +9,11 @@ Bestehende Add-ons werden nicht umgedeutet: ``storage`` bleibt als alte
 Kategorie bestehen und bekommt keinen Umfang. Solche Zeilen stehen danach auf
 der Legacy-Liste im Admin.
 
+Der Downgrade kennt die Kategorien ``disk`` und ``vault`` nicht mehr. Zeilen
+dieser Art werden darum auf ``storage`` zurueckgesetzt, also auf die alte
+Sammelkategorie ohne Umfang. Ohne diesen Schritt braeche der Downgrade mit
+einem IntegrityError ab, sobald ein Kunde schon ein neues Add-on gekauft hat.
+
 Revision ID: 20261214_02
 Revises: 20261214_01
 Create Date: 2026-12-14
@@ -112,6 +117,13 @@ def downgrade() -> None:
             op.drop_column("shop_order_items", "server_id")
 
     if "shop_addons" in tables:
+        # Erst zurueck auf die alte Sammelkategorie, dann der alte Constraint:
+        # `disk` und `vault` sind dort unbekannt. Die Zeilen landen damit wieder
+        # auf der Legacy-Liste, also im Stand vor dem Upgrade.
+        op.execute(
+            "UPDATE shop_addons SET category = 'storage' "
+            "WHERE category IN ('disk', 'vault')"
+        )
         op.execute("ALTER TABLE shop_addons DROP CONSTRAINT IF EXISTS ck_shop_addons_category")
         op.create_check_constraint(
             "ck_shop_addons_category",
