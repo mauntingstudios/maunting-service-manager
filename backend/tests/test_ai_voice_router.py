@@ -592,7 +592,7 @@ def test_die_gespeicherte_modellwahl_traegt_den_sprachmodus(
 
 
 def test_ohne_sprachminuten_spricht_auch_der_klassische_weg_nicht(
-    client: TestClient, db, owner_user, monkeypatch
+    client: TestClient, db, regular_user, monkeypatch
 ) -> None:
     """0 Sprachminuten sperren jeden Sprachweg, nicht nur Realtime.
 
@@ -602,7 +602,7 @@ def test_ohne_sprachminuten_spricht_auch_der_klassische_weg_nicht(
     Kontingentmeldung, nicht als nacktes 1008: der Benutzer ist angemeldet und
     soll wissen, warum.
     """
-    from models import Role
+    from models import Role, RolePermission
     from services import ai_voice_bridge
     from services.ai_limit_service import LIMIT_FIELDS, set_role_limit
     from services.auth_service import AuthService
@@ -612,10 +612,15 @@ def test_ohne_sprachminuten_spricht_auch_der_klassische_weg_nicht(
     _beide(db)
     rolle = Role(name="ohne-sprache", description=None, is_system=False)
     db.add(rolle)
+    db.flush()
+    # Der Betreiber ist bewusst nicht der Pruefer hier: sein Konto bleibt
+    # unbegrenzt, und sein Kontingent darf die Rolle nie verdecken. Geprueft
+    # wird der Kunde, und der braucht das Recht zum Sprachmodus.
+    db.add(RolePermission(role_id=rolle.id, permission_key="ai.voice.use"))
     db.commit()
     set_role_limit(db, rolle.id, {**{f: None for f in LIMIT_FIELDS}, "monthly_realtime_minutes_limit": 0})
     db.commit()
-    set_user_roles(db, owner_user, [rolle.id])
+    set_user_roles(db, regular_user, [rolle.id])
     gebaut: list[bool] = []
 
     class _Bruecke:
@@ -627,7 +632,7 @@ def test_ohne_sprachminuten_spricht_auch_der_klassische_weg_nicht(
 
     monkeypatch.setattr(ai_voice_bridge, "Sprachbruecke", _Bruecke)
     marke = AuthService.create_access_token({
-        "sub": owner_user.username, "user_id": owner_user.id, "jti": "ws-ohne-minuten",
+        "sub": regular_user.username, "user_id": regular_user.id, "jti": "ws-ohne-minuten",
     })
 
     with client.websocket_connect(
