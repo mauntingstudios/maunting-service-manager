@@ -7,6 +7,7 @@ Add-ons, hier zusaetzlich servergebunden.
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 import pytest
@@ -23,6 +24,7 @@ from models import (
     ShopOrder,
     ShopOrderItem,
     User,
+    UserPassSubscription,
 )
 from services import pass_entitlement_service, role_service, storage_quota_service
 from services.panel_settings_service import PanelSettingsService
@@ -49,6 +51,29 @@ def _set_passes(db: Session, enabled: bool) -> None:
 
 def _free_plan(db: Session) -> PassPlan:
     return db.query(PassPlan).filter(PassPlan.slug == "free").one()
+
+
+def _abo(db: Session, user: User) -> PassPlan:
+    """Eine gebuchte Stufe; ohne Abo ist der Free-Plan nur der Boden."""
+    plan = (
+        db.query(PassPlan)
+        .filter(PassPlan.is_default_free.is_(False), PassPlan.active.is_(True))
+        .order_by(PassPlan.id.asc())
+        .first()
+    )
+    assert plan is not None
+    db.add(
+        UserPassSubscription(
+            user_id=user.id,
+            plan_id=plan.id,
+            status="active",
+            source="prepaid",
+            billing_interval="month",
+            current_period_end=datetime.now(timezone.utc) + timedelta(days=30),
+        )
+    )
+    db.commit()
+    return plan
 
 
 def _role(
@@ -162,11 +187,11 @@ def test_pass_an_nimmt_die_stufe(db: Session, regular_user: User):
     role = _role(db, vault_bytes=50 * GIB)
     role_service.set_user_roles(db, regular_user, [role.id])
     db.commit()
+    plan = _abo(db, regular_user)
 
     storage = storage_quota_service.resolve_account(
         db, regular_user, max_vault_bytes=MAX_QUOTE
     )
-    plan = _free_plan(db)
 
     assert storage.vault_bytes == plan.vault_quota_mb * MIB
     assert storage.source_of("vault_bytes") == storage_quota_service.ORIGIN_PASS
@@ -174,6 +199,7 @@ def test_pass_an_nimmt_die_stufe(db: Session, regular_user: User):
 
 def test_addon_rolle_addiert_tresor_speicher(db: Session, regular_user: User):
     _set_passes(db, True)
+    plan = _abo(db, regular_user)
     addon_role = _role(db, vault_bytes=GIB)
     role_service.set_user_roles(db, regular_user, [addon_role.id])
     _addon(db, regular_user, role=addon_role, category="storage")
@@ -181,7 +207,6 @@ def test_addon_rolle_addiert_tresor_speicher(db: Session, regular_user: User):
     storage = storage_quota_service.resolve_account(
         db, regular_user, max_vault_bytes=MAX_QUOTE
     )
-    plan = _free_plan(db)
 
     assert storage.vault_bytes == plan.vault_quota_mb * MIB + GIB
     assert storage.source_of("vault_bytes") == "pass+addons"
@@ -213,8 +238,8 @@ def test_projekt_speicher_folgt_pass_und_rolle(db: Session, regular_user: User):
     assert ohne_pass.project_storage_mb == 512
 
     _set_passes(db, True)
+    plan = _abo(db, regular_user)
     mit_pass = storage_quota_service.resolve_account(db, regular_user)
-    plan = _free_plan(db)
 
     assert mit_pass.project_storage_mb == plan.ai_project_storage_mb
     assert mit_pass.source_of("project_storage_mb") == (

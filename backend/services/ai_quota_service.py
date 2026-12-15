@@ -165,6 +165,28 @@ def _add(base: int | None, bonus: int) -> int | None:
     return None if base is None else int(base) + bonus
 
 
+def _hoechste_grenze(rollen_wert: int | None, plan_wert: int | None) -> int | None:
+    """Rolle und Free-Stufe zusammengelegt: der hoechste Wert gilt.
+
+    ``None`` heisst je Feld unterschiedlich: bei der Free-Stufe unbegrenzt,
+    bei einer Rolle "nichts hinterlegt". Darum gewinnt ein unbegrenzter
+    Planwert, und eine Rolle ohne Wert laesst den Planwert stehen. Eine Rolle
+    ohne Kontingent verkauft so nie unbegrenzt.
+    """
+    if plan_wert is None:
+        return None
+    if rollen_wert is None:
+        return int(plan_wert)
+    return max(int(rollen_wert), int(plan_wert))
+
+
+def _projekt_boden(rollen_wert: int, plan_wert: int) -> int:
+    """Projektzahl: ``0`` heisst unbegrenzt und bleibt es."""
+    if rollen_wert == 0:
+        return 0
+    return max(int(rollen_wert), int(plan_wert))
+
+
 def _role_project_count(db: Session, role_ids: list[int]) -> int:
     """Projektzahl der Rollen; ohne gepflegte Rolle gilt der Standard."""
     if not role_ids:
@@ -312,12 +334,17 @@ def resolve(db: Session, user: User | None) -> AiQuota:
     from services import pass_entitlement_service
 
     plan = pass_entitlement_service.get_effective_pass_plan(db, user)
+    # Ohne gebuchtes Abo ist der Default-Free-Plan nur der Boden: die Rolle
+    # gibt das Kontingent (Zusage an den Kunden, Maik 15.12.2026).
+    ohne_abo = plan is not None and pass_entitlement_service.is_default_fallback(
+        db, user, plan
+    )
     addon_rows = addon_quota_service.account_rows(db, user.id)
     addon_role_ids = set(addon_quota_service.role_ids(addon_rows))
     addon_tokens_day = sum(row.extra_ai_tokens_day for row in addon_rows)
     addon_tokens_month = sum(row.extra_ai_tokens_month for row in addon_rows)
 
-    if plan is not None:
+    if plan is not None and not ohne_abo:
         origin = ORIGIN_PASS
         base = {name: getattr(plan, attr) for name, attr in _PLAN_FIELDS.items()}
         project_count = (
@@ -348,6 +375,32 @@ def resolve(db: Session, user: User | None) -> AiQuota:
         allowed_models = _role_allowed_models(db, role_ids, role_rows)
         # Die Add-on-Rolle steckt schon in den Rollen; nicht zweimal zaehlen.
         addon_limits = []
+        if ohne_abo and plan is not None:
+            if role_rows:
+                # Die Rolle gibt das Kontingent, der Free-Plan ist der Boden:
+                # nie weniger als ohne Abo, aber nie eine Decke darueber.
+                base = {
+                    name: _hoechste_grenze(base[name], getattr(plan, attr))
+                    for name, attr in _PLAN_FIELDS.items()
+                }
+                if plan.ai_max_projects is not None:
+                    project_count = _projekt_boden(
+                        project_count, int(plan.ai_max_projects)
+                    )
+            else:
+                # Nichts in den Rollen hinterlegt: die Free-Stufe gilt wie bisher.
+                origin = ORIGIN_PASS
+                base = {
+                    name: getattr(plan, attr) for name, attr in _PLAN_FIELDS.items()
+                }
+                project_count = (
+                    0
+                    if plan.ai_max_projects is None
+                    else max(0, int(plan.ai_max_projects))
+                )
+                router_only = bool(plan.ai_router_only)
+                soft_cap_downgrade = bool(plan.ai_soft_cap_downgrade)
+                allowed_models = _plan_allowed_models(db, plan)
 
     bonus = {name: _addon_amount(addon_limits, name) for name in AMOUNT_FIELDS}
     # Getrennt verkauft, getrennt gebucht: kein stilles Umrechnen.

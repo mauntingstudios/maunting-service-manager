@@ -141,7 +141,11 @@ def test_tresor_ist_kontoweit(db: Session, monkeypatch):
 
     assert zeile is not None
     assert (zeile.scope, zeile.unit) == ("account", "mb")
-    assert (zeile.current, zeile.after) == (1024 * 1024, 3 * 1024 * 1024)
+    # Der Tresor rechnet in Bytes: 1 MB vorhanden, 2048 MB dazu.
+    assert (zeile.current, zeile.after) == (
+        1024 * 1024,
+        1024 * 1024 + 2048 * 1024 * 1024,
+    )
 
 
 def test_servergebunden_mit_und_ohne_server(db: Session):

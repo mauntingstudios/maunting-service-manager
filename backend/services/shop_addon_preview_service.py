@@ -2,7 +2,11 @@
 
 Die Werte kommen aus den vorhandenen Rechnern: ``ai_quota_service`` (KI mit
 Zeitraum), ``storage_quota_service`` (Tresor kontoweit, Server-Extras je Server)
-und ``build_quota_service``. Hier wird nichts neu gerechnet.
+und ``addon_quota_service``. Hier wird nichts neu gerechnet.
+
+Besitzt der Kunde das Add-on schon, steht in ``current`` bereits alles drin;
+dann ist ``after`` gleich ``current``. Sonst zaehlt eine Vorschau die gebuchten
+Extras doppelt und zeigt einen Sprung, den es nicht gibt.
 """
 
 from __future__ import annotations
@@ -11,9 +15,12 @@ from sqlalchemy.orm import Session
 
 from models import Server, ShopAddon, ShopEntitlement, User
 from schemas.shop import ShopAddonPreview
-from services import ai_quota_service, shop_addon_service, storage_quota_service
+from services import addon_quota_service, ai_quota_service, shop_addon_service, storage_quota_service
 
+#: MB in MB; nur die Platte rechnet in MB.
 _MB = 1024
+#: MB in Bytes; der Tresor rechnet in Bytes.
+_MB_BYTES = 1024 * 1024
 
 
 def _besitzt_server(db: Session, user: User, server_id: int) -> bool:
@@ -27,6 +34,34 @@ def _besitzt_server(db: Session, user: User, server_id: int) -> bool:
         )
         .first()
         is not None
+    )
+
+
+def _schon_gekauft(
+    db: Session, user: User, addon: ShopAddon, server: Server | None
+) -> bool:
+    """Hat der Kunde dieses Add-on schon aktiv, fuer dieses Ziel?
+
+    Nur dann steckt die Menge schon in ``current``. Eine pausierte Zeile zaehlt
+    nicht: nach der Pause ist das Kontingent wieder kleiner.
+    """
+    query = db.query(ShopEntitlement).filter(
+        ShopEntitlement.user_id == user.id,
+        ShopEntitlement.kind == "addon",
+        ShopEntitlement.addon_id == addon.id,
+    )
+    if server is not None:
+        query = query.filter(ShopEntitlement.server_id == server.id)
+    else:
+        query = query.filter(ShopEntitlement.server_id.is_(None))
+    pausiert = (
+        addon_quota_service.server_pausiert(db, server.id)
+        if server is not None
+        else False
+    )
+    return any(
+        addon_quota_service.zaehlt(ent, server_pausiert=pausiert)
+        for ent in query.all()
     )
 
 
@@ -51,7 +86,12 @@ def _tresor(
         if konto.sources.get("vault_bytes") == storage_quota_service.ORIGIN_OWNER:
             return 0, 0, True, None
         return None
-    return konto.vault_bytes, konto.vault_bytes + (addon.extra_vault_mb or 0) * _MB, False, None
+    return (
+        konto.vault_bytes,
+        konto.vault_bytes + (addon.extra_vault_mb or 0) * _MB_BYTES,
+        False,
+        None,
+    )
 
 
 def _server_platte(
@@ -99,6 +139,10 @@ def _eine_vorschau(
     else:
         # Ohne passenden Rechner oder ohne Server bleibt die Karte wie heute.
         return None
+
+    if not unbegrenzt and _schon_gekauft(db, user, addon, server):
+        # Schon gebucht und gezaehlt: ein weiterer Kauf aendert die Zahl nicht.
+        danach = jetzt
 
     return ShopAddonPreview(
         addon_id=addon.id,

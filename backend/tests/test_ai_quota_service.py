@@ -7,6 +7,7 @@ oder still unbegrenzt verkaufen.
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 import pytest
@@ -21,6 +22,7 @@ from models import (
     ShopOrder,
     ShopOrderItem,
     User,
+    UserPassSubscription,
 )
 from services import ai_quota_service, pass_entitlement_service, role_service
 from services.panel_settings_service import PanelSettingsService
@@ -139,15 +141,38 @@ def test_pass_aus_nimmt_den_hoechsten_rollenwert(db: Session, regular_user: User
     assert quota.source_of("monthly_token_limit") == ai_quota_service.ORIGIN_ROLES
 
 
+def _abo(db: Session, user: User) -> PassPlan:
+    """Eine gebuchte Stufe; ohne Abo ist der Free-Plan nur der Boden."""
+    plan = (
+        db.query(PassPlan)
+        .filter(PassPlan.is_default_free.is_(False), PassPlan.active.is_(True))
+        .order_by(PassPlan.id.asc())
+        .first()
+    )
+    assert plan is not None
+    db.add(
+        UserPassSubscription(
+            user_id=user.id,
+            plan_id=plan.id,
+            status="active",
+            source="prepaid",
+            billing_interval="month",
+            current_period_end=datetime.now(timezone.utc) + timedelta(days=30),
+        )
+    )
+    db.commit()
+    return plan
+
+
 def test_pass_an_nimmt_die_stufe_und_ignoriert_die_rolle(db: Session, regular_user: User):
     role = _role(db)
     _role_limits(db, role, monthly_token_limit=1_000_000)
     role_service.set_user_roles(db, regular_user, [role.id])
     db.commit()
     _set_passes(db, True)
+    plan = _abo(db, regular_user)
 
     quota = ai_quota_service.resolve(db, regular_user)
-    plan = _free_plan(db)
 
     assert quota.monthly_token_limit == plan.ai_monthly_token_limit
     assert quota.monthly_token_limit != 1_000_000
@@ -156,13 +181,13 @@ def test_pass_an_nimmt_die_stufe_und_ignoriert_die_rolle(db: Session, regular_us
 
 def test_addon_rolle_addiert_bei_aktivem_pass(db: Session, regular_user: User):
     _set_passes(db, True)
+    plan = _abo(db, regular_user)
     addon_role = _role(db)
     _role_limits(db, addon_role, monthly_token_limit=2_000_000)
     role_service.set_user_roles(db, regular_user, [addon_role.id])
     _addon(db, regular_user, role=addon_role)
 
     quota = ai_quota_service.resolve(db, regular_user)
-    plan = _free_plan(db)
 
     assert quota.monthly_token_limit == plan.ai_monthly_token_limit + 2_000_000
     assert quota.source_of("monthly_token_limit") == "pass+addons"
@@ -211,12 +236,13 @@ def test_pass_an_entscheidet_modellwahl_und_router(db: Session, regular_user: Us
     role_service.set_user_roles(db, regular_user, [role.id])
     db.commit()
     _set_passes(db, True)
+    plan = _abo(db, regular_user)
 
     quota = ai_quota_service.resolve(db, regular_user)
 
-    # Die Free-Stufe erlaubt alle Modelle und nur den Singra-Router.
+    # Mit gebuchtem Abo entscheidet die Stufe, nicht die Rolle.
     assert quota.allowed_models is None
-    assert quota.router_only is True
+    assert quota.router_only is bool(plan.ai_router_only)
     assert quota.source_of("router_only") == ai_quota_service.ORIGIN_PASS
     assert quota.source_of("allowed_models") == ai_quota_service.ORIGIN_PASS
 

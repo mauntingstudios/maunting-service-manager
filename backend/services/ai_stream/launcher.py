@@ -376,10 +376,9 @@ def _lauf_beginnen_impl(
 
                 effective_limits = ai_limit_service.resolve_effective_limits(db, user)
                 if effective_limits.soft_cap_downgrade:
-                    effective_allowed = (
-                        None
-                        if effective_limits.router_only
-                        else ai_limit_service.resolve_effective_allowed_models(db, user)
+                    # Die Modellfreigabe gilt auch auf dem Router-Weg.
+                    effective_allowed = ai_limit_service.resolve_effective_allowed_models(
+                        db, user
                     )
                     fb_candidates = ai_router_service.filter_candidates_by_allowed(
                         ai_router_service.resolve_candidates(db, tier="fallback", soft_cap=True),

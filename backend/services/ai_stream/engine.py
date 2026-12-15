@@ -541,9 +541,8 @@ def _router_failover_schritt(
         u_obj = db.get(User, user_id)
         effective_allowed: dict[int, set[str]] | None = None
         if u_obj is not None:
-            eff_limits = ai_limit_service.resolve_effective_limits(db, u_obj)
-            if not eff_limits.router_only:
-                effective_allowed = ai_limit_service.resolve_effective_allowed_models(db, u_obj)
+            # Auch im Router-Fall gilt die Modellfreigabe von Rolle oder Pass.
+            effective_allowed = ai_limit_service.resolve_effective_allowed_models(db, u_obj)
 
         for next_idx in range(idx + 1, len(candidates)):
             cand = candidates[next_idx]

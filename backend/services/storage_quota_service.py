@@ -162,6 +162,12 @@ def resolve_account(
     from services import pass_entitlement_service
 
     plan = pass_entitlement_service.get_effective_pass_plan(db, user)
+    # Ohne gebuchtes Abo ist der Default-Free-Plan nur der Boden: die Rolle
+    # gibt das Kontingent (Zusage an den Kunden, Maik 15.12.2026).
+    ohne_abo = plan is not None and pass_entitlement_service.is_default_fallback(
+        db, user, plan
+    )
+    grundplan = plan is not None and not ohne_abo
     addon_rows = addon_quota_service.account_rows(db, user.id)
     addon_role_ids = set(addon_quota_service.role_ids(addon_rows))
     role_ids = role_service.effective_user_role_ids(db, user)
@@ -170,10 +176,10 @@ def resolve_account(
     # Gekaufte Tresor-MB gelten immer; eine Add-on-Rolle nur bei aktivem Pass,
     # weil sie ohne Pass schon in den Rollen steckt.
     addon_vault = sum(row.extra_vault_mb for row in addon_rows) * BYTES_PER_MB
-    if plan is not None:
+    if grundplan:
         addon_vault += _addon_vault_bytes(db, addon_role_ids)
 
-    if plan is not None:
+    if grundplan:
         origin = ORIGIN_PASS
         if plan.vault_quota_mb is None:
             vault_bytes = max_vault_bytes if max_vault_bytes is not None else 0
@@ -188,6 +194,21 @@ def resolve_account(
         origin = ORIGIN_ROLES
         vault_bytes = _role_vault_bytes(db, role_ids)
         project_storage_mb = _role_project_storage_mb(db, role_ids)
+        if ohne_abo and plan is not None:
+            # Der Free-Plan ist der Boden, nie die Decke des Rollenwerts.
+            plan_vault = (
+                (max_vault_bytes if max_vault_bytes is not None else 0)
+                if plan.vault_quota_mb is None
+                else max(0, int(plan.vault_quota_mb)) * BYTES_PER_MB
+            )
+            vault_bytes = max(vault_bytes, plan_vault)
+            if plan.ai_project_storage_mb is not None:
+                plan_mb = max(0, int(plan.ai_project_storage_mb))
+                if project_storage_mb == 0 or plan_mb == 0:
+                    # 0 heisst unbegrenzt und bleibt es.
+                    project_storage_mb = 0
+                else:
+                    project_storage_mb = max(project_storage_mb, plan_mb)
 
     vault_bytes += addon_vault
     if max_vault_bytes is not None:

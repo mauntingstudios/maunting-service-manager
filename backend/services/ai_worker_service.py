@@ -82,6 +82,26 @@ def aktive_worker(db: Session, *, user_id: int) -> list[AiRun]:
     )
 
 
+def _freigabe_fehlt(db, user, anbieter) -> bool:
+    """Der Worker haelt dieselbe Modellfreigabe ein wie der Chat.
+
+    Sonst waere der Hintergrundlauf ein Nebenweg um die Stufenpruefung: ein
+    Konto mit enger Modellfreigabe koennte dort trotzdem jedes Modell nutzen.
+    """
+    from services import ai_limit_service
+
+    if anbieter is None:
+        return False
+    erlaubt = ai_limit_service.resolve_effective_allowed_models(db, user)
+    if erlaubt is None:
+        return False
+    modelle = erlaubt.get(int(anbieter.id))
+    if modelle is None:
+        return True
+    modell = (anbieter.worker_model or anbieter.default_model or "").strip()
+    return "*" not in modelle and modell not in modelle
+
+
 def _text(arguments: dict, feld: str, maximum: int) -> str | None:
     """Nachsichtig lesen: Rand-Leerzeichen weg, leer heisst „nicht angegeben"."""
     wert = arguments.get(feld)
@@ -261,6 +281,17 @@ def _worker_start_impl(
         or is_router_anbieter
         or bool(effective_limits.router_only)
     )
+
+    if not should_route and _freigabe_fehlt(db, user, anbieter):
+        return {
+            "started": False,
+            "reason": "kein_anbieter",
+            "detail": (
+                "Dieses Konto darf den hinterlegten KI-Zugang nicht nutzen. "
+                "Sag dem Benutzer, dass die Modellfreigabe das Modell nicht "
+                "umfasst, und erledige den Auftrag nicht im Hintergrund."
+            ),
+        }
 
     worker_requested_model: str | None = None
     worker_routing_meta: dict | None = None
@@ -573,6 +604,16 @@ def worker_antwort(db: Session, *, user: User, arguments: dict) -> dict:
             "worker_id": fenster.id,
             "reason": "kein_anbieter",
             "detail": "Es ist kein KI-Zugang bestimmbar, der die Antwort tragen könnte.",
+        }
+    elif _freigabe_fehlt(db, user, anbieter):
+        return {
+            "delivered": False,
+            "worker_id": fenster.id,
+            "reason": "kein_anbieter",
+            "detail": (
+                "Die Modellfreigabe dieses Kontos umfasst den Zugang nicht, der "
+                "die Antwort tragen sollte."
+            ),
         }
 
     if anbieter.requires_api_key and not anbieter.operator_api_key_encrypted:

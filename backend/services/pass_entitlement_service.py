@@ -345,6 +345,17 @@ def get_active_subscription(
     return sub
 
 
+def is_default_fallback(db: Session, user: User, plan: PassPlan | None) -> bool:
+    """Der Default-Free-Plan ohne gebuchtes Abo: ein Boden, keine Stufe.
+
+    Ohne Pass gibt die Rolle das Kontingent (Zusage an den Kunden). Der
+    Free-Plan darf das nicht verdecken; er bleibt die Untergrenze.
+    """
+    if plan is None or not plan.is_default_free:
+        return False
+    return get_active_subscription(db, user.id) is None
+
+
 def get_effective_pass_plan(
     db: Session,
     user: User | None,

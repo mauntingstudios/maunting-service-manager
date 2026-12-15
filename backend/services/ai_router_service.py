@@ -673,11 +673,9 @@ def resolve_route_for_text_with_context(
             tier = min_tier
             route_reason = f"{route_reason}+min_tier"
 
-    effective_allowed = (
-        None
-        if effective_limits.router_only
-        else ai_limit_service.resolve_effective_allowed_models(db, user)
-    )
+    # Auch der Router liefert nur Modelle, die Rolle oder Pass freigeben.
+    # `router_only` schaltet die Freigabe nicht ab, es zwingt nur den Weg.
+    effective_allowed = ai_limit_service.resolve_effective_allowed_models(db, user)
     candidates = filter_candidates_by_allowed(
         resolve_candidates(db, tier=tier, soft_cap=soft_cap),
         effective_allowed,
