@@ -77,6 +77,7 @@ OHNE_KONTOBEZUG: dict[str, str] = {
     "oauth_providers": "Panel-Einstellung",
     "panel_backups": "Panel-Betrieb",
     "panel_settings": "Panel-Einstellung",
+    "pass_plans": "Panel-Bestand: Konto-Pass-Tarifkatalog, nicht die Buchung des Kontos",
     "postgres_databases": "Server-Daten",
     "postgres_grants": "Server-Daten",
     "postgres_instances": "Server-Daten",
