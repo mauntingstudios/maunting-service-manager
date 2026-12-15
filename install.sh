@@ -1079,11 +1079,13 @@ if $SHOULD_COPY_FILES; then
         cp "$SCRIPT_DIR/Caddyfile.template" "$MSM_DIR/" 2>/dev/null || true
         cp "$SCRIPT_DIR/msm.service.template" "$MSM_DIR/" 2>/dev/null || true
         cp "$SCRIPT_DIR/update.sh" "$MSM_DIR/" 2>/dev/null || true
+        cp "$SCRIPT_DIR/msm-panel-update.service" "$MSM_DIR/" 2>/dev/null || true
         chmod +x "$MSM_DIR/update.sh" 2>/dev/null || true
     fi
     chown "$MSM_USER:$MSM_USER" "$MSM_DIR"
     chown "$MSM_USER:$MSM_USER" \
         "$MSM_DIR/Caddyfile.template" "$MSM_DIR/msm.service.template" "$MSM_DIR/update.sh" \
+        "$MSM_DIR/msm-panel-update.service" \
         2>/dev/null || true
     # In-place Install (git checkout as root) leaves trees root-owned. Backend +
     # agent venvs are created as $MSM_USER and need write access to their dirs.
@@ -2584,7 +2586,7 @@ StandardError=journal
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=false
-ReadWritePaths=/opt/msm -/etc/ufw -/var/lib/ufw -/run/ufw -/run/ufw.lock -/run/sudo -/etc/caddy -/run/caddy
+ReadWritePaths=/opt/msm -/etc/ufw -/var/lib/ufw -/run/ufw -/run/ufw.lock -/run/sudo -/etc/caddy -/run/caddy -/run/systemd
 
 [Install]
 WantedBy=multi-user.target
@@ -2616,7 +2618,7 @@ StandardError=journal
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=false
-ReadWritePaths=/opt/msm -/etc/ufw -/var/lib/ufw -/run/ufw -/run/ufw.lock -/run/sudo -/etc/caddy -/run/caddy
+ReadWritePaths=/opt/msm -/etc/ufw -/var/lib/ufw -/run/ufw -/run/ufw.lock -/run/sudo -/etc/caddy -/run/caddy -/run/systemd
 
 [Install]
 WantedBy=multi-user.target
@@ -2727,6 +2729,7 @@ AAEOF
         # Update-Timer (optional — deaktiviert per Default)
         cp "$SCRIPT_DIR/msm-update.service" /etc/systemd/system/msm-update.service 2>/dev/null || true
         cp "$SCRIPT_DIR/msm-update.timer" /etc/systemd/system/msm-update.timer 2>/dev/null || true
+        cp "$SCRIPT_DIR/msm-panel-update.service" /etc/systemd/system/msm-panel-update.service 2>/dev/null || true
         systemctl daemon-reload
         systemctl enable msm-update.timer 2>/dev/null || true
         # Timer starten nur, wenn AUTO_UPDATE=true
@@ -3172,6 +3175,8 @@ msm ALL=(root) NOPASSWD: /usr/sbin/ufw status numbered
 msm ALL=(root) NOPASSWD: /usr/local/sbin/msm-iptables
 msm ALL=(root) NOPASSWD: /usr/local/sbin/msm-caddy
 msm ALL=(root) NOPASSWD: /opt/msm/update.sh
+msm ALL=(root) NOPASSWD: /usr/bin/systemctl start --no-block msm-panel-update.service
+msm ALL=(root) NOPASSWD: /bin/systemctl start --no-block msm-panel-update.service
 SUDOEOF
             chmod 440 /etc/sudoers.d/msm-panel
 
@@ -3182,6 +3187,7 @@ Defaults:msm-agent !authenticate
 msm-agent ALL=(root) NOPASSWD: /usr/local/sbin/msm-iptables
 msm-agent ALL=(root) NOPASSWD: /usr/local/sbin/msm-quota
 msm-agent ALL=(root) NOPASSWD: /usr/local/sbin/msm-agent-firewall *
+msm-agent ALL=(root) NOPASSWD: /usr/bin/systemctl restart msm-agent.service, /bin/systemctl restart msm-agent.service
 AGENTSUDOEOF
             chmod 440 /etc/sudoers.d/msm-agent
 
@@ -3202,6 +3208,7 @@ if $REINSTALL_MODE && ! $KEEP_SETTINGS && $CHANGED_AUTO_UPDATE && ! $RUN_SYSTEMD
         log "Aktualisiere Auto-Update Timer..."
         cp "$SCRIPT_DIR/msm-update.service" /etc/systemd/system/msm-update.service 2>/dev/null || true
         cp "$SCRIPT_DIR/msm-update.timer" /etc/systemd/system/msm-update.timer 2>/dev/null || true
+        cp "$SCRIPT_DIR/msm-panel-update.service" /etc/systemd/system/msm-panel-update.service 2>/dev/null || true
         systemctl daemon-reload
         if [[ "$MSM_AUTO_UPDATE" == "true" ]]; then
             systemctl enable msm-update.timer 2>/dev/null || true

@@ -27,6 +27,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { api } from '@/api/client'
 import i18n from '@/i18n'
 import { usePermissionsStore } from '@/stores/permissionsStore'
+import { useToastStore } from '@/stores/toastStore'
 import type { GitUpdateStatus } from '@/types'
 import { UpdateBanner } from './UpdateBanner'
 
@@ -64,13 +65,14 @@ async function updateAnstossen() {
 describe('UpdateBanner Prüfschleife', () => {
   beforeEach(async () => {
     vi.clearAllMocks()
+    useToastStore.getState().clearAll()
     await i18n.changeLanguage('de')
     usePermissionsStore.setState({
       me: {
         is_owner: false,
         role_id: 1,
         role_name: 'admin',
-        global_keys: ['panel.settings.read'],
+        global_keys: ['panel.settings.write'],
         server_keys: {},
       },
       isLoading: false,
@@ -124,13 +126,13 @@ describe('UpdateBanner Prüfschleife', () => {
     expect(statusAbfragen()).toBe(vorAbhaengen)
   })
 
-  it('fragt /system/update/status ohne panel.settings.read gar nicht erst ab', () => {
+  it('bleibt mit panel.settings.read ohne panel.settings.write unsichtbar', () => {
     usePermissionsStore.setState({
       me: {
         is_owner: false,
         role_id: 2,
         role_name: 'user',
-        global_keys: [],
+        global_keys: ['panel.settings.read'],
         server_keys: {},
       },
       isLoading: false,
@@ -139,5 +141,40 @@ describe('UpdateBanner Prüfschleife', () => {
     const { container } = render(<UpdateBanner />)
     expect(statusAbfragen()).toBe(0)
     expect(container.firstChild).toBeNull()
+  })
+
+  it('meldet einen Update-Fehler als Fehler und beendet die Prüfschleife', async () => {
+    let statusAufrufe = 0
+    vi.mocked(api).mockImplementation(async (pfad: string) => {
+      if (pfad === '/system/update/panel') return {} as never
+      statusAufrufe++
+      if (statusAufrufe === 1) return offen as never
+      return {
+        ...offen,
+        update_execution: { state: 'error', updated_at: '2026-12-15T10:00:00Z' },
+      } as never
+    })
+
+    await updateAnstossen()
+    const vorSchleife = statusAbfragen()
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3000)
+    })
+
+    expect(statusAbfragen() - vorSchleife).toBe(1)
+    expect(screen.getByRole('button', { name: /Update starten/ })).toBeEnabled()
+    expect(
+      useToastStore.getState().toasts.some(
+        (toastItem) =>
+          toastItem.type === 'error' && toastItem.message === i18n.t('updater.updateFailed'),
+      ),
+    ).toBe(true)
+
+    const nachAbbruch = statusAbfragen()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3000 * 5)
+    })
+    expect(statusAbfragen()).toBe(nachAbbruch)
   })
 })

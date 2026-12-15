@@ -1,0 +1,13 @@
+[Unit]
+Description=MSM Panel Update (triggered by panel)
+After=network.target
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/bin/bash /opt/msm/update.sh --force
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

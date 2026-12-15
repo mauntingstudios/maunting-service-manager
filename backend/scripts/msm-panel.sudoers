@@ -22,3 +22,5 @@ msm ALL=(root) NOPASSWD: /usr/sbin/ufw status numbered
 msm ALL=(root) NOPASSWD: /usr/local/sbin/msm-iptables
 msm ALL=(root) NOPASSWD: /usr/local/sbin/msm-caddy
 msm ALL=(root) NOPASSWD: /opt/msm/update.sh
+msm ALL=(root) NOPASSWD: /usr/bin/systemctl start --no-block msm-panel-update.service
+msm ALL=(root) NOPASSWD: /bin/systemctl start --no-block msm-panel-update.service

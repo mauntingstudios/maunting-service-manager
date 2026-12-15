@@ -23,6 +23,7 @@ MSM_DOCKER_HOME="/var/lib/msm-docker"
 LOG_FILE="/tmp/msm-update.log"
 BACKUP_DIR="/opt/msm/backups"
 ENV_FILE="$MSM_DIR/backend/.env"
+UPDATE_STATUS_FILE="$MSM_DIR/backend/.update-status.json"
 
 RED='\033[0;31m'
 GREEN='\033[0;32m'
@@ -35,6 +36,26 @@ log()  { echo -e "${CYAN}[UPDATE]${NC} $1" | tee -a "$LOG_FILE"; }
 ok()   { echo -e "${GREEN}[OK]${NC}   $1" | tee -a "$LOG_FILE"; }
 warn() { echo -e "${YELLOW}[WARN]${NC} $1" | tee -a "$LOG_FILE"; }
 err()  { echo -e "${RED}[ERR]${NC}  $1" | tee -a "$LOG_FILE"; exit 1; }
+
+# Schreibt den Ausfuehrungszustand fuer das Panel (running/success/error).
+# Best-effort: ein Fehler hier darf das Update selbst nicht abbrechen.
+write_update_status() {
+    local state="$1"
+    local tmp_file="${UPDATE_STATUS_FILE}.tmp.$$"
+    mkdir -p "$(dirname "$UPDATE_STATUS_FILE")" 2>/dev/null || return 0
+    printf '{"state":"%s","updated_at":"%s"}\n' \
+        "$state" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$tmp_file" 2>/dev/null || {
+        rm -f "$tmp_file" 2>/dev/null || true
+        return 0
+    }
+    chmod 0644 "$tmp_file" 2>/dev/null || true
+    if id "$MSM_USER" &>/dev/null; then
+        chown "$MSM_USER:$MSM_USER" "$tmp_file" 2>/dev/null || true
+    fi
+    mv -f "$tmp_file" "$UPDATE_STATUS_FILE" 2>/dev/null || {
+        rm -f "$tmp_file" 2>/dev/null || true
+    }
+}
 
 # Normalisiert Versions-Strings fuer den Vergleich:
 # Entfernt v-Prefix und git-describe-Suffixe (-N-gHASH).
@@ -101,6 +122,9 @@ restore_panel_ownership() {
     # `find -maxdepth 1` haelt /opt/msm/servers und /opt/msm/backups raus.
     find "$MSM_DIR" -maxdepth 1 -type f \
         -exec chown "$MSM_USER:$MSM_USER" {} + 2>/dev/null || true
+    # Git kann den Ausfuehrungs-Bit verlieren (Mode 100644); das Panel startet
+    # update.sh zwar per bash, direkte Aufrufe brauchen ihn aber.
+    chmod +x "$MSM_DIR/update.sh" 2>/dev/null || true
 }
 
 # Create/repair a per-app Python venv as target_user (defaults to $MSM_USER; no system pip / PEP 668).
@@ -217,6 +241,7 @@ cleanup_on_failure() {
     fi
     rm -rf "$MSM_DIR/frontend/dist.next" 2>/dev/null || true
     if [[ "$UPDATE_SUCCEEDED" != "true" && $exit_code -ne 0 ]]; then
+        write_update_status "error"
         warn "Update nicht abgeschlossen. Es wird bewusst kein Erfolg gemeldet."
         [[ -n "$DB_BACKUP_FILE" ]] && warn "PostgreSQL-Sicherung: $DB_BACKUP_FILE"
         if ${SYSTEMD_AVAILABLE:-false} && $PANEL_WAS_ACTIVE; then
@@ -446,6 +471,7 @@ fi
 # Update durchführen
 # ═══════════════════════════════════════════════════════════════
 
+write_update_status "running"
 echo ""
 if [[ "$UPDATE_MODE" == "git" ]]; then
     echo -e "${YELLOW}Update wird installiert:${NC} $CURRENT_BRANCH ${LOCAL_SHA:0:8} → ${REMOTE_SHA:0:8}"
@@ -1055,6 +1081,8 @@ msm ALL=(root) NOPASSWD: /usr/sbin/ufw status numbered
 msm ALL=(root) NOPASSWD: /usr/local/sbin/msm-iptables
 msm ALL=(root) NOPASSWD: /usr/local/sbin/msm-caddy
 msm ALL=(root) NOPASSWD: /opt/msm/update.sh
+msm ALL=(root) NOPASSWD: /usr/bin/systemctl start --no-block msm-panel-update.service
+msm ALL=(root) NOPASSWD: /bin/systemctl start --no-block msm-panel-update.service
 SUDOEOF
     chmod 440 /etc/sudoers.d/msm-panel
 
@@ -1065,6 +1093,7 @@ Defaults:msm-agent !authenticate
 msm-agent ALL=(root) NOPASSWD: /usr/local/sbin/msm-iptables
 msm-agent ALL=(root) NOPASSWD: /usr/local/sbin/msm-quota
 msm-agent ALL=(root) NOPASSWD: /usr/local/sbin/msm-agent-firewall *
+msm-agent ALL=(root) NOPASSWD: /usr/bin/systemctl restart msm-agent.service, /bin/systemctl restart msm-agent.service
 AGENTSUDOEOF
     chmod 440 /etc/sudoers.d/msm-agent
 
@@ -2115,7 +2144,25 @@ StandardError=journal
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=false
-ReadWritePaths=/opt/msm -/etc/ufw -/var/lib/ufw -/run/ufw -/run/ufw.lock -/run/user -/run/sudo -/etc/caddy -/run/caddy
+ReadWritePaths=/opt/msm -/etc/ufw -/var/lib/ufw -/run/ufw -/run/ufw.lock -/run/user -/run/sudo -/etc/caddy -/run/caddy -/run/systemd
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+    # Panel-Update aus dem Dashboard: eigener Cgroup, damit der Neustart von
+    # msm-panel.service das laufende Update nicht mitbeendet.
+    cat > /etc/systemd/system/msm-panel-update.service <<EOF
+[Unit]
+Description=MSM Panel Update (triggered by panel)
+After=network.target
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/bin/bash $MSM_DIR/update.sh --force
+StandardOutput=journal
+StandardError=journal
 
 [Install]
 WantedBy=multi-user.target
@@ -2268,7 +2315,7 @@ fi
 # scheitert das systemd-Namespacing mit ``status=226/NAMESPACE``.
 # ``-``-Praefix laesst systemd fehlende Pfade still ueberspringen.
 # ``-/run/user`` wird fuer die Verbindung zum Rootless Docker Socket benoetigt.
-GOOD_RWP="ReadWritePaths=/opt/msm -/etc/ufw -/var/lib/ufw -/run/ufw -/run/ufw.lock -/run/user -/run/sudo -/etc/caddy -/run/caddy"
+GOOD_RWP="ReadWritePaths=/opt/msm -/etc/ufw -/var/lib/ufw -/run/ufw -/run/ufw.lock -/run/user -/run/sudo -/etc/caddy -/run/caddy -/run/systemd"
 BAD_RWP_1="ReadWritePaths=/opt/msm /etc/systemd/system /run/ufw /var/lib/ufw /etc/ufw /run/ufw.lock"
 BAD_RWP_2="ReadWritePaths=/opt/msm -/etc/ufw -/var/lib/ufw -/run/ufw -/run/ufw.lock"
 
@@ -2291,6 +2338,10 @@ if [[ -f "$PANEL_UNIT" ]]; then
         fi
         if ! grep -qF "-/etc/caddy" "$PANEL_UNIT"; then
             sed -i 's|^ReadWritePaths=\(.*\)|ReadWritePaths=\1 -/etc/caddy -/run/caddy|' "$PANEL_UNIT"
+            UPDATED_RWP=true
+        fi
+        if ! grep -qF "-/run/systemd" "$PANEL_UNIT"; then
+            sed -i 's|^ReadWritePaths=\(.*\)|ReadWritePaths=\1 -/run/systemd|' "$PANEL_UNIT"
             UPDATED_RWP=true
         fi
     fi
@@ -2629,3 +2680,4 @@ echo -e "    - Prüfe das Panel im Browser"
 echo -e "    - Bei Problemen: Rollback via Backup"
 echo ""
 UPDATE_SUCCEEDED=true
+write_update_status "success"

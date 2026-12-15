@@ -450,12 +450,18 @@ export interface HostInterfacesResponse {
   default_bind_ip: string | null
 }
 
+export interface UpdateExecutionStatus {
+  state: 'idle' | 'running' | 'success' | 'error'
+  updated_at?: string | null
+}
+
 export interface GitUpdateStatus {
   update_available: boolean
   local_sha: string
   remote_sha: string
   branch: string
   updates_automatic: boolean
+  update_execution?: UpdateExecutionStatus
   ok: boolean
   error?: string
 }

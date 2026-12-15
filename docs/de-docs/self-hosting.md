@@ -664,6 +664,18 @@ einer da ist.
 
 ## Schonende Updates ohne harte Unterbrechung (`update.sh`)
 
+Das Update im Dashboard sehen und auslösen nur Nutzer mit dem Recht
+`panel.settings.write` (der Owner hat es immer). Die Anzeige und der
+Statusendpunkt verlangen dasselbe Recht; ein reines Leserecht auf Einstellungen
+reicht nicht. Das Panel startet `update.sh` über die systemd-Unit
+`msm-panel-update.service` und meldet per Sudoers nur `systemctl start --no-block`
+für genau diese Unit. So läuft das Update in einem eigenen Cgroup und wird nicht
+mitbeendet, wenn `update.sh` das Panel neu startet. Den Fortschritt
+(`running`/`success`/`error`) schreibt `update.sh` nach
+`/opt/msm/backend/.update-status.json`; Fehler erscheinen als Fehler im Banner.
+Das Node-Update aktualisiert die Agenten auf Remote-Nodes; der lokale Agent
+wird mit dem Panel-Update erneuert.
+
 `update.sh` baut Frontend und Abhängigkeiten, während das laufende Panel weiter
 erreichbar bleibt, und tauscht bzw. startet Dienste erst am Ende gezielt neu:
 

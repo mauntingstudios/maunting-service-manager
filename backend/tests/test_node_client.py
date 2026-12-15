@@ -316,3 +316,12 @@ def test_invalid_json_error_does_not_expose_auth_token():
         data_str = str(exc_info.value.data)
         assert "super-secret-token" not in err_str
         assert "super-secret-token" not in data_str
+
+
+def test_update_agent_uses_long_timeout_for_pip_install():
+    client = NodeClient(host="http://127.0.0.1:9000", token="synthetic")
+    with patch.object(client, "_request", return_value={"ok": True}) as request:
+        assert client.update_agent(b"archive-bytes") == {"ok": True}
+
+    request.assert_called_once()
+    assert request.call_args.kwargs["timeout"] == 600.0

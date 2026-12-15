@@ -269,6 +269,8 @@ cd /opt/msm
 sudo ./scripts/update.sh
 ```
 
+The update banner and endpoints require the `panel.settings.write` permission (the owner always has it). The panel triggers `update.sh` through the systemd unit `msm-panel-update.service` (own cgroup, so the panel restart does not kill the updater) and `update.sh` writes its progress (`running`/`success`/`error`) to `/opt/msm/backend/.update-status.json`. The node update sends the agent package to remote nodes; the local agent is updated together with the panel.
+
 The updater pulls the latest tested release archive, verifies checksums, runs database migrations idempotently, restarts systemd service units, and performs health-check verifications.
 
 ### Desktop & Mobile Client Updates

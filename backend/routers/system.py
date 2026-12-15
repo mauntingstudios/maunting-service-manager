@@ -388,11 +388,12 @@ async def system_health(
 
 @router.get("/update/status")
 def update_status(
-    _=Depends(require_global("panel.settings.read")),
+    _=Depends(require_global("panel.settings.write")),
 ) -> dict:
-    from services.update_service import get_update_status
+    from services.update_service import get_update_execution_status, get_update_status
     status = get_update_status()
     status["updates_automatic"] = PanelSettingsService.get("updates_automatic", "false") == "true"
+    status["update_execution"] = get_update_execution_status()
     return status
 
 
@@ -425,7 +426,20 @@ def update_nodes_endpoint(
     try:
         res = trigger_node_updates(db)
         if not res["ok"]:
-            raise HTTPException(status_code=500, detail=res.get("error") or res.get("message"))
+            failures = [
+                item
+                for item in res.get("results", [])
+                if not item.get("ok")
+            ]
+            details = "; ".join(
+                f"{item.get('name') or item.get('node_id') or 'Node'}: "
+                f"{item.get('error') or 'Update fehlgeschlagen'}"
+                for item in failures
+            )
+            raise HTTPException(
+                status_code=500,
+                detail=details or res.get("error") or res.get("message"),
+            )
         return res
     finally:
         db.close()
