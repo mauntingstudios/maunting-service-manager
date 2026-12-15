@@ -1,6 +1,7 @@
 import { Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { CreditCard } from 'lucide-react'
+import { KONTO_WEGE } from '../../kontoWege'
 
 export function KontoZahlungsmethoden() {
   const { t } = useTranslation()
@@ -24,19 +25,19 @@ export function KontoZahlungsmethoden() {
         </p>
         <div className="flex flex-wrap gap-2 pt-1">
           <Link
-            to="/konto/abos"
+            to={KONTO_WEGE.abos}
             className="inline-flex min-h-9 items-center rounded-lg border border-outline-variant/40 px-3 text-sm font-semibold text-on-surface hover:bg-surface-container-high"
           >
             {t('shop.konto.nav.abos')}
           </Link>
           <Link
-            to="/konto/rechnungen"
+            to={KONTO_WEGE.rechnungen}
             className="inline-flex min-h-9 items-center rounded-lg border border-outline-variant/40 px-3 text-sm font-semibold text-on-surface hover:bg-surface-container-high"
           >
             {t('shop.konto.nav.rechnungen')}
           </Link>
           <Link
-            to="/konto/bestellungen"
+            to={KONTO_WEGE.bestellungen}
             className="inline-flex min-h-9 items-center rounded-lg border border-outline-variant/40 px-3 text-sm font-semibold text-on-surface hover:bg-surface-container-high"
           >
             {t('shop.konto.zahlungsmethoden.bestellungenLink')}

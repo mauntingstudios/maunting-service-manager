@@ -32,6 +32,7 @@ import type {
 } from '../../api/types'
 import { formatEuro, kurzzeitPreisCent, RABATT_PROZENT } from '../../preis'
 import { isSafeHttpUrl } from '../../safeUrl'
+import { KONTO_WEGE } from '../../kontoWege'
 
 export function KontoAbos() {
   const { t } = useTranslation()
@@ -647,7 +648,7 @@ export function KontoAbos() {
                     )}
                     {zahlungsLink && (
                       <Link
-                        to="/konto/zahlungsmethoden"
+                        to={KONTO_WEGE.zahlungsmethoden}
                         className="rounded-lg border border-status-warning/40 bg-status-warning/10 px-3 py-1.5 text-xs font-medium text-status-warning transition-colors hover:bg-status-warning/20"
                       >
                         {t('shop.konto.abos.zahlungsmethodePruefen')}

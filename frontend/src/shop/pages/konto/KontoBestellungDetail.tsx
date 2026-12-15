@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Link, useParams } from 'react-router-dom'
+import { Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { ArrowLeft, CheckCircle2, Circle } from 'lucide-react'
 import { Badge, Zustandsflaeche } from '@maunting/ui'
@@ -7,21 +7,18 @@ import { shopApi } from '../../api/shopApi'
 import type { Order } from '../../api/types'
 import { ORDER_STATUS_KEY, ORDER_STATUS_VARIANT } from '../../kontoStatus'
 import { formatEuro } from '../../preis'
+import { KONTO_WEGE } from '../../kontoWege'
 
-export function KontoBestellungDetail() {
-  const { id } = useParams()
+export function KontoBestellungDetail({ bestellungId }: { bestellungId: string }) {
   const { t, i18n } = useTranslation()
   const [order, setOrder] = useState<Order | null | undefined>(undefined)
   const datumLocale = i18n.language.startsWith('en') ? 'en-US' : 'de-DE'
 
   useEffect(() => {
     let aktiv = true
-    if (!id) {
-      setOrder(null)
-      return
-    }
+    setOrder(undefined)
     void shopApi
-      .getOrder(id)
+      .getOrder(bestellungId)
       .then((row) => {
         if (aktiv) setOrder(row ?? null)
       })
@@ -31,7 +28,7 @@ export function KontoBestellungDetail() {
     return () => {
       aktiv = false
     }
-  }, [id])
+  }, [bestellungId])
 
   if (order === undefined) {
     return <p className="text-sm text-on-surface-variant">{t('shop.konto.laedt')}</p>
@@ -46,7 +43,7 @@ export function KontoBestellungDetail() {
           text={t('shop.konto.bestellung.nichtGefundenText')}
         />
         <div className="mt-4 text-center">
-          <Link to="/konto/bestellungen" className="text-sm font-semibold text-primary hover:underline">
+          <Link to={KONTO_WEGE.bestellungen} className="text-sm font-semibold text-primary hover:underline">
             {t('shop.konto.bestellung.zurueck')}
           </Link>
         </div>
@@ -98,7 +95,7 @@ export function KontoBestellungDetail() {
   return (
     <div className="space-y-4">
       <Link
-        to="/konto/bestellungen"
+        to={KONTO_WEGE.bestellungen}
         className="inline-flex items-center gap-2 text-sm font-medium text-on-surface-variant hover:text-on-surface"
       >
         <ArrowLeft className="h-4 w-4" aria-hidden="true" />
@@ -190,12 +187,12 @@ export function KontoBestellungDetail() {
 
         <div className="mt-4 flex flex-wrap gap-4 text-sm font-semibold">
           {(order.rechnungId || bezahlt) && (
-            <Link to="/konto/rechnungen" className="text-primary hover:underline">
+            <Link to={KONTO_WEGE.rechnungen} className="text-primary hover:underline">
               {t('shop.konto.bestellung.rechnung')}
             </Link>
           )}
           {bereitgestellt && (
-            <Link to="/konto/abos" className="text-on-surface-variant hover:text-primary">
+            <Link to={KONTO_WEGE.abos} className="text-on-surface-variant hover:text-primary">
               {t('shop.konto.bestellung.zuAbos')}
             </Link>
           )}

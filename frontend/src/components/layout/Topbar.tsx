@@ -1,7 +1,7 @@
-import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
-import { ArrowLeft, Award, CreditCard, ExternalLink, LifeBuoy, LogOut, Menu, Newspaper, ReceiptText, ShieldCheck, ShoppingBag, User as UserIcon, X } from 'lucide-react'
+import { ArrowLeft, Award, CreditCard, ExternalLink, LogOut, Menu, Newspaper, ShieldCheck, ShoppingBag, User as UserIcon, X } from 'lucide-react'
 import { Blatteintrag, Blattmenue, Kurzinfo } from '@maunting/ui'
 import { newsApi } from '@/api/news'
 import { still } from '@/lib/still'
@@ -18,11 +18,6 @@ import { DOCS_IS_BETA } from '@/docs/DocsBetaBanner'
 import { dashboardElternroute, dashboardTitelKey, istDashboardRoute } from '@/desktop/dashboard/dashboardWege'
 import { useHasPermission } from '@/hooks/useHasPermission'
 import { PANEL_HOME } from '@/lib/panelWege'
-import {
-  isSupportWidgetActive,
-  openSupportWidget,
-  subscribeSupportWidgetState,
-} from '@/lib/supportWidgetLoader'
 import { useAuthStore } from '@/stores/authStore'
 import { useMessengerNotificationStore } from '@/stores/messengerNotificationStore'
 import { useTeamInvitationStore } from '@/stores/teamInvitationStore'
@@ -89,11 +84,6 @@ export function Topbar({ onOpenWallet, presenceStatus: propPresenceStatus, effec
   const canManagePasses = useHasPermission('passes.manage')
   const canAccessPasses = isOnline && passesEnabled && (Boolean(user?.is_owner) || canUsePasses || canManagePasses)
   const canViewOperatorDocs = navItems.some((eintrag) => eintrag.to === '/docs')
-  const supportActive = useSyncExternalStore(
-    subscribeSupportWidgetState,
-    isSupportWidgetActive,
-    () => false,
-  )
   const totalMessengerUnread = useMessengerNotificationStore((s) => s.totalUnreadCount)
   const teamInvitationCount = useTeamInvitationStore((s) => s.count)
   const teamInvitationenLaden = useTeamInvitationStore((s) => s.laden)
@@ -163,12 +153,6 @@ export function Topbar({ onOpenWallet, presenceStatus: propPresenceStatus, effec
             icon: <ShoppingBag className="h-4 w-4" />,
             onClick: () => navigate('/'),
           },
-          {
-            key: 'konto',
-            label: t('shop.kopf.konto'),
-            icon: <ReceiptText className="h-4 w-4" />,
-            onClick: () => navigate('/konto/bestellungen'),
-          },
         ]
       : externalShopUrl
         ? [
@@ -201,18 +185,6 @@ export function Topbar({ onOpenWallet, presenceStatus: propPresenceStatus, effec
             icon: <ShieldCheck className="h-4 w-4" />,
             onClick: () => navigate('/privacy'),
           },
-          ...(supportActive
-            ? [
-                {
-                  key: 'support',
-                  label: t('nav.support'),
-                  icon: <LifeBuoy className="h-4 w-4" />,
-                  onClick: () => {
-                    openSupportWidget()
-                  },
-                },
-              ]
-            : []),
         ]),
     ...(canAccessPasses
       ? [
@@ -423,18 +395,11 @@ export function Topbar({ onOpenWallet, presenceStatus: propPresenceStatus, effec
 
           <div className="border-t border-outline-variant/30 py-1">
             {shopEnabled && (
-              <>
-                <Blatteintrag
-                  icon={<ShoppingBag className="h-4 w-4" aria-hidden="true" />}
-                  label={t('shop.kopf.zumShop')}
-                  onClick={() => { setBlattOffen(false); navigate('/') }}
-                />
-                <Blatteintrag
-                  icon={<ReceiptText className="h-4 w-4" aria-hidden="true" />}
-                  label={t('shop.kopf.konto')}
-                  onClick={() => { setBlattOffen(false); navigate('/konto/bestellungen') }}
-                />
-              </>
+              <Blatteintrag
+                icon={<ShoppingBag className="h-4 w-4" aria-hidden="true" />}
+                label={t('shop.kopf.zumShop')}
+                onClick={() => { setBlattOffen(false); navigate('/') }}
+              />
             )}
             {!shopEnabled && externalShopUrl && (
               <Blatteintrag
@@ -449,20 +414,11 @@ export function Topbar({ onOpenWallet, presenceStatus: propPresenceStatus, effec
             <BrowserDownloadBadge variante="zeile" />
             <DesktopAppDownloadBadge variante="zeile" />
             {!canViewOperatorDocs && (
-              <>
-                <Blatteintrag
-                  icon={<ShieldCheck className="h-4 w-4" aria-hidden="true" />}
-                  label={t('shop.fuss.datenschutz')}
-                  onClick={() => { setBlattOffen(false); navigate('/privacy') }}
-                />
-                {supportActive && (
-                  <Blatteintrag
-                    icon={<LifeBuoy className="h-4 w-4" aria-hidden="true" />}
-                    label={t('nav.support')}
-                    onClick={() => { setBlattOffen(false); openSupportWidget() }}
-                  />
-                )}
-              </>
+              <Blatteintrag
+                icon={<ShieldCheck className="h-4 w-4" aria-hidden="true" />}
+                label={t('shop.fuss.datenschutz')}
+                onClick={() => { setBlattOffen(false); navigate('/privacy') }}
+              />
             )}
             {onOpenWallet && (
               <Blatteintrag

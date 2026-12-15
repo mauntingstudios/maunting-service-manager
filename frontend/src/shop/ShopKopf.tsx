@@ -20,6 +20,7 @@ import { PANEL_HOME } from '@/lib/panelWege'
 import { getPassBrandName } from '@/stores/passSummaryStore'
 import { useAuthStore } from '@/stores/authStore'
 import { usePublicSettingsStore } from '@/stores/publicSettingsStore'
+import { KONTO_WEGE } from './kontoWege'
 
 /**
  * Schalter für den Beta-Status des MSM Shops.
@@ -47,22 +48,22 @@ export function ShopKopf() {
 
   const profileMenuItems: ProfileDropdownItem[] = [
     {
-      key: 'konto-profil',
-      label: t('shop.konto.nav.profil'),
+      key: 'profil',
+      label: t('profile.tabs.profile'),
       icon: <UserIcon className="h-4 w-4" />,
-      onClick: () => navigate('/konto/profil'),
+      onClick: () => navigate('/profile'),
     },
     {
-      key: 'konto-bestellungen',
+      key: 'bestellungen',
       label: t('shop.konto.nav.bestellungen'),
       icon: <ReceiptText className="h-4 w-4" />,
-      onClick: () => navigate('/konto/bestellungen'),
+      onClick: () => navigate(KONTO_WEGE.bestellungen),
     },
     {
-      key: 'konto-abos',
+      key: 'abos',
       label: t('shop.konto.nav.abos'),
       icon: <Repeat className="h-4 w-4" />,
-      onClick: () => navigate('/konto/abos'),
+      onClick: () => navigate(KONTO_WEGE.abos),
     },
     ...(canUseAi
       ? [
@@ -74,12 +75,6 @@ export function ShopKopf() {
           },
         ]
       : []),
-    {
-      key: 'dashboard',
-      label: t('shop.kopf.dashboard'),
-      icon: <LayoutDashboard className="h-4 w-4" />,
-      onClick: () => navigate(PANEL_HOME),
-    },
     {
       key: 'logout',
       label: t('nav.logout'),

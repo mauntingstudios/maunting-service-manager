@@ -1,5 +1,5 @@
 import { render, screen } from '@testing-library/react'
-import { MemoryRouter, Route, Routes } from 'react-router-dom'
+import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const { listOrdersMock, getOrderMock } = vi.hoisted(() => ({
@@ -78,10 +78,8 @@ describe('KontoBestellungen', () => {
 
   it('zeigt in KontoBestellungDetail Timeline, Standort-Aufpreis und Rabatt', async () => {
     render(
-      <MemoryRouter initialEntries={['/konto/bestellungen/123']}>
-        <Routes>
-          <Route path="/konto/bestellungen/:id" element={<KontoBestellungDetail />} />
-        </Routes>
+      <MemoryRouter>
+        <KontoBestellungDetail bestellungId="123" />
       </MemoryRouter>,
     )
 
@@ -93,7 +91,7 @@ describe('KontoBestellungen', () => {
     expect(screen.getByText(i18n.t('shop.konto.bestellung.rabattHinweis', { prozent: 10 }))).toBeInTheDocument()
     expect(screen.getByRole('link', { name: i18n.t('shop.konto.bestellung.zuAbos') })).toHaveAttribute(
       'href',
-      '/konto/abos',
+      '/profile?tab=subscriptions',
     )
   })
 })

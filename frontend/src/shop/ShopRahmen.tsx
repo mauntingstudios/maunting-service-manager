@@ -12,6 +12,7 @@ import {
 } from '@/lib/supportWidgetLoader'
 import { getPassBrandName } from '@/stores/passSummaryStore'
 import { usePublicSettingsStore } from '@/stores/publicSettingsStore'
+import { KONTO_WEGE } from './kontoWege'
 import { ShopPromoBanner } from './components/ShopPromoBanner'
 import { ShopKopf } from './ShopKopf'
 import { isSafeHttpUrl, isSafeRelativePath } from './safeUrl'
@@ -105,12 +106,12 @@ export function ShopRahmen() {
                 </p>
                 <ul className="space-y-1.5">
                   <li>
-                    <Link to="/konto/bestellungen" className="hover:text-on-surface">
-                      {t('shop.kopf.konto')}
+                    <Link to={KONTO_WEGE.bestellungen} className="hover:text-on-surface">
+                      {t('shop.konto.nav.bestellungen')}
                     </Link>
                   </li>
                   <li>
-                    <Link to="/konto/abos" className="hover:text-on-surface">
+                    <Link to={KONTO_WEGE.abos} className="hover:text-on-surface">
                       {t('shop.konto.nav.abos')}
                     </Link>
                   </li>

@@ -1684,7 +1684,7 @@ Zeitpunkt: {start_str}{loc_line}
     ) -> bool:
         """Verschickt eine neu ausgestellte Shop-Rechnung automatisch per E-Mail mit PDF-Anhang."""
         base = (settings.panel_url or "").rstrip("/")
-        rechnungen_url = f"{base}/konto/rechnungen" if base else "/konto/rechnungen"
+        rechnungen_url = f"{base}/profile?tab=invoices" if base else "/profile?tab=invoices"
         subject = f"Deine Rechnung {invoice_number} (Bestellung {order_number})"
         anrede_name = buyer_name.strip() or "Kundin / Kunde"
         brand = EmailService._brand_name()
@@ -1788,7 +1788,7 @@ Du kannst alle Rechnungen auch jederzeit in deinem Kundenkonto einsehen:
         purge_label = purge_utc.astimezone(timezone.utc).strftime("%d.%m.%Y um %H:%M UTC")
         anrede_name = customer_name.strip() or "Kundin / Kunde"
         base = (settings.panel_url or "").rstrip("/")
-        target_url = payment_url or (f"{base}/konto/abos" if base else "/konto/abos")
+        target_url = payment_url or (f"{base}/profile?tab=subscriptions" if base else "/profile?tab=subscriptions")
 
         body = f"""Hallo {anrede_name},
 

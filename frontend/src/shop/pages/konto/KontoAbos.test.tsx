@@ -254,7 +254,7 @@ describe('KontoAbos', () => {
     ).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Zahlungsmethode prüfen' })).toHaveAttribute(
       'href',
-      '/konto/zahlungsmethoden',
+      '/profile?tab=payment-methods',
     )
 
     fireEvent.click(screen.getByRole('button', { name: 'Zum Laufzeitende kündigen' }))

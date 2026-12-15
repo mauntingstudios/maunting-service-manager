@@ -37,7 +37,6 @@
     "chat": "Messenger",
     "documents": "Maunting Docs",
     "news": "Neuigkeiten",
-    "support": "Support",
     "legalAndSupport": "Rechtliches & Support"
   },
   "navGroups": {
@@ -5936,6 +5935,7 @@
       "identitaet": "Identität",
       "schutz": "Schutz",
       "arbeit": "Arbeit",
+      "shop": "Shop",
       "gefahr": "Gefahr"
     },
     "tabs": {
@@ -7678,7 +7678,6 @@
       "navigation": "Shop-Navigation",
       "anmelden": "Anmelden",
       "registrieren": "Registrieren",
-      "konto": "Mein Konto",
       "dashboard": "Dashboard",
       "spiele": "Spiele",
       "standorte": "Standorte",
@@ -7688,7 +7687,6 @@
       "zumShop": "Zum Shop",
       "kiChat": "KI-Chat",
       "bereiche": "Shop-Bereiche",
-      "support": "Support",
       "menueOeffnen": "Menü öffnen"
     },
     "fuss": {
@@ -8116,20 +8114,12 @@
       "inklusiveSteuer": "inkl. gesetzlicher USt."
     },
     "konto": {
-      "kicker": "Dein Konto",
-      "titel": "Mein Konto",
-      "untertitel": "Bestellungen, Rechnungen, Abos und Kontoeinstellungen an einem Ort.",
-      "demo": "Demo-Daten",
-      "navigation": "Konto-Navigation",
-      "zurueck": "Zurück zum Shop",
-      "zumPanel": "Zum Panel",
       "laedt": "Wird geladen …",
       "nav": {
         "bestellungen": "Bestellungen",
         "rechnungen": "Rechnungen",
         "zahlungsmethoden": "Zahlungsmethoden",
-        "abos": "Abos",
-        "profil": "Profil & Sicherheit"
+        "abos": "Abos"
       },
       "bestellungen": {
         "titel": "Bestellungen",

@@ -12,6 +12,7 @@ import { useAuthStore } from '@/stores/authStore'
 import { still } from '@/lib/still'
 import { shopFehlerText } from '../fehler'
 import { formatEuro } from '../preis'
+import { KONTO_WEGE } from '../kontoWege'
 
 const EMAIL_MUSTER = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 export const APP_DEEPLINK_MUSTER = /^(maunting|msm):\/\/\S+$/i
@@ -306,7 +307,7 @@ export function ShopKasseRahmen({
               </a>
             )}
             <Link
-              to="/konto/bestellungen"
+              to={KONTO_WEGE.bestellungen}
               className="inline-flex min-h-11 items-center justify-center rounded-lg bg-primary px-4 text-sm font-semibold text-on-primary"
             >
               {t('shop.kasse.zurBestellung')}

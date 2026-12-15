@@ -6,6 +6,7 @@ import { shopApi } from '../../api/shopApi'
 import type { Order } from '../../api/types'
 import { ORDER_STATUS_KEY, ORDER_STATUS_VARIANT } from '../../kontoStatus'
 import { formatEuro } from '../../preis'
+import { KONTO_WEGE } from '../../kontoWege'
 
 export function KontoBestellungen() {
   const { t, i18n } = useTranslation()
@@ -51,7 +52,7 @@ export function KontoBestellungen() {
         return (
           <Link
             key={order.id}
-            to={`/konto/bestellungen/${order.id}`}
+            to={KONTO_WEGE.bestellung(order.id)}
             className="msm-card block rounded-2xl border border-outline-variant/30 bg-surface-container-low/80 p-4 transition-colors hover:border-primary/40"
           >
             <div className="flex flex-wrap items-center justify-between gap-3">

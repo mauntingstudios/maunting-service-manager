@@ -178,7 +178,7 @@ def create_checkout_session(
 
     resolved_success = _resolve_url(
         success_url,
-        f"{base}/konto/bestellungen?checkout=erfolg&bestellung={order.id}",
+        f"{base}/profile?tab=orders&order={order.id}",
     )
     resolved_cancel = _resolve_url(
         cancel_url,
