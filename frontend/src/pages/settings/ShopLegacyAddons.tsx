@@ -3,11 +3,11 @@ import { useTranslation } from 'react-i18next'
 import { Badge, Button, Dropdown, Spinner, Zustandsflaeche } from '@maunting/ui'
 import {
   shopAdminApi,
-  type AddonScope,
   type ShopAddonCategory,
   type ShopLegacyAddon,
 } from '@/api/shop'
 import { useHasPermission } from '@/hooks/useHasPermission'
+import { umfangFuerKategorie } from '@/shop/addonUmfang'
 import { toast } from '@/stores/toastStore'
 import { shopFehlerText } from '@/shop/fehler'
 
@@ -16,14 +16,6 @@ interface LegacyDraft {
 }
 
 const KATEGORIEN: ShopAddonCategory[] = ['disk', 'vault']
-
-/**
- * Der Umfang folgt der Kategorie, nicht der Klickreihenfolge: die Platte gilt
- * pro Server, der Tresor fuer das Konto. Ein anderer Umfang wird abgelehnt.
- */
-function umfangFuerKategorie(category: ShopAddonCategory): AddonScope {
-  return category === 'disk' ? 'server' : 'account'
-}
 
 /**
  * Alte Add-ons ohne Umfang. Maik entscheidet pro Zeile, ob die Platte oder der

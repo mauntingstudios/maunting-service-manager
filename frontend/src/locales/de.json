@@ -5459,6 +5459,7 @@
         "umfangKonto": "Konto",
         "umfangServer": "Ein Server",
         "umfangUnklar": "Umfang unklar",
+        "umfangFalsch": "Der Umfang dieses Add-ons passt nicht zur Kategorie. Beim Bearbeiten und Speichern wird er angepasst.",
         "umfangKontoHinweis": "Der Kunde bekommt das Extra für sein Konto.",
         "umfangServerHinweis": "Das Extra gilt für genau einen Server. Der Kunde wählt den Server bei der Bestellung.",
         "zeitraum": "Zeitraum",

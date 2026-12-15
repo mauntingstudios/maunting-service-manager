@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import i18n from '@/i18n'
 
@@ -144,5 +144,96 @@ describe('ShopAddonsEditor', () => {
         }),
       )
     })
+  })
+
+  it('legt Extra-Slots nur servergebunden an und bietet keinen Konto-Umfang an', async () => {
+    render(<ShopAddonsEditor />)
+    fireEvent.click(
+      screen.getByRole('button', { name: i18n.t('settings.shop.addons.neu') }),
+    )
+    const dialog = await screen.findByRole('dialog')
+
+    fireEvent.click(
+      within(dialog).getByRole('button', {
+        name: i18n.t('settings.shop.addons.kategorie'),
+      }),
+    )
+    fireEvent.click(
+      await screen.findByRole('option', {
+        name: i18n.t('settings.shop.addons.katSlots'),
+      }),
+    )
+
+    expect(
+      within(dialog).queryByText(i18n.t('settings.shop.addons.umfangKonto')),
+    ).toBeNull()
+    expect(
+      within(dialog).getByText(i18n.t('settings.shop.addons.umfangServer')),
+    ).toBeInTheDocument()
+    expect(
+      within(dialog).queryByRole('button', {
+        name: i18n.t('settings.shop.addons.rolle'),
+      }),
+    ).toBeNull()
+
+    fireEvent.change(within(dialog).getByLabelText(i18n.t('settings.shop.addons.name')), {
+      target: { value: 'Extra Slots' },
+    })
+    fireEvent.change(
+      within(dialog).getByLabelText(i18n.t('settings.shop.addons.extraSlots')),
+      { target: { value: '5' } },
+    )
+    fireEvent.click(
+      within(dialog).getByRole('button', {
+        name: i18n.t('settings.shop.addons.speichern'),
+      }),
+    )
+
+    await waitFor(() => {
+      expect(createAddonMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          slug: 'extra-slots',
+          category: 'slots',
+          scope: 'server',
+          role_id: null,
+          extra_slots: 5,
+        }),
+      )
+    })
+  })
+
+  it('meldet bestehende Add-ons mit falschem Umfang, ohne sie zu loeschen', async () => {
+    listAddonsMock.mockResolvedValue([
+      {
+        id: 8,
+        slug: 'slots-konto',
+        name: 'Alte Extra-Slots',
+        description: null,
+        category: 'slots',
+        price_cents: 299,
+        currency: 'EUR',
+        billing_interval: 'month',
+        tax_rate_percent: 19,
+        extra_slots: 5,
+        extra_storage_mb: null,
+        extra_backups: null,
+        extra_ai_tokens: null,
+        extra_vault_mb: null,
+        ai_period: 'month',
+        scope: 'account',
+        role_id: null,
+        role_benefits: null,
+        active: true,
+        sort_order: 0,
+        created_at: '2026-11-21T00:00:00+00:00',
+        updated_at: '2026-11-21T00:00:00+00:00',
+      },
+    ])
+    render(<ShopAddonsEditor />)
+
+    expect(await screen.findByText('Alte Extra-Slots')).toBeInTheDocument()
+    expect(
+      screen.getByText(i18n.t('settings.shop.addons.umfangFalsch')),
+    ).toBeInTheDocument()
   })
 })
