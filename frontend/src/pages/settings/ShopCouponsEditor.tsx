@@ -189,6 +189,7 @@ export function ShopCouponsEditor() {
   const bereichLabel = (scope: ShopCouponScope) => {
     if (scope === 'plans') return t('settings.shop.coupons.bereichTarife')
     if (scope === 'addons') return t('settings.shop.coupons.bereichAddons')
+    if (scope === 'pass') return t('settings.shop.coupons.bereichPass')
     return t('settings.shop.coupons.bereichAlle')
   }
 
@@ -478,6 +479,7 @@ export function ShopCouponsEditor() {
                       { value: 'all', label: t('settings.shop.coupons.bereichAlle') },
                       { value: 'plans', label: t('settings.shop.coupons.bereichTarife') },
                       { value: 'addons', label: t('settings.shop.coupons.bereichAddons') },
+                      { value: 'pass', label: t('settings.shop.coupons.bereichPass') },
                     ]}
                     aria-label={t('settings.shop.coupons.bereich')}
                   />

@@ -548,7 +548,7 @@ describe('ShopKasse', () => {
     expect(firstOpts.idempotencyKey).not.toBe(secondOpts.idempotencyKey)
   })
 
-  it('blockiert Absenden bei fehlender Adresse oder ungueltiger E-Mail clientseitig', async () => {
+  it('blockiert Absenden bei ungueltiger E-Mail und unvollstaendiger Anschrift', async () => {
     useAuthStore.setState({
       isAuthenticated: true,
       user: { id: 1, username: 'kunde', is_owner: false } as never,
@@ -564,6 +564,52 @@ describe('ShopKasse', () => {
     fireEvent.click(screen.getByRole('button', { name: i18n.t('shop.kasse.zahlen') }))
     expect(await screen.findByText(i18n.t('shop.kasse.emailUngueltig'))).toBeInTheDocument()
     expect(hoisted.createOrder).not.toHaveBeenCalled()
+
+    // Rechnungsadresse ist optional, aber nie teilweise ausfuellen.
+    fireEvent.change(screen.getByLabelText(i18n.t('shop.kasse.email')), {
+      target: { value: 'kunde@example.com' },
+    })
+    fireEvent.change(screen.getByLabelText(i18n.t('shop.kasse.name')), {
+      target: { value: 'Nur Name' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('shop.kasse.zahlen') }))
+    expect(await screen.findByText(i18n.t('shop.kasse.adresseFehlt'))).toBeInTheDocument()
+    expect(hoisted.createOrder).not.toHaveBeenCalled()
+  })
+
+  it('erlaubt Checkout nur mit Rechnungs-E-Mail ohne Anschrift', async () => {
+    hoisted.createOrder.mockResolvedValue({ id: 121, number: 'MSM-2026-000121' })
+    hoisted.checkout.mockRejectedValue(
+      new SanitizedApiError('Stripe ist nicht konfiguriert', {
+        status: 409,
+        code: 'stripe_not_configured',
+      }),
+    )
+    hoisted.payDemo.mockResolvedValue({ id: 121, number: 'MSM-2026-000121' })
+    useAuthStore.setState({
+      isAuthenticated: true,
+      user: { id: 1, username: 'kunde', is_owner: false } as never,
+      isLoading: false,
+    })
+
+    zeige('/shop/palworld/kasse')
+    expect(await screen.findByText('Palworld API')).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText(i18n.t('shop.kasse.email')), {
+      target: { value: 'kunde@example.com' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('shop.kasse.zahlen') }))
+
+    expect(await screen.findByText('MSM-2026-000121')).toBeInTheDocument()
+    expect(hoisted.createOrder).toHaveBeenCalledWith(
+      expect.objectContaining({ buyer_email: 'kunde@example.com' }),
+      { idempotencyKey: expect.any(String) },
+    )
+    const payload = hoisted.createOrder.mock.calls[0][0] as Record<string, unknown>
+    expect(payload).not.toHaveProperty('buyer_name')
+    expect(payload).not.toHaveProperty('buyer_street')
+    expect(payload).not.toHaveProperty('buyer_postal_code')
+    expect(payload).not.toHaveProperty('buyer_city')
+    expect(payload).not.toHaveProperty('buyer_country')
   })
 
   it('lehnt unsichere checkout_url ab und macht Button nach createOrder-Fehler wieder klickbar', async () => {

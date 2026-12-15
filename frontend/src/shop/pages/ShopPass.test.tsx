@@ -8,6 +8,21 @@ import { useAuthStore } from '@/stores/authStore'
 import { DEFAULT_PUBLIC_SETTINGS, usePublicSettingsStore } from '@/stores/publicSettingsStore'
 import { ShopPass } from './ShopPass'
 
+const shopHoisted = vi.hoisted(() => ({
+  getPromos: vi.fn(),
+}))
+
+vi.mock('@/api/shop', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/api/shop')>()
+  return {
+    ...actual,
+    shopCatalogApi: {
+      ...actual.shopCatalogApi,
+      getPromos: shopHoisted.getPromos,
+    },
+  }
+})
+
 vi.mock('@/api/passes', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/api/passes')>()
   return {
@@ -115,6 +130,7 @@ describe('ShopPass (Öffentliche Pass-Storefront)', () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
+    shopHoisted.getPromos.mockReset().mockResolvedValue({ banner: null, banners: [], badges: [] })
     useAuthStore.setState({ isAuthenticated: false, user: null })
     usePublicSettingsStore.setState({
       ...DEFAULT_PUBLIC_SETTINGS,
@@ -164,6 +180,75 @@ describe('ShopPass (Öffentliche Pass-Storefront)', () => {
     // Gast klickt auf "Tarif wählen" -> weiter zum Login
     fireEvent.click(screen.getByRole('button', { name: i18n.t('passes.choosePlan') }))
     expect(await screen.findByText('Login-Ziel')).toBeInTheDocument()
+  })
+
+  it('führt angemeldete Nutzer mit Plan, Intervall und Coupon zur Shop-Pass-Kasse und zeigt Pass-Badges', async () => {
+    shopHoisted.getPromos.mockResolvedValue({
+      banner: null,
+      banners: [],
+      badges: [
+        {
+          code: 'PASS20',
+          name: 'Pass-Aktion',
+          discount_type: 'percent',
+          discount_value: 20,
+          scope: 'pass',
+          target_plan_ids: [],
+        },
+        {
+          code: 'PLANS10',
+          name: 'Nur Tarife',
+          discount_type: 'percent',
+          discount_value: 10,
+          scope: 'plans',
+          target_plan_ids: [],
+        },
+      ],
+    })
+    vi.mocked(passesApi.getPassesOverview).mockResolvedValue({
+      enabled: true,
+      brand_name: 'CloudForge Pass',
+      is_owner: false,
+      active_modules: { ai: true, vault: true, server: true },
+      current_plan: null,
+      subscription: null,
+      usage: {
+        ai_monthly_tokens_used: 0,
+        ai_monthly_tokens_limit: null,
+        vault_used_bytes: 0,
+        vault_quota_bytes: null,
+        ai_projects_count: 0,
+        ai_projects_limit: null,
+        ai_project_used_bytes: 0,
+        ai_project_quota_bytes: null,
+        lifetime_servers_active: 0,
+        lifetime_servers_limit: null,
+        custom_cosmetics_count: 0,
+        custom_cosmetics_limit: 0,
+      },
+      plans: makeCatalog().plans,
+      payment_mode: 'demo',
+      billing_defaults: null,
+    })
+    useAuthStore.setState({
+      isAuthenticated: true,
+      user: { id: 1, username: 'kunde', is_owner: false } as never,
+    })
+
+    render(
+      <MemoryRouter initialEntries={['/pass?coupon=PASS20']}>
+        <Routes>
+          <Route path="/pass" element={<ShopPass />} />
+          <Route path="/pass/kasse" element={<div>Pass-Kasse-Ziel</div>} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByText('20 %')).toBeInTheDocument()
+    expect(screen.queryByText('10 %')).not.toBeInTheDocument()
+    fireEvent.click(await screen.findByRole('tab', { name: i18n.t('passes.interval.yearly') }))
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('passes.choosePlan') }))
+    expect(await screen.findByText('Pass-Kasse-Ziel')).toBeInTheDocument()
   })
 
   it('blendet Storefront sauber aus, wenn passes_enabled false ist', () => {

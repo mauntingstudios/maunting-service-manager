@@ -1,4 +1,5 @@
 import { fireEvent, render, screen } from '@testing-library/react'
+import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import i18n from '@/i18n'
 import { usePublicSettingsStore } from '@/stores/publicSettingsStore'
@@ -18,7 +19,15 @@ vi.mock('@/api/shop', async (importOriginal) => {
   }
 })
 
-import { ShopPromoBanner } from './ShopPromoBanner'
+import { ShopPromoBanner, scopePasstZuPfad } from './ShopPromoBanner'
+
+function zeige(pfad = '/') {
+  return render(
+    <MemoryRouter initialEntries={[pfad]}>
+      <ShopPromoBanner />
+    </MemoryRouter>,
+  )
+}
 
 describe('ShopPromoBanner', () => {
   beforeEach(() => {
@@ -64,7 +73,7 @@ describe('ShopPromoBanner', () => {
   it('waehlt genau einen zufaelligen Gutschein mit Design-DNA-Backdrop und schliesst komplett', async () => {
     const spy = vi.spyOn(Math, 'random').mockReturnValue(0.8)
     try {
-      render(<ShopPromoBanner />)
+      zeige()
 
       expect(await screen.findByText('10 % auf alle Add-ons')).toBeInTheDocument()
       expect(screen.getByText('WEEK10')).toBeInTheDocument()
@@ -87,7 +96,7 @@ describe('ShopPromoBanner', () => {
       configurable: true,
     })
     try {
-      render(<ShopPromoBanner />)
+      zeige()
 
       const dialog = await screen.findByRole('dialog')
       expect(dialog).toHaveAttribute('aria-modal', 'true')
@@ -106,7 +115,7 @@ describe('ShopPromoBanner', () => {
   it('schliesst die Promo ueber die Escape-Taste komplett und merkt den Cooldown', async () => {
     const spy = vi.spyOn(Math, 'random').mockReturnValue(0)
     try {
-      render(<ShopPromoBanner />)
+      zeige()
       expect(await screen.findByText('FLASH25')).toBeInTheDocument()
 
       fireEvent.keyDown(window, { key: 'Escape' })
@@ -115,5 +124,55 @@ describe('ShopPromoBanner', () => {
     } finally {
       spy.mockRestore()
     }
+  })
+
+  it('filtert Banner nach Geltungsbereich der Route', async () => {
+    expect(scopePasstZuPfad('pass', '/pass')).toBe(true)
+    expect(scopePasstZuPfad('pass', '/pass/kasse')).toBe(true)
+    expect(scopePasstZuPfad('pass', '/shop/palworld')).toBe(false)
+    expect(scopePasstZuPfad('pass', '/')).toBe(false)
+    expect(scopePasstZuPfad('plans', '/shop/palworld/kasse')).toBe(true)
+    expect(scopePasstZuPfad('plans', '/pass')).toBe(false)
+    expect(scopePasstZuPfad('addons', '/shop/addon/12/kasse')).toBe(true)
+    expect(scopePasstZuPfad('addons', '/shop/palworld')).toBe(false)
+    expect(scopePasstZuPfad('all', '/pass')).toBe(true)
+    expect(scopePasstZuPfad('all', '/shop/addon/12/kasse')).toBe(true)
+
+    hoisted.getPromos.mockResolvedValue({
+      banner: null,
+      banners: [
+        {
+          code: 'PASSONLY',
+          name: 'Pass-Aktion',
+          promo_text: '20 % nur auf den Pass',
+          discount_type: 'percent',
+          discount_value: 20,
+          scope: 'pass',
+          cooldown_hours: 6,
+          valid_until: null,
+        },
+        {
+          code: 'PLANSONLY',
+          name: 'Tarif-Aktion',
+          promo_text: '15 % nur auf Tarife',
+          discount_type: 'percent',
+          discount_value: 15,
+          scope: 'plans',
+          cooldown_hours: 6,
+          valid_until: null,
+        },
+      ],
+      badges: [],
+    })
+
+    const first = zeige('/pass')
+    expect(await screen.findByText('PASSONLY')).toBeInTheDocument()
+    expect(screen.getByText(i18n.t('shop.promo.scopePass'))).toBeInTheDocument()
+    expect(screen.queryByText('PLANSONLY')).not.toBeInTheDocument()
+    first.unmount()
+
+    zeige('/shop/palworld')
+    expect(await screen.findByText('PLANSONLY')).toBeInTheDocument()
+    expect(screen.queryByText('PASSONLY')).not.toBeInTheDocument()
   })
 })

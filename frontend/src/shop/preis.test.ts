@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import {
   cpuZuProzent,
+  findeAddonRabattLabel,
+  findePassRabattLabel,
+  findeSpielRabattLabel,
   formatCpuLabel,
   formatEuro,
   kurzzeitPreisCent,
@@ -161,6 +164,28 @@ describe('Shop-Preislogik', () => {
       { shop_short_durations_enabled: true, shop_short_duration_tiers: stufen },
     )
     expect(deaktiviert).toEqual({ cent: 1000, tage: null })
+  })
+
+  it('ordnet Gutschein-Badges dem passenden Bereich zu', () => {
+    const badges = [
+      { code: 'PLAN10', name: 'Tarife', discount_type: 'percent' as const, discount_value: 10, scope: 'plans' as const, target_plan_ids: [] },
+      { code: 'ADDON20', name: 'Add-ons', discount_type: 'percent' as const, discount_value: 20, scope: 'addons' as const, target_plan_ids: [] },
+      { code: 'PASS30', name: 'Pass', discount_type: 'percent' as const, discount_value: 30, scope: 'pass' as const, target_plan_ids: [] },
+    ]
+    expect(findeSpielRabattLabel(badges, [7])).toBe('10 %')
+    expect(findeAddonRabattLabel(badges)).toBe('20 %')
+    expect(findePassRabattLabel(badges)).toBe('30 %')
+
+    const nurPass = [badges[2]]
+    expect(findeSpielRabattLabel(nurPass, [7])).toBeNull()
+    expect(findeAddonRabattLabel(nurPass)).toBeNull()
+
+    const alle = [
+      { code: 'ALL5', name: 'Alle', discount_type: 'percent' as const, discount_value: 5, scope: 'all' as const, target_plan_ids: [] },
+    ]
+    expect(findeSpielRabattLabel(alle, [7])).toBe('5 %')
+    expect(findeAddonRabattLabel(alle)).toBe('5 %')
+    expect(findePassRabattLabel(alle)).toBe('5 %')
   })
 
   it('rechnet konfigurierbaren Festplattenspeicher in Schritten dazu', () => {

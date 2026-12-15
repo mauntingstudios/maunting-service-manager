@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { MemoryRouter } from 'react-router-dom'
+import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import i18n from '@/i18n'
 import * as passesApi from '@/api/passes'
@@ -186,49 +186,41 @@ describe('Passes Seite (Konto-Abo-Pass)', () => {
     expect(screen.getByText(/99,90 €|99.90 €/)).toBeInTheDocument()
   })
 
-  it('öffnet Checkout-Dialog, lehnt Selbstgeschenk ab und bucht Geschenk per Benutzername', async () => {
+  it('bucht im Dashboard nicht selbst, sondern fuehrt mit Hinweis in den Shop', async () => {
     vi.mocked(passesApi.getPassesOverview).mockResolvedValue(makeOverview())
-    vi.mocked(passesApi.checkoutPassPlan).mockResolvedValue({
-      order_id: 90,
-      order_number: 'ORD-PASS-90',
-      status: 'paid',
-      gross_cents: 999,
-      currency: 'EUR',
-      checkout_url: null,
-    })
 
     render(
-      <MemoryRouter>
-        <Passes />
+      <MemoryRouter initialEntries={['/passes']}>
+        <Routes>
+          <Route path="/passes" element={<Passes />} />
+          <Route path="/pass" element={<div>Shop-Pass-Ziel</div>} />
+        </Routes>
       </MemoryRouter>,
     )
 
-    const chooseBtn = await screen.findByRole('button', { name: i18n.t('passes.choosePlan') })
-    fireEvent.click(chooseBtn)
+    expect(
+      await screen.findByText(i18n.t('passes.shopOnlyHint')),
+    ).toBeInTheDocument()
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
 
-    const dialog = await screen.findByRole('dialog')
-    fireEvent.click(within(dialog).getByRole('switch', { name: i18n.t('passes.checkout.giftToggle') }))
-
-    fireEvent.change(within(dialog).getByLabelText(i18n.t('passes.checkout.recipientLabel')), {
-      target: { value: 'kian_m' },
-    })
-    fireEvent.click(within(dialog).getByRole('button', { name: i18n.t('passes.checkout.submit') }))
-    expect(within(dialog).getByText(i18n.t('passes.checkout.selfGiftError'))).toBeInTheDocument()
+    fireEvent.click(await screen.findByRole('button', { name: i18n.t('passes.goToShop') }))
+    expect(await screen.findByText('Shop-Pass-Ziel')).toBeInTheDocument()
     expect(passesApi.checkoutPassPlan).not.toHaveBeenCalled()
 
-    fireEvent.change(within(dialog).getByLabelText(i18n.t('passes.checkout.recipientLabel')), {
-      target: { value: 'mara' },
-    })
-    fireEvent.click(within(dialog).getByRole('button', { name: i18n.t('passes.checkout.submit') }))
-    await waitFor(() =>
-      expect(passesApi.checkoutPassPlan).toHaveBeenCalledWith(
-        expect.objectContaining({
-          plan_id: 3,
-          billing_interval: 'month',
-          target_username: 'mara',
-        }),
-      ),
+    // Auch der Tarif-Button fuehrt nur in den Shop, kein Checkout im Dashboard.
+    const { unmount } = render(
+      <MemoryRouter initialEntries={['/passes']}>
+        <Routes>
+          <Route path="/passes" element={<Passes />} />
+          <Route path="/pass" element={<div>Shop-Pass-Ziel</div>} />
+        </Routes>
+      </MemoryRouter>,
     )
+    fireEvent.click(await screen.findByRole('button', { name: i18n.t('passes.choosePlan') }))
+    expect(await screen.findAllByText('Shop-Pass-Ziel')).toHaveLength(2)
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(passesApi.checkoutPassPlan).not.toHaveBeenCalled()
+    unmount()
   })
 
   it('erlaubt Kündigungs-Rücknahme bei vorgemerkter Kündigung und zeigt Hinweis bei deaktiviertem Modul', async () => {

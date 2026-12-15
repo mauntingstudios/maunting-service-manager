@@ -422,6 +422,96 @@ def test_checkout_monthly_yearly_gifting_cancel_reactivate_and_double_sub_guard(
     db.rollback()
 
 
+def test_pass_checkout_coupon_scope_and_optional_invoice_address(
+    client: TestClient, db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("services.pass_service.settings.debug", True, raising=False)
+    monkeypatch.setattr("services.stripe_settings_service.configured", lambda: False)
+    pass_entitlement_service.ensure_default_pass_plans(db)
+    pro = db.query(PassPlan).filter(PassPlan.slug == "pro").one()
+    db.add_all(
+        [
+            ShopCoupon(
+                code="PASS20",
+                name="Nur Pass",
+                discount_type="percent",
+                discount_value=20,
+                currency="EUR",
+                scope="pass",
+                active=True,
+            ),
+            ShopCoupon(
+                code="PLAN20",
+                name="Nur Tarife",
+                discount_type="percent",
+                discount_value=20,
+                currency="EUR",
+                scope="plans",
+                active=True,
+            ),
+        ]
+    )
+    db.commit()
+
+    buyer, b_pw = _make_user(db)
+    b_cookies, b_csrf = _login(client, buyer.username, b_pw)
+
+    # Tarif-Gutschein funktioniert nicht fuer den Pass.
+    wrong_scope = client.post(
+        "/api/passes/checkout",
+        cookies=b_cookies,
+        headers={"X-CSRF-Token": b_csrf},
+        json={
+            "plan_id": pro.id,
+            "billing_interval": "month",
+            "coupon_code": "PLAN20",
+            "use_demo": True,
+            "buyer_email": "kunde@example.de",
+        },
+    )
+    assert wrong_scope.status_code == 422
+    assert "Server-Tarife" in wrong_scope.text
+
+    # Teilweise Anschrift bleibt ungueltig.
+    partial = client.post(
+        "/api/passes/checkout",
+        cookies=b_cookies,
+        headers={"X-CSRF-Token": b_csrf},
+        json={
+            "plan_id": pro.id,
+            "billing_interval": "month",
+            "use_demo": True,
+            "buyer_email": "kunde@example.de",
+            "buyer_name": "Nur Name",
+        },
+    )
+    assert partial.status_code == 422
+    assert "Rechnungsfelder" in partial.text
+
+    # Pass-Gutschein funktioniert mit reiner Rechnungs-E-Mail ohne Anschrift.
+    ok = client.post(
+        "/api/passes/checkout",
+        cookies=b_cookies,
+        headers={"X-CSRF-Token": b_csrf},
+        json={
+            "plan_id": pro.id,
+            "billing_interval": "month",
+            "coupon_code": "PASS20",
+            "use_demo": True,
+            "buyer_email": "kunde@example.de",
+        },
+    )
+    assert ok.status_code == 200, ok.text
+    data = ok.json()
+    assert data["gross_cents"] == round(pro.monthly_price_cents * 0.8)
+    order = db.get(ShopOrder, data["order_id"])
+    assert order is not None
+    assert order.coupon_code == "PASS20"
+    assert order.buyer_email == "kunde@example.de"
+    assert order.buyer_name is None
+    assert order.buyer_street is None
+
+
 def test_stripe_sync_refund_expiry_and_profile_privacy(
     client: TestClient, db: Session, monkeypatch: pytest.MonkeyPatch
 ) -> None:

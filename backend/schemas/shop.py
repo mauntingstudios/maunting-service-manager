@@ -18,7 +18,7 @@ AddonScope = Literal["account", "server"]
 #: Zeitraum eines KI-Kontingents; getrennt verkauft, nie umgerechnet.
 AiPeriod = Literal["day", "month"]
 CouponDiscountType = Literal["percent", "fixed_cents"]
-CouponScope = Literal["all", "plans", "addons"]
+CouponScope = Literal["all", "plans", "addons", "pass"]
 
 
 class ShopPlanWrite(BaseModel):
@@ -467,7 +467,7 @@ class ShopCouponResponse(BaseModel):
 
 class ShopCouponPreviewRequest(BaseModel):
     code: str = Field(..., min_length=1, max_length=48)
-    kind: Literal["plan", "addon"] = "plan"
+    kind: Literal["plan", "addon", "pass"] = "plan"
     plan_id: int | None = Field(None, ge=1)
     gross_cents: int = Field(..., ge=0, le=100_000_000)
 

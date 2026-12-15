@@ -369,7 +369,7 @@ export interface ShopAddonSwitchResponse {
 }
 
 export type ShopCouponDiscountType = 'percent' | 'fixed_cents'
-export type ShopCouponScope = 'all' | 'plans' | 'addons'
+export type ShopCouponScope = 'all' | 'plans' | 'addons' | 'pass'
 
 export interface ShopCoupon {
   id: number
@@ -558,7 +558,7 @@ export const shopCatalogApi = {
   getPromos: () => api<ShopPublicPromosResponse>('/shop/promos'),
   previewCoupon: (payload: {
     code: string
-    kind?: 'plan' | 'addon'
+    kind?: 'plan' | 'addon' | 'pass'
     plan_id?: number | null
     gross_cents: number
   }) =>

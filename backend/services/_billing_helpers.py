@@ -80,7 +80,15 @@ def normalize_buyer_fields(
         "buyer_country": ((buyer_country or "").strip().upper() or None),
         "buyer_email": (buyer_email or "").strip() or None,
     }
-    if any(vals.values()) and not all(vals.values()):
+    # Die Anschrift ist optional; die Rechnungs-E-Mail darf allein stehen.
+    anschrift = (
+        vals["buyer_name"],
+        vals["buyer_street"],
+        vals["buyer_postal_code"],
+        vals["buyer_city"],
+        vals["buyer_country"],
+    )
+    if any(anschrift) and not all(anschrift):
         raise BillingValidationError("Bitte alle Rechnungsfelder vollständig ausfüllen")
     if vals["buyer_country"] and (
         len(vals["buyer_country"]) != 2 or not vals["buyer_country"].isalpha()
