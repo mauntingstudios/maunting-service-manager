@@ -1683,7 +1683,7 @@ def test_pass_code_pools_and_webhooks_migration_roundtrip(pg_wegwerf):
     }
     try:
         script = ScriptDirectory.from_config(config)
-        assert script.get_heads() == ["20261215_02"]
+        assert script.get_heads() == ["20261215_03"]
 
         Base.metadata.create_all(engine)
         command.stamp(config, "head")
@@ -1748,6 +1748,43 @@ def test_pass_plan_roles_migration_roundtrip(pg_wegwerf):
         assert not inspect(engine).has_table("pass_plan_roles")
         with Session(engine) as db:
             assert db.get(PassPlan, free_id).max_teams_owned == 0
+    finally:
+        engine.dispose()
+        settings.database_url = vorher
+
+
+def test_shop_coupon_pass_scope_migration_roundtrip(pg_wegwerf):
+    """Migration 20261215_03 erweitert den Gutschein-Bereich um den Mounting Pass."""
+    from pathlib import Path
+
+    from alembic import command
+    from sqlalchemy import create_engine, inspect
+
+    import models  # noqa: F401
+    from config import settings
+    from database import Base
+
+    def scope_constraint(engine) -> str:
+        for constraint in inspect(engine).get_check_constraints("shop_coupons"):
+            if constraint.get("name") == "ck_shop_coupons_scope":
+                return constraint.get("sqltext") or ""
+        raise AssertionError("ck_shop_coupons_scope fehlt")
+
+    db_url = pg_wegwerf("shop-coupon-pass-scope")
+    vorher = settings.database_url
+    settings.database_url = db_url
+    config = _memory_migration_config(Path(__file__).resolve().parent.parent)
+    engine = create_engine(db_url)
+    try:
+        Base.metadata.create_all(engine)
+        command.stamp(config, "head")
+        assert "'pass'" in scope_constraint(engine)
+
+        command.downgrade(config, "20261215_02")
+        assert "'pass'" not in scope_constraint(engine)
+
+        command.upgrade(config, "20261215_03")
+        assert "'pass'" in scope_constraint(engine)
     finally:
         engine.dispose()
         settings.database_url = vorher

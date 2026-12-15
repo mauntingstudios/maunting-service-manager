@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useNavigate } from 'react-router-dom'
-import { Sparkles } from 'lucide-react'
+import { ArrowRight, Sparkles } from 'lucide-react'
 import { Badge, Button, Spinner, Zustandsflaeche } from '@maunting/ui'
 import {
   cancelMyPassSubscription,
@@ -9,17 +9,14 @@ import {
   reactivateMyPassSubscription,
   type PassBillingInterval,
   type PassesOverviewResponse,
-  type PassPlanDto,
 } from '@/api/passes'
 import { SanitizedApiError } from '@/api/client'
-import { PassCheckoutDialog } from '@/components/passes/PassCheckoutDialog'
 import {
   PassFaqSection,
   PassFeatureExplorer,
   PassPricingSection,
 } from '@/components/passes/PassShowcase'
 import { useHasPermission } from '@/hooks/useHasPermission'
-import { useAuthStore } from '@/stores/authStore'
 import { confirm } from '@/stores/confirmStore'
 import { getPassBrandName, usePassSummaryStore } from '@/stores/passSummaryStore'
 import { usePublicSettingsStore } from '@/stores/publicSettingsStore'
@@ -31,14 +28,12 @@ export function Passes() {
   const locale = i18n.language || 'de-DE'
   const passesEnabled = usePublicSettingsStore((s) => s.passes_enabled)
   const customName = usePublicSettingsStore((s) => s.branding?.custom_name)
-  const currentUser = useAuthStore((s) => s.user)
   const canManagePasses = useHasPermission('passes.manage')
 
   const [overview, setOverview] = useState<PassesOverviewResponse | null>(null)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [interval, setInterval] = useState<PassBillingInterval>('month')
-  const [checkoutPlan, setCheckoutPlan] = useState<PassPlanDto | null>(null)
   const [subBusy, setSubBusy] = useState(false)
 
   const loadOverview = useCallback(async () => {
@@ -169,8 +164,21 @@ export function Passes() {
         <p className="max-w-xl text-sm leading-relaxed text-on-surface-variant">
           {t('passes.subtitle')}
         </p>
+        <p className="max-w-xl text-xs leading-relaxed text-on-surface-variant">
+          {t('passes.shopOnlyHint')}
+        </p>
 
         <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+          <Button
+            type="button"
+            variant="primary"
+            size="sm"
+            className="gap-1.5"
+            onClick={() => navigate('/pass')}
+          >
+            <span>{t('passes.goToShop')}</span>
+            <ArrowRight className="h-4 w-4" aria-hidden="true" />
+          </Button>
           {subscription?.can_cancel && (
             <Button
               type="button"
@@ -225,7 +233,7 @@ export function Passes() {
         activeModules={mods}
         interval={interval}
         onIntervalChange={setInterval}
-        onSelectPlan={(plan) => setCheckoutPlan(plan)}
+        onSelectPlan={() => navigate('/pass')}
         showHeading={false}
       />
 
@@ -239,24 +247,6 @@ export function Passes() {
 
         <PassFaqSection brandName={brandName} />
       </div>
-
-      {checkoutPlan && (
-        <PassCheckoutDialog
-          open={Boolean(checkoutPlan)}
-          onOpenChange={(open) => {
-            if (!open) setCheckoutPlan(null)
-          }}
-          brandName={brandName}
-          plan={checkoutPlan}
-          billingInterval={
-            interval === 'year' && checkoutPlan.yearly_price_cents != null ? 'year' : 'month'
-          }
-          paymentMode={overview.payment_mode}
-          billingDefaults={overview.billing_defaults}
-          currentUsername={currentUser?.username}
-          onCompleted={() => void loadOverview()}
-        />
-      )}
     </div>
   )
 }

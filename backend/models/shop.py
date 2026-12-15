@@ -355,7 +355,7 @@ class ShopCoupon(Base):
         ),
         CheckConstraint("discount_value > 0", name="ck_shop_coupons_value"),
         CheckConstraint(
-            "scope IN ('all', 'plans', 'addons')",
+            "scope IN ('all', 'plans', 'addons', 'pass')",
             name="ck_shop_coupons_scope",
         ),
         CheckConstraint("min_gross_cents >= 0", name="ck_shop_coupons_min_gross"),

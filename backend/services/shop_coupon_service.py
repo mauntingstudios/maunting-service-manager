@@ -402,6 +402,8 @@ def validate_coupon_for_order(
         raise ShopConfigurationError("Dieser Gutschein gilt nur fuer Server-Tarife")
     if coupon.scope == "addons" and kind != "addon":
         raise ShopConfigurationError("Dieser Gutschein gilt nur fuer Add-ons")
+    if coupon.scope == "pass" and kind != "pass":
+        raise ShopConfigurationError("Dieser Gutschein gilt nur fuer den Pass")
     target_ids = _parse_plan_ids(coupon.target_plan_ids_json)
     if target_ids and (kind != "plan" or plan_id not in target_ids):
         raise ShopConfigurationError("Dieser Gutschein gilt nicht fuer den gewaehlten Tarif")

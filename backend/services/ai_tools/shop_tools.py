@@ -231,7 +231,7 @@ _PROPOSE_SHOP_PLAN_UPSERT = _function(
 
 _PROPOSE_SHOP_COUPON_UPSERT = _function(
     "propose_shop_coupon_upsert",
-    "Schlaegt einen Shop-Gutschein oder zeitgesteuerten Flash-Sale zum Anlegen oder Aendern vor.",
+    "Schlaegt einen Shop-Gutschein oder zeitgesteuerten Flash-Sale zum Anlegen oder Aendern vor. Geltungsbereich scope: all (alle Produkte), plans (nur Server-Tarife), addons (nur Add-ons), pass (nur Mounting Pass).",
     {
         "coupon_id": {"type": ["integer", "null"], "minimum": 1},
         "code": {"type": "string", "maxLength": 48},
@@ -239,7 +239,7 @@ _PROPOSE_SHOP_COUPON_UPSERT = _function(
         "promo_text": {"type": ["string", "null"], "maxLength": 240},
         "discount_type": {"type": "string", "enum": ["percent", "fixed_cents"]},
         "discount_value": {"type": "integer", "minimum": 1},
-        "scope": {"type": "string", "enum": ["all", "plans", "addons"]},
+        "scope": {"type": "string", "enum": ["all", "plans", "addons", "pass"]},
         "target_plan_ids": {"type": "array", "items": {"type": "integer", "minimum": 1}},
         "min_gross_cents": {"type": "integer", "minimum": 0},
         "max_redemptions": {"type": ["integer", "null"], "minimum": 1},

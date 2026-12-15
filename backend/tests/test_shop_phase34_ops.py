@@ -360,6 +360,58 @@ class TestShopCouponsAndPromos:
         assert prev_wrong_scope.json()["valid"] is False
         assert "Server-Tarife" in (prev_wrong_scope.json()["reason"] or "")
 
+        # Geltungsbereich nur Mounting Pass: gilt fuer Pass, nicht fuer Tarife/Add-ons
+        pass_coupon = _create_coupon(
+            client,
+            owner_cookies,
+            csrf_token,
+            code="PASS25",
+            discount_type="percent",
+            discount_value=25,
+            scope="pass",
+            show_banner=False,
+            show_badge=True,
+        )
+        assert pass_coupon["scope"] == "pass"
+        prev_pass_ok = client.post(
+            "/api/shop/coupons/preview",
+            json={"code": "PASS25", "kind": "pass", "gross_cents": 1000},
+        )
+        assert prev_pass_ok.status_code == 200
+        assert prev_pass_ok.json()["valid"] is True
+        assert prev_pass_ok.json()["discount_cents"] == 250
+        for falscher_kind in ("plan", "addon"):
+            prev_pass_wrong = client.post(
+                "/api/shop/coupons/preview",
+                json={"code": "PASS25", "kind": falscher_kind, "gross_cents": 1000},
+            )
+            assert prev_pass_wrong.status_code == 200
+            assert prev_pass_wrong.json()["valid"] is False
+            assert "Pass" in (prev_pass_wrong.json()["reason"] or "")
+        prev_plan_on_pass = client.post(
+            "/api/shop/coupons/preview",
+            json={"code": "PLANA30", "kind": "pass", "gross_cents": 1000},
+        )
+        assert prev_plan_on_pass.status_code == 200
+        assert prev_plan_on_pass.json()["valid"] is False
+        assert "Server-Tarife" in (prev_plan_on_pass.json()["reason"] or "")
+
+        # Ziel-Tarife sind beim Pass-Bereich unzulaessig -> 422
+        bad_pass_target = client.post(
+            "/api/shop/coupons",
+            cookies=owner_cookies,
+            headers={"X-CSRF-Token": csrf_token},
+            json={
+                "code": "BYPASSTARGET",
+                "name": "Scope Pass mit Tarif",
+                "discount_type": "percent",
+                "discount_value": 10,
+                "scope": "pass",
+                "target_plan_ids": [999],
+            },
+        )
+        assert bad_pass_target.status_code == 422
+
     def test_order_checkout_with_coupon_and_redemption_limit(
         self,
         client: TestClient,

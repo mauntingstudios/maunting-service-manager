@@ -210,7 +210,7 @@ export function findeSpielRabattLabel(
   if (badges.length === 0) return null
   const idSet = planIds instanceof Set ? planIds : new Set(planIds)
   const passend = badges.find((badge) => {
-    if (badge.scope === 'addons') return false
+    if (badge.scope !== 'all' && badge.scope !== 'plans') return false
     if (badge.target_plan_ids.length === 0) return true
     return badge.target_plan_ids.some((id) => idSet.has(id))
   })
@@ -220,6 +220,13 @@ export function findeSpielRabattLabel(
 export function findeAddonRabattLabel(badges: ShopPublicBadgePromo[]): string | null {
   const passend = badges.find(
     (badge) => badge.scope === 'all' || badge.scope === 'addons',
+  )
+  return passend ? formatiereBadgeRabatt(passend) : null
+}
+
+export function findePassRabattLabel(badges: ShopPublicBadgePromo[]): string | null {
+  const passend = badges.find(
+    (badge) => badge.scope === 'all' || badge.scope === 'pass',
   )
   return passend ? formatiereBadgeRabatt(passend) : null
 }

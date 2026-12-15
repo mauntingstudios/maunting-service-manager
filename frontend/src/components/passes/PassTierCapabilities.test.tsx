@@ -1,10 +1,12 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { MemoryRouter } from 'react-router-dom'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import i18n from '@/i18n'
 import * as passesApi from '@/api/passes'
-import type { PassPlanDto } from '@/api/passes'
-import { PassCheckoutDialog } from './PassCheckoutDialog'
+import type { PassesOverviewResponse, PassPlanDto } from '@/api/passes'
+import { useAuthStore } from '@/stores/authStore'
+import { DEFAULT_PUBLIC_SETTINGS, usePublicSettingsStore } from '@/stores/publicSettingsStore'
+import { ShopPassKasse } from '@/shop/pages/ShopPassKasse'
 import { PassPricingSection } from './PassShowcase'
 
 const canUseAi = { value: false }
@@ -15,6 +17,8 @@ vi.mock('@/api/passes', async (importOriginal) => {
     ...actual,
     getPassPlanCapabilities: vi.fn(),
     checkoutPassPlan: vi.fn(),
+    getPassesOverview: vi.fn(),
+    getPublicPassCatalog: vi.fn(),
   }
 })
 
@@ -86,6 +90,17 @@ describe('Stufen-Rechte und Kassen-Hinweis', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     canUseAi.value = false
+    usePublicSettingsStore.setState({
+      ...DEFAULT_PUBLIC_SETTINGS,
+      shop_enabled: true,
+      passes_enabled: true,
+      default_pass_name: 'Maunting Pass',
+    })
+    useAuthStore.setState({
+      isAuthenticated: true,
+      user: { id: 1, username: 'kunde', email: 'kunde@example.invalid', is_owner: false } as never,
+      isLoading: false,
+    })
   })
 
   it('lädt "Was darf ich?" erst beim Aufklappen und nur einmal', async () => {
@@ -123,23 +138,43 @@ describe('Stufen-Rechte und Kassen-Hinweis', () => {
   })
 
   it('zeigt in der Kasse einen Hinweis, wenn dem Käufer die KI-Rolle fehlt', async () => {
+    const overview: PassesOverviewResponse = {
+      enabled: true,
+      brand_name: 'Maunting Pass',
+      is_owner: false,
+      active_modules: { ai: true, vault: true, server: true },
+      current_plan: null,
+      subscription: null,
+      usage: {
+        ai_monthly_tokens_used: 0,
+        ai_monthly_tokens_limit: null,
+        vault_used_bytes: 0,
+        vault_quota_bytes: null,
+        ai_projects_count: 0,
+        ai_projects_limit: null,
+        ai_project_used_bytes: 0,
+        ai_project_quota_bytes: null,
+        lifetime_servers_active: 0,
+        lifetime_servers_limit: null,
+        custom_cosmetics_count: 0,
+        custom_cosmetics_limit: 0,
+      },
+      plans: [makePlan({ has_ai_role: true })],
+      payment_mode: 'demo',
+      billing_defaults: null,
+    }
+    vi.mocked(passesApi.getPassesOverview).mockResolvedValue(overview)
+
     render(
-      <MemoryRouter>
-        <PassCheckoutDialog
-          open
-          onOpenChange={vi.fn()}
-          brandName="Maunting"
-          plan={makePlan({ has_ai_role: true })}
-          billingInterval="month"
-          paymentMode="demo"
-          onCompleted={vi.fn()}
-        />
+      <MemoryRouter initialEntries={['/pass/kasse?plan=5&interval=month']}>
+        <Routes>
+          <Route path="/pass/kasse" element={<ShopPassKasse />} />
+        </Routes>
       </MemoryRouter>,
     )
 
-    const dialog = await screen.findByRole('dialog')
-    expect(within(dialog).getByText(i18n.t('passes.checkout.aiRoleMissingHint'))).toBeTruthy()
-    const submit = within(dialog).getByRole('button', { name: i18n.t('passes.checkout.submit') })
+    expect(await screen.findByText(i18n.t('passes.checkout.aiRoleMissingHint'))).toBeTruthy()
+    const submit = screen.getByRole('button', { name: i18n.t('shop.kasse.zahlen') })
     expect((submit as HTMLButtonElement).disabled).toBe(false)
   })
 })

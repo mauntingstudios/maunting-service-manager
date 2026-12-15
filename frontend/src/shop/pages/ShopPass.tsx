@@ -1,23 +1,23 @@
 import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { useNavigate } from 'react-router-dom'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import { ArrowRight, Check, Layers, ShieldCheck, Zap } from 'lucide-react'
 import { Badge, Button, Spinner, Zustandsflaeche } from '@maunting/ui'
 import {
   getPassesOverview,
   getPublicPassCatalog,
-  type PassBillingDefaults,
   type PassBillingInterval,
-  type PassPaymentMode,
   type PassPlanDto,
 } from '@/api/passes'
 import { SanitizedApiError } from '@/api/client'
-import { PassCheckoutDialog } from '@/components/passes/PassCheckoutDialog'
+import { shopCatalogApi, type ShopPublicBadgePromo } from '@/api/shop'
 import {
   PassFaqSection,
   PassFeatureExplorer,
   PassPricingSection,
 } from '@/components/passes/PassShowcase'
+import { still } from '@/lib/still'
+import { findePassRabattLabel } from '@/shop/preis'
 import { useShopReveal } from '@/shop/useShopReveal'
 import { useAuthStore } from '@/stores/authStore'
 import { getPassBrandName, usePassSummaryStore } from '@/stores/passSummaryStore'
@@ -26,21 +26,20 @@ import { usePublicSettingsStore } from '@/stores/publicSettingsStore'
 export function ShopPass() {
   const { t } = useTranslation()
   const navigate = useNavigate()
+  const [searchParams] = useSearchParams()
   const passesEnabled = usePublicSettingsStore((s) => s.passes_enabled)
   const customName = usePublicSettingsStore((s) => s.branding?.custom_name)
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated)
-  const currentUser = useAuthStore((s) => s.user)
 
   const [brandName, setBrandName] = useState(() => getPassBrandName(customName))
   const [plans, setPlans] = useState<PassPlanDto[]>([])
   const [currentPlan, setCurrentPlan] = useState<PassPlanDto | null>(null)
   const [activeModules, setActiveModules] = useState<Record<string, boolean>>({})
-  const [paymentMode, setPaymentMode] = useState<PassPaymentMode>('unconfigured')
-  const [billingDefaults, setBillingDefaults] = useState<PassBillingDefaults | null>(null)
+  const [badges, setBadges] = useState<ShopPublicBadgePromo[]>([])
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [interval, setInterval] = useState<PassBillingInterval>('month')
-  const [checkoutPlan, setCheckoutPlan] = useState<PassPlanDto | null>(null)
+  const couponParam = (searchParams.get('coupon') ?? '').trim().toUpperCase()
 
   useShopReveal(`${plans.length}-${loading ? '1' : '0'}`)
 
@@ -55,8 +54,6 @@ export function ShopPass() {
         setPlans(ov.plans)
         setCurrentPlan(ov.current_plan ?? null)
         setActiveModules(ov.active_modules ?? {})
-        setPaymentMode(ov.payment_mode)
-        setBillingDefaults(ov.billing_defaults ?? null)
       } else {
         const cat = await getPublicPassCatalog()
         setBrandName(cat.brand_name || getPassBrandName(customName))
@@ -79,6 +76,23 @@ export function ShopPass() {
     void loadCatalog()
   }, [passesEnabled, loadCatalog])
 
+  useEffect(() => {
+    const fetchPromos = shopCatalogApi.getPromos
+    if (!fetchPromos) return
+    let aktiv = true
+    void fetchPromos()
+      .then((res) => {
+        if (aktiv) setBadges(res?.badges ?? [])
+      })
+      .catch((err: unknown) => {
+        still(err, 'shopPass.promos')
+        if (aktiv) setBadges([])
+      })
+    return () => {
+      aktiv = false
+    }
+  }, [])
+
   const scrollToPlans = () => {
     document.getElementById('pass-stufen')?.scrollIntoView({ behavior: 'smooth' })
   }
@@ -88,12 +102,19 @@ export function ShopPass() {
     plans.find((p) => !p.is_default_free) ??
     null
 
+  const passRabattLabel = findePassRabattLabel(badges)
+
   const handleSelectPlan = (plan: PassPlanDto) => {
     if (!isAuthenticated) {
       navigate('/login?redirect=/pass')
       return
     }
-    setCheckoutPlan(plan)
+    const params = new URLSearchParams({
+      plan: String(plan.id),
+      interval,
+    })
+    if (couponParam) params.set('coupon', couponParam)
+    navigate(`/pass/kasse?${params.toString()}`)
   }
 
   if (!passesEnabled) {
@@ -141,6 +162,9 @@ export function ShopPass() {
               <Badge variant="default">
                 {t('passes.currentTierPill', { plan: currentPlan.name })}
               </Badge>
+            )}
+            {passRabattLabel && (
+              <Badge variant="warning">{passRabattLabel}</Badge>
             )}
           </div>
 
@@ -299,23 +323,6 @@ export function ShopPass() {
         </section>
       </div>
 
-      {checkoutPlan && (
-        <PassCheckoutDialog
-          open={Boolean(checkoutPlan)}
-          onOpenChange={(open) => {
-            if (!open) setCheckoutPlan(null)
-          }}
-          brandName={brandName}
-          plan={checkoutPlan}
-          billingInterval={
-            interval === 'year' && checkoutPlan.yearly_price_cents != null ? 'year' : 'month'
-          }
-          paymentMode={paymentMode}
-          billingDefaults={billingDefaults}
-          currentUsername={currentUser?.username}
-          onCompleted={() => void loadCatalog()}
-        />
-      )}
     </div>
   )
 }

@@ -1,13 +1,34 @@
 import { useCallback, useEffect, useId, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useLocation } from 'react-router-dom'
 import { Check, Clock, Copy, TicketPercent, X } from 'lucide-react'
 import { Button } from '@maunting/ui'
-import { shopCatalogApi, type ShopPublicBannerPromo } from '@/api/shop'
+import {
+  shopCatalogApi,
+  type ShopCouponScope,
+  type ShopPublicBannerPromo,
+} from '@/api/shop'
 import { still } from '@/lib/still'
 import { formatEuro } from '../preis'
 import { usePublicSettingsStore } from '@/stores/publicSettingsStore'
 
 const DISMISS_PREFIX = 'msm_shop_promo_dismissed:'
+
+/** Ein Gutschein-Banner erscheint nur dort, wo sein Geltungsbereich gilt. */
+export function scopePasstZuPfad(scope: ShopCouponScope, pathname: string): boolean {
+  const pfad = pathname.replace(/\/+$/, '') || '/'
+  if (pfad === '/pass' || pfad.startsWith('/pass/')) {
+    return scope === 'all' || scope === 'pass'
+  }
+  if (pfad === '/') return scope !== 'pass'
+  if (/^\/shop\/addon(\/|$)/.test(pfad)) {
+    return scope === 'all' || scope === 'addons'
+  }
+  if (pfad.startsWith('/shop/')) {
+    return scope === 'all' || scope === 'plans'
+  }
+  return scope !== 'pass'
+}
 
 interface CountdownResult {
   abgelaufen: boolean
@@ -65,6 +86,7 @@ function istImCooldown(code: string, cooldownHours: number): boolean {
 
 export function ShopPromoBanner() {
   const { t } = useTranslation()
+  const location = useLocation()
   const headingId = useId()
   const shopEnabled = usePublicSettingsStore((s) => s.shop_enabled)
   const [ausgewaehlterBanner, setAusgewaehlterBanner] =
@@ -92,6 +114,7 @@ export function ShopPromoBanner() {
               : []
         const jetzt = Date.now()
         const kandidaten = liste.filter((b) => {
+          if (!scopePasstZuPfad(b.scope, location.pathname)) return false
           if (istImCooldown(b.code, b.cooldown_hours)) return false
           if (b.valid_until) {
             const parsed = Date.parse(b.valid_until)
@@ -117,7 +140,7 @@ export function ShopPromoBanner() {
     return () => {
       aktiv = false
     }
-  }, [shopEnabled])
+  }, [shopEnabled, location.pathname])
 
   const abgelaufen = useMemo(() => {
     if (!ausgewaehlterBanner?.valid_until) return false
@@ -168,7 +191,9 @@ export function ShopPromoBanner() {
       ? t('shop.promo.scopePlans')
       : banner.scope === 'addons'
         ? t('shop.promo.scopeAddons')
-        : t('shop.promo.scopeAll')
+        : banner.scope === 'pass'
+          ? t('shop.promo.scopePass')
+          : t('shop.promo.scopeAll')
 
   const codeKopieren = () => {
     if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {

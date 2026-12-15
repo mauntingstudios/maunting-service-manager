@@ -47,15 +47,16 @@ class BuyerBillingCheckoutBase(BaseModel):
             self.buyer_country = self.buyer_country.upper()
             if len(self.buyer_country) != 2 or not self.buyer_country.isalpha():
                 raise ValueError("Ländercode muss aus genau 2 Buchstaben bestehen (z. B. DE)")
-        billing_vals = (
+        # Die Anschrift ist optional; die Rechnungs-E-Mail darf allein stehen.
+        # Sobald ein Anschriftfeld gefüllt ist, muss die Anschrift vollständig sein.
+        anschrift = (
             self.buyer_name,
             self.buyer_street,
             self.buyer_postal_code,
             self.buyer_city,
             self.buyer_country,
-            self.buyer_email,
         )
-        if any(billing_vals) and not all(billing_vals):
+        if any(anschrift) and not all(anschrift):
             raise ValueError("Bitte alle Rechnungsfelder vollständig ausfüllen")
         if self.buyer_email and "@" not in self.buyer_email:
             raise ValueError("Bitte eine gültige Rechnungs-E-Mail angeben")
