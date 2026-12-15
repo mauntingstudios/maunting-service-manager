@@ -404,10 +404,22 @@ prepare_app_venv() {
         fi
     fi
 
+    # Eigener TMPDIR im App-Verzeichnis: pip braucht ein beschreibbares
+    # Temp-Verzeichnis, auch wenn /tmp gesperrt oder nicht vorhanden ist.
+    local tmp_dir="$app_dir/.pip-tmp"
+    rm -rf "$tmp_dir"
+    mkdir -p "$tmp_dir" \
+        || err "$label: Temp-Verzeichnis $tmp_dir konnte nicht angelegt werden"
+    chown "$target_user:$target_user" "$tmp_dir" \
+        || err "$label: Temp-Verzeichnis $tmp_dir konnte nicht zugewiesen werden"
+    local tmp_q
+    tmp_q=$(printf '%q' "$tmp_dir")
+    local setup_ok=false
     # Run entirely as target user so venv/bin/* never lands root-owned
     # and pip never hits the externally-managed system Python (PEP 668).
-    if ! su -s /bin/bash "$target_user" -c "
+    if su -s /bin/bash "$target_user" -c "
         set -euo pipefail
+        export TMPDIR=$tmp_q
         cd $(printf '%q' "$app_dir")
         if [[ ! -x venv/bin/python ]]; then
             rm -rf venv
@@ -424,6 +436,10 @@ prepare_app_venv() {
         pip install -r requirements.txt -q
         test -x venv/bin/python
     " 2>&1 | tee -a "$LOG_FILE"; then
+        setup_ok=true
+    fi
+    rm -rf "$tmp_dir" || true
+    if [[ "$setup_ok" != "true" ]]; then
         err "$label: venv-Setup fehlgeschlagen. Ownership jetzt: $(stat -c '%U:%G' "$app_dir" 2>/dev/null || echo '?') — erwarte $target_user:$target_user"
     fi
 

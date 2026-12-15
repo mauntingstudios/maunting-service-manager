@@ -130,8 +130,18 @@ prepare_app_venv() {
         fi
     fi
 
-    if ! su -s /bin/bash "$target_user" -c "
+    local tmp_dir="$app_dir/.pip-tmp"
+    rm -rf "$tmp_dir"
+    mkdir -p "$tmp_dir" \
+        || err "$label: Temp-Verzeichnis $tmp_dir konnte nicht angelegt werden"
+    chown "$target_user:$target_user" "$tmp_dir" \
+        || err "$label: Temp-Verzeichnis $tmp_dir konnte nicht zugewiesen werden"
+    local tmp_q
+    tmp_q=$(printf '%q' "$tmp_dir")
+    local setup_ok=false
+    if su -s /bin/bash "$target_user" -c "
         set -euo pipefail
+        export TMPDIR=$tmp_q
         cd $(printf '%q' "$app_dir")
         if [[ ! -x venv/bin/python ]]; then
             rm -rf venv
@@ -148,6 +158,10 @@ prepare_app_venv() {
         pip install -r requirements.txt -q
         test -x venv/bin/python
     " 2>&1 | tee -a "$LOG_FILE"; then
+        setup_ok=true
+    fi
+    rm -rf "$tmp_dir" || true
+    if [[ "$setup_ok" != "true" ]]; then
         err "$label: venv-Setup fehlgeschlagen (Ownership/PEP 668). Ownership: $(stat -c '%U:%G' "$app_dir" 2>/dev/null || echo '?')"
     fi
 
@@ -155,6 +169,24 @@ prepare_app_venv() {
     local venv_owner
     venv_owner=$(stat -c '%U' "$app_dir/venv" 2>/dev/null || echo "")
     [[ "$venv_owner" == "$target_user" ]] || err "$label: venv gehört $venv_owner, nicht $target_user"
+}
+
+# Update-Backups wachsen sonst unbegrenzt und fuellen die Platte.
+# Behalten werden die neuesten $MSM_UPDATE_BACKUP_KEEP Sicherungen je Typ.
+prune_update_backups() {
+    local keep="${MSM_UPDATE_BACKUP_KEEP:-5}"
+    [[ "$keep" =~ ^[0-9]+$ ]] || keep=5
+    (( keep >= 1 )) || keep=1
+    local pattern files count i
+    for pattern in "msm-backup-*.tar.gz" "msm-postgres-*.dump"; do
+        mapfile -t files < <(compgen -G "$BACKUP_DIR/$pattern" | sort)
+        count=${#files[@]}
+        if (( count > keep )); then
+            for (( i = 0; i < count - keep; i++ )); do
+                rm -f -- "${files[$i]}" || true
+            done
+        fi
+    done
 }
 
 CHECK_ONLY=false
@@ -425,6 +457,12 @@ echo ""
 # ── Backup ──
 log "Erstelle Backup..."
 mkdir -p "$BACKUP_DIR"
+prune_update_backups
+MIN_FREE_MB="${MSM_UPDATE_MIN_FREE_MB:-512}"
+FREE_MB="$(df -Pk "$MSM_DIR" 2>/dev/null | awk 'NR==2 {print int($4/1024)}' || true)"
+if [[ "$FREE_MB" =~ ^[0-9]+$ ]] && (( FREE_MB < MIN_FREE_MB )); then
+    err "Zu wenig freier Speicher auf $MSM_DIR (${FREE_MB} MB frei, benötigt mindestens ${MIN_FREE_MB} MB). Alte Backups prüfen oder Platz schaffen."
+fi
 BACKUP_FILE="$BACKUP_DIR/msm-backup-$(date +%Y%m%d-%H%M%S).tar.gz"
 
 tar -czf "$BACKUP_FILE" \
