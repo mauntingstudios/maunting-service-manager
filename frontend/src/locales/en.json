@@ -37,7 +37,6 @@
     "chat": "Messenger",
     "documents": "Maunting Docs",
     "news": "News",
-    "support": "Support",
     "legalAndSupport": "Legal & support"
   },
   "navGroups": {
@@ -5936,6 +5935,7 @@
       "identitaet": "Identity",
       "schutz": "Protection",
       "arbeit": "Work",
+      "shop": "Shop",
       "gefahr": "Danger"
     },
     "tabs": {
@@ -7678,7 +7678,6 @@
       "navigation": "Shop navigation",
       "anmelden": "Sign in",
       "registrieren": "Sign up",
-      "konto": "My account",
       "dashboard": "Dashboard",
       "spiele": "Games",
       "standorte": "Locations",
@@ -7688,7 +7687,6 @@
       "zumShop": "Open shop",
       "kiChat": "AI chat",
       "bereiche": "Shop sections",
-      "support": "Support",
       "menueOeffnen": "Open menu"
     },
     "fuss": {
@@ -8116,20 +8114,12 @@
       "inklusiveSteuer": "incl. applicable VAT"
     },
     "konto": {
-      "kicker": "Your account",
-      "titel": "My account",
-      "untertitel": "Orders, invoices, subscriptions and account settings in one place.",
-      "demo": "Demo data",
-      "navigation": "Account navigation",
-      "zurueck": "Back to the shop",
-      "zumPanel": "Open panel",
       "laedt": "Loading …",
       "nav": {
         "bestellungen": "Orders",
         "rechnungen": "Invoices",
         "zahlungsmethoden": "Payment methods",
-        "abos": "Subscriptions",
-        "profil": "Profile & security"
+        "abos": "Subscriptions"
       },
       "bestellungen": {
         "titel": "Orders",

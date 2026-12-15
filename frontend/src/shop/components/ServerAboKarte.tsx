@@ -11,6 +11,7 @@ import {
 import { useHasPermission } from '@/hooks/useHasPermission'
 import { still } from '@/lib/still'
 import { formatEuro } from '../preis'
+import { KONTO_WEGE } from '../kontoWege'
 
 interface ServerAboKarteProps {
   serverId: number
@@ -295,13 +296,13 @@ export function ServerAboKarte({ serverId }: ServerAboKarteProps) {
           </>
         )}
         <Link
-          to="/konto/abos"
+          to={KONTO_WEGE.abos}
           className="inline-flex min-h-9 items-center rounded-lg border border-outline-variant/40 px-3 text-sm font-semibold text-on-surface hover:bg-surface-container-high"
         >
           {t('shop.serverAbo.aboAnsehen')}
         </Link>
         <Link
-          to="/konto/rechnungen"
+          to={KONTO_WEGE.rechnungen}
           className="inline-flex min-h-9 items-center rounded-lg border border-outline-variant/40 px-3 text-sm font-semibold text-on-surface hover:bg-surface-container-high"
         >
           {t('shop.konto.nav.rechnungen')}

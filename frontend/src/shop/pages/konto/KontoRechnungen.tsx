@@ -5,6 +5,7 @@ import { FileText } from 'lucide-react'
 import { Badge, Dropdown, type DropdownOption, Zustandsflaeche } from '@maunting/ui'
 import { shopInvoiceApi, type ShopInvoiceSummaryDto } from '@/api/shop'
 import { formatEuro } from '../../preis'
+import { KONTO_WEGE } from '../../kontoWege'
 
 type RechnungsTypFilter = 'all' | 'invoice' | 'credit_note'
 
@@ -185,7 +186,7 @@ export function KontoRechnungen() {
               </a>
               {invoice.order_id && invoice.order_number && (
                 <Link
-                  to={`/konto/bestellungen/${invoice.order_id}`}
+                  to={KONTO_WEGE.bestellung(invoice.order_id)}
                   className="ml-auto text-xs font-semibold text-on-surface-variant hover:text-primary hover:underline"
                 >
                   {t('shop.konto.rechnungen.zurBestellung', { nummer: invoice.order_number })}

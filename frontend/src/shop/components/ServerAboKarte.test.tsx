@@ -76,7 +76,7 @@ describe('ServerAboKarte', () => {
     expect(await screen.findByText('5 / 8 Spieler')).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Abo ansehen' })).toHaveAttribute(
       'href',
-      '/konto/abos',
+      '/profile?tab=subscriptions',
     )
   })
 

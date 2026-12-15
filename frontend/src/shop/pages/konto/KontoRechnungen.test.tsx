@@ -78,7 +78,7 @@ describe('KontoRechnungen', () => {
     )
     expect(screen.getByRole('link', { name: /MSM-2026-000042/ })).toHaveAttribute(
       'href',
-      '/konto/bestellungen/42',
+      '/profile?tab=orders&order=42',
     )
 
     fireEvent.click(screen.getByRole('button', { name: i18n.t('shop.konto.rechnungen.filterGutschriften') }))

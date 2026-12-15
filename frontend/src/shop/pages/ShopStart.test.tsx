@@ -406,7 +406,7 @@ describe('ShopStart', () => {
       )
       expect(screen.queryByRole('button', { name: 'DE' })).toBeNull()
       expect(screen.queryByRole('button', { name: 'EN' })).toBeNull()
-      expect(screen.queryByText(i18n.t('shop.kopf.support'))).toBeNull()
+      expect(screen.queryByText('Support')).toBeNull()
       expect(document.querySelector('a[href="/#shop-standorte"]')).toBeNull()
       expect(screen.getByRole('link', { name: i18n.t('shop.kopf.spiele') })).toBeInTheDocument()
       expect(screen.getByRole('link', { name: i18n.t('shop.kopf.addons') })).toBeInTheDocument()

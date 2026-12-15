@@ -69,7 +69,6 @@ const Passes = lazy(() => import('./pages/Passes').then(module => ({ default: mo
 const DocumentShareClaim = lazy(() => import('./pages/DocumentShareClaim').then(module => ({ default: module.DocumentShareClaim })))
 const Benutzerprofil = lazy(() => import('./pages/Benutzerprofil').then(module => ({ default: module.Benutzerprofil })))
 const ShopWeiche = lazy(() => import('./shop/ShopWeiche').then(module => ({ default: module.ShopWeiche })))
-const ShopRahmen = lazy(() => import('./shop/ShopRahmen').then(module => ({ default: module.ShopRahmen })))
 const NewsWeiche = lazy(() => import('./pages/NewsWeiche').then(module => ({ default: module.NewsWeiche })))
 const NewsOverview = lazy(() => import('./pages/NewsOverview').then(module => ({ default: module.NewsOverview })))
 const NewsDetail = lazy(() => import('./pages/NewsDetail').then(module => ({ default: module.NewsDetail })))
@@ -78,13 +77,7 @@ const ShopPass = lazy(() => import('./shop/pages/ShopPass').then(module => ({ de
 const ShopPassKasse = lazy(() => import('./shop/pages/ShopPassKasse').then(module => ({ default: module.ShopPassKasse })))
 const ShopSpiel = lazy(() => import('./shop/pages/ShopSpiel').then(module => ({ default: module.ShopSpiel })))
 const ShopKasse = lazy(() => import('./shop/pages/ShopKasse').then(module => ({ default: module.ShopKasse })))
-const KontoWeiche = lazy(() => import('./shop/pages/konto/KontoWeiche').then(module => ({ default: module.KontoWeiche })))
-const KontoBestellungen = lazy(() => import('./shop/pages/konto/KontoBestellungen').then(module => ({ default: module.KontoBestellungen })))
-const KontoBestellungDetail = lazy(() => import('./shop/pages/konto/KontoBestellungDetail').then(module => ({ default: module.KontoBestellungDetail })))
-const KontoRechnungen = lazy(() => import('./shop/pages/konto/KontoRechnungen').then(module => ({ default: module.KontoRechnungen })))
-const KontoZahlungsmethoden = lazy(() => import('./shop/pages/konto/KontoZahlungsmethoden').then(module => ({ default: module.KontoZahlungsmethoden })))
-const KontoAbos = lazy(() => import('./shop/pages/konto/KontoAbos').then(module => ({ default: module.KontoAbos })))
-const KontoProfil = lazy(() => import('./shop/pages/konto/KontoProfil').then(module => ({ default: module.KontoProfil })))
+const KontoWeiterleitung = lazy(() => import('./shop/KontoWeiterleitung').then(module => ({ default: module.KontoWeiterleitung })))
 import { apiUrl } from '@/config/api'
 import { PANEL_HOME } from '@/lib/panelWege'
 import { useAuthStore } from '@/stores/authStore'
@@ -234,19 +227,10 @@ function App() {
           <Route path="/news/:slug" element={<NewsDetail />} />
         </Route>
 
-        {/* Kundenbereich bleibt fuer bestehende Abos/Rechnungen/Profil auch
-            dann erreichbar, wenn die Storefront deaktiviert ist. */}
-        <Route path="/konto" element={<ShopRahmen />}>
-          <Route element={<KontoWeiche />}>
-            <Route index element={<Navigate to="bestellungen" replace />} />
-            <Route path="bestellungen" element={<KontoBestellungen />} />
-            <Route path="bestellungen/:id" element={<KontoBestellungDetail />} />
-            <Route path="rechnungen" element={<KontoRechnungen />} />
-            <Route path="zahlungsmethoden" element={<KontoZahlungsmethoden />} />
-            <Route path="abos" element={<KontoAbos />} />
-            <Route path="profil" element={<KontoProfil />} />
-          </Route>
-        </Route>
+        {/* Alte Adressen des Kundenbereichs fuehren auf die Reiter der
+            Profilseite um, damit bestehende Bookmarks nicht ins Leere laufen. */}
+        <Route path="/konto" element={<KontoWeiterleitung />} />
+        <Route path="/konto/*" element={<KontoWeiterleitung />} />
 
         {/* Oeffentliche Auth-Routen — nur fuer nicht-eingeloggte User */}
         <Route path="/login" element={<PublicOnlyRoute><Login /></PublicOnlyRoute>} />

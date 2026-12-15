@@ -1,14 +1,19 @@
+import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useSearchParams } from 'react-router-dom'
 import {
   AlertTriangle,
   Bot,
   Clock,
+  CreditCard,
   EyeOff,
   Layers,
   Link2,
   Mail,
+  ReceiptText,
+  Repeat,
   Shield,
+  ShoppingBag,
   Smartphone,
   User,
   Users,
@@ -28,7 +33,14 @@ import { VerbindungenTab } from './profile/VerbindungenTab'
 import { AudioTab } from './profile/AudioTab'
 import { AiTab } from './profile/AiTab'
 import { DangerZoneTab } from './profile/DangerZoneTab'
+import { KontoBestellungen } from '@/shop/pages/konto/KontoBestellungen'
+import { KontoBestellungDetail } from '@/shop/pages/konto/KontoBestellungDetail'
+import { KontoRechnungen } from '@/shop/pages/konto/KontoRechnungen'
+import { KontoZahlungsmethoden } from '@/shop/pages/konto/KontoZahlungsmethoden'
+import { KontoAbos } from '@/shop/pages/konto/KontoAbos'
+import { shopInvoiceApi, shopOrderApi } from '@/api/shop'
 import { useHasPermission } from '@/hooks/useHasPermission'
+import { useAuthStore } from '@/stores/authStore'
 import { usePublicSettingsStore } from '@/stores/publicSettingsStore'
 
 type TabId =
@@ -43,6 +55,10 @@ type TabId =
   | 'connections'
   | 'audio'
   | 'ai'
+  | 'orders'
+  | 'invoices'
+  | 'payment-methods'
+  | 'subscriptions'
   | 'danger'
 
 const FRUEHERE_REITER: Record<string, TabId> = {
@@ -57,14 +73,13 @@ const FRUEHERE_REITER: Record<string, TabId> = {
   sammlung: 'collection',
   privatsphaere: 'privacy',
   geraete: 'devices',
+  bestellungen: 'orders',
+  rechnungen: 'invoices',
+  zahlungsmethoden: 'payment-methods',
+  abos: 'subscriptions',
 }
 
-export interface ProfileProps {
-  /** Wenn innerhalb von `KontoRahmen` eingebettet, wird keine zweite Seitenhülle oder H1 gerert. */
-  eingebettet?: boolean
-}
-
-export function Profile({ eingebettet = false }: ProfileProps = {}) {
+export function Profile() {
   const { t } = useTranslation()
   const [searchParams, setSearchParams] = useSearchParams()
   const canUseAi = useHasPermission('ai.chat.use')
@@ -73,10 +88,39 @@ export function Profile({ eingebettet = false }: ProfileProps = {}) {
   const canUseCalendar = useHasPermission('calendar.use')
   const canUsePasses = useHasPermission('passes.use')
   const publicSettings = usePublicSettingsStore()
+  const kontoId = useAuthStore((s) => s.user?.id)
   const social = publicSettings.social_enabled && canUseMessenger
   const showCollection = publicSettings.passes_enabled && canUsePasses
   const showDeviceE2ee = social || (publicSettings.social_enabled && (canUseNotes || canUseCalendar))
   const canAccessAudio = canUseAi || social
+  const [hatShopDaten, setHatShopDaten] = useState(false)
+
+  // Kunden mit bestehenden Belegen sollen ihre Bestellungen auch dann sehen,
+  // wenn der Shop später abgeschaltet wurde.
+  useEffect(() => {
+    if (publicSettings.shop_enabled || !kontoId) {
+      setHatShopDaten(false)
+      return
+    }
+    let aktiv = true
+    void Promise.allSettled([
+      shopOrderApi.listOrders(),
+      shopOrderApi.listSubscriptions(),
+      shopInvoiceApi.list(),
+    ]).then((ergebnisse) => {
+      if (!aktiv) return
+      setHatShopDaten(
+        ergebnisse.some(
+          (res) => res.status === 'fulfilled' && Array.isArray(res.value) && res.value.length > 0,
+        ),
+      )
+    })
+    return () => {
+      aktiv = false
+    }
+  }, [publicSettings.shop_enabled, kontoId])
+
+  const showShop = publicSettings.shop_enabled || hatShopDaten
 
   const sections: SettingsSectionEintrag<TabId>[] = [
     { id: 'profile', label: t('profile.tabs.profile'), icon: User, group: t('profile.groups.identitaet') },
@@ -102,6 +146,14 @@ export function Profile({ eingebettet = false }: ProfileProps = {}) {
     ...(canUseAi
       ? [{ id: 'ai' as const, label: t('profile.tabs.ai'), icon: Bot, group: t('profile.groups.arbeit') }]
       : []),
+    ...(showShop
+      ? [
+          { id: 'orders' as const, label: t('shop.konto.nav.bestellungen'), icon: ShoppingBag, group: t('profile.groups.shop') },
+          { id: 'invoices' as const, label: t('shop.konto.nav.rechnungen'), icon: ReceiptText, group: t('profile.groups.shop') },
+          { id: 'payment-methods' as const, label: t('shop.konto.nav.zahlungsmethoden'), icon: CreditCard, group: t('profile.groups.shop') },
+          { id: 'subscriptions' as const, label: t('shop.konto.nav.abos'), icon: Repeat, group: t('profile.groups.shop') },
+        ]
+      : []),
     { id: 'danger', label: t('profile.tabs.danger'), icon: AlertTriangle, tone: 'danger', group: t('profile.groups.gefahr') },
   ]
 
@@ -110,6 +162,8 @@ export function Profile({ eingebettet = false }: ProfileProps = {}) {
   const activeTab: TabId = sections.some((section) => section.id === aufgeloest)
     ? (aufgeloest as TabId)
     : 'profile'
+  const orderParam = searchParams.get('order') ?? ''
+  const orderId = /^\d+$/.test(orderParam) ? orderParam : null
 
   const waehle = (tab: TabId) => setSearchParams({ tab }, { replace: true })
 
@@ -119,33 +173,34 @@ export function Profile({ eingebettet = false }: ProfileProps = {}) {
     }
   }
 
-  const inhalt = (
-    <SettingsLayout
-      sections={sections}
-      active={activeTab}
-      onChange={waehle}
-      title={t('profile.title')}
-      description={t('profile.subtitle')}
-      hideHeader={eingebettet}
-    >
-      {activeTab === 'profile' && <ProfilTab social={social} onOpenTab={handleOpenProfileTab} />}
-      {activeTab === 'account' && <KontoTab />}
-      {activeTab === 'activity' && <AktivitaetTab />}
-      {activeTab === 'collection' && showCollection && <SammlungTab />}
-      {activeTab === 'security' && <SicherheitTab social={social} showVault={false} />}
-      {activeTab === 'devices' && <DevicesTab social={showDeviceE2ee} />}
-      {activeTab === 'privacy' && social && <PrivatsphaereTab />}
-      {activeTab === 'social' && social && <SocialTab />}
-      {activeTab === 'connections' && <VerbindungenTab />}
-      {activeTab === 'audio' && <AudioTab />}
-      {activeTab === 'ai' && <AiTab />}
-      {activeTab === 'danger' && <DangerZoneTab />}
-    </SettingsLayout>
+  return (
+    <div className="msm-page">
+      <SettingsLayout
+        sections={sections}
+        active={activeTab}
+        onChange={waehle}
+        title={t('profile.title')}
+        description={t('profile.subtitle')}
+      >
+        {activeTab === 'profile' && <ProfilTab social={social} onOpenTab={handleOpenProfileTab} />}
+        {activeTab === 'account' && <KontoTab />}
+        {activeTab === 'activity' && <AktivitaetTab />}
+        {activeTab === 'collection' && showCollection && <SammlungTab />}
+        {activeTab === 'security' && <SicherheitTab social={social} showVault={false} />}
+        {activeTab === 'devices' && <DevicesTab social={showDeviceE2ee} />}
+        {activeTab === 'privacy' && social && <PrivatsphaereTab />}
+        {activeTab === 'social' && social && <SocialTab />}
+        {activeTab === 'connections' && <VerbindungenTab />}
+        {activeTab === 'audio' && <AudioTab />}
+        {activeTab === 'ai' && <AiTab />}
+        {activeTab === 'orders' && showShop && (
+          orderId ? <KontoBestellungDetail bestellungId={orderId} /> : <KontoBestellungen />
+        )}
+        {activeTab === 'invoices' && showShop && <KontoRechnungen />}
+        {activeTab === 'payment-methods' && showShop && <KontoZahlungsmethoden />}
+        {activeTab === 'subscriptions' && showShop && <KontoAbos />}
+        {activeTab === 'danger' && <DangerZoneTab />}
+      </SettingsLayout>
+    </div>
   )
-
-  if (eingebettet) {
-    return inhalt
-  }
-
-  return <div className="msm-page">{inhalt}</div>
 }
