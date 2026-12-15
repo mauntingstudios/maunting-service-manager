@@ -594,6 +594,28 @@ describe('AiChat', () => {
     expect(screen.getByLabelText('Provider auswählen')).toHaveTextContent('Synthetic AI')
   })
 
+  it('leert den Provider-Cache, wenn der Server eine leere Liste liefert', async () => {
+    const ersteAnsicht = render(<MemoryRouter><AiChat /></MemoryRouter>)
+    await screen.findByText('synthetic-note.txt')
+    expect(screen.getByLabelText('Provider auswählen')).toHaveTextContent('Synthetic AI')
+    ersteAnsicht.unmount()
+
+    vi.mocked(aiApi.listProviders).mockResolvedValue([])
+    render(<MemoryRouter><AiChat /></MemoryRouter>)
+
+    await screen.findByText(i18n.t('ai.chat.noProvider'))
+    expect(screen.queryAllByText('Synthetic AI')).toHaveLength(0)
+  })
+
+  it('zeigt eine sichtbare Meldung, wenn die Providerliste nicht geladen werden kann', async () => {
+    vi.mocked(aiApi.listProviders).mockRejectedValue(new Error('500'))
+    render(<MemoryRouter><AiChat /></MemoryRouter>)
+
+    const meldung = await screen.findByText(i18n.t('ai.chat.providerLoadFailed'))
+    expect(meldung).toHaveAttribute('role', 'alert')
+    expect(screen.queryByText(i18n.t('ai.chat.noProvider'))).not.toBeInTheDocument()
+  })
+
   it('merkt die Wahl unter der Benutzerkennung und liest keine fremde', async () => {
     // Warum die Kennung im Schlüssel steht: localStorage gehört der Herkunft
     // und nicht der Anmeldung. An einem festen Schlüssel fände der nächste

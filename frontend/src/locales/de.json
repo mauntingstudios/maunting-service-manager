@@ -1347,6 +1347,7 @@
       "message": "Nachricht",
       "send": "Senden",
       "noProvider": "Für dein Konto ist kein KI-Modell freigegeben. Bitte wende dich an einen Administrator.",
+      "providerLoadFailed": "Die KI-Modelle konnten nicht geladen werden. Bitte lade die Seite neu.",
       "modelTip": "Für dich ist zurzeit nur dieses Modell freigegeben. Wenn du mehr Modelle erwartest, wende dich an einen Administrator.",
       "privacyHint": "KI-Antworten können fehlerhaft sein. Bitte überprüfe wichtige Informationen selbstständig.",
       "errors": {

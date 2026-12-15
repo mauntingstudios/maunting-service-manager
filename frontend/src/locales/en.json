@@ -1347,6 +1347,7 @@
       "message": "Message",
       "send": "Send",
       "noProvider": "No AI model is enabled for your account. Please contact an administrator.",
+      "providerLoadFailed": "AI models could not be loaded. Please reload the page.",
       "modelTip": "Only this model is currently enabled for you. If you expect more models, contact an administrator.",
       "privacyHint": "AI responses may contain mistakes. Verify important information.",
       "errors": {

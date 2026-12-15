@@ -603,3 +603,143 @@ def test_rolle_nur_router_ignoriert_alte_einzelmodell_auswahl(
     prov, model, _meta = routed
     assert prov.id == pool.id
     assert model == "pool-model"
+
+    # Auch der echte Chat-Lauf geht ueber den Router in den Pool.
+    called: dict[str, object] = {}
+
+    async def fake_stream(*_args, provider=None, model=None, usage=None, **_kwargs):
+        called["provider_id"] = provider.id
+        called["model"] = model
+        if usage is not None:
+            usage.total_tokens = 20
+        yield StreamChunk("content", "Router-Antwort")
+
+    monkeypatch.setattr(
+        "services.ai_stream_service.stream_chat_completion", fake_stream
+    )
+    resp = client.post(
+        "/api/ai/conversation/messages/stream",
+        json={
+            "content": "Hallo ueber den Router",
+            "provider_id": router_provider_id,
+            "model": "auto",
+            "request_id": str(uuid4()),
+        },
+        cookies=user_cookies,
+        headers=_csrf(user_cookies),
+    )
+    assert resp.status_code == 200, resp.text
+    assert "Router-Antwort" in resp.text
+    assert called == {"provider_id": pool.id, "model": "pool-model"}
+
+
+def test_router_anzeige_passt_zum_senden_bei_expliziter_modellfreigabe(
+    client: TestClient,
+    db: Session,
+    owner_user: User,
+    regular_user: User,
+    user_cookies: dict,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Anzeige und Senden pruefen dieselben Router-Pool-Kandidaten."""
+    _set_passes(db, True)
+    pool = _provider(db, "Router-Pool", "pool-model", ["pool-model"])
+    cfg = ai_router_service.update_router_config(
+        db,
+        {
+            "enabled": True,
+            "eco_models": [{"provider_id": pool.id, "model": "pool-model"}],
+            "standard_models": [{"provider_id": pool.id, "model": "pool-model"}],
+        },
+    )
+    router_provider_id = cfg["router_provider_id"]
+    free = _free_plan(db)
+    _free_stufe_ohne_modellfreigabe(db, owner_user, free)
+
+    router_access = RoleAiModelAccessItem(
+        provider_id=router_provider_id,
+        allow_all=False,
+        allowed_models=["auto"],
+    )
+    role = _ki_role(
+        db,
+        with_ai_limit=True,
+        allow_all_models=False,
+        router_only=False,
+        model_access=[router_access],
+    )
+    role_service.set_user_roles(db, regular_user, [role.id])
+    db.commit()
+    db.refresh(regular_user)
+
+    # Nur der Router selbst ist freigegeben, kein Pool-Modell: weder Anzeige
+    # noch Senden duerfen den Router als nutzbar ausweisen.
+    avail = client.get("/api/ai/providers/available", cookies=user_cookies)
+    assert avail.status_code == 200, avail.text
+    router_item = next(p for p in avail.json() if p["id"] == router_provider_id)
+    assert router_item["available"] is False
+    blocked = client.post(
+        "/api/ai/conversation/messages/stream",
+        json={
+            "content": "Hallo",
+            "provider_id": router_provider_id,
+            "model": "auto",
+            "request_id": str(uuid4()),
+        },
+        cookies=user_cookies,
+        headers=_csrf(user_cookies),
+    )
+    assert blocked.status_code == 503
+    assert blocked.json()["detail"] == "AI_ROUTER_NO_AVAILABLE_MODEL"
+
+    # Mit freigegebenem Pool-Modell ist der Router sichtbar und sendbar.
+    ai_limit_service.set_role_model_access(
+        db,
+        role.id,
+        [
+            router_access,
+            RoleAiModelAccessItem(
+                provider_id=pool.id,
+                allow_all=False,
+                allowed_models=["pool-model"],
+            ),
+        ],
+    )
+    db.commit()
+    db.expire_all()
+    avail = client.get("/api/ai/providers/available", cookies=user_cookies)
+    assert avail.status_code == 200, avail.text
+    router_item = next(p for p in avail.json() if p["id"] == router_provider_id)
+    assert router_item["available"] is True
+
+    called: dict[str, object] = {}
+
+    async def fake_stream(*_args, provider=None, model=None, usage=None, **_kwargs):
+        called["provider_id"] = provider.id
+        called["model"] = model
+        if usage is not None:
+            usage.total_tokens = 20
+        yield StreamChunk("content", "Router-Antwort")
+
+    monkeypatch.setattr(
+        ai_router_service,
+        "classify_request",
+        lambda **_kw: ("standard", 0.5, "semantic_local"),
+    )
+    monkeypatch.setattr(
+        "services.ai_stream_service.stream_chat_completion", fake_stream
+    )
+    resp = client.post(
+        "/api/ai/conversation/messages/stream",
+        json={
+            "content": "Hallo ueber den Router",
+            "provider_id": router_provider_id,
+            "model": "auto",
+            "request_id": str(uuid4()),
+        },
+        cookies=user_cookies,
+        headers=_csrf(user_cookies),
+    )
+    assert resp.status_code == 200, resp.text
+    assert "Router-Antwort" in resp.text
+    assert called == {"provider_id": pool.id, "model": "pool-model"}
