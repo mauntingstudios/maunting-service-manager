@@ -494,7 +494,7 @@ def process_unpaid_deletion_reminders(
     base = (
         PanelSettingsService.get("panel_url", "") or settings.panel_url or ""
     ).rstrip("/")
-    shop_payment_url = f"{base}/konto/abos" if base else None
+    shop_payment_url = f"{base}/profile?tab=subscriptions" if base else None
     external_shop = PanelSettingsService.get("external_shop_url", "").strip()
     hoster_payment_url = external_shop or shop_payment_url
 

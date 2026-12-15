@@ -681,7 +681,7 @@ def create_shop_handoff(
     if body.target == "catalog":
         path = "/"
     elif body.target == "konto":
-        path = "/konto/bestellungen"
+        path = "/profile?tab=orders"
     elif body.target == "game":
         slug = (body.game_type or "").strip()
         if not _HANDOFF_GAME_RE.fullmatch(slug):
