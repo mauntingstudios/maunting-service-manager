@@ -3,6 +3,7 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import i18n from '@/i18n'
 import * as passesApi from '@/api/passes'
 import type { PassPlanDto } from '@/api/passes'
+import * as cosmeticsApi from '@/api/cosmetics'
 import { DEFAULT_PUBLIC_SETTINGS, usePublicSettingsStore } from '@/stores/publicSettingsStore'
 import { AssignPlanDialog, PlanFormDialog, RevokePlanDialog } from './PassAdminDialogs'
 
@@ -15,6 +16,15 @@ vi.mock('@/api/passes', async (importOriginal) => {
     assignPassPlanAdmin: vi.fn(),
     revokePassPlanAdmin: vi.fn(),
     searchPassUsersAdmin: vi.fn(),
+    listPassAiProvidersAdmin: vi.fn(),
+  }
+})
+
+vi.mock('@/api/cosmetics', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/api/cosmetics')>()
+  return {
+    ...actual,
+    listCosmeticsAdmin: vi.fn(),
   }
 })
 
@@ -73,6 +83,8 @@ describe('PassAdminDialogs (Tarife & Benutzer-Moderation)', () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
+    vi.mocked(passesApi.listPassAiProvidersAdmin).mockResolvedValue([])
+    vi.mocked(cosmeticsApi.listCosmeticsAdmin).mockResolvedValue([])
     usePublicSettingsStore.setState({
       ...DEFAULT_PUBLIC_SETTINGS,
       passes_enabled: true,
@@ -110,6 +122,78 @@ describe('PassAdminDialogs (Tarife & Benutzer-Moderation)', () => {
     )
   })
 
+  it('PlanFormDialog speichert Provider-/Modellfreigaben und Kosmetik mit Behalten-Option', async () => {
+    vi.mocked(passesApi.listPassAiProvidersAdmin).mockResolvedValue([
+      {
+        id: 1,
+        name: 'OpenRouter',
+        provider_kind: 'openrouter',
+        default_model: 'openai/gpt-4o',
+        enabled_models: ['openai/gpt-4o'],
+        allow_all_models: false,
+      },
+    ])
+    vi.mocked(cosmeticsApi.listCosmeticsAdmin).mockResolvedValue([
+      {
+        id: 11,
+        slug: 'glanzrahmen',
+        title: 'Glanzrahmen',
+        description: null,
+        kind: 'avatar_frame',
+        is_animated: false,
+        width: 512,
+        height: 512,
+        asset_url: '/api/cosmetics/11/asset',
+        static_asset_url: '/api/cosmetics/11/asset/static',
+        shop_enabled: false,
+        price_cents: 0,
+        currency: 'EUR',
+        active: true,
+        created_at: '2026-12-01T00:00:00Z',
+        updated_at: '2026-12-01T00:00:00Z',
+      },
+    ])
+    vi.mocked(passesApi.updatePassPlanAdmin).mockResolvedValue(makePlan())
+
+    render(
+      <PlanFormDialog
+        open
+        onOpenChange={vi.fn()}
+        initial={makePlan({
+          ai_allow_all_models: false,
+          ai_model_access: [
+            { provider_id: 1, allow_all: false, allowed_models: [] },
+          ],
+          assigned_cosmetics: [
+            { cosmetic_id: 11, keep_on_end: false, title: 'Glanzrahmen', kind: 'avatar_frame' },
+          ],
+        })}
+        onSaved={vi.fn()}
+      />,
+    )
+
+    const dialog = await screen.findByRole('dialog')
+    const chip = await within(dialog).findByRole('button', { name: /openai\/gpt-4o/i })
+    fireEvent.click(chip)
+    fireEvent.click(
+      within(dialog).getByRole('switch', { name: /Beim Abo-Ende behalten: Glanzrahmen/i }),
+    )
+    fireEvent.click(within(dialog).getByRole('button', { name: i18n.t('common.save') }))
+
+    await waitFor(() =>
+      expect(passesApi.updatePassPlanAdmin).toHaveBeenCalledWith(
+        2,
+        expect.objectContaining({
+          ai_allow_all_models: false,
+          ai_model_access: [
+            { provider_id: 1, allow_all: false, allowed_models: ['openai/gpt-4o'] },
+          ],
+          assigned_cosmetics: [{ cosmetic_id: 11, keep_on_end: true }],
+        }),
+      ),
+    )
+  })
+
   it('AssignPlanDialog und RevokePlanDialog arbeiten ausschließlich über Benutzernamen', async () => {
     vi.mocked(passesApi.searchPassUsersAdmin).mockResolvedValue([
       { id: 7, username: 'alice', display_name: 'Alice' },
@@ -118,13 +202,15 @@ describe('PassAdminDialogs (Tarife & Benutzer-Moderation)', () => {
     vi.mocked(passesApi.revokePassPlanAdmin).mockResolvedValue({ ok: true, revoked_username: 'alice' })
 
     const { unmount } = render(
-      <AssignPlanDialog open onOpenChange={vi.fn()} plans={[makePlan()]} onSaved={vi.fn()} />,
+      <AssignPlanDialog open onOpenChange={vi.fn()} plans={[makePlan()]} onAssigned={vi.fn()} />,
     )
 
     const assignDialog = await screen.findByRole('dialog')
     fireEvent.change(within(assignDialog).getByLabelText(i18n.t('passes.admin.assignUsername')), {
       target: { value: 'alice' },
     })
+    const aliceCheckbox = await within(assignDialog).findByRole('checkbox', { name: /alice/i })
+    fireEvent.click(aliceCheckbox)
     fireEvent.click(within(assignDialog).getByRole('button', { name: i18n.t('passes.admin.assignSubmit') }))
     await waitFor(() =>
       expect(passesApi.assignPassPlanAdmin).toHaveBeenCalledWith(
@@ -168,5 +254,29 @@ describe('PassAdminDialogs (Tarife & Benutzer-Moderation)', () => {
         reason: 'Missbrauch',
       }),
     )
+  })
+
+  it('AssignPlanDialog weist eine Stufe an mehrere ausgewählte Benutzer zu', async () => {
+    vi.mocked(passesApi.searchPassUsersAdmin).mockResolvedValue([
+      { username: 'alice', is_active: true, current_plan_name: 'Free' },
+      { username: 'bob', is_active: true, current_plan_name: null },
+    ])
+    vi.mocked(passesApi.assignPassPlanAdmin).mockResolvedValue({} as never)
+
+    render(<AssignPlanDialog open onOpenChange={vi.fn()} plans={[makePlan()]} onAssigned={vi.fn()} />)
+    const dialog = await screen.findByRole('dialog')
+    fireEvent.click(await within(dialog).findByRole('checkbox', { name: /alice/i }))
+    fireEvent.click(await within(dialog).findByRole('checkbox', { name: /bob/i }))
+    fireEvent.click(within(dialog).getByRole('button', { name: i18n.t('passes.admin.assignSubmit') }))
+
+    await waitFor(() => {
+      expect(passesApi.assignPassPlanAdmin).toHaveBeenCalledTimes(2)
+      expect(passesApi.assignPassPlanAdmin).toHaveBeenCalledWith(
+        expect.objectContaining({ username: 'alice', plan_id: 2 }),
+      )
+      expect(passesApi.assignPassPlanAdmin).toHaveBeenCalledWith(
+        expect.objectContaining({ username: 'bob', plan_id: 2 }),
+      )
+    })
   })
 })

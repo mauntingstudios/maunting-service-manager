@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
+import { X } from 'lucide-react'
 import {
   Button,
   ColorPicker,
@@ -16,14 +17,24 @@ import {
 import {
   assignPassPlanAdmin,
   createPassPlanAdmin,
+  listPassAiProvidersAdmin,
   revokePassPlanAdmin,
   searchPassUsersAdmin,
   updatePassPlanAdmin,
   type PassAdminSubscriberEntry,
+  type PassAiProviderOption,
+  type PassPlanCosmeticAssignment,
   type PassPlanDto,
   type PassPlanWritePayload,
   type PassUserLookupEntry,
 } from '@/api/passes'
+import { listCosmeticsAdmin, type CosmeticItemDto } from '@/api/cosmetics'
+import type { RoleAiModelAccessItem } from '@/api/ai'
+import { ModellFreigabeEditor } from '@/components/ai/ModellFreigabeEditor'
+import {
+  SuchMehrfachauswahl,
+  type SuchMehrfachauswahlOption,
+} from '@/components/shared/SuchMehrfachauswahl'
 import { SanitizedApiError } from '@/api/client'
 import { still } from '@/lib/still'
 import { usePublicSettingsStore } from '@/stores/publicSettingsStore'
@@ -49,6 +60,32 @@ function parseOptionalInt(raw: string): number | null {
   if (!Number.isFinite(num) || num < 0) return null
   return Math.floor(num)
 }
+
+function PlanField({
+  id,
+  label,
+  children,
+  className = '',
+}: {
+  id: string
+  label: string
+  children: ReactNode
+  className?: string
+}) {
+  return (
+    <div className={`min-w-0 ${className}`}>
+      <label
+        htmlFor={id}
+        className="mb-1.5 block min-h-10 text-sm font-medium leading-5 text-foreground"
+      >
+        {label}
+      </label>
+      {children}
+    </div>
+  )
+}
+
+type AssignedCosmeticState = PassPlanCosmeticAssignment
 
 export interface PlanFormDialogProps {
   open: boolean
@@ -80,6 +117,9 @@ export function PlanFormDialog({
   const [aiRealtimeMin, setAiRealtimeMin] = useState('45')
   const [aiRouterOnly, setAiRouterOnly] = useState(false)
   const [aiSoftCap, setAiSoftCap] = useState(true)
+  const [aiAllowAllModels, setAiAllowAllModels] = useState(true)
+  const [aiModelAccess, setAiModelAccess] = useState<RoleAiModelAccessItem[]>([])
+  const [aiProviders, setAiProviders] = useState<PassAiProviderOption[]>([])
 
   const [vaultQuotaMb, setVaultQuotaMb] = useState('1024')
   const [aiMaxProjects, setAiMaxProjects] = useState('5')
@@ -98,6 +138,10 @@ export function PlanFormDialog({
   const [maxCustomCosmetics, setMaxCustomCosmetics] = useState(5)
   const [includesCatalog, setIncludesCatalog] = useState(false)
   const [profileBadgeText, setProfileBadgeText] = useState('')
+  const [assignedCosmetics, setAssignedCosmetics] = useState<AssignedCosmeticState[]>([])
+  const [cosmeticCatalog, setCosmeticCatalog] = useState<CosmeticItemDto[]>([])
+  const [cosmeticSearch, setCosmeticSearch] = useState('')
+  const [cosmeticsLoading, setCosmeticsLoading] = useState(false)
   const [saving, setSaving] = useState(false)
 
   useEffect(() => {
@@ -127,6 +171,8 @@ export function PlanFormDialog({
       )
       setAiRouterOnly(Boolean(initial.ai_router_only))
       setAiSoftCap(Boolean(initial.ai_soft_cap_downgrade))
+      setAiAllowAllModels(initial.ai_allow_all_models ?? true)
+      setAiModelAccess(initial.ai_model_access ?? [])
       setVaultQuotaMb(initial.vault_quota_mb != null ? String(initial.vault_quota_mb) : '')
       setAiMaxProjects(initial.ai_max_projects != null ? String(initial.ai_max_projects) : '')
       setAiProjectStorageMb(
@@ -151,6 +197,7 @@ export function PlanFormDialog({
       setMaxCustomCosmetics(initial.max_custom_cosmetics ?? 0)
       setIncludesCatalog(Boolean(initial.includes_catalog_cosmetics))
       setProfileBadgeText(initial.profile_badge_text ?? '')
+      setAssignedCosmetics(initial.assigned_cosmetics ?? [])
     } else {
       setName('')
       setTagline('')
@@ -166,6 +213,8 @@ export function PlanFormDialog({
       setAiRealtimeMin('45')
       setAiRouterOnly(false)
       setAiSoftCap(true)
+      setAiAllowAllModels(true)
+      setAiModelAccess([])
       setVaultQuotaMb('1024')
       setAiMaxProjects('5')
       setAiProjectStorageMb('512')
@@ -180,8 +229,101 @@ export function PlanFormDialog({
       setMaxCustomCosmetics(5)
       setIncludesCatalog(false)
       setProfileBadgeText('')
+      setAssignedCosmetics([])
     }
+    setCosmeticSearch('')
   }, [open, initial])
+
+  useEffect(() => {
+    if (!open) return
+    let activeRequest = true
+    listPassAiProvidersAdmin()
+      .then((rows) => {
+        if (activeRequest) setAiProviders(rows)
+      })
+      .catch((err: unknown) => {
+        if (activeRequest) still(err, 'PlanFormDialog.loadAiProviders')
+      })
+    setCosmeticsLoading(true)
+    listCosmeticsAdmin()
+      .then((rows) => {
+        if (activeRequest) setCosmeticCatalog(rows)
+      })
+      .catch((err: unknown) => {
+        if (activeRequest) still(err, 'PlanFormDialog.loadCosmetics')
+      })
+      .finally(() => {
+        if (activeRequest) setCosmeticsLoading(false)
+      })
+    return () => {
+      activeRequest = false
+    }
+  }, [open])
+
+  const catalogById = useMemo(
+    () => new Map(cosmeticCatalog.map((item) => [item.id, item])),
+    [cosmeticCatalog],
+  )
+
+  const cosmeticOptions: SuchMehrfachauswahlOption[] = useMemo(() => {
+    const assignedIds = new Set(assignedCosmetics.map((item) => item.cosmetic_id))
+    const clean = cosmeticSearch.trim().toLowerCase()
+    return cosmeticCatalog
+      .filter((item) => {
+        if (assignedIds.has(item.id)) return false
+        if (!clean) return true
+        return (
+          item.title.toLowerCase().includes(clean) ||
+          item.slug.toLowerCase().includes(clean)
+        )
+      })
+      .map((item) => ({
+        value: String(item.id),
+        label: item.title,
+        description: t(`cosmetics.kinds.${item.kind}`),
+      }))
+  }, [assignedCosmetics, cosmeticCatalog, cosmeticSearch, t])
+
+  const cosmeticTitle = (item: AssignedCosmeticState): string => {
+    const catalogItem = catalogById.get(item.cosmetic_id)
+    return catalogItem?.title ?? item.title ?? `#${item.cosmetic_id}`
+  }
+
+  const handleToggleCosmetic = (option: SuchMehrfachauswahlOption) => {
+    const cosmeticId = Number(option.value)
+    if (!Number.isFinite(cosmeticId)) return
+    setAssignedCosmetics((current) => {
+      if (current.some((item) => item.cosmetic_id === cosmeticId)) {
+        return current.filter((item) => item.cosmetic_id !== cosmeticId)
+      }
+      const item = catalogById.get(cosmeticId)
+      return [
+        ...current,
+        {
+          cosmetic_id: cosmeticId,
+          keep_on_end: false,
+          title: item?.title ?? option.label,
+          kind: item?.kind ?? null,
+          is_animated: item?.is_animated,
+          active: item?.active,
+        },
+      ]
+    })
+  }
+
+  const removeCosmetic = (cosmeticId: number) => {
+    setAssignedCosmetics((current) =>
+      current.filter((item) => item.cosmetic_id !== cosmeticId),
+    )
+  }
+
+  const setCosmeticKeep = (cosmeticId: number, keepOnEnd: boolean) => {
+    setAssignedCosmetics((current) =>
+      current.map((item) =>
+        item.cosmetic_id === cosmeticId ? { ...item, keep_on_end: keepOnEnd } : item,
+      ),
+    )
+  }
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -222,8 +364,12 @@ export function PlanFormDialog({
       ai_max_attachment_storage_mb: initial?.ai_max_attachment_storage_mb ?? 256,
       ai_router_only: aiRouterOnly,
       ai_soft_cap_downgrade: aiSoftCap,
-      ai_allow_all_models: initial?.ai_allow_all_models ?? true,
-      ai_allowed_models: initial?.ai_allowed_models ?? null,
+      ai_allow_all_models: aiAllowAllModels,
+      ai_model_access: aiModelAccess.map(({ provider_id, allow_all, allowed_models }) => ({
+        provider_id,
+        allow_all,
+        allowed_models,
+      })),
       vault_quota_mb: parseOptionalInt(vaultQuotaMb),
       ai_max_projects: parseOptionalInt(aiMaxProjects),
       ai_project_storage_mb: parseOptionalInt(aiProjectStorageMb),
@@ -243,6 +389,10 @@ export function PlanFormDialog({
       max_custom_cosmetics: canCustomUpload ? Math.max(0, maxCustomCosmetics) : 0,
       includes_catalog_cosmetics: includesCatalog,
       profile_badge_text: profileBadgeText.trim() || null,
+      assigned_cosmetics: assignedCosmetics.map(({ cosmetic_id, keep_on_end }) => ({
+        cosmetic_id,
+        keep_on_end,
+      })),
     }
 
     try {
@@ -274,66 +424,74 @@ export function PlanFormDialog({
         <form onSubmit={(e) => void handleSubmit(e)}>
           <div className="max-h-[72vh] space-y-5 overflow-y-auto p-6 text-sm">
             {/* Basis & Preise */}
-            <section className="space-y-3 rounded-xl border border-outline-variant/25 bg-surface-container-low/60 p-4">
+            <section className="space-y-4 rounded-xl border border-outline-variant/25 bg-surface-container-low/60 p-4">
               <h3 className="text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
                 {t('passes.admin.sectionBasic')}
               </h3>
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <Input
-                  label={t('passes.admin.fieldName')}
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  maxLength={120}
-                  required
-                />
-                <Input
-                  label={t('passes.admin.fieldBadge')}
-                  value={badgeLabel}
-                  onChange={(e) => setBadgeLabel(e.target.value)}
-                  maxLength={64}
-                />
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <PlanField id="plan-name" label={t('passes.admin.fieldName')}>
+                  <Input
+                    id="plan-name"
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    maxLength={120}
+                    required
+                  />
+                </PlanField>
+                <PlanField id="plan-badge" label={t('passes.admin.fieldBadge')}>
+                  <Input
+                    id="plan-badge"
+                    value={badgeLabel}
+                    onChange={(e) => setBadgeLabel(e.target.value)}
+                    maxLength={64}
+                  />
+                </PlanField>
+                <PlanField
+                  id="plan-tagline"
+                  label={t('passes.admin.fieldTagline')}
+                  className="sm:col-span-2"
+                >
+                  <Input
+                    id="plan-tagline"
+                    value={tagline}
+                    onChange={(e) => setTagline(e.target.value)}
+                    maxLength={200}
+                  />
+                </PlanField>
               </div>
-              <Input
-                label={t('passes.admin.fieldTagline')}
-                value={tagline}
-                onChange={(e) => setTagline(e.target.value)}
-                maxLength={200}
-              />
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                <Input
-                  label={t('passes.admin.fieldMonthlyPrice')}
-                  type="number"
-                  step="0.01"
-                  min={0}
-                  disabled={Boolean(initial?.is_default_free)}
-                  value={monthlyEuro}
-                  onChange={(e) => setMonthlyEuro(e.target.value)}
-                />
-                <Input
-                  label={t('passes.admin.fieldYearlyPrice')}
-                  type="number"
-                  step="0.01"
-                  min={0}
-                  disabled={Boolean(initial?.is_default_free)}
-                  value={yearlyEuro}
-                  placeholder={t('passes.admin.optionalPlaceholder')}
-                  onChange={(e) => setYearlyEuro(e.target.value)}
-                />
-                <div>
-                  <label
-                    htmlFor="pass-plan-sort-order"
-                    className="mb-1 block text-xs font-medium text-on-surface-variant"
-                  >
-                    {t('passes.admin.fieldSortOrder')}
-                  </label>
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                <PlanField id="plan-monthly" label={t('passes.admin.fieldMonthlyPrice')}>
+                  <Input
+                    id="plan-monthly"
+                    type="number"
+                    step="0.01"
+                    min={0}
+                    disabled={Boolean(initial?.is_default_free)}
+                    value={monthlyEuro}
+                    onChange={(e) => setMonthlyEuro(e.target.value)}
+                  />
+                </PlanField>
+                <PlanField id="plan-yearly" label={t('passes.admin.fieldYearlyPrice')}>
+                  <Input
+                    id="plan-yearly"
+                    type="number"
+                    step="0.01"
+                    min={0}
+                    disabled={Boolean(initial?.is_default_free)}
+                    value={yearlyEuro}
+                    placeholder={t('passes.admin.optionalPlaceholder')}
+                    onChange={(e) => setYearlyEuro(e.target.value)}
+                  />
+                </PlanField>
+                <PlanField id="plan-sort" label={t('passes.admin.fieldSortOrder')}>
                   <NumberStepper
-                    id="pass-plan-sort-order"
+                    id="plan-sort"
                     min={0}
                     max={1000}
                     value={sortOrder}
                     onValueChange={(v) => setSortOrder(Math.max(0, Number(v) || 0))}
                   />
-                </div>
+                </PlanField>
               </div>
               <div className="flex flex-wrap items-center gap-6 pt-1">
                 <div className="flex items-center gap-2">
@@ -362,36 +520,42 @@ export function PlanFormDialog({
             </section>
 
             {/* KI-Kontingent */}
-            <section className="space-y-3 rounded-xl border border-outline-variant/25 bg-surface-container-low/60 p-4">
+            <section className="space-y-4 rounded-xl border border-outline-variant/25 bg-surface-container-low/60 p-4">
               <h3 className="text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
                 {t('passes.admin.sectionAi')}
               </h3>
               <p className="text-xs text-on-surface-variant">{t('passes.admin.emptyUnlimitedHint')}</p>
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                <Input
-                  label={t('passes.admin.fieldAiMonthly')}
-                  type="number"
-                  min={0}
-                  value={aiMonthlyTokens}
-                  placeholder={t('passes.unlimited')}
-                  onChange={(e) => setAiMonthlyTokens(e.target.value)}
-                />
-                <Input
-                  label={t('passes.admin.fieldAiDaily')}
-                  type="number"
-                  min={0}
-                  value={aiDailyTokens}
-                  placeholder={t('passes.unlimited')}
-                  onChange={(e) => setAiDailyTokens(e.target.value)}
-                />
-                <Input
-                  label={t('passes.admin.fieldAiRealtime')}
-                  type="number"
-                  min={0}
-                  value={aiRealtimeMin}
-                  placeholder={t('passes.unlimited')}
-                  onChange={(e) => setAiRealtimeMin(e.target.value)}
-                />
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                <PlanField id="plan-ai-monthly" label={t('passes.admin.fieldAiMonthly')}>
+                  <Input
+                    id="plan-ai-monthly"
+                    type="number"
+                    min={0}
+                    value={aiMonthlyTokens}
+                    placeholder={t('passes.unlimited')}
+                    onChange={(e) => setAiMonthlyTokens(e.target.value)}
+                  />
+                </PlanField>
+                <PlanField id="plan-ai-daily" label={t('passes.admin.fieldAiDaily')}>
+                  <Input
+                    id="plan-ai-daily"
+                    type="number"
+                    min={0}
+                    value={aiDailyTokens}
+                    placeholder={t('passes.unlimited')}
+                    onChange={(e) => setAiDailyTokens(e.target.value)}
+                  />
+                </PlanField>
+                <PlanField id="plan-ai-realtime" label={t('passes.admin.fieldAiRealtime')}>
+                  <Input
+                    id="plan-ai-realtime"
+                    type="number"
+                    min={0}
+                    value={aiRealtimeMin}
+                    placeholder={t('passes.unlimited')}
+                    onChange={(e) => setAiRealtimeMin(e.target.value)}
+                  />
+                </PlanField>
               </div>
               <div className="flex flex-wrap gap-6">
                 <label className="flex items-center gap-2 text-xs font-medium text-on-surface">
@@ -411,91 +575,120 @@ export function PlanFormDialog({
                   <span>{t('passes.admin.fieldAiSoftCap')}</span>
                 </label>
               </div>
+              {!aiRouterOnly && (
+                <div className="pt-2">
+                  <ModellFreigabeEditor
+                    providers={aiProviders}
+                    allowAllModels={aiAllowAllModels}
+                    onAllowAllModelsChange={setAiAllowAllModels}
+                    modelAccess={aiModelAccess}
+                    onModelAccessChange={setAiModelAccess}
+                    disabled={saving}
+                    ariaSuffix={name.trim() || t('passes.admin.newPlan')}
+                  />
+                </div>
+              )}
             </section>
 
             {/* Speicher */}
-            <section className="space-y-3 rounded-xl border border-outline-variant/25 bg-surface-container-low/60 p-4">
+            <section className="space-y-4 rounded-xl border border-outline-variant/25 bg-surface-container-low/60 p-4">
               <h3 className="text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
                 {t('passes.admin.sectionStorage')}
               </h3>
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
                 {vaultEnabled && (
+                  <PlanField id="plan-vault" label={t('passes.admin.fieldVaultMb')}>
+                    <Input
+                      id="plan-vault"
+                      type="number"
+                      min={0}
+                      value={vaultQuotaMb}
+                      placeholder={t('passes.unlimited')}
+                      onChange={(e) => setVaultQuotaMb(e.target.value)}
+                    />
+                  </PlanField>
+                )}
+                <PlanField id="plan-ai-projects" label={t('passes.admin.fieldAiProjects')}>
                   <Input
-                    label={t('passes.admin.fieldVaultMb')}
+                    id="plan-ai-projects"
                     type="number"
                     min={0}
-                    value={vaultQuotaMb}
+                    value={aiMaxProjects}
                     placeholder={t('passes.unlimited')}
-                    onChange={(e) => setVaultQuotaMb(e.target.value)}
+                    onChange={(e) => setAiMaxProjects(e.target.value)}
                   />
-                )}
-                <Input
-                  label={t('passes.admin.fieldAiProjects')}
-                  type="number"
-                  min={0}
-                  value={aiMaxProjects}
-                  placeholder={t('passes.unlimited')}
-                  onChange={(e) => setAiMaxProjects(e.target.value)}
-                />
-                <Input
-                  label={t('passes.admin.fieldAiProjectMb')}
-                  type="number"
-                  min={0}
-                  value={aiProjectStorageMb}
-                  placeholder={t('passes.unlimited')}
-                  onChange={(e) => setAiProjectStorageMb(e.target.value)}
-                />
+                </PlanField>
+                <PlanField id="plan-ai-project-mb" label={t('passes.admin.fieldAiProjectMb')}>
+                  <Input
+                    id="plan-ai-project-mb"
+                    type="number"
+                    min={0}
+                    value={aiProjectStorageMb}
+                    placeholder={t('passes.unlimited')}
+                    onChange={(e) => setAiProjectStorageMb(e.target.value)}
+                  />
+                </PlanField>
               </div>
             </section>
 
             {/* Server-Backups, Lifetime & Teams */}
-            <section className="space-y-3 rounded-xl border border-outline-variant/25 bg-surface-container-low/60 p-4">
+            <section className="space-y-4 rounded-xl border border-outline-variant/25 bg-surface-container-low/60 p-4">
               <h3 className="text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
                 {t('passes.admin.sectionServers')}
               </h3>
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                <Input
-                  label={t('passes.admin.fieldBackupSlots')}
-                  type="number"
-                  min={1}
-                  value={maxBackupsPerServer}
-                  placeholder={t('passes.unlimited')}
-                  onChange={(e) => setMaxBackupsPerServer(e.target.value)}
-                />
-                <Input
-                  label={t('passes.admin.fieldBackupStorageMb')}
-                  type="number"
-                  min={0}
-                  value={maxBackupStorageMb}
-                  placeholder={t('passes.unlimited')}
-                  onChange={(e) => setMaxBackupStorageMb(e.target.value)}
-                />
-                <Input
-                  label={t('passes.admin.fieldLifetimeSlots')}
-                  type="number"
-                  min={0}
-                  value={maxLifetimeServers}
-                  placeholder={t('passes.unlimited')}
-                  onChange={(e) => setMaxLifetimeServers(e.target.value)}
-                />
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                <PlanField id="plan-backup-slots" label={t('passes.admin.fieldBackupSlots')}>
+                  <Input
+                    id="plan-backup-slots"
+                    type="number"
+                    min={1}
+                    value={maxBackupsPerServer}
+                    placeholder={t('passes.unlimited')}
+                    onChange={(e) => setMaxBackupsPerServer(e.target.value)}
+                  />
+                </PlanField>
+                <PlanField id="plan-backup-mb" label={t('passes.admin.fieldBackupStorageMb')}>
+                  <Input
+                    id="plan-backup-mb"
+                    type="number"
+                    min={0}
+                    value={maxBackupStorageMb}
+                    placeholder={t('passes.unlimited')}
+                    onChange={(e) => setMaxBackupStorageMb(e.target.value)}
+                  />
+                </PlanField>
+                <PlanField id="plan-lifetime" label={t('passes.admin.fieldLifetimeSlots')}>
+                  <Input
+                    id="plan-lifetime"
+                    type="number"
+                    min={0}
+                    value={maxLifetimeServers}
+                    placeholder={t('passes.unlimited')}
+                    onChange={(e) => setMaxLifetimeServers(e.target.value)}
+                  />
+                </PlanField>
               </div>
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <Input
-                  label={t('passes.admin.fieldMaxTeams')}
-                  type="number"
-                  min={0}
-                  value={maxTeamsOwned}
-                  placeholder={t('passes.unlimited')}
-                  onChange={(e) => setMaxTeamsOwned(e.target.value)}
-                />
-                <Input
-                  label={t('passes.admin.fieldMaxTeamMembers')}
-                  type="number"
-                  min={1}
-                  value={maxTeamMembers}
-                  placeholder={t('passes.unlimited')}
-                  onChange={(e) => setMaxTeamMembers(e.target.value)}
-                />
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <PlanField id="plan-max-teams" label={t('passes.admin.fieldMaxTeams')}>
+                  <Input
+                    id="plan-max-teams"
+                    type="number"
+                    min={0}
+                    value={maxTeamsOwned}
+                    placeholder={t('passes.unlimited')}
+                    onChange={(e) => setMaxTeamsOwned(e.target.value)}
+                  />
+                </PlanField>
+                <PlanField id="plan-max-team-members" label={t('passes.admin.fieldMaxTeamMembers')}>
+                  <Input
+                    id="plan-max-team-members"
+                    type="number"
+                    min={1}
+                    value={maxTeamMembers}
+                    placeholder={t('passes.unlimited')}
+                    onChange={(e) => setMaxTeamMembers(e.target.value)}
+                  />
+                </PlanField>
               </div>
               <label className="flex items-center gap-2 text-xs font-medium text-on-surface">
                 <Switch
@@ -508,7 +701,7 @@ export function PlanFormDialog({
             </section>
 
             {/* Profil & Kosmetik */}
-            <section className="space-y-3 rounded-xl border border-outline-variant/25 bg-surface-container-low/60 p-4">
+            <section className="space-y-4 rounded-xl border border-outline-variant/25 bg-surface-container-low/60 p-4">
               <h3 className="text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
                 {t('passes.admin.sectionCosmetics')}
               </h3>
@@ -538,30 +731,95 @@ export function PlanFormDialog({
                   <span>{t('passes.admin.fieldCustomUpload')}</span>
                 </label>
               </div>
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 {canCustomUpload && (
-                  <div>
-                    <label
-                      htmlFor="pass-plan-max-custom"
-                      className="mb-1 block text-xs font-medium text-on-surface-variant"
-                    >
-                      {t('passes.admin.fieldMaxCustomCosmetics')}
-                    </label>
+                  <PlanField
+                    id="plan-max-custom"
+                    label={t('passes.admin.fieldMaxCustomCosmetics')}
+                  >
                     <NumberStepper
-                      id="pass-plan-max-custom"
+                      id="plan-max-custom"
                       min={0}
                       max={500}
                       value={maxCustomCosmetics}
                       onValueChange={(v) => setMaxCustomCosmetics(Math.max(0, Number(v) || 0))}
                     />
+                  </PlanField>
+                )}
+                <PlanField id="plan-profile-badge" label={t('passes.admin.fieldProfileBadge')}>
+                  <Input
+                    id="plan-profile-badge"
+                    value={profileBadgeText}
+                    onChange={(e) => setProfileBadgeText(e.target.value)}
+                    maxLength={40}
+                  />
+                </PlanField>
+              </div>
+
+              <div className="space-y-3 border-t border-outline-variant/20 pt-4">
+                <div className="space-y-1">
+                  <h4 className="text-sm font-semibold text-on-surface">
+                    {t('passes.admin.assignedCosmetics')}
+                  </h4>
+                  <p className="text-xs text-on-surface-variant">
+                    {t('passes.admin.assignedCosmeticsHint')}
+                  </p>
+                </div>
+                <SuchMehrfachauswahl
+                  inputId="plan-cosmetic-search"
+                  inputLabel={t('passes.admin.assignedCosmetics')}
+                  placeholder={t('passes.admin.assignedCosmeticsSearch')}
+                  searchValue={cosmeticSearch}
+                  onSearchChange={setCosmeticSearch}
+                  options={cosmeticOptions}
+                  selected={[]}
+                  onToggle={handleToggleCosmetic}
+                  onRemove={(value) => removeCosmetic(Number(value))}
+                  emptyText={t('passes.admin.assignedCosmeticsNoResults')}
+                  loading={cosmeticsLoading}
+                  disabled={saving}
+                  showSelectedChips={false}
+                  maxResults={50}
+                />
+                {assignedCosmetics.length > 0 && (
+                  <div className="space-y-2">
+                    {assignedCosmetics.map((item) => {
+                      const title = cosmeticTitle(item)
+                      return (
+                        <div
+                          key={item.cosmetic_id}
+                          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-outline-variant/30 bg-surface-container-low/40 p-3"
+                        >
+                          <span className="min-w-0 truncate text-sm font-medium text-on-surface">
+                            {title}
+                          </span>
+                          <div className="flex flex-wrap items-center gap-3">
+                            <label className="flex items-center gap-2 text-xs font-medium text-on-surface">
+                              <Switch
+                                checked={Boolean(item.keep_on_end)}
+                                onCheckedChange={(next) => setCosmeticKeep(item.cosmetic_id, next)}
+                                aria-label={`${t('passes.admin.keepCosmeticsOnEnd')}: ${title}`}
+                              />
+                              <span>{t('passes.admin.keepCosmeticsOnEnd')}</span>
+                            </label>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => removeCosmetic(item.cosmetic_id)}
+                              aria-label={t('passes.admin.removeCosmetic', { title })}
+                            >
+                              <X className="h-4 w-4" aria-hidden="true" />
+                            </Button>
+                          </div>
+                        </div>
+                      )
+                    })}
                   </div>
                 )}
-                <Input
-                  label={t('passes.admin.fieldProfileBadge')}
-                  value={profileBadgeText}
-                  onChange={(e) => setProfileBadgeText(e.target.value)}
-                  maxLength={40}
-                />
+                <p className="text-xs text-on-surface-variant">
+                  {t('passes.admin.keepCosmeticsOnEndHint')}
+                </p>
               </div>
             </section>
           </div>
@@ -605,11 +863,13 @@ export function AssignPlanDialog({
   const [durationDays, setDurationDays] = useState('')
   const [note, setNote] = useState('')
   const [suggestions, setSuggestions] = useState<PassUserLookupEntry[]>([])
+  const [selectedUsers, setSelectedUsers] = useState<PassUserLookupEntry[]>([])
   const [saving, setSaving] = useState(false)
 
   useEffect(() => {
     if (!open) return
     setUsername('')
+    setSelectedUsers([])
     setPlanId(assignablePlans[0] ? String(assignablePlans[0].id) : '')
     setDurationDays('')
     setNote('')
@@ -620,12 +880,12 @@ export function AssignPlanDialog({
     if (!open) return
     let active = true
     const timer = setTimeout(() => {
-      searchPassUsersAdmin(username, 8)
+      searchPassUsersAdmin(username, 20)
         .then((rows) => {
           if (active) setSuggestions(rows)
         })
-        .catch((err) => {
-          still(err, 'AssignPlanDialog.searchUsers')
+        .catch((err: unknown) => {
+          if (active) still(err, 'AssignPlanDialog.searchUsers')
         })
     }, 180)
     return () => {
@@ -634,23 +894,72 @@ export function AssignPlanDialog({
     }
   }, [open, username])
 
+  const userOptions: SuchMehrfachauswahlOption[] = suggestions.map((u) => ({
+    value: u.username,
+    label: u.username,
+    description: u.current_plan_name ?? undefined,
+  }))
+
+  const selectedOptions: SuchMehrfachauswahlOption[] = selectedUsers.map((u) => ({
+    value: u.username,
+    label: u.username,
+    description: u.current_plan_name ?? undefined,
+  }))
+
+  const toggleUser = (option: SuchMehrfachauswahlOption) => {
+    setSelectedUsers((current) => {
+      if (current.some((u) => u.username === option.value)) {
+        return current.filter((u) => u.username !== option.value)
+      }
+      const found = suggestions.find((u) => u.username === option.value)
+      return [
+        ...current,
+        found ?? { username: option.value, is_active: true, current_plan_name: null },
+      ]
+    })
+  }
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!username.trim() || !planId || saving) return
+    if (selectedUsers.length === 0 || !planId || saving) return
     setSaving(true)
     try {
       const days = durationDays.trim() ? Number(durationDays.trim()) : null
-      await assignPassPlanAdmin({
-        username: username.trim(),
-        plan_id: Number(planId),
-        duration_days: days && Number.isFinite(days) && days > 0 ? Math.floor(days) : null,
-        note: note.trim() || null,
-      })
-      toast.success(t('passes.admin.assignSuccess', { username: username.trim() }))
+      const duration =
+        days && Number.isFinite(days) && days > 0 ? Math.floor(days) : null
+      let assignedCount = 0
+      let lastError: unknown = null
+      for (const user of selectedUsers) {
+        try {
+          await assignPassPlanAdmin({
+            username: user.username,
+            plan_id: Number(planId),
+            duration_days: duration,
+            note: note.trim() || null,
+          })
+          assignedCount += 1
+        } catch (err: unknown) {
+          lastError = err
+          break
+        }
+      }
+      if (assignedCount > 0) {
+        if (selectedUsers.length === 1) {
+          toast.success(t('passes.admin.assignSuccess', { username: selectedUsers[0].username }))
+        } else {
+          toast.success(t('passes.admin.assignSuccessMulti', { count: assignedCount }))
+        }
+        onAssigned()
+      }
+      if (lastError) {
+        toast.error(
+          lastError instanceof SanitizedApiError
+            ? lastError.message
+            : t('common.saveFailed'),
+        )
+        return
+      }
       onOpenChange(false)
-      onAssigned()
-    } catch (err: unknown) {
-      toast.error(err instanceof SanitizedApiError ? err.message : t('common.saveFailed'))
     } finally {
       setSaving(false)
     }
@@ -658,48 +967,37 @@ export function AssignPlanDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-md" aria-labelledby="assign-plan-title">
+      <DialogContent className="max-w-lg" aria-labelledby="assign-plan-title">
         <DialogHeader>
           <DialogTitle id="assign-plan-title">{t('passes.admin.assignTitle')}</DialogTitle>
         </DialogHeader>
 
         <form onSubmit={(e) => void handleSubmit(e)}>
           <div className="space-y-4 p-6">
-            <div className="space-y-2">
-              <Input
-                label={t('passes.admin.assignUsername')}
-                value={username}
-                onChange={(e) => setUsername(e.target.value)}
-                placeholder={t('passes.admin.assignUsernamePlaceholder')}
-                maxLength={64}
-                required
-              />
-              {suggestions.length > 0 && (
-                <div className="flex flex-wrap gap-1.5">
-                  {suggestions.map((u) => (
-                    <Button
-                      key={u.username}
-                      type="button"
-                      size="sm"
-                      variant={
-                        username.trim().toLowerCase() === u.username.toLowerCase()
-                          ? 'primary'
-                          : 'ghost'
-                      }
-                      onClick={() => setUsername(u.username)}
-                    >
-                      {u.username}
-                      {u.current_plan_name ? ` (${u.current_plan_name})` : ''}
-                    </Button>
-                  ))}
-                </div>
-              )}
-            </div>
+            <SuchMehrfachauswahl
+              inputId="assign-plan-username"
+              inputLabel={t('passes.admin.assignUsername')}
+              placeholder={t('passes.admin.assignUsernamePlaceholder')}
+              searchValue={username}
+              onSearchChange={setUsername}
+              options={userOptions}
+              selected={selectedOptions}
+              onToggle={toggleUser}
+              onRemove={(value) =>
+                setSelectedUsers((current) => current.filter((u) => u.username !== value))
+              }
+              emptyText={t('passes.admin.assignNoResults')}
+              selectedLabel={t('passes.admin.assignSelected')}
+              removeLabel={(option) => t('passes.admin.assignRemoveUser', { username: option.label })}
+              disabled={saving}
+              maxResults={20}
+              inputMaxLength={64}
+            />
 
             <div>
               <label
                 htmlFor="pass-assign-plan"
-                className="mb-1 block text-xs font-medium text-on-surface-variant"
+                className="mb-1 block text-sm font-medium text-foreground"
               >
                 {t('passes.admin.assignSelectPlan')}
               </label>
@@ -745,7 +1043,7 @@ export function AssignPlanDialog({
             <Button
               type="submit"
               variant="primary"
-              disabled={saving || !username.trim() || !planId}
+              disabled={saving || selectedUsers.length === 0 || !planId}
             >
               {saving ? t('common.saving') : t('passes.admin.assignSubmit')}
             </Button>

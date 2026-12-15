@@ -1,4 +1,5 @@
 import { api } from './client'
+import type { RoleAiModelAccessItem } from '@/api/ai'
 
 export type PassBillingInterval = 'month' | 'year'
 export type PassSubBillingInterval = 'month' | 'year' | 'unlimited'
@@ -31,6 +32,24 @@ export interface PassProfileSummaryResponse {
   is_paid: boolean
 }
 
+export interface PassPlanCosmeticAssignment {
+  cosmetic_id: number
+  keep_on_end: boolean
+  title?: string | null
+  kind?: string | null
+  is_animated?: boolean
+  active?: boolean
+}
+
+export interface PassAiProviderOption {
+  id: number
+  name: string
+  provider_kind: string
+  default_model?: string | null
+  enabled_models?: string[]
+  allow_all_models?: boolean
+}
+
 export interface PassPlanDto {
   id: number
   slug: string
@@ -61,7 +80,7 @@ export interface PassPlanDto {
   ai_router_only: boolean
   ai_soft_cap_downgrade: boolean
   ai_allow_all_models: boolean
-  ai_allowed_models?: Record<string, string[] | string> | null
+  ai_model_access?: RoleAiModelAccessItem[]
 
   vault_quota_mb?: number | null
   ai_max_projects?: number | null
@@ -85,6 +104,7 @@ export interface PassPlanDto {
   max_custom_cosmetics: number
   includes_catalog_cosmetics: boolean
   profile_badge_text?: string | null
+  assigned_cosmetics?: PassPlanCosmeticAssignment[]
 
   subscriber_count: number
   created_at: string
@@ -220,6 +240,10 @@ export function reactivateMyPassSubscription(): Promise<PassSubscriptionDto> {
 
 export function listPassPlansAdmin(): Promise<PassPlanDto[]> {
   return api<PassPlanDto[]>('/passes/admin/plans')
+}
+
+export function listPassAiProvidersAdmin(): Promise<PassAiProviderOption[]> {
+  return api<PassAiProviderOption[]>('/passes/admin/ai-providers')
 }
 
 export function createPassPlanAdmin(payload: PassPlanWritePayload): Promise<PassPlanDto> {

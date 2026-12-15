@@ -14,6 +14,9 @@ vi.mock('@/api/client', async (importOriginal) => ({
   api: vi.fn(),
 }))
 vi.mock('./AiProvidersSettings', () => ({ AiProvidersSettings: () => null }))
+vi.mock('@/components/passes/PassActiveQuotaBanner', () => ({
+  PassActiveQuotaBanner: () => null,
+}))
 vi.mock('./AiRouterSettingsCard', () => ({ AiRouterSettingsCard: () => null }))
 
 // Die beiden Wissenspanels haben eigene Tests und eigene Endpunkte. Hier zaehlt
