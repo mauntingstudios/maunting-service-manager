@@ -878,7 +878,7 @@ async def list_available_providers(
             router_candidates = ai_router_service.resolve_candidates(db, tier="standard")
             effs = [
                 r for r in ai_reasoning.RANGFOLGE
-                if deckel is None or ai_reasoning.RANG.get(r, 99) <= deckel
+                if deckel is None or (ai_reasoning.rang(r) or 99) <= deckel
             ]
             can_think = deckel is None or deckel > 0
             router_opt = AiProviderModelOption(
