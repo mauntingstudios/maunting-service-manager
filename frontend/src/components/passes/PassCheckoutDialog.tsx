@@ -52,6 +52,7 @@ export function PassCheckoutDialog({
 }: PassCheckoutDialogProps) {
   const { t, i18n } = useTranslation()
   const canOpenShopSettings = useHasPermission('panel.settings.write')
+  const canUseAi = useHasPermission('ai.chat.use')
   const locale = i18n.language || 'de-DE'
   const [asGift, setAsGift] = useState(false)
   const [recipientUsername, setRecipientUsername] = useState('')
@@ -137,6 +138,12 @@ export function PassCheckoutDialog({
                 {formatPassCurrency(grossCents, plan.currency, locale)}
               </span>
             </div>
+
+            {plan.has_ai_role && !canUseAi && (
+              <p className="rounded-xl border border-status-warning/35 bg-status-warning/10 px-3.5 py-2.5 text-xs leading-relaxed text-on-surface">
+                {t('passes.checkout.aiRoleMissingHint')}
+              </p>
+            )}
 
             <div className="flex items-center justify-between gap-3 rounded-xl border border-outline-variant/25 bg-surface-container-low/60 px-3.5 py-2.5">
               <div>

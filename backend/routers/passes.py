@@ -18,6 +18,7 @@ from schemas.passes import (
     PassCheckoutRequest,
     PassCheckoutResponse,
     PassesOverviewResponse,
+    PassPlanCapabilitiesResponse,
     PassPlanCreateRequest,
     PassPlanResponse,
     PassPlanUpdateRequest,
@@ -80,6 +81,20 @@ def get_public_pass_catalog(db: Session = Depends(get_db)) -> dict:
             detail="Das Pass-Modul ist deaktiviert.",
         )
     return pass_service.get_public_pass_catalog(db)
+
+
+@router.get("/plans/{plan_id}/capabilities", response_model=PassPlanCapabilitiesResponse)
+def get_pass_plan_capabilities(plan_id: int, db: Session = Depends(get_db)) -> dict:
+    """Laedt die Rechte einer Stufe nach — ohne Rollennamen oder interne IDs."""
+    if not passes_enabled(db=db):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Das Pass-Modul ist deaktiviert.",
+        )
+    try:
+        return pass_service.get_plan_capabilities(db, plan_id)
+    except pass_service.PassServiceError as exc:
+        raise _handle_pass_error(exc) from exc
 
 
 @router.get("/overview", response_model=PassesOverviewResponse)

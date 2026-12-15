@@ -20,6 +20,9 @@ from models import (
     CosmeticItem,
     PassPlan,
     PassPlanCosmetic,
+    PassPlanRole,
+    Role,
+    RolePermission,
     ShopOrder,
     ShopOrderItem,
     ShopSubscription,
@@ -47,6 +50,7 @@ from services._pass_errors import (
 )
 from services.notification_service import NotificationService
 from services.panel_settings_service import PanelSettingsService, docs_enabled, passes_enabled
+from services.permission_catalog import GLOBAL_PERMISSIONS, SERVER_PERMISSIONS
 from services.sync_event_service import SyncEventService
 
 
@@ -106,7 +110,46 @@ def _parse_json_dict(raw: str | None) -> dict[str, Any] | None:
         return None
 
 
-def _serialize_plan(plan: PassPlan, *, subscriber_count: int = 0) -> dict[str, Any]:
+def _plan_role_data(
+    plan: PassPlan,
+) -> tuple[list[int], list[dict[str, Any]], bool, bool]:
+    """Gebundene Rollen fuer Admin-Ausgabe und interne Auswertung."""
+    details: list[dict[str, Any]] = []
+    for binding in plan.role_bindings or []:
+        role = binding.role
+        if role is None:
+            continue
+        has_ai = any(
+            str(perm.permission_key).startswith("ai.")
+            for perm in (role.permissions or [])
+        )
+        details.append(
+            {
+                "id": int(role.id),
+                "name": role.name,
+                "description": role.description,
+                "color": role.color,
+                "icon": role.icon,
+                "is_system": bool(role.is_system),
+                "has_ai_permission": has_ai,
+            }
+        )
+    details.sort(key=lambda item: (str(item["name"]).casefold(), int(item["id"])))
+    role_ids = [int(item["id"]) for item in details]
+    return (
+        role_ids,
+        details,
+        any(bool(item["has_ai_permission"]) for item in details),
+        bool(role_ids),
+    )
+
+
+def _serialize_plan(
+    plan: PassPlan,
+    *,
+    subscriber_count: int = 0,
+    include_roles: bool = False,
+) -> dict[str, Any]:
     cosmetic_rows = plan.cosmetic_assignments or []
     assigned_cosmetics = []
     for row in cosmetic_rows:
@@ -121,7 +164,8 @@ def _serialize_plan(plan: PassPlan, *, subscriber_count: int = 0) -> dict[str, A
                 "active": bool(item.active) if item is not None else False,
             }
         )
-    return {
+    role_ids, roles, has_ai_role, has_linked_roles = _plan_role_data(plan)
+    payload: dict[str, Any] = {
         "id": plan.id,
         "slug": plan.slug,
         "name": plan.name,
@@ -148,6 +192,7 @@ def _serialize_plan(plan: PassPlan, *, subscriber_count: int = 0) -> dict[str, A
         "ai_monthly_realtime_minutes_limit": plan.ai_monthly_realtime_minutes_limit,
         "ai_monthly_dictation_minutes_limit": plan.ai_monthly_dictation_minutes_limit,
         "ai_max_reasoning_effort": plan.ai_max_reasoning_effort,
+        "ai_max_context_tokens": plan.ai_max_context_tokens,
         "ai_max_memory_entries": plan.ai_max_memory_entries,
         "ai_max_attachment_storage_mb": plan.ai_max_attachment_storage_mb,
         "ai_router_only": bool(plan.ai_router_only),
@@ -176,10 +221,16 @@ def _serialize_plan(plan: PassPlan, *, subscriber_count: int = 0) -> dict[str, A
         "includes_catalog_cosmetics": bool(plan.includes_catalog_cosmetics),
         "profile_badge_text": plan.profile_badge_text,
         "assigned_cosmetics": assigned_cosmetics,
+        "has_ai_role": has_ai_role,
+        "has_linked_roles": has_linked_roles,
         "subscriber_count": int(subscriber_count),
         "created_at": plan.created_at,
         "updated_at": plan.updated_at,
     }
+    if include_roles:
+        payload["role_ids"] = role_ids
+        payload["roles"] = roles
+    return payload
 
 
 def _serialize_subscription(sub: UserPassSubscription) -> dict[str, Any]:
@@ -936,10 +987,12 @@ def get_profile_pass_summary(db: Session, user_id: int) -> dict[str, Any] | None
 
 
 def _plan_fields_from_payload(
+    db: Session,
     data: dict[str, Any],
-) -> tuple[dict[str, Any], list[tuple[int, bool]] | None]:
+) -> tuple[dict[str, Any], list[tuple[int, bool]] | None, list[int] | None]:
     out = dict(data)
     assigned_raw = out.pop("assigned_cosmetics", None)
+    role_ids = _normalize_plan_role_ids(db, out.pop("role_ids", None))
     if "ai_model_access" in out:
         access = out.pop("ai_model_access")
         legacy = out.pop("ai_allowed_models", None)
@@ -958,7 +1011,50 @@ def _plan_fields_from_payload(
             if legacy is not None
             else None
         )
-    return out, _normalize_plan_cosmetics(assigned_raw)
+    return out, _normalize_plan_cosmetics(assigned_raw), role_ids
+
+
+def _normalize_plan_role_ids(db: Session, raw: Any) -> list[int] | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, list):
+        raise PassValidationError("Ungültige Rollen-Zuweisung.")
+    parsed: set[int] = set()
+    for entry in raw:
+        if isinstance(entry, bool):
+            raise PassValidationError("Ungültige Rollen-IDs.")
+        try:
+            role_id = int(entry)
+        except (TypeError, ValueError) as exc:
+            raise PassValidationError("Ungültige Rollen-IDs.") from exc
+        if role_id <= 0:
+            raise PassValidationError("Ungültige Rollen-IDs.")
+        parsed.add(role_id)
+    if not parsed:
+        return []
+    existing = {
+        int(row[0])
+        for row in db.query(Role.id).filter(Role.id.in_(sorted(parsed))).all()
+    }
+    missing = sorted(parsed - existing)
+    if missing:
+        raise PassValidationError(f"Unbekannte Rollen-IDs: {missing}")
+    return sorted(parsed)
+
+
+def _replace_plan_roles(
+    db: Session,
+    plan_id: int,
+    role_ids: list[int] | None,
+) -> None:
+    if role_ids is None:
+        return
+    db.query(PassPlanRole).filter(PassPlanRole.plan_id == plan_id).delete(
+        synchronize_session=False
+    )
+    for role_id in role_ids:
+        db.add(PassPlanRole(plan_id=plan_id, role_id=role_id, origin="operator"))
+    db.flush()
 
 
 def _normalize_plan_cosmetics(raw: Any) -> list[tuple[int, bool]] | None:
@@ -1048,6 +1144,45 @@ def list_plan_ai_providers_admin(db: Session) -> list[dict[str, Any]]:
     return result
 
 
+def get_plan_capabilities(db: Session, plan_id: int) -> dict[str, Any]:
+    """Welche Rechte die mit einer Stufe verknuepften Rollen geben."""
+    plan = db.get(PassPlan, plan_id)
+    if plan is None or not plan.active:
+        raise PassNotFoundError("Pass-Stufe nicht gefunden oder deaktiviert.")
+    role_ids = [int(binding.role_id) for binding in (plan.role_bindings or [])]
+    if not role_ids:
+        return {"plan_id": int(plan.id), "permissions": []}
+    keys = {
+        str(row[0])
+        for row in db.query(RolePermission.permission_key)
+        .filter(RolePermission.role_id.in_(role_ids))
+        .distinct()
+        .all()
+    }
+    catalog = {
+        p.key: p for p in (*GLOBAL_PERMISSIONS, *SERVER_PERMISSIONS)
+    }
+    ordered = sorted(
+        keys,
+        key=lambda key: (
+            0 if key.startswith("ai.") else 1,
+            getattr(catalog.get(key), "label", key).casefold(),
+            key,
+        ),
+    )
+    permissions = []
+    for key in ordered:
+        definition = catalog.get(key)
+        permissions.append(
+            {
+                "key": key,
+                "label": definition.label if definition is not None else key,
+                "group": definition.group if definition is not None else "",
+            }
+        )
+    return {"plan_id": int(plan.id), "permissions": permissions}
+
+
 def list_plans_admin(db: Session) -> list[dict[str, Any]]:
     pass_entitlement_service.ensure_default_pass_plans(db)
     db.commit()
@@ -1066,7 +1201,7 @@ def list_plans_admin(db: Session) -> list[dict[str, Any]]:
         .all()
     )
     return [
-        _serialize_plan(p, subscriber_count=int(counts.get(p.id, 0)))
+        _serialize_plan(p, subscriber_count=int(counts.get(p.id, 0)), include_roles=True)
         for p in plans
     ]
 
@@ -1076,6 +1211,11 @@ def create_plan_admin(
     actor: User,
     payload: PassPlanCreateRequest,
 ) -> dict[str, Any]:
+    if db.query(PassPlan.id).count() >= pass_entitlement_service.MAX_PASS_PLANS:
+        raise PassConflictError(
+            f"Es sind höchstens {pass_entitlement_service.MAX_PASS_PLANS} Pass-Stufen möglich. "
+            "Lösche oder deaktiviere zuerst eine bestehende Stufe."
+        )
     slug = _normalize_slug(payload.slug, payload.name)
     if (
         db.query(PassPlan.id)
@@ -1085,8 +1225,8 @@ def create_plan_admin(
     ):
         raise PassConflictError(f"Der Stufen-Slug „{slug}“ ist bereits vergeben.")
 
-    fields, assigned_cosmetics = _plan_fields_from_payload(
-        payload.model_dump(exclude_unset=False)
+    fields, assigned_cosmetics, role_ids = _plan_fields_from_payload(
+        db, payload.model_dump(exclude_unset=False)
     )
     _validate_plan_cosmetics(db, assigned_cosmetics)
     fields["slug"] = slug
@@ -1103,6 +1243,7 @@ def create_plan_admin(
     try:
         db.flush()
         _replace_plan_cosmetics(db, plan.id, assigned_cosmetics)
+        _replace_plan_roles(db, plan.id, role_ids or [])
     except IntegrityError as exc:
         db.rollback()
         raise PassConflictError("Pass-Stufe konnte wegen Konflikt nicht gespeichert werden.") from exc
@@ -1117,7 +1258,7 @@ def create_plan_admin(
     )
     db.commit()
     db.refresh(plan)
-    return _serialize_plan(plan)
+    return _serialize_plan(plan, include_roles=True)
 
 
 def update_plan_admin(
@@ -1131,7 +1272,7 @@ def update_plan_admin(
         raise PassNotFoundError("Pass-Stufe nicht gefunden.")
 
     raw = payload.model_dump(exclude_unset=True)
-    fields, assigned_cosmetics = _plan_fields_from_payload(raw)
+    fields, assigned_cosmetics, role_ids = _plan_fields_from_payload(db, raw)
     _validate_plan_cosmetics(db, assigned_cosmetics)
 
     if "slug" in fields and fields["slug"] is not None:
@@ -1168,6 +1309,12 @@ def update_plan_admin(
         plan.monthly_price_cents = 0
         plan.yearly_price_cents = None
     plan.updated_at = _now()
+    old_role_ids = sorted(int(row.role_id) for row in (plan.role_bindings or []))
+    if role_ids is not None:
+        _replace_plan_roles(db, plan.id, role_ids)
+        plan_role_changed = sorted(role_ids) != old_role_ids
+    else:
+        plan_role_changed = False
     if assigned_cosmetics is not None:
         old_cosmetics = sorted(
             (int(row.cosmetic_id), bool(row.keep_on_end))
@@ -1190,6 +1337,8 @@ def update_plan_admin(
                     db, uid, reason="plan_cosmetics_updated"
                 )
 
+    if plan_role_changed:
+        db.expire(plan, ["role_bindings"])
     audit_service.record_privileged_action(
         db,
         user_id=actor.id,
@@ -1200,7 +1349,7 @@ def update_plan_admin(
     )
     db.commit()
     db.refresh(plan)
-    return _serialize_plan(plan)
+    return _serialize_plan(plan, include_roles=True)
 
 
 def delete_plan_admin(db: Session, actor: User, plan_id: int) -> None:

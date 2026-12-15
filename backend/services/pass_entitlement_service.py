@@ -14,13 +14,14 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from models import (
     Backup,
     CosmeticItem,
     PassPlan,
     PassPlanCosmetic,
+    PassPlanRole,
     Server,
     ShopEntitlement,
     ShopSubscription,
@@ -43,6 +44,9 @@ _ACTIVE_LIFETIME_STATUSES = ("running", "installing", "updating")
 
 #: Kulanz nach einer fehlgeschlagenen Abbuchung: so lange bleibt der Pass nutzbar.
 PAST_DUE_GRACE = timedelta(days=7)
+
+#: Hoechstzahl konfigurierbarer Pass-Stufen.
+MAX_PASS_PLANS = 6
 
 
 def _now() -> datetime:
@@ -111,7 +115,7 @@ def _default_plan_specs() -> list[dict[str, Any]]:
             "max_backup_storage_mb": 5_120,
             "auto_backups_enabled": False,
             "max_active_lifetime_servers": 1,
-            "max_teams_owned": 2,
+            "max_teams_owned": 0,
             "max_team_members": 5,
             "can_use_animated_cosmetics": False,
             "can_upload_custom_cosmetics": False,
@@ -278,15 +282,19 @@ def ensure_default_pass_plans(db: Session, *, restore_missing: bool = False) -> 
 
     existing_slugs = {p.slug for p in existing}
     has_default_free = any(p.is_default_free for p in existing)
+    total = len(existing)
     added = False
     for spec in _default_plan_specs():
         if spec["slug"] in existing_slugs:
             continue
+        if total >= MAX_PASS_PLANS:
+            break
         payload = dict(spec)
         if payload["is_default_free"] and has_default_free:
             payload["is_default_free"] = False
         plan = PassPlan(**payload)
         db.add(plan)
+        total += 1
         if plan.is_default_free:
             has_default_free = True
         added = True
@@ -355,6 +363,73 @@ def is_default_fallback(db: Session, user: User, plan: PassPlan | None) -> bool:
     if plan is None or not plan.is_default_free:
         return False
     return get_active_subscription(db, user.id) is None
+
+
+def effective_pass_role_ids_for_users(
+    db: Session,
+    users: list[User] | None,
+) -> dict[int, set[int]]:
+    """Rollen-IDs aus der wirksamen Pass-Stufe je Benutzer.
+
+    Nur fuer Rechtepruefungen gedacht: die Rollen werden niemals in
+    ``user_roles`` geschrieben. Endet der Pass oder wechselt die Stufe, faellt
+    die Menge automatisch auf die neue Stufe bzw. die eigene Rolle zurueck.
+    """
+    if not users or not is_passes_enabled(db):
+        return {}
+    kandidaten = [u for u in users if u is not None and not getattr(u, "is_owner", False)]
+    if not kandidaten:
+        return {}
+    ids = [u.id for u in kandidaten]
+    jetzt = _now()
+    subs = (
+        db.query(UserPassSubscription)
+        .options(selectinload(UserPassSubscription.plan))
+        .filter(
+            UserPassSubscription.user_id.in_(ids),
+            UserPassSubscription.status.in_(("active", "past_due")),
+        )
+        .order_by(UserPassSubscription.id.desc())
+        .all()
+    )
+    plan_by_user: dict[int, int] = {}
+    for sub in subs:
+        if sub.user_id in plan_by_user:
+            continue
+        plan = sub.plan
+        if plan is None or not plan.active:
+            continue
+        ende = _utc(sub.current_period_end)
+        if ende is not None:
+            grenze = ende + PAST_DUE_GRACE if sub.status == "past_due" else ende
+            if grenze <= jetzt:
+                continue
+        plan_by_user[sub.user_id] = int(sub.plan_id)
+    free_plan = (
+        db.query(PassPlan.id)
+        .filter(PassPlan.is_default_free.is_(True), PassPlan.active.is_(True))
+        .order_by(PassPlan.id.asc())
+        .first()
+    )
+    if free_plan is not None:
+        free_id = int(free_plan[0])
+        for uid in ids:
+            plan_by_user.setdefault(uid, free_id)
+    if not plan_by_user:
+        return {}
+    rows = (
+        db.query(PassPlanRole.plan_id, PassPlanRole.role_id)
+        .filter(PassPlanRole.plan_id.in_(sorted(set(plan_by_user.values()))))
+        .all()
+    )
+    roles_by_plan: dict[int, set[int]] = {}
+    for plan_id, role_id in rows:
+        roles_by_plan.setdefault(int(plan_id), set()).add(int(role_id))
+    return {
+        uid: set(roles_by_plan.get(plan_id, set()))
+        for uid, plan_id in plan_by_user.items()
+        if roles_by_plan.get(plan_id)
+    }
 
 
 def get_effective_pass_plan(

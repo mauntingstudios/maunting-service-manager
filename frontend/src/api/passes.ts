@@ -7,6 +7,9 @@ export type PassSubStatus = 'active' | 'past_due' | 'cancelled' | 'expired'
 export type PassSubSource = 'stripe' | 'prepaid' | 'admin' | 'gift'
 export type PassPaymentMode = 'stripe' | 'demo' | 'unconfigured'
 
+/** Maximale Anzahl an Pass-Stufen (Backend erzwingt denselben Wert). */
+export const MAX_PASS_PLANS = 6
+
 export interface PassBillingDefaults {
   buyer_name?: string | null
   buyer_street?: string | null
@@ -39,6 +42,27 @@ export interface PassPlanCosmeticAssignment {
   kind?: string | null
   is_animated?: boolean
   active?: boolean
+}
+
+export interface PassPlanRoleInfo {
+  id: number
+  name: string
+  description?: string | null
+  color?: string | null
+  icon?: string | null
+  is_system: boolean
+  has_ai_permission: boolean
+}
+
+export interface PassPlanCapabilityItem {
+  key: string
+  label: string
+  group: string
+}
+
+export interface PassPlanCapabilitiesResponse {
+  plan_id: number
+  permissions: PassPlanCapabilityItem[]
 }
 
 export interface PassAiProviderOption {
@@ -75,6 +99,7 @@ export interface PassPlanDto {
   ai_monthly_realtime_minutes_limit?: number | null
   ai_monthly_dictation_minutes_limit?: number | null
   ai_max_reasoning_effort?: number | null
+  ai_max_context_tokens?: number | null
   ai_max_memory_entries?: number | null
   ai_max_attachment_storage_mb?: number | null
   ai_router_only: boolean
@@ -105,6 +130,10 @@ export interface PassPlanDto {
   includes_catalog_cosmetics: boolean
   profile_badge_text?: string | null
   assigned_cosmetics?: PassPlanCosmeticAssignment[]
+  role_ids?: number[]
+  roles?: PassPlanRoleInfo[]
+  has_ai_role?: boolean
+  has_linked_roles?: boolean
 
   subscriber_count: number
   created_at: string
@@ -113,7 +142,13 @@ export interface PassPlanDto {
 
 export type PassPlanWritePayload = Omit<
   PassPlanDto,
-  'id' | 'subscriber_count' | 'created_at' | 'updated_at'
+  | 'id'
+  | 'subscriber_count'
+  | 'created_at'
+  | 'updated_at'
+  | 'roles'
+  | 'has_ai_role'
+  | 'has_linked_roles'
 >
 
 export interface PassSubscriptionDto {
@@ -221,6 +256,12 @@ export function getPublicPassCatalog(): Promise<PublicPassesCatalogResponse> {
 
 export function getPassesOverview(): Promise<PassesOverviewResponse> {
   return api<PassesOverviewResponse>('/passes/overview')
+}
+
+export function getPassPlanCapabilities(
+  planId: number,
+): Promise<PassPlanCapabilitiesResponse> {
+  return api<PassPlanCapabilitiesResponse>(`/passes/plans/${planId}/capabilities`)
 }
 
 export function checkoutPassPlan(payload: PassCheckoutRequest): Promise<PassCheckoutResponse> {

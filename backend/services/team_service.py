@@ -447,6 +447,129 @@ def _pruefe_rollenzuteilung(db: Session, team: Team, user: User, rollen: list[Te
         )
 
 
+def _member_is_team_admin(db: Session, team: Team, member: TeamMember) -> bool:
+    """Ob dieses Mitglied bereits Teamleitung/Admin ist."""
+    if team.owner_user_id == member.user_id or member.role == "owner":
+        return True
+    role_ids = get_member_role_ids(db, member.id, member.team_role_id)
+    if not role_ids:
+        return False
+    return (
+        db.query(TeamRole.id)
+        .filter(TeamRole.id.in_(role_ids), TeamRole.is_admin.is_(True))
+        .first()
+        is not None
+    )
+
+
+def team_ownership_limit(db: Session, user: User) -> int | None:
+    """Wie viele Teams der Benutzer leiten darf (Pass oder Standardwert)."""
+    from services.pass_entitlement_service import resolve_team_limits_for_user
+
+    pass_limits = resolve_team_limits_for_user(db, user)
+    return pass_limits[0] if pass_limits is not None else MAX_TEAMS_PER_OWNER
+
+
+def _led_team_count(
+    db: Session,
+    user_id: int,
+    *,
+    exclude_team_id: int | None = None,
+) -> int:
+    """Teams, die der Benutzer besitzt oder als Admin leitet."""
+    led = {
+        int(row[0])
+        for row in db.query(Team.id)
+        .filter(
+            Team.owner_user_id == user_id,
+            Team.personal_for_user_id.is_(None),
+        )
+        .all()
+    }
+    mitglieder = (
+        db.query(TeamMember.id, TeamMember.team_id, TeamMember.team_role_id, TeamMember.role)
+        .join(Team, Team.id == TeamMember.team_id)
+        .filter(
+            TeamMember.user_id == user_id,
+            Team.personal_for_user_id.is_(None),
+            Team.owner_user_id != user_id,
+        )
+        .all()
+    )
+    if mitglieder:
+        ids = [int(row[0]) for row in mitglieder]
+        rollen_je_mitglied: dict[int, set[int]] = {}
+        for mid, rid in (
+            db.query(TeamMemberRole.team_member_id, TeamMemberRole.team_role_id)
+            .filter(TeamMemberRole.team_member_id.in_(ids))
+            .all()
+        ):
+            rollen_je_mitglied.setdefault(int(mid), set()).add(int(rid))
+        alle_rollen = {
+            int(row[2])
+            for row in mitglieder
+            if row[3] == "owner" and row[2] is not None
+        }
+        for mid, _tid, fallback, _role in mitglieder:
+            rollen_je_mitglied.setdefault(int(mid), set())
+            if fallback is not None:
+                rollen_je_mitglied[int(mid)].add(int(fallback))
+            alle_rollen.update(rollen_je_mitglied[int(mid)])
+        admin_rollen = {
+            int(row[0])
+            for row in db.query(TeamRole.id)
+            .filter(TeamRole.id.in_(sorted(alle_rollen)), TeamRole.is_admin.is_(True))
+            .all()
+        } if alle_rollen else set()
+        for mid, tid, _fallback, role in mitglieder:
+            if role == "owner" or (rollen_je_mitglied[int(mid)] & admin_rollen):
+                led.add(int(tid))
+    if exclude_team_id is not None:
+        led.discard(int(exclude_team_id))
+    return len(led)
+
+
+def assert_can_lead_team(
+    db: Session,
+    user: User,
+    *,
+    team_id: int | None = None,
+    already_leader: bool = False,
+    new_team: bool = False,
+) -> None:
+    """Regel fuer jede Stelle, an der jemand Teamleiter/Admin wird.
+
+    Braucht `teams.create` und einen freien Platz in der eigenen Team-Anzahl
+    aus dem Pass. Reine Mitgliedschaften bleiben davon unberuehrt.
+    """
+    if already_leader:
+        return
+    if not permission_service.has_global_permission(db, user, "teams.create"):
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "code": "TEAM_LEAD_REQUIRES_CREATE",
+                "message": "Zum Leiten oder Übernehmen eines Teams wird das Recht „Teams erstellen“ benötigt.",
+            },
+        )
+    max_teams = team_ownership_limit(db, user)
+    if max_teams is None:
+        return
+    if _led_team_count(db, user.id, exclude_team_id=team_id) >= max_teams:
+        if new_team:
+            raise HTTPException(status_code=409, detail="Zu viele Teams")
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "TEAM_LEAD_LIMIT_REACHED",
+                "message": (
+                    "Deine Pass-Stufe erlaubt keine weiteren eigenen Teams. "
+                    "Für eine Teamleitung oder Admin-Rolle fehlt ein freier Platz."
+                ),
+            },
+        )
+
+
 def _rolle_im_team(db: Session, team: Team, team_role_id: int) -> TeamRole:
     """Die Rolle muss zum Team gehoeren — sonst 422 statt stiller Fremdrolle."""
     rolle = db.get(TeamRole, team_role_id)
@@ -571,22 +694,7 @@ def create_team(
     if not 2 <= len(safe_name) <= 64:
         raise HTTPException(status_code=422, detail="Teamname ist ungueltig")
     _assert_name_is_free(db, owner_user_id=user.id, name=safe_name)
-
-    owned = (
-        db.query(Team)
-        .filter(Team.owner_user_id == user.id, Team.personal_for_user_id.is_(None))
-        .count()
-    )
-    from services.pass_entitlement_service import resolve_team_limits_for_user
-
-    pass_limits = resolve_team_limits_for_user(db, user)
-    max_teams = (
-        pass_limits[0]
-        if pass_limits is not None
-        else MAX_TEAMS_PER_OWNER
-    )
-    if max_teams is not None and owned >= max_teams:
-        raise HTTPException(status_code=409, detail="Zu viele Teams")
+    assert_can_lead_team(db, user, new_team=True)
 
     team = Team(
         name=safe_name,
@@ -765,6 +873,13 @@ def invite_member(
 
     if ausdrueckliche_rolle is not None:
         _pruefe_rollenzuteilung(db, team, user, [ausdrueckliche_rolle])
+    zuzuteilende_rolle = (
+        ausdrueckliche_rolle
+        if ausdrueckliche_rolle is not None
+        else (_rolle_im_team(db, team, team_role_id) if team_role_id is not None else None)
+    )
+    if zuzuteilende_rolle is not None and zuzuteilende_rolle.is_admin:
+        assert_can_lead_team(db, target)
 
     offen = invitation(db, team.id, new_user_id)
     if offen is None:
@@ -814,14 +929,22 @@ def accept_invitation(db: Session, *, user: User, team_id: int) -> TeamMember:
         db.commit()
         raise HTTPException(status_code=404, detail="Einladung nicht gefunden")
 
+    admin_rolle = None
     if einladung.team_role_id is not None:
         rolle = _rolle_im_team(db, team, einladung.team_role_id)
         if rolle.is_admin:
+            admin_rolle = rolle
             einlader = db.get(User, einladung.invited_by) if einladung.invited_by else None
             if einlader is None or not _ist_team_gruender(team, einlader):
                 raise _admin_nur_gruender()
 
     bestehend = membership(db, team_id, user.id)
+    if admin_rolle is not None:
+        bereits_admin = bool(
+            bestehend is not None and _member_is_team_admin(db, team, bestehend)
+        )
+        if not bereits_admin:
+            assert_can_lead_team(db, user, team_id=team.id)
     if bestehend is not None:
         if einladung.team_role_id is not None:
             bestehend.team_role_id = einladung.team_role_id
@@ -1494,6 +1617,16 @@ def update_team_role(
     hatte_tresor_vorher = {
         m.id: ("vault.read" in _member_effective_permissions(db, m)) for m in traeger
     }
+    hatte_admin_vorher = {
+        m.id: _member_is_team_admin(db, team, m) for m in traeger
+    }
+    if is_admin and not role.is_admin:
+        for m in traeger:
+            if hatte_admin_vorher.get(m.id):
+                continue
+            ziel = db.get(User, m.user_id)
+            if ziel is not None:
+                assert_can_lead_team(db, ziel, team_id=team.id)
 
     if is_default and not role.is_default:
         db.query(TeamRole).filter(TeamRole.team_id == team.id).update({TeamRole.is_default: False})
@@ -1603,6 +1736,10 @@ def set_member_roles(
     ) if role_ids else []
 
     _pruefe_rollenzuteilung(db, team, user, valid_roles)
+    if any(r.is_admin for r in valid_roles) and not _member_is_team_admin(db, team, member):
+        ziel = db.get(User, member_user_id)
+        if ziel is not None:
+            assert_can_lead_team(db, ziel, team_id=team.id)
 
     hatte_tresor = "vault.read" in _member_effective_permissions(db, member)
     valid_role_ids = {r.id for r in valid_roles}

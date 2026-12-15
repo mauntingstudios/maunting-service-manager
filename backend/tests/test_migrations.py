@@ -1683,7 +1683,7 @@ def test_pass_code_pools_and_webhooks_migration_roundtrip(pg_wegwerf):
     }
     try:
         script = ScriptDirectory.from_config(config)
-        assert script.get_heads() == ["20261215_01"]
+        assert script.get_heads() == ["20261215_02"]
 
         Base.metadata.create_all(engine)
         command.stamp(config, "head")
@@ -1691,6 +1691,63 @@ def test_pass_code_pools_and_webhooks_migration_roundtrip(pg_wegwerf):
 
         assert ext_tables.isdisjoint(set(inspect(engine).get_table_names()))
         # Zurueck geht es nur ueber einen Neuaufbau (siehe Kosmetik-Test).
+    finally:
+        engine.dispose()
+        settings.database_url = vorher
+
+
+def test_pass_plan_roles_migration_roundtrip(pg_wegwerf):
+    """Migration 20261215_02 legt Stufen-Rollen an und senkt Alt-Free auf 0 Teams."""
+    from pathlib import Path
+
+    from alembic import command
+    from sqlalchemy import create_engine, inspect
+    from sqlalchemy.exc import IntegrityError
+    from sqlalchemy.orm import Session
+
+    import models  # noqa: F401
+    from config import settings
+    from database import Base
+    from models import PassPlan, PassPlanRole, Role
+
+    db_url = pg_wegwerf("pass-plan-rollen")
+    vorher = settings.database_url
+    settings.database_url = db_url
+    config = _memory_migration_config(Path(__file__).resolve().parent.parent)
+    engine = create_engine(db_url)
+    try:
+        Base.metadata.create_all(engine)
+        command.stamp(config, "head")
+        command.downgrade(config, "20261215_01")
+        assert not inspect(engine).has_table("pass_plan_roles")
+
+        with Session(engine) as db:
+            free = PassPlan(slug="free", name="Free", is_default_free=True, max_teams_owned=2)
+            paid = PassPlan(slug="plus", name="Plus", is_default_free=False, max_teams_owned=2)
+            role = Role(name="mig-ai", is_system=False)
+            db.add_all([free, paid, role])
+            db.commit()
+            free_id, paid_id, role_id = free.id, paid.id, role.id
+
+        command.upgrade(config, "20261215_02")
+        insp = inspect(engine)
+        assert insp.has_table("pass_plan_roles")
+        cols = {c["name"] for c in insp.get_columns("pass_plan_roles")}
+        assert {"plan_id", "role_id", "origin", "created_at"} <= cols
+        with Session(engine) as db:
+            assert db.get(PassPlan, free_id).max_teams_owned == 0
+            assert db.get(PassPlan, paid_id).max_teams_owned == 2
+            db.add(PassPlanRole(plan_id=free_id, role_id=role_id, origin="operator"))
+            db.commit()
+            db.add(PassPlanRole(plan_id=free_id, role_id=role_id, origin="operator"))
+            with pytest.raises(IntegrityError):
+                db.commit()
+            db.rollback()
+
+        command.downgrade(config, "20261215_01")
+        assert not inspect(engine).has_table("pass_plan_roles")
+        with Session(engine) as db:
+            assert db.get(PassPlan, free_id).max_teams_owned == 0
     finally:
         engine.dispose()
         settings.database_url = vorher
