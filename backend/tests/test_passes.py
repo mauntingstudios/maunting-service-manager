@@ -246,7 +246,21 @@ def test_role_vs_pass_clean_separation_across_modules(
     finally:
         _set_flag(db, "passes_enabled", "true")
 
-    # Bei aktivem Pass + vorhandenen PassPlan-Zeilen bestimmt der Free-Tarif die Grenzen
+    # Bei aktivem Pass + vorhandenen PassPlan-Zeilen ist der Free-Tarif nur ein Boden:
+    # die Rolle gibt das Kontingent. Kleine Rollenwerte liegen darunter, also hebt der
+    # Plan sie auf Plan-Niveau — und bleibt damit die dokumentierte Untergrenze.
+    db.query(RoleAiLimit).filter_by(role_id=role_id).update(
+        {"daily_token_limit": 1_000, "monthly_token_limit": 100_000}
+    )
+    db.query(RoleVaultQuota).filter_by(role_id=role_id).update({"quota_bytes": 1024 * 1024})
+    db.query(RoleAiProjectQuota).filter_by(role_id=role_id).update(
+        {"max_projects": 1, "max_storage_mb": 64}
+    )
+    db.query(RoleFrontendBuildQuota).filter_by(role_id=role_id).update(
+        {"max_cpu_cores": 1, "max_memory_mb": 1024}
+    )
+    db.commit()
+
     pass_entitlement_service.ensure_default_pass_plans(db)
     db.commit()
 
