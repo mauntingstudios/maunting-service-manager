@@ -9,7 +9,7 @@ import { Button } from '@maunting/ui'
 
 export function UpdateBanner() {
   const { t } = useTranslation()
-  const canReadSettings = useHasPermission('panel.settings.read')
+  const canWriteSettings = useHasPermission('panel.settings.write')
   const [status, setStatus] = useState<GitUpdateStatus | null>(null)
   const [dismissed, setDismissed] = useState(false)
   const [updating, setUpdating] = useState(false)
@@ -29,7 +29,7 @@ export function UpdateBanner() {
   }
 
   useEffect(() => {
-    if (!canReadSettings) return
+    if (!canWriteSettings) return
     fetchStatus()
     // Poll updates status every 5 minutes
     const tId = setInterval(fetchStatus, 300000)
@@ -37,7 +37,7 @@ export function UpdateBanner() {
       clearInterval(tId)
       if (checkRef.current) clearInterval(checkRef.current)
     }
-  }, [canReadSettings])
+  }, [canWriteSettings])
 
   const handleUpdate = async () => {
     if (updating) return
@@ -53,14 +53,24 @@ export function UpdateBanner() {
         // Grenze gilt unabhängig davon, ob die Abfrage antwortet oder wirft
         if (checkCount > 40) { // 2 Minuten
           clearInterval(interval)
+          if (checkRef.current === interval) checkRef.current = null
           setUpdating(false)
           toast.error(t('updater.updateTimeout'))
           return
         }
         try {
           const check = await api<GitUpdateStatus>('/system/update/status')
-          if (check.ok && !check.update_available) {
+          const state = check.update_execution?.state
+          if (state === 'error') {
             clearInterval(interval)
+            if (checkRef.current === interval) checkRef.current = null
+            setUpdating(false)
+            toast.error(t('updater.updateFailed'))
+            return
+          }
+          if (state === 'success' || (check.ok && !check.update_available)) {
+            clearInterval(interval)
+            if (checkRef.current === interval) checkRef.current = null
             toast.success(t('updater.updateSuccess'))
             window.location.reload()
           }
@@ -75,7 +85,7 @@ export function UpdateBanner() {
     }
   }
 
-  if (!canReadSettings || !status || dismissed) return null
+  if (!canWriteSettings || !status || dismissed) return null
 
   return (
     <div className="msm-card border border-status-warning/30 bg-status-warning/5 p-4 mb-6">

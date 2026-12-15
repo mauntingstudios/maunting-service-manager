@@ -61,6 +61,7 @@ _CONFIG_FILES: tuple[str, ...] = (
     "msm.service.template",
     "msm-update.service",
     "msm-update.timer",
+    "msm-panel-update.service",
     "update.sh",
 )
 

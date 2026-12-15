@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import json
 import os
 import shutil
+import stat
 import tempfile
 import tarfile
 import subprocess
@@ -21,6 +23,14 @@ logger = logging.getLogger(__name__)
 _STATUS_CACHE: dict = {}
 _STATUS_CACHE_LOCK = threading.Lock()
 _STATUS_CACHE_TTL_SECONDS = 60
+
+PANEL_UPDATE_UNIT = "msm-panel-update.service"
+_UPDATE_STATUS_FILE_NAME = ".update-status.json"
+_PANEL_UPDATE_UNIT_PATHS = (
+    f"/etc/systemd/system/{PANEL_UPDATE_UNIT}",
+    f"/lib/systemd/system/{PANEL_UPDATE_UNIT}",
+    f"/usr/lib/systemd/system/{PANEL_UPDATE_UNIT}",
+)
 
 
 def _get_repo_root() -> str:
@@ -88,6 +98,119 @@ def _read_update_status() -> dict:
         return {"update_available": False, "error": str(e), "ok": False}
 
 
+def _update_status_path() -> Path:
+    return Path(_get_repo_root()) / "backend" / _UPDATE_STATUS_FILE_NAME
+
+
+def get_update_execution_status() -> dict:
+    """Liest den vom Updater geschriebenen Ausführungszustand.
+
+    `update.sh` schreibt `running` vor dem Pull/Neustart, `success` am Ende
+    und `error` im Fehler-Trap. Fehlt die Datei, ist noch nichts gelaufen.
+    """
+    try:
+        data = json.loads(_update_status_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return {"state": "idle", "updated_at": None}
+    if not isinstance(data, dict):
+        return {"state": "idle", "updated_at": None}
+    state = data.get("state")
+    if state not in {"running", "success", "error"}:
+        return {"state": "idle", "updated_at": None}
+    updated_at = data.get("updated_at")
+    return {
+        "state": state,
+        "updated_at": updated_at if isinstance(updated_at, str) else None,
+    }
+
+
+def _clear_update_execution_status() -> None:
+    try:
+        _update_status_path().unlink()
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        logger.warning("Alte Update-Statusdatei konnte nicht entfernt werden: %s", exc)
+
+
+def _find_systemctl() -> str | None:
+    for path in ("/usr/bin/systemctl", "/bin/systemctl"):
+        if os.path.isfile(path):
+            return path
+    return shutil.which("systemctl")
+
+
+def _panel_update_unit_installed() -> bool:
+    return any(os.path.isfile(path) for path in _PANEL_UPDATE_UNIT_PATHS)
+
+
+def _ensure_executable(path: str) -> None:
+    """Git kann den Ausführungs-Bit von update.sh verlieren (Mode 100644)."""
+    try:
+        mode = os.stat(path).st_mode
+        if not mode & stat.S_IXUSR:
+            os.chmod(path, mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    except OSError:
+        logger.warning("Ausführungs-Bit für %s konnte nicht gesetzt werden.", path)
+
+
+def _queue_panel_update(update_script: str) -> dict:
+    """Startet das Update aus einem eigenen systemd-Unit statt im Panel-Cgroup.
+
+    `update.sh` beendet am Ende `msm-panel.service` per `systemctl restart`.
+    Lief das Skript im Cgroup des Panels, würde systemd es dabei mit beenden,
+    bevor Frontend-Tausch, Caddy-Reload und Erfolgsstatus fertig sind. Die
+    Oneshot-Unit `msm-panel-update.service` läuft deshalb außerhalb dieses
+    Cgroups. Ohne installierte Unit (Entwicklung/WSL) bleibt der direkte Start.
+    """
+    if not os.path.isfile(update_script):
+        raise RuntimeError("Update-Script wurde nicht gefunden.")
+    _ensure_executable(update_script)
+
+    systemctl = _find_systemctl()
+    if systemctl and _panel_update_unit_installed():
+        try:
+            result = subprocess.run(
+                ["sudo", "-n", systemctl, "start", "--no-block", PANEL_UPDATE_UNIT],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            logger.error("Panel-Update-Dienst konnte nicht gestartet werden: %s", exc)
+            raise RuntimeError("Panel-Update konnte nicht gestartet werden.") from exc
+        if result.returncode != 0:
+            logger.error("Panel-Update-Dienst startete nicht (Exit-Code %s).", result.returncode)
+            raise RuntimeError(
+                f"Panel-Update konnte nicht gestartet werden (Exit-Code {result.returncode})."
+            )
+        return {"mode": "systemd", "unit": PANEL_UPDATE_UNIT}
+
+    # Fallback ohne systemd-Unit: Prozess in eigener Session starten und
+    # sofortige Exit-Fehler (z. B. sudo verweigert) nicht als Erfolg melden.
+    try:
+        proc = subprocess.Popen(
+            ["sudo", "-n", update_script, "--force"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except OSError as exc:
+        logger.error("Fehler beim Starten des Update-Scripts: %s", exc)
+        raise RuntimeError("Update-Script konnte nicht gestartet werden.") from exc
+    try:
+        exit_code = proc.wait(timeout=1.5)
+    except subprocess.TimeoutExpired:
+        exit_code = None
+    if exit_code is not None:
+        logger.error("Update-Script wurde sofort beendet (Exit-Code %s).", exit_code)
+        raise RuntimeError(
+            f"Update-Script wurde sofort beendet (Exit-Code {exit_code})."
+        )
+    return {"mode": "direct"}
+
+
 def trigger_panel_update(db: Session) -> dict:
     """Erstellt ein automatisches Backup des Panels und startet den Update-Prozess."""
     # 1. Backup erstellen
@@ -98,35 +221,41 @@ def trigger_panel_update(db: Session) -> dict:
         logger.error("Pre-Update Backup fehlgeschlagen, Update wird abgebrochen: %s", e)
         raise RuntimeError(f"Backup vor Update fehlgeschlagen: {str(e)}")
 
-    # 2. Update-Script im Hintergrund starten
-    # Der msm-User benötigt NOPASSWD-Rechte für /opt/msm/update.sh
-    # Da das Update-Script den Panel-Service stoppt und neu startet, wird dieser Prozess beendet.
+    # 2. Update-Script starten. Der msm-User hat dafür enge Sudo-Rechte.
     update_script = os.path.join(_get_repo_root(), "update.sh")
     if not os.path.isfile(update_script):
         update_script = "/opt/msm/update.sh"
 
+    _clear_update_execution_status()
     logger.info("Starte Panel-Update mit %s...", update_script)
     try:
-        subprocess.Popen(["sudo", "-n", update_script, "--force"])
-    except Exception as e:
-        logger.error("Fehler beim Starten des Update-Scripts: %s", e)
-        raise RuntimeError(f"Update-Script konnte nicht gestartet werden: {str(e)}")
+        launch = _queue_panel_update(update_script)
+    except Exception:
+        _clear_update_execution_status()
+        raise
 
     # Ab hier ist der zwischengespeicherte Stand ungültig: das Skript ändert
     # den Arbeitsbaum oder scheitert. Beides darf der Endpunkt sofort sehen.
     with _STATUS_CACHE_LOCK:
         _STATUS_CACHE.clear()
 
-    return {"ok": True, "message": "Panel-Update und Backup initiiert"}
+    return {
+        "ok": True,
+        "message": "Panel-Update und Backup initiiert",
+        "trigger": launch,
+    }
 
 
 def generate_agent_package() -> bytes:
-    """Generiert das aktuelle Agenten-Paket als tar.gz im Arbeitsspeicher."""
+    """Generiert das aktuelle Agenten-Paket als tar.gz im Arbeitsspeicher.
+
+    Das Archiv enthält ausschließlich `msm-agent/`, weil der Agent Updates
+    mit anderen Pfaden (z. B. `helper-scripts/`) ablehnt.
+    """
     repo_root = Path(_get_repo_root())
     agent_dir = repo_root / "msm-agent"
-    installer = repo_root / "helper-scripts" / "install-msm-agent.sh"
 
-    if not agent_dir.is_dir() or not installer.is_file():
+    if not agent_dir.is_dir():
         raise FileNotFoundError("Agent-Quellen nicht gefunden")
 
     fd, archive_path = tempfile.mkstemp(prefix="msm-agent-update-", suffix=".tar.gz")
@@ -144,7 +273,6 @@ def generate_agent_package() -> bytes:
     try:
         with tarfile.open(archive_path, "w:gz") as archive:
             archive.add(agent_dir, arcname="msm-agent", filter=package_filter)
-            archive.add(installer, arcname="helper-scripts/install-msm-agent.sh", filter=package_filter)
 
         with open(archive_path, "rb") as f:
             data = f.read()

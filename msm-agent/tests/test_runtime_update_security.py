@@ -64,6 +64,22 @@ def test_update_archive_rejects_traversal_and_links(
     assert not (tmp_path / "outside").exists()
 
 
+def test_update_archive_rejects_helper_scripts_outside_agent_tree(tmp_path: Path) -> None:
+    archive_path = tmp_path / "update.tar.gz"
+    archive_path.write_bytes(
+        _archive(
+            [
+                ("msm-agent/main.py", b"app = object()\n", "file"),
+                ("msm-agent/requirements.txt", b"fastapi\n", "file"),
+                ("helper-scripts/install-msm-agent.sh", b"#!/bin/sh\n", "file"),
+            ]
+        ).getvalue()
+    )
+
+    with pytest.raises(ValueError, match="only msm-agent/"):
+        runtime._extract_update_archive(archive_path, tmp_path / "extract")
+
+
 def test_update_archive_rejects_excessive_expanded_size(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

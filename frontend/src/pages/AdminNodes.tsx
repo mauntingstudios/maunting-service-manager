@@ -114,6 +114,8 @@ export function AdminNodes({ ohneHintergrund = false }: { ohneHintergrund?: bool
     useNodeStore()
   const { favoriteIds, toggleFavorite } = useNodePreferencesStore()
   const canManageNodes = useHasPermission('nodes.manage')
+  const canWritePanelSettings = useHasPermission('panel.settings.write')
+  const canUpdateNodes = canManageNodes && canWritePanelSettings
   const headerMotiv = useTageszeitMotiv('dashboard')
   const [showForm, setShowForm] = useState(false)
   const [showEnrollment, setShowEnrollment] = useState(false)
@@ -161,12 +163,16 @@ export function AdminNodes({ ohneHintergrund = false }: { ohneHintergrund?: bool
   }, [fetchNodes, currentPage, pageSize, debouncedSearch, t])
 
   useEffect(() => {
+    if (!canUpdateNodes) {
+      setUpdateAvailable(false)
+      return
+    }
     api<{ update_available: boolean }>('/system/update/status')
       .then((data) => {
         setUpdateAvailable(data.update_available)
       })
       .catch(() => {})
-  }, [])
+  }, [canUpdateNodes])
 
   const handleUpdateNodes = async () => {
     const approved = await confirm({
@@ -469,7 +475,7 @@ export function AdminNodes({ ohneHintergrund = false }: { ohneHintergrund?: bool
               {t('nodes.capacitySubtitle', { online: stats.online, total })}
             </span>
 
-            {canManageNodes && updateAvailable && (
+            {canUpdateNodes && updateAvailable && (
               <Button
                 variant="secondary"
                 type="button"

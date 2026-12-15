@@ -13,8 +13,10 @@ vi.mock('@/api/client', () => ({
   api: (...args: unknown[]) => mockApi(...args),
 }))
 
+const erlaubteRechte = vi.hoisted(() => new Set<string>())
+
 vi.mock('@/hooks/useHasPermission', () => ({
-  useHasPermission: () => true,
+  useHasPermission: (key: string) => erlaubteRechte.has(key),
   useIsOwner: () => true,
 }))
 
@@ -54,6 +56,9 @@ const sampleNode: Node = {
 describe('AdminNodes', () => {
   beforeEach(async () => {
     await i18n.changeLanguage('de')
+    erlaubteRechte.clear()
+    erlaubteRechte.add('nodes.manage')
+    erlaubteRechte.add('panel.settings.write')
     mockApi.mockReset()
     useNodePreferencesStore.getState().resetForTests()
     useNodeStore.setState({
@@ -114,6 +119,38 @@ describe('AdminNodes', () => {
 
     // Keine nativen Browser-Tooltips ([title]) im gerenderten DOM
     expect(document.body.querySelectorAll('[title]')).toHaveLength(0)
+  })
+
+  it('zeigt den Update-Knopf ohne panel.settings.write nicht und fragt den Update-Status nicht ab', async () => {
+    erlaubteRechte.delete('panel.settings.write')
+    mockApi.mockImplementation((path: string) => {
+      if (path.startsWith('/system/update/status')) {
+        return Promise.resolve({ update_available: true })
+      }
+      if (path.startsWith('/nodes')) {
+        return Promise.resolve({
+          items: [sampleNode],
+          total: 1,
+          page: 1,
+          limit: 25,
+        })
+      }
+      return Promise.resolve({})
+    })
+
+    render(
+      <MemoryRouter>
+        <AdminNodes />
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByTestId('node-card-1')).toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: i18n.t('nodes.updateAll') }),
+    ).not.toBeInTheDocument()
+    expect(
+      mockApi.mock.calls.some(([path]) => String(path).startsWith('/system/update/status')),
+    ).toBe(false)
   })
 
   it('favorisiert Nodes einheitlich mit goldener Box-, Stern- und Symbol-Umrandung und sortiert sie nach oben', async () => {

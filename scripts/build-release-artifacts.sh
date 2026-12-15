@@ -34,7 +34,7 @@ archive_tracked() {
 PANEL_ROOT="$WORK_DIR/mauntingservermanager-$VERSION"
 archive_tracked "$PANEL_ROOT" \
     README.md Caddyfile.template install.sh update.sh \
-    msm-update.service msm-update.timer msm.service.template \
+    msm-update.service msm-update.timer msm-panel-update.service msm.service.template \
     backend blueprints containers dis-sidecar docs-sidecar searxng-sidecar livekit-sidecar wetter-sidecar docs frontend \
     msm-agent scripts helper-scripts
 rm -rf "$PANEL_ROOT/backend/tests" "$PANEL_ROOT/msm-agent/tests"

@@ -227,6 +227,40 @@ def test_sudoers_policy_is_consistent_across_ssot_installer_and_updater() -> Non
     assert "Defaults:msm !authenticate" in updater
 
 
+def test_panel_update_unit_and_progress_status_are_provisioned() -> None:
+    ssot = (ROOT / "backend" / "scripts" / "msm-panel.sudoers").read_text(encoding="utf-8")
+    installer = _installer()
+    updater = (ROOT / "update.sh").read_text(encoding="utf-8")
+    unit = (ROOT / "msm-panel-update.service").read_text(encoding="utf-8")
+    artifacts = (ROOT / "scripts" / "build-release-artifacts.sh").read_text(encoding="utf-8")
+
+    rule = "systemctl start --no-block msm-panel-update.service"
+    assert rule in ssot
+    assert rule in installer
+    assert rule in updater
+    assert "Type=oneshot" in unit
+    assert "ExecStart=/bin/bash /opt/msm/update.sh --force" in unit
+    assert "msm-panel-update.service" in installer
+    assert "msm-panel-update.service" in updater
+    assert "msm-panel-update.service" in artifacts
+    assert "msm-panel-update.service" in (ROOT / "backend" / "services" / "panel_backup_service.py").read_text(encoding="utf-8")
+
+    assert 'write_update_status "running"' in updater
+    assert 'write_update_status "success"' in updater
+    assert 'write_update_status "error"' in updater
+    assert 'chmod +x "$MSM_DIR/update.sh"' in updater
+
+    agent_restart = (
+        "/usr/bin/systemctl restart msm-agent.service, "
+        "/bin/systemctl restart msm-agent.service"
+    )
+    assert agent_restart in installer
+    assert agent_restart in updater
+    assert agent_restart in (
+        ROOT / "helper-scripts" / "install-msm-agent.sh"
+    ).read_text(encoding="utf-8")
+
+
 
 def test_caddy_erlaubt_dem_panel_das_mikrofon() -> None:
     # Der Realtime-Sprachmodus lebt von getUserMedia. Eine Permissions-Policy

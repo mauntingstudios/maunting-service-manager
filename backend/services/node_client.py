@@ -621,7 +621,8 @@ class NodeClient:
         return self._request(
             "POST",
             "/runtime/update",
-            files={"file": ("agent.tar.gz", archive_bytes, "application/gzip")}
+            files={"file": ("agent.tar.gz", archive_bytes, "application/gzip")},
+            timeout=_LONG_TIMEOUT,
         )
 
     def files_search(self, server_id: int | str, query: str) -> dict[str, Any]:
