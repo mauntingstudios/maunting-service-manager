@@ -3949,6 +3949,10 @@
       "title": "Use autonomous mode",
       "desc": "Allow the AI to run permitted tools without asking first. It still always asks before: deleting, wiping or reinstalling a server, deleting files, restoring a backup, deleting a blueprint or role, revoking other users' permissions or granting them more than basic server operation rights, shop integrations, shop products, the plan role and new credentials. Confirming is always a click on the card."
     },
+    "ai_passes_manage": {
+      "title": "Manage pass tiers with AI",
+      "desc": "Lets Singra read pass tiers and their limits and propose new tiers or changes. Only works together with the permission to manage passes."
+    },
     "ai_tasks_manage": {
       "title": "Manage AI tasks",
       "desc": "Set up recurring and scheduled background AI tasks."
