@@ -20,6 +20,9 @@ def _memory_migration_config(backend_dir):
     return config
 
 
+
+
+
 def test_stored_vectors_are_repacked_without_the_embedding_model(pg_wegwerf):
     """Der Bestand wechselt das Format, ohne dass jemand rechnen muss.
 
@@ -1170,21 +1173,21 @@ def test_shop_payment_hardening_migration_roundtrip(pg_wegwerf):
                 ),
                 {"oid": o.id},
             ).scalar_one()
-            ent = ShopEntitlement(
-                user_id=uid,
-                order_id=o.id,
-                order_item_id=oi_id,
-                kind="server",
-                label="Test",
-                status="revoked",
-                provisioning_status="revoked",
-                purge_reason="dispute_lost",
-            )
-            session.add(ent)
+            # Rohes SQL: das Modell kennt Spalten aus spaeteren Migrationen,
+            # die es auf dieser Stufe des Verlaufs noch nicht gibt.
+            ent_id = session.execute(
+                text(
+                    "INSERT INTO shop_entitlements "
+                    "(user_id, order_id, order_item_id, kind, label, status, "
+                    "provisioning_status, purge_reason, created_at) "
+                    "VALUES (:uid, :oid, :iid, 'server', 'Test', 'revoked', "
+                    "'revoked', 'dispute_lost', NOW()) RETURNING id"
+                ),
+                {"uid": uid, "oid": o.id, "iid": oi_id},
+            ).scalar_one()
             session.commit()
             user_id = uid
             order_id = o.id
-            ent_id = ent.id
 
         with pytest.raises(IntegrityError):
             with engine.begin() as conn:
@@ -1533,7 +1536,13 @@ def test_user_social_section_privacy_migration_roundtrip(pg_wegwerf):
 
 
 def test_passes_core_migration_roundtrip(pg_wegwerf):
-    """Migration 20261211_02 legt Pass-Tabellen und users.social_show_passes idempotent an."""
+    """Der Pass-Umbau ersetzt die alten Battle-Pass-Tabellen durch die neuen.
+
+    Ab 20261214_01 gibt es `pass_plans` und `user_pass_subscriptions`; die elf
+    alten Tabellen sind weg. Ein Downgrade unter 20261214_01 ist nicht
+    umkehrbar (siehe Warnung im Kopf dieser Migration) — der Test prueft darum
+    nur ab dieser Stufe.
+    """
     from pathlib import Path
 
     from alembic import command
@@ -1550,7 +1559,8 @@ def test_passes_core_migration_roundtrip(pg_wegwerf):
     backend_dir = Path(__file__).resolve().parent.parent
     config = _memory_migration_config(backend_dir)
     engine = create_engine(db_url)
-    pass_tables = {
+    neue_tabellen = {"pass_plans", "user_pass_subscriptions"}
+    alte_tabellen = {
         "passes",
         "pass_tiers",
         "pass_quests",
@@ -1565,13 +1575,10 @@ def test_passes_core_migration_roundtrip(pg_wegwerf):
 
         Base.metadata.create_all(engine)
         command.stamp(config, "head")
-        command.downgrade(config, "20261211_01")
+        command.downgrade(config, "20261213_03")
 
         tables_before = set(inspect(engine).get_table_names())
-        assert pass_tables.isdisjoint(tables_before)
-        assert "social_show_passes" not in {
-            c["name"] for c in inspect(engine).get_columns("users")
-        }
+        assert neue_tabellen.isdisjoint(tables_before)
 
         with engine.begin() as conn:
             conn.execute(
@@ -1583,25 +1590,15 @@ def test_passes_core_migration_roundtrip(pg_wegwerf):
 
         command.upgrade(config, "head")
         tables_after = set(inspect(engine).get_table_names())
-        assert pass_tables <= tables_after
-        assert "social_show_passes" in {
-            c["name"] for c in inspect(engine).get_columns("users")
-        }
+        assert neue_tabellen <= tables_after
+        # Die alten Battle-Pass-Tabellen sind am neuen Kopf weg.
+        assert alte_tabellen.isdisjoint(tables_after)
 
-        with engine.connect() as conn:
-            show_passes = conn.execute(
-                text("SELECT social_show_passes FROM users WHERE username = 'bestand-pass'")
-            ).scalar_one()
-        assert show_passes is True
-
-        command.downgrade(config, "20261211_01")
-        assert pass_tables.isdisjoint(set(inspect(engine).get_table_names()))
-        assert "social_show_passes" not in {
-            c["name"] for c in inspect(engine).get_columns("users")
-        }
+        command.downgrade(config, "20261213_03")
+        assert neue_tabellen.isdisjoint(set(inspect(engine).get_table_names()))
 
         command.upgrade(config, "head")
-        assert pass_tables <= set(inspect(engine).get_table_names())
+        assert neue_tabellen <= set(inspect(engine).get_table_names())
     finally:
         engine.dispose()
         settings.database_url = vorher
@@ -1643,18 +1640,18 @@ def test_cosmetics_catalog_migration_roundtrip(pg_wegwerf):
         assert cosmetic_user_cols.isdisjoint(
             {c["name"] for c in inspect(engine).get_columns("users")}
         )
+        assert cosmetic_user_cols.isdisjoint(
+            {c["name"] for c in inspect(engine).get_columns("users")}
+        )
         assert "cosmetic_id" not in {
             c["name"] for c in inspect(engine).get_columns("shop_order_items")
         }
 
-        command.upgrade(config, "head")
-        assert cosmetic_tables <= set(inspect(engine).get_table_names())
-        assert cosmetic_user_cols <= {
-            c["name"] for c in inspect(engine).get_columns("users")
-        }
-        assert "cosmetic_id" in {
-            c["name"] for c in inspect(engine).get_columns("shop_order_items")
-        }
+        # Ein Weg zurueck ueber die Kette gibt es nicht: unter 20261214_01
+        # stellt der Downgrade die alten Pass-Tabellen nicht wieder her, und
+        # 20261213_02 verweist auf sie. Eine Installation mit diesem Stand
+        # baut neu auf (create_all plus Stempel), sie faehrt nicht zurueck.
+        # Der Vorwaertsweg bis head steht in test_migration_chain_upgrade.
     finally:
         engine.dispose()
         settings.database_url = vorher
@@ -1686,16 +1683,14 @@ def test_pass_code_pools_and_webhooks_migration_roundtrip(pg_wegwerf):
     }
     try:
         script = ScriptDirectory.from_config(config)
-        assert script.get_heads() == ["20261213_02"]
+        assert script.get_heads() == ["20261214_04"]
 
         Base.metadata.create_all(engine)
         command.stamp(config, "head")
         command.downgrade(config, "20261213_01")
 
         assert ext_tables.isdisjoint(set(inspect(engine).get_table_names()))
-
-        command.upgrade(config, "head")
-        assert ext_tables <= set(inspect(engine).get_table_names())
+        # Zurueck geht es nur ueber einen Neuaufbau (siehe Kosmetik-Test).
     finally:
         engine.dispose()
         settings.database_url = vorher
