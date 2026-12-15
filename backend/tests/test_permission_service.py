@@ -200,7 +200,10 @@ class TestListVisibleServersLaedtDiePorts:
         abfragen, ports = self._zaehle(db, regular_user)
 
         assert sorted(ports) == sorted(erwartet)
-        assert abfragen <= 6, f"{abfragen} Abfragen für acht delegierte Server"
+        # Drei konstante Abfragen fuer die Pass-Rollen der wirksamen Stufe
+        # kommen zur frueheren Grenze von 6 hinzu; die Anzahl waechst nicht
+        # mit der Serverzahl.
+        assert abfragen <= 9, f"{abfragen} Abfragen für acht delegierte Server"
 
 
 def _mark_as_hoster_server(

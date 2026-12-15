@@ -78,6 +78,7 @@ OHNE_KONTOBEZUG: dict[str, str] = {
     "panel_backups": "Panel-Betrieb",
     "panel_settings": "Panel-Einstellung",
     "pass_plan_cosmetics": "Panel-Bestand: Kosmetik-Zuordnung der Pass-Stufen",
+    "pass_plan_roles": "Panel-Bestand: Rollen-Zuordnung der Pass-Stufen",
     "pass_plans": "Panel-Bestand: Konto-Pass-Tarifkatalog, nicht die Buchung des Kontos",
     "postgres_databases": "Server-Daten",
     "postgres_grants": "Server-Daten",

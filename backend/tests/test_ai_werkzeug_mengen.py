@@ -232,17 +232,19 @@ MENGEN = {
 }
 
 # Stand 15.12.2026: `propose_pass_draft` heisst `propose_pass_plan_upsert` (Konto-Pass
-# statt Saison-Entwurf). Die Mengen bleiben bei 144/146/148 Werkzeugen; nur der
-# Wortlaut eines Werkzeugs hat sich geaendert.
+# statt Saison-Entwurf), die Pass-Plan-Felder `ai_max_context_tokens` und
+# `ai_allow_all_models` sind dazugekommen und `scope` kennt nun auch `pass`.
+# Die Mengen bleiben bei 144/146/148 Werkzeugen; die Katalog-Hashes folgen den
+# geaenderten Felddefinitionen.
 KATALOG = [
-    (False, False, "off", 144, "461aae3975a406095edbc0364141f3a039ac20bd5ff72368447833f7c2c3487d"),
-    (False, False, "review", 144, "8acfe0d70e6890ec992bb3de76a21bcd3fd253518e70e8676a3f8c2f769d5cc8"),
-    (False, True, "off", 146, "9a9e3867a6e344490f7c583a8e3ef955f68122e6fc443360586e06fb0233fb9c"),
-    (False, True, "review", 146, "a0cc1e20895d6690a2e13ff6a63c033f123e54de53934293346b650b752e0656"),
-    (True, False, "off", 146, "4b088b4463c213321824444522cfd2874601e522f0b81eab2761d7181b5faae2"),
-    (True, False, "review", 146, "bac5d7163e14b8eae794860cd245447c0e50a1bc3473f244994d682ec30fda22"),
-    (True, True, "off", 148, "175b96b391a888a8aa50905e3209ba1660cb704a86fefe21b9fdc967e7bcc60b"),
-    (True, True, "review", 148, "491c57f0221567385636deac3dc9379380ef45700329f4f7bcebb59a819d8f76"),
+    (False, False, "off", 144, "db931c25d1f43c16fb8b46fa1fd04382e63a8821172c93b9cf1185381f2b8dfe"),
+    (False, False, "review", 144, "cbb35f033729c8a50a9b91dbeb525b18a293bf981783c8b604d4c03574c2ac6f"),
+    (False, True, "off", 146, "b66d21a98b77bc6330e91833d3d6ddfe762e9d627ec10a7be307c7cac53a8f51"),
+    (False, True, "review", 146, "51ac744787557e4cdcb89cf1feb6f747af1539741e734ab88e4be61dcd857390"),
+    (True, False, "off", 146, "b6a895717ad9ec71626c358c152963f5eaa5c66b2bc2e758925ffae2d336e925"),
+    (True, False, "review", 146, "5f88e785eed218f89371a5536ae0de8f58596262890639c8650ea3aa6f99b3e1"),
+    (True, True, "off", 148, "9bbaa9355dddc6323f12a75c31b23bb527e46ba8efd164bae405361503e69ede"),
+    (True, True, "review", 148, "977d8dc1b606c8bfb2b5f2fba3fe8326fa2e53a2ed61db66e349383a8db56c9f"),
 ]
 
 SPRACHE_KATALOG_HASH = "d616c67eee2793c462ef37b9540cffa53dc445688fbd8a890aa3e82bc41cf266"
