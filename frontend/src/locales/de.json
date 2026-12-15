@@ -14993,7 +14993,7 @@
       "fieldAiContext": "Max. Kontext-Tokens",
       "fieldAiRouterOnly": "Nur Singra-Router erlauben",
       "fieldAiSoftCap": "Soft Cap bei erschöpftem 5-Stunden-Kontingent",
-      "modelAccessFallbackHint": "Ohne eigene Modellfreigabe und ohne Router-Zwang gelten die Modellrechte der Rollen dieser Stufe.",
+      "modelAccessFallbackHint": "Ohne eigene Modellfreigabe und ohne Router-Zwang gelten die Modellrechte der Rollen des Kontos (eigene und Rollen dieser Stufe).",
       "fieldVaultMb": "Tresor-Speicher (MB)",
       "fieldAiProjects": "Max. KI-Projekte",
       "fieldAiProjectMb": "KI-Projektspeicher (MB)",

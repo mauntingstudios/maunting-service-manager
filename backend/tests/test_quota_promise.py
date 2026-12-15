@@ -292,6 +292,13 @@ def test_vorschau_zaehlt_ein_gekauftes_addon_nicht_doppelt(db: Session) -> None:
 
 def test_worker_haelt_die_modellfreigabe_ein(db: Session) -> None:
     user = _user(db)
+    # Die Free-Stufe gibt keine Modelle frei, damit die Rollenfreigabe greift
+    # (der Standard-Free-Plan traegt sonst den Router-Zwang).
+    free = _plan(db, frei=True)
+    free.ai_router_only = False
+    free.ai_allow_all_models = False
+    free.ai_allowed_models_json = "[]"
+    db.commit()
     role = Role(name=f"model-{uuid4().hex[:6]}", is_system=False)
     db.add(role)
     db.flush()

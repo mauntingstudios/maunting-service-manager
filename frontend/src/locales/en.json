@@ -14993,7 +14993,7 @@
       "fieldAiContext": "Max context tokens",
       "fieldAiRouterOnly": "Restrict to Singra router",
       "fieldAiSoftCap": "Soft cap when 5-hour quota is exhausted",
-      "modelAccessFallbackHint": "Without its own model release and without a forced router, the model rights of this tier's roles apply.",
+      "modelAccessFallbackHint": "Without its own model release and without a forced router, the account's role model rights apply (own roles and this tier's roles).",
       "fieldVaultMb": "Vault storage (MB)",
       "fieldAiProjects": "Max AI projects",
       "fieldAiProjectMb": "AI project storage (MB)",
