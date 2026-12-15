@@ -16,8 +16,10 @@ from sqlalchemy.orm import Session
 
 from config import settings
 from models import (
+    AiProvider,
     CosmeticItem,
     PassPlan,
+    PassPlanCosmetic,
     ShopOrder,
     ShopOrderItem,
     ShopSubscription,
@@ -29,6 +31,7 @@ from schemas.passes import PassPlanCreateRequest, PassPlanUpdateRequest
 from services import (
     _billing_helpers,
     ai_project_quota_service,
+    ai_quota_service,
     ai_usage_service,
     audit_service,
     pass_entitlement_service,
@@ -104,6 +107,20 @@ def _parse_json_dict(raw: str | None) -> dict[str, Any] | None:
 
 
 def _serialize_plan(plan: PassPlan, *, subscriber_count: int = 0) -> dict[str, Any]:
+    cosmetic_rows = plan.cosmetic_assignments or []
+    assigned_cosmetics = []
+    for row in cosmetic_rows:
+        item = row.cosmetic
+        assigned_cosmetics.append(
+            {
+                "cosmetic_id": int(row.cosmetic_id),
+                "keep_on_end": bool(row.keep_on_end),
+                "title": item.title if item is not None else None,
+                "kind": item.kind if item is not None else None,
+                "is_animated": bool(item.is_animated) if item is not None else False,
+                "active": bool(item.active) if item is not None else False,
+            }
+        )
     return {
         "id": plan.id,
         "slug": plan.slug,
@@ -136,7 +153,9 @@ def _serialize_plan(plan: PassPlan, *, subscriber_count: int = 0) -> dict[str, A
         "ai_router_only": bool(plan.ai_router_only),
         "ai_soft_cap_downgrade": bool(plan.ai_soft_cap_downgrade),
         "ai_allow_all_models": bool(plan.ai_allow_all_models),
-        "ai_allowed_models": _parse_json_dict(plan.ai_allowed_models_json),
+        "ai_model_access": ai_quota_service.normalize_model_access_list(
+            plan.ai_allowed_models_json
+        ),
         "vault_quota_mb": plan.vault_quota_mb,
         "ai_max_projects": plan.ai_max_projects,
         "ai_project_storage_mb": plan.ai_project_storage_mb,
@@ -156,6 +175,7 @@ def _serialize_plan(plan: PassPlan, *, subscriber_count: int = 0) -> dict[str, A
         "max_custom_cosmetics": int(plan.max_custom_cosmetics),
         "includes_catalog_cosmetics": bool(plan.includes_catalog_cosmetics),
         "profile_badge_text": plan.profile_badge_text,
+        "assigned_cosmetics": assigned_cosmetics,
         "subscriber_count": int(subscriber_count),
         "created_at": plan.created_at,
         "updated_at": plan.updated_at,
@@ -917,16 +937,115 @@ def get_profile_pass_summary(db: Session, user_id: int) -> dict[str, Any] | None
 
 def _plan_fields_from_payload(
     data: dict[str, Any],
-) -> dict[str, Any]:
+) -> tuple[dict[str, Any], list[tuple[int, bool]] | None]:
     out = dict(data)
-    if "ai_allowed_models" in out:
-        models_val = out.pop("ai_allowed_models")
+    assigned_raw = out.pop("assigned_cosmetics", None)
+    if "ai_model_access" in out:
+        access = out.pop("ai_model_access")
+        legacy = out.pop("ai_allowed_models", None)
+        source = access if (access or legacy is None) else legacy
+        out["ai_allowed_models_json"] = json.dumps(
+            ai_quota_service.normalize_model_access_list(source),
+            ensure_ascii=False,
+        )
+    elif "ai_allowed_models" in out:
+        legacy = out.pop("ai_allowed_models")
         out["ai_allowed_models_json"] = (
-            json.dumps(models_val, ensure_ascii=False)
-            if models_val is not None
+            json.dumps(
+                ai_quota_service.normalize_model_access_list(legacy),
+                ensure_ascii=False,
+            )
+            if legacy is not None
             else None
         )
-    return out
+    return out, _normalize_plan_cosmetics(assigned_raw)
+
+
+def _normalize_plan_cosmetics(raw: Any) -> list[tuple[int, bool]] | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, list):
+        raise PassValidationError("Ungültige Kosmetik-Zuweisung.")
+    parsed: dict[int, bool] = {}
+    for entry in raw:
+        if hasattr(entry, "model_dump"):
+            entry = entry.model_dump()
+        if not isinstance(entry, dict):
+            raise PassValidationError("Ungültige Kosmetik-Zuweisung.")
+        try:
+            cosmetic_id = int(entry.get("cosmetic_id"))
+        except (TypeError, ValueError) as exc:
+            raise PassValidationError("Ungültige Kosmetik-Zuweisung.") from exc
+        if cosmetic_id <= 0:
+            raise PassValidationError("Ungültige Kosmetik-Zuweisung.")
+        parsed[cosmetic_id] = bool(entry.get("keep_on_end", False))
+    return list(parsed.items())
+
+
+def _validate_plan_cosmetics(
+    db: Session,
+    items: list[tuple[int, bool]] | None,
+) -> None:
+    if not items:
+        return
+    for cosmetic_id, _ in items:
+        item = db.get(CosmeticItem, cosmetic_id)
+        if item is None or item.owner_user_id is not None:
+            raise PassValidationError(
+                "Es können nur globale Kosmetik-Artikel aus dem Katalog zugewiesen werden."
+            )
+
+
+def _replace_plan_cosmetics(
+    db: Session,
+    plan_id: int,
+    items: list[tuple[int, bool]] | None,
+) -> None:
+    if items is None:
+        return
+    db.query(PassPlanCosmetic).filter(
+        PassPlanCosmetic.plan_id == plan_id
+    ).delete(synchronize_session=False)
+    for cosmetic_id, keep_on_end in items:
+        db.add(
+            PassPlanCosmetic(
+                plan_id=plan_id,
+                cosmetic_id=cosmetic_id,
+                keep_on_end=keep_on_end,
+            )
+        )
+    db.flush()
+
+
+def list_plan_ai_providers_admin(db: Session) -> list[dict[str, Any]]:
+    """Aktive Chat-Provider mit freigegebenen Modellen fuer die Stufen-Auswahl."""
+    from services import ai_provider_service, ai_router_service
+
+    providers = (
+        db.query(AiProvider)
+        .order_by(AiProvider.name.asc(), AiProvider.id.asc())
+        .all()
+    )
+    result: list[dict[str, Any]] = []
+    for provider in providers:
+        if (
+            not provider.enabled
+            or getattr(provider, "standard_enabled", True) is False
+            or ai_router_service.is_router_provider(provider)
+            or not ai_provider_service.fuer_chat(provider)
+        ):
+            continue
+        result.append(
+            {
+                "id": int(provider.id),
+                "name": provider.name,
+                "provider_kind": provider.provider_kind,
+                "default_model": provider.default_model,
+                "enabled_models": ai_provider_service.freigegebene_modelle(provider),
+                "allow_all_models": bool(getattr(provider, "allow_all_models", False)),
+            }
+        )
+    return result
 
 
 def list_plans_admin(db: Session) -> list[dict[str, Any]]:
@@ -966,7 +1085,10 @@ def create_plan_admin(
     ):
         raise PassConflictError(f"Der Stufen-Slug „{slug}“ ist bereits vergeben.")
 
-    fields = _plan_fields_from_payload(payload.model_dump(exclude_unset=False))
+    fields, assigned_cosmetics = _plan_fields_from_payload(
+        payload.model_dump(exclude_unset=False)
+    )
+    _validate_plan_cosmetics(db, assigned_cosmetics)
     fields["slug"] = slug
     if fields.get("is_default_free"):
         fields["monthly_price_cents"] = 0
@@ -980,6 +1102,7 @@ def create_plan_admin(
     db.add(plan)
     try:
         db.flush()
+        _replace_plan_cosmetics(db, plan.id, assigned_cosmetics)
     except IntegrityError as exc:
         db.rollback()
         raise PassConflictError("Pass-Stufe konnte wegen Konflikt nicht gespeichert werden.") from exc
@@ -1008,7 +1131,8 @@ def update_plan_admin(
         raise PassNotFoundError("Pass-Stufe nicht gefunden.")
 
     raw = payload.model_dump(exclude_unset=True)
-    fields = _plan_fields_from_payload(raw)
+    fields, assigned_cosmetics = _plan_fields_from_payload(raw)
+    _validate_plan_cosmetics(db, assigned_cosmetics)
 
     if "slug" in fields and fields["slug"] is not None:
         new_slug = _normalize_slug(fields["slug"], plan.name)
@@ -1044,6 +1168,8 @@ def update_plan_admin(
         plan.monthly_price_cents = 0
         plan.yearly_price_cents = None
     plan.updated_at = _now()
+    if assigned_cosmetics is not None:
+        _replace_plan_cosmetics(db, plan.id, assigned_cosmetics)
 
     audit_service.record_privileged_action(
         db,

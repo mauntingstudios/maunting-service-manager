@@ -20,6 +20,7 @@ from models import (
     Backup,
     CosmeticItem,
     PassPlan,
+    PassPlanCosmetic,
     Server,
     ShopEntitlement,
     ShopSubscription,
@@ -606,6 +607,84 @@ def resolve_cosmetic_rights_for_user(db: Session, user: User | None) -> dict[str
     }
 
 
+def _sync_pass_cosmetics(
+    db: Session,
+    user_id: int,
+    *,
+    reason: str,
+) -> list[int]:
+    """Vergibt Stufen-Kosmetik an aktive Abos und widerruft sie beim Ende.
+
+    `keep_on_end` gilt je Plan-Kosmetik-Zeile. Andere Quellen (Admin, Shop,
+    eigener Upload) werden nie angefasst.
+    """
+    from services import cosmetic_service
+
+    active_sub = get_active_subscription(db, user_id)
+    active_assignments: dict[int, PassPlanCosmetic] = {}
+    if active_sub is not None:
+        rows = (
+            db.query(PassPlanCosmetic)
+            .filter(PassPlanCosmetic.plan_id == active_sub.plan_id)
+            .all()
+        )
+        active_assignments = {int(row.cosmetic_id): row for row in rows}
+        for cosmetic_id in active_assignments:
+            cosmetic_service.grant_cosmetic(
+                db,
+                user_id=user_id,
+                cosmetic_id=cosmetic_id,
+                source="pass",
+                source_ref_id=active_sub.id,
+            )
+
+    pass_rows = (
+        db.query(UserCosmetic)
+        .filter(
+            UserCosmetic.user_id == user_id,
+            UserCosmetic.source == "pass",
+            UserCosmetic.revoked_at.is_(None),
+        )
+        .with_for_update()
+        .all()
+    )
+    revoked: list[int] = []
+    for row in pass_rows:
+        cosmetic_id = int(row.cosmetic_id)
+        if (
+            active_sub is not None
+            and row.source_ref_id == active_sub.id
+            and cosmetic_id in active_assignments
+        ):
+            continue
+        keep = False
+        if row.source_ref_id is not None:
+            ref_sub = db.get(UserPassSubscription, int(row.source_ref_id))
+            if ref_sub is not None:
+                assignment = (
+                    db.query(PassPlanCosmetic)
+                    .filter(
+                        PassPlanCosmetic.plan_id == ref_sub.plan_id,
+                        PassPlanCosmetic.cosmetic_id == cosmetic_id,
+                    )
+                    .first()
+                )
+                keep = bool(assignment and assignment.keep_on_end)
+        if keep:
+            continue
+        removed = cosmetic_service.revoke_cosmetic_for_source(
+            db,
+            user_id=user_id,
+            cosmetic_id=cosmetic_id,
+            source="pass",
+            source_ref_id=row.source_ref_id,
+            reason=f"Pass beendet ({reason})",
+        )
+        if removed:
+            revoked.append(cosmetic_id)
+    return revoked
+
+
 def reconcile_user_after_pass_change(
     db: Session,
     user_id: int,
@@ -617,6 +696,8 @@ def reconcile_user_after_pass_change(
     if user is None:
         return {"unequipped": [], "paused_servers": []}
 
+    revoked_cosmetics = _sync_pass_cosmetics(db, user_id, reason=reason)
+    db.flush()
     rights = resolve_cosmetic_rights_for_user(db, user)
     owned_ids = {
         int(cid)
@@ -688,7 +769,7 @@ def reconcile_user_after_pass_change(
                             srv.status = "stopped"
                         paused_servers.append(srv.id)
 
-    if paused_servers or unequipped:
+    if paused_servers or unequipped or revoked_cosmetics:
         audit_service.record_privileged_action(
             db,
             user_id=user_id,
@@ -698,6 +779,7 @@ def reconcile_user_after_pass_change(
             details={
                 "reason": reason,
                 "unequipped": unequipped,
+                "revoked_cosmetics": revoked_cosmetics,
                 "paused_lifetime_servers": paused_servers,
             },
             origin="system",

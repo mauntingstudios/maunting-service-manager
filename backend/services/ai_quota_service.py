@@ -217,26 +217,92 @@ def _addon_project_count(db: Session, addon_role_ids: set[int]) -> int:
     return 0 if any(value == 0 for value in values) else max(values)
 
 
-def _plan_allowed_models(db: Session, plan) -> dict[int, set[str]] | None:
-    """Erlaubte Modelle einer Pass-Stufe; ``None`` heisst unbeschraenkt."""
-    if plan.ai_allow_all_models:
-        return None
-    if not plan.ai_allowed_models_json:
-        return {}
-    try:
-        raw = json.loads(plan.ai_allowed_models_json)
-    except Exception:
-        return {}
-    if not isinstance(raw, dict):
-        return {}
+def normalize_model_access_list(raw: Any) -> list[dict[str, Any]]:
+    """Bringt Rollen-, Stufen- und Altformat-Freigaben in eine Liste.
 
-    result: dict[int, set[str]] = {}
-    for raw_pid, raw_models in raw.items():
+    Ein Eintrag ist ``{provider_id, allow_all, allowed_models}``. Das alte
+    Stufenformat ``{provider_id: "*" | [modelle]}`` wird dabei mitgelesen.
+    """
+    if raw is None:
+        return []
+    if isinstance(raw, str):
+        if not raw.strip():
+            return []
         try:
-            pid = int(raw_pid)
+            parsed = json.loads(raw)
+        except Exception:
+            return []
+        return normalize_model_access_list(parsed)
+    if hasattr(raw, "model_dump"):
+        raw = raw.model_dump()
+    if isinstance(raw, dict):
+        if "provider_id" in raw:
+            raw = [raw]
+        else:
+            converted: list[dict[str, Any]] = []
+            for raw_pid, raw_models in raw.items():
+                if raw_models == "*" or raw_models == ["*"]:
+                    converted.append(
+                        {"provider_id": raw_pid, "allow_all": True, "allowed_models": []}
+                    )
+                elif isinstance(raw_models, list):
+                    converted.append(
+                        {
+                            "provider_id": raw_pid,
+                            "allow_all": False,
+                            "allowed_models": raw_models,
+                        }
+                    )
+            raw = converted
+    if not isinstance(raw, list):
+        return []
+
+    result: list[dict[str, Any]] = []
+    seen: set[int] = set()
+    for item in raw:
+        if hasattr(item, "model_dump"):
+            item = item.model_dump()
+        if not isinstance(item, dict):
+            continue
+        try:
+            pid = int(item.get("provider_id"))
         except (TypeError, ValueError):
             continue
-        provider = db.get(AiProvider, pid)
+        if pid <= 0 or pid in seen:
+            continue
+        seen.add(pid)
+        raw_models = item.get("allowed_models") or []
+        models: list[str] = []
+        if isinstance(raw_models, list):
+            for model in raw_models:
+                if isinstance(model, str) and model.strip():
+                    clean = model.strip()
+                    if clean not in models:
+                        models.append(clean)
+        result.append(
+            {
+                "provider_id": pid,
+                "allow_all": bool(item.get("allow_all", False)),
+                "allowed_models": models,
+            }
+        )
+    return result
+
+
+def _erlaubte_modelle_aus_freigaben(
+    db: Session,
+    entries: list[dict[str, Any]],
+) -> dict[int, set[str]]:
+    """Gemeinsame Provider-/Modellpruefung fuer Rollen und Pass-Stufen."""
+    if not entries:
+        return {}
+    by_prov: dict[int, list[dict[str, Any]]] = {}
+    for entry in entries:
+        by_prov.setdefault(int(entry["provider_id"]), []).append(entry)
+
+    result: dict[int, set[str]] = {}
+    for prov_id, accesses in by_prov.items():
+        provider = db.get(AiProvider, prov_id)
         if (
             provider is None
             or not provider.enabled
@@ -245,21 +311,33 @@ def _plan_allowed_models(db: Session, plan) -> dict[int, set[str]] | None:
             continue
         prov_allow_all = bool(getattr(provider, "allow_all_models", False))
         prov_models = set(ai_provider_service.freigegebene_modelle(provider))
-        if raw_models == "*" or raw_models == ["*"]:
+
+        if any(bool(access.get("allow_all")) for access in accesses):
             if prov_allow_all:
-                result[pid] = set(prov_models) | {"*"}
+                result[prov_id] = set(prov_models) | {"*"}
             elif prov_models:
-                result[pid] = set(prov_models)
-        elif isinstance(raw_models, list):
-            wanted = {
-                str(m).strip()
-                for m in raw_models
-                if isinstance(m, str) and m.strip()
-            }
-            allowed = wanted if prov_allow_all else (wanted & prov_models)
-            if allowed:
-                result[pid] = allowed
+                result[prov_id] = set(prov_models)
+            continue
+
+        union_models: set[str] = set()
+        for access in accesses:
+            for model in access.get("allowed_models") or []:
+                if isinstance(model, str) and model.strip():
+                    union_models.add(model.strip())
+        allowed = union_models if prov_allow_all else (union_models & prov_models)
+        if allowed:
+            result[prov_id] = allowed
     return result
+
+
+def _plan_allowed_models(db: Session, plan) -> dict[int, set[str]] | None:
+    """Erlaubte Modelle einer Pass-Stufe; ``None`` heisst unbeschraenkt."""
+    if plan.ai_router_only or plan.ai_allow_all_models:
+        return None
+    entries = normalize_model_access_list(plan.ai_allowed_models_json)
+    if not entries:
+        return {}
+    return _erlaubte_modelle_aus_freigaben(db, entries)
 
 
 def _role_allowed_models(
@@ -282,46 +360,23 @@ def _role_allowed_models(
     if not access_rows:
         return {}
 
-    by_prov: dict[int, list[RoleAiModelAccess]] = {}
+    entries: list[dict[str, Any]] = []
     for access in access_rows:
-        by_prov.setdefault(access.provider_id, []).append(access)
-
-    result: dict[int, set[str]] = {}
-    for prov_id, accesses in by_prov.items():
-        provider = db.get(AiProvider, prov_id)
-        if (
-            provider is None
-            or not provider.enabled
-            or not ai_provider_service.fuer_chat(provider)
-        ):
-            continue
-        prov_allow_all = bool(getattr(provider, "allow_all_models", False))
-        prov_models = set(ai_provider_service.freigegebene_modelle(provider))
-
-        if any(access.allow_all for access in accesses):
-            if prov_allow_all:
-                result[prov_id] = set(prov_models) | {"*"}
-            elif prov_models:
-                result[prov_id] = set(prov_models)
-            continue
-
-        union_models: set[str] = set()
-        for access in accesses:
-            if not access.allowed_models_json:
-                continue
+        parsed: Any = []
+        if access.allowed_models_json:
             try:
                 parsed = json.loads(access.allowed_models_json)
             except Exception:
-                continue
-            if isinstance(parsed, list):
-                for model in parsed:
-                    if isinstance(model, str) and model.strip():
-                        union_models.add(model.strip())
-        allowed = union_models if prov_allow_all else (union_models & prov_models)
-        if allowed:
-            result[prov_id] = allowed
-
-    return result
+                parsed = []
+        models = parsed if isinstance(parsed, list) else []
+        entries.append(
+            {
+                "provider_id": access.provider_id,
+                "allow_all": bool(access.allow_all),
+                "allowed_models": models,
+            }
+        )
+    return _erlaubte_modelle_aus_freigaben(db, entries)
 
 
 def resolve(db: Session, user: User | None) -> AiQuota:

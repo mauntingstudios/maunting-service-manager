@@ -17,6 +17,7 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
+    UniqueConstraint,
     text,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -175,6 +176,12 @@ class PassPlan(Base):
         "UserPassSubscription",
         back_populates="plan",
     )
+    cosmetic_assignments: Mapped[list["PassPlanCosmetic"]] = relationship(
+        "PassPlanCosmetic",
+        back_populates="plan",
+        cascade="all, delete-orphan",
+        order_by="PassPlanCosmetic.id",
+    )
 
 
 class UserPassSubscription(Base):
@@ -251,3 +258,38 @@ class UserPassSubscription(Base):
         "PassPlan",
         back_populates="subscriptions",
     )
+
+
+class PassPlanCosmetic(Base):
+    """Feste Kosmetik-Zuweisung einer Pass-Stufe mit Wahl beim Abo-Ende."""
+
+    __tablename__ = "pass_plan_cosmetics"
+    __table_args__ = (
+        UniqueConstraint(
+            "plan_id", "cosmetic_id",
+            name="uq_pass_plan_cosmetics_plan_cosmetic",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    plan_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("pass_plans.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    cosmetic_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("cosmetic_items.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    keep_on_end: Mapped[bool] = mapped_column(
+        Boolean, default=False, nullable=False
+    )
+
+    plan: Mapped[PassPlan] = relationship(
+        "PassPlan",
+        back_populates="cosmetic_assignments",
+    )
+    cosmetic: Mapped["CosmeticItem"] = relationship("CosmeticItem")

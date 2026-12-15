@@ -8,6 +8,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field, StrictBool, StrictInt
 
 from schemas._billing import BuyerBillingCheckoutBase, BuyerBillingDefaults
+from schemas.ai_settings import RoleAiModelAccessItem, RoleAiModelAccessResponse
 
 
 PassBillingInterval = Literal["month", "year"]
@@ -15,6 +16,27 @@ PassSubBillingInterval = Literal["month", "year", "unlimited"]
 PassSubStatus = Literal["active", "past_due", "cancelled", "expired"]
 PassSubSource = Literal["stripe", "prepaid", "admin", "gift"]
 PassPaymentMode = Literal["stripe", "demo", "unconfigured"]
+
+
+class PassPlanCosmeticAssignment(BaseModel):
+    cosmetic_id: StrictInt = Field(..., ge=1)
+    keep_on_end: StrictBool = False
+
+
+class PassPlanCosmeticAssignmentResponse(PassPlanCosmeticAssignment):
+    title: str | None = None
+    kind: str | None = None
+    is_animated: bool = False
+    active: bool = True
+
+
+class PassAiProviderOption(BaseModel):
+    id: int
+    name: str
+    provider_kind: str
+    default_model: str | None = None
+    enabled_models: list[str] = Field(default_factory=list)
+    allow_all_models: bool = False
 
 
 class PassPlanBase(BaseModel):
@@ -48,6 +70,8 @@ class PassPlanBase(BaseModel):
     ai_router_only: StrictBool = False
     ai_soft_cap_downgrade: StrictBool = False
     ai_allow_all_models: StrictBool = True
+    ai_model_access: list[RoleAiModelAccessItem] = Field(default_factory=list)
+    # Altformat; wird beim Lesen in `ai_model_access` umgesetzt.
     ai_allowed_models: dict[str, list[str] | str] | None = None
 
     # Speicher & Builds
@@ -76,6 +100,7 @@ class PassPlanBase(BaseModel):
     max_custom_cosmetics: StrictInt = Field(default=0, ge=0, le=500)
     includes_catalog_cosmetics: StrictBool = False
     profile_badge_text: str | None = Field(default=None, max_length=40)
+    assigned_cosmetics: list[PassPlanCosmeticAssignment] | None = None
 
 
 class PassPlanCreateRequest(PassPlanBase):
@@ -112,6 +137,7 @@ class PassPlanUpdateRequest(BaseModel):
     ai_router_only: StrictBool | None = None
     ai_soft_cap_downgrade: StrictBool | None = None
     ai_allow_all_models: StrictBool | None = None
+    ai_model_access: list[RoleAiModelAccessItem] | None = None
     ai_allowed_models: dict[str, list[str] | str] | None = None
 
     vault_quota_mb: StrictInt | None = Field(default=None, ge=0, le=10_485_760)
@@ -136,6 +162,7 @@ class PassPlanUpdateRequest(BaseModel):
     max_custom_cosmetics: StrictInt | None = Field(default=None, ge=0, le=500)
     includes_catalog_cosmetics: StrictBool | None = None
     profile_badge_text: str | None = Field(default=None, max_length=40)
+    assigned_cosmetics: list[PassPlanCosmeticAssignment] | None = None
 
 
 class PassPlanResponse(BaseModel):
@@ -169,7 +196,7 @@ class PassPlanResponse(BaseModel):
     ai_router_only: bool
     ai_soft_cap_downgrade: bool
     ai_allow_all_models: bool
-    ai_allowed_models: dict[str, Any] | None = None
+    ai_model_access: list[RoleAiModelAccessResponse] = Field(default_factory=list)
 
     vault_quota_mb: int | None = None
     ai_max_projects: int | None = None
@@ -193,6 +220,7 @@ class PassPlanResponse(BaseModel):
     max_custom_cosmetics: int
     includes_catalog_cosmetics: bool
     profile_badge_text: str | None = None
+    assigned_cosmetics: list[PassPlanCosmeticAssignmentResponse] = Field(default_factory=list)
 
     subscriber_count: int = 0
     created_at: datetime

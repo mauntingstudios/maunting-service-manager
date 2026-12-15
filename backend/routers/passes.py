@@ -14,6 +14,7 @@ from schemas.passes import (
     PassAdminAssignRequest,
     PassAdminRevokeRequest,
     PassAdminSubscriberEntry,
+    PassAiProviderOption,
     PassCheckoutRequest,
     PassCheckoutResponse,
     PassesOverviewResponse,
@@ -152,6 +153,14 @@ def reactivate_my_pass(
 
 
 # ── Admin-Verwaltung (`passes.manage`) ────────────────────────────────────────
+
+
+@router.get("/admin/ai-providers", response_model=list[PassAiProviderOption])
+def admin_list_pass_ai_providers(
+    db: Session = Depends(get_db),
+    _: User = Depends(_require_passes_manage),
+) -> list[dict]:
+    return pass_service.list_plan_ai_providers_admin(db)
 
 
 @router.get("/admin/plans", response_model=list[PassPlanResponse])

@@ -162,6 +162,7 @@ from .passes import (
     PASS_SUB_SOURCES,
     PASS_SUB_STATUSES,
     PassPlan,
+    PassPlanCosmetic,
     UserPassSubscription,
 )
 from .cosmetics import (
@@ -202,7 +203,7 @@ __all__ = [
     "ShopAddon", "ShopCoupon", "ShopPlan", "ShopOrder", "ShopOrderItem", "ShopSubscription", "ShopEntitlement", "ShopPaymentEvent",
     "ShopInvoice", "ShopInvoiceLine", "ShopInvoiceSequence", "ShopCreditNoteSequence",
     "LifecycleDeletionNotice",
-    "PassPlan", "UserPassSubscription", "PASS_SUB_STATUSES", "PASS_SUB_SOURCES", "PASS_BILLING_INTERVALS",
+    "PassPlan", "PassPlanCosmetic", "UserPassSubscription", "PASS_SUB_STATUSES", "PASS_SUB_SOURCES", "PASS_BILLING_INTERVALS",
     "CosmeticItem", "UserCosmetic", "COSMETIC_KINDS", "COSMETIC_SOURCES",
 ]  # noqa: E501
 
