@@ -15,6 +15,7 @@ import { Badge, Button, Spinner, TabBar, Zustandsflaeche } from '@maunting/ui'
 import {
   deletePassPlanAdmin,
   listPassSubscribersAdmin,
+  MAX_PASS_PLANS,
   resetDefaultPassPlansAdmin,
   type PassAdminSubscriberEntry,
   type PassPlanDto,
@@ -58,6 +59,7 @@ export function PassAdminPanel({
   const [subscribers, setSubscribers] = useState<PassAdminSubscriberEntry[]>([])
   const [subsLoading, setSubsLoading] = useState(false)
   const [resetting, setResetting] = useState(false)
+  const atPlanLimit = plans.length >= MAX_PASS_PLANS
 
   const loadSubscribers = useCallback(async () => {
     setSubsLoading(true)
@@ -123,7 +125,14 @@ export function PassAdminPanel({
       {tab === 'plans' && (
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <p className="text-xs text-on-surface-variant">{t('passes.admin.plansHint')}</p>
+            <div className="space-y-1">
+              <p className="text-xs text-on-surface-variant">{t('passes.admin.plansHint')}</p>
+              {atPlanLimit && (
+                <p role="status" className="text-xs font-medium text-status-warning">
+                  {t('passes.admin.planLimitReached', { max: MAX_PASS_PLANS })}
+                </p>
+              )}
+            </div>
             <div className="flex flex-wrap items-center gap-2">
               <Button
                 type="button"
@@ -141,6 +150,7 @@ export function PassAdminPanel({
                 size="sm"
                 variant="primary"
                 className="gap-1.5"
+                disabled={atPlanLimit}
                 onClick={() => setEditingPlan(null)}
               >
                 <Plus className="h-4 w-4" aria-hidden="true" />

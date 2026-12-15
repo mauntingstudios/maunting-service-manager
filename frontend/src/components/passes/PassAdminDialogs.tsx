@@ -30,6 +30,8 @@ import {
 } from '@/api/passes'
 import { listCosmeticsAdmin, type CosmeticItemDto } from '@/api/cosmetics'
 import type { RoleAiModelAccessItem } from '@/api/ai'
+import { rbacApi } from '@/api/rbac'
+import type { Role } from '@/types/permissions'
 import { ModellFreigabeEditor } from '@/components/ai/ModellFreigabeEditor'
 import {
   SuchMehrfachauswahl,
@@ -59,6 +61,10 @@ function parseOptionalInt(raw: string): number | null {
   const num = Number(clean)
   if (!Number.isFinite(num) || num < 0) return null
   return Math.floor(num)
+}
+
+function roleHasAiPermission(role: Role): boolean {
+  return role.permissions.some((key) => key.startsWith('ai.'))
 }
 
 function PlanField({
@@ -110,14 +116,25 @@ export function PlanFormDialog({
   const [monthlyEuro, setMonthlyEuro] = useState('4.99')
   const [yearlyEuro, setYearlyEuro] = useState('49.90')
 
-  const [aiMonthlyTokens, setAiMonthlyTokens] = useState('2000000')
+  const [aiFiveHourTokens, setAiFiveHourTokens] = useState('')
   const [aiDailyTokens, setAiDailyTokens] = useState('200000')
+  const [aiWeeklyTokens, setAiWeeklyTokens] = useState('')
+  const [aiMonthlyTokens, setAiMonthlyTokens] = useState('2000000')
   const [aiRealtimeMin, setAiRealtimeMin] = useState('45')
+  const [aiDictationMin, setAiDictationMin] = useState('')
+  const [aiMaxReasoning, setAiMaxReasoning] = useState('2')
+  const [aiMaxMemory, setAiMaxMemory] = useState('200')
+  const [aiMaxAttachmentMb, setAiMaxAttachmentMb] = useState('256')
+  const [aiMaxContextTokens, setAiMaxContextTokens] = useState('')
   const [aiRouterOnly, setAiRouterOnly] = useState(false)
   const [aiSoftCap, setAiSoftCap] = useState(true)
   const [aiAllowAllModels, setAiAllowAllModels] = useState(true)
   const [aiModelAccess, setAiModelAccess] = useState<RoleAiModelAccessItem[]>([])
   const [aiProviders, setAiProviders] = useState<PassAiProviderOption[]>([])
+  const [linkedRoleIds, setLinkedRoleIds] = useState<number[]>([])
+  const [roleCatalog, setRoleCatalog] = useState<Role[]>([])
+  const [rolesLoading, setRolesLoading] = useState(false)
+  const [roleSearch, setRoleSearch] = useState('')
 
   const [vaultQuotaMb, setVaultQuotaMb] = useState('1024')
   const [aiMaxProjects, setAiMaxProjects] = useState('5')
@@ -156,16 +173,44 @@ export function PlanFormDialog({
       setYearlyEuro(
         initial.yearly_price_cents != null ? formatCentsInput(initial.yearly_price_cents) : '',
       )
+      setAiFiveHourTokens(
+        initial.ai_five_hour_token_limit != null ? String(initial.ai_five_hour_token_limit) : '',
+      )
       setAiMonthlyTokens(
         initial.ai_monthly_token_limit != null ? String(initial.ai_monthly_token_limit) : '',
       )
       setAiDailyTokens(
         initial.ai_daily_token_limit != null ? String(initial.ai_daily_token_limit) : '',
       )
+      setAiWeeklyTokens(
+        initial.ai_weekly_token_limit != null ? String(initial.ai_weekly_token_limit) : '',
+      )
       setAiRealtimeMin(
         initial.ai_monthly_realtime_minutes_limit != null
           ? String(initial.ai_monthly_realtime_minutes_limit)
           : '',
+      )
+      setAiDictationMin(
+        initial.ai_monthly_dictation_minutes_limit != null
+          ? String(initial.ai_monthly_dictation_minutes_limit)
+          : '',
+      )
+      setAiMaxReasoning(
+        initial.ai_max_reasoning_effort != null ? String(initial.ai_max_reasoning_effort) : '',
+      )
+      setAiMaxMemory(
+        initial.ai_max_memory_entries != null ? String(initial.ai_max_memory_entries) : '',
+      )
+      setAiMaxAttachmentMb(
+        initial.ai_max_attachment_storage_mb != null
+          ? String(initial.ai_max_attachment_storage_mb)
+          : '',
+      )
+      setAiMaxContextTokens(
+        initial.ai_max_context_tokens != null ? String(initial.ai_max_context_tokens) : '',
+      )
+      setLinkedRoleIds(
+        initial.role_ids ?? initial.roles?.map((role) => role.id) ?? [],
       )
       setAiRouterOnly(Boolean(initial.ai_router_only))
       setAiSoftCap(Boolean(initial.ai_soft_cap_downgrade))
@@ -206,9 +251,17 @@ export function PlanFormDialog({
       setActive(true)
       setMonthlyEuro('4.99')
       setYearlyEuro('49.90')
+      setAiFiveHourTokens('')
       setAiMonthlyTokens('2000000')
       setAiDailyTokens('200000')
+      setAiWeeklyTokens('')
       setAiRealtimeMin('45')
+      setAiDictationMin('')
+      setAiMaxReasoning('2')
+      setAiMaxMemory('200')
+      setAiMaxAttachmentMb('256')
+      setAiMaxContextTokens('')
+      setLinkedRoleIds([])
       setAiRouterOnly(false)
       setAiSoftCap(true)
       setAiAllowAllModels(true)
@@ -230,6 +283,7 @@ export function PlanFormDialog({
       setAssignedCosmetics([])
     }
     setCosmeticSearch('')
+    setRoleSearch('')
   }, [open, initial])
 
   useEffect(() => {
@@ -241,6 +295,18 @@ export function PlanFormDialog({
       })
       .catch((err: unknown) => {
         if (activeRequest) still(err, 'PlanFormDialog.loadAiProviders')
+      })
+    setRolesLoading(true)
+    rbacApi
+      .listRoles()
+      .then((rows) => {
+        if (activeRequest) setRoleCatalog(rows)
+      })
+      .catch((err: unknown) => {
+        if (activeRequest) still(err, 'PlanFormDialog.loadRoles')
+      })
+      .finally(() => {
+        if (activeRequest) setRolesLoading(false)
       })
     setCosmeticsLoading(true)
     listCosmeticsAdmin()
@@ -257,6 +323,73 @@ export function PlanFormDialog({
       activeRequest = false
     }
   }, [open])
+
+  const rolesForPicker = useMemo<Role[]>(() => {
+    if (roleCatalog.length > 0) return roleCatalog
+    return (initial?.roles ?? []).map((role) => ({
+      id: role.id,
+      name: role.name,
+      description: role.description ?? null,
+      color: role.color ?? undefined,
+      icon: role.icon ?? null,
+      is_system: role.is_system,
+      permissions: role.has_ai_permission ? ['ai.chat.use'] : [],
+      created_at: '',
+    }))
+  }, [roleCatalog, initial])
+
+  const selectedRoles = useMemo(
+    () => rolesForPicker.filter((role) => linkedRoleIds.includes(role.id)),
+    [rolesForPicker, linkedRoleIds],
+  )
+  const linkedHasAiRole = selectedRoles.some(roleHasAiPermission)
+  const selectedRoleOptions: SuchMehrfachauswahlOption[] = selectedRoles.map((role) => ({
+    value: String(role.id),
+    label: role.name,
+    description:
+      role.description ??
+      (roleHasAiPermission(role)
+        ? t('passes.admin.roleHasAi')
+        : t('passes.admin.roleNoAi')),
+  }))
+
+  const roleOptions: SuchMehrfachauswahlOption[] = useMemo(() => {
+    const selectedSet = new Set(linkedRoleIds)
+    const clean = roleSearch.trim().toLowerCase()
+    return rolesForPicker
+      .filter((role) => {
+        if (selectedSet.has(role.id)) return false
+        if (!clean) return true
+        return (
+          role.name.toLowerCase().includes(clean) ||
+          (role.description ?? '').toLowerCase().includes(clean)
+        )
+      })
+      .map((role) => ({
+        value: String(role.id),
+        label: role.name,
+        description:
+          role.description ??
+          (roleHasAiPermission(role)
+            ? t('passes.admin.roleHasAi')
+            : t('passes.admin.roleNoAi')),
+      }))
+  }, [rolesForPicker, linkedRoleIds, roleSearch, t])
+
+  const handleToggleRole = (option: SuchMehrfachauswahlOption) => {
+    const roleId = Number(option.value)
+    if (!Number.isFinite(roleId)) return
+    setLinkedRoleIds((current) =>
+      current.includes(roleId) ? current : [...current, roleId],
+    )
+    setRoleSearch('')
+  }
+
+  const removeRole = (value: string) => {
+    const roleId = Number(value)
+    if (!Number.isFinite(roleId)) return
+    setLinkedRoleIds((current) => current.filter((id) => id !== roleId))
+  }
 
   const catalogById = useMemo(
     () => new Map(cosmeticCatalog.map((item) => [item.id, item])),
@@ -347,15 +480,16 @@ export function PlanFormDialog({
       yearly_price_cents: isFree || !yearlyEuro.trim() ? null : parseEuroToCents(yearlyEuro),
       currency: initial?.currency ?? 'EUR',
       tax_rate_percent: initial?.tax_rate_percent ?? 19,
-      ai_five_hour_token_limit: initial?.ai_five_hour_token_limit ?? null,
+      ai_five_hour_token_limit: parseOptionalInt(aiFiveHourTokens),
       ai_daily_token_limit: parseOptionalInt(aiDailyTokens),
-      ai_weekly_token_limit: initial?.ai_weekly_token_limit ?? null,
+      ai_weekly_token_limit: parseOptionalInt(aiWeeklyTokens),
       ai_monthly_token_limit: parseOptionalInt(aiMonthlyTokens),
       ai_monthly_realtime_minutes_limit: parseOptionalInt(aiRealtimeMin),
-      ai_monthly_dictation_minutes_limit: initial?.ai_monthly_dictation_minutes_limit ?? null,
-      ai_max_reasoning_effort: initial?.ai_max_reasoning_effort ?? 2,
-      ai_max_memory_entries: initial?.ai_max_memory_entries ?? 200,
-      ai_max_attachment_storage_mb: initial?.ai_max_attachment_storage_mb ?? 256,
+      ai_monthly_dictation_minutes_limit: parseOptionalInt(aiDictationMin),
+      ai_max_reasoning_effort: parseOptionalInt(aiMaxReasoning),
+      ai_max_context_tokens: parseOptionalInt(aiMaxContextTokens),
+      ai_max_memory_entries: parseOptionalInt(aiMaxMemory),
+      ai_max_attachment_storage_mb: parseOptionalInt(aiMaxAttachmentMb),
       ai_router_only: aiRouterOnly,
       ai_soft_cap_downgrade: aiSoftCap,
       ai_allow_all_models: aiAllowAllModels,
@@ -387,6 +521,7 @@ export function PlanFormDialog({
         cosmetic_id,
         keep_on_end,
       })),
+      role_ids: linkedRoleIds,
     }
 
     try {
@@ -417,7 +552,264 @@ export function PlanFormDialog({
 
         <form onSubmit={(e) => void handleSubmit(e)}>
           <div className="max-h-[72vh] space-y-5 overflow-y-auto p-6 text-sm">
-            {/* Basis & Preise */}
+            {/* KI-Einstellungen */}
+            <section className="space-y-4 rounded-xl border border-outline-variant/25 bg-surface-container-low/60 p-4">
+              <h3 className="text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
+                {t('passes.admin.sectionAi')}
+              </h3>
+              <div className="space-y-3 rounded-xl border border-outline-variant/20 bg-surface-container/40 p-3">
+                <div className="space-y-1">
+                  <h4 className="text-sm font-semibold text-on-surface">
+                    {t('passes.admin.linkedRoles')}
+                  </h4>
+                  <p className="text-xs text-on-surface-variant">
+                    {t('passes.admin.linkedRolesHint')}
+                  </p>
+                </div>
+                <SuchMehrfachauswahl
+                  inputId="plan-role-search"
+                  inputLabel={t('passes.admin.linkedRolesSearch')}
+                  placeholder={t('passes.admin.linkedRolesPlaceholder')}
+                  searchValue={roleSearch}
+                  onSearchChange={setRoleSearch}
+                  options={roleOptions}
+                  selected={selectedRoleOptions}
+                  onToggle={handleToggleRole}
+                  onRemove={removeRole}
+                  removeLabel={(option) =>
+                    t('passes.admin.removeRole', { name: option.label })
+                  }
+                  selectedLabel={t('passes.admin.linkedRolesSelected')}
+                  emptyText={t('passes.admin.linkedRolesNoResults')}
+                  loading={rolesLoading}
+                  disabled={saving}
+                  maxResults={50}
+                />
+                {!rolesLoading && !linkedHasAiRole && (
+                  <p
+                    role="alert"
+                    className="rounded-lg border border-status-warning/35 bg-status-warning/10 px-3 py-2 text-xs text-on-surface"
+                  >
+                    {t('passes.admin.noAiRoleWarning')}
+                  </p>
+                )}
+              </div>
+              <p className="text-xs text-on-surface-variant">{t('passes.admin.emptyUnlimitedHint')}</p>
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                <PlanField id="plan-ai-5h" label={t('passes.admin.fieldAi5h')}>
+                  <Input
+                    id="plan-ai-5h"
+                    type="number"
+                    min={0}
+                    value={aiFiveHourTokens}
+                    placeholder={t('passes.unlimited')}
+                    onChange={(e) => setAiFiveHourTokens(e.target.value)}
+                  />
+                </PlanField>
+                <PlanField id="plan-ai-daily" label={t('passes.admin.fieldAiDaily')}>
+                  <Input
+                    id="plan-ai-daily"
+                    type="number"
+                    min={0}
+                    value={aiDailyTokens}
+                    placeholder={t('passes.unlimited')}
+                    onChange={(e) => setAiDailyTokens(e.target.value)}
+                  />
+                </PlanField>
+                <PlanField id="plan-ai-weekly" label={t('passes.admin.fieldAiWeekly')}>
+                  <Input
+                    id="plan-ai-weekly"
+                    type="number"
+                    min={0}
+                    value={aiWeeklyTokens}
+                    placeholder={t('passes.unlimited')}
+                    onChange={(e) => setAiWeeklyTokens(e.target.value)}
+                  />
+                </PlanField>
+                <PlanField id="plan-ai-monthly" label={t('passes.admin.fieldAiMonthly')}>
+                  <Input
+                    id="plan-ai-monthly"
+                    type="number"
+                    min={0}
+                    value={aiMonthlyTokens}
+                    placeholder={t('passes.unlimited')}
+                    onChange={(e) => setAiMonthlyTokens(e.target.value)}
+                  />
+                </PlanField>
+                <PlanField id="plan-ai-realtime" label={t('passes.admin.fieldAiRealtime')}>
+                  <Input
+                    id="plan-ai-realtime"
+                    type="number"
+                    min={0}
+                    value={aiRealtimeMin}
+                    placeholder={t('passes.unlimited')}
+                    onChange={(e) => setAiRealtimeMin(e.target.value)}
+                  />
+                </PlanField>
+                <PlanField id="plan-ai-dictation" label={t('passes.admin.fieldAiDictation')}>
+                  <Input
+                    id="plan-ai-dictation"
+                    type="number"
+                    min={0}
+                    value={aiDictationMin}
+                    placeholder={t('passes.unlimited')}
+                    onChange={(e) => setAiDictationMin(e.target.value)}
+                  />
+                </PlanField>
+                <PlanField id="plan-ai-reasoning" label={t('passes.admin.fieldAiReasoning')}>
+                  <Input
+                    id="plan-ai-reasoning"
+                    type="number"
+                    min={0}
+                    max={5}
+                    value={aiMaxReasoning}
+                    placeholder={t('passes.unlimited')}
+                    onChange={(e) => setAiMaxReasoning(e.target.value)}
+                  />
+                </PlanField>
+                <PlanField id="plan-ai-memory" label={t('passes.admin.fieldAiMemory')}>
+                  <Input
+                    id="plan-ai-memory"
+                    type="number"
+                    min={0}
+                    value={aiMaxMemory}
+                    placeholder={t('passes.unlimited')}
+                    onChange={(e) => setAiMaxMemory(e.target.value)}
+                  />
+                </PlanField>
+                <PlanField id="plan-ai-attachment-mb" label={t('passes.admin.fieldAiAttachmentMb')}>
+                  <Input
+                    id="plan-ai-attachment-mb"
+                    type="number"
+                    min={0}
+                    value={aiMaxAttachmentMb}
+                    placeholder={t('passes.unlimited')}
+                    onChange={(e) => setAiMaxAttachmentMb(e.target.value)}
+                  />
+                </PlanField>
+                <PlanField id="plan-ai-context" label={t('passes.admin.fieldAiContext')}>
+                  <Input
+                    id="plan-ai-context"
+                    type="number"
+                    min={1024}
+                    value={aiMaxContextTokens}
+                    placeholder={t('passes.unlimited')}
+                    onChange={(e) => setAiMaxContextTokens(e.target.value)}
+                  />
+                </PlanField>
+                <PlanField id="plan-ai-projects" label={t('passes.admin.fieldAiProjects')}>
+                  <Input
+                    id="plan-ai-projects"
+                    type="number"
+                    min={0}
+                    value={aiMaxProjects}
+                    placeholder={t('passes.unlimited')}
+                    onChange={(e) => setAiMaxProjects(e.target.value)}
+                  />
+                </PlanField>
+                <PlanField id="plan-ai-project-mb" label={t('passes.admin.fieldAiProjectMb')}>
+                  <Input
+                    id="plan-ai-project-mb"
+                    type="number"
+                    min={0}
+                    value={aiProjectStorageMb}
+                    placeholder={t('passes.unlimited')}
+                    onChange={(e) => setAiProjectStorageMb(e.target.value)}
+                  />
+                </PlanField>
+              </div>
+              <div className="flex flex-wrap gap-6">
+                <label className="flex items-center gap-2 text-xs font-medium text-on-surface">
+                  <Switch
+                    checked={aiRouterOnly}
+                    onCheckedChange={setAiRouterOnly}
+                    aria-label={t('passes.admin.fieldAiRouterOnly')}
+                  />
+                  <span>{t('passes.admin.fieldAiRouterOnly')}</span>
+                </label>
+                <label className="flex items-center gap-2 text-xs font-medium text-on-surface">
+                  <Switch
+                    checked={aiSoftCap}
+                    onCheckedChange={setAiSoftCap}
+                    aria-label={t('passes.admin.fieldAiSoftCap')}
+                  />
+                  <span>{t('passes.admin.fieldAiSoftCap')}</span>
+                </label>
+              </div>
+              {!aiRouterOnly && (
+                <div className="pt-2">
+                  <ModellFreigabeEditor
+                    providers={aiProviders}
+                    allowAllModels={aiAllowAllModels}
+                    onAllowAllModelsChange={setAiAllowAllModels}
+                    modelAccess={aiModelAccess}
+                    onModelAccessChange={setAiModelAccess}
+                    disabled={saving}
+                    ariaSuffix={name.trim() || t('passes.admin.newPlan')}
+                  />
+                </div>
+              )}
+            </section>
+
+            {/* Tresor */}
+            {vaultEnabled && (
+              <section className="space-y-4 rounded-xl border border-outline-variant/25 bg-surface-container-low/60 p-4">
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
+                  {t('passes.admin.sectionStorage')}
+                </h3>
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                  <PlanField id="plan-vault" label={t('passes.admin.fieldVaultMb')}>
+                    <Input
+                      id="plan-vault"
+                      type="number"
+                      min={0}
+                      value={vaultQuotaMb}
+                      placeholder={t('passes.unlimited')}
+                      onChange={(e) => setVaultQuotaMb(e.target.value)}
+                    />
+                  </PlanField>
+                </div>
+              </section>
+            )}
+
+            {/* Backups */}
+            <section className="space-y-4 rounded-xl border border-outline-variant/25 bg-surface-container-low/60 p-4">
+              <h3 className="text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
+                {t('passes.admin.sectionServers')}
+              </h3>
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <PlanField id="plan-backup-slots" label={t('passes.admin.fieldBackupSlots')}>
+                  <Input
+                    id="plan-backup-slots"
+                    type="number"
+                    min={1}
+                    value={maxBackupsPerServer}
+                    placeholder={t('passes.unlimited')}
+                    onChange={(e) => setMaxBackupsPerServer(e.target.value)}
+                  />
+                </PlanField>
+                <PlanField id="plan-backup-mb" label={t('passes.admin.fieldBackupStorageMb')}>
+                  <Input
+                    id="plan-backup-mb"
+                    type="number"
+                    min={0}
+                    value={maxBackupStorageMb}
+                    placeholder={t('passes.unlimited')}
+                    onChange={(e) => setMaxBackupStorageMb(e.target.value)}
+                  />
+                </PlanField>
+              </div>
+              <label className="flex items-center gap-2 text-xs font-medium text-on-surface">
+                <Switch
+                  checked={autoBackupsEnabled}
+                  onCheckedChange={setAutoBackupsEnabled}
+                  aria-label={t('passes.admin.fieldAutoBackups')}
+                />
+                <span>{t('passes.admin.fieldAutoBackups')}</span>
+              </label>
+            </section>
+
+            {/* Sonstiges */}
             <section className="space-y-4 rounded-xl border border-outline-variant/25 bg-surface-container-low/60 p-4">
               <h3 className="text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
                 {t('passes.admin.sectionBasic')}
@@ -511,146 +903,7 @@ export function PlanFormDialog({
                   </label>
                 )}
               </div>
-            </section>
-
-            {/* KI-Kontingent */}
-            <section className="space-y-4 rounded-xl border border-outline-variant/25 bg-surface-container-low/60 p-4">
-              <h3 className="text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
-                {t('passes.admin.sectionAi')}
-              </h3>
-              <p className="text-xs text-on-surface-variant">{t('passes.admin.emptyUnlimitedHint')}</p>
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-                <PlanField id="plan-ai-monthly" label={t('passes.admin.fieldAiMonthly')}>
-                  <Input
-                    id="plan-ai-monthly"
-                    type="number"
-                    min={0}
-                    value={aiMonthlyTokens}
-                    placeholder={t('passes.unlimited')}
-                    onChange={(e) => setAiMonthlyTokens(e.target.value)}
-                  />
-                </PlanField>
-                <PlanField id="plan-ai-daily" label={t('passes.admin.fieldAiDaily')}>
-                  <Input
-                    id="plan-ai-daily"
-                    type="number"
-                    min={0}
-                    value={aiDailyTokens}
-                    placeholder={t('passes.unlimited')}
-                    onChange={(e) => setAiDailyTokens(e.target.value)}
-                  />
-                </PlanField>
-                <PlanField id="plan-ai-realtime" label={t('passes.admin.fieldAiRealtime')}>
-                  <Input
-                    id="plan-ai-realtime"
-                    type="number"
-                    min={0}
-                    value={aiRealtimeMin}
-                    placeholder={t('passes.unlimited')}
-                    onChange={(e) => setAiRealtimeMin(e.target.value)}
-                  />
-                </PlanField>
-              </div>
-              <div className="flex flex-wrap gap-6">
-                <label className="flex items-center gap-2 text-xs font-medium text-on-surface">
-                  <Switch
-                    checked={aiRouterOnly}
-                    onCheckedChange={setAiRouterOnly}
-                    aria-label={t('passes.admin.fieldAiRouterOnly')}
-                  />
-                  <span>{t('passes.admin.fieldAiRouterOnly')}</span>
-                </label>
-                <label className="flex items-center gap-2 text-xs font-medium text-on-surface">
-                  <Switch
-                    checked={aiSoftCap}
-                    onCheckedChange={setAiSoftCap}
-                    aria-label={t('passes.admin.fieldAiSoftCap')}
-                  />
-                  <span>{t('passes.admin.fieldAiSoftCap')}</span>
-                </label>
-              </div>
-              {!aiRouterOnly && (
-                <div className="pt-2">
-                  <ModellFreigabeEditor
-                    providers={aiProviders}
-                    allowAllModels={aiAllowAllModels}
-                    onAllowAllModelsChange={setAiAllowAllModels}
-                    modelAccess={aiModelAccess}
-                    onModelAccessChange={setAiModelAccess}
-                    disabled={saving}
-                    ariaSuffix={name.trim() || t('passes.admin.newPlan')}
-                  />
-                </div>
-              )}
-            </section>
-
-            {/* Speicher */}
-            <section className="space-y-4 rounded-xl border border-outline-variant/25 bg-surface-container-low/60 p-4">
-              <h3 className="text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
-                {t('passes.admin.sectionStorage')}
-              </h3>
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-                {vaultEnabled && (
-                  <PlanField id="plan-vault" label={t('passes.admin.fieldVaultMb')}>
-                    <Input
-                      id="plan-vault"
-                      type="number"
-                      min={0}
-                      value={vaultQuotaMb}
-                      placeholder={t('passes.unlimited')}
-                      onChange={(e) => setVaultQuotaMb(e.target.value)}
-                    />
-                  </PlanField>
-                )}
-                <PlanField id="plan-ai-projects" label={t('passes.admin.fieldAiProjects')}>
-                  <Input
-                    id="plan-ai-projects"
-                    type="number"
-                    min={0}
-                    value={aiMaxProjects}
-                    placeholder={t('passes.unlimited')}
-                    onChange={(e) => setAiMaxProjects(e.target.value)}
-                  />
-                </PlanField>
-                <PlanField id="plan-ai-project-mb" label={t('passes.admin.fieldAiProjectMb')}>
-                  <Input
-                    id="plan-ai-project-mb"
-                    type="number"
-                    min={0}
-                    value={aiProjectStorageMb}
-                    placeholder={t('passes.unlimited')}
-                    onChange={(e) => setAiProjectStorageMb(e.target.value)}
-                  />
-                </PlanField>
-              </div>
-            </section>
-
-            {/* Server-Backups, Lifetime & Teams */}
-            <section className="space-y-4 rounded-xl border border-outline-variant/25 bg-surface-container-low/60 p-4">
-              <h3 className="text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
-                {t('passes.admin.sectionServers')}
-              </h3>
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-                <PlanField id="plan-backup-slots" label={t('passes.admin.fieldBackupSlots')}>
-                  <Input
-                    id="plan-backup-slots"
-                    type="number"
-                    min={1}
-                    value={maxBackupsPerServer}
-                    placeholder={t('passes.unlimited')}
-                    onChange={(e) => setMaxBackupsPerServer(e.target.value)}
-                  />
-                </PlanField>
-                <PlanField id="plan-backup-mb" label={t('passes.admin.fieldBackupStorageMb')}>
-                  <Input
-                    id="plan-backup-mb"
-                    type="number"
-                    min={0}
-                    value={maxBackupStorageMb}
-                    placeholder={t('passes.unlimited')}
-                    onChange={(e) => setMaxBackupStorageMb(e.target.value)}
-                  />
-                </PlanField>
+              <div className="grid grid-cols-1 gap-4 border-t border-outline-variant/20 pt-4 sm:grid-cols-3">
                 <PlanField id="plan-lifetime" label={t('passes.admin.fieldLifetimeSlots')}>
                   <Input
                     id="plan-lifetime"
@@ -684,22 +937,11 @@ export function PlanFormDialog({
                   />
                 </PlanField>
               </div>
-              <label className="flex items-center gap-2 text-xs font-medium text-on-surface">
-                <Switch
-                  checked={autoBackupsEnabled}
-                  onCheckedChange={setAutoBackupsEnabled}
-                  aria-label={t('passes.admin.fieldAutoBackups')}
-                />
-                <span>{t('passes.admin.fieldAutoBackups')}</span>
-              </label>
-            </section>
-
-            {/* Profil & Kosmetik */}
-            <section className="space-y-4 rounded-xl border border-outline-variant/25 bg-surface-container-low/60 p-4">
-              <h3 className="text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
-                {t('passes.admin.sectionCosmetics')}
-              </h3>
-              <div className="flex flex-wrap gap-6">
+              <div className="space-y-4 border-t border-outline-variant/20 pt-4">
+                <h4 className="text-sm font-semibold text-on-surface">
+                  {t('passes.admin.sectionCosmetics')}
+                </h4>
+                <div className="flex flex-wrap gap-6">
                 <label className="flex items-center gap-2 text-xs font-medium text-on-surface">
                   <Switch
                     checked={canAnimated}
@@ -817,6 +1059,7 @@ export function PlanFormDialog({
                 <p className="text-xs text-on-surface-variant">
                   {t('passes.admin.keepCosmeticsOnEndHint')}
                 </p>
+              </div>
               </div>
             </section>
           </div>

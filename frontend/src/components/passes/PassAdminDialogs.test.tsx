@@ -4,6 +4,7 @@ import i18n from '@/i18n'
 import * as passesApi from '@/api/passes'
 import type { PassPlanDto } from '@/api/passes'
 import * as cosmeticsApi from '@/api/cosmetics'
+import { rbacApi } from '@/api/rbac'
 import { DEFAULT_PUBLIC_SETTINGS, usePublicSettingsStore } from '@/stores/publicSettingsStore'
 import { AssignPlanDialog, PlanFormDialog, RevokePlanDialog } from './PassAdminDialogs'
 
@@ -27,6 +28,10 @@ vi.mock('@/api/cosmetics', async (importOriginal) => {
     listCosmeticsAdmin: vi.fn(),
   }
 })
+
+vi.mock('@/api/rbac', () => ({
+  rbacApi: { listRoles: vi.fn() },
+}))
 
 function makePlan(overrides: Partial<PassPlanDto> = {}): PassPlanDto {
   return {
@@ -85,6 +90,7 @@ describe('PassAdminDialogs (Tarife & Benutzer-Moderation)', () => {
     vi.clearAllMocks()
     vi.mocked(passesApi.listPassAiProvidersAdmin).mockResolvedValue([])
     vi.mocked(cosmeticsApi.listCosmeticsAdmin).mockResolvedValue([])
+    vi.mocked(rbacApi.listRoles).mockResolvedValue([])
     usePublicSettingsStore.setState({
       ...DEFAULT_PUBLIC_SETTINGS,
       passes_enabled: true,
@@ -117,6 +123,81 @@ describe('PassAdminDialogs (Tarife & Benutzer-Moderation)', () => {
           name: 'Studio',
           monthly_price_cents: 1999,
           max_active_lifetime_servers: 12,
+        }),
+      ),
+    )
+  })
+
+  it('PlanFormDialog zeigt alle KI-Felder, verknüpft Rollen und warnt ohne KI-Recht', async () => {
+    vi.mocked(rbacApi.listRoles).mockResolvedValue([
+      {
+        id: 3,
+        name: 'KI-Rolle',
+        description: null,
+        is_system: false,
+        permissions: ['ai.chat.use'],
+        created_at: '2026-12-01T00:00:00Z',
+      },
+      {
+        id: 4,
+        name: 'Basis-Rolle',
+        description: 'Ohne KI',
+        is_system: false,
+        permissions: ['users.read'],
+        created_at: '2026-12-01T00:00:00Z',
+      },
+    ])
+    vi.mocked(passesApi.createPassPlanAdmin).mockResolvedValue(makePlan({ id: 10, name: 'KI Plus' }))
+
+    render(<PlanFormDialog open onOpenChange={vi.fn()} initial={null} onSaved={vi.fn()} />)
+    const dialog = await screen.findByRole('dialog')
+
+    const roleCheckbox = await within(dialog).findByRole('checkbox', { name: /KI-Rolle/i })
+    expect(within(dialog).getByText(i18n.t('passes.admin.noAiRoleWarning'))).toBeTruthy()
+
+    fireEvent.click(roleCheckbox)
+    await waitFor(() =>
+      expect(within(dialog).queryByText(i18n.t('passes.admin.noAiRoleWarning'))).toBeNull(),
+    )
+
+    fireEvent.change(within(dialog).getByLabelText(i18n.t('passes.admin.fieldName')), {
+      target: { value: 'KI Plus' },
+    })
+    fireEvent.change(within(dialog).getByLabelText(i18n.t('passes.admin.fieldAi5h')), {
+      target: { value: '1000' },
+    })
+    fireEvent.change(within(dialog).getByLabelText(i18n.t('passes.admin.fieldAiWeekly')), {
+      target: { value: '3000' },
+    })
+    fireEvent.change(within(dialog).getByLabelText(i18n.t('passes.admin.fieldAiDictation')), {
+      target: { value: '12' },
+    })
+    fireEvent.change(within(dialog).getByLabelText(i18n.t('passes.admin.fieldAiReasoning')), {
+      target: { value: '3' },
+    })
+    fireEvent.change(within(dialog).getByLabelText(i18n.t('passes.admin.fieldAiMemory')), {
+      target: { value: '250' },
+    })
+    fireEvent.change(within(dialog).getByLabelText(i18n.t('passes.admin.fieldAiAttachmentMb')), {
+      target: { value: '150' },
+    })
+    fireEvent.change(within(dialog).getByLabelText(i18n.t('passes.admin.fieldAiContext')), {
+      target: { value: '8192' },
+    })
+
+    fireEvent.click(within(dialog).getByRole('button', { name: i18n.t('common.save') }))
+    await waitFor(() =>
+      expect(passesApi.createPassPlanAdmin).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: 'KI Plus',
+          role_ids: [3],
+          ai_five_hour_token_limit: 1000,
+          ai_weekly_token_limit: 3000,
+          ai_monthly_dictation_minutes_limit: 12,
+          ai_max_reasoning_effort: 3,
+          ai_max_memory_entries: 250,
+          ai_max_attachment_storage_mb: 150,
+          ai_max_context_tokens: 8192,
         }),
       ),
     )

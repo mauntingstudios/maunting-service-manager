@@ -54,7 +54,7 @@ def rollenrechte(db: Session, user: User) -> frozenset[str]:
     eintrag = ablage.get(schluessel)
     if eintrag is not None and jetzt - eintrag[0] < _ROLLENRECHTE_FRIST:
         return eintrag[1]
-    rechte = frozenset(effective_user_role_permission_keys(db, user))
+    rechte = frozenset(effective_user_role_permission_keys(db, user, include_pass=True))
     ablage[schluessel] = (jetzt, rechte)
     return rechte
 
@@ -493,6 +493,12 @@ def benutzer_mit_recht(db: Session, kandidaten: list[User], key: str) -> set[int
     ):
         zuordnung.setdefault(user_id, set()).add(role_id)
 
+    from services import pass_entitlement_service
+
+    pass_rollen = pass_entitlement_service.effective_pass_role_ids_for_users(
+        db, kandidaten
+    )
+
     treffer: set[int] = set()
     for u in kandidaten:
         if u.is_owner:
@@ -501,6 +507,7 @@ def benutzer_mit_recht(db: Session, kandidaten: list[User], key: str) -> set[int
         rollen = set(zuordnung.get(u.id, ()))
         if u.role_id is not None:
             rollen.add(u.role_id)
+        rollen.update(pass_rollen.get(u.id, set()))
         if rollen & rollen_mit_recht:
             treffer.add(u.id)
     return treffer

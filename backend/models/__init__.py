@@ -159,10 +159,12 @@ from .game_store_metadata import GameStoreMetadata
 from .lifecycle_notice import LifecycleDeletionNotice
 from .passes import (
     PASS_BILLING_INTERVALS,
+    PASS_PLAN_ROLE_ORIGINS,
     PASS_SUB_SOURCES,
     PASS_SUB_STATUSES,
     PassPlan,
     PassPlanCosmetic,
+    PassPlanRole,
     UserPassSubscription,
 )
 from .cosmetics import (
@@ -203,7 +205,7 @@ __all__ = [
     "ShopAddon", "ShopCoupon", "ShopPlan", "ShopOrder", "ShopOrderItem", "ShopSubscription", "ShopEntitlement", "ShopPaymentEvent",
     "ShopInvoice", "ShopInvoiceLine", "ShopInvoiceSequence", "ShopCreditNoteSequence",
     "LifecycleDeletionNotice",
-    "PassPlan", "PassPlanCosmetic", "UserPassSubscription", "PASS_SUB_STATUSES", "PASS_SUB_SOURCES", "PASS_BILLING_INTERVALS",
+    "PassPlan", "PassPlanCosmetic", "PassPlanRole", "UserPassSubscription", "PASS_SUB_STATUSES", "PASS_SUB_SOURCES", "PASS_BILLING_INTERVALS", "PASS_PLAN_ROLE_ORIGINS",
     "CosmeticItem", "UserCosmetic", "COSMETIC_KINDS", "COSMETIC_SOURCES",
 ]  # noqa: E501
 

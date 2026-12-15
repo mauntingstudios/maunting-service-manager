@@ -54,9 +54,7 @@ def effective_user_role_ids(db: Session, user: User) -> list[int]:
     return sorted(role_ids)
 
 
-def effective_user_role_permission_keys(db: Session, user: User) -> list[str]:
-    """Vereinigt die Permission-Keys aller globalen Rollen eines Users."""
-    role_ids = effective_user_role_ids(db, user)
+def _permission_keys_for_role_ids(db: Session, role_ids: list[int]) -> list[str]:
     if not role_ids:
         return []
     rows = (
@@ -65,6 +63,30 @@ def effective_user_role_permission_keys(db: Session, user: User) -> list[str]:
         .all()
     )
     return sorted({row[0] for row in rows})
+
+
+def effective_user_role_permission_keys(
+    db: Session,
+    user: User,
+    *,
+    include_pass: bool = False,
+) -> list[str]:
+    """Vereinigt die Permission-Keys aller globalen Rollen eines Users.
+
+    ``include_pass`` nimmt die internen Rollen der wirksamen Pass-Stufe dazu.
+    Die bleiben aus ``effective_user_role_ids`` heraus, weil jene Menge auch
+    Mengenrechner und Rollen-Synchronisation speist.
+    """
+    role_ids = set(effective_user_role_ids(db, user))
+    if include_pass:
+        from services import pass_entitlement_service
+
+        role_ids.update(
+            pass_entitlement_service.effective_pass_role_ids_for_users(db, [user]).get(
+                user.id, set()
+            )
+        )
+    return _permission_keys_for_role_ids(db, sorted(role_ids))
 
 
 def set_user_roles(
@@ -193,6 +215,13 @@ def delete_role(db: Session, role: Role) -> None:
     assigned_in_use = db.query(UserRole.id).filter(UserRole.role_id == role.id).first()
     if legacy_in_use is not None or assigned_in_use is not None:
         raise ValueError("Rolle ist noch Usern zugewiesen")
+    from models import PassPlanRole
+
+    plan_binding = (
+        db.query(PassPlanRole.id).filter(PassPlanRole.role_id == role.id).first()
+    )
+    if plan_binding is not None:
+        raise ValueError("Rolle ist noch einer Pass-Stufe zugewiesen")
     db.delete(role)
     db.commit()
 

@@ -28,6 +28,7 @@ from database import Base
 PASS_SUB_STATUSES = ("active", "past_due", "cancelled", "expired")
 PASS_SUB_SOURCES = ("stripe", "prepaid", "admin", "gift")
 PASS_BILLING_INTERVALS = ("month", "year", "unlimited")
+PASS_PLAN_ROLE_ORIGINS = ("operator", "ai")
 
 
 def _now() -> datetime:
@@ -182,6 +183,12 @@ class PassPlan(Base):
         cascade="all, delete-orphan",
         order_by="PassPlanCosmetic.id",
     )
+    role_bindings: Mapped[list["PassPlanRole"]] = relationship(
+        "PassPlanRole",
+        back_populates="plan",
+        cascade="all, delete-orphan",
+        order_by="PassPlanRole.id",
+    )
 
 
 class UserPassSubscription(Base):
@@ -258,6 +265,41 @@ class UserPassSubscription(Base):
         "PassPlan",
         back_populates="subscriptions",
     )
+
+
+class PassPlanRole(Base):
+    """Interne Rollenbindung einer Pass-Stufe samt Herkunft.
+
+    Die Rollen wirken nur als Rechtequelle, solange die Stufe aktiv ist. Sie
+    werden nie in ``user_roles`` kopiert; eigene oder vom Admin vergebene
+    Rollen bleiben dadurch unberührt.
+    """
+
+    __tablename__ = "pass_plan_roles"
+    __table_args__ = (
+        UniqueConstraint("plan_id", "role_id", name="uq_pass_plan_roles_plan_role"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    plan_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("pass_plans.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    role_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("roles.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    origin: Mapped[str] = mapped_column(String(24), default="operator", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_now, nullable=False
+    )
+
+    plan: Mapped[PassPlan] = relationship("PassPlan", back_populates="role_bindings")
+    role: Mapped["Role"] = relationship("Role")
 
 
 class PassPlanCosmetic(Base):

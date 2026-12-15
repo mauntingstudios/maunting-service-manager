@@ -1488,7 +1488,9 @@ def test_nicht_gruender_kann_adminrolle_weder_zuteilen_noch_aufwerten(
     assert exc.value.status_code == 403
     assert exc.value.detail["code"] == "TEAM_ROLE_ADMIN_OWNER_ONLY"
 
-    # Der Gruender teilt die Admin-Rolle weiter zu — unveraendert.
+    # Der Gruender teilt die Admin-Rolle weiter zu — der Empfaenger braucht
+    # dafuer `teams.create` und einen freien Teamplatz.
+    _grant_global(db, opfer, "teams.create")
     team_service.set_member_roles(
         db, team=team, user=regular_user, member_user_id=opfer.id, role_ids=[admin.id]
     )

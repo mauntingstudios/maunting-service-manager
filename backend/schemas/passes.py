@@ -39,6 +39,27 @@ class PassAiProviderOption(BaseModel):
     allow_all_models: bool = False
 
 
+class PassPlanRoleInfo(BaseModel):
+    id: int
+    name: str
+    description: str | None = None
+    color: str | None = None
+    icon: str | None = None
+    is_system: bool = False
+    has_ai_permission: bool = False
+
+
+class PassPlanCapabilityItem(BaseModel):
+    key: str
+    label: str
+    group: str = ""
+
+
+class PassPlanCapabilitiesResponse(BaseModel):
+    plan_id: int
+    permissions: list[PassPlanCapabilityItem] = Field(default_factory=list)
+
+
 class PassPlanBase(BaseModel):
     slug: str | None = Field(default=None, max_length=64)
     name: str = Field(..., min_length=1, max_length=120)
@@ -101,6 +122,7 @@ class PassPlanBase(BaseModel):
     includes_catalog_cosmetics: StrictBool = False
     profile_badge_text: str | None = Field(default=None, max_length=40)
     assigned_cosmetics: list[PassPlanCosmeticAssignment] | None = None
+    role_ids: list[StrictInt] = Field(default_factory=list, max_length=32)
 
 
 class PassPlanCreateRequest(PassPlanBase):
@@ -163,6 +185,7 @@ class PassPlanUpdateRequest(BaseModel):
     includes_catalog_cosmetics: StrictBool | None = None
     profile_badge_text: str | None = Field(default=None, max_length=40)
     assigned_cosmetics: list[PassPlanCosmeticAssignment] | None = None
+    role_ids: list[StrictInt] | None = Field(default=None, max_length=32)
 
 
 class PassPlanResponse(BaseModel):
@@ -221,6 +244,10 @@ class PassPlanResponse(BaseModel):
     includes_catalog_cosmetics: bool
     profile_badge_text: str | None = None
     assigned_cosmetics: list[PassPlanCosmeticAssignmentResponse] = Field(default_factory=list)
+    role_ids: list[int] = Field(default_factory=list)
+    roles: list[PassPlanRoleInfo] = Field(default_factory=list)
+    has_ai_role: bool = False
+    has_linked_roles: bool = False
 
     subscriber_count: int = 0
     created_at: datetime
