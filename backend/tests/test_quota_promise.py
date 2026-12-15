@@ -140,6 +140,18 @@ def test_free_stufe_bleibt_der_boden_ohne_pass(db: Session) -> None:
     assert quota.monthly_token_limit == free.ai_monthly_token_limit
 
 
+def test_ohne_rolle_gilt_die_free_stufe_weiter(db: Session) -> None:
+    user = _user(db)
+    free = _plan(db, frei=True)
+
+    quota = ai_quota_service.resolve(db, user)
+
+    # Kein Pass, keine Rolle: die Free-Stufe deckelt wie bisher.
+    assert quota.daily_token_limit == free.ai_daily_token_limit
+    assert quota.monthly_token_limit == free.ai_monthly_token_limit
+    assert quota.source_of("monthly_token_limit") == ai_quota_service.ORIGIN_PASS
+
+
 def test_rolle_ohne_kontingent_verkauft_nicht_unbegrenzt(db: Session) -> None:
     user = _user(db)
     role = Role(name=f"leer-{uuid4().hex[:6]}", is_system=False)
