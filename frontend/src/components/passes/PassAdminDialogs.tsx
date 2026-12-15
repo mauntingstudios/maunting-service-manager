@@ -85,8 +85,6 @@ function PlanField({
   )
 }
 
-type AssignedCosmeticState = PassPlanCosmeticAssignment
-
 export interface PlanFormDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -138,7 +136,7 @@ export function PlanFormDialog({
   const [maxCustomCosmetics, setMaxCustomCosmetics] = useState(5)
   const [includesCatalog, setIncludesCatalog] = useState(false)
   const [profileBadgeText, setProfileBadgeText] = useState('')
-  const [assignedCosmetics, setAssignedCosmetics] = useState<AssignedCosmeticState[]>([])
+  const [assignedCosmetics, setAssignedCosmetics] = useState<PassPlanCosmeticAssignment[]>([])
   const [cosmeticCatalog, setCosmeticCatalog] = useState<CosmeticItemDto[]>([])
   const [cosmeticSearch, setCosmeticSearch] = useState('')
   const [cosmeticsLoading, setCosmeticsLoading] = useState(false)
@@ -284,7 +282,7 @@ export function PlanFormDialog({
       }))
   }, [assignedCosmetics, cosmeticCatalog, cosmeticSearch, t])
 
-  const cosmeticTitle = (item: AssignedCosmeticState): string => {
+  const cosmeticTitle = (item: PassPlanCosmeticAssignment): string => {
     const catalogItem = catalogById.get(item.cosmetic_id)
     return catalogItem?.title ?? item.title ?? `#${item.cosmetic_id}`
   }
@@ -292,23 +290,19 @@ export function PlanFormDialog({
   const handleToggleCosmetic = (option: SuchMehrfachauswahlOption) => {
     const cosmeticId = Number(option.value)
     if (!Number.isFinite(cosmeticId)) return
+    const item = catalogById.get(cosmeticId)
     setAssignedCosmetics((current) => {
-      if (current.some((item) => item.cosmetic_id === cosmeticId)) {
-        return current.filter((item) => item.cosmetic_id !== cosmeticId)
-      }
-      const item = catalogById.get(cosmeticId)
+      if (current.some((entry) => entry.cosmetic_id === cosmeticId)) return current
       return [
         ...current,
         {
           cosmetic_id: cosmeticId,
           keep_on_end: false,
           title: item?.title ?? option.label,
-          kind: item?.kind ?? null,
-          is_animated: item?.is_animated,
-          active: item?.active,
         },
       ]
     })
+    setCosmeticSearch('')
   }
 
   const removeCosmetic = (cosmeticId: number) => {
@@ -767,7 +761,7 @@ export function PlanFormDialog({
                 </div>
                 <SuchMehrfachauswahl
                   inputId="plan-cosmetic-search"
-                  inputLabel={t('passes.admin.assignedCosmetics')}
+                  inputLabel={t('passes.admin.assignedCosmeticsAdd')}
                   placeholder={t('passes.admin.assignedCosmeticsSearch')}
                   searchValue={cosmeticSearch}
                   onSearchChange={setCosmeticSearch}
@@ -775,6 +769,9 @@ export function PlanFormDialog({
                   selected={[]}
                   onToggle={handleToggleCosmetic}
                   onRemove={(value) => removeCosmetic(Number(value))}
+                  removeLabel={(option) =>
+                    t('passes.admin.removeCosmetic', { title: option.label })
+                  }
                   emptyText={t('passes.admin.assignedCosmeticsNoResults')}
                   loading={cosmeticsLoading}
                   disabled={saving}

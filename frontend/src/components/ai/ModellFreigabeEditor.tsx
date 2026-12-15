@@ -152,7 +152,10 @@ export function ModellFreigabeEditor({
                             { value: 'all', label: t('aiSettings.providerAccessAll') },
                             { value: 'custom', label: t('aiSettings.providerAccessCustom') },
                           ]}
-                          aria-label={`${p.name} Modus: ${ariaSuffix}`}
+                          aria-label={t('aiSettings.providerModeAria', {
+                            name: p.name,
+                            scope: ariaSuffix,
+                          })}
                         />
                       </div>
                     </div>
@@ -190,7 +193,9 @@ export function ModellFreigabeEditor({
                                 >
                                   <span>{m}</span>
                                   {m === p.default_model && (
-                                    <span className="text-label-sm opacity-75">(Standard)</span>
+                                    <span className="text-label-sm opacity-75">
+                                      {t('aiSettings.defaultModelSuffix')}
+                                    </span>
                                   )}
                                 </button>
                               )

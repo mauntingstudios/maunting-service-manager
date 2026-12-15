@@ -508,7 +508,7 @@ describe('AiTab', () => {
     fireEvent.click(await screen.findByRole('tab', { name: /Rollen & Kontingente/i }))
 
     const masterSchalter = await screen.findByRole('switch', {
-      name: /Alle globalen Modelle für diese Rolle erlauben: ai-vip/i,
+      name: /Alle globalen Modelle erlauben: ai-vip/i,
     })
     expect(masterSchalter).toHaveAttribute('aria-checked', 'true')
     // Wenn aktiv: Provider-Karten sind nicht sichtbar

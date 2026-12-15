@@ -20,7 +20,7 @@ export interface SuchMehrfachauswahlProps {
   onRemove: (value: string) => void
   emptyText: string
   selectedLabel?: string
-  removeLabel?: (option: SuchMehrfachauswahlOption) => string
+  removeLabel: (option: SuchMehrfachauswahlOption) => string
   loading?: boolean
   disabled?: boolean
   showSelectedChips?: boolean
@@ -86,9 +86,7 @@ export function SuchMehrfachauswahl({
                   type="button"
                   disabled={disabled}
                   onClick={() => onRemove(item.value)}
-                  aria-label={
-                    removeLabel ? removeLabel(item) : `${item.label} entfernen`
-                  }
+                  aria-label={removeLabel(item)}
                   className="rounded-full p-0.5 transition-colors hover:bg-primary/20 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <X className="h-3 w-3" aria-hidden="true" />
