@@ -29,6 +29,11 @@ import {
 import { useHasPermission } from '@/hooks/useHasPermission'
 import { still } from '@/lib/still'
 import { formatAddonBenefits, mbInGb } from '@/shop/addonBenefits'
+import {
+  addonUmfangPasst,
+  istServerKategorie,
+  umfangFuerKategorie,
+} from '@/shop/addonUmfang'
 import { formatEuro } from '@/shop/preis'
 import { confirm } from '@/stores/confirmStore'
 import { toast } from '@/stores/toastStore'
@@ -58,7 +63,6 @@ interface AddonDraft {
   slug: string
   description: string
   category: ShopAddonCategory
-  scope: AddonScope
   aiPeriod: AiPeriod
   priceEuro: string
   taxRate: string
@@ -79,7 +83,6 @@ const LEER: AddonDraft = {
   slug: '',
   description: '',
   category: 'role',
-  scope: 'account',
   aiPeriod: 'month',
   priceEuro: '4.99',
   taxRate: '19',
@@ -133,7 +136,6 @@ function addonZuDraft(addon: ShopAddon): AddonDraft {
     slug: addon.slug,
     description: addon.description ?? '',
     category: addon.category,
-    scope: addon.scope ?? 'account',
     aiPeriod: addon.ai_period ?? 'month',
     priceEuro: (addon.price_cents / 100).toFixed(2),
     taxRate: String(addon.tax_rate_percent),
@@ -145,7 +147,10 @@ function addonZuDraft(addon: ShopAddon): AddonDraft {
     extraBackups: addon.extra_backups === null ? '' : String(addon.extra_backups),
     extraAiTokens:
       addon.extra_ai_tokens === null ? '' : String(addon.extra_ai_tokens),
-    roleId: addon.role_id === null ? '' : String(addon.role_id),
+    roleId:
+      addon.role_id === null || istServerKategorie(addon.category)
+        ? ''
+        : String(addon.role_id),
     sortOrder: String(addon.sort_order),
     active: addon.active,
   }
@@ -157,7 +162,7 @@ function draftZuPayload(draft: AddonDraft): ShopAddonWrite {
     return num === null ? null : Math.round(num)
   }
   const sortNum = Number(draft.sortOrder.trim() || '0')
-  const istRolle = draft.category === 'role'
+  const servergebunden = istServerKategorie(draft.category)
   return {
     slug: draft.slug.trim(),
     name: draft.name.trim(),
@@ -179,8 +184,9 @@ function draftZuPayload(draft: AddonDraft): ShopAddonWrite {
     extra_ai_tokens:
       draft.category === 'ai_quota' ? intOderNull(draft.extraAiTokens) : null,
     ai_period: draft.aiPeriod,
-    scope: istRolle ? null : draft.scope,
-    role_id: draft.roleId ? Number(draft.roleId) : null,
+    scope: umfangFuerKategorie(draft.category),
+    role_id:
+      servergebunden || !draft.roleId ? null : Number(draft.roleId),
     active: draft.active,
     sort_order: Number.isFinite(sortNum) ? Math.round(sortNum) : 0,
   }
@@ -386,6 +392,14 @@ export function ShopAddonsEditor() {
     setDraft((alt) => ({ ...alt, [feld]: wert }))
   }
 
+  const setzeKategorie = (category: ShopAddonCategory) => {
+    setDraft((alt) => ({
+      ...alt,
+      category,
+      roleId: istServerKategorie(category) ? '' : alt.roleId,
+    }))
+  }
+
   const speichern = async () => {
     const problem = pruefeDraft(draft)
     if (problem === 'name') {
@@ -458,11 +472,6 @@ export function ShopAddonsEditor() {
     label: kategorieLabel(kat),
   }))
 
-  const umfangOptionen = [
-    { value: 'account', label: t('settings.shop.addons.umfangKonto') },
-    { value: 'server', label: t('settings.shop.addons.umfangServer') },
-  ]
-
   const zeitraumOptionen = [
     { value: 'month', label: t('settings.shop.addons.zeitraumMonat') },
     { value: 'day', label: t('settings.shop.addons.zeitraumTag') },
@@ -502,6 +511,9 @@ export function ShopAddonsEditor() {
     const mb = zahl(wert)
     return mb === null || mb <= 0 ? null : mbInGb(mb, sprache)
   }
+
+  const erwarteterUmfang = umfangFuerKategorie(draft.category)
+  const servergebunden = istServerKategorie(draft.category)
 
   return (
     <section className="space-y-4">
@@ -567,6 +579,11 @@ export function ShopAddonsEditor() {
                       {effektText(addon)} · {formatEuro(addon.price_cents)} /{' '}
                       {t('settings.shop.addons.monat')}
                     </p>
+                    {!addonUmfangPasst(addon) && (
+                      <p className="mt-2 rounded-lg border border-status-warning/40 bg-status-warning/10 px-3 py-2 text-xs text-on-surface">
+                        {t('settings.shop.addons.umfangFalsch')}
+                      </p>
+                    )}
                   </div>
                   <div className="flex flex-wrap gap-2">
                     <Button
@@ -630,9 +647,7 @@ export function ShopAddonsEditor() {
                 </span>
                 <Dropdown
                   value={draft.category}
-                  onChange={(wert) =>
-                    setze('category', wert as ShopAddonCategory)
-                  }
+                  onChange={(wert) => setzeKategorie(wert as ShopAddonCategory)}
                   options={kategorieOptionen}
                   aria-label={t('settings.shop.addons.kategorie')}
                 />
@@ -668,36 +683,33 @@ export function ShopAddonsEditor() {
             )}
 
             <div className="space-y-3 rounded-xl border border-outline-variant/30 bg-surface-container/60 p-4">
-              {draft.category !== 'role' && (
-                <label className="block space-y-1.5">
+              {draft.category !== 'role' && erwarteterUmfang && (
+                <div className="space-y-1.5">
                   <span className="block text-sm font-medium text-on-surface">
                     {t('settings.shop.addons.umfang')}
                   </span>
-                  <Dropdown
-                    value={draft.scope}
-                    onChange={(wert) => setze('scope', wert as AddonScope)}
-                    options={umfangOptionen}
-                    aria-label={t('settings.shop.addons.umfang')}
-                  />
+                  <Badge variant="default">{umfangLabel(erwarteterUmfang)}</Badge>
                   <span className="block text-label-sm text-on-surface-variant">
-                    {draft.scope === 'server'
+                    {erwarteterUmfang === 'server'
                       ? t('settings.shop.addons.umfangServerHinweis')
                       : t('settings.shop.addons.umfangKontoHinweis')}
                   </span>
-                </label>
+                </div>
               )}
 
-              <label className="block space-y-1.5">
-                <span className="block text-sm font-medium text-on-surface">
-                  {t('settings.shop.addons.rolle')}
-                </span>
-                <Dropdown
-                  value={draft.roleId}
-                  onChange={(wert) => setze('roleId', wert)}
-                  options={rollenOptionen}
-                  aria-label={t('settings.shop.addons.rolle')}
-                />
-              </label>
+              {!servergebunden && (
+                <label className="block space-y-1.5">
+                  <span className="block text-sm font-medium text-on-surface">
+                    {t('settings.shop.addons.rolle')}
+                  </span>
+                  <Dropdown
+                    value={draft.roleId}
+                    onChange={(wert) => setze('roleId', wert)}
+                    options={rollenOptionen}
+                    aria-label={t('settings.shop.addons.rolle')}
+                  />
+                </label>
+              )}
 
               {draft.roleId && (
                 <div className="space-y-2 rounded-lg border border-outline-variant/25 bg-surface-container-low/70 p-3">

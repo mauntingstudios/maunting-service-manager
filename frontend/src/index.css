@@ -87,6 +87,20 @@
     background: hsl(var(--mui-focus) / 0.55);
     background-clip: content-box;
   }
+
+  /* Zahlenfelder tragen keine nativen Spinner-Pfeile. Die Design-DNA zeigt
+     fuer Zahlen eigene Schrittknoepfe (NumberStepper); ein freies Zahlenfeld
+     bleibt ein reines Tippfeld mit unveraendertem min/max. */
+  input[type="number"] {
+    -moz-appearance: textfield;
+    appearance: textfield;
+  }
+
+  input[type="number"]::-webkit-outer-spin-button,
+  input[type="number"]::-webkit-inner-spin-button {
+    -webkit-appearance: none;
+    margin: 0;
+  }
 }
 
 @layer components {

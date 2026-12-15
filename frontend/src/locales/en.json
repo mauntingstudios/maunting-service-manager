@@ -5459,6 +5459,7 @@
         "umfangKonto": "Account",
         "umfangServer": "One server",
         "umfangUnklar": "Scope unclear",
+        "umfangFalsch": "The scope of this add-on does not match the category. It is adjusted when you edit and save.",
         "umfangKontoHinweis": "The customer gets the extra for the account.",
         "umfangServerHinweis": "The extra applies to exactly one server. The customer picks the server at checkout.",
         "zeitraum": "Period",
