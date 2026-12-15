@@ -295,6 +295,38 @@ def test_plan_cosmetics_zahlungsverzug_und_ablauf(
     assert item.id not in _active_pass_cosmetic_ids(db, regular_user)
 
 
+def test_plan_kosmetik_aenderung_gilt_sofort_fuer_bestehende_abos(
+    db: Session, owner_user: User, regular_user: User
+):
+    _set_passes(db, True)
+    item = _cosmetic(db)
+    plan = _create_plan(db, owner_user, name="Sofort", assigned_cosmetics=[])
+    pass_service.assign_plan_admin(
+        db, owner_user, username=regular_user.username, plan_id=plan["id"]
+    )
+    assert item.id not in _active_pass_cosmetic_ids(db, regular_user)
+
+    pass_service.update_plan_admin(
+        db,
+        owner_user,
+        plan["id"],
+        PassPlanUpdateRequest(
+            assigned_cosmetics=[PassPlanCosmeticAssignment(cosmetic_id=item.id)]
+        ),
+    )
+    db.expire_all()
+    assert item.id in _active_pass_cosmetic_ids(db, regular_user)
+
+    pass_service.update_plan_admin(
+        db,
+        owner_user,
+        plan["id"],
+        PassPlanUpdateRequest(assigned_cosmetics=[]),
+    )
+    db.expire_all()
+    assert item.id not in _active_pass_cosmetic_ids(db, regular_user)
+
+
 def test_plan_kosmetik_nur_globaler_katalog(
     db: Session, owner_user: User, regular_user: User
 ):

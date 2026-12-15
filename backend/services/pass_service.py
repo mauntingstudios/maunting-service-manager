@@ -1169,7 +1169,26 @@ def update_plan_admin(
         plan.yearly_price_cents = None
     plan.updated_at = _now()
     if assigned_cosmetics is not None:
+        old_cosmetics = sorted(
+            (int(row.cosmetic_id), bool(row.keep_on_end))
+            for row in (plan.cosmetic_assignments or [])
+        )
         _replace_plan_cosmetics(db, plan.id, assigned_cosmetics)
+        if sorted(assigned_cosmetics) != old_cosmetics:
+            subscriber_ids = [
+                int(uid)
+                for (uid,) in db.query(UserPassSubscription.user_id)
+                .filter(
+                    UserPassSubscription.plan_id == plan.id,
+                    UserPassSubscription.status.in_(("active", "past_due")),
+                )
+                .distinct()
+                .all()
+            ]
+            for uid in subscriber_ids:
+                pass_entitlement_service.reconcile_user_after_pass_change(
+                    db, uid, reason="plan_cosmetics_updated"
+                )
 
     audit_service.record_privileged_action(
         db,
