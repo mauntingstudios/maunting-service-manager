@@ -463,6 +463,25 @@ def resolve_effective_allowed_models(
     return ai_quota_service.resolve(db, user).allowed_models
 
 
+def resolve_effective_routing_models(
+    db: Session,
+    user: User,
+) -> dict[int, set[str]] | None:
+    """Modellfreigabe fuer Ziele des Singra-Routers.
+
+    Zwingt die Stufe oder Rolle auf den Router (``router_only``) und ist sonst
+    kein Modell freigegeben, ist der Router selbst das erlaubte Modell: die
+    vom Betreiber gepflegten Pools gelten. Eine ausdrueckliche Freigabe bleibt
+    gueltig, sonst waere der erzwungene Router-Weg leer und nicht nutzbar.
+    """
+    from services import ai_quota_service
+
+    quota = ai_quota_service.resolve(db, user)
+    if quota.router_only and not quota.allowed_models:
+        return None
+    return quota.allowed_models
+
+
 def resolve_scope_memory_limit(
     db: Session,
     scope: str,

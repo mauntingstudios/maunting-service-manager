@@ -376,8 +376,9 @@ def _lauf_beginnen_impl(
 
                 effective_limits = ai_limit_service.resolve_effective_limits(db, user)
                 if effective_limits.soft_cap_downgrade:
-                    # Die Modellfreigabe gilt auch auf dem Router-Weg.
-                    effective_allowed = ai_limit_service.resolve_effective_allowed_models(
+                    # Die Modellfreigabe gilt auch auf dem Router-Weg; nur
+                    # Router ohne sonstige Freigabe nutzt seine Pools.
+                    effective_allowed = ai_limit_service.resolve_effective_routing_models(
                         db, user
                     )
                     fb_candidates = ai_router_service.filter_candidates_by_allowed(

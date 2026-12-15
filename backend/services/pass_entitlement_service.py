@@ -365,16 +365,11 @@ def is_default_fallback(db: Session, user: User, plan: PassPlan | None) -> bool:
     return get_active_subscription(db, user.id) is None
 
 
-def effective_pass_role_ids_for_users(
+def _effective_plan_ids_for_users(
     db: Session,
     users: list[User] | None,
-) -> dict[int, set[int]]:
-    """Rollen-IDs aus der wirksamen Pass-Stufe je Benutzer.
-
-    Nur fuer Rechtepruefungen gedacht: die Rollen werden niemals in
-    ``user_roles`` geschrieben. Endet der Pass oder wechselt die Stufe, faellt
-    die Menge automatisch auf die neue Stufe bzw. die eigene Rolle zurueck.
-    """
+) -> dict[int, int]:
+    """Wirksame Stufen-ID je Benutzer (aktives Abo, sonst Default-Free-Stufe)."""
     if not users or not is_passes_enabled(db):
         return {}
     kandidaten = [u for u in users if u is not None and not getattr(u, "is_owner", False)]
@@ -415,20 +410,70 @@ def effective_pass_role_ids_for_users(
         free_id = int(free_plan[0])
         for uid in ids:
             plan_by_user.setdefault(uid, free_id)
-    if not plan_by_user:
+    return plan_by_user
+
+
+def _pass_role_ids_by_plan(db: Session, plan_ids: list[int]) -> dict[int, set[int]]:
+    if not plan_ids:
         return {}
     rows = (
         db.query(PassPlanRole.plan_id, PassPlanRole.role_id)
-        .filter(PassPlanRole.plan_id.in_(sorted(set(plan_by_user.values()))))
+        .filter(PassPlanRole.plan_id.in_(sorted(set(plan_ids))))
         .all()
     )
     roles_by_plan: dict[int, set[int]] = {}
     for plan_id, role_id in rows:
         roles_by_plan.setdefault(int(plan_id), set()).add(int(role_id))
+    return roles_by_plan
+
+
+def effective_pass_role_ids_for_users(
+    db: Session,
+    users: list[User] | None,
+) -> dict[int, set[int]]:
+    """Rollen-IDs aus der wirksamen Pass-Stufe je Benutzer.
+
+    Nur fuer Rechtepruefungen gedacht: die Rollen werden niemals in
+    ``user_roles`` geschrieben. Endet der Pass oder wechselt die Stufe, faellt
+    die Menge automatisch auf die neue Stufe bzw. die eigene Rolle zurueck.
+    """
+    plan_by_user = _effective_plan_ids_for_users(db, users)
+    if not plan_by_user:
+        return {}
+    roles_by_plan = _pass_role_ids_by_plan(
+        db, list(set(plan_by_user.values()))
+    )
     return {
         uid: set(roles_by_plan.get(plan_id, set()))
         for uid, plan_id in plan_by_user.items()
         if roles_by_plan.get(plan_id)
+    }
+
+
+def effective_pass_info_for_users(
+    db: Session,
+    users: list[User] | None,
+) -> dict[int, dict[str, Any]]:
+    """Wirksame Stufe samt ihren Rollen je Benutzer — nur fuer die Anzeige.
+
+    Die Stufenrollen werden nicht in ``user_roles`` kopiert; die
+    Benutzerverwaltung soll sie aber ehrlich neben den eigenen Rollen zeigen.
+    """
+    plan_by_user = _effective_plan_ids_for_users(db, users)
+    if not plan_by_user:
+        return {}
+    plan_ids = sorted(set(plan_by_user.values()))
+    plans = {
+        int(plan.id): plan
+        for plan in db.query(PassPlan).filter(PassPlan.id.in_(plan_ids)).all()
+    }
+    roles_by_plan = _pass_role_ids_by_plan(db, plan_ids)
+    return {
+        uid: {
+            "plan_name": plans[plan_id].name if plan_id in plans else None,
+            "role_ids": sorted(roles_by_plan.get(plan_id, set())),
+        }
+        for uid, plan_id in plan_by_user.items()
     }
 
 

@@ -232,6 +232,47 @@ describe('Users access workspace', () => {
     expect(within(directory).queryByText('delegated-user')).not.toBeInTheDocument()
   })
 
+  it('shows tier roles separately from own roles and filters by them', async () => {
+    vi.mocked(api).mockImplementation(async (path: string) => {
+      if (path === '/admin/users')
+        return [
+          owner,
+          currentUser,
+          { ...otherUser, pass_role_ids: [8], pass_plan_name: 'Free' },
+        ] as never
+      if (path === '/servers') return servers as never
+      throw new Error(`Unexpected API path: ${path}`)
+    })
+    vi.mocked(rbacApi.listRoles).mockResolvedValue([
+      {
+        id: 7,
+        name: 'user',
+        description: '',
+        is_system: true,
+        permissions: [],
+        created_at: '2026-01-01T00:00:00Z',
+      },
+      {
+        id: 8,
+        name: 'ai-vip',
+        description: '',
+        is_system: false,
+        permissions: [],
+        created_at: '2026-01-01T00:00:00Z',
+      },
+    ])
+    render(<Users />)
+
+    const directory = await screen.findByTestId('user-directory')
+    expect(within(directory).getByText('Aus Stufe Free')).toBeInTheDocument()
+    expect(within(directory).getByText('ai-vip')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Nach Rolle filtern' }))
+    fireEvent.click(screen.getByRole('option', { name: 'ai-vip' }))
+    expect(within(directory).getByText('delegated-user')).toBeInTheDocument()
+    expect(within(directory).queryByText('current-user')).not.toBeInTheDocument()
+  })
+
   it('loads server permissions once permissions resolve after mount', async () => {
     usePermissionsStore.setState({ me: null, isLoading: true, error: null })
     render(<Users />)

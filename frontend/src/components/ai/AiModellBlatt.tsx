@@ -179,7 +179,7 @@ export function AiModellBlatt({
 
           {modelle.length <= 1 && (
             <p className="text-xs text-on-surface-variant/80 pt-1">
-              Tipp: In den Server-Einstellungen unter <em>KI-Provider</em> können weitere Modelle für diesen Provider freigegeben oder „Alle Modelle erlauben“ aktiviert werden.
+              {t('ai.chat.modelTip')}
             </p>
           )}
         </div>

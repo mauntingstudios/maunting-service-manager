@@ -197,6 +197,10 @@ class UserResponse(BaseModel):
     ai_provider_id: int | None = None
     role_id: int | None = None
     role_ids: list[int] = Field(default_factory=list)
+    # Rollen der wirksamen Pass-Stufe und deren Name — nur zur Anzeige in der
+    # Benutzerverwaltung. Diese Rollen stehen nie in ``user_roles``.
+    pass_role_ids: list[int] = Field(default_factory=list)
+    pass_plan_name: str | None = None
     avatar_url: str | None = None
     avatar_frame_url: str | None = None
     profile_banner_url: str | None = None
