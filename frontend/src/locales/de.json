@@ -1524,7 +1524,7 @@
         "propose_team_member_remove": "Mitglied aus Team entfernen",
         "propose_team_server_grants": "Team-Serverrechte aktualisieren",
         "propose_database_change": "Datenbank ändern",
-        "propose_pass_draft": "Pass-Entwurf anlegen"
+        "propose_pass_plan_upsert": "Pass-Stufe anlegen oder ändern"
       },
       "type": {
         "read": "Lese-Zugriff",
@@ -1598,7 +1598,7 @@
         "propose_team_member_remove": "Dieses Mitglied aus dem Team entfernen? Der Team-Zugriff endet sofort.",
         "propose_team_server_grants": "Die Serverrechte des Teams wie angezeigt übernehmen?",
         "propose_database_change": "Diese Änderung an der Datenbank ausführen? Es läuft genau das angezeigte SQL, wie im PostgreSQL-Studio.",
-        "propose_pass_draft": "Den vorgeschlagenen Pass als Entwurf anlegen?"
+        "propose_pass_plan_upsert": "Die angezeigte Pass-Stufe speichern?"
       },
       "executed": "KI-Vorschlag wurde autorisiert und ausgeführt.",
       "failed": "Die Aktion wurde sicher beendet. Details sind im Audit-Log verfügbar.",
@@ -1810,7 +1810,7 @@
       "propose_shop_coupon_upsert": "Shop-Gutschein vorbereitet",
       "propose_shop_addon_upsert": "Shop-Add-on vorbereitet",
       "read_pass_planning_context": "Pass-Planungsdaten geladen",
-      "propose_pass_draft": "Pass-Entwurf vorbereitet",
+      "propose_pass_plan_upsert": "Pass-Stufe vorbereitet",
       "voice_leave_region_view": "Regionenansicht beendet",
       "voice_set_region_view": "Regionenansicht geöffnet",
       "propose_note_create": "Notizerstellung vorbereitet",
@@ -1991,7 +1991,7 @@
       "read_database": "Ich sehe mir die Datenbank an",
       "propose_database_change": "Ich bereite die Datenbankänderung vor",
       "read_pass_planning_context": "Ich lese Daten für die Pass-Planung",
-      "propose_pass_draft": "Ich bereite den Pass-Entwurf vor",
+      "propose_pass_plan_upsert": "Ich bereite die Pass-Stufe vor",
       "list_documents": "Ich sehe die Dokumente durch",
       "read_document": "Ich lese das Dokument",
       "read_document_selection": "Ich lese die markierte Stelle",

@@ -1524,7 +1524,7 @@
         "propose_team_member_remove": "Remove team member",
         "propose_team_server_grants": "Update team server permissions",
         "propose_database_change": "Change database",
-        "propose_pass_draft": "Create pass draft"
+        "propose_pass_plan_upsert": "Create or change pass tier"
       },
       "type": {
         "read": "Read access",
@@ -1598,7 +1598,7 @@
         "propose_team_member_remove": "Remove this member from the team? Their team access ends immediately.",
         "propose_team_server_grants": "Apply the displayed team server permissions?",
         "propose_database_change": "Run this change on the database? Exactly the SQL shown will run, as in the PostgreSQL Studio.",
-        "propose_pass_draft": "Create the proposed pass as a draft?"
+        "propose_pass_plan_upsert": "Save the pass tier as shown?"
       },
       "executed": "AI proposal was authorized and executed.",
       "failed": "The action was stopped safely. Details are available in the audit log.",
@@ -1810,7 +1810,7 @@
       "propose_shop_coupon_upsert": "Shop coupon prepared",
       "propose_shop_addon_upsert": "Shop add-on prepared",
       "read_pass_planning_context": "Pass planning context loaded",
-      "propose_pass_draft": "Pass draft prepared",
+      "propose_pass_plan_upsert": "Pass tier prepared",
       "voice_leave_region_view": "Exited region view",
       "voice_set_region_view": "Opened region view",
       "propose_note_create": "Note creation prepared",
@@ -1991,7 +1991,7 @@
       "read_database": "Looking at the database",
       "propose_database_change": "Preparing the database change",
       "read_pass_planning_context": "Loading context for pass planning",
-      "propose_pass_draft": "Preparing the pass draft",
+      "propose_pass_plan_upsert": "Preparing the pass tier",
       "list_documents": "Looking through the documents",
       "read_document": "Reading the document",
       "read_document_selection": "Reading the selected passage",

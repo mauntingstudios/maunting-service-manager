@@ -231,15 +231,18 @@ MENGEN = {
     ],
 }
 
+# Stand 15.12.2026: `propose_pass_draft` heisst `propose_pass_plan_upsert` (Konto-Pass
+# statt Saison-Entwurf). Die Mengen bleiben bei 144/146/148 Werkzeugen; nur der
+# Wortlaut eines Werkzeugs hat sich geaendert.
 KATALOG = [
-    (False, False, "off", 144, "233a036564c6b0670fa9fc31de7e1dff5dee5a8ef99305e77c3d3cdf20504987"),
-    (False, False, "review", 144, "0ecdc0aafb775e3692e4736dd31448ebad560dc700d63bec130ce79c60f77250"),
-    (False, True, "off", 146, "56c307c27b345534ae8aea5cb15f785ddaef2d4f7ca1f4a9bd421edc114f89a1"),
-    (False, True, "review", 146, "e8b3879bf861aeed7806a8700d52e38a7948e0d963f6dede9d8979e2500c9ee0"),
-    (True, False, "off", 146, "a4ff499cb6a5333ae44bf9a6e743975842234927ea60b65b624dd77bcd6f6042"),
-    (True, False, "review", 146, "a8ef5036e9d6be9202329bf1b5213bc3dd4ca2a114161254a11204a0ec8bf922"),
-    (True, True, "off", 148, "3a4fc15fb6c1e03c96488f6ce65d03ff804d7b86e2659af22aeceef5f07c12d3"),
-    (True, True, "review", 148, "08aff444521eccafdaad24be16a97e87b811667ccc204c0ec17205fbc64d4212"),
+    (False, False, "off", 144, "461aae3975a406095edbc0364141f3a039ac20bd5ff72368447833f7c2c3487d"),
+    (False, False, "review", 144, "8acfe0d70e6890ec992bb3de76a21bcd3fd253518e70e8676a3f8c2f769d5cc8"),
+    (False, True, "off", 146, "9a9e3867a6e344490f7c583a8e3ef955f68122e6fc443360586e06fb0233fb9c"),
+    (False, True, "review", 146, "a0cc1e20895d6690a2e13ff6a63c033f123e54de53934293346b650b752e0656"),
+    (True, False, "off", 146, "4b088b4463c213321824444522cfd2874601e522f0b81eab2761d7181b5faae2"),
+    (True, False, "review", 146, "bac5d7163e14b8eae794860cd245447c0e50a1bc3473f244994d682ec30fda22"),
+    (True, True, "off", 148, "175b96b391a888a8aa50905e3209ba1660cb704a86fefe21b9fdc967e7bcc60b"),
+    (True, True, "review", 148, "491c57f0221567385636deac3dc9379380ef45700329f4f7bcebb59a819d8f76"),
 ]
 
 SPRACHE_KATALOG_HASH = "d616c67eee2793c462ef37b9540cffa53dc445688fbd8a890aa3e82bc41cf266"

@@ -219,7 +219,7 @@ const TOOL_ICONS: Record<string, ComponentType<{ className?: string }>> = {
   propose_team_member_invite: Users,
   propose_team_member_remove: Trash2,
   propose_team_server_grants: ShieldCheck,
-  propose_pass_draft: Award,
+  propose_pass_plan_upsert: Award,
 }
 
 function stripTone(
