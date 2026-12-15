@@ -397,6 +397,27 @@ def _role_allowed_models(
     return _erlaubte_modelle_aus_freigaben(db, entries)
 
 
+def _role_model_rights(
+    db: Session, user: User
+) -> tuple[bool, dict[int, set[str]] | None]:
+    """Router-Zwang und Modellfreigabe aus den wirksamen Rollen.
+
+    Traegt eine Rolle den Router-Zwang, gilt er fuer das Konto: der Zwang ist
+    eine ausdrueckliche Beschraenkung und darf nicht von einer zweiten Rolle
+    still aufgehoben werden. Mit Router-Zwang sind die Modell-Pools des Routers
+    das Ziel; eine alte Einzelmodell-Auswahl in derselben Rolle sperrt ihn
+    nicht.
+    """
+    role_ids = _effektive_rollen_ids(db, user)
+    rows = _role_limits(db, role_ids)
+    if not rows:
+        return False, None
+    router_only = any(bool(row.router_only) for row in rows)
+    if router_only:
+        return True, None
+    return False, _role_allowed_models(db, role_ids, rows)
+
+
 def resolve(db: Session, user: User | None) -> AiQuota:
     """Die gueltigen KI-Mengen dieses Kontos, mit Herkunft je Wert."""
     if user is None:
@@ -423,21 +444,7 @@ def resolve(db: Session, user: User | None) -> AiQuota:
         project_count = (
             0 if plan.ai_max_projects is None else max(0, int(plan.ai_max_projects))
         )
-        router_only = bool(plan.ai_router_only)
         soft_cap_downgrade = bool(plan.ai_soft_cap_downgrade)
-        allowed_models = _plan_allowed_models(db, plan)
-        allowed_models_origin = origin
-        if allowed_models == {}:
-            # Die Stufe gibt keine Modelle frei (weder "alle" noch einzelne
-            # Eintraege, kein Router-Zwang): dann liefern die Rollen die
-            # Modellrechte. Die Mengen bleiben aus der Stufe.
-            fallback_role_ids = _effektive_rollen_ids(db, user)
-            fallback_rows = _role_limits(db, fallback_role_ids)
-            allowed_models = _role_allowed_models(
-                db, fallback_role_ids, fallback_rows
-            )
-            if allowed_models != {}:
-                allowed_models_origin = ORIGIN_ROLES
         # Rollen sind bei aktivem Pass stumm; die gekaufte Rolle zaehlt hier.
         addon_limits = _role_limits(db, sorted(addon_role_ids))
         # Eine Add-on-Rolle mit Projektkontingent hebt den Deckel an. ``0``
@@ -451,14 +458,9 @@ def resolve(db: Session, user: User | None) -> AiQuota:
         role_rows = _role_limits(db, role_ids)
         base = {name: _role_max(role_rows, name) for name in _PLAN_FIELDS}
         project_count = _role_project_count(db, role_ids)
-        router_only = bool(role_rows) and all(
-            bool(row.router_only) for row in role_rows
-        )
         soft_cap_downgrade = any(
             bool(row.soft_cap_downgrade) for row in role_rows
         )
-        allowed_models = _role_allowed_models(db, role_ids, role_rows)
-        allowed_models_origin = ORIGIN_ROLES
         # Die Add-on-Rolle steckt schon in den Rollen; nicht zweimal zaehlen.
         addon_limits = []
         if ohne_abo and plan is not None:
@@ -475,8 +477,8 @@ def resolve(db: Session, user: User | None) -> AiQuota:
                     )
             else:
                 # Nichts in den Rollen hinterlegt: die Free-Stufe deckelt die
-                # Mengen wie bisher. Die Modellrechte bleiben bei den Rollen;
-                # der Default-Free-Plan ist ein Boden, kein Rechtedeckel.
+                # Mengen wie bisher. Die Modellrechte werden weiter unten
+                # geregelt; fuer die Mengen ist die Free-Stufe ein Boden.
                 origin = ORIGIN_PASS
                 base = {
                     name: getattr(plan, attr) for name, attr in _PLAN_FIELDS.items()
@@ -487,6 +489,37 @@ def resolve(db: Session, user: User | None) -> AiQuota:
                     else max(0, int(plan.ai_max_projects))
                 )
                 soft_cap_downgrade = bool(plan.ai_soft_cap_downgrade)
+
+    # Modellrechte: Die Stufe entscheidet, wenn sie Modelle freigibt
+    # (Router-Zwang, alle globalen Modelle oder eine eigene Auswahl). Gibt sie
+    # nichts frei, gelten die Rollen (eigene und Stufenrollen). Die Mengen
+    # bleiben davon unabhaengig: ohne gebuchtes Abo tritt die Rolle als
+    # Kontingentgeber vor die Free-Stufe.
+    plan_allowed_models = _plan_allowed_models(db, plan) if plan is not None else {}
+    stage_has_model_rights = bool(
+        plan is not None
+        and (plan.ai_router_only or plan.ai_allow_all_models or plan_allowed_models)
+    )
+    if stage_has_model_rights:
+        router_only = bool(plan.ai_router_only)
+        allowed_models = plan_allowed_models
+        allowed_models_origin = ORIGIN_PASS
+        router_only_origin = ORIGIN_PASS
+    else:
+        role_router_only, role_allowed_models = _role_model_rights(db, user)
+        router_only = role_router_only
+        allowed_models = role_allowed_models
+        if plan is not None:
+            # Die Stufe gibt keine Modelle frei: die Rollen uebernehmen.
+            router_only_origin = ORIGIN_ROLES if role_router_only else ORIGIN_PASS
+            allowed_models_origin = (
+                ORIGIN_ROLES
+                if (role_router_only or role_allowed_models != {})
+                else ORIGIN_PASS
+            )
+        else:
+            router_only_origin = ORIGIN_ROLES
+            allowed_models_origin = ORIGIN_ROLES
 
     bonus = {name: _addon_amount(addon_limits, name) for name in AMOUNT_FIELDS}
     # Getrennt verkauft, getrennt gebucht: kein stilles Umrechnen.
@@ -535,7 +568,7 @@ def resolve(db: Session, user: User | None) -> AiQuota:
         )
     sources["project_count"] = origin
     sources["allowed_models"] = allowed_models_origin
-    sources["router_only"] = origin
+    sources["router_only"] = router_only_origin
 
     return AiQuota(
         project_count=project_count,

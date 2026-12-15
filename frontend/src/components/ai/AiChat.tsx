@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { Camera, Check, HardDrive, MessageSquarePlus, Paperclip, Plug, Sparkles, Upload, X, Zap } from 'lucide-react'
+import { AlertTriangle, Camera, Check, HardDrive, MessageSquarePlus, Paperclip, Plug, Sparkles, Upload, X, Zap } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import {
@@ -172,6 +172,7 @@ export function AiChat({
   const [actionMenuMessage, setActionMenuMessage] = useState<AiMessage | null>(null)
   const [forwardMessages, setForwardMessages] = useState<AiMessage[] | null>(null)
   const [loading, setLoading] = useState(true)
+  const [providerFehler, setProviderFehler] = useState(false)
   const [dragging, setDragging] = useState(false)
   const [laufBeimOeffnen, setLaufBeimOeffnen] = useState<AiRunInfo | null>(null)
   const [queuedMessages, setQueuedMessages] = useState<string[]>([])
@@ -405,10 +406,12 @@ export function AiChat({
       return
     }
     Promise.all([
-      aiApi.listProviders().catch((err) => {
-        still(err, 'ai.listProviders')
-        return [] as AiProviderAvailable[]
-      }),
+      aiApi.listProviders()
+        .then((rows) => ({ rows, failed: false }))
+        .catch((err) => {
+          still(err, 'ai.listProviders')
+          return { rows: [] as AiProviderAvailable[], failed: true }
+        }),
       chatApi.getConversation().catch((err) => {
         still(err, 'ai.getConversation')
         return {
@@ -427,12 +430,13 @@ export function AiChat({
         : Promise.resolve(null),
       chatApi.getActiveRun().catch(() => null),
     ])
-      .then(([providerRows, conversation, actions, attachmentRows, serverRows, memoryPreference, aktiverLauf]) => {
+      .then(([providerGeladen, conversation, actions, attachmentRows, serverRows, memoryPreference, aktiverLauf]) => {
         if (!active) return
         setLaufBeimOeffnen(aktiverLauf)
         setMemoryNoticeDue(Boolean(memoryPreference?.notice_due))
-        if (providerRows && providerRows.length > 0) {
-          syncGeladeneProviders(providerRows)
+        setProviderFehler(providerGeladen.failed)
+        syncGeladeneProviders(providerGeladen.rows)
+        if (!providerGeladen.failed && providerGeladen.rows.length > 0) {
           void browserWahlInsKontoUebernehmen()
         }
         if (
@@ -1314,7 +1318,12 @@ export function AiChat({
                   )}
                 </div>
 
-                {availableProviders.length === 0 && (
+                {providerFehler ? (
+                  <p role="alert" className="mt-2 flex items-center gap-1.5 text-xs text-status-destructive">
+                    <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    {t('ai.chat.providerLoadFailed')}
+                  </p>
+                ) : availableProviders.length === 0 && (
                   <p className="mt-2 flex items-center gap-1.5 text-xs text-status-warning">
                     <Zap className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                     {t('ai.chat.noProvider')}

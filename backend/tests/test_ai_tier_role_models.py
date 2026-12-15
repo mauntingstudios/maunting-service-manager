@@ -4,9 +4,11 @@ Fall von Maik (15.12.2026): Neues Konto nutzt die Free-Stufe und in der Stufe
 steht eine KI-Rolle. Der Chat war sichtbar, aber ohne Modell. Die Stufe
 lieferte ``router_only=True`` aus dem Default-Free-Plan, und die Stufenrolle
 war dem Kontingentrechner unbekannt. Diese Tests halten den sauberen Weg
-fest: Die Stufe liefert Mengen, die Rollen (eigene und Stufenrollen) liefern
-die Modellrechte. Gibt eine gebuchte Stufe nichts frei, fallen die Modelle
-auf die Rollen zurueck. Ohne Freigabe bleibt es fail-closed.
+fest: Die Stufe entscheidet ueber die Modellrechte (Router-Zwang, alle
+Modelle oder eigene Auswahl), auch auf der Free-Stufe. Gibt die Stufe nichts
+frei, liefern die Rollen (eigene und Stufenrollen) die Modellrechte; ohne
+Freigabe bleibt es fail-closed. Traegt eine Rolle den Router-Zwang, gilt er
+also auch dann, wenn noch eine alte Einzelmodell-Auswahl in der Rolle steht.
 """
 
 from __future__ import annotations
@@ -163,6 +165,7 @@ def test_free_stufe_mit_ki_rolle_gibt_modelle_frei(
     pass_service.update_plan_admin(
         db, owner_user, free.id, PassPlanUpdateRequest(role_ids=[role.id])
     )
+    _free_stufe_ohne_modellfreigabe(db, owner_user, free)
 
     user, pw = _neuer_user(db)
     # Das KI-Recht kommt ueber die Stufenrolle, nicht ueber user_roles.
@@ -186,7 +189,7 @@ def test_free_stufe_mit_ki_rolle_gibt_modelle_frei(
 
 
 def test_manuelle_ki_rolle_auf_free_boden_gibt_modelle_frei(
-    db: Session, regular_user: User
+    db: Session, owner_user: User, regular_user: User
 ) -> None:
     _set_passes(db, True)
     role = _ki_role(db)
@@ -194,6 +197,7 @@ def test_manuelle_ki_rolle_auf_free_boden_gibt_modelle_frei(
     db.commit()
     db.refresh(regular_user)
     free = _free_plan(db)
+    _free_stufe_ohne_modellfreigabe(db, owner_user, free)
 
     quota = ai_quota_service.resolve(db, regular_user)
 
@@ -213,6 +217,7 @@ def test_free_stufenrolle_hebt_rollenbeschraenkung_nicht_auf(
     pass_service.update_plan_admin(
         db, owner_user, free.id, PassPlanUpdateRequest(role_ids=[tier_role.id])
     )
+    _free_stufe_ohne_modellfreigabe(db, owner_user, free)
     strict = _ki_role(db, with_ai_limit=True, allow_all_models=False)
     role_service.set_user_roles(db, regular_user, [strict.id])
     db.commit()
@@ -224,7 +229,7 @@ def test_free_stufenrolle_hebt_rollenbeschraenkung_nicht_auf(
     # eigenes Limit) ist keine Hintertuer.
     assert quota.allowed_models == {}
     assert quota.router_only is False
-    assert quota.source_of("allowed_models") == ai_quota_service.ORIGIN_ROLES
+    assert quota.source_of("allowed_models") == ai_quota_service.ORIGIN_PASS
 
 
 def test_gebuchte_stufe_ohne_modellfreigabe_faellt_auf_rolle_zurueck(
@@ -328,6 +333,22 @@ def _csrf(cookies: dict) -> dict[str, str]:
     return {"X-CSRF-Token": cookies.get("__Secure-csrf_token", "")}
 
 
+def _free_stufe_ohne_modellfreigabe(
+    db: Session, owner_user: User, free: PassPlan
+) -> None:
+    """Free-Stufe ohne eigene Modellfreigabe: die Rollen duerfen entscheiden."""
+    pass_service.update_plan_admin(
+        db,
+        owner_user,
+        free.id,
+        PassPlanUpdateRequest(
+            ai_router_only=False,
+            ai_allow_all_models=False,
+            ai_model_access=[],
+        ),
+    )
+
+
 def _router_setup(db: Session, owner_user: User):
     """Free-Stufe und Rolle nur Singra-Router; Router hat ein Zielmodell."""
     _set_passes(db, True)
@@ -370,7 +391,7 @@ def test_nur_singra_router_in_stufe_und_rolle_ist_nutzbar(
 
     quota = ai_quota_service.resolve(db, regular_user)
     assert quota.router_only is True
-    assert quota.allowed_models == {}
+    assert quota.allowed_models is None
 
     avail = client.get("/api/ai/providers/available", cookies=user_cookies)
     assert avail.status_code == 200, avail.text
@@ -430,3 +451,295 @@ def test_nur_singra_router_in_stufe_und_rolle_ist_nutzbar(
     assert "Router-Antwort" in resp.text
     assert called["provider_id"] == direct.id
     assert called["model"] == "direct-model"
+
+
+def test_free_stufe_modellrechte_wirken_vor_rollenrechten(
+    client: TestClient,
+    db: Session,
+    owner_user: User,
+    regular_user: User,
+    user_cookies: dict,
+) -> None:
+    """Die Modellfreigabe der Stufe wirkt auch auf Free und schlaegt die Rolle."""
+    _set_passes(db, True)
+    p1 = _provider(db, "Frei-P1", "m1", ["m1"])
+    p2 = _provider(db, "Frei-P2", "m2", ["m2"])
+    role = _ki_role(
+        db,
+        with_ai_limit=True,
+        allow_all_models=False,
+        model_access=[
+            RoleAiModelAccessItem(
+                provider_id=p1.id,
+                allow_all=False,
+                allowed_models=["m1"],
+            )
+        ],
+    )
+    role_service.set_user_roles(db, regular_user, [role.id])
+    db.commit()
+    db.refresh(regular_user)
+    free = _free_plan(db)
+
+    # Alle globalen Modelle in der Stufe: die Rollenfreigabe bremst nicht.
+    pass_service.update_plan_admin(
+        db,
+        owner_user,
+        free.id,
+        PassPlanUpdateRequest(ai_router_only=False, ai_allow_all_models=True),
+    )
+    quota = ai_quota_service.resolve(db, regular_user)
+    assert quota.router_only is False
+    assert quota.allowed_models is None
+    assert quota.source_of("allowed_models") == ai_quota_service.ORIGIN_PASS
+    avail = client.get("/api/ai/providers/available", cookies=user_cookies)
+    assert avail.status_code == 200, avail.text
+    assert {p1.id, p2.id} <= {p["id"] for p in avail.json()}
+
+    # Eigene Modellauswahl in der Stufe: genau diese Provider stehen zur Wahl.
+    pass_service.update_plan_admin(
+        db,
+        owner_user,
+        free.id,
+        PassPlanUpdateRequest(
+            ai_router_only=False,
+            ai_allow_all_models=False,
+            ai_model_access=[
+                RoleAiModelAccessItem(
+                    provider_id=p2.id,
+                    allow_all=True,
+                    allowed_models=[],
+                )
+            ],
+        ),
+    )
+    quota = ai_quota_service.resolve(db, regular_user)
+    assert quota.router_only is False
+    assert quota.allowed_models == {p2.id: {"m2"}}
+    assert quota.source_of("allowed_models") == ai_quota_service.ORIGIN_PASS
+    avail = client.get("/api/ai/providers/available", cookies=user_cookies)
+    assert avail.status_code == 200, avail.text
+    assert [p["id"] for p in avail.json()] == [p2.id]
+
+    # Nur Singra-Router in der Stufe.
+    pass_service.update_plan_admin(
+        db,
+        owner_user,
+        free.id,
+        PassPlanUpdateRequest(ai_router_only=True, ai_allow_all_models=False),
+    )
+    quota = ai_quota_service.resolve(db, regular_user)
+    assert quota.router_only is True
+    assert quota.allowed_models is None
+    assert quota.source_of("router_only") == ai_quota_service.ORIGIN_PASS
+
+
+def test_rolle_nur_router_ignoriert_alte_einzelmodell_auswahl(
+    client: TestClient,
+    db: Session,
+    owner_user: User,
+    regular_user: User,
+    user_cookies: dict,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Router-Zwang einer Rolle gilt trotz zweiter Rolle und alter Modellauswahl."""
+    _set_passes(db, True)
+    selected = _provider(db, "Gewaehlt", "selected-model", ["selected-model"])
+    pool = _provider(db, "Router-Pool", "pool-model", ["pool-model"])
+    cfg = ai_router_service.update_router_config(
+        db,
+        {
+            "enabled": True,
+            "eco_models": [{"provider_id": pool.id, "model": "pool-model"}],
+            "standard_models": [{"provider_id": pool.id, "model": "pool-model"}],
+        },
+    )
+    router_provider_id = cfg["router_provider_id"]
+    free = _free_plan(db)
+    _free_stufe_ohne_modellfreigabe(db, owner_user, free)
+
+    access = [
+        RoleAiModelAccessItem(
+            provider_id=selected.id,
+            allow_all=False,
+            allowed_models=["selected-model"],
+        )
+    ]
+    router_role = _ki_role(
+        db,
+        with_ai_limit=True,
+        allow_all_models=False,
+        router_only=True,
+        model_access=access,
+    )
+    other_role = _ki_role(
+        db,
+        with_ai_limit=True,
+        allow_all_models=False,
+        router_only=False,
+        model_access=access,
+    )
+    role_service.set_user_roles(db, regular_user, [router_role.id, other_role.id])
+    db.commit()
+    db.refresh(regular_user)
+
+    quota = ai_quota_service.resolve(db, regular_user)
+    assert quota.router_only is True
+    assert quota.allowed_models is None
+    assert quota.source_of("allowed_models") == ai_quota_service.ORIGIN_ROLES
+    avail = client.get("/api/ai/providers/available", cookies=user_cookies)
+    assert avail.status_code == 200, avail.text
+    assert [p["id"] for p in avail.json()] == [router_provider_id]
+
+    monkeypatch.setattr(
+        ai_router_service,
+        "classify_request",
+        lambda **_kw: ("standard", 0.5, "semantic_local"),
+    )
+    routed = ai_router_service.resolve_route_for_text(
+        db, user=regular_user, text="Hilfe"
+    )
+    assert routed is not None
+    prov, model, _meta = routed
+    assert prov.id == pool.id
+    assert model == "pool-model"
+
+    # Auch der echte Chat-Lauf geht ueber den Router in den Pool.
+    called: dict[str, object] = {}
+
+    async def fake_stream(*_args, provider=None, model=None, usage=None, **_kwargs):
+        called["provider_id"] = provider.id
+        called["model"] = model
+        if usage is not None:
+            usage.total_tokens = 20
+        yield StreamChunk("content", "Router-Antwort")
+
+    monkeypatch.setattr(
+        "services.ai_stream_service.stream_chat_completion", fake_stream
+    )
+    resp = client.post(
+        "/api/ai/conversation/messages/stream",
+        json={
+            "content": "Hallo ueber den Router",
+            "provider_id": router_provider_id,
+            "model": "auto",
+            "request_id": str(uuid4()),
+        },
+        cookies=user_cookies,
+        headers=_csrf(user_cookies),
+    )
+    assert resp.status_code == 200, resp.text
+    assert "Router-Antwort" in resp.text
+    assert called == {"provider_id": pool.id, "model": "pool-model"}
+
+
+def test_router_anzeige_passt_zum_senden_bei_expliziter_modellfreigabe(
+    client: TestClient,
+    db: Session,
+    owner_user: User,
+    regular_user: User,
+    user_cookies: dict,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Anzeige und Senden pruefen dieselben Router-Pool-Kandidaten."""
+    _set_passes(db, True)
+    pool = _provider(db, "Router-Pool", "pool-model", ["pool-model"])
+    cfg = ai_router_service.update_router_config(
+        db,
+        {
+            "enabled": True,
+            "eco_models": [{"provider_id": pool.id, "model": "pool-model"}],
+            "standard_models": [{"provider_id": pool.id, "model": "pool-model"}],
+        },
+    )
+    router_provider_id = cfg["router_provider_id"]
+    free = _free_plan(db)
+    _free_stufe_ohne_modellfreigabe(db, owner_user, free)
+
+    router_access = RoleAiModelAccessItem(
+        provider_id=router_provider_id,
+        allow_all=False,
+        allowed_models=["auto"],
+    )
+    role = _ki_role(
+        db,
+        with_ai_limit=True,
+        allow_all_models=False,
+        router_only=False,
+        model_access=[router_access],
+    )
+    role_service.set_user_roles(db, regular_user, [role.id])
+    db.commit()
+    db.refresh(regular_user)
+
+    # Nur der Router selbst ist freigegeben, kein Pool-Modell: weder Anzeige
+    # noch Senden duerfen den Router als nutzbar ausweisen.
+    avail = client.get("/api/ai/providers/available", cookies=user_cookies)
+    assert avail.status_code == 200, avail.text
+    router_item = next(p for p in avail.json() if p["id"] == router_provider_id)
+    assert router_item["available"] is False
+    blocked = client.post(
+        "/api/ai/conversation/messages/stream",
+        json={
+            "content": "Hallo",
+            "provider_id": router_provider_id,
+            "model": "auto",
+            "request_id": str(uuid4()),
+        },
+        cookies=user_cookies,
+        headers=_csrf(user_cookies),
+    )
+    assert blocked.status_code == 503
+    assert blocked.json()["detail"] == "AI_ROUTER_NO_AVAILABLE_MODEL"
+
+    # Mit freigegebenem Pool-Modell ist der Router sichtbar und sendbar.
+    ai_limit_service.set_role_model_access(
+        db,
+        role.id,
+        [
+            router_access,
+            RoleAiModelAccessItem(
+                provider_id=pool.id,
+                allow_all=False,
+                allowed_models=["pool-model"],
+            ),
+        ],
+    )
+    db.commit()
+    db.expire_all()
+    avail = client.get("/api/ai/providers/available", cookies=user_cookies)
+    assert avail.status_code == 200, avail.text
+    router_item = next(p for p in avail.json() if p["id"] == router_provider_id)
+    assert router_item["available"] is True
+
+    called: dict[str, object] = {}
+
+    async def fake_stream(*_args, provider=None, model=None, usage=None, **_kwargs):
+        called["provider_id"] = provider.id
+        called["model"] = model
+        if usage is not None:
+            usage.total_tokens = 20
+        yield StreamChunk("content", "Router-Antwort")
+
+    monkeypatch.setattr(
+        ai_router_service,
+        "classify_request",
+        lambda **_kw: ("standard", 0.5, "semantic_local"),
+    )
+    monkeypatch.setattr(
+        "services.ai_stream_service.stream_chat_completion", fake_stream
+    )
+    resp = client.post(
+        "/api/ai/conversation/messages/stream",
+        json={
+            "content": "Hallo ueber den Router",
+            "provider_id": router_provider_id,
+            "model": "auto",
+            "request_id": str(uuid4()),
+        },
+        cookies=user_cookies,
+        headers=_csrf(user_cookies),
+    )
+    assert resp.status_code == 200, resp.text
+    assert "Router-Antwort" in resp.text
+    assert called == {"provider_id": pool.id, "model": "pool-model"}

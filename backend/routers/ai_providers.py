@@ -875,7 +875,11 @@ async def list_available_providers(
     antworten: list[AiProviderAvailableResponse] = []
     for provider in providers:
         if ai_router_service.is_router_provider(provider):
-            router_candidates = ai_router_service.resolve_candidates(db, tier="standard")
+            routing_allowed = ai_limit_service.resolve_effective_routing_models(db, user)
+            router_candidates = ai_router_service.filter_candidates_by_allowed(
+                ai_router_service.resolve_candidates(db, tier="standard"),
+                routing_allowed,
+            )
             effs = [
                 r for r in ai_reasoning.RANGFOLGE
                 if deckel is None or (ai_reasoning.rang(r) or 99) <= deckel
