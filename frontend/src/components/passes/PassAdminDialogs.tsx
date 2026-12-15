@@ -747,6 +747,9 @@ export function PlanFormDialog({
                     disabled={saving}
                     ariaSuffix={name.trim() || t('passes.admin.newPlan')}
                   />
+                  <p className="mt-2 text-xs text-on-surface-variant/80">
+                    {t('passes.admin.modelAccessFallbackHint')}
+                  </p>
                 </div>
               )}
             </section>

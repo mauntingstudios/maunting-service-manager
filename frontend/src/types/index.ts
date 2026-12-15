@@ -41,6 +41,9 @@ export interface User {
   role_id: number | null
   /** Alle globalen Rollen; role_id bleibt kompatible Primärrolle. */
   role_ids?: number[]
+  /** Rollen der wirksamen Pass-Stufe (nur Anzeige, nie in user_roles). */
+  pass_role_ids?: number[]
+  pass_plan_name?: string | null
   /** URL zum hochgeladenen Profilbild */
   avatar_url?: string | null
   avatar_frame_url?: string | null

@@ -73,6 +73,21 @@ def _ensure_no_server_escalation(
         raise _http(fehler) from None
 
 
+def _attach_pass_info(db: Session, users: list[User]) -> None:
+    """Wirksame Pass-Stufe und ihre Rollen als reine Anzeige anhaengen.
+
+    Die Stufenrollen werden nie in ``user_roles`` geschrieben; die
+    Benutzerliste soll sie aber ehrlich mitzeigen. Kein Datenmodell-Umbau.
+    """
+    from services import pass_entitlement_service
+
+    infos = pass_entitlement_service.effective_pass_info_for_users(db, users)
+    for user in users:
+        info = infos.get(user.id) or {}
+        user.pass_role_ids = list(info.get("role_ids") or [])
+        user.pass_plan_name = info.get("plan_name")
+
+
 @router.get("/users", response_model=list[UserResponse])
 def list_users(
     db: Session = Depends(get_db),
@@ -104,6 +119,7 @@ def list_users(
         for (u, _), dec in zip(to_decrypt, plaintexts):
             if dec is not None:
                 u._predecrypted_email_pair = (u.email_encrypted, dec)
+    _attach_pass_info(db, users)
     return users
 
 
@@ -116,6 +132,7 @@ def get_user(
     user = db.query(User).filter(User.id == user_id).first()
     if not user:
         raise HTTPException(status_code=404, detail="User nicht gefunden")
+    _attach_pass_info(db, [user])
     return user
 
 
@@ -185,6 +202,7 @@ def update_user(
         user.time_zone = req.time_zone
     db.commit()
     db.refresh(user)
+    _attach_pass_info(db, [user])
     return user
 
 
@@ -277,6 +295,7 @@ async def create_user_admin(
     db.refresh(user)
     if not user.is_owner and user.role_id is not None:
         set_user_roles(db, user, [user.role_id])
+    _attach_pass_info(db, [user])
     return user
 
 
@@ -320,9 +339,11 @@ def _assign_roles(
     Funktion ruft die KI.
     """
     try:
-        return rechtevergabe_service.assign_roles(db, actor, user_id, requested_role_ids)
+        user = rechtevergabe_service.assign_roles(db, actor, user_id, requested_role_ids)
     except rechtevergabe_service.RechteFehler as fehler:
         raise _http(fehler) from None
+    _attach_pass_info(db, [user])
+    return user
 
 
 # ── Server-Permissions (Per-User-per-Server-Delegation) ───────────────

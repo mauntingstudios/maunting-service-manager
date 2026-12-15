@@ -88,6 +88,13 @@ export function Users() {
     return user.role_id != null ? [user.role_id] : []
   }
 
+  const getUserPassRoleIds = (user: User): number[] => user.pass_role_ids ?? []
+
+  const getUserEffectiveRoleIds = (user: User): number[] => {
+    const own = getUserRoleIds(user)
+    return [...own, ...getUserPassRoleIds(user).filter((id) => !own.includes(id))]
+  }
+
   const formatRoleName = (role: Role) => (
     role.is_system
       ? t(`roles.systemNames.${role.name}`, { defaultValue: role.name })
@@ -103,10 +110,10 @@ export function Users() {
         if (!matchesName && !matchesEmail) return false
       }
       if (roleFilter === '__owner__') return user.is_owner
-      if (roleFilter === '__none__') return !user.is_owner && getUserRoleIds(user).length === 0
+      if (roleFilter === '__none__') return !user.is_owner && getUserEffectiveRoleIds(user).length === 0
       if (roleFilter !== '__all__') {
         const targetRoleId = Number(roleFilter)
-        return getUserRoleIds(user).includes(targetRoleId)
+        return getUserEffectiveRoleIds(user).includes(targetRoleId)
       }
       return true
     })
@@ -433,6 +440,8 @@ export function Users() {
               {filteredUsers.map((user) => {
                 const assignedRoleIds = getUserRoleIds(user)
                 const assignedRoles = roles.filter((candidate) => assignedRoleIds.includes(candidate.id))
+                const passRoleIds = getUserPassRoleIds(user)
+                const passRoles = roles.filter((candidate) => passRoleIds.includes(candidate.id))
                 const canEditRoles = !user.is_owner && canManagePermissions && user.id !== currentUser?.id
 
                 return (
@@ -543,6 +552,24 @@ export function Users() {
                         </div>
                       ) : (
                         <span className="font-mono-sm text-mono-sm text-on-surface-variant">{t('users.noRole')}</span>
+                      )}
+                      {!user.is_owner && passRoles.length > 0 && (
+                        <div className="mt-1.5 flex flex-wrap items-center gap-1">
+                          <span className="font-mono-sm text-mono-sm text-on-surface-variant">
+                            {t('users.passTierRoles', { plan: user.pass_plan_name || '—' })}
+                          </span>
+                          {passRoles.map((role) => (
+                            <RoleBadge
+                              key={`pass-${role.id}`}
+                              name={formatRoleName(role)}
+                              color={role.color}
+                              icon={role.icon}
+                              isAdmin={role.name === 'admin'}
+                              variant="subtle"
+                              size="sm"
+                            />
+                          ))}
+                        </div>
                       )}
                     </div>
 

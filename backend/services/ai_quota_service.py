@@ -143,6 +143,24 @@ def _role_limits(db: Session, role_ids: list[int]) -> list[RoleAiLimit]:
     )
 
 
+def _effektive_rollen_ids(db: Session, user: User) -> list[int]:
+    """Rollen, die Rechte liefern: eigene Rollen plus Rollen der wirksamen Pass-Stufe.
+
+    Die Stufenrollen stehen nie in ``user_roles``; ``role_service`` nimmt sie
+    nur bei der Rechtepruefung dazu. Fuer die Modellwahl muss dieselbe Menge
+    gelten, sonst sieht der Chat Rechte, die der Kontingentrechner nicht kennt.
+    """
+    from services import pass_entitlement_service
+
+    role_ids = set(role_service.effective_user_role_ids(db, user))
+    role_ids.update(
+        pass_entitlement_service.effective_pass_role_ids_for_users(db, [user]).get(
+            user.id, set()
+        )
+    )
+    return sorted(role_ids)
+
+
 def _role_max(rows: list[RoleAiLimit], field_name: str) -> int | None:
     """Hoechster Wert der konfigurierten Rollen.
 
@@ -408,6 +426,18 @@ def resolve(db: Session, user: User | None) -> AiQuota:
         router_only = bool(plan.ai_router_only)
         soft_cap_downgrade = bool(plan.ai_soft_cap_downgrade)
         allowed_models = _plan_allowed_models(db, plan)
+        allowed_models_origin = origin
+        if allowed_models == {}:
+            # Die Stufe gibt keine Modelle frei (weder "alle" noch einzelne
+            # Eintraege, kein Router-Zwang): dann liefern die Rollen die
+            # Modellrechte. Die Mengen bleiben aus der Stufe.
+            fallback_role_ids = _effektive_rollen_ids(db, user)
+            fallback_rows = _role_limits(db, fallback_role_ids)
+            allowed_models = _role_allowed_models(
+                db, fallback_role_ids, fallback_rows
+            )
+            if allowed_models != {}:
+                allowed_models_origin = ORIGIN_ROLES
         # Rollen sind bei aktivem Pass stumm; die gekaufte Rolle zaehlt hier.
         addon_limits = _role_limits(db, sorted(addon_role_ids))
         # Eine Add-on-Rolle mit Projektkontingent hebt den Deckel an. ``0``
@@ -417,7 +447,7 @@ def resolve(db: Session, user: User | None) -> AiQuota:
             project_count = max(project_count, addon_projects)
     else:
         origin = ORIGIN_ROLES
-        role_ids = role_service.effective_user_role_ids(db, user)
+        role_ids = _effektive_rollen_ids(db, user)
         role_rows = _role_limits(db, role_ids)
         base = {name: _role_max(role_rows, name) for name in _PLAN_FIELDS}
         project_count = _role_project_count(db, role_ids)
@@ -428,6 +458,7 @@ def resolve(db: Session, user: User | None) -> AiQuota:
             bool(row.soft_cap_downgrade) for row in role_rows
         )
         allowed_models = _role_allowed_models(db, role_ids, role_rows)
+        allowed_models_origin = ORIGIN_ROLES
         # Die Add-on-Rolle steckt schon in den Rollen; nicht zweimal zaehlen.
         addon_limits = []
         if ohne_abo and plan is not None:
@@ -443,7 +474,9 @@ def resolve(db: Session, user: User | None) -> AiQuota:
                         project_count, int(plan.ai_max_projects)
                     )
             else:
-                # Nichts in den Rollen hinterlegt: die Free-Stufe gilt wie bisher.
+                # Nichts in den Rollen hinterlegt: die Free-Stufe deckelt die
+                # Mengen wie bisher. Die Modellrechte bleiben bei den Rollen;
+                # der Default-Free-Plan ist ein Boden, kein Rechtedeckel.
                 origin = ORIGIN_PASS
                 base = {
                     name: getattr(plan, attr) for name, attr in _PLAN_FIELDS.items()
@@ -453,9 +486,7 @@ def resolve(db: Session, user: User | None) -> AiQuota:
                     if plan.ai_max_projects is None
                     else max(0, int(plan.ai_max_projects))
                 )
-                router_only = bool(plan.ai_router_only)
                 soft_cap_downgrade = bool(plan.ai_soft_cap_downgrade)
-                allowed_models = _plan_allowed_models(db, plan)
 
     bonus = {name: _addon_amount(addon_limits, name) for name in AMOUNT_FIELDS}
     # Getrennt verkauft, getrennt gebucht: kein stilles Umrechnen.
@@ -503,7 +534,7 @@ def resolve(db: Session, user: User | None) -> AiQuota:
             else origin
         )
     sources["project_count"] = origin
-    sources["allowed_models"] = origin
+    sources["allowed_models"] = allowed_models_origin
     sources["router_only"] = origin
 
     return AiQuota(
