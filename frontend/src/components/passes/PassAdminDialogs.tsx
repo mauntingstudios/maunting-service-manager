@@ -142,15 +142,12 @@ export function PlanFormDialog({
 
   const [maxBackupsPerServer, setMaxBackupsPerServer] = useState('5')
   const [maxBackupStorageMb, setMaxBackupStorageMb] = useState('51200')
-  const [autoBackupsEnabled, setAutoBackupsEnabled] = useState(true)
   const [maxLifetimeServers, setMaxLifetimeServers] = useState('3')
 
   const [maxTeamsOwned, setMaxTeamsOwned] = useState('5')
   const [maxTeamMembers, setMaxTeamMembers] = useState('15')
 
-  const [canAnimated, setCanAnimated] = useState(true)
-  const [canCustomUpload, setCanCustomUpload] = useState(true)
-  const [maxCustomCosmetics, setMaxCustomCosmetics] = useState(5)
+  const [maxCustomCosmetics, setMaxCustomCosmetics] = useState('5')
   const [includesCatalog, setIncludesCatalog] = useState(false)
   const [profileBadgeText, setProfileBadgeText] = useState('')
   const [assignedCosmetics, setAssignedCosmetics] = useState<PassPlanCosmeticAssignment[]>([])
@@ -227,7 +224,6 @@ export function PlanFormDialog({
       setMaxBackupStorageMb(
         initial.max_backup_storage_mb != null ? String(initial.max_backup_storage_mb) : '',
       )
-      setAutoBackupsEnabled(Boolean(initial.auto_backups_enabled))
       setMaxLifetimeServers(
         initial.max_active_lifetime_servers != null
           ? String(initial.max_active_lifetime_servers)
@@ -235,9 +231,9 @@ export function PlanFormDialog({
       )
       setMaxTeamsOwned(initial.max_teams_owned != null ? String(initial.max_teams_owned) : '')
       setMaxTeamMembers(initial.max_team_members != null ? String(initial.max_team_members) : '')
-      setCanAnimated(Boolean(initial.can_use_animated_cosmetics))
-      setCanCustomUpload(Boolean(initial.can_upload_custom_cosmetics))
-      setMaxCustomCosmetics(initial.max_custom_cosmetics ?? 0)
+      setMaxCustomCosmetics(
+        initial.max_custom_cosmetics != null ? String(initial.max_custom_cosmetics) : '',
+      )
       setIncludesCatalog(Boolean(initial.includes_catalog_cosmetics))
       setProfileBadgeText(initial.profile_badge_text ?? '')
       setAssignedCosmetics(initial.assigned_cosmetics ?? [])
@@ -271,13 +267,10 @@ export function PlanFormDialog({
       setAiProjectStorageMb('512')
       setMaxBackupsPerServer('5')
       setMaxBackupStorageMb('51200')
-      setAutoBackupsEnabled(true)
       setMaxLifetimeServers('3')
       setMaxTeamsOwned('5')
       setMaxTeamMembers('15')
-      setCanAnimated(true)
-      setCanCustomUpload(true)
-      setMaxCustomCosmetics(5)
+      setMaxCustomCosmetics('5')
       setIncludesCatalog(false)
       setProfileBadgeText('')
       setAssignedCosmetics([])
@@ -508,13 +501,13 @@ export function PlanFormDialog({
       frontend_max_previews_per_server: initial?.frontend_max_previews_per_server ?? 5,
       max_backups_per_server: parseOptionalInt(maxBackupsPerServer),
       max_backup_storage_mb: parseOptionalInt(maxBackupStorageMb),
-      auto_backups_enabled: autoBackupsEnabled,
+      auto_backups_enabled: initial?.auto_backups_enabled ?? false,
       max_active_lifetime_servers: parseOptionalInt(maxLifetimeServers),
       max_teams_owned: parseOptionalInt(maxTeamsOwned),
       max_team_members: parseOptionalInt(maxTeamMembers),
-      can_use_animated_cosmetics: canAnimated,
-      can_upload_custom_cosmetics: canCustomUpload,
-      max_custom_cosmetics: canCustomUpload ? Math.max(0, maxCustomCosmetics) : 0,
+      can_use_animated_cosmetics: initial?.can_use_animated_cosmetics ?? false,
+      can_upload_custom_cosmetics: initial?.can_upload_custom_cosmetics ?? false,
+      max_custom_cosmetics: parseOptionalInt(maxCustomCosmetics),
       includes_catalog_cosmetics: includesCatalog,
       profile_badge_text: profileBadgeText.trim() || null,
       assigned_cosmetics: assignedCosmetics.map(({ cosmetic_id, keep_on_end }) => ({
@@ -816,14 +809,9 @@ export function PlanFormDialog({
                   />
                 </PlanField>
               </div>
-              <label className="flex items-center gap-2 text-xs font-medium text-on-surface">
-                <Switch
-                  checked={autoBackupsEnabled}
-                  onCheckedChange={setAutoBackupsEnabled}
-                  aria-label={t('passes.admin.fieldAutoBackups')}
-                />
-                <span>{t('passes.admin.fieldAutoBackups')}</span>
-              </label>
+              <p className="text-xs text-on-surface-variant">
+                {t('passes.admin.autoBackupsRoleHint')}
+              </p>
             </section>
 
             {/* Sonstiges */}
@@ -959,47 +947,34 @@ export function PlanFormDialog({
                   {t('passes.admin.sectionCosmetics')}
                 </h4>
                 <div className="flex flex-wrap gap-6">
-                <label className="flex items-center gap-2 text-xs font-medium text-on-surface">
-                  <Switch
-                    checked={canAnimated}
-                    onCheckedChange={setCanAnimated}
-                    aria-label={t('passes.admin.fieldAnimatedCosmetics')}
-                  />
-                  <span>{t('passes.admin.fieldAnimatedCosmetics')}</span>
-                </label>
-                <label className="flex items-center gap-2 text-xs font-medium text-on-surface">
-                  <Switch
-                    checked={includesCatalog}
-                    onCheckedChange={setIncludesCatalog}
-                    aria-label={t('passes.admin.fieldIncludesCatalog')}
-                  />
-                  <span>{t('passes.admin.fieldIncludesCatalog')}</span>
-                </label>
-                <label className="flex items-center gap-2 text-xs font-medium text-on-surface">
-                  <Switch
-                    checked={canCustomUpload}
-                    onCheckedChange={setCanCustomUpload}
-                    aria-label={t('passes.admin.fieldCustomUpload')}
-                  />
-                  <span>{t('passes.admin.fieldCustomUpload')}</span>
-                </label>
-              </div>
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                {canCustomUpload && (
+                  <label className="flex items-center gap-2 text-xs font-medium text-on-surface">
+                    <Switch
+                      checked={includesCatalog}
+                      onCheckedChange={setIncludesCatalog}
+                      aria-label={t('passes.admin.fieldIncludesCatalog')}
+                    />
+                    <span>{t('passes.admin.fieldIncludesCatalog')}</span>
+                  </label>
+                </div>
+                <p className="text-xs text-on-surface-variant">
+                  {t('passes.admin.cosmeticsRoleHint')}
+                </p>
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                   <PlanField
                     id="plan-max-custom"
                     label={t('passes.admin.fieldMaxCustomCosmetics')}
                   >
-                    <NumberStepper
+                    <Input
                       id="plan-max-custom"
+                      type="number"
                       min={0}
                       max={500}
                       value={maxCustomCosmetics}
-                      onValueChange={(v) => setMaxCustomCosmetics(Math.max(0, Number(v) || 0))}
+                      placeholder={t('passes.unlimited')}
+                      onChange={(e) => setMaxCustomCosmetics(e.target.value)}
                     />
                   </PlanField>
-                )}
-                <PlanField id="plan-profile-badge" label={t('passes.admin.fieldProfileBadge')}>
+                  <PlanField id="plan-profile-badge" label={t('passes.admin.fieldProfileBadge')}>
                   <Input
                     id="plan-profile-badge"
                     value={profileBadgeText}

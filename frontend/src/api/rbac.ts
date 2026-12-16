@@ -14,6 +14,12 @@ export interface RoleAiProjectQuota {
   max_storage_mb: number
 }
 
+export interface RoleResourceQuota {
+  max_backups_per_server: number | null
+  max_backup_storage_mb: number | null
+  max_custom_cosmetics: number | null
+}
+
 export const rbacApi = {
   catalog: () => api<PermissionCatalog>('/permissions/catalog'),
   me: () => api<MePermissions>('/permissions/me'),
@@ -30,6 +36,13 @@ export const rbacApi = {
     api<RoleAiProjectQuota>(`/roles/${id}/ai-project-quota`),
   setRoleAiProjectQuota: (id: number, body: RoleAiProjectQuota) =>
     api<RoleAiProjectQuota>(`/roles/${id}/ai-project-quota`, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+  getRoleResourceQuota: (id: number) =>
+    api<RoleResourceQuota>(`/roles/${id}/resource-quota`),
+  setRoleResourceQuota: (id: number, body: RoleResourceQuota) =>
+    api<RoleResourceQuota>(`/roles/${id}/resource-quota`, {
       method: 'PUT',
       body: JSON.stringify(body),
     }),

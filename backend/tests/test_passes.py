@@ -635,9 +635,20 @@ def test_backup_lifetime_team_limits_and_graceful_downgrade(
             db, proposal_id=proposal.id, user=user, confirmation_token=confirm_token
         )
     assert isinstance(exc_info.value.__cause__, AiActionValidationError)
-    assert "Backups" in str(exc_info.value.__cause__)
+    assert "Backup" in str(exc_info.value.__cause__)
     db.refresh(srv1)
     assert srv1.backup_interval_hours is None
+
+    # Sobald das Rollen-/Serverrecht `server.backups.auto` vergeben wird, greifen Auto-Backups unabhängig von Pass-Schaltern
+    db.add(ServerPermission(user_id=user.id, server_id=srv1.id, permission_key="server.backups.auto"))
+    db.commit()
+    auto_ok = client.patch(
+        f"/api/backups/{srv1.id}/settings",
+        cookies=u_cookies,
+        headers={"X-CSRF-Token": u_csrf},
+        json={"backup_on_start": True, "backup_interval_hours": 12, "backup_retention_count": 1},
+    )
+    assert auto_ok.status_code == 200, auto_ok.text
 
     # Lifetime-Server-Limit: 1 aktiver Server läuft (srv1), Start von srv2 scheitert auf Free -> 403
     start_denied = client.post(
@@ -813,3 +824,67 @@ def test_public_pass_catalog_endpoint_and_privacy(
     finally:
         _set_flag(db, "passes_enabled", "true")
         _set_flag(db, "brand_name", "")
+
+
+def test_pass_off_role_resource_quota_and_endpoint(
+    client: TestClient, db: Session, owner_user: User, owner_cookies: dict
+) -> None:
+    role = Role(name=f"bk-quota-{uuid4().hex[:6]}", is_system=False)
+    db.add(role)
+    db.commit()
+    db.refresh(role)
+
+    csrf = owner_cookies.get("__Secure-csrf_token") or ""
+    _set_flag(db, "passes_enabled", "true")
+    conflict = client.put(
+        f"/api/roles/{role.id}/resource-quota",
+        cookies=owner_cookies,
+        headers={"X-CSRF-Token": csrf},
+        json={"max_backups_per_server": 1, "max_backup_storage_mb": 200, "max_custom_cosmetics": 2},
+    )
+    assert conflict.status_code == 409
+
+    _set_flag(db, "passes_enabled", "false")
+    try:
+        saved = client.put(
+            f"/api/roles/{role.id}/resource-quota",
+            cookies=owner_cookies,
+            headers={"X-CSRF-Token": csrf},
+            json={"max_backups_per_server": 1, "max_backup_storage_mb": 200, "max_custom_cosmetics": 2},
+        )
+        assert saved.status_code == 200, saved.text
+        assert saved.json() == {
+            "max_backups_per_server": 1,
+            "max_backup_storage_mb": 200,
+            "max_custom_cosmetics": 2,
+        }
+        fetched = client.get(f"/api/roles/{role.id}/resource-quota", cookies=owner_cookies)
+        assert fetched.status_code == 200
+        assert fetched.json() == saved.json()
+
+        user, pw = _make_user(db)
+        role_service.set_user_roles(db, user, [role.id])
+        srv = _make_server(db, user, lifetime=False)
+        db.add(Backup(server_id=srv.id, filename="existing.tar.gz", size_mb=1))
+        db.commit()
+
+        u_cookies, u_csrf = _login(client, user.username, pw)
+        # Zweites Backup scheitert am Rollen-Kontingent (max_backups_per_server = 1)
+        bk_blocked = client.post(
+            f"/api/backups/{srv.id}",
+            cookies=u_cookies,
+            headers={"X-CSRF-Token": u_csrf},
+            json={"name": "too-many"},
+        )
+        assert bk_blocked.status_code == 403
+
+        # Auto-Backup bleibt ohne `server.backups.auto` auch bei Pass=AUS gesperrt
+        auto_blocked = client.patch(
+            f"/api/backups/{srv.id}/settings",
+            cookies=u_cookies,
+            headers={"X-CSRF-Token": u_csrf},
+            json={"backup_on_start": True, "backup_interval_hours": 6},
+        )
+        assert auto_blocked.status_code == 403
+    finally:
+        _set_flag(db, "passes_enabled", "true")

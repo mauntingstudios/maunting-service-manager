@@ -229,19 +229,28 @@ def resolve_backup_policy(
             auto_backups_enabled=True,
         )
 
-    from services import pass_entitlement_service
+    from services import pass_entitlement_service, permission_service, role_resource_quota_service
 
+    can_auto = user is not None and permission_service.has_server_permission(
+        db, user, server_id, "server.backups.auto"
+    )
     plan = pass_entitlement_service.get_effective_pass_plan(db, user)
+    extra_backups = resolve_server(db, server_id).backups
     if plan is None:
-        # Pass aus: Rollen tragen keine Backup-Grenzen, es gilt unbegrenzt.
+        # Pass aus: Backup-Mengen kommen aus der Rolle; das Ob kommt aus server.backups.auto.
+        rq = role_resource_quota_service.resolve_effective_for_user(db, user)
+        slots = (
+            None
+            if rq.max_backups_per_server is None
+            else max(0, int(rq.max_backups_per_server)) + extra_backups
+        )
         return BackupPolicy(
-            unlimited=True,
-            max_backups_per_server=None,
-            max_backup_storage_mb=None,
-            auto_backups_enabled=True,
+            unlimited=False,
+            max_backups_per_server=slots,
+            max_backup_storage_mb=rq.max_backup_storage_mb,
+            auto_backups_enabled=can_auto,
         )
 
-    extra_backups = resolve_server(db, server_id).backups
     slots = (
         None
         if plan.max_backups_per_server is None
@@ -251,7 +260,7 @@ def resolve_backup_policy(
         unlimited=False,
         max_backups_per_server=slots,
         max_backup_storage_mb=plan.max_backup_storage_mb,
-        auto_backups_enabled=bool(plan.auto_backups_enabled),
+        auto_backups_enabled=can_auto,
     )
 
 

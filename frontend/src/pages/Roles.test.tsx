@@ -36,6 +36,10 @@ vi.mock('@/api/rbac', () => ({
     createRole: vi.fn(),
     updateRole: vi.fn(),
     deleteRole: vi.fn(),
+    getRoleAiProjectQuota: vi.fn(),
+    setRoleAiProjectQuota: vi.fn(),
+    getRoleResourceQuota: vi.fn(),
+    setRoleResourceQuota: vi.fn(),
   },
 }))
 
@@ -126,6 +130,60 @@ describe('Roles Vorschau-Modus', () => {
     expect(await screen.findByText(/vergibt diese Rolle nur noch Berechtigungen/)).toBeInTheDocument()
     expect(screen.queryByLabelText(i18n.t('roles.aiProjectQuota.maxProjects'))).not.toBeInTheDocument()
     expect(screen.queryByLabelText(i18n.t('roles.aiProjectQuota.maxStorageMb'))).not.toBeInTheDocument()
+    expect(screen.queryByLabelText(i18n.t('roles.resourceQuota.maxBackupsPerServer'))).not.toBeInTheDocument()
+  })
+
+  it('lädt und speichert Backup- und Cosmetic-Kontingente an der Rolle, wenn der Pass aus ist', async () => {
+    usePublicSettingsStore.setState({ passes_enabled: false })
+    vi.mocked(rbacApi.getRoleAiProjectQuota).mockResolvedValue({ max_projects: 4, max_storage_mb: 512 })
+    vi.mocked(rbacApi.getRoleResourceQuota).mockResolvedValue({
+      max_backups_per_server: 3,
+      max_backup_storage_mb: 1024,
+      max_custom_cosmetics: 2,
+    })
+    vi.mocked(rbacApi.updateRole).mockResolvedValue({
+      id: 2,
+      name: 'user',
+      description: 'Standard',
+      color: '#64748b',
+      icon: null,
+      is_system: true,
+      permissions: ['server.view'],
+      created_at: '2026-10-01T00:00:00Z',
+    })
+    vi.mocked(rbacApi.setRoleAiProjectQuota).mockResolvedValue({ max_projects: 4, max_storage_mb: 512 })
+    vi.mocked(rbacApi.setRoleResourceQuota).mockResolvedValue({
+      max_backups_per_server: 7,
+      max_backup_storage_mb: 1024,
+      max_custom_cosmetics: 0,
+    })
+
+    render(
+      <MemoryRouter initialEntries={['/roles']}>
+        <Routes>
+          <Route path="/roles" element={<Roles />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    fireEvent.click(await screen.findByRole('button', { name: i18n.t('common.edit') }))
+    const backupInput = await screen.findByLabelText(i18n.t('roles.resourceQuota.maxBackupsPerServer'))
+    expect(backupInput).toHaveValue(3)
+
+    const customInput = screen.getByLabelText(i18n.t('roles.resourceQuota.maxCustomCosmetics'))
+    expect(customInput).toHaveValue(2)
+
+    fireEvent.change(backupInput, { target: { value: '7' } })
+    fireEvent.change(customInput, { target: { value: '0' } })
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('common.save') }))
+
+    await waitFor(() =>
+      expect(rbacApi.setRoleResourceQuota).toHaveBeenCalledWith(2, {
+        max_backups_per_server: 7,
+        max_backup_storage_mb: 1024,
+        max_custom_cosmetics: 0,
+      }),
+    )
   })
 
   it('startet beim Klick auf eine Panel-Rolle die Rollenvorschau und wechselt aufs Dashboard', async () => {

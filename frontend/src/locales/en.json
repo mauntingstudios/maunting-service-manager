@@ -3817,6 +3817,12 @@
       "maxStorageMb": "Max AI project storage in MB (0 = unlimited)",
       "hint": "Separate from AI token budgets. With multiple roles, the highest limit wins."
     },
+    "resourceQuota": {
+      "maxBackupsPerServer": "Max backups per server (empty = unlimited)",
+      "maxBackupStorageMb": "Total backup storage in MB (empty = unlimited)",
+      "maxCustomCosmetics": "Max custom cosmetic uploads (0 = none, empty = unlimited)",
+      "hint": "Applies only while the Pass system is disabled. Across multiple roles, the most generous limit wins."
+    },
     "systemNames": {
       "admin": "Admin",
       "user": "User"
@@ -4121,6 +4127,18 @@
       "title": "Manage passes",
       "desc": "Allows creating and editing passes, tiers, and quests, as well as revoking user rewards with a required reason."
     },
+    "cosmetics_use": {
+      "title": "Use cosmetics",
+      "desc": "Allows customizing profile frames, banners, and profile backgrounds."
+    },
+    "cosmetics_animated_use": {
+      "title": "Use animated cosmetics",
+      "desc": "Allows equipping and uploading animated cosmetics."
+    },
+    "cosmetics_custom_upload": {
+      "title": "Upload custom cosmetics",
+      "desc": "Allows uploading custom frames, banners, and profile backgrounds within your quota."
+    },
     "server_view": {
       "title": "View server",
       "desc": "View this server in the dashboard and detail views."
@@ -4191,7 +4209,11 @@
     },
     "server_backups_create": {
       "title": "Create backups",
-      "desc": "Create manual backups of this server and configure backup schedules."
+      "desc": "Create manual backups of this server."
+    },
+    "server_backups_auto": {
+      "title": "Configure automated backup schedules",
+      "desc": "Configure backup-on-start and scheduled backup intervals for this server."
     },
     "server_backups_restore": {
       "title": "Restore backups",
@@ -15032,13 +15054,15 @@
       "fieldBackupSlots": "Max backups per server",
       "fieldBackupStorageMb": "Total backup storage (MB)",
       "fieldAutoBackups": "Allow automated backup schedules",
+      "autoBackupsRoleHint": "Roles control whether automated backup schedules are allowed (permission \"Configure automated backup schedules\"). This section only sets limits.",
       "fieldLifetimeSlots": "Max active lifetime servers",
       "fieldMaxTeams": "Max owned teams",
       "fieldMaxTeamMembers": "Max members per team",
       "fieldIncludesCatalog": "Include global cosmetics catalog",
       "fieldAnimatedCosmetics": "Allow animated cosmetics",
       "fieldCustomUpload": "Allow custom uploads",
-      "fieldMaxCustomCosmetics": "Max custom uploads (0 = unlimited)",
+      "fieldMaxCustomCosmetics": "Max custom uploads (0 = none, empty = unlimited)",
+      "cosmeticsRoleHint": "Roles control whether cosmetics, animations, and custom uploads are allowed. This tier sets the upload quota and catalog inclusion.",
       "fieldProfileBadge": "Profile badge label",
       "assignedCosmetics": "Assigned cosmetics",
       "assignedCosmeticsAdd": "Add cosmetic",

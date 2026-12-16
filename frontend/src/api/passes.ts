@@ -126,7 +126,7 @@ export interface PassPlanDto {
 
   can_use_animated_cosmetics: boolean
   can_upload_custom_cosmetics: boolean
-  max_custom_cosmetics: number
+  max_custom_cosmetics: number | null
   includes_catalog_cosmetics: boolean
   profile_badge_text?: string | null
   assigned_cosmetics?: PassPlanCosmeticAssignment[]
@@ -179,7 +179,7 @@ export interface PassUsageDto {
   lifetime_servers_active: number
   lifetime_servers_limit?: number | null
   custom_cosmetics_count: number
-  custom_cosmetics_limit: number
+  custom_cosmetics_limit: number | null
 }
 
 export interface PassesOverviewResponse {

@@ -118,7 +118,7 @@ class PassPlanBase(BaseModel):
     # Profil & Kosmetik
     can_use_animated_cosmetics: StrictBool = False
     can_upload_custom_cosmetics: StrictBool = False
-    max_custom_cosmetics: StrictInt = Field(default=0, ge=0, le=500)
+    max_custom_cosmetics: StrictInt | None = Field(default=0, ge=0, le=500)
     includes_catalog_cosmetics: StrictBool = False
     profile_badge_text: str | None = Field(default=None, max_length=40)
     assigned_cosmetics: list[PassPlanCosmeticAssignment] | None = None
@@ -240,7 +240,7 @@ class PassPlanResponse(BaseModel):
 
     can_use_animated_cosmetics: bool
     can_upload_custom_cosmetics: bool
-    max_custom_cosmetics: int
+    max_custom_cosmetics: int | None = None
     includes_catalog_cosmetics: bool
     profile_badge_text: str | None = None
     assigned_cosmetics: list[PassPlanCosmeticAssignmentResponse] = Field(default_factory=list)
@@ -282,7 +282,7 @@ class PassUsageSummary(BaseModel):
     lifetime_servers_active: int = 0
     lifetime_servers_limit: int | None = None
     custom_cosmetics_count: int = 0
-    custom_cosmetics_limit: int = 0
+    custom_cosmetics_limit: int | None = 0
 
 
 class PassesOverviewResponse(BaseModel):

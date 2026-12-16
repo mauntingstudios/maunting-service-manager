@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useNavigate } from 'react-router-dom'
 import { Eye, Plus, Trash2, Pencil, X } from 'lucide-react'
-import { rbacApi, type RoleAiProjectQuota } from '@/api/rbac'
+import { rbacApi, type RoleAiProjectQuota, type RoleResourceQuota } from '@/api/rbac'
 import { PassActiveQuotaBanner } from '@/components/passes/PassActiveQuotaBanner'
 import { toast } from '@/stores/toastStore'
 import { confirm } from '@/stores/confirmStore'
@@ -51,6 +51,7 @@ interface RoleFormProps {
     color?: string,
     icon?: string | null,
     aiProjectQuota?: RoleAiProjectQuota,
+    resourceQuota?: RoleResourceQuota,
   ) => Promise<void>
   onCancel: () => void
 }
@@ -68,22 +69,33 @@ function RoleForm({ catalog, initial, onSubmit, onCancel }: RoleFormProps) {
   )
   const [maxProjects, setMaxProjects] = useState<number>(3)
   const [maxStorageMb, setMaxStorageMb] = useState<number>(256)
+  const [maxBackupsPerServer, setMaxBackupsPerServer] = useState<string>('')
+  const [maxBackupStorageMb, setMaxBackupStorageMb] = useState<string>('')
+  const [maxCustomCosmetics, setMaxCustomCosmetics] = useState<string>('')
   const [saving, setSaving] = useState(false)
 
   useEffect(() => {
     if (!initial?.id) {
       setMaxProjects(3)
       setMaxStorageMb(256)
+      setMaxBackupsPerServer('')
+      setMaxBackupStorageMb('')
+      setMaxCustomCosmetics('')
       return
     }
     if (passesEnabled) return
     let active = true
-    rbacApi
-      .getRoleAiProjectQuota(initial.id)
-      .then((q) => {
+    Promise.all([
+      rbacApi.getRoleAiProjectQuota(initial.id),
+      rbacApi.getRoleResourceQuota(initial.id),
+    ])
+      .then(([q, rq]) => {
         if (!active) return
         setMaxProjects(q.max_projects)
         setMaxStorageMb(q.max_storage_mb)
+        setMaxBackupsPerServer(rq.max_backups_per_server != null ? String(rq.max_backups_per_server) : '')
+        setMaxBackupStorageMb(rq.max_backup_storage_mb != null ? String(rq.max_backup_storage_mb) : '')
+        setMaxCustomCosmetics(rq.max_custom_cosmetics != null ? String(rq.max_custom_cosmetics) : '')
       })
       .catch((err: unknown) => {
         if (!active) return
@@ -101,6 +113,12 @@ function RoleForm({ catalog, initial, onSubmit, onCancel }: RoleFormProps) {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
+    const parseOptionalInt = (raw: string): number | null => {
+      const trimmed = raw.trim()
+      if (!trimmed) return null
+      const parsed = Number(trimmed)
+      return Number.isFinite(parsed) ? Math.max(0, Math.floor(parsed)) : null
+    }
     setSaving(true)
     try {
       await onSubmit(
@@ -110,6 +128,13 @@ function RoleForm({ catalog, initial, onSubmit, onCancel }: RoleFormProps) {
         color,
         icon || null,
         passesEnabled ? undefined : { max_projects: maxProjects, max_storage_mb: maxStorageMb },
+        passesEnabled
+          ? undefined
+          : {
+              max_backups_per_server: parseOptionalInt(maxBackupsPerServer),
+              max_backup_storage_mb: parseOptionalInt(maxBackupStorageMb),
+              max_custom_cosmetics: parseOptionalInt(maxCustomCosmetics),
+            },
       )
     } finally {
       setSaving(false)
@@ -218,6 +243,39 @@ function RoleForm({ catalog, initial, onSubmit, onCancel }: RoleFormProps) {
           <p className="md:col-span-2 text-xs text-on-surface-variant">
             {t('roles.aiProjectQuota.hint')}
           </p>
+          <Input
+            label={t('roles.resourceQuota.maxBackupsPerServer')}
+            type="number"
+            min={1}
+            max={500}
+            value={maxBackupsPerServer}
+            placeholder={t('passes.unlimited')}
+            onChange={(e) => setMaxBackupsPerServer(e.target.value)}
+            disabled={saving || isAdminRole}
+          />
+          <Input
+            label={t('roles.resourceQuota.maxBackupStorageMb')}
+            type="number"
+            min={0}
+            max={100000000}
+            value={maxBackupStorageMb}
+            placeholder={t('passes.unlimited')}
+            onChange={(e) => setMaxBackupStorageMb(e.target.value)}
+            disabled={saving || isAdminRole}
+          />
+          <Input
+            label={t('roles.resourceQuota.maxCustomCosmetics')}
+            type="number"
+            min={0}
+            max={500}
+            value={maxCustomCosmetics}
+            placeholder={t('passes.unlimited')}
+            onChange={(e) => setMaxCustomCosmetics(e.target.value)}
+            disabled={saving || isAdminRole}
+          />
+          <p className="md:col-span-2 text-xs text-on-surface-variant">
+            {t('roles.resourceQuota.hint')}
+          </p>
         </div>
       )}
 
@@ -284,11 +342,13 @@ export function Roles() {
     color?: string,
     icon?: string | null,
     aiProjectQuota?: RoleAiProjectQuota,
+    resourceQuota?: RoleResourceQuota,
   ) => {
     try {
       const created = await rbacApi.createRole({ name, description, permissions, color, icon })
-      if (aiProjectQuota && !passesEnabled) {
-        await rbacApi.setRoleAiProjectQuota(created.id, aiProjectQuota)
+      if (!passesEnabled) {
+        if (aiProjectQuota) await rbacApi.setRoleAiProjectQuota(created.id, aiProjectQuota)
+        if (resourceQuota) await rbacApi.setRoleResourceQuota(created.id, resourceQuota)
       }
       toast.success(t('roles.created'))
       setCreating(false)
@@ -306,6 +366,7 @@ export function Roles() {
     color?: string,
     icon?: string | null,
     aiProjectQuota?: RoleAiProjectQuota,
+    resourceQuota?: RoleResourceQuota,
   ) => {
     try {
       await rbacApi.updateRole(role.id, {
@@ -315,8 +376,9 @@ export function Roles() {
         color,
         icon,
       })
-      if (aiProjectQuota && !passesEnabled && !(role.is_system && role.name === 'admin')) {
-        await rbacApi.setRoleAiProjectQuota(role.id, aiProjectQuota)
+      if (!passesEnabled && !(role.is_system && role.name === 'admin')) {
+        if (aiProjectQuota) await rbacApi.setRoleAiProjectQuota(role.id, aiProjectQuota)
+        if (resourceQuota) await rbacApi.setRoleResourceQuota(role.id, resourceQuota)
       }
       toast.success(t('roles.updated'))
       setEditing(null)
@@ -504,7 +566,7 @@ export function Roles() {
         <RoleForm
           catalog={catalog}
           initial={editing}
-          onSubmit={(n, d, p, c, i, q) => handleUpdate(editing, n, d, p, c, i, q)}
+          onSubmit={(n, d, p, c, i, q, rq) => handleUpdate(editing, n, d, p, c, i, q, rq)}
           onCancel={() => setEditing(null)}
         />
       )}

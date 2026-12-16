@@ -392,7 +392,11 @@ def test_pass_cosmetic_catalog_equip_social_visibility_and_downgrade(
     banner_id = banner_res.json()["id"]
 
     # Nutzer auf Free vs. Pro: Free darf Katalog-Rahmen nicht ausrüsten -> 403
-    buyer, pw = _make_user(db, perms=("passes.use", "messenger.use"), social_privacy="public")
+    buyer, pw = _make_user(
+        db,
+        perms=("passes.use", "messenger.use", "cosmetics.use"),
+        social_privacy="public",
+    )
     viewer, v_pw = _make_user(db, perms=("passes.use", "messenger.use"), social_privacy="public")
     b_cookies, b_csrf = _login(client, buyer.username, pw)
     v_cookies, _ = _login(client, viewer.username, v_pw)
@@ -494,7 +498,9 @@ def test_custom_cosmetic_uploads_gating_isolation_and_downgrade(
     plus_plan.max_custom_cosmetics = 1
     db.commit()
 
-    user, pw = _make_user(db, perms=("passes.use",))
+    user, pw = _make_user(
+        db, perms=("passes.use", "cosmetics.use", "cosmetics.custom.upload")
+    )
     u_cookies, u_csrf = _login(client, user.username, pw)
 
     # Free-Stufe: eigener Upload verboten -> 403
@@ -615,7 +621,9 @@ def test_shop_cosmetic_checkout_invoice_coupon_duplicate_and_refund(
     db.add(coupon)
     db.commit()
 
-    buyer, pw = _make_user(db, perms=("passes.use", "shop.read", "messenger.use"))
+    buyer, pw = _make_user(
+        db, perms=("passes.use", "shop.read", "messenger.use", "cosmetics.use")
+    )
     b_cookies, b_csrf = _login(client, buyer.username, pw)
 
     shop_before = client.get("/api/cosmetics/shop", cookies=b_cookies)
@@ -810,3 +818,120 @@ def test_cosmetic_auto_resize_higher_limits_and_shop_permissions(
         ).status_code
         == 403
     )
+
+
+def test_cosmetic_permissions_and_pass_off_role_quotas(
+    client: TestClient, db: Session, owner_user: User, owner_cookies: dict
+):
+    from models import RoleResourceQuota
+    from services.panel_settings_service import PanelSettingsService
+
+    pass_entitlement_service.ensure_default_pass_plans(db)
+    pro_plan = db.query(PassPlan).filter(PassPlan.slug == "pro").one()
+    pro_plan.max_custom_cosmetics = None  # unbegrenzt
+    db.commit()
+
+    csrf = owner_cookies.get("__Secure-csrf_token") or ""
+    frame_res = client.post(
+        "/api/cosmetics/admin",
+        cookies=owner_cookies,
+        headers={"X-CSRF-Token": csrf},
+        data={"title": "Test-Rahmen", "kind": "avatar_frame"},
+        files={"file": ("frame.png", _make_frame_png(), "image/png")},
+    )
+    frame_id = frame_res.json()["id"]
+
+    # 1. Pass AN: ohne `cosmetics.use` und `cosmetics.custom.upload` greift Rollensperre trotz Pro
+    no_perm, pw1 = _make_user(db, perms=("passes.use",))
+    pass_service.assign_plan_admin(db, owner_user, username=no_perm.username, plan_id=pro_plan.id)
+    np_cookies, np_csrf = _login(client, no_perm.username, pw1)
+    assert (
+        client.patch(
+            "/api/cosmetics/me/equip",
+            cookies=np_cookies,
+            headers={"X-CSRF-Token": np_csrf},
+            json={"frame_id": frame_id},
+        ).status_code
+        == 403
+    )
+    assert (
+        client.post(
+            "/api/cosmetics/me/custom",
+            cookies=np_cookies,
+            headers={"X-CSRF-Token": np_csrf},
+            data={"title": "Ohne Recht", "kind": "avatar_frame"},
+            files={"file": ("c.png", _make_frame_png(), "image/png")},
+        ).status_code
+        == 403
+    )
+
+    # Mit `cosmetics.use` + `cosmetics.custom.upload` (ohne `cosmetics.animated.use`):
+    # Statischer Upload ist dank `max_custom_cosmetics=None` unbegrenzt, animierter bleibt 403.
+    static_user, pw2 = _make_user(
+        db, perms=("passes.use", "cosmetics.use", "cosmetics.custom.upload")
+    )
+    pass_service.assign_plan_admin(db, owner_user, username=static_user.username, plan_id=pro_plan.id)
+    st_cookies, st_csrf = _login(client, static_user.username, pw2)
+    assert (
+        client.post(
+            "/api/cosmetics/me/custom",
+            cookies=st_cookies,
+            headers={"X-CSRF-Token": st_csrf},
+            data={"title": "Static 1", "kind": "avatar_frame"},
+            files={"file": ("s1.png", _make_frame_png(), "image/png")},
+        ).status_code
+        == 201
+    )
+    assert (
+        client.post(
+            "/api/cosmetics/me/custom",
+            cookies=st_cookies,
+            headers={"X-CSRF-Token": st_csrf},
+            data={"title": "Animiert verboten", "kind": "avatar_frame"},
+            files={"file": ("a.webp", _make_animated_webp(512, 512, frames=3, transparent_center=True), "image/webp")},
+        ).status_code
+        == 403
+    )
+
+    # 2. Pass AUS: Rollenrecht + RoleResourceQuota bestimmen Upload-Limit (0 = gesperrt, 1 = Limit 1)
+    PanelSettingsService.set("passes_enabled", "false", db=db)
+    db.commit()
+    PanelSettingsService.invalidate_cache()
+    try:
+        role = Role(name=f"cos-quota-{uuid4().hex[:6]}", is_system=False)
+        db.add(role)
+        db.flush()
+        for k in ("cosmetics.use", "cosmetics.custom.upload"):
+            db.add(RolePermission(role_id=role.id, permission_key=k))
+        db.add(RoleResourceQuota(role_id=role.id, max_custom_cosmetics=1))
+        off_user = AuthService.create_user(db, f"offcos_{uuid4().hex[:5]}", f"off_{uuid4().hex[:5]}@test.de", "OffCosmetic123!")
+        off_user.email_verified = True
+        db.flush()
+        role_service.set_user_roles(db, off_user, [role.id])
+        db.commit()
+
+        oc, o_csrf = _login(client, off_user.username, "OffCosmetic123!")
+        assert (
+            client.post(
+                "/api/cosmetics/me/custom",
+                cookies=oc,
+                headers={"X-CSRF-Token": o_csrf},
+                data={"title": "Rolle 1", "kind": "avatar_frame"},
+                files={"file": ("r1.png", _make_frame_png(), "image/png")},
+            ).status_code
+            == 201
+        )
+        assert (
+            client.post(
+                "/api/cosmetics/me/custom",
+                cookies=oc,
+                headers={"X-CSRF-Token": o_csrf},
+                data={"title": "Rolle 2", "kind": "avatar_frame"},
+                files={"file": ("r2.png", _make_frame_png(), "image/png")},
+            ).status_code
+            == 403
+        )
+    finally:
+        PanelSettingsService.set("passes_enabled", "true", db=db)
+        db.commit()
+        PanelSettingsService.invalidate_cache()

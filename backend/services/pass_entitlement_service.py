@@ -554,7 +554,7 @@ def check_backup_settings_allowed(
     if not policy.auto_backups_enabled:
         if backup_on_start is True or (interval_hours is not None and interval_hours > 0):
             raise PassForbiddenError(
-                f"Automatische Backups sind in deiner aktuellen {pass_brand_name(db)}-Stufe nicht enthalten."
+                "Automatische Backup-Zeitpläne erfordern die entsprechende Rollen- oder Server-Berechtigung."
             )
     if (
         retention_count is not None
@@ -669,48 +669,75 @@ def resolve_team_limits_for_user(
 
 
 def resolve_cosmetic_rights_for_user(db: Session, user: User | None) -> dict[str, Any]:
+    passes_on = is_passes_enabled(db)
     if user is None:
         return {
-            "passes_enabled": is_passes_enabled(db),
+            "passes_enabled": passes_on,
+            "can_use_cosmetics": False,
             "can_use_animated_cosmetics": False,
             "can_upload_custom_cosmetics": False,
             "max_custom_cosmetics": 0,
             "includes_catalog_cosmetics": False,
             "profile_badge_text": None,
         }
-    if not is_passes_enabled(db):
+
+    from services import permission_service, role_resource_quota_service
+
+    is_owner = bool(getattr(user, "is_owner", False))
+    can_use = is_owner or permission_service.has_global_permission(
+        db, user, "cosmetics.use"
+    )
+    can_animated = can_use and (
+        is_owner
+        or permission_service.has_global_permission(db, user, "cosmetics.animated.use")
+    )
+    can_upload = can_use and (
+        is_owner
+        or permission_service.has_global_permission(db, user, "cosmetics.custom.upload")
+    )
+
+    if is_owner:
+        return {
+            "passes_enabled": passes_on,
+            "can_use_cosmetics": True,
+            "can_use_animated_cosmetics": True,
+            "can_upload_custom_cosmetics": True,
+            "max_custom_cosmetics": None,
+            "includes_catalog_cosmetics": passes_on,
+            "profile_badge_text": "Owner" if passes_on else None,
+        }
+
+    if not passes_on:
+        rq = role_resource_quota_service.resolve_effective_for_user(db, user)
         return {
             "passes_enabled": False,
-            "can_use_animated_cosmetics": True,
-            "can_upload_custom_cosmetics": False,
-            "max_custom_cosmetics": 0,
+            "can_use_cosmetics": can_use,
+            "can_use_animated_cosmetics": can_animated,
+            "can_upload_custom_cosmetics": can_upload,
+            "max_custom_cosmetics": rq.max_custom_cosmetics,
             "includes_catalog_cosmetics": False,
             "profile_badge_text": None,
         }
-    if getattr(user, "is_owner", False):
-        return {
-            "passes_enabled": True,
-            "can_use_animated_cosmetics": True,
-            "can_upload_custom_cosmetics": True,
-            "max_custom_cosmetics": 100,
-            "includes_catalog_cosmetics": True,
-            "profile_badge_text": "Owner",
-        }
+
     plan = get_effective_pass_plan(db, user)
     if plan is None:
         return {
             "passes_enabled": False,
-            "can_use_animated_cosmetics": True,
-            "can_upload_custom_cosmetics": False,
+            "can_use_cosmetics": can_use,
+            "can_use_animated_cosmetics": can_animated,
+            "can_upload_custom_cosmetics": can_upload,
             "max_custom_cosmetics": 0,
             "includes_catalog_cosmetics": False,
             "profile_badge_text": None,
         }
     return {
         "passes_enabled": True,
-        "can_use_animated_cosmetics": bool(plan.can_use_animated_cosmetics),
-        "can_upload_custom_cosmetics": bool(plan.can_upload_custom_cosmetics),
-        "max_custom_cosmetics": max(0, int(plan.max_custom_cosmetics or 0)),
+        "can_use_cosmetics": can_use,
+        "can_use_animated_cosmetics": can_animated,
+        "can_upload_custom_cosmetics": can_upload,
+        "max_custom_cosmetics": (
+            None if plan.max_custom_cosmetics is None else max(0, int(plan.max_custom_cosmetics))
+        ),
         "includes_catalog_cosmetics": bool(plan.includes_catalog_cosmetics),
         "profile_badge_text": plan.profile_badge_text,
     }

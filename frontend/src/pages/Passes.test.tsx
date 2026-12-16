@@ -297,7 +297,7 @@ describe('Passes Seite (Konto-Abo-Pass)', () => {
       yearly_price_cents: null,
       ai_max_attachment_storage_mb: 2048,
       can_upload_custom_cosmetics: true,
-      max_custom_cosmetics: 0,
+      max_custom_cosmetics: null,
       can_use_animated_cosmetics: true,
       includes_catalog_cosmetics: true,
     })

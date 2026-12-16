@@ -712,6 +712,8 @@ def resolve_users_cosmetic_urls(
         rights = rights_cache.setdefault(
             u.id, resolve_cosmetic_rights_for_user(db, u)
         )
+        if not rights.get("can_use_cosmetics", True):
+            continue
         for _field, expected_kind, col_name, out_key in _SLOT_DEFS:
             cid = getattr(u, col_name, None)
             if cid is None:
@@ -790,6 +792,10 @@ def equip_cosmetics(
         if cid is None:
             updates[col_name] = None
             continue
+        if not rights.get("can_use_cosmetics", True):
+            raise CosmeticForbiddenError(
+                "Dir fehlt die Berechtigung zum Anpassen von Profil-Cosmetics."
+            )
         item = db.query(CosmeticItem).filter(CosmeticItem.id == cid).first()
         if item is None:
             raise CosmeticNotFoundError("Kosmetik-Artikel nicht gefunden.")
@@ -801,7 +807,7 @@ def equip_cosmetics(
             raise CosmeticForbiddenError("Dieser Artikel ist derzeit deaktiviert.")
         if item.is_animated and not rights["can_use_animated_cosmetics"]:
             raise CosmeticForbiddenError(
-                "Animierte Kosmetik erfordert eine höhere Pass-Stufe."
+                "Animierte Cosmetics erfordern die entsprechende Rollen-Berechtigung."
             )
         owned = (
             item.owner_user_id == user.id
@@ -1207,19 +1213,24 @@ def create_custom_cosmetic(
     rights = resolve_cosmetic_rights_for_user(db, user)
     if not rights["can_upload_custom_cosmetics"]:
         raise CosmeticForbiddenError(
-            "Eigene Kosmetik-Uploads sind in deiner aktuellen Pass-Stufe nicht enthalten."
+            "Eigene Kosmetik-Uploads erfordern die entsprechende Rollen-Berechtigung."
         )
-    max_custom = int(rights["max_custom_cosmetics"] or 0)
-    current_custom = int(
-        db.query(func.count(CosmeticItem.id))
-        .filter(CosmeticItem.owner_user_id == user.id)
-        .scalar()
-        or 0
-    )
-    if max_custom > 0 and current_custom >= max_custom:
-        raise CosmeticForbiddenError(
-            f"Upload-Limit erreicht ({current_custom}/{max_custom} eigene Designs)."
+    max_custom = rights["max_custom_cosmetics"]
+    if max_custom is not None:
+        if max_custom <= 0:
+            raise CosmeticForbiddenError(
+                "Dein aktuelles Kontingent enthält keine eigenen Kosmetik-Uploads."
+            )
+        current_custom = int(
+            db.query(func.count(CosmeticItem.id))
+            .filter(CosmeticItem.owner_user_id == user.id)
+            .scalar()
+            or 0
         )
+        if current_custom >= max_custom:
+            raise CosmeticForbiddenError(
+                f"Upload-Limit erreicht ({current_custom}/{max_custom} eigene Designs)."
+            )
 
     clean_title = (title or "").strip()
     if not clean_title or len(clean_title) > 160:
@@ -1232,7 +1243,7 @@ def create_custom_cosmetic(
     )
     if is_animated and not rights["can_use_animated_cosmetics"]:
         raise CosmeticForbiddenError(
-            "Animierte Grafiken erfordern eine passende Pass-Stufe."
+            "Animierte Grafiken erfordern die entsprechende Rollen-Berechtigung."
         )
 
     base_id = uuid4().hex

@@ -3817,6 +3817,12 @@
       "maxStorageMb": "Max. KI-Projektspeicher in MB (0 = unbegrenzt)",
       "hint": "Gilt separat vom KI-Token-Limit. Bei mehreren Rollen gilt jeweils der höchste Wert."
     },
+    "resourceQuota": {
+      "maxBackupsPerServer": "Max. Backups je Server (leer = unbegrenzt)",
+      "maxBackupStorageMb": "Backup-Speicher gesamt in MB (leer = unbegrenzt)",
+      "maxCustomCosmetics": "Max. eigene Cosmetics-Uploads (0 = keine, leer = unbegrenzt)",
+      "hint": "Gilt nur, solange das Pass-System ausgeschaltet ist. Bei mehreren Rollen gewinnt der großzügigste Wert."
+    },
     "systemNames": {
       "admin": "Admin",
       "user": "User"
@@ -4121,6 +4127,18 @@
       "title": "Pässe verwalten",
       "desc": "Ermöglicht das Erstellen und Bearbeiten von Pässen, Stufen und Quests sowie den dokumentierten Entzug einzelner Belohnungen."
     },
+    "cosmetics_use": {
+      "title": "Cosmetics verwenden",
+      "desc": "Erlaubt das Anpassen von Profilrahmen, Bannern und Profilhintergründen."
+    },
+    "cosmetics_animated_use": {
+      "title": "Animierte Cosmetics verwenden",
+      "desc": "Erlaubt das Ausrüsten und Hochladen animierter Cosmetics."
+    },
+    "cosmetics_custom_upload": {
+      "title": "Eigene Cosmetics hochladen",
+      "desc": "Erlaubt das Hochladen eigener Rahmen, Banner und Profilhintergründe im Rahmen des Kontingents."
+    },
     "server_view": {
       "title": "Server anzeigen",
       "desc": "Diesen Server in der Übersicht und den Detailansichten einsehen."
@@ -4191,7 +4209,11 @@
     },
     "server_backups_create": {
       "title": "Backups erstellen",
-      "desc": "Backups dieses Servers erstellen und Zeitpläne konfigurieren."
+      "desc": "Backups dieses Servers erstellen."
+    },
+    "server_backups_auto": {
+      "title": "Automatische Backup-Zeitpläne konfigurieren",
+      "desc": "Backup-bei-Start und automatische Backup-Intervalle dieses Servers einrichten."
     },
     "server_backups_restore": {
       "title": "Backups wiederherstellen",
@@ -15032,13 +15054,15 @@
       "fieldBackupSlots": "Max. Backups je Server",
       "fieldBackupStorageMb": "Backup-Speicher gesamt (MB)",
       "fieldAutoBackups": "Automatische Backup-Zeitpläne erlauben",
+      "autoBackupsRoleHint": "Ob ein Nutzer automatische Backup-Zeitpläne nutzen darf, legen die Rollen fest (Recht „Automatische Backup-Zeitpläne konfigurieren“). Hier stehen nur die Mengen.",
       "fieldLifetimeSlots": "Max. aktive Lifetime-Server",
       "fieldMaxTeams": "Max. eigene Teams",
       "fieldMaxTeamMembers": "Max. Mitglieder je Team",
       "fieldIncludesCatalog": "Globalen Kosmetik-Katalog einschließen",
       "fieldAnimatedCosmetics": "Animierte Kosmetik erlauben",
       "fieldCustomUpload": "Eigene Uploads erlauben",
-      "fieldMaxCustomCosmetics": "Max. eigene Uploads (0 = unbegrenzt)",
+      "fieldMaxCustomCosmetics": "Max. eigene Uploads (0 = keine, leer = unbegrenzt)",
+      "cosmeticsRoleHint": "Ob Cosmetics, Animationen oder eigene Uploads erlaubt sind, legen die Rollen fest. Diese Stufe steuert das Upload-Kontingent und den Katalog-Einschluss.",
       "fieldProfileBadge": "Profil-Abzeichen-Text",
       "assignedCosmetics": "Zugewiesene Kosmetik",
       "assignedCosmeticsAdd": "Kosmetik hinzufügen",

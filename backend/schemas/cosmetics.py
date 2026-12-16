@@ -75,9 +75,10 @@ class UserCosmeticEntryResponse(BaseModel):
 
 class CosmeticRightsResponse(BaseModel):
     passes_enabled: bool = False
+    can_use_cosmetics: bool = True
     can_use_animated_cosmetics: bool = True
     can_upload_custom_cosmetics: bool = False
-    max_custom_cosmetics: int = 0
+    max_custom_cosmetics: int | None = 0
     custom_count: int = 0
     includes_catalog_cosmetics: bool = False
     profile_badge_text: str | None = None

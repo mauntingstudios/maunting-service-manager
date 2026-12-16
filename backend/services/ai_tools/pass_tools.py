@@ -129,7 +129,9 @@ def _read_pass_planning_context(
             "max_team_members": p.max_team_members,
             "can_use_animated_cosmetics": bool(p.can_use_animated_cosmetics),
             "can_upload_custom_cosmetics": bool(p.can_upload_custom_cosmetics),
-            "max_custom_cosmetics": int(p.max_custom_cosmetics),
+            "max_custom_cosmetics": (
+                None if p.max_custom_cosmetics is None else int(p.max_custom_cosmetics)
+            ),
             "includes_catalog_cosmetics": bool(p.includes_catalog_cosmetics),
             "profile_badge_text": p.profile_badge_text,
             "subscriber_count": int(sub_counts.get(p.id, 0)),
@@ -211,7 +213,7 @@ _PASS_PLAN_PROPS: dict[str, Any] = {
     "max_team_members": {"type": ["integer", "null"], "minimum": 1, "maximum": 1000},
     "can_use_animated_cosmetics": {"type": "boolean"},
     "can_upload_custom_cosmetics": {"type": "boolean"},
-    "max_custom_cosmetics": {"type": "integer", "minimum": 0, "maximum": 500},
+    "max_custom_cosmetics": {"type": ["integer", "null"], "minimum": 0, "maximum": 500},
     "includes_catalog_cosmetics": {"type": "boolean"},
     "profile_badge_text": {"type": ["string", "null"], "maxLength": 40},
 }

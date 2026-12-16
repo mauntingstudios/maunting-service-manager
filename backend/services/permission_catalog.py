@@ -186,6 +186,9 @@ GLOBAL_PERMISSIONS: tuple[PermissionDef, ...] = (
     PermissionDef("messenger.use",              "panel",   "Messenger und Freunde verwenden"),
     PermissionDef("passes.use",                 "panel",   "Pässe nutzen, Check-in ausführen und Belohnungen einsammeln"),
     PermissionDef("passes.manage",              "panel",   "Pässe, Stufen, Quests verwalten und Belohnungen entziehen"),
+    PermissionDef("cosmetics.use",              "panel",   "Profil-Cosmetics verwenden und anpassen"),
+    PermissionDef("cosmetics.animated.use",     "panel",   "Animierte Cosmetics nutzen und hochladen"),
+    PermissionDef("cosmetics.custom.upload",    "panel",   "Eigene Cosmetics hochladen"),
     PermissionDef("cloudflare.manage",          "system",  "Cloudflare DNS verwalten"),
     # Dokumente-Modul (Rich-Text, Kollaboration). Die Feinrechte je Dokument
     # stehen nicht hier: die Dokumentrolle ist die einzige Wahrheit.
@@ -225,6 +228,7 @@ SERVER_PERMISSIONS: tuple[PermissionDef, ...] = (
     PermissionDef("server.files.delete",     "server", "Dateien löschen"),
     PermissionDef("server.backups.read",     "server", "Backups auflisten"),
     PermissionDef("server.backups.create",   "server", "Backup erstellen"),
+    PermissionDef("server.backups.auto",     "server", "Automatische Backup-Zeitpläne konfigurieren"),
     PermissionDef("server.backups.restore",  "server", "Backup wiederherstellen"),
     PermissionDef("server.backups.delete",   "server", "Backup löschen"),
     PermissionDef("server.mods.read",        "server", "Mods auflisten, Workshop durchsuchen"),

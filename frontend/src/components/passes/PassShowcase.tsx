@@ -145,13 +145,14 @@ export function PassFeatureExplorer({
       description: t('passes.storefront.explorer.cosmetics.description'),
       icon: Sparkles,
       metrics: (plan: PassPlanDto) => ({
-        primary: plan.can_upload_custom_cosmetics
-          ? plan.max_custom_cosmetics === 0
+        primary:
+          plan.max_custom_cosmetics === null
             ? unlimitedLabel
-            : `${plan.max_custom_cosmetics} Uploads`
-          : plan.can_use_animated_cosmetics
-            ? includedLabel
-            : notIncludedLabel,
+            : plan.max_custom_cosmetics > 0
+              ? `${plan.max_custom_cosmetics} Uploads`
+              : plan.includes_catalog_cosmetics
+                ? includedLabel
+                : notIncludedLabel,
         secondary: plan.includes_catalog_cosmetics
           ? t('passes.storefront.explorer.cosmetics.catalog')
           : undefined,
@@ -362,9 +363,7 @@ export function PassPricingSection({
           : String(plan.max_backups_per_server)
       items.push({
         value: backupCount,
-        label: plan.auto_backups_enabled
-          ? t('passes.highlights.backupsAutoLabel')
-          : t('passes.highlights.backupsLabel'),
+        label: t('passes.highlights.backupsLabel'),
       })
       if (plan.max_active_lifetime_servers === 1) {
         items.push({
@@ -383,21 +382,11 @@ export function PassPricingSection({
         })
       }
     }
-    if (plan.can_upload_custom_cosmetics) {
+    if (plan.max_custom_cosmetics === null || plan.max_custom_cosmetics > 0) {
       items.push({
         value:
-          plan.max_custom_cosmetics === 0 ? unlimitedLabel : String(plan.max_custom_cosmetics),
+          plan.max_custom_cosmetics === null ? unlimitedLabel : String(plan.max_custom_cosmetics),
         label: t('passes.highlights.customUploadsLabel'),
-      })
-    } else if (plan.can_use_animated_cosmetics && plan.includes_catalog_cosmetics) {
-      items.push({
-        value: t('passes.highlights.cosmeticsAnimatedValue'),
-        label: t('passes.highlights.cosmeticsCatalogLabel'),
-      })
-    } else if (plan.can_use_animated_cosmetics) {
-      items.push({
-        value: t('passes.highlights.cosmeticsAnimatedValue'),
-        label: t('passes.highlights.cosmeticsFramesLabel'),
       })
     } else if (plan.includes_catalog_cosmetics) {
       items.push({
@@ -496,14 +485,6 @@ export function PassPricingSection({
             }),
           },
           {
-            key: 'autoBackups',
-            label: t('passes.details.rows.autoBackups'),
-            render: (p: PassPlanDto) => ({
-              text: p.auto_backups_enabled ? includedLabel : notIncludedLabel,
-              isCheck: p.auto_backups_enabled,
-            }),
-          },
-          {
             key: 'lifetimeServers',
             label: t('passes.details.rows.lifetimeServers'),
             render: (p: PassPlanDto) => ({
@@ -536,21 +517,12 @@ export function PassPricingSection({
         ]
       : []),
     {
-      key: 'cosmeticsAnimated',
-      label: t('passes.details.rows.cosmeticsAnimated'),
-      render: (p: PassPlanDto) => ({
-        text: p.can_use_animated_cosmetics ? includedLabel : notIncludedLabel,
-        isCheck: p.can_use_animated_cosmetics,
-      }),
-    },
-    {
       key: 'cosmeticsCustom',
       label: t('passes.details.rows.cosmeticsCustom'),
       render: (p: PassPlanDto) => {
-        if (!p.can_upload_custom_cosmetics) return { text: notIncludedLabel }
-        return {
-          text: p.max_custom_cosmetics === 0 ? unlimitedLabel : String(p.max_custom_cosmetics),
-        }
+        if (p.max_custom_cosmetics === null) return { text: unlimitedLabel }
+        if (p.max_custom_cosmetics <= 0) return { text: notIncludedLabel }
+        return { text: String(p.max_custom_cosmetics) }
       },
     },
     {

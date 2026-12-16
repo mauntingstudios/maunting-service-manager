@@ -6,7 +6,12 @@ from database import get_db
 from dependencies import get_current_user, require_global, verify_csrf
 from models import RoleFrontendBuildQuota, User
 from schemas import RoleCreate, RoleResponse, RoleUpdate
-from services import ai_project_quota_service, rechtevergabe_service, role_service
+from services import (
+    ai_project_quota_service,
+    rechtevergabe_service,
+    role_resource_quota_service,
+    role_service,
+)
 from services.panel_settings_service import passes_enabled
 
 router = APIRouter(prefix="/api/roles", tags=["roles"])
@@ -226,4 +231,54 @@ def set_role_ai_project_quota(
     return RoleAiProjectQuotaPayload(
         max_projects=row.max_projects,
         max_storage_mb=row.max_storage_mb,
+    )
+
+
+class RoleResourceQuotaPayload(BaseModel):
+    max_backups_per_server: int | None = Field(default=None, ge=1, le=500)
+    max_backup_storage_mb: int | None = Field(default=None, ge=0, le=100_000_000)
+    max_custom_cosmetics: int | None = Field(default=None, ge=0, le=500)
+
+
+@router.get("/{role_id}/resource-quota", response_model=RoleResourceQuotaPayload)
+def get_role_resource_quota(
+    role_id: int,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> RoleResourceQuotaPayload:
+    role = role_service.get_role(db, role_id)
+    if not role:
+        raise HTTPException(status_code=404, detail="Rolle nicht gefunden")
+    quota = role_resource_quota_service.get_role_quota(db, role_id)
+    return RoleResourceQuotaPayload(**quota)
+
+
+@router.put("/{role_id}/resource-quota", response_model=RoleResourceQuotaPayload)
+def set_role_resource_quota(
+    role_id: int,
+    req: RoleResourceQuotaPayload,
+    db: Session = Depends(get_db),
+    _actor: User = Depends(require_global("roles.manage")),
+    __: None = Depends(verify_csrf),
+) -> RoleResourceQuotaPayload:
+    if passes_enabled(db=db):
+        raise HTTPException(
+            status_code=409,
+            detail="Das Pass-System ist aktiv. Kontingente werden in den Pass-Stufen verwaltet; Rollen legen nur Berechtigungen fest.",
+        )
+    role = role_service.get_role(db, role_id)
+    if not role:
+        raise HTTPException(status_code=404, detail="Rolle nicht gefunden")
+    row = role_resource_quota_service.upsert_role_quota(
+        db,
+        role_id,
+        max_backups_per_server=req.max_backups_per_server,
+        max_backup_storage_mb=req.max_backup_storage_mb,
+        max_custom_cosmetics=req.max_custom_cosmetics,
+    )
+    db.commit()
+    return RoleResourceQuotaPayload(
+        max_backups_per_server=row.max_backups_per_server,
+        max_backup_storage_mb=row.max_backup_storage_mb,
+        max_custom_cosmetics=row.max_custom_cosmetics,
     )

@@ -217,7 +217,9 @@ def _serialize_plan(
         "max_team_members": plan.max_team_members,
         "can_use_animated_cosmetics": bool(plan.can_use_animated_cosmetics),
         "can_upload_custom_cosmetics": bool(plan.can_upload_custom_cosmetics),
-        "max_custom_cosmetics": int(plan.max_custom_cosmetics),
+        "max_custom_cosmetics": (
+            None if plan.max_custom_cosmetics is None else int(plan.max_custom_cosmetics)
+        ),
         "includes_catalog_cosmetics": bool(plan.includes_catalog_cosmetics),
         "profile_badge_text": plan.profile_badge_text,
         "assigned_cosmetics": assigned_cosmetics,
@@ -348,7 +350,7 @@ def _compute_usage_summary(
             "lifetime_servers_active": lifetime_active,
             "lifetime_servers_limit": None,
             "custom_cosmetics_count": custom_count,
-            "custom_cosmetics_limit": 100,
+            "custom_cosmetics_limit": None,
         }
 
     return {
@@ -374,9 +376,9 @@ def _compute_usage_summary(
         ),
         "custom_cosmetics_count": custom_count,
         "custom_cosmetics_limit": (
-            int(plan.max_custom_cosmetics)
-            if (plan is not None and plan.can_upload_custom_cosmetics)
-            else 0
+            None if plan is None else (
+                None if plan.max_custom_cosmetics is None else int(plan.max_custom_cosmetics)
+            )
         ),
     }
 

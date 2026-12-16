@@ -50,7 +50,7 @@ class PassPlan(Base):
             name="ck_pass_plans_tax",
         ),
         CheckConstraint(
-            "max_custom_cosmetics >= 0",
+            "max_custom_cosmetics IS NULL OR max_custom_cosmetics >= 0",
             name="ck_pass_plans_max_custom_cosmetics",
         ),
         Index("ix_pass_plans_active_sort", "active", "sort_order"),
@@ -155,8 +155,8 @@ class PassPlan(Base):
     can_upload_custom_cosmetics: Mapped[bool] = mapped_column(
         Boolean, default=False, nullable=False
     )
-    max_custom_cosmetics: Mapped[int] = mapped_column(
-        Integer, default=0, nullable=False
+    max_custom_cosmetics: Mapped[int | None] = mapped_column(
+        Integer, default=0, nullable=True
     )
     includes_catalog_cosmetics: Mapped[bool] = mapped_column(
         Boolean, default=False, nullable=False

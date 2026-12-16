@@ -105,6 +105,9 @@ describe('PassAdminDialogs (Tarife & Benutzer-Moderation)', () => {
 
     const dialog = await screen.findByRole('dialog')
     expect(dialog.querySelectorAll('select')).toHaveLength(0)
+    expect(within(dialog).queryByLabelText(i18n.t('passes.admin.fieldAutoBackups'))).toBeNull()
+    expect(within(dialog).queryByLabelText(i18n.t('passes.admin.fieldAnimatedCosmetics'))).toBeNull()
+    expect(within(dialog).queryByLabelText(i18n.t('passes.admin.fieldCustomUpload'))).toBeNull()
 
     fireEvent.change(within(dialog).getByLabelText(i18n.t('passes.admin.fieldName')), {
       target: { value: 'Studio' },
@@ -115,6 +118,9 @@ describe('PassAdminDialogs (Tarife & Benutzer-Moderation)', () => {
     fireEvent.change(within(dialog).getByLabelText(i18n.t('passes.admin.fieldLifetimeSlots')), {
       target: { value: '12' },
     })
+    fireEvent.change(within(dialog).getByLabelText(i18n.t('passes.admin.fieldMaxCustomCosmetics')), {
+      target: { value: '' },
+    })
 
     fireEvent.click(within(dialog).getByRole('button', { name: i18n.t('common.save') }))
     await waitFor(() =>
@@ -123,6 +129,7 @@ describe('PassAdminDialogs (Tarife & Benutzer-Moderation)', () => {
           name: 'Studio',
           monthly_price_cents: 1999,
           max_active_lifetime_servers: 12,
+          max_custom_cosmetics: null,
         }),
       ),
     )

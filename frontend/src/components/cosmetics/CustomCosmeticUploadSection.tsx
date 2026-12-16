@@ -71,11 +71,13 @@ export function CustomCosmeticUploadSection({
     }
   }
 
-  const canUpload = Boolean(rights?.can_upload_custom_cosmetics)
+  const maxCustom = rights?.max_custom_cosmetics
+  const unlimitedUploads = maxCustom === null
+  const zeroQuota = maxCustom === 0
+  const canUpload = Boolean(rights?.can_upload_custom_cosmetics) && !zeroQuota
   const limitReached =
-    canUpload &&
-    (rights?.max_custom_cosmetics ?? 0) > 0 &&
-    (rights?.custom_count ?? 0) >= (rights?.max_custom_cosmetics ?? 0)
+    !unlimitedUploads &&
+    (zeroQuota || (rights?.custom_count ?? 0) >= (maxCustom ?? 0))
 
   return (
     <div className="space-y-3 rounded-2xl border border-outline-variant/30 bg-surface-container-low/70 p-4">
@@ -131,11 +133,11 @@ export function CustomCosmeticUploadSection({
             {limitReached
               ? t('profile.appearance.customLimitReached', {
                   count: rights?.custom_count ?? 0,
-                  max: rights?.max_custom_cosmetics ?? 0,
+                  max: maxCustom ?? 0,
                 })
               : t('profile.appearance.customUploadHint', {
                   count: rights?.custom_count ?? 0,
-                  max: rights?.max_custom_cosmetics ?? 0,
+                  max: unlimitedUploads ? t('passes.unlimited') : (maxCustom ?? 0),
                 })}
           </p>
         </div>
