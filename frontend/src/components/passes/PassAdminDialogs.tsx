@@ -105,6 +105,7 @@ export function PlanFormDialog({
   onSaved,
 }: PlanFormDialogProps) {
   const { t } = useTranslation()
+  const currency = initial?.currency ?? 'EUR'
   const vaultEnabled = usePublicSettingsStore((s) => s.vault_enabled !== false)
   const [name, setName] = useState('')
   const [tagline, setTagline] = useState('')
@@ -851,7 +852,7 @@ export function PlanFormDialog({
                 </PlanField>
               </div>
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-                <PlanField id="plan-monthly" label={t('passes.admin.fieldMonthlyPrice')}>
+                <PlanField id="plan-monthly" label={t('passes.admin.fieldMonthlyPrice', { currency })}>
                   <Input
                     id="plan-monthly"
                     type="number"
@@ -862,7 +863,7 @@ export function PlanFormDialog({
                     onChange={(e) => setMonthlyEuro(e.target.value)}
                   />
                 </PlanField>
-                <PlanField id="plan-yearly" label={t('passes.admin.fieldYearlyPrice')}>
+                <PlanField id="plan-yearly" label={t('passes.admin.fieldYearlyPrice', { currency })}>
                   <Input
                     id="plan-yearly"
                     type="number"
@@ -1036,7 +1037,7 @@ export function PlanFormDialog({
                             <Button
                               type="button"
                               variant="ghost"
-                              size="sm"
+                              size="icon"
                               onClick={() => removeCosmetic(item.cosmetic_id)}
                               aria-label={t('passes.admin.removeCosmetic', { title })}
                             >
@@ -1161,6 +1162,7 @@ export function AssignPlanDialog({
         days && Number.isFinite(days) && days > 0 ? Math.floor(days) : null
       let assignedCount = 0
       let lastError: unknown = null
+      const zugewiesen: string[] = []
       for (const user of selectedUsers) {
         try {
           await assignPassPlanAdmin({
@@ -1170,10 +1172,16 @@ export function AssignPlanDialog({
             note: note.trim() || null,
           })
           assignedCount += 1
+          zugewiesen.push(user.username)
         } catch (err: unknown) {
           lastError = err
           break
         }
+      }
+      if (zugewiesen.length > 0) {
+        setSelectedUsers((current) =>
+          current.filter((user) => !zugewiesen.includes(user.username)),
+        )
       }
       if (assignedCount > 0) {
         if (selectedUsers.length === 1) {

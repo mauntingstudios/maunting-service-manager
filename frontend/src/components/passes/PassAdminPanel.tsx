@@ -190,11 +190,12 @@ export function PassAdminPanel({
                       <div className="font-semibold text-on-surface">
                         {plan.monthly_price_cents === 0
                           ? t('passes.freePrice')
-                          : `${formatPassCurrency(plan.monthly_price_cents, plan.currency, locale)} / Mon.`}
+                          : `${formatPassCurrency(plan.monthly_price_cents, plan.currency, locale)} ${t('passes.perMonth')}`}
                       </div>
                       {plan.yearly_price_cents != null && (
                         <div className="text-on-surface-variant">
-                          {formatPassCurrency(plan.yearly_price_cents, plan.currency, locale)} / Jahr
+                          {formatPassCurrency(plan.yearly_price_cents, plan.currency, locale)}{' '}
+                          {t('passes.perYear')}
                         </div>
                       )}
                     </div>
@@ -203,7 +204,7 @@ export function PassAdminPanel({
                   <div className="grid grid-cols-2 gap-2 rounded-xl border border-outline-variant/25 bg-surface-container/60 p-2.5 text-xs text-on-surface-variant">
                     <span>
                       {t('passes.admin.summaryAi', {
-                        value: formatPassTokens(plan.ai_monthly_token_limit, unlimitedLabel),
+                        value: formatPassTokens(plan.ai_monthly_token_limit, unlimitedLabel, locale),
                       })}
                     </span>
                     <span>
@@ -250,7 +251,7 @@ export function PassAdminPanel({
                     {!plan.is_default_free && (
                       <Button
                         type="button"
-                        size="sm"
+                        size="icon"
                         variant="ghost"
                         aria-label={t('common.delete')}
                         className="text-status-destructive hover:bg-status-destructive/10"

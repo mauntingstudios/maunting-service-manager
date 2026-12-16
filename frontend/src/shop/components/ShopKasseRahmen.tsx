@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'rea
 import { Link, useLocation, useSearchParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { ArrowLeft, ExternalLink, LogIn, ShieldCheck, UserPlus } from 'lucide-react'
-import { Badge, Button, Dropdown } from '@maunting/ui'
+import { Badge, Button } from '@maunting/ui'
 import {
   createIdempotencyKey,
   shopCatalogApi,
@@ -13,18 +13,19 @@ import { still } from '@/lib/still'
 import { shopFehlerText } from '../fehler'
 import { formatEuro } from '../preis'
 import { KONTO_WEGE } from '../kontoWege'
+import {
+  CheckoutAdresseFelder,
+  CheckoutGutscheinFeld,
+  checkoutAdresseZuPayload,
+  normiereCheckoutLand,
+  pruefeCheckoutAdresse,
+  type CheckoutAdresse,
+  type CheckoutAdressePayload,
+} from '@/components/passes/CheckoutBillingFields'
 
-const EMAIL_MUSTER = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 export const APP_DEEPLINK_MUSTER = /^(maunting|msm):\/\/\S+$/i
 
-export interface KassenAdresse {
-  buyer_email: string
-  buyer_name?: string
-  buyer_street?: string
-  buyer_postal_code?: string
-  buyer_city?: string
-  buyer_country?: string
-}
+export type KassenAdresse = CheckoutAdressePayload
 
 export interface KassenZahlungsdaten {
   adresse: KassenAdresse
@@ -89,13 +90,17 @@ export function ShopKasseRahmen({
   const user = useAuthStore((s) => s.user)
 
   const queryCoupon = (searchParams.get('coupon') ?? '').trim().toUpperCase()
-  const [email, setEmail] = useState(vorgabe?.email ?? '')
-  const [name, setName] = useState(vorgabe?.name ?? '')
-  const [strasse, setStrasse] = useState(vorgabe?.strasse ?? '')
-  const [plz, setPlz] = useState(vorgabe?.plz ?? '')
-  const [stadt, setStadt] = useState(vorgabe?.stadt ?? '')
-  const [land, setLand] = useState(vorgabe?.land?.trim() || 'DE')
+  const [adresse, setAdresse] = useState<CheckoutAdresse>(() => ({
+    email: vorgabe?.email ?? '',
+    name: vorgabe?.name ?? '',
+    strasse: vorgabe?.strasse ?? '',
+    plz: vorgabe?.plz ?? '',
+    stadt: vorgabe?.stadt ?? '',
+    land: normiereCheckoutLand(vorgabe?.land),
+  }))
   const [gutscheinEingabe, setGutscheinEingabe] = useState(queryCoupon)
+  const [gutscheinCode, setGutscheinCode] = useState(queryCoupon)
+  const [gutscheinPruefung, setGutscheinPruefung] = useState(0)
   const [gutscheinVorschau, setGutscheinVorschau] =
     useState<ShopCouponPreviewResponse | null>(null)
   const [gutscheinFehler, setGutscheinFehler] = useState('')
@@ -107,49 +112,28 @@ export function ShopKasseRahmen({
   const [erfolg, setErfolg] = useState<string | null>(null)
 
   useEffect(() => {
-    if (istAngemeldet && user?.email && !email) {
-      setEmail(user.email)
+    if (istAngemeldet && user?.email && !adresse.email) {
+      setAdresse((alt) => (alt.email ? alt : { ...alt, email: user.email ?? '' }))
     }
-  }, [istAngemeldet, user?.email, email])
+  }, [istAngemeldet, user?.email, adresse.email])
 
   const planIdFuerVorschau = couponKind === 'plan' ? (couponPlanId ?? null) : null
 
+  // Eine Wirkung für Code, Basis und Kontext: der Prüfknopf setzt nur den Code,
+  // die Vorschau holt sie hier genau einmal.
   useEffect(() => {
-    if (!queryCoupon || basisSumme <= 0) return
-    const previewFn = shopCatalogApi.previewCoupon
-    if (!previewFn) return
-    let aktiv = true
-    void previewFn({
-      code: queryCoupon,
-      kind: couponKind,
-      plan_id: planIdFuerVorschau,
-      gross_cents: basisSumme,
-    })
-      .then((res) => {
-        if (!aktiv) return
-        if (res.valid) {
-          setGutscheinVorschau(res)
-          setGutscheinFehler('')
-        } else {
-          setGutscheinVorschau(null)
-          setGutscheinFehler(res.reason || t('shop.kasse.gutscheinFehler'))
-        }
-      })
-      .catch((err: unknown) => {
-        still(err, 'shopKasse.queryCouponPreview')
-      })
-    return () => {
-      aktiv = false
+    const code = gutscheinCode.trim()
+    if (!code || basisSumme <= 0) {
+      setGutscheinVorschau(null)
+      setGutscheinFehler('')
+      setGutscheinBusy(false)
+      return
     }
-  }, [queryCoupon, basisSumme, couponKind, planIdFuerVorschau, t])
-
-  // Ein bereits eingeloester Gutschein wird bei geaenderter Basis neu gerechnet.
-  useEffect(() => {
-    if (!(gutscheinVorschau?.valid && basisSumme > 0)) return
     const previewFn = shopCatalogApi.previewCoupon
     if (!previewFn) return
-    const code = gutscheinVorschau.code
     let aktiv = true
+    setGutscheinBusy(true)
+    setGutscheinFehler('')
     void previewFn({
       code,
       kind: couponKind,
@@ -167,70 +151,42 @@ export function ShopKasseRahmen({
         }
       })
       .catch((err: unknown) => {
-        still(err, 'shopKasse.revalidateCoupon')
+        if (!aktiv) return
+        still(err, 'shopKasse.previewCoupon')
+        setGutscheinVorschau(null)
+        setGutscheinFehler(t('shop.kasse.gutscheinFehler'))
+      })
+      .finally(() => {
+        if (aktiv) setGutscheinBusy(false)
       })
     return () => {
       aktiv = false
     }
-    // Nur Basis, Kontext und der aktuell gueltige Code loesen eine Neupruefung aus.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [basisSumme, couponKind, planIdFuerVorschau, gutscheinVorschau?.code])
+  }, [gutscheinCode, gutscheinPruefung, basisSumme, couponKind, planIdFuerVorschau, t])
 
   useEffect(() => {
     orderIdempotencyKeyRef.current = null
-  }, [resetKey, email, name, strasse, plz, stadt, land, gutscheinVorschau?.code])
+  }, [resetKey, adresse, gutscheinVorschau?.code])
 
   const gutscheinAbzug = gutscheinVorschau?.valid ? gutscheinVorschau.discount_cents : 0
   const endSumme = Math.max(0, basisSumme - gutscheinAbzug)
   const redirectZiel = encodeURIComponent(`${location.pathname}${location.search}`)
 
-  const gutscheinPruefen = async () => {
+  const gutscheinPruefen = () => {
     const code = gutscheinEingabe.trim().toUpperCase()
     if (!code || gutscheinBusy) return
-    const previewFn = shopCatalogApi.previewCoupon
-    if (!previewFn) return
-    setGutscheinBusy(true)
-    setGutscheinFehler('')
-    try {
-      const res = await previewFn({
-        code,
-        kind: couponKind,
-        plan_id: planIdFuerVorschau,
-        gross_cents: basisSumme,
-      })
-      if (res.valid) {
-        setGutscheinVorschau(res)
-      } else {
-        setGutscheinVorschau(null)
-        setGutscheinFehler(res.reason || t('shop.kasse.gutscheinFehler'))
-      }
-    } catch (err) {
-      still(err, 'shopKasse.previewCoupon')
-      setGutscheinVorschau(null)
-      setGutscheinFehler(t('shop.kasse.gutscheinFehler'))
-    } finally {
-      setGutscheinBusy(false)
-    }
+    setGutscheinEingabe(code)
+    setGutscheinCode(code)
+    setGutscheinPruefung((zaehler) => zaehler + 1)
   }
 
   const absenden = async (event: FormEvent) => {
     event.preventDefault()
     if (submittingRef.current || busy || !istAngemeldet) return
 
-    if (!email.trim()) {
-      setFehler(t('shop.kasse.emailFehlt'))
-      return
-    }
-    if (!EMAIL_MUSTER.test(email.trim())) {
-      setFehler(t('shop.kasse.emailUngueltig'))
-      return
-    }
-
-    const anschrift = [name, strasse, plz, stadt].map((wert) => wert.trim())
-    const anschriftAngefangen = anschrift.some((wert) => wert.length > 0)
-    const anschriftVollstaendig = anschrift.every((wert) => wert.length > 0)
-    if (anschriftAngefangen && !anschriftVollstaendig) {
-      setFehler(t('shop.kasse.adresseFehlt'))
+    const problem = pruefeCheckoutAdresse(adresse)
+    if (problem) {
+      setFehler(t(`shop.kasse.${problem}`))
       return
     }
     const extraFehler = vorAbsenden?.() ?? null
@@ -246,20 +202,8 @@ export function ShopKasseRahmen({
 
     try {
       const idempotencyKey = (orderIdempotencyKeyRef.current ??= createIdempotencyKey())
-      const adresse: KassenAdresse = {
-        buyer_email: email.trim(),
-        ...(anschriftVollstaendig
-          ? {
-              buyer_name: anschrift[0],
-              buyer_street: anschrift[1],
-              buyer_postal_code: anschrift[2],
-              buyer_city: anschrift[3],
-              buyer_country: land,
-            }
-          : {}),
-      }
       const ergebnis = await onZahlen({
-        adresse,
+        adresse: checkoutAdresseZuPayload(adresse),
         ...(gutscheinVorschau?.valid ? { gutscheinCode: gutscheinVorschau.code } : {}),
         idempotencyKey,
       })
@@ -385,86 +329,11 @@ export function ShopKasseRahmen({
             >
               {produktAbschnitt}
 
-              <div className="space-y-1.5">
-                <label htmlFor="kasse-email" className="block text-sm font-semibold text-on-surface">
-                  {t('shop.kasse.email')}
-                </label>
-                <input
-                  id="kasse-email"
-                  type="email"
-                  autoComplete="email"
-                  value={email}
-                  onChange={(event) => setEmail(event.target.value)}
-                  placeholder={t('shop.kasse.emailPlatzhalter')}
-                  className="msm-input w-full"
-                />
-              </div>
-
-              <div className="grid gap-3 sm:grid-cols-2">
-                <div className="space-y-1.5 sm:col-span-2">
-                  <label htmlFor="kasse-name" className="block text-sm font-semibold text-on-surface">
-                    {t('shop.kasse.name')}
-                  </label>
-                  <input
-                    id="kasse-name"
-                    autoComplete="name"
-                    value={name}
-                    onChange={(event) => setName(event.target.value)}
-                    className="msm-input w-full"
-                  />
-                </div>
-                <div className="space-y-1.5 sm:col-span-2">
-                  <label htmlFor="kasse-strasse" className="block text-sm font-semibold text-on-surface">
-                    {t('shop.kasse.strasse')}
-                  </label>
-                  <input
-                    id="kasse-strasse"
-                    autoComplete="street-address"
-                    value={strasse}
-                    onChange={(event) => setStrasse(event.target.value)}
-                    className="msm-input w-full"
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <label htmlFor="kasse-plz" className="block text-sm font-semibold text-on-surface">
-                    {t('shop.kasse.plz')}
-                  </label>
-                  <input
-                    id="kasse-plz"
-                    autoComplete="postal-code"
-                    value={plz}
-                    onChange={(event) => setPlz(event.target.value)}
-                    className="msm-input w-full"
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <label htmlFor="kasse-stadt" className="block text-sm font-semibold text-on-surface">
-                    {t('shop.kasse.stadt')}
-                  </label>
-                  <input
-                    id="kasse-stadt"
-                    autoComplete="address-level2"
-                    value={stadt}
-                    onChange={(event) => setStadt(event.target.value)}
-                    className="msm-input w-full"
-                  />
-                </div>
-                <div className="space-y-1.5 sm:col-span-2">
-                  <span className="block text-sm font-semibold text-on-surface">
-                    {t('shop.kasse.land')}
-                  </span>
-                  <Dropdown
-                    value={land}
-                    onChange={setLand}
-                    aria-label={t('shop.kasse.land')}
-                    options={[
-                      { value: 'DE', label: 'Deutschland' },
-                      { value: 'AT', label: 'Österreich' },
-                      { value: 'CH', label: 'Schweiz' },
-                    ]}
-                  />
-                </div>
-              </div>
+              <CheckoutAdresseFelder
+                adresse={adresse}
+                onChange={(patch) => setAdresse((alt) => ({ ...alt, ...patch }))}
+                idPrefix="kasse"
+              />
 
               <p className="text-label-sm text-on-surface-variant">
                 {t('shop.kasse.adresseHinweis')}
@@ -509,50 +378,40 @@ export function ShopKasseRahmen({
           </div>
 
           {istAngemeldet && (
-            <div className="space-y-2 border-t border-outline-variant/30 pt-3">
-              <label
-                htmlFor="kasse-gutschein"
-                className="block text-xs font-semibold text-on-surface"
-              >
-                {t('shop.kasse.gutscheinLabel')}
-              </label>
-              <div className="flex gap-2">
-                <input
-                  id="kasse-gutschein"
-                  value={gutscheinEingabe}
-                  onChange={(event) =>
-                    setGutscheinEingabe(event.target.value.toUpperCase())
-                  }
-                  placeholder={t('shop.kasse.gutscheinPlatzhalter')}
-                  className="msm-input w-full"
-                />
-                {gutscheinVorschau?.valid ? (
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    size="sm"
-                    onClick={() => {
-                      setGutscheinVorschau(null)
-                      setGutscheinEingabe('')
-                    }}
-                  >
-                    {t('shop.kasse.gutscheinEntfernen')}
-                  </Button>
-                ) : (
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    size="sm"
-                    disabled={gutscheinBusy || !gutscheinEingabe.trim()}
-                    onClick={() => void gutscheinPruefen()}
-                  >
-                    {t('shop.kasse.gutscheinPruefen')}
-                  </Button>
-                )}
-              </div>
-              {gutscheinFehler && (
-                <p className="text-xs text-status-destructive">{gutscheinFehler}</p>
-              )}
+            <div className="border-t border-outline-variant/30 pt-3">
+              <CheckoutGutscheinFeld
+                id="kasse-gutschein"
+                wert={gutscheinEingabe}
+                onWertChange={setGutscheinEingabe}
+                label={t('shop.kasse.gutscheinLabel')}
+                placeholder={t('shop.kasse.gutscheinPlatzhalter')}
+                fehler={gutscheinFehler || undefined}
+                aktion={
+                  gutscheinVorschau?.valid ? (
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => {
+                        setGutscheinCode('')
+                        setGutscheinEingabe('')
+                      }}
+                    >
+                      {t('shop.kasse.gutscheinEntfernen')}
+                    </Button>
+                  ) : (
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      disabled={gutscheinBusy || !gutscheinEingabe.trim()}
+                      onClick={gutscheinPruefen}
+                    >
+                      {t('shop.kasse.gutscheinPruefen')}
+                    </Button>
+                  )
+                }
+              />
             </div>
           )}
 

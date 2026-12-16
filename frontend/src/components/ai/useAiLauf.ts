@@ -19,6 +19,7 @@ import { sendeGeraeteBenachrichtigung } from '@/lib/benachrichtigung'
 import { zustellungMelden } from '@/lib/aiZustellung'
 import { useAiGenerationStore } from '@/stores/aiGenerationStore'
 import { primaryChatApi, type ChatScopeApi } from './chatScope'
+import { istChatKontingentCode } from './aiQuotaBlock'
 
 /** Ein Eintrag im sichtbaren Verlauf — chronologisch, nicht nach Typ sortiert. */
 export type Entry =
@@ -543,7 +544,7 @@ export function useAiLauf({
         // Modell, falsche Basis-URL). Der allgemeine `message_key` bleibt
         // nur der Rückfall für Codes ohne eigenen Text.
         const code = typeof data.code === 'string' ? data.code : ''
-        if (code.startsWith('AI_QUOTA_')) {
+        if (istChatKontingentCode(code)) {
           onKontingentFehler?.(code)
         } else {
           const erklaerung = t(`ai.errors.codes.${data.code}`, {
@@ -614,7 +615,7 @@ export function useAiLauf({
       } else if (
         error instanceof SanitizedApiError &&
         typeof error.code === 'string' &&
-        error.code.startsWith('AI_QUOTA_')
+        istChatKontingentCode(error.code)
       ) {
         onKontingentFehler?.(error.code)
         markiereGescheitert()

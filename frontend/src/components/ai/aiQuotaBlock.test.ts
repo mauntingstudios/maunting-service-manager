@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import type { AiUsageMine } from '@/api/ai'
-import { ermittleChatKontingentSperre } from './aiQuotaBlock'
+import { ermittleChatKontingentSperre, istChatKontingentCode } from './aiQuotaBlock'
 
 const JETZT = Date.parse('2026-12-16T12:00:00Z')
 
@@ -141,5 +141,12 @@ describe('ermittleChatKontingentSperre', () => {
       },
     )
     expect(sperre?.fensterKey).toBe('today')
+  })
+
+  it('erkennt nur die vier Token-Fenster als Banner-Codes, nicht Sprach- und Diktatgrenzen', () => {
+    expect(istChatKontingentCode('AI_QUOTA_DAILY_TOKEN_LIMIT')).toBe(true)
+    expect(istChatKontingentCode('AI_QUOTA_MONTHLY_DICTATION_MINUTES_LIMIT')).toBe(false)
+    expect(istChatKontingentCode('AI_QUOTA_MONTHLY_REALTIME_MINUTES_LIMIT')).toBe(false)
+    expect(istChatKontingentCode('AI_QUOTA_REALTIME_SESSION_LIMIT')).toBe(false)
   })
 })

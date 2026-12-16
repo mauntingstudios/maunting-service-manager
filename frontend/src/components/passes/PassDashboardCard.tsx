@@ -16,7 +16,7 @@ import { formatPassStorageMb, formatPassTokens } from './passHelpers'
  * Zeigt aktive Stufe, Markenname (<Marke> Pass) und direkte Öffnen-Aktion.
  */
 export function PassDashboardCard() {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const isOnline = useIsOnline()
   const passesEnabled = usePublicSettingsStore((s) => s.passes_enabled)
   const customName = usePublicSettingsStore((s) => s.branding?.custom_name)
@@ -79,7 +79,7 @@ export function PassDashboardCard() {
             {plan && (
               <p className="text-xs text-on-surface-variant">
                 {t('dashboard.passesSummaryLine', {
-                  tokens: formatPassTokens(plan.ai_monthly_token_limit, unlimitedLabel),
+                  tokens: formatPassTokens(plan.ai_monthly_token_limit, unlimitedLabel, i18n.language),
                   vault: formatPassStorageMb(plan.vault_quota_mb, unlimitedLabel),
                   lifetime:
                     plan.max_active_lifetime_servers === null ||

@@ -54,6 +54,11 @@ const FENSTER: readonly FensterDefinition[] = [
   },
 ]
 
+/** Gehört ein Fehlercode zu einem der vier Token-Fenster, die der Chat als Banner sperrt? */
+export function istChatKontingentCode(code: string): boolean {
+  return FENSTER.some((fenster) => fenster.code === code)
+}
+
 function resetWert(resetAt: string | null): number {
   if (!resetAt) return Number.POSITIVE_INFINITY
   const ms = Date.parse(resetAt)

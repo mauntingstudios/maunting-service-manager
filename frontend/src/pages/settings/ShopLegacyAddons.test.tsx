@@ -62,6 +62,8 @@ describe('ShopLegacyAddons', () => {
     render(<ShopLegacyAddons />)
 
     expect(await screen.findByText('Alter Speicher')).toBeInTheDocument()
+    expect(screen.getByText(i18n.t('settings.shop.addons.katStorage'))).toBeInTheDocument()
+    expect(screen.queryByText('storage')).toBeNull()
     expect(screen.getByText(/maik/)).toBeInTheDocument()
     expect(screen.getByText(/Survival/)).toBeInTheDocument()
 

@@ -13,11 +13,17 @@ export function formatPassCurrency(cents: number, currency: string, locale: stri
   }
 }
 
-export function formatPassTokens(value: number | null | undefined, unlimitedLabel: string): string {
+export function formatPassTokens(
+  value: number | null | undefined,
+  unlimitedLabel: string,
+  locale = 'de-DE',
+): string {
   if (value === null || value === undefined) return unlimitedLabel
   if (value >= 1_000_000) {
-    const m = value / 1_000_000
-    return `${Number.isInteger(m) ? m : m.toFixed(1)} Mio.`
+    return new Intl.NumberFormat(locale, {
+      notation: 'compact',
+      maximumFractionDigits: 1,
+    }).format(value)
   }
   if (value >= 1_000) {
     return `${Math.round(value / 1_000)}k`

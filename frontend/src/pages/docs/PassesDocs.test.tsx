@@ -44,6 +44,9 @@ describe('PassesDocs', () => {
     expect(screen.getByText('reconcile_user_after_pass_change')).toBeInTheDocument()
     expect(screen.getByText('read_pass_planning_context')).toBeInTheDocument()
     expect(screen.getByText('propose_pass_plan_upsert')).toBeInTheDocument()
+    expect(screen.getByText('tier_roles')).toBeInTheDocument()
+    expect(screen.getByText('conflict_limits')).toBeInTheDocument()
+    expect(screen.getByText(/pass_plan_roles/)).toBeInTheDocument()
   })
 
   it('renders German translations without missing keys', async () => {

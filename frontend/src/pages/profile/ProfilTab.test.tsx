@@ -274,6 +274,30 @@ describe('ProfilTab (WYSIWYG-Profil)', () => {
     expect(useAuthStore.getState().user?.profile_banner_url).toBe('/api/cosmetics/31/asset')
   })
 
+  it('lädt die Kosmetikliste nach dem Ausrüsten nicht erneut', async () => {
+    vi.mocked(cosmeticsApi.equipMyCosmetics).mockResolvedValue({
+      items: [],
+      equipped: {
+        frame_id: 21,
+        banner_id: null,
+        background_id: null,
+        avatar_frame_url: '/api/cosmetics/21/asset',
+        profile_banner_url: null,
+        profile_background_url: null,
+      },
+    })
+
+    renderProfilTab()
+    await waitFor(() => expect(cosmeticsApi.getMyCosmetics).toHaveBeenCalledTimes(1))
+
+    fireEvent.click(screen.getByRole('button', { name: t('profile.appearance.editAvatarAria') }))
+    fireEvent.click(await screen.findByRole('button', { name: /Goldener Ring/i }))
+    await waitFor(() => {
+      expect(cosmeticsApi.equipMyCosmetics).toHaveBeenCalledWith({ frame_id: 21 })
+    })
+    expect(cosmeticsApi.getMyCosmetics).toHaveBeenCalledTimes(1)
+  })
+
   it('bearbeitet die Profilbeschreibung über den Bio-Dialog mit 500 Zeichen Limit', async () => {
     vi.mocked(socialApi.setOwnInfo).mockResolvedValue({
       text: 'Neuer Über-mich-Text',

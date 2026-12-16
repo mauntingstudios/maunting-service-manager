@@ -223,6 +223,25 @@ describe('ShopAddonsEditor', () => {
     ).toBeInTheDocument()
   })
 
+  it('bietet bei neuen Add-ons keine Legacy-Kategorie storage mehr an', async () => {
+    render(<ShopAddonsEditor />)
+    fireEvent.click(
+      await screen.findByRole('button', { name: i18n.t('settings.shop.addons.neu') }),
+    )
+    const dialog = await screen.findByRole('dialog')
+    fireEvent.click(
+      within(dialog).getByRole('button', { name: i18n.t('settings.shop.addons.kategorie') }),
+    )
+
+    const optionen = await screen.findAllByRole('option')
+    expect(
+      optionen.some((option) => option.textContent === i18n.t('settings.shop.addons.katStorage')),
+    ).toBe(false)
+    expect(
+      optionen.some((option) => option.textContent === i18n.t('settings.shop.addons.katVault')),
+    ).toBe(true)
+  })
+
   it('meldet bestehende Add-ons mit falschem Umfang, ohne sie zu loeschen', async () => {
     listAddonsMock.mockResolvedValue([
       {

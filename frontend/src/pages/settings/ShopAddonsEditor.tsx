@@ -97,6 +97,8 @@ const LEER: AddonDraft = {
   active: true,
 }
 
+// `storage` ist nur noch eine Altlast der Legacy-Liste und wird bei neuen
+// Add-ons nicht mehr angeboten.
 const KATEGORIE_REIHENFOLGE: ShopAddonCategory[] = [
   'role',
   'ai_quota',
@@ -104,7 +106,6 @@ const KATEGORIE_REIHENFOLGE: ShopAddonCategory[] = [
   'backups',
   'disk',
   'vault',
-  'storage',
 ]
 
 function nameZuSlug(text: string): string {
@@ -469,7 +470,13 @@ export function ShopAddonsEditor() {
     }
   }
 
-  const kategorieOptionen = KATEGORIE_REIHENFOLGE.map((kat) => ({
+  // Ein Alt-Add-on mit Kategorie `storage` behält seine Auswahl sichtbar,
+  // damit es sich auf disk oder vault umstellen lässt.
+  const kategorien =
+    draft.category === 'storage'
+      ? [...KATEGORIE_REIHENFOLGE, 'storage' as ShopAddonCategory]
+      : KATEGORIE_REIHENFOLGE
+  const kategorieOptionen = kategorien.map((kat) => ({
     value: kat,
     label: kategorieLabel(kat),
   }))
