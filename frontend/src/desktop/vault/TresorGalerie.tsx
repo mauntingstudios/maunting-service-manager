@@ -373,6 +373,8 @@ interface PendingKamera {
   medienId: number | null
   status: 'laedt' | 'bereit' | 'fehler'
   daten: AufnahmeVorschau | null
+  /** Die Wartezeit auf Upload und Übernahme ist abgelaufen. */
+  abgelaufen?: boolean
 }
 
 export function TresorGalerie({
@@ -996,7 +998,7 @@ export function TresorGalerie({
   }, [pendingKamera, liste])
 
   useEffect(() => {
-    if (!pendingKamera || isTeam || !userKey) return
+    if (pendingNonce == null || isTeam || !userKey) return
     let versuche = 0
     const anspruch = () => {
       void kameraJetztAnstossen()
@@ -1008,12 +1010,13 @@ export function TresorGalerie({
       versuche += 1
       if (versuche > 15) {
         window.clearInterval(timer)
+        setPendingKamera((p) => (p?.nonce === pendingNonce ? { ...p, abgelaufen: true } : p))
         return
       }
       anspruch()
     }, 1800)
     return () => window.clearInterval(timer)
-  }, [pendingKamera?.nonce, isTeam, userKey, bucketId])
+  }, [pendingNonce, isTeam, userKey, bucketId])
 
   // ── Darstellung ───────────────────────────────────────────────────────────
 
@@ -1685,13 +1688,11 @@ function KameraVorschauLichtbox({
   const istVideo = Boolean(daten?.typ?.startsWith('video/') || kamera.uri?.includes('/video/'))
 
   const hinweis =
-    sicherung?.eingerichtet && sicherung.warten === 'wlan'
-      ? t('mss.vault.fotos.wartenAufWlan')
-      : sicherung?.eingerichtet && sicherung.warten === 'akku'
-        ? t('mss.vault.fotos.wartenAufAkku')
-        : sicherung?.eingerichtet
-          ? t('mss.vault.fotos.wirdGesichert')
-          : t('mss.vault.fotos.nochNichtImTresor')
+    sicherung?.eingerichtet && sicherung.warten
+      ? t(`mss.vault.kamera.warten.${sicherung.warten}`)
+      : sicherung?.eingerichtet && !kamera.abgelaufen
+        ? t('mss.vault.fotos.wirdGesichert')
+        : t('mss.vault.fotos.nochNichtImTresor')
 
   return (
     <Lichtbox
@@ -1716,7 +1717,7 @@ function KameraVorschauLichtbox({
         )}
         <div
           role="status"
-          className="pointer-events-none absolute bottom-4 rounded-full bg-black/70 px-3 py-1.5 text-xs font-medium text-white backdrop-blur-md"
+          className="pointer-events-none absolute bottom-4 max-w-[90%] rounded-2xl bg-black/70 px-3 py-1.5 text-center text-xs font-medium text-white backdrop-blur-md"
         >
           {hinweis}
         </div>

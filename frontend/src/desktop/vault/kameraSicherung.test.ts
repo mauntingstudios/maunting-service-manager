@@ -139,6 +139,12 @@ describe('Einschalten', () => {
     expect(sicherungszugangAnlegen).not.toHaveBeenCalled()
   })
 
+  it('reicht einen Fehler beim Einrichten des Posteingangs weiter, statt ihn zu verschlucken', async () => {
+    vi.mocked(posteingangEinrichten).mockRejectedValue(new Error('Abgleich fehlgeschlagen'))
+    await expect(kameraEinschalten(BUCKET, NACHWEIS)).rejects.toThrow('Abgleich fehlgeschlagen')
+    expect(sicherungszugangAnlegen).not.toHaveBeenCalled()
+  })
+
   it('bleibt beim selben Gerät, wenn derselbe Tresor desselben Kontos schon eingerichtet ist', async () => {
     vi.mocked(tauri.kameraStand).mockResolvedValue(eingerichtet({ nurWlan: true }))
     await kameraEinschalten(BUCKET, NACHWEIS)

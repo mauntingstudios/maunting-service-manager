@@ -107,7 +107,6 @@ export function KameraSicherungKarte({ offline = false }: { offline?: boolean })
       const zweiter = await faktor.nachweis('kamera_sicherung')
       const ergebnis = await kameraEinschalten(bucket, { password: brauchtPasswort ? passwort : null, ...zweiter })
       if (ergebnis === 'ok') {
-        setNachweisOffen(false)
         setPasswort('')
         faktor.setCode('')
       } else if (ergebnis === 'eingang') {
@@ -118,6 +117,7 @@ export function KameraSicherungKarte({ offline = false }: { offline?: boolean })
     } catch (err) {
       toast.error(err instanceof Error && err.message ? err.message : t('mss.vault.kamera.fehler'))
     } finally {
+      setNachweisOffen(false)
       setBeschaeftigt(false)
     }
   }
@@ -216,7 +216,7 @@ export function KameraSicherungKarte({ offline = false }: { offline?: boolean })
           </div>
           <Switch
             aria-labelledby="kamera-sicherung"
-            checked={!!aktiv || (nachweisOffen && !offline)}
+            checked={!!aktiv}
             disabled={!bucket || beschaeftigt || offline}
             onCheckedChange={(wert: boolean) => void umschalten(wert)}
           />

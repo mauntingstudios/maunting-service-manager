@@ -162,6 +162,28 @@ describe('Einschalten', () => {
     await waitFor(() => expect(toasts()).toContain(i18n.t('mss.vault.kamera.zugriff.teilweise')))
   })
 
+  it('zeigt den Schalter nicht als an, wenn das Einschalten scheitert', async () => {
+    vi.mocked(kamera.kameraEinschalten).mockResolvedValue('eingang')
+    zeigen()
+    fireEvent.click(schalter())
+    expect(schalter()).not.toBeChecked()
+    fireEvent.change(screen.getByLabelText(i18n.t('mss.vault.kamera.passwortLabel')), { target: { value: PASSWORT } })
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('mss.vault.kamera.einschalten') }))
+    await waitFor(() => expect(toasts()).toContain(i18n.t('mss.vault.kamera.eingangFehlt')))
+    expect(schalter()).not.toBeChecked()
+    expect(screen.queryByRole('button', { name: i18n.t('mss.vault.kamera.einschalten') })).toBeNull()
+  })
+
+  it('zeigt den Schalter bei einem Fehler nicht als an und nennt den Grund', async () => {
+    vi.mocked(kamera.kameraEinschalten).mockRejectedValue(new Error('Abgleich fehlgeschlagen'))
+    zeigen()
+    fireEvent.click(schalter())
+    fireEvent.change(screen.getByLabelText(i18n.t('mss.vault.kamera.passwortLabel')), { target: { value: PASSWORT } })
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('mss.vault.kamera.einschalten') }))
+    await waitFor(() => expect(toasts()).toContain('Abgleich fehlgeschlagen'))
+    expect(schalter()).not.toBeChecked()
+  })
+
   it('fragt an derselben Stelle neu, wenn der Zugang weggefallen ist', () => {
     kamera.useKameraSicherung.setState({ stand: { ...STAND, warten: 'zugang' } })
     zeigen()
