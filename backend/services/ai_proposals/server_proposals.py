@@ -1197,7 +1197,14 @@ def _ai_tarif_role_payload(db: Session, user: User, arguments: dict) -> tuple[di
     die Registry sonst verhindert.
     """
     from services import ai_limit_service, permission_service
+    from services.panel_settings_service import passes_enabled
     from services.permission_catalog import SYSTEM_ROLE_NAMES
+
+    if passes_enabled(db=db):
+        raise AiActionValidationError(
+            "Das Pass-System ist aktiv. KI-Kontingente werden in den Pass-Stufen "
+            "verwaltet; Tarifrollen mit KI-Kontingenten sind deaktiviert."
+        )
 
     erlaubt = {"name", "description", *ai_limit_service.LIMIT_FIELDS}
     if set(arguments) - erlaubt:
@@ -2220,6 +2227,11 @@ def _execute_hoster_write(db: Session, *, user: User, tool_name: str, payload: d
     einen Schluessel nur dann nicht ausplaudern, wenn es ihn nie gesehen hat.
     """
     from services import ai_limit_service, hoster_integration_service, role_service
+    from services.panel_settings_service import passes_enabled
+
+    if tool_name == "propose_ai_tarif_role" and passes_enabled(db=db):
+        # Bei aktivem Pass verwaltet Singra Kontingente ueber Pass-Stufen.
+        raise AiActionStateError("AI_ACTION_HOSTER_REJECTED")
 
     try:
         if tool_name == "propose_ai_tarif_role":

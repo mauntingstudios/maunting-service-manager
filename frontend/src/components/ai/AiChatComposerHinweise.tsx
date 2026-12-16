@@ -1,9 +1,13 @@
-import { ListPlus, X } from 'lucide-react'
+import { ListPlus, TriangleAlert, X } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
+import { useNavigate } from 'react-router-dom'
 
 import type { AiAttachment, AiMessage } from '@/api/ai'
-import { ChatComposerBanner, Kurzinfo } from '@maunting/ui'
+import { Button, ChatComposerBanner, Kurzinfo } from '@maunting/ui'
+import { getPassBrandName } from '@/stores/passSummaryStore'
+import { usePublicSettingsStore } from '@/stores/publicSettingsStore'
 
+import { formatiereDatumZeit, formatiereUhrzeit, type ChatKontingentSperre } from './aiQuotaBlock'
 import { AiAnhangLeiste } from './anhaenge/AiAnhangLeiste'
 import { AiMemoryNotice } from './AiMemoryNotice'
 
@@ -35,6 +39,63 @@ interface Props {
   gefilterteSlashBefehle: SlashBefehl[]
   slashIndex: number
   setSlashIndex: (index: number) => void
+  kontingentSperre: ChatKontingentSperre | null
+}
+
+function KontingentBanner({ sperre }: { sperre: ChatKontingentSperre }) {
+  const { t, i18n } = useTranslation()
+  const navigate = useNavigate()
+  const passesEnabled = usePublicSettingsStore((s) => s.passes_enabled)
+  const defaultPassName = usePublicSettingsStore((s) => s.default_pass_name)
+  const customName = usePublicSettingsStore((s) => s.branding?.custom_name)
+  const brandName = defaultPassName || getPassBrandName(customName)
+  const zahl = new Intl.NumberFormat(i18n.language)
+
+  const titel = sperre.art === 'permanently_blocked'
+    ? t('ai.chat.quotaBlock.permanentlyBlocked')
+    : t(`ai.chat.quotaBlock.title.${sperre.fensterKey}`)
+  let freigabeText: string | null = null
+  if (sperre.resetAt) {
+    const resetMs = Date.parse(sperre.resetAt)
+    const innerhalb24h = Number.isFinite(resetMs) && resetMs - Date.now() <= 24 * 60 * 60 * 1000
+    freigabeText = innerhalb24h
+      ? t('ai.chat.quotaBlock.resetTime', { time: formatiereUhrzeit(sperre.resetAt, i18n.language) })
+      : t('ai.chat.quotaBlock.resetDateTime', {
+          dateTime: formatiereDatumZeit(sperre.resetAt, i18n.language),
+        })
+  }
+
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      className="mb-2 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-status-warning/40 bg-status-warning/10 px-4 py-3 text-xs text-on-surface"
+    >
+      <div className="flex min-w-0 flex-1 items-start gap-2.5">
+        <TriangleAlert className="mt-0.5 h-4 w-4 shrink-0 text-status-warning" aria-hidden="true" />
+        <div className="space-y-1">
+          <p className="font-semibold">{titel}</p>
+          <p>
+            {t('ai.chat.quotaBlock.usage', {
+              used: zahl.format(sperre.used),
+              limit: zahl.format(sperre.limit),
+            })}
+          </p>
+          {freigabeText && <p>{freigabeText}</p>}
+        </div>
+      </div>
+      <Button
+        type="button"
+        size="sm"
+        variant="secondary"
+        onClick={() => navigate(passesEnabled ? '/passes' : '/profile?tab=ai')}
+      >
+        {passesEnabled
+          ? t('ai.chat.quotaBlock.openPass', { brand: brandName })
+          : t('ai.chat.quotaBlock.openProfile')}
+      </Button>
+    </div>
+  )
 }
 
 /**
@@ -60,11 +121,13 @@ export function AiChatComposerHinweise({
   gefilterteSlashBefehle,
   slashIndex,
   setSlashIndex,
+  kontingentSperre,
 }: Props) {
   const { t } = useTranslation()
 
   return (
     <>
+            {kontingentSperre && <KontingentBanner sperre={kontingentSperre} />}
             {memoryNoticeDue && scopeKind !== 'docs' && (
               <AiMemoryNotice onAnswered={() => onMemoryNoticeAnswered()} />
             )}

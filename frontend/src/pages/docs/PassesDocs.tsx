@@ -31,6 +31,9 @@ const NAMING_ITEMS = [
   'branding.custom_name',
   'roles_vs_passes',
   'passes_disabled_fallback',
+  'one_way_rule',
+  'soft_cap_downgrade',
+  'quota_lock',
 ] as const
 
 const PLAN_ITEMS = [

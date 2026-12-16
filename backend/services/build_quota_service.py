@@ -6,9 +6,8 @@ Dritter Rechner nach demselben Muster wie `ai_quota_service` und
 1. Owner: freie Grenzen.
 2. Grundwert: **Pass an** -> Pass-Stufe. **Pass aus** -> hoechster Rollenwert;
    ohne Rolle gilt der Standard.
-3. Add-ons addieren. Eine Add-on-Rolle zaehlt genau einmal: bei aktivem Pass
-   hier, ohne Pass ueber die Rolle selbst.
-4. Ein leeres Feld einer Add-on-Rolle gibt nichts dazu.
+3. Add-on-Rollen liefern bei aktivem Pass nur Berechtigungen, keine
+   Build-Mengen; ohne Pass stecken sie schon in den Rollen.
 """
 
 from __future__ import annotations
@@ -18,7 +17,7 @@ from dataclasses import dataclass, field
 from sqlalchemy.orm import Session
 
 from models import RoleFrontendBuildQuota, User
-from services import addon_quota_service, role_service
+from services import role_service
 
 ORIGIN_OWNER = "owner"
 ORIGIN_PASS = "pass"
@@ -107,14 +106,11 @@ def resolve(db: Session, user: User | None) -> BuildQuota:
     from services import pass_entitlement_service
 
     plan = pass_entitlement_service.get_effective_pass_plan(db, user)
-    addon_role_ids = set(
-        addon_quota_service.role_ids(addon_quota_service.account_rows(db, user.id))
-    )
 
     if plan is not None:
         origin = ORIGIN_PASS
         base = {name: int(getattr(plan, attr)) for name, attr in _PLAN_FIELDS.items()}
-        addon_rows = _role_rows(db, sorted(addon_role_ids))
+        addon_rows: list[RoleFrontendBuildQuota] = []
     else:
         origin = ORIGIN_ROLES
         rows = _role_rows(db, role_service.effective_user_role_ids(db, user))

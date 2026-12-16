@@ -637,6 +637,11 @@ def tresor_speicher_setzen(
     actor: User = Depends(require_global("panel.settings.write")),
     __: None = Depends(verify_csrf),
 ) -> dict:
+    if passes_enabled(db=db):
+        raise HTTPException(
+            status_code=409,
+            detail="Das Pass-System ist aktiv. Der Tresorspeicher wird in den Pass-Stufen verwaltet; Rollen legen nur Berechtigungen fest.",
+        )
     try:
         vault_blob_service.rolle_speicher_aendern(db, actor.id, role_id, req.quota_bytes)
     except vault_blob_service.RolleFehlt as fehler:

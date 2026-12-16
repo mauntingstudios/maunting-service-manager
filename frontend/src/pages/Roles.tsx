@@ -8,6 +8,7 @@ import { toast } from '@/stores/toastStore'
 import { confirm } from '@/stores/confirmStore'
 import { useHasPermission } from '@/hooks/useHasPermission'
 import { useRolePreviewStore } from '@/stores/rolePreviewStore'
+import { usePublicSettingsStore } from '@/stores/publicSettingsStore'
 import type { PermissionCatalog, Role } from '@/types/permissions'
 import { PermissionEditor } from '@/features/permissions/PermissionEditor'
 import { PANEL_HOME } from '@/lib/panelWege'
@@ -56,6 +57,7 @@ interface RoleFormProps {
 
 function RoleForm({ catalog, initial, onSubmit, onCancel }: RoleFormProps) {
   const { t } = useTranslation()
+  const passesEnabled = usePublicSettingsStore((s) => s.passes_enabled)
   const isAdminRole = initial?.is_system && initial?.name === 'admin'
   const [name, setName] = useState(initial?.name ?? '')
   const [description, setDescription] = useState(initial?.description ?? '')
@@ -74,6 +76,7 @@ function RoleForm({ catalog, initial, onSubmit, onCancel }: RoleFormProps) {
       setMaxStorageMb(256)
       return
     }
+    if (passesEnabled) return
     let active = true
     rbacApi
       .getRoleAiProjectQuota(initial.id)
@@ -89,7 +92,7 @@ function RoleForm({ catalog, initial, onSubmit, onCancel }: RoleFormProps) {
     return () => {
       active = false
     }
-  }, [initial?.id])
+  }, [initial?.id, passesEnabled])
 
   const allPerms = useMemo(() => [
     ...catalog.global_permissions,
@@ -106,7 +109,7 @@ function RoleForm({ catalog, initial, onSubmit, onCancel }: RoleFormProps) {
         Array.from(selected).sort(),
         color,
         icon || null,
-        { max_projects: maxProjects, max_storage_mb: maxStorageMb },
+        passesEnabled ? undefined : { max_projects: maxProjects, max_storage_mb: maxStorageMb },
       )
     } finally {
       setSaving(false)
@@ -190,32 +193,33 @@ function RoleForm({ catalog, initial, onSubmit, onCancel }: RoleFormProps) {
         maxLength={255}
       />
 
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4 rounded-xl border border-outline-variant/30 bg-surface-container-low/40 p-4">
-        <Input
-          label={t('roles.aiProjectQuota.maxProjects')}
-          type="number"
-          min={0}
-          max={1000}
-          value={String(maxProjects)}
-          onChange={(e) => setMaxProjects(Math.max(0, Number(e.target.value) || 0))}
-          disabled={saving || isAdminRole}
-        />
-        <Input
-          label={t('roles.aiProjectQuota.maxStorageMb')}
-          type="number"
-          min={0}
-          max={102400}
-          value={String(maxStorageMb)}
-          onChange={(e) => setMaxStorageMb(Math.max(0, Number(e.target.value) || 0))}
-          disabled={saving || isAdminRole}
-        />
-        <p className="md:col-span-2 text-xs text-on-surface-variant">
-          {t('roles.aiProjectQuota.hint')}
-        </p>
-        <div className="md:col-span-2">
-          <PassActiveQuotaBanner />
+      {passesEnabled ? (
+        <PassActiveQuotaBanner scope="roles" />
+      ) : (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 rounded-xl border border-outline-variant/30 bg-surface-container-low/40 p-4">
+          <Input
+            label={t('roles.aiProjectQuota.maxProjects')}
+            type="number"
+            min={0}
+            max={1000}
+            value={String(maxProjects)}
+            onChange={(e) => setMaxProjects(Math.max(0, Number(e.target.value) || 0))}
+            disabled={saving || isAdminRole}
+          />
+          <Input
+            label={t('roles.aiProjectQuota.maxStorageMb')}
+            type="number"
+            min={0}
+            max={102400}
+            value={String(maxStorageMb)}
+            onChange={(e) => setMaxStorageMb(Math.max(0, Number(e.target.value) || 0))}
+            disabled={saving || isAdminRole}
+          />
+          <p className="md:col-span-2 text-xs text-on-surface-variant">
+            {t('roles.aiProjectQuota.hint')}
+          </p>
         </div>
-      </div>
+      )}
 
       <div className="space-y-2">
         <span className="block font-label-md text-label-md text-on-surface-variant uppercase tracking-wider">
@@ -249,6 +253,7 @@ export function Roles() {
   const { t } = useTranslation()
   const navigate = useNavigate()
   const canManage = useHasPermission('roles.manage')
+  const passesEnabled = usePublicSettingsStore((s) => s.passes_enabled)
   const startPanelRolePreview = useRolePreviewStore((s) => s.startPanelRolePreview)
   const [catalog, setCatalog] = useState<PermissionCatalog | null>(null)
   const [roles, setRoles] = useState<Role[]>([])
@@ -282,7 +287,7 @@ export function Roles() {
   ) => {
     try {
       const created = await rbacApi.createRole({ name, description, permissions, color, icon })
-      if (aiProjectQuota) {
+      if (aiProjectQuota && !passesEnabled) {
         await rbacApi.setRoleAiProjectQuota(created.id, aiProjectQuota)
       }
       toast.success(t('roles.created'))
@@ -310,7 +315,7 @@ export function Roles() {
         color,
         icon,
       })
-      if (aiProjectQuota && !(role.is_system && role.name === 'admin')) {
+      if (aiProjectQuota && !passesEnabled && !(role.is_system && role.name === 'admin')) {
         await rbacApi.setRoleAiProjectQuota(role.id, aiProjectQuota)
       }
       toast.success(t('roles.updated'))

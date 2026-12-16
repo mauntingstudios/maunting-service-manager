@@ -12,6 +12,7 @@ import {
   type AiProviderAvailable,
   type AiRunInfo,
   type AiSkillSummary,
+  type AiUsageMine,
   type AiVoiceConfig,
 } from '@/api/ai'
 import { api, SanitizedApiError } from '@/api/client'
@@ -38,6 +39,7 @@ import { mergeEntries } from './AiVerlauf'
 import { WorkerLeiste } from './WorkerLeiste'
 import { WorkerSplitLayout } from './WorkerSplitLayout'
 import { useAiLauf } from './useAiLauf'
+import { ermittleChatKontingentSperre, formatiereUhrzeit } from './aiQuotaBlock'
 import { useAiDiktat } from './useAiDiktat'
 import { useAiGeoAnalyse } from './useAiGeoAnalyse'
 import { useAiNachrichtenAktionen } from './useAiNachrichtenAktionen'
@@ -127,7 +129,7 @@ export function AiChat({
   beispielSchluessel = SERVER_BEISPIELE,
   appFaehigkeiten,
 }: AiChatProps = {}) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const navigate = useNavigate()
   const canAttach = useHasPermission('ai.attachments.use')
   const canUseAutonomy = useHasPermission('ai.autonomous.use')
@@ -228,6 +230,69 @@ export function AiChat({
     onProviderChange,
   })
 
+  const [usage, setUsage] = useState<AiUsageMine | null>(null)
+  const [letzterQuotaFehlerCode, setLetzterQuotaFehlerCode] = useState<string | null>(null)
+  const [jetztMs, setJetztMs] = useState(() => Date.now())
+  const letzterEntwurfRef = useRef('')
+
+  const ladeUsage = useCallback(async () => {
+    try {
+      const daten = await aiApi.getMyUsage()
+      if (mountedRef.current) setUsage(daten)
+    } catch (err) {
+      still(err, 'ai.usage')
+    }
+  }, [])
+
+  useEffect(() => {
+    void ladeUsage()
+  }, [providerId, ladeUsage])
+
+  const onDone = useCallback(() => {
+    letzterEntwurfRef.current = ''
+    void ladeUsage()
+  }, [ladeUsage])
+
+  const onKontingentFehler = useCallback((code: string) => {
+    setLetzterQuotaFehlerCode(code)
+    const entwurf = letzterEntwurfRef.current
+    if (entwurf) {
+      setInput((bisher) => (bisher.trim() ? bisher : entwurf))
+      letzterEntwurfRef.current = ''
+    }
+    void ladeUsage()
+  }, [ladeUsage])
+
+  const istSingraRouter = aktiverProvider?.provider_kind === 'singra_router'
+  const kontingentSperre = useMemo(
+    () => ermittleChatKontingentSperre(usage, {
+      istSingraRouter,
+      letzterQuotaFehlerCode,
+      jetztMs,
+    }),
+    [usage, istSingraRouter, letzterQuotaFehlerCode, jetztMs],
+  )
+
+  useEffect(() => {
+    const resetAt = kontingentSperre?.resetAt
+    if (!resetAt) return
+    const ziel = Date.parse(resetAt)
+    if (!Number.isFinite(ziel)) return
+    const rest = ziel - Date.now()
+    if (rest <= 0) {
+      setJetztMs(Date.now())
+      setLetzterQuotaFehlerCode(null)
+      void ladeUsage()
+      return
+    }
+    const timer = window.setTimeout(() => {
+      setJetztMs(Date.now())
+      setLetzterQuotaFehlerCode(null)
+      void ladeUsage()
+    }, Math.min(rest + 500, 2_147_483_647))
+    return () => window.clearTimeout(timer)
+  }, [kontingentSperre?.resetAt, ladeUsage])
+
   const {
     entries,
     setEntries,
@@ -252,6 +317,8 @@ export function AiChat({
       lastResolvedDraftIdRef.current = newId
       onResolveConversationId?.(newId)
     },
+    onDone,
+    onKontingentFehler,
     api: chatApi,
   })
 
@@ -745,19 +812,20 @@ export function AiChat({
 
   const enqueueMessage = useCallback((content: string) => {
     const text = content.trim()
-    if (!text) return
+    if (!text || kontingentSperre) return
     setQueuedMessages((q) => [...q, text])
     setInput('')
-  }, [])
+  }, [kontingentSperre])
 
   const sendImmediatelyAndInterrupt = useCallback(async (content: string) => {
     const rawText = content.trim()
     const mitAnhaengen = offeneAnhaenge.length > 0
-    if ((!rawText && !mitAnhaengen) || !providerId) return
+    if ((!rawText && !mitAnhaengen) || !providerId || kontingentSperre) return
     const text = replyingTo
       ? `> ${replyingTo.role === 'assistant' ? 'Singra' : 'Ich'}: ${replyingTo.content.trim().slice(0, 180).replace(/\n/g, ' ')}\n\n${rawText}`
       : rawText
     window.dispatchEvent(new CustomEvent('msm:ai-message-sent'))
+    letzterEntwurfRef.current = rawText
     setInput('')
     setReplyingTo(null)
     nachUntenMerken()
@@ -765,11 +833,11 @@ export function AiChat({
       await stoppeLauf()
     }
     await sendContent(text, mitAnhaengen)
-  }, [nachUntenMerken, offeneAnhaenge.length, providerId, replyingTo, sendContent, stoppeLauf, streaming])
+  }, [kontingentSperre, nachUntenMerken, offeneAnhaenge.length, providerId, replyingTo, sendContent, stoppeLauf, streaming])
 
   const submitEdit = async (messageId: string, overrideText?: string) => {
     const content = (overrideText ?? input).trim()
-    if (!content || !providerId || streaming) return
+    if (!content || !providerId || streaming || kontingentSperre) return
     try {
       await chatApi.editMessage(messageId, content)
     } catch (error: unknown) {
@@ -793,7 +861,7 @@ export function AiChat({
 
   const send = async (event: React.FormEvent) => {
     event.preventDefault()
-    if (uploading || !providerId) return
+    if (uploading || !providerId || kontingentSperre) return
     if (editingMessage) {
       await submitEdit(editingMessage.id, input)
       return
@@ -810,6 +878,7 @@ export function AiChat({
       setReplyingTo(null)
       return
     }
+    if (rawContent) letzterEntwurfRef.current = rawContent
     setInput('')
     setReplyingTo(null)
     nachUntenMerken()
@@ -897,6 +966,17 @@ export function AiChat({
 
   const busy = streaming || uploading
   const empty = entries.length === 0
+  const platzhalter = kontingentSperre
+    ? kontingentSperre.resetAt
+      ? t('ai.chat.quotaPlaceholder', {
+          time: formatiereUhrzeit(kontingentSperre.resetAt, i18n.language),
+        })
+      : t('ai.chat.quotaPlaceholderPermanent')
+    : streaming
+      ? 'Nachricht in Warteschlange einreihen oder mit Alt+Enter sofort senden…'
+      : singraShell
+        ? 'Schreib eine Nachricht …'
+        : t('ai.chat.placeholder')
 
   return (
     <RegionalAnalysisLayout
@@ -1113,6 +1193,7 @@ export function AiChat({
                   gefilterteSlashBefehle={gefilterteSlashBefehle}
                   slashIndex={slashIndex}
                   setSlashIndex={setSlashIndex}
+                  kontingentSperre={kontingentSperre}
                 />
 
                 <div
@@ -1238,14 +1319,8 @@ export function AiChat({
                             }
                           }
                         }}
-                        placeholder={
-                          streaming
-                            ? 'Nachricht in Warteschlange einreihen oder mit Alt+Enter sofort senden…'
-                            : singraShell
-                              ? 'Schreib eine Nachricht …'
-                              : t('ai.chat.placeholder')
-                        }
-                        disabled={uploading || availableProviders.length === 0}
+                        placeholder={platzhalter}
+                        disabled={uploading || availableProviders.length === 0 || Boolean(kontingentSperre)}
                         aria-label={editingMessage ? t('ai.chat.edit', 'Nachricht bearbeiten') : t('ai.chat.message')}
                       />
 
@@ -1261,6 +1336,7 @@ export function AiChat({
                             onKamera={() => setKameraOffen(true)}
                             onSpeicher={() => setSpeicherOffen(true)}
                             onTools={() => navigate('/ai?bereich=tools')}
+                            gesperrt={Boolean(kontingentSperre)}
                           />
                           {canAttach && !singraShell && (
                             <Kurzinfo text={t('ai.attachments.storageTitle')} lage="oben" seite="anfang" aussen="shrink-0">
@@ -1270,6 +1346,7 @@ export function AiChat({
                                 size="icon"
                                 className="h-8 w-8 rounded-full text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface"
                                 aria-label={t('ai.attachments.storageTitle')}
+                                disabled={Boolean(kontingentSperre)}
                                 onClick={() => setSpeicherOffen(true)}
                               >
                                 <HardDrive className="h-3.5 w-3.5" aria-hidden="true" />
@@ -1312,6 +1389,7 @@ export function AiChat({
                           onStop={() => void stoppeLauf()}
                           onEnqueue={(text) => enqueueMessage(text)}
                           onSendNowInterrupt={(text) => void sendImmediatelyAndInterrupt(text)}
+                          kontingentGesperrt={Boolean(kontingentSperre)}
                         />
                       </div>
                     </>

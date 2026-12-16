@@ -1,9 +1,11 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import * as client from '@/api/client'
 import i18n from '@/i18n'
 import { usePermissionsStore } from '@/stores/permissionsStore'
+import { usePublicSettingsStore } from '@/stores/publicSettingsStore'
 import type { MePermissions } from '@/types/permissions'
 import { VaultStorageTab, type RollenSpeicher } from './VaultStorageTab'
 
@@ -24,6 +26,7 @@ describe('VaultStorageTab', () => {
 
   beforeEach(async () => {
     await i18n.changeLanguage('de')
+    usePublicSettingsStore.setState({ passes_enabled: false })
     api.mockReset()
     liste = [
       { role_id: 1, role_name: 'admin', quota_bytes: null },
@@ -31,6 +34,21 @@ describe('VaultStorageTab', () => {
     ]
     api.mockImplementation(((pfad: string) =>
       Promise.resolve(pfad === '/settings/tresor-speicher' ? liste : { ok: true })) as unknown as typeof client.api)
+  })
+
+  it('zeigt bei aktivem Pass nur den Hinweis und laedt die Rollenliste nicht', async () => {
+    usePublicSettingsStore.setState({ passes_enabled: true })
+    usePermissionsStore.setState({ me: rechte(['panel.settings.read', 'panel.settings.write']), isLoading: false, error: null })
+    try {
+      render(<MemoryRouter><VaultStorageTab /></MemoryRouter>)
+
+      expect(await screen.findByText(/nicht pro Rolle einstellbar/)).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: i18n.t('common.save') })).not.toBeInTheDocument()
+      expect(screen.queryByRole('textbox')).not.toBeInTheDocument()
+      expect(api).not.toHaveBeenCalled()
+    } finally {
+      usePublicSettingsStore.setState({ passes_enabled: false })
+    }
   })
 
   it('zeigt zuerst die Rolle mit Speicher und speichert den Wert in Bytes', async () => {

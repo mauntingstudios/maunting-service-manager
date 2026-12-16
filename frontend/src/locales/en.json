@@ -701,7 +701,7 @@
     "routerOnly": "Require Singra Router only",
     "routerOnlyHint": "Members of this role only use Singra Router in chat and cannot select individual provider models directly.",
     "softCapDowngrade": "Soft-cap on 5h limit",
-    "softCapDowngradeHint": "When the 5-hour quota is reached, the router switches to fallback and eco models instead of blocking while daily and monthly limits allow it.",
+    "softCapDowngradeHint": "Off: reaching the 5-hour quota blocks hard. On: only Singra router falls back to the fallback pool while 24h, 7d and 30d limits allow it. Direct single providers block hard on the 5h limit even with soft-cap.",
     "providerModelAccess": "Provider & model access",
     "providerModelAccessDesc": "Controls which globally configured AI providers and models are available.",
     "providerModeAria": "{{name}} mode: {{scope}}",
@@ -1335,6 +1335,22 @@
       "noResponse": "No response received.",
       "failed": "This response could not be completed.",
       "placeholder": "Enter a message …",
+      "quotaPlaceholder": "Quota reached – available again from {{time}}",
+      "quotaPlaceholderPermanent": "No AI quota enabled",
+      "quotaBlock": {
+        "permanentlyBlocked": "No AI quota enabled",
+        "title": {
+          "fiveHours": "5-hour quota reached",
+          "today": "24-hour quota reached",
+          "week": "7-day quota reached",
+          "month": "30-day quota reached"
+        },
+        "usage": "Used {{used}} / {{limit}} tokens",
+        "resetTime": "You can write again from {{time}}.",
+        "resetDateTime": "You can write again from {{dateTime}}.",
+        "openPass": "View {{brand}}",
+        "openProfile": "View quota in profile"
+      },
       "dictationStart": "Dictate message",
       "dictationStop": "Stop recording",
       "dictationCancel": "Discard recording",
@@ -5434,6 +5450,8 @@
         "rollenVorschauTitel": "Included role quotas",
         "rollenVorschauLeer": "This role currently has no vault storage or AI quotas configured. Set them under Vault storage or AI settings if needed.",
         "rollenHinweis": "Vault and AI quotas are configured centrally per role and apply automatically on purchase.",
+        "rollenKontingentTitel": "Included role quotas",
+        "rollenKontingentHinweis": "While passes are active, roles grant permissions only. Extra amounts are sold through the add-on categories AI quota, vault, backups, storage and slots.",
         "keineRolle": "No role",
         "sortierung": "Sort order",
         "einheitTokens": "Tokens",
@@ -14675,7 +14693,12 @@
     "openCosmetics": "My collection & templates",
     "shopOnlyHint": "You can subscribe to or upgrade your pass in the shop. Manage your subscription and view status here.",
     "goToShop": "Go to shop",
-    "roleQuotaNotice": "Managed via {{brand}}: While passes are active, AI, Vault, project, backup, and lifetime limits follow each account's active pass tier. Roles control permissions only.",
+    "roleQuotaNotice": "While {{brand}} is active, quotas cannot be set per role here. Roles grant permissions only; all limits live under Settings → Passes.",
+    "activeQuotaNotice": {
+      "ai": "While {{brand}} is active, your AI quotas come solely from your pass tier, including the Free tier. They cannot be set per role here; roles grant permissions only. All limits live under Settings → Passes.",
+      "vault": "While {{brand}} is active, vault storage comes solely from your pass tier, including the Free tier. It cannot be set per role here; roles grant permissions only. All limits live under Settings → Passes.",
+      "roles": "While {{brand}} is active, this role grants permissions only. Quotas such as AI projects and project storage come solely from the pass tier and live under Settings → Passes."
+    },
     "activeNow": "Active plan",
     "currentBadge": "Active",
     "includedByDefault": "Included by default",
@@ -14993,8 +15016,10 @@
       "fieldAiAttachmentMb": "Max AI data storage (MB)",
       "fieldAiContext": "Max context tokens",
       "fieldAiRouterOnly": "Restrict to Singra router",
+      "fieldAiRouterOnlyHint": "On: members of this tier use Singra Router exclusively in chat and cannot select individual models directly.",
       "fieldAiSoftCap": "Soft cap when 5-hour quota is exhausted",
-      "modelAccessFallbackHint": "Without its own model release and without a forced router, the account's role model rights apply (own roles and this tier's roles).",
+      "fieldAiSoftCapHint": "Off: the 5-hour limit blocks hard. On: Singra Router falls back to the fallback pool after the 5h quota is exhausted while 24h, 7d and 30d limits allow it. Direct single providers always block hard on the 5h limit.",
+      "modelAccessFallbackHint": "This tier's model release is final: no forced router, no “all models”, no fallback to role rights. Without selected models, this tier has no chat models.",
       "fieldVaultMb": "Vault storage (MB)",
       "fieldAiProjects": "Max AI projects",
       "fieldAiProjectMb": "AI project storage (MB)",
@@ -15144,11 +15169,23 @@
         },
         "roles_vs_passes": {
           "badge": "Single source of truth",
-          "body": "While passes are active, Roles control permissions only; AI, Vault, backup, lifetime, and team limits come from the user's active Pass tier."
+          "body": "While passes are active, Roles control permissions only; AI, Vault, backup, lifetime, and team limits come from the active Pass tier."
         },
         "passes_disabled_fallback": {
           "badge": "Fallback",
-          "body": "When disabled or when no pass tiers exist, existing Role quotas continue applying without changes."
+          "body": "When passes are disabled, existing Role quotas apply again; no data is deleted."
+        },
+        "one_way_rule": {
+          "badge": "One-way rule",
+          "body": "Even the Free tier supplies all amounts alone; high role values are never mixed in as a floor while passes are active. Only passes_enabled = false switches back to roles."
+        },
+        "soft_cap_downgrade": {
+          "badge": "5h soft-cap",
+          "body": "ai_soft_cap_downgrade applies to Singra Router only: when the 5h quota is full, the router falls back to the fallback pool while 24h, 7d and 30d limits allow it. Direct single providers always block hard on the 5h limit."
+        },
+        "quota_lock": {
+          "badge": "Visible lock",
+          "body": "The AI chat shows the exhausted window as a banner, locks input and names the exact release time from the usage calculation; it unlocks automatically when the time has passed."
         }
       }
     },
@@ -15206,8 +15243,8 @@
           "body": "Bought extra player slots reach the server configuration through shop_slot_service."
         },
         "pass_entitlement_service": {
-          "badge": "Open implementation",
-          "body": "Extra AI tokens, backup slots, and backup storage are not part of the quota calculation yet. That merge is still open."
+          "badge": "Implemented",
+          "body": "Extra AI tokens, vault storage and backup slots feed the quota calculation; with passes active, role add-ons grant permissions only, not amounts."
         }
       }
     },

@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import * as client from '@/api/client'
 import i18n from '@/i18n'
+import { usePublicSettingsStore } from '@/stores/publicSettingsStore'
 import { useToastStore } from '@/stores/toastStore'
 import { AiTab, type AiRoleLimits } from './AiTab'
 
@@ -15,7 +16,9 @@ vi.mock('@/api/client', async (importOriginal) => ({
 }))
 vi.mock('./AiProvidersSettings', () => ({ AiProvidersSettings: () => null }))
 vi.mock('@/components/passes/PassActiveQuotaBanner', () => ({
-  PassActiveQuotaBanner: () => null,
+  PassActiveQuotaBanner: ({ scope }: { scope?: string }) => (
+    <div data-testid="pass-banner" data-scope={scope ?? 'default'} />
+  ),
 }))
 vi.mock('./AiRouterSettingsCard', () => ({ AiRouterSettingsCard: () => null }))
 
@@ -133,10 +136,25 @@ function respond(path: string): Promise<unknown> {
 describe('AiTab', () => {
   beforeEach(async () => {
     await i18n.changeLanguage('de')
+    usePublicSettingsStore.setState({ passes_enabled: false })
     permissions.mockReturnValue(true)
     useToastStore.setState({ toasts: [] })
     vi.mocked(client.api).mockReset()
     vi.mocked(client.api).mockImplementation((path: string) => respond(path) as never)
+  })
+
+  it('blendet bei aktivem Pass die Rollen-Limits aus und laedt sie nicht', async () => {
+    usePublicSettingsStore.setState({ passes_enabled: true })
+    try {
+      render(<AiTab initialTab="limits" />)
+
+      expect(await screen.findByTestId('pass-banner')).toHaveAttribute('data-scope', 'ai')
+      expect(screen.getByText(i18n.t('aiSettings.title'))).toBeInTheDocument()
+      expect(screen.queryByText(i18n.t('aiSettings.selectRole'))).not.toBeInTheDocument()
+      expect(client.api).not.toHaveBeenCalledWith('/ai/settings/role-limits')
+    } finally {
+      usePublicSettingsStore.setState({ passes_enabled: false })
+    }
   })
 
   it('loads role limits and saves a complete set including unlimited', async () => {

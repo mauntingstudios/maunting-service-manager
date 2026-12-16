@@ -138,7 +138,9 @@ def test_mit_pass_gilt_die_stufe(db: Session, regular_user: User):
     assert quota.source_of("max_cpu_cores") == build_quota_service.ORIGIN_PASS
 
 
-def test_addon_rolle_addiert_bei_aktivem_pass(db: Session, regular_user: User):
+def test_addon_rolle_addiert_nichts_bei_aktivem_pass(
+    db: Session, regular_user: User
+):
     _set_passes(db, True)
     addon_role = _role(db, cpu=3, memory_mb=2048)
     role_service.set_user_roles(db, regular_user, [addon_role.id])
@@ -147,9 +149,9 @@ def test_addon_rolle_addiert_bei_aktivem_pass(db: Session, regular_user: User):
     quota = build_quota_service.resolve(db, regular_user)
     plan = _free_plan(db)
 
-    assert quota.max_cpu_cores == plan.frontend_max_cpu_cores + 3
-    assert quota.max_memory_mb == plan.frontend_max_memory_mb + 2048
-    assert quota.source_of("max_cpu_cores") == "pass+addons"
+    assert quota.max_cpu_cores == plan.frontend_max_cpu_cores
+    assert quota.max_memory_mb == plan.frontend_max_memory_mb
+    assert quota.source_of("max_cpu_cores") == build_quota_service.ORIGIN_PASS
 
 
 def test_ohne_rolle_gilt_der_standard(db: Session, regular_user: User):

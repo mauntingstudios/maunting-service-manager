@@ -20,6 +20,7 @@ import { TabBar, TabDef } from '@maunting/ui'
 import { useHasPermission } from '@/hooks/useHasPermission'
 import { PassActiveQuotaBanner } from '@/components/passes/PassActiveQuotaBanner'
 import { Button, Dropdown, NumberStepper, Switch } from '@maunting/ui'
+import { usePublicSettingsStore } from '@/stores/publicSettingsStore'
 import { toast } from '@/stores/toastStore'
 import { AiContextSettings } from './AiContextSettings'
 import { AiCostSettings } from './AiCostSettings'
@@ -196,6 +197,7 @@ export function AiTab({ includeSearchEngine = false, initialTab }: AiTabProps = 
   // Eigenes Recht, nicht `panel.settings.read`: wer Verbraeuche sieht, sieht
   // das Nutzungsverhalten fremder Benutzer.
   const canReadUsage = useHasPermission('ai.usage.read.all')
+  const passesEnabled = usePublicSettingsStore((s) => s.passes_enabled)
   const resolvedInitialTab: AiSubTab =
     initialTab === 'searchEngine' && !includeSearchEngine ? 'providers' : (initialTab ?? 'providers')
   const [activeTab, setActiveTab] = useState<AiSubTab>(resolvedInitialTab)
@@ -236,7 +238,14 @@ export function AiTab({ includeSearchEngine = false, initialTab }: AiTabProps = 
       setLoading(false)
       return
     }
+    if (passesEnabled) {
+      setRows([])
+      setSelectedRoleId(null)
+      setLoading(false)
+      return
+    }
     let active = true
+    setLoading(true)
     Promise.all([
       api<AiRoleLimits[]>('/ai/settings/role-limits'),
       api<AiProviderAdmin[]>('/ai/settings/providers').catch(() => [] as AiProviderAdmin[]),
@@ -264,7 +273,7 @@ export function AiTab({ includeSearchEngine = false, initialTab }: AiTabProps = 
     return () => {
       active = false
     }
-  }, [canRead, t])
+  }, [canRead, passesEnabled, t])
 
   const selected = useMemo(
     () => rows.find((row) => row.role_id === selectedRoleId) ?? null,
@@ -419,13 +428,13 @@ export function AiTab({ includeSearchEngine = false, initialTab }: AiTabProps = 
             <p className="mt-2 max-w-3xl text-xs text-on-surface-variant">{t('aiSettings.ruleHelp')}</p>
           </div>
 
-          <PassActiveQuotaBanner />
+          {passesEnabled && <PassActiveQuotaBanner scope="ai" />}
 
-          {rows.length === 0 && (
+          {!passesEnabled && rows.length === 0 && (
             <div className="msm-card p-6 text-sm text-on-surface-variant">{t('aiSettings.noRoles')}</div>
           )}
 
-          {selected && (
+          {!passesEnabled && selected && (
             <section className="msm-card p-6" aria-labelledby="ai-role-limits-title">
               <div className="mb-5 flex flex-wrap items-end justify-between gap-4">
                 <label className="block w-full max-w-sm space-y-1.5">

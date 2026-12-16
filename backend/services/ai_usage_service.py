@@ -895,27 +895,51 @@ def next_window_resets(
     *,
     now: datetime | None = None,
 ) -> dict[str, datetime | None]:
-    """Berechnet je aktivem Tokenlimit, wann der älteste Verbrauch aus dem Fenster fällt."""
+    """Berechnet je aktivem Tokenlimit, wann wieder geschrieben werden darf.
+
+    Solange der Verbrauch unter dem Limit liegt, genuegt der Ablauf des
+    aeltesten Events. Ist das Limit bereits erreicht oder mehrfach
+    ueberschritten, reicht das nicht: erst wenn genug Events herausgefallen
+    sind, damit der Rest wieder unter das Limit faellt, ist das Fenster frei.
+    """
     current_time = now or datetime.now(timezone.utc)
     result: dict[str, datetime | None] = {key: None for key, _, _ in _TOKEN_WINDOWS}
     active = [
-        (reset_key, delta)
+        (reset_key, limit_field, delta)
         for reset_key, limit_field, delta in _TOKEN_WINDOWS
         if (val := getattr(limits, limit_field, None)) is not None and val > 0
     ]
     if not active:
         return result
 
-    earliest = min(current_time - delta for _, delta in active)
-    columns = [
-        func.min(
-            case(
-                (AiUsageEvent.created_at >= current_time - delta, AiUsageEvent.created_at),
-                else_=None,
-            )
-        ).label(reset_key)
-        for reset_key, delta in active
-    ]
+    earliest = min(current_time - delta for _, _, delta in active)
+    columns = []
+    for reset_key, _, delta in active:
+        columns.append(
+            func.coalesce(
+                func.sum(
+                    case(
+                        (
+                            AiUsageEvent.created_at >= current_time - delta,
+                            AiUsageEvent.accounted_tokens,
+                        ),
+                        else_=0,
+                    )
+                ),
+                0,
+            ).label(f"{reset_key}_used")
+        )
+        columns.append(
+            func.min(
+                case(
+                    (
+                        AiUsageEvent.created_at >= current_time - delta,
+                        AiUsageEvent.created_at,
+                    ),
+                    else_=None,
+                )
+            ).label(f"{reset_key}_oldest")
+        )
     row = (
         db.query(*columns)
         .filter(
@@ -926,12 +950,41 @@ def next_window_resets(
         )
         .one()
     )
-    for reset_key, delta in active:
-        oldest = getattr(row, reset_key)
-        if oldest is not None:
-            if oldest.tzinfo is None:
-                oldest = oldest.replace(tzinfo=timezone.utc)
-            result[reset_key] = oldest + delta
+    for reset_key, limit_field, delta in active:
+        limit = int(getattr(limits, limit_field))
+        used = int(getattr(row, f"{reset_key}_used") or 0)
+        if used < limit:
+            oldest = getattr(row, f"{reset_key}_oldest")
+            if oldest is not None:
+                if oldest.tzinfo is None:
+                    oldest = oldest.replace(tzinfo=timezone.utc)
+                result[reset_key] = oldest + delta
+            continue
+        events = (
+            db.query(AiUsageEvent.created_at, AiUsageEvent.accounted_tokens)
+            .filter(
+                AiUsageEvent.user_id == user_id,
+                AiUsageEvent.status.in_(ACTIVE_STATUSES),
+                AiUsageEvent.accounted_tokens > 0,
+                AiUsageEvent.created_at >= current_time - delta,
+            )
+            .order_by(AiUsageEvent.created_at.desc())
+            .all()
+        )
+        kept = 0
+        for created_at, tokens in events:
+            if kept + int(tokens or 0) >= limit:
+                if created_at.tzinfo is None:
+                    created_at = created_at.replace(tzinfo=timezone.utc)
+                result[reset_key] = created_at + delta
+                break
+            kept += int(tokens or 0)
+        else:
+            oldest = getattr(row, f"{reset_key}_oldest")
+            if oldest is not None:
+                if oldest.tzinfo is None:
+                    oldest = oldest.replace(tzinfo=timezone.utc)
+                result[reset_key] = oldest + delta
     return result
 
 

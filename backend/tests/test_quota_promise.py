@@ -51,6 +51,16 @@ def _pass_an(db: Session):
     PanelSettingsService.invalidate_cache()
 
 
+def _set_passes(db: Session, enabled: bool) -> None:
+    pass_entitlement_service.ensure_default_pass_plans(db)
+    db.commit()
+    PanelSettingsService.set(
+        "passes_enabled", "true" if enabled else "false", db=db
+    )
+    db.commit()
+    PanelSettingsService.invalidate_cache()
+
+
 def _user(db: Session) -> User:
     user = User(
         username=f"promise-{uuid4().hex[:6]}",
@@ -117,6 +127,7 @@ def _rolle(
 
 
 def test_rolle_gibt_das_kontingent_ohne_pass(db: Session) -> None:
+    _set_passes(db, False)
     user = _user(db)
     _rolle(db, user)
 
@@ -128,16 +139,18 @@ def test_rolle_gibt_das_kontingent_ohne_pass(db: Session) -> None:
     assert quota.monthly_token_limit == 1_000_000
 
 
-def test_free_stufe_bleibt_der_boden_ohne_pass(db: Session) -> None:
+def test_free_stufe_mischt_keine_rollenwerte_als_boden(db: Session) -> None:
     user = _user(db)
-    _rolle(db, user, daily=10_000, weekly=10_000, monthly=10_000)
+    _rolle(db, user, daily=400_000, weekly=700_000, monthly=1_000_000)
     free = _plan(db, frei=True)
 
     quota = ai_quota_service.resolve(db, user)
 
-    # Nie weniger als ohne Abo.
+    # Ein-Weg-Regel: Auch hohe Rollenwerte heben die Free-Stufe nicht an.
     assert quota.daily_token_limit == free.ai_daily_token_limit
+    assert quota.weekly_token_limit == free.ai_weekly_token_limit
     assert quota.monthly_token_limit == free.ai_monthly_token_limit
+    assert quota.source_of("monthly_token_limit") == ai_quota_service.ORIGIN_PASS
 
 
 def test_ohne_rolle_gilt_die_free_stufe_weiter(db: Session) -> None:

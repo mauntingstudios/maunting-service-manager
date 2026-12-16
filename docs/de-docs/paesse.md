@@ -28,6 +28,9 @@ Bei aktivem Pass-System (`passes_enabled = true`) und vorhandenen `PassPlan`-Ein
 
 - **Rollen (`Role`)** steuern ausschließlich **Berechtigungen** (Zugriff auf Seiten, Serveraktionen und Verwaltungsbereiche).
 - **Pass-Stufen (`PassPlan`)** liefern als einzige Quelle (`pass_entitlement_service`) sämtliche Konto-**Kontingente und Vorteile**: KI-Token-Fenster, erlaubte KI-Modelle, Echtzeit-/Diktatminuten, Reasoning-Stufe, Memory-Limit, Tresor-Speicher, KI-Coding-Projekte, Frontend-Deploy-Builds, Server-Backup-Slots & -Speicher, automatische Backup-Zeitpläne, Lifetime-Server-Slots, Team-Limits, eigene Kosmetik-Uploads, Animationen sowie das Profil-Abzeichen.
+- **Ein-Weg-Regel:** Auch die Free-Stufe liefert alle Mengen, Limits, Modellfreigaben, den Kontextdeckel und den Soft-Cap allein. Rollen-Kontingente werden bei aktivem Pass nie als Boden gemischt (kein `ohne_abo`, kein `is_default_fallback`). Erst `passes_enabled = false` schaltet wieder auf Rollen um; gespeicherte Werte bleiben erhalten.
+- **5-Stunden-Soft-Cap (`ai_soft_cap_downgrade` ↔ `soft_cap_downgrade`):** Ist der Soft-Cap aus, sperrt das 5-Stunden-Limit hart. Ist er an, weicht nur der Singra Router auf den Fallback-Pool aus, solange 24h-, 7d- und 30d-Limit frei sind. Direkte Einzel-Provider sperren beim 5h-Limit auch mit Soft-Cap hart.
+- **Sichtbare Kontingentsperre im KI-Chat:** Der Chat zeigt das erschöpfte Fenster als Banner (`role="status"`), sperrt Texteingabe, Diktat, Sprachmodus und Anhänge und nennt die exakte Freigabe-Uhrzeit aus `next_window_resets`. Nach Ablauf entsperrt er von selbst; das Modell bleibt wählbar.
 - **Inhaber-Konten (`is_owner = true`):** Besitzen immer unbegrenzte Kontingente.
 
 ---
@@ -71,7 +74,7 @@ Shop-Add-ons bleiben neben dem Konto-Pass verfügbar. Verbindliche Regel: **Pass
 
 - **Geltungsbereich:** Die Pass-Stufe gehört zum Konto und liefert die kontoweiten Grenzen (`pass_entitlement_service`). Ein `ShopAddon` gehört zu einem gemieteten Server; Extras werden also für genau diesen Server gekauft.
 - **Additive Werte:** `extra_slots`, `extra_ai_tokens` (je Tag oder je Monat), `extra_backups`, `extra_storage_mb` und `extra_vault_mb` kommen auf den Wert der Pass-Stufe oben drauf. Kein Add-on ersetzt einen Stufenwert oder verkauft dasselbe Kontingent doppelt.
-- **Wo die Extras landen:** `ai_quota_service` addiert die KI-Tokens mit ihrem Zeitraum sowie die Grenzen einer Rolle, die ein Add-on vergibt. `storage_quota_service` addiert Tresor-Speicher auf das Konto und Backup-Slots je Server (`resolve_backup_policy`). `shop_server_apply_service` hält die Platte eines Servers auf der gebuchten Menge. Kontoweite Zeilen zählen nur kontoweit: ein servergebundenes Add-on hebt nie ein Kontingent des ganzen Kontos.
+- **Wo die Extras landen:** `ai_quota_service` addiert die KI-Tokens mit ihrem Zeitraum, `storage_quota_service` Tresor-Speicher auf das Konto; Rollen-Add-ons vergeben bei aktivem Pass nur Rechte, keine Mengen (`shop_addon_service.resolve_role_benefits`). Backup-Slots je Server kommen aus `resolve_backup_policy`. `shop_server_apply_service` hält die Platte eines Servers auf der gebuchten Menge. Kontoweite Zeilen zählen nur kontoweit: ein servergebundenes Add-on hebt nie ein Kontingent des ganzen Kontos.
 - **Wirkung pro Server:** Gekaufte Extra-Spielerplätze schreiben `shop_slot_service.read_configured_slots` und `apply_server_slots` in die Konfiguration des jeweiligen Servers.
 - **Backup-Speicher nur aus der Stufe:** `max_backup_storage_mb` kommt allein aus der Pass-Stufe; ein Add-on für Backup-Speicher gibt es nicht.
 - **Team-Server (offene Entscheidung):** Nur der Eigentümer eines Serververtrags kann für diesen Server Add-ons kaufen. Ein Teammitglied erhält HTTP `422`. Das ist der aktuelle Stand; ob Team-Verträge ein eigenes Modell bekommen, entscheidet Maik.
@@ -161,8 +164,8 @@ Der Pass gilt für dein Konto. Extras gelten für einen Server.
 
 ### Pass an und Pass aus
 
-- **Pass an:** Alle Kontingente kommen aus der Pass-Stufe. Die Rolle gibt dann keine Grenzen vor.
-- **Pass aus:** Es gelten wieder die Grenzen der Rolle.
+- **Pass an:** Alle Kontingente kommen allein aus der Pass-Stufe, auch in der Free-Stufe. Rollen-Kontingente werden nicht gemischt; die Rolle gibt nur Berechtigungen vor.
+- **Pass aus:** Es gelten wieder die Grenzen der Rollen. Es werden keine Daten gelöscht.
 - **Ein Extra zählt genau einmal:** Es hängt am Server und wird nicht doppelt gerechnet.
 
 ### Modelle und Router

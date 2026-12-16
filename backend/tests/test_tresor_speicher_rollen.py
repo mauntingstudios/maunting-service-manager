@@ -5,14 +5,27 @@ Speicher, laedt es nichts hoch. Der Owner ist wie bei den Rechten frei.
 Eingestellt wird unter Einstellungen -> Tresorspeicher, wie das KI-Kontingent.
 """
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
 from models import AuditLog, Role, User, UserRole
 from services import vault_blob_service
+from services.panel_settings_service import PanelSettingsService
 from tests.test_admin_router import _attach_role_with_keys, _csrf
 
 GB = 1024**3
+
+
+@pytest.fixture(autouse=True)
+def _passes_aus_fuer_rollen_api(db: Session):
+    PanelSettingsService.set("passes_enabled", "false", db=db)
+    db.commit()
+    PanelSettingsService.invalidate_cache()
+    yield
+    PanelSettingsService.set("passes_enabled", "false", db=db)
+    db.commit()
+    PanelSettingsService.invalidate_cache()
 
 
 def _rolle(db: Session, name: str, speicher: int | None = None) -> Role:
@@ -95,6 +108,40 @@ def test_einstellen_je_rolle(client: TestClient, owner_cookies: dict, regular_us
         json={"quota_bytes": GB},
     )
     assert antwort.status_code == 404
+
+
+def test_tresor_speicher_put_409_bei_aktivem_pass_und_200_bei_pass_aus(
+    client: TestClient, owner_cookies: dict, db: Session
+):
+    rolle = _rolle(db, "pass-409")
+    try:
+        PanelSettingsService.set("passes_enabled", "true", db=db)
+        db.commit()
+        PanelSettingsService.invalidate_cache()
+        antwort = client.put(
+            f"/api/settings/tresor-speicher/{rolle.id}",
+            cookies=owner_cookies,
+            headers=_csrf(owner_cookies),
+            json={"quota_bytes": GB},
+        )
+        assert antwort.status_code == 409
+        assert "Pass" in antwort.json()["detail"]
+
+        PanelSettingsService.set("passes_enabled", "false", db=db)
+        db.commit()
+        PanelSettingsService.invalidate_cache()
+        antwort = client.put(
+            f"/api/settings/tresor-speicher/{rolle.id}",
+            cookies=owner_cookies,
+            headers=_csrf(owner_cookies),
+            json={"quota_bytes": GB},
+        )
+        assert antwort.status_code == 200
+        assert vault_blob_service.rolle_speicher(db, rolle.id) == GB
+    finally:
+        PanelSettingsService.set("passes_enabled", "false", db=db)
+        db.commit()
+        PanelSettingsService.invalidate_cache()
 
 
 def test_nur_mit_den_panel_einstellungen(client: TestClient, user_cookies: dict, regular_user: User, db: Session):

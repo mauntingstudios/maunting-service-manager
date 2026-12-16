@@ -11,6 +11,7 @@ Text mit einem eng gefassten regulären Ausdruck.
 
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from uuid import UUID, uuid4
 import json
 import re
@@ -46,6 +47,7 @@ from services.ai_limit_service import (
     set_role_limit,
 )
 from services.auth_service import AuthService
+from services.panel_settings_service import PanelSettingsService
 from services.role_service import set_user_roles
 from services.ai_usage_service import (
     AiQuotaExceeded,
@@ -54,6 +56,17 @@ from services.ai_usage_service import (
     fail_ai_usage,
     reserve_ai_usage,
 )
+
+
+@pytest.fixture(autouse=True)
+def _passes_aus_fuer_rollen_api(db: Session):
+    PanelSettingsService.set("passes_enabled", "false", db=db)
+    db.commit()
+    PanelSettingsService.invalidate_cache()
+    yield
+    PanelSettingsService.set("passes_enabled", "false", db=db)
+    db.commit()
+    PanelSettingsService.invalidate_cache()
 
 
 def _limits(**overrides: int | None) -> dict[str, int | None]:
@@ -225,6 +238,78 @@ def test_owner_updates_limits_atomically_and_audited(
     assert audit.origin == "direct"
     assert str(UUID(audit.correlation_id or "")) == audit.correlation_id
     assert "25000" not in (audit.details or "")
+
+
+def test_role_limits_put_409_bei_aktivem_pass_und_200_bei_pass_aus(
+    client: TestClient, db: Session, owner_cookies: dict
+) -> None:
+    role = _role(db, "ai-pass-409")
+    payload = _limits(daily_token_limit=25_000)
+    try:
+        PanelSettingsService.set("passes_enabled", "true", db=db)
+        db.commit()
+        PanelSettingsService.invalidate_cache()
+        response = client.put(
+            f"/api/ai/settings/role-limits/{role.id}",
+            json=payload,
+            cookies=owner_cookies,
+            headers=_csrf(owner_cookies),
+        )
+        assert response.status_code == 409
+        assert "Pass" in response.json()["detail"]
+
+        PanelSettingsService.set("passes_enabled", "false", db=db)
+        db.commit()
+        PanelSettingsService.invalidate_cache()
+        response = client.put(
+            f"/api/ai/settings/role-limits/{role.id}",
+            json=payload,
+            cookies=owner_cookies,
+            headers=_csrf(owner_cookies),
+        )
+        assert response.status_code == 200
+        assert response.json()["daily_token_limit"] == 25_000
+    finally:
+        PanelSettingsService.set("passes_enabled", "false", db=db)
+        db.commit()
+        PanelSettingsService.invalidate_cache()
+
+
+def test_next_window_resets_nimmt_das_event_dessen_ablauf_unter_das_limit_fuehrt(
+    db: Session, regular_user: User
+) -> None:
+    from services.ai_usage_service import next_window_resets
+
+    jetzt = datetime.now(timezone.utc)
+    # 27.000 Token ueber vier Events, Limit 25.000: erst wenn das aelteste Event
+    # herausfaellt, bleibt mit 7.000 wieder weniger als das Limit uebrig.
+    for alter_stunden, token in ((4, 20_000), (3, 4_000), (2, 2_000), (1, 1_000)):
+        db.add(
+            AiUsageEvent(
+                request_id=str(uuid4()),
+                user_id=regular_user.id,
+                provider_id=None,
+                model="m",
+                status="completed",
+                reserved_tokens=token,
+                reserved_cost_microunits=0,
+                accounted_tokens=token,
+                accounted_cost_microunits=0,
+                created_at=jetzt - timedelta(hours=alter_stunden),
+                completed_at=jetzt - timedelta(hours=alter_stunden),
+            )
+        )
+    db.commit()
+
+    limits = SimpleNamespace(
+        five_hour_token_limit=25_000,
+        daily_token_limit=None,
+        weekly_token_limit=None,
+        monthly_token_limit=None,
+    )
+    result = next_window_resets(db, regular_user.id, limits, now=jetzt)
+    assert result["reset_5h_at"] == jetzt - timedelta(hours=4) + timedelta(hours=5)
+    assert result["reset_today_at"] is None
 
 
 def test_update_rejects_partial_negative_and_extreme_payloads(

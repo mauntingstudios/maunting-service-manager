@@ -94,6 +94,8 @@ export function useAiLauf({
   setAttachments,
   appFaehigkeiten,
   onResolveConversationId,
+  onDone,
+  onKontingentFehler,
   api = primaryChatApi,
 }: {
   conversationId?: string | null
@@ -115,6 +117,10 @@ export function useAiLauf({
     artifact_install?: boolean | null
   }
   onResolveConversationId?: (id: string) => void
+  /** Nach jedem `done`-Ereignis, z. B. um den Verbrauch neu zu laden. */
+  onDone?: () => void
+  /** Ein `AI_QUOTA_*`-Fehler kam an — der Chat zeigt das Banner statt eines Toasts. */
+  onKontingentFehler?: (code: string) => void
 }) {
   const { t } = useTranslation()
 
@@ -502,6 +508,7 @@ export function useAiLauf({
         // Der Zug ist durch: Frage, Antwort und alles Gelesene stehen jetzt im
         // Kontext. Genau hier hat sich der Füllstand geändert.
         void ladeKontext()
+        onDone?.()
         zustellungMelden()
       } else if (name === 'tool') {
         // In die laufende Nachricht, an ihr Ende — dorthin, wo der Aufruf
@@ -535,21 +542,26 @@ export function useAiLauf({
         // Der stabile Code sagt konkret, was fehlt (falscher Key, falsches
         // Modell, falsche Basis-URL). Der allgemeine `message_key` bleibt
         // nur der Rückfall für Codes ohne eigenen Text.
-        const erklaerung = t(`ai.errors.codes.${data.code}`, {
-          defaultValue: t(data.message_key, { defaultValue: t('ai.chat.errors.stream') }),
-        })
-        // Hier stand einmal der Wortlaut des Anbieters unter der Erklärung.
-        // Er ist wieder weg: er nennt den konkreten Fall, aber eben auch
-        // Kontingentstand, Kontoname und den maskierten Schlüssel — und ein
-        // Chat gehört einem Benutzer, das Konto dahinter dem Betreiber. Das
-        // Backend schickt ihn deshalb nicht mehr mit, sondern legt ihn ins
-        // Protokoll; hinaus geht der Code, und zu jedem steht ein eigener Satz
-        // in `ai.errors.codes`.
-        toast.error(erklaerung)
+        const code = typeof data.code === 'string' ? data.code : ''
+        if (code.startsWith('AI_QUOTA_')) {
+          onKontingentFehler?.(code)
+        } else {
+          const erklaerung = t(`ai.errors.codes.${data.code}`, {
+            defaultValue: t(data.message_key, { defaultValue: t('ai.chat.errors.stream') }),
+          })
+          // Hier stand einmal der Wortlaut des Anbieters unter der Erklärung.
+          // Er ist wieder weg: er nennt den konkreten Fall, aber eben auch
+          // Kontingentstand, Kontoname und den maskierten Schlüssel — und ein
+          // Chat gehört einem Benutzer, das Konto dahinter dem Betreiber. Das
+          // Backend schickt ihn deshalb nicht mehr mit, sondern legt ihn ins
+          // Protokoll; hinaus geht der Code, und zu jedem steht ein eigener Satz
+          // in `ai.errors.codes`.
+          toast.error(erklaerung)
+        }
       }
     }
     return { verarbeite, spuele, istGescheitert: () => gescheitert }
-  }, [aendere, api, canAttach, conversationId, ladeKontext, merkeVorschlag, providerId, setAttachments, t])
+  }, [aendere, api, canAttach, conversationId, ladeKontext, merkeVorschlag, onDone, onKontingentFehler, providerId, setAttachments, t])
 
   /**
    * Verfolgt einen Lauf, bis er ruht — oder bis der Benutzer weggeht.
@@ -599,6 +611,13 @@ export function useAiLauf({
     } catch (error: unknown) {
       if (controller.signal.aborted) {
         abgebrochen = true
+      } else if (
+        error instanceof SanitizedApiError &&
+        typeof error.code === 'string' &&
+        error.code.startsWith('AI_QUOTA_')
+      ) {
+        onKontingentFehler?.(error.code)
+        markiereGescheitert()
       } else {
         toast.error(error instanceof SanitizedApiError ? error.message : t('ai.chat.errors.stream'))
         markiereGescheitert()
@@ -621,7 +640,7 @@ export function useAiLauf({
         }
       }
     }
-  }, [conversationId, machVerarbeiter, t])
+  }, [conversationId, machVerarbeiter, onKontingentFehler, t])
 
   /** Hängt sich an einen Lauf, der schon arbeitet. */
   const haengeAn = useCallback(async (id: string) => {

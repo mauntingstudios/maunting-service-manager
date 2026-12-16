@@ -48,6 +48,7 @@ from schemas.ai_settings import (
     EffectiveAiLimitsResponse,
 )
 from services import ai_kosten, ai_limit_service, ai_usage_service, audit_service
+from services.panel_settings_service import passes_enabled
 from services.dis_client import DisSidecarError
 from services.role_service import effective_user_role_ids
 
@@ -132,6 +133,11 @@ def update_role_limits(
     _: None = Depends(verify_csrf),
 ) -> AiRoleLimitsResponse:
     """Speichert alle Felder atomar und protokolliert nur nicht-sensible Metadaten."""
+    if passes_enabled(db=db):
+        raise HTTPException(
+            status_code=409,
+            detail="Das Pass-System ist aktiv. KI-Kontingente und Modellfreigaben werden in den Pass-Stufen verwaltet; Rollen legen nur Berechtigungen fest.",
+        )
     role = db.query(Role).filter(Role.id == role_id).first()
     if role is None:
         raise HTTPException(status_code=404, detail="Rolle nicht gefunden")

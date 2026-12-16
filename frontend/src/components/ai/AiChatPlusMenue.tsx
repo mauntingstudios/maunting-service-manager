@@ -16,6 +16,7 @@ interface Props {
   onKamera: () => void
   onSpeicher: () => void
   onTools: () => void
+  gesperrt?: boolean
 }
 
 /** Aktionsknopf mit Menue fuer Datei, Foto, Speicher und MCP-Werkzeuge. */
@@ -29,6 +30,7 @@ export function AiChatPlusMenue({
   onKamera,
   onSpeicher,
   onTools,
+  gesperrt = false,
 }: Props) {
   const { t } = useTranslation()
   const [plusMenuOffen, setPlusMenuOffen] = useState(false)
@@ -42,9 +44,10 @@ export function AiChatPlusMenue({
                               <Kurzinfo text="Aktionen & Anhänge" lage="oben" seite="anfang">
                                 <button
                                   type="button"
+                                  disabled={busy || gesperrt}
                                   onClick={() => setPlusMenuOffen((v) => !v)}
-                                  className={`grid h-8 w-8 place-items-center rounded-full transition-colors border border-white/15 bg-white/5 text-white/80 hover:bg-white/15 hover:text-white ${
-                                    busy ? 'pointer-events-none opacity-50' : 'cursor-pointer'
+                                  className={`grid h-8 w-8 place-items-center rounded-full transition-colors border border-white/15 bg-white/5 text-white/80 hover:bg-white/15 hover:text-white disabled:pointer-events-none disabled:opacity-50 ${
+                                    busy || gesperrt ? 'pointer-events-none opacity-50' : 'cursor-pointer'
                                   }`}
                                   aria-label="Aktionen und Anhänge"
                                   aria-expanded={plusMenuOffen}
@@ -132,7 +135,7 @@ export function AiChatPlusMenue({
                                 ref={fileInputRef as React.Ref<HTMLInputElement>}
                                 type="file"
                                 className="sr-only"
-                                disabled={busy}
+                                disabled={busy || gesperrt}
                                 accept={ATTACHMENT_ACCEPT}
                                 multiple
                                 aria-label={t('ai.attachments.add')}
@@ -146,7 +149,7 @@ export function AiChatPlusMenue({
                             <Kurzinfo text={t('ai.attachments.add')} lage="oben" seite="anfang" aussen="shrink-0">
                               <label
                                 className={`grid h-8 w-8 place-items-center rounded-full transition-colors text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface ${
-                                  busy ? 'pointer-events-none opacity-50' : 'cursor-pointer'
+                                  busy || gesperrt ? 'pointer-events-none opacity-50' : 'cursor-pointer'
                                 }`}
                               >
                                 {uploading ? (
@@ -157,7 +160,7 @@ export function AiChatPlusMenue({
                                 <input
                                   type="file"
                                   className="sr-only"
-                                  disabled={busy}
+                                  disabled={busy || gesperrt}
                                   accept={ATTACHMENT_ACCEPT}
                                   multiple
                                   aria-label={t('ai.attachments.add')}

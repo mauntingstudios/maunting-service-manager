@@ -526,6 +526,10 @@ def test_ai_role_model_permissions_settings_api(
     owner_cookies: dict,
 ) -> None:
     """Settings-API (PUT und GET /api/ai/settings/role-limits) speichert und liefert allow_all_models und model_access."""
+    from services.panel_settings_service import PanelSettingsService
+    PanelSettingsService.set("passes_enabled", "false", db=db)
+    db.commit()
+    PanelSettingsService.invalidate_cache()
     p1 = _create_provider(db, "Settings-P1", "p1-m1", ["p1-m1", "p1-m2"])
     role = _create_role(db, "role-settings-api")
 

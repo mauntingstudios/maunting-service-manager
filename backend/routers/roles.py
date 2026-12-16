@@ -7,6 +7,7 @@ from dependencies import get_current_user, require_global, verify_csrf
 from models import RoleFrontendBuildQuota, User
 from schemas import RoleCreate, RoleResponse, RoleUpdate
 from services import ai_project_quota_service, rechtevergabe_service, role_service
+from services.panel_settings_service import passes_enabled
 
 router = APIRouter(prefix="/api/roles", tags=["roles"])
 
@@ -160,6 +161,11 @@ def set_role_frontend_quota(
     _actor: User = Depends(require_global("roles.manage")),
     __: None = Depends(verify_csrf),
 ) -> RoleFrontendQuotaPayload:
+    if passes_enabled(db=db):
+        raise HTTPException(
+            status_code=409,
+            detail="Das Pass-System ist aktiv. Kontingente werden in den Pass-Stufen verwaltet; Rollen legen nur Berechtigungen fest.",
+        )
     role = role_service.get_role(db, role_id)
     if not role:
         raise HTTPException(status_code=404, detail="Rolle nicht gefunden")
@@ -202,6 +208,11 @@ def set_role_ai_project_quota(
     _actor: User = Depends(require_global("roles.manage")),
     __: None = Depends(verify_csrf),
 ) -> RoleAiProjectQuotaPayload:
+    if passes_enabled(db=db):
+        raise HTTPException(
+            status_code=409,
+            detail="Das Pass-System ist aktiv. Kontingente werden in den Pass-Stufen verwaltet; Rollen legen nur Berechtigungen fest.",
+        )
     role = role_service.get_role(db, role_id)
     if not role:
         raise HTTPException(status_code=404, detail="Rolle nicht gefunden")

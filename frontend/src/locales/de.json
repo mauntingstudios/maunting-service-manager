@@ -701,7 +701,7 @@
     "routerOnly": "Nur Singra Router erlauben",
     "routerOnlyHint": "Mitglieder dieser Rolle nutzen im Chat ausschließlich den Singra Router und können keine Einzelmodelle direkt wählen.",
     "softCapDowngrade": "Soft-Cap bei 5h-Limit",
-    "softCapDowngradeHint": "Ist das 5-Stunden-Kontingent erschöpft, weicht der Router auf Fallback- und Eco-Modelle aus, solange Tages- und Monatslimits noch offen sind.",
+    "softCapDowngradeHint": "Aus: Ist das 5-Stunden-Kontingent erschöpft, sperrt der Chat hart. An: Nur der Singra Router weicht auf den Fallback-Pool aus, solange 24h-, 7d- und 30d-Limit frei sind. Direkte Einzel-Provider sperren auch mit Soft-Cap beim 5h-Limit hart.",
     "providerModelAccess": "Provider- & Modell-Freigaben",
     "providerModelAccessDesc": "Bestimmt, welche der global eingerichteten KI-Provider und Modelle zur Verfügung stehen.",
     "providerModeAria": "{{name}} Modus: {{scope}}",
@@ -1335,6 +1335,22 @@
       "noResponse": "Keine Antwort erhalten.",
       "failed": "Diese Antwort konnte nicht abgeschlossen werden.",
       "placeholder": "Nachricht eingeben …",
+      "quotaPlaceholder": "Kontingent erreicht – wieder frei ab {{time}} Uhr",
+      "quotaPlaceholderPermanent": "Kein KI-Kontingent freigegeben",
+      "quotaBlock": {
+        "permanentlyBlocked": "Kein KI-Kontingent freigegeben",
+        "title": {
+          "fiveHours": "5-Stunden-Kontingent erreicht",
+          "today": "24-Stunden-Kontingent erreicht",
+          "week": "7-Tage-Kontingent erreicht",
+          "month": "30-Tage-Kontingent erreicht"
+        },
+        "usage": "Stand {{used}} / {{limit}} Tokens",
+        "resetTime": "Du kannst ab {{time}} Uhr wieder schreiben.",
+        "resetDateTime": "Du kannst ab {{dateTime}} wieder schreiben.",
+        "openPass": "{{brand}} ansehen",
+        "openProfile": "Kontingent im Profil ansehen"
+      },
       "dictationStart": "Nachricht diktieren",
       "dictationStop": "Aufnahme beenden",
       "dictationCancel": "Aufnahme verwerfen",
@@ -5434,6 +5450,8 @@
         "rollenVorschauTitel": "Enthaltene Rollen-Kontingente",
         "rollenVorschauLeer": "Dieser Rolle sind derzeit keine Tresor- oder KI-Kontingente zugewiesen. Lege sie bei Bedarf unter Tresorspeicher oder KI-Einstellungen fest.",
         "rollenHinweis": "Tresor- und KI-Kontingente werden zentral pro Rolle gepflegt und gelten bei Buchung automatisch.",
+        "rollenKontingentTitel": "Enthaltene Rollen-Kontingente",
+        "rollenKontingentHinweis": "Rollen vergeben bei aktivem Pass nur Berechtigungen. Zusatzmengen über die Add-on-Kategorien KI-Kontingent, Tresor, Backups, Speicher und Slots.",
         "keineRolle": "Keine Rolle",
         "sortierung": "Sortierung",
         "einheitTokens": "Tokens",
@@ -14675,7 +14693,12 @@
     "openCosmetics": "Meine Sammlung & Vorlagen",
     "shopOnlyHint": "Der Abschluss und ein Upgrade deines Passes sind im Shop möglich. Hier siehst du deinen Status und verwaltest dein Abo.",
     "goToShop": "Zum Shop",
-    "roleQuotaNotice": "Aktiv über {{brand}}: Bei eingeschaltetem Pass-System kommen KI-, Tresor-, Projekt-, Backup- und Lifetime-Grenzen direkt aus deiner aktiven Pass-Stufe. Rollen legen weiterhin nur Berechtigungen fest.",
+    "roleQuotaNotice": "Bei aktivem {{brand}} sind Kontingente hier nicht pro Rolle einstellbar. Rollen vergeben nur Berechtigungen; alle Grenzen stehen unter Einstellungen → Pässe.",
+    "activeQuotaNotice": {
+      "ai": "Bei aktivem {{brand}} kommen deine KI-Kontingente allein aus deiner Pass-Stufe, auch in der Free-Stufe. Hier sind sie nicht pro Rolle einstellbar; Rollen vergeben nur Berechtigungen. Alle Grenzen stehen unter Einstellungen → Pässe.",
+      "vault": "Bei aktivem {{brand}} kommt der Tresor-Speicher allein aus deiner Pass-Stufe, auch in der Free-Stufe. Hier ist er nicht pro Rolle einstellbar; Rollen vergeben nur Berechtigungen. Alle Grenzen stehen unter Einstellungen → Pässe.",
+      "roles": "Bei aktivem {{brand}} vergibt diese Rolle nur noch Berechtigungen. Kontingente wie KI-Projekte und Projektspeicher kommen allein aus der Pass-Stufe und stehen unter Einstellungen → Pässe."
+    },
     "activeNow": "Aktiver Tarif",
     "currentBadge": "Aktiv",
     "includedByDefault": "Standardmäßig enthalten",
@@ -14993,8 +15016,10 @@
       "fieldAiAttachmentMb": "Max. KI-Datenspeicher (MB)",
       "fieldAiContext": "Max. Kontext-Tokens",
       "fieldAiRouterOnly": "Nur Singra-Router erlauben",
+      "fieldAiRouterOnlyHint": "An: Mitglieder dieser Stufe nutzen im Chat ausschließlich den Singra Router und können keine Einzelmodelle direkt wählen.",
       "fieldAiSoftCap": "Soft Cap bei erschöpftem 5-Stunden-Kontingent",
-      "modelAccessFallbackHint": "Ohne eigene Modellfreigabe und ohne Router-Zwang gelten die Modellrechte der Rollen des Kontos (eigene und Rollen dieser Stufe).",
+      "fieldAiSoftCapHint": "Aus: Das 5-Stunden-Limit sperrt hart. An: Der Singra Router weicht nach erschöpftem 5h-Kontingent auf den Fallback-Pool aus, solange 24h-, 7d- und 30d-Limit frei sind. Direkte Einzel-Provider sperren beim 5h-Limit immer hart.",
+      "modelAccessFallbackHint": "Die Modellfreigabe dieser Stufe gilt abschließend: kein Router-Zwang, kein „Alle Modelle“, kein Rückgriff auf Rollenrechte. Ohne ausgewählte Modelle hat diese Stufe keine Chat-Modelle.",
       "fieldVaultMb": "Tresor-Speicher (MB)",
       "fieldAiProjects": "Max. KI-Projekte",
       "fieldAiProjectMb": "KI-Projektspeicher (MB)",
@@ -15144,11 +15169,23 @@
         },
         "roles_vs_passes": {
           "badge": "Saubere Trennung",
-          "body": "Rollen steuern bei aktiviertem Pass-Modul nur noch Berechtigungen; KI-, Tresor-, Backup-, Lifetime- und Team-Grenzen kommen aus dem aktiven Pass."
+          "body": "Rollen steuern bei aktiviertem Pass-Modul nur noch Berechtigungen; KI-, Tresor-, Backup-, Lifetime- und Team-Grenzen kommen aus der aktiven Pass-Stufe."
         },
         "passes_disabled_fallback": {
           "badge": "Fallback",
-          "body": "Ist das Pass-System aus oder existieren keine Stufen, greifen unverändert die bestehenden Rollen-Kontingente."
+          "body": "Ist das Pass-System aus, greifen wieder die bestehenden Rollen-Kontingente; es werden keine Daten gelöscht."
+        },
+        "one_way_rule": {
+          "badge": "Ein-Weg-Regel",
+          "body": "Auch die Free-Stufe liefert alle Mengen allein; hohe Rollenwerte werden bei aktivem Pass nie als Boden gemischt. Erst passes_enabled = false schaltet wieder auf Rollen um."
+        },
+        "soft_cap_downgrade": {
+          "badge": "5h-Soft-Cap",
+          "body": "ai_soft_cap_downgrade gilt nur für den Singra Router: Ist das 5h-Kontingent voll, weicht der Router auf den Fallback-Pool aus, solange 24h-, 7d- und 30d-Limit frei sind. Direkte Einzel-Provider sperren beim 5h-Limit immer hart."
+        },
+        "quota_lock": {
+          "badge": "Sichtbare Sperre",
+          "body": "Der KI-Chat zeigt das erreichte Fenster als Banner, sperrt die Eingabe und nennt die exakte Freigabe-Uhrzeit aus der Verbrauchsberechnung; nach Ablauf entsperrt er selbst."
         }
       }
     },
@@ -15206,8 +15243,8 @@
           "body": "Gekaufte Extra-Spielerplätze schreibt shop_slot_service in die Konfiguration des jeweiligen Servers."
         },
         "pass_entitlement_service": {
-          "badge": "Umsetzung offen",
-          "body": "Die extra-Werte für KI-Tokens, Backup-Slots und Backup-Speicher sind noch nicht in die Kontingentberechnung eingerechnet. Diese Zusammenführung steht aus."
+          "badge": "Umgesetzt",
+          "body": "Die extra-Werte für KI-Tokens, Tresor-Speicher und Backup-Slots sind in die Kontingentberechnung eingerechnet; Rollen-Add-ons geben bei aktivem Pass nur Rechte, keine Mengen."
         }
       }
     },

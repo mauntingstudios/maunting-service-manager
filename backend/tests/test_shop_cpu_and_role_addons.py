@@ -146,12 +146,14 @@ def test_percent_cpu_plan_150_available_and_provisioned_as_150_percent(
     assert srv.cpu_limit_percent == 150
 
 
-def test_role_addon_exposes_derived_vault_and_ai_benefits(
+def test_role_addon_vergibt_bei_aktivem_pass_nur_rechte(
     client: TestClient,
     db: Session,
     owner_cookies: dict,
     csrf_token: str,
 ) -> None:
+    from services.panel_settings_service import PanelSettingsService
+
     role = _harmless_role_with_quotas(db, name=f"PaketPro-{uuid4().hex[:6]}")
 
     res = client.post(
@@ -176,18 +178,32 @@ def test_role_addon_exposes_derived_vault_and_ai_benefits(
     created = res.json()
     assert created["role_benefits"] is not None
     assert created["role_benefits"]["role_name"] == role.name
-    assert created["role_benefits"]["vault_quota_bytes"] == 50 * 1024 * 1024 * 1024
-    assert created["role_benefits"]["ai_daily_tokens"] == 25_000
-    assert created["role_benefits"]["ai_monthly_tokens"] == 500_000
-    assert created["role_benefits"]["ai_realtime_minutes"] == 60
-    assert created["role_benefits"]["ai_dictation_minutes"] == 120
-    assert created["role_benefits"]["ai_model_count"] == 2
+    assert created["role_benefits"]["vault_quota_bytes"] is None
+    assert created["role_benefits"]["ai_daily_tokens"] is None
+    assert created["role_benefits"]["ai_monthly_tokens"] is None
+    assert created["role_benefits"]["ai_realtime_minutes"] is None
+    assert created["role_benefits"]["ai_dictation_minutes"] is None
+    assert created["role_benefits"]["ai_model_count"] == 0
 
     public = client.get("/api/shop/catalog/addons")
     assert public.status_code == 200
     entry = next(item for item in public.json() if item["id"] == created["id"])
     assert "role_id" not in entry
     assert entry["grants_role"] is True
-    assert entry["role_benefits"]["vault_quota_bytes"] == 50 * 1024 * 1024 * 1024
-    assert entry["role_benefits"]["ai_monthly_tokens"] == 500_000
-    assert entry["role_benefits"]["ai_model_count"] == 2
+    assert entry["role_benefits"]["vault_quota_bytes"] is None
+    assert entry["role_benefits"]["ai_monthly_tokens"] is None
+    assert entry["role_benefits"]["ai_model_count"] == 0
+
+    # Ohne Pass-System zeigt das Add-on wieder die abgeleiteten Rollen-Kontingente.
+    PanelSettingsService.set("passes_enabled", "false", db=db)
+    db.commit()
+    PanelSettingsService.invalidate_cache()
+
+    public_ohne_pass = client.get("/api/shop/catalog/addons")
+    assert public_ohne_pass.status_code == 200
+    entry_ohne_pass = next(
+        item for item in public_ohne_pass.json() if item["id"] == created["id"]
+    )
+    assert entry_ohne_pass["role_benefits"]["vault_quota_bytes"] == 50 * 1024 * 1024 * 1024
+    assert entry_ohne_pass["role_benefits"]["ai_monthly_tokens"] == 500_000
+    assert entry_ohne_pass["role_benefits"]["ai_model_count"] == 2
