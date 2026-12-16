@@ -103,19 +103,11 @@ describe('Stufen-Rechte und Kassen-Hinweis', () => {
     })
   })
 
-  it('lädt "Was darf ich?" erst beim Aufklappen und nur einmal', async () => {
-    vi.mocked(passesApi.getPassPlanCapabilities).mockResolvedValue({
-      plan_id: 5,
-      permissions: [
-        { key: 'ai.chat.use', label: 'KI-Chat verwenden', group: 'ai' },
-        { key: 'teams.create', label: 'Eigene Teams gründen und verwalten', group: 'users' },
-      ],
-    })
-
+  it('zeigt auf den Tarifkarten keinen "Was darf ich?"-Button an', () => {
     render(
       <PassPricingSection
         brandName="Maunting"
-        plans={[makePlan()]}
+        plans={[makePlan({ has_linked_roles: true })]}
         currentPlan={null}
         activeModules={{}}
         interval="month"
@@ -124,17 +116,8 @@ describe('Stufen-Rechte und Kassen-Hinweis', () => {
       />,
     )
 
+    expect(screen.queryByRole('button', { name: i18n.t('passes.capabilities.toggle') })).toBeNull()
     expect(passesApi.getPassPlanCapabilities).not.toHaveBeenCalled()
-    const toggle = screen.getByRole('button', { name: i18n.t('passes.capabilities.toggle') })
-    fireEvent.click(toggle)
-    expect(await screen.findByText('KI-Chat verwenden')).toBeTruthy()
-    await waitFor(() => expect(passesApi.getPassPlanCapabilities).toHaveBeenCalledWith(5))
-    expect(passesApi.getPassPlanCapabilities).toHaveBeenCalledTimes(1)
-
-    fireEvent.click(screen.getByRole('button', { name: i18n.t('passes.capabilities.hide') }))
-    fireEvent.click(screen.getByRole('button', { name: i18n.t('passes.capabilities.toggle') }))
-    expect(screen.getByText('Eigene Teams gründen und verwalten')).toBeTruthy()
-    expect(passesApi.getPassPlanCapabilities).toHaveBeenCalledTimes(1)
   })
 
   it('zeigt in der Kasse einen Hinweis, wenn dem Käufer die KI-Rolle fehlt', async () => {

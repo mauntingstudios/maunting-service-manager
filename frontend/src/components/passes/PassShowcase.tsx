@@ -10,15 +10,11 @@ import {
   Sparkles,
   Users,
 } from 'lucide-react'
-import { Badge, Button, Spinner, TabBar, Zustandsflaeche } from '@maunting/ui'
+import { Badge, Button, TabBar, Zustandsflaeche } from '@maunting/ui'
 import {
-  getPassPlanCapabilities,
   type PassBillingInterval,
-  type PassPlanCapabilityItem,
   type PassPlanDto,
 } from '@/api/passes'
-import { SanitizedApiError } from '@/api/client'
-import { still } from '@/lib/still'
 import {
   formatPassCurrency,
   formatPassStorageMb,
@@ -287,96 +283,6 @@ export function PassFeatureExplorer({
         )
       })}
     </section>
-  )
-}
-
-/** Laedt die Rechte einer Stufe erst beim Aufklappen nach. */
-function PlanCapabilities({ plan }: { plan: PassPlanDto }) {
-  const { t } = useTranslation()
-  const [open, setOpen] = useState(false)
-  const [loading, setLoading] = useState(false)
-  const [loaded, setLoaded] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const [permissions, setPermissions] = useState<PassPlanCapabilityItem[]>([])
-
-  if (!plan.has_linked_roles) return null
-
-  const load = () => {
-    if (loading) return
-    setLoading(true)
-    setError(null)
-    getPassPlanCapabilities(plan.id)
-      .then((res) => {
-        setPermissions(res.permissions)
-        setLoaded(true)
-      })
-      .catch((err: unknown) => {
-        still(err, 'PassPlanCapabilities.load')
-        setError(
-          err instanceof SanitizedApiError
-            ? err.message
-            : t('passes.capabilities.loadFailed'),
-        )
-      })
-      .finally(() => setLoading(false))
-  }
-
-  const handleToggle = () => {
-    const next = !open
-    setOpen(next)
-    if (next && !loaded) load()
-  }
-
-  return (
-    <div className="space-y-2 pb-4">
-      <Button
-        type="button"
-        variant="ghost"
-        size="sm"
-        className="w-full justify-center gap-1.5"
-        aria-expanded={open}
-        onClick={handleToggle}
-      >
-        <span>{open ? t('passes.capabilities.hide') : t('passes.capabilities.toggle')}</span>
-        <ChevronDown
-          className={`h-3.5 w-3.5 transition-transform ${open ? 'rotate-180' : ''}`}
-          aria-hidden="true"
-        />
-      </Button>
-      {open && (
-        <div
-          role="region"
-          aria-label={t('passes.capabilities.toggle')}
-          className="rounded-xl border border-outline-variant/25 bg-surface-container/40 p-3"
-        >
-          {loading ? (
-            <div className="flex items-center justify-center py-2">
-              <Spinner size="sm" />
-            </div>
-          ) : error ? (
-            <div className="space-y-2 text-center">
-              <p className="text-xs text-status-destructive">{error}</p>
-              <Button type="button" variant="ghost" size="sm" onClick={load}>
-                {t('passes.capabilities.retry')}
-              </Button>
-            </div>
-          ) : permissions.length === 0 ? (
-            <p className="text-center text-xs text-on-surface-variant">
-              {t('passes.capabilities.empty')}
-            </p>
-          ) : (
-            <ul className="space-y-1.5 text-xs text-on-surface">
-              {permissions.map((item) => (
-                <li key={item.key} className="flex items-start gap-2">
-                  <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-primary" aria-hidden="true" />
-                  <span>{item.label}</span>
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
-      )}
-    </div>
   )
 }
 
@@ -820,8 +726,6 @@ export function PassPricingSection({
                   </li>
                 ))}
               </ul>
-
-              <PlanCapabilities plan={plan} />
 
               <footer className="flex min-h-[1.25rem] items-center justify-between gap-2 pt-1 text-xs text-on-surface-variant">
                 {plan.profile_badge_text ? (
