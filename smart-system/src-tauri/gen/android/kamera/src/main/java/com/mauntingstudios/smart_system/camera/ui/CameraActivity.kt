@@ -1,10 +1,12 @@
 package com.mauntingstudios.smart_system.camera.ui
 
 import android.Manifest
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
@@ -17,19 +19,23 @@ import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
 import android.view.ViewConfiguration
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.view.animation.OvershootInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.ImageView
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.doOnNextLayout
 import androidx.core.view.updatePadding
 import com.mauntingstudios.smart_system.camera.R
 import com.mauntingstudios.smart_system.camera.capture.CaptureListener
@@ -39,6 +45,8 @@ import com.mauntingstudios.smart_system.camera.core.CaptureMode
 import com.mauntingstudios.smart_system.camera.core.FlashMode
 import com.mauntingstudios.smart_system.camera.media.InternalMediaStore
 import com.mauntingstudios.smart_system.camera.media.ThumbnailLoader
+import com.mauntingstudios.smart_system.camera.scanner.QrCodeInhalt
+import com.mauntingstudios.smart_system.camera.scanner.QrCodeScanner
 import java.io.File
 import java.util.Locale
 
@@ -46,12 +54,13 @@ import java.util.Locale
  * Native Kamera-Activity für Maunting Smart System.
  *
  * Bietet schnellen Start ohne WebView-Overhead, vollständige CameraX-Steuerung,
- * Hardware-Extensions (HDR, Nachtmodus), Gesten (Touch-to-Focus, Pinch-to-Zoom)
- * und direkte lokale Speicherung im isolierten App-Speicher.
+ * Hardware-Extensions (HDR, Nachtmodus), Gesten (Touch-to-Focus, Pinch-to-Zoom),
+ * automatische QR-Erkennung und direkte lokale Speicherung im isolierten App-Speicher.
  */
 class CameraActivity : AppCompatActivity() {
 
     private lateinit var cameraEngine: CameraEngine
+    private var qrScanner: QrCodeScanner? = null
 
     private lateinit var previewView: androidx.camera.view.PreviewView
     private lateinit var focusRing: View
@@ -67,6 +76,11 @@ class CameraActivity : AppCompatActivity() {
     private lateinit var btnShutter: FrameLayout
     private lateinit var shutterInner: View
     private lateinit var btnSwitchLens: ImageButton
+    private lateinit var qrResultPanel: View
+    private lateinit var qrResultScroll: ScrollView
+    private lateinit var qrResultContent: TextView
+    private lateinit var qrResultOpen: TextView
+    private lateinit var qrResultClose: TextView
     private var letztesAufnahmeUri: Uri? = null
 
     private lateinit var scaleGestureDetector: ScaleGestureDetector
@@ -99,6 +113,16 @@ class CameraActivity : AppCompatActivity() {
         konfiguriereGesten()
         konfiguriereButtons()
 
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (qrResultPanel.visibility == View.VISIBLE) {
+                    schliesseQrErgebnis()
+                } else {
+                    finish()
+                }
+            }
+        })
+
         if (hatKameraBerechtigung()) {
             starteKamera()
         } else {
@@ -111,13 +135,25 @@ class CameraActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         aktualisiereLetztesThumbnail()
+        if (qrResultPanel.visibility != View.VISIBLE && !(::cameraEngine.isInitialized && cameraEngine.isRecordingVideo)) {
+            qrScanner?.fortsetzen()
+        }
     }
 
     override fun onPause() {
         super.onPause()
+        qrScanner?.pausieren()
         if (::cameraEngine.isInitialized && cameraEngine.isRecordingVideo) {
             cameraEngine.stopVideoRecording()
         }
+    }
+
+    override fun onDestroy() {
+        qrScanner = null
+        if (::cameraEngine.isInitialized) {
+            cameraEngine.herunterfahren()
+        }
+        super.onDestroy()
     }
 
     private fun hatKameraBerechtigung(): Boolean {
@@ -189,6 +225,11 @@ class CameraActivity : AppCompatActivity() {
         btnShutter = findViewById(R.id.btnShutter)
         shutterInner = findViewById(R.id.shutterInner)
         btnSwitchLens = findViewById(R.id.btnSwitchLens)
+        qrResultPanel = findViewById(R.id.qrResultPanel)
+        qrResultScroll = findViewById(R.id.qrResultScroll)
+        qrResultContent = findViewById(R.id.qrResultContent)
+        qrResultOpen = findViewById(R.id.qrResultOpen)
+        qrResultClose = findViewById(R.id.qrResultClose)
     }
 
     private fun konfiguriereGesten() {
@@ -319,6 +360,10 @@ class CameraActivity : AppCompatActivity() {
         btnThumbnailContainer.setOnClickListener {
             oeffneTresorOderVorschau()
         }
+
+        qrResultClose.setOnClickListener {
+            schliesseQrErgebnis()
+        }
     }
 
     private fun wechsleModus(modus: CaptureMode) {
@@ -362,6 +407,10 @@ class CameraActivity : AppCompatActivity() {
 
     private fun starteKamera() {
         cameraEngine = CameraEngine(this, this, previewView)
+        qrScanner = QrCodeScanner { inhalt ->
+            runOnUiThread { zeigeQrErgebnis(inhalt) }
+        }
+        cameraEngine.setzeQrScanner(qrScanner)
 
         cameraEngine.setOnFeaturesUpdatedListener { features ->
             runOnUiThread {
@@ -380,6 +429,63 @@ class CameraActivity : AppCompatActivity() {
             runOnUiThread {
                 aktualisiereBlitzIcon(cameraEngine.flashMode)
             }
+        }
+    }
+
+    private fun zeigeQrErgebnis(inhalt: String) {
+        if (qrResultPanel.visibility == View.VISIBLE) return
+        if (::cameraEngine.isInitialized && cameraEngine.isRecordingVideo) return
+
+        val link = QrCodeInhalt.oeffnbarerLink(inhalt)
+        qrResultContent.text = inhalt
+
+        if (link != null) {
+            qrResultContent.setTextIsSelectable(false)
+            qrResultContent.setTextColor(Color.parseColor("#38bdf8"))
+            qrResultContent.paintFlags = qrResultContent.paintFlags or Paint.UNDERLINE_TEXT_FLAG
+            qrResultContent.isClickable = true
+            qrResultContent.setOnClickListener { oeffneWebLink(link) }
+            qrResultOpen.visibility = View.VISIBLE
+            qrResultOpen.setOnClickListener { oeffneWebLink(link) }
+        } else {
+            qrResultContent.setOnClickListener(null)
+            qrResultContent.isClickable = false
+            qrResultContent.setTextIsSelectable(true)
+            qrResultContent.setTextColor(Color.parseColor("#e5e7eb"))
+            qrResultContent.paintFlags = qrResultContent.paintFlags and Paint.UNDERLINE_TEXT_FLAG.inv()
+            qrResultOpen.visibility = View.GONE
+        }
+
+        val scrollParams = qrResultScroll.layoutParams
+        scrollParams.height = ViewGroup.LayoutParams.WRAP_CONTENT
+        qrResultScroll.layoutParams = scrollParams
+        qrResultPanel.visibility = View.VISIBLE
+        qrResultScroll.doOnNextLayout { view ->
+            val maxHeight = (220 * resources.displayMetrics.density).toInt()
+            if (view.height > maxHeight) {
+                val params = view.layoutParams
+                params.height = maxHeight
+                view.layoutParams = params
+            }
+        }
+
+        qrScanner?.pausieren()
+        haptikFeedback()
+    }
+
+    private fun schliesseQrErgebnis() {
+        qrResultPanel.visibility = View.GONE
+        if (::cameraEngine.isInitialized && !cameraEngine.isRecordingVideo) {
+            qrScanner?.fortsetzen()
+        }
+    }
+
+    private fun oeffneWebLink(link: String) {
+        val geprueft = QrCodeInhalt.oeffnbarerLink(link) ?: return
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(geprueft)))
+        } catch (_: ActivityNotFoundException) {
+            Toast.makeText(this, R.string.kamera_qr_kein_browser, Toast.LENGTH_LONG).show()
         }
     }
 
@@ -426,7 +532,11 @@ class CameraActivity : AppCompatActivity() {
 
             override fun onCaptureError(error: Throwable) {
                 runOnUiThread {
-                    Toast.makeText(this@CameraActivity, error.localizedMessage ?: "Aufnahmefehler", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(
+                        this@CameraActivity,
+                        error.localizedMessage ?: getString(R.string.kamera_aufnahmefehler),
+                        Toast.LENGTH_SHORT
+                    ).show()
                 }
             }
         })
@@ -442,6 +552,11 @@ class CameraActivity : AppCompatActivity() {
     }
 
     private fun starteVideoAufnahme() {
+        if (qrResultPanel.visibility == View.VISIBLE) {
+            schliesseQrErgebnis()
+        }
+        qrScanner?.pausieren()
+
         val density = resources.displayMetrics.density
         val size38 = (38 * density).toInt()
 
@@ -498,7 +613,11 @@ class CameraActivity : AppCompatActivity() {
                 override fun onCaptureError(error: Throwable) {
                     runOnUiThread {
                         setzeVideoUiZurueck()
-                        Toast.makeText(this@CameraActivity, error.localizedMessage ?: "Aufnahmefehler", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(
+                            this@CameraActivity,
+                            error.localizedMessage ?: getString(R.string.kamera_aufnahmefehler),
+                            Toast.LENGTH_SHORT
+                        ).show()
                     }
                 }
             },
@@ -528,6 +647,10 @@ class CameraActivity : AppCompatActivity() {
         txtModeVideo.isEnabled = true
         btnSwitchLens.isEnabled = true
         btnSwitchLens.alpha = 1.0f
+
+        if (qrResultPanel.visibility != View.VISIBLE) {
+            qrScanner?.fortsetzen()
+        }
     }
 
     private fun aktualisiereLetztesThumbnail() {
@@ -613,7 +736,7 @@ class CameraActivity : AppCompatActivity() {
         try {
             startActivity(intent)
         } catch (_: Exception) {
-            Toast.makeText(this, "Maunting Smart System ist nicht installiert.", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, R.string.kamera_mss_nicht_installiert, Toast.LENGTH_LONG).show()
         }
     }
 

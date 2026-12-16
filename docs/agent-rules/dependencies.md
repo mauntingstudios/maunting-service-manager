@@ -1086,3 +1086,49 @@ Lizenz:
 Kapselung:
   Ausschließlich `frontend/src/components/ai/MermaidBlock.tsx` importiert
   `mermaid`; `AiMarkdown.tsx` delegiert `language-mermaid`-Fences dorthin.
+
+## ZXing `core` 3.5.3 (Android-Kamera, 16.12.2026)
+
+Problem:
+  Die native Kamera-App (`:kamera`, eigenes Gradle-Modul) soll QR-Codes automatisch im
+  Kamerabild erkennen und den Inhalt anzeigen bzw. http/https-Links öffnen. Bisher
+  enthielt weder das Android-Modul noch das Projekt eine Barcode- oder QR-Bibliothek.
+
+Notwendigkeit:
+  QR-Erkennung (Finden, Perspektivkorrektur, Fehlerkorrektur, Dekodierung) selbst zu
+  schreiben wäre umfangreiche, sicherheitsrelevante Parser-Logik für fremde Bilddaten.
+  Die Kamera-APK ist eine eigenständige App mit kleinem Umfang; eine gepflegte
+  Offline-Bibliothek ist hier die kleinere und sicherere Lösung.
+
+Entscheidung und Alternativen:
+  `com.google.zxing:core:3.5.3` (pure Java, keine transitiven Abhängigkeiten).
+  ML Kit (`com.google.mlkit:barcode-scanning:17.3.0`, Bundled) wurde im Emulator-Lauf
+  verworfen: Sein Firebase-TransportRuntime baute trotz gebündeltem Modell Verbindungen
+  zu `firebaselogging.googleapis.com` auf. Telemetrie ohne explizite Datenschutz-
+  entscheidung ist in MSM ausgeschlossen. ZXing bleibt vollständig lokal, benötigt
+  keine Play Services und kein Modell.
+
+Security:
+  Verarbeitet ausschließlich Kamerabilder auf dem Gerät. Keine Netzwerkaufrufe, keine
+  Secrets, keine Speicherung. Gescannte Inhalte werden nur angezeigt; geöffnet werden
+  ausschließlich http/https-Links mit Host (`QrCodeInhalt`), andere Schemata bleiben Text.
+
+Transitive Fläche und Lizenz:
+  Ein einzelnes Jar, Apache-2.0, keine weiteren Abhängigkeiten, nur in der Kamera-APK.
+
+Kapselung:
+  Nur `kamera/src/main/java/.../camera/scanner/QrCodeScanner.kt` importiert ZXing.
+  `QrCodeInhalt.kt` prüft Link-Schemata ohne Bibliothek; `CameraEngine` und
+  `CameraActivity` kennen nur `ImageAnalysis.Analyzer` bzw. die Scanner-Fassade.
+
+Tests und Runtime:
+  Gezielter Build `./gradlew :kamera:assembleDebug` und Emulator-Prüfung (virtuelle Szene
+  mit QR-Poster) für Erkennung, Anzeige und Link-Klick.
+
+Exit-Plan:
+  `QrCodeScanner` implementiert `ImageAnalysis.Analyzer`; ein Austausch gegen einen
+  anderen Analyzer ändert nur diese Datei und den Gradle-Eintrag. UI, Engine und
+  Link-Prüfung bleiben unverändert.
+
+Test-Abhängigkeit: `testImplementation("junit:junit:4.13.2")` im `:kamera`-Modul (wie im
+`:app`-Modul, nur Unit-Tests, nicht im APK) für `QrCodeInhaltTest`.
