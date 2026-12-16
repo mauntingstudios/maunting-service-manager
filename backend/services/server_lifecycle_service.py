@@ -448,7 +448,11 @@ def _run_pre_update_backup(db: Session, server: Server, *, reason: str) -> None:
     )
     try:
         create_server_backup(
-            server.id, db, name=f"pre_update_{reason}", timeout_seconds=300
+            server.id,
+            db,
+            name=f"pre_update_{reason}",
+            timeout_seconds=300,
+            mandatory=True,
         )
         _append_console_log(
             server.id, "[MSM] Pre-Update-Backup abgeschlossen.\n"
@@ -1984,7 +1988,9 @@ def switch_server_blueprint(db: Session, server: Server, new_blueprint_id: str, 
             old_game_type,
             new_blueprint_id,
         )
-        backup_record = create_server_backup(server.id, db, name=backup_name, timeout_seconds=600)
+        backup_record = create_server_backup(
+            server.id, db, name=backup_name, timeout_seconds=600, mandatory=True
+        )
         # Hier stand `getattr(backup_record, "status", None) == "failed"`. Die
         # Spalte gab es nie — `Backup` hat kein `status` —, der `getattr`-Default
         # lieferte immer `None`, und die Bedingung konnte damit unter keinen
@@ -2194,6 +2200,7 @@ def switch_steam_branch(
             db,
             name=f"pre-branch-{branch_clean}-{ts}",
             timeout_seconds=600,
+            mandatory=True,
         )
         if backup_record is None or backup_record.verified_at is None:
             raise RuntimeError("Backup ist nicht nachweisbar erfolgreich.")

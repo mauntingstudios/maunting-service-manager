@@ -260,7 +260,7 @@ def resolve_backup_policy(
         unlimited=False,
         max_backups_per_server=slots,
         max_backup_storage_mb=plan.max_backup_storage_mb,
-        auto_backups_enabled=can_auto,
+        auto_backups_enabled=can_auto and bool(plan.auto_backups_enabled),
     )
 
 

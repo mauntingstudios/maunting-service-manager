@@ -409,6 +409,7 @@ def switch_minecraft_version(
             db,
             name=f"pre-mc-{target_clean}-{ts}",
             timeout_seconds=600,
+            mandatory=True,
         )
         if backup_record is None or backup_record.verified_at is None:
             raise RuntimeError("Backup ist nicht nachweisbar erfolgreich.")

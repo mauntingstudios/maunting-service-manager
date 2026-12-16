@@ -303,14 +303,7 @@ def start_server(
     idempotency_key: str | None = Header(None, alias="Idempotency-Key"),
     retry_of_id: str | None = Header(None, alias="X-Task-Retry-Of"),
 ) -> dict:
-    from services._pass_errors import PassForbiddenError
-    from services.pass_entitlement_service import check_lifetime_server_slot_available
     from services.server_lifecycle_service import LifecycleNotification
-
-    try:
-        check_lifetime_server_slot_available(db, user, server_id)
-    except PassForbiddenError as exc:
-        raise HTTPException(status_code=403, detail=str(exc)) from exc
 
     return request_lifecycle_operation(
         db,
@@ -354,14 +347,7 @@ def restart_server(
     idempotency_key: str | None = Header(None, alias="Idempotency-Key"),
     retry_of_id: str | None = Header(None, alias="X-Task-Retry-Of"),
 ) -> dict:
-    from services._pass_errors import PassForbiddenError
-    from services.pass_entitlement_service import check_lifetime_server_slot_available
     from services.server_lifecycle_service import LifecycleNotification
-
-    try:
-        check_lifetime_server_slot_available(db, user, server_id)
-    except PassForbiddenError as exc:
-        raise HTTPException(status_code=403, detail=str(exc)) from exc
 
     return request_lifecycle_operation(
         db,

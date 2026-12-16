@@ -2789,6 +2789,7 @@ def _ausfuehren_backup(db: Session, rahmen: _AusfuehrungsRahmen) -> _Ausgefuehrt
         # er sagt in der Backup-Liste wenigstens, woher der Eintrag
         # stammt.
         name=str(rahmen.payload.get("name") or "AI-confirmed snapshot"),
+        user=rahmen.active_user,
     )
     return _Ausgefuehrt(result={"backup_id": backup.id})
 
