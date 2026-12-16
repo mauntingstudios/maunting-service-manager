@@ -1754,7 +1754,7 @@ def test_pass_plan_roles_migration_roundtrip(pg_wegwerf):
 
 
 def test_shop_coupon_pass_scope_migration_roundtrip(pg_wegwerf):
-    """Migration 20261215_03 erweitert den Gutschein-Bereich um den Mounting Pass."""
+    """Migration 20261215_03 erweitert den Gutschein-Bereich um den Maunting Pass."""
     from pathlib import Path
 
     from alembic import command

@@ -360,7 +360,7 @@ class TestShopCouponsAndPromos:
         assert prev_wrong_scope.json()["valid"] is False
         assert "Server-Tarife" in (prev_wrong_scope.json()["reason"] or "")
 
-        # Geltungsbereich nur Mounting Pass: gilt fuer Pass, nicht fuer Tarife/Add-ons
+        # Geltungsbereich nur Maunting Pass: gilt fuer Pass, nicht fuer Tarife/Add-ons
         pass_coupon = _create_coupon(
             client,
             owner_cookies,
