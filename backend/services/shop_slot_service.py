@@ -8,6 +8,7 @@ verschluesselte Umgebungsvariable via ``ServerRuntimeEnv``.
 
 from __future__ import annotations
 
+import logging
 import re
 
 from sqlalchemy.orm import Session
@@ -16,6 +17,8 @@ from blueprints.registry import get_registry
 from blueprints.schema import BlueprintPlayers
 from models import Server, ShopEntitlement
 from services import server_config_wishes, server_runtime_env
+
+logger = logging.getLogger(__name__)
 
 
 class SlotConfigurationError(ValueError):
@@ -41,44 +44,12 @@ def _extract_regex_slots(replacement_template: str, actual_replacement: str) -> 
     return int(match.group(1))
 
 
-def read_configured_slots(db: Session, server: Server) -> int | None:
-    """Liest den zuletzt gesetzten Slot-Wert des Servers (oder Entitlement-Wert)."""
-    players = get_blueprint_players(server.game_type)
-    if players is not None:
-        target = players.configTarget
-        wishes = server_config_wishes.lese(getattr(server, "config_wishes_json", None))
-        if target.type == "ini" and target.file and target.section and target.key:
-            for wish in wishes:
-                if (
-                    wish.art == server_config_wishes.ART_INI
-                    and wish.datei.casefold() == target.file.casefold()
-                    and wish.sektion.casefold() == target.section.casefold()
-                    and wish.schluessel.casefold() == target.key.casefold()
-                    and wish.wert.isdigit()
-                ):
-                    return int(wish.wert)
-        elif target.type == "regex" and target.file and target.regex and target.replacement:
-            for wish in wishes:
-                if (
-                    wish.art == server_config_wishes.ART_REGEX
-                    and wish.datei.casefold() == target.file.casefold()
-                    and wish.finde == target.regex
-                ):
-                    parsed = _extract_regex_slots(target.replacement, wish.setze)
-                    if parsed is not None:
-                        return parsed
-        elif target.type == "env" and target.key:
-            env = server_runtime_env.get_runtime_env(server.id, db=db)
-            raw = env.get(target.key)
-            if raw and raw.isdigit():
-                return int(raw)
-
-    # Grundwert ist die Server-Freischaltung. Add-on-Freischaltungen tragen
-    # ihre Extra-Slots selbst und wuerden sonst doppelt zaehlen.
+def _entitlement_slots(db: Session, server_id: int) -> int | None:
+    """Im Server-Vertrag gebuchte Basis-Slots ohne Add-ons."""
     ent = (
         db.query(ShopEntitlement)
         .filter(
-            ShopEntitlement.server_id == server.id,
+            ShopEntitlement.server_id == server_id,
             ShopEntitlement.kind == "server",
             ShopEntitlement.status == "active",
             ShopEntitlement.slots.isnot(None),
@@ -86,13 +57,61 @@ def read_configured_slots(db: Session, server: Server) -> int | None:
         .order_by(ShopEntitlement.id.desc())
         .first()
     )
-    # Gebuchte Slots des Servers plus gekaufte Extra-Slots dieses Servers.
+    return int(ent.slots or 0) if ent is not None else None
+
+
+def _applied_slots(db: Session, server: Server) -> int | None:
+    """Der zuletzt in das Blueprint-Ziel geschriebene Slot-Wert."""
+    players = get_blueprint_players(server.game_type)
+    if players is None:
+        return None
+    target = players.configTarget
+    wishes = server_config_wishes.lese(getattr(server, "config_wishes_json", None))
+    if target.type == "ini" and target.file and target.section and target.key:
+        for wish in wishes:
+            if (
+                wish.art == server_config_wishes.ART_INI
+                and wish.datei.casefold() == target.file.casefold()
+                and wish.sektion.casefold() == target.section.casefold()
+                and wish.schluessel.casefold() == target.key.casefold()
+                and wish.wert.isdigit()
+            ):
+                return int(wish.wert)
+    elif target.type == "regex" and target.file and target.regex and target.replacement:
+        for wish in wishes:
+            if (
+                wish.art == server_config_wishes.ART_REGEX
+                and wish.datei.casefold() == target.file.casefold()
+                and wish.finde == target.regex
+            ):
+                parsed = _extract_regex_slots(target.replacement, wish.setze)
+                if parsed is not None:
+                    return parsed
+    elif target.type == "env" and target.key:
+        env = server_runtime_env.get_runtime_env(server.id, db=db)
+        raw = env.get(target.key)
+        if raw and raw.isdigit():
+            return int(raw)
+    return None
+
+
+def read_configured_slots(db: Session, server: Server) -> int | None:
+    """Spieler-Slots des Servers: Basiswert plus gekaufte Extra-Slots.
+
+    Basis ist der im Server-Vertrag gebuchte Wert; fehlt er (Server ohne
+    Shop-Vertrag), gilt der zuletzt ins Blueprint-Ziel geschriebene Wert.
+    Extra-Slots aus servergebundenen Add-ons zaehlen immer mit, auch wenn ein
+    Config-Wunsch gesetzt ist.
+    """
+    base = _entitlement_slots(db, server.id)
+    if base is None:
+        base = _applied_slots(db, server)
     from services import storage_quota_service
 
     extra = storage_quota_service.resolve_server(db, server.id).slots
-    if ent is None:
+    if base is None:
         return extra if extra > 0 else None
-    return int(ent.slots or 0) + extra
+    return int(base) + int(extra)
 
 
 def apply_server_slots(
@@ -155,3 +174,58 @@ def apply_server_slots(
         "downgrade_warning": bool(previous_slots is not None and slots < previous_slots),
         "restart_required": server.status == "running",
     }
+
+
+def _reconcile_slots(
+    db: Session, server: Server, *, commit: bool
+) -> dict[str, object]:
+    players = get_blueprint_players(server.game_type)
+    if players is None:
+        return {"changed": False, "reason": "unsupported"}
+    base = _entitlement_slots(db, server.id)
+    if base is None:
+        base = _applied_slots(db, server)
+    from services import storage_quota_service
+
+    extra = storage_quota_service.resolve_server(db, server.id).slots
+    if base is None and extra <= 0:
+        return {"changed": False, "slots": None}
+    ziel = int(base or 0) + int(extra)
+    if not (players.min <= ziel <= players.max):
+        logger.warning(
+            "Slot-Abgleich fuer Server %s ausserhalb der Blueprint-Grenzen (%s..%s): %s",
+            server.id,
+            players.min,
+            players.max,
+            ziel,
+        )
+        return {"changed": False, "pending": True, "slots": ziel}
+    if _applied_slots(db, server) == ziel:
+        return {"changed": False, "slots": ziel}
+    try:
+        apply_server_slots(db, server, ziel, commit_env=False)
+    except SlotConfigurationError:
+        logger.warning(
+            "Gebuchte Slots (%s) fuer Server %s konnten nicht gesetzt werden",
+            ziel,
+            server.id,
+        )
+        return {"changed": False, "pending": True, "slots": ziel}
+    if commit:
+        db.commit()
+    return {"changed": True, "slots": ziel}
+
+
+def reconcile_server_slots(
+    db: Session, server_id: int, *, commit: bool = True
+) -> dict[str, object]:
+    """Zieht die Slots eines Servers auf Basis plus gebuchte Add-ons nach."""
+    server = (
+        db.query(Server)
+        .filter(Server.id == server_id)
+        .with_for_update()
+        .first()
+    )
+    if server is None:
+        return {"changed": False, "reason": "server_missing"}
+    return _reconcile_slots(db, server, commit=commit)

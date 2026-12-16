@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 from typing import Any
 
@@ -28,8 +29,15 @@ from schemas.shop import (
     ShopCatalogAddon,
     ShopRoleBenefits,
 )
-from services import audit_service, shop_fulfillment_service, shop_order_service
+from services import (
+    addon_quota_service,
+    audit_service,
+    shop_fulfillment_service,
+    shop_order_service,
+)
 from services.shop_catalog_service import ShopConfigurationError
+
+logger = logging.getLogger("msm.shop.addon")
 
 
 _CURRENCY_RE = re.compile(r"^[A-Z]{3}$")
@@ -147,6 +155,17 @@ def _validate_addon_values(
             "Servergebundene Add-ons koennen keine Rolle vergeben; "
             "Rollen gelten fuer das Konto"
         )
+
+    # Mengenfelder gelten nur fuer ihre eigene Add-on-Art. Alte Werte einer
+    # anderen Art duerfen nicht still mitzaehlen.
+    erlaubte_mengen = addon_quota_service.mengen_fuer_kategorie(category)
+    for feld in addon_quota_service.MENGEN_FELDER:
+        if feld in erlaubte_mengen:
+            continue
+        if _eff(feld):
+            raise ShopConfigurationError(
+                "Dieses Kontingent-Feld passt nicht zur gewaehlten Add-on-Art"
+            )
 
     # Unter 1024 MB ergibt keine ganze GB. Statt still abzurunden lehnen wir ab.
     if category in {"disk", "vault"}:
@@ -306,6 +325,28 @@ def update_addon(
         values["name"] = values["name"].strip()
         if not values["name"]:
             raise ShopConfigurationError("Name darf nicht leer sein")
+    erlaubte_mengen = addon_quota_service.mengen_fuer_kategorie(
+        values.get("category", addon.category)
+    )
+    for feld in addon_quota_service.MENGEN_FELDER:
+        if feld in erlaubte_mengen:
+            continue
+        if values.get(feld):
+            raise ShopConfigurationError(
+                "Dieses Kontingent-Feld passt nicht zur gewaehlten Add-on-Art"
+            )
+        if getattr(addon, feld, None) is not None:
+            # Mengen der vorherigen Add-on-Art werden beim Wechsel geleert.
+            values[feld] = None
+    if "category" in values and values["category"] != addon.category:
+        if "scope" not in values:
+            values["scope"] = None
+        if (
+            values["category"] in _SERVER_CATEGORIES
+            and "role_id" not in values
+            and addon.role_id is not None
+        ):
+            values["role_id"] = None
     _validate_addon_values(db, values, existing_addon=addon)
     _apply(addon, values)
     try:
@@ -463,11 +504,11 @@ def switch_addon_subscription(
 
     current_addon_id = sub.addon_id if sub.addon_id is not None else item.addon_id
     current_addon = get_addon(db, current_addon_id) if current_addon_id is not None else None
-    current_price = (
-        current_addon.price_cents
-        if current_addon is not None
-        else sub.monthly_gross_cents
-    )
+    if current_addon is None:
+        raise ShopAddonSwitchError(
+            "Das bisher gebuchte Add-on existiert nicht mehr; bitte kuendigen und neu buchen"
+        )
+    current_price = current_addon.price_cents
     target = get_addon(db, target_addon_id)
     if target is None:
         raise ShopAddonNotFoundError("Ziel-Add-on nicht gefunden")
@@ -475,6 +516,14 @@ def switch_addon_subscription(
         raise ShopAddonSwitchError("Ziel-Add-on ist nicht aktiv")
     if current_addon_id == target.id:
         raise ShopAddonSwitchError("Abo verwendet dieses Add-on bereits")
+    if target.category != current_addon.category:
+        raise ShopAddonSwitchError(
+            "Ein Add-on-Wechsel ist nur innerhalb derselben Add-on-Art moeglich"
+        )
+    if target.scope != current_addon.scope:
+        raise ShopAddonSwitchError(
+            "Ein Add-on-Wechsel ist nur innerhalb desselben Umfangs moeglich"
+        )
     if target.price_cents > current_price:
         raise ShopAddonSwitchError(
             "Upgrade auf ein teureres Add-on erfordert eine neue Buchung"
@@ -497,6 +546,22 @@ def switch_addon_subscription(
     )
     if ent is None or ent.status != "active":
         raise ShopAddonSwitchError("Aktive Add-on-Freischaltung fehlt")
+    if target.scope == "server":
+        if ent.server_id is None:
+            raise ShopAddonSwitchError("Servergebundenes Add-on ohne Serverbindung")
+        eigene = (
+            db.query(ShopEntitlement.id)
+            .filter(
+                ShopEntitlement.server_id == ent.server_id,
+                ShopEntitlement.user_id == user.id,
+                ShopEntitlement.kind == "server",
+            )
+            .first()
+        )
+        if eigene is None:
+            raise ShopAddonSwitchError("Dieser Server gehoert nicht zu deinem Konto")
+    else:
+        ent.server_id = None
 
     old_role_id = ent.role_id
     sub.addon_id = target.id
@@ -511,6 +576,7 @@ def switch_addon_subscription(
     ent.slots = target.extra_slots
     ent.provisioning_status = "pending"
     ent.provisioning_error = None
+    server_id = ent.server_id
 
     audit_service.record_privileged_action(
         db,
@@ -528,6 +594,16 @@ def switch_addon_subscription(
     db.commit()
 
     shop_fulfillment_service.sync_user_roles(db, user.id, origin="direct")
+    if server_id is not None:
+        from services import shop_server_apply_service
+
+        try:
+            shop_server_apply_service.reconcile_server(db, int(server_id))
+        except Exception:  # noqa: BLE001 - der Wechsel ist gebucht, Abgleich wiederholbar
+            logger.warning(
+                "Add-on-Abgleich fuer Server %s nach Wechsel fehlgeschlagen",
+                server_id,
+            )
     db.refresh(sub)
     db.refresh(ent)
 

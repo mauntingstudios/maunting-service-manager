@@ -515,6 +515,17 @@ class TestStandaloneAddonLifecycleAndRoles:
             extra_storage_mb=20480,
             role_id=None,
         )
+        addon_ai_ohne_rolle = _create_addon(
+            client,
+            owner_cookies,
+            csrf_token,
+            slug="ai-basis",
+            name="KI Basis",
+            category="ai_quota",
+            price_cents=499,
+            extra_ai_tokens=120_000,
+            role_id=None,
+        )
         inactive_addon = _create_addon(
             client,
             owner_cookies,
@@ -615,12 +626,12 @@ class TestStandaloneAddonLifecycleAndRoles:
         assert addon_role_a.id not in roles_after_upgrade
         assert addon_role_b.id in roles_after_upgrade
 
-        # 4. Wechsel auf rollenloses Add-on -> addon_role_b wird sauber entfernt, Status ready
+        # 4. Wechsel auf rollenloses Add-on derselben Art -> addon_role_b wird sauber entfernt, Status ready
         switch_storage = client.post(
             f"/api/shop/subscriptions/{addon_sub['id']}/addon-switch",
             cookies=user_cookies,
             headers={"X-CSRF-Token": user_csrf_token},
-            json={"target_addon_id": addon_storage["id"]},
+            json={"target_addon_id": addon_ai_ohne_rolle["id"]},
         )
         assert switch_storage.status_code == 200
         assert switch_storage.json()["entitlement"]["provisioning_status"] == "ready"
@@ -633,6 +644,7 @@ class TestStandaloneAddonLifecycleAndRoles:
         assert addon_role_b.id not in roles_after_storage
 
         # Negativfaelle fuer addon-switch
+        # Wechsel auf andere Add-on-Art ist nicht erlaubt.
         assert (
             client.post(
                 f"/api/shop/subscriptions/{addon_sub['id']}/addon-switch",
