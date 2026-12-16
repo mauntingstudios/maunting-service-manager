@@ -10,7 +10,7 @@
 # keine Netzwerk-/Storage-/SSH-/Auth-Beruehrung in Produktion).
 # Dependency-Entscheidung dokumentiert in docs/agent-rules/dependencies.md
 # (Sektion: S3-Backup-Dependencies).
-moto[s3]==5.2.6
+moto[s3]==5.2.7
 
 # Asyncio-Testausführung für echte Scheduler-, Streaming- und Multi-Node-Tests.
 # Test-only; keine Produktionseinbindung und kein Zugriff auf Runtime-Secrets.
@@ -21,7 +21,7 @@ pytest-asyncio==1.5.0
 # gut drei. `loadfile` hält alle Tests einer Datei in einem Prozess — die
 # Fixtures bauen den Zustand je Datei auf.
 # Test-only; kein Produktionseinsatz.
-pytest-xdist==3.8.0
+pytest-xdist==3.9.0
 
 # Macht aus einem hängenden Test einen Fehlschlag statt eines Stillstands.
 # Anlass: ein Provider-Mock meldete in jeder Runde denselben Werkzeugaufruf und
