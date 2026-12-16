@@ -8,25 +8,23 @@ import { usePublicSettingsStore } from '@/stores/publicSettingsStore'
 
 export type PassActiveQuotaScope = 'ai' | 'vault' | 'roles'
 
-const TEXT_KEYS: Record<PassActiveQuotaScope | 'default', string> = {
+const TEXT_KEYS: Record<PassActiveQuotaScope, string> = {
   ai: 'passes.activeQuotaNotice.ai',
   vault: 'passes.activeQuotaNotice.vault',
   roles: 'passes.activeQuotaNotice.roles',
-  default: 'passes.roleQuotaNotice',
 }
 
-export function PassActiveQuotaBanner({ scope }: { scope?: PassActiveQuotaScope }) {
+export function PassActiveQuotaBanner({ scope }: { scope: PassActiveQuotaScope }) {
   const { t } = useTranslation()
   const navigate = useNavigate()
   const passesEnabled = usePublicSettingsStore((s) => s.passes_enabled)
   const defaultPassName = usePublicSettingsStore((s) => s.default_pass_name)
   const customName = usePublicSettingsStore((s) => s.branding?.custom_name)
   const canManagePasses = useHasPermission('passes.manage')
-  const canReadSettings = useHasPermission('panel.settings.read')
 
   if (!passesEnabled) return null
   const brandName = defaultPassName || getPassBrandName(customName)
-  const textKey = scope ? TEXT_KEYS[scope] : TEXT_KEYS.default
+  const textKey = TEXT_KEYS[scope]
 
   return (
     <div
@@ -39,7 +37,7 @@ export function PassActiveQuotaBanner({ scope }: { scope?: PassActiveQuotaScope 
           {t(textKey, { brand: brandName })}
         </p>
       </div>
-      {(canManagePasses || canReadSettings) && (
+      {canManagePasses && (
         <Button
           type="button"
           size="sm"

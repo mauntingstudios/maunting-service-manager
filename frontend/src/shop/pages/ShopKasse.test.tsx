@@ -239,6 +239,43 @@ describe('ShopKasse', () => {
     ).toHaveAttribute('href', 'maunting://checkout/done')
   })
 
+  it('fragt die Gutschein-Vorschau fuer den Handoff-Coupon nur einmal ab', async () => {
+    hoisted.previewCoupon.mockResolvedValue({
+      valid: true,
+      code: 'SAVE10',
+      discount_type: 'percent',
+      discount_value: 10,
+      discount_cents: 70,
+      final_gross_cents: 629,
+      reason: null,
+    })
+    useAuthStore.setState({
+      isAuthenticated: true,
+      user: { id: 1, username: 'kunde', is_owner: false } as never,
+      isLoading: false,
+    })
+
+    zeige('/shop/palworld/kasse?coupon=SAVE10')
+    expect(await screen.findByText('Palworld API')).toBeInTheDocument()
+    expect(await screen.findByText(/-0,70\s*€/)).toBeInTheDocument()
+    expect(hoisted.previewCoupon).toHaveBeenCalledTimes(1)
+  })
+
+  it('bietet im Checkout dieselbe feste Länderliste wie der Kosmetik-Checkout', async () => {
+    useAuthStore.setState({
+      isAuthenticated: true,
+      user: { id: 1, username: 'kunde', is_owner: false } as never,
+      isLoading: false,
+    })
+    zeige()
+    expect(await screen.findByText('Palworld API')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('shop.kasse.land') }))
+    expect(await screen.findByRole('option', { name: 'Deutschland' })).toBeInTheDocument()
+    expect(screen.getByRole('option', { name: 'Österreich' })).toBeInTheDocument()
+    expect(screen.getByRole('option', { name: 'Schweiz' })).toBeInTheDocument()
+  })
+
   it('verlangt einen Server fuer ein servergebundenes Add-on', async () => {
     hoisted.addons = [
       {

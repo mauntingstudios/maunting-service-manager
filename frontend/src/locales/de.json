@@ -2173,7 +2173,10 @@
         "AI_ACTION_BLUEPRINT_SWITCH_FAILED": "Der Wechsel auf den anderen Blueprint ist fehlgeschlagen.",
         "AI_ACTION_EXECUTION_FAILED": "Die Aktion ist fehlgeschlagen. Einzelheiten stehen im Protokoll.",
         "AI_ACTION_INTERRUPTED": "Das Panel wurde neu gestartet, während die Aktion lief. Wie weit sie gekommen ist, ist unklar: Prüfe den Server, bevor du die Aktion erneut auslöst.",
-        "DESKTOP_JOB_NOT_FOUND": "Der angeforderte Desktop-Auftrag wurde nicht gefunden oder ist bereits abgelaufen."
+        "DESKTOP_JOB_NOT_FOUND": "Der angeforderte Desktop-Auftrag wurde nicht gefunden oder ist bereits abgelaufen.",
+        "AI_QUOTA_MONTHLY_REALTIME_MINUTES_LIMIT": "Das monatliche Sprachminuten-Kontingent ist ausgeschöpft. Es wird zu Beginn des nächsten Monats wieder frei.",
+        "AI_QUOTA_MONTHLY_DICTATION_MINUTES_LIMIT": "Das monatliche Diktier-Kontingent ist ausgeschöpft. Es wird zu Beginn des nächsten Monats wieder frei.",
+        "AI_QUOTA_REALTIME_SESSION_LIMIT": "Der Grenzwert für gleichzeitige Sprachsitzungen ist erreicht. Beende eine andere Sitzung und versuche es erneut."
       }
     },
     "voice": {
@@ -4120,12 +4123,12 @@
       "desc": "Ermöglicht den Zugriff auf den verschlüsselten Messenger, Gruppenchats, Anrufe, Freundeslisten und Statusmeldungen."
     },
     "passes_use": {
-      "title": "Pässe verwenden",
-      "desc": "Ermöglicht den Zugriff auf aktive Pässe, den täglichen Check-in, Quests, das Einsammeln von Belohnungen und den Pass-Kauf."
+      "title": "Pässe nutzen",
+      "desc": "Ermöglicht den Zugriff auf den aktiven Konto-Abo-Pass und den Kauf einer Pass-Stufe."
     },
     "passes_manage": {
       "title": "Pässe verwalten",
-      "desc": "Ermöglicht das Erstellen und Bearbeiten von Pässen, Stufen und Quests sowie den dokumentierten Entzug einzelner Belohnungen."
+      "desc": "Ermöglicht das Anlegen und Bearbeiten von Pass-Stufen samt verknüpfter Stufenrollen sowie das Zuweisen und Entziehen von Stufen über den Benutzernamen."
     },
     "cosmetics_use": {
       "title": "Cosmetics verwenden",
@@ -5556,7 +5559,7 @@
         "bereichAlle": "Alle Produkte",
         "bereichTarife": "Nur Server-Tarife",
         "bereichAddons": "Nur Add-ons",
-        "bereichPass": "Nur Mounting Pass",
+        "bereichPass": "Nur Maunting Pass",
         "mindestbetrag": "Mindestbestellwert (EUR)",
         "maxEinloesungen": "Max. Einlösungen (leer = unbegrenzt)",
         "cooldown": "Banner-Cooldown (Stunden)",
@@ -8131,7 +8134,7 @@
       "scopeAll": "Gilt für alle Produkte",
       "scopePlans": "Gilt für alle Server-Tarife",
       "scopeAddons": "Gilt für alle Add-ons",
-      "scopePass": "Gilt nur für den Mounting Pass",
+      "scopePass": "Gilt nur für den Maunting Pass",
       "tage": "Tage",
       "stunden": "Std.",
       "minuten": "Min.",
@@ -8272,12 +8275,12 @@
         "pausieren": "Server pausieren",
         "fortsetzen": "Fortsetzen",
         "backupGebucht": "Gebucht: {{gebucht}} Backups · belegt: {{verbraucht}}",
-      "platteGebucht": "Gebucht: {{gebucht}} GB · angekommen: {{angekommen}} GB",
-      "platteAnwenden": "Platte anwenden",
-      "platteAusstehend": "Hat noch nicht geklappt, wird beim nächsten Versuch erneut gesetzt.",
-      "platteZuVoll": "Deine Daten belegen mehr Platz als gebucht, die Platte bleibt vorerst groß. Lösche Daten, damit sie zurückgehen kann.",
-      "platteFehler": "Die Platte konnte nicht angewendet werden.",
-      "pauseFehler": "Pause-Status konnte nicht geändert werden.",
+        "platteGebucht": "Gebucht: {{gebucht}} GB · angekommen: {{angekommen}} GB",
+        "platteAnwenden": "Platte anwenden",
+        "platteAusstehend": "Hat noch nicht geklappt, wird beim nächsten Versuch erneut gesetzt.",
+        "platteZuVoll": "Deine Daten belegen mehr Platz als gebucht, die Platte bleibt vorerst groß. Lösche Daten, damit sie zurückgehen kann.",
+        "platteFehler": "Die Platte konnte nicht angewendet werden.",
+        "pauseFehler": "Pause-Status konnte nicht geändert werden.",
         "spielWechseln": "Spiel wechseln",
         "verlaengern": "Um 1 Monat verlängern",
         "verlaengernAuswahl": "Laufzeit verlängern",
@@ -14721,10 +14724,9 @@
     "openCosmetics": "Meine Sammlung & Vorlagen",
     "shopOnlyHint": "Der Abschluss und ein Upgrade deines Passes sind im Shop möglich. Hier siehst du deinen Status und verwaltest dein Abo.",
     "goToShop": "Zum Shop",
-    "roleQuotaNotice": "Bei aktivem {{brand}} sind Kontingente hier nicht pro Rolle einstellbar. Rollen vergeben nur Berechtigungen; alle Grenzen stehen unter Einstellungen → Pässe.",
     "activeQuotaNotice": {
-      "ai": "Bei aktivem {{brand}} kommen deine KI-Kontingente allein aus deiner Pass-Stufe, auch in der Free-Stufe. Hier sind sie nicht pro Rolle einstellbar; Rollen vergeben nur Berechtigungen. Alle Grenzen stehen unter Einstellungen → Pässe.",
-      "vault": "Bei aktivem {{brand}} kommt der Tresor-Speicher allein aus deiner Pass-Stufe, auch in der Free-Stufe. Hier ist er nicht pro Rolle einstellbar; Rollen vergeben nur Berechtigungen. Alle Grenzen stehen unter Einstellungen → Pässe.",
+      "ai": "Bei aktivem {{brand}} kommen KI-Kontingente allein aus der Pass-Stufe, auch in der Free-Stufe. Hier sind sie nicht pro Rolle einstellbar; Rollen vergeben nur Berechtigungen. Alle Grenzen stehen unter Einstellungen → Pässe.",
+      "vault": "Bei aktivem {{brand}} kommt der Tresor-Speicher allein aus der Pass-Stufe, auch in der Free-Stufe. Hier ist er nicht pro Rolle einstellbar; Rollen vergeben nur Berechtigungen. Alle Grenzen stehen unter Einstellungen → Pässe.",
       "roles": "Bei aktivem {{brand}} vergibt diese Rolle nur noch Berechtigungen. Kontingente wie KI-Projekte und Projektspeicher kommen allein aus der Pass-Stufe und stehen unter Einstellungen → Pässe."
     },
     "activeNow": "Aktiver Tarif",
@@ -14749,25 +14751,11 @@
     },
     "plansHeading": "{{brand}}-Tarife im Vergleich",
     "plansSubheading": "Wähle monatliche oder jährliche Abrechnung. Beim Herabstufen gehen keine Dateien oder Server verloren.",
-    "tabs": {
-      "collection": "Sammlung"
-    },
-    "hero": {
-      "accountLevel": "Konto-Level",
-      "accountLevelShort": "Lv. {{level}}",
-      "accountPoints": "{{earned}} / {{next}} XP"
-    },
     "interval": {
       "label": "Abrechnungsintervall",
       "monthly": "Monatlich",
       "yearly": "Jährlich",
       "saveUpTo": "Bis zu {{percent}} % sparen"
-    },
-    "usage": {
-      "aiMonthly": "KI-Tokens (Monat)",
-      "vault": "Tresor-Speicher",
-      "lifetimeServers": "Aktive Lifetime-Server",
-      "customCosmetics": "Eigene Kosmetik"
     },
     "subscription": {
       "endsAt": "Läuft aus am {{date}}",
@@ -14779,21 +14767,6 @@
       "cancelSuccess": "Kündigung vorgemerkt.",
       "reactivateButton": "Kündigung zurücknehmen",
       "reactivateSuccess": "Abonnement bleibt aktiv."
-    },
-    "features": {
-      "aiTokensMonthly": "{{value}} KI-Tokens pro Monat",
-      "aiTokensDaily": "{{value}} KI-Tokens pro Tag",
-      "allModelsUnlocked": "Alle KI-Modelle & freie Wahl freigeschaltet",
-      "aiProjects": "{{count}} KI-Projekte · {{storage}} Projektspeicher",
-      "vaultStorage": "Tresor-Speicher: {{value}}",
-      "backupSlots": "{{count}} Backups je Server",
-      "autoBackups": "Automatische Backup-Zeitpläne aktiv",
-      "lifetimeSlots": "{{count}} aktive Lifetime-Server",
-      "teamsLimit": "{{teams}} eigene Teams (bis {{members}} Mitglieder)",
-      "catalogCosmetics": "Voller Zugriff auf den Kosmetik-Katalog",
-      "customUploads": "Bis zu {{count}} eigene Kosmetik-Uploads",
-      "customUploadsUnlimited": "Unbegrenzte eigene Kosmetik-Uploads",
-      "animatedCosmetics": "Animierte Rahmen, Banner & Hintergründe"
     },
     "highlights": {
       "aiTokensLabel": "KI-Tokens / Monat",
@@ -14815,7 +14788,6 @@
     },
     "details": {
       "compareSummary": "Alle Kontingente im Detail vergleichen",
-      "usageSummary": "Mein aktueller Verbrauch",
       "metricColumn": "Leistung",
       "included": "Enthalten",
       "notIncluded": "-",
@@ -14839,8 +14811,6 @@
       }
     },
     "storefront": {
-      "cardTag": "Konto-Abo",
-      "recommendedSuffix": "empfohlen",
       "heroLead": "Ein zentrales Abo für dein Konto: schalte höhere Limits für Singra KI, Tresor, Backups, Lifetime-Server und Profil-Kosmetik frei.",
       "heroPrimaryCta": "Jetzt {{brand}} holen",
       "heroSecondaryCta": "Stufen ansehen",
@@ -14949,8 +14919,6 @@
       }
     },
     "checkout": {
-      "planTitle": "{{brand}}: {{plan}}",
-      "priceLabel": "Betrag",
       "giftToggle": "Tarif für ein anderes Konto verschenken",
       "giftHint": "Die Laufzeit wird einmalig als Geschenk gutgeschrieben.",
       "giftSummary": "Geschenklaufzeit wird dem Zielkonto direkt gutgeschrieben.",
@@ -14965,16 +14933,7 @@
       "couponPlaceholder": "z. B. WILLKOMMEN10",
       "billingToggle": "Rechnungsanschrift angeben (optional für PDF-/XRechnung)",
       "billingLegend": "Rechnungsanschrift",
-      "buyerName": "Name / Firma",
-      "buyerStreet": "Straße & Hausnummer",
-      "buyerPostalCode": "PLZ",
-      "buyerCity": "Ort",
-      "buyerCountry": "Land (ISO-2)",
-      "buyerEmail": "Rechnungs-E-Mail",
       "billingIncomplete": "Bitte fülle alle sechs Rechnungsfelder aus oder deaktiviere die Rechnungsanschrift.",
-      "submit": "Jetzt buchen",
-      "success": "Bestellung {{number}} abgeschlossen.",
-      "failed": "Checkout konnte nicht gestartet werden.",
       "aiRoleMissingHint": "Hinweis: Deinem Konto fehlt aktuell eine Rolle mit KI-Rechten. Du kannst die Stufe trotzdem buchen; die passenden Rechte werden über die Stufe intern zugewiesen."
     },
     "admin": {
@@ -15028,8 +14987,8 @@
       "fieldTagline": "Kurzbeschreibung",
       "fieldColor": "Akzentfarbe",
       "fieldBadge": "Tarif-Badge",
-      "fieldMonthlyPrice": "Monatspreis (EUR)",
-      "fieldYearlyPrice": "Jahrespreis (EUR, optional)",
+      "fieldMonthlyPrice": "Monatspreis ({{currency}})",
+      "fieldYearlyPrice": "Jahrespreis ({{currency}}, optional)",
       "fieldSortOrder": "Reihenfolge",
       "fieldFeatured": "Als empfohlen hervorheben",
       "fieldActive": "Tarif aktiv & sichtbar",
@@ -15093,7 +15052,6 @@
       "revokeTitle": "Abo von {{username}} entziehen?",
       "revokeHint": "Der Tarif „{{plan}}“ wird beendet. Das Konto fällt auf den Gratis-Tarif zurück und überzählige Lifetime-Server werden schonend gestoppt.",
       "revokeReason": "Begründung",
-      "revokeReasonPlaceholder": "Warum wird der Pass entzogen?",
       "revokeSubmit": "Jetzt entziehen",
       "revokeSuccess": "Abo von {{username}} entzogen."
     }
@@ -15239,6 +15197,14 @@
         "account_level": {
           "badge": "200 + 10 * (L - 1)",
           "body": "Unabhängig vom Abo berechnet MSM ein dauerhaftes Konto-Level aus Errungenschaften und aktiver Nutzungszeit (2 XP je Minute, max. 14 h/Tag)."
+        },
+        "tier_roles": {
+          "badge": "Nur bei aktiver Stufe",
+          "body": "Eine Stufe kann Rollen verknüpfen (pass_plan_roles). Diese Stufenrollen wirken nur, solange die Stufe aktiv und zugewiesen ist; sie werden nie in die Rollen des Kontos (user_roles) geschrieben. Ihre Rechte kommen bei der Rechteberechnung dazu, solange die Stufe läuft."
+        },
+        "conflict_limits": {
+          "badge": "HTTP 409",
+          "body": "Grenzen meldet die API als Konflikt: höchstens 6 Stufen, ein eindeutiger Slug je Stufe, kein Löschen einer Stufe mit laufenden oder früheren Abos (stattdessen deaktivieren). Rollen-Kontingente lassen sich bei aktivem Pass nicht ändern; Quota-PUTs an Rollen antworten mit 409."
         }
       }
     },

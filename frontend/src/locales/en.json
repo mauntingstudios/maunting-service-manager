@@ -2173,7 +2173,10 @@
         "AI_ACTION_BLUEPRINT_SWITCH_FAILED": "Switching to the other blueprint failed.",
         "AI_ACTION_EXECUTION_FAILED": "The action failed. Details are in the log.",
         "AI_ACTION_INTERRUPTED": "The panel restarted while the action was running. Progress is uncertain: Check on the server before triggering it again.",
-        "DESKTOP_JOB_NOT_FOUND": "The requested desktop job was not found or has already expired."
+        "DESKTOP_JOB_NOT_FOUND": "The requested desktop job was not found or has already expired.",
+        "AI_QUOTA_MONTHLY_REALTIME_MINUTES_LIMIT": "The monthly voice minutes allowance is used up. It resets at the start of next month.",
+        "AI_QUOTA_MONTHLY_DICTATION_MINUTES_LIMIT": "The monthly dictation allowance is used up. It resets at the start of next month.",
+        "AI_QUOTA_REALTIME_SESSION_LIMIT": "The limit for simultaneous voice sessions is reached. End another session and try again."
       }
     },
     "voice": {
@@ -4121,11 +4124,11 @@
     },
     "passes_use": {
       "title": "Use passes",
-      "desc": "Grants access to active passes, daily check-in, quests, claiming rewards, and pass checkout."
+      "desc": "Grants access to the active account subscription pass and the purchase of a pass tier."
     },
     "passes_manage": {
       "title": "Manage passes",
-      "desc": "Allows creating and editing passes, tiers, and quests, as well as revoking user rewards with a required reason."
+      "desc": "Allows creating and editing pass tiers with linked tier roles, and assigning or revoking tiers by username."
     },
     "cosmetics_use": {
       "title": "Use cosmetics",
@@ -5556,7 +5559,7 @@
         "bereichAlle": "All products",
         "bereichTarife": "Server plans only",
         "bereichAddons": "Add-ons only",
-        "bereichPass": "Mounting Pass only",
+        "bereichPass": "Maunting Pass only",
         "mindestbetrag": "Minimum order (EUR)",
         "maxEinloesungen": "Max redemptions (empty = unlimited)",
         "cooldown": "Banner cooldown (hours)",
@@ -8131,7 +8134,7 @@
       "scopeAll": "Applies to all products",
       "scopePlans": "Applies to all server plans",
       "scopeAddons": "Applies to all add-ons",
-      "scopePass": "Applies to the Mounting Pass only",
+      "scopePass": "Applies to the Maunting Pass only",
       "tage": "Days",
       "stunden": "Hrs",
       "minuten": "Min",
@@ -8272,12 +8275,12 @@
         "pausieren": "Pause server",
         "fortsetzen": "Resume",
         "backupGebucht": "Booked: {{gebucht}} backups · in use: {{verbraucht}}",
-      "platteGebucht": "Booked: {{gebucht}} GB · arrived: {{angekommen}} GB",
-      "platteAnwenden": "Apply disk",
-      "platteAusstehend": "This did not work yet. The next attempt sets it again.",
-      "platteZuVoll": "Your data uses more space than booked, so the disk stays large for now. Delete data so it can shrink.",
-      "platteFehler": "The disk could not be applied.",
-      "pauseFehler": "Could not update server pause state.",
+        "platteGebucht": "Booked: {{gebucht}} GB · arrived: {{angekommen}} GB",
+        "platteAnwenden": "Apply disk",
+        "platteAusstehend": "This did not work yet. The next attempt sets it again.",
+        "platteZuVoll": "Your data uses more space than booked, so the disk stays large for now. Delete data so it can shrink.",
+        "platteFehler": "The disk could not be applied.",
+        "pauseFehler": "Could not update server pause state.",
         "spielWechseln": "Switch game",
         "verlaengern": "Extend by 1 month",
         "verlaengernAuswahl": "Extend term",
@@ -14721,10 +14724,9 @@
     "openCosmetics": "My collection & templates",
     "shopOnlyHint": "You can subscribe to or upgrade your pass in the shop. Manage your subscription and view status here.",
     "goToShop": "Go to shop",
-    "roleQuotaNotice": "While {{brand}} is active, quotas cannot be set per role here. Roles grant permissions only; all limits live under Settings → Passes.",
     "activeQuotaNotice": {
-      "ai": "While {{brand}} is active, your AI quotas come solely from your pass tier, including the Free tier. They cannot be set per role here; roles grant permissions only. All limits live under Settings → Passes.",
-      "vault": "While {{brand}} is active, vault storage comes solely from your pass tier, including the Free tier. It cannot be set per role here; roles grant permissions only. All limits live under Settings → Passes.",
+      "ai": "While {{brand}} is active, AI quotas come solely from the pass tier, including the Free tier. They cannot be set per role here; roles grant permissions only. All limits live under Settings → Passes.",
+      "vault": "While {{brand}} is active, vault storage comes solely from the pass tier, including the Free tier. It cannot be set per role here; roles grant permissions only. All limits live under Settings → Passes.",
       "roles": "While {{brand}} is active, this role grants permissions only. Quotas such as AI projects and project storage come solely from the pass tier and live under Settings → Passes."
     },
     "activeNow": "Active plan",
@@ -14749,25 +14751,11 @@
     },
     "plansHeading": "Compare {{brand}} tiers",
     "plansSubheading": "Pick monthly or annual billing. Downgrading never deletes your files or servers.",
-    "tabs": {
-      "collection": "Collection"
-    },
-    "hero": {
-      "accountLevel": "Account level",
-      "accountLevelShort": "Lv. {{level}}",
-      "accountPoints": "{{earned}} / {{next}} XP"
-    },
     "interval": {
       "label": "Billing interval",
       "monthly": "Monthly",
       "yearly": "Yearly",
       "saveUpTo": "Save up to {{percent}}%"
-    },
-    "usage": {
-      "aiMonthly": "AI tokens (monthly)",
-      "vault": "Vault storage",
-      "lifetimeServers": "Active lifetime servers",
-      "customCosmetics": "Custom cosmetics"
     },
     "subscription": {
       "endsAt": "Ends on {{date}}",
@@ -14779,21 +14767,6 @@
       "cancelSuccess": "Cancellation scheduled.",
       "reactivateButton": "Keep subscription active",
       "reactivateSuccess": "Subscription reactivated."
-    },
-    "features": {
-      "aiTokensMonthly": "{{value}} AI tokens per month",
-      "aiTokensDaily": "{{value}} AI tokens per day",
-      "allModelsUnlocked": "All AI models & custom selection unlocked",
-      "aiProjects": "{{count}} AI projects · {{storage}} project storage",
-      "vaultStorage": "Vault storage: {{value}}",
-      "backupSlots": "{{count}} backups per server",
-      "autoBackups": "Automated backup schedules enabled",
-      "lifetimeSlots": "{{count}} active lifetime servers",
-      "teamsLimit": "{{teams}} owned teams (up to {{members}} members)",
-      "catalogCosmetics": "Full access to global cosmetics catalog",
-      "customUploads": "Up to {{count}} custom cosmetic uploads",
-      "customUploadsUnlimited": "Unlimited custom cosmetic uploads",
-      "animatedCosmetics": "Animated frames, banners & backgrounds"
     },
     "highlights": {
       "aiTokensLabel": "AI tokens / month",
@@ -14815,7 +14788,6 @@
     },
     "details": {
       "compareSummary": "Compare all limits in detail",
-      "usageSummary": "My current usage",
       "metricColumn": "Feature",
       "included": "Included",
       "notIncluded": "-",
@@ -14839,8 +14811,6 @@
       }
     },
     "storefront": {
-      "cardTag": "Account Pass",
-      "recommendedSuffix": "recommended",
       "heroLead": "One central subscription for your account: unlock higher limits for Singra AI, Vault, backups, lifetime servers, and profile cosmetics.",
       "heroPrimaryCta": "Get {{brand}}",
       "heroSecondaryCta": "Compare tiers",
@@ -14949,8 +14919,6 @@
       }
     },
     "checkout": {
-      "planTitle": "{{brand}}: {{plan}}",
-      "priceLabel": "Total",
       "giftToggle": "Gift this tier to another user",
       "giftHint": "Prepaid duration is credited once to the recipient account.",
       "giftSummary": "Gift access will be credited immediately to the recipient.",
@@ -14965,16 +14933,7 @@
       "couponPlaceholder": "e.g. WELCOME10",
       "billingToggle": "Add billing address (optional for PDF / XRechnung invoice)",
       "billingLegend": "Billing details",
-      "buyerName": "Name / Company",
-      "buyerStreet": "Street & house number",
-      "buyerPostalCode": "Postal code",
-      "buyerCity": "City",
-      "buyerCountry": "Country (ISO-2)",
-      "buyerEmail": "Billing email",
       "billingIncomplete": "Please complete all six billing fields or disable billing details.",
-      "submit": "Complete order",
-      "success": "Order {{number}} completed.",
-      "failed": "Could not start checkout.",
       "aiRoleMissingHint": "Note: Your account currently has no role with AI permissions. You can still buy this tier; the matching permissions are granted internally through the tier."
     },
     "admin": {
@@ -15028,8 +14987,8 @@
       "fieldTagline": "Tagline",
       "fieldColor": "Accent color",
       "fieldBadge": "Tier badge",
-      "fieldMonthlyPrice": "Monthly price (EUR)",
-      "fieldYearlyPrice": "Yearly price (EUR, optional)",
+      "fieldMonthlyPrice": "Monthly price ({{currency}})",
+      "fieldYearlyPrice": "Yearly price ({{currency}}, optional)",
       "fieldSortOrder": "Sort order",
       "fieldFeatured": "Highlight as recommended",
       "fieldActive": "Tier active & visible",
@@ -15093,7 +15052,6 @@
       "revokeTitle": "Revoke subscription for {{username}}?",
       "revokeHint": "The \"{{plan}}\" tier will end immediately. The account falls back to Free and excess lifetime servers are stopped safely.",
       "revokeReason": "Reason",
-      "revokeReasonPlaceholder": "Why is this subscription being revoked?",
       "revokeSubmit": "Revoke now",
       "revokeSuccess": "Subscription revoked for {{username}}."
     }
@@ -15239,6 +15197,14 @@
         "account_level": {
           "badge": "200 + 10 * (L - 1)",
           "body": "Independent of subscriptions, MSM tracks a permanent account level from achievements and verified active time (2 XP/min, capped at 14h/day)."
+        },
+        "tier_roles": {
+          "badge": "Active tier only",
+          "body": "A tier can link roles (pass_plan_roles). These tier roles apply only while the tier is active and assigned; they are never written into the account roles (user_roles). Their permissions join the effective permission calculation while the tier runs."
+        },
+        "conflict_limits": {
+          "badge": "HTTP 409",
+          "body": "The API reports limits as conflicts: at most 6 tiers, a unique slug per tier, and no deletion of a tier with current or past subscriptions (deactivate it instead). Role quotas cannot be changed while passes are enabled; quota PUTs on roles answer with 409."
         }
       }
     },

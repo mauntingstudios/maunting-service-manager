@@ -242,7 +242,7 @@ export function SammlungTab() {
                   {item.is_custom && (
                     <Button
                       type="button"
-                      size="sm"
+                      size="icon"
                       variant="ghost"
                       aria-label={`${t('common.delete')} ${item.title}`}
                       onClick={() => void handleDeleteCustom(item.cosmetic_id)}

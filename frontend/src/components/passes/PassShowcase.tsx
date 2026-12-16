@@ -55,7 +55,7 @@ export function PassFeatureExplorer({
   plans,
   activeModules,
 }: PassFeatureExplorerProps) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const baseId = useId()
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([])
   const unlimitedLabel = t('passes.unlimited')
@@ -72,7 +72,7 @@ export function PassFeatureExplorer({
             description: t('passes.storefront.explorer.ai.description'),
             icon: Bot,
             metrics: (plan: PassPlanDto) => ({
-              primary: formatPassTokens(plan.ai_monthly_token_limit, unlimitedLabel),
+              primary: formatPassTokens(plan.ai_monthly_token_limit, unlimitedLabel, i18n.language),
               secondary: `${formatPassStorageMb(plan.ai_max_attachment_storage_mb, unlimitedLabel)} ${t('passes.storefront.explorer.ai.mediaSuffix')}`,
             }),
           },
@@ -334,7 +334,7 @@ export function PassPricingSection({
     const items: PlanHighlight[] = []
     if (activeModules.ai !== false) {
       items.push({
-        value: formatPassTokens(plan.ai_monthly_token_limit, unlimitedLabel),
+        value: formatPassTokens(plan.ai_monthly_token_limit, unlimitedLabel, locale),
         label: t('passes.highlights.aiTokensLabel'),
       })
       if (!plan.ai_router_only) {
@@ -404,14 +404,14 @@ export function PassPricingSection({
             key: 'aiMonthly',
             label: t('passes.details.rows.aiMonthly'),
             render: (p: PassPlanDto) => ({
-              text: formatPassTokens(p.ai_monthly_token_limit, unlimitedLabel),
+              text: formatPassTokens(p.ai_monthly_token_limit, unlimitedLabel, locale),
             }),
           },
           {
             key: 'aiDaily',
             label: t('passes.details.rows.aiDaily'),
             render: (p: PassPlanDto) => ({
-              text: formatPassTokens(p.ai_daily_token_limit, unlimitedLabel),
+              text: formatPassTokens(p.ai_daily_token_limit, unlimitedLabel, locale),
             }),
           },
           {

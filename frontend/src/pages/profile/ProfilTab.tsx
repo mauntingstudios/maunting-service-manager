@@ -72,11 +72,11 @@ export function ProfilTab({ social = true, onOpenTab }: ProfilTabProps) {
   const [appearanceDialogOpen, setAppearanceDialogOpen] = useState(false)
   const [bioDialogOpen, setBioDialogOpen] = useState(false)
 
-  const refreshCosmetics = useCallback(async () => {
+  const refreshCosmetics = useCallback(async (istNochAktiv: () => boolean = () => true) => {
     if (!user?.id) return
     try {
       const res = await getMyCosmetics()
-      if (!res || !Array.isArray(res.items)) return
+      if (!istNochAktiv() || !res || !Array.isArray(res.items)) return
       setMyCosmetics(res.items.filter((item) => item.active))
       setEquippedCosmetics(res.equipped ?? {})
       setCosmeticRights(res.rights ?? null)
@@ -85,23 +85,16 @@ export function ProfilTab({ social = true, onOpenTab }: ProfilTabProps) {
     }
   }, [user?.id])
 
+  // Nachtladen nur beim Konto, nicht nach jedem Ausrüsten: die Antwort von
+  // `equipMyCosmetics` bringt den neuen Stand bereits mit.
   useEffect(() => {
     if (!user?.id) return
     let active = true
-    Promise.resolve(getMyCosmetics())
-      .then((res) => {
-        if (!active || !res || !Array.isArray(res.items)) return
-        setMyCosmetics(res.items.filter((item) => item.active))
-        setEquippedCosmetics(res.equipped ?? {})
-        setCosmeticRights(res.rights ?? null)
-      })
-      .catch((err) => {
-        still(err, 'ProfilTab.getMyCosmetics')
-      })
+    void refreshCosmetics(() => active)
     return () => {
       active = false
     }
-  }, [user?.id, user?.avatar_frame_url, user?.profile_banner_url, user?.profile_background_url])
+  }, [user?.id, refreshCosmetics])
 
   useEffect(() => {
     if (!user?.id || !social) return

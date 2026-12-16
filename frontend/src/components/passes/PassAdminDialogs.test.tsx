@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import i18n from '@/i18n'
+import { SanitizedApiError } from '@/api/client'
 import * as passesApi from '@/api/passes'
 import type { PassPlanDto } from '@/api/passes'
 import * as cosmeticsApi from '@/api/cosmetics'
@@ -112,7 +113,9 @@ describe('PassAdminDialogs (Tarife & Benutzer-Moderation)', () => {
     fireEvent.change(within(dialog).getByLabelText(i18n.t('passes.admin.fieldName')), {
       target: { value: 'Studio' },
     })
-    fireEvent.change(within(dialog).getByLabelText(i18n.t('passes.admin.fieldMonthlyPrice')), {
+    fireEvent.change(
+      within(dialog).getByLabelText(i18n.t('passes.admin.fieldMonthlyPrice', { currency: 'EUR' })),
+      {
       target: { value: '19.99' },
     })
     fireEvent.change(within(dialog).getByLabelText(i18n.t('passes.admin.fieldLifetimeSlots')), {
@@ -370,5 +373,33 @@ describe('PassAdminDialogs (Tarife & Benutzer-Moderation)', () => {
         expect.objectContaining({ username: 'bob', plan_id: 2 }),
       )
     })
+  })
+
+  it('AssignPlanDialog weist nach einem Teilfehler nur die offenen Benutzer erneut zu', async () => {
+    vi.mocked(passesApi.searchPassUsersAdmin).mockResolvedValue([
+      { username: 'alice', is_active: true, current_plan_name: 'Free' },
+      { username: 'bob', is_active: true, current_plan_name: null },
+    ])
+    vi.mocked(passesApi.assignPassPlanAdmin)
+      .mockResolvedValueOnce({} as never)
+      .mockRejectedValueOnce(new SanitizedApiError('Fehler bei bob', { status: 500 }))
+      .mockResolvedValueOnce({} as never)
+
+    render(<AssignPlanDialog open onOpenChange={vi.fn()} plans={[makePlan()]} onAssigned={vi.fn()} />)
+    const dialog = await screen.findByRole('dialog')
+    fireEvent.click(await within(dialog).findByRole('checkbox', { name: /alice/i }))
+    fireEvent.click(await within(dialog).findByRole('checkbox', { name: /bob/i }))
+    const submit = within(dialog).getByRole('button', { name: i18n.t('passes.admin.assignSubmit') })
+    fireEvent.click(submit)
+
+    await waitFor(() => expect(passesApi.assignPassPlanAdmin).toHaveBeenCalledTimes(2))
+
+    fireEvent.click(submit)
+    await waitFor(() => expect(passesApi.assignPassPlanAdmin).toHaveBeenCalledTimes(3))
+    expect(
+      vi.mocked(passesApi.assignPassPlanAdmin).mock.calls.filter(
+        ([payload]) => payload.username === 'alice',
+      ),
+    ).toHaveLength(1)
   })
 })

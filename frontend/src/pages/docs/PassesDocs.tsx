@@ -41,6 +41,8 @@ const PLAN_ITEMS = [
   'billing_intervals',
   'reconcile_user_after_pass_change',
   'account_level',
+  'tier_roles',
+  'conflict_limits',
 ] as const
 
 const STOREFRONT_ITEMS = [

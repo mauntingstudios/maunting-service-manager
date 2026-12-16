@@ -78,10 +78,24 @@ export function ShopLegacyAddons() {
     }
   }
 
-  const kategorieLabel = (category: ShopAddonCategory) =>
-    category === 'vault'
-      ? t('settings.shop.addons.katVault')
-      : t('settings.shop.addons.katDisk')
+  const kategorieLabel = (category: ShopAddonCategory) => {
+    switch (category) {
+      case 'ai_quota':
+        return t('settings.shop.addons.katAiQuota')
+      case 'slots':
+        return t('settings.shop.addons.katSlots')
+      case 'backups':
+        return t('settings.shop.addons.katBackups')
+      case 'disk':
+        return t('settings.shop.addons.katDisk')
+      case 'vault':
+        return t('settings.shop.addons.katVault')
+      case 'storage':
+        return t('settings.shop.addons.katStorage')
+      case 'role':
+        return t('settings.shop.addons.katRole')
+    }
+  }
 
   const kategorieOptionen = KATEGORIEN.map((kat) => ({
     value: kat,
@@ -128,7 +142,7 @@ export function ShopLegacyAddons() {
                   <h4 className="font-headline text-sm font-semibold text-on-surface">
                     {addon.name}
                   </h4>
-                  <Badge variant="info">{addon.category}</Badge>
+                  <Badge variant="info">{kategorieLabel(addon.category)}</Badge>
                   {addon.extra_storage_mb !== null && (
                     <Badge variant="default">{addon.extra_storage_mb} MB</Badge>
                   )}
