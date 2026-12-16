@@ -743,6 +743,86 @@ describe('VaultView: Direktes Öffnen & Kamera-Vorschau', () => {
     expect(await screen.findByRole('dialog', { name: 'IMG_20261114_190000.jpg' })).toBeInTheDocument()
   })
 
+  it('zeigt in der Kamera-Vorschau, warum die Sicherung wartet', async () => {
+    ;(window as { __TAURI_INTERNALS__?: object }).__TAURI_INTERNALS__ = {}
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (Linux; Android 14)')
+    const stand = {
+      eingerichtet: true as const,
+      konto: 1,
+      bucket: 'b'.repeat(64),
+      geraet: 'g',
+      nurWlan: false,
+      screenshots: false,
+      gesichert: 0,
+      zuletzt: 0,
+      offen: 0,
+      warten: 'speicher' as const,
+    }
+    vi.mocked(kameraStand).mockResolvedValue(stand)
+    vi.mocked(medienAufnahmeVorschau).mockResolvedValue({
+      medienId: 778,
+      name: 'IMG_20261216_120004_000.jpg',
+      typ: 'image/jpeg',
+      vorschauDataUrl: 'data:image/webp;base64,AAAA',
+    })
+    useKameraSicherung.setState({ stand })
+    useTresorOeffnenAnfrage.getState().anfordern({
+      ansicht: 'fotos',
+      aufnahmeUri: 'content://media/external/images/media/778',
+      vonKamera: true,
+    })
+
+    render(<VaultView />)
+
+    await screen.findByRole('img', { name: 'IMG_20261216_120004_000.jpg' })
+    expect(within(screen.getByRole('dialog')).getByRole('status')).toHaveTextContent(i18n.t('mss.vault.kamera.warten.speicher'))
+  })
+
+  it('zeigt nach Ablauf des Wartens, dass die Aufnahme noch nicht im Tresor ist', async () => {
+    vi.useFakeTimers()
+    try {
+      ;(window as { __TAURI_INTERNALS__?: object }).__TAURI_INTERNALS__ = {}
+      vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (Linux; Android 14)')
+      const stand = {
+        eingerichtet: true as const,
+        konto: 1,
+        bucket: 'b'.repeat(64),
+        geraet: 'g',
+        nurWlan: false,
+        screenshots: false,
+        gesichert: 0,
+        zuletzt: 0,
+        offen: 0,
+      }
+      vi.mocked(kameraStand).mockResolvedValue(stand)
+      vi.mocked(medienAufnahmeVorschau).mockResolvedValue({
+        medienId: 779,
+        name: 'IMG_20261216_120005_000.jpg',
+        typ: 'image/jpeg',
+        vorschauDataUrl: 'data:image/webp;base64,AAAA',
+      })
+      useKameraSicherung.setState({ stand })
+      useTresorOeffnenAnfrage.getState().anfordern({
+        ansicht: 'fotos',
+        aufnahmeUri: 'content://media/external/images/media/779',
+        vonKamera: true,
+      })
+
+      render(<VaultView />)
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1)
+      })
+      expect(within(screen.getByRole('dialog')).getByRole('status')).toHaveTextContent(i18n.t('mss.vault.fotos.wirdGesichert'))
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30_000)
+      })
+      expect(within(screen.getByRole('dialog')).getByRole('status')).toHaveTextContent(i18n.t('mss.vault.fotos.nochNichtImTresor'))
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('blendet die mobile Kopfzeile beim Runterscrollen aus und schaltet die Suche um', () => {
     useVaultStore.setState({ items: [eintrag('p1', 'Alpha')] })
     const { container } = render(<VaultView />)

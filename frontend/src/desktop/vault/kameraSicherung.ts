@@ -102,7 +102,7 @@ export type Einschalten = 'ok' | 'eingang' | Exclude<MedienZugriff['stand'], 'vo
  * Gesichert wird, was ab jetzt aufgenommen wird; derselbe Tresor auf
  * demselben Gerät macht an der bisherigen Stelle weiter.
  *
- * Fehler beim Zugang (falscher Nachweis) kommen als Ausnahme.
+ * Fehler beim Zugang (falscher Nachweis) und beim Einrichten des Posteingangs kommen als Ausnahme.
  */
 export async function kameraEinschalten(bucket: string, nachweis: Record<string, unknown>): Promise<Einschalten> {
   const zugriff = await medienZugriff(true)
@@ -112,7 +112,7 @@ export async function kameraEinschalten(bucket: string, nachweis: Record<string,
   const alt = await kameraStand()
   const geraet = alt.eingerichtet && alt.bucket === bucket && alt.konto === konto ? alt.geraet : crypto.randomUUID()
 
-  const eingang = await posteingangEinrichten(bucket, geraet, sicherungSchluessel).catch(() => null)
+  const eingang = await posteingangEinrichten(bucket, geraet, sicherungSchluessel)
   if (!eingang) return 'eingang'
   const rsa = await rsaAlsSpki(eingang.rsaPublicKey)
   const zugang = await sicherungszugangAnlegen(bucket, nachweis)
