@@ -28,7 +28,6 @@ from models import (
     ShopSubscription,
     User,
     UserPassSubscription,
-    VaultBlob,
 )
 from schemas.passes import PassPlanCreateRequest, PassPlanUpdateRequest
 from services import (
@@ -38,8 +37,12 @@ from services import (
     ai_usage_service,
     audit_service,
     pass_entitlement_service,
+    rechtevergabe_service,
+    role_service,
     shop_order_service,
+    storage_quota_service,
     stripe_service,
+    vault_blob_service,
 )
 from services._pass_errors import (
     PassConflictError,
@@ -50,7 +53,11 @@ from services._pass_errors import (
 )
 from services.notification_service import NotificationService
 from services.panel_settings_service import PanelSettingsService, docs_enabled, passes_enabled
-from services.permission_catalog import GLOBAL_PERMISSIONS, SERVER_PERMISSIONS
+from services.permission_catalog import (
+    GLOBAL_PERMISSIONS,
+    SERVER_PERMISSIONS,
+    SYSTEM_ROLE_ADMIN,
+)
 from services.sync_event_service import SyncEventService
 
 
@@ -306,25 +313,24 @@ def _compute_usage_summary(
     plan: PassPlan | None,
 ) -> dict[str, Any]:
     try:
-        ai_summary = ai_usage_service.get_user_ai_summary(db, user)
-        ai_monthly_used = int(ai_summary.get("month_tokens", 0) or 0)
+        ai_monthly_used = int(
+            ai_usage_service.usage_for_user(db, user).tokens_month or 0
+        )
     except Exception:
         ai_monthly_used = 0
 
     try:
-        from services import vault_blob_service
-
         vault_used = int(vault_blob_service.owner_belegt_gesamt(db, user))
     except Exception:
         vault_used = 0
     # Tresor, KI und Projekte kommen aus den Rechnern, damit die Anzeige
     # dieselben Add-ons und Rollen sieht wie die Pruefungen.
-    from services import ai_quota_service, storage_quota_service
-
     if getattr(user, "is_owner", False):
         vault_quota_bytes = None
     else:
-        vault_quota_bytes = storage_quota_service.resolve_account(db, user).vault_bytes
+        vault_quota_bytes = storage_quota_service.resolve_account(
+            db, user, max_vault_bytes=vault_blob_service.MAX_QUOTE
+        ).vault_bytes
     ai_quota = ai_quota_service.resolve(db, user)
     projekt_quota = ai_project_quota_service.get_effective_user_quota(db, user)
 
@@ -482,6 +488,15 @@ def _cancel_prior_active_subscriptions(
     )
     for alt in aktiven:
         ref = (alt.provider_reference or "").strip()
+        if cancel_stripe and ref and ref.startswith("sub_"):
+            try:
+                # Laufende Stripe-Abos enden zum Laufzeitende statt sofort,
+                # damit bezahlte Zeit nicht verloren geht.
+                stripe_service.cancel_subscription_at_period_end(ref)
+            except stripe_service.StripeError as exc:
+                raise PassServiceError(
+                    "Das vorherige Stripe-Abo konnte nicht zum Laufzeitende gekündigt werden."
+                ) from exc
         alt.status = "cancelled"
         alt.cancel_at_period_end = True
         if alt.shop_subscription_id is not None:
@@ -489,15 +504,6 @@ def _cancel_prior_active_subscriptions(
             if shop_sub is not None and shop_sub.status != "cancelled":
                 shop_sub.status = "cancelled"
                 shop_sub.cancel_at_period_end = True
-        if cancel_stripe and ref and ref.startswith("sub_"):
-            try:
-                stripe_service.cancel_subscription_immediately(ref)
-            except stripe_service.StripeError as exc:
-                logger.warning(
-                    "Vorheriges Pass-Stripe-Abo %s konnte nicht gekündigt werden: %s",
-                    ref,
-                    type(exc).__name__,
-                )
         logger.debug("Altes Pass-Abo %s abgelöst (%s)", alt.id, reason)
     db.flush()
 
@@ -554,12 +560,10 @@ def create_pass_checkout(
             .filter(func.lower(User.username) == target_username.strip().lower())
             .first()
         )
-        if target_user is None:
+        if target_user is None or not target_user.is_active:
             raise PassNotFoundError("Ziel-Benutzer nicht gefunden.")
         if target_user.id == user.id:
             raise PassValidationError("Du kannst den Tarif nicht an dich selbst verschenken.")
-        elif not target_user.is_active:
-            raise PassForbiddenError("Das Zielkonto ist deaktiviert.")
 
     is_gift = target_user.id != user.id
 
@@ -727,6 +731,8 @@ def on_order_paid(db: Session, order: ShopOrder) -> None:
             .filter(ShopSubscription.order_item_id == item.id)
             .first()
         )
+        # Fremde laufende Stripe-Abos werden nur zum Laufzeitende gekündigt,
+        # nicht sofort; die neue Stufe gilt ab Zahlungseingang.
         _cancel_prior_active_subscriptions(
             db,
             user_id=target_user_id,
@@ -803,6 +809,10 @@ def sync_from_shop_subscription(db: Session, shop_sub: ShopSubscription) -> None
             .first()
         )
     if pass_sub is None:
+        return
+    if pass_sub.status in ("cancelled", "expired"):
+        # Beendete oder abgeloeste Abos werden durch spaete Stripe-Ereignisse
+        # nicht wiederbelebt.
         return
 
     if shop_sub.provider_reference and not pass_sub.provider_reference:
@@ -1044,6 +1054,30 @@ def _normalize_plan_role_ids(db: Session, raw: Any) -> list[int] | None:
     return sorted(parsed)
 
 
+def _ensure_plan_roles_allowed(
+    db: Session,
+    actor: User,
+    role_ids: list[int] | None,
+) -> None:
+    """Prueft Rollen einer Pass-Stufe gegen Admin-Sperre und Rechte-Eskalation."""
+    if not role_ids:
+        return
+    keys: set[str] = set()
+    for role_id in role_ids:
+        role = role_service.get_role(db, role_id)
+        if role is None:
+            raise PassValidationError(f"Unbekannte Rollen-IDs: {[role_id]}")
+        if role.is_system and role.name == SYSTEM_ROLE_ADMIN and not actor.is_owner:
+            raise PassForbiddenError(
+                "Nur Owner kann die admin-Rolle einer Pass-Stufe zuweisen."
+            )
+        keys.update(role_service.role_permission_keys(db, role.id))
+    try:
+        rechtevergabe_service.ensure_no_global_escalation(db, actor, sorted(keys))
+    except rechtevergabe_service.RechteFehler as exc:
+        raise PassForbiddenError(exc.detail) from exc
+
+
 def _replace_plan_roles(
     db: Session,
     plan_id: int,
@@ -1216,7 +1250,7 @@ def create_plan_admin(
     if db.query(PassPlan.id).count() >= pass_entitlement_service.MAX_PASS_PLANS:
         raise PassConflictError(
             f"Es sind höchstens {pass_entitlement_service.MAX_PASS_PLANS} Pass-Stufen möglich. "
-            "Lösche oder deaktiviere zuerst eine bestehende Stufe."
+            "Lösche zuerst eine bestehende Stufe."
         )
     slug = _normalize_slug(payload.slug, payload.name)
     if (
@@ -1230,6 +1264,7 @@ def create_plan_admin(
     fields, assigned_cosmetics, role_ids = _plan_fields_from_payload(
         db, payload.model_dump(exclude_unset=False)
     )
+    _ensure_plan_roles_allowed(db, actor, role_ids)
     _validate_plan_cosmetics(db, assigned_cosmetics)
     fields["slug"] = slug
     if fields.get("is_default_free"):
@@ -1275,6 +1310,8 @@ def update_plan_admin(
 
     raw = payload.model_dump(exclude_unset=True)
     fields, assigned_cosmetics, role_ids = _plan_fields_from_payload(db, raw)
+    if role_ids is not None:
+        _ensure_plan_roles_allowed(db, actor, role_ids)
     _validate_plan_cosmetics(db, assigned_cosmetics)
 
     if "slug" in fields and fields["slug"] is not None:
@@ -1303,6 +1340,20 @@ def update_plan_admin(
 
     if plan.is_default_free and fields.get("active") is False:
         raise PassValidationError("Die Standard-Free-Stufe darf nicht deaktiviert werden.")
+
+    if plan.active and fields.get("active") is False:
+        aktives_abo = (
+            db.query(UserPassSubscription.id)
+            .filter(
+                UserPassSubscription.plan_id == plan.id,
+                UserPassSubscription.status.in_(("active", "past_due")),
+            )
+            .first()
+        )
+        if aktives_abo is not None:
+            raise PassConflictError(
+                "Diese Stufe hat noch aktive Abonnements und kann nicht deaktiviert werden."
+            )
 
     for key, val in fields.items():
         setattr(plan, key, val)
@@ -1473,6 +1524,20 @@ def assign_plan_admin(
         raise PassValidationError(
             "Um auf Free zurückzustufen, nutze bitte „Zuweisung entziehen“."
         )
+    if target.is_owner:
+        raise PassForbiddenError("Dem Owner-Konto kann keine Pass-Stufe zugewiesen werden.")
+    if target.id == actor.id:
+        raise PassForbiddenError("Du kannst dir keine eigene Pass-Stufe zuweisen.")
+    aktuelle_keys = role_service.effective_user_role_permission_keys(
+        db, target, include_pass=True
+    )
+    try:
+        rechtevergabe_service.ensure_no_global_escalation(db, actor, aktuelle_keys)
+    except rechtevergabe_service.RechteFehler as exc:
+        raise PassForbiddenError(exc.detail) from exc
+    _ensure_plan_roles_allowed(
+        db, actor, [int(binding.role_id) for binding in (plan.role_bindings or [])]
+    )
 
     _cancel_prior_active_subscriptions(
         db,

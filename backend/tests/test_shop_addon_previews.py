@@ -12,9 +12,14 @@ from uuid import uuid4
 
 from sqlalchemy.orm import Session
 
-from models import Server, ShopAddon, ShopEntitlement, ShopOrder, ShopOrderItem, User
+from models import PassPlan, Server, ShopAddon, ShopEntitlement, ShopOrder, ShopOrderItem, User
 from schemas.shop import ShopAddonWrite
-from services import ai_quota_service, shop_addon_preview_service, shop_addon_service
+from services import (
+    ai_quota_service,
+    pass_entitlement_service,
+    shop_addon_preview_service,
+    shop_addon_service,
+)
 
 
 def _user(db: Session, *, owner: bool = False) -> User:
@@ -146,6 +151,21 @@ def test_tresor_ist_kontoweit(db: Session, monkeypatch):
         1024 * 1024,
         1024 * 1024 + 2048 * 1024 * 1024,
     )
+
+
+def test_unbegrenzter_pass_tresor_zeigt_zeile(db: Session):
+    pass_entitlement_service.ensure_default_pass_plans(db)
+    free = db.query(PassPlan).filter(PassPlan.slug == "free").one()
+    free.vault_quota_mb = None
+    db.commit()
+    user = _user(db)
+    addon = _addon(db, user, category="vault", extra_vault_mb=1024)
+
+    zeile = _zeile(shop_addon_preview_service.list_previews(db, user), addon.id)
+
+    assert zeile is not None
+    assert zeile.unlimited is True
+    assert (zeile.current, zeile.after) == (0, 0)
 
 
 def test_servergebunden_mit_und_ohne_server(db: Session):

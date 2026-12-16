@@ -15,7 +15,13 @@ from sqlalchemy.orm import Session
 
 from models import Server, ShopAddon, ShopEntitlement, User
 from schemas.shop import ShopAddonPreview
-from services import addon_quota_service, ai_quota_service, shop_addon_service, storage_quota_service
+from services import (
+    addon_quota_service,
+    ai_quota_service,
+    shop_addon_service,
+    storage_quota_service,
+    vault_blob_service,
+)
 
 #: MB in MB; nur die Platte rechnet in MB.
 _MB = 1024
@@ -79,13 +85,18 @@ def _ai(db: Session, user: User, addon: ShopAddon) -> tuple[int, int, bool, str 
 def _tresor(
     db: Session, user: User, addon: ShopAddon
 ) -> tuple[int, int, bool, str | None] | None:
-    konto = storage_quota_service.resolve_account(db, user)
+    konto = storage_quota_service.resolve_account(
+        db, user, max_vault_bytes=vault_blob_service.MAX_QUOTE
+    )
+    quellen = getattr(konto, "sources", {}) or {}
+    if quellen.get("vault_bytes") == storage_quota_service.ORIGIN_OWNER:
+        return 0, 0, True, None
     if not konto.vault_bytes:
-        # 0 heisst nur beim Inhaber wirklich unbegrenzt. Sonst gesperrt oder
-        # unbekannt: dann lieber keine Zeile als ein falsches "unbegrenzt".
-        if konto.sources.get("vault_bytes") == storage_quota_service.ORIGIN_OWNER:
-            return 0, 0, True, None
+        # 0 heisst gesperrt oder unbekannt: dann lieber keine Zeile als ein
+        # falsches "unbegrenzt".
         return None
+    if konto.vault_bytes >= vault_blob_service.MAX_QUOTE:
+        return 0, 0, True, None
     return (
         konto.vault_bytes,
         konto.vault_bytes + (addon.extra_vault_mb or 0) * _MB_BYTES,
