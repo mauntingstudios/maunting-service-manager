@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="kamera_titel">MSS Kamera</string>
+    <string name="kamera_zurueck">Zurück</string>
+    <string name="kamera_blitz">Blitz</string>
+    <string name="kamera_hdr">HDR</string>
+    <string name="kamera_nachtmodus">Nachtmodus</string>
+    <string name="kamera_modus_foto">FOTO</string>
+    <string name="kamera_modus_video">VIDEO</string>
+    <string name="kamera_letztes_bild">Letzte Aufnahme</string>
+    <string name="kamera_wechseln">Kamera wechseln</string>
+    <string name="kamera_keine_berechtigung">Kameraberechtigung erforderlich</string>
+    <string name="kamera_sicherung_aus_titel">Kamera-Sicherung</string>
+    <string name="kamera_sicherung_aus_nachricht">Die automatische Kamera-Sicherung ist im Tresor noch nicht eingeschaltet. Schalte sie im Tresor ein, damit deine Aufnahmen verschlüsselt gesichert werden.</string>
+    <string name="kamera_sicherung_einschalten">Tresor öffnen</string>
+    <string name="kamera_schliessen">Schließen</string>
+    <string name="kamera_qr_erkannt">QR-Code erkannt</string>
+    <string name="kamera_qr_oeffnen">Link öffnen</string>
+    <string name="kamera_qr_kein_browser">Keine App zum Öffnen des Links gefunden.</string>
+    <string name="kamera_aufnahmefehler">Aufnahme fehlgeschlagen</string>
+    <string name="kamera_mss_nicht_installiert">Maunting Smart System ist nicht installiert.</string>
+</resources>

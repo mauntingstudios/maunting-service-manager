@@ -49,4 +49,8 @@ dependencies {
     implementation("androidx.camera:camera-extensions:$cameraxVersion")
     implementation("androidx.concurrent:concurrent-futures-ktx:1.2.0")
     implementation("androidx.exifinterface:exifinterface:1.3.7")
+
+    // Offline QR decoder: pure Java, no Play Services, no network, no telemetry.
+    implementation("com.google.zxing:core:3.5.3")
+    testImplementation("junit:junit:4.13.2")
 }

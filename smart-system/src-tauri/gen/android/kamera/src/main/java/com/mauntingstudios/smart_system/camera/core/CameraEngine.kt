@@ -1,12 +1,18 @@
 package com.mauntingstudios.smart_system.camera.core
 
 import android.content.Context
+import android.util.Log
+import android.util.Size
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraControl
 import androidx.camera.core.CameraInfo
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.FocusMeteringAction
+import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
+import androidx.camera.core.UseCase
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.extensions.ExtensionMode
 import androidx.camera.extensions.ExtensionsManager
 import androidx.camera.lifecycle.ProcessCameraProvider
@@ -19,6 +25,7 @@ import com.mauntingstudios.smart_system.camera.capture.CaptureListener
 import com.mauntingstudios.smart_system.camera.capture.PhotoCaptureController
 import com.mauntingstudios.smart_system.camera.capture.VideoCaptureController
 import java.util.concurrent.Executor
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 /**
@@ -33,12 +40,15 @@ class CameraEngine(
     private val previewView: PreviewView,
 ) {
     private val mainExecutor: Executor = ContextCompat.getMainExecutor(context)
+    private val analysisExecutor = Executors.newSingleThreadExecutor()
     private var cameraProvider: ProcessCameraProvider? = null
     private var extensionsManager: ExtensionsManager? = null
 
     private var activeCamera: Camera? = null
     private val photoController = PhotoCaptureController()
     private val videoController = VideoCaptureController()
+    private var qrAnalyzer: ImageAnalysis.Analyzer? = null
+    private var heruntergefahren = false
 
     var lensFacing: LensFacing = LensFacing.BACK
         private set
@@ -71,6 +81,23 @@ class CameraEngine(
 
     fun setOnStateChangedListener(listener: (CameraEngineState) -> Unit) {
         onStateChanged = listener
+    }
+
+    /**
+     * Hinterlegt den Analyzer für die QR-Erkennung. Wirksam ab der nächsten
+     * Bindung der Use-Cases (auch beim Wechsel von Modus oder Linse).
+     */
+    fun setzeQrScanner(analyzer: ImageAnalysis.Analyzer?) {
+        qrAnalyzer = analyzer
+    }
+
+    /**
+     * Beendet den Analysis-Thread beim Verlassen der Activity.
+     */
+    fun herunterfahren() {
+        if (heruntergefahren) return
+        heruntergefahren = true
+        analysisExecutor.shutdown()
     }
 
     /**
@@ -117,16 +144,28 @@ class CameraEngine(
             it.surfaceProvider = previewView.surfaceProvider
         }
 
+        val analysis = qrAnalyzer?.let { analyzer ->
+            ImageAnalysis.Builder()
+                .setResolutionSelector(
+                    ResolutionSelector.Builder()
+                        .setResolutionStrategy(
+                            ResolutionStrategy(
+                                Size(1280, 720),
+                                ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
+                            )
+                        )
+                        .build()
+                )
+                .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                .build()
+                .also { it.setAnalyzer(analysisExecutor, analyzer) }
+        }
+
         try {
             val camera = if (captureMode == CaptureMode.VIDEO) {
                 // Extensions sind im Videomodus nicht verfügbar; direkte Bindung an Basissensor
                 val videoUseCase = videoController.createUseCase()
-                provider.bindToLifecycle(
-                    lifecycleOwner,
-                    baseSelector,
-                    preview,
-                    videoUseCase
-                )
+                bindeMitQrRueckfall(provider, baseSelector, preview, videoUseCase, analysis)
             } else {
                 // Foto-Modus: Prüfe gewählte Extension oder falle kontrolliert zurück
                 val effectiveSelector = when (extension) {
@@ -149,17 +188,29 @@ class CameraEngine(
                     CameraExtension.NONE -> baseSelector
                 }
 
-                val imageCapture = photoController.createUseCase(
+                val ultraHdr = extension != CameraExtension.NIGHT
+                var imageCapture = photoController.createUseCase(
                     flashMode = flashMode,
-                    enableUltraHdr = (extension != CameraExtension.NIGHT)
+                    enableUltraHdr = ultraHdr
                 )
 
-                provider.bindToLifecycle(
-                    lifecycleOwner,
-                    effectiveSelector,
-                    preview,
-                    imageCapture
-                )
+                if (ultraHdr) {
+                    try {
+                        bindeMitQrRueckfall(provider, effectiveSelector, preview, imageCapture, analysis)
+                    } catch (e: IllegalArgumentException) {
+                        // Manche HALs (z. B. der Emulator) melden kein Ausgabeformat fuer
+                        // Ultra-HDR. Dann mit Standard-JPEG neu binden statt schwarz zu bleiben.
+                        Log.w(TAG, "Ultra-HDR nicht bindbar, JPEG-Fallback: ${e.javaClass.simpleName}")
+                        provider.unbindAll()
+                        imageCapture = photoController.createUseCase(
+                            flashMode = flashMode,
+                            enableUltraHdr = false
+                        )
+                        bindeMitQrRueckfall(provider, effectiveSelector, preview, imageCapture, analysis)
+                    }
+                } else {
+                    bindeMitQrRueckfall(provider, effectiveSelector, preview, imageCapture, analysis)
+                }
             }
 
             activeCamera = camera
@@ -175,8 +226,38 @@ class CameraEngine(
             onFeaturesUpdated?.invoke(features)
             onStateChanged?.invoke(CameraEngineState.Ready(camera.cameraInfo))
         } catch (e: Exception) {
+            Log.e(TAG, "Kamera-Bindung fehlgeschlagen: ${e.javaClass.simpleName}")
             onStateChanged?.invoke(CameraEngineState.Error(e))
         }
+    }
+
+    /**
+     * Bindet Preview und den Haupt-Use-Case. Trägt das Gerät die Kombination mit
+     * der ImageAnalysis (QR-Scanner) nicht, bleibt die Kamera ohne QR-Scan
+     * nutzbar, statt komplett auszufallen.
+     */
+    private fun bindeMitQrRueckfall(
+        provider: ProcessCameraProvider,
+        selector: CameraSelector,
+        preview: Preview,
+        hauptUseCase: UseCase,
+        analysis: ImageAnalysis?,
+    ): Camera {
+        if (analysis != null) {
+            try {
+                return provider.bindToLifecycle(
+                    lifecycleOwner,
+                    selector,
+                    preview,
+                    hauptUseCase,
+                    analysis
+                )
+            } catch (e: IllegalArgumentException) {
+                Log.w(TAG, "QR-Analyse nicht bindbar: ${e.javaClass.simpleName}")
+                provider.unbindAll()
+            }
+        }
+        return provider.bindToLifecycle(lifecycleOwner, selector, preview, hauptUseCase)
     }
 
     /**
@@ -332,5 +413,9 @@ class CameraEngine(
      */
     fun cancelVideoRecording() {
         videoController.cancelRecording()
+    }
+
+    private companion object {
+        const val TAG = "CameraEngine"
     }
 }

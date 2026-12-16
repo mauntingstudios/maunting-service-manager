@@ -14,4 +14,9 @@
     <string name="kamera_sicherung_aus_nachricht">Automatic camera backup is not yet turned on in the vault. Turn it on in the vault to automatically save your captures encrypted.</string>
     <string name="kamera_sicherung_einschalten">Open vault</string>
     <string name="kamera_schliessen">Close</string>
+    <string name="kamera_qr_erkannt">QR code detected</string>
+    <string name="kamera_qr_oeffnen">Open link</string>
+    <string name="kamera_qr_kein_browser">No app can open this link.</string>
+    <string name="kamera_aufnahmefehler">Capture failed</string>
+    <string name="kamera_mss_nicht_installiert">Maunting Smart System is not installed.</string>
 </resources>
