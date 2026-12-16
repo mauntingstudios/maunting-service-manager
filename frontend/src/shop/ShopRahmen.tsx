@@ -62,7 +62,11 @@ export function ShopRahmen() {
           <div className="grid gap-8 md:grid-cols-12">
             <div className="space-y-3 md:col-span-5">
               <p className="font-headline text-sm font-bold text-on-surface">
-                {customBrand ? `${customBrand} Shop` : 'MSM Shop'}
+                {!shopEnabled && passesEnabled
+                  ? getPassBrandName(customBrand)
+                  : customBrand
+                    ? `${customBrand} Shop`
+                    : 'MSM Shop'}
               </p>
               <p className="max-w-sm text-xs leading-relaxed text-on-surface-variant">
                 {customBrand
@@ -80,16 +84,20 @@ export function ShopRahmen() {
                   {t('shop.fuss.spalteProdukte')}
                 </p>
                 <ul className="space-y-1.5">
-                  <li>
-                    <Link to="/#shop-spiele" className="hover:text-on-surface">
-                      {t('shop.kopf.spiele')}
-                    </Link>
-                  </li>
-                  <li>
-                    <Link to="/#shop-addons" className="hover:text-on-surface">
-                      {t('shop.kopf.addons')}
-                    </Link>
-                  </li>
+                  {shopEnabled && (
+                    <>
+                      <li>
+                        <Link to="/#shop-spiele" className="hover:text-on-surface">
+                          {t('shop.kopf.spiele')}
+                        </Link>
+                      </li>
+                      <li>
+                        <Link to="/#shop-addons" className="hover:text-on-surface">
+                          {t('shop.kopf.addons')}
+                        </Link>
+                      </li>
+                    </>
+                  )}
                   {passesEnabled && (
                     <li>
                       <Link to="/pass" className="hover:text-on-surface">

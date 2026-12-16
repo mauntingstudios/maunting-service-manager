@@ -970,6 +970,81 @@ describe('DesktopApp', () => {
       const navigation = screen.getByRole('navigation', { name: i18n.t('mss.app.bereiche') })
       expect(within(navigation).queryByRole('button', { name: i18n.t('nav.docs') })).not.toBeInTheDocument()
     })
+
+    it('zeigt Hilfe auch normalen Nutzern ohne Betreiberrechte, aber keinen Pässe-Reiter bei aktivem Shop', async () => {
+      const normalerNutzer = { ...BENUTZER, is_owner: false } as User
+      usePublicSettingsStore.setState({ ...DEFAULT_PUBLIC_SETTINGS, shop_enabled: true, passes_enabled: true })
+      usePermissionsStore.setState({
+        me: { is_owner: false, role_id: 2, role_name: 'User', global_keys: ['passes.use'], server_keys: {} },
+        isLoading: false,
+        error: null,
+      })
+      konfigMock({
+        backend_url: 'https://api.example.com',
+        sandbox_pfad: 'C:\\Users\\tester\\MSS-Sandbox',
+        eingerichtet: true,
+      })
+      vi.stubGlobal(
+        'fetch',
+        vi.fn((eingabe: RequestInfo | URL) => {
+          const url = String(eingabe)
+          const json = (daten: unknown) =>
+            Promise.resolve(
+              new Response(JSON.stringify(daten), {
+                status: 200,
+                headers: { 'Content-Type': 'application/json' },
+              }),
+            )
+          if (url.includes('/auth/refresh')) return json({ access_token: 'a', refresh_token: 'r' })
+          if (url.includes('/auth/me')) return json(normalerNutzer)
+          if (url.includes('/settings/public')) return json({ ...DEFAULT_PUBLIC_SETTINGS, shop_enabled: true, passes_enabled: true })
+          return json({})
+        }),
+      )
+
+      render(<DesktopApp />)
+
+      const navigation = await screen.findByRole('navigation', { name: i18n.t('mss.app.bereiche') })
+      expect(within(navigation).getByRole('button', { name: i18n.t('nav.docs') })).toBeInTheDocument()
+      expect(within(navigation).queryByRole('button', { name: i18n.t('nav.passes') })).not.toBeInTheDocument()
+    })
+
+    it('zeigt den Pässe-Reiter als Fallback, wenn der Shop aus aber Pässe aktiviert sind', async () => {
+      const normalerNutzer = { ...BENUTZER, is_owner: false } as User
+      usePublicSettingsStore.setState({ ...DEFAULT_PUBLIC_SETTINGS, shop_enabled: false, passes_enabled: true })
+      usePermissionsStore.setState({
+        me: { is_owner: false, role_id: 2, role_name: 'User', global_keys: ['passes.use'], server_keys: {} },
+        isLoading: false,
+        error: null,
+      })
+      konfigMock({
+        backend_url: 'https://api.example.com',
+        sandbox_pfad: 'C:\\Users\\tester\\MSS-Sandbox',
+        eingerichtet: true,
+      })
+      vi.stubGlobal(
+        'fetch',
+        vi.fn((eingabe: RequestInfo | URL) => {
+          const url = String(eingabe)
+          const json = (daten: unknown) =>
+            Promise.resolve(
+              new Response(JSON.stringify(daten), {
+                status: 200,
+                headers: { 'Content-Type': 'application/json' },
+              }),
+            )
+          if (url.includes('/auth/refresh')) return json({ access_token: 'a', refresh_token: 'r' })
+          if (url.includes('/auth/me')) return json(normalerNutzer)
+          if (url.includes('/settings/public')) return json({ ...DEFAULT_PUBLIC_SETTINGS, shop_enabled: false, passes_enabled: true })
+          return json({})
+        }),
+      )
+
+      render(<DesktopApp />)
+
+      const navigation = await screen.findByRole('navigation', { name: i18n.t('mss.app.bereiche') })
+      expect(within(navigation).getByRole('button', { name: i18n.t('nav.passes') })).toBeInTheDocument()
+    })
   })
 
   describe('Negativtests & Missbrauchsschutz im Offline-Modus', () => {

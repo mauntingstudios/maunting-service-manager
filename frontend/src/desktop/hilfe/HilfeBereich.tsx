@@ -9,6 +9,7 @@ import { lazy, Suspense } from 'react'
 import { Navigate, Route, Routes, useLocation } from 'react-router-dom'
 
 import { ErrorBoundary } from '@/components/ErrorBoundary'
+import { RequirePermission } from '@/components/RequirePermission'
 import { Loader } from '@/components/app/Loader'
 
 const Docs = lazy(() => import('@/pages/Docs').then((modul) => ({ default: modul.Docs })))
@@ -38,12 +39,12 @@ export function HilfeBereich() {
         >
           <Routes>
             <Route path="/docs" element={<Docs />} />
-            <Route path="/docs/blueprints" element={<BlueprintsDocs />} />
-            <Route path="/docs/oauth" element={<OAuthDocs />} />
-            <Route path="/docs/self-hosting" element={<SelfHostingDocs />} />
-            <Route path="/docs/hoster-api" element={<HosterApiDocs />} />
-            <Route path="/docs/passes" element={<PassesDocs />} />
-            <Route path="/docs/troubleshooting" element={<TroubleshootingDocs />} />
+            <Route path="/docs/blueprints" element={<RequirePermission routeKey="docs"><BlueprintsDocs /></RequirePermission>} />
+            <Route path="/docs/oauth" element={<RequirePermission routeKey="docs"><OAuthDocs /></RequirePermission>} />
+            <Route path="/docs/self-hosting" element={<RequirePermission routeKey="docs"><SelfHostingDocs /></RequirePermission>} />
+            <Route path="/docs/hoster-api" element={<RequirePermission routeKey="docs"><HosterApiDocs /></RequirePermission>} />
+            <Route path="/docs/passes" element={<RequirePermission routeKey="docs"><PassesDocs /></RequirePermission>} />
+            <Route path="/docs/troubleshooting" element={<RequirePermission routeKey="docs"><TroubleshootingDocs /></RequirePermission>} />
             <Route path="*" element={<Navigate to="/docs" replace />} />
           </Routes>
         </Suspense>

@@ -3881,6 +3881,10 @@
       "title": "Edit settings",
       "desc": "Modify global panel settings (e.g. SMTP, Steam, backups) and set the vault storage per role."
     },
+    "panel_docs_read": {
+      "title": "Read documentation",
+      "desc": "Open technical guides and references on the help page."
+    },
     "panel_database_read": {
       "title": "Read panel database",
       "desc": "View the structure, data, roles and health of the panel database in the PostgreSQL studio."
@@ -6851,6 +6855,8 @@
   "docsIndex": {
     "title": "Help & documentation",
     "subtitle": "Guides, references, and how-tos for the panel.",
+    "helpTitle": "Help & legal",
+    "helpSubtitle": "Privacy policy and legal information for this panel.",
     "blueprintsTitle": "Blueprints",
     "blueprintsDesc": "Define custom server types: schema reference, quickstart, config patches, and Steam Workshop.",
     "blueprintsLink": "Open blueprint docs",

@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
-import { ArrowLeft, Award, CreditCard, ExternalLink, LogOut, Menu, Newspaper, ShieldCheck, ShoppingBag, User as UserIcon, X } from 'lucide-react'
+import { ArrowLeft, Award, CreditCard, ExternalLink, LogOut, Menu, Newspaper, ShoppingBag, User as UserIcon, X } from 'lucide-react'
 import { Blatteintrag, Blattmenue, Kurzinfo } from '@maunting/ui'
 import { newsApi } from '@/api/news'
 import { still } from '@/lib/still'
@@ -19,6 +19,7 @@ import { dashboardElternroute, dashboardTitelKey, istDashboardRoute } from '@/de
 import { useHasPermission } from '@/hooks/useHasPermission'
 import { PANEL_HOME } from '@/lib/panelWege'
 import { useAuthStore } from '@/stores/authStore'
+import { getPassBrandName } from '@/stores/passSummaryStore'
 import { useMessengerNotificationStore } from '@/stores/messengerNotificationStore'
 import { useTeamInvitationStore } from '@/stores/teamInvitationStore'
 import { usePublicSettingsStore } from '@/stores/publicSettingsStore'
@@ -37,7 +38,7 @@ interface TopbarProps {
  * erscheint auch hier nicht. Der Tresor bleibt bewusst außen vor: er ist
  * MSS-only und hat im Web keine Route.
  */
-const BEREICH_REIHENFOLGE = [PANEL_HOME, '/ai', '/chat', '/calendar', '/notes', '/dokumente', '/passes', '/teams', '/docs']
+const BEREICH_REIHENFOLGE = [PANEL_HOME, '/ai', '/chat', '/calendar', '/notes', '/dokumente', '/teams', '/docs']
 
 function bereichAktiv(to: string, pathname: string): boolean {
   if (to === PANEL_HOME) return istDashboardRoute(pathname)
@@ -52,8 +53,6 @@ function bereichAktiv(to: string, pathname: string): boolean {
       return pathname === '/notes' || pathname.startsWith('/notizen')
     case '/dokumente':
       return pathname === '/dokumente' || pathname.startsWith('/dokumente/')
-    case '/passes':
-      return pathname === '/passes' || pathname === '/paesse' || pathname.startsWith('/passes/') || pathname.startsWith('/paesse/')
     case '/teams':
       return pathname === '/teams' || pathname.startsWith('/teams/')
     case '/docs':
@@ -78,20 +77,20 @@ export function Topbar({ onOpenWallet, presenceStatus: propPresenceStatus, effec
   const canUseMessenger = useHasPermission('messenger.use')
   const socialEnabled = usePublicSettingsStore((s) => s.social_enabled)
   const canAccessSocial = socialEnabled && canUseMessenger
-  const passesEnabled = usePublicSettingsStore((s) => s.passes_enabled)
   const defaultPassName = usePublicSettingsStore((s) => s.default_pass_name)
-  const canUsePasses = useHasPermission('passes.use')
-  const canManagePasses = useHasPermission('passes.manage')
-  const canAccessPasses = isOnline && passesEnabled && (Boolean(user?.is_owner) || canUsePasses || canManagePasses)
-  const canViewOperatorDocs = navItems.some((eintrag) => eintrag.to === '/docs')
   const totalMessengerUnread = useMessengerNotificationStore((s) => s.totalUnreadCount)
   const teamInvitationCount = useTeamInvitationStore((s) => s.count)
   const teamInvitationenLaden = useTeamInvitationStore((s) => s.laden)
   const shopEnabled = usePublicSettingsStore((s) => s.shop_enabled)
+  const passesEnabled = usePublicSettingsStore((s) => s.passes_enabled)
   const externalShopUrl = usePublicSettingsStore((s) => s.external_shop_url)
   const customBrand = usePublicSettingsStore((s) => s.branding?.custom_name || '')
   const brandMarkText = customBrand || 'MSM'
+  const passBrandLabel = getPassBrandName(customBrand)
   const [blattOffen, setBlattOffen] = useState(false)
+  const canUsePasses = useHasPermission('passes.use')
+  const canManagePasses = useHasPermission('passes.manage')
+  const showStandalonePassLink = isOnline && !shopEnabled && passesEnabled && (canUsePasses || canManagePasses)
   const canManageNewsPerm = useHasPermission('panel.news.manage')
   const canWriteSettingsPerm = useHasPermission('panel.settings.write')
   const canWriteShopPerm = useHasPermission('shop.write')
@@ -145,57 +144,6 @@ export function Topbar({ onOpenWallet, presenceStatus: propPresenceStatus, effec
   }
 
   const profileMenuItems: ProfileDropdownItem[] = [
-    ...(shopEnabled
-      ? [
-          {
-            key: 'shop',
-            label: t('shop.kopf.zumShop'),
-            icon: <ShoppingBag className="h-4 w-4" />,
-            onClick: () => navigate('/'),
-          },
-        ]
-      : externalShopUrl
-        ? [
-            {
-              key: 'external-shop',
-              label: t('shop.kopf.zumShop'),
-              icon: <ExternalLink className="h-4 w-4" />,
-              onClick: () => {
-                window.open(externalShopUrl, '_blank', 'noopener,noreferrer')
-              },
-            },
-          ]
-        : []),
-    ...(showNewsLink
-      ? [
-          {
-            key: 'news',
-            label: t('nav.news'),
-            icon: <Newspaper className="h-4 w-4" />,
-            onClick: () => navigate('/news'),
-          },
-        ]
-      : []),
-    ...(canViewOperatorDocs
-      ? []
-      : [
-          {
-            key: 'privacy',
-            label: t('shop.fuss.datenschutz'),
-            icon: <ShieldCheck className="h-4 w-4" />,
-            onClick: () => navigate('/privacy'),
-          },
-        ]),
-    ...(canAccessPasses
-      ? [
-          {
-            key: 'passes',
-            label: defaultPassName || t('nav.passes'),
-            icon: <Award className="h-4 w-4" />,
-            onClick: () => navigate('/passes'),
-          },
-        ]
-      : []),
     {
       key: 'profile',
       label: t('profile.title'),
@@ -213,9 +161,14 @@ export function Topbar({ onOpenWallet, presenceStatus: propPresenceStatus, effec
 
   const bereiche = BEREICH_REIHENFOLGE.map((pfad) => navItems.find((eintrag) => eintrag.to === pfad)).filter((eintrag) => eintrag !== undefined)
   const aktiverBereich = bereiche.find((eintrag) => bereichAktiv(eintrag.to, location.pathname))
+  const istPassPfad =
+    location.pathname === '/passes' ||
+    location.pathname === '/paesse' ||
+    location.pathname.startsWith('/passes/') ||
+    location.pathname.startsWith('/paesse/')
   const kopfTitel = istDashboardRoute(location.pathname)
     ? t(dashboardTitelKey(location.pathname))
-    : (aktiverBereich?.label ?? (location.pathname === '/profile' ? t('profile.title') : brandMarkText))
+    : (aktiverBereich?.label ?? (location.pathname === '/profile' ? t('profile.title') : istPassPfad ? (defaultPassName || t('nav.passes')) : brandMarkText))
   const eltern = dashboardElternroute(location.pathname)
 
   const badgeFuer = (to: string): number | undefined => {
@@ -301,6 +254,16 @@ export function Topbar({ onOpenWallet, presenceStatus: propPresenceStatus, effec
               <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
               <span>{t('shop.kopf.shopLink')}</span>
             </a>
+          )}
+          {showStandalonePassLink && (
+            <button
+              type="button"
+              onClick={() => navigate('/passes')}
+              className="hidden h-8 items-center gap-1.5 rounded-lg border border-outline-variant/40 bg-surface-container-low/80 px-2.5 text-xs font-semibold text-on-surface transition-colors hover:border-primary/40 hover:text-primary sm:inline-flex"
+            >
+              <Award className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{passBrandLabel}</span>
+            </button>
           )}
           <div className="hidden items-center gap-1.5 lg:flex">
             <BrowserDownloadBadge />
@@ -411,15 +374,15 @@ export function Topbar({ onOpenWallet, presenceStatus: propPresenceStatus, effec
                 }}
               />
             )}
-            <BrowserDownloadBadge variante="zeile" />
-            <DesktopAppDownloadBadge variante="zeile" />
-            {!canViewOperatorDocs && (
+            {showStandalonePassLink && (
               <Blatteintrag
-                icon={<ShieldCheck className="h-4 w-4" aria-hidden="true" />}
-                label={t('shop.fuss.datenschutz')}
-                onClick={() => { setBlattOffen(false); navigate('/privacy') }}
+                icon={<Award className="h-4 w-4" aria-hidden="true" />}
+                label={passBrandLabel}
+                onClick={() => { setBlattOffen(false); navigate('/passes') }}
               />
             )}
+            <BrowserDownloadBadge variante="zeile" />
+            <DesktopAppDownloadBadge variante="zeile" />
             {onOpenWallet && (
               <Blatteintrag
                 icon={<CreditCard className="h-4 w-4" aria-hidden="true" />}

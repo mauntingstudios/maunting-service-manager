@@ -1,12 +1,16 @@
 import { useTranslation } from 'react-i18next'
 import { Link } from 'react-router-dom'
 import { BookOpen, KeyRound, ArrowRight, BookOpenCheck, FileText, ExternalLink, Network, Plug, Ticket, Wrench } from 'lucide-react'
+import { useEffectivePermissions } from '@/hooks/useHasPermission'
 import { usePublicLegalSettings } from '@/hooks/usePublicLegalSettings'
-import { PageHeader } from '@maunting/ui'
+import { resolveRouteAccessState } from '@/services/routeAccess'
+import { PageHeader, buttonClasses } from '@maunting/ui'
 
-import { buttonClasses } from '@maunting/ui'
 export function Docs() {
   const { t } = useTranslation()
+  const me = useEffectivePermissions()
+  const canViewOperatorDocs =
+    resolveRouteAccessState({ routeKey: 'docs', me, isLoading: false, error: null }) === 'allowed'
   const legal = usePublicLegalSettings()
   const imprintUrl = legal.imprint_enabled ? legal.imprint_url : ''
 
@@ -14,54 +18,58 @@ export function Docs() {
     <div className="msm-page mx-auto max-w-5xl">
       <PageHeader
         eyebrow={t('pageContext.help')}
-        title={t('docsIndex.title')}
-        description={t('docsIndex.subtitle')}
+        title={canViewOperatorDocs ? t('docsIndex.title') : t('docsIndex.helpTitle')}
+        description={canViewOperatorDocs ? t('docsIndex.subtitle') : t('docsIndex.helpSubtitle')}
         status={<BookOpen className="h-6 w-6 text-primary" aria-hidden="true" />}
       />
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-        <DocCard
-          to="/docs/blueprints"
-          icon={<BookOpenCheck className="w-6 h-6" />}
-          title={t('docsIndex.blueprintsTitle')}
-          description={t('docsIndex.blueprintsDesc')}
-          cta={t('docsIndex.blueprintsLink')}
-        />
-        <DocCard
-          to="/docs/oauth"
-          icon={<KeyRound className="w-6 h-6" />}
-          title={t('docsIndex.oauthTitle')}
-          description={t('docsIndex.oauthDesc')}
-          cta={t('docsIndex.oauthLink')}
-        />
-        <DocCard
-          to="/docs/self-hosting"
-          icon={<Network className="w-6 h-6" />}
-          title={t('docsIndex.selfHostingTitle')}
-          description={t('docsIndex.selfHostingDesc')}
-          cta={t('docsIndex.selfHostingLink')}
-        />
-        <DocCard
-          to="/docs/hoster-api"
-          icon={<Plug className="w-6 h-6" />}
-          title={t('docsIndex.hosterApiTitle')}
-          description={t('docsIndex.hosterApiDesc')}
-          cta={t('docsIndex.hosterApiLink')}
-        />
-        <DocCard
-          to="/docs/passes"
-          icon={<Ticket className="w-6 h-6" />}
-          title={t('docsIndex.passesTitle')}
-          description={t('docsIndex.passesDesc')}
-          cta={t('docsIndex.passesLink')}
-        />
-        <DocCard
-          to="/docs/troubleshooting"
-          icon={<Wrench className="w-6 h-6" />}
-          title={t('docsIndex.troubleshootingTitle')}
-          description={t('docsIndex.troubleshootingDesc')}
-          cta={t('docsIndex.troubleshootingLink')}
-        />
+        {canViewOperatorDocs && (
+          <>
+            <DocCard
+              to="/docs/blueprints"
+              icon={<BookOpenCheck className="w-6 h-6" />}
+              title={t('docsIndex.blueprintsTitle')}
+              description={t('docsIndex.blueprintsDesc')}
+              cta={t('docsIndex.blueprintsLink')}
+            />
+            <DocCard
+              to="/docs/oauth"
+              icon={<KeyRound className="w-6 h-6" />}
+              title={t('docsIndex.oauthTitle')}
+              description={t('docsIndex.oauthDesc')}
+              cta={t('docsIndex.oauthLink')}
+            />
+            <DocCard
+              to="/docs/self-hosting"
+              icon={<Network className="w-6 h-6" />}
+              title={t('docsIndex.selfHostingTitle')}
+              description={t('docsIndex.selfHostingDesc')}
+              cta={t('docsIndex.selfHostingLink')}
+            />
+            <DocCard
+              to="/docs/hoster-api"
+              icon={<Plug className="w-6 h-6" />}
+              title={t('docsIndex.hosterApiTitle')}
+              description={t('docsIndex.hosterApiDesc')}
+              cta={t('docsIndex.hosterApiLink')}
+            />
+            <DocCard
+              to="/docs/passes"
+              icon={<Ticket className="w-6 h-6" />}
+              title={t('docsIndex.passesTitle')}
+              description={t('docsIndex.passesDesc')}
+              cta={t('docsIndex.passesLink')}
+            />
+            <DocCard
+              to="/docs/troubleshooting"
+              icon={<Wrench className="w-6 h-6" />}
+              title={t('docsIndex.troubleshootingTitle')}
+              description={t('docsIndex.troubleshootingDesc')}
+              cta={t('docsIndex.troubleshootingLink')}
+            />
+          </>
+        )}
         <LegalCard imprintUrl={imprintUrl} />
       </div>
     </div>

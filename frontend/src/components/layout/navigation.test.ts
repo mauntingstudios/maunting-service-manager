@@ -180,7 +180,7 @@ describe('buildNavigation', () => {
       docsEnabled: true,
     })
     const routes = customer.map((item) => item.to)
-    expect(routes).toEqual(['/', '/ai', '/servers'])
+    expect(routes).toEqual(['/', '/ai', '/servers', '/docs'])
 
     const withMemberships = buildNavigation(labels, {
       owner: false,
@@ -196,7 +196,6 @@ describe('buildNavigation', () => {
       hasTeamMembership: true,
       canUseNotes: true,
       canUseMessenger: true,
-      canViewOperatorDocs: true,
     }).map((item) => item.to)
     expect(withMemberships).toContain('/teams')
     expect(withMemberships).toContain('/notes')
@@ -335,24 +334,20 @@ describe('buildNavigation', () => {
     expect(disabledItems.some((i) => i.to === '/chat')).toBe(false)
   })
 
-  it('zeigt /passes nur wenn online, passesEnabled und Recht vorhanden sind', () => {
+  it('nimmt /passes nie in die Hauptnavigation auf (Pässe liegen im Shop)', () => {
     const base = {
-      owner: false,
-      canManageUsers: false,
-      canManageRoles: false,
-      canViewAudit: false,
-      canViewSettings: false,
-      canManagePanelBackups: false,
-      canReadPanelDatabase: false,
-      canViewNodes: false,
-      canUseAi: false,
-      canUseSkills: false,
-      passesEnabled: true,
-      canUsePasses: true,
+      owner: true,
+      canManageUsers: true,
+      canManageRoles: true,
+      canViewAudit: true,
+      canViewSettings: true,
+      canManagePanelBackups: true,
+      canReadPanelDatabase: true,
+      canViewNodes: true,
+      canUseAi: true,
+      canUseSkills: true,
     }
-    expect(buildNavigation(labels, base).some((i) => i.to === '/passes')).toBe(true)
-    expect(buildNavigation(labels, { ...base, passesEnabled: false }).some((i) => i.to === '/passes')).toBe(false)
-    expect(buildNavigation(labels, { ...base, canUsePasses: false }).some((i) => i.to === '/passes')).toBe(false)
-    expect(buildNavigation(labels, { ...base, isOnline: false }).some((i) => i.to === '/passes')).toBe(false)
+    expect(buildNavigation(labels, base).some((i) => i.to === '/passes')).toBe(false)
+    expect(buildNavigation(labels, { ...base, owner: false }).some((i) => i.to === '/passes')).toBe(false)
   })
 })

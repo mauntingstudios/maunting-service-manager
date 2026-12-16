@@ -28,6 +28,7 @@ export function ShopPass() {
   const navigate = useNavigate()
   const [searchParams] = useSearchParams()
   const passesEnabled = usePublicSettingsStore((s) => s.passes_enabled)
+  const shopEnabled = usePublicSettingsStore((s) => s.shop_enabled)
   const customName = usePublicSettingsStore((s) => s.branding?.custom_name)
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated)
 
@@ -77,6 +78,10 @@ export function ShopPass() {
   }, [passesEnabled, loadCatalog])
 
   useEffect(() => {
+    if (!shopEnabled) {
+      setBadges([])
+      return
+    }
     const fetchPromos = shopCatalogApi.getPromos
     if (!fetchPromos) return
     let aktiv = true
@@ -91,7 +96,7 @@ export function ShopPass() {
     return () => {
       aktiv = false
     }
-  }, [])
+  }, [shopEnabled])
 
   const scrollToPlans = () => {
     document.getElementById('pass-stufen')?.scrollIntoView({ behavior: 'smooth' })

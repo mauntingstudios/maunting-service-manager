@@ -1,5 +1,5 @@
 import type { LucideIcon } from 'lucide-react'
-import { Archive, Award, BookOpen, Bot, Boxes, Calendar as CalendarIcon, Database, FileText, History, LayoutDashboard, MessageSquare, Network, Server, Settings, Shield, StickyNote, Users, UsersRound } from 'lucide-react'
+import { Archive, BookOpen, Bot, Boxes, Calendar as CalendarIcon, Database, FileText, History, LayoutDashboard, MessageSquare, Network, Server, Settings, Shield, StickyNote, Users, UsersRound } from 'lucide-react'
 
 export type NavGroupName = 'Overview' | 'Infrastructure' | 'Administration' | 'Panel' | 'Help'
 export interface NavigationItem { to: string; icon: LucideIcon; label: string; group: NavGroupName }
@@ -35,9 +35,6 @@ interface NavigationAccess {
   canUseDocs?: boolean
   socialEnabled?: boolean
   canUseMessenger?: boolean
-  passesEnabled?: boolean
-  canUsePasses?: boolean
-  canViewOperatorDocs?: boolean
   /** Web-Panel: `/dashboard`; Desktop-App bleibt bei `/`. */
   dashboardPath?: string
   /**
@@ -68,9 +65,6 @@ export function buildNavigation(labels: Record<string, string>, access: Navigati
     ...(access.docsEnabled !== false && (access.owner || access.canUseDocs)
       ? [{ to: '/dokumente', icon: FileText, label: labels.documents, group: 'Overview' as const }]
       : []),
-    ...(online && access.passesEnabled !== false && (access.owner || access.canUsePasses)
-      ? [{ to: '/passes', icon: Award, label: labels.passes ?? 'Passes', group: 'Overview' as const }]
-      : []),
     ...(online && (access.owner || access.canUseAi) ? [{ to: '/ai', icon: Bot, label: labels.ai, group: 'Infrastructure' as const }] : []),
     ...(online ? [{ to: '/servers', icon: Server, label: labels.servers, group: 'Infrastructure' as const }] : []),
     ...(online && (access.owner || access.canViewNodes) ? [{ to: '/admin/nodes', icon: Network, label: labels.nodes, group: 'Infrastructure' as const }] : []),
@@ -84,6 +78,6 @@ export function buildNavigation(labels: Record<string, string>, access: Navigati
     ] : []),
     ...(online && (access.owner || access.canManagePanelBackups) ? [{ to: '/panel-backups', icon: Archive, label: labels.panelBackups, group: 'Panel' as const }] : []),
     ...(online && (access.owner || access.canReadPanelDatabase) ? [{ to: '/panel-database', icon: Database, label: labels.panelDatabase, group: 'Panel' as const }] : []),
-    ...(online && (access.owner || access.canViewOperatorDocs) ? [{ to: '/docs', icon: BookOpen, label: labels.docs, group: 'Help' as const }] : []),
+    ...(online ? [{ to: '/docs', icon: BookOpen, label: labels.docs, group: 'Help' as const }] : []),
   ]
 }

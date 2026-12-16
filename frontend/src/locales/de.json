@@ -3881,6 +3881,10 @@
       "title": "Einstellungen bearbeiten",
       "desc": "Globale Panel-Einstellungen anpassen (z. B. SMTP, Steam, Backups) und den Tresorspeicher je Rolle festlegen."
     },
+    "panel_docs_read": {
+      "title": "Dokumentation lesen",
+      "desc": "Technische Anleitungen und Referenzen auf der Hilfeseite öffnen."
+    },
     "panel_database_read": {
       "title": "Panel-Datenbank lesen",
       "desc": "Struktur, Daten, Rollen und Zustand der Panel-Datenbank im PostgreSQL-Studio einsehen."
@@ -6851,6 +6855,8 @@
   "docsIndex": {
     "title": "Hilfe & Dokumentation",
     "subtitle": "Anleitungen, Referenzen und How-Tos für das Panel.",
+    "helpTitle": "Hilfe & Rechtliches",
+    "helpSubtitle": "Datenschutzhinweise und rechtliche Angaben zu diesem Panel.",
     "blueprintsTitle": "Blueprints",
     "blueprintsDesc": "Eigene Server-Typen definieren: Schema-Referenz, Quickstart, Konfigurations-Patches und Workshop.",
     "blueprintsLink": "Blueprint-Doku öffnen",

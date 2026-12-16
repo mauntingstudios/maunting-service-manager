@@ -69,6 +69,7 @@ const Passes = lazy(() => import('./pages/Passes').then(module => ({ default: mo
 const DocumentShareClaim = lazy(() => import('./pages/DocumentShareClaim').then(module => ({ default: module.DocumentShareClaim })))
 const Benutzerprofil = lazy(() => import('./pages/Benutzerprofil').then(module => ({ default: module.Benutzerprofil })))
 const ShopWeiche = lazy(() => import('./shop/ShopWeiche').then(module => ({ default: module.ShopWeiche })))
+const PassWeiche = lazy(() => import('./shop/PassWeiche').then(module => ({ default: module.PassWeiche })))
 const NewsWeiche = lazy(() => import('./pages/NewsWeiche').then(module => ({ default: module.NewsWeiche })))
 const NewsOverview = lazy(() => import('./pages/NewsOverview').then(module => ({ default: module.NewsOverview })))
 const NewsDetail = lazy(() => import('./pages/NewsDetail').then(module => ({ default: module.NewsDetail })))
@@ -217,6 +218,11 @@ function App() {
           <Route path="shop/:spielId" element={<ShopSpiel />} />
           <Route path="shop/:spielId/kasse" element={<ShopKasse />} />
           <Route path="shop/addon/:addonId/kasse" element={<ShopKasse />} />
+        </Route>
+
+        {/* Pass-Bereich bleibt eigenstaendig erreichbar, auch wenn der Server-Shop
+            abgeschaltet ist (z. B. reines KI-/Tresor-Abo-Szenario). */}
+        <Route element={<PassWeiche />}>
           <Route path="pass" element={<ShopPass />} />
           <Route path="pass/kasse" element={<ShopPassKasse />} />
         </Route>
@@ -412,7 +418,7 @@ function App() {
             path="wallet"
             element={SmartcardWalletModal ? <WalletRoute /> : <Navigate to={PANEL_HOME} replace />}
           />
-          <Route path="docs" element={<RequirePermission routeKey="docs"><Docs /></RequirePermission>} />
+          <Route path="docs" element={<Docs />} />
           <Route path="docs/blueprints" element={<RequirePermission routeKey="docs"><BlueprintsDocs /></RequirePermission>} />
           <Route path="docs/oauth" element={<RequirePermission routeKey="docs"><OAuthDocs /></RequirePermission>} />
           <Route path="docs/self-hosting" element={<RequirePermission routeKey="docs"><SelfHostingDocs /></RequirePermission>} />

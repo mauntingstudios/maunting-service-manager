@@ -1,16 +1,18 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
-import { Docs } from './Docs'
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import i18n from '@/i18n'
+import { Docs } from './Docs'
 import { usePermissionsStore } from '@/stores/permissionsStore'
-import { useToastStore } from '@/stores/toastStore'
 
 vi.mock('@/hooks/usePublicLegalSettings', () => ({
-  usePublicLegalSettings: vi.fn(() => ({ imprint_enabled: false, imprint_url: '' })),
+  usePublicLegalSettings: () => ({
+    imprint_enabled: true,
+    imprint_url: 'https://example.invalid/imprint',
+  }),
 }))
 
-function renderIndex() {
+function zeigeDocs() {
   return render(
     <MemoryRouter>
       <Docs />
@@ -18,58 +20,49 @@ function renderIndex() {
   )
 }
 
-describe('Docs index page', () => {
-  beforeEach(() => {
-    i18n.changeLanguage('en')
-    usePermissionsStore.setState({ me: null, isLoading: false })
-    useToastStore.setState({ toasts: [] })
-  })
-
-  it('renders the English index headline', async () => {
-    renderIndex()
-    expect(await screen.findByText(i18n.t('docsIndex.title'))).toBeInTheDocument()
-  })
-
-  it('links to the Blueprints sub-docs', () => {
-    renderIndex()
-    const link = screen.getByRole('link', { name: /open blueprint docs/i })
-    expect(link.getAttribute('href')).toBe('/docs/blueprints')
-  })
-
-  it('links to the OAuth sub-docs', () => {
-    renderIndex()
-    const link = screen.getByRole('link', { name: /open oauth docs/i })
-    expect(link.getAttribute('href')).toBe('/docs/oauth')
-  })
-
-  it('links to the self-hosting docs', () => {
-    renderIndex()
-    const link = screen.getByRole('link', { name: /open self-hosting guide/i })
-    expect(link.getAttribute('href')).toBe('/docs/self-hosting')
-  })
-
-  it('links to the troubleshooting handbook', () => {
-    renderIndex()
-    const link = screen.getByRole('link', { name: /open handbook/i })
-    expect(link.getAttribute('href')).toBe('/docs/troubleshooting')
-  })
-
-  it('links to the Passes & Cosmetics sub-docs', () => {
-    renderIndex()
-    const link = screen.getByRole('link', { name: /open documentation/i })
-    expect(link.getAttribute('href')).toBe('/docs/passes')
-  })
-
-  it('always links to privacy and hides imprint when disabled', () => {
-    renderIndex()
-    expect(screen.getByRole('link', { name: /open privacy policy/i })).toHaveAttribute('href', '/privacy')
-    expect(screen.queryByRole('link', { name: /open imprint/i })).toBeNull()
-  })
-
-  it('renders German index headline after language switch', async () => {
+describe('Docs', () => {
+  beforeAll(async () => {
     await i18n.changeLanguage('de')
-    renderIndex()
-    expect(await screen.findByText('Hilfe & Dokumentation')).toBeInTheDocument()
-    await i18n.changeLanguage('en')
+  })
+
+  beforeEach(() => {
+    usePermissionsStore.setState({ me: null, isLoading: false, error: null })
+  })
+
+  it('zeigt normalen Nutzern ohne Doku-Recht nur Rechtliches (Datenschutz & Impressum)', () => {
+    usePermissionsStore.setState({
+      me: { is_owner: false, role_id: 2, role_name: 'Kunde', global_keys: ['ai.chat.use'], server_keys: {} },
+      isLoading: false,
+      error: null,
+    })
+
+    zeigeDocs()
+
+    expect(screen.getByRole('heading', { name: i18n.t('docsIndex.helpTitle') })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: i18n.t('docsIndex.legalTitle') })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: i18n.t('docsIndex.privacyLink') })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: i18n.t('docsIndex.imprintLink') })).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: i18n.t('docsIndex.blueprintsTitle') })).toBeNull()
+    expect(screen.queryByRole('heading', { name: i18n.t('docsIndex.selfHostingTitle') })).toBeNull()
+    expect(screen.queryByRole('heading', { name: i18n.t('docsIndex.passesTitle') })).toBeNull()
+  })
+
+  it('zeigt alle Dokumentationskarten mit panel.docs.read oder Betreiberrechten', () => {
+    usePermissionsStore.setState({
+      me: { is_owner: false, role_id: 3, role_name: 'Doku', global_keys: ['panel.docs.read'], server_keys: {} },
+      isLoading: false,
+      error: null,
+    })
+
+    zeigeDocs()
+
+    expect(screen.getByRole('heading', { name: i18n.t('docsIndex.title') })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: i18n.t('docsIndex.blueprintsTitle') })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: i18n.t('docsIndex.oauthTitle') })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: i18n.t('docsIndex.selfHostingTitle') })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: i18n.t('docsIndex.hosterApiTitle') })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: i18n.t('docsIndex.passesTitle') })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: i18n.t('docsIndex.troubleshootingTitle') })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: i18n.t('docsIndex.legalTitle') })).toBeInTheDocument()
   })
 })

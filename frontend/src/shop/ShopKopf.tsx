@@ -120,16 +120,22 @@ export function ShopKopf() {
     >
       <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-4 px-4 sm:px-6 md:grid md:grid-cols-[1fr_auto_1fr] lg:px-8">
         <Link
-          to={shopEnabled ? '/' : PANEL_HOME}
+          to={shopEnabled ? '/' : passesEnabled ? '/pass' : PANEL_HOME}
           onClick={() => setMobileNavOpen(false)}
           className="flex shrink-0 items-center gap-2.5 justify-self-start rounded-xl px-1 py-1 focus-visible:ring-2 focus-visible:ring-primary/50"
           aria-label={t('shop.kopf.startseite')}
         >
           <Logo size="sm" />
           <span className="font-headline text-sm font-bold tracking-tight text-on-surface">
-            {customBrand || 'MSM'} <span className="text-primary">Shop</span>
+            {!shopEnabled && passesEnabled ? (
+              getPassBrandName(customBrand)
+            ) : (
+              <>
+                {customBrand || 'MSM'} <span className="text-primary">Shop</span>
+              </>
+            )}
           </span>
-          {SHOP_IS_BETA && (
+          {shopEnabled && SHOP_IS_BETA && (
             <span className="inline-flex px-1.5 py-0.5 rounded bg-status-warning/15 text-status-warning border border-status-warning/30 text-label-sm font-bold uppercase tracking-wider shrink-0">
               {t('shop.betaBadge', 'Beta')}
             </span>

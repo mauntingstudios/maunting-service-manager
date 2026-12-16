@@ -36,8 +36,9 @@ describe('resolveRouteAccessState', () => {
     expect(resolve('docs', null)).toBe('loading')
   })
 
-  it('allows operator docs only with operator rights', () => {
+  it('allows operator docs only with docs or operator rights', () => {
     expect(resolve('docs', owner)).toBe('allowed')
+    expect(resolve('docs', userWith(['panel.docs.read']))).toBe('allowed')
     expect(resolve('docs', userWith(['shop.read']))).toBe('allowed')
     expect(resolve('docs', userWith(['servers.create']))).toBe('allowed')
     expect(resolve('docs', userWith([]))).toBe('forbidden')

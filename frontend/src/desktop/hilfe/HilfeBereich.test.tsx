@@ -1,6 +1,8 @@
 import { render, screen } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
-import { describe, expect, it, vi } from 'vitest'
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import i18n from '@/i18n'
+import { usePermissionsStore } from '@/stores/permissionsStore'
 
 vi.mock('@/pages/Docs', () => ({ Docs: () => <div data-testid="hilfe-index" /> }))
 vi.mock('@/pages/docs/BlueprintsDocs', () => ({ BlueprintsDocs: () => <div data-testid="hilfe-blueprints" /> }))
@@ -23,6 +25,18 @@ function zeige(pfad: string) {
 }
 
 describe('HilfeBereich', () => {
+  beforeAll(async () => {
+    await i18n.changeLanguage('de')
+  })
+
+  beforeEach(() => {
+    usePermissionsStore.setState({
+      me: { is_owner: true, role_id: null, role_name: null, global_keys: [], server_keys: {} },
+      isLoading: false,
+      error: null,
+    })
+  })
+
   it.each([
     ['/docs', 'hilfe-index'],
     ['/docs/blueprints', 'hilfe-blueprints'],
@@ -34,6 +48,22 @@ describe('HilfeBereich', () => {
   ])('zeigt unter %s die Dokumentationsseite %s', async (pfad, testid) => {
     zeige(pfad)
     expect(await screen.findByTestId(testid)).toBeInTheDocument()
+  })
+
+  it('erlaubt /docs für normale Nutzer ohne Doku-Recht, blockiert aber /docs/*-Unterseiten', async () => {
+    usePermissionsStore.setState({
+      me: { is_owner: false, role_id: 2, role_name: 'User', global_keys: [], server_keys: {} },
+      isLoading: false,
+      error: null,
+    })
+
+    const { unmount } = zeige('/docs')
+    expect(await screen.findByTestId('hilfe-index')).toBeInTheDocument()
+    unmount()
+
+    zeige('/docs/blueprints')
+    expect(await screen.findByText(i18n.t('routes.forbiddenTitle'))).toBeInTheDocument()
+    expect(screen.queryByTestId('hilfe-blueprints')).toBeNull()
   })
 
   it('führt einen unbekannten Hilfe-Pfad zur Übersicht der Hilfe', async () => {

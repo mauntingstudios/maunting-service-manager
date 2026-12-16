@@ -130,7 +130,7 @@ describe('Topbar', () => {
     }
   })
 
-  it('blendet /docs für Nicht-Betreiber aus und bietet Datenschutz im Profilmenü und Blatt', () => {
+  it('zeigt /docs auch für normale Nutzer ohne Betreiberrechte in Leiste und Blatt', () => {
     useAuthStore.setState({
       user: { id: 2, username: 'kunde', email: 'kunde@example.invalid', is_owner: false } as never,
       isAuthenticated: true,
@@ -144,25 +144,23 @@ describe('Topbar', () => {
 
     zeige('/servers')
 
-    expect(screen.queryByRole('button', { name: i18n.t('nav.docs') })).toBeNull()
-
-    fireEvent.click(screen.getByRole('button', { name: /benutzermenü|user menu/i }))
-    expect(screen.getByRole('menuitem', { name: i18n.t('shop.fuss.datenschutz') })).toBeInTheDocument()
-    expect(screen.queryByRole('menuitem', { name: 'Support' })).toBeNull()
-    expect(screen.queryByRole('menuitem', { name: /Mein Konto/i })).toBeNull()
+    expect(screen.getByRole('button', { name: i18n.t('nav.docs') })).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: i18n.t('mss.app.menueOeffnen') }))
     const blatt = screen.getByRole('dialog', { name: i18n.t('shell.mainNavigation') })
-    expect(within(blatt).queryByRole('button', { name: i18n.t('nav.docs') })).toBeNull()
-    expect(within(blatt).getByRole('button', { name: i18n.t('shop.fuss.datenschutz') })).toBeInTheDocument()
-    expect(within(blatt).queryByRole('button', { name: 'Support' })).toBeNull()
-    expect(within(blatt).queryByRole('button', { name: /Mein Konto/i })).toBeNull()
-    fireEvent.click(within(blatt).getByRole('button', { name: i18n.t('shop.fuss.datenschutz') }))
-    expect(screen.getByTestId('standort')).toHaveTextContent('/privacy')
+    expect(within(blatt).getByRole('button', { name: i18n.t('nav.docs') })).toBeInTheDocument()
+    expect(within(blatt).queryByRole('button', { name: i18n.t('shop.fuss.datenschutz') })).toBeNull()
+    fireEvent.click(within(blatt).getByRole('button', { name: i18n.t('nav.docs') }))
+    expect(screen.getByTestId('standort')).toHaveTextContent('/docs')
   })
 
-  it('hält das Profilmenü kurz: Shop, Neuigkeiten, Datenschutz, Profil, Abmelden – ohne Konto und ohne Dashboard', async () => {
-    usePublicSettingsStore.setState({ ...DEFAULT_PUBLIC_SETTINGS, shop_enabled: true })
+  it('hält das Profilmenü schlank: nur Profil und Abmelden (ohne Shop, Neuigkeiten, Datenschutz und Pass)', async () => {
+    usePublicSettingsStore.setState({
+      ...DEFAULT_PUBLIC_SETTINGS,
+      shop_enabled: true,
+      passes_enabled: true,
+      default_pass_name: 'Maunting Pass',
+    })
     vi.mocked(api).mockResolvedValue({ published_count: 1 })
     useAuthStore.setState({
       user: { id: 2, username: 'kunde', email: 'kunde@example.invalid', is_owner: false } as never,
@@ -170,18 +168,14 @@ describe('Topbar', () => {
       isLoading: false,
     })
     usePermissionsStore.setState({
-      me: { is_owner: false, role_id: 2, role_name: 'Kunde', global_keys: [], server_keys: {}, has_team_membership: false },
+      me: { is_owner: false, role_id: 2, role_name: 'Kunde', global_keys: ['passes.use'], server_keys: {}, has_team_membership: false },
       isLoading: false,
       error: null,
     })
     try {
       zeige('/servers')
       fireEvent.click(screen.getByRole('button', { name: /benutzermenü|user menu/i }))
-      expect(await screen.findByRole('menuitem', { name: i18n.t('nav.news') })).toBeInTheDocument()
       expect(screen.getAllByRole('menuitem').map((eintrag) => eintrag.textContent)).toEqual([
-        i18n.t('shop.kopf.zumShop'),
-        i18n.t('nav.news'),
-        i18n.t('shop.fuss.datenschutz'),
         i18n.t('profile.title'),
         i18n.t('nav.logout'),
       ])
@@ -224,24 +218,51 @@ describe('Topbar', () => {
     expect(within(docsKnopf).getByText(i18n.t('docs.betaBadge'))).toBeInTheDocument()
   })
 
-  it('zeigt Pässe im Profilmenü bei passes_enabled und blendet es bei passes_enabled: false aus', () => {
+  it('blendet Pässe in der Topbar-Navigation und im Profilmenü bei aktivem Shop aus, zeigt aber den Shop-Button', () => {
     usePublicSettingsStore.setState({
       ...DEFAULT_PUBLIC_SETTINGS,
+      shop_enabled: true,
       passes_enabled: true,
       default_pass_name: 'Maunting Pass',
     })
-    const { unmount } = zeige('/servers')
+    try {
+      zeige('/servers')
+      expect(screen.queryByRole('button', { name: i18n.t('nav.passes') })).toBeNull()
+      expect(screen.queryByRole('button', { name: 'Maunting Pass' })).toBeNull()
+      expect(screen.getByRole('button', { name: i18n.t('shop.kopf.shopLink') })).toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: /benutzermenü|user menu/i }))
+      expect(screen.queryByRole('menuitem', { name: 'Maunting Pass' })).toBeNull()
+      expect(screen.queryByRole('menuitem', { name: i18n.t('nav.passes') })).toBeNull()
+    } finally {
+      usePublicSettingsStore.setState(DEFAULT_PUBLIC_SETTINGS)
+    }
+  })
 
-    fireEvent.click(screen.getByRole('button', { name: /benutzermenü|user menu/i }))
-    expect(screen.getByRole('menuitem', { name: 'Maunting Pass' })).toBeInTheDocument()
-    unmount()
-
+  it('zeigt Maunting Pass als Fallback-Button in der Kopfleiste und im Blatt, wenn der Shop aus aber Pass an ist', () => {
     usePublicSettingsStore.setState({
       ...DEFAULT_PUBLIC_SETTINGS,
-      passes_enabled: false,
+      shop_enabled: false,
+      passes_enabled: true,
     })
-    zeige('/servers')
-    fireEvent.click(screen.getByRole('button', { name: /benutzermenü|user menu/i }))
-    expect(screen.queryByRole('menuitem', { name: 'Maunting Pass' })).toBeNull()
+    usePermissionsStore.setState({
+      me: { is_owner: false, role_id: 2, role_name: 'Kunde', global_keys: ['passes.use'], server_keys: {}, has_team_membership: false },
+      isLoading: false,
+      error: null,
+    })
+    try {
+      zeige('/servers')
+      const passButton = screen.getByRole('button', { name: 'Maunting Pass' })
+      expect(passButton).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: i18n.t('shop.kopf.shopLink') })).toBeNull()
+
+      fireEvent.click(passButton)
+      expect(screen.getByTestId('standort')).toHaveTextContent('/passes')
+
+      fireEvent.click(screen.getByRole('button', { name: i18n.t('mss.app.menueOeffnen') }))
+      const blatt = screen.getByRole('dialog', { name: i18n.t('shell.mainNavigation') })
+      expect(within(blatt).getByRole('button', { name: 'Maunting Pass' })).toBeInTheDocument()
+    } finally {
+      usePublicSettingsStore.setState(DEFAULT_PUBLIC_SETTINGS)
+    }
   })
 })

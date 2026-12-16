@@ -31,6 +31,7 @@ GLOBAL_PERMISSIONS: tuple[PermissionDef, ...] = (
     PermissionDef("roles.manage",              "users",   "Rollen anlegen, bearbeiten, löschen"),
     PermissionDef("panel.settings.read",       "panel",   "Panel-Einstellungen lesen"),
     PermissionDef("panel.settings.write",      "panel",   "Panel-Einstellungen ändern (Steam, E-Mail, ...)"),
+    PermissionDef("panel.docs.read",           "panel",   "Dokumentation auf der Hilfeseite lesen"),
     PermissionDef("panel.database.read",       "panel",   "Panel-Datenbank lesen"),
     PermissionDef("panel.database.admin",      "panel",   "Panel-Datenbank verwalten"),
     PermissionDef("servers.create",            "servers", "Neuen Server anlegen"),

@@ -1111,12 +1111,6 @@ function Hauptseite({
   const hasPermissionPassesManage = useHasPermission('passes.manage')
   const hasPermissionSkills = useHasPermission('ai.skills.use')
   const hasPermissionTeamsCreate = useHasPermission('teams.create')
-  const hasPermissionPanelSettings = useHasPermission('panel.settings.read')
-  const hasPermissionBlueprints = useHasPermission('blueprints.manage')
-  const hasPermissionNodes = useHasPermission('nodes.read')
-  const hasPermissionServersCreate = useHasPermission('servers.create')
-  const hasPermissionHosterRead = useHasPermission('panel.hoster.read')
-  const hasPermissionShopRead = useHasPermission('shop.read')
   const effectivePermissions = useEffectivePermissions()
   const hasTeamMembership = Boolean(effectivePermissions?.has_team_membership)
   const teamInvitationCount = useTeamInvitationStore((s) => s.count)
@@ -1126,16 +1120,10 @@ function Hauptseite({
   const darfDokumente = publicSettings.docs_enabled && (isOffline || hasPermissionDokumente)
   const darfTresor = publicSettings.vault_enabled
   const darfPaesse = !isOffline && publicSettings.passes_enabled && (hasPermissionPassesUse || hasPermissionPassesManage)
+  const zeigePaesseReiter = darfPaesse && !publicSettings.shop_enabled
   const darfTeams = !isOffline && (hasPermissionSkills || hasPermissionTeamsCreate || hasTeamMembership || teamInvitationCount > 0)
   const darfMessenger = publicSettings.social_enabled && hasPermissionMessenger
-  const darfHilfe =
-    !isOffline &&
-    (hasPermissionPanelSettings ||
-      hasPermissionBlueprints ||
-      hasPermissionNodes ||
-      hasPermissionServersCreate ||
-      hasPermissionHosterRead ||
-      hasPermissionShopRead)
+  const darfHilfe = !isOffline
   const [mobileMenuOffen, setMobileMenuOffen] = useState(false)
   const totalMessengerUnread = useMessengerNotificationStore((s) => s.totalUnreadCount)
 
@@ -1197,16 +1185,6 @@ function Hauptseite({
   )
 
   const profileItems: ProfileDropdownItem[] = [
-    ...(darfPaesse
-      ? [
-          {
-            key: 'passes',
-            label: publicSettings.default_pass_name || t('nav.passes'),
-            icon: <Award className="h-4 w-4" />,
-            onClick: () => navigate('/passes'),
-          },
-        ]
-      : []),
     {
       key: 'settings',
       label: t('common.settings'),
@@ -1405,14 +1383,6 @@ function Hauptseite({
                 label={t('mss.app.tresor')}
               />
             )}
-            {darfPaesse && (
-              <Reiter
-                aktiv={bereich === 'paesse'}
-                onClick={() => navigate('/passes')}
-                icon={<Award className="h-4 w-4 shrink-0" />}
-                label={t('nav.passes')}
-              />
-            )}
             {darfTeams && (
               <Reiter
                 aktiv={bereich === 'teams'}
@@ -1421,6 +1391,14 @@ function Hauptseite({
                 label={t('teams.title', 'Team')}
                 badge={teamInvitationCount}
                 pulse={teamInvitationCount > 0}
+              />
+            )}
+            {zeigePaesseReiter && (
+              <Reiter
+                aktiv={bereich === 'paesse'}
+                onClick={() => navigate('/paesse')}
+                icon={<Award className="h-4 w-4 shrink-0" />}
+                label={t('nav.passes')}
               />
             )}
             {darfHilfe && (
@@ -1658,21 +1636,6 @@ function Hauptseite({
                   </button>
                 )}
 
-                {!isOffline && darfPaesse && (
-                  <button
-                    type="button"
-                    onClick={() => { navigate('/passes'); setMobileMenuOffen(false); }}
-                    className={`flex items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-medium transition-colors border ${
-                      bereich === 'paesse'
-                        ? 'bg-primary/15 text-primary border-primary/30'
-                        : 'bg-surface-container/40 text-on-surface border-outline-variant/20 hover:bg-surface-container-high'
-                    }`}
-                  >
-                    <Award className="h-4 w-4 shrink-0 text-on-surface-variant" />
-                    <span className="truncate">{t('nav.passes')}</span>
-                  </button>
-                )}
-
                 {!isOffline && darfTeams && (
                   <button
                     type="button"
@@ -1690,6 +1653,21 @@ function Hauptseite({
                         {teamInvitationCount > 99 ? '99+' : teamInvitationCount}
                       </span>
                     )}
+                  </button>
+                )}
+
+                {zeigePaesseReiter && (
+                  <button
+                    type="button"
+                    onClick={() => { navigate('/paesse'); setMobileMenuOffen(false); }}
+                    className={`flex items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-medium transition-colors border ${
+                      bereich === 'paesse'
+                        ? 'bg-primary/15 text-primary border-primary/30'
+                        : 'bg-surface-container/40 text-on-surface border-outline-variant/20 hover:bg-surface-container-high'
+                    }`}
+                  >
+                    <Award className="h-4 w-4 shrink-0 text-on-surface-variant" />
+                    <span className="truncate">{t('nav.passes')}</span>
                   </button>
                 )}
 

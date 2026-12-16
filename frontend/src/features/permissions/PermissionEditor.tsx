@@ -55,6 +55,7 @@ const SUBGROUPS = [
       'passes.manage',
       'panel.settings.read',
       'panel.settings.write',
+      'panel.docs.read',
       'panel.database.read',
       'panel.database.admin',
       'panel.oauth.read',
