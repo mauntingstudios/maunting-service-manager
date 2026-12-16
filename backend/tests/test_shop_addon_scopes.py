@@ -262,12 +262,17 @@ def test_extra_tresor_erhoeht_das_konto(db: Session, regular_user: User):
 def test_server_extras_zaehlen_nur_fuer_ihren_server(db: Session, regular_user: User):
     server = _server(db)
     anderer = _server(db)
-    addon = shop_addon_service.create_addon(
-        db,
-        _write(category="disk", extra_storage_mb=2048, extra_slots=4, extra_backups=2),
-        actor_id=regular_user.id,
+    disk = shop_addon_service.create_addon(
+        db, _write(category="disk", extra_storage_mb=2048), actor_id=regular_user.id
     )
-    _entitlement(db, regular_user, addon, server=server)
+    slots = shop_addon_service.create_addon(
+        db, _write(category="slots", extra_slots=4), actor_id=regular_user.id
+    )
+    backups = shop_addon_service.create_addon(
+        db, _write(category="backups", extra_backups=2), actor_id=regular_user.id
+    )
+    for addon in (disk, slots, backups):
+        _entitlement(db, regular_user, addon, server=server)
 
     eigen = storage_quota_service.resolve_server(db, server.id)
     fremd = storage_quota_service.resolve_server(db, anderer.id)

@@ -176,7 +176,20 @@ def reconcile_server(
     server = _lock_server(db, server_id)
     if server is None:
         return {"changed": False, "reason": "server_missing"}
-    return _reconcile(db, server, commit=commit)
+    ergebnis = _reconcile(db, server, commit=commit)
+    # Gekaufte Extra-Slots laufen im selben Abgleich wie die Platte.
+    try:
+        from services import shop_slot_service
+
+        slot_ergebnis = shop_slot_service.reconcile_server_slots(
+            db, server_id, commit=commit
+        )
+    except Exception:  # noqa: BLE001 - ein Add-on-Abgleich darf den Kauf nicht kippen
+        logger.warning("Slot-Abgleich fuer Server %s fehlgeschlagen", server_id)
+        slot_ergebnis = {}
+    if slot_ergebnis.get("changed"):
+        ergebnis["changed"] = True
+    return ergebnis
 
 
 def _reconcile(db: Session, server: Server, *, commit: bool) -> dict[str, object]:

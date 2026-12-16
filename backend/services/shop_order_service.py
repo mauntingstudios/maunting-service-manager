@@ -1354,11 +1354,23 @@ def _is_order_refunded(db: Session, order_id: int) -> bool:
     return order is not None and order[0] == "refunded"
 
 
+def _sync_pass_from_shop_subscription(db: Session, abo: ShopSubscription) -> None:
+    """Spiegelt ein Pass-Abo auf die Pass-Mitgliedschaft, wenn es ein Pass ist."""
+    if (abo.game_type or "").startswith("pass:"):
+        from services import pass_service
+
+        pass_service.sync_from_shop_subscription(db, abo)
+
+
 def _handle_invoice_paid(db: Session, invoice: dict) -> int | None:
     abo = _subscription_for_invoice(db, invoice)
     if abo is None:
         return None
     if _is_order_refunded(db, abo.order_id):
+        return abo.order_id
+    if abo.status == "cancelled":
+        # Ein beendetes oder abgeloestes Abo wird durch eine spaete Rechnung
+        # nicht wieder aktiv.
         return abo.order_id
     from services import shop_invoice_service, stripe_service
 
@@ -1373,15 +1385,18 @@ def _handle_invoice_paid(db: Session, invoice: dict) -> int | None:
             else None
         ),
     )
+    if getattr(abo, "dispute_open", False):
+        # Ein offener Dispute sperrt das Abo; eine Rechnung hebt die Sperre nicht auf.
+        abo.status = "past_due"
+        _set_entitlements_status(db, abo, "suspended", reason="dispute")
+        _sync_pass_from_shop_subscription(db, abo)
+        return abo.order_id
     abo.status = "active"
     ende = _invoice_period_end(invoice)
     if ende is not None and ende > abo.current_period_end:
         abo.current_period_end = ende
     _set_entitlements_status(db, abo, "active")
-    if (abo.game_type or "").startswith("pass:"):
-        from services import pass_service
-
-        pass_service.sync_from_shop_subscription(db, abo)
+    _sync_pass_from_shop_subscription(db, abo)
 
     if invoice.get("billing_reason") == "subscription_cycle":
         order = db.query(ShopOrder).filter(ShopOrder.id == abo.order_id).first()
@@ -1396,12 +1411,11 @@ def _handle_invoice_failed(db: Session, invoice: dict) -> int | None:
     abo = _subscription_for_invoice(db, invoice)
     if abo is None:
         return None
+    if abo.status == "cancelled" or getattr(abo, "dispute_open", False):
+        return abo.order_id
     # Kulanz: Der Anspruch bleibt, bis Stripe das Abo auf unpaid/canceled setzt.
     abo.status = "past_due"
-    if (abo.game_type or "").startswith("pass:"):
-        from services import pass_service
-
-        pass_service.sync_from_shop_subscription(db, abo)
+    _sync_pass_from_shop_subscription(db, abo)
     return abo.order_id
 
 
@@ -1425,6 +1439,16 @@ def _handle_subscription_changed(db: Session, obj: dict, deleted: bool) -> int |
 
     if deleted:
         abo.status = "cancelled"
+    elif getattr(abo, "dispute_open", False):
+        # Waehrend eines offenen Disputes bleibt die Sperre bestehen.
+        ende = _timestamp_utc(obj.get("current_period_end"))
+        if ende is not None and ende > abo.current_period_end:
+            abo.current_period_end = ende
+        _sync_pass_from_shop_subscription(db, abo)
+        return abo.order_id
+    elif abo.status == "cancelled":
+        # Ein beendetes oder abgeloestes Abo wird nicht wieder aktiviert.
+        return abo.order_id
     else:
         neu = _map_subscription_status(obj.get("status"))
         if neu is not None:
@@ -1442,10 +1466,7 @@ def _handle_subscription_changed(db: Session, obj: dict, deleted: bool) -> int |
         _set_entitlements_status(db, abo, "suspended", reason="unpaid")
     elif abo.status == "active":
         _set_entitlements_status(db, abo, "active")
-    if (abo.game_type or "").startswith("pass:"):
-        from services import pass_service
-
-        pass_service.sync_from_shop_subscription(db, abo)
+    _sync_pass_from_shop_subscription(db, abo)
     return abo.order_id
 
 
@@ -1708,8 +1729,10 @@ def _handle_dispute_event(db: Session, dispute: dict, *, closed: bool) -> int | 
     )
     if not closed:
         for abo in abos:
+            abo.dispute_open = True
             abo.status = "past_due"
             _set_entitlements_status(db, abo, "suspended", reason="dispute")
+            _sync_pass_from_shop_subscription(db, abo)
         audit_service.record_privileged_action(
             db,
             user_id=order.user_id,
@@ -1728,6 +1751,7 @@ def _handle_dispute_event(db: Session, dispute: dict, *, closed: bool) -> int | 
 
         _cancel_stripe_subscriptions(abos)
         for abo in abos:
+            abo.dispute_open = False
             abo.status = "cancelled"
             abo.cancel_at_period_end = True
             _set_entitlements_status(db, abo, "revoked", reason="dispute_lost")
@@ -1757,10 +1781,14 @@ def _handle_dispute_event(db: Session, dispute: dict, *, closed: bool) -> int | 
             details={"dispute_id": str(dispute.get("id") or "")[:64]},
             origin="external",
         )
-    elif status_val == "won" and order.status == "paid":
+    elif status_val == "won":
         for abo in abos:
-            abo.status = "active"
-            _set_entitlements_status(db, abo, "active")
+            abo.dispute_open = False
+        if order.status == "paid":
+            for abo in abos:
+                abo.status = "active"
+                _set_entitlements_status(db, abo, "active")
+                _sync_pass_from_shop_subscription(db, abo)
     return order.id
 
 

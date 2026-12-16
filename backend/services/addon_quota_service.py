@@ -21,6 +21,33 @@ from sqlalchemy.orm import Session
 from models import ShopAddon, ShopEntitlement
 
 
+#: Alle Felder, die eine Zusatzmenge tragen.
+MENGEN_FELDER: tuple[str, ...] = (
+    "extra_slots",
+    "extra_storage_mb",
+    "extra_backups",
+    "extra_ai_tokens",
+    "extra_vault_mb",
+)
+
+#: Welche Mengenfelder zu welcher Add-on-Art gehoeren. Alte `storage`-Zeilen
+#: trugen Tresor und Platte gemischt und behalten beide Felder.
+_KATEGORIE_MENGEN: dict[str, frozenset[str]] = {
+    "ai_quota": frozenset({"extra_ai_tokens"}),
+    "slots": frozenset({"extra_slots"}),
+    "backups": frozenset({"extra_backups"}),
+    "disk": frozenset({"extra_storage_mb"}),
+    "vault": frozenset({"extra_vault_mb"}),
+    "storage": frozenset({"extra_storage_mb", "extra_vault_mb"}),
+    "role": frozenset(),
+}
+
+
+def mengen_fuer_kategorie(category: str | None) -> frozenset[str]:
+    """Die Mengenfelder, die zu dieser Add-on-Art gehoeren."""
+    return _KATEGORIE_MENGEN.get(str(category or ""), frozenset())
+
+
 @dataclass(frozen=True)
 class AddonRow:
     """Ein aktives Add-on-Abo als Rohmenge."""
@@ -95,36 +122,54 @@ def _rows(
         query = query.filter(ShopEntitlement.user_id == user_id)
     if server_id is not None:
         query = query.filter(ShopEntitlement.server_id == server_id)
-    return [
-        AddonRow(
-            entitlement_id=int(entitlement.id),
-            category=str(addon.category),
-            scope=addon.scope,
-            role_id=(
-                int(entitlement.role_id)
-                if entitlement.role_id is not None
-                else (int(addon.role_id) if addon.role_id is not None else None)
-            ),
-            server_id=(
-                int(entitlement.server_id) if entitlement.server_id is not None else None
-            ),
-            extra_ai_tokens_day=(
-                max(0, int(addon.extra_ai_tokens or 0))
-                if addon.ai_period == "day"
-                else 0
-            ),
-            extra_ai_tokens_month=(
-                max(0, int(addon.extra_ai_tokens or 0))
-                if addon.ai_period != "day"
-                else 0
-            ),
-            extra_slots=max(0, int(addon.extra_slots or 0)),
-            extra_backups=max(0, int(addon.extra_backups or 0)),
-            extra_storage_mb=max(0, int(addon.extra_storage_mb or 0)),
-            extra_vault_mb=max(0, int(addon.extra_vault_mb or 0)),
+    rows: list[AddonRow] = []
+    for entitlement, addon in query.order_by(ShopEntitlement.id.asc()).all():
+        erlaubt = mengen_fuer_kategorie(addon.category)
+        ai_tokens = (
+            max(0, int(addon.extra_ai_tokens or 0))
+            if "extra_ai_tokens" in erlaubt
+            else 0
         )
-        for entitlement, addon in query.order_by(ShopEntitlement.id.asc()).all()
-    ]
+        rows.append(
+            AddonRow(
+                entitlement_id=int(entitlement.id),
+                category=str(addon.category),
+                scope=addon.scope,
+                role_id=(
+                    int(entitlement.role_id)
+                    if entitlement.role_id is not None
+                    else (int(addon.role_id) if addon.role_id is not None else None)
+                ),
+                server_id=(
+                    int(entitlement.server_id)
+                    if entitlement.server_id is not None
+                    else None
+                ),
+                extra_ai_tokens_day=ai_tokens if addon.ai_period == "day" else 0,
+                extra_ai_tokens_month=ai_tokens if addon.ai_period != "day" else 0,
+                extra_slots=(
+                    max(0, int(addon.extra_slots or 0))
+                    if "extra_slots" in erlaubt
+                    else 0
+                ),
+                extra_backups=(
+                    max(0, int(addon.extra_backups or 0))
+                    if "extra_backups" in erlaubt
+                    else 0
+                ),
+                extra_storage_mb=(
+                    max(0, int(addon.extra_storage_mb or 0))
+                    if "extra_storage_mb" in erlaubt
+                    else 0
+                ),
+                extra_vault_mb=(
+                    max(0, int(addon.extra_vault_mb or 0))
+                    if "extra_vault_mb" in erlaubt
+                    else 0
+                ),
+            )
+        )
+    return rows
 
 
 def account_rows(db: Session, user_id: int) -> list[AddonRow]:
@@ -147,8 +192,3 @@ def server_rows(db: Session, server_id: int) -> list[AddonRow]:
     return [
         row for row in _rows(db, server_id=server_id) if row.server_id == server_id
     ]
-
-
-def role_ids(rows: list[AddonRow]) -> list[int]:
-    """Die Rollen, die diese Add-ons vergeben."""
-    return sorted({row.role_id for row in rows if row.role_id is not None})

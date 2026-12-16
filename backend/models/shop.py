@@ -553,6 +553,10 @@ class ShopSubscription(Base):
     delete_server_on_end: Mapped[bool] = mapped_column(
         Boolean, default=False, nullable=False
     )
+    # Offener Stripe-Dispute (Chargeback) sperrt das Abo bis zur Entscheidung.
+    dispute_open: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="0", nullable=False
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_now, nullable=False
     )
