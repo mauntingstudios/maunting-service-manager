@@ -23,7 +23,6 @@ ORIGIN_OWNER = "owner"
 ORIGIN_PASS = "pass"
 ORIGIN_ROLES = "roles"
 ORIGIN_NONE = "none"
-ORIGIN_ADDONS = "addons"
 
 FIELDS = (
     "max_cpu_cores",
@@ -90,10 +89,6 @@ def _role_max(rows: list[RoleFrontendBuildQuota], field_name: str) -> int:
     return max(int(getattr(row, field_name)) for row in rows)
 
 
-def _addon_sum(rows: list[RoleFrontendBuildQuota], field_name: str) -> int:
-    return sum(int(getattr(row, field_name) or 0) for row in rows)
-
-
 def resolve(db: Session, user: User | None) -> BuildQuota:
     """Die gueltigen Build-Grenzen dieses Kontos, mit Herkunft je Wert."""
     if user is None:
@@ -110,21 +105,13 @@ def resolve(db: Session, user: User | None) -> BuildQuota:
     if plan is not None:
         origin = ORIGIN_PASS
         base = {name: int(getattr(plan, attr)) for name, attr in _PLAN_FIELDS.items()}
-        addon_rows: list[RoleFrontendBuildQuota] = []
     else:
         origin = ORIGIN_ROLES
         rows = _role_rows(db, role_service.effective_user_role_ids(db, user))
         base = (
             {name: _role_max(rows, name) for name in FIELDS} if rows else dict(DEFAULTS)
         )
-        # Ohne Pass steckt die Add-on-Rolle schon in den Rollen.
-        addon_rows = []
 
-    values: dict[str, int] = {}
-    sources: dict[str, str] = {}
-    for name in FIELDS:
-        bonus = _addon_sum(addon_rows, name)
-        values[name] = max(0, base[name] + bonus)
-        sources[name] = f"{origin}+{ORIGIN_ADDONS}" if bonus > 0 else origin
-
+    values = {name: max(0, base[name]) for name in FIELDS}
+    sources = {name: origin for name in FIELDS}
     return BuildQuota(**values, sources=sources)

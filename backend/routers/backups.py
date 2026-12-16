@@ -115,6 +115,7 @@ def _notify_backup_result(
 
 
 def _run_background_backup_job(server_id: int, name: str | None, user_id: int) -> None:
+    from services._pass_errors import PassForbiddenError
     from services.backup_orchestrator import create_server_backup
     from services.backup_service import clear_active_backup_status, set_last_backup_error
     from services import redis_backplane
@@ -129,7 +130,15 @@ def _run_background_backup_job(server_id: int, name: str | None, user_id: int) -
         server = job_db.query(Server).filter(Server.id == server_id).first()
         if server:
             server_name = server.name
-        backup = create_server_backup(server_id, job_db, name=name, timeout_seconds=600, _lock_held=True)
+        job_user = job_db.query(User).filter(User.id == user_id).first()
+        backup = create_server_backup(
+            server_id,
+            job_db,
+            name=name,
+            timeout_seconds=600,
+            _lock_held=True,
+            user=job_user,
+        )
         audit_service.record_privileged_action(
             job_db,
             user_id=user_id,
@@ -150,6 +159,9 @@ def _run_background_backup_job(server_id: int, name: str | None, user_id: int) -
         )
     except FileNotFoundError:
         set_last_backup_error(server_id, "Server-Verzeichnis existiert nicht. Ist der Server installiert?")
+        _notify_backup_result(job_db, user_id=user_id, server_name=server_name, success=False, backup_name=name)
+    except PassForbiddenError as exc:
+        set_last_backup_error(server_id, str(exc))
         _notify_backup_result(job_db, user_id=user_id, server_name=server_name, success=False, backup_name=name)
     except Exception:
         logger.exception("Hintergrund-Backup fuer Server %s fehlgeschlagen", server_id)
@@ -216,7 +228,11 @@ def create_backup(
     # Synchrone Ausfuehrung (Standard fuer direkte API-Aufrufe ohne background=true).
     from services.backup_orchestrator import BackupConflictError, create_server_backup
     try:
-        backup = create_server_backup(server_id, db, name=backup_name, timeout_seconds=600)
+        backup = create_server_backup(
+            server_id, db, name=backup_name, timeout_seconds=600, user=user
+        )
+    except PassForbiddenError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
     except BackupConflictError:
         raise HTTPException(
             status_code=409,

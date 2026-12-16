@@ -54,6 +54,8 @@ def create_server_backup(
     name: str | None = None,
     timeout_seconds: int = 600,
     _lock_held: bool = False,
+    user: "User | None" = None,
+    mandatory: bool = False,
 ) -> "Backup":
     """Erstellt lokales Backup + verschluesselten S3-Upload (wenn konfiguriert).
 
@@ -74,6 +76,17 @@ def create_server_backup(
     server = db.query(Server).filter(Server.id == server_id).first()
     if not server:
         raise ValueError("Server nicht gefunden")
+
+    # Kontingent zentral prüfen, damit auch Scheduler, Auto-Backup und KI den
+    # Weg nicht umgehen. Pflicht-Backups vor Updates/Wechseln sind ausgenommen.
+    if not mandatory:
+        from services.pass_entitlement_service import (
+            check_backup_creation_allowed,
+            resolve_backup_quota_user,
+        )
+
+        quota_user = resolve_backup_quota_user(db, server_id, user)
+        check_backup_creation_allowed(db, quota_user, server_id)
 
     lock_token: str | None = None
     if not _lock_held:

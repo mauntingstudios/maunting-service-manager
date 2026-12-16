@@ -231,6 +231,36 @@ def test_server_addon_addiert_backup_slots(db: Session, regular_user: User):
     )
 
 
+def test_auto_backup_braucht_recht_und_pass_schalter(db: Session, regular_user: User):
+    from models import ServerPermission
+
+    _set_passes(db, True)
+    server = _server(db)
+    db.add(
+        ServerPermission(
+            user_id=regular_user.id,
+            server_id=server.id,
+            permission_key="server.backups.auto",
+        )
+    )
+    plan = _abo(db, regular_user)
+    plan.auto_backups_enabled = False
+    db.commit()
+
+    ohne_schalter = storage_quota_service.resolve_backup_policy(
+        db, regular_user, server.id
+    )
+    assert ohne_schalter.auto_backups_enabled is False
+
+    plan.auto_backups_enabled = True
+    db.commit()
+
+    mit_schalter = storage_quota_service.resolve_backup_policy(
+        db, regular_user, server.id
+    )
+    assert mit_schalter.auto_backups_enabled is True
+
+
 def test_projekt_speicher_folgt_pass_und_rolle(db: Session, regular_user: User):
     role = _role(db, project_mb=512)
     role_service.set_user_roles(db, regular_user, [role.id])

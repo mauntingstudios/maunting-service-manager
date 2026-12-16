@@ -510,6 +510,34 @@ def resolve_backup_policy_for_user(
     return storage_quota_service.resolve_backup_policy(db, user, server_id)
 
 
+def resolve_backup_quota_user(
+    db: Session,
+    server_id: int,
+    user: User | None = None,
+) -> User | None:
+    """Benutzer, dessen Backup-Kontingent für diesen Server gilt.
+
+    Ein bekannter Auslöser (HTTP-Aufruf, KI-Vorschlag) bringt seinen Benutzer
+    mit. Ohne Auslöser (Scheduler, Auto-Backup) gilt der aktive Shop-Inhaber
+    des Servers, sofern einer hinterlegt ist.
+    """
+    if user is not None:
+        return user
+    row = (
+        db.query(ShopEntitlement.user_id)
+        .filter(
+            ShopEntitlement.server_id == server_id,
+            ShopEntitlement.kind == "server",
+            ShopEntitlement.status == "active",
+        )
+        .order_by(ShopEntitlement.id.asc())
+        .first()
+    )
+    if row is None:
+        return None
+    return db.get(User, row[0])
+
+
 def check_backup_creation_allowed(db: Session, user: User | None, server_id: int) -> None:
     """Prüft Slot- und Backup-Speicher-Limits vor dem Erstellen einer neuen Sicherung."""
     policy = resolve_backup_policy_for_user(db, user, server_id)

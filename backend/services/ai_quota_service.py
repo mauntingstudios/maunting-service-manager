@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
+from typing import Any
 
 from sqlalchemy.orm import Session
 
@@ -138,24 +139,6 @@ def _role_limits(db: Session, role_ids: list[int]) -> list[RoleAiLimit]:
         .filter(RoleAiLimit.role_id.in_(list(role_ids)))
         .all()
     )
-
-
-def _effektive_rollen_ids(db: Session, user: User) -> list[int]:
-    """Rollen, die Rechte liefern: eigene Rollen plus Rollen der wirksamen Pass-Stufe.
-
-    Die Stufenrollen stehen nie in ``user_roles``; ``role_service`` nimmt sie
-    nur bei der Rechtepruefung dazu. Fuer die Modellwahl muss dieselbe Menge
-    gelten, sonst sieht der Chat Rechte, die der Kontingentrechner nicht kennt.
-    """
-    from services import pass_entitlement_service
-
-    role_ids = set(role_service.effective_user_role_ids(db, user))
-    role_ids.update(
-        pass_entitlement_service.effective_pass_role_ids_for_users(db, [user]).get(
-            user.id, set()
-        )
-    )
-    return sorted(role_ids)
 
 
 def _role_max(rows: list[RoleAiLimit], field_name: str) -> int | None:
@@ -353,9 +336,11 @@ def _role_allowed_models(
 
 
 def _role_model_rights(
-    db: Session, user: User
+    db: Session,
+    role_ids: list[int],
+    rows: list[RoleAiLimit],
 ) -> tuple[bool, dict[int, set[str]] | None]:
-    """Router-Zwang und Modellfreigabe aus den wirksamen Rollen.
+    """Router-Zwang und Modellfreigabe aus den uebergebenen Rollen.
 
     Traegt eine Rolle den Router-Zwang, gilt er fuer das Konto: der Zwang ist
     eine ausdrueckliche Beschraenkung und darf nicht von einer zweiten Rolle
@@ -363,8 +348,6 @@ def _role_model_rights(
     das Ziel; eine alte Einzelmodell-Auswahl in derselben Rolle sperrt ihn
     nicht.
     """
-    role_ids = _effektive_rollen_ids(db, user)
-    rows = _role_limits(db, role_ids)
     if not rows:
         return False, None
     router_only = any(bool(row.router_only) for row in rows)
@@ -403,14 +386,14 @@ def resolve(db: Session, user: User | None) -> AiQuota:
     else:
         # Pass aus: Rollen tragen wieder Mengen und Modellfreigaben.
         origin = ORIGIN_ROLES
-        role_ids = _effektive_rollen_ids(db, user)
+        role_ids = role_service.effective_user_role_ids(db, user)
         role_rows = _role_limits(db, role_ids)
         base = {name: _role_max(role_rows, name) for name in _PLAN_FIELDS}
         project_count = _role_project_count(db, role_ids)
         soft_cap_downgrade = any(
             bool(row.soft_cap_downgrade) for row in role_rows
         )
-        router_only, allowed_models = _role_model_rights(db, user)
+        router_only, allowed_models = _role_model_rights(db, role_ids, role_rows)
         router_only_origin = ORIGIN_ROLES
         allowed_models_origin = ORIGIN_ROLES
 

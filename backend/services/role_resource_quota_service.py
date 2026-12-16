@@ -73,7 +73,12 @@ def _merge_optional_max(values: list[int | None]) -> int | None:
 
 
 def resolve_effective_for_user(db: Session, user: User | None) -> RoleResourceQuotaValues:
-    """Grosszuegigstes Backup-/Cosmetic-Kontingent aller Rollen des Users (`None` = unbegrenzt)."""
+    """Grosszuegigstes Backup-/Cosmetic-Kontingent der konfigurierten Rollen (`None` = unbegrenzt).
+
+    Rollen ohne ``RoleResourceQuota``-Zeile tragen nichts bei und heben ein
+    konfiguriertes Kontingent anderer Rollen nicht auf. Unbegrenzt gilt nur,
+    wenn keine der Rollen eine Zeile besitzt.
+    """
     if user is None:
         return _UNLIMITED
     role_ids = role_service.effective_user_role_ids(db, user)
@@ -85,12 +90,6 @@ def resolve_effective_for_user(db: Session, user: User | None) -> RoleResourceQu
         .all()
     )
     if not rows:
-        return _UNLIMITED
-    # Nicht konfigurierte Rollen erhalten fuer jedes Feld effektiv None (unbegrenzt) nur,
-    # wenn alle zugewiesenen Rollen unbegrenzt lassen; hier gilt: sobald eine Rolle fehlt,
-    # traegt sie Standard `None` (= unbegrenzt), ausser jede Rolle besitzt eine Zeile.
-    missing_role_count = max(0, len(role_ids) - len(rows))
-    if missing_role_count > 0:
         return _UNLIMITED
     return RoleResourceQuotaValues(
         max_backups_per_server=_merge_optional_max([r.max_backups_per_server for r in rows]),

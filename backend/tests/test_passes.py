@@ -639,8 +639,19 @@ def test_backup_lifetime_team_limits_and_graceful_downgrade(
     db.refresh(srv1)
     assert srv1.backup_interval_hours is None
 
-    # Sobald das Rollen-/Serverrecht `server.backups.auto` vergeben wird, greifen Auto-Backups unabhängig von Pass-Schaltern
+    # Das Recht `server.backups.auto` allein reicht nicht: die Pass-Stufe muss
+    # automatische Backups zusätzlich erlauben (PassPlan.auto_backups_enabled).
     db.add(ServerPermission(user_id=user.id, server_id=srv1.id, permission_key="server.backups.auto"))
+    db.commit()
+    auto_denied = client.patch(
+        f"/api/backups/{srv1.id}/settings",
+        cookies=u_cookies,
+        headers={"X-CSRF-Token": u_csrf},
+        json={"backup_on_start": True, "backup_interval_hours": 12, "backup_retention_count": 1},
+    )
+    assert auto_denied.status_code == 403
+
+    free.auto_backups_enabled = True
     db.commit()
     auto_ok = client.patch(
         f"/api/backups/{srv1.id}/settings",
@@ -888,3 +899,108 @@ def test_pass_off_role_resource_quota_and_endpoint(
         assert auto_blocked.status_code == 403
     finally:
         _set_flag(db, "passes_enabled", "true")
+
+
+def test_role_resource_quota_ignores_roles_without_row(
+    db: Session, regular_user: User
+) -> None:
+    """Eine Rolle ohne eigene Quote-Zeile darf ein konfiguriertes Kontingent nicht aufheben."""
+    from models import RoleResourceQuota
+    from services import role_resource_quota_service
+
+    configured = Role(name=f"rq-{uuid4().hex[:6]}", is_system=False)
+    empty = Role(name=f"rq-{uuid4().hex[:6]}", is_system=False)
+    db.add_all([configured, empty])
+    db.flush()
+    db.add(
+        RoleResourceQuota(
+            role_id=configured.id,
+            max_backups_per_server=2,
+            max_backup_storage_mb=500,
+            max_custom_cosmetics=1,
+        )
+    )
+    role_service.set_user_roles(db, regular_user, [configured.id, empty.id])
+    db.commit()
+
+    values = role_resource_quota_service.resolve_effective_for_user(db, regular_user)
+
+    assert values.max_backups_per_server == 2
+    assert values.max_backup_storage_mb == 500
+    assert values.max_custom_cosmetics == 1
+
+    ohne_zeile, _ = _make_user(db)
+    unlimited = role_resource_quota_service.resolve_effective_for_user(db, ohne_zeile)
+    assert unlimited.max_backups_per_server is None
+    assert unlimited.max_backup_storage_mb is None
+    assert unlimited.max_custom_cosmetics is None
+
+
+def test_backup_quota_wird_zentral_geprueft_auch_ohne_benutzer(
+    db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Der Orchestrator prueft das Kontingent selbst (Scheduler/Auto), Pflicht-Backups nicht."""
+    from models import RoleResourceQuota
+    from services._pass_errors import PassForbiddenError
+    from services.backup_orchestrator import create_server_backup
+
+    user, _ = _make_user(db)
+    role = Role(name=f"bk-{uuid4().hex[:6]}", is_system=False)
+    db.add(role)
+    db.flush()
+    db.add(
+        RoleResourceQuota(
+            role_id=role.id,
+            max_backups_per_server=1,
+            max_backup_storage_mb=None,
+            max_custom_cosmetics=None,
+        )
+    )
+    role_service.set_user_roles(db, user, [role.id])
+    srv = _make_server(db, user, lifetime=True)
+    db.add(Backup(server_id=srv.id, filename="existing.tar.gz", size_mb=1))
+    db.commit()
+
+    # Ohne uebergebenen Benutzer greift der aktive Shop-Inhaber des Servers.
+    with pytest.raises(PassForbiddenError):
+        create_server_backup(srv.id, db, _lock_held=True)
+
+    fake_backup = Backup(
+        server_id=srv.id,
+        filename="pflicht.tar.gz",
+        size_mb=1,
+        name="pre_switch",
+    )
+    monkeypatch.setattr(
+        "services.backup_service.run_backup",
+        lambda *args, **kwargs: fake_backup,
+    )
+
+    result = create_server_backup(srv.id, db, _lock_held=True, mandatory=True)
+    assert result is fake_backup
+
+
+def test_lifetime_slot_pruefung_erst_nach_rechtepruefung(db: Session) -> None:
+    from services.actor_context import ActorContext
+    from services.server_action_service import _validate_lifecycle_request
+
+    pass_entitlement_service.ensure_default_pass_plans(db)
+    _set_flag(db, "passes_enabled", "true")
+    free = db.query(PassPlan).filter(PassPlan.slug == "free").one()
+    free.max_active_lifetime_servers = 1
+    db.commit()
+
+    owner, _ = _make_user(db)
+    _make_server(db, owner, status="running", desired_power_state="running", lifetime=True)
+    srv2 = _make_server(db, owner, lifetime=True)
+    stranger, _ = _make_user(db, perms=("passes.use",))
+
+    with pytest.raises(HTTPException) as excinfo:
+        _validate_lifecycle_request(db, ActorContext.for_user(stranger), srv2.id, "start")
+    assert excinfo.value.status_code == 403
+    assert "Keine Berechtigung" in str(excinfo.value.detail)
+
+    with pytest.raises(HTTPException) as excinfo:
+        _validate_lifecycle_request(db, ActorContext.for_user(owner), srv2.id, "start")
+    assert excinfo.value.status_code == 403
+    assert "Lifetime-Server-Limit" in str(excinfo.value.detail)

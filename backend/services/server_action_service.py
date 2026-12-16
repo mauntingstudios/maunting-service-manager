@@ -82,6 +82,16 @@ def _validate_lifecycle_request(
     server = db.query(Server).filter(Server.id == server_id).first()
     if server is None:
         raise HTTPException(status_code=404, detail="Server nicht gefunden")
+    # Slot-Pruefung zentral nach der Rechtepruefung: jeder Start/Neustart-Weg
+    # (Panel, KI, Hoster) laeuft hier vorbei und erfaehrt keine fremden Slots.
+    if operation in ("start", "restart"):
+        from services._pass_errors import PassForbiddenError
+        from services.pass_entitlement_service import check_lifetime_server_slot_available
+
+        try:
+            check_lifetime_server_slot_available(db, actor.user, server_id)
+        except PassForbiddenError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
     from services.node_service import NODE_OFFLINE_MSG, is_node_offline
 
     if operation != "kill" and is_node_offline(getattr(server, "node", None)):

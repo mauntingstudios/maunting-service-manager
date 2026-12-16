@@ -350,7 +350,9 @@ def _execute_read_user_permissions(db: Session, user: User, arguments: dict) -> 
         "is_owner": bool(ziel.is_owner),
         "is_active": bool(ziel.is_active),
         "roles": rollen,
-        "global_permissions": role_service.effective_user_role_permission_keys(db, ziel),
+        "global_permissions": role_service.effective_user_role_permission_keys(
+            db, ziel, include_pass=True
+        ),
         "server_permissions": serverrechte,
     }
     if ziel.is_owner:

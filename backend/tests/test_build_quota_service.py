@@ -1,6 +1,6 @@
 """Tests fuer den dritten Rechner: `build_quota_service`.
 
-Dieselben drei Lagen wie bei KI und Speicher: Pass an, Pass aus, Add-on-Rolle.
+Zwei reale Lagen: Pass an und Pass aus (Rolle).
 """
 
 from __future__ import annotations
@@ -14,10 +14,6 @@ from models import (
     PassPlan,
     Role,
     RoleFrontendBuildQuota,
-    ShopAddon,
-    ShopEntitlement,
-    ShopOrder,
-    ShopOrderItem,
     User,
 )
 from services import build_quota_service, pass_entitlement_service, role_service
@@ -61,57 +57,6 @@ def _role(db: Session, *, cpu: int = 1, memory_mb: int = 1024) -> Role:
     return role
 
 
-def _addon(db: Session, user: User, role: Role) -> ShopEntitlement:
-    addon = ShopAddon(
-        slug=f"build-{uuid4().hex[:8]}",
-        name="Build-Add-on",
-        category="role",
-        price_cents=199,
-        role_id=role.id,
-    )
-    db.add(addon)
-    db.flush()
-    order = ShopOrder(
-        number=f"ORD-{uuid4().hex[:8].upper()}",
-        user_id=user.id,
-        status="paid",
-        months=1,
-        net_cents=167,
-        tax_cents=32,
-        gross_cents=199,
-    )
-    db.add(order)
-    db.flush()
-    item = ShopOrderItem(
-        order_id=order.id,
-        kind="addon",
-        addon_id=addon.id,
-        game_type="addon:role",
-        name=addon.name,
-        quantity=1,
-        unit_price_cents=199,
-        tax_rate_percent=19,
-        net_cents=167,
-        tax_cents=32,
-        gross_cents=199,
-    )
-    db.add(item)
-    db.flush()
-    entitlement = ShopEntitlement(
-        user_id=user.id,
-        order_id=order.id,
-        order_item_id=item.id,
-        kind="addon",
-        label=addon.name,
-        addon_id=addon.id,
-        role_id=role.id,
-        status="active",
-    )
-    db.add(entitlement)
-    db.commit()
-    return entitlement
-
-
 def test_ohne_pass_gilt_die_rolle(db: Session, regular_user: User):
     role = _role(db, cpu=4, memory_mb=4096)
     role_service.set_user_roles(db, regular_user, [role.id])
@@ -138,13 +83,12 @@ def test_mit_pass_gilt_die_stufe(db: Session, regular_user: User):
     assert quota.source_of("max_cpu_cores") == build_quota_service.ORIGIN_PASS
 
 
-def test_addon_rolle_addiert_nichts_bei_aktivem_pass(
+def test_rolle_gilt_nicht_bei_aktivem_pass(
     db: Session, regular_user: User
 ):
     _set_passes(db, True)
-    addon_role = _role(db, cpu=3, memory_mb=2048)
-    role_service.set_user_roles(db, regular_user, [addon_role.id])
-    _addon(db, regular_user, addon_role)
+    role = _role(db, cpu=3, memory_mb=2048)
+    role_service.set_user_roles(db, regular_user, [role.id])
 
     quota = build_quota_service.resolve(db, regular_user)
     plan = _free_plan(db)
