@@ -28,6 +28,9 @@ When `passes_enabled = true` and `PassPlan` tiers exist in the database:
 
 - **Roles (`Role`)** control **permissions** only (which routes, servers, and admin actions an account may execute).
 - **Pass Tiers (`PassPlan`)** serve as the Single Source of Truth (`pass_entitlement_service`) for account **quotas & perks** across AI tokens/models/realtime, Vault storage, AI coding projects & frontend build limits, server backup slots/storage & scheduled auto-backups, lifetime server slots, owned/joined team caps, custom cosmetic uploads, animated cosmetics, and profile badges.
+- **One-way rule:** Even the Free tier supplies all amounts, limits, model releases, the context ceiling and soft-cap alone. Role quotas are never mixed in as a floor while passes are active (no `ohne_abo`, no `is_default_fallback`). Only `passes_enabled = false` switches back to roles; stored values stay intact.
+- **5-hour soft-cap (`ai_soft_cap_downgrade` ↔ `soft_cap_downgrade`):** With soft-cap off, the 5-hour limit blocks hard. With it on, only Singra Router falls back to the fallback pool while 24h, 7d and 30d limits allow it. Direct single providers block hard on the 5h limit even with soft-cap.
+- **Visible quota lock in AI chat:** Chat shows the exhausted window as a banner (`role="status"`), locks text input, dictation, voice mode and attachments, and names the exact release time from `next_window_resets`. It unlocks itself once that time has passed; the model pill stays usable.
 - **Owner accounts (`is_owner = true`):** Always bypass tier caps (`unlimited`).
 
 ---
@@ -71,7 +74,7 @@ Shop add-ons stay available next to the account pass. The binding rule: **pass t
 
 - **Scope:** The pass tier belongs to the account and supplies the account-wide limits (`pass_entitlement_service`). A `ShopAddon` belongs to one rented server, so a customer buys extras for that server only.
 - **Additive values:** `extra_slots`, `extra_ai_tokens` (per day or per month), `extra_backups`, `extra_storage_mb`, and `extra_vault_mb` add on top of the tier value. No add-on replaces a tier value or sells the same quota twice.
-- **Where the extras land:** `ai_quota_service` adds the AI tokens for their period, plus the limits of a role that an add-on grants. `storage_quota_service` adds vault space to the account and backup slots to each server (`resolve_backup_policy`). `shop_server_apply_service` keeps the disk of a server on the booked amount. Account-wide rows only count account-wide: a server-bound add-on never raises a quota of the whole account.
+- **Where the extras land:** `ai_quota_service` adds the AI tokens for their period and `storage_quota_service` adds vault space to the account; with passes active, role add-ons grant permissions only, not amounts (`shop_addon_service.resolve_role_benefits`). Backup slots per server come from `resolve_backup_policy`. `shop_server_apply_service` keeps the disk of a server on the booked amount. Account-wide rows only count account-wide: a server-bound add-on never raises a quota of the whole account.
 - **Per-server effect:** Purchased player slots reach the server configuration through `shop_slot_service.read_configured_slots` and `apply_server_slots`.
 - **Backup storage is tier-only:** `max_backup_storage_mb` comes from the pass tier alone; there is no add-on that sells backup storage.
 - **Team servers (open decision):** Only the owner of a server contract can buy add-ons for that server. A team member receives HTTP `422`. This is the current state; whether team contracts get their own model is Maik's decision.
@@ -161,8 +164,8 @@ The pass belongs to your account. Extras belong to one server.
 
 ### Pass on and pass off
 
-- **Pass on:** All quotas come from the pass tier. The role no longer sets limits.
-- **Pass off:** The role limits apply again.
+- **Pass on:** All quotas come from the pass tier alone, including the Free tier. Role quotas are not mixed in; the role grants permissions only.
+- **Pass off:** Role limits apply again. No data is deleted.
 - **One extra counts once:** It sits on the server and is not counted twice.
 
 ### Models and routers

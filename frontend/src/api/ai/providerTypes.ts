@@ -212,6 +212,7 @@ export interface AiProviderModelOption {
 export interface AiProviderAvailable {
   id: number
   name: string
+  provider_kind?: string | null
   default_model: string
   enabled_models?: string[]
   allow_all_models?: boolean
@@ -659,6 +660,8 @@ export interface AiUsageMine extends AiUsageEntry {
     monthly_token_limit: number | null
     monthly_realtime_minutes_limit: number | null
     monthly_dictation_minutes_limit: number | null
+    router_only?: boolean
+    soft_cap_downgrade?: boolean
     role_ids: number[]
   }
 }

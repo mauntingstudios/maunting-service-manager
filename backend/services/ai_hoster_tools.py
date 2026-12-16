@@ -86,7 +86,10 @@ def _ai_limits(db: Session, rolle: Role) -> dict | None:
     """Das KI-Kontingent einer Rolle — der Grund, warum ein Produkt ueberhaupt
     eine Rolle traegt."""
     from services import ai_limit_service
+    from services.panel_settings_service import passes_enabled
 
+    if passes_enabled(db=db):
+        return None
     row = ai_limit_service.get_role_limit(db, rolle.id)
     if row is None:
         # Ausdruecklich `None` statt Nullen: bei den Kontingenten heisst keine

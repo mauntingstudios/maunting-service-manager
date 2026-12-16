@@ -1823,3 +1823,88 @@ async def test_mid_run_router_failover_total_exhaustion_sets_cooldowns_and_fails
     ai_router_service.clear_cooldowns()
 
 
+
+
+def test_segment_beginnen_soft_cap_aus_blockiert_naechstes_segment_hart(
+    db: Session, regular_user: User, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Faellt soft_cap_downgrade weg, reserviert das naechste Segment ohne Soft-Cap."""
+    import services.ai_stream as ai_stream
+    from services.ai_stream.lifecycle import _segment_beginnen
+    from services import ai_usage_service
+
+    provider = _create_chat_provider(db, name="SoftCapAktiv", default_model="model-a")
+    role = _make_chat_user(
+        db, regular_user, soft_cap_downgrade=True, five_hour_limit=100,
+    )
+    conv = AiConversation(
+        id=str(uuid4()), user_id=regular_user.id, kind="primary", title="SoftCap",
+    )
+    db.add(conv)
+    db.flush()
+    msg = AiMessage(
+        id=str(uuid4()), conversation_id=conv.id, role="assistant", content="",
+        status="streaming", provider_id=provider.id, model="model-a",
+    )
+    db.add(msg)
+    ev = AiUsageEvent(
+        user_id=regular_user.id,
+        provider_id=provider.id,
+        model="model-a",
+        request_id=str(uuid4()),
+        reserved_tokens=0,
+        reserved_cost_microunits=0,
+        accounted_tokens=0,
+        accounted_cost_microunits=0,
+        status="reserved",
+    )
+    db.add(ev)
+    db.flush()
+    run = AiRun(
+        id=str(uuid4()), conversation_id=conv.id, user_id=regular_user.id,
+        provider_id=provider.id, message_id=msg.id, status="running", state_json="{}",
+    )
+    db.add(run)
+    db.commit()
+
+    zustand = {
+        "requested_model": "model-a",
+        "provider_messages": [{"role": "user", "content": "Hallo"}],
+        "routing": {
+            "tier": "standard",
+            "model": "model-a",
+            "provider_id": provider.id,
+            "provider_name": provider.name,
+            "weight": 1.0,
+            "soft_cap": True,
+        },
+    }
+    gesehen: list[bool] = []
+
+    def fake_reserve(_db, _user, **kwargs):
+        allow = bool(kwargs.get("allow_five_hour_soft_cap"))
+        gesehen.append(allow)
+        if not allow:
+            raise ai_usage_service.AiQuotaExceeded("five_hour_token_limit")
+        return ev
+
+    monkeypatch.setattr(ai_stream, "reserve_ai_usage", fake_reserve)
+
+    erstes = _segment_beginnen(db, run, zustand)
+    assert erstes is not None
+    assert gesehen == [True]
+
+    # Soft-Cap wird fuer die naechste Fortsetzung abgeschaltet.
+    set_role_limit(
+        db,
+        role.id,
+        {field: (100 if field == "five_hour_token_limit" else None) for field in LIMIT_FIELDS},
+        allow_all_models=True,
+        router_only=False,
+        soft_cap_downgrade=False,
+    )
+    db.commit()
+
+    with pytest.raises(ai_usage_service.AiQuotaExceeded, match="five_hour_token_limit"):
+        _segment_beginnen(db, run, zustand)
+    assert gesehen == [True, False]

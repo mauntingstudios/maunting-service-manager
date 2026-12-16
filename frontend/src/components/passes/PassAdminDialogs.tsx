@@ -718,23 +718,37 @@ export function PlanFormDialog({
                   />
                 </PlanField>
               </div>
-              <div className="flex flex-wrap gap-6">
-                <label className="flex items-center gap-2 text-xs font-medium text-on-surface">
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div className="flex items-start justify-between gap-4 rounded-xl border border-outline-variant/30 bg-surface-container-low/50 p-4">
+                  <div className="space-y-1">
+                    <h4 className="text-xs font-semibold text-on-surface">
+                      {t('passes.admin.fieldAiRouterOnly')}
+                    </h4>
+                    <p className="text-xs leading-5 text-on-surface-variant">
+                      {t('passes.admin.fieldAiRouterOnlyHint')}
+                    </p>
+                  </div>
                   <Switch
                     checked={aiRouterOnly}
                     onCheckedChange={setAiRouterOnly}
                     aria-label={t('passes.admin.fieldAiRouterOnly')}
                   />
-                  <span>{t('passes.admin.fieldAiRouterOnly')}</span>
-                </label>
-                <label className="flex items-center gap-2 text-xs font-medium text-on-surface">
+                </div>
+                <div className="flex items-start justify-between gap-4 rounded-xl border border-outline-variant/30 bg-surface-container-low/50 p-4">
+                  <div className="space-y-1">
+                    <h4 className="text-xs font-semibold text-on-surface">
+                      {t('passes.admin.fieldAiSoftCap')}
+                    </h4>
+                    <p className="text-xs leading-5 text-on-surface-variant">
+                      {t('passes.admin.fieldAiSoftCapHint')}
+                    </p>
+                  </div>
                   <Switch
                     checked={aiSoftCap}
                     onCheckedChange={setAiSoftCap}
                     aria-label={t('passes.admin.fieldAiSoftCap')}
                   />
-                  <span>{t('passes.admin.fieldAiSoftCap')}</span>
-                </label>
+                </div>
               </div>
               {!aiRouterOnly && (
                 <div className="pt-2">

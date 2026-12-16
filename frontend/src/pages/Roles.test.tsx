@@ -26,6 +26,7 @@ import { ROLLENNAME_MUSTER, Roles } from './Roles'
 import { rbacApi } from '@/api/rbac'
 import { usePermissionsStore } from '@/stores/permissionsStore'
 import { useRolePreviewStore } from '@/stores/rolePreviewStore'
+import { usePublicSettingsStore } from '@/stores/publicSettingsStore'
 import i18n from '@/i18n'
 
 vi.mock('@/api/rbac', () => ({
@@ -108,6 +109,23 @@ describe('Roles Vorschau-Modus', () => {
         created_at: '2026-10-01T00:00:00Z',
       },
     ])
+  })
+
+  it('blendet bei aktivem Pass die Rollen-Projektkontingente aus', async () => {
+    usePublicSettingsStore.setState({ passes_enabled: true })
+    render(
+      <MemoryRouter initialEntries={['/roles']}>
+        <Routes>
+          <Route path="/roles" element={<Roles />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    fireEvent.click(await screen.findByRole('button', { name: i18n.t('roles.create') }))
+
+    expect(await screen.findByText(/vergibt diese Rolle nur noch Berechtigungen/)).toBeInTheDocument()
+    expect(screen.queryByLabelText(i18n.t('roles.aiProjectQuota.maxProjects'))).not.toBeInTheDocument()
+    expect(screen.queryByLabelText(i18n.t('roles.aiProjectQuota.maxStorageMb'))).not.toBeInTheDocument()
   })
 
   it('startet beim Klick auf eine Panel-Rolle die Rollenvorschau und wechselt aufs Dashboard', async () => {

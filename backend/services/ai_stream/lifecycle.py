@@ -21,6 +21,7 @@ from models.ai_run import BEENDET as AUSGELAUFEN
 import services.ai_stream as ai_stream
 from services import (
     ai_attachment_service,
+    ai_limit_service,
     ai_guardian_repair_service,
     ai_guardian_report,
     ai_guardian_service,
@@ -415,10 +416,20 @@ def _segment_beginnen(db, run: AiRun, zustand: dict) -> tuple[str, int, str] | N
     # bucht und beschriftet mit dem Arbeitsmodell des Betreibers.
     modell = _modell_fuer(provider, rolle_aus_zustand(zustand), zustand)
     routing_meta = zustand.get("routing") if isinstance(zustand.get("routing"), dict) else None
+    user = db.get(User, run.user_id)
+    # Der Router-Soft-Cap zaehlt nur, solange er aktuell auch eingeschaltet ist:
+    # wird er waehrend eines mehrstufigen Laufs deaktiviert, greift ab dem
+    # naechsten Segment sofort die harte 5h-Pruefung.
+    allow_soft_cap = bool(
+        routing_meta
+        and routing_meta.get("soft_cap")
+        and user is not None
+        and ai_limit_service.resolve_effective_limits(db, user).soft_cap_downgrade
+    )
     request_id = str(uuid4())
     usage_event = ai_stream.reserve_ai_usage(
         db,
-        db.get(User, run.user_id),
+        user,
         request_id=UUID(request_id),
         estimated_tokens=estimate_reserved_tokens(zustand["provider_messages"]),
         estimated_cost_microunits=estimate_cost_microunits(
@@ -427,7 +438,7 @@ def _segment_beginnen(db, run: AiRun, zustand: dict) -> tuple[str, int, str] | N
         server_id=None,
         provider_id=provider.id,
         model=modell,
-        allow_five_hour_soft_cap=bool(routing_meta and routing_meta.get("soft_cap")),
+        allow_five_hour_soft_cap=allow_soft_cap,
     )
     message_id = str(uuid4())
     db.add(AiMessage(

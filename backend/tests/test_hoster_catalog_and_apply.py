@@ -179,8 +179,21 @@ def test_hoster_catalog_exposes_shop_plans_gallery_variables_and_addon_quotas(
 
     found_addons = [a for a in body["addons"] if a["slug"] == addon.slug]
     assert len(found_addons) == 1
-    assert found_addons[0]["role_quota"]["max_projects"] == 12
-    assert found_addons[0]["role_quota"]["max_storage_mb"] == 2048
+    assert found_addons[0]["role_quota"] is None
+
+    # Ohne Pass-System liefert der Katalog die Rollen-Kontingente wieder mit.
+    from services.panel_settings_service import PanelSettingsService
+    PanelSettingsService.set("passes_enabled", "false", db=db)
+    db.commit()
+    PanelSettingsService.invalidate_cache()
+
+    resp_ohne_pass = client.get("/api/hoster/v1/catalog", headers={API_KEY_HEADER: api_key})
+    assert resp_ohne_pass.status_code == 200
+    addon_ohne_pass = next(
+        a for a in resp_ohne_pass.json()["addons"] if a["slug"] == addon.slug
+    )
+    assert addon_ohne_pass["role_quota"]["max_projects"] == 12
+    assert addon_ohne_pass["role_quota"]["max_storage_mb"] == 2048
 
 
 def test_apply_via_shop_plan_id_validates_bounds_sets_variables_and_syncs_roles(

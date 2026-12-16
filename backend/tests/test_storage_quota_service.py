@@ -197,7 +197,9 @@ def test_pass_an_nimmt_die_stufe(db: Session, regular_user: User):
     assert storage.source_of("vault_bytes") == storage_quota_service.ORIGIN_PASS
 
 
-def test_addon_rolle_addiert_tresor_speicher(db: Session, regular_user: User):
+def test_addon_rolle_addiert_keinen_tresor_speicher_bei_aktivem_pass(
+    db: Session, regular_user: User
+):
     _set_passes(db, True)
     plan = _abo(db, regular_user)
     addon_role = _role(db, vault_bytes=GIB)
@@ -208,8 +210,8 @@ def test_addon_rolle_addiert_tresor_speicher(db: Session, regular_user: User):
         db, regular_user, max_vault_bytes=MAX_QUOTE
     )
 
-    assert storage.vault_bytes == plan.vault_quota_mb * MIB + GIB
-    assert storage.source_of("vault_bytes") == "pass+addons"
+    assert storage.vault_bytes == plan.vault_quota_mb * MIB
+    assert storage.source_of("vault_bytes") == storage_quota_service.ORIGIN_PASS
 
 
 def test_server_addon_addiert_backup_slots(db: Session, regular_user: User):

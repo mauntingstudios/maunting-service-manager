@@ -92,21 +92,44 @@ def test_role_build_quota_picks_highest_across_roles(db: Session, regular_user: 
 def test_role_frontend_quota_endpoints(
     client: TestClient, owner_cookies: dict, csrf_token: str, db: Session
 ) -> None:
+    from services.panel_settings_service import PanelSettingsService
+
     role = Role(name="FrontendDev", is_system=False)
     db.add(role)
     db.commit()
+    payload = {
+        "max_cpu_cores": 4,
+        "max_memory_mb": 4096,
+        "build_timeout_seconds": 600,
+        "max_concurrent_builds": 2,
+        "max_previews_per_server": 8,
+    }
+    try:
+        PanelSettingsService.set("passes_enabled", "true", db=db)
+        db.commit()
+        PanelSettingsService.invalidate_cache()
+        blocked = client.put(
+            f"/api/roles/{role.id}/frontend-quota",
+            cookies=owner_cookies,
+            headers={"X-CSRF-Token": csrf_token},
+            json=payload,
+        )
+        assert blocked.status_code == 409
+        assert "Pass" in blocked.json()["detail"]
+
+        PanelSettingsService.set("passes_enabled", "false", db=db)
+        db.commit()
+        PanelSettingsService.invalidate_cache()
+    finally:
+        PanelSettingsService.set("passes_enabled", "false", db=db)
+        db.commit()
+        PanelSettingsService.invalidate_cache()
 
     res = client.put(
         f"/api/roles/{role.id}/frontend-quota",
         cookies=owner_cookies,
         headers={"X-CSRF-Token": csrf_token},
-        json={
-            "max_cpu_cores": 4,
-            "max_memory_mb": 4096,
-            "build_timeout_seconds": 600,
-            "max_concurrent_builds": 2,
-            "max_previews_per_server": 8,
-        },
+        json=payload,
     )
     assert res.status_code == 200
     assert res.json()["max_cpu_cores"] == 4

@@ -17,6 +17,7 @@ from models import (
     PassPlan,
     Role,
     RoleAiLimit,
+    RolePermission,
     ShopAddon,
     ShopEntitlement,
     ShopOrder,
@@ -24,7 +25,14 @@ from models import (
     User,
     UserPassSubscription,
 )
-from services import ai_quota_service, pass_entitlement_service, role_service
+from services import (
+    ai_quota_service,
+    pass_entitlement_service,
+    permission_service,
+    role_service,
+    shop_addon_service,
+    shop_fulfillment_service,
+)
 from services.panel_settings_service import PanelSettingsService
 
 
@@ -179,18 +187,38 @@ def test_pass_an_nimmt_die_stufe_und_ignoriert_die_rolle(db: Session, regular_us
     assert quota.source_of("monthly_token_limit") == ai_quota_service.ORIGIN_PASS
 
 
-def test_addon_rolle_addiert_bei_aktivem_pass(db: Session, regular_user: User):
+def test_addon_rolle_addiert_bei_aktivem_pass_keine_menge_vergibt_aber_rechte(
+    db: Session, regular_user: User
+):
     _set_passes(db, True)
     plan = _abo(db, regular_user)
     addon_role = _role(db)
     _role_limits(db, addon_role, monthly_token_limit=2_000_000)
-    role_service.set_user_roles(db, regular_user, [addon_role.id])
+    db.add(RolePermission(role_id=addon_role.id, permission_key="ai.chat.use"))
+    db.commit()
+    role_service.set_user_roles(db, regular_user, [])
     _addon(db, regular_user, role=addon_role)
+    shop_fulfillment_service._sync_customer_roles(
+        db,
+        regular_user.id,
+        actor_user_id=None,
+        correlation_id=str(uuid4()),
+        origin="direct",
+    )
+    db.commit()
+    db.refresh(regular_user)
 
     quota = ai_quota_service.resolve(db, regular_user)
 
-    assert quota.monthly_token_limit == plan.ai_monthly_token_limit + 2_000_000
-    assert quota.source_of("monthly_token_limit") == "pass+addons"
+    # Die Rolle als Add-on addiert bei aktivem Pass keine Menge ...
+    assert quota.monthly_token_limit == plan.ai_monthly_token_limit
+    assert quota.source_of("monthly_token_limit") == ai_quota_service.ORIGIN_PASS
+    benefits = shop_addon_service.resolve_role_benefits(db, addon_role.id)
+    assert benefits is not None
+    assert benefits.ai_monthly_tokens is None
+    # ... aber ihre Rechte gelten weiter.
+    assert permission_service.has_global_permission(db, regular_user, "ai.chat.use")
+    assert addon_role.id in role_service.effective_user_role_ids(db, regular_user)
 
 
 def test_addon_rolle_zaehlt_nicht_doppelt_ohne_pass(db: Session, regular_user: User):

@@ -105,8 +105,21 @@ def test_the_hoster_gets_back_what_the_customer_does_not(
 
 
 def test_the_owner_is_offered_everything(db: Session, owner_user: User) -> None:
-    """Der Bootstrap-Bypass darf durch den Filter nicht verlorengehen."""
-    assert _angebot(db, owner_user) == frozenset(ai_tool_registry.WERKZEUGE)
+    """Der Bootstrap-Bypass darf durch den Filter nicht verlorengehen.
+
+    Bei aktivem Pass fehlt nur der Tarifvorschlag, weil Kontingente dann
+    über die Pass-Stufen verwaltet werden.
+    """
+    assert _angebot(db, owner_user) == (
+        frozenset(ai_tool_registry.WERKZEUGE) - {"propose_ai_tarif_role"}
+    )
+
+
+def test_owner_bekommt_tarifvorschlag_bei_aktivem_pass_nicht(
+    db: Session, owner_user: User
+) -> None:
+    """Bei aktivem Pass verwaltet Singra Kontingente über Pass-Stufen."""
+    assert "propose_ai_tarif_role" not in _angebot(db, owner_user)
 
 
 def test_a_delegated_server_right_is_enough_to_be_offered(

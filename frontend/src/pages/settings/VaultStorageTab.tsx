@@ -16,6 +16,7 @@ import { HardDrive, Save } from 'lucide-react'
 import { PassActiveQuotaBanner } from '@/components/passes/PassActiveQuotaBanner'
 import { api, SanitizedApiError } from '@/api/client'
 import { useHasPermission } from '@/hooks/useHasPermission'
+import { usePublicSettingsStore } from '@/stores/publicSettingsStore'
 import { Button, Dropdown, NumberStepper } from '@maunting/ui'
 import { Spinner } from '@maunting/ui'
 import { toast } from '@/stores/toastStore'
@@ -34,6 +35,7 @@ export function VaultStorageTab() {
   const { t, i18n } = useTranslation()
   const canRead = useHasPermission('panel.settings.read')
   const canWrite = useHasPermission('panel.settings.write')
+  const passesEnabled = usePublicSettingsStore((s) => s.passes_enabled)
   const [rollen, setRollen] = useState<RollenSpeicher[]>([])
   const [rolleId, setRolleId] = useState<number | null>(null)
   const [gib, setGib] = useState(0)
@@ -44,6 +46,12 @@ export function VaultStorageTab() {
 
   useEffect(() => {
     if (!canRead) {
+      setLaden(false)
+      return
+    }
+    if (passesEnabled) {
+      setRollen([])
+      setRolleId(null)
       setLaden(false)
       return
     }
@@ -65,7 +73,7 @@ export function VaultStorageTab() {
     return () => {
       aktiv = false
     }
-  }, [canRead, t])
+  }, [canRead, passesEnabled, t])
 
   const rolle = rollen.find((r) => r.role_id === rolleId) ?? null
   const gibText = (bytes: number) => `${new Intl.NumberFormat(i18n.language, { maximumFractionDigits: 2 }).format(bytes / GIB)} GiB`
@@ -115,11 +123,11 @@ export function VaultStorageTab() {
         <p className="max-w-3xl text-sm text-on-surface-variant">{t('vaultStorage.description')}</p>
       </div>
 
-      <PassActiveQuotaBanner />
+      {passesEnabled && <PassActiveQuotaBanner scope="vault" />}
 
-      {rollen.length === 0 && <div className="msm-card p-6 text-sm text-on-surface-variant">{t('vaultStorage.noRoles')}</div>}
+      {!passesEnabled && rollen.length === 0 && <div className="msm-card p-6 text-sm text-on-surface-variant">{t('vaultStorage.noRoles')}</div>}
 
-      {rolle && (
+      {!passesEnabled && rolle && (
         <section className="msm-card space-y-5 p-6" aria-labelledby="vault-storage-role">
           <label className="block w-full max-w-sm space-y-1.5">
             <span id="vault-storage-role" className="block text-xs font-semibold uppercase tracking-wider text-on-surface-variant">

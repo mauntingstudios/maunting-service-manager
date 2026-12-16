@@ -413,6 +413,9 @@ def angebotene_werkzeuge(db: Session, user: User) -> frozenset[str]:
             "read_pass_planning_context",
             "propose_pass_plan_upsert",
         }
+    if passes_enabled(db=db):
+        # Bei aktivem Pass verwaltet Singra Kontingente ueber Pass-Stufen.
+        verfuegbar.discard("propose_ai_tarif_role")
 
     from services import team_service
     user_teams = team_service.list_user_teams(db, user)

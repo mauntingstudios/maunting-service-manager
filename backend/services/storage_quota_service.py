@@ -13,8 +13,8 @@ Die Reihenfolge ist dieselbe wie im KI-Rechner (`ai_quota_service`):
 2. Grundwert: **Pass an** -> Pass-Stufe. **Pass aus** -> hoechster Rollenwert.
 3. Add-ons kommen additiv dazu. Servergebundene Add-ons gelten nur fuer ihren
    Server; kontoweite Add-ons fuer das ganze Konto.
-4. Eine Rolle, die aus einem Add-on stammt, zaehlt genau einmal: bei aktivem
-   Pass ueber das Add-on, ohne Pass ueber die Rolle selbst.
+4. Add-on-Rollen liefern bei aktivem Pass nur Berechtigungen, keine
+   Speichermengen; ohne Pass stecken sie schon in den Rollen.
 5. Ein voller Speicher heisst **kein Upload**, nie Datenverlust. Der Deckel
    greift beim Schreiben (`vault_blob_service`), nicht beim Lesen.
 
@@ -122,18 +122,6 @@ def _role_project_storage_mb(db: Session, role_ids: list[int]) -> int:
     return 0 if any(value == 0 for value in values) else max(values)
 
 
-def _addon_vault_bytes(db: Session, addon_role_ids: set[int]) -> int:
-    """Tresor-Speicher der Add-on-Rollen; die Add-ons addieren sich."""
-    if not addon_role_ids:
-        return 0
-    total = db.scalar(
-        select(func.coalesce(func.sum(RoleVaultQuota.quota_bytes), 0)).where(
-            RoleVaultQuota.role_id.in_(sorted(addon_role_ids))
-        )
-    )
-    return max(0, int(total or 0))
-
-
 def resolve_account(
     db: Session,
     user: User | None,
@@ -162,24 +150,12 @@ def resolve_account(
     from services import pass_entitlement_service
 
     plan = pass_entitlement_service.get_effective_pass_plan(db, user)
-    # Ohne gebuchtes Abo ist der Default-Free-Plan nur der Boden: die Rolle
-    # gibt das Kontingent (Zusage an den Kunden, Maik 15.12.2026).
-    ohne_abo = plan is not None and pass_entitlement_service.is_default_fallback(
-        db, user, plan
-    )
-    grundplan = plan is not None and not ohne_abo
     addon_rows = addon_quota_service.account_rows(db, user.id)
-    addon_role_ids = set(addon_quota_service.role_ids(addon_rows))
-    role_ids = role_service.effective_user_role_ids(db, user)
-    # Rollen sind bei aktivem Pass stumm; die gekaufte Rolle zaehlt hier.
-    # Ohne Pass steckt sie schon in den Rollen und darf nicht zweimal zaehlen.
-    # Gekaufte Tresor-MB gelten immer; eine Add-on-Rolle nur bei aktivem Pass,
-    # weil sie ohne Pass schon in den Rollen steckt.
+    # Gekaufte Tresor-MB gelten immer; eine Add-on-Rolle liefert keine Mengen,
+    # weder bei aktivem Pass noch ohne (dort steckt sie schon in den Rollen).
     addon_vault = sum(row.extra_vault_mb for row in addon_rows) * BYTES_PER_MB
-    if grundplan:
-        addon_vault += _addon_vault_bytes(db, addon_role_ids)
 
-    if grundplan:
+    if plan is not None:
         origin = ORIGIN_PASS
         if plan.vault_quota_mb is None:
             vault_bytes = max_vault_bytes if max_vault_bytes is not None else 0
@@ -192,23 +168,9 @@ def resolve_account(
         )
     else:
         origin = ORIGIN_ROLES
+        role_ids = role_service.effective_user_role_ids(db, user)
         vault_bytes = _role_vault_bytes(db, role_ids)
         project_storage_mb = _role_project_storage_mb(db, role_ids)
-        if ohne_abo and plan is not None:
-            # Der Free-Plan ist der Boden, nie die Decke des Rollenwerts.
-            plan_vault = (
-                (max_vault_bytes if max_vault_bytes is not None else 0)
-                if plan.vault_quota_mb is None
-                else max(0, int(plan.vault_quota_mb)) * BYTES_PER_MB
-            )
-            vault_bytes = max(vault_bytes, plan_vault)
-            if plan.ai_project_storage_mb is not None:
-                plan_mb = max(0, int(plan.ai_project_storage_mb))
-                if project_storage_mb == 0 or plan_mb == 0:
-                    # 0 heisst unbegrenzt und bleibt es.
-                    project_storage_mb = 0
-                else:
-                    project_storage_mb = max(project_storage_mb, plan_mb)
 
     vault_bytes += addon_vault
     if max_vault_bytes is not None:

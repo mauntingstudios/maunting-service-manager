@@ -8,26 +8,23 @@ anderer Dienst rechnet ein KI-Kontingent selbst aus; alle lesen
 Die Reihenfolge ist fest und fuer jedes Feld gleich:
 
 1. Owner: unbegrenzt.
-2. Grundwert: **Pass an** -> die Werte der Pass-Stufe. **Pass aus** -> je Feld
-   der hoechste Wert der Rollen des Kontos; hat keine Rolle etwas hinterlegt,
-   gilt unbegrenzt (so war es schon vor dem Pass).
-3. Add-ons kommen additiv dazu (Maik, 14.12.2026: "Pass-Stufe plus gekaufte
-   Extras ergeben das Kontingent"). Ein Add-on mit Rolle liest die Werte dieser
-   Rolle zur Laufzeit, damit eine Preisaenderung sofort gilt und die Zahlen
-   nicht doppelt in der Datenbank stehen.
-4. Eine Rolle, die aus einem Add-on stammt, zaehlt genau einmal: bei aktivem
-   Pass ueber das Add-on (Rollen sind dann stumm), ohne Pass ueber die Rolle
-   selbst (dann ist die Add-on-Rolle schon in den Rollen enthalten).
-5. ``None`` heisst unbegrenzt und bleibt nach dem Addieren unbegrenzt.
+2. Grundwert: **Pass an** -> allein die Werte der Pass-Stufe, auch fuer die
+   kostenlose Free-Stufe (Mengen, Modellfreigaben, Router-Zwang und Soft-Cap).
+   **Pass aus** -> je Feld der hoechste Wert der Rollen des Kontos; hat keine
+   Rolle etwas hinterlegt, gilt unbegrenzt (so war es schon vor dem Pass).
+3. Direkte Add-ons kommen additiv dazu (Maik, 14.12.2026: "Pass-Stufe plus
+   gekaufte Extras ergeben das Kontingent"): `extra_ai_tokens_day` und
+   `extra_ai_tokens_month`.
+4. ``None`` heisst unbegrenzt und bleibt nach dem Addieren unbegrenzt.
 
 Zwei bewusste Ausnahmen:
 
-- Eine **Add-on-Rolle** mit leerem Feld gibt nichts dazu (``0``), nicht
-  "unbegrenzt". Eine im Shop gepflegte Rolle ohne Kontingent darf kein
-  unbegrenztes Kontingent verkaufen.
 - Die Denkstufe ist ein Rang und wird nicht addiert, sondern der hoechste Wert
   gewinnt. Router-Zwang und Soft-Cap sind Schalter und kommen aus dem
   Grundwert; Add-ons aendern sie nicht.
+- Bei aktivem Pass ist die Pass-Stufe abschliessend: Rollen (auch Rollen aus
+  Shop-Add-ons) liefern nur Berechtigungen, keine Mengen und keine
+  Modellfreigaben.
 """
 
 from __future__ import annotations
@@ -174,35 +171,8 @@ def _role_max(rows: list[RoleAiLimit], field_name: str) -> int | None:
     return max(int(value) for value in values)
 
 
-def _addon_amount(rows: list[RoleAiLimit], field_name: str) -> int:
-    """Was die Rollen der Add-ons dazugeben; ein leeres Feld gibt nichts dazu."""
-    return sum(int(getattr(row, field_name) or 0) for row in rows)
-
-
 def _add(base: int | None, bonus: int) -> int | None:
     return None if base is None else int(base) + bonus
-
-
-def _hoechste_grenze(rollen_wert: int | None, plan_wert: int | None) -> int | None:
-    """Rolle und Free-Stufe zusammengelegt: der hoechste Wert gilt.
-
-    ``None`` heisst je Feld unterschiedlich: bei der Free-Stufe unbegrenzt,
-    bei einer Rolle "nichts hinterlegt". Darum gewinnt ein unbegrenzter
-    Planwert, und eine Rolle ohne Wert laesst den Planwert stehen. Eine Rolle
-    ohne Kontingent verkauft so nie unbegrenzt.
-    """
-    if plan_wert is None:
-        return None
-    if rollen_wert is None:
-        return int(plan_wert)
-    return max(int(rollen_wert), int(plan_wert))
-
-
-def _projekt_boden(rollen_wert: int, plan_wert: int) -> int:
-    """Projektzahl: ``0`` heisst unbegrenzt und bleibt es."""
-    if rollen_wert == 0:
-        return 0
-    return max(int(rollen_wert), int(plan_wert))
 
 
 def _role_project_count(db: Session, role_ids: list[int]) -> int:
@@ -216,21 +186,6 @@ def _role_project_count(db: Session, role_ids: list[int]) -> int:
     )
     if not rows:
         return DEFAULT_PROJECT_COUNT
-    values = [int(row.max_projects) for row in rows]
-    return 0 if any(value == 0 for value in values) else max(values)
-
-
-def _addon_project_count(db: Session, addon_role_ids: set[int]) -> int:
-    """Projektzahl der Add-on-Rollen; ``0`` heisst unbegrenzt."""
-    if not addon_role_ids:
-        return 0
-    rows = (
-        db.query(RoleAiProjectQuota)
-        .filter(RoleAiProjectQuota.role_id.in_(sorted(addon_role_ids)))
-        .all()
-    )
-    if not rows:
-        return 0
     values = [int(row.max_projects) for row in rows]
     return 0 if any(value == 0 for value in values) else max(values)
 
@@ -428,31 +383,25 @@ def resolve(db: Session, user: User | None) -> AiQuota:
     from services import pass_entitlement_service
 
     plan = pass_entitlement_service.get_effective_pass_plan(db, user)
-    # Ohne gebuchtes Abo ist der Default-Free-Plan nur der Boden: die Rolle
-    # gibt das Kontingent (Zusage an den Kunden, Maik 15.12.2026).
-    ohne_abo = plan is not None and pass_entitlement_service.is_default_fallback(
-        db, user, plan
-    )
     addon_rows = addon_quota_service.account_rows(db, user.id)
-    addon_role_ids = set(addon_quota_service.role_ids(addon_rows))
     addon_tokens_day = sum(row.extra_ai_tokens_day for row in addon_rows)
     addon_tokens_month = sum(row.extra_ai_tokens_month for row in addon_rows)
 
-    if plan is not None and not ohne_abo:
+    if plan is not None:
+        # Pass aktiv (auch Free): allein die Stufe bestimmt Mengen,
+        # Modellfreigaben, Router-Zwang und Soft-Cap. Rollen liefern nur Rechte.
         origin = ORIGIN_PASS
         base = {name: getattr(plan, attr) for name, attr in _PLAN_FIELDS.items()}
         project_count = (
             0 if plan.ai_max_projects is None else max(0, int(plan.ai_max_projects))
         )
         soft_cap_downgrade = bool(plan.ai_soft_cap_downgrade)
-        # Rollen sind bei aktivem Pass stumm; die gekaufte Rolle zaehlt hier.
-        addon_limits = _role_limits(db, sorted(addon_role_ids))
-        # Eine Add-on-Rolle mit Projektkontingent hebt den Deckel an. ``0``
-        # heisst unbegrenzt und laesst den Deckel bewusst stehen.
-        addon_projects = _addon_project_count(db, addon_role_ids)
-        if addon_projects > 0:
-            project_count = max(project_count, addon_projects)
+        router_only = bool(plan.ai_router_only)
+        allowed_models = _plan_allowed_models(db, plan)
+        router_only_origin = ORIGIN_PASS
+        allowed_models_origin = ORIGIN_PASS
     else:
+        # Pass aus: Rollen tragen wieder Mengen und Modellfreigaben.
         origin = ORIGIN_ROLES
         role_ids = _effektive_rollen_ids(db, user)
         role_rows = _role_limits(db, role_ids)
@@ -461,70 +410,14 @@ def resolve(db: Session, user: User | None) -> AiQuota:
         soft_cap_downgrade = any(
             bool(row.soft_cap_downgrade) for row in role_rows
         )
-        # Die Add-on-Rolle steckt schon in den Rollen; nicht zweimal zaehlen.
-        addon_limits = []
-        if ohne_abo and plan is not None:
-            if role_rows:
-                # Die Rolle gibt das Kontingent, der Free-Plan ist der Boden:
-                # nie weniger als ohne Abo, aber nie eine Decke darueber.
-                base = {
-                    name: _hoechste_grenze(base[name], getattr(plan, attr))
-                    for name, attr in _PLAN_FIELDS.items()
-                }
-                if plan.ai_max_projects is not None:
-                    project_count = _projekt_boden(
-                        project_count, int(plan.ai_max_projects)
-                    )
-            else:
-                # Nichts in den Rollen hinterlegt: die Free-Stufe deckelt die
-                # Mengen wie bisher. Die Modellrechte werden weiter unten
-                # geregelt; fuer die Mengen ist die Free-Stufe ein Boden.
-                origin = ORIGIN_PASS
-                base = {
-                    name: getattr(plan, attr) for name, attr in _PLAN_FIELDS.items()
-                }
-                project_count = (
-                    0
-                    if plan.ai_max_projects is None
-                    else max(0, int(plan.ai_max_projects))
-                )
-                soft_cap_downgrade = bool(plan.ai_soft_cap_downgrade)
+        router_only, allowed_models = _role_model_rights(db, user)
+        router_only_origin = ORIGIN_ROLES
+        allowed_models_origin = ORIGIN_ROLES
 
-    # Modellrechte: Die Stufe entscheidet, wenn sie Modelle freigibt
-    # (Router-Zwang, alle globalen Modelle oder eine eigene Auswahl). Gibt sie
-    # nichts frei, gelten die Rollen (eigene und Stufenrollen). Die Mengen
-    # bleiben davon unabhaengig: ohne gebuchtes Abo tritt die Rolle als
-    # Kontingentgeber vor die Free-Stufe.
-    plan_allowed_models = _plan_allowed_models(db, plan) if plan is not None else {}
-    stage_has_model_rights = bool(
-        plan is not None
-        and (plan.ai_router_only or plan.ai_allow_all_models or plan_allowed_models)
-    )
-    if stage_has_model_rights:
-        router_only = bool(plan.ai_router_only)
-        allowed_models = plan_allowed_models
-        allowed_models_origin = ORIGIN_PASS
-        router_only_origin = ORIGIN_PASS
-    else:
-        role_router_only, role_allowed_models = _role_model_rights(db, user)
-        router_only = role_router_only
-        allowed_models = role_allowed_models
-        if plan is not None:
-            # Die Stufe gibt keine Modelle frei: die Rollen uebernehmen.
-            router_only_origin = ORIGIN_ROLES if role_router_only else ORIGIN_PASS
-            allowed_models_origin = (
-                ORIGIN_ROLES
-                if (role_router_only or role_allowed_models != {})
-                else ORIGIN_PASS
-            )
-        else:
-            router_only_origin = ORIGIN_ROLES
-            allowed_models_origin = ORIGIN_ROLES
-
-    bonus = {name: _addon_amount(addon_limits, name) for name in AMOUNT_FIELDS}
+    bonus = {name: 0 for name in AMOUNT_FIELDS}
     # Getrennt verkauft, getrennt gebucht: kein stilles Umrechnen.
-    bonus["daily_token_limit"] += addon_tokens_day
-    bonus["monthly_token_limit"] += addon_tokens_month
+    bonus["daily_token_limit"] = addon_tokens_day
+    bonus["monthly_token_limit"] = addon_tokens_month
 
     values: dict[str, int | None] = {}
     sources: dict[str, str] = {}
@@ -536,36 +429,12 @@ def resolve(db: Session, user: User | None) -> AiQuota:
         sources[name] = f"{origin}+{ORIGIN_ADDONS}" if bonus[name] > 0 else origin
 
     reasoning_base = base["max_reasoning_effort"]
-    addon_reasoning = max(
-        (int(row.max_reasoning_effort or 0) for row in addon_limits),
-        default=0,
-    )
-    max_reasoning_effort = (
-        None if reasoning_base is None else max(int(reasoning_base), addon_reasoning)
-    )
+    max_reasoning_effort = None if reasoning_base is None else int(reasoning_base)
+    sources["max_reasoning_effort"] = origin
 
-    sources["max_reasoning_effort"] = (
-        f"{origin}+{ORIGIN_ADDONS}"
-        if reasoning_base is not None and addon_reasoning > int(reasoning_base)
-        else origin
-    )
-
-    # Kontextgroesse ist ein Deckel wie die Denkstufe: der hoechste Wert gilt.
     context_base = base["max_context_tokens"]
-    addon_context = max(
-        (int(row.max_context_tokens or 0) for row in addon_limits), default=0
-    )
-    if context_base is None:
-        # Nichts hinterlegt; die Huelle nimmt dann den Standard.
-        max_context_tokens = None
-        sources["max_context_tokens"] = origin
-    else:
-        max_context_tokens = max(int(context_base), addon_context)
-        sources["max_context_tokens"] = (
-            f"{origin}+{ORIGIN_ADDONS}"
-            if addon_context > int(context_base)
-            else origin
-        )
+    max_context_tokens = None if context_base is None else int(context_base)
+    sources["max_context_tokens"] = origin
     sources["project_count"] = origin
     sources["allowed_models"] = allowed_models_origin
     sources["router_only"] = router_only_origin

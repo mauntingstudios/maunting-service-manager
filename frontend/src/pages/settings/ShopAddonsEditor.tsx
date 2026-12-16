@@ -27,6 +27,7 @@ import {
   type ShopRoleBenefits,
 } from '@/api/shop'
 import { useHasPermission } from '@/hooks/useHasPermission'
+import { usePublicSettingsStore } from '@/stores/publicSettingsStore'
 import { still } from '@/lib/still'
 import { formatAddonBenefits, mbInGb } from '@/shop/addonBenefits'
 import {
@@ -229,6 +230,7 @@ export function ShopAddonsEditor() {
   const { t, i18n } = useTranslation()
   const sprache = i18n.language.startsWith('de') ? 'de' : 'en'
   const canWriteSettings = useHasPermission('panel.settings.write')
+  const passesEnabled = usePublicSettingsStore((s) => s.passes_enabled)
   const canWriteShop = useHasPermission('shop.write')
   const canWrite = canWriteSettings || canWriteShop
   const [addons, setAddons] = useState<ShopAddon[] | null>(null)
@@ -715,25 +717,37 @@ export function ShopAddonsEditor() {
                 <div className="space-y-2 rounded-lg border border-outline-variant/25 bg-surface-container-low/70 p-3">
                   <div className="flex items-center gap-2 text-xs font-semibold text-on-surface">
                     <ShieldCheck className="h-4 w-4 text-primary" aria-hidden="true" />
-                    <span>{t('settings.shop.addons.rollenVorschauTitel')}</span>
+                    <span>
+                      {passesEnabled
+                        ? t('settings.shop.addons.rollenKontingentTitel')
+                        : t('settings.shop.addons.rollenVorschauTitel')}
+                    </span>
                   </div>
-                  {selectedBenefitLines.length > 0 ? (
-                    <ul className="space-y-1 text-xs text-on-surface-variant">
-                      {selectedBenefitLines.map((zeile) => (
-                        <li key={zeile} className="flex items-center gap-1.5">
-                          <Check className="h-3.5 w-3.5 shrink-0 text-status-running" aria-hidden="true" />
-                          <span>{zeile}</span>
-                        </li>
-                      ))}
-                    </ul>
-                  ) : (
+                  {passesEnabled ? (
                     <p className="text-xs text-on-surface-variant">
-                      {t('settings.shop.addons.rollenVorschauLeer')}
+                      {t('settings.shop.addons.rollenKontingentHinweis')}
                     </p>
+                  ) : (
+                    <>
+                      {selectedBenefitLines.length > 0 ? (
+                        <ul className="space-y-1 text-xs text-on-surface-variant">
+                          {selectedBenefitLines.map((zeile) => (
+                            <li key={zeile} className="flex items-center gap-1.5">
+                              <Check className="h-3.5 w-3.5 shrink-0 text-status-running" aria-hidden="true" />
+                              <span>{zeile}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      ) : (
+                        <p className="text-xs text-on-surface-variant">
+                          {t('settings.shop.addons.rollenVorschauLeer')}
+                        </p>
+                      )}
+                      <p className="text-label-sm text-on-surface-variant">
+                        {t('settings.shop.addons.rollenHinweis')}
+                      </p>
+                    </>
                   )}
-                  <p className="text-label-sm text-on-surface-variant">
-                    {t('settings.shop.addons.rollenHinweis')}
-                  </p>
                 </div>
               )}
 

@@ -412,10 +412,13 @@ def resolve_context_ceiling(db: Session, user: User | None) -> int:
         return KONTEXT_DECKEL_STANDARD
     from services import ai_quota_service
 
-    wert = ai_quota_service.resolve(db, user).max_context_tokens
+    quota = ai_quota_service.resolve(db, user)
+    wert = quota.max_context_tokens
     if wert is None:
-        # Unbegrenztes Konto oder nichts hinterlegt: wie bisher der hoechste
-        # Rollenwert, sonst der Standard.
+        if quota.source_of("max_context_tokens").startswith(ai_quota_service.ORIGIN_PASS):
+            # Aktiver Pass ohne gesetzten Deckel: der Standard, kein Rollenwert.
+            return KONTEXT_DECKEL_STANDARD
+        # Pass aus (oder Owner): wie bisher der hoechste Rollenwert, sonst der Standard.
         return _role_context_ceiling(db, user)
     return max(KONTEXT_DECKEL_MIN, min(int(wert), KONTEXT_DECKEL_MAX))
 

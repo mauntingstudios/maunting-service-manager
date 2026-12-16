@@ -56,11 +56,13 @@ vi.mock('@/api/client', () => ({
   }),
 }))
 
+import { usePublicSettingsStore } from '@/stores/publicSettingsStore'
 import { ShopAddonsEditor } from './ShopAddonsEditor'
 
 describe('ShopAddonsEditor', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    usePublicSettingsStore.setState({ passes_enabled: false })
     listAddonsMock.mockResolvedValue([
       {
         id: 4,
@@ -200,6 +202,25 @@ describe('ShopAddonsEditor', () => {
         }),
       )
     })
+  })
+
+  it('erklaert bei aktivem Pass, dass Rollen nur Rechte vergeben', async () => {
+    usePublicSettingsStore.setState({ passes_enabled: true })
+    render(<ShopAddonsEditor />)
+    fireEvent.click(
+      await screen.findByRole('button', { name: i18n.t('settings.shop.addons.neu') }),
+    )
+    const dialog = await screen.findByRole('dialog')
+
+    fireEvent.click(within(dialog).getByRole('button', { name: i18n.t('settings.shop.addons.rolle') }))
+    fireEvent.click(await screen.findByRole('option', { name: /Supporter Plus/ }))
+
+    expect(
+      await within(dialog).findByText(i18n.t('settings.shop.addons.rollenKontingentTitel')),
+    ).toBeInTheDocument()
+    expect(
+      within(dialog).getByText(i18n.t('settings.shop.addons.rollenKontingentHinweis')),
+    ).toBeInTheDocument()
   })
 
   it('meldet bestehende Add-ons mit falschem Umfang, ohne sie zu loeschen', async () => {

@@ -481,6 +481,13 @@ def test_der_katalog_ist_json_und_ohne_mojibake() -> None:
 # ── Die drei kleinen Punkte vom 07.10.2026 ─────────────────────────────
 
 
+def _passes_aus(db: Session) -> None:
+    from services.panel_settings_service import PanelSettingsService
+    PanelSettingsService.set("passes_enabled", "false", db=db)
+    db.commit()
+    PanelSettingsService.invalidate_cache()
+
+
 def test_ein_altes_formular_hebt_die_minutensperre_nicht_auf(
     client, db: Session, owner_cookies: dict,
 ) -> None:
@@ -490,6 +497,7 @@ def test_ein_altes_formular_hebt_die_minutensperre_nicht_auf(
     nicht. Früher wurden sie dabei zu „unbegrenzt“. Ein ausdrückliches ``null``
     bleibt „unbegrenzt“.
     """
+    _passes_aus(db)
     rolle = Role(name="ki-altes-fenster", description=None, is_system=False)
     db.add(rolle)
     db.commit()
@@ -561,6 +569,7 @@ def test_ein_alter_tarifvorschlag_legt_die_rolle_an(db: Session, owner_user: Use
     from models import RoleAiLimit
     from services.ai_proposals import server_proposals
 
+    _passes_aus(db)
     nutzlast = {"name": "Tarif-Alt", "description": None, "limits": {
         "daily_token_limit": 5_000, "weekly_token_limit": None, "monthly_token_limit": None,
         "requests_per_minute": 0, "concurrent_operations": None, "monthly_cost_limit_cents": None,

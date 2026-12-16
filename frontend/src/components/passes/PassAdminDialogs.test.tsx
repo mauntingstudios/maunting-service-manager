@@ -152,6 +152,10 @@ describe('PassAdminDialogs (Tarife & Benutzer-Moderation)', () => {
     render(<PlanFormDialog open onOpenChange={vi.fn()} initial={null} onSaved={vi.fn()} />)
     const dialog = await screen.findByRole('dialog')
 
+    expect(within(dialog).getByText(i18n.t('passes.admin.fieldAiRouterOnlyHint'))).toBeInTheDocument()
+    expect(within(dialog).getByText(i18n.t('passes.admin.fieldAiSoftCapHint'))).toBeInTheDocument()
+    expect(within(dialog).getByText(i18n.t('passes.admin.modelAccessFallbackHint'))).toBeInTheDocument()
+
     const roleCheckbox = await within(dialog).findByRole('checkbox', { name: /KI-Rolle/i })
     expect(within(dialog).getByText(i18n.t('passes.admin.noAiRoleWarning'))).toBeTruthy()
 

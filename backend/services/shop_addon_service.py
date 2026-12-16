@@ -332,6 +332,12 @@ def resolve_role_benefits(db: Session, role_id: int | None) -> ShopRoleBenefits 
     role = db.query(Role).filter(Role.id == role_id).first()
     if role is None:
         return None
+    from services.panel_settings_service import passes_enabled
+
+    if passes_enabled(db=db):
+        # Bei aktivem Pass vergeben Rollen nur Berechtigungen; die Menge
+        # kommt allein aus der Pass-Stufe.
+        return ShopRoleBenefits(role_name=role.name, ai_model_count=0)
     vault_row = db.query(RoleVaultQuota).filter(RoleVaultQuota.role_id == role_id).first()
     ai_row = db.query(RoleAiLimit).filter(RoleAiLimit.role_id == role_id).first()
     ai_model_count = 0

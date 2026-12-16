@@ -5,12 +5,25 @@ from __future__ import annotations
 from pathlib import Path
 from uuid import uuid4
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
 from models import Role, RoleAiProjectQuota, RolePermission
 from services import ai_project_quota_service, ai_project_service, role_service
 from services.auth_service import AuthService
+from services.panel_settings_service import PanelSettingsService
+
+
+@pytest.fixture(autouse=True)
+def _passes_aus_fuer_rollen_api(db: Session):
+    PanelSettingsService.set("passes_enabled", "false", db=db)
+    db.commit()
+    PanelSettingsService.invalidate_cache()
+    yield
+    PanelSettingsService.set("passes_enabled", "false", db=db)
+    db.commit()
+    PanelSettingsService.invalidate_cache()
 
 
 def _login(client: TestClient, username: str, password: str) -> tuple[dict, str]:
@@ -62,6 +75,43 @@ def test_role_ai_project_quota_crud_and_multi_role_resolution(
     assert eff2["max_projects"] == 0
     assert eff2["unlimited_projects"] is True
     assert eff2["max_storage_mb"] == 512
+
+
+def test_role_ai_project_quota_put_409_bei_aktivem_pass_und_200_bei_pass_aus(
+    client: TestClient, db: Session, owner_cookies: dict, csrf_token: str | None
+):
+    role = Role(name=f"qp-{uuid4().hex[:6]}", is_system=False)
+    db.add(role)
+    db.commit()
+    headers = {"X-CSRF-Token": csrf_token or ""}
+    try:
+        PanelSettingsService.set("passes_enabled", "true", db=db)
+        db.commit()
+        PanelSettingsService.invalidate_cache()
+        put = client.put(
+            f"/api/roles/{role.id}/ai-project-quota",
+            cookies=owner_cookies,
+            headers=headers,
+            json={"max_projects": 2, "max_storage_mb": 64},
+        )
+        assert put.status_code == 409
+        assert "Pass" in put.json()["detail"]
+
+        PanelSettingsService.set("passes_enabled", "false", db=db)
+        db.commit()
+        PanelSettingsService.invalidate_cache()
+        put = client.put(
+            f"/api/roles/{role.id}/ai-project-quota",
+            cookies=owner_cookies,
+            headers=headers,
+            json={"max_projects": 2, "max_storage_mb": 64},
+        )
+        assert put.status_code == 200
+        assert put.json() == {"max_projects": 2, "max_storage_mb": 64}
+    finally:
+        PanelSettingsService.set("passes_enabled", "false", db=db)
+        db.commit()
+        PanelSettingsService.invalidate_cache()
 
 
 def test_ai_project_count_and_storage_quota_enforcement(

@@ -24,6 +24,7 @@ interface AiChatSendeleisteProps {
   onStop: () => void
   onEnqueue: (text: string) => void
   onSendNowInterrupt: (text: string) => void
+  kontingentGesperrt?: boolean
 }
 
 export function AiChatSendeleiste({
@@ -44,6 +45,7 @@ export function AiChatSendeleiste({
   onStop,
   onEnqueue,
   onSendNowInterrupt,
+  kontingentGesperrt = false,
 }: AiChatSendeleisteProps) {
   const { t } = useTranslation()
 
@@ -54,7 +56,8 @@ export function AiChatSendeleiste({
           <button
             type="button"
             onClick={onToggleVoice}
-            className={`grid h-8 w-8 place-items-center rounded-full transition-all active:scale-95 shrink-0 ${
+            disabled={kontingentGesperrt}
+            className={`grid h-8 w-8 place-items-center rounded-full transition-all active:scale-95 shrink-0 disabled:opacity-40 ${
               inlineVoiceActive
                 ? 'bg-primary text-on-primary shadow-sm shadow-primary/30'
                 : singraShell
@@ -77,7 +80,7 @@ export function AiChatSendeleiste({
                 ? 'border border-white/10 bg-white/5 text-white/80 hover:bg-white/15 hover:text-white'
                 : 'border border-outline-variant/30 bg-surface-container-high/60 text-on-surface-variant hover:text-on-surface'
             }`}
-            disabled={transcribing || uploading || !hasProvider}
+            disabled={transcribing || uploading || !hasProvider || kontingentGesperrt}
             onClick={onToggleDictation}
             aria-label={t('ai.chat.dictationStart')}
           >
@@ -111,6 +114,7 @@ export function AiChatSendeleiste({
                 type="button"
                 className="flex h-8 items-center gap-1 px-2.5 rounded-full bg-primary text-on-primary hover:brightness-110 text-xs font-medium transition-all active:scale-95 shrink-0"
                 onClick={() => onEnqueue(input)}
+                disabled={kontingentGesperrt}
                 aria-label={t('ai.chat.enqueue')}
               >
                 <ListPlus className="h-3.5 w-3.5" aria-hidden="true" />
@@ -122,6 +126,7 @@ export function AiChatSendeleiste({
                 type="button"
                 className="grid h-8 w-8 place-items-center rounded-full bg-status-destructive/20 text-status-destructive hover:bg-status-destructive/30 border border-status-destructive/40 transition-all active:scale-95 shrink-0"
                 onClick={() => onSendNowInterrupt(input)}
+                disabled={kontingentGesperrt}
                 aria-label={t('ai.chat.sendNowInterrupt')}
               >
                 <Zap className="h-3.5 w-3.5" aria-hidden="true" />
@@ -133,7 +138,7 @@ export function AiChatSendeleiste({
         <Kurzinfo text={`${editingMessage ? t('ai.chat.editSend', { defaultValue: 'Neu senden' }) : t('ai.chat.send')} (Enter)`} lage="oben" seite="ende">
           <button
             type="submit"
-            disabled={uploading || (!input.trim() && !hasAttachments) || !hasProvider}
+            disabled={uploading || (!input.trim() && !hasAttachments) || !hasProvider || kontingentGesperrt}
             className={`grid h-8 w-8 place-items-center rounded-full bg-primary text-on-primary hover:brightness-110 disabled:opacity-40 disabled:hover:brightness-100 transition-all active:scale-95 shrink-0 shadow-sm ${
               singraShell ? 'shadow-md' : ''
             }`}

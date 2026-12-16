@@ -161,10 +161,13 @@ def build_hoster_catalog(db: Session) -> HosterCatalogResponse:
             )
         )
 
+    from services.panel_settings_service import passes_enabled
+
+    pass_aktiv = passes_enabled(db=db)
     addon_items: list[HosterCatalogAddonItem] = []
     for addon in addons_rows:
         role_quota: HosterCatalogRoleQuota | None = None
-        if addon.role_id is not None:
+        if addon.role_id is not None and not pass_aktiv:
             pq = project_quotas.get(addon.role_id)
             al = ai_limits.get(addon.role_id)
             if pq is not None or al is not None:

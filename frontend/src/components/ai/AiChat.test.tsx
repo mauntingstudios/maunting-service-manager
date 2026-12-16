@@ -14,6 +14,7 @@ import {
   type AiRunSnapshot,
   type AiSkillSummary,
   type AiToolUse,
+  type AiUsageMine,
 } from '@/api/ai'
 import * as client from '@/api/client'
 import i18n from '@/i18n'
@@ -22,6 +23,7 @@ import { duckingTestReset, istDuckingAktiv } from '@/lib/audioDucking'
 import { entwurfUebergeben } from '@/lib/aiEntwurf'
 import { useAuthStore } from '@/stores/authStore'
 import { usePermissionsStore } from '@/stores/permissionsStore'
+import { usePublicSettingsStore } from '@/stores/publicSettingsStore'
 import { AiChat } from './AiChat'
 
 vi.mock('@/api/ai', async (importOriginal) => {
@@ -42,6 +44,7 @@ vi.mock('@/api/ai', async (importOriginal) => {
       listAutonomyGrants: vi.fn(),
       saveAutonomyGrant: vi.fn(),
       getContextStatus: vi.fn(),
+      getMyUsage: vi.fn(),
       listWorkers: vi.fn(),
       getVoiceConfig: vi.fn(),
       transcribeVoice: vi.fn(),
@@ -127,6 +130,37 @@ const eigeneNachricht: AiMessage = {
   id: 'msg-user', role: 'user', content: 'urspruengliche Frage', reasoning: null,
   question: null, status: 'complete', provider_id: null, model: null,
   created_at: '2026-08-01T12:00:00Z',
+}
+
+const freiesKontingent: AiUsageMine = {
+  user_id: 1,
+  username: 'tester',
+  tokens_5h: 0,
+  tokens_today: 0,
+  tokens_week: 0,
+  tokens_month: 0,
+  cost_month_micro_usd: 0,
+  requests_month: 0,
+  last_request_at: null,
+  realtime_seconds_month: 0,
+  dictation_seconds_month: 0,
+  cost_policy: {
+    currency: 'EUR', usd_rate: '0.92', available_currencies: ['EUR', 'USD'],
+    min_rate: '0.01', max_rate: '100',
+  },
+  reset_5h_at: null,
+  reset_today_at: null,
+  reset_week_at: null,
+  reset_month_at: null,
+  limits: {
+    five_hour_token_limit: 1_000,
+    daily_token_limit: 10_000,
+    weekly_token_limit: 50_000,
+    monthly_token_limit: 100_000,
+    monthly_realtime_minutes_limit: null,
+    monthly_dictation_minutes_limit: null,
+    role_ids: [],
+  },
 }
 
 const geoNachricht: AiMessage = {
@@ -222,6 +256,8 @@ describe('AiChat', () => {
     // sich an einen weiterlaufenden Lauf wieder anhaengen zu koennen.
     vi.mocked(aiApi.getActiveRun).mockReset().mockResolvedValue(null)
     vi.mocked(aiApi.getContextStatus).mockReset().mockResolvedValue(kontextStand)
+    usePublicSettingsStore.setState({ passes_enabled: false })
+    vi.mocked(aiApi.getMyUsage).mockReset().mockResolvedValue(freiesKontingent)
     // Keine Hintergrund-Auftraege: die Worker-Leiste bleibt dann unsichtbar,
     // und der Chat sieht aus wie vor ihrer Einfuehrung.
     vi.mocked(aiApi.listWorkers).mockReset().mockResolvedValue([])
@@ -268,6 +304,26 @@ describe('AiChat', () => {
       document_uid: 'doc-1',
       content: 'Bitte dieses Dokument bearbeiten',
     })
+  })
+
+  it('sperrt die Eingabe bei erschoepftem Kontingent und zeigt Banner mit Verbrauch', async () => {
+    vi.mocked(aiApi.getMyUsage).mockResolvedValue({
+      ...freiesKontingent,
+      tokens_5h: 1_000,
+      reset_5h_at: '2030-01-01T05:42:00Z',
+    })
+
+    render(<MemoryRouter><AiChat /></MemoryRouter>)
+    const feld = await screen.findByLabelText(i18n.t('ai.chat.message'))
+
+    await waitFor(() => expect(feld).toBeDisabled())
+    expect(screen.getByText(i18n.t('ai.chat.quotaBlock.title.fiveHours'))).toBeInTheDocument()
+    expect(
+      screen.getByText(i18n.t('ai.chat.quotaBlock.usage', { used: '1.000', limit: '1.000' })),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(/Du kannst ab .* wieder schreiben\./),
+    ).toBeInTheDocument()
   })
 
   it('offers exactly one conversation and no way to create another', async () => {

@@ -37,7 +37,8 @@ from services import (
     ai_proposal_service,
     hoster_integration_service,
 )
-from services.ai_action_errors import AiActionValidationError
+from services.ai_action_errors import AiActionStateError, AiActionValidationError
+from services.panel_settings_service import PanelSettingsService
 from services.auth_service import AuthService
 from services.role_service import set_user_roles
 
@@ -53,6 +54,17 @@ def _mit_rechten(db: Session, name: str, keys: tuple[str, ...]) -> User:
     set_user_roles(db, user, [rolle.id])
     db.refresh(user)
     return user
+
+
+@pytest.fixture(autouse=True)
+def _passes_aus_fuer_hoster_tools(db: Session):
+    PanelSettingsService.set("passes_enabled", "false", db=db)
+    db.commit()
+    PanelSettingsService.invalidate_cache()
+    yield
+    PanelSettingsService.set("passes_enabled", "false", db=db)
+    db.commit()
+    PanelSettingsService.invalidate_cache()
 
 
 @pytest.fixture
@@ -599,6 +611,42 @@ def test_a_tariff_role_is_created_without_any_permission(
     assert grenze.daily_token_limit == 200_000
     # `None` heisst unbegrenzt und ist eine Aussage, kein fehlender Wert.
     assert grenze.monthly_token_limit is None
+
+
+def test_propose_ai_tarif_role_ist_bei_aktivem_pass_gesperrt(
+    db: Session, owner_user: User
+) -> None:
+    try:
+        PanelSettingsService.set("passes_enabled", "false", db=db)
+        db.commit()
+        PanelSettingsService.invalidate_cache()
+        vorschlag = _vorschlag(
+            db, owner_user, "propose_ai_tarif_role",
+            name="pass-tarif",
+            description="Rollenvorschlag vor Pass",
+            daily_token_limit=50_000,
+        )
+
+        PanelSettingsService.set("passes_enabled", "true", db=db)
+        db.commit()
+        PanelSettingsService.invalidate_cache()
+
+        from services import ai_action_service
+
+        assert "propose_ai_tarif_role" not in ai_action_service.angebotene_werkzeuge(db, owner_user)
+        with pytest.raises(AiActionValidationError, match="Pass"):
+            _vorschlag(
+                db, owner_user, "propose_ai_tarif_role",
+                name="pass-tarif-neu",
+                description="Geht nicht mehr",
+                daily_token_limit=50_000,
+            )
+        with pytest.raises(AiActionStateError, match="AI_ACTION_HOSTER_REJECTED"):
+            _ausfuehren(db, owner_user, vorschlag)
+    finally:
+        PanelSettingsService.set("passes_enabled", "false", db=db)
+        db.commit()
+        PanelSettingsService.invalidate_cache()
 
 
 def test_the_ai_path_is_never_weaker_than_the_panel_button(db: Session) -> None:

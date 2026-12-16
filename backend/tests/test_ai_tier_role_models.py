@@ -155,7 +155,7 @@ def _abo(db: Session, user: User, plan: PassPlan) -> None:
     db.commit()
 
 
-def test_free_stufe_mit_ki_rolle_gibt_modelle_frei(
+def test_free_stufe_ohne_modellfreigabe_bleibt_trotz_ki_rolle_leer(
     client: TestClient, db: Session, owner_user: User
 ) -> None:
     _set_passes(db, True)
@@ -173,22 +173,22 @@ def test_free_stufe_mit_ki_rolle_gibt_modelle_frei(
     assert role.id not in user.role_ids
 
     quota = ai_quota_service.resolve(db, user)
-    # Die Stufe liefert die Mengen, die Rolle die Modellrechte.
+    # Aktiver Pass entscheidet allein: Stufe ohne Modelle bleibt fail-closed,
+    # auch wenn die Stufenrolle ai.chat.use liefert. Kein Rollen-Rueckgriff.
     assert quota.monthly_token_limit == free.ai_monthly_token_limit
     assert quota.source_of("monthly_token_limit") == ai_quota_service.ORIGIN_PASS
     assert quota.router_only is False
-    assert quota.allowed_models is None
-    assert quota.source_of("allowed_models") == ai_quota_service.ORIGIN_ROLES
+    assert quota.allowed_models == {}
+    assert quota.source_of("allowed_models") == ai_quota_service.ORIGIN_PASS
 
-    # Und der Chat sieht den Provider samt Modell.
+    # Ohne Modellfreigabe taucht der Provider nicht in der Chatauswahl auf.
     cookies = _login(client, user.username, pw)
     res = client.get("/api/ai/providers/available", cookies=cookies)
     assert res.status_code == 200, res.text
-    listed = next(p for p in res.json() if p["id"] == provider.id)
-    assert "p-default" in listed["enabled_models"]
+    assert all(p["id"] != provider.id for p in res.json())
 
 
-def test_manuelle_ki_rolle_auf_free_boden_gibt_modelle_frei(
+def test_manuelle_ki_rolle_auf_free_boden_gibt_keine_modelle_frei(
     db: Session, owner_user: User, regular_user: User
 ) -> None:
     _set_passes(db, True)
@@ -202,8 +202,8 @@ def test_manuelle_ki_rolle_auf_free_boden_gibt_modelle_frei(
     quota = ai_quota_service.resolve(db, regular_user)
 
     assert quota.router_only is False
-    assert quota.allowed_models is None
-    assert quota.source_of("allowed_models") == ai_quota_service.ORIGIN_ROLES
+    assert quota.allowed_models == {}
+    assert quota.source_of("allowed_models") == ai_quota_service.ORIGIN_PASS
     assert quota.monthly_token_limit == free.ai_monthly_token_limit
     assert quota.source_of("monthly_token_limit") == ai_quota_service.ORIGIN_PASS
 
@@ -232,7 +232,7 @@ def test_free_stufenrolle_hebt_rollenbeschraenkung_nicht_auf(
     assert quota.source_of("allowed_models") == ai_quota_service.ORIGIN_PASS
 
 
-def test_gebuchte_stufe_ohne_modellfreigabe_faellt_auf_rolle_zurueck(
+def test_gebuchte_stufe_ohne_modellfreigabe_bleibt_leer(
     db: Session, owner_user: User, regular_user: User
 ) -> None:
     _set_passes(db, True)
@@ -269,9 +269,9 @@ def test_gebuchte_stufe_ohne_modellfreigabe_faellt_auf_rolle_zurueck(
 
     quota = ai_quota_service.resolve(db, regular_user)
 
-    # Die Stufe gibt nichts frei -> Rollenrechte greifen; Mengen bleiben Stufe.
-    assert quota.allowed_models == {provider.id: {"plan-alt"}}
-    assert quota.source_of("allowed_models") == ai_quota_service.ORIGIN_ROLES
+    # Die Stufe gibt nichts frei -> fail-closed; Rollenrechte greifen nicht.
+    assert quota.allowed_models == {}
+    assert quota.source_of("allowed_models") == ai_quota_service.ORIGIN_PASS
     assert quota.monthly_token_limit == plan.ai_monthly_token_limit
     assert quota.source_of("monthly_token_limit") == ai_quota_service.ORIGIN_PASS
 
@@ -542,8 +542,8 @@ def test_rolle_nur_router_ignoriert_alte_einzelmodell_auswahl(
     user_cookies: dict,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Router-Zwang einer Rolle gilt trotz zweiter Rolle und alter Modellauswahl."""
-    _set_passes(db, True)
+    """Router-Zwang einer Rolle gilt ohne Pass trotz zweiter Rolle und alter Modellauswahl."""
+    _set_passes(db, False)
     selected = _provider(db, "Gewaehlt", "selected-model", ["selected-model"])
     pool = _provider(db, "Router-Pool", "pool-model", ["pool-model"])
     cfg = ai_router_service.update_router_config(
@@ -555,8 +555,6 @@ def test_rolle_nur_router_ignoriert_alte_einzelmodell_auswahl(
         },
     )
     router_provider_id = cfg["router_provider_id"]
-    free = _free_plan(db)
-    _free_stufe_ohne_modellfreigabe(db, owner_user, free)
 
     access = [
         RoleAiModelAccessItem(
@@ -641,8 +639,8 @@ def test_router_anzeige_passt_zum_senden_bei_expliziter_modellfreigabe(
     user_cookies: dict,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Anzeige und Senden pruefen dieselben Router-Pool-Kandidaten."""
-    _set_passes(db, True)
+    """Anzeige und Senden pruefen ohne Pass dieselben Router-Pool-Kandidaten."""
+    _set_passes(db, False)
     pool = _provider(db, "Router-Pool", "pool-model", ["pool-model"])
     cfg = ai_router_service.update_router_config(
         db,
@@ -653,8 +651,6 @@ def test_router_anzeige_passt_zum_senden_bei_expliziter_modellfreigabe(
         },
     )
     router_provider_id = cfg["router_provider_id"]
-    free = _free_plan(db)
-    _free_stufe_ohne_modellfreigabe(db, owner_user, free)
 
     router_access = RoleAiModelAccessItem(
         provider_id=router_provider_id,
