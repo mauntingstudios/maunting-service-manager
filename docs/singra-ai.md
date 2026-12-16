@@ -647,7 +647,7 @@ Operates through the Maunting Smart System (MSS) desktop companion app running o
 
 | Tool Name | Type | RBAC Permission | Primary Parameters | Purpose & Rationale |
 |---|---|---|---|---|
-| `read_pass_planning_context` | Global Read | `passes.manage` | *None* | Reads recent passes (up to 25), active shop coupons (when `shop_enabled`), active cosmetics (up to 40), DIS code pools (up to 30), active `panel_modules`, and redacted personal/team Singra memories via `ai_memory_service` (up to 20 each). |
+| `read_pass_planning_context` | Global Read | `passes.manage` + `ai.passes.manage` | *None* | Reads the brand name, all pass tiers (at most 6) with limits and subscriber counts, active `active_modules`, up to 20 active shop coupons (only while the shop is active), and redacted personal/team Singra memories via `ai_memory_service` (up to 20 each). |
 | `propose_pass_plan_upsert` | Global Write | `passes.manage` + `ai.passes.manage` | `plan_id` or `slug`, pricing in cents, AI/Vault/Backup/Lifetime/Team limits, cosmetics, `rationale` | Proposes a new account pass tier or a change to an existing one (`immer_bestaetigen=True`). Nothing is written before an admin confirms the proposal. |
 
 ---

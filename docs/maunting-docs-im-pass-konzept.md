@@ -81,8 +81,10 @@ deleted by the scheduler (`scheduler_service.py:629`).
   the private vault **and all teams they own** (`vault_blob_service.owner_belegt_gesamt`,
   `280`) and blocks on write, not read (`anlegen`, `320`, `SpeicherVoll`).
   Backup storage is measured per account across the servers of that account
-  (`used_backup_storage_mb`, `296`). The pass overview currently shows only AI
-  and vault (`pass_service._compute_usage_summary`, `301`).
+  (`used_backup_storage_mb`, `296`). The pass overview shows AI monthly tokens,
+  vault, AI projects (count and storage), active lifetime servers and custom
+  cosmetics uploads (`pass_service._compute_usage_summary`); backups and teams
+  are not shown there yet.
 
 ## 3. Proposal
 

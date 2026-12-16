@@ -43,17 +43,28 @@ Administratoren können alle Stufen unter **Einstellungen → Pässe → Stufen*
 
 | Stufe | Standardpreis | Tresor / Backups | Lifetime-Slots | Teams | Kosmetik |
 | --- | --- | --- | --- | --- | --- |
-| `free` (`is_default_free`) | `0 €` | `256 MB` / `2` je Server (`512 MB`), manuell | `1` aktiver Lifetime-Server | `1` eigenes Team (max. `3` Mitglieder) | Kein Katalog-Zugang, keine eigenen Uploads |
-| `plus` | `4,99 €/Monat` (`49,90 €/Jahr`) | `2 GB` / `5` je Server (`4 GB`), Auto-Backups | `3` aktive Lifetime-Server | `3` eigene Teams (max. `10` Mitglieder) | `2` eigene Uploads + Animation (`PLUS`) |
-| `pro` (`is_featured`) | `9,99 €/Monat` (`99,90 €/Jahr`) | `10 GB` / `15` je Server (`20 GB`), Auto-Backups, alle KI-Modelle | `8` aktive Lifetime-Server | `8` eigene Teams (max. `25` Mitglieder) | `10` eigene Uploads + Katalog + Animation (`PRO`) |
-| `max` | `14,99 €/Monat` (`149,90 €/Jahr`) | `25 GB` / unbegrenzte Backups, alle KI-Modelle & Reasoning | `20` aktive Lifetime-Server | Unbegrenzt (`50` Mitglieder) | Unbegrenzt + Katalog + Animation (`MAX`) |
+| `free` (`is_default_free`) | `0 €` | `128 MB` / `2` Backups je Server (`5 GB` Speicher), manuell | `1` aktiver Lifetime-Server | `0` eigene Teams (max. `5` Mitglieder) | Kein Katalog-Zugang, keine eigenen Uploads, keine Animation |
+| `plus` | `4,99 €/Monat` (`49,90 €/Jahr`) | `1 GB` / `5` je Server (`50 GB`), Auto-Backups | `3` aktive Lifetime-Server | `5` eigene Teams (max. `15` Mitglieder) | `5` eigene Uploads + Animation (Abzeichen `Plus`) |
+| `pro` (`is_featured`) | `9,99 €/Monat` (`99,90 €/Jahr`) | `4 GB` / `15` je Server (`250 GB`), Auto-Backups | `8` aktive Lifetime-Server | `10` eigene Teams (max. `40` Mitglieder) | `15` eigene Uploads + Katalog + Animation (Abzeichen `Pro`) |
+| `max` | `14,99 €/Monat` (`149,90 €/Jahr`) | `10 GB` / `50` je Server (`1.000 GB`), Auto-Backups | unbegrenzt (`null`) | unbegrenzt (`null`) | `50` eigene Uploads + Katalog + Animation (Abzeichen `Max`) |
 
-Leere Zahlenfelder stehen für unbegrenzte Kontingente (`null`).
+Leere Zahlenfelder stehen für unbegrenzte Kontingente (`null`). In allen vier Standardstufen ist `ai_allow_all_models` gesetzt (`True`); die Free-Stufe bleibt mit `ai_router_only = True` auf den Singra Router begrenzt, Plus, Pro und Max erlauben auch direkte Provider.
+
+### Stufenrollen (`PassPlanRole`) und Grenzen der Stufenverwaltung
+
+Eine Pass-Stufe kann bestehende Rollen tragen (`pass_plan_roles`, Migration `20261215_02`). Die Bindung wird über `role_ids` an `POST /api/passes/admin/plans` gesetzt und an `PUT /api/passes/admin/plans/{plan_id}` mit `role_ids` ersetzt; unbekannte Rollen-IDs lehnt der Dienst mit HTTP `422` ab.
+
+- **Nur bei aktiver Stufe:** Die Rollen einer Stufe wirken ausschließlich für Konten, deren wirksame Stufe diese Stufe ist (`pass_entitlement_service.effective_pass_role_ids_for_users`: aktives Abo, sonst die Standard-Free-Stufe). Sie werden nie in `user_roles` geschrieben. Endet der Pass oder wechselt die Stufe, ändert sich die wirksame Rollenmenge automatisch; eigene Rollen der Nutzer bleiben unberührt.
+- **Rechteanzeige:** `GET /api/passes/plans/{plan_id}/capabilities` liefert die Rechte der gebundenen Rollen ohne Rollennamen und IDs. In der Benutzerverwaltung zeigt `effective_pass_info_for_users` die wirksamen Stufenrollen neben den eigenen Rollen.
+- **Höchstens 6 Stufen:** `MAX_PASS_PLANS = 6` gilt für alle Stufen, auch inaktive. Ein weiteres `POST /api/passes/admin/plans` antwortet mit HTTP `409`.
+- **Eindeutiger Slug:** Der Slug wird normalisiert (Kleinbuchstaben, Bindestriche) und ist ohne Rücksicht auf Groß-/Kleinschreibung eindeutig; ein doppelter Slug liefert HTTP `409`.
+- **Löschen nur ohne Abos:** `DELETE /api/passes/admin/plans/{plan_id}` antwortet mit HTTP `409`, solange irgendeine `UserPassSubscription` (aktiv, `past_due` oder historisch) auf die Stufe zeigt; stattdessen wird die Stufe deaktiviert. Die Standard-Free-Stufe lässt sich weder löschen noch deaktivieren (HTTP `422`).
+- **Rollen-Quota-Endpunkte gesperrt:** Solange `passes_enabled` aktiv ist, antworten die PUT-Routen der Rollen-Kontingente mit HTTP `409` (`PUT /api/ai/settings/role-limits/{role_id}`, `PUT /api/settings/tresor-speicher/{role_id}`, `PUT /api/roles/{role_id}/frontend-quota`, `PUT /api/roles/{role_id}/ai-project-quota`, `PUT /api/roles/{role_id}/resource-quota`). Kontingente werden dann nur in den Pass-Stufen gepflegt; Rollen legen nur Berechtigungen fest.
 
 ### Monats-/Jahres-Checkout, Geschenke & Stripe-Abgleich
 
 - **`GET /api/passes/overview`:** Liefert `brand_name`, alle aktiven `plans`, den aktuellen Abo-Status (`subscription`), Live-Verbrauchswerte (`usage` für KI-Monatstokens, Tresor-MB, aktive Lifetime-Server, eigene Kosmetik-Uploads), das dauerhafte `account_level`, `payment_mode` sowie gespeicherte `billing_defaults`.
-- **`POST /api/passes/checkout`:** Unterstützt `billing_interval` (`"month"` oder `"year"`), optionales Verschenken per `target_username` (Selbstbeschenkung wird mit HTTP `400` abgewiesen), Shop-Gutscheine (`ShopCoupon`) und Rechnungsdaten (`ShopOrder`, `ShopOrderItem` mit `kind="pass"`, `ShopSubscription`). Die Rechnungs-E-Mail ist Pflicht, die Anschrift optional (nur vollständig oder leer). Produktiv erfolgt die Abrechnung wiederkehrend über Stripe (`stripe_service`); im Entwicklungsmodus (`settings.debug = True`) steht `use_demo` bereit.
+- **`POST /api/passes/checkout`:** Unterstützt `billing_interval` (`"month"` oder `"year"`), optionales Verschenken per `target_username` (Selbstbeschenkung wird mit HTTP `422` abgewiesen, unbekanntes Ziel mit `404`, deaktiviertes Ziel mit `403`), Shop-Gutscheine (`ShopCoupon`) und Rechnungsdaten (`ShopOrder`, `ShopOrderItem` mit `kind="pass"`, `ShopSubscription`). Die Rechnungsdaten sind optional: Rechnungs-E-Mail allein oder eine vollständige Anschrift (nur vollständig oder leer, sonst HTTP `422`). Produktiv erfolgt die Abrechnung wiederkehrend über Stripe (`stripe_service`); im Entwicklungsmodus (`settings.debug = True`) steht `use_demo` bereit.
 - **`POST /api/passes/cancel` & `/reactivate`:** Beendet das Abo zum Periodenende (`cancel_at_period_end = true`) oder reaktiviert es vorher wieder.
 - **Doppel-Abo-Schutz & Scheduler:** Ein partieller Unique-Index (`uq_user_pass_subs_active_user` auf `status IN ('active', 'past_due')`) verhindert zwei parallele aktive Pässe pro Konto. Stripe-Webhooks (`on_order_paid`, `sync_from_shop_subscription`, `on_order_refunded`) sowie der Scheduler (`expire_due_pass_subscriptions`) halten den Status automatisch synchron.
 
@@ -72,10 +83,10 @@ Der Hoster-Shop bietet eine öffentliche Pass-Seite, die ohne Konto funktioniert
 
 Shop-Add-ons bleiben neben dem Konto-Pass verfügbar. Verbindliche Regel: **Pass-Stufe plus gekaufte Extras ergeben das Kontingent**.
 
-- **Geltungsbereich:** Die Pass-Stufe gehört zum Konto und liefert die kontoweiten Grenzen (`pass_entitlement_service`). Ein `ShopAddon` gehört zu einem gemieteten Server; Extras werden also für genau diesen Server gekauft.
-- **Additive Werte:** `extra_slots`, `extra_ai_tokens` (je Tag oder je Monat), `extra_backups`, `extra_storage_mb` und `extra_vault_mb` kommen auf den Wert der Pass-Stufe oben drauf. Kein Add-on ersetzt einen Stufenwert oder verkauft dasselbe Kontingent doppelt.
+- **Geltungsbereich:** Die Pass-Stufe gehört zum Konto und liefert die kontoweiten Grenzen (`pass_entitlement_service`). Add-ons tragen einen Umfang (`ShopAddon.scope`): kontoweite Add-ons (`ai_quota`, `vault`, `role`) gelten für das ganze Konto, servergebundene (`slots`, `backups`, `disk`) für genau einen Server. Die alte Kategorie `storage` hat keinen Umfang und steht auf der Legacy-Liste.
+- **Additive Werte:** `extra_slots`, `extra_ai_tokens` (je Tag oder je Monat), `extra_backups`, `extra_storage_mb` und `extra_vault_mb` kommen auf den Wert der Pass-Stufe oben drauf. Kein Add-on ersetzt einen Stufenwert oder verkauft dasselbe Kontingent doppelt. Ein Add-on ändert weder Modellwahl noch Kontextgröße.
 - **Wo die Extras landen:** `ai_quota_service` addiert die KI-Tokens mit ihrem Zeitraum, `storage_quota_service` Tresor-Speicher auf das Konto; Rollen-Add-ons vergeben bei aktivem Pass nur Rechte, keine Mengen (`shop_addon_service.resolve_role_benefits`). Backup-Slots je Server kommen aus `resolve_backup_policy`. `shop_server_apply_service` hält die Platte eines Servers auf der gebuchten Menge. Kontoweite Zeilen zählen nur kontoweit: ein servergebundenes Add-on hebt nie ein Kontingent des ganzen Kontos.
-- **Wirkung pro Server:** Gekaufte Extra-Spielerplätze schreiben `shop_slot_service.read_configured_slots` und `apply_server_slots` in die Konfiguration des jeweiligen Servers.
+- **Wirkung pro Server:** Extra-Spielerplätze sind servergebunden; `shop_slot_service` führt sie über `read_configured_slots` und `apply_server_slots` in der Konfiguration des jeweiligen Servers.
 - **Backup-Speicher nur aus der Stufe:** `max_backup_storage_mb` kommt allein aus der Pass-Stufe; ein Add-on für Backup-Speicher gibt es nicht.
 - **Team-Server (offene Entscheidung):** Nur der Eigentümer eines Serververtrags kann für diesen Server Add-ons kaufen. Ein Teammitglied erhält HTTP `422`. Das ist der aktuelle Stand; ob Team-Verträge ein eigenes Modell bekommen, entscheidet Maik.
 - **Abos:** Add-ons behalten ihr eigenes `ShopSubscription` und wechseln über `switch_addon_subscription` auf ein günstigeres Add-on; die Pass-Stufe ändern sie nie.
@@ -143,7 +154,7 @@ Weitere Grenzen (`cosmetic_service.py` / `body_limit.py` mit 30 MiB Limit): `MIN
 
 Singra unterstützt Administratoren bei der Gestaltung und Anpassung von Pass-Stufen. Voraussetzung sind immer das aktive Pass-Modul (`passes_enabled = true`) sowie **beide** globalen Berechtigungen (`passes.manage` und `ai.passes.manage`):
 
-- **`read_pass_planning_context` (`global_read`):** Liest aktuelle `PassPlan`-Tarife (bis zu 50) inklusive Abonnentenzahlen, Nutzerzahlen, aktiver Panel-Module, Shop-Coupons sowie bis zu 20 persönliche und 20 Team-Memories (redigiert).
+- **`read_pass_planning_context` (`global_read`):** Liest den Markennamen, alle `PassPlan`-Tarife (höchstens `6` durch `MAX_PASS_PLANS`) mit ihren Grenzen und Abonnentenzahlen, die aktiven Panel-Module (`active_modules`), bis zu `20` aktive Shop-Coupons (nur bei aktivem Shop) sowie bis zu `20` persönliche und `20` Team-Memories (redigiert).
 - **`propose_pass_plan_upsert` (`global_write`, `immer_bestaetigen=True`):** Erstellt nach ausdrücklicher Bestätigung eine neue Pass-Stufe oder aktualisiert einen bestehenden Tarif anhand von `plan_id` bzw. `slug` (Preise für Monat/Jahr, KI-, Tresor-, Backup-, Lifetime-, Team- und Kosmetik-Grenzen).
 
 ### Berechtigungen & Benutzername-Moderation
@@ -177,7 +188,7 @@ Der Pass gilt für dein Konto. Extras gelten für einen Server.
 
 - Die Pass-Stufe hat ein Feld für die Kontextgröße.
 - Der KI-Rechner liefert sie mit Herkunft, so wie jede andere Menge.
-- Ist in der Stufe nichts gesetzt, gilt der Wert der Rolle.
+- Ist in der Stufe nichts gesetzt (`null`), gilt der Standarddeckel (`ANFRAGE_DECKEL_TOKENS = 44.000` Token). Rollenwerte gelten nur, wenn das Pass-System aus ist.
 
 ### Tresor voll
 

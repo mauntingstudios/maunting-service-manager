@@ -84,8 +84,10 @@ werden dann vom Scheduler gelöscht (`scheduler_service.py:629`).
   (`vault_blob_service.owner_belegt_gesamt`, `280`) und blockiert beim Schreiben,
   nicht beim Lesen (`anlegen`, `320`, `SpeicherVoll`). Backup-Speicher wird
   kontoweit über die Server des Kontos gemessen
-  (`used_backup_storage_mb`, `296`). Die Pass-Übersicht zeigt bisher nur KI und
-  Tresor (`pass_service._compute_usage_summary`, `301`).
+  (`used_backup_storage_mb`, `296`). Die Pass-Übersicht zeigt KI-Monatstokens,
+  Tresor, KI-Projekte (Anzahl und Speicher), aktive Lifetime-Server und eigene
+  Kosmetik-Uploads (`pass_service._compute_usage_summary`); Backups und Teams
+  fehlen dort noch.
 
 ## 3. Vorschlag
 

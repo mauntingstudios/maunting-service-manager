@@ -1,4 +1,4 @@
-"""Gutschein-Geltungsbereich um den Mounting Pass erweitern.
+"""Gutschein-Geltungsbereich um den Maunting Pass erweitern.
 
 Revision ID: 20261215_03
 Revises: 20261215_02
