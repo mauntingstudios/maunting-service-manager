@@ -39,4 +39,4 @@ Willkommen im Dokumentationsverzeichnis von **Maunting Service Manager** und dem
 - [self-hosting.md](file:///e:/Github-Projekte/maunting-server-manager/docs/de-docs/self-hosting.md): Betriebsanleitung, Docker Compose, Rootless-Setup und DIS-Sicherheitsarchitektur.
 - [blueprints.md](file:///e:/Github-Projekte/maunting-server-manager/docs/de-docs/blueprints.md): Deklarative Servervorlagen und Multi-Game-Strukturen.
 - [hoster-api.md](file:///e:/Github-Projekte/maunting-server-manager/docs/de-docs/hoster-api.md): Schnittstellendokumentation für Hoster und Drittanbieter.
-- [paesse.md](paesse.md): Modulares Pass-System, gemeinsamer 1:1-Kosmetik-Katalog, Konto-Level und Privatsphäre, DIS-Code-Pools, signierte Webhooks und Singra-Pass-Planung.
+- [paesse.md](paesse.md): Modulares Konto-Abo-Pass-System, gemeinsamer 1:1-Kosmetik-Katalog, Konto-Level und Privatsphäre, Pass-Stufen mit Stufenrollen und Shop-Add-ons sowie Singra-Pass-Planung.

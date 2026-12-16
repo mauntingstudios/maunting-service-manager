@@ -231,7 +231,7 @@ _PROPOSE_SHOP_PLAN_UPSERT = _function(
 
 _PROPOSE_SHOP_COUPON_UPSERT = _function(
     "propose_shop_coupon_upsert",
-    "Schlaegt einen Shop-Gutschein oder zeitgesteuerten Flash-Sale zum Anlegen oder Aendern vor. Geltungsbereich scope: all (alle Produkte), plans (nur Server-Tarife), addons (nur Add-ons), pass (nur Mounting Pass).",
+    "Schlaegt einen Shop-Gutschein oder zeitgesteuerten Flash-Sale zum Anlegen oder Aendern vor. Geltungsbereich scope: all (alle Produkte), plans (nur Server-Tarife), addons (nur Add-ons), pass (nur Maunting Pass).",
     {
         "coupon_id": {"type": ["integer", "null"], "minimum": 1},
         "code": {"type": "string", "maxLength": 48},

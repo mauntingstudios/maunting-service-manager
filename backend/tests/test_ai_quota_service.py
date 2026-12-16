@@ -150,7 +150,7 @@ def test_pass_aus_nimmt_den_hoechsten_rollenwert(db: Session, regular_user: User
 
 
 def _abo(db: Session, user: User) -> PassPlan:
-    """Eine gebuchte Stufe; ohne Abo ist der Free-Plan nur der Boden."""
+    """Eine gebuchte Stufe; die Standard-Free-Stufe wird hier nicht verwendet."""
     plan = (
         db.query(PassPlan)
         .filter(PassPlan.is_default_free.is_(False), PassPlan.active.is_(True))

@@ -635,7 +635,7 @@ Für gemeinsames Arbeiten an strukturierten Dokumenten, Notizen und Architekture
 
 | Werkzeug | Art | Berechtigung | Parameter | Funktion |
 |---|---|---|---|---|
-| `read_pass_planning_context` | Global Read | `passes.manage` | Keine | Liest bestehende Pässe (bis 25), aktive Shop-Gutscheine (bei `shop_enabled`), aktive Kosmetik-Artikel (bis 40), DIS-Code-Pools (bis 30), aktive `panel_modules` sowie bereinigte persönliche und Team-Memories aus `ai_memory_service` (jeweils bis 20). |
+| `read_pass_planning_context` | Global Read | `passes.manage` + `ai.passes.manage` | Keine | Liest den Markennamen, alle Pass-Stufen (höchstens 6) mit Grenzen und Abonnentenzahlen, die aktiven `active_modules`, bis zu 20 aktive Shop-Gutscheine (nur bei aktivem Shop) sowie bereinigte persönliche und Team-Memories aus `ai_memory_service` (jeweils bis 20). |
 | `propose_pass_plan_upsert` | Global Write | `passes.manage` + `ai.passes.manage` | `plan_id` oder `slug`, Preise in Cent, Grenzen für KI, Tresor, Backup, Lifetime und Teams, Kosmetik, `rationale` | Schlägt eine neue Konto-Pass-Stufe oder eine Änderung an einer bestehenden vor (`immer_bestaetigen=True`). Geschrieben wird erst, wenn ein Betreiber den Vorschlag bestätigt. |
 
 ---

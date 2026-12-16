@@ -346,7 +346,7 @@ The vault integrates with the **Maunting Smartcard** architecture:
 Administrators can allocate storage quotas per user role (e.g., 20 GB for standard users, 200 GB for team leads):
 * Quotas are enforced based on the server's blind accounting of chunk bytes.
 * Even though the server cannot inspect what is stored, it accurately tracks aggregate allocated bytes per bucket index (`konto_index`).
-* **Additive pass storage bonuses:** Active `vault_quota_mb` rewards from the modular pass system (`pass_service.active_bonus_bytes`) stack additively on top of the user's highest `RoleVaultQuota` without changing encryption or blind accounting.
+* **Pass and roles (`storage_quota_service.resolve_account`):** While the pass system is active, `vault_quota_mb` of the pass tier applies alone, including the Free tier; `null` means unlimited up to `vault_blob_service.MAX_QUOTE`. With the pass off, the highest `RoleVaultQuota` of the user's roles applies. Account-wide add-ons (`extra_vault_mb`) add on top; server-bound add-ons never raise the account quota. When the quota is full, the server blocks writes only and reading stays possible. Encryption and blind accounting remain untouched.
 
 ### E. Cryptographic Recycle Bin & Key Rotation ([`vaultRotation.ts`](file:///e:/Github-Projekte/maunting-server-manager/frontend/src/desktop/vault/vaultRotation.ts))
 * **Recycle Bin (`Papierkorb`):** Deleted items enter a tombstone state. They remain encrypted and can be restored until explicitly purged.

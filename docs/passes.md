@@ -43,17 +43,28 @@ Operators can customize any tier under **Settings → Passes → Tiers** (`passe
 
 | Tier | Default Price | Vault / Backups | Lifetime Slots | Teams | Cosmetics |
 | --- | --- | --- | --- | --- | --- |
-| `free` (`is_default_free`) | `0 €` | `256 MB` / `2` per server (`512 MB`), manual | `1` active lifetime server | `1` owned (max `3` members) | Catalog excluded, no custom uploads |
-| `plus` | `4.99 €/mo` (`49.90 €/yr`) | `2 GB` / `5` per server (`4 GB`), auto-backups | `3` active lifetime servers | `3` owned (max `10` members) | `2` custom uploads + animated (`badge: PLUS`) |
-| `pro` (`is_featured`) | `9.99 €/mo` (`99.90 €/yr`) | `10 GB` / `15` per server (`20 GB`), auto-backups, all AI models | `8` active lifetime servers | `8` owned (max `25` members) | `10` custom + catalog cosmetics + animated (`badge: PRO`) |
-| `max` | `14.99 €/mo` (`149.90 €/yr`) | `25 GB` / unlimited backups, all AI models & reasoning | `20` active lifetime servers | Unlimited owned (`50` members) | Unlimited custom + catalog + animated (`badge: MAX`) |
+| `free` (`is_default_free`) | `0 €` | `128 MB` / `2` backups per server (`5 GB` storage), manual | `1` active lifetime server | `0` owned teams (max `5` members) | Catalog excluded, no custom uploads, no animation |
+| `plus` | `4.99 €/mo` (`49.90 €/yr`) | `1 GB` / `5` per server (`50 GB`), auto-backups | `3` active lifetime servers | `5` owned (max `15` members) | `5` custom uploads + animated (badge `Plus`) |
+| `pro` (`is_featured`) | `9.99 €/mo` (`99.90 €/yr`) | `4 GB` / `15` per server (`250 GB`), auto-backups | `8` active lifetime servers | `10` owned (max `40` members) | `15` custom + catalog cosmetics + animated (badge `Pro`) |
+| `max` | `14.99 €/mo` (`149.90 €/yr`) | `10 GB` / `50` per server (`1,000 GB`), auto-backups | unlimited (`null`) | unlimited (`null`) | `50` custom + catalog + animated (badge `Max`) |
 
-Empty quota inputs represent unlimited (`null`).
+Empty quota inputs represent unlimited (`null`). All four default tiers set `ai_allow_all_models` (`True`); the Free tier stays limited to the Singra Router with `ai_router_only = True`, while Plus, Pro, and Max also allow direct providers.
+
+### Tier Roles (`PassPlanRole`) and Tier Management Limits
+
+A pass tier can carry existing roles (`pass_plan_roles`, migration `20261215_02`). The binding is set via `role_ids` on `POST /api/passes/admin/plans` and replaced with `role_ids` on `PUT /api/passes/admin/plans/{plan_id}`; unknown role IDs are rejected with HTTP `422`.
+
+- **Only while the tier is active:** The roles of a tier apply only to accounts whose effective tier is that tier (`pass_entitlement_service.effective_pass_role_ids_for_users`: active subscription, otherwise the default Free tier). They are never written into `user_roles`. When the pass ends or the tier changes, the effective role set changes automatically; the users' own roles stay untouched.
+- **Permission view:** `GET /api/passes/plans/{plan_id}/capabilities` lists the permissions of the linked roles without role names and IDs. In user administration, `effective_pass_info_for_users` shows the effective tier roles next to the own roles.
+- **At most 6 tiers:** `MAX_PASS_PLANS = 6` counts all tiers, including inactive ones. Another `POST /api/passes/admin/plans` answers with HTTP `409`.
+- **Unique slug:** The slug is normalized (lowercase, hyphens) and unique regardless of case; a duplicate slug returns HTTP `409`.
+- **Delete only without subscriptions:** `DELETE /api/passes/admin/plans/{plan_id}` answers with HTTP `409` while any `UserPassSubscription` (active, `past_due`, or historical) points to the tier; deactivate the tier instead. The default Free tier can neither be deleted nor deactivated (HTTP `422`).
+- **Role quota endpoints locked:** While `passes_enabled` is true, the PUT routes for role quotas answer with HTTP `409` (`PUT /api/ai/settings/role-limits/{role_id}`, `PUT /api/settings/tresor-speicher/{role_id}`, `PUT /api/roles/{role_id}/frontend-quota`, `PUT /api/roles/{role_id}/ai-project-quota`, `PUT /api/roles/{role_id}/resource-quota`). Quotas are then maintained only in the pass tiers; roles only grant permissions.
 
 ### Monthly & Yearly Checkout, Gifting & Refunds
 
 - **`GET /api/passes/overview`:** Returns `brand_name`, `plans`, `subscription`, live `usage` (AI monthly tokens, Vault MB, active lifetime servers, custom cosmetics), `account_level`, `payment_mode`, and saved `billing_defaults`.
-- **`POST /api/passes/checkout`:** Supports `billing_interval` (`"month"` or `"year"`), optional `target_username` gifting (self-gifting rejected with `400`), shop coupons (`ShopCoupon`), and billing invoice details (`ShopOrder`, `ShopOrderItem` with `kind="pass"`, `ShopSubscription`). Billing email is required, the invoice address is optional (complete or empty). Production charges run via Stripe recurring billing (`stripe_service`); development instances with `settings.debug = True` allow local `use_demo` settlement.
+- **`POST /api/passes/checkout`:** Supports `billing_interval` (`"month"` or `"year"`), optional `target_username` gifting (self-gifting rejected with `422`, unknown target with `404`, disabled target with `403`), shop coupons (`ShopCoupon`), and billing invoice details (`ShopOrder`, `ShopOrderItem` with `kind="pass"`, `ShopSubscription`). Billing details are optional: billing email alone or a complete invoice address (complete or empty, otherwise `422`). Production charges run via Stripe recurring billing (`stripe_service`); development instances with `settings.debug = True` allow local `use_demo` settlement.
 - **`POST /api/passes/cancel` & `/reactivate`:** Cancels at period end (`cancel_at_period_end = true`) or reactivates before expiration.
 - **Uniqueness & Webhook Sync:** `user_pass_subscriptions` enforces partial unique index `uq_user_pass_subs_active_user` (`WHERE status IN ('active', 'past_due')`) so a user cannot hold two active subscriptions simultaneously. Stripe renewal, cancellation, refund (`on_order_refunded`), and periodic scheduler expiration (`expire_due_pass_subscriptions`) update subscription status automatically.
 
@@ -72,10 +83,10 @@ The hoster shop serves a public pass page that works without an account. It sits
 
 Shop add-ons stay available next to the account pass. The binding rule: **pass tier plus purchased extras make the quota**.
 
-- **Scope:** The pass tier belongs to the account and supplies the account-wide limits (`pass_entitlement_service`). A `ShopAddon` belongs to one rented server, so a customer buys extras for that server only.
-- **Additive values:** `extra_slots`, `extra_ai_tokens` (per day or per month), `extra_backups`, `extra_storage_mb`, and `extra_vault_mb` add on top of the tier value. No add-on replaces a tier value or sells the same quota twice.
+- **Scope:** The pass tier belongs to the account and supplies the account-wide limits (`pass_entitlement_service`). Add-ons carry a scope (`ShopAddon.scope`): account-wide add-ons (`ai_quota`, `vault`, `role`) apply to the whole account, server-bound add-ons (`slots`, `backups`, `disk`) to exactly one server. The old `storage` category has no scope and sits on the legacy list.
+- **Additive values:** `extra_slots`, `extra_ai_tokens` (per day or per month), `extra_backups`, `extra_storage_mb`, and `extra_vault_mb` add on top of the tier value. No add-on replaces a tier value or sells the same quota twice. An add-on changes neither the model choice nor the context size.
 - **Where the extras land:** `ai_quota_service` adds the AI tokens for their period and `storage_quota_service` adds vault space to the account; with passes active, role add-ons grant permissions only, not amounts (`shop_addon_service.resolve_role_benefits`). Backup slots per server come from `resolve_backup_policy`. `shop_server_apply_service` keeps the disk of a server on the booked amount. Account-wide rows only count account-wide: a server-bound add-on never raises a quota of the whole account.
-- **Per-server effect:** Purchased player slots reach the server configuration through `shop_slot_service.read_configured_slots` and `apply_server_slots`.
+- **Per-server effect:** Extra player slots are server-bound; `shop_slot_service` manages them in the server configuration through `read_configured_slots` and `apply_server_slots`.
 - **Backup storage is tier-only:** `max_backup_storage_mb` comes from the pass tier alone; there is no add-on that sells backup storage.
 - **Team servers (open decision):** Only the owner of a server contract can buy add-ons for that server. A team member receives HTTP `422`. This is the current state; whether team contracts get their own model is Maik's decision.
 - **Subscriptions:** Add-ons keep their own `ShopSubscription` and can move to a cheaper add-on through `switch_addon_subscription`; they never change the pass tier.
@@ -143,7 +154,7 @@ Uploads enforce `MIN_MEDIA_BYTES = 32`, `MAX_COSMETIC_FRAMES = 180` (frame delay
 
 Singra provides two global tools gated on `passes_enabled = true` plus **both** `passes.manage` and `ai.passes.manage`:
 
-- **`read_pass_planning_context` (`global_read`):** Loads current `PassPlan` tiers (up to 50) with active subscriber counts, platform user counts, active panel module flags (`vault`, `docs`, `social`, `shop`, `notes`, `calendar`, `teams`, `ai`, `server`), active shop coupons, and up to 20 personal plus 20 team memories (`ai_memory_service`, redacted).
+- **`read_pass_planning_context` (`global_read`):** Loads the brand name, all `PassPlan` tiers (at most `6` via `MAX_PASS_PLANS`) with their limits and subscriber counts, the active panel modules (`active_modules`), up to `20` active shop coupons (only while the shop is active), and up to `20` personal plus `20` team memories (`ai_memory_service`, redacted).
 - **`propose_pass_plan_upsert` (`global_write`, `immer_bestaetigen=True`):** Proposes creating a new `PassPlan` or updating an existing tier by `plan_id`/`slug` (pricing in cents for monthly/yearly, AI/Vault/Backup/Lifetime/Team limits, custom cosmetic rights, and badges) after explicit admin confirmation.
 
 ### Permissions & Username Moderation
@@ -177,7 +188,7 @@ The pass belongs to your account. Extras belong to one server.
 
 - The pass tier has a field for the context size.
 - The AI calculator returns it with its source, like every other amount.
-- If the tier holds no value, the role value applies.
+- If the tier holds no value (`null`), the default ceiling applies (`ANFRAGE_DECKEL_TOKENS = 44,000` tokens). Role values apply only while the pass system is off.
 
 ### Vault full
 
