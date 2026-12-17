@@ -170,13 +170,29 @@ def _compute_hourly_row(
     target: MonitoringTarget,
     bucket_start: datetime,
     samples: list[MonitoringProbeSample],
+    previous_sample: MonitoringProbeSample | None = None,
 ) -> dict[str, float | int | None]:
     bucket_end = bucket_start + timedelta(hours=1)
-    ordered = sorted(samples, key=lambda item: _utc(item.checked_at))
+    ordered = sorted(
+        samples, key=lambda item: (_utc(item.checked_at), item.id or 0)
+    )
     nominal = min(float(_target_interval_seconds(target)), _MAX_COVERAGE_SECONDS)
 
     failed_intervals: list[tuple[datetime, datetime]] = []
     maintenance_sample_intervals: list[tuple[datetime, datetime]] = []
+    if (
+        previous_sample is not None
+        and ordered
+        and _utc(previous_sample.checked_at) < bucket_start
+    ):
+        # Das letzte Sample der Vorstunde reicht bis zum ersten Sample dieses
+        # Buckets weiter; die Vorstunde hat nur bis zur Stundengrenze gezaehlt.
+        first_at = min(_utc(ordered[0].checked_at), bucket_end)
+        if first_at > bucket_start:
+            if previous_sample.maintenance:
+                maintenance_sample_intervals.append((bucket_start, first_at))
+            elif not previous_sample.success:
+                failed_intervals.append((bucket_start, first_at))
     for index, sample in enumerate(ordered):
         start = max(_utc(sample.checked_at), bucket_start)
         if start >= bucket_end:
@@ -290,11 +306,32 @@ def compute_hourly_rollups(
         return 0
 
     grouped: dict[tuple[int, datetime], list[MonitoringProbeSample]] = defaultdict(list)
+    samples_by_target: dict[int, list[MonitoringProbeSample]] = defaultdict(list)
     for sample in samples:
         bucket = floor_hour(sample.checked_at)
         if bucket < window_start or bucket >= window_end:
             continue
         grouped[(sample.target_id, bucket)].append(sample)
+        samples_by_target[sample.target_id].append(sample)
+
+    # Vorgaenger vor dem Lookback-Fenster, damit auch die erste Stunde keine
+    # Ausfall- oder Wartungszeit verliert.
+    predecessors: dict[int, MonitoringProbeSample] = {}
+    for target_id in samples_by_target:
+        previous = (
+            db.query(MonitoringProbeSample)
+            .filter(
+                MonitoringProbeSample.target_id == target_id,
+                MonitoringProbeSample.checked_at < window_start,
+            )
+            .order_by(
+                MonitoringProbeSample.checked_at.desc(),
+                MonitoringProbeSample.id.desc(),
+            )
+            .first()
+        )
+        if previous is not None:
+            predecessors[target_id] = previous
 
     targets = {
         target.id: target
@@ -307,7 +344,21 @@ def compute_hourly_rollups(
         target = targets.get(target_id)
         if target is None:
             continue
-        values = _compute_hourly_row(db, target, bucket_start, bucket_samples)
+        previous_before_bucket = [
+            item
+            for item in samples_by_target[target_id]
+            if _utc(item.checked_at) < bucket_start
+        ]
+        if previous_before_bucket:
+            previous_sample = max(
+                previous_before_bucket,
+                key=lambda item: (_utc(item.checked_at), item.id or 0),
+            )
+        else:
+            previous_sample = predecessors.get(target_id)
+        values = _compute_hourly_row(
+            db, target, bucket_start, bucket_samples, previous_sample
+        )
         _upsert_hourly(db, target_id, bucket_start, values)
         processed += 1
     db.flush()
@@ -386,9 +437,9 @@ def compute_daily_rollups(
             round(success_count / probe_count * 100.0, 3) if probe_count > 0 else None
         )
         latency_rows = [
-            (float(row.avg_latency_ms), int(row.probe_count or 0))
+            (float(row.avg_latency_ms), int(row.success_count or 0))
             for row in rows
-            if row.avg_latency_ms is not None and int(row.probe_count or 0) > 0
+            if row.avg_latency_ms is not None and int(row.success_count or 0) > 0
         ]
         latency_weight = sum(weight for _, weight in latency_rows)
         avg_latency = (
@@ -398,9 +449,9 @@ def compute_daily_rollups(
         )
         p95_latency = _weighted_p95(
             [
-                (float(row.p95_latency_ms), int(row.probe_count or 0))
+                (float(row.p95_latency_ms), int(row.success_count or 0))
                 for row in rows
-                if row.p95_latency_ms is not None and int(row.probe_count or 0) > 0
+                if row.p95_latency_ms is not None and int(row.success_count or 0) > 0
             ]
         )
         values = {
@@ -433,7 +484,8 @@ def cleanup_expired_monitoring_data(
     retention = monitoring_retention_days(db=db)
     probe_cutoff = point - timedelta(days=retention["monitoring_probe_retention_days"])
     hourly_cutoff = point - timedelta(days=retention["monitoring_hourly_retention_days"])
-    daily_cutoff = point.date() - timedelta(days=retention["monitoring_daily_retention_days"])
+    daily_retention = max(1, int(retention["monitoring_daily_retention_days"]))
+    daily_cutoff = point.date() - timedelta(days=daily_retention - 1)
 
     deleted_samples = (
         db.query(MonitoringProbeSample)

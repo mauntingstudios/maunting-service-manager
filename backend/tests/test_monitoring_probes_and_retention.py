@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 from uuid import uuid4
 
@@ -792,6 +792,223 @@ def test_hourly_rollup_computes_p95_downtime_and_maintenance_and_is_idempotent(
     assert monitoring_rollup_service.compute_daily_rollups(db, now=now, days=1) == 1
     assert db.query(MonitoringRollupDaily).filter(MonitoringRollupDaily.target_id == target.id).count() == 1
     assert db.query(MonitoringRollupDaily).filter(MonitoringRollupDaily.target_id == target.id).one().id == daily_id
+
+
+def test_hourly_rollup_counts_downtime_across_hour_boundary_without_double_count(
+    db: Session, regular_user: User, test_server: Server
+) -> None:
+    target = _rollup_target(db, regular_user, test_server)
+    now = datetime(2026, 12, 16, 12, 0, tzinfo=timezone.utc)
+    db.add_all(
+        [
+            MonitoringProbeSample(
+                target_id=target.id,
+                checked_at=datetime(2026, 12, 16, 10, 59, 50, tzinfo=timezone.utc),
+                success=False,
+                latency_ms=None,
+                maintenance=False,
+                source="agent",
+            ),
+            MonitoringProbeSample(
+                target_id=target.id,
+                checked_at=datetime(2026, 12, 16, 11, 0, 20, tzinfo=timezone.utc),
+                success=True,
+                latency_ms=10.0,
+                maintenance=False,
+                source="agent",
+            ),
+        ]
+    )
+    db.commit()
+    assert monitoring_rollup_service.compute_hourly_rollups(
+        db, now=now, lookback_hours=4
+    ) == 2
+    rows = {
+        row.bucket_start.replace(tzinfo=timezone.utc): row
+        for row in db.query(MonitoringRollupHourly)
+        .filter(MonitoringRollupHourly.target_id == target.id)
+        .all()
+    }
+    ten = rows[datetime(2026, 12, 16, 10, 0, tzinfo=timezone.utc)]
+    eleven = rows[datetime(2026, 12, 16, 11, 0, tzinfo=timezone.utc)]
+    assert ten.downtime_minutes == pytest.approx(10.0 / 60.0, abs=1e-3)
+    assert eleven.downtime_minutes == pytest.approx(20.0 / 60.0, abs=1e-3)
+    assert ten.downtime_minutes + eleven.downtime_minutes == pytest.approx(0.5, abs=1e-3)
+
+    # Erneuter Lauf ueberschreibt idempotent und zaehlt die Grenze nicht doppelt.
+    assert monitoring_rollup_service.compute_hourly_rollups(
+        db, now=now, lookback_hours=4
+    ) == 2
+    db.expire_all()
+    eleven_again = (
+        db.query(MonitoringRollupHourly)
+        .filter(
+            MonitoringRollupHourly.target_id == target.id,
+            MonitoringRollupHourly.bucket_start
+            == datetime(2026, 12, 16, 11, 0, tzinfo=timezone.utc),
+        )
+        .one()
+    )
+    assert eleven_again.downtime_minutes == pytest.approx(20.0 / 60.0, abs=1e-3)
+
+
+def test_hourly_rollup_uses_predecessor_before_lookback_window(
+    db: Session, regular_user: User, test_server: Server
+) -> None:
+    target = _rollup_target(db, regular_user, test_server)
+    now = datetime(2026, 12, 16, 12, 0, tzinfo=timezone.utc)
+    db.add_all(
+        [
+            MonitoringProbeSample(
+                target_id=target.id,
+                checked_at=datetime(2026, 12, 16, 7, 59, 50, tzinfo=timezone.utc),
+                success=False,
+                latency_ms=None,
+                maintenance=False,
+                source="agent",
+            ),
+            MonitoringProbeSample(
+                target_id=target.id,
+                checked_at=datetime(2026, 12, 16, 8, 0, 20, tzinfo=timezone.utc),
+                success=True,
+                latency_ms=10.0,
+                maintenance=False,
+                source="agent",
+            ),
+        ]
+    )
+    db.commit()
+    assert monitoring_rollup_service.compute_hourly_rollups(
+        db, now=now, lookback_hours=4
+    ) == 1
+    row = db.query(MonitoringRollupHourly).filter_by(target_id=target.id).one()
+    assert row.bucket_start.replace(tzinfo=timezone.utc) == datetime(
+        2026, 12, 16, 8, 0, tzinfo=timezone.utc
+    )
+    assert row.downtime_minutes == pytest.approx(20.0 / 60.0, abs=1e-3)
+
+
+def test_daily_rollup_latency_weights_successful_probes_only(
+    db: Session, regular_user: User, test_server: Server
+) -> None:
+    target = _rollup_target(db, regular_user, test_server)
+    day = date(2026, 12, 16)
+    base = datetime(2026, 12, 16, 10, 0, tzinfo=timezone.utc)
+    db.add_all(
+        [
+            MonitoringRollupHourly(
+                target_id=target.id,
+                bucket_start=base,
+                probe_count=100,
+                success_count=19,
+                avg_latency_ms=100.0,
+                p95_latency_ms=100.0,
+            ),
+            MonitoringRollupHourly(
+                target_id=target.id,
+                bucket_start=base + timedelta(hours=1),
+                probe_count=10,
+                success_count=1,
+                avg_latency_ms=500.0,
+                p95_latency_ms=500.0,
+            ),
+        ]
+    )
+    db.commit()
+    assert monitoring_rollup_service.compute_daily_rollups(db, day=day) == 1
+    daily = (
+        db.query(MonitoringRollupDaily)
+        .filter(
+            MonitoringRollupDaily.target_id == target.id,
+            MonitoringRollupDaily.day == day,
+        )
+        .one()
+    )
+    assert daily.probe_count == 110
+    assert daily.success_count == 20
+    assert daily.avg_latency_ms == pytest.approx(120.0)
+    assert daily.p95_latency_ms == pytest.approx(100.0)
+
+
+def test_scheduler_rollup_lookback_processes_late_samples_beyond_three_hours(
+    db: Session, regular_user: User, test_server: Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from services import scheduler_service
+
+    target = _rollup_target(db, regular_user, test_server)
+    now = datetime.now(timezone.utc)
+    bucket = monitoring_rollup_service.floor_hour(now) - timedelta(hours=6)
+    db.add(
+        MonitoringProbeSample(
+            target_id=target.id,
+            checked_at=bucket + timedelta(minutes=5),
+            success=True,
+            latency_ms=10.0,
+            maintenance=False,
+            source="agent",
+        )
+    )
+    db.commit()
+
+    class _SessionProxy:
+        def __getattr__(self, name):
+            return getattr(db, name)
+
+        def close(self) -> None:
+            return None
+
+    monkeypatch.setattr(scheduler_service, "SessionLocal", lambda: _SessionProxy())
+    result = scheduler_service._run_monitoring_rollup_sync()
+    assert result["hourly"] == 1
+    row = (
+        db.query(MonitoringRollupHourly)
+        .filter(
+            MonitoringRollupHourly.target_id == target.id,
+            MonitoringRollupHourly.bucket_start == bucket,
+        )
+        .one()
+    )
+    assert row.success_count == 1
+
+
+def test_daily_retention_keeps_exactly_configured_days(
+    db: Session, regular_user: User, test_server: Server
+) -> None:
+    target = _rollup_target(db, regular_user, test_server)
+    _set_setting(db, "monitoring_daily_retention_days", "365")
+    now = datetime(2026, 12, 16, 12, 0, tzinfo=timezone.utc)
+    db.add_all(
+        [
+            MonitoringRollupDaily(
+                target_id=target.id,
+                day=date(2025, 12, 16),
+                probe_count=1,
+                success_count=1,
+            ),
+            MonitoringRollupDaily(
+                target_id=target.id,
+                day=date(2025, 12, 17),
+                probe_count=1,
+                success_count=1,
+            ),
+            MonitoringRollupDaily(
+                target_id=target.id,
+                day=date(2026, 12, 16),
+                probe_count=1,
+                success_count=1,
+            ),
+        ]
+    )
+    db.commit()
+    deleted = monitoring_rollup_service.cleanup_expired_monitoring_data(db, now=now)
+    assert deleted["rollups_daily"] == 1
+    remaining = {
+        row.day
+        for row in db.query(MonitoringRollupDaily)
+        .filter(MonitoringRollupDaily.target_id == target.id)
+        .all()
+    }
+    assert remaining == {date(2025, 12, 17), date(2026, 12, 16)}
 
 
 def test_retention_cleanup_respects_configured_days_and_is_idempotent(

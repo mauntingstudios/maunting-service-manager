@@ -1194,7 +1194,7 @@ def _run_monitoring_rollup_sync() -> dict[str, int]:
 
     db = SessionLocal()
     try:
-        hourly = monitoring_rollup_service.compute_hourly_rollups(db, lookback_hours=3)
+        hourly = monitoring_rollup_service.compute_hourly_rollups(db, lookback_hours=48)
         daily = monitoring_rollup_service.compute_daily_rollups(db, days=2)
         return {"hourly": hourly, "daily": daily}
     except Exception as exc:
