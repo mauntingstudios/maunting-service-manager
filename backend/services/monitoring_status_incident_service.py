@@ -251,6 +251,48 @@ def create_manual_incident(
     return incident
 
 
+def incident_to_dict(db: Session, incident: MonitoringStatusIncident) -> dict:
+    """Serialisiert einen Statusvorfall samt Timeline fuer Verwaltungsrouten."""
+    updates = (
+        db.query(MonitoringStatusIncidentUpdate)
+        .filter(MonitoringStatusIncidentUpdate.incident_id == incident.id)
+        .order_by(MonitoringStatusIncidentUpdate.created_at.asc(), MonitoringStatusIncidentUpdate.id.asc())
+        .all()
+    )
+
+    def iso(value: datetime | None) -> str | None:
+        if value is None:
+            return None
+        return _ensure_utc(value).isoformat()
+
+    return {
+        "id": incident.id,
+        "uuid": incident.uuid,
+        "scope": incident.scope,
+        "status_page_id": incident.status_page_id,
+        "target_id": incident.target_id,
+        "server_id": incident.server_id,
+        "title": incident.title,
+        "summary": incident.summary or "",
+        "impact": incident.impact,
+        "status": incident.status,
+        "is_automatic": bool(incident.is_automatic),
+        "started_at": iso(incident.started_at),
+        "resolved_at": iso(incident.resolved_at),
+        "created_at": iso(incident.created_at),
+        "updated_at": iso(incident.updated_at),
+        "updates": [
+            {
+                "id": update.id,
+                "status": update.status,
+                "message": update.message or "",
+                "created_at": iso(update.created_at),
+            }
+            for update in updates
+        ],
+    }
+
+
 def add_incident_update(
     db: Session,
     incident: MonitoringStatusIncident,

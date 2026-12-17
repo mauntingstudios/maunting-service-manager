@@ -44,9 +44,15 @@ and are compiled into the Guardian desired state (`monitoring_checks`).
 Supported probe types are `http`, `tcp`, `udp_mapping`, `process`,
 `minecraft_status`, `minecraft_query` and `source_query`. The compiled interval
 is capped to the target owner's quota and the timeout is clamped to 1–30
-seconds. HTTPS targets are not silently downgraded to HTTP and stay with the
-panel-side checker. With `monitoring_customer_enabled` off, the Guardian payload
-contains no `monitoring_checks`.
+seconds. HTTPS targets are not silently downgraded to HTTP. The Guardian
+compiler skips them and the scheduler
+(`global_monitoring_customer_panel_checks`, every 30 s) checks due HTTPS
+targets panel-side through `run_panel_customer_https_checks` with SSRF
+protection and DNS pinning (public addresses only, source `panel`). Successful
+probes at 1000 ms or more count as `degraded`; samples pass through the same
+alert evaluation and status incident logic as agent probes. With
+`monitoring_customer_enabled` off, the Guardian payload contains no
+`monitoring_checks`.
 
 The agent returns probe samples during sync. The panel verifies that the target
 belongs to the server and to `scope = customer`; foreign or deleted targets are
@@ -88,6 +94,7 @@ All values are panel settings, read through `/api/settings` and changed with
 | `monitoring_alert_cooldown_seconds` | `300` | Minimum alert interval per target (0–86400) |
 | `monitoring_maintenance_notifications_enabled` | `true` | Start and end notification per maintenance window |
 | `monitoring_status_base_domain` | empty | Zone for automatic customer subdomains; fallback is `cloudflare_default_zone` |
+| `monitoring_status_auto_subdomain_enabled` | `false` | Wildcard DNS/TLS of the status zone confirmed; only then `<slug>.<zone>` becomes canonical |
 
 A target or status page can override the three alert values with
 `alert_failure_threshold`, `alert_recovery_threshold` and
@@ -107,8 +114,8 @@ available.
 
 | Permission | Scope | Purpose |
 | --- | --- | --- |
-| `monitoring.status_page.manage` | global | Customer status page, domain, alert channels and delivery log |
-| `monitoring.operator.manage` | global | Operator status page/domain, operator maintenance, operator alert channels, access during panel maintenance |
+| `monitoring.status_page.manage` | global | Customer status page, domain, alert channels, delivery log and manual incidents |
+| `monitoring.operator.manage` | global | Operator status page/domain, operator maintenance, free operator targets and incidents, operator alert channels, access during panel maintenance |
 | `server.monitoring.manage` | server | Manage monitoring targets for a server |
 | `server.maintenance.manage` | server | Start, schedule and end customer maintenance windows for a server |
 | `ai.maintenance.manage` | global | Use AI maintenance tools (together with the matching domain permission) |
@@ -160,8 +167,50 @@ unlimited, and add-ons never lower the minimum interval.
 An owner gets the unlimited quota (1 second minimum interval, no count limits,
 custom domain, 365 days history, Discord). The minimum interval is enforced when
 Guardian checks are compiled. `GET /api/monitoring/quota` reports the count
-limits and feature flags together with the pass and switch state; enforcing the
-count limits when creating targets depends on the target management layer.
+limits and feature flags together with the pass and switch state. Target
+management enforces the limits on create: `monitoring_max_endpoints` counts all
+customer targets of the account, `monitoring_max_servers` counts distinct
+server IDs; a new server counts against the server limit. Violations are
+rejected with `403` and a German message.
+
+## Target Management, Incidents and Status Page Overrides
+
+Customer targets are managed per server through these routes (permission
+`server.monitoring.manage`, audit `monitoring.target.create/update/delete`):
+
+- `GET`/`POST /api/monitoring/servers/{server_id}/targets`
+- `PUT`/`DELETE /api/monitoring/servers/{server_id}/targets/{target_id}`
+
+Allowed types are `http` (`http://` or `https://` only), `tcp`, `udp_mapping`,
+`process`, `minecraft_status`, `minecraft_query` and `source_query`. Setting
+`public_visible` links the target to the account's customer status page
+(`status_page_id`) or removes the link; hidden targets keep being checked.
+Operators create free check targets (`http` or `tcp`) through
+`GET`/`POST /api/monitoring/operator/targets` and
+`PUT`/`DELETE /api/monitoring/operator/targets/{target_id}` (permission
+`monitoring.operator.manage`); `public_visible` links them to the operator
+status page. Automatically managed targets with `target_key` are read-only
+(`409`). The sync sets managed operator targets to `public_visible = true` and
+links them to the operator page.
+
+Status incidents are reachable through the API:
+
+- `GET /api/monitoring/incidents?scope=customer|operator`
+- `POST /api/monitoring/incidents` with `scope`, `title`, `summary`, `impact`
+  and `status`
+- `POST /api/monitoring/incidents/{incident_id}/updates` with `status` and
+  `message`
+
+Customers need `monitoring.status_page.manage` and only see their own
+incidents; operators need `monitoring.operator.manage`. Manual incidents are
+linked to the matching status page and appear there like automatic incidents;
+every change adds a timeline update and an audit entry
+(`monitoring.incident.create/update`). Automatic incidents still come from
+alert evaluation when a public target with a status page reaches the failure
+threshold. The three alert values (`alert_failure_threshold`,
+`alert_recovery_threshold`, `alert_cooldown_seconds`) can also be set per
+status page through `PUT /api/monitoring/status-page` (or the operator route);
+an explicit `null` removes the override.
 
 ## Maintenance Mode
 
@@ -322,16 +371,20 @@ from the existing branding system. It also provides:
 - `/status/robots.txt` and `/status/sitemap.xml`
 
 The page shows published operator targets by group, active and planned
-maintenance, and public incidents. It is visible even before a page row is
-stored, as long as `monitoring_operator_enabled` is on. Slow successful probes
+maintenance, and public incidents. Only operator targets with
+`public_visible = true` appear (managed targets are synced that way; operators
+enable free targets). The maintenance section only includes operator, panel,
+component and server windows with `user_id IS NULL`; customer server
+maintenance never appears on the operator page. The page is visible even before
+a page row is stored, as long as `monitoring_operator_enabled` is on. Slow successful probes
 of at least 1000 ms appear as `degraded`; latest maintenance probes remain
 visible as `maintenance`.
 
 ### Customer Page
 
 Each account has at most one status page, managed through
-`GET`/`PUT /api/monitoring/status-page` (slug, title, description, `published`)
-and served at `/s/<slug>`. The page shows the account's publicly visible targets
+`GET`/`PUT /api/monitoring/status-page` (title, description, `published` and
+optional alert overrides) and served at `/s/<slug>`. The page shows the account's publicly visible targets
 (`enabled` and `public_visible`), stacked by server; a server's visible state is
 the worst state of its targets. Customers have no branding or widget of their
 own. Only published pages are public; unpublished pages, unknown slugs and
@@ -341,8 +394,12 @@ content. The sitemap lists only published pages of enabled scopes.
 ### Domain Zone and Automatic Subdomains
 
 `monitoring_status_base_domain` sets the zone for automatic customer subdomains
-(`<slug>.<zone>`); when empty, `cloudflare_default_zone` is used. The canonical
-URL order is: verified custom domain, automatic subdomain, path `/s/<slug>`.
+(`<slug>.<zone>`); when empty, `cloudflare_default_zone` is used. The automatic
+subdomain is only used when `monitoring_status_auto_subdomain_enabled` is `true`
+and a zone is configured. The canonical URL order is: verified custom domain,
+automatic subdomain (only with wildcard enablement), path `/s/<slug>`. Without
+enablement `auto_subdomain` stays empty; the API and UI then use the path link
+as the canonical address.
 For status hosts, `StatusHostMiddleware` only rewrites the internal path (`/`
 to `/status` or `/s/<slug>`, plus `/robots.txt`, `/sitemap.xml` and
 `/badge.svg` for the operator). A status host only serves status paths (`/`,
@@ -355,9 +412,11 @@ domain therefore never serves the panel.
 records nor a wildcard certificate for `<zone>`. For an automatic subdomain to
 load, the operator must point `*.<zone>` at the panel at the DNS provider and
 configure Caddy to serve the wildcard domain with a valid certificate (wildcard
-certificate or on-demand TLS). Without that setup the page still works through
-`/s/<slug>`; the automatic subdomain then appears only as the canonical URL, not
-as a reachable host.
+certificate or on-demand TLS). Only then should
+`monitoring_status_auto_subdomain_enabled` be turned on. Without enablement,
+status pages use the reachable path `/s/<slug>` as the canonical URL instead of
+pointing at a dead auto-subdomain host. `StatusHostMiddleware` still rewrites
+status hosts based on the zone even when enablement is off.
 
 ### Custom Domain
 
@@ -476,6 +535,7 @@ In worker mode (`MSM_WORKER_MODE=worker`) the monitoring jobs run:
 | Job | Schedule | Task |
 | --- | --- | --- |
 | `global_monitoring_operator_checks` | every 30 s | check due operator targets and write samples |
+| `global_monitoring_customer_panel_checks` | every 30 s | check due HTTPS customer targets panel-side with SSRF protection and write samples |
 | `global_monitoring_rollups` | hourly at minute 5 (UTC) | condense hourly (48 h lookback, idempotent) and daily (2 days) values |
 | `global_monitoring_retention` | daily at 03:30 UTC | delete expired samples and rollups per the three retention values |
 | `global_maintenance_windows` | every 30 s | start due windows, end expired ones, renew panel drain, cancel due windows of switched-off scopes |
@@ -497,7 +557,9 @@ HTTPS to Discord. Customer email always goes to the verified account address.
 Wildcard DNS and wildcard TLS for the automatic status zone are not created by
 the panel. The operator must point `*.<zone>` at the panel server at the DNS
 provider and configure Caddy for the wildcard domain so it obtains a matching
-certificate. For custom domains the operator creates the TXT and A records; the
+certificate. Only once that works should the operator enable
+`monitoring_status_auto_subdomain_enabled`; before that, `/s/<slug>` stays
+canonical. For custom domains the operator creates the TXT and A records; the
 panel verifies them, writes the vhost and Caddy obtains the certificate for that
 exact domain automatically.
 
@@ -515,7 +577,8 @@ MSM_TEST_DATABASE_URL="postgresql://postgres@127.0.0.1:15499/postgres" \
   tests/test_monitoring_alert_pipeline.py \
   tests/test_maintenance_mode.py \
   tests/test_monitoring_status_pages.py \
-  tests/test_monitoring_end_to_end.py
+  tests/test_monitoring_end_to_end.py \
+  tests/test_monitoring_p3.py
 ```
 
 Agent maintenance and monitoring tests are in

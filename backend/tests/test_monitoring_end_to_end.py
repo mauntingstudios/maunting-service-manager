@@ -68,6 +68,7 @@ DEFAULT_SETTINGS = {
     "panel_url": "https://panel.example.de",
     "brand_name": "Maunting",
     "monitoring_status_base_domain": "",
+    "monitoring_status_auto_subdomain_enabled": "false",
     "cloudflare_default_zone": "",
 }
 

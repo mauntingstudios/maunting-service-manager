@@ -110,6 +110,7 @@ class PanelSettingsResponse(BaseModel):
     cloudflare_api_source: str = "none"
     cloudflare_default_zone: str = ""
     monitoring_status_base_domain: str = ""
+    monitoring_status_auto_subdomain_enabled: bool = False
     proactive_enabled: bool = True
     # Rate-Limits (Anfragen pro Minute pro IP); Defaults = Runtime-Fallback
     rate_limit_auth: int = 10
@@ -182,6 +183,7 @@ class PanelSettingsUpdate(BaseModel):
     cloudflare_enabled: bool | None = None
     cloudflare_default_zone: str | None = None
     monitoring_status_base_domain: str | None = None
+    monitoring_status_auto_subdomain_enabled: bool | None = None
     proactive_enabled: bool | None = None
     # Optional: nur mitsenden wenn der Security-Tab speichert
     rate_limit_auth: int | None = None

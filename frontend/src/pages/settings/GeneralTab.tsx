@@ -144,6 +144,8 @@ export function GeneralTab() {
           monitoring_operator_enabled: settings.monitoring_operator_enabled,
           monitoring_customer_enabled: settings.monitoring_customer_enabled,
           monitoring_status_base_domain: settings.monitoring_status_base_domain,
+          monitoring_status_auto_subdomain_enabled:
+            settings.monitoring_status_auto_subdomain_enabled,
           monitoring_probe_retention_days: settings.monitoring_probe_retention_days,
           monitoring_hourly_retention_days: settings.monitoring_hourly_retention_days,
           monitoring_daily_retention_days: settings.monitoring_daily_retention_days,
@@ -595,6 +597,24 @@ export function GeneralTab() {
               />
               <p className="msm-field-help">{t('settings.monitoring.statusBaseDomainHint')}</p>
             </div>
+            <label className="flex items-center justify-between gap-4 md:col-span-2">
+              <span>
+                <span className="block text-sm font-medium text-on-surface">
+                  {t('settings.monitoring.autoSubdomainEnabled')}
+                </span>
+                <span className="block text-xs text-on-surface-variant">
+                  {t('settings.monitoring.autoSubdomainEnabledHint')}
+                </span>
+              </span>
+              <Switch
+                checked={settings.monitoring_status_auto_subdomain_enabled}
+                onCheckedChange={(checked) =>
+                  setSettings({ ...settings, monitoring_status_auto_subdomain_enabled: checked })
+                }
+                disabled={!canWrite}
+                aria-label={t('settings.monitoring.autoSubdomainEnabled')}
+              />
+            </label>
             <div className="md:col-span-2">
               <p className="font-headline text-body-md font-semibold text-primary">
                 {t('settings.monitoring.retentionTitle')}

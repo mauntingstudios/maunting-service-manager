@@ -77,6 +77,7 @@ describe('GeneralTab', () => {
       'monitoring_operator_enabled',
       'monitoring_customer_enabled',
       'monitoring_status_base_domain',
+      'monitoring_status_auto_subdomain_enabled',
       'monitoring_probe_retention_days',
       'monitoring_hourly_retention_days',
       'monitoring_daily_retention_days',

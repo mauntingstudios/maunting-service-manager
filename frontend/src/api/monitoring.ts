@@ -29,6 +29,9 @@ export interface MonitoringStatusPage {
   title: string
   description: string
   published: boolean
+  alert_failure_threshold: number | null
+  alert_recovery_threshold: number | null
+  alert_cooldown_seconds: number | null
   path_url: string | null
   canonical_url: string
   auto_subdomain: string | null
@@ -44,6 +47,9 @@ export interface MonitoringStatusPageUpdate {
   published?: boolean
   title?: string
   description?: string
+  alert_failure_threshold?: number | null
+  alert_recovery_threshold?: number | null
+  alert_cooldown_seconds?: number | null
 }
 
 export interface MonitoringDomainVerifyResult {
@@ -397,6 +403,168 @@ export function endOperatorMaintenanceWindow(
   payload: MaintenanceEndPayload,
 ): Promise<MonitoringMaintenanceWindow> {
   return api<MonitoringMaintenanceWindow>(`/monitoring/operator/maintenance/windows/${windowId}/end`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+}
+
+export type MonitoringProbeType =
+  | 'http'
+  | 'tcp'
+  | 'udp_mapping'
+  | 'process'
+  | 'minecraft_status'
+  | 'minecraft_query'
+  | 'source_query'
+
+export interface MonitoringTarget {
+  id: number
+  scope: MonitoringScope
+  probe_type: MonitoringProbeType
+  name: string
+  target_key: string | null
+  managed: boolean
+  user_id: number | null
+  server_id: number | null
+  status_page_id: number | null
+  public_visible: boolean
+  target_url: string | null
+  target_host: string | null
+  target_port: number | null
+  check_interval_seconds: number | null
+  timeout_seconds: number
+  enabled: boolean
+  last_checked_at: string | null
+  last_status: string | null
+  last_latency_ms: number | null
+  last_error_code: string | null
+  last_success: boolean | null
+  alert_failure_threshold: number | null
+  alert_recovery_threshold: number | null
+  alert_cooldown_seconds: number | null
+  created_at: string | null
+  updated_at: string | null
+}
+
+export interface MonitoringTargetPayload {
+  name: string
+  probe_type: MonitoringProbeType
+  target_url?: string | null
+  target_host?: string | null
+  target_port?: number | null
+  check_interval_seconds?: number | null
+  timeout_seconds?: number
+  enabled?: boolean
+  public_visible?: boolean
+}
+
+export function listServerTargets(serverId: number): Promise<MonitoringTarget[]> {
+  return api<MonitoringTarget[]>(`/monitoring/servers/${serverId}/targets`)
+}
+
+export function createServerTarget(
+  serverId: number,
+  payload: MonitoringTargetPayload,
+): Promise<MonitoringTarget> {
+  return api<MonitoringTarget>(`/monitoring/servers/${serverId}/targets`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+}
+
+export function updateServerTarget(
+  serverId: number,
+  targetId: number,
+  payload: Partial<MonitoringTargetPayload>,
+): Promise<MonitoringTarget> {
+  return api<MonitoringTarget>(`/monitoring/servers/${serverId}/targets/${targetId}`, {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  })
+}
+
+export function deleteServerTarget(serverId: number, targetId: number): Promise<void> {
+  return api<void>(`/monitoring/servers/${serverId}/targets/${targetId}`, { method: 'DELETE' })
+}
+
+export function listOperatorTargets(): Promise<MonitoringTarget[]> {
+  return api<MonitoringTarget[]>('/monitoring/operator/targets')
+}
+
+export function createOperatorTarget(payload: MonitoringTargetPayload): Promise<MonitoringTarget> {
+  return api<MonitoringTarget>('/monitoring/operator/targets', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+}
+
+export function updateOperatorTarget(
+  targetId: number,
+  payload: Partial<MonitoringTargetPayload>,
+): Promise<MonitoringTarget> {
+  return api<MonitoringTarget>(`/monitoring/operator/targets/${targetId}`, {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  })
+}
+
+export function deleteOperatorTarget(targetId: number): Promise<void> {
+  return api<void>(`/monitoring/operator/targets/${targetId}`, { method: 'DELETE' })
+}
+
+export type MonitoringIncidentStatus = 'investigating' | 'identified' | 'monitoring' | 'resolved'
+export type MonitoringIncidentImpact = 'none' | 'minor' | 'major' | 'critical'
+
+export interface MonitoringIncidentUpdate {
+  id: number
+  status: MonitoringIncidentStatus
+  message: string
+  created_at: string | null
+}
+
+export interface MonitoringIncident {
+  id: number
+  uuid: string
+  scope: MonitoringScope
+  status_page_id: number | null
+  target_id: number | null
+  server_id: number | null
+  title: string
+  summary: string
+  impact: MonitoringIncidentImpact
+  status: MonitoringIncidentStatus
+  is_automatic: boolean
+  started_at: string | null
+  resolved_at: string | null
+  created_at: string | null
+  updated_at: string | null
+  updates: MonitoringIncidentUpdate[]
+}
+
+export interface MonitoringIncidentCreate {
+  scope: MonitoringScope
+  title: string
+  summary?: string | null
+  impact?: MonitoringIncidentImpact
+  status?: MonitoringIncidentStatus
+}
+
+export function listIncidents(scope: MonitoringScope): Promise<MonitoringIncident[]> {
+  return api<MonitoringIncident[]>(`/monitoring/incidents?scope=${scope}`)
+}
+
+export function createIncident(payload: MonitoringIncidentCreate): Promise<MonitoringIncident> {
+  return api<MonitoringIncident>('/monitoring/incidents', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+}
+
+export function addIncidentUpdate(
+  incidentId: number,
+  payload: { status: MonitoringIncidentStatus; message?: string | null },
+): Promise<MonitoringIncident> {
+  return api<MonitoringIncident>(`/monitoring/incidents/${incidentId}/updates`, {
     method: 'POST',
     body: JSON.stringify(payload),
   })

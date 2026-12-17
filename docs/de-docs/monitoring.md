@@ -48,9 +48,13 @@ Kunden-Ziele hängen an einem Server (`scope = customer`, `server_id`,
 `source_query`. Das Prüfintervall wird beim Kompilieren auf das Kontingent des
 Zielinhabers gedeckelt; deswegen steht im kompilierten Check immer das
 wirksame Mindestintervall. Timeouts sind auf 1 bis 30 Sekunden begrenzt.
-HTTPS-Ziele werden nicht still auf HTTP umgebogen und bleiben dem panelseitigen
-Prüfer vorbehalten. Ist der Kunden-Schalter aus, enthält der Guardian-Payload
-keine `monitoring_checks`.
+HTTPS-Ziele werden nicht still auf HTTP umgebogen. Der Guardian-Compiler lässt
+sie aus und der Scheduler (`global_monitoring_customer_panel_checks`, alle 30 s)
+prüft fällige HTTPS-Ziele panelseitig über `run_panel_customer_https_checks`
+mit SSRF-Schutz und DNS-Pinning (nur öffentliche Adressen, Quelle `panel`).
+Erfolgsproben ab 1000 ms gelten als `degraded`; die Proben laufen durch
+dieselbe Alarmauswertung und Statusvorfall-Logik wie Agent-Proben. Ist der
+Kunden-Schalter aus, enthält der Guardian-Payload keine `monitoring_checks`.
 
 Der Agent liefert die Proben beim Sync zurück. Das Panel prüft dabei, dass das
 Ziel zum Server und zum Geltungsbereich `customer` gehört; fremde oder
@@ -95,6 +99,7 @@ Alle Werte liegen in den Panel-Einstellungen und werden über
 | `monitoring_alert_cooldown_seconds` | `300` | Mindestabstand zwischen Alarmen je Ziel (0 bis 86400) |
 | `monitoring_maintenance_notifications_enabled` | `true` | Start- und Endmeldung je Wartungsfenster |
 | `monitoring_status_base_domain` | leer | Zone für automatische Kunden-Subdomains; Fallback ist `cloudflare_default_zone` |
+| `monitoring_status_auto_subdomain_enabled` | `false` | Wildcard-DNS/TLS der Status-Zone bestätigt; nur dann wird `<slug>.<zone>` kanonisch |
 
 Ein Ziel oder eine Statusseite kann die drei Alarmwerte mit
 `alert_failure_threshold`, `alert_recovery_threshold` und
@@ -115,8 +120,8 @@ oder Absagen eines Fensters. Der andere Bereich bleibt unabhängig erreichbar.
 
 | Recht | Geltung | Umfang |
 | --- | --- | --- |
-| `monitoring.status_page.manage` | global | eigene Kunden-Statusseite, Domain, Alarmkanäle und Zustellprotokoll |
-| `monitoring.operator.manage` | global | Betreiber-Statusseite und Domain, Betreiber-Wartung, Betreiber-Alarmkanäle, Zugang während Panel-Wartung |
+| `monitoring.status_page.manage` | global | eigene Kunden-Statusseite, Domain, Alarmkanäle, Zustellprotokoll und manuelle Vorfälle |
+| `monitoring.operator.manage` | global | Betreiber-Statusseite und Domain, Betreiber-Wartung, freie Betreiber-Prüfziele und -Vorfälle, Betreiber-Alarmkanäle, Zugang während Panel-Wartung |
 | `server.monitoring.manage` | serverbezogen | Überwachungsziele eines Servers verwalten |
 | `server.maintenance.manage` | serverbezogen | Kunden-Wartungsfenster für einen Server starten, planen und beenden |
 | `ai.maintenance.manage` | global | KI-Wartungswerkzeuge nutzen (zusätzlich zum jeweiligen Fachrecht) |
@@ -170,8 +175,51 @@ Ein Owner erhält das unbeschränkte Kontingent (1 Sekunde Mindestintervall,
 keine Mengengrenzen, eigene Domain, 365 Tage Historie, Discord). Das
 Mindestintervall wird beim Kompilieren der Guardian-Prüfungen erzwungen. Die
 Mengengrenzen und Funktionsflags meldet `GET /api/monitoring/quota` zusammen
-mit dem Pass- und Schalterstatus; die Durchsetzung der Anzahlgrenzen beim
-Anlegen von Zielen setzt die Zielverwaltung voraus.
+mit dem Pass- und Schalterstatus. Die Zielverwaltung setzt die Grenzen beim
+Anlegen durch: `monitoring_max_endpoints` zählt alle Kunden-Ziele des Kontos,
+`monitoring_max_servers` zählt verschiedene Server-IDs; ein neuer Server zählt
+gegen das Server-Limit. Überschreitungen lehnt die API mit `403` und einer
+deutschen Meldung ab.
+
+## Zielverwaltung, Vorfälle und Statusseiten-Overrides
+
+Kunden-Ziele werden je Server über folgende Routen verwaltet (Recht
+`server.monitoring.manage`, Audit `monitoring.target.create/update/delete`):
+
+- `GET`/`POST /api/monitoring/servers/{server_id}/targets`
+- `PUT`/`DELETE /api/monitoring/servers/{server_id}/targets/{target_id}`
+
+Erlaubt sind `http` (nur `http://` oder `https://`), `tcp`, `udp_mapping`,
+`process`, `minecraft_status`, `minecraft_query` und `source_query`. Das Setzen
+von `public_visible` verknüpft das Ziel mit der eigenen Kunden-Statusseite
+(`status_page_id`) bzw. entfernt die Verknüpfung wieder; ausgeblendete Ziele
+werden weiter überwacht. Betreiber legen freie Prüfziele (`http` oder `tcp`)
+über `GET`/`POST /api/monitoring/operator/targets` und
+`PUT`/`DELETE /api/monitoring/operator/targets/{target_id}` an (Recht
+`monitoring.operator.manage`); `public_visible` verknüpft sie mit der
+Betreiber-Statusseite. Automatisch verwaltete Ziele mit `target_key` sind
+schreibgeschützt (`409`). Die Synchronisation setzt verwaltete Betreiber-Ziele
+auf `public_visible = true` und verknüpft sie mit der Betreiber-Seite.
+
+Statusvorfälle sind über die API erreichbar:
+
+- `GET /api/monitoring/incidents?scope=customer|operator`
+- `POST /api/monitoring/incidents` mit `scope`, `title`, `summary`, `impact`
+  und `status`
+- `POST /api/monitoring/incidents/{incident_id}/updates` mit `status` und
+  `message`
+
+Kunden benötigen `monitoring.status_page.manage` und sehen nur ihre eigenen
+Vorfälle; Betreiber benötigen `monitoring.operator.manage`. Manuelle Vorfälle
+werden mit der jeweiligen Statusseite verknüpft und erscheinen dort wie
+automatische Vorfälle; jede Änderung schreibt ein Update in die Timeline und
+einen Audit-Eintrag (`monitoring.incident.create/update`). Automatische
+Vorfälle entstehen weiterhin aus der Alarmauswertung, sobald ein öffentliches
+Ziel mit Statusseite den Ausfallschwellwert erreicht. Die drei Alarmwerte
+(`alert_failure_threshold`, `alert_recovery_threshold`,
+`alert_cooldown_seconds`) lassen sich zusätzlich je Statusseite über
+`PUT /api/monitoring/status-page` (bzw. die Betreiber-Route) setzen; ein
+explizites `null` entfernt den Override.
 
 ## Wartungsmodus
 
@@ -343,17 +391,22 @@ Tagline) aus dem bestehenden Branding-System. Dazu gehören:
 - `/status/robots.txt` und `/status/sitemap.xml`
 
 Die Betreiber-Seite zeigt die veröffentlichten Betreiber-Ziele nach Gruppen,
-aktive und geplante Wartungen sowie öffentliche Vorfälle. Sie ist auch dann
-sichtbar, wenn noch keine eigene Seite gespeichert wurde; der Schalter
-`monitoring_operator_enabled` muss an sein. Langsame Erfolgsproben ab 1000 ms
+aktive und geplante Wartungen sowie öffentliche Vorfälle. Es erscheinen nur
+Betreiber-Ziele mit `public_visible = true` (automatisch verwaltete Ziele werden
+so synchronisiert, freie Ziele schaltet der Betreiber frei). Für den
+Wartungsteil gelten nur Betreiber-, Panel-, Komponenten- und Server-Fenster mit
+`user_id IS NULL`; Kunden-Server-Wartungen erscheinen nie auf der
+Betreiber-Seite. Die Seite ist auch dann sichtbar, wenn noch keine eigene Seite
+gespeichert wurde; der Schalter `monitoring_operator_enabled` muss an sein. Langsame Erfolgsproben ab 1000 ms
 erscheinen als `Beeinträchtigt`; letzte Wartungsproben bleiben als `Wartung`
 sichtbar.
 
 ### Kunden-Seite
 
 Jedes Konto hat höchstens eine Statusseite. Sie wird über
-`GET`/`PUT /api/monitoring/status-page` verwaltet (Slug, Titel, Beschreibung,
-`published`) und ist unter `/s/<slug>` erreichbar. Auf der Seite erscheinen die
+`GET`/`PUT /api/monitoring/status-page` verwaltet (Titel, Beschreibung,
+`published` sowie optionale Alarm-Overrides) und ist unter `/s/<slug>`
+erreichbar. Auf der Seite erscheinen die
 öffentlich sichtbaren Ziele des Kontos (`enabled` und `public_visible`), nach
 Servern gestapelt; der sichtbare Zustand eines Servers ist der schlechteste
 Zustand seiner Ziele. Kunden haben kein eigenes Branding und kein Widget.
@@ -366,8 +419,13 @@ veröffentlichte, eingeschaltete Seiten.
 
 `monitoring_status_base_domain` legt die Zone für automatische
 Kunden-Subdomains fest (`<slug>.<zone>`); ist sie leer, greift
-`cloudflare_default_zone`. Die kanonische URL wird in dieser Reihenfolge
-gewählt: verifizierte eigene Domain, automatische Subdomain, Pfad `/s/<slug>`.
+`cloudflare_default_zone`. Die automatische Subdomain wird nur genutzt, wenn
+`monitoring_status_auto_subdomain_enabled` auf `true` steht und eine Zone
+gesetzt ist. Die kanonische URL wird in dieser Reihenfolge gewählt:
+verifizierte eigene Domain, automatische Subdomain (nur mit aktivierter
+Wildcard-Freigabe), Pfad `/s/<slug>`. Ohne Freigabe bleibt `auto_subdomain`
+leer; die API liefert und die Oberfläche zeigt dann den Pfad-Link als
+kanonische Adresse.
 Die Middleware `StatusHostMiddleware` schreibt für Status-Hosts nur den
 internen Pfad um (`/` auf `/status` bzw. `/s/<slug>`, dazu `/robots.txt`,
 `/sitemap.xml` und beim Betreiber `/badge.svg`). Auf einem Status-Host sind
@@ -381,9 +439,11 @@ DNS-Einträge noch ein Wildcard-Zertifikat für `<zone>` an. Damit eine
 automatische Subdomain tatsächlich lädt, muss der Betreiber beim DNS-Anbieter
 `*.<zone>` auf das Panel zeigen lassen und Caddy so konfigurieren, dass es die
 Wildcard-Domain samt gültigem Zertifikat ausliefert (Wildcard-Zertifikat oder
-On-Demand-TLS). Ohne diese Einrichtung funktioniert die Seite weiter über den
-Pfad `/s/<slug>`; die automatische Subdomain erscheint dann nur als kanonische
-URL und nicht als erreichbarer Host.
+On-Demand-TLS). Erst danach darf `monitoring_status_auto_subdomain_enabled`
+eingeschaltet werden. Bleibt die Freigabe aus, nutzen Statusseiten den
+erreichbaren Pfad `/s/<slug>` als kanonische URL, statt auf einen toten
+Auto-Subdomain-Host zu zeigen. Die Middleware `StatusHostMiddleware` leitet
+Status-Hosts weiterhin anhand der Zone um, auch wenn die Freigabe aus ist.
 
 ### Eigene Domain
 
@@ -506,6 +566,7 @@ Im Worker-Modus (`MSM_WORKER_MODE=worker`) laufen die Monitoring-Jobs:
 | Job | Takt | Aufgabe |
 | --- | --- | --- |
 | `global_monitoring_operator_checks` | alle 30 s | fällige Betreiber-Ziele prüfen und Proben schreiben |
+| `global_monitoring_customer_panel_checks` | alle 30 s | fällige HTTPS-Kundenziele panelseitig mit SSRF-Schutz prüfen und Proben schreiben |
 | `global_monitoring_rollups` | stündlich, Minute 5 (UTC) | Stundenwerte (48 h Rückblick, idempotent) und Tageswerte (2 Tage) verdichten |
 | `global_monitoring_retention` | täglich 03:30 UTC | abgelaufene Proben und Verdichtungen nach den drei Fristen löschen |
 | `global_maintenance_windows` | alle 30 s | geplante Fenster starten, abgelaufene beenden, Panel-Drain erneuern, fällige Fenster bei ausgeschaltetem Bereich abbrechen |
@@ -529,7 +590,9 @@ Für die automatische Status-Zone gilt: Wildcard-DNS und Wildcard-TLS werden
 nicht vom Panel angelegt. Der Betreiber muss den Wildcard-Eintrag
 `*.<zone>` beim DNS-Anbieter auf den Panel-Server zeigen lassen und Caddy für
 die Wildcard-Domain konfigurieren, damit Caddy ein passendes Zertifikat
-ausstellt. Für eigene Domains legt der Betreiber TXT- und A-Record an; das
+ausstellt. Erst wenn das läuft, schaltet er
+`monitoring_status_auto_subdomain_enabled` ein; vorher bleibt `/s/<slug>`
+kanonisch. Für eigene Domains legt der Betreiber TXT- und A-Record an; das
 Panel verifiziert sie, schreibt den Vhost und Caddy stellt das Zertifikat für
 genau diese Domain automatisch aus.
 
@@ -547,7 +610,8 @@ MSM_TEST_DATABASE_URL="postgresql://postgres@127.0.0.1:15499/postgres" \
   tests/test_monitoring_alert_pipeline.py \
   tests/test_maintenance_mode.py \
   tests/test_monitoring_status_pages.py \
-  tests/test_monitoring_end_to_end.py
+  tests/test_monitoring_end_to_end.py \
+  tests/test_monitoring_p3.py
 ```
 
 Die Agent-Tests für Wartung und Monitoring liegen unter

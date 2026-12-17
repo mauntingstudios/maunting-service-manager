@@ -21,11 +21,15 @@ import { toast } from '@/stores/toastStore'
 import { usePublicSettingsStore } from '@/stores/publicSettingsStore'
 import { useHasPermission } from '@/hooks/useHasPermission'
 import { still } from '@/lib/still'
-import { statusUrl } from './format'
+import { parseOptionalInt, statusUrl } from './format'
 
 interface StatusPageSectionProps {
   scope: MonitoringScope
   quota: MonitoringQuota | null
+}
+
+function thresholdText(value: number | null | undefined): string {
+  return value != null ? String(value) : ''
 }
 
 /** Statusseiten-Verwaltung für Kunden und Betreiber (4.5). */
@@ -44,6 +48,9 @@ export function StatusPageSection({ scope, quota }: StatusPageSectionProps) {
   const [title, setTitle] = useState('')
   const [description, setDescription] = useState('')
   const [published, setPublished] = useState(false)
+  const [failureThreshold, setFailureThreshold] = useState('')
+  const [recoveryThreshold, setRecoveryThreshold] = useState('')
+  const [cooldownSeconds, setCooldownSeconds] = useState('')
   const [domainInput, setDomainInput] = useState('')
   const [domainBusy, setDomainBusy] = useState<'save' | 'verify' | 'remove' | null>(null)
   const [verifyResult, setVerifyResult] = useState<MonitoringDomainVerifyResult | null>(null)
@@ -57,6 +64,9 @@ export function StatusPageSection({ scope, quota }: StatusPageSectionProps) {
       setTitle(res.title)
       setDescription(res.description)
       setPublished(res.published)
+      setFailureThreshold(thresholdText(res.alert_failure_threshold))
+      setRecoveryThreshold(thresholdText(res.alert_recovery_threshold))
+      setCooldownSeconds(thresholdText(res.alert_cooldown_seconds))
       setDomainInput(res.custom_domain ?? '')
     } catch (err: unknown) {
       setLoadError(true)
@@ -95,11 +105,17 @@ export function StatusPageSection({ scope, quota }: StatusPageSectionProps) {
         title: title.trim(),
         description: description.trim(),
         published,
+        alert_failure_threshold: parseOptionalInt(failureThreshold),
+        alert_recovery_threshold: parseOptionalInt(recoveryThreshold),
+        alert_cooldown_seconds: parseOptionalInt(cooldownSeconds),
       })
       setPage(res)
       setTitle(res.title)
       setDescription(res.description)
       setPublished(res.published)
+      setFailureThreshold(thresholdText(res.alert_failure_threshold))
+      setRecoveryThreshold(thresholdText(res.alert_recovery_threshold))
+      setCooldownSeconds(thresholdText(res.alert_cooldown_seconds))
       toast.success(t('monitoring.saved'))
     } catch (err: unknown) {
       toast.error(err instanceof SanitizedApiError ? err.message : t('monitoring.saveFailed'))
@@ -229,6 +245,49 @@ export function StatusPageSection({ scope, quota }: StatusPageSectionProps) {
               onChange={(event) => setDescription(event.target.value)}
               maxLength={500}
               rows={3}
+              disabled={saving}
+            />
+          </div>
+        </div>
+
+        <div className="space-y-2 border-t border-outline-variant/30 pt-4">
+          <div>
+            <p className="font-headline text-body-md font-semibold text-primary">
+              {t('monitoring.statusPage.alertOverridesTitle')}
+            </p>
+            <p className="text-xs text-on-surface-variant">
+              {t('monitoring.statusPage.alertOverridesHint')}
+            </p>
+          </div>
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+            <Input
+              label={t('monitoring.statusPage.alertFailureThreshold')}
+              type="number"
+              min={1}
+              max={100}
+              placeholder={t('monitoring.statusPage.alertOverridePlaceholder')}
+              value={failureThreshold}
+              onChange={(event) => setFailureThreshold(event.target.value)}
+              disabled={saving}
+            />
+            <Input
+              label={t('monitoring.statusPage.alertRecoveryThreshold')}
+              type="number"
+              min={1}
+              max={100}
+              placeholder={t('monitoring.statusPage.alertOverridePlaceholder')}
+              value={recoveryThreshold}
+              onChange={(event) => setRecoveryThreshold(event.target.value)}
+              disabled={saving}
+            />
+            <Input
+              label={t('monitoring.statusPage.alertCooldownSeconds')}
+              type="number"
+              min={0}
+              max={86400}
+              placeholder={t('monitoring.statusPage.alertOverridePlaceholder')}
+              value={cooldownSeconds}
+              onChange={(event) => setCooldownSeconds(event.target.value)}
               disabled={saving}
             />
           </div>

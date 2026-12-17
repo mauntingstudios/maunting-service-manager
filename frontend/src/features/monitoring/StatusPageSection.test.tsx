@@ -40,6 +40,9 @@ function makePage(
     title: 'Status',
     description: 'Beschreibung',
     published: true,
+    alert_failure_threshold: null,
+    alert_recovery_threshold: null,
+    alert_cooldown_seconds: null,
     path_url: scope === 'customer' ? '/s/meine-statusseite' : '/status',
     canonical_url: '',
     auto_subdomain: scope === 'customer' ? 'meine-statusseite.status.example.de' : null,
@@ -109,6 +112,9 @@ describe('StatusPageSection', () => {
         title: 'Neuer Titel',
         description: 'Beschreibung',
         published: false,
+        alert_failure_threshold: null,
+        alert_recovery_threshold: null,
+        alert_cooldown_seconds: null,
       })
     })
   })
