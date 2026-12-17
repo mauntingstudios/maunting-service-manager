@@ -81,7 +81,8 @@ Durchschnitts- und p95-Latenz nur mit erfolgreichen Proben
 die eingestellte Zahl Kalendertage (Standard 365).
 
 Die öffentliche Uptime-Historie einer Kunden-Seite ist zusätzlich auf
-`monitoring_uptime_history_days` des Kontos begrenzt.
+`monitoring_uptime_history_days` des Kontos begrenzt; die Betreiber-Seite zeigt
+immer 90 Tage.
 
 ## Schalter, Einstellungen und Rechte
 
@@ -131,6 +132,9 @@ Owner umgehen die Rechteprüfung. Team-Weitergaben laufen über
 gedeckelt: Ein Mitglied erhält `server.monitoring.manage` oder
 `server.maintenance.manage` nur, solange der Gründer dasselbe Recht auf dem
 Server selbst hält. Verliert der Gründer es, erlischt die Weitergabe sofort.
+`/api/permissions/me` liefert wirksame Serverrechte daher samt Team-Weitergaben
+in `server_keys`; Oberfläche und Desktop-App sehen dieselben Rechte wie der
+Server-Endpunkt.
 
 Der Abruf von `/api/monitoring/quota` genügt einem angemeldeten Konto. Die
 Statusseiten- und Alarmrouten prüfen zusätzlich das globale Recht; Kunden sehen
@@ -148,7 +152,9 @@ seiner Rollen (`RoleMonitoringQuota`). Ohne Rollenwert oder ohne passende Rolle
 bleibt das Konto unbegrenzt. Owner sind immer unbegrenzt. Die Werte werden über
 `GET` und `PUT /api/roles/{role_id}/monitoring-quota` gelesen und gesetzt (für
 `PUT` ist zusätzlich `roles.manage` nötig); bei aktivem Pass antwortet `PUT` mit
-`409`, weil dann allein die Pass-Stufe zählt.
+`409`, weil dann allein die Pass-Stufe zählt. Die Rollenverwaltung zeigt diese
+Felder an, solange der Pass aus ist; bei aktivem Pass erscheint nur der Hinweis
+auf die Pass-Stufen.
 
 ## Pass-Stufen und Kontingente
 
@@ -366,7 +372,8 @@ beliebige Adresse eintragen. Für den Versand muss E-Mail im Panel konfiguriert
 sein (SMTP mit Host und Benutzer oder Resend-API-Key, `EmailService.is_configured`).
 Fehlt die Konfiguration, endet die Zustellung mit `failed` und
 `email_not_configured`; der Alarm bleibt im Protokoll sichtbar, wird aber nicht
-zugestellt.
+zugestellt. Bekannte Fehlercodes im Zustellprotokoll zeigt die Oberfläche als
+übersetzte Meldung; unbekannte technische Werte bleiben im Klartext.
 
 **Discord.** Der Webhook muss auf `discord.com/api/webhooks/` oder
 `discordapp.com/api/webhooks/` zeigen. Die URL wird verschlüsselt gespeichert
@@ -413,7 +420,9 @@ Zustand seiner Ziele. Kunden haben kein eigenes Branding und kein Widget.
 Nur veröffentlichte Seiten stehen öffentlich zur Verfügung; unveröffentlichte
 Seiten, unbekannte Slugs und abgeschaltete Bereiche liefern `404` mit
 `noindex,nofollow` und ohne alte Seiteninhalte. Die Sitemap führt nur
-veröffentlichte, eingeschaltete Seiten.
+veröffentlichte, eingeschaltete Seiten. In der Verwaltungsoberfläche erscheinen
+bei Entwürfen weder aktive Statusseiten-Links noch Betreiber-Badge oder
+Embed-/Sitemap-Links; die Adresse bleibt als Text mit Kopierknopf sichtbar.
 
 ### Domain-Zone und automatische Subdomains
 
@@ -467,7 +476,9 @@ Panel einen Prüftoken. Für die Verifikation müssen zwei DNS-Einträge stimmen
 Erst wenn beide stimmen, schreibt das Panel den Caddy-Vhost über den
 Root-Helfer `/usr/local/sbin/msm-caddy apply-status <page_id>` nach
 `/etc/caddy/conf.d/status_<page_id>.conf`, prüft die Caddy-Konfiguration und
-lädt Caddy neu. Der Vhost enthält `log { output discard }` und
+lädt Caddy neu. Eine bestehende Domain bleibt auch dann entfernbar, wenn die Freigabe nach
+einem Downgrade fehlt; die Oberfläche blendet dann nur das Anlegen und Prüfen
+aus. Der Vhost enthält `log { output discard }` und
 `request_body { max_size 1MB }`, leitet nur die Statuspfade (`/`,
 `/robots.txt`, `/sitemap.xml`, `/badge.svg`, `/status*`, `/s/*`) an
 `127.0.0.1:8000` weiter, beantwortet alles andere mit `404` und lässt Caddy das
