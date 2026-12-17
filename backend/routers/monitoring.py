@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session
 from database import get_db
 from dependencies import (
     get_current_user,
+    get_optional_user,
     require_global,
     require_server_permission,
     verify_csrf,
@@ -134,7 +135,7 @@ def _clean_text(value: str | None, *, field: str, max_length: int) -> str | None
     cleaned = value.strip()
     if len(cleaned) > max_length:
         raise HTTPException(status_code=400, detail=f"{field} ist zu lang.")
-    if any(ord(ch) < 32 for ch in cleaned.replace("\n", "").replace("\t", "")):
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in cleaned):
         raise HTTPException(status_code=400, detail=f"Ungueltige Zeichen in {field}.")
     return cleaned
 
@@ -458,7 +459,9 @@ def end_server_maintenance(
 ) -> dict:
     require_server_permission(user, server_id, db, "server.maintenance.manage")
     server = _server_or_404(db, server_id)
-    window = maintenance_service.end_server_maintenance(db, server=server, restart=req.restart)
+    window = maintenance_service.end_server_maintenance(
+        db, server=server, restart=req.restart, user_id=user.id
+    )
     return maintenance_service.serialize_window_for_response(window)
 
 
@@ -474,9 +477,19 @@ def get_operator_maintenance_overview(
 
 
 @router.get("/maintenance/public")
-def get_public_maintenance_status(db: Session = Depends(get_db)) -> dict:
-    """Oeffentliche Wartungsdaten fuer Statusseiten (4.5) und Middleware."""
-    return maintenance_service.public_status_snapshot(db)
+def get_public_maintenance_status(
+    db: Session = Depends(get_db),
+    user: User | None = Depends(get_optional_user),
+) -> dict:
+    """Oeffentliche Wartungsdaten fuer Statusseiten (4.5) und Middleware.
+
+    Anonym und fuer Betreiber erscheinen nur Betreiber-, Panel- und
+    Komponentenfenster; angemeldete Kunden sehen zusaetzlich ihre eigenen
+    Server-Wartungen, nie die fremder Konten.
+    """
+    return maintenance_service.public_status_snapshot(
+        db, customer_user_id=user.id if user is not None else None
+    )
 
 
 @router.post("/operator/maintenance/servers/{server_id}/start", dependencies=[Depends(verify_csrf)])
@@ -531,7 +544,9 @@ def end_operator_server_maintenance(
     _: User = Depends(_operator_guard),
 ) -> dict:
     server = _server_or_404(db, server_id)
-    window = maintenance_service.end_server_maintenance(db, server=server, restart=req.restart)
+    window = maintenance_service.end_server_maintenance(
+        db, server=server, restart=req.restart, user_id=None
+    )
     return maintenance_service.serialize_window_for_response(window, operator=True)
 
 
@@ -588,7 +603,9 @@ def end_node_maintenance(
     _: User = Depends(_operator_guard),
 ) -> dict:
     node = _node_or_404(db, node_id)
-    target = maintenance_service.find_open_window(db, scope="node", node_id=node.id)
+    target = maintenance_service.find_open_window(
+        db, scope="node", node_id=node.id, user_id=None
+    )
     if target is None:
         raise HTTPException(
             status_code=404,
@@ -653,7 +670,7 @@ def end_component_maintenance(
 ) -> dict:
     key = maintenance_service.validate_component(component_key)
     target = maintenance_service.find_open_window(
-        db, scope="component", component_key=key
+        db, scope="component", component_key=key, user_id=None
     )
     if target is None:
         raise HTTPException(
@@ -707,7 +724,7 @@ def end_panel_maintenance(
     db: Session = Depends(get_db),
     _: User = Depends(_operator_guard),
 ) -> dict:
-    target = maintenance_service.find_open_window(db, scope="panel")
+    target = maintenance_service.find_open_window(db, scope="panel", user_id=None)
     if target is None:
         raise HTTPException(
             status_code=404,

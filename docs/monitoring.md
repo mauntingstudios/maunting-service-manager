@@ -172,7 +172,8 @@ desired state `stopped`). The Guardian receives state `maintenance` with
 server stays in maintenance until the window ends or `ends_at` passes. A
 scheduled window must start in the future; overlapping windows return `409`.
 Ending the window removes the badge and Guardian state; `restart` starts the
-server afterwards.
+server afterwards. Customers only end their own windows; operator windows on
+the same server stay hidden from them (`404`).
 
 During the window, failed probes are stored as `maintenance` and trigger neither
 an alert nor a public incident. The status page shows the maintenance badge,
@@ -192,18 +193,27 @@ switch. It has four scopes:
   `shop`, `search`, `docs` or `backups`.
 - **Panel**: `.../panel/start|schedule|end`.
 
+Operator end endpoints only match operator windows (`user_id IS NULL`), never
+customer windows; customer AI tools only end their own windows.
+
 Panel maintenance enables the drain with its own reason. Regular users and API
 callers get `503` with `Retry-After` and JSON code `panel_maintenance`; HTML
 requests get a maintenance page. Accounts with `monitoring.operator.manage`
 continue through access cookie or Bearer token. Exempt are `/api/auth/*`,
 `/api/health`, `/api/version`, `/api/monitoring/maintenance/public`, `/status*`,
 `/s/*` and `/assets/*`, so public status pages and the public maintenance status
-stay reachable. Ending panel maintenance removes the drain.
+stay reachable. WebSocket connections (such as `/api/events/ws`) are rejected
+for non-operators with close code `1013`; operators with
+`monitoring.operator.manage` pass through the Bearer subprotocol as well.
+Ending panel maintenance removes the drain.
 
 `GET /api/monitoring/maintenance/public` returns active and planned windows
-without `operator_note`; the middleware uses the same snapshot. The scheduler
-starts due and ends expired windows every 30 seconds; if a scope is switched off
-meanwhile, due scheduled windows of that scope are cancelled.
+without `operator_note`; the middleware uses the same snapshot. Anonymous
+callers and operators only see operator, panel and component windows; signed-in
+customers additionally see only their own server maintenance, never server IDs
+or names of other accounts. The scheduler starts due and ends expired windows
+every 30 seconds; if a scope is switched off meanwhile, due scheduled windows of
+that scope are cancelled.
 
 ### Maintenance via AI
 
@@ -290,7 +300,11 @@ content. The sitemap lists only published pages of enabled scopes.
 URL order is: verified custom domain, automatic subdomain, path `/s/<slug>`.
 For status hosts, `StatusHostMiddleware` only rewrites the internal path (`/`
 to `/status` or `/s/<slug>`, plus `/robots.txt`, `/sitemap.xml` and
-`/badge.svg` for the operator).
+`/badge.svg` for the operator). A status host only serves status paths (`/`,
+`/robots.txt`, `/sitemap.xml`, `/badge.svg` for the operator,
+`/status/status.css` and its own status page); every other path such as
+`/login`, `/api/...` or `/assets/...` gets `404` from the middleware. A status
+domain therefore never serves the panel.
 
 **Wildcard DNS and TLS are not automatic.** The panel creates neither DNS
 records nor a wildcard certificate for `<zone>`. For an automatic subdomain to
@@ -322,10 +336,12 @@ requires two DNS records:
 Only when both match does the panel write the Caddy vhost through the root
 helper `/usr/local/sbin/msm-caddy apply-status <page_id>` to
 `/etc/caddy/conf.d/status_<page_id>.conf`, validate the Caddy configuration and
-reload Caddy. The vhost contains `log { output discard }`, proxies to
-`127.0.0.1:8000` and lets Caddy obtain the TLS certificate for the domain
-automatically. If verification or applying fails, the domain stays unverified
-and the vhost is removed. Removing the domain deletes the vhost via
+reload Caddy. The vhost contains `log { output discard }` and
+`request_body { max_size 1MB }`, proxies only the status paths (`/`,
+`/robots.txt`, `/sitemap.xml`, `/badge.svg`, `/status*`, `/s/*`) to
+`127.0.0.1:8000`, answers everything else with `404` and lets Caddy obtain the
+TLS certificate for the domain automatically. If verification or applying
+fails, the domain stays unverified and the vhost is removed. Removing the domain deletes the vhost via
 `remove-status` and reloads Caddy. A changed domain must be verified again.
 
 ## Privacy and Security

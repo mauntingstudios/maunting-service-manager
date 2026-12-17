@@ -128,6 +128,7 @@ def _find_operator_window(
     query = db.query(MonitoringMaintenanceWindow).filter(
         MonitoringMaintenanceWindow.scope == scope,
         MonitoringMaintenanceWindow.status.in_(("active", "scheduled")),
+        MonitoringMaintenanceWindow.user_id.is_(None),
     )
     if scope == "server":
         query = query.filter(MonitoringMaintenanceWindow.server_id == server_id)
@@ -286,7 +287,10 @@ def ausfuehren_server_maintenance(db: Session, rahmen: _AusfuehrungsRahmen) -> _
             )
         elif action == "end":
             window = maintenance.end_server_maintenance(
-                db, server=server, restart=bool(payload.get("restart"))
+                db,
+                server=server,
+                restart=bool(payload.get("restart")),
+                user_id=rahmen.active_user.id,
             )
         else:
             raise AiActionValidationError("Unbekannte Wartungsaktion")

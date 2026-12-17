@@ -184,7 +184,8 @@ kein 4-Stunden-Deckel. Der Server bleibt in Wartung, bis das Fenster beendet
 wird oder `ends_at` abläuft. Ein geplantes Fenster muss in der Zukunft
 beginnen; überschneidende Fenster werden mit `409` abgelehnt. Beim Ende
 verschwindet das Badge, der Guardian-Zustand wird entfernt und mit `restart`
-lässt sich der Server danach starten.
+lässt sich der Server danach starten. Kunden beenden nur eigene Fenster;
+Betreiberfenster auf demselben Server bleiben ihnen verborgen (`404`).
 
 Während des Fensters werden Fehlproben als `maintenance` gespeichert und lösen
 weder Alarm noch öffentlichen Vorfall aus. Die Statusseite zeigt das
@@ -204,6 +205,9 @@ Betreiber-Schalter. Sie kennt vier Geltungsbereiche:
   `shop`, `search`, `docs` oder `backups`.
 - **Panel**: `.../panel/start|schedule|end`.
 
+Die Betreiber-Endpunkte treffen nur Betreiberfenster (`user_id IS NULL`), nie
+Kundenfenster; Kunden-KI-Werkzeuge beenden nur eigene Fenster.
+
 Die Panel-Wartung aktiviert den Drain mit eigenem Grund. Reguläre Benutzer und
 API-Aufrufer erhalten `503` mit `Retry-After` und im JSON den Code
 `panel_maintenance`; HTML-Aufrufe bekommen eine Wartungsseite. Konten mit
@@ -211,13 +215,18 @@ API-Aufrufer erhalten `503` mit `Retry-After` und im JSON den Code
 durch. Freigestellt sind außerdem `/api/auth/*`, `/api/health`, `/api/version`,
 `/api/monitoring/maintenance/public`, `/status*`, `/s/*` und `/assets/*`.
 Öffentliche Statusseiten und der öffentliche Wartungsstatus bleiben damit
-erreichbar. Beim Ende wird der Drain entfernt.
+erreichbar. WebSocket-Verbindungen (etwa `/api/events/ws`) lehnt die Middleware
+für Nicht-Betreiber mit Close-Code `1013` ab; Betreiber mit
+`monitoring.operator.manage` werden auch über das Bearer-Subprotokoll
+durchgelassen. Beim Ende wird der Drain entfernt.
 
 `GET /api/monitoring/maintenance/public` liefert aktive und geplante Fenster
-ohne `operator_note`; die Middleware nutzt denselben Snapshot. Der Scheduler
-prüft alle 30 Sekunden fällige und abgelaufene Fenster; wird ein Bereich
-währenddessen abgeschaltet, werden fällige geplante Fenster dieses Bereichs
-abgebrochen.
+ohne `operator_note`; die Middleware nutzt denselben Snapshot. Anonym und für
+Betreiber erscheinen nur Betreiber-, Panel- und Komponentenfenster; angemeldete
+Kunden sehen zusätzlich ausschließlich ihre eigenen Server-Wartungen, nie
+Server-IDs oder Namen fremder Konten. Der Scheduler prüft alle 30 Sekunden
+fällige und abgelaufene Fenster; wird ein Bereich währenddessen abgeschaltet,
+werden fällige geplante Fenster dieses Bereichs abgebrochen.
 
 ### Wartung durch die KI
 
@@ -313,7 +322,11 @@ Kunden-Subdomains fest (`<slug>.<zone>`); ist sie leer, greift
 gewählt: verifizierte eigene Domain, automatische Subdomain, Pfad `/s/<slug>`.
 Die Middleware `StatusHostMiddleware` schreibt für Status-Hosts nur den
 internen Pfad um (`/` auf `/status` bzw. `/s/<slug>`, dazu `/robots.txt`,
-`/sitemap.xml` und beim Betreiber `/badge.svg`).
+`/sitemap.xml` und beim Betreiber `/badge.svg`). Auf einem Status-Host sind
+ausschließlich die Statuspfade erreichbar (`/`, `/robots.txt`, `/sitemap.xml`,
+`/badge.svg` beim Betreiber, `/status/status.css` und die eigene Statusseite);
+alle anderen Pfade wie `/login`, `/api/...` oder `/assets/...` beantwortet die
+Middleware mit `404`. Eine Status-Domain liefert damit nie das Panel.
 
 **Wildcard-DNS und TLS sind nicht automatisch.** Das Panel legt weder
 DNS-Einträge noch ein Wildcard-Zertifikat für `<zone>` an. Damit eine
@@ -346,10 +359,13 @@ Panel einen Prüftoken. Für die Verifikation müssen zwei DNS-Einträge stimmen
 Erst wenn beide stimmen, schreibt das Panel den Caddy-Vhost über den
 Root-Helfer `/usr/local/sbin/msm-caddy apply-status <page_id>` nach
 `/etc/caddy/conf.d/status_<page_id>.conf`, prüft die Caddy-Konfiguration und
-lädt Caddy neu. Der Vhost enthält `log { output discard }`, leitet an
-`127.0.0.1:8000` weiter und lässt Caddy das TLS-Zertifikat für die Domain
-automatisch ausstellen. Schlägt die Verifikation oder das Anwenden fehl, bleibt
-die Domain unverifiziert und der Vhost wird entfernt. Beim Entfernen der Domain
+lädt Caddy neu. Der Vhost enthält `log { output discard }` und
+`request_body { max_size 1MB }`, leitet nur die Statuspfade (`/`,
+`/robots.txt`, `/sitemap.xml`, `/badge.svg`, `/status*`, `/s/*`) an
+`127.0.0.1:8000` weiter, beantwortet alles andere mit `404` und lässt Caddy das
+TLS-Zertifikat für die Domain automatisch ausstellen. Schlägt die Verifikation
+oder das Anwenden fehl, bleibt die Domain unverifiziert und der Vhost wird
+entfernt. Beim Entfernen der Domain
 löscht der Helfer `remove-status` den Vhost und lädt Caddy neu. Eine geänderte
 Domain muss erneut verifiziert werden.
 

@@ -18,6 +18,7 @@ import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
+from starlette.websockets import WebSocketDisconnect
 
 from cookies import lies_zugangstoken
 from models import (
@@ -47,8 +48,9 @@ from services import (
     scheduler_service,
     server_lifecycle_service,
 )
-from services.ai_action_errors import AiActionValidationError
-from services.ai_proposals.base import AufgabenKontext, GuardianKontext
+from services.ai_action_errors import AiActionStateError, AiActionValidationError
+from services.ai_proposals import maintenance_proposals
+from services.ai_proposals.base import AufgabenKontext, GuardianKontext, _AusfuehrungsRahmen
 from services.ai_voice import interactions as voice_interactions
 from services.auth_service import AuthService
 from services.guardian_runtime_compiler import canonical_payload_hash
@@ -376,6 +378,163 @@ def test_customer_maintenance_end_without_and_with_restart(
     assert ops[-1] == (server.id, "start")
     assert server.guardian_maintenance_json is None
     assert server.desired_power_state == "running"
+
+
+def test_customer_cannot_end_operator_maintenance_and_operator_cannot_end_customer_window(
+    db: Session,
+    client: TestClient,
+    owner_cookies: dict,
+    regular_user: User,
+    user_cookies: dict,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _fake_lifecycle(monkeypatch)
+    server = _server(db)
+    _allow_server(db, regular_user, server, "server.view", "server.maintenance.manage")
+
+    res = client.post(
+        f"/api/monitoring/operator/maintenance/servers/{server.id}/start",
+        cookies=owner_cookies,
+        headers=_csrf(owner_cookies),
+        json={},
+    )
+    assert res.status_code == 200, res.text
+    denied = client.post(
+        f"/api/monitoring/servers/{server.id}/maintenance/end",
+        cookies=user_cookies,
+        headers=_csrf(user_cookies),
+        json={},
+    )
+    assert denied.status_code == 404
+    db.expire_all()
+    assert monitoring_maintenance_service.is_server_in_maintenance(db, server.id)
+
+    rahmen = _AusfuehrungsRahmen(
+        payload={"action": "end", "restart": False},
+        server_id=server.id,
+        active_user=regular_user,
+        correlation_id=None,
+        expected_revision=None,
+        row_id="test",
+        guardian=None,
+        tool_name="propose_server_maintenance",
+    )
+    with pytest.raises(AiActionStateError):
+        maintenance_proposals.ausfuehren_server_maintenance(db, rahmen)
+    db.expire_all()
+    assert monitoring_maintenance_service.is_server_in_maintenance(db, server.id)
+
+    ended = client.post(
+        f"/api/monitoring/operator/maintenance/servers/{server.id}/end",
+        cookies=owner_cookies,
+        headers=_csrf(owner_cookies),
+        json={},
+    )
+    assert ended.status_code == 200, ended.text
+    db.expire_all()
+    assert not monitoring_maintenance_service.is_server_in_maintenance(db, server.id)
+
+    res = client.post(
+        f"/api/monitoring/servers/{server.id}/maintenance/start",
+        cookies=user_cookies,
+        headers=_csrf(user_cookies),
+        json={},
+    )
+    assert res.status_code == 200, res.text
+    operator_miss = client.post(
+        f"/api/monitoring/operator/maintenance/servers/{server.id}/end",
+        cookies=owner_cookies,
+        headers=_csrf(owner_cookies),
+        json={},
+    )
+    assert operator_miss.status_code == 404
+    db.expire_all()
+    assert monitoring_maintenance_service.is_server_in_maintenance(db, server.id)
+    own_end = client.post(
+        f"/api/monitoring/servers/{server.id}/maintenance/end",
+        cookies=user_cookies,
+        headers=_csrf(user_cookies),
+        json={},
+    )
+    assert own_end.status_code == 200, own_end.text
+    db.expire_all()
+    assert not monitoring_maintenance_service.is_server_in_maintenance(db, server.id)
+
+
+def test_public_maintenance_endpoint_shows_customer_windows_only_to_owner(
+    db: Session,
+    client: TestClient,
+    regular_user: User,
+    user_cookies: dict,
+    owner_cookies: dict,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _fake_lifecycle(monkeypatch)
+    server_a = _server(db, name="Kunde-A-Server")
+    server_b = _server(db, name="Kunde-B-Server")
+    _allow_server(db, regular_user, server_a, "server.view", "server.maintenance.manage")
+    other = AuthService.create_user(db, "maint-other", "maint-other@test.de", "OtherPass123!")
+    other.email_verified = True
+    db.commit()
+    _allow_server(db, other, server_b, "server.view", "server.maintenance.manage")
+    from tests.conftest import native_cookies_for
+
+    other_cookies = native_cookies_for(db, other)
+
+    res_a = client.post(
+        f"/api/monitoring/servers/{server_a.id}/maintenance/start",
+        cookies=user_cookies,
+        headers=_csrf(user_cookies),
+        json={"title": "Wartung A", "public_reason": "Nur fuer A"},
+    )
+    assert res_a.status_code == 200, res_a.text
+    res_b = client.post(
+        f"/api/monitoring/servers/{server_b.id}/maintenance/start",
+        cookies=other_cookies,
+        headers=_csrf(other_cookies),
+        json={"title": "Wartung B", "public_reason": "Nur fuer B"},
+    )
+    assert res_b.status_code == 200, res_b.text
+    comp = client.post(
+        "/api/monitoring/operator/maintenance/components/shop/start",
+        cookies=owner_cookies,
+        headers=_csrf(owner_cookies),
+        json={"public_reason": "Shop-Update"},
+    )
+    assert comp.status_code == 200, comp.text
+
+    anonymous = client.get("/api/monitoring/maintenance/public")
+    assert anonymous.status_code == 200
+    anon_text = anonymous.text
+    assert "Shop-Update" in anon_text
+    assert "Wartung A" not in anon_text and "Wartung B" not in anon_text
+    assert "Kunde-A-Server" not in anon_text and "Kunde-B-Server" not in anon_text
+    assert server_a.id not in {item.get("server_id") for item in anonymous.json()["active"]}
+
+    own_a = client.get("/api/monitoring/maintenance/public", cookies=user_cookies)
+    assert own_a.status_code == 200
+    a_text = own_a.text
+    assert "Wartung A" in a_text
+    assert "Wartung B" not in a_text
+    assert "Kunde-B-Server" not in a_text
+    assert server_a.id in {item.get("server_id") for item in own_a.json()["active"]}
+    assert server_b.id not in {item.get("server_id") for item in own_a.json()["active"]}
+
+    own_b = client.get("/api/monitoring/maintenance/public", cookies=other_cookies)
+    assert own_b.status_code == 200
+    b_text = own_b.text
+    assert "Wartung B" in b_text
+    assert "Wartung A" not in b_text
+    assert "Kunde-A-Server" not in b_text
+
+    snapshot = monitoring_maintenance_service.public_status_snapshot(db)
+    assert all(item["scope"] != "server" for item in snapshot["active"])
+    own_snapshot = monitoring_maintenance_service.public_status_snapshot(
+        db, customer_user_id=regular_user.id
+    )
+    assert [
+        item["title"] for item in own_snapshot["active"] if item["scope"] == "server"
+    ] == ["Wartung A"]
 
 
 def test_scheduled_customer_maintenance_starts_and_ends_via_tick(
@@ -850,6 +1009,50 @@ def test_panel_maintenance_drain_503_retry_after_and_operator_bypass(
     assert drain_service.read_drain_state() is None
     assert not monitoring_maintenance_service.is_panel_in_maintenance(db)
     assert client.get("/api/settings/public", cookies=user_cookies).status_code == 200
+
+
+def test_panel_maintenance_blocks_websockets_for_non_operators(
+    db: Session,
+    client: TestClient,
+    owner_cookies: dict,
+    user_cookies: dict,
+) -> None:
+    ends_at = datetime.now(timezone.utc) + timedelta(seconds=120)
+    res = client.post(
+        "/api/monitoring/operator/maintenance/panel/start",
+        cookies=owner_cookies,
+        headers=_csrf(owner_cookies),
+        json={"public_reason": "Systemupdate", "ends_at": ends_at.isoformat()},
+    )
+    assert res.status_code == 200, res.text
+    db.commit()
+
+    user_token = lies_zugangstoken(user_cookies)
+    with pytest.raises(WebSocketDisconnect) as exc_info:
+        with client.websocket_connect(
+            "/api/events/ws", subprotocols=["msm.bearer", user_token]
+        ) as ws:
+            ws.receive_json()
+    assert exc_info.value.code == 1013
+
+    owner_token = lies_zugangstoken(owner_cookies)
+    with client.websocket_connect(
+        "/api/events/ws", subprotocols=["msm.bearer", owner_token]
+    ) as ws:
+        assert ws.receive_json()["type"] == "ready"
+
+    res = client.post(
+        "/api/monitoring/operator/maintenance/panel/end",
+        cookies=owner_cookies,
+        headers=_csrf(owner_cookies),
+        json={},
+    )
+    assert res.status_code == 200
+    db.commit()
+    with client.websocket_connect(
+        "/api/events/ws", subprotocols=["msm.bearer", user_token]
+    ) as ws:
+        assert ws.receive_json()["type"] == "ready"
 
 
 # ── KI-Werkzeuge ────────────────────────────────────────────────────────────

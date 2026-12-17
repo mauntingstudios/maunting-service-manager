@@ -46,6 +46,7 @@ PANEL_DRAIN_TTL_SECONDS = drain_service.MAX_DRAIN_TTL_SECONDS
 _PANEL_CACHE_TTL_SECONDS = 2.0
 _panel_cache_lock = threading.Lock()
 _panel_cache: dict[str, Any] = {"expires": 0.0, "value": None}
+_ANY_USER = object()
 
 
 def _now() -> datetime:
@@ -819,8 +820,13 @@ def find_open_window(
     server_id: int | None = None,
     node_id: int | None = None,
     component_key: str | None = None,
+    user_id: Any = _ANY_USER,
 ) -> MonitoringMaintenanceWindow | None:
-    """Aktives Fenster bevorzugt, sonst das naechste geplante fuer das Ziel."""
+    """Aktives Fenster bevorzugt, sonst das naechste geplante fuer das Ziel.
+
+    ``user_id=None`` beschraenkt auf Betreiberfenster, eine Kontokennung auf
+    die Fenster dieses Kunden; ohne Angabe bleibt der Filter offen.
+    """
     query = db.query(MonitoringMaintenanceWindow).filter(
         MonitoringMaintenanceWindow.scope == scope,
         MonitoringMaintenanceWindow.status.in_(("active", "scheduled")),
@@ -831,6 +837,11 @@ def find_open_window(
         query = query.filter(MonitoringMaintenanceWindow.node_id == node_id)
     if component_key is not None:
         query = query.filter(MonitoringMaintenanceWindow.component_key == component_key)
+    if user_id is not _ANY_USER:
+        if user_id is None:
+            query = query.filter(MonitoringMaintenanceWindow.user_id.is_(None))
+        else:
+            query = query.filter(MonitoringMaintenanceWindow.user_id == user_id)
     rows = query.order_by(MonitoringMaintenanceWindow.id.desc()).all()
     active = next((row for row in rows if row.status == "active"), None)
     if active is not None:
@@ -847,9 +858,9 @@ def find_open_window(
 
 
 def end_server_maintenance(
-    db: Session, *, server: Server, restart: bool = False
+    db: Session, *, server: Server, restart: bool = False, user_id: Any = _ANY_USER
 ) -> MonitoringMaintenanceWindow:
-    window = find_open_window(db, scope="server", server_id=server.id)
+    window = find_open_window(db, scope="server", server_id=server.id, user_id=user_id)
     if window is None:
         raise _error(404, "maintenance_window_not_found", "Kein aktives Wartungsfenster gefunden")
     return _end_window(db, window, restart=restart)
@@ -1040,18 +1051,29 @@ def public_maintenance_entries(
     *,
     now: datetime | None = None,
     include_scheduled: bool = True,
+    customer_user_id: int | None = None,
 ) -> list[dict[str, Any]]:
-    """Oeffentliche Wartungsdaten fuer Statusseiten (ohne Betreiber-Notizen)."""
+    """Oeffentliche Wartungsdaten fuer Statusseiten (ohne Betreiber-Notizen).
+
+    Kundenfenster (``scope == "server"`` mit ``user_id``) erscheinen nur, wenn
+    ``customer_user_id`` das eigene Konto nennt; anonym bleiben sie draussen.
+    """
     check_now = _to_utc(now) or _now()
+    query = db.query(MonitoringMaintenanceWindow).filter(
+        MonitoringMaintenanceWindow.status.in_(("active", "scheduled")),
+        or_(
+            MonitoringMaintenanceWindow.ends_at.is_(None),
+            MonitoringMaintenanceWindow.ends_at > check_now,
+        ),
+    )
+    visible = [
+        MonitoringMaintenanceWindow.scope != "server",
+        MonitoringMaintenanceWindow.user_id.is_(None),
+    ]
+    if customer_user_id is not None:
+        visible.append(MonitoringMaintenanceWindow.user_id == customer_user_id)
     rows = (
-        db.query(MonitoringMaintenanceWindow)
-        .filter(
-            MonitoringMaintenanceWindow.status.in_(("active", "scheduled")),
-            or_(
-                MonitoringMaintenanceWindow.ends_at.is_(None),
-                MonitoringMaintenanceWindow.ends_at > check_now,
-            ),
-        )
+        query.filter(or_(*visible))
         .order_by(MonitoringMaintenanceWindow.starts_at.asc())
         .all()
     )
@@ -1096,10 +1118,14 @@ def public_maintenance_entries(
     return entries
 
 
-def public_status_snapshot(db: Session, *, now: datetime | None = None) -> dict[str, Any]:
+def public_status_snapshot(
+    db: Session, *, now: datetime | None = None, customer_user_id: int | None = None
+) -> dict[str, Any]:
     """Kompakter Snapshot fuer 4.5 (Statusseiten) und Betreiber-Statusseite."""
     check_now = _to_utc(now) or _now()
-    entries = public_maintenance_entries(db, now=check_now, include_scheduled=True)
+    entries = public_maintenance_entries(
+        db, now=check_now, include_scheduled=True, customer_user_id=customer_user_id
+    )
     active = [item for item in entries if item["status"] == "active"]
     scheduled = [item for item in entries if item["status"] == "scheduled"]
     component_badges = {
