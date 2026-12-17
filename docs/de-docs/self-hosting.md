@@ -2537,6 +2537,88 @@ Datenschutzerklärung.
 
 ---
 
+## Monitoring im Betrieb
+
+Das Monitoring-Modul (Phase 4) mit Schaltern, Rechten, Pass-Kontingenten,
+Wartungsmodus, Alarmkanälen, öffentlichen Statusseiten und Datenschutz steht
+vollständig unter [`monitoring.md`](monitoring.md). Für bestehende
+Installationen sind diese Betriebspunkte wichtig:
+
+### Migrationen
+
+Die vier Revisionen `20261216_03` (Grundlagen), `20261216_04` (Proben und
+Zielstatus), `20261216_05` (Alarm-Pipeline) und `20261217_01` (Wartungsmodus)
+laufen beim Panel-Start über den Schema-Manager (`initialize_or_upgrade_schema`)
+und damit auch nach einem Update. Vor einem Update trotzdem ein
+PostgreSQL-Backup anlegen.
+
+### Caddy und `install.sh`
+
+Der Caddy-Hauptblock muss die öffentlichen Statusrouten an das Backend
+weiterreichen und darf kein Access-Log auf die Platte schreiben:
+
+```caddyfile
+log {
+    output discard
+}
+...
+handle /status* {
+    reverse_proxy localhost:8000
+}
+handle /s/* {
+    reverse_proxy localhost:8000
+}
+```
+
+`Caddyfile.template` und `install.sh` enthalten diese Blöcke. `update.sh` schreibt
+die Caddy-Site nicht neu und warnt nur, wenn `handle /status*` oder
+`log { output discard }` fehlt. In diesem Fall `install.sh` mit denselben
+Parametern erneut ausführen (vorhandene Werte bleiben erhalten):
+
+```bash
+sudo bash /opt/msm/install.sh --simple --domain panel.example.de
+```
+
+Eigene Status-Domains bekommen getrennte Vhosts unter `/etc/caddy/conf.d/`, die
+das Panel über den Root-Helfer `/usr/local/sbin/msm-caddy` (`apply-status`,
+`remove-status`) pflegt. `install.sh` und `update.sh` richten den Helfer ein.
+
+### Scheduler-Jobs
+
+Im Worker-Modus (`MSM_WORKER_MODE=worker`) laufen im `msm-worker`:
+
+| Job | Takt | Aufgabe |
+| --- | --- | --- |
+| `global_monitoring_operator_checks` | alle 30 s | fällige Betreiber-Ziele prüfen |
+| `global_monitoring_rollups` | stündlich, Minute 5 (UTC) | Stunden- und Tageswerte verdichten |
+| `global_monitoring_retention` | täglich 03:30 UTC | Proben und Verdichtungen nach den Aufbewahrungsfristen löschen |
+| `global_maintenance_windows` | alle 30 s | geplante Wartungsfenster starten und beenden, Panel-Drain erneuern |
+
+Kunden-Proben kommen über die bestehende Guardian-Reconciliation ins Panel.
+Weitere API-Worker starten keinen eigenen Scheduler.
+
+### SMTP für E-Mail-Versand
+
+E-Mail-Alarme und Wartungsmeldungen brauchen eine konfigurierte
+E-Mail-Zustellung: Resend (`resend_api_key`) oder SMTP (`smtp_host`,
+`smtp_user` und Zugangsdaten). Ohne diese Werte wird die Zustellung als
+`failed` mit `email_not_configured` protokolliert. Discord funktioniert ohne
+SMTP, braucht aber ausgehendes HTTPS zu Discord.
+
+### Status-Zone: Wildcard-DNS und TLS
+
+Die automatische Status-Zone (`monitoring_status_base_domain`, Fallback
+`cloudflare_default_zone`) erzeugt **keine** DNS-Einträge und **kein**
+Wildcard-Zertifikat. Für `<slug>.<zone>` muss der Betreiber `*.<zone>` beim
+DNS-Anbieter auf den Panel-Server zeigen lassen und Caddy so einrichten, dass es
+die Wildcard-Domain mit gültigem Zertifikat ausliefert (Wildcard-Zertifikat oder
+On-Demand-TLS). Ohne diesen Schritt bleibt die Seite über `/s/<slug>`
+erreichbar. Eigene Status-Domains werden per TXT (`_msm-verify.<domain>`) und
+A-Record auf eine Panel-IP verifiziert; danach schreibt das Panel den Vhost und
+Caddy stellt das Zertifikat für diese Domain automatisch aus.
+
+---
+
 ## Kubernetes
 
 Manifeste und Betriebsablauf liegen unter
