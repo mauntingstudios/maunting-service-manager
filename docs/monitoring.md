@@ -76,7 +76,8 @@ only by successful probes (`success_count`), not by all probes. Daily
 retention keeps exactly the configured number of calendar days (default 365).
 
 The public uptime history on a customer page is additionally limited by the
-account's `monitoring_uptime_history_days`.
+account's `monitoring_uptime_history_days`; the operator page always shows 90
+days.
 
 ## Switches, Settings and Permissions
 
@@ -124,7 +125,9 @@ Owners bypass permission checks. Team delegation through `team_server_grants`
 remains capped by the founder's direct permission: a member has
 `server.monitoring.manage` or `server.maintenance.manage` only while the founder
 holds the same permission directly on that server. If the founder loses it, the
-delegation ends immediately.
+delegation ends immediately. `/api/permissions/me` therefore includes effective
+server permissions, including team delegation, in `server_keys`; the UI and
+desktop app see the same permissions as the server endpoint.
 
 `/api/monitoring/quota` requires only a signed-in account. Status-page and alert
 routes additionally require the global permission; customers see only their own
@@ -142,7 +145,8 @@ of its roles (`RoleMonitoringQuota`). Without role values or a matching role the
 account stays unlimited. Owners are always unlimited. Values are read and set
 through `GET` and `PUT /api/roles/{role_id}/monitoring-quota` (`PUT` also needs
 `roles.manage`); while passes are active, `PUT` answers `409` because only the
-pass tier counts.
+pass tier counts. Role administration shows these fields while passes are off;
+with passes active it only shows the reference to pass tiers.
 
 ## Pass Tiers and Quotas
 
@@ -347,7 +351,8 @@ API rejects foreign or unverified addresses. Operators may use any address.
 Delivery requires configured email (SMTP with host and user, or a Resend API
 key; `EmailService.is_configured`). Without configuration the delivery ends as
 `failed` with `email_not_configured`; the alert stays visible in the log but is
-not delivered.
+not delivered. The UI shows known error codes in the delivery log as translated
+messages; unknown technical values remain plain text.
 
 **Discord.** The webhook must point to `discord.com/api/webhooks/` or
 `discordapp.com/api/webhooks/`. The URL is stored encrypted and never returned
@@ -389,7 +394,9 @@ optional alert overrides) and served at `/s/<slug>`. The page shows the account'
 the worst state of its targets. Customers have no branding or widget of their
 own. Only published pages are public; unpublished pages, unknown slugs and
 switched-off scopes return `404` with `noindex,nofollow` and no old page
-content. The sitemap lists only published pages of enabled scopes.
+content. The sitemap lists only published pages of enabled scopes. In the
+management UI, drafts show no active status page links, operator badge, embed
+or sitemap links; the address stays visible as text with a copy button.
 
 ### Domain Zone and Automatic Subdomains
 
@@ -445,7 +452,9 @@ reload Caddy. The vhost contains `log { output discard }` and
 `/robots.txt`, `/sitemap.xml`, `/badge.svg`, `/status*`, `/s/*`) to
 `127.0.0.1:8000`, answers everything else with `404` and lets Caddy obtain the
 TLS certificate for the domain automatically. If verification or applying
-fails, the domain stays unverified and the vhost is removed. Removing the domain deletes the vhost via
+fails, the domain stays unverified and the vhost is removed. An existing domain
+can still be removed when the feature is no longer included after a downgrade;
+the UI then only hides creating and verifying. Removing the domain deletes the vhost via
 `remove-status` and reloads Caddy. A changed domain must be verified again.
 
 ## Privacy and Security

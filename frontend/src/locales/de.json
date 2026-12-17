@@ -3835,6 +3835,16 @@
       "maxCustomCosmetics": "Max. eigene Cosmetics-Uploads (0 = keine, leer = unbegrenzt)",
       "hint": "Gilt nur, solange das Pass-System ausgeschaltet ist. Bei mehreren Rollen gewinnt der großzügigste Wert."
     },
+    "monitoringQuota": {
+      "section": "Monitoring-Kontingente",
+      "minInterval": "Mindest-Prüfintervall (Sekunden)",
+      "maxServers": "Max. Server-Ziele (leer = unbegrenzt)",
+      "maxEndpoints": "Max. Prüf-Endpunkte (leer = unbegrenzt)",
+      "customDomain": "Eigene Statusseiten-Domain erlauben",
+      "uptimeHistoryDays": "Uptime-Historie (Tage)",
+      "discordAlerts": "Discord-Alarme erlauben",
+      "hint": "Gilt nur, solange das Pass-System ausgeschaltet ist. Bei mehreren Rollen gewinnt der großzügigste Wert."
+    },
     "systemNames": {
       "admin": "Admin",
       "user": "User"
@@ -5282,6 +5292,7 @@
       "embedHint": "Alle Links liegen ohne Drittanbieter-Inhalte auf deinem Panel.",
       "customerHint": "Besucher sehen Status und Uptime der letzten {{days}} Tage auf deiner Statusseite.",
       "customerDraftHint": "Veröffentliche die Statusseite, damit Besucher Status und Uptime sehen.",
+      "operatorDraftHint": "Veröffentliche die Statusseite, damit Besucher Statusseite, Badge und Einbettung nutzen können.",
       "openPage": "Statusseite öffnen"
     },
     "domain": {
@@ -5371,7 +5382,19 @@
       "subject": "Betreff",
       "status": "Status",
       "attempt": "Versuch",
-      "error": "Fehler"
+      "error": "Fehler",
+      "errorCodes": {
+        "channel_missing": "Kanal nicht gefunden.",
+        "channel_disabled": "Kanal ist deaktiviert.",
+        "email_missing": "Keine E-Mail-Adresse hinterlegt.",
+        "email_not_configured": "E-Mail-Versand ist im Panel nicht konfiguriert.",
+        "email_send_failed": "E-Mail-Versand fehlgeschlagen.",
+        "discord_not_enabled": "Discord-Alarme sind nicht freigeschaltet.",
+        "webhook_decrypt_failed": "Webhook-URL konnte nicht entschlüsselt werden.",
+        "webhook_missing": "Keine Webhook-URL hinterlegt.",
+        "invalid_webhook_target": "Webhook-Ziel ist ungültig.",
+        "unknown_channel_type": "Unbekannter Kanaltyp."
+      }
     },
     "servers": {
       "title": "Server-Ziele & Wartung",
@@ -15408,6 +15431,8 @@
       "sectionAi": "KI-Einstellungen",
       "sectionStorage": "Tresor",
       "sectionServers": "Backups",
+      "sectionMonitoring": "Monitoring",
+      "monitoringHint": "Kontingente für Statusseite, Prüfziele und Alarme dieser Stufe.",
       "sectionCosmetics": "Kosmetik & Abzeichen",
       "planLimitReached": "Es sind höchstens {{max}} Stufen möglich. Entferne oder deaktiviere zuerst eine Stufe.",
       "linkedRoles": "Verknüpfte Rollen",
@@ -15449,6 +15474,12 @@
       "fieldAiProjectMb": "KI-Projektspeicher (MB)",
       "fieldBackupSlots": "Max. Backups je Server",
       "fieldBackupStorageMb": "Backup-Speicher gesamt (MB)",
+      "fieldMonitoringMinInterval": "Mindest-Prüfintervall (Sekunden)",
+      "fieldMonitoringMaxServers": "Max. Server-Ziele (leer = unbegrenzt)",
+      "fieldMonitoringMaxEndpoints": "Max. Prüf-Endpunkte (leer = unbegrenzt)",
+      "fieldMonitoringCustomDomain": "Eigene Statusseiten-Domain erlauben",
+      "fieldMonitoringUptimeHistoryDays": "Uptime-Historie (Tage)",
+      "fieldMonitoringDiscordAlerts": "Discord-Alarme erlauben",
       "fieldAutoBackups": "Automatische Backup-Zeitpläne erlauben",
       "autoBackupsRoleHint": "Ob ein Nutzer automatische Backup-Zeitpläne nutzen darf, legen die Rollen fest (Recht „Automatische Backup-Zeitpläne konfigurieren“). Hier stehen nur die Mengen.",
       "fieldLifetimeSlots": "Max. aktive Lifetime-Server",

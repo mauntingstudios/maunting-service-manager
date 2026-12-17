@@ -84,7 +84,14 @@ export function Monitoring() {
     return <Navigate to={PANEL_HOME} replace />
   }
 
-  const activeArea: Area = area ?? (showCustomer ? 'customer' : 'operator')
+  const activeArea: Area =
+    area === 'customer' && showCustomer
+      ? 'customer'
+      : area === 'operator' && showOperator
+        ? 'operator'
+        : showCustomer
+          ? 'customer'
+          : 'operator'
   const quota = quotaResponse?.quota ?? null
 
   const customerTabs: TabDef<CustomerTab>[] = [

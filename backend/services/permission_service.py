@@ -680,3 +680,77 @@ def set_user_server_permissions(
 def list_user_effective_global_keys(db: Session, user: User) -> list[str]:
     """Globale Keys aller Rollen des Users (ohne Owner-Bypass auflisten)."""
     return sorted(rollenrechte(db, user))
+
+
+def list_effective_server_permission_keys(
+    db: Session, user: User
+) -> dict[int, list[str]]:
+    """Serverbezogene Rechte je Server — direkt oder ueber ein Team.
+
+    Dieselbe Kette wie `has_server_permission`: direkte Delegationen plus
+    Team-Weitergaben, jeweils gedeckelt durch die direkten Rechte des
+    Teamgruenders. `/api/permissions/me` braucht diese Liste, damit ein
+    Teammitglied Server-Monitoring- und Wartungsrechte in der Oberflaeche
+    genauso sieht, wie der Server-Endpunkt sie durchsetzt.
+    """
+    perms: dict[int, set[str]] = {}
+    direct_rows = (
+        db.query(ServerPermission.server_id, ServerPermission.permission_key)
+        .filter(ServerPermission.user_id == user.id)
+        .all()
+    )
+    for server_id, key in direct_rows:
+        perms.setdefault(server_id, set()).add(key)
+
+    team_rows = (
+        db.query(
+            Team.id,
+            TeamServerGrant.server_id,
+            TeamServerGrant.permission_key,
+            Team.owner_user_id,
+            Team.server_roles_active,
+            TeamMember.id,
+            TeamMember.team_role_id,
+        )
+        .join(Team, Team.id == TeamServerGrant.team_id)
+        .join(TeamMember, TeamMember.team_id == Team.id)
+        .filter(TeamMember.user_id == user.id)
+        .distinct()
+        .all()
+    )
+    if not team_rows:
+        return {sid: sorted(keys) for sid, keys in sorted(perms.items()) if keys}
+
+    hoster_ids = hoster_customer_server_ids(db)
+    owners: dict[int, User | None] = {}
+    checks: dict[tuple[int, int, str], bool] = {}
+    for (
+        team_id,
+        server_id,
+        key,
+        owner_user_id,
+        rollen_aktiv,
+        member_id,
+        team_role_id,
+    ) in team_rows:
+        if owner_user_id == user.id:
+            continue
+        if key in perms.get(server_id, set()):
+            continue
+        if not _member_has_role_server_grant(
+            db, team_id, member_id, team_role_id, server_id, key,
+            rollen_aktiv=rollen_aktiv,
+        ):
+            continue
+        check_key = (owner_user_id, server_id, key)
+        if check_key not in checks:
+            if owner_user_id not in owners:
+                owners[owner_user_id] = db.get(User, owner_user_id)
+            owner = owners[owner_user_id]
+            checks[check_key] = owner is not None and direct_server_permission(
+                db, owner, server_id, key, hoster_ids=hoster_ids
+            )
+        if checks[check_key]:
+            perms.setdefault(server_id, set()).add(key)
+
+    return {sid: sorted(keys) for sid, keys in sorted(perms.items()) if keys}

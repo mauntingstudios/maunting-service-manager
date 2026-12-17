@@ -35,6 +35,7 @@ const AiSettings = lazy(() => import('@/pages/settings/AiTab').then((modul) => (
 const PanelBackups = lazy(() => import('@/pages/PanelBackups').then((modul) => ({ default: modul.PanelBackups })))
 const PanelDatabase = lazy(() => import('@/pages/PanelDatabase').then((modul) => ({ default: modul.PanelDatabase })))
 const Passes = lazy(() => import('@/pages/Passes').then((modul) => ({ default: modul.Passes })))
+const Monitoring = lazy(() => import('@/pages/Monitoring').then((modul) => ({ default: modul.Monitoring })))
 
 export function DashboardBereich() {
   const navigate = useNavigate()
@@ -167,6 +168,7 @@ export function DashboardBereich() {
                   </RequirePermission>
                 }
               />
+              <Route path="/monitoring" element={<Monitoring />} />
               <Route
                 path="/passes"
                 element={

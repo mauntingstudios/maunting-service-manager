@@ -38,6 +38,11 @@ export function parseOptionalInt(value: string): number | null {
   return Number.isFinite(parsed) ? parsed : null
 }
 
+/** Fehlercode einer Alarmzustellung als lesbaren Text; Unbekanntes bleibt stehen. */
+export function deliveryErrorLabel(error: string, t: TFunction): string {
+  return t(`monitoring.deliveries.errorCodes.${error}`, { defaultValue: error })
+}
+
 /** Absolute Adresse für Statusseiten-Links aus relativen API-Pfaden. */
 export function statusUrl(pathOrUrl: string, apiOrigin: string): string {
   if (/^https?:\/\//i.test(pathOrUrl)) return pathOrUrl

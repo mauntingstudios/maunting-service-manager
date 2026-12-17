@@ -3,14 +3,17 @@ from sqlalchemy.orm import Session
 
 from database import get_db
 from dependencies import get_current_user
-from models import Role, ServerPermission, Team, TeamMember, User
+from models import Role, Team, TeamMember, User
 from schemas import (
     MePermissionsResponse,
     PermissionCatalogResponse,
     PermissionDefResponse,
 )
 from services.permission_catalog import GLOBAL_PERMISSIONS, SERVER_PERMISSIONS
-from services.permission_service import list_user_effective_global_keys
+from services.permission_service import (
+    list_effective_server_permission_keys,
+    list_user_effective_global_keys,
+)
 from services.role_service import effective_user_role_ids
 
 router = APIRouter(prefix="/api/permissions", tags=["permissions"])
@@ -49,16 +52,7 @@ def get_my_permissions(
         .order_by(Role.name.asc())
         .all()
     ] if role_ids else []
-    server_perms: dict[int, list[str]] = {}
-    rows = (
-        db.query(ServerPermission.server_id, ServerPermission.permission_key)
-        .filter(ServerPermission.user_id == user.id)
-        .all()
-    )
-    for server_id, key in rows:
-        server_perms.setdefault(server_id, []).append(key)
-    for sid in server_perms:
-        server_perms[sid].sort()
+    server_perms = list_effective_server_permission_keys(db, user)
     has_team_membership = (
         db.query(TeamMember.id)
         .join(Team, Team.id == TeamMember.team_id)

@@ -673,7 +673,7 @@ export function GeneralTab() {
             <Input
               label={t('settings.monitoring.cooldownSeconds')}
               type="number"
-              min={1}
+              min={0}
               max={86400}
               value={String(settings.monitoring_alert_cooldown_seconds)}
               onChange={(e) => setSettings({ ...settings, monitoring_alert_cooldown_seconds: Number.parseInt(e.target.value || '0', 10) || 0 })}

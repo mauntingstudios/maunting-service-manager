@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useNavigate } from 'react-router-dom'
 import { Eye, Plus, Trash2, Pencil, X } from 'lucide-react'
-import { rbacApi, type RoleAiProjectQuota, type RoleResourceQuota } from '@/api/rbac'
+import { rbacApi, type RoleAiProjectQuota, type RoleMonitoringQuota, type RoleResourceQuota } from '@/api/rbac'
 import { PassActiveQuotaBanner } from '@/components/passes/PassActiveQuotaBanner'
 import { toast } from '@/stores/toastStore'
 import { confirm } from '@/stores/confirmStore'
@@ -13,7 +13,7 @@ import type { PermissionCatalog, Role } from '@/types/permissions'
 import { PermissionEditor } from '@/features/permissions/PermissionEditor'
 import { PANEL_HOME } from '@/lib/panelWege'
 import { PageHeader } from '@maunting/ui'
-import { Button, ColorPicker, IconPicker, Input, Kurzinfo, RoleBadge, renderRoleIcon } from '@maunting/ui'
+import { Button, ColorPicker, IconPicker, Input, Kurzinfo, RoleBadge, Switch, renderRoleIcon } from '@maunting/ui'
 
 import { Spinner } from '@maunting/ui'
 /**
@@ -52,6 +52,7 @@ interface RoleFormProps {
     icon?: string | null,
     aiProjectQuota?: RoleAiProjectQuota,
     resourceQuota?: RoleResourceQuota,
+    monitoringQuota?: RoleMonitoringQuota,
   ) => Promise<void>
   onCancel: () => void
 }
@@ -72,6 +73,12 @@ function RoleForm({ catalog, initial, onSubmit, onCancel }: RoleFormProps) {
   const [maxBackupsPerServer, setMaxBackupsPerServer] = useState<string>('')
   const [maxBackupStorageMb, setMaxBackupStorageMb] = useState<string>('')
   const [maxCustomCosmetics, setMaxCustomCosmetics] = useState<string>('')
+  const [monitoringMinInterval, setMonitoringMinInterval] = useState('300')
+  const [monitoringMaxServers, setMonitoringMaxServers] = useState('')
+  const [monitoringMaxEndpoints, setMonitoringMaxEndpoints] = useState('')
+  const [monitoringCustomDomain, setMonitoringCustomDomain] = useState(false)
+  const [monitoringUptimeDays, setMonitoringUptimeDays] = useState('7')
+  const [monitoringDiscordAlerts, setMonitoringDiscordAlerts] = useState(false)
   const [saving, setSaving] = useState(false)
 
   useEffect(() => {
@@ -81,6 +88,12 @@ function RoleForm({ catalog, initial, onSubmit, onCancel }: RoleFormProps) {
       setMaxBackupsPerServer('')
       setMaxBackupStorageMb('')
       setMaxCustomCosmetics('')
+      setMonitoringMinInterval('300')
+      setMonitoringMaxServers('')
+      setMonitoringMaxEndpoints('')
+      setMonitoringCustomDomain(false)
+      setMonitoringUptimeDays('7')
+      setMonitoringDiscordAlerts(false)
       return
     }
     if (passesEnabled) return
@@ -88,14 +101,25 @@ function RoleForm({ catalog, initial, onSubmit, onCancel }: RoleFormProps) {
     Promise.all([
       rbacApi.getRoleAiProjectQuota(initial.id),
       rbacApi.getRoleResourceQuota(initial.id),
+      rbacApi.getRoleMonitoringQuota(initial.id),
     ])
-      .then(([q, rq]) => {
+      .then(([q, rq, mq]) => {
         if (!active) return
         setMaxProjects(q.max_projects)
         setMaxStorageMb(q.max_storage_mb)
         setMaxBackupsPerServer(rq.max_backups_per_server != null ? String(rq.max_backups_per_server) : '')
         setMaxBackupStorageMb(rq.max_backup_storage_mb != null ? String(rq.max_backup_storage_mb) : '')
         setMaxCustomCosmetics(rq.max_custom_cosmetics != null ? String(rq.max_custom_cosmetics) : '')
+        setMonitoringMinInterval(String(mq.monitoring_min_interval_seconds))
+        setMonitoringMaxServers(
+          mq.monitoring_max_servers != null ? String(mq.monitoring_max_servers) : '',
+        )
+        setMonitoringMaxEndpoints(
+          mq.monitoring_max_endpoints != null ? String(mq.monitoring_max_endpoints) : '',
+        )
+        setMonitoringCustomDomain(Boolean(mq.monitoring_custom_domain_enabled))
+        setMonitoringUptimeDays(String(mq.monitoring_uptime_history_days))
+        setMonitoringDiscordAlerts(Boolean(mq.monitoring_discord_alerts_enabled))
       })
       .catch((err: unknown) => {
         if (!active) return
@@ -119,6 +143,14 @@ function RoleForm({ catalog, initial, onSubmit, onCancel }: RoleFormProps) {
       const parsed = Number(trimmed)
       return Number.isFinite(parsed) ? Math.max(0, Math.floor(parsed)) : null
     }
+    const parseLimit = (raw: string): number | null => {
+      const parsed = parseOptionalInt(raw)
+      return parsed == null ? null : Math.min(10000, parsed)
+    }
+    const parseRequired = (raw: string, fallback: number, max: number): number => {
+      const parsed = parseOptionalInt(raw)
+      return parsed == null ? fallback : Math.min(max, Math.max(1, parsed))
+    }
     setSaving(true)
     try {
       await onSubmit(
@@ -134,6 +166,16 @@ function RoleForm({ catalog, initial, onSubmit, onCancel }: RoleFormProps) {
               max_backups_per_server: parseOptionalInt(maxBackupsPerServer),
               max_backup_storage_mb: parseOptionalInt(maxBackupStorageMb),
               max_custom_cosmetics: parseOptionalInt(maxCustomCosmetics),
+            },
+        passesEnabled
+          ? undefined
+          : {
+              monitoring_min_interval_seconds: parseRequired(monitoringMinInterval, 300, 86400),
+              monitoring_max_servers: parseLimit(monitoringMaxServers),
+              monitoring_max_endpoints: parseLimit(monitoringMaxEndpoints),
+              monitoring_custom_domain_enabled: monitoringCustomDomain,
+              monitoring_uptime_history_days: parseRequired(monitoringUptimeDays, 7, 3650),
+              monitoring_discord_alerts_enabled: monitoringDiscordAlerts,
             },
       )
     } finally {
@@ -276,6 +318,72 @@ function RoleForm({ catalog, initial, onSubmit, onCancel }: RoleFormProps) {
           <p className="md:col-span-2 text-xs text-on-surface-variant">
             {t('roles.resourceQuota.hint')}
           </p>
+          <div className="md:col-span-2 space-y-1 border-t border-outline-variant/20 pt-4">
+            <p className="font-headline text-body-md font-semibold text-primary">
+              {t('roles.monitoringQuota.section')}
+            </p>
+            <p className="text-xs text-on-surface-variant">{t('roles.monitoringQuota.hint')}</p>
+          </div>
+          <Input
+            label={t('roles.monitoringQuota.minInterval')}
+            type="number"
+            min={1}
+            max={86400}
+            value={monitoringMinInterval}
+            onChange={(e) => setMonitoringMinInterval(e.target.value)}
+            disabled={saving || isAdminRole}
+          />
+          <Input
+            label={t('roles.monitoringQuota.uptimeHistoryDays')}
+            type="number"
+            min={1}
+            max={3650}
+            value={monitoringUptimeDays}
+            onChange={(e) => setMonitoringUptimeDays(e.target.value)}
+            disabled={saving || isAdminRole}
+          />
+          <Input
+            label={t('roles.monitoringQuota.maxServers')}
+            type="number"
+            min={0}
+            max={10000}
+            value={monitoringMaxServers}
+            placeholder={t('passes.unlimited')}
+            onChange={(e) => setMonitoringMaxServers(e.target.value)}
+            disabled={saving || isAdminRole}
+          />
+          <Input
+            label={t('roles.monitoringQuota.maxEndpoints')}
+            type="number"
+            min={0}
+            max={10000}
+            value={monitoringMaxEndpoints}
+            placeholder={t('passes.unlimited')}
+            onChange={(e) => setMonitoringMaxEndpoints(e.target.value)}
+            disabled={saving || isAdminRole}
+          />
+          <div className="flex items-center justify-between gap-3 rounded-xl border border-outline-variant/30 bg-surface-container-lowest/50 p-3">
+            <span className="text-sm font-medium text-on-surface">
+              {t('roles.monitoringQuota.customDomain')}
+            </span>
+            <Switch
+              checked={monitoringCustomDomain}
+              onCheckedChange={setMonitoringCustomDomain}
+              disabled={saving || isAdminRole}
+              aria-label={t('roles.monitoringQuota.customDomain')}
+            />
+          </div>
+          <div className="flex items-center justify-between gap-3 rounded-xl border border-outline-variant/30 bg-surface-container-lowest/50 p-3">
+            <span className="text-sm font-medium text-on-surface">
+              {t('roles.monitoringQuota.discordAlerts')}
+            </span>
+            <Switch
+              checked={monitoringDiscordAlerts}
+              onCheckedChange={setMonitoringDiscordAlerts}
+              disabled={saving || isAdminRole}
+              aria-label={t('roles.monitoringQuota.discordAlerts')}
+            />
+          </div>
         </div>
       )}
 
@@ -343,12 +451,14 @@ export function Roles() {
     icon?: string | null,
     aiProjectQuota?: RoleAiProjectQuota,
     resourceQuota?: RoleResourceQuota,
+    monitoringQuota?: RoleMonitoringQuota,
   ) => {
     try {
       const created = await rbacApi.createRole({ name, description, permissions, color, icon })
       if (!passesEnabled) {
         if (aiProjectQuota) await rbacApi.setRoleAiProjectQuota(created.id, aiProjectQuota)
         if (resourceQuota) await rbacApi.setRoleResourceQuota(created.id, resourceQuota)
+        if (monitoringQuota) await rbacApi.setRoleMonitoringQuota(created.id, monitoringQuota)
       }
       toast.success(t('roles.created'))
       setCreating(false)
@@ -367,6 +477,7 @@ export function Roles() {
     icon?: string | null,
     aiProjectQuota?: RoleAiProjectQuota,
     resourceQuota?: RoleResourceQuota,
+    monitoringQuota?: RoleMonitoringQuota,
   ) => {
     try {
       await rbacApi.updateRole(role.id, {
@@ -379,6 +490,7 @@ export function Roles() {
       if (!passesEnabled && !(role.is_system && role.name === 'admin')) {
         if (aiProjectQuota) await rbacApi.setRoleAiProjectQuota(role.id, aiProjectQuota)
         if (resourceQuota) await rbacApi.setRoleResourceQuota(role.id, resourceQuota)
+        if (monitoringQuota) await rbacApi.setRoleMonitoringQuota(role.id, monitoringQuota)
       }
       toast.success(t('roles.updated'))
       setEditing(null)
@@ -566,7 +678,7 @@ export function Roles() {
         <RoleForm
           catalog={catalog}
           initial={editing}
-          onSubmit={(n, d, p, c, i, q, rq) => handleUpdate(editing, n, d, p, c, i, q, rq)}
+          onSubmit={(n, d, p, c, i, q, rq, mq) => handleUpdate(editing, n, d, p, c, i, q, rq, mq)}
           onCancel={() => setEditing(null)}
         />
       )}

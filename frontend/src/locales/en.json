@@ -3835,6 +3835,16 @@
       "maxCustomCosmetics": "Max custom cosmetic uploads (0 = none, empty = unlimited)",
       "hint": "Applies only while the Pass system is disabled. Across multiple roles, the most generous limit wins."
     },
+    "monitoringQuota": {
+      "section": "Monitoring quotas",
+      "minInterval": "Minimum check interval (seconds)",
+      "maxServers": "Max server targets (empty = unlimited)",
+      "maxEndpoints": "Max check endpoints (empty = unlimited)",
+      "customDomain": "Allow custom status page domain",
+      "uptimeHistoryDays": "Uptime history (days)",
+      "discordAlerts": "Allow Discord alerts",
+      "hint": "Applies only while the Pass system is disabled. Across multiple roles, the most generous limit wins."
+    },
     "systemNames": {
       "admin": "Admin",
       "user": "User"
@@ -5282,6 +5292,7 @@
       "embedHint": "All links are served by your panel without third-party content.",
       "customerHint": "Visitors see status and uptime for the last {{days}} days on your status page.",
       "customerDraftHint": "Publish the status page so visitors can see status and uptime.",
+      "operatorDraftHint": "Publish the status page so visitors can use the status page, badge and embed.",
       "openPage": "Open status page"
     },
     "domain": {
@@ -5371,7 +5382,19 @@
       "subject": "Subject",
       "status": "Status",
       "attempt": "Attempt",
-      "error": "Error"
+      "error": "Error",
+      "errorCodes": {
+        "channel_missing": "Channel not found.",
+        "channel_disabled": "Channel is disabled.",
+        "email_missing": "No email address configured.",
+        "email_not_configured": "Email delivery is not configured in the panel.",
+        "email_send_failed": "Email delivery failed.",
+        "discord_not_enabled": "Discord alerts are not enabled.",
+        "webhook_decrypt_failed": "Webhook URL could not be decrypted.",
+        "webhook_missing": "No webhook URL configured.",
+        "invalid_webhook_target": "Webhook target is invalid.",
+        "unknown_channel_type": "Unknown channel type."
+      }
     },
     "servers": {
       "title": "Server targets & maintenance",
@@ -15408,6 +15431,8 @@
       "sectionAi": "AI settings",
       "sectionStorage": "Vault",
       "sectionServers": "Backups",
+      "sectionMonitoring": "Monitoring",
+      "monitoringHint": "Quotas for status page, check targets and alerts of this tier.",
       "sectionCosmetics": "Cosmetics & badges",
       "planLimitReached": "At most {{max}} tiers are allowed. Remove or disable an existing tier first.",
       "linkedRoles": "Linked roles",
@@ -15449,6 +15474,12 @@
       "fieldAiProjectMb": "AI project storage (MB)",
       "fieldBackupSlots": "Max backups per server",
       "fieldBackupStorageMb": "Total backup storage (MB)",
+      "fieldMonitoringMinInterval": "Minimum check interval (seconds)",
+      "fieldMonitoringMaxServers": "Max server targets (empty = unlimited)",
+      "fieldMonitoringMaxEndpoints": "Max check endpoints (empty = unlimited)",
+      "fieldMonitoringCustomDomain": "Allow custom status page domain",
+      "fieldMonitoringUptimeHistoryDays": "Uptime history (days)",
+      "fieldMonitoringDiscordAlerts": "Allow Discord alerts",
       "fieldAutoBackups": "Allow automated backup schedules",
       "autoBackupsRoleHint": "Roles control whether automated backup schedules are allowed (permission \"Configure automated backup schedules\"). This section only sets limits.",
       "fieldLifetimeSlots": "Max active lifetime servers",

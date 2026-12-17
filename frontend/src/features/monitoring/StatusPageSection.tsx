@@ -202,7 +202,7 @@ export function StatusPageSection({ scope, quota }: StatusPageSectionProps) {
   const badgeUrl = statusUrl('/status/badge.svg', API_ORIGIN)
   const embedUrl = statusUrl('/status/embed', API_ORIGIN)
   const sitemapUrl = statusUrl('/status/sitemap.xml', API_ORIGIN)
-  const uptimeDays = quota?.monitoring_uptime_history_days ?? 7
+  const uptimeDays = scope === 'operator' ? 90 : (quota?.monitoring_uptime_history_days ?? 7)
   const operatorLinks = [
     { key: 'embed', label: t('monitoring.uptime.embedLink'), url: embedUrl },
     { key: 'badge', label: t('monitoring.uptime.badgeLink'), url: badgeUrl },
@@ -319,15 +319,21 @@ export function StatusPageSection({ scope, quota }: StatusPageSectionProps) {
               </p>
             )}
             <div className="flex flex-wrap items-center gap-2">
-              <a
-                href={publicUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 break-all text-sm font-medium text-primary hover:underline"
-              >
-                <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                {publicUrl}
-              </a>
+              {page.published ? (
+                <a
+                  href={publicUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 break-all text-sm font-medium text-primary hover:underline"
+                >
+                  <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  {publicUrl}
+                </a>
+              ) : (
+                <span className="break-all text-sm font-medium text-on-surface-variant">
+                  {publicUrl}
+                </span>
+              )}
               <Button type="button" size="sm" variant="ghost" onClick={() => copyValue(publicUrl)}>
                 <Copy className="h-3.5 w-3.5" aria-hidden="true" />
                 {t('monitoring.copy')}
@@ -363,37 +369,43 @@ export function StatusPageSection({ scope, quota }: StatusPageSectionProps) {
         </div>
 
         {scope === 'operator' ? (
-          <div className="space-y-4">
-            <div className="flex flex-wrap items-center gap-3">
-              <img src={badgeUrl} alt={t('monitoring.uptime.badgeAlt')} className="h-6 w-auto" />
-              <span className="text-xs text-on-surface-variant">{t('monitoring.uptime.badgeHint')}</span>
-            </div>
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-              {operatorLinks.map((item) => (
-                <div
-                  key={item.key}
-                  className="space-y-1.5 rounded-xl border border-outline-variant/35 bg-surface-container-low/60 p-3"
-                >
-                  <p className="text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
-                    {item.label}
-                  </p>
-                  <a
-                    href={item.url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="block truncate font-mono text-xs text-primary hover:underline"
+          page.published ? (
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center gap-3">
+                <img src={badgeUrl} alt={t('monitoring.uptime.badgeAlt')} className="h-6 w-auto" />
+                <span className="text-xs text-on-surface-variant">{t('monitoring.uptime.badgeHint')}</span>
+              </div>
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+                {operatorLinks.map((item) => (
+                  <div
+                    key={item.key}
+                    className="space-y-1.5 rounded-xl border border-outline-variant/35 bg-surface-container-low/60 p-3"
                   >
-                    {item.url}
-                  </a>
-                  <Button type="button" size="sm" variant="secondary" onClick={() => copyValue(item.url)}>
-                    <Copy className="h-3.5 w-3.5" aria-hidden="true" />
-                    {t('monitoring.copy')}
-                  </Button>
-                </div>
-              ))}
+                    <p className="text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
+                      {item.label}
+                    </p>
+                    <a
+                      href={item.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="block truncate font-mono text-xs text-primary hover:underline"
+                    >
+                      {item.url}
+                    </a>
+                    <Button type="button" size="sm" variant="secondary" onClick={() => copyValue(item.url)}>
+                      <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                      {t('monitoring.copy')}
+                    </Button>
+                  </div>
+                ))}
+              </div>
+              <p className="text-xs text-on-surface-variant">{t('monitoring.uptime.embedHint')}</p>
             </div>
-            <p className="text-xs text-on-surface-variant">{t('monitoring.uptime.embedHint')}</p>
-          </div>
+          ) : (
+            <p className="text-sm text-on-surface-variant">
+              {t('monitoring.uptime.operatorDraftHint')}
+            </p>
+          )
         ) : (
           <div className="flex flex-wrap items-center gap-3">
             <p className="text-sm text-on-surface-variant">
@@ -477,7 +489,30 @@ export function StatusPageSection({ scope, quota }: StatusPageSectionProps) {
         </div>
 
         {!page.custom_domain_enabled && scope === 'customer' ? (
-          <p className="text-sm text-on-surface-variant">{t('monitoring.domain.locked')}</p>
+          <div className="space-y-3">
+            <p className="text-sm text-on-surface-variant">{t('monitoring.domain.locked')}</p>
+            {page.custom_domain && (
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-outline-variant/35 bg-surface-container-low/60 p-4">
+                <span className="break-all font-mono text-sm text-on-surface">
+                  {page.custom_domain}
+                </span>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  className="text-status-destructive"
+                  onClick={() => void handleDomainRemove()}
+                  disabled={domainBusy !== null}
+                >
+                  {domainBusy === 'remove' ? (
+                    <Spinner />
+                  ) : (
+                    <Trash2 className="h-4 w-4" aria-hidden="true" />
+                  )}
+                  {t('monitoring.domain.remove')}
+                </Button>
+              </div>
+            )}
+          </div>
         ) : (
           <>
             <div className="flex flex-col gap-2 sm:flex-row sm:items-end">

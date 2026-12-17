@@ -140,6 +140,7 @@ describe('StatusPageSection', () => {
     )
 
     expect(await screen.findByAltText('Status-Badge')).toBeInTheDocument()
+    expect(screen.getByText(/Uptime der letzten 90 Tage/)).toBeInTheDocument()
     const hrefs = screen.getAllByRole('link').map((link) => link.getAttribute('href') ?? '')
     expect(hrefs.some((href) => href.includes('/status/embed'))).toBe(true)
     expect(hrefs.some((href) => href.includes('/status/badge.svg'))).toBe(true)
@@ -167,6 +168,72 @@ describe('StatusPageSection', () => {
       await screen.findByText('Eigene Domains sind in deiner aktuellen Stufe nicht freigeschaltet.'),
     ).toBeInTheDocument()
     expect(screen.queryByLabelText('Domain')).toBeNull()
+  })
+
+  it('entfernt eine bestehende Domain auch ohne Freigabe nach einem Downgrade', async () => {
+    let page = makePage('customer', {
+      custom_domain_enabled: false,
+      custom_domain: 'alt.example.de',
+      custom_domain_verified: true,
+    })
+    mockApi((path, method) => {
+      if (path === '/monitoring/status-page' && method === 'GET') return page
+      if (path === '/monitoring/status-page/domain' && method === 'DELETE') {
+        page = { ...page, custom_domain: null, custom_domain_verified: false }
+        return page
+      }
+      throw new Error(`Unerwarteter Aufruf ${method} ${path}`)
+    })
+
+    render(
+      <MemoryRouter>
+        <StatusPageSection scope="customer" quota={quota} />
+      </MemoryRouter>,
+    )
+
+    expect(
+      await screen.findByText('Eigene Domains sind in deiner aktuellen Stufe nicht freigeschaltet.'),
+    ).toBeInTheDocument()
+    expect(screen.getByText('alt.example.de')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Entfernen' }))
+
+    await waitFor(() => {
+      expect(confirm).toHaveBeenCalledWith(
+        expect.objectContaining({ title: 'Domain entfernen?', danger: true }),
+      )
+      expect(
+        vi.mocked(api).mock.calls.some(
+          ([path, options]) =>
+            path === '/monitoring/status-page/domain' && options?.method === 'DELETE',
+        ),
+      ).toBe(true)
+    })
+    await waitFor(() => {
+      expect(screen.queryByText('alt.example.de')).toBeNull()
+    })
+  })
+
+  it('zeigt bei Entwürfen keine Links und kein Badge auf die noch nicht erreichbare Seite', async () => {
+    const page = makePage('operator', { published: false, path_url: '/status' })
+    mockApi((path, method) => {
+      if (path === '/monitoring/operator/status-page' && method === 'GET') return page
+      throw new Error(`Unerwarteter Aufruf ${method} ${path}`)
+    })
+
+    render(
+      <MemoryRouter>
+        <StatusPageSection scope="operator" quota={quota} />
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByLabelText('Titel (SEO)')).toHaveValue('Status')
+    expect(screen.queryByAltText('Status-Badge')).toBeNull()
+    const statusLinks = screen
+      .queryAllByRole('link')
+      .filter((link) => (link.getAttribute('href') ?? '').includes('/status'))
+    expect(statusLinks).toHaveLength(0)
+    expect(screen.getByText(/Badge und Einbettung/)).toBeInTheDocument()
   })
 
   it('speichert, prüft und entfernt eine eigene Domain', async () => {
