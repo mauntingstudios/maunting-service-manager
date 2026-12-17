@@ -1,0 +1,491 @@
+# Monitoring, Wartungsmodus und öffentliche Statusseiten
+
+Diese Seite beschreibt das Monitoring-Modul (Phase 4): was es prüft, welche
+Schalter und Rechte es gibt, wie Pass-Stufen die Kontingente bestimmen, wie der
+Wartungsmodus für Kunden und Betreiber abläuft und wie öffentliche Statusseiten
+mit eigener Domain betrieben werden. Die englische Fassung liegt unter
+[docs/monitoring.md](../monitoring.md).
+
+Das Modul hat zwei Bereiche, die dieselben Tabellen, dieselbe Proben-Pipeline,
+dieselbe Alarmlogik und denselben Statusseiten-Renderer nutzen:
+
+- **Betreiber-Monitoring** (`monitoring_operator_enabled`): überwacht die eigene
+  Infrastruktur (Panel-Dienste, aktive Module, Nodes) und veröffentlicht die
+  Betreiber-Statusseite unter `/status`.
+- **Kunden-Monitoring** (`monitoring_customer_enabled`): überwacht Ziele der
+  Kunden-Server über den Guardian und veröffentlicht je Konto genau eine
+  Statusseite unter `/s/<slug>`.
+
+Beide Schalter stehen ab Werk auf `true`. Jeder Bereich lässt sich unabhängig
+abschalten.
+
+## Was das Modul prüft
+
+### Betreiber-Ziele
+
+Der panelseitige Prüfer (`monitoring_operator_service`) leitet die Betreiber-Ziele
+aus dem aktuellen Zustand von Panel und Nodes ab und synchronisiert sie
+idempotent in `monitoring_targets` (`scope = operator`, stabiler `target_key`):
+
+| Gruppe | Prüfpunkte |
+| --- | --- |
+| Panel-Kern | Panel-API/Web-UI, PostgreSQL, DIS-Sidecar, Festplattenreserve; Redis und `msm-worker` nur, wenn aktiv |
+| Module | Maunting Search (SearXNG), Dokumente-Collab (Hocuspocus), Anrufe (LiveKit), Shop; jeweils nur, wenn das Modul aktiv ist |
+| Nodes | Agent-Heartbeat und Docker je Node, Erreichbarkeit zusätzlich bei gesetzter `public_ping_url` |
+
+Nicht mehr vorhandene oder deaktivierte Ziele werden abgeschaltet, die Historie
+bleibt erhalten. Fällige Prüfungen legt der Scheduler im 30-Sekunden-Takt an.
+Der Prüfer verwendet ausschließlich `http`/`https` und TCP; HTTP- und
+TCP-Ziele werden mit SSRF-Schutz und DNS-Pinning geprüft, interne Adressen sind
+ausgeschlossen.
+
+### Kunden-Ziele und Agent-Proben
+
+Kunden-Ziele hängen an einem Server (`scope = customer`, `server_id`,
+`user_id`) und werden vom Guardian-Compiler in die Guardian-Konfiguration
+übernommen (`monitoring_checks`). Unterstützt werden die Probe-Typen `http`,
+`tcp`, `udp_mapping`, `process`, `minecraft_status`, `minecraft_query` und
+`source_query`. Das Prüfintervall wird beim Kompilieren auf das Kontingent des
+Zielinhabers gedeckelt; deswegen steht im kompilierten Check immer das
+wirksame Mindestintervall. Timeouts sind auf 1 bis 30 Sekunden begrenzt.
+HTTPS-Ziele werden nicht still auf HTTP umgebogen und bleiben dem panelseitigen
+Prüfer vorbehalten. Ist der Kunden-Schalter aus, enthält der Guardian-Payload
+keine `monitoring_checks`.
+
+Der Agent liefert die Proben beim Sync zurück. Das Panel prüft dabei, dass das
+Ziel zum Server und zum Geltungsbereich `customer` gehört; fremde oder
+gelöschte Ziele werden verworfen. Doppelte Einsendungen mit derselben
+`sample_uid` werden ignoriert.
+
+### Verdichtung und Aufbewahrung
+
+Rohproben werden stündlich zu Stundenwerten und daraus zu Tageswerten
+verdichtet (Erfolge, Fehlschläge, Latenz, Wartungsminuten). Drei Einstellungen
+steuern die Aufbewahrung:
+
+| Einstellung | Standard | Bereich |
+| --- | --- | --- |
+| `monitoring_probe_retention_days` | 7 Tage | 1 bis 3650 |
+| `monitoring_hourly_retention_days` | 90 Tage | 1 bis 3650 |
+| `monitoring_daily_retention_days` | 365 Tage | 1 bis 3650 |
+
+Die öffentliche Uptime-Historie einer Kunden-Seite ist zusätzlich auf
+`monitoring_uptime_history_days` des Kontos begrenzt.
+
+## Schalter, Einstellungen und Rechte
+
+### Einstellungen
+
+Alle Werte liegen in den Panel-Einstellungen und werden über
+`/api/settings` gelesen und mit `panel.settings.write` geändert:
+
+| Schlüssel | Standard | Bedeutung |
+| --- | --- | --- |
+| `monitoring_operator_enabled` | `true` | Betreiber-Monitoring, Betreiber-Wartung, `/status` |
+| `monitoring_customer_enabled` | `true` | Kunden-Monitoring, Kunden-Wartung, `/s/<slug>` |
+| `monitoring_alert_failure_threshold` | `3` | Fehlschläge bis zur Ausfallbestätigung (1 bis 100) |
+| `monitoring_alert_recovery_threshold` | `2` | Erfolge bis zur Entwarnung (1 bis 100) |
+| `monitoring_alert_cooldown_seconds` | `300` | Mindestabstand zwischen Alarmen je Ziel (0 bis 86400) |
+| `monitoring_maintenance_notifications_enabled` | `true` | Start- und Endmeldung je Wartungsfenster |
+| `monitoring_status_base_domain` | leer | Zone für automatische Kunden-Subdomains; Fallback ist `cloudflare_default_zone` |
+
+Ein Ziel oder eine Statusseite kann die drei Alarmwerte mit
+`alert_failure_threshold`, `alert_recovery_threshold` und
+`alert_cooldown_seconds` überschreiben. Die Reihenfolge ist: Ziel, Statusseite,
+globale Einstellung.
+
+Ist ein Modulschalter aus, antworten die zugehörigen Verwaltungsrouten mit
+`404` (Lesen/Anlegen) oder `409` (Wartungsstart). Die öffentlichen Statusseiten
+dieses Bereichs liefern `404` mit `noindex,nofollow`, Embed und Badge ebenso;
+die Sitemap lässt den Bereich aus. Der andere Bereich bleibt unabhängig
+erreichbar.
+
+### Rechte
+
+| Recht | Geltung | Umfang |
+| --- | --- | --- |
+| `monitoring.status_page.manage` | global | eigene Kunden-Statusseite, Domain, Alarmkanäle und Zustellprotokoll |
+| `monitoring.operator.manage` | global | Betreiber-Statusseite und Domain, Betreiber-Wartung, Betreiber-Alarmkanäle, Zugang während Panel-Wartung |
+| `server.monitoring.manage` | serverbezogen | Überwachungsziele eines Servers verwalten |
+| `server.maintenance.manage` | serverbezogen | Kunden-Wartungsfenster für einen Server starten, planen und beenden |
+| `ai.maintenance.manage` | global | KI-Wartungswerkzeuge nutzen (zusätzlich zum jeweiligen Fachrecht) |
+
+Owner umgehen die Rechteprüfung. Team-Weitergaben laufen über
+`team_server_grants` und bleiben durch die direkten Rechte des Gründers
+gedeckelt: Ein Mitglied erhält `server.monitoring.manage` oder
+`server.maintenance.manage` nur, solange der Gründer dasselbe Recht auf dem
+Server selbst hält. Verliert der Gründer es, erlischt die Weitergabe sofort.
+
+Der Abruf von `/api/monitoring/quota` genügt einem angemeldeten Konto. Die
+Statusseiten- und Alarmrouten prüfen zusätzlich das globale Recht; Kunden sehen
+nur ihre eigenen Kanäle und Zustellungen, Betreiberrouten sind ausschließlich
+für Konten mit `monitoring.operator.manage` erreichbar.
+
+### Rollen-Fallback ohne Pass
+
+Ist `passes_enabled` aus, gilt je Konto das großzügigste Monitoring-Kontingent
+seiner Rollen (`RoleMonitoringQuota`). Ohne Rollenwert oder ohne passende Rolle
+bleibt das Konto unbegrenzt. Owner sind immer unbegrenzt. Die Werte werden über
+`GET` und `PUT /api/roles/{role_id}/monitoring-quota` gelesen und gesetzt (für
+`PUT` ist zusätzlich `roles.manage` nötig); bei aktivem Pass antwortet `PUT` mit
+`409`, weil dann allein die Pass-Stufe zählt.
+
+## Pass-Stufen und Kontingente
+
+Bei aktivem Pass liefert die Pass-Stufe die Monitoring-Werte. Die vier
+Standardstufen sind:
+
+| Stufe | Mindestintervall | Server | Endpunkte | Eigene Domain | Uptime-Historie | Discord |
+| --- | --- | --- | --- | --- | --- | --- |
+| Free | 300 s | 2 | 2 | nein | 7 Tage | nein |
+| Plus | 60 s | 5 | 5 | ja | 30 Tage | ja |
+| Pro | 30 s | 15 | 15 | ja | 90 Tage | ja |
+| Max | 15 s | unbegrenzt | unbegrenzt | ja | 365 Tage | ja |
+
+Die Stufenwerte stehen in den `pass_plans`-Spalten `monitoring_min_interval_seconds`,
+`monitoring_max_servers`, `monitoring_max_endpoints`,
+`monitoring_custom_domain_enabled`, `monitoring_uptime_history_days` und
+`monitoring_discord_alerts_enabled` und lassen sich im Admin für Pässe ändern.
+Shop-Add-ons der Kategorie `monitoring` erhöhen `monitoring_max_servers` und
+`monitoring_max_endpoints` additiv über `extra_monitored_servers` und
+`extra_monitoring_endpoints`; `unbegrenzt` bleibt unbegrenzt, und Add-ons
+senken nie das Mindestintervall.
+
+Ein Owner erhält das unbeschränkte Kontingent (1 Sekunde Mindestintervall,
+keine Mengengrenzen, eigene Domain, 365 Tage Historie, Discord). Das
+Mindestintervall wird beim Kompilieren der Guardian-Prüfungen erzwungen. Die
+Mengengrenzen und Funktionsflags meldet `GET /api/monitoring/quota` zusammen
+mit dem Pass- und Schalterstatus; die Durchsetzung der Anzahlgrenzen beim
+Anlegen von Zielen setzt die Zielverwaltung voraus.
+
+## Wartungsmodus
+
+Ein Wartungsfenster (`monitoring_maintenance_windows`) unterdrückt Alarme für
+seinen Geltungsbereich, zeigt auf den öffentlichen Statusseiten ein
+Wartungs-Badge und hält den Guardian von Heilversuchen und Incidents fern.
+`operator_note` ist ausschließlich für Betreiber bestimmt und erscheint nie in
+öffentlichen Antworten.
+
+### Kunden-Wartung für einen Server
+
+Voraussetzungen sind `server.maintenance.manage` auf dem Server und der
+Kundenschalter. Endpunkte:
+
+- `POST /api/monitoring/servers/{server_id}/maintenance/start`
+- `POST /api/monitoring/servers/{server_id}/maintenance/schedule`
+- `POST /api/monitoring/servers/{server_id}/maintenance/end`
+- `GET /api/monitoring/servers/{server_id}/maintenance`
+
+Optionale Felder sind `title`, `public_reason`, `ends_at` (danach) und
+`restart_on_end`. Beim Start wird der Server sofort gestoppt (Lifecycle-Queue
+`stop`, gewünschter Zustand `stopped`). Der Guardian erhält den Zustand
+`maintenance` mit `operation_id`, Grund und optionalem Endzeitpunkt; es gilt
+kein 4-Stunden-Deckel. Der Server bleibt in Wartung, bis das Fenster beendet
+wird oder `ends_at` abläuft. Ein geplantes Fenster muss in der Zukunft
+beginnen; überschneidende Fenster werden mit `409` abgelehnt. Beim Ende
+verschwindet das Badge, der Guardian-Zustand wird entfernt und mit `restart`
+lässt sich der Server danach starten.
+
+Während des Fensters werden Fehlproben als `maintenance` gespeichert und lösen
+weder Alarm noch öffentlichen Vorfall aus. Die Statusseite zeigt das
+Wartungs-Badge, den Titel und den öffentlichen Grund. Nach dem Ende zählen
+neue Fehlproben wieder normal.
+
+### Betreiber-Wartung
+
+Die Betreiber-Wartung benötigt `monitoring.operator.manage` und den
+Betreiber-Schalter. Sie kennt vier Geltungsbereiche:
+
+- **Server**: `POST /api/monitoring/operator/maintenance/servers/{server_id}/start|schedule|end`
+- **Node**: `.../nodes/{node_id}/start|schedule|end`; setzt den Node auf
+  `maintenance` und stoppt auf Wunsch mit `shutdown_servers` die Server des
+  Nodes. Beim Ende werden die Server bei `restart_servers` wieder gestartet.
+- **Komponente**: `.../components/{component_key}/start|schedule|end` mit
+  `shop`, `search`, `docs` oder `backups`.
+- **Panel**: `.../panel/start|schedule|end`.
+
+Die Panel-Wartung aktiviert den Drain mit eigenem Grund. Reguläre Benutzer und
+API-Aufrufer erhalten `503` mit `Retry-After` und im JSON den Code
+`panel_maintenance`; HTML-Aufrufe bekommen eine Wartungsseite. Konten mit
+`monitoring.operator.manage` kommen über Access-Cookie oder Bearer-Token weiter
+durch. Freigestellt sind außerdem `/api/auth/*`, `/api/health`, `/api/version`,
+`/api/monitoring/maintenance/public`, `/status*`, `/s/*` und `/assets/*`.
+Öffentliche Statusseiten und der öffentliche Wartungsstatus bleiben damit
+erreichbar. Beim Ende wird der Drain entfernt.
+
+`GET /api/monitoring/maintenance/public` liefert aktive und geplante Fenster
+ohne `operator_note`; die Middleware nutzt denselben Snapshot. Der Scheduler
+prüft alle 30 Sekunden fällige und abgelaufene Fenster; wird ein Bereich
+währenddessen abgeschaltet, werden fällige geplante Fenster dieses Bereichs
+abgebrochen.
+
+### Wartung durch die KI
+
+Die KI kann Wartungen nur als Vorschlag mit Bestätigungskarte auslösen:
+
+- `propose_server_maintenance` für Kunden-Server; benötigt
+  `ai.maintenance.manage` und `server.maintenance.manage` (irgendwo auf einem
+  Server).
+- `propose_operator_maintenance` für Server, Nodes, Komponenten und Panel;
+  benötigt `ai.maintenance.manage` und `monitoring.operator.manage`.
+
+Beide Werkzeuge stehen in `ALWAYS_CONFIRM_TOOLS` und verlangen immer einen
+Klick des Benutzers, auch bei aktivem Autonomiemodus. Auch im Sprachmodus
+bleibt die Bestätigung per Klick Pflicht. Aus Guardian-Heilungswerkzeugen und
+geplanten KI-Aufgaben sind sie ausgeschlossen; die KI kann eine Wartung also
+weder autonom starten noch beenden.
+
+## Alarmkanäle und Zustellung
+
+Alarme entstehen nur bei Zustandswechseln, nicht bei jeder einzelnen
+Fehlprobe. Nach `monitoring_alert_failure_threshold` Fehlschlägen wird der
+Ausfall bestätigt: Es entsteht ein Ausfallalarm und, sofern das Ziel öffentlich
+sichtbar und mit einer Statusseite verknüpft ist, ein neutraler automatischer
+Statusvorfall. Nach `monitoring_alert_recovery_threshold` Erfolgen folgt die
+Entwarnung und der Vorfall wird geschlossen. Innerhalb des Cooldowns wird kein
+weiterer Ausfallalarm für dasselbe Ziel zugestellt; hält der Ausfall über den
+Cooldown hinaus an, kommt der Alarm einmal erneut. Ein automatischer Vorfall
+wird nicht doppelt angelegt. Bei aktiver Wartung sind Alarme und Vorfall
+unterdrückt.
+
+Kanäle werden über `/api/monitoring/alert-channels` verwaltet (`scope=customer`
+oder `operator`), Testnachrichten über `POST /api/monitoring/alert-channels/{id}/test`,
+das Protokoll über `GET /api/monitoring/alert-deliveries`. Ereignistypen sind
+`outage`, `degraded`, `recovery`, `maintenance_start`, `maintenance_end` und
+`test`; Status einer Zustellung sind `pending`, `sent`, `failed` und `skipped`.
+Start und Ende einer Wartung werden je Kanal und Fenster genau einmal
+gemeldet, sofern `monitoring_maintenance_notifications_enabled` an ist und ein
+Kanal existiert.
+
+**E-Mail.** Kunden dürfen nur an die eigene, verifizierte Konto-Adresse senden;
+fremde oder unverifizierte Adressen lehnt die API ab. Betreiber können eine
+beliebige Adresse eintragen. Für den Versand muss E-Mail im Panel konfiguriert
+sein (SMTP mit Host und Benutzer oder Resend-API-Key, `EmailService.is_configured`).
+Fehlt die Konfiguration, endet die Zustellung mit `failed` und
+`email_not_configured`; der Alarm bleibt im Protokoll sichtbar, wird aber nicht
+zugestellt.
+
+**Discord.** Der Webhook muss auf `discord.com/api/webhooks/` oder
+`discordapp.com/api/webhooks/` zeigen. Die URL wird verschlüsselt gespeichert
+und nie in Antworten, Logs oder im Zustellprotokoll ausgegeben. Bei der
+Zustellung prüft das Panel Ziel und DNS erneut (SSRF- und DNS-Rebinding-Schutz).
+Discord ist für Kunden nur freigeschaltet, wenn Stufe oder Rolle
+`monitoring_discord_alerts_enabled` erlauben; bei Betreibern gilt das
+Kontingent des Owners. Zustellungen werden bei `429` und `5xx` bis zu dreimal
+mit Backoff wiederholt; andere `4xx`-Antworten gelten sofort als Fehlschlag.
+
+## Öffentliche Statusseiten
+
+### Betreiber-Seite
+
+Die Betreiber-Seite liegt unter `/status` und nutzt Branding (Name, Logo,
+Tagline) aus dem bestehenden Branding-System. Dazu gehören:
+
+- `/status/embed` als einbettbare Ansicht (ohne `X-Frame-Options`,
+  `frame-ancestors *`, `noindex`)
+- `/status/badge.svg` als selbst gehostetes SVG-Badge
+- `/status/status.css` als einziges Stylesheet
+- `/status/robots.txt` und `/status/sitemap.xml`
+
+Die Betreiber-Seite zeigt die veröffentlichten Betreiber-Ziele nach Gruppen,
+aktive und geplante Wartungen sowie öffentliche Vorfälle. Sie ist auch dann
+sichtbar, wenn noch keine eigene Seite gespeichert wurde; der Schalter
+`monitoring_operator_enabled` muss an sein.
+
+### Kunden-Seite
+
+Jedes Konto hat höchstens eine Statusseite. Sie wird über
+`GET`/`PUT /api/monitoring/status-page` verwaltet (Slug, Titel, Beschreibung,
+`published`) und ist unter `/s/<slug>` erreichbar. Auf der Seite erscheinen die
+öffentlich sichtbaren Ziele des Kontos (`enabled` und `public_visible`), nach
+Servern gestapelt; der sichtbare Zustand eines Servers ist der schlechteste
+Zustand seiner Ziele. Kunden haben kein eigenes Branding und kein Widget.
+Nur veröffentlichte Seiten stehen öffentlich zur Verfügung; unveröffentlichte
+Seiten, unbekannte Slugs und abgeschaltete Bereiche liefern `404` mit
+`noindex,nofollow` und ohne alte Seiteninhalte. Die Sitemap führt nur
+veröffentlichte, eingeschaltete Seiten.
+
+### Domain-Zone und automatische Subdomains
+
+`monitoring_status_base_domain` legt die Zone für automatische
+Kunden-Subdomains fest (`<slug>.<zone>`); ist sie leer, greift
+`cloudflare_default_zone`. Die kanonische URL wird in dieser Reihenfolge
+gewählt: verifizierte eigene Domain, automatische Subdomain, Pfad `/s/<slug>`.
+Die Middleware `StatusHostMiddleware` schreibt für Status-Hosts nur den
+internen Pfad um (`/` auf `/status` bzw. `/s/<slug>`, dazu `/robots.txt`,
+`/sitemap.xml` und beim Betreiber `/badge.svg`).
+
+**Wildcard-DNS und TLS sind nicht automatisch.** Das Panel legt weder
+DNS-Einträge noch ein Wildcard-Zertifikat für `<zone>` an. Damit eine
+automatische Subdomain tatsächlich lädt, muss der Betreiber beim DNS-Anbieter
+`*.<zone>` auf das Panel zeigen lassen und Caddy so konfigurieren, dass es die
+Wildcard-Domain samt gültigem Zertifikat ausliefert (Wildcard-Zertifikat oder
+On-Demand-TLS). Ohne diese Einrichtung funktioniert die Seite weiter über den
+Pfad `/s/<slug>`; die automatische Subdomain erscheint dann nur als kanonische
+URL und nicht als erreichbarer Host.
+
+### Eigene Domain
+
+Eine eigene Status-Domain wird getrennt je Seite gesetzt:
+
+- Kunde: `PUT /api/monitoring/status-page/domain`,
+  `POST /api/monitoring/status-page/domain/verify`,
+  `DELETE /api/monitoring/status-page/domain`
+- Betreiber: `PUT /api/monitoring/operator/status-page/domain`, `POST .../verify`,
+  `DELETE .../domain`
+
+Kunden benötigen dafür `monitoring_custom_domain_enabled` aus Stufe oder Rolle.
+Die Domain wird normalisiert und gegen Panel-Domain, reservierte Namen, andere
+Statusseiten, bestehende Frontend-Domains und reservierte automatische
+Subdomains geprüft; Kollisionen ergeben `409`. Nach dem Setzen erzeugt das
+Panel einen Prüftoken. Für die Verifikation müssen zwei DNS-Einträge stimmen:
+
+1. TXT bei `_msm-verify.<domain>` mit dem Wert `msm-verify=<token>`.
+2. A-Record von `<domain>` auf eine öffentliche IP des Panels.
+
+Erst wenn beide stimmen, schreibt das Panel den Caddy-Vhost über den
+Root-Helfer `/usr/local/sbin/msm-caddy apply-status <page_id>` nach
+`/etc/caddy/conf.d/status_<page_id>.conf`, prüft die Caddy-Konfiguration und
+lädt Caddy neu. Der Vhost enthält `log { output discard }`, leitet an
+`127.0.0.1:8000` weiter und lässt Caddy das TLS-Zertifikat für die Domain
+automatisch ausstellen. Schlägt die Verifikation oder das Anwenden fehl, bleibt
+die Domain unverifiziert und der Vhost wird entfernt. Beim Entfernen der Domain
+löscht der Helfer `remove-status` den Vhost und lädt Caddy neu. Eine geänderte
+Domain muss erneut verifiziert werden.
+
+## Datenschutz und Sicherheit
+
+Öffentliche Statusseiten brauchen weder Anmeldung noch Konto und setzen keine
+Cookies. Das Backend liefert sie serverseitig als HTML mit strengen Kopfzeilen
+aus: `Content-Security-Policy` mit `default-src 'self'`, `script-src 'none'`,
+`style-src 'self'` und `frame-ancestors 'none'` (beim Embed `frame-ancestors *`),
+dazu `X-Content-Type-Options: nosniff` und `Referrer-Policy: no-referrer`. Die
+Seiten laden keine Schriften, Skripte, Bilder oder Stylesheets von Drittanbietern
+und setzen keine Tracker ein; CSS und Badge kommen vom eigenen Host.
+
+Öffentlich erscheinen nur Statusinhalte: Anzeigename, Zustand, Uptime-Verlauf,
+Wartungstitel, öffentlicher Wartungsgrund und neutrale Vorfalltexte. Interne
+Daten bleiben draußen, insbesondere IP-Adressen, Ziel-Hosts und -Ports,
+Prüf-URLs, Fehlercodes, Container- und Installationspfade, Logs, Guardian-Incidents,
+E-Mail-Adressen und `operator_note`. Automatische Statusvorfälle tragen neutrale
+Texte ohne Fehlerdetails. Ein abgeschalteter oder unbekannter Bereich liefert
+`404` mit `noindex,nofollow`.
+
+Der Caddy-Hauptblock und jeder Status-Vhost schreiben kein Access-Log
+(`log { output discard }`), damit Besucher-IPs nicht auf der Platte landen.
+`update.sh` weist auf fehlende Status-Handler oder fehlendes `output discard`
+hin. Die öffentlichen Routen drosseln außerdem im Speicher: 600 Anfragen je
+Minute und IP, mit HMAC-gesalzenem Schlüssel, ohne Speicherung der IP und ohne
+Logging; über dem Limit antwortet das Panel mit `429` und `Retry-After`. Alarme
+und Kanäle sind nur angemeldeten Konten mit passendem Recht zugänglich;
+Discord-Webhook-URLs werden verschlüsselt abgelegt und nie zurückgegeben.
+
+## Betrieb
+
+### Migrationen
+
+Phase 4 besteht aus vier Alembic-Revisionen:
+
+- `20261216_03` legt die Monitoring-Tabellen an und ergänzt die
+  Monitoring-Spalten der Pass-Stufen samt Werkswerten, den Rollen-Fallback
+  (`role_monitoring_quotas`) sowie die Add-on-Kategorie `monitoring`.
+- `20261216_04` ergänzt Betreiber-Zielschlüssel, den letzten Zielstand und
+  `sample_uid` für idempotente Agent-Proben.
+- `20261216_05` legt Alarmzustand und Zustellprotokoll an und ergänzt
+  Schwellen-Overrides.
+- `20261217_01` ergänzt den Guardian-Wartungszustand und
+  `shutdown_servers` für Node-Wartungen.
+
+Die Migrationen laufen beim Panel-Start über den Schema-Manager
+(`initialize_or_upgrade_schema`, auch nach einem Update). Vor einem Update
+trotzdem ein Datenbank-Backup anlegen. Für einen manuellen Lauf aus
+`backend/` dient `alembic upgrade head` mit derselben Datenbank-URL.
+
+### Caddy
+
+Seit Phase 4 muss der Caddy-Hauptblock die öffentlichen Statusrouten an das
+Backend weiterreichen:
+
+```caddyfile
+log {
+    output discard
+}
+...
+handle /status* {
+    reverse_proxy localhost:8000
+}
+handle /s/* {
+    reverse_proxy localhost:8000
+}
+```
+
+`Caddyfile.template` und `install.sh` enthalten diese Blöcke. `update.sh` fasst
+die Caddy-Site nicht an und warnt, wenn `handle /status*` oder
+`log { output discard }` fehlt. In diesem Fall `install.sh` mit denselben
+Parametern erneut ausführen, etwa:
+
+```bash
+sudo bash /opt/msm/install.sh --simple --domain panel.example.de
+```
+
+Vorhandene Werte bleiben dabei erhalten, die Site wird neu geschrieben.
+Eigene Status-Domains bekommen separate Vhosts unter `/etc/caddy/conf.d/`, die
+das Panel über `/usr/local/sbin/msm-caddy` pflegt; `update.sh` und `install.sh`
+installieren den Helfer. Nach Änderungen an `Caddyfile.template` oder
+`install.sh` muss die Caddy-Site neu erzeugt werden, damit bestehende
+Installationen die Statusblöcke erhalten.
+
+### Scheduler-Jobs
+
+Im Worker-Modus (`MSM_WORKER_MODE=worker`) laufen die Monitoring-Jobs:
+
+| Job | Takt | Aufgabe |
+| --- | --- | --- |
+| `global_monitoring_operator_checks` | alle 30 s | fällige Betreiber-Ziele prüfen und Proben schreiben |
+| `global_monitoring_rollups` | stündlich, Minute 5 (UTC) | Stundenwerte (3 h Rückblick) und Tageswerte (2 Tage) verdichten |
+| `global_monitoring_retention` | täglich 03:30 UTC | abgelaufene Proben und Verdichtungen nach den drei Fristen löschen |
+| `global_maintenance_windows` | alle 30 s | geplante Fenster starten, abgelaufene beenden, Panel-Drain erneuern, fällige Fenster bei ausgeschaltetem Bereich abbrechen |
+
+Kunden-Proben kommen über die bestehende Guardian-Reconciliation
+(`msm-worker`, 30 Sekunden) ins Panel; Heartbeat- und Node-Prüfungen nutzen die
+vorhandenen Jobs. Mehrere API-Worker starten keinen eigenen Scheduler.
+
+### E-Mail-Versand
+
+E-Mail-Alarme und Wartungsmeldungen benötigen eine konfigurierte Zustellung:
+entweder Resend (`resend_api_key`) oder SMTP mit `smtp_host` und `smtp_user`
+samt Zugangsdaten. Ohne diese Konfiguration schreibt der Versand die Zustellung
+als `failed` mit `email_not_configured` ins Protokoll; Discord-Zustellungen
+funktionieren davon unabhängig, brauchen aber ausgehendes HTTPS zu Discord.
+Kunden-E-Mails gehen ausschließlich an die verifizierte Konto-Adresse.
+
+### Domain-Zone und TLS
+
+Für die automatische Status-Zone gilt: Wildcard-DNS und Wildcard-TLS werden
+nicht vom Panel angelegt. Der Betreiber muss den Wildcard-Eintrag
+`*.<zone>` beim DNS-Anbieter auf den Panel-Server zeigen lassen und Caddy für
+die Wildcard-Domain konfigurieren, damit Caddy ein passendes Zertifikat
+ausstellt. Für eigene Domains legt der Betreiber TXT- und A-Record an; das
+Panel verifiziert sie, schreibt den Vhost und Caddy stellt das Zertifikat für
+genau diese Domain automatisch aus.
+
+### Tests
+
+Die Backend-Tests laufen gegen PostgreSQL; die Test-URL kommt aus
+`MSM_TEST_DATABASE_URL`, zum Beispiel:
+
+```bash
+cd backend
+MSM_TEST_DATABASE_URL="postgresql://postgres@127.0.0.1:15499/postgres" \
+  python -m pytest -q -n 0 \
+  tests/test_monitoring_foundation.py \
+  tests/test_monitoring_probes_and_retention.py \
+  tests/test_monitoring_alert_pipeline.py \
+  tests/test_maintenance_mode.py \
+  tests/test_monitoring_status_pages.py \
+  tests/test_monitoring_end_to_end.py
+```
+
+Die Agent-Tests für Wartung und Monitoring liegen unter
+`msm-agent/tests/test_guardian_monitoring.py` und
+`msm-agent/tests/test_guardian_maintenance.py`.

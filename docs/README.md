@@ -26,3 +26,4 @@ Welcome to the technical documentation of **Maunting Service Manager** and the *
 - [blueprints.md](file:///e:/Github-Projekte/maunting-server-manager/docs/blueprints.md): Declarative server topologies and multi-game blueprints.
 - [hoster-api.md](file:///e:/Github-Projekte/maunting-server-manager/docs/hoster-api.md): Integration API for hosting providers.
 - [passes.md](passes.md): Modular account passes, shared 1:1 cosmetics catalog, account XP/privacy, pass tiers with tier roles and shop add-ons, and Singra pass planning.
+- [monitoring.md](monitoring.md): Monitoring module, switches and permissions, pass quotas, maintenance mode, email/Discord alerts, public status pages with domains, privacy and operations (German edition: [de-docs/monitoring.md](de-docs/monitoring.md)).

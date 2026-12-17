@@ -258,6 +258,18 @@ For the native shop, `install.sh` and `update.sh` provision the system tools req
 
 ---
 
+## Monitoring & Public Status Pages
+
+The monitoring module (Phase 4) and its operations are documented in [monitoring.md](monitoring.md) (canonical German edition: [de-docs/monitoring.md](de-docs/monitoring.md)). Operational points for existing installations:
+
+- **Migrations:** `20261216_03`, `20261216_04`, `20261216_05` and `20261217_01` run automatically at panel start through the schema manager and after updates; back up PostgreSQL before updating.
+- **Caddy:** the main site needs `handle /status*` and `handle /s/*` proxied to `localhost:8000` plus `log { output discard }`. `update.sh` does not rewrite the site and only warns when these blocks are missing; rerun `install.sh` with the same parameters to regenerate the site. Custom status domains get separate vhosts under `/etc/caddy/conf.d/` managed by the panel through `/usr/local/sbin/msm-caddy`.
+- **Scheduler:** in worker mode the jobs `global_monitoring_operator_checks` (30 s), `global_monitoring_rollups` (hourly at minute 5 UTC), `global_monitoring_retention` (daily 03:30 UTC) and `global_maintenance_windows` (30 s) run in `msm-worker`.
+- **Email:** email alerts need configured SMTP (`smtp_host`, `smtp_user`) or a Resend API key (`resend_api_key`); otherwise deliveries are logged as failed with `email_not_configured`. Discord webhooks need outbound HTTPS to Discord.
+- **Status zone DNS/TLS:** wildcard DNS and wildcard TLS for `<slug>.<status-zone>` are **not** automatic. The operator must point `*.<zone>` at the panel and configure Caddy for a valid wildcard or on-demand certificate. Custom domains require TXT `_msm-verify.<domain>` and an A record on a panel IP; after verification the panel writes the Caddy vhost and Caddy issues the certificate for that domain.
+
+---
+
 ## Maintenance & Updates
 
 ### Upgrading the Control Plane

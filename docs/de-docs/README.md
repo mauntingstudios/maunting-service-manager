@@ -40,3 +40,4 @@ Willkommen im Dokumentationsverzeichnis von **Maunting Service Manager** und dem
 - [blueprints.md](file:///e:/Github-Projekte/maunting-server-manager/docs/de-docs/blueprints.md): Deklarative Servervorlagen und Multi-Game-Strukturen.
 - [hoster-api.md](file:///e:/Github-Projekte/maunting-server-manager/docs/de-docs/hoster-api.md): Schnittstellendokumentation für Hoster und Drittanbieter.
 - [paesse.md](paesse.md): Modulares Konto-Abo-Pass-System, gemeinsamer 1:1-Kosmetik-Katalog, Konto-Level und Privatsphäre, Pass-Stufen mit Stufenrollen und Shop-Add-ons sowie Singra-Pass-Planung.
+- [monitoring.md](monitoring.md): Monitoring-Modul, Schalter und Rechte, Pass-Kontingente, Wartungsmodus, E-Mail-/Discord-Alarme, öffentliche Statusseiten mit Domains, Datenschutz und Betrieb (englische Fassung: [../monitoring.md](../monitoring.md)).
