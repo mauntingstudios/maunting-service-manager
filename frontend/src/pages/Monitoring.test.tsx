@@ -56,6 +56,8 @@ function makePage(scope: MonitoringScope): MonitoringStatusPage {
 }
 
 const emptyOverview: OperatorMaintenanceOverview = {
+  servers: [],
+  nodes: [],
   windows: [],
   public_status: { active: [], scheduled: [] },
   panel_maintenance: null,

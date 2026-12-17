@@ -5335,6 +5335,7 @@
       "loadFailed": "Wartungsdaten konnten nicht geladen werden.",
       "saved": "Wartung gespeichert.",
       "ended": "Wartung beendet.",
+      "cancelled": "Wartung abgesagt.",
       "panelLabel": "Panel",
       "serverTarget": "Server #{{id}}",
       "nodeTarget": "Node #{{id}}",
@@ -5347,7 +5348,6 @@
       "noServers": "Keine Server verfügbar.",
       "nodesTitle": "Node",
       "nodesHint": "Sperrt neue Platzierungen und unterdrückt Folgealarme für den Node.",
-      "nodesUnavailable": "Node-Liste nicht verfügbar (Recht nodes.read fehlt).",
       "noNodes": "Keine Nodes verfügbar.",
       "nodeWarning": "Der Node {{target}} wird in den Wartungsmodus versetzt. Laufende Server bleiben an, solange „Laufende Server herunterfahren“ aus ist.",
       "nodeScheduleWarning": "Zum Startzeitpunkt wird der Node {{target}} in den Wartungsmodus versetzt.",
@@ -5364,7 +5364,8 @@
       "windowsTitle": "Offene Wartungsfenster",
       "windowsHint": "Aktive und geplante Wartungen aller Stufen.",
       "windowsEmpty": "Keine aktiven oder geplanten Wartungen.",
-      "windowEndDescription": "Das Wartungsfenster wird beendet."
+      "windowEndDescription": "Das Wartungsfenster wird beendet.",
+      "windowCancelDescription": "Das geplante Wartungsfenster wird abgesagt. Es startet nicht und ändert keine Server."
     },
     "quotas": {
       "title": "Kontingente",

@@ -5335,6 +5335,7 @@
       "loadFailed": "Maintenance data could not be loaded.",
       "saved": "Maintenance saved.",
       "ended": "Maintenance ended.",
+      "cancelled": "Maintenance cancelled.",
       "panelLabel": "Panel",
       "serverTarget": "Server #{{id}}",
       "nodeTarget": "Node #{{id}}",
@@ -5347,7 +5348,6 @@
       "noServers": "No servers available.",
       "nodesTitle": "Node",
       "nodesHint": "Blocks new placements and suppresses follow-up alerts for the node.",
-      "nodesUnavailable": "Node list not available (missing nodes.read permission).",
       "noNodes": "No nodes available.",
       "nodeWarning": "Node {{target}} will be put into maintenance mode. Running servers stay on while “Shut down running servers” is off.",
       "nodeScheduleWarning": "Node {{target}} will be put into maintenance mode at the start time.",
@@ -5364,7 +5364,8 @@
       "windowsTitle": "Open maintenance windows",
       "windowsHint": "Active and scheduled maintenance across all levels.",
       "windowsEmpty": "No active or scheduled maintenance.",
-      "windowEndDescription": "The maintenance window ends."
+      "windowEndDescription": "The maintenance window ends.",
+      "windowCancelDescription": "The scheduled maintenance window is cancelled. It will not start and does not change any servers."
     },
     "quotas": {
       "title": "Quotas",
