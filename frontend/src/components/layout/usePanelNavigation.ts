@@ -6,6 +6,7 @@ import { useAuthStore } from '@/stores/authStore'
 import { usePublicSettingsStore } from '@/stores/publicSettingsStore'
 import { useRolePreviewStore } from '@/stores/rolePreviewStore'
 import { useTeamInvitationStore } from '@/stores/teamInvitationStore'
+import { hasAnyServerMonitoringPermission } from '@/features/monitoring/access'
 import { buildNavigation, type NavigationItem } from './navigation'
 
 /**
@@ -48,6 +49,12 @@ export function usePanelNavigation(dashboardPath = '/'): { items: NavigationItem
   const teamInvitationCount = useTeamInvitationStore((s) => s.count)
   const publicSettings = usePublicSettingsStore()
   const owner = preview ? false : Boolean(user?.is_owner) || isOwnerViaStore
+  const canManageMonitoringCustomer = useHasPermission('monitoring.status_page.manage')
+  const canManageMonitoringOperator = useHasPermission('monitoring.operator.manage')
+  const monitoringEnabled =
+    (publicSettings.monitoring_customer_enabled &&
+      (canManageMonitoringCustomer || hasAnyServerMonitoringPermission(effectivePermissions))) ||
+    (publicSettings.monitoring_operator_enabled && canManageMonitoringOperator)
 
   const items = buildNavigation(
     {
@@ -57,6 +64,7 @@ export function usePanelNavigation(dashboardPath = '/'): { items: NavigationItem
       documents: t('nav.documents'),
       chat: t('nav.chat'),
       servers: t('nav.servers'),
+      monitoring: t('nav.monitoring'),
       users: t('nav.users'),
       roles: t('nav.roles'),
       teams: t('nav.teams'),
@@ -93,6 +101,7 @@ export function usePanelNavigation(dashboardPath = '/'): { items: NavigationItem
       canUseMessenger,
       dashboardPath,
       isOnline,
+      monitoringEnabled,
     },
   )
 

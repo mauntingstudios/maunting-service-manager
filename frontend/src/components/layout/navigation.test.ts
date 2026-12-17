@@ -19,6 +19,7 @@ const labels = {
   ai: 'AI',
   teams: 'Teams',
   passes: 'Passes',
+  monitoring: 'Monitoring',
 }
 
 describe('buildNavigation', () => {
@@ -332,6 +333,31 @@ describe('buildNavigation', () => {
 
     const disabledItems = buildNavigation(labels, { ...access, socialEnabled: false })
     expect(disabledItems.some((i) => i.to === '/chat')).toBe(false)
+  })
+
+  it('zeigt Monitoring nur online und mit gesetztem monitoringEnabled', () => {
+    const base = {
+      owner: false,
+      canManageUsers: false,
+      canManageRoles: false,
+      canViewAudit: false,
+      canViewSettings: false,
+      canManagePanelBackups: false,
+      canReadPanelDatabase: false,
+      canViewNodes: false,
+      canUseAi: false,
+      canUseSkills: false,
+    }
+    const items = buildNavigation(labels, { ...base, monitoringEnabled: true })
+    const item = items.find((i) => i.to === '/monitoring')
+    expect(item?.group).toBe('Infrastructure')
+    expect(item?.label).toBe('Monitoring')
+    expect(buildNavigation(labels, base).some((i) => i.to === '/monitoring')).toBe(false)
+    expect(
+      buildNavigation(labels, { ...base, monitoringEnabled: true, isOnline: false }).some(
+        (i) => i.to === '/monitoring',
+      ),
+    ).toBe(false)
   })
 
   it('nimmt /passes nie in die Hauptnavigation auf (Pässe liegen im Shop)', () => {

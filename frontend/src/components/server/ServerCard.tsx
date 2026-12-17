@@ -11,6 +11,8 @@ import { formatMb, resolveServerConnect, serverStatusClasses } from '@/lib/serve
 import { useServerPreferencesStore } from '@/stores/serverPreferencesStore'
 import { versionierteWallpaperUrl, wallpaperNavigationsState } from '@/stores/serverWallpaperStore'
 import type { Server } from '@/types'
+import { MaintenanceBadge } from '@/features/monitoring/MaintenanceBadge'
+import { useServerMaintenance } from '@/stores/maintenanceStore'
 
 interface ServerCardProps {
   server: Server
@@ -25,6 +27,7 @@ interface ServerCardProps {
  */
 export function ServerCard({ server, gameLabel, variant = 'list' }: ServerCardProps) {
   const { t } = useTranslation()
+  const maintenance = useServerMaintenance(server)
   const isDashboard = variant === 'dashboard'
   const { favoriteIds, lastVisitedId, toggleFavorite } = useServerPreferencesStore()
   const isFavorite = favoriteIds.includes(server.id)
@@ -108,6 +111,7 @@ export function ServerCard({ server, gameLabel, variant = 'list' }: ServerCardPr
               {t('servers.deactivatedBadge')}
             </Badge>
           )}
+          {maintenance && <MaintenanceBadge entry={maintenance} />}
           {server.active_frontend_build && (
             <Badge variant="warning" className="relative z-10 shrink-0 animate-pulse">
               <Hammer className="w-3 h-3 mr-1 inline" aria-hidden="true" />

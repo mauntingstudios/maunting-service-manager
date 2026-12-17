@@ -47,6 +47,8 @@ export interface PublicSettings {
   vault_enabled: boolean
   social_enabled: boolean
   passes_enabled: boolean
+  monitoring_operator_enabled: boolean
+  monitoring_customer_enabled: boolean
   default_pass_name: string
   shop_enabled: boolean
   external_shop_url: string
@@ -67,6 +69,8 @@ export const DEFAULT_PUBLIC_SETTINGS: PublicSettings = {
   vault_enabled: true,
   social_enabled: true,
   passes_enabled: true,
+  monitoring_operator_enabled: true,
+  monitoring_customer_enabled: true,
   default_pass_name: 'Maunting Pass',
   shop_enabled: false,
   external_shop_url: '',
@@ -205,6 +209,14 @@ function loadCachedSettings(): PublicSettings {
           typeof parsed.passes_enabled === 'boolean'
             ? parsed.passes_enabled
             : DEFAULT_PUBLIC_SETTINGS.passes_enabled,
+        monitoring_operator_enabled:
+          typeof parsed.monitoring_operator_enabled === 'boolean'
+            ? parsed.monitoring_operator_enabled
+            : DEFAULT_PUBLIC_SETTINGS.monitoring_operator_enabled,
+        monitoring_customer_enabled:
+          typeof parsed.monitoring_customer_enabled === 'boolean'
+            ? parsed.monitoring_customer_enabled
+            : DEFAULT_PUBLIC_SETTINGS.monitoring_customer_enabled,
         default_pass_name:
           typeof parsed.default_pass_name === 'string' && parsed.default_pass_name.trim()
             ? parsed.default_pass_name.trim()
@@ -306,6 +318,14 @@ export const usePublicSettingsStore = create<PublicSettingsState>((set, get) => 
             typeof remote.passes_enabled === 'boolean'
               ? remote.passes_enabled
               : get().passes_enabled,
+          monitoring_operator_enabled:
+            typeof remote.monitoring_operator_enabled === 'boolean'
+              ? remote.monitoring_operator_enabled
+              : get().monitoring_operator_enabled,
+          monitoring_customer_enabled:
+            typeof remote.monitoring_customer_enabled === 'boolean'
+              ? remote.monitoring_customer_enabled
+              : get().monitoring_customer_enabled,
           default_pass_name:
             typeof remote.default_pass_name === 'string' && remote.default_pass_name.trim()
               ? remote.default_pass_name.trim()
@@ -359,6 +379,10 @@ export const usePublicSettingsStore = create<PublicSettingsState>((set, get) => 
         vault_enabled: partial.vault_enabled ?? get().vault_enabled,
         social_enabled: partial.social_enabled ?? get().social_enabled,
         passes_enabled: partial.passes_enabled ?? get().passes_enabled,
+        monitoring_operator_enabled:
+          partial.monitoring_operator_enabled ?? get().monitoring_operator_enabled,
+        monitoring_customer_enabled:
+          partial.monitoring_customer_enabled ?? get().monitoring_customer_enabled,
         default_pass_name:
           typeof partial.default_pass_name === 'string' && partial.default_pass_name.trim()
             ? partial.default_pass_name.trim()

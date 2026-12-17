@@ -57,6 +57,16 @@ export interface PanelSettings {
   vault_enabled: boolean
   social_enabled: boolean
   passes_enabled: boolean
+  monitoring_operator_enabled: boolean
+  monitoring_customer_enabled: boolean
+  monitoring_status_base_domain: string
+  monitoring_probe_retention_days: number
+  monitoring_hourly_retention_days: number
+  monitoring_daily_retention_days: number
+  monitoring_alert_failure_threshold: number
+  monitoring_alert_recovery_threshold: number
+  monitoring_alert_cooldown_seconds: number
+  monitoring_maintenance_notifications_enabled: boolean
   default_pass_name: string
   /** Nativer Shop: oeffentliche Storefront unter `/`; aus = `/` fuehrt ins Panel. */
   shop_enabled: boolean
@@ -151,6 +161,16 @@ export const EMPTY_PANEL_SETTINGS: PanelSettings = {
   vault_enabled: true,
   social_enabled: true,
   passes_enabled: true,
+  monitoring_operator_enabled: true,
+  monitoring_customer_enabled: true,
+  monitoring_status_base_domain: '',
+  monitoring_probe_retention_days: 7,
+  monitoring_hourly_retention_days: 90,
+  monitoring_daily_retention_days: 365,
+  monitoring_alert_failure_threshold: 3,
+  monitoring_alert_recovery_threshold: 2,
+  monitoring_alert_cooldown_seconds: 300,
+  monitoring_maintenance_notifications_enabled: true,
   default_pass_name: 'Maunting Pass',
   shop_enabled: false,
   external_shop_url: '',

@@ -20,6 +20,15 @@ export interface RoleResourceQuota {
   max_custom_cosmetics: number | null
 }
 
+export interface RoleMonitoringQuota {
+  monitoring_min_interval_seconds: number
+  monitoring_max_servers: number | null
+  monitoring_max_endpoints: number | null
+  monitoring_custom_domain_enabled: boolean
+  monitoring_uptime_history_days: number
+  monitoring_discord_alerts_enabled: boolean
+}
+
 export const rbacApi = {
   catalog: () => api<PermissionCatalog>('/permissions/catalog'),
   me: () => api<MePermissions>('/permissions/me'),
@@ -46,6 +55,8 @@ export const rbacApi = {
       method: 'PUT',
       body: JSON.stringify(body),
     }),
+  getRoleMonitoringQuota: (id: number) =>
+    api<RoleMonitoringQuota>(`/roles/${id}/monitoring-quota`),
 
   assignRole: (userId: number, roleId: number | null) =>
     api<void>(`/admin/users/${userId}/role`, {

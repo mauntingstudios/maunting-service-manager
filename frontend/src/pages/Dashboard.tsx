@@ -24,6 +24,7 @@ import {
   Gamepad2,
 } from 'lucide-react'
 import { ServerCard } from '@/components/server/ServerCard'
+import { useMaintenanceStore } from '@/stores/maintenanceStore'
 import {
   NodeStatusBlocks,
   ServerStatusBlocks,
@@ -339,6 +340,9 @@ export function Dashboard({ ohneHintergrund = false }: { ohneHintergrund?: boole
   const canReadNodes = useHasPermission('nodes.read')
   const canReadHoster = useHasPermission('panel.hoster.read')
   const canReadShop = useHasPermission('shop.read')
+  useEffect(() => {
+    void useMaintenanceStore.getState().load()
+  }, [])
   const canViewSystem = useHasPermission('system.view')
   const shopEnabled = usePublicSettingsStore((s) => s.shop_enabled)
   const canViewOperatorInfo =

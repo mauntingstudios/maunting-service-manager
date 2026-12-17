@@ -1,5 +1,5 @@
 import type { LucideIcon } from 'lucide-react'
-import { Archive, BookOpen, Bot, Boxes, Calendar as CalendarIcon, Database, FileText, History, LayoutDashboard, MessageSquare, Network, Server, Settings, Shield, StickyNote, Users, UsersRound } from 'lucide-react'
+import { Activity, Archive, BookOpen, Bot, Boxes, Calendar as CalendarIcon, Database, FileText, History, LayoutDashboard, MessageSquare, Network, Server, Settings, Shield, StickyNote, Users, UsersRound } from 'lucide-react'
 
 export type NavGroupName = 'Overview' | 'Infrastructure' | 'Administration' | 'Panel' | 'Help'
 export interface NavigationItem { to: string; icon: LucideIcon; label: string; group: NavGroupName }
@@ -43,6 +43,8 @@ interface NavigationAccess {
    * Teams, Administration, Panel, Docs) werden ausgeblendet.
    */
   isOnline?: boolean
+  /** Modulschalter an und Recht für Kunden- oder Betreiber-Monitoring vorhanden. */
+  monitoringEnabled?: boolean
 }
 
 /**
@@ -67,6 +69,7 @@ export function buildNavigation(labels: Record<string, string>, access: Navigati
       : []),
     ...(online && (access.owner || access.canUseAi) ? [{ to: '/ai', icon: Bot, label: labels.ai, group: 'Infrastructure' as const }] : []),
     ...(online ? [{ to: '/servers', icon: Server, label: labels.servers, group: 'Infrastructure' as const }] : []),
+    ...(online && access.monitoringEnabled ? [{ to: '/monitoring', icon: Activity, label: labels.monitoring, group: 'Infrastructure' as const }] : []),
     ...(online && (access.owner || access.canViewNodes) ? [{ to: '/admin/nodes', icon: Network, label: labels.nodes, group: 'Infrastructure' as const }] : []),
     ...(online && (access.owner || access.canUseSkills || access.canCreateTeams || access.hasTeamMembership || (access.teamInvitationCount ?? 0) > 0) ? [{ to: '/teams', icon: UsersRound, label: labels.teams, group: 'Infrastructure' as const }] : []),
     ...(online && (access.owner || access.canManageUsers) ? [{ to: '/users', icon: Users, label: labels.users, group: 'Administration' as const }] : []),

@@ -16,6 +16,7 @@ import { groupByGame, resolveBlueprintEditionLabel } from '@/utils/blueprintGrou
 import { Server as ServerIcon, Plus, AlertTriangle, Database, Store } from 'lucide-react'
 import { PostgresCredentialsDialog } from '@/components/server/PostgresCredentialsDialog'
 import { ServerCard } from '@/components/server/ServerCard'
+import { useMaintenanceStore } from '@/stores/maintenanceStore'
 import { ServerStatusBlocks, useLazySlice } from '@/components/server/ServerStatusBlocks'
 import {
   Button,
@@ -157,6 +158,10 @@ export function Servers({ ohneHintergrund = false }: { ohneHintergrund?: boolean
   // dazukommt. Einmal holen reicht, er gehört nicht in den 5-Sekunden-Takt.
   useEffect(() => {
     api<GameInfo[]>('/system/games').then(setGames).catch(() => {})
+  }, [])
+
+  useEffect(() => {
+    void useMaintenanceStore.getState().load()
   }, [])
 
   useEffect(() => {
