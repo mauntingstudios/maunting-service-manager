@@ -23,11 +23,16 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import ipaddress
 import json
 import logging
+import re
 import secrets
+import socket
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 from sqlalchemy import delete, select
@@ -503,6 +508,249 @@ def enforce_retention(db: Session, server_id: int) -> int:
             delete(WebhookDelivery).where(WebhookDelivery.id.in_(drop_ids))
         )
     return deleted_age
+
+
+# ── Discord-Alarm-Webhooks (Phase 4.4) ─────────────────────────────────────
+
+#: Strenge Host-Allowlist fuer Alarm-Webhooks. Kein anderer Host ist zugelassen.
+DISCORD_WEBHOOK_HOSTS = frozenset({"discord.com", "discordapp.com"})
+DISCORD_WEBHOOK_PATH_PREFIX = "/api/webhooks/"
+DISCORD_WEBHOOK_MAX_URL_LENGTH = 512
+DISCORD_WEBHOOK_MAX_ATTEMPTS = 3
+DISCORD_WEBHOOK_BACKOFF_SECONDS = (0.0, 1.0, 4.0)
+DISCORD_WEBHOOK_MAX_RETRY_AFTER_SECONDS = 30.0
+
+#: Test-Seam fuer Wartezeiten (Tests ersetzen das ohne zu schlafen).
+_sleep = asyncio.sleep
+
+
+class DiscordWebhookValidationError(ValueError):
+    """Webhook-URL verletzt Allowlist oder SSRF-Regeln.
+
+    Die Meldung nennt nie die URL und nie den Token.
+    """
+
+
+@dataclass(frozen=True)
+class DiscordWebhookResult:
+    status: str  # "sent" | "failed"
+    response_code: int | None
+    attempts: int
+    error: str | None = None
+
+
+def validate_discord_webhook_url(raw_url: str | None) -> str:
+    """Prueft Syntax, HTTPS und strenge Discord-Host-Allowlist.
+
+    Liefert die kanonische URL zurueck. Fehlermeldungen enthalten nie die URL.
+    """
+    url = str(raw_url or "").strip()
+    if not url:
+        raise DiscordWebhookValidationError("Webhook-URL fehlt")
+    if len(url) > DISCORD_WEBHOOK_MAX_URL_LENGTH:
+        raise DiscordWebhookValidationError("Webhook-URL ist zu lang")
+    if any(ord(ch) < 32 or ord(ch) == 127 or ch.isspace() for ch in url):
+        raise DiscordWebhookValidationError("Webhook-URL enthaelt ungueltige Zeichen")
+    parsed = urlsplit(url)
+    if parsed.scheme.lower() != "https":
+        raise DiscordWebhookValidationError("Discord-Webhook muss HTTPS nutzen")
+    if parsed.username is not None or parsed.password is not None or "@" in (parsed.netloc or ""):
+        raise DiscordWebhookValidationError("Webhook-URL darf keine Zugangsdaten enthalten")
+    host = (parsed.hostname or "").lower()
+    if host not in DISCORD_WEBHOOK_HOSTS:
+        raise DiscordWebhookValidationError("Webhook-Host ist nicht zugelassen")
+    if parsed.query or parsed.fragment:
+        raise DiscordWebhookValidationError("Webhook-URL darf keine Query oder Fragmente enthalten")
+    if "%" in (parsed.netloc or ""):
+        raise DiscordWebhookValidationError("Webhook-URL enthaelt unzulaessige Zone-IDs")
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise DiscordWebhookValidationError("Ungueltiger Port in Webhook-URL") from exc
+    if port not in (None, 443):
+        raise DiscordWebhookValidationError("Webhook-URL nutzt einen unzulaessigen Port")
+    path = parsed.path or ""
+    if path.endswith("/"):
+        path = path[:-1]
+    if not path.startswith(DISCORD_WEBHOOK_PATH_PREFIX):
+        raise DiscordWebhookValidationError("Webhook-Pfad ist nicht zugelassen")
+    parts = path[len(DISCORD_WEBHOOK_PATH_PREFIX):].split("/")
+    if len(parts) != 2:
+        raise DiscordWebhookValidationError("Webhook-Pfad ist unvollstaendig")
+    webhook_id, token = parts
+    if not re.fullmatch(r"\d{5,32}", webhook_id):
+        raise DiscordWebhookValidationError("Webhook-Kennung ist ungueltig")
+    if not re.fullmatch(r"[A-Za-z0-9_.-]{10,255}", token):
+        raise DiscordWebhookValidationError("Webhook-Token ist ungueltig")
+    return f"https://{host}{DISCORD_WEBHOOK_PATH_PREFIX}{webhook_id}/{token}"
+
+
+def _is_public_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    from services.ai_custom_ssrf import (
+        _PRIVATE_ALLOWABLE_NETS,
+        _UNCONDITIONAL_BLOCKED_NETS,
+        _unwrap_ip,
+    )
+
+    if isinstance(ip, ipaddress.IPv6Address) and (
+        ip.sixtofour is not None or ip.teredo is not None
+    ):
+        return False
+    unwrapped = _unwrap_ip(ip)
+    if (
+        unwrapped.is_private
+        or unwrapped.is_loopback
+        or unwrapped.is_link_local
+        or unwrapped.is_multicast
+        or unwrapped.is_unspecified
+        or unwrapped.is_reserved
+    ):
+        return False
+    if any(unwrapped in net for net in _UNCONDITIONAL_BLOCKED_NETS):
+        return False
+    if any(unwrapped in net for net in _PRIVATE_ALLOWABLE_NETS):
+        return False
+    return bool(unwrapped.is_global)
+
+
+def resolve_discord_webhook_target(webhook_url: str) -> tuple[str, str]:
+    """Loest den Allowlist-Host auf und prueft **jede** IP gegen SSRF-Regeln.
+
+    Rueckgabe: ``(pinned_ip, host)``. Ein privates/loopback-Ziel wird auch
+    fuer einen erlaubten Hostnamen abgelehnt (DNS-Rebinding-Schutz).
+    """
+    canonical = validate_discord_webhook_url(webhook_url)
+    host = urlsplit(canonical).hostname or ""
+    try:
+        infos = socket.getaddrinfo(
+            host, 443, family=socket.AF_UNSPEC, type=socket.SOCK_STREAM
+        )
+    except OSError as exc:
+        raise DiscordWebhookValidationError("Webhook-Host konnte nicht aufgeloest werden") from exc
+    resolved: list[ipaddress.IPv4Address | ipaddress.IPv6Address] = []
+    seen: set[str] = set()
+    for _family, _socktype, _proto, _canonname, sockaddr in infos:
+        raw_ip = str(sockaddr[0]).split("%", 1)[0]
+        if raw_ip in seen:
+            continue
+        seen.add(raw_ip)
+        try:
+            resolved.append(ipaddress.ip_address(raw_ip))
+        except ValueError as exc:
+            raise DiscordWebhookValidationError("Webhook-Host lieferte ungueltige Adresse") from exc
+    if not resolved:
+        raise DiscordWebhookValidationError("Webhook-Host lieferte keine Adresse")
+    for ip in resolved:
+        if not _is_public_ip(ip):
+            raise DiscordWebhookValidationError("Webhook-Ziel zeigt auf ein nicht oeffentliches Netz")
+    return str(resolved[0]), host
+
+
+async def _post_discord_webhook_once(
+    webhook_url: str,
+    payload: dict[str, Any],
+    *,
+    pinned_ip: str,
+    host: str,
+    timeout: float = DEFAULT_TIMEOUT_SECONDS,
+) -> httpx.Response:
+    from services.ai_custom_ssrf import PinnedAsyncTransport
+
+    transport = PinnedAsyncTransport(
+        pinned_ip=pinned_ip, original_host=host, port=443, is_https=True
+    )
+    async with httpx.AsyncClient(
+        transport=transport, timeout=timeout, follow_redirects=False, trust_env=False
+    ) as client:
+        return await client.post(
+            webhook_url,
+            content=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            headers={
+                "Content-Type": "application/json",
+                "User-Agent": "MSM-Alert-Webhook/1.0",
+            },
+        )
+
+
+def _discord_retry_after_seconds(resp: Any) -> float | None:
+    try:
+        body = resp.json()
+        if isinstance(body, dict) and body.get("retry_after") is not None:
+            value = float(body["retry_after"])
+            return max(0.0, min(value, DISCORD_WEBHOOK_MAX_RETRY_AFTER_SECONDS))
+    except Exception:
+        pass
+    try:
+        header = (getattr(resp, "headers", None) or {}).get("Retry-After")
+        if header is not None:
+            value = float(header)
+            return max(0.0, min(value, DISCORD_WEBHOOK_MAX_RETRY_AFTER_SECONDS))
+    except Exception:
+        pass
+    return None
+
+
+async def deliver_discord_webhook(
+    webhook_url: str,
+    payload: dict[str, Any],
+    *,
+    max_attempts: int = DISCORD_WEBHOOK_MAX_ATTEMPTS,
+) -> DiscordWebhookResult:
+    """Sendet einen Discord-Embed mit Retries/Backoff bei 429 und 5xx.
+
+    429 beachtet ``retry_after`` (JSON oder ``Retry-After``-Header, gedeckelt).
+    Andere 4xx sind endgueltig. Es wird nie die URL geloggt oder zurueckgegeben.
+    """
+    canonical = validate_discord_webhook_url(webhook_url)
+    pinned_ip, host = resolve_discord_webhook_target(canonical)
+    attempts_limit = max(1, min(int(max_attempts), DISCORD_WEBHOOK_MAX_ATTEMPTS))
+    last_code: int | None = None
+    last_error: str | None = None
+    next_delay: float | None = None
+    attempts = 0
+    for attempt_index in range(attempts_limit):
+        if attempt_index > 0:
+            if next_delay is not None:
+                delay = next_delay
+            else:
+                delay = DISCORD_WEBHOOK_BACKOFF_SECONDS[
+                    min(attempt_index, len(DISCORD_WEBHOOK_BACKOFF_SECONDS) - 1)
+                ]
+            if delay > 0:
+                await _sleep(delay)
+        attempts = attempt_index + 1
+        next_delay = None
+        try:
+            resp = await _post_discord_webhook_once(
+                canonical, payload, pinned_ip=pinned_ip, host=host
+            )
+        except Exception as exc:  # Netzfehler: Typname reicht, keine URL
+            last_code = None
+            last_error = type(exc).__name__
+            continue
+        code = int(resp.status_code)
+        last_code = code
+        if 200 <= code < 300:
+            return DiscordWebhookResult(
+                status="sent", response_code=code, attempts=attempts, error=None
+            )
+        if code == 429:
+            last_error = "HTTP 429"
+            retry_after = _discord_retry_after_seconds(resp)
+            if retry_after is not None:
+                next_delay = retry_after
+            continue
+        if 400 <= code < 500:
+            return DiscordWebhookResult(
+                status="failed", response_code=code, attempts=attempts, error=f"HTTP {code}"
+            )
+        last_error = f"HTTP {code}"
+    return DiscordWebhookResult(
+        status="failed",
+        response_code=last_code,
+        attempts=attempts,
+        error=last_error or "Unknown failure",
+    )
 
 
 # ── Test-Resetter (fuer Tests) ──────────────────────────────────────────────

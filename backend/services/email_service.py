@@ -1040,6 +1040,138 @@ Bitte überprüfe den Server im Dashboard.
         return await EmailService.send_email(to, subject, body, html)
 
 
+    # ── Monitoring-Alarme (Phase 4.4) ────────────────────────────────────
+
+    _MONITORING_ALERT_TEXTS: dict[str, dict[str, dict[str, str]]] = {
+        "de": {
+            "outage": {
+                "kategorie": "Monitoring",
+                "title": "Ausfall erkannt",
+                "subject": "Ausfall: {name}",
+                "message": "Die Überwachung hat einen Ausfall für <strong>{name}</strong> bestätigt.",
+            },
+            "degraded": {
+                "kategorie": "Monitoring",
+                "title": "Beeinträchtigung erkannt",
+                "subject": "Beeinträchtigung: {name}",
+                "message": "Die Überwachung meldet eine Beeinträchtigung für <strong>{name}</strong>.",
+            },
+            "recovery": {
+                "kategorie": "Monitoring",
+                "title": "Entwarnung",
+                "subject": "Entwarnung: {name}",
+                "message": "Der Dienst <strong>{name}</strong> ist wieder erreichbar.",
+            },
+            "maintenance_start": {
+                "kategorie": "Wartung",
+                "title": "Wartung begonnen",
+                "subject": "Wartung begonnen: {name}",
+                "message": "Die Wartung <strong>{name}</strong> hat begonnen. Ausfall- und Entwarnungsalarme sind für betroffene Ziele unterdrückt.",
+            },
+            "maintenance_end": {
+                "kategorie": "Wartung",
+                "title": "Wartung beendet",
+                "subject": "Wartung beendet: {name}",
+                "message": "Die Wartung <strong>{name}</strong> ist beendet.",
+            },
+            "test": {
+                "kategorie": "Monitoring",
+                "title": "Testbenachrichtigung",
+                "subject": "Testnachricht für {name}",
+                "message": "Dies ist eine Testnachricht für deinen Alarmkanal.",
+            },
+        },
+        "en": {
+            "outage": {
+                "kategorie": "Monitoring",
+                "title": "Outage detected",
+                "subject": "Outage: {name}",
+                "message": "Monitoring has confirmed an outage for <strong>{name}</strong>.",
+            },
+            "degraded": {
+                "kategorie": "Monitoring",
+                "title": "Degradation detected",
+                "subject": "Degraded: {name}",
+                "message": "Monitoring reports a degradation for <strong>{name}</strong>.",
+            },
+            "recovery": {
+                "kategorie": "Monitoring",
+                "title": "Recovered",
+                "subject": "Recovered: {name}",
+                "message": "The service <strong>{name}</strong> is available again.",
+            },
+            "maintenance_start": {
+                "kategorie": "Maintenance",
+                "title": "Maintenance started",
+                "subject": "Maintenance started: {name}",
+                "message": "Maintenance <strong>{name}</strong> has started. Outage and recovery alerts are suppressed for affected targets.",
+            },
+            "maintenance_end": {
+                "kategorie": "Maintenance",
+                "title": "Maintenance ended",
+                "subject": "Maintenance ended: {name}",
+                "message": "Maintenance <strong>{name}</strong> has ended.",
+            },
+            "test": {
+                "kategorie": "Monitoring",
+                "title": "Test notification",
+                "subject": "Test message for {name}",
+                "message": "This is a test message for your alert channel.",
+            },
+        },
+    }
+
+    @classmethod
+    def monitoring_alert_labels(
+        cls, event_type: str, target_name: str, *, locale: str = "de"
+    ) -> tuple[str, str, str]:
+        """(Kategorie, Titel, Betreff) fuer einen Alarm, deutsch oder englisch."""
+        text = cls._MONITORING_ALERT_TEXTS.get(locale, cls._MONITORING_ALERT_TEXTS["de"])
+        entry = text.get(event_type) or text["test"]
+        name = str(target_name or "").strip() or "Monitoring"
+        return (
+            entry["kategorie"],
+            entry["title"],
+            entry["subject"].format(name=name),
+        )
+
+    @staticmethod
+    async def send_monitoring_alert_email(
+        to: str,
+        username: str,
+        *,
+        event_type: str,
+        target_name: str,
+        locale: str = "de",
+        fakten: list[tuple[str, object]] | None = None,
+    ) -> bool:
+        """Monitoring-Alarm per E-Mail (deutsch/englisch, gemeinsame Vorlage)."""
+        lang = "en" if str(locale or "").lower().startswith("en") else "de"
+        texts = EmailService._MONITORING_ALERT_TEXTS[lang]
+        entry = texts.get(event_type) or texts["test"]
+        name = EmailService.html_text(target_name or "Monitoring")
+        message = entry["message"].format(name=f"<strong>{name}</strong>")
+        title = entry["title"]
+        brand = EmailService._brand_name()
+        subject_name = str(target_name or "Monitoring").replace("\r", " ").replace("\n", " ").strip() or "Monitoring"
+        subject = f"{brand} — {entry['subject'].format(name=subject_name)}"
+        html = EmailService._notification_email_html(
+            username,
+            title,
+            message,
+            kategorie=entry["kategorie"],
+            fakten=fakten,
+        )
+        plain_facts = EmailService._fakten_als_text(fakten)
+        greet = f"Hallo {username}," if lang == "de" else f"Hello {username},"
+        plain_message = re.sub(r"<[^>]+>", "", message)
+        body_parts = [greet, "", plain_message]
+        if plain_facts:
+            body_parts.extend(["", plain_facts])
+        body_parts.extend(["", brand])
+        body = "\n".join(body_parts) + "\n"
+        return await EmailService.send_email(to, subject, body, html)
+
     @staticmethod
     def _ai_betreff_praefix(titel: str) -> str:
         """Der Anteil der Betreffzeile, der **nie** vom Modell kommt.
