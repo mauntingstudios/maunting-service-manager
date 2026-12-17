@@ -363,6 +363,49 @@ def test_cooldown_anti_flapping_und_dedup(
 # ── Wartungsunterdrueckung ───────────────────────────────────────────────────
 
 
+def test_keine_entwarnung_ohne_versandten_ausfallalarm(
+    db: Session, regular_user: User, monkeypatch
+) -> None:
+    sent = _capture_emails(monkeypatch)
+    _email_channel(db, user=regular_user)
+    _set_setting(db, "monitoring_alert_cooldown_seconds", "600")
+    target = _make_target(db, user=regular_user)
+    base = datetime(2026, 12, 16, 12, 0, tzinfo=timezone.utc)
+
+    ev_outage = _fail_n(db, target, base, 3)
+    asyncio.run(monitoring_alert_service.dispatch_deliveries(db, ev_outage.delivery_ids))
+    ev_recovery = _ok_n(db, target, base + timedelta(seconds=40), 2)
+    asyncio.run(monitoring_alert_service.dispatch_deliveries(db, ev_recovery.delivery_ids))
+    assert [m["event_type"] for m in sent] == ["outage", "recovery"]
+
+    # Schneller Rueckfall im Cooldown: Ausfall bestaetigt, aber kein Ausfallalarm.
+    start = base + timedelta(seconds=70)
+    ev_flap = _fail_n(db, target, start, 3)
+    assert ev_flap.outage_confirmed is True
+    assert ev_flap.cooldown_suppressed is True
+    assert ev_flap.delivery_ids == []
+
+    # Entwarnung schliesst den Vorfall, verschickt aber nichts ohne Ausfallalarm.
+    ev_calm = _ok_n(db, target, start + timedelta(seconds=40), 2)
+    assert ev_calm.recovery_confirmed is True
+    assert ev_calm.events == []
+    assert ev_calm.delivery_ids == []
+    asyncio.run(monitoring_alert_service.dispatch_deliveries(db, ev_calm.delivery_ids))
+    assert [m["event_type"] for m in sent] == ["outage", "recovery"]
+    recovery_deliveries = (
+        db.query(MonitoringAlertDelivery)
+        .filter(
+            MonitoringAlertDelivery.target_id == target.id,
+            MonitoringAlertDelivery.event_type == "recovery",
+        )
+        .count()
+    )
+    assert recovery_deliveries == 1
+
+
+# ── Wartungsunterdrueckung ───────────────────────────────────────────────────
+
+
 def test_wartung_unterdrueckt_alarme_und_meldet_start_ende_einmal(
     db: Session, regular_user: User, test_server, monkeypatch
 ) -> None:

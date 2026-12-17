@@ -505,32 +505,34 @@ def evaluate_probe_result(
                     if started is not None
                     else 0
                 )
+                outage_alert_was_sent = state.outage_alert_sent_at is not None
                 state.outage_active = False
                 state.consecutive_successes = 0
                 state.outage_started_at = None
                 state.outage_alert_sent_at = None
                 state.degraded_active = False
-                state.last_alert_type = EVENT_RECOVERY
-                state.last_alert_at = now
-                state.last_recovery_alert_at = now
                 evaluation.recovery_confirmed = True
-                evaluation.events.append(EVENT_RECOVERY)
                 resolved = monitoring_status_incident_service.resolve_automatic_incidents(
                     db, target, resolved_at=now, locale=locale
                 )
                 evaluation.status_incident_resolved_ids = [inc.id for inc in resolved]
-                ids = _enqueue_target_event(
-                    db,
-                    target,
-                    EVENT_RECOVERY,
-                    dedup_marker=marker,
-                    details={
-                        "locale": locale,
-                        "target_name": target.name,
-                        "duration_seconds": duration,
-                    },
-                )
-                evaluation.delivery_ids.extend(ids)
+                if outage_alert_was_sent:
+                    state.last_alert_type = EVENT_RECOVERY
+                    state.last_alert_at = now
+                    state.last_recovery_alert_at = now
+                    evaluation.events.append(EVENT_RECOVERY)
+                    ids = _enqueue_target_event(
+                        db,
+                        target,
+                        EVENT_RECOVERY,
+                        dedup_marker=marker,
+                        details={
+                            "locale": locale,
+                            "target_name": target.name,
+                            "duration_seconds": duration,
+                        },
+                    )
+                    evaluation.delivery_ids.extend(ids)
         elif degraded:
             if not state.degraded_active:
                 if _cooldown_elapsed(state, thresholds, now):
