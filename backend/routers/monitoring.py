@@ -134,7 +134,7 @@ def _clean_text(value: str | None, *, field: str, max_length: int) -> str | None
     cleaned = value.strip()
     if len(cleaned) > max_length:
         raise HTTPException(status_code=400, detail=f"{field} ist zu lang.")
-    if any(ord(ch) < 32 for ch in cleaned.replace("\n", "").replace("\t", "")):
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in cleaned):
         raise HTTPException(status_code=400, detail=f"Ungueltige Zeichen in {field}.")
     return cleaned
 

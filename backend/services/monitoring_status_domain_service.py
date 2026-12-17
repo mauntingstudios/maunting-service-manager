@@ -120,12 +120,23 @@ def verify_custom_domain(
         db.flush()
         return {"verified": False, **base_payload, "caddy_applied": False, "caddy_error": None}
 
-    vhost_cfg = caddy_service.generate_status_vhost(
-        page.custom_domain,
-        page_id=page.id,
-        scope=page.scope,
-        server_name=page.title,
-    )
+    try:
+        vhost_cfg = caddy_service.generate_status_vhost(
+            page.custom_domain,
+            page_id=page.id,
+            scope=page.scope,
+            server_name=page.title,
+        )
+    except ValueError:
+        caddy_service.remove_status_vhost(page.id)
+        page.custom_domain_verified = False
+        db.flush()
+        return {
+            "verified": False,
+            **base_payload,
+            "caddy_applied": False,
+            "caddy_error": "invalid_domain",
+        }
     apply_res = caddy_service.apply_status_vhost(page.id, vhost_cfg)
     if not apply_res.success:
         page.custom_domain_verified = False

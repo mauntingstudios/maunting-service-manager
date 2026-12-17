@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -250,6 +251,39 @@ def generate_proxy_vhost(
     )
 
 
+_STATUS_DOMAIN_RE = re.compile(
+    r"^(?=.{3,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$"
+)
+
+
+def _validate_status_domain(domain: str | None) -> str:
+    """Validiert eine Status-Domain vor dem Schreiben in eine Caddy-Datei."""
+    clean = (domain or "").strip().lower().rstrip(".")
+    if not _STATUS_DOMAIN_RE.match(clean):
+        raise ValueError("Ungueltige Status-Domain")
+    return clean
+
+
+def _sanitize_comment_text(value: str | None, *, max_length: int = 160) -> str:
+    """Entfernt Steuerzeichen und Zeilenumbrueche aus einem Caddy-Kommentar."""
+    if not value:
+        return ""
+    cleaned = "".join(" " if ord(ch) < 32 or ord(ch) == 127 else ch for ch in str(value))
+    return " ".join(cleaned.split())[:max_length].strip()
+
+
+def _status_config_domain(config_text: str) -> str | None:
+    """Liest die Site-Adresse aus dem ersten Nicht-Kommentar-Block einer Status-Konfiguration."""
+    for line in (config_text or "").splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if not stripped.endswith("{"):
+            return None
+        return stripped[:-1].strip()
+    return None
+
+
 def generate_status_vhost(
     domain: str,
     *,
@@ -262,8 +296,9 @@ def generate_status_vhost(
     Access-Logging ist deaktiviert (``output discard``), damit Besucher-IPs
     nicht auf die Platte geschrieben werden. TLS kommt von Caddy automatisch.
     """
-    clean_domain = (domain or "").strip().lower()
-    name_comment = f" - {server_name}" if server_name else ""
+    clean_domain = _validate_status_domain(domain)
+    safe_name = _sanitize_comment_text(server_name)
+    name_comment = f" - {safe_name}" if safe_name else ""
     scope_label = "Betreiber" if scope == "operator" else "Kunde"
     return (
         f"# Managed by MSM: Statusseite #{page_id} ({scope_label}){name_comment}\n"
@@ -437,6 +472,12 @@ def remove_vhost(server_id: int, *, node: Node | None = None) -> bool:
 def apply_status_vhost(page_id: int, config_text: str) -> ApplyVhostResult:
     """Schreibt die Caddy-Konfiguration einer Status-Domain und laedt Caddy neu."""
     page_id = int(page_id)
+    try:
+        _validate_status_domain(_status_config_domain(config_text))
+    except ValueError:
+        err = "Ungueltige Status-Domain in der Caddy-Konfiguration"
+        logger.error("apply_status_vhost fuer Statusseite %s abgelehnt: %s", page_id, err)
+        return ApplyVhostResult(False, err)
     msm_caddy_bin = _get_msm_caddy_bin()
     if msm_caddy_bin.exists():
         staging_file = get_status_staging_path(page_id)

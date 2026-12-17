@@ -896,3 +896,45 @@ def test_status_endpoint_rate_limit_returns_429_with_retry_after(
     second = client.get("/status")
     assert second.status_code == 429
     assert int(second.headers["retry-after"]) >= 1
+
+
+def test_status_page_title_rejects_control_characters_and_caddy_comment_is_sanitized(
+    db: Session, client: TestClient, owner_cookies: dict
+) -> None:
+    _make_operator_page(db)
+    for bad_title in ("Status\nfoo { respond 200 }", "Status\tTab", "Status\r\nX"):
+        res = client.put(
+            "/api/monitoring/operator/status-page",
+            cookies=owner_cookies,
+            headers=_csrf(owner_cookies),
+            json={"title": bad_title},
+        )
+        assert res.status_code == 400, bad_title
+
+    ok = client.put(
+        "/api/monitoring/operator/status-page",
+        cookies=owner_cookies,
+        headers=_csrf(owner_cookies),
+        json={"title": "Mein Status"},
+    )
+    assert ok.status_code == 200
+    assert ok.json()["title"] == "Mein Status"
+
+    vhost = caddy_service.generate_status_vhost(
+        "status.example.de",
+        page_id=3,
+        scope="operator",
+        server_name="Titel\n{ respond 200 }",
+    )
+    lines = vhost.splitlines()
+    assert lines[0] == "# Managed by MSM: Statusseite #3 (Betreiber) - Titel { respond 200 }"
+    assert lines[1] == "status.example.de {"
+    assert "\r" not in vhost
+
+    with pytest.raises(ValueError):
+        caddy_service.generate_status_vhost(
+            "evil.example.de\n{ respond 200 }", page_id=3, scope="operator"
+        )
+    rejected = caddy_service.apply_status_vhost(3, "evil.example.de\n{ respond 200 }\n")
+    assert rejected.success is False
+    assert "Status-Domain" in rejected.error
