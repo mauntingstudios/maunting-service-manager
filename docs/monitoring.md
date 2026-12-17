@@ -87,10 +87,15 @@ A target or status page can override the three alert values with
 `alert_failure_threshold`, `alert_recovery_threshold` and
 `alert_cooldown_seconds`. Precedence is target, status page, global setting.
 
-When a scope switch is off, its management routes answer `404` (read/create)
-or `409` (maintenance start). Public pages of that scope return `404` with
-`noindex,nofollow`, as do embed and badge; the sitemap omits the scope. The
-other scope stays available.
+When a scope switch is off, its management routes answer `404` (read/create,
+operator overview and status-page management) or `409` with
+`monitoring_customer_disabled` or `monitoring_operator_disabled` (maintenance
+start, schedule, end and cancel). The matching AI maintenance tools are neither
+offered nor can proposals be created or executed for that scope. Public pages
+of that scope return `404` with `noindex,nofollow`, as do embed and badge; the
+sitemap omits the scope. Customer and operator maintenance also keep checking
+the switch when a window is ended or cancelled. The other scope stays
+available.
 
 ### Permissions
 
@@ -111,7 +116,11 @@ delegation ends immediately.
 `/api/monitoring/quota` requires only a signed-in account. Status-page and alert
 routes additionally require the global permission; customers see only their own
 channels and deliveries, and operator routes are limited to accounts with
-`monitoring.operator.manage`.
+`monitoring.operator.manage`. The operator maintenance overview
+(`GET /api/monitoring/operator/maintenance`) includes the server and node
+target lists needed by the UI, so `monitoring.operator.manage` alone suffices
+for the operator maintenance screen without `nodes.read` or `servers.create`;
+`/api/nodes` and `/api/servers` keep their own permissions.
 
 ### Role Fallback Without Passes
 
@@ -153,7 +162,12 @@ count limits when creating targets depends on the target management layer.
 A maintenance window (`monitoring_maintenance_windows`) suppresses alerts for
 its scope, shows a maintenance badge on public status pages and keeps the
 Guardian from healing or opening incidents. `operator_note` is internal and
-never appears in public responses.
+never appears in public responses. Every maintenance action writes an audit
+entry: `monitoring.maintenance.start`, `.schedule`, `.end` and `.cancel` with
+`target_type = monitoring_maintenance_window` and the affected scope, target IDs
+and restart flags. The entry carries the acting user for API and AI actions,
+origin `direct` or `ai`, and origin `system` with no user for scheduler actions
+(activation, automatic end and cancellation when a scope switch is off).
 
 ### Customer Maintenance for a Server
 
@@ -188,7 +202,10 @@ switch. It has four scopes:
 - **Server**: `POST /api/monitoring/operator/maintenance/servers/{server_id}/start|schedule|end`
 - **Node**: `.../nodes/{node_id}/start|schedule|end`; sets the node to
   `maintenance` and optionally stops its servers with `shutdown_servers`. On end,
-  `restart_servers` starts them again.
+  `restart_servers` starts them again. A scheduled node window stops the servers
+  at activation when `shutdown_servers` is set and starts them again when the
+  window expires when `restart_on_end` is set, matching a manual end with
+  `restart_servers`.
 - **Component**: `.../components/{component_key}/start|schedule|end` with
   `shop`, `search`, `docs` or `backups`.
 - **Panel**: `.../panel/start|schedule|end`.
@@ -206,6 +223,14 @@ stay reachable. WebSocket connections (such as `/api/events/ws`) are rejected
 for non-operators with close code `1013`; operators with
 `monitoring.operator.manage` pass through the Bearer subprotocol as well.
 Ending panel maintenance removes the drain.
+
+The operator maintenance UI reads servers, nodes and windows from the overview
+and needs only `monitoring.operator.manage`. Scheduled windows are shown with
+status and time range and are cancelled instead of ended. End dialogs only
+offer switches that have an effect: `restart` for an active server window,
+`restart_servers` for an active node window, and no restart switches for
+component or panel windows; planned windows show no switches. The maintenance
+dialog offers `restart_on_end` only for server and node maintenance.
 
 `GET /api/monitoring/maintenance/public` returns active and planned windows
 without `operator_note`; the middleware uses the same snapshot. Anonymous
@@ -227,7 +252,9 @@ The AI can only propose maintenance through confirmation cards:
 Both tools are in `ALWAYS_CONFIRM_TOOLS` and always require a user click, even
 with autonomy enabled. Voice interactions also keep the click requirement. They
 are excluded from Guardian healing tools and scheduled AI tasks, so the AI can
-neither start nor end maintenance autonomously.
+neither start nor end maintenance autonomously. Both tools follow the matching
+scope switch: when the customer or operator switch is off, the tool is not
+offered and proposals are rejected.
 
 ## Alert Channels and Delivery
 

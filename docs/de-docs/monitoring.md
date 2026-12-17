@@ -95,10 +95,14 @@ Ein Ziel oder eine Statusseite kann die drei Alarmwerte mit
 globale Einstellung.
 
 Ist ein Modulschalter aus, antworten die zugehörigen Verwaltungsrouten mit
-`404` (Lesen/Anlegen) oder `409` (Wartungsstart). Die öffentlichen Statusseiten
-dieses Bereichs liefern `404` mit `noindex,nofollow`, Embed und Badge ebenso;
-die Sitemap lässt den Bereich aus. Der andere Bereich bleibt unabhängig
-erreichbar.
+`404` (Lesen/Anlegen, Betreiber-Übersicht und Statusseiten-Verwaltung) oder
+`409` mit `monitoring_customer_disabled` bzw. `monitoring_operator_disabled`
+(Wartung starten, planen, beenden und absagen). Die passenden KI-Wartungswerkzeuge
+werden nicht angeboten, und Vorschläge lassen sich für diesen Bereich weder
+anlegen noch ausführen. Die öffentlichen Statusseiten dieses Bereichs liefern
+`404` mit `noindex,nofollow`, Embed und Badge ebenso; die Sitemap lässt den
+Bereich aus. Kunden- und Betreiber-Wartung prüfen den Schalter auch beim Beenden
+oder Absagen eines Fensters. Der andere Bereich bleibt unabhängig erreichbar.
 
 ### Rechte
 
@@ -119,7 +123,11 @@ Server selbst hält. Verliert der Gründer es, erlischt die Weitergabe sofort.
 Der Abruf von `/api/monitoring/quota` genügt einem angemeldeten Konto. Die
 Statusseiten- und Alarmrouten prüfen zusätzlich das globale Recht; Kunden sehen
 nur ihre eigenen Kanäle und Zustellungen, Betreiberrouten sind ausschließlich
-für Konten mit `monitoring.operator.manage` erreichbar.
+für Konten mit `monitoring.operator.manage` erreichbar. Die Betreiber-Übersicht
+(`GET /api/monitoring/operator/maintenance`) enthält die Server- und Node-Listen,
+die die Oberfläche braucht; für die Betreiber-Wartungsoberfläche genügt damit
+`monitoring.operator.manage` ohne `nodes.read` oder `servers.create`. Die Routen
+`/api/nodes` und `/api/servers` behalten ihre eigenen Rechte.
 
 ### Rollen-Fallback ohne Pass
 
@@ -164,7 +172,13 @@ Ein Wartungsfenster (`monitoring_maintenance_windows`) unterdrückt Alarme für
 seinen Geltungsbereich, zeigt auf den öffentlichen Statusseiten ein
 Wartungs-Badge und hält den Guardian von Heilversuchen und Incidents fern.
 `operator_note` ist ausschließlich für Betreiber bestimmt und erscheint nie in
-öffentlichen Antworten.
+öffentlichen Antworten. Jede Wartungsaktion schreibt einen Audit-Eintrag:
+`monitoring.maintenance.start`, `.schedule`, `.end` und `.cancel` mit
+`target_type = monitoring_maintenance_window` sowie Geltungsbereich, Ziel-IDs und
+Restart-Schaltern. Der Eintrag speichert bei API- und KI-Aktionen den handelnden
+Benutzer und die Herkunft `direct` oder `ai`; Scheduler-Aktionen (Aktivierung,
+automatisches Ende und Abbruch bei ausgeschaltetem Modulschalter) laufen mit
+Herkunft `system` ohne Benutzer.
 
 ### Kunden-Wartung für einen Server
 
@@ -200,7 +214,10 @@ Betreiber-Schalter. Sie kennt vier Geltungsbereiche:
 - **Server**: `POST /api/monitoring/operator/maintenance/servers/{server_id}/start|schedule|end`
 - **Node**: `.../nodes/{node_id}/start|schedule|end`; setzt den Node auf
   `maintenance` und stoppt auf Wunsch mit `shutdown_servers` die Server des
-  Nodes. Beim Ende werden die Server bei `restart_servers` wieder gestartet.
+  Nodes. Beim Ende werden die Server bei `restart_servers` wieder gestartet. Ein
+  geplantes Node-Fenster stoppt die Server bei der Aktivierung mit
+  `shutdown_servers` und startet sie beim Ablauf mit `restart_on_end` wieder,
+  entsprechend einem manuellen Ende mit `restart_servers`.
 - **Komponente**: `.../components/{component_key}/start|schedule|end` mit
   `shop`, `search`, `docs` oder `backups`.
 - **Panel**: `.../panel/start|schedule|end`.
@@ -219,6 +236,14 @@ erreichbar. WebSocket-Verbindungen (etwa `/api/events/ws`) lehnt die Middleware
 für Nicht-Betreiber mit Close-Code `1013` ab; Betreiber mit
 `monitoring.operator.manage` werden auch über das Bearer-Subprotokoll
 durchgelassen. Beim Ende wird der Drain entfernt.
+
+Die Betreiber-Wartungsoberfläche liest Server, Nodes und Fenster aus der
+Übersicht und braucht nur `monitoring.operator.manage`. Geplante Fenster werden
+mit Status und Zeitraum angezeigt und abgesagt statt beendet. End-Dialoge bieten
+nur wirksame Schalter an: `restart` für ein aktives Server-Fenster,
+`restart_servers` für ein aktives Node-Fenster und keine Restart-Schalter für
+Komponenten- oder Panel-Fenster; geplante Fenster zeigen keine Schalter. Der
+Wartungsdialog bietet `restart_on_end` nur für Server- und Node-Wartung an.
 
 `GET /api/monitoring/maintenance/public` liefert aktive und geplante Fenster
 ohne `operator_note`; die Middleware nutzt denselben Snapshot. Anonym und für
@@ -242,7 +267,9 @@ Beide Werkzeuge stehen in `ALWAYS_CONFIRM_TOOLS` und verlangen immer einen
 Klick des Benutzers, auch bei aktivem Autonomiemodus. Auch im Sprachmodus
 bleibt die Bestätigung per Klick Pflicht. Aus Guardian-Heilungswerkzeugen und
 geplanten KI-Aufgaben sind sie ausgeschlossen; die KI kann eine Wartung also
-weder autonom starten noch beenden.
+weder autonom starten noch beenden. Beide Werkzeuge folgen dem passenden
+Modulschalter: Ist der Kunden- oder Betreiberschalter aus, wird das Werkzeug
+nicht angeboten und Vorschläge werden abgelehnt.
 
 ## Alarmkanäle und Zustellung
 

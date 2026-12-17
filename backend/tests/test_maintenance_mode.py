@@ -24,6 +24,7 @@ from cookies import lies_zugangstoken
 from models import (
     AiActionProposal,
     AiConversation,
+    AuditLog,
     Node,
     Role,
     RolePermission,
@@ -1441,3 +1442,297 @@ def test_ai_maintenance_offered_in_voice_and_needs_click_even_with_autonomy(
     assert vorschlaege[0]["requires_confirmation"] is True
     assert vorschlaege[0]["autonomous"] is False
     assert wert["hinweis"] == voice_interactions.KLICK_NOETIG
+
+
+# ── Nachschliff P2: Schalter, Audit, geplante Node-Wartung, Betreiberziele ──
+
+
+def test_maintenance_actions_write_audit_log(
+    db: Session,
+    client: TestClient,
+    regular_user: User,
+    user_cookies: dict,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _fake_lifecycle(monkeypatch)
+    server = _server(db)
+    _allow_server(db, regular_user, server, "server.view", "server.maintenance.manage")
+
+    res = client.post(
+        f"/api/monitoring/servers/{server.id}/maintenance/start",
+        cookies=user_cookies,
+        headers=_csrf(user_cookies),
+        json={"title": "Audit-Start"},
+    )
+    assert res.status_code == 200, res.text
+    start_window = res.json()
+    res = client.post(
+        f"/api/monitoring/servers/{server.id}/maintenance/end",
+        cookies=user_cookies,
+        headers=_csrf(user_cookies),
+        json={"restart": True},
+    )
+    assert res.status_code == 200, res.text
+
+    starts_at = datetime.now(timezone.utc) + timedelta(minutes=10)
+    res = client.post(
+        f"/api/monitoring/servers/{server.id}/maintenance/schedule",
+        cookies=user_cookies,
+        headers=_csrf(user_cookies),
+        json={"starts_at": starts_at.isoformat(), "title": "Audit-Plan"},
+    )
+    assert res.status_code == 200, res.text
+    scheduled_window = res.json()
+    res = client.post(
+        f"/api/monitoring/servers/{server.id}/maintenance/end",
+        cookies=user_cookies,
+        headers=_csrf(user_cookies),
+        json={},
+    )
+    assert res.status_code == 200, res.text
+    assert res.json()["status"] == "cancelled"
+
+    rows = (
+        db.query(AuditLog)
+        .filter(AuditLog.target_type == "monitoring_maintenance_window")
+        .order_by(AuditLog.id.asc())
+        .all()
+    )
+    assert [row.action for row in rows] == [
+        "monitoring.maintenance.start",
+        "monitoring.maintenance.end",
+        "monitoring.maintenance.schedule",
+        "monitoring.maintenance.cancel",
+    ]
+    assert all(row.user_id == regular_user.id for row in rows)
+    assert all(row.origin == "direct" for row in rows)
+    assert [row.target_id for row in rows] == [
+        str(start_window["id"]),
+        str(start_window["id"]),
+        str(scheduled_window["id"]),
+        str(scheduled_window["id"]),
+    ]
+    assert json.loads(rows[0].details)["scope"] == "server"
+    assert json.loads(rows[0].details)["operator"] is False
+    assert json.loads(rows[1].details)["restart"] is True
+
+
+def test_maintenance_switches_gate_management_routes_ai_tools_and_proposals(
+    db: Session,
+    client: TestClient,
+    owner_cookies: dict,
+    regular_user: User,
+    user_cookies: dict,
+) -> None:
+    server, conv = _ai_setup(db, regular_user)
+    _set_switch(db, "monitoring_customer_enabled", False)
+
+    assert client.get(
+        f"/api/monitoring/servers/{server.id}/maintenance", cookies=user_cookies
+    ).status_code == 404
+    res = client.post(
+        f"/api/monitoring/servers/{server.id}/maintenance/end",
+        cookies=user_cookies,
+        headers=_csrf(user_cookies),
+        json={},
+    )
+    assert res.status_code == 409
+    assert res.json()["detail"]["code"] == "monitoring_customer_disabled"
+    assert client.get("/api/monitoring/status-page", cookies=owner_cookies).status_code == 404
+    assert client.get(
+        "/api/monitoring/alert-channels?scope=customer", cookies=owner_cookies
+    ).status_code == 404
+
+    offered = ai_action_service.angebotene_werkzeuge(db, regular_user)
+    assert "propose_server_maintenance" not in offered
+    assert "propose_operator_maintenance" in offered
+    with pytest.raises(AiActionValidationError):
+        ai_proposal_service.create_proposal(
+            db,
+            user=regular_user,
+            conversation=conv,
+            tool_name="propose_server_maintenance",
+            arguments={
+                "action": "start",
+                "server_id": server.id,
+                "reason": "Wartung",
+                "expected_effect": "Wartung",
+            },
+            correlation_id=str(uuid4()),
+        )
+    with pytest.raises(AiActionValidationError):
+        maintenance_proposals.propose_server_maintenance_payload(
+            db, server, {"action": "start", "reason": "Wartung", "expected_effect": "Wartung"}
+        )
+
+    _set_switch(db, "monitoring_operator_enabled", False)
+    assert client.get(
+        "/api/monitoring/operator/status-page", cookies=owner_cookies
+    ).status_code == 404
+    assert client.get(
+        "/api/monitoring/operator/maintenance", cookies=owner_cookies
+    ).status_code == 404
+    res = client.post(
+        "/api/monitoring/operator/maintenance/panel/start",
+        cookies=owner_cookies,
+        headers=_csrf(owner_cookies),
+        json={},
+    )
+    assert res.status_code == 409
+    assert res.json()["detail"]["code"] == "monitoring_operator_disabled"
+    offered = ai_action_service.angebotene_werkzeuge(db, regular_user)
+    assert "propose_operator_maintenance" not in offered
+    with pytest.raises(AiActionValidationError):
+        ai_proposal_service.create_proposal(
+            db,
+            user=regular_user,
+            conversation=conv,
+            tool_name="propose_operator_maintenance",
+            arguments={
+                "action": "start",
+                "scope": "panel",
+                "reason": "Wartung",
+                "expected_effect": "Wartung",
+            },
+            correlation_id=str(uuid4()),
+        )
+    with pytest.raises(AiActionValidationError):
+        maintenance_proposals.propose_operator_maintenance_payload(
+            db, regular_user, {"action": "start", "scope": "panel", "reason": "x", "expected_effect": "y"}
+        )
+
+
+def test_operator_overview_lists_servers_and_nodes_without_nodes_read(
+    db: Session, client: TestClient
+) -> None:
+    server = _server(db, name="Ziel-Server")
+    node = _node(db)
+    server.node_id = node.id
+    db.commit()
+    viewer = AuthService.create_user(db, "maint-viewer", "maint-viewer@test.de", "ViewerPass123!")
+    viewer.email_verified = True
+    db.commit()
+    _grant_global(db, viewer, "monitoring.operator.manage")
+    from tests.conftest import native_cookies_for
+
+    cookies = native_cookies_for(db, viewer)
+    res = client.get("/api/monitoring/operator/maintenance", cookies=cookies)
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert any(
+        item["id"] == server.id
+        and item["name"] == "Ziel-Server"
+        and item["status"] == "running"
+        and item["node_id"] == node.id
+        for item in body["servers"]
+    )
+    assert any(
+        item["id"] == node.id and item["name"] == node.name and item["status"] == "online"
+        for item in body["nodes"]
+    )
+    assert client.get("/api/nodes", cookies=cookies).status_code == 403
+
+
+def test_scheduled_node_maintenance_stops_and_restarts_servers(
+    db: Session, regular_user: User, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ops = _fake_lifecycle(monkeypatch)
+    node = _node(db)
+    server = _server(db, node=node)
+    starts_at = datetime.now(timezone.utc) + timedelta(minutes=5)
+    ends_at = starts_at + timedelta(minutes=30)
+
+    window = monitoring_maintenance_service.schedule_node_maintenance(
+        db,
+        node=node,
+        user=regular_user,
+        starts_at=starts_at,
+        ends_at=ends_at,
+        shutdown_servers=True,
+        restart_on_end=True,
+    )
+    assert window.status == "scheduled"
+    assert ops == []
+
+    result = monitoring_maintenance_service.process_due_maintenance_windows(
+        db, now=starts_at + timedelta(seconds=1)
+    )
+    assert result["activated"] == 1
+    assert ops == [(server.id, "stop")]
+
+    result = monitoring_maintenance_service.process_due_maintenance_windows(
+        db, now=ends_at + timedelta(seconds=1)
+    )
+    assert result["ended"] == 1
+    db.expire_all()
+    assert db.get(Node, node.id).status == "unknown"
+    assert db.get(Server, server.id).guardian_maintenance_json is None
+    assert ops == [(server.id, "stop"), (server.id, "start")]
+
+
+def test_ai_maintenance_writes_audit_with_ai_origin(
+    db: Session, regular_user: User, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ops = _fake_lifecycle(monkeypatch)
+    server, conv = _ai_setup(db, regular_user)
+    _grant_autonomy(db, regular_user)
+
+    start_prop = ai_proposal_service.create_proposal(
+        db,
+        user=regular_user,
+        conversation=conv,
+        tool_name="propose_server_maintenance",
+        arguments={
+            "action": "start",
+            "server_id": server.id,
+            "reason": "KI-Wartung.",
+            "expected_effect": "Server wird gestoppt.",
+        },
+        correlation_id=str(uuid4()),
+    )
+    db.commit()
+    start_prop, token = ai_proposal_service.confirm_proposal(
+        db, proposal_id=start_prop.id, user=regular_user
+    )
+    finished, _ = ai_proposal_service.execute_proposal(
+        db, proposal_id=start_prop.id, user=regular_user, confirmation_token=token
+    )
+    assert finished.status == "succeeded"
+
+    end_prop = ai_proposal_service.create_proposal(
+        db,
+        user=regular_user,
+        conversation=conv,
+        tool_name="propose_server_maintenance",
+        arguments={
+            "action": "end",
+            "server_id": server.id,
+            "restart": True,
+            "reason": "KI-Wartung fertig.",
+            "expected_effect": "Server startet wieder.",
+        },
+        correlation_id=str(uuid4()),
+    )
+    db.commit()
+    end_prop, token = ai_proposal_service.confirm_proposal(
+        db, proposal_id=end_prop.id, user=regular_user
+    )
+    finished, _ = ai_proposal_service.execute_proposal(
+        db, proposal_id=end_prop.id, user=regular_user, confirmation_token=token
+    )
+    assert finished.status == "succeeded"
+    assert ops == [(server.id, "stop"), (server.id, "start")]
+
+    rows = (
+        db.query(AuditLog)
+        .filter(AuditLog.action.like("monitoring.maintenance.%"))
+        .order_by(AuditLog.id.asc())
+        .all()
+    )
+    assert [row.action for row in rows] == [
+        "monitoring.maintenance.start",
+        "monitoring.maintenance.end",
+    ]
+    assert all(row.origin == "ai" for row in rows)
+    assert all(row.user_id == regular_user.id for row in rows)
+    assert all(row.target_type == "monitoring_maintenance_window" for row in rows)

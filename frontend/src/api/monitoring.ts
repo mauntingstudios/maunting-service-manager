@@ -171,7 +171,22 @@ export interface OperatorMaintenanceComponent {
   window: MonitoringMaintenanceWindow | null
 }
 
+export interface OperatorMaintenanceServerTarget {
+  id: number
+  name: string
+  status: string | null
+  node_id: number | null
+}
+
+export interface OperatorMaintenanceNodeTarget {
+  id: number
+  name: string
+  status: string
+}
+
 export interface OperatorMaintenanceOverview {
+  servers: OperatorMaintenanceServerTarget[]
+  nodes: OperatorMaintenanceNodeTarget[]
   windows: MonitoringMaintenanceWindow[]
   public_status: PublicMaintenanceSnapshot
   panel_maintenance: unknown

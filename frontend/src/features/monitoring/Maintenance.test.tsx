@@ -11,6 +11,7 @@ import { confirm } from '@/stores/confirmStore'
 import { useMaintenanceStore } from '@/stores/maintenanceStore'
 import { usePermissionsStore } from '@/stores/permissionsStore'
 import type { Node, Server } from '@/types'
+import { formatZeitpunkt } from '@/lib/format'
 import { CustomerServersSection } from './CustomerServersSection'
 import { OperatorMaintenanceSection } from './OperatorMaintenanceSection'
 
@@ -220,6 +221,8 @@ describe('Betreiber-Wartung', () => {
 
   function makeOverview(): OperatorMaintenanceOverview {
     return {
+      servers: [{ id: server.id, name: server.name, status: server.status, node_id: server.node_id }],
+      nodes: [{ id: node.id, name: node.name, status: 'online' }],
       windows: [],
       public_status: { active: [], scheduled: [] },
       panel_maintenance: null,
@@ -233,8 +236,6 @@ describe('Betreiber-Wartung', () => {
     let overview = makeOverview()
     mockApi((path, method, body) => {
       if (path === '/monitoring/operator/maintenance' && method === 'GET') return overview
-      if (path === '/servers' && method === 'GET') return [server]
-      if (path === '/nodes' && method === 'GET') return [node]
       if (path === '/monitoring/operator/maintenance/panel/start' && method === 'POST') {
         const win = makeWindow({ id: 77, scope: 'panel' })
         overview = {
@@ -291,6 +292,7 @@ describe('Betreiber-Wartung', () => {
     fireEvent.click(within(panelCard).getByRole('button', { name: 'Beenden' }))
 
     const endDialog = await screen.findByRole('dialog', { name: 'Wartung beenden' })
+    expect(within(endDialog).queryByRole('switch')).toBeNull()
     fireEvent.click(within(endDialog).getByRole('button', { name: 'Beenden' }))
 
     await waitFor(() => {
@@ -301,14 +303,17 @@ describe('Betreiber-Wartung', () => {
       expect(end).toBeDefined()
       expect(JSON.parse(String(end?.[1]?.body))).toEqual({ restart: false })
     })
+    expect(
+      vi.mocked(api).mock.calls.some(
+        ([path]) => path === '/servers' || path === '/nodes',
+      ),
+    ).toBe(false)
   })
 
   it('startet eine Node-Wartung mit Herunterfahren der Server', async () => {
     const overview = makeOverview()
     mockApi((path, method) => {
       if (path === '/monitoring/operator/maintenance' && method === 'GET') return overview
-      if (path === '/servers' && method === 'GET') return [server]
-      if (path === '/nodes' && method === 'GET') return [node]
       if (path === '/monitoring/operator/maintenance/nodes/7/start' && method === 'POST') {
         return makeWindow({ id: 78, scope: 'node', node_id: 7, shutdown_servers: true })
       }
@@ -359,8 +364,6 @@ describe('Betreiber-Wartung', () => {
     const overview = makeOverview()
     mockApi((path, method) => {
       if (path === '/monitoring/operator/maintenance' && method === 'GET') return overview
-      if (path === '/servers' && method === 'GET') return []
-      if (path === '/nodes' && method === 'GET') return []
       if (path === '/monitoring/operator/maintenance/components/shop/start' && method === 'POST') {
         return makeWindow({ id: 79, scope: 'component', component_key: 'shop' })
       }
@@ -392,6 +395,177 @@ describe('Betreiber-Wartung', () => {
           options?.method === 'POST',
       )
       expect(start).toBeDefined()
+    })
+  })
+
+  it('zeigt geplante Panel-Fenster mit Zeitraum und sagt sie ohne Schalter ab', async () => {
+    const startsAt = '2026-12-18T10:00:00Z'
+    const endsAt = '2026-12-18T12:00:00Z'
+    const scheduled = makeWindow({
+      id: 88,
+      scope: 'panel',
+      status: 'scheduled',
+      active: false,
+      title: 'Geplantes Update',
+      starts_at: startsAt,
+      ends_at: endsAt,
+    })
+    const overview: OperatorMaintenanceOverview = {
+      ...makeOverview(),
+      windows: [scheduled],
+      maintenance_status: { panel: false, components: { shop: false } },
+    }
+    mockApi((path, method) => {
+      if (path === '/monitoring/operator/maintenance' && method === 'GET') return overview
+      if (path === '/monitoring/operator/maintenance/windows/88/end' && method === 'POST') {
+        return { ...scheduled, status: 'cancelled', active: false }
+      }
+      if (path === '/monitoring/maintenance/public' && method === 'GET') {
+        return { active: [], scheduled: [] }
+      }
+      throw new Error(`Unerwarteter Aufruf ${method} ${path}`)
+    })
+
+    render(
+      <MemoryRouter>
+        <OperatorMaintenanceSection />
+      </MemoryRouter>,
+    )
+
+    await screen.findByRole('heading', { name: 'Betreiber-Wartung' })
+    const panelCard = screen.getByRole('heading', { name: 'Panel' }).closest('.msm-card') as HTMLElement
+    expect(within(panelCard).getByText('Geplant')).toBeInTheDocument()
+    expect(panelCard).toHaveTextContent('Geplantes Update')
+    const expectedRange = `${formatZeitpunkt(new Date(startsAt), 'de')} – ${formatZeitpunkt(new Date(endsAt), 'de')}`
+    expect(panelCard).toHaveTextContent(expectedRange)
+    fireEvent.click(within(panelCard).getByRole('button', { name: 'Absagen' }))
+
+    const dialog = await screen.findByRole('dialog', { name: 'Wartung absagen' })
+    expect(within(dialog).queryByRole('switch')).toBeNull()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Absagen' }))
+
+    await waitFor(() => {
+      const end = vi.mocked(api).mock.calls.find(
+        ([path, options]) =>
+          path === '/monitoring/operator/maintenance/windows/88/end' && options?.method === 'POST',
+      )
+      expect(end).toBeDefined()
+      expect(JSON.parse(String(end?.[1]?.body))).toEqual({ restart: false })
+    })
+    expect(
+      vi.mocked(api).mock.calls.some(([path]) => path === '/servers' || path === '/nodes'),
+    ).toBe(false)
+  })
+
+  it('bietet bei aktiver Node-Wartung nur den Server-Neustart-Schalter an', async () => {
+    const activeNode = makeWindow({
+      id: 80,
+      scope: 'node',
+      status: 'active',
+      active: true,
+      node_id: node.id,
+      title: 'Node-Wartung',
+    })
+    const overview: OperatorMaintenanceOverview = {
+      ...makeOverview(),
+      windows: [activeNode],
+      maintenance_status: { panel: false, components: { shop: false } },
+    }
+    mockApi((path, method) => {
+      if (path === '/monitoring/operator/maintenance' && method === 'GET') return overview
+      if (path === '/monitoring/operator/maintenance/windows/80/end' && method === 'POST') {
+        return { ...activeNode, status: 'ended', active: false }
+      }
+      if (path === '/monitoring/maintenance/public' && method === 'GET') {
+        return { active: [], scheduled: [] }
+      }
+      throw new Error(`Unerwarteter Aufruf ${method} ${path}`)
+    })
+
+    render(
+      <MemoryRouter>
+        <OperatorMaintenanceSection />
+      </MemoryRouter>,
+    )
+
+    await screen.findByRole('heading', { name: 'Betreiber-Wartung' })
+    fireEvent.click(await screen.findByRole('button', { name: 'Node auswählen' }))
+    fireEvent.click(await screen.findByRole('option', { name: /Node Sieben/ }))
+    const nodeCard = screen.getByRole('heading', { name: 'Node' }).closest('.msm-card') as HTMLElement
+    fireEvent.click(within(nodeCard).getByRole('button', { name: 'Beenden' }))
+
+    const dialog = await screen.findByRole('dialog', { name: 'Wartung beenden' })
+    const switches = within(dialog).getAllByRole('switch')
+    expect(switches).toHaveLength(1)
+    expect(switches[0]).toHaveAccessibleName('Server auf dem Node wieder starten')
+    fireEvent.click(switches[0])
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Beenden' }))
+
+    await waitFor(() => {
+      const end = vi.mocked(api).mock.calls.find(
+        ([path, options]) =>
+          path === '/monitoring/operator/maintenance/windows/80/end' && options?.method === 'POST',
+      )
+      expect(end).toBeDefined()
+      expect(JSON.parse(String(end?.[1]?.body))).toEqual({
+        restart: false,
+        restart_servers: true,
+      })
+    })
+  })
+
+  it('zeigt bei aktiver Komponenten-Wartung keine Neustart-Schalter', async () => {
+    const activeComponent = makeWindow({
+      id: 81,
+      scope: 'component',
+      status: 'active',
+      active: true,
+      component_key: 'shop',
+      title: 'Shop-Wartung',
+    })
+    const overview: OperatorMaintenanceOverview = {
+      ...makeOverview(),
+      windows: [activeComponent],
+      components: [
+        { key: 'shop', label: 'Shop', maintenance: true, window: activeComponent },
+      ],
+      maintenance_status: { panel: false, components: { shop: true } },
+    }
+    mockApi((path, method) => {
+      if (path === '/monitoring/operator/maintenance' && method === 'GET') return overview
+      if (path === '/monitoring/operator/maintenance/components/shop/end' && method === 'POST') {
+        return { ...activeComponent, status: 'ended', active: false }
+      }
+      if (path === '/monitoring/maintenance/public' && method === 'GET') {
+        return { active: [], scheduled: [] }
+      }
+      throw new Error(`Unerwarteter Aufruf ${method} ${path}`)
+    })
+
+    render(
+      <MemoryRouter>
+        <OperatorMaintenanceSection />
+      </MemoryRouter>,
+    )
+
+    await screen.findByRole('heading', { name: 'Betreiber-Wartung' })
+    const componentCard = screen
+      .getByRole('heading', { name: 'Komponenten' })
+      .closest('.msm-card') as HTMLElement
+    fireEvent.click(within(componentCard).getByRole('button', { name: 'Beenden' }))
+
+    const dialog = await screen.findByRole('dialog', { name: 'Wartung beenden' })
+    expect(within(dialog).queryByRole('switch')).toBeNull()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Beenden' }))
+
+    await waitFor(() => {
+      const end = vi.mocked(api).mock.calls.find(
+        ([path, options]) =>
+          path === '/monitoring/operator/maintenance/components/shop/end' &&
+          options?.method === 'POST',
+      )
+      expect(end).toBeDefined()
+      expect(JSON.parse(String(end?.[1]?.body))).toEqual({ restart: false })
     })
   })
 })

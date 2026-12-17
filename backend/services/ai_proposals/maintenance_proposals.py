@@ -17,6 +17,10 @@ from models import MonitoringMaintenanceWindow, Node, Server, User
 from services import monitoring_maintenance_service as maintenance
 from services.ai_action_errors import AiActionStateError, AiActionValidationError
 from services.ai_proposals.base import _AusfuehrungsRahmen, _Ausgefuehrt
+from services.panel_settings_service import (
+    monitoring_customer_enabled,
+    monitoring_operator_enabled,
+)
 
 _SERVER_START_KEYS = {
     "action", "ends_at", "public_reason", "title", "restart", "restart_on_end",
@@ -72,6 +76,8 @@ def _positive_int(value: Any, field: str) -> int:
 def propose_server_maintenance_payload(
     db: Session, server: Server, rest: dict
 ) -> tuple[dict, dict]:
+    if not monitoring_customer_enabled(db=db):
+        raise AiActionValidationError("Kunden-Monitoring ist deaktiviert")
     unknown = sorted(set(rest) - _SERVER_START_KEYS)
     if unknown:
         raise AiActionValidationError(f"Wartungswerkzeug hat ungueltige Argumente: {', '.join(unknown)}")
@@ -142,6 +148,8 @@ def _find_operator_window(
 def propose_operator_maintenance_payload(
     db: Session, user: User, rest: dict
 ) -> tuple[dict, dict]:
+    if not monitoring_operator_enabled(db=db):
+        raise AiActionValidationError("Betreiber-Monitoring ist deaktiviert")
     unknown = sorted(set(rest) - _OPERATOR_KEYS)
     if unknown:
         raise AiActionValidationError(f"Betreiber-Wartung hat ungueltige Argumente: {', '.join(unknown)}")
@@ -284,6 +292,7 @@ def ausfuehren_server_maintenance(db: Session, rahmen: _AusfuehrungsRahmen) -> _
                 public_reason=payload.get("public_reason"),
                 ends_at=parsed_end,
                 restart_on_end=bool(payload.get("restart_on_end")),
+                origin="ai",
             )
         elif action == "end":
             window = maintenance.end_server_maintenance(
@@ -291,6 +300,8 @@ def ausfuehren_server_maintenance(db: Session, rahmen: _AusfuehrungsRahmen) -> _
                 server=server,
                 restart=bool(payload.get("restart")),
                 user_id=rahmen.active_user.id,
+                actor_user_id=rahmen.active_user.id,
+                origin="ai",
             )
         else:
             raise AiActionValidationError("Unbekannte Wartungsaktion")
@@ -327,6 +338,7 @@ def ausfuehren_operator_maintenance(db: Session, rahmen: _AusfuehrungsRahmen) ->
                 "operator_note": payload.get("operator_note"),
                 "ends_at": parsed_end,
                 "restart_on_end": bool(payload.get("restart_on_end")),
+                "origin": "ai",
             }
             if scope == "server":
                 server = db.get(Server, int(payload.get("server_id") or 0))
@@ -376,6 +388,8 @@ def ausfuehren_operator_maintenance(db: Session, rahmen: _AusfuehrungsRahmen) ->
                 int(window_id),
                 restart=restart,
                 restart_servers=restart_servers,
+                actor_user_id=rahmen.active_user.id,
+                origin="ai",
             )
         else:
             raise AiActionValidationError("Unbekannte Wartungsaktion")

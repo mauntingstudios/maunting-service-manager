@@ -385,14 +385,24 @@ def angebotene_werkzeuge(db: Session, user: User) -> frozenset[str]:
     # jeweilige Fachrecht (serverbezogen bzw. global). `angebotsrechte` ist
     # eine ODER-Liste fuer die erste Auswahl; hier wird die UND-Bedingung
     # nachgeschaerft.
+    from services.panel_settings_service import (
+        monitoring_customer_enabled,
+        monitoring_operator_enabled,
+    )
+
     if "propose_server_maintenance" in verfuegbar:
-        if not permission_service.has_global_permission(db, user, "ai.maintenance.manage") or not permission_service.has_permission_anywhere(
-            db, user, "server.maintenance.manage"
+        if (
+            not monitoring_customer_enabled(db=db)
+            or not permission_service.has_global_permission(db, user, "ai.maintenance.manage")
+            or not permission_service.has_permission_anywhere(
+                db, user, "server.maintenance.manage"
+            )
         ):
             verfuegbar.discard("propose_server_maintenance")
     if "propose_operator_maintenance" in verfuegbar:
         if not (
-            permission_service.has_global_permission(db, user, "ai.maintenance.manage")
+            monitoring_operator_enabled(db=db)
+            and permission_service.has_global_permission(db, user, "ai.maintenance.manage")
             and permission_service.has_global_permission(db, user, "monitoring.operator.manage")
         ):
             verfuegbar.discard("propose_operator_maintenance")

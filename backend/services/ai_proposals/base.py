@@ -173,6 +173,10 @@ def _require_tool_permission(
             db, user, server_id, "server.maintenance.manage"
         ):
             raise AiActionValidationError("AI-Aktion ist nicht erlaubt")
+        from services.panel_settings_service import monitoring_customer_enabled
+
+        if not monitoring_customer_enabled(db=db):
+            raise AiActionValidationError("Kunden-Monitoring ist deaktiviert")
         return
 
     if tool_name == "propose_operator_maintenance":
@@ -182,6 +186,10 @@ def _require_tool_permission(
             db, user, "monitoring.operator.manage"
         ):
             raise AiActionValidationError("AI-Aktion ist nicht erlaubt")
+        from services.panel_settings_service import monitoring_operator_enabled
+
+        if not monitoring_operator_enabled(db=db):
+            raise AiActionValidationError("Betreiber-Monitoring ist deaktiviert")
         return
 
     if tool_name in SERVER_READ_TOOLS:
