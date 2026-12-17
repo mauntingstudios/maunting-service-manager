@@ -138,6 +138,73 @@ describe('PassAdminDialogs (Tarife & Benutzer-Moderation)', () => {
     )
   })
 
+  it('PlanFormDialog lädt und speichert Monitoring-Kontingente', async () => {
+    vi.mocked(passesApi.updatePassPlanAdmin).mockResolvedValue(makePlan())
+    render(
+      <PlanFormDialog
+        open
+        onOpenChange={vi.fn()}
+        initial={makePlan({
+          monitoring_min_interval_seconds: 120,
+          monitoring_max_servers: 5,
+          monitoring_max_endpoints: 20,
+          monitoring_custom_domain_enabled: true,
+          monitoring_uptime_history_days: 30,
+          monitoring_discord_alerts_enabled: false,
+        })}
+        onSaved={vi.fn()}
+      />,
+    )
+
+    const dialog = await screen.findByRole('dialog')
+    const intervalInput = within(dialog).getByLabelText(
+      i18n.t('passes.admin.fieldMonitoringMinInterval'),
+    )
+    const uptimeInput = within(dialog).getByLabelText(
+      i18n.t('passes.admin.fieldMonitoringUptimeHistoryDays'),
+    )
+    const maxServersInput = within(dialog).getByLabelText(
+      i18n.t('passes.admin.fieldMonitoringMaxServers'),
+    )
+    const maxEndpointsInput = within(dialog).getByLabelText(
+      i18n.t('passes.admin.fieldMonitoringMaxEndpoints'),
+    )
+    const customDomainSwitch = within(dialog).getByRole('switch', {
+      name: i18n.t('passes.admin.fieldMonitoringCustomDomain'),
+    })
+    const discordSwitch = within(dialog).getByRole('switch', {
+      name: i18n.t('passes.admin.fieldMonitoringDiscordAlerts'),
+    })
+
+    expect(intervalInput).toHaveValue(120)
+    expect(uptimeInput).toHaveValue(30)
+    expect(maxServersInput).toHaveValue(5)
+    expect(maxEndpointsInput).toHaveValue(20)
+    expect(customDomainSwitch).toHaveAttribute('aria-checked', 'true')
+    expect(discordSwitch).toHaveAttribute('aria-checked', 'false')
+
+    fireEvent.change(intervalInput, { target: { value: '60' } })
+    fireEvent.change(uptimeInput, { target: { value: '90' } })
+    fireEvent.change(maxServersInput, { target: { value: '8' } })
+    fireEvent.change(maxEndpointsInput, { target: { value: '' } })
+    fireEvent.click(discordSwitch)
+    fireEvent.click(within(dialog).getByRole('button', { name: i18n.t('common.save') }))
+
+    await waitFor(() =>
+      expect(passesApi.updatePassPlanAdmin).toHaveBeenCalledWith(
+        2,
+        expect.objectContaining({
+          monitoring_min_interval_seconds: 60,
+          monitoring_max_servers: 8,
+          monitoring_max_endpoints: null,
+          monitoring_custom_domain_enabled: true,
+          monitoring_uptime_history_days: 90,
+          monitoring_discord_alerts_enabled: true,
+        }),
+      ),
+    )
+  })
+
   it('PlanFormDialog zeigt alle KI-Felder, verknüpft Rollen und warnt ohne KI-Recht', async () => {
     vi.mocked(rbacApi.listRoles).mockResolvedValue([
       {

@@ -40,6 +40,8 @@ vi.mock('@/api/rbac', () => ({
     setRoleAiProjectQuota: vi.fn(),
     getRoleResourceQuota: vi.fn(),
     setRoleResourceQuota: vi.fn(),
+    getRoleMonitoringQuota: vi.fn(),
+    setRoleMonitoringQuota: vi.fn(),
   },
 }))
 
@@ -113,6 +115,22 @@ describe('Roles Vorschau-Modus', () => {
         created_at: '2026-10-01T00:00:00Z',
       },
     ])
+    vi.mocked(rbacApi.getRoleMonitoringQuota).mockReset().mockResolvedValue({
+      monitoring_min_interval_seconds: 300,
+      monitoring_max_servers: null,
+      monitoring_max_endpoints: null,
+      monitoring_custom_domain_enabled: false,
+      monitoring_uptime_history_days: 7,
+      monitoring_discord_alerts_enabled: false,
+    })
+    vi.mocked(rbacApi.setRoleMonitoringQuota).mockReset().mockResolvedValue({
+      monitoring_min_interval_seconds: 300,
+      monitoring_max_servers: null,
+      monitoring_max_endpoints: null,
+      monitoring_custom_domain_enabled: false,
+      monitoring_uptime_history_days: 7,
+      monitoring_discord_alerts_enabled: false,
+    })
   })
 
   it('blendet bei aktivem Pass die Rollen-Projektkontingente aus', async () => {
@@ -131,6 +149,94 @@ describe('Roles Vorschau-Modus', () => {
     expect(screen.queryByLabelText(i18n.t('roles.aiProjectQuota.maxProjects'))).not.toBeInTheDocument()
     expect(screen.queryByLabelText(i18n.t('roles.aiProjectQuota.maxStorageMb'))).not.toBeInTheDocument()
     expect(screen.queryByLabelText(i18n.t('roles.resourceQuota.maxBackupsPerServer'))).not.toBeInTheDocument()
+    expect(screen.queryByLabelText(i18n.t('roles.monitoringQuota.minInterval'))).not.toBeInTheDocument()
+  })
+
+  it('lädt und speichert Monitoring-Kontingente an der Rolle, wenn der Pass aus ist', async () => {
+    usePublicSettingsStore.setState({ passes_enabled: false })
+    vi.mocked(rbacApi.getRoleAiProjectQuota).mockResolvedValue({ max_projects: 4, max_storage_mb: 512 })
+    vi.mocked(rbacApi.getRoleResourceQuota).mockResolvedValue({
+      max_backups_per_server: 3,
+      max_backup_storage_mb: 1024,
+      max_custom_cosmetics: 2,
+    })
+    vi.mocked(rbacApi.getRoleMonitoringQuota).mockResolvedValue({
+      monitoring_min_interval_seconds: 120,
+      monitoring_max_servers: 5,
+      monitoring_max_endpoints: null,
+      monitoring_custom_domain_enabled: true,
+      monitoring_uptime_history_days: 30,
+      monitoring_discord_alerts_enabled: false,
+    })
+    vi.mocked(rbacApi.updateRole).mockResolvedValue({
+      id: 2,
+      name: 'user',
+      description: 'Standard',
+      color: '#64748b',
+      icon: null,
+      is_system: true,
+      permissions: ['server.view'],
+      created_at: '2026-10-01T00:00:00Z',
+    })
+    vi.mocked(rbacApi.setRoleAiProjectQuota).mockResolvedValue({ max_projects: 4, max_storage_mb: 512 })
+    vi.mocked(rbacApi.setRoleResourceQuota).mockResolvedValue({
+      max_backups_per_server: 3,
+      max_backup_storage_mb: 1024,
+      max_custom_cosmetics: 2,
+    })
+    vi.mocked(rbacApi.setRoleMonitoringQuota).mockResolvedValue({
+      monitoring_min_interval_seconds: 60,
+      monitoring_max_servers: 10,
+      monitoring_max_endpoints: 25,
+      monitoring_custom_domain_enabled: true,
+      monitoring_uptime_history_days: 90,
+      monitoring_discord_alerts_enabled: true,
+    })
+
+    render(
+      <MemoryRouter initialEntries={['/roles']}>
+        <Routes>
+          <Route path="/roles" element={<Roles />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    fireEvent.click(await screen.findByRole('button', { name: i18n.t('common.edit') }))
+    const intervalInput = await screen.findByLabelText(i18n.t('roles.monitoringQuota.minInterval'))
+    const uptimeInput = screen.getByLabelText(i18n.t('roles.monitoringQuota.uptimeHistoryDays'))
+    const maxServersInput = screen.getByLabelText(i18n.t('roles.monitoringQuota.maxServers'))
+    const maxEndpointsInput = screen.getByLabelText(i18n.t('roles.monitoringQuota.maxEndpoints'))
+    const customDomainSwitch = screen.getByRole('switch', {
+      name: i18n.t('roles.monitoringQuota.customDomain'),
+    })
+    const discordSwitch = screen.getByRole('switch', {
+      name: i18n.t('roles.monitoringQuota.discordAlerts'),
+    })
+
+    expect(intervalInput).toHaveValue(120)
+    expect(uptimeInput).toHaveValue(30)
+    expect(maxServersInput).toHaveValue(5)
+    expect(maxEndpointsInput).toHaveValue(null)
+    expect(customDomainSwitch).toHaveAttribute('aria-checked', 'true')
+    expect(discordSwitch).toHaveAttribute('aria-checked', 'false')
+
+    fireEvent.change(intervalInput, { target: { value: '60' } })
+    fireEvent.change(uptimeInput, { target: { value: '90' } })
+    fireEvent.change(maxServersInput, { target: { value: '10' } })
+    fireEvent.change(maxEndpointsInput, { target: { value: '25' } })
+    fireEvent.click(discordSwitch)
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('common.save') }))
+
+    await waitFor(() =>
+      expect(rbacApi.setRoleMonitoringQuota).toHaveBeenCalledWith(2, {
+        monitoring_min_interval_seconds: 60,
+        monitoring_max_servers: 10,
+        monitoring_max_endpoints: 25,
+        monitoring_custom_domain_enabled: true,
+        monitoring_uptime_history_days: 90,
+        monitoring_discord_alerts_enabled: true,
+      }),
+    )
   })
 
   it('lädt und speichert Backup- und Cosmetic-Kontingente an der Rolle, wenn der Pass aus ist', async () => {

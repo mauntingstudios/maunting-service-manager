@@ -63,6 +63,16 @@ function parseOptionalInt(raw: string): number | null {
   return Math.floor(num)
 }
 
+function parseLimitInt(raw: string): number | null {
+  const num = parseOptionalInt(raw)
+  return num === null ? null : Math.min(10000, num)
+}
+
+function parseBoundedInt(raw: string, fallback: number, min: number, max: number): number {
+  const num = parseOptionalInt(raw)
+  return num === null ? fallback : Math.min(max, Math.max(min, num))
+}
+
 function roleHasAiPermission(role: Role): boolean {
   return role.permissions.some((key) => key.startsWith('ai.'))
 }
@@ -144,6 +154,13 @@ export function PlanFormDialog({
   const [maxBackupsPerServer, setMaxBackupsPerServer] = useState('5')
   const [maxBackupStorageMb, setMaxBackupStorageMb] = useState('51200')
   const [maxLifetimeServers, setMaxLifetimeServers] = useState('3')
+
+  const [monitoringMinInterval, setMonitoringMinInterval] = useState('300')
+  const [monitoringMaxServers, setMonitoringMaxServers] = useState('')
+  const [monitoringMaxEndpoints, setMonitoringMaxEndpoints] = useState('')
+  const [monitoringCustomDomain, setMonitoringCustomDomain] = useState(false)
+  const [monitoringUptimeDays, setMonitoringUptimeDays] = useState('7')
+  const [monitoringDiscordAlerts, setMonitoringDiscordAlerts] = useState(false)
 
   const [maxTeamsOwned, setMaxTeamsOwned] = useState('5')
   const [maxTeamMembers, setMaxTeamMembers] = useState('15')
@@ -232,6 +249,24 @@ export function PlanFormDialog({
       )
       setMaxTeamsOwned(initial.max_teams_owned != null ? String(initial.max_teams_owned) : '')
       setMaxTeamMembers(initial.max_team_members != null ? String(initial.max_team_members) : '')
+      setMonitoringMinInterval(
+        initial.monitoring_min_interval_seconds != null
+          ? String(initial.monitoring_min_interval_seconds)
+          : '300',
+      )
+      setMonitoringMaxServers(
+        initial.monitoring_max_servers != null ? String(initial.monitoring_max_servers) : '',
+      )
+      setMonitoringMaxEndpoints(
+        initial.monitoring_max_endpoints != null ? String(initial.monitoring_max_endpoints) : '',
+      )
+      setMonitoringCustomDomain(Boolean(initial.monitoring_custom_domain_enabled))
+      setMonitoringUptimeDays(
+        initial.monitoring_uptime_history_days != null
+          ? String(initial.monitoring_uptime_history_days)
+          : '7',
+      )
+      setMonitoringDiscordAlerts(Boolean(initial.monitoring_discord_alerts_enabled))
       setMaxCustomCosmetics(
         initial.max_custom_cosmetics != null ? String(initial.max_custom_cosmetics) : '',
       )
@@ -271,6 +306,12 @@ export function PlanFormDialog({
       setMaxLifetimeServers('3')
       setMaxTeamsOwned('5')
       setMaxTeamMembers('15')
+      setMonitoringMinInterval('300')
+      setMonitoringMaxServers('')
+      setMonitoringMaxEndpoints('')
+      setMonitoringCustomDomain(false)
+      setMonitoringUptimeDays('7')
+      setMonitoringDiscordAlerts(false)
       setMaxCustomCosmetics('5')
       setIncludesCatalog(false)
       setProfileBadgeText('')
@@ -511,6 +552,17 @@ export function PlanFormDialog({
       max_custom_cosmetics: parseOptionalInt(maxCustomCosmetics),
       includes_catalog_cosmetics: includesCatalog,
       profile_badge_text: profileBadgeText.trim() || null,
+      monitoring_min_interval_seconds: parseBoundedInt(
+        monitoringMinInterval,
+        300,
+        1,
+        86400,
+      ),
+      monitoring_max_servers: parseLimitInt(monitoringMaxServers),
+      monitoring_max_endpoints: parseLimitInt(monitoringMaxEndpoints),
+      monitoring_custom_domain_enabled: monitoringCustomDomain,
+      monitoring_uptime_history_days: parseBoundedInt(monitoringUptimeDays, 7, 1, 3650),
+      monitoring_discord_alerts_enabled: monitoringDiscordAlerts,
       assigned_cosmetics: assignedCosmetics.map(({ cosmetic_id, keep_on_end }) => ({
         cosmetic_id,
         keep_on_end,
@@ -813,6 +865,94 @@ export function PlanFormDialog({
               <p className="text-xs text-on-surface-variant">
                 {t('passes.admin.autoBackupsRoleHint')}
               </p>
+            </section>
+
+            {/* Monitoring */}
+            <section className="space-y-4 rounded-xl border border-outline-variant/25 bg-surface-container-low/60 p-4">
+              <h3 className="text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
+                {t('passes.admin.sectionMonitoring')}
+              </h3>
+              <p className="text-xs text-on-surface-variant">{t('passes.admin.monitoringHint')}</p>
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <PlanField
+                  id="plan-monitoring-interval"
+                  label={t('passes.admin.fieldMonitoringMinInterval')}
+                >
+                  <Input
+                    id="plan-monitoring-interval"
+                    type="number"
+                    min={1}
+                    max={86400}
+                    value={monitoringMinInterval}
+                    onChange={(e) => setMonitoringMinInterval(e.target.value)}
+                  />
+                </PlanField>
+                <PlanField
+                  id="plan-monitoring-uptime"
+                  label={t('passes.admin.fieldMonitoringUptimeHistoryDays')}
+                >
+                  <Input
+                    id="plan-monitoring-uptime"
+                    type="number"
+                    min={1}
+                    max={3650}
+                    value={monitoringUptimeDays}
+                    onChange={(e) => setMonitoringUptimeDays(e.target.value)}
+                  />
+                </PlanField>
+                <PlanField
+                  id="plan-monitoring-max-servers"
+                  label={t('passes.admin.fieldMonitoringMaxServers')}
+                >
+                  <Input
+                    id="plan-monitoring-max-servers"
+                    type="number"
+                    min={0}
+                    max={10000}
+                    value={monitoringMaxServers}
+                    placeholder={t('passes.unlimited')}
+                    onChange={(e) => setMonitoringMaxServers(e.target.value)}
+                  />
+                </PlanField>
+                <PlanField
+                  id="plan-monitoring-max-endpoints"
+                  label={t('passes.admin.fieldMonitoringMaxEndpoints')}
+                >
+                  <Input
+                    id="plan-monitoring-max-endpoints"
+                    type="number"
+                    min={0}
+                    max={10000}
+                    value={monitoringMaxEndpoints}
+                    placeholder={t('passes.unlimited')}
+                    onChange={(e) => setMonitoringMaxEndpoints(e.target.value)}
+                  />
+                </PlanField>
+              </div>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div className="flex items-center justify-between gap-3 rounded-xl border border-outline-variant/30 bg-surface-container-low/50 p-4">
+                  <span className="text-sm font-medium text-on-surface">
+                    {t('passes.admin.fieldMonitoringCustomDomain')}
+                  </span>
+                  <Switch
+                    checked={monitoringCustomDomain}
+                    onCheckedChange={setMonitoringCustomDomain}
+                    disabled={saving}
+                    aria-label={t('passes.admin.fieldMonitoringCustomDomain')}
+                  />
+                </div>
+                <div className="flex items-center justify-between gap-3 rounded-xl border border-outline-variant/30 bg-surface-container-low/50 p-4">
+                  <span className="text-sm font-medium text-on-surface">
+                    {t('passes.admin.fieldMonitoringDiscordAlerts')}
+                  </span>
+                  <Switch
+                    checked={monitoringDiscordAlerts}
+                    onCheckedChange={setMonitoringDiscordAlerts}
+                    disabled={saving}
+                    aria-label={t('passes.admin.fieldMonitoringDiscordAlerts')}
+                  />
+                </div>
+              </div>
             </section>
 
             {/* Sonstiges */}

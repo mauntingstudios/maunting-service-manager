@@ -57,6 +57,11 @@ export const rbacApi = {
     }),
   getRoleMonitoringQuota: (id: number) =>
     api<RoleMonitoringQuota>(`/roles/${id}/monitoring-quota`),
+  setRoleMonitoringQuota: (id: number, body: RoleMonitoringQuota) =>
+    api<RoleMonitoringQuota>(`/roles/${id}/monitoring-quota`, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
 
   assignRole: (userId: number, roleId: number | null) =>
     api<void>(`/admin/users/${userId}/role`, {
