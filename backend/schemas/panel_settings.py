@@ -75,6 +75,11 @@ class PanelSettingsResponse(BaseModel):
     vault_enabled: bool = True
     social_enabled: bool = True
     passes_enabled: bool = True
+    monitoring_operator_enabled: bool = True
+    monitoring_customer_enabled: bool = True
+    monitoring_probe_retention_days: int = 7
+    monitoring_hourly_retention_days: int = 90
+    monitoring_daily_retention_days: int = 365
     default_pass_name: str = "Maunting Pass"
     # Nativer Shop: oeffentliche Storefront unter `/`. Standardmaessig deaktiviert; aus = `/` fuehrt ins Panel.
     shop_enabled: bool = False
@@ -125,6 +130,11 @@ class PanelSettingsUpdate(BaseModel):
     vault_enabled: bool | None = None
     social_enabled: bool | None = None
     passes_enabled: bool | None = None
+    monitoring_operator_enabled: bool | None = None
+    monitoring_customer_enabled: bool | None = None
+    monitoring_probe_retention_days: int | None = None
+    monitoring_hourly_retention_days: int | None = None
+    monitoring_daily_retention_days: int | None = None
     shop_enabled: bool | None = None
     external_shop_url: str | None = None
     seasonal_enabled: bool | None = None

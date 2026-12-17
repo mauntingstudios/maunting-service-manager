@@ -3986,6 +3986,10 @@
       "title": "Manage pass tiers with AI",
       "desc": "Lets Singra read pass tiers and their limits and propose new tiers or changes. Only works together with the permission to manage passes."
     },
+    "ai_maintenance_manage": {
+      "title": "Use AI maintenance tools",
+      "desc": "Lets Singra propose maintenance mode and operator maintenance. Only works together with the matching domain permission and always requires human confirmation."
+    },
     "ai_tasks_manage": {
       "title": "Manage AI tasks",
       "desc": "Set up recurring and scheduled background AI tasks."
@@ -4130,6 +4134,14 @@
       "title": "Manage passes",
       "desc": "Allows creating and editing pass tiers with linked tier roles, and assigning or revoking tiers by username."
     },
+    "monitoring_status_page_manage": {
+      "title": "Manage own status page",
+      "desc": "Allows setting up the personal public status page including shared servers and own alert targets."
+    },
+    "monitoring_operator_manage": {
+      "title": "Manage operator monitoring",
+      "desc": "Allows managing operator monitoring, the operator status page, operator maintenance and operator alerts."
+    },
     "cosmetics_use": {
       "title": "Use cosmetics",
       "desc": "Allows customizing profile frames, banners, and profile backgrounds."
@@ -4173,6 +4185,14 @@
     "server_config_write": {
       "title": "Edit server configuration",
       "desc": "Modify startup parameters, environment variables, and game configs."
+    },
+    "server_monitoring_manage": {
+      "title": "Manage server monitoring",
+      "desc": "Allows creating and changing check targets for this server."
+    },
+    "server_maintenance_manage": {
+      "title": "Manage server maintenance",
+      "desc": "Allows starting and ending maintenance mode for this server, including an optional public reason."
     },
     "server_network_manage": {
       "title": "Manage network & ports",

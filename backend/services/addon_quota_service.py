@@ -28,6 +28,8 @@ MENGEN_FELDER: tuple[str, ...] = (
     "extra_backups",
     "extra_ai_tokens",
     "extra_vault_mb",
+    "extra_monitored_servers",
+    "extra_monitoring_endpoints",
 )
 
 #: Welche Mengenfelder zu welcher Add-on-Art gehoeren. Alte `storage`-Zeilen
@@ -39,6 +41,7 @@ _KATEGORIE_MENGEN: dict[str, frozenset[str]] = {
     "disk": frozenset({"extra_storage_mb"}),
     "vault": frozenset({"extra_vault_mb"}),
     "storage": frozenset({"extra_storage_mb", "extra_vault_mb"}),
+    "monitoring": frozenset({"extra_monitored_servers", "extra_monitoring_endpoints"}),
     "role": frozenset(),
 }
 
@@ -64,6 +67,8 @@ class AddonRow:
     extra_backups: int
     extra_storage_mb: int
     extra_vault_mb: int
+    extra_monitored_servers: int = 0
+    extra_monitoring_endpoints: int = 0
 
 
 def zaehlt(entitlement: ShopEntitlement, *, server_pausiert: bool = False) -> bool:
@@ -165,6 +170,16 @@ def _rows(
                 extra_vault_mb=(
                     max(0, int(addon.extra_vault_mb or 0))
                     if "extra_vault_mb" in erlaubt
+                    else 0
+                ),
+                extra_monitored_servers=(
+                    max(0, int(addon.extra_monitored_servers or 0))
+                    if "extra_monitored_servers" in erlaubt
+                    else 0
+                ),
+                extra_monitoring_endpoints=(
+                    max(0, int(addon.extra_monitoring_endpoints or 0))
+                    if "extra_monitoring_endpoints" in erlaubt
                     else 0
                 ),
             )

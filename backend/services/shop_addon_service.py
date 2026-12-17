@@ -50,6 +50,8 @@ _NULLABLE_FIELDS = frozenset(
         "extra_backups",
         "extra_ai_tokens",
         "extra_vault_mb",
+        "extra_monitored_servers",
+        "extra_monitoring_endpoints",
         "scope",
         "role_id",
     }
@@ -58,7 +60,7 @@ _NULLABLE_FIELDS = frozenset(
 #: Diese Arten gelten fuer genau einen Server.
 _SERVER_CATEGORIES = frozenset({"slots", "backups", "disk"})
 #: Diese Arten gelten fuer das ganze Konto.
-_ACCOUNT_CATEGORIES = frozenset({"ai_quota", "vault", "role"})
+_ACCOUNT_CATEGORIES = frozenset({"ai_quota", "vault", "role", "monitoring"})
 #: Alte Kategorie ohne eindeutigen Umfang; bleibt unveraendert und steht auf
 #: der Legacy-Liste im Admin.
 _LEGACY_CATEGORIES = frozenset({"storage"})
@@ -113,6 +115,8 @@ def _validate_addon_values(
     extra_backups = _eff("extra_backups") or 0
     extra_ai_tokens = _eff("extra_ai_tokens") or 0
     extra_vault_mb = _eff("extra_vault_mb") or 0
+    extra_monitored_servers = _eff("extra_monitored_servers") or 0
+    extra_monitoring_endpoints = _eff("extra_monitoring_endpoints") or 0
     effective_role_id = _eff("role_id")
 
     has_any_effect = any(
@@ -122,6 +126,8 @@ def _validate_addon_values(
             extra_backups > 0,
             extra_ai_tokens > 0,
             extra_vault_mb > 0,
+            extra_monitored_servers > 0,
+            extra_monitoring_endpoints > 0,
             effective_role_id is not None,
         )
     )
@@ -181,6 +187,7 @@ def _validate_addon_values(
         ("backups", extra_backups > 0, "Extra-Backups muessen groesser als 0 sein"),
         ("disk", extra_storage_mb > 0, "Extra-Platte muss groesser als 0 sein"),
         ("vault", extra_vault_mb > 0 or effective_role_id is not None, "Extra-Tresor muss groesser als 0 sein"),
+        ("monitoring", extra_monitored_servers > 0 or extra_monitoring_endpoints > 0, "Monitoring-Add-on braucht zusaetzliche Server oder Endpunkte"),
         ("storage", extra_storage_mb > 0 or effective_role_id is not None, "Extra-Speicher muss groesser als 0 sein"),
         ("role", effective_role_id is not None, "Rollen-Add-on benoetigt eine gueltige Rolle"),
     )
@@ -427,6 +434,8 @@ def addon_response(addon: ShopAddon, db: Session | None = None) -> ShopAddonResp
         extra_backups=addon.extra_backups,
         extra_ai_tokens=addon.extra_ai_tokens,
         extra_vault_mb=addon.extra_vault_mb,
+        extra_monitored_servers=addon.extra_monitored_servers,
+        extra_monitoring_endpoints=addon.extra_monitoring_endpoints,
         ai_period=addon.ai_period,
         scope=addon.scope,  # type: ignore[arg-type]
         role_id=addon.role_id,
@@ -455,6 +464,8 @@ def catalog_addon(addon: ShopAddon, db: Session | None = None) -> ShopCatalogAdd
         extra_backups=addon.extra_backups,
         extra_ai_tokens=addon.extra_ai_tokens,
         extra_vault_mb=addon.extra_vault_mb,
+        extra_monitored_servers=addon.extra_monitored_servers,
+        extra_monitoring_endpoints=addon.extra_monitoring_endpoints,
         ai_period=addon.ai_period,
         scope=addon.scope,  # type: ignore[arg-type]
         grants_role=addon.role_id is not None,

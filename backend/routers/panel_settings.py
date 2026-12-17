@@ -31,7 +31,16 @@ from schemas.panel_settings import (
 from models import User
 from services import audit_service, branding_service, vault_blob_service
 from services.media_gallery_service import build_webp_response
-from services.panel_settings_service import PanelSettingsService, docs_enabled, passes_enabled
+from services.panel_settings_service import (
+    MONITORING_RETENTION_DEFAULTS,
+    PanelSettingsService,
+    docs_enabled,
+    monitoring_customer_enabled,
+    monitoring_operator_enabled,
+    monitoring_retention_days,
+    passes_enabled,
+    validate_monitoring_retention_days,
+)
 from services.rate_limit_settings import (
     KEY_AUTH as RATE_LIMIT_AUTH_KEY,
     KEY_GLOBAL as RATE_LIMIT_GLOBAL_KEY,
@@ -247,6 +256,9 @@ def get_settings(db: Session = Depends(get_db), _=Depends(require_global("panel.
         "vault_enabled": all_db.get("vault_enabled", "true") != "false",
         "social_enabled": all_db.get("social_enabled", "true") != "false",
         "passes_enabled": passes_enabled(),
+        "monitoring_operator_enabled": monitoring_operator_enabled(),
+        "monitoring_customer_enabled": monitoring_customer_enabled(),
+        **{key: value for key, value in monitoring_retention_days(db=db).items()},
         "default_pass_name": branding_service.get_default_pass_name(all_db),
         "shop_enabled": all_db.get("shop_enabled", "false") == "true",
         "external_shop_url": all_db.get("external_shop_url", ""),
@@ -297,6 +309,8 @@ def get_public_settings() -> dict:
         "vault_enabled": all_db.get("vault_enabled", "true") != "false",
         "social_enabled": all_db.get("social_enabled", "true") != "false",
         "passes_enabled": passes_enabled(),
+        "monitoring_operator_enabled": monitoring_operator_enabled(),
+        "monitoring_customer_enabled": monitoring_customer_enabled(),
         "default_pass_name": branding_service.get_default_pass_name(all_db),
         "shop_enabled": all_db.get("shop_enabled", "false") == "true",
         "external_shop_url": all_db.get("external_shop_url", ""),
@@ -430,6 +444,8 @@ def _save_panel_settings_batch(
                 "vault_enabled",
                 "social_enabled",
                 "passes_enabled",
+                "monitoring_operator_enabled",
+                "monitoring_customer_enabled",
                 "shop_enabled",
                 "seasonal_enabled",
                 "desktop_app_download_enabled",
@@ -469,6 +485,11 @@ def _save_panel_settings_batch(
                 if len(snippet) > 8192:
                     raise HTTPException(status_code=400, detail="Snippet zu lang")
                 value = snippet
+            if key in MONITORING_RETENTION_DEFAULTS:
+                try:
+                    value = validate_monitoring_retention_days(key, value)
+                except ValueError as exc:
+                    raise HTTPException(status_code=400, detail=str(exc)) from exc
             if key == RATE_LIMIT_AUTH_KEY:
                 try:
                     value = validate_auth_limit(value)

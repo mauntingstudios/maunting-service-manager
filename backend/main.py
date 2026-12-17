@@ -88,6 +88,7 @@ from routers import (
     notification_channels_router,
     passes_router,
     cosmetics_router,
+    monitoring_router,
 )
 from middleware.rate_limit import MsmRateLimitMiddleware, _retry_after_seconds, limiter, auth_rate_limit
 from services.steam_service import close_steam_service
@@ -650,6 +651,7 @@ app.include_router(browser_suche_router)
 app.include_router(browser_wetter_router)
 app.include_router(passes_router)
 app.include_router(cosmetics_router)
+app.include_router(monitoring_router)
 from routers.metrics import router as metrics_router
 app.include_router(metrics_router)
 

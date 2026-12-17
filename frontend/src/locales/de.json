@@ -3986,6 +3986,10 @@
       "title": "Pass-Stufen über KI verwalten",
       "desc": "Erlaubt Singra, Pass-Stufen und ihre Grenzen zu lesen und neue Stufen oder Änderungen vorzuschlagen. Wirkt nur zusammen mit dem Recht, Pässe zu verwalten."
     },
+    "ai_maintenance_manage": {
+      "title": "KI-Wartungswerkzeuge nutzen",
+      "desc": "Erlaubt Singra, Wartungsmodus und Betreiber-Wartung vorzuschlagen. Wirkt nur zusammen mit dem jeweiligen Fachrecht und verlangt immer eine Bestätigung durch den Menschen."
+    },
     "ai_tasks_manage": {
       "title": "KI-Aufgaben verwalten",
       "desc": "Wiederkehrende und geplante Hintergrundaufgaben für die KI einrichten."
@@ -4130,6 +4134,14 @@
       "title": "Pässe verwalten",
       "desc": "Ermöglicht das Anlegen und Bearbeiten von Pass-Stufen samt verknüpfter Stufenrollen sowie das Zuweisen und Entziehen von Stufen über den Benutzernamen."
     },
+    "monitoring_status_page_manage": {
+      "title": "Eigene Statusseite verwalten",
+      "desc": "Erlaubt das Einrichten der persönlichen öffentlichen Statusseite samt freigegebener Server und eigener Alarmziele."
+    },
+    "monitoring_operator_manage": {
+      "title": "Betreiber-Monitoring verwalten",
+      "desc": "Erlaubt das Verwalten des Betreiber-Monitorings, der Betreiber-Statusseite, der Betreiber-Wartungen und der Betreiber-Alarme."
+    },
     "cosmetics_use": {
       "title": "Cosmetics verwenden",
       "desc": "Erlaubt das Anpassen von Profilrahmen, Bannern und Profilhintergründen."
@@ -4173,6 +4185,14 @@
     "server_config_write": {
       "title": "Server-Konfiguration bearbeiten",
       "desc": "Startparameter, Umgebungsvariablen und Spiel-Konfigurationsdateien ändern."
+    },
+    "server_monitoring_manage": {
+      "title": "Server-Überwachung verwalten",
+      "desc": "Erlaubt das Anlegen und Ändern von Prüfzielen für diesen Server."
+    },
+    "server_maintenance_manage": {
+      "title": "Server-Wartung verwalten",
+      "desc": "Erlaubt das Starten und Beenden des Wartungsmodus für diesen Server, samt optionaler öffentlicher Begründung."
     },
     "server_network_manage": {
       "title": "Netzwerk & Ports verwalten",

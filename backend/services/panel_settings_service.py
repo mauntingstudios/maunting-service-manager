@@ -265,6 +265,67 @@ def passes_enabled(db: Session | None = None) -> bool:
     return PanelSettingsService.get("passes_enabled", "true", db=db) != "false"
 
 
+def monitoring_operator_enabled(db: Session | None = None) -> bool:
+    """Ob Betreiber-Monitoring, Betreiber-Statusseite, -Wartungen und -Alarme laufen (Standard: an)."""
+    return PanelSettingsService.get("monitoring_operator_enabled", "true", db=db) != "false"
+
+
+def monitoring_customer_enabled(db: Session | None = None) -> bool:
+    """Ob Kunden-Monitoring, Kunden-Statusseiten und Kunden-Alarme laufen (Standard: an).
+
+    Unabhaengig vom Betreiberschalter: ist nur dieser aus, laufen Betreiber-
+    Statusseite und -Monitoring unveraendert weiter; Kunden-Statusseiten
+    antworten spaeter mit 404.
+    """
+    return PanelSettingsService.get("monitoring_customer_enabled", "true", db=db) != "false"
+
+
+#: Aufbewahrungsfristen in Tagen (Panel-Einstellungen, Defaults = Best Practice).
+MONITORING_RETENTION_DEFAULTS: dict[str, int] = {
+    "monitoring_probe_retention_days": 7,
+    "monitoring_hourly_retention_days": 90,
+    "monitoring_daily_retention_days": 365,
+}
+MONITORING_RETENTION_MAX_DAYS = 3650
+
+
+def _parse_retention_days(raw: str | None, default: int) -> int:
+    try:
+        value = int(str(raw).strip())
+    except (TypeError, ValueError):
+        return default
+    if value < 1 or value > MONITORING_RETENTION_MAX_DAYS:
+        return default
+    return value
+
+
+def monitoring_retention_days(db: Session | None = None) -> dict[str, int]:
+    """Aufbewahrungsfristen fuer Rohproben, Stunden- und Tages-Verdichtungen."""
+    all_db = PanelSettingsService.get_all(db=db)
+    return {
+        key: _parse_retention_days(all_db.get(key), default)
+        for key, default in MONITORING_RETENTION_DEFAULTS.items()
+    }
+
+
+def validate_monitoring_retention_days(key: str, value: object) -> str:
+    """Prueft eine Aufbewahrungsfrist (1..3650 Tage) und gibt den Wert als Text zurueck."""
+    default = MONITORING_RETENTION_DEFAULTS.get(key)
+    if default is None:
+        raise ValueError(f"Unbekannte Aufbewahrungsfrist: {key}")
+    if isinstance(value, bool):
+        raise ValueError("Aufbewahrungsfrist muss eine ganze Zahl in Tagen sein")
+    try:
+        days = int(str(value).strip())
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Aufbewahrungsfrist muss eine ganze Zahl in Tagen sein") from exc
+    if days < 1 or days > MONITORING_RETENTION_MAX_DAYS:
+        raise ValueError(
+            f"Aufbewahrungsfrist muss zwischen 1 und {MONITORING_RETENTION_MAX_DAYS} Tagen liegen"
+        )
+    return str(days)
+
+
 class PanelEncryptedKeySetting:
     """Gemeinsame Verwaltung DIS-verschlüsselter Panel-API-Keys mit ENV-Fallback.
 
