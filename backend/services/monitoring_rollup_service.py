@@ -28,6 +28,7 @@ from models import (
     MonitoringRollupHourly,
     MonitoringTarget,
 )
+from services.monitoring_maintenance_service import component_key_for_target_key
 from services.panel_settings_service import monitoring_retention_days
 
 _DEFAULT_INTERVAL_SECONDS = 60
@@ -135,16 +136,23 @@ def _maintenance_intervals_for_bucket(
             (MonitoringMaintenanceWindow.scope == "server")
             & (MonitoringMaintenanceWindow.server_id == target.server_id)
         )
-    if target.node_id is not None:
+    node_id = target.node_id
+    if node_id is None and target.server_id is not None:
+        from models import Server
+
+        server = db.get(Server, target.server_id)
+        if server is not None:
+            node_id = server.node_id
+    if node_id is not None:
         scope_filters.append(
             (MonitoringMaintenanceWindow.scope == "node")
-            & (MonitoringMaintenanceWindow.node_id == target.node_id)
+            & (MonitoringMaintenanceWindow.node_id == node_id)
         )
-    key = (target.target_key or "").strip()
-    if key.startswith("module:"):
+    component_key = component_key_for_target_key(target.target_key)
+    if component_key is not None:
         scope_filters.append(
             (MonitoringMaintenanceWindow.scope == "component")
-            & (MonitoringMaintenanceWindow.component_key == key.split(":", 1)[1])
+            & (MonitoringMaintenanceWindow.component_key == component_key)
         )
     windows = query.filter(or_(*scope_filters)).all()
     intervals: list[tuple[datetime, datetime]] = []

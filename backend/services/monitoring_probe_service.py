@@ -36,6 +36,7 @@ from models import (
     User,
 )
 from services import monitoring_quota_service
+from services.monitoring_maintenance_service import component_key_for_target_key
 from services.panel_settings_service import monitoring_customer_enabled
 
 logger = logging.getLogger(__name__)
@@ -247,9 +248,16 @@ def active_maintenance_window(
 
 
 def _component_key_for_target(target: MonitoringTarget) -> str | None:
-    key = (target.target_key or "").strip()
-    if key.startswith("module:"):
-        return key.split(":", 1)[1]
+    return component_key_for_target_key(target.target_key)
+
+
+def _node_id_for_target(db: Session, target: MonitoringTarget) -> int | None:
+    if target.node_id is not None:
+        return target.node_id
+    if target.server_id is not None:
+        server = db.get(Server, target.server_id)
+        if server is not None:
+            return server.node_id
     return None
 
 
@@ -262,7 +270,7 @@ def target_matches_maintenance(
             db,
             at=at,
             server_id=target.server_id,
-            node_id=target.node_id,
+            node_id=_node_id_for_target(db, target),
             component_key=_component_key_for_target(target),
         )
         is not None

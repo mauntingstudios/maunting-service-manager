@@ -52,6 +52,7 @@ from services import (
     outbound_webhook_service,
 )
 from services.email_service import EmailService
+from services.monitoring_maintenance_service import component_key_for_target_key
 from services.outbound_webhook_service import DiscordWebhookValidationError
 from services.panel_settings_service import (
     MONITORING_ALERT_MAX_COOLDOWN_SECONDS,
@@ -238,6 +239,9 @@ def _window_matches_target(
         component = (window.component_key or "").strip().lower()
         if not component:
             return False
+        mapped = component_key_for_target_key(target.target_key)
+        if mapped is not None:
+            return component == mapped
         return component in {
             (target.target_host or "").strip().lower(),
             (target.name or "").strip().lower(),

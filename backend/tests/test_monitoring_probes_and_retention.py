@@ -28,6 +28,7 @@ from services import (
     guardian_sync_service,
     health_service,
     livekit_service,
+    monitoring_alert_service,
     monitoring_operator_service,
     monitoring_probe_service,
     monitoring_quota_service,
@@ -501,6 +502,76 @@ def _rollup_target(db: Session, user: User, server: Server) -> MonitoringTarget:
     db.commit()
     db.refresh(target)
     return target
+
+
+@pytest.mark.parametrize(
+    ("target_key", "component_key"),
+    [
+        ("module:shop", "shop"),
+        ("module:search", "search"),
+        ("module:docs_collab", "docs"),
+        ("module:calls_livekit", "calls"),
+    ],
+)
+def test_component_maintenance_covers_module_targets_in_alert_probe_and_rollup(
+    db: Session, target_key: str, component_key: str
+) -> None:
+    bucket = datetime(2026, 12, 16, 10, 0, tzinfo=timezone.utc)
+    target = MonitoringTarget(
+        scope="operator",
+        probe_type="module_check",
+        target_key=target_key,
+        name="Modul",
+        enabled=True,
+        check_interval_seconds=60,
+    )
+    db.add(target)
+    db.flush()
+    db.add(
+        MonitoringMaintenanceWindow(
+            scope="component",
+            component_key=component_key,
+            title="Modul-Wartung",
+            starts_at=bucket + timedelta(minutes=10),
+            ends_at=bucket + timedelta(minutes=20),
+            status="active",
+        )
+    )
+    db.add_all(
+        [
+            MonitoringProbeSample(
+                target_id=target.id,
+                checked_at=bucket + timedelta(minutes=5),
+                success=False,
+                latency_ms=None,
+                maintenance=False,
+                source="panel",
+            ),
+            MonitoringProbeSample(
+                target_id=target.id,
+                checked_at=bucket + timedelta(minutes=25),
+                success=True,
+                latency_ms=10.0,
+                maintenance=False,
+                source="panel",
+            ),
+        ]
+    )
+    db.commit()
+    at = bucket + timedelta(minutes=15)
+
+    assert monitoring_alert_service.active_maintenance(db, target, at=at).active is True
+    assert monitoring_probe_service.target_matches_maintenance(db, target, at=at) is True
+    assert monitoring_rollup_service.compute_hourly_rollups(
+        db, now=bucket + timedelta(hours=1), lookback_hours=2
+    ) == 1
+    row = (
+        db.query(MonitoringRollupHourly)
+        .filter(MonitoringRollupHourly.target_id == target.id)
+        .one()
+    )
+    assert row.maintenance_minutes == pytest.approx(10.0)
+    assert row.downtime_minutes == pytest.approx(10.0)
 
 
 def test_hourly_rollup_computes_p95_downtime_and_maintenance_and_is_idempotent(
