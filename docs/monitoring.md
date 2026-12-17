@@ -364,6 +364,27 @@ and `5xx`; other `4xx` responses fail immediately.
 
 ## Public Status Pages
 
+### Visibility and Routes
+
+Status pages do not run as panel routes; they are public backend routes. The
+customer area is visible in the panel only with the matching permission
+(`monitoring.status_page.manage` or the server permission
+`server.monitoring.manage` or `server.maintenance.manage`). The operator area
+lives in the panel settings (switches, base domain, retention, alert thresholds)
+and requires `monitoring.operator.manage`.
+
+- Operator status page: `/status` (embed `/status/embed`, badge
+  `/status/badge.svg`, stylesheet `/status/status.css`, plus `/status/robots.txt`
+  and `/status/sitemap.xml`).
+- Customer status page: `/s/<slug>`, and `/<server-id>/status` when linked to a
+  publicly visible server.
+
+Without a custom domain, a status page runs on the operator domain with a path
+(operator base domain; for customers `/<server-id>/status`, otherwise
+`/s/<slug>`). With a custom domain, it runs on the custom domain
+(`https://<domain>/`). All public links point to the backend host that serves
+the routes (`MSM_API_URL`, otherwise `MSM_PANEL_URL`).
+
 ### Operator Page
 
 The operator page is served at `/status` and uses branding (name, logo, tagline)
@@ -389,7 +410,8 @@ visible as `maintenance`.
 
 Each account has at most one status page, managed through
 `GET`/`PUT /api/monitoring/status-page` (title, description, `published` and
-optional alert overrides) and served at `/s/<slug>`. The page shows the account's publicly visible targets
+optional alert overrides) and served at `/s/<slug>` or, when linked to a server,
+at `/<server-id>/status`. The page shows the account's publicly visible targets
 (`enabled` and `public_visible`), stacked by server; a server's visible state is
 the worst state of its targets. Customers have no branding or widget of their
 own. Only published pages are public; unpublished pages, unknown slugs and
@@ -409,7 +431,8 @@ centrally in the profile under "Domains" (`/api/domains`, see
 [self-hosting.md](self-hosting.md)). The automatic subdomain is only used when
 `monitoring_status_auto_subdomain_enabled` is `true` and a base domain is
 configured. The canonical URL order is: verified custom domain,
-automatic subdomain (only with wildcard enablement), path `/s/<slug>`. Without
+automatic subdomain (only with wildcard enablement), path `/<server-id>/status`
+or `/s/<slug>`. Without
 enablement `auto_subdomain` stays empty; the API and UI then use the path link
 as the canonical address. Path links use the public backend origin
 (`MSM_API_URL`, otherwise `MSM_PANEL_URL`), because the status routes are

@@ -386,6 +386,27 @@ Versuche mit Backoff; andere `4xx`-Antworten gelten sofort als Fehlschlag.
 
 ## Öffentliche Statusseiten
 
+### Sichtbarkeit und Routen
+
+Statusseiten laufen nicht als Panel-Routen, sondern als öffentliche
+Backend-Routen. Der Kundenbereich ist im Panel nur mit der passenden
+Berechtigung sichtbar (`monitoring.status_page.manage` oder serverbezogen
+`server.monitoring.manage` bzw. `server.maintenance.manage`). Der Betreiberbereich
+liegt in den Panel-Einstellungen (Schalter, Basisdomain, Aufbewahrung,
+Alarm-Schwellen) und erfordert `monitoring.operator.manage`.
+
+- Betreiber-Statusseite: `/status` (Embed `/status/embed`, Badge
+  `/status/badge.svg`, Stylesheet `/status/status.css`, dazu `/status/robots.txt`
+  und `/status/sitemap.xml`).
+- Kunden-Statusseite: `/s/<slug>`, mit Bezug auf einen öffentlich sichtbaren
+  Server zusätzlich `/<server-id>/status`.
+
+Ohne eigene Domain läuft eine Statusseite über die Betreiber-Domain mit Pfad
+(Betreiber-Basisdomain; für Kunden `/<server-id>/status`, sonst `/s/<slug>`).
+Mit eigener Domain läuft sie über die eigene Domain (`https://<domain>/`). Alle
+öffentlichen Links zeigen auf den Backend-Host, auf dem die Routen laufen
+(`MSM_API_URL`, sonst `MSM_PANEL_URL`).
+
 ### Betreiber-Seite
 
 Die Betreiber-Seite liegt unter `/status` und nutzt Branding (Name, Logo,
@@ -412,8 +433,8 @@ sichtbar.
 
 Jedes Konto hat höchstens eine Statusseite. Sie wird über
 `GET`/`PUT /api/monitoring/status-page` verwaltet (Titel, Beschreibung,
-`published` sowie optionale Alarm-Overrides) und ist unter `/s/<slug>`
-erreichbar. Auf der Seite erscheinen die
+`published` sowie optionale Alarm-Overrides) und ist unter `/s/<slug>` bzw. mit
+Serverbezug unter `/<server-id>/status` erreichbar. Auf der Seite erscheinen die
 öffentlich sichtbaren Ziele des Kontos (`enabled` und `public_visible`), nach
 Servern gestapelt; der sichtbare Zustand eines Servers ist der schlechteste
 Zustand seiner Ziele. Kunden haben kein eigenes Branding und kein Widget.
@@ -437,7 +458,7 @@ automatische Subdomain wird nur genutzt, wenn
 `monitoring_status_auto_subdomain_enabled` auf `true` steht und eine Zone
 gesetzt ist. Die kanonische URL wird in dieser Reihenfolge gewählt:
 verifizierte eigene Domain, automatische Subdomain (nur mit aktivierter
-Wildcard-Freigabe), Pfad `/s/<slug>`. Ohne Freigabe bleibt `auto_subdomain`
+Wildcard-Freigabe), Pfad `/<server-id>/status` bzw. `/s/<slug>`. Ohne Freigabe bleibt `auto_subdomain`
 leer; die API liefert und die Oberfläche zeigt dann den Pfad-Link als
 kanonische Adresse. Pfad-Links nutzen die öffentliche Backend-Origin
 (`MSM_API_URL`, sonst `MSM_PANEL_URL`), weil die Statusrouten vom Backend

@@ -1683,7 +1683,7 @@ def test_pass_code_pools_and_webhooks_migration_roundtrip(pg_wegwerf):
     }
     try:
         script = ScriptDirectory.from_config(config)
-        assert script.get_heads() == ["20261217_01"]
+        assert script.get_heads() == ["20261217_03"]
 
         Base.metadata.create_all(engine)
         command.stamp(config, "head")
@@ -1835,7 +1835,7 @@ def test_monitoring_foundation_migration_roundtrip(pg_wegwerf):
     from pathlib import Path
 
     from alembic import command
-    from sqlalchemy import create_engine, inspect
+    from sqlalchemy import create_engine, inspect, text
     from sqlalchemy.orm import Session
 
     import models  # noqa: F401
@@ -1893,6 +1893,8 @@ def test_monitoring_foundation_migration_roundtrip(pg_wegwerf):
         assert monitoring_tables <= set(insp.get_table_names())
         cols = {c["name"] for c in insp.get_columns("pass_plans")}
         assert monitoring_cols <= cols
+        # max_domains kommt erst mit 20261217_02; auf 20261216_03 darf sie nicht existieren.
+        assert "max_domains" not in cols
         pass_checks = {
             ck["name"] for ck in insp.get_check_constraints("pass_plans") if ck.get("name")
         }
@@ -1920,7 +1922,9 @@ def test_monitoring_foundation_migration_roundtrip(pg_wegwerf):
         assert "ix_monitoring_status_incidents_uuid" in incident_indexes
         assert not incident_indexes["ix_monitoring_status_incidents_uuid"].get("unique")
 
-        with Session(engine) as db:
+        # Das ORM-Modell PassPlan enthaelt inzwischen max_domains (20261217_02).
+        # Auf 20261216_03 daher nur die Spalten dieser Revision lesen.
+        with engine.connect() as conn:
             expected = {
                 "free": (300, 2, 2, False, 7, False),
                 "plus": (60, 5, 5, True, 30, True),
@@ -1928,15 +1932,18 @@ def test_monitoring_foundation_migration_roundtrip(pg_wegwerf):
                 "max": (15, None, None, True, 365, True),
             }
             for slug, values in expected.items():
-                plan = db.query(PassPlan).filter(PassPlan.slug == slug).one()
-                assert (
-                    plan.monitoring_min_interval_seconds,
-                    plan.monitoring_max_servers,
-                    plan.monitoring_max_endpoints,
-                    plan.monitoring_custom_domain_enabled,
-                    plan.monitoring_uptime_history_days,
-                    plan.monitoring_discord_alerts_enabled,
-                ) == values
+                row = conn.execute(
+                    text(
+                        "SELECT monitoring_min_interval_seconds, "
+                        "monitoring_max_servers, monitoring_max_endpoints, "
+                        "monitoring_custom_domain_enabled, "
+                        "monitoring_uptime_history_days, "
+                        "monitoring_discord_alerts_enabled "
+                        "FROM pass_plans WHERE slug = :slug"
+                    ),
+                    {"slug": slug},
+                ).one()
+                assert tuple(row) == values
 
         command.downgrade(config, "20261216_02")
         insp = inspect(engine)
@@ -1946,7 +1953,11 @@ def test_monitoring_foundation_migration_roundtrip(pg_wegwerf):
         )
 
         command.upgrade(config, "head")
-        assert monitoring_tables <= set(inspect(engine).get_table_names())
+        head_insp = inspect(engine)
+        assert monitoring_tables <= set(head_insp.get_table_names())
+        assert "max_domains" in {
+            c["name"] for c in head_insp.get_columns("pass_plans")
+        }
     finally:
         engine.dispose()
         settings.database_url = vorher
