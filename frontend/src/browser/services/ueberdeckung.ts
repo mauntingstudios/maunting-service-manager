@@ -169,8 +169,17 @@ function istUeberdeckung(el: Element, mainRect: DOMRect | null, panelRect: DOMRe
   return true
 }
 
+/** Die Seitenfläche, nicht ein `<main>` in einem Panel (Teams, Dokumente). */
+function seitenflaeche(): Element | null {
+  const kandidaten = document.querySelectorAll('main')
+  for (let i = 0; i < kandidaten.length; i++) {
+    if (!kandidaten[i].closest('.msb-bereich, aside')) return kandidaten[i]
+  }
+  return kandidaten[0] ?? null
+}
+
 function abgleichen(): void {
-  const main = document.querySelector('main')
+  const main = seitenflaeche()
   const mainRect = main ? main.getBoundingClientRect() : null
   const panel = document.querySelector(NATIVE_PANEL_WEBVIEW)
   const panelRect = panel ? panel.getBoundingClientRect() : null
