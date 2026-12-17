@@ -113,6 +113,12 @@ def operator_domains(db: Session | None = None) -> list[str]:
 
 
 def _legacy_domains(db: Session) -> list[str]:
+    """Altspalten-Werte, die noch keiner zentralen UserDomain zugeordnet sind.
+
+    Migrierte/als Kompatibilitaetsprojektion gespiegelte Eintraege tragen exakt
+    dieselbe Domain wie ihr zentraler Datensatz und blockieren diesen nicht.
+    """
+    zentral = {_clean(domain) for (domain,) in db.query(UserDomain.domain).all()}
     values: list[str] = []
     for (value,) in (
         db.query(FrontendSettings.domain)
@@ -120,7 +126,7 @@ def _legacy_domains(db: Session) -> list[str]:
         .all()
     ):
         cleaned = _clean(value)
-        if cleaned:
+        if cleaned and cleaned not in zentral:
             values.append(cleaned)
     for (value,) in (
         db.query(MonitoringStatusPage.custom_domain)
@@ -128,7 +134,7 @@ def _legacy_domains(db: Session) -> list[str]:
         .all()
     ):
         cleaned = _clean(value)
-        if cleaned:
+        if cleaned and cleaned not in zentral:
             values.append(cleaned)
     return values
 
@@ -277,6 +283,193 @@ def create_user_domain(db: Session, user: User, raw_domain: str) -> UserDomain:
     return row
 
 
+def get_assignment(
+    db: Session, purpose: str, target_type: str, target_id: str
+) -> DomainAssignment | None:
+    return (
+        db.query(DomainAssignment)
+        .filter(
+            DomainAssignment.target_type == target_type,
+            DomainAssignment.target_id == str(target_id),
+            DomainAssignment.purpose == purpose,
+        )
+        .first()
+    )
+
+
+def active_assignment(
+    db: Session | None, purpose: str, target_type: str, target_id: str
+) -> DomainAssignment | None:
+    """Aktive Zuordnung mit verifizierter Basisdomain fuer Zweck und Ziel."""
+    if db is None:
+        return None
+    return (
+        db.query(DomainAssignment)
+        .join(UserDomain, UserDomain.id == DomainAssignment.domain_id)
+        .filter(
+            DomainAssignment.target_type == target_type,
+            DomainAssignment.target_id == str(target_id),
+            DomainAssignment.purpose == purpose,
+            DomainAssignment.state == "active",
+            UserDomain.verified.is_(True),
+        )
+        .first()
+    )
+
+
+def resolve_server_connect_hostname(db: Session, server: Server) -> str | None:
+    """Zentrale Server-Verbindungsdomain vor der Betreiber-Auto-Subdomain."""
+    assignment = active_assignment(
+        db, "server_connect", "server", str(server.id)
+    )
+    if assignment is not None:
+        return assignment.hostname
+    raw = (server.public_hostname or "").strip().lower().rstrip(".")
+    return raw or None
+
+
+def _sync_legacy_projection(db: Session, assignment: DomainAssignment) -> None:
+    """Spiegelt eine zentrale Zuordnung in die alten Kompatibilitaetsspalten."""
+    domain = assignment.domain or db.get(UserDomain, assignment.domain_id)
+    if domain is None:
+        return
+    active = bool(domain.verified and assignment.state == "active")
+    try:
+        target_id = int(assignment.target_id)
+    except (TypeError, ValueError):
+        return
+    if assignment.purpose == "server_web":
+        fs = db.get(FrontendSettings, target_id)
+        if fs is None:
+            return
+        fs.domain = assignment.hostname
+        fs.domain_verified = active
+        fs.domain_verify_token = domain.verify_token
+    elif assignment.purpose == "monitoring_status":
+        page = db.get(MonitoringStatusPage, target_id)
+        if page is None:
+            return
+        page.custom_domain = assignment.hostname
+        page.custom_domain_verified = active
+        page.custom_domain_verification_token = domain.verify_token
+
+
+def _clear_legacy_projection(db: Session, assignment: DomainAssignment) -> None:
+    """Entfernt die Kompatibilitaetsprojektion beim Loeschen einer Zuordnung."""
+    if assignment.purpose == "server_web":
+        try:
+            fs = db.get(FrontendSettings, int(assignment.target_id))
+        except (TypeError, ValueError):
+            return
+        if fs is not None and fs.domain == assignment.hostname:
+            fs.domain = None
+            fs.domain_verified = False
+            fs.domain_verify_token = None
+    elif assignment.purpose == "monitoring_status":
+        try:
+            page = db.get(MonitoringStatusPage, int(assignment.target_id))
+        except (TypeError, ValueError):
+            return
+        if page is not None and page.custom_domain == assignment.hostname:
+            page.custom_domain = None
+            page.custom_domain_verified = False
+            page.custom_domain_verification_token = None
+
+
+def upsert_legacy_assignment(
+    db: Session,
+    user: User,
+    *,
+    raw_domain: str,
+    purpose: str,
+    target_type: str,
+    target_id: str,
+    verify_token: str | None = None,
+    verified: bool = False,
+    state: str | None = None,
+) -> tuple[UserDomain, DomainAssignment]:
+    """Kompatibilitaetspfad der Alt-Endpunkte: fuehrt in das zentrale Modell.
+
+    Alte Endpunkte erlaubten einen unverifizierten Zwischenschritt. Die Domain
+    wird dabei als zentraler UserDomain-Eintrag angelegt und die Zuordnung im
+    passenden Zustand gespeichert; die Altspalten werden danach projiziert.
+    """
+    cleaned = frontend_domain_service.normalize_domain(raw_domain)
+    if not cleaned:
+        raise HTTPException(status_code=400, detail="Bitte eine Domain angeben.")
+    domain = db.query(UserDomain).filter(UserDomain.domain == cleaned).first()
+    if domain is not None:
+        if domain.owner_user_id != user.id:
+            raise HTTPException(
+                status_code=409,
+                detail="Diese Domain ist bereits bei einem anderen Konto hinterlegt.",
+            )
+        if verify_token and not domain.verified:
+            domain.verify_token = verify_token
+        if verified and not domain.verified:
+            domain.verified = True
+            domain.verified_at = _now()
+            domain.last_error = None
+    else:
+        assert_user_domain_allowed(db, cleaned, owner_user_id=user.id)
+        _require_quota_for_new_domain(db, user)
+        domain = UserDomain(
+            owner_user_id=user.id,
+            domain=cleaned,
+            verify_token=verify_token or secrets.token_urlsafe(18),
+            verified=bool(verified),
+            verified_at=_now() if verified else None,
+        )
+        db.add(domain)
+        db.flush()
+    _authorize_target(
+        db, user, purpose=purpose, target_type=target_type, target_id=str(target_id)
+    )
+    hostname = cleaned
+    if hostname != domain.domain and hostname.endswith("." + domain.domain):
+        label = hostname[: -(len(domain.domain) + 1)]
+    else:
+        label = None
+    existing = get_assignment(db, purpose, target_type, str(target_id))
+    if existing is not None and existing.domain.owner_user_id != user.id:
+        raise HTTPException(
+            status_code=409,
+            detail="Diese Zuordnung gehört bereits zu einem anderen Konto.",
+        )
+    _hostname_conflict(
+        db,
+        domain,
+        hostname,
+        exclude_assignment_id=existing.id if existing is not None else None,
+    )
+    next_state = state or ("active" if (verified and domain.verified) else "pending_dns")
+    if existing is not None:
+        if existing.hostname != hostname:
+            _remove_assignment_routing(db, existing)
+        existing.domain_id = domain.id
+        existing.hostname = hostname
+        existing.label = label
+        existing.state = next_state
+        existing.last_error = None
+        existing.last_checked_at = None
+        assignment = existing
+    else:
+        assignment = DomainAssignment(
+            domain_id=domain.id,
+            purpose=purpose,
+            hostname=hostname,
+            label=label,
+            target_type=target_type,
+            target_id=str(target_id),
+            state=next_state,
+        )
+        db.add(assignment)
+    db.flush()
+    _sync_legacy_projection(db, assignment)
+    db.flush()
+    return domain, assignment
+
+
 def list_user_domains(db: Session, user: User) -> list[UserDomain]:
     return (
         db.query(UserDomain)
@@ -297,6 +490,16 @@ def _remove_assignment_routing(db: Session, assignment: DomainAssignment) -> Non
                     int(assignment.target_id),
                     node=server.node if server is not None else None,
                 )
+            elif assignment.purpose == "ai_project_prod":
+                project = db.get(AiProject, assignment.target_id)
+                if project is not None:
+                    from services import ai_project_service
+
+                    workspace = ai_project_service.ensure_project_workspace(project)
+                    meta = ai_project_service._ensure_env_metadata(project, workspace)
+                    fe_server_id = meta.get("prod_frontend_server_id")
+                    if fe_server_id:
+                        caddy_service.remove_vhost(int(fe_server_id))
         except Exception as exc:
             logger.warning(
                 "VHost-Aufraeumen fuer Zuordnung %s fehlgeschlagen: %s",
@@ -339,6 +542,7 @@ def _mark_assignments_unverified(
             assignment.last_checked_at = now
             assignment.last_error = "Domain nicht verifiziert."
             assignment.state = "error"
+            _sync_legacy_projection(db, assignment)
 
 
 def verify_user_domain(
@@ -619,6 +823,8 @@ def create_or_update_assignment(
                 status_code=409,
                 detail="Hostname oder Zuordnung ist bereits vergeben.",
             ) from exc
+        _sync_legacy_projection(db, existing)
+        db.flush()
         return existing
     assignment = DomainAssignment(
         domain_id=domain.id,
@@ -639,6 +845,8 @@ def create_or_update_assignment(
             status_code=409,
             detail="Hostname oder Zuordnung ist bereits vergeben.",
         ) from exc
+    _sync_legacy_projection(db, assignment)
+    db.flush()
     return assignment
 
 
@@ -735,6 +943,7 @@ def _mark_assignment_error(
 ) -> dict[str, Any]:
     assignment.state = "error"
     assignment.last_error = message
+    _sync_legacy_projection(db, assignment)
     db.flush()
     return _verify_result(assignment)
 
@@ -854,6 +1063,7 @@ def verify_assignment(
     else:
         assignment.state = "active"
         assignment.last_error = None
+    _sync_legacy_projection(db, assignment)
     db.flush()
     return _verify_result(
         assignment,
@@ -867,6 +1077,7 @@ def verify_assignment(
 
 def delete_assignment(db: Session, assignment: DomainAssignment) -> None:
     _remove_assignment_routing(db, assignment)
+    _clear_legacy_projection(db, assignment)
     db.delete(assignment)
     db.flush()
 
@@ -874,5 +1085,6 @@ def delete_assignment(db: Session, assignment: DomainAssignment) -> None:
 def delete_user_domain(db: Session, domain: UserDomain) -> None:
     for assignment in list(domain.assignments):
         _remove_assignment_routing(db, assignment)
+        _clear_legacy_projection(db, assignment)
     db.delete(domain)
     db.flush()

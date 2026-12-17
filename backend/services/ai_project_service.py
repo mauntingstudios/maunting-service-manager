@@ -439,6 +439,8 @@ def delete_project(db: Session, user: User, project_id: str) -> None:
             "dev_backend_server_id",
             "production_server_id",
             "production_frontend_server_id",
+            "prod_frontend_server_id",
+            "prod_server_id",
         ):
             sid = meta.get(server_key)
             if sid and str(sid).isdigit():
@@ -459,6 +461,24 @@ def delete_project(db: Session, user: User, project_id: str) -> None:
             ai_chat_service.delete_user_conversation(db, conv)
     except Exception as exc:
         logger.debug("Konnte zugehoerige Projekt-Chats bei Projektloeschung nicht loeschen: %s", exc)
+
+    # 3b. Zentrale Domain-Zuordnungen samt Caddy/Cloudflare-Records bereinigen
+    try:
+        from models import DomainAssignment
+        from services import domain_service
+
+        assignments = (
+            db.query(DomainAssignment)
+            .filter(
+                DomainAssignment.target_type == "ai_project",
+                DomainAssignment.target_id == str(project.id),
+            )
+            .all()
+        )
+        for assignment in assignments:
+            domain_service.delete_assignment(db, assignment)
+    except Exception as exc:
+        logger.debug("Konnte Domain-Zuordnungen bei Projektloeschung nicht bereinigen: %s", exc)
 
     # 4. Autonomie-Grants bereinigen
     try:

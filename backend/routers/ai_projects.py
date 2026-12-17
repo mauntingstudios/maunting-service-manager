@@ -126,6 +126,7 @@ class AiProjectPublishPayload(BaseModel):
     release_notes: str | None = Field(default=None, max_length=500)
     mode: str | None = Field(default=None, max_length=32)
     domain: str | None = Field(default=None, max_length=160)
+    domain_assignment_id: int | None = Field(default=None, ge=1)
     enable_database: bool | None = None
     backend_proxy_url: str | None = Field(default=None, max_length=240)
     api_path: str | None = Field(default=None, max_length=120)
@@ -544,13 +545,35 @@ async def get_project_publish_options(
     db: Session = Depends(get_db),
     user: User = Depends(require_global("ai.projects.manage")),
 ) -> dict[str, object]:
-    from models import Node
+    from models import DomainAssignment, Node, UserDomain
     from services import network_interfaces_service, cloudflare_service
     from services.node_client import NodeClient
 
     github_configured = bool(ai_project_service.resolve_git_token_for_user(db, user, "github"))
     can_create_servers = permission_service.has_global_permission(db, user, "servers.create")
     target_servers = ai_project_publish.list_rented_publish_targets(db, user)
+    domain_assignments = [
+        {
+            "id": row.id,
+            "hostname": row.hostname,
+            "domain": row.domain.domain,
+            "label": row.label,
+            "state": row.state,
+        }
+        for row in (
+            db.query(DomainAssignment)
+            .join(UserDomain, UserDomain.id == DomainAssignment.domain_id)
+            .filter(
+                DomainAssignment.target_type == "ai_project",
+                DomainAssignment.target_id == str(project_id),
+                DomainAssignment.purpose == "ai_project_prod",
+                DomainAssignment.state == "active",
+                UserDomain.verified.is_(True),
+            )
+            .order_by(DomainAssignment.id.asc())
+            .all()
+        )
+    ]
 
     if not can_create_servers:
         return {
@@ -564,6 +587,7 @@ async def get_project_publish_options(
             "cloudflare_zones": [],
             "github_configured": github_configured,
             "target_servers": target_servers,
+            "domain_assignments": [],
         }
 
     all_nodes = db.query(Node).all()
@@ -646,6 +670,7 @@ async def get_project_publish_options(
         "cloudflare_zones": cf_zones,
         "github_configured": github_configured,
         "target_servers": target_servers,
+        "domain_assignments": domain_assignments,
     }
 
 
@@ -686,6 +711,7 @@ def publish_project_to_production(
             release_notes=payload.release_notes,
             mode=payload.mode,
             domain=payload.domain,
+            domain_assignment_id=payload.domain_assignment_id,
             enable_database=payload.enable_database,
             backend_proxy_url=payload.backend_proxy_url,
             api_path=payload.api_path,

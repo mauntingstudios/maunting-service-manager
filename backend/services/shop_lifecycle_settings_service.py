@@ -299,7 +299,8 @@ def read(db: Session | None = None) -> dict[str, object]:
             DEFAULT_AUTO_SUBDOMAIN_ENABLED,
         ),
         "auto_subdomain_zone": _normalize_zone(
-            PanelSettingsService.get(_K_AUTO_SUBDOMAIN_ZONE, DEFAULT_AUTO_SUBDOMAIN_ZONE, db=db)
+            PanelSettingsService.get("monitoring_status_base_domain", "", db=db)
+            or PanelSettingsService.get(_K_AUTO_SUBDOMAIN_ZONE, DEFAULT_AUTO_SUBDOMAIN_ZONE, db=db)
         ),
         "pause_freeze_max_days_per_90d": _parse_int(
             PanelSettingsService.get(
@@ -599,7 +600,7 @@ def update(values: dict[str, object], db: Session | None = None) -> dict[str, ob
     PanelSettingsService.set(_K_REFUND_DAYS, str(next_refund_days))
     PanelSettingsService.set(_K_REFUND_NOTE, next_refund_note)
     PanelSettingsService.set(_K_AUTO_SUBDOMAIN_ENABLED, "true" if next_subdomain_enabled else "false")
-    PanelSettingsService.set(_K_AUTO_SUBDOMAIN_ZONE, next_subdomain_zone)
+    PanelSettingsService.set("monitoring_status_base_domain", next_subdomain_zone)
     PanelSettingsService.set(_K_PAUSE_FREEZE_DAYS, str(next_pause_freeze_days))
     PanelSettingsService.set(
         _K_CHECKOUT_CAPTCHA, "true" if next_checkout_captcha else "false"

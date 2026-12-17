@@ -12,10 +12,21 @@ from sqlalchemy.orm import Session
 
 from database import get_db
 from dependencies import get_current_user, require_global, verify_csrf
-from models import DomainAssignment, User
+from models import AiProject, DomainAssignment, Server, User
 from schemas.domains import DomainAssignmentCreateRequest, DomainCreateRequest
-from services import audit_service, domain_quota_service, domain_service
-from services.panel_settings_service import passes_enabled
+from services import (
+    audit_service,
+    domain_quota_service,
+    domain_service,
+    monitoring_quota_service,
+    status_page_service,
+)
+from services.panel_settings_service import (
+    monitoring_customer_enabled,
+    monitoring_operator_enabled,
+    passes_enabled,
+)
+from services.permission_service import has_global_permission
 
 router = APIRouter(prefix="/api/domains", tags=["domains"])
 
@@ -37,6 +48,7 @@ def get_domain_quota(
     """Effektives Domain-Kontingent des Kontos samt Schalterstellung."""
     return {
         "passes_enabled": passes_enabled(db=db),
+        "can_manage": has_global_permission(db, user, "domains.manage"),
         "used_domains": domain_quota_service.count_user_domains(db, user.id),
         "quota": domain_quota_service.resolve(db, user).as_dict(),
     }
@@ -49,6 +61,67 @@ def list_domains(
 ) -> list[dict]:
     rows = domain_service.list_user_domains(db, user)
     return [domain_service.domain_to_dict(row) for row in rows]
+
+
+@router.get("/targets")
+def list_domain_targets(
+    db: Session = Depends(get_db),
+    user: User = Depends(require_global("domains.manage")),
+) -> dict:
+    """Auswahllisten fuer Server, KI-Projekte und Statusseiten im Profil-Tab."""
+    from services import ai_project_service, permission_service
+
+    servers: list[dict] = []
+    for srv in db.query(Server).order_by(Server.name.asc(), Server.id.asc()).all():
+        if not (
+            permission_service.has_server_permission(db, user, srv.id, "server.config.write")
+            or permission_service.has_server_permission(db, user, srv.id, "server.files.write")
+        ):
+            continue
+        servers.append({
+            "id": srv.id,
+            "name": srv.name,
+            "game_type": srv.game_type,
+            "public_hostname": srv.public_hostname,
+        })
+
+    projects = [
+        {"id": p.id, "name": p.name}
+        for p in db.query(AiProject)
+        .filter(AiProject.archived.is_(False))
+        .order_by(AiProject.name.asc())
+        .all()
+        if ai_project_service._can_access_project(db, user, p)
+    ]
+
+    status_pages: list[dict] = []
+    if (
+        monitoring_customer_enabled(db=db)
+        and has_global_permission(db, user, "monitoring.status_page.manage")
+    ):
+        page = status_page_service.ensure_customer_page(db, user)
+        db.flush()
+        status_pages.append({
+            "id": page.id,
+            "scope": "customer",
+            "label": page.title or page.slug or f"Statusseite #{page.id}",
+            "custom_domain_enabled": bool(
+                monitoring_quota_service.resolve(db, user).monitoring_custom_domain_enabled
+            ),
+        })
+    if (
+        monitoring_operator_enabled(db=db)
+        and has_global_permission(db, user, "monitoring.operator.manage")
+    ):
+        page = status_page_service.ensure_operator_page(db)
+        db.flush()
+        status_pages.append({
+            "id": page.id,
+            "scope": "operator",
+            "label": page.title or "Betreiber-Statusseite",
+            "custom_domain_enabled": True,
+        })
+    return {"servers": servers, "ai_projects": projects, "status_pages": status_pages}
 
 
 @router.post("", status_code=status.HTTP_201_CREATED)

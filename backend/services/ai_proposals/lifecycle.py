@@ -884,7 +884,9 @@ def _ausfuehren_frontend(db: Session, rahmen: _AusfuehrungsRahmen) -> _Ausgefueh
         if "previews_enabled" in p:
             fs.previews_enabled = bool(p["previews_enabled"])
         if "domain" in p:
-            frontend_domain_service.set_custom_domain(db, server, p.get("domain"))
+            frontend_domain_service.set_custom_domain(
+                db, server, p.get("domain"), user=rahmen.user
+            )
         if p.get("auto_deploy") is True:
             github_hook_service.register_webhook(db, server)
         return _Ausgefuehrt(

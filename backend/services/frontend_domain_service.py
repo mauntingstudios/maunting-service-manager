@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 import re
-import secrets
 import socket
 import subprocess
 from typing import Callable
@@ -48,40 +47,38 @@ def _panel_own_hostname() -> str | None:
         return None
 
 
-def resolve_operator_preview_base_domain() -> str | None:
-    """Optionale Betreiber-Preview-Domain mit Fallback auf cloudflare_default_zone."""
-    custom = (PanelSettingsService.get("frontend_preview_domain", "") or "").strip().lower()
+def resolve_operator_base_domain(db=None) -> str | None:
+    """Einheitliche Betreiber-Basisdomain fuer Status, Preview und Shop-Subdomains."""
+    custom = (
+        PanelSettingsService.get("monitoring_status_base_domain", "", db=db) or ""
+    ).strip().lower().rstrip(".")
     if custom and _DOMAIN_RE.match(custom):
         return custom
-    zone = (PanelSettingsService.get("cloudflare_default_zone", "") or "").strip().lower()
-    if zone and _DOMAIN_RE.match(zone):
-        return zone
     return None
+
+
+def resolve_operator_preview_base_domain(db=None) -> str | None:
+    """Betreiber-Preview-Domain aus derselben Basisdomain."""
+    return resolve_operator_base_domain(db=db)
 
 
 def resolve_status_base_domain(db=None) -> str | None:
-    """Status-Zone fuer automatische Kunden-Subdomains (Fallback cloudflare_default_zone)."""
-    custom = (PanelSettingsService.get("monitoring_status_base_domain", "", db=db) or "").strip().lower().rstrip(".")
-    if custom and _DOMAIN_RE.match(custom):
-        return custom
-    zone = (PanelSettingsService.get("cloudflare_default_zone", "", db=db) or "").strip().lower().rstrip(".")
-    if zone and _DOMAIN_RE.match(zone):
-        return zone
-    return None
+    """Status-Zone fuer automatische Kunden-Subdomains aus der Betreiber-Basisdomain."""
+    return resolve_operator_base_domain(db=db)
 
 
 def normalize_status_base_domain(raw: str | None) -> str:
-    """Validiert die optionale Status-Zone (leer = aus, Fallback auf cloudflare_default_zone)."""
+    """Validiert die einheitliche Betreiber-Basisdomain (leer = aus)."""
     cleaned = (raw or "").strip().lower().rstrip(".")
     if not cleaned:
         return ""
     if not _DOMAIN_RE.match(cleaned):
         raise HTTPException(
             status_code=400,
-            detail="Ungueltige Status-Zone (nur Hostname, z. B. status.example.de).",
+            detail="Ungueltige Basisdomain (nur Hostname, z. B. status.example.de).",
         )
     if any(cleaned.endswith(sfx) for sfx in _RESERVED_DOMAIN_SUFFIXES):
-        raise HTTPException(status_code=400, detail="Lokale oder reservierte Status-Zonen sind nicht zulaessig.")
+        raise HTTPException(status_code=400, detail="Lokale oder reservierte Basisdomains sind nicht zulaessig.")
     return cleaned
 
 
@@ -145,34 +142,71 @@ def normalize_domain(raw: str | None) -> str | None:
     return cleaned
 
 
-def set_custom_domain(db: Session, server: Server, raw_domain: str | None) -> FrontendSettings:
+def set_custom_domain(
+    db: Session,
+    server: Server,
+    raw_domain: str | None,
+    *,
+    user=None,
+) -> FrontendSettings:
+    """Kompatibilitaetspfad: schreibt zentral und projiziert in FrontendSettings."""
+    from models import User
+    from services import domain_service
+
     fs = frontend_deploy_service.get_or_create_settings(db, server)
-    domain = normalize_domain(raw_domain)
-    if domain is None:
-        fs.domain = None
-        fs.domain_verified = False
-        fs.domain_verify_token = None
-        caddy_service.remove_vhost(server.id)
+    if raw_domain is None or not str(raw_domain).strip():
+        assignment = domain_service.get_assignment(
+            db, "server_web", "server", str(server.id)
+        )
+        if assignment is not None:
+            domain_service.delete_assignment(db, assignment)
+        else:
+            fs.domain = None
+            fs.domain_verified = False
+            fs.domain_verify_token = None
+            caddy_service.remove_vhost(server.id)
         db.flush()
         return fs
 
-    collision = (
-        db.query(FrontendSettings)
-        .filter(
-            FrontendSettings.domain == domain,
-            FrontendSettings.server_id != server.id,
+    old_domain = normalize_domain(fs.domain) if fs.domain else None
+    old_verified = bool(fs.domain_verified)
+    old_token = fs.domain_verify_token
+    if user is None:
+        existing = domain_service.get_assignment(
+            db, "server_web", "server", str(server.id)
         )
-        .first()
+        if existing is not None:
+            user = existing.domain.owner
+        else:
+            user = (
+                db.query(User)
+                .filter(User.is_owner.is_(True))
+                .order_by(User.id.asc())
+                .first()
+            )
+    if user is None:
+        raise HTTPException(status_code=400, detail="Kein Domain-Inhaber verfügbar.")
+    # Eigene Altprojektion leeren, damit die zentrale Kollisionsprüfung greift.
+    fs.domain = None
+    fs.domain_verified = False
+    fs.domain_verify_token = None
+    db.flush()
+    normalized = normalize_domain(raw_domain)
+    same_domain = old_domain is not None and old_domain == normalized
+    domain_row, assignment = domain_service.upsert_legacy_assignment(
+        db,
+        user,
+        raw_domain=raw_domain,
+        purpose="server_web",
+        target_type="server",
+        target_id=str(server.id),
+        verify_token=old_token if same_domain else None,
+        verified=bool(same_domain and old_verified),
+        state="active" if (same_domain and old_verified) else None,
     )
-    if collision is not None:
-        raise HTTPException(status_code=409, detail="Diese Domain wird bereits von einem anderen Server verwendet.")
-
-    if fs.domain != domain:
-        fs.domain = domain
-        fs.domain_verified = False
-        fs.domain_verify_token = secrets.token_urlsafe(18)
-    elif not fs.domain_verify_token:
-        fs.domain_verify_token = secrets.token_urlsafe(18)
+    fs.domain = assignment.hostname
+    fs.domain_verified = bool(domain_row.verified and assignment.state == "active")
+    fs.domain_verify_token = domain_row.verify_token
     db.flush()
     return fs
 
@@ -269,64 +303,88 @@ def verify_custom_domain(
     *,
     lookup_txt: Callable[[str], list[str]] | None = None,
     lookup_a: Callable[[str], list[str]] | None = None,
+    user=None,
 ) -> dict:
+    """Kompatibilitaetspfad: prueft TXT ueber den zentralen Dienst und Caddy."""
+    from services import domain_service
+
     fs = frontend_deploy_service.get_or_create_settings(db, server)
-    if not fs.domain or not fs.domain_verify_token:
+    assignment = domain_service.get_assignment(
+        db, "server_web", "server", str(server.id)
+    )
+    if assignment is None:
+        if not fs.domain or not fs.domain_verify_token:
+            raise HTTPException(status_code=400, detail="Keine Domain konfiguriert.")
+        domain_row, assignment = domain_service.upsert_legacy_assignment(
+            db,
+            user or _legacy_owner(db),
+            raw_domain=fs.domain,
+            purpose="server_web",
+            target_type="server",
+            target_id=str(server.id),
+            verify_token=fs.domain_verify_token,
+            verified=True if fs.domain_verified else False,
+            state="active" if fs.domain_verified else None,
+        )
+    else:
+        domain_row = assignment.domain
+    if domain_row is None:
         raise HTTPException(status_code=400, detail="Keine Domain konfiguriert.")
 
     expected_ip = _expected_server_ip(server)
-    check = verify_domain_records(
-        fs.domain,
-        fs.domain_verify_token,
-        [expected_ip] if expected_ip else [],
-        lookup_txt=lookup_txt,
-        lookup_a=lookup_a,
+    txt_result = domain_service.verify_user_domain(
+        db, domain_row, lookup_txt=lookup_txt
     )
-    txt_ok = check["txt_ok"]
-    a_ok = check["a_ok"]
-    a_records = check["actual_ips"]
-
-    if not txt_ok or not a_ok:
+    expected_txt_host = f"_msm-verify.{domain_row.domain}"
+    expected_txt_value = f"msm-verify={domain_row.verify_token}"
+    if not txt_result.get("txt_ok"):
         fs.domain_verified = False
         db.flush()
         return {
             "verified": False,
-            "txt_ok": txt_ok,
-            "a_ok": a_ok,
-            "actual_ips": a_records,
-            "expected_txt_host": check["expected_txt_host"],
-            "expected_txt_value": check["expected_txt_value"],
+            "txt_ok": False,
+            "a_ok": False,
+            "actual_ips": [],
+            "expected_txt_host": expected_txt_host,
+            "expected_txt_value": expected_txt_value,
             "expected_ip": expected_ip,
         }
 
-    fs.domain_verified = True
-    web_port = frontend_deploy_service._server_web_port(server)
-    vhost_cfg = caddy_service.generate_proxy_vhost(
-        server.id,
-        fs.domain,
-        web_port,
-        server_name=server.name,
+    result = domain_service.verify_assignment(db, assignment, lookup_a=lookup_a)
+    fs.domain = assignment.hostname
+    fs.domain_verified = bool(
+        domain_row.verified and assignment.state == "active"
     )
-    apply_res = caddy_service.apply_vhost(server.id, vhost_cfg, node=server.node)
-    if not apply_res.success:
-        fs.domain_verified = False
-        db.flush()
-        return {
-            "verified": False,
-            "txt_ok": True,
-            "a_ok": True,
-            "actual_ips": a_records,
-            "expected_ip": expected_ip,
-            "caddy_applied": False,
-            "caddy_error": apply_res.error,
-        }
+    fs.domain_verify_token = domain_row.verify_token
     db.flush()
+    a_fn = lookup_a or _default_lookup_a
+    try:
+        actual_ips = sorted(set(a_fn(assignment.hostname)))
+    except Exception:
+        actual_ips = []
     return {
-        "verified": True,
+        "verified": bool(result.get("verified")),
         "txt_ok": True,
-        "a_ok": True,
-        "actual_ips": a_records,
+        "a_ok": bool(result.get("a_ok")),
+        "actual_ips": actual_ips,
+        "expected_ips": result.get("expected_ips") or [],
+        "expected_txt_host": expected_txt_host,
+        "expected_txt_value": expected_txt_value,
         "expected_ip": expected_ip,
-        "caddy_applied": True,
-        "caddy_error": None,
+        "caddy_applied": bool(result.get("caddy_applied")),
+        "caddy_error": result.get("caddy_error") or result.get("error"),
     }
+
+
+def _legacy_owner(db: Session):
+    from models import User
+
+    owner = (
+        db.query(User)
+        .filter(User.is_owner.is_(True))
+        .order_by(User.id.asc())
+        .first()
+    )
+    if owner is None:
+        raise HTTPException(status_code=400, detail="Kein Domain-Inhaber verfügbar.")
+    return owner

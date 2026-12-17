@@ -299,6 +299,7 @@ def publish_project_to_production(
     release_notes: str | None = None,
     mode: str | None = None,
     domain: str | None = None,
+    domain_assignment_id: int | None = None,
     enable_database: bool | None = None,
     backend_proxy_url: str | None = None,
     api_path: str | None = None,
@@ -310,10 +311,22 @@ def publish_project_to_production(
 ) -> dict[str, object]:
     """Veröffentlicht das Projekt auf Produktion mit Blueprint-Zuordnung, Caddy-VHost und optionaler PostgreSQL-Datenbank."""
     from services.ai_project_service import _ensure_env_metadata, _save_env_metadata, ensure_project_workspace, get_project, get_project_environment, list_project_files
-    from models import Node, Server, ServerPermission, PostgresDatabase
+    from models import (
+        DomainAssignment,
+        Node,
+        PostgresDatabase,
+        Server,
+        ServerPermission,
+        UserDomain,
+    )
     from games.base import container_name_for
     from services.port_allocation_service import allocate_ports
-    from services import caddy_service, permission_service
+    from services import (
+        caddy_service,
+        domain_service,
+        frontend_domain_service,
+        permission_service,
+    )
 
     project = get_project(db, user, project_id)
     ws = ensure_project_workspace(project)
@@ -322,7 +335,13 @@ def publish_project_to_production(
     if not files:
         raise AiProjectError("Das Projekt enthält noch keine Dateien zum Veröffentlichen.")
 
+    requested_domain = (domain or "").strip() or None
     if not permission_service.has_global_permission(db, user, "servers.create"):
+        if domain_assignment_id is not None or requested_domain:
+            raise AiProjectPublishGuardError(
+                "rented_server_domain_unsupported",
+                "Eigene Domains sind beim Veröffentlichen auf gemietete Server nicht verfügbar. Nutze die Server-Adresse.",
+            )
         return _publish_to_rented_servers(
             db,
             user,
@@ -335,6 +354,50 @@ def publish_project_to_production(
             backend_server_id=backend_server_id,
             release_notes=release_notes,
         )
+
+    # 0. Domain stammt ausschliesslich aus einer aktiven zentralen Zuordnung.
+    resolved_domain: str | None = None
+    resolved_assignment_id: int | None = None
+    if domain_assignment_id is not None:
+        assignment = db.get(DomainAssignment, int(domain_assignment_id))
+    elif requested_domain:
+        try:
+            cleaned = frontend_domain_service.normalize_domain(requested_domain)
+        except Exception as exc:
+            raise AiProjectError("Ungültige Domain.") from exc
+        assignment = (
+            db.query(DomainAssignment)
+            .filter(
+                DomainAssignment.target_type == "ai_project",
+                DomainAssignment.target_id == str(project.id),
+                DomainAssignment.purpose == "ai_project_prod",
+                DomainAssignment.hostname == cleaned,
+            )
+            .first()
+        )
+    else:
+        assignment = None
+    if domain_assignment_id is not None or requested_domain:
+        if (
+            assignment is None
+            or assignment.purpose != "ai_project_prod"
+            or assignment.target_type != "ai_project"
+            or assignment.target_id != str(project.id)
+        ):
+            raise AiProjectError(
+                "Diese Domain-Zuordnung passt nicht zu diesem Projekt. Bitte im Profil unter Domains auswählen."
+            )
+        domain_row = assignment.domain or db.get(UserDomain, assignment.domain_id)
+        if (
+            assignment.state != "active"
+            or domain_row is None
+            or not domain_row.verified
+        ):
+            raise AiProjectError(
+                "Die gewählte Domain ist noch nicht aktiv geprüft. Bitte im Profil unter Domains prüfen."
+            )
+        resolved_domain = assignment.hostname
+        resolved_assignment_id = assignment.id
 
     # 1. Komponenten- und Architektur-Analyse
     has_frontend = any(
@@ -521,7 +584,8 @@ def publish_project_to_production(
         options={
             "node_id": effective_node_id,
             "mode": effective_mode,
-            "domain": domain,
+            "domain": resolved_domain,
+            "domain_assignment_id": resolved_assignment_id,
             "enable_database": enable_database,
             "backend_proxy_url": backend_proxy_url,
             "api_path": api_path,

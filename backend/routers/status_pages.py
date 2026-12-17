@@ -107,3 +107,19 @@ def customer_status_page(slug: str, request: Request, db: Session = Depends(get_
     context = status_page_service.build_customer_context(db, page, owner, request=request)
     context.update(_now_context())
     return status_page_service.render_template(request, "status/customer.html", context)
+
+
+@router.get("/{server_id}/status", response_class=HTMLResponse)
+def server_status_page(server_id: int, request: Request, db: Session = Depends(get_db)):
+    """Pfad-Fallback auf der Betreiber-Domain: ``<panel>/<server-id>/status``."""
+    if not monitoring_customer_enabled(db=db):
+        return _not_found(request)
+    resolved = status_page_service.customer_page_for_server(db, server_id)
+    if resolved is None:
+        return _not_found(request)
+    page, owner = resolved
+    context = status_page_service.build_customer_context(
+        db, page, owner, request=request, server_id=server_id
+    )
+    context.update(_now_context())
+    return status_page_service.render_template(request, "status/customer.html", context)

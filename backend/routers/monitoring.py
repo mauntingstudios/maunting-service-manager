@@ -266,7 +266,9 @@ def set_customer_status_domain(
     _require_customer_scope(db)
     _require_customer_domain_quota(db, user)
     page = status_page_service.ensure_customer_page(db, user)
-    domain_payload = monitoring_status_domain_service.set_custom_domain(db, page, req.domain)
+    domain_payload = monitoring_status_domain_service.set_custom_domain(
+        db, page, req.domain, user=user
+    )
     audit_service.record_privileged_action(
         db,
         user_id=user.id,
@@ -314,7 +316,9 @@ def remove_customer_status_domain(
 ) -> dict:
     _require_customer_scope(db)
     page = status_page_service.ensure_customer_page(db, user)
-    domain_payload = monitoring_status_domain_service.set_custom_domain(db, page, None)
+    domain_payload = monitoring_status_domain_service.set_custom_domain(
+        db, page, None, user=user
+    )
     audit_service.record_privileged_action(
         db,
         user_id=user.id,
@@ -380,7 +384,9 @@ def set_operator_status_domain(
 ) -> dict:
     _require_operator_scope(db)
     page = status_page_service.ensure_operator_page(db)
-    domain_payload = monitoring_status_domain_service.set_custom_domain(db, page, req.domain)
+    domain_payload = monitoring_status_domain_service.set_custom_domain(
+        db, page, req.domain, user=user
+    )
     audit_service.record_privileged_action(
         db,
         user_id=user.id,
@@ -427,7 +433,9 @@ def remove_operator_status_domain(
 ) -> dict:
     _require_operator_scope(db)
     page = status_page_service.ensure_operator_page(db)
-    domain_payload = monitoring_status_domain_service.set_custom_domain(db, page, None)
+    domain_payload = monitoring_status_domain_service.set_custom_domain(
+        db, page, None, user=user
+    )
     audit_service.record_privileged_action(
         db,
         user_id=user.id,

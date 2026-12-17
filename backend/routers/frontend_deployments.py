@@ -63,7 +63,14 @@ def _serialize_deployment(row: FrontendDeployment, *, server: Server | None = No
     }
 
 
-def _production_url(server: Server, fs) -> str | None:
+def _production_url(server: Server, fs, db: Session | None = None) -> str | None:
+    from services import domain_service
+
+    assignment = domain_service.active_assignment(
+        db, "server_web", "server", str(server.id)
+    )
+    if assignment is not None:
+        return f"https://{assignment.hostname}"
     if fs.domain and fs.domain_verified:
         return f"https://{fs.domain}"
     ip = server.public_bind_ip or (server.node.public_ip if server.node else None) or "127.0.0.1"
@@ -125,7 +132,7 @@ def get_frontend_overview(
         "auto_deploy": fs.auto_deploy,
         "previews_enabled": fs.previews_enabled,
         "online": fs.online,
-        "production_url": _production_url(server, fs),
+        "production_url": _production_url(server, fs, db),
         "production_deployment": _serialize_deployment(prod_live, server=server, fs=fs) if prod_live else None,
         "previews": [_serialize_deployment(p, server=server, fs=fs) for p in previews],
         "domain": fs.domain,
@@ -157,7 +164,7 @@ def update_frontend_settings(
     if req.previews_enabled is not None:
         fs.previews_enabled = bool(req.previews_enabled)
     if "domain" in req.model_fields_set:
-        frontend_domain_service.set_custom_domain(db, server, req.domain)
+        frontend_domain_service.set_custom_domain(db, server, req.domain, user=user)
     if req.env_production is not None:
         frontend_deploy_service.set_env_vars(db, server, "production", req.env_production)
     if req.env_preview is not None:
@@ -185,7 +192,7 @@ def verify_domain(
 ) -> dict[str, Any]:
     require_server_permission(user, server_id, db, "server.config.write")
     server = _get_frontend_server(server_id, db)
-    res = frontend_domain_service.verify_custom_domain(db, server)
+    res = frontend_domain_service.verify_custom_domain(db, server, user=user)
     db.commit()
     return res
 
