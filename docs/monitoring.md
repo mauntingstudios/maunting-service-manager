@@ -201,9 +201,12 @@ continue through access cookie or Bearer token. Exempt are `/api/auth/*`,
 stay reachable. Ending panel maintenance removes the drain.
 
 `GET /api/monitoring/maintenance/public` returns active and planned windows
-without `operator_note`; the middleware uses the same snapshot. The scheduler
-starts due and ends expired windows every 30 seconds; if a scope is switched off
-meanwhile, due scheduled windows of that scope are cancelled.
+without `operator_note`; the middleware uses the same snapshot. Anonymous
+callers and operators only see operator, panel and component windows; signed-in
+customers additionally see only their own server maintenance, never server IDs
+or names of other accounts. The scheduler starts due and ends expired windows
+every 30 seconds; if a scope is switched off meanwhile, due scheduled windows of
+that scope are cancelled.
 
 ### Maintenance via AI
 

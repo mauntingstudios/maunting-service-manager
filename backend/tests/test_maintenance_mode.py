@@ -378,6 +378,82 @@ def test_customer_maintenance_end_without_and_with_restart(
     assert server.desired_power_state == "running"
 
 
+def test_public_maintenance_endpoint_shows_customer_windows_only_to_owner(
+    db: Session,
+    client: TestClient,
+    regular_user: User,
+    user_cookies: dict,
+    owner_cookies: dict,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _fake_lifecycle(monkeypatch)
+    server_a = _server(db, name="Kunde-A-Server")
+    server_b = _server(db, name="Kunde-B-Server")
+    _allow_server(db, regular_user, server_a, "server.view", "server.maintenance.manage")
+    other = AuthService.create_user(db, "maint-other", "maint-other@test.de", "OtherPass123!")
+    other.email_verified = True
+    db.commit()
+    _allow_server(db, other, server_b, "server.view", "server.maintenance.manage")
+    from tests.conftest import native_cookies_for
+
+    other_cookies = native_cookies_for(db, other)
+
+    res_a = client.post(
+        f"/api/monitoring/servers/{server_a.id}/maintenance/start",
+        cookies=user_cookies,
+        headers=_csrf(user_cookies),
+        json={"title": "Wartung A", "public_reason": "Nur fuer A"},
+    )
+    assert res_a.status_code == 200, res_a.text
+    res_b = client.post(
+        f"/api/monitoring/servers/{server_b.id}/maintenance/start",
+        cookies=other_cookies,
+        headers=_csrf(other_cookies),
+        json={"title": "Wartung B", "public_reason": "Nur fuer B"},
+    )
+    assert res_b.status_code == 200, res_b.text
+    comp = client.post(
+        "/api/monitoring/operator/maintenance/components/shop/start",
+        cookies=owner_cookies,
+        headers=_csrf(owner_cookies),
+        json={"public_reason": "Shop-Update"},
+    )
+    assert comp.status_code == 200, comp.text
+
+    anonymous = client.get("/api/monitoring/maintenance/public")
+    assert anonymous.status_code == 200
+    anon_text = anonymous.text
+    assert "Shop-Update" in anon_text
+    assert "Wartung A" not in anon_text and "Wartung B" not in anon_text
+    assert "Kunde-A-Server" not in anon_text and "Kunde-B-Server" not in anon_text
+    assert server_a.id not in {item.get("server_id") for item in anonymous.json()["active"]}
+
+    own_a = client.get("/api/monitoring/maintenance/public", cookies=user_cookies)
+    assert own_a.status_code == 200
+    a_text = own_a.text
+    assert "Wartung A" in a_text
+    assert "Wartung B" not in a_text
+    assert "Kunde-B-Server" not in a_text
+    assert server_a.id in {item.get("server_id") for item in own_a.json()["active"]}
+    assert server_b.id not in {item.get("server_id") for item in own_a.json()["active"]}
+
+    own_b = client.get("/api/monitoring/maintenance/public", cookies=other_cookies)
+    assert own_b.status_code == 200
+    b_text = own_b.text
+    assert "Wartung B" in b_text
+    assert "Wartung A" not in b_text
+    assert "Kunde-A-Server" not in b_text
+
+    snapshot = monitoring_maintenance_service.public_status_snapshot(db)
+    assert all(item["scope"] != "server" for item in snapshot["active"])
+    own_snapshot = monitoring_maintenance_service.public_status_snapshot(
+        db, customer_user_id=regular_user.id
+    )
+    assert [
+        item["title"] for item in own_snapshot["active"] if item["scope"] == "server"
+    ] == ["Wartung A"]
+
+
 def test_scheduled_customer_maintenance_starts_and_ends_via_tick(
     db: Session,
     client: TestClient,

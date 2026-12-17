@@ -214,10 +214,12 @@ durch. Freigestellt sind außerdem `/api/auth/*`, `/api/health`, `/api/version`,
 erreichbar. Beim Ende wird der Drain entfernt.
 
 `GET /api/monitoring/maintenance/public` liefert aktive und geplante Fenster
-ohne `operator_note`; die Middleware nutzt denselben Snapshot. Der Scheduler
-prüft alle 30 Sekunden fällige und abgelaufene Fenster; wird ein Bereich
-währenddessen abgeschaltet, werden fällige geplante Fenster dieses Bereichs
-abgebrochen.
+ohne `operator_note`; die Middleware nutzt denselben Snapshot. Anonym und für
+Betreiber erscheinen nur Betreiber-, Panel- und Komponentenfenster; angemeldete
+Kunden sehen zusätzlich ausschließlich ihre eigenen Server-Wartungen, nie
+Server-IDs oder Namen fremder Konten. Der Scheduler prüft alle 30 Sekunden
+fällige und abgelaufene Fenster; wird ein Bereich währenddessen abgeschaltet,
+werden fällige geplante Fenster dieses Bereichs abgebrochen.
 
 ### Wartung durch die KI
 

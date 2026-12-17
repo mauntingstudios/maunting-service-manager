@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session
 from database import get_db
 from dependencies import (
     get_current_user,
+    get_optional_user,
     require_global,
     require_server_permission,
     verify_csrf,
@@ -474,9 +475,19 @@ def get_operator_maintenance_overview(
 
 
 @router.get("/maintenance/public")
-def get_public_maintenance_status(db: Session = Depends(get_db)) -> dict:
-    """Oeffentliche Wartungsdaten fuer Statusseiten (4.5) und Middleware."""
-    return maintenance_service.public_status_snapshot(db)
+def get_public_maintenance_status(
+    db: Session = Depends(get_db),
+    user: User | None = Depends(get_optional_user),
+) -> dict:
+    """Oeffentliche Wartungsdaten fuer Statusseiten (4.5) und Middleware.
+
+    Anonym und fuer Betreiber erscheinen nur Betreiber-, Panel- und
+    Komponentenfenster; angemeldete Kunden sehen zusaetzlich ihre eigenen
+    Server-Wartungen, nie die fremder Konten.
+    """
+    return maintenance_service.public_status_snapshot(
+        db, customer_user_id=user.id if user is not None else None
+    )
 
 
 @router.post("/operator/maintenance/servers/{server_id}/start", dependencies=[Depends(verify_csrf)])

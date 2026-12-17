@@ -1040,21 +1040,37 @@ def public_maintenance_entries(
     *,
     now: datetime | None = None,
     include_scheduled: bool = True,
+    customer_user_id: int | None = None,
 ) -> list[dict[str, Any]]:
-    """Oeffentliche Wartungsdaten fuer Statusseiten (ohne Betreiber-Notizen)."""
+    """Oeffentliche Wartungsdaten fuer Statusseiten (ohne Betreiber-Notizen).
+
+    Kundenfenster (``scope == "server"`` mit ``user_id``) erscheinen nur, wenn
+    ``customer_user_id`` das eigene Konto nennt; anonym bleiben sie draussen.
+    """
     check_now = _to_utc(now) or _now()
-    rows = (
-        db.query(MonitoringMaintenanceWindow)
-        .filter(
-            MonitoringMaintenanceWindow.status.in_(("active", "scheduled")),
-            or_(
-                MonitoringMaintenanceWindow.ends_at.is_(None),
-                MonitoringMaintenanceWindow.ends_at > check_now,
-            ),
-        )
-        .order_by(MonitoringMaintenanceWindow.starts_at.asc())
-        .all()
+    query = db.query(MonitoringMaintenanceWindow).filter(
+        MonitoringMaintenanceWindow.status.in_(("active", "scheduled")),
+        or_(
+            MonitoringMaintenanceWindow.ends_at.is_(None),
+            MonitoringMaintenanceWindow.ends_at > check_now,
+        ),
     )
+    if customer_user_id is None:
+        query = query.filter(
+            or_(
+                MonitoringMaintenanceWindow.scope != "server",
+                MonitoringMaintenanceWindow.user_id.is_(None),
+            )
+        )
+    else:
+        query = query.filter(
+            or_(
+                MonitoringMaintenanceWindow.scope != "server",
+                MonitoringMaintenanceWindow.user_id.is_(None),
+                MonitoringMaintenanceWindow.user_id == customer_user_id,
+            )
+        )
+    rows = query.order_by(MonitoringMaintenanceWindow.starts_at.asc()).all()
     customer_on = monitoring_customer_enabled(db=db)
     operator_on = monitoring_operator_enabled(db=db)
     entries: list[dict[str, Any]] = []
@@ -1096,10 +1112,14 @@ def public_maintenance_entries(
     return entries
 
 
-def public_status_snapshot(db: Session, *, now: datetime | None = None) -> dict[str, Any]:
+def public_status_snapshot(
+    db: Session, *, now: datetime | None = None, customer_user_id: int | None = None
+) -> dict[str, Any]:
     """Kompakter Snapshot fuer 4.5 (Statusseiten) und Betreiber-Statusseite."""
     check_now = _to_utc(now) or _now()
-    entries = public_maintenance_entries(db, now=check_now, include_scheduled=True)
+    entries = public_maintenance_entries(
+        db, now=check_now, include_scheduled=True, customer_user_id=customer_user_id
+    )
     active = [item for item in entries if item["status"] == "active"]
     scheduled = [item for item in entries if item["status"] == "scheduled"]
     component_badges = {

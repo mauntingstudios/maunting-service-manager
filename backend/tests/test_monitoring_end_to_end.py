@@ -556,9 +556,16 @@ def test_e2e_wartung_unterdrueckt_alarme_zeigt_badge_und_alarme_laufen_wieder(
 
     public_maintenance = client.get("/api/monitoring/maintenance/public")
     assert public_maintenance.status_code == 200
-    assert "Patchtag" in public_maintenance.text
-    assert "Update der Spielversion." in public_maintenance.text
+    assert "Patchtag" not in public_maintenance.text
+    assert "Update der Spielversion." not in public_maintenance.text
     assert "operator_note" not in public_maintenance.text
+    own_maintenance = client.get(
+        "/api/monitoring/maintenance/public", cookies=user_cookies
+    )
+    assert own_maintenance.status_code == 200
+    assert "Patchtag" in own_maintenance.text
+    assert "Update der Spielversion." in own_maintenance.text
+    assert "operator_note" not in own_maintenance.text
 
     active_page = client.get("/s/kunde-wartung")
     assert active_page.status_code == 200
