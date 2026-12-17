@@ -1132,3 +1132,40 @@ Exit-Plan:
 
 Test-Abhängigkeit: `testImplementation("junit:junit:4.13.2")` im `:kamera`-Modul (wie im
 `:app`-Modul, nur Unit-Tests, nicht im APK) für `QrCodeInhaltTest`.
+
+## `jinja2` 3.1.6 — SSR-Templates der oeffentlichen Statusseiten (17.12.2026)
+
+Problem:
+  Phase 4.5 verlangt server-gerendertes HTML fuer Betreiber- und Kunden-Statusseiten
+  (SEO, ohne JavaScript nutzbar, keine externe SPA, kein Pflicht-Build). FastAPI
+  bringt `Jinja2Templates` bereits als duenne Fassade mit, ohne die Template-Engine
+  selbst zu installieren.
+
+Notwendigkeit:
+  Eigene String-Verkettung fuer HTML waere fehleranfaellig (Escaping, Attribute,
+  Schleifen) und wuerde bei jedem neuen Feld eine zweite Template-Sprache erfinden.
+  `jinja2` ist die von FastAPI vorgesehene Engine, reines Python, kleine API und
+  automatisches Autoescaping fuer `.html`.
+
+Security:
+  Keine Server-Credentials, keine Auth-, Storage- oder Remote-Command-Beruehrung.
+  Kein Netzzugriff. Templates erhalten ausschliesslich fertig aufbereitete
+  oeffentliche Ansichtsfelder aus `status_page_service` (kein `operator_note`,
+  keine URLs/Hosts/IPs, kein Guardian-Vorfall, keine E-Mail). CSP verbietet
+  Skripte und externe Quellen; `jinja2` wird nur im Backend gerendert.
+
+Wartung, Advisories, Flaeche und Lizenz:
+  Version 3.1.6, aktiv gepflegt (Pallets), keine bekannten offenen CVEs zum
+  Einfuehrungszeitpunkt. Transitiv kommt `MarkupSafe` hinzu. Lizenz BSD-3-Clause
+  (kompatibel mit AGPL-3.0).
+
+Kapselung:
+  Ausschliesslich `backend/services/status_page_service.py` erzeugt die
+  `Jinja2Templates`-Instanz; Router rufen nur `render_template(...)`. Templates
+  liegen unter `backend/templates/status/`.
+
+Tests und Exit-Plan:
+  Fokussierte Tests in `backend/tests/test_monitoring_status_pages.py` pruefen
+  SSR-Ausgabe, Escaping, SEO-Tags, CSP und fehlende Leaks. Exit-Plan: Engine
+  hinter `status_page_service.render_template` austauschbar; Templates und Router
+  bleiben, nur die Fassade und die Requirement-Zeile werden ersetzt.

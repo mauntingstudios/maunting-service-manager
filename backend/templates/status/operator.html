@@ -1,0 +1,123 @@
+{% extends "status/base.html" %}
+{% block title %}{{ meta_title }}{% endblock %}
+{% block body %}
+<header class="site-header">
+  <div class="wrap header-inner">
+    {% if branding.logo_url %}
+    <img class="brand-logo" src="{{ branding.logo_url }}" alt="{{ brand_name }}" width="40" height="40">
+    {% endif %}
+    <div>
+      <h1 class="brand-name">{{ brand_name }}</h1>
+      {% if branding.tagline %}<p class="brand-tagline">{{ branding.tagline }}</p>{% endif %}
+    </div>
+  </div>
+</header>
+<main class="wrap" id="main">
+  <section class="overall overall-{{ overall.tone }}" aria-labelledby="gesamtstatus">
+    <h2 id="gesamtstatus" class="sr-only">Gesamtstatus</h2>
+    <span class="dot" aria-hidden="true"></span>
+    <p class="overall-label">{{ overall.label }}</p>
+    <p class="overall-meta">Stand: <time datetime="{{ now_iso }}">{{ now_human }}</time></p>
+  </section>
+
+  {% if active_maintenance %}
+  <section class="panel" aria-labelledby="aktive-wartung">
+    <h2 id="aktive-wartung">Aktive Wartungen</h2>
+    <ul class="maintenance-list">
+      {% for item in active_maintenance %}
+      <li class="maintenance-item">
+        <div class="maintenance-head">
+          <strong>{{ item.title }}</strong>
+          <span class="badge badge-maintenance">Wartung</span>
+        </div>
+        {% if item.public_reason %}<p class="muted">{{ item.public_reason }}</p>{% endif %}
+        <p class="meta">{{ item.scope_label }} · <time datetime="{{ item.starts_iso }}">{{ item.starts_at }}</time>{% if item.ends_at %} bis <time datetime="{{ item.ends_iso }}">{{ item.ends_at }}</time>{% endif %}</p>
+      </li>
+      {% endfor %}
+    </ul>
+  </section>
+  {% endif %}
+
+  {% if planned_maintenance %}
+  <section class="panel" aria-labelledby="geplante-wartung">
+    <h2 id="geplante-wartung">Geplante Wartungen</h2>
+    <ul class="maintenance-list">
+      {% for item in planned_maintenance %}
+      <li class="maintenance-item">
+        <div class="maintenance-head">
+          <strong>{{ item.title }}</strong>
+          <span class="badge badge-scheduled">Geplant</span>
+        </div>
+        {% if item.public_reason %}<p class="muted">{{ item.public_reason }}</p>{% endif %}
+        <p class="meta">{{ item.scope_label }} · <time datetime="{{ item.starts_iso }}">{{ item.starts_at }}</time>{% if item.ends_at %} bis <time datetime="{{ item.ends_iso }}">{{ item.ends_at }}</time>{% endif %}</p>
+      </li>
+      {% endfor %}
+    </ul>
+  </section>
+  {% endif %}
+
+  <section class="panel" aria-labelledby="infrastruktur">
+    <h2 id="infrastruktur">Infrastruktur</h2>
+    {% if groups %}
+      {% for group in groups %}
+      <section class="group" aria-labelledby="gruppe-{{ loop.index }}">
+        <h3 id="gruppe-{{ loop.index }}">{{ group.label }}</h3>
+        <ul class="component-list">
+          {% for item in group['items'] %}
+          <li class="component">
+            <div class="component-row">
+              <span class="component-name">{{ item.name }}</span>
+              <span class="badge badge-{{ item.status }}">{{ item.status_label }}</span>
+            </div>
+            {% if item.uptime.days %}
+            {% set uptime = item.uptime %}
+            {% include "status/_uptime.html" %}
+            {% endif %}
+          </li>
+          {% endfor %}
+        </ul>
+      </section>
+      {% endfor %}
+    {% else %}
+      <p class="muted">Keine Komponenten veröffentlicht.</p>
+    {% endif %}
+  </section>
+
+  <section class="panel" aria-labelledby="vorfaelle">
+    <h2 id="vorfaelle">Vorfälle</h2>
+    {% if incidents %}
+      {% for incident in incidents %}
+      <article class="incident{% if incident.is_active %} incident-active{% endif %}">
+        <header class="incident-head">
+          <h3>{{ incident.title }}</h3>
+          <div class="badges">
+            <span class="badge badge-impact-{{ incident.impact }}">{{ incident.impact_label }}</span>
+            <span class="badge badge-incident-{{ incident.status }}">{{ incident.status_label }}</span>
+          </div>
+        </header>
+        {% if incident.summary %}<p>{{ incident.summary }}</p>{% endif %}
+        <p class="meta">Beginn: <time datetime="{{ incident.started_iso }}">{{ incident.started_at }}</time>{% if incident.resolved_at %} · Behoben: <time datetime="{{ incident.resolved_iso }}">{{ incident.resolved_at }}</time>{% endif %}</p>
+        {% if incident.updates %}
+        <ol class="timeline">
+          {% for update in incident.updates %}
+          <li>
+            <span class="timeline-status">{{ update.status_label }}</span>
+            {% if update.message %}<span>{{ update.message }}</span>{% endif %}
+            <time class="meta" datetime="{{ update.created_iso }}">{{ update.created_at }}</time>
+          </li>
+          {% endfor %}
+        </ol>
+        {% endif %}
+      </article>
+      {% endfor %}
+    {% else %}
+      <p class="muted">Keine Vorfälle gemeldet.</p>
+    {% endif %}
+  </section>
+</main>
+<footer class="site-footer">
+  <div class="wrap">
+    <p>{{ brand_name }} · Statusseite ohne Tracking</p>
+  </div>
+</footer>
+{% endblock %}

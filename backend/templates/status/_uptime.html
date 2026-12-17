@@ -1,0 +1,12 @@
+<div class="uptime" role="img" aria-label="Uptime der letzten {{ uptime.range_days }} Tage{% if uptime.percent is not none %}: {{ uptime.percent }} %{% endif %}">
+  <div class="uptime-bars">
+    {% for bar in uptime.days %}
+    <span class="uptime-day uptime-{{ bar.state }}" title="{{ bar.title }}" aria-label="{{ bar.title }}"></span>
+    {% endfor %}
+  </div>
+  <div class="uptime-meta">
+    <span>{{ uptime.start }}</span>
+    <span>{% if uptime.percent is not none %}{{ uptime.percent }} % Uptime · {% endif %}{{ uptime.range_days }} Tage</span>
+    <span>{{ uptime.end }}</span>
+  </div>
+</div>

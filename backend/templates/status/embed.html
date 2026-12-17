@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ meta_title }}</title>
+  <meta name="description" content="{{ meta_description }}">
+  <meta name="robots" content="noindex,nofollow">
+  <link rel="canonical" href="{{ canonical_url }}">
+  <link rel="stylesheet" href="/status/status.css">
+</head>
+<body class="status-body embed-body">
+  <main class="embed-wrap">
+    <div class="embed-card embed-{{ overall.tone }}">
+      <span class="dot" aria-hidden="true"></span>
+      <div class="embed-text">
+        <strong class="embed-brand">{{ brand_name }}</strong>
+        <span class="embed-status">{{ overall.label }}</span>
+      </div>
+      <a class="embed-link" href="{{ status_url }}" target="_blank" rel="noopener">Status</a>
+    </div>
+  </main>
+</body>
+</html>

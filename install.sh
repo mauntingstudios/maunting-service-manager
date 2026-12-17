@@ -2083,6 +2083,11 @@ EOF
 $DOMAIN {
     encode zstd gzip
 
+    # Datenschutz: kein Access-Log auf die Platte (auch fuer /status und /s/*).
+    log {
+        output discard
+    }
+
     request_body {
         max_size 128MB
     }
@@ -2114,6 +2119,15 @@ $DOMAIN {
     }
 
     handle /ws/* {
+        reverse_proxy localhost:8000
+    }
+
+    # Oeffentliche Statusseiten: SSR ohne Login, eigene CSP im Backend.
+    handle /status* {
+        reverse_proxy localhost:8000
+    }
+
+    handle /s/* {
         reverse_proxy localhost:8000
     }
 
@@ -2138,6 +2152,11 @@ $DOMAIN {
 
     encode zstd gzip
 
+    # Datenschutz: kein Access-Log auf die Platte (auch fuer /status und /s/*).
+    log {
+        output discard
+    }
+
     request_body {
         max_size 128MB
     }
@@ -2169,6 +2188,15 @@ $DOMAIN {
     }
 
     handle /ws/* {
+        reverse_proxy localhost:8000
+    }
+
+    # Oeffentliche Statusseiten: SSR ohne Login, eigene CSP im Backend.
+    handle /status* {
+        reverse_proxy localhost:8000
+    }
+
+    handle /s/* {
         reverse_proxy localhost:8000
     }
 
@@ -2219,6 +2247,11 @@ EOF
 
     encode zstd gzip
 
+    # Datenschutz: kein Access-Log auf die Platte (auch fuer /status und /s/*).
+    log {
+        output discard
+    }
+
     request_body {
         max_size 128MB
     }
@@ -2247,6 +2280,15 @@ EOF
     }
 
     handle /ws/* {
+        reverse_proxy localhost:8000
+    }
+
+    # Oeffentliche Statusseiten: SSR ohne Login, eigene CSP im Backend.
+    handle /status* {
+        reverse_proxy localhost:8000
+    }
+
+    handle /s/* {
         reverse_proxy localhost:8000
     }
 
@@ -3121,6 +3163,63 @@ case "$ACTION" in
         validate_server_id "$SERVER_ID"
         rm -f "${CADDY_CONF_DIR}/app_${SERVER_ID}.conf"
         rm -f "${STAGING_DIR}/app_${SERVER_ID}.conf"
+        if [ -f "$CADDYFILE" ] && command -v caddy >/dev/null 2>&1; then
+            caddy validate --config "$CADDYFILE" --adapter caddyfile >/dev/null 2>&1 || true
+        fi
+        if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet caddy 2>/dev/null; then
+            systemctl reload caddy 2>/dev/null || true
+        elif command -v caddy >/dev/null 2>&1; then
+            caddy reload --config "$CADDYFILE" --adapter caddyfile 2>/dev/null || true
+        fi
+        exit 0
+        ;;
+    apply-status)
+        if [ $# -ne 2 ]; then
+            printf 'msm-caddy: usage: msm-caddy apply-status <page_id>\n' >&2
+            exit 1
+        fi
+        PAGE_ID="$2"
+        validate_server_id "$PAGE_ID"
+        SOURCE_FILE="${STAGING_DIR}/status_${PAGE_ID}.conf"
+        TARGET_FILE="${CADDY_CONF_DIR}/status_${PAGE_ID}.conf"
+        TMP_FILE="${CADDY_CONF_DIR}/.status_${PAGE_ID}.conf.tmp"
+        if [ ! -f "$SOURCE_FILE" ]; then
+            printf 'msm-caddy: staging file not found: %s\n' "$SOURCE_FILE" >&2
+            exit 1
+        fi
+        mkdir -p "$CADDY_CONF_DIR"
+        cp "$SOURCE_FILE" "$TMP_FILE"
+        chmod 0640 "$TMP_FILE"
+        if getent group caddy >/dev/null 2>&1; then
+            chown root:caddy "$TMP_FILE"
+        else
+            chown root:root "$TMP_FILE"
+        fi
+        mv -f "$TMP_FILE" "$TARGET_FILE"
+        if [ -f "$CADDYFILE" ] && command -v caddy >/dev/null 2>&1; then
+            VAL_OUTPUT=""
+            if ! VAL_OUTPUT=$(caddy validate --config "$CADDYFILE" --adapter caddyfile 2>&1); then
+                printf 'msm-caddy: caddy validate failed for status page %s: %s\n' "$PAGE_ID" "$VAL_OUTPUT" >&2
+                rm -f "$TARGET_FILE"
+                exit 1
+            fi
+        fi
+        if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet caddy 2>/dev/null; then
+            systemctl reload caddy
+        elif command -v caddy >/dev/null 2>&1; then
+            caddy reload --config "$CADDYFILE" --adapter caddyfile 2>/dev/null || true
+        fi
+        exit 0
+        ;;
+    remove-status)
+        if [ $# -ne 2 ]; then
+            printf 'msm-caddy: usage: msm-caddy remove-status <page_id>\n' >&2
+            exit 1
+        fi
+        PAGE_ID="$2"
+        validate_server_id "$PAGE_ID"
+        rm -f "${CADDY_CONF_DIR}/status_${PAGE_ID}.conf"
+        rm -f "${STAGING_DIR}/status_${PAGE_ID}.conf"
         if [ -f "$CADDYFILE" ] && command -v caddy >/dev/null 2>&1; then
             caddy validate --config "$CADDYFILE" --adapter caddyfile >/dev/null 2>&1 || true
         fi

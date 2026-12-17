@@ -1037,6 +1037,63 @@ case "$ACTION" in
         fi
         exit 0
         ;;
+    apply-status)
+        if [ $# -ne 2 ]; then
+            printf 'msm-caddy: usage: msm-caddy apply-status <page_id>\n' >&2
+            exit 1
+        fi
+        PAGE_ID="$2"
+        validate_server_id "$PAGE_ID"
+        SOURCE_FILE="${STAGING_DIR}/status_${PAGE_ID}.conf"
+        TARGET_FILE="${CADDY_CONF_DIR}/status_${PAGE_ID}.conf"
+        TMP_FILE="${CADDY_CONF_DIR}/.status_${PAGE_ID}.conf.tmp"
+        if [ ! -f "$SOURCE_FILE" ]; then
+            printf 'msm-caddy: staging file not found: %s\n' "$SOURCE_FILE" >&2
+            exit 1
+        fi
+        mkdir -p "$CADDY_CONF_DIR"
+        cp "$SOURCE_FILE" "$TMP_FILE"
+        chmod 0640 "$TMP_FILE"
+        if getent group caddy >/dev/null 2>&1; then
+            chown root:caddy "$TMP_FILE"
+        else
+            chown root:root "$TMP_FILE"
+        fi
+        mv -f "$TMP_FILE" "$TARGET_FILE"
+        if [ -f "$CADDYFILE" ] && command -v caddy >/dev/null 2>&1; then
+            VAL_OUTPUT=""
+            if ! VAL_OUTPUT=$(caddy validate --config "$CADDYFILE" --adapter caddyfile 2>&1); then
+                printf 'msm-caddy: caddy validate failed for status page %s: %s\n' "$PAGE_ID" "$VAL_OUTPUT" >&2
+                rm -f "$TARGET_FILE"
+                exit 1
+            fi
+        fi
+        if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet caddy 2>/dev/null; then
+            systemctl reload caddy
+        elif command -v caddy >/dev/null 2>&1; then
+            caddy reload --config "$CADDYFILE" --adapter caddyfile 2>/dev/null || true
+        fi
+        exit 0
+        ;;
+    remove-status)
+        if [ $# -ne 2 ]; then
+            printf 'msm-caddy: usage: msm-caddy remove-status <page_id>\n' >&2
+            exit 1
+        fi
+        PAGE_ID="$2"
+        validate_server_id "$PAGE_ID"
+        rm -f "${CADDY_CONF_DIR}/status_${PAGE_ID}.conf"
+        rm -f "${STAGING_DIR}/status_${PAGE_ID}.conf"
+        if [ -f "$CADDYFILE" ] && command -v caddy >/dev/null 2>&1; then
+            caddy validate --config "$CADDYFILE" --adapter caddyfile >/dev/null 2>&1 || true
+        fi
+        if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet caddy 2>/dev/null; then
+            systemctl reload caddy 2>/dev/null || true
+        elif command -v caddy >/dev/null 2>&1; then
+            caddy reload --config "$CADDYFILE" --adapter caddyfile 2>/dev/null || true
+        fi
+        exit 0
+        ;;
     reload)
         if [ -f "$CADDYFILE" ] && command -v caddy >/dev/null 2>&1; then
             VAL_OUTPUT=""
@@ -1847,6 +1904,14 @@ for _kandidat in /etc/caddy/conf.d/msm.caddy /etc/caddy/conf.d/msm.conf; do
     if ! grep -q "request_body" "$_kandidat" 2>/dev/null; then
         warn "Caddy konfiguriert noch kein request_body-Limit (max_size 128MB) — uebergrosse Anfragen erreichen ungefiltert das Backend."
         warn "  $MSM_DIR/install.sh erneut ausfuehren oder in $_kandidat 'request_body { max_size 128MB }' ergaenzen."
+    fi
+    if ! grep -q "handle /status\*" "$_kandidat" 2>/dev/null; then
+        warn "Caddy reicht die oeffentlichen Statusseiten (/status, /s/*) noch nicht ans Backend durch."
+        warn "  $MSM_DIR/install.sh erneut ausfuehren oder in $_kandidat 'handle /status*' und 'handle /s/*' ergaenzen."
+    fi
+    if ! grep -q "output discard" "$_kandidat" 2>/dev/null; then
+        warn "Caddy speichert Access-Logs auf die Platte — Statusseiten sollen ohne Besucher-IP-Log laufen."
+        warn "  In $_kandidat auf Site-Ebene 'log { output discard }' ergaenzen."
     fi
     break
 done

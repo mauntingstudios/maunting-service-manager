@@ -6,6 +6,11 @@
 
     encode zstd gzip
 
+    # Datenschutz: kein Access-Log auf die Platte (auch fuer /status und /s/*).
+    log {
+        output discard
+    }
+
     request_body {
         max_size 128MB
     }
@@ -44,6 +49,15 @@
     }
 
     handle /ws/* {
+        reverse_proxy localhost:8000
+    }
+
+    # Oeffentliche Statusseiten: SSR ohne Login, eigene CSP im Backend.
+    handle /status* {
+        reverse_proxy localhost:8000
+    }
+
+    handle /s/* {
         reverse_proxy localhost:8000
     }
 
