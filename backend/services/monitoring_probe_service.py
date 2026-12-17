@@ -148,12 +148,33 @@ def _http_target_fields(target: MonitoringTarget) -> tuple[str | None, int | Non
     return _resolve_agent_host(host), int(port), path
 
 
+def is_https_http_target(target: MonitoringTarget) -> bool:
+    """Ob ein Kunden-Ziel ein HTTP-Ziel mit TLS (https://) ist."""
+    if (target.probe_type or "").lower() != "http" or not target.target_url:
+        return False
+    try:
+        parsed = urllib.parse.urlparse(target.target_url.strip())
+    except ValueError:
+        return False
+    return (parsed.scheme or "").lower() == "https" and bool(parsed.hostname)
+
+
+def _target_interval_seconds(
+    db: Session, target: MonitoringTarget, *, default_seconds: int = 60
+) -> int:
+    owner = db.get(User, target.user_id) if target.user_id else None
+    return monitoring_quota_service.effective_interval_seconds(
+        db, owner, target.check_interval_seconds, default_seconds=default_seconds
+    )
+
+
 def build_agent_monitoring_checks(db: Session, server: Server) -> list[dict[str, Any]]:
     """Kompiliert die aktiven Kunden-Ziele eines Servers fuer den Agenten.
 
     Das Intervall ist durch das Monitoring-Kontingent des Zielinhabers gedeckelt
     (Pass-Stufe plus Add-ons bzw. Rollen-Fallback). HTTPS-Ziele werden nicht
-    still auf HTTP umgebogen; sie bleiben dem panelseitigen Pruefer vorbehalten.
+    still auf HTTP umgebogen; sie werden panelseitig mit SSRF-Schutz geprueft
+    (``run_panel_customer_https_checks``).
     """
     if server is None or getattr(server, "id", None) is None:
         return []
@@ -174,10 +195,9 @@ def build_agent_monitoring_checks(db: Session, server: Server) -> list[dict[str,
         probe_type = (target.probe_type or "").lower()
         if probe_type not in AGENT_PROBE_TYPE_MAP:
             continue
-        owner = db.get(User, target.user_id) if target.user_id else None
-        interval = monitoring_quota_service.effective_interval_seconds(
-            db, owner, target.check_interval_seconds, default_seconds=60
-        )
+        if probe_type == "http" and is_https_http_target(target):
+            continue
+        interval = _target_interval_seconds(db, target)
         timeout = max(1.0, min(30.0, float(target.timeout_seconds or 10)))
         entry: dict[str, Any] = {
             "target_id": int(target.id),
@@ -429,6 +449,82 @@ def record_probe_sample(
 
             monitoring_alert_service.schedule_deliveries(pending_delivery_ids)
     return sample
+
+
+def run_panel_customer_https_checks(
+    db: Session,
+    *,
+    now: datetime | None = None,
+    force: bool = False,
+    commit: bool = True,
+) -> dict[str, int]:
+    """Prueft faellige HTTPS-Kundenziele panelseitig mit SSRF-Schutz.
+
+    Der Guardian kann nur HTTP zu einer gepinnten IP sprechen. HTTPS-Ziele
+    bleiben deshalb beim Agent-Compiler aussen vor und werden hier ueber den
+    gehaerteten HTTP-Abruf (DNS-Pinning, nur oeffentliche Adressen) geprueft.
+    """
+    if not monitoring_customer_enabled(db=db):
+        return {"checked": 0, "inserted": 0, "skipped": 0}
+    point = _utc(now)
+    targets = (
+        db.query(MonitoringTarget)
+        .filter(
+            MonitoringTarget.scope == "customer",
+            MonitoringTarget.enabled.is_(True),
+            MonitoringTarget.probe_type == "http",
+        )
+        .order_by(MonitoringTarget.id.asc())
+        .all()
+    )
+    due = [target for target in targets if is_https_http_target(target)]
+    if not due:
+        return {"checked": 0, "inserted": 0, "skipped": 0}
+    from services import monitoring_operator_service
+
+    checked = 0
+    inserted = 0
+    skipped = 0
+    pending_delivery_ids: list[int] = []
+    for target in due:
+        interval = _target_interval_seconds(db, target)
+        last = target.last_checked_at
+        if last is not None and not force:
+            if (point - _utc(last)).total_seconds() < interval:
+                skipped += 1
+                continue
+        timeout = max(1.0, min(30.0, float(target.timeout_seconds or 10)))
+        outcome = monitoring_operator_service._http_probe(
+            target.target_url.strip(), timeout=timeout
+        )
+        degraded = outcome.degraded or is_degraded_latency(
+            outcome.success, outcome.latency_ms
+        )
+        checked += 1
+        sample = record_probe_sample(
+            db,
+            target,
+            checked_at=point,
+            success=outcome.success,
+            latency_ms=outcome.latency_ms,
+            status_code=outcome.status_code,
+            error_code=outcome.error_code,
+            degraded=degraded,
+            source="panel",
+            maintenance=None,
+            commit=False,
+            delivery_ids=pending_delivery_ids,
+        )
+        if sample is not None:
+            inserted += 1
+    db.flush()
+    if commit:
+        db.commit()
+        if pending_delivery_ids:
+            from services import monitoring_alert_service
+
+            monitoring_alert_service.schedule_deliveries(pending_delivery_ids)
+    return {"checked": checked, "inserted": inserted, "skipped": skipped}
 
 
 def ingest_agent_samples(

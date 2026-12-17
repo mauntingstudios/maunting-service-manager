@@ -284,6 +284,10 @@ def get_settings(db: Session = Depends(get_db), _=Depends(require_global("panel.
         "cloudflare_api_source": cfl_st.get("source", "none"),
         "cloudflare_default_zone": all_db.get("cloudflare_default_zone", ""),
         "monitoring_status_base_domain": all_db.get("monitoring_status_base_domain", ""),
+        "monitoring_status_auto_subdomain_enabled": all_db.get(
+            "monitoring_status_auto_subdomain_enabled", "false"
+        )
+        == "true",
         "proactive_enabled": True,
         # Rate-Limits: immer resolved (Default wenn unset/invalid), nie Rohmüll
         "rate_limit_auth": resolve_auth_limit(all_db.get(RATE_LIMIT_AUTH_KEY, "")),
@@ -454,6 +458,7 @@ def _save_panel_settings_batch(
                 "monitoring_operator_enabled",
                 "monitoring_customer_enabled",
                 "monitoring_maintenance_notifications_enabled",
+                "monitoring_status_auto_subdomain_enabled",
                 "shop_enabled",
                 "seasonal_enabled",
                 "desktop_app_download_enabled",

@@ -1205,6 +1205,7 @@ def test_scheduler_ensures_monitoring_jobs() -> None:
     scheduler = scheduler_service.get_scheduler()
     ids = {
         "global_monitoring_operator_checks",
+        "global_monitoring_customer_panel_checks",
         "global_monitoring_rollups",
         "global_monitoring_retention",
     }

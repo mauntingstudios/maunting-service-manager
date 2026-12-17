@@ -60,12 +60,12 @@ def resolve_operator_preview_base_domain() -> str | None:
     return None
 
 
-def resolve_status_base_domain() -> str | None:
+def resolve_status_base_domain(db=None) -> str | None:
     """Status-Zone fuer automatische Kunden-Subdomains (Fallback cloudflare_default_zone)."""
-    custom = (PanelSettingsService.get("monitoring_status_base_domain", "") or "").strip().lower().rstrip(".")
+    custom = (PanelSettingsService.get("monitoring_status_base_domain", "", db=db) or "").strip().lower().rstrip(".")
     if custom and _DOMAIN_RE.match(custom):
         return custom
-    zone = (PanelSettingsService.get("cloudflare_default_zone", "") or "").strip().lower().rstrip(".")
+    zone = (PanelSettingsService.get("cloudflare_default_zone", "", db=db) or "").strip().lower().rstrip(".")
     if zone and _DOMAIN_RE.match(zone):
         return zone
     return None

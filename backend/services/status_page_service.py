@@ -39,6 +39,7 @@ from services.monitoring_probe_service import is_degraded_latency
 from services.panel_settings_service import (
     monitoring_customer_enabled,
     monitoring_operator_enabled,
+    monitoring_status_auto_subdomain_enabled,
 )
 
 TEMPLATES_DIR = Path(__file__).resolve().parent.parent / "templates"
@@ -155,11 +156,14 @@ def _unique_slug(db: Session, base: str, *, exclude_id: int | None = None) -> st
         suffix += 1
 
 
-def refresh_auto_subdomain(page: MonitoringStatusPage) -> str | None:
+def refresh_auto_subdomain(page: MonitoringStatusPage, db: Session | None = None) -> str | None:
     if page.scope != "customer" or not page.slug:
         page.auto_subdomain = None
         return None
-    zone = frontend_domain_service.resolve_status_base_domain()
+    if not monitoring_status_auto_subdomain_enabled(db=db):
+        page.auto_subdomain = None
+        return None
+    zone = frontend_domain_service.resolve_status_base_domain(db=db)
     page.auto_subdomain = f"{page.slug}.{zone}" if zone else None
     return page.auto_subdomain
 
@@ -198,7 +202,7 @@ def ensure_customer_page(db: Session, user: User) -> MonitoringStatusPage:
                 raise
     elif not page.slug:
         page.slug = _unique_slug(db, _slugify_username(user.username, user.id), exclude_id=page.id)
-    refresh_auto_subdomain(page)
+    refresh_auto_subdomain(page, db)
     db.flush()
     return page
 
@@ -252,8 +256,15 @@ def customer_history_days(db: Session, user: User) -> int:
 
 def public_urls(db: Session, page: MonitoringStatusPage, *, request: Request | None = None) -> dict[str, Any]:
     base = frontend_domain_service.panel_public_base_url(request)
-    zone = frontend_domain_service.resolve_status_base_domain() if page.scope == "customer" else None
-    auto_subdomain = f"{page.slug}.{zone}" if page.scope == "customer" and page.slug and zone else None
+    zone = frontend_domain_service.resolve_status_base_domain(db=db) if page.scope == "customer" else None
+    auto_subdomain = (
+        f"{page.slug}.{zone}"
+        if page.scope == "customer"
+        and page.slug
+        and zone
+        and monitoring_status_auto_subdomain_enabled(db=db)
+        else None
+    )
     path_url = "/status" if page.scope == "operator" else (f"/s/{page.slug}" if page.slug else None)
     custom = page.custom_domain if page.custom_domain_verified and page.custom_domain else None
     if custom:
@@ -312,10 +323,15 @@ def _maintenance_windows(
     customer_server_ids: set[int] | None = None,
     customer_node_ids: set[int] | None = None,
     customer_component_keys: set[str] | None = None,
+    operator_only: bool = False,
 ) -> list[MonitoringMaintenanceWindow]:
     query = db.query(MonitoringMaintenanceWindow).filter(
         MonitoringMaintenanceWindow.status.in_(("active", "scheduled"))
     )
+    if operator_only:
+        # Betreiber-, Panel-, Komponenten- und Node-Fenster tragen user_id=NULL;
+        # Kunden-Server-Wartungen sind ueber user_id eindeutig getrennt.
+        query = query.filter(MonitoringMaintenanceWindow.user_id.is_(None))
     if customer_server_ids is not None:
         conditions = [MonitoringMaintenanceWindow.scope == "panel"]
         if customer_server_ids:
@@ -594,12 +610,16 @@ def build_operator_context(db: Session, page: MonitoringStatusPage, *, request: 
     now = _now()
     targets = (
         db.query(MonitoringTarget)
-        .filter(MonitoringTarget.scope == "operator", MonitoringTarget.enabled.is_(True))
+        .filter(
+            MonitoringTarget.scope == "operator",
+            MonitoringTarget.enabled.is_(True),
+            MonitoringTarget.public_visible.is_(True),
+        )
         .order_by(MonitoringTarget.probe_type.asc(), MonitoringTarget.name.asc())
         .all()
     )
     nodes = db.query(Node).order_by(Node.name.asc()).all()
-    windows = _maintenance_windows(db)
+    windows = _maintenance_windows(db, operator_only=True)
     active_windows, planned_windows = _split_windows(windows, now)
     samples = _latest_samples(db, [target.id for target in targets])
     uptime = _uptime_bars_context(db, targets, days=OPERATOR_HISTORY_DAYS)
@@ -989,6 +1009,9 @@ def page_admin_payload(db: Session, page: MonitoringStatusPage, *, user: User | 
         "title": page.title or "",
         "description": page.description or "",
         "published": bool(page.published),
+        "alert_failure_threshold": page.alert_failure_threshold,
+        "alert_recovery_threshold": page.alert_recovery_threshold,
+        "alert_cooldown_seconds": page.alert_cooldown_seconds,
         "path_url": urls["path_url"],
         "canonical_url": urls["canonical_url"],
         "auto_subdomain": urls["auto_subdomain"],

@@ -280,6 +280,16 @@ def monitoring_customer_enabled(db: Session | None = None) -> bool:
     return PanelSettingsService.get("monitoring_customer_enabled", "true", db=db) != "false"
 
 
+def monitoring_status_auto_subdomain_enabled(db: Session | None = None) -> bool:
+    """Ob Wildcard-DNS/TLS der Status-Zone eingerichtet und erreichbar sind (Standard: aus)."""
+    return (
+        PanelSettingsService.get(
+            "monitoring_status_auto_subdomain_enabled", "false", db=db
+        )
+        or ""
+    ).strip().lower() == "true"
+
+
 #: Aufbewahrungsfristen in Tagen (Panel-Einstellungen, Defaults = Best Practice).
 MONITORING_RETENTION_DEFAULTS: dict[str, int] = {
     "monitoring_probe_retention_days": 7,

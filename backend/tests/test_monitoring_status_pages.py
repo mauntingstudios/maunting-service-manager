@@ -62,6 +62,7 @@ def _reset_status_state(db: Session):
         "monitoring_operator_enabled",
         "monitoring_customer_enabled",
         "monitoring_status_base_domain",
+        "monitoring_status_auto_subdomain_enabled",
         "cloudflare_default_zone",
         "panel_url",
         "brand_name",
@@ -761,24 +762,41 @@ def test_status_zone_setting_and_auto_subdomain_fallback(
     assert created.status_code == 200
     body = created.json()
     assert body["slug"] == "owner"
-    assert body["auto_subdomain"] == "owner.panel.example.de"
+    assert body["auto_subdomain"] is None
     assert body["path_url"] == "/s/owner"
-    assert body["canonical_url"] == "https://owner.panel.example.de/"
+    assert body["canonical_url"] == "https://panel.example.de/s/owner"
 
     save = client.post(
         "/api/settings",
         cookies=owner_cookies,
         headers=_csrf(owner_cookies),
-        json={"monitoring_status_base_domain": "status.example.de"},
+        json={
+            "monitoring_status_base_domain": "status.example.de",
+            "monitoring_status_auto_subdomain_enabled": True,
+        },
     )
     assert save.status_code == 200
     PanelSettingsService.invalidate_cache()
     assert PanelSettingsService.get("monitoring_status_base_domain") == "status.example.de"
+    assert PanelSettingsService.get("monitoring_status_auto_subdomain_enabled") == "true"
 
     got = client.get("/api/monitoring/status-page", cookies=owner_cookies).json()
     assert got["auto_subdomain"] == "owner.status.example.de"
     assert got["canonical_url"] == "https://owner.status.example.de/"
     assert frontend_domain_service.resolve_status_base_domain() == "status.example.de"
+
+    # Ohne bestaetigte Wildcard-DNS/TLS bleibt der Pfad kanonisch.
+    off = client.post(
+        "/api/settings",
+        cookies=owner_cookies,
+        headers=_csrf(owner_cookies),
+        json={"monitoring_status_auto_subdomain_enabled": False},
+    )
+    assert off.status_code == 200
+    PanelSettingsService.invalidate_cache()
+    path_only = client.get("/api/monitoring/status-page", cookies=owner_cookies).json()
+    assert path_only["auto_subdomain"] is None
+    assert path_only["canonical_url"] == "https://panel.example.de/s/owner"
 
     # Leere Zone + keine Fallback-Zone -> Pfad-Fallback
     PanelSettingsService.delete("cloudflare_default_zone", db=db)

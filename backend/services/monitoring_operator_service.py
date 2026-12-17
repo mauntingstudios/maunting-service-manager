@@ -452,7 +452,10 @@ def _managed_definitions(db: Session) -> list[dict[str, Any]]:
 
 def sync_operator_targets(db: Session, *, commit: bool = True) -> list[MonitoringTarget]:
     """Legt verwaltete Betreiber-Ziele idempotent an und schaltet inaktive ab."""
+    from services import status_page_service
+
     definitions = _managed_definitions(db)
+    operator_page = status_page_service.ensure_operator_page(db)
     wanted_keys = {item["target_key"] for item in definitions if item.get("enabled")}
     all_managed_keys = {item["target_key"] for item in definitions}
     existing = (
@@ -474,6 +477,8 @@ def sync_operator_targets(db: Session, *, commit: bool = True) -> list[Monitorin
                 check_interval_seconds=item["check_interval_seconds"],
                 timeout_seconds=int(item["timeout_seconds"]),
                 enabled=bool(item["enabled"]),
+                public_visible=True,
+                status_page_id=operator_page.id,
                 target_url=item.get("target_url"),
                 target_host=item.get("target_host"),
                 target_port=item.get("target_port"),
@@ -485,6 +490,8 @@ def sync_operator_targets(db: Session, *, commit: bool = True) -> list[Monitorin
         target.probe_type = item["probe_type"]
         target.name = item["name"]
         target.enabled = bool(item["enabled"])
+        target.public_visible = True
+        target.status_page_id = operator_page.id
         target.target_url = item.get("target_url")
         target.node_id = item.get("node_id")
         if target.check_interval_seconds is None:

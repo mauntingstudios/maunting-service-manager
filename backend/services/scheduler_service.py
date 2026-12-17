@@ -1189,6 +1189,24 @@ async def _monitoring_operator_tick_task() -> None:
     await asyncio.to_thread(_run_monitoring_operator_tick_sync)
 
 
+def _run_monitoring_customer_panel_tick_sync() -> dict[str, int]:
+    from services import monitoring_probe_service
+
+    db = SessionLocal()
+    try:
+        return monitoring_probe_service.run_panel_customer_https_checks(db)
+    except Exception as exc:
+        db.rollback()
+        logger.warning("Monitoring-HTTPS-Kundenpruefung fehlgeschlagen: %s", type(exc).__name__)
+        return {"checked": 0, "inserted": 0, "skipped": 0}
+    finally:
+        db.close()
+
+
+async def _monitoring_customer_panel_tick_task() -> None:
+    await asyncio.to_thread(_run_monitoring_customer_panel_tick_sync)
+
+
 def _run_monitoring_rollup_sync() -> dict[str, int]:
     from services import monitoring_rollup_service
 
@@ -1236,6 +1254,12 @@ def _ensure_monitoring_jobs() -> None:
             _monitoring_operator_tick_task,
             IntervalTrigger(seconds=MONITORING_OPERATOR_TICK_SECONDS),
             "Monitoring Betreiber-Pruefungen",
+        ),
+        (
+            "global_monitoring_customer_panel_checks",
+            _monitoring_customer_panel_tick_task,
+            IntervalTrigger(seconds=MONITORING_OPERATOR_TICK_SECONDS),
+            "Monitoring HTTPS-Kundenpruefungen",
         ),
         (
             "global_monitoring_rollups",

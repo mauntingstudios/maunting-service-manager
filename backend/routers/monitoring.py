@@ -29,13 +29,21 @@ from models import (
     MonitoringAlertChannel,
     MonitoringAlertDelivery,
     MonitoringMaintenanceWindow,
+    MonitoringStatusIncident,
     MonitoringStatusPage,
+    MonitoringTarget,
     Node,
     Server,
     User,
 )
 from schemas.monitoring_alerts import AlertChannelCreate, AlertChannelUpdate
-from schemas.monitoring_status import MonitoringStatusDomainUpdate, MonitoringStatusPageUpdate
+from schemas.monitoring_status import (
+    MonitoringIncidentCreate,
+    MonitoringIncidentUpdateRequest,
+    MonitoringStatusDomainUpdate,
+    MonitoringStatusPageUpdate,
+)
+from schemas.monitoring_targets import MonitoringTargetCreate, MonitoringTargetUpdate
 from services import (
     audit_service,
     monitoring_alert_channel_service,
@@ -43,6 +51,8 @@ from services import (
     monitoring_maintenance_service as maintenance_service,
     monitoring_quota_service,
     monitoring_status_domain_service,
+    monitoring_status_incident_service,
+    monitoring_target_service,
     status_page_service,
 )
 from services.monitoring_alert_channel_service import AlertChannelError
@@ -181,6 +191,14 @@ def _apply_page_update(db: Session, page: MonitoringStatusPage, req: MonitoringS
         page.description = _clean_text(req.description, field="Beschreibung", max_length=_DESCRIPTION_MAX) or None
     if req.published is not None:
         page.published = bool(req.published)
+    provided = req.model_fields_set
+    for field in (
+        "alert_failure_threshold",
+        "alert_recovery_threshold",
+        "alert_cooldown_seconds",
+    ):
+        if field in provided:
+            setattr(page, field, getattr(req, field))
     db.flush()
 
 @router.get("/quota")
@@ -821,6 +839,366 @@ def end_operator_window(
         actor_user_id=user.id,
     )
     return maintenance_service.serialize_window_for_response(window, operator=True)
+
+
+# ── Monitoring-Ziele (Kunden und freie Betreiber-Endpunkte) ─────────────────
+
+
+def _customer_target_or_404(db: Session, server_id: int, target_id: int) -> MonitoringTarget:
+    target = db.get(MonitoringTarget, target_id)
+    if (
+        target is None
+        or target.scope != "customer"
+        or target.server_id != server_id
+    ):
+        raise HTTPException(status_code=404, detail="Monitoring-Ziel nicht gefunden")
+    return target
+
+
+def _operator_target_or_404(db: Session, target_id: int) -> MonitoringTarget:
+    target = db.get(MonitoringTarget, target_id)
+    if target is None or target.scope != "operator":
+        raise HTTPException(status_code=404, detail="Monitoring-Ziel nicht gefunden")
+    return target
+
+
+@router.get("/servers/{server_id}/targets")
+def list_server_targets(
+    server_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> list[dict]:
+    require_server_permission(user, server_id, db, "server.monitoring.manage")
+    _require_customer_scope(db)
+    server = _server_or_404(db, server_id)
+    targets = (
+        db.query(MonitoringTarget)
+        .filter(
+            MonitoringTarget.scope == "customer",
+            MonitoringTarget.server_id == server.id,
+        )
+        .order_by(MonitoringTarget.id.asc())
+        .all()
+    )
+    return [monitoring_target_service.target_to_dict(target) for target in targets]
+
+
+@router.post(
+    "/servers/{server_id}/targets",
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(verify_csrf)],
+)
+def create_server_target(
+    server_id: int,
+    req: MonitoringTargetCreate,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict:
+    require_server_permission(user, server_id, db, "server.monitoring.manage")
+    _require_customer_scope(db)
+    server = _server_or_404(db, server_id)
+    target = monitoring_target_service.create_customer_target(db, user, server, req)
+    audit_service.record_privileged_action(
+        db,
+        user_id=user.id,
+        action="monitoring.target.create",
+        target_type="monitoring_target",
+        target_id=target.id,
+        details={
+            "scope": "customer",
+            "probe_type": target.probe_type,
+            "server_id": server.id,
+            "public_visible": bool(target.public_visible),
+        },
+        commit=False,
+    )
+    db.commit()
+    db.refresh(target)
+    return monitoring_target_service.target_to_dict(target)
+
+
+@router.put(
+    "/servers/{server_id}/targets/{target_id}",
+    dependencies=[Depends(verify_csrf)],
+)
+def update_server_target(
+    server_id: int,
+    target_id: int,
+    req: MonitoringTargetUpdate,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict:
+    require_server_permission(user, server_id, db, "server.monitoring.manage")
+    _require_customer_scope(db)
+    _server_or_404(db, server_id)
+    target = _customer_target_or_404(db, server_id, target_id)
+    target = monitoring_target_service.update_customer_target(db, target, req)
+    audit_service.record_privileged_action(
+        db,
+        user_id=user.id,
+        action="monitoring.target.update",
+        target_type="monitoring_target",
+        target_id=target.id,
+        details={
+            "scope": "customer",
+            "fields": sorted(req.model_fields_set),
+            "public_visible": bool(target.public_visible),
+        },
+        commit=False,
+    )
+    db.commit()
+    db.refresh(target)
+    return monitoring_target_service.target_to_dict(target)
+
+
+@router.delete(
+    "/servers/{server_id}/targets/{target_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[Depends(verify_csrf)],
+)
+def delete_server_target(
+    server_id: int,
+    target_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> Response:
+    require_server_permission(user, server_id, db, "server.monitoring.manage")
+    _require_customer_scope(db)
+    _server_or_404(db, server_id)
+    target = _customer_target_or_404(db, server_id, target_id)
+    probe_type = target.probe_type
+    monitoring_target_service.delete_target(db, target)
+    audit_service.record_privileged_action(
+        db,
+        user_id=user.id,
+        action="monitoring.target.delete",
+        target_type="monitoring_target",
+        target_id=target_id,
+        details={"scope": "customer", "probe_type": probe_type},
+        commit=False,
+    )
+    db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.get("/operator/targets")
+def list_operator_targets(
+    db: Session = Depends(get_db),
+    _: User = Depends(_operator_guard),
+) -> list[dict]:
+    _require_operator_scope(db)
+    targets = (
+        db.query(MonitoringTarget)
+        .filter(MonitoringTarget.scope == "operator")
+        .order_by(MonitoringTarget.id.asc())
+        .all()
+    )
+    return [monitoring_target_service.target_to_dict(target) for target in targets]
+
+
+@router.post(
+    "/operator/targets",
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(verify_csrf)],
+)
+def create_operator_target(
+    req: MonitoringTargetCreate,
+    db: Session = Depends(get_db),
+    user: User = Depends(_operator_guard),
+) -> dict:
+    _require_operator_scope(db)
+    target = monitoring_target_service.create_operator_target(db, req)
+    audit_service.record_privileged_action(
+        db,
+        user_id=user.id,
+        action="monitoring.target.create",
+        target_type="monitoring_target",
+        target_id=target.id,
+        details={
+            "scope": "operator",
+            "probe_type": target.probe_type,
+            "public_visible": bool(target.public_visible),
+        },
+        commit=False,
+    )
+    db.commit()
+    db.refresh(target)
+    return monitoring_target_service.target_to_dict(target)
+
+
+@router.put(
+    "/operator/targets/{target_id}",
+    dependencies=[Depends(verify_csrf)],
+)
+def update_operator_target(
+    target_id: int,
+    req: MonitoringTargetUpdate,
+    db: Session = Depends(get_db),
+    user: User = Depends(_operator_guard),
+) -> dict:
+    _require_operator_scope(db)
+    target = _operator_target_or_404(db, target_id)
+    target = monitoring_target_service.update_operator_target(db, target, req)
+    audit_service.record_privileged_action(
+        db,
+        user_id=user.id,
+        action="monitoring.target.update",
+        target_type="monitoring_target",
+        target_id=target.id,
+        details={"scope": "operator", "fields": sorted(req.model_fields_set)},
+        commit=False,
+    )
+    db.commit()
+    db.refresh(target)
+    return monitoring_target_service.target_to_dict(target)
+
+
+@router.delete(
+    "/operator/targets/{target_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[Depends(verify_csrf)],
+)
+def delete_operator_target(
+    target_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(_operator_guard),
+) -> Response:
+    _require_operator_scope(db)
+    target = _operator_target_or_404(db, target_id)
+    probe_type = target.probe_type
+    monitoring_target_service.delete_target(db, target)
+    audit_service.record_privileged_action(
+        db,
+        user_id=user.id,
+        action="monitoring.target.delete",
+        target_type="monitoring_target",
+        target_id=target_id,
+        details={"scope": "operator", "probe_type": probe_type},
+        commit=False,
+    )
+    db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+# ── Statusvorfaelle (automatisch und manuell) ────────────────────────────────
+
+
+def _load_incident_for_user(
+    db: Session, user: User, incident_id: int
+) -> MonitoringStatusIncident:
+    incident = db.get(MonitoringStatusIncident, incident_id)
+    if incident is None:
+        raise HTTPException(status_code=404, detail="Statusvorfall nicht gefunden")
+    _require_scope_access(db, user, incident.scope)
+    if incident.scope == "customer" and incident.owner_user_id != user.id:
+        raise HTTPException(status_code=404, detail="Statusvorfall nicht gefunden")
+    return incident
+
+
+@router.get("/incidents")
+def list_status_incidents(
+    scope: str = Query(default="customer"),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> list[dict]:
+    _require_scope_access(db, user, scope)
+    query = db.query(MonitoringStatusIncident).filter(
+        MonitoringStatusIncident.scope == scope
+    )
+    if scope == "customer":
+        query = query.filter(MonitoringStatusIncident.owner_user_id == user.id)
+    rows = (
+        query.order_by(
+            MonitoringStatusIncident.started_at.desc(),
+            MonitoringStatusIncident.id.desc(),
+        )
+        .limit(100)
+        .all()
+    )
+    return [monitoring_status_incident_service.incident_to_dict(db, row) for row in rows]
+
+
+@router.post(
+    "/incidents",
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(verify_csrf)],
+)
+def create_status_incident(
+    req: MonitoringIncidentCreate,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict:
+    _require_scope_access(db, user, req.scope)
+    if req.scope == "customer":
+        page = status_page_service.ensure_customer_page(db, user)
+        owner_user_id: int | None = user.id
+    else:
+        page = status_page_service.ensure_operator_page(db)
+        owner_user_id = None
+    try:
+        incident = monitoring_status_incident_service.create_manual_incident(
+            db,
+            scope=req.scope,
+            title=req.title,
+            summary=req.summary,
+            impact=req.impact,
+            status=req.status,
+            owner_user_id=owner_user_id,
+            status_page_id=page.id,
+            created_by_user_id=user.id,
+            started_at=req.started_at,
+        )
+    except ValueError as exc:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    audit_service.record_privileged_action(
+        db,
+        user_id=user.id,
+        action="monitoring.incident.create",
+        target_type="monitoring_status_incident",
+        target_id=incident.id,
+        details={"scope": incident.scope, "impact": incident.impact, "status": incident.status},
+        commit=False,
+    )
+    db.commit()
+    db.refresh(incident)
+    return monitoring_status_incident_service.incident_to_dict(db, incident)
+
+
+@router.post(
+    "/incidents/{incident_id}/updates",
+    dependencies=[Depends(verify_csrf)],
+)
+def add_status_incident_update(
+    incident_id: int,
+    req: MonitoringIncidentUpdateRequest,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict:
+    incident = _load_incident_for_user(db, user, incident_id)
+    try:
+        monitoring_status_incident_service.add_incident_update(
+            db,
+            incident,
+            status=req.status,
+            message=req.message,
+            created_by_user_id=user.id,
+        )
+    except ValueError as exc:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    audit_service.record_privileged_action(
+        db,
+        user_id=user.id,
+        action="monitoring.incident.update",
+        target_type="monitoring_status_incident",
+        target_id=incident.id,
+        details={"scope": incident.scope, "status": incident.status},
+        commit=False,
+    )
+    db.commit()
+    db.refresh(incident)
+    return monitoring_status_incident_service.incident_to_dict(db, incident)
 
 
 # ── Alarmkanaele (Phase 4.4) ────────────────────────────────────────────────
