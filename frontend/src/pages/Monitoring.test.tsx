@@ -1,4 +1,4 @@
-import { render, screen, waitFor, fireEvent } from '@testing-library/react'
+import { act, render, screen, waitFor, fireEvent } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { api } from '@/api/client'
@@ -203,6 +203,31 @@ describe('Monitoring-Seite', () => {
     fireEvent.click(screen.getByRole('tab', { name: 'Betreiberbereich' }))
     await waitFor(() => {
       expect(screen.getByLabelText('Titel (SEO)')).toHaveValue('Betreiberstatus')
+    })
+  })
+
+  it('wechselt auf den sichtbaren Bereich, wenn der gewählte Bereich wegfällt', async () => {
+    mockApi()
+    setPermissions({
+      is_owner: false,
+      global_keys: ['monitoring.status_page.manage', 'monitoring.operator.manage'],
+    })
+    renderMonitoring()
+
+    await waitFor(() => {
+      expect(screen.getByLabelText('Titel (SEO)')).toHaveValue('Kundenstatus')
+    })
+    fireEvent.click(screen.getByRole('tab', { name: 'Betreiberbereich' }))
+    await waitFor(() => {
+      expect(screen.getByLabelText('Titel (SEO)')).toHaveValue('Betreiberstatus')
+    })
+
+    act(() => {
+      setSwitches(true, false)
+    })
+
+    await waitFor(() => {
+      expect(screen.getByLabelText('Titel (SEO)')).toHaveValue('Kundenstatus')
     })
   })
 })

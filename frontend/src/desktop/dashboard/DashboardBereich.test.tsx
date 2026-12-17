@@ -39,6 +39,7 @@ vi.mock('@/pages/settings/AiTab', () => ({ AiTab: () => <div data-testid="ai-set
 vi.mock('@/pages/PanelBackups', () => ({ PanelBackups: () => <div data-testid="panel-backups-seite" /> }))
 vi.mock('@/pages/PanelDatabase', () => ({ PanelDatabase: () => <div data-testid="panel-datenbank-seite" /> }))
 vi.mock('@/pages/Passes', () => ({ Passes: () => <div data-testid="paesse-seite" /> }))
+vi.mock('@/pages/Monitoring', () => ({ Monitoring: () => <div data-testid="monitoring-seite" /> }))
 
 import { DEFAULT_PUBLIC_SETTINGS, usePublicSettingsStore } from '@/stores/publicSettingsStore'
 
@@ -145,6 +146,7 @@ describe('DashboardBereich', () => {
     ['/blueprints', 'blueprints-seite'],
     ['/passes', 'paesse-seite'],
     ['/paesse', 'paesse-seite'],
+    ['/monitoring', 'monitoring-seite'],
   ])('rendert %s mit der Panel-Seite %s', async (pfad, testid) => {
     useAuthStore.setState({ user: BETREIBER, isAuthenticated: true, isLoading: false })
     rechteSetzen({ is_owner: true })
