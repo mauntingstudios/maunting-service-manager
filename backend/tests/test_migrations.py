@@ -2206,6 +2206,165 @@ def test_maintenance_mode_migration_roundtrip(pg_wegwerf):
         settings.database_url = vorher
 
 
+def test_domain_consumers_migration_adopts_status_domains_and_unifies_base_domain(pg_wegwerf):
+    """Migration 20261217_03 uebernimmt Status-Domains idempotent in den Domain-Kern."""
+    from pathlib import Path
+
+    from alembic import command
+    from sqlalchemy import create_engine, text
+    from sqlalchemy.orm import Session
+
+    import models  # noqa: F401
+    from config import settings
+    from database import Base
+    from models import (
+        DomainAssignment,
+        MonitoringStatusPage,
+        PanelSetting,
+        User,
+        UserDomain,
+    )
+
+    db_url = pg_wegwerf("domain-consumers")
+    vorher = settings.database_url
+    settings.database_url = db_url
+    config = _memory_migration_config(Path(__file__).resolve().parent.parent)
+    engine = create_engine(db_url)
+    try:
+        Base.metadata.create_all(engine)
+        command.stamp(config, "head")
+        command.downgrade(config, "20261217_02")
+
+        with Session(engine) as session:
+            owner = User(
+                username="dc-owner",
+                password_hash="x",
+                is_owner=True,
+                is_active=True,
+            )
+            customer = User(
+                username="dc-customer",
+                password_hash="x",
+                is_active=True,
+            )
+            session.add_all([owner, customer])
+            session.flush()
+            session.add_all(
+                [
+                    PanelSetting(
+                        key="shop_policy_auto_subdomain_zone",
+                        value="shop.example.de",
+                    ),
+                    PanelSetting(
+                        key="frontend_preview_domain", value="preview.example.de"
+                    ),
+                    PanelSetting(
+                        key="cloudflare_default_zone", value="cf.example.de"
+                    ),
+                    # Kollision: Domain gehoert bereits einem anderen Konto.
+                    UserDomain(
+                        owner_user_id=customer.id,
+                        domain="status.operator.de",
+                        verify_token="other-token",
+                        verified=True,
+                    ),
+                ]
+            )
+            customer_page = MonitoringStatusPage(
+                scope="customer",
+                owner_user_id=customer.id,
+                slug="dc-customer",
+                title="Kunde",
+                published=True,
+                custom_domain="status.kunde.de",
+                custom_domain_verified=True,
+                custom_domain_verification_token="kunden-token",
+            )
+            operator_page = MonitoringStatusPage(
+                scope="operator",
+                title="Betreiber",
+                published=True,
+                custom_domain="status.operator.de",
+                custom_domain_verified=False,
+            )
+            session.add_all([customer_page, operator_page])
+            session.commit()
+            owner_id = owner.id
+            customer_id = customer.id
+            customer_page_id = customer_page.id
+
+        command.upgrade(config, "head")
+
+        with engine.connect() as conn:
+            settings_map = dict(
+                conn.execute(
+                    text("SELECT key, value FROM panel_settings")
+                ).all()
+            )
+            assert settings_map.get("monitoring_status_base_domain") == "shop.example.de"
+            assert "shop_policy_auto_subdomain_zone" not in settings_map
+            assert "frontend_preview_domain" not in settings_map
+            assert settings_map.get("cloudflare_default_zone") == "cf.example.de"
+
+            adopted = conn.execute(
+                text(
+                    "SELECT owner_user_id, verified, verify_token FROM user_domains "
+                    "WHERE domain = 'status.kunde.de'"
+                )
+            ).mappings().one()
+            assert adopted["owner_user_id"] == customer_id
+            assert adopted["verified"] is True
+            assert adopted["verify_token"] == "kunden-token"
+
+            assignment = conn.execute(
+                text(
+                    "SELECT domain_id, purpose, hostname, target_type, target_id, state "
+                    "FROM domain_assignments WHERE hostname = 'status.kunde.de'"
+                )
+            ).mappings().one()
+            assert assignment["purpose"] == "monitoring_status"
+            assert assignment["target_type"] == "status_page"
+            assert assignment["target_id"] == str(customer_page_id)
+            assert assignment["state"] == "active"
+
+            # Kollision wird uebersprungen; Altspalte bleibt unangetastet.
+            operator_assignment = conn.execute(
+                text(
+                    "SELECT COUNT(*) FROM domain_assignments "
+                    "WHERE hostname = 'status.operator.de'"
+                )
+            ).scalar_one()
+            assert operator_assignment == 0
+            operator_domain_owner = conn.execute(
+                text(
+                    "SELECT owner_user_id FROM user_domains "
+                    "WHERE domain = 'status.operator.de'"
+                )
+            ).scalar_one()
+            assert operator_domain_owner == customer_id
+
+        # Erneuter Lauf (Downgrade ist datenerhaltend) legt nichts doppelt an.
+        command.downgrade(config, "20261217_02")
+        command.upgrade(config, "head")
+        with Session(engine) as session:
+            domains = (
+                session.query(UserDomain)
+                .filter(UserDomain.domain == "status.kunde.de")
+                .all()
+            )
+            assignments = (
+                session.query(DomainAssignment)
+                .filter(DomainAssignment.hostname == "status.kunde.de")
+                .all()
+            )
+            assert len(domains) == 1
+            assert len(assignments) == 1
+            assert owner_id is not None
+    finally:
+        engine.dispose()
+        settings.database_url = vorher
+
+
 def test_user_domains_migration_roundtrip(pg_wegwerf):
     """Migration 20261217_02 legt user_domains, domain_assignments und Rollen-Kontingent an."""
     from pathlib import Path
