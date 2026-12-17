@@ -97,6 +97,7 @@ export function SelfHostingDocs() {
           { id: 'e2ee-delivery-state', label: t('docsSelfHosting.e2eeState.title') },
           { id: 'docs-sidecar', label: t('docsSelfHosting.docsSidecar.title') },
           { id: 'push-notifications', label: t('docsSelfHosting.push.title') },
+          { id: 'monitoring', label: t('docsSelfHosting.monitoring.title') },
           { id: 'smart-system', label: t('docsSelfHosting.smartSystem.title') },
           { id: 'secure-browser', label: t('docsSelfHosting.secureBrowser.title') },
           { id: 'einvoice-toolchain', label: t('docsSelfHosting.einvoiceToolchain.title') },
@@ -622,6 +623,39 @@ export function SelfHostingDocs() {
             </div>
           ))}
         </dl>
+      </section>
+
+      {/* Monitoring und oeffentliche Statusseiten (Phase 4). Kurzfassung der
+          Betriebspunkte; die vollstaendige Referenz liegt im Repository. */}
+      <section aria-labelledby="monitoring" className="msm-card mb-10 p-5 sm:p-6">
+        <div className="flex items-start gap-3">
+          <Globe className="mt-0.5 h-5 w-5 shrink-0 text-primary" />
+          <div>
+            <h2 id="monitoring" className={`${SPRUNGZIEL_ABSTAND} font-headline text-headline-md text-on-surface`}>
+              {t('docsSelfHosting.monitoring.title')}
+            </h2>
+            <p className="mt-2 max-w-3xl text-sm leading-6 text-on-surface-variant">
+              {t('docsSelfHosting.monitoring.intro')}
+            </p>
+          </div>
+        </div>
+        <dl className="mt-5 grid gap-px overflow-hidden rounded-xl border border-outline-variant bg-outline-variant md:grid-cols-2">
+          {(['scopes', 'statusPages', 'maintenance', 'operations'] as const).map(item => (
+            <div key={item} className="bg-surface-container p-4">
+              <dt className="text-sm font-semibold text-on-surface">{t(`docsSelfHosting.monitoring.${item}.title`)}</dt>
+              <dd className="mt-1 text-sm leading-6 text-on-surface-variant">{t(`docsSelfHosting.monitoring.${item}.body`)}</dd>
+            </div>
+          ))}
+        </dl>
+        <a
+          href={t('docsSelfHosting.monitoring.referenceUrl')}
+          target="_blank"
+          rel="noreferrer"
+          className={buttonClasses('secondary', 'md', 'mt-5')}
+        >
+          <Globe className="h-4 w-4" />
+          {t('docsSelfHosting.monitoring.referenceLink')}
+        </a>
       </section>
 
       {/* Die Desktop-App. Sie ist optional, und die beiden Punkte, die im

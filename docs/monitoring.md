@@ -359,7 +359,7 @@ messages; unknown technical values remain plain text.
 in responses, logs or the delivery log. Delivery re-checks the target and DNS
 (SSRF and DNS rebinding protection). Customers can use Discord only when their
 tier or role enables `monitoring_discord_alerts_enabled`; for operators the
-owner quota applies. Deliveries retry up to three times with backoff on `429`
+owner quota applies. Deliveries make up to three attempts with backoff on `429`
 and `5xx`; other `4xx` responses fail immediately.
 
 ## Public Status Pages
@@ -523,7 +523,7 @@ handle /s/* {
 ```
 
 `Caddyfile.template` and `install.sh` contain these blocks. `update.sh` does not
-rewrite the Caddy site and warns when `handle /status*` or
+rewrite the Caddy site and warns when `handle /status*`, `handle /s/*` or
 `log { output discard }` is missing. In that case run `install.sh` again with the
 same parameters, for example:
 

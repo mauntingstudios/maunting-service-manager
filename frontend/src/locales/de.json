@@ -7606,6 +7606,28 @@
         "sums": "SHA-256-Prüfsummen zur Prüfung aller drei Archive vor der Installation."
       }
     },
+    "monitoring": {
+      "title": "Monitoring und öffentliche Statusseiten",
+      "intro": "Betreiber- und Kunden-Monitoring (Phase 4) nutzen dieselben Tabellen, Alarmwege und Statusseiten. Die vollständige Referenz steht in docs/de-docs/monitoring.md (English: docs/monitoring.md).",
+      "scopes": {
+        "title": "Zwei Bereiche",
+        "body": "Betreiber-Monitoring (monitoring_operator_enabled) prüft Panel, aktive Module und Nodes unter /status. Kunden-Monitoring (monitoring_customer_enabled) prüft Ziele auf Kundenservern über den Guardian und veröffentlicht je Konto /s/<slug>. Beide Schalter stehen standardmäßig auf true."
+      },
+      "statusPages": {
+        "title": "Statusseiten und Domains",
+        "body": "Öffentliche Statusseiten nutzen nur Statuspfade; eigene Domains werden per TXT (_msm-verify.<domain>) und A-Record geprüft. Wildcard-DNS und TLS für <slug>.<zone> legt das Panel nicht an — monitoring_status_auto_subdomain_enabled erst einschalten, wenn das Wildcard-Zertifikat steht."
+      },
+      "maintenance": {
+        "title": "Wartung und Alarme",
+        "body": "Wartungsfenster unterdrücken Alarme und Incidents für Server, Nodes, Komponenten oder das Panel. Alarmkanäle sind E-Mail (SMTP oder Resend) und Discord-Webhook; Zustellungen werden protokolliert und bei 429/5xx bis zu drei Mal versucht."
+      },
+      "operations": {
+        "title": "Betrieb bei bestehenden Installationen",
+        "body": "Die Migrationen 20261216_03 bis 20261217_01 laufen beim Panel-Start automatisch. Caddy braucht handle /status*, handle /s/* und log { output discard }; update.sh warnt, wenn ein Block fehlt, und install.sh schreibt die Site neu."
+      },
+      "referenceLink": "Zur Monitoring-Referenz",
+      "referenceUrl": "https://github.com/mauntingstudios/maunting-service-manager/blob/main/docs/de-docs/monitoring.md"
+    },
     "smartSystem": {
       "title": "MSS — Maunting Smart System (Desktop-App)",
       "intro": "Optionale Desktop-App für Windows: derselbe Dauerchat wie im Browser, ein offline trainiertes Wake-Wort und Arbeit in einem Ordner, den der Benutzer selbst freigibt. Die App ersetzt das Panel nicht — sie ist ein zweiter Weg in dieselbe Unterhaltung, mit denselben Rechten und einem Rechner daran.",

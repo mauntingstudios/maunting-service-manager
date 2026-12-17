@@ -259,4 +259,20 @@ describe('SelfHostingDocs', () => {
     renderPage()
     expect(screen.getByRole('heading', { name: 'Anthropic (Claude) & KI-Schutzmaßnahmen' })).toBeInTheDocument()
   })
+
+  it('dokumentiert Monitoring, Statusseiten und die Caddy-Pflichtblöcke', async () => {
+    renderPage()
+
+    expect(document.querySelector('a[href="#monitoring"]')).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Monitoring and public status pages' })).toBeInTheDocument()
+    expect(screen.getByText(/Caddy needs handle \/status\*, handle \/s\/\* and log \{ output discard \}/)).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: /monitoring reference/i })).toHaveAttribute(
+      'href',
+      'https://github.com/mauntingstudios/maunting-service-manager/blob/main/docs/monitoring.md',
+    )
+
+    await i18n.changeLanguage('de')
+    renderPage()
+    expect(screen.getByRole('heading', { name: 'Monitoring und öffentliche Statusseiten' })).toBeInTheDocument()
+  })
 })
