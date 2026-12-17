@@ -326,6 +326,88 @@ def validate_monitoring_retention_days(key: str, value: object) -> str:
     return str(days)
 
 
+#: Schwellenwerte und Cooldown der Alarm-Pipeline (Phase 4.4, Einstellungen mit Defaults).
+MONITORING_ALERT_DEFAULTS: dict[str, int] = {
+    "monitoring_alert_failure_threshold": 3,
+    "monitoring_alert_recovery_threshold": 2,
+    "monitoring_alert_cooldown_seconds": 300,
+}
+MONITORING_ALERT_MAX_THRESHOLD = 100
+MONITORING_ALERT_MAX_COOLDOWN_SECONDS = 86400
+
+
+def _parse_alert_int(raw: str | None, default: int, *, low: int, high: int) -> int:
+    try:
+        value = int(str(raw).strip())
+    except (TypeError, ValueError):
+        return default
+    if value < low or value > high:
+        return default
+    return value
+
+
+def monitoring_alert_settings(db: Session | None = None) -> dict[str, int]:
+    """Globale Alarm-Schwellenwerte samt Cooldown (Defaults: 3 / 2 / 300 s)."""
+    all_db = PanelSettingsService.get_all(db=db)
+    return {
+        "monitoring_alert_failure_threshold": _parse_alert_int(
+            all_db.get("monitoring_alert_failure_threshold"),
+            MONITORING_ALERT_DEFAULTS["monitoring_alert_failure_threshold"],
+            low=1,
+            high=MONITORING_ALERT_MAX_THRESHOLD,
+        ),
+        "monitoring_alert_recovery_threshold": _parse_alert_int(
+            all_db.get("monitoring_alert_recovery_threshold"),
+            MONITORING_ALERT_DEFAULTS["monitoring_alert_recovery_threshold"],
+            low=1,
+            high=MONITORING_ALERT_MAX_THRESHOLD,
+        ),
+        "monitoring_alert_cooldown_seconds": _parse_alert_int(
+            all_db.get("monitoring_alert_cooldown_seconds"),
+            MONITORING_ALERT_DEFAULTS["monitoring_alert_cooldown_seconds"],
+            low=0,
+            high=MONITORING_ALERT_MAX_COOLDOWN_SECONDS,
+        ),
+    }
+
+
+def monitoring_alert_cooldown_seconds(db: Session | None = None) -> int:
+    return monitoring_alert_settings(db=db)["monitoring_alert_cooldown_seconds"]
+
+
+def monitoring_maintenance_notifications_enabled(db: Session | None = None) -> bool:
+    """Ob Wartungsbeginn/-ende einmalig gemeldet werden (Standard: an)."""
+    return (
+        PanelSettingsService.get(
+            "monitoring_maintenance_notifications_enabled", "true", db=db
+        )
+        != "false"
+    )
+
+
+def validate_monitoring_alert_setting(key: str, value: object) -> str:
+    """Prueft Schwellenwert/Cooldown und gibt den Wert als Text zurueck."""
+    default = MONITORING_ALERT_DEFAULTS.get(key)
+    if default is None:
+        raise ValueError(f"Unbekannte Alarm-Einstellung: {key}")
+    if isinstance(value, bool):
+        raise ValueError("Alarm-Einstellung muss eine ganze Zahl sein")
+    try:
+        parsed = int(str(value).strip())
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Alarm-Einstellung muss eine ganze Zahl sein") from exc
+    if key == "monitoring_alert_cooldown_seconds":
+        if parsed < 0 or parsed > MONITORING_ALERT_MAX_COOLDOWN_SECONDS:
+            raise ValueError(
+                f"Cooldown muss zwischen 0 und {MONITORING_ALERT_MAX_COOLDOWN_SECONDS} Sekunden liegen"
+            )
+    elif parsed < 1 or parsed > MONITORING_ALERT_MAX_THRESHOLD:
+        raise ValueError(
+            f"Schwellenwert muss zwischen 1 und {MONITORING_ALERT_MAX_THRESHOLD} liegen"
+        )
+    return str(parsed)
+
+
 class PanelEncryptedKeySetting:
     """Gemeinsame Verwaltung DIS-verschlüsselter Panel-API-Keys mit ENV-Fallback.
 

@@ -80,6 +80,10 @@ class PanelSettingsResponse(BaseModel):
     monitoring_probe_retention_days: int = 7
     monitoring_hourly_retention_days: int = 90
     monitoring_daily_retention_days: int = 365
+    monitoring_alert_failure_threshold: int = 3
+    monitoring_alert_recovery_threshold: int = 2
+    monitoring_alert_cooldown_seconds: int = 300
+    monitoring_maintenance_notifications_enabled: bool = True
     default_pass_name: str = "Maunting Pass"
     # Nativer Shop: oeffentliche Storefront unter `/`. Standardmaessig deaktiviert; aus = `/` fuehrt ins Panel.
     shop_enabled: bool = False
@@ -135,6 +139,10 @@ class PanelSettingsUpdate(BaseModel):
     monitoring_probe_retention_days: int | None = None
     monitoring_hourly_retention_days: int | None = None
     monitoring_daily_retention_days: int | None = None
+    monitoring_alert_failure_threshold: int | None = None
+    monitoring_alert_recovery_threshold: int | None = None
+    monitoring_alert_cooldown_seconds: int | None = None
+    monitoring_maintenance_notifications_enabled: bool | None = None
     shop_enabled: bool | None = None
     external_shop_url: str | None = None
     seasonal_enabled: bool | None = None
