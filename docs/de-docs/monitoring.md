@@ -30,7 +30,7 @@ idempotent in `monitoring_targets` (`scope = operator`, stabiler `target_key`):
 | Gruppe | Prüfpunkte |
 | --- | --- |
 | Panel-Kern | Panel-API/Web-UI, PostgreSQL, DIS-Sidecar, Festplattenreserve; Redis und `msm-worker` nur, wenn aktiv |
-| Module | Maunting Search (SearXNG), Dokumente-Collab (Hocuspocus), Anrufe (LiveKit), Shop; jeweils nur, wenn das Modul aktiv ist |
+| Module | Maunting Search (SearXNG), Dokumente-Collab (Hocuspocus), Anrufe (LiveKit), Shop; jeweils nur, wenn das Modul aktiv ist. Der Shop gilt erst als gesund, wenn Katalog und öffentliche Richtlinien im Panel-Prozess erreichbar sind |
 | Nodes | Agent-Heartbeat und Docker je Node, Erreichbarkeit zusätzlich bei gesetzter `public_ping_url` |
 
 Nicht mehr vorhandene oder deaktivierte Ziele werden abgeschaltet, die Historie
@@ -68,6 +68,13 @@ steuern die Aufbewahrung:
 | `monitoring_probe_retention_days` | 7 Tage | 1 bis 3650 |
 | `monitoring_hourly_retention_days` | 90 Tage | 1 bis 3650 |
 | `monitoring_daily_retention_days` | 365 Tage | 1 bis 3650 |
+
+Stundenwerte zählen Ausfall- und Wartungsintervalle über die Stundengrenze
+fort, ohne Zeit doppelt zu zählen; dafür wird der letzte Stand vor dem
+Auswertungsfenster als Vorgänger geladen. Tageswerte gewichten
+Durchschnitts- und p95-Latenz nur mit erfolgreichen Proben
+(`success_count`), nicht mit allen Proben. Die Tagesaufbewahrung behält genau
+die eingestellte Zahl Kalendertage (Standard 365).
 
 Die öffentliche Uptime-Historie einer Kunden-Seite ist zusätzlich auf
 `monitoring_uptime_history_days` des Kontos begrenzt.
@@ -203,8 +210,12 @@ Betreiberfenster auf demselben Server bleiben ihnen verborgen (`404`).
 
 Während des Fensters werden Fehlproben als `maintenance` gespeichert und lösen
 weder Alarm noch öffentlichen Vorfall aus. Die Statusseite zeigt das
-Wartungs-Badge, den Titel und den öffentlichen Grund. Nach dem Ende zählen
-neue Fehlproben wieder normal.
+Wartungs-Badge, den Titel und den öffentlichen Grund. Auf der Kunden-Seite
+wirken Server-, Node-, Komponenten- und Panel-Fenster gleichermaßen; auf der
+Betreiber-Seite werden Server-Node und Komponenten-Mapping berücksichtigt.
+Bleibt die letzte Probe eine Wartungsprobe, zeigen beide Seiten weiter
+`Wartung` statt eines Ausfalls. Nach dem Ende zählen neue Fehlproben wieder
+normal.
 
 ### Betreiber-Wartung
 
@@ -219,7 +230,10 @@ Betreiber-Schalter. Sie kennt vier Geltungsbereiche:
   `shutdown_servers` und startet sie beim Ablauf mit `restart_on_end` wieder,
   entsprechend einem manuellen Ende mit `restart_servers`.
 - **Komponente**: `.../components/{component_key}/start|schedule|end` mit
-  `shop`, `search`, `docs` oder `backups`.
+  `shop`, `search`, `docs` oder `calls`. Modulziele werden über dasselbe
+  Mapping abgedeckt: `module:shop` → `shop`, `module:search` → `search`,
+  `module:docs_collab` → `docs`, `module:calls_livekit` → `calls`. Alarme,
+  Proben, Rollups und Statusseiten nutzen dieses Mapping.
 - **Panel**: `.../panel/start|schedule|end`.
 
 Die Betreiber-Endpunkte treffen nur Betreiberfenster (`user_id IS NULL`), nie
@@ -278,11 +292,16 @@ Fehlprobe. Nach `monitoring_alert_failure_threshold` Fehlschlägen wird der
 Ausfall bestätigt: Es entsteht ein Ausfallalarm und, sofern das Ziel öffentlich
 sichtbar und mit einer Statusseite verknüpft ist, ein neutraler automatischer
 Statusvorfall. Nach `monitoring_alert_recovery_threshold` Erfolgen folgt die
-Entwarnung und der Vorfall wird geschlossen. Innerhalb des Cooldowns wird kein
-weiterer Ausfallalarm für dasselbe Ziel zugestellt; hält der Ausfall über den
-Cooldown hinaus an, kommt der Alarm einmal erneut. Ein automatischer Vorfall
-wird nicht doppelt angelegt. Bei aktiver Wartung sind Alarme und Vorfall
-unterdrückt.
+Entwarnung und der Vorfall wird geschlossen; eine Entwarnungsnachricht wird
+nur zugestellt, wenn zuvor tatsächlich ein Ausfallalarm versendet wurde. Ein
+Erfolg mit mindestens 1000 ms Latenz gilt als `degraded` (Beeinträchtigung)
+und löst beim Zustandswechsel den Ereignistyp `degraded` aus. Innerhalb des
+Cooldowns wird kein weiterer Ausfallalarm für dasselbe Ziel zugestellt; hält
+der Ausfall über den Cooldown hinaus an, kommt der Alarm einmal erneut. Ein
+automatischer Vorfall wird nicht doppelt angelegt. Bei aktiver Wartung sind
+Alarme und Vorfall unterdrückt. Die Alarmauswertung ist je Ziel über den
+Alarmzustand serialisiert; ein Fehler in der Auswertung verwirft die bereits
+gespeicherte Probe nicht.
 
 Kanäle werden über `/api/monitoring/alert-channels` verwaltet (`scope=customer`
 oder `operator`), Testnachrichten über `POST /api/monitoring/alert-channels/{id}/test`,
@@ -326,7 +345,9 @@ Tagline) aus dem bestehenden Branding-System. Dazu gehören:
 Die Betreiber-Seite zeigt die veröffentlichten Betreiber-Ziele nach Gruppen,
 aktive und geplante Wartungen sowie öffentliche Vorfälle. Sie ist auch dann
 sichtbar, wenn noch keine eigene Seite gespeichert wurde; der Schalter
-`monitoring_operator_enabled` muss an sein.
+`monitoring_operator_enabled` muss an sein. Langsame Erfolgsproben ab 1000 ms
+erscheinen als `Beeinträchtigt`; letzte Wartungsproben bleiben als `Wartung`
+sichtbar.
 
 ### Kunden-Seite
 
@@ -485,7 +506,7 @@ Im Worker-Modus (`MSM_WORKER_MODE=worker`) laufen die Monitoring-Jobs:
 | Job | Takt | Aufgabe |
 | --- | --- | --- |
 | `global_monitoring_operator_checks` | alle 30 s | fällige Betreiber-Ziele prüfen und Proben schreiben |
-| `global_monitoring_rollups` | stündlich, Minute 5 (UTC) | Stundenwerte (3 h Rückblick) und Tageswerte (2 Tage) verdichten |
+| `global_monitoring_rollups` | stündlich, Minute 5 (UTC) | Stundenwerte (48 h Rückblick, idempotent) und Tageswerte (2 Tage) verdichten |
 | `global_monitoring_retention` | täglich 03:30 UTC | abgelaufene Proben und Verdichtungen nach den drei Fristen löschen |
 | `global_maintenance_windows` | alle 30 s | geplante Fenster starten, abgelaufene beenden, Panel-Drain erneuern, fällige Fenster bei ausgeschaltetem Bereich abbrechen |
 

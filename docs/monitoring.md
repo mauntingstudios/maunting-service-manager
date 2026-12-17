@@ -29,7 +29,7 @@ targets from the current panel and node state and syncs them idempotently into
 | Group | Checks |
 | --- | --- |
 | Panel core | Panel API/Web UI, PostgreSQL, DIS sidecar, disk reserve; Redis and `msm-worker` only when active |
-| Modules | Maunting Search (SearXNG), Documents collab (Hocuspocus), Calls (LiveKit), Shop; only when the module is active |
+| Modules | Maunting Search (SearXNG), Documents collab (Hocuspocus), Calls (LiveKit), Shop; only when the module is active. The shop is healthy only when its catalog and public policy are reachable in the panel process |
 | Nodes | Agent heartbeat and Docker per node, plus reachability when `public_ping_url` is set |
 
 Removed or disabled targets are switched off; history is kept. The worker
@@ -62,6 +62,12 @@ failures, latency, maintenance minutes). Three settings control retention:
 | `monitoring_probe_retention_days` | 7 days | 1 to 3650 |
 | `monitoring_hourly_retention_days` | 90 days | 1 to 3650 |
 | `monitoring_daily_retention_days` | 365 days | 1 to 3650 |
+
+Hourly values carry outage and maintenance intervals across the hour
+boundary without counting time twice; the last sample before the evaluation
+window is loaded as predecessor. Daily values weight average and p95 latency
+only by successful probes (`success_count`), not by all probes. Daily
+retention keeps exactly the configured number of calendar days (default 365).
 
 The public uptime history on a customer page is additionally limited by the
 account's `monitoring_uptime_history_days`.
@@ -191,8 +197,11 @@ the same server stay hidden from them (`404`).
 
 During the window, failed probes are stored as `maintenance` and trigger neither
 an alert nor a public incident. The status page shows the maintenance badge,
-title and public reason. After the window ends, new failed probes count
-normally again.
+title and public reason. On customer pages, server, node, component and panel
+windows apply equally; the operator page resolves the server node and the
+component mapping. If the latest probe remains a maintenance probe, both pages
+keep showing `maintenance` instead of an outage. After the window ends, new
+failed probes count normally again.
 
 ### Operator Maintenance
 
@@ -207,7 +216,10 @@ switch. It has four scopes:
   window expires when `restart_on_end` is set, matching a manual end with
   `restart_servers`.
 - **Component**: `.../components/{component_key}/start|schedule|end` with
-  `shop`, `search`, `docs` or `backups`.
+  `shop`, `search`, `docs` or `calls`. Module targets use the same mapping:
+  `module:shop` → `shop`, `module:search` → `search`, `module:docs_collab` →
+  `docs`, `module:calls_livekit` → `calls`. Alerts, probes, rollups and status
+  pages all use this mapping.
 - **Panel**: `.../panel/start|schedule|end`.
 
 Operator end endpoints only match operator windows (`user_id IS NULL`), never
@@ -263,10 +275,14 @@ Alerts are triggered by state changes, not by every failed probe. After
 alert is created and, if the target is publicly visible and linked to a status
 page, a neutral automatic status incident is opened. After
 `monitoring_alert_recovery_threshold` successes, recovery is sent and the
-incident is resolved. Within the cooldown no further outage alert is delivered
-for the same target; if the outage lasts beyond the cooldown, the alert is sent
-once more. An automatic incident is never duplicated. Active maintenance
-suppresses alerts and incidents.
+incident is resolved; a recovery message is delivered only when an outage
+alert was actually sent before. A success with at least 1000 ms latency counts
+as `degraded` and triggers the `degraded` event type on state change. Within
+the cooldown no further outage alert is delivered for the same target; if the
+outage lasts beyond the cooldown, the alert is sent once more. An automatic
+incident is never duplicated. Active maintenance suppresses alerts and
+incidents. Alert evaluation is serialized per target through the alert state;
+an evaluation error does not discard an already stored probe.
 
 Channels are managed through `/api/monitoring/alert-channels` (`scope=customer`
 or `operator`), test messages through
@@ -307,7 +323,9 @@ from the existing branding system. It also provides:
 
 The page shows published operator targets by group, active and planned
 maintenance, and public incidents. It is visible even before a page row is
-stored, as long as `monitoring_operator_enabled` is on.
+stored, as long as `monitoring_operator_enabled` is on. Slow successful probes
+of at least 1000 ms appear as `degraded`; latest maintenance probes remain
+visible as `maintenance`.
 
 ### Customer Page
 
@@ -458,7 +476,7 @@ In worker mode (`MSM_WORKER_MODE=worker`) the monitoring jobs run:
 | Job | Schedule | Task |
 | --- | --- | --- |
 | `global_monitoring_operator_checks` | every 30 s | check due operator targets and write samples |
-| `global_monitoring_rollups` | hourly at minute 5 (UTC) | condense hourly (3 h lookback) and daily (2 days) values |
+| `global_monitoring_rollups` | hourly at minute 5 (UTC) | condense hourly (48 h lookback, idempotent) and daily (2 days) values |
 | `global_monitoring_retention` | daily at 03:30 UTC | delete expired samples and rollups per the three retention values |
 | `global_maintenance_windows` | every 30 s | start due windows, end expired ones, renew panel drain, cancel due windows of switched-off scopes |
 
