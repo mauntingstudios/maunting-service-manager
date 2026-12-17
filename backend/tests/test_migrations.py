@@ -1701,14 +1701,14 @@ def test_pass_plan_roles_migration_roundtrip(pg_wegwerf):
     from pathlib import Path
 
     from alembic import command
-    from sqlalchemy import create_engine, inspect
+    from sqlalchemy import create_engine, inspect, text
     from sqlalchemy.exc import IntegrityError
     from sqlalchemy.orm import Session
 
     import models  # noqa: F401
     from config import settings
     from database import Base
-    from models import PassPlan, PassPlanRole, Role
+    from models import PassPlanRole, Role
 
     db_url = pg_wegwerf("pass-plan-rollen")
     vorher = settings.database_url
@@ -1721,22 +1721,59 @@ def test_pass_plan_roles_migration_roundtrip(pg_wegwerf):
         command.downgrade(config, "20261215_01")
         assert not inspect(engine).has_table("pass_plan_roles")
 
+        # Das ORM-Modell PassPlan enthaelt Spalten spaeterer Migrationen. Auf
+        # dem alten Schema daher nur mit den Spalten dieser Revision arbeiten.
+        plan_insert = text(
+            "INSERT INTO pass_plans ("
+            "slug, name, accent_color, sort_order, is_default_free, is_featured, active, "
+            "monthly_price_cents, currency, tax_rate_percent, "
+            "ai_router_only, ai_soft_cap_downgrade, ai_allow_all_models, "
+            "frontend_max_cpu_cores, frontend_max_memory_mb, frontend_build_timeout_seconds, "
+            "frontend_max_concurrent_builds, frontend_max_previews_per_server, "
+            "auto_backups_enabled, max_teams_owned, "
+            "can_use_animated_cosmetics, can_upload_custom_cosmetics, max_custom_cosmetics, "
+            "includes_catalog_cosmetics, created_at, updated_at"
+            ") VALUES ("
+            ":slug, :name, '#10b981', 0, :is_default_free, false, true, "
+            "0, 'EUR', 19, "
+            "false, false, true, "
+            "2, 2048, 900, "
+            "1, 5, "
+            "false, 2, "
+            "false, false, 0, "
+            "false, NOW(), NOW()"
+            ") RETURNING id"
+        )
+        with engine.begin() as conn:
+            free_id = conn.execute(
+                plan_insert,
+                {"slug": "free", "name": "Free", "is_default_free": True},
+            ).scalar_one()
+            paid_id = conn.execute(
+                plan_insert,
+                {"slug": "plus", "name": "Plus", "is_default_free": False},
+            ).scalar_one()
         with Session(engine) as db:
-            free = PassPlan(slug="free", name="Free", is_default_free=True, max_teams_owned=2)
-            paid = PassPlan(slug="plus", name="Plus", is_default_free=False, max_teams_owned=2)
             role = Role(name="mig-ai", is_system=False)
-            db.add_all([free, paid, role])
+            db.add(role)
             db.commit()
-            free_id, paid_id, role_id = free.id, paid.id, role.id
+            role_id = role.id
 
         command.upgrade(config, "20261215_02")
         insp = inspect(engine)
         assert insp.has_table("pass_plan_roles")
         cols = {c["name"] for c in insp.get_columns("pass_plan_roles")}
         assert {"plan_id", "role_id", "origin", "created_at"} <= cols
+        with engine.connect() as conn:
+            teams = dict(
+                conn.execute(
+                    text("SELECT id, max_teams_owned FROM pass_plans WHERE id IN (:free, :paid)"),
+                    {"free": free_id, "paid": paid_id},
+                ).all()
+            )
+            assert teams[free_id] == 0
+            assert teams[paid_id] == 2
         with Session(engine) as db:
-            assert db.get(PassPlan, free_id).max_teams_owned == 0
-            assert db.get(PassPlan, paid_id).max_teams_owned == 2
             db.add(PassPlanRole(plan_id=free_id, role_id=role_id, origin="operator"))
             db.commit()
             db.add(PassPlanRole(plan_id=free_id, role_id=role_id, origin="operator"))
@@ -1746,8 +1783,11 @@ def test_pass_plan_roles_migration_roundtrip(pg_wegwerf):
 
         command.downgrade(config, "20261215_01")
         assert not inspect(engine).has_table("pass_plan_roles")
-        with Session(engine) as db:
-            assert db.get(PassPlan, free_id).max_teams_owned == 0
+        with engine.connect() as conn:
+            assert conn.execute(
+                text("SELECT max_teams_owned FROM pass_plans WHERE id = :id"),
+                {"id": free_id},
+            ).scalar_one() == 0
     finally:
         engine.dispose()
         settings.database_url = vorher
