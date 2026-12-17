@@ -175,6 +175,86 @@ def clear_recovery_suspension(
         raise
 
 
+def _normalize_utc(value: datetime | None) -> datetime | None:
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
+def _validate_maintenance_operation_id(operation_id: str) -> str:
+    try:
+        if str(uuid.UUID(operation_id)) != operation_id.lower():
+            raise ValueError("operation_id must be a canonical UUID")
+    except (ValueError, AttributeError, TypeError) as exc:
+        raise ValueError("operation_id must be a canonical UUID") from exc
+    return operation_id.lower()
+
+
+def set_guardian_maintenance(
+    db: Session,
+    server: Server,
+    *,
+    operation_id: str,
+    reason: str,
+    ends_at: datetime | None = None,
+) -> bool:
+    """Setzt den expliziten Guardian-Zustand ``maintenance`` ohne 4h-Deckel."""
+    normalized_id = _validate_maintenance_operation_id(operation_id)
+    if not reason or len(reason) > 64 or not re.match(r"^[a-z][a-z0-9_-]*$", reason):
+        raise ValueError("reason must be a valid string matching ^[a-z][a-z0-9_-]*$")
+    ends_utc = _normalize_utc(ends_at)
+    value: dict[str, object] = {
+        "operation_id": normalized_id,
+        "reason": reason,
+    }
+    if ends_utc is not None:
+        value["ends_at"] = ends_utc.isoformat().replace("+00:00", "Z")
+    encoded_value = json.dumps(value, sort_keys=True, separators=(",", ":"))
+    if server.guardian_maintenance_json == encoded_value:
+        return False
+    try:
+        server.guardian_maintenance_json = encoded_value
+        server.desired_state_generation = int(server.desired_state_generation or 0) + 1
+        db.commit()
+        db.refresh(server)
+        return True
+    except Exception:
+        db.rollback()
+        db.refresh(server)
+        raise
+
+
+def clear_guardian_maintenance(
+    db: Session,
+    server: Server,
+    *,
+    operation_id: str | None = None,
+) -> bool:
+    """Hebt den Guardian-Wartungszustand auf (optional nur fuer eine Operation)."""
+    if not server.guardian_maintenance_json:
+        return False
+    if operation_id is not None:
+        normalized_id = _validate_maintenance_operation_id(operation_id)
+        try:
+            current = json.loads(server.guardian_maintenance_json)
+        except (TypeError, json.JSONDecodeError):
+            current = {}
+        if isinstance(current, dict) and current.get("operation_id") != normalized_id:
+            return False
+    try:
+        server.guardian_maintenance_json = None
+        server.desired_state_generation = int(server.desired_state_generation or 0) + 1
+        db.commit()
+        db.refresh(server)
+        return True
+    except Exception:
+        db.rollback()
+        db.refresh(server)
+        raise
+
+
 def request_quarantine_clear(
     db: Session,
     server: Server,

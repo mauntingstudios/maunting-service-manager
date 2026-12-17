@@ -59,6 +59,7 @@ OBSERVED_STATES = frozenset(
         "verifying",
         "quarantined",
         "disabled",
+        "maintenance",
     }
 )
 
@@ -201,6 +202,8 @@ def _write_observed(
         ),
         "supported_schema_version": GUARDIAN_SCHEMA_VERSION,
     }
+    if desired.maintenance is not None:
+        observed["maintenance"] = desired.maintenance.model_dump(mode="json")
     get_state_store().write_json(desired.server_id, "observed-state.json", observed)
     return observed
 
@@ -282,6 +285,7 @@ def _accept_desired_state_locked(
     runtime = _load_runtime(server_id, desired)
     previous_power = current_raw.get("desired_power_state") if current_raw else None
     previous_enabled = bool(current_raw.get("guardian_enabled", True)) if current_raw else None
+    previous_had_maintenance = bool(current_raw and current_raw.get("maintenance") is not None)
     runtime["accepted_generation"] = desired.generation
 
     if desired.quarantine_control is not None:
@@ -319,6 +323,35 @@ def _accept_desired_state_locked(
         runtime["last_recovery_at"] = None
         runtime["verification_started_at"] = None
         _transition(runtime, "disabled", "guardian_disabled")
+    elif desired.maintenance is not None:
+        if runtime.get("active_incident_uuid") is not None:
+            _clear_and_resolve_incident(
+                desired,
+                runtime,
+                "Server entered maintenance mode",
+            )
+        runtime["active_incident_uuid"] = None
+        runtime["active_incident_type"] = None
+        runtime["attempts"] = []
+        runtime["recovery_stage"] = 0
+        runtime["last_recovery_at"] = None
+        runtime["verification_started_at"] = None
+        runtime["verification_healthy_since"] = None
+        runtime["verification_successes"] = 0
+        runtime["startup_started_at"] = None
+        runtime["docker_restarting_since"] = None
+        _transition(runtime, "maintenance", "maintenance_enabled")
+    elif previous_had_maintenance or runtime.get("state") == "maintenance":
+        target = (
+            "quarantined"
+            if runtime.get("quarantine") is not None
+            else "starting"
+            if desired.desired_power_state == "running"
+            else "stopped"
+        )
+        _transition(runtime, target, "maintenance_ended")
+        if target == "starting":
+            runtime["startup_started_at"] = _iso()
     elif previous_enabled is False:
         target = (
             "quarantined"
@@ -893,6 +926,48 @@ async def _reconcile_server_locked(server_id: int) -> None:
 
     if not desired.guardian_enabled:
         _transition(runtime, "disabled", "guardian_disabled")
+        _save_runtime(server_id, runtime)
+        _write_observed(desired, runtime, container)
+        return
+
+    if desired.maintenance is not None:
+        # Wartung: kein Auto-Restart, keine Recovery, kein Incident und keine
+        # Quarantaene. Ein ausdruecklich gewuenschtes Stoppen wird weiterhin
+        # sauber ausgefuehrt, ein Fehler dabei bleibt ein Log-Hinweis.
+        if inspection_failed:
+            _transition(runtime, "maintenance", "maintenance_active")
+            _save_runtime(server_id, runtime)
+            _write_observed(desired, runtime, container)
+            return
+        if desired.desired_power_state == "stopped" and container and container.get("running"):
+            stop_result = await asyncio.to_thread(
+                docker_service.stop_container,
+                container_name,
+                timeout=30,
+            )
+            if not stop_result.get("ok"):
+                logger.warning(
+                    "Guardian maintenance stop failed for server_id=%s",
+                    server_id,
+                )
+            try:
+                container = await asyncio.to_thread(
+                    docker_service.inspect_container_state,
+                    container_name,
+                )
+            except Exception:
+                logger.warning("Guardian could not inspect server_id=%s after maintenance stop", server_id)
+        if runtime.get("active_incident_uuid") is not None:
+            _clear_and_resolve_incident(
+                desired,
+                runtime,
+                "Server entered maintenance mode",
+            )
+        runtime["attempts"] = []
+        runtime["recovery_stage"] = 0
+        runtime["startup_started_at"] = None
+        runtime["docker_restarting_since"] = None
+        _transition(runtime, "maintenance", "maintenance_active")
         _save_runtime(server_id, runtime)
         _write_observed(desired, runtime, container)
         return

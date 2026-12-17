@@ -559,6 +559,8 @@ def clean_db():
     # leaken Werte zwischen Tests (z. B. oauth.allow_registration=true aus
     # einem frueheren Test).
     PanelSettingsService.invalidate_cache()
+    from services import monitoring_maintenance_service
+    monitoring_maintenance_service.invalidate_panel_cache()
     # Der Vektorspeicher des Gedächtnisabrufs hält Bereiche über Tests hinweg;
     # die Tabellen sind geleert, dieselben Kennungen kommen wieder.
     from services import ai_embedding_service, ai_gedaechtnis_abruf, ai_router_service

@@ -21,6 +21,13 @@ def _trigger_guardian_auto_restart(db: Session, server_id: int) -> None:
         if getattr(server, "is_deactivated", False):
             return
 
+        if server.guardian_maintenance_json or server.guardian_observed_state == "maintenance":
+            return
+        from services.monitoring_maintenance_service import is_server_in_maintenance
+
+        if is_server_in_maintenance(db, server.id):
+            return
+
         if server.guardian_observed_state == "unknown":
             return
 

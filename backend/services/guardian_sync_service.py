@@ -50,6 +50,7 @@ _OBSERVED_STATES = frozenset(
         "verifying",
         "quarantined",
         "disabled",
+        "maintenance",
     }
 )
 
@@ -270,7 +271,12 @@ def _apply_observed_to_server(
 
     server.guardian_observed_state = observed_state
     server.guardian_container_status = container_state
-    if container_state in ("exited", "dead", "stopped", "missing") and server.status == "running":
+    if (
+        observed_state != "maintenance"
+        and not server.guardian_maintenance_json
+        and container_state in ("exited", "dead", "stopped", "missing")
+        and server.status == "running"
+    ):
         server.status = "stopped"
         from games.base import _append_console_log
         from services.console_stream_service import append_msm_log_to_memory

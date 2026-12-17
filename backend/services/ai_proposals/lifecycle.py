@@ -51,6 +51,7 @@ from services.ai_proposals.base import (
     _AusfuehrungsRahmen,
     _Ausgefuehrt,
 )
+from services.ai_proposals.maintenance_proposals import propose_server_maintenance_payload
 from services.ai_proposals.server_proposals import (
     REPARATUREN,
     _config_payload,
@@ -406,6 +407,9 @@ def server_vorschlag(
             ],
             "irreversible": True,
         }
+        expected_revision = None
+    elif tool_name == "propose_server_maintenance":
+        payload, preview = propose_server_maintenance_payload(db, server, rest)
         expected_revision = None
     elif tool_name == "propose_bind_ip_update":
         payload, preview = _bind_ip_payload(db, server, rest)

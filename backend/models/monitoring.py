@@ -294,6 +294,10 @@ class MonitoringMaintenanceWindow(Base):
     restart_on_end: Mapped[bool] = mapped_column(
         Boolean, default=False, nullable=False
     )
+    # Nur fuer Node-Wartung: laufende Server der Node beim Start sauber stoppen.
+    shutdown_servers: Mapped[bool] = mapped_column(
+        Boolean, default=False, nullable=False
+    )
     created_by_user_id: Mapped[int | None] = mapped_column(
         Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
