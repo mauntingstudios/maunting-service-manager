@@ -215,7 +215,10 @@ API-Aufrufer erhalten `503` mit `Retry-After` und im JSON den Code
 durch. Freigestellt sind außerdem `/api/auth/*`, `/api/health`, `/api/version`,
 `/api/monitoring/maintenance/public`, `/status*`, `/s/*` und `/assets/*`.
 Öffentliche Statusseiten und der öffentliche Wartungsstatus bleiben damit
-erreichbar. Beim Ende wird der Drain entfernt.
+erreichbar. WebSocket-Verbindungen (etwa `/api/events/ws`) lehnt die Middleware
+für Nicht-Betreiber mit Close-Code `1013` ab; Betreiber mit
+`monitoring.operator.manage` werden auch über das Bearer-Subprotokoll
+durchgelassen. Beim Ende wird der Drain entfernt.
 
 `GET /api/monitoring/maintenance/public` liefert aktive und geplante Fenster
 ohne `operator_note`; die Middleware nutzt denselben Snapshot. Anonym und für

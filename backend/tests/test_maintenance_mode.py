@@ -18,6 +18,7 @@ import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
+from starlette.websockets import WebSocketDisconnect
 
 from cookies import lies_zugangstoken
 from models import (
@@ -1008,6 +1009,50 @@ def test_panel_maintenance_drain_503_retry_after_and_operator_bypass(
     assert drain_service.read_drain_state() is None
     assert not monitoring_maintenance_service.is_panel_in_maintenance(db)
     assert client.get("/api/settings/public", cookies=user_cookies).status_code == 200
+
+
+def test_panel_maintenance_blocks_websockets_for_non_operators(
+    db: Session,
+    client: TestClient,
+    owner_cookies: dict,
+    user_cookies: dict,
+) -> None:
+    ends_at = datetime.now(timezone.utc) + timedelta(seconds=120)
+    res = client.post(
+        "/api/monitoring/operator/maintenance/panel/start",
+        cookies=owner_cookies,
+        headers=_csrf(owner_cookies),
+        json={"public_reason": "Systemupdate", "ends_at": ends_at.isoformat()},
+    )
+    assert res.status_code == 200, res.text
+    db.commit()
+
+    user_token = lies_zugangstoken(user_cookies)
+    with pytest.raises(WebSocketDisconnect) as exc_info:
+        with client.websocket_connect(
+            "/api/events/ws", subprotocols=["msm.bearer", user_token]
+        ) as ws:
+            ws.receive_json()
+    assert exc_info.value.code == 1013
+
+    owner_token = lies_zugangstoken(owner_cookies)
+    with client.websocket_connect(
+        "/api/events/ws", subprotocols=["msm.bearer", owner_token]
+    ) as ws:
+        assert ws.receive_json()["type"] == "ready"
+
+    res = client.post(
+        "/api/monitoring/operator/maintenance/panel/end",
+        cookies=owner_cookies,
+        headers=_csrf(owner_cookies),
+        json={},
+    )
+    assert res.status_code == 200
+    db.commit()
+    with client.websocket_connect(
+        "/api/events/ws", subprotocols=["msm.bearer", user_token]
+    ) as ws:
+        assert ws.receive_json()["type"] == "ready"
 
 
 # ── KI-Werkzeuge ────────────────────────────────────────────────────────────

@@ -202,7 +202,10 @@ requests get a maintenance page. Accounts with `monitoring.operator.manage`
 continue through access cookie or Bearer token. Exempt are `/api/auth/*`,
 `/api/health`, `/api/version`, `/api/monitoring/maintenance/public`, `/status*`,
 `/s/*` and `/assets/*`, so public status pages and the public maintenance status
-stay reachable. Ending panel maintenance removes the drain.
+stay reachable. WebSocket connections (such as `/api/events/ws`) are rejected
+for non-operators with close code `1013`; operators with
+`monitoring.operator.manage` pass through the Bearer subprotocol as well.
+Ending panel maintenance removes the drain.
 
 `GET /api/monitoring/maintenance/public` returns active and planned windows
 without `operator_note`; the middleware uses the same snapshot. Anonymous

@@ -3,7 +3,8 @@
 Berechtigte Betreiber mit ``monitoring.operator.manage`` kommen ueber
 Bearer-Token oder Access-Cookie weiter ins Panel. Oeffentliche bzw. fuer die
 Wartung notwendige Pfade (Auth, Health, Betreiber-Statusseite, Assets) bleiben
-frei.
+frei. WebSocket-Verbindungen werden fuer Nicht-Betreiber mit Close-Code 1013
+abgelehnt.
 """
 
 from __future__ import annotations
@@ -52,16 +53,26 @@ def _is_exempt(path: str) -> bool:
     return any(path.startswith(prefix) for prefix in _EXEMPT_PREFIXES)
 
 
+def _ws_bearer_token(scope: Scope) -> str | None:
+    raw = _header_value(scope, "sec-websocket-protocol")
+    entries = [part.strip() for part in raw.split(",") if part.strip()]
+    for index, entry in enumerate(entries):
+        if entry == "msm.bearer" and index + 1 < len(entries):
+            return entries[index + 1]
+    return None
+
+
 def _operator_authorized(scope: Scope) -> bool:
     from cookies import lies_zugangstoken
     from database import SessionLocal
     from dependencies import _user_from_token
     from services.permission_service import has_global_permission
 
-    token = None
-    auth = _header_value(scope, "authorization")
-    if auth[:7].lower() == "bearer ":
-        token = auth[7:].strip() or None
+    token = _ws_bearer_token(scope) if scope.get("type") == "websocket" else None
+    if not token:
+        auth = _header_value(scope, "authorization")
+        if auth[:7].lower() == "bearer ":
+            token = auth[7:].strip() or None
     if not token:
         cookie_header = _header_value(scope, "cookie")
         if cookie_header:
@@ -110,12 +121,13 @@ class PanelMaintenanceMiddleware:
         self.app = app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http":
+        if scope["type"] not in ("http", "websocket"):
             await self.app(scope, receive, send)
             return
+        is_websocket = scope["type"] == "websocket"
         path = scope.get("path") or ""
         method = str(scope.get("method") or "GET").upper()
-        if method == "OPTIONS" or _is_exempt(path):
+        if (not is_websocket and method == "OPTIONS") or _is_exempt(path):
             await self.app(scope, receive, send)
             return
 
@@ -134,6 +146,16 @@ class PanelMaintenanceMiddleware:
             return
         if _operator_authorized(scope):
             await self.app(scope, receive, send)
+            return
+        if is_websocket:
+            await send({"type": "websocket.accept"})
+            await send(
+                {
+                    "type": "websocket.close",
+                    "code": 1013,
+                    "reason": "Panel maintenance",
+                }
+            )
             return
 
         retry_after = int(state.get("retry_after_seconds") or 300)
