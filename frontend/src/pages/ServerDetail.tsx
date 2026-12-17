@@ -94,6 +94,8 @@ const FrontendSettingsPanel = lazy(() =>
 const GuardianTab = lazy(() => import("@/features/guardian/GuardianTab").then((m) => ({ default: m.GuardianTab })));
 const AiMemoryManager = lazy(() => import("@/components/ai/AiMemoryManager").then((m) => ({ default: m.AiMemoryManager })));
 import { GuardianBadge } from "@/features/guardian/GuardianBadge";
+import { MaintenanceBadge } from "@/features/monitoring/MaintenanceBadge";
+import { findServerMaintenance, useMaintenanceStore } from "@/stores/maintenanceStore";
 import { GuardianQuarantineBanner } from "@/features/guardian/GuardianQuarantineBanner";
 import type { GameInfo, Server } from "@/types";
 import { mapBlueprintPorts } from "@/utils/portRoles";
@@ -174,10 +176,16 @@ function statusClasses(s: string | undefined): string {
 
 export function ServerDetail() {
   const { t } = useTranslation();
+  useEffect(() => {
+    void useMaintenanceStore.getState().load();
+  }, []);
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const [server, setServer] = useState<Server | null>(null);
+  const maintenance = useMaintenanceStore((s) =>
+    server ? findServerMaintenance(s.snapshot, server) : null,
+  );
   const [status, setStatus] = useState<ServerStatus | null>(null);
   const liveMetriken = status?.cpu_percent != null && status?.ram_mb != null;
   useEffect(() => {
@@ -1415,6 +1423,8 @@ export function ServerDetail() {
                 {t("servers.deactivatedBadge")}
               </span>
             )}
+
+            {maintenance && <MaintenanceBadge entry={maintenance} />}
 
             {server.active_frontend_build && (
               <span className="inline-flex items-center gap-1.5 font-mono-sm text-mono-sm px-2.5 py-1 rounded-full border bg-status-warning/10 border-status-warning/30 text-status-warning animate-pulse">

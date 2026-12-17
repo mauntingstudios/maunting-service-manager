@@ -8,7 +8,7 @@ import { useHasPermission } from '@/hooks/useHasPermission'
 import { LanguageSwitcher } from '@/components/app/LanguageSwitcher'
 import { Button } from '@maunting/ui'
 import { Dropdown } from '@maunting/ui'
-import { Switch } from '@maunting/ui'
+import { Input, Switch } from '@maunting/ui'
 import { normalizePanelLanguage } from '@/config/panelLocales'
 import { PanelSettings, EMPTY_PANEL_SETTINGS } from './types'
 import { BrandingSettings } from './BrandingSettings'
@@ -141,6 +141,17 @@ export function GeneralTab() {
           // beim Alten. Ein stummer Schalter ist schlimmer als gar keiner.
           social_enabled: settings.social_enabled,
           passes_enabled: settings.passes_enabled,
+          monitoring_operator_enabled: settings.monitoring_operator_enabled,
+          monitoring_customer_enabled: settings.monitoring_customer_enabled,
+          monitoring_status_base_domain: settings.monitoring_status_base_domain,
+          monitoring_probe_retention_days: settings.monitoring_probe_retention_days,
+          monitoring_hourly_retention_days: settings.monitoring_hourly_retention_days,
+          monitoring_daily_retention_days: settings.monitoring_daily_retention_days,
+          monitoring_alert_failure_threshold: settings.monitoring_alert_failure_threshold,
+          monitoring_alert_recovery_threshold: settings.monitoring_alert_recovery_threshold,
+          monitoring_alert_cooldown_seconds: settings.monitoring_alert_cooldown_seconds,
+          monitoring_maintenance_notifications_enabled:
+            settings.monitoring_maintenance_notifications_enabled,
           shop_enabled: settings.shop_enabled,
           external_shop_url: settings.external_shop_url,
           vault_enabled: settings.vault_enabled,
@@ -161,6 +172,8 @@ export function GeneralTab() {
         docs_enabled: settings.docs_enabled,
         social_enabled: settings.social_enabled,
         passes_enabled: settings.passes_enabled,
+        monitoring_operator_enabled: settings.monitoring_operator_enabled,
+        monitoring_customer_enabled: settings.monitoring_customer_enabled,
         default_pass_name: settings.brand_name.trim()
           ? `${settings.brand_name.trim()} Pass`
           : 'Maunting Pass',
@@ -511,6 +524,143 @@ export function GeneralTab() {
           </div>
         </div>
 
+        <div className="msm-card p-6 space-y-5">
+          <div>
+            <h2 className="font-headline text-headline-sm text-primary">
+              {t('settings.monitoring.title')}
+            </h2>
+            <p className="mt-1 text-xs text-on-surface-variant">
+              {t('settings.monitoring.subtitle')}
+            </p>
+          </div>
+          <div className="space-y-4">
+            <label className="flex items-center justify-between gap-4">
+              <span className="block">
+                <span className="block font-headline text-body-md text-primary font-semibold">
+                  {t('settings.monitoring.operatorEnabled')}
+                </span>
+                <span className="block font-body text-xs text-on-surface-variant">
+                  {t('settings.monitoring.operatorEnabledHint')}
+                </span>
+              </span>
+              <Switch
+                checked={settings.monitoring_operator_enabled}
+                onCheckedChange={(checked) => setSettings({ ...settings, monitoring_operator_enabled: checked })}
+                disabled={!canWrite}
+                aria-label={t('settings.monitoring.operatorEnabled')}
+              />
+            </label>
+            <label className="flex items-center justify-between gap-4 border-t border-outline-variant/30 pt-4">
+              <span className="block">
+                <span className="block font-headline text-body-md text-primary font-semibold">
+                  {t('settings.monitoring.customerEnabled')}
+                </span>
+                <span className="block font-body text-xs text-on-surface-variant">
+                  {t('settings.monitoring.customerEnabledHint')}
+                </span>
+              </span>
+              <Switch
+                checked={settings.monitoring_customer_enabled}
+                onCheckedChange={(checked) => setSettings({ ...settings, monitoring_customer_enabled: checked })}
+                disabled={!canWrite}
+                aria-label={t('settings.monitoring.customerEnabled')}
+              />
+            </label>
+            <label className="flex items-center justify-between gap-4 border-t border-outline-variant/30 pt-4">
+              <span className="block">
+                <span className="block font-headline text-body-md text-primary font-semibold">
+                  {t('settings.monitoring.maintenanceNotifications')}
+                </span>
+                <span className="block font-body text-xs text-on-surface-variant">
+                  {t('settings.monitoring.maintenanceNotificationsHint')}
+                </span>
+              </span>
+              <Switch
+                checked={settings.monitoring_maintenance_notifications_enabled}
+                onCheckedChange={(checked) => setSettings({ ...settings, monitoring_maintenance_notifications_enabled: checked })}
+                disabled={!canWrite}
+                aria-label={t('settings.monitoring.maintenanceNotifications')}
+              />
+            </label>
+          </div>
+          <div className="grid grid-cols-1 gap-4 border-t border-outline-variant/30 pt-5 md:grid-cols-2">
+            <div className="md:col-span-2">
+              <Input
+                label={t('settings.monitoring.statusBaseDomain')}
+                value={settings.monitoring_status_base_domain}
+                onChange={(e) => setSettings({ ...settings, monitoring_status_base_domain: e.target.value })}
+                disabled={!canWrite}
+                maxLength={253}
+                placeholder="status.example.de"
+              />
+              <p className="msm-field-help">{t('settings.monitoring.statusBaseDomainHint')}</p>
+            </div>
+            <div className="md:col-span-2">
+              <p className="font-headline text-body-md font-semibold text-primary">
+                {t('settings.monitoring.retentionTitle')}
+              </p>
+            </div>
+            <Input
+              label={t('settings.monitoring.probeRetention')}
+              type="number"
+              min={1}
+              max={3650}
+              value={String(settings.monitoring_probe_retention_days)}
+              onChange={(e) => setSettings({ ...settings, monitoring_probe_retention_days: Number.parseInt(e.target.value || '0', 10) || 0 })}
+              disabled={!canWrite}
+            />
+            <Input
+              label={t('settings.monitoring.hourlyRetention')}
+              type="number"
+              min={1}
+              max={3650}
+              value={String(settings.monitoring_hourly_retention_days)}
+              onChange={(e) => setSettings({ ...settings, monitoring_hourly_retention_days: Number.parseInt(e.target.value || '0', 10) || 0 })}
+              disabled={!canWrite}
+            />
+            <Input
+              label={t('settings.monitoring.dailyRetention')}
+              type="number"
+              min={1}
+              max={3650}
+              value={String(settings.monitoring_daily_retention_days)}
+              onChange={(e) => setSettings({ ...settings, monitoring_daily_retention_days: Number.parseInt(e.target.value || '0', 10) || 0 })}
+              disabled={!canWrite}
+            />
+            <div className="md:col-span-2 border-t border-outline-variant/30 pt-5">
+              <p className="font-headline text-body-md font-semibold text-primary">
+                {t('settings.monitoring.alertTitle')}
+              </p>
+            </div>
+            <Input
+              label={t('settings.monitoring.failureThreshold')}
+              type="number"
+              min={1}
+              max={100}
+              value={String(settings.monitoring_alert_failure_threshold)}
+              onChange={(e) => setSettings({ ...settings, monitoring_alert_failure_threshold: Number.parseInt(e.target.value || '0', 10) || 0 })}
+              disabled={!canWrite}
+            />
+            <Input
+              label={t('settings.monitoring.recoveryThreshold')}
+              type="number"
+              min={1}
+              max={100}
+              value={String(settings.monitoring_alert_recovery_threshold)}
+              onChange={(e) => setSettings({ ...settings, monitoring_alert_recovery_threshold: Number.parseInt(e.target.value || '0', 10) || 0 })}
+              disabled={!canWrite}
+            />
+            <Input
+              label={t('settings.monitoring.cooldownSeconds')}
+              type="number"
+              min={1}
+              max={86400}
+              value={String(settings.monitoring_alert_cooldown_seconds)}
+              onChange={(e) => setSettings({ ...settings, monitoring_alert_cooldown_seconds: Number.parseInt(e.target.value || '0', 10) || 0 })}
+              disabled={!canWrite}
+            />
+          </div>
+        </div>
         <BrandingSettings
           settings={settings}
           canWrite={canWrite}

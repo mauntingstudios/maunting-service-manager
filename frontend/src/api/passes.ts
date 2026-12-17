@@ -129,6 +129,12 @@ export interface PassPlanDto {
   max_custom_cosmetics: number | null
   includes_catalog_cosmetics: boolean
   profile_badge_text?: string | null
+  monitoring_min_interval_seconds?: number
+  monitoring_max_servers?: number | null
+  monitoring_max_endpoints?: number | null
+  monitoring_custom_domain_enabled?: boolean
+  monitoring_uptime_history_days?: number
+  monitoring_discord_alerts_enabled?: boolean
   assigned_cosmetics?: PassPlanCosmeticAssignment[]
   role_ids?: number[]
   roles?: PassPlanRoleInfo[]

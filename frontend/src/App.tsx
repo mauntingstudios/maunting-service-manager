@@ -40,6 +40,7 @@ const AiFreigabe = lazy(() => import('./pages/AiFreigabe').then(module => ({ def
 const BrowserBestaetigung = lazy(() => import('./pages/BrowserBestaetigung').then(module => ({ default: module.BrowserBestaetigung })))
 const Dashboard = lazy(() => import('./pages/Dashboard').then(module => ({ default: module.Dashboard })))
 const Servers = lazy(() => import('./pages/Servers').then(module => ({ default: module.Servers })))
+const Monitoring = lazy(() => import('./pages/Monitoring').then(module => ({ default: module.Monitoring })))
 const Teams = lazy(() => import('./pages/Teams').then(module => ({ default: module.Teams })))
 const ServerDetail = lazy(() => import('./pages/ServerDetail').then(module => ({ default: module.ServerDetail })))
 const Users = lazy(() => import('./pages/Users').then(module => ({ default: module.Users })))
@@ -264,6 +265,7 @@ function App() {
           <Route path="dashboard" element={<Dashboard />} />
           <Route path="servers" element={<Servers />} />
           <Route path="servers/:id" element={<ServerDetail />} />
+          <Route path="monitoring" element={<Monitoring />} />
           <Route
             path="users"
             element={

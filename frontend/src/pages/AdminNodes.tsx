@@ -39,6 +39,8 @@ import {
 } from '@maunting/ui'
 import { FavoriteButton, FAVORITE_CARD_HIGHLIGHT_CLASS } from '@/components/FavoriteButton'
 import { NodeEnrollmentDialog } from '@/components/nodes/NodeEnrollmentDialog'
+import { NodeMaintenanceBadge } from '@/features/monitoring/MaintenanceBadge'
+import { useMaintenanceStore } from '@/stores/maintenanceStore'
 import { NodeStatusBlocks, ServerStatusIcon } from '@/components/server/ServerStatusBlocks'
 import {
   NodeCapacityDetailsButton,
@@ -117,6 +119,9 @@ export function AdminNodes({ ohneHintergrund = false }: { ohneHintergrund?: bool
   const canWritePanelSettings = useHasPermission('panel.settings.write')
   const canUpdateNodes = canManageNodes && canWritePanelSettings
   const headerMotiv = useTageszeitMotiv('dashboard')
+  useEffect(() => {
+    void useMaintenanceStore.getState().load()
+  }, [])
   const [showForm, setShowForm] = useState(false)
   const [showEnrollment, setShowEnrollment] = useState(false)
   const [editing, setEditing] = useState<Node | null>(null)
@@ -850,6 +855,7 @@ export function AdminNodes({ ohneHintergrund = false }: { ohneHintergrund?: bool
                         <Badge variant={statusVariant(node.status)}>
                           {t(`nodes.status.${node.status}`, { defaultValue: node.status })}
                         </Badge>
+                        <NodeMaintenanceBadge nodeId={node.id} />
                         {node.is_local && <Badge variant="info">{t('nodes.local')}</Badge>}
                         {node.shop_enabled === false && (
                           <Badge variant="default">{t('nodes.privateBadge')}</Badge>

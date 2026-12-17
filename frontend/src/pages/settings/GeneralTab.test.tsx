@@ -74,6 +74,16 @@ describe('GeneralTab', () => {
       'vault_enabled',
       'social_enabled',
       'passes_enabled',
+      'monitoring_operator_enabled',
+      'monitoring_customer_enabled',
+      'monitoring_status_base_domain',
+      'monitoring_probe_retention_days',
+      'monitoring_hourly_retention_days',
+      'monitoring_daily_retention_days',
+      'monitoring_alert_failure_threshold',
+      'monitoring_alert_recovery_threshold',
+      'monitoring_alert_cooldown_seconds',
+      'monitoring_maintenance_notifications_enabled',
       'cloudflare_enabled',
       'seasonal_enabled',
       'season_birthday_mode',
@@ -166,6 +176,44 @@ describe('GeneralTab', () => {
       const aufrufe = vi.mocked(api).mock.calls
       const body = JSON.parse(String(aufrufe[aufrufe.length - 1][1]?.body))
       expect(body.passes_enabled).toBe(false)
+    })
+  })
+
+  it('speichert den Kunden-Monitoring-Schalter und aktualisiert den öffentlichen Store', async () => {
+    vi.mocked(api).mockImplementation(async (path) => {
+      if (path === '/settings/public') {
+        return {
+          monitoring_customer_enabled: false,
+          monitoring_operator_enabled: true,
+        } as never
+      }
+      return {
+        ...EMPTY_PANEL_SETTINGS,
+        panel_url: 'https://panel.example',
+        updates_automatic: false,
+      } as never
+    })
+    render(<GeneralTab />)
+
+    const schalter = await screen.findByRole('switch', { name: 'Kunden-Monitoring' })
+    expect(schalter).toHaveAttribute('aria-checked', 'true')
+
+    fireEvent.click(schalter)
+    expect(schalter).toHaveAttribute('aria-checked', 'false')
+
+    fireEvent.click(screen.getByRole('button', { name: /Speichern/i }))
+
+    await waitFor(() => {
+      const post = vi
+        .mocked(api)
+        .mock.calls.find(
+          ([path, options]) => path === '/settings' && options?.method === 'POST',
+        )
+      expect(post).toBeDefined()
+      const body = JSON.parse(String(post?.[1]?.body))
+      expect(body.monitoring_customer_enabled).toBe(false)
+      expect(body.monitoring_operator_enabled).toBe(true)
+      expect(usePublicSettingsStore.getState().monitoring_customer_enabled).toBe(false)
     })
   })
 
