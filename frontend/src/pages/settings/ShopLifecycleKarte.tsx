@@ -318,22 +318,18 @@ export function ShopLifecycleKarte({ flat = false }: { flat?: boolean } = {}) {
             </div>
             {daten.auto_subdomain_enabled && (
               <div className="space-y-1.5">
-                <label className="block space-y-1.5">
-                  <span className="block text-sm font-semibold text-on-surface">
-                    {t('settings.shop.lifecycle.autoSubdomainZone')}
-                  </span>
-                  <Input
-                    value={daten.auto_subdomain_zone ?? ''}
-                    maxLength={120}
-                    placeholder="play.deinedomain.gg"
-                    onChange={(e) =>
-                      setDaten((alt) => ({ ...alt, auto_subdomain_zone: e.target.value }))
-                    }
-                  />
-                </label>
                 <p className="text-xs text-on-surface-variant">
-                  {t('settings.shop.lifecycle.autoSubdomainZoneHint')}
+                  {t('settings.shop.lifecycle.autoSubdomainZoneCentralHint')}
                 </p>
+                {daten.auto_subdomain_zone && (
+                  <p className="font-mono text-xs text-on-surface">{daten.auto_subdomain_zone}</p>
+                )}
+                <a
+                  href="/settings?tab=general"
+                  className="inline-block text-xs font-medium text-primary hover:underline"
+                >
+                  {t('settings.shop.lifecycle.openGeneralSettings')}
+                </a>
               </div>
             )}
           </div>

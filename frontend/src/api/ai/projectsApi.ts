@@ -128,6 +128,7 @@ export const projectsApi = {
       release_notes?: string | null
       mode?: 'frontend' | 'backend' | 'fullstack_split' | 'auto'
       domain?: string | null
+      domain_assignment_id?: number | null
       enable_database?: boolean
       backend_proxy_url?: string | null
       api_path?: string | null

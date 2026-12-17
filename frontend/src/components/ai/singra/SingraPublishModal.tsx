@@ -52,14 +52,8 @@ export interface SingraPublishModalProps {
   publishOptions: AiProjectPublishOptions | null
   releaseNotes: string
   setReleaseNotes: (notes: string) => void
-  publishDomainMode: 'ip' | 'cloudflare' | 'external'
-  setPublishDomainMode: (mode: 'ip' | 'cloudflare' | 'external') => void
-  publishCfZoneId: string
-  setPublishCfZoneId: (id: string) => void
-  publishCfSubdomain: string
-  setPublishCfSubdomain: (sub: string) => void
-  publishDomain: string
-  setPublishDomain: (domain: string) => void
+  publishDomainAssignmentId: string
+  setPublishDomainAssignmentId: (id: string) => void
   publishMergeToMain: boolean
   setPublishMergeToMain: (merge: boolean) => void
   latestTestPassed: boolean | null
@@ -92,14 +86,8 @@ export function SingraPublishModal({
   publishOptions,
   releaseNotes,
   setReleaseNotes,
-  publishDomainMode,
-  setPublishDomainMode,
-  publishCfZoneId,
-  setPublishCfZoneId,
-  publishCfSubdomain,
-  setPublishCfSubdomain,
-  publishDomain,
-  setPublishDomain,
+  publishDomainAssignmentId,
+  setPublishDomainAssignmentId,
   publishMergeToMain,
   setPublishMergeToMain,
   latestTestPassed,
@@ -364,99 +352,29 @@ export function SingraPublishModal({
 
           <div>
             <label className="block text-xs font-medium text-on-surface-variant mb-1">
-              Erreichbar über
+              Eigene Domain (optional)
             </label>
             <Dropdown
-              value={publishDomainMode}
-              onChange={(val) => setPublishDomainMode(val as 'ip' | 'cloudflare' | 'external')}
+              value={publishDomainAssignmentId}
+              onChange={setPublishDomainAssignmentId}
+              disabled={isRentedMode}
               options={[
-                { value: 'ip', label: 'IP-Adresse und Port' },
-                { value: 'cloudflare', label: 'Domain über Cloudflare' },
-                { value: 'external', label: 'Eigene Domain (mit Anleitung)' },
+                { value: '', label: 'Betreiber-Adresse (Standard)' },
+                ...(publishOptions?.domain_assignments ?? []).map((assignment) => ({
+                  value: String(assignment.id),
+                  label: assignment.hostname,
+                })),
               ]}
-              aria-label="Erreichbarkeit wählen"
+              aria-label="Eigene Domain auswählen"
             />
+            <span className="mt-1 block text-xs text-on-surface-variant">
+              {isRentedMode
+                ? 'Gemietete Server nutzen die Betreiber-Adresse.'
+                : (publishOptions?.domain_assignments ?? []).length === 0
+                  ? 'Noch keine aktive Domain-Zuordnung für dieses Projekt. Lege sie im Profil unter „Domains“ an.'
+                  : 'Verifizierte Domain-Zuordnungen aus dem Profil unter „Domains“.'}
+            </span>
           </div>
-
-          {publishDomainMode === 'cloudflare' && (
-            <div className="rounded-xl border border-primary/25 bg-surface-container-low/50 p-3 space-y-3">
-              <div className="flex items-center justify-between text-xs">
-                <span className="font-medium text-on-surface flex items-center gap-1.5">
-                  <Globe className="h-3.5 w-3.5 text-primary" />
-                  <span>Cloudflare DNS-Automatisierung</span>
-                </span>
-                {publishOptions?.cloudflare_configured ? (
-                  <Badge variant="success" className="text-xs">
-                    ✓ Cloudflare verbunden
-                  </Badge>
-                ) : (
-                  <Badge variant="warning" className="text-xs">
-                    Kein Cloudflare-Token
-                  </Badge>
-                )}
-              </div>
-              {publishOptions?.cloudflare_configured && publishOptions.cloudflare_zones.length > 0 ? (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  <div>
-                    <label className="block text-xs font-medium text-on-surface-variant mb-1">
-                      Domain / Zone
-                    </label>
-                    <Dropdown
-                      value={publishCfZoneId}
-                      onChange={(val) => setPublishCfZoneId(val)}
-                      options={publishOptions.cloudflare_zones.map((z) => ({
-                        value: z.id,
-                        label: `${z.name} (${z.status})`,
-                      }))}
-                      aria-label="Cloudflare-Zone auswählen"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-on-surface-variant mb-1">
-                      Subdomain-Präfix
-                    </label>
-                    <Input
-                      value={publishCfSubdomain}
-                      onChange={(e) => setPublishCfSubdomain(e.target.value)}
-                      placeholder="z. B. app oder toast"
-                      aria-label="Subdomain-Präfix"
-                    />
-                  </div>
-                </div>
-              ) : (
-                <div>
-                  <label className="block text-xs font-medium text-on-surface-variant mb-1">
-                    Vollständige Domain
-                  </label>
-                  <Input
-                    value={publishDomain}
-                    onChange={(e) => setPublishDomain(e.target.value)}
-                    placeholder="app.beispiel.de"
-                    aria-label="Domain"
-                  />
-                </div>
-              )}
-              {publishDomain && (
-                <div className="text-xs text-primary font-mono pt-1">
-                  Zieladresse: https://{publishDomain}
-                </div>
-              )}
-            </div>
-          )}
-
-          {publishDomainMode === 'external' && (
-            <div>
-              <label className="block text-xs font-medium text-on-surface-variant mb-1">
-                Eigene Domain
-              </label>
-              <Input
-                value={publishDomain}
-                onChange={(e) => setPublishDomain(e.target.value)}
-                placeholder="app.beispiel.de"
-                aria-label="Domain"
-              />
-            </div>
-          )}
 
           {selectedProject?.git_repo_url && (
             <div className="rounded-xl border border-outline-variant/25 bg-surface-container-low/40 p-3 space-y-2">
@@ -495,7 +413,7 @@ export function SingraPublishModal({
             </p>
             <p>
               <span className="font-medium text-on-surface">Direkt:</span> Der aktuelle Stand wird sofort ohne
-              vorherige Tests übernommen. Eine Domain musst du danach selbst verbinden.
+              vorherige Tests übernommen. Eine eigene Domain ordnest du vorher im Profil unter „Domains“ zu.
             </p>
           </div>
 

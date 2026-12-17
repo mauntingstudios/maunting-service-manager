@@ -2,7 +2,8 @@ import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Trash2 } from 'lucide-react'
 import { Badge, Button, Input, Spinner, Switch } from '@maunting/ui'
-import { frontendApi, type FrontendOverview, type VerifyDomainResponse } from '@/api/frontend'
+import { frontendApi, type FrontendOverview } from '@/api/frontend'
+import { DomainAssignmentPicker } from '@/components/domains/DomainAssignmentPicker'
 import { toast } from '@/stores/toastStore'
 
 interface FrontendSettingsPanelProps {
@@ -16,14 +17,11 @@ export function FrontendSettingsPanel({ serverId, onUpdated }: FrontendSettingsP
   const [branch, setBranch] = useState('main')
   const [autoDeploy, setAutoDeploy] = useState(true)
   const [previewsEnabled, setPreviewsEnabled] = useState(true)
-  const [domain, setDomain] = useState('')
   const [envProd, setEnvProd] = useState<Array<{ key: string; value: string }>>([])
   const [envPreview, setEnvPreview] = useState<Array<{ key: string; value: string }>>([])
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
-  const [verifying, setVerifying] = useState(false)
   const [clearingCache, setClearingCache] = useState(false)
-  const [verifyReport, setVerifyReport] = useState<VerifyDomainResponse | null>(null)
 
   const load = useCallback(async () => {
     try {
@@ -32,7 +30,6 @@ export function FrontendSettingsPanel({ serverId, onUpdated }: FrontendSettingsP
       setBranch(ov.production_branch)
       setAutoDeploy(ov.auto_deploy)
       setPreviewsEnabled(ov.previews_enabled)
-      setDomain(ov.domain ?? '')
       setEnvProd(Object.entries(ov.env_production ?? {}).map(([key, value]) => ({ key, value: String(value) })))
       setEnvPreview(Object.entries(ov.env_preview ?? {}).map(([key, value]) => ({ key, value: String(value) })))
     } catch {
@@ -62,7 +59,6 @@ export function FrontendSettingsPanel({ serverId, onUpdated }: FrontendSettingsP
         production_branch: branch.trim() || 'main',
         auto_deploy: autoDeploy,
         previews_enabled: previewsEnabled,
-        domain: domain.trim() || null,
         env_production: rowsToDict(envProd),
         env_preview: rowsToDict(envPreview),
       })
@@ -73,25 +69,6 @@ export function FrontendSettingsPanel({ serverId, onUpdated }: FrontendSettingsP
       toast.error(t('frontendDeployments.actionError'))
     } finally {
       setSaving(false)
-    }
-  }
-
-  const handleVerifyDomain = async () => {
-    setVerifying(true)
-    try {
-      const res = await frontendApi.verifyDomain(serverId)
-      setVerifyReport(res)
-      if (res.verified) {
-        toast.success(t('frontendDeployments.domainVerified'))
-        await load()
-        onUpdated?.()
-      } else {
-        toast.error(t('frontendDeployments.domainVerifyFailed'))
-      }
-    } catch {
-      toast.error(t('frontendDeployments.domainVerifyFailed'))
-    } finally {
-      setVerifying(false)
     }
   }
 
@@ -156,53 +133,33 @@ export function FrontendSettingsPanel({ serverId, onUpdated }: FrontendSettingsP
       </section>
 
       <section className="rounded-xl border border-outline-variant/40 bg-surface-container p-4 sm:p-5 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
           <h3 className="text-sm font-semibold text-on-surface">{t('frontendDeployments.domainTitle')}</h3>
-          {overview?.domain && (
-            <Badge variant={overview.domain_verified ? 'success' : 'warning'}>
-              {overview.domain_verified
-                ? t('frontendDeployments.verified')
-                : t('frontendDeployments.unverified')}
-            </Badge>
-          )}
+          <p className="text-xs text-on-surface-variant">
+            {t('frontendDeployments.domainCentralHint')}
+          </p>
         </div>
-
-        <Input
-          value={domain}
-          onChange={(e) => setDomain(e.target.value)}
-          placeholder="app.deinedomain.de"
+        <DomainAssignmentPicker
+          targetType="server"
+          targetId={String(serverId)}
+          purpose="server_web"
+          onChanged={() => {
+            void load()
+            onUpdated?.()
+          }}
         />
-
-        {overview?.domain && !overview.domain_verified && overview.domain_verify_txt_host && (
-          <div className="rounded-lg border border-outline-variant/40 bg-surface-container-low p-3 text-xs space-y-2">
-            <p className="font-medium text-on-surface">{t('frontendDeployments.dnsInstructions')}</p>
-            <p className="font-mono break-all">
-              TXT {overview.domain_verify_txt_host} → {overview.domain_verify_txt_value}
-            </p>
-            {verifyReport && !verifyReport.verified && (
-              <div className="rounded border border-status-warning/40 bg-status-warning/10 p-2 space-y-1 text-on-surface">
-                <p>
-                  TXT-Nachweis:{' '}
-                  <strong className={verifyReport.txt_ok ? 'text-status-success' : 'text-status-destructive'}>
-                    {verifyReport.txt_ok ? 'OK' : 'Fehlt noch'}
-                  </strong>
-                  {' · '}
-                  A-Record:{' '}
-                  <strong className={verifyReport.a_ok ? 'text-status-success' : 'text-status-destructive'}>
-                    {verifyReport.a_ok
-                      ? 'OK'
-                      : `Erwartet ${verifyReport.expected_ip || 'Server-IP'}, gefunden: ${(verifyReport.actual_ips || []).join(', ') || 'keine'}`}
-                  </strong>
-                </p>
-                {verifyReport.caddy_error && (
-                  <p className="text-status-destructive font-mono">{verifyReport.caddy_error}</p>
-                )}
-              </div>
-            )}
-            <Button variant="secondary" size="sm" onClick={handleVerifyDomain} disabled={verifying}>
-              {verifying ? t('common.loading') : t('frontendDeployments.verifyDomain')}
-            </Button>
-          </div>
+        {overview?.production_url && (
+          <p className="break-all text-xs text-on-surface-variant">
+            {t('frontendDeployments.productionUrlLabel')}:{' '}
+            <a
+              href={overview.production_url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="font-mono text-primary hover:underline"
+            >
+              {overview.production_url}
+            </a>
+          </p>
         )}
       </section>
 

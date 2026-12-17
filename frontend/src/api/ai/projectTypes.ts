@@ -226,6 +226,13 @@ export interface AiProjectPublishOptions {
   }>
   github_configured: boolean
   target_servers?: AiProjectRentedTargetServer[]
+  domain_assignments?: Array<{
+    id: number
+    hostname: string
+    domain: string
+    label: string | null
+    state: string
+  }>
 }
 
 export interface AiProjectPublishResult {

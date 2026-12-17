@@ -7,6 +7,7 @@ import {
   Clock,
   CreditCard,
   EyeOff,
+  Globe,
   Layers,
   Link2,
   Mail,
@@ -32,6 +33,7 @@ import { SocialTab } from './profile/SocialTab'
 import { VerbindungenTab } from './profile/VerbindungenTab'
 import { AudioTab } from './profile/AudioTab'
 import { AiTab } from './profile/AiTab'
+import { DomainsTab } from './profile/DomainsTab'
 import { DangerZoneTab } from './profile/DangerZoneTab'
 import { KontoBestellungen } from '@/shop/pages/konto/KontoBestellungen'
 import { KontoBestellungDetail } from '@/shop/pages/konto/KontoBestellungDetail'
@@ -55,6 +57,7 @@ type TabId =
   | 'connections'
   | 'audio'
   | 'ai'
+  | 'domains'
   | 'orders'
   | 'invoices'
   | 'payment-methods'
@@ -146,6 +149,7 @@ export function Profile() {
     ...(canUseAi
       ? [{ id: 'ai' as const, label: t('profile.tabs.ai'), icon: Bot, group: t('profile.groups.arbeit') }]
       : []),
+    { id: 'domains', label: t('profile.tabs.domains'), icon: Globe, group: t('profile.groups.arbeit') },
     ...(showShop
       ? [
           { id: 'orders' as const, label: t('shop.konto.nav.bestellungen'), icon: ShoppingBag, group: t('profile.groups.shop') },
@@ -193,6 +197,7 @@ export function Profile() {
         {activeTab === 'connections' && <VerbindungenTab />}
         {activeTab === 'audio' && <AudioTab />}
         {activeTab === 'ai' && <AiTab />}
+        {activeTab === 'domains' && <DomainsTab />}
         {activeTab === 'orders' && showShop && (
           orderId ? <KontoBestellungDetail bestellungId={orderId} /> : <KontoBestellungen />
         )}

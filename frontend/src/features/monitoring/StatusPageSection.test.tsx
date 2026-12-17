@@ -2,8 +2,8 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { api } from '@/api/client'
+import type { UserDomain } from '@/api/domains'
 import type {
-  MonitoringDomainVerifyResult,
   MonitoringQuota,
   MonitoringScope,
   MonitoringStatusPage,
@@ -151,10 +151,11 @@ describe('StatusPageSection', () => {
     expect(await screen.findByText('Einstellungen-Ziel')).toBeInTheDocument()
   })
 
-  it('zeigt Kunden ohne Domain-Freigabe die Sperre statt des Domain-Formulars', async () => {
+  it('zeigt Kunden ohne Domain-Freigabe die Sperre statt der Domain-Auswahl', async () => {
     const page = makePage('customer', { custom_domain_enabled: false })
     mockApi((path, method) => {
       if (path === '/monitoring/status-page' && method === 'GET') return page
+      if (path === '/domains' && method === 'GET') return []
       throw new Error(`Unerwarteter Aufruf ${method} ${path}`)
     })
 
@@ -167,20 +168,55 @@ describe('StatusPageSection', () => {
     expect(
       await screen.findByText('Eigene Domains sind in deiner aktuellen Stufe nicht freigeschaltet.'),
     ).toBeInTheDocument()
-    expect(screen.queryByLabelText('Domain')).toBeNull()
+    expect(screen.queryByLabelText('Domain auswählen')).toBeNull()
   })
 
-  it('entfernt eine bestehende Domain auch ohne Freigabe nach einem Downgrade', async () => {
-    let page = makePage('customer', {
-      custom_domain_enabled: false,
-      custom_domain: 'alt.example.de',
-      custom_domain_verified: true,
-    })
+  it('entfernt eine zentrale Domain-Zuordnung auch ohne Freigabe nach einem Downgrade', async () => {
+    const page = makePage('customer', { custom_domain_enabled: false })
+    let assignmentGone = false
     mockApi((path, method) => {
       if (path === '/monitoring/status-page' && method === 'GET') return page
-      if (path === '/monitoring/status-page/domain' && method === 'DELETE') {
-        page = { ...page, custom_domain: null, custom_domain_verified: false }
-        return page
+      if (path === '/domains' && method === 'GET') {
+        const domains: UserDomain[] = [
+          {
+            id: 1,
+            domain: 'alt.example.de',
+            verified: true,
+            verified_at: null,
+            last_checked_at: null,
+            last_error: null,
+            verify_token: 'token',
+            expected_txt_host: '_msm-verify.alt.example.de',
+            expected_txt_value: 'msm-verify=token',
+            created_at: null,
+            updated_at: null,
+            assignments: assignmentGone
+              ? []
+              : [
+                  {
+                    id: 5,
+                    domain_id: 1,
+                    purpose: 'monitoring_status',
+                    hostname: 'alt.example.de',
+                    label: null,
+                    target_type: 'status_page',
+                    target_id: '1',
+                    state: 'active',
+                    last_checked_at: null,
+                    last_error: null,
+                    provider_zone_id: null,
+                    provider_record_ids: null,
+                    created_at: null,
+                    updated_at: null,
+                  },
+                ],
+          },
+        ]
+        return domains
+      }
+      if (path === '/domains/1/assignments/5' && method === 'DELETE') {
+        assignmentGone = true
+        return undefined
       }
       throw new Error(`Unerwarteter Aufruf ${method} ${path}`)
     })
@@ -194,18 +230,18 @@ describe('StatusPageSection', () => {
     expect(
       await screen.findByText('Eigene Domains sind in deiner aktuellen Stufe nicht freigeschaltet.'),
     ).toBeInTheDocument()
-    expect(screen.getByText('alt.example.de')).toBeInTheDocument()
+    expect(await screen.findByText('alt.example.de')).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: 'Entfernen' }))
 
     await waitFor(() => {
       expect(confirm).toHaveBeenCalledWith(
-        expect.objectContaining({ title: 'Domain entfernen?', danger: true }),
+        expect.objectContaining({ title: 'Domain-Zuordnung entfernen?', danger: true }),
       )
       expect(
         vi.mocked(api).mock.calls.some(
           ([path, options]) =>
-            path === '/monitoring/status-page/domain' && options?.method === 'DELETE',
+            path === '/domains/1/assignments/5' && options?.method === 'DELETE',
         ),
       ).toBe(true)
     })
@@ -236,38 +272,61 @@ describe('StatusPageSection', () => {
     expect(screen.getByText(/Badge und Einbettung/)).toBeInTheDocument()
   })
 
-  it('speichert, prüft und entfernt eine eigene Domain', async () => {
-    let page = makePage('customer')
-    const verifyResult: MonitoringDomainVerifyResult = {
-      verified: true,
-      txt_ok: true,
-      a_ok: true,
-      actual_ips: ['203.0.113.10'],
-      expected_ips: ['203.0.113.10'],
-      expected_txt_host: '_msm-status.status.example.com',
-      expected_txt_value: 'msm-verify-token',
-      caddy_applied: true,
-      caddy_error: null,
-    }
+  it('ordnet eine verifizierte Domain zu, prüft sie und entfernt die Zuordnung', async () => {
+    const page = makePage('customer')
+    let state: 'none' | 'pending' | 'active' | 'removed' = 'none'
+    let verifyCalled = false
+    const makeDomains = (): UserDomain[] => [
+      {
+        id: 1,
+        domain: 'status.example.com',
+        verified: true,
+        verified_at: null,
+        last_checked_at: null,
+        last_error: null,
+        verify_token: 'token',
+        expected_txt_host: '_msm-verify.status.example.com',
+        expected_txt_value: 'msm-verify=token',
+        created_at: null,
+        updated_at: null,
+        assignments:
+          state === 'none' || state === 'removed'
+            ? []
+            : [
+                {
+                  id: 7,
+                  domain_id: 1,
+                  purpose: 'monitoring_status',
+                  hostname: 'status.example.com',
+                  label: null,
+                  target_type: 'status_page',
+                  target_id: '1',
+                  state: state === 'active' ? 'active' : 'pending_dns',
+                  last_checked_at: null,
+                  last_error: null,
+                  provider_zone_id: null,
+                  provider_record_ids: null,
+                  created_at: null,
+                  updated_at: null,
+                },
+              ],
+      },
+    ]
     mockApi((path, method) => {
       if (path === '/monitoring/status-page' && method === 'GET') return page
-      if (path === '/monitoring/status-page/domain' && method === 'PUT') {
-        page = {
-          ...page,
-          custom_domain: 'status.example.com',
-          custom_domain_verified: false,
-          expected_txt_host: '_msm-status.status.example.com',
-          expected_txt_value: 'msm-verify-token',
-        }
-        return page
+      if (path === '/domains' && method === 'GET') return makeDomains()
+      if (path === '/domains/1/assignments' && method === 'POST') {
+        state = 'pending'
+        return makeDomains()[0].assignments[0]
       }
-      if (path === '/monitoring/status-page/domain/verify' && method === 'POST') {
-        page = { ...page, custom_domain_verified: true }
-        return verifyResult
+      if (path === '/domains/1/assignments/7/verify' && method === 'POST') {
+        verifyCalled = true
+        state = 'active'
+        return { verified: true, txt_ok: true, a_ok: true, actual_ips: ['203.0.113.10'], expected_ips: ['203.0.113.10'] }
       }
-      if (path === '/monitoring/status-page/domain' && method === 'DELETE') {
-        page = { ...page, custom_domain: null, custom_domain_verified: false }
-        return page
+      if (path === '/domains/1/assignments/7' && method === 'DELETE') {
+        state = 'removed'
+        return undefined
       }
       throw new Error(`Unerwarteter Aufruf ${method} ${path}`)
     })
@@ -278,38 +337,37 @@ describe('StatusPageSection', () => {
       </MemoryRouter>,
     )
 
-    const domainInput = await screen.findByLabelText('Domain')
-    fireEvent.change(domainInput, { target: { value: 'status.example.com' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Domain speichern' }))
-
-    expect(await screen.findByText('Nicht verifiziert')).toBeInTheDocument()
-    expect(screen.getByText('_msm-status.status.example.com')).toBeInTheDocument()
-    expect(screen.getByText('msm-verify-token')).toBeInTheDocument()
-
-    fireEvent.click(screen.getByRole('button', { name: 'Prüfen' }))
-
-    const status = await screen.findByRole('status')
-    expect(status).toHaveTextContent('Domain ist verifiziert.')
-    expect(status).toHaveTextContent('TXT: OK')
-    expect(status).toHaveTextContent('A-Record: OK')
-    expect(status).toHaveTextContent('Gefundene IPs: 203.0.113.10')
-    expect(await screen.findByText('Verifiziert')).toBeInTheDocument()
-
-    fireEvent.click(screen.getByRole('button', { name: 'Entfernen' }))
+    expect(await screen.findByText(/Ohne eigene Domain nutzt die Statusseite/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Zuordnen' }))
 
     await waitFor(() => {
-      expect(confirm).toHaveBeenCalledWith(
-        expect.objectContaining({ title: 'Domain entfernen?', danger: true }),
+      const post = vi.mocked(api).mock.calls.find(
+        ([path, options]) => path === '/domains/1/assignments' && options?.method === 'POST',
       )
+      expect(JSON.parse(String(post?.[1]?.body))).toEqual({
+        purpose: 'monitoring_status',
+        target_type: 'status_page',
+        target_id: '1',
+      })
+    })
+    expect(await screen.findByText('DNS ausstehend')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Prüfen' }))
+    await waitFor(() => expect(verifyCalled).toBe(true))
+    expect(await screen.findByText('Aktiv')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Entfernen' }))
+    await waitFor(() => {
       expect(
         vi.mocked(api).mock.calls.some(
           ([path, options]) =>
-            path === '/monitoring/status-page/domain' && options?.method === 'DELETE',
+            path === '/domains/1/assignments/7' && options?.method === 'DELETE',
         ),
       ).toBe(true)
     })
     await waitFor(() => {
-      expect((screen.getByLabelText('Domain') as HTMLInputElement).value).toBe('')
+      expect(screen.queryByText('Aktiv')).toBeNull()
+      expect(screen.getByRole('button', { name: 'Zuordnen' })).toBeInTheDocument()
     })
   })
 })

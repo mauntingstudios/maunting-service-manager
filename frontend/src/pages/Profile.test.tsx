@@ -30,6 +30,7 @@ vi.mock('./profile/SocialTab', () => ({ SocialTab: () => <div>inhalt:freunde</di
 vi.mock('./profile/VerbindungenTab', () => ({ VerbindungenTab: () => <div>inhalt:verbindungen</div> }))
 vi.mock('./profile/AudioTab', () => ({ AudioTab: () => <div>inhalt:audio</div> }))
 vi.mock('./profile/AiTab', () => ({ AiTab: () => <div>inhalt:ki</div> }))
+vi.mock('./profile/DomainsTab', () => ({ DomainsTab: () => <div>inhalt:domains</div> }))
 vi.mock('./profile/DangerZoneTab', () => ({ DangerZoneTab: () => <div>inhalt:gefahr</div> }))
 vi.mock('@/shop/pages/konto/KontoBestellungen', () => ({ KontoBestellungen: () => <div>inhalt:bestellungen</div> }))
 vi.mock('@/shop/pages/konto/KontoBestellungDetail', () => ({
@@ -109,7 +110,7 @@ describe('Profile', () => {
   it('entzerrt die Reiter inklusive Aktivität, Geräte und Privatsphäre und startet im Profil', () => {
     renderProfile()
     expect(screen.getAllByRole('tab').map((tab) => tab.textContent)).toEqual([
-      'Profile', 'Account', 'Activity', 'Collection', 'Security', 'Devices', 'Privacy', 'Social', 'Connections', 'Audio & video', 'AI', 'Danger zone',
+      'Profile', 'Account', 'Activity', 'Collection', 'Security', 'Devices', 'Privacy', 'Social', 'Connections', 'Audio & video', 'AI', 'Domains', 'Danger zone',
     ])
     expect(screen.getByText('inhalt:profil')).toBeInTheDocument()
   })
@@ -258,7 +259,13 @@ describe('Profile', () => {
     renderProfile()
 
     expect(screen.getAllByRole('tab').map((tab) => tab.textContent)).toEqual([
-      'Profile', 'Account', 'Activity', 'Collection', 'Security', 'Devices', 'Privacy', 'Social', 'Connections', 'Audio & video', 'AI', 'Orders', 'Invoices', 'Payment methods', 'Subscriptions', 'Danger zone',
+      'Profile', 'Account', 'Activity', 'Collection', 'Security', 'Devices', 'Privacy', 'Social', 'Connections', 'Audio & video', 'AI', 'Domains', 'Orders', 'Invoices', 'Payment methods', 'Subscriptions', 'Danger zone',
     ])
+  })
+
+  it('zeigt im Profil in der Gruppe Arbeit den Reiter Domains', () => {
+    renderProfile('/profile?tab=domains')
+    expect(screen.getByRole('tab', { name: 'Domains' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByText('inhalt:domains')).toBeInTheDocument()
   })
 })
