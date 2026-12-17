@@ -1,0 +1,898 @@
+"""Fokussierte Tests fuer Phase 4.5: oeffentliche SSR-Statusseiten.
+
+Decken Betreiber- und Kundenansicht, SEO, Schalter-404, Sichtbarkeit,
+Badge/Embed, Domain-Logik (Zone, Custom-Domain, Kollision, Quota), CSP,
+Datenschutz (keine externen Assets, keine Leaks), Caddy-`output discard`
+und die In-Memory-Drossel ohne IP-Speicherung ab.
+"""
+
+from __future__ import annotations
+
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+from uuid import uuid4
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy.orm import Session
+
+from models import (
+    FrontendSettings,
+    Incident,
+    MonitoringMaintenanceWindow,
+    MonitoringProbeSample,
+    MonitoringRollupDaily,
+    MonitoringStatusIncident,
+    MonitoringStatusIncidentUpdate,
+    MonitoringStatusPage,
+    MonitoringTarget,
+    Node,
+    Server,
+    User,
+)
+from services import (
+    caddy_service,
+    frontend_domain_service,
+    monitoring_quota_service,
+    status_page_service,
+    status_rate_limit_service,
+)
+from services.panel_settings_service import PanelSettingsService
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def _csrf(cookies: dict) -> dict[str, str]:
+    return {"X-CSRF-Token": cookies.get("__Secure-csrf_token", "")}
+
+
+def _set_setting(db: Session, key: str, value: str) -> None:
+    PanelSettingsService.set(key, value, db=db)
+    db.commit()
+    PanelSettingsService.invalidate_cache()
+
+
+@pytest.fixture(autouse=True)
+def _reset_status_state(db: Session):
+    status_rate_limit_service.reset_for_tests()
+    for key in (
+        "monitoring_operator_enabled",
+        "monitoring_customer_enabled",
+        "monitoring_status_base_domain",
+        "cloudflare_default_zone",
+        "panel_url",
+        "brand_name",
+    ):
+        PanelSettingsService.delete(key, db=db)
+    db.commit()
+    PanelSettingsService.invalidate_cache()
+    _set_setting(db, "monitoring_operator_enabled", "true")
+    _set_setting(db, "monitoring_customer_enabled", "true")
+    _set_setting(db, "panel_url", "https://panel.example.de")
+    yield
+    status_rate_limit_service.reset_for_tests()
+
+
+def _epoch(dt: datetime) -> datetime:
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+def _make_operator_page(db: Session, **kwargs) -> MonitoringStatusPage:
+    defaults = dict(
+        scope="operator",
+        owner_user_id=None,
+        published=True,
+        title="Maunting Status",
+        description="Aktueller Status der Infrastruktur.",
+    )
+    defaults.update(kwargs)
+    page = MonitoringStatusPage(**defaults)
+    db.add(page)
+    db.commit()
+    db.refresh(page)
+    return page
+
+
+def _make_customer_page(db: Session, user: User, *, slug: str = "kunde-eins", published: bool = True) -> MonitoringStatusPage:
+    page = MonitoringStatusPage(
+        scope="customer",
+        owner_user_id=user.id,
+        slug=slug,
+        title="Kunde Status",
+        description="Status der veröffentlichten Server.",
+        published=published,
+    )
+    db.add(page)
+    db.commit()
+    db.refresh(page)
+    return page
+
+
+def _make_server(db: Session, name: str, **kwargs) -> Server:
+    defaults = dict(
+        name=name,
+        game_type="minecraft",
+        install_dir="/srv/secret-install-path",
+        container_name="msm-srv-secret-123",
+        status="running",
+    )
+    defaults.update(kwargs)
+    server = Server(**defaults)
+    db.add(server)
+    db.commit()
+    db.refresh(server)
+    return server
+
+
+def _make_target(db: Session, **kwargs) -> MonitoringTarget:
+    defaults = dict(
+        scope="operator",
+        probe_type="http",
+        name="Web",
+        enabled=True,
+        public_visible=True,
+        timeout_seconds=10,
+    )
+    defaults.update(kwargs)
+    target = MonitoringTarget(**defaults)
+    db.add(target)
+    db.commit()
+    db.refresh(target)
+    return target
+
+
+def _add_sample(db: Session, target: MonitoringTarget, *, success: bool = True, when: datetime | None = None) -> None:
+    db.add(
+        MonitoringProbeSample(
+            target_id=target.id,
+            checked_at=when or datetime.now(timezone.utc),
+            success=success,
+            latency_ms=12.5,
+            maintenance=False,
+        )
+    )
+    db.commit()
+
+
+def _add_rollup(db: Session, target: MonitoringTarget, day: date, uptime: float, maintenance_minutes: float = 0.0) -> None:
+    db.add(
+        MonitoringRollupDaily(
+            target_id=target.id,
+            day=day,
+            probe_count=10,
+            success_count=int(round(uptime / 10)),
+            uptime_percent=uptime,
+            maintenance_minutes=maintenance_minutes,
+        )
+    )
+    db.commit()
+
+
+def _no_external_assets(html: str) -> None:
+    import re
+
+    lowered = html.lower()
+    assert "<script" not in lowered
+    assert 'src="http' not in lowered
+    assert "url(http" not in lowered
+    assert "@import" not in lowered
+    assert "font-face" not in lowered
+    # Jede absolute URL im HTML muss auf die eigene Panel-/Status-Domain zeigen.
+    for url in re.findall(r"https?://[^\s\"'<>]+", html):
+        assert url.startswith("https://panel.example.de"), url
+
+
+# ── Betreiber-Seite: SSR, SEO, Status, Wartung, Vorfaelle, Uptime ────────────
+
+
+def test_operator_status_ssr_seo_content_and_no_leaks(
+    db: Session, client: TestClient, owner_user: User
+) -> None:
+    _set_setting(db, "brand_name", "Maunting")
+    page = _make_operator_page(db)
+    now = datetime.now(timezone.utc)
+
+    node = Node(
+        name="Node Nord",
+        host="10.20.30.40",
+        auth_token_enc="node-secret-token",
+        status="online",
+        last_heartbeat=now,
+    )
+    db.add(node)
+    db.commit()
+
+    web_target = _make_target(
+        db,
+        probe_type="http",
+        name="Panel API",
+        node_id=node.id,
+        target_url="https://internal.host:8443/secret-health",
+        target_host="10.20.30.40",
+    )
+    _add_sample(db, web_target, success=True)
+    _add_rollup(db, web_target, now.date() - timedelta(days=1), 100.0)
+    _add_rollup(db, web_target, now.date() - timedelta(days=2), 80.0)
+
+    db.add(
+        MonitoringMaintenanceWindow(
+            scope="component",
+            component_key="edge-network",
+            title="Switch-Firmware",
+            public_reason="Kurze Unterbrechung der Netzwerkkomponente.",
+            operator_note="GEHEIMER_OPERATOR_NOTE",
+            starts_at=now - timedelta(minutes=10),
+            ends_at=now + timedelta(hours=1),
+            status="active",
+        )
+    )
+    db.add(
+        MonitoringMaintenanceWindow(
+            scope="panel",
+            title="Geplantes Update",
+            public_reason="Panel-Update am Wochenende.",
+            operator_note="GEHEIMER_PLAN_NOTE",
+            starts_at=now + timedelta(days=2),
+            ends_at=now + timedelta(days=2, hours=1),
+            status="scheduled",
+        )
+    )
+    guardian = Incident(
+        server_id=_make_server(db, "Interner Server").id,
+        title="GUARDIAN_RAW_INCIDENT",
+        description="GUARDIAN_COMMAND_OUTPUT_SECRET",
+        type="crash",
+        status="open",
+        fingerprint="fp-1",
+        attempts='[{"cmd": "docker logs secret"}]',
+    )
+    db.add(guardian)
+    db.flush()
+    incident = MonitoringStatusIncident(
+        scope="operator",
+        status_page_id=page.id,
+        title="API-Verzögerung",
+        summary="Antworten dauerten vorübergehend länger.",
+        impact="minor",
+        status="investigating",
+        started_at=now - timedelta(hours=1),
+        source_incident_id=guardian.id,
+    )
+    db.add(incident)
+    db.flush()
+    db.add(
+        MonitoringStatusIncidentUpdate(
+            incident_id=incident.id,
+            status="investigating",
+            message="Wir prüfen die Ursache.",
+            created_at=now - timedelta(minutes=30),
+        )
+    )
+    db.commit()
+
+    res = client.get("/status")
+    assert res.status_code == 200
+    html = res.text
+    assert "text/html" in res.headers["content-type"]
+    assert "Alle Systeme betriebsbereit" in html
+    assert "Panel API" in html
+    assert "Node Nord" in html
+    assert "Switch-Firmware" in html
+    assert "Kurze Unterbrechung der Netzwerkkomponente." in html
+    assert "Geplantes Update" in html
+    assert "Panel-Update am Wochenende." in html
+    assert "API-Verzögerung" in html
+    assert "Antworten dauerten vorübergehend länger." in html
+    assert "Wir prüfen die Ursache." in html
+    assert "Uptime" in html
+    assert "80.0 %" in html or "80 %" in html
+    # SEO
+    assert "<title>Maunting Status</title>" in html
+    assert '<meta name="description" content="Aktueller Status der Infrastruktur.">' in html
+    assert '<link rel="canonical" href="https://panel.example.de/status">' in html
+    assert '<meta name="robots" content="index,follow">' in html
+    assert '<meta property="og:title" content="Maunting Status">' in html
+    assert 'property="og:description"' in html
+    assert 'property="og:url" content="https://panel.example.de/status"' in html
+    assert '<meta property="og:site_name" content="Maunting">' in html
+    assert "<main" in html and "<section" in html and "<header" in html
+    # Keine Leaks / keine externen Assets
+    for forbidden in (
+        "GUARDIAN_RAW_INCIDENT",
+        "GUARDIAN_COMMAND_OUTPUT_SECRET",
+        "GEHEIMER_OPERATOR_NOTE",
+        "GEHEIMER_PLAN_NOTE",
+        "internal.host",
+        "10.20.30.40",
+        "node-secret-token",
+        "secret-health",
+        "owner@test.de",
+        "msm-srv-secret-123",
+        "/srv/secret-install-path",
+    ):
+        assert forbidden not in html, forbidden
+    _no_external_assets(html)
+    assert 'href="/status/status.css"' in html
+    assert "set-cookie" not in {k.lower() for k in res.headers}
+
+
+def test_operator_status_escapes_html_and_handles_empty_state(
+    db: Session, client: TestClient
+) -> None:
+    _make_operator_page(
+        db,
+        title='<script>alert("x")</script>',
+        description='Beschreibung mit <b>HTML</b> & "Zitaten".',
+    )
+    res = client.get("/status")
+    assert res.status_code == 200
+    html = res.text
+    assert "<script>alert" not in html
+    assert "&lt;script&gt;" in html
+    assert "Beschreibung mit &lt;b&gt;HTML&lt;/b&gt;" in html
+    assert "Status wird ermittelt" in html
+    _no_external_assets(html)
+
+
+def test_operator_embed_and_self_hosted_badge(db: Session, client: TestClient) -> None:
+    page = _make_operator_page(db)
+    target = _make_target(db, probe_type="http", name="Web")
+    _add_sample(db, target, success=True)
+
+    embed = client.get("/status/embed")
+    assert embed.status_code == 200
+    ehtml = embed.text
+    assert "Maunting" in ehtml
+    assert "Alle Systeme betriebsbereit" in ehtml
+    assert '<meta name="robots" content="noindex,nofollow">' in ehtml
+    assert "/status/embed" not in ehtml  # kein Selbst-Frame, nur Link auf Statusseite
+    assert 'rel="canonical"' in ehtml
+    _no_external_assets(ehtml)
+
+    badge = client.get("/status/badge.svg")
+    assert badge.status_code == 200
+    assert badge.headers["content-type"].startswith("image/svg+xml")
+    svg = badge.text
+    assert svg.lstrip().startswith("<svg")
+    assert "Maunting" in svg
+    assert "Alle Systeme betriebsbereit" in svg
+    assert "<script" not in svg.lower()
+    # xmlns ist eine XML-Namensraum-URI, kein externer Abruf.
+    assert 'href="http' not in svg.lower()
+    assert "<image" not in svg.lower()
+
+    css = client.get("/status/status.css")
+    assert css.status_code == 200
+    assert "text/css" in css.headers["content-type"]
+    assert "url(" not in css.text.lower()
+
+
+def test_operator_switch_off_returns_404_for_page_embed_and_badge(
+    db: Session, client: TestClient
+) -> None:
+    _make_operator_page(db)
+    _set_setting(db, "monitoring_operator_enabled", "false")
+    assert client.get("/status").status_code == 404
+    assert client.get("/status/embed").status_code == 404
+    assert client.get("/status/badge.svg").status_code == 404
+    # Schalter aus: CSS bleibt statisches Asset, Kunden lebt weiter
+    _set_setting(db, "monitoring_customer_enabled", "true")
+    assert client.get("/status/status.css").status_code == 200
+
+
+# ── Kunden-Seite: genau eine Seite, gestapelte Server, Sichtbarkeit ──────────
+
+
+def test_customer_status_stacks_servers_respects_visibility_and_quota_depth(
+    db: Session, client: TestClient, regular_user: User, monkeypatch
+) -> None:
+    page = _make_customer_page(db, regular_user, slug="kunde-eins", published=True)
+    server_a = _make_server(db, "MC Alpha")
+    server_b = _make_server(db, "MC Beta")
+    now = datetime.now(timezone.utc)
+
+    alpha = _make_target(
+        db,
+        scope="customer",
+        user_id=regular_user.id,
+        server_id=server_a.id,
+        status_page_id=page.id,
+        name="Alpha Web",
+        target_url="https://private.example:9000/secret",
+        target_host="192.168.1.50",
+    )
+    beta = _make_target(
+        db,
+        scope="customer",
+        user_id=regular_user.id,
+        server_id=server_b.id,
+        status_page_id=page.id,
+        name="Beta Query",
+    )
+    hidden = _make_target(
+        db,
+        scope="customer",
+        user_id=regular_user.id,
+        server_id=server_b.id,
+        status_page_id=page.id,
+        name="Nicht oeffentlich",
+        public_visible=False,
+    )
+    _add_sample(db, alpha, success=False)
+    _add_sample(db, beta, success=True)
+    _add_sample(db, hidden, success=True)
+
+    db.add(
+        MonitoringMaintenanceWindow(
+            scope="server",
+            server_id=server_a.id,
+            title="Server-Wartung Alpha",
+            public_reason="Speicher-Upgrade.",
+            operator_note="GEHEIMER_KUNDEN_NOTE",
+            starts_at=now - timedelta(minutes=5),
+            ends_at=now + timedelta(hours=2),
+            status="active",
+        )
+    )
+    db.add(
+        MonitoringStatusIncident(
+            scope="customer",
+            status_page_id=page.id,
+            owner_user_id=regular_user.id,
+            title="Kurze Störung Alpha",
+            summary="Neustart erforderlich.",
+            impact="major",
+            status="resolved",
+            started_at=now - timedelta(days=1),
+            resolved_at=now - timedelta(hours=20),
+        )
+    )
+    db.commit()
+    _add_rollup(db, alpha, now.date(), 98.0)
+
+    monkeypatch.setattr(
+        monitoring_quota_service,
+        "resolve",
+        lambda _db, _user: SimpleNamespace(
+            monitoring_uptime_history_days=14,
+            monitoring_custom_domain_enabled=True,
+        ),
+    )
+
+    res = client.get("/s/kunde-eins")
+    assert res.status_code == 200
+    html = res.text
+    assert "MC Alpha" in html and "MC Beta" in html
+    assert "Server-Wartung Alpha" in html
+    assert "Speicher-Upgrade." in html
+    assert "Wartung" in html
+    assert "Kurze Störung Alpha" in html
+    assert "Neustart erforderlich." in html
+    # Uptime-Leisten bis zur Stufe (14 Tage je Server, 2 Server)
+    assert html.count('class="uptime-day ') == 28
+    assert "14 Tage" in html
+    # SEO
+    assert "<title>Kunde Status – Status</title>" in html
+    assert '<meta name="description" content="Status der veröffentlichten Server.">' in html
+    assert '<link rel="canonical" href="https://panel.example.de/s/kunde-eins">' in html
+    assert '<meta name="robots" content="index,follow">' in html
+    assert 'property="og:url"' in html
+    # Sichtbarkeit + keine Leaks + kein Branding/Widget
+    for forbidden in (
+        "Nicht oeffentlich",
+        "GEHEIMER_KUNDEN_NOTE",
+        "192.168.1.50",
+        "private.example",
+        "secret",
+        "user1@test.de",
+        "msm-srv-secret-123",
+        "/srv/secret-install-path",
+        "Maunting Service Manager",
+        "/status/embed",
+        "/status/badge.svg",
+    ):
+        assert forbidden not in html, forbidden
+    _no_external_assets(html)
+
+
+def test_customer_page_requires_publication_and_switch(db: Session, client: TestClient, regular_user: User) -> None:
+    page = _make_customer_page(db, regular_user, slug="kunde-eins", published=False)
+    assert client.get("/s/kunde-eins").status_code == 404
+    page.published = True
+    db.commit()
+    assert client.get("/s/kunde-eins").status_code == 200
+    assert client.get("/s/gibt-es-nicht").status_code == 404
+
+    _set_setting(db, "monitoring_customer_enabled", "false")
+    assert client.get("/s/kunde-eins").status_code == 404
+    # Betreiber laeuft weiter
+    _make_operator_page(db)
+    assert client.get("/status").status_code == 200
+    assert client.get("/status/embed").status_code == 200
+    assert client.get("/status/badge.svg").status_code == 200
+
+
+def test_operator_switch_does_not_break_customer_page(db: Session, client: TestClient, regular_user: User) -> None:
+    _make_customer_page(db, regular_user, slug="kunde-eins", published=True)
+    _set_setting(db, "monitoring_operator_enabled", "false")
+    assert client.get("/status").status_code == 404
+    assert client.get("/s/kunde-eins").status_code == 200
+
+
+# ── CSP, robots, sitemap ────────────────────────────────────────────────────
+
+
+def test_status_csp_strict_and_embed_framing_exception(db: Session, client: TestClient) -> None:
+    _make_operator_page(db)
+    res = client.get("/status")
+    csp = res.headers["content-security-policy"]
+    assert "default-src 'self'" in csp
+    assert "script-src 'none'" in csp
+    assert "frame-ancestors 'none'" in csp
+    assert res.headers["x-frame-options"] == "DENY"
+    assert res.headers["x-content-type-options"] == "nosniff"
+    assert res.headers["referrer-policy"] == "no-referrer"
+
+    embed = client.get("/status/embed")
+    ecsp = embed.headers["content-security-policy"]
+    assert "default-src 'self'" in ecsp
+    assert "frame-ancestors *" in ecsp
+    assert "x-frame-options" not in {k.lower() for k in embed.headers}
+
+    # Normale Panel-API behaelt ihre bisherige CSP
+    health = client.get("/api/health")
+    assert "frame-ancestors 'none'" in health.headers["content-security-policy"]
+    assert health.headers["x-frame-options"] == "DENY"
+
+
+def test_robots_and_sitemap_only_published_pages(db: Session, client: TestClient, regular_user: User) -> None:
+    _make_operator_page(db)
+    _make_customer_page(db, regular_user, slug="kunde-sichtbar", published=True)
+    _make_customer_page(db, _create_other_user(db), slug="entwurf", published=False)
+
+    robots = client.get("/status/robots.txt")
+    assert robots.status_code == 200
+    assert "User-agent: *" in robots.text
+    assert "Disallow: /api/" in robots.text
+    assert "Sitemap: https://panel.example.de/status/sitemap.xml" in robots.text
+
+    sitemap = client.get("/status/sitemap.xml")
+    assert sitemap.status_code == 200
+    assert "application/xml" in sitemap.headers["content-type"]
+    assert "<loc>https://panel.example.de/status</loc>" in sitemap.text
+    assert "<loc>https://panel.example.de/s/kunde-sichtbar</loc>" in sitemap.text
+    assert "entwurf" not in sitemap.text
+
+
+# ── Domain-Zone, Custom-Domain, Kollision, Quota, Settings ──────────────────
+
+
+def test_status_zone_setting_and_auto_subdomain_fallback(
+    db: Session, client: TestClient, owner_cookies: dict, csrf_token: str
+) -> None:
+    _set_setting(db, "cloudflare_default_zone", "panel.example.de")
+    created = client.get("/api/monitoring/status-page", cookies=owner_cookies)
+    assert created.status_code == 200
+    body = created.json()
+    assert body["slug"] == "owner"
+    assert body["auto_subdomain"] == "owner.panel.example.de"
+    assert body["path_url"] == "/s/owner"
+    assert body["canonical_url"] == "https://owner.panel.example.de/"
+
+    save = client.post(
+        "/api/settings",
+        cookies=owner_cookies,
+        headers=_csrf(owner_cookies),
+        json={"monitoring_status_base_domain": "status.example.de"},
+    )
+    assert save.status_code == 200
+    PanelSettingsService.invalidate_cache()
+    assert PanelSettingsService.get("monitoring_status_base_domain") == "status.example.de"
+
+    got = client.get("/api/monitoring/status-page", cookies=owner_cookies).json()
+    assert got["auto_subdomain"] == "owner.status.example.de"
+    assert got["canonical_url"] == "https://owner.status.example.de/"
+    assert frontend_domain_service.resolve_status_base_domain() == "status.example.de"
+
+    # Leere Zone + keine Fallback-Zone -> Pfad-Fallback
+    PanelSettingsService.delete("cloudflare_default_zone", db=db)
+    db.commit()
+    client.post(
+        "/api/settings",
+        cookies=owner_cookies,
+        headers=_csrf(owner_cookies),
+        json={"monitoring_status_base_domain": ""},
+    )
+    PanelSettingsService.invalidate_cache()
+    fallback = client.get("/api/monitoring/status-page", cookies=owner_cookies).json()
+    assert fallback["auto_subdomain"] is None
+    assert fallback["canonical_url"] == "https://panel.example.de/s/owner"
+
+    # Ungueltige Zone wird abgelehnt
+    bad = client.post(
+        "/api/settings",
+        cookies=owner_cookies,
+        headers=_csrf(owner_cookies),
+        json={"monitoring_status_base_domain": "localhost"},
+    )
+    assert bad.status_code == 400
+
+
+def test_custom_status_domain_set_collision_verify_remove_and_caddy(
+    db: Session, client: TestClient, owner_cookies: dict, csrf_token: str, test_server: Server, monkeypatch
+) -> None:
+    _set_setting(db, "panel_url", "https://panel.example.de")
+    db.add(
+        FrontendSettings(
+            server_id=test_server.id,
+            domain="used.example.de",
+            webhook_url_token=f"tok-{uuid4().hex}",
+        )
+    )
+    db.commit()
+
+    # Panel-Domain und reservierte Namen sind verboten
+    for bad_domain in ("panel.example.de", "localhost", "status.local"):
+        r_bad = client.put(
+            "/api/monitoring/operator/status-page/domain",
+            cookies=owner_cookies,
+            headers=_csrf(owner_cookies),
+            json={"domain": bad_domain},
+        )
+        assert r_bad.status_code == 400, bad_domain
+
+    r_set = client.put(
+        "/api/monitoring/operator/status-page/domain",
+        cookies=owner_cookies,
+        headers=_csrf(owner_cookies),
+        json={"domain": "status.example.de"},
+    )
+    assert r_set.status_code == 200
+    body = r_set.json()
+    assert body["custom_domain"] == "status.example.de"
+    assert body["custom_domain_verified"] is False
+    assert body["expected_txt_host"] == "_msm-verify.status.example.de"
+    assert body["expected_txt_value"].startswith("msm-verify=")
+    token = body["custom_domain_verification_token"]
+
+    # Kollision mit bestehendem Frontend
+    r_col = client.put(
+        "/api/monitoring/operator/status-page/domain",
+        cookies=owner_cookies,
+        headers=_csrf(owner_cookies),
+        json={"domain": "used.example.de"},
+    )
+    assert r_col.status_code == 409
+
+    # Kollision mit anderer Statusseite
+    other = _make_customer_page(db, db.get(User, 1) or _create_other_user(db), slug="andere")
+    other.custom_domain = "belegt.example.de"
+    db.commit()
+    r_col2 = client.put(
+        "/api/monitoring/operator/status-page/domain",
+        cookies=owner_cookies,
+        headers=_csrf(owner_cookies),
+        json={"domain": "belegt.example.de"},
+    )
+    assert r_col2.status_code == 409
+
+    # Verifikation: zuerst ohne Datensaetze -> Fehlschlag
+    captured: dict[str, str] = {}
+
+    def fake_lookup_txt(host: str) -> list[str]:
+        return [f"msm-verify={token}"] if host == "_msm-verify.status.example.de" else []
+
+    def fake_lookup_a(host: str) -> list[str]:
+        if host in ("panel.example.de", "status.example.de"):
+            return ["203.0.113.10"]
+        return []
+
+    def fake_apply(page_id: int, config_text: str):
+        captured["page_id"] = str(page_id)
+        captured["config"] = config_text
+        return caddy_service.ApplyVhostResult(True, "")
+
+    monkeypatch.setattr(frontend_domain_service, "_default_lookup_txt", lambda _h: [])
+    monkeypatch.setattr(frontend_domain_service, "_default_lookup_a", lambda _h: [])
+    monkeypatch.setattr(caddy_service, "remove_status_vhost", lambda _id: True)
+    fail = client.post(
+        "/api/monitoring/operator/status-page/domain/verify",
+        cookies=owner_cookies,
+        headers=_csrf(owner_cookies),
+    )
+    assert fail.status_code == 200
+    assert fail.json()["verified"] is False
+    assert fail.json()["txt_ok"] is False
+
+    monkeypatch.setattr(frontend_domain_service, "_default_lookup_txt", fake_lookup_txt)
+    monkeypatch.setattr(frontend_domain_service, "_default_lookup_a", fake_lookup_a)
+    monkeypatch.setattr(caddy_service, "apply_status_vhost", fake_apply)
+    ok = client.post(
+        "/api/monitoring/operator/status-page/domain/verify",
+        cookies=owner_cookies,
+        headers=_csrf(owner_cookies),
+    )
+    assert ok.status_code == 200
+    data = ok.json()
+    assert data["verified"] is True
+    assert data["txt_ok"] is True and data["a_ok"] is True
+    assert data["caddy_applied"] is True
+    assert "status.example.de {" in captured["config"]
+    assert "output discard" in captured["config"]
+    assert "reverse_proxy 127.0.0.1:8000" in captured["config"]
+
+    reloaded = client.get("/api/monitoring/operator/status-page", cookies=owner_cookies).json()
+    assert reloaded["custom_domain_verified"] is True
+    assert reloaded["canonical_url"] == "https://status.example.de/"
+
+    removed = client.delete(
+        "/api/monitoring/operator/status-page/domain",
+        cookies=owner_cookies,
+        headers=_csrf(owner_cookies),
+    )
+    assert removed.status_code == 200
+    assert removed.json()["custom_domain"] is None
+    assert removed.json()["custom_domain_verified"] is False
+
+
+def _create_other_user(db: Session) -> User:
+    from services.auth_service import AuthService
+
+    user = AuthService.create_user(db, f"andere-{uuid4().hex[:6]}", f"andere-{uuid4().hex[:6]}@test.de", "Pass12345!")
+    db.commit()
+    db.refresh(user)
+    return user
+
+
+def test_customer_domain_quota_gate_and_permission(
+    db: Session, client: TestClient, owner_cookies: dict, user_cookies: dict, regular_user: User, monkeypatch
+) -> None:
+    # Ohne monitoring.status_page.manage kein Zugriff
+    denied = client.get("/api/monitoring/status-page", cookies=user_cookies)
+    assert denied.status_code == 403
+
+    # Stufe ohne Custom-Domain -> 403 trotz Owner-Recht
+    monkeypatch.setattr(
+        monitoring_quota_service,
+        "resolve",
+        lambda _db, _user: SimpleNamespace(
+            monitoring_custom_domain_enabled=False,
+            monitoring_uptime_history_days=7,
+        ),
+    )
+    res = client.put(
+        "/api/monitoring/status-page/domain",
+        cookies=owner_cookies,
+        headers=_csrf(owner_cookies),
+        json={"domain": "mein-status.example.de"},
+    )
+    assert res.status_code == 403
+
+    # Publish/Hide ueber die Statusseite
+    hidden = client.put(
+        "/api/monitoring/status-page",
+        cookies=owner_cookies,
+        headers=_csrf(owner_cookies),
+        json={"published": False, "title": "Meine Statusseite"},
+    )
+    assert hidden.status_code == 200
+    assert hidden.json()["published"] is False
+    assert client.get("/s/owner").status_code == 404
+
+    shown = client.put(
+        "/api/monitoring/status-page",
+        cookies=owner_cookies,
+        headers=_csrf(owner_cookies),
+        json={"published": True},
+    )
+    assert shown.status_code == 200
+    assert client.get("/s/owner").status_code == 200
+
+
+def test_host_middleware_routes_auto_subdomain_and_custom_domain(
+    db: Session, client: TestClient, owner_user: User, regular_user: User
+) -> None:
+    _set_setting(db, "monitoring_status_base_domain", "status.example.de")
+    _make_operator_page(db)
+    _make_customer_page(db, regular_user, slug="kunde-host", published=True)
+
+    auto = client.get("/", headers={"host": "kunde-host.status.example.de"})
+    assert auto.status_code == 200
+    assert "Kunde Status" in auto.text
+    assert client.get("/", headers={"host": "fehlt.status.example.de"}).status_code == 404
+
+    operator = db.query(MonitoringStatusPage).filter(MonitoringStatusPage.scope == "operator").one()
+    operator.custom_domain = "status.betreiber.example"
+    operator.custom_domain_verified = True
+    db.commit()
+    custom = client.get("/", headers={"host": "status.betreiber.example"})
+    assert custom.status_code == 200
+    assert "Maunting.Status" not in custom.text
+    assert "Maunting Status" in custom.text
+    assert client.get("/badge.svg", headers={"host": "status.betreiber.example"}).status_code == 200
+
+
+# ── Caddy / Datenschutz / Rate-Limit ─────────────────────────────────────────
+
+
+def test_caddy_status_vhost_and_installer_disable_access_logging_with_output_discard() -> None:
+    vhost = caddy_service.generate_status_vhost(
+        "status.example.de", page_id=7, scope="operator", server_name="Maunting"
+    )
+    assert "status.example.de {" in vhost
+    assert "log {" in vhost
+    assert "output discard" in vhost
+    assert "reverse_proxy 127.0.0.1:8000" in vhost
+    assert "Statusseite #7" in vhost
+
+    template = (ROOT / "Caddyfile.template").read_text(encoding="utf-8")
+    installer = (ROOT / "install.sh").read_text(encoding="utf-8")
+    updater = (ROOT / "update.sh").read_text(encoding="utf-8")
+    for name, text in (("Caddyfile.template", template), ("install.sh", installer)):
+        assert "handle /status*" in text, name
+        assert "handle /s/*" in text, name
+        assert "output discard" in text, name
+        assert text.count("output discard") >= 3 if name == "install.sh" else True
+
+    for name, text in (
+        ("backend/scripts/msm-caddy", (ROOT / "backend" / "scripts" / "msm-caddy").read_text(encoding="utf-8")),
+        ("install.sh", installer),
+        ("update.sh", updater),
+    ):
+        assert "apply-status)" in text, name
+        assert "remove-status)" in text, name
+        assert 'status_${PAGE_ID}.conf' in text, name
+    assert "output discard" in updater
+
+
+def test_rate_limit_uses_salted_in_memory_buckets_with_ttl_and_no_ip(
+    monkeypatch,
+) -> None:
+    status_rate_limit_service.reset_for_tests()
+    clock = {"now": 1000.0}
+    monkeypatch.setattr(status_rate_limit_service, "_clock", lambda: clock["now"])
+    monkeypatch.setattr(status_rate_limit_service, "MAX_REQUESTS_PER_WINDOW", 2)
+    monkeypatch.setattr(status_rate_limit_service, "WINDOW_SECONDS", 30)
+
+    ip = "203.0.113.77"
+    assert status_rate_limit_service.pruefe_anfrage(ip) == (True, 0)
+    assert status_rate_limit_service.pruefe_anfrage(ip) == (True, 0)
+    allowed, retry_after = status_rate_limit_service.pruefe_anfrage(ip)
+    assert allowed is False
+    assert 1 <= retry_after <= 30
+
+    buckets = status_rate_limit_service._buckets
+    assert len(buckets) == 1
+    key = next(iter(buckets))
+    assert key != ip
+    assert ip not in key
+    assert len(key) == 64
+    assert ip not in repr(buckets)
+    assert "203.0.113.77" not in repr(status_rate_limit_service._salt)
+
+    # TTL: nach Ablauf ist der Bucket weg und die Anfrage wieder erlaubt
+    clock["now"] += 31
+    assert status_rate_limit_service.pruefe_anfrage(ip) == (True, 0)
+    assert len(status_rate_limit_service._buckets) == 1
+    clock["now"] += 31
+    assert status_rate_limit_service.pruefe_anfrage("198.51.100.4") == (True, 0)
+    assert len(status_rate_limit_service._buckets) == 1
+
+    # Salt-Rotation verwirft Buckets
+    status_rate_limit_service.rotate_salt()
+    assert status_rate_limit_service._buckets == {}
+
+
+def test_status_endpoint_rate_limit_returns_429_with_retry_after(
+    db: Session, client: TestClient, monkeypatch
+) -> None:
+    _make_operator_page(db)
+    status_rate_limit_service.reset_for_tests()
+    monkeypatch.setattr(status_rate_limit_service, "MAX_REQUESTS_PER_WINDOW", 1)
+    first = client.get("/status")
+    assert first.status_code == 200
+    second = client.get("/status")
+    assert second.status_code == 429
+    assert int(second.headers["retry-after"]) >= 1
