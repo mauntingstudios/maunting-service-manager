@@ -379,10 +379,12 @@ export function DomainsTab() {
   const [domains, setDomains] = useState<UserDomain[]>([])
   const [targets, setTargets] = useState<DomainTargets | null>(null)
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState(false)
   const [newDomain, setNewDomain] = useState('')
   const [creating, setCreating] = useState(false)
 
   const loadAll = useCallback(async () => {
+    setLoadError(false)
     try {
       const q = await domainsApi.quota()
       setQuota(q)
@@ -394,12 +396,12 @@ export function DomainsTab() {
       const [list, targetList] = await Promise.all([domainsApi.list(), domainsApi.targets()])
       setDomains(list)
       setTargets(targetList)
-    } catch (err: unknown) {
-      toast.error(err instanceof SanitizedApiError ? err.message : t('domains.loadFailed'))
+    } catch {
+      setLoadError(true)
     } finally {
       setLoading(false)
     }
-  }, [t])
+  }, [])
 
   useEffect(() => {
     void loadAll()
@@ -439,6 +441,26 @@ export function DomainsTab() {
     return (
       <div className="flex justify-center py-12">
         <Spinner />
+      </div>
+    )
+  }
+
+  if (loadError) {
+    return (
+      <div className="msm-card flex flex-col items-center gap-3 p-8 text-center text-sm text-on-surface-variant">
+        <p>{t('domains.loadFailed')}</p>
+        <Button
+          type="button"
+          variant="secondary"
+          size="sm"
+          onClick={() => {
+            setLoading(true)
+            void loadAll()
+          }}
+        >
+          <RefreshCw className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+          {t('common.retry')}
+        </Button>
       </div>
     )
   }
