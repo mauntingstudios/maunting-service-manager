@@ -155,7 +155,7 @@ export function ExternPanel({ id, voll }: { id: ExterneId; voll: boolean }) {
   if (!eintrag?.extern || !hinweisBestaetigt) return null
 
   return (
-    <div ref={container} className="relative h-full w-full overflow-hidden bg-surface">
+    <div ref={container} data-msb-panel-webview="" className="relative h-full w-full overflow-hidden bg-surface">
       {bild && <img src={bild} alt="" aria-hidden="true" draggable={false} className="h-full w-full select-none object-contain" />}
       {!zeige && stand.abgestuerzt && (
         <div className="flex h-full items-center justify-center p-6">

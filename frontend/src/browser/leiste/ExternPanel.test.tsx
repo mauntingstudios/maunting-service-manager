@@ -76,7 +76,8 @@ describe('ExternPanel', () => {
   })
 
   it('lädt die externe WebView, registriert sie und meldet ihre Geometrie', async () => {
-    const { unmount } = render(<MemoryRouter><ExternPanel id="whatsapp" voll={false} /></MemoryRouter>)
+    const { container, unmount } = render(<MemoryRouter><ExternPanel id="whatsapp" voll={false} /></MemoryRouter>)
+    expect(container.querySelector('[data-msb-panel-webview]')).toBeInTheDocument()
     expect(nativ.tabLaden).toHaveBeenCalledWith('tab-panel-whatsapp', 'https://web.whatsapp.com', false, undefined)
     await waitFor(() => expect(nativ.panelRahmen).toHaveBeenCalledWith('tab-panel-whatsapp', rahmen))
     expect(registrieren).toHaveBeenCalledWith('tab-panel-whatsapp')

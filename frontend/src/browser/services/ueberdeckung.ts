@@ -5,11 +5,17 @@
  *
  * Deshalb verschwinden die Tabs, solange so etwas offen ist. Erkannt wird es
  * am DOM, nicht an jeder einzelnen Komponente: alles mit `aria-modal="true"`
- * (Dialoge, Blätter, Lichtbox) oder `role="menu"`/`role="listbox"` (Menüs,
- * Auswahllisten, Vorschläge) und jedes `Ankerfenster`. Kurzinfos zählen
- * nicht, sonst verschwände die Seite beim Überfahren jedes Knopfs.
+ * oder `role="dialog"` (Dialoge, Blätter, Lichtbox, Kalender-Menüs),
+ * `role="menu"`/`role="listbox"` (Menüs, Auswahllisten, Vorschläge) und jedes
+ * `Ankerfenster`. Kurzinfos zählen nicht, sonst verschwände die Seite beim
+ * Überfahren jedes Knopfs.
  *
  * Was darüber hinaus verdecken muss, trägt `data-msb-verdeckt`.
+ *
+ * Panel-Dialoge neben der Seite verdecken die Seite nur, wenn sie in den
+ * Seitenbereich ragen. Zeigt ein Panel eine native WebView
+ * (`[data-msb-panel-webview]`, etwa WhatsApp), liegt alles darüber unter
+ * dieser WebView und muss genauso weichen.
  *
  * Damit die Seite dabei nicht verschwindet, nimmt Rust vorher Standbilder auf,
  * für geteilte Ansicht von beiden Seiten, und die Seitenfläche zeigt sie an
@@ -21,7 +27,9 @@ import { create } from 'zustand'
 import { nativ } from './nativ'
 import { useTabsStore } from './tabsStore'
 
-const UEBERLAGERUNG = '[aria-modal="true"], [role="menu"], [role="listbox"], [data-ankerfenster], [data-msb-verdeckt]'
+const UEBERLAGERUNG =
+  '[aria-modal="true"], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [data-ankerfenster], [data-msb-verdeckt]'
+const NATIVE_PANEL_WEBVIEW = '[data-msb-panel-webview]'
 
 export interface Standbild {
   tab: string
@@ -133,39 +141,43 @@ async function nachziehen(): Promise<void> {
   }
 }
 
-function istUeberdeckung(el: Element, mainRect: DOMRect | null): boolean {
+function schneidet(a: DOMRect, b: DOMRect): boolean {
+  return !(a.right <= b.left || a.left >= b.right || a.bottom <= b.top || a.top >= b.bottom)
+}
+
+function istUeberdeckung(el: Element, mainRect: DOMRect | null, panelRect: DOMRect | null): boolean {
   if (el.hasAttribute('data-msb-verdeckt')) return true
+  // Der Vollbild-Panelrahmen enthält selbst die native Panel-WebView. Er darf
+  // sie nicht wegen seines eigenen aria-modal ausblenden; Overlays darin
+  // werden weiter unten geprüft.
+  if (el.hasAttribute('data-msb-panel-rahmen')) return false
 
-  // Dialoge/Menüs innerhalb von Seitenpanels (.msb-bereich oder aside ohne Dialog)
-  // oder Dropdown-Menüs aus solchen Panels liegen neben der Seite und verdecken sie nicht.
-  if (el.closest('.msb-bereich, aside:not([role="dialog"])')) return false
-  if (el.hasAttribute('data-msm-in-panel')) return false
-
-  // Wenn eine Haupt-Seitenfläche im DOM existiert und reale Abmessungen hat:
-  // Nur verdecken, wenn das Overlay tatsächlich in den Seitenbereich ragt.
-  if (mainRect && mainRect.width > 0 && mainRect.height > 0) {
-    const r = el.getBoundingClientRect()
-    if (r.width > 0 && r.height > 0) {
-      const schneidet = !(
-        r.right <= mainRect.left ||
-        r.left >= mainRect.right ||
-        r.bottom <= mainRect.top ||
-        r.top >= mainRect.bottom
-      )
-      if (!schneidet) return false
-    }
+  const r = el.getBoundingClientRect()
+  const hatMasse = r.width > 0 && r.height > 0
+  const mainGueltig = mainRect !== null && mainRect.width > 0 && mainRect.height > 0
+  const panelGueltig = panelRect !== null && panelRect.width > 0 && panelRect.height > 0
+  // Nur verdecken, wenn das Overlay tatsächlich über die Seite oder über die
+  // native WebView eines Seitenpanels ragt. Panel-Dialoge, die im Panel
+  // bleiben, liegen daneben und verdecken nichts.
+  if (hatMasse && (mainGueltig || panelGueltig)) {
+    return (mainGueltig && schneidet(r, mainRect)) || (panelGueltig && schneidet(r, panelRect))
   }
 
+  // Ohne messbare Abmessungen (z. B. JSDOM): was im Seitenpanel bleibt, liegt
+  // neben der Seite; alles andere muss die Seite freigeben.
+  if (el.closest('.msb-bereich, aside:not([role="dialog"])')) return false
   return true
 }
 
 function abgleichen(): void {
   const main = document.querySelector('main')
   const mainRect = main ? main.getBoundingClientRect() : null
+  const panel = document.querySelector(NATIVE_PANEL_WEBVIEW)
+  const panelRect = panel ? panel.getBoundingClientRect() : null
   const kandidaten = document.querySelectorAll(UEBERLAGERUNG)
   let gefunden = false
   for (let i = 0; i < kandidaten.length; i++) {
-    if (istUeberdeckung(kandidaten[i], mainRect)) {
+    if (istUeberdeckung(kandidaten[i], mainRect, panelRect)) {
       gefunden = true
       break
     }
@@ -206,7 +218,14 @@ export function useUeberdeckungBeobachten(): void {
       childList: true,
       subtree: true,
       attributes: true,
-      attributeFilter: ['aria-modal', 'role', 'data-ankerfenster', 'data-msb-verdeckt', 'data-msm-in-panel'],
+      attributeFilter: [
+        'aria-modal',
+        'role',
+        'data-ankerfenster',
+        'data-msb-verdeckt',
+        'data-msb-panel-rahmen',
+        'data-msb-panel-webview',
+      ],
     })
     abgleichen()
     return () => {
