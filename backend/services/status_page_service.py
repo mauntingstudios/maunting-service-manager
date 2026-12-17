@@ -8,6 +8,7 @@ Templates.
 
 from __future__ import annotations
 
+import logging
 import re
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
@@ -16,7 +17,6 @@ from typing import Any
 from xml.sax.saxutils import escape as xml_escape
 
 from fastapi import Request
-from fastapi.templating import Jinja2Templates
 from sqlalchemy import and_, func, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -41,6 +41,19 @@ from services.panel_settings_service import (
     monitoring_operator_enabled,
     monitoring_status_auto_subdomain_enabled,
 )
+
+try:
+    from fastapi.templating import Jinja2Templates
+except ImportError:  # pragma: no cover - jinja2 ist optional
+    Jinja2Templates = None  # type: ignore[assignment]
+
+logger = logging.getLogger(__name__)
+
+if Jinja2Templates is None:
+    logger.warning(
+        "jinja2 fehlt — oeffentliche Statusseiten lassen sich nicht rendern. "
+        "Behebung: venv/bin/pip install -r requirements.txt"
+    )
 
 TEMPLATES_DIR = Path(__file__).resolve().parent.parent / "templates"
 _templates: Jinja2Templates | None = None
@@ -98,6 +111,10 @@ _PROBE_GROUP_ORDER = tuple(dict.fromkeys(_PROBE_GROUP_LABELS.values()))
 def _tpl() -> Jinja2Templates:
     global _templates
     if _templates is None:
+        if Jinja2Templates is None:
+            raise RuntimeError(
+                "jinja2 fehlt — oeffentliche Statusseiten lassen sich nicht rendern."
+            )
         _templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
     return _templates
 
@@ -1015,4 +1032,3 @@ def page_admin_payload(db: Session, page: MonitoringStatusPage, *, user: User | 
         "expected_txt_host": f"_msm-verify.{page.custom_domain}" if page.custom_domain and token else None,
         "expected_txt_value": f"msm-verify={token}" if page.custom_domain and token else None,
     }
-
