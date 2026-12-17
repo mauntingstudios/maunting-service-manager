@@ -119,7 +119,7 @@ describe('Wartung im Kundenbereich', () => {
     )
 
     expect(await screen.findByText('Game Eins')).toBeInTheDocument()
-    expect(screen.getByText('game: game.example.de:25565')).toBeInTheDocument()
+    expect(screen.getByText('game: TCP game.example.de:25565')).toBeInTheDocument()
     expect(screen.getByText('query: game.example.de:25566')).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: /Wartung starten/ }))

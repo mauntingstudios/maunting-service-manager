@@ -27,7 +27,7 @@ describe('Settings', () => {
   })
 
   it('ordnet die gebündelten Abschnitte in Grundlagen, Sicherheit, Verbindungen und Speicher & Daten', async () => {
-    vi.mocked(client.api).mockResolvedValue({} as never)
+    vi.mocked(client.api).mockResolvedValue({ default_language: 'en' } as never)
     renderSettings()
 
     const reihenfolge = [
@@ -50,7 +50,7 @@ describe('Settings', () => {
   })
 
   it('wechselt zwischen gebündelten Sub-Tabs für Sicherheit, Spiele-APIs und Kommunikation', async () => {
-    vi.mocked(client.api).mockResolvedValue({} as never)
+    vi.mocked(client.api).mockResolvedValue({ default_language: 'en' } as never)
     renderSettings()
 
     fireEvent.click(await screen.findByRole('tab', { name: i18n.t('settings.tabs.security') }))
@@ -85,7 +85,9 @@ describe('Settings', () => {
 
   it('öffnet Deep-Links wie ?tab=news und ?tab=hoster direkt auf dem passenden Sub-Tab', async () => {
     vi.mocked(client.api).mockImplementation(async (pfad: string) =>
-      pfad.includes('/hoster/') || pfad.includes('/shop/') ? ([] as never) : ({} as never),
+      pfad.includes('/hoster/') || pfad.includes('/shop/')
+        ? ([] as never)
+        : ({ default_language: 'en' } as never),
     )
 
     const { unmount } = renderSettings('/settings?tab=news')
@@ -123,7 +125,7 @@ describe('Settings', () => {
   )
 
   it('pinnt einen Einstellungsbereich über den Stern-Schalter an die Dashboard-Leiste und löst ihn wieder', async () => {
-    vi.mocked(client.api).mockResolvedValue({} as never)
+    vi.mocked(client.api).mockResolvedValue({ default_language: 'en' } as never)
     renderSettings('/settings')
 
     expect(await screen.findByText(/Panel[- ](?:Configuration|Konfiguration)/i)).toBeInTheDocument()

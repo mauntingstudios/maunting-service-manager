@@ -50,7 +50,7 @@ _DOCKER_NETWORKS = (
     ipaddress.IPv4Network("172.17.0.0/16"),
 )
 
-# Der Guardian kennt zehn Zustaende (`guardian_sync_service._OBSERVED_STATES`).
+# Der Guardian kennt elf Zustaende (`guardian_sync_service._OBSERVED_STATES`).
 # Sie zerfallen hier in vier Bedeutungen, und die Grenze zwischen der zweiten und
 # der dritten ist die wichtige:
 #
@@ -69,8 +69,10 @@ _DOCKER_NETWORKS = (
 # dazu und nicht zu den Startzustaenden: der Guardian setzt es genau dann, wenn
 # eine Probe fehlgeschlagen ist und er deswegen eine Recovery-Aktion beginnt.
 #
-# Alles uebrige — "stopped", "disabled", "unknown" — ist gar keine Messung und
-# darf nie als "antwortet nicht" gelesen werden.
+# Die vierte Gruppe — "stopped", "disabled", "unknown", "maintenance" — ist gar
+# keine Messung und darf nie als "antwortet nicht" gelesen werden. "maintenance"
+# setzt der Guardian im Wartungsmodus: er startet den Server dann nicht neu und
+# legt keinen Vorfall an; eine Anwendungsprobe waere in dieser Zeit kein Befund.
 #
 # Die Zustaende stehen als Listen hier und nicht als Vergleich mitten im Code,
 # damit ein neuer Guardian-Zustand jemanden zwingt, sich bewusst fuer eine der
@@ -81,6 +83,8 @@ _DOCKER_NETWORKS = (
 _GUARDIAN_ANSWERING = ("healthy",)
 _GUARDIAN_STARTING = ("starting", "verifying")
 _GUARDIAN_NOT_ANSWERING = ("degraded", "unhealthy", "quarantined", "recovering")
+_GUARDIAN_MAINTENANCE = ("maintenance",)
+_GUARDIAN_NO_MEASUREMENT = ("stopped", "disabled", "unknown") + _GUARDIAN_MAINTENANCE
 
 
 def _as_utc(value: datetime | None) -> datetime | None:
@@ -175,6 +179,14 @@ def _game_probe(server: Server) -> dict:
             "gar nicht ab — es liegt also keine Messung vor, und 'antwortet "
             "nicht' waere unbelegt. Sieh in einer Minute erneut nach, statt "
             "jetzt einen Fehler zu suchen."
+        )
+    elif state in _GUARDIAN_MAINTENANCE:
+        result["status"] = "no_measurement"
+        result["note"] = (
+            f"Der Server steht im Wartungsmodus (Guardian-Zustand '{state}'). "
+            "Der Guardian startet ihn in dieser Zeit nicht neu und legt keinen "
+            f"Vorfall an; die Anwendungsprobe ({application.type}) wird deshalb "
+            "nicht als Befund gewertet. 'Antwortet nicht' waere hier kein Beleg."
         )
     elif measured_at is None or veraltet or state not in _GUARDIAN_ANSWERING + _GUARDIAN_NOT_ANSWERING:
         result["status"] = "no_measurement"

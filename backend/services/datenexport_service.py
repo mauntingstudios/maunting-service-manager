@@ -56,6 +56,8 @@ OHNE_KONTOBEZUG: dict[str, str] = {
     "game_wallpapers": "Panel-Bestand: Galerie der Server-Titelbilder je Spiel",
     "role_ai_project_quotas": "Panel-Einstellung: KI-Projekt-Kontingente je Rolle",
     "role_frontend_build_quotas": "Panel-Einstellung: Build-Kontingente je Rolle",
+    "role_monitoring_quotas": "Panel-Einstellung: Monitoring-Kontingente je Rolle",
+    "role_resource_quotas": "Panel-Einstellung: Backup- und Kosmetik-Kontingente je Rolle",
     "change_events": "Server-Daten",
     "direct_chats": "blind, dem Server ist kein Konto bekannt",
     "e2ee_accounts": "oeffentliche Konto-Identitaet",
@@ -169,6 +171,7 @@ AUSGESCHLOSSEN: dict[str, str] = {
     "doc_pending_edits.payload_encrypted": "Noch nicht bestaetigter KI-Vorschlag; kein Dokumentinhalt, eigener Dokumentexport",
     "hoster_services.purge_cycle_token": "Interner Zyklus-Token der automatischen Loeschung",
     "shop_entitlements.purge_cycle_token": "Interner Zyklus-Token der automatischen Loeschung",
+    "monitoring_alert_channels.webhook_url_encrypted": "Verschluesselte Discord-Webhook-URL; wird nie zurueckgegeben",
 }
 
 #: Spalten, deren Name nach Geheimnis klingt, die aber keins sind.
@@ -194,6 +197,7 @@ UNBEDENKLICH: dict[str, str] = {
     "ai_memory_entries.embedding_model": "Name des Modells",
     "ai_skills.embedding_model": "Name des Modells",
     "ai_project_wiki_chunks.embedding_model": "Name des Modells",
+    "monitoring_status_pages.custom_domain_verification_token": "Domain-Verifizierungstoken, steht oeffentlich im DNS-TXT-Eintrag",
 }
 
 #: Verschluesselte Text-Spalten mit AAD je Zeile. Die AAD steht ueberall so,

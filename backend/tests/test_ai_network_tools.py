@@ -405,7 +405,7 @@ def test_every_guardian_state_has_a_deliberate_meaning() -> None:
     fiel damit auf "keine Messung" und verschwieg den einzigen harten Befund,
     den es gab. Der Kommentar an den Listen verspricht, dass ein neuer Zustand
     jemanden zu einer Entscheidung zwingt — hier steht der Beweis. Faellt dieser
-    Test aus, gehoert der neue Zustand in eine der drei Listen oder ausdruecklich
+    Test aus, gehoert der neue Zustand in eine der Listen oder ausdruecklich
     in die Restgruppe.
     """
     from services.guardian_sync_service import _OBSERVED_STATES
@@ -415,12 +415,26 @@ def test_every_guardian_state_has_a_deliberate_meaning() -> None:
         + server_network_diagnostics._GUARDIAN_STARTING
         + server_network_diagnostics._GUARDIAN_NOT_ANSWERING
     )
-    # Die Restgruppe ist bewusst nicht "alles andere", sondern benannt: nur diese
-    # drei bedeuten "gar keine Messung".
-    ohne_messung = {"stopped", "disabled", "unknown"}
+    ohne_messung = set(server_network_diagnostics._GUARDIAN_NO_MEASUREMENT)
 
     assert eingeordnet.isdisjoint(ohne_messung)
     assert eingeordnet | ohne_messung == set(_OBSERVED_STATES)
+
+
+def test_a_server_in_maintenance_is_not_reported_as_silent(
+    db: Session, regular_user: User, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Wartung ist kein Befund: der Guardian startet in dieser Zeit nicht neu."""
+    server = _server(db, "wartung", bind_ip="192.168.1.50")
+    _mit_urteil(db, server, "maintenance", gemessen_vor_sekunden=30)
+    monkeypatch.setattr(
+        "services.port_check_service.is_port_available", lambda *_a, **_k: False
+    )
+
+    probe = server_network_diagnostics.check_reachability(db, server)["game_probe"]
+
+    assert probe["status"] == "no_measurement"
+    assert "Wartungsmodus" in probe["note"]
 
 
 def test_a_failed_probe_is_reported_as_unknown_not_as_closed(
