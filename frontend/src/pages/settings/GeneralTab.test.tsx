@@ -218,6 +218,30 @@ describe('GeneralTab', () => {
     })
   })
 
+  it('erlaubt einen Alarm-Cooldown von 0 Sekunden', async () => {
+    vi.mocked(api).mockResolvedValue({
+      ...EMPTY_PANEL_SETTINGS,
+      panel_url: 'https://panel.example',
+      updates_automatic: false,
+      monitoring_alert_cooldown_seconds: 300,
+    })
+    render(<GeneralTab />)
+
+    const cooldown = await screen.findByLabelText(i18n.t('settings.monitoring.cooldownSeconds'))
+    expect(cooldown).toHaveAttribute('min', '0')
+    fireEvent.change(cooldown, { target: { value: '0' } })
+    fireEvent.click(screen.getByRole('button', { name: /Speichern/i }))
+
+    await waitFor(() => {
+      const post = vi
+        .mocked(api)
+        .mock.calls.find(
+          ([path, options]) => path === '/settings' && options?.method === 'POST',
+        )
+      expect(JSON.parse(String(post?.[1]?.body)).monitoring_alert_cooldown_seconds).toBe(0)
+    })
+  })
+
   it('sperrt den Schalter ohne das Recht panel.settings.write', async () => {
     usePermissionsStore.setState({
       isLoading: false,
