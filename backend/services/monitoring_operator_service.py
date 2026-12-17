@@ -25,7 +25,7 @@ from sqlalchemy.orm import Session
 
 from config import settings
 from models import MonitoringTarget, Node
-from services import health_service, livekit_service, monitoring_probe_service
+from services import health_service, livekit_service, monitoring_alert_service, monitoring_probe_service
 from services.panel_settings_service import (
     PanelSettingsService,
     docs_enabled,
@@ -515,6 +515,7 @@ def run_operator_checks(
     checked = 0
     inserted = 0
     skipped = 0
+    pending_delivery_ids: list[int] = []
     for target in targets:
         if not target.enabled:
             continue
@@ -539,10 +540,13 @@ def run_operator_checks(
             source="panel",
             maintenance=None,
             commit=False,
+            delivery_ids=pending_delivery_ids,
         )
         if sample is not None:
             inserted += 1
     db.flush()
     if commit:
         db.commit()
+        if pending_delivery_ids:
+            monitoring_alert_service.schedule_deliveries(pending_delivery_ids)
     return {"checked": checked, "inserted": inserted, "skipped": skipped}

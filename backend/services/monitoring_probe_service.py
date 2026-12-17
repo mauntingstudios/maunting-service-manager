@@ -291,11 +291,13 @@ def record_probe_sample(
     sample_uid: str | None = None,
     update_target_status: bool = True,
     commit: bool = False,
+    delivery_ids: list[int] | None = None,
 ) -> MonitoringProbeSample | None:
     """Legt eine Probe ab und aktualisiert den letzten Zielstand.
 
     Gibt ``None`` zurueck, wenn ``sample_uid`` bereits vorhanden ist
-    (idempotenter erneuter Agent-Sync).
+    (idempotenter erneuter Agent-Sync). Optional sammelt ``delivery_ids`` die
+    IDs neuer Alarmzustellungen fuer einen gebuendelten Commit des Aufrufers.
     """
     point = _utc(checked_at)
     clean_latency: float | None = None
@@ -371,25 +373,36 @@ def record_probe_sample(
         else:
             is_latest = False
     db.flush()
+    pending_delivery_ids: list[int] = []
     if is_latest:
         try:
             from services import monitoring_alert_service
 
-            monitoring_alert_service.evaluate_probe_result_background(
-                db,
-                target,
-                success=bool(success),
-                checked_at=point,
-                degraded=False,
-            )
+            # Eigener Savepoint: ein Fehler in der Alarmauswertung rollt nur
+            # diesen zurueck und verwirft niemals die bereits geschriebene Probe.
+            with db.begin_nested():
+                evaluation = monitoring_alert_service.evaluate_probe_result(
+                    db,
+                    target,
+                    success=bool(success),
+                    checked_at=point,
+                    degraded=False,
+                    commit=False,
+                )
+            pending_delivery_ids.extend(evaluation.delivery_ids)
         except Exception as exc:  # noqa: BLE001 - Alarme duerfen Proben nicht blockieren
             logger.warning(
                 "monitoring-probe: Alarmauswertung fehlgeschlagen (%s)",
                 type(exc).__name__,
             )
-            db.rollback()
+    if delivery_ids is not None:
+        delivery_ids.extend(pending_delivery_ids)
     if commit:
         db.commit()
+        if pending_delivery_ids:
+            from services import monitoring_alert_service
+
+            monitoring_alert_service.schedule_deliveries(pending_delivery_ids)
     return sample
 
 
@@ -437,6 +450,7 @@ def ingest_agent_samples(
     inserted = 0
     skipped = 0
     rejected = 0
+    pending_delivery_ids: list[int] = []
     for item in candidates:
         target = by_id.get(item["target_id"])
         if target is None:
@@ -455,6 +469,7 @@ def ingest_agent_samples(
             maintenance=None,
             sample_uid=item.get("sample_uid"),
             commit=False,
+            delivery_ids=pending_delivery_ids,
         )
         if sample is None:
             skipped += 1
@@ -463,4 +478,8 @@ def ingest_agent_samples(
     db.flush()
     if commit:
         db.commit()
+        if pending_delivery_ids:
+            from services import monitoring_alert_service
+
+            monitoring_alert_service.schedule_deliveries(pending_delivery_ids)
     return {"inserted": inserted, "skipped": skipped, "rejected": rejected}

@@ -465,11 +465,14 @@ def evaluate_probe_result(
     success: bool,
     checked_at: datetime | None = None,
     degraded: bool = False,
+    commit: bool = True,
 ) -> AlertEvaluation:
     """Wertet eine Probe synchron aus und legt noetige Zustellungen an.
 
     Der Netzwerkversand erfolgt danach ueber ``dispatch_deliveries`` bzw.
-    ``schedule_deliveries``.
+    ``schedule_deliveries``. Mit ``commit=False`` bleibt die Auswertung in der
+    laufenden Transaktion des Aufrufers (nur ``flush``), damit sie mit einer
+    Probe in einem Savepoint gekapselt werden kann.
     """
     now = _ensure_utc(checked_at or _now())
     evaluation = AlertEvaluation(target_id=target.id)
@@ -487,7 +490,10 @@ def evaluate_probe_result(
         state.consecutive_successes = 0
         state.updated_at = now
         evaluation.maintenance_suppressed = True
-        db.commit()
+        if commit:
+            db.commit()
+        else:
+            db.flush()
         return evaluation
 
     thresholds = resolve_thresholds(db, target)
@@ -599,7 +605,10 @@ def evaluate_probe_result(
 
     state.updated_at = now
     db.add(state)
-    db.commit()
+    if commit:
+        db.commit()
+    else:
+        db.flush()
     return evaluation
 
 

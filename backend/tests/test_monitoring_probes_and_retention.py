@@ -12,6 +12,9 @@ from sqlalchemy.orm import Session
 from blueprints.schema import load_blueprint_dict
 from config import settings
 from models import (
+    MonitoringAlertChannel,
+    MonitoringAlertDelivery,
+    MonitoringAlertState,
     MonitoringMaintenanceWindow,
     MonitoringProbeSample,
     MonitoringRollupDaily,
@@ -456,6 +459,132 @@ def test_operator_checker_uses_health_service_and_only_active_modules(
     )
     assert stopped == {"checked": 0, "inserted": 0, "skipped": 0}
     assert db.query(MonitoringProbeSample).count() == count_before
+
+
+def test_probe_survives_alert_evaluation_error_and_keeps_target_status(
+    db: Session, regular_user: User, test_server: Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = MonitoringTarget(
+        scope="customer",
+        probe_type="tcp",
+        name="Game",
+        user_id=regular_user.id,
+        server_id=test_server.id,
+        target_host="127.0.0.1",
+        target_port=25565,
+        check_interval_seconds=60,
+    )
+    db.add(target)
+    db.commit()
+    db.refresh(target)
+
+    def failing_evaluate(db_session, alert_target, **kwargs):
+        db_session.add(MonitoringAlertState(target_id=alert_target.id))
+        db_session.flush()
+        raise RuntimeError("alarmboom")
+
+    monkeypatch.setattr(monitoring_alert_service, "evaluate_probe_result", failing_evaluate)
+    scheduled: list[int] = []
+    monkeypatch.setattr(
+        monitoring_alert_service,
+        "schedule_deliveries",
+        lambda ids: scheduled.extend(ids),
+    )
+
+    sample = monitoring_probe_service.record_probe_sample(
+        db,
+        target,
+        checked_at=datetime(2026, 12, 16, 12, 0, tzinfo=timezone.utc),
+        success=False,
+        latency_ms=250.0,
+        status_code=503,
+        error_code="tcp_connect_failed",
+        source="panel",
+        commit=True,
+    )
+    assert sample is not None
+    db.expire_all()
+    assert db.query(MonitoringProbeSample).count() == 1
+    assert db.query(MonitoringAlertState).count() == 0
+    fresh = db.get(MonitoringTarget, target.id)
+    assert fresh is not None
+    assert fresh.last_status == "failed"
+    assert fresh.last_error_code == "tcp_connect_failed"
+    assert scheduled == []
+
+
+def test_ingest_batch_commits_once_before_scheduling_deliveries(
+    db: Session,
+    regular_user: User,
+    test_server: Server,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _set_setting(db, "monitoring_alert_failure_threshold", "1")
+    _set_setting(db, "monitoring_alert_recovery_threshold", "1")
+    _set_setting(db, "monitoring_alert_cooldown_seconds", "0")
+    target = MonitoringTarget(
+        scope="customer",
+        probe_type="tcp",
+        name="Game",
+        user_id=regular_user.id,
+        server_id=test_server.id,
+        target_host="127.0.0.1",
+        target_port=25565,
+        check_interval_seconds=60,
+    )
+    channel = MonitoringAlertChannel(
+        scope="customer",
+        owner_user_id=regular_user.id,
+        channel_type="email",
+        label="Mail",
+        email_address=regular_user.email,
+        enabled=True,
+    )
+    db.add_all([target, channel])
+    db.commit()
+    db.refresh(target)
+
+    commits: list[int] = []
+    scheduled_at_commit: list[tuple[int, list[int]]] = []
+    original_commit = db.commit
+
+    def counting_commit() -> None:
+        commits.append(len(commits) + 1)
+        original_commit()
+
+    monkeypatch.setattr(db, "commit", counting_commit)
+    monkeypatch.setattr(
+        monitoring_alert_service,
+        "schedule_deliveries",
+        lambda ids: scheduled_at_commit.append((len(commits), list(ids))),
+    )
+    base = datetime(2026, 12, 16, 12, 0, tzinfo=timezone.utc)
+    samples = [
+        {
+            "sample_uid": f"batch-{index}",
+            "target_id": target.id,
+            "checked_at": (base + timedelta(seconds=10 * index)).isoformat(),
+            "success": False,
+            "latency_ms": 250.0,
+            "status_code": 503,
+            "error_code": "tcp_connect_failed",
+        }
+        for index in range(2)
+    ]
+    result = monitoring_probe_service.ingest_agent_samples(
+        db, test_server, samples, commit=True
+    )
+    assert result == {"inserted": 2, "skipped": 0, "rejected": 0}
+    assert commits == [1]
+    assert len(scheduled_at_commit) == 1
+    assert scheduled_at_commit[0][0] == 1
+    delivery_ids = scheduled_at_commit[0][1]
+    assert len(delivery_ids) == 1
+    db.expire_all()
+    assert db.query(MonitoringProbeSample).count() == 2
+    delivery = db.query(MonitoringAlertDelivery).one()
+    assert delivery.id == delivery_ids[0]
+    assert delivery.event_type == "outage"
 
 
 def test_custom_operator_endpoints_enforce_ssrf_protection(db: Session) -> None:
