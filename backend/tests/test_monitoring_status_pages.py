@@ -1153,8 +1153,8 @@ def test_rate_limit_uses_salted_in_memory_buckets_with_ttl_and_no_ip(
     assert status_rate_limit_service.pruefe_anfrage("198.51.100.4") == (True, 0)
     assert len(status_rate_limit_service._buckets) == 1
 
-    # Salt-Rotation verwirft Buckets
-    status_rate_limit_service.rotate_salt()
+    # Reset (Salt-Rotation) verwirft Buckets
+    status_rate_limit_service.reset_for_tests()
     assert status_rate_limit_service._buckets == {}
 
 

@@ -102,6 +102,11 @@ The list below is an overview. Every capability with its backend routes, securit
 - User content in the database is encrypted through DIS. Backups are encrypted on S3 upload, and locally when a backup password is set.
 - Single-command installation with checksum verification, automated HTTPS, PostgreSQL included, and a transactional migration wizard for components.
 
+### Monitoring and public status pages
+- Operator monitoring for panel services, active modules and nodes at `/status`, plus customer monitoring through the Guardian with one status page per account at `/s/<slug>`.
+- Maintenance windows, email and Discord alert channels, probe retention, hourly and daily uptime rollups, and verified custom domains; quotas follow pass tiers or role fallback.
+- Details and operations: [Monitoring, maintenance and status pages](docs/monitoring.md) (canonical German edition: [de-docs/monitoring.md](docs/de-docs/monitoring.md)).
+
 ---
 
 ## Showcase

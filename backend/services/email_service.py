@@ -1151,15 +1151,17 @@ Bitte überprüfe den Server im Dashboard.
         entry = texts.get(event_type) or texts["test"]
         name = EmailService.html_text(target_name or "Monitoring")
         message = entry["message"].format(name=f"<strong>{name}</strong>")
-        title = entry["title"]
         brand = EmailService._brand_name()
         subject_name = str(target_name or "Monitoring").replace("\r", " ").replace("\n", " ").strip() or "Monitoring"
-        subject = f"{brand} — {entry['subject'].format(name=subject_name)}"
+        kategorie, title, subject_text = EmailService.monitoring_alert_labels(
+            event_type, subject_name, locale=lang
+        )
+        subject = f"{brand} — {subject_text}"
         html = EmailService._notification_email_html(
             username,
             title,
             message,
-            kategorie=entry["kategorie"],
+            kategorie=kategorie,
             fakten=fakten,
         )
         plain_facts = EmailService._fakten_als_text(fakten)

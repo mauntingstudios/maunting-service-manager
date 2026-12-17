@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
 from models import FrontendSettings, Server
-from services import frontend_deploy_service, frontend_domain_service
+from services import caddy_service, frontend_deploy_service, frontend_domain_service
 from services.panel_settings_service import PanelSettingsService
 
 
@@ -82,7 +82,10 @@ def test_custom_domain_uniqueness_and_txt_plus_a_verification(
     # Mit gueltigem TXT + A-Record wird Caddy-Proxy aktiviert
     fs = db.get(FrontendSettings, s1.id)
     assert fs is not None
-    with patch("services.caddy_service.apply_vhost", return_value=True) as mock_vhost:
+    with patch(
+        "services.caddy_service.apply_vhost",
+        return_value=caddy_service.ApplyVhostResult(True, ""),
+    ) as mock_vhost:
         res_ok = frontend_domain_service.verify_custom_domain(
             db,
             s1,

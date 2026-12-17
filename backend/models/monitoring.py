@@ -687,15 +687,15 @@ class MonitoringStatusIncident(Base):
             "status",
         ),
         Index("ix_monitoring_status_incidents_source", "source_incident_id"),
+        UniqueConstraint("uuid", name="uq_monitoring_status_incidents_uuid"),
+        Index("ix_monitoring_status_incidents_uuid", "uuid"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     uuid: Mapped[str] = mapped_column(
         String(36),
         default=lambda: str(uuid_module.uuid4()),
-        unique=True,
         nullable=False,
-        index=True,
     )
     scope: Mapped[str] = mapped_column(String(16), default="customer", nullable=False)
     status_page_id: Mapped[int | None] = mapped_column(

@@ -381,8 +381,8 @@ und nie in Antworten, Logs oder im Zustellprotokoll ausgegeben. Bei der
 Zustellung prüft das Panel Ziel und DNS erneut (SSRF- und DNS-Rebinding-Schutz).
 Discord ist für Kunden nur freigeschaltet, wenn Stufe oder Rolle
 `monitoring_discord_alerts_enabled` erlauben; bei Betreibern gilt das
-Kontingent des Owners. Zustellungen werden bei `429` und `5xx` bis zu dreimal
-mit Backoff wiederholt; andere `4xx`-Antworten gelten sofort als Fehlschlag.
+Kontingent des Owners. Zustellungen unternehmen bei `429` und `5xx` bis zu drei
+Versuche mit Backoff; andere `4xx`-Antworten gelten sofort als Fehlschlag.
 
 ## Öffentliche Statusseiten
 
@@ -555,7 +555,7 @@ handle /s/* {
 ```
 
 `Caddyfile.template` und `install.sh` enthalten diese Blöcke. `update.sh` fasst
-die Caddy-Site nicht an und warnt, wenn `handle /status*` oder
+die Caddy-Site nicht an und warnt, wenn `handle /status*`, `handle /s/*` oder
 `log { output discard }` fehlt. In diesem Fall `install.sh` mit denselben
 Parametern erneut ausführen, etwa:
 

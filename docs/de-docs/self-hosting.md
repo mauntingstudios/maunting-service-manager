@@ -2571,7 +2571,7 @@ handle /s/* {
 ```
 
 `Caddyfile.template` und `install.sh` enthalten diese Blöcke. `update.sh` schreibt
-die Caddy-Site nicht neu und warnt nur, wenn `handle /status*` oder
+die Caddy-Site nicht neu und warnt nur, wenn `handle /status*`, `handle /s/*` oder
 `log { output discard }` fehlt. In diesem Fall `install.sh` mit denselben
 Parametern erneut ausführen (vorhandene Werte bleiben erhalten):
 

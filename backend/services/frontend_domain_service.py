@@ -238,6 +238,32 @@ def _expected_server_ip(server: Server) -> str | None:
     return None
 
 
+def verify_domain_records(
+    domain: str,
+    token: str,
+    expected_ips: list[str],
+    *,
+    lookup_txt: Callable[[str], list[str]] | None = None,
+    lookup_a: Callable[[str], list[str]] | None = None,
+) -> dict:
+    """Prueft TXT und A-Record einer Domain gegen Token und erwartete Panel-IPs."""
+    txt_fn = lookup_txt or _default_lookup_txt
+    a_fn = lookup_a or _default_lookup_a
+    expected_txt = f"msm-verify={token}"
+    txt_records = txt_fn(f"_msm-verify.{domain}")
+    txt_ok = any(str(rec).strip().strip('"') == expected_txt for rec in txt_records)
+    a_records = a_fn(domain)
+    a_ok = bool(expected_ips) and any(ip in a_records for ip in expected_ips)
+    return {
+        "txt_ok": txt_ok,
+        "a_ok": a_ok,
+        "actual_ips": a_records,
+        "expected_ips": expected_ips,
+        "expected_txt_host": f"_msm-verify.{domain}",
+        "expected_txt_value": expected_txt,
+    }
+
+
 def verify_custom_domain(
     db: Session,
     server: Server,
@@ -249,16 +275,17 @@ def verify_custom_domain(
     if not fs.domain or not fs.domain_verify_token:
         raise HTTPException(status_code=400, detail="Keine Domain konfiguriert.")
 
-    txt_fn = lookup_txt or _default_lookup_txt
-    a_fn = lookup_a or _default_lookup_a
-
-    expected_txt = f"msm-verify={fs.domain_verify_token}"
-    txt_records = txt_fn(f"_msm-verify.{fs.domain}")
-    txt_ok = any(rec.strip().strip('"') == expected_txt for rec in txt_records)
-
-    a_records = a_fn(fs.domain)
     expected_ip = _expected_server_ip(server)
-    a_ok = bool(expected_ip) and bool(a_records) and (expected_ip in a_records)
+    check = verify_domain_records(
+        fs.domain,
+        fs.domain_verify_token,
+        [expected_ip] if expected_ip else [],
+        lookup_txt=lookup_txt,
+        lookup_a=lookup_a,
+    )
+    txt_ok = check["txt_ok"]
+    a_ok = check["a_ok"]
+    a_records = check["actual_ips"]
 
     if not txt_ok or not a_ok:
         fs.domain_verified = False
@@ -268,8 +295,8 @@ def verify_custom_domain(
             "txt_ok": txt_ok,
             "a_ok": a_ok,
             "actual_ips": a_records,
-            "expected_txt_host": f"_msm-verify.{fs.domain}",
-            "expected_txt_value": expected_txt,
+            "expected_txt_host": check["expected_txt_host"],
+            "expected_txt_value": check["expected_txt_value"],
             "expected_ip": expected_ip,
         }
 
@@ -282,7 +309,7 @@ def verify_custom_domain(
         server_name=server.name,
     )
     apply_res = caddy_service.apply_vhost(server.id, vhost_cfg, node=server.node)
-    if not apply_res:
+    if not apply_res.success:
         fs.domain_verified = False
         db.flush()
         return {

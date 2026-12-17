@@ -7606,6 +7606,28 @@
         "sums": "SHA-256 checksums for verifying all three archives before installation."
       }
     },
+    "monitoring": {
+      "title": "Monitoring and public status pages",
+      "intro": "Operator and customer monitoring (Phase 4) share the same tables, alert paths and status pages. The full reference is in docs/monitoring.md (canonical German edition: docs/de-docs/monitoring.md).",
+      "scopes": {
+        "title": "Two scopes",
+        "body": "Operator monitoring (monitoring_operator_enabled) checks the panel, active modules and nodes at /status. Customer monitoring (monitoring_customer_enabled) checks targets on customer servers through the Guardian and publishes one page per account at /s/<slug>. Both switches default to true."
+      },
+      "statusPages": {
+        "title": "Status pages and domains",
+        "body": "Public status pages serve only status paths; custom domains are verified via TXT (_msm-verify.<domain>) and an A record. The panel does not create wildcard DNS or TLS for <slug>.<zone> — enable monitoring_status_auto_subdomain_enabled only after the wildcard certificate works."
+      },
+      "maintenance": {
+        "title": "Maintenance and alerts",
+        "body": "Maintenance windows suppress alerts and incidents for servers, nodes, components or the whole panel. Alert channels are email (SMTP or Resend) and Discord webhooks; deliveries are logged and attempted up to three times on 429/5xx."
+      },
+      "operations": {
+        "title": "Operations for existing installations",
+        "body": "Migrations 20261216_03 to 20261217_01 run automatically at panel start. Caddy needs handle /status*, handle /s/* and log { output discard }; update.sh warns when a block is missing, and install.sh rewrites the site."
+      },
+      "referenceLink": "Monitoring reference",
+      "referenceUrl": "https://github.com/mauntingstudios/maunting-service-manager/blob/main/docs/monitoring.md"
+    },
     "smartSystem": {
       "title": "MSS — Maunting Smart System (desktop app)",
       "intro": "Optional Desktop App for Windows: the same ongoing chat as in the browser, a wake word trained offline, and work inside a folder the user picks. The app does not replace the panel — it is a second way into the same conversation, with the same permissions and a computer attached.",

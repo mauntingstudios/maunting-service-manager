@@ -257,14 +257,7 @@ def customer_history_days(db: Session, user: User) -> int:
 def public_urls(db: Session, page: MonitoringStatusPage, *, request: Request | None = None) -> dict[str, Any]:
     base = frontend_domain_service.panel_public_base_url(request)
     zone = frontend_domain_service.resolve_status_base_domain(db=db) if page.scope == "customer" else None
-    auto_subdomain = (
-        f"{page.slug}.{zone}"
-        if page.scope == "customer"
-        and page.slug
-        and zone
-        and monitoring_status_auto_subdomain_enabled(db=db)
-        else None
-    )
+    auto_subdomain = refresh_auto_subdomain(page, db)
     path_url = "/status" if page.scope == "operator" else (f"/s/{page.slug}" if page.slug else None)
     custom = page.custom_domain if page.custom_domain_verified and page.custom_domain else None
     if custom:
@@ -1023,10 +1016,3 @@ def page_admin_payload(db: Session, page: MonitoringStatusPage, *, user: User | 
         "expected_txt_value": f"msm-verify={token}" if page.custom_domain and token else None,
     }
 
-
-def customer_public_enabled(db: Session) -> bool:
-    return monitoring_customer_enabled(db=db)
-
-
-def operator_public_enabled(db: Session) -> bool:
-    return monitoring_operator_enabled(db=db)

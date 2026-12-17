@@ -1905,7 +1905,8 @@ for _kandidat in /etc/caddy/conf.d/msm.caddy /etc/caddy/conf.d/msm.conf; do
         warn "Caddy konfiguriert noch kein request_body-Limit (max_size 128MB) — uebergrosse Anfragen erreichen ungefiltert das Backend."
         warn "  $MSM_DIR/install.sh erneut ausfuehren oder in $_kandidat 'request_body { max_size 128MB }' ergaenzen."
     fi
-    if ! grep -q "handle /status\*" "$_kandidat" 2>/dev/null; then
+    if ! grep -q "handle /status\*" "$_kandidat" 2>/dev/null \
+            || ! grep -q "handle /s/\*" "$_kandidat" 2>/dev/null; then
         warn "Caddy reicht die oeffentlichen Statusseiten (/status, /s/*) noch nicht ans Backend durch."
         warn "  $MSM_DIR/install.sh erneut ausfuehren oder in $_kandidat 'handle /status*' und 'handle /s/*' ergaenzen."
     fi
