@@ -123,28 +123,6 @@ def propose_server_maintenance_payload(
     return payload, preview
 
 
-def _find_operator_window(
-    db: Session,
-    *,
-    scope: str,
-    server_id: int | None,
-    node_id: int | None,
-    component_key: str | None,
-) -> MonitoringMaintenanceWindow | None:
-    query = db.query(MonitoringMaintenanceWindow).filter(
-        MonitoringMaintenanceWindow.scope == scope,
-        MonitoringMaintenanceWindow.status.in_(("active", "scheduled")),
-        MonitoringMaintenanceWindow.user_id.is_(None),
-    )
-    if scope == "server":
-        query = query.filter(MonitoringMaintenanceWindow.server_id == server_id)
-    elif scope == "node":
-        query = query.filter(MonitoringMaintenanceWindow.node_id == node_id)
-    elif scope == "component":
-        query = query.filter(MonitoringMaintenanceWindow.component_key == component_key)
-    return query.order_by(MonitoringMaintenanceWindow.id.desc()).first()
-
-
 def propose_operator_maintenance_payload(
     db: Session, user: User, rest: dict
 ) -> tuple[dict, dict]:
@@ -246,12 +224,13 @@ def propose_operator_maintenance_payload(
                 raise AiActionValidationError("Wartungsfenster nicht gefunden")
             target_label = existing.title
         else:
-            existing = _find_operator_window(
+            existing = maintenance.find_open_window(
                 db,
                 scope=scope,
                 server_id=server_id,
                 node_id=node_id,
                 component_key=component_key,
+                user_id=None,
             )
             if existing is None:
                 raise AiActionValidationError("Kein aktives Wartungsfenster fuer dieses Ziel gefunden")
@@ -373,12 +352,13 @@ def ausfuehren_operator_maintenance(db: Session, rahmen: _AusfuehrungsRahmen) ->
                 server_id = payload.get("server_id")
                 node_id = payload.get("node_id")
                 component_key = payload.get("component_key")
-                existing = _find_operator_window(
+                existing = maintenance.find_open_window(
                     db,
                     scope=scope,
                     server_id=int(server_id) if server_id is not None else None,
                     node_id=int(node_id) if node_id is not None else None,
                     component_key=str(component_key) if component_key is not None else None,
+                    user_id=None,
                 )
                 if existing is None:
                     raise AiActionStateError("AI_ACTION_TARGET_MISSING")

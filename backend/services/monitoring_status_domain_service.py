@@ -97,24 +97,16 @@ def verify_custom_domain(
 ) -> dict:
     if not page.custom_domain or not page.custom_domain_verification_token:
         raise HTTPException(status_code=400, detail="Keine Domain konfiguriert.")
-    txt_fn = lookup_txt or frontend_domain_service._default_lookup_txt
     a_fn = lookup_a or frontend_domain_service._default_lookup_a
-    expected_txt = f"msm-verify={page.custom_domain_verification_token}"
-    txt_records = txt_fn(f"_msm-verify.{page.custom_domain}")
-    txt_ok = any(str(rec).strip().strip('"') == expected_txt for rec in txt_records)
-    a_records = a_fn(page.custom_domain)
     expected_ips = frontend_domain_service.expected_panel_ips(lookup_a=a_fn)
-    a_ok = bool(expected_ips) and any(ip in a_records for ip in expected_ips)
-
-    base_payload = {
-        "txt_ok": txt_ok,
-        "a_ok": a_ok,
-        "actual_ips": a_records,
-        "expected_ips": expected_ips,
-        "expected_txt_host": f"_msm-verify.{page.custom_domain}",
-        "expected_txt_value": expected_txt,
-    }
-    if not txt_ok or not a_ok:
+    base_payload = frontend_domain_service.verify_domain_records(
+        page.custom_domain,
+        page.custom_domain_verification_token,
+        expected_ips,
+        lookup_txt=lookup_txt,
+        lookup_a=a_fn,
+    )
+    if not base_payload["txt_ok"] or not base_payload["a_ok"]:
         page.custom_domain_verified = False
         caddy_service.remove_status_vhost(page.id)
         db.flush()
