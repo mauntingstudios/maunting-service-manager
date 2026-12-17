@@ -57,6 +57,31 @@ router = APIRouter(prefix="/api/monitoring", tags=["monitoring"])
 _operator_guard = require_global("monitoring.operator.manage")
 
 
+def _require_customer_scope(db: Session) -> None:
+    if not monitoring_customer_enabled(db=db):
+        raise HTTPException(status_code=404, detail="Kunden-Monitoring ist deaktiviert.")
+
+
+def _require_operator_scope(db: Session) -> None:
+    if not monitoring_operator_enabled(db=db):
+        raise HTTPException(status_code=404, detail="Betreiber-Monitoring ist deaktiviert.")
+
+
+def _require_maintenance_scope(db: Session, *, operator: bool) -> None:
+    if operator:
+        if not monitoring_operator_enabled(db=db):
+            raise HTTPException(
+                status_code=409,
+                detail={"code": "monitoring_operator_disabled", "message": "Betreiber-Monitoring ist deaktiviert"},
+            )
+        return
+    if not monitoring_customer_enabled(db=db):
+        raise HTTPException(
+            status_code=409,
+            detail={"code": "monitoring_customer_disabled", "message": "Kunden-Monitoring ist deaktiviert"},
+        )
+
+
 class ServerMaintenanceStartRequest(BaseModel):
     title: str | None = Field(default=None, max_length=160)
     public_reason: str | None = Field(default=None, max_length=500)
@@ -181,6 +206,7 @@ def get_customer_status_page(
     db: Session = Depends(get_db),
     user: User = Depends(require_global("monitoring.status_page.manage")),
 ) -> dict:
+    _require_customer_scope(db)
     page = status_page_service.ensure_customer_page(db, user)
     db.commit()
     db.refresh(page)
@@ -195,6 +221,7 @@ def update_customer_status_page(
     user: User = Depends(require_global("monitoring.status_page.manage")),
     __: None = Depends(verify_csrf),
 ) -> dict:
+    _require_customer_scope(db)
     page = status_page_service.ensure_customer_page(db, user)
     _apply_page_update(db, page, req)
     audit_service.record_privileged_action(
@@ -218,6 +245,7 @@ def set_customer_status_domain(
     user: User = Depends(require_global("monitoring.status_page.manage")),
     __: None = Depends(verify_csrf),
 ) -> dict:
+    _require_customer_scope(db)
     _require_customer_domain_quota(db, user)
     page = status_page_service.ensure_customer_page(db, user)
     domain_payload = monitoring_status_domain_service.set_custom_domain(db, page, req.domain)
@@ -243,6 +271,7 @@ def verify_customer_status_domain(
     user: User = Depends(require_global("monitoring.status_page.manage")),
     __: None = Depends(verify_csrf),
 ) -> dict:
+    _require_customer_scope(db)
     _require_customer_domain_quota(db, user)
     page = status_page_service.ensure_customer_page(db, user)
     result = monitoring_status_domain_service.verify_custom_domain(db, page)
@@ -265,6 +294,7 @@ def remove_customer_status_domain(
     user: User = Depends(require_global("monitoring.status_page.manage")),
     __: None = Depends(verify_csrf),
 ) -> dict:
+    _require_customer_scope(db)
     page = status_page_service.ensure_customer_page(db, user)
     domain_payload = monitoring_status_domain_service.set_custom_domain(db, page, None)
     audit_service.record_privileged_action(
@@ -291,6 +321,7 @@ def get_operator_status_page(
     db: Session = Depends(get_db),
     user: User = Depends(require_global("monitoring.operator.manage")),
 ) -> dict:
+    _require_operator_scope(db)
     page = status_page_service.ensure_operator_page(db)
     db.commit()
     db.refresh(page)
@@ -305,6 +336,7 @@ def update_operator_status_page(
     user: User = Depends(require_global("monitoring.operator.manage")),
     __: None = Depends(verify_csrf),
 ) -> dict:
+    _require_operator_scope(db)
     page = status_page_service.ensure_operator_page(db)
     _apply_page_update(db, page, req)
     audit_service.record_privileged_action(
@@ -328,6 +360,7 @@ def set_operator_status_domain(
     user: User = Depends(require_global("monitoring.operator.manage")),
     __: None = Depends(verify_csrf),
 ) -> dict:
+    _require_operator_scope(db)
     page = status_page_service.ensure_operator_page(db)
     domain_payload = monitoring_status_domain_service.set_custom_domain(db, page, req.domain)
     audit_service.record_privileged_action(
@@ -352,6 +385,7 @@ def verify_operator_status_domain(
     user: User = Depends(require_global("monitoring.operator.manage")),
     __: None = Depends(verify_csrf),
 ) -> dict:
+    _require_operator_scope(db)
     page = status_page_service.ensure_operator_page(db)
     result = monitoring_status_domain_service.verify_custom_domain(db, page)
     audit_service.record_privileged_action(
@@ -373,6 +407,7 @@ def remove_operator_status_domain(
     user: User = Depends(require_global("monitoring.operator.manage")),
     __: None = Depends(verify_csrf),
 ) -> dict:
+    _require_operator_scope(db)
     page = status_page_service.ensure_operator_page(db)
     domain_payload = monitoring_status_domain_service.set_custom_domain(db, page, None)
     audit_service.record_privileged_action(
@@ -398,6 +433,7 @@ def list_server_maintenance(
     user: User = Depends(get_current_user),
 ) -> dict:
     require_server_permission(user, server_id, db, "server.maintenance.manage")
+    _require_customer_scope(db)
     server = _server_or_404(db, server_id)
     windows = maintenance_service.list_windows(db, server_id=server.id)
     return {
@@ -415,6 +451,7 @@ def start_server_maintenance(
     user: User = Depends(get_current_user),
 ) -> dict:
     require_server_permission(user, server_id, db, "server.maintenance.manage")
+    _require_maintenance_scope(db, operator=False)
     server = _server_or_404(db, server_id)
     window = maintenance_service.start_server_maintenance(
         db,
@@ -436,6 +473,7 @@ def schedule_server_maintenance(
     user: User = Depends(get_current_user),
 ) -> dict:
     require_server_permission(user, server_id, db, "server.maintenance.manage")
+    _require_maintenance_scope(db, operator=False)
     server = _server_or_404(db, server_id)
     window = maintenance_service.schedule_server_maintenance(
         db,
@@ -458,9 +496,14 @@ def end_server_maintenance(
     user: User = Depends(get_current_user),
 ) -> dict:
     require_server_permission(user, server_id, db, "server.maintenance.manage")
+    _require_maintenance_scope(db, operator=False)
     server = _server_or_404(db, server_id)
     window = maintenance_service.end_server_maintenance(
-        db, server=server, restart=req.restart, user_id=user.id
+        db,
+        server=server,
+        restart=req.restart,
+        user_id=user.id,
+        actor_user_id=user.id,
     )
     return maintenance_service.serialize_window_for_response(window)
 
@@ -473,6 +516,7 @@ def get_operator_maintenance_overview(
     db: Session = Depends(get_db),
     _: User = Depends(_operator_guard),
 ) -> dict:
+    _require_operator_scope(db)
     return maintenance_service.operator_maintenance_overview(db)
 
 
@@ -499,6 +543,7 @@ def start_operator_server_maintenance(
     db: Session = Depends(get_db),
     user: User = Depends(_operator_guard),
 ) -> dict:
+    _require_maintenance_scope(db, operator=True)
     server = _server_or_404(db, server_id)
     window = maintenance_service.start_operator_server_maintenance(
         db,
@@ -520,6 +565,7 @@ def schedule_operator_server_maintenance(
     db: Session = Depends(get_db),
     user: User = Depends(_operator_guard),
 ) -> dict:
+    _require_maintenance_scope(db, operator=True)
     server = _server_or_404(db, server_id)
     window = maintenance_service.schedule_server_maintenance(
         db,
@@ -541,11 +587,16 @@ def end_operator_server_maintenance(
     server_id: int,
     req: ServerMaintenanceEndRequest,
     db: Session = Depends(get_db),
-    _: User = Depends(_operator_guard),
+    user: User = Depends(_operator_guard),
 ) -> dict:
+    _require_maintenance_scope(db, operator=True)
     server = _server_or_404(db, server_id)
     window = maintenance_service.end_server_maintenance(
-        db, server=server, restart=req.restart, user_id=None
+        db,
+        server=server,
+        restart=req.restart,
+        user_id=None,
+        actor_user_id=user.id,
     )
     return maintenance_service.serialize_window_for_response(window, operator=True)
 
@@ -557,6 +608,7 @@ def start_node_maintenance(
     db: Session = Depends(get_db),
     user: User = Depends(_operator_guard),
 ) -> dict:
+    _require_maintenance_scope(db, operator=True)
     node = _node_or_404(db, node_id)
     window = maintenance_service.start_node_maintenance(
         db,
@@ -579,6 +631,7 @@ def schedule_node_maintenance(
     db: Session = Depends(get_db),
     user: User = Depends(_operator_guard),
 ) -> dict:
+    _require_maintenance_scope(db, operator=True)
     node = _node_or_404(db, node_id)
     window = maintenance_service.schedule_node_maintenance(
         db,
@@ -600,8 +653,9 @@ def end_node_maintenance(
     node_id: int,
     req: OperatorWindowEndRequest,
     db: Session = Depends(get_db),
-    _: User = Depends(_operator_guard),
+    user: User = Depends(_operator_guard),
 ) -> dict:
+    _require_maintenance_scope(db, operator=True)
     node = _node_or_404(db, node_id)
     target = maintenance_service.find_open_window(
         db, scope="node", node_id=node.id, user_id=None
@@ -616,6 +670,7 @@ def end_node_maintenance(
         target.id,
         restart=req.restart,
         restart_servers=req.restart_servers,
+        actor_user_id=user.id,
     )
     return maintenance_service.serialize_window_for_response(window, operator=True)
 
@@ -627,6 +682,7 @@ def start_component_maintenance(
     db: Session = Depends(get_db),
     user: User = Depends(_operator_guard),
 ) -> dict:
+    _require_maintenance_scope(db, operator=True)
     window = maintenance_service.start_component_maintenance(
         db,
         component_key=component_key,
@@ -647,6 +703,7 @@ def schedule_component_maintenance(
     db: Session = Depends(get_db),
     user: User = Depends(_operator_guard),
 ) -> dict:
+    _require_maintenance_scope(db, operator=True)
     window = maintenance_service.schedule_component_maintenance(
         db,
         component_key=component_key,
@@ -666,8 +723,9 @@ def end_component_maintenance(
     component_key: str,
     req: ServerMaintenanceEndRequest,
     db: Session = Depends(get_db),
-    _: User = Depends(_operator_guard),
+    user: User = Depends(_operator_guard),
 ) -> dict:
+    _require_maintenance_scope(db, operator=True)
     key = maintenance_service.validate_component(component_key)
     target = maintenance_service.find_open_window(
         db, scope="component", component_key=key, user_id=None
@@ -677,7 +735,12 @@ def end_component_maintenance(
             status_code=404,
             detail={"code": "maintenance_window_not_found", "message": "Kein aktives Wartungsfenster gefunden"},
         )
-    window = maintenance_service.end_window_by_id(db, target.id, restart=req.restart)
+    window = maintenance_service.end_window_by_id(
+        db,
+        target.id,
+        restart=req.restart,
+        actor_user_id=user.id,
+    )
     return maintenance_service.serialize_window_for_response(window, operator=True)
 
 
@@ -687,6 +750,7 @@ def start_panel_maintenance(
     db: Session = Depends(get_db),
     user: User = Depends(_operator_guard),
 ) -> dict:
+    _require_maintenance_scope(db, operator=True)
     window = maintenance_service.start_panel_maintenance(
         db,
         user=user,
@@ -705,6 +769,7 @@ def schedule_panel_maintenance(
     db: Session = Depends(get_db),
     user: User = Depends(_operator_guard),
 ) -> dict:
+    _require_maintenance_scope(db, operator=True)
     window = maintenance_service.schedule_panel_maintenance(
         db,
         user=user,
@@ -722,15 +787,21 @@ def schedule_panel_maintenance(
 def end_panel_maintenance(
     req: ServerMaintenanceEndRequest,
     db: Session = Depends(get_db),
-    _: User = Depends(_operator_guard),
+    user: User = Depends(_operator_guard),
 ) -> dict:
+    _require_maintenance_scope(db, operator=True)
     target = maintenance_service.find_open_window(db, scope="panel", user_id=None)
     if target is None:
         raise HTTPException(
             status_code=404,
             detail={"code": "maintenance_window_not_found", "message": "Kein aktives Wartungsfenster gefunden"},
         )
-    window = maintenance_service.end_window_by_id(db, target.id, restart=req.restart)
+    window = maintenance_service.end_window_by_id(
+        db,
+        target.id,
+        restart=req.restart,
+        actor_user_id=user.id,
+    )
     return maintenance_service.serialize_window_for_response(window, operator=True)
 
 
@@ -739,13 +810,15 @@ def end_operator_window(
     window_id: int,
     req: OperatorWindowEndRequest,
     db: Session = Depends(get_db),
-    _: User = Depends(_operator_guard),
+    user: User = Depends(_operator_guard),
 ) -> dict:
+    _require_maintenance_scope(db, operator=True)
     window = maintenance_service.end_window_by_id(
         db,
         window_id,
         restart=req.restart,
         restart_servers=req.restart_servers,
+        actor_user_id=user.id,
     )
     return maintenance_service.serialize_window_for_response(window, operator=True)
 

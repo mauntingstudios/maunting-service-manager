@@ -393,6 +393,39 @@ def _start_server_after_maintenance(db: Session, server: Server) -> None:
         )
 
 
+def _audit_maintenance_action(
+    db: Session,
+    action: str,
+    window: MonitoringMaintenanceWindow,
+    *,
+    actor_user_id: int | None,
+    origin: str = "direct",
+    extra: dict[str, Any] | None = None,
+) -> None:
+    from services import audit_service
+
+    details: dict[str, Any] = {
+        "scope": window.scope,
+        "operator": window.user_id is None,
+    }
+    for field_name in ("server_id", "node_id", "component_key"):
+        value = getattr(window, field_name)
+        if value is not None:
+            details[field_name] = value
+    if extra:
+        details.update(extra)
+    audit_service.record_privileged_action(
+        db,
+        user_id=actor_user_id,
+        action=action,
+        target_type="monitoring_maintenance_window",
+        target_id=window.id,
+        details=details,
+        origin=origin if actor_user_id is not None else "system",
+        commit=False,
+    )
+
+
 def _end_window(
     db: Session,
     window: MonitoringMaintenanceWindow,
@@ -400,9 +433,19 @@ def _end_window(
     restart: bool = False,
     restart_servers: bool = False,
     now: datetime | None = None,
+    actor_user_id: int | None = None,
+    origin: str = "direct",
 ) -> MonitoringMaintenanceWindow:
     if window.status == "scheduled":
         window.status = "cancelled"
+        db.flush()
+        _audit_maintenance_action(
+            db,
+            "monitoring.maintenance.cancel",
+            window,
+            actor_user_id=actor_user_id,
+            origin=origin,
+        )
         db.commit()
         db.refresh(window)
         return window
@@ -414,6 +457,15 @@ def _end_window(
     node_id = window.node_id
     check_now = _to_utc(now) or _now()
     window.status = "ended"
+    db.flush()
+    _audit_maintenance_action(
+        db,
+        "monitoring.maintenance.end",
+        window,
+        actor_user_id=actor_user_id,
+        origin=origin,
+        extra={"restart": bool(restart), "restart_servers": bool(restart_servers)},
+    )
     db.commit()
     db.refresh(window)
 
@@ -453,6 +505,7 @@ def start_server_maintenance(
     restart_on_end: bool = False,
     operator: bool = False,
     operator_note: str | None = None,
+    origin: str = "direct",
 ) -> MonitoringMaintenanceWindow:
     _require_switch(db, operator=operator)
     now = _now()
@@ -483,6 +536,14 @@ def start_server_maintenance(
         created_by_user_id=user.id,
     )
     db.add(window)
+    db.flush()
+    _audit_maintenance_action(
+        db,
+        "monitoring.maintenance.start",
+        window,
+        actor_user_id=user.id,
+        origin=origin,
+    )
     db.commit()
     db.refresh(window)
     _activate_window(db, window)
@@ -502,6 +563,7 @@ def schedule_server_maintenance(
     restart_on_end: bool = False,
     operator: bool = False,
     operator_note: str | None = None,
+    origin: str = "direct",
 ) -> MonitoringMaintenanceWindow:
     _require_switch(db, operator=operator)
     now = _now()
@@ -534,6 +596,14 @@ def schedule_server_maintenance(
         created_by_user_id=user.id,
     )
     db.add(window)
+    db.flush()
+    _audit_maintenance_action(
+        db,
+        "monitoring.maintenance.schedule",
+        window,
+        actor_user_id=user.id,
+        origin=origin,
+    )
     db.commit()
     db.refresh(window)
     return window
@@ -553,6 +623,7 @@ def _start_operator_scope(
     ends_at: datetime | None = None,
     restart_on_end: bool = False,
     shutdown_servers: bool = False,
+    origin: str = "direct",
 ) -> MonitoringMaintenanceWindow:
     _require_switch(db, operator=True)
     now = _now()
@@ -599,6 +670,14 @@ def _start_operator_scope(
         created_by_user_id=user.id,
     )
     db.add(window)
+    db.flush()
+    _audit_maintenance_action(
+        db,
+        "monitoring.maintenance.start",
+        window,
+        actor_user_id=user.id,
+        origin=origin,
+    )
     db.commit()
     db.refresh(window)
     _activate_window(db, window)
@@ -616,6 +695,7 @@ def start_operator_server_maintenance(
     operator_note: str | None = None,
     ends_at: datetime | None = None,
     restart_on_end: bool = False,
+    origin: str = "direct",
 ) -> MonitoringMaintenanceWindow:
     return start_server_maintenance(
         db,
@@ -627,6 +707,7 @@ def start_operator_server_maintenance(
         restart_on_end=restart_on_end,
         operator=True,
         operator_note=operator_note,
+        origin=origin,
     )
 
 
@@ -648,6 +729,7 @@ def start_node_maintenance(
     ends_at: datetime | None = None,
     shutdown_servers: bool = False,
     restart_on_end: bool = False,
+    origin: str = "direct",
 ) -> MonitoringMaintenanceWindow:
     return _start_operator_scope(
         db,
@@ -660,6 +742,7 @@ def start_node_maintenance(
         ends_at=ends_at,
         restart_on_end=restart_on_end,
         shutdown_servers=shutdown_servers,
+        origin=origin,
     )
 
 
@@ -673,6 +756,7 @@ def start_component_maintenance(
     operator_note: str | None = None,
     ends_at: datetime | None = None,
     restart_on_end: bool = False,
+    origin: str = "direct",
 ) -> MonitoringMaintenanceWindow:
     key = validate_component(component_key)
     return _start_operator_scope(
@@ -685,6 +769,7 @@ def start_component_maintenance(
         operator_note=operator_note,
         ends_at=ends_at,
         restart_on_end=restart_on_end,
+        origin=origin,
     )
 
 
@@ -697,6 +782,7 @@ def start_panel_maintenance(
     operator_note: str | None = None,
     ends_at: datetime | None = None,
     restart_on_end: bool = False,
+    origin: str = "direct",
 ) -> MonitoringMaintenanceWindow:
     return _start_operator_scope(
         db,
@@ -707,6 +793,7 @@ def start_panel_maintenance(
         operator_note=operator_note,
         ends_at=ends_at,
         restart_on_end=restart_on_end,
+        origin=origin,
     )
 
 
@@ -725,6 +812,7 @@ def _schedule_operator_scope(
     operator_note: str | None = None,
     restart_on_end: bool = False,
     shutdown_servers: bool = False,
+    origin: str = "direct",
 ) -> MonitoringMaintenanceWindow:
     _require_switch(db, operator=True)
     now = _now()
@@ -766,6 +854,14 @@ def _schedule_operator_scope(
         created_by_user_id=user.id,
     )
     db.add(window)
+    db.flush()
+    _audit_maintenance_action(
+        db,
+        "monitoring.maintenance.schedule",
+        window,
+        actor_user_id=user.id,
+        origin=origin,
+    )
     db.commit()
     db.refresh(window)
     return window
@@ -858,12 +954,25 @@ def find_open_window(
 
 
 def end_server_maintenance(
-    db: Session, *, server: Server, restart: bool = False, user_id: Any = _ANY_USER
+    db: Session,
+    *,
+    server: Server,
+    restart: bool = False,
+    user_id: Any = _ANY_USER,
+    actor_user_id: int | None = None,
+    origin: str = "direct",
 ) -> MonitoringMaintenanceWindow:
     window = find_open_window(db, scope="server", server_id=server.id, user_id=user_id)
     if window is None:
         raise _error(404, "maintenance_window_not_found", "Kein aktives Wartungsfenster gefunden")
-    return _end_window(db, window, restart=restart)
+    _require_switch(db, operator=window.user_id is None)
+    return _end_window(
+        db,
+        window,
+        restart=restart,
+        actor_user_id=actor_user_id,
+        origin=origin,
+    )
 
 
 def end_window_by_id(
@@ -872,11 +981,22 @@ def end_window_by_id(
     *,
     restart: bool = False,
     restart_servers: bool = False,
+    actor_user_id: int | None = None,
+    origin: str = "direct",
 ) -> MonitoringMaintenanceWindow:
     window = db.get(MonitoringMaintenanceWindow, window_id)
     if window is None:
         raise _error(404, "maintenance_window_not_found", "Wartungsfenster nicht gefunden")
-    return _end_window(db, window, restart=restart, restart_servers=restart_servers)
+    is_customer_window = window.scope == "server" and window.user_id is not None
+    _require_switch(db, operator=not is_customer_window)
+    return _end_window(
+        db,
+        window,
+        restart=restart,
+        restart_servers=restart_servers,
+        actor_user_id=actor_user_id,
+        origin=origin,
+    )
 
 
 def list_windows(
@@ -927,6 +1047,14 @@ def process_due_maintenance_windows(db: Session, now: datetime | None = None) ->
         )
         if not switch_on:
             window.status = "cancelled"
+            db.flush()
+            _audit_maintenance_action(
+                db,
+                "monitoring.maintenance.cancel",
+                window,
+                actor_user_id=None,
+                origin="system",
+            )
             db.commit()
             cancelled += 1
             continue
@@ -945,6 +1073,14 @@ def process_due_maintenance_windows(db: Session, now: datetime | None = None) ->
             except HTTPException:
                 continue
         _activate_window(db, window, now=check_now)
+        _audit_maintenance_action(
+            db,
+            "monitoring.maintenance.start",
+            window,
+            actor_user_id=None,
+            origin="system",
+        )
+        db.commit()
         activated += 1
 
     active_windows = (
@@ -973,7 +1109,13 @@ def process_due_maintenance_windows(db: Session, now: datetime | None = None) ->
                 db.rollback()
             continue
         try:
-            _end_window(db, window, restart=window.restart_on_end, now=check_now)
+            _end_window(
+                db,
+                window,
+                restart=window.restart_on_end,
+                restart_servers=window.scope == "node" and bool(window.restart_on_end),
+                now=check_now,
+            )
             ended += 1
         except Exception as exc:
             logger.warning("Wartungsfenster %s konnte nicht beendet werden: %s", window.id, exc)
@@ -1171,6 +1313,23 @@ def operator_maintenance_overview(db: Session) -> dict[str, Any]:
         for key in COMPONENT_KEYS
     }
     return {
+        "servers": [
+            {
+                "id": server.id,
+                "name": server.name,
+                "status": server.status,
+                "node_id": server.node_id,
+            }
+            for server in db.query(Server).order_by(Server.id.asc()).all()
+        ],
+        "nodes": [
+            {
+                "id": node.id,
+                "name": node.name,
+                "status": node.status or "unknown",
+            }
+            for node in db.query(Node).order_by(Node.id.asc()).all()
+        ],
         "windows": [_serialize_window(window, include_operator_note=True) for window in windows],
         "public_status": public_status_snapshot(db),
         "panel_maintenance": get_panel_maintenance_state(db),
