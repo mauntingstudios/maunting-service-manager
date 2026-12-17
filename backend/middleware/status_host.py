@@ -27,6 +27,12 @@ def _panel_host() -> str:
     return (_panel_own_hostname() or "").lower()
 
 
+def _api_host() -> str:
+    from services.frontend_domain_service import _api_own_hostname
+
+    return (_api_own_hostname() or "").lower()
+
+
 def _is_ip_literal(host: str) -> bool:
     try:
         ipaddress.ip_address(host)
@@ -155,7 +161,7 @@ class StatusHostMiddleware:
         if not host:
             await self.app(scope, receive, send)
             return
-        if host == _panel_host() or "." not in host or _is_ip_literal(host):
+        if host in (_panel_host(), _api_host()) or "." not in host or _is_ip_literal(host):
             await self.app(scope, receive, send)
             return
         status_host = _zone_status_host(host)

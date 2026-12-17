@@ -35,6 +35,7 @@ def _page() -> SimpleNamespace:
 
 def test_panel_public_base_url_nutzt_gesetzte_panel_einstellung(monkeypatch) -> None:
     _patch_panel_url(monkeypatch, db_value="https://panel.example.de/", env_value="https://env.example.de")
+    monkeypatch.setattr(settings, "api_url", "")
     request = SimpleNamespace(base_url="https://request.example.de/")
 
     assert frontend_domain_service.panel_public_base_url() == "https://panel.example.de"
@@ -46,6 +47,7 @@ def test_panel_public_base_url_nutzt_gesetzte_panel_einstellung(monkeypatch) -> 
 
 def test_panel_public_base_url_nutzt_env_fallback_ohne_einstellung(monkeypatch) -> None:
     _patch_panel_url(monkeypatch, db_value="", env_value="panel.env.example.de")
+    monkeypatch.setattr(settings, "api_url", "")
     request = SimpleNamespace(base_url="https://request.example.de/")
 
     assert frontend_domain_service.panel_public_base_url() == "https://panel.env.example.de"
@@ -57,6 +59,7 @@ def test_panel_public_base_url_nutzt_env_fallback_ohne_einstellung(monkeypatch) 
 
 def test_panel_public_base_url_faellt_auf_request_zurueck_wenn_panel_url_leer(monkeypatch) -> None:
     _patch_panel_url(monkeypatch, db_value="", env_value="")
+    monkeypatch.setattr(settings, "api_url", "")
     request = SimpleNamespace(base_url="https://request.example.de/")
 
     assert frontend_domain_service.panel_public_base_url() == ""
@@ -64,3 +67,36 @@ def test_panel_public_base_url_faellt_auf_request_zurueck_wenn_panel_url_leer(mo
 
     urls = status_page_service.public_urls(None, _page(), request=request)
     assert urls["canonical_url"] == "https://request.example.de/status"
+
+
+def test_status_pfade_nutzen_api_host_statt_frontend_host(monkeypatch) -> None:
+    _patch_panel_url(monkeypatch, db_value="https://msm.example.de", env_value="https://msm.example.de")
+    monkeypatch.setattr(settings, "api_url", "https://api.example.de/")
+    request = SimpleNamespace(base_url="https://request.example.de/")
+
+    assert frontend_domain_service.api_public_base_url(request) == "https://api.example.de"
+    assert frontend_domain_service.panel_public_base_url(request) == "https://msm.example.de"
+
+    operator_urls = status_page_service.public_urls(None, _page(), request=request)
+    assert operator_urls["canonical_url"] == "https://api.example.de/status"
+
+    customer = SimpleNamespace(
+        scope="customer",
+        slug="kunde",
+        custom_domain=None,
+        custom_domain_verified=False,
+    )
+    customer_urls = status_page_service.public_urls(None, customer, request=request)
+    assert customer_urls["canonical_url"] == "https://api.example.de/s/kunde"
+
+    custom = SimpleNamespace(
+        scope="customer",
+        slug="kunde",
+        custom_domain="status.kunde.example",
+        custom_domain_verified=True,
+    )
+    assert (
+        status_page_service.public_urls(None, custom, request=request)["canonical_url"]
+        == "https://status.kunde.example/"
+    )
+    assert "Sitemap: https://api.example.de/status/sitemap.xml" in status_page_service.robots_txt(request=request)

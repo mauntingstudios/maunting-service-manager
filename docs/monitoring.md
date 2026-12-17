@@ -406,7 +406,10 @@ subdomain is only used when `monitoring_status_auto_subdomain_enabled` is `true`
 and a zone is configured. The canonical URL order is: verified custom domain,
 automatic subdomain (only with wildcard enablement), path `/s/<slug>`. Without
 enablement `auto_subdomain` stays empty; the API and UI then use the path link
-as the canonical address.
+as the canonical address. Path links use the public backend origin
+(`MSM_API_URL`, otherwise `MSM_PANEL_URL`), because the status routes are
+served by the backend; the backend host itself is never treated as a status
+host by `StatusHostMiddleware`.
 For status hosts, `StatusHostMiddleware` only rewrites the internal path (`/`
 to `/status` or `/s/<slug>`, plus `/robots.txt`, `/sitemap.xml` and
 `/badge.svg` for the operator). A status host only serves status paths (`/`,

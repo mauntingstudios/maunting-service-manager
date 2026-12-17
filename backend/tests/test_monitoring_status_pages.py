@@ -16,8 +16,11 @@ from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
+
+from config import settings
 
 from models import (
     FrontendSettings,
@@ -56,7 +59,9 @@ def _set_setting(db: Session, key: str, value: str) -> None:
 
 
 @pytest.fixture(autouse=True)
-def _reset_status_state(db: Session):
+def _reset_status_state(db: Session, monkeypatch):
+    # All-in-one-Fallback (panel_url) testen; der getrennte API-Host hat eigene Tests.
+    monkeypatch.setattr(settings, "api_url", "")
     status_rate_limit_service.reset_for_tests()
     for key in (
         "monitoring_operator_enabled",
@@ -1023,6 +1028,28 @@ def test_customer_domain_quota_gate_and_permission(
     )
     assert shown.status_code == 200
     assert client.get("/s/owner").status_code == 200
+
+
+def test_api_host_liefert_statuspfade_trotz_status_zone(
+    db: Session, client: TestClient, owner_user: User, regular_user: User, monkeypatch
+) -> None:
+    # Getrenntes Hosting: api.example.de liegt unter derselben Zone wie die
+    # Status-Subdomains, ist aber die Backend-Origin und darf nie als
+    # unbekannter Status-Host geblockt werden.
+    monkeypatch.setattr(settings, "api_url", "https://api.example.de")
+    _set_setting(db, "monitoring_status_base_domain", "example.de")
+    _make_operator_page(db)
+    _make_customer_page(db, regular_user, slug="kunde-api", published=True)
+    api_host = {"host": "api.example.de"}
+
+    assert client.get("/status", headers=api_host).status_code == 200
+    assert client.get("/status/embed", headers=api_host).status_code == 200
+    assert client.get("/status/badge.svg", headers=api_host).status_code == 200
+    assert client.get("/s/kunde-api", headers=api_host).status_code == 200
+
+    with pytest.raises(HTTPException) as exc:
+        frontend_domain_service.normalize_domain("api.example.de")
+    assert exc.value.status_code == 400
 
 
 def test_host_middleware_routes_auto_subdomain_and_custom_domain(

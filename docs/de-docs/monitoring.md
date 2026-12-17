@@ -434,7 +434,10 @@ gesetzt ist. Die kanonische URL wird in dieser Reihenfolge gewählt:
 verifizierte eigene Domain, automatische Subdomain (nur mit aktivierter
 Wildcard-Freigabe), Pfad `/s/<slug>`. Ohne Freigabe bleibt `auto_subdomain`
 leer; die API liefert und die Oberfläche zeigt dann den Pfad-Link als
-kanonische Adresse.
+kanonische Adresse. Pfad-Links nutzen die öffentliche Backend-Origin
+(`MSM_API_URL`, sonst `MSM_PANEL_URL`), weil die Statusrouten vom Backend
+ausgeliefert werden; der Backend-Host selbst wird von `StatusHostMiddleware`
+nie als Status-Host behandelt.
 Die Middleware `StatusHostMiddleware` schreibt für Status-Hosts nur den
 internen Pfad um (`/` auf `/status` bzw. `/s/<slug>`, dazu `/robots.txt`,
 `/sitemap.xml` und beim Betreiber `/badge.svg`). Auf einem Status-Host sind

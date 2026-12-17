@@ -36,6 +36,7 @@ from services import (
     role_service,
     status_page_service,
 )
+from config import settings
 from services.auth_service import AuthService
 from services.panel_settings_service import PanelSettingsService
 
@@ -64,7 +65,9 @@ def _set_setting(db: Session, key: str, value: str) -> None:
 
 
 @pytest.fixture(autouse=True)
-def _reset_p3_state(db: Session):
+def _reset_p3_state(db: Session, monkeypatch):
+    # All-in-one-Fallback (panel_url) testen; der getrennte API-Host hat eigene Tests.
+    monkeypatch.setattr(settings, "api_url", "")
     db.rollback()
     for key, value in _DEFAULTS.items():
         PanelSettingsService.set(key, value, db=db)

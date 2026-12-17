@@ -33,18 +33,28 @@ _RESERVED_DOMAIN_SUFFIXES = (
 )
 
 
+def _hostname_of(raw_url: str | None) -> str | None:
+    from urllib.parse import urlparse
+
+    raw = (raw_url or "").strip()
+    if not raw:
+        return None
+    parsed = urlparse(raw if "://" in raw else f"https://{raw}")
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    return host or None
+
+
 def _panel_own_hostname() -> str | None:
     try:
-        from urllib.parse import urlparse
-
-        raw = (PanelSettingsService.get("panel_url", "") or getattr(settings, "panel_url", "") or "").strip()
-        if not raw:
-            return None
-        parsed = urlparse(raw if "://" in raw else f"https://{raw}")
-        host = (parsed.hostname or "").strip().lower().rstrip(".")
-        return host or None
+        raw = PanelSettingsService.get("panel_url", "") or getattr(settings, "panel_url", "")
+        return _hostname_of(raw)
     except Exception:
         return None
+
+
+def _api_own_hostname() -> str | None:
+    """Hostname der oeffentlichen Backend-Origin (``api_url``), falls getrennt gehostet."""
+    return _hostname_of(getattr(settings, "api_url", ""))
 
 
 def resolve_operator_base_domain(db=None) -> str | None:
@@ -104,6 +114,21 @@ def panel_public_base_url(request=None) -> str:
     return ""
 
 
+def api_public_base_url(request=None) -> str:
+    """Oeffentliche Backend-Basis (ohne Slash) fuer Statusseiten-Pfade.
+
+    Bei getrenntem Hosting liefert das Frontend (`panel_url`) die SPA, die
+    Statusseiten-Routen liegen aber im Backend (`api_url`). Ohne eigenen
+    `api_url` gilt wie bei All-in-one-Installationen `panel_url`.
+    """
+    raw = (getattr(settings, "api_url", "") or "").strip()
+    if raw:
+        if "://" not in raw:
+            raw = f"https://{raw}"
+        return raw.rstrip("/")
+    return panel_public_base_url(request)
+
+
 def expected_panel_ips(lookup_a: Callable[[str], list[str]] | None = None) -> list[str]:
     """Oeffentliche IPv4-Adressen des Panels fuer den A-Record-Nachweis von Status-Domains."""
     host = _panel_own_hostname()
@@ -139,6 +164,9 @@ def normalize_domain(raw: str | None) -> str | None:
     panel_host = _panel_own_hostname()
     if panel_host and cleaned == panel_host:
         raise HTTPException(status_code=400, detail="Die Panel-Domain kann nicht als Projekt-Domain verwendet werden.")
+    api_host = _api_own_hostname()
+    if api_host and cleaned == api_host:
+        raise HTTPException(status_code=400, detail="Die API-Domain kann nicht als Projekt-Domain verwendet werden.")
     return cleaned
 
 
