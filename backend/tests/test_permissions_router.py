@@ -1,8 +1,9 @@
 """Tests fuer /api/permissions/catalog und /api/permissions/me."""
 from fastapi.testclient import TestClient
 
-from models import RolePermission, ServerPermission, Team, TeamMember, User
+from models import RolePermission, ServerPermission, Team, TeamMember, TeamServerGrant, User
 from services import team_service
+from services.auth_service import AuthService
 from services.permission_catalog import GLOBAL_KEYS, SERVER_KEYS
 from services.role_service import get_role_by_name
 
@@ -76,3 +77,45 @@ class TestMe:
         after_join = client.get("/api/permissions/me", cookies=user_cookies)
         assert after_join.status_code == 200
         assert after_join.json()["has_team_membership"] is True
+
+    def test_user_me_includes_team_server_permissions_with_founder_cap(
+        self, client: TestClient, db, regular_user: User, user_cookies: dict, test_server,
+    ):
+        founder = AuthService.create_user(
+            db, "team_founder_me", "team_founder_me@test.de", "FounderPass123!"
+        )
+        db.add(ServerPermission(
+            user_id=founder.id, server_id=test_server.id, permission_key="server.view"
+        ))
+        team = Team(name="MonitoringSquad", owner_user_id=founder.id)
+        db.add(team)
+        db.flush()
+        db.add(TeamMember(team_id=team.id, user_id=regular_user.id, role="member"))
+        db.add(TeamServerGrant(
+            team_id=team.id, server_id=test_server.id, permission_key="server.view"
+        ))
+        db.add(TeamServerGrant(
+            team_id=team.id,
+            server_id=test_server.id,
+            permission_key="server.monitoring.manage",
+        ))
+        db.commit()
+
+        r = client.get("/api/permissions/me", cookies=user_cookies)
+        assert r.status_code == 200
+        keys = r.json()["server_keys"].get(str(test_server.id), [])
+        assert "server.view" in keys
+        assert "server.monitoring.manage" not in keys
+
+        db.add(ServerPermission(
+            user_id=founder.id,
+            server_id=test_server.id,
+            permission_key="server.monitoring.manage",
+        ))
+        db.commit()
+        r = client.get("/api/permissions/me", cookies=user_cookies)
+        assert r.status_code == 200
+        assert r.json()["server_keys"][str(test_server.id)] == [
+            "server.monitoring.manage",
+            "server.view",
+        ]
