@@ -85,6 +85,7 @@ def start_scheduler():
     _ensure_calendar_reminder_job()
     _ensure_e2ee_envelope_cleanup_job()
     _ensure_singra_dev_idle_job()
+    _ensure_monitoring_jobs()
 
 
 def _utcnow() -> datetime:
@@ -1115,6 +1116,106 @@ def _ensure_guardian_reconciliation_job() -> None:
     )
 
 
+# ── Monitoring (Phase 4.2): Betreiber-Pruefer, Verdichtung, Aufbewahrung ──
+
+MONITORING_OPERATOR_TICK_SECONDS = 30
+
+
+def _run_monitoring_operator_tick_sync() -> dict[str, int]:
+    from services import monitoring_operator_service
+
+    db = SessionLocal()
+    try:
+        return monitoring_operator_service.run_operator_checks(db)
+    except Exception as exc:
+        db.rollback()
+        logger.warning("Monitoring-Betreiberpruefung fehlgeschlagen: %s", type(exc).__name__)
+        return {"checked": 0, "inserted": 0, "skipped": 0}
+    finally:
+        db.close()
+
+
+async def _monitoring_operator_tick_task() -> None:
+    await asyncio.to_thread(_run_monitoring_operator_tick_sync)
+
+
+def _run_monitoring_rollup_sync() -> dict[str, int]:
+    from services import monitoring_rollup_service
+
+    db = SessionLocal()
+    try:
+        hourly = monitoring_rollup_service.compute_hourly_rollups(db, lookback_hours=3)
+        daily = monitoring_rollup_service.compute_daily_rollups(db, days=2)
+        return {"hourly": hourly, "daily": daily}
+    except Exception as exc:
+        db.rollback()
+        logger.warning("Monitoring-Verdichtung fehlgeschlagen: %s", type(exc).__name__)
+        return {"hourly": 0, "daily": 0}
+    finally:
+        db.close()
+
+
+async def _monitoring_rollup_task() -> None:
+    await asyncio.to_thread(_run_monitoring_rollup_sync)
+
+
+def _run_monitoring_retention_sync() -> dict[str, int]:
+    from services import monitoring_rollup_service
+
+    db = SessionLocal()
+    try:
+        return monitoring_rollup_service.cleanup_expired_monitoring_data(db)
+    except Exception as exc:
+        db.rollback()
+        logger.warning("Monitoring-Bereinigung fehlgeschlagen: %s", type(exc).__name__)
+        return {"probe_samples": 0, "rollups_hourly": 0, "rollups_daily": 0}
+    finally:
+        db.close()
+
+
+async def _monitoring_retention_task() -> None:
+    await asyncio.to_thread(_run_monitoring_retention_sync)
+
+
+def _ensure_monitoring_jobs() -> None:
+    """Plant Betreiber-Proben, stuendliche Verdichtung und naechtliche Bereinigung."""
+    scheduler = get_scheduler()
+    jobs = (
+        (
+            "global_monitoring_operator_checks",
+            _monitoring_operator_tick_task,
+            IntervalTrigger(seconds=MONITORING_OPERATOR_TICK_SECONDS),
+            "Monitoring Betreiber-Pruefungen",
+        ),
+        (
+            "global_monitoring_rollups",
+            _monitoring_rollup_task,
+            CronTrigger(minute=5, timezone=timezone.utc),
+            "Monitoring stuendliche Verdichtung",
+        ),
+        (
+            "global_monitoring_retention",
+            _monitoring_retention_task,
+            CronTrigger(hour=3, minute=30, timezone=timezone.utc),
+            "Monitoring Aufbewahrungsbereinigung",
+        ),
+    )
+    for job_id, func, trigger, name in jobs:
+        try:
+            scheduler.remove_job(job_id)
+        except Exception:
+            pass
+        scheduler.add_job(
+            func=func,
+            trigger=trigger,
+            id=job_id,
+            name=name,
+            replace_existing=True,
+            max_instances=1,
+            coalesce=True,
+        )
+
+
 async def _ai_guardian_task() -> None:
     """Weckt die KI, wenn Guardian etwas meldet und jemand es freigegeben hat.
 
@@ -1661,6 +1762,7 @@ def init_server_schedules(db):
     _ensure_e2ee_envelope_cleanup_job()
     _ensure_singra_dev_idle_job()
     _ensure_shop_reconcile_job()
+    _ensure_monitoring_jobs()
 
     servers = db.query(Server).all()
     for server in servers:
