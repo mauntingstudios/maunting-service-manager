@@ -244,6 +244,70 @@ class ProbeConfig(StrictModel):
         return self
 
 
+class MonitoringProbeConfig(StrictModel):
+    """Ein Monitoring-Pruefziel fuer den Agenten (Phase 4.2).
+
+    Bewusst getrennt von ``health_checks``: Monitoring-Proben beeinflussen
+    weder Guardian-Zustand noch Wiederherstellung/Vorfaelle.
+    """
+
+    target_id: int = Field(ge=1, le=9_223_372_036_854_775_807)
+    probe_type: Literal[
+        "http",
+        "tcp",
+        "udp_mapping",
+        "process",
+        "minecraft_status",
+        "minecraft_query",
+        "source_query",
+    ]
+    interval_seconds: float = Field(default=60, ge=1, le=86_400)
+    timeout_seconds: float = Field(default=10, ge=0.1, le=30)
+    target_host: str | None = Field(default=None, max_length=64)
+    target_port: int | None = Field(default=None, ge=1, le=65535)
+    path: str | None = Field(default=None, max_length=512)
+    expected_statuses: list[int] = Field(default_factory=lambda: [200], max_length=16)
+
+    @field_validator("target_host")
+    @classmethod
+    def _target_host(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        try:
+            address = ipaddress.ip_address(value)
+        except ValueError as exc:
+            raise ValueError("target_host must be a concrete IP address") from exc
+        if address.is_unspecified or address.is_link_local or address.is_multicast or address.is_reserved:
+            raise ValueError("target_host is not allowed")
+        return str(address)
+
+    @field_validator("expected_statuses")
+    @classmethod
+    def _statuses(cls, values: list[int]) -> list[int]:
+        if not values or any(value < 100 or value > 599 for value in values):
+            raise ValueError("expected_statuses must contain valid HTTP status codes")
+        return list(dict.fromkeys(values))
+
+    @model_validator(mode="after")
+    def _type_fields(self) -> "MonitoringProbeConfig":
+        if self.probe_type == "process":
+            return self
+        if self.probe_type == "udp_mapping":
+            if self.target_port is None:
+                raise ValueError("udp_mapping requires target_port")
+            return self
+        if not self.target_host or self.target_port is None:
+            raise ValueError(f"{self.probe_type} requires target_host and target_port")
+        if self.probe_type == "http":
+            if not self.path or not self.path.startswith("/") or self.path.startswith("//"):
+                raise ValueError("http path must be relative")
+            if "://" in self.path or "#" in self.path:
+                raise ValueError("http path must not contain a URL or fragment")
+        elif self.path is not None:
+            raise ValueError("path is only supported for http")
+        return self
+
+
 class StartupConfig(StrictModel):
     grace_period_seconds: int = Field(default=30, ge=0, le=600)
     timeout_seconds: int = Field(default=300, ge=1, le=3600)
@@ -404,6 +468,16 @@ class DesiredState(StrictModel):
     recovery_suspension: RecoverySuspension | None = None
     quarantine_control: QuarantineControl | None = None
     guardian: GuardianConfig
+    monitoring_checks: list[MonitoringProbeConfig] = Field(
+        default_factory=list, max_length=64
+    )
+
+    @model_validator(mode="after")
+    def _unique_monitoring_targets(self) -> "DesiredState":
+        ids = [check.target_id for check in self.monitoring_checks]
+        if len(ids) != len(set(ids)):
+            raise ValueError("monitoring target IDs must be unique")
+        return self
 
 
 def validate_desired_state(payload: dict[str, Any], *, expected_server_id: int) -> DesiredState:

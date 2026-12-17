@@ -17,7 +17,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from config import settings
-from services import docker_service, file_service
+from services import docker_service, file_service, guardian_monitoring
 from services.guardian_action_registry import (
     RecoveryContext,
     execute_action,
@@ -870,6 +870,19 @@ async def _reconcile_server_locked(server_id: int) -> None:
         return
     runtime["accepted_generation"] = desired.generation
     container_name = f"{settings.container_name_prefix}{server_id}"
+    # Monitoring-Proben laufen unabhaengig vom Guardian-Zustand (auch bei
+    # gestopptem Container oder deaktiviertem Guardian) und duerfen den
+    # Guardian-Betrieb niemals ausbremsen.
+    try:
+        new_samples = await guardian_monitoring.run_due_monitoring_checks(
+            desired, runtime, container_name
+        )
+        if new_samples:
+            guardian_monitoring.append_pending_samples(
+                get_state_store(), server_id, new_samples
+            )
+    except Exception:
+        logger.warning("Guardian monitoring probes failed for server_id=%s", server_id)
     inspection_failed = False
     try:
         container = await asyncio.to_thread(docker_service.inspect_container_state, container_name)

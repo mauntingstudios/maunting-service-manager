@@ -24,8 +24,10 @@ def _sanitize_error_message(exc: Exception) -> str:
 
 from games import get_plugin
 from models import Server
+from services import monitoring_probe_service
 from services.guardian_runtime_compiler import (
     GuardianCompileError,
+    canonical_payload_hash,
     compile_desired_state as compile_state,
     validate_agent_capabilities,
 )
@@ -121,6 +123,10 @@ def compile_desired_state(
     payload = compile_state(server, blueprint)
     if capabilities is not None:
         validate_agent_capabilities(payload, capabilities)
+    monitoring_checks = monitoring_probe_service.build_agent_monitoring_checks(db, server)
+    if monitoring_checks:
+        payload["monitoring_checks"] = monitoring_checks
+        payload["payload_hash"] = canonical_payload_hash(payload)
     return payload
 
 
@@ -437,6 +443,10 @@ def reconcile_guardian_server(
         container_name = f"msm-srv-{server.id}"
         observed = client.get_guardian_state(container_name)
         parsed = _parse_and_validate_observed(observed, server.id)
+        try:
+            monitoring_samples = client.get_monitoring_samples(container_name)
+        except Exception:
+            monitoring_samples = []
         observed_state = _apply_observed_to_server(
             db,
             server,
@@ -444,6 +454,11 @@ def reconcile_guardian_server(
             desired_acknowledgement=desired_acknowledgement,
             payload=payload,
         )
+        if isinstance(monitoring_samples, list) and monitoring_samples:
+            monitoring_probe_service.ingest_agent_samples(
+                db, server, monitoring_samples
+            )
+            db.commit()
         accepted_generation = parsed["accepted_generation"]
         accepted_payload_hash = parsed["accepted_payload_hash"]
 
@@ -593,6 +608,10 @@ def reconcile_guardian_server_detached(
 
         observed = node_client.get_guardian_state(container_name)
         parsed = _parse_and_validate_observed(observed, server_id)
+        try:
+            monitoring_samples = node_client.get_monitoring_samples(container_name)
+        except Exception:
+            monitoring_samples = []
 
         # Phase 4 (short DB write): persist observed state
         db = session_factory()
@@ -612,6 +631,11 @@ def reconcile_guardian_server_detached(
                 desired_acknowledgement=desired_acknowledgement,
                 payload=payload,
             )
+            if isinstance(monitoring_samples, list) and monitoring_samples:
+                monitoring_probe_service.ingest_agent_samples(
+                    db, server, monitoring_samples
+                )
+                db.commit()
             accepted_generation = parsed["accepted_generation"]
             accepted_payload_hash = parsed["accepted_payload_hash"]
             if (
