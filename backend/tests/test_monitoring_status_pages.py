@@ -144,13 +144,20 @@ def _make_target(db: Session, **kwargs) -> MonitoringTarget:
     return target
 
 
-def _add_sample(db: Session, target: MonitoringTarget, *, success: bool = True, when: datetime | None = None) -> None:
+def _add_sample(
+    db: Session,
+    target: MonitoringTarget,
+    *,
+    success: bool = True,
+    when: datetime | None = None,
+    latency_ms: float = 12.5,
+) -> None:
     db.add(
         MonitoringProbeSample(
             target_id=target.id,
             checked_at=when or datetime.now(timezone.utc),
             success=success,
-            latency_ms=12.5,
+            latency_ms=latency_ms,
             maintenance=False,
         )
     )
@@ -317,6 +324,18 @@ def test_operator_status_ssr_seo_content_and_no_leaks(
     _no_external_assets(html)
     assert 'href="/status/status.css"' in html
     assert "set-cookie" not in {k.lower() for k in res.headers}
+
+
+def test_status_page_shows_degraded_for_slow_success(
+    db: Session, client: TestClient
+) -> None:
+    _make_operator_page(db)
+    target = _make_target(db, probe_type="http", name="Langsame API")
+    _add_sample(db, target, success=True, latency_ms=1200.0)
+    res = client.get("/status")
+    assert res.status_code == 200
+    assert "Beeinträchtigt" in res.text
+    assert "Alle Systeme betriebsbereit" not in res.text
 
 
 def test_operator_status_escapes_html_and_handles_empty_state(

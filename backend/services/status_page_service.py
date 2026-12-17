@@ -34,6 +34,7 @@ from models import (
     User,
 )
 from services import branding_service, frontend_domain_service, monitoring_quota_service
+from services.monitoring_probe_service import is_degraded_latency
 from services.panel_settings_service import (
     monitoring_customer_enabled,
     monitoring_operator_enabled,
@@ -503,7 +504,9 @@ def _item_status(sample: MonitoringProbeSample | None, maintenance_active: bool,
     checked = _aware(sample.checked_at)
     if checked is None or (now - checked) > timedelta(hours=24):
         return "unknown"
-    return "operational" if sample.success else "outage"
+    if not sample.success:
+        return "outage"
+    return "degraded" if is_degraded_latency(True, sample.latency_ms) else "operational"
 
 
 def _overall_from_items(items: list[dict[str, Any]], active_maintenance: list[MonitoringMaintenanceWindow]) -> str:

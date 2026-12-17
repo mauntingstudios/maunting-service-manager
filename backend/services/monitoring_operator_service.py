@@ -69,6 +69,7 @@ class CheckOutcome:
     latency_ms: float
     status_code: int | None = None
     error_code: str | None = None
+    degraded: bool = False
 
 
 def _utc(value: datetime | None = None) -> datetime:
@@ -382,6 +383,16 @@ def evaluate_operator_target(db: Session, target: MonitoringTarget) -> CheckOutc
             )
     else:
         outcome = CheckOutcome(False, _ms_since(started), None, "unsupported_probe")
+    if not outcome.degraded and monitoring_probe_service.is_degraded_latency(
+        outcome.success, outcome.latency_ms
+    ):
+        outcome = CheckOutcome(
+            outcome.success,
+            outcome.latency_ms,
+            outcome.status_code,
+            outcome.error_code,
+            True,
+        )
     return outcome
 
 
@@ -537,6 +548,7 @@ def run_operator_checks(
             latency_ms=outcome.latency_ms,
             status_code=outcome.status_code,
             error_code=outcome.error_code,
+            degraded=outcome.degraded,
             source="panel",
             maintenance=None,
             commit=False,

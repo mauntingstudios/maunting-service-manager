@@ -58,6 +58,19 @@ _NETWORK_TYPES = frozenset(
 )
 _TERMINAL_MAINTENANCE_STATUSES = frozenset({"ended", "cancelled"})
 
+#: Erfolgreiche Proben ab dieser Latenz gelten als beeintraechtigt (degraded).
+DEGRADED_LATENCY_MS = 1000.0
+
+
+def is_degraded_latency(success: bool, latency_ms: float | None) -> bool:
+    """Wertet einen langsamen, aber erfolgreichen Check als degradiert."""
+    if not success or latency_ms is None:
+        return False
+    try:
+        return float(latency_ms) >= DEGRADED_LATENCY_MS
+    except (TypeError, ValueError):
+        return False
+
 
 def _utc(value: datetime | None = None) -> datetime:
     current = value or datetime.now(timezone.utc)
@@ -286,6 +299,7 @@ def record_probe_sample(
     latency_ms: float | None = None,
     status_code: int | None = None,
     error_code: str | None = None,
+    degraded: bool | None = None,
     source: str = "panel",
     maintenance: bool | None = None,
     sample_uid: str | None = None,
@@ -317,6 +331,11 @@ def record_probe_sample(
     clean_error = None
     if error_code:
         clean_error = str(error_code).strip()[:64] or None
+    degraded_value = (
+        is_degraded_latency(bool(success), clean_latency)
+        if degraded is None
+        else bool(success) and bool(degraded)
+    )
     uid = (str(sample_uid).strip()[:64] or None) if sample_uid else None
     source_value = "agent" if str(source) == "agent" else "panel"
 
@@ -364,7 +383,13 @@ def record_probe_sample(
             target.last_checked_at = point
             target.last_success = bool(success) if not in_maintenance else None
             target.last_status = (
-                "maintenance" if in_maintenance else ("ok" if success else "failed")
+                "maintenance"
+                if in_maintenance
+                else (
+                    "degraded"
+                    if success and degraded_value
+                    else ("ok" if success else "failed")
+                )
             )
             target.last_latency_ms = clean_latency
             target.last_error_code = (
@@ -386,7 +411,7 @@ def record_probe_sample(
                     target,
                     success=bool(success),
                     checked_at=point,
-                    degraded=False,
+                    degraded=degraded_value,
                     commit=False,
                 )
             pending_delivery_ids.extend(evaluation.delivery_ids)

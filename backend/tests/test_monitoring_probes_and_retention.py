@@ -587,6 +587,95 @@ def test_ingest_batch_commits_once_before_scheduling_deliveries(
     assert delivery.event_type == "outage"
 
 
+def test_slow_success_is_degraded_and_triggers_degraded_alert(
+    db: Session,
+    regular_user: User,
+    test_server: Server,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    target = MonitoringTarget(
+        scope="customer",
+        probe_type="tcp",
+        name="Game",
+        user_id=regular_user.id,
+        server_id=test_server.id,
+        target_host="127.0.0.1",
+        target_port=25565,
+        check_interval_seconds=60,
+    )
+    channel = MonitoringAlertChannel(
+        scope="customer",
+        owner_user_id=regular_user.id,
+        channel_type="email",
+        label="Mail",
+        email_address=regular_user.email,
+        enabled=True,
+    )
+    db.add_all([target, channel])
+    db.commit()
+    db.refresh(target)
+    scheduled: list[int] = []
+    monkeypatch.setattr(
+        monitoring_alert_service,
+        "schedule_deliveries",
+        lambda ids: scheduled.extend(ids),
+    )
+    now = datetime(2026, 12, 16, 12, 0, tzinfo=timezone.utc)
+    sample = monitoring_probe_service.record_probe_sample(
+        db,
+        target,
+        checked_at=now,
+        success=True,
+        latency_ms=1000.0,
+        status_code=200,
+        source="panel",
+        commit=True,
+    )
+    assert sample is not None
+    db.expire_all()
+    fresh = db.get(MonitoringTarget, target.id)
+    assert fresh is not None and fresh.last_status == "degraded"
+    delivery = db.query(MonitoringAlertDelivery).one()
+    assert delivery.event_type == "degraded"
+    assert scheduled == [delivery.id]
+
+    # Normal schnelle Erfolgsprobe setzt den Zustand wieder auf ok.
+    monitoring_probe_service.record_probe_sample(
+        db,
+        target,
+        checked_at=now + timedelta(seconds=10),
+        success=True,
+        latency_ms=500.0,
+        status_code=200,
+        source="panel",
+        commit=True,
+    )
+    db.expire_all()
+    fresh = db.get(MonitoringTarget, target.id)
+    assert fresh is not None and fresh.last_status == "ok"
+    assert db.query(MonitoringAlertDelivery).count() == 1
+
+
+def test_operator_slow_success_is_marked_degraded(
+    db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = MonitoringTarget(
+        scope="operator",
+        probe_type="http",
+        name="Langsame API",
+        target_url="https://example.test/health",
+        timeout_seconds=5,
+    )
+    monkeypatch.setattr(
+        monitoring_operator_service,
+        "_http_probe",
+        lambda url, timeout: monitoring_operator_service.CheckOutcome(True, 1500.0, 200, None),
+    )
+    outcome = monitoring_operator_service.evaluate_operator_target(db, target)
+    assert outcome.success is True
+    assert outcome.degraded is True
+
+
 def test_custom_operator_endpoints_enforce_ssrf_protection(db: Session) -> None:
     http_target = MonitoringTarget(
         scope="operator",
