@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 
 from models import (
     DomainAssignment,
+    FrontendSettings,
     MonitoringStatusPage,
     PassPlan,
     Role,
@@ -484,7 +485,130 @@ def test_verified_user_domain_blocks_operator_settings(
         )
 
 
+def test_legacy_verified_frontend_domain_blocks_operator_settings(
+    client: TestClient,
+    owner_cookies: dict,
+    db: Session,
+    passes_on: Session,
+) -> None:
+    server = Server(
+        name="legacy-web",
+        game_type="minecraft",
+        install_dir="/tmp/legacy-web",
+    )
+    db.add(server)
+    db.flush()
+    db.add(
+        FrontendSettings(
+            server_id=server.id,
+            domain="legacy-kunde.de",
+            domain_verified=True,
+            domain_verify_token=uuid4().hex,
+            webhook_url_token=uuid4().hex,
+        )
+    )
+    db.commit()
+
+    with pytest.raises(HTTPException) as exc:
+        domain_service.assert_operator_domain_allowed(db, "status.legacy-kunde.de")
+    assert exc.value.status_code == 409
+
+    res = client.patch(
+        "/api/settings",
+        cookies=owner_cookies,
+        headers=_csrf(owner_cookies),
+        json={"monitoring_status_base_domain": "legacy-kunde.de"},
+    )
+    assert res.status_code == 409
+
+
 # ── Zuordnungen + Verifikation/Funktion ────────────────────────────────────
+
+
+def test_domain_targets_persist_ensured_status_page(
+    client: TestClient,
+    owner_cookies: dict,
+    db: Session,
+    owner_user: User,
+) -> None:
+    res = client.get("/api/domains/targets", cookies=owner_cookies)
+    assert res.status_code == 200
+    pages = res.json()["status_pages"]
+    customer = next(item for item in pages if item["scope"] == "customer")
+    db.expire_all()
+    row = db.get(MonitoringStatusPage, customer["id"])
+    assert row is not None
+    assert row.owner_user_id == owner_user.id
+
+
+def test_verify_assignment_requires_current_target_permission(
+    client: TestClient,
+    user_cookies: dict,
+    regular_user: User,
+    db: Session,
+    passes_on: Session,
+) -> None:
+    _set_setting(db, "passes_enabled", "false")
+    domain = _create_verified_domain(db, regular_user, "perm-domain.de")
+    page = MonitoringStatusPage(
+        scope="customer", owner_user_id=regular_user.id, title="Status"
+    )
+    db.add(page)
+    db.commit()
+    db.refresh(page)
+    _grant_role(
+        db,
+        regular_user,
+        ["domains.manage", "monitoring.status_page.manage"],
+    )
+    created = client.post(
+        f"/api/domains/{domain.id}/assignments",
+        cookies=user_cookies,
+        headers=_csrf(user_cookies),
+        json={
+            "purpose": "monitoring_status",
+            "target_type": "status_page",
+            "target_id": str(page.id),
+            "hostname": "status.perm-domain.de",
+        },
+    )
+    assert created.status_code == 201
+    assignment_id = created.json()["id"]
+
+    # Statusseiten-Recht entziehen; die bestehende Zuordnung darf nicht mehr
+    # verifiziert/routing-faehig gemacht werden.
+    _grant_role(db, regular_user, ["domains.manage"])
+    verified = client.post(
+        f"/api/domains/{domain.id}/assignments/{assignment_id}/verify",
+        cookies=user_cookies,
+        headers=_csrf(user_cookies),
+    )
+    assert verified.status_code == 403
+
+
+def test_operator_status_domain_belongs_to_site_owner(
+    client: TestClient,
+    user_cookies: dict,
+    regular_user: User,
+    owner_user: User,
+    db: Session,
+    passes_on: Session,
+) -> None:
+    _grant_role(db, regular_user, ["monitoring.operator.manage"])
+    res = client.put(
+        "/api/monitoring/operator/status-page/domain",
+        cookies=user_cookies,
+        headers=_csrf(user_cookies),
+        json={"domain": "operator-kunde.de"},
+    )
+    assert res.status_code == 200
+    db.expire_all()
+    row = (
+        db.query(UserDomain)
+        .filter(UserDomain.domain == "operator-kunde.de")
+        .one()
+    )
+    assert row.owner_user_id == owner_user.id
 
 
 def test_assignment_requires_verified_domain(
@@ -562,11 +686,6 @@ def test_server_web_assignment_verify_applies_and_removes_caddy(
     )
     monkeypatch.setattr(
         frontend_domain_service,
-        "expected_panel_ips",
-        lambda *args, **kwargs: ["203.0.113.10"],
-    )
-    monkeypatch.setattr(
-        frontend_domain_service,
         "_default_lookup_a",
         lambda host: ["203.0.113.10"],
     )
@@ -603,6 +722,20 @@ def test_server_web_assignment_verify_applies_and_removes_caddy(
     assert updated.json()["id"] == assignment["id"]
     assert updated.json()["hostname"] == "play.server-domain.de"
 
+    # Panel-IP statt Server-IP genuegt nicht: server_web prueft den Server-A-Record.
+    panel_only = client.post(
+        f"/api/domains/{domain.id}/assignments/{assignment['id']}/verify",
+        cookies=owner_cookies,
+        headers=_csrf(owner_cookies),
+    )
+    assert panel_only.status_code == 200
+    assert panel_only.json()["verified"] is False
+    assert panel_only.json()["a_ok"] is False
+    assert panel_only.json()["expected_ips"] == ["203.0.113.7"]
+
+    monkeypatch.setattr(
+        frontend_domain_service, "_default_lookup_a", lambda host: ["203.0.113.7"]
+    )
     verified = client.post(
         f"/api/domains/{domain.id}/assignments/{assignment['id']}/verify",
         cookies=owner_cookies,
@@ -616,7 +749,7 @@ def test_server_web_assignment_verify_applies_and_removes_caddy(
     assert applied and applied[0][0] == server.id
     assert "play.server-domain.de" in applied[0][1]
 
-    # A-Record passt nicht -> Fehlerzustand.
+    # A-Record passt nicht -> Fehlerzustand und Caddy-Routing entfernt.
     monkeypatch.setattr(
         frontend_domain_service, "_default_lookup_a", lambda host: ["198.51.100.9"]
     )
@@ -629,10 +762,11 @@ def test_server_web_assignment_verify_applies_and_removes_caddy(
     assert mismatch.json()["verified"] is False
     assert mismatch.json()["state"] == "error"
     assert mismatch.json()["a_ok"] is False
+    assert server.id in removed
 
     # Zurueck auf passende IP und aktiven Zustand setzen, dann loeschen.
     monkeypatch.setattr(
-        frontend_domain_service, "_default_lookup_a", lambda host: ["203.0.113.10"]
+        frontend_domain_service, "_default_lookup_a", lambda host: ["203.0.113.7"]
     )
     reactivated = client.post(
         f"/api/domains/{domain.id}/assignments/{assignment['id']}/verify",

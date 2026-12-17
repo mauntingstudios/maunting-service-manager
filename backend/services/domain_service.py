@@ -152,6 +152,31 @@ def verified_user_domain_conflict(db: Session, candidate: str | None) -> str | N
     for (domain,) in rows:
         if domains_overlap(cleaned, domain):
             return domain
+    # Altprojektionen ohne zentralen Datensatz (z. B. FrontendSettings werden
+    # von der Datenmigration nicht uebernommen) muessen Betreiber-Domains genauso
+    # blockieren wie zentrale verifizierte Nutzer-Domains.
+    for (value,) in (
+        db.query(FrontendSettings.domain)
+        .filter(
+            FrontendSettings.domain.isnot(None),
+            FrontendSettings.domain_verified.is_(True),
+        )
+        .all()
+    ):
+        legacy = _clean(value)
+        if legacy and domains_overlap(cleaned, legacy):
+            return legacy
+    for (value,) in (
+        db.query(MonitoringStatusPage.custom_domain)
+        .filter(
+            MonitoringStatusPage.custom_domain.isnot(None),
+            MonitoringStatusPage.custom_domain_verified.is_(True),
+        )
+        .all()
+    ):
+        legacy = _clean(value)
+        if legacy and domains_overlap(cleaned, legacy):
+            return legacy
     return None
 
 
@@ -941,6 +966,10 @@ def _verify_result(
 def _mark_assignment_error(
     db: Session, assignment: DomainAssignment, message: str
 ) -> dict[str, Any]:
+    if assignment.state == "active":
+        # Eine nicht mehr gueltige Zuordnung darf kein Caddy-Routing und keine
+        # Cloudflare-Records weiterbetreiben (wie im alten Status-Pfad).
+        _remove_assignment_routing(db, assignment)
     assignment.state = "error"
     assignment.last_error = message
     _sync_legacy_projection(db, assignment)
@@ -974,7 +1003,7 @@ def verify_assignment(
     cloudflare_applied = False
     caddy_applied = False
     caddy_error: str | None = None
-    if assignment.purpose == "server_connect":
+    if assignment.purpose in ("server_connect", "server_web"):
         expected_ip = frontend_domain_service._expected_server_ip(context["server"])
         expected_ips = [expected_ip] if expected_ip else []
     else:
@@ -1005,7 +1034,7 @@ def verify_assignment(
     if not a_ok:
         message = (
             "A-Record zeigt nicht auf die erwartete Server-IP."
-            if assignment.purpose == "server_connect"
+            if assignment.purpose in ("server_connect", "server_web")
             else "A-Record zeigt nicht auf die erwartete Panel-IP."
         )
         result = _mark_assignment_error(db, assignment, message)
