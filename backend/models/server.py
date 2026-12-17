@@ -45,6 +45,10 @@ class Server(Base):
     # changes without conflating them with transient observed state.
     guardian_config_hash: Mapped[str | None] = mapped_column(String(71), nullable=True)
     guardian_recovery_suspension: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Expliziter Guardian-Zustand `maintenance`: aufbauend auf der
+    # Recovery-Suspension, aber ohne 4-Stunden-Deckel. Solange gesetzt, startet
+    # Guardian den Server nicht neu und legt keinen Fehl-Incident an.
+    guardian_maintenance_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     guardian_quarantine_control: Mapped[str | None] = mapped_column(Text, nullable=True)
     guardian_last_payload_hash: Mapped[str | None] = mapped_column(String(71), nullable=True)
     guardian_accepted_payload_hash: Mapped[str | None] = mapped_column(String(71), nullable=True)

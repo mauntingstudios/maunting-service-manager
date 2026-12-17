@@ -619,6 +619,13 @@ def compile_desired_state(server: Server, blueprint: Blueprint) -> dict[str, Any
         ),
         "guardian": compile_guardian_config(server, blueprint),
     }
+    maintenance = _load_optional_json(
+        getattr(server, "guardian_maintenance_json", None),
+        "Guardian maintenance state",
+    )
+    if maintenance is not None:
+        # Nur setzen, wenn aktiv: alte Payloads und ihre Hashes bleiben gleich.
+        payload["maintenance"] = maintenance
     if _ANY_TOKEN_RE.search(json.dumps(payload, ensure_ascii=False)):
         raise GuardianCompileError(
             "unresolved_placeholder",

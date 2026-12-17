@@ -166,6 +166,32 @@ class RecoverySuspension(StrictModel):
         return value
 
 
+class MaintenanceState(StrictModel):
+    """Expliziter Wartungszustand ohne 4-Stunden-Deckel."""
+
+    operation_id: str = Field(min_length=36, max_length=36)
+    reason: str = Field(min_length=1, max_length=64, pattern=r"^[a-z][a-z0-9_-]*$")
+    ends_at: datetime | None = None
+
+    @field_validator("operation_id")
+    @classmethod
+    def _uuid(cls, value: str) -> str:
+        import uuid
+
+        if str(uuid.UUID(value)) != value.lower():
+            raise ValueError("operation_id must be a canonical UUID")
+        return value.lower()
+
+    @field_validator("ends_at")
+    @classmethod
+    def _utc(cls, value: datetime | None) -> datetime | None:
+        if value is None:
+            return None
+        if value.tzinfo is None or value.utcoffset() != timedelta(0):
+            raise ValueError("ends_at must be UTC")
+        return value
+
+
 class QuarantineControl(StrictModel):
     clear: Literal[True]
     operation_id: str = Field(min_length=36, max_length=36)
@@ -402,6 +428,7 @@ class DesiredState(StrictModel):
     desired_power_state: Literal["running", "stopped"]
     guardian_enabled: bool = True
     recovery_suspension: RecoverySuspension | None = None
+    maintenance: MaintenanceState | None = None
     quarantine_control: QuarantineControl | None = None
     guardian: GuardianConfig
 
