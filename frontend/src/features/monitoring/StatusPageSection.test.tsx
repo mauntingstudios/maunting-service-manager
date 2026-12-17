@@ -151,6 +151,25 @@ describe('StatusPageSection', () => {
     expect(await screen.findByText('Einstellungen-Ziel')).toBeInTheDocument()
   })
 
+  it('nutzt die vom Backend gelieferte kanonische URL unverändert als Link', async () => {
+    const page = makePage('customer', {
+      canonical_url: 'https://api.example.de/s/meine-statusseite',
+    })
+    mockApi((path, method) => {
+      if (path === '/monitoring/status-page' && method === 'GET') return page
+      throw new Error(`Unerwarteter Aufruf ${method} ${path}`)
+    })
+
+    render(
+      <MemoryRouter>
+        <StatusPageSection scope="customer" quota={quota} />
+      </MemoryRouter>,
+    )
+
+    const link = await screen.findByRole('link', { name: /api\.example\.de\/s\/meine-statusseite/ })
+    expect(link).toHaveAttribute('href', 'https://api.example.de/s/meine-statusseite')
+  })
+
   it('zeigt Kunden ohne Domain-Freigabe die Sperre statt des Domain-Formulars', async () => {
     const page = makePage('customer', { custom_domain_enabled: false })
     mockApi((path, method) => {

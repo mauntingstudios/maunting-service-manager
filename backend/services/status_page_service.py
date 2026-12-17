@@ -272,7 +272,7 @@ def customer_history_days(db: Session, user: User) -> int:
 
 
 def public_urls(db: Session, page: MonitoringStatusPage, *, request: Request | None = None) -> dict[str, Any]:
-    base = frontend_domain_service.panel_public_base_url(request)
+    base = frontend_domain_service.api_public_base_url(request)
     zone = frontend_domain_service.resolve_status_base_domain(db=db) if page.scope == "customer" else None
     auto_subdomain = refresh_auto_subdomain(page, db)
     path_url = "/status" if page.scope == "operator" else (f"/s/{page.slug}" if page.slug else None)
@@ -965,7 +965,7 @@ def status_css() -> bytes:
 
 
 def sitemap_xml(db: Session, *, request: Request | None = None) -> str:
-    base = frontend_domain_service.panel_public_base_url(request)
+    base = frontend_domain_service.api_public_base_url(request)
     entries: list[str] = []
     if monitoring_operator_enabled(db=db):
         page = operator_page_for_public(db)
@@ -994,7 +994,7 @@ def sitemap_xml(db: Session, *, request: Request | None = None) -> str:
 
 
 def robots_txt(*, request: Request | None = None) -> str:
-    base = frontend_domain_service.panel_public_base_url(request)
+    base = frontend_domain_service.api_public_base_url(request)
     lines = [
         "User-agent: *",
         "Allow: /status",
