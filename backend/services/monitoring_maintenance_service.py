@@ -322,6 +322,25 @@ def _refresh_server_maintenance_state(
         sync_desired_state_to_agent(db, server)
 
 
+def _notify_maintenance(db: Session, window: MonitoringMaintenanceWindow, *, started: bool) -> None:
+    try:
+        from services import monitoring_alert_service
+
+        if started:
+            delivery_ids = monitoring_alert_service.notify_maintenance_started(db, window)
+        else:
+            delivery_ids = monitoring_alert_service.notify_maintenance_ended(db, window)
+        if delivery_ids:
+            monitoring_alert_service.schedule_deliveries(delivery_ids)
+    except Exception as exc:  # noqa: BLE001 - Hinweise duerfen Wartung nicht blockieren
+        logger.warning(
+            "Wartungsmeldung fuer Fenster %s fehlgeschlagen (%s)",
+            window.id,
+            type(exc).__name__,
+        )
+        db.rollback()
+
+
 def _activate_window(
     db: Session,
     window: MonitoringMaintenanceWindow,
@@ -355,6 +374,7 @@ def _activate_window(
             ttl_seconds=PANEL_DRAIN_TTL_SECONDS,
         )
         invalidate_panel_cache()
+    _notify_maintenance(db, window, started=True)
 
 
 def _start_server_after_maintenance(db: Session, server: Server) -> None:
@@ -417,6 +437,7 @@ def _end_window(
         if state and state.get("reason") == PANEL_MAINTENANCE_DRAIN_REASON:
             drain_service.disable_drain()
         invalidate_panel_cache()
+    _notify_maintenance(db, window, started=False)
     return window
 
 

@@ -18,6 +18,7 @@ Ziele angenommen, die zum meldenden Server gehoeren.
 from __future__ import annotations
 
 import ipaddress
+import logging
 import socket
 import urllib.parse
 from datetime import datetime, timezone
@@ -36,6 +37,8 @@ from models import (
 )
 from services import monitoring_quota_service
 from services.panel_settings_service import monitoring_customer_enabled
+
+logger = logging.getLogger(__name__)
 
 
 #: Monitoring-Probettyp -> Guardian-Probettyp (Agent-Vertrag).
@@ -342,6 +345,7 @@ def record_probe_sample(
             return None
         raise
 
+    is_latest = True
     if update_target_status:
         previous = target.last_checked_at
         if previous is not None:
@@ -356,7 +360,26 @@ def record_probe_sample(
             target.last_error_code = (
                 None if (success or in_maintenance) else clean_error
             )
+        else:
+            is_latest = False
     db.flush()
+    if is_latest:
+        try:
+            from services import monitoring_alert_service
+
+            monitoring_alert_service.evaluate_probe_result_background(
+                db,
+                target,
+                success=bool(success),
+                checked_at=point,
+                degraded=False,
+            )
+        except Exception as exc:  # noqa: BLE001 - Alarme duerfen Proben nicht blockieren
+            logger.warning(
+                "monitoring-probe: Alarmauswertung fehlgeschlagen (%s)",
+                type(exc).__name__,
+            )
+            db.rollback()
     if commit:
         db.commit()
     return sample
