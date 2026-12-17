@@ -5,10 +5,16 @@ import * as popupsApi from '@/api/popups'
 import { useAuthStore } from '@/stores/authStore'
 import i18n from '@/i18n'
 
+const umgebung = vi.hoisted(() => ({ pontis: false }))
+
 vi.mock('@/api/popups', () => ({
   getActivePopup: vi.fn(),
   getPublicActivePopups: vi.fn(),
   dismissPopup: vi.fn(),
+}))
+
+vi.mock('@/services/appUmgebung', () => ({
+  istPontisApp: () => umgebung.pontis,
 }))
 
 describe('PanelPopupModal', () => {
@@ -21,6 +27,7 @@ describe('PanelPopupModal', () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
+    umgebung.pontis = false
     window.localStorage.clear()
     useAuthStore.setState({ isAuthenticated: true })
   })
@@ -220,5 +227,71 @@ describe('PanelPopupModal', () => {
 
     expect(await screen.findByText('Vorschau trotz Modal')).toBeInTheDocument()
     expect(screen.queryByRole('link', { name: 'Klick' })).not.toBeInTheDocument()
+  })
+
+  it('bleibt in Pontis komplett aus – ohne Abfrage, Karte oder Vorschau', () => {
+    umgebung.pontis = true
+    vi.mocked(popupsApi.getPublicActivePopups).mockResolvedValue([
+      {
+        id: 5,
+        title: 'Nicht in Pontis',
+        content_markdown: 'Darf nicht erscheinen.',
+        audience: 'panel',
+        tone: 'info',
+        is_active: true,
+        start_at: null,
+        end_at: null,
+        button_text: null,
+        button_url: null,
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      },
+    ])
+
+    const ohneVorgabe = render(<PanelPopupModal surface="panel" />)
+    expect(popupsApi.getPublicActivePopups).not.toHaveBeenCalled()
+    expect(popupsApi.getActivePopup).not.toHaveBeenCalled()
+    expect(ohneVorgabe.container.querySelector('[data-testid="panel-popup-card"]')).toBeNull()
+    ohneVorgabe.unmount()
+
+    const mitVorgabe = render(
+      <PanelPopupModal
+        isPreview
+        popup={{
+          id: 6,
+          title: 'Auch keine Vorschau',
+          content_markdown: 'Darf nicht erscheinen.',
+          is_active: true,
+          start_at: null,
+          end_at: null,
+          button_text: null,
+          button_url: null,
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        }}
+      />,
+    )
+    expect(mitVorgabe.container.querySelector('[data-testid="panel-popup-card"]')).toBeNull()
+  })
+
+  it('zeigt die Karte außerhalb von Pontis (Web und MSS)', async () => {
+    umgebung.pontis = false
+    render(
+      <PanelPopupModal
+        popup={{
+          id: 7,
+          title: 'In Web und MSS sichtbar',
+          content_markdown: 'Erscheint.',
+          is_active: true,
+          start_at: null,
+          end_at: null,
+          button_text: null,
+          button_url: null,
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        }}
+      />,
+    )
+    expect(await screen.findByTestId('panel-popup-card')).toBeInTheDocument()
   })
 })
