@@ -459,7 +459,9 @@ def end_server_maintenance(
 ) -> dict:
     require_server_permission(user, server_id, db, "server.maintenance.manage")
     server = _server_or_404(db, server_id)
-    window = maintenance_service.end_server_maintenance(db, server=server, restart=req.restart)
+    window = maintenance_service.end_server_maintenance(
+        db, server=server, restart=req.restart, user_id=user.id
+    )
     return maintenance_service.serialize_window_for_response(window)
 
 
@@ -542,7 +544,9 @@ def end_operator_server_maintenance(
     _: User = Depends(_operator_guard),
 ) -> dict:
     server = _server_or_404(db, server_id)
-    window = maintenance_service.end_server_maintenance(db, server=server, restart=req.restart)
+    window = maintenance_service.end_server_maintenance(
+        db, server=server, restart=req.restart, user_id=None
+    )
     return maintenance_service.serialize_window_for_response(window, operator=True)
 
 
@@ -599,7 +603,9 @@ def end_node_maintenance(
     _: User = Depends(_operator_guard),
 ) -> dict:
     node = _node_or_404(db, node_id)
-    target = maintenance_service.find_open_window(db, scope="node", node_id=node.id)
+    target = maintenance_service.find_open_window(
+        db, scope="node", node_id=node.id, user_id=None
+    )
     if target is None:
         raise HTTPException(
             status_code=404,
@@ -664,7 +670,7 @@ def end_component_maintenance(
 ) -> dict:
     key = maintenance_service.validate_component(component_key)
     target = maintenance_service.find_open_window(
-        db, scope="component", component_key=key
+        db, scope="component", component_key=key, user_id=None
     )
     if target is None:
         raise HTTPException(
@@ -718,7 +724,7 @@ def end_panel_maintenance(
     db: Session = Depends(get_db),
     _: User = Depends(_operator_guard),
 ) -> dict:
-    target = maintenance_service.find_open_window(db, scope="panel")
+    target = maintenance_service.find_open_window(db, scope="panel", user_id=None)
     if target is None:
         raise HTTPException(
             status_code=404,

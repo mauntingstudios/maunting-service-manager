@@ -172,7 +172,8 @@ desired state `stopped`). The Guardian receives state `maintenance` with
 server stays in maintenance until the window ends or `ends_at` passes. A
 scheduled window must start in the future; overlapping windows return `409`.
 Ending the window removes the badge and Guardian state; `restart` starts the
-server afterwards.
+server afterwards. Customers only end their own windows; operator windows on
+the same server stay hidden from them (`404`).
 
 During the window, failed probes are stored as `maintenance` and trigger neither
 an alert nor a public incident. The status page shows the maintenance badge,
@@ -191,6 +192,9 @@ switch. It has four scopes:
 - **Component**: `.../components/{component_key}/start|schedule|end` with
   `shop`, `search`, `docs` or `backups`.
 - **Panel**: `.../panel/start|schedule|end`.
+
+Operator end endpoints only match operator windows (`user_id IS NULL`), never
+customer windows; customer AI tools only end their own windows.
 
 Panel maintenance enables the drain with its own reason. Regular users and API
 callers get `503` with `Retry-After` and JSON code `panel_maintenance`; HTML

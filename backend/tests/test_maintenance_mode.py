@@ -47,8 +47,9 @@ from services import (
     scheduler_service,
     server_lifecycle_service,
 )
-from services.ai_action_errors import AiActionValidationError
-from services.ai_proposals.base import AufgabenKontext, GuardianKontext
+from services.ai_action_errors import AiActionStateError, AiActionValidationError
+from services.ai_proposals import maintenance_proposals
+from services.ai_proposals.base import AufgabenKontext, GuardianKontext, _AusfuehrungsRahmen
 from services.ai_voice import interactions as voice_interactions
 from services.auth_service import AuthService
 from services.guardian_runtime_compiler import canonical_payload_hash
@@ -376,6 +377,87 @@ def test_customer_maintenance_end_without_and_with_restart(
     assert ops[-1] == (server.id, "start")
     assert server.guardian_maintenance_json is None
     assert server.desired_power_state == "running"
+
+
+def test_customer_cannot_end_operator_maintenance_and_operator_cannot_end_customer_window(
+    db: Session,
+    client: TestClient,
+    owner_cookies: dict,
+    regular_user: User,
+    user_cookies: dict,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _fake_lifecycle(monkeypatch)
+    server = _server(db)
+    _allow_server(db, regular_user, server, "server.view", "server.maintenance.manage")
+
+    res = client.post(
+        f"/api/monitoring/operator/maintenance/servers/{server.id}/start",
+        cookies=owner_cookies,
+        headers=_csrf(owner_cookies),
+        json={},
+    )
+    assert res.status_code == 200, res.text
+    denied = client.post(
+        f"/api/monitoring/servers/{server.id}/maintenance/end",
+        cookies=user_cookies,
+        headers=_csrf(user_cookies),
+        json={},
+    )
+    assert denied.status_code == 404
+    db.expire_all()
+    assert monitoring_maintenance_service.is_server_in_maintenance(db, server.id)
+
+    rahmen = _AusfuehrungsRahmen(
+        payload={"action": "end", "restart": False},
+        server_id=server.id,
+        active_user=regular_user,
+        correlation_id=None,
+        expected_revision=None,
+        row_id="test",
+        guardian=None,
+        tool_name="propose_server_maintenance",
+    )
+    with pytest.raises(AiActionStateError):
+        maintenance_proposals.ausfuehren_server_maintenance(db, rahmen)
+    db.expire_all()
+    assert monitoring_maintenance_service.is_server_in_maintenance(db, server.id)
+
+    ended = client.post(
+        f"/api/monitoring/operator/maintenance/servers/{server.id}/end",
+        cookies=owner_cookies,
+        headers=_csrf(owner_cookies),
+        json={},
+    )
+    assert ended.status_code == 200, ended.text
+    db.expire_all()
+    assert not monitoring_maintenance_service.is_server_in_maintenance(db, server.id)
+
+    res = client.post(
+        f"/api/monitoring/servers/{server.id}/maintenance/start",
+        cookies=user_cookies,
+        headers=_csrf(user_cookies),
+        json={},
+    )
+    assert res.status_code == 200, res.text
+    operator_miss = client.post(
+        f"/api/monitoring/operator/maintenance/servers/{server.id}/end",
+        cookies=owner_cookies,
+        headers=_csrf(owner_cookies),
+        json={},
+    )
+    assert operator_miss.status_code == 404
+    db.expire_all()
+    assert monitoring_maintenance_service.is_server_in_maintenance(db, server.id)
+    own_end = client.post(
+        f"/api/monitoring/servers/{server.id}/maintenance/end",
+        cookies=user_cookies,
+        headers=_csrf(user_cookies),
+        json={},
+    )
+    assert own_end.status_code == 200, own_end.text
+    db.expire_all()
+    assert not monitoring_maintenance_service.is_server_in_maintenance(db, server.id)
 
 
 def test_public_maintenance_endpoint_shows_customer_windows_only_to_owner(

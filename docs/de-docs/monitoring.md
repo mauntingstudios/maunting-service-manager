@@ -184,7 +184,8 @@ kein 4-Stunden-Deckel. Der Server bleibt in Wartung, bis das Fenster beendet
 wird oder `ends_at` abläuft. Ein geplantes Fenster muss in der Zukunft
 beginnen; überschneidende Fenster werden mit `409` abgelehnt. Beim Ende
 verschwindet das Badge, der Guardian-Zustand wird entfernt und mit `restart`
-lässt sich der Server danach starten.
+lässt sich der Server danach starten. Kunden beenden nur eigene Fenster;
+Betreiberfenster auf demselben Server bleiben ihnen verborgen (`404`).
 
 Während des Fensters werden Fehlproben als `maintenance` gespeichert und lösen
 weder Alarm noch öffentlichen Vorfall aus. Die Statusseite zeigt das
@@ -203,6 +204,9 @@ Betreiber-Schalter. Sie kennt vier Geltungsbereiche:
 - **Komponente**: `.../components/{component_key}/start|schedule|end` mit
   `shop`, `search`, `docs` oder `backups`.
 - **Panel**: `.../panel/start|schedule|end`.
+
+Die Betreiber-Endpunkte treffen nur Betreiberfenster (`user_id IS NULL`), nie
+Kundenfenster; Kunden-KI-Werkzeuge beenden nur eigene Fenster.
 
 Die Panel-Wartung aktiviert den Drain mit eigenem Grund. Reguläre Benutzer und
 API-Aufrufer erhalten `503` mit `Retry-After` und im JSON den Code
