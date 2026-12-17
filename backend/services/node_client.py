@@ -448,6 +448,14 @@ class NodeClient:
         data = self._request("GET", f"/containers/{quote(container_name, safe='')}/guardian-state")
         return data if isinstance(data, dict) else {}
 
+    def get_monitoring_samples(self, container_name: str) -> list[dict[str, Any]]:
+        data = self._request(
+            "GET", f"/containers/{quote(container_name, safe='')}/monitoring-samples"
+        )
+        if isinstance(data, dict):
+            data = data.get("samples")
+        return data if isinstance(data, list) else []
+
     def get_incidents(self, container_name: str) -> list[dict[str, Any]]:
         data = self._request("GET", f"/containers/{quote(container_name, safe='')}/incidents")
         return data if isinstance(data, list) else []

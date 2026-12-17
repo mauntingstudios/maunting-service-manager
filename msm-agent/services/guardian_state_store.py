@@ -15,7 +15,12 @@ from config import settings
 
 STATE_SCHEMA_VERSION = 1
 STATE_FILE_NAMES = frozenset(
-    {"desired-state.json", "observed-state.json", "runtime-state.json"}
+    {
+        "desired-state.json",
+        "observed-state.json",
+        "runtime-state.json",
+        "monitoring-samples.json",
+    }
 )
 
 

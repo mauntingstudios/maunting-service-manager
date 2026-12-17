@@ -160,12 +160,22 @@ class MonitoringTarget(Base):
         Index("ix_monitoring_targets_server", "server_id"),
         Index("ix_monitoring_targets_status_page", "status_page_id"),
         Index("ix_monitoring_targets_enabled", "enabled"),
+        Index(
+            "uq_monitoring_targets_operator_key",
+            "target_key",
+            unique=True,
+            postgresql_where=text("target_key IS NOT NULL"),
+        ),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     scope: Mapped[str] = mapped_column(String(16), default="customer", nullable=False)
     probe_type: Mapped[str] = mapped_column(String(32), nullable=False)
     name: Mapped[str] = mapped_column(String(120), nullable=False)
+    # Stabiler Schluessel fuer automatisch verwaltete Betreiber-Pruefpunkte
+    # (z. B. core:database, node:3:heartbeat, module:search). Frei anlegbare
+    # Endpunkte tragen NULL.
+    target_key: Mapped[str | None] = mapped_column(String(64), nullable=True)
     user_id: Mapped[int | None] = mapped_column(
         Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=True
     )
@@ -187,6 +197,14 @@ class MonitoringTarget(Base):
     check_interval_seconds: Mapped[int | None] = mapped_column(Integer, nullable=True)
     timeout_seconds: Mapped[int] = mapped_column(Integer, default=10, nullable=False)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    # Letzter Probenstand (von 4.2 fuer Statusanzeige und Scheduling gepflegt).
+    last_checked_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    last_status: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    last_latency_ms: Mapped[float | None] = mapped_column(Float, nullable=True)
+    last_error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    last_success: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_now, nullable=False
     )
@@ -352,6 +370,12 @@ class MonitoringProbeSample(Base):
             name="ck_monitoring_probe_samples_source",
         ),
         Index("ix_monitoring_probe_samples_target_time", "target_id", "checked_at"),
+        Index(
+            "uq_monitoring_probe_samples_uid",
+            "sample_uid",
+            unique=True,
+            postgresql_where=text("sample_uid IS NOT NULL"),
+        ),
     )
 
     id: Mapped[int] = mapped_column(
@@ -365,6 +389,9 @@ class MonitoringProbeSample(Base):
     checked_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_now, nullable=False
     )
+    # Idempotente Kennung einer Agent-Probe (verhindert Doppel-Eintraege beim
+    # erneuten Abholen desselben Pufferfensters). Panel-Proben tragen NULL.
+    sample_uid: Mapped[str | None] = mapped_column(String(64), nullable=True)
     success: Mapped[bool] = mapped_column(Boolean, nullable=False)
     latency_ms: Mapped[float | None] = mapped_column(Float, nullable=True)
     status_code: Mapped[int | None] = mapped_column(Integer, nullable=True)

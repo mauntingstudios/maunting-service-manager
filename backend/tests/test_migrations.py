@@ -1683,7 +1683,7 @@ def test_pass_code_pools_and_webhooks_migration_roundtrip(pg_wegwerf):
     }
     try:
         script = ScriptDirectory.from_config(config)
-        assert script.get_heads() == ["20261216_03"]
+        assert script.get_heads() == ["20261216_04"]
 
         Base.metadata.create_all(engine)
         command.stamp(config, "head")
@@ -1938,6 +1938,89 @@ def test_monitoring_foundation_migration_roundtrip(pg_wegwerf):
 
         command.upgrade(config, "head")
         assert monitoring_tables <= set(inspect(engine).get_table_names())
+    finally:
+        engine.dispose()
+        settings.database_url = vorher
+
+
+def test_monitoring_probes_migration_roundtrip(pg_wegwerf):
+    """Migration 20261216_04 ergaenzt Zielstatus, target_key und sample_uid."""
+    from pathlib import Path
+
+    from alembic import command
+    from sqlalchemy import create_engine, inspect, text
+    from sqlalchemy.exc import IntegrityError
+
+    import models  # noqa: F401
+    from config import settings
+    from database import Base
+
+    db_url = pg_wegwerf("monitoring-probes")
+    vorher = settings.database_url
+    settings.database_url = db_url
+    config = _memory_migration_config(Path(__file__).resolve().parent.parent)
+    engine = create_engine(db_url)
+    target_cols = {
+        "target_key",
+        "last_checked_at",
+        "last_status",
+        "last_latency_ms",
+        "last_error_code",
+        "last_success",
+    }
+    try:
+        Base.metadata.create_all(engine)
+        command.stamp(config, "head")
+        command.downgrade(config, "20261216_03")
+        insp = inspect(engine)
+        assert target_cols.isdisjoint(
+            {c["name"] for c in insp.get_columns("monitoring_targets")}
+        )
+        assert "sample_uid" not in {
+            c["name"] for c in insp.get_columns("monitoring_probe_samples")
+        }
+        assert "uq_monitoring_targets_operator_key" not in {
+            i["name"] for i in insp.get_indexes("monitoring_targets")
+        }
+
+        command.upgrade(config, "20261216_04")
+        insp = inspect(engine)
+        assert target_cols <= {
+            c["name"] for c in insp.get_columns("monitoring_targets")
+        }
+        assert "sample_uid" in {
+            c["name"] for c in insp.get_columns("monitoring_probe_samples")
+        }
+        index_names = {i["name"] for i in insp.get_indexes("monitoring_targets")}
+        index_names |= {i["name"] for i in insp.get_indexes("monitoring_probe_samples")}
+        assert {
+            "uq_monitoring_targets_operator_key",
+            "uq_monitoring_probe_samples_uid",
+        } <= index_names
+
+        # Partieller Unique-Index: mehrere NULL erlaubt, doppelte Schluessel nicht.
+        insert = text(
+            "INSERT INTO monitoring_targets (scope, probe_type, name, target_key, "
+            "public_visible, timeout_seconds, enabled, created_at, updated_at) "
+            "VALUES ('operator', 'http', :name, :key, false, 10, true, now(), now())"
+        )
+        with engine.begin() as conn:
+            conn.execute(insert, {"name": "frei-a", "key": None})
+            conn.execute(insert, {"name": "frei-b", "key": None})
+            conn.execute(insert, {"name": "kern", "key": "core:database"})
+        with pytest.raises(IntegrityError):
+            with engine.begin() as conn:
+                conn.execute(insert, {"name": "kern-doppelt", "key": "core:database"})
+
+        command.downgrade(config, "20261216_03")
+        insp = inspect(engine)
+        assert target_cols.isdisjoint(
+            {c["name"] for c in insp.get_columns("monitoring_targets")}
+        )
+        assert "sample_uid" not in {
+            c["name"] for c in insp.get_columns("monitoring_probe_samples")
+        }
+        command.upgrade(config, "head")
     finally:
         engine.dispose()
         settings.database_url = vorher

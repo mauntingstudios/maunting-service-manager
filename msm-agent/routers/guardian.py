@@ -18,6 +18,7 @@ from services.guardian_contract import (
     GUARDIAN_SCHEMA_VERSION,
     PROBE_TYPES,
 )
+from services.guardian_monitoring import pending_monitoring_samples
 from services.guardian_state_store import CorruptedGuardianStateError
 from services.guardian_service import (
     DesiredStateRejected,
@@ -86,6 +87,23 @@ def get_guardian_state(name: str) -> dict[str, Any]:
             detail={
                 "code": "stored_state_corrupted",
                 "message": "stored Guardian state is corrupted and requires administrator inspection",
+            },
+        ) from exc
+
+
+@router.get("/containers/{name}/monitoring-samples")
+def get_monitoring_samples(name: str) -> list[dict[str, Any]]:
+    server_id = _server_id(name)
+    try:
+        return pending_monitoring_samples(server_id)
+    except FileNotFoundError:
+        return []
+    except CorruptedGuardianStateError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "stored_state_corrupted",
+                "message": "stored Guardian monitoring state is corrupted",
             },
         ) from exc
 
