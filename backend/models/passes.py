@@ -53,6 +53,22 @@ class PassPlan(Base):
             "max_custom_cosmetics IS NULL OR max_custom_cosmetics >= 0",
             name="ck_pass_plans_max_custom_cosmetics",
         ),
+        CheckConstraint(
+            "monitoring_min_interval_seconds > 0",
+            name="ck_pass_plans_monitoring_min_interval",
+        ),
+        CheckConstraint(
+            "monitoring_max_servers IS NULL OR monitoring_max_servers >= 0",
+            name="ck_pass_plans_monitoring_max_servers",
+        ),
+        CheckConstraint(
+            "monitoring_max_endpoints IS NULL OR monitoring_max_endpoints >= 0",
+            name="ck_pass_plans_monitoring_max_endpoints",
+        ),
+        CheckConstraint(
+            "monitoring_uptime_history_days > 0",
+            name="ck_pass_plans_monitoring_history_days",
+        ),
         Index("ix_pass_plans_active_sort", "active", "sort_order"),
         # Genau eine Standard-Stufe, wie in Migration 20261214_01 angelegt.
         Index(
@@ -163,7 +179,24 @@ class PassPlan(Base):
     )
     profile_badge_text: Mapped[str | None] = mapped_column(String(40), nullable=True)
 
-    # Erweiterungsfeld fuer spaetere Phasen (Monitoring/MCP/Maker)
+    # Monitoring & Statusseiten (Phase 4): typisierte Grenzen, kein JSON.
+    # ``None`` bei Servern/Endpunkten bedeutet unbegrenzt.
+    monitoring_min_interval_seconds: Mapped[int] = mapped_column(
+        Integer, default=300, server_default="300", nullable=False
+    )
+    monitoring_max_servers: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    monitoring_max_endpoints: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    monitoring_custom_domain_enabled: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false", nullable=False
+    )
+    monitoring_uptime_history_days: Mapped[int] = mapped_column(
+        Integer, default=7, server_default="7", nullable=False
+    )
+    monitoring_discord_alerts_enabled: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false", nullable=False
+    )
+
+    # Erweiterungsfeld fuer spaetere Phasen (MCP/Maker)
     feature_flags_json: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     created_at: Mapped[datetime] = mapped_column(

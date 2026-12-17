@@ -11,7 +11,7 @@ ArtworkMode = Literal["steam", "custom", "none"]
 BillingInterval = Literal["month"]
 HeroMode = Literal["auto_paid", "manual"]
 AddonCategory = Literal[
-    "ai_quota", "slots", "backups", "disk", "vault", "role", "storage"
+    "ai_quota", "slots", "backups", "disk", "vault", "role", "storage", "monitoring"
 ]
 #: "account" haengt am Konto, "server" an genau einem Server.
 AddonScope = Literal["account", "server"]
@@ -176,6 +176,8 @@ class ShopAddonWrite(BaseModel):
     extra_backups: int | None = Field(None, ge=0, le=10_000)
     extra_ai_tokens: int | None = Field(None, ge=0, le=1_000_000_000)
     extra_vault_mb: int | None = Field(None, ge=0, le=100_000_000)
+    extra_monitored_servers: int | None = Field(None, ge=0, le=10_000)
+    extra_monitoring_endpoints: int | None = Field(None, ge=0, le=10_000)
     ai_period: AiPeriod = "month"
     scope: AddonScope | None = None
     role_id: int | None = Field(None, ge=1)
@@ -199,6 +201,8 @@ class ShopAddonUpdate(BaseModel):
     extra_backups: int | None = Field(None, ge=0, le=10_000)
     extra_ai_tokens: int | None = Field(None, ge=0, le=1_000_000_000)
     extra_vault_mb: int | None = Field(None, ge=0, le=100_000_000)
+    extra_monitored_servers: int | None = Field(None, ge=0, le=10_000)
+    extra_monitoring_endpoints: int | None = Field(None, ge=0, le=10_000)
     ai_period: AiPeriod | None = None
     scope: AddonScope | None = None
     role_id: int | None = Field(None, ge=1)
@@ -233,6 +237,8 @@ class ShopAddonResponse(BaseModel):
     extra_backups: int | None
     extra_ai_tokens: int | None
     extra_vault_mb: int | None
+    extra_monitored_servers: int | None = None
+    extra_monitoring_endpoints: int | None = None
     ai_period: str
     scope: AddonScope | None
     role_id: int | None
@@ -295,6 +301,8 @@ class ShopCatalogAddon(BaseModel):
     extra_backups: int | None
     extra_ai_tokens: int | None
     extra_vault_mb: int | None
+    extra_monitored_servers: int | None = None
+    extra_monitoring_endpoints: int | None = None
     ai_period: str
     scope: AddonScope | None
     grants_role: bool = False

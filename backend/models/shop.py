@@ -274,7 +274,7 @@ class ShopAddon(Base):
         UniqueConstraint("slug", name="uq_shop_addons_slug"),
         CheckConstraint(
             "category IN ('ai_quota', 'slots', 'backups', 'disk', 'vault', 'role', "
-            "'storage')",
+            "'storage', 'monitoring')",
             name="ck_shop_addons_category",
         ),
         CheckConstraint("price_cents >= 0", name="ck_shop_addons_price"),
@@ -300,6 +300,14 @@ class ShopAddon(Base):
         CheckConstraint(
             "extra_ai_tokens IS NULL OR extra_ai_tokens >= 0",
             name="ck_shop_addons_extra_ai",
+        ),
+        CheckConstraint(
+            "extra_monitored_servers IS NULL OR extra_monitored_servers >= 0",
+            name="ck_shop_addons_extra_monitored_servers",
+        ),
+        CheckConstraint(
+            "extra_monitoring_endpoints IS NULL OR extra_monitoring_endpoints >= 0",
+            name="ck_shop_addons_extra_monitoring_endpoints",
         ),
         Index("ix_shop_addons_cat_active", "category", "active"),
     )
@@ -332,6 +340,11 @@ class ShopAddon(Base):
         String(8), default="month", server_default="month", nullable=False
     )
     extra_vault_mb: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Monitoring-Add-ons (Phase 4): zusaetzliche ueberwachte Server/Endpunkte.
+    extra_monitored_servers: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    extra_monitoring_endpoints: Mapped[int | None] = mapped_column(
+        Integer, nullable=True
+    )
 
     active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     sort_order: Mapped[int] = mapped_column(Integer, default=0, nullable=False)

@@ -156,6 +156,9 @@ GLOBAL_PERMISSIONS: tuple[PermissionDef, ...] = (
     PermissionDef("ai.popups.manage",          "ai",      "Pop-ups und Ankündigungen über die KI lesen, erstellen und ändern"),
     PermissionDef("ai.shop.manage",            "ai",      "Shop-Tarife, Gutscheine und Add-ons über die KI lesen, erstellen und ändern"),
     PermissionDef("ai.passes.manage",          "ai",      "Pässe, Stufen und Aufgaben über die KI planen, erstellen und anpassen"),
+    # Phase 4: Wartungswerkzeuge der KI nur zusaetzlich zum jeweiligen Fachrecht
+    # (`server.maintenance.manage` bzw. `monitoring.operator.manage`).
+    PermissionDef("ai.maintenance.manage",     "ai",      "KI-Wartungswerkzeuge für Wartungsmodus und Betreiber-Wartung nutzen"),
     # OAuth-Provider-Konfiguration (Phase 4 — Social Login).
     # `secret_update` ist bewusst separat: erfordert zusaetzliche Audit-Bestaetigung.
     # `test` ist read-only, damit ein Operator ohne write-Rechte die Konfiguration pruefen kann.
@@ -189,6 +192,10 @@ GLOBAL_PERMISSIONS: tuple[PermissionDef, ...] = (
     PermissionDef("cosmetics.use",              "panel",   "Profil-Cosmetics verwenden und anpassen"),
     PermissionDef("cosmetics.animated.use",     "panel",   "Animierte Cosmetics nutzen und hochladen"),
     PermissionDef("cosmetics.custom.upload",    "panel",   "Eigene Cosmetics hochladen"),
+    # Phase 4: Monitoring & oeffentliche Statusseiten. Die Rolle entscheidet,
+    # OB ein Konto darf; bei aktivem Pass regelt die Pass-Stufe das Wie viel.
+    PermissionDef("monitoring.status_page.manage", "monitoring", "Eigene Statusseite und Alarmziele verwalten"),
+    PermissionDef("monitoring.operator.manage", "monitoring", "Betreiber-Monitoring, Betreiber-Wartung und Betreiber-Statusseite verwalten"),
     PermissionDef("cloudflare.manage",          "system",  "Cloudflare DNS verwalten"),
     # Dokumente-Modul (Rich-Text, Kollaboration). Die Feinrechte je Dokument
     # stehen nicht hier: die Dokumentrolle ist die einzige Wahrheit.
@@ -245,6 +252,9 @@ SERVER_PERMISSIONS: tuple[PermissionDef, ...] = (
     # Game-scoped: Wer das Bild eines Servers aendert, aendert es fuer alle
     # Server desselben Spiels — daher eigener Key, kein server.config.write.
     PermissionDef("server.wallpaper.manage", "server", "Server-Titelbild verwalten"),
+    # Phase 4: Server-Pruefziele und Server-Wartungsmodus.
+    PermissionDef("server.monitoring.manage", "server", "Überwachungsziele für diesen Server verwalten"),
+    PermissionDef("server.maintenance.manage", "server", "Wartungsmodus für diesen Server verwalten"),
 )
 
 

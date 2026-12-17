@@ -121,6 +121,13 @@ class PassPlanBase(BaseModel):
     max_custom_cosmetics: StrictInt | None = Field(default=0, ge=0, le=500)
     includes_catalog_cosmetics: StrictBool = False
     profile_badge_text: str | None = Field(default=None, max_length=40)
+    # Monitoring & Statusseiten (Phase 4): None bei Servern/Endpunkten = unbegrenzt.
+    monitoring_min_interval_seconds: StrictInt = Field(default=300, ge=1, le=86_400)
+    monitoring_max_servers: StrictInt | None = Field(default=None, ge=0, le=10_000)
+    monitoring_max_endpoints: StrictInt | None = Field(default=None, ge=0, le=10_000)
+    monitoring_custom_domain_enabled: StrictBool = False
+    monitoring_uptime_history_days: StrictInt = Field(default=7, ge=1, le=3650)
+    monitoring_discord_alerts_enabled: StrictBool = False
     assigned_cosmetics: list[PassPlanCosmeticAssignment] | None = None
     role_ids: list[StrictInt] = Field(default_factory=list, max_length=32)
 
@@ -184,6 +191,12 @@ class PassPlanUpdateRequest(BaseModel):
     max_custom_cosmetics: StrictInt | None = Field(default=None, ge=0, le=500)
     includes_catalog_cosmetics: StrictBool | None = None
     profile_badge_text: str | None = Field(default=None, max_length=40)
+    monitoring_min_interval_seconds: StrictInt | None = Field(default=None, ge=1, le=86_400)
+    monitoring_max_servers: StrictInt | None = Field(default=None, ge=0, le=10_000)
+    monitoring_max_endpoints: StrictInt | None = Field(default=None, ge=0, le=10_000)
+    monitoring_custom_domain_enabled: StrictBool | None = None
+    monitoring_uptime_history_days: StrictInt | None = Field(default=None, ge=1, le=3650)
+    monitoring_discord_alerts_enabled: StrictBool | None = None
     assigned_cosmetics: list[PassPlanCosmeticAssignment] | None = None
     role_ids: list[StrictInt] | None = Field(default=None, max_length=32)
 
@@ -243,6 +256,12 @@ class PassPlanResponse(BaseModel):
     max_custom_cosmetics: int | None = None
     includes_catalog_cosmetics: bool
     profile_badge_text: str | None = None
+    monitoring_min_interval_seconds: int = 300
+    monitoring_max_servers: int | None = None
+    monitoring_max_endpoints: int | None = None
+    monitoring_custom_domain_enabled: bool = False
+    monitoring_uptime_history_days: int = 7
+    monitoring_discord_alerts_enabled: bool = False
     assigned_cosmetics: list[PassPlanCosmeticAssignmentResponse] = Field(default_factory=list)
     role_ids: list[int] = Field(default_factory=list)
     roles: list[PassPlanRoleInfo] = Field(default_factory=list)

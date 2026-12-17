@@ -1683,7 +1683,7 @@ def test_pass_code_pools_and_webhooks_migration_roundtrip(pg_wegwerf):
     }
     try:
         script = ScriptDirectory.from_config(config)
-        assert script.get_heads() == ["20261216_02"]
+        assert script.get_heads() == ["20261216_03"]
 
         Base.metadata.create_all(engine)
         command.stamp(config, "head")
@@ -1785,6 +1785,119 @@ def test_shop_coupon_pass_scope_migration_roundtrip(pg_wegwerf):
 
         command.upgrade(config, "20261215_03")
         assert "'pass'" in scope_constraint(engine)
+    finally:
+        engine.dispose()
+        settings.database_url = vorher
+
+
+def test_monitoring_foundation_migration_roundtrip(pg_wegwerf):
+    """Migration 20261216_03 legt Monitoring-Tabellen an und fuellt Pass-Presets."""
+    from pathlib import Path
+
+    from alembic import command
+    from sqlalchemy import create_engine, inspect
+    from sqlalchemy.orm import Session
+
+    import models  # noqa: F401
+    from config import settings
+    from database import Base
+    from models import PassPlan
+
+    db_url = pg_wegwerf("monitoring-foundation")
+    vorher = settings.database_url
+    settings.database_url = db_url
+    config = _memory_migration_config(Path(__file__).resolve().parent.parent)
+    engine = create_engine(db_url)
+    monitoring_tables = {
+        "monitoring_status_pages",
+        "monitoring_targets",
+        "monitoring_maintenance_windows",
+        "monitoring_alert_channels",
+        "monitoring_probe_samples",
+        "monitoring_rollups_hourly",
+        "monitoring_rollups_daily",
+        "monitoring_status_incidents",
+        "monitoring_status_incident_updates",
+        "role_monitoring_quotas",
+    }
+    monitoring_cols = {
+        "monitoring_min_interval_seconds",
+        "monitoring_max_servers",
+        "monitoring_max_endpoints",
+        "monitoring_custom_domain_enabled",
+        "monitoring_uptime_history_days",
+        "monitoring_discord_alerts_enabled",
+    }
+    try:
+        Base.metadata.create_all(engine)
+        command.stamp(config, "head")
+        with Session(engine) as db:
+            for slug, name, is_free in (
+                ("free", "Free", True),
+                ("plus", "Plus", False),
+                ("pro", "Pro", False),
+                ("max", "Max", False),
+            ):
+                db.add(PassPlan(slug=slug, name=name, is_default_free=is_free))
+            db.commit()
+
+        command.downgrade(config, "20261216_02")
+        insp = inspect(engine)
+        assert monitoring_tables.isdisjoint(set(insp.get_table_names()))
+        assert monitoring_cols.isdisjoint(
+            {c["name"] for c in insp.get_columns("pass_plans")}
+        )
+
+        command.upgrade(config, "20261216_03")
+        insp = inspect(engine)
+        assert monitoring_tables <= set(insp.get_table_names())
+        cols = {c["name"] for c in insp.get_columns("pass_plans")}
+        assert monitoring_cols <= cols
+        pass_checks = {
+            ck["name"] for ck in insp.get_check_constraints("pass_plans") if ck.get("name")
+        }
+        assert {
+            "ck_pass_plans_monitoring_min_interval",
+            "ck_pass_plans_monitoring_max_servers",
+            "ck_pass_plans_monitoring_max_endpoints",
+            "ck_pass_plans_monitoring_history_days",
+        } <= pass_checks
+        shop_checks = {
+            ck["name"]: ck.get("sqltext") or ""
+            for ck in insp.get_check_constraints("shop_addons")
+        }
+        assert "monitoring" in shop_checks.get("ck_shop_addons_category", "")
+        assert "extra_monitored_servers" in {
+            c["name"] for c in insp.get_columns("shop_addons")
+        }
+
+        with Session(engine) as db:
+            expected = {
+                "free": (300, 2, 2, False, 7, False),
+                "plus": (60, 5, 5, True, 30, True),
+                "pro": (30, 15, 15, True, 90, True),
+                "max": (15, None, None, True, 365, True),
+            }
+            for slug, values in expected.items():
+                plan = db.query(PassPlan).filter(PassPlan.slug == slug).one()
+                assert (
+                    plan.monitoring_min_interval_seconds,
+                    plan.monitoring_max_servers,
+                    plan.monitoring_max_endpoints,
+                    plan.monitoring_custom_domain_enabled,
+                    plan.monitoring_uptime_history_days,
+                    plan.monitoring_discord_alerts_enabled,
+                ) == values
+
+        command.downgrade(config, "20261216_02")
+        insp = inspect(engine)
+        assert monitoring_tables.isdisjoint(set(insp.get_table_names()))
+        assert monitoring_cols.isdisjoint(
+            {c["name"] for c in insp.get_columns("pass_plans")}
+        )
+
+        command.upgrade(config, "head")
+        assert monitoring_tables <= set(inspect(engine).get_table_names())
     finally:
         engine.dispose()
         settings.database_url = vorher

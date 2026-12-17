@@ -8,6 +8,7 @@ from models import RoleFrontendBuildQuota, User
 from schemas import RoleCreate, RoleResponse, RoleUpdate
 from services import (
     ai_project_quota_service,
+    monitoring_quota_service,
     rechtevergabe_service,
     role_resource_quota_service,
     role_service,
@@ -281,4 +282,65 @@ def set_role_resource_quota(
         max_backups_per_server=row.max_backups_per_server,
         max_backup_storage_mb=row.max_backup_storage_mb,
         max_custom_cosmetics=row.max_custom_cosmetics,
+    )
+
+
+class RoleMonitoringQuotaPayload(BaseModel):
+    """Monitoring-Kontingent einer Rolle (Fallback, solange das Pass-System aus ist)."""
+
+    monitoring_min_interval_seconds: int = Field(default=300, ge=1, le=86_400)
+    monitoring_max_servers: int | None = Field(default=None, ge=0, le=10_000)
+    monitoring_max_endpoints: int | None = Field(default=None, ge=0, le=10_000)
+    monitoring_custom_domain_enabled: bool = False
+    monitoring_uptime_history_days: int = Field(default=7, ge=1, le=3650)
+    monitoring_discord_alerts_enabled: bool = False
+
+
+@router.get("/{role_id}/monitoring-quota", response_model=RoleMonitoringQuotaPayload)
+def get_role_monitoring_quota(
+    role_id: int,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> RoleMonitoringQuotaPayload:
+    role = role_service.get_role(db, role_id)
+    if not role:
+        raise HTTPException(status_code=404, detail="Rolle nicht gefunden")
+    quota = monitoring_quota_service.get_role_quota(db, role_id)
+    return RoleMonitoringQuotaPayload(**quota)
+
+
+@router.put("/{role_id}/monitoring-quota", response_model=RoleMonitoringQuotaPayload)
+def set_role_monitoring_quota(
+    role_id: int,
+    req: RoleMonitoringQuotaPayload,
+    db: Session = Depends(get_db),
+    _actor: User = Depends(require_global("roles.manage")),
+    __: None = Depends(verify_csrf),
+) -> RoleMonitoringQuotaPayload:
+    if passes_enabled(db=db):
+        raise HTTPException(
+            status_code=409,
+            detail="Das Pass-System ist aktiv. Kontingente werden in den Pass-Stufen verwaltet; Rollen legen nur Berechtigungen fest.",
+        )
+    role = role_service.get_role(db, role_id)
+    if not role:
+        raise HTTPException(status_code=404, detail="Rolle nicht gefunden")
+    row = monitoring_quota_service.upsert_role_quota(
+        db,
+        role_id,
+        monitoring_min_interval_seconds=req.monitoring_min_interval_seconds,
+        monitoring_max_servers=req.monitoring_max_servers,
+        monitoring_max_endpoints=req.monitoring_max_endpoints,
+        monitoring_custom_domain_enabled=req.monitoring_custom_domain_enabled,
+        monitoring_uptime_history_days=req.monitoring_uptime_history_days,
+        monitoring_discord_alerts_enabled=req.monitoring_discord_alerts_enabled,
+    )
+    db.commit()
+    return RoleMonitoringQuotaPayload(
+        monitoring_min_interval_seconds=row.monitoring_min_interval_seconds,
+        monitoring_max_servers=row.monitoring_max_servers,
+        monitoring_max_endpoints=row.monitoring_max_endpoints,
+        monitoring_custom_domain_enabled=row.monitoring_custom_domain_enabled,
+        monitoring_uptime_history_days=row.monitoring_uptime_history_days,
+        monitoring_discord_alerts_enabled=row.monitoring_discord_alerts_enabled,
     )

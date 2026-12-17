@@ -6,6 +6,18 @@ from .role_vault_quota import RoleVaultQuota
 from .role_frontend_quota import RoleFrontendBuildQuota
 from .role_ai_project_quota import RoleAiProjectQuota
 from .role_resource_quota import RoleResourceQuota
+from .role_monitoring_quota import RoleMonitoringQuota
+from .monitoring import (
+    MonitoringAlertChannel,
+    MonitoringMaintenanceWindow,
+    MonitoringProbeSample,
+    MonitoringRollupDaily,
+    MonitoringRollupHourly,
+    MonitoringStatusIncident,
+    MonitoringStatusIncidentUpdate,
+    MonitoringStatusPage,
+    MonitoringTarget,
+)
 from .frontend_deployment import FrontendDeployment
 from .frontend_settings import FrontendSettings
 from .ai_usage_event import AiUsageEvent
@@ -176,7 +188,10 @@ from .cosmetics import (
 )
 
 __all__ = [
-    "User", "UserRole", "RoleAiLimit", "RoleAiModelAccess", "RoleVaultQuota", "RoleFrontendBuildQuota", "RoleAiProjectQuota", "RoleResourceQuota", "AiUsageEvent", "OperationTask",
+    "User", "UserRole", "RoleAiLimit", "RoleAiModelAccess", "RoleVaultQuota", "RoleFrontendBuildQuota", "RoleAiProjectQuota", "RoleResourceQuota", "RoleMonitoringQuota", "AiUsageEvent", "OperationTask",
+    "MonitoringAlertChannel", "MonitoringMaintenanceWindow", "MonitoringProbeSample",
+    "MonitoringRollupDaily", "MonitoringRollupHourly", "MonitoringStatusIncident",
+    "MonitoringStatusIncidentUpdate", "MonitoringStatusPage", "MonitoringTarget",
     "AiProvider", "AiRouterConfig", "AiConversation", "AiMessage", "AiProject", "AiProjectFile", "AiProjectWikiPage", "AiProjectWikiChunk", "AiMcpServer", "AiActionProposal",
     "AiMemoryBegriff", "AiMemoryBeleg", "AiMemoryEntry", "AiMemoryPflege", "AiMemoryPreference", "AiMemoryTopic", "AiMemoryVersion",
     "AiSkill", "AiAttachment",
