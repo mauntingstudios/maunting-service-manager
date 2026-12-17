@@ -49,6 +49,15 @@ MONITORING_MAINTENANCE_STATUSES = ("scheduled", "active", "ended", "cancelled")
 MONITORING_ALERT_CHANNEL_TYPES = ("email", "discord_webhook")
 MONITORING_INCIDENT_STATUSES = ("investigating", "identified", "monitoring", "resolved")
 MONITORING_INCIDENT_IMPACTS = ("none", "minor", "major", "critical")
+MONITORING_ALERT_EVENTS = (
+    "outage",
+    "degraded",
+    "recovery",
+    "maintenance_start",
+    "maintenance_end",
+    "test",
+)
+MONITORING_ALERT_DELIVERY_STATUSES = ("pending", "sent", "failed", "skipped")
 
 #: AAD fuer die verschluesselte Discord-Webhook-URL. Die URL wird nie im
 #: Klartext gespeichert und nie geloggt.
@@ -99,6 +108,12 @@ class MonitoringStatusPage(Base):
             unique=True,
             postgresql_where=text("custom_domain IS NOT NULL"),
         ),
+        CheckConstraint(
+            "(alert_failure_threshold IS NULL OR (alert_failure_threshold >= 1 AND alert_failure_threshold <= 100)) AND "
+            "(alert_recovery_threshold IS NULL OR (alert_recovery_threshold >= 1 AND alert_recovery_threshold <= 100)) AND "
+            "(alert_cooldown_seconds IS NULL OR (alert_cooldown_seconds >= 0 AND alert_cooldown_seconds <= 86400))",
+            name="ck_monitoring_status_pages_alert_thresholds",
+        ),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
@@ -118,6 +133,9 @@ class MonitoringStatusPage(Base):
     custom_domain_verification_token: Mapped[str | None] = mapped_column(
         String(128), nullable=True
     )
+    alert_failure_threshold: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    alert_recovery_threshold: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    alert_cooldown_seconds: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_now, nullable=False
     )
@@ -166,6 +184,12 @@ class MonitoringTarget(Base):
             unique=True,
             postgresql_where=text("target_key IS NOT NULL"),
         ),
+        CheckConstraint(
+            "(alert_failure_threshold IS NULL OR (alert_failure_threshold >= 1 AND alert_failure_threshold <= 100)) AND "
+            "(alert_recovery_threshold IS NULL OR (alert_recovery_threshold >= 1 AND alert_recovery_threshold <= 100)) AND "
+            "(alert_cooldown_seconds IS NULL OR (alert_cooldown_seconds >= 0 AND alert_cooldown_seconds <= 86400))",
+            name="ck_monitoring_targets_alert_thresholds",
+        ),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
@@ -205,6 +229,9 @@ class MonitoringTarget(Base):
     last_latency_ms: Mapped[float | None] = mapped_column(Float, nullable=True)
     last_error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
     last_success: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    alert_failure_threshold: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    alert_recovery_threshold: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    alert_cooldown_seconds: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_now, nullable=False
     )
@@ -354,6 +381,127 @@ class MonitoringAlertChannel(Base):
             f"<MonitoringAlertChannel id={self.id} scope={self.scope!r} "
             f"type={self.channel_type!r}>"
         )
+
+
+class MonitoringAlertState(Base):
+    """Hysterese-, Cooldown- und Deduplizierungszustand je Pruefziel."""
+
+    __tablename__ = "monitoring_alert_states"
+    __table_args__ = (
+        CheckConstraint(
+            "consecutive_failures >= 0 AND consecutive_successes >= 0",
+            name="ck_monitoring_alert_states_counters",
+        ),
+        Index("ix_monitoring_alert_states_outage", "outage_active"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    target_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("monitoring_targets.id", ondelete="CASCADE"),
+        nullable=False,
+        unique=True,
+    )
+    consecutive_failures: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    consecutive_successes: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    outage_active: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    outage_started_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    outage_alert_sent_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    degraded_active: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    last_alert_type: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    last_alert_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    last_recovery_alert_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_now, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_now, onupdate=_now, nullable=False
+    )
+
+
+class MonitoringAlertDelivery(Base):
+    """Zustellprotokoll eines Alarms (E-Mail oder Discord-Webhook).
+
+    Enthaelt nie die Webhook-URL und keine rohen Fehlermeldungen mit Adressen.
+    """
+
+    __tablename__ = "monitoring_alert_deliveries"
+    __table_args__ = (
+        CheckConstraint(
+            f"event_type IN ({_sql_in(MONITORING_ALERT_EVENTS)})",
+            name="ck_monitoring_alert_deliveries_event_type",
+        ),
+        CheckConstraint(
+            f"status IN ({_sql_in(MONITORING_ALERT_DELIVERY_STATUSES)})",
+            name="ck_monitoring_alert_deliveries_status",
+        ),
+        Index(
+            "ix_monitoring_alert_deliveries_channel_created",
+            "channel_id",
+            "created_at",
+        ),
+        Index(
+            "ix_monitoring_alert_deliveries_scope_created",
+            "scope",
+            "created_at",
+        ),
+        Index("ix_monitoring_alert_deliveries_target", "target_id"),
+        Index(
+            "uq_monitoring_alert_deliveries_dedup",
+            "dedup_key",
+            unique=True,
+            postgresql_where=text("dedup_key IS NOT NULL"),
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    channel_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey("monitoring_alert_channels.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    channel_type: Mapped[str] = mapped_column(String(24), nullable=False)
+    scope: Mapped[str] = mapped_column(String(16), nullable=False)
+    owner_user_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    target_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey("monitoring_targets.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    maintenance_window_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey("monitoring_maintenance_windows.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    status_incident_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey("monitoring_status_incidents.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    event_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    subject: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    status: Mapped[str] = mapped_column(String(16), default="pending", nullable=False)
+    attempt: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    response_code: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    details: Mapped[str | None] = mapped_column(Text, nullable=True)
+    dedup_key: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_now, nullable=False
+    )
+    sent_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
 
 
 class MonitoringProbeSample(Base):

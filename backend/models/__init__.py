@@ -9,6 +9,8 @@ from .role_resource_quota import RoleResourceQuota
 from .role_monitoring_quota import RoleMonitoringQuota
 from .monitoring import (
     MonitoringAlertChannel,
+    MonitoringAlertDelivery,
+    MonitoringAlertState,
     MonitoringMaintenanceWindow,
     MonitoringProbeSample,
     MonitoringRollupDaily,
@@ -189,7 +191,8 @@ from .cosmetics import (
 
 __all__ = [
     "User", "UserRole", "RoleAiLimit", "RoleAiModelAccess", "RoleVaultQuota", "RoleFrontendBuildQuota", "RoleAiProjectQuota", "RoleResourceQuota", "RoleMonitoringQuota", "AiUsageEvent", "OperationTask",
-    "MonitoringAlertChannel", "MonitoringMaintenanceWindow", "MonitoringProbeSample",
+    "MonitoringAlertChannel", "MonitoringAlertDelivery", "MonitoringAlertState",
+    "MonitoringMaintenanceWindow", "MonitoringProbeSample",
     "MonitoringRollupDaily", "MonitoringRollupHourly", "MonitoringStatusIncident",
     "MonitoringStatusIncidentUpdate", "MonitoringStatusPage", "MonitoringTarget",
     "AiProvider", "AiRouterConfig", "AiConversation", "AiMessage", "AiProject", "AiProjectFile", "AiProjectWikiPage", "AiProjectWikiChunk", "AiMcpServer", "AiActionProposal",

@@ -32,13 +32,17 @@ from models import User
 from services import audit_service, branding_service, vault_blob_service
 from services.media_gallery_service import build_webp_response
 from services.panel_settings_service import (
+    MONITORING_ALERT_DEFAULTS,
     MONITORING_RETENTION_DEFAULTS,
     PanelSettingsService,
     docs_enabled,
+    monitoring_alert_settings,
     monitoring_customer_enabled,
+    monitoring_maintenance_notifications_enabled,
     monitoring_operator_enabled,
     monitoring_retention_days,
     passes_enabled,
+    validate_monitoring_alert_setting,
     validate_monitoring_retention_days,
 )
 from services.rate_limit_settings import (
@@ -259,6 +263,8 @@ def get_settings(db: Session = Depends(get_db), _=Depends(require_global("panel.
         "monitoring_operator_enabled": monitoring_operator_enabled(),
         "monitoring_customer_enabled": monitoring_customer_enabled(),
         **{key: value for key, value in monitoring_retention_days(db=db).items()},
+        **monitoring_alert_settings(db=db),
+        "monitoring_maintenance_notifications_enabled": monitoring_maintenance_notifications_enabled(db=db),
         "default_pass_name": branding_service.get_default_pass_name(all_db),
         "shop_enabled": all_db.get("shop_enabled", "false") == "true",
         "external_shop_url": all_db.get("external_shop_url", ""),
@@ -446,6 +452,7 @@ def _save_panel_settings_batch(
                 "passes_enabled",
                 "monitoring_operator_enabled",
                 "monitoring_customer_enabled",
+                "monitoring_maintenance_notifications_enabled",
                 "shop_enabled",
                 "seasonal_enabled",
                 "desktop_app_download_enabled",
@@ -488,6 +495,11 @@ def _save_panel_settings_batch(
             if key in MONITORING_RETENTION_DEFAULTS:
                 try:
                     value = validate_monitoring_retention_days(key, value)
+                except ValueError as exc:
+                    raise HTTPException(status_code=400, detail=str(exc)) from exc
+            if key in MONITORING_ALERT_DEFAULTS:
+                try:
+                    value = validate_monitoring_alert_setting(key, value)
                 except ValueError as exc:
                     raise HTTPException(status_code=400, detail=str(exc)) from exc
             if key == RATE_LIMIT_AUTH_KEY:
