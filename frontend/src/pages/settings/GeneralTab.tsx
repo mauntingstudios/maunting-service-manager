@@ -593,7 +593,7 @@ export function GeneralTab() {
                 onChange={(e) => setSettings({ ...settings, monitoring_status_base_domain: e.target.value })}
                 disabled={!canWrite}
                 maxLength={253}
-                placeholder="status.example.de"
+                placeholder="msm.mauntingstudios.de"
               />
               <p className="msm-field-help">{t('settings.monitoring.statusBaseDomainHint')}</p>
             </div>

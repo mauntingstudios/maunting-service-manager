@@ -3849,7 +3849,7 @@
       "section": "Domain-Kontingent",
       "maxDomains": "Max. eigene Domains (leer = unbegrenzt)",
       "enabled": "Eigene Domains erlauben",
-      "hint": "Gilt nur, solange das Pass-System ausgeschaltet ist. Das Recht zum Anlegen regelt die Berechtigung 'Eigene Domains verwalten'."
+      "hint": "Gilt nur, solange das Pass-System ausgeschaltet ist. Das Recht zum Anlegen regelt die Berechtigung 'Eigene Domains anlegen, verifizieren und löschen'."
     },
     "systemNames": {
       "admin": "Admin",
@@ -5202,8 +5202,8 @@
       "operatorBrandingTitle": "Branding & Domain-Zone",
       "operatorBrandingHint": "Name und Logo kommen aus den Panel-Einstellungen ({{name}}). Kein zweites Branding.",
       "openBrandingSettings": "Branding verwalten",
-      "domainZoneTitle": "Domain-Zone",
-      "domainZoneHint": "Die Status-Zone für Kunden-Subdomains wird in den Panel-Einstellungen festgelegt.",
+      "domainZoneTitle": "Betreiber-Basisdomain",
+      "domainZoneHint": "Die Betreiber-Basisdomain für Kunden-Subdomains wird in den Panel-Einstellungen festgelegt.",
       "openGeneralSettings": "Einstellungen öffnen"
     },
     "targets": {
@@ -5600,7 +5600,7 @@
     "externalShopUrlHint": "Optionales Ziel für den Shop-Link im Panel, solange der native Shop ausgeschaltet ist.",
     "monitoring": {
       "title": "Monitoring",
-      "subtitle": "Modulschalter, Status-Zone, Aufbewahrung und Alarm-Schwellen.",
+      "subtitle": "Modulschalter, Betreiber-Basisdomain, Aufbewahrung und Alarm-Schwellen.",
       "operatorEnabled": "Betreiber-Monitoring",
       "operatorEnabledHint": "Betreiber-Statusseite, Betreiber-Wartung und Betreiber-Alarme.",
       "customerEnabled": "Kunden-Monitoring",
@@ -5610,7 +5610,7 @@
       "statusBaseDomain": "Betreiber-Basisdomain",
       "statusBaseDomainHint": "Einheitliche Basisdomain für Statusseiten-Pfade, automatische Kunden-Subdomains und Server-Subdomains, z. B. msm.mauntingstudios.de. Leer = nur Pfad-Routen.",
       "autoSubdomainEnabled": "Automatische Subdomains aktiv",
-      "autoSubdomainEnabledHint": "Nur einschalten, wenn Wildcard-DNS und TLS für die Status-Zone eingerichtet sind. Aus: Statusseiten nutzen /s/<slug>.",
+      "autoSubdomainEnabledHint": "Nur einschalten, wenn Wildcard-DNS und TLS für die Betreiber-Basisdomain eingerichtet sind. Aus: Statusseiten nutzen /s/<slug>.",
       "retentionTitle": "Aufbewahrung (Tage)",
       "probeRetention": "Rohproben",
       "hourlyRetention": "Stunden-Verdichtung",
@@ -6480,7 +6480,7 @@
     "quotaDisabled": "Nicht freigeschaltet",
     "quotaPassHint": "Die Anzahl eigener Domains richtet sich nach deiner Pass-Stufe.",
     "quotaRoleHint": "Die Anzahl eigener Domains richtet sich nach deiner Rolle.",
-    "noPermission": "Dein Konto hat nicht das Recht, Domains zu verwalten (domains.manage).",
+    "noPermission": "Dein Konto hat nicht das Recht, Domains zu verwalten.",
     "quotaDisabledHint": "Eigene Domains sind für dein Konto derzeit nicht freigeschaltet. Bitte wende dich an einen Administrator.",
     "quotaFull": "Dein Domain-Kontingent ist ausgeschöpft ({{used}}/{{max}}). Entferne eine Domain, bevor du eine neue hinzufügst.",
     "purposes": {
