@@ -6,7 +6,7 @@ und ``monitoring_alert_deliveries`` (Zustellprotokoll) an und ergaenzt
 Schwellenwert-Overrides.
 
 Revision ID: 20261216_05
-Revises: 20261216_03
+Revises: 20261216_04
 Create Date: 2026-12-16
 """
 

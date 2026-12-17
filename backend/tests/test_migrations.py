@@ -1910,6 +1910,15 @@ def test_monitoring_foundation_migration_roundtrip(pg_wegwerf):
         assert "extra_monitored_servers" in {
             c["name"] for c in insp.get_columns("shop_addons")
         }
+        incident_uniques = {
+            u["name"] for u in insp.get_unique_constraints("monitoring_status_incidents")
+        }
+        assert "uq_monitoring_status_incidents_uuid" in incident_uniques
+        incident_indexes = {
+            i["name"]: i for i in insp.get_indexes("monitoring_status_incidents")
+        }
+        assert "ix_monitoring_status_incidents_uuid" in incident_indexes
+        assert not incident_indexes["ix_monitoring_status_incidents_uuid"].get("unique")
 
         with Session(engine) as db:
             expected = {
@@ -2019,6 +2028,177 @@ def test_monitoring_probes_migration_roundtrip(pg_wegwerf):
         )
         assert "sample_uid" not in {
             c["name"] for c in insp.get_columns("monitoring_probe_samples")
+        }
+        command.upgrade(config, "head")
+    finally:
+        engine.dispose()
+        settings.database_url = vorher
+
+
+def test_monitoring_alert_pipeline_migration_roundtrip(pg_wegwerf):
+    """Migration 20261216_05 legt Alarmzustand, Zustellprotokoll und Overrides an."""
+    from pathlib import Path
+
+    from alembic import command
+    from sqlalchemy import create_engine, inspect, text
+    from sqlalchemy.exc import IntegrityError
+
+    import models  # noqa: F401
+    from config import settings
+    from database import Base
+
+    db_url = pg_wegwerf("monitoring-alert-pipeline")
+    vorher = settings.database_url
+    settings.database_url = db_url
+    config = _memory_migration_config(Path(__file__).resolve().parent.parent)
+    engine = create_engine(db_url)
+    alert_tables = {"monitoring_alert_states", "monitoring_alert_deliveries"}
+    override_cols = {
+        "alert_failure_threshold",
+        "alert_recovery_threshold",
+        "alert_cooldown_seconds",
+    }
+    try:
+        Base.metadata.create_all(engine)
+        command.stamp(config, "head")
+        command.downgrade(config, "20261216_04")
+        insp = inspect(engine)
+        assert alert_tables.isdisjoint(set(insp.get_table_names()))
+        for table in ("monitoring_targets", "monitoring_status_pages"):
+            assert override_cols.isdisjoint(
+                {c["name"] for c in insp.get_columns(table)}
+            )
+            checks = {ck["name"] for ck in insp.get_check_constraints(table)}
+            assert f"ck_{table}_alert_thresholds" not in checks
+
+        command.upgrade(config, "20261216_05")
+        insp = inspect(engine)
+        assert alert_tables <= set(insp.get_table_names())
+        for table in ("monitoring_targets", "monitoring_status_pages"):
+            assert override_cols <= {c["name"] for c in insp.get_columns(table)}
+            checks = {ck["name"] for ck in insp.get_check_constraints(table)}
+            assert f"ck_{table}_alert_thresholds" in checks
+        index_names = {i["name"] for i in insp.get_indexes("monitoring_alert_states")}
+        index_names |= {
+            i["name"] for i in insp.get_indexes("monitoring_alert_deliveries")
+        }
+        assert {
+            "ix_monitoring_alert_states_outage",
+            "ix_monitoring_alert_deliveries_channel_created",
+            "ix_monitoring_alert_deliveries_scope_created",
+            "ix_monitoring_alert_deliveries_target",
+            "uq_monitoring_alert_deliveries_dedup",
+        } <= index_names
+
+        with engine.begin() as conn:
+            target_id = conn.execute(
+                text(
+                    "INSERT INTO monitoring_targets (scope, probe_type, name, "
+                    "public_visible, timeout_seconds, enabled, created_at, updated_at) "
+                    "VALUES ('operator', 'http', 'kern', false, 10, true, now(), now()) "
+                    "RETURNING id"
+                )
+            ).scalar_one()
+        alert_state_insert = text(
+            "INSERT INTO monitoring_alert_states (target_id, created_at, updated_at) "
+            "VALUES (:target_id, now(), now())"
+        )
+        with engine.begin() as conn:
+            conn.execute(alert_state_insert, {"target_id": target_id})
+        with pytest.raises(IntegrityError):
+            with engine.begin() as conn:
+                conn.execute(alert_state_insert, {"target_id": target_id})
+
+        delivery_insert = text(
+            "INSERT INTO monitoring_alert_deliveries "
+            "(channel_type, scope, event_type, dedup_key) "
+            "VALUES ('email', 'operator', 'test', :dedup_key)"
+        )
+        with engine.begin() as conn:
+            conn.execute(delivery_insert, {"dedup_key": None})
+            conn.execute(delivery_insert, {"dedup_key": None})
+            conn.execute(delivery_insert, {"dedup_key": "kanal-1:test"})
+        with pytest.raises(IntegrityError):
+            with engine.begin() as conn:
+                conn.execute(delivery_insert, {"dedup_key": "kanal-1:test"})
+
+        command.downgrade(config, "20261216_04")
+        insp = inspect(engine)
+        assert alert_tables.isdisjoint(set(insp.get_table_names()))
+        for table in ("monitoring_targets", "monitoring_status_pages"):
+            assert override_cols.isdisjoint(
+                {c["name"] for c in insp.get_columns(table)}
+            )
+        command.upgrade(config, "head")
+    finally:
+        engine.dispose()
+        settings.database_url = vorher
+
+
+def test_maintenance_mode_migration_roundtrip(pg_wegwerf):
+    """Migration 20261217_01 ergaenzt Guardian-Wartungszustand und shutdown_servers."""
+    from pathlib import Path
+
+    from alembic import command
+    from sqlalchemy import create_engine, inspect, text
+
+    import models  # noqa: F401
+    from config import settings
+    from database import Base
+
+    db_url = pg_wegwerf("maintenance-mode")
+    vorher = settings.database_url
+    settings.database_url = db_url
+    config = _memory_migration_config(Path(__file__).resolve().parent.parent)
+    engine = create_engine(db_url)
+    try:
+        Base.metadata.create_all(engine)
+        command.stamp(config, "head")
+        command.downgrade(config, "20261216_05")
+        insp = inspect(engine)
+        assert "guardian_maintenance_json" not in {
+            c["name"] for c in insp.get_columns("servers")
+        }
+        assert "shutdown_servers" not in {
+            c["name"] for c in insp.get_columns("monitoring_maintenance_windows")
+        }
+
+        command.upgrade(config, "20261217_01")
+        insp = inspect(engine)
+        assert "guardian_maintenance_json" in {
+            c["name"] for c in insp.get_columns("servers")
+        }
+        window_cols = {
+            c["name"]: c for c in insp.get_columns("monitoring_maintenance_windows")
+        }
+        assert "shutdown_servers" in window_cols
+        assert window_cols["shutdown_servers"]["nullable"] is False
+
+        with engine.begin() as conn:
+            window_id = conn.execute(
+                text(
+                    "INSERT INTO monitoring_maintenance_windows "
+                    "(scope, title, starts_at, status, restart_on_end, created_at, updated_at) "
+                    "VALUES ('panel', 'Wartung', now(), 'scheduled', false, now(), now()) "
+                    "RETURNING id"
+                )
+            ).scalar_one()
+            shutdown = conn.execute(
+                text(
+                    "SELECT shutdown_servers FROM monitoring_maintenance_windows "
+                    "WHERE id = :id"
+                ),
+                {"id": window_id},
+            ).scalar_one()
+            assert shutdown is False
+
+        command.downgrade(config, "20261216_05")
+        insp = inspect(engine)
+        assert "guardian_maintenance_json" not in {
+            c["name"] for c in insp.get_columns("servers")
+        }
+        assert "shutdown_servers" not in {
+            c["name"] for c in insp.get_columns("monitoring_maintenance_windows")
         }
         command.upgrade(config, "head")
     finally:

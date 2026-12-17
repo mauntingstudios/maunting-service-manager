@@ -1873,3 +1873,24 @@ def test_die_migration_legt_die_zustelladressen_an(tmp_path: Path, pg_wegwerf) -
         settings.database_url = vorher
 
 
+def test_statusvorfall_uuid_hat_constraint_und_index_wie_die_migration(db: Session) -> None:
+    """Modell und Migration 20261216_03 duerfen beim Statusvorfall nicht driften.
+
+    Das Modell legte ueber ``unique=True, index=True`` einen eindeutigen Index an,
+    die Migration dagegen einen benannten Unique-Constraint plus getrennten
+    nicht-eindeutigen Index. Beide Wege muessen dasselbe Schema erzeugen.
+    """
+    inspector = inspect(db.get_bind())
+    uniques = {
+        u["name"]
+        for u in inspector.get_unique_constraints("monitoring_status_incidents")
+    }
+    assert "uq_monitoring_status_incidents_uuid" in uniques
+    indexes = {
+        i["name"]: i
+        for i in inspector.get_indexes("monitoring_status_incidents")
+    }
+    assert "ix_monitoring_status_incidents_uuid" in indexes
+    assert not indexes["ix_monitoring_status_incidents_uuid"].get("unique")
+
+
