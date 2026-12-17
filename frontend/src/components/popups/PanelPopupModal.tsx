@@ -11,6 +11,7 @@ import {
   type PopupTone,
 } from '@/api/popups'
 import { still } from '@/lib/still'
+import { istPontisApp } from '@/services/appUmgebung'
 import { useAuthStore } from '@/stores/authStore'
 
 // Markdown erst laden, wenn eine Ankündigung erscheint, nicht auf jeder Seite.
@@ -136,7 +137,13 @@ export interface PanelPopupCardProps {
   onClose?: () => void
 }
 
-export function PanelPopupCard({
+/** Pop-ups erscheinen nur in Web und MSS. In Maunting Pontis bleibt das System aus. */
+export function PanelPopupCard(props: PanelPopupCardProps) {
+  if (istPontisApp()) return null
+  return <PanelPopupInhalt {...props} />
+}
+
+function PanelPopupInhalt({
   popup: initialPopup,
   surface = 'panel',
   isPreview = false,

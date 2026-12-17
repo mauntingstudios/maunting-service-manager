@@ -11,10 +11,55 @@ vi.mock('@tauri-apps/api/core', () => ({
 }))
 
 const { nativ } = await import('./nativ')
-const { useUeberdeckungBeobachten, useStandbild, bytesZuBlob } = await import('./ueberdeckung')
+const { useUeberdeckungBeobachten, useStandbild, bytesZuBlob, panelRegistrieren } = await import('./ueberdeckung')
 const { useTabsStore } = await import('./tabsStore')
 
 const warten = (ms = 150) => act(() => new Promise((r) => setTimeout(r, ms)))
+
+function box(left: number, top: number, right: number, bottom: number): DOMRect {
+  return { left, top, right, bottom, width: right - left, height: bottom - top, x: left, y: top, toJSON: () => ({}) } as DOMRect
+}
+
+function setzeRect(el: Element, rechteck: DOMRect): void {
+  Object.defineProperty(el, 'getBoundingClientRect', { configurable: true, value: () => rechteck })
+}
+
+async function verdeckenAbwarten(ids: string[]) {
+  for (let i = 0; i < ids.length; i++) {
+    await vi.waitFor(
+      () => expect(offen.filter((o) => o.befehl === 'tab_standbild')).toHaveLength(i + 1),
+      { timeout: 5000 },
+    )
+    const standbild = offen.filter((o) => o.befehl === 'tab_standbild')[i]
+    expect(standbild.args).toEqual({ id: ids[i] })
+    standbild.fertig(new ArrayBuffer(4))
+  }
+  await vi.waitFor(
+    () =>
+      expect(
+        offen.find((o) => o.befehl === 'tabs_verdecken' && (o.args as { verdeckt?: boolean })?.verdeckt === true),
+      ).toBeDefined(),
+    { timeout: 5000 },
+  )
+  offen
+    .find((o) => o.befehl === 'tabs_verdecken' && (o.args as { verdeckt?: boolean })?.verdeckt === true)!
+    .fertig()
+}
+
+async function aufdecken(el: Element) {
+  el.remove()
+  await vi.waitFor(
+    () =>
+      expect(
+        offen.find((o) => o.befehl === 'tabs_verdecken' && (o.args as { verdeckt?: boolean })?.verdeckt === false),
+      ).toBeDefined(),
+    { timeout: 5000 },
+  )
+  offen
+    .find((o) => o.befehl === 'tabs_verdecken' && (o.args as { verdeckt?: boolean })?.verdeckt === false)!
+    .fertig()
+  await warten(300)
+}
 
 function Wurzel() {
   useUeberdeckungBeobachten()
@@ -28,6 +73,7 @@ describe('Sichtbarkeit der Tabs', () => {
     ;(window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {}
     URL.createObjectURL = vi.fn(() => 'blob:standbild')
     URL.revokeObjectURL = vi.fn()
+    panelRegistrieren(null)
     useTabsStore.setState({ aktivId: 'tab-a', split: null })
     useStandbild.setState({ bilder: {} })
   })
@@ -167,26 +213,118 @@ describe('Sichtbarkeit der Tabs', () => {
     expect(bytesZuBlob([])).toBeNull()
   })
 
-  it('ignoriert Dropdowns und Menüs innerhalb von Seitenpanels (.msb-bereich oder aside)', async () => {
+  it('ignoriert Panel-Menüs ohne Überlappung und den Vollbild-Rahmen der nativen Panel-Webview', async () => {
     useTabsStore.setState({ aktivId: 'tab-a' })
+    const main = document.createElement('main')
+    setzeRect(main, box(0, 0, 860, 800))
+    document.body.appendChild(main)
     render(<Wurzel />)
 
     const panel = document.createElement('aside')
+    panel.className = 'msb-bereich'
+    setzeRect(panel, box(860, 0, 1280, 800))
     const listbox = document.createElement('div')
     listbox.setAttribute('role', 'listbox')
-    panel.appendChild(listbox)
+    setzeRect(listbox, box(900, 100, 1200, 300))
+    const dialog = document.createElement('div')
+    dialog.setAttribute('role', 'dialog')
+    dialog.setAttribute('aria-modal', 'true')
+    setzeRect(dialog, box(880, 50, 1260, 750))
+    panel.append(listbox, dialog)
     document.body.appendChild(panel)
 
-    const portaledMenu = document.createElement('div')
-    portaledMenu.setAttribute('role', 'listbox')
-    portaledMenu.setAttribute('data-msm-in-panel', '')
-    document.body.appendChild(portaledMenu)
+    const rahmen = document.createElement('aside')
+    rahmen.setAttribute('role', 'dialog')
+    rahmen.setAttribute('aria-modal', 'true')
+    rahmen.setAttribute('data-msb-panel-rahmen', '')
+    setzeRect(rahmen, box(0, 0, 1280, 800))
+    document.body.appendChild(rahmen)
 
     await warten(250)
     // Kein tabs_verdecken aufgerufen
     expect(offen.filter((o) => o.befehl === 'tabs_verdecken')).toHaveLength(0)
 
     panel.remove()
-    portaledMenu.remove()
+    rahmen.remove()
+  })
+
+  it('verdeckt Tabs, wenn ein Menü aus dem Seitenpanel in die Seite ragt', async () => {
+    useTabsStore.setState({ aktivId: 'tab-a' })
+    const main = document.createElement('main')
+    setzeRect(main, box(0, 0, 860, 800))
+    document.body.appendChild(main)
+    render(<Wurzel />)
+
+    const menue = document.createElement('div')
+    menue.setAttribute('role', 'listbox')
+    setzeRect(menue, box(756, 100, 1076, 300))
+    // Altes Dropdown-Attribut aus dem Panel darf das Verdecken nicht mehr verhindern.
+    menue.setAttribute('data-msm-in-panel', '')
+    document.body.appendChild(menue)
+
+    await verdeckenAbwarten(['tab-a'])
+    await aufdecken(menue)
+  })
+
+  it('verdeckt Tabs, wenn ein Kalender-/Dialogfenster (role=dialog) über die Seite ragt', async () => {
+    useTabsStore.setState({ aktivId: 'tab-a' })
+    const main = document.createElement('main')
+    setzeRect(main, box(0, 0, 860, 800))
+    document.body.appendChild(main)
+    render(<Wurzel />)
+
+    const kalender = document.createElement('div')
+    kalender.setAttribute('role', 'dialog')
+    setzeRect(kalender, box(700, 120, 1020, 460))
+    document.body.appendChild(kalender)
+
+    await verdeckenAbwarten(['tab-a'])
+    await aufdecken(kalender)
+  })
+
+  it('verdeckt Tabs samt nativer Panel-Webview, wenn ein Dialog über dem Panel liegt', async () => {
+    useTabsStore.setState({ aktivId: 'tab-a' })
+    panelRegistrieren('tab-panel-whatsapp')
+    const main = document.createElement('main')
+    setzeRect(main, box(0, 0, 860, 800))
+    document.body.appendChild(main)
+    const panelWebview = document.createElement('div')
+    panelWebview.setAttribute('data-msb-panel-webview', '')
+    setzeRect(panelWebview, box(860, 0, 1280, 800))
+    document.body.appendChild(panelWebview)
+    render(<Wurzel />)
+
+    const panel = document.createElement('aside')
+    panel.className = 'msb-bereich'
+    const dialog = document.createElement('div')
+    dialog.setAttribute('role', 'dialog')
+    dialog.setAttribute('aria-modal', 'true')
+    setzeRect(dialog, box(860, 40, 1280, 760))
+    panel.appendChild(dialog)
+    document.body.appendChild(panel)
+
+    await verdeckenAbwarten(['tab-a', 'tab-panel-whatsapp'])
+    await aufdecken(panel)
+  })
+
+  it('verdeckt Tabs, wenn ein Menü über der nativen Panel-Webview liegt', async () => {
+    useTabsStore.setState({ aktivId: 'tab-a' })
+    panelRegistrieren('tab-panel-whatsapp')
+    const main = document.createElement('main')
+    setzeRect(main, box(0, 0, 860, 800))
+    document.body.appendChild(main)
+    const panelWebview = document.createElement('div')
+    panelWebview.setAttribute('data-msb-panel-webview', '')
+    setzeRect(panelWebview, box(860, 0, 1280, 800))
+    document.body.appendChild(panelWebview)
+    render(<Wurzel />)
+
+    const menue = document.createElement('div')
+    menue.setAttribute('role', 'menu')
+    setzeRect(menue, box(900, 300, 1180, 520))
+    document.body.appendChild(menue)
+
+    await verdeckenAbwarten(['tab-a', 'tab-panel-whatsapp'])
+    await aufdecken(menue)
   })
 })

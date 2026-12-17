@@ -230,7 +230,7 @@ function Vollbild({
       role="dialog"
       aria-modal="true"
       aria-label={titel}
-      data-msm-in-panel={extern ? true : undefined}
+      data-msb-panel-rahmen={extern ? true : undefined}
       className={`fixed inset-0 z-40 flex flex-col ${msm ? 'bg-surface' : 'bg-surface-container-low'} pb-[var(--msm-unten-sicher)] pl-[var(--msm-links-sicher)] pr-[var(--msm-rechts-sicher)] pt-[var(--msm-oben-sicher)]`}
     >
       <Kopf titel={titel} schliessen={() => navigate('/')} msm={msm} />

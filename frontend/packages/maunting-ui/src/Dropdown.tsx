@@ -268,7 +268,6 @@ export const Dropdown = forwardRef<HTMLDivElement, DropdownProps>(
                   // baut, prueft zusaetzlich auf
                   // `closest('[data-msm-dropdown-menu]')`.
                   data-msm-dropdown-menu=""
-                  {...(rootRef.current?.closest('.msb-bereich, aside:not([role="dialog"])') ? { 'data-msm-in-panel': '' } : {})}
                   className="z-50 flex flex-col overflow-hidden rounded-2xl border border-outline-variant/30 bg-surface-container-high/95 p-1 text-on-surface shadow-2xl backdrop-blur-2xl animate-fade-in"
                 >
                   {searchable && (
