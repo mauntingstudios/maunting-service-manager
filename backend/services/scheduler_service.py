@@ -85,6 +85,7 @@ def start_scheduler():
     _ensure_calendar_reminder_job()
     _ensure_e2ee_envelope_cleanup_job()
     _ensure_singra_dev_idle_job()
+    _ensure_maintenance_window_job()
 
 
 def _utcnow() -> datetime:
@@ -159,6 +160,11 @@ async def _restart_server_task(server_id: int) -> None:
         # durch veraltete Jobs oder Scheduler-Drift).
         if getattr(server, "is_deactivated", False):
             logger.info("Auto-restart für deaktivierten Server %s übersprungen", server_id)
+            return
+        from services.monitoring_maintenance_service import is_server_in_maintenance
+
+        if is_server_in_maintenance(db, server_id):
+            logger.info("Auto-restart für Server %s in Wartung übersprungen", server_id)
             return
         if server.status != "running":
             logger.info("Auto-restart für Server %s übersprungen (Status=%s)", server_id, server.status)
@@ -940,14 +946,21 @@ def _apply_node_heartbeat_outcomes_sync(outcomes: list[tuple]) -> None:
     db = SessionLocal()
     try:
         nodes_by_id = {n.id: n for n in db.query(Node).all()}
+        from services.monitoring_maintenance_service import is_node_in_maintenance
+
         for node_id, now_utc, ok, payload in outcomes:
             node = nodes_by_id.get(node_id)
             if node is None:
                 continue
+            maintenance_active = is_node_in_maintenance(db, node_id)
             if ok and isinstance(payload, dict):
-                node.status = "online"
+                node.status = "maintenance" if maintenance_active else "online"
                 node.last_heartbeat = now_utc
                 apply_agent_metrics(node, payload)
+            elif maintenance_active:
+                # Waehrend der Wartung bleibt der Status `maintenance`; kein
+                # Offline-Umschlag und keine Folge-Alarme.
+                node.status = "maintenance"
             else:
                 handle_node_probe_failure(db, node, now_utc)
         db.commit()
@@ -1006,6 +1019,43 @@ async def _node_heartbeat_task() -> None:
         outcomes = list(await asyncio.gather(*tasks))
 
     await asyncio.to_thread(_apply_node_heartbeat_outcomes_sync, outcomes)
+
+
+def _run_maintenance_window_tick_sync() -> None:
+    from services.monitoring_maintenance_service import process_due_maintenance_windows
+
+    db = SessionLocal()
+    try:
+        result = process_due_maintenance_windows(db)
+        if any(result.get(key) for key in ("activated", "ended", "cancelled")) or result.get("panel_renewed"):
+            logger.info("Wartungsfenster-Tick: %s", result)
+    except Exception as exc:
+        db.rollback()
+        logger.warning("Wartungsfenster-Tick fehlgeschlagen: %s", exc)
+    finally:
+        db.close()
+
+
+async def _maintenance_window_task() -> None:
+    await asyncio.to_thread(_run_maintenance_window_tick_sync)
+
+
+def _ensure_maintenance_window_job() -> None:
+    scheduler = get_scheduler()
+    job_id = "global_maintenance_windows"
+    try:
+        scheduler.remove_job(job_id)
+    except Exception:
+        pass
+    scheduler.add_job(
+        func=_maintenance_window_task,
+        trigger=IntervalTrigger(seconds=30),
+        id=job_id,
+        name="Wartungsfenster Start/Ende",
+        replace_existing=True,
+        max_instances=1,
+        coalesce=True,
+    )
 
 
 def _ensure_node_heartbeat_job() -> None:
@@ -1661,6 +1711,7 @@ def init_server_schedules(db):
     _ensure_e2ee_envelope_cleanup_job()
     _ensure_singra_dev_idle_job()
     _ensure_shop_reconcile_job()
+    _ensure_maintenance_window_job()
 
     servers = db.query(Server).all()
     for server in servers:

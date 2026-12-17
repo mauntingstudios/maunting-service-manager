@@ -268,6 +268,7 @@ class DynamicCORSMiddleware(CORSMiddleware):
 from fastapi.exceptions import RequestValidationError
 from errors import status_to_error_code
 from middleware.body_limit import BodyLimitMiddleware
+from middleware.panel_maintenance import PanelMaintenanceMiddleware
 from middleware.request_id import RequestIDMiddleware, get_request_id
 
 app.state.limiter = limiter
@@ -558,6 +559,7 @@ class SecurityHeadersMiddleware:
         await self.app(scope, receive, send_with_headers)
 
 
+app.add_middleware(PanelMaintenanceMiddleware)
 app.add_middleware(SecurityHeadersMiddleware)
 
 

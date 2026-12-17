@@ -711,6 +711,17 @@ def queue_lifecycle_operation(
                 "message": "errors.server_deactivated",
             },
         )
+    if operation in ("start", "restart"):
+        from services.monitoring_maintenance_service import is_server_in_maintenance
+
+        if is_server_in_maintenance(db, server.id):
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "server_in_maintenance",
+                    "message": "errors.server_in_maintenance",
+                },
+            )
     if not _mark_job_active(server.id):
         raise HTTPException(
             status_code=409,
@@ -1513,6 +1524,16 @@ async def restart_server_with_updates(db: Session, server: Server) -> dict:
             detail={
                 "code": "server_deactivated",
                 "message": "errors.server_deactivated",
+            },
+        )
+    from services.monitoring_maintenance_service import is_server_in_maintenance
+
+    if is_server_in_maintenance(db, server.id):
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "server_in_maintenance",
+                "message": "errors.server_in_maintenance",
             },
         )
     if not _mark_job_active(server.id):
