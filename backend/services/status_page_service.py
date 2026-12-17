@@ -314,7 +314,7 @@ def customer_history_days(db: Session, user: User) -> int:
 
 def _linked_server_id(db: Session, page: MonitoringStatusPage) -> int | None:
     """Erster oeffentlich sichtbarer Server, dem die Kunden-Statusseite dient."""
-    if page.scope != "customer" or page.owner_user_id is None:
+    if db is None or page.scope != "customer" or getattr(page, "owner_user_id", None) is None:
         return None
     target = (
         db.query(MonitoringTarget)

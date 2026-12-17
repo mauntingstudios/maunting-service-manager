@@ -52,18 +52,6 @@ export interface MonitoringStatusPageUpdate {
   alert_cooldown_seconds?: number | null
 }
 
-export interface MonitoringDomainVerifyResult {
-  verified: boolean
-  txt_ok: boolean
-  a_ok: boolean
-  actual_ips: string[]
-  expected_ips: string[]
-  expected_txt_host: string | null
-  expected_txt_value: string | null
-  caddy_applied: boolean
-  caddy_error: string | null
-}
-
 export type AlertChannelType = 'email' | 'discord_webhook'
 
 export interface MonitoringAlertChannel {
@@ -247,25 +235,6 @@ export function updateStatusPage(
   return api<MonitoringStatusPage>(statusPagePath(scope), {
     method: 'PUT',
     body: JSON.stringify(payload),
-  })
-}
-
-export function setStatusDomain(scope: MonitoringScope, domain: string): Promise<MonitoringStatusPage> {
-  return api<MonitoringStatusPage>(`${statusPagePath(scope)}/domain`, {
-    method: 'PUT',
-    body: JSON.stringify({ domain }),
-  })
-}
-
-export function verifyStatusDomain(scope: MonitoringScope): Promise<MonitoringDomainVerifyResult> {
-  return api<MonitoringDomainVerifyResult>(`${statusPagePath(scope)}/domain/verify`, {
-    method: 'POST',
-  })
-}
-
-export function removeStatusDomain(scope: MonitoringScope): Promise<MonitoringStatusPage> {
-  return api<MonitoringStatusPage>(`${statusPagePath(scope)}/domain`, {
-    method: 'DELETE',
   })
 }
 

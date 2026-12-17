@@ -42,21 +42,8 @@ export interface FrontendSettingsPatch {
   production_branch?: string
   auto_deploy?: boolean
   previews_enabled?: boolean
-  domain?: string | null
   env_production?: Record<string, string>
   env_preview?: Record<string, string>
-}
-
-export interface VerifyDomainResponse {
-  verified: boolean
-  txt_ok: boolean
-  a_ok: boolean
-  actual_ips?: string[]
-  expected_ip?: string | null
-  expected_txt_host?: string
-  expected_txt_value?: string
-  caddy_applied?: boolean
-  caddy_error?: string | null
 }
 
 export const frontendApi = {
@@ -68,12 +55,6 @@ export const frontendApi = {
       method: 'PATCH',
       body: JSON.stringify(payload),
     }),
-
-  verifyDomain: (serverId: number) =>
-    api<VerifyDomainResponse>(
-      `/servers/${serverId}/frontend/domain/verify`,
-      { method: 'POST' },
-    ),
 
   toggleOnline: (serverId: number, online: boolean) =>
     api<{ online: boolean }>(`/servers/${serverId}/frontend/online`, {

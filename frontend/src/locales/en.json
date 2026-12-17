@@ -3849,7 +3849,7 @@
       "section": "Domain quota",
       "maxDomains": "Max custom domains (empty = unlimited)",
       "enabled": "Allow custom domains",
-      "hint": "Applies only while the Pass system is disabled. The permission 'Manage own domains' controls who may add domains."
+      "hint": "Applies only while the Pass system is disabled. The permission 'Create, verify and delete own domains' controls who may add domains."
     },
     "systemNames": {
       "admin": "Admin",
@@ -5202,8 +5202,8 @@
       "operatorBrandingTitle": "Branding & domain zone",
       "operatorBrandingHint": "Name and logo come from the panel settings ({{name}}). No second branding.",
       "openBrandingSettings": "Manage branding",
-      "domainZoneTitle": "Domain zone",
-      "domainZoneHint": "The status zone for customer subdomains is set in the panel settings.",
+      "domainZoneTitle": "Operator base domain",
+      "domainZoneHint": "The operator base domain for customer subdomains is set in the panel settings.",
       "openGeneralSettings": "Open settings"
     },
     "targets": {
@@ -5600,7 +5600,7 @@
     "externalShopUrlHint": "Optional destination for the shop link in the panel while the native shop is off.",
     "monitoring": {
       "title": "Monitoring",
-      "subtitle": "Module switches, status zone, retention and alert thresholds.",
+      "subtitle": "Module switches, operator base domain, retention and alert thresholds.",
       "operatorEnabled": "Operator monitoring",
       "operatorEnabledHint": "Operator status page, operator maintenance and operator alerts.",
       "customerEnabled": "Customer monitoring",
@@ -5610,7 +5610,7 @@
       "statusBaseDomain": "Operator base domain",
       "statusBaseDomainHint": "Unified base domain for status page paths, automatic customer subdomains and server subdomains, e.g. msm.mauntingstudios.de. Empty = path routes only.",
       "autoSubdomainEnabled": "Automatic subdomains enabled",
-      "autoSubdomainEnabledHint": "Enable only when wildcard DNS and TLS are set up for the status zone. Off: status pages use /s/<slug>.",
+      "autoSubdomainEnabledHint": "Enable only when wildcard DNS and TLS are set up for the operator base domain. Off: status pages use /s/<slug>.",
       "retentionTitle": "Retention (days)",
       "probeRetention": "Raw probes",
       "hourlyRetention": "Hourly rollups",
@@ -6480,7 +6480,7 @@
     "quotaDisabled": "Not enabled",
     "quotaPassHint": "The number of custom domains depends on your pass tier.",
     "quotaRoleHint": "The number of custom domains depends on your role.",
-    "noPermission": "Your account does not have permission to manage domains (domains.manage).",
+    "noPermission": "Your account does not have permission to manage domains.",
     "quotaDisabledHint": "Custom domains are currently not enabled for your account. Contact an administrator.",
     "quotaFull": "Your domain quota is exhausted ({{used}}/{{max}}). Remove a domain before adding a new one.",
     "purposes": {

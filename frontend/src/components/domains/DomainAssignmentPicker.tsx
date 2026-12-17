@@ -42,6 +42,7 @@ export function DomainAssignmentPicker({
   const [domains, setDomains] = useState<UserDomain[]>([])
   const [loading, setLoading] = useState(true)
   const [denied, setDenied] = useState(false)
+  const [loadError, setLoadError] = useState(false)
   const [selectedDomainId, setSelectedDomainId] = useState('')
   const [busy, setBusy] = useState<'assign' | 'verify' | 'remove' | null>(null)
 
@@ -50,9 +51,12 @@ export function DomainAssignmentPicker({
       const rows = await domainsApi.list()
       setDomains(rows)
       setDenied(false)
+      setLoadError(false)
     } catch (err: unknown) {
       if (err instanceof SanitizedApiError && err.status === 403) {
         setDenied(true)
+      } else {
+        setLoadError(true)
       }
     } finally {
       setLoading(false)
@@ -157,6 +161,26 @@ export function DomainAssignmentPicker({
 
   if (denied) {
     return <p className="text-xs text-on-surface-variant">{t('domains.picker.noPermission')}</p>
+  }
+
+  if (loadError) {
+    return (
+      <div className="flex flex-wrap items-center gap-2 text-xs text-on-surface-variant">
+        <span className="text-status-destructive">{t('domains.loadFailed')}</span>
+        <Button
+          type="button"
+          variant="secondary"
+          size="sm"
+          onClick={() => {
+            setLoading(true)
+            setLoadError(false)
+            void load()
+          }}
+        >
+          {t('common.retry')}
+        </Button>
+      </div>
+    )
   }
 
   if (assignment) {

@@ -2546,10 +2546,12 @@ Installationen sind diese Betriebspunkte wichtig:
 
 ### Migrationen
 
-Die vier Revisionen `20261216_03` (Grundlagen), `20261216_04` (Proben und
-Zielstatus), `20261216_05` (Alarm-Pipeline) und `20261217_01` (Wartungsmodus)
-laufen beim Panel-Start über den Schema-Manager (`initialize_or_upgrade_schema`)
-und damit auch nach einem Update. Vor einem Update trotzdem ein
+Die sechs Revisionen `20261216_03` (Grundlagen), `20261216_04` (Proben und
+Zielstatus), `20261216_05` (Alarm-Pipeline), `20261217_01` (Wartungsmodus),
+`20261217_02` (zentrale Domain-Tabellen, `pass_plans.max_domains`,
+`role_domain_quotas`) und `20261217_03` (Status-Domains und Basiszonen in den
+Domain-Kern) laufen beim Panel-Start über den Schema-Manager
+(`initialize_or_upgrade_schema`) und damit auch nach einem Update. Vor einem Update trotzdem ein
 PostgreSQL-Backup anlegen.
 
 ### Caddy und `install.sh`
@@ -2583,6 +2585,22 @@ Eigene Status-Domains bekommen getrennte Vhosts unter `/etc/caddy/conf.d/`, die
 das Panel über den Root-Helfer `/usr/local/sbin/msm-caddy` (`apply-status`,
 `remove-status`) pflegt. `install.sh` und `update.sh` richten den Helfer ein.
 
+### Zentrale Domain-Verwaltung
+
+Eigene Domains werden zentral im Profil unter **Profil → Domains** gepflegt
+(`GET/POST /api/domains`, `POST /api/domains/{id}/verify`, Zuordnungen unter
+`/api/domains/{id}/assignments`). Das Recht dazu regelt die globale Berechtigung
+`domains.manage`; die Anzahl folgt bei aktivem Pass der Stufe
+(`pass_plans.max_domains`) und bei ausgeschaltetem Pass dem Rollen-Kontingent
+(`role_domain_quotas`), der Inhaber bleibt unbegrenzt. Eine Domain wird per
+TXT-Eintrag `_msm-verify.<domain>` (`msm-verify=<token>`) verifiziert;
+Zuordnungen (Zwecke `server_web`, `server_connect`, `ai_project_prod`,
+`monitoring_status`) verlangen zusätzlich einen passenden A-Record. Die
+Zuordnung setzt Server-, KI-Projekt- und Statusseiten-Domains zentral und
+synchronisiert die bisherigen Domain-Felder in den Fachtabellen. Die
+Migrationen `20261217_02` und `20261217_03` legen die Tabellen an und überführen
+bestehende Status-Domains.
+
 ### Scheduler-Jobs
 
 Im Worker-Modus (`MSM_WORKER_MODE=worker`) laufen im `msm-worker`:
@@ -2605,17 +2623,19 @@ E-Mail-Zustellung: Resend (`resend_api_key`) oder SMTP (`smtp_host`,
 `failed` mit `email_not_configured` protokolliert. Discord funktioniert ohne
 SMTP, braucht aber ausgehendes HTTPS zu Discord.
 
-### Status-Zone: Wildcard-DNS und TLS
+### Betreiber-Basisdomain: Wildcard-DNS und TLS
 
-Die automatische Status-Zone (`monitoring_status_base_domain`, Fallback
-`cloudflare_default_zone`) erzeugt **keine** DNS-Einträge und **kein**
-Wildcard-Zertifikat. Für `<slug>.<zone>` muss der Betreiber `*.<zone>` beim
-DNS-Anbieter auf den Panel-Server zeigen lassen und Caddy so einrichten, dass es
-die Wildcard-Domain mit gültigem Zertifikat ausliefert (Wildcard-Zertifikat oder
-On-Demand-TLS). Ohne diesen Schritt bleibt die Seite über `/s/<slug>`
-erreichbar. Eigene Status-Domains werden per TXT (`_msm-verify.<domain>`) und
-A-Record auf eine Panel-IP verifiziert; danach schreibt das Panel den Vhost und
-Caddy stellt das Zertifikat für diese Domain automatisch aus.
+Die Betreiber-Basisdomain (`monitoring_status_base_domain`) erzeugt **keine**
+DNS-Einträge und **kein** Wildcard-Zertifikat; ein Fallback auf
+`cloudflare_default_zone` findet nicht statt (die Cloudflare-Standardzone dient
+nur Cloudflare-DNS-Einträgen wie Spiel-Subdomains). Für `<slug>.<basisdomain>`
+muss der Betreiber `*.<basisdomain>` beim DNS-Anbieter auf den Panel-Server
+zeigen lassen und Caddy so einrichten, dass es die Wildcard-Domain mit gültigem
+Zertifikat ausliefert (Wildcard-Zertifikat oder On-Demand-TLS). Ohne diesen
+Schritt bleibt die Seite über `/s/<slug>` erreichbar. Eigene Status-Domains
+werden per TXT (`_msm-verify.<domain>`) und A-Record auf eine Panel-IP
+verifiziert; danach schreibt das Panel den Vhost und Caddy stellt das Zertifikat
+für diese Domain automatisch aus.
 
 ---
 
