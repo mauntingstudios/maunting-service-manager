@@ -89,6 +89,7 @@ from routers import (
     passes_router,
     cosmetics_router,
     monitoring_router,
+    domains_router,
     status_pages_router,
 )
 from middleware.rate_limit import MsmRateLimitMiddleware, _retry_after_seconds, limiter, auth_rate_limit
@@ -682,6 +683,7 @@ app.include_router(browser_wetter_router)
 app.include_router(passes_router)
 app.include_router(cosmetics_router)
 app.include_router(monitoring_router)
+app.include_router(domains_router)
 app.include_router(status_pages_router)
 from routers.metrics import router as metrics_router
 app.include_router(metrics_router)

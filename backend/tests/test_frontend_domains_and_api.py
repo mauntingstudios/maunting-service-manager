@@ -29,15 +29,15 @@ def _make_srv(db: Session, tmp_path: Path, name: str = "MyApp", port: int = 2808
     return srv
 
 
-def test_operator_preview_subdomain_prefers_frontend_preview_domain_with_fallback(
+def test_operator_preview_subdomain_uses_unified_base_domain_without_legacy_fallback(
     db: Session, tmp_path: Path
 ) -> None:
     srv = _make_srv(db, tmp_path, name="Shop App")
     PanelSettingsService.set("cloudflare_default_zone", "panel.example.de")
-    PanelSettingsService.set("frontend_preview_domain", "")
-    assert frontend_domain_service.build_preview_subdomain(srv, "feat-cart") == "feat-cart--shop-app.panel.example.de"
+    PanelSettingsService.set("frontend_preview_domain", "legacy.example.de")
+    assert frontend_domain_service.build_preview_subdomain(srv, "feat-cart") is None
 
-    PanelSettingsService.set("frontend_preview_domain", "apps.example.de")
+    PanelSettingsService.set("monitoring_status_base_domain", "apps.example.de")
     assert frontend_domain_service.build_preview_subdomain(srv, "feat-cart") == "feat-cart--shop-app.apps.example.de"
 
 

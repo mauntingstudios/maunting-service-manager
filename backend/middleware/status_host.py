@@ -36,20 +36,39 @@ def _is_ip_literal(host: str) -> bool:
 
 
 def _lookup_custom_status_host(host: str) -> tuple[str, str | None] | None:
-    """Sucht eine verifizierte Statusseite zu einem Custom-Domain-Host."""
+    """Sucht eine aktive zentrale Status-Zuordnung (Altspalte nur als Fallback)."""
     from database import SessionLocal
-    from models import MonitoringStatusPage
+    from models import DomainAssignment, MonitoringStatusPage, UserDomain
 
     session = SessionLocal()
     try:
-        page = (
-            session.query(MonitoringStatusPage)
+        assignment = (
+            session.query(DomainAssignment)
+            .join(UserDomain, UserDomain.id == DomainAssignment.domain_id)
             .filter(
-                MonitoringStatusPage.custom_domain == host,
-                MonitoringStatusPage.custom_domain_verified.is_(True),
+                DomainAssignment.hostname == host,
+                DomainAssignment.purpose == "monitoring_status",
+                DomainAssignment.target_type == "status_page",
+                DomainAssignment.state == "active",
+                UserDomain.verified.is_(True),
             )
             .first()
         )
+        page = None
+        if assignment is not None:
+            try:
+                page = session.get(MonitoringStatusPage, int(assignment.target_id))
+            except (TypeError, ValueError):
+                page = None
+        if page is None:
+            page = (
+                session.query(MonitoringStatusPage)
+                .filter(
+                    MonitoringStatusPage.custom_domain == host,
+                    MonitoringStatusPage.custom_domain_verified.is_(True),
+                )
+                .first()
+            )
         if page is None:
             return None
         if page.scope == "operator":

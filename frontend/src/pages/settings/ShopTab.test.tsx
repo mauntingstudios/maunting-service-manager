@@ -281,10 +281,12 @@ describe('ShopTab', () => {
     fireEvent.click(
       screen.getByRole('switch', { name: i18n.t('settings.shop.lifecycle.autoSubdomainEnabled') }),
     )
-    const zoneInput = screen.getByLabelText(
-      i18n.t('settings.shop.lifecycle.autoSubdomainZone'),
-    )
-    fireEvent.change(zoneInput, { target: { value: 'play.example.gg' } })
+    expect(
+      screen.queryByLabelText(i18n.t('settings.shop.lifecycle.autoSubdomainZone')),
+    ).toBeNull()
+    expect(
+      screen.getByText(i18n.t('settings.shop.lifecycle.autoSubdomainZoneCentralHint')),
+    ).toBeInTheDocument()
     fireEvent.click(
       screen.getByRole('button', { name: i18n.t('settings.shop.lifecycle.speichern') }),
     )
@@ -301,13 +303,6 @@ describe('ShopTab', () => {
         expect.objectContaining({
           method: 'PUT',
           body: expect.stringContaining('"subscription_discount_percent":12'),
-        }),
-      )
-      expect(apiMock).toHaveBeenCalledWith(
-        '/shop/admin/lifecycle-settings',
-        expect.objectContaining({
-          method: 'PUT',
-          body: expect.stringContaining('"auto_subdomain_zone":"play.example.gg"'),
         }),
       )
     })

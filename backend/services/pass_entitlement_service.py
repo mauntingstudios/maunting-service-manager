@@ -128,6 +128,7 @@ def _default_plan_specs() -> list[dict[str, Any]]:
             "monitoring_custom_domain_enabled": False,
             "monitoring_uptime_history_days": 7,
             "monitoring_discord_alerts_enabled": False,
+            "max_domains": 0,
             "feature_flags_json": None,
         },
         {
@@ -183,6 +184,7 @@ def _default_plan_specs() -> list[dict[str, Any]]:
             "monitoring_custom_domain_enabled": True,
             "monitoring_uptime_history_days": 30,
             "monitoring_discord_alerts_enabled": True,
+            "max_domains": 1,
             "feature_flags_json": None,
         },
         {
@@ -238,6 +240,7 @@ def _default_plan_specs() -> list[dict[str, Any]]:
             "monitoring_custom_domain_enabled": True,
             "monitoring_uptime_history_days": 90,
             "monitoring_discord_alerts_enabled": True,
+            "max_domains": 5,
             "feature_flags_json": None,
         },
         {
@@ -293,6 +296,7 @@ def _default_plan_specs() -> list[dict[str, Any]]:
             "monitoring_custom_domain_enabled": True,
             "monitoring_uptime_history_days": 365,
             "monitoring_discord_alerts_enabled": True,
+            "max_domains": None,
             "feature_flags_json": None,
         },
     ]

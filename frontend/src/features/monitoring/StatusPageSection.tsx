@@ -1,26 +1,21 @@
 import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useNavigate } from 'react-router-dom'
-import { Copy, ExternalLink, RefreshCw, Save, Trash2 } from 'lucide-react'
+import { Copy, ExternalLink, Save } from 'lucide-react'
 import { Badge, Button, Input, Spinner, Switch, Textarea, Zustandsflaeche } from '@maunting/ui'
 import { API_ORIGIN } from '@/config/api'
 import { SanitizedApiError } from '@/api/client'
 import {
   getStatusPage,
-  removeStatusDomain,
-  setStatusDomain,
   updateStatusPage,
-  verifyStatusDomain,
-  type MonitoringDomainVerifyResult,
   type MonitoringQuota,
   type MonitoringScope,
   type MonitoringStatusPage,
 } from '@/api/monitoring'
-import { confirm } from '@/stores/confirmStore'
+import { DomainAssignmentPicker } from '@/components/domains/DomainAssignmentPicker'
 import { toast } from '@/stores/toastStore'
 import { usePublicSettingsStore } from '@/stores/publicSettingsStore'
 import { useHasPermission } from '@/hooks/useHasPermission'
-import { still } from '@/lib/still'
 import { parseOptionalInt, statusUrl } from './format'
 
 interface StatusPageSectionProps {
@@ -51,9 +46,6 @@ export function StatusPageSection({ scope, quota }: StatusPageSectionProps) {
   const [failureThreshold, setFailureThreshold] = useState('')
   const [recoveryThreshold, setRecoveryThreshold] = useState('')
   const [cooldownSeconds, setCooldownSeconds] = useState('')
-  const [domainInput, setDomainInput] = useState('')
-  const [domainBusy, setDomainBusy] = useState<'save' | 'verify' | 'remove' | null>(null)
-  const [verifyResult, setVerifyResult] = useState<MonitoringDomainVerifyResult | null>(null)
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -67,7 +59,6 @@ export function StatusPageSection({ scope, quota }: StatusPageSectionProps) {
       setFailureThreshold(thresholdText(res.alert_failure_threshold))
       setRecoveryThreshold(thresholdText(res.alert_recovery_threshold))
       setCooldownSeconds(thresholdText(res.alert_cooldown_seconds))
-      setDomainInput(res.custom_domain ?? '')
     } catch (err: unknown) {
       setLoadError(true)
       toast.error(err instanceof SanitizedApiError ? err.message : t('monitoring.statusPage.loadFailed'))
@@ -77,19 +68,8 @@ export function StatusPageSection({ scope, quota }: StatusPageSectionProps) {
   }, [scope, t])
 
   useEffect(() => {
-    setVerifyResult(null)
     void load()
   }, [load])
-
-  const refreshPage = async () => {
-    try {
-      const fresh = await getStatusPage(scope)
-      setPage(fresh)
-      setDomainInput(fresh.custom_domain ?? '')
-    } catch (err: unknown) {
-      still(err, 'StatusPageSection.refreshPage')
-    }
-  }
 
   const copyValue = (value: string) => {
     void navigator.clipboard?.writeText(value)
@@ -121,61 +101,6 @@ export function StatusPageSection({ scope, quota }: StatusPageSectionProps) {
       toast.error(err instanceof SanitizedApiError ? err.message : t('monitoring.saveFailed'))
     } finally {
       setSaving(false)
-    }
-  }
-
-  const handleDomainSave = async () => {
-    const domain = domainInput.trim()
-    if (!domain || !page) return
-    setDomainBusy('save')
-    try {
-      const res = await setStatusDomain(scope, domain)
-      setPage((prev) => (prev ? { ...prev, ...res } : res))
-      setDomainInput(res.custom_domain ?? '')
-      setVerifyResult(null)
-      toast.success(t('monitoring.domain.saved'))
-    } catch (err: unknown) {
-      toast.error(err instanceof SanitizedApiError ? err.message : t('monitoring.domain.saveFailed'))
-    } finally {
-      setDomainBusy(null)
-    }
-  }
-
-  const handleVerify = async () => {
-    if (!page?.custom_domain) return
-    setDomainBusy('verify')
-    try {
-      const res = await verifyStatusDomain(scope)
-      setVerifyResult(res)
-      if (res.verified) toast.success(t('monitoring.domain.verifiedToast'))
-      else toast.error(t('monitoring.domain.notVerifiedToast'))
-      await refreshPage()
-    } catch (err: unknown) {
-      toast.error(err instanceof SanitizedApiError ? err.message : t('monitoring.domain.verifyFailed'))
-    } finally {
-      setDomainBusy(null)
-    }
-  }
-
-  const handleDomainRemove = async () => {
-    const ok = await confirm({
-      title: t('monitoring.domain.removeTitle'),
-      message: t('monitoring.domain.removeMessage'),
-      confirmText: t('common.delete'),
-      danger: true,
-    })
-    if (!ok) return
-    setDomainBusy('remove')
-    try {
-      const res = await removeStatusDomain(scope)
-      setPage((prev) => (prev ? { ...prev, ...res } : res))
-      setDomainInput('')
-      setVerifyResult(null)
-      toast.success(t('monitoring.domain.removed'))
-    } catch (err: unknown) {
-      toast.error(err instanceof SanitizedApiError ? err.message : t('monitoring.domain.removeFailed'))
-    } finally {
-      setDomainBusy(null)
     }
   }
 
@@ -472,181 +397,24 @@ export function StatusPageSection({ scope, quota }: StatusPageSectionProps) {
       )}
 
       <div className="msm-card space-y-4 p-6">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div>
-            <h3 className="font-headline text-headline-sm text-primary">
-              {t('monitoring.domain.title')}
-            </h3>
-            <p className="mt-1 text-xs text-on-surface-variant">{t('monitoring.domain.hint')}</p>
-          </div>
-          {page.custom_domain && (
-            <Badge variant={page.custom_domain_verified ? 'success' : 'warning'}>
-              {page.custom_domain_verified
-                ? t('monitoring.domain.verified')
-                : t('monitoring.domain.notVerifiedBadge')}
-            </Badge>
-          )}
+        <div>
+          <h3 className="font-headline text-headline-sm text-primary">
+            {t('monitoring.domain.title')}
+          </h3>
+          <p className="mt-1 text-xs text-on-surface-variant">{t('monitoring.domain.centralHint')}</p>
         </div>
-
-        {!page.custom_domain_enabled && scope === 'customer' ? (
-          <div className="space-y-3">
-            <p className="text-sm text-on-surface-variant">{t('monitoring.domain.locked')}</p>
-            {page.custom_domain && (
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-outline-variant/35 bg-surface-container-low/60 p-4">
-                <span className="break-all font-mono text-sm text-on-surface">
-                  {page.custom_domain}
-                </span>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  className="text-status-destructive"
-                  onClick={() => void handleDomainRemove()}
-                  disabled={domainBusy !== null}
-                >
-                  {domainBusy === 'remove' ? (
-                    <Spinner />
-                  ) : (
-                    <Trash2 className="h-4 w-4" aria-hidden="true" />
-                  )}
-                  {t('monitoring.domain.remove')}
-                </Button>
-              </div>
-            )}
-          </div>
-        ) : (
-          <>
-            <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
-              <div className="flex-1">
-                <Input
-                  label={t('monitoring.domain.inputLabel')}
-                  placeholder="status.example.com"
-                  value={domainInput}
-                  onChange={(event) => setDomainInput(event.target.value)}
-                  disabled={domainBusy !== null}
-                  maxLength={253}
-                />
-              </div>
-              <div className="flex flex-wrap gap-2">
-                <Button
-                  type="button"
-                  variant="secondary"
-                  onClick={() => void handleDomainSave()}
-                  disabled={
-                    domainBusy !== null ||
-                    !domainInput.trim() ||
-                    domainInput.trim() === (page.custom_domain ?? '')
-                  }
-                >
-                  {domainBusy === 'save' ? <Spinner /> : <Save className="h-4 w-4" aria-hidden="true" />}
-                  {t('monitoring.domain.save')}
-                </Button>
-                {page.custom_domain && (
-                  <>
-                    <Button
-                      type="button"
-                      onClick={() => void handleVerify()}
-                      disabled={domainBusy !== null}
-                    >
-                      {domainBusy === 'verify' ? (
-                        <Spinner />
-                      ) : (
-                        <RefreshCw className="h-4 w-4" aria-hidden="true" />
-                      )}
-                      {t('monitoring.domain.verify')}
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      className="text-status-destructive"
-                      onClick={() => void handleDomainRemove()}
-                      disabled={domainBusy !== null}
-                    >
-                      <Trash2 className="h-4 w-4" aria-hidden="true" />
-                      {t('monitoring.domain.remove')}
-                    </Button>
-                  </>
-                )}
-              </div>
-            </div>
-
-            {page.custom_domain && (
-              <div className="space-y-2 rounded-xl border border-outline-variant/35 bg-surface-container-low/60 p-4 text-sm">
-                <p className="font-medium text-on-surface">{t('monitoring.domain.dnsTitle')}</p>
-                <p className="text-xs text-on-surface-variant">{t('monitoring.domain.dnsHint')}</p>
-                {page.expected_txt_host && page.expected_txt_value && (
-                  <div className="space-y-1.5">
-                    <p className="text-xs uppercase tracking-wider text-on-surface-variant">
-                      {t('monitoring.domain.txtRecord')}
-                    </p>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <code className="break-all font-mono text-xs">{page.expected_txt_host}</code>
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="ghost"
-                        onClick={() => copyValue(page.expected_txt_host ?? '')}
-                      >
-                        <Copy className="h-3.5 w-3.5" aria-hidden="true" />
-                        {t('monitoring.copy')}
-                      </Button>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <code className="break-all font-mono text-xs">{page.expected_txt_value}</code>
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="ghost"
-                        onClick={() => copyValue(page.expected_txt_value ?? '')}
-                      >
-                        <Copy className="h-3.5 w-3.5" aria-hidden="true" />
-                        {t('monitoring.copy')}
-                      </Button>
-                    </div>
-                  </div>
-                )}
-                <p className="text-xs text-on-surface-variant">{t('monitoring.domain.aRecordHint')}</p>
-              </div>
-            )}
-
-            {verifyResult && (
-              <div
-                className="space-y-1.5 rounded-xl border border-outline-variant/35 bg-surface-container-low/60 p-4 text-xs"
-                role="status"
-              >
-                <p className="text-sm font-medium text-on-surface">
-                  {verifyResult.verified
-                    ? t('monitoring.domain.verifyOk')
-                    : t('monitoring.domain.verifyFailed')}
-                </p>
-                <p>
-                  {t('monitoring.domain.txtStatus', {
-                    status: verifyResult.txt_ok
-                      ? t('monitoring.domain.ok')
-                      : t('monitoring.domain.missing'),
-                  })}
-                </p>
-                <p>
-                  {t('monitoring.domain.aStatus', {
-                    status: verifyResult.a_ok
-                      ? t('monitoring.domain.ok')
-                      : t('monitoring.domain.missing'),
-                  })}
-                </p>
-                {verifyResult.actual_ips.length > 0 && (
-                  <p>{t('monitoring.domain.actualIps', { ips: verifyResult.actual_ips.join(', ') })}</p>
-                )}
-                {verifyResult.expected_ips.length > 0 && (
-                  <p>{t('monitoring.domain.expectedIps', { ips: verifyResult.expected_ips.join(', ') })}</p>
-                )}
-                {verifyResult.caddy_error && (
-                  <p className="text-status-destructive">
-                    {t('monitoring.domain.caddyError', { error: verifyResult.caddy_error })}
-                  </p>
-                )}
-              </div>
-            )}
-          </>
+        {!page.custom_domain_enabled && scope === 'customer' && (
+          <p className="text-sm text-on-surface-variant">{t('monitoring.domain.locked')}</p>
         )}
+        <DomainAssignmentPicker
+          targetType="status_page"
+          targetId={String(page.id)}
+          purpose="monitoring_status"
+          allowAssign={scope === 'operator' || page.custom_domain_enabled}
+          onChanged={() => {
+            void load()
+          }}
+        />
       </div>
     </div>
   )

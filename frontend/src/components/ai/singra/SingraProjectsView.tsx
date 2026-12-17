@@ -147,16 +147,13 @@ export function SingraProjectsView({
   const [selectedTargetServerId, setSelectedTargetServerId] = useState<string>('')
   const [releaseNotes, setReleaseNotes] = useState('')
   const [publishing, setPublishing] = useState(false)
-  const [publishDomainMode, setPublishDomainMode] = useState<'ip' | 'cloudflare' | 'external'>('ip')
-  const [publishDomain, setPublishDomain] = useState('')
+  const [publishDomainAssignmentId, setPublishDomainAssignmentId] = useState('')
   const [publishMode, setPublishMode] = useState<'fullstack_split' | 'frontend' | 'backend'>('fullstack_split')
   const [publishEnableDb, setPublishEnableDb] = useState(true)
   const [publishApiPath, setPublishApiPath] = useState('/api/*')
   const [publishBackendProxyUrl, setPublishBackendProxyUrl] = useState('')
   const [publishOptions, setPublishOptions] = useState<AiProjectPublishOptions | null>(null)
   const [publishBindIp, setPublishBindIp] = useState<string>('')
-  const [publishCfZoneId, setPublishCfZoneId] = useState<string>('')
-  const [publishCfSubdomain, setPublishCfSubdomain] = useState<string>('')
   const [publishMergeToMain, setPublishMergeToMain] = useState<boolean>(false)
 
   // Singra Dev-Sandbox, Tests & Deployment Engine state
@@ -743,25 +740,18 @@ export function SingraProjectsView({
           if (!publishBindIp && opts.default_ip) {
             setPublishBindIp(opts.default_ip)
           }
-          if (opts.cloudflare_zones.length > 0 && !publishCfZoneId) {
-            setPublishCfZoneId(opts.cloudflare_zones[0].id)
+          const assignments = opts.domain_assignments ?? []
+          if (assignments.length === 0) {
+            setPublishDomainAssignmentId('')
+          } else if (!assignments.some((a) => String(a.id) === publishDomainAssignmentId)) {
+            setPublishDomainAssignmentId(String(assignments[0].id))
           }
         })
         .catch((err: unknown) => {
           still(err, 'singra.projects.publishOptions')
         })
     }
-  }, [publishModalOpen, selectedId, selectedNodeId, publishBindIp, publishCfZoneId, selectedTargetServerId])
-
-  useEffect(() => {
-    if (publishDomainMode === 'cloudflare' && publishOptions?.cloudflare_zones) {
-      const zone = publishOptions.cloudflare_zones.find((z) => z.id === publishCfZoneId)
-      if (zone) {
-        const sub = publishCfSubdomain.trim()
-        setPublishDomain(sub ? `${sub}.${zone.name}` : zone.name)
-      }
-    }
-  }, [publishDomainMode, publishCfSubdomain, publishCfZoneId, publishOptions])
+  }, [publishModalOpen, selectedId, selectedNodeId, publishBindIp, publishDomainAssignmentId, selectedTargetServerId])
 
   const handleCreateProject = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -1179,13 +1169,13 @@ export function SingraProjectsView({
       selectedNodeId === '__auto__'
         ? 'automatisch (lokale Haupt-Node)'
         : availableNodes.find((n) => n.id === selectedNodeId)?.name ?? selectedNodeId
-    const domain = publishDomain.trim()
-    const reach =
-      publishDomainMode === 'cloudflare'
-        ? `über Cloudflare${domain ? ` unter ${domain}` : ''} (DNS bitte direkt einrichten, falls das Cloudflare-Werkzeug verfügbar ist)`
-        : publishDomainMode === 'external'
-          ? `über meine eigene Domain${domain ? ` ${domain}` : ''} (erkläre mir bitte Schritt für Schritt, was ich bei meinem Domain-Anbieter eintragen muss)`
-          : 'erst einmal direkt über IP-Adresse und Port'
+    const selectedAssignment = (publishOptions?.domain_assignments ?? []).find(
+      (a) => String(a.id) === publishDomainAssignmentId,
+    )
+    const domain = selectedAssignment?.hostname ?? ''
+    const reach = domain
+      ? `über die verifizierte eigene Domain ${domain}`
+      : 'über die Betreiber-Adresse mit Pfad'
     const modeLabel =
       publishMode === 'fullstack_split'
         ? 'Getrenntes Fullstack-Deployment (Frontend über Caddy + Backend im Docker-Container)'
@@ -1206,9 +1196,9 @@ export function SingraProjectsView({
       '',
       'Ablauf:',
       '1. Prüfe den aktuellen Stand mit `test_project` und behebe Fehler, bevor du veröffentlichst.',
-      `2. Veröffentliche mit \`publish_production\` (mode="${publishMode}", node_id="${selectedNodeId}"${domain ? `, domain="${domain}"` : ''}, enable_database=${publishEnableDb}${publishApiPath ? `, api_path="${publishApiPath.trim()}"` : ''}${publishBackendProxyUrl ? `, backend_proxy_url="${publishBackendProxyUrl.trim()}"` : ''}).`,
+      `2. Veröffentliche mit \`publish_production\` (mode="${publishMode}", node_id="${selectedNodeId}"${selectedAssignment ? `, domain_assignment_id=${selectedAssignment.id}` : ''}, enable_database=${publishEnableDb}${publishApiPath ? `, api_path="${publishApiPath.trim()}"` : ''}${publishBackendProxyUrl ? `, backend_proxy_url="${publishBackendProxyUrl.trim()}"` : ''}).`,
       '3. Prüfe, ob das Projekt danach erreichbar ist, und nenne mir Adresse und Port.',
-      '4. Führe mich in einfachen Worten durch die Domain-Einrichtung (A-Record oder CNAME, welche IP, welcher Port) oder richte sie über Cloudflare selbst ein.',
+      '4. Falls eine eigene Domain gewählt wurde, prüfe die zentrale Domain-Zuordnung; sonst nenne mir die Betreiber-Adresse mit Pfad.',
     ]
       .filter(Boolean)
       .join('\n')
@@ -1225,7 +1215,7 @@ export function SingraProjectsView({
         node_id: selectedNodeId === '__auto__' ? null : selectedNodeId,
         release_notes: releaseNotes.trim() || null,
         mode: publishMode,
-        domain: publishDomain.trim() || null,
+        domain_assignment_id: publishDomainAssignmentId ? Number(publishDomainAssignmentId) : null,
         enable_database: publishEnableDb,
         api_path: publishApiPath.trim() || '/api/*',
         backend_proxy_url: publishBackendProxyUrl.trim() || null,
@@ -1865,14 +1855,8 @@ export function SingraProjectsView({
         publishOptions={publishOptions}
         releaseNotes={releaseNotes}
         setReleaseNotes={setReleaseNotes}
-        publishDomainMode={publishDomainMode}
-        setPublishDomainMode={setPublishDomainMode}
-        publishCfZoneId={publishCfZoneId}
-        setPublishCfZoneId={setPublishCfZoneId}
-        publishCfSubdomain={publishCfSubdomain}
-        setPublishCfSubdomain={setPublishCfSubdomain}
-        publishDomain={publishDomain}
-        setPublishDomain={setPublishDomain}
+        publishDomainAssignmentId={publishDomainAssignmentId}
+        setPublishDomainAssignmentId={setPublishDomainAssignmentId}
         publishMergeToMain={publishMergeToMain}
         setPublishMergeToMain={setPublishMergeToMain}
         latestTestPassed={latestTestPassed}

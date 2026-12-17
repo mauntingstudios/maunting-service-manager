@@ -567,11 +567,29 @@ def _save_panel_settings_batch(
             elif key == "cloudflare_enabled":
                 updates[key] = "true" if bool(value) else "false"
             elif key == "cloudflare_default_zone":
-                updates[key] = str(value).strip()[:253]
+                from services import domain_service
+                from services.frontend_domain_service import _DOMAIN_RE
+
+                cleaned_zone = str(value).strip()[:253]
+                candidate = cleaned_zone.lower().rstrip(".")
+                if candidate and _DOMAIN_RE.match(candidate):
+                    domain_service.assert_operator_domain_allowed(db, candidate)
+                updates[key] = cleaned_zone
             elif key == "monitoring_status_base_domain":
+                from services import domain_service
                 from services.frontend_domain_service import normalize_status_base_domain
 
-                updates[key] = normalize_status_base_domain(str(value))
+                normalized = normalize_status_base_domain(str(value))
+                if normalized:
+                    domain_service.assert_operator_domain_allowed(db, normalized)
+                updates[key] = normalized
+            elif key == "panel_url":
+                from services import domain_service
+
+                candidate = domain_service._hostname_from_url(str(value))
+                if candidate:
+                    domain_service.assert_operator_domain_allowed(db, candidate)
+                updates[key] = str(value)
             elif key == "proactive_enabled":
                 updates["proactive_enabled"] = "true"
             else:

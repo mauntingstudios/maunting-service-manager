@@ -224,7 +224,7 @@ export function CloudflareTab() {
 
           <div>
             <label className="block font-label-md text-label-md text-on-surface-variant mb-1.5 uppercase tracking-wider">
-              {t('settings.cloudflare.defaultZoneLabel', { defaultValue: 'Standard-Zone (Domain)' })}
+              {t('settings.cloudflare.defaultZoneLabel', { defaultValue: 'Cloudflare-Standardzone' })}
             </label>
             {zoneOptions.length > 0 ? (
               <Dropdown
@@ -243,7 +243,7 @@ export function CloudflareTab() {
             )}
             <p className="msm-field-help">
               {t('settings.cloudflare.zoneHint', {
-                defaultValue: 'Wird für automatische Subdomains verwendet: {spiel}-{name}.{zone}',
+                defaultValue: 'Nur für Cloudflare-DNS-Einträge wie Spiel-Subdomains. Die Betreiber-Basisdomain für Status- und Server-Routen wird unter Allgemein gepflegt.',
               })}
             </p>
           </div>

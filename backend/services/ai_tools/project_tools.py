@@ -104,6 +104,7 @@ _WORKSPACE = _function(
             "release_notes": {"type": "string", "maxLength": 500},
             "mode": {"type": "string", "enum": ["auto", "frontend", "backend", "fullstack_split"]},
             "domain": {"type": "string", "maxLength": 160},
+            "domain_assignment_id": {"type": "integer", "minimum": 1},
             "enable_database": {"type": "boolean"},
             "backend_proxy_url": {"type": "string", "maxLength": 240},
             "api_path": {"type": "string", "maxLength": 120},
@@ -497,6 +498,13 @@ def projekt_werkzeug(
             notes = str(arguments.get("message") or arguments.get("release_notes") or "").strip() or None
             mode = str(arguments.get("mode") or "").strip() or None
             domain = str(arguments.get("domain") or "").strip() or None
+            raw_assignment_id = arguments.get("domain_assignment_id")
+            try:
+                domain_assignment_id = (
+                    int(raw_assignment_id) if raw_assignment_id is not None else None
+                )
+            except (TypeError, ValueError):
+                domain_assignment_id = None
             enable_db = arguments.get("enable_database")
             if enable_db is not None:
                 enable_db = bool(enable_db)
@@ -512,6 +520,7 @@ def projekt_werkzeug(
                 release_notes=notes,
                 mode=mode,
                 domain=domain,
+                domain_assignment_id=domain_assignment_id,
                 enable_database=enable_db,
                 backend_proxy_url=proxy_url,
                 api_path=api_p,

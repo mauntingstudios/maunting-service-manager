@@ -42,6 +42,8 @@ vi.mock('@/api/rbac', () => ({
     setRoleResourceQuota: vi.fn(),
     getRoleMonitoringQuota: vi.fn(),
     setRoleMonitoringQuota: vi.fn(),
+    getRoleDomainQuota: vi.fn(),
+    setRoleDomainQuota: vi.fn(),
   },
 }))
 
@@ -130,6 +132,14 @@ describe('Roles Vorschau-Modus', () => {
       monitoring_custom_domain_enabled: false,
       monitoring_uptime_history_days: 7,
       monitoring_discord_alerts_enabled: false,
+    })
+    vi.mocked(rbacApi.getRoleDomainQuota).mockReset().mockResolvedValue({
+      domains_enabled: true,
+      max_domains: null,
+    })
+    vi.mocked(rbacApi.setRoleDomainQuota).mockReset().mockResolvedValue({
+      domains_enabled: true,
+      max_domains: null,
     })
   })
 

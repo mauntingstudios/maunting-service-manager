@@ -498,7 +498,7 @@ def test_customer_status_stacks_servers_respects_visibility_and_quota_depth(
     # SEO
     assert "<title>Kunde Status – Status</title>" in html
     assert '<meta name="description" content="Status der veröffentlichten Server.">' in html
-    assert '<link rel="canonical" href="https://panel.example.de/s/kunde-eins">' in html
+    assert f'<link rel="canonical" href="https://panel.example.de/{server_a.id}/status">' in html
     assert '<meta name="robots" content="index,follow">' in html
     assert 'property="og:url"' in html
     # Sichtbarkeit + keine Leaks + kein Branding/Widget
@@ -730,6 +730,38 @@ def test_status_csp_strict_and_embed_framing_exception(db: Session, client: Test
     health = client.get("/api/health")
     assert "frame-ancestors 'none'" in health.headers["content-security-policy"]
     assert health.headers["x-frame-options"] == "DENY"
+
+
+def test_customer_status_page_uses_server_id_path_fallback(
+    db: Session, client: TestClient, regular_user: User, test_server: Server
+) -> None:
+    page = _make_customer_page(db, regular_user, slug="mein-status", published=True)
+    target = MonitoringTarget(
+        scope="customer",
+        probe_type="tcp",
+        name="Spielserver",
+        user_id=regular_user.id,
+        server_id=test_server.id,
+        status_page_id=page.id,
+        target_host="127.0.0.1",
+        target_port=25565,
+        public_visible=True,
+        enabled=True,
+    )
+    db.add(target)
+    db.commit()
+    db.refresh(target)
+
+    urls = status_page_service.public_urls(db, page)
+    assert urls["path_url"] == f"/{test_server.id}/status"
+    assert urls["server_path_url"] == f"/{test_server.id}/status"
+    assert urls["canonical_url"] == f"https://panel.example.de/{test_server.id}/status"
+
+    res = client.get(f"/{test_server.id}/status")
+    assert res.status_code == 200
+    assert "Kunde Status" in res.text
+    # Unbekannte IDs liefern weiterhin 404.
+    assert client.get("/999999/status").status_code == 404
 
 
 def test_robots_and_sitemap_only_published_pages(db: Session, client: TestClient, regular_user: User) -> None:

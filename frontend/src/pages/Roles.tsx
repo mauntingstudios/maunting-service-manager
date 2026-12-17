@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useNavigate } from 'react-router-dom'
 import { Eye, Plus, Trash2, Pencil, X } from 'lucide-react'
-import { rbacApi, type RoleAiProjectQuota, type RoleMonitoringQuota, type RoleResourceQuota } from '@/api/rbac'
+import { rbacApi, type RoleAiProjectQuota, type RoleDomainQuota, type RoleMonitoringQuota, type RoleResourceQuota } from '@/api/rbac'
 import { PassActiveQuotaBanner } from '@/components/passes/PassActiveQuotaBanner'
 import { toast } from '@/stores/toastStore'
 import { confirm } from '@/stores/confirmStore'
@@ -53,6 +53,7 @@ interface RoleFormProps {
     aiProjectQuota?: RoleAiProjectQuota,
     resourceQuota?: RoleResourceQuota,
     monitoringQuota?: RoleMonitoringQuota,
+    domainQuota?: RoleDomainQuota,
   ) => Promise<void>
   onCancel: () => void
 }
@@ -79,6 +80,8 @@ function RoleForm({ catalog, initial, onSubmit, onCancel }: RoleFormProps) {
   const [monitoringCustomDomain, setMonitoringCustomDomain] = useState(false)
   const [monitoringUptimeDays, setMonitoringUptimeDays] = useState('7')
   const [monitoringDiscordAlerts, setMonitoringDiscordAlerts] = useState(false)
+  const [domainsEnabled, setDomainsEnabled] = useState(true)
+  const [maxDomains, setMaxDomains] = useState('')
   const [saving, setSaving] = useState(false)
 
   useEffect(() => {
@@ -94,6 +97,8 @@ function RoleForm({ catalog, initial, onSubmit, onCancel }: RoleFormProps) {
       setMonitoringCustomDomain(false)
       setMonitoringUptimeDays('7')
       setMonitoringDiscordAlerts(false)
+      setDomainsEnabled(true)
+      setMaxDomains('')
       return
     }
     if (passesEnabled) return
@@ -102,8 +107,9 @@ function RoleForm({ catalog, initial, onSubmit, onCancel }: RoleFormProps) {
       rbacApi.getRoleAiProjectQuota(initial.id),
       rbacApi.getRoleResourceQuota(initial.id),
       rbacApi.getRoleMonitoringQuota(initial.id),
+      rbacApi.getRoleDomainQuota(initial.id),
     ])
-      .then(([q, rq, mq]) => {
+      .then(([q, rq, mq, dq]) => {
         if (!active) return
         setMaxProjects(q.max_projects)
         setMaxStorageMb(q.max_storage_mb)
@@ -120,6 +126,8 @@ function RoleForm({ catalog, initial, onSubmit, onCancel }: RoleFormProps) {
         setMonitoringCustomDomain(Boolean(mq.monitoring_custom_domain_enabled))
         setMonitoringUptimeDays(String(mq.monitoring_uptime_history_days))
         setMonitoringDiscordAlerts(Boolean(mq.monitoring_discord_alerts_enabled))
+        setDomainsEnabled(Boolean(dq.domains_enabled))
+        setMaxDomains(dq.max_domains != null ? String(dq.max_domains) : '')
       })
       .catch((err: unknown) => {
         if (!active) return
@@ -176,6 +184,12 @@ function RoleForm({ catalog, initial, onSubmit, onCancel }: RoleFormProps) {
               monitoring_custom_domain_enabled: monitoringCustomDomain,
               monitoring_uptime_history_days: parseRequired(monitoringUptimeDays, 7, 3650),
               monitoring_discord_alerts_enabled: monitoringDiscordAlerts,
+            },
+        passesEnabled
+          ? undefined
+          : {
+              domains_enabled: domainsEnabled,
+              max_domains: parseLimit(maxDomains),
             },
       )
     } finally {
@@ -384,6 +398,33 @@ function RoleForm({ catalog, initial, onSubmit, onCancel }: RoleFormProps) {
               aria-label={t('roles.monitoringQuota.discordAlerts')}
             />
           </div>
+          <div className="md:col-span-2 space-y-1 border-t border-outline-variant/20 pt-4">
+            <p className="font-headline text-body-md font-semibold text-primary">
+              {t('roles.domainQuota.section')}
+            </p>
+            <p className="text-xs text-on-surface-variant">{t('roles.domainQuota.hint')}</p>
+          </div>
+          <Input
+            label={t('roles.domainQuota.maxDomains')}
+            type="number"
+            min={0}
+            max={10000}
+            value={maxDomains}
+            placeholder={t('passes.unlimited')}
+            onChange={(e) => setMaxDomains(e.target.value)}
+            disabled={saving || isAdminRole}
+          />
+          <div className="flex items-center justify-between gap-3 rounded-xl border border-outline-variant/30 bg-surface-container-lowest/50 p-3">
+            <span className="text-sm font-medium text-on-surface">
+              {t('roles.domainQuota.enabled')}
+            </span>
+            <Switch
+              checked={domainsEnabled}
+              onCheckedChange={setDomainsEnabled}
+              disabled={saving || isAdminRole}
+              aria-label={t('roles.domainQuota.enabled')}
+            />
+          </div>
         </div>
       )}
 
@@ -452,6 +493,7 @@ export function Roles() {
     aiProjectQuota?: RoleAiProjectQuota,
     resourceQuota?: RoleResourceQuota,
     monitoringQuota?: RoleMonitoringQuota,
+    domainQuota?: RoleDomainQuota,
   ) => {
     try {
       const created = await rbacApi.createRole({ name, description, permissions, color, icon })
@@ -459,6 +501,7 @@ export function Roles() {
         if (aiProjectQuota) await rbacApi.setRoleAiProjectQuota(created.id, aiProjectQuota)
         if (resourceQuota) await rbacApi.setRoleResourceQuota(created.id, resourceQuota)
         if (monitoringQuota) await rbacApi.setRoleMonitoringQuota(created.id, monitoringQuota)
+        if (domainQuota) await rbacApi.setRoleDomainQuota(created.id, domainQuota)
       }
       toast.success(t('roles.created'))
       setCreating(false)
@@ -478,6 +521,7 @@ export function Roles() {
     aiProjectQuota?: RoleAiProjectQuota,
     resourceQuota?: RoleResourceQuota,
     monitoringQuota?: RoleMonitoringQuota,
+    domainQuota?: RoleDomainQuota,
   ) => {
     try {
       await rbacApi.updateRole(role.id, {
@@ -491,6 +535,7 @@ export function Roles() {
         if (aiProjectQuota) await rbacApi.setRoleAiProjectQuota(role.id, aiProjectQuota)
         if (resourceQuota) await rbacApi.setRoleResourceQuota(role.id, resourceQuota)
         if (monitoringQuota) await rbacApi.setRoleMonitoringQuota(role.id, monitoringQuota)
+        if (domainQuota) await rbacApi.setRoleDomainQuota(role.id, domainQuota)
       }
       toast.success(t('roles.updated'))
       setEditing(null)
@@ -678,7 +723,7 @@ export function Roles() {
         <RoleForm
           catalog={catalog}
           initial={editing}
-          onSubmit={(n, d, p, c, i, q, rq, mq) => handleUpdate(editing, n, d, p, c, i, q, rq, mq)}
+          onSubmit={(n, d, p, c, i, q, rq, mq, dq) => handleUpdate(editing, n, d, p, c, i, q, rq, mq, dq)}
           onCancel={() => setEditing(null)}
         />
       )}

@@ -553,24 +553,10 @@ def _execute_phases(
             meta[f"{environment}_frontend_port"] = fe_port
         if domain:
             meta[f"{environment}_domain"] = domain
-            from services import cloudflare_service
-            if cloudflare_service.is_configured():
-                try:
-                    import asyncio
-                    public_ip = getattr(chosen_node, "public_bind_ip", None) or "127.0.0.1"
-                    if public_ip and public_ip != "127.0.0.1":
-                        asyncio.run(
-                            cloudflare_service.create_dns_record(
-                                zone_id=None,
-                                name=domain,
-                                rtype="A",
-                                content=public_ip,
-                                proxied=True,
-                            )
-                        )
-                        logger.info("Cloudflare DNS-Record fuer %s -> %s automatisch angelegt.", domain, public_ip)
-                except Exception as cf_err:
-                    logger.warning("Cloudflare DNS-Aktualisierung meldet: %s", cf_err)
+            meta[f"{environment}_web_url"] = f"https://{domain}"
+            meta[f"{environment}_domain_assignment_id"] = options.get(
+                "domain_assignment_id"
+            )
         ai_project_service._save_env_metadata(ws, meta)
 
     except SingraBuildError as exc:

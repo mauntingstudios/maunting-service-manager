@@ -198,6 +198,17 @@ def _server_response(
     from services.node_service import effective_server_runtime_status, is_node_offline
 
     data = ServerResponse.model_validate(server)
+    if db is not None:
+        try:
+            from services import domain_service
+
+            connect_hostname = domain_service.resolve_server_connect_hostname(
+                db, server
+            )
+            if connect_hostname:
+                data.public_hostname = connect_hostname
+        except Exception:
+            pass
     desk = wallpaper
     if desk is None and db is not None:
         desk = wallpaper_service.resolve_wallpaper(db, server)

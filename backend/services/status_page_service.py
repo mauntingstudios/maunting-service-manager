@@ -17,7 +17,7 @@ from typing import Any
 from xml.sax.saxutils import escape as xml_escape
 
 from fastapi import Request
-from sqlalchemy import and_, func, or_
+from sqlalchemy import and_, case, func, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -265,18 +265,110 @@ def customer_page_for_public(db: Session, slug: str) -> tuple[MonitoringStatusPa
     return page, user
 
 
+def customer_page_for_server(
+    db: Session, server_id: int
+) -> tuple[MonitoringStatusPage, User] | None:
+    """Oeffentliche Kunden-Statusseite fuer die Pfad-Ansicht ``/<server-id>/status``."""
+    targets = (
+        db.query(MonitoringTarget)
+        .filter(
+            MonitoringTarget.scope == "customer",
+            MonitoringTarget.server_id == server_id,
+            MonitoringTarget.enabled.is_(True),
+            MonitoringTarget.public_visible.is_(True),
+        )
+        .order_by(MonitoringTarget.id.asc())
+        .all()
+    )
+    for target in targets:
+        page = None
+        if target.status_page_id is not None:
+            page = db.get(MonitoringStatusPage, target.status_page_id)
+        if page is None and target.user_id is not None:
+            page = (
+                db.query(MonitoringStatusPage)
+                .filter(
+                    MonitoringStatusPage.scope == "customer",
+                    MonitoringStatusPage.owner_user_id == target.user_id,
+                )
+                .first()
+            )
+        if (
+            page is None
+            or page.scope != "customer"
+            or not page.published
+            or page.owner_user_id is None
+        ):
+            continue
+        user = db.get(User, page.owner_user_id)
+        if user is not None:
+            return page, user
+    return None
+
+
 def customer_history_days(db: Session, user: User) -> int:
     quota = monitoring_quota_service.resolve(db, user)
     days = int(getattr(quota, "monitoring_uptime_history_days", DEFAULT_CUSTOMER_HISTORY_DAYS) or DEFAULT_CUSTOMER_HISTORY_DAYS)
     return max(1, min(365, days))
 
 
-def public_urls(db: Session, page: MonitoringStatusPage, *, request: Request | None = None) -> dict[str, Any]:
+def _linked_server_id(db: Session, page: MonitoringStatusPage) -> int | None:
+    """Erster oeffentlich sichtbarer Server, dem die Kunden-Statusseite dient."""
+    if page.scope != "customer" or page.owner_user_id is None:
+        return None
+    target = (
+        db.query(MonitoringTarget)
+        .filter(
+            MonitoringTarget.scope == "customer",
+            MonitoringTarget.user_id == page.owner_user_id,
+            MonitoringTarget.enabled.is_(True),
+            MonitoringTarget.public_visible.is_(True),
+            MonitoringTarget.server_id.isnot(None),
+            or_(
+                MonitoringTarget.status_page_id == page.id,
+                MonitoringTarget.status_page_id.is_(None),
+            ),
+        )
+        .order_by(
+            case((MonitoringTarget.status_page_id == page.id, 0), else_=1),
+            MonitoringTarget.server_id.asc(),
+        )
+        .first()
+    )
+    return int(target.server_id) if target is not None and target.server_id else None
+
+
+def public_urls(
+    db: Session,
+    page: MonitoringStatusPage,
+    *,
+    request: Request | None = None,
+    path_override: str | None = None,
+) -> dict[str, Any]:
+    from services import domain_service
+
     base = frontend_domain_service.panel_public_base_url(request)
     zone = frontend_domain_service.resolve_status_base_domain(db=db) if page.scope == "customer" else None
     auto_subdomain = refresh_auto_subdomain(page, db)
-    path_url = "/status" if page.scope == "operator" else (f"/s/{page.slug}" if page.slug else None)
-    custom = page.custom_domain if page.custom_domain_verified and page.custom_domain else None
+    server_id = _linked_server_id(db, page)
+    if page.scope == "operator":
+        path_url = "/status"
+    elif path_override:
+        path_url = path_override
+    elif page.slug:
+        path_url = f"/{server_id}/status" if server_id else f"/s/{page.slug}"
+    else:
+        path_url = None
+    custom = None
+    page_id = getattr(page, "id", None)
+    if page_id is not None:
+        assignment = domain_service.active_assignment(
+            db, "monitoring_status", "status_page", str(page_id)
+        )
+        if assignment is not None:
+            custom = assignment.hostname
+    if not custom and page.custom_domain_verified and page.custom_domain:
+        custom = page.custom_domain
     if custom:
         canonical = f"https://{custom}/"
     elif auto_subdomain:
@@ -287,10 +379,11 @@ def public_urls(db: Session, page: MonitoringStatusPage, *, request: Request | N
         canonical = path_url or "/"
     return {
         "path_url": path_url,
+        "server_path_url": f"/{server_id}/status" if server_id else None,
         "canonical_url": canonical,
         "auto_subdomain": auto_subdomain,
-        "custom_domain": page.custom_domain,
-        "custom_domain_verified": bool(page.custom_domain_verified),
+        "custom_domain": custom or page.custom_domain,
+        "custom_domain_verified": bool(custom),
         "status_zone": zone,
     }
 
@@ -769,24 +862,27 @@ def _aggregate_server_bars(target_bars: dict[int, list[dict[str, Any]]], target_
 
 
 def build_customer_context(
-    db: Session, page: MonitoringStatusPage, user: User, *, request: Request | None = None
+    db: Session,
+    page: MonitoringStatusPage,
+    user: User,
+    *,
+    request: Request | None = None,
+    server_id: int | None = None,
 ) -> dict[str, Any]:
     now = _now()
-    targets = (
-        db.query(MonitoringTarget)
-        .filter(
-            MonitoringTarget.scope == "customer",
-            MonitoringTarget.user_id == user.id,
-            MonitoringTarget.enabled.is_(True),
-            MonitoringTarget.public_visible.is_(True),
-            or_(
-                MonitoringTarget.status_page_id == page.id,
-                MonitoringTarget.status_page_id.is_(None),
-            ),
-        )
-        .order_by(MonitoringTarget.name.asc())
-        .all()
+    query = db.query(MonitoringTarget).filter(
+        MonitoringTarget.scope == "customer",
+        MonitoringTarget.user_id == user.id,
+        MonitoringTarget.enabled.is_(True),
+        MonitoringTarget.public_visible.is_(True),
+        or_(
+            MonitoringTarget.status_page_id == page.id,
+            MonitoringTarget.status_page_id.is_(None),
+        ),
     )
+    if server_id is not None:
+        query = query.filter(MonitoringTarget.server_id == server_id)
+    targets = query.order_by(MonitoringTarget.name.asc()).all()
     days = customer_history_days(db, user)
     samples = _latest_samples(db, [target.id for target in targets])
     uptime = _uptime_bars_context(db, targets, days=days)
@@ -888,7 +984,12 @@ def build_customer_context(
     else:
         overall_status = "unknown"
 
-    urls = public_urls(db, page, request=request)
+    urls = public_urls(
+        db,
+        page,
+        request=request,
+        path_override=f"/{server_id}/status" if server_id is not None else None,
+    )
     page_title = (page.title or "").strip() or "Statusseite"
     meta_description = (page.description or "").strip() or "Aktueller Status und Uptime der veröffentlichten Server."
     return {
@@ -999,6 +1100,7 @@ def robots_txt(*, request: Request | None = None) -> str:
         "User-agent: *",
         "Allow: /status",
         "Allow: /s/",
+        "Allow: /*/status",
         "Disallow: /api/",
     ]
     if base:
@@ -1023,10 +1125,11 @@ def page_admin_payload(db: Session, page: MonitoringStatusPage, *, user: User | 
         "alert_recovery_threshold": page.alert_recovery_threshold,
         "alert_cooldown_seconds": page.alert_cooldown_seconds,
         "path_url": urls["path_url"],
+        "server_path_url": urls.get("server_path_url"),
         "canonical_url": urls["canonical_url"],
         "auto_subdomain": urls["auto_subdomain"],
-        "custom_domain": page.custom_domain,
-        "custom_domain_verified": bool(page.custom_domain_verified),
+        "custom_domain": urls["custom_domain"],
+        "custom_domain_verified": bool(urls["custom_domain_verified"]),
         "custom_domain_verification_token": token,
         "custom_domain_enabled": custom_enabled,
         "expected_txt_host": f"_msm-verify.{page.custom_domain}" if page.custom_domain and token else None,
