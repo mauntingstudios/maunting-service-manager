@@ -1,0 +1,924 @@
+"""Oeffentliche SSR-Statusseiten: Datenaufbereitung, URLs und Templates.
+
+Die Ansichtsmodelle enthalten ausschliesslich oeffentlich freigegebene Felder.
+Interne Guardian-Vorfaelle (``Incident``), Hostnamen, IPs, Container-IDs,
+E-Mail-Adressen, ``operator_note`` oder ``target_url`` gelangen nie in die
+Templates.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+from xml.sax.saxutils import escape as xml_escape
+
+from fastapi import Request
+from fastapi.templating import Jinja2Templates
+from sqlalchemy import and_, func, or_
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from models import (
+    MonitoringMaintenanceWindow,
+    MonitoringProbeSample,
+    MonitoringRollupDaily,
+    MonitoringStatusIncident,
+    MonitoringStatusIncidentUpdate,
+    MonitoringStatusPage,
+    MonitoringTarget,
+    Node,
+    Server,
+    User,
+)
+from services import branding_service, frontend_domain_service, monitoring_quota_service
+from services.panel_settings_service import (
+    monitoring_customer_enabled,
+    monitoring_operator_enabled,
+)
+
+TEMPLATES_DIR = Path(__file__).resolve().parent.parent / "templates"
+_templates: Jinja2Templates | None = None
+
+OPERATOR_HISTORY_DAYS = 90
+DEFAULT_CUSTOMER_HISTORY_DAYS = 7
+
+_STATUS_LABELS = {
+    "operational": "Betriebsbereit",
+    "degraded": "Beeinträchtigt",
+    "outage": "Störung",
+    "maintenance": "Wartung",
+    "unknown": "Unbekannt",
+}
+_OVERALL_LABELS = {
+    "operational": ("Alle Systeme betriebsbereit", "ok"),
+    "degraded": ("Beeinträchtigung", "warn"),
+    "outage": ("Störung", "bad"),
+    "maintenance": ("Wartung läuft", "maintenance"),
+    "unknown": ("Status wird ermittelt", "neutral"),
+}
+_INCIDENT_STATUS_LABELS = {
+    "investigating": "Wird untersucht",
+    "identified": "Identifiziert",
+    "monitoring": "Überwachung",
+    "resolved": "Behoben",
+}
+_INCIDENT_IMPACT_LABELS = {
+    "none": "Keine Auswirkung",
+    "minor": "Gering",
+    "major": "Weitgehend",
+    "critical": "Kritisch",
+}
+_MAINTENANCE_SCOPE_LABELS = {
+    "server": "Server",
+    "node": "Node",
+    "component": "Komponente",
+    "panel": "Panel",
+}
+_PROBE_GROUP_LABELS = {
+    "http": "Web-Dienste",
+    "tcp": "Netzwerkdienste",
+    "udp_mapping": "Portweiterleitungen",
+    "process": "Prozesse",
+    "minecraft_status": "Minecraft-Dienste",
+    "minecraft_query": "Minecraft-Dienste",
+    "source_query": "Spielserver-Abfragen",
+    "health_check": "Panel-Dienste",
+    "node_check": "Nodes",
+    "module_check": "Module",
+}
+_PROBE_GROUP_ORDER = tuple(dict.fromkeys(_PROBE_GROUP_LABELS.values()))
+
+
+def _tpl() -> Jinja2Templates:
+    global _templates
+    if _templates is None:
+        _templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
+    return _templates
+
+
+def render_template(request: Request, name: str, context: dict[str, Any], *, status_code: int = 200):
+    context = {**context, "request": request}
+    return _tpl().TemplateResponse(request, name, context, status_code=status_code)
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _aware(value: datetime | None) -> datetime | None:
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
+def _iso(value: datetime | None) -> str | None:
+    aware = _aware(value)
+    return aware.isoformat() if aware else None
+
+
+def _human_dt(value: datetime | None) -> str:
+    aware = _aware(value)
+    if aware is None:
+        return ""
+    return aware.strftime("%d.%m.%Y, %H:%M UTC")
+
+
+def _slugify_username(username: str, fallback_id: int | None = None) -> str:
+    raw = (username or "").strip().lower()
+    cleaned = re.sub(r"[^a-z0-9]+", "-", raw).strip("-")
+    if not cleaned:
+        cleaned = f"nutzer-{fallback_id}" if fallback_id else "nutzer"
+    return cleaned[:48].strip("-") or "nutzer"
+
+
+def _unique_slug(db: Session, base: str, *, exclude_id: int | None = None) -> str:
+    slug = base
+    suffix = 2
+    while True:
+        query = db.query(MonitoringStatusPage).filter(
+            MonitoringStatusPage.slug == slug,
+            MonitoringStatusPage.scope == "customer",
+        )
+        if exclude_id is not None:
+            query = query.filter(MonitoringStatusPage.id != exclude_id)
+        if query.first() is None:
+            return slug
+        tail = f"-{suffix}"
+        slug = base[: max(1, 48 - len(tail))] + tail
+        suffix += 1
+
+
+def refresh_auto_subdomain(page: MonitoringStatusPage) -> str | None:
+    if page.scope != "customer" or not page.slug:
+        page.auto_subdomain = None
+        return None
+    zone = frontend_domain_service.resolve_status_base_domain()
+    page.auto_subdomain = f"{page.slug}.{zone}" if zone else None
+    return page.auto_subdomain
+
+
+def ensure_customer_page(db: Session, user: User) -> MonitoringStatusPage:
+    page = (
+        db.query(MonitoringStatusPage)
+        .filter(
+            MonitoringStatusPage.owner_user_id == user.id,
+            MonitoringStatusPage.scope == "customer",
+        )
+        .first()
+    )
+    if page is None:
+        base = _slugify_username(user.username, user.id)
+        page = MonitoringStatusPage(
+            scope="customer",
+            owner_user_id=user.id,
+            slug=_unique_slug(db, base),
+            published=False,
+        )
+        db.add(page)
+        try:
+            db.flush()
+        except IntegrityError:
+            db.rollback()
+            page = (
+                db.query(MonitoringStatusPage)
+                .filter(
+                    MonitoringStatusPage.owner_user_id == user.id,
+                    MonitoringStatusPage.scope == "customer",
+                )
+                .first()
+            )
+            if page is None:
+                raise
+    elif not page.slug:
+        page.slug = _unique_slug(db, _slugify_username(user.username, user.id), exclude_id=page.id)
+    refresh_auto_subdomain(page)
+    db.flush()
+    return page
+
+
+def ensure_operator_page(db: Session) -> MonitoringStatusPage:
+    page = db.query(MonitoringStatusPage).filter(MonitoringStatusPage.scope == "operator").first()
+    if page is None:
+        page = MonitoringStatusPage(scope="operator", owner_user_id=None, published=True)
+        db.add(page)
+        try:
+            db.flush()
+        except IntegrityError:
+            db.rollback()
+            page = db.query(MonitoringStatusPage).filter(MonitoringStatusPage.scope == "operator").one()
+    if page.scope != "operator":
+        page.scope = "operator"
+    return page
+
+
+def operator_page_for_public(db: Session) -> MonitoringStatusPage | None:
+    page = db.query(MonitoringStatusPage).filter(MonitoringStatusPage.scope == "operator").first()
+    if page is None:
+        return MonitoringStatusPage(scope="operator", owner_user_id=None, published=True, title=None, description=None)
+    if not page.published:
+        return None
+    return page
+
+
+def customer_page_for_public(db: Session, slug: str) -> tuple[MonitoringStatusPage, User] | None:
+    page = (
+        db.query(MonitoringStatusPage)
+        .filter(
+            MonitoringStatusPage.scope == "customer",
+            MonitoringStatusPage.slug == slug,
+        )
+        .first()
+    )
+    if page is None or not page.published or page.owner_user_id is None:
+        return None
+    user = db.get(User, page.owner_user_id)
+    if user is None:
+        return None
+    return page, user
+
+
+def customer_history_days(db: Session, user: User) -> int:
+    quota = monitoring_quota_service.resolve(db, user)
+    days = int(getattr(quota, "monitoring_uptime_history_days", DEFAULT_CUSTOMER_HISTORY_DAYS) or DEFAULT_CUSTOMER_HISTORY_DAYS)
+    return max(1, min(365, days))
+
+
+def public_urls(db: Session, page: MonitoringStatusPage, *, request: Request | None = None) -> dict[str, Any]:
+    base = frontend_domain_service.panel_public_base_url(request)
+    zone = frontend_domain_service.resolve_status_base_domain() if page.scope == "customer" else None
+    auto_subdomain = f"{page.slug}.{zone}" if page.scope == "customer" and page.slug and zone else None
+    path_url = "/status" if page.scope == "operator" else (f"/s/{page.slug}" if page.slug else None)
+    custom = page.custom_domain if page.custom_domain_verified and page.custom_domain else None
+    if custom:
+        canonical = f"https://{custom}/"
+    elif auto_subdomain:
+        canonical = f"https://{auto_subdomain}/"
+    elif base and path_url:
+        canonical = f"{base}{path_url}"
+    else:
+        canonical = path_url or "/"
+    return {
+        "path_url": path_url,
+        "canonical_url": canonical,
+        "auto_subdomain": auto_subdomain,
+        "custom_domain": page.custom_domain,
+        "custom_domain_verified": bool(page.custom_domain_verified),
+        "status_zone": zone,
+    }
+
+
+# ── Datenaufbereitung ────────────────────────────────────────────────────────
+
+
+def _latest_samples(db: Session, target_ids: list[int]) -> dict[int, MonitoringProbeSample]:
+    if not target_ids:
+        return {}
+    newest = (
+        db.query(
+            MonitoringProbeSample.target_id.label("target_id"),
+            func.max(MonitoringProbeSample.checked_at).label("latest_at"),
+        )
+        .filter(MonitoringProbeSample.target_id.in_(target_ids))
+        .group_by(MonitoringProbeSample.target_id)
+        .subquery()
+    )
+    rows = (
+        db.query(MonitoringProbeSample)
+        .join(
+            newest,
+            and_(
+                MonitoringProbeSample.target_id == newest.c.target_id,
+                MonitoringProbeSample.checked_at == newest.c.latest_at,
+            ),
+        )
+        .all()
+    )
+    result: dict[int, MonitoringProbeSample] = {}
+    for row in rows:
+        result.setdefault(row.target_id, row)
+    return result
+
+
+def _maintenance_windows(db: Session, *, customer_server_ids: set[int] | None = None) -> list[MonitoringMaintenanceWindow]:
+    query = db.query(MonitoringMaintenanceWindow).filter(
+        MonitoringMaintenanceWindow.status.in_(("active", "scheduled"))
+    )
+    if customer_server_ids is not None:
+        if not customer_server_ids:
+            return []
+        query = query.filter(
+            MonitoringMaintenanceWindow.scope == "server",
+            MonitoringMaintenanceWindow.server_id.in_(list(customer_server_ids)),
+        )
+    return query.order_by(MonitoringMaintenanceWindow.starts_at.asc()).all()
+
+
+def _split_windows(
+    windows: list[MonitoringMaintenanceWindow], now: datetime
+) -> tuple[list[MonitoringMaintenanceWindow], list[MonitoringMaintenanceWindow]]:
+    active: list[MonitoringMaintenanceWindow] = []
+    planned: list[MonitoringMaintenanceWindow] = []
+    for window in windows:
+        starts = _aware(window.starts_at)
+        ends = _aware(window.ends_at)
+        if window.status == "active" or (window.status == "scheduled" and starts and starts <= now and (ends is None or ends > now)):
+            active.append(window)
+        elif window.status == "scheduled" and starts and starts > now:
+            planned.append(window)
+    return active, planned
+
+
+def _maintenance_matches(
+    window: MonitoringMaintenanceWindow,
+    *,
+    target: MonitoringTarget | None = None,
+    server_id: int | None = None,
+    node_id: int | None = None,
+    component_key: str | None = None,
+) -> bool:
+    if window.scope == "panel":
+        return True
+    if window.scope == "server":
+        sid = server_id if server_id is not None else (target.server_id if target else None)
+        return sid is not None and window.server_id == sid
+    if window.scope == "node":
+        nid = node_id if node_id is not None else (target.node_id if target else None)
+        return nid is not None and window.node_id == nid
+    if window.scope == "component":
+        return component_key is not None and window.component_key == component_key
+    return False
+
+
+def _maintenance_views(windows: list[MonitoringMaintenanceWindow], targets_by_id: dict[int, MonitoringTarget]) -> list[dict[str, Any]]:
+    views: list[dict[str, Any]] = []
+    for window in windows:
+        label = _MAINTENANCE_SCOPE_LABELS.get(window.scope, "Wartung")
+        views.append({
+            "title": window.title,
+            "public_reason": window.public_reason or "",
+            "scope_label": label,
+            "starts_at": _human_dt(window.starts_at),
+            "starts_iso": _iso(window.starts_at),
+            "ends_at": _human_dt(window.ends_at) if window.ends_at else "",
+            "ends_iso": _iso(window.ends_at),
+            "is_active": window.status == "active",
+        })
+    return views
+
+
+def _incident_views(db: Session, page: MonitoringStatusPage) -> list[dict[str, Any]]:
+    query = db.query(MonitoringStatusIncident)
+    if page.scope == "operator":
+        query = query.filter(MonitoringStatusIncident.scope == "operator")
+    else:
+        if page.id is not None:
+            query = query.filter(
+                MonitoringStatusIncident.scope == "customer",
+                or_(
+                    MonitoringStatusIncident.status_page_id == page.id,
+                    and_(
+                        MonitoringStatusIncident.status_page_id.is_(None),
+                        MonitoringStatusIncident.owner_user_id == page.owner_user_id,
+                    ),
+                ),
+            )
+        else:
+            return []
+    incidents = query.order_by(MonitoringStatusIncident.started_at.desc()).limit(30).all()
+    ids = [inc.id for inc in incidents]
+    updates_by_incident: dict[int, list[MonitoringStatusIncidentUpdate]] = {}
+    if ids:
+        for update in (
+            db.query(MonitoringStatusIncidentUpdate)
+            .filter(MonitoringStatusIncidentUpdate.incident_id.in_(ids))
+            .order_by(MonitoringStatusIncidentUpdate.created_at.asc())
+            .all()
+        ):
+            updates_by_incident.setdefault(update.incident_id, []).append(update)
+    views: list[dict[str, Any]] = []
+    for incident in incidents:
+        views.append({
+            "id": incident.uuid,
+            "title": incident.title,
+            "summary": incident.summary or "",
+            "impact": incident.impact,
+            "impact_label": _INCIDENT_IMPACT_LABELS.get(incident.impact, incident.impact),
+            "status": incident.status,
+            "status_label": _INCIDENT_STATUS_LABELS.get(incident.status, incident.status),
+            "started_at": _human_dt(incident.started_at),
+            "started_iso": _iso(incident.started_at),
+            "resolved_at": _human_dt(incident.resolved_at) if incident.resolved_at else "",
+            "resolved_iso": _iso(incident.resolved_at),
+            "is_active": incident.status != "resolved",
+            "updates": [
+                {
+                    "status_label": _INCIDENT_STATUS_LABELS.get(update.status, update.status),
+                    "message": update.message or "",
+                    "created_at": _human_dt(update.created_at),
+                    "created_iso": _iso(update.created_at),
+                }
+                for update in updates_by_incident.get(incident.id, [])
+            ],
+        })
+    views.sort(key=lambda item: (not item["is_active"], item["started_iso"] or ""), reverse=False)
+    return views
+
+
+def _rollup_day_value(rollup: MonitoringRollupDaily) -> date:
+    value = rollup.day
+    return value.date() if isinstance(value, datetime) else value
+
+
+def _uptime_days(
+    db: Session,
+    target_ids: list[int],
+    days: int,
+    *,
+    today: date | None = None,
+) -> dict[int, list[dict[str, Any]]]:
+    today = today or _now().date()
+    start_day = today - timedelta(days=days - 1)
+    result: dict[int, list[dict[str, Any]]] = {}
+    rollups: dict[tuple[int, date], MonitoringRollupDaily] = {}
+    if target_ids:
+        for rollup in (
+            db.query(MonitoringRollupDaily)
+            .filter(
+                MonitoringRollupDaily.target_id.in_(target_ids),
+                MonitoringRollupDaily.day >= start_day,
+                MonitoringRollupDaily.day <= today,
+            )
+            .all()
+        ):
+            rollups[(rollup.target_id, _rollup_day_value(rollup))] = rollup
+    for target_id in target_ids:
+        bars: list[dict[str, Any]] = []
+        for offset in range(days):
+            day = start_day + timedelta(days=offset)
+            rollup = rollups.get((target_id, day))
+            state = "none"
+            percent = None
+            if rollup is not None:
+                percent = round(float(rollup.uptime_percent), 2) if rollup.uptime_percent is not None else None
+                if rollup.maintenance_minutes and rollup.maintenance_minutes >= 720:
+                    state = "maintenance"
+                elif percent is None:
+                    state = "none"
+                elif percent >= 99.5:
+                    state = "ok"
+                elif percent >= 95.0:
+                    state = "warn"
+                else:
+                    state = "bad"
+            label = day.strftime("%d.%m.")
+            detail = f"{label}: {percent:.1f} %" if percent is not None else f"{label}: keine Daten"
+            bars.append({
+                "day": day.isoformat(),
+                "label": label,
+                "state": state,
+                "percent": percent,
+                "title": detail,
+            })
+        result[target_id] = bars
+    return result
+
+
+def _uptime_percent(bars: list[dict[str, Any]]) -> float | None:
+    values = [bar["percent"] for bar in bars if bar.get("percent") is not None]
+    if not values:
+        return None
+    return round(sum(values) / len(values), 1)
+
+
+def _item_status(sample: MonitoringProbeSample | None, maintenance_active: bool, now: datetime) -> str:
+    if maintenance_active:
+        return "maintenance"
+    if sample is None:
+        return "unknown"
+    checked = _aware(sample.checked_at)
+    if checked is None or (now - checked) > timedelta(hours=24):
+        return "unknown"
+    return "operational" if sample.success else "outage"
+
+
+def _overall_from_items(items: list[dict[str, Any]], active_maintenance: list[MonitoringMaintenanceWindow]) -> str:
+    statuses = [item["status"] for item in items]
+    if not statuses:
+        return "maintenance" if active_maintenance else "unknown"
+    if "outage" in statuses:
+        return "outage"
+    if "degraded" in statuses:
+        return "degraded"
+    if "maintenance" in statuses:
+        return "maintenance"
+    if all(status == "unknown" for status in statuses):
+        return "unknown"
+    if "operational" in statuses:
+        return "operational"
+    return "unknown"
+
+
+def _overall_view(status: str) -> dict[str, str]:
+    label, tone = _OVERALL_LABELS.get(status, _OVERALL_LABELS["unknown"])
+    return {"status": status, "label": label, "tone": tone}
+
+
+def _status_view(status: str) -> dict[str, str]:
+    return {"status": status, "label": _STATUS_LABELS.get(status, status)}
+
+
+def _uptime_bars_context(
+    db: Session, targets: list[MonitoringTarget], *, days: int
+) -> dict[int, dict[str, Any]]:
+    ids = [target.id for target in targets]
+    per_day = _uptime_days(db, ids, days)
+    context: dict[int, dict[str, Any]] = {}
+    for target in targets:
+        bars = per_day.get(target.id, [])
+        context[target.id] = {
+            "days": bars,
+            "percent": _uptime_percent(bars),
+            "range_days": days,
+            "start": bars[0]["label"] if bars else "",
+            "end": bars[-1]["label"] if bars else "",
+        }
+    return context
+
+
+def build_operator_context(db: Session, page: MonitoringStatusPage, *, request: Request | None = None) -> dict[str, Any]:
+    now = _now()
+    targets = (
+        db.query(MonitoringTarget)
+        .filter(MonitoringTarget.scope == "operator", MonitoringTarget.enabled.is_(True))
+        .order_by(MonitoringTarget.probe_type.asc(), MonitoringTarget.name.asc())
+        .all()
+    )
+    nodes = db.query(Node).order_by(Node.name.asc()).all()
+    windows = _maintenance_windows(db)
+    active_windows, planned_windows = _split_windows(windows, now)
+    samples = _latest_samples(db, [target.id for target in targets])
+    uptime = _uptime_bars_context(db, targets, days=OPERATOR_HISTORY_DAYS)
+
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for target in targets:
+        maintenance_active = any(_maintenance_matches(window, target=target) for window in active_windows)
+        status = _item_status(samples.get(target.id), maintenance_active, now)
+        label = _PROBE_GROUP_LABELS.get(target.probe_type, "Weitere Dienste")
+        item = {
+            "name": target.name,
+            "status": status,
+            "status_label": _STATUS_LABELS.get(status, status),
+            "maintenance": maintenance_active,
+            "uptime": uptime.get(target.id, {"days": [], "percent": None}),
+        }
+        groups.setdefault(label, []).append(item)
+
+    node_items: list[dict[str, Any]] = []
+    for node in nodes:
+        maintenance_active = any(_maintenance_matches(window, node_id=node.id) for window in active_windows)
+        if maintenance_active:
+            status = "maintenance"
+        elif node.status in ("online", "connected", "ok"):
+            heartbeat = _aware(node.last_heartbeat)
+            status = "operational" if heartbeat is None or (now - heartbeat) <= timedelta(minutes=15) else "outage"
+        elif node.status in ("offline", "error"):
+            status = "outage"
+        else:
+            status = "unknown"
+        node_items.append({
+            "name": node.name,
+            "status": status,
+            "status_label": _STATUS_LABELS.get(status, status),
+            "maintenance": maintenance_active,
+            "uptime": {"days": [], "percent": None},
+        })
+    if node_items:
+        groups.setdefault("Nodes", []).extend(node_items)
+
+    ordered_groups: list[dict[str, Any]] = []
+    for label in _PROBE_GROUP_ORDER:
+        if label in groups:
+            ordered_groups.append({"label": label, "items": groups[label]})
+    for label, items in groups.items():
+        if label not in _PROBE_GROUP_ORDER:
+            ordered_groups.append({"label": label, "items": items})
+
+    all_items = [item for group in ordered_groups for item in group["items"]]
+    overall_status = _overall_from_items(all_items, active_windows)
+    branding = branding_service.get_public_branding()
+    urls = public_urls(db, page, request=request)
+    brand_name = branding.get("name") or branding_service.DEFAULT_PANEL_BRAND_NAME
+    page_title = (page.title or "").strip() or brand_name
+    if not (page.title or "").strip() or page_title == brand_name:
+        meta_title = f"{brand_name} – Status"
+    elif brand_name.lower() in page_title.lower():
+        meta_title = page_title
+    else:
+        meta_title = f"{page_title} – {brand_name}"
+    meta_description = (page.description or "").strip() or f"Aktueller Status, Wartungen und Uptime von {brand_name}."
+    return {
+        "page_kind": "operator",
+        "branding": branding,
+        "brand_name": brand_name,
+        "page_title": page_title,
+        "meta_title": meta_title,
+        "meta_description": meta_description,
+        "canonical_url": urls["canonical_url"],
+        "og_site_name": brand_name,
+        "overall": _overall_view(overall_status),
+        "groups": ordered_groups,
+        "active_maintenance": _maintenance_views(active_windows, {}),
+        "planned_maintenance": _maintenance_views(planned_windows, {}),
+        "incidents": _incident_views(db, page),
+        "has_components": bool(all_items),
+        "urls": urls,
+    }
+
+
+def _aggregate_server_bars(target_bars: dict[int, list[dict[str, Any]]], target_ids: list[int]) -> list[dict[str, Any]]:
+    if len(target_ids) == 1:
+        return target_bars.get(target_ids[0], [])
+    if not target_ids:
+        return []
+    length = max((len(target_bars.get(tid, [])) for tid in target_ids), default=0)
+    result: list[dict[str, Any]] = []
+    for index in range(length):
+        entries = [target_bars[tid][index] for tid in target_ids if index < len(target_bars.get(tid, []))]
+        percents = [entry["percent"] for entry in entries if entry.get("percent") is not None]
+        if not percents:
+            state = "none"
+            percent = None
+        else:
+            percent = round(sum(percents) / len(percents), 2)
+            if percent >= 99.5:
+                state = "ok"
+            elif percent >= 95.0:
+                state = "warn"
+            else:
+                state = "bad"
+        label = entries[0]["label"] if entries else ""
+        detail = f"{label}: {percent:.1f} %" if percent is not None else f"{label}: keine Daten"
+        result.append({
+            "day": entries[0]["day"] if entries else "",
+            "label": label,
+            "state": state,
+            "percent": percent,
+            "title": detail,
+        })
+    return result
+
+
+def build_customer_context(
+    db: Session, page: MonitoringStatusPage, user: User, *, request: Request | None = None
+) -> dict[str, Any]:
+    now = _now()
+    targets = (
+        db.query(MonitoringTarget)
+        .filter(
+            MonitoringTarget.scope == "customer",
+            MonitoringTarget.user_id == user.id,
+            MonitoringTarget.enabled.is_(True),
+            MonitoringTarget.public_visible.is_(True),
+            or_(
+                MonitoringTarget.status_page_id == page.id,
+                MonitoringTarget.status_page_id.is_(None),
+            ),
+        )
+        .order_by(MonitoringTarget.name.asc())
+        .all()
+    )
+    days = customer_history_days(db, user)
+    samples = _latest_samples(db, [target.id for target in targets])
+    uptime = _uptime_bars_context(db, targets, days=days)
+    server_ids = {target.server_id for target in targets if target.server_id is not None}
+    servers = {
+        server.id: server
+        for server in db.query(Server).filter(Server.id.in_(list(server_ids))).all()
+    } if server_ids else {}
+    windows = _maintenance_windows(db, customer_server_ids=server_ids)
+    active_windows, planned_windows = _split_windows(windows, now)
+
+    cards: list[dict[str, Any]] = []
+    grouped: dict[str, list[MonitoringTarget]] = {}
+    for target in targets:
+        key = f"server:{target.server_id}" if target.server_id is not None else f"target:{target.id}"
+        grouped.setdefault(key, []).append(target)
+
+    for key, group_targets in grouped.items():
+        first = group_targets[0]
+        server = servers.get(first.server_id) if first.server_id is not None else None
+        card_name = server.name if server is not None else first.name
+        maintenance = any(
+            _maintenance_matches(window, target=target, server_id=target.server_id)
+            for target in group_targets
+            for window in active_windows
+        )
+        target_statuses: list[str] = []
+        components: list[dict[str, Any]] = []
+        for target in group_targets:
+            target_maintenance = maintenance or any(
+                _maintenance_matches(window, target=target, server_id=target.server_id) for window in active_windows
+            )
+            status = _item_status(samples.get(target.id), target_maintenance, now)
+            if target_maintenance:
+                status = "maintenance"
+            target_statuses.append(status)
+            components.append({
+                "name": target.name,
+                "status": status,
+                "status_label": _STATUS_LABELS.get(status, status),
+            })
+        if "outage" in target_statuses:
+            card_status = "outage"
+        elif maintenance:
+            card_status = "maintenance"
+        elif "degraded" in target_statuses:
+            card_status = "degraded"
+        elif "unknown" in target_statuses and "operational" not in target_statuses:
+            card_status = "unknown"
+        else:
+            card_status = "operational"
+        bars = _aggregate_server_bars({tid: uptime.get(tid, {}).get("days", []) for tid in [t.id for t in group_targets]}, [t.id for t in group_targets])
+        cards.append({
+            "name": card_name,
+            "status": card_status,
+            "status_label": _STATUS_LABELS.get(card_status, card_status),
+            "maintenance": maintenance,
+            "uptime": {
+                "days": bars,
+                "percent": _uptime_percent(bars),
+                "range_days": days,
+                "start": bars[0]["label"] if bars else "",
+                "end": bars[-1]["label"] if bars else "",
+            },
+            "components": components if len(group_targets) > 1 else [],
+        })
+
+    all_statuses = [card["status"] for card in cards]
+    if not all_statuses:
+        overall_status = "maintenance" if active_windows else "unknown"
+    elif "outage" in all_statuses:
+        overall_status = "outage"
+    elif "maintenance" in all_statuses:
+        overall_status = "maintenance"
+    elif "degraded" in all_statuses:
+        overall_status = "degraded"
+    elif "operational" in all_statuses:
+        overall_status = "operational"
+    else:
+        overall_status = "unknown"
+
+    urls = public_urls(db, page, request=request)
+    page_title = (page.title or "").strip() or "Statusseite"
+    meta_description = (page.description or "").strip() or "Aktueller Status und Uptime der veröffentlichten Server."
+    return {
+        "page_kind": "customer",
+        "page_title": page_title,
+        "meta_title": f"{page_title} – Status",
+        "meta_description": meta_description,
+        "canonical_url": urls["canonical_url"],
+        "og_site_name": None,
+        "branding": None,
+        "overall": _overall_view(overall_status),
+        "cards": cards,
+        "active_maintenance": _maintenance_views(active_windows, {}),
+        "planned_maintenance": _maintenance_views(planned_windows, {}),
+        "incidents": _incident_views(db, page),
+        "history_days": days,
+        "urls": urls,
+    }
+
+
+def build_embed_context(db: Session, page: MonitoringStatusPage, *, request: Request | None = None) -> dict[str, Any]:
+    full = build_operator_context(db, page, request=request)
+    return {
+        "branding": full["branding"],
+        "brand_name": full["brand_name"],
+        "overall": full["overall"],
+        "meta_title": full["meta_title"],
+        "meta_description": full["meta_description"],
+        "canonical_url": full["canonical_url"],
+        "status_url": full["urls"]["canonical_url"],
+        "component_count": sum(len(group["items"]) for group in full["groups"]),
+    }
+
+
+def badge_svg(db: Session, page: MonitoringStatusPage) -> str:
+    """Erzeugt ein selbst gehostetes SVG-Badge (Marke + Gesamtstatus)."""
+    context = build_operator_context(db, page)
+    brand_name = str(context["brand_name"] or "")
+    overall = context["overall"]
+    tone = overall["tone"]
+    colors = {
+        "ok": ("#10b981", "#052e22"),
+        "warn": ("#f59e0b", "#2a1b04"),
+        "bad": ("#ef4444", "#2a0909"),
+        "maintenance": ("#38bdf8", "#06212e"),
+        "neutral": ("#94a3b8", "#1e293b"),
+    }
+    status_color, text_color = colors.get(tone, colors["neutral"])
+    label = str(overall["label"])
+    brand_safe = xml_escape(brand_name[:32] or "Status")
+    status_safe = xml_escape(label[:32])
+    brand_width = max(90, 7 * len(brand_name[:32]) + 20)
+    status_width = max(110, 7 * len(label[:32]) + 24)
+    total_width = brand_width + status_width
+    return (
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{total_width}" height="36" role="img" '
+        f'aria-label="{status_safe}">'
+        f"<title>{status_safe}</title>"
+        f'<clipPath id="r"><rect width="{total_width}" height="36" rx="8"/></clipPath>'
+        f'<g clip-path="url(#r)">'
+        f'<rect width="{brand_width}" height="36" fill="#0b1420"/>'
+        f'<rect x="{brand_width}" width="{status_width}" height="36" fill="{status_color}"/>'
+        f'<text x="{brand_width / 2:.0f}" y="23" fill="#e2f1f7" font-family="Segoe UI,Arial,sans-serif" '
+        f'font-size="12" text-anchor="middle">{brand_safe}</text>'
+        f'<text x="{brand_width + status_width / 2:.0f}" y="23" fill="{text_color}" '
+        f'font-family="Segoe UI,Arial,sans-serif" font-size="12" font-weight="600" '
+        f'text-anchor="middle">{status_safe}</text>'
+        f"</g></svg>"
+    )
+
+
+def status_css() -> bytes:
+    return (TEMPLATES_DIR / "status" / "status.css").read_bytes()
+
+
+def sitemap_xml(db: Session, *, request: Request | None = None) -> str:
+    base = frontend_domain_service.panel_public_base_url(request)
+    entries: list[str] = []
+    if monitoring_operator_enabled(db=db):
+        page = operator_page_for_public(db)
+        if page is not None:
+            url = public_urls(db, page, request=request)["canonical_url"]
+            entries.append(url)
+    if monitoring_customer_enabled(db=db):
+        pages = (
+            db.query(MonitoringStatusPage)
+            .filter(
+                MonitoringStatusPage.scope == "customer",
+                MonitoringStatusPage.published.is_(True),
+                MonitoringStatusPage.slug.is_not(None),
+            )
+            .order_by(MonitoringStatusPage.slug.asc())
+            .all()
+        )
+        for page in pages:
+            url = public_urls(db, page, request=request)["canonical_url"]
+            entries.append(url)
+    body = "".join(f"<url><loc>{xml_escape(url)}</loc></url>" for url in entries)
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        f'<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">{body}</urlset>\n'
+    )
+
+
+def robots_txt(*, request: Request | None = None) -> str:
+    base = frontend_domain_service.panel_public_base_url(request)
+    lines = [
+        "User-agent: *",
+        "Allow: /status",
+        "Allow: /s/",
+        "Disallow: /api/",
+    ]
+    if base:
+        lines.append(f"Sitemap: {base}/status/sitemap.xml")
+    return "\n".join(lines) + "\n"
+
+
+def page_admin_payload(db: Session, page: MonitoringStatusPage, *, user: User | None = None, request: Request | None = None) -> dict[str, Any]:
+    urls = public_urls(db, page, request=request)
+    custom_enabled = True
+    if page.scope == "customer" and user is not None:
+        custom_enabled = bool(monitoring_quota_service.resolve(db, user).monitoring_custom_domain_enabled)
+    token = page.custom_domain_verification_token
+    return {
+        "id": page.id,
+        "scope": page.scope,
+        "slug": page.slug,
+        "title": page.title or "",
+        "description": page.description or "",
+        "published": bool(page.published),
+        "path_url": urls["path_url"],
+        "canonical_url": urls["canonical_url"],
+        "auto_subdomain": urls["auto_subdomain"],
+        "custom_domain": page.custom_domain,
+        "custom_domain_verified": bool(page.custom_domain_verified),
+        "custom_domain_verification_token": token,
+        "custom_domain_enabled": custom_enabled,
+        "expected_txt_host": f"_msm-verify.{page.custom_domain}" if page.custom_domain and token else None,
+        "expected_txt_value": f"msm-verify={token}" if page.custom_domain and token else None,
+    }
+
+
+def customer_public_enabled(db: Session) -> bool:
+    return monitoring_customer_enabled(db=db)
+
+
+def operator_public_enabled(db: Session) -> bool:
+    return monitoring_operator_enabled(db=db)

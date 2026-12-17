@@ -89,6 +89,7 @@ from routers import (
     passes_router,
     cosmetics_router,
     monitoring_router,
+    status_pages_router,
 )
 from middleware.rate_limit import MsmRateLimitMiddleware, _retry_after_seconds, limiter, auth_rate_limit
 from services.steam_service import close_steam_service
@@ -484,6 +485,23 @@ def _current_livekit_csp_origin() -> str:
         return ""
 
 
+def _build_status_csp(*, embed: bool) -> str:
+    """Strikte CSP fuer oeffentliche Statusseiten: nur eigene Assets, kein Skript."""
+    frame_ancestors = "frame-ancestors *;" if embed else "frame-ancestors 'none';"
+    return (
+        "default-src 'self'; "
+        "script-src 'none'; "
+        "style-src 'self'; "
+        "img-src 'self' data:; "
+        "font-src 'self'; "
+        "connect-src 'self'; "
+        "object-src 'none'; "
+        "base-uri 'self'; "
+        "form-action 'self'; "
+        f"{frame_ancestors}"
+    )
+
+
 def _build_csp(*, docs_page: bool) -> str:
     livekit = _current_livekit_csp_origin()
     cache_key = (docs_page, livekit, tuple(_cors_origins))
@@ -524,19 +542,27 @@ class SecurityHeadersMiddleware:
 
         path = scope.get("path") or ""
         docs_page = path in _API_DOCS_PATHS
+        status_path = path == "/status" or path.startswith("/status/") or path.startswith("/s/")
+        status_embed = path == "/status/embed"
 
         async def send_with_headers(message: Message) -> None:
             if message["type"] == "http.response.start":
                 status_code = int(message.get("status", 200))
                 headers = MutableHeaders(raw=message["headers"])
-                headers["Content-Security-Policy"] = _build_csp(docs_page=docs_page)
-                headers["X-Content-Type-Options"] = "nosniff"
-                headers["X-Frame-Options"] = "DENY"
-                # `setdefault` und nicht Zuweisung — wie bei `Cache-Control`, und aus
-                # demselben Grund: Endpunkte mit Token in der URL setzen ausdruecklich
-                # `no-referrer`, damit nichts im `Referer` landet.
-                headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
-
+                if status_path:
+                    headers["Content-Security-Policy"] = _build_status_csp(embed=status_embed)
+                    if not status_embed:
+                        headers["X-Frame-Options"] = "DENY"
+                    headers["X-Content-Type-Options"] = "nosniff"
+                    headers["Referrer-Policy"] = "no-referrer"
+                else:
+                    headers["Content-Security-Policy"] = _build_csp(docs_page=docs_page)
+                    headers["X-Content-Type-Options"] = "nosniff"
+                    headers["X-Frame-Options"] = "DENY"
+                    # `setdefault` und nicht Zuweisung — wie bei `Cache-Control`, und aus
+                    # demselben Grund: Endpunkte mit Token in der URL setzen ausdruecklich
+                    # `no-referrer`, damit nichts im `Referer` landet.
+                    headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
                 content_type = headers.get("content-type", "")
                 html = (
                     path == "/"
@@ -559,6 +585,8 @@ class SecurityHeadersMiddleware:
 
 
 app.add_middleware(SecurityHeadersMiddleware)
+from middleware.status_host import StatusHostMiddleware
+app.add_middleware(StatusHostMiddleware)
 
 
 # Router
@@ -652,6 +680,7 @@ app.include_router(browser_wetter_router)
 app.include_router(passes_router)
 app.include_router(cosmetics_router)
 app.include_router(monitoring_router)
+app.include_router(status_pages_router)
 from routers.metrics import router as metrics_router
 app.include_router(metrics_router)
 

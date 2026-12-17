@@ -66,6 +66,7 @@ from .browser_wetter import router as browser_wetter_router
 from .passes import router as passes_router
 from .cosmetics import router as cosmetics_router
 from .monitoring import router as monitoring_router
+from .status_pages import router as status_pages_router
 
 __all__ = [
     "auth_router",
@@ -139,4 +140,5 @@ __all__ = [
     "passes_router",
     "cosmetics_router",
     "monitoring_router",
+    "status_pages_router",
 ]  # noqa: E501
