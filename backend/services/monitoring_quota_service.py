@@ -193,3 +193,29 @@ def resolve(db: Session, user: User | None) -> MonitoringQuota:
     return _plan_quota(
         plan, extra_servers=extra_servers, extra_endpoints=extra_endpoints
     )
+
+
+def clamp_interval_seconds(
+    quota: MonitoringQuota,
+    requested_seconds: int | None,
+    *,
+    default_seconds: int = 300,
+) -> int:
+    """Deckelt ein Check-Intervall nach unten auf das Kontingent (kuerzestes erlaubtes Intervall)."""
+    raw = default_seconds if requested_seconds is None else int(requested_seconds)
+    raw = max(1, raw)
+    return max(raw, max(1, int(quota.monitoring_min_interval_seconds)))
+
+
+def effective_interval_seconds(
+    db: Session,
+    user: User | None,
+    requested_seconds: int | None,
+    *,
+    default_seconds: int = 300,
+) -> int:
+    """Wirksames Check-Intervall eines Ziels (Pass-Stufe, Rollen-Fallback, Add-ons)."""
+    quota = resolve(db, user)
+    return clamp_interval_seconds(
+        quota, requested_seconds, default_seconds=default_seconds
+    )
