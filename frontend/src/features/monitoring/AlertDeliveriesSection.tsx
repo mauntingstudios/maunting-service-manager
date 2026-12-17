@@ -13,7 +13,7 @@ import {
 import { toast } from '@/stores/toastStore'
 import { formatZeitpunkt } from '@/lib/format'
 import { still } from '@/lib/still'
-import { alertChannelName } from './format'
+import { alertChannelName, deliveryErrorLabel } from './format'
 
 const STATUS_KEYS: Record<string, string> = {
   sent: 'monitoring.status.sent',
@@ -169,7 +169,7 @@ export function AlertDeliveriesSection({ scope }: { scope: MonitoringScope }) {
                     {delivery.response_code != null ? ` (${delivery.response_code})` : ''}
                   </td>
                   <td className="break-words py-2 text-xs text-status-destructive">
-                    {delivery.error || '—'}
+                    {delivery.error ? deliveryErrorLabel(delivery.error, t) : '—'}
                   </td>
                 </tr>
               ))}

@@ -28,7 +28,7 @@ import {
 import { confirm } from '@/stores/confirmStore'
 import { toast } from '@/stores/toastStore'
 import { formatZeitpunkt } from '@/lib/format'
-import { alertChannelName } from './format'
+import { alertChannelName, deliveryErrorLabel } from './format'
 
 interface ChannelFormValues {
   channelType: AlertChannelType
@@ -289,7 +289,7 @@ export function AlertChannelsSection({ scope, discordAllowed }: AlertChannelsSec
       if (delivery.status === 'sent') {
         toast.success(t('monitoring.alerts.testSent'))
       } else {
-        toast.error(delivery.error || t('monitoring.alerts.testFailed'))
+        toast.error(delivery.error ? deliveryErrorLabel(delivery.error, t) : t('monitoring.alerts.testFailed'))
       }
       await load()
     } catch (err: unknown) {

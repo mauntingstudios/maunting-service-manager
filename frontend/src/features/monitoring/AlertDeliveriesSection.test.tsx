@@ -88,6 +88,39 @@ describe('AlertDeliveriesSection', () => {
     })
   })
 
+  it('übersetzt bekannte Fehlercodes und lässt technische Werte stehen', async () => {
+    mockApi((path) => {
+      if (path.startsWith('/monitoring/alert-deliveries')) {
+        return [
+          {
+            ...delivery,
+            id: 12,
+            status: 'failed',
+            response_code: null,
+            error: 'email_not_configured',
+          },
+          {
+            ...delivery,
+            id: 13,
+            status: 'failed',
+            response_code: 500,
+            error: 'HTTP 500',
+          },
+        ]
+      }
+      if (path.startsWith('/monitoring/alert-channels')) return [channel]
+      throw new Error(`Unerwarteter Aufruf ${path}`)
+    })
+
+    render(<AlertDeliveriesSection scope="customer" />)
+
+    expect(
+      await screen.findByText('E-Mail-Versand ist im Panel nicht konfiguriert.'),
+    ).toBeInTheDocument()
+    expect(screen.queryByText('email_not_configured')).toBeNull()
+    expect(screen.getByText('HTTP 500')).toBeInTheDocument()
+  })
+
   it('zeigt den Leerzustand ohne Zustellungen', async () => {
     mockApi((path) => {
       if (path.startsWith('/monitoring/alert-deliveries')) return []
