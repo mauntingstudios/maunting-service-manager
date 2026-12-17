@@ -36,13 +36,6 @@ def reset_for_tests() -> None:
         _salt = secrets.token_bytes(32)
 
 
-def rotate_salt() -> None:
-    """Rotiert den Salt und verwirft alle laufenden Buckets."""
-    global _salt
-    with _lock:
-        _buckets.clear()
-        _salt = secrets.token_bytes(32)
-
 
 def _key_for_ip(ip: str) -> str:
     return hmac.new(_salt, (ip or "").encode("utf-8"), hashlib.sha256).hexdigest()
