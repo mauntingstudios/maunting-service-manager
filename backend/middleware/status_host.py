@@ -61,19 +61,15 @@ def _lookup_custom_status_host(host: str) -> tuple[str, str | None] | None:
         session.close()
 
 
-def _status_host_for(host: str) -> tuple[str, str | None] | None:
-    """Klassifiziert einen Host: None = kein Status-Host, sonst (kind, slug)."""
-    if not host or host == _panel_host():
-        return None
+def _zone_status_host(host: str) -> tuple[str, str | None] | None:
+    """Erkennt eine Subdomain der Status-Zone: (kind, slug) oder None."""
     base = resolve_status_base_domain()
-    if base and host.endswith("." + base):
-        label = host[: -(len(base) + 1)]
-        if label and "." not in label:
-            return ("customer", label)
-        return ("unknown", None)
-    if "." not in host or _is_ip_literal(host):
+    if not base or not host.endswith("." + base):
         return None
-    return _lookup_custom_status_host(host)
+    label = host[: -(len(base) + 1)]
+    if label and "." not in label:
+        return ("customer", label)
+    return ("unknown", None)
 
 
 def _rewrite_status_path(kind: str, slug: str | None, path: str) -> str | None:
@@ -140,13 +136,12 @@ class StatusHostMiddleware:
         if not host:
             await self.app(scope, receive, send)
             return
-        base = resolve_status_base_domain()
-        if base and host.endswith("." + base):
-            status_host = _status_host_for(host)
-        elif host == _panel_host() or "." not in host or _is_ip_literal(host):
-            status_host = None
-        else:
-            status_host = await run_in_threadpool(_status_host_for, host)
+        if host == _panel_host() or "." not in host or _is_ip_literal(host):
+            await self.app(scope, receive, send)
+            return
+        status_host = _zone_status_host(host)
+        if status_host is None:
+            status_host = await run_in_threadpool(_lookup_custom_status_host, host)
         if status_host is None:
             await self.app(scope, receive, send)
             return

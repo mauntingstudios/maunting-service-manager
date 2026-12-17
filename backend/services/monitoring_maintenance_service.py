@@ -1066,22 +1066,17 @@ def public_maintenance_entries(
             MonitoringMaintenanceWindow.ends_at > check_now,
         ),
     )
-    if customer_user_id is None:
-        query = query.filter(
-            or_(
-                MonitoringMaintenanceWindow.scope != "server",
-                MonitoringMaintenanceWindow.user_id.is_(None),
-            )
-        )
-    else:
-        query = query.filter(
-            or_(
-                MonitoringMaintenanceWindow.scope != "server",
-                MonitoringMaintenanceWindow.user_id.is_(None),
-                MonitoringMaintenanceWindow.user_id == customer_user_id,
-            )
-        )
-    rows = query.order_by(MonitoringMaintenanceWindow.starts_at.asc()).all()
+    visible = [
+        MonitoringMaintenanceWindow.scope != "server",
+        MonitoringMaintenanceWindow.user_id.is_(None),
+    ]
+    if customer_user_id is not None:
+        visible.append(MonitoringMaintenanceWindow.user_id == customer_user_id)
+    rows = (
+        query.filter(or_(*visible))
+        .order_by(MonitoringMaintenanceWindow.starts_at.asc())
+        .all()
+    )
     customer_on = monitoring_customer_enabled(db=db)
     operator_on = monitoring_operator_enabled(db=db)
     entries: list[dict[str, Any]] = []

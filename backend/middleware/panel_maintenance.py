@@ -53,11 +53,13 @@ def _is_exempt(path: str) -> bool:
     return any(path.startswith(prefix) for prefix in _EXEMPT_PREFIXES)
 
 
-def _ws_bearer_token(scope: Scope) -> str | None:
+def _ws_subprotocol_token(scope: Scope) -> str | None:
+    from dependencies import WS_BEARER_PROTOKOLL
+
     raw = _header_value(scope, "sec-websocket-protocol")
     entries = [part.strip() for part in raw.split(",") if part.strip()]
     for index, entry in enumerate(entries):
-        if entry == "msm.bearer" and index + 1 < len(entries):
+        if entry == WS_BEARER_PROTOKOLL and index + 1 < len(entries):
             return entries[index + 1]
     return None
 
@@ -68,7 +70,7 @@ def _operator_authorized(scope: Scope) -> bool:
     from dependencies import _user_from_token
     from services.permission_service import has_global_permission
 
-    token = _ws_bearer_token(scope) if scope.get("type") == "websocket" else None
+    token = _ws_subprotocol_token(scope) if scope.get("type") == "websocket" else None
     if not token:
         auth = _header_value(scope, "authorization")
         if auth[:7].lower() == "bearer ":
