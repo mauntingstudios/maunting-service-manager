@@ -539,21 +539,45 @@ def apply_status_vhost(page_id: int, config_text: str) -> ApplyVhostResult:
         return ApplyVhostResult(True, "")
 
     try:
-        subprocess.run(
+        validate_res = subprocess.run(
             ["caddy", "validate", "--adapter", "caddyfile", "--config", str(target_path)],
             capture_output=True,
             text=True,
             timeout=10,
         )
-    except Exception:
-        pass
+    except Exception as exc:
+        err = f"caddy validate fehlgeschlagen fuer Statusseite {page_id}: {exc}"
+        logger.error(err)
+        try:
+            target_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return ApplyVhostResult(False, err)
+    if validate_res.returncode != 0:
+        err = validate_res.stderr.strip() or f"caddy validate exit code {validate_res.returncode}"
+        logger.error("caddy validate fehlgeschlagen fuer Statusseite %s: %s", page_id, err)
+        try:
+            target_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return ApplyVhostResult(False, err)
     try:
         if shutil.which("systemctl"):
-            subprocess.run(["systemctl", "reload", "caddy"], capture_output=True, text=True, timeout=10)
+            reload_res = subprocess.run(
+                ["systemctl", "reload", "caddy"], capture_output=True, text=True, timeout=10
+            )
         else:
-            subprocess.run(["caddy", "reload"], capture_output=True, text=True, timeout=10)
-    except Exception:
-        pass
+            reload_res = subprocess.run(
+                ["caddy", "reload"], capture_output=True, text=True, timeout=10
+            )
+    except Exception as exc:
+        err = f"Caddy-Reload fehlgeschlagen fuer Statusseite {page_id}: {exc}"
+        logger.error(err)
+        return ApplyVhostResult(False, err)
+    if reload_res.returncode != 0:
+        err = reload_res.stderr.strip() or f"Caddy-Reload exit code {reload_res.returncode}"
+        logger.error("Caddy-Reload fehlgeschlagen fuer Statusseite %s: %s", page_id, err)
+        return ApplyVhostResult(False, err)
     return ApplyVhostResult(True, "")
 
 

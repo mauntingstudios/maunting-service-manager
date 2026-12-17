@@ -139,6 +139,7 @@ def verify_custom_domain(
         }
     apply_res = caddy_service.apply_status_vhost(page.id, vhost_cfg)
     if not apply_res.success:
+        caddy_service.remove_status_vhost(page.id)
         page.custom_domain_verified = False
         db.flush()
         return {

@@ -8,6 +8,7 @@ und die In-Memory-Drossel ohne IP-Speicherung ab.
 
 from __future__ import annotations
 
+import subprocess
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -1009,3 +1010,104 @@ def test_status_page_title_rejects_control_characters_and_caddy_comment_is_sanit
     rejected = caddy_service.apply_status_vhost(3, "evil.example.de\n{ respond 200 }\n")
     assert rejected.success is False
     assert "Status-Domain" in rejected.error
+
+
+def test_custom_status_domain_apply_failure_removes_vhost(
+    db: Session, client: TestClient, owner_cookies: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    page = _make_operator_page(db)
+    r_set = client.put(
+        "/api/monitoring/operator/status-page/domain",
+        cookies=owner_cookies,
+        headers=_csrf(owner_cookies),
+        json={"domain": "status.example.de"},
+    )
+    assert r_set.status_code == 200
+    token = r_set.json()["custom_domain_verification_token"]
+
+    monkeypatch.setattr(
+        frontend_domain_service,
+        "_default_lookup_txt",
+        lambda host: [f"msm-verify={token}"] if host == "_msm-verify.status.example.de" else [],
+    )
+    monkeypatch.setattr(
+        frontend_domain_service,
+        "_default_lookup_a",
+        lambda host: ["203.0.113.10"] if host in ("panel.example.de", "status.example.de") else [],
+    )
+    removed: list[int] = []
+    monkeypatch.setattr(
+        caddy_service, "remove_status_vhost", lambda page_id: removed.append(page_id) or True
+    )
+    monkeypatch.setattr(
+        caddy_service,
+        "apply_status_vhost",
+        lambda _page_id, _config: caddy_service.ApplyVhostResult(False, "caddy kaputt"),
+    )
+    res = client.post(
+        "/api/monitoring/operator/status-page/domain/verify",
+        cookies=owner_cookies,
+        headers=_csrf(owner_cookies),
+    )
+    assert res.status_code == 200
+    data = res.json()
+    assert data["verified"] is False
+    assert data["caddy_applied"] is False
+    assert data["caddy_error"] == "caddy kaputt"
+    assert removed == [page.id]
+    reloaded = client.get("/api/monitoring/operator/status-page", cookies=owner_cookies).json()
+    assert reloaded["custom_domain_verified"] is False
+
+
+def test_apply_status_vhost_fallback_checks_validate_and_reload(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "status_9.conf"
+    monkeypatch.setattr(caddy_service, "_get_msm_caddy_bin", lambda: tmp_path / "missing-msm-caddy")
+    monkeypatch.setattr(caddy_service, "get_status_vhost_path", lambda _id: target)
+    monkeypatch.setattr(caddy_service, "is_caddy_available", lambda: True)
+    monkeypatch.setattr(caddy_service.shutil, "which", lambda _name: None)
+    config = caddy_service.generate_status_vhost("status.example.de", page_id=9, scope="operator")
+
+    calls: list[list[str]] = []
+
+    def fake_validate_fail(cmd, **kwargs):
+        calls.append(list(cmd))
+        if cmd[:2] == ["caddy", "validate"]:
+            return subprocess.CompletedProcess(cmd, 1, "", "invalid config")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(caddy_service.subprocess, "run", fake_validate_fail)
+    failed = caddy_service.apply_status_vhost(9, config)
+    assert failed.success is False
+    assert "invalid config" in failed.error
+    assert not target.exists()
+    assert calls and calls[0][:2] == ["caddy", "validate"]
+    assert not any(cmd[:2] == ["caddy", "reload"] for cmd in calls)
+
+    calls.clear()
+
+    def fake_reload_fail(cmd, **kwargs):
+        calls.append(list(cmd))
+        if cmd[:2] == ["caddy", "validate"]:
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        return subprocess.CompletedProcess(cmd, 1, "", "reload failed")
+
+    monkeypatch.setattr(caddy_service.subprocess, "run", fake_reload_fail)
+    failed_reload = caddy_service.apply_status_vhost(9, config)
+    assert failed_reload.success is False
+    assert "reload failed" in failed_reload.error
+    assert target.exists()
+    assert any(cmd[:2] == ["caddy", "reload"] for cmd in calls)
+
+    calls.clear()
+
+    def fake_ok(cmd, **kwargs):
+        calls.append(list(cmd))
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(caddy_service.subprocess, "run", fake_ok)
+    ok = caddy_service.apply_status_vhost(9, config)
+    assert ok.success is True
+    assert target.exists()
+    assert [cmd[:2] for cmd in calls] == [["caddy", "validate"], ["caddy", "reload"]]
