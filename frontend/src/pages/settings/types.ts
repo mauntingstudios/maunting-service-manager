@@ -60,6 +60,7 @@ export interface PanelSettings {
   monitoring_operator_enabled: boolean
   monitoring_customer_enabled: boolean
   monitoring_status_base_domain: string
+  monitoring_status_auto_subdomain_enabled: boolean
   monitoring_probe_retention_days: number
   monitoring_hourly_retention_days: number
   monitoring_daily_retention_days: number
@@ -164,6 +165,7 @@ export const EMPTY_PANEL_SETTINGS: PanelSettings = {
   monitoring_operator_enabled: true,
   monitoring_customer_enabled: true,
   monitoring_status_base_domain: '',
+  monitoring_status_auto_subdomain_enabled: false,
   monitoring_probe_retention_days: 7,
   monitoring_hourly_retention_days: 90,
   monitoring_daily_retention_days: 365,

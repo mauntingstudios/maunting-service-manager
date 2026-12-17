@@ -30,6 +30,14 @@ export function formatLimit(value: number | null | undefined, t: TFunction): str
   return String(value)
 }
 
+/** Optionale Ganzzahl aus einem Formularfeld; leer oder ungültig ergibt `null`. */
+export function parseOptionalInt(value: string): number | null {
+  const trimmed = value.trim()
+  if (!trimmed) return null
+  const parsed = Number.parseInt(trimmed, 10)
+  return Number.isFinite(parsed) ? parsed : null
+}
+
 /** Absolute Adresse für Statusseiten-Links aus relativen API-Pfaden. */
 export function statusUrl(pathOrUrl: string, apiOrigin: string): string {
   if (/^https?:\/\//i.test(pathOrUrl)) return pathOrUrl

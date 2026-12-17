@@ -19,15 +19,17 @@ import { StatusPageSection } from '@/features/monitoring/StatusPageSection'
 import { AlertChannelsSection } from '@/features/monitoring/AlertChannelsSection'
 import { AlertDeliveriesSection } from '@/features/monitoring/AlertDeliveriesSection'
 import { CustomerServersSection } from '@/features/monitoring/CustomerServersSection'
+import { IncidentsSection } from '@/features/monitoring/IncidentsSection'
 import { OperatorMaintenanceSection } from '@/features/monitoring/OperatorMaintenanceSection'
+import { OperatorTargetsSection } from '@/features/monitoring/TargetsSection'
 import { QuotaSection } from '@/features/monitoring/QuotaSection'
 import { PANEL_HOME } from '@/lib/panelWege'
 import { still } from '@/lib/still'
 import { usePublicSettingsStore } from '@/stores/publicSettingsStore'
 
 type Area = 'customer' | 'operator'
-type CustomerTab = 'status' | 'servers' | 'alerts' | 'deliveries'
-type OperatorTab = 'status' | 'maintenance' | 'alerts' | 'deliveries' | 'quotas'
+type CustomerTab = 'status' | 'servers' | 'incidents' | 'alerts' | 'deliveries'
+type OperatorTab = 'status' | 'maintenance' | 'targets' | 'incidents' | 'alerts' | 'deliveries' | 'quotas'
 
 /**
  * Monitoring-Oberfläche (Roadmap 4.6): Kunden- und Betreiberbereich.
@@ -93,6 +95,9 @@ export function Monitoring() {
       ? [{ id: 'servers' as const, label: t('monitoring.customer.tabs.servers'), icon: ServerIcon }]
       : []),
     ...(access.canCustomerStatusPage
+      ? [{ id: 'incidents' as const, label: t('monitoring.customer.tabs.incidents'), icon: Activity }]
+      : []),
+    ...(access.canCustomerStatusPage
       ? [
           { id: 'alerts' as const, label: t('monitoring.customer.tabs.alerts'), icon: Bell },
           {
@@ -110,6 +115,8 @@ export function Monitoring() {
   const operatorTabs: TabDef<OperatorTab>[] = [
     { id: 'status', label: t('monitoring.operator.tabs.status'), icon: LayoutDashboard },
     { id: 'maintenance', label: t('monitoring.operator.tabs.maintenance'), icon: Wrench },
+    { id: 'targets', label: t('monitoring.operator.tabs.targets'), icon: ServerIcon },
+    { id: 'incidents', label: t('monitoring.operator.tabs.incidents'), icon: Activity },
     { id: 'alerts', label: t('monitoring.operator.tabs.alerts'), icon: Bell },
     { id: 'deliveries', label: t('monitoring.operator.tabs.deliveries'), icon: FileClock },
     { id: 'quotas', label: t('monitoring.operator.tabs.quotas'), icon: ListChecks },
@@ -162,6 +169,9 @@ export function Monitoring() {
           {activeCustomerTab === 'servers' && access.canAnyServerPermission && (
             <CustomerServersSection quota={quota} />
           )}
+          {activeCustomerTab === 'incidents' && access.canCustomerStatusPage && (
+            <IncidentsSection scope="customer" />
+          )}
           {activeCustomerTab === 'alerts' && access.canCustomerStatusPage && (
             <AlertChannelsSection
               scope="customer"
@@ -188,6 +198,8 @@ export function Monitoring() {
           {activeOperatorTab === 'maintenance' && (
             <OperatorMaintenanceSection />
           )}
+          {activeOperatorTab === 'targets' && <OperatorTargetsSection />}
+          {activeOperatorTab === 'incidents' && <IncidentsSection scope="operator" />}
           {activeOperatorTab === 'alerts' && (
             <AlertChannelsSection
               scope="operator"

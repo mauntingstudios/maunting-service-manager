@@ -26,6 +26,7 @@ import type { Server } from '@/types'
 import { formatInterval, formatLimit } from './format'
 import { MaintenanceDialog } from './MaintenanceDialog'
 import { EndMaintenanceDialog } from './EndMaintenanceDialog'
+import { TargetsPanel } from './TargetsSection'
 
 function serverEndpoints(server: Server): Array<{ role: string; address: string }> {
   const host = server.public_hostname?.trim()
@@ -53,9 +54,14 @@ function serverEndpoints(server: Server): Array<{ role: string; address: string 
 interface ServerMaintenanceCardProps {
   server: Server
   canManageMaintenance: boolean
+  canManageMonitoring: boolean
 }
 
-function ServerMaintenanceCard({ server, canManageMaintenance }: ServerMaintenanceCardProps) {
+function ServerMaintenanceCard({
+  server,
+  canManageMaintenance,
+  canManageMonitoring,
+}: ServerMaintenanceCardProps) {
   const { t, i18n } = useTranslation()
   const [data, setData] = useState<ServerMaintenanceResponse | null>(null)
   const [loading, setLoading] = useState(canManageMaintenance)
@@ -209,7 +215,7 @@ function ServerMaintenanceCard({ server, canManageMaintenance }: ServerMaintenan
         <div className="flex justify-center py-2">
           <Spinner size="sm" className="text-primary" />
         </div>
-      ) : openWindows.length > 0 ? (
+      ) : openWindows.length > 0 && canManageMaintenance ? (
         <div className="space-y-2">
           {openWindows.map((window) => (
             <div
@@ -256,6 +262,20 @@ function ServerMaintenanceCard({ server, canManageMaintenance }: ServerMaintenan
           ))}
         </div>
       ) : null}
+
+      {canManageMonitoring && (
+        <div className="space-y-2 border-t border-outline-variant/30 pt-3">
+          <div>
+            <p className="text-sm font-medium text-on-surface">
+              {t('monitoring.targets.title')}
+            </p>
+            <p className="text-xs text-on-surface-variant">
+              {t('monitoring.targets.hint')}
+            </p>
+          </div>
+          <TargetsPanel scope="customer" serverId={server.id} canManage />
+        </div>
+      )}
 
       {canManageMaintenance && (
         <>
@@ -377,6 +397,11 @@ export function CustomerServersSection({ quota }: { quota: MonitoringQuota | nul
               canManageMaintenance={hasServerPermission(
                 effective,
                 'server.maintenance.manage',
+                server.id,
+              )}
+              canManageMonitoring={hasServerPermission(
+                effective,
+                'server.monitoring.manage',
                 server.id,
               )}
             />
