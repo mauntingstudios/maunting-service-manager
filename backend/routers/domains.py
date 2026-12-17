@@ -121,6 +121,11 @@ def list_domain_targets(
             "label": page.title or "Betreiber-Statusseite",
             "custom_domain_enabled": True,
         })
+    if status_pages:
+        # ensure_customer_page/ensure_operator_page legen Seiten an und flushen
+        # nur; ohne Commit wuerde der Request-Abschluss die Seite verwerfen und
+        # eine tote ID an die Auswahl zurueckgeben.
+        db.commit()
     return {"servers": servers, "ai_projects": projects, "status_pages": status_pages}
 
 
@@ -242,6 +247,16 @@ def verify_domain_assignment(
 ) -> dict:
     row = domain_service.get_owned_domain(db, user, domain_id)
     assignment = _assignment_for_domain(db, row.id, assignment_id)
+    # Rechte gegen das Ziel nicht nur beim Anlegen, sondern auch bei der
+    # (erneuten) Verifikation pruefen: entzogene Server-/Projekt-/Statusrechte
+    # duerfen kein Routing mehr aktivieren.
+    domain_service._authorize_target(
+        db,
+        user,
+        purpose=assignment.purpose,
+        target_type=assignment.target_type,
+        target_id=assignment.target_id,
+    )
     result = domain_service.verify_assignment(db, assignment)
     audit_service.record_privileged_action(
         db,

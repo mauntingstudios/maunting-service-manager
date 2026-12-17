@@ -28,7 +28,11 @@ def _domain_payload(page: MonitoringStatusPage) -> dict:
 
 
 def _resolve_owner(db: Session, page: MonitoringStatusPage, user=None) -> User:
-    if user is not None:
+    # Die Betreiber-Statusseite gehoert keinem einzelnen Betreiberkonto. Ihre
+    # Domain muss daher dem Site-Owner zugeordnet werden (wie in der Migration),
+    # sonst haengt sie am Konto des gerade handelnden Admins und verbraucht
+    # dessen persoenliches Domain-Kontingent.
+    if page.scope != "operator" and user is not None:
         return user
     if page.owner_user_id is not None:
         owner = db.get(User, page.owner_user_id)
