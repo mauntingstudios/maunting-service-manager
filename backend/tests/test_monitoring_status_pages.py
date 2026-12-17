@@ -814,6 +814,77 @@ def test_host_middleware_routes_auto_subdomain_and_custom_domain(
     assert client.get("/badge.svg", headers={"host": "status.betreiber.example"}).status_code == 200
 
 
+def test_status_hosts_only_serve_status_paths_and_vhost_limits_paths(
+    db: Session, client: TestClient, regular_user: User
+) -> None:
+    _set_setting(db, "monitoring_status_base_domain", "status.example.de")
+    _make_operator_page(db)
+    customer = _make_customer_page(db, regular_user, slug="kunde-host", published=True)
+    customer.custom_domain = "status.kunde.example"
+    customer.custom_domain_verified = True
+    db.commit()
+    operator = db.query(MonitoringStatusPage).filter(MonitoringStatusPage.scope == "operator").one()
+    operator.custom_domain = "status.betreiber.example"
+    operator.custom_domain_verified = True
+    db.commit()
+
+    # Automatische Subdomain: nur Statuspfade, nie Panel
+    auto_host = {"host": "kunde-host.status.example.de"}
+    assert client.get("/", headers=auto_host).status_code == 200
+    assert client.get("/status/status.css", headers=auto_host).status_code == 200
+    assert client.get("/s/kunde-host", headers=auto_host).status_code == 200
+    for blocked in (
+        "/login",
+        "/api/monitoring/maintenance/public",
+        "/assets/index.js",
+        "/status",
+        "/s/andere",
+        "/badge.svg",
+    ):
+        assert client.get(blocked, headers=auto_host).status_code == 404, blocked
+    assert client.post("/", headers=auto_host).status_code == 404
+    assert client.get("/login", headers={"host": "fehlt.status.example.de"}).status_code == 404
+
+    # Kunden-Custom-Domain: nur eigene Statusseite
+    customer_host = {"host": "status.kunde.example"}
+    assert client.get("/", headers=customer_host).status_code == 200
+    assert client.get("/status/status.css", headers=customer_host).status_code == 200
+    for blocked in (
+        "/login",
+        "/api/settings/public",
+        "/assets/index.js",
+        "/status",
+        "/badge.svg",
+    ):
+        assert client.get(blocked, headers=customer_host).status_code == 404, blocked
+
+    # Betreiber-Custom-Domain: Statuspfade inkl. Badge, aber kein Panel
+    operator_host = {"host": "status.betreiber.example"}
+    assert client.get("/", headers=operator_host).status_code == 200
+    assert client.get("/badge.svg", headers=operator_host).status_code == 200
+    assert client.get("/status/status.css", headers=operator_host).status_code == 200
+    for blocked in (
+        "/login",
+        "/api/settings/public",
+        "/assets/index.js",
+        "/s/kunde-host",
+    ):
+        assert client.get(blocked, headers=operator_host).status_code == 404, blocked
+
+    # Panel-Host bleibt unveraendert erreichbar
+    assert client.get("/api/health").status_code == 200
+
+    vhost = caddy_service.generate_status_vhost(
+        "status.example.de", page_id=7, scope="operator", server_name="Maunting"
+    )
+    assert "request_body {" in vhost
+    assert "max_size 1MB" in vhost
+    assert "handle /status* {" in vhost
+    assert "handle /s/* {" in vhost
+    assert "handle {" in vhost
+    assert "respond 404" in vhost
+
+
 # ── Caddy / Datenschutz / Rate-Limit ─────────────────────────────────────────
 
 

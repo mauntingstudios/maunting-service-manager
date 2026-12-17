@@ -313,7 +313,11 @@ Kunden-Subdomains fest (`<slug>.<zone>`); ist sie leer, greift
 gewählt: verifizierte eigene Domain, automatische Subdomain, Pfad `/s/<slug>`.
 Die Middleware `StatusHostMiddleware` schreibt für Status-Hosts nur den
 internen Pfad um (`/` auf `/status` bzw. `/s/<slug>`, dazu `/robots.txt`,
-`/sitemap.xml` und beim Betreiber `/badge.svg`).
+`/sitemap.xml` und beim Betreiber `/badge.svg`). Auf einem Status-Host sind
+ausschließlich die Statuspfade erreichbar (`/`, `/robots.txt`, `/sitemap.xml`,
+`/badge.svg` beim Betreiber, `/status/status.css` und die eigene Statusseite);
+alle anderen Pfade wie `/login`, `/api/...` oder `/assets/...` beantwortet die
+Middleware mit `404`. Eine Status-Domain liefert damit nie das Panel.
 
 **Wildcard-DNS und TLS sind nicht automatisch.** Das Panel legt weder
 DNS-Einträge noch ein Wildcard-Zertifikat für `<zone>` an. Damit eine
@@ -346,10 +350,13 @@ Panel einen Prüftoken. Für die Verifikation müssen zwei DNS-Einträge stimmen
 Erst wenn beide stimmen, schreibt das Panel den Caddy-Vhost über den
 Root-Helfer `/usr/local/sbin/msm-caddy apply-status <page_id>` nach
 `/etc/caddy/conf.d/status_<page_id>.conf`, prüft die Caddy-Konfiguration und
-lädt Caddy neu. Der Vhost enthält `log { output discard }`, leitet an
-`127.0.0.1:8000` weiter und lässt Caddy das TLS-Zertifikat für die Domain
-automatisch ausstellen. Schlägt die Verifikation oder das Anwenden fehl, bleibt
-die Domain unverifiziert und der Vhost wird entfernt. Beim Entfernen der Domain
+lädt Caddy neu. Der Vhost enthält `log { output discard }` und
+`request_body { max_size 1MB }`, leitet nur die Statuspfade (`/`,
+`/robots.txt`, `/sitemap.xml`, `/badge.svg`, `/status*`, `/s/*`) an
+`127.0.0.1:8000` weiter, beantwortet alles andere mit `404` und lässt Caddy das
+TLS-Zertifikat für die Domain automatisch ausstellen. Schlägt die Verifikation
+oder das Anwenden fehl, bleibt die Domain unverifiziert und der Vhost wird
+entfernt. Beim Entfernen der Domain
 löscht der Helfer `remove-status` den Vhost und lädt Caddy neu. Eine geänderte
 Domain muss erneut verifiziert werden.
 

@@ -290,7 +290,11 @@ content. The sitemap lists only published pages of enabled scopes.
 URL order is: verified custom domain, automatic subdomain, path `/s/<slug>`.
 For status hosts, `StatusHostMiddleware` only rewrites the internal path (`/`
 to `/status` or `/s/<slug>`, plus `/robots.txt`, `/sitemap.xml` and
-`/badge.svg` for the operator).
+`/badge.svg` for the operator). A status host only serves status paths (`/`,
+`/robots.txt`, `/sitemap.xml`, `/badge.svg` for the operator,
+`/status/status.css` and its own status page); every other path such as
+`/login`, `/api/...` or `/assets/...` gets `404` from the middleware. A status
+domain therefore never serves the panel.
 
 **Wildcard DNS and TLS are not automatic.** The panel creates neither DNS
 records nor a wildcard certificate for `<zone>`. For an automatic subdomain to
@@ -322,10 +326,12 @@ requires two DNS records:
 Only when both match does the panel write the Caddy vhost through the root
 helper `/usr/local/sbin/msm-caddy apply-status <page_id>` to
 `/etc/caddy/conf.d/status_<page_id>.conf`, validate the Caddy configuration and
-reload Caddy. The vhost contains `log { output discard }`, proxies to
-`127.0.0.1:8000` and lets Caddy obtain the TLS certificate for the domain
-automatically. If verification or applying fails, the domain stays unverified
-and the vhost is removed. Removing the domain deletes the vhost via
+reload Caddy. The vhost contains `log { output discard }` and
+`request_body { max_size 1MB }`, proxies only the status paths (`/`,
+`/robots.txt`, `/sitemap.xml`, `/badge.svg`, `/status*`, `/s/*`) to
+`127.0.0.1:8000`, answers everything else with `404` and lets Caddy obtain the
+TLS certificate for the domain automatically. If verification or applying
+fails, the domain stays unverified and the vhost is removed. Removing the domain deletes the vhost via
 `remove-status` and reloads Caddy. A changed domain must be verified again.
 
 ## Privacy and Security
