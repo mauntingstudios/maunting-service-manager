@@ -381,6 +381,21 @@ def angebotene_werkzeuge(db: Session, user: User) -> frozenset[str]:
         name for name in WERKZEUGE
         if not angebotsrechte(name) or any(key in gehalten for key in angebotsrechte(name))
     )
+    # Wartungswerkzeuge brauchen beide Rechte zugleich: das KI-Recht und das
+    # jeweilige Fachrecht (serverbezogen bzw. global). `angebotsrechte` ist
+    # eine ODER-Liste fuer die erste Auswahl; hier wird die UND-Bedingung
+    # nachgeschaerft.
+    if "propose_server_maintenance" in verfuegbar:
+        if not permission_service.has_global_permission(db, user, "ai.maintenance.manage") or not permission_service.has_permission_anywhere(
+            db, user, "server.maintenance.manage"
+        ):
+            verfuegbar.discard("propose_server_maintenance")
+    if "propose_operator_maintenance" in verfuegbar:
+        if not (
+            permission_service.has_global_permission(db, user, "ai.maintenance.manage")
+            and permission_service.has_global_permission(db, user, "monitoring.operator.manage")
+        ):
+            verfuegbar.discard("propose_operator_maintenance")
     if not is_guardian_ai_enabled(db=db):
         verfuegbar -= GUARDIAN_TOOLS
 

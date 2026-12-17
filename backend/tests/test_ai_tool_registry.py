@@ -200,6 +200,8 @@ def test_die_sperre_ist_ausgeschrieben() -> None:
     assert gebaut == {
         # Server und seine Daten
         "propose_server_delete",
+        "propose_server_maintenance",
+        "propose_operator_maintenance",
         "propose_blueprint_delete",
         "propose_file_delete",
         "propose_backup_restore",

@@ -93,6 +93,7 @@ _MUTEX_TOOLS = {
     "propose_backup_restore",
     "propose_switch_blueprint",
     "propose_server_delete",
+    "propose_server_maintenance",
     "propose_config_update",
     "propose_config_patch",
     "propose_config_set",

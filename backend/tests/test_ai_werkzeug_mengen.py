@@ -102,9 +102,9 @@ MENGEN = {
         "propose_guardian_tuning", "propose_hoster_integration", "propose_hoster_product",
         "propose_mod_batch_install", "propose_mod_delete", "propose_mod_install", "propose_mod_toggle", "propose_modpack_install",
         "propose_news_upsert", "propose_note_create", "propose_note_delete", "propose_note_update",
-        "propose_pass_plan_upsert", "propose_popup_set", "propose_restart_schedule_set", "propose_role_delete",
+        "propose_operator_maintenance", "propose_pass_plan_upsert", "propose_popup_set", "propose_restart_schedule_set", "propose_role_delete",
         "propose_role_set", "propose_server_blueprint_switch", "propose_server_create",
-        "propose_server_delete", "propose_server_lifecycle", "propose_server_repair",
+        "propose_server_delete", "propose_server_lifecycle", "propose_server_maintenance", "propose_server_repair",
         "propose_shop_addon_upsert", "propose_shop_coupon_upsert", "propose_shop_plan_upsert",
         "propose_skill_import", "propose_task_delete", "propose_task_set", "propose_team_create",
         "propose_team_member_invite", "propose_team_member_remove",
@@ -115,8 +115,8 @@ MENGEN = {
     "ALWAYS_CONFIRM_TOOLS": [
         "propose_ai_tarif_role", "propose_backup_restore", "propose_blueprint_delete",
         "propose_file_delete", "propose_hoster_integration", "propose_hoster_product",
-        "propose_pass_plan_upsert", "propose_role_delete", "propose_secret_rotation", "propose_server_delete",
-        "propose_server_reinstall", "propose_server_wipe", "propose_shop_addon_upsert",
+        "propose_operator_maintenance", "propose_pass_plan_upsert", "propose_role_delete", "propose_secret_rotation", "propose_server_delete",
+        "propose_server_maintenance", "propose_server_reinstall", "propose_server_wipe", "propose_shop_addon_upsert",
         "propose_shop_coupon_upsert", "propose_shop_plan_upsert", "propose_skill_import",
         "propose_team_member_remove", "propose_team_role_delete",
     ],
@@ -237,14 +237,14 @@ MENGEN = {
 # Die Mengen bleiben bei 144/146/148 Werkzeugen; die Katalog-Hashes folgen den
 # geaenderten Felddefinitionen.
 KATALOG = [
-    (False, False, "off", 144, "db931c25d1f43c16fb8b46fa1fd04382e63a8821172c93b9cf1185381f2b8dfe"),
-    (False, False, "review", 144, "cbb35f033729c8a50a9b91dbeb525b18a293bf981783c8b604d4c03574c2ac6f"),
-    (False, True, "off", 146, "b66d21a98b77bc6330e91833d3d6ddfe762e9d627ec10a7be307c7cac53a8f51"),
-    (False, True, "review", 146, "51ac744787557e4cdcb89cf1feb6f747af1539741e734ab88e4be61dcd857390"),
-    (True, False, "off", 146, "b6a895717ad9ec71626c358c152963f5eaa5c66b2bc2e758925ffae2d336e925"),
-    (True, False, "review", 146, "5f88e785eed218f89371a5536ae0de8f58596262890639c8650ea3aa6f99b3e1"),
-    (True, True, "off", 148, "9bbaa9355dddc6323f12a75c31b23bb527e46ba8efd164bae405361503e69ede"),
-    (True, True, "review", 148, "977d8dc1b606c8bfb2b5f2fba3fe8326fa2e53a2ed61db66e349383a8db56c9f"),
+    (False, False, "off", 146, "8316b2af82e19461126e287abdfd8f5f19257bdb101e497356383407084f903a"),
+    (False, False, "review", 146, "0cd285d3a69b4f8d2153e00ff119cef4ac6c283877ed4814b544177b5b9b3c5e"),
+    (False, True, "off", 148, "7d3ef6b44946b0c67b179c42118cf8eff68177f58ab75fc25026311236a54023"),
+    (False, True, "review", 148, "8e33b261df568b32cfa29531ff4613cb1a5dabeae63fb6a85fd89248fc9984a2"),
+    (True, False, "off", 148, "7a6ee830dacf99214b9fb41ce85c76e0efc28989f627b7caf389754d8931da58"),
+    (True, False, "review", 148, "92a234912c8a1ceeccb971c865fc137e35c41d61a8f6c3ac8018d2f10ed9cd4b"),
+    (True, True, "off", 150, "ea390440389e067feb35f869fba61faf78a880ea69cc51c211689a83c5d1cf77"),
+    (True, True, "review", 150, "a7538db6d569f378182b9bdb0e93363188a30acf3dcc21fae71881fad6ed5492"),
 ]
 
 SPRACHE_KATALOG_HASH = "d616c67eee2793c462ef37b9540cffa53dc445688fbd8a890aa3e82bc41cf266"
@@ -354,4 +354,4 @@ def test_der_import_der_ki_schicht_bleibt_moeglich() -> None:
         "services.ai_tool_compat",
     ):
         importlib.import_module(modul)
-    assert len(registry.WERKZEUGE) == 151
+    assert len(registry.WERKZEUGE) == 153

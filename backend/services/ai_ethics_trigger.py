@@ -66,6 +66,8 @@ def evaluate_action_risk(
     # Spezifische heikle Werkzeuge oder Parameter
     if tool_name in (
         "propose_server_delete",
+        "propose_server_maintenance",
+        "propose_operator_maintenance",
         "propose_file_delete",
         "propose_backup_restore",
         "propose_blueprint_delete",

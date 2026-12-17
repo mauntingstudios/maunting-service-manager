@@ -7,7 +7,7 @@ Roh-Snapshot auf genau diese Bauer; die Tabellen bleiben die Umsetzung.
 
 from __future__ import annotations
 
-from services.ai_tool_spec import ausfuehrung_aus_tabelle, vorschlag_aus_tabelle, werkzeug
+from services.ai_tool_spec import ausfuehrung_aus_tabelle, spaet, spaet_vorschlag, vorschlag_aus_tabelle, werkzeug
 from services.ai_tools.base import _RATIONALE_REQUIRED, _RATIONALE_SCHEMA, _function
 
 _PROPOSE_BLUEPRINT_CHANGE = _function(
@@ -269,7 +269,33 @@ _PROPOSE_CLOUDFLARE_DNS_DELETE = _function(
             ["record_id", *_RATIONALE_REQUIRED],
         )
 
-DEFINITIONEN = [_PROPOSE_BLUEPRINT_CHANGE, _PROPOSE_BLUEPRINT_DELETE, _PROPOSE_SERVER_CREATE, _PROPOSE_AI_TARIF_ROLE, _PROPOSE_HOSTER_INTEGRATION, _PROPOSE_HOSTER_PRODUCT, _PROPOSE_CLOUDFLARE_DNS_RECORD, _PROPOSE_CLOUDFLARE_DNS_DELETE]
+_PROPOSE_OPERATOR_MAINTENANCE = _function(
+    "propose_operator_maintenance",
+    "Betreiber-Wartung starten oder beenden: scope server, node, component "
+    "(shop, search, docs, backups) oder panel (Drain + 503-Wartungsseite). "
+    "Immer mit Bestaetigung, auch im autonomen Modus. end nutzt window_id oder "
+    "das aktive Fenster des Ziels; restart/restart_servers startet danach.",
+    {
+        "action": {"type": "string", "enum": ["start", "end"]},
+        "scope": {"type": "string", "enum": ["server", "node", "component", "panel"]},
+        "server_id": {"type": "integer", "minimum": 1},
+        "node_id": {"type": "integer", "minimum": 1},
+        "component_key": {"type": "string", "enum": ["shop", "search", "docs", "backups"]},
+        "window_id": {"type": "integer", "minimum": 1},
+        "ends_at": {"type": ["string", "null"], "maxLength": 40},
+        "public_reason": {"type": ["string", "null"], "maxLength": 500},
+        "operator_note": {"type": ["string", "null"], "maxLength": 500},
+        "title": {"type": ["string", "null"], "maxLength": 160},
+        "shutdown_servers": {"type": "boolean"},
+        "restart": {"type": "boolean"},
+        "restart_servers": {"type": "boolean"},
+        "restart_on_end": {"type": "boolean"},
+        **_RATIONALE_SCHEMA,
+    },
+    ["action", "scope", *_RATIONALE_REQUIRED],
+)
+
+DEFINITIONEN = [_PROPOSE_BLUEPRINT_CHANGE, _PROPOSE_BLUEPRINT_DELETE, _PROPOSE_SERVER_CREATE, _PROPOSE_AI_TARIF_ROLE, _PROPOSE_HOSTER_INTEGRATION, _PROPOSE_HOSTER_PRODUCT, _PROPOSE_CLOUDFLARE_DNS_RECORD, _PROPOSE_CLOUDFLARE_DNS_DELETE, _PROPOSE_OPERATOR_MAINTENANCE]
 
 werkzeug(
     _PROPOSE_BLUEPRINT_CHANGE,
@@ -313,6 +339,16 @@ werkzeug(
     vorschlag=vorschlag_aus_tabelle("propose_hoster_product"),
     ausfuehren=ausfuehrung_aus_tabelle("propose_hoster_product"),
 )
+werkzeug(
+    _PROPOSE_OPERATOR_MAINTENANCE,
+    art="global_write",
+    recht="ai.maintenance.manage", recht_global=True, immer_bestaetigen=True,
+    angebot=("ai.maintenance.manage", "monitoring.operator.manage"),
+    hinweis="Startet oder beendet die Betreiber-Wartung.",
+    vorschlag=spaet_vorschlag("services.ai_proposals.maintenance_proposals.propose_operator_maintenance_payload"),
+    ausfuehren=spaet("services.ai_proposals.maintenance_proposals.ausfuehren_operator_maintenance"),
+)
+
 werkzeug(
     _PROPOSE_CLOUDFLARE_DNS_RECORD,
     art="global_write", gruppe="domains", recht="cloudflare.manage", recht_global=True,

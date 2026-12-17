@@ -115,6 +115,10 @@ def _permission_for(tool_name: str, payload: dict) -> tuple[str, ...]:
         if recht:
             return (recht,)
         return tuple(_REPARATUR_RECHTE.values())
+    if tool_name == "propose_server_maintenance":
+        return ("ai.maintenance.manage", "server.maintenance.manage")
+    if tool_name == "propose_operator_maintenance":
+        return ("ai.maintenance.manage", "monitoring.operator.manage")
     if tool_name in WORKER_STEUERUNG:
         return ("ai.background.use",)
     if tool_name in SERVER_READ_TOOLS:
@@ -158,6 +162,26 @@ def _require_tool_permission(
     if tool_name in WORKER_STEUERUNG:
         if not permission_service.has_global_permission(db, user, "ai.background.use"):
             raise AiActionValidationError("Hintergrund-Worker sind nicht erlaubt")
+        return
+
+    if tool_name == "propose_server_maintenance":
+        if server_id is None:
+            raise AiActionValidationError("Server-ID fehlt")
+        if not permission_service.has_global_permission(db, user, "ai.maintenance.manage"):
+            raise AiActionValidationError("AI-Aktion ist nicht erlaubt")
+        if not permission_service.has_server_permission(
+            db, user, server_id, "server.maintenance.manage"
+        ):
+            raise AiActionValidationError("AI-Aktion ist nicht erlaubt")
+        return
+
+    if tool_name == "propose_operator_maintenance":
+        if not permission_service.has_global_permission(db, user, "ai.maintenance.manage"):
+            raise AiActionValidationError("AI-Aktion ist nicht erlaubt")
+        if not permission_service.has_global_permission(
+            db, user, "monitoring.operator.manage"
+        ):
+            raise AiActionValidationError("AI-Aktion ist nicht erlaubt")
         return
 
     if tool_name in SERVER_READ_TOOLS:

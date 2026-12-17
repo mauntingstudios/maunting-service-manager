@@ -7,7 +7,7 @@ Rechtepruefung). Die Specs zeigen ueber `vorschlag_server` darauf.
 
 from __future__ import annotations
 
-from services.ai_tool_spec import ausfuehrung_aus_tabelle, vorschlag_server, werkzeug
+from services.ai_tool_spec import ausfuehrung_aus_tabelle, spaet, spaet_vorschlag, vorschlag_server, werkzeug
 from services.ai_tools.base import (
     MAX_BACKUP_NAME_CHARS,
     MAX_CONFIG_CHARS,
@@ -432,6 +432,24 @@ _PROPOSE_SERVER_DELETE = _server_function(
             list(_RATIONALE_REQUIRED),
         )
 
+_PROPOSE_SERVER_MAINTENANCE = _server_function(
+    "propose_server_maintenance",
+    "Setzt einen Server in den Wartungsmodus (action=start) oder beendet ihn "
+    "(action=end). Immer mit Bestaetigung, auch im autonomen Modus. Der Server "
+    "wird gestoppt; Guardian heilt nicht und legt keine Incidents an. Bei end "
+    "entscheidet restart, ob der Server danach startet.",
+    {
+        "action": {"type": "string", "enum": ["start", "end"]},
+        "ends_at": {"type": ["string", "null"], "maxLength": 40, "description": "Optionales Ende (ISO-8601, UTC)."},
+        "public_reason": {"type": ["string", "null"], "maxLength": 500},
+        "title": {"type": ["string", "null"], "maxLength": 160},
+        "restart": {"type": "boolean", "description": "Nur bei end: Server danach starten."},
+        "restart_on_end": {"type": "boolean", "description": "Nur bei start: bei automatischem Ende starten."},
+        **_RATIONALE_SCHEMA,
+    },
+    ["action", *_RATIONALE_REQUIRED],
+)
+
 _PROPOSE_SERVER_LIFECYCLE = _server_function(
             "propose_server_lifecycle",
             "Schlaegt Start, Stop oder Neustart zur manuellen Bestaetigung vor (wird im autonomen Modus direkt ausgefuehrt).",
@@ -475,6 +493,7 @@ SERVER_WRITE_DEFINITIONEN = [
     _PROPOSE_BACKUP_RESTORE,
     _PROPOSE_SERVER_BLUEPRINT_SWITCH,
     _PROPOSE_SERVER_DELETE,
+    _PROPOSE_SERVER_MAINTENANCE,
     _PROPOSE_CONFIG_UPDATE,
     _PROPOSE_CONFIG_PATCH,
     _PROPOSE_CONFIG_SET,
@@ -491,7 +510,7 @@ SERVER_WRITE_DEFINITIONEN = [
     _PROPOSE_DATABASE_CHANGE,
 ]
 
-DEFINITIONEN = [_PROPOSE_BACKUP, _PROPOSE_BACKUP_RESTORE, _PROPOSE_BACKUP_SCHEDULE_SET, _PROPOSE_BIND_IP_UPDATE, _PROPOSE_CONFIG_PATCH, _PROPOSE_CONFIG_SET, _PROPOSE_CONFIG_UPDATE, _PROPOSE_DATABASE_CHANGE, _PROPOSE_FILE_DELETE, _PROPOSE_GUARDIAN_TUNING, _PROPOSE_MOD_BATCH_INSTALL, _PROPOSE_MOD_DELETE, _PROPOSE_MOD_INSTALL, _PROPOSE_MOD_TOGGLE, _PROPOSE_MODPACK_INSTALL, _PROPOSE_RESTART_SCHEDULE_SET, _PROPOSE_SERVER_BLUEPRINT_SWITCH, _PROPOSE_SERVER_DELETE, _PROPOSE_SERVER_LIFECYCLE, _PROPOSE_SERVER_REPAIR]
+DEFINITIONEN = [_PROPOSE_BACKUP, _PROPOSE_BACKUP_RESTORE, _PROPOSE_BACKUP_SCHEDULE_SET, _PROPOSE_BIND_IP_UPDATE, _PROPOSE_CONFIG_PATCH, _PROPOSE_CONFIG_SET, _PROPOSE_CONFIG_UPDATE, _PROPOSE_DATABASE_CHANGE, _PROPOSE_FILE_DELETE, _PROPOSE_GUARDIAN_TUNING, _PROPOSE_MOD_BATCH_INSTALL, _PROPOSE_MOD_DELETE, _PROPOSE_MOD_INSTALL, _PROPOSE_MOD_TOGGLE, _PROPOSE_MODPACK_INSTALL, _PROPOSE_RESTART_SCHEDULE_SET, _PROPOSE_SERVER_BLUEPRINT_SWITCH, _PROPOSE_SERVER_DELETE, _PROPOSE_SERVER_MAINTENANCE, _PROPOSE_SERVER_LIFECYCLE, _PROPOSE_SERVER_REPAIR]
 
 werkzeug(
     _PROPOSE_BACKUP,
@@ -653,6 +672,16 @@ werkzeug(
     hinweis="Loescht den Server nach Bestaetigung.",
     vorschlag=vorschlag_server("propose_server_delete"),
     ausfuehren=ausfuehrung_aus_tabelle("propose_server_delete"),
+)
+
+werkzeug(
+    _PROPOSE_SERVER_MAINTENANCE,
+    art="server_write",
+    recht="ai.maintenance.manage", recht_global=True, immer_bestaetigen=True,
+    angebot=("ai.maintenance.manage", "server.maintenance.manage"),
+    hinweis="Startet oder beendet den Wartungsmodus eines Servers.",
+    vorschlag=vorschlag_server("propose_server_maintenance"),
+    ausfuehren=spaet("services.ai_proposals.maintenance_proposals.ausfuehren_server_maintenance"),
 )
 
 werkzeug(
