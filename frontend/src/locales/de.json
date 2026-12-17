@@ -3845,6 +3845,12 @@
       "discordAlerts": "Discord-Alarme erlauben",
       "hint": "Gilt nur, solange das Pass-System ausgeschaltet ist. Bei mehreren Rollen gewinnt der großzügigste Wert."
     },
+    "domainQuota": {
+      "section": "Domain-Kontingent",
+      "maxDomains": "Max. eigene Domains (leer = unbegrenzt)",
+      "enabled": "Eigene Domains erlauben",
+      "hint": "Gilt nur, solange das Pass-System ausgeschaltet ist. Das Recht zum Anlegen regelt die Berechtigung 'Eigene Domains verwalten'."
+    },
     "systemNames": {
       "admin": "Admin",
       "user": "User"
@@ -15502,6 +15508,7 @@
       "fieldMonitoringCustomDomain": "Eigene Statusseiten-Domain erlauben",
       "fieldMonitoringUptimeHistoryDays": "Uptime-Historie (Tage)",
       "fieldMonitoringDiscordAlerts": "Discord-Alarme erlauben",
+      "fieldMaxDomains": "Max. eigene Domains (leer = unbegrenzt)",
       "fieldAutoBackups": "Automatische Backup-Zeitpläne erlauben",
       "autoBackupsRoleHint": "Ob ein Nutzer automatische Backup-Zeitpläne nutzen darf, legen die Rollen fest (Recht „Automatische Backup-Zeitpläne konfigurieren“). Hier stehen nur die Mengen.",
       "fieldLifetimeSlots": "Max. aktive Lifetime-Server",

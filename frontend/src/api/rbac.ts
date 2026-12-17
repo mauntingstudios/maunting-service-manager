@@ -29,6 +29,11 @@ export interface RoleMonitoringQuota {
   monitoring_discord_alerts_enabled: boolean
 }
 
+export interface RoleDomainQuota {
+  domains_enabled: boolean
+  max_domains: number | null
+}
+
 export const rbacApi = {
   catalog: () => api<PermissionCatalog>('/permissions/catalog'),
   me: () => api<MePermissions>('/permissions/me'),
@@ -59,6 +64,13 @@ export const rbacApi = {
     api<RoleMonitoringQuota>(`/roles/${id}/monitoring-quota`),
   setRoleMonitoringQuota: (id: number, body: RoleMonitoringQuota) =>
     api<RoleMonitoringQuota>(`/roles/${id}/monitoring-quota`, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+  getRoleDomainQuota: (id: number) =>
+    api<RoleDomainQuota>(`/roles/${id}/domain-quota`),
+  setRoleDomainQuota: (id: number, body: RoleDomainQuota) =>
+    api<RoleDomainQuota>(`/roles/${id}/domain-quota`, {
       method: 'PUT',
       body: JSON.stringify(body),
     }),

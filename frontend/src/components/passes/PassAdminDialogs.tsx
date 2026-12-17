@@ -161,6 +161,7 @@ export function PlanFormDialog({
   const [monitoringCustomDomain, setMonitoringCustomDomain] = useState(false)
   const [monitoringUptimeDays, setMonitoringUptimeDays] = useState('7')
   const [monitoringDiscordAlerts, setMonitoringDiscordAlerts] = useState(false)
+  const [maxDomains, setMaxDomains] = useState('')
 
   const [maxTeamsOwned, setMaxTeamsOwned] = useState('5')
   const [maxTeamMembers, setMaxTeamMembers] = useState('15')
@@ -267,6 +268,7 @@ export function PlanFormDialog({
           : '7',
       )
       setMonitoringDiscordAlerts(Boolean(initial.monitoring_discord_alerts_enabled))
+      setMaxDomains(initial.max_domains != null ? String(initial.max_domains) : '')
       setMaxCustomCosmetics(
         initial.max_custom_cosmetics != null ? String(initial.max_custom_cosmetics) : '',
       )
@@ -312,6 +314,7 @@ export function PlanFormDialog({
       setMonitoringCustomDomain(false)
       setMonitoringUptimeDays('7')
       setMonitoringDiscordAlerts(false)
+      setMaxDomains('')
       setMaxCustomCosmetics('5')
       setIncludesCatalog(false)
       setProfileBadgeText('')
@@ -563,6 +566,7 @@ export function PlanFormDialog({
       monitoring_custom_domain_enabled: monitoringCustomDomain,
       monitoring_uptime_history_days: parseBoundedInt(monitoringUptimeDays, 7, 1, 3650),
       monitoring_discord_alerts_enabled: monitoringDiscordAlerts,
+      max_domains: parseLimitInt(maxDomains),
       assigned_cosmetics: assignedCosmetics.map(({ cosmetic_id, keep_on_end }) => ({
         cosmetic_id,
         keep_on_end,
@@ -926,6 +930,17 @@ export function PlanFormDialog({
                     value={monitoringMaxEndpoints}
                     placeholder={t('passes.unlimited')}
                     onChange={(e) => setMonitoringMaxEndpoints(e.target.value)}
+                  />
+                </PlanField>
+                <PlanField id="plan-max-domains" label={t('passes.admin.fieldMaxDomains')}>
+                  <Input
+                    id="plan-max-domains"
+                    type="number"
+                    min={0}
+                    max={10000}
+                    value={maxDomains}
+                    placeholder={t('passes.unlimited')}
+                    onChange={(e) => setMaxDomains(e.target.value)}
                   />
                 </PlanField>
               </div>

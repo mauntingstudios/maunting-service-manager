@@ -135,6 +135,7 @@ export interface PassPlanDto {
   monitoring_custom_domain_enabled?: boolean
   monitoring_uptime_history_days?: number
   monitoring_discord_alerts_enabled?: boolean
+  max_domains?: number | null
   assigned_cosmetics?: PassPlanCosmeticAssignment[]
   role_ids?: number[]
   roles?: PassPlanRoleInfo[]

@@ -3845,6 +3845,12 @@
       "discordAlerts": "Allow Discord alerts",
       "hint": "Applies only while the Pass system is disabled. Across multiple roles, the most generous limit wins."
     },
+    "domainQuota": {
+      "section": "Domain quota",
+      "maxDomains": "Max custom domains (empty = unlimited)",
+      "enabled": "Allow custom domains",
+      "hint": "Applies only while the Pass system is disabled. The permission 'Manage own domains' controls who may add domains."
+    },
     "systemNames": {
       "admin": "Admin",
       "user": "User"
@@ -15502,6 +15508,7 @@
       "fieldMonitoringCustomDomain": "Allow custom status page domain",
       "fieldMonitoringUptimeHistoryDays": "Uptime history (days)",
       "fieldMonitoringDiscordAlerts": "Allow Discord alerts",
+      "fieldMaxDomains": "Max custom domains (empty = unlimited)",
       "fieldAutoBackups": "Allow automated backup schedules",
       "autoBackupsRoleHint": "Roles control whether automated backup schedules are allowed (permission \"Configure automated backup schedules\"). This section only sets limits.",
       "fieldLifetimeSlots": "Max active lifetime servers",
