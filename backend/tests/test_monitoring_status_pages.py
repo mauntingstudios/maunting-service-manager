@@ -151,6 +151,7 @@ def _add_sample(
     success: bool = True,
     when: datetime | None = None,
     latency_ms: float = 12.5,
+    maintenance: bool = False,
 ) -> None:
     db.add(
         MonitoringProbeSample(
@@ -158,7 +159,7 @@ def _add_sample(
             checked_at=when or datetime.now(timezone.utc),
             success=success,
             latency_ms=latency_ms,
-            maintenance=False,
+            maintenance=maintenance,
         )
     )
     db.commit()
@@ -515,6 +516,169 @@ def test_customer_status_stacks_servers_respects_visibility_and_quota_depth(
     ):
         assert forbidden not in html, forbidden
     _no_external_assets(html)
+
+
+@pytest.mark.parametrize("scope", ["node", "component", "panel"])
+def test_customer_status_includes_effective_node_component_and_panel_maintenance(
+    db: Session, regular_user: User, scope: str
+) -> None:
+    page = _make_customer_page(db, regular_user, slug=f"wartung-{scope}")
+    now = datetime.now(timezone.utc)
+    node = Node(
+        name="Node West",
+        host="10.0.0.2",
+        auth_token_enc="enc",
+        status="online",
+        last_heartbeat=now,
+    )
+    db.add(node)
+    db.flush()
+    server = _make_server(db, "MC Wartung", node_id=node.id)
+    target_kwargs = dict(
+        scope="customer",
+        user_id=regular_user.id,
+        server_id=server.id,
+        status_page_id=page.id,
+        name="Dienst",
+    )
+    if scope == "component":
+        target_kwargs.update(
+            probe_type="module_check", target_key="module:docs_collab"
+        )
+    target = _make_target(db, **target_kwargs)
+    _add_sample(db, target, success=True)
+    window_kwargs: dict = dict(
+        scope=scope,
+        title=f"{scope}-Wartung",
+        starts_at=now - timedelta(minutes=5),
+        ends_at=now + timedelta(hours=1),
+        status="active",
+    )
+    if scope == "node":
+        window_kwargs["node_id"] = node.id
+    elif scope == "component":
+        window_kwargs["component_key"] = "docs"
+    db.add(MonitoringMaintenanceWindow(**window_kwargs))
+    db.commit()
+
+    context = status_page_service.build_customer_context(db, page, regular_user)
+    assert context["cards"][0]["status"] == "maintenance"
+    assert context["overall"]["status"] == "maintenance"
+    assert [item["title"] for item in context["active_maintenance"]] == [
+        f"{scope}-Wartung"
+    ]
+
+
+def test_operator_status_applies_mapped_component_and_server_node_maintenance(
+    db: Session, regular_user: User
+) -> None:
+    page = _make_operator_page(db)
+    now = datetime.now(timezone.utc)
+    node = Node(
+        name="Node Sued",
+        host="10.0.0.3",
+        auth_token_enc="enc",
+        status="online",
+        last_heartbeat=now,
+    )
+    db.add(node)
+    db.flush()
+    server = _make_server(db, "Kunde Server", node_id=node.id)
+    docs_target = _make_target(
+        db,
+        probe_type="module_check",
+        target_key="module:docs_collab",
+        name="Dokumente-Collab (Hocuspocus)",
+    )
+    linked_target = _make_target(
+        db,
+        probe_type="http",
+        name="Kunden-API",
+        server_id=server.id,
+    )
+    _add_sample(db, docs_target, success=True)
+    _add_sample(db, linked_target, success=True)
+    db.add_all(
+        [
+            MonitoringMaintenanceWindow(
+                scope="component",
+                component_key="docs",
+                title="Doku-Wartung",
+                starts_at=now - timedelta(minutes=5),
+                ends_at=now + timedelta(hours=1),
+                status="active",
+            ),
+            MonitoringMaintenanceWindow(
+                scope="node",
+                node_id=node.id,
+                title="Node-Wartung",
+                starts_at=now - timedelta(minutes=5),
+                ends_at=now + timedelta(hours=1),
+                status="active",
+            ),
+        ]
+    )
+    db.commit()
+
+    context = status_page_service.build_operator_context(db, page)
+    items = {
+        item["name"]: item
+        for group in context["groups"]
+        for item in group["items"]
+    }
+    assert items["Dokumente-Collab (Hocuspocus)"]["status"] == "maintenance"
+    assert items["Kunden-API"]["status"] == "maintenance"
+    assert items["Node Sued"]["status"] == "maintenance"
+
+
+def test_status_pages_keep_last_maintenance_probe_after_window_end(
+    db: Session, regular_user: User
+) -> None:
+    operator_page = _make_operator_page(db)
+    customer_page = _make_customer_page(db, regular_user, slug="wartung-vorbei")
+    now = datetime.now(timezone.utc)
+    operator_target = _make_target(db, probe_type="http", name="Ops-Dienst")
+    _add_sample(
+        db,
+        operator_target,
+        success=False,
+        latency_ms=0.0,
+        when=now,
+        maintenance=True,
+    )
+    server = _make_server(db, "MC Vorbei")
+    customer_target = _make_target(
+        db,
+        scope="customer",
+        user_id=regular_user.id,
+        server_id=server.id,
+        status_page_id=customer_page.id,
+        name="Kunden-Dienst",
+    )
+    _add_sample(
+        db,
+        customer_target,
+        success=False,
+        latency_ms=0.0,
+        when=now,
+        maintenance=True,
+    )
+    db.commit()
+
+    operator_context = status_page_service.build_operator_context(db, operator_page)
+    operator_items = {
+        item["name"]: item
+        for group in operator_context["groups"]
+        for item in group["items"]
+    }
+    assert operator_items["Ops-Dienst"]["status"] == "maintenance"
+    assert operator_context["overall"]["status"] == "maintenance"
+
+    customer_context = status_page_service.build_customer_context(
+        db, customer_page, regular_user
+    )
+    assert customer_context["cards"][0]["status"] == "maintenance"
+    assert customer_context["overall"]["status"] == "maintenance"
 
 
 def test_customer_page_requires_publication_and_switch(db: Session, client: TestClient, regular_user: User) -> None:
