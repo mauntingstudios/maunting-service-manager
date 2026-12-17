@@ -185,16 +185,48 @@ def _cooldown_elapsed(state: MonitoringAlertState, thresholds: AlertThresholds, 
 
 
 def _get_or_create_state(db: Session, target_id: int) -> MonitoringAlertState:
-    state = (
-        db.query(MonitoringAlertState)
-        .filter(MonitoringAlertState.target_id == target_id)
-        .first()
+    """Holt den Alarmzustand und sperrt ihn bis zum Ende der Transaktion.
+
+    Das Insert ist ueber ``ON CONFLICT DO NOTHING`` gegen parallele Erstinserts
+    abgesichert; ``SELECT ... FOR UPDATE`` serialisiert danach die Auswertung
+    je Ziel, damit zwei gleichzeitige Proben nicht doppelt oder widerspruechlich
+    alarmieren.
+    """
+    query = db.query(MonitoringAlertState).filter(
+        MonitoringAlertState.target_id == target_id
     )
-    if state is None:
-        state = MonitoringAlertState(target_id=target_id)
-        db.add(state)
-        db.flush()
-    return state
+    bind = db.get_bind()
+    if bind is not None and bind.dialect.name == "postgresql":
+        from sqlalchemy.dialects.postgresql import insert as pg_insert
+
+        now = _now()
+        db.execute(
+            pg_insert(MonitoringAlertState.__table__)
+            .values(
+                target_id=target_id,
+                consecutive_failures=0,
+                consecutive_successes=0,
+                outage_active=False,
+                degraded_active=False,
+                created_at=now,
+                updated_at=now,
+            )
+            .on_conflict_do_nothing(index_elements=["target_id"])
+        )
+        return query.with_for_update().one()
+
+    state = query.first()
+    if state is not None:
+        db.refresh(state, with_for_update=True)
+        return state
+    try:
+        with db.begin_nested():
+            state = MonitoringAlertState(target_id=target_id)
+            db.add(state)
+            db.flush()
+        return state
+    except IntegrityError:
+        return query.with_for_update().one()
 
 
 # ── Wartungserkennung ────────────────────────────────────────────────────────
