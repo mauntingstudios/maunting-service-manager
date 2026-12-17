@@ -12,6 +12,7 @@ from typing import Callable
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
+from config import settings
 from models import FrontendSettings, Server
 from services import caddy_service, frontend_deploy_service
 from services.frontend_caddy_config import slugify_branch
@@ -36,8 +37,6 @@ _RESERVED_DOMAIN_SUFFIXES = (
 def _panel_own_hostname() -> str | None:
     try:
         from urllib.parse import urlparse
-
-        from config import settings
 
         raw = (PanelSettingsService.get("panel_url", "") or getattr(settings, "panel_url", "") or "").strip()
         if not raw:
