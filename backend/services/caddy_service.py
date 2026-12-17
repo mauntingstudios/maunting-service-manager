@@ -115,6 +115,18 @@ def get_staging_path(server_id: int) -> Path:
     return staging_dir / f"app_{server_id}.conf"
 
 
+def get_status_vhost_path(page_id: int) -> Path:
+    """Pfad zur Caddyfile-Konfiguration einer Status-Domain."""
+    conf_dir = _resolve_conf_dir()
+    return conf_dir / f"status_{int(page_id)}.conf"
+
+
+def get_status_staging_path(page_id: int) -> Path:
+    """Pfad zur Staging-Datei einer Status-Domain."""
+    staging_dir = _resolve_staging_dir()
+    return staging_dir / f"status_{int(page_id)}.conf"
+
+
 def get_caddy_log_path(server_id: int) -> Path:
     """Pfad zur Caddy-Logdatei eines Servers."""
     log_dir = _resolve_log_dir()
@@ -234,6 +246,37 @@ def generate_proxy_vhost(
         "    }\n"
         f"{auth_block}"
         f"    reverse_proxy 127.0.0.1:{int(target_port)}\n"
+        "}\n"
+    )
+
+
+def generate_status_vhost(
+    domain: str,
+    *,
+    page_id: int,
+    scope: str,
+    server_name: str | None = None,
+) -> str:
+    """Erzeugt einen Host-Caddy-Block fuer eine oeffentliche Status-Domain.
+
+    Access-Logging ist deaktiviert (``output discard``), damit Besucher-IPs
+    nicht auf die Platte geschrieben werden. TLS kommt von Caddy automatisch.
+    """
+    clean_domain = (domain or "").strip().lower()
+    name_comment = f" - {server_name}" if server_name else ""
+    scope_label = "Betreiber" if scope == "operator" else "Kunde"
+    return (
+        f"# Managed by MSM: Statusseite #{page_id} ({scope_label}){name_comment}\n"
+        f"{clean_domain} {{\n"
+        "    encode zstd gzip\n"
+        "    log {\n"
+        "        output discard\n"
+        "    }\n"
+        "    header {\n"
+        "        X-Content-Type-Options nosniff\n"
+        "        Referrer-Policy no-referrer\n"
+        "    }\n"
+        "    reverse_proxy 127.0.0.1:8000\n"
         "}\n"
     )
 
@@ -388,4 +431,96 @@ def remove_vhost(server_id: int, *, node: Node | None = None) -> bool:
         except Exception:
             pass
 
+    return True
+
+
+def apply_status_vhost(page_id: int, config_text: str) -> ApplyVhostResult:
+    """Schreibt die Caddy-Konfiguration einer Status-Domain und laedt Caddy neu."""
+    page_id = int(page_id)
+    msm_caddy_bin = _get_msm_caddy_bin()
+    if msm_caddy_bin.exists():
+        staging_file = get_status_staging_path(page_id)
+        try:
+            staging_file.parent.mkdir(parents=True, exist_ok=True)
+            staging_file.write_text(config_text, encoding="utf-8")
+        except OSError as exc:
+            err = f"Konnte Caddy-Staging-Datei fuer Statusseite {page_id} nicht schreiben: {exc}"
+            logger.error(err)
+            return ApplyVhostResult(False, err)
+        cmd = ["sudo", "-n", str(msm_caddy_bin), "apply-status", str(page_id)]
+        try:
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+            if res.returncode != 0:
+                err = res.stderr.strip() or f"msm-caddy exit code {res.returncode}"
+                logger.error("msm-caddy apply-status fehlgeschlagen fuer Statusseite %s: %s", page_id, err)
+                return ApplyVhostResult(False, err)
+            logger.info("Caddy-VHost fuer Statusseite %s via msm-caddy erfolgreich angewendet.", page_id)
+            return ApplyVhostResult(True, "")
+        except Exception as exc:
+            err = f"Fehler beim Aufruf von msm-caddy apply-status: {exc}"
+            logger.error(err)
+            return ApplyVhostResult(False, err)
+
+    target_path = get_status_vhost_path(page_id)
+    try:
+        target_path.parent.mkdir(parents=True, exist_ok=True)
+        target_path.write_text(config_text, encoding="utf-8")
+    except OSError as exc:
+        err = f"Konnte Caddy-VHost fuer Statusseite {page_id} nicht schreiben: {exc}"
+        logger.error(err)
+        return ApplyVhostResult(False, err)
+
+    if not is_caddy_available():
+        logger.info("Caddy ist nicht lokal installiert; Status-VHost %s wurde gespeichert.", page_id)
+        return ApplyVhostResult(True, "")
+
+    try:
+        subprocess.run(
+            ["caddy", "validate", "--adapter", "caddyfile", "--config", str(target_path)],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+    except Exception:
+        pass
+    try:
+        if shutil.which("systemctl"):
+            subprocess.run(["systemctl", "reload", "caddy"], capture_output=True, text=True, timeout=10)
+        else:
+            subprocess.run(["caddy", "reload"], capture_output=True, text=True, timeout=10)
+    except Exception:
+        pass
+    return ApplyVhostResult(True, "")
+
+
+def remove_status_vhost(page_id: int) -> bool:
+    """Entfernt die Caddy-Konfiguration einer Status-Domain."""
+    page_id = int(page_id)
+    msm_caddy_bin = _get_msm_caddy_bin()
+    if msm_caddy_bin.exists():
+        cmd = ["sudo", "-n", str(msm_caddy_bin), "remove-status", str(page_id)]
+        try:
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
+            if res.returncode != 0:
+                logger.warning("msm-caddy remove-status Statusseite %s ergab Returncode %s", page_id, res.returncode)
+                return False
+            return True
+        except Exception as exc:
+            logger.warning("Fehler beim Aufruf von msm-caddy remove-status: %s", exc)
+            return False
+
+    for path in (get_status_vhost_path(page_id), get_status_staging_path(page_id)):
+        if path.exists():
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
+    if is_caddy_available():
+        try:
+            if shutil.which("systemctl"):
+                subprocess.run(["systemctl", "reload", "caddy"], capture_output=True, timeout=5)
+            else:
+                subprocess.run(["caddy", "reload"], capture_output=True, timeout=5)
+        except Exception:
+            pass
     return True

@@ -277,6 +277,7 @@ def get_settings(db: Session = Depends(get_db), _=Depends(require_global("panel.
         "cloudflare_api_configured": bool(cf_token),
         "cloudflare_api_source": cfl_st.get("source", "none"),
         "cloudflare_default_zone": all_db.get("cloudflare_default_zone", ""),
+        "monitoring_status_base_domain": all_db.get("monitoring_status_base_domain", ""),
         "proactive_enabled": True,
         # Rate-Limits: immer resolved (Default wenn unset/invalid), nie Rohmüll
         "rate_limit_auth": resolve_auth_limit(all_db.get(RATE_LIMIT_AUTH_KEY, "")),
@@ -550,6 +551,10 @@ def _save_panel_settings_batch(
                 updates[key] = "true" if bool(value) else "false"
             elif key == "cloudflare_default_zone":
                 updates[key] = str(value).strip()[:253]
+            elif key == "monitoring_status_base_domain":
+                from services.frontend_domain_service import normalize_status_base_domain
+
+                updates[key] = normalize_status_base_domain(str(value))
             elif key == "proactive_enabled":
                 updates["proactive_enabled"] = "true"
             else:

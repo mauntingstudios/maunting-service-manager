@@ -60,6 +60,68 @@ def resolve_operator_preview_base_domain() -> str | None:
     return None
 
 
+def resolve_status_base_domain() -> str | None:
+    """Status-Zone fuer automatische Kunden-Subdomains (Fallback cloudflare_default_zone)."""
+    custom = (PanelSettingsService.get("monitoring_status_base_domain", "") or "").strip().lower().rstrip(".")
+    if custom and _DOMAIN_RE.match(custom):
+        return custom
+    zone = (PanelSettingsService.get("cloudflare_default_zone", "") or "").strip().lower().rstrip(".")
+    if zone and _DOMAIN_RE.match(zone):
+        return zone
+    return None
+
+
+def normalize_status_base_domain(raw: str | None) -> str:
+    """Validiert die optionale Status-Zone (leer = aus, Fallback auf cloudflare_default_zone)."""
+    cleaned = (raw or "").strip().lower().rstrip(".")
+    if not cleaned:
+        return ""
+    if not _DOMAIN_RE.match(cleaned):
+        raise HTTPException(
+            status_code=400,
+            detail="Ungueltige Status-Zone (nur Hostname, z. B. status.example.de).",
+        )
+    if any(cleaned.endswith(sfx) for sfx in _RESERVED_DOMAIN_SUFFIXES):
+        raise HTTPException(status_code=400, detail="Lokale oder reservierte Status-Zonen sind nicht zulaessig.")
+    return cleaned
+
+
+def normalize_status_custom_domain(raw: str | None) -> str | None:
+    """Normalisiert eine Status-Custom-Domain mit Panel- und Reserviertenschutz."""
+    return normalize_domain(raw)
+
+
+def panel_public_base_url(request=None) -> str:
+    """Kanonische Panel-Basis (ohne Slash) fuer Pfad-Fallbacks von Statusseiten."""
+    if request is not None:
+        raw = (PanelSettingsService.get("panel_url", "") or getattr(settings, "panel_url", "") or "").strip()
+        if raw:
+            if "://" not in raw:
+                raw = f"https://{raw}"
+            return raw.rstrip("/")
+        return str(request.base_url).rstrip("/")
+    raw = (PanelSettingsService.get("panel_url", "") or getattr(settings, "panel_url", "") or "").strip()
+    if raw:
+        if "://" not in raw:
+            raw = f"https://{raw}"
+        return raw.rstrip("/")
+    return ""
+
+
+def expected_panel_ips(lookup_a: Callable[[str], list[str]] | None = None) -> list[str]:
+    """Oeffentliche IPv4-Adressen des Panels fuer den A-Record-Nachweis von Status-Domains."""
+    host = _panel_own_hostname()
+    if not host:
+        return []
+    if re.fullmatch(r"\d{1,3}(?:\.\d{1,3}){3}", host):
+        return [host]
+    fn = lookup_a or _default_lookup_a
+    try:
+        return sorted({ip for ip in fn(host) if ip})
+    except Exception:
+        return []
+
+
 def build_preview_subdomain(server: Server, branch_slug: str) -> str | None:
     base = resolve_operator_preview_base_domain()
     if not base:
