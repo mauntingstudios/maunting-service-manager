@@ -34,6 +34,8 @@ from models import (
     User,
 )
 from services import branding_service, frontend_domain_service, monitoring_quota_service
+from services.monitoring_maintenance_service import component_key_for_target_key
+from services.monitoring_probe_service import is_degraded_latency
 from services.panel_settings_service import (
     monitoring_customer_enabled,
     monitoring_operator_enabled,
@@ -304,17 +306,42 @@ def _latest_samples(db: Session, target_ids: list[int]) -> dict[int, MonitoringP
     return result
 
 
-def _maintenance_windows(db: Session, *, customer_server_ids: set[int] | None = None) -> list[MonitoringMaintenanceWindow]:
+def _maintenance_windows(
+    db: Session,
+    *,
+    customer_server_ids: set[int] | None = None,
+    customer_node_ids: set[int] | None = None,
+    customer_component_keys: set[str] | None = None,
+) -> list[MonitoringMaintenanceWindow]:
     query = db.query(MonitoringMaintenanceWindow).filter(
         MonitoringMaintenanceWindow.status.in_(("active", "scheduled"))
     )
     if customer_server_ids is not None:
-        if not customer_server_ids:
-            return []
-        query = query.filter(
-            MonitoringMaintenanceWindow.scope == "server",
-            MonitoringMaintenanceWindow.server_id.in_(list(customer_server_ids)),
-        )
+        conditions = [MonitoringMaintenanceWindow.scope == "panel"]
+        if customer_server_ids:
+            conditions.append(
+                and_(
+                    MonitoringMaintenanceWindow.scope == "server",
+                    MonitoringMaintenanceWindow.server_id.in_(list(customer_server_ids)),
+                )
+            )
+        if customer_node_ids:
+            conditions.append(
+                and_(
+                    MonitoringMaintenanceWindow.scope == "node",
+                    MonitoringMaintenanceWindow.node_id.in_(list(customer_node_ids)),
+                )
+            )
+        if customer_component_keys:
+            conditions.append(
+                and_(
+                    MonitoringMaintenanceWindow.scope == "component",
+                    MonitoringMaintenanceWindow.component_key.in_(
+                        list(customer_component_keys)
+                    ),
+                )
+            )
+        query = query.filter(or_(*conditions))
     return query.order_by(MonitoringMaintenanceWindow.starts_at.asc()).all()
 
 
@@ -350,7 +377,16 @@ def _maintenance_matches(
         nid = node_id if node_id is not None else (target.node_id if target else None)
         return nid is not None and window.node_id == nid
     if window.scope == "component":
-        return component_key is not None and window.component_key == component_key
+        key = (
+            component_key
+            if component_key is not None
+            else (
+                component_key_for_target_key(target.target_key)
+                if target is not None
+                else None
+            )
+        )
+        return key is not None and window.component_key == key
     return False
 
 
@@ -503,7 +539,11 @@ def _item_status(sample: MonitoringProbeSample | None, maintenance_active: bool,
     checked = _aware(sample.checked_at)
     if checked is None or (now - checked) > timedelta(hours=24):
         return "unknown"
-    return "operational" if sample.success else "outage"
+    if sample.maintenance:
+        return "maintenance"
+    if not sample.success:
+        return "outage"
+    return "degraded" if is_degraded_latency(True, sample.latency_ms) else "operational"
 
 
 def _overall_from_items(items: list[dict[str, Any]], active_maintenance: list[MonitoringMaintenanceWindow]) -> str:
@@ -563,10 +603,35 @@ def build_operator_context(db: Session, page: MonitoringStatusPage, *, request: 
     active_windows, planned_windows = _split_windows(windows, now)
     samples = _latest_samples(db, [target.id for target in targets])
     uptime = _uptime_bars_context(db, targets, days=OPERATOR_HISTORY_DAYS)
+    operator_server_ids = {
+        target.server_id for target in targets if target.server_id is not None
+    }
+    operator_server_nodes = {
+        server.id: server.node_id
+        for server in (
+            db.query(Server).filter(Server.id.in_(list(operator_server_ids))).all()
+            if operator_server_ids
+            else []
+        )
+    }
 
     groups: dict[str, list[dict[str, Any]]] = {}
     for target in targets:
-        maintenance_active = any(_maintenance_matches(window, target=target) for window in active_windows)
+        resolved_node_id = (
+            target.node_id
+            if target.node_id is not None
+            else operator_server_nodes.get(target.server_id)
+        )
+        maintenance_active = any(
+            _maintenance_matches(
+                window,
+                target=target,
+                server_id=target.server_id,
+                node_id=resolved_node_id,
+                component_key=component_key_for_target_key(target.target_key),
+            )
+            for window in active_windows
+        )
         status = _item_status(samples.get(target.id), maintenance_active, now)
         label = _PROBE_GROUP_LABELS.get(target.probe_type, "Weitere Dienste")
         item = {
@@ -700,7 +765,20 @@ def build_customer_context(
         server.id: server
         for server in db.query(Server).filter(Server.id.in_(list(server_ids))).all()
     } if server_ids else {}
-    windows = _maintenance_windows(db, customer_server_ids=server_ids)
+    node_ids = {
+        server.node_id for server in servers.values() if server.node_id is not None
+    }
+    component_keys = {
+        key
+        for target in targets
+        if (key := component_key_for_target_key(target.target_key)) is not None
+    }
+    windows = _maintenance_windows(
+        db,
+        customer_server_ids=server_ids,
+        customer_node_ids=node_ids,
+        customer_component_keys=component_keys,
+    )
     active_windows, planned_windows = _split_windows(windows, now)
 
     cards: list[dict[str, Any]] = []
@@ -713,29 +791,36 @@ def build_customer_context(
         first = group_targets[0]
         server = servers.get(first.server_id) if first.server_id is not None else None
         card_name = server.name if server is not None else first.name
-        maintenance = any(
-            _maintenance_matches(window, target=target, server_id=target.server_id)
-            for target in group_targets
-            for window in active_windows
-        )
+        server_node_id = server.node_id if server is not None else None
         target_statuses: list[str] = []
+        target_maintenance_flags: list[bool] = []
         components: list[dict[str, Any]] = []
         for target in group_targets:
-            target_maintenance = maintenance or any(
-                _maintenance_matches(window, target=target, server_id=target.server_id) for window in active_windows
+            target_node_id = (
+                target.node_id if target.node_id is not None else server_node_id
             )
+            target_maintenance = any(
+                _maintenance_matches(
+                    window,
+                    target=target,
+                    server_id=target.server_id,
+                    node_id=target_node_id,
+                    component_key=component_key_for_target_key(target.target_key),
+                )
+                for window in active_windows
+            )
+            target_maintenance_flags.append(target_maintenance)
             status = _item_status(samples.get(target.id), target_maintenance, now)
-            if target_maintenance:
-                status = "maintenance"
             target_statuses.append(status)
             components.append({
                 "name": target.name,
                 "status": status,
                 "status_label": _STATUS_LABELS.get(status, status),
             })
+        maintenance = any(target_maintenance_flags)
         if "outage" in target_statuses:
             card_status = "outage"
-        elif maintenance:
+        elif maintenance or "maintenance" in target_statuses:
             card_status = "maintenance"
         elif "degraded" in target_statuses:
             card_status = "degraded"

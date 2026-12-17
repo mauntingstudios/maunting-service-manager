@@ -36,6 +36,7 @@ from models import (
     User,
 )
 from services import monitoring_quota_service
+from services.monitoring_maintenance_service import component_key_for_target_key
 from services.panel_settings_service import monitoring_customer_enabled
 
 logger = logging.getLogger(__name__)
@@ -56,6 +57,19 @@ _NETWORK_TYPES = frozenset(
     {"tcp", "minecraft_status", "minecraft_query", "source_query"}
 )
 _TERMINAL_MAINTENANCE_STATUSES = frozenset({"ended", "cancelled"})
+
+#: Erfolgreiche Proben ab dieser Latenz gelten als beeintraechtigt (degraded).
+DEGRADED_LATENCY_MS = 1000.0
+
+
+def is_degraded_latency(success: bool, latency_ms: float | None) -> bool:
+    """Wertet einen langsamen, aber erfolgreichen Check als degradiert."""
+    if not success or latency_ms is None:
+        return False
+    try:
+        return float(latency_ms) >= DEGRADED_LATENCY_MS
+    except (TypeError, ValueError):
+        return False
 
 
 def _utc(value: datetime | None = None) -> datetime:
@@ -247,9 +261,16 @@ def active_maintenance_window(
 
 
 def _component_key_for_target(target: MonitoringTarget) -> str | None:
-    key = (target.target_key or "").strip()
-    if key.startswith("module:"):
-        return key.split(":", 1)[1]
+    return component_key_for_target_key(target.target_key)
+
+
+def _node_id_for_target(db: Session, target: MonitoringTarget) -> int | None:
+    if target.node_id is not None:
+        return target.node_id
+    if target.server_id is not None:
+        server = db.get(Server, target.server_id)
+        if server is not None:
+            return server.node_id
     return None
 
 
@@ -262,7 +283,7 @@ def target_matches_maintenance(
             db,
             at=at,
             server_id=target.server_id,
-            node_id=target.node_id,
+            node_id=_node_id_for_target(db, target),
             component_key=_component_key_for_target(target),
         )
         is not None
@@ -278,16 +299,19 @@ def record_probe_sample(
     latency_ms: float | None = None,
     status_code: int | None = None,
     error_code: str | None = None,
+    degraded: bool | None = None,
     source: str = "panel",
     maintenance: bool | None = None,
     sample_uid: str | None = None,
     update_target_status: bool = True,
     commit: bool = False,
+    delivery_ids: list[int] | None = None,
 ) -> MonitoringProbeSample | None:
     """Legt eine Probe ab und aktualisiert den letzten Zielstand.
 
     Gibt ``None`` zurueck, wenn ``sample_uid`` bereits vorhanden ist
-    (idempotenter erneuter Agent-Sync).
+    (idempotenter erneuter Agent-Sync). Optional sammelt ``delivery_ids`` die
+    IDs neuer Alarmzustellungen fuer einen gebuendelten Commit des Aufrufers.
     """
     point = _utc(checked_at)
     clean_latency: float | None = None
@@ -307,6 +331,11 @@ def record_probe_sample(
     clean_error = None
     if error_code:
         clean_error = str(error_code).strip()[:64] or None
+    degraded_value = (
+        is_degraded_latency(bool(success), clean_latency)
+        if degraded is None
+        else bool(success) and bool(degraded)
+    )
     uid = (str(sample_uid).strip()[:64] or None) if sample_uid else None
     source_value = "agent" if str(source) == "agent" else "panel"
 
@@ -354,7 +383,13 @@ def record_probe_sample(
             target.last_checked_at = point
             target.last_success = bool(success) if not in_maintenance else None
             target.last_status = (
-                "maintenance" if in_maintenance else ("ok" if success else "failed")
+                "maintenance"
+                if in_maintenance
+                else (
+                    "degraded"
+                    if success and degraded_value
+                    else ("ok" if success else "failed")
+                )
             )
             target.last_latency_ms = clean_latency
             target.last_error_code = (
@@ -363,25 +398,36 @@ def record_probe_sample(
         else:
             is_latest = False
     db.flush()
+    pending_delivery_ids: list[int] = []
     if is_latest:
         try:
             from services import monitoring_alert_service
 
-            monitoring_alert_service.evaluate_probe_result_background(
-                db,
-                target,
-                success=bool(success),
-                checked_at=point,
-                degraded=False,
-            )
+            # Eigener Savepoint: ein Fehler in der Alarmauswertung rollt nur
+            # diesen zurueck und verwirft niemals die bereits geschriebene Probe.
+            with db.begin_nested():
+                evaluation = monitoring_alert_service.evaluate_probe_result(
+                    db,
+                    target,
+                    success=bool(success),
+                    checked_at=point,
+                    degraded=degraded_value,
+                    commit=False,
+                )
+            pending_delivery_ids.extend(evaluation.delivery_ids)
         except Exception as exc:  # noqa: BLE001 - Alarme duerfen Proben nicht blockieren
             logger.warning(
                 "monitoring-probe: Alarmauswertung fehlgeschlagen (%s)",
                 type(exc).__name__,
             )
-            db.rollback()
+    if delivery_ids is not None:
+        delivery_ids.extend(pending_delivery_ids)
     if commit:
         db.commit()
+        if pending_delivery_ids:
+            from services import monitoring_alert_service
+
+            monitoring_alert_service.schedule_deliveries(pending_delivery_ids)
     return sample
 
 
@@ -429,6 +475,7 @@ def ingest_agent_samples(
     inserted = 0
     skipped = 0
     rejected = 0
+    pending_delivery_ids: list[int] = []
     for item in candidates:
         target = by_id.get(item["target_id"])
         if target is None:
@@ -447,6 +494,7 @@ def ingest_agent_samples(
             maintenance=None,
             sample_uid=item.get("sample_uid"),
             commit=False,
+            delivery_ids=pending_delivery_ids,
         )
         if sample is None:
             skipped += 1
@@ -455,4 +503,8 @@ def ingest_agent_samples(
     db.flush()
     if commit:
         db.commit()
+        if pending_delivery_ids:
+            from services import monitoring_alert_service
+
+            monitoring_alert_service.schedule_deliveries(pending_delivery_ids)
     return {"inserted": inserted, "skipped": skipped, "rejected": rejected}

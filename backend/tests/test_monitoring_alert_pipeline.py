@@ -3,17 +3,23 @@
 from __future__ import annotations
 
 import asyncio
+import threading
+import time
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy.orm import Session
+from sqlalchemy import create_engine, text
+from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.pool import NullPool
 
+import database as db_module
 from models import (
     Incident,
     MonitoringAlertChannel,
     MonitoringAlertDelivery,
+    MonitoringAlertState,
     MonitoringMaintenanceWindow,
     MonitoringStatusIncident,
     MonitoringStatusIncidentUpdate,
@@ -361,6 +367,138 @@ def test_cooldown_anti_flapping_und_dedup(
 
 
 # ── Wartungsunterdrueckung ───────────────────────────────────────────────────
+
+
+def test_keine_entwarnung_ohne_versandten_ausfallalarm(
+    db: Session, regular_user: User, monkeypatch
+) -> None:
+    sent = _capture_emails(monkeypatch)
+    _email_channel(db, user=regular_user)
+    _set_setting(db, "monitoring_alert_cooldown_seconds", "600")
+    target = _make_target(db, user=regular_user)
+    base = datetime(2026, 12, 16, 12, 0, tzinfo=timezone.utc)
+
+    ev_outage = _fail_n(db, target, base, 3)
+    asyncio.run(monitoring_alert_service.dispatch_deliveries(db, ev_outage.delivery_ids))
+    ev_recovery = _ok_n(db, target, base + timedelta(seconds=40), 2)
+    asyncio.run(monitoring_alert_service.dispatch_deliveries(db, ev_recovery.delivery_ids))
+    assert [m["event_type"] for m in sent] == ["outage", "recovery"]
+
+    # Schneller Rueckfall im Cooldown: Ausfall bestaetigt, aber kein Ausfallalarm.
+    start = base + timedelta(seconds=70)
+    ev_flap = _fail_n(db, target, start, 3)
+    assert ev_flap.outage_confirmed is True
+    assert ev_flap.cooldown_suppressed is True
+    assert ev_flap.delivery_ids == []
+
+    # Entwarnung schliesst den Vorfall, verschickt aber nichts ohne Ausfallalarm.
+    ev_calm = _ok_n(db, target, start + timedelta(seconds=40), 2)
+    assert ev_calm.recovery_confirmed is True
+    assert ev_calm.events == []
+    assert ev_calm.delivery_ids == []
+    asyncio.run(monitoring_alert_service.dispatch_deliveries(db, ev_calm.delivery_ids))
+    assert [m["event_type"] for m in sent] == ["outage", "recovery"]
+    recovery_deliveries = (
+        db.query(MonitoringAlertDelivery)
+        .filter(
+            MonitoringAlertDelivery.target_id == target.id,
+            MonitoringAlertDelivery.event_type == "recovery",
+        )
+        .count()
+    )
+    assert recovery_deliveries == 1
+
+
+# ── Wartungsunterdrueckung ───────────────────────────────────────────────────
+
+
+@pytest.mark.echte_nebenlaeufigkeit
+def test_alarmzustand_ist_gegen_parallele_auswertungen_gesperrt(
+    db: Session, regular_user: User, monkeypatch
+) -> None:
+    _capture_emails(monkeypatch)
+    _email_channel(db, user=regular_user)
+    _set_setting(db, "monitoring_alert_failure_threshold", "1")
+    _set_setting(db, "monitoring_alert_cooldown_seconds", "0")
+    target = _make_target(db, user=regular_user)
+    base = datetime(2026, 12, 16, 12, 0, tzinfo=timezone.utc)
+
+    concurrent_engine = create_engine(db_module.engine.url, poolclass=NullPool)
+    observer_engine = create_engine(
+        db_module.engine.url, poolclass=NullPool, isolation_level="AUTOCOMMIT"
+    )
+    SessionMaker = sessionmaker(autocommit=False, autoflush=False, bind=concurrent_engine)
+    started = threading.Event()
+    outcome: dict = {}
+    first_session = SessionMaker()
+    try:
+        first_target = first_session.get(MonitoringTarget, target.id)
+        first_eval = monitoring_alert_service.evaluate_probe_result(
+            first_session,
+            first_target,
+            success=False,
+            checked_at=base,
+            commit=False,
+        )
+        assert first_eval.events == ["outage"]
+
+        def run_second() -> None:
+            with SessionMaker() as second_session:
+                started.set()
+                try:
+                    second_target = second_session.get(MonitoringTarget, target.id)
+                    outcome["eval"] = monitoring_alert_service.evaluate_probe_result(
+                        second_session,
+                        second_target,
+                        success=False,
+                        checked_at=base + timedelta(seconds=10),
+                        commit=True,
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    outcome["error"] = exc
+
+        worker = threading.Thread(target=run_second)
+        worker.start()
+        assert started.wait(5)
+        deadline = time.time() + 5
+        blocked = False
+        with observer_engine.connect() as observer:
+            while time.time() < deadline:
+                waiting = observer.execute(
+                    text(
+                        "SELECT count(*) FROM pg_stat_activity "
+                        "WHERE datname = current_database() "
+                        "AND pid <> pg_backend_pid() "
+                        "AND state = 'active' AND wait_event_type = 'Lock'"
+                    )
+                ).scalar_one()
+                if waiting:
+                    blocked = True
+                    break
+                time.sleep(0.02)
+        assert blocked, f"zweite Auswertung wartet nicht auf die Sperre: {outcome!r}"
+        first_session.commit()
+        worker.join(10)
+        assert not worker.is_alive()
+        assert "error" not in outcome, outcome.get("error")
+        assert outcome["eval"].events == []
+        assert outcome["eval"].delivery_ids == []
+    finally:
+        first_session.close()
+        observer_engine.dispose()
+        concurrent_engine.dispose()
+
+    db.expire_all()
+    assert db.query(MonitoringAlertState).filter_by(target_id=target.id).count() == 1
+    assert (
+        db.query(MonitoringAlertDelivery)
+        .filter(
+            MonitoringAlertDelivery.target_id == target.id,
+            MonitoringAlertDelivery.event_type == "outage",
+        )
+        .count()
+        == 1
+    )
 
 
 def test_wartung_unterdrueckt_alarme_und_meldet_start_ende_einmal(

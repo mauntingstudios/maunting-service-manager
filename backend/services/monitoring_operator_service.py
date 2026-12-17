@@ -20,12 +20,11 @@ from datetime import datetime, timezone
 from typing import Any
 
 import httpx
-from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from config import settings
 from models import MonitoringTarget, Node
-from services import health_service, livekit_service, monitoring_probe_service
+from services import health_service, livekit_service, monitoring_alert_service, monitoring_probe_service
 from services.panel_settings_service import (
     PanelSettingsService,
     docs_enabled,
@@ -69,6 +68,7 @@ class CheckOutcome:
     latency_ms: float
     status_code: int | None = None
     error_code: str | None = None
+    degraded: bool = False
 
 
 def _utc(value: datetime | None = None) -> datetime:
@@ -305,11 +305,15 @@ def _module_check(db: Session, key: str) -> CheckOutcome:
         return _internal_tcp_probe(config.api_url, timeout=timeout)
     if key == "module:shop":
         try:
-            with db.connection() as connection:
-                connection.execute(text("SELECT 1"))
+            from services import shop_catalog_service, shop_lifecycle_settings_service
+
+            # Echte Shop-Pfade statt nur Datenbank-Ping: Katalog und oeffentliche
+            # Richtlinien laufen im selben Prozess wie das Panel.
+            shop_lifecycle_settings_service.public_policy(db=db)
+            shop_catalog_service.list_plans(db, active_only=True)
             return CheckOutcome(True, _ms_since(started), 200, None)
         except Exception:
-            return CheckOutcome(False, _ms_since(started), None, "database_unavailable")
+            return CheckOutcome(False, _ms_since(started), None, "shop_unavailable")
     return CheckOutcome(False, _ms_since(started), None, "unsupported_target")
 
 
@@ -382,6 +386,16 @@ def evaluate_operator_target(db: Session, target: MonitoringTarget) -> CheckOutc
             )
     else:
         outcome = CheckOutcome(False, _ms_since(started), None, "unsupported_probe")
+    if not outcome.degraded and monitoring_probe_service.is_degraded_latency(
+        outcome.success, outcome.latency_ms
+    ):
+        outcome = CheckOutcome(
+            outcome.success,
+            outcome.latency_ms,
+            outcome.status_code,
+            outcome.error_code,
+            True,
+        )
     return outcome
 
 
@@ -515,6 +529,7 @@ def run_operator_checks(
     checked = 0
     inserted = 0
     skipped = 0
+    pending_delivery_ids: list[int] = []
     for target in targets:
         if not target.enabled:
             continue
@@ -536,13 +551,17 @@ def run_operator_checks(
             latency_ms=outcome.latency_ms,
             status_code=outcome.status_code,
             error_code=outcome.error_code,
+            degraded=outcome.degraded,
             source="panel",
             maintenance=None,
             commit=False,
+            delivery_ids=pending_delivery_ids,
         )
         if sample is not None:
             inserted += 1
     db.flush()
     if commit:
         db.commit()
+        if pending_delivery_ids:
+            monitoring_alert_service.schedule_deliveries(pending_delivery_ids)
     return {"checked": checked, "inserted": inserted, "skipped": skipped}

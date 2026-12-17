@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 from uuid import uuid4
 
@@ -12,6 +12,9 @@ from sqlalchemy.orm import Session
 from blueprints.schema import load_blueprint_dict
 from config import settings
 from models import (
+    MonitoringAlertChannel,
+    MonitoringAlertDelivery,
+    MonitoringAlertState,
     MonitoringMaintenanceWindow,
     MonitoringProbeSample,
     MonitoringRollupDaily,
@@ -28,6 +31,7 @@ from services import (
     guardian_sync_service,
     health_service,
     livekit_service,
+    monitoring_alert_service,
     monitoring_operator_service,
     monitoring_probe_service,
     monitoring_quota_service,
@@ -457,6 +461,252 @@ def test_operator_checker_uses_health_service_and_only_active_modules(
     assert db.query(MonitoringProbeSample).count() == count_before
 
 
+def test_probe_survives_alert_evaluation_error_and_keeps_target_status(
+    db: Session, regular_user: User, test_server: Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = MonitoringTarget(
+        scope="customer",
+        probe_type="tcp",
+        name="Game",
+        user_id=regular_user.id,
+        server_id=test_server.id,
+        target_host="127.0.0.1",
+        target_port=25565,
+        check_interval_seconds=60,
+    )
+    db.add(target)
+    db.commit()
+    db.refresh(target)
+
+    def failing_evaluate(db_session, alert_target, **kwargs):
+        db_session.add(MonitoringAlertState(target_id=alert_target.id))
+        db_session.flush()
+        raise RuntimeError("alarmboom")
+
+    monkeypatch.setattr(monitoring_alert_service, "evaluate_probe_result", failing_evaluate)
+    scheduled: list[int] = []
+    monkeypatch.setattr(
+        monitoring_alert_service,
+        "schedule_deliveries",
+        lambda ids: scheduled.extend(ids),
+    )
+
+    sample = monitoring_probe_service.record_probe_sample(
+        db,
+        target,
+        checked_at=datetime(2026, 12, 16, 12, 0, tzinfo=timezone.utc),
+        success=False,
+        latency_ms=250.0,
+        status_code=503,
+        error_code="tcp_connect_failed",
+        source="panel",
+        commit=True,
+    )
+    assert sample is not None
+    db.expire_all()
+    assert db.query(MonitoringProbeSample).count() == 1
+    assert db.query(MonitoringAlertState).count() == 0
+    fresh = db.get(MonitoringTarget, target.id)
+    assert fresh is not None
+    assert fresh.last_status == "failed"
+    assert fresh.last_error_code == "tcp_connect_failed"
+    assert scheduled == []
+
+
+def test_ingest_batch_commits_once_before_scheduling_deliveries(
+    db: Session,
+    regular_user: User,
+    test_server: Server,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _set_setting(db, "monitoring_alert_failure_threshold", "1")
+    _set_setting(db, "monitoring_alert_recovery_threshold", "1")
+    _set_setting(db, "monitoring_alert_cooldown_seconds", "0")
+    target = MonitoringTarget(
+        scope="customer",
+        probe_type="tcp",
+        name="Game",
+        user_id=regular_user.id,
+        server_id=test_server.id,
+        target_host="127.0.0.1",
+        target_port=25565,
+        check_interval_seconds=60,
+    )
+    channel = MonitoringAlertChannel(
+        scope="customer",
+        owner_user_id=regular_user.id,
+        channel_type="email",
+        label="Mail",
+        email_address=regular_user.email,
+        enabled=True,
+    )
+    db.add_all([target, channel])
+    db.commit()
+    db.refresh(target)
+
+    commits: list[int] = []
+    scheduled_at_commit: list[tuple[int, list[int]]] = []
+    original_commit = db.commit
+
+    def counting_commit() -> None:
+        commits.append(len(commits) + 1)
+        original_commit()
+
+    monkeypatch.setattr(db, "commit", counting_commit)
+    monkeypatch.setattr(
+        monitoring_alert_service,
+        "schedule_deliveries",
+        lambda ids: scheduled_at_commit.append((len(commits), list(ids))),
+    )
+    base = datetime(2026, 12, 16, 12, 0, tzinfo=timezone.utc)
+    samples = [
+        {
+            "sample_uid": f"batch-{index}",
+            "target_id": target.id,
+            "checked_at": (base + timedelta(seconds=10 * index)).isoformat(),
+            "success": False,
+            "latency_ms": 250.0,
+            "status_code": 503,
+            "error_code": "tcp_connect_failed",
+        }
+        for index in range(2)
+    ]
+    result = monitoring_probe_service.ingest_agent_samples(
+        db, test_server, samples, commit=True
+    )
+    assert result == {"inserted": 2, "skipped": 0, "rejected": 0}
+    assert commits == [1]
+    assert len(scheduled_at_commit) == 1
+    assert scheduled_at_commit[0][0] == 1
+    delivery_ids = scheduled_at_commit[0][1]
+    assert len(delivery_ids) == 1
+    db.expire_all()
+    assert db.query(MonitoringProbeSample).count() == 2
+    delivery = db.query(MonitoringAlertDelivery).one()
+    assert delivery.id == delivery_ids[0]
+    assert delivery.event_type == "outage"
+
+
+def test_slow_success_is_degraded_and_triggers_degraded_alert(
+    db: Session,
+    regular_user: User,
+    test_server: Server,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    target = MonitoringTarget(
+        scope="customer",
+        probe_type="tcp",
+        name="Game",
+        user_id=regular_user.id,
+        server_id=test_server.id,
+        target_host="127.0.0.1",
+        target_port=25565,
+        check_interval_seconds=60,
+    )
+    channel = MonitoringAlertChannel(
+        scope="customer",
+        owner_user_id=regular_user.id,
+        channel_type="email",
+        label="Mail",
+        email_address=regular_user.email,
+        enabled=True,
+    )
+    db.add_all([target, channel])
+    db.commit()
+    db.refresh(target)
+    scheduled: list[int] = []
+    monkeypatch.setattr(
+        monitoring_alert_service,
+        "schedule_deliveries",
+        lambda ids: scheduled.extend(ids),
+    )
+    now = datetime(2026, 12, 16, 12, 0, tzinfo=timezone.utc)
+    sample = monitoring_probe_service.record_probe_sample(
+        db,
+        target,
+        checked_at=now,
+        success=True,
+        latency_ms=1000.0,
+        status_code=200,
+        source="panel",
+        commit=True,
+    )
+    assert sample is not None
+    db.expire_all()
+    fresh = db.get(MonitoringTarget, target.id)
+    assert fresh is not None and fresh.last_status == "degraded"
+    delivery = db.query(MonitoringAlertDelivery).one()
+    assert delivery.event_type == "degraded"
+    assert scheduled == [delivery.id]
+
+    # Normal schnelle Erfolgsprobe setzt den Zustand wieder auf ok.
+    monitoring_probe_service.record_probe_sample(
+        db,
+        target,
+        checked_at=now + timedelta(seconds=10),
+        success=True,
+        latency_ms=500.0,
+        status_code=200,
+        source="panel",
+        commit=True,
+    )
+    db.expire_all()
+    fresh = db.get(MonitoringTarget, target.id)
+    assert fresh is not None and fresh.last_status == "ok"
+    assert db.query(MonitoringAlertDelivery).count() == 1
+
+
+def test_operator_slow_success_is_marked_degraded(
+    db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = MonitoringTarget(
+        scope="operator",
+        probe_type="http",
+        name="Langsame API",
+        target_url="https://example.test/health",
+        timeout_seconds=5,
+    )
+    monkeypatch.setattr(
+        monitoring_operator_service,
+        "_http_probe",
+        lambda url, timeout: monitoring_operator_service.CheckOutcome(True, 1500.0, 200, None),
+    )
+    outcome = monitoring_operator_service.evaluate_operator_target(db, target)
+    assert outcome.success is True
+    assert outcome.degraded is True
+
+
+def test_module_shop_check_uses_real_shop_services(
+    db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from services import shop_catalog_service, shop_lifecycle_settings_service
+
+    calls: list[str] = []
+
+    def fake_policy(db=None):
+        calls.append("policy")
+        return {}
+
+    def fake_list_plans(db_session, *, active_only=False):
+        calls.append("plans")
+        assert active_only is True
+        return []
+
+    monkeypatch.setattr(shop_lifecycle_settings_service, "public_policy", fake_policy)
+    monkeypatch.setattr(shop_catalog_service, "list_plans", fake_list_plans)
+    healthy = monitoring_operator_service._module_check(db, "module:shop")
+    assert healthy.success is True and healthy.status_code == 200
+    assert calls == ["policy", "plans"]
+
+    def broken_list_plans(db_session, *, active_only=False):
+        raise RuntimeError("shop kaputt")
+
+    monkeypatch.setattr(shop_catalog_service, "list_plans", broken_list_plans)
+    broken = monitoring_operator_service._module_check(db, "module:shop")
+    assert broken.success is False
+    assert broken.error_code == "shop_unavailable"
+
+
 def test_custom_operator_endpoints_enforce_ssrf_protection(db: Session) -> None:
     http_target = MonitoringTarget(
         scope="operator",
@@ -501,6 +751,76 @@ def _rollup_target(db: Session, user: User, server: Server) -> MonitoringTarget:
     db.commit()
     db.refresh(target)
     return target
+
+
+@pytest.mark.parametrize(
+    ("target_key", "component_key"),
+    [
+        ("module:shop", "shop"),
+        ("module:search", "search"),
+        ("module:docs_collab", "docs"),
+        ("module:calls_livekit", "calls"),
+    ],
+)
+def test_component_maintenance_covers_module_targets_in_alert_probe_and_rollup(
+    db: Session, target_key: str, component_key: str
+) -> None:
+    bucket = datetime(2026, 12, 16, 10, 0, tzinfo=timezone.utc)
+    target = MonitoringTarget(
+        scope="operator",
+        probe_type="module_check",
+        target_key=target_key,
+        name="Modul",
+        enabled=True,
+        check_interval_seconds=60,
+    )
+    db.add(target)
+    db.flush()
+    db.add(
+        MonitoringMaintenanceWindow(
+            scope="component",
+            component_key=component_key,
+            title="Modul-Wartung",
+            starts_at=bucket + timedelta(minutes=10),
+            ends_at=bucket + timedelta(minutes=20),
+            status="active",
+        )
+    )
+    db.add_all(
+        [
+            MonitoringProbeSample(
+                target_id=target.id,
+                checked_at=bucket + timedelta(minutes=5),
+                success=False,
+                latency_ms=None,
+                maintenance=False,
+                source="panel",
+            ),
+            MonitoringProbeSample(
+                target_id=target.id,
+                checked_at=bucket + timedelta(minutes=25),
+                success=True,
+                latency_ms=10.0,
+                maintenance=False,
+                source="panel",
+            ),
+        ]
+    )
+    db.commit()
+    at = bucket + timedelta(minutes=15)
+
+    assert monitoring_alert_service.active_maintenance(db, target, at=at).active is True
+    assert monitoring_probe_service.target_matches_maintenance(db, target, at=at) is True
+    assert monitoring_rollup_service.compute_hourly_rollups(
+        db, now=bucket + timedelta(hours=1), lookback_hours=2
+    ) == 1
+    row = (
+        db.query(MonitoringRollupHourly)
+        .filter(MonitoringRollupHourly.target_id == target.id)
+        .one()
+    )
+    assert row.maintenance_minutes == pytest.approx(10.0)
+    assert row.downtime_minutes == pytest.approx(10.0)
 
 
 def test_hourly_rollup_computes_p95_downtime_and_maintenance_and_is_idempotent(
@@ -592,6 +912,223 @@ def test_hourly_rollup_computes_p95_downtime_and_maintenance_and_is_idempotent(
     assert monitoring_rollup_service.compute_daily_rollups(db, now=now, days=1) == 1
     assert db.query(MonitoringRollupDaily).filter(MonitoringRollupDaily.target_id == target.id).count() == 1
     assert db.query(MonitoringRollupDaily).filter(MonitoringRollupDaily.target_id == target.id).one().id == daily_id
+
+
+def test_hourly_rollup_counts_downtime_across_hour_boundary_without_double_count(
+    db: Session, regular_user: User, test_server: Server
+) -> None:
+    target = _rollup_target(db, regular_user, test_server)
+    now = datetime(2026, 12, 16, 12, 0, tzinfo=timezone.utc)
+    db.add_all(
+        [
+            MonitoringProbeSample(
+                target_id=target.id,
+                checked_at=datetime(2026, 12, 16, 10, 59, 50, tzinfo=timezone.utc),
+                success=False,
+                latency_ms=None,
+                maintenance=False,
+                source="agent",
+            ),
+            MonitoringProbeSample(
+                target_id=target.id,
+                checked_at=datetime(2026, 12, 16, 11, 0, 20, tzinfo=timezone.utc),
+                success=True,
+                latency_ms=10.0,
+                maintenance=False,
+                source="agent",
+            ),
+        ]
+    )
+    db.commit()
+    assert monitoring_rollup_service.compute_hourly_rollups(
+        db, now=now, lookback_hours=4
+    ) == 2
+    rows = {
+        row.bucket_start.replace(tzinfo=timezone.utc): row
+        for row in db.query(MonitoringRollupHourly)
+        .filter(MonitoringRollupHourly.target_id == target.id)
+        .all()
+    }
+    ten = rows[datetime(2026, 12, 16, 10, 0, tzinfo=timezone.utc)]
+    eleven = rows[datetime(2026, 12, 16, 11, 0, tzinfo=timezone.utc)]
+    assert ten.downtime_minutes == pytest.approx(10.0 / 60.0, abs=1e-3)
+    assert eleven.downtime_minutes == pytest.approx(20.0 / 60.0, abs=1e-3)
+    assert ten.downtime_minutes + eleven.downtime_minutes == pytest.approx(0.5, abs=1e-3)
+
+    # Erneuter Lauf ueberschreibt idempotent und zaehlt die Grenze nicht doppelt.
+    assert monitoring_rollup_service.compute_hourly_rollups(
+        db, now=now, lookback_hours=4
+    ) == 2
+    db.expire_all()
+    eleven_again = (
+        db.query(MonitoringRollupHourly)
+        .filter(
+            MonitoringRollupHourly.target_id == target.id,
+            MonitoringRollupHourly.bucket_start
+            == datetime(2026, 12, 16, 11, 0, tzinfo=timezone.utc),
+        )
+        .one()
+    )
+    assert eleven_again.downtime_minutes == pytest.approx(20.0 / 60.0, abs=1e-3)
+
+
+def test_hourly_rollup_uses_predecessor_before_lookback_window(
+    db: Session, regular_user: User, test_server: Server
+) -> None:
+    target = _rollup_target(db, regular_user, test_server)
+    now = datetime(2026, 12, 16, 12, 0, tzinfo=timezone.utc)
+    db.add_all(
+        [
+            MonitoringProbeSample(
+                target_id=target.id,
+                checked_at=datetime(2026, 12, 16, 7, 59, 50, tzinfo=timezone.utc),
+                success=False,
+                latency_ms=None,
+                maintenance=False,
+                source="agent",
+            ),
+            MonitoringProbeSample(
+                target_id=target.id,
+                checked_at=datetime(2026, 12, 16, 8, 0, 20, tzinfo=timezone.utc),
+                success=True,
+                latency_ms=10.0,
+                maintenance=False,
+                source="agent",
+            ),
+        ]
+    )
+    db.commit()
+    assert monitoring_rollup_service.compute_hourly_rollups(
+        db, now=now, lookback_hours=4
+    ) == 1
+    row = db.query(MonitoringRollupHourly).filter_by(target_id=target.id).one()
+    assert row.bucket_start.replace(tzinfo=timezone.utc) == datetime(
+        2026, 12, 16, 8, 0, tzinfo=timezone.utc
+    )
+    assert row.downtime_minutes == pytest.approx(20.0 / 60.0, abs=1e-3)
+
+
+def test_daily_rollup_latency_weights_successful_probes_only(
+    db: Session, regular_user: User, test_server: Server
+) -> None:
+    target = _rollup_target(db, regular_user, test_server)
+    day = date(2026, 12, 16)
+    base = datetime(2026, 12, 16, 10, 0, tzinfo=timezone.utc)
+    db.add_all(
+        [
+            MonitoringRollupHourly(
+                target_id=target.id,
+                bucket_start=base,
+                probe_count=100,
+                success_count=19,
+                avg_latency_ms=100.0,
+                p95_latency_ms=100.0,
+            ),
+            MonitoringRollupHourly(
+                target_id=target.id,
+                bucket_start=base + timedelta(hours=1),
+                probe_count=10,
+                success_count=1,
+                avg_latency_ms=500.0,
+                p95_latency_ms=500.0,
+            ),
+        ]
+    )
+    db.commit()
+    assert monitoring_rollup_service.compute_daily_rollups(db, day=day) == 1
+    daily = (
+        db.query(MonitoringRollupDaily)
+        .filter(
+            MonitoringRollupDaily.target_id == target.id,
+            MonitoringRollupDaily.day == day,
+        )
+        .one()
+    )
+    assert daily.probe_count == 110
+    assert daily.success_count == 20
+    assert daily.avg_latency_ms == pytest.approx(120.0)
+    assert daily.p95_latency_ms == pytest.approx(100.0)
+
+
+def test_scheduler_rollup_lookback_processes_late_samples_beyond_three_hours(
+    db: Session, regular_user: User, test_server: Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from services import scheduler_service
+
+    target = _rollup_target(db, regular_user, test_server)
+    now = datetime.now(timezone.utc)
+    bucket = monitoring_rollup_service.floor_hour(now) - timedelta(hours=6)
+    db.add(
+        MonitoringProbeSample(
+            target_id=target.id,
+            checked_at=bucket + timedelta(minutes=5),
+            success=True,
+            latency_ms=10.0,
+            maintenance=False,
+            source="agent",
+        )
+    )
+    db.commit()
+
+    class _SessionProxy:
+        def __getattr__(self, name):
+            return getattr(db, name)
+
+        def close(self) -> None:
+            return None
+
+    monkeypatch.setattr(scheduler_service, "SessionLocal", lambda: _SessionProxy())
+    result = scheduler_service._run_monitoring_rollup_sync()
+    assert result["hourly"] == 1
+    row = (
+        db.query(MonitoringRollupHourly)
+        .filter(
+            MonitoringRollupHourly.target_id == target.id,
+            MonitoringRollupHourly.bucket_start == bucket,
+        )
+        .one()
+    )
+    assert row.success_count == 1
+
+
+def test_daily_retention_keeps_exactly_configured_days(
+    db: Session, regular_user: User, test_server: Server
+) -> None:
+    target = _rollup_target(db, regular_user, test_server)
+    _set_setting(db, "monitoring_daily_retention_days", "365")
+    now = datetime(2026, 12, 16, 12, 0, tzinfo=timezone.utc)
+    db.add_all(
+        [
+            MonitoringRollupDaily(
+                target_id=target.id,
+                day=date(2025, 12, 16),
+                probe_count=1,
+                success_count=1,
+            ),
+            MonitoringRollupDaily(
+                target_id=target.id,
+                day=date(2025, 12, 17),
+                probe_count=1,
+                success_count=1,
+            ),
+            MonitoringRollupDaily(
+                target_id=target.id,
+                day=date(2026, 12, 16),
+                probe_count=1,
+                success_count=1,
+            ),
+        ]
+    )
+    db.commit()
+    deleted = monitoring_rollup_service.cleanup_expired_monitoring_data(db, now=now)
+    assert deleted["rollups_daily"] == 1
+    remaining = {
+        row.day
+        for row in db.query(MonitoringRollupDaily)
+        .filter(MonitoringRollupDaily.target_id == target.id)
+        .all()
+    }
+    assert remaining == {date(2025, 12, 17), date(2026, 12, 16)}
 
 
 def test_retention_cleanup_respects_configured_days_and_is_idempotent(

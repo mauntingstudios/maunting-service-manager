@@ -462,7 +462,7 @@ def reconcile_guardian_server(
         )
         if isinstance(monitoring_samples, list) and monitoring_samples:
             monitoring_probe_service.ingest_agent_samples(
-                db, server, monitoring_samples
+                db, server, monitoring_samples, commit=True
             )
             db.commit()
         accepted_generation = parsed["accepted_generation"]
@@ -639,7 +639,7 @@ def reconcile_guardian_server_detached(
             )
             if isinstance(monitoring_samples, list) and monitoring_samples:
                 monitoring_probe_service.ingest_agent_samples(
-                    db, server, monitoring_samples
+                    db, server, monitoring_samples, commit=True
                 )
                 db.commit()
             accepted_generation = parsed["accepted_generation"]

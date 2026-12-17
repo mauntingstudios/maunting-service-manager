@@ -272,7 +272,7 @@ _PROPOSE_CLOUDFLARE_DNS_DELETE = _function(
 _PROPOSE_OPERATOR_MAINTENANCE = _function(
     "propose_operator_maintenance",
     "Betreiber-Wartung starten oder beenden: scope server, node, component "
-    "(shop, search, docs, backups) oder panel (Drain + 503-Wartungsseite). "
+    "(shop, search, docs, calls) oder panel (Drain + 503-Wartungsseite). "
     "Immer mit Bestaetigung, auch im autonomen Modus. end nutzt window_id oder "
     "das aktive Fenster des Ziels; restart/restart_servers startet danach.",
     {
@@ -280,7 +280,7 @@ _PROPOSE_OPERATOR_MAINTENANCE = _function(
         "scope": {"type": "string", "enum": ["server", "node", "component", "panel"]},
         "server_id": {"type": "integer", "minimum": 1},
         "node_id": {"type": "integer", "minimum": 1},
-        "component_key": {"type": "string", "enum": ["shop", "search", "docs", "backups"]},
+        "component_key": {"type": "string", "enum": ["shop", "search", "docs", "calls"]},
         "window_id": {"type": "integer", "minimum": 1},
         "ends_at": {"type": ["string", "null"], "maxLength": 40},
         "public_reason": {"type": ["string", "null"], "maxLength": 500},

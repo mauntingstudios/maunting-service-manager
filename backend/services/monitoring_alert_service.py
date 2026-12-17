@@ -52,6 +52,7 @@ from services import (
     outbound_webhook_service,
 )
 from services.email_service import EmailService
+from services.monitoring_maintenance_service import component_key_for_target_key
 from services.outbound_webhook_service import DiscordWebhookValidationError
 from services.panel_settings_service import (
     MONITORING_ALERT_MAX_COOLDOWN_SECONDS,
@@ -184,16 +185,48 @@ def _cooldown_elapsed(state: MonitoringAlertState, thresholds: AlertThresholds, 
 
 
 def _get_or_create_state(db: Session, target_id: int) -> MonitoringAlertState:
-    state = (
-        db.query(MonitoringAlertState)
-        .filter(MonitoringAlertState.target_id == target_id)
-        .first()
+    """Holt den Alarmzustand und sperrt ihn bis zum Ende der Transaktion.
+
+    Das Insert ist ueber ``ON CONFLICT DO NOTHING`` gegen parallele Erstinserts
+    abgesichert; ``SELECT ... FOR UPDATE`` serialisiert danach die Auswertung
+    je Ziel, damit zwei gleichzeitige Proben nicht doppelt oder widerspruechlich
+    alarmieren.
+    """
+    query = db.query(MonitoringAlertState).filter(
+        MonitoringAlertState.target_id == target_id
     )
-    if state is None:
-        state = MonitoringAlertState(target_id=target_id)
-        db.add(state)
-        db.flush()
-    return state
+    bind = db.get_bind()
+    if bind is not None and bind.dialect.name == "postgresql":
+        from sqlalchemy.dialects.postgresql import insert as pg_insert
+
+        now = _now()
+        db.execute(
+            pg_insert(MonitoringAlertState.__table__)
+            .values(
+                target_id=target_id,
+                consecutive_failures=0,
+                consecutive_successes=0,
+                outage_active=False,
+                degraded_active=False,
+                created_at=now,
+                updated_at=now,
+            )
+            .on_conflict_do_nothing(index_elements=["target_id"])
+        )
+        return query.with_for_update().one()
+
+    state = query.first()
+    if state is not None:
+        db.refresh(state, with_for_update=True)
+        return state
+    try:
+        with db.begin_nested():
+            state = MonitoringAlertState(target_id=target_id)
+            db.add(state)
+            db.flush()
+        return state
+    except IntegrityError:
+        return query.with_for_update().one()
 
 
 # ── Wartungserkennung ────────────────────────────────────────────────────────
@@ -238,6 +271,9 @@ def _window_matches_target(
         component = (window.component_key or "").strip().lower()
         if not component:
             return False
+        mapped = component_key_for_target_key(target.target_key)
+        if mapped is not None:
+            return component == mapped
         return component in {
             (target.target_host or "").strip().lower(),
             (target.name or "").strip().lower(),
@@ -461,11 +497,14 @@ def evaluate_probe_result(
     success: bool,
     checked_at: datetime | None = None,
     degraded: bool = False,
+    commit: bool = True,
 ) -> AlertEvaluation:
     """Wertet eine Probe synchron aus und legt noetige Zustellungen an.
 
     Der Netzwerkversand erfolgt danach ueber ``dispatch_deliveries`` bzw.
-    ``schedule_deliveries``.
+    ``schedule_deliveries``. Mit ``commit=False`` bleibt die Auswertung in der
+    laufenden Transaktion des Aufrufers (nur ``flush``), damit sie mit einer
+    Probe in einem Savepoint gekapselt werden kann.
     """
     now = _ensure_utc(checked_at or _now())
     evaluation = AlertEvaluation(target_id=target.id)
@@ -483,7 +522,10 @@ def evaluate_probe_result(
         state.consecutive_successes = 0
         state.updated_at = now
         evaluation.maintenance_suppressed = True
-        db.commit()
+        if commit:
+            db.commit()
+        else:
+            db.flush()
         return evaluation
 
     thresholds = resolve_thresholds(db, target)
@@ -501,32 +543,34 @@ def evaluate_probe_result(
                     if started is not None
                     else 0
                 )
+                outage_alert_was_sent = state.outage_alert_sent_at is not None
                 state.outage_active = False
                 state.consecutive_successes = 0
                 state.outage_started_at = None
                 state.outage_alert_sent_at = None
                 state.degraded_active = False
-                state.last_alert_type = EVENT_RECOVERY
-                state.last_alert_at = now
-                state.last_recovery_alert_at = now
                 evaluation.recovery_confirmed = True
-                evaluation.events.append(EVENT_RECOVERY)
                 resolved = monitoring_status_incident_service.resolve_automatic_incidents(
                     db, target, resolved_at=now, locale=locale
                 )
                 evaluation.status_incident_resolved_ids = [inc.id for inc in resolved]
-                ids = _enqueue_target_event(
-                    db,
-                    target,
-                    EVENT_RECOVERY,
-                    dedup_marker=marker,
-                    details={
-                        "locale": locale,
-                        "target_name": target.name,
-                        "duration_seconds": duration,
-                    },
-                )
-                evaluation.delivery_ids.extend(ids)
+                if outage_alert_was_sent:
+                    state.last_alert_type = EVENT_RECOVERY
+                    state.last_alert_at = now
+                    state.last_recovery_alert_at = now
+                    evaluation.events.append(EVENT_RECOVERY)
+                    ids = _enqueue_target_event(
+                        db,
+                        target,
+                        EVENT_RECOVERY,
+                        dedup_marker=marker,
+                        details={
+                            "locale": locale,
+                            "target_name": target.name,
+                            "duration_seconds": duration,
+                        },
+                    )
+                    evaluation.delivery_ids.extend(ids)
         elif degraded:
             if not state.degraded_active:
                 if _cooldown_elapsed(state, thresholds, now):
@@ -593,7 +637,10 @@ def evaluate_probe_result(
 
     state.updated_at = now
     db.add(state)
-    db.commit()
+    if commit:
+        db.commit()
+    else:
+        db.flush()
     return evaluation
 
 

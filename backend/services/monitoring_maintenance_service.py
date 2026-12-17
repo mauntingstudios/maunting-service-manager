@@ -33,13 +33,36 @@ from services.panel_settings_service import (
 
 logger = logging.getLogger(__name__)
 
-COMPONENT_KEYS: tuple[str, ...] = ("shop", "search", "docs", "backups")
+COMPONENT_KEYS: tuple[str, ...] = ("shop", "search", "docs", "calls")
 COMPONENT_LABELS: dict[str, str] = {
     "shop": "Shop",
     "search": "Suche",
     "docs": "Dokumente",
-    "backups": "Backups",
+    "calls": "Anrufe",
 }
+#: Modulziel -> Wartungskomponente. Modulziele tragen stabile ``module:*``-Keys,
+#: die Komponenten dagegen kurze Namen; ohne dieses Mapping wuerden Alarme,
+#: Proben und Rollups die falsche Komponente auswerten.
+TARGET_COMPONENT_KEYS: dict[str, str] = {
+    "module:shop": "shop",
+    "module:search": "search",
+    "module:docs_collab": "docs",
+    "module:calls_livekit": "calls",
+}
+
+
+def component_key_for_target_key(target_key: str | None) -> str | None:
+    """Liefert den Wartungskomponenten-Schluessel zu einem Zielschluessel."""
+    key = (target_key or "").strip().lower()
+    if not key:
+        return None
+    mapped = TARGET_COMPONENT_KEYS.get(key)
+    if mapped is not None:
+        return mapped
+    if key.startswith("module:"):
+        suffix = key.split(":", 1)[1]
+        return suffix if suffix in COMPONENT_KEYS else None
+    return None
 PANEL_MAINTENANCE_DRAIN_REASON = "panel_maintenance"
 PANEL_DRAIN_TTL_SECONDS = drain_service.MAX_DRAIN_TTL_SECONDS
 
