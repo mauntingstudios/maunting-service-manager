@@ -99,8 +99,8 @@ Alle Werte liegen in den Panel-Einstellungen und werden über
 | `monitoring_alert_recovery_threshold` | `2` | Erfolge bis zur Entwarnung (1 bis 100) |
 | `monitoring_alert_cooldown_seconds` | `300` | Mindestabstand zwischen Alarmen je Ziel (0 bis 86400) |
 | `monitoring_maintenance_notifications_enabled` | `true` | Start- und Endmeldung je Wartungsfenster |
-| `monitoring_status_base_domain` | leer | Zone für automatische Kunden-Subdomains; Fallback ist `cloudflare_default_zone` |
-| `monitoring_status_auto_subdomain_enabled` | `false` | Wildcard-DNS/TLS der Status-Zone bestätigt; nur dann wird `<slug>.<zone>` kanonisch |
+| `monitoring_status_base_domain` | leer | Betreiber-Basisdomain für Statusseiten-Pfade, automatische Kunden-Subdomains sowie Server- und Shop-Subdomains; leer = nur Pfad-Routen (kein Fallback auf `cloudflare_default_zone`) |
+| `monitoring_status_auto_subdomain_enabled` | `false` | Wildcard-DNS/TLS der Betreiber-Basisdomain bestätigt; nur dann wird `<slug>.<zone>` kanonisch |
 
 Ein Ziel oder eine Statusseite kann die drei Alarmwerte mit
 `alert_failure_threshold`, `alert_recovery_threshold` und
@@ -424,11 +424,16 @@ veröffentlichte, eingeschaltete Seiten. In der Verwaltungsoberfläche erscheine
 bei Entwürfen weder aktive Statusseiten-Links noch Betreiber-Badge oder
 Embed-/Sitemap-Links; die Adresse bleibt als Text mit Kopierknopf sichtbar.
 
-### Domain-Zone und automatische Subdomains
+### Betreiber-Basisdomain und automatische Subdomains
 
-`monitoring_status_base_domain` legt die Zone für automatische
-Kunden-Subdomains fest (`<slug>.<zone>`); ist sie leer, greift
-`cloudflare_default_zone`. Die automatische Subdomain wird nur genutzt, wenn
+`monitoring_status_base_domain` legt die einheitliche Betreiber-Basisdomain
+fest (Statusseiten-Pfade, automatische Kunden-Subdomains `<slug>.<zone>` sowie
+Server- und Shop-Subdomains). Ist sie leer, gibt es keine automatischen
+Subdomains; ein Fallback auf `cloudflare_default_zone` findet nicht statt. Die
+Cloudflare-Standardzone dient nur Cloudflare-DNS-Einträgen wie
+Spiel-Subdomains. Eigene Domains werden zentral im Profil unter „Domains“
+gepflegt (`/api/domains`, siehe [self-hosting.md](self-hosting.md)). Die
+automatische Subdomain wird nur genutzt, wenn
 `monitoring_status_auto_subdomain_enabled` auf `true` steht und eine Zone
 gesetzt ist. Die kanonische URL wird in dieser Reihenfolge gewählt:
 verifizierte eigene Domain, automatische Subdomain (nur mit aktivierter
@@ -456,7 +461,10 @@ Status-Hosts weiterhin anhand der Zone um, auch wenn die Freigabe aus ist.
 
 ### Eigene Domain
 
-Eine eigene Status-Domain wird getrennt je Seite gesetzt:
+Eine eigene Status-Domain wird zentral im Profil unter „Domains“ zugeordnet
+(`domain_assignments` mit Zweck `monitoring_status`, API `/api/domains`). Die
+früheren Endpunkte werden als Kompatibilitätspfad weiter unterstützt und
+pflegen dieselbe zentrale Zuordnung:
 
 - Kunde: `PUT /api/monitoring/status-page/domain`,
   `POST /api/monitoring/status-page/domain/verify`,
@@ -477,8 +485,8 @@ Erst wenn beide stimmen, schreibt das Panel den Caddy-Vhost über den
 Root-Helfer `/usr/local/sbin/msm-caddy apply-status <page_id>` nach
 `/etc/caddy/conf.d/status_<page_id>.conf`, prüft die Caddy-Konfiguration und
 lädt Caddy neu. Eine bestehende Domain bleibt auch dann entfernbar, wenn die Freigabe nach
-einem Downgrade fehlt; die Oberfläche blendet dann nur das Anlegen und Prüfen
-aus. Der Vhost enthält `log { output discard }` und
+einem Downgrade fehlt; die Oberfläche blendet dann nur das Anlegen neuer
+Zuordnungen aus, bestehende Zuordnungen lassen sich weiter prüfen und entfernen. Der Vhost enthält `log { output discard }` und
 `request_body { max_size 1MB }`, leitet nur die Statuspfade (`/`,
 `/robots.txt`, `/sitemap.xml`, `/badge.svg`, `/status*`, `/s/*`) an
 `127.0.0.1:8000` weiter, beantwortet alles andere mit `404` und lässt Caddy das
@@ -519,7 +527,7 @@ Discord-Webhook-URLs werden verschlüsselt abgelegt und nie zurückgegeben.
 
 ### Migrationen
 
-Phase 4 besteht aus vier Alembic-Revisionen:
+Phase 4 und die zentrale Domain-Verwaltung bestehen aus sechs Alembic-Revisionen:
 
 - `20261216_03` legt die Monitoring-Tabellen an und ergänzt die
   Monitoring-Spalten der Pass-Stufen samt Werkswerten, den Rollen-Fallback
@@ -530,6 +538,12 @@ Phase 4 besteht aus vier Alembic-Revisionen:
   Schwellen-Overrides.
 - `20261217_01` ergänzt den Guardian-Wartungszustand und
   `shutdown_servers` für Node-Wartungen.
+- `20261217_02` legt die zentralen Domain-Tabellen `user_domains` und
+  `domain_assignments` an, ergänzt `pass_plans.max_domains` und führt
+  `role_domain_quotas` als Rollen-Fallback ein.
+- `20261217_03` überführt bestehende Status-Custom-Domains in den zentralen
+  Domain-Kern und führt doppelte Basiszonen-Einstellungen in
+  `monitoring_status_base_domain` zusammen.
 
 Die Migrationen laufen beim Panel-Start über den Schema-Manager
 (`initialize_or_upgrade_schema`, auch nach einem Update). Vor einem Update
@@ -595,13 +609,13 @@ als `failed` mit `email_not_configured` ins Protokoll; Discord-Zustellungen
 funktionieren davon unabhängig, brauchen aber ausgehendes HTTPS zu Discord.
 Kunden-E-Mails gehen ausschließlich an die verifizierte Konto-Adresse.
 
-### Domain-Zone und TLS
+### Betreiber-Basisdomain und TLS
 
-Für die automatische Status-Zone gilt: Wildcard-DNS und Wildcard-TLS werden
-nicht vom Panel angelegt. Der Betreiber muss den Wildcard-Eintrag
-`*.<zone>` beim DNS-Anbieter auf den Panel-Server zeigen lassen und Caddy für
-die Wildcard-Domain konfigurieren, damit Caddy ein passendes Zertifikat
-ausstellt. Erst wenn das läuft, schaltet er
+Für die Betreiber-Basisdomain gilt: Wildcard-DNS und Wildcard-TLS für
+`<slug>.<basisdomain>` werden nicht vom Panel angelegt. Der Betreiber muss den
+Wildcard-Eintrag `*.<basisdomain>` beim DNS-Anbieter auf den Panel-Server
+zeigen lassen und Caddy für die Wildcard-Domain konfigurieren, damit Caddy ein
+passendes Zertifikat ausstellt. Erst wenn das läuft, schaltet er
 `monitoring_status_auto_subdomain_enabled` ein; vorher bleibt `/s/<slug>`
 kanonisch. Für eigene Domains legt der Betreiber TXT- und A-Record an; das
 Panel verifiziert sie, schreibt den Vhost und Caddy stellt das Zertifikat für

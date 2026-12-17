@@ -94,8 +94,8 @@ All values are panel settings, read through `/api/settings` and changed with
 | `monitoring_alert_recovery_threshold` | `2` | Successes before recovery (1–100) |
 | `monitoring_alert_cooldown_seconds` | `300` | Minimum alert interval per target (0–86400) |
 | `monitoring_maintenance_notifications_enabled` | `true` | Start and end notification per maintenance window |
-| `monitoring_status_base_domain` | empty | Zone for automatic customer subdomains; fallback is `cloudflare_default_zone` |
-| `monitoring_status_auto_subdomain_enabled` | `false` | Wildcard DNS/TLS of the status zone confirmed; only then `<slug>.<zone>` becomes canonical |
+| `monitoring_status_base_domain` | empty | Operator base domain for status page paths, automatic customer subdomains and server/shop subdomains; empty = path routes only (no fallback to `cloudflare_default_zone`) |
+| `monitoring_status_auto_subdomain_enabled` | `false` | Wildcard DNS/TLS of the operator base domain confirmed; only then `<slug>.<zone>` becomes canonical |
 
 A target or status page can override the three alert values with
 `alert_failure_threshold`, `alert_recovery_threshold` and
@@ -398,12 +398,17 @@ content. The sitemap lists only published pages of enabled scopes. In the
 management UI, drafts show no active status page links, operator badge, embed
 or sitemap links; the address stays visible as text with a copy button.
 
-### Domain Zone and Automatic Subdomains
+### Operator Base Domain and Automatic Subdomains
 
-`monitoring_status_base_domain` sets the zone for automatic customer subdomains
-(`<slug>.<zone>`); when empty, `cloudflare_default_zone` is used. The automatic
-subdomain is only used when `monitoring_status_auto_subdomain_enabled` is `true`
-and a zone is configured. The canonical URL order is: verified custom domain,
+`monitoring_status_base_domain` sets the unified operator base domain for
+status page paths, automatic customer subdomains (`<slug>.<zone>`) and server and
+shop subdomains. When empty, there are no automatic subdomains; there is no
+fallback to `cloudflare_default_zone`. The default Cloudflare zone is only used
+for Cloudflare DNS records such as game subdomains. Custom domains are managed
+centrally in the profile under "Domains" (`/api/domains`, see
+[self-hosting.md](self-hosting.md)). The automatic subdomain is only used when
+`monitoring_status_auto_subdomain_enabled` is `true` and a base domain is
+configured. The canonical URL order is: verified custom domain,
 automatic subdomain (only with wildcard enablement), path `/s/<slug>`. Without
 enablement `auto_subdomain` stays empty; the API and UI then use the path link
 as the canonical address.
@@ -427,7 +432,10 @@ status hosts based on the zone even when enablement is off.
 
 ### Custom Domain
 
-A custom status domain is set per page:
+A custom status domain is assigned centrally in the profile under "Domains"
+(`domain_assignments` with purpose `monitoring_status`, API `/api/domains`). The
+earlier endpoints remain supported as a compatibility path and maintain the same
+central assignment:
 
 - Customer: `PUT /api/monitoring/status-page/domain`,
   `POST /api/monitoring/status-page/domain/verify`,
@@ -454,7 +462,8 @@ reload Caddy. The vhost contains `log { output discard }` and
 TLS certificate for the domain automatically. If verification or applying
 fails, the domain stays unverified and the vhost is removed. An existing domain
 can still be removed when the feature is no longer included after a downgrade;
-the UI then only hides creating and verifying. Removing the domain deletes the vhost via
+the UI then only hides creating new assignments, existing assignments can still
+be verified and removed. Removing the domain deletes the vhost via
 `remove-status` and reloads Caddy. A changed domain must be verified again.
 
 ## Privacy and Security
@@ -487,7 +496,7 @@ encrypted and never returned.
 
 ### Migrations
 
-Phase 4 consists of four Alembic revisions:
+Phase 4 and the central domain management consist of six Alembic revisions:
 
 - `20261216_03` creates the monitoring tables and adds the monitoring columns
   and defaults to pass tiers, the role fallback (`role_monitoring_quotas`) and
@@ -498,6 +507,12 @@ Phase 4 consists of four Alembic revisions:
   overrides.
 - `20261217_01` adds the Guardian maintenance state and `shutdown_servers` for
   node maintenance.
+- `20261217_02` creates the central domain tables `user_domains` and
+  `domain_assignments`, adds `pass_plans.max_domains` and introduces
+  `role_domain_quotas` as the role fallback.
+- `20261217_03` moves existing status custom domains into the central domain
+  core and consolidates duplicate base zone settings into
+  `monitoring_status_base_domain`.
 
 Migrations run at panel start through the schema manager
 (`initialize_or_upgrade_schema`, also after an update). Back up the database
@@ -561,12 +576,12 @@ credentials. Without it, delivery is recorded as `failed` with
 `email_not_configured`; Discord delivery works independently but needs outbound
 HTTPS to Discord. Customer email always goes to the verified account address.
 
-### Domain Zone and TLS
+### Operator Base Domain and TLS
 
-Wildcard DNS and wildcard TLS for the automatic status zone are not created by
-the panel. The operator must point `*.<zone>` at the panel server at the DNS
-provider and configure Caddy for the wildcard domain so it obtains a matching
-certificate. Only once that works should the operator enable
+Wildcard DNS and wildcard TLS for the operator base domain (`<slug>.<basisdomain>`)
+are not created by the panel. The operator must point `*.<basisdomain>` at the
+panel server at the DNS provider and configure Caddy for the wildcard domain so
+it obtains a matching certificate. Only once that works should the operator enable
 `monitoring_status_auto_subdomain_enabled`; before that, `/s/<slug>` stays
 canonical. For custom domains the operator creates the TXT and A records; the
 panel verifies them, writes the vhost and Caddy obtains the certificate for that
