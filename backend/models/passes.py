@@ -69,6 +69,10 @@ class PassPlan(Base):
             "monitoring_uptime_history_days > 0",
             name="ck_pass_plans_monitoring_history_days",
         ),
+        CheckConstraint(
+            "max_domains IS NULL OR max_domains >= 0",
+            name="ck_pass_plans_max_domains",
+        ),
         Index("ix_pass_plans_active_sort", "active", "sort_order"),
         # Genau eine Standard-Stufe, wie in Migration 20261214_01 angelegt.
         Index(
@@ -195,6 +199,8 @@ class PassPlan(Base):
     monitoring_discord_alerts_enabled: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default="false", nullable=False
     )
+    # Eigene Domains (zentrale Domain-Verwaltung): None = unbegrenzt.
+    max_domains: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
     # Erweiterungsfeld fuer spaetere Phasen (MCP/Maker)
     feature_flags_json: Mapped[str | None] = mapped_column(Text, nullable=True)

@@ -195,6 +195,7 @@ GLOBAL_PERMISSIONS: tuple[PermissionDef, ...] = (
     # Phase 4: Monitoring & oeffentliche Statusseiten. Die Rolle entscheidet,
     # OB ein Konto darf; bei aktivem Pass regelt die Pass-Stufe das Wie viel.
     PermissionDef("monitoring.status_page.manage", "monitoring", "Eigene Statusseite und Alarmziele verwalten"),
+    PermissionDef("domains.manage", "monitoring", "Eigene Domains anlegen, verifizieren und löschen"),
     PermissionDef("monitoring.operator.manage", "monitoring", "Betreiber-Monitoring, Betreiber-Wartung und Betreiber-Statusseite verwalten"),
     PermissionDef("cloudflare.manage",          "system",  "Cloudflare DNS verwalten"),
     # Dokumente-Modul (Rich-Text, Kollaboration). Die Feinrechte je Dokument

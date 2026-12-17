@@ -7,6 +7,14 @@ from .role_frontend_quota import RoleFrontendBuildQuota
 from .role_ai_project_quota import RoleAiProjectQuota
 from .role_resource_quota import RoleResourceQuota
 from .role_monitoring_quota import RoleMonitoringQuota
+from .role_domain_quota import RoleDomainQuota
+from .domain import (
+    DOMAIN_ASSIGNMENT_STATES,
+    DOMAIN_PURPOSES,
+    DOMAIN_TARGET_TYPES,
+    DomainAssignment,
+    UserDomain,
+)
 from .monitoring import (
     MonitoringAlertChannel,
     MonitoringAlertDelivery,
@@ -190,7 +198,8 @@ from .cosmetics import (
 )
 
 __all__ = [
-    "User", "UserRole", "RoleAiLimit", "RoleAiModelAccess", "RoleVaultQuota", "RoleFrontendBuildQuota", "RoleAiProjectQuota", "RoleResourceQuota", "RoleMonitoringQuota", "AiUsageEvent", "OperationTask",
+    "User", "UserRole", "RoleAiLimit", "RoleAiModelAccess", "RoleVaultQuota", "RoleFrontendBuildQuota", "RoleAiProjectQuota", "RoleResourceQuota", "RoleMonitoringQuota", "RoleDomainQuota", "AiUsageEvent", "OperationTask",
+    "UserDomain", "DomainAssignment", "DOMAIN_PURPOSES", "DOMAIN_TARGET_TYPES", "DOMAIN_ASSIGNMENT_STATES",
     "MonitoringAlertChannel", "MonitoringAlertDelivery", "MonitoringAlertState",
     "MonitoringMaintenanceWindow", "MonitoringProbeSample",
     "MonitoringRollupDaily", "MonitoringRollupHourly", "MonitoringStatusIncident",

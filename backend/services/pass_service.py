@@ -235,6 +235,7 @@ def _serialize_plan(
         "monitoring_custom_domain_enabled": bool(plan.monitoring_custom_domain_enabled),
         "monitoring_uptime_history_days": int(plan.monitoring_uptime_history_days),
         "monitoring_discord_alerts_enabled": bool(plan.monitoring_discord_alerts_enabled),
+        "max_domains": plan.max_domains,
         "assigned_cosmetics": assigned_cosmetics,
         "has_ai_role": has_ai_role,
         "has_linked_roles": has_linked_roles,

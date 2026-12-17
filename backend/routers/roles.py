@@ -8,6 +8,7 @@ from models import RoleFrontendBuildQuota, User
 from schemas import RoleCreate, RoleResponse, RoleUpdate
 from services import (
     ai_project_quota_service,
+    domain_quota_service,
     monitoring_quota_service,
     rechtevergabe_service,
     role_resource_quota_service,
@@ -343,4 +344,53 @@ def set_role_monitoring_quota(
         monitoring_custom_domain_enabled=row.monitoring_custom_domain_enabled,
         monitoring_uptime_history_days=row.monitoring_uptime_history_days,
         monitoring_discord_alerts_enabled=row.monitoring_discord_alerts_enabled,
+    )
+
+
+class RoleDomainQuotaPayload(BaseModel):
+    """Domain-Kontingent einer Rolle (Fallback, solange das Pass-System aus ist)."""
+
+    domains_enabled: bool = True
+    max_domains: int | None = Field(default=None, ge=0, le=10_000)
+
+
+@router.get("/{role_id}/domain-quota", response_model=RoleDomainQuotaPayload)
+def get_role_domain_quota(
+    role_id: int,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> RoleDomainQuotaPayload:
+    role = role_service.get_role(db, role_id)
+    if not role:
+        raise HTTPException(status_code=404, detail="Rolle nicht gefunden")
+    quota = domain_quota_service.get_role_quota(db, role_id)
+    return RoleDomainQuotaPayload(**quota)
+
+
+@router.put("/{role_id}/domain-quota", response_model=RoleDomainQuotaPayload)
+def set_role_domain_quota(
+    role_id: int,
+    req: RoleDomainQuotaPayload,
+    db: Session = Depends(get_db),
+    _actor: User = Depends(require_global("roles.manage")),
+    __: None = Depends(verify_csrf),
+) -> RoleDomainQuotaPayload:
+    if passes_enabled(db=db):
+        raise HTTPException(
+            status_code=409,
+            detail="Das Pass-System ist aktiv. Kontingente werden in den Pass-Stufen verwaltet; Rollen legen nur Berechtigungen fest.",
+        )
+    role = role_service.get_role(db, role_id)
+    if not role:
+        raise HTTPException(status_code=404, detail="Rolle nicht gefunden")
+    row = domain_quota_service.upsert_role_quota(
+        db,
+        role_id,
+        max_domains=req.max_domains,
+        domains_enabled=req.domains_enabled,
+    )
+    db.commit()
+    return RoleDomainQuotaPayload(
+        domains_enabled=row.domains_enabled,
+        max_domains=row.max_domains,
     )

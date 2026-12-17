@@ -493,6 +493,14 @@ def update(values: dict[str, object], db: Session | None = None) -> dict[str, ob
     )
     if next_subdomain_zone and not _DOMAIN_ZONE_RE.fullmatch(next_subdomain_zone):
         raise LifecycleSettingsError("Subdomain-Zone muss ein gueltiger Domainname sein (z. B. host.deinedomain.de)")
+    if next_subdomain_zone:
+        from services import domain_service
+
+        conflict = domain_service.verified_user_domain_conflict(db, next_subdomain_zone)
+        if conflict is not None:
+            raise LifecycleSettingsError(
+                "Subdomain-Zone ueberschneidet sich mit einer verifizierten Nutzer-Domain"
+            )
     next_pause_freeze_days = (
         _validate_int_field(
             values["pause_freeze_max_days_per_90d"],

@@ -2204,3 +2204,106 @@ def test_maintenance_mode_migration_roundtrip(pg_wegwerf):
     finally:
         engine.dispose()
         settings.database_url = vorher
+
+
+def test_user_domains_migration_roundtrip(pg_wegwerf):
+    """Migration 20261217_02 legt user_domains, domain_assignments und Rollen-Kontingent an."""
+    from pathlib import Path
+
+    from alembic import command
+    from sqlalchemy import create_engine, inspect, text
+    from sqlalchemy.exc import IntegrityError
+    from sqlalchemy.orm import Session
+
+    import models  # noqa: F401
+    from config import settings
+    from database import Base
+    from models import User
+
+    db_url = pg_wegwerf("user-domains")
+    vorher = settings.database_url
+    settings.database_url = db_url
+    config = _memory_migration_config(Path(__file__).resolve().parent.parent)
+    engine = create_engine(db_url)
+    try:
+        Base.metadata.create_all(engine)
+        command.stamp(config, "head")
+        command.downgrade(config, "20261217_01")
+        insp = inspect(engine)
+        tables = set(insp.get_table_names())
+        assert "user_domains" not in tables
+        assert "domain_assignments" not in tables
+        assert "role_domain_quotas" not in tables
+        assert "max_domains" not in {
+            c["name"] for c in insp.get_columns("pass_plans")
+        }
+
+        command.upgrade(config, "20261217_02")
+        insp = inspect(engine)
+        tables = set(insp.get_table_names())
+        assert {"user_domains", "domain_assignments", "role_domain_quotas"}.issubset(
+            tables
+        )
+        assert "max_domains" in {
+            c["name"] for c in insp.get_columns("pass_plans")
+        }
+        assert "ck_pass_plans_max_domains" in {
+            ck["name"] for ck in insp.get_check_constraints("pass_plans")
+        }
+
+        with Session(engine) as session:
+            owner = User(
+                username="migration-owner",
+                password_hash="x",
+                is_owner=True,
+                is_active=True,
+            )
+            session.add(owner)
+            session.commit()
+            user_id = owner.id
+
+        with engine.begin() as conn:
+            domain_id = conn.execute(
+                text(
+                    "INSERT INTO user_domains "
+                    "(owner_user_id, domain, verify_token, verified, created_at, updated_at) "
+                    "VALUES (:owner, 'migration.de', 'tok', false, now(), now()) "
+                    "RETURNING id"
+                ),
+                {"owner": user_id},
+            ).scalar_one()
+            assignment_id = conn.execute(
+                text(
+                    "INSERT INTO domain_assignments "
+                    "(domain_id, purpose, hostname, target_type, target_id, state, created_at, updated_at) "
+                    "VALUES (:domain, 'server_web', 'web.migration.de', 'server', '1', 'pending_dns', now(), now()) "
+                    "RETURNING id"
+                ),
+                {"domain": domain_id},
+            ).scalar_one()
+            assert assignment_id
+
+        with pytest.raises(IntegrityError):
+            with engine.begin() as conn:
+                conn.execute(
+                    text(
+                        "INSERT INTO user_domains "
+                        "(owner_user_id, domain, verify_token, verified, created_at, updated_at) "
+                        "VALUES (:owner, 'migration.de', 'tok2', false, now(), now())"
+                    ),
+                    {"owner": user_id},
+                )
+
+        command.downgrade(config, "20261217_01")
+        insp = inspect(engine)
+        tables = set(insp.get_table_names())
+        assert "user_domains" not in tables
+        assert "domain_assignments" not in tables
+        assert "role_domain_quotas" not in tables
+        assert "max_domains" not in {
+            c["name"] for c in insp.get_columns("pass_plans")
+        }
+        command.upgrade(config, "head")
+    finally:
+        engine.dispose()
+        settings.database_url = vorher

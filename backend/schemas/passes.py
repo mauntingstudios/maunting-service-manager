@@ -128,6 +128,7 @@ class PassPlanBase(BaseModel):
     monitoring_custom_domain_enabled: StrictBool = False
     monitoring_uptime_history_days: StrictInt = Field(default=7, ge=1, le=3650)
     monitoring_discord_alerts_enabled: StrictBool = False
+    max_domains: StrictInt | None = Field(default=None, ge=0, le=10_000)
     assigned_cosmetics: list[PassPlanCosmeticAssignment] | None = None
     role_ids: list[StrictInt] = Field(default_factory=list, max_length=32)
 
@@ -197,6 +198,7 @@ class PassPlanUpdateRequest(BaseModel):
     monitoring_custom_domain_enabled: StrictBool | None = None
     monitoring_uptime_history_days: StrictInt | None = Field(default=None, ge=1, le=3650)
     monitoring_discord_alerts_enabled: StrictBool | None = None
+    max_domains: StrictInt | None = Field(default=None, ge=0, le=10_000)
     assigned_cosmetics: list[PassPlanCosmeticAssignment] | None = None
     role_ids: list[StrictInt] | None = Field(default=None, max_length=32)
 
@@ -262,6 +264,7 @@ class PassPlanResponse(BaseModel):
     monitoring_custom_domain_enabled: bool = False
     monitoring_uptime_history_days: int = 7
     monitoring_discord_alerts_enabled: bool = False
+    max_domains: int | None = None
     assigned_cosmetics: list[PassPlanCosmeticAssignmentResponse] = Field(default_factory=list)
     role_ids: list[int] = Field(default_factory=list)
     roles: list[PassPlanRoleInfo] = Field(default_factory=list)
