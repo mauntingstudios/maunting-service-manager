@@ -248,6 +248,51 @@ describe('Sichtbarkeit der Tabs', () => {
     rahmen.remove()
   })
 
+  it('ignoriert Menüs und Dialoge im linken Panel mit eigenem main', async () => {
+    useTabsStore.setState({ aktivId: 'tab-a' })
+    const panel = document.createElement('aside')
+    panel.className = 'msb-bereich'
+    setzeRect(panel, box(0, 0, 420, 800))
+    const panelMain = document.createElement('main')
+    setzeRect(panelMain, box(0, 0, 420, 800))
+    const listbox = document.createElement('div')
+    listbox.setAttribute('role', 'listbox')
+    setzeRect(listbox, box(20, 100, 400, 300))
+    const dialog = document.createElement('div')
+    dialog.setAttribute('role', 'dialog')
+    dialog.setAttribute('aria-modal', 'true')
+    setzeRect(dialog, box(10, 50, 410, 750))
+    panelMain.append(listbox, dialog)
+    panel.appendChild(panelMain)
+    document.body.appendChild(panel)
+
+    // Portaliertes Menü aus dem Panel, das im Panel bleibt.
+    const menue = document.createElement('div')
+    menue.setAttribute('role', 'menu')
+    setzeRect(menue, box(20, 320, 400, 500))
+    document.body.appendChild(menue)
+
+    const main = document.createElement('main')
+    setzeRect(main, box(420, 0, 1280, 800))
+    document.body.appendChild(main)
+    render(<Wurzel />)
+
+    await warten(250)
+    expect(offen.filter((o) => o.befehl === 'tabs_verdecken')).toHaveLength(0)
+
+    // Ein Overlay über der Seitenfläche verdeckt weiterhin.
+    const ueberSeite = document.createElement('div')
+    ueberSeite.setAttribute('role', 'menu')
+    setzeRect(ueberSeite, box(500, 100, 800, 300))
+    document.body.appendChild(ueberSeite)
+
+    await verdeckenAbwarten(['tab-a'])
+    await aufdecken(ueberSeite)
+    panel.remove()
+    menue.remove()
+    main.remove()
+  })
+
   it('verdeckt Tabs, wenn ein Menü aus dem Seitenpanel in die Seite ragt', async () => {
     useTabsStore.setState({ aktivId: 'tab-a' })
     const main = document.createElement('main')
