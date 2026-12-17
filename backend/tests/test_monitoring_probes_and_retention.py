@@ -676,6 +676,37 @@ def test_operator_slow_success_is_marked_degraded(
     assert outcome.degraded is True
 
 
+def test_module_shop_check_uses_real_shop_services(
+    db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from services import shop_catalog_service, shop_lifecycle_settings_service
+
+    calls: list[str] = []
+
+    def fake_policy(db=None):
+        calls.append("policy")
+        return {}
+
+    def fake_list_plans(db_session, *, active_only=False):
+        calls.append("plans")
+        assert active_only is True
+        return []
+
+    monkeypatch.setattr(shop_lifecycle_settings_service, "public_policy", fake_policy)
+    monkeypatch.setattr(shop_catalog_service, "list_plans", fake_list_plans)
+    healthy = monitoring_operator_service._module_check(db, "module:shop")
+    assert healthy.success is True and healthy.status_code == 200
+    assert calls == ["policy", "plans"]
+
+    def broken_list_plans(db_session, *, active_only=False):
+        raise RuntimeError("shop kaputt")
+
+    monkeypatch.setattr(shop_catalog_service, "list_plans", broken_list_plans)
+    broken = monitoring_operator_service._module_check(db, "module:shop")
+    assert broken.success is False
+    assert broken.error_code == "shop_unavailable"
+
+
 def test_custom_operator_endpoints_enforce_ssrf_protection(db: Session) -> None:
     http_target = MonitoringTarget(
         scope="operator",

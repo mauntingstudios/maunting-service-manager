@@ -20,7 +20,6 @@ from datetime import datetime, timezone
 from typing import Any
 
 import httpx
-from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from config import settings
@@ -306,11 +305,15 @@ def _module_check(db: Session, key: str) -> CheckOutcome:
         return _internal_tcp_probe(config.api_url, timeout=timeout)
     if key == "module:shop":
         try:
-            with db.connection() as connection:
-                connection.execute(text("SELECT 1"))
+            from services import shop_catalog_service, shop_lifecycle_settings_service
+
+            # Echte Shop-Pfade statt nur Datenbank-Ping: Katalog und oeffentliche
+            # Richtlinien laufen im selben Prozess wie das Panel.
+            shop_lifecycle_settings_service.public_policy(db=db)
+            shop_catalog_service.list_plans(db, active_only=True)
             return CheckOutcome(True, _ms_since(started), 200, None)
         except Exception:
-            return CheckOutcome(False, _ms_since(started), None, "database_unavailable")
+            return CheckOutcome(False, _ms_since(started), None, "shop_unavailable")
     return CheckOutcome(False, _ms_since(started), None, "unsupported_target")
 
 
