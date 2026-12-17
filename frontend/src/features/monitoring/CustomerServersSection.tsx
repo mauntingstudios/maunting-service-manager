@@ -28,11 +28,13 @@ import { MaintenanceDialog } from './MaintenanceDialog'
 import { EndMaintenanceDialog } from './EndMaintenanceDialog'
 import { TargetsPanel } from './TargetsSection'
 
-function serverEndpoints(server: Server): Array<{ role: string; address: string }> {
+export function serverEndpoints(server: Server): Array<{ role: string; address: string }> {
   const host = server.public_hostname?.trim()
   if (!host) return []
   const entries: Array<{ role: string; address: string }> = []
   const seen = new Set<string>()
+  const listedRoles = new Set<string>()
+  const listedPorts = new Set<number>()
   const add = (role: string, port: number | null | undefined, protocol?: string) => {
     if (port == null) return
     const key = `${port}:${protocol ?? ''}`
@@ -45,9 +47,18 @@ function serverEndpoints(server: Server): Array<{ role: string; address: string 
   }
   for (const port of server.ports ?? []) {
     add(port.role, port.port, port.protocol)
+    listedRoles.add(port.role)
+    if (port.port != null) listedPorts.add(port.port)
   }
-  add('game', server.game_port)
-  add('query', server.query_port)
+  // Die Port-Liste enthaelt Rollen und Protokoll. game_port/query_port sind
+  // daraus abgeleitet und duerfen nur als Fallback ergaenzt werden, wenn der
+  // Server keine passende Rolle bzw. keinen Eintrag fuer diesen Port liefert.
+  if (!listedRoles.has('game') && server.game_port != null && !listedPorts.has(server.game_port)) {
+    add('game', server.game_port)
+  }
+  if (!listedRoles.has('query') && server.query_port != null && !listedPorts.has(server.query_port)) {
+    add('query', server.query_port)
+  }
   return entries
 }
 
