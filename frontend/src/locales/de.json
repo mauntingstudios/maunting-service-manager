@@ -4163,6 +4163,10 @@
       "title": "Eigene Statusseite verwalten",
       "desc": "Erlaubt das Einrichten der persönlichen öffentlichen Statusseite samt freigegebener Server und eigener Alarmziele."
     },
+    "domains_manage": {
+      "title": "Eigene Domains verwalten",
+      "desc": "Erlaubt das Anlegen, Verifizieren, Zuweisen und Löschen eigener Domains für Server, KI-Projekte und Statusseiten."
+    },
     "monitoring_operator_manage": {
       "title": "Betreiber-Monitoring verwalten",
       "desc": "Erlaubt das Verwalten des Betreiber-Monitorings, der Betreiber-Statusseite, der Betreiber-Wartungen und der Betreiber-Alarme."

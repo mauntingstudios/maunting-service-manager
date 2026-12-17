@@ -273,8 +273,10 @@ def _assert_public_page_clean(html: str, *, forbidden: tuple[str, ...] = ()) -> 
     assert "url(http" not in lowered
     assert "@import" not in lowered
     assert "font-face" not in lowered
+    # Oeffentliche Status-Links folgen der Backend-Origin (api_public_base_url),
+    # in der Testumgebung also http://localhost:8000.
     for url in re.findall(r"https?://[^\s\"'<>]+", html):
-        assert url.startswith("https://panel.example.de"), url
+        assert url.startswith("http://localhost:8000"), url
     for secret in forbidden:
         assert secret not in html, secret
 
@@ -810,8 +812,9 @@ def test_schalter_aus_404_ohne_altinhalt_noindex_und_sitemap_ohne_seite(
     assert "Kundengeheim-Server" in customer_html
     assert "Kunden-Status-Titel" in customer_html
     before_sitemap = client.get("/status/sitemap.xml").text
-    assert "https://panel.example.de/status</loc>" in before_sitemap
-    assert "https://panel.example.de/s/kunde-geheim</loc>" in before_sitemap
+    customer_path = f"/{customer_server.id}/status"
+    assert "http://localhost:8000/status</loc>" in before_sitemap
+    assert f"http://localhost:8000{customer_path}</loc>" in before_sitemap
     assert draft_slug not in before_sitemap
 
     # Betreiber-Schalter aus: Seite, Embed und Badge liefern 404, Sitemap ohne /status.
@@ -826,8 +829,8 @@ def test_schalter_aus_404_ohne_altinhalt_noindex_und_sitemap_ohne_seite(
     assert badge.status_code == 404
     assert badge.text == ""
     sitemap_without_operator = client.get("/status/sitemap.xml").text
-    assert "/status</loc>" not in sitemap_without_operator
-    assert "https://panel.example.de/s/kunde-geheim</loc>" in sitemap_without_operator
+    assert "http://localhost:8000/status</loc>" not in sitemap_without_operator
+    assert f"http://localhost:8000{customer_path}</loc>" in sitemap_without_operator
     # Kunden-Monitoring laeuft bei ausgeschaltetem Betreiber-Schalter weiter.
     assert client.get("/s/kunde-geheim").status_code == 200
 
@@ -839,8 +842,8 @@ def test_schalter_aus_404_ohne_altinhalt_noindex_und_sitemap_ohne_seite(
     assert "Kundengeheim-Server" not in customer_off.text
     assert "Kunden-Status-Titel" not in customer_off.text
     sitemap_without_customer = client.get("/status/sitemap.xml").text
-    assert "https://panel.example.de/s/kunde-geheim</loc>" not in sitemap_without_customer
-    assert "/status</loc>" not in sitemap_without_customer
+    assert f"http://localhost:8000{customer_path}</loc>" not in sitemap_without_customer
+    assert "http://localhost:8000/status</loc>" not in sitemap_without_customer
 
     # Unbekannter Slug und Entwurf: 404, Noindex, keine Reflexion des Pfads.
     _set_setting(db, "monitoring_customer_enabled", "true")

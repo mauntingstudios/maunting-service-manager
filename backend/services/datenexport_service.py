@@ -55,6 +55,7 @@ OHNE_KONTOBEZUG: dict[str, str] = {
     "game_store_metadata": "Panel-Bestand: zwischengespeicherte Store-Metadaten je Spiel",
     "game_wallpapers": "Panel-Bestand: Galerie der Server-Titelbilder je Spiel",
     "role_ai_project_quotas": "Panel-Einstellung: KI-Projekt-Kontingente je Rolle",
+    "role_domain_quotas": "Panel-Einstellung: Domain-Kontingente je Rolle",
     "role_frontend_build_quotas": "Panel-Einstellung: Build-Kontingente je Rolle",
     "role_monitoring_quotas": "Panel-Einstellung: Monitoring-Kontingente je Rolle",
     "role_resource_quotas": "Panel-Einstellung: Backup- und Kosmetik-Kontingente je Rolle",
@@ -198,6 +199,7 @@ UNBEDENKLICH: dict[str, str] = {
     "ai_skills.embedding_model": "Name des Modells",
     "ai_project_wiki_chunks.embedding_model": "Name des Modells",
     "monitoring_status_pages.custom_domain_verification_token": "Domain-Verifizierungstoken, steht oeffentlich im DNS-TXT-Eintrag",
+    "user_domains.verify_token": "Domain-Verifizierungstoken, steht oeffentlich im DNS-TXT-Eintrag",
 }
 
 #: Verschluesselte Text-Spalten mit AAD je Zeile. Die AAD steht ueberall so,

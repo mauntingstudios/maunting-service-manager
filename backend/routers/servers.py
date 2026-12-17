@@ -188,27 +188,31 @@ def _is_guardian_enabled(server: Server) -> bool:
     return False
 
 
+_CONNECT_HOSTNAME_UNSET = object()
+
+
 def _server_response(
     server: Server,
     db: Session | None = None,
     *,
     wallpaper: wallpaper_service.WallpaperDescriptor | None = None,
+    connect_hostname: object = _CONNECT_HOSTNAME_UNSET,
 ) -> ServerResponse:
     """Serialize server including safe node label (never auth tokens)."""
     from services.node_service import effective_server_runtime_status, is_node_offline
 
     data = ServerResponse.model_validate(server)
-    if db is not None:
+    if connect_hostname is _CONNECT_HOSTNAME_UNSET and db is not None:
         try:
             from services import domain_service
 
             connect_hostname = domain_service.resolve_server_connect_hostname(
                 db, server
             )
-            if connect_hostname:
-                data.public_hostname = connect_hostname
         except Exception:
-            pass
+            connect_hostname = None
+    if connect_hostname:
+        data.public_hostname = connect_hostname
     desk = wallpaper
     if desk is None and db is not None:
         desk = wallpaper_service.resolve_wallpaper(db, server)
@@ -248,9 +252,20 @@ def list_servers(db: Session = Depends(get_db), user: User = Depends(get_current
     hoster_ids = permission_service.hoster_customer_server_ids(db)
     active_builds = get_active_frontend_builds_map(db, [s.id for s in servers])
     wallpapers = wallpaper_service.resolve_wallpapers_batch(db, servers)
+    try:
+        from services import domain_service
+
+        connect_hostnames = domain_service.resolve_server_connect_hostnames(db, servers)
+    except Exception:
+        connect_hostnames = {}
     responses = []
     for s in servers:
-        data = _server_response(s, db, wallpaper=wallpapers.get(s.id))
+        data = _server_response(
+            s,
+            db,
+            wallpaper=wallpapers.get(s.id),
+            connect_hostname=connect_hostnames.get(s.id),
+        )
         data.is_hoster_managed = s.id in hoster_ids
         if s.id in active_builds:
             from schemas.server import FrontendBuildBadge

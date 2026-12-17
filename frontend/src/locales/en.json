@@ -4163,6 +4163,10 @@
       "title": "Manage own status page",
       "desc": "Allows setting up the personal public status page including shared servers and own alert targets."
     },
+    "domains_manage": {
+      "title": "Manage own domains",
+      "desc": "Allows creating, verifying, assigning and deleting own domains for servers, AI projects and status pages."
+    },
     "monitoring_operator_manage": {
       "title": "Manage operator monitoring",
       "desc": "Allows managing operator monitoring, the operator status page, operator maintenance and operator alerts."

@@ -353,6 +353,36 @@ def resolve_server_connect_hostname(db: Session, server: Server) -> str | None:
     return raw or None
 
 
+def resolve_server_connect_hostnames(
+    db: Session, servers: list[Server]
+) -> dict[int, str]:
+    """Verbindungs-Hostnamen fuer viele Server in einer Abfrage (kein N+1)."""
+    if not servers:
+        return {}
+    target_ids = [str(server.id) for server in servers]
+    rows = (
+        db.query(DomainAssignment.target_id, DomainAssignment.hostname)
+        .join(UserDomain, UserDomain.id == DomainAssignment.domain_id)
+        .filter(
+            DomainAssignment.target_type == "server",
+            DomainAssignment.purpose == "server_connect",
+            DomainAssignment.state == "active",
+            DomainAssignment.target_id.in_(target_ids),
+            UserDomain.verified.is_(True),
+        )
+        .all()
+    )
+    by_target = {str(target_id): hostname for target_id, hostname in rows}
+    result: dict[int, str] = {}
+    for server in servers:
+        hostname = by_target.get(str(server.id)) or (
+            (server.public_hostname or "").strip().lower().rstrip(".") or None
+        )
+        if hostname:
+            result[server.id] = hostname
+    return result
+
+
 def _sync_legacy_projection(db: Session, assignment: DomainAssignment) -> None:
     """Spiegelt eine zentrale Zuordnung in die alten Kompatibilitaetsspalten."""
     domain = assignment.domain or db.get(UserDomain, assignment.domain_id)

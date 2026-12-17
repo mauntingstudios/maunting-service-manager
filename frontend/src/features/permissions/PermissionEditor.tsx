@@ -54,6 +54,7 @@ const SUBGROUPS = [
       'passes.use',
       'passes.manage',
       'monitoring.status_page.manage',
+      'domains.manage',
       'cosmetics.use',
       'cosmetics.animated.use',
       'cosmetics.custom.upload',
