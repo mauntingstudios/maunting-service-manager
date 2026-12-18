@@ -1818,3 +1818,77 @@ def test_unhandled_500_on_status_host_writes_no_access_log_with_ip(
         access_logger.removeHandler(sammler)
         access_logger.setLevel(old_level)
 
+
+def test_status_css_nutzt_die_dunkle_maunting_dna_ohne_eigene_light_variante(
+    db: Session, client: TestClient
+) -> None:
+    _make_operator_page(db)
+    css = client.get("/status/status.css").text
+    # Zentrales Dashboard ist immer dunkel; keine eigene Hell-Variante der Statusseite.
+    assert "prefers-color-scheme: light" not in css
+    assert "color-scheme: dark light" not in css
+    assert "color-scheme: dark;" in css
+    # Farbwerte aus @maunting/ui/tokens.css (Dunkel-DNA).
+    for token in (
+        "--bg: 196 41% 5%;",
+        "--fg: 189 43% 94%;",
+        "--muted: 192 20% 68%;",
+        "--primary: 188 100% 86%;",
+        "--accent: 190 92% 62%;",
+    ):
+        assert token in css, token
+    assert "--faint" not in css
+
+    html = client.get("/status").text
+    assert '<meta name="color-scheme" content="dark">' in html
+
+
+def test_status_privacy_link_zeigt_auf_die_betreiber_frontend_url(
+    db: Session, client: TestClient, regular_user: User, monkeypatch
+) -> None:
+    monkeypatch.setattr(settings, "api_url", "https://api.example.de")
+    _set_setting(db, "panel_url", "https://msm.example.de")
+    operator = _make_operator_page(db)
+    _make_customer_page(db, regular_user, slug="kunde-privacy", published=True)
+
+    # API-Host: Link muss absolut auf die Frontend-URL zeigen, nie auf /privacy am API-Host.
+    res = client.get("/status", headers={"host": "api.example.de"})
+    assert res.status_code == 200
+    assert 'href="https://msm.example.de/privacy"' in res.text
+    assert 'href="/privacy"' not in res.text
+
+    # Eigene Status-Domain: ebenfalls die Betreiber-Frontend-URL.
+    operator.custom_domain = "status.betreiber.example"
+    operator.custom_domain_verified = True
+    db.commit()
+    custom = client.get("/", headers={"host": "status.betreiber.example"})
+    assert custom.status_code == 200
+    assert 'href="https://msm.example.de/privacy"' in custom.text
+
+    # Kunden-Statusseite traegt denselben Datenschutz-Link.
+    customer = client.get("/s/kunde-privacy", headers={"host": "api.example.de"})
+    assert customer.status_code == 200
+    assert 'href="https://msm.example.de/privacy"' in customer.text
+
+
+def test_status_privacy_link_ohne_frontend_url_nie_auf_dem_api_host(
+    db: Session, client: TestClient, monkeypatch
+) -> None:
+    monkeypatch.setattr(settings, "api_url", "https://api.example.de")
+    PanelSettingsService.delete("panel_url", db=db)
+    db.commit()
+    PanelSettingsService.invalidate_cache()
+    monkeypatch.setattr(settings, "panel_url", "")
+    _make_operator_page(db)
+
+    # Ohne bekannte Frontend-URL darf auf dem API-Host kein ins Leere zeigender Link stehen.
+    on_api = client.get("/status", headers={"host": "api.example.de"})
+    assert on_api.status_code == 200
+    assert "api.example.de/privacy" not in on_api.text
+    assert 'href="/privacy"' not in on_api.text
+
+    # All-in-one/Panel-Host: relativer Standardpfad bleibt gueltig.
+    on_panel = client.get("/status")
+    assert on_panel.status_code == 200
+    assert 'href="/privacy"' in on_panel.text
+

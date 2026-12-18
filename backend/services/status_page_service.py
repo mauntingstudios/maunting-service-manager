@@ -162,16 +162,20 @@ def _operator_brand_assets(all_db: dict[str, str], active_season: str | None) ->
     }
 
 
+def _request_host(request: Request | None) -> str:
+    if request is None:
+        return ""
+    raw_host = (request.headers.get("host") or "").split(",")[0].strip().lower()
+    if ":" in raw_host and not raw_host.startswith("["):
+        return raw_host.split(":", 1)[0].rstrip(".")
+    return raw_host.rstrip(".")
+
+
 def _is_panel_request(request: Request | None) -> bool:
     """True, wenn die Anfrage ueber die Panel- oder API-Domain kommt (nicht Custom-Status-Host)."""
     if request is None:
         return True
-    raw_host = (request.headers.get("host") or "").split(",")[0].strip().lower()
-    host = (
-        raw_host.split(":", 1)[0].rstrip(".")
-        if ":" in raw_host and not raw_host.startswith("[")
-        else raw_host.rstrip(".")
-    )
+    host = _request_host(request)
     if not host:
         return True
     panel_host = (frontend_domain_service._panel_own_hostname() or "").lower()
@@ -179,6 +183,24 @@ def _is_panel_request(request: Request | None) -> bool:
     if host in (panel_host, api_host) or "." not in host:
         return True
     return False
+
+
+def _privacy_url(request: Request | None) -> str | None:
+    """Datenschutz-Link auf der Betreiber-Frontend-URL, nie auf dem API-Host.
+
+    Bevorzugt die zentrale Frontend-Basis (`panel_url` aus Einstellungen/ENV).
+    Ohne hinterlegte Frontend-URL bleibt auf einem Nicht-API-Host der relative
+    Pfad; auf dem API-Host wird kein Link gesetzt, statt ins Leere zu zeigen.
+    """
+    base = frontend_domain_service.panel_public_base_url().rstrip("/")
+    api_host = (frontend_domain_service._api_own_hostname() or "").lower()
+    if base:
+        base_host = (frontend_domain_service._hostname_of(base) or "").lower()
+        if not api_host or base_host != api_host:
+            return f"{base}/privacy"
+    if request is not None and _request_host(request) != api_host:
+        return "/privacy"
+    return None
 
 
 def render_template(request: Request, name: str, context: dict[str, Any], *, status_code: int = 200):
@@ -880,8 +902,7 @@ def build_operator_context(db: Session, page: MonitoringStatusPage, *, request: 
         if base_url and brand_assets["icon_192_url"]
         else None
     )
-    panel_base = frontend_domain_service._panel_own_hostname()
-    privacy_url = "/privacy" if _is_panel_request(request) else (f"https://{panel_base}/privacy" if panel_base else None)
+    privacy_url = _privacy_url(request)
     return {
         "page_kind": "operator",
         "branding": branding,
@@ -1079,6 +1100,7 @@ def build_customer_context(
     return {
         "page_kind": "customer",
         "page_title": page_title,
+        "privacy_url": _privacy_url(request),
         "meta_title": f"{page_title} – Status",
         "meta_description": meta_description,
         "canonical_url": urls["canonical_url"],

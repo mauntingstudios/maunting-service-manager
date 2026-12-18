@@ -3,7 +3,8 @@
    Keine externen Assets, keine Skripte, keine CSS-Verweise auf Dateien. */
 
 :root {
-  color-scheme: dark light;
+  /* Immer dunkel wie das Dashboard (index.css setzt ebenfalls color-scheme: dark). */
+  color-scheme: dark;
   --bg: 196 41% 5%;
   --surface-0: 198 38% 3.5%;
   --surface-1: 204 25% 8%;
@@ -12,7 +13,6 @@
   --panel-3: 200 24% 18%;
   --fg: 189 43% 94%;
   --muted: 192 20% 68%;
-  --faint: 192 14% 56%;
   --border: 198 22% 26%;
   --border-soft: 198 22% 26% / 0.55;
   --primary: 188 100% 86%;
@@ -59,38 +59,6 @@ html[data-season="christmas"] {
   --season-accent: 2 82% 58%;
   --season-accent-strong: 42 100% 80%;
   --season-glow: 2 85% 50%;
-}
-
-@media (prefers-color-scheme: light) {
-  :root {
-    --bg: 210 40% 98%;
-    --surface-0: 210 38% 96%;
-    --surface-1: 210 36% 97%;
-    --panel: 0 0% 100%;
-    --panel-2: 210 35% 96%;
-    --panel-3: 210 30% 92%;
-    --fg: 206 31% 12%;
-    --muted: 210 12% 38%;
-    --faint: 210 10% 48%;
-    --border: 210 24% 84%;
-    --border-soft: 210 24% 84% / 0.8;
-    --primary: 193 45% 28%;
-    --accent: 193 45% 36%;
-    --accent-soft: 193 45% 36% / 0.09;
-    --accent-strong: 193 45% 36% / 0.28;
-    --ok: 158 64% 32%;
-    --ok-soft: 158 64% 38% / 0.1;
-    --ok-strong: 158 64% 38% / 0.3;
-    --warn: 38 92% 38%;
-    --warn-soft: 38 92% 46% / 0.12;
-    --warn-strong: 38 92% 46% / 0.34;
-    --bad: 0 70% 42%;
-    --bad-soft: 0 70% 48% / 0.1;
-    --bad-strong: 0 70% 48% / 0.34;
-    --shadow: 0 18px 40px hsl(206 31% 12% / 0.1);
-    --shadow-soft: 0 8px 22px hsl(206 31% 12% / 0.07);
-    --inset: inset 0 1px 0 hsl(0 0% 100% / 0.7);
-  }
 }
 
 * { box-sizing: border-box; }
@@ -150,10 +118,6 @@ html[data-season] body {
   opacity: 0.55;
   -webkit-mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 1) 0%, rgba(0, 0, 0, 0.85) 30%, rgba(0, 0, 0, 0.45) 60%, rgba(0, 0, 0, 0.12) 85%, transparent 100%);
   mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 1) 0%, rgba(0, 0, 0, 0.85) 30%, rgba(0, 0, 0, 0.45) 60%, rgba(0, 0, 0, 0.12) 85%, transparent 100%);
-}
-
-@media (prefers-color-scheme: light) {
-  .status-bg-img { opacity: 0.28; }
 }
 
 .status-bg-overlay {
@@ -744,7 +708,7 @@ main.wrap {
 .incident p { margin: 0.45rem 0 0; overflow-wrap: anywhere; }
 .muted { color: hsl(var(--muted)); }
 .meta {
-  color: hsl(var(--faint));
+  color: hsl(var(--muted));
   font-size: 0.76rem;
   margin: 0.35rem 0 0;
   overflow-wrap: anywhere;
@@ -826,7 +790,7 @@ main.wrap {
 .site-footer {
   border-top: 1px solid hsl(var(--border-soft));
   padding: 1.15rem 0 2rem;
-  color: hsl(var(--faint));
+  color: hsl(var(--muted));
   font-family: var(--font-mono);
   font-size: 0.74rem;
 }

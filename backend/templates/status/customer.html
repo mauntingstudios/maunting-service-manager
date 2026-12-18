@@ -137,7 +137,7 @@
 </main>
 <footer class="site-footer">
   <div class="wrap wrap-narrow footer-inner">
-    <p>Statusseite · Ohne Tracking</p>
+    <p>Statusseite · Ohne Tracking{% if privacy_url %} · <a href="{{ privacy_url }}">Datenschutz</a>{% endif %}</p>
   </div>
 </footer>
 {% endblock %}
