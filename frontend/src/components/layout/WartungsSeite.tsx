@@ -6,31 +6,18 @@ import { api, apiUrl } from '@/api/client'
 import { Logo } from '@/components/Logo'
 import { usePanelWartungStore } from '@/stores/panelWartungStore'
 import { usePublicSettingsStore } from '@/stores/publicSettingsStore'
+import { wartungsEndeText } from './wartungUtils'
 
 interface PublicMaintenanceAntwort {
   panel?: Record<string, unknown> | null
 }
 
-function endsText(wert: string | null, sprache: string | undefined, hinweis: string): string | null {
-  if (!wert) return null
-  const datum = new Date(wert)
-  if (Number.isNaN(datum.getTime())) return null
-  try {
-    return hinweis.replace(
-      '{zeit}',
-      new Intl.DateTimeFormat(sprache, { dateStyle: 'medium', timeStyle: 'short' }).format(datum),
-    )
-  } catch {
-    return null
-  }
-}
-
 /**
- * Vollbild-Wartungsseite für normale Nutzer während einer Panel-Wartung.
+ * Vollbild-Wartungsseite für alle Nutzer ohne Wartungszugriff.
  * Nutzt Designsystem-Bausteine und Tokens, zeigt Betreiber-Branding
- * (Whitelabel) und folgt Hell/Dunkel dem System. Betreiber mit
- * `monitoring.operator.manage` umgeht die Middleware und erreicht diese Seite
- * nicht.
+ * (Whitelabel) und folgt Hell/Dunkel dem System. Beenden ist hier absichtlich
+ * nicht möglich; das erledigen berechtigte Betreiber im Panel über Banner oder
+ * Betreiber-Wartung.
  */
 export function WartungsSeite() {
   const { t, i18n } = useTranslation()
@@ -77,7 +64,7 @@ export function WartungsSeite() {
     return () => window.clearInterval(interval)
   }, [pruefe, wiederholenIn])
 
-  const ende = endsText(endsAt, i18n.language || undefined, t('wartungsseite.endsAt'))
+  const ende = wartungsEndeText(endsAt, i18n.language || undefined, t('wartungsseite.endsAt'))
 
   return (
     <div className="msm-wartungsseite relative isolate flex min-h-[100dvh] w-full items-center justify-center overflow-hidden px-4 py-10 sm:py-16">
@@ -125,12 +112,10 @@ export function WartungsSeite() {
               {grund || t('wartungsseite.defaultReason')}
             </p>
 
-            {ende && (
-              <p className="mt-1 inline-flex items-center gap-1.5 text-sm text-[var(--w-muted)]">
-                <Clock className="h-4 w-4" aria-hidden="true" />
-                {ende}
-              </p>
-            )}
+            <p className="mt-1 inline-flex items-center gap-1.5 text-sm text-[var(--w-muted)]">
+              <Clock className="h-4 w-4" aria-hidden="true" />
+              {ende ?? t('wartungsseite.openEnded')}
+            </p>
 
             <div className="mt-6 flex flex-col items-center gap-3">
               <Button

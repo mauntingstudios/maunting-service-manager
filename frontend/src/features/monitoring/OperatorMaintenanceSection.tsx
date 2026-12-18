@@ -114,7 +114,7 @@ export function OperatorMaintenanceSection() {
       : '—'
     return window.ends_at
       ? `${start} – ${formatZeitpunkt(new Date(window.ends_at), i18n.language)}`
-      : start
+      : `${start} – ${t('monitoring.maintenance.endsAtOpen')}`
   }
 
   const windowStatusLabel = (window: MonitoringMaintenanceWindow): string =>

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Button, DateTimePicker, Dialog, DialogContent, Input, Spinner, Switch, Textarea } from '@maunting/ui'
+import { Button, Checkbox, DateTimePicker, Dialog, DialogContent, Input, Spinner, Switch, Textarea } from '@maunting/ui'
 import type { MaintenanceSchedulePayload, MaintenanceStartPayload } from '@/api/monitoring'
 
 export interface MaintenanceDialogProps {
@@ -45,6 +45,7 @@ export function MaintenanceDialog({
   const [endsAt, setEndsAt] = useState('')
   const [restartOnEnd, setRestartOnEnd] = useState(false)
   const [shutdownServers, setShutdownServers] = useState(false)
+  const [noEndConfirmed, setNoEndConfirmed] = useState(false)
 
   useEffect(() => {
     if (!open) return
@@ -55,14 +56,18 @@ export function MaintenanceDialog({
     setEndsAt('')
     setRestartOnEnd(false)
     setShutdownServers(false)
+    setNoEndConfirmed(false)
   }, [open])
 
   const startsIso = toIso(startsAt)
+  const endsIso = toIso(endsAt)
   const scheduleInvalid = mode === 'schedule' && !startsIso
+  const needsNoEndConfirm = !endsIso
+  const submitDisabled = busy || scheduleInvalid || (needsNoEndConfirm && !noEndConfirmed)
 
   const handleSubmit = (event: React.FormEvent) => {
     event.preventDefault()
-    if (scheduleInvalid) return
+    if (scheduleInvalid || (needsNoEndConfirm && !noEndConfirmed)) return
     const payload: MaintenanceStartPayload & { starts_at?: string } = {
       title: title.trim() || null,
       public_reason: publicReason.trim() || null,
@@ -109,11 +114,31 @@ export function MaintenanceDialog({
             <DateTimePicker
               aria-label={t('monitoring.maintenance.endsAt')}
               value={endsAt}
-              onChange={setEndsAt}
+              onChange={(value) => {
+                setEndsAt(value)
+                if (toIso(value)) setNoEndConfirmed(false)
+              }}
               locale={pickerLocale}
               disabled={busy}
             />
           </div>
+          {needsNoEndConfirm && (
+            <div className="space-y-2 rounded-xl border border-status-warning/35 bg-status-warning/10 p-3">
+              <p className="text-xs leading-relaxed text-on-surface-variant">
+                {t('monitoring.maintenance.noEndWarning')}
+              </p>
+              <label className="flex items-start gap-2.5 text-sm text-on-surface">
+                <Checkbox
+                  className="mt-0.5"
+                  checked={noEndConfirmed}
+                  onCheckedChange={setNoEndConfirmed}
+                  disabled={busy}
+                  aria-label={t('monitoring.maintenance.noEndConfirm')}
+                />
+                <span>{t('monitoring.maintenance.noEndConfirm')}</span>
+              </label>
+            </div>
+          )}
           <Input
             label={t('monitoring.maintenance.titleField')}
             value={title}
@@ -175,7 +200,7 @@ export function MaintenanceDialog({
             <Button type="button" variant="ghost" onClick={onClose} disabled={busy}>
               {t('common.cancel')}
             </Button>
-            <Button type="submit" disabled={busy || scheduleInvalid}>
+            <Button type="submit" disabled={submitDisabled}>
               {busy ? <Spinner /> : null}
               {mode === 'start'
                 ? t('monitoring.maintenance.startNow')

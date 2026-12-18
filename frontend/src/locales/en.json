@@ -5,6 +5,10 @@
     "defaultTitle": "Maintenance in progress",
     "defaultReason": "The panel is being maintained right now. Please try again shortly.",
     "endsAt": "Expected to be available again: {zeit}",
+    "openEnded": "Maintenance runs until further notice",
+    "endAction": "End maintenance",
+    "ending": "Ending …",
+    "endFailed": "Maintenance could not be ended.",
     "retry": "Try again",
     "checking": "Checking …",
     "stillActive": "Maintenance is still active.",
@@ -4182,6 +4186,10 @@
       "title": "Manage operator monitoring",
       "desc": "Allows managing operator monitoring, the operator status page, operator maintenance and operator alerts."
     },
+    "panel_maintenance_access": {
+      "title": "Access during panel maintenance",
+      "desc": "Allows operators to keep using the panel during maintenance, see the notice banner and end the maintenance."
+    },
     "cosmetics_use": {
       "title": "Use cosmetics",
       "desc": "Allows customizing profile frames, banners, and profile backgrounds."
@@ -5452,6 +5460,9 @@
       "startsAt": "Start time",
       "endsAt": "End time (optional)",
       "endsAtValue": "until {{time}}",
+      "endsAtOpen": "until further notice",
+      "noEndWarning": "Without an end date, maintenance runs until it is ended manually.",
+      "noEndConfirm": "I understand: Without an end date, maintenance runs until it is ended manually.",
       "titleField": "Title (optional)",
       "titlePlaceholder": "e.g. Update to v2",
       "publicReason": "Public note (optional)",

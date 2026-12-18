@@ -5,6 +5,10 @@
     "defaultTitle": "Wartung läuft",
     "defaultReason": "Das Panel wird gerade gewartet. Bitte versuche es gleich erneut.",
     "endsAt": "Voraussichtlich wieder verfügbar: {zeit}",
+    "openEnded": "Wartung läuft bis auf Weiteres",
+    "endAction": "Wartung beenden",
+    "ending": "Wird beendet …",
+    "endFailed": "Die Wartung konnte nicht beendet werden.",
     "retry": "Erneut versuchen",
     "checking": "Wird geprüft …",
     "stillActive": "Die Wartung ist noch aktiv.",
@@ -4182,6 +4186,10 @@
       "title": "Betreiber-Monitoring verwalten",
       "desc": "Erlaubt das Verwalten des Betreiber-Monitorings, der Betreiber-Statusseite, der Betreiber-Wartungen und der Betreiber-Alarme."
     },
+    "panel_maintenance_access": {
+      "title": "Während Panel-Wartung zugreifen",
+      "desc": "Erlaubt Betreibern, das Panel während einer Panel-Wartung weiter zu nutzen, den Hinweisbanner zu sehen und die Wartung zu beenden."
+    },
     "cosmetics_use": {
       "title": "Cosmetics verwenden",
       "desc": "Erlaubt das Anpassen von Profilrahmen, Bannern und Profilhintergründen."
@@ -5452,6 +5460,9 @@
       "startsAt": "Startzeit",
       "endsAt": "Endzeit (optional)",
       "endsAtValue": "bis {{time}}",
+      "endsAtOpen": "bis auf Weiteres",
+      "noEndWarning": "Ohne Enddatum läuft die Wartung bis zum manuellen Beenden.",
+      "noEndConfirm": "Mir ist bewusst: Die Wartung läuft ohne Enddatum bis zum manuellen Beenden.",
       "titleField": "Titel (optional)",
       "titlePlaceholder": "z. B. Update auf v2",
       "publicReason": "Öffentlicher Hinweis (optional)",

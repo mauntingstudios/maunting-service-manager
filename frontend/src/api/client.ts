@@ -419,6 +419,11 @@ async function refreshToken(): Promise<void> {
   return runSingleFlightRefresh()
 }
 
+/** Erneuert die Sitzung über denselben Single-Flight-Pfad wie bei 401-Antworten. */
+export async function refreshAuthSession(): Promise<void> {
+  await refreshToken()
+}
+
 export interface ApiOptions extends RequestInit {
   timeoutMs?: number
 }
