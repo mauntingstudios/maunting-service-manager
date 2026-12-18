@@ -815,7 +815,6 @@ def end_panel_maintenance(
     db: Session = Depends(get_db),
     user: User = Depends(_operator_guard),
 ) -> dict:
-    _require_maintenance_scope(db, operator=True)
     target = maintenance_service.find_open_window(db, scope="panel", user_id=None)
     if target is None:
         raise HTTPException(
