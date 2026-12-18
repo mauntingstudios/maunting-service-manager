@@ -1725,3 +1725,96 @@ def test_status_timezone_uses_panel_time_zone_for_day_night_and_season(monkeypat
     assert summer.meteo_season == "sommer"
     assert season_service.active_season({}) is None
 
+def test_unhandled_500_on_status_host_writes_no_access_log_with_ip(
+    db: Session, client: TestClient, monkeypatch
+) -> None:
+    import asyncio
+    import logging
+
+    import main as main_mod
+    from services import status_page_service
+
+    _set_setting(db, "monitoring_status_base_domain", "status.example.de")
+    operator = _make_operator_page(db)
+    operator.custom_domain = "status.betreiber.example"
+    operator.custom_domain_verified = True
+    db.commit()
+
+    # Unbehandelte Ausnahme beim Rendern der Betreiber-Statusseite.
+    def kaputt(*args, **kwargs):
+        raise RuntimeError("simulierter Template-/DB-Fehler")
+
+    monkeypatch.setattr(status_page_service, "build_operator_context", kaputt)
+
+    access_logger = logging.getLogger("uvicorn.access")
+    old_level = access_logger.level
+    records: list[logging.LogRecord] = []
+
+    class Sammler(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            records.append(record)
+
+    sammler = Sammler()
+    access_logger.addHandler(sammler)
+    access_logger.setLevel(logging.INFO)
+    try:
+        def anfrage(host: str, path: str) -> int:
+            ergebnis = {"status": 0}
+
+            async def receive():
+                return {"type": "http.request", "body": b"", "more_body": False}
+
+            async def send(message) -> None:
+                if message["type"] == "http.response.start":
+                    ergebnis["status"] = message["status"]
+                    # Gleiche Form wie Uvicorn: Originalpfad und Client-IP.
+                    access_logger.info(
+                        '%s - "%s %s HTTP/%s" %d',
+                        "203.0.113.99:54321",
+                        "GET",
+                        path,
+                        "1.1",
+                        message["status"],
+                    )
+
+            scope = {
+                "type": "http",
+                "asgi": {"version": "3.0", "spec_version": "2.3"},
+                "http_version": "1.1",
+                "method": "GET",
+                "scheme": "http",
+                "path": path,
+                "raw_path": path.encode("ascii"),
+                "query_string": b"",
+                "root_path": "",
+                "headers": [(b"host", host.encode("ascii"))],
+                "client": ("203.0.113.99", 54321),
+                "server": ("127.0.0.1", 8000),
+                "state": {},
+                "app": main_mod.app,
+            }
+            try:
+                asyncio.run(main_mod.app(scope, receive, send))
+            except RuntimeError:
+                # Starlettes ServerErrorMiddleware sendet erst die 500-Antwort
+                # und wirft die Ausnahme danach weiter (wie unter Uvicorn).
+                pass
+            return ergebnis["status"]
+
+        # Custom-Status-Domain, Originalpfad "/": 500, aber kein Access-Log mit IP.
+        assert anfrage("status.betreiber.example", "/") == 500
+        assert records == [], [r.getMessage() for r in records]
+
+        # Zone-Subdomain ebenso.
+        assert anfrage("kunde-marke.status.example.de", "/") in (500, 404)
+        assert records == [], [r.getMessage() for r in records]
+
+        # Panel-Host bleibt im Access-Log.
+        assert anfrage("testserver", "/api/health") == 200
+        assert len(records) == 1
+        assert "203.0.113.99" in records[0].getMessage()
+        assert "/api/health" in records[0].getMessage()
+    finally:
+        access_logger.removeHandler(sammler)
+        access_logger.setLevel(old_level)
+

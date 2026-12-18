@@ -172,6 +172,9 @@ class StatusHostMiddleware:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
+        # Jeder Request startet neutral; ein zuvor stehen gelassener Marker
+        # (siehe Ausnahmepfad unten) kann so keinen Panel-Request unterdruecken.
+        _STATUS_HOST_REQUEST.set(False)
         headers = Headers(scope=scope)
         raw_host = (headers.get("host") or "").split(",")[0].strip().lower()
         host = (
@@ -193,7 +196,7 @@ class StatusHostMiddleware:
             return
 
         kind, slug = status_host
-        token = _STATUS_HOST_REQUEST.set(True)
+        _STATUS_HOST_REQUEST.set(True)
         try:
             method = (scope.get("method") or "GET").upper()
             if method not in ("GET", "HEAD"):
@@ -211,5 +214,11 @@ class StatusHostMiddleware:
                 await self.app(scope, receive, send)
                 return
             await _send_not_found(send)
-        finally:
-            _STATUS_HOST_REQUEST.reset(token)
+        except BaseException:
+            # Marker stehen lassen: Starlettes ServerErrorMiddleware liegt
+            # ausserhalb dieser Middleware und schreibt beim 500-Response noch
+            # den Uvicorn-Access-Log mit Originalpfad und Besucher-IP. Der
+            # naechste Request setzt den Marker oben wieder auf False.
+            raise
+        else:
+            _STATUS_HOST_REQUEST.set(False)
