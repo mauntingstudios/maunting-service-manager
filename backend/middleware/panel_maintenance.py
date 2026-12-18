@@ -281,6 +281,7 @@ class PanelMaintenanceMiddleware:
                     reason=monitoring_maintenance_service.PANEL_MAINTENANCE_DRAIN_REASON,
                     ttl_seconds=monitoring_maintenance_service.PANEL_DRAIN_TTL_SECONDS,
                 )
+                monitoring_maintenance_service.invalidate_panel_cache()
             except Exception as exc:
                 logger.warning(
                     "Panel-Drain konnte nicht erneuert werden (%s)",

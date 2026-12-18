@@ -67,8 +67,9 @@ PANEL_MAINTENANCE_DRAIN_REASON = "panel_maintenance"
 PANEL_DRAIN_TTL_SECONDS = drain_service.MAX_DRAIN_TTL_SECONDS
 
 _PANEL_CACHE_TTL_SECONDS = 2.0
+_PANEL_INACTIVE_CACHE_TTL_SECONDS = 30.0
 _panel_cache_lock = threading.Lock()
-_panel_cache: dict[str, Any] = {"expires": 0.0, "value": None}
+_panel_cache: dict[str, Any] = {"expires": 0.0, "value": None, "drain_active": None}
 _ANY_USER = object()
 
 
@@ -94,6 +95,12 @@ def invalidate_panel_cache() -> None:
     with _panel_cache_lock:
         _panel_cache["expires"] = 0.0
         _panel_cache["value"] = None
+        _panel_cache["drain_active"] = None
+
+
+def _is_panel_drain_active() -> bool:
+    drain = drain_service.read_drain_state()
+    return bool(drain and drain.get("reason") == PANEL_MAINTENANCE_DRAIN_REASON)
 
 
 def _error(status_code: int, code: str, message: str) -> HTTPException:
@@ -1186,10 +1193,14 @@ def _load_panel_maintenance_state(db: Session) -> dict[str, Any] | None:
 
 
 def get_panel_maintenance_state(db: Session | None = None) -> dict[str, Any] | None:
-    """Schneller Panel-Wartungsstatus (kleiner Cache) fuer die ASGI-Middleware."""
+    """Schneller Panel-Wartungsstatus (Cache mit Drain-Wechselerkennung) fuer die ASGI-Middleware."""
+    drain_active = _is_panel_drain_active()
     now_mono = time.monotonic()
     with _panel_cache_lock:
-        if now_mono < float(_panel_cache["expires"]):
+        if (
+            now_mono < float(_panel_cache["expires"])
+            and _panel_cache["drain_active"] == drain_active
+        ):
             return _panel_cache["value"]
 
     own_session = db is None
@@ -1207,9 +1218,15 @@ def get_panel_maintenance_state(db: Session | None = None) -> dict[str, Any] | N
         if own_session and session is not None:
             session.close()
 
+    ttl = (
+        _PANEL_CACHE_TTL_SECONDS
+        if value is not None or drain_active
+        else _PANEL_INACTIVE_CACHE_TTL_SECONDS
+    )
     with _panel_cache_lock:
         _panel_cache["value"] = value
-        _panel_cache["expires"] = time.monotonic() + _PANEL_CACHE_TTL_SECONDS
+        _panel_cache["drain_active"] = drain_active
+        _panel_cache["expires"] = time.monotonic() + ttl
     return value
 
 
