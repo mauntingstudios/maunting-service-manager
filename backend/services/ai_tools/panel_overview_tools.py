@@ -289,8 +289,8 @@ def lies_wartungsfenster(db: Session, *, user: User, arguments: dict, lauf: dict
         statuses=statuses,
         limit=100,
     )
-    visible_server_ids = None
-    if not has_op and has_cust:
+    visible_server_ids: set[int] | None = None
+    if cust_on and has_cust:
         visible_server_ids = {
             s.id
             for s in _visible_servers(db, user)

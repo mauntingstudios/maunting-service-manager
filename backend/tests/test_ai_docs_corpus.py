@@ -238,23 +238,34 @@ def test_doc_results_do_not_leak_into_the_next_turn() -> None:
 
 
 def test_markdown_pages_do_not_claim_a_deep_link_anchor() -> None:
-    """Die Abschnittskennung ist **nicht** der Anker der Panel-Seite.
+    """Nur echte Frontend-Routen bekommen `panel_page`, und nie mit Anker."""
+    app_tsx = (FRONTEND / "App.tsx").read_text(encoding="utf-8")
+    real_routes = {
+        f"/{match}" for match in re.findall(r'<Route\s+path="(docs/[\w-]+|privacy)"', app_tsx)
+    }
+    assert set(korpus.PANEL_ROUTEN.values()) <= real_routes
 
-    Die Seiten setzen ihre Anker aus i18n-Schluesseln (`#docs-<key>`,
-    `#oauth-docs-<key>`), der Korpus schneidet Markdown an Ueberschriften. Ein
-    zusammengesetzter Link waere geraten — also gibt `panel_page` nur die Route
-    aus, nie einen Anker.
-    """
     for schluessel, seite in korpus.SEITEN.items():
-        for eintrag in korpus.verzeichnis(schluessel)["sections"]:
+        gliederung = korpus.verzeichnis(schluessel)
+        if seite.route is None:
+            assert "panel_page" not in gliederung
+        else:
+            assert gliederung["panel_page"] == seite.route
+            assert seite.route in real_routes
+            assert "#" not in gliederung["panel_page"]
+        for eintrag in gliederung["sections"]:
             ergebnis = korpus.abschnitt(schluessel, eintrag["section"])
-            assert ergebnis["panel_page"] == seite.route
-            assert "#" not in ergebnis["panel_page"]
+            if seite.route is None:
+                assert "panel_page" not in ergebnis
+            else:
+                assert ergebnis["panel_page"] == seite.route
+                assert "#" not in ergebnis["panel_page"]
 
 
 def test_monitoring_doc_is_findable_via_search_and_read_docs(db, regular_user) -> None:
-    """Monitoring- und Wartungsdoku liegt in SEITEN und ist auffindbar."""
+    """Monitoring- und Wartungsdoku ist auffindbar, liefert aber keine tote Panel-Route."""
     assert "monitoring" in korpus.SEITEN
+    assert korpus.SEITEN["monitoring"].route is None
     such = ai_action_service._execute_global_read_tool(
         db,
         user=regular_user,
@@ -262,7 +273,9 @@ def test_monitoring_doc_is_findable_via_search_and_read_docs(db, regular_user) -
         arguments={"query": "panel.maintenance.access"},
     )
     assert such["found"] >= 1
-    assert any(t["page"] == "monitoring" for t in such["matches"])
+    monitoring_treffer = [t for t in such["matches"] if t["page"] == "monitoring"]
+    assert monitoring_treffer
+    assert all("panel_page" not in t for t in monitoring_treffer)
     gliederung = ai_action_service._execute_global_read_tool(
         db,
         user=regular_user,
@@ -270,7 +283,7 @@ def test_monitoring_doc_is_findable_via_search_and_read_docs(db, regular_user) -
         arguments={"page": "monitoring"},
     )
     assert gliederung["available"] is True
-    assert gliederung["panel_page"] == "/docs/monitoring"
+    assert "panel_page" not in gliederung
     assert gliederung["sections"]
 
 
@@ -294,16 +307,20 @@ def test_new_doc_file_is_auto_discovered_and_rename_or_delete_does_not_break(
         assert "eigene-wartung" in seiten
         assert "extra-english" in seiten
         assert "readme" not in seiten
+        assert seiten["eigene-wartung"].route is None
+        assert seiten["extra-english"].route is None
 
         treffer = ai_action_service._execute_global_read_tool(
             db, user=regular_user, tool_name="search_docs", arguments={"query": "Testmarker-Alpha"}
         )
         assert treffer["found"] == 1
         assert treffer["matches"][0]["page"] == "eigene-wartung"
+        assert "panel_page" not in treffer["matches"][0]
         gelesen = ai_action_service._execute_global_read_tool(
             db, user=regular_user, tool_name="read_docs", arguments={"page": "eigene-wartung"}
         )
         assert gelesen["available"] is True
+        assert "panel_page" not in gelesen
 
         # Umbenennen und Entfernen bricht weder Suche noch Liste.
         umbenannt = de_dir / "umbenannte-wartung.md"

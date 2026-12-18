@@ -83,7 +83,7 @@ class Abschnitt:
 class Seite:
     schluessel: str
     titel: str
-    route: str
+    route: str | None
     quelle: str  # "markdown" | "i18n"
     datei: Path | None = None
     namensraum: str | None = None
@@ -95,6 +95,18 @@ class Seite:
     reihenfolge: tuple[str, ...] = ()
 
 
+# Nur Routen, die im Frontend (`frontend/src/App.tsx`) wirklich existieren.
+PANEL_ROUTEN: dict[str, str] = {
+    "blueprints": "/docs/blueprints",
+    "hoster-api": "/docs/hoster-api",
+    "self-hosting": "/docs/self-hosting",
+    "passes": "/docs/passes",
+    "oauth": "/docs/oauth",
+    "troubleshooting": "/docs/troubleshooting",
+    "datenschutz": "/privacy",
+}
+
+
 # Die Zuordnung Namensraum <-> Route ist **nicht** ableitbar: die
 # Blueprint-Doku haengt am Namensraum `docs`, die Datenschutzseite an
 # `privacyPolicy`, und `/docs` selbst an `docsIndex`. Drei von sechs brechen
@@ -103,7 +115,7 @@ SEITEN: dict[str, Seite] = {
     "blueprints": Seite(
         schluessel="blueprints",
         titel="Blueprints",
-        route="/docs/blueprints",
+        route=PANEL_ROUTEN["blueprints"],
         quelle="markdown",
         datei=(
             WURZEL / "docs" / "de-docs" / "blueprints.md"
@@ -114,7 +126,7 @@ SEITEN: dict[str, Seite] = {
     "hoster-api": Seite(
         schluessel="hoster-api",
         titel="Hoster-API (Shop-Anbindung)",
-        route="/docs/hoster-api",
+        route=PANEL_ROUTEN["hoster-api"],
         quelle="markdown",
         datei=(
             WURZEL / "docs" / "de-docs" / "hoster-api.md"
@@ -125,7 +137,7 @@ SEITEN: dict[str, Seite] = {
     "self-hosting": Seite(
         schluessel="self-hosting",
         titel="Self-Hosting und Betrieb",
-        route="/docs/self-hosting",
+        route=PANEL_ROUTEN["self-hosting"],
         quelle="markdown",
         datei=(
             WURZEL / "docs" / "de-docs" / "self-hosting.md"
@@ -136,7 +148,7 @@ SEITEN: dict[str, Seite] = {
     "passes": Seite(
         schluessel="passes",
         titel="Maunting Pass, Kontingente und Kosmetik",
-        route="/docs/passes",
+        route=PANEL_ROUTEN["passes"],
         quelle="markdown",
         datei=(
             DOCS_DE_DIR / "paesse.md"
@@ -147,7 +159,7 @@ SEITEN: dict[str, Seite] = {
     "monitoring": Seite(
         schluessel="monitoring",
         titel="Monitoring, Wartungsmodus und Statusseiten",
-        route="/docs/monitoring",
+        route=None,
         quelle="markdown",
         datei=(
             DOCS_DE_DIR / "monitoring.md"
@@ -158,7 +170,7 @@ SEITEN: dict[str, Seite] = {
     "oauth": Seite(
         schluessel="oauth",
         titel="Social-Login (OAuth / OIDC)",
-        route="/docs/oauth",
+        route=PANEL_ROUTEN["oauth"],
         quelle="i18n",
         namensraum="docsOAuth",
         reihenfolge=("intro", "presets", "create", "security", "troubleshooting"),
@@ -166,7 +178,7 @@ SEITEN: dict[str, Seite] = {
     "datenschutz": Seite(
         schluessel="datenschutz",
         titel="Datenschutzerklaerung",
-        route="/privacy",
+        route=PANEL_ROUTEN["datenschutz"],
         quelle="i18n",
         namensraum="privacyPolicy",
         # Wie `Privacy.tsx` rendert, nicht wie `de.json` sortiert.
@@ -355,7 +367,7 @@ def aktuelle_seiten() -> dict[str, Seite]:
             ergebnis[schluessel] = Seite(
                 schluessel=schluessel,
                 titel=titel,
-                route=f"/docs/{schluessel}",
+                route=PANEL_ROUTEN.get(schluessel),
                 quelle="markdown",
                 datei=datei,
             )
@@ -511,7 +523,7 @@ def verzeichnis(seiten_schluessel: str) -> dict:
     return {
         "page": seite.schluessel,
         "title": seite.titel,
-        "panel_page": seite.route,
+        **({"panel_page": seite.route} if seite.route else {}),
         "sections": [
             {"section": a.schluessel, "title": a.titel, "chars": len(a.text)}
             for a in rows
@@ -533,7 +545,7 @@ def abschnitt(seiten_schluessel: str, abschnitts_schluessel: str) -> dict:
         "page": seite.schluessel,
         "section": treffer.schluessel,
         "title": treffer.titel,
-        "panel_page": seite.route,
+        **({"panel_page": seite.route} if seite.route else {}),
         "text": (text[:MAX_ABSCHNITT_ZEICHEN] + GEKUERZT) if gekuerzt else text,
         "truncated": gekuerzt,
         "total_chars": len(text),
@@ -589,7 +601,7 @@ def suche(begriff: str, seiten_schluessel: str | None = None) -> list[dict]:
                 "page": seite.schluessel,
                 "section": a.schluessel,
                 "title": a.titel,
-                "panel_page": seite.route,
+                **({"panel_page": seite.route} if seite.route else {}),
                 "snippet": a.text[start:start + SCHNIPSEL_ZEICHEN].strip(),
             })
             if len(treffer) >= MAX_TREFFER:

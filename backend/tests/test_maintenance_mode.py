@@ -2657,3 +2657,70 @@ def test_ai_maintenance_optional_calendar_and_note_coupling(
     assert res3["calendar_event"]["created"] is False
     assert "Kalender nicht erreichbar" in res3["calendar_event"]["error"]
     assert any("Kalender nicht erreichbar" in w for w in res3["warnings"])
+
+
+def test_read_maintenance_windows_customer_and_operator_switch_visibility(
+    db: Session, owner_user: User, regular_user: User, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Owner sieht eigene Kundenfenster bei Betreiber-Schalter aus; fremde Serverfenster bleiben verborgen."""
+    _fake_lifecycle(monkeypatch)
+    owner_server = _server(db, name="Owner-Cust")
+    op_server = _server(db, name="Operator-Srv")
+    user_server = _server(db, name="User-Cust")
+
+    _grant_global(db, regular_user, "ai.chat.use", "ai.maintenance.manage")
+    db.add(ServerPermission(user_id=regular_user.id, server_id=user_server.id, permission_key="server.view"))
+    db.add(ServerPermission(user_id=regular_user.id, server_id=user_server.id, permission_key="server.maintenance.manage"))
+    db.commit()
+
+    owner_cust_win = monitoring_maintenance_service.start_server_maintenance(
+        db, server=owner_server, user=owner_user, title="Owner Kundenwartung"
+    )
+    user_cust_win = monitoring_maintenance_service.start_server_maintenance(
+        db, server=user_server, user=regular_user, title="User Kundenwartung"
+    )
+    op_srv_win = monitoring_maintenance_service.start_operator_server_maintenance(
+        db, server=op_server, user=owner_user, title="Betreiber Serverwartung", operator_note="intern"
+    )
+    comp_win = monitoring_maintenance_service.start_component_maintenance(
+        db, component_key="shop", user=owner_user, title="Betreiber Shopwartung", operator_note="intern"
+    )
+
+    _set_switch(db, "monitoring_operator_enabled", False)
+    _set_switch(db, "monitoring_customer_enabled", True)
+    try:
+        owner_res = ai_action_service.execute_read_tool(
+            db, user=owner_user, tool_name="read_maintenance_windows", arguments={}
+        )
+        owner_ids = {w["id"] for w in owner_res["windows"]}
+        assert owner_cust_win.id in owner_ids
+        assert op_srv_win.id not in owner_ids
+        assert comp_win.id not in owner_ids
+        assert user_cust_win.id not in owner_ids
+        assert all("operator_note" not in w for w in owner_res["windows"])
+
+        user_res = ai_action_service.execute_read_tool(
+            db, user=regular_user, tool_name="read_maintenance_windows", arguments={}
+        )
+        user_ids = {w["id"] for w in user_res["windows"]}
+        assert user_ids == {user_cust_win.id}
+        assert owner_cust_win.id not in user_ids
+        assert op_srv_win.id not in user_ids
+
+        with pytest.raises(AiActionValidationError):
+            ai_action_service.execute_read_tool(
+                db,
+                user=regular_user,
+                tool_name="read_maintenance_windows",
+                arguments={"server_id": owner_server.id},
+            )
+
+        # Kundenschalter aus blendet auch eigene Kundenfenster aus
+        _set_switch(db, "monitoring_customer_enabled", False)
+        owner_none = ai_action_service.execute_read_tool(
+            db, user=owner_user, tool_name="read_maintenance_windows", arguments={}
+        )
+        assert owner_none["windows"] == []
+    finally:
+        _set_switch(db, "monitoring_operator_enabled", True)
+        _set_switch(db, "monitoring_customer_enabled", True)
