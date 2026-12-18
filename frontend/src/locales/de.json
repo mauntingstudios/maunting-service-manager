@@ -7715,7 +7715,7 @@
       },
       "operations": {
         "title": "Betrieb bei bestehenden Installationen",
-        "body": "Die Migrationen 20261216_03 bis 20261217_01 laufen beim Panel-Start automatisch. Caddy braucht handle /status*, handle /s/* und log { output discard }; update.sh warnt, wenn ein Block fehlt, und install.sh schreibt die Site neu."
+        "body": "Die Migrationen 20261216_03 bis 20261217_01 laufen beim Panel-Start automatisch. Caddy braucht handle /status*, handle /s/* und log { output discard }; update.sh ergaenzt fehlende Statusbloecke selbst (mit Backup und Validierung), warnt bei fehlendem log { output discard } und install.sh schreibt die Site neu."
       },
       "referenceLink": "Zur Monitoring-Referenz",
       "referenceUrl": "https://github.com/mauntingstudios/maunting-service-manager/blob/main/docs/de-docs/monitoring.md"

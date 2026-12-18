@@ -2573,9 +2573,12 @@ handle /s/* {
 ```
 
 `Caddyfile.template` und `install.sh` enthalten diese Blöcke. `update.sh` schreibt
-die Caddy-Site nicht neu und warnt nur, wenn `handle /status*`, `handle /s/*` oder
-`log { output discard }` fehlt. In diesem Fall `install.sh` mit denselben
-Parametern erneut ausführen (vorhandene Werte bleiben erhalten):
+die Caddy-Site nicht neu, ergänzt aber fehlende Blöcke `handle /status*` und
+`handle /s/*` bei einem Update selbst: Es legt vorher ein Backup an, prüft die
+Konfiguration mit `caddy validate` und lädt Caddy neu. Eigene Anpassungen und
+Status-Domain-Blöcke bleiben erhalten. Fehlt `log { output discard }`, warnt das
+Update nur. `install.sh` mit denselben Parametern erneut auszuführen schreibt die
+Site vollständig neu (vorhandene Werte bleiben erhalten):
 
 ```bash
 sudo bash /opt/msm/install.sh --simple --domain panel.example.de

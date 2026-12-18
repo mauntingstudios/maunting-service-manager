@@ -1905,10 +1905,57 @@ for _kandidat in /etc/caddy/conf.d/msm.caddy /etc/caddy/conf.d/msm.conf; do
         warn "Caddy konfiguriert noch kein request_body-Limit (max_size 128MB) — uebergrosse Anfragen erreichen ungefiltert das Backend."
         warn "  $MSM_DIR/install.sh erneut ausfuehren oder in $_kandidat 'request_body { max_size 128MB }' ergaenzen."
     fi
+    # Oeffentliche Statusseiten: fehlende Bloecke ergaenzt das Update selbst.
+    # Die Site wird nicht neu geschrieben; vorhandene eigene Bloecke und
+    # Domain-Eintraege bleiben stehen. Backup vorher, Validierung vor Reload.
     if ! grep -q "handle /status\*" "$_kandidat" 2>/dev/null \
             || ! grep -q "handle /s/\*" "$_kandidat" 2>/dev/null; then
-        warn "Caddy reicht die oeffentlichen Statusseiten (/status, /s/*) noch nicht ans Backend durch."
-        warn "  $MSM_DIR/install.sh erneut ausfuehren oder in $_kandidat 'handle /status*' und 'handle /s/*' ergaenzen."
+        _msm_caddy_backup="${_kandidat}.bak.$(date +%Y%m%d%H%M%S)"
+        if cp -p "$_kandidat" "$_msm_caddy_backup" && python3 - "$_kandidat" <<'PYCADDY'
+from pathlib import Path
+import sys
+
+p = Path(sys.argv[1])
+text = p.read_text(encoding="utf-8")
+blocks = []
+if "handle /status*" not in text:
+    blocks.append("    handle /status* {\n        reverse_proxy localhost:8000\n    }\n")
+if "handle /s/*" not in text:
+    blocks.append("    handle /s/* {\n        reverse_proxy localhost:8000\n    }\n")
+if not blocks:
+    sys.exit(0)
+insert = "\n".join(blocks) + "\n"
+marker = "\n    handle {\n"
+idx = text.rfind(marker)
+if idx != -1:
+    text = text[:idx + 1] + insert + text[idx + 1:]
+else:
+    close = text.rfind("}")
+    if close == -1:
+        sys.exit(1)
+    text = text[:close] + "\n" + insert + text[close:]
+p.write_text(text, encoding="utf-8")
+PYCADDY
+        then
+            chown root:caddy "$_kandidat" 2>/dev/null || true
+            chmod 0640 "$_kandidat" 2>/dev/null || true
+            if command -v caddy >/dev/null 2>&1 \
+                    && caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null 2>&1; then
+                if $SYSTEMD_AVAILABLE && systemctl is-active --quiet caddy 2>/dev/null; then
+                    systemctl reload caddy 2>&1 | tee -a "$LOG_FILE" || true
+                else
+                    caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile 2>&1 | tee -a "$LOG_FILE" || true
+                fi
+                ok "Caddy reicht /status* und /s/* jetzt ans Backend durch (Backup: $_msm_caddy_backup)."
+            else
+                cp -p "$_msm_caddy_backup" "$_kandidat"
+                warn "Caddy-Validierung nach Ergaenzen von /status* und /s/* fehlgeschlagen, Backup zurueckgespielt."
+                warn "  $MSM_DIR/install.sh erneut ausfuehren, um die Site neu zu schreiben."
+            fi
+        else
+            warn "Caddy reicht die oeffentlichen Statusseiten (/status, /s/*) noch nicht ans Backend durch."
+            warn "  $MSM_DIR/install.sh erneut ausfuehren oder in $_kandidat 'handle /status*' und 'handle /s/*' ergaenzen."
+        fi
     fi
     if ! grep -q "output discard" "$_kandidat" 2>/dev/null; then
         warn "Caddy speichert Access-Logs auf die Platte — Statusseiten sollen ohne Besucher-IP-Log laufen."
