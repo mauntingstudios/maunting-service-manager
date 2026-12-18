@@ -977,11 +977,9 @@ def test_panel_maintenance_drain_503_retry_after_and_operator_bypass(
     assert detail["code"] == "panel_maintenance"
     assert detail["retry_after_seconds"] >= 1
 
-    blocked_page = client.get("/", cookies=user_cookies)
-    assert blocked_page.status_code == 503
-    assert "text/html" in blocked_page.headers["content-type"]
-    assert "Maunting" in blocked_page.text
-    assert "Systemupdate" in blocked_page.text
+    spa_shell = client.get("/", cookies=user_cookies)
+    assert spa_shell.status_code != 503
+    assert "msm-wartungsseite" not in spa_shell.text
 
     public_status = client.get("/api/monitoring/maintenance/public")
     assert public_status.status_code == 200
@@ -1048,15 +1046,11 @@ def test_panel_maintenance_api_and_page_tragen_branding_und_oeffentlichen_grund(
         assert detail["branding"]["name"] == "CloudCraft Hosting"
         assert detail["branding"]["tagline"] == "Server mit Ruhe"
 
-        blocked_page = client.get("/", cookies=user_cookies)
-        assert blocked_page.status_code == 503
-        assert "text/html" in blocked_page.headers["content-type"]
-        assert "CloudCraft Hosting" in blocked_page.text
-        assert "Server mit Ruhe" in blocked_page.text
-        assert "Systemupdate" in blocked_page.text
-        assert "Datenbank wird aktualisiert" in blocked_page.text
-        assert "prefers-color-scheme" in blocked_page.text
-        assert "msm-wartungsseite" in blocked_page.text
+        # Die SPA-Shell bleibt frei; die HTML-Wartungsseite erscheint nur bei
+        # tatsaechlich gesperrten Routen.
+        spa_shell = client.get("/", cookies=user_cookies)
+        assert spa_shell.status_code != 503
+        assert "msm-wartungsseite" not in spa_shell.text
 
         # Das Marken-Logo bleibt fuer die Wartungsseite erreichbar.
         logo = client.get("/api/settings/public/branding/logo/default", cookies=user_cookies)
@@ -1111,9 +1105,8 @@ def test_panel_maintenance_traegt_cors_kopf_fuer_erlaubte_origin(
         assert "retry-after" in api.headers["access-control-expose-headers"].lower()
 
         page = client.get("/", cookies=user_cookies, headers={"Origin": allowed_origin})
-        assert page.status_code == 503
-        assert page.headers["access-control-allow-origin"] == allowed_origin
-        assert page.headers["access-control-allow-credentials"] == "true"
+        assert page.status_code != 503
+        assert "msm-wartungsseite" not in page.text
 
         denied = client.get(
             "/api/settings/public",
@@ -1160,9 +1153,17 @@ def test_panel_maintenance_blocks_websockets_for_non_operators(
     db.commit()
 
     user_token = lies_zugangstoken(user_cookies)
+
+    # Nicht-Kern-WebSockets (Events/Messenger) laufen waehrend der Wartung durch.
+    with client.websocket_connect(
+        "/api/events/ws", subprotocols=["msm.bearer", user_token]
+    ) as ws:
+        assert ws.receive_json()["type"] == "ready"
+
+    # Panel-Kern-WebSockets werden fuer Nicht-Betreiber mit 1013 abgelehnt.
     with pytest.raises(WebSocketDisconnect) as exc_info:
         with client.websocket_connect(
-            "/api/events/ws", subprotocols=["msm.bearer", user_token]
+            "/api/servers/1/console/ws", subprotocols=["msm.bearer", user_token]
         ) as ws:
             ws.receive_json()
     assert exc_info.value.code == 1013
@@ -1185,6 +1186,292 @@ def test_panel_maintenance_blocks_websockets_for_non_operators(
         "/api/events/ws", subprotocols=["msm.bearer", user_token]
     ) as ws:
         assert ws.receive_json()["type"] == "ready"
+
+
+def test_panel_maintenance_sperrt_nur_den_panel_kern_und_laesst_module_frei(
+    db: Session,
+    client: TestClient,
+    owner_cookies: dict,
+    user_cookies: dict,
+) -> None:
+    # Start ohne Enddatum ist erlaubt und bleibt in der Statusantwort null.
+    res = client.post(
+        "/api/monitoring/operator/maintenance/panel/start",
+        cookies=owner_cookies,
+        headers=_csrf(owner_cookies),
+        json={"public_reason": "Systemupdate"},
+    )
+    assert res.status_code == 200, res.text
+    assert res.json()["ends_at"] is None
+    db.commit()
+    snapshot = monitoring_maintenance_service.public_status_snapshot(db)
+    assert snapshot["panel"]["active"] is True
+    assert snapshot["panel"]["ends_at"] is None
+
+    try:
+        core = client.get("/api/settings/public", cookies=user_cookies)
+        assert core.status_code == 503
+        assert core.json()["detail"]["code"] == "panel_maintenance"
+
+        for path in (
+            "/api/vault/salt",
+            "/api/social/friends",
+            "/api/notes/status",
+            "/api/calendar/status",
+            "/api/ai/usage/me",
+        ):
+            response = client.get(path, cookies=user_cookies)
+            assert "panel_maintenance" not in response.text, path
+            assert response.status_code != 503, (path, response.status_code)
+
+        webhook = client.post("/api/shop/stripe/webhook", json={})
+        assert "panel_maintenance" not in webhook.text
+        assert webhook.status_code in (400, 503)
+
+        shell = client.get("/", cookies=user_cookies)
+        assert shell.status_code != 503
+        assert "msm-wartungsseite" not in shell.text
+    finally:
+        ended = client.post(
+            "/api/monitoring/operator/maintenance/panel/end",
+            cookies=owner_cookies,
+            headers=_csrf(owner_cookies),
+            json={},
+        )
+        assert ended.status_code == 200, ended.text
+
+
+def test_panel_maintenance_laesst_spa_shell_mit_200_durch(
+    db: Session,
+    client: TestClient,
+    owner_cookies: dict,
+    user_cookies: dict,
+) -> None:
+    from fastapi import FastAPI
+    from fastapi.responses import HTMLResponse
+
+    from middleware.panel_maintenance import PanelMaintenanceMiddleware
+
+    res = client.post(
+        "/api/monitoring/operator/maintenance/panel/start",
+        cookies=owner_cookies,
+        headers=_csrf(owner_cookies),
+        json={},
+    )
+    assert res.status_code == 200, res.text
+    db.commit()
+
+    mini = FastAPI()
+    mini.add_middleware(PanelMaintenanceMiddleware)
+
+    @mini.get("/")
+    def _index() -> HTMLResponse:
+        return HTMLResponse("<html>MSM</html>")
+
+    @mini.get("/index.html")
+    def _index_html() -> HTMLResponse:
+        return HTMLResponse("<html>MSM</html>")
+
+    @mini.get("/api/settings/public")
+    def _locked_settings() -> dict:
+        return {"ok": True}
+
+    try:
+        with TestClient(mini) as shell_client:
+            assert shell_client.get("/", cookies=user_cookies).status_code == 200
+            assert shell_client.get("/index.html", cookies=user_cookies).status_code == 200
+            locked = shell_client.get("/api/settings/public", cookies=user_cookies)
+            assert locked.status_code == 503
+            assert locked.json()["detail"]["code"] == "panel_maintenance"
+    finally:
+        ended = client.post(
+            "/api/monitoring/operator/maintenance/panel/end",
+            cookies=owner_cookies,
+            headers=_csrf(owner_cookies),
+            json={},
+        )
+        assert ended.status_code == 200, ended.text
+
+
+def test_panel_maintenance_ungueltiges_oder_abgelaufenes_token_gibt_401(
+    db: Session,
+    client: TestClient,
+    owner_cookies: dict,
+    regular_user: User,
+) -> None:
+    res = client.post(
+        "/api/monitoring/operator/maintenance/panel/start",
+        cookies=owner_cookies,
+        headers=_csrf(owner_cookies),
+        json={},
+    )
+    assert res.status_code == 200, res.text
+    db.commit()
+    try:
+        invalid = client.get(
+            "/api/settings/public", headers={"Authorization": "Bearer kaputt"}
+        )
+        assert invalid.status_code == 401
+        assert invalid.json()["detail"]["code"] == "maintenance_token_invalid"
+
+        expired_token = AuthService.create_access_token(
+            {"user_id": regular_user.id, "jti": "expired-jti"},
+            expires_delta=timedelta(seconds=-5),
+        )
+        expired = client.get(
+            "/api/settings/public",
+            headers={"Authorization": f"Bearer {expired_token}"},
+        )
+        assert expired.status_code == 401
+        assert expired.json()["detail"]["code"] == "maintenance_token_invalid"
+
+        anonymous = client.get("/api/settings/public")
+        assert anonymous.status_code == 503
+        assert anonymous.json()["detail"]["code"] == "panel_maintenance"
+    finally:
+        ended = client.post(
+            "/api/monitoring/operator/maintenance/panel/end",
+            cookies=owner_cookies,
+            headers=_csrf(owner_cookies),
+            json={},
+        )
+        assert ended.status_code == 200, ended.text
+
+
+def test_panel_maintenance_access_laesst_waehrend_wartung_durch(
+    db: Session,
+    client: TestClient,
+    owner_cookies: dict,
+) -> None:
+    from tests.conftest import native_cookies_for
+
+    access_user = AuthService.create_user(
+        db, "maint-access", "maint-access@test.de", "AccessPass123!"
+    )
+    access_user.email_verified = True
+    db.commit()
+    _grant_global(db, access_user, "panel.maintenance.access")
+    access_cookies = native_cookies_for(db, access_user)
+
+    res = client.post(
+        "/api/monitoring/operator/maintenance/panel/start",
+        cookies=owner_cookies,
+        headers=_csrf(owner_cookies),
+        json={},
+    )
+    assert res.status_code == 200, res.text
+    db.commit()
+    try:
+        allowed = client.get("/api/settings/public", cookies=access_cookies)
+        assert allowed.status_code == 200, allowed.text
+    finally:
+        ended = client.post(
+            "/api/monitoring/operator/maintenance/panel/end",
+            cookies=owner_cookies,
+            headers=_csrf(owner_cookies),
+            json={},
+        )
+        assert ended.status_code == 200, ended.text
+
+
+def test_panel_maintenance_ende_geht_auch_bei_ausgeschaltetem_betreiber_monitoring(
+    db: Session,
+    client: TestClient,
+    owner_cookies: dict,
+) -> None:
+    res = client.post(
+        "/api/monitoring/operator/maintenance/panel/start",
+        cookies=owner_cookies,
+        headers=_csrf(owner_cookies),
+        json={},
+    )
+    assert res.status_code == 200, res.text
+    db.commit()
+    _set_switch(db, "monitoring_operator_enabled", False)
+    try:
+        ended = client.post(
+            "/api/monitoring/operator/maintenance/panel/end",
+            cookies=owner_cookies,
+            headers=_csrf(owner_cookies),
+            json={},
+        )
+        assert ended.status_code == 200, ended.text
+        assert ended.json()["status"] == "ended"
+        assert drain_service.read_drain_state() is None
+        assert not monitoring_maintenance_service.is_panel_in_maintenance(db)
+    finally:
+        _set_switch(db, "monitoring_operator_enabled", True)
+
+
+def test_panel_maintenance_sperre_bleibt_ohne_drainflag_und_erneuert_ihn(
+    db: Session,
+    client: TestClient,
+    owner_cookies: dict,
+    user_cookies: dict,
+) -> None:
+    res = client.post(
+        "/api/monitoring/operator/maintenance/panel/start",
+        cookies=owner_cookies,
+        headers=_csrf(owner_cookies),
+        json={},
+    )
+    assert res.status_code == 200, res.text
+    db.commit()
+    try:
+        drain_service.disable_drain()
+        assert drain_service.read_drain_state() is None
+        blocked = client.get("/api/settings/public", cookies=user_cookies)
+        assert blocked.status_code == 503
+        assert blocked.json()["detail"]["code"] == "panel_maintenance"
+        renewed = drain_service.read_drain_state()
+        assert renewed is not None
+        assert renewed["reason"] == "panel_maintenance"
+    finally:
+        ended = client.post(
+            "/api/monitoring/operator/maintenance/panel/end",
+            cookies=owner_cookies,
+            headers=_csrf(owner_cookies),
+            json={},
+        )
+        assert ended.status_code == 200, ended.text
+
+
+def test_panel_maintenance_unlesbare_db_blockiert_nicht_dauerhaft(
+    db: Session,
+    client: TestClient,
+    owner_cookies: dict,
+    user_cookies: dict,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    res = client.post(
+        "/api/monitoring/operator/maintenance/panel/start",
+        cookies=owner_cookies,
+        headers=_csrf(owner_cookies),
+        json={},
+    )
+    assert res.status_code == 200, res.text
+    db.commit()
+    try:
+        def _kaputt(*_args, **_kwargs):
+            raise RuntimeError("DB nicht lesbar")
+
+        monkeypatch.setattr(
+            monitoring_maintenance_service, "_load_panel_maintenance_state", _kaputt
+        )
+        monitoring_maintenance_service.invalidate_panel_cache()
+        passed = client.get("/api/settings/public", cookies=user_cookies)
+        assert passed.status_code == 200
+        assert "panel_maintenance" not in passed.text
+    finally:
+        monkeypatch.undo()
+        monitoring_maintenance_service.invalidate_panel_cache()
+        ended = client.post(
+            "/api/monitoring/operator/maintenance/panel/end",
+            cookies=owner_cookies,
+            headers=_csrf(owner_cookies),
+            json={},
+        )
+        assert ended.status_code == 200, ended.text
 
 
 # ── KI-Werkzeuge ────────────────────────────────────────────────────────────

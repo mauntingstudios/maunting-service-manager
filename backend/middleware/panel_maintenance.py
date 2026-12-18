@@ -1,16 +1,22 @@
-"""ASGI-Middleware: Panel-Wartung liefert 503 mit Retry-After fuer regulaere Nutzer.
+"""ASGI-Middleware: Panel-Wartung sperrt nur den Panel-Kern.
 
-Berechtigte Betreiber mit ``monitoring.operator.manage`` kommen ueber
-Bearer-Token oder Access-Cookie weiter ins Panel. Oeffentliche bzw. fuer die
-Wartung notwendige Pfade (Auth, Health, Betreiber-Statusseite, Assets, Logos)
-bleiben frei. WebSocket-Verbindungen werden fuer Nicht-Betreiber mit
-Close-Code 1013 abgelehnt.
+Waehrend einer aktiven Panel-Wartung werden nur die Kernbereiche
+(``/api/servers``, ``/api/files``, ``/api/backups``, ``/api/admin``,
+``/api/nodes``, ``/api/settings``, ``/api/monitoring/operator``) fuer
+regulaere Nutzer mit 503 und Retry-After beantwortet. Tresor, Messenger,
+Notizen, Kalender, KI, Shop, Auth, Health, Doku und die statische SPA-Shell
+bleiben erreichbar. Betreiber mit ``monitoring.operator.manage`` oder
+``panel.maintenance.access`` kommen ueber Bearer-Token oder Access-Cookie
+weiter. Ungueltige oder abgelaufene Tokens beantworten die Kern-Pfade mit
+401, damit der Client refreshen kann. WebSocket-Verbindungen werden nur auf
+gesperrten Kern-Pfaden fuer Nicht-Betreiber mit Close-Code 1013 abgelehnt.
 """
 
 from __future__ import annotations
 
 import html
 import json
+import logging
 from http import HTTPStatus
 from typing import Any
 
@@ -18,6 +24,8 @@ from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from middleware.cors import cors_headers_for_origin
+
+logger = logging.getLogger(__name__)
 
 _EXEMPT_PREFIXES = (
     "/api/auth/",
@@ -30,6 +38,20 @@ _EXEMPT_PREFIXES = (
     "/assets/",
 )
 _EXEMPT_EXACT = ("/api/auth", "/favicon.ico", "/logo.png")
+
+_LOCKED_PREFIXES = (
+    "/api/servers",
+    "/api/files",
+    "/api/backups",
+    "/api/admin",
+    "/api/nodes",
+    "/api/settings",
+    "/api/monitoring/operator",
+)
+
+_ACCESS_AUTHORIZED = "authorized"
+_ACCESS_INVALID = "invalid"
+_ACCESS_ANONYMOUS = "anonymous"
 
 
 def _parse_cookies(header: str) -> dict[str, str]:
@@ -58,6 +80,10 @@ def _is_exempt(path: str) -> bool:
     return any(path.startswith(prefix) for prefix in _EXEMPT_PREFIXES)
 
 
+def _is_locked(path: str) -> bool:
+    return any(path == prefix or path.startswith(prefix + "/") for prefix in _LOCKED_PREFIXES)
+
+
 def _ws_subprotocol_token(scope: Scope) -> str | None:
     from dependencies import WS_BEARER_PROTOKOLL
 
@@ -69,7 +95,8 @@ def _ws_subprotocol_token(scope: Scope) -> str | None:
     return None
 
 
-def _operator_authorized(scope: Scope) -> bool:
+def _operator_access(scope: Scope) -> str:
+    from fastapi import HTTPException
     from cookies import lies_zugangstoken
     from database import SessionLocal
     from dependencies import _user_from_token
@@ -85,13 +112,18 @@ def _operator_authorized(scope: Scope) -> bool:
         if cookie_header:
             token = lies_zugangstoken(_parse_cookies(cookie_header))
     if not token:
-        return False
+        return _ACCESS_ANONYMOUS
     db = SessionLocal()
     try:
         user = _user_from_token(token, db)
-        return bool(has_global_permission(db, user, "monitoring.operator.manage"))
+        for key in ("monitoring.operator.manage", "panel.maintenance.access"):
+            if has_global_permission(db, user, key):
+                return _ACCESS_AUTHORIZED
+        return _ACCESS_ANONYMOUS
+    except HTTPException:
+        return _ACCESS_INVALID
     except Exception:
-        return False
+        return _ACCESS_ANONYMOUS
     finally:
         db.close()
 
@@ -219,24 +251,43 @@ class PanelMaintenanceMiddleware:
         is_websocket = scope["type"] == "websocket"
         path = scope.get("path") or ""
         method = str(scope.get("method") or "GET").upper()
-        if (not is_websocket and method == "OPTIONS") or _is_exempt(path):
+        if (
+            (not is_websocket and method == "OPTIONS")
+            or _is_exempt(path)
+            or not _is_locked(path)
+        ):
             await self.app(scope, receive, send)
             return
 
         from services import drain_service, monitoring_maintenance_service
 
-        # Schneller Pfad ohne Datenbank: Panel-Wartung aktiviert immer den
-        # Drain mit eigenem Grund. Fehlt er, ist keine Panel-Wartung aktiv.
-        drain = drain_service.read_drain_state()
-        if not drain or drain.get("reason") != monitoring_maintenance_service.PANEL_MAINTENANCE_DRAIN_REASON:
-            monitoring_maintenance_service.invalidate_panel_cache()
-            await self.app(scope, receive, send)
-            return
+        # Massgeblich ist das aktive Panel-Fenster in der Datenbank. Ist die DB
+        # nicht lesbar, liefert get_panel_maintenance_state None (fail-open),
+        # damit ein DB-Fehler das Panel nicht dauerhaft sperrt.
         state = monitoring_maintenance_service.get_panel_maintenance_state()
         if not state:
             await self.app(scope, receive, send)
             return
-        if _operator_authorized(scope):
+        # Drain-Flag fehlt oder ist abgelaufen, obwohl ein aktives Panel-Fenster
+        # existiert: Sperre bleibt bestehen und der Drain wird erneuert.
+        drain = drain_service.read_drain_state()
+        if (
+            not drain
+            or drain.get("reason")
+            != monitoring_maintenance_service.PANEL_MAINTENANCE_DRAIN_REASON
+        ):
+            try:
+                drain_service.enable_drain(
+                    reason=monitoring_maintenance_service.PANEL_MAINTENANCE_DRAIN_REASON,
+                    ttl_seconds=monitoring_maintenance_service.PANEL_DRAIN_TTL_SECONDS,
+                )
+            except Exception as exc:
+                logger.warning(
+                    "Panel-Drain konnte nicht erneuert werden (%s)",
+                    type(exc).__name__,
+                )
+        access = _operator_access(scope)
+        if access == _ACCESS_AUTHORIZED:
             await self.app(scope, receive, send)
             return
         if is_websocket:
@@ -248,6 +299,33 @@ class PanelMaintenanceMiddleware:
                     "reason": "Panel maintenance",
                 }
             )
+            return
+        if access == _ACCESS_INVALID:
+            body = json.dumps(
+                {
+                    "detail": {
+                        "code": "maintenance_token_invalid",
+                        "message": "Token ungueltig oder abgelaufen",
+                    }
+                }
+            ).encode("utf-8")
+            headers = MutableHeaders(
+                raw=[
+                    (b"content-type", b"application/json"),
+                    (b"content-length", str(len(body)).encode("latin-1")),
+                    (b"cache-control", b"no-store"),
+                ]
+            )
+            for name, value in cors_headers_for_origin(_header_value(scope, "origin")).items():
+                headers[name] = value
+            await send(
+                {
+                    "type": "http.response.start",
+                    "status": 401,
+                    "headers": headers.raw,
+                }
+            )
+            await send({"type": "http.response.body", "body": body})
             return
 
         retry_after = int(state.get("retry_after_seconds") or 300)

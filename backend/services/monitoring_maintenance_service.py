@@ -1011,7 +1011,9 @@ def end_window_by_id(
     if window is None:
         raise _error(404, "maintenance_window_not_found", "Wartungsfenster nicht gefunden")
     is_customer_window = window.scope == "server" and window.user_id is not None
-    _require_switch(db, operator=not is_customer_window)
+    # Panel-Wartung muss auch bei ausgeschaltetem Betreiber-Monitoring endbar sein.
+    if window.scope != "panel":
+        _require_switch(db, operator=not is_customer_window)
     return _end_window(
         db,
         window,

@@ -34,6 +34,7 @@ GLOBAL_PERMISSIONS: tuple[PermissionDef, ...] = (
     PermissionDef("panel.docs.read",           "panel",   "Dokumentation auf der Hilfeseite lesen"),
     PermissionDef("panel.database.read",       "panel",   "Panel-Datenbank lesen"),
     PermissionDef("panel.database.admin",      "panel",   "Panel-Datenbank verwalten"),
+    PermissionDef("panel.maintenance.access",  "panel",   "Panel während einer Panel-Wartung weiter verwenden"),
     PermissionDef("servers.create",            "servers", "Neuen Server anlegen"),
     # Zusaetzlich zu `servers.create`: eine eigene PostgreSQL-Instanz ist ein
     # eigener Dienst mit Port nach aussen, kein Spielserver.
