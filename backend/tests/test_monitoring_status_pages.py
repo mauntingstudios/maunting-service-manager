@@ -1563,8 +1563,10 @@ def test_status_access_log_filter_server_csp_and_mobile_css(
         "/status?foo=1",
         "/status/brand-logo?v=abc",
         "/status/favicon.ico",
+        "/status/",
         "/s/kunde-eins",
         "/42/status",
+        "/42/status/",
         "/robots.txt",
         "/sitemap.xml",
         "/badge.svg",
@@ -1618,3 +1620,108 @@ def test_status_access_log_filter_server_csp_and_mobile_css(
     assert "min-width: 0;" in css
     assert "min-width: 2px" not in css
     assert "gap: 1px;" in css
+
+def test_status_host_requests_are_excluded_from_access_log_including_custom_hosts(
+    db: Session, client: TestClient, regular_user: User
+) -> None:
+    import asyncio
+    import logging
+
+    from main import StatusAccessLogFilter
+    from middleware import status_host as status_host_mod
+    from middleware.status_host import StatusHostMiddleware, is_status_host_request
+
+    _set_setting(db, "monitoring_status_base_domain", "status.example.de")
+    operator = _make_operator_page(db)
+    operator.custom_domain = "status.betreiber.example"
+    operator.custom_domain_verified = True
+    db.commit()
+
+    seen: list[bool] = []
+
+    async def inner(scope, receive, send) -> None:
+        seen.append(is_status_host_request())
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"ok"})
+
+    async def noop_send(message) -> None:
+        return None
+
+    mw = StatusHostMiddleware(inner)
+
+    async def run_status_hosts() -> None:
+        for host in ("kunde-marke.status.example.de", "status.betreiber.example"):
+            scope = {
+                "type": "http",
+                "method": "GET",
+                "path": "/",
+                "raw_path": b"/",
+                "query_string": b"",
+                "headers": [(b"host", host.encode("ascii"))],
+            }
+            await mw(scope, None, noop_send)
+
+    asyncio.run(run_status_hosts())
+    assert seen == [True, True]
+    assert is_status_host_request() is False
+
+    flt = StatusAccessLogFilter()
+
+    def record(path: str, status: int = 404) -> logging.LogRecord:
+        return logging.LogRecord(
+            name="uvicorn.access",
+            level=logging.INFO,
+            pathname="",
+            lineno=0,
+            msg='%s - "%s %s HTTP/%s" %d',
+            args=("203.0.113.99:54321", "GET", path, "1.1", status),
+            exc_info=None,
+        )
+
+    # Auf einem Status-Host wird keine Anfrage geloggt (auch /, Icons, 404, Slash).
+    token = status_host_mod._STATUS_HOST_REQUEST.set(True)
+    try:
+        for path in (
+            "/",
+            "/favicon.ico",
+            "/apple-touch-icon.png",
+            "/apple-touch-icon-precomposed.png",
+            "/beliebiger-404-pfad",
+            "/42/status/",
+        ):
+            assert flt.filter(record(path)) is False, path
+    finally:
+        status_host_mod._STATUS_HOST_REQUEST.reset(token)
+
+    # Normale Panel-Pfade (auch / und /favicon.ico auf dem Panel-Host) bleiben im Log.
+    for path in ("/", "/favicon.ico", "/api/health", "/login"):
+        assert flt.filter(record(path, 200)) is True, path
+
+
+def test_status_timezone_uses_panel_time_zone_for_day_night_and_season(monkeypatch) -> None:
+    from services import season_service
+
+    # Server laeuft in UTC: 20:30 UTC ist 21:30 deutscher Winterzeit (CET) -> Abend.
+    monkeypatch.setattr(
+        season_service,
+        "_utc_now",
+        lambda: datetime(2026, 12, 18, 20, 30, tzinfo=timezone.utc),
+    )
+    winter = season_service.dashboard_background()
+    assert winter.phase == "abend"
+    assert winter.phase_file == "evening"
+    assert winter.meteo_season == "winter"
+    assert season_service.active_season({}) == "christmas"
+
+    # Sommerzeit: 20:30 UTC ist 22:30 CEST -> Nacht (in UTC waere es noch Abend).
+    monkeypatch.setattr(
+        season_service,
+        "_utc_now",
+        lambda: datetime(2026, 7, 15, 20, 30, tzinfo=timezone.utc),
+    )
+    summer = season_service.dashboard_background()
+    assert summer.phase == "nacht"
+    assert summer.phase_file == "night"
+    assert summer.meteo_season == "sommer"
+    assert season_service.active_season({}) is None
+

@@ -12,6 +12,7 @@ Schalterpruefung bleibt in den Statusrouten.
 
 from __future__ import annotations
 
+from contextvars import ContextVar
 import ipaddress
 
 from starlette.concurrency import run_in_threadpool
@@ -19,6 +20,17 @@ from starlette.datastructures import Headers
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from services.frontend_domain_service import resolve_status_base_domain
+
+#: True, solange die aktuelle Anfrage ueber einen Status-Host laeuft. Der
+#: Access-Log-Filter in ``main.py`` nutzt das, weil Uvicorn im Logeintrag
+#: keinen Host mitfuehrt und Status-Domains beliebige Pfade (/, Icons, 404)
+#: ausliefern.
+_STATUS_HOST_REQUEST: ContextVar[bool] = ContextVar("msm_status_host_request", default=False)
+
+
+def is_status_host_request() -> bool:
+    """True, wenn die laufende Anfrage ueber einen Status-Host kommt."""
+    return _STATUS_HOST_REQUEST.get()
 
 
 def _panel_host() -> str:
@@ -181,19 +193,23 @@ class StatusHostMiddleware:
             return
 
         kind, slug = status_host
-        method = (scope.get("method") or "GET").upper()
-        if method not in ("GET", "HEAD"):
+        token = _STATUS_HOST_REQUEST.set(True)
+        try:
+            method = (scope.get("method") or "GET").upper()
+            if method not in ("GET", "HEAD"):
+                await _send_not_found(send)
+                return
+            path = scope.get("path") or "/"
+            new_path = _rewrite_status_path(kind, slug, path)
+            if new_path is not None:
+                scope = dict(scope)
+                scope["path"] = new_path
+                scope["raw_path"] = new_path.encode("utf-8")
+                await self.app(scope, receive, send)
+                return
+            if _is_allowed_status_path(kind, slug, path):
+                await self.app(scope, receive, send)
+                return
             await _send_not_found(send)
-            return
-        path = scope.get("path") or "/"
-        new_path = _rewrite_status_path(kind, slug, path)
-        if new_path is not None:
-            scope = dict(scope)
-            scope["path"] = new_path
-            scope["raw_path"] = new_path.encode("utf-8")
-            await self.app(scope, receive, send)
-            return
-        if _is_allowed_status_path(kind, slug, path):
-            await self.app(scope, receive, send)
-            return
-        await _send_not_found(send)
+        finally:
+            _STATUS_HOST_REQUEST.reset(token)

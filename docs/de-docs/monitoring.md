@@ -532,14 +532,16 @@ E-Mail-Adressen und `operator_note`. Automatische Statusvorfälle tragen neutral
 Texte ohne Fehlerdetails. Ein abgeschalteter oder unbekannter Bereich liefert
 `404` mit `noindex,nofollow`.
 
-Die öffentlichen Seiten nutzen dieselben Design-Tokens, denselben Tageszeit- und Jahreszeiten-Hintergrund (aus `frontend/public/assets/singra/`, ohne Bildkopien) und dieselben Event-Saisons (Weihnachten, Halloween, Jubiläum) wie das Dashboard über `backend/services/season_service.py`. Die Betreiber-Statusseite liest Anzeigename, Tagline, Logo und Saison-Logo-Modus bei jedem Seitenaufruf frisch aus der Datenbank (`branding_service.py`) und liefert Logo sowie abgeleitete Icons (`/status/brand-logo`, `/status/favicon.ico`, `/status/apple-touch-icon.png`, `/status/icon-192.png`) über dieselbe Domain aus, auch auf eigenen Status-Domains. Ohne eigenes Whitelabeling zeigt sie das zentrale Maunting-Logo samt Saisonvarianten. Auch das Panel synchronisiert sein Tab- und App-Icon über `/api/settings/public/branding/icon/{kind}`. Kunden-Statusseiten erhalten denselben Hintergrund und dasselbe Design, aber bewusst kein Betreiber-Branding.
+Die öffentlichen Seiten nutzen dieselben Design-Tokens, denselben Tageszeit- und Jahreszeiten-Hintergrund (aus `frontend/public/assets/singra/`, ohne Bildkopien) und dieselben Event-Saisons (Weihnachten, Halloween, Jubiläum) wie das Dashboard über `backend/services/season_service.py`. Die Betreiber-Statusseite liest Anzeigename, Tagline, Logo und Saison-Logo-Modus bei jedem Seitenaufruf frisch aus der Datenbank (`branding_service.py`) und liefert Logo sowie abgeleitete Icons (`/status/brand-logo`, `/status/favicon.ico`, `/status/apple-touch-icon.png`, `/status/icon-192.png`) über dieselbe Domain aus, auch auf eigenen Status-Domains. Ohne eigenes Whitelabeling zeigt sie das zentrale Maunting-Logo samt Saisonvarianten. Auch das Panel synchronisiert sein Tab- und App-Icon über `/api/settings/public/branding/icon/{kind}`. Kunden-Statusseiten erhalten denselben Hintergrund und dasselbe Design, aber bewusst kein Betreiber-Branding. Da die Seiten ohne JavaScript laufen und keine Gerätezeit kennen, richten sich Tageszeit und Saison nach der festen Panel-Zeitzone `Europe/Berlin` (`PANEL_TIMEZONE` in `backend/services/season_service.py`, inklusive Sommerzeit). Für Betreiber und Besucher in dieser Zeitzone zeigt die Statusseite dieselbe Phase wie das Dashboard, das die Uhrzeit des Geräts nutzt.
 
 Der Caddy-Hauptblock und jeder Status-Vhost schreiben kein Access-Log
 (`log { output discard }`), und ein Uvicorn-Logfilter (`StatusAccessLogFilter` in
 `backend/main.py`) unterdrückt zusätzlich alle `uvicorn.access`-Einträge für
-Statuspfade (`/status`, `/status/*`, `/s/*`, `/<server-id>/status`, `/robots.txt`,
-`/sitemap.xml`, `/badge.svg`), damit Besucher-IPs weder über Caddy noch über
-`journald` auf der Platte landen. `update.sh` weist auf fehlende Status-Handler
+Statuspfade (`/status`, `/status/*`, `/s/*`, `/<server-id>/status` mit oder ohne
+abschließenden Schrägstrich, `/robots.txt`, `/sitemap.xml`, `/badge.svg`) sowie
+sämtliche Anfragen auf eigenen Status-Domains und -Subdomains (die
+`StatusHostMiddleware` markiert dafür den Request-Kontext), damit Besucher-IPs
+weder über Caddy noch über `journald` auf der Platte landen. `update.sh` weist auf fehlende Status-Handler
 oder fehlendes `output discard` hin. Die öffentlichen Routen drosseln außerdem im Speicher: 600 Anfragen je
 Minute und IP, mit HMAC-gesalzenem Schlüssel, ohne Speicherung der IP und ohne
 Logging; über dem Limit antwortet das Panel mit `429` und `Retry-After`. Alarme

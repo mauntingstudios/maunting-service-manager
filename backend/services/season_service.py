@@ -10,13 +10,19 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from schemas.panel_settings import SEASON_WINDOW_DEFAULTS
 
 SEASON_MODES: tuple[str, ...] = ("off", "auto", "on")
+#: Kanonische Panel-Zeitzone fuer die serverseitigen Statusseiten. Die Seiten
+#: laufen ohne JavaScript und kennen keine Geraetezeit; Europe/Berlin inkl.
+#: Sommerzeit trifft das Dashboard fuer Betreiber in dieser Zeitzone.
+PANEL_TIMEZONE_NAME = "Europe/Berlin"
+PANEL_TIMEZONE = ZoneInfo(PANEL_TIMEZONE_NAME)
 SEASON_IDS: tuple[str, ...] = ("christmas", "halloween", "birthday")
 METEO_SEASONS: tuple[str, ...] = ("fruehling", "sommer", "herbst", "winter")
 DAY_PHASE_FILES: tuple[str, ...] = ("morning", "day", "evening", "night")
@@ -53,9 +59,14 @@ class DashboardBackground:
     asset_rel_path: str
 
 
+def _utc_now() -> datetime:
+    """Aktuelle UTC-Zeit (eigene Funktion fuer deterministische Tests)."""
+    return datetime.now(timezone.utc)
+
+
 def _now() -> datetime:
-    """Aktuelle lokale Serverzeit (eigene Funktion fuer deterministische Tests)."""
-    return datetime.now().astimezone()
+    """Aktuelle Zeit in der Panel-Zeitzone (Europe/Berlin), testbar ueber ``_utc_now``."""
+    return _utc_now().astimezone(PANEL_TIMEZONE)
 
 
 def season_mode(value: str | None, default: str = "auto") -> str:

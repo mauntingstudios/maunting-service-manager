@@ -519,13 +519,20 @@ def _build_csp(*, docs_page: bool) -> str:
     return csp
 
 
-_SERVER_STATUS_PATH_RE = re.compile(r"^/\d+/status$")
+_SERVER_STATUS_PATH_RE = re.compile(r"^/\d+/status/?$")
 
 
 class StatusAccessLogFilter(logging.Filter):
     """Unterdrueckt Uvicorn-Access-Logs (inkl. Besucher-IP) fuer oeffentliche Statusseiten."""
 
     def filter(self, record: logging.LogRecord) -> bool:
+        # Status-Hosts (Custom-Domain, <slug>.<zone>) liefern /, Icons und 404
+        # auf eigenen Pfaden aus; der Host steht nicht im Logeintrag, daher
+        # markiert die StatusHostMiddleware die laufende Anfrage im Kontext.
+        from middleware.status_host import is_status_host_request
+
+        if is_status_host_request():
+            return False
         args = record.args
         raw_path = ""
         if isinstance(args, tuple) and len(args) >= 3:

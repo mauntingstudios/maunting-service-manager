@@ -2579,7 +2579,8 @@ Konfiguration mit `caddy validate` und lädt Caddy neu. Eigene Anpassungen und
 Status-Domain-Blöcke bleiben erhalten. Zusätzlich filtert das Backend über
 `StatusAccessLogFilter` (`backend/main.py`) alle `uvicorn.access`-Zugriffslogs
 für Statuspfade (`/status`, `/status/*`, `/s/*`, `/<server-id>/status`,
-`/robots.txt`, `/sitemap.xml`, `/badge.svg`), damit Besucher-IPs auch nicht in
+`/robots.txt`, `/sitemap.xml`, `/badge.svg`) sowie für sämtliche Anfragen auf
+eigenen Status-Domains und -Subdomains, damit Besucher-IPs auch nicht in
 `journald` landen. Fehlt `log { output discard }`, warnt das
 Update nur. `install.sh` mit denselben Parametern erneut auszuführen schreibt die
 Site vollständig neu (vorhandene Werte bleiben erhalten):
