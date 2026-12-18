@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Button, Dialog, DialogContent, Input, Spinner, Switch, Textarea } from '@maunting/ui'
+import { Button, DateTimePicker, Dialog, DialogContent, Input, Spinner, Switch, Textarea } from '@maunting/ui'
 import type { MaintenanceSchedulePayload, MaintenanceStartPayload } from '@/api/monitoring'
 
 export interface MaintenanceDialogProps {
@@ -36,7 +36,8 @@ export function MaintenanceDialog({
   onClose,
   onSubmit,
 }: MaintenanceDialogProps) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const pickerLocale = i18n.language?.startsWith('de') ? 'de' : 'en'
   const [title, setTitle] = useState('')
   const [publicReason, setPublicReason] = useState('')
   const [operatorNote, setOperatorNote] = useState('')
@@ -78,9 +79,9 @@ export function MaintenanceDialog({
 
   return (
     <Dialog open={open} onOpenChange={(next) => { if (!next) onClose() }}>
-      <DialogContent aria-label={heading}>
-        <form onSubmit={handleSubmit} className="space-y-4">
-          <div>
+      <DialogContent aria-label={heading} className="max-h-[calc(100dvh-2rem)] overflow-y-auto">
+        <form onSubmit={handleSubmit} className="space-y-4 p-6">
+          <div className="pr-10">
             <h2 className="font-headline text-headline-sm text-primary">{heading}</h2>
             <p className="mt-1 text-sm text-on-surface-variant">{warning}</p>
             <p className="mt-1 text-xs text-on-surface-variant">
@@ -88,22 +89,31 @@ export function MaintenanceDialog({
             </p>
           </div>
           {mode === 'schedule' && (
-            <Input
-              label={t('monitoring.maintenance.startsAt')}
-              type="datetime-local"
-              value={startsAt}
-              onChange={(event) => setStartsAt(event.target.value)}
-              disabled={busy}
-              required
-            />
+            <div>
+              <span className="mb-1.5 block text-sm font-medium text-foreground">
+                {t('monitoring.maintenance.startsAt')}
+              </span>
+              <DateTimePicker
+                aria-label={t('monitoring.maintenance.startsAt')}
+                value={startsAt}
+                onChange={setStartsAt}
+                locale={pickerLocale}
+                disabled={busy}
+              />
+            </div>
           )}
-          <Input
-            label={t('monitoring.maintenance.endsAt')}
-            type="datetime-local"
-            value={endsAt}
-            onChange={(event) => setEndsAt(event.target.value)}
-            disabled={busy}
-          />
+          <div>
+            <span className="mb-1.5 block text-sm font-medium text-foreground">
+              {t('monitoring.maintenance.endsAt')}
+            </span>
+            <DateTimePicker
+              aria-label={t('monitoring.maintenance.endsAt')}
+              value={endsAt}
+              onChange={setEndsAt}
+              locale={pickerLocale}
+              disabled={busy}
+            />
+          </div>
           <Input
             label={t('monitoring.maintenance.titleField')}
             value={title}

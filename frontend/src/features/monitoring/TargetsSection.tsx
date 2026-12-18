@@ -109,9 +109,9 @@ export function TargetDialog({
 
   return (
     <Dialog open={open} onOpenChange={(next) => { if (!next) onClose() }}>
-      <DialogContent aria-label={t('monitoring.targets.dialogTitle')}>
-        <form onSubmit={submit} className="space-y-4">
-          <h2 className="font-headline text-headline-sm text-primary">
+      <DialogContent aria-label={t('monitoring.targets.dialogTitle')} className="max-h-[calc(100dvh-2rem)] overflow-y-auto">
+        <form onSubmit={submit} className="space-y-4 p-6">
+          <h2 className="pr-10 font-headline text-headline-sm text-primary">
             {target ? t('monitoring.targets.editTitle') : t('monitoring.targets.addTitle')}
           </h2>
           <Input
