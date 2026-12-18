@@ -5,6 +5,7 @@ import { useNodeStore } from '@/stores/nodeStore'
 import { usePermissionsStore } from '@/stores/permissionsStore'
 import { useToastStore } from '@/stores/toastStore'
 import { api, apiStream, getCsrfToken, SanitizedApiError, REFRESH_TIMEOUT_MS } from './client'
+import { usePanelWartungStore } from '@/stores/panelWartungStore'
 
 // Locking the language guarantees the test does not silently break, wenn der
 // LanguageDetector im jsdom-Env eine andere Sprache als Fallback waehlt.
@@ -37,6 +38,51 @@ describe('api client', () => {
       text: () => Promise.resolve(JSON.stringify(body)),
     } as Response)
   }
+
+  describe('Panel-Wartung', () => {
+    it('erkennt 503 panel_maintenance, merkt sich Titel/Grund/Branding und meldet keinen Offline-Ausfall', async () => {
+      usePanelWartungStore.getState().beende()
+      const offlineMeldung = vi.fn()
+      window.addEventListener('msm:network-offline', offlineMeldung)
+      try {
+        fetchSpy.mockReturnValueOnce(
+          Promise.resolve(
+            new Response(
+              JSON.stringify({
+                detail: {
+                  code: 'panel_maintenance',
+                  message: 'Panel befindet sich in Wartung',
+                  title: 'Systemupdate',
+                  public_reason: 'Datenbank wird aktualisiert',
+                  retry_after_seconds: 45,
+                  ends_at: '2026-12-18T12:00:00Z',
+                  branding: {
+                    name: 'CloudCraft Hosting',
+                    tagline: 'Server mit Ruhe',
+                    logo_mode: 'custom',
+                    logo_url: '/api/settings/public/branding/logo/default?v=abc',
+                  },
+                },
+              }),
+              { status: 503, headers: { 'Content-Type': 'application/json', 'Retry-After': '45' } },
+            ),
+          ),
+        )
+        await expect(api('/settings/public')).rejects.toMatchObject({ status: 503, code: 'panel_maintenance' })
+        const zustand = usePanelWartungStore.getState()
+        expect(zustand.aktiv).toBe(true)
+        expect(zustand.titel).toBe('Systemupdate')
+        expect(zustand.grund).toBe('Datenbank wird aktualisiert')
+        expect(zustand.wiederholenIn).toBe(45)
+        expect(zustand.branding?.name).toBe('CloudCraft Hosting')
+        expect(zustand.branding?.logoUrl).toBe('/api/settings/public/branding/logo/default?v=abc')
+        expect(offlineMeldung).not.toHaveBeenCalled()
+      } finally {
+        window.removeEventListener('msm:network-offline', offlineMeldung)
+        usePanelWartungStore.getState().beende()
+      }
+    })
+  })
 
   describe('Offline-Erkennung', () => {
     it('meldet einen abgebrochenen Request nicht als Offline', async () => {

@@ -66,6 +66,8 @@ import { usePresenceAndActivity } from '@/hooks/usePresenceAndActivity'
 import { useMessengerNotificationStore } from '@/stores/messengerNotificationStore'
 import { useTeamInvitationStore } from '@/stores/teamInvitationStore'
 import { usePublicSettingsStore } from '@/stores/publicSettingsStore'
+import { usePanelWartungStore } from '@/stores/panelWartungStore'
+import { WartungsSeite } from '@/components/layout/WartungsSeite'
 import { ABGEMELDET, abmelden } from './auth'
 import { Einstellungen } from './Einstellungen'
 import { Titelleiste } from './Titelleiste'
@@ -184,6 +186,7 @@ export function DesktopApp() {
     }
   })
   const angemeldet = useAuthStore((s) => s.isAuthenticated)
+  const wartungAktiv = usePanelWartungStore((s) => s.aktiv)
   useKontoBundNachholen(angemeldet)
   const sitzungSteht = phase === 'bereit' || phase === 'sandbox'
   const offeneUebernahme = useAuftragsschleife(sitzungSteht && !isAndroid)
@@ -510,7 +513,9 @@ export function DesktopApp() {
   const fallbackRoute = isOffline ? getFallbackOfflineRoute(publicSettings) : '/ai'
 
   let inhalt: ReactNode
-  if (phase === 'laedt' || konfig === null) {
+  if (wartungAktiv) {
+    inhalt = <WartungsSeite />
+  } else if (phase === 'laedt' || konfig === null) {
     inhalt = <Startbild />
   } else if (phase === 'einrichtung' || phase === 'kopplung' || phase === 'sandbox') {
     inhalt = (

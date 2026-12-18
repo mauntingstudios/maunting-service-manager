@@ -104,6 +104,72 @@
 }
 
 @layer components {
+/* Wartungsseite: folgt Hell/Dunkel dem System, unabhaengig vom dunklen
+   Standardthema des Panels. Die Variablen gelten nur in diesem Bereich. */
+.msm-wartungsseite {
+  --w-canvas: hsl(var(--mui-canvas));
+  --w-card: hsl(var(--mui-surface-2) / 0.92);
+  --w-text: hsl(var(--mui-foreground));
+  --w-muted: hsl(var(--mui-foreground-muted));
+  --w-line: hsl(var(--mui-focus) / 0.18);
+  --w-accent: hsl(var(--mui-focus));
+  --w-glow: hsl(var(--mui-focus) / 0.16);
+  --w-grid: hsl(var(--mui-focus) / 0.05);
+  color-scheme: dark;
+  color: var(--w-text);
+  background:
+    radial-gradient(46rem 26rem at 18% 0%, var(--w-glow), transparent 62%),
+    radial-gradient(38rem 24rem at 100% 100%, hsl(var(--mui-primary) / 0.06), transparent 60%),
+    var(--w-canvas);
+}
+
+.msm-wartungsseite-karte {
+  box-shadow: 0 24px 60px hsl(0 0% 0% / 0.34);
+}
+
+.msm-wartungsseite::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background-image:
+    linear-gradient(to right, var(--w-grid) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--w-grid) 1px, transparent 1px);
+  background-size: 44px 44px;
+  -webkit-mask-image: radial-gradient(ellipse at center, #000 30%, transparent 75%);
+  mask-image: radial-gradient(ellipse at center, #000 30%, transparent 75%);
+}
+
+.msm-wartungsseite-logo {
+  border-color: var(--w-line);
+  box-shadow: 0 0 32px var(--w-glow);
+}
+
+@media (prefers-color-scheme: light) {
+  .msm-wartungsseite {
+    --w-canvas: hsl(200 30% 97%);
+    --w-card: hsl(0 0% 100% / 0.94);
+    --w-text: hsl(200 35% 12%);
+    --w-muted: hsl(200 18% 38%);
+    --w-line: hsl(200 30% 78%);
+    --w-accent: hsl(196 75% 34%);
+    --w-glow: hsl(196 75% 45% / 0.12);
+    --w-grid: hsl(200 30% 40% / 0.07);
+    color-scheme: light;
+  }
+
+  .msm-wartungsseite-karte {
+    box-shadow: 0 24px 60px hsl(200 40% 20% / 0.14);
+  }
+
+  .msm-wartungsseite .msm-btn-primary {
+    background-color: var(--w-accent);
+    color: hsl(0 0% 100%);
+    box-shadow: 0 10px 24px var(--w-glow);
+  }
+}
+
 .msm-database-console-grid {
     display: grid;
     gap: 1rem;

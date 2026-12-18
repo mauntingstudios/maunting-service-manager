@@ -1,4 +1,15 @@
 {
+  "wartungsseite": {
+    "brandDefault": "Maunting Service Manager",
+    "badge": "Maintenance",
+    "defaultTitle": "Maintenance in progress",
+    "defaultReason": "The panel is being maintained right now. Please try again shortly.",
+    "endsAt": "Expected to be available again: {zeit}",
+    "retry": "Try again",
+    "checking": "Checking …",
+    "stillActive": "Maintenance is still active.",
+    "retryFailed": "Could not check the status. Please try again later."
+  },
   "captcha": {
     "altcha": {
       "label": "I am human",

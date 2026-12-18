@@ -92,6 +92,8 @@ import { cleanupPreloadUrlParam } from './lib/preloadSelbstheilung'
 import { still } from './lib/still'
 import { useKontoBundNachholen } from './hooks/useKontoBundNachholen'
 import { SaisonDeko } from './season/SaisonDeko'
+import { usePanelWartungStore } from '@/stores/panelWartungStore'
+import { WartungsSeite } from '@/components/layout/WartungsSeite'
 
 const SETUP_COMPLETED_KEY = 'msm_setup_completed'
 
@@ -111,6 +113,7 @@ function App() {
   const docsEnabled = usePublicSettingsStore((s) => s.docs_enabled)
   const socialEnabled = usePublicSettingsStore((s) => s.social_enabled)
   const passesEnabled = usePublicSettingsStore((s) => s.passes_enabled)
+  const wartungAktiv = usePanelWartungStore((s) => s.aktiv)
   const [setupRequired, setSetupRequired] = useState<boolean | null>(() =>
     hasCachedSetupCompleted() ? false : null,
   )
@@ -178,6 +181,10 @@ function App() {
   useEffect(() => {
     void useAuthStore.getState().checkAuth()
   }, [])
+
+  if (wartungAktiv) {
+    return <WartungsSeite />
+  }
 
   if (setupRequired === null) {
     return <Loader fullScreen label="Maunting Service Manager" />

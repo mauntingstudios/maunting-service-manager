@@ -1012,6 +1012,71 @@ def test_panel_maintenance_drain_503_retry_after_and_operator_bypass(
     assert client.get("/api/settings/public", cookies=user_cookies).status_code == 200
 
 
+def test_panel_maintenance_api_and_page_tragen_branding_und_oeffentlichen_grund(
+    db: Session,
+    client: TestClient,
+    owner_cookies: dict,
+    user_cookies: dict,
+) -> None:
+    PanelSettingsService.set("brand_name", "CloudCraft Hosting", db=db)
+    PanelSettingsService.set("brand_tagline", "Server mit Ruhe", db=db)
+    db.commit()
+    PanelSettingsService.invalidate_cache()
+    try:
+        ends_at = datetime.now(timezone.utc) + timedelta(seconds=120)
+        res = client.post(
+            "/api/monitoring/operator/maintenance/panel/start",
+            cookies=owner_cookies,
+            headers=_csrf(owner_cookies),
+            json={
+                "title": "Systemupdate",
+                "public_reason": "Datenbank wird aktualisiert",
+                "ends_at": ends_at.isoformat(),
+            },
+        )
+        assert res.status_code == 200, res.text
+        db.commit()
+
+        blocked_api = client.get("/api/settings/public", cookies=user_cookies)
+        assert blocked_api.status_code == 503
+        detail = blocked_api.json()["detail"]
+        assert detail["code"] == "panel_maintenance"
+        assert detail["title"] == "Systemupdate"
+        assert detail["public_reason"] == "Datenbank wird aktualisiert"
+        assert detail["ends_at"] is not None
+        assert detail["branding"]["name"] == "CloudCraft Hosting"
+        assert detail["branding"]["tagline"] == "Server mit Ruhe"
+
+        blocked_page = client.get("/", cookies=user_cookies)
+        assert blocked_page.status_code == 503
+        assert "text/html" in blocked_page.headers["content-type"]
+        assert "CloudCraft Hosting" in blocked_page.text
+        assert "Server mit Ruhe" in blocked_page.text
+        assert "Systemupdate" in blocked_page.text
+        assert "Datenbank wird aktualisiert" in blocked_page.text
+        assert "prefers-color-scheme" in blocked_page.text
+        assert "msm-wartungsseite" in blocked_page.text
+
+        # Das Marken-Logo bleibt fuer die Wartungsseite erreichbar.
+        logo = client.get("/api/settings/public/branding/logo/default", cookies=user_cookies)
+        assert logo.status_code != 503
+        default_logo = client.get("/logo.png", cookies=user_cookies)
+        assert default_logo.status_code != 503
+
+        res = client.post(
+            "/api/monitoring/operator/maintenance/panel/end",
+            cookies=owner_cookies,
+            headers=_csrf(owner_cookies),
+            json={},
+        )
+        assert res.status_code == 200
+    finally:
+        PanelSettingsService.set("brand_name", "", db=db)
+        PanelSettingsService.set("brand_tagline", "", db=db)
+        db.commit()
+        PanelSettingsService.invalidate_cache()
+
+
 def test_panel_maintenance_blocks_websockets_for_non_operators(
     db: Session,
     client: TestClient,
