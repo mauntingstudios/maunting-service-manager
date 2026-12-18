@@ -154,8 +154,8 @@ Uploads enforce `MIN_MEDIA_BYTES = 32`, `MAX_COSMETIC_FRAMES = 180` (frame delay
 
 Singra provides two global tools gated on `passes_enabled = true` plus **both** `passes.manage` and `ai.passes.manage`:
 
-- **`read_pass_planning_context` (`global_read`):** Loads the brand name, all `PassPlan` tiers (at most `6` via `MAX_PASS_PLANS`) with their limits and subscriber counts, the active panel modules (`active_modules`), up to `20` active shop coupons (only while the shop is active), and up to `20` personal plus `20` team memories (`ai_memory_service`, redacted).
-- **`propose_pass_plan_upsert` (`global_write`, `immer_bestaetigen=True`):** Proposes creating a new `PassPlan` or updating an existing tier by `plan_id`/`slug` (pricing in cents for monthly/yearly, AI/Vault/Backup/Lifetime/Team limits, custom cosmetic rights, and badges) after explicit admin confirmation.
+- **`read_pass_planning_context` (`global_read`):** Loads the brand name, all `PassPlan` tiers (at most `6` via `MAX_PASS_PLANS`) with their limits, linked tier roles (`role_ids`, `roles`, `has_ai_role`, `has_linked_roles`) and subscriber counts, available roles (`available_roles` with `assignable` flag), the active panel modules (`active_modules`), up to `20` active shop coupons (only while the shop is active), and up to `20` personal plus `20` team memories (`ai_memory_service`, redacted).
+- **`propose_pass_plan_upsert` (`global_write`, `immer_bestaetigen=True`):** Proposes creating a new `PassPlan` or updating an existing tier by `plan_id`/`slug` (pricing in cents for monthly/yearly, AI/Vault/Backup/Lifetime/Team limits, custom cosmetic rights, badges, and `role_ids` with the same existence, admin-role, and escalation checks as the panel) after explicit admin confirmation. Subscription, payment, invoice, and refund actions are intentionally excluded from AI tools.
 
 ### Permissions & Username Moderation
 

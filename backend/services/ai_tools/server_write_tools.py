@@ -434,17 +434,21 @@ _PROPOSE_SERVER_DELETE = _server_function(
 
 _PROPOSE_SERVER_MAINTENANCE = _server_function(
     "propose_server_maintenance",
-    "Setzt einen Server in den Wartungsmodus (action=start) oder beendet ihn "
-    "(action=end). Immer mit Bestaetigung, auch im autonomen Modus. Der Server "
-    "wird gestoppt; Guardian heilt nicht und legt keine Incidents an. Bei end "
-    "entscheidet restart, ob der Server danach startet.",
+    "Server-Wartung starten (start), planen (schedule mit starts_at in der "
+    "Zukunft), beenden (end) oder geplante abbrechen (cancel). Immer mit "
+    "Bestaetigung, auch im autonomen Modus. Wiederholung gibt es im "
+    "Wartungsmodell nicht. Optional: create_calendar_event / create_note.",
     {
-        "action": {"type": "string", "enum": ["start", "end"]},
+        "action": {"type": "string", "enum": ["start", "schedule", "end", "cancel"]},
+        "window_id": {"type": "integer", "minimum": 1},
+        "starts_at": {"type": ["string", "null"], "maxLength": 40, "description": "Pflicht bei schedule (ISO-8601, Zukunft)."},
         "ends_at": {"type": ["string", "null"], "maxLength": 40, "description": "Optionales Ende (ISO-8601, UTC)."},
         "public_reason": {"type": ["string", "null"], "maxLength": 500},
         "title": {"type": ["string", "null"], "maxLength": 160},
         "restart": {"type": "boolean", "description": "Nur bei end: Server danach starten."},
-        "restart_on_end": {"type": "boolean", "description": "Nur bei start: bei automatischem Ende starten."},
+        "restart_on_end": {"type": "boolean", "description": "Bei start/schedule: bei automatischem Ende starten."},
+        "create_calendar_event": {"type": "boolean"},
+        "create_note": {"type": "boolean"},
         **_RATIONALE_SCHEMA,
     },
     ["action", *_RATIONALE_REQUIRED],

@@ -323,21 +323,15 @@ werden fällige geplante Fenster dieses Bereichs abgebrochen.
 
 ### Wartung durch die KI
 
-Die KI kann Wartungen nur als Vorschlag mit Bestätigungskarte auslösen:
+Die KI arbeitet über drei Werkzeuge (`read_maintenance_windows` lesend; die beiden Schreibwerkzeuge nur als Vorschlag mit Bestätigungskarte):
 
-- `propose_server_maintenance` für Kunden-Server; benötigt
-  `ai.maintenance.manage` und `server.maintenance.manage` (irgendwo auf einem
-  Server).
-- `propose_operator_maintenance` für Server, Nodes, Komponenten und Panel;
-  benötigt `ai.maintenance.manage` und `monitoring.operator.manage`.
+- `read_maintenance_windows` (`global_read`): listet aktive und geplante Wartungsfenster passend zu den eigenen Rechten (`ai.maintenance.manage` zusammen mit `monitoring.operator.manage`, `panel.maintenance.access` oder `server.maintenance.manage`). Träger von `panel.maintenance.access` ohne `monitoring.operator.manage` sehen nur Panel-Fenster ohne `operator_note`.
+- `propose_server_maintenance` für Kunden-Server (`start`, `schedule` mit `starts_at` in der Zukunft, `end`, `cancel`); benötigt `ai.maintenance.manage` und `server.maintenance.manage` (irgendwo auf einem Server) sowie den Kunden-Schalter.
+- `propose_operator_maintenance` für Server, Nodes, Komponenten und Panel (`start`, `schedule` mit `starts_at` in der Zukunft, `end`, `cancel`); benötigt `ai.maintenance.manage` und `monitoring.operator.manage` sowie den Betreiber-Schalter. Ausnahme: `scope="panel"` mit `action="end"` oder `"cancel"` funktioniert auch bei deaktiviertem Betreiber-Monitoring und ist zusätzlich für Träger von `panel.maintenance.access` (+ `ai.maintenance.manage`) erlaubt.
 
-Beide Werkzeuge stehen in `ALWAYS_CONFIRM_TOOLS` und verlangen immer einen
-Klick des Benutzers, auch bei aktivem Autonomiemodus. Auch im Sprachmodus
-bleibt die Bestätigung per Klick Pflicht. Aus Guardian-Heilungswerkzeugen und
-geplanten KI-Aufgaben sind sie ausgeschlossen; die KI kann eine Wartung also
-weder autonom starten noch beenden. Beide Werkzeuge folgen dem passenden
-Modulschalter: Ist der Kunden- oder Betreiberschalter aus, wird das Werkzeug
-nicht angeboten und Vorschläge werden abgelehnt.
+Beide Schreibwerkzeuge stehen in `ALWAYS_CONFIRM_TOOLS` und verlangen immer einen Klick des Benutzers, auch bei aktivem Autonomiemodus oder im Sprachmodus. Aus Guardian-Heilungswerkzeugen und geplanten KI-Aufgaben sind sie ausgeschlossen. Die Bestätigungskarte zeigt Aktion, Bereich, Ziel sowie `starts_at`/`ends_at`.
+
+Beim Starten oder Planen können optional `create_calendar_event` (`event_type` `server`/`node`, sonst `personal`) und `create_note` über die bestehenden Kalender- und Notizdienste mit ihren Rechten (`calendar.use`, `notes.use`) mitausgelöst werden. Fehlt das Recht oder schlägt der Nebenschritt fehl, bleibt die Wartung davon unberührt und die Antwort nennt eine klare Warnung. Wiederholungen gibt es im Wartungsmodell (`MonitoringMaintenanceWindow`) nicht.
 
 ## Alarmkanäle und Zustellung
 

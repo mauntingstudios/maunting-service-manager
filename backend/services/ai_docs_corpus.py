@@ -30,6 +30,7 @@ veralteten Teil von `docs` und keinen der anderen Namensraeume.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import unicodedata
@@ -40,7 +41,23 @@ from pathlib import Path
 # -> Wurzel. Vorbild ist `routers/nodes.py`, das die Helper-Skripte genauso
 # findet.
 WURZEL = Path(__file__).resolve().parents[2]
+DOCS_DE_DIR = WURZEL / "docs" / "de-docs"
+DOCS_EN_DIR = WURZEL / "docs"
 LOCALE_DE = WURZEL / "frontend" / "src" / "locales" / "de.json"
+
+_AUSGESCHLOSSENE_DATEIEN = frozenset({"readme.md"})
+_EN_ALIAS_ZU_DE: dict[str, str] = {
+    "blueprints": "blueprints",
+    "hoster-api": "hoster-api",
+    "self-hosting": "self-hosting",
+    "monitoring": "monitoring",
+    "passes": "passes",
+    "features": "funktionen",
+    "vault-architecture": "tresor-architektur",
+    "smartcard-architecture": "smartcard-architektur",
+    "singra-ai-agent-harness": "singra-ki-agentenharnisch",
+    "singra-ai-complete-documentation": "singra-ki-komplette-dokumentation",
+}
 
 # Ein Abschnitt am Stueck. Grosszuegig genug fuer jeden vorkommenden Abschnitt
 # (der laengste liegt bei rund 4.000 Zeichen), aber weit unter dem Budget einer
@@ -122,9 +139,20 @@ SEITEN: dict[str, Seite] = {
         route="/docs/passes",
         quelle="markdown",
         datei=(
-            WURZEL / "docs" / "de-docs" / "paesse.md"
-            if (WURZEL / "docs" / "de-docs" / "paesse.md").is_file()
-            else WURZEL / "docs" / "passes.md"
+            DOCS_DE_DIR / "paesse.md"
+            if (DOCS_DE_DIR / "paesse.md").is_file()
+            else DOCS_EN_DIR / "passes.md"
+        ),
+    ),
+    "monitoring": Seite(
+        schluessel="monitoring",
+        titel="Monitoring, Wartungsmodus und Statusseiten",
+        route="/docs/monitoring",
+        quelle="markdown",
+        datei=(
+            DOCS_DE_DIR / "monitoring.md"
+            if (DOCS_DE_DIR / "monitoring.md").is_file()
+            else DOCS_EN_DIR / "monitoring.md"
         ),
     ),
     "oauth": Seite(
@@ -167,23 +195,32 @@ TOTE_NAMENSRAEUME = frozenset({"privacy"})
 
 # ── Zwischenspeicher ─────────────────────────────────────────────────────
 
+_Signatur = tuple[int, int, str]  # (size, mtime_ns, sha256_hex)
+
+
 @dataclass
 class _Eintrag:
-    mtime: float
+    datei: str
+    signatur: _Signatur
     abschnitte: list[Abschnitt] = field(default_factory=list)
 
 
 _cache: dict[str, _Eintrag] = {}
-_locale_cache: tuple[float, dict] | None = None
+_locale_cache: tuple[_Signatur, dict] | None = None
+
+
+def _datei_lesen_und_signieren(quelle: Path) -> tuple[bytes, _Signatur]:
+    raw = quelle.read_bytes()
+    st = quelle.stat()
+    return raw, (st.st_size, st.st_mtime_ns, hashlib.sha256(raw).hexdigest())
 
 
 def _locale() -> dict:
-    """`de.json` einmal je Aenderung lesen. 217 kB pro Werkzeugaufruf waeren
-    unnoetig, und die Datei aendert sich nur bei einem Update."""
+    """`de.json` einmal je Inhaltsstand lesen (Groesse, mtime_ns, SHA-256)."""
     global _locale_cache
-    mtime = LOCALE_DE.stat().st_mtime
-    if _locale_cache is None or _locale_cache[0] != mtime:
-        _locale_cache = (mtime, json.loads(LOCALE_DE.read_text(encoding="utf-8")))
+    raw, signatur = _datei_lesen_und_signieren(LOCALE_DE)
+    if _locale_cache is None or _locale_cache[0] != signatur:
+        _locale_cache = (signatur, json.loads(raw.decode("utf-8")))
     return _locale_cache[1]
 
 
@@ -226,14 +263,13 @@ def _slug(text: str) -> str:
 _H2 = re.compile(r"^## +(.+?)\s*$", re.M)
 
 
-def _markdown_abschnitte(datei: Path) -> list[Abschnitt]:
+def _markdown_abschnitte(text: str) -> list[Abschnitt]:
     """An `##` schneiden, `###` bleibt beim Elternabschnitt.
 
     Bewusst nicht auch an `###`: "PHP" und "Python" unter "Signatur nachrechnen"
     sind ohne ihre Ueberschrift sinnlos, und ein Verzeichnis aus 90 Eintraegen
     ist keine Gliederung mehr.
     """
-    text = datei.read_text(encoding="utf-8")
     treffer = list(_H2.finditer(text))
     abschnitte: list[Abschnitt] = []
     kopf = text[: treffer[0].start()].strip() if treffer else text.strip()
@@ -247,6 +283,84 @@ def _markdown_abschnitte(datei: Path) -> list[Abschnitt]:
         koerper = text[m.end():ende].strip()
         abschnitte.append(Abschnitt(_slug(titel), titel, f"## {titel}\n\n{koerper}"))
     return abschnitte
+
+
+_H1 = re.compile(r"^# +(.+?)\s*$", re.M)
+
+
+def _markdown_titel(datei: Path) -> str | None:
+    try:
+        kopf = datei.read_text(encoding="utf-8")[:2048]
+    except (OSError, UnicodeDecodeError):
+        return None
+    treffer = _H1.search(kopf)
+    if treffer:
+        return treffer.group(1).strip()
+    return datei.stem.replace("-", " ").replace("_", " ").strip().title() or datei.stem
+
+
+def _datei_relevant(datei: Path) -> bool:
+    name = datei.name.lower()
+    if name in _AUSGESCHLOSSENE_DATEIEN:
+        return False
+    if name.endswith("-roadmap.md"):
+        return False
+    return datei.is_file()
+
+
+def aktuelle_seiten() -> dict[str, Seite]:
+    """Feste Kuratierungsliste plus automatisch erkannte Markdown-Doku.
+
+    `SEITEN` bleibt die Auswahl und Reihenfolge der bekannten Panel-Seiten
+    (und gewinnt bei Namensgleichheit, damit Monkeypatches und Sonderrouten
+    stabil bleiben). Neue `.md`-Dateien in `docs/de-docs/` (und `docs/` als
+    Fallback) tauchen ohne manuelles Nachtragen auf.
+    """
+    ergebnis: dict[str, Seite] = dict(SEITEN)
+    belegte_dateien: set[Path] = set()
+    for seite in SEITEN.values():
+        if seite.quelle == "markdown" and seite.datei is not None:
+            try:
+                belegte_dateien.add(seite.datei.resolve())
+            except OSError:
+                pass
+
+    for ordner, ist_en in ((DOCS_DE_DIR, False), (DOCS_EN_DIR, True)):
+        if not ordner.is_dir():
+            continue
+        try:
+            kandidaten = sorted(ordner.glob("*.md"), key=lambda p: p.name.casefold())
+        except OSError:
+            continue
+        for datei in kandidaten:
+            if not _datei_relevant(datei):
+                continue
+            try:
+                resolved = datei.resolve()
+            except OSError:
+                continue
+            if resolved in belegte_dateien:
+                continue
+            roh_stem = datei.stem.lower()
+            schluessel = (
+                _EN_ALIAS_ZU_DE.get(roh_stem, _slug(roh_stem))
+                if ist_en
+                else _slug(roh_stem)
+            )
+            if schluessel in ergebnis:
+                continue
+            titel = _markdown_titel(datei)
+            if not titel:
+                continue
+            ergebnis[schluessel] = Seite(
+                schluessel=schluessel,
+                titel=titel,
+                route=f"/docs/{schluessel}",
+                quelle="markdown",
+                datei=datei,
+            )
+            belegte_dateien.add(resolved)
+    return ergebnis
 
 
 # ── i18n ─────────────────────────────────────────────────────────────────
@@ -349,28 +463,37 @@ class DokuNichtVerfuegbar(RuntimeError):
 
 
 def abschnitte(seiten_schluessel: str) -> list[Abschnitt]:
-    seite = SEITEN.get(seiten_schluessel)
+    seiten = aktuelle_seiten()
+    seite = seiten.get(seiten_schluessel)
     if seite is None:
+        _cache.pop(seiten_schluessel, None)
         raise DokuNichtVerfuegbar(f"Unbekannte Seite: {seiten_schluessel}")
     quelle = seite.datei if seite.quelle == "markdown" else LOCALE_DE
+    if quelle is None:
+        _cache.pop(seiten_schluessel, None)
+        raise DokuNichtVerfuegbar(f"Quelle fehlt fuer Seite: {seiten_schluessel}")
     try:
-        mtime = quelle.stat().st_mtime
+        raw, signatur = _datei_lesen_und_signieren(quelle)
     except OSError as exc:
+        _cache.pop(seiten_schluessel, None)
         raise DokuNichtVerfuegbar(f"Quelle nicht lesbar: {quelle.name}") from exc
 
+    quelle_key = str(quelle)
     eintrag = _cache.get(seiten_schluessel)
-    if eintrag is None or eintrag.mtime != mtime:
+    if eintrag is None or eintrag.datei != quelle_key or eintrag.signatur != signatur:
         try:
             gebaut = (
-                _markdown_abschnitte(quelle)
+                _markdown_abschnitte(raw.decode("utf-8"))
                 if seite.quelle == "markdown"
                 else _i18n_abschnitte(seite)
             )
         except (OSError, ValueError, KeyError) as exc:
+            _cache.pop(seiten_schluessel, None)
             raise DokuNichtVerfuegbar(f"Quelle nicht lesbar: {quelle.name}") from exc
         if not gebaut:
+            _cache.pop(seiten_schluessel, None)
             raise DokuNichtVerfuegbar(f"Quelle ohne Abschnitte: {quelle.name}")
-        eintrag = _Eintrag(mtime=mtime, abschnitte=gebaut)
+        eintrag = _Eintrag(datei=quelle_key, signatur=signatur, abschnitte=gebaut)
         _cache[seiten_schluessel] = eintrag
     return eintrag.abschnitte
 
@@ -381,7 +504,9 @@ def verzeichnis(seiten_schluessel: str) -> dict:
     Ohne diesen Schritt muesste es Abschnittsnamen erfinden, um lesen zu
     koennen. Genau das soll die Belegpflicht verhindern.
     """
-    seite = SEITEN[seiten_schluessel]
+    seite = aktuelle_seiten().get(seiten_schluessel)
+    if seite is None:
+        raise DokuNichtVerfuegbar(f"Unbekannte Seite: {seiten_schluessel}")
     rows = abschnitte(seiten_schluessel)
     return {
         "page": seite.schluessel,
@@ -395,7 +520,9 @@ def verzeichnis(seiten_schluessel: str) -> dict:
 
 
 def abschnitt(seiten_schluessel: str, abschnitts_schluessel: str) -> dict:
-    seite = SEITEN[seiten_schluessel]
+    seite = aktuelle_seiten().get(seiten_schluessel)
+    if seite is None:
+        raise DokuNichtVerfuegbar(f"Unbekannte Seite: {seiten_schluessel}")
     rows = abschnitte(seiten_schluessel)
     treffer = next((a for a in rows if a.schluessel == abschnitts_schluessel), None)
     if treffer is None:
@@ -422,10 +549,16 @@ def suche(begriff: str, seiten_schluessel: str | None = None) -> list[dict]:
     nadel = falten(begriff.strip())
     if not nadel:
         return []
-    kandidaten = [seiten_schluessel] if seiten_schluessel else list(SEITEN)
+    seiten = aktuelle_seiten()
+    if seiten_schluessel and seiten_schluessel not in seiten:
+        return []
+    kandidaten = [seiten_schluessel] if seiten_schluessel else list(seiten)
+    # Geloeschte Eintraege aus dem Cache abraeumen.
+    for veraltet in set(_cache) - set(seiten):
+        _cache.pop(veraltet, None)
     treffer: list[dict] = []
     for key in kandidaten:
-        seite = SEITEN[key]
+        seite = seiten[key]
         try:
             rows = abschnitte(key)
         except DokuNichtVerfuegbar:

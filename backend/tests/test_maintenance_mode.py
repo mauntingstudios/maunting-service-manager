@@ -2154,3 +2154,506 @@ def test_ai_maintenance_writes_audit_with_ai_origin(
     assert all(row.origin == "ai" for row in rows)
     assert all(row.user_id == regular_user.id for row in rows)
     assert all(row.target_type == "monitoring_maintenance_window" for row in rows)
+
+
+def test_ai_panel_maintenance_end_with_switch_off_and_panel_access_right(
+    db: Session, owner_user: User
+) -> None:
+    """Gap 2: Panel-Ende bei Schalter aus erlaubt; panel.maintenance.access darf lesen/beenden, nicht starten."""
+    panel_user = AuthService.create_user(
+        db, "maint-panel-access", "maint-panel-access@test.de", "PanelAccess123!"
+    )
+    panel_user.email_verified = True
+    no_right_user = AuthService.create_user(
+        db, "maint-no-right", "maint-no-right@test.de", "NoRight123!"
+    )
+    no_right_user.email_verified = True
+    db.commit()
+
+    # panel.maintenance.access + ai.maintenance.manage (OHNE monitoring.operator.manage)
+    _grant_global(db, panel_user, "ai.chat.use", "ai.maintenance.manage", "panel.maintenance.access", "ai.autonomous.use")
+    _grant_autonomy(db, panel_user)
+
+    # nur ai.chat.use + ai.maintenance.manage (OHNE Fachrecht)
+    _grant_global(db, no_right_user, "ai.chat.use", "ai.maintenance.manage")
+
+    owner_conv = AiConversation(id=str(uuid4()), user_id=owner_user.id, server_id=None, title="Owner")
+    panel_conv = AiConversation(id=str(uuid4()), user_id=panel_user.id, server_id=None, title="Panel")
+    no_right_conv = AiConversation(id=str(uuid4()), user_id=no_right_user.id, server_id=None, title="NoRight")
+    db.add_all([owner_conv, panel_conv, no_right_conv])
+    db.commit()
+
+    # Owner startet Panel-Wartung (auch ohne ends_at erlaubt)
+    start_prop = ai_proposal_service.create_proposal(
+        db,
+        user=owner_user,
+        conversation=owner_conv,
+        tool_name="propose_operator_maintenance",
+        arguments={
+            "action": "start",
+            "scope": "panel",
+            "operator_note": "Geheime Betreiber-Notiz",
+            "reason": "Panel-Update",
+            "expected_effect": "Panel-Kern in Wartung",
+        },
+        correlation_id=str(uuid4()),
+    )
+    assert start_prop.requires_confirmation is True
+    assert start_prop.autonomous is False
+    _, token = ai_proposal_service.confirm_proposal(db, proposal_id=start_prop.id, user=owner_user)
+    finished, res = ai_proposal_service.execute_proposal(
+        db, proposal_id=start_prop.id, user=owner_user, confirmation_token=token
+    )
+    assert finished.status == "succeeded"
+    panel_window_id = res["window_id"]
+
+    # Komponente starten, um Scope-Spoofing zu testen
+    comp_win = monitoring_maintenance_service.start_component_maintenance(
+        db, component_key="shop", user=owner_user, operator_note="Nur fuer Operatoren"
+    )
+
+    # Betreiber-Monitoring abschalten
+    _set_switch(db, "monitoring_operator_enabled", False)
+    try:
+        # Start bei Schalter aus abgelehnt (auch fuer Owner)
+        with pytest.raises(AiActionValidationError, match="deaktiviert"):
+            ai_proposal_service.create_proposal(
+                db,
+                user=owner_user,
+                conversation=owner_conv,
+                tool_name="propose_operator_maintenance",
+                arguments={
+                    "action": "start",
+                    "scope": "panel",
+                    "reason": "Sollte blockiert sein",
+                    "expected_effect": "Kein Start",
+                },
+                correlation_id=str(uuid4()),
+            )
+
+        # panel.maintenance.access darf nicht starten (auch wenn Schalter an waere)
+        _set_switch(db, "monitoring_operator_enabled", True)
+        with pytest.raises(AiActionValidationError):
+            ai_proposal_service.create_proposal(
+                db,
+                user=panel_user,
+                conversation=panel_conv,
+                tool_name="propose_operator_maintenance",
+                arguments={
+                    "action": "start",
+                    "scope": "panel",
+                    "reason": "Kein Startrecht",
+                    "expected_effect": "Blockiert",
+                },
+                correlation_id=str(uuid4()),
+            )
+        # Scope-Spoofing: fremde Komponenten-window_id ueber scope=panel verweigert
+        with pytest.raises(AiActionValidationError):
+            ai_proposal_service.create_proposal(
+                db,
+                user=panel_user,
+                conversation=panel_conv,
+                tool_name="propose_operator_maintenance",
+                arguments={
+                    "action": "end",
+                    "scope": "panel",
+                    "window_id": comp_win.id,
+                    "reason": "Spoofing",
+                    "expected_effect": "Blockiert",
+                },
+                correlation_id=str(uuid4()),
+            )
+        _set_switch(db, "monitoring_operator_enabled", False)
+
+        # Ohne Fachrecht darf auch bei Schalter aus nicht beendet werden
+        assert "propose_operator_maintenance" not in ai_action_service.angebotene_werkzeuge(
+            db, no_right_user
+        )
+        with pytest.raises(AiActionValidationError):
+            ai_proposal_service.create_proposal(
+                db,
+                user=no_right_user,
+                conversation=no_right_conv,
+                tool_name="propose_operator_maintenance",
+                arguments={
+                    "action": "end",
+                    "scope": "panel",
+                    "reason": "Kein Recht",
+                    "expected_effect": "Blockiert",
+                },
+                correlation_id=str(uuid4()),
+            )
+
+        # panel.maintenance.access sieht NUR Panel-Fenster, OHNE operator_note
+        assert "propose_operator_maintenance" in ai_action_service.angebotene_werkzeuge(
+            db, panel_user
+        )
+        assert "read_maintenance_windows" in ai_action_service.angebotene_werkzeuge(
+            db, panel_user
+        )
+        read_res = ai_action_service.execute_read_tool(
+            db, user=panel_user, tool_name="read_maintenance_windows", arguments={}
+        )
+        assert read_res["panel_maintenance_active"] is True
+        assert read_res["recurrence_supported"] is False
+        assert [w["id"] for w in read_res["windows"]] == [panel_window_id]
+        assert "operator_note" not in read_res["windows"][0]
+        with pytest.raises(AiActionValidationError):
+            ai_action_service.execute_read_tool(
+                db,
+                user=panel_user,
+                tool_name="read_maintenance_windows",
+                arguments={"scope": "component"},
+            )
+
+        # panel.maintenance.access darf Panel-Wartung bei Schalter aus beenden (mit Bestaetigung trotz Autonomie!)
+        end_prop = ai_proposal_service.create_proposal(
+            db,
+            user=panel_user,
+            conversation=panel_conv,
+            tool_name="propose_operator_maintenance",
+            arguments={
+                "action": "end",
+                "scope": "panel",
+                "reason": "Panel-Wartung fertig",
+                "expected_effect": "Panel wieder frei",
+            },
+            correlation_id=str(uuid4()),
+        )
+        assert end_prop.requires_confirmation is True
+        assert end_prop.autonomous is False
+        _, end_token = ai_proposal_service.confirm_proposal(
+            db, proposal_id=end_prop.id, user=panel_user
+        )
+        ended, _ = ai_proposal_service.execute_proposal(
+            db, proposal_id=end_prop.id, user=panel_user, confirmation_token=end_token
+        )
+        assert ended.status == "succeeded"
+        assert not monitoring_maintenance_service.is_panel_in_maintenance(db)
+
+        # Owner darf bei Schalter aus ebenfalls Panel-Wartung beenden
+        _set_switch(db, "monitoring_operator_enabled", True)
+        monitoring_maintenance_service.start_panel_maintenance(db, user=owner_user)
+        _set_switch(db, "monitoring_operator_enabled", False)
+        owner_end = ai_proposal_service.create_proposal(
+            db,
+            user=owner_user,
+            conversation=owner_conv,
+            tool_name="propose_operator_maintenance",
+            arguments={
+                "action": "end",
+                "scope": "panel",
+                "reason": "Owner beendet",
+                "expected_effect": "Panel frei",
+            },
+            correlation_id=str(uuid4()),
+        )
+        _, owner_tok = ai_proposal_service.confirm_proposal(
+            db, proposal_id=owner_end.id, user=owner_user
+        )
+        owner_done, _ = ai_proposal_service.execute_proposal(
+            db, proposal_id=owner_end.id, user=owner_user, confirmation_token=owner_tok
+        )
+        assert owner_done.status == "succeeded"
+    finally:
+        _set_switch(db, "monitoring_operator_enabled", True)
+
+
+def test_ai_maintenance_schedule_cancel_and_validation(
+    db: Session, regular_user: User
+) -> None:
+    """Gap 3: Planen, Abbrechen, Lesen, Vorschau mit starts_at/action und Validierungen."""
+    node = _node(db)
+    server, conv = _ai_setup(db, regular_user)
+    _grant_autonomy(db, regular_user)
+    other = AuthService.create_user(db, "maint-cancel-other", "maint-cancel-other@test.de", "OtherPass123!")
+    other.email_verified = True
+    db.commit()
+    other_conv = AiConversation(id=str(uuid4()), user_id=other.id, server_id=None, title="Other")
+    db.add(other_conv)
+    db.commit()
+
+    past = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat().replace("+00:00", "Z")
+    future_start = (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat().replace("+00:00", "Z")
+    future_end = (datetime.now(timezone.utc) + timedelta(hours=3)).isoformat().replace("+00:00", "Z")
+    before_start = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat().replace("+00:00", "Z")
+
+    # Negativ: starts_at in der Vergangenheit
+    with pytest.raises(AiActionValidationError, match="Zukunft"):
+        ai_proposal_service.create_proposal(
+            db,
+            user=regular_user,
+            conversation=conv,
+            tool_name="propose_operator_maintenance",
+            arguments={
+                "action": "schedule",
+                "scope": "node",
+                "node_id": node.id,
+                "starts_at": past,
+                "reason": "Vergangenheit",
+                "expected_effect": "Abgelehnt",
+            },
+            correlation_id=str(uuid4()),
+        )
+
+    # Negativ: ends_at vor starts_at
+    with pytest.raises(AiActionValidationError, match="nach 'starts_at'"):
+        ai_proposal_service.create_proposal(
+            db,
+            user=regular_user,
+            conversation=conv,
+            tool_name="propose_operator_maintenance",
+            arguments={
+                "action": "schedule",
+                "scope": "panel",
+                "starts_at": future_start,
+                "ends_at": before_start,
+                "reason": "Falscher Bereich",
+                "expected_effect": "Abgelehnt",
+            },
+            correlation_id=str(uuid4()),
+        )
+
+    # Negativ: falscher Scope
+    with pytest.raises(AiActionValidationError):
+        ai_proposal_service.create_proposal(
+            db,
+            user=regular_user,
+            conversation=conv,
+            tool_name="propose_operator_maintenance",
+            arguments={
+                "action": "schedule",
+                "scope": "cluster",
+                "starts_at": future_start,
+                "reason": "Ungueltig",
+                "expected_effect": "Abgelehnt",
+            },
+            correlation_id=str(uuid4()),
+        )
+
+    # Positiv: Node-Wartung planen (autonomer Modus verlangt trotzdem Bestaetigung)
+    sched_prop = ai_proposal_service.create_proposal(
+        db,
+        user=regular_user,
+        conversation=conv,
+        tool_name="propose_operator_maintenance",
+        arguments={
+            "action": "schedule",
+            "scope": "node",
+            "node_id": node.id,
+            "starts_at": future_start,
+            "ends_at": future_end,
+            "title": "Kernel-Neustart",
+            "reason": "Sicherheitspatch",
+            "expected_effect": "Wartung geplant",
+        },
+        correlation_id=str(uuid4()),
+    )
+    assert sched_prop.requires_confirmation is True
+    assert sched_prop.autonomous is False
+    preview = json.loads(sched_prop.preview_json)
+    assert preview["action"] == "schedule"
+    assert preview["starts_at"] is not None
+    assert preview["ends_at"] is not None
+    _, tok = ai_proposal_service.confirm_proposal(db, proposal_id=sched_prop.id, user=regular_user)
+    done, res = ai_proposal_service.execute_proposal(
+        db, proposal_id=sched_prop.id, user=regular_user, confirmation_token=tok
+    )
+    assert done.status == "succeeded"
+    assert res["status"] == "scheduled"
+    win_id = res["window_id"]
+
+    # Lesewerkzeug liefert geplantes Fenster
+    listed = ai_action_service.execute_read_tool(
+        db,
+        user=regular_user,
+        tool_name="read_maintenance_windows",
+        arguments={"scope": "node", "status": "scheduled"},
+    )
+    assert any(w["id"] == win_id for w in listed["windows"])
+
+    # Unberechtigter darf nicht abbrechen
+    with pytest.raises(AiActionValidationError):
+        ai_proposal_service.create_proposal(
+            db,
+            user=other,
+            conversation=other_conv,
+            tool_name="propose_operator_maintenance",
+            arguments={
+                "action": "cancel",
+                "scope": "node",
+                "node_id": node.id,
+                "window_id": win_id,
+                "reason": "Fremdabbruch",
+                "expected_effect": "Blockiert",
+            },
+            correlation_id=str(uuid4()),
+        )
+
+    # Berechtigter darf abbrechen
+    cancel_prop = ai_proposal_service.create_proposal(
+        db,
+        user=regular_user,
+        conversation=conv,
+        tool_name="propose_operator_maintenance",
+        arguments={
+            "action": "cancel",
+            "scope": "node",
+            "node_id": node.id,
+            "window_id": win_id,
+            "reason": "Verschoben",
+            "expected_effect": "Fenster abgebrochen",
+        },
+        correlation_id=str(uuid4()),
+    )
+    assert cancel_prop.requires_confirmation is True
+    _, ctok = ai_proposal_service.confirm_proposal(db, proposal_id=cancel_prop.id, user=regular_user)
+    cdone, cres = ai_proposal_service.execute_proposal(
+        db, proposal_id=cancel_prop.id, user=regular_user, confirmation_token=ctok
+    )
+    assert cdone.status == "succeeded"
+    assert cres["status"] == "cancelled"
+
+    # Kunden-Server planen ohne Ende + abbrechen
+    srv_sched = ai_proposal_service.create_proposal(
+        db,
+        user=regular_user,
+        conversation=conv,
+        tool_name="propose_server_maintenance",
+        arguments={
+            "action": "schedule",
+            "server_id": server.id,
+            "starts_at": future_start,
+            "reason": "Patch",
+            "expected_effect": "Server-Wartung geplant",
+        },
+        correlation_id=str(uuid4()),
+    )
+    assert srv_sched.requires_confirmation is True
+    assert json.loads(srv_sched.preview_json)["action"] == "schedule"
+    _, stok = ai_proposal_service.confirm_proposal(db, proposal_id=srv_sched.id, user=regular_user)
+    sdone, sres = ai_proposal_service.execute_proposal(
+        db, proposal_id=srv_sched.id, user=regular_user, confirmation_token=stok
+    )
+    assert sdone.status == "succeeded"
+    assert sres["status"] == "scheduled"
+    assert sres["ends_at"] is None
+
+
+def test_ai_maintenance_optional_calendar_and_note_coupling(
+    db: Session, regular_user: User, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Gap 4: Kalender/Notiz nur mit Recht; Fehler brechen Wartung nicht stumm ab."""
+    from services.calendar_service import CalendarService
+    from services.notes_service import NotesService
+
+    server, conv = _ai_setup(db, regular_user)
+    future_start = (datetime.now(timezone.utc) + timedelta(hours=4)).isoformat().replace("+00:00", "Z")
+    future_end = (datetime.now(timezone.utc) + timedelta(hours=5)).isoformat().replace("+00:00", "Z")
+
+    # 1. Ohne calendar.use und notes.use -> Wartung laeuft trotzdem mit klaren Warnungen
+    cal_calls: list[dict] = []
+    note_calls: list[dict] = []
+    monkeypatch.setattr(
+        CalendarService,
+        "create_event",
+        classmethod(lambda cls, *a, **kw: cal_calls.append(kw) or {"event_id": "ev-1", "event_type": kw.get("event_type")}),
+    )
+    monkeypatch.setattr(
+        NotesService,
+        "create_note",
+        classmethod(lambda cls, *a, **kw: note_calls.append(kw) or {"note_uid": "n-1"}),
+    )
+
+    p1 = ai_proposal_service.create_proposal(
+        db,
+        user=regular_user,
+        conversation=conv,
+        tool_name="propose_server_maintenance",
+        arguments={
+            "action": "schedule",
+            "server_id": server.id,
+            "starts_at": future_start,
+            "ends_at": future_end,
+            "create_calendar_event": True,
+            "create_note": True,
+            "reason": "Mit Kalender ohne Recht",
+            "expected_effect": "Wartung geplant, Hinweis auf fehlende Rechte",
+        },
+        correlation_id=str(uuid4()),
+    )
+    _, t1 = ai_proposal_service.confirm_proposal(db, proposal_id=p1.id, user=regular_user)
+    done1, res1 = ai_proposal_service.execute_proposal(
+        db, proposal_id=p1.id, user=regular_user, confirmation_token=t1
+    )
+    assert done1.status == "succeeded"
+    assert res1["calendar_event"]["created"] is False
+    assert res1["note"]["created"] is False
+    assert cal_calls == []
+    assert note_calls == []
+    assert len(res1["warnings"]) == 2
+
+    # 2. Mit calendar.use und notes.use -> beide werden mit event_type='server' angelegt
+    _grant_global(db, regular_user, *AI_KEYS, "calendar.use", "notes.use")
+    future_start_2 = (datetime.now(timezone.utc) + timedelta(hours=8)).isoformat().replace("+00:00", "Z")
+    future_end_2 = (datetime.now(timezone.utc) + timedelta(hours=9)).isoformat().replace("+00:00", "Z")
+    p2 = ai_proposal_service.create_proposal(
+        db,
+        user=regular_user,
+        conversation=conv,
+        tool_name="propose_server_maintenance",
+        arguments={
+            "action": "schedule",
+            "server_id": server.id,
+            "starts_at": future_start_2,
+            "ends_at": future_end_2,
+            "create_calendar_event": True,
+            "create_note": True,
+            "reason": "Mit Kalenderrecht",
+            "expected_effect": "Wartung, Termin und Notiz",
+        },
+        correlation_id=str(uuid4()),
+    )
+    _, t2 = ai_proposal_service.confirm_proposal(db, proposal_id=p2.id, user=regular_user)
+    done2, res2 = ai_proposal_service.execute_proposal(
+        db, proposal_id=p2.id, user=regular_user, confirmation_token=t2
+    )
+    assert done2.status == "succeeded"
+    assert res2["calendar_event"]["created"] is True
+    assert res2["calendar_event"]["event_type"] == "server"
+    assert res2["note"]["created"] is True
+    assert len(cal_calls) == 1 and cal_calls[0]["server_id"] == server.id
+    assert len(note_calls) == 1
+
+    # 3. Fehler im Kalenderdienst bricht Wartung NICHT ab und meldet Warnung
+    def _boom(cls, *a, **kw):
+        raise ValueError("Kalender nicht erreichbar")
+
+    monkeypatch.setattr(CalendarService, "create_event", classmethod(_boom))
+    future_start_3 = (datetime.now(timezone.utc) + timedelta(hours=12)).isoformat().replace("+00:00", "Z")
+    future_end_3 = (datetime.now(timezone.utc) + timedelta(hours=13)).isoformat().replace("+00:00", "Z")
+    p3 = ai_proposal_service.create_proposal(
+        db,
+        user=regular_user,
+        conversation=conv,
+        tool_name="propose_server_maintenance",
+        arguments={
+            "action": "schedule",
+            "server_id": server.id,
+            "starts_at": future_start_3,
+            "ends_at": future_end_3,
+            "create_calendar_event": True,
+            "reason": "Kalender kaputt",
+            "expected_effect": "Wartung trotzdem aktiv",
+        },
+        correlation_id=str(uuid4()),
+    )
+    _, t3 = ai_proposal_service.confirm_proposal(db, proposal_id=p3.id, user=regular_user)
+    done3, res3 = ai_proposal_service.execute_proposal(
+        db, proposal_id=p3.id, user=regular_user, confirmation_token=t3
+    )
+    assert done3.status == "succeeded"
+    assert res3["status"] == "scheduled"
+    assert res3["calendar_event"]["created"] is False
+    assert "Kalender nicht erreichbar" in res3["calendar_event"]["error"]
+    assert any("Kalender nicht erreichbar" in w for w in res3["warnings"])

@@ -296,3 +296,182 @@ def test_propose_pass_plan_upsert_validates_creates_and_updates(
     db.refresh(studio)
     assert studio.monthly_price_cents == 2999
     assert studio.max_active_lifetime_servers == 25
+
+
+def test_pass_tools_support_role_ids_with_escalation_and_confirmation_guards(
+    db: Session, owner_user: User, regular_user: User
+) -> None:
+    from models import AiAutonomyGrant, PassPlanRole
+
+    _set_panel_flag(db, "passes_enabled", "true")
+    pass_entitlement_service.ensure_default_pass_plans(db)
+    db.commit()
+
+    # Rolle ohne privilegierte Rechte (darf der delegierte Admin vergeben)
+    low_role = Role(name=f"pass-low-{uuid4().hex[:6]}", is_system=False)
+    high_role = Role(name=f"pass-high-{uuid4().hex[:6]}", is_system=False)
+    db.add_all([low_role, high_role])
+    db.flush()
+    db.add(RolePermission(role_id=low_role.id, permission_key="server.view"))
+    db.add(RolePermission(role_id=high_role.id, permission_key="panel.settings.write"))
+    db.commit()
+
+    # Delegierter Benutzer mit passes.manage + ai.passes.manage + server.view + ai.autonomous.use
+    _grant_perms(
+        db,
+        regular_user,
+        "passes.manage",
+        "ai.passes.manage",
+        "ai.chat.use",
+        "ai.autonomous.use",
+        "server.view",
+    )
+    db.add(
+        AiAutonomyGrant(
+            user_id=regular_user.id,
+            server_id=None,
+            enabled=True,
+            max_actions_per_hour=20,
+        )
+    )
+    db.commit()
+    conv = _conversation(db, regular_user)
+
+    ctx = ai_action_service.execute_read_tool(
+        db, user=regular_user, tool_name="read_pass_planning_context", arguments={}
+    )
+    assert "available_roles" in ctx
+    assert all("role_ids" in p and "roles" in p for p in ctx["plans"])
+    by_id = {r["id"]: r for r in ctx["available_roles"]}
+    assert by_id[low_role.id]["assignable"] is True
+    assert by_id[high_role.id]["assignable"] is False
+
+    # Negativ: unbekannte Rollen-ID
+    with pytest.raises(AiActionValidationError, match="Unbekannte Rollen-IDs"):
+        ai_proposal_service.create_proposal(
+            db,
+            user=regular_user,
+            conversation=conv,
+            tool_name="propose_pass_plan_upsert",
+            arguments={
+                "slug": "pro",
+                "role_ids": [999999],
+                "reason": "Test",
+                "expected_effect": "Test",
+            },
+            correlation_id=str(uuid4()),
+        )
+
+    # Negativ: Eskalation (Rolle traegt panel.settings.write, das der Benutzer nicht hat)
+    with pytest.raises(AiActionValidationError):
+        ai_proposal_service.create_proposal(
+            db,
+            user=regular_user,
+            conversation=conv,
+            tool_name="propose_pass_plan_upsert",
+            arguments={
+                "slug": "pro",
+                "role_ids": [high_role.id],
+                "reason": "Eskalation",
+                "expected_effect": "Sollte blockiert werden",
+            },
+            correlation_id=str(uuid4()),
+        )
+
+    # Negativ: Systemrolle admin als Nicht-Owner
+    admin_role = db.query(Role).filter(Role.name == "admin", Role.is_system.is_(True)).first()
+    if admin_role is not None:
+        with pytest.raises(AiActionValidationError, match="Owner"):
+            ai_proposal_service.create_proposal(
+                db,
+                user=regular_user,
+                conversation=conv,
+                tool_name="propose_pass_plan_upsert",
+                arguments={
+                    "slug": "pro",
+                    "role_ids": [admin_role.id],
+                    "reason": "Admin-Rolle",
+                    "expected_effect": "Blockiert",
+                },
+                correlation_id=str(uuid4()),
+            )
+
+    # Negativ: ohne passes.manage abgelehnt
+    no_pass = User(
+        username=f"nopass-{uuid4().hex[:6]}",
+        email=f"nopass-{uuid4().hex[:6]}@test.de",
+        password_hash="x",
+        is_active=True,
+        email_verified=True,
+    )
+    db.add(no_pass)
+    db.commit()
+    _grant_perms(db, no_pass, "ai.passes.manage", "ai.chat.use")
+    with pytest.raises(AiActionValidationError):
+        ai_proposal_service.create_proposal(
+            db,
+            user=no_pass,
+            conversation=_conversation(db, no_pass),
+            tool_name="propose_pass_plan_upsert",
+            arguments={
+                "slug": "pro",
+                "role_ids": [low_role.id],
+                "reason": "Test",
+                "expected_effect": "Blockiert",
+            },
+            correlation_id=str(uuid4()),
+        )
+
+    # Positiv: role_ids setzen (auch im autonomen Modus immer Bestaetigung!)
+    prop = ai_proposal_service.create_proposal(
+        db,
+        user=regular_user,
+        conversation=conv,
+        tool_name="propose_pass_plan_upsert",
+        arguments={
+            "slug": "pro",
+            "role_ids": [low_role.id],
+            "reason": "Stufenrolle setzen",
+            "expected_effect": "Pro erhaelt low_role",
+        },
+        correlation_id=str(uuid4()),
+    )
+    assert prop.requires_confirmation is True
+    assert prop.autonomous is False
+    preview = json.loads(prop.preview_json)
+    assert preview["role_ids"] == [low_role.id]
+    assert low_role.name in preview["roles_after"]
+    _, token = ai_proposal_service.confirm_proposal(db, proposal_id=prop.id, user=regular_user)
+    executed, res = ai_proposal_service.execute_proposal(
+        db, proposal_id=prop.id, user=regular_user, confirmation_token=token
+    )
+    assert executed.status == "succeeded", res
+    assert res["role_ids"] == [low_role.id]
+
+    pro = db.query(PassPlan).filter(PassPlan.slug == "pro").first()
+    assert pro is not None
+    assert [b.role_id for b in db.query(PassPlanRole).filter(PassPlanRole.plan_id == pro.id).all()] == [low_role.id]
+
+    # Positiv: role_ids entfernen mit []
+    rm_prop = ai_proposal_service.create_proposal(
+        db,
+        user=regular_user,
+        conversation=conv,
+        tool_name="propose_pass_plan_upsert",
+        arguments={
+            "slug": "pro",
+            "role_ids": [],
+            "reason": "Rollen entfernen",
+            "expected_effect": "Pro ohne Stufenrollen",
+        },
+        correlation_id=str(uuid4()),
+    )
+    assert rm_prop.requires_confirmation is True
+    _, rm_token = ai_proposal_service.confirm_proposal(db, proposal_id=rm_prop.id, user=regular_user)
+    rm_exec, rm_res = ai_proposal_service.execute_proposal(
+        db, proposal_id=rm_prop.id, user=regular_user, confirmation_token=rm_token
+    )
+    assert rm_exec.status == "succeeded", rm_res
+    assert rm_res["role_ids"] == []
+    assert db.query(PassPlanRole).filter(PassPlanRole.plan_id == pro.id).all() == []
+    assert owner_user.is_owner is True

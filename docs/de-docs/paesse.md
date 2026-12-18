@@ -154,8 +154,8 @@ Weitere Grenzen (`cosmetic_service.py` / `body_limit.py` mit 30 MiB Limit): `MIN
 
 Singra unterstützt Administratoren bei der Gestaltung und Anpassung von Pass-Stufen. Voraussetzung sind immer das aktive Pass-Modul (`passes_enabled = true`) sowie **beide** globalen Berechtigungen (`passes.manage` und `ai.passes.manage`):
 
-- **`read_pass_planning_context` (`global_read`):** Liest den Markennamen, alle `PassPlan`-Tarife (höchstens `6` durch `MAX_PASS_PLANS`) mit ihren Grenzen und Abonnentenzahlen, die aktiven Panel-Module (`active_modules`), bis zu `20` aktive Shop-Coupons (nur bei aktivem Shop) sowie bis zu `20` persönliche und `20` Team-Memories (redigiert).
-- **`propose_pass_plan_upsert` (`global_write`, `immer_bestaetigen=True`):** Erstellt nach ausdrücklicher Bestätigung eine neue Pass-Stufe oder aktualisiert einen bestehenden Tarif anhand von `plan_id` bzw. `slug` (Preise für Monat/Jahr, KI-, Tresor-, Backup-, Lifetime-, Team- und Kosmetik-Grenzen).
+- **`read_pass_planning_context` (`global_read`):** Liest den Markennamen, alle `PassPlan`-Tarife (höchstens `6` durch `MAX_PASS_PLANS`) mit ihren Grenzen, gebundenen Stufenrollen (`role_ids`, `roles`, `has_ai_role`, `has_linked_roles`) und Abonnentenzahlen, alle verfügbaren Rollen (`available_roles` mit `assignable`-Hinweis), die aktiven Panel-Module (`active_modules`), bis zu `20` aktive Shop-Coupons (nur bei aktivem Shop) sowie bis zu `20` persönliche und `20` Team-Memories (redigiert).
+- **`propose_pass_plan_upsert` (`global_write`, `immer_bestaetigen=True`):** Erstellt nach ausdrücklicher Bestätigung eine neue Pass-Stufe oder aktualisiert einen bestehenden Tarif anhand von `plan_id` bzw. `slug` (Preise für Monat/Jahr, KI-, Tresor-, Backup-, Lifetime-, Team- und Kosmetik-Grenzen sowie `role_ids` inkl. Eskalationsschutz und Admin-Sperre wie im Panel). Werkzeuge für Abos, Zahlungen, Rechnungen oder Erstattungen gibt es für die KI bewusst nicht.
 
 ### Berechtigungen & Benutzername-Moderation
 
