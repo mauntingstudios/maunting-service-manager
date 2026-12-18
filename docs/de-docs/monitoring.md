@@ -506,7 +506,7 @@ lädt Caddy neu. Eine bestehende Domain bleibt auch dann entfernbar, wenn die Fr
 einem Downgrade fehlt; die Oberfläche blendet dann nur das Anlegen neuer
 Zuordnungen aus, bestehende Zuordnungen lassen sich weiter prüfen und entfernen. Der Vhost enthält `log { output discard }` und
 `request_body { max_size 1MB }`, leitet nur die Statuspfade (`/`,
-`/robots.txt`, `/sitemap.xml`, `/badge.svg`, `/status*`, `/s/*`) an
+`/robots.txt`, `/sitemap.xml`, `/badge.svg`, `/favicon.ico`, `/apple-touch-icon.png`, `/status*`, `/s/*`) an
 `127.0.0.1:8000` weiter, beantwortet alles andere mit `404` und lässt Caddy das
 TLS-Zertifikat für die Domain automatisch ausstellen. Schlägt die Verifikation
 oder das Anwenden fehl, bleibt die Domain unverifiziert und der Vhost wird
@@ -532,10 +532,15 @@ E-Mail-Adressen und `operator_note`. Automatische Statusvorfälle tragen neutral
 Texte ohne Fehlerdetails. Ein abgeschalteter oder unbekannter Bereich liefert
 `404` mit `noindex,nofollow`.
 
+Die öffentlichen Seiten nutzen dieselben Design-Tokens, denselben Tageszeit- und Jahreszeiten-Hintergrund (aus `frontend/public/assets/singra/`, ohne Bildkopien) und dieselben Event-Saisons (Weihnachten, Halloween, Jubiläum) wie das Dashboard über `backend/services/season_service.py`. Die Betreiber-Statusseite liest Anzeigename, Tagline, Logo und Saison-Logo-Modus bei jedem Seitenaufruf frisch aus der Datenbank (`branding_service.py`) und liefert Logo sowie abgeleitete Icons (`/status/brand-logo`, `/status/favicon.ico`, `/status/apple-touch-icon.png`, `/status/icon-192.png`) über dieselbe Domain aus, auch auf eigenen Status-Domains. Ohne eigenes Whitelabeling zeigt sie das zentrale Maunting-Logo samt Saisonvarianten. Auch das Panel synchronisiert sein Tab- und App-Icon über `/api/settings/public/branding/icon/{kind}`. Kunden-Statusseiten erhalten denselben Hintergrund und dasselbe Design, aber bewusst kein Betreiber-Branding.
+
 Der Caddy-Hauptblock und jeder Status-Vhost schreiben kein Access-Log
-(`log { output discard }`), damit Besucher-IPs nicht auf der Platte landen.
-`update.sh` weist auf fehlende Status-Handler oder fehlendes `output discard`
-hin. Die öffentlichen Routen drosseln außerdem im Speicher: 600 Anfragen je
+(`log { output discard }`), und ein Uvicorn-Logfilter (`StatusAccessLogFilter` in
+`backend/main.py`) unterdrückt zusätzlich alle `uvicorn.access`-Einträge für
+Statuspfade (`/status`, `/status/*`, `/s/*`, `/<server-id>/status`, `/robots.txt`,
+`/sitemap.xml`, `/badge.svg`), damit Besucher-IPs weder über Caddy noch über
+`journald` auf der Platte landen. `update.sh` weist auf fehlende Status-Handler
+oder fehlendes `output discard` hin. Die öffentlichen Routen drosseln außerdem im Speicher: 600 Anfragen je
 Minute und IP, mit HMAC-gesalzenem Schlüssel, ohne Speicherung der IP und ohne
 Logging; über dem Limit antwortet das Panel mit `429` und `Retry-After`. Alarme
 und Kanäle sind nur angemeldeten Konten mit passendem Recht zugänglich;

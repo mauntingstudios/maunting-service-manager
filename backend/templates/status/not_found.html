@@ -2,11 +2,11 @@
 <html lang="de">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="dark light">
   <title>Seite nicht gefunden</title>
   <meta name="robots" content="noindex,nofollow">
-  <link rel="stylesheet" href="/status/status.css">
+  <link rel="stylesheet" href="/status/status.css{% if css_version %}?v={{ css_version }}{% endif %}">
 </head>
 <body class="status-body">
   <main class="wrap wrap-narrow not-found">

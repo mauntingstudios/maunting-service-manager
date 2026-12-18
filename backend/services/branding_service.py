@@ -7,13 +7,17 @@ und seine Kontrastregeln auf das Design-System abgestimmt sind.
 from __future__ import annotations
 
 import hashlib
+import io
 import re
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any
 
+from PIL import Image, ImageOps
 from sqlalchemy.orm import Session
 
 from config import settings
+from services import season_service
 from services.media_gallery_service import (
     MediaValidationError,
     read_scoped_file_bytes,
@@ -264,3 +268,113 @@ def branding_logo_bytes(slot: str) -> tuple[bytes, str] | None:
         or hashlib.sha256(data).hexdigest()[:12]
     )
     return data, version
+
+
+BRAND_ICON_KINDS: tuple[str, ...] = ("favicon.ico", "apple-touch-icon.png", "icon-192.png")
+_ICON_CACHE_MAX = 24
+_icon_cache: OrderedDict[tuple[str, str], tuple[bytes, str]] = OrderedDict()
+
+
+def _short_hash(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()[:12]
+
+
+def resolve_effective_logo_bytes(
+    all_db: dict[str, str] | None = None,
+    *,
+    active_season: str | None = None,
+) -> tuple[bytes, str, str, str] | None:
+    """Liefert das aktuell gueltige Betreiber- oder Standard-/Saisonlogo.
+
+    Rueckgabe: ``(bytes, media_type, version, slot)``. Folgt exakt denselben
+    Regeln wie ``SaisonLogo.tsx`` im Frontend:
+    - aktive Saison mit ``season_logo_mode != "disabled"``: eigenes Saisonlogo
+      (falls ``custom`` und vorhanden), sonst zentrales Maunting-Saisonlogo.
+    - sonst: eigenes Standardlogo (falls ``logo_mode == "custom"`` und
+      vorhanden), sonst zentrales Maunting-Standardlogo.
+    """
+    state = get_branding_settings(all_db)
+    logos = state["brand_logos"]
+    logo_mode = state["brand_logo_mode"]
+    season_logo_mode = state["brand_season_logo_mode"]
+    season = active_season if active_season in season_service.SEASON_IDS else None
+
+    if season and season_logo_mode != "disabled":
+        if season_logo_mode == "custom" and logos[season]["configured"]:
+            data = read_scoped_file_bytes(branding_dir(), _slot_filename(season))
+            if data is not None:
+                version = logos[season]["version"] or _short_hash(data)
+                return data, "image/webp", version, season
+        fallback_path = season_service.default_logo_path(season)
+        if fallback_path is not None:
+            data = fallback_path.read_bytes()
+            return data, "image/png", f"std-{season}-{_short_hash(data)}", season
+
+    if logo_mode == "custom" and logos["default"]["configured"]:
+        data = read_scoped_file_bytes(branding_dir(), _slot_filename("default"))
+        if data is not None:
+            version = logos["default"]["version"] or _short_hash(data)
+            return data, "image/webp", version, "default"
+
+    default_path = season_service.default_logo_path(None)
+    if default_path is None:
+        return None
+    data = default_path.read_bytes()
+    return data, "image/png", f"std-default-{_short_hash(data)}", "default"
+
+
+def derive_icon_bytes(image_bytes: bytes, *, kind: str) -> tuple[bytes, str]:
+    """Leitet ein quadratisches ICO- oder PNG-Icon sauber aus einem Logo ab."""
+    if kind not in BRAND_ICON_KINDS:
+        raise BrandingValidationError("Unbekanntes Icon-Format.")
+    with Image.open(io.BytesIO(image_bytes)) as img:
+        rgba = ImageOps.exif_transpose(img).convert("RGBA")
+        # Auf quadratische Arbeitsflaeche einpassen, ohne das Seitenverhaeltnis zu verzerren.
+        side = max(rgba.width, rgba.height, 1)
+        canvas = Image.new("RGBA", (side, side), (0, 0, 0, 0))
+        canvas.paste(rgba, ((side - rgba.width) // 2, (side - rgba.height) // 2), rgba)
+        out = io.BytesIO()
+        if kind == "favicon.ico":
+            resized = canvas.resize((48, 48), Image.Resampling.LANCZOS)
+            resized.save(out, format="ICO", sizes=[(16, 16), (32, 32), (48, 48)])
+            return out.getvalue(), "image/x-icon"
+        target_size = 180 if kind == "apple-touch-icon.png" else 192
+        resized = canvas.resize((target_size, target_size), Image.Resampling.LANCZOS)
+        resized.save(out, format="PNG", optimize=True)
+        return out.getvalue(), "image/png"
+
+
+def resolve_effective_icon_bytes(
+    kind: str,
+    all_db: dict[str, str] | None = None,
+    *,
+    active_season: str | None = None,
+) -> tuple[bytes, str, str] | None:
+    """Liefert Favicon/App-Icon passend zum aktuellen Branding-Logo.
+
+    Im Standardmodus ohne Saison werden direkt die zentralen Dateien aus
+    ``frontend/public`` geliefert; bei eigenem oder saisonalem Logo wird das
+    Icon sauber aus genau diesem Logo abgeleitet und im Speicher gecacht.
+    """
+    if kind not in BRAND_ICON_KINDS:
+        raise BrandingValidationError("Unbekanntes Icon-Format.")
+    resolved = resolve_effective_logo_bytes(all_db, active_season=active_season)
+    if resolved is None:
+        return None
+    logo_bytes, _media_type, version, _slot = resolved
+    if version.startswith("std-default-"):
+        std_icon = season_service.default_icon_path(kind)
+        if std_icon is not None:
+            data = std_icon.read_bytes()
+            media = "image/x-icon" if kind == "favicon.ico" else "image/png"
+            return data, media, f"std-{kind}-{_short_hash(data)}"
+    cache_key = (version, kind)
+    cached = _icon_cache.get(cache_key)
+    if cached is not None:
+        _icon_cache.move_to_end(cache_key)
+        return cached[0], cached[1], version
+    derived, media = derive_icon_bytes(logo_bytes, kind=kind)
+    _icon_cache[cache_key] = (derived, media)
+    while len(_icon_cache) > _ICON_CACHE_MAX:
+        _icon_cache.popitem(last=False)
+    return derived, media, version

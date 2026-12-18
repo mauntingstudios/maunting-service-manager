@@ -1,12 +1,16 @@
 {% extends "status/base.html" %}
 {% block title %}{{ meta_title }}{% endblock %}
 {% block body %}
+<header class="site-header">
+  <div class="wrap wrap-narrow header-inner">
+    <div class="brand-text">
+      <p class="eyebrow">Statusseite</p>
+      <h1 class="brand-name">{{ page_title }}</h1>
+    </div>
+    <span class="header-chip" aria-hidden="true">Status</span>
+  </div>
+</header>
 <main class="wrap wrap-narrow" id="main">
-  <header class="customer-header">
-    <p class="eyebrow">Statusseite</p>
-    <h1>{{ page_title }}</h1>
-  </header>
-
   <section class="overall overall-{{ overall.tone }}" aria-labelledby="gesamtstatus">
     <div class="overall-icon" aria-hidden="true"><span class="dot"></span></div>
     <div class="overall-text">
@@ -133,7 +137,7 @@
 </main>
 <footer class="site-footer">
   <div class="wrap wrap-narrow footer-inner">
-    <p>Statusseite</p>
+    <p>Statusseite · Ohne Tracking</p>
   </div>
 </footer>
 {% endblock %}

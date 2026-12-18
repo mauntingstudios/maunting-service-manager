@@ -110,12 +110,21 @@ def _rewrite_status_path(kind: str, slug: str | None, path: str) -> str | None:
         return "/status/sitemap.xml"
     if path == "/badge.svg" and kind == "operator":
         return "/status/badge.svg"
+    if kind == "operator":
+        if path == "/favicon.ico":
+            return "/status/favicon.ico"
+        if path in ("/apple-touch-icon.png", "/apple-touch-icon-precomposed.png"):
+            return "/status/apple-touch-icon.png"
     return None
 
 
 def _is_allowed_status_path(kind: str, slug: str | None, path: str) -> bool:
     """Interne Statuspfade, die ein Status-Host unveraendert erreichen darf."""
-    if path == "/status/status.css":
+    if (
+        path == "/status/status.css"
+        or path.startswith("/status/background/")
+        or path.startswith("/status/season-particle/")
+    ):
         return True
     if kind == "operator":
         return path == "/status" or path.startswith("/status/")

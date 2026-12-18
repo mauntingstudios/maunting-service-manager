@@ -329,7 +329,7 @@ def test_operator_status_ssr_seo_content_and_no_leaks(
     ):
         assert forbidden not in html, forbidden
     _no_external_assets(html)
-    assert 'href="/status/status.css"' in html
+    assert 'href="/status/status.css' in html
     assert "set-cookie" not in {k.lower() for k in res.headers}
 
 
@@ -1140,6 +1140,9 @@ def test_status_hosts_only_serve_status_paths_and_vhost_limits_paths(
     )
     assert "request_body {" in vhost
     assert "max_size 1MB" in vhost
+    assert "handle /badge.svg {" in vhost
+    assert "handle /favicon.ico {" in vhost
+    assert "handle /apple-touch-icon.png {" in vhost
     assert "handle /status* {" in vhost
     assert "handle /s/* {" in vhost
     assert "handle {" in vhost
@@ -1371,3 +1374,247 @@ def test_apply_status_vhost_fallback_checks_validate_and_reload(
     assert ok.success is True
     assert target.exists()
     assert [cmd[:2] for cmd in calls] == [["caddy", "validate"], ["caddy", "reload"]]
+
+
+# ── Branding, Favicon, Hintergrund, Saison, Mobile & Access-Log-Datenschutz ──
+
+
+def _sample_png_bytes(color: tuple[int, int, int, int] = (25, 160, 210, 255)) -> bytes:
+    import io
+    from PIL import Image
+
+    img = Image.new("RGBA", (96, 64), color)
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def test_operator_branding_logo_and_derived_icons_in_realtime(
+    db: Session, client: TestClient, owner_cookies: dict, csrf_token: str, tmp_path: Path, monkeypatch
+) -> None:
+    from services import branding_service, season_service
+
+    monkeypatch.setattr(settings, "branding_dir", str(tmp_path / "branding"))
+    monkeypatch.setattr(
+        season_service,
+        "_now",
+        lambda: datetime(2026, 7, 15, 14, 0, tzinfo=timezone.utc),
+    )
+    _make_operator_page(db, title="")
+
+    # Standard ohne Whitelabeling: echtes Logo + Favicon, kein nacktes "M"-Kaestchen
+    std = client.get("/status")
+    assert std.status_code == 200
+    assert 'class="brand-logo"' in std.text
+    assert 'class="brand-mark"' not in std.text
+    assert '/status/brand-logo?v=' in std.text
+    assert '<link rel="icon" href="/status/favicon.ico?v=' in std.text
+    assert '<link rel="apple-touch-icon" href="/status/apple-touch-icon.png?v=' in std.text
+    assert "style=" not in std.text.lower()
+    _no_external_assets(std.text)
+
+    # Whitelabel-Name + eigenes Logo hochladen
+    headers = {"X-CSRF-Token": csrf_token}
+    saved = client.post(
+        "/api/settings",
+        cookies=owner_cookies,
+        headers=headers,
+        json={
+            "brand_name": "NordHost Cloud",
+            "brand_tagline": "Zuverlaessiges Hosting",
+            "brand_season_logo_mode": "disabled",
+        },
+    )
+    assert saved.status_code == 200
+    up = client.post(
+        "/api/settings/branding/logo/default",
+        cookies=owner_cookies,
+        headers=headers,
+        files={"file": ("nordhost.png", _sample_png_bytes(), "image/png")},
+    )
+    assert up.status_code == 200
+
+    # Sofort beim naechsten Reload ohne Cache-Pause aktiv
+    custom = client.get("/status")
+    assert custom.status_code == 200
+    assert "NordHost Cloud" in custom.text
+    assert "Zuverlaessiges Hosting" in custom.text
+    assert "Maunting Service Manager" not in custom.text
+    assert 'class="brand-mark"' not in custom.text
+    assert "/status/brand-logo?v=" in custom.text
+
+    # Logo & abgeleitete Icons (ICO, Apple-Touch, 192px PNG)
+    logo_res = client.get("/status/brand-logo")
+    assert logo_res.status_code == 200
+    assert logo_res.headers["content-type"] == "image/webp"
+    assert logo_res.content[:4] == b"RIFF"
+
+    fav_res = client.get("/status/favicon.ico")
+    assert fav_res.status_code == 200
+    assert fav_res.headers["content-type"] == "image/x-icon"
+    assert fav_res.content[:4] == b"\x00\x00\x01\x00"
+    assert "etag" in fav_res.headers
+    etag = fav_res.headers["etag"]
+    assert client.get("/status/favicon.ico", headers={"If-None-Match": etag}).status_code == 304
+
+    apple_res = client.get("/status/apple-touch-icon.png")
+    assert apple_res.status_code == 200
+    assert apple_res.headers["content-type"] == "image/png"
+    assert apple_res.content[:8] == b"\x89PNG\r\n\x1a\n"
+
+    panel_icon = client.get("/api/settings/public/branding/icon/favicon.ico")
+    assert panel_icon.status_code == 200
+    assert panel_icon.content == fav_res.content
+    assert client.get("/api/settings/public/branding/icon/invalid").status_code == 404
+
+    # Bereinigen
+    branding_service._icon_cache.clear()
+
+
+def test_status_background_day_night_and_seasonal_sync(
+    db: Session, client: TestClient, regular_user: User, monkeypatch
+) -> None:
+    from services import season_service
+
+    _make_operator_page(db)
+    _make_customer_page(db, regular_user, slug="kunde-bg", published=True)
+
+    # Dezember, 21:30 -> Winter, Abend, Weihnachten aktiv
+    monkeypatch.setattr(
+        season_service,
+        "_now",
+        lambda: datetime(2026, 12, 18, 21, 30, tzinfo=timezone.utc),
+    )
+    op = client.get("/status")
+    assert op.status_code == 200
+    assert 'data-season="christmas"' in op.text
+    assert "/status/background/winter/evening.jpg" in op.text
+    assert "status-bg-overlay-abend" in op.text
+    assert "/status/season-particle/christmas.png" in op.text
+    _no_external_assets(op.text)
+
+    # Kundenseite bekommt denselben Hintergrund & Saison, aber kein Betreiber-Branding
+    cu = client.get("/s/kunde-bg")
+    assert cu.status_code == 200
+    assert 'data-season="christmas"' in cu.text
+    assert "/status/background/winter/evening.jpg" in cu.text
+    assert "/status/season-particle/christmas.png" in cu.text
+    assert "/status/brand-logo" not in cu.text
+    assert "Maunting Service Manager" not in cu.text
+    _no_external_assets(cu.text)
+
+    # Asset-Routen liefern die zentralen Bilder direkt und blocken Traversal/unbekannte Namen
+    bg = client.get("/status/background/winter/evening.jpg")
+    assert bg.status_code == 200
+    assert bg.headers["content-type"] == "image/jpeg"
+    assert bg.content[:3] == b"\xff\xd8\xff"
+    particle = client.get("/status/season-particle/christmas.png")
+    assert particle.status_code == 200
+    assert particle.headers["content-type"] == "image/png"
+    assert client.get("/status/background/evil/evening.jpg").status_code == 404
+    assert client.get("/status/season-particle/unknown.png").status_code == 404
+
+    # Juli, 09:00 -> Sommer, Morgen, keine Event-Saison
+    monkeypatch.setattr(
+        season_service,
+        "_now",
+        lambda: datetime(2026, 7, 15, 9, 0, tzinfo=timezone.utc),
+    )
+    summer = client.get("/status")
+    assert summer.status_code == 200
+    assert "data-season=" not in summer.text
+    assert "/status/background/sommer/morning.jpg" in summer.text
+    assert "status-bg-overlay-morgen" in summer.text
+
+
+def test_custom_status_hosts_allow_assets_and_operator_favicon(
+    db: Session, client: TestClient, regular_user: User
+) -> None:
+    _set_setting(db, "monitoring_status_base_domain", "status.example.de")
+    operator = _make_operator_page(db)
+    operator.custom_domain = "status.betreiber.example"
+    operator.custom_domain_verified = True
+    _make_customer_page(db, regular_user, slug="kunde-assets", published=True)
+    db.commit()
+
+    op_host = {"host": "status.betreiber.example"}
+    assert client.get("/status/background/winter/night.jpg", headers=op_host).status_code == 200
+    assert client.get("/status/season-particle/christmas.png", headers=op_host).status_code == 200
+    assert client.get("/status/brand-logo", headers=op_host).status_code == 200
+    assert client.get("/favicon.ico", headers=op_host).status_code == 200
+    assert client.get("/apple-touch-icon.png", headers=op_host).status_code == 200
+
+    cu_host = {"host": "kunde-assets.status.example.de"}
+    assert client.get("/status/background/winter/night.jpg", headers=cu_host).status_code == 200
+    assert client.get("/status/season-particle/christmas.png", headers=cu_host).status_code == 200
+    assert client.get("/status/brand-logo", headers=cu_host).status_code == 404
+    assert client.get("/favicon.ico", headers=cu_host).status_code == 404
+
+
+def test_status_access_log_filter_server_csp_and_mobile_css(
+    db: Session, client: TestClient, regular_user: User, test_server: Server
+) -> None:
+    import logging
+    from main import StatusAccessLogFilter
+
+    flt = StatusAccessLogFilter()
+    for path in (
+        "/status",
+        "/status?foo=1",
+        "/status/brand-logo?v=abc",
+        "/status/favicon.ico",
+        "/s/kunde-eins",
+        "/42/status",
+        "/robots.txt",
+        "/sitemap.xml",
+        "/badge.svg",
+    ):
+        rec = logging.LogRecord(
+            name="uvicorn.access",
+            level=logging.INFO,
+            pathname="",
+            lineno=0,
+            msg='%s - "%s %s HTTP/%s" %d',
+            args=("203.0.113.99:54321", "GET", path, "1.1", 200),
+            exc_info=None,
+        )
+        assert flt.filter(rec) is False, path
+
+    normal = logging.LogRecord(
+        name="uvicorn.access",
+        level=logging.INFO,
+        pathname="",
+        lineno=0,
+        msg='%s - "%s %s HTTP/%s" %d',
+        args=("203.0.113.99:54321", "GET", "/api/health", "1.1", 200),
+        exc_info=None,
+    )
+    assert flt.filter(normal) is True
+
+    # /{server_id}/status bekommt ebenfalls die strikte Status-CSP ohne Skripte
+    page = _make_customer_page(db, regular_user, slug="csp-test", published=True)
+    db.add(
+        MonitoringTarget(
+            scope="customer",
+            probe_type="tcp",
+            name="Server CSP",
+            user_id=regular_user.id,
+            server_id=test_server.id,
+            status_page_id=page.id,
+            public_visible=True,
+            enabled=True,
+        )
+    )
+    db.commit()
+    res = client.get(f"/{test_server.id}/status")
+    assert res.status_code == 200
+    assert "script-src 'none'" in res.headers["content-security-policy"]
+    assert res.headers["referrer-policy"] == "no-referrer"
+
+    # Mobile Pixel-7-Schutz: kein min-width: 2px auf 90 Tagesbalken, overflow-x: clip aktiv
+    css = client.get("/status/status.css").text
+    assert "url(" not in css.lower()
+    assert "overflow-x: clip" in css
+    assert "min-width: 0;" in css
+    assert "min-width: 2px" not in css
+    assert "gap: 1px;" in css

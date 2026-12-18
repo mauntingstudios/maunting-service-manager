@@ -8,6 +8,7 @@ Templates.
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import re
 from dataclasses import dataclass
@@ -30,10 +31,11 @@ from models import (
     MonitoringStatusPage,
     MonitoringTarget,
     Node,
+    PanelSetting,
     Server,
     User,
 )
-from services import branding_service, frontend_domain_service, monitoring_quota_service
+from services import branding_service, frontend_domain_service, monitoring_quota_service, season_service
 from services.monitoring_maintenance_service import component_key_for_target_key
 from services.monitoring_probe_service import is_degraded_latency
 from services.panel_settings_service import (
@@ -119,8 +121,68 @@ def _tpl() -> Jinja2Templates:
     return _templates
 
 
+def _fresh_panel_settings_map(db: Session) -> dict[str, str]:
+    """Liest die aktuellen Panel-Einstellungen frisch aus der DB (Echtzeit-Branding & Saison)."""
+    return {row.key: row.value for row in db.query(PanelSetting).all()}
+
+
+def _visual_context(db: Session) -> dict[str, Any]:
+    """Gemeinsamer Dashboard-Hintergrund und Saison-Zustand fuer Betreiber- und Kundenseite."""
+    all_db = _fresh_panel_settings_map(db)
+    season_now = season_service._now()
+    active_season = season_service.active_season(all_db, now=season_now)
+    background = season_service.dashboard_background(now=season_now)
+    particle_url = (
+        f"/status/season-particle/{active_season}.png"
+        if active_season and season_service.season_particle_path(active_season) is not None
+        else None
+    )
+    return {
+        "all_db": all_db,
+        "active_season": active_season,
+        "active_season_particle_url": particle_url,
+        "background": background,
+        "css_version": status_css_version(),
+    }
+
+
+def _operator_brand_assets(all_db: dict[str, str], active_season: str | None) -> dict[str, str | None]:
+    """Status-Host-sichere URLs fuer Betreiber-Logo und abgeleitete Icons."""
+    logo = branding_service.resolve_effective_logo_bytes(all_db, active_season=active_season)
+    logo_version = logo[2] if logo is not None else None
+    logo_url = f"/status/brand-logo?v={logo_version}" if logo_version else None
+    favicon = branding_service.resolve_effective_icon_bytes("favicon.ico", all_db, active_season=active_season)
+    apple = branding_service.resolve_effective_icon_bytes("apple-touch-icon.png", all_db, active_season=active_season)
+    icon192 = branding_service.resolve_effective_icon_bytes("icon-192.png", all_db, active_season=active_season)
+    return {
+        "brand_logo_url": logo_url,
+        "favicon_url": f"/status/favicon.ico?v={favicon[2]}" if favicon is not None else None,
+        "apple_touch_icon_url": f"/status/apple-touch-icon.png?v={apple[2]}" if apple is not None else None,
+        "icon_192_url": f"/status/icon-192.png?v={icon192[2]}" if icon192 is not None else None,
+    }
+
+
+def _is_panel_request(request: Request | None) -> bool:
+    """True, wenn die Anfrage ueber die Panel- oder API-Domain kommt (nicht Custom-Status-Host)."""
+    if request is None:
+        return True
+    raw_host = (request.headers.get("host") or "").split(",")[0].strip().lower()
+    host = (
+        raw_host.split(":", 1)[0].rstrip(".")
+        if ":" in raw_host and not raw_host.startswith("[")
+        else raw_host.rstrip(".")
+    )
+    if not host:
+        return True
+    panel_host = (frontend_domain_service._panel_own_hostname() or "").lower()
+    api_host = (frontend_domain_service._api_own_hostname() or "").lower()
+    if host in (panel_host, api_host) or "." not in host:
+        return True
+    return False
+
+
 def render_template(request: Request, name: str, context: dict[str, Any], *, status_code: int = 200):
-    context = {**context, "request": request}
+    context = {"css_version": status_css_version(), **context, "request": request}
     return _tpl().TemplateResponse(request, name, context, status_code=status_code)
 
 
@@ -798,7 +860,10 @@ def build_operator_context(db: Session, page: MonitoringStatusPage, *, request: 
 
     all_items = [item for group in ordered_groups for item in group["items"]]
     overall_status = _overall_from_items(all_items, active_windows)
-    branding = branding_service.get_public_branding()
+    visual = _visual_context(db)
+    all_db = visual["all_db"]
+    branding = branding_service.get_public_branding(all_db)
+    brand_assets = _operator_brand_assets(all_db, visual["active_season"])
     urls = public_urls(db, page, request=request)
     brand_name = branding.get("name") or branding_service.DEFAULT_PANEL_BRAND_NAME
     page_title = (page.title or "").strip() or brand_name
@@ -809,10 +874,28 @@ def build_operator_context(db: Session, page: MonitoringStatusPage, *, request: 
     else:
         meta_title = f"{page_title} – {brand_name}"
     meta_description = (page.description or "").strip() or f"Aktueller Status, Wartungen und Uptime von {brand_name}."
+    base_url = frontend_domain_service.api_public_base_url(request)
+    og_image_url = (
+        f"{base_url}{brand_assets['icon_192_url']}"
+        if base_url and brand_assets["icon_192_url"]
+        else None
+    )
+    panel_base = frontend_domain_service._panel_own_hostname()
+    privacy_url = "/privacy" if _is_panel_request(request) else (f"https://{panel_base}/privacy" if panel_base else None)
     return {
         "page_kind": "operator",
         "branding": branding,
         "brand_name": brand_name,
+        "brand_logo_url": brand_assets["brand_logo_url"],
+        "favicon_url": brand_assets["favicon_url"],
+        "apple_touch_icon_url": brand_assets["apple_touch_icon_url"],
+        "icon_192_url": brand_assets["icon_192_url"],
+        "og_image_url": og_image_url,
+        "privacy_url": privacy_url,
+        "active_season": visual["active_season"],
+        "active_season_particle_url": visual["active_season_particle_url"],
+        "background": visual["background"],
+        "css_version": visual["css_version"],
         "page_title": page_title,
         "meta_title": meta_title,
         "meta_description": meta_description,
@@ -984,6 +1067,7 @@ def build_customer_context(
     else:
         overall_status = "unknown"
 
+    visual = _visual_context(db)
     urls = public_urls(
         db,
         page,
@@ -1000,6 +1084,10 @@ def build_customer_context(
         "canonical_url": urls["canonical_url"],
         "og_site_name": None,
         "branding": None,
+        "active_season": visual["active_season"],
+        "active_season_particle_url": visual["active_season_particle_url"],
+        "background": visual["background"],
+        "css_version": visual["css_version"],
         "overall": _overall_view(overall_status),
         "cards": cards,
         "active_maintenance": _maintenance_views(active_windows, {}),
@@ -1015,6 +1103,10 @@ def build_embed_context(db: Session, page: MonitoringStatusPage, *, request: Req
     return {
         "branding": full["branding"],
         "brand_name": full["brand_name"],
+        "favicon_url": full["favicon_url"],
+        "apple_touch_icon_url": full["apple_touch_icon_url"],
+        "active_season": full["active_season"],
+        "css_version": full["css_version"],
         "overall": full["overall"],
         "meta_title": full["meta_title"],
         "meta_description": full["meta_description"],
@@ -1065,6 +1157,10 @@ def status_css() -> bytes:
     return (TEMPLATES_DIR / "status" / "status.css").read_bytes()
 
 
+def status_css_version() -> str:
+    return hashlib.sha256(status_css()).hexdigest()[:12]
+
+
 def sitemap_xml(db: Session, *, request: Request | None = None) -> str:
     base = frontend_domain_service.api_public_base_url(request)
     entries: list[str] = []
@@ -1098,6 +1194,7 @@ def robots_txt(*, request: Request | None = None) -> str:
     base = frontend_domain_service.api_public_base_url(request)
     lines = [
         "User-agent: *",
+        "Allow: /",
         "Allow: /status",
         "Allow: /s/",
         "Allow: /*/status",
