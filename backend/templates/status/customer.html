@@ -3,22 +3,29 @@
 {% block body %}
 <main class="wrap wrap-narrow" id="main">
   <header class="customer-header">
+    <p class="eyebrow">Statusseite</p>
     <h1>{{ page_title }}</h1>
   </header>
 
   <section class="overall overall-{{ overall.tone }}" aria-labelledby="gesamtstatus">
-    <h2 id="gesamtstatus" class="sr-only">Gesamtstatus</h2>
-    <span class="dot" aria-hidden="true"></span>
-    <p class="overall-label">{{ overall.label }}</p>
-    <p class="overall-meta">Stand: <time datetime="{{ now_iso }}">{{ now_human }}</time></p>
+    <div class="overall-icon" aria-hidden="true"><span class="dot"></span></div>
+    <div class="overall-text">
+      <p class="eyebrow">Gesamtstatus</p>
+      <h2 id="gesamtstatus" class="sr-only">Gesamtstatus</h2>
+      <p class="overall-label">{{ overall.label }}</p>
+      <p class="overall-meta">Stand: <time datetime="{{ now_iso }}">{{ now_human }}</time></p>
+    </div>
   </section>
 
   {% if active_maintenance %}
-  <section class="panel" aria-labelledby="aktive-wartung">
-    <h2 id="aktive-wartung">Aktive Wartungen</h2>
+  <section class="panel panel-maintenance" aria-labelledby="aktive-wartung">
+    <div class="panel-head">
+      <span class="panel-dot" aria-hidden="true"></span>
+      <h2 id="aktive-wartung">Aktive Wartungen</h2>
+    </div>
     <ul class="maintenance-list">
       {% for item in active_maintenance %}
-      <li class="maintenance-item">
+      <li class="maintenance-item maintenance-active">
         <div class="maintenance-head">
           <strong>{{ item.title }}</strong>
           <span class="badge badge-maintenance">Wartung</span>
@@ -33,7 +40,10 @@
 
   {% if planned_maintenance %}
   <section class="panel" aria-labelledby="geplante-wartung">
-    <h2 id="geplante-wartung">Geplante Wartungen</h2>
+    <div class="panel-head">
+      <span class="panel-dot panel-dot-muted" aria-hidden="true"></span>
+      <h2 id="geplante-wartung">Geplante Wartungen</h2>
+    </div>
     <ul class="maintenance-list">
       {% for item in planned_maintenance %}
       <li class="maintenance-item">
@@ -49,8 +59,10 @@
   </section>
   {% endif %}
 
-  <section aria-labelledby="server">
-    <h2 id="server">Server</h2>
+  <section class="section-block" aria-labelledby="server">
+    <div class="section-head">
+      <h2 id="server">Server</h2>
+    </div>
     {% if cards %}
       {% for card in cards %}
       <article class="panel server-card">
@@ -78,12 +90,17 @@
       </article>
       {% endfor %}
     {% else %}
-      <p class="muted">Keine Server veröffentlicht.</p>
+      <div class="panel">
+        <p class="muted">Keine Server veröffentlicht.</p>
+      </div>
     {% endif %}
   </section>
 
   <section class="panel" aria-labelledby="vorfaelle">
-    <h2 id="vorfaelle">Vorfälle</h2>
+    <div class="panel-head">
+      <span class="panel-dot panel-dot-muted" aria-hidden="true"></span>
+      <h2 id="vorfaelle">Vorfälle</h2>
+    </div>
     {% if incidents %}
       {% for incident in incidents %}
       <article class="incident{% if incident.is_active %} incident-active{% endif %}">
@@ -115,7 +132,7 @@
   </section>
 </main>
 <footer class="site-footer">
-  <div class="wrap wrap-narrow">
+  <div class="wrap wrap-narrow footer-inner">
     <p>Statusseite</p>
   </div>
 </footer>
