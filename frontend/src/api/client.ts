@@ -2,6 +2,7 @@ import i18n from '@/i18n'
 import { apiUrl } from '@/config/api'
 import { toast } from '@/stores/toastStore'
 import { useAuthStore } from '@/stores/authStore'
+import { usePanelWartungStore } from '@/stores/panelWartungStore'
 import { netzwerkAnfrageProtokollieren } from '@/browser/entwickler/netzStore'
 
 export { API_BASE, apiUrl } from '@/config/api'
@@ -501,9 +502,11 @@ function istGatewayAusfall(status: number): boolean {
   return status === 502 || status === 503 || status === 504
 }
 
-function aktualisiereNetzwerkZustand(isInternal: boolean, status: number): void {
+function aktualisiereNetzwerkZustand(isInternal: boolean, status: number, istWartung = false): void {
   if (!isInternal) return
-  if (istGatewayAusfall(status)) {
+  // Eine Panel-Wartung antwortet mit 503, ist aber kein Ausfall der Verbindung:
+  // Sonst liefe neben der Wartungsseite auch der Offline-Banner auf.
+  if (istGatewayAusfall(status) && !istWartung) {
     if (!isCurrentlyOffline) {
       isCurrentlyOffline = true
       if (typeof window !== 'undefined') {
@@ -518,6 +521,33 @@ function aktualisiereNetzwerkZustand(isInternal: boolean, status: number): void 
       window.dispatchEvent(new CustomEvent('msm:network-online'))
     }
   }
+}
+
+/**
+ * Erkennt die 503-Antwort der Panel-Wartung und meldet sie dem globalen
+ * Wartungszustand. Gelesen wird nur eine Kopie, damit der Aufrufer den
+ * Antwortrumpf wie gewohnt weiterlesen kann.
+ */
+async function pruefePanelWartung(res: Response): Promise<boolean> {
+  if (res.status !== 503) return false
+  try {
+    const textAnteil = typeof res.clone === 'function' ? await res.clone().text() : ''
+    if (!textAnteil) return false
+    const parsed = JSON.parse(textAnteil)
+    const detail = parsed?.detail
+    if (detail && typeof detail === 'object' && detail.code === 'panel_maintenance') {
+      usePanelWartungStore.getState().melde(detail as Record<string, unknown>)
+      return true
+    }
+  } catch {
+    // Kein Wartungs-JSON (z. B. Proxy-Fehlerseite) — normaler Fehlerpfad.
+  }
+  return false
+}
+
+async function verarbeiteAntwortStatus(res: Response, isInternal: boolean): Promise<void> {
+  const istWartung = await pruefePanelWartung(res)
+  aktualisiereNetzwerkZustand(isInternal, res.status, istWartung)
 }
 
 function throwMappedFetchError(fetchErr: unknown): never {
@@ -646,7 +676,7 @@ export async function api<T>(path: string, options?: ApiOptions): Promise<T> {
       statusText: res.statusText,
       mime: res.headers.get('content-type') ?? '',
     })
-    aktualisiereNetzwerkZustand(isInternal, res.status)
+    await verarbeiteAntwortStatus(res, isInternal)
   } catch (fetchErr) {
     protokollEnde({
       status: 0,
@@ -690,7 +720,7 @@ export async function api<T>(path: string, options?: ApiOptions): Promise<T> {
       activeHeaders = newHeaders
       try {
         res = await doFetchWithTimeout(activeHeaders)
-        aktualisiereNetzwerkZustand(isInternal, res.status)
+        await verarbeiteAntwortStatus(res, isInternal)
         captureCsrfFromResponse(res)
       } catch (retryErr) {
         // Ein Netzwerkfehler, Timeout oder AbortError beim wiederholten Request
@@ -706,7 +736,7 @@ export async function api<T>(path: string, options?: ApiOptions): Promise<T> {
       await waitWithSignal(shortRetryMs, options?.signal)
       try {
         res = await doFetchWithTimeout(activeHeaders)
-        aktualisiereNetzwerkZustand(isInternal, res.status)
+        await verarbeiteAntwortStatus(res, isInternal)
         captureCsrfFromResponse(res)
       } catch (retryErr) {
         throwMappedFetchError(retryErr)
@@ -881,7 +911,7 @@ export async function apiStream(path: string, options: StreamOptions): Promise<R
       statusText: res.statusText,
       mime: res.headers.get('content-type') ?? '',
     })
-    aktualisiereNetzwerkZustand(isInternal, res.status)
+    await verarbeiteAntwortStatus(res, isInternal)
   } catch (streamErr) {
     protokollEnde({
       status: 0,
@@ -924,7 +954,7 @@ export async function apiStream(path: string, options: StreamOptions): Promise<R
       else delete retryHeaders['X-CSRF-Token']
       try {
         res = await fetch(url, { ...fetchOptions, headers: retryHeaders })
-        aktualisiereNetzwerkZustand(isInternal, res.status)
+        await verarbeiteAntwortStatus(res, isInternal)
         captureCsrfFromResponse(res)
       } catch (retryErr) {
         throw retryErr

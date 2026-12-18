@@ -2,15 +2,17 @@
 
 Berechtigte Betreiber mit ``monitoring.operator.manage`` kommen ueber
 Bearer-Token oder Access-Cookie weiter ins Panel. Oeffentliche bzw. fuer die
-Wartung notwendige Pfade (Auth, Health, Betreiber-Statusseite, Assets) bleiben
-frei. WebSocket-Verbindungen werden fuer Nicht-Betreiber mit Close-Code 1013
-abgelehnt.
+Wartung notwendige Pfade (Auth, Health, Betreiber-Statusseite, Assets, Logos)
+bleiben frei. WebSocket-Verbindungen werden fuer Nicht-Betreiber mit
+Close-Code 1013 abgelehnt.
 """
 
 from __future__ import annotations
 
+import html
 import json
 from http import HTTPStatus
+from typing import Any
 
 from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -20,11 +22,12 @@ _EXEMPT_PREFIXES = (
     "/api/health",
     "/api/version",
     "/api/monitoring/maintenance/public",
+    "/api/settings/public/branding/logo/",
     "/status",
     "/s/",
     "/assets/",
 )
-_EXEMPT_EXACT = ("/api/auth", "/favicon.ico")
+_EXEMPT_EXACT = ("/api/auth", "/favicon.ico", "/logo.png")
 
 
 def _parse_cookies(header: str) -> dict[str, str]:
@@ -91,30 +94,115 @@ def _operator_authorized(scope: Scope) -> bool:
         db.close()
 
 
-def _html_page(title: str, reason: str | None, retry_after: int) -> bytes:
-    safe_title = (
-        str(title or "Wartung")
-        .replace("&", "&amp;")
-        .replace("<", "&lt;")
-        .replace(">", "&gt;")
-    )
-    safe_reason = (
+def _branding_payload() -> dict[str, Any]:
+    """Oeffentliche Markenangaben (Whitelabel) fuer Wartungsseite und JSON."""
+    fallback = {
+        "name": "Maunting Service Manager",
+        "tagline": "",
+        "logo_mode": "default",
+        "logo_url": None,
+    }
+    try:
+        from services import branding_service
+
+        raw = branding_service.get_public_branding()
+    except Exception:
+        return fallback
+    if not isinstance(raw, dict):
+        return fallback
+    logo_url = raw.get("logo_url") if raw.get("logo_mode") == "custom" else None
+    return {
+        "name": str(raw.get("name") or fallback["name"]),
+        "tagline": str(raw.get("tagline") or ""),
+        "logo_mode": "custom" if isinstance(logo_url, str) and logo_url else "default",
+        "logo_url": logo_url if isinstance(logo_url, str) and logo_url else None,
+    }
+
+
+def _html_page(
+    title: str,
+    reason: str | None,
+    retry_after: int,
+    branding: dict[str, Any] | None = None,
+) -> bytes:
+    brand = branding or _branding_payload()
+    safe_brand = html.escape(str(brand.get("name") or "Maunting Service Manager"))
+    safe_tagline = html.escape(str(brand.get("tagline") or ""))
+    safe_title = html.escape(str(title or "Wartung"))
+    safe_reason = html.escape(
         str(reason or "Das Panel wird gerade gewartet. Bitte versuche es gleich erneut.")
-        .replace("&", "&amp;")
-        .replace("<", "&lt;")
-        .replace(">", "&gt;")
     )
+    logo_url = brand.get("logo_url") if brand.get("logo_mode") == "custom" else None
+    safe_logo = html.escape(str(logo_url or "/logo.png"))
+    tagline_html = f'<p class="brand-tagline">{safe_tagline}</p>' if safe_tagline else ""
     return (
-        "<!doctype html><html lang=\"de\"><head><meta charset=\"utf-8\">"
+        "<!doctype html><html lang=\"de\"><head>"
+        "<meta charset=\"utf-8\">"
         "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
-        f"<title>{safe_title} – Maunting</title>"
-        "<style>body{font-family:system-ui,sans-serif;margin:0;min-height:100vh;display:flex;"
-        "align-items:center;justify-content:center;background:#0f172a;color:#e2e8f0}"
-        "main{max-width:32rem;padding:2rem;text-align:center}h1{font-size:1.5rem}"
-        "p{line-height:1.6;color:#cbd5e1}</style></head><body><main>"
-        f"<h1>{safe_title}</h1><p>{safe_reason}</p>"
-        f"<p>Erneuter Versuch in etwa {retry_after} Sekunden.</p>"
-        "</main></body></html>"
+        "<meta name=\"color-scheme\" content=\"dark light\">"
+        f"<title>{safe_title} – {safe_brand}</title>"
+        "<style>"
+        ":root{color-scheme:dark;--w-canvas:hsl(196 41% 5%);--w-card:hsl(204 25% 10% / .92);"
+        "--w-text:hsl(189 43% 94%);--w-muted:hsl(192 20% 68%);--w-line:hsl(190 92% 62% / .18);"
+        "--w-accent:hsl(190 92% 62%);--w-glow:hsl(190 92% 62% / .16);"
+        "--w-grid:hsl(190 92% 62% / .05);--w-warn:hsl(38 92% 50%);}"
+        "@media (prefers-color-scheme: light){:root{color-scheme:light;"
+        "--w-canvas:hsl(200 30% 97%);--w-card:hsl(0 0% 100% / .94);"
+        "--w-text:hsl(200 35% 12%);--w-muted:hsl(200 18% 38%);"
+        "--w-line:hsl(200 30% 78%);--w-accent:hsl(196 75% 34%);"
+        "--w-glow:hsl(196 75% 45% / .12);--w-grid:hsl(200 30% 40% / .07);}}"
+        "*{box-sizing:border-box}"
+        "body{margin:0;min-height:100vh;min-height:100dvh;font-family:Inter,system-ui,sans-serif;"
+        "background:radial-gradient(46rem 26rem at 18% 0%,var(--w-glow),transparent 62%),"
+        "radial-gradient(38rem 24rem at 100% 100%,hsl(188 100% 86% / .06),transparent 60%),"
+        "var(--w-canvas);color:var(--w-text);display:flex;align-items:center;justify-content:center;"
+        "padding:2rem 1rem}"
+        "main{position:relative;isolation:isolate;width:100%;max-width:36rem;text-align:center}"
+        "main::before{content:\"\";position:absolute;inset:-4rem;z-index:-1;pointer-events:none;"
+        "background-image:linear-gradient(to right,var(--w-grid) 1px,transparent 1px),"
+        "linear-gradient(to bottom,var(--w-grid) 1px,transparent 1px);background-size:44px 44px;"
+        "-webkit-mask-image:radial-gradient(ellipse at center,#000 25%,transparent 75%);"
+        "mask-image:radial-gradient(ellipse at center,#000 25%,transparent 75%)}"
+        ".card{position:relative;overflow:hidden;border-radius:1.35rem;border:1px solid var(--w-line);"
+        "background:var(--w-card);box-shadow:0 24px 60px hsl(0 0% 0% / .34);padding:2.5rem 2rem}"
+        ".card::before{content:\"\";position:absolute;left:0;right:0;top:0;height:2px;"
+        "background:linear-gradient(90deg,transparent,var(--w-accent),transparent);opacity:.8}"
+        ".logo{width:5rem;height:5rem;border-radius:9999px;object-fit:cover;"
+        "border:1px solid var(--w-line);box-shadow:0 0 32px var(--w-glow);margin:0 auto 1rem;display:block}"
+        ".brand{font-family:Manrope,system-ui,sans-serif;font-size:.8rem;font-weight:700;"
+        "letter-spacing:.08em;text-transform:uppercase;color:var(--w-accent);margin:0}"
+        ".brand-tagline{font-size:.8rem;color:var(--w-muted);margin:.35rem 0 0}"
+        ".badge{display:inline-flex;align-items:center;gap:.4rem;margin-top:1.25rem;padding:.3rem .75rem;"
+        "border-radius:9999px;border:1px solid hsl(38 92% 50% / .35);background:hsl(38 92% 50% / .12);"
+        "color:var(--w-warn);font-size:.7rem;font-weight:600;letter-spacing:.16em;text-transform:uppercase}"
+        ".dot{width:.45rem;height:.45rem;border-radius:9999px;background:currentColor}"
+        "h1{font-family:Manrope,system-ui,sans-serif;font-size:clamp(1.5rem,4vw,2rem);"
+        "line-height:1.15;letter-spacing:-.02em;margin:1rem 0 .5rem}"
+        "p.reason{font-size:1rem;line-height:1.6;color:var(--w-muted);margin:0 auto;max-width:26rem}"
+        ".retry-hint{font-size:.8rem;color:var(--w-muted);margin:1.25rem 0 0}"
+        ".actions{margin-top:1.75rem;display:flex;justify-content:center}"
+        ".retry{display:inline-flex;align-items:center;justify-content:center;gap:.5rem;"
+        "min-height:2.75rem;padding:0 1.5rem;border-radius:.75rem;text-decoration:none;"
+        "font-weight:600;font-size:.95rem;background:var(--w-accent);color:var(--w-canvas);"
+        "box-shadow:0 12px 28px var(--w-glow);transition:transform .18s ease,filter .18s ease}"
+        ".retry:hover{filter:brightness(1.06)}"
+        ".retry:active{transform:scale(.99)}"
+        ".retry:focus-visible{outline:2px solid var(--w-accent);outline-offset:3px}"
+        "svg{width:1rem;height:1rem;flex-shrink:0}"
+        "</style></head><body class=\"msm-wartungsseite\"><main>"
+        "<section class=\"card\" aria-labelledby=\"wartung-titel\">"
+        f"<img class=\"logo\" src=\"{safe_logo}\" alt=\"{safe_brand}\" width=\"80\" height=\"80\">"
+        f"<p class=\"brand\">{safe_brand}</p>{tagline_html}"
+        "<span class=\"badge\"><span class=\"dot\" aria-hidden=\"true\"></span>Wartung</span>"
+        f"<h1 id=\"wartung-titel\">{safe_title}</h1>"
+        f"<p class=\"reason\">{safe_reason}</p>"
+        f"<p class=\"retry-hint\">Erneuter Versuch in etwa {int(retry_after)} Sekunden.</p>"
+        "<div class=\"actions\"><a class=\"retry\" href=\"\">"
+        "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" "
+        "stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\">"
+        "<path d=\"M21 12a9 9 0 1 1-2.64-6.36\"/><path d=\"M21 3v6h-6\"/></svg>"
+        "Erneut versuchen</a></div>"
+        "</section></main></body></html>"
     ).encode("utf-8")
 
 
@@ -161,6 +249,7 @@ class PanelMaintenanceMiddleware:
             return
 
         retry_after = int(state.get("retry_after_seconds") or 300)
+        branding = _branding_payload()
         is_api = path.startswith("/api/")
         if is_api:
             body = json.dumps(
@@ -168,7 +257,11 @@ class PanelMaintenanceMiddleware:
                     "detail": {
                         "code": "panel_maintenance",
                         "message": "Panel befindet sich in Wartung",
+                        "title": state.get("title"),
+                        "public_reason": state.get("public_reason"),
+                        "ends_at": state.get("ends_at"),
                         "retry_after_seconds": retry_after,
+                        "branding": branding,
                     }
                 }
             ).encode("utf-8")
@@ -178,6 +271,7 @@ class PanelMaintenanceMiddleware:
                 state.get("title") or "Wartung",
                 state.get("public_reason"),
                 retry_after,
+                branding,
             )
             content_type = "text/html; charset=utf-8"
 

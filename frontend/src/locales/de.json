@@ -1,4 +1,15 @@
 {
+  "wartungsseite": {
+    "brandDefault": "Maunting Service Manager",
+    "badge": "Wartung",
+    "defaultTitle": "Wartung läuft",
+    "defaultReason": "Das Panel wird gerade gewartet. Bitte versuche es gleich erneut.",
+    "endsAt": "Voraussichtlich wieder verfügbar: {zeit}",
+    "retry": "Erneut versuchen",
+    "checking": "Wird geprüft …",
+    "stillActive": "Die Wartung ist noch aktiv.",
+    "retryFailed": "Der Status konnte nicht abgefragt werden. Bitte versuche es später erneut."
+  },
   "captcha": {
     "altcha": {
       "label": "Ich bin ein Mensch",
