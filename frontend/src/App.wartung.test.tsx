@@ -183,7 +183,7 @@ describe('Panel-Wartung: normale Nutzer sehen eine echte Wartungsseite', () => {
     expect(screen.queryByTestId('panel-wartung-banner')).not.toBeInTheDocument()
   })
 
-  it('zeigt den Beenden-Knopf auf der Wartungsseite nur mit Berechtigung und fuehrt danach zum Panel', async () => {
+  it('zeigt auf der Wartungsseite auch fuer Betreiber keinen Beenden-Knopf', async () => {
     usePanelWartungStore.getState().melde({
       code: 'panel_maintenance',
       title: 'Systemupdate',
@@ -199,11 +199,9 @@ describe('Panel-Wartung: normale Nutzer sehen eine echte Wartungsseite', () => {
 
     render(<WartungsSeite />)
 
-    fireEvent.click(screen.getByRole('button', { name: i18n.t('wartungsseite.endAction') }))
-
-    expect(await screen.findByRole('heading', { name: i18n.t('wartungsseite.endedTitle') })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: i18n.t('wartungsseite.toPanel') })).toBeInTheDocument()
-    expect(usePanelWartungStore.getState().aktiv).toBe(false)
+    expect(screen.getByRole('heading', { name: 'Systemupdate' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: i18n.t('wartungsseite.retry') })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: i18n.t('wartungsseite.endAction') })).not.toBeInTheDocument()
   })
 
   it('fuehrt nach Ende der Wartung ueber Wiederholen zurueck in die Anwendung', async () => {

@@ -9,9 +9,6 @@
     "endAction": "End maintenance",
     "ending": "Ending …",
     "endFailed": "Maintenance could not be ended.",
-    "endedTitle": "Maintenance ended",
-    "endedText": "Maintenance has ended. You can use the panel again.",
-    "toPanel": "Go to panel",
     "retry": "Try again",
     "checking": "Checking …",
     "stillActive": "Maintenance is still active.",
@@ -4188,6 +4185,10 @@
     "monitoring_operator_manage": {
       "title": "Manage operator monitoring",
       "desc": "Allows managing operator monitoring, the operator status page, operator maintenance and operator alerts."
+    },
+    "panel_maintenance_access": {
+      "title": "Access during panel maintenance",
+      "desc": "Allows operators to keep using the panel during maintenance, see the notice banner and end the maintenance."
     },
     "cosmetics_use": {
       "title": "Use cosmetics",

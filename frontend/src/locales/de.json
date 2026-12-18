@@ -9,9 +9,6 @@
     "endAction": "Wartung beenden",
     "ending": "Wird beendet …",
     "endFailed": "Die Wartung konnte nicht beendet werden.",
-    "endedTitle": "Wartung beendet",
-    "endedText": "Die Wartung ist beendet. Du kannst das Panel wieder benutzen.",
-    "toPanel": "Zum Panel",
     "retry": "Erneut versuchen",
     "checking": "Wird geprüft …",
     "stillActive": "Die Wartung ist noch aktiv.",
@@ -4188,6 +4185,10 @@
     "monitoring_operator_manage": {
       "title": "Betreiber-Monitoring verwalten",
       "desc": "Erlaubt das Verwalten des Betreiber-Monitorings, der Betreiber-Statusseite, der Betreiber-Wartungen und der Betreiber-Alarme."
+    },
+    "panel_maintenance_access": {
+      "title": "Während Panel-Wartung zugreifen",
+      "desc": "Erlaubt Betreibern, das Panel während einer Panel-Wartung weiter zu nutzen, den Hinweisbanner zu sehen und die Wartung zu beenden."
     },
     "cosmetics_use": {
       "title": "Cosmetics verwenden",
