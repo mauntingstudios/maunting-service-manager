@@ -80,7 +80,7 @@ function ChannelDialog({
 
   return (
     <Dialog open={open} onOpenChange={(next) => { if (!next) onClose() }}>
-      <DialogContent aria-label={heading}>
+      <DialogContent aria-label={heading} className="max-h-[calc(100dvh-2rem)] overflow-y-auto">
         <form
           onSubmit={(event) => {
             event.preventDefault()
@@ -95,7 +95,7 @@ function ChannelDialog({
           }}
           className="space-y-4 p-6"
         >
-          <h2 className="font-headline text-headline-sm text-primary">{heading}</h2>
+          <h2 className="pr-10 font-headline text-headline-sm text-primary">{heading}</h2>
           {!channel && (
             <div>
               <label className="mb-1.5 block font-label-md text-label-md uppercase tracking-wider text-on-surface-variant">

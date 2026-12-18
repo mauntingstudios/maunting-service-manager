@@ -188,10 +188,17 @@ describe('Wartung im Kundenbereich', () => {
     await screen.findByText('Game Eins')
     fireEvent.click(screen.getByRole('button', { name: /Wartung planen/ }))
     const dialog = await screen.findByRole('dialog', { name: 'Wartung planen' })
-    const startField = within(dialog).getByLabelText('Startzeit')
-    fireEvent.change(startField, { target: { value: '2026-12-18T10:00' } })
+    expect(dialog.querySelector('input[type="datetime-local"]')).toBeNull()
+    const form = dialog.querySelector('form')
+    expect(form?.className).toContain('p-6')
+    fireEvent.click(within(dialog).getByLabelText('Startzeit'))
+    const calendars = screen.getAllByRole('dialog')
+    const calendar = calendars[calendars.length - 1]
+    fireEvent.click(within(calendar).getByRole('button', { name: '15' }))
     fireEvent.click(within(dialog).getByRole('button', { name: 'Einplanen' }))
 
+    const now = new Date()
+    const expectedStart = new Date(now.getFullYear(), now.getMonth(), 15, 12, 0).toISOString()
     await waitFor(() => {
       expect(confirm).toHaveBeenCalledWith(
         expect.objectContaining({ title: 'Wartung planen?', danger: true }),
@@ -202,7 +209,7 @@ describe('Wartung im Kundenbereich', () => {
       )
       expect(schedule).toBeDefined()
       const body = JSON.parse(String(schedule?.[1]?.body))
-      expect(body.starts_at).toBe(new Date('2026-12-18T10:00').toISOString())
+      expect(body.starts_at).toBe(expectedStart)
       expect(body.restart_on_end).toBe(false)
     })
   })

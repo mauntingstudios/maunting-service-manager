@@ -74,9 +74,9 @@ function IncidentDialog({ open, scope, busy, onClose, onSubmit }: IncidentDialog
 
   return (
     <Dialog open={open} onOpenChange={(next) => { if (!next) onClose() }}>
-      <DialogContent aria-label={t('monitoring.incidents.addTitle')}>
-        <form onSubmit={submit} className="space-y-4">
-          <h2 className="font-headline text-headline-sm text-primary">
+      <DialogContent aria-label={t('monitoring.incidents.addTitle')} className="max-h-[calc(100dvh-2rem)] overflow-y-auto">
+        <form onSubmit={submit} className="space-y-4 p-6">
+          <h2 className="pr-10 font-headline text-headline-sm text-primary">
             {t('monitoring.incidents.addTitle')}
           </h2>
           <Input
@@ -174,9 +174,9 @@ function IncidentUpdateDialog({
 
   return (
     <Dialog open={open} onOpenChange={(next) => { if (!next) onClose() }}>
-      <DialogContent aria-label={t('monitoring.incidents.updateTitle')}>
-        <form onSubmit={submit} className="space-y-4">
-          <h2 className="font-headline text-headline-sm text-primary">
+      <DialogContent aria-label={t('monitoring.incidents.updateTitle')} className="max-h-[calc(100dvh-2rem)] overflow-y-auto">
+        <form onSubmit={submit} className="space-y-4 p-6">
+          <h2 className="pr-10 font-headline text-headline-sm text-primary">
             {t('monitoring.incidents.updateTitle')}
           </h2>
           <div>

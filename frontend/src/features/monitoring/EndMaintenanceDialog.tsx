@@ -47,7 +47,7 @@ export function EndMaintenanceDialog({
 
   return (
     <Dialog open={open} onOpenChange={(next) => { if (!next) onClose() }}>
-      <DialogContent aria-label={heading}>
+      <DialogContent aria-label={heading} className="max-h-[calc(100dvh-2rem)] overflow-y-auto">
         <form
           onSubmit={(event) => {
             event.preventDefault()
@@ -55,9 +55,9 @@ export function EndMaintenanceDialog({
             if (showRestartServers) payload.restart_servers = restartServers
             void onSubmit(payload)
           }}
-          className="space-y-4"
+          className="space-y-4 p-6"
         >
-          <div>
+          <div className="pr-10">
             <h2 className="font-headline text-headline-sm text-primary">{heading}</h2>
             <p className="mt-1 text-sm text-on-surface-variant">{description}</p>
             <p className="mt-1 text-xs text-on-surface-variant">
