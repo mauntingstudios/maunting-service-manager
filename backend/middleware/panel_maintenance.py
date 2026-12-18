@@ -17,6 +17,8 @@ from typing import Any
 from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from middleware.cors import cors_headers_for_origin
+
 _EXEMPT_PREFIXES = (
     "/api/auth/",
     "/api/health",
@@ -283,6 +285,8 @@ class PanelMaintenanceMiddleware:
                 (b"cache-control", b"no-store"),
             ]
         )
+        for name, value in cors_headers_for_origin(_header_value(scope, "origin")).items():
+            headers[name] = value
         status_phrase = HTTPStatus(503).phrase
         await send(
             {

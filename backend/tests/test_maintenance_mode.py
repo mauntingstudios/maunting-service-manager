@@ -20,6 +20,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 from starlette.websockets import WebSocketDisconnect
 
+import config
 from cookies import lies_zugangstoken
 from models import (
     AiActionProposal,
@@ -1075,6 +1076,71 @@ def test_panel_maintenance_api_and_page_tragen_branding_und_oeffentlichen_grund(
         PanelSettingsService.set("brand_tagline", "", db=db)
         db.commit()
         PanelSettingsService.invalidate_cache()
+
+
+def test_panel_maintenance_traegt_cors_kopf_fuer_erlaubte_origin(
+    db: Session,
+    client: TestClient,
+    owner_cookies: dict,
+    user_cookies: dict,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    allowed_origin = "https://msm.mauntingstudios.de"
+    monkeypatch.setattr(
+        config.settings, "cors_allowed_origins", allowed_origin, raising=False
+    )
+    ends_at = datetime.now(timezone.utc) + timedelta(seconds=120)
+    res = client.post(
+        "/api/monitoring/operator/maintenance/panel/start",
+        cookies=owner_cookies,
+        headers=_csrf(owner_cookies),
+        json={"public_reason": "Systemupdate", "ends_at": ends_at.isoformat()},
+    )
+    assert res.status_code == 200, res.text
+    db.commit()
+    try:
+        api = client.get(
+            "/api/settings/public",
+            cookies=user_cookies,
+            headers={"Origin": allowed_origin},
+        )
+        assert api.status_code == 503
+        assert api.headers["access-control-allow-origin"] == allowed_origin
+        assert api.headers["access-control-allow-credentials"] == "true"
+        assert "origin" in api.headers["vary"].lower()
+        assert "retry-after" in api.headers["access-control-expose-headers"].lower()
+
+        page = client.get("/", cookies=user_cookies, headers={"Origin": allowed_origin})
+        assert page.status_code == 503
+        assert page.headers["access-control-allow-origin"] == allowed_origin
+        assert page.headers["access-control-allow-credentials"] == "true"
+
+        denied = client.get(
+            "/api/settings/public",
+            cookies=user_cookies,
+            headers={"Origin": "https://evil.example"},
+        )
+        assert denied.status_code == 503
+        assert "access-control-allow-origin" not in denied.headers
+        assert "origin" in denied.headers["vary"].lower()
+
+        preflight = client.options(
+            "/api/settings/public",
+            headers={
+                "Origin": "http://localhost:3000",
+                "Access-Control-Request-Method": "GET",
+            },
+        )
+        assert preflight.status_code == 200
+        assert preflight.headers["access-control-allow-origin"] == "http://localhost:3000"
+    finally:
+        ended = client.post(
+            "/api/monitoring/operator/maintenance/panel/end",
+            cookies=owner_cookies,
+            headers=_csrf(owner_cookies),
+            json={},
+        )
+        assert ended.status_code == 200
 
 
 def test_panel_maintenance_blocks_websockets_for_non_operators(

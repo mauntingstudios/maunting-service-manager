@@ -270,6 +270,13 @@ class DynamicCORSMiddleware(CORSMiddleware):
 from fastapi.exceptions import RequestValidationError
 from errors import status_to_error_code
 from middleware.body_limit import BodyLimitMiddleware
+from middleware.cors import (
+    CORS_ALLOW_HEADERS,
+    CORS_ALLOW_METHODS,
+    CORS_EXPOSE_HEADERS,
+    CORS_MAX_AGE,
+    cors_headers_for_origin,
+)
 from middleware.panel_maintenance import PanelMaintenanceMiddleware
 from middleware.request_id import RequestIDMiddleware, get_request_id
 
@@ -287,33 +294,15 @@ app.add_middleware(
     DynamicCORSMiddleware,
     allow_origins=_cors_origins,
     allow_credentials=True,
-    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allow_headers=["*"],
-    expose_headers=[
-        "X-CSRF-Token",
-        "Content-Disposition",
-        "Content-Type",
-        "X-Conversation-ID",
-        "X-MSM-Dump-Size",
-        "X-MSM-Dump-SHA256",
-        "X-MSM-Export-Truncated",
-        "X-Request-ID",
-    ],
-    max_age=86400,
+    allow_methods=CORS_ALLOW_METHODS,
+    allow_headers=CORS_ALLOW_HEADERS,
+    expose_headers=CORS_EXPOSE_HEADERS,
+    max_age=CORS_MAX_AGE,
 )
 
 
 def _cors_headers_for_request(request: Request) -> dict[str, str]:
-    origin = request.headers.get("origin")
-    if not origin:
-        return {}
-    if origin in _cors_origins or is_localhost_origin_allowed(origin):
-        return {
-            "Access-Control-Allow-Origin": origin,
-            "Access-Control-Allow-Credentials": "true",
-            "Access-Control-Expose-Headers": "X-CSRF-Token, Content-Disposition, Content-Type, X-Conversation-ID, X-MSM-Dump-Size, X-Request-ID",
-        }
-    return {}
+    return cors_headers_for_origin(request.headers.get("origin"))
 
 
 @app.exception_handler(Exception)
