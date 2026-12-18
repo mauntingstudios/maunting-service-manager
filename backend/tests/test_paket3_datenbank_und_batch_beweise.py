@@ -325,6 +325,9 @@ def test_list_servers_constant_queries_and_status_zero_writes(
         return created
 
     _seed_servers(2)
+    # Panel-Wartungscache einmalig vorwaermen (nach clean_db ist er kalt);
+    # gemessen wird der stationaere O(1)-Query-Vertrag je /api/servers-Request.
+    assert_ok(client.get("/api/servers", cookies=owner_cookies))
     q_2 = _count_queries(lambda: assert_ok(client.get("/api/servers", cookies=owner_cookies)))
 
     _seed_servers(18)  # jetzt 20 Server

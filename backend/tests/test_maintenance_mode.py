@@ -1474,6 +1474,87 @@ def test_panel_maintenance_unlesbare_db_blockiert_nicht_dauerhaft(
         assert ended.status_code == 200, ended.text
 
 
+def test_panel_maintenance_cache_spart_queries_und_reagiert_sofort_auf_drain_wechsel(
+    db: Session,
+    client: TestClient,
+    user_cookies: dict,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = 0
+    fake_now = [1000.0]
+    orig_load = monitoring_maintenance_service._load_panel_maintenance_state
+
+    def _counted_load(session: Session):
+        nonlocal calls
+        calls += 1
+        return orig_load(session)
+
+    monkeypatch.setattr(
+        monitoring_maintenance_service, "_load_panel_maintenance_state", _counted_load
+    )
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(
+        monitoring_maintenance_service,
+        "time",
+        SimpleNamespace(monotonic=lambda: fake_now[0]),
+    )
+    monitoring_maintenance_service.invalidate_panel_cache()
+
+    # Normalfall ohne Drain: erster Aufruf laedt einmal, Folgeaufrufe nutzen Cache
+    # auch jenseits des bisherigen 2s-Intervalls (30s TTL).
+    assert monitoring_maintenance_service.get_panel_maintenance_state() is None
+    fake_now[0] += 5.0
+    assert monitoring_maintenance_service.get_panel_maintenance_state() is None
+    assert calls == 1
+
+    # Fremder Worker aktiviert Wartungsfenster + Drain ohne lokale Cache-Invalidierung:
+    # Drain-Wechsel False -> True erzwingt sofortigen DB-Abruf.
+    window = monitoring_maintenance_service.MonitoringMaintenanceWindow(
+        scope="panel",
+        status="active",
+        title="Fremd-Wartung",
+        starts_at=datetime.now(timezone.utc) - timedelta(seconds=5),
+    )
+    db.add(window)
+    db.commit()
+    drain_service.enable_drain(
+        reason=monitoring_maintenance_service.PANEL_MAINTENANCE_DRAIN_REASON,
+        ttl_seconds=monitoring_maintenance_service.PANEL_DRAIN_TTL_SECONDS,
+    )
+    try:
+        blocked = client.get("/api/settings/public", cookies=user_cookies)
+        assert blocked.status_code == 503
+        assert blocked.json()["detail"]["code"] == "panel_maintenance"
+        assert calls == 2
+
+        # Drain verschwindet, DB-Fenster bleibt aktiv: Drain-Wechsel True -> False
+        # prueft DB erneut, sperrt weiter und erneuert den Drain.
+        drain_service.disable_drain()
+        still_blocked = client.get("/api/settings/public", cookies=user_cookies)
+        assert still_blocked.status_code == 503
+        assert still_blocked.json()["detail"]["code"] == "panel_maintenance"
+        assert calls == 3
+        renewed = drain_service.read_drain_state()
+        assert renewed is not None
+        assert renewed["reason"] == monitoring_maintenance_service.PANEL_MAINTENANCE_DRAIN_REASON
+
+        # Fremder Worker beendet Wartungsfenster und entfernt Drain: kein 503,
+        # kein Wiederbeleben des Drain-Flags.
+        window.status = "ended"
+        db.commit()
+        drain_service.disable_drain()
+        recovered = client.get("/api/settings/public", cookies=user_cookies)
+        assert recovered.status_code == 200
+        assert calls == 4
+        assert drain_service.read_drain_state() is None
+    finally:
+        window.status = "ended"
+        db.commit()
+        drain_service.disable_drain()
+        monitoring_maintenance_service.invalidate_panel_cache()
+
+
 # ── KI-Werkzeuge ────────────────────────────────────────────────────────────
 
 
