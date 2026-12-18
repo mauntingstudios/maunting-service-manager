@@ -3,14 +3,14 @@
 {% block body %}
 <header class="site-header">
   <div class="wrap header-inner">
-    {% if branding.logo_url %}
-    <img class="brand-logo" src="{{ branding.logo_url }}" alt="{{ brand_name }}" width="44" height="44">
-    {% else %}
-    <span class="brand-mark" aria-hidden="true">{{ brand_name[:1] }}</span>
-    {% endif %}
-    <div class="brand-text">
-      <h1 class="brand-name">{{ brand_name }}</h1>
-      {% if branding.tagline %}<p class="brand-tagline">{{ branding.tagline }}</p>{% endif %}
+    <div class="brand-cluster">
+      {% if brand_logo_url %}
+      <img class="brand-logo" src="{{ brand_logo_url }}" alt="{{ brand_name }}" width="40" height="40">
+      {% endif %}
+      <div class="brand-text">
+        <h1 class="brand-name">{{ brand_name }}</h1>
+        {% if branding.tagline %}<p class="brand-tagline">{{ branding.tagline }}</p>{% endif %}
+      </div>
     </div>
     <span class="header-chip" aria-hidden="true">Status</span>
   </div>
@@ -135,7 +135,7 @@
 </main>
 <footer class="site-footer">
   <div class="wrap footer-inner">
-    <p>{{ brand_name }} · Statusseite ohne Tracking</p>
+    <p>{{ brand_name }} · Statusseite ohne Tracking{% if privacy_url %} · <a href="{{ privacy_url }}">Datenschutz</a>{% endif %}</p>
   </div>
 </footer>
 {% endblock %}

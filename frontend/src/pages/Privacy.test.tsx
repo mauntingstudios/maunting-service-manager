@@ -151,12 +151,18 @@ describe('Privacy page', () => {
    * ist praktisch eine stille Aenderung — deshalb haengt die Zusage hier an den
    * konkreten Werten und nicht an "irgendeiner" Version.
    */
-  it('weist die Fassung 3.51 vom 2026-12-02 aus (Custom-KI, CalDAV-SSRF, signierte Schluessel und Android/WebPush)', () => {
+  it('weist die Fassung 3.53 vom 2026-12-18 aus (Statusseiten ohne IP-Logs, Branding, Hintergrund)', () => {
     const { container } = renderPrivacy();
 
     expect(
-      screen.getByText(new RegExp(`${i18n.t('privacyPolicy.versionLabel')}\\s+v?3\\.51`)),
+      screen.getByText(new RegExp(`${i18n.t('privacyPolicy.versionLabel')}\\s+v?3\\.53`)),
     ).toBeInTheDocument();
+    expect(i18n.t('privacyPolicy.sections.storage.items.statusPages', { lng: 'de' })).toMatch(/Uvicorn-Filter/);
+    expect(i18n.t('privacyPolicy.sections.storage.items.statusPages', { lng: 'de' })).toMatch(/output discard/);
+    expect(i18n.t('privacyPolicy.sections.storage.items.statusPages', { lng: 'en' })).toMatch(/Uvicorn filter/);
+    expect(i18n.t('privacyPolicy.sections.storage.items.statusPages', { lng: 'de' })).toMatch(/eigenen Status-Domains/);
+    expect(i18n.t('privacyPolicy.sections.storage.items.statusPages', { lng: 'en' })).toMatch(/custom status domains/);
+    expect(screen.getByText(i18n.t('privacyPolicy.sections.storage.items.statusPages'))).toBeInTheDocument();
     expect(i18n.t('privacyPolicy.sections.ai.items.customProviders', { lng: 'de' })).toMatch(/niemals still auf einen externen Cloud-Anbieter aus/);
     expect(i18n.t('privacyPolicy.sections.ai.items.customProviders', { lng: 'en' })).toMatch(/never falls back silently to an external cloud provider/i);
     expect(i18n.t('privacyPolicy.sections.ai.items.calendars', { lng: 'de' })).toMatch(/SSRF-Prüfung/);

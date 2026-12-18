@@ -5,7 +5,7 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlparse
 
-from fastapi import APIRouter, Depends, File, Header, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Header, HTTPException, Response, UploadFile
 from pydantic import BaseModel, Field, StrictInt
 from sqlalchemy.orm import Session
 
@@ -29,7 +29,7 @@ from schemas.panel_settings import (
     SEASON_WINDOW_DEFAULTS,
 )
 from models import User
-from services import audit_service, branding_service, vault_blob_service
+from services import audit_service, branding_service, season_service, vault_blob_service
 from services.media_gallery_service import build_webp_response
 from services.panel_settings_service import (
     MONITORING_ALERT_DEFAULTS,
@@ -90,81 +90,18 @@ from services import singra_widget_install_service as singra_install
 
 router = APIRouter(prefix="/api/settings", tags=["settings"])
 
-# Saisonale Akzente: Die Modi und Fenster sind einfach genug, um sie als
-# Zeichenketten in den bestehenden Panel-Einstellungen zu halten. Die Fenster
-# gelten jaehrlich und werden auf den Geraeten in Ortszeit ausgewertet.
-SEASON_MODES = ("off", "auto", "on")
-_SEASON_WINDOW = re.compile(
-    r"^(?P<month>0[1-9]|1[0-2])-(?P<day>0[1-9]|[12][0-9]|3[01])"
-    r"T(?P<hour>[01][0-9]|2[0-3]):(?P<minute>[0-5][0-9])$"
-)
-
-
-def _season_mode(value: str | None, default: str = "auto") -> str:
-    """Liest einen gespeicherten Modus und faellt bei Altbestand auf den Default zurueck."""
-    mode = (value or "").strip().lower()
-    return mode if mode in SEASON_MODES else default
-
-
-def _parse_season_window(value: object) -> str | None:
-    """Liest ein jaehrliches Fenster oder gibt ``None`` zurueck."""
-    text = str(value).strip()
-    match = _SEASON_WINDOW.fullmatch(text)
-    if not match:
-        return None
-    try:
-        # 2000 ist ein Schaltjahr; so bleibt der 29.02. ein gueltiger Tag.
-        datetime(2000, int(match.group("month")), int(match.group("day")))
-    except ValueError:
-        return None
-    return text
-
-
-def _season_window(value: str | None, default: str) -> str:
-    """Gibt ein gespeichertes Fenster nur zurueck, wenn es noch gueltig ist."""
-    return _parse_season_window(value) or default
+SEASON_MODES = season_service.SEASON_MODES
 
 
 def _validate_season_window(value: object) -> str:
     """Prueft ein jaehrliches Fenster im Format ``MM-DDTHH:MM``."""
-    text = _parse_season_window(value)
+    text = season_service.parse_season_window(value)
     if not text:
         raise HTTPException(status_code=400, detail="Ungueltiges Saison-Zeitfenster")
     return text
 
 
-def _seasonal_settings(all_db: dict[str, str]) -> dict:
-    """Die saisonalen Einstellungen als flache, typisierte Werte."""
-    return {
-        "seasonal_enabled": all_db.get("seasonal_enabled", "true") != "false",
-        "season_birthday_mode": _season_mode(all_db.get("season_birthday_mode")),
-        "season_birthday_start": _season_window(
-            all_db.get("season_birthday_start"),
-            SEASON_WINDOW_DEFAULTS["season_birthday_start"],
-        ),
-        "season_birthday_end": _season_window(
-            all_db.get("season_birthday_end"),
-            SEASON_WINDOW_DEFAULTS["season_birthday_end"],
-        ),
-        "season_halloween_mode": _season_mode(all_db.get("season_halloween_mode")),
-        "season_halloween_start": _season_window(
-            all_db.get("season_halloween_start"),
-            SEASON_WINDOW_DEFAULTS["season_halloween_start"],
-        ),
-        "season_halloween_end": _season_window(
-            all_db.get("season_halloween_end"),
-            SEASON_WINDOW_DEFAULTS["season_halloween_end"],
-        ),
-        "season_christmas_mode": _season_mode(all_db.get("season_christmas_mode")),
-        "season_christmas_start": _season_window(
-            all_db.get("season_christmas_start"),
-            SEASON_WINDOW_DEFAULTS["season_christmas_start"],
-        ),
-        "season_christmas_end": _season_window(
-            all_db.get("season_christmas_end"),
-            SEASON_WINDOW_DEFAULTS["season_christmas_end"],
-        ),
-    }
+_seasonal_settings = season_service.get_seasonal_settings
 
 
 def _mask_secret(value: str) -> str:
@@ -1203,6 +1140,39 @@ def get_public_branding_logo(
         if_none_match=if_none_match,
         versioned=bool(v),
     )
+
+
+@router.get("/public/branding/icon/{kind}")
+def get_public_branding_icon(
+    kind: str,
+    v: str | None = None,
+    if_none_match: str | None = Header(None),
+    db: Session = Depends(get_db),
+):
+    """Liefert Favicon/App-Icon abgeleitet aus dem aktuellen Branding- oder Saisonlogo."""
+    from models import PanelSetting
+
+    all_db = {row.key: row.value for row in db.query(PanelSetting).all()}
+    active = season_service.active_season(all_db)
+    try:
+        found = branding_service.resolve_effective_icon_bytes(kind, all_db, active_season=active)
+    except branding_service.BrandingValidationError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    if found is None:
+        raise HTTPException(status_code=404, detail="Kein Icon verfuegbar")
+    data, media_type, version = found
+    etag = f'"{version}"'
+    headers = {
+        "ETag": etag,
+        "Cache-Control": (
+            "public, max-age=31536000, immutable"
+            if v and v == version
+            else "public, no-cache"
+        ),
+    }
+    if if_none_match and etag in {tag.strip() for tag in if_none_match.split(",")}:
+        return Response(status_code=304, headers=headers)
+    return Response(content=data, media_type=media_type, headers=headers)
 
 
 @router.post("/branding/logo/{slot}")

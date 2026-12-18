@@ -1,6 +1,8 @@
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+import logging
 import os
+import re
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -517,6 +519,50 @@ def _build_csp(*, docs_page: bool) -> str:
     return csp
 
 
+_SERVER_STATUS_PATH_RE = re.compile(r"^/\d+/status/?$")
+
+
+class StatusAccessLogFilter(logging.Filter):
+    """Unterdrueckt Uvicorn-Access-Logs (inkl. Besucher-IP) fuer oeffentliche Statusseiten."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        # Status-Hosts (Custom-Domain, <slug>.<zone>) liefern /, Icons und 404
+        # auf eigenen Pfaden aus; der Host steht nicht im Logeintrag, daher
+        # markiert die StatusHostMiddleware die laufende Anfrage im Kontext.
+        from middleware.status_host import is_status_host_request
+
+        if is_status_host_request():
+            return False
+        args = record.args
+        raw_path = ""
+        if isinstance(args, tuple) and len(args) >= 3:
+            raw_path = str(args[2] or "")
+        else:
+            msg = record.getMessage()
+            match = re.search(r'"(?:GET|HEAD|POST|PUT|DELETE|OPTIONS)\s+([^\s?]+)', msg)
+            if match:
+                raw_path = match.group(1)
+        path = raw_path.split("?", 1)[0]
+        if (
+            path == "/status"
+            or path.startswith("/status/")
+            or path.startswith("/s/")
+            or _SERVER_STATUS_PATH_RE.match(path)
+            or path in ("/robots.txt", "/sitemap.xml", "/badge.svg")
+        ):
+            return False
+        return True
+
+
+def _install_status_access_log_filter() -> None:
+    access_logger = logging.getLogger("uvicorn.access")
+    if not any(isinstance(f, StatusAccessLogFilter) for f in access_logger.filters):
+        access_logger.addFilter(StatusAccessLogFilter())
+
+
+_install_status_access_log_filter()
+
+
 class SecurityHeadersMiddleware:
     """Reine ASGI-Middleware für Security-Header, CSP und Cache-Control.
 
@@ -533,7 +579,12 @@ class SecurityHeadersMiddleware:
 
         path = scope.get("path") or ""
         docs_page = path in _API_DOCS_PATHS
-        status_path = path == "/status" or path.startswith("/status/") or path.startswith("/s/")
+        status_path = (
+            path == "/status"
+            or path.startswith("/status/")
+            or path.startswith("/s/")
+            or bool(_SERVER_STATUS_PATH_RE.match(path))
+        )
         status_embed = path == "/status/embed"
 
         async def send_with_headers(message: Message) -> None:

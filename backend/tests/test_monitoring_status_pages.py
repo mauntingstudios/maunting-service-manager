@@ -329,7 +329,7 @@ def test_operator_status_ssr_seo_content_and_no_leaks(
     ):
         assert forbidden not in html, forbidden
     _no_external_assets(html)
-    assert 'href="/status/status.css"' in html
+    assert 'href="/status/status.css' in html
     assert "set-cookie" not in {k.lower() for k in res.headers}
 
 
@@ -1140,6 +1140,9 @@ def test_status_hosts_only_serve_status_paths_and_vhost_limits_paths(
     )
     assert "request_body {" in vhost
     assert "max_size 1MB" in vhost
+    assert "handle /badge.svg {" in vhost
+    assert "handle /favicon.ico {" in vhost
+    assert "handle /apple-touch-icon.png {" in vhost
     assert "handle /status* {" in vhost
     assert "handle /s/* {" in vhost
     assert "handle {" in vhost
@@ -1371,3 +1374,447 @@ def test_apply_status_vhost_fallback_checks_validate_and_reload(
     assert ok.success is True
     assert target.exists()
     assert [cmd[:2] for cmd in calls] == [["caddy", "validate"], ["caddy", "reload"]]
+
+
+# ── Branding, Favicon, Hintergrund, Saison, Mobile & Access-Log-Datenschutz ──
+
+
+def _sample_png_bytes(color: tuple[int, int, int, int] = (25, 160, 210, 255)) -> bytes:
+    import io
+    from PIL import Image
+
+    img = Image.new("RGBA", (96, 64), color)
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def test_operator_branding_logo_and_derived_icons_in_realtime(
+    db: Session, client: TestClient, owner_cookies: dict, csrf_token: str, tmp_path: Path, monkeypatch
+) -> None:
+    from services import branding_service, season_service
+
+    monkeypatch.setattr(settings, "branding_dir", str(tmp_path / "branding"))
+    monkeypatch.setattr(
+        season_service,
+        "_now",
+        lambda: datetime(2026, 7, 15, 14, 0, tzinfo=timezone.utc),
+    )
+    _make_operator_page(db, title="")
+
+    # Standard ohne Whitelabeling: echtes Logo + Favicon, kein nacktes "M"-Kaestchen
+    std = client.get("/status")
+    assert std.status_code == 200
+    assert 'class="brand-logo"' in std.text
+    assert 'class="brand-mark"' not in std.text
+    assert '/status/brand-logo?v=' in std.text
+    assert '<link rel="icon" href="/status/favicon.ico?v=' in std.text
+    assert '<link rel="apple-touch-icon" href="/status/apple-touch-icon.png?v=' in std.text
+    assert "style=" not in std.text.lower()
+    _no_external_assets(std.text)
+
+    # Whitelabel-Name + eigenes Logo hochladen
+    headers = {"X-CSRF-Token": csrf_token}
+    saved = client.post(
+        "/api/settings",
+        cookies=owner_cookies,
+        headers=headers,
+        json={
+            "brand_name": "NordHost Cloud",
+            "brand_tagline": "Zuverlaessiges Hosting",
+            "brand_season_logo_mode": "disabled",
+        },
+    )
+    assert saved.status_code == 200
+    up = client.post(
+        "/api/settings/branding/logo/default",
+        cookies=owner_cookies,
+        headers=headers,
+        files={"file": ("nordhost.png", _sample_png_bytes(), "image/png")},
+    )
+    assert up.status_code == 200
+
+    # Sofort beim naechsten Reload ohne Cache-Pause aktiv
+    custom = client.get("/status")
+    assert custom.status_code == 200
+    assert "NordHost Cloud" in custom.text
+    assert "Zuverlaessiges Hosting" in custom.text
+    assert "Maunting Service Manager" not in custom.text
+    assert 'class="brand-mark"' not in custom.text
+    assert "/status/brand-logo?v=" in custom.text
+
+    # Logo & abgeleitete Icons (ICO, Apple-Touch, 192px PNG)
+    logo_res = client.get("/status/brand-logo")
+    assert logo_res.status_code == 200
+    assert logo_res.headers["content-type"] == "image/webp"
+    assert logo_res.content[:4] == b"RIFF"
+
+    fav_res = client.get("/status/favicon.ico")
+    assert fav_res.status_code == 200
+    assert fav_res.headers["content-type"] == "image/x-icon"
+    assert fav_res.content[:4] == b"\x00\x00\x01\x00"
+    assert "etag" in fav_res.headers
+    etag = fav_res.headers["etag"]
+    assert client.get("/status/favicon.ico", headers={"If-None-Match": etag}).status_code == 304
+
+    apple_res = client.get("/status/apple-touch-icon.png")
+    assert apple_res.status_code == 200
+    assert apple_res.headers["content-type"] == "image/png"
+    assert apple_res.content[:8] == b"\x89PNG\r\n\x1a\n"
+
+    panel_icon = client.get("/api/settings/public/branding/icon/favicon.ico")
+    assert panel_icon.status_code == 200
+    assert panel_icon.content == fav_res.content
+    assert client.get("/api/settings/public/branding/icon/invalid").status_code == 404
+
+    # Bereinigen
+    branding_service._icon_cache.clear()
+
+
+def test_status_background_day_night_and_seasonal_sync(
+    db: Session, client: TestClient, regular_user: User, monkeypatch
+) -> None:
+    from services import season_service
+
+    _make_operator_page(db)
+    _make_customer_page(db, regular_user, slug="kunde-bg", published=True)
+
+    # Dezember, 21:30 -> Winter, Abend, Weihnachten aktiv
+    monkeypatch.setattr(
+        season_service,
+        "_now",
+        lambda: datetime(2026, 12, 18, 21, 30, tzinfo=timezone.utc),
+    )
+    op = client.get("/status")
+    assert op.status_code == 200
+    assert 'data-season="christmas"' in op.text
+    assert "/status/background/winter/evening.jpg" in op.text
+    assert "status-bg-overlay-abend" in op.text
+    assert "/status/season-particle/christmas.png" in op.text
+    _no_external_assets(op.text)
+
+    # Kundenseite bekommt denselben Hintergrund & Saison, aber kein Betreiber-Branding
+    cu = client.get("/s/kunde-bg")
+    assert cu.status_code == 200
+    assert 'data-season="christmas"' in cu.text
+    assert "/status/background/winter/evening.jpg" in cu.text
+    assert "/status/season-particle/christmas.png" in cu.text
+    assert "/status/brand-logo" not in cu.text
+    assert "Maunting Service Manager" not in cu.text
+    _no_external_assets(cu.text)
+
+    # Asset-Routen liefern die zentralen Bilder direkt und blocken Traversal/unbekannte Namen
+    bg = client.get("/status/background/winter/evening.jpg")
+    assert bg.status_code == 200
+    assert bg.headers["content-type"] == "image/jpeg"
+    assert bg.content[:3] == b"\xff\xd8\xff"
+    particle = client.get("/status/season-particle/christmas.png")
+    assert particle.status_code == 200
+    assert particle.headers["content-type"] == "image/png"
+    assert client.get("/status/background/evil/evening.jpg").status_code == 404
+    assert client.get("/status/season-particle/unknown.png").status_code == 404
+
+    # Juli, 09:00 -> Sommer, Morgen, keine Event-Saison
+    monkeypatch.setattr(
+        season_service,
+        "_now",
+        lambda: datetime(2026, 7, 15, 9, 0, tzinfo=timezone.utc),
+    )
+    summer = client.get("/status")
+    assert summer.status_code == 200
+    assert "data-season=" not in summer.text
+    assert "/status/background/sommer/morning.jpg" in summer.text
+    assert "status-bg-overlay-morgen" in summer.text
+
+
+def test_custom_status_hosts_allow_assets_and_operator_favicon(
+    db: Session, client: TestClient, regular_user: User
+) -> None:
+    _set_setting(db, "monitoring_status_base_domain", "status.example.de")
+    operator = _make_operator_page(db)
+    operator.custom_domain = "status.betreiber.example"
+    operator.custom_domain_verified = True
+    _make_customer_page(db, regular_user, slug="kunde-assets", published=True)
+    db.commit()
+
+    op_host = {"host": "status.betreiber.example"}
+    assert client.get("/status/background/winter/night.jpg", headers=op_host).status_code == 200
+    assert client.get("/status/season-particle/christmas.png", headers=op_host).status_code == 200
+    assert client.get("/status/brand-logo", headers=op_host).status_code == 200
+    assert client.get("/favicon.ico", headers=op_host).status_code == 200
+    assert client.get("/apple-touch-icon.png", headers=op_host).status_code == 200
+
+    cu_host = {"host": "kunde-assets.status.example.de"}
+    assert client.get("/status/background/winter/night.jpg", headers=cu_host).status_code == 200
+    assert client.get("/status/season-particle/christmas.png", headers=cu_host).status_code == 200
+    assert client.get("/status/brand-logo", headers=cu_host).status_code == 404
+    assert client.get("/favicon.ico", headers=cu_host).status_code == 404
+
+
+def test_status_access_log_filter_server_csp_and_mobile_css(
+    db: Session, client: TestClient, regular_user: User, test_server: Server
+) -> None:
+    import logging
+    from main import StatusAccessLogFilter
+
+    flt = StatusAccessLogFilter()
+    for path in (
+        "/status",
+        "/status?foo=1",
+        "/status/brand-logo?v=abc",
+        "/status/favicon.ico",
+        "/status/",
+        "/s/kunde-eins",
+        "/42/status",
+        "/42/status/",
+        "/robots.txt",
+        "/sitemap.xml",
+        "/badge.svg",
+    ):
+        rec = logging.LogRecord(
+            name="uvicorn.access",
+            level=logging.INFO,
+            pathname="",
+            lineno=0,
+            msg='%s - "%s %s HTTP/%s" %d',
+            args=("203.0.113.99:54321", "GET", path, "1.1", 200),
+            exc_info=None,
+        )
+        assert flt.filter(rec) is False, path
+
+    normal = logging.LogRecord(
+        name="uvicorn.access",
+        level=logging.INFO,
+        pathname="",
+        lineno=0,
+        msg='%s - "%s %s HTTP/%s" %d',
+        args=("203.0.113.99:54321", "GET", "/api/health", "1.1", 200),
+        exc_info=None,
+    )
+    assert flt.filter(normal) is True
+
+    # /{server_id}/status bekommt ebenfalls die strikte Status-CSP ohne Skripte
+    page = _make_customer_page(db, regular_user, slug="csp-test", published=True)
+    db.add(
+        MonitoringTarget(
+            scope="customer",
+            probe_type="tcp",
+            name="Server CSP",
+            user_id=regular_user.id,
+            server_id=test_server.id,
+            status_page_id=page.id,
+            public_visible=True,
+            enabled=True,
+        )
+    )
+    db.commit()
+    res = client.get(f"/{test_server.id}/status")
+    assert res.status_code == 200
+    assert "script-src 'none'" in res.headers["content-security-policy"]
+    assert res.headers["referrer-policy"] == "no-referrer"
+
+    # Mobile Pixel-7-Schutz: kein min-width: 2px auf 90 Tagesbalken, overflow-x: clip aktiv
+    css = client.get("/status/status.css").text
+    assert "url(" not in css.lower()
+    assert "overflow-x: clip" in css
+    assert "min-width: 0;" in css
+    assert "min-width: 2px" not in css
+    assert "gap: 1px;" in css
+
+def test_status_host_requests_are_excluded_from_access_log_including_custom_hosts(
+    db: Session, client: TestClient, regular_user: User
+) -> None:
+    import asyncio
+    import logging
+
+    from main import StatusAccessLogFilter
+    from middleware import status_host as status_host_mod
+    from middleware.status_host import StatusHostMiddleware, is_status_host_request
+
+    _set_setting(db, "monitoring_status_base_domain", "status.example.de")
+    operator = _make_operator_page(db)
+    operator.custom_domain = "status.betreiber.example"
+    operator.custom_domain_verified = True
+    db.commit()
+
+    seen: list[bool] = []
+
+    async def inner(scope, receive, send) -> None:
+        seen.append(is_status_host_request())
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"ok"})
+
+    async def noop_send(message) -> None:
+        return None
+
+    mw = StatusHostMiddleware(inner)
+
+    async def run_status_hosts() -> None:
+        for host in ("kunde-marke.status.example.de", "status.betreiber.example"):
+            scope = {
+                "type": "http",
+                "method": "GET",
+                "path": "/",
+                "raw_path": b"/",
+                "query_string": b"",
+                "headers": [(b"host", host.encode("ascii"))],
+            }
+            await mw(scope, None, noop_send)
+
+    asyncio.run(run_status_hosts())
+    assert seen == [True, True]
+    assert is_status_host_request() is False
+
+    flt = StatusAccessLogFilter()
+
+    def record(path: str, status: int = 404) -> logging.LogRecord:
+        return logging.LogRecord(
+            name="uvicorn.access",
+            level=logging.INFO,
+            pathname="",
+            lineno=0,
+            msg='%s - "%s %s HTTP/%s" %d',
+            args=("203.0.113.99:54321", "GET", path, "1.1", status),
+            exc_info=None,
+        )
+
+    # Auf einem Status-Host wird keine Anfrage geloggt (auch /, Icons, 404, Slash).
+    token = status_host_mod._STATUS_HOST_REQUEST.set(True)
+    try:
+        for path in (
+            "/",
+            "/favicon.ico",
+            "/apple-touch-icon.png",
+            "/apple-touch-icon-precomposed.png",
+            "/beliebiger-404-pfad",
+            "/42/status/",
+        ):
+            assert flt.filter(record(path)) is False, path
+    finally:
+        status_host_mod._STATUS_HOST_REQUEST.reset(token)
+
+    # Normale Panel-Pfade (auch / und /favicon.ico auf dem Panel-Host) bleiben im Log.
+    for path in ("/", "/favicon.ico", "/api/health", "/login"):
+        assert flt.filter(record(path, 200)) is True, path
+
+
+def test_status_timezone_uses_panel_time_zone_for_day_night_and_season(monkeypatch) -> None:
+    from services import season_service
+
+    # Server laeuft in UTC: 20:30 UTC ist 21:30 deutscher Winterzeit (CET) -> Abend.
+    monkeypatch.setattr(
+        season_service,
+        "_utc_now",
+        lambda: datetime(2026, 12, 18, 20, 30, tzinfo=timezone.utc),
+    )
+    winter = season_service.dashboard_background()
+    assert winter.phase == "abend"
+    assert winter.phase_file == "evening"
+    assert winter.meteo_season == "winter"
+    assert season_service.active_season({}) == "christmas"
+
+    # Sommerzeit: 20:30 UTC ist 22:30 CEST -> Nacht (in UTC waere es noch Abend).
+    monkeypatch.setattr(
+        season_service,
+        "_utc_now",
+        lambda: datetime(2026, 7, 15, 20, 30, tzinfo=timezone.utc),
+    )
+    summer = season_service.dashboard_background()
+    assert summer.phase == "nacht"
+    assert summer.phase_file == "night"
+    assert summer.meteo_season == "sommer"
+    assert season_service.active_season({}) is None
+
+def test_unhandled_500_on_status_host_writes_no_access_log_with_ip(
+    db: Session, client: TestClient, monkeypatch
+) -> None:
+    import asyncio
+    import logging
+
+    import main as main_mod
+    from services import status_page_service
+
+    _set_setting(db, "monitoring_status_base_domain", "status.example.de")
+    operator = _make_operator_page(db)
+    operator.custom_domain = "status.betreiber.example"
+    operator.custom_domain_verified = True
+    db.commit()
+
+    # Unbehandelte Ausnahme beim Rendern der Betreiber-Statusseite.
+    def kaputt(*args, **kwargs):
+        raise RuntimeError("simulierter Template-/DB-Fehler")
+
+    monkeypatch.setattr(status_page_service, "build_operator_context", kaputt)
+
+    access_logger = logging.getLogger("uvicorn.access")
+    old_level = access_logger.level
+    records: list[logging.LogRecord] = []
+
+    class Sammler(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            records.append(record)
+
+    sammler = Sammler()
+    access_logger.addHandler(sammler)
+    access_logger.setLevel(logging.INFO)
+    try:
+        def anfrage(host: str, path: str) -> int:
+            ergebnis = {"status": 0}
+
+            async def receive():
+                return {"type": "http.request", "body": b"", "more_body": False}
+
+            async def send(message) -> None:
+                if message["type"] == "http.response.start":
+                    ergebnis["status"] = message["status"]
+                    # Gleiche Form wie Uvicorn: Originalpfad und Client-IP.
+                    access_logger.info(
+                        '%s - "%s %s HTTP/%s" %d',
+                        "203.0.113.99:54321",
+                        "GET",
+                        path,
+                        "1.1",
+                        message["status"],
+                    )
+
+            scope = {
+                "type": "http",
+                "asgi": {"version": "3.0", "spec_version": "2.3"},
+                "http_version": "1.1",
+                "method": "GET",
+                "scheme": "http",
+                "path": path,
+                "raw_path": path.encode("ascii"),
+                "query_string": b"",
+                "root_path": "",
+                "headers": [(b"host", host.encode("ascii"))],
+                "client": ("203.0.113.99", 54321),
+                "server": ("127.0.0.1", 8000),
+                "state": {},
+                "app": main_mod.app,
+            }
+            try:
+                asyncio.run(main_mod.app(scope, receive, send))
+            except RuntimeError:
+                # Starlettes ServerErrorMiddleware sendet erst die 500-Antwort
+                # und wirft die Ausnahme danach weiter (wie unter Uvicorn).
+                pass
+            return ergebnis["status"]
+
+        # Custom-Status-Domain, Originalpfad "/": 500, aber kein Access-Log mit IP.
+        assert anfrage("status.betreiber.example", "/") == 500
+        assert records == [], [r.getMessage() for r in records]
+
+        # Zone-Subdomain ebenso.
+        assert anfrage("kunde-marke.status.example.de", "/") in (500, 404)
+        assert records == [], [r.getMessage() for r in records]
+
+        # Panel-Host bleibt im Access-Log.
+        assert anfrage("testserver", "/api/health") == 200
+        assert len(records) == 1
+        assert "203.0.113.99" in records[0].getMessage()
+        assert "/api/health" in records[0].getMessage()
+    finally:
+        access_logger.removeHandler(sammler)
+        access_logger.setLevel(old_level)
+

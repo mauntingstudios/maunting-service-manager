@@ -271,6 +271,7 @@ export function Privacy({ zurueck, zurueckAktion }: { zurueck?: string; zurueckA
           t('privacyPolicy.sections.storage.items.csrf'),
           t('privacyPolicy.sections.storage.items.preferences'),
           t('privacyPolicy.sections.storage.items.offlineNotesAndCalendar'),
+          t('privacyPolicy.sections.storage.items.statusPages'),
         ],
       },
       {
