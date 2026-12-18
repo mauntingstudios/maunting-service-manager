@@ -1359,9 +1359,10 @@ async def _werkzeuge_semantisch_routen_impl(
                     routed = router.select(letzte, panel_erlaubt, top_k=5)
                 nachbarn = gruppen_nachbarn(routed, panel_erlaubt)
                 # Direkte Treffer stehen am Ende (hoechste Prioritaet beim Evicting),
-                # Nachbarn davor — aelteste zuerst, neueste zuletzt.
+                # Nachbarn davor — `select` liefert den besten Treffer zuerst,
+                # also umdrehen, damit schwache Rang-5-Treffer zuerst verdraengt werden.
                 neu_extras = list(dict.fromkeys(
-                    n for n in (*nachbarn, *routed)
+                    n for n in (*nachbarn, *reversed(routed))
                     if n not in hot_set and n not in pflicht
                 ))
                 neu_set = set(neu_extras)
