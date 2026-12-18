@@ -1906,56 +1906,158 @@ for _kandidat in /etc/caddy/conf.d/msm.caddy /etc/caddy/conf.d/msm.conf; do
         warn "  $MSM_DIR/install.sh erneut ausfuehren oder in $_kandidat 'request_body { max_size 128MB }' ergaenzen."
     fi
     # Oeffentliche Statusseiten: fehlende Bloecke ergaenzt das Update selbst.
-    # Die Site wird nicht neu geschrieben; vorhandene eigene Bloecke und
-    # Domain-Eintraege bleiben stehen. Backup vorher, Validierung vor Reload.
-    if ! grep -q "handle /status\*" "$_kandidat" 2>/dev/null \
-            || ! grep -q "handle /s/\*" "$_kandidat" 2>/dev/null; then
-        _msm_caddy_backup="${_kandidat}.bak.$(date +%Y%m%d%H%M%S)"
-        if cp -p "$_kandidat" "$_msm_caddy_backup" && python3 - "$_kandidat" <<'PYCADDY'
+    # Die MSM-Site wird anhand ihrer /api/- bzw. /ws/-Weiterleitung bestimmt;
+    # vorhandene eigene Bloecke und Domain-Eintraege bleiben stehen. Backup
+    # vorher, Validierung vor Reload, Rollback bei Fehler.
+    _msm_patch_rc=0
+    _msm_caddy_backup=$(python3 - "$_kandidat" <<'PYCADDY'
 from pathlib import Path
+import re
+import shutil
 import sys
+import time
+
+STATUS_RE = re.compile(r"^[ \t]*handle[ \t]+/status\*(?:[ \t{]|$)")
+S_RE = re.compile(r"^[ \t]*handle[ \t]+/s/\*(?:[ \t{]|$)")
+API_RE = re.compile(r"^[ \t]*handle[ \t]+/(?:api|ws)/\*")
+FALLBACK_RE = re.compile(r"^[ \t]*handle[ \t]*\{[ \t]*(?:#.*)?$")
+
+
+def scan_depth(line, depth):
+    quote = None
+    escaped = False
+    for ch in line.rstrip("\r\n"):
+        if quote:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == quote:
+                quote = None
+        elif ch in ('"', "'", "`"):
+            quote = ch
+        elif ch == "#":
+            break
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+    return depth
+
 
 p = Path(sys.argv[1])
-text = p.read_text(encoding="utf-8")
-blocks = []
-if "handle /status*" not in text:
-    blocks.append("    handle /status* {\n        reverse_proxy localhost:8000\n    }\n")
-if "handle /s/*" not in text:
-    blocks.append("    handle /s/* {\n        reverse_proxy localhost:8000\n    }\n")
-if not blocks:
+lines = p.read_text(encoding="utf-8").splitlines(keepends=True)
+
+depth = 0
+start = None
+sites = []
+for idx, line in enumerate(lines):
+    before = depth
+    depth = scan_depth(line, depth)
+    if before == 0 and start is None and not line.lstrip().startswith("#") and depth > 0:
+        start = idx
+    if start is not None and depth == 0:
+        sites.append((start, idx))
+        start = None
+
+msm_sites = [
+    (a, b)
+    for a, b in sites
+    if any(
+        not lines[i].lstrip().startswith("#") and API_RE.match(lines[i].rstrip("\r\n"))
+        for i in range(a, b + 1)
+    )
+]
+if len(msm_sites) != 1:
+    print("MSM-Site nicht eindeutig gefunden", file=sys.stderr)
+    sys.exit(2)
+site_start, site_end = msm_sites[0]
+
+
+def has_block(pattern):
+    for i in range(site_start, site_end + 1):
+        if lines[i].lstrip().startswith("#"):
+            continue
+        if pattern.match(lines[i].rstrip("\r\n")):
+            return True
+    return False
+
+missing = []
+if not has_block(STATUS_RE):
+    missing.append("/status*")
+if not has_block(S_RE):
+    missing.append("/s/*")
+if not missing:
     sys.exit(0)
-insert = "\n".join(blocks) + "\n"
-marker = "\n    handle {\n"
-idx = text.rfind(marker)
-if idx != -1:
-    text = text[:idx + 1] + insert + text[idx + 1:]
+
+fallbacks = []
+depth = 0
+for i in range(site_start, site_end):
+    before = depth
+    depth = scan_depth(lines[i], depth)
+    if i == site_start:
+        continue
+    if before == 1 and not lines[i].lstrip().startswith("#") and FALLBACK_RE.match(lines[i].rstrip("\r\n")):
+        fallbacks.append(i)
+if len(fallbacks) > 1:
+    print("mehrere Fallback-handle-Bloecke in der MSM-Site", file=sys.stderr)
+    sys.exit(2)
+
+if fallbacks:
+    insert_at = fallbacks[0]
+    indent = lines[insert_at][: len(lines[insert_at]) - len(lines[insert_at].lstrip(" \t"))]
 else:
-    close = text.rfind("}")
-    if close == -1:
-        sys.exit(1)
-    text = text[:close] + "\n" + insert + text[close:]
-p.write_text(text, encoding="utf-8")
+    insert_at = site_end
+    indent = "    "
+
+added = []
+for path in missing:
+    added.extend([
+        f"{indent}handle {path} {{\n",
+        f"{indent}    reverse_proxy localhost:8000\n",
+        f"{indent}}}\n",
+        "\n",
+    ])
+
+backup = Path(f"{p}.bak.{time.strftime('%Y%m%d%H%M%S')}")
+counter = 1
+while backup.exists():
+    backup = Path(f"{p}.bak.{time.strftime('%Y%m%d%H%M%S')}.{counter}")
+    counter += 1
+shutil.copy2(p, backup)
+p.write_text("".join(lines[:insert_at] + added + lines[insert_at:]), encoding="utf-8")
+print(backup)
+sys.exit(10)
 PYCADDY
-        then
-            chown root:caddy "$_kandidat" 2>/dev/null || true
-            chmod 0640 "$_kandidat" 2>/dev/null || true
-            if command -v caddy >/dev/null 2>&1 \
-                    && caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null 2>&1; then
-                if $SYSTEMD_AVAILABLE && systemctl is-active --quiet caddy 2>/dev/null; then
-                    systemctl reload caddy 2>&1 | tee -a "$LOG_FILE" || true
-                else
-                    caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile 2>&1 | tee -a "$LOG_FILE" || true
-                fi
+    ) || _msm_patch_rc=$?
+    if [[ $_msm_patch_rc -eq 10 ]]; then
+        if command -v caddy >/dev/null 2>&1 \
+                && caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null 2>&1; then
+            _msm_reload_rc=0
+            if $SYSTEMD_AVAILABLE && systemctl is-active --quiet caddy 2>/dev/null; then
+                systemctl reload caddy >>"$LOG_FILE" 2>&1 || _msm_reload_rc=$?
+            else
+                caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile >>"$LOG_FILE" 2>&1 || _msm_reload_rc=$?
+            fi
+            if [[ $_msm_reload_rc -eq 0 ]]; then
                 ok "Caddy reicht /status* und /s/* jetzt ans Backend durch (Backup: $_msm_caddy_backup)."
             else
                 cp -p "$_msm_caddy_backup" "$_kandidat"
-                warn "Caddy-Validierung nach Ergaenzen von /status* und /s/* fehlgeschlagen, Backup zurueckgespielt."
-                warn "  $MSM_DIR/install.sh erneut ausfuehren, um die Site neu zu schreiben."
+                if $SYSTEMD_AVAILABLE && systemctl is-active --quiet caddy 2>/dev/null; then
+                    systemctl reload caddy >>"$LOG_FILE" 2>&1 || true
+                else
+                    caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile >>"$LOG_FILE" 2>&1 || true
+                fi
+                warn "Caddy-Reload nach Ergaenzen von /status* und /s/* fehlgeschlagen, Backup zurueckgespielt."
             fi
         else
-            warn "Caddy reicht die oeffentlichen Statusseiten (/status, /s/*) noch nicht ans Backend durch."
-            warn "  $MSM_DIR/install.sh erneut ausfuehren oder in $_kandidat 'handle /status*' und 'handle /s/*' ergaenzen."
+            cp -p "$_msm_caddy_backup" "$_kandidat"
+            warn "Caddy-Validierung nach Ergaenzen von /status* und /s/* fehlgeschlagen, Backup zurueckgespielt."
+            warn "  $MSM_DIR/install.sh erneut ausfuehren, um die Site neu zu schreiben."
         fi
+    elif [[ $_msm_patch_rc -ne 0 ]]; then
+        warn "Caddy-Site $_kandidat konnte nicht eindeutig ergaenzt werden (MSM-Site oder Fallback nicht eindeutig)."
+        warn "  $MSM_DIR/install.sh erneut ausfuehren oder in $_kandidat 'handle /status*' und 'handle /s/*' ergaenzen."
     fi
     if ! grep -q "output discard" "$_kandidat" 2>/dev/null; then
         warn "Caddy speichert Access-Logs auf die Platte — Statusseiten sollen ohne Besucher-IP-Log laufen."
