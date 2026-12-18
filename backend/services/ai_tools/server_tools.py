@@ -399,13 +399,29 @@ def angebotene_werkzeuge(db: Session, user: User) -> frozenset[str]:
             )
         ):
             verfuegbar.discard("propose_server_maintenance")
-    if "propose_operator_maintenance" in verfuegbar:
-        if not (
-            monitoring_operator_enabled(db=db)
-            and permission_service.has_global_permission(db, user, "ai.maintenance.manage")
-            and permission_service.has_global_permission(db, user, "monitoring.operator.manage")
-        ):
-            verfuegbar.discard("propose_operator_maintenance")
+    if "propose_operator_maintenance" in verfuegbar or "read_maintenance_windows" in verfuegbar:
+        from services import monitoring_maintenance_service
+
+        op_on = monitoring_operator_enabled(db=db)
+        cust_on = monitoring_customer_enabled(db=db)
+        has_ai_maint = permission_service.has_global_permission(db, user, "ai.maintenance.manage")
+        has_op_maint = permission_service.has_global_permission(db, user, "monitoring.operator.manage")
+        has_panel_access = permission_service.has_global_permission(db, user, "panel.maintenance.access")
+        if "propose_operator_maintenance" in verfuegbar:
+            can_op_normal = op_on and has_op_maint
+            can_close_panel = (
+                not can_op_normal
+                and (has_op_maint or has_panel_access)
+                and monitoring_maintenance_service.find_open_window(db, scope="panel", user_id=None) is not None
+            )
+            if not (has_ai_maint and (can_op_normal or can_close_panel)):
+                verfuegbar.discard("propose_operator_maintenance")
+        if "read_maintenance_windows" in verfuegbar:
+            has_cust_maint = cust_on and permission_service.has_permission_anywhere(
+                db, user, "server.maintenance.manage"
+            )
+            if not (has_ai_maint and (has_op_maint or has_panel_access or has_cust_maint)):
+                verfuegbar.discard("read_maintenance_windows")
     if not is_guardian_ai_enabled(db=db):
         verfuegbar -= GUARDIAN_TOOLS
 

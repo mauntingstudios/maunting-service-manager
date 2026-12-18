@@ -118,6 +118,10 @@ def _permission_for(tool_name: str, payload: dict) -> tuple[str, ...]:
     if tool_name == "propose_server_maintenance":
         return ("ai.maintenance.manage", "server.maintenance.manage")
     if tool_name == "propose_operator_maintenance":
+        action = str(payload.get("action") or "").strip().lower()
+        scope = str(payload.get("scope") or "").strip().lower()
+        if scope == "panel" and action in ("end", "cancel"):
+            return ("ai.maintenance.manage", "panel.maintenance.access")
         return ("ai.maintenance.manage", "monitoring.operator.manage")
     if tool_name in WORKER_STEUERUNG:
         return ("ai.background.use",)
@@ -182,6 +186,27 @@ def _require_tool_permission(
     if tool_name == "propose_operator_maintenance":
         if not permission_service.has_global_permission(db, user, "ai.maintenance.manage"):
             raise AiActionValidationError("AI-Aktion ist nicht erlaubt")
+        action = str(payload.get("action") or "").strip().lower()
+        scope = str(payload.get("scope") or "").strip().lower()
+        if scope == "panel" and action in ("end", "cancel"):
+            has_op = permission_service.has_global_permission(
+                db, user, "monitoring.operator.manage"
+            )
+            has_panel_access = permission_service.has_global_permission(
+                db, user, "panel.maintenance.access"
+            )
+            if not (has_op or has_panel_access):
+                raise AiActionValidationError("AI-Aktion ist nicht erlaubt")
+            window_id = payload.get("window_id")
+            if window_id is not None and not has_op:
+                from models import MonitoringMaintenanceWindow
+
+                if isinstance(window_id, bool) or not isinstance(window_id, int) or window_id < 1:
+                    raise AiActionValidationError("'window_id' fehlt oder ist ungueltig")
+                existing = db.get(MonitoringMaintenanceWindow, window_id)
+                if existing is not None and existing.scope != "panel":
+                    raise AiActionValidationError("AI-Aktion ist nicht erlaubt")
+            return
         if not permission_service.has_global_permission(
             db, user, "monitoring.operator.manage"
         ):

@@ -307,19 +307,15 @@ that scope are cancelled.
 
 ### Maintenance via AI
 
-The AI can only propose maintenance through confirmation cards:
+The AI uses three tools (`read_maintenance_windows` read-only; both write tools only through confirmation cards):
 
-- `propose_server_maintenance` for customer servers; requires
-  `ai.maintenance.manage` and `server.maintenance.manage` anywhere on a server.
-- `propose_operator_maintenance` for servers, nodes, components and the panel;
-  requires `ai.maintenance.manage` and `monitoring.operator.manage`.
+- `read_maintenance_windows` (`global_read`): lists active and scheduled windows according to permissions (`ai.maintenance.manage` together with `monitoring.operator.manage`, `panel.maintenance.access`, or `server.maintenance.manage`). Holders of `panel.maintenance.access` without `monitoring.operator.manage` only see panel windows without `operator_note`.
+- `propose_server_maintenance` for customer servers (`start`, `schedule` with future `starts_at`, `end`, `cancel`); requires `ai.maintenance.manage`, `server.maintenance.manage` anywhere on a server, and the customer switch.
+- `propose_operator_maintenance` for servers, nodes, components and the panel (`start`, `schedule` with future `starts_at`, `end`, `cancel`); requires `ai.maintenance.manage`, `monitoring.operator.manage`, and the operator switch. Exception: `scope="panel"` with `action="end"` or `"cancel"` also works while operator monitoring is off and is additionally allowed for holders of `panel.maintenance.access` (+ `ai.maintenance.manage`).
 
-Both tools are in `ALWAYS_CONFIRM_TOOLS` and always require a user click, even
-with autonomy enabled. Voice interactions also keep the click requirement. They
-are excluded from Guardian healing tools and scheduled AI tasks, so the AI can
-neither start nor end maintenance autonomously. Both tools follow the matching
-scope switch: when the customer or operator switch is off, the tool is not
-offered and proposals are rejected.
+Both write tools are in `ALWAYS_CONFIRM_TOOLS` and always require a user click, even with autonomy or voice mode enabled. They are excluded from Guardian healing tools and scheduled AI tasks. The confirmation card displays action, scope, target, and `starts_at`/`ends_at`.
+
+When starting or scheduling, `create_calendar_event` (`event_type` `server`/`node`, otherwise `personal`) and `create_note` can optionally invoke the existing calendar and notes services with their own permissions (`calendar.use`, `notes.use`). Missing permissions or side-effect errors never block or silently abort maintenance; the response returns an explicit warning. Recurrence is not part of `MonitoringMaintenanceWindow`.
 
 ## Alert Channels and Delivery
 

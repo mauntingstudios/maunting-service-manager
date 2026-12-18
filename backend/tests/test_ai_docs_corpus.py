@@ -169,7 +169,7 @@ def test_a_search_without_hits_says_what_it_searched(db, regular_user) -> None:
         arguments={"query": "zaphod beeblebrox"},
     )
     assert ergebnis["found"] == 0
-    assert sorted(ergebnis["searched_pages"]) == sorted(korpus.SEITEN)
+    assert sorted(ergebnis["searched_pages"]) == sorted(korpus.aktuelle_seiten())
 
 
 def test_the_doc_tools_need_no_extra_permission(db, regular_user) -> None:
@@ -238,15 +238,135 @@ def test_doc_results_do_not_leak_into_the_next_turn() -> None:
 
 
 def test_markdown_pages_do_not_claim_a_deep_link_anchor() -> None:
-    """Die Abschnittskennung ist **nicht** der Anker der Panel-Seite.
+    """Nur echte Frontend-Routen bekommen `panel_page`, und nie mit Anker."""
+    app_tsx = (FRONTEND / "App.tsx").read_text(encoding="utf-8")
+    real_routes = {
+        f"/{match}" for match in re.findall(r'<Route\s+path="(docs/[\w-]+|privacy)"', app_tsx)
+    }
+    assert set(korpus.PANEL_ROUTEN.values()) <= real_routes
 
-    Die Seiten setzen ihre Anker aus i18n-Schluesseln (`#docs-<key>`,
-    `#oauth-docs-<key>`), der Korpus schneidet Markdown an Ueberschriften. Ein
-    zusammengesetzter Link waere geraten — also gibt `panel_page` nur die Route
-    aus, nie einen Anker.
-    """
     for schluessel, seite in korpus.SEITEN.items():
-        for eintrag in korpus.verzeichnis(schluessel)["sections"]:
+        gliederung = korpus.verzeichnis(schluessel)
+        if seite.route is None:
+            assert "panel_page" not in gliederung
+        else:
+            assert gliederung["panel_page"] == seite.route
+            assert seite.route in real_routes
+            assert "#" not in gliederung["panel_page"]
+        for eintrag in gliederung["sections"]:
             ergebnis = korpus.abschnitt(schluessel, eintrag["section"])
-            assert ergebnis["panel_page"] == seite.route
-            assert "#" not in ergebnis["panel_page"]
+            if seite.route is None:
+                assert "panel_page" not in ergebnis
+            else:
+                assert ergebnis["panel_page"] == seite.route
+                assert "#" not in ergebnis["panel_page"]
+
+
+def test_monitoring_doc_is_findable_via_search_and_read_docs(db, regular_user) -> None:
+    """Monitoring- und Wartungsdoku ist auffindbar, liefert aber keine tote Panel-Route."""
+    assert "monitoring" in korpus.SEITEN
+    assert korpus.SEITEN["monitoring"].route is None
+    such = ai_action_service._execute_global_read_tool(
+        db,
+        user=regular_user,
+        tool_name="search_docs",
+        arguments={"query": "panel.maintenance.access"},
+    )
+    assert such["found"] >= 1
+    monitoring_treffer = [t for t in such["matches"] if t["page"] == "monitoring"]
+    assert monitoring_treffer
+    assert all("panel_page" not in t for t in monitoring_treffer)
+    gliederung = ai_action_service._execute_global_read_tool(
+        db,
+        user=regular_user,
+        tool_name="read_docs",
+        arguments={"page": "monitoring"},
+    )
+    assert gliederung["available"] is True
+    assert "panel_page" not in gliederung
+    assert gliederung["sections"]
+
+
+def test_new_doc_file_is_auto_discovered_and_rename_or_delete_does_not_break(
+    db, regular_user, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    de_dir = tmp_path / "de-docs"
+    en_dir = tmp_path / "docs"
+    de_dir.mkdir()
+    en_dir.mkdir()
+    neue_datei = de_dir / "eigene-wartung.md"
+    neue_datei.write_text("# Eigene Wartung\n\n## Ablauf\n\nTestmarker-Alpha.\n", encoding="utf-8")
+    en_nur = en_dir / "extra-english.md"
+    en_nur.write_text("# Extra English\n\n## Guide\n\nEnglishMarker-Beta.\n", encoding="utf-8")
+    (de_dir / "README.md").write_text("# Index\n\nIgnoredMarker.\n", encoding="utf-8")
+
+    monkeypatch.setattr(korpus, "DOCS_DE_DIR", de_dir)
+    monkeypatch.setattr(korpus, "DOCS_EN_DIR", en_dir)
+    try:
+        seiten = korpus.aktuelle_seiten()
+        assert "eigene-wartung" in seiten
+        assert "extra-english" in seiten
+        assert "readme" not in seiten
+        assert seiten["eigene-wartung"].route is None
+        assert seiten["extra-english"].route is None
+
+        treffer = ai_action_service._execute_global_read_tool(
+            db, user=regular_user, tool_name="search_docs", arguments={"query": "Testmarker-Alpha"}
+        )
+        assert treffer["found"] == 1
+        assert treffer["matches"][0]["page"] == "eigene-wartung"
+        assert "panel_page" not in treffer["matches"][0]
+        gelesen = ai_action_service._execute_global_read_tool(
+            db, user=regular_user, tool_name="read_docs", arguments={"page": "eigene-wartung"}
+        )
+        assert gelesen["available"] is True
+        assert "panel_page" not in gelesen
+
+        # Umbenennen und Entfernen bricht weder Suche noch Liste.
+        umbenannt = de_dir / "umbenannte-wartung.md"
+        neue_datei.rename(umbenannt)
+        en_nur.unlink()
+        seiten_danach = korpus.aktuelle_seiten()
+        assert "eigene-wartung" not in seiten_danach
+        assert "umbenannte-wartung" in seiten_danach
+        assert "extra-english" not in seiten_danach
+        treffer_nach = korpus.suche("Testmarker-Alpha")
+        assert [t["page"] for t in treffer_nach] == ["umbenannte-wartung"]
+    finally:
+        for k in ("eigene-wartung", "umbenannte-wartung", "extra-english"):
+            korpus._cache.pop(k, None)
+
+
+def test_cache_reloads_when_content_changes_with_identical_mtime_and_size(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+
+    doc = tmp_path / "cache-test.md"
+    inhalt_1 = "# Test\n\n## Bereich\n\nWert: AAAA1111.\n"
+    inhalt_2 = "# Test\n\n## Bereich\n\nWert: BBBB2222.\n"
+    assert len(inhalt_1.encode("utf-8")) == len(inhalt_2.encode("utf-8"))
+    doc.write_text(inhalt_1, encoding="utf-8")
+    fester_zeitstempel = 1_700_000_000.0
+    os.utime(doc, (fester_zeitstempel, fester_zeitstempel))
+
+    monkeypatch.setitem(
+        korpus.SEITEN,
+        "cache-probe",
+        korpus.Seite(
+            schluessel="cache-probe",
+            titel="Cache Probe",
+            route="/docs/cache-probe",
+            quelle="markdown",
+            datei=doc,
+        ),
+    )
+    korpus._cache.pop("cache-probe", None)
+    try:
+        assert "AAAA1111" in korpus.abschnitt("cache-probe", "bereich")["text"]
+
+        doc.write_text(inhalt_2, encoding="utf-8")
+        os.utime(doc, (fester_zeitstempel, fester_zeitstempel))
+        assert "BBBB2222" in korpus.abschnitt("cache-probe", "bereich")["text"]
+    finally:
+        korpus._cache.pop("cache-probe", None)

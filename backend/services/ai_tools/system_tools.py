@@ -637,18 +637,19 @@ def _execute_search_docs(arguments: dict) -> dict:
     query = arguments.get("query")
     if not isinstance(query, str) or not query.strip():
         raise AiActionValidationError("Suchbegriff fehlt")
+    seiten = ai_docs_corpus.aktuelle_seiten()
     page = arguments.get("page")
     if page is not None:
-        if not isinstance(page, str) or page not in ai_docs_corpus.SEITEN:
+        if not isinstance(page, str) or page not in seiten:
             raise AiActionValidationError(
-                f"Unbekannte Doku-Seite. Verfuegbar: {', '.join(sorted(ai_docs_corpus.SEITEN))}"
+                f"Unbekannte Doku-Seite. Verfuegbar: {', '.join(sorted(seiten))}"
             )
 
     treffer = ai_docs_corpus.suche(query[:200], page)
     return {
         "untrusted": True,
         "query": query[:200],
-        "searched_pages": [page] if page else sorted(ai_docs_corpus.SEITEN),
+        "searched_pages": [page] if page else sorted(seiten),
         "matches": treffer,
         "found": len(treffer),
     }
@@ -665,10 +666,11 @@ def _execute_read_docs(arguments: dict) -> dict:
 
     if set(arguments) - {"page", "section"} or "page" not in arguments:
         raise AiActionValidationError("Doku-Werkzeug hat ungueltige Argumente")
+    seiten = ai_docs_corpus.aktuelle_seiten()
     page = arguments.get("page")
-    if not isinstance(page, str) or page not in ai_docs_corpus.SEITEN:
+    if not isinstance(page, str) or page not in seiten:
         raise AiActionValidationError(
-            f"Unbekannte Doku-Seite. Verfuegbar: {', '.join(sorted(ai_docs_corpus.SEITEN))}"
+            f"Unbekannte Doku-Seite. Verfuegbar: {', '.join(sorted(seiten))}"
         )
     section = arguments.get("section")
     if section is not None and not isinstance(section, str):
@@ -1060,13 +1062,14 @@ for _schema in DEFINITIONEN:
 
 from services.ai_docs_corpus import SEITEN as _DOKU_SEITEN
 
-doku_seiten = sorted(_DOKU_SEITEN)
 doku_liste = ", ".join(f"{s.schluessel} ({s.titel})" for s in _DOKU_SEITEN.values())
 
 _SEARCH_DOCS = _function(
             "search_docs",
             "Durchsucht die MSM-Dokumentation — **der erste Schritt, bevor du "
-            "etwas ueber MSM behauptest.** Seiten: " + doku_liste + ".\n"
+            "etwas ueber MSM behauptest.** Kernseiten: " + doku_liste + ". "
+            "Weitere .md-Dateien in docs/de-docs/ (und docs/ als Fallback) "
+            "werden automatisch mitdurchsucht.\n"
             "Liefert Seite, Abschnitt und Ausschnitt; den Abschnitt liest du "
             "mit `read_docs`. Findest du nichts, sag genau das, statt mit "
             "Wissen ueber andere Panels aufzufuellen. Nicht fuer laufende "
@@ -1075,7 +1078,7 @@ _SEARCH_DOCS = _function(
                 "query": {"type": "string", "maxLength": 200},
                 "page": {
                     "type": "string",
-                    "enum": doku_seiten,
+                    "maxLength": 64,
                     "description": "Nur diese Seite durchsuchen. Weglassen sucht in allen.",
                 },
             },
@@ -1089,7 +1092,7 @@ _READ_DOCS = _function(
             "hier nicht steht, behauptest du nicht. Nenne dem Benutzer die "
             "Seite (`panel_page`).",
             {
-                "page": {"type": "string", "enum": doku_seiten},
+                "page": {"type": "string", "maxLength": 64},
                 "section": {
                     "type": ["string", "null"],
                     "maxLength": 64,

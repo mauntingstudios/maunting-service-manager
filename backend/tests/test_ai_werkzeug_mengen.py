@@ -58,7 +58,7 @@ MENGEN = {
         "notes_read", "popups_read", "project_create", "project_workspace", "read_audit_summary",
         "read_blueprint", "read_chat_attachment", "read_docs", "read_document",
         "read_document_selection", "read_document_skill", "read_document_structure",
-        "read_hoster_integration_guide", "read_hoster_setup", "read_node_capacity",
+        "read_hoster_integration_guide", "read_hoster_setup", "read_maintenance_windows", "read_node_capacity",
         "read_node_health", "read_pass_planning_context", "read_shop_catalog", "read_skill", "read_team_calendar", "read_team_notes",
         "read_team_overview", "read_user_permissions", "read_web_page", "search_audit_log",
         "search_chat_attachments", "search_curseforge_modpacks", "search_curseforge_mods",
@@ -79,7 +79,7 @@ MENGEN = {
         "read_ai_action_history", "read_audit_summary", "read_blueprint", "read_chat_attachment", "read_config",
         "read_database", "read_docs", "read_document", "read_document_selection",
         "read_document_skill", "read_document_structure", "read_guardian_incidents",
-        "read_hoster_integration_guide", "read_hoster_setup", "read_mod_details", "read_mod_updates",
+        "read_hoster_integration_guide", "read_hoster_setup", "read_maintenance_windows", "read_mod_details", "read_mod_updates",
         "read_node_capacity", "read_node_health", "read_pass_planning_context", "read_server_backups",
         "read_server_capacity", "read_server_logs", "read_server_mods",
         "read_server_network", "read_server_ports", "read_server_status", "read_shop_catalog", "read_skill",
@@ -231,20 +231,19 @@ MENGEN = {
     ],
 }
 
-# Stand 15.12.2026: `propose_pass_draft` heisst `propose_pass_plan_upsert` (Konto-Pass
-# statt Saison-Entwurf), die Pass-Plan-Felder `ai_max_context_tokens` und
-# `ai_allow_all_models` sind dazugekommen und `scope` kennt nun auch `pass`.
-# Die Mengen bleiben bei 144/146/148 Werkzeugen; die Katalog-Hashes folgen den
-# geaenderten Felddefinitionen.
+# Stand 18.12.2026: KI-Luecken geschlossen: `read_maintenance_windows` ergaenzt,
+# Wartungswerkzeuge um `schedule`/`cancel`/`starts_at`/optionale Kalender-&Notiz-
+# Kopplung erweitert, Pass-Stufen-Werkzeuge um `role_ids`/`available_roles`, Doku-
+# Werkzeuge ohne statisches `enum` (dynamische Erkennung in `docs/de-docs/`).
 KATALOG = [
-    (False, False, "off", 146, "8316b2af82e19461126e287abdfd8f5f19257bdb101e497356383407084f903a"),
-    (False, False, "review", 146, "0cd285d3a69b4f8d2153e00ff119cef4ac6c283877ed4814b544177b5b9b3c5e"),
-    (False, True, "off", 148, "7d3ef6b44946b0c67b179c42118cf8eff68177f58ab75fc25026311236a54023"),
-    (False, True, "review", 148, "8e33b261df568b32cfa29531ff4613cb1a5dabeae63fb6a85fd89248fc9984a2"),
-    (True, False, "off", 148, "7a6ee830dacf99214b9fb41ce85c76e0efc28989f627b7caf389754d8931da58"),
-    (True, False, "review", 148, "92a234912c8a1ceeccb971c865fc137e35c41d61a8f6c3ac8018d2f10ed9cd4b"),
-    (True, True, "off", 150, "ea390440389e067feb35f869fba61faf78a880ea69cc51c211689a83c5d1cf77"),
-    (True, True, "review", 150, "a7538db6d569f378182b9bdb0e93363188a30acf3dcc21fae71881fad6ed5492"),
+    (False, False, "off", 147, "86b0c5bcc0384d29a7c9c34e65363099be14ec271012f522471e93f6a5508a0e"),
+    (False, False, "review", 147, "0ed427613300ccacca339d531288e25dee729f4085fd7dcbb383bf3827c84a87"),
+    (False, True, "off", 149, "6576797f0f060a19d64be34bedde569f78c9fd5fc8dde33b1f502ad3de383cb8"),
+    (False, True, "review", 149, "c6b28b75e0d4cdacc9c9d4e7b2f39e4cfa4da6430feb313bcc3433bd8750a885"),
+    (True, False, "off", 149, "8b0a9116d9d9ec0f87e67063638880acf4bc921d059ea3389edb1f4df2b91d2d"),
+    (True, False, "review", 149, "66f2e4d845641b08ca481d7c224da4ca7e6fd1de71da4b8325ff069bf9f57587"),
+    (True, True, "off", 151, "2ef8e92dbbb49d70930ff12308bd34e58133f6e35c474e7a434d22978a3a1e70"),
+    (True, True, "review", 151, "8cec401a53f34efed5281ffddf4a07fe3743df172718c376eabb3a2775509df1"),
 ]
 
 SPRACHE_KATALOG_HASH = "d616c67eee2793c462ef37b9540cffa53dc445688fbd8a890aa3e82bc41cf266"
@@ -354,4 +353,4 @@ def test_der_import_der_ki_schicht_bleibt_moeglich() -> None:
         "services.ai_tool_compat",
     ):
         importlib.import_module(modul)
-    assert len(registry.WERKZEUGE) == 153
+    assert len(registry.WERKZEUGE) == 154

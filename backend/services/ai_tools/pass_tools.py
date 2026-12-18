@@ -10,13 +10,15 @@ from sqlalchemy.orm import Session
 
 from models import (
     PassPlan,
+    Role,
     ShopCoupon,
     Team,
     TeamMember,
     User,
     UserPassSubscription,
 )
-from services import ai_memory_service, pass_entitlement_service, pass_service
+from services import ai_memory_service, pass_entitlement_service, pass_service, rechtevergabe_service, role_service
+from services.permission_catalog import SYSTEM_ROLE_ADMIN
 from services.ai_redaction import redact_sensitive_text
 from services.ai_tool_spec import spaet, spaet_vorschlag, werkzeug
 from services.ai_tools.base import _RATIONALE_REQUIRED, _RATIONALE_SCHEMA, _function
@@ -102,42 +104,70 @@ def _read_pass_planning_context(
         .all()
     )
 
-    plans_summary = [
-        {
-            "id": p.id,
-            "slug": p.slug,
-            "name": p.name,
-            "tagline": p.tagline,
-            "sort_order": int(p.sort_order),
-            "is_default_free": bool(p.is_default_free),
-            "is_featured": bool(p.is_featured),
-            "active": bool(p.active),
-            "monthly_price_cents": int(p.monthly_price_cents),
-            "yearly_price_cents": p.yearly_price_cents,
-            "currency": p.currency,
-            "ai_daily_token_limit": p.ai_daily_token_limit,
-            "ai_monthly_token_limit": p.ai_monthly_token_limit,
-            "ai_router_only": bool(p.ai_router_only),
-            "vault_quota_mb": p.vault_quota_mb,
-            "ai_max_projects": p.ai_max_projects,
-            "ai_project_storage_mb": p.ai_project_storage_mb,
-            "max_backups_per_server": p.max_backups_per_server,
-            "max_backup_storage_mb": p.max_backup_storage_mb,
-            "auto_backups_enabled": bool(p.auto_backups_enabled),
-            "max_active_lifetime_servers": p.max_active_lifetime_servers,
-            "max_teams_owned": p.max_teams_owned,
-            "max_team_members": p.max_team_members,
-            "can_use_animated_cosmetics": bool(p.can_use_animated_cosmetics),
-            "can_upload_custom_cosmetics": bool(p.can_upload_custom_cosmetics),
-            "max_custom_cosmetics": (
-                None if p.max_custom_cosmetics is None else int(p.max_custom_cosmetics)
-            ),
-            "includes_catalog_cosmetics": bool(p.includes_catalog_cosmetics),
-            "profile_badge_text": p.profile_badge_text,
-            "subscriber_count": int(sub_counts.get(p.id, 0)),
-        }
-        for p in plans
-    ]
+    plans_summary = []
+    for p in plans:
+        role_ids, role_details, has_ai_role, has_linked_roles = pass_service._plan_role_data(p)
+        plans_summary.append(
+            {
+                "id": p.id,
+                "slug": p.slug,
+                "name": p.name,
+                "tagline": p.tagline,
+                "sort_order": int(p.sort_order),
+                "is_default_free": bool(p.is_default_free),
+                "is_featured": bool(p.is_featured),
+                "active": bool(p.active),
+                "monthly_price_cents": int(p.monthly_price_cents),
+                "yearly_price_cents": p.yearly_price_cents,
+                "currency": p.currency,
+                "ai_daily_token_limit": p.ai_daily_token_limit,
+                "ai_monthly_token_limit": p.ai_monthly_token_limit,
+                "ai_router_only": bool(p.ai_router_only),
+                "vault_quota_mb": p.vault_quota_mb,
+                "ai_max_projects": p.ai_max_projects,
+                "ai_project_storage_mb": p.ai_project_storage_mb,
+                "max_backups_per_server": p.max_backups_per_server,
+                "max_backup_storage_mb": p.max_backup_storage_mb,
+                "auto_backups_enabled": bool(p.auto_backups_enabled),
+                "max_active_lifetime_servers": p.max_active_lifetime_servers,
+                "max_teams_owned": p.max_teams_owned,
+                "max_team_members": p.max_team_members,
+                "can_use_animated_cosmetics": bool(p.can_use_animated_cosmetics),
+                "can_upload_custom_cosmetics": bool(p.can_upload_custom_cosmetics),
+                "max_custom_cosmetics": (
+                    None if p.max_custom_cosmetics is None else int(p.max_custom_cosmetics)
+                ),
+                "includes_catalog_cosmetics": bool(p.includes_catalog_cosmetics),
+                "profile_badge_text": p.profile_badge_text,
+                "role_ids": role_ids,
+                "roles": role_details,
+                "has_ai_role": has_ai_role,
+                "has_linked_roles": has_linked_roles,
+                "subscriber_count": int(sub_counts.get(p.id, 0)),
+            }
+        )
+
+    available_roles: list[dict[str, Any]] = []
+    for r in db.query(Role).order_by(Role.name.asc(), Role.id.asc()).all():
+        perm_keys = sorted(role_service.role_permission_keys(db, r.id))
+        assignable = True
+        if r.is_system and r.name == SYSTEM_ROLE_ADMIN and not user.is_owner:
+            assignable = False
+        else:
+            try:
+                rechtevergabe_service.ensure_no_global_escalation(db, user, perm_keys)
+            except rechtevergabe_service.RechteFehler:
+                assignable = False
+        available_roles.append(
+            {
+                "id": int(r.id),
+                "name": r.name,
+                "description": r.description,
+                "is_system": bool(r.is_system),
+                "has_ai_permission": any(k.startswith("ai.") for k in perm_keys),
+                "assignable": assignable,
+            }
+        )
 
     coupons: list[dict[str, Any]] = []
     if active_modules["shop"]:
@@ -167,6 +197,7 @@ def _read_pass_planning_context(
     return {
         "brand_name": pass_entitlement_service.pass_brand_name(db),
         "plans": plans_summary,
+        "available_roles": available_roles,
         "active_coupons": coupons,
         "active_modules": active_modules,
         "personal_memories": personal_memories,
@@ -216,18 +247,24 @@ _PASS_PLAN_PROPS: dict[str, Any] = {
     "max_custom_cosmetics": {"type": ["integer", "null"], "minimum": 0, "maximum": 500},
     "includes_catalog_cosmetics": {"type": "boolean"},
     "profile_badge_text": {"type": ["string", "null"], "maxLength": 40},
+    "role_ids": {
+        "type": "array",
+        "items": {"type": "integer", "minimum": 1},
+        "maxItems": 32,
+        "description": "Rollen-IDs aus available_roles ([] entfernt alle).",
+    },
 }
 
 _READ_PASS_PLANNING_CONTEXT = _function(
     "read_pass_planning_context",
-    "Liest aktuelle Konto-Pass-Stufen, Markenname, aktive Module, Coupons und Memories.",
+    "Liest aktuelle Konto-Pass-Stufen (inkl. Rollen), verfügbare Rollen, Markenname, aktive Module, Coupons und Memories.",
     {},
     [],
 )
 
 _PROPOSE_PASS_PLAN_UPSERT = _function(
     "propose_pass_plan_upsert",
-    "Schlägt eine neue Konto-Pass-Stufe vor oder passt eine bestehende Stufe (inkl. KI-, Speicher-, Backup-, Lifetime- und Kosmetik-Grenzen) zur Bestätigung an.",
+    "Schlägt eine neue Konto-Pass-Stufe vor oder passt eine bestehende Stufe (inkl. KI-, Speicher-, Backup-, Lifetime-, Kosmetik-Grenzen und role_ids) zur Bestätigung an.",
     {
         **_PASS_PLAN_PROPS,
         **_RATIONALE_SCHEMA,

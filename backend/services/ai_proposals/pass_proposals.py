@@ -8,7 +8,7 @@ from pydantic import ValidationError
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from models import PassPlan, User
+from models import PassPlan, Role, User
 from schemas.passes import PassPlanCreateRequest, PassPlanUpdateRequest
 from services import pass_entitlement_service, pass_service, permission_service
 from services._pass_errors import PassServiceError
@@ -59,6 +59,7 @@ _ALLOWED_PLAN_FIELDS = frozenset(
         "max_custom_cosmetics",
         "includes_catalog_cosmetics",
         "profile_badge_text",
+        "role_ids",
     }
 )
 
@@ -104,6 +105,14 @@ def _pass_plan_upsert_payload(
             .first()
         )
 
+    if "role_ids" in payload:
+        try:
+            normalized_role_ids = pass_service._normalize_plan_role_ids(db, payload["role_ids"])
+            pass_service._ensure_plan_roles_allowed(db, user, normalized_role_ids)
+        except PassServiceError as exc:
+            raise AiActionValidationError(str(exc)) from exc
+        payload["role_ids"] = normalized_role_ids if normalized_role_ids is not None else []
+
     if existing is None:
         if not str(payload.get("name") or "").strip():
             raise AiActionValidationError(
@@ -128,7 +137,23 @@ def _pass_plan_upsert_payload(
 
     brand = pass_entitlement_service.pass_brand_name(db)
     summary = f"{brand}-Stufe „{label}“ {action_verb}"
-    return payload, {"summary": summary}
+    preview: dict[str, Any] = {"summary": summary}
+    if "role_ids" in payload:
+        role_ids_out = list(payload["role_ids"])
+        role_names = (
+            [
+                r.name
+                for r in db.query(Role)
+                .filter(Role.id.in_(role_ids_out))
+                .order_by(Role.name.asc())
+                .all()
+            ]
+            if role_ids_out
+            else []
+        )
+        preview["role_ids"] = role_ids_out
+        preview["roles_after"] = role_names
+    return payload, preview
 
 
 def _ausfuehren_pass_plan_upsert(

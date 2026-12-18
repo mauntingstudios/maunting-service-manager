@@ -271,17 +271,21 @@ _PROPOSE_CLOUDFLARE_DNS_DELETE = _function(
 
 _PROPOSE_OPERATOR_MAINTENANCE = _function(
     "propose_operator_maintenance",
-    "Betreiber-Wartung starten oder beenden: scope server, node, component "
-    "(shop, search, docs, calls) oder panel (Drain + 503-Wartungsseite). "
-    "Immer mit Bestaetigung, auch im autonomen Modus. end nutzt window_id oder "
-    "das aktive Fenster des Ziels; restart/restart_servers startet danach.",
+    "Betreiber-Wartung starten, planen, beenden oder geplante abbrechen: scope "
+    "server, node, component (shop, search, docs, calls) oder panel (Drain + "
+    "503-Wartungsseite). Immer mit Bestaetigung, auch im autonomen Modus. "
+    "schedule braucht starts_at in der Zukunft; end/cancel nutzt window_id oder "
+    "das aktive/geplante Fenster. Panel-Ende geht auch bei deaktiviertem "
+    "Betreiber-Monitoring und mit panel.maintenance.access. Wiederholung gibt "
+    "es im Wartungsmodell nicht. Optional: create_calendar_event / create_note.",
     {
-        "action": {"type": "string", "enum": ["start", "end"]},
+        "action": {"type": "string", "enum": ["start", "schedule", "end", "cancel"]},
         "scope": {"type": "string", "enum": ["server", "node", "component", "panel"]},
         "server_id": {"type": "integer", "minimum": 1},
         "node_id": {"type": "integer", "minimum": 1},
         "component_key": {"type": "string", "enum": ["shop", "search", "docs", "calls"]},
         "window_id": {"type": "integer", "minimum": 1},
+        "starts_at": {"type": ["string", "null"], "maxLength": 40},
         "ends_at": {"type": ["string", "null"], "maxLength": 40},
         "public_reason": {"type": ["string", "null"], "maxLength": 500},
         "operator_note": {"type": ["string", "null"], "maxLength": 500},
@@ -290,6 +294,8 @@ _PROPOSE_OPERATOR_MAINTENANCE = _function(
         "restart": {"type": "boolean"},
         "restart_servers": {"type": "boolean"},
         "restart_on_end": {"type": "boolean"},
+        "create_calendar_event": {"type": "boolean"},
+        "create_note": {"type": "boolean"},
         **_RATIONALE_SCHEMA,
     },
     ["action", "scope", *_RATIONALE_REQUIRED],
@@ -343,8 +349,8 @@ werkzeug(
     _PROPOSE_OPERATOR_MAINTENANCE,
     art="global_write",
     recht="ai.maintenance.manage", recht_global=True, immer_bestaetigen=True,
-    angebot=("ai.maintenance.manage", "monitoring.operator.manage"),
-    hinweis="Startet oder beendet die Betreiber-Wartung.",
+    angebot=("ai.maintenance.manage", "monitoring.operator.manage", "panel.maintenance.access"),
+    hinweis="Startet, plant, beendet oder bricht Betreiber-Wartung ab.",
     vorschlag=spaet_vorschlag("services.ai_proposals.maintenance_proposals.propose_operator_maintenance_payload"),
     ausfuehren=spaet("services.ai_proposals.maintenance_proposals.ausfuehren_operator_maintenance"),
 )

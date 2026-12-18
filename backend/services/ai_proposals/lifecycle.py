@@ -409,7 +409,7 @@ def server_vorschlag(
         }
         expected_revision = None
     elif tool_name == "propose_server_maintenance":
-        payload, preview = propose_server_maintenance_payload(db, server, rest)
+        payload, preview = propose_server_maintenance_payload(db, server, rest, user=user)
         expected_revision = None
     elif tool_name == "propose_bind_ip_update":
         payload, preview = _bind_ip_payload(db, server, rest)

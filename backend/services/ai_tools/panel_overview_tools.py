@@ -73,8 +73,27 @@ _S_READ_NODE_HEALTH = _function(
             [],
         )
 
+_S_READ_MAINTENANCE_WINDOWS = _function(
+    "read_maintenance_windows",
+    "Listet aktive und geplante Wartungsfenster (je nach Recht: eigene Server, "
+    "Panel-Wartung oder alle Betreiberfenster). Wiederholungen gibt es im "
+    "Wartungsmodell nicht.",
+    {
+        "scope": {"type": "string", "enum": ["server", "node", "component", "panel"]},
+        "status": {"type": "string", "enum": ["open", "active", "scheduled", "all"]},
+        "server_id": {"type": "integer", "minimum": 1},
+    },
+    [],
+)
+
 KOPF_DEFINITIONEN = [_S_LIST_MY_SERVERS]
-REST_DEFINITIONEN = [_S_LIST_BLUEPRINTS, _S_READ_BLUEPRINT, _S_READ_NODE_CAPACITY, _S_READ_NODE_HEALTH]
+REST_DEFINITIONEN = [
+    _S_LIST_BLUEPRINTS,
+    _S_READ_BLUEPRINT,
+    _S_READ_NODE_CAPACITY,
+    _S_READ_NODE_HEALTH,
+    _S_READ_MAINTENANCE_WINDOWS,
+]
 
 
 def lies_serverliste(db: Session, *, user: User, arguments: dict, lauf: dict | None = None, tool_name: str = "list_my_servers") -> dict:
@@ -211,6 +230,109 @@ def lies_node_zustand(db: Session, *, user: User, arguments: dict, lauf: dict | 
     return _node_health(db)
 
 
+def lies_wartungsfenster(db: Session, *, user: User, arguments: dict, lauf: dict | None = None, tool_name: str = "read_maintenance_windows") -> dict:
+    if not permission_service.has_global_permission(db, user, "ai.maintenance.manage"):
+        raise AiActionValidationError("Wartungseinsicht erfordert ai.maintenance.manage")
+    unknown = sorted(set(arguments) - {"scope", "status", "server_id"})
+    if unknown:
+        raise AiActionValidationError(f"Ungueltige Argumente: {', '.join(unknown)}")
+
+    has_op = permission_service.has_global_permission(db, user, "monitoring.operator.manage")
+    has_panel_access = permission_service.has_global_permission(db, user, "panel.maintenance.access")
+    has_cust = permission_service.has_permission_anywhere(db, user, "server.maintenance.manage")
+    if not (has_op or has_panel_access or has_cust):
+        raise AiActionValidationError("Wartungseinsicht ist nicht erlaubt")
+
+    from services import monitoring_maintenance_service as maintenance
+    from services.panel_settings_service import (
+        monitoring_customer_enabled,
+        monitoring_operator_enabled,
+    )
+
+    op_on = monitoring_operator_enabled(db=db)
+    cust_on = monitoring_customer_enabled(db=db)
+    req_scope = str(arguments.get("scope") or "").strip().lower() or None
+    if req_scope is not None and req_scope not in ("server", "node", "component", "panel"):
+        raise AiActionValidationError("'scope' muss server, node, component oder panel sein")
+    req_status = str(arguments.get("status") or "open").strip().lower()
+    if req_status not in ("open", "active", "scheduled", "all"):
+        raise AiActionValidationError("'status' muss open, active, scheduled oder all sein")
+    req_server_id = arguments.get("server_id")
+    if req_server_id is not None and (
+        isinstance(req_server_id, bool) or not isinstance(req_server_id, int) or req_server_id < 1
+    ):
+        raise AiActionValidationError("'server_id' ist ungueltig")
+
+    if req_scope in ("node", "component") and not has_op:
+        raise AiActionValidationError("Wartungseinsicht fuer diesen Bereich ist nicht erlaubt")
+    if req_scope == "server" and not (has_op or has_cust):
+        raise AiActionValidationError("Wartungseinsicht fuer Server ist nicht erlaubt")
+    if req_scope == "panel" and not (has_op or has_panel_access):
+        raise AiActionValidationError("Wartungseinsicht fuer Panel ist nicht erlaubt")
+
+    if req_server_id is not None and not has_op:
+        if not permission_service.has_server_permission(db, user, req_server_id, "server.maintenance.manage"):
+            raise AiActionValidationError("Wartungseinsicht fuer diesen Server ist nicht erlaubt")
+
+    statuses: tuple[str, ...] | None
+    if req_status == "open":
+        statuses = ("active", "scheduled")
+    elif req_status == "all":
+        statuses = None
+    else:
+        statuses = (req_status,)
+
+    rows = maintenance.list_windows(
+        db,
+        server_id=req_server_id,
+        scope=req_scope,
+        statuses=statuses,
+        limit=100,
+    )
+    visible_server_ids: set[int] | None = None
+    if cust_on and has_cust:
+        visible_server_ids = {
+            s.id
+            for s in _visible_servers(db, user)
+            if permission_service.has_server_permission(db, user, s.id, "server.maintenance.manage")
+        }
+
+    out: list[dict] = []
+    for w in rows:
+        if w.scope == "panel":
+            if not (has_op or has_panel_access):
+                continue
+            out.append(maintenance.serialize_window_for_response(w, operator=has_op))
+        elif w.scope in ("node", "component"):
+            if not has_op or not op_on:
+                continue
+            out.append(maintenance.serialize_window_for_response(w, operator=True))
+        elif w.scope == "server":
+            if w.user_id is None:
+                if not has_op or not op_on:
+                    continue
+                out.append(maintenance.serialize_window_for_response(w, operator=True))
+            else:
+                if has_op and op_on:
+                    out.append(maintenance.serialize_window_for_response(w, operator=True))
+                elif (
+                    cust_on
+                    and visible_server_ids is not None
+                    and w.server_id in visible_server_ids
+                    and w.user_id == user.id
+                ):
+                    out.append(maintenance.serialize_window_for_response(w, operator=False))
+
+    return {
+        "operator_monitoring_enabled": op_on,
+        "customer_monitoring_enabled": cust_on,
+        "panel_maintenance_active": maintenance.is_panel_in_maintenance(db),
+        "recurrence_supported": False,
+        "windows": out,
+        "count": len(out),
+    }
+
+
 werkzeug(
     _S_LIST_MY_SERVERS,
     art="global_read",
@@ -244,6 +366,14 @@ werkzeug(
     angebot=("nodes.read",),
     hinweis="Liest den Zustand der Nodes.",
     global_handler=lies_node_zustand,
+)
+werkzeug(
+    _S_READ_MAINTENANCE_WINDOWS,
+    art="global_read",
+    gruppe="monitoring",
+    angebot=("ai.maintenance.manage", "monitoring.operator.manage", "panel.maintenance.access", "server.maintenance.manage"),
+    hinweis="Listet aktive und geplante Wartungsfenster.",
+    global_handler=lies_wartungsfenster,
 )
 
 
