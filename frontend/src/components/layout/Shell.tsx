@@ -12,12 +12,15 @@ import { AnrufEbene } from '@/components/calling/AnrufEbene'
 import { CrossDeviceCallBanner } from '@/components/calling/CrossDeviceCallBanner'
 import { ErrorBoundary } from '@/components/ErrorBoundary'
 import { OfflineBanner } from './OfflineBanner'
+import { PanelWartungsBanner } from './PanelWartungsBanner'
 import { RolePreviewBanner } from '@/components/RolePreviewBanner'
 import { SeitenTageszeitHintergrund, TageszeitHintergrund } from './TageszeitHintergrund'
 import { useTageszeitMotiv } from '@/lib/tageszeit'
 import { useAufgeloestesServerWallpaper } from '@/stores/serverWallpaperStore'
 import { usePublicSettingsStore } from '@/stores/publicSettingsStore'
 import { useHasPermission } from '@/hooks/useHasPermission'
+import { useWartungBetreiberZugriff } from '@/hooks/useWartungBetreiberZugriff'
+import { usePanelWartungStore } from '@/stores/panelWartungStore'
 import { useMessengerSperreBereitschaft } from '@/hooks/useMessengerSperre'
 import { usePresenceAndActivity } from '@/hooks/usePresenceAndActivity'
 import { MessengerHintergrund } from '@/browser/MessengerHintergrund'
@@ -45,6 +48,8 @@ export function Shell() {
   useMessengerSperreBereitschaft()
 
   const socialEnabled = usePublicSettingsStore((s) => s.social_enabled)
+  const wartungAktiv = usePanelWartungStore((s) => s.aktiv)
+  const wartungBetreiber = useWartungBetreiberZugriff(wartungAktiv)
   const canUseMessenger = useHasPermission('messenger.use')
   const canAccessSocial = socialEnabled && canUseMessenger
   const [walletOpen, setWalletOpen] = useState(false)
@@ -149,6 +154,7 @@ export function Shell() {
       {!chatVollbild && zeigeDashboardReiter && <DashboardReiter dashboardPath={PANEL_HOME} />}
 
       <OfflineBanner />
+      {wartungAktiv && wartungBetreiber && <PanelWartungsBanner />}
       <RolePreviewBanner />
       <CrossDeviceCallBanner />
       {/* Ohne `overflow-auto`: `main` hat als `flex-1` in einer Spalte ohne

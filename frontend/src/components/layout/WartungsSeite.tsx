@@ -1,36 +1,25 @@
 import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Clock, RefreshCw, Wrench } from 'lucide-react'
-import { Badge, Button, Card } from '@maunting/ui'
-import { api, apiUrl } from '@/api/client'
+import { Clock, Power, RefreshCw, Wrench } from 'lucide-react'
+import { Badge, Button, Card, Spinner } from '@maunting/ui'
+import { api, apiUrl, SanitizedApiError } from '@/api/client'
 import { Logo } from '@/components/Logo'
+import { PANEL_HOME } from '@/lib/panelWege'
 import { usePanelWartungStore } from '@/stores/panelWartungStore'
 import { usePublicSettingsStore } from '@/stores/publicSettingsStore'
+import { useWartungBetreiberZugriff } from '@/hooks/useWartungBetreiberZugriff'
+import { usePanelWartungBeenden, wartungsEndeText } from './wartungUtils'
 
 interface PublicMaintenanceAntwort {
   panel?: Record<string, unknown> | null
 }
 
-function endsText(wert: string | null, sprache: string | undefined, hinweis: string): string | null {
-  if (!wert) return null
-  const datum = new Date(wert)
-  if (Number.isNaN(datum.getTime())) return null
-  try {
-    return hinweis.replace(
-      '{zeit}',
-      new Intl.DateTimeFormat(sprache, { dateStyle: 'medium', timeStyle: 'short' }).format(datum),
-    )
-  } catch {
-    return null
-  }
-}
-
 /**
  * Vollbild-Wartungsseite für normale Nutzer während einer Panel-Wartung.
  * Nutzt Designsystem-Bausteine und Tokens, zeigt Betreiber-Branding
- * (Whitelabel) und folgt Hell/Dunkel dem System. Betreiber mit
- * `monitoring.operator.manage` umgeht die Middleware und erreicht diese Seite
- * nicht.
+ * (Whitelabel) und folgt Hell/Dunkel dem System. Berechtigte Betreiber sehen
+ * normalerweise nur den Banner über dem Panel; erreichen sie diese Seite
+ * dennoch (z. B. bei alter Volllsperre), können sie die Wartung hier beenden.
  */
 export function WartungsSeite() {
   const { t, i18n } = useTranslation()
@@ -43,6 +32,9 @@ export function WartungsSeite() {
   const [prueft, setPrueft] = useState(false)
   const [hinweis, setHinweis] = useState<string | null>(null)
   const [logoFehler, setLogoFehler] = useState(false)
+  const [beendet, setBeendet] = useState(false)
+  const darfBeenden = useWartungBetreiberZugriff(true)
+  const { beenden, laeuft, fehler } = usePanelWartungBeenden()
 
   const anzeigeName = wartungBranding?.name || publicBranding.name || t('wartungsseite.brandDefault')
   const tagline = wartungBranding?.tagline || publicBranding.tagline || ''
@@ -77,7 +69,17 @@ export function WartungsSeite() {
     return () => window.clearInterval(interval)
   }, [pruefe, wiederholenIn])
 
-  const ende = endsText(endsAt, i18n.language || undefined, t('wartungsseite.endsAt'))
+  const ende = wartungsEndeText(endsAt, i18n.language || undefined, t('wartungsseite.endsAt'))
+  const fehlerText = fehler
+    ? fehler instanceof SanitizedApiError
+      ? fehler.message
+      : t('wartungsseite.endFailed')
+    : null
+
+  const handleBeenden = async () => {
+    const ok = await beenden()
+    if (ok) setBeendet(true)
+  }
 
   return (
     <div className="msm-wartungsseite relative isolate flex min-h-[100dvh] w-full items-center justify-center overflow-hidden px-4 py-10 sm:py-16">
@@ -113,45 +115,85 @@ export function WartungsSeite() {
             </p>
             {tagline && <p className="text-xs text-[var(--w-muted)]">{tagline}</p>}
 
-            <Badge variant="warning" className="mt-4 gap-1.5 px-3 py-1 uppercase tracking-[0.18em]">
-              <Wrench className="h-3.5 w-3.5" aria-hidden="true" />
-              {t('wartungsseite.badge')}
-            </Badge>
-
-            <h1 className="mt-3 font-headline text-3xl font-extrabold tracking-tight text-[var(--w-text)] sm:text-4xl">
-              {titel || t('wartungsseite.defaultTitle')}
-            </h1>
-            <p className="max-w-md text-base leading-relaxed text-[var(--w-muted)]">
-              {grund || t('wartungsseite.defaultReason')}
-            </p>
-
-            {ende && (
-              <p className="mt-1 inline-flex items-center gap-1.5 text-sm text-[var(--w-muted)]">
-                <Clock className="h-4 w-4" aria-hidden="true" />
-                {ende}
-              </p>
-            )}
-
-            <div className="mt-6 flex flex-col items-center gap-3">
-              <Button
-                variant="primary"
-                size="lg"
-                onClick={() => void pruefe()}
-                disabled={prueft}
-                className="min-w-44"
-              >
-                <RefreshCw
-                  className={`h-4 w-4 ${prueft ? 'animate-spin' : ''}`}
-                  aria-hidden="true"
-                />
-                {prueft ? t('wartungsseite.checking') : t('wartungsseite.retry')}
-              </Button>
-              {hinweis && (
-                <p role="status" className="text-sm text-[var(--w-muted)]">
-                  {hinweis}
+            {beendet ? (
+              <>
+                <h1 className="mt-3 font-headline text-3xl font-extrabold tracking-tight text-[var(--w-text)] sm:text-4xl">
+                  {t('wartungsseite.endedTitle')}
+                </h1>
+                <p className="max-w-md text-base leading-relaxed text-[var(--w-muted)]">
+                  {t('wartungsseite.endedText')}
                 </p>
-              )}
-            </div>
+                <Button
+                  variant="primary"
+                  size="lg"
+                  className="mt-6 min-w-44"
+                  onClick={() => window.location.assign(PANEL_HOME)}
+                >
+                  {t('wartungsseite.toPanel')}
+                </Button>
+              </>
+            ) : (
+              <>
+                <Badge variant="warning" className="mt-4 gap-1.5 px-3 py-1 uppercase tracking-[0.18em]">
+                  <Wrench className="h-3.5 w-3.5" aria-hidden="true" />
+                  {t('wartungsseite.badge')}
+                </Badge>
+
+                <h1 className="mt-3 font-headline text-3xl font-extrabold tracking-tight text-[var(--w-text)] sm:text-4xl">
+                  {titel || t('wartungsseite.defaultTitle')}
+                </h1>
+                <p className="max-w-md text-base leading-relaxed text-[var(--w-muted)]">
+                  {grund || t('wartungsseite.defaultReason')}
+                </p>
+
+                <p className="mt-1 inline-flex items-center gap-1.5 text-sm text-[var(--w-muted)]">
+                  <Clock className="h-4 w-4" aria-hidden="true" />
+                  {ende ?? t('wartungsseite.openEnded')}
+                </p>
+
+                <div className="mt-6 flex flex-col items-center gap-3">
+                  {darfBeenden && (
+                    <Button
+                      variant="primary"
+                      size="lg"
+                      onClick={() => void handleBeenden()}
+                      disabled={laeuft}
+                      className="min-w-44 gap-2"
+                    >
+                      {laeuft ? (
+                        <Spinner className="h-4 w-4" />
+                      ) : (
+                        <Power className="h-4 w-4" aria-hidden="true" />
+                      )}
+                      {laeuft ? t('wartungsseite.ending') : t('wartungsseite.endAction')}
+                    </Button>
+                  )}
+                  <Button
+                    variant={darfBeenden ? 'secondary' : 'primary'}
+                    size="lg"
+                    onClick={() => void pruefe()}
+                    disabled={prueft}
+                    className="min-w-44"
+                  >
+                    <RefreshCw
+                      className={`h-4 w-4 ${prueft ? 'animate-spin' : ''}`}
+                      aria-hidden="true"
+                    />
+                    {prueft ? t('wartungsseite.checking') : t('wartungsseite.retry')}
+                  </Button>
+                  {fehlerText && (
+                    <p role="alert" className="text-sm text-[var(--w-muted)]">
+                      {fehlerText}
+                    </p>
+                  )}
+                  {hinweis && (
+                    <p role="status" className="text-sm text-[var(--w-muted)]">
+                      {hinweis}
+                    </p>
+                  )}
+                </div>
+              </>
+            )}
           </div>
         </Card>
       </main>

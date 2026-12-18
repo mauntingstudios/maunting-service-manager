@@ -67,7 +67,9 @@ import { useMessengerNotificationStore } from '@/stores/messengerNotificationSto
 import { useTeamInvitationStore } from '@/stores/teamInvitationStore'
 import { usePublicSettingsStore } from '@/stores/publicSettingsStore'
 import { usePanelWartungStore } from '@/stores/panelWartungStore'
+import { useWartungBetreiberZugriff } from '@/hooks/useWartungBetreiberZugriff'
 import { WartungsSeite } from '@/components/layout/WartungsSeite'
+import { PanelWartungsBanner } from '@/components/layout/PanelWartungsBanner'
 import { ABGEMELDET, abmelden } from './auth'
 import { Einstellungen } from './Einstellungen'
 import { Titelleiste } from './Titelleiste'
@@ -187,6 +189,7 @@ export function DesktopApp() {
   })
   const angemeldet = useAuthStore((s) => s.isAuthenticated)
   const wartungAktiv = usePanelWartungStore((s) => s.aktiv)
+  const wartungBetreiber = useWartungBetreiberZugriff(wartungAktiv)
   useKontoBundNachholen(angemeldet)
   const sitzungSteht = phase === 'bereit' || phase === 'sandbox'
   const offeneUebernahme = useAuftragsschleife(sitzungSteht && !isAndroid)
@@ -513,7 +516,7 @@ export function DesktopApp() {
   const fallbackRoute = isOffline ? getFallbackOfflineRoute(publicSettings) : '/ai'
 
   let inhalt: ReactNode
-  if (wartungAktiv) {
+  if (wartungAktiv && !wartungBetreiber) {
     inhalt = <WartungsSeite />
   } else if (phase === 'laedt' || konfig === null) {
     inhalt = <Startbild />
@@ -795,6 +798,7 @@ export function DesktopApp() {
       <NavigationEmpfaenger isOffline={isOffline} />
       <div className={`${isAndroid ? '' : 'mui-window'} relative h-[100dvh] max-h-[100dvh] w-full overflow-hidden bg-background text-on-surface pb-[var(--msm-unten-sicher)] pl-[env(safe-area-inset-left,0px)] pr-[env(safe-area-inset-right,0px)] flex flex-col`}>
         <Titelleiste />
+        {wartungAktiv && wartungBetreiber && <PanelWartungsBanner />}
         {phase === 'bereit' && canAccessSocial && <CrossDeviceCallBanner />}
         <div className="relative z-10 flex h-full max-h-full min-h-0 flex-1 flex-col overflow-hidden">{inhalt}</div>
 

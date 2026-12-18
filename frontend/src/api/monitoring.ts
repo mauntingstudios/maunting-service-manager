@@ -377,6 +377,14 @@ export function endOperatorMaintenanceWindow(
   })
 }
 
+/** Beendet die aktive Panel-Wartung unabhängig vom Wartungsfenster-Endpunkt. */
+export function endPanelMaintenance(): Promise<MonitoringMaintenanceWindow> {
+  return api<MonitoringMaintenanceWindow>('/monitoring/operator/maintenance/panel/end', {
+    method: 'POST',
+    body: JSON.stringify({ restart: false }),
+  })
+}
+
 export type MonitoringProbeType =
   | 'http'
   | 'tcp'

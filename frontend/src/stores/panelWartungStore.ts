@@ -1,4 +1,15 @@
 import { create } from 'zustand'
+import type { MePermissions } from '@/types/permissions'
+
+/** Rechte, die vom Panel-Zugriff während einer Wartung ausgenommen sind. */
+export const WARTUNGSZUGRIFF_RECHTE = ['monitoring.operator.manage', 'panel.maintenance.access'] as const
+
+export function hatWartungsBetreiberZugriff(me: MePermissions | null | undefined): boolean {
+  if (!me || typeof me !== 'object') return false
+  if (me.is_owner) return true
+  const keys = Array.isArray(me.global_keys) ? me.global_keys : []
+  return WARTUNGSZUGRIFF_RECHTE.some((key) => keys.includes(key))
+}
 
 export interface PanelWartungBranding {
   name: string
@@ -46,8 +57,8 @@ function brandingAus(detail: Record<string, unknown>): PanelWartungBranding | nu
  * Zustand der Panel-Wartungsseite. Der API-Client meldet hier jede
  * `panel_maintenance`-Antwort (503), damit die Oberfläche unabhängig vom
  * gerade offenen Bereich sofort die Wartungsseite zeigt statt einer
- * generischen Fehlermeldung. Betreiber mit Zugriffsrecht erhalten von der
- * Middleware nie 503 und sehen die Wartungsseite deshalb nicht.
+ * generischen Fehlermeldung. Betreiber mit Zugriffsrecht sehen stattdessen
+ * einen Hinweisbanner über dem Panel und können die Wartung dort beenden.
  */
 export const usePanelWartungStore = create<PanelWartungState>((set) => ({
   aktiv: false,

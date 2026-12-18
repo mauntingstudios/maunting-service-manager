@@ -82,6 +82,26 @@ describe('api client', () => {
         usePanelWartungStore.getState().beende()
       }
     })
+
+    it('erneuert bei 401 auf panel/end die Sitzung und wiederholt den Beenden-Aufruf', async () => {
+      document.cookie = '__Secure-csrf_token=end_csrf;path=/;secure'
+      fetchSpy
+        .mockReturnValueOnce(mockResponse(401, { detail: 'Unauthorized' }))
+        .mockReturnValueOnce(mockResponse(200, { message: 'refreshed' }))
+        .mockReturnValueOnce(mockResponse(200, { id: 77, scope: 'panel', status: 'ended' }))
+
+      await api('/monitoring/operator/maintenance/panel/end', {
+        method: 'POST',
+        body: JSON.stringify({ restart: false }),
+      })
+
+      expect(fetchSpy).toHaveBeenCalledTimes(3)
+      expect(fetchSpy.mock.calls[0][0]).toBe('/api/monitoring/operator/maintenance/panel/end')
+      expect(fetchSpy.mock.calls[1][0]).toBe('/api/auth/refresh')
+      expect(fetchSpy.mock.calls[2][0]).toBe('/api/monitoring/operator/maintenance/panel/end')
+      const retryHeaders = fetchSpy.mock.calls[2][1]?.headers as Record<string, string>
+      expect(retryHeaders['X-CSRF-Token']).toBe('end_csrf')
+    })
   })
 
   describe('Offline-Erkennung', () => {

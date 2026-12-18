@@ -93,6 +93,7 @@ import { still } from './lib/still'
 import { useKontoBundNachholen } from './hooks/useKontoBundNachholen'
 import { SaisonDeko } from './season/SaisonDeko'
 import { usePanelWartungStore } from '@/stores/panelWartungStore'
+import { useWartungBetreiberZugriff } from '@/hooks/useWartungBetreiberZugriff'
 import { WartungsSeite } from '@/components/layout/WartungsSeite'
 
 const SETUP_COMPLETED_KEY = 'msm_setup_completed'
@@ -114,6 +115,8 @@ function App() {
   const socialEnabled = usePublicSettingsStore((s) => s.social_enabled)
   const passesEnabled = usePublicSettingsStore((s) => s.passes_enabled)
   const wartungAktiv = usePanelWartungStore((s) => s.aktiv)
+  const wartungBetreiber = useWartungBetreiberZugriff(wartungAktiv)
+  const zeigeVollbildWartung = wartungAktiv && !wartungBetreiber
   const [setupRequired, setSetupRequired] = useState<boolean | null>(() =>
     hasCachedSetupCompleted() ? false : null,
   )
@@ -182,7 +185,7 @@ function App() {
     void useAuthStore.getState().checkAuth()
   }, [])
 
-  if (wartungAktiv) {
+  if (zeigeVollbildWartung) {
     return <WartungsSeite />
   }
 

@@ -125,6 +125,12 @@ describe('Wartung im Kundenbereich', () => {
     fireEvent.click(screen.getByRole('button', { name: /Wartung starten/ }))
     const dialog = await screen.findByRole('dialog', { name: 'Wartung starten' })
     expect(dialog).toHaveTextContent('Der Server Game Eins wird gestoppt')
+    expect(dialog).toHaveTextContent('Ohne Enddatum läuft die Wartung bis zum manuellen Beenden.')
+    fireEvent.click(
+      within(dialog).getByRole('checkbox', {
+        name: 'Mir ist bewusst: Die Wartung läuft ohne Enddatum bis zum manuellen Beenden.',
+      }),
+    )
     fireEvent.click(within(dialog).getByRole('button', { name: 'Jetzt starten' }))
 
     await waitFor(() => {
@@ -195,6 +201,11 @@ describe('Wartung im Kundenbereich', () => {
     const calendars = screen.getAllByRole('dialog')
     const calendar = calendars[calendars.length - 1]
     fireEvent.click(within(calendar).getByRole('button', { name: '15' }))
+    fireEvent.click(
+      within(dialog).getByRole('checkbox', {
+        name: 'Mir ist bewusst: Die Wartung läuft ohne Enddatum bis zum manuellen Beenden.',
+      }),
+    )
     fireEvent.click(within(dialog).getByRole('button', { name: 'Einplanen' }))
 
     const now = new Date()
@@ -279,7 +290,15 @@ describe('Betreiber-Wartung', () => {
     fireEvent.change(textareas[textareas.length - 1], {
       target: { value: 'Geplantes Update' },
     })
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Jetzt starten' }))
+    const startButton = within(dialog).getByRole('button', { name: 'Jetzt starten' })
+    expect(startButton).toBeDisabled()
+    fireEvent.click(
+      within(dialog).getByRole('checkbox', {
+        name: 'Mir ist bewusst: Die Wartung läuft ohne Enddatum bis zum manuellen Beenden.',
+      }),
+    )
+    expect(startButton).toBeEnabled()
+    fireEvent.click(startButton)
 
     await waitFor(() => {
       expect(confirm).toHaveBeenCalledWith(
@@ -295,6 +314,7 @@ describe('Betreiber-Wartung', () => {
       expect(body.shutdown_servers).toBeUndefined()
     })
 
+    expect(await within(panelCard).findByText(/bis auf Weiteres/)).toBeInTheDocument()
     expect(await within(panelCard).findByRole('button', { name: 'Beenden' })).toBeInTheDocument()
     fireEvent.click(within(panelCard).getByRole('button', { name: 'Beenden' }))
 
@@ -348,6 +368,11 @@ describe('Betreiber-Wartung', () => {
       name: 'Laufende Server herunterfahren',
     })
     fireEvent.click(shutdownSwitch)
+    fireEvent.click(
+      within(dialog).getByRole('checkbox', {
+        name: 'Mir ist bewusst: Die Wartung läuft ohne Enddatum bis zum manuellen Beenden.',
+      }),
+    )
     fireEvent.click(within(dialog).getByRole('button', { name: 'Jetzt starten' }))
 
     await waitFor(() => {
@@ -393,6 +418,11 @@ describe('Betreiber-Wartung', () => {
     fireEvent.click(within(componentCard).getByRole('button', { name: /Wartung starten/ }))
 
     const dialog = await screen.findByRole('dialog', { name: 'Wartung starten' })
+    fireEvent.click(
+      within(dialog).getByRole('checkbox', {
+        name: 'Mir ist bewusst: Die Wartung läuft ohne Enddatum bis zum manuellen Beenden.',
+      }),
+    )
     fireEvent.click(within(dialog).getByRole('button', { name: 'Jetzt starten' }))
 
     await waitFor(() => {
