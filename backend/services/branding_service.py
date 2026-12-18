@@ -13,7 +13,15 @@ from collections import OrderedDict
 from pathlib import Path
 from typing import Any
 
-from PIL import Image, ImageOps
+try:
+    from PIL import Image, ImageOps
+
+    _PIL_READY = True
+except ImportError:  # pragma: no cover - nur ohne Pillow
+    Image = None  # type: ignore[assignment]
+    ImageOps = None  # type: ignore[assignment]
+    _PIL_READY = False
+
 from sqlalchemy.orm import Session
 
 from config import settings
@@ -327,6 +335,8 @@ def derive_icon_bytes(image_bytes: bytes, *, kind: str) -> tuple[bytes, str]:
     """Leitet ein quadratisches ICO- oder PNG-Icon sauber aus einem Logo ab."""
     if kind not in BRAND_ICON_KINDS:
         raise BrandingValidationError("Unbekanntes Icon-Format.")
+    if not _PIL_READY:
+        raise BrandingValidationError("Bildverarbeitung (Pillow) ist nicht verfuegbar.")
     with Image.open(io.BytesIO(image_bytes)) as img:
         rgba = ImageOps.exif_transpose(img).convert("RGBA")
         # Auf quadratische Arbeitsflaeche einpassen, ohne das Seitenverhaeltnis zu verzerren.
@@ -362,12 +372,14 @@ def resolve_effective_icon_bytes(
     if resolved is None:
         return None
     logo_bytes, _media_type, version, _slot = resolved
-    if version.startswith("std-default-"):
+    if version.startswith("std-default-") or not _PIL_READY:
         std_icon = season_service.default_icon_path(kind)
         if std_icon is not None:
             data = std_icon.read_bytes()
             media = "image/x-icon" if kind == "favicon.ico" else "image/png"
             return data, media, f"std-{kind}-{_short_hash(data)}"
+        if not _PIL_READY:
+            return None
     cache_key = (version, kind)
     cached = _icon_cache.get(cache_key)
     if cached is not None:
