@@ -308,7 +308,7 @@ export function ShopKasseRahmen({
       </Link>
 
       <div className="mt-5 grid gap-6 lg:grid-cols-2">
-        <div className="space-y-4">
+        <div className="min-w-0 space-y-4">
           <div className="flex flex-wrap items-center gap-2">
             <Badge variant="info" className="gap-1">
               <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
@@ -348,7 +348,7 @@ export function ShopKasseRahmen({
             <form
               noValidate
               onSubmit={absenden}
-              className="msm-card space-y-4 rounded-2xl border border-outline-variant/30 bg-surface-container-low/80 p-5"
+              className="msm-card min-w-0 space-y-4 rounded-2xl border border-outline-variant/30 bg-surface-container-low/80 p-5"
             >
               {produktAbschnitt}
 
@@ -400,7 +400,7 @@ export function ShopKasseRahmen({
           )}
         </div>
 
-        <aside className="msm-card space-y-4 rounded-2xl border border-outline-variant/30 bg-surface-container-low/90 p-5 lg:sticky lg:top-24 lg:self-start">
+        <aside className="msm-card min-w-0 space-y-4 rounded-2xl border border-outline-variant/30 bg-surface-container-low/90 p-5 lg:sticky lg:top-24 lg:self-start">
           <h2 className="font-headline text-lg font-bold text-on-surface">
             {t('shop.kasse.zusammenfassung')}
           </h2>

@@ -30,17 +30,20 @@ export function CheckoutWiderrufCheckboxen({
   disabled = false,
 }: CheckoutWiderrufCheckboxenProps) {
   const { t } = useTranslation()
+  const titleId = `${idPrefix}-widerruf-titel`
 
   return (
-    <fieldset
-      className="space-y-3 rounded-xl border border-outline-variant/40 bg-surface-container/60 p-3.5 text-xs leading-relaxed text-on-surface"
+    <div
+      role="group"
+      aria-labelledby={titleId}
+      className="min-w-0 max-w-full space-y-3 rounded-xl border border-outline-variant/40 bg-surface-container/60 p-3.5 text-xs leading-relaxed text-on-surface"
       data-testid={`${idPrefix}-widerruf-box`}
     >
-      <legend className="px-1 font-semibold text-on-surface">
+      <p id={titleId} className="break-words font-semibold text-on-surface">
         {t('shop.kasse.widerruf.titel')}
-      </legend>
+      </p>
 
-      <p className="text-on-surface-variant">
+      <p className="break-words text-on-surface-variant">
         {t('shop.kasse.widerruf.hinweis')}{' '}
         <Link to="/privacy" className="font-medium text-primary hover:underline">
           {t('shop.kasse.widerruf.datenschutzLink')}
@@ -49,7 +52,7 @@ export function CheckoutWiderrufCheckboxen({
 
       <label
         htmlFor={`${idPrefix}-immediate-execution`}
-        className="flex cursor-pointer items-start gap-2.5"
+        className="flex min-w-0 cursor-pointer items-start gap-2.5"
       >
         <Checkbox
           id={`${idPrefix}-immediate-execution`}
@@ -58,12 +61,14 @@ export function CheckoutWiderrufCheckboxen({
           disabled={disabled}
           className="mt-0.5"
         />
-        <span>{t('shop.kasse.widerruf.sofortBeginn')}</span>
+        <span className="min-w-0 flex-1 break-words">
+          {t('shop.kasse.widerruf.sofortBeginn')}
+        </span>
       </label>
 
       <label
         htmlFor={`${idPrefix}-withdrawal-loss`}
-        className="flex cursor-pointer items-start gap-2.5"
+        className="flex min-w-0 cursor-pointer items-start gap-2.5"
       >
         <Checkbox
           id={`${idPrefix}-withdrawal-loss`}
@@ -72,8 +77,10 @@ export function CheckoutWiderrufCheckboxen({
           disabled={disabled}
           className="mt-0.5"
         />
-        <span>{t('shop.kasse.widerruf.verlustWiderruf')}</span>
+        <span className="min-w-0 flex-1 break-words">
+          {t('shop.kasse.widerruf.verlustWiderruf')}
+        </span>
       </label>
-    </fieldset>
+    </div>
   )
 }
