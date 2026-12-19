@@ -231,19 +231,18 @@ MENGEN = {
     ],
 }
 
-# Stand 18.12.2026: KI-Luecken geschlossen: `read_maintenance_windows` ergaenzt,
-# Wartungswerkzeuge um `schedule`/`cancel`/`starts_at`/optionale Kalender-&Notiz-
-# Kopplung erweitert, Pass-Stufen-Werkzeuge um `role_ids`/`available_roles`, Doku-
-# Werkzeuge ohne statisches `enum` (dynamische Erkennung in `docs/de-docs/`).
+# Stand 19.12.2026: `list_roles`/`propose_role_set` um alle Rollen-Kontingente
+# erweitert (KI-Limits, KI-Projekte, Backups, Monitoring, Domains, Frontend-Builds,
+# Docs-Speicher). Zaehlung unveraendert.
 KATALOG = [
-    (False, False, "off", 147, "86b0c5bcc0384d29a7c9c34e65363099be14ec271012f522471e93f6a5508a0e"),
-    (False, False, "review", 147, "0ed427613300ccacca339d531288e25dee729f4085fd7dcbb383bf3827c84a87"),
-    (False, True, "off", 149, "6576797f0f060a19d64be34bedde569f78c9fd5fc8dde33b1f502ad3de383cb8"),
-    (False, True, "review", 149, "c6b28b75e0d4cdacc9c9d4e7b2f39e4cfa4da6430feb313bcc3433bd8750a885"),
-    (True, False, "off", 149, "8b0a9116d9d9ec0f87e67063638880acf4bc921d059ea3389edb1f4df2b91d2d"),
-    (True, False, "review", 149, "66f2e4d845641b08ca481d7c224da4ca7e6fd1de71da4b8325ff069bf9f57587"),
-    (True, True, "off", 151, "2ef8e92dbbb49d70930ff12308bd34e58133f6e35c474e7a434d22978a3a1e70"),
-    (True, True, "review", 151, "8cec401a53f34efed5281ffddf4a07fe3743df172718c376eabb3a2775509df1"),
+    (False, False, "off", 147, "4097e62cde2debdafbf509fbe43beebb63c72f430f3b9192affeceb64ef39fa3"),
+    (False, False, "review", 147, "7ccbfebfc4b9a9edb2bbeabe638b3b0ff25fd031380a608da006ef0b8ee9442c"),
+    (False, True, "off", 149, "d1b64b776c1ad5215b51f669de72ad2f29299ad0300fa7840e9f0eb27b8088b3"),
+    (False, True, "review", 149, "3c087e189aea2727e38d5b89c52ba85b1090247661d37df3bdb7bd08522f6467"),
+    (True, False, "off", 149, "ae1ed6152ec3284ac8911a8f3bc3533ad84163cecd4159c77f50e1d63cf1411d"),
+    (True, False, "review", 149, "dff62ee5ba1ba07825bc81f08f34a970d4323cffb52f2944049f4dd6c56928c6"),
+    (True, True, "off", 151, "93803c1527b4568f8b3097e4e73cf48e8f768d0df2166469aa6ceec258a8721d"),
+    (True, True, "review", 151, "562b31c2b0cec57a500903ca019df7533d3b5751f02a38186b82a4d3b3761e1e"),
 ]
 
 SPRACHE_KATALOG_HASH = "d616c67eee2793c462ef37b9540cffa53dc445688fbd8a890aa3e82bc41cf266"

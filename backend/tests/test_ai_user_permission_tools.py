@@ -557,6 +557,9 @@ def test_tresorspeicher_mit_der_rolle_autonom_und_ohne_autonomie_per_karte(db: S
     """Speicher ist kein Recht und loescht nichts: autonom laeuft er ohne Karte,
     auch an einer vergebenen Rolle. 0 haelt jeden Upload an und fragt immer
     (Betreiber, 02.10.2026). Ohne Autonomie fragt er wie alles andere."""
+    from services.panel_settings_service import PanelSettingsService
+    PanelSettingsService.set("passes_enabled", "false", db=db)
+    PanelSettingsService.invalidate_cache()
     verwalter = _verwalter(db, autonom=True)
     rolle = rechtevergabe_service.create_role(db, verwalter, "kunde", None, ["server.view"])
     ziel = _konto(db, "kunde-a")
@@ -607,6 +610,9 @@ def test_rechte_und_speicher_einer_rolle_aendern_sich_nur_zusammen(
 ) -> None:
     """Bis 02.10.2026 schrieb `update_role` die Rechte fest, bevor der Speicher
     gesetzt wurde: scheiterte der Speicher, blieb die Rolle halb geaendert."""
+    from services.panel_settings_service import PanelSettingsService
+    PanelSettingsService.set("passes_enabled", "false", db=db)
+    PanelSettingsService.invalidate_cache()
     rolle = rechtevergabe_service.create_role(db, owner_user, "tarif-halb", None, ["server.view"])
     db.commit()
     vorschlag = _vorschlag(
@@ -627,6 +633,9 @@ def test_rechte_und_speicher_einer_rolle_aendern_sich_nur_zusammen(
 def test_rolle_mit_speicher_anlegen_und_an_der_systemrolle_nur_den_speicher(
     db: Session, owner_user: User
 ) -> None:
+    from services.panel_settings_service import PanelSettingsService
+    PanelSettingsService.set("passes_enabled", "false", db=db)
+    PanelSettingsService.invalidate_cache()
     anlegen = _vorschlag(
         db, owner_user, "propose_role_set", name="tarif-gold", permissions=["server.view"], vault_storage_gb=2.5,
     )
@@ -661,6 +670,9 @@ def test_tresorspeicher_heisst_gib_wie_im_panel(db: Session, owner_user: User) -
 
 
 def test_ein_geaenderter_speicher_fuehrt_den_alten_plan_nicht_aus(db: Session, owner_user: User) -> None:
+    from services.panel_settings_service import PanelSettingsService
+    PanelSettingsService.set("passes_enabled", "false", db=db)
+    PanelSettingsService.invalidate_cache()
     rolle = rechtevergabe_service.create_role(db, owner_user, "kunde-b", None, [])
     karte = _vorschlag(db, owner_user, "propose_role_set", role_id=rolle.id, vault_storage_gb=10)
     vault_blob_service.rolle_speicher_setzen(db, rolle.id, 3 * GIB)

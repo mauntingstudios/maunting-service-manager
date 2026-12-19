@@ -758,7 +758,9 @@
       "features": "Features & knowledge",
       "limits": "Roles & limits",
       "usage": "Usage & costs"
-    }
+    },
+    "movedToRolesHint": "Per-role AI limits are now managed centrally in Roles management.",
+    "openRolesLink": "Open Roles"
   },
   "ai": {
     "betaBadge": "Beta",
@@ -1713,7 +1715,18 @@
       "details": "Details",
       "lessDetails": "Less",
       "showDiff": "Diff",
-      "hideDiff": "Hide diff"
+      "hideDiff": "Hide diff",
+      "batch": {
+        "heading": "{{count}} changes awaiting confirmation",
+        "approveAll": "Approve all",
+        "rejectAll": "Reject all",
+        "criticalBadge": "Critical",
+        "confirmTitle": "Execute {{count}} changes",
+        "confirmIrreversible": "This batch contains {{count}} actions, including at least one irreversible change. All entries will be executed in order.",
+        "executedToast": "{{count}} changes executed.",
+        "partialToast": "{{succeeded}} of {{total}} executed, {{failed}} failed.",
+        "rejectedToast": "{{count}} changes rejected."
+      }
     },
     "autonomy": {
       "title": "Autonomous mode",
@@ -3401,7 +3414,7 @@
     "errors": {
       "DOCS_DISABLED": "The documents module is disabled.",
       "DOCS_FORBIDDEN": "You lack the required right.",
-      "DOCS_READ_ONLY": "The document is read only.",
+      "DOCS_READ_ONLY": "Missing permission: Create and edit documents (docs.edit). Reading and exporting remain available.",
       "DOCUMENT_NOT_FOUND": "Document not found.",
       "FOLDER_NOT_FOUND": "Folder not found.",
       "COMMENT_NOT_FOUND": "Comment not found.",
@@ -3435,7 +3448,8 @@
       "DOC_RENDER_WORKER_FAILED": "Rendering failed. Please try again.",
       "DOCS_SIGNING_NOT_CONFIGURED": "Attachments are not configured. Please contact the operator.",
       "DOC_INVALID_CURSOR": "The list could not be continued. Please reload.",
-      "DOC_SCHEMA_UNSUPPORTED": "This document format is newer than this app."
+      "DOC_SCHEMA_UNSUPPORTED": "This document format is newer than this app.",
+      "DOCS_SPEICHER_VOLL": "The Mounting Docs storage limit has been reached. Reading, exporting, and deleting remain available."
     },
     "title": "Maunting Docs",
     "betaBadge": "Beta",
@@ -3871,6 +3885,35 @@
     "systemNames": {
       "admin": "Admin",
       "user": "User"
+    },
+    "tabs": {
+      "ariaLabel": "Role form sections",
+      "general": "General & Permissions",
+      "limits": "Limits",
+      "monitoring": "Monitoring"
+    },
+    "categories": {
+      "ai": "AI",
+      "aiHint": "Token budgets, project limits, model access, and router options (only when passes are disabled).",
+      "vault": "Vault",
+      "vaultHint": "Storage quota for the encrypted vault in GiB (only when passes are disabled).",
+      "vaultGib": "Storage (GiB)",
+      "backups": "Backups",
+      "other": "Other",
+      "otherHint": "Mounting Docs storage, domains, custom cosmetics, and frontend build limits.",
+      "settingsPermHint": "Viewing or editing AI limits and vault storage requires panel.settings.read / panel.settings.write.",
+      "settingsReadOnly": "Read-only: panel.settings.write is required to save changes."
+    },
+    "docsQuota": {
+      "maxStorageMb": "Mounting Docs storage (MiB)"
+    },
+    "frontendQuota": {
+      "section": "Frontend Builds",
+      "maxCpuCores": "Max CPU cores",
+      "maxMemoryMb": "Max RAM (MB)",
+      "buildTimeoutSeconds": "Build timeout (s)",
+      "maxConcurrentBuilds": "Concurrent builds",
+      "maxPreviewsPerServer": "Previews per server"
     }
   },
   "rolePreview": {
@@ -4383,6 +4426,10 @@
     "vault_files": {
       "title": "Manage team vault files",
       "desc": "Upload, download and manage file attachments in the team vault."
+    },
+    "docs_edit": {
+      "title": "Create and edit documents",
+      "desc": "Allows creating, editing, duplicating, checkpointing, and restoring documents and files."
     }
   },
   "serverPermissions": {
@@ -5648,7 +5695,6 @@
       "recoveryThreshold": "Successes before recovery",
       "cooldownSeconds": "Cooldown (seconds)"
     },
-
     "branding": {
       "title": "White-labeling & branding",
       "subtitle": "Custom brand name, AI identity, and custom logos for the panel and storefront.",
@@ -7479,7 +7525,10 @@
     "passesLink": "Open documentation",
     "troubleshootingTitle": "Error handbook",
     "troubleshootingDesc": "Common SteamCMD and server error codes explained, including fixes for storage, port and permission issues.",
-    "troubleshootingLink": "Open handbook"
+    "troubleshootingLink": "Open handbook",
+    "monitoringTitle": "Monitoring & Status Pages",
+    "monitoringDesc": "Targets, probe types, alert channels, maintenance windows, status pages, and quotas.",
+    "monitoringLink": "Open documentation"
   },
   "docsTroubleshooting": {
     "title": "Error handbook & diagnostics",
@@ -7741,7 +7790,7 @@
         "title": "Operations for existing installations",
         "body": "Migrations 20261216_03 to 20261217_01 run automatically at panel start. Caddy needs handle /status*, handle /s/* and log { output discard }; update.sh adds missing status blocks on its own (with backup and validation), warns when log { output discard } is missing, and install.sh rewrites the site."
       },
-      "referenceLink": "Monitoring reference",
+      "referenceLink": "Open monitoring documentation",
       "referenceUrl": "https://github.com/mauntingstudios/maunting-service-manager/blob/main/docs/monitoring.md"
     },
     "smartSystem": {
@@ -13676,7 +13725,9 @@
     "loadFailed": "Vault storage could not be loaded.",
     "saveFailed": "Vault storage could not be saved.",
     "noPermission": "You are not allowed to read the panel settings.",
-    "noRoles": "There are no roles yet."
+    "noRoles": "There are no roles yet.",
+    "movedToRolesHint": "Per-role vault storage is now managed centrally in Roles management.",
+    "openRolesLink": "Open Roles"
   },
   "browser": {
     "ablageVoll": "The browser can no longer save anything because local storage is full. Clear your history or remove a custom background image.",
@@ -15674,7 +15725,8 @@
       "revokeHint": "The \"{{plan}}\" tier will end immediately. The account falls back to Free and excess lifetime servers are stopped safely.",
       "revokeReason": "Reason",
       "revokeSubmit": "Revoke now",
-      "revokeSuccess": "Subscription revoked for {{username}}."
+      "revokeSuccess": "Subscription revoked for {{username}}.",
+      "fieldDocsStorageMb": "Docs storage (MB)"
     }
   },
   "cosmetics": {
@@ -15766,7 +15818,7 @@
     "openHosterLink": "View Hoster API",
     "activation": {
       "title": "Activation, Whitelabeling & Role Separation",
-      "intro": "The account pass keeps RBAC permissions (Roles) cleanly separate from resource quotas and perks (Pass tiers).",
+      "intro": "The account pass keeps RBAC permissions (Roles) cleanly separate from resource quotas and perks (Pass tiers). When passes are disabled, all role limits (RoleAiLimit, RoleVaultQuota, RoleAiProjectQuota, RoleFrontendBuildQuota, RoleResourceQuota, RoleMonitoringQuota, RoleDomainQuota, RoleDocsQuota) are managed centrally under /roles. Mounting Docs separates docs.use (read/export) and docs.edit (create/edit).",
       "namingItems": {
         "passes_enabled": {
           "badge": "Default: true",
@@ -15933,6 +15985,147 @@
           "badge": "Username & Audit Log",
           "body": "Operators assign or revoke tiers strictly by username; revocations require a reason and write immutable audit entries."
         }
+      }
+    }
+  },
+  "docsMonitoring": {
+    "title": "Monitoring & public status pages",
+    "subtitle": "Targets, probe types, alert channels, maintenance windows, status pages, and quotas.",
+    "backToDocs": "Back to docs",
+    "openMonitoring": "Open monitoring",
+    "openPassesDocs": "Passes documentation",
+    "note": "Targets are actively probed; in monitoring, a webhook is strictly an outbound Discord alert channel, never a probe target receiver.",
+    "nav": {
+      "ariaLabel": "Monitoring documentation sections",
+      "overview": "Overview",
+      "targetsVsChannels": "Targets vs. channels",
+      "probeTypes": "Probe types",
+      "scopes": "Customer vs. operator",
+      "maintenance": "Maintenance",
+      "statusPages": "Status pages",
+      "quotas": "Quotas",
+      "glossary": "Glossary"
+    },
+    "sections": {
+      "overview": {
+        "title": "Overview",
+        "body": "Monitoring continuously checks services, servers, and endpoints for availability and latency. Samples roll up hourly and daily to power status pages and alerts."
+      },
+      "targetsVsChannels": {
+        "title": "Targets vs. alert channels",
+        "intro": "Two separate concepts: targets define what is checked; alert channels define where notifications are sent."
+      },
+      "probeTypes": {
+        "title": "Probe types",
+        "intro": "Supported probe types configured on monitoring targets."
+      },
+      "scopes": {
+        "title": "Customer vs. operator targets",
+        "intro": "Depending on scope, targets belong either to a server or to the operator status page."
+      },
+      "maintenance": {
+        "title": "Maintenance mode",
+        "body": "During a maintenance window targets are still probed, but false alerts are suppressed. Maintenance can be scheduled per server or operator-wide."
+      },
+      "statusPages": {
+        "title": "Public status pages",
+        "body": "The operator status page is served at /status, customer status pages at /s/<slug>. Custom domains can be attached via Profile → Domains."
+      },
+      "quotas": {
+        "title": "Quotas and role fallback",
+        "body": "When passes are enabled, pass tiers set intervals, target counts, history, custom domains, and Discord alerts. When disabled, RoleMonitoringQuota applies centrally in Roles (/roles → Monitoring tab); owners are unlimited."
+      },
+      "glossary": {
+        "title": "Glossary",
+        "intro": "Key terms at a glance."
+      }
+    },
+    "targetsVsChannels": {
+      "target": {
+        "term": "Target (MonitoringTarget)",
+        "detail": "An HTTP(S) URL, host:port, or process that is actively probed."
+      },
+      "channel": {
+        "term": "Alert channel (MonitoringAlertChannel)",
+        "detail": "Email or Discord webhook receiving status notifications."
+      },
+      "webhook": {
+        "term": "Webhook",
+        "detail": "Strictly an outbound Discord alert channel, never an inbound probe target receiver."
+      },
+      "events": {
+        "term": "Alert events",
+        "detail": "outage, degraded, recovery, maintenance_start, maintenance_end, and test."
+      }
+    },
+    "probeTypes": {
+      "http": {
+        "term": "http / https",
+        "detail": "HTTP(S) request against a URL. Customer HTTPS targets run panel-side with SSRF protection."
+      },
+      "tcp": {
+        "term": "tcp",
+        "detail": "TCP connection check against host:port."
+      },
+      "udp": {
+        "term": "udp_mapping",
+        "detail": "UDP port mapping probe executed by the agent."
+      },
+      "minecraft": {
+        "term": "minecraft_status / minecraft_query",
+        "detail": "Status or query probe for Minecraft servers."
+      },
+      "source": {
+        "term": "source_query",
+        "detail": "Source engine query for compatible game servers."
+      },
+      "process": {
+        "term": "process",
+        "detail": "Checks whether the expected server process is running."
+      }
+    },
+    "scopes": {
+      "customer": {
+        "term": "Customer target",
+        "detail": "Attached to a server and displayed on /s/<slug>."
+      },
+      "operator": {
+        "term": "Operator target",
+        "detail": "Free operator target displayed on /status."
+      }
+    },
+    "glossary": {
+      "probeType": {
+        "term": "Probe type",
+        "detail": "Measurement method configured on a target (e.g. http, tcp, process)."
+      },
+      "probe": {
+        "term": "Probe",
+        "detail": "Single check execution returning status, latency, and optional error code."
+      },
+      "target": {
+        "term": "Target",
+        "detail": "Configured endpoint or process being monitored."
+      },
+      "channel": {
+        "term": "Alert channel",
+        "detail": "Destination for notifications (email or Discord webhook)."
+      },
+      "incident": {
+        "term": "Incident",
+        "detail": "Recorded outage or degradation on a status page with optional updates."
+      },
+      "maintenance": {
+        "term": "Maintenance",
+        "detail": "Scheduled window suppressing false alerts during planned work."
+      },
+      "statusPage": {
+        "term": "Status page",
+        "detail": "Public status view (/status or /s/<slug>) showing uptime and incidents."
+      },
+      "webhook": {
+        "term": "Webhook",
+        "detail": "Outbound Discord alert channel only."
       }
     }
   }

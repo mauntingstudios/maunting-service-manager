@@ -363,11 +363,11 @@ def test_the_frontend_dropdown_carries_the_same_rank_words() -> None:
 
     pfad = (
         Path(__file__).resolve().parents[2]
-        / "frontend" / "src" / "pages" / "settings" / "AiTab.tsx"
+        / "frontend" / "src" / "features" / "roles" / "RoleLimitsPanels.tsx"
     )
     quelle = pfad.read_text(encoding="utf-8")
     treffer = re.search(r"const REASONING_RANKS = \[(.*?)\]", quelle)
-    assert treffer is not None, "REASONING_RANKS steht nicht mehr in AiTab.tsx"
+    assert treffer is not None, "REASONING_RANKS steht nicht mehr in RoleLimitsPanels.tsx"
     woerter = re.findall(r"'([a-z]+)'", treffer.group(1))
     assert woerter == ["off", *ai_reasoning.RANGFOLGE]
 

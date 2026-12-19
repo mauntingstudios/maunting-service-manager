@@ -36,9 +36,20 @@ import threading
 from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
-from models import Role, Server, User, UserRole
+from models import Role, RoleAiLimit, RoleFrontendBuildQuota, Server, User, UserRole
 from schemas.role import RoleCreate, RoleUpdate
-from services import permission_service, rechtevergabe_service, role_service, vault_blob_service
+from services import (
+    ai_project_quota_service,
+    docs_quota_service,
+    domain_quota_service,
+    monitoring_quota_service,
+    permission_service,
+    rechtevergabe_service,
+    role_resource_quota_service,
+    role_service,
+    vault_blob_service,
+)
+from services.panel_settings_service import passes_enabled
 from services.ai_action_errors import AiActionStateError, AiActionValidationError
 from services.ai_proposals.base import _AusfuehrungsRahmen, _Ausgefuehrt
 from services.ai_redaction import redact_sensitive_text
@@ -281,16 +292,195 @@ def _speicher(roh: object) -> int | None:
     return menge or None
 
 
+_AI_LIMIT_INT_FIELDS = (
+    "five_hour_token_limit",
+    "daily_token_limit",
+    "weekly_token_limit",
+    "monthly_token_limit",
+    "monthly_realtime_minutes_limit",
+    "monthly_dictation_minutes_limit",
+    "max_reasoning_effort",
+    "max_memory_entries",
+    "max_attachment_storage_mb",
+    "max_context_tokens",
+)
+_AI_LIMIT_BOOL_FIELDS = ("allow_all_models", "router_only", "soft_cap_downgrade")
+_QUOTA_ARG_KEYS = (
+    "docs_storage_mb",
+    "ai_limits",
+    "ai_project_quota",
+    "resource_quota",
+    "monitoring_quota",
+    "domain_quota",
+    "frontend_quota",
+)
+
+
+def _opt_int(wert, feld: str, low: int, high: int) -> int | None:
+    if wert is None or wert == "":
+        return None
+    if isinstance(wert, bool) or not isinstance(wert, (int, float)):
+        raise AiActionValidationError(f"{feld} muss eine ganze Zahl oder null sein")
+    zahl = int(wert)
+    if zahl < low or zahl > high:
+        raise AiActionValidationError(f"{feld} muss zwischen {low} und {high} liegen")
+    return zahl
+
+
+def _lese_role_quotas_snapshot(db: Session, role_id: int | None) -> dict:
+    if not role_id:
+        return {}
+    ai_row = db.get(RoleAiLimit, role_id)
+    fe_row = db.get(RoleFrontendBuildQuota, role_id)
+    return {
+        "docs_storage_mb": docs_quota_service.get_role_quota(db, role_id)["docs_storage_mb"],
+        "ai_limits": (
+            {
+                **{k: getattr(ai_row, k) for k in _AI_LIMIT_INT_FIELDS},
+                **{k: bool(getattr(ai_row, k)) for k in _AI_LIMIT_BOOL_FIELDS},
+            }
+            if ai_row is not None
+            else None
+        ),
+        "ai_project_quota": ai_project_quota_service.get_role_quota(db, role_id),
+        "resource_quota": role_resource_quota_service.get_role_quota(db, role_id),
+        "monitoring_quota": monitoring_quota_service.get_role_quota(db, role_id),
+        "domain_quota": domain_quota_service.get_role_quota(db, role_id),
+        "frontend_quota": (
+            {
+                "max_cpu_cores": fe_row.max_cpu_cores,
+                "max_memory_mb": fe_row.max_memory_mb,
+                "build_timeout_seconds": fe_row.build_timeout_seconds,
+                "max_concurrent_builds": fe_row.max_concurrent_builds,
+                "max_previews_per_server": fe_row.max_previews_per_server,
+            }
+            if fe_row is not None
+            else None
+        ),
+    }
+
+
+def _normalisiere_quotas(rest: dict) -> dict:
+    out: dict = {}
+    if "docs_storage_mb" in rest:
+        out["docs_storage_mb"] = _opt_int(
+            rest["docs_storage_mb"], "docs_storage_mb", 0, docs_quota_service.MAX_DOCS_STORAGE_MB
+        )
+    if rest.get("ai_limits") is not None:
+        raw = rest["ai_limits"]
+        if not isinstance(raw, dict):
+            raise AiActionValidationError("ai_limits muss ein Objekt sein")
+        allowed = set(_AI_LIMIT_INT_FIELDS) | set(_AI_LIMIT_BOOL_FIELDS)
+        if set(raw) - allowed:
+            raise AiActionValidationError("ai_limits enthält unbekannte Felder")
+        lim: dict = {}
+        for k in _AI_LIMIT_INT_FIELDS:
+            if k in raw:
+                hi = 6 if k == "max_reasoning_effort" else (1_000_000 if k == "max_context_tokens" else 2_147_483_647)
+                lo = 44_000 if k == "max_context_tokens" else 0
+                lim[k] = _opt_int(raw[k], f"ai_limits.{k}", lo, hi)
+        for k in _AI_LIMIT_BOOL_FIELDS:
+            if k in raw:
+                lim[k] = bool(raw[k])
+        out["ai_limits"] = lim
+    if rest.get("ai_project_quota") is not None:
+        raw = rest["ai_project_quota"]
+        if not isinstance(raw, dict) or set(raw) - {"max_projects", "max_storage_mb"}:
+            raise AiActionValidationError("ai_project_quota hat ungueltige Felder")
+        out["ai_project_quota"] = {
+            k: _opt_int(raw[k], f"ai_project_quota.{k}", 0, 102_400 if k == "max_storage_mb" else 1000) or 0
+            for k in raw
+        }
+    if rest.get("resource_quota") is not None:
+        raw = rest["resource_quota"]
+        if not isinstance(raw, dict) or set(raw) - {"max_backups_per_server", "max_backup_storage_mb", "max_custom_cosmetics"}:
+            raise AiActionValidationError("resource_quota hat ungueltige Felder")
+        res: dict = {}
+        if "max_backups_per_server" in raw:
+            res["max_backups_per_server"] = _opt_int(raw["max_backups_per_server"], "resource_quota.max_backups_per_server", 1, 500)
+        if "max_backup_storage_mb" in raw:
+            res["max_backup_storage_mb"] = _opt_int(raw["max_backup_storage_mb"], "resource_quota.max_backup_storage_mb", 0, 100_000_000)
+        if "max_custom_cosmetics" in raw:
+            res["max_custom_cosmetics"] = _opt_int(raw["max_custom_cosmetics"], "resource_quota.max_custom_cosmetics", 0, 500)
+        out["resource_quota"] = res
+    if rest.get("monitoring_quota") is not None:
+        raw = rest["monitoring_quota"]
+        allowed = {
+            "monitoring_min_interval_seconds",
+            "monitoring_max_servers",
+            "monitoring_max_endpoints",
+            "monitoring_custom_domain_enabled",
+            "monitoring_uptime_history_days",
+            "monitoring_discord_alerts_enabled",
+        }
+        if not isinstance(raw, dict) or set(raw) - allowed:
+            raise AiActionValidationError("monitoring_quota hat ungueltige Felder")
+        mon: dict = {}
+        if "monitoring_min_interval_seconds" in raw:
+            mon["monitoring_min_interval_seconds"] = _opt_int(raw["monitoring_min_interval_seconds"], "monitoring_min_interval_seconds", 1, 86_400) or 300
+        if "monitoring_max_servers" in raw:
+            mon["monitoring_max_servers"] = _opt_int(raw["monitoring_max_servers"], "monitoring_max_servers", 0, 10_000)
+        if "monitoring_max_endpoints" in raw:
+            mon["monitoring_max_endpoints"] = _opt_int(raw["monitoring_max_endpoints"], "monitoring_max_endpoints", 0, 10_000)
+        if "monitoring_uptime_history_days" in raw:
+            mon["monitoring_uptime_history_days"] = _opt_int(raw["monitoring_uptime_history_days"], "monitoring_uptime_history_days", 1, 3650) or 7
+        if "monitoring_custom_domain_enabled" in raw:
+            mon["monitoring_custom_domain_enabled"] = bool(raw["monitoring_custom_domain_enabled"])
+        if "monitoring_discord_alerts_enabled" in raw:
+            mon["monitoring_discord_alerts_enabled"] = bool(raw["monitoring_discord_alerts_enabled"])
+        out["monitoring_quota"] = mon
+    if rest.get("domain_quota") is not None:
+        raw = rest["domain_quota"]
+        if not isinstance(raw, dict) or set(raw) - {"domains_enabled", "max_domains"}:
+            raise AiActionValidationError("domain_quota hat ungueltige Felder")
+        dom: dict = {}
+        if "domains_enabled" in raw:
+            dom["domains_enabled"] = bool(raw["domains_enabled"])
+        if "max_domains" in raw:
+            dom["max_domains"] = _opt_int(raw["max_domains"], "domain_quota.max_domains", 0, 10_000)
+        out["domain_quota"] = dom
+    if rest.get("frontend_quota") is not None:
+        raw = rest["frontend_quota"]
+        allowed = {
+            "max_cpu_cores",
+            "max_memory_mb",
+            "build_timeout_seconds",
+            "max_concurrent_builds",
+            "max_previews_per_server",
+        }
+        if not isinstance(raw, dict) or set(raw) - allowed:
+            raise AiActionValidationError("frontend_quota hat ungueltige Felder")
+        bounds = {
+            "max_cpu_cores": (1, 32),
+            "max_memory_mb": (512, 65_536),
+            "build_timeout_seconds": (60, 7200),
+            "max_concurrent_builds": (1, 20),
+            "max_previews_per_server": (1, 100),
+        }
+        out["frontend_quota"] = {
+            k: _opt_int(raw[k], f"frontend_quota.{k}", *bounds[k]) or bounds[k][0]
+            for k in raw
+        }
+    return out
+
+
 def _role_set_payload(db: Session, user: User, rest: dict) -> tuple[dict, dict]:
-    if set(rest) - {"role_id", "name", "description", "permissions", "vault_storage_gb"}:
+    erlaubt = {"role_id", "name", "description", "permissions", "vault_storage_gb", *_QUOTA_ARG_KEYS}
+    if set(rest) - erlaubt:
         raise AiActionValidationError("propose_role_set hat ungueltige Argumente")
     # Der Speicher ist eine Panel-Einstellung wie das KI-Kontingent und braucht
     # deren Recht, nicht nur `roles.manage`.
     speicher_genannt = rest.get("vault_storage_gb") is not None
+    quotas_input = _normalisiere_quotas(rest)
+    weitere_quotas = bool(quotas_input)
     speicher = _speicher(rest["vault_storage_gb"]) if speicher_genannt else None
-    if speicher_genannt and not permission_service.has_global_permission(db, user, "panel.settings.write"):
+    if (speicher_genannt or "ai_limits" in quotas_input) and not permission_service.has_global_permission(db, user, "panel.settings.write"):
         raise AiActionValidationError(
-            "Für den Tresorspeicher einer Rolle fehlt das Recht 'panel.settings.write'"
+            "Für Tresorspeicher oder KI-Limits einer Rolle fehlt das Recht 'panel.settings.write'"
+        )
+    if weitere_quotas and passes_enabled(db=db):
+        raise AiActionValidationError(
+            "Das Pass-System ist aktiv. Rollen-Limits werden in den Pass-Stufen verwaltet; Rollen legen nur Berechtigungen fest."
         )
     roh = rest.get("role_id")
     role_id = None if roh in (None, "", 0) else kennung(roh, "role_id")
@@ -339,11 +529,11 @@ def _role_set_payload(db: Session, user: User, rest: dict) -> tuple[dict, dict]:
                 "permissions": sorted(nachher),
             }
         else:
-            # Nur den Speicher zu setzen geht auch an Systemrollen: an deren
-            # Rechten aendert sich dabei nichts.
-            nur_speicher = speicher_genannt and name is None and beschreibung is None and schluessel is None
+            # Nur den Speicher oder Limits zu setzen geht auch an Systemrollen:
+            # an deren Rechten aendert sich dabei nichts.
+            nur_speicher = (speicher_genannt or weitere_quotas) and name is None and beschreibung is None and schluessel is None
             rolle = _eigene_rolle(db, role_id, systemrolle_erlaubt=nur_speicher)
-            if name is None and beschreibung is None and schluessel is None and not speicher_genannt:
+            if name is None and beschreibung is None and schluessel is None and not speicher_genannt and not weitere_quotas:
                 raise AiActionValidationError("Es wurde nichts genannt, das geändert werden soll")
             if name is not None and name != rolle.name:
                 andere = role_service.get_role_by_name(db, name)
@@ -383,6 +573,27 @@ def _role_set_payload(db: Session, user: User, rest: dict) -> tuple[dict, dict]:
             vault_storage_gb_before=round((vorher_speicher or 0) / _GIB, 2),
             vault_storage_gb_after=round((speicher or 0) / _GIB, 2),
         )
+    if weitere_quotas:
+        snap = _lese_role_quotas_snapshot(db, payload.get("role_id"))
+        payload["quotas"] = quotas_input
+        changes = list(preview.get("changes") or [])
+        if "docs_storage_mb" in quotas_input:
+            changes.append({
+                "field": "docs_storage_mb",
+                "before": snap.get("docs_storage_mb"),
+                "after": quotas_input["docs_storage_mb"],
+            })
+        for gruppe in ("ai_limits", "ai_project_quota", "resource_quota", "monitoring_quota", "domain_quota", "frontend_quota"):
+            if gruppe in quotas_input:
+                vorher_gruppe = snap.get(gruppe) or {}
+                for feld, nachher_wert in quotas_input[gruppe].items():
+                    changes.append({
+                        "field": f"{gruppe}.{feld}",
+                        "before": vorher_gruppe.get(feld),
+                        "after": nachher_wert,
+                    })
+        if changes:
+            preview["changes"] = changes
     # Siehe Modulkopf: eine Rolle ohne Traeger fragt nicht, eine vergebene
     # Rolle fragt wie eine Vergabe an ihre Traeger.
     if betroffen:
@@ -391,16 +602,84 @@ def _role_set_payload(db: Session, user: User, rest: dict) -> tuple[dict, dict]:
     # (Entscheidung des Betreibers, 02.10.2026).
     if speicher_genannt and not speicher:
         preview["always_confirm"] = True
+    if quotas_input.get("docs_storage_mb") == 0:
+        preview["always_confirm"] = True
     return payload, preview
+
+
+def _wende_role_quotas_an(db: Session, role_id: int, quotas: dict) -> None:
+    if "docs_storage_mb" in quotas:
+        docs_quota_service.upsert_role_quota(db, role_id, docs_storage_mb=quotas["docs_storage_mb"])
+    if "ai_limits" in quotas:
+        row = db.get(RoleAiLimit, role_id)
+        if row is None:
+            row = RoleAiLimit(role_id=role_id)
+            db.add(row)
+        for k, v in quotas["ai_limits"].items():
+            setattr(row, k, v)
+        db.flush()
+    if "ai_project_quota" in quotas:
+        q = quotas["ai_project_quota"]
+        aktuell = ai_project_quota_service.get_role_quota(db, role_id)
+        ai_project_quota_service.upsert_role_quota(
+            db,
+            role_id,
+            max_projects=q.get("max_projects", aktuell["max_projects"]),
+            max_storage_mb=q.get("max_storage_mb", aktuell["max_storage_mb"]),
+        )
+    if "resource_quota" in quotas:
+        q = quotas["resource_quota"]
+        aktuell = role_resource_quota_service.get_role_quota(db, role_id)
+        role_resource_quota_service.upsert_role_quota(
+            db,
+            role_id,
+            max_backups_per_server=q.get("max_backups_per_server", aktuell["max_backups_per_server"]),
+            max_backup_storage_mb=q.get("max_backup_storage_mb", aktuell["max_backup_storage_mb"]),
+            max_custom_cosmetics=q.get("max_custom_cosmetics", aktuell["max_custom_cosmetics"]),
+        )
+    if "monitoring_quota" in quotas:
+        q = quotas["monitoring_quota"]
+        aktuell = monitoring_quota_service.get_role_quota(db, role_id)
+        monitoring_quota_service.upsert_role_quota(
+            db,
+            role_id,
+            monitoring_min_interval_seconds=q.get("monitoring_min_interval_seconds", aktuell["monitoring_min_interval_seconds"]),
+            monitoring_max_servers=q.get("monitoring_max_servers", aktuell["monitoring_max_servers"]),
+            monitoring_max_endpoints=q.get("monitoring_max_endpoints", aktuell["monitoring_max_endpoints"]),
+            monitoring_custom_domain_enabled=q.get("monitoring_custom_domain_enabled", aktuell["monitoring_custom_domain_enabled"]),
+            monitoring_uptime_history_days=q.get("monitoring_uptime_history_days", aktuell["monitoring_uptime_history_days"]),
+            monitoring_discord_alerts_enabled=q.get("monitoring_discord_alerts_enabled", aktuell["monitoring_discord_alerts_enabled"]),
+        )
+    if "domain_quota" in quotas:
+        q = quotas["domain_quota"]
+        aktuell = domain_quota_service.get_role_quota(db, role_id)
+        domain_quota_service.upsert_role_quota(
+            db,
+            role_id,
+            domains_enabled=q.get("domains_enabled", aktuell["domains_enabled"]),
+            max_domains=q.get("max_domains", aktuell["max_domains"]),
+        )
+    if "frontend_quota" in quotas:
+        q = quotas["frontend_quota"]
+        row = db.get(RoleFrontendBuildQuota, role_id)
+        if row is None:
+            row = RoleFrontendBuildQuota(role_id=role_id)
+            db.add(row)
+        for k, v in q.items():
+            setattr(row, k, v)
+        db.flush()
 
 
 def _ausfuehren_role_set(db: Session, rahmen: _AusfuehrungsRahmen) -> _Ausgefuehrt:
     p = rahmen.payload
     actor = rahmen.active_user
     speicher_setzen = p.get("vault_set") is True
+    quotas = p.get("quotas") or {}
     rechte_aendern = any(p.get(k) is not None for k in ("name", "description", "permissions"))
-    if speicher_setzen and not permission_service.has_global_permission(db, actor, "panel.settings.write"):
+    if (speicher_setzen or "ai_limits" in quotas) and not permission_service.has_global_permission(db, actor, "panel.settings.write"):
         raise AiActionStateError("AI_ACTION_ACCESS_REVOKED")
+    if quotas and passes_enabled(db=db):
+        raise AiActionStateError("AI_ACTION_REVISION_CONFLICT")
     # Alles in einer Transaktion: Rolle, Rechte und Speicher schreiben nur
     # flushen, festgeschrieben wird einmal am Ende (AGENTS 93). Bis 02.10.2026
     # schrieben `create_role`/`update_role` selbst fest, und ein scheiternder
@@ -412,6 +691,8 @@ def _ausfuehren_role_set(db: Session, rahmen: _AusfuehrungsRahmen) -> _Ausgefueh
             )
             if speicher_setzen:
                 vault_blob_service.rolle_speicher_aendern(db, actor.id, rolle.id, p.get("vault_quota_bytes"))
+            if quotas:
+                _wende_role_quotas_an(db, rolle.id, quotas)
         else:
             role_id = int(p["role_id"])
             rolle = role_service.get_role(db, role_id)
@@ -423,6 +704,8 @@ def _ausfuehren_role_set(db: Session, rahmen: _AusfuehrungsRahmen) -> _Ausgefueh
                 raise AiActionStateError("AI_ACTION_REVISION_CONFLICT")
             if speicher_setzen:
                 vault_blob_service.rolle_speicher_aendern(db, actor.id, role_id, p.get("vault_quota_bytes"))
+            if quotas:
+                _wende_role_quotas_an(db, role_id, quotas)
             if rechte_aendern:
                 rolle = rechtevergabe_service.update_role(
                     db, actor, role_id, p.get("name"), p.get("description"), p.get("permissions"), commit=False
@@ -440,6 +723,7 @@ def _ausfuehren_role_set(db: Session, rahmen: _AusfuehrungsRahmen) -> _Ausgefueh
         "name": rolle.name,
         "permissions": role_service.role_permission_keys(db, rolle.id),
         "vault_storage_gb": round(gespeichert / _GIB, 2) if gespeichert is not None else None,
+        "docs_storage_mb": docs_quota_service.get_role_quota(db, rolle.id)["docs_storage_mb"],
     })
 
 

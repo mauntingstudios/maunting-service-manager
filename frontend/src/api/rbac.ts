@@ -34,6 +34,18 @@ export interface RoleDomainQuota {
   max_domains: number | null
 }
 
+export interface RoleDocsQuota {
+  docs_storage_mb: number | null
+}
+
+export interface RoleFrontendQuota {
+  max_cpu_cores: number
+  max_memory_mb: number
+  build_timeout_seconds: number
+  max_concurrent_builds: number
+  max_previews_per_server: number
+}
+
 export const rbacApi = {
   catalog: () => api<PermissionCatalog>('/permissions/catalog'),
   me: () => api<MePermissions>('/permissions/me'),
@@ -71,6 +83,20 @@ export const rbacApi = {
     api<RoleDomainQuota>(`/roles/${id}/domain-quota`),
   setRoleDomainQuota: (id: number, body: RoleDomainQuota) =>
     api<RoleDomainQuota>(`/roles/${id}/domain-quota`, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+  getRoleDocsQuota: (id: number) =>
+    api<RoleDocsQuota>(`/roles/${id}/docs-quota`),
+  setRoleDocsQuota: (id: number, body: RoleDocsQuota) =>
+    api<RoleDocsQuota>(`/roles/${id}/docs-quota`, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+  getRoleFrontendQuota: (id: number) =>
+    api<RoleFrontendQuota>(`/roles/${id}/frontend-quota`),
+  setRoleFrontendQuota: (id: number, body: RoleFrontendQuota) =>
+    api<RoleFrontendQuota>(`/roles/${id}/frontend-quota`, {
       method: 'PUT',
       body: JSON.stringify(body),
     }),

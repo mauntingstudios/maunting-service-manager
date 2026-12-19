@@ -23,7 +23,23 @@ from difflib import SequenceMatcher
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from models import RefreshToken, Role, RolePermission, RoleVaultQuota, Server, ServerPermission, User, UserRole
+from models import (
+    RefreshToken,
+    Role,
+    RoleAiLimit,
+    RoleAiProjectQuota,
+    RoleDocsQuota,
+    RoleDomainQuota,
+    RoleFrontendBuildQuota,
+    RoleMonitoringQuota,
+    RolePermission,
+    RoleResourceQuota,
+    RoleVaultQuota,
+    Server,
+    ServerPermission,
+    User,
+    UserRole,
+)
 from services import permission_service, role_service
 from services.ai_action_errors import AiActionValidationError
 from services.ai_redaction import redact_sensitive_text
@@ -95,7 +111,7 @@ def _user_tool_definitions() -> list[dict]:
         ),
         _function(
             "list_roles",
-            "Alle globalen Panel-Rollen (nicht Team-Rollen) mit Rechten, Tresorspeicher und Nutzerzahl, dazu der Rechtekatalog.",
+            "Alle globalen Panel-Rollen (nicht Team-Rollen) mit Rechten, Limits und Nutzerzahl, dazu Rechtekatalog.",
             {},
             [],
         ),
@@ -113,13 +129,20 @@ def _user_tool_definitions() -> list[dict]:
         ),
         _function(
             "propose_role_set",
-            "Globale Panel-Rolle (nicht Team-Rolle) erstellen oder ändern (mit role_id), auch ihren Tresorspeicher (braucht panel.settings.write; nur Speicher geht auch an Systemrollen).",
+            "Globale Panel-Rolle (nicht Team-Rolle) erstellen oder ändern (mit role_id), auch Tresorspeicher und Limits.",
             {
                 "role_id": {"type": "integer", "minimum": 1},
                 "name": {"type": "string", "maxLength": 64},
                 "description": {"type": "string", "maxLength": 255},
                 "permissions": rechte,
-                "vault_storage_gb": {"type": ["number", "string", "null"], "description": "Tresorspeicher in GiB (1 GiB = 1024³ Byte, wie im Panel); 0: keiner"},
+                "vault_storage_gb": {"type": ["number", "string", "null"], "description": "Tresorspeicher in GiB; 0: keiner"},
+                "docs_storage_mb": {"type": ["integer", "null"], "minimum": 0},
+                "ai_limits": {"type": "object"},
+                "ai_project_quota": {"type": "object"},
+                "resource_quota": {"type": "object"},
+                "monitoring_quota": {"type": "object"},
+                "domain_quota": {"type": "object"},
+                "frontend_quota": {"type": "object"},
                 **_RATIONALE_SCHEMA,
             },
             [*_RATIONALE_REQUIRED],
@@ -380,17 +403,98 @@ def _execute_list_roles(db: Session, user: User, arguments: dict) -> dict:
     for role_id, key in db.query(RolePermission.role_id, RolePermission.permission_key).all():
         schluessel.setdefault(role_id, []).append(key)
     speicher = dict(db.query(RoleVaultQuota.role_id, RoleVaultQuota.quota_bytes).all())
+    docs_q = {r.role_id: r for r in db.query(RoleDocsQuota).all()}
+    ai_q = {r.role_id: r for r in db.query(RoleAiLimit).all()}
+    proj_q = {r.role_id: r for r in db.query(RoleAiProjectQuota).all()}
+    res_q = {r.role_id: r for r in db.query(RoleResourceQuota).all()}
+    mon_q = {r.role_id: r for r in db.query(RoleMonitoringQuota).all()}
+    dom_q = {r.role_id: r for r in db.query(RoleDomainQuota).all()}
+    fe_q = {r.role_id: r for r in db.query(RoleFrontendBuildQuota).all()}
 
     rollen = []
     for rolle in role_service.list_roles(db):
+        ai_row = ai_q.get(rolle.id)
+        proj_row = proj_q.get(rolle.id)
+        res_row = res_q.get(rolle.id)
+        mon_row = mon_q.get(rolle.id)
+        dom_row = dom_q.get(rolle.id)
+        fe_row = fe_q.get(rolle.id)
+        docs_row = docs_q.get(rolle.id)
         eintrag = {
             "role_id": rolle.id,
             "name": redact_sensitive_text(str(rolle.name)),
             "description": redact_sensitive_text(str(rolle.description or ""))[:255] or None,
+            "color": getattr(rolle, "color", None),
+            "icon": getattr(rolle, "icon", None),
             "is_system": bool(rolle.is_system),
             "user_count": len(zuweisungen.get(rolle.id, ())),
             # GiB wie im Werkzeug; None heisst: diese Rolle gibt keinen Tresorspeicher.
             "vault_storage_gb": round(speicher[rolle.id] / 1024**3, 2) if rolle.id in speicher else None,
+            "docs_storage_mb": docs_row.docs_storage_mb if docs_row is not None else None,
+            "ai_limits": (
+                {
+                    "five_hour_token_limit": ai_row.five_hour_token_limit,
+                    "daily_token_limit": ai_row.daily_token_limit,
+                    "weekly_token_limit": ai_row.weekly_token_limit,
+                    "monthly_token_limit": ai_row.monthly_token_limit,
+                    "monthly_realtime_minutes_limit": ai_row.monthly_realtime_minutes_limit,
+                    "monthly_dictation_minutes_limit": ai_row.monthly_dictation_minutes_limit,
+                    "max_reasoning_effort": ai_row.max_reasoning_effort,
+                    "max_memory_entries": ai_row.max_memory_entries,
+                    "max_attachment_storage_mb": ai_row.max_attachment_storage_mb,
+                    "max_context_tokens": ai_row.max_context_tokens,
+                    "allow_all_models": bool(ai_row.allow_all_models),
+                    "router_only": bool(ai_row.router_only),
+                    "soft_cap_downgrade": bool(ai_row.soft_cap_downgrade),
+                }
+                if ai_row is not None
+                else None
+            ),
+            "ai_project_quota": (
+                {"max_projects": proj_row.max_projects, "max_storage_mb": proj_row.max_storage_mb}
+                if proj_row is not None
+                else None
+            ),
+            "resource_quota": (
+                {
+                    "max_backups_per_server": res_row.max_backups_per_server,
+                    "max_backup_storage_mb": res_row.max_backup_storage_mb,
+                    "max_custom_cosmetics": res_row.max_custom_cosmetics,
+                }
+                if res_row is not None
+                else None
+            ),
+            "monitoring_quota": (
+                {
+                    "monitoring_min_interval_seconds": mon_row.monitoring_min_interval_seconds,
+                    "monitoring_max_servers": mon_row.monitoring_max_servers,
+                    "monitoring_max_endpoints": mon_row.monitoring_max_endpoints,
+                    "monitoring_custom_domain_enabled": bool(mon_row.monitoring_custom_domain_enabled),
+                    "monitoring_uptime_history_days": mon_row.monitoring_uptime_history_days,
+                    "monitoring_discord_alerts_enabled": bool(mon_row.monitoring_discord_alerts_enabled),
+                }
+                if mon_row is not None
+                else None
+            ),
+            "domain_quota": (
+                {
+                    "domains_enabled": bool(dom_row.domains_enabled),
+                    "max_domains": dom_row.max_domains,
+                }
+                if dom_row is not None
+                else None
+            ),
+            "frontend_quota": (
+                {
+                    "max_cpu_cores": fe_row.max_cpu_cores,
+                    "max_memory_mb": fe_row.max_memory_mb,
+                    "build_timeout_seconds": fe_row.build_timeout_seconds,
+                    "max_concurrent_builds": fe_row.max_concurrent_builds,
+                    "max_previews_per_server": fe_row.max_previews_per_server,
+                }
+                if fe_row is not None
+                else None
+            ),
         }
         # Die admin-Rolle traegt jeden Schluessel des Katalogs; achtzig Namen
         # sagen dem Modell nichts, was "alle" nicht sagt.

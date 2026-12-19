@@ -154,6 +154,7 @@ describe('Roles Vorschau-Modus', () => {
     )
 
     fireEvent.click(await screen.findByRole('button', { name: i18n.t('roles.create') }))
+    fireEvent.click(await screen.findByRole('tab', { name: i18n.t('roles.tabs.limits') }))
 
     expect(await screen.findByText(/vergibt diese Rolle nur noch Berechtigungen/)).toBeInTheDocument()
     expect(screen.queryByLabelText(i18n.t('roles.aiProjectQuota.maxProjects'))).not.toBeInTheDocument()
@@ -212,6 +213,7 @@ describe('Roles Vorschau-Modus', () => {
     )
 
     fireEvent.click(await screen.findByRole('button', { name: i18n.t('common.edit') }))
+    fireEvent.click(await screen.findByRole('tab', { name: i18n.t('roles.tabs.monitoring') }))
     const intervalInput = await screen.findByLabelText(i18n.t('roles.monitoringQuota.minInterval'))
     const uptimeInput = screen.getByLabelText(i18n.t('roles.monitoringQuota.uptimeHistoryDays'))
     const maxServersInput = screen.getByLabelText(i18n.t('roles.monitoringQuota.maxServers'))
@@ -283,6 +285,7 @@ describe('Roles Vorschau-Modus', () => {
     )
 
     fireEvent.click(await screen.findByRole('button', { name: i18n.t('common.edit') }))
+    fireEvent.click(await screen.findByRole('tab', { name: i18n.t('roles.tabs.limits') }))
     const backupInput = await screen.findByLabelText(i18n.t('roles.resourceQuota.maxBackupsPerServer'))
     expect(backupInput).toHaveValue(3)
 
