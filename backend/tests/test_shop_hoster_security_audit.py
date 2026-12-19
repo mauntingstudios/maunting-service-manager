@@ -141,6 +141,7 @@ def test_demo_pay_disabled_in_prod_and_when_stripe_configured(
         f"/api/shop/orders/{order['id']}/demo-pay",
         cookies=user_cookies,
         headers={"X-CSRF-Token": user_csrf_token},
+        json={"confirm_immediate_execution": True, "confirm_withdrawal_loss": True},
     )
     assert res_stripe.status_code == 409
     assert res_stripe.json()["detail"]["code"] == "stripe_configured"
@@ -151,6 +152,7 @@ def test_demo_pay_disabled_in_prod_and_when_stripe_configured(
         f"/api/shop/orders/{order['id']}/demo-pay",
         cookies=user_cookies,
         headers={"X-CSRF-Token": user_csrf_token},
+        json={"confirm_immediate_execution": True, "confirm_withdrawal_loss": True},
     )
     assert res_prod.status_code == 403
     assert res_prod.json()["detail"]["code"] == "shop_demo_pay_disabled"

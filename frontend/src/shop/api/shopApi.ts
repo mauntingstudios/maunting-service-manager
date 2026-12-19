@@ -7,6 +7,7 @@ import {
   type ShopIdempotentRequestOptions,
   type ShopSubscriptionDto,
 } from '@/api/shop'
+import type { CheckoutWiderrufState } from '@/components/passes/CheckoutWiderrufCheckboxen'
 import type {
   Entitlement,
   GraceBackup,
@@ -30,6 +31,7 @@ export interface ShopApi {
     months?: 1 | 3 | 12,
     durationDays?: ShortDurationDays | null,
     options?: ShopIdempotentRequestOptions,
+    widerruf?: CheckoutWiderrufState,
   ): Promise<{ orderNumber: string; checkoutUrl?: string }>
   listEntitlements(): Promise<Entitlement[]>
   listEntitlementBackups?(id: string): Promise<GraceBackup[]>
@@ -135,7 +137,7 @@ export const shopApi: ShopApi = {
   },
   listEntitlements: async () =>
     (await shopOrderApi.listEntitlements()).map(entitlementAusApi),
-  extendSubscription: async (id, months = 1, durationDays, options) => {
+  extendSubscription: async (id, months = 1, durationDays, options, widerruf) => {
     const order = await shopOrderApi.extendSubscription(
       id,
       months,
@@ -143,7 +145,7 @@ export const shopApi: ShopApi = {
       options,
     )
     try {
-      const stripe = await shopOrderApi.checkout(order.id)
+      const stripe = await shopOrderApi.checkout(order.id, widerruf)
       if (!isSafeHttpUrl(stripe.checkout_url)) {
         throw new SanitizedApiError('Ungueltige Checkout-Adresse', { status: 502 })
       }
@@ -153,7 +155,7 @@ export const shopApi: ShopApi = {
         throw error
       }
     }
-    const paid = await shopOrderApi.payDemo(order.id)
+    const paid = await shopOrderApi.payDemo(order.id, widerruf)
     return { orderNumber: paid.number }
   },
   listEntitlementBackups: async (id) =>

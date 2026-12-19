@@ -571,3 +571,169 @@ def test_checkout_verlangt_beide_widerrufsbestaetigungen_fuer_pass_shop_und_cosm
         cosm_order.withdrawal_consent_text_version
         == _billing_helpers.WITHDRAWAL_CONSENT_TEXT_VERSION
     )
+
+
+def test_shop_immediate_cancel_synchronisiert_pass_abo(
+    db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _enable_passes_and_stripe(db)
+    user, _, own_role = _make_user(db)
+    pro = db.query(PassPlan).filter(PassPlan.slug == "pro").one()
+    free = db.query(PassPlan).filter(PassPlan.slug == "free").one()
+    cosmetic = _make_cosmetic_for_plan(db, pro)
+    period_end = datetime.now(timezone.utc) + timedelta(days=14)
+    _, shop_sub, pass_sub = _create_stripe_pass_pair(
+        db, user, pro, period_end=period_end, provider_ref="sub_pass_imm_cancel"
+    )
+    user.equipped_frame_id = cosmetic.id
+    db.commit()
+    pass_entitlement_service.reconcile_user_after_pass_change(db, user.id, reason="setup")
+    db.commit()
+
+    imm_calls: list[str] = []
+    monkeypatch.setattr(
+        stripe_service,
+        "cancel_subscription_immediately",
+        lambda ref: imm_calls.append(ref) or {"id": ref, "status": "canceled"},
+    )
+
+    updated = shop_order_service.cancel_subscription(
+        db,
+        shop_sub,
+        actor_user_id=user.id,
+        deletion_mode="immediate",
+    )
+    assert updated.status == "cancelled"
+    assert imm_calls == ["sub_pass_imm_cancel"]
+
+    db.refresh(pass_sub)
+    db.refresh(user)
+    assert pass_sub.status == "cancelled"
+    assert pass_sub.cancel_at_period_end is True
+    assert pass_entitlement_service.get_effective_pass_plan(db, user).id == free.id
+    assert user.equipped_frame_id is None
+    assert (
+        db.query(UserRole)
+        .filter(UserRole.user_id == user.id, UserRole.role_id == own_role.id)
+        .first()
+        is not None
+    )
+
+
+def test_demo_zahlung_speichert_widerrufsnachweis_nach_stripe_409_und_blockt_ohne_bestaetigung(
+    client: TestClient,
+    db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    PanelSettingsService.set("shop_enabled", "true", db=db)
+    PanelSettingsService.invalidate_cache()
+    # Stripe bewusst NICHT konfiguriert -> 409 bei /checkout, danach Demo-Zahlung.
+    monkeypatch.setattr(stripe_settings_service, "configured", lambda: False)
+
+    def _raise_not_configured(*_a, **_kw):
+        raise stripe_service.StripeNotConfigured("Stripe nicht konfiguriert")
+
+    monkeypatch.setattr(stripe_service, "create_checkout_session", _raise_not_configured)
+    monkeypatch.setattr(
+        "services.node_placement_service.check_plan_availability",
+        lambda *_a, **_kw: type("Avail", (), {"available": True})(),
+    )
+    monkeypatch.setattr("config.settings.debug", True)
+
+    shop_plan = ShopPlan(
+        game_type="palworld",
+        name=f"Palworld Demo Consent {uuid4().hex[:6]}",
+        price_cents=499,
+        currency="EUR",
+        billing_interval="month",
+        tax_rate_percent=19,
+        ram_included_mb=4096,
+        ram_max_mb=8192,
+        ram_step_mb=1024,
+        price_per_ram_step_cents=100,
+        cpu_included=2,
+        cpu_max=4,
+        cpu_step=1,
+        price_per_cpu_step_cents=100,
+        slots_included=8,
+        slots_max=16,
+        slots_step=1,
+        price_per_slot_step_cents=50,
+        artwork_mode="none",
+        active=True,
+    )
+    db.add(shop_plan)
+    db.commit()
+    db.refresh(shop_plan)
+
+    user, pw, _ = _make_user(db, perms=("passes.use",))
+    cookies, csrf = _login(client, user.username, pw)
+
+    # Fall A: Checkout mit beiden Bestätigungen -> 409 stripe_not_configured -> Demo-Zahlung behält Nachweis.
+    order_a_res = client.post(
+        "/api/shop/orders",
+        cookies=cookies,
+        headers={"X-CSRF-Token": csrf},
+        json={"plan_id": shop_plan.id, "months": 1},
+    )
+    assert order_a_res.status_code == 200, order_a_res.text
+    order_a_id = order_a_res.json()["id"]
+
+    checkout_res = client.post(
+        f"/api/shop/orders/{order_a_id}/checkout",
+        cookies=cookies,
+        headers={"X-CSRF-Token": csrf},
+        json={
+            "confirm_immediate_execution": True,
+            "confirm_withdrawal_loss": True,
+        },
+    )
+    assert checkout_res.status_code == 409, checkout_res.text
+    assert checkout_res.json()["detail"]["code"] == "stripe_not_configured"
+
+    demo_a = client.post(
+        f"/api/shop/orders/{order_a_id}/demo-pay",
+        cookies=cookies,
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert demo_a.status_code == 200, demo_a.text
+    db.expire_all()
+    order_a = db.get(ShopOrder, order_a_id)
+    assert order_a is not None
+    assert order_a.status == "paid"
+    assert order_a.withdrawal_immediate_consent_at is not None
+    assert (
+        order_a.withdrawal_consent_text_version
+        == _billing_helpers.WITHDRAWAL_CONSENT_TEXT_VERSION
+    )
+
+    # Fall B: Demo-Zahlung ohne vorheriges Checkout und ohne beide Bestätigungen -> 422.
+    order_b_res = client.post(
+        "/api/shop/orders",
+        cookies=cookies,
+        headers={"X-CSRF-Token": csrf},
+        json={"plan_id": shop_plan.id, "months": 1},
+    )
+    assert order_b_res.status_code == 200, order_b_res.text
+    order_b_id = order_b_res.json()["id"]
+
+    for flags in (
+        None,
+        {"confirm_immediate_execution": True, "confirm_withdrawal_loss": False},
+        {"confirm_immediate_execution": False, "confirm_withdrawal_loss": True},
+    ):
+        kwargs = {"json": flags} if flags is not None else {}
+        bad_demo = client.post(
+            f"/api/shop/orders/{order_b_id}/demo-pay",
+            cookies=cookies,
+            headers={"X-CSRF-Token": csrf},
+            **kwargs,
+        )
+        assert bad_demo.status_code == 422, bad_demo.text
+
+    db.expire_all()
+    order_b = db.get(ShopOrder, order_b_id)
+    assert order_b is not None
+    assert order_b.status == "pending_payment"
+    assert order_b.withdrawal_immediate_consent_at is None

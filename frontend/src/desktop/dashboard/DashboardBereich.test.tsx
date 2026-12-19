@@ -38,7 +38,6 @@ vi.mock('@/pages/Settings', () => ({ Settings: () => <div data-testid="panel-ein
 vi.mock('@/pages/settings/AiTab', () => ({ AiTab: () => <div data-testid="ai-settings-seite" /> }))
 vi.mock('@/pages/PanelBackups', () => ({ PanelBackups: () => <div data-testid="panel-backups-seite" /> }))
 vi.mock('@/pages/PanelDatabase', () => ({ PanelDatabase: () => <div data-testid="panel-datenbank-seite" /> }))
-vi.mock('@/shop/pages/ShopPass', () => ({ ShopPass: () => <div data-testid="paesse-seite" /> }))
 vi.mock('@/pages/Monitoring', () => ({ Monitoring: () => <div data-testid="monitoring-seite" /> }))
 
 import { DEFAULT_PUBLIC_SETTINGS, usePublicSettingsStore } from '@/stores/publicSettingsStore'
@@ -144,9 +143,6 @@ describe('DashboardBereich', () => {
     ['/servers/7', 'server-detail-seite'],
     ['/settings', 'panel-einstellungen-seite'],
     ['/blueprints', 'blueprints-seite'],
-    ['/pass', 'paesse-seite'],
-    ['/passes', 'paesse-seite'],
-    ['/paesse', 'paesse-seite'],
     ['/monitoring', 'monitoring-seite'],
   ])('rendert %s mit der Panel-Seite %s', async (pfad, testid) => {
     useAuthStore.setState({ user: BETREIBER, isAuthenticated: true, isLoading: false })
@@ -160,14 +156,5 @@ describe('DashboardBereich', () => {
     rechteSetzen({ is_owner: true })
     zeige('/gibt-es-nicht')
     expect(await screen.findByTestId('dashboard-seite')).toBeInTheDocument()
-  })
-
-  it('leitet /passes auf / um, wenn passes_enabled false ist', async () => {
-    useAuthStore.setState({ user: BETREIBER, isAuthenticated: true, isLoading: false })
-    rechteSetzen({ is_owner: true })
-    usePublicSettingsStore.setState({ ...DEFAULT_PUBLIC_SETTINGS, passes_enabled: false })
-    zeige('/passes')
-    expect(await screen.findByTestId('dashboard-seite')).toBeInTheDocument()
-    expect(screen.queryByTestId('paesse-seite')).not.toBeInTheDocument()
   })
 })

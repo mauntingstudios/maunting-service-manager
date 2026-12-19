@@ -176,6 +176,7 @@ def test_multi_node_auto_placement_balances_across_nodes_and_enforces_sold_out(
         f"/api/shop/orders/{o1.json()['id']}/demo-pay",
         cookies=user_cookies,
         headers=_csrf_headers(user_cookies),
+        json={"confirm_immediate_execution": True, "confirm_withdrawal_loss": True},
     )
     assert p1.status_code == 200
 
@@ -200,6 +201,7 @@ def test_multi_node_auto_placement_balances_across_nodes_and_enforces_sold_out(
         f"/api/shop/orders/{o2.json()['id']}/demo-pay",
         cookies=user_cookies,
         headers=_csrf_headers(user_cookies),
+        json={"confirm_immediate_execution": True, "confirm_withdrawal_loss": True},
     )
     assert p2.status_code == 200
 
@@ -216,6 +218,7 @@ def test_multi_node_auto_placement_balances_across_nodes_and_enforces_sold_out(
         f"/api/shop/orders/{o3.json()['id']}/demo-pay",
         cookies=user_cookies,
         headers=_csrf_headers(user_cookies),
+        json={"confirm_immediate_execution": True, "confirm_withdrawal_loss": True},
     )
     assert p3.status_code == 200
 
@@ -441,6 +444,7 @@ def test_private_hybrid_node_isolation_cpu_masking_and_location_surcharge(
         f"/api/shop/orders/{auto_order.json()['id']}/demo-pay",
         cookies=user_cookies,
         headers=_csrf_headers(user_cookies),
+        json={"confirm_immediate_execution": True, "confirm_withdrawal_loss": True},
     )
     assert paid_auto.status_code == 200
     srv_auto = (
@@ -487,6 +491,7 @@ def test_private_hybrid_node_isolation_cpu_masking_and_location_surcharge(
         f"/api/shop/orders/{life_order.json()['id']}/demo-pay",
         cookies=user_cookies,
         headers=_csrf_headers(user_cookies),
+        json={"confirm_immediate_execution": True, "confirm_withdrawal_loss": True},
     )
     assert paid_life.status_code == 200
     srv_life = (

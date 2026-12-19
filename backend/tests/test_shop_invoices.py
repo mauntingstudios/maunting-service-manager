@@ -99,6 +99,7 @@ def _buy_and_pay(
         f"/api/shop/orders/{order.json()['id']}/demo-pay",
         cookies=user_cookies,
         headers={"X-CSRF-Token": user_csrf_token},
+        json={"confirm_immediate_execution": True, "confirm_withdrawal_loss": True},
     )
     assert bezahlt.status_code == 200, bezahlt.text
     return order.json()
@@ -269,6 +270,7 @@ class TestInvoiceLedger:
                 f"/api/shop/orders/{o_free.json()['id']}/demo-pay",
                 cookies=user_cookies,
                 headers={"X-CSRF-Token": user_csrf_token},
+                json={"confirm_immediate_execution": True, "confirm_withdrawal_loss": True},
             ).status_code
             == 200
         )

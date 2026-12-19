@@ -264,6 +264,7 @@ def test_sync_order_entitlements_provisions_server_with_overbooking_enabled(
         f"/api/shop/orders/{order_id}/demo-pay",
         cookies=user_cookies,
         headers=_csrf_headers(user_cookies),
+        json={"confirm_immediate_execution": True, "confirm_withdrawal_loss": True},
     )
     assert pay_res.status_code == 200, pay_res.text
 

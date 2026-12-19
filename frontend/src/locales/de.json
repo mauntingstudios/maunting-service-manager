@@ -15347,6 +15347,7 @@
     "unlimited": "Unbegrenzt",
     "locked": "Nicht enthalten",
     "currentTierPill": "Dein Tarif: {{plan}}",
+    "ownerBadge": "Besitzer",
     "perMonthEquivalent": "entspr. {{price}} / Monat",
     "reassurance": "Jederzeit zum Laufzeitende kündbar. Beim Wechsel bleiben Dateien und Server erhalten.",
     "capabilities": {

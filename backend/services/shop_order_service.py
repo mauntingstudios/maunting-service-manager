@@ -1963,6 +1963,7 @@ def cancel_subscription(
         subscription.cancel_at_period_end = True
         subscription.delete_server_on_end = True
         _set_entitlements_status(db, subscription, "revoked", reason="voluntary_cancel")
+        _sync_pass_from_shop_subscription(db, subscription)
         audit_service.record_privileged_action(
             db,
             user_id=actor_user_id,

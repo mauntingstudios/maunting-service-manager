@@ -767,8 +767,19 @@ export const shopOrderApi = {
         ? { headers: { 'Idempotency-Key': options.idempotencyKey } }
         : {}),
     }),
-  payDemo: (id: number | string) =>
-    api<ShopOrderDto>(`/shop/orders/${id}/demo-pay`, { method: 'POST' }),
+  payDemo: (
+    id: number | string,
+    body?: {
+      confirm_immediate_execution?: boolean
+      confirm_withdrawal_loss?: boolean
+    },
+  ) =>
+    api<ShopOrderDto>(`/shop/orders/${id}/demo-pay`, {
+      method: 'POST',
+      ...(body && Object.keys(body).length > 0
+        ? { body: JSON.stringify(body) }
+        : {}),
+    }),
   checkout: (
     id: number | string,
     body?: {

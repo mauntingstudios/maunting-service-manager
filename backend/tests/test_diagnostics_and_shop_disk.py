@@ -199,6 +199,7 @@ def test_shop_disk_limit_pricing_and_server_provisioning(
         f"/api/shop/orders/{order_data['id']}/demo-pay",
         cookies=user_cookies,
         headers=_csrf_headers(user_cookies),
+        json={"confirm_immediate_execution": True, "confirm_withdrawal_loss": True},
     )
     assert pay_res.status_code == 200, pay_res.text
     assert len(captured_requests) == 1

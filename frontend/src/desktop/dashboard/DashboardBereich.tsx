@@ -18,7 +18,6 @@ import { Loader } from '@/components/app/Loader'
 import { useZurueckSchliesst } from '@maunting/ui'
 import { dashboardElternroute } from './dashboardWege'
 import { TageszeitHintergrund } from '@/components/layout/TageszeitHintergrund'
-import { usePublicSettingsStore } from '@/stores/publicSettingsStore'
 import { useTageszeitMotiv } from '@/lib/tageszeit'
 import { useAufgeloestesServerWallpaper } from '@/stores/serverWallpaperStore'
 
@@ -34,7 +33,6 @@ const Settings = lazy(() => import('@/pages/Settings').then((modul) => ({ defaul
 const AiSettings = lazy(() => import('@/pages/settings/AiTab').then((modul) => ({ default: modul.AiTab })))
 const PanelBackups = lazy(() => import('@/pages/PanelBackups').then((modul) => ({ default: modul.PanelBackups })))
 const PanelDatabase = lazy(() => import('@/pages/PanelDatabase').then((modul) => ({ default: modul.PanelDatabase })))
-const ShopPass = lazy(() => import('@/shop/pages/ShopPass').then((modul) => ({ default: modul.ShopPass })))
 const Monitoring = lazy(() => import('@/pages/Monitoring').then((modul) => ({ default: modul.Monitoring })))
 
 export function DashboardBereich() {
@@ -43,7 +41,6 @@ export function DashboardBereich() {
   const inhaltRef = useRef<HTMLDivElement>(null)
 
   const headerMotiv = useTageszeitMotiv('dashboard')
-  const passesEnabled = usePublicSettingsStore((s) => s.passes_enabled)
   // Titelbild: ServerDetail legt das aktive Motiv in den Store — dieselbe
   // Seite wie im Web, also dasselbe Bild. Solange es lädt oder fehlt, steht
   // das Panorama dahinter.
@@ -169,20 +166,6 @@ export function DashboardBereich() {
                 }
               />
               <Route path="/monitoring" element={<Monitoring />} />
-              <Route
-                path="/pass"
-                element={
-                  passesEnabled ? (
-                    <RequirePermission routeKey="passes">
-                      <ShopPass ohneHintergrund />
-                    </RequirePermission>
-                  ) : (
-                    <Navigate to="/" replace />
-                  )
-                }
-              />
-              <Route path="/passes" element={<Navigate to="/pass" replace />} />
-              <Route path="/paesse" element={<Navigate to="/pass" replace />} />
               <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>
           </Suspense>

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { useNavigate, useSearchParams } from 'react-router-dom'
+import { Navigate, useNavigate, useSearchParams } from 'react-router-dom'
 import { ArrowRight, Check, Layers, ShieldCheck, Sparkles, Zap } from 'lucide-react'
 import { Badge, Button, Spinner, Zustandsflaeche } from '@maunting/ui'
 import {
@@ -22,13 +22,15 @@ import {
   formatPassSubscriptionStatus,
   usePassSubscriptionActions,
 } from '@/components/passes/passSubscriptionActions'
-import { useHasPermission } from '@/hooks/useHasPermission'
+import { useEffectivePermissions, useHasPermission } from '@/hooks/useHasPermission'
+import { PANEL_HOME } from '@/lib/panelWege'
 import { useTageszeitMotiv } from '@/lib/tageszeit'
 import { still } from '@/lib/still'
 import { findePassRabattLabel } from '@/shop/preis'
 import { useShopReveal } from '@/shop/useShopReveal'
 import { useAuthStore } from '@/stores/authStore'
 import { getPassBrandName, usePassSummaryStore } from '@/stores/passSummaryStore'
+import { usePermissionsStore } from '@/stores/permissionsStore'
 import { usePublicSettingsStore } from '@/stores/publicSettingsStore'
 
 export function ShopPass({ ohneHintergrund = false }: { ohneHintergrund?: boolean } = {}) {
@@ -41,7 +43,13 @@ export function ShopPass({ ohneHintergrund = false }: { ohneHintergrund?: boolea
   const shopEnabled = usePublicSettingsStore((s) => s.shop_enabled)
   const customName = usePublicSettingsStore((s) => s.branding?.custom_name)
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated)
+  const me = useEffectivePermissions()
+  const permLoading = usePermissionsStore((s) => s.isLoading)
+  const permError = usePermissionsStore((s) => s.error)
+  const refreshPermissions = usePermissionsStore((s) => s.refresh)
   const canManagePasses = useHasPermission('passes.manage')
+  const hasPassUse = Boolean(me?.is_owner || me?.global_keys.includes('passes.use'))
+  const needsPermCheck = passesEnabled && isAuthenticated
 
   const [brandName, setBrandName] = useState(() => getPassBrandName(customName))
   const [plans, setPlans] = useState<PassPlanDto[]>([])
@@ -87,12 +95,21 @@ export function ShopPass({ ohneHintergrund = false }: { ohneHintergrund?: boolea
   }, [isAuthenticated, customName, t])
 
   useEffect(() => {
+    if (needsPermCheck && me === null && !permLoading && !permError) {
+      void refreshPermissions()
+    }
+  }, [needsPermCheck, me, permLoading, permError, refreshPermissions])
+
+  useEffect(() => {
     if (!passesEnabled) {
       setLoading(false)
       return
     }
+    if (needsPermCheck && (me === null || !hasPassUse)) {
+      return
+    }
     void loadCatalog()
-  }, [passesEnabled, loadCatalog])
+  }, [passesEnabled, needsPermCheck, me, hasPassUse, loadCatalog])
 
   useEffect(() => {
     if (!shopEnabled) {
@@ -154,6 +171,32 @@ export function ShopPass({ ohneHintergrund = false }: { ohneHintergrund?: boolea
     )
   }
 
+  if (needsPermCheck && permError && me === null) {
+    return (
+      <div className="mx-auto max-w-4xl px-4 py-16 sm:px-6">
+        <Zustandsflaeche
+          art="fehler"
+          titel={t('routes.errorTitle')}
+          text={t('routes.errorBody')}
+          erneutLabel={t('common.retry')}
+          onErneut={() => void refreshPermissions()}
+        />
+      </div>
+    )
+  }
+
+  if (needsPermCheck && me === null) {
+    return (
+      <div className="flex min-h-[55vh] items-center justify-center">
+        <Spinner size="lg" className="text-primary" />
+      </div>
+    )
+  }
+
+  if (needsPermCheck && !hasPassUse) {
+    return <Navigate to={PANEL_HOME} replace />
+  }
+
   if (loading && plans.length === 0) {
     return (
       <div className="flex min-h-[55vh] items-center justify-center">
@@ -196,7 +239,7 @@ export function ShopPass({ ohneHintergrund = false }: { ohneHintergrund?: boolea
                 {t('passes.currentTierPill', { plan: currentPlan.name })}
               </Badge>
             )}
-            {isOwner && <Badge variant="info">Owner</Badge>}
+            {isOwner && <Badge variant="info">{t('passes.ownerBadge')}</Badge>}
             {passRabattLabel && (
               <Badge variant="warning">{passRabattLabel}</Badge>
             )}

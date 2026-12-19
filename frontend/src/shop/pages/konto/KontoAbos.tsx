@@ -23,6 +23,10 @@ import {
   shopOrderApi,
 } from '@/api/shop'
 import {
+  CheckoutWiderrufCheckboxen,
+  type CheckoutWiderrufState,
+} from '@/components/passes/CheckoutWiderrufCheckboxen'
+import {
   formatPassSubscriptionStatus,
   usePassSubscriptionActions,
 } from '@/components/passes/passSubscriptionActions'
@@ -58,6 +62,8 @@ export function KontoAbos() {
   const extendingRef = useRef(false)
   const extendKeyRef = useRef<{ sig: string; key: string } | null>(null)
   const [extendDialogAboId, setExtendDialogAboId] = useState<string | null>(null)
+  const [extendImmediateExecution, setExtendImmediateExecution] = useState(false)
+  const [extendWithdrawalLoss, setExtendWithdrawalLoss] = useState(false)
   const [publicPolicy, setPublicPolicy] = useState<ShopPublicPolicyDto | null>(null)
   const [verlaengertInfo, setVerlaengertInfo] = useState<string | null>(null)
   const [openBackupsEntId, setOpenBackupsEntId] = useState<string | null>(null)
@@ -127,12 +133,28 @@ export function KontoAbos() {
 
   const passActions = usePassSubscriptionActions(neuladen)
 
+  function schliesseExtendDialog() {
+    setExtendDialogAboId(null)
+    setExtendImmediateExecution(false)
+    setExtendWithdrawalLoss(false)
+    setFehler(null)
+  }
+
   async function verlaengernAusfuehren(
     abo: Subscription,
+    widerruf: CheckoutWiderrufState,
     months: 1 | 3 | 12 = 1,
     durationDays?: ShortDurationDays | null,
   ) {
-    if (!shopApi.extendSubscription || extendingRef.current || extendingAboId) return
+    if (
+      !shopApi.extendSubscription ||
+      extendingRef.current ||
+      extendingAboId ||
+      !widerruf.confirm_immediate_execution ||
+      !widerruf.confirm_withdrawal_loss
+    ) {
+      return
+    }
     extendingRef.current = true
     setFehler(null)
     setVerlaengertInfo(null)
@@ -150,6 +172,7 @@ export function KontoAbos() {
         effectiveMonths,
         durationDays ?? undefined,
         { idempotencyKey },
+        widerruf,
       )
       if (ergebnis.checkoutUrl) {
         if (!isSafeHttpUrl(ergebnis.checkoutUrl)) {
@@ -161,7 +184,7 @@ export function KontoAbos() {
       }
       extendKeyRef.current = null
       await neuladen()
-      setExtendDialogAboId(null)
+      schliesseExtendDialog()
       setVerlaengertInfo(
         durationDays != null
           ? t('shop.konto.abos.verlaengertErfolgTage', { tage: durationDays })
@@ -532,30 +555,23 @@ export function KontoAbos() {
               {(kannVerlaengern || kannKuendigen) && (
                 <div className="flex flex-wrap items-center justify-between gap-2 border-t border-outline-variant/25 pt-3">
                   <div className="flex flex-wrap items-center gap-2">
-                    {kannVerlaengern && (() => {
-                      const mitAuswahl = aktiveKurzzeitStufen.length > 0 && abo.addonId == null
-                      return (
-                        <Button
-                          variant="secondary"
-                          size="sm"
-                          disabled={extendingAboId === abo.id}
-                          onClick={() => {
-                            if (mitAuswahl) {
-                              setFehler(null)
-                              setExtendDialogAboId(abo.id)
-                            } else {
-                              void verlaengernAusfuehren(abo)
-                            }
-                          }}
-                        >
-                          {extendingAboId === abo.id
-                            ? t('shop.konto.abos.verlaengernLaeuft')
-                            : mitAuswahl
-                              ? t('shop.konto.abos.verlaengernAuswahl')
-                              : t('shop.konto.abos.verlaengern')}
-                        </Button>
-                      )
-                    })()}
+                    {kannVerlaengern && (
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        disabled={extendingAboId === abo.id}
+                        onClick={() => {
+                          setFehler(null)
+                          setExtendImmediateExecution(false)
+                          setExtendWithdrawalLoss(false)
+                          setExtendDialogAboId(abo.id)
+                        }}
+                      >
+                        {extendingAboId === abo.id
+                          ? t('shop.konto.abos.verlaengernLaeuft')
+                          : t('shop.konto.abos.verlaengernAuswahl')}
+                      </Button>
+                    )}
                   </div>
                   {kannKuendigen && (
                     <Button
@@ -1065,8 +1081,7 @@ export function KontoAbos() {
         open={Boolean(extendDialogAbo)}
         onOpenChange={(open) => {
           if (!open && extendingAboId !== extendDialogAbo?.id) {
-            setExtendDialogAboId(null)
-            setFehler(null)
+            schliesseExtendDialog()
           }
         }}
       >
@@ -1080,78 +1095,99 @@ export function KontoAbos() {
             </DialogTitle>
             <DialogDescription>{extendDialogAbo?.bezeichnung || ''}</DialogDescription>
           </DialogHeader>
-          {extendDialogAbo && (
-            <div className="space-y-4 overflow-y-auto px-6 py-5 text-sm">
-              <p className="text-xs text-on-surface-variant">
-                {t('shop.konto.abos.verlaengernDialogText')}
-              </p>
-              {fehler && (
-                <p role="alert" className="text-sm text-status-destructive">
-                  {fehler}
+          {extendDialogAbo && (() => {
+            const extendWiderruf: CheckoutWiderrufState = {
+              confirm_immediate_execution: extendImmediateExecution,
+              confirm_withdrawal_loss: extendWithdrawalLoss,
+            }
+            const extendButtonsDisabled =
+              extendingAboId === extendDialogAbo.id ||
+              !extendImmediateExecution ||
+              !extendWithdrawalLoss
+            const zeigeKurzzeit =
+              aktiveKurzzeitStufen.length > 0 && extendDialogAbo.addonId == null
+            return (
+              <div className="space-y-4 overflow-y-auto px-6 py-5 text-sm">
+                <p className="text-xs text-on-surface-variant">
+                  {t('shop.konto.abos.verlaengernDialogText')}
                 </p>
-              )}
-              {aktiveKurzzeitStufen.length > 0 && (
+                <CheckoutWiderrufCheckboxen
+                  idPrefix="konto-extend"
+                  immediateExecution={extendImmediateExecution}
+                  withdrawalLoss={extendWithdrawalLoss}
+                  onImmediateExecutionChange={setExtendImmediateExecution}
+                  onWithdrawalLossChange={setExtendWithdrawalLoss}
+                  disabled={extendingAboId === extendDialogAbo.id}
+                />
+                {fehler && (
+                  <p role="alert" className="text-sm text-status-destructive">
+                    {fehler}
+                  </p>
+                )}
+                {zeigeKurzzeit && (
+                  <div className="grid gap-2 sm:grid-cols-3">
+                    {aktiveKurzzeitStufen.map((tier) => (
+                      <Button
+                        key={`extend-${tier.days}`}
+                        variant="secondary"
+                        size="sm"
+                        disabled={extendButtonsDisabled}
+                        onClick={() =>
+                          void verlaengernAusfuehren(extendDialogAbo, extendWiderruf, 1, tier.days)
+                        }
+                        className="flex h-auto flex-col items-start gap-0.5 py-2.5 text-left"
+                      >
+                        <span className="font-semibold text-on-surface">
+                          {t('shop.spiel.tage', { count: tier.days })}
+                        </span>
+                        {extendDialogAbo.preisCent > 0 && (
+                          <span className="text-xs tabular-nums text-primary">
+                            {formatEuro(kurzzeitPreisCent(extendDialogAbo.preisCent, tier))}
+                          </span>
+                        )}
+                      </Button>
+                    ))}
+                  </div>
+                )}
                 <div className="grid gap-2 sm:grid-cols-3">
-                  {aktiveKurzzeitStufen.map((tier) => (
-                    <Button
-                      key={`extend-${tier.days}`}
-                      variant="secondary"
-                      size="sm"
-                      disabled={extendingAboId === extendDialogAbo.id}
-                      onClick={() => void verlaengernAusfuehren(extendDialogAbo, 1, tier.days)}
-                      className="flex h-auto flex-col items-start gap-0.5 py-2.5 text-left"
-                    >
-                      <span className="font-semibold text-on-surface">
-                        {t('shop.spiel.tage', { count: tier.days })}
-                      </span>
-                      {extendDialogAbo.preisCent > 0 && (
-                        <span className="text-xs tabular-nums text-primary">
-                          {formatEuro(kurzzeitPreisCent(extendDialogAbo.preisCent, tier))}
+                  {([1, 3, 12] as const).map((monate) => {
+                    const rabatt = RABATT_PROZENT[monate]
+                    const preisCent =
+                      extendDialogAbo.preisCent > 0
+                        ? Math.round(extendDialogAbo.preisCent * monate * (1 - rabatt / 100))
+                        : 0
+                    return (
+                      <Button
+                        key={`extend-m-${monate}`}
+                        variant="secondary"
+                        size="sm"
+                        disabled={extendButtonsDisabled}
+                        onClick={() =>
+                          void verlaengernAusfuehren(extendDialogAbo, extendWiderruf, monate)
+                        }
+                        className="flex h-auto flex-col items-start gap-0.5 py-2.5 text-left"
+                      >
+                        <span className="font-semibold text-on-surface">
+                          {t('shop.spiel.monate', { count: monate })}
                         </span>
-                      )}
-                    </Button>
-                  ))}
+                        {preisCent > 0 && (
+                          <span className="text-xs tabular-nums text-primary">
+                            {formatEuro(preisCent)}
+                          </span>
+                        )}
+                      </Button>
+                    )
+                  })}
                 </div>
-              )}
-              <div className="grid gap-2 sm:grid-cols-3">
-                {([1, 3, 12] as const).map((monate) => {
-                  const rabatt = RABATT_PROZENT[monate]
-                  const preisCent =
-                    extendDialogAbo.preisCent > 0
-                      ? Math.round(extendDialogAbo.preisCent * monate * (1 - rabatt / 100))
-                      : 0
-                  return (
-                    <Button
-                      key={`extend-m-${monate}`}
-                      variant="secondary"
-                      size="sm"
-                      disabled={extendingAboId === extendDialogAbo.id}
-                      onClick={() => void verlaengernAusfuehren(extendDialogAbo, monate)}
-                      className="flex h-auto flex-col items-start gap-0.5 py-2.5 text-left"
-                    >
-                      <span className="font-semibold text-on-surface">
-                        {t('shop.spiel.monate', { count: monate })}
-                      </span>
-                      {preisCent > 0 && (
-                        <span className="text-xs tabular-nums text-primary">
-                          {formatEuro(preisCent)}
-                        </span>
-                      )}
-                    </Button>
-                  )
-                })}
               </div>
-            </div>
-          )}
+            )
+          })()}
           <DialogFooter>
             <Button
               variant="ghost"
               size="sm"
               disabled={extendingAboId === extendDialogAbo?.id}
-              onClick={() => {
-                setExtendDialogAboId(null)
-                setFehler(null)
-              }}
+              onClick={schliesseExtendDialog}
             >
               {t('shop.konto.abos.abbrechen')}
             </Button>

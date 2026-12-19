@@ -136,6 +136,7 @@ describe('ShopPass (Öffentliche Pass-Storefront)', () => {
     vi.clearAllMocks()
     shopHoisted.getPromos.mockReset().mockResolvedValue({ banner: null, banners: [], badges: [] })
     useAuthStore.setState({ isAuthenticated: false, user: null })
+    usePermissionsStore.setState({ me: null, isLoading: false, error: null })
     usePublicSettingsStore.setState({
       ...DEFAULT_PUBLIC_SETTINGS,
       shop_enabled: true,
@@ -237,6 +238,17 @@ describe('ShopPass (Öffentliche Pass-Storefront)', () => {
     useAuthStore.setState({
       isAuthenticated: true,
       user: { id: 1, username: 'kunde', is_owner: false } as never,
+    })
+    usePermissionsStore.setState({
+      isLoading: false,
+      error: null,
+      me: {
+        is_owner: false,
+        role_id: 3,
+        role_name: 'Kunde',
+        global_keys: ['passes.use'],
+        server_keys: {},
+      },
     })
 
     render(
@@ -386,5 +398,94 @@ describe('ShopPass (Öffentliche Pass-Storefront)', () => {
     await waitFor(() => {
       expect(passesApi.reactivateMyPassSubscription).toHaveBeenCalledTimes(1)
     })
+  })
+
+  it('leitet angemeldete Nutzer ohne passes.use sauber auf /dashboard um ohne Ladefehler', async () => {
+    usePublicSettingsStore.setState({
+      ...DEFAULT_PUBLIC_SETTINGS,
+      shop_enabled: false,
+      passes_enabled: true,
+    })
+    useAuthStore.setState({
+      isAuthenticated: true,
+      user: { id: 9, username: 'ohne-pass', is_owner: false } as never,
+    })
+    usePermissionsStore.setState({
+      isLoading: false,
+      error: null,
+      me: {
+        is_owner: false,
+        role_id: 5,
+        role_name: 'Gast',
+        global_keys: [],
+        server_keys: {},
+      },
+    })
+
+    render(
+      <MemoryRouter initialEntries={['/pass']}>
+        <Routes>
+          <Route path="/pass" element={<ShopPass />} />
+          <Route path="/dashboard" element={<div>Dashboard-Ziel</div>} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByText('Dashboard-Ziel')).toBeInTheDocument()
+    expect(passesApi.getPassesOverview).not.toHaveBeenCalled()
+    expect(screen.queryByText(i18n.t('passes.loadFailed'))).not.toBeInTheDocument()
+  })
+
+  it('lokalisiert das Owner-Badge über i18n', async () => {
+    const catalog = makeCatalog()
+    useAuthStore.setState({
+      isAuthenticated: true,
+      user: { id: 1, username: 'owner', is_owner: true } as never,
+    })
+    usePermissionsStore.setState({
+      isLoading: false,
+      error: null,
+      me: {
+        is_owner: true,
+        role_id: 1,
+        role_name: 'Owner',
+        global_keys: [],
+        server_keys: {},
+      },
+    })
+    vi.mocked(passesApi.getPassesOverview).mockResolvedValue({
+      enabled: true,
+      brand_name: 'CloudForge Pass',
+      is_owner: true,
+      active_modules: { ai: true, vault: true, server: true },
+      current_plan: catalog.plans[1],
+      subscription: null,
+      usage: {
+        ai_monthly_tokens_used: 0,
+        ai_monthly_tokens_limit: null,
+        vault_used_bytes: 0,
+        vault_quota_bytes: null,
+        ai_projects_count: 0,
+        ai_projects_limit: null,
+        ai_project_used_bytes: 0,
+        ai_project_quota_bytes: null,
+        lifetime_servers_active: 0,
+        lifetime_servers_limit: null,
+        custom_cosmetics_count: 0,
+        custom_cosmetics_limit: 0,
+      },
+      plans: catalog.plans,
+      payment_mode: 'demo',
+      billing_defaults: null,
+    })
+
+    render(
+      <MemoryRouter initialEntries={['/pass']}>
+        <ShopPass />
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByText(i18n.t('passes.ownerBadge'))).toBeInTheDocument()
+    expect(screen.queryByText('Owner')).not.toBeInTheDocument()
   })
 })

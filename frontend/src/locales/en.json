@@ -15347,6 +15347,7 @@
     "unlimited": "Unlimited",
     "locked": "Not included",
     "currentTierPill": "Your plan: {{plan}}",
+    "ownerBadge": "Owner",
     "perMonthEquivalent": "{{price}} / month equivalent",
     "reassurance": "Cancel anytime at period end. Switching plans never deletes your files or servers.",
     "capabilities": {

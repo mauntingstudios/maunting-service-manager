@@ -352,9 +352,27 @@ describe('KontoAbos', () => {
     )
 
     expect(await screen.findByText('Prepaid')).toBeInTheDocument()
-    const extendBtn = screen.getByRole('button', { name: 'Um 1 Monat verlängern' })
+    const extendBtn = screen.getByRole('button', { name: 'Laufzeit verlängern' })
     fireEvent.click(extendBtn)
-    fireEvent.click(extendBtn)
+
+    const immediateBox = await screen.findByRole('checkbox', {
+      name: i18n.t('shop.kasse.widerruf.sofortBeginn'),
+    })
+    const lossBox = screen.getByRole('checkbox', {
+      name: i18n.t('shop.kasse.widerruf.verlustWiderruf'),
+    })
+    const oneMonthBtn = screen.getByRole('button', { name: /1 Monat/ })
+    expect(immediateBox).not.toBeChecked()
+    expect(lossBox).not.toBeChecked()
+    expect(oneMonthBtn).toBeDisabled()
+
+    fireEvent.click(immediateBox)
+    expect(oneMonthBtn).toBeDisabled()
+    fireEvent.click(lossBox)
+    expect(oneMonthBtn).not.toBeDisabled()
+
+    fireEvent.click(oneMonthBtn)
+    fireEvent.click(oneMonthBtn)
 
     await waitFor(() => {
       expect(extendSubscriptionMock).toHaveBeenCalledTimes(1)
@@ -364,6 +382,14 @@ describe('KontoAbos', () => {
         undefined,
         expect.objectContaining({ idempotencyKey: expect.any(String) }),
       )
+      expect(checkoutMock).toHaveBeenCalledWith(99, {
+        confirm_immediate_execution: true,
+        confirm_withdrawal_loss: true,
+      })
+      expect(payDemoMock).toHaveBeenCalledWith(99, {
+        confirm_immediate_execution: true,
+        confirm_withdrawal_loss: true,
+      })
     })
     expect(await screen.findByText('Laufzeit erfolgreich um 1 Monat verlängert.')).toBeInTheDocument()
 
@@ -572,26 +598,50 @@ describe('KontoAbos', () => {
         </MemoryRouter>,
       )
 
-      const extendBtns = await screen.findAllByRole('button', { name: 'Um 1 Monat verlängern' })
+      const extendBtns = await screen.findAllByRole('button', { name: 'Laufzeit verlängern' })
       expect(extendBtns).toHaveLength(2)
-      fireEvent.click(extendBtns[0])
-      expect(await screen.findByText('Extend temporaer fehlgeschlagen')).toBeInTheDocument()
-      expect(extendBtns[0]).not.toBeDisabled()
+      const bestaetigeUndKlicke1Monat = async (openBtn: HTMLElement) => {
+        fireEvent.click(openBtn)
+        const immediate = await screen.findByRole('checkbox', {
+          name: i18n.t('shop.kasse.widerruf.sofortBeginn'),
+        })
+        const loss = screen.getByRole('checkbox', {
+          name: i18n.t('shop.kasse.widerruf.verlustWiderruf'),
+        })
+        expect(immediate).not.toBeChecked()
+        expect(loss).not.toBeChecked()
+        const monthBtn = screen.getByRole('button', { name: /1 Monat/ })
+        expect(monthBtn).toBeDisabled()
+        fireEvent.click(immediate)
+        fireEvent.click(loss)
+        expect(monthBtn).not.toBeDisabled()
+        fireEvent.click(monthBtn)
+        return monthBtn
+      }
 
-      fireEvent.click(extendBtns[0])
+      const monthBtn1 = await bestaetigeUndKlicke1Monat(extendBtns[0])
+      expect(await screen.findByText('Extend temporaer fehlgeschlagen')).toBeInTheDocument()
+      expect(monthBtn1).not.toBeDisabled()
+
+      fireEvent.click(monthBtn1)
       await waitFor(() => expect(extendSubscriptionMock).toHaveBeenCalledTimes(2))
       expect(assignMock).not.toHaveBeenCalled()
       expect(await screen.findByText('Ungueltige Checkout-Adresse')).toBeInTheDocument()
-      expect(extendBtns[0]).not.toBeDisabled()
+      expect(monthBtn1).not.toBeDisabled()
       const k1 = (extendSubscriptionMock.mock.calls[0][3] as { idempotencyKey: string }).idempotencyKey
       const k2 = (extendSubscriptionMock.mock.calls[1][3] as { idempotencyKey: string }).idempotencyKey
       expect(k1).toBe(k2)
+      expect(checkoutMock).toHaveBeenCalledWith(501, {
+        confirm_immediate_execution: true,
+        confirm_withdrawal_loss: true,
+      })
 
-      fireEvent.click(extendBtns[1])
+      fireEvent.click(screen.getByRole('button', { name: 'Abbrechen' }))
+      const monthBtn2 = await bestaetigeUndKlicke1Monat(extendBtns[1])
       await waitFor(() => expect(assignMock).toHaveBeenCalledWith('https://checkout.stripe.test/ext-6'))
       const k3 = (extendSubscriptionMock.mock.calls[2][3] as { idempotencyKey: string }).idempotencyKey
       expect(k3).not.toBe(k1)
-      expect(extendBtns[1]).toBeDisabled()
+      expect(monthBtn2).toBeDisabled()
     } finally {
       Object.defineProperty(window, 'location', {
         configurable: true,
