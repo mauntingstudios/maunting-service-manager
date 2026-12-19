@@ -1725,7 +1725,8 @@
         "confirmIrreversible": "This batch contains {{count}} actions, including at least one irreversible change. All entries will be executed in order.",
         "executedToast": "{{count}} changes executed.",
         "partialToast": "{{succeeded}} of {{total}} executed, {{failed}} failed.",
-        "rejectedToast": "{{count}} changes rejected."
+        "rejectedToast": "{{count}} changes rejected.",
+        "rejectPartialToast": "{{count}} changes rejected, {{failed}} failed."
       }
     },
     "autonomy": {

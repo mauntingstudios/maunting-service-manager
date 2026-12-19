@@ -32,6 +32,16 @@ FIELDS = (
     "max_previews_per_server",
 )
 
+#: Eine Quelle fuer die zulaessigen Wertebereiche: Panel-Validierung,
+#: KI-Werkzeug und Rollenformular nutzen dieselben Grenzen.
+ROLE_QUOTA_BOUNDS = {
+    "max_cpu_cores": (1, 16),
+    "max_memory_mb": (256, 32_768),
+    "build_timeout_seconds": (60, 3600),
+    "max_concurrent_builds": (1, 8),
+    "max_previews_per_server": (0, 50),
+}
+
 _PLAN_FIELDS = {
     "max_cpu_cores": "frontend_max_cpu_cores",
     "max_memory_mb": "frontend_max_memory_mb",

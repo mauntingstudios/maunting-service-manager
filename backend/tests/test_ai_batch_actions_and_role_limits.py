@@ -52,6 +52,7 @@ def _make_conv(db: Session, user: User) -> AiConversation:
 
 def _set_passes(db: Session, enabled: bool) -> None:
     PanelSettingsService.set("passes_enabled", "true" if enabled else "false", db=db)
+    db.commit()
     PanelSettingsService.invalidate_cache()
 
 
@@ -106,6 +107,122 @@ def test_list_roles_includes_all_limits_and_propose_role_set_supports_them(db: S
             {"role_id": role.id, "docs_storage_mb": 1024},
         )
     _set_passes(db, False)
+
+
+def test_propose_role_set_sperrt_tresorspeicher_bei_aktivem_pass(db: Session):
+    admin = _make_admin(db, "ai_roles_pass_vault")
+    _set_passes(db, True)
+    with pytest.raises(AiActionValidationError):
+        user_proposals._role_set_payload(
+            db,
+            admin,
+            {"name": "PassVaultBlocked", "permissions": ["docs.use"], "vault_storage_gb": 2},
+        )
+    _set_passes(db, False)
+    payload, _ = user_proposals._role_set_payload(
+        db,
+        admin,
+        {"name": "PassVaultAllowed", "permissions": ["docs.use"], "vault_storage_gb": 2},
+    )
+    assert payload["vault_quota_bytes"] == 2 * 1024 ** 3
+
+
+def test_propose_role_set_nutzt_dieselben_frontend_grenzen_wie_die_route(db: Session):
+    from routers.roles import RoleFrontendQuotaPayload
+    from services import build_quota_service
+
+    admin = _make_admin(db, "ai_roles_bounds")
+    _set_passes(db, False)
+    # Obergrenze aus der gemeinsamen Quelle ist gueltig, ein Wert darueber nicht.
+    grenzen = build_quota_service.ROLE_QUOTA_BOUNDS
+    payload, _ = user_proposals._role_set_payload(
+        db,
+        admin,
+        {
+            "name": "BoundsOk",
+            "permissions": ["docs.use"],
+            "frontend_quota": {
+                "max_cpu_cores": grenzen["max_cpu_cores"][1],
+                "max_memory_mb": grenzen["max_memory_mb"][1],
+                "build_timeout_seconds": grenzen["build_timeout_seconds"][1],
+                "max_concurrent_builds": grenzen["max_concurrent_builds"][1],
+                "max_previews_per_server": grenzen["max_previews_per_server"][1],
+            },
+        },
+    )
+    quota = payload["quotas"]["frontend_quota"]
+    assert quota == {
+        "max_cpu_cores": grenzen["max_cpu_cores"][1],
+        "max_memory_mb": grenzen["max_memory_mb"][1],
+        "build_timeout_seconds": grenzen["build_timeout_seconds"][1],
+        "max_concurrent_builds": grenzen["max_concurrent_builds"][1],
+        "max_previews_per_server": grenzen["max_previews_per_server"][1],
+    }
+    # 0 Vorschauen sind laut Route gueltig.
+    assert RoleFrontendQuotaPayload(max_previews_per_server=0).max_previews_per_server == 0
+    with pytest.raises(Exception):
+        RoleFrontendQuotaPayload(max_cpu_cores=grenzen["max_cpu_cores"][1] + 1)
+    with pytest.raises(AiActionValidationError):
+        user_proposals._role_set_payload(
+            db,
+            admin,
+            {
+                "name": "BoundsTooHigh",
+                "permissions": ["docs.use"],
+                "frontend_quota": {"max_cpu_cores": grenzen["max_cpu_cores"][1] + 1},
+            },
+        )
+
+
+def test_batch_geben_fehlgeschlagenen_vorschlag_vor_token_verbrauch_frei(db: Session):
+    from services import server_lifecycle_service
+    from services.ai_tools.base import _MUTEX_TOOLS
+
+    _set_passes(db, False)
+    admin = _make_admin(db, "ai_batch_busy")
+    conv = _make_conv(db, admin)
+    server = db.query(__import__("models").Server).first()
+    if server is None:
+        server = __import__("models").Server(
+            name="BatchBusyServer",
+            game_type="palworld",
+            install_dir="/tmp/batch-busy",
+            container_name="msm-batch-busy",
+        )
+        db.add(server)
+        db.commit()
+        db.refresh(server)
+
+    tool_name = next(t for t in sorted(_MUTEX_TOOLS) if t == "propose_server_lifecycle")
+    vorschlag = proposal_lifecycle.create_proposal(
+        db,
+        user=admin,
+        conversation=conv,
+        tool_name=tool_name,
+        arguments={"server_id": server.id, "operation": "restart", "reason": "Test", "expected_effect": "Test"},
+        correlation_id=str(uuid.uuid4()),
+    )
+    lock = server_lifecycle_service.get_server_lifecycle_lock(server.id)
+    assert lock.acquire(blocking=False)
+    try:
+        resp = execute_actions_batch(
+            AiActionBatchRequest(proposal_ids=[vorschlag.id]),
+            db=db,
+            user=admin,
+            _=None,
+        )
+    finally:
+        lock.release()
+    assert resp.failed_count == 1
+    item = resp.results[0]
+    assert item.status == "failed"
+    assert item.error_code == "AI_ACTION_SERVER_BUSY"
+    db.expire_all()
+    row = db.get(AiActionProposal, vorschlag.id)
+    assert row is not None
+    assert row.status == "proposed"
+    assert row.confirmation_token_hash is None
+    assert row.confirmation_expires_at is None
 
 
 def test_batch_execute_partial_failure_and_reject_all(db: Session):

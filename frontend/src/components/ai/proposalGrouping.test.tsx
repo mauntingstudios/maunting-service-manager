@@ -128,6 +128,50 @@ describe('proposalGrouping & AiActionBatchProposalCard', () => {
     expect(screen.getByText('Fehler: AI_ACTION_REVISION_CONFLICT')).toBeInTheDocument()
   })
 
+  it('zeigt nach vollständigem Erfolg keinen Teilfehler-Hinweis', async () => {
+    const p1 = makeProposal({ id: 'p-1' })
+    const p2 = makeProposal({ id: 'p-2' })
+    mockExecuteBatch.mockResolvedValue({
+      results: [
+        { id: 'p-1', tool_name: 'propose_role_set', status: 'succeeded', proposal: { ...p1, status: 'succeeded' } },
+        { id: 'p-2', tool_name: 'propose_role_set', status: 'succeeded', proposal: { ...p2, status: 'succeeded' } },
+      ],
+      succeeded_count: 2,
+      executing_count: 0,
+      rejected_count: 0,
+      failed_count: 0,
+    })
+
+    render(<AiActionBatchProposalCard proposals={[p1, p2]} onChange={vi.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Alle bestätigen' }))
+
+    await waitFor(() => expect(mockExecuteBatch).toHaveBeenCalledWith(['p-1', 'p-2']))
+    expect(screen.getAllByText('2 Änderungen ausgeführt.').length).toBeGreaterThan(0)
+    expect(screen.queryByText(/von 2 ausgeführt/)).not.toBeInTheDocument()
+  })
+
+  it('meldet beim Ablehnen Teilfehler korrekt', async () => {
+    const p1 = makeProposal({ id: 'p-1' })
+    const p2 = makeProposal({ id: 'p-2' })
+    mockRejectBatch.mockResolvedValue({
+      results: [
+        { id: 'p-1', tool_name: 'propose_role_set', status: 'rejected', proposal: { ...p1, status: 'expired' } },
+        { id: 'p-2', tool_name: 'propose_role_set', status: 'failed', error_code: 'AI_ACTION_EXECUTION_FAILED', proposal: { ...p2 } },
+      ],
+      succeeded_count: 0,
+      executing_count: 0,
+      rejected_count: 1,
+      failed_count: 1,
+    })
+
+    render(<AiActionBatchProposalCard proposals={[p1, p2]} onChange={vi.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Alle ablehnen' }))
+
+    await waitFor(() => expect(mockRejectBatch).toHaveBeenCalledWith(['p-1', 'p-2']))
+    expect(screen.getAllByText('1 Änderungen abgelehnt, 1 fehlgeschlagen.').length).toBeGreaterThan(0)
+    expect(screen.queryByText('1 Änderungen abgelehnt.')).not.toBeInTheDocument()
+  })
+
   it('verwirft beim Klick auf Alle ablehnen alle Vorschläge', async () => {
     const p1 = makeProposal({ id: 'p-1' })
     const p2 = makeProposal({ id: 'p-2' })

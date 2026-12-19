@@ -77,6 +77,18 @@ def upgrade() -> None:
                 "pass_plans",
                 "docs_storage_mb IS NULL OR docs_storage_mb >= 0",
             )
+        # Bestehende Stufen erhalten die Standardwerte aus
+        # `pass_entitlement_service`, sonst waere ihr Docs-Limit still
+        # unbegrenzt (NULL wird als unbegrenzt gelesen).
+        bind = op.get_bind()
+        for slug, wert in (("free", 100), ("plus", 512), ("pro", 2048), ("max", 10_240)):
+            bind.execute(
+                sa.text(
+                    "UPDATE pass_plans SET docs_storage_mb = :wert "
+                    "WHERE slug = :slug AND docs_storage_mb IS NULL"
+                ),
+                {"wert": wert, "slug": slug},
+            )
 
     # Bestehende Rollen mit `docs.use` erhalten `docs.edit`, damit ein Upgrade
     # vorhandene Bearbeitungsrechte nicht stillschweigend entzieht.

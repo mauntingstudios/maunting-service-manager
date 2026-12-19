@@ -670,7 +670,16 @@ export function AiActionBatchProposalCard({
         rejected: resp.rejected_count,
         items,
       })
-      toast.success(t('ai.actions.batch.rejectedToast', { count: resp.rejected_count }))
+      if (resp.failed_count > 0) {
+        toast.warning(
+          t('ai.actions.batch.rejectPartialToast', {
+            count: resp.rejected_count,
+            failed: resp.failed_count,
+          }),
+        )
+      } else {
+        toast.success(t('ai.actions.batch.rejectedToast', { count: resp.rejected_count }))
+      }
     } catch (error: unknown) {
       toast.error(error instanceof SanitizedApiError ? error.message : t('ai.actions.error'))
     } finally {
@@ -721,13 +730,22 @@ export function AiActionBatchProposalCard({
 
       {summary && (
         <div className="rounded-lg border border-outline-variant/30 bg-surface-container-low/60 px-3 py-2 text-xs text-on-surface">
-          {summary.rejected > 0
-            ? t('ai.actions.batch.rejectedToast', { count: summary.rejected })
-            : t('ai.actions.batch.partialToast', {
-                succeeded: summary.succeeded + summary.executing,
-                failed: summary.failed,
-                total: proposals.length,
-              })}
+          {summary.failed > 0
+            ? summary.rejected > 0
+              ? t('ai.actions.batch.rejectPartialToast', {
+                  count: summary.rejected,
+                  failed: summary.failed,
+                })
+              : t('ai.actions.batch.partialToast', {
+                  succeeded: summary.succeeded + summary.executing,
+                  failed: summary.failed,
+                  total: proposals.length,
+                })
+            : summary.rejected > 0
+              ? t('ai.actions.batch.rejectedToast', { count: summary.rejected })
+              : t('ai.actions.batch.executedToast', {
+                  count: summary.succeeded + summary.executing,
+                })}
         </div>
       )}
 

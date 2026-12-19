@@ -484,6 +484,17 @@ def execute_actions_batch(
             try:
                 refreshed = ai_proposal_service.owned_proposal(db, proposal_id, user)
                 if refreshed is not None:
+                    if refreshed.status == "confirmed":
+                        # Fehlschlag vor dem Verbrauch des Einmal-Tokens (z. B.
+                        # Server belegt, Recht entzogen): Vorschlag wieder
+                        # freigeben, sonst bleibt er bestaetigt haengen und ist
+                        # weder ablehnbar noch ausfuehrbar.
+                        refreshed.status = "proposed"
+                        refreshed.confirmation_token_hash = None
+                        refreshed.confirmation_expires_at = None
+                        refreshed.confirmed_at = None
+                        db.commit()
+                        db.refresh(refreshed)
                     aktuell = proposal_response(refreshed)
                     tool_name = tool_name or refreshed.tool_name
             except Exception:

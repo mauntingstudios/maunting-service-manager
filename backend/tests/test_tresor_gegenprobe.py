@@ -138,10 +138,19 @@ def test_loeschung_ohne_sidecar_verbraucht_den_nachweis_nicht(db: Session, monke
     assert (antwort.status_code, zeile.consumed_at) == (503, None), antwort.text
 
 
+def _passes_aus(db: Session) -> None:
+    from services.panel_settings_service import PanelSettingsService
+
+    PanelSettingsService.set("passes_enabled", "false", db=db)
+    db.commit()
+    PanelSettingsService.invalidate_cache()
+
+
 def test_neue_rolle_mit_speicher_entsteht_nur_ganz(db: Session, owner_user: User, monkeypatch):
     from services import vault_blob_service
     from services.role_service import get_role_by_name
 
+    _passes_aus(db)
     vorschlag = _vorschlag(
         db, owner_user, "propose_role_set", name="tarif-halb-neu", permissions=["server.view"], vault_storage_gb=3,
     )
@@ -159,6 +168,7 @@ def test_neue_rolle_mit_speicher_entsteht_nur_ganz(db: Session, owner_user: User
 def test_geaenderte_rolle_mit_speicher_aendert_sich_nur_ganz(db: Session, owner_user: User, monkeypatch):
     from services import rechtevergabe_service, role_service, vault_blob_service
 
+    _passes_aus(db)
     rolle = rechtevergabe_service.create_role(db, owner_user, "tarif-halb-zwei", None, ["server.view"])
     db.commit()
     vorschlag = _vorschlag(

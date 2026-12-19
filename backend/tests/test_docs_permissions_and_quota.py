@@ -11,6 +11,7 @@ from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
 from models import (
+    DocRevision,
     Document,
     PassPlan,
     Role,
@@ -57,6 +58,7 @@ def _make_user(db: Session, username: str, *, is_owner: bool = False, perms: tup
 
 def _set_passes(db: Session, enabled: bool) -> None:
     PanelSettingsService.set("passes_enabled", "true" if enabled else "false", db=db)
+    db.commit()
     PanelSettingsService.invalidate_cache()
 
 
@@ -96,6 +98,22 @@ def _make_doc_with_bytes(
     return doc
 
 
+def test_shop_erlaubt_docs_edit_als_produktrollenrecht(db: Session):
+    from services.shop_fulfillment_service import (
+        SHOP_ALLOWED_ROLE_PERMISSIONS,
+        ensure_shop_role_allowed,
+    )
+
+    assert {"docs.use", "docs.edit"} <= SHOP_ALLOWED_ROLE_PERMISSIONS
+    rolle = Role(name="shop_docs_edit", is_system=False)
+    db.add(rolle)
+    db.flush()
+    for key in ("docs.use", "docs.edit"):
+        db.add(RolePermission(role_id=rolle.id, permission_key=key))
+    db.commit()
+    assert ensure_shop_role_allowed(db, rolle.id).id == rolle.id
+
+
 def test_docs_access_caps_docs_use_only_user_to_viewer(db: Session):
     owner, _ = _make_user(db, "docs_owner_cap", is_owner=True)
     reader, _ = _make_user(db, "docs_reader_only", perms=("docs.use",))
@@ -117,6 +135,113 @@ def test_docs_access_caps_docs_use_only_user_to_viewer(db: Session):
     assert editor_acc is not None
     assert editor_acc.role == "editor"
     assert editor_acc.can_edit is True
+
+
+def test_checkpoint_und_restore_geben_owner_sperre_vor_sidecar_frei(db: Session, monkeypatch):
+    """Sidecar ruft im Store-Pfad dieselbe Owner-Sperre; sie darf vorher nicht halten."""
+    from sqlalchemy import text
+    from sqlalchemy.orm import sessionmaker
+
+    from services import docs_collab_service as collab
+    from services.docs_collab_service import DocsCollabService
+
+    user, role = _make_user(db, "dq_sidecar", perms=("docs.use", "docs.edit"))
+    assert role is not None
+    team = _make_team(db, user, "SidecarTeam")
+    _set_passes(db, False)
+    docs_quota_service.upsert_role_quota(db, role.id, docs_storage_mb=4)
+    db.commit()
+    daten = docs_service.DocsService.create_document(db, user, team_id=team.id, title="Sidecar")
+    doc = db.query(Document).filter(Document.doc_uid == daten["uid"]).one()
+    doc.rev = 1
+    db.commit()
+    roh = b"zustand"
+
+    DocsCollabService._revision_anlegen(
+        db,
+        doc,
+        roh,
+        rev=1,
+        reason="checkpoint",
+        author_user_id=user.id,
+        ai_run_id=None,
+        summary=None,
+        content_text="Text",
+        ist_ki=False,
+    )
+    db.commit()
+
+    schluessel = int.from_bytes(
+        hashlib.sha256(f"docs-owner-quota:{user.id}".encode()).digest()[:8],
+        "big",
+        signed=True,
+    )
+    gesehen: list[str] = []
+
+    def _sidecar(pfad: str, payload: dict, timeout: float = 20.0) -> dict:
+        s = sessionmaker(bind=db.get_bind().engine)()
+        try:
+            frei = bool(s.execute(text("SELECT pg_try_advisory_lock(:k)"), {"k": schluessel}).scalar())
+            gesehen.append(pfad)
+            assert frei is True, f"Owner-Sperre hielt beim Sidecar-Aufruf {pfad}"
+            s.execute(text("SELECT pg_advisory_unlock(:k)"), {"k": schluessel})
+            s.commit()
+        finally:
+            s.close()
+        return {"rev": doc.rev}
+
+    monkeypatch.setattr(collab, "_call_sidecar", _sidecar)
+    DocsCollabService.create_checkpoint(db, user, doc.doc_uid, label="CP")
+    DocsCollabService.restore(db, user, doc.doc_uid, 1)
+    assert gesehen == [f"/internal/docs/{doc.doc_uid}/checkpoint", f"/internal/docs/{doc.doc_uid}/restore"]
+
+
+def test_force_revision_zaehlt_neue_revision_gegen_limit(db: Session, monkeypatch):
+    user, role = _make_user(db, "dq_force_rev", perms=("docs.use", "docs.edit"))
+    assert role is not None
+    team = _make_team(db, user, "ForceRevTeam")
+    _set_passes(db, False)
+    docs_quota_service.upsert_role_quota(db, role.id, docs_storage_mb=1)
+    db.commit()
+
+    def _kein_sidecar(*_a, **_k):
+        return {}
+
+    monkeypatch.setattr("services.docs_collab_service._call_sidecar", _kein_sidecar)
+    daten = docs_service.DocsService.create_document(db, user, team_id=team.id, title="Rev")
+    doc = db.query(Document).filter(Document.doc_uid == daten["uid"]).one()
+    roh = b"r" * (600 * 1024)
+    doc.rev = 5
+    doc.state_bytes = 600 * 1024
+    doc.revision_bytes = 0
+    doc.state_sha256 = hashlib.sha256(roh).hexdigest()
+    doc.state_encrypted = "enc"
+    db.commit()
+
+    from services.docs_collab_service import DocsCollabService
+
+    assert docs_quota_service.resolve(db, user).quota_bytes == docs_quota_service.MIB
+    with pytest.raises(HTTPException) as exc:
+        DocsCollabService.store(
+            db,
+            doc.doc_uid,
+            {
+                "state_b64": base64.b64encode(roh).decode("ascii"),
+                "state_sha256": hashlib.sha256(roh).hexdigest(),
+                "content_text": "viel",
+                "reason": "checkpoint",
+                "content_truncated": False,
+                "origin": "user:1",
+                "author_user_id": user.id,
+                "force_revision": True,
+                "expected_rev": 0,
+            },
+        )
+    assert exc.value.status_code == 507
+    assert exc.value.detail["code"] == "DOCS_SPEICHER_VOLL"
+    db.rollback()
+    db.expire_all()
+    assert db.query(DocRevision).filter(DocRevision.document_id == doc.id).count() == 0
 
 
 def test_docs_quota_pass_off_on_owner_and_multi_team_sum(db: Session):

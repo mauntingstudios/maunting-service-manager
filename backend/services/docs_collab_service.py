@@ -357,13 +357,17 @@ class DocsCollabService:
                 delta = int(doc.revision_bytes or 0) - vorher_rev_bytes
                 if delta > 0 and owner_id is not None:
                     db.flush()
-                    try:
-                        docs_quota_service.ensure_space(
-                            db, owner_id, 0, require_below_limit=True, lock=False
-                        )
-                    except HTTPException:
-                        db.rollback()
-                        raise
+                    owner = db.get(User, owner_id)
+                    quota = docs_quota_service.resolve(db, owner)
+                    if not quota.unlimited and quota.quota_bytes is not None:
+                        used = docs_quota_service.owner_belegt_gesamt(db, owner_id)
+                        if used > quota.quota_bytes:
+                            db.rollback()
+                            docs_quota_service._raise_voll(
+                                used_bytes=max(0, used - delta),
+                                limit_bytes=quota.quota_bytes,
+                                delta_bytes=delta,
+                            )
                 db.commit()
             return {"stored": False, "rev": doc.rev, "revision_rev": revision_rev}
 
@@ -672,6 +676,9 @@ class DocsCollabService:
             created_at=_now(),
         )
         db.add(revision)
+        # Sichtbar machen, bevor geprunt und `doc.revision_bytes` neu summiert
+        # wird; Sessions laufen ohne Autoflush.
+        db.flush()
         DocsService.prune_revisions(db, doc)
         return rev
 
@@ -689,6 +696,10 @@ class DocsCollabService:
         docs_quota_service.ensure_space(
             db, owner_id, int(doc.state_bytes or 0), require_below_limit=True, lock=True
         )
+        # Transaktion schliessen und die Owner-Sperre freigeben, bevor der
+        # Sidecar zurueckruft: dessen Store-Pfad nimmt dieselbe Sperre und
+        # wuerde sonst bis zum Timeout auf sich selbst warten.
+        db.commit()
         ergebnis = _call_sidecar(
             f"/internal/docs/{doc_uid}/checkpoint",
             {
@@ -729,6 +740,8 @@ class DocsCollabService:
             require_below_limit=True,
             lock=True,
         )
+        # Siehe create_checkpoint: Sperre vor dem Sidecar-Aufruf freigeben.
+        db.commit()
         ergebnis = _call_sidecar(
             f"/internal/docs/{doc_uid}/restore",
             {

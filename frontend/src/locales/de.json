@@ -1725,7 +1725,8 @@
         "confirmIrreversible": "Dieser Sammel-Vorschlag enthält {{count}} Aktionen, darunter mindestens eine unumkehrbare Änderung. Alle Einträge werden nacheinander ausgeführt.",
         "executedToast": "{{count}} Änderungen ausgeführt.",
         "partialToast": "{{succeeded}} von {{total}} ausgeführt, {{failed}} fehlgeschlagen.",
-        "rejectedToast": "{{count}} Änderungen abgelehnt."
+        "rejectedToast": "{{count}} Änderungen abgelehnt.",
+        "rejectPartialToast": "{{count}} Änderungen abgelehnt, {{failed}} fehlgeschlagen."
       }
     },
     "autonomy": {

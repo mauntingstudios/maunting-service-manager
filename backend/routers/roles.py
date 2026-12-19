@@ -8,6 +8,7 @@ from models import RoleFrontendBuildQuota, User
 from schemas import RoleCreate, RoleResponse, RoleUpdate
 from services import (
     ai_project_quota_service,
+    build_quota_service,
     docs_quota_service,
     domain_quota_service,
     monitoring_quota_service,
@@ -133,11 +134,31 @@ def delete_role(
 
 
 class RoleFrontendQuotaPayload(BaseModel):
-    max_cpu_cores: int = Field(default=2, ge=1, le=16)
-    max_memory_mb: int = Field(default=2048, ge=256, le=32768)
-    build_timeout_seconds: int = Field(default=900, ge=60, le=3600)
-    max_concurrent_builds: int = Field(default=1, ge=1, le=8)
-    max_previews_per_server: int = Field(default=5, ge=0, le=50)
+    max_cpu_cores: int = Field(
+        default=2,
+        ge=build_quota_service.ROLE_QUOTA_BOUNDS["max_cpu_cores"][0],
+        le=build_quota_service.ROLE_QUOTA_BOUNDS["max_cpu_cores"][1],
+    )
+    max_memory_mb: int = Field(
+        default=2048,
+        ge=build_quota_service.ROLE_QUOTA_BOUNDS["max_memory_mb"][0],
+        le=build_quota_service.ROLE_QUOTA_BOUNDS["max_memory_mb"][1],
+    )
+    build_timeout_seconds: int = Field(
+        default=900,
+        ge=build_quota_service.ROLE_QUOTA_BOUNDS["build_timeout_seconds"][0],
+        le=build_quota_service.ROLE_QUOTA_BOUNDS["build_timeout_seconds"][1],
+    )
+    max_concurrent_builds: int = Field(
+        default=1,
+        ge=build_quota_service.ROLE_QUOTA_BOUNDS["max_concurrent_builds"][0],
+        le=build_quota_service.ROLE_QUOTA_BOUNDS["max_concurrent_builds"][1],
+    )
+    max_previews_per_server: int = Field(
+        default=5,
+        ge=build_quota_service.ROLE_QUOTA_BOUNDS["max_previews_per_server"][0],
+        le=build_quota_service.ROLE_QUOTA_BOUNDS["max_previews_per_server"][1],
+    )
 
 
 @router.get("/{role_id}/frontend-quota", response_model=RoleFrontendQuotaPayload)

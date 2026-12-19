@@ -40,6 +40,7 @@ from models import Role, RoleAiLimit, RoleFrontendBuildQuota, Server, User, User
 from schemas.role import RoleCreate, RoleUpdate
 from services import (
     ai_project_quota_service,
+    build_quota_service,
     docs_quota_service,
     domain_quota_service,
     monitoring_quota_service,
@@ -450,13 +451,7 @@ def _normalisiere_quotas(rest: dict) -> dict:
         }
         if not isinstance(raw, dict) or set(raw) - allowed:
             raise AiActionValidationError("frontend_quota hat ungueltige Felder")
-        bounds = {
-            "max_cpu_cores": (1, 32),
-            "max_memory_mb": (512, 65_536),
-            "build_timeout_seconds": (60, 7200),
-            "max_concurrent_builds": (1, 20),
-            "max_previews_per_server": (1, 100),
-        }
+        bounds = build_quota_service.ROLE_QUOTA_BOUNDS
         out["frontend_quota"] = {
             k: _opt_int(raw[k], f"frontend_quota.{k}", *bounds[k]) or bounds[k][0]
             for k in raw
@@ -478,7 +473,7 @@ def _role_set_payload(db: Session, user: User, rest: dict) -> tuple[dict, dict]:
         raise AiActionValidationError(
             "Für Tresorspeicher oder KI-Limits einer Rolle fehlt das Recht 'panel.settings.write'"
         )
-    if weitere_quotas and passes_enabled(db=db):
+    if (speicher_genannt or weitere_quotas) and passes_enabled(db=db):
         raise AiActionValidationError(
             "Das Pass-System ist aktiv. Rollen-Limits werden in den Pass-Stufen verwaltet; Rollen legen nur Berechtigungen fest."
         )
@@ -678,7 +673,7 @@ def _ausfuehren_role_set(db: Session, rahmen: _AusfuehrungsRahmen) -> _Ausgefueh
     rechte_aendern = any(p.get(k) is not None for k in ("name", "description", "permissions"))
     if (speicher_setzen or "ai_limits" in quotas) and not permission_service.has_global_permission(db, actor, "panel.settings.write"):
         raise AiActionStateError("AI_ACTION_ACCESS_REVOKED")
-    if quotas and passes_enabled(db=db):
+    if (speicher_setzen or quotas) and passes_enabled(db=db):
         raise AiActionStateError("AI_ACTION_REVISION_CONFLICT")
     # Alles in einer Transaktion: Rolle, Rechte und Speicher schreiben nur
     # flushen, festgeschrieben wird einmal am Ende (AGENTS 93). Bis 02.10.2026

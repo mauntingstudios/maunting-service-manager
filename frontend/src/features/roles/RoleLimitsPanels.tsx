@@ -524,12 +524,12 @@ export function RoleLimitsTabContent({
               label={t('roles.frontendQuota.maxCpuCores')}
               type="number"
               min={1}
-              max={32}
+              max={16}
               value={String(frontendQuota.max_cpu_cores)}
               onChange={(e) =>
                 onChangeFrontendQuota({
                   ...frontendQuota,
-                  max_cpu_cores: Math.max(1, Math.min(32, Number(e.target.value) || 1)),
+                  max_cpu_cores: Math.max(1, Math.min(16, Number(e.target.value) || 1)),
                 })
               }
               disabled={disabled}
@@ -537,13 +537,13 @@ export function RoleLimitsTabContent({
             <Input
               label={t('roles.frontendQuota.maxMemoryMb')}
               type="number"
-              min={512}
-              max={65536}
+              min={256}
+              max={32768}
               value={String(frontendQuota.max_memory_mb)}
               onChange={(e) =>
                 onChangeFrontendQuota({
                   ...frontendQuota,
-                  max_memory_mb: Math.max(512, Math.min(65536, Number(e.target.value) || 512)),
+                  max_memory_mb: Math.max(256, Math.min(32768, Number(e.target.value) || 256)),
                 })
               }
               disabled={disabled}
@@ -552,12 +552,12 @@ export function RoleLimitsTabContent({
               label={t('roles.frontendQuota.buildTimeoutSeconds')}
               type="number"
               min={60}
-              max={7200}
+              max={3600}
               value={String(frontendQuota.build_timeout_seconds)}
               onChange={(e) =>
                 onChangeFrontendQuota({
                   ...frontendQuota,
-                  build_timeout_seconds: Math.max(60, Math.min(7200, Number(e.target.value) || 60)),
+                  build_timeout_seconds: Math.max(60, Math.min(3600, Number(e.target.value) || 60)),
                 })
               }
               disabled={disabled}
@@ -566,12 +566,12 @@ export function RoleLimitsTabContent({
               label={t('roles.frontendQuota.maxConcurrentBuilds')}
               type="number"
               min={1}
-              max={20}
+              max={8}
               value={String(frontendQuota.max_concurrent_builds)}
               onChange={(e) =>
                 onChangeFrontendQuota({
                   ...frontendQuota,
-                  max_concurrent_builds: Math.max(1, Math.min(20, Number(e.target.value) || 1)),
+                  max_concurrent_builds: Math.max(1, Math.min(8, Number(e.target.value) || 1)),
                 })
               }
               disabled={disabled}
@@ -579,13 +579,13 @@ export function RoleLimitsTabContent({
             <Input
               label={t('roles.frontendQuota.maxPreviewsPerServer')}
               type="number"
-              min={1}
-              max={100}
+              min={0}
+              max={50}
               value={String(frontendQuota.max_previews_per_server)}
               onChange={(e) =>
                 onChangeFrontendQuota({
                   ...frontendQuota,
-                  max_previews_per_server: Math.max(1, Math.min(100, Number(e.target.value) || 1)),
+                  max_previews_per_server: Math.max(0, Math.min(50, Number(e.target.value) || 0)),
                 })
               }
               disabled={disabled}
