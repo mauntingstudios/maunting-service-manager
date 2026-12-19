@@ -43,6 +43,8 @@ from services.openai_compatible_adapter import (
     SICHERHEITSSTOPP,
     AiProviderRequestError,
     ProviderToolCall,
+    baue_tool_aufruf,
+    parse_stream_frame,
     StreamChunk,
     StreamUsage,
     _ganzzahl,
@@ -364,23 +366,19 @@ async def stream_responses_http(
     target = httpx.URL(target_url)
     deadline = time.monotonic() + MAX_STREAM_SECONDS
     frames = 0
+    valid_frames = 0
+    corrupt_frames = 0
     aufrufe: dict[str, dict[str, str]] = {}
     reihenfolge: list[str] = []
     fertige_aufrufe: set[str] = set()
     abgeschlossen = False
 
     def fertiger_aufruf(kennung: str) -> ProviderToolCall:
-        eintrag = aufrufe.get(kennung)
-        if not eintrag or not eintrag["call_id"] or not eintrag["name"]:
-            raise AiProviderRequestError("AI_PROVIDER_PROTOCOL_ERROR")
-        try:
-            argumente = json.loads(eintrag["arguments"] or "{}")
-        except json.JSONDecodeError as exc:
-            raise AiProviderRequestError("AI_PROVIDER_PROTOCOL_ERROR") from exc
-        if not isinstance(argumente, dict):
-            raise AiProviderRequestError("AI_PROVIDER_PROTOCOL_ERROR")
-        return ProviderToolCall(
-            id=eintrag["call_id"], name=eintrag["name"], arguments=argumente
+        eintrag = aufrufe.get(kennung) or {}
+        return baue_tool_aufruf(
+            call_id=eintrag.get("call_id") or kennung,
+            name=eintrag.get("name"),
+            raw_arguments=eintrag.get("arguments"),
         )
 
     eff_client: httpx.AsyncClient | None = None
@@ -421,12 +419,14 @@ async def stream_responses_http(
                 nutzlast = line[5:].strip()
                 if nutzlast == "[DONE]":
                     break
-                try:
-                    rahmen = json.loads(nutzlast)
-                except (TypeError, json.JSONDecodeError) as exc:
-                    raise AiProviderRequestError("AI_PROVIDER_PROTOCOL_ERROR") from exc
-                if not isinstance(rahmen, dict):
-                    raise AiProviderRequestError("AI_PROVIDER_PROTOCOL_ERROR")
+                rahmen, corrupt_frames = parse_stream_frame(
+                    nutzlast,
+                    corrupt_frames=corrupt_frames,
+                    source=f"AI responses stream provider_id={provider.id}",
+                )
+                if rahmen is None:
+                    continue
+                valid_frames += 1
 
                 if (gemeldet := _fehler_im_ereignis(rahmen)) is not None:
                     marke, text = gemeldet
@@ -468,7 +468,7 @@ async def stream_responses_http(
                 elif typ == "response.output_item.added":
                     posten = rahmen.get("item")
                     if isinstance(posten, dict) and posten.get("type") == "function_call":
-                        kennung = posten.get("id")
+                        kennung = posten.get("id") or posten.get("call_id") or f"fc_{len(reihenfolge)}"
                         if isinstance(kennung, str):
                             if kennung not in aufrufe:
                                 reihenfolge.append(kennung)
@@ -497,7 +497,7 @@ async def stream_responses_http(
                 elif typ == "response.output_item.done":
                     posten = rahmen.get("item")
                     if isinstance(posten, dict) and posten.get("type") == "function_call":
-                        kennung = posten.get("id")
+                        kennung = posten.get("id") or posten.get("call_id") or f"fc_{len(reihenfolge)}"
                         if isinstance(kennung, str):
                             if kennung not in reihenfolge:
                                 reihenfolge.append(kennung)
@@ -510,7 +510,8 @@ async def stream_responses_http(
                                 call = fertiger_aufruf(kennung)
                                 fertige_aufrufe.add(kennung)
                                 usage.tool_calls.append(call)
-                                yield StreamChunk("tool_ready", tool_call=call)
+                                if call.parse_error is None:
+                                    yield StreamChunk("tool_ready", tool_call=call)
 
                 elif typ == "response.completed":
                     abgeschlossen = True
@@ -521,6 +522,8 @@ async def stream_responses_http(
                             usage.response_id = resp_id
                         _usage_uebernehmen(usage, antwort.get("usage"))
 
+            if valid_frames == 0 and corrupt_frames > 0:
+                raise AiProviderRequestError("AI_PROVIDER_PROTOCOL_ERROR")
             if not abgeschlossen:
                 raise AiProviderRequestError("AI_PROVIDER_STREAM_INCOMPLETE")
 
@@ -530,7 +533,8 @@ async def stream_responses_http(
                 call = fertiger_aufruf(kennung)
                 fertige_aufrufe.add(kennung)
                 usage.tool_calls.append(call)
-                yield StreamChunk("tool_ready", tool_call=call)
+                if call.parse_error is None:
+                    yield StreamChunk("tool_ready", tool_call=call)
     except AiProviderConfigurationError:
         raise
     except AiProviderRequestError:

@@ -69,6 +69,8 @@ from services.openai_compatible_adapter import (
     _ganzzahl,
     _iter_sse_lines,
     _kurzfassung,
+    baue_tool_aufruf,
+    parse_stream_frame,
     normalize_anthropic_tool_call_ids,
     retry_after_for_error,
     schluesselkopf,
@@ -591,6 +593,8 @@ async def stream_messages(
     target = httpx.URL(target_url)
     deadline = time.monotonic() + MAX_STREAM_SECONDS
     frames = 0
+    valid_frames = 0
+    corrupt_frames = 0
     # Aufrufe werden ueber den ``index`` ihres Inhaltsblocks gesammelt: die
     # Argumente kommen in Stuecken, und mehrere Aufrufe einer Runde laufen
     # verschraenkt ein.
@@ -601,20 +605,11 @@ async def stream_messages(
     abgeschlossen = False
 
     def fertiger_aufruf(index: int) -> ProviderToolCall:
-        eintrag = aufrufe.get(index)
-        if not eintrag or not eintrag["id"] or not eintrag["name"]:
-            raise AiProviderRequestError("AI_PROVIDER_PROTOCOL_ERROR")
-        try:
-            # Ein Werkzeug ohne Parameter bekommt gar kein
-            # ``input_json_delta``; die leere Kette ist dort das leere Objekt
-            # und kein Protokollfehler.
-            argumente = json.loads(eintrag["arguments"] or "{}")
-        except json.JSONDecodeError as exc:
-            raise AiProviderRequestError("AI_PROVIDER_PROTOCOL_ERROR") from exc
-        if not isinstance(argumente, dict):
-            raise AiProviderRequestError("AI_PROVIDER_PROTOCOL_ERROR")
-        return ProviderToolCall(
-            id=eintrag["id"], name=eintrag["name"], arguments=argumente
+        eintrag = aufrufe.get(index) or {}
+        return baue_tool_aufruf(
+            call_id=eintrag.get("id"),
+            name=eintrag.get("name"),
+            raw_arguments=eintrag.get("arguments"),
         )
 
     eff_client: httpx.AsyncClient | None = None
@@ -662,12 +657,14 @@ async def stream_messages(
                 nutzlast = line[5:].strip()
                 if not nutzlast:
                     continue
-                try:
-                    rahmen = json.loads(nutzlast)
-                except (TypeError, json.JSONDecodeError) as exc:
-                    raise AiProviderRequestError("AI_PROVIDER_PROTOCOL_ERROR") from exc
-                if not isinstance(rahmen, dict):
-                    raise AiProviderRequestError("AI_PROVIDER_PROTOCOL_ERROR")
+                rahmen, corrupt_frames = parse_stream_frame(
+                    nutzlast,
+                    corrupt_frames=corrupt_frames,
+                    source=f"Anthropic stream provider_id={provider.id}",
+                )
+                if rahmen is None:
+                    continue
+                valid_frames += 1
 
                 if (gemeldet := _fehler_im_ereignis(rahmen)) is not None:
                     marke, text = gemeldet
@@ -768,7 +765,8 @@ async def stream_messages(
                         call = fertiger_aufruf(index)
                         fertige_aufrufe.add(index)
                         usage.tool_calls.append(call)
-                        yield StreamChunk("tool_ready", tool_call=call)
+                        if call.parse_error is None:
+                            yield StreamChunk("tool_ready", tool_call=call)
 
                 elif typ == "message_delta":
                     _usage_aus_delta(usage, rahmen.get("usage"))
@@ -800,6 +798,8 @@ async def stream_messages(
                     abgeschlossen = True
                     break
 
+            if valid_frames == 0 and corrupt_frames > 0:
+                raise AiProviderRequestError("AI_PROVIDER_PROTOCOL_ERROR")
             if not abgeschlossen:
                 raise AiProviderRequestError("AI_PROVIDER_STREAM_INCOMPLETE")
 
@@ -809,7 +809,8 @@ async def stream_messages(
                 call = fertiger_aufruf(index)
                 fertige_aufrufe.add(index)
                 usage.tool_calls.append(call)
-                yield StreamChunk("tool_ready", tool_call=call)
+                if call.parse_error is None:
+                    yield StreamChunk("tool_ready", tool_call=call)
     except (AiProviderConfigurationError, AiProviderRequestError):
         raise
     except (httpx.TimeoutException, httpx.NetworkError) as exc:

@@ -474,20 +474,27 @@ async def test_a_stream_that_never_completes_is_an_error() -> None:
 
 @pytest.mark.asyncio
 async def test_broken_tool_arguments_do_not_reach_the_action_layer() -> None:
-    """Kaputtes JSON wird hier abgewiesen, nicht erst beim Ausfuehren."""
+    """Kaputtes JSON wird markiert, nicht als tool_ready ausgeloest und nie ausgefuehrt."""
     client = _FakeClient(_sse(
         {"type": "response.output_item.done",
          "item": {"id": "fc_1", "type": "function_call", "arguments": "{kaputt",
                   "call_id": "c1", "name": "t"}},
         {"type": "response.completed", "response": {"usage": {}}},
     ))
-    with pytest.raises(AiProviderRequestError) as fehler:
-        async for _ in stream_responses(
+    usage = StreamUsage()
+    chunks = [
+        chunk
+        async for chunk in stream_responses(
             client, provider=_provider(), api_key="sk-test",
-            messages=[{"role": "user", "content": "x"}], usage=StreamUsage(),
-        ):
-            pass
-    assert fehler.value.code == "AI_PROVIDER_PROTOCOL_ERROR"
+            messages=[{"role": "user", "content": "x"}], usage=usage,
+        )
+    ]
+    assert chunks == []
+    assert len(usage.tool_calls) == 1
+    assert usage.tool_calls[0].id == "c1"
+    assert usage.tool_calls[0].name == "t"
+    assert usage.tool_calls[0].arguments == {}
+    assert usage.tool_calls[0].parse_error == "invalid_json"
 
 
 @pytest.mark.asyncio
