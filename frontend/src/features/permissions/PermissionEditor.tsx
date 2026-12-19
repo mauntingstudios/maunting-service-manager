@@ -116,7 +116,7 @@ const SUBGROUPS = [
   },
   {
     id: 'dokumente',
-    keys: ['docs.use'],
+    keys: ['docs.use', 'docs.edit'],
   },
   {
     id: 'infrastructure',

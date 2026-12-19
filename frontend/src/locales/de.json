@@ -758,7 +758,9 @@
       "features": "Funktionen & Wissen",
       "limits": "Rollen & Kontingente",
       "usage": "Verbrauch & Kosten"
-    }
+    },
+    "movedToRolesHint": "Die KI-Limits je Rolle werden jetzt zentral in der Rollenverwaltung gepflegt.",
+    "openRolesLink": "Zur Rollenverwaltung"
   },
   "ai": {
     "betaBadge": "Beta",
@@ -1713,7 +1715,19 @@
       "details": "Details",
       "lessDetails": "Weniger",
       "showDiff": "Diff",
-      "hideDiff": "Diff ausblenden"
+      "hideDiff": "Diff ausblenden",
+      "batch": {
+        "heading": "{{count}} Änderungen warten auf Bestätigung",
+        "approveAll": "Alle bestätigen",
+        "rejectAll": "Alle ablehnen",
+        "criticalBadge": "Kritisch",
+        "confirmTitle": "{{count}} Änderungen ausführen",
+        "confirmIrreversible": "Dieser Sammel-Vorschlag enthält {{count}} Aktionen, darunter mindestens eine unumkehrbare Änderung. Alle Einträge werden nacheinander ausgeführt.",
+        "executedToast": "{{count}} Änderungen ausgeführt.",
+        "partialToast": "{{succeeded}} von {{total}} ausgeführt, {{failed}} fehlgeschlagen.",
+        "rejectedToast": "{{count}} Änderungen abgelehnt.",
+        "rejectPartialToast": "{{count}} Änderungen abgelehnt, {{failed}} fehlgeschlagen."
+      }
     },
     "autonomy": {
       "title": "Autonomer Modus",
@@ -3401,7 +3415,7 @@
     "errors": {
       "DOCS_DISABLED": "Das Dokumente-Modul ist deaktiviert.",
       "DOCS_FORBIDDEN": "Dafür fehlt das Recht.",
-      "DOCS_READ_ONLY": "Das Dokument ist nur lesbar.",
+      "DOCS_READ_ONLY": "Fehlendes Recht: Dokumente anlegen und bearbeiten (docs.edit). Lesen und Exportieren bleiben möglich.",
       "DOCUMENT_NOT_FOUND": "Dokument nicht gefunden.",
       "FOLDER_NOT_FOUND": "Ordner nicht gefunden.",
       "COMMENT_NOT_FOUND": "Kommentar nicht gefunden.",
@@ -3435,7 +3449,8 @@
       "DOC_RENDER_WORKER_FAILED": "Das Rendern ist fehlgeschlagen. Bitte erneut versuchen.",
       "DOCS_SIGNING_NOT_CONFIGURED": "Anhänge sind nicht eingerichtet. Bitte den Betreiber informieren.",
       "DOC_INVALID_CURSOR": "Die Liste konnte nicht fortgesetzt werden. Bitte neu laden.",
-      "DOC_SCHEMA_UNSUPPORTED": "Das Dokumentformat ist neuer als diese App."
+      "DOC_SCHEMA_UNSUPPORTED": "Das Dokumentformat ist neuer als diese App.",
+      "DOCS_SPEICHER_VOLL": "Das Speicher-Limit für Mounting Docs ist erreicht. Lesen, Exportieren und Löschen bleiben möglich."
     },
     "title": "Maunting Docs",
     "betaBadge": "Beta",
@@ -3871,6 +3886,35 @@
     "systemNames": {
       "admin": "Admin",
       "user": "User"
+    },
+    "tabs": {
+      "ariaLabel": "Bereiche des Rollenformulars",
+      "general": "Allgemein & Rechte",
+      "limits": "Limits",
+      "monitoring": "Monitoring"
+    },
+    "categories": {
+      "ai": "KI",
+      "aiHint": "Token-Budgets, Projekt-Limits, Modellfreigaben und Router-Optionen (nur bei Pass aus).",
+      "vault": "Tresor",
+      "vaultHint": "Speicherplatz für den verschlüsselten Tresor in GiB (nur bei Pass aus).",
+      "vaultGib": "Speicherplatz (GiB)",
+      "backups": "Backups",
+      "other": "Sonstiges",
+      "otherHint": "Mounting-Docs-Speicher, Domains, Kosmetik-Uploads und Frontend-Build-Grenzen.",
+      "settingsPermHint": "Zum Lesen und Bearbeiten von KI-Limits und Tresorspeicher wird das Recht panel.settings.read bzw. panel.settings.write benötigt.",
+      "settingsReadOnly": "Nur lesbar: Zum Ändern wird panel.settings.write benötigt."
+    },
+    "docsQuota": {
+      "maxStorageMb": "Mounting-Docs-Speicher (MiB)"
+    },
+    "frontendQuota": {
+      "section": "Frontend-Builds",
+      "maxCpuCores": "Max. CPU-Kerne",
+      "maxMemoryMb": "Max. RAM (MB)",
+      "buildTimeoutSeconds": "Build-Timeout (s)",
+      "maxConcurrentBuilds": "Gleichzeitige Builds",
+      "maxPreviewsPerServer": "Vorschauen je Server"
     }
   },
   "rolePreview": {
@@ -4383,6 +4427,10 @@
     "vault_files": {
       "title": "Tresor-Dateien verwalten",
       "desc": "Dateianhänge im Team-Tresor hochladen, herunterladen und verwalten."
+    },
+    "docs_edit": {
+      "title": "Dokumente anlegen und bearbeiten",
+      "desc": "Erlaubt das Erstellen, Bearbeiten, Duplizieren, Checkpoints und Wiederherstellen von Dokumenten und Dateien."
     }
   },
   "serverPermissions": {
@@ -5250,7 +5298,7 @@
       "timeoutLabel": "Timeout (Sekunden)",
       "enabledLabel": "Prüfung aktiv",
       "publicVisibleLabel": "Öffentlich sichtbar",
-      "publicVisibleHint": "Zeigt dieses Ziel auf der Statusseite. Ausgeblendete Zieleüberwachen weiter im Hintergrund.",
+      "publicVisibleHint": "Zeigt dieses Ziel auf der Statusseite. Ausgeblendete Ziele überwachen weiter im Hintergrund.",
       "loadFailed": "Ziele konnten nicht geladen werden.",
       "empty": "Noch keine Ziele angelegt.",
       "created": "Ziel angelegt.",
@@ -5648,7 +5696,6 @@
       "recoveryThreshold": "Erfolge bis Entwarnung",
       "cooldownSeconds": "Cooldown (Sekunden)"
     },
-
     "branding": {
       "title": "Whitelabeling & Branding",
       "subtitle": "Eigener Markenname, KI-Identität und eigene Logos für Panel und Shop.",
@@ -7479,7 +7526,10 @@
     "passesLink": "Dokumentation öffnen",
     "troubleshootingTitle": "Fehler-Handbuch",
     "troubleshootingDesc": "Häufige SteamCMD- und Server-Fehlercodes verständlich erklärt, inklusive Lösungen für Speicher-, Port- und Berechtigungsprobleme.",
-    "troubleshootingLink": "Handbuch öffnen"
+    "troubleshootingLink": "Handbuch öffnen",
+    "monitoringTitle": "Monitoring & Statusseiten",
+    "monitoringDesc": "Prüfziele, Prüfarten, Alarmkanäle, Wartungsmodus, Statusseiten und Kontingente.",
+    "monitoringLink": "Dokumentation öffnen"
   },
   "docsTroubleshooting": {
     "title": "Fehler-Handbuch & Diagnose",
@@ -7741,7 +7791,7 @@
         "title": "Betrieb bei bestehenden Installationen",
         "body": "Die Migrationen 20261216_03 bis 20261217_01 laufen beim Panel-Start automatisch. Caddy braucht handle /status*, handle /s/* und log { output discard }; update.sh ergaenzt fehlende Statusbloecke selbst (mit Backup und Validierung), warnt bei fehlendem log { output discard } und install.sh schreibt die Site neu."
       },
-      "referenceLink": "Zur Monitoring-Referenz",
+      "referenceLink": "Monitoring-Dokumentation öffnen",
       "referenceUrl": "https://github.com/mauntingstudios/maunting-service-manager/blob/main/docs/de-docs/monitoring.md"
     },
     "smartSystem": {
@@ -13676,7 +13726,9 @@
     "loadFailed": "Der Tresorspeicher konnte nicht geladen werden.",
     "saveFailed": "Der Tresorspeicher konnte nicht gespeichert werden.",
     "noPermission": "Dir fehlt das Recht, die Panel-Einstellungen zu lesen.",
-    "noRoles": "Es gibt noch keine Rollen."
+    "noRoles": "Es gibt noch keine Rollen.",
+    "movedToRolesHint": "Der Tresorspeicher je Rolle wird jetzt zentral in der Rollenverwaltung gepflegt.",
+    "openRolesLink": "Zur Rollenverwaltung"
   },
   "browser": {
     "ablageVoll": "Der Browser kann nichts mehr speichern, der lokale Speicher ist voll. Lösche den Verlauf oder ein eigenes Hintergrundbild.",
@@ -15674,7 +15726,8 @@
       "revokeHint": "Der Tarif „{{plan}}“ wird beendet. Das Konto fällt auf den Gratis-Tarif zurück und überzählige Lifetime-Server werden schonend gestoppt.",
       "revokeReason": "Begründung",
       "revokeSubmit": "Jetzt entziehen",
-      "revokeSuccess": "Abo von {{username}} entzogen."
+      "revokeSuccess": "Abo von {{username}} entzogen.",
+      "fieldDocsStorageMb": "Docs-Speicher (MB)"
     }
   },
   "cosmetics": {
@@ -15766,7 +15819,7 @@
     "openHosterLink": "Hoster-API ansehen",
     "activation": {
       "title": "Aktivierung, Whitelabeling & Rollen-Trennung",
-      "intro": "Der Konto-Pass trennt Berechtigungen (Rollen) strikt von Verbrauchs- und Funktionsgrenzen (Pass-Stufen).",
+      "intro": "Der Konto-Pass trennt Berechtigungen (Rollen) strikt von Verbrauchs- und Funktionsgrenzen (Pass-Stufen). Bei deaktiviertem Pass gelten alle Rollen-Limits (RoleAiLimit, RoleVaultQuota, RoleAiProjectQuota, RoleFrontendBuildQuota, RoleResourceQuota, RoleMonitoringQuota, RoleDomainQuota, RoleDocsQuota) zentral unter /roles. Mounting Docs trennt docs.use (Lesen/Export) und docs.edit (Anlegen/Bearbeiten).",
       "namingItems": {
         "passes_enabled": {
           "badge": "Standard: true",
@@ -15933,6 +15986,147 @@
           "badge": "Per Benutzername & Audit",
           "body": "Admins vergeben oder entziehen Stufen ausschließlich über den Benutzernamen; jede Änderung wird mit Pflichtgrund protokolliert."
         }
+      }
+    }
+  },
+  "docsMonitoring": {
+    "title": "Monitoring & öffentliche Statusseiten",
+    "subtitle": "Prüfziele, Prüfarten, Alarmkanäle, Wartung, Statusseiten und Kontingente.",
+    "backToDocs": "Zur Übersicht",
+    "openMonitoring": "Monitoring öffnen",
+    "openPassesDocs": "Pass-Dokumentation",
+    "note": "Prüfziele werden aktiv gemessen; ein Webhook ist im Monitoring ausschließlich ein ausgehender Discord-Alarmkanal und kein Prüfziel-Empfänger.",
+    "nav": {
+      "ariaLabel": "Abschnitte der Monitoring-Dokumentation",
+      "overview": "Überblick",
+      "targetsVsChannels": "Prüfziele vs. Alarmkanäle",
+      "probeTypes": "Prüfarten",
+      "scopes": "Kunden vs. Betreiber",
+      "maintenance": "Wartung",
+      "statusPages": "Statusseiten",
+      "quotas": "Kontingente",
+      "glossary": "Glossar"
+    },
+    "sections": {
+      "overview": {
+        "title": "Überblick",
+        "body": "Das Monitoring prüft Dienste, Server und Endpunkte laufend auf Erreichbarkeit und Latenz. Ergebnisse werden stündlich und täglich verdichtet und speisen Statusseiten sowie Alarme."
+      },
+      "targetsVsChannels": {
+        "title": "Prüfziele vs. Alarmkanäle",
+        "intro": "Zwei getrennte Bereiche: Prüfziele legen fest, was überwacht wird; Alarmkanäle legen fest, wohin Meldungen gehen."
+      },
+      "probeTypes": {
+        "title": "Prüfarten",
+        "intro": "Im gesamten Panel und in der Dokumentation gilt einheitlich der Begriff Prüfart (nicht Prüfprotokoll)."
+      },
+      "scopes": {
+        "title": "Kunden-Ziele und Betreiber-Ziele",
+        "intro": "Je nach Aufgabe hängen Prüfziele entweder an einem Server oder an der Betreiber-Statusseite."
+      },
+      "maintenance": {
+        "title": "Wartungsmodus",
+        "body": "Während eines Wartungsfensters werden Prüfziele weiterhin gemessen, lösen aber keine Fehlalarme aus. Wartungen können für einzelne Server oder betreiberweit geplant werden."
+      },
+      "statusPages": {
+        "title": "Öffentliche Statusseiten",
+        "body": "Die Betreiber-Statusseite läuft unter /status, Kunden-Statusseiten pro Konto unter /s/<slug>. Auf Wunsch lassen sich eigene Domains über Profil → Domains anbinden."
+      },
+      "quotas": {
+        "title": "Kontingente und Rollen-Fallback",
+        "body": "Bei aktivem Pass bestimmen die Pass-Stufen Intervalle, Zielanzahl, Historie, eigene Domains und Discord-Alarme. Bei deaktiviertem Pass greift RoleMonitoringQuota zentral in der Rollenverwaltung (/roles → Reiter Monitoring); Owner bleiben unbegrenzt."
+      },
+      "glossary": {
+        "title": "Glossar",
+        "intro": "Die wichtigsten Begriffe kurz eingeordnet."
+      }
+    },
+    "targetsVsChannels": {
+      "target": {
+        "term": "Prüfziel (MonitoringTarget)",
+        "detail": "Ein HTTP(S)-Endpunkt, Host:Port oder Prozess, der aktiv geprüft wird."
+      },
+      "channel": {
+        "term": "Alarmkanal (MonitoringAlertChannel)",
+        "detail": "E-Mail oder Discord-Webhook als Empfänger für Zustandsmeldungen."
+      },
+      "webhook": {
+        "term": "Webhook",
+        "detail": "Im Monitoring ausschließlich ein ausgehender Discord-Alarmkanal, kein eingehender Prüfziel-Empfänger."
+      },
+      "events": {
+        "term": "Alarmereignisse",
+        "detail": "outage, degraded, recovery, maintenance_start, maintenance_end und test."
+      }
+    },
+    "probeTypes": {
+      "http": {
+        "term": "http / https",
+        "detail": "HTTP(S)-Anfrage gegen eine URL. HTTPS-Kundenziele laufen panelseitig mit SSRF-Schutz."
+      },
+      "tcp": {
+        "term": "tcp",
+        "detail": "TCP-Verbindungsprüfung zu Host:Port."
+      },
+      "udp": {
+        "term": "udp_mapping",
+        "detail": "Prüfung von UDP-Port-Mappings über den Agenten."
+      },
+      "minecraft": {
+        "term": "minecraft_status / minecraft_query",
+        "detail": "Status- oder Query-Abfrage für Minecraft-Server."
+      },
+      "source": {
+        "term": "source_query",
+        "detail": "Source-Engine-Abfrage für kompatible Spieleserver."
+      },
+      "process": {
+        "term": "process",
+        "detail": "Prüft, ob ein erwarteter Serverprozess läuft."
+      }
+    },
+    "scopes": {
+      "customer": {
+        "term": "Kunden-Ziel",
+        "detail": "Hängt an einem Server und speist die Kunden-Statusseite (/s/<slug>)."
+      },
+      "operator": {
+        "term": "Betreiber-Ziel",
+        "detail": "Freies Ziel des Betreibers für die Betreiber-Statusseite (/status)."
+      }
+    },
+    "glossary": {
+      "probeType": {
+        "term": "Prüfart",
+        "detail": "Technische Messmethode eines Prüfziels (z. B. http, tcp, process)."
+      },
+      "probe": {
+        "term": "Probe",
+        "detail": "Einzelne Ausführung einer Prüfung mit Status, Latenz und optionalem Fehlercode."
+      },
+      "target": {
+        "term": "Prüfziel",
+        "detail": "Konfigurierter Endpunkt oder Prozess, der überwacht wird."
+      },
+      "channel": {
+        "term": "Alarmkanal",
+        "detail": "Ziel für Benachrichtigungen (E-Mail oder Discord-Webhook)."
+      },
+      "incident": {
+        "term": "Vorfall (Incident)",
+        "detail": "Störungsmeldung auf einer Statusseite mit optionalen Aktualisierungen."
+      },
+      "maintenance": {
+        "term": "Wartung",
+        "detail": "Zeitfenster ohne Fehlalarme für geplante Arbeiten."
+      },
+      "statusPage": {
+        "term": "Statusseite",
+        "detail": "Öffentliche Übersicht (/status oder /s/<slug>) über Verfügbarkeit und Vorfälle."
+      },
+      "webhook": {
+        "term": "Webhook",
+        "detail": "Ausschließlich ausgehender Discord-Alarmkanal für Ereignisse."
       }
     }
   }

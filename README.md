@@ -102,10 +102,11 @@ The list below is an overview. Every capability with its backend routes, securit
 - User content in the database is encrypted through DIS. Backups are encrypted on S3 upload, and locally when a backup password is set.
 - Single-command installation with checksum verification, automated HTTPS, PostgreSQL included, and a transactional migration wizard for components.
 
-### Monitoring and public status pages
+### Monitoring, passes and public status pages
 - Operator monitoring for panel services, active modules and nodes at `/status`, plus customer monitoring through the Guardian with one status page per account at `/s/<slug>`.
 - Maintenance windows, email and Discord alert channels, probe retention, hourly and daily uptime rollups, and centrally managed custom domains (Profile → Domains) for servers, AI projects and status pages; quotas follow pass tiers or role fallback.
-- Details and operations: [Monitoring, maintenance and status pages](docs/monitoring.md) (canonical German edition: [de-docs/monitoring.md](docs/de-docs/monitoring.md)).
+- Optional account pass system (`passes_enabled`) with central role-limit fallback under `/roles` when disabled, including Mounting Docs (`docs.use` / `docs.edit` + per-account storage quota).
+- Details and operations: [Monitoring, maintenance and status pages](docs/monitoring.md) (German: [de-docs/monitoring.md](docs/de-docs/monitoring.md)) and [Account Passes](docs/passes.md) (German: [de-docs/paesse.md](docs/de-docs/paesse.md)), plus the built-in in-app help pages `/docs/monitoring` and `/docs/passes`.
 
 ---
 

@@ -236,6 +236,7 @@ def _serialize_plan(
         "monitoring_uptime_history_days": int(plan.monitoring_uptime_history_days),
         "monitoring_discord_alerts_enabled": bool(plan.monitoring_discord_alerts_enabled),
         "max_domains": plan.max_domains,
+        "docs_storage_mb": plan.docs_storage_mb,
         "assigned_cosmetics": assigned_cosmetics,
         "has_ai_role": has_ai_role,
         "has_linked_roles": has_linked_roles,
@@ -326,10 +327,17 @@ def _compute_usage_summary(
     except Exception:
         ai_monthly_used = 0
 
+    from services import docs_quota_service
+
     try:
         vault_used = int(vault_blob_service.owner_belegt_gesamt(db, user))
     except Exception:
         vault_used = 0
+    try:
+        docs_used = int(docs_quota_service.owner_belegt_gesamt(db, user.id))
+    except Exception:
+        docs_used = 0
+    docs_quota = docs_quota_service.resolve(db, user)
     # Tresor, KI und Projekte kommen aus den Rechnern, damit die Anzeige
     # dieselben Add-ons und Rollen sieht wie die Pruefungen.
     if getattr(user, "is_owner", False):
@@ -356,6 +364,8 @@ def _compute_usage_summary(
             "ai_monthly_tokens_limit": None,
             "vault_used_bytes": vault_used,
             "vault_quota_bytes": None,
+            "docs_used_bytes": docs_used,
+            "docs_quota_bytes": None,
             "ai_projects_count": int(proj_usage.get("project_count", 0)),
             "ai_projects_limit": None,
             "ai_project_used_bytes": int(proj_usage.get("used_bytes", 0)),
@@ -371,6 +381,8 @@ def _compute_usage_summary(
         "ai_monthly_tokens_limit": ai_quota.monthly_token_limit,
         "vault_used_bytes": vault_used,
         "vault_quota_bytes": vault_quota_bytes,
+        "docs_used_bytes": docs_used,
+        "docs_quota_bytes": docs_quota.quota_bytes,
         "ai_projects_count": int(proj_usage.get("project_count", 0)),
         "ai_projects_limit": (
             None

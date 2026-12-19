@@ -16,11 +16,28 @@ from services.ai_tools import document_tools
 from services.ai_tools.document_tools import ToolKontext
 
 
+def _docs_recht(db, user) -> None:
+    from models.role import Role
+    from models.role_permission import RolePermission
+    from services.role_service import set_user_roles
+
+    rolle = db.query(Role).filter(Role.name == f"docs-nutzer-{user.username}").first()
+    if rolle is None:
+        rolle = Role(name=f"docs-nutzer-{user.username}", description="Dokumentzugang", is_system=False)
+        db.add(rolle)
+        db.flush()
+        for key in ("docs.use", "docs.edit", "ai.docs.use"):
+            db.add(RolePermission(role_id=rolle.id, permission_key=key))
+        db.commit()
+    set_user_roles(db, user, [rolle.id])
+
+
 def _benutzer(db, name: str):
     user = AuthService.create_user(db, name, f"{name}@test.de", "Pass123!Pass")
     user.email_verified = True
     db.commit()
     db.refresh(user)
+    _docs_recht(db, user)
     return user
 
 

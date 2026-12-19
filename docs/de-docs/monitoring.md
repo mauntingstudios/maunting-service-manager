@@ -43,7 +43,7 @@ ausgeschlossen.
 
 Kunden-Ziele hängen an einem Server (`scope = customer`, `server_id`,
 `user_id`) und werden vom Guardian-Compiler in die Guardian-Konfiguration
-übernommen (`monitoring_checks`). Unterstützt werden die Probe-Typen `http`,
+übernommen (`monitoring_checks`). Unterstützt werden die Prüfarten `http`,
 `tcp`, `udp_mapping`, `process`, `minecraft_status`, `minecraft_query` und
 `source_query`. Das Prüfintervall wird beim Kompilieren auf das Kontingent des
 Zielinhabers gedeckelt; deswegen steht im kompilierten Check immer das
@@ -667,3 +667,16 @@ MSM_TEST_DATABASE_URL="postgresql://postgres@127.0.0.1:15499/postgres" \
 Die Agent-Tests für Wartung und Monitoring liegen unter
 `msm-agent/tests/test_guardian_monitoring.py` und
 `msm-agent/tests/test_guardian_maintenance.py`.
+
+## Glossar
+
+| Begriff | Bedeutung |
+| --- | --- |
+| **Prüfziel** (`MonitoringTarget`) | Ein Endpunkt oder Prozess, den das Monitoring aktiv prüft: HTTP(S)-URL, Host:Port (`tcp`, `udp_mapping`, `minecraft_status`, `minecraft_query`, `source_query`) oder Prozessname. Kein Webhook-Empfänger. |
+| **Prüfart** | Die technische Messmethode eines Prüfziels (`http`, `tcp`, `udp_mapping`, `process`, `minecraft_status`, `minecraft_query`, `source_query`). Einheitlicher Begriff in Oberfläche und Dokumentation (nicht „Prüfprotokoll“). |
+| **Probe** | Einzelne Ausführung einer Prüfung zu einem Zeitpunkt; liefert Status (`up`, `degraded`, `down`), Latenz und ggf. Fehlercode. |
+| **Alarmkanal** (`MonitoringAlertChannel`) | Das Ziel für Benachrichtigungen (E-Mail oder Discord-Webhook), klar getrennt vom Prüfziel. |
+| **Webhook** | Im Monitoring ausschließlich ein ausgehender Discord-Alarmkanal für die Ereignisse `outage`, `degraded`, `recovery`, `maintenance_start`, `maintenance_end` und `test`, kein Prüfziel-Empfänger. |
+| **Kunden-Ziel / Betreiber-Ziel** | Kunden-Ziele hängen an einem Server und speisen die Kunden-Statusseite (`/s/<slug>`); Betreiber-Ziele hängen an der Betreiber-Statusseite (`/status`). |
+| **Vorfall (Incident)** | Dokumentierter Ausfall oder Störungseintrag auf einer Statusseite mit optionalen Aktualisierungen. |
+| **Wartung** | Geplantes Zeitfenster, in dem Prüfziele vorübergehend ohne Fehlalarm gewartet werden. |

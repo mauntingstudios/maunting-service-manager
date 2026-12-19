@@ -5,7 +5,8 @@ import { useTranslation } from 'react-i18next'
 import type { AiActionProposal, AiAttachment, AiMessage, AiToolPlanAufruf } from '@/api/ai'
 import { Auswahlleiste, ChatBubbleSurface, ChatMessageMetaRow, NachrichtStatus } from '@maunting/ui'
 import { KI_NAME } from '@/lib/kiName'
-import { AiActionProposalCard } from './AiActionProposalCard'
+import { AiActionBatchProposalCard, AiActionProposalCard } from './AiActionProposalCard'
+import { groupPendingProposalsByRun } from './proposalGrouping'
 import { AI_IS_BETA } from './AiBetaBanner'
 import { AiAnhangListe } from './anhaenge/AiAnhangListe'
 import { AiAntwortblase, formatMessageTime, KEINE_AUFRUFE } from './AiVerlauf'
@@ -172,7 +173,19 @@ export function AiChatVerlaufListe({
           )}
 
           <div className="space-y-4">
-            {entries.map((entry, index) => {
+            {(() => {
+              const slots = groupPendingProposalsByRun(entries)
+              return slots.map((slot, index) => {
+              if (slot.kind === 'batch') {
+                return (
+                  <AiActionBatchProposalCard
+                    key={slot.id}
+                    proposals={slot.proposals}
+                    onChange={onProposalChange}
+                  />
+                )
+              }
+              const entry = slot.entry
               if (entry.kind === 'compacted') {
                 return (
                   <div key={entry.id} className="flex items-center gap-3 py-2">
@@ -263,7 +276,7 @@ export function AiChatVerlaufListe({
                 <AiAntwortblase
                   key={entry.id}
                   message={message}
-                  beantwortet={index < entries.length - 1}
+                  beantwortet={index < slots.length - 1}
                   busy={busy}
                   laufendeWerkzeuge={
                     message.status === 'streaming' ? laufendeWerkzeuge : KEINE_AUFRUFE
@@ -276,7 +289,8 @@ export function AiChatVerlaufListe({
                   onToggleSelect={onToggleSelectMessage}
                 />
               )
-            })}
+            })
+            })()}
           </div>
           <div ref={bottomMarkerRef} className="h-0 w-0 pointer-events-none" aria-hidden="true" />
         </div>

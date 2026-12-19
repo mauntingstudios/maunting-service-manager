@@ -1,8 +1,24 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useNavigate } from 'react-router-dom'
-import { Eye, Plus, Trash2, Pencil, X } from 'lucide-react'
-import { rbacApi, type RoleAiProjectQuota, type RoleDomainQuota, type RoleMonitoringQuota, type RoleResourceQuota } from '@/api/rbac'
+import { Activity, Eye, Plus, SlidersHorizontal, Shield, Trash2, Pencil, X } from 'lucide-react'
+import { api } from '@/api/client'
+import type { AiProviderAdmin, AiRoleLimitsResponse } from '@/api/ai/providerTypes'
+import {
+  rbacApi,
+  type RoleAiProjectQuota,
+  type RoleDocsQuota,
+  type RoleDomainQuota,
+  type RoleFrontendQuota,
+  type RoleMonitoringQuota,
+  type RoleResourceQuota,
+} from '@/api/rbac'
+import {
+  RoleLimitsTabContent,
+  RoleMonitoringTabContent,
+  type RoleAiLimitsDraft,
+  type RoleVaultQuotaDraft,
+} from '@/features/roles/RoleLimitsPanels'
 import { PassActiveQuotaBanner } from '@/components/passes/PassActiveQuotaBanner'
 import { toast } from '@/stores/toastStore'
 import { confirm } from '@/stores/confirmStore'
@@ -12,8 +28,8 @@ import { usePublicSettingsStore } from '@/stores/publicSettingsStore'
 import type { PermissionCatalog, Role } from '@/types/permissions'
 import { PermissionEditor } from '@/features/permissions/PermissionEditor'
 import { PANEL_HOME } from '@/lib/panelWege'
-import { PageHeader } from '@maunting/ui'
-import { Button, ColorPicker, IconPicker, Input, Kurzinfo, RoleBadge, Switch, renderRoleIcon } from '@maunting/ui'
+import { PageHeader, TabBar, type TabDef } from '@maunting/ui'
+import { Button, ColorPicker, IconPicker, Input, Kurzinfo, RoleBadge, renderRoleIcon } from '@maunting/ui'
 
 import { Spinner } from '@maunting/ui'
 /**
@@ -41,6 +57,67 @@ import { Spinner } from '@maunting/ui'
  */
 export const ROLLENNAME_MUSTER = '^[a-zA-Z0-9_\\-]+$'
 
+type RoleFormTab = 'general' | 'limits' | 'monitoring'
+
+const DEFAULT_AI_PROJECT_QUOTA: RoleAiProjectQuota = { max_projects: 3, max_storage_mb: 256 }
+const DEFAULT_RESOURCE_QUOTA: RoleResourceQuota = {
+  max_backups_per_server: null,
+  max_backup_storage_mb: null,
+  max_custom_cosmetics: null,
+}
+const DEFAULT_MONITORING_QUOTA: RoleMonitoringQuota = {
+  monitoring_min_interval_seconds: 300,
+  monitoring_max_servers: null,
+  monitoring_max_endpoints: null,
+  monitoring_custom_domain_enabled: false,
+  monitoring_uptime_history_days: 7,
+  monitoring_discord_alerts_enabled: false,
+}
+const DEFAULT_DOMAIN_QUOTA: RoleDomainQuota = { domains_enabled: true, max_domains: null }
+const DEFAULT_DOCS_QUOTA: RoleDocsQuota = { docs_storage_mb: null }
+const DEFAULT_FRONTEND_QUOTA: RoleFrontendQuota = {
+  max_cpu_cores: 2,
+  max_memory_mb: 2048,
+  build_timeout_seconds: 900,
+  max_concurrent_builds: 1,
+  max_previews_per_server: 5,
+}
+const EMPTY_AI_LIMITS: RoleAiLimitsDraft = {
+  loaded: false,
+  canEdit: false,
+  five_hour_token_limit: null,
+  daily_token_limit: null,
+  weekly_token_limit: null,
+  monthly_token_limit: null,
+  monthly_realtime_minutes_limit: null,
+  monthly_dictation_minutes_limit: null,
+  max_reasoning_effort: null,
+  max_memory_entries: null,
+  max_attachment_storage_mb: null,
+  max_context_tokens: null,
+  allow_all_models: true,
+  router_only: false,
+  soft_cap_downgrade: false,
+  model_access: [],
+}
+const EMPTY_VAULT_QUOTA: RoleVaultQuotaDraft = {
+  loaded: false,
+  canEdit: false,
+  quotaBytes: null,
+  exakt: false,
+}
+
+interface RoleQuotaSubmitBundle {
+  aiProjectQuota?: RoleAiProjectQuota
+  resourceQuota?: RoleResourceQuota
+  monitoringQuota?: RoleMonitoringQuota
+  domainQuota?: RoleDomainQuota
+  docsQuota?: RoleDocsQuota
+  frontendQuota?: RoleFrontendQuota
+  aiLimits?: RoleAiLimitsDraft
+  vaultQuota?: RoleVaultQuotaDraft
+}
+
 interface RoleFormProps {
   catalog: PermissionCatalog
   initial: Role | null
@@ -54,14 +131,29 @@ interface RoleFormProps {
     resourceQuota?: RoleResourceQuota,
     monitoringQuota?: RoleMonitoringQuota,
     domainQuota?: RoleDomainQuota,
+    extraQuotas?: Omit<RoleQuotaSubmitBundle, 'aiProjectQuota' | 'resourceQuota' | 'monitoringQuota' | 'domainQuota'>,
   ) => Promise<void>
   onCancel: () => void
 }
 
+interface TresorSpeicherRow {
+  role_id: number
+  quota_bytes: number | null
+}
+
+const ROLE_FORM_TABS: TabDef<RoleFormTab>[] = [
+  { id: 'general', labelKey: 'roles.tabs.general', icon: Shield },
+  { id: 'limits', labelKey: 'roles.tabs.limits', icon: SlidersHorizontal },
+  { id: 'monitoring', labelKey: 'roles.tabs.monitoring', icon: Activity },
+]
+
 function RoleForm({ catalog, initial, onSubmit, onCancel }: RoleFormProps) {
   const { t } = useTranslation()
   const passesEnabled = usePublicSettingsStore((s) => s.passes_enabled)
-  const isAdminRole = initial?.is_system && initial?.name === 'admin'
+  const canReadSettings = useHasPermission('panel.settings.read')
+  const canWriteSettings = useHasPermission('panel.settings.write')
+  const isAdminRole = Boolean(initial?.is_system && initial?.name === 'admin')
+  const [activeTab, setActiveTab] = useState<RoleFormTab>('general')
   const [name, setName] = useState(initial?.name ?? '')
   const [description, setDescription] = useState(initial?.description ?? '')
   const [color, setColor] = useState(initial?.color || '#3b82f6')
@@ -69,74 +161,106 @@ function RoleForm({ catalog, initial, onSubmit, onCancel }: RoleFormProps) {
   const [selected, setSelected] = useState<Set<string>>(
     new Set(initial?.permissions ?? []),
   )
-  const [maxProjects, setMaxProjects] = useState<number>(3)
-  const [maxStorageMb, setMaxStorageMb] = useState<number>(256)
-  const [maxBackupsPerServer, setMaxBackupsPerServer] = useState<string>('')
-  const [maxBackupStorageMb, setMaxBackupStorageMb] = useState<string>('')
-  const [maxCustomCosmetics, setMaxCustomCosmetics] = useState<string>('')
-  const [monitoringMinInterval, setMonitoringMinInterval] = useState('300')
-  const [monitoringMaxServers, setMonitoringMaxServers] = useState('')
-  const [monitoringMaxEndpoints, setMonitoringMaxEndpoints] = useState('')
-  const [monitoringCustomDomain, setMonitoringCustomDomain] = useState(false)
-  const [monitoringUptimeDays, setMonitoringUptimeDays] = useState('7')
-  const [monitoringDiscordAlerts, setMonitoringDiscordAlerts] = useState(false)
-  const [domainsEnabled, setDomainsEnabled] = useState(true)
-  const [maxDomains, setMaxDomains] = useState('')
+  const [aiProjectQuota, setAiProjectQuota] = useState<RoleAiProjectQuota>(DEFAULT_AI_PROJECT_QUOTA)
+  const [resourceQuota, setResourceQuota] = useState<RoleResourceQuota>(DEFAULT_RESOURCE_QUOTA)
+  const [monitoringQuota, setMonitoringQuota] = useState<RoleMonitoringQuota>(DEFAULT_MONITORING_QUOTA)
+  const [domainQuota, setDomainQuota] = useState<RoleDomainQuota>(DEFAULT_DOMAIN_QUOTA)
+  const [docsQuota, setDocsQuota] = useState<RoleDocsQuota>(DEFAULT_DOCS_QUOTA)
+  const [frontendQuota, setFrontendQuota] = useState<RoleFrontendQuota>(DEFAULT_FRONTEND_QUOTA)
+  const [aiLimits, setAiLimits] = useState<RoleAiLimitsDraft>(EMPTY_AI_LIMITS)
+  const [aiProviders, setAiProviders] = useState<AiProviderAdmin[]>([])
+  const [vaultQuota, setVaultQuota] = useState<RoleVaultQuotaDraft>(EMPTY_VAULT_QUOTA)
   const [saving, setSaving] = useState(false)
 
   useEffect(() => {
+    setActiveTab('general')
     if (!initial?.id) {
-      setMaxProjects(3)
-      setMaxStorageMb(256)
-      setMaxBackupsPerServer('')
-      setMaxBackupStorageMb('')
-      setMaxCustomCosmetics('')
-      setMonitoringMinInterval('300')
-      setMonitoringMaxServers('')
-      setMonitoringMaxEndpoints('')
-      setMonitoringCustomDomain(false)
-      setMonitoringUptimeDays('7')
-      setMonitoringDiscordAlerts(false)
-      setDomainsEnabled(true)
-      setMaxDomains('')
+      setAiProjectQuota(DEFAULT_AI_PROJECT_QUOTA)
+      setResourceQuota(DEFAULT_RESOURCE_QUOTA)
+      setMonitoringQuota(DEFAULT_MONITORING_QUOTA)
+      setDomainQuota(DEFAULT_DOMAIN_QUOTA)
+      setDocsQuota(DEFAULT_DOCS_QUOTA)
+      setFrontendQuota(DEFAULT_FRONTEND_QUOTA)
+      setAiLimits(EMPTY_AI_LIMITS)
+      setVaultQuota(EMPTY_VAULT_QUOTA)
+      setAiProviders([])
       return
     }
     if (passesEnabled) return
     let active = true
+    const roleId = initial.id
     Promise.all([
-      rbacApi.getRoleAiProjectQuota(initial.id),
-      rbacApi.getRoleResourceQuota(initial.id),
-      rbacApi.getRoleMonitoringQuota(initial.id),
-      rbacApi.getRoleDomainQuota(initial.id),
+      rbacApi.getRoleAiProjectQuota(roleId),
+      rbacApi.getRoleResourceQuota(roleId),
+      rbacApi.getRoleMonitoringQuota(roleId),
+      rbacApi.getRoleDomainQuota(roleId),
+      rbacApi.getRoleDocsQuota ? rbacApi.getRoleDocsQuota(roleId) : Promise.resolve(DEFAULT_DOCS_QUOTA),
+      rbacApi.getRoleFrontendQuota ? rbacApi.getRoleFrontendQuota(roleId) : Promise.resolve(DEFAULT_FRONTEND_QUOTA),
     ])
-      .then(([q, rq, mq, dq]) => {
+      .then(([q, rq, mq, dq, docq, feq]) => {
         if (!active) return
-        setMaxProjects(q.max_projects)
-        setMaxStorageMb(q.max_storage_mb)
-        setMaxBackupsPerServer(rq.max_backups_per_server != null ? String(rq.max_backups_per_server) : '')
-        setMaxBackupStorageMb(rq.max_backup_storage_mb != null ? String(rq.max_backup_storage_mb) : '')
-        setMaxCustomCosmetics(rq.max_custom_cosmetics != null ? String(rq.max_custom_cosmetics) : '')
-        setMonitoringMinInterval(String(mq.monitoring_min_interval_seconds))
-        setMonitoringMaxServers(
-          mq.monitoring_max_servers != null ? String(mq.monitoring_max_servers) : '',
-        )
-        setMonitoringMaxEndpoints(
-          mq.monitoring_max_endpoints != null ? String(mq.monitoring_max_endpoints) : '',
-        )
-        setMonitoringCustomDomain(Boolean(mq.monitoring_custom_domain_enabled))
-        setMonitoringUptimeDays(String(mq.monitoring_uptime_history_days))
-        setMonitoringDiscordAlerts(Boolean(mq.monitoring_discord_alerts_enabled))
-        setDomainsEnabled(Boolean(dq.domains_enabled))
-        setMaxDomains(dq.max_domains != null ? String(dq.max_domains) : '')
+        setAiProjectQuota(q)
+        setResourceQuota(rq)
+        setMonitoringQuota(mq)
+        setDomainQuota(dq)
+        setDocsQuota(docq ?? DEFAULT_DOCS_QUOTA)
+        setFrontendQuota(feq ?? DEFAULT_FRONTEND_QUOTA)
       })
       .catch((err: unknown) => {
         if (!active) return
         void err
       })
+
+    if (canReadSettings) {
+      Promise.all([
+        api<AiRoleLimitsResponse[]>('/ai/settings/role-limits'),
+        api<AiProviderAdmin[]>('/ai/settings/providers'),
+        api<TresorSpeicherRow[]>('/settings/tresor-speicher'),
+      ])
+        .then(([limitRows, providers, vaultRows]) => {
+          if (!active) return
+          setAiProviders(Array.isArray(providers) ? providers : [])
+          const hit = Array.isArray(limitRows) ? limitRows.find((r) => r.role_id === roleId) : undefined
+          setAiLimits({
+            loaded: true,
+            canEdit: canWriteSettings,
+            five_hour_token_limit: hit?.five_hour_token_limit ?? null,
+            daily_token_limit: hit?.daily_token_limit ?? null,
+            weekly_token_limit: hit?.weekly_token_limit ?? null,
+            monthly_token_limit: hit?.monthly_token_limit ?? null,
+            monthly_realtime_minutes_limit: hit?.monthly_realtime_minutes_limit ?? null,
+            monthly_dictation_minutes_limit: hit?.monthly_dictation_minutes_limit ?? null,
+            max_reasoning_effort: hit?.max_reasoning_effort ?? null,
+            max_memory_entries: hit?.max_memory_entries ?? null,
+            max_attachment_storage_mb: hit?.max_attachment_storage_mb ?? null,
+            max_context_tokens: hit?.max_context_tokens ?? null,
+            allow_all_models: hit?.allow_all_models ?? true,
+            router_only: hit?.router_only ?? false,
+            soft_cap_downgrade: hit?.soft_cap_downgrade ?? false,
+            model_access: hit?.model_access ?? [],
+          })
+          const vHit = Array.isArray(vaultRows) ? vaultRows.find((r) => r.role_id === roleId) : undefined
+          const bytes = vHit?.quota_bytes ?? null
+          setVaultQuota({
+            loaded: true,
+            canEdit: canWriteSettings,
+            quotaBytes: bytes,
+            exakt: bytes != null && bytes % (1024 ** 3) !== 0,
+          })
+        })
+        .catch(() => {
+          if (!active) return
+          setAiLimits(EMPTY_AI_LIMITS)
+          setVaultQuota(EMPTY_VAULT_QUOTA)
+        })
+    } else {
+      setAiLimits(EMPTY_AI_LIMITS)
+      setVaultQuota(EMPTY_VAULT_QUOTA)
+    }
     return () => {
       active = false
     }
-  }, [initial?.id, passesEnabled])
+  }, [initial?.id, passesEnabled, canReadSettings, canWriteSettings])
 
   const allPerms = useMemo(() => [
     ...catalog.global_permissions,
@@ -145,20 +269,6 @@ function RoleForm({ catalog, initial, onSubmit, onCancel }: RoleFormProps) {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
-    const parseOptionalInt = (raw: string): number | null => {
-      const trimmed = raw.trim()
-      if (!trimmed) return null
-      const parsed = Number(trimmed)
-      return Number.isFinite(parsed) ? Math.max(0, Math.floor(parsed)) : null
-    }
-    const parseLimit = (raw: string): number | null => {
-      const parsed = parseOptionalInt(raw)
-      return parsed == null ? null : Math.min(10000, parsed)
-    }
-    const parseRequired = (raw: string, fallback: number, max: number): number => {
-      const parsed = parseOptionalInt(raw)
-      return parsed == null ? fallback : Math.min(max, Math.max(1, parsed))
-    }
     setSaving(true)
     try {
       await onSubmit(
@@ -167,29 +277,17 @@ function RoleForm({ catalog, initial, onSubmit, onCancel }: RoleFormProps) {
         Array.from(selected).sort(),
         color,
         icon || null,
-        passesEnabled ? undefined : { max_projects: maxProjects, max_storage_mb: maxStorageMb },
+        passesEnabled ? undefined : aiProjectQuota,
+        passesEnabled ? undefined : resourceQuota,
+        passesEnabled ? undefined : monitoringQuota,
+        passesEnabled ? undefined : domainQuota,
         passesEnabled
           ? undefined
           : {
-              max_backups_per_server: parseOptionalInt(maxBackupsPerServer),
-              max_backup_storage_mb: parseOptionalInt(maxBackupStorageMb),
-              max_custom_cosmetics: parseOptionalInt(maxCustomCosmetics),
-            },
-        passesEnabled
-          ? undefined
-          : {
-              monitoring_min_interval_seconds: parseRequired(monitoringMinInterval, 300, 86400),
-              monitoring_max_servers: parseLimit(monitoringMaxServers),
-              monitoring_max_endpoints: parseLimit(monitoringMaxEndpoints),
-              monitoring_custom_domain_enabled: monitoringCustomDomain,
-              monitoring_uptime_history_days: parseRequired(monitoringUptimeDays, 7, 3650),
-              monitoring_discord_alerts_enabled: monitoringDiscordAlerts,
-            },
-        passesEnabled
-          ? undefined
-          : {
-              domains_enabled: domainsEnabled,
-              max_domains: parseLimit(maxDomains),
+              docsQuota,
+              frontendQuota,
+              aiLimits: aiLimits.loaded && aiLimits.canEdit ? aiLimits : undefined,
+              vaultQuota: vaultQuota.loaded && vaultQuota.canEdit && !vaultQuota.exakt ? vaultQuota : undefined,
             },
       )
     } finally {
@@ -198,20 +296,20 @@ function RoleForm({ catalog, initial, onSubmit, onCancel }: RoleFormProps) {
   }
 
   return (
-    <form onSubmit={handleSubmit} className="rounded-2xl border border-outline-variant/35 bg-surface-container/60 p-5 sm:p-6 shadow-sm space-y-6">
-      <div className="flex items-center justify-between border-b border-outline-variant/20 pb-3">
-        <div className="flex items-center gap-3">
+    <form onSubmit={handleSubmit} className="min-w-0 rounded-2xl border border-outline-variant/35 bg-surface-container/60 p-4 sm:p-6 shadow-sm space-y-5">
+      <div className="flex items-center justify-between gap-2 border-b border-outline-variant/20 pb-3">
+        <div className="flex min-w-0 items-center gap-3">
           <div
-            className="grid h-9 w-9 place-items-center rounded-xl text-white shadow-sm"
+            className="grid h-9 w-9 shrink-0 place-items-center rounded-xl text-white shadow-sm"
             style={{ backgroundColor: color }}
           >
             {renderRoleIcon(icon, 'h-4 w-4 text-white')}
           </div>
-          <div>
-            <h3 className="font-headline text-body-md font-bold text-primary">
+          <div className="min-w-0">
+            <h3 className="truncate font-headline text-body-md font-bold text-primary">
               {initial ? `${t('common.edit')}: ${initial.name}` : t('roles.create')}
             </h3>
-            <p className="text-xs text-on-surface-variant">
+            <p className="truncate text-xs text-on-surface-variant">
               {t('roles.subtitle')}
             </p>
           </div>
@@ -219,7 +317,7 @@ function RoleForm({ catalog, initial, onSubmit, onCancel }: RoleFormProps) {
         <button
           type="button"
           onClick={onCancel}
-          className="p-1.5 rounded-lg text-on-surface-variant hover:text-on-surface hover:bg-surface-container-high transition-colors"
+          className="shrink-0 p-1.5 rounded-lg text-on-surface-variant hover:text-on-surface hover:bg-surface-container-high transition-colors"
           aria-label={t('common.close')}
         >
           <X className="w-4 h-4" />
@@ -229,218 +327,123 @@ function RoleForm({ catalog, initial, onSubmit, onCancel }: RoleFormProps) {
       {isAdminRole && (
         <div className="msm-alert-warning text-sm">{t('roles.adminLocked')}</div>
       )}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        <Input
-          label={t('common.name')}
-          type="text"
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-          placeholder={t('roles.namePlaceholder')}
-          disabled={!!initial?.is_system}
-          required
-          minLength={2}
-          maxLength={64}
-          pattern={ROLLENNAME_MUSTER}
-        />
-        <div>
-          <label className="block font-label-md text-label-md text-on-surface-variant mb-1.5 uppercase tracking-wider">
-            Farbe
-          </label>
-          <ColorPicker
-            value={color}
-            onChange={setColor}
-            disabled={saving}
-          />
-        </div>
-      </div>
 
-      <div>
-        <label className="block font-label-md text-label-md text-on-surface-variant mb-1.5 uppercase tracking-wider">
-          Rollen-Icon
-        </label>
-        <IconPicker
-          value={icon}
-          onChange={setIcon}
-          disabled={saving}
-        />
-      </div>
-
-      <Input
-        label={t('common.description')}
-        type="text"
-        value={description}
-        onChange={(e) => setDescription(e.target.value)}
-        placeholder={t('roles.descriptionPlaceholder')}
-        maxLength={255}
+      <TabBar
+        tabs={ROLE_FORM_TABS}
+        active={activeTab}
+        onChange={setActiveTab}
+        ariaLabel={t('roles.tabs.ariaLabel')}
+        embedded
+        einzeilig
       />
 
-      {passesEnabled ? (
-        <PassActiveQuotaBanner scope="roles" />
-      ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 rounded-xl border border-outline-variant/30 bg-surface-container-low/40 p-4">
-          <Input
-            label={t('roles.aiProjectQuota.maxProjects')}
-            type="number"
-            min={0}
-            max={1000}
-            value={String(maxProjects)}
-            onChange={(e) => setMaxProjects(Math.max(0, Number(e.target.value) || 0))}
-            disabled={saving || isAdminRole}
-          />
-          <Input
-            label={t('roles.aiProjectQuota.maxStorageMb')}
-            type="number"
-            min={0}
-            max={102400}
-            value={String(maxStorageMb)}
-            onChange={(e) => setMaxStorageMb(Math.max(0, Number(e.target.value) || 0))}
-            disabled={saving || isAdminRole}
-          />
-          <p className="md:col-span-2 text-xs text-on-surface-variant">
-            {t('roles.aiProjectQuota.hint')}
-          </p>
-          <Input
-            label={t('roles.resourceQuota.maxBackupsPerServer')}
-            type="number"
-            min={1}
-            max={500}
-            value={maxBackupsPerServer}
-            placeholder={t('passes.unlimited')}
-            onChange={(e) => setMaxBackupsPerServer(e.target.value)}
-            disabled={saving || isAdminRole}
-          />
-          <Input
-            label={t('roles.resourceQuota.maxBackupStorageMb')}
-            type="number"
-            min={0}
-            max={100000000}
-            value={maxBackupStorageMb}
-            placeholder={t('passes.unlimited')}
-            onChange={(e) => setMaxBackupStorageMb(e.target.value)}
-            disabled={saving || isAdminRole}
-          />
-          <Input
-            label={t('roles.resourceQuota.maxCustomCosmetics')}
-            type="number"
-            min={0}
-            max={500}
-            value={maxCustomCosmetics}
-            placeholder={t('passes.unlimited')}
-            onChange={(e) => setMaxCustomCosmetics(e.target.value)}
-            disabled={saving || isAdminRole}
-          />
-          <p className="md:col-span-2 text-xs text-on-surface-variant">
-            {t('roles.resourceQuota.hint')}
-          </p>
-          <div className="md:col-span-2 space-y-1 border-t border-outline-variant/20 pt-4">
-            <p className="font-headline text-body-md font-semibold text-primary">
-              {t('roles.monitoringQuota.section')}
-            </p>
-            <p className="text-xs text-on-surface-variant">{t('roles.monitoringQuota.hint')}</p>
+      {activeTab === 'general' && (
+        <div className="min-w-0 space-y-5">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <Input
+              label={t('common.name')}
+              type="text"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder={t('roles.namePlaceholder')}
+              disabled={!!initial?.is_system}
+              required
+              minLength={2}
+              maxLength={64}
+              pattern={ROLLENNAME_MUSTER}
+            />
+            <div>
+              <label className="block font-label-md text-label-md text-on-surface-variant mb-1.5 uppercase tracking-wider">
+                Farbe
+              </label>
+              <ColorPicker
+                value={color}
+                onChange={setColor}
+                disabled={saving}
+              />
+            </div>
           </div>
-          <Input
-            label={t('roles.monitoringQuota.minInterval')}
-            type="number"
-            min={1}
-            max={86400}
-            value={monitoringMinInterval}
-            onChange={(e) => setMonitoringMinInterval(e.target.value)}
-            disabled={saving || isAdminRole}
-          />
-          <Input
-            label={t('roles.monitoringQuota.uptimeHistoryDays')}
-            type="number"
-            min={1}
-            max={3650}
-            value={monitoringUptimeDays}
-            onChange={(e) => setMonitoringUptimeDays(e.target.value)}
-            disabled={saving || isAdminRole}
-          />
-          <Input
-            label={t('roles.monitoringQuota.maxServers')}
-            type="number"
-            min={0}
-            max={10000}
-            value={monitoringMaxServers}
-            placeholder={t('passes.unlimited')}
-            onChange={(e) => setMonitoringMaxServers(e.target.value)}
-            disabled={saving || isAdminRole}
-          />
-          <Input
-            label={t('roles.monitoringQuota.maxEndpoints')}
-            type="number"
-            min={0}
-            max={10000}
-            value={monitoringMaxEndpoints}
-            placeholder={t('passes.unlimited')}
-            onChange={(e) => setMonitoringMaxEndpoints(e.target.value)}
-            disabled={saving || isAdminRole}
-          />
-          <div className="flex items-center justify-between gap-3 rounded-xl border border-outline-variant/30 bg-surface-container-lowest/50 p-3">
-            <span className="text-sm font-medium text-on-surface">
-              {t('roles.monitoringQuota.customDomain')}
-            </span>
-            <Switch
-              checked={monitoringCustomDomain}
-              onCheckedChange={setMonitoringCustomDomain}
-              disabled={saving || isAdminRole}
-              aria-label={t('roles.monitoringQuota.customDomain')}
+
+          <div>
+            <label className="block font-label-md text-label-md text-on-surface-variant mb-1.5 uppercase tracking-wider">
+              Rollen-Icon
+            </label>
+            <IconPicker
+              value={icon}
+              onChange={setIcon}
+              disabled={saving}
             />
           </div>
-          <div className="flex items-center justify-between gap-3 rounded-xl border border-outline-variant/30 bg-surface-container-lowest/50 p-3">
-            <span className="text-sm font-medium text-on-surface">
-              {t('roles.monitoringQuota.discordAlerts')}
-            </span>
-            <Switch
-              checked={monitoringDiscordAlerts}
-              onCheckedChange={setMonitoringDiscordAlerts}
-              disabled={saving || isAdminRole}
-              aria-label={t('roles.monitoringQuota.discordAlerts')}
-            />
-          </div>
-          <div className="md:col-span-2 space-y-1 border-t border-outline-variant/20 pt-4">
-            <p className="font-headline text-body-md font-semibold text-primary">
-              {t('roles.domainQuota.section')}
-            </p>
-            <p className="text-xs text-on-surface-variant">{t('roles.domainQuota.hint')}</p>
-          </div>
+
           <Input
-            label={t('roles.domainQuota.maxDomains')}
-            type="number"
-            min={0}
-            max={10000}
-            value={maxDomains}
-            placeholder={t('passes.unlimited')}
-            onChange={(e) => setMaxDomains(e.target.value)}
-            disabled={saving || isAdminRole}
+            label={t('common.description')}
+            type="text"
+            value={description}
+            onChange={(e) => setDescription(e.target.value)}
+            placeholder={t('roles.descriptionPlaceholder')}
+            maxLength={255}
           />
-          <div className="flex items-center justify-between gap-3 rounded-xl border border-outline-variant/30 bg-surface-container-lowest/50 p-3">
-            <span className="text-sm font-medium text-on-surface">
-              {t('roles.domainQuota.enabled')}
+
+          <div className="space-y-2">
+            <span className="block font-label-md text-label-md text-on-surface-variant uppercase tracking-wider">
+              {t('roles.permissions')} ({selected.size})
             </span>
-            <Switch
-              checked={domainsEnabled}
-              onCheckedChange={setDomainsEnabled}
-              disabled={saving || isAdminRole}
-              aria-label={t('roles.domainQuota.enabled')}
+            <PermissionEditor
+              permissions={allPerms}
+              selected={selected}
+              onChange={setSelected}
+              disabled={isAdminRole}
             />
           </div>
         </div>
       )}
 
-      <div className="space-y-2">
-        <span className="block font-label-md text-label-md text-on-surface-variant uppercase tracking-wider">
-          {t('roles.permissions')} ({selected.size})
-        </span>
-        <PermissionEditor
-          permissions={allPerms}
-          selected={selected}
-          onChange={setSelected}
-          disabled={isAdminRole}
-        />
-      </div>
+      {activeTab === 'limits' && (
+        passesEnabled ? (
+          <PassActiveQuotaBanner scope="roles" />
+        ) : (
+          <RoleLimitsTabContent
+            disabled={saving || isAdminRole}
+            aiProjectQuota={aiProjectQuota}
+            onChangeAiProjectQuota={setAiProjectQuota}
+            aiLimits={aiLimits}
+            onChangeAiLimits={setAiLimits}
+            aiProviders={aiProviders.map((p) => ({
+              id: p.id,
+              name: p.name,
+              provider_kind: p.provider_kind,
+              default_model: p.default_model,
+              enabled_models: p.enabled_models,
+              allow_all_models: p.allow_all_models,
+            }))}
+            roleName={name || initial?.name || ''}
+            vaultQuota={vaultQuota}
+            onChangeVaultQuota={setVaultQuota}
+            resourceQuota={resourceQuota}
+            onChangeResourceQuota={setResourceQuota}
+            docsQuota={docsQuota}
+            onChangeDocsQuota={setDocsQuota}
+            domainQuota={domainQuota}
+            onChangeDomainQuota={setDomainQuota}
+            frontendQuota={frontendQuota}
+            onChangeFrontendQuota={setFrontendQuota}
+          />
+        )
+      )}
 
-      <div className="flex gap-3 pt-2">
+      {activeTab === 'monitoring' && (
+        passesEnabled ? (
+          <PassActiveQuotaBanner scope="roles" />
+        ) : (
+          <RoleMonitoringTabContent
+            disabled={saving || isAdminRole}
+            monitoringQuota={monitoringQuota}
+            onChangeMonitoringQuota={setMonitoringQuota}
+          />
+        )
+      )}
+
+      <div className="flex flex-wrap gap-3 pt-2">
         <Button variant="secondary" type="button" onClick={onCancel}>
           {t('common.cancel')}
         </Button>
@@ -484,6 +487,33 @@ export function Roles() {
     void refresh()
   }, [])
 
+  const saveExtraQuotas = async (
+    roleId: number,
+    extraQuotas?: Omit<RoleQuotaSubmitBundle, 'aiProjectQuota' | 'resourceQuota' | 'monitoringQuota' | 'domainQuota'>,
+  ) => {
+    if (!extraQuotas) return
+    if (extraQuotas.docsQuota && rbacApi.setRoleDocsQuota) {
+      await rbacApi.setRoleDocsQuota(roleId, extraQuotas.docsQuota)
+    }
+    if (extraQuotas.frontendQuota && rbacApi.setRoleFrontendQuota) {
+      await rbacApi.setRoleFrontendQuota(roleId, extraQuotas.frontendQuota)
+    }
+    if (extraQuotas.aiLimits) {
+      const { loaded: _l, canEdit: _c, ...payload } = extraQuotas.aiLimits
+      await api(`/ai/settings/role-limits/${roleId}`, {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      })
+      window.dispatchEvent(new CustomEvent('msm:ai-context-settings-changed'))
+    }
+    if (extraQuotas.vaultQuota) {
+      await api(`/settings/tresor-speicher/${roleId}`, {
+        method: 'PUT',
+        body: JSON.stringify({ quota_bytes: extraQuotas.vaultQuota.quotaBytes }),
+      })
+    }
+  }
+
   const handleCreate = async (
     name: string,
     description: string | null,
@@ -494,6 +524,7 @@ export function Roles() {
     resourceQuota?: RoleResourceQuota,
     monitoringQuota?: RoleMonitoringQuota,
     domainQuota?: RoleDomainQuota,
+    extraQuotas?: Omit<RoleQuotaSubmitBundle, 'aiProjectQuota' | 'resourceQuota' | 'monitoringQuota' | 'domainQuota'>,
   ) => {
     try {
       const created = await rbacApi.createRole({ name, description, permissions, color, icon })
@@ -502,6 +533,7 @@ export function Roles() {
         if (resourceQuota) await rbacApi.setRoleResourceQuota(created.id, resourceQuota)
         if (monitoringQuota) await rbacApi.setRoleMonitoringQuota(created.id, monitoringQuota)
         if (domainQuota) await rbacApi.setRoleDomainQuota(created.id, domainQuota)
+        await saveExtraQuotas(created.id, extraQuotas)
       }
       toast.success(t('roles.created'))
       setCreating(false)
@@ -522,6 +554,7 @@ export function Roles() {
     resourceQuota?: RoleResourceQuota,
     monitoringQuota?: RoleMonitoringQuota,
     domainQuota?: RoleDomainQuota,
+    extraQuotas?: Omit<RoleQuotaSubmitBundle, 'aiProjectQuota' | 'resourceQuota' | 'monitoringQuota' | 'domainQuota'>,
   ) => {
     try {
       await rbacApi.updateRole(role.id, {
@@ -536,6 +569,7 @@ export function Roles() {
         if (resourceQuota) await rbacApi.setRoleResourceQuota(role.id, resourceQuota)
         if (monitoringQuota) await rbacApi.setRoleMonitoringQuota(role.id, monitoringQuota)
         if (domainQuota) await rbacApi.setRoleDomainQuota(role.id, domainQuota)
+        await saveExtraQuotas(role.id, extraQuotas)
       }
       toast.success(t('roles.updated'))
       setEditing(null)
@@ -721,9 +755,10 @@ export function Roles() {
 
       {editing && (
         <RoleForm
+          key={editing.id}
           catalog={catalog}
           initial={editing}
-          onSubmit={(n, d, p, c, i, q, rq, mq, dq) => handleUpdate(editing, n, d, p, c, i, q, rq, mq, dq)}
+          onSubmit={(n, d, p, c, i, q, rq, mq, dq, extra) => handleUpdate(editing, n, d, p, c, i, q, rq, mq, dq, extra)}
           onCancel={() => setEditing(null)}
         />
       )}

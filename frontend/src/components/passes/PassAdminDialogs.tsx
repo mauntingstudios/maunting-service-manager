@@ -148,6 +148,7 @@ export function PlanFormDialog({
   const [roleSearch, setRoleSearch] = useState('')
 
   const [vaultQuotaMb, setVaultQuotaMb] = useState('1024')
+  const [docsStorageMb, setDocsStorageMb] = useState('512')
   const [aiMaxProjects, setAiMaxProjects] = useState('5')
   const [aiProjectStorageMb, setAiProjectStorageMb] = useState('512')
 
@@ -233,6 +234,7 @@ export function PlanFormDialog({
       setAiAllowAllModels(initial.ai_allow_all_models ?? true)
       setAiModelAccess(initial.ai_model_access ?? [])
       setVaultQuotaMb(initial.vault_quota_mb != null ? String(initial.vault_quota_mb) : '')
+      setDocsStorageMb(initial.docs_storage_mb != null ? String(initial.docs_storage_mb) : '')
       setAiMaxProjects(initial.ai_max_projects != null ? String(initial.ai_max_projects) : '')
       setAiProjectStorageMb(
         initial.ai_project_storage_mb != null ? String(initial.ai_project_storage_mb) : '',
@@ -301,6 +303,7 @@ export function PlanFormDialog({
       setAiAllowAllModels(true)
       setAiModelAccess([])
       setVaultQuotaMb('1024')
+      setDocsStorageMb('512')
       setAiMaxProjects('5')
       setAiProjectStorageMb('512')
       setMaxBackupsPerServer('5')
@@ -537,6 +540,7 @@ export function PlanFormDialog({
         allowed_models,
       })),
       vault_quota_mb: parseOptionalInt(vaultQuotaMb),
+      docs_storage_mb: parseOptionalInt(docsStorageMb),
       ai_max_projects: parseOptionalInt(aiMaxProjects),
       ai_project_storage_mb: parseOptionalInt(aiProjectStorageMb),
       frontend_max_cpu_cores: initial?.frontend_max_cpu_cores ?? 2,
@@ -818,13 +822,13 @@ export function PlanFormDialog({
               )}
             </section>
 
-            {/* Tresor */}
-            {vaultEnabled && (
-              <section className="space-y-4 rounded-xl border border-outline-variant/25 bg-surface-container-low/60 p-4">
-                <h3 className="text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
-                  {t('passes.admin.sectionStorage')}
-                </h3>
-                <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+            {/* Tresor & Mounting Docs Speicher */}
+            <section className="space-y-4 rounded-xl border border-outline-variant/25 bg-surface-container-low/60 p-4">
+              <h3 className="text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
+                {t('passes.admin.sectionStorage')}
+              </h3>
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                {vaultEnabled && (
                   <PlanField id="plan-vault" label={t('passes.admin.fieldVaultMb')}>
                     <Input
                       id="plan-vault"
@@ -835,9 +839,19 @@ export function PlanFormDialog({
                       onChange={(e) => setVaultQuotaMb(e.target.value)}
                     />
                   </PlanField>
-                </div>
-              </section>
-            )}
+                )}
+                <PlanField id="plan-docs-storage" label={t('passes.admin.fieldDocsStorageMb')}>
+                  <Input
+                    id="plan-docs-storage"
+                    type="number"
+                    min={0}
+                    value={docsStorageMb}
+                    placeholder={t('passes.unlimited')}
+                    onChange={(e) => setDocsStorageMb(e.target.value)}
+                  />
+                </PlanField>
+              </div>
+            </section>
 
             {/* Backups */}
             <section className="space-y-4 rounded-xl border border-outline-variant/25 bg-surface-container-low/60 p-4">

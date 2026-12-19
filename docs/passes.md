@@ -12,8 +12,8 @@ The German edition is available at [docs/de-docs/paesse.md](de-docs/paesse.md). 
 
 The pass system is controlled globally by `passes_enabled` under **Settings → General** or in the header of **Settings → Passes** (`panel.settings.write`).
 
-- **`passes_enabled = false`:** All `/api/passes*` endpoints respond with HTTP `404`. `pass_entitlement_service.get_effective_pass_plan` returns `None`, so all account quotas fall back directly to role-based limits (`RoleAiLimit`, `RoleVaultQuota`, `RoleAiProjectQuota`, `RoleFrontendBuildQuota`).
-- **UI gating:** Web (`/passes`, `/paesse`), Maunting Smart System (`MSS`), and Maunting Pontis hide pass navigation and omit `pass_summary` from public profiles (`social_show_passes` is also hidden).
+- **`passes_enabled = false`:** All `/api/passes*` endpoints respond with HTTP `404`. `pass_entitlement_service.get_effective_pass_plan` returns `None`, so all account quotas fall back directly to role-based limits (`RoleAiLimit`, `RoleVaultQuota`, `RoleAiProjectQuota`, `RoleFrontendBuildQuota`, `RoleResourceQuota`, `RoleMonitoringQuota`, `RoleDomainQuota`, `RoleDocsQuota`).
+- **UI gating:** Web (`/pass`; `/passes` and `/paesse` redirect to `/pass`), Maunting Smart System (`MSS`), and Maunting Pontis hide pass navigation and omit `pass_summary` from public profiles (`social_show_passes` is also hidden).
 
 ### Whitelabel Naming Rule
 
@@ -27,7 +27,7 @@ Only the `Maunting` prefix is replaced by `branding.custom_name`; **`Pass`** is 
 When `passes_enabled = true` and `PassPlan` tiers exist in the database:
 
 - **Roles (`Role`)** control **permissions** only (which routes, servers, and admin actions an account may execute).
-- **Pass Tiers (`PassPlan`)** serve as the Single Source of Truth (`pass_entitlement_service`) for account **quotas & perks** across AI tokens/models/realtime, Vault storage, AI coding projects & frontend build limits, server backup slots/storage & scheduled auto-backups, lifetime server slots, owned/joined team caps, custom cosmetic uploads, animated cosmetics, and profile badges.
+- **Pass Tiers (`PassPlan`)** serve as the Single Source of Truth (`pass_entitlement_service`) for account **quotas & perks** across AI tokens/models/realtime, Vault storage, Mounting Docs storage (`docs_storage_mb`), AI coding projects & frontend build limits, server backup slots/storage & scheduled auto-backups, lifetime server slots, monitoring & domain quotas, owned/joined team caps, custom cosmetic uploads, animated cosmetics, and profile badges.
 - **One-way rule:** Even the Free tier supplies all amounts, limits, model releases, the context ceiling and soft-cap alone. Role quotas are never mixed in as a floor while passes are active (no `ohne_abo`, no `is_default_fallback`). Only `passes_enabled = false` switches back to roles; stored values stay intact.
 - **5-hour soft-cap (`ai_soft_cap_downgrade` ↔ `soft_cap_downgrade`):** With soft-cap off, the 5-hour limit blocks hard. With it on, only Singra Router falls back to the fallback pool while 24h, 7d and 30d limits allow it. Direct single providers block hard on the 5h limit even with soft-cap.
 - **Visible quota lock in AI chat:** Chat shows the exhausted window as a banner (`role="status"`), locks text input, dictation, voice mode and attachments, and names the exact release time from `next_window_resets`. It unlocks itself once that time has passed; the model pill stays usable.
@@ -59,18 +59,28 @@ A pass tier can carry existing roles (`pass_plan_roles`, migration `20261215_02`
 - **At most 6 tiers:** `MAX_PASS_PLANS = 6` counts all tiers, including inactive ones. Another `POST /api/passes/admin/plans` answers with HTTP `409`.
 - **Unique slug:** The slug is normalized (lowercase, hyphens) and unique regardless of case; a duplicate slug returns HTTP `409`.
 - **Delete only without subscriptions:** `DELETE /api/passes/admin/plans/{plan_id}` answers with HTTP `409` while any `UserPassSubscription` (active, `past_due`, or historical) points to the tier; deactivate the tier instead. The default Free tier can neither be deleted nor deactivated (HTTP `422`).
-- **Role quota endpoints locked:** While `passes_enabled` is true, the PUT routes for role quotas answer with HTTP `409` (`PUT /api/ai/settings/role-limits/{role_id}`, `PUT /api/settings/tresor-speicher/{role_id}`, `PUT /api/roles/{role_id}/frontend-quota`, `PUT /api/roles/{role_id}/ai-project-quota`, `PUT /api/roles/{role_id}/resource-quota`). Quotas are then maintained only in the pass tiers; roles only grant permissions.
+- **Role quota endpoints locked:** While `passes_enabled` is true, all PUT routes for role quotas answer with HTTP `409`:
+  - `PUT /api/ai/settings/role-limits/{role_id}`
+  - `PUT /api/settings/tresor-speicher/{role_id}`
+  - `PUT /api/roles/{role_id}/frontend-quota`
+  - `PUT /api/roles/{role_id}/ai-project-quota`
+  - `PUT /api/roles/{role_id}/resource-quota`
+  - `PUT /api/roles/{role_id}/monitoring-quota`
+  - `PUT /api/roles/{role_id}/domain-quota`
+  - `PUT /api/roles/{role_id}/docs-quota`
+  Quotas are then maintained only in the pass tiers; roles only grant permissions. When `passes_enabled = false`, all role limits are managed centrally under **Roles (`/roles`)** (*Limits* tab with collapsible *AI*, *Vault*, *Backups*, and *Other* sections, plus a dedicated *Monitoring* tab). The legacy sections in *Settings → AI* and *Settings → Vault Storage* link directly to `/roles`.
+- **Mounting Docs permissions & quota:** Two global permissions separate reading from writing: `docs.use` grants read/export access and `docs.edit` grants creating, editing, duplicating, checkpoints, and restores. The per-account storage limit (`PassPlan.docs_storage_mb` with passes on, `RoleDocsQuota.docs_storage_mb` with passes off, Owner unlimited) sums `state_bytes + asset_bytes + revision_bytes` across all teams owned by the account (`docs_quota_service`). Reaching the limit blocks write operations with HTTP `507` (`DOCS_SPEICHER_VOLL`); reading, exporting, and deleting remain available. Technical safety caps in `docs_service.py` apply additionally.
 
 ### Monthly & Yearly Checkout, Gifting & Refunds
 
-- **`GET /api/passes/overview`:** Returns `brand_name`, `plans`, `subscription`, live `usage` (AI monthly tokens, Vault MB, active lifetime servers, custom cosmetics), `account_level`, `payment_mode`, and saved `billing_defaults`.
+- **`GET /api/passes/overview`:** Returns `brand_name`, `plans`, `subscription`, live `usage` (AI monthly tokens, Vault bytes, Mounting Docs bytes `docs_used_bytes`/`docs_quota_bytes`, AI projects, active lifetime servers, custom cosmetics), `account_level`, `payment_mode`, and saved `billing_defaults`.
 - **`POST /api/passes/checkout`:** Supports `billing_interval` (`"month"` or `"year"`), optional `target_username` gifting (self-gifting rejected with `422`, unknown target with `404`, disabled target with `403`), shop coupons (`ShopCoupon`), and billing invoice details (`ShopOrder`, `ShopOrderItem` with `kind="pass"`, `ShopSubscription`). Billing details are optional: billing email alone or a complete invoice address (complete or empty, otherwise `422`). Production charges run via Stripe recurring billing (`stripe_service`); development instances with `settings.debug = True` allow local `use_demo` settlement.
 - **`POST /api/passes/cancel` & `/reactivate`:** Cancels at period end (`cancel_at_period_end = true`) or reactivates before expiration.
 - **Uniqueness & Webhook Sync:** `user_pass_subscriptions` enforces partial unique index `uq_user_pass_subs_active_user` (`WHERE status IN ('active', 'past_due')`) so a user cannot hold two active subscriptions simultaneously. Stripe renewal, cancellation, refund (`on_order_refunded`), and periodic scheduler expiration (`expire_due_pass_subscriptions`) update subscription status automatically.
 
 ### Public Storefront (`/pass`) and Checkout (`/pass/kasse`)
 
-The hoster shop serves a public pass page that works without an account. It sits inside the shop layout and reuses the presentation of the account pass page. Passes are purchased in the shop only; the dashboard (`/passes`) shows status and manage/cancel actions and points to the shop for purchase or upgrades.
+The hoster shop serves a public pass page (`/pass`) that works without an account. Legacy paths `/passes` and `/paesse` redirect to `/pass`. It sits inside the shop layout and reuses `PassShowcase.tsx`.
 
 - **Routes:** `/pass` (`frontend/src/shop/pages/ShopPass.tsx`) and `/pass/kasse?plan=<id>&interval=month|year` (`frontend/src/shop/pages/ShopPassKasse.tsx`), lazy-loaded next to the other shop routes in `App.tsx`. The shop header (`ShopKopf.tsx`), the footer (`ShopRahmen.tsx`), and a teaser section on the shop start page (`ShopStart.tsx`) link to it, each only while `passes_enabled` is true.
 - **Shared checkout:** Shop and pass checkout both use `frontend/src/shop/components/ShopKasseRahmen.tsx` (same fields, optional invoice address, optional coupon, same steps through the success view). Only the product summary and the gift option are pass-specific; the former `PassCheckoutDialog` is removed.

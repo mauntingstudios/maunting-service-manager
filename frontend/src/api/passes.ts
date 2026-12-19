@@ -136,6 +136,7 @@ export interface PassPlanDto {
   monitoring_uptime_history_days?: number
   monitoring_discord_alerts_enabled?: boolean
   max_domains?: number | null
+  docs_storage_mb?: number | null
   assigned_cosmetics?: PassPlanCosmeticAssignment[]
   role_ids?: number[]
   roles?: PassPlanRoleInfo[]
@@ -179,6 +180,8 @@ export interface PassUsageDto {
   ai_monthly_tokens_limit?: number | null
   vault_used_bytes: number
   vault_quota_bytes?: number | null
+  docs_used_bytes?: number
+  docs_quota_bytes?: number | null
   ai_projects_count: number
   ai_projects_limit?: number | null
   ai_project_used_bytes: number

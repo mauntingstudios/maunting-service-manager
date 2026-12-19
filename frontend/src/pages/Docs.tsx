@@ -1,6 +1,6 @@
 import { useTranslation } from 'react-i18next'
 import { Link } from 'react-router-dom'
-import { BookOpen, KeyRound, ArrowRight, BookOpenCheck, FileText, ExternalLink, Network, Plug, Ticket, Wrench } from 'lucide-react'
+import { Activity, BookOpen, KeyRound, ArrowRight, BookOpenCheck, FileText, ExternalLink, Network, Plug, Ticket, Wrench } from 'lucide-react'
 import { useEffectivePermissions } from '@/hooks/useHasPermission'
 import { usePublicLegalSettings } from '@/hooks/usePublicLegalSettings'
 import { resolveRouteAccessState } from '@/services/routeAccess'
@@ -60,6 +60,13 @@ export function Docs() {
               title={t('docsIndex.passesTitle')}
               description={t('docsIndex.passesDesc')}
               cta={t('docsIndex.passesLink')}
+            />
+            <DocCard
+              to="/docs/monitoring"
+              icon={<Activity className="w-6 h-6" />}
+              title={t('docsIndex.monitoringTitle')}
+              description={t('docsIndex.monitoringDesc')}
+              cta={t('docsIndex.monitoringLink')}
             />
             <DocCard
               to="/docs/troubleshooting"

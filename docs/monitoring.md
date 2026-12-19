@@ -630,3 +630,16 @@ MSM_TEST_DATABASE_URL="postgresql://postgres@127.0.0.1:15499/postgres" \
 Agent maintenance and monitoring tests are in
 `msm-agent/tests/test_guardian_monitoring.py` and
 `msm-agent/tests/test_guardian_maintenance.py`.
+
+## Glossary
+
+| Term | Meaning |
+| --- | --- |
+| **Target** (`MonitoringTarget`) | An endpoint or process actively checked by monitoring: HTTP(S) URL, host:port (`tcp`, `udp_mapping`, `minecraft_status`, `minecraft_query`, `source_query`), or process name. Not a webhook receiver. |
+| **Probe type** | The measurement method configured on a target (`http`, `tcp`, `udp_mapping`, `process`, `minecraft_status`, `minecraft_query`, `source_query`). |
+| **Probe** | A single execution of a check at a point in time, producing status (`up`, `degraded`, `down`), latency, and optional error code. |
+| **Alert channel** (`MonitoringAlertChannel`) | The destination for notifications (email or Discord webhook), strictly separate from monitoring targets. |
+| **Webhook** | In monitoring, strictly an outbound Discord alert channel for `outage`, `degraded`, `recovery`, `maintenance_start`, `maintenance_end`, and `test` events — never a probe target receiver. |
+| **Customer vs. operator target** | Customer targets belong to a server and feed `/s/<slug>`; operator targets belong to the operator status page `/status`. |
+| **Incident** | Recorded outage or degradation notice on a status page with optional status updates. |
+| **Maintenance** | Scheduled window during which targets undergo maintenance without triggering false alerts. |

@@ -1469,7 +1469,7 @@ def test_der_audit_trail_nennt_ein_leeres_gedaechtnisfeld_unbegrenzt(
 # ueber die Sprachgrenze hinweg.
 
 ROOT = Path(__file__).resolve().parents[2]
-AI_TAB = ROOT / "frontend" / "src" / "pages" / "settings" / "AiTab.tsx"
+AI_TAB = ROOT / "frontend" / "src" / "features" / "roles" / "RoleLimitsPanels.tsx"
 LOCALES = ROOT / "frontend" / "src" / "locales"
 # Nur diese beiden Sprachen tragen den Hinweis; die uebrigen neun sind bewusst
 # unvollstaendig und fallen auf Englisch zurueck.

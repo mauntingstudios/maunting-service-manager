@@ -136,10 +136,20 @@ export interface CollabToken {
   rev: number
 }
 
+export interface DocsStorageSummary {
+  used_bytes: number
+  quota_bytes: number | null
+  docs_storage_mb: number | null
+  unlimited: boolean
+  source: string
+}
+
 export interface DocsStatus {
   enabled: boolean
   sidecar_ok: boolean
   sidecar_version: string | null
+  can_edit?: boolean
+  storage?: DocsStorageSummary
   limits: Record<string, number>
 }
 

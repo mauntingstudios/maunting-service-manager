@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 from models.doc import DocMember, Document
 from models.team import TeamMember
 from models.user import User
+from services.permission_service import has_global_permission
 
 logger = logging.getLogger(__name__)
 
@@ -141,6 +142,15 @@ def resolve_access_many(
                 ergebnis[doc.id] = DocAccess(doc, role, False, via_link=True)
                 continue
         ergebnis[doc.id] = None
+    # Wer nur `docs.use` ohne `docs.edit` hat, darf Dokumente lesen und
+    # exportieren, aber weder bearbeiten noch verwalten.
+    darf_bearbeiten = user.is_owner or has_global_permission(db, user, "docs.edit")
+    if not darf_bearbeiten:
+        for doc_id, acc in list(ergebnis.items()):
+            if acc is not None and (acc.role != "viewer" or acc.can_manage):
+                ergebnis[doc_id] = DocAccess(
+                    acc.document, "viewer", False, via_link=acc.via_link
+                )
     return ergebnis
 
 

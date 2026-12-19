@@ -1682,7 +1682,7 @@ def test_pass_code_pools_and_webhooks_migration_roundtrip(pg_wegwerf):
     }
     try:
         script = ScriptDirectory.from_config(config)
-        assert script.get_heads() == ["20261219_01"]
+        assert script.get_heads() == ["20261219_02"]
 
         Base.metadata.create_all(engine)
         command.stamp(config, "head")
@@ -1690,6 +1690,89 @@ def test_pass_code_pools_and_webhooks_migration_roundtrip(pg_wegwerf):
 
         assert ext_tables.isdisjoint(set(inspect(engine).get_table_names()))
         # Zurueck geht es nur ueber einen Neuaufbau (siehe Kosmetik-Test).
+    finally:
+        engine.dispose()
+        settings.database_url = vorher
+
+
+def test_docs_edit_and_quota_migration_roundtrip(pg_wegwerf):
+    """20261219_02: Pass-Stufen erhalten Docs-Standardwerte, Rollen docs.edit."""
+    from pathlib import Path
+
+    from alembic import command
+    from sqlalchemy import create_engine, inspect, text
+    from sqlalchemy.orm import Session
+
+    import models  # noqa: F401
+    from config import settings
+    from database import Base
+    from models import Role
+    from services.shop_fulfillment_service import ensure_shop_role_allowed
+
+    db_url = pg_wegwerf("docs-edit-quota")
+    vorher = settings.database_url
+    settings.database_url = db_url
+    config = _memory_migration_config(Path(__file__).resolve().parent.parent)
+    engine = create_engine(db_url)
+    try:
+        Base.metadata.create_all(engine)
+        command.stamp(config, "head")
+        command.downgrade(config, "20261219_01")
+        insp = inspect(engine)
+        assert "docs_storage_mb" not in {
+            c["name"] for c in insp.get_columns("pass_plans")
+        }
+        assert not insp.has_table("role_docs_quotas")
+
+        plan_insert = text(
+            "INSERT INTO pass_plans ("
+            "slug, name, accent_color, sort_order, is_default_free, is_featured, active, "
+            "monthly_price_cents, currency, tax_rate_percent, "
+            "ai_router_only, ai_soft_cap_downgrade, ai_allow_all_models, "
+            "frontend_max_cpu_cores, frontend_max_memory_mb, frontend_build_timeout_seconds, "
+            "frontend_max_concurrent_builds, frontend_max_previews_per_server, "
+            "auto_backups_enabled, max_teams_owned, "
+            "can_use_animated_cosmetics, can_upload_custom_cosmetics, max_custom_cosmetics, "
+            "includes_catalog_cosmetics, created_at, updated_at"
+            ") VALUES ("
+            ":slug, :slug, '#10b981', 0, false, false, true, "
+            "0, 'EUR', 19, "
+            "false, false, true, "
+            "2, 2048, 900, "
+            "1, 5, "
+            "false, 2, "
+            "false, false, 0, "
+            "false, NOW(), NOW()"
+            ")"
+        )
+        with engine.begin() as conn:
+            for slug in ("free", "plus", "pro", "max"):
+                conn.execute(plan_insert, {"slug": slug})
+        with Session(engine) as db:
+            role = Role(name="shop-mig-role", is_system=False)
+            db.add(role)
+            db.flush()
+            from models import RolePermission
+
+            db.add(RolePermission(role_id=role.id, permission_key="docs.use"))
+            db.commit()
+            role_id = role.id
+
+        command.upgrade(config, "head")
+        with engine.connect() as conn:
+            werte = dict(
+                conn.execute(
+                    text("SELECT slug, docs_storage_mb FROM pass_plans")
+                ).all()
+            )
+        assert werte == {"free": 100, "plus": 512, "pro": 2048, "max": 10_240}
+        with Session(engine) as db:
+            from services import role_service
+
+            keys = set(role_service.role_permission_keys(db, role_id))
+            assert {"docs.use", "docs.edit"} <= keys
+            # Bestehende Shop-Rolle bleibt nach der Migration shop-konform.
+            assert ensure_shop_role_allowed(db, role_id).id == role_id
     finally:
         engine.dispose()
         settings.database_url = vorher

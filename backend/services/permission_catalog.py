@@ -202,6 +202,7 @@ GLOBAL_PERMISSIONS: tuple[PermissionDef, ...] = (
     # Dokumente-Modul (Rich-Text, Kollaboration). Die Feinrechte je Dokument
     # stehen nicht hier: die Dokumentrolle ist die einzige Wahrheit.
     PermissionDef("docs.use",                  "dokumente", "Dokumente verwenden"),
+    PermissionDef("docs.edit",                 "dokumente", "Dokumente anlegen und bearbeiten"),
 )
 
 

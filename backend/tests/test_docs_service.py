@@ -29,6 +29,7 @@ def _benutzer(db, name: str):
     user.email_verified = True
     db.commit()
     db.refresh(user)
+    _docs_recht(db, user)
     return user
 
 
@@ -48,15 +49,20 @@ def _mitglied(db, team, user, role: str = "member") -> None:
 
 
 def _docs_recht(db, user) -> None:
-    """Gibt dem Benutzer den Dokumentzugang (`docs.use`, Befund 42)."""
+    """Gibt dem Benutzer den Dokumentzugang (`docs.use` und `docs.edit`)."""
     from models.role import Role
     from models.role_permission import RolePermission
     from services.role_service import set_user_roles
 
-    rolle = Role(name=f"docs-nutzer-{user.username}", description="Dokumentzugang", is_system=False)
-    db.add(rolle)
-    db.flush()
-    db.add(RolePermission(role_id=rolle.id, permission_key="docs.use"))
+    rolle = db.query(Role).filter(Role.name == f"docs-nutzer-{user.username}").first()
+    if rolle is None:
+        rolle = Role(name=f"docs-nutzer-{user.username}", description="Dokumentzugang", is_system=False)
+        db.add(rolle)
+        db.flush()
+    vorhanden = {p.permission_key for p in db.query(RolePermission).filter(RolePermission.role_id == rolle.id).all()}
+    for key in ("docs.use", "docs.edit"):
+        if key not in vorhanden:
+            db.add(RolePermission(role_id=rolle.id, permission_key=key))
     db.commit()
     set_user_roles(db, user, [rolle.id])
 
