@@ -158,6 +158,10 @@ describe('Stufen-Rechte und Kassen-Hinweis', () => {
 
     expect(await screen.findByText(i18n.t('passes.checkout.aiRoleMissingHint'))).toBeTruthy()
     const submit = screen.getByRole('button', { name: i18n.t('shop.kasse.zahlen') })
+    expect((submit as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.click(screen.getByLabelText(i18n.t('shop.kasse.widerruf.sofortBeginn')))
+    expect((submit as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.click(screen.getByLabelText(i18n.t('shop.kasse.widerruf.verlustWiderruf')))
     expect((submit as HTMLButtonElement).disabled).toBe(false)
   })
 })

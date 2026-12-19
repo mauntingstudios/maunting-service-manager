@@ -274,8 +274,16 @@ def _assert_public_page_clean(html: str, *, forbidden: tuple[str, ...] = ()) -> 
     assert "@import" not in lowered
     assert "font-face" not in lowered
     # Oeffentliche Status-Links folgen der Backend-Origin (api_public_base_url),
-    # in der Testumgebung also http://localhost:8000.
+    # in der Testumgebung also http://localhost:8000. Einzige bewusste Ausnahme
+    # ist der Datenschutz-Link: er zeigt immer auf die Betreiber-Frontend-URL
+    # (`panel_url` + /privacy), nie auf den API-Host.
+    expected_privacy_url = f"{DEFAULT_SETTINGS['panel_url'].rstrip('/')}/privacy"
+    assert f'href="{expected_privacy_url}"' in html
+    assert 'href="http://localhost:8000/privacy"' not in html
+    assert 'href="/privacy"' not in html
     for url in re.findall(r"https?://[^\s\"'<>]+", html):
+        if url == expected_privacy_url:
+            continue
         assert url.startswith("http://localhost:8000"), url
     for secret in forbidden:
         assert secret not in html, secret

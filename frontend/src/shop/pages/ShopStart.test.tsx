@@ -525,7 +525,15 @@ describe('ShopStart', () => {
       fireEvent.change(within(dialog).getByLabelText(i18n.t('passes.checkout.couponLabel')), {
         target: { value: 'cos10' },
       })
-      fireEvent.click(within(dialog).getByRole('button', { name: i18n.t('cosmetics.checkout.submit') }))
+      const submitBtn = within(dialog).getByRole('button', {
+        name: i18n.t('cosmetics.checkout.submit'),
+      })
+      expect(submitBtn).toBeDisabled()
+      fireEvent.click(within(dialog).getByLabelText(i18n.t('shop.kasse.widerruf.sofortBeginn')))
+      expect(submitBtn).toBeDisabled()
+      fireEvent.click(within(dialog).getByLabelText(i18n.t('shop.kasse.widerruf.verlustWiderruf')))
+      expect(submitBtn).not.toBeDisabled()
+      fireEvent.click(submitBtn)
 
       await waitFor(() =>
         expect(hoisted.checkoutCosmetic).toHaveBeenCalledWith(
@@ -535,6 +543,8 @@ describe('ShopStart', () => {
             coupon_code: 'COS10',
             buyer_name: 'Klara Kaeufer',
             buyer_country: 'DE',
+            confirm_immediate_execution: true,
+            confirm_withdrawal_loss: true,
           }),
         ),
       )

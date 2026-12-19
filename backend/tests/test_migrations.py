@@ -1110,7 +1110,7 @@ def test_shop_payment_hardening_migration_roundtrip(pg_wegwerf):
     from config import settings
     from database import Base
     from datetime import date
-    from models import ShopEntitlement, ShopInvoice, ShopOrder, ShopOrderItem, User
+    from models import ShopInvoice
 
     db_url = pg_wegwerf("shop-hardening")
     vorher = settings.database_url
@@ -1132,7 +1132,11 @@ def test_shop_payment_hardening_migration_roundtrip(pg_wegwerf):
 
         command.upgrade(config, "20261202_02")
         insp_up = inspect(engine)
-        assert "idempotency_key" in {c["name"] for c in insp_up.get_columns("shop_orders")}
+        order_cols = {c["name"] for c in insp_up.get_columns("shop_orders")}
+        assert "idempotency_key" in order_cols
+        # Spalten aus 20261219_01 duerfen auf 20261202_02 nach dem Downgrade fehlen.
+        assert "withdrawal_immediate_consent_at" not in order_cols
+        assert "withdrawal_consent_text_version" not in order_cols
         assert "stripe_invoice_id" in {c["name"] for c in insp_up.get_columns("shop_invoices")}
         order_indexes = {idx["name"] for idx in insp_up.get_indexes("shop_orders")}
         invoice_indexes = {idx["name"] for idx in insp_up.get_indexes("shop_invoices")}
@@ -1148,22 +1152,20 @@ def test_shop_payment_hardening_migration_roundtrip(pg_wegwerf):
                     "RETURNING id"
                 )
             ).scalar_one()
-            o = ShopOrder(
-                number="MSM-2026-999001",
-                user_id=uid,
-                status="refunded",
-                currency="EUR",
-                billing_interval="month",
-                billing_mode="prepaid",
-                months=1,
-                net_cents=100,
-                tax_cents=19,
-                gross_cents=119,
-                payment_provider="stripe",
-                idempotency_key="idem-mig-1",
-            )
-            session.add(o)
-            session.flush()
+            # Rohes SQL: ShopOrder kennt Spalten aus spaeteren Migrationen
+            # (20261219_01), die es auf dieser Stufe noch nicht gibt.
+            oid = session.execute(
+                text(
+                    "INSERT INTO shop_orders "
+                    "(number, user_id, status, currency, billing_interval, billing_mode, "
+                    "months, discount_percent, coupon_discount_cents, net_cents, tax_cents, "
+                    "gross_cents, payment_provider, idempotency_key, created_at, updated_at) "
+                    "VALUES ('MSM-2026-999001', :uid, 'refunded', 'EUR', 'month', 'prepaid', "
+                    "1, 0, 0, 100, 19, 119, 'stripe', 'idem-mig-1', NOW(), NOW()) "
+                    "RETURNING id"
+                ),
+                {"uid": uid},
+            ).scalar_one()
             oi_id = session.execute(
                 text(
                     "INSERT INTO shop_order_items "
@@ -1171,7 +1173,7 @@ def test_shop_payment_hardening_migration_roundtrip(pg_wegwerf):
                     "VALUES (:oid, 'plan', 'palworld', 'Test', 1, 119, 19, 100, 19, 119, 0) "
                     "RETURNING id"
                 ),
-                {"oid": o.id},
+                {"oid": oid},
             ).scalar_one()
             # Rohes SQL: das Modell kennt Spalten aus spaeteren Migrationen,
             # die es auf dieser Stufe des Verlaufs noch nicht gibt.
@@ -1183,11 +1185,11 @@ def test_shop_payment_hardening_migration_roundtrip(pg_wegwerf):
                     "VALUES (:uid, :oid, :iid, 'server', 'Test', 'revoked', "
                     "'revoked', 'dispute_lost', NOW()) RETURNING id"
                 ),
-                {"uid": uid, "oid": o.id, "iid": oi_id},
+                {"uid": uid, "oid": oid, "iid": oi_id},
             ).scalar_one()
             session.commit()
             user_id = uid
-            order_id = o.id
+            order_id = oid
 
         with pytest.raises(IntegrityError):
             with engine.begin() as conn:
@@ -1198,24 +1200,18 @@ def test_shop_payment_hardening_migration_roundtrip(pg_wegwerf):
 
         # Negativ: doppelter (user_id, idempotency_key) in shop_orders verletzt Unique-Constraint.
         with pytest.raises(IntegrityError):
-            with Session(engine) as session:
-                session.add(
-                    ShopOrder(
-                        number="MSM-2026-999002",
-                        user_id=user_id,
-                        status="pending_payment",
-                        currency="EUR",
-                        billing_interval="month",
-                        billing_mode="prepaid",
-                        months=1,
-                        net_cents=100,
-                        tax_cents=19,
-                        gross_cents=119,
-                        payment_provider="stripe",
-                        idempotency_key="idem-mig-1",
-                    )
+            with engine.begin() as conn:
+                conn.execute(
+                    text(
+                        "INSERT INTO shop_orders "
+                        "(number, user_id, status, currency, billing_interval, billing_mode, "
+                        "months, discount_percent, coupon_discount_cents, net_cents, tax_cents, "
+                        "gross_cents, payment_provider, idempotency_key, created_at, updated_at) "
+                        "VALUES ('MSM-2026-999002', :uid, 'pending_payment', 'EUR', 'month', 'prepaid', "
+                        "1, 0, 0, 100, 19, 119, 'stripe', 'idem-mig-1', NOW(), NOW())"
+                    ),
+                    {"uid": user_id},
                 )
-                session.commit()
 
         # Positiv + Negativ: mehrere NULLs in stripe_invoice_id erlaubt, doppelte ID verboten.
         def _inv(num: str, stripe_id: str | None) -> ShopInvoice:
@@ -1269,6 +1265,9 @@ def test_shop_payment_hardening_migration_roundtrip(pg_wegwerf):
             ).scalar_one()
         assert reason_after_down == "refund"
         command.upgrade(config, "head")
+        head_order_cols = {c["name"] for c in inspect(engine).get_columns("shop_orders")}
+        assert "withdrawal_immediate_consent_at" in head_order_cols
+        assert "withdrawal_consent_text_version" in head_order_cols
     finally:
         engine.dispose()
         settings.database_url = vorher
@@ -1683,7 +1682,7 @@ def test_pass_code_pools_and_webhooks_migration_roundtrip(pg_wegwerf):
     }
     try:
         script = ScriptDirectory.from_config(config)
-        assert script.get_heads() == ["20261217_03"]
+        assert script.get_heads() == ["20261219_01"]
 
         Base.metadata.create_all(engine)
         command.stamp(config, "head")
