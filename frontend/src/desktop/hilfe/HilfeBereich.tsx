@@ -18,6 +18,7 @@ const OAuthDocs = lazy(() => import('@/pages/docs/OAuthDocs').then((modul) => ({
 const SelfHostingDocs = lazy(() => import('@/pages/docs/SelfHostingDocs').then((modul) => ({ default: modul.SelfHostingDocs })))
 const HosterApiDocs = lazy(() => import('@/pages/docs/HosterApiDocs').then((modul) => ({ default: modul.HosterApiDocs })))
 const PassesDocs = lazy(() => import('@/pages/docs/PassesDocs').then((modul) => ({ default: modul.PassesDocs })))
+const MonitoringDocs = lazy(() => import('@/pages/docs/MonitoringDocs').then((modul) => ({ default: modul.MonitoringDocs })))
 const TroubleshootingDocs = lazy(() => import('@/pages/docs/TroubleshootingDocs').then((modul) => ({ default: modul.TroubleshootingDocs })))
 
 export function istHilfeRoute(pathname: string): boolean {
@@ -44,6 +45,7 @@ export function HilfeBereich() {
             <Route path="/docs/self-hosting" element={<RequirePermission routeKey="docs"><SelfHostingDocs /></RequirePermission>} />
             <Route path="/docs/hoster-api" element={<RequirePermission routeKey="docs"><HosterApiDocs /></RequirePermission>} />
             <Route path="/docs/passes" element={<RequirePermission routeKey="docs"><PassesDocs /></RequirePermission>} />
+            <Route path="/docs/monitoring" element={<RequirePermission routeKey="docs"><MonitoringDocs /></RequirePermission>} />
             <Route path="/docs/troubleshooting" element={<RequirePermission routeKey="docs"><TroubleshootingDocs /></RequirePermission>} />
             <Route path="*" element={<Navigate to="/docs" replace />} />
           </Routes>

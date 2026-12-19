@@ -62,6 +62,7 @@ describe('Docs', () => {
     expect(screen.getByRole('heading', { name: i18n.t('docsIndex.selfHostingTitle') })).toBeInTheDocument()
     expect(screen.getByRole('heading', { name: i18n.t('docsIndex.hosterApiTitle') })).toBeInTheDocument()
     expect(screen.getByRole('heading', { name: i18n.t('docsIndex.passesTitle') })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: i18n.t('docsIndex.monitoringTitle') })).toBeInTheDocument()
     expect(screen.getByRole('heading', { name: i18n.t('docsIndex.troubleshootingTitle') })).toBeInTheDocument()
     expect(screen.getByRole('heading', { name: i18n.t('docsIndex.legalTitle') })).toBeInTheDocument()
   })

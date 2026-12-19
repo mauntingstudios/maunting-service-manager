@@ -647,15 +647,13 @@ export function SelfHostingDocs() {
             </div>
           ))}
         </dl>
-        <a
-          href={t('docsSelfHosting.monitoring.referenceUrl')}
-          target="_blank"
-          rel="noreferrer"
+        <Link
+          to="/docs/monitoring"
           className={buttonClasses('secondary', 'md', 'mt-5')}
         >
           <Globe className="h-4 w-4" />
           {t('docsSelfHosting.monitoring.referenceLink')}
-        </a>
+        </Link>
       </section>
 
       {/* Die Desktop-App. Sie ist optional, und die beiden Punkte, die im

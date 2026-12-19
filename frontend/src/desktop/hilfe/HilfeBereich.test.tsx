@@ -10,6 +10,7 @@ vi.mock('@/pages/docs/OAuthDocs', () => ({ OAuthDocs: () => <div data-testid="hi
 vi.mock('@/pages/docs/SelfHostingDocs', () => ({ SelfHostingDocs: () => <div data-testid="hilfe-self-hosting" /> }))
 vi.mock('@/pages/docs/HosterApiDocs', () => ({ HosterApiDocs: () => <div data-testid="hilfe-hoster-api" /> }))
 vi.mock('@/pages/docs/PassesDocs', () => ({ PassesDocs: () => <div data-testid="hilfe-passes" /> }))
+vi.mock('@/pages/docs/MonitoringDocs', () => ({ MonitoringDocs: () => <div data-testid="hilfe-monitoring" /> }))
 vi.mock('@/pages/docs/TroubleshootingDocs', () => ({ TroubleshootingDocs: () => <div data-testid="hilfe-troubleshooting" /> }))
 
 import { HilfeBereich, istHilfeRoute } from './HilfeBereich'
@@ -44,6 +45,7 @@ describe('HilfeBereich', () => {
     ['/docs/self-hosting', 'hilfe-self-hosting'],
     ['/docs/hoster-api', 'hilfe-hoster-api'],
     ['/docs/passes', 'hilfe-passes'],
+    ['/docs/monitoring', 'hilfe-monitoring'],
     ['/docs/troubleshooting', 'hilfe-troubleshooting'],
   ])('zeigt unter %s die Dokumentationsseite %s', async (pfad, testid) => {
     zeige(pfad)

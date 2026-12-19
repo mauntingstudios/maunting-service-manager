@@ -266,9 +266,9 @@ describe('SelfHostingDocs', () => {
     expect(document.querySelector('a[href="#monitoring"]')).toBeInTheDocument()
     expect(screen.getByRole('heading', { name: 'Monitoring and public status pages' })).toBeInTheDocument()
     expect(screen.getByText(/Caddy needs handle \/status\*, handle \/s\/\* and log \{ output discard \}/)).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: /monitoring reference/i })).toHaveAttribute(
+    expect(screen.getByRole('link', { name: /open monitoring documentation/i })).toHaveAttribute(
       'href',
-      'https://github.com/mauntingstudios/maunting-service-manager/blob/main/docs/monitoring.md',
+      '/docs/monitoring',
     )
 
     await i18n.changeLanguage('de')

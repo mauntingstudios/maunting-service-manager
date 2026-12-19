@@ -12,8 +12,8 @@ Die englische Fassung liegt unter [docs/passes.md](../passes.md). Im Panel steht
 
 Das Pass-Modul lässt sich jederzeit unter **Einstellungen → Allgemein** oder direkt im Kopf von **Einstellungen → Pässe** (`panel.settings.write`) umschalten.
 
-- **`passes_enabled = false`:** Alle Endpunkte unter `/api/passes*` antworten mit HTTP `404` (`Das Pass-Modul ist deaktiviert.`). `pass_entitlement_service.get_effective_pass_plan` gibt `None` zurück, wodurch sämtliche Kontingente wieder über die jeweiligen Rollen-Limits (`RoleAiLimit`, `RoleVaultQuota`, `RoleAiProjectQuota`, `RoleFrontendBuildQuota`) laufen.
-- **Oberflächen-Steuerung:** Web-Panel (`/passes`, `/paesse`), Maunting Smart System (`MSS`) und Maunting Pontis blenden Pass-Navigation aus; in den Privatsphäre-Einstellungen entfällt `social_show_passes` und öffentliche Profile liefern keinen `pass_summary`-Block aus.
+- **`passes_enabled = false`:** Alle Endpunkte unter `/api/passes*` antworten mit HTTP `404` (`Das Pass-Modul ist deaktiviert.`). `pass_entitlement_service.get_effective_pass_plan` gibt `None` zurück, wodurch sämtliche Kontingente wieder über die jeweiligen Rollen-Limits (`RoleAiLimit`, `RoleVaultQuota`, `RoleAiProjectQuota`, `RoleFrontendBuildQuota`, `RoleResourceQuota`, `RoleMonitoringQuota`, `RoleDomainQuota`, `RoleDocsQuota`) laufen.
+- **Oberflächen-Steuerung:** Web-Panel (`/pass`; `/passes` und `/paesse` leiten auf `/pass` um), Maunting Smart System (`MSS`) und Maunting Pontis blenden Pass-Navigation aus; in den Privatsphäre-Einstellungen entfällt `social_show_passes` und öffentliche Profile liefern keinen `pass_summary`-Block aus.
 
 ### Whitelabel-Namensregel
 
@@ -27,7 +27,7 @@ Beim Whitelabeling ersetzt MSM ausschließlich das Wort **`Maunting`** durch `br
 Bei aktivem Pass-System (`passes_enabled = true`) und vorhandenen `PassPlan`-Einträgen gilt:
 
 - **Rollen (`Role`)** steuern ausschließlich **Berechtigungen** (Zugriff auf Seiten, Serveraktionen und Verwaltungsbereiche).
-- **Pass-Stufen (`PassPlan`)** liefern als einzige Quelle (`pass_entitlement_service`) sämtliche Konto-**Kontingente und Vorteile**: KI-Token-Fenster, erlaubte KI-Modelle, Echtzeit-/Diktatminuten, Reasoning-Stufe, Memory-Limit, Tresor-Speicher, KI-Coding-Projekte, Frontend-Deploy-Builds, Server-Backup-Slots & -Speicher, automatische Backup-Zeitpläne, Lifetime-Server-Slots, Team-Limits, eigene Kosmetik-Uploads, Animationen sowie das Profil-Abzeichen.
+- **Pass-Stufen (`PassPlan`)** liefern als einzige Quelle (`pass_entitlement_service`) sämtliche Konto-**Kontingente und Vorteile**: KI-Token-Fenster, erlaubte KI-Modelle, Echtzeit-/Diktatminuten, Reasoning-Stufe, Memory-Limit, Tresor-Speicher, Mounting-Docs-Speicherlimit (`docs_storage_mb`), KI-Coding-Projekte, Frontend-Deploy-Builds, Server-Backup-Slots & -Speicher, automatische Backup-Zeitpläne, Lifetime-Server-Slots, Monitoring- und Domain-Grenzen, Team-Limits, eigene Kosmetik-Uploads, Animationen sowie das Profil-Abzeichen.
 - **Ein-Weg-Regel:** Auch die Free-Stufe liefert alle Mengen, Limits, Modellfreigaben, den Kontextdeckel und den Soft-Cap allein. Rollen-Kontingente werden bei aktivem Pass nie als Boden gemischt (kein `ohne_abo`, kein `is_default_fallback`). Erst `passes_enabled = false` schaltet wieder auf Rollen um; gespeicherte Werte bleiben erhalten.
 - **5-Stunden-Soft-Cap (`ai_soft_cap_downgrade` ↔ `soft_cap_downgrade`):** Ist der Soft-Cap aus, sperrt das 5-Stunden-Limit hart. Ist er an, weicht nur der Singra Router auf den Fallback-Pool aus, solange 24h-, 7d- und 30d-Limit frei sind. Direkte Einzel-Provider sperren beim 5h-Limit auch mit Soft-Cap hart.
 - **Sichtbare Kontingentsperre im KI-Chat:** Der Chat zeigt das erschöpfte Fenster als Banner (`role="status"`), sperrt Texteingabe, Diktat, Sprachmodus und Anhänge und nennt die exakte Freigabe-Uhrzeit aus `next_window_resets`. Nach Ablauf entsperrt er von selbst; das Modell bleibt wählbar.
@@ -59,18 +59,28 @@ Eine Pass-Stufe kann bestehende Rollen tragen (`pass_plan_roles`, Migration `202
 - **Höchstens 6 Stufen:** `MAX_PASS_PLANS = 6` gilt für alle Stufen, auch inaktive. Ein weiteres `POST /api/passes/admin/plans` antwortet mit HTTP `409`.
 - **Eindeutiger Slug:** Der Slug wird normalisiert (Kleinbuchstaben, Bindestriche) und ist ohne Rücksicht auf Groß-/Kleinschreibung eindeutig; ein doppelter Slug liefert HTTP `409`.
 - **Löschen nur ohne Abos:** `DELETE /api/passes/admin/plans/{plan_id}` antwortet mit HTTP `409`, solange irgendeine `UserPassSubscription` (aktiv, `past_due` oder historisch) auf die Stufe zeigt; stattdessen wird die Stufe deaktiviert. Die Standard-Free-Stufe lässt sich weder löschen noch deaktivieren (HTTP `422`).
-- **Rollen-Quota-Endpunkte gesperrt:** Solange `passes_enabled` aktiv ist, antworten die PUT-Routen der Rollen-Kontingente mit HTTP `409` (`PUT /api/ai/settings/role-limits/{role_id}`, `PUT /api/settings/tresor-speicher/{role_id}`, `PUT /api/roles/{role_id}/frontend-quota`, `PUT /api/roles/{role_id}/ai-project-quota`, `PUT /api/roles/{role_id}/resource-quota`). Kontingente werden dann nur in den Pass-Stufen gepflegt; Rollen legen nur Berechtigungen fest.
+- **Rollen-Quota-Endpunkte gesperrt:** Solange `passes_enabled` aktiv ist, antworten alle PUT-Routen der Rollen-Kontingente mit HTTP `409`:
+  - `PUT /api/ai/settings/role-limits/{role_id}`
+  - `PUT /api/settings/tresor-speicher/{role_id}`
+  - `PUT /api/roles/{role_id}/frontend-quota`
+  - `PUT /api/roles/{role_id}/ai-project-quota`
+  - `PUT /api/roles/{role_id}/resource-quota`
+  - `PUT /api/roles/{role_id}/monitoring-quota`
+  - `PUT /api/roles/{role_id}/domain-quota`
+  - `PUT /api/roles/{role_id}/docs-quota`
+  Kontingente werden dann nur in den Pass-Stufen gepflegt; Rollen legen nur Berechtigungen fest. Ist `passes_enabled = false`, werden alle Rollen-Limits zentral unter **Rollen (`/roles`)** bearbeitet (Reiter *Limits* mit einklappbaren Kategorien *KI*, *Tresor*, *Backups*, *Sonstiges* sowie eigener Reiter *Monitoring*). Die früheren Bereiche unter *Einstellungen → KI* und *Einstellungen → Tresor-Speicher* verlinken direkt dorthin.
+- **Mounting Docs im Pass- und Rollen-System:** Zwei globale Rechte trennen Nutzung und Bearbeitung: `docs.use` erlaubt Lesen und Exportieren, `docs.edit` erlaubt Anlegen, Bearbeiten, Duplizieren, Checkpoints und Wiederherstellen. Das Speicherlimit pro Konto (`PassPlan.docs_storage_mb` bei aktivem Pass, sonst `RoleDocsQuota.docs_storage_mb`; Owner unbegrenzt) summiert `state_bytes + asset_bytes + revision_bytes` über alle Teams eines Eigentümers (`docs_quota_service`). Bei Erreichen des Limits sperren alle Schreibpfade mit HTTP `507` (`DOCS_SPEICHER_VOLL`); Lesen, Exportieren und Löschen bleiben möglich. Die technischen Schutzgrenzen in `docs_service.py` gelten zusätzlich.
 
 ### Monats-/Jahres-Checkout, Geschenke & Stripe-Abgleich
 
-- **`GET /api/passes/overview`:** Liefert `brand_name`, alle aktiven `plans`, den aktuellen Abo-Status (`subscription`), Live-Verbrauchswerte (`usage` für KI-Monatstokens, Tresor-MB, aktive Lifetime-Server, eigene Kosmetik-Uploads), das dauerhafte `account_level`, `payment_mode` sowie gespeicherte `billing_defaults`.
+- **`GET /api/passes/overview`:** Liefert `brand_name`, alle aktiven `plans`, den aktuellen Abo-Status (`subscription`), Live-Verbrauchswerte (`usage` für KI-Monatstokens, Tresor-Bytes, Mounting-Docs-Bytes `docs_used_bytes`/`docs_quota_bytes`, KI-Projekte, aktive Lifetime-Server, eigene Kosmetik-Uploads), das dauerhafte `account_level`, `payment_mode` sowie gespeicherte `billing_defaults`.
 - **`POST /api/passes/checkout`:** Unterstützt `billing_interval` (`"month"` oder `"year"`), optionales Verschenken per `target_username` (Selbstbeschenkung wird mit HTTP `422` abgewiesen, unbekanntes Ziel mit `404`, deaktiviertes Ziel mit `403`), Shop-Gutscheine (`ShopCoupon`) und Rechnungsdaten (`ShopOrder`, `ShopOrderItem` mit `kind="pass"`, `ShopSubscription`). Die Rechnungsdaten sind optional: Rechnungs-E-Mail allein oder eine vollständige Anschrift (nur vollständig oder leer, sonst HTTP `422`). Produktiv erfolgt die Abrechnung wiederkehrend über Stripe (`stripe_service`); im Entwicklungsmodus (`settings.debug = True`) steht `use_demo` bereit.
 - **`POST /api/passes/cancel` & `/reactivate`:** Beendet das Abo zum Periodenende (`cancel_at_period_end = true`) oder reaktiviert es vorher wieder.
 - **Doppel-Abo-Schutz & Scheduler:** Ein partieller Unique-Index (`uq_user_pass_subs_active_user` auf `status IN ('active', 'past_due')`) verhindert zwei parallele aktive Pässe pro Konto. Stripe-Webhooks (`on_order_paid`, `sync_from_shop_subscription`, `on_order_refunded`) sowie der Scheduler (`expire_due_pass_subscriptions`) halten den Status automatisch synchron.
 
 ### Öffentliche Verkaufsseite im Shop (`/pass`) und Kasse (`/pass/kasse`)
 
-Der Hoster-Shop bietet eine öffentliche Pass-Seite, die ohne Konto funktioniert. Sie liegt im Shop-Layout und nutzt die Darstellung der eigenen Pass-Seite. Der Pass wird nur im Shop abgeschlossen; das Dashboard (`/passes`) zeigt Status und Verwaltung/Kündigung und verweist zum Kauf auf den Shop.
+Der Hoster-Shop bietet eine öffentliche Pass-Seite (`/pass`), die ohne Konto funktioniert. Die alten Pfade `/passes` und `/paesse` leiten auf `/pass` um. Sie liegt im Shop-Layout und nutzt die Darstellung der eigenen Pass-Seite (`PassShowcase.tsx`).
 
 - **Route:** `/pass` (`frontend/src/shop/pages/ShopPass.tsx`) und `/pass/kasse?plan=<id>&interval=month|year` (`frontend/src/shop/pages/ShopPassKasse.tsx`), nachgeladen neben den übrigen Shop-Routen in `App.tsx`. Der Shop-Kopf (`ShopKopf.tsx`), der Footer (`ShopRahmen.tsx`) und ein Teaser auf der Shop-Startseite (`ShopStart.tsx`) verweisen darauf — jeweils nur, solange `passes_enabled` aktiv ist.
 - **Gemeinsame Kasse:** Shop- und Pass-Checkout teilen sich `frontend/src/shop/components/ShopKasseRahmen.tsx` (gleiche Felder, optionale Rechnungsanschrift, optionale Gutscheine, gleiche Schritte bis zur Erfolgsmeldung). Passt spezifisch sind nur Produktzusammenfassung und Geschenk-Option; der frühere Dialog (`PassCheckoutDialog`) ist entfernt.
