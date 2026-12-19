@@ -525,3 +525,280 @@ export function AiActionProposalCard({
     </article>
   )
 }
+
+function summarizeProposalTarget(proposal: AiActionProposal): string {
+  const preview = proposal.preview as Record<string, unknown>
+  const parts = [
+    previewText(preview.name),
+    previewText(preview.server_name),
+    previewText(preview.path),
+    previewText(preview.username),
+    previewText(preview.domain),
+  ].filter(Boolean)
+  return parts[0] ?? ''
+}
+
+function formatDiffValue(value: unknown): string {
+  if (value === null || value === undefined) return '—'
+  if (typeof value === 'boolean') return value ? 'ja' : 'nein'
+  if (typeof value === 'number' || typeof value === 'string') return String(value)
+  try {
+    return JSON.stringify(value)
+  } catch {
+    return String(value)
+  }
+}
+
+function extractProposalDiffRows(proposal: AiActionProposal): string[] {
+  const p = proposal.preview as Record<string, unknown>
+  const rows: string[] = []
+  if (Array.isArray(p.changes)) {
+    for (const entry of p.changes) {
+      if (entry && typeof entry === 'object') {
+        const rec = entry as { field?: unknown; before?: unknown; after?: unknown }
+        if (typeof rec.field === 'string') {
+          rows.push(`${rec.field}: ${formatDiffValue(rec.before)} → ${formatDiffValue(rec.after)}`)
+        }
+      }
+    }
+  }
+  if (p.vault_storage_gb_before !== undefined || p.vault_storage_gb_after !== undefined) {
+    rows.push(
+      `vault_storage_gb: ${formatDiffValue(p.vault_storage_gb_before)} → ${formatDiffValue(p.vault_storage_gb_after)}`,
+    )
+  }
+  if (Array.isArray(p.permissions_added) && p.permissions_added.length > 0) {
+    rows.push(`+ ${p.permissions_added.join(', ')}`)
+  }
+  if (Array.isArray(p.permissions_removed) && p.permissions_removed.length > 0) {
+    rows.push(`− ${p.permissions_removed.join(', ')}`)
+  }
+  return rows.slice(0, 6)
+}
+
+export function AiActionBatchProposalCard({
+  proposals,
+  onChange,
+}: {
+  proposals: AiActionProposal[]
+  onChange: (proposal: AiActionProposal) => void
+}) {
+  const { t } = useTranslation()
+  const [busy, setBusy] = useState(false)
+  const [summary, setSummary] = useState<{
+    succeeded: number
+    executing: number
+    failed: number
+    rejected: number
+    items: Record<string, { status: string; error_code?: string | null }>
+  } | null>(null)
+  const [geheimnisse, setGeheimnisse] = useState<{ label: string; value: string }[]>([])
+
+  const hasIrreversible = proposals.some(
+    (p) => UNUMKEHRBAR.includes(p.tool_name) || p.preview.destructive === true,
+  )
+  const hasCritical = proposals.some((p) => p.preview.always_confirm === true)
+  const ids = proposals.map((p) => p.id)
+
+  const executeAll = async () => {
+    if (hasIrreversible) {
+      const accepted = await confirm({
+        title: t('ai.actions.batch.confirmTitle', { count: proposals.length }),
+        message: t('ai.actions.batch.confirmIrreversible', { count: proposals.length }),
+        confirmText: t('ai.actions.batch.approveAll'),
+        danger: true,
+      })
+      if (!accepted) return
+    }
+    setBusy(true)
+    try {
+      const resp = await aiApi.executeActionsBatch(ids)
+      const items: Record<string, { status: string; error_code?: string | null }> = {}
+      const secrets: { label: string; value: string }[] = []
+      for (const item of resp.results) {
+        items[item.id] = { status: item.status, error_code: item.error_code }
+        if (item.proposal) onChange(item.proposal)
+        const s = (item.result as { secrets?: { label: string; value: string }[] } | null)?.secrets
+        if (Array.isArray(s) && s.length) secrets.push(...s)
+      }
+      if (secrets.length) setGeheimnisse(secrets)
+      setSummary({
+        succeeded: resp.succeeded_count,
+        executing: resp.executing_count,
+        failed: resp.failed_count,
+        rejected: resp.rejected_count,
+        items,
+      })
+      if (resp.failed_count > 0) {
+        toast.warning(
+          t('ai.actions.batch.partialToast', {
+            succeeded: resp.succeeded_count + resp.executing_count,
+            failed: resp.failed_count,
+            total: resp.results.length,
+          }),
+        )
+      } else {
+        toast.success(
+          t('ai.actions.batch.executedToast', {
+            count: resp.succeeded_count + resp.executing_count,
+          }),
+        )
+      }
+    } catch (error: unknown) {
+      toast.error(error instanceof SanitizedApiError ? error.message : t('ai.actions.error'))
+      for (const id of ids) {
+        void aiApi.getAction(id).then(onChange).catch(() => undefined)
+      }
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const rejectAll = async () => {
+    setBusy(true)
+    try {
+      const resp = await aiApi.rejectActionsBatch(ids)
+      const items: Record<string, { status: string; error_code?: string | null }> = {}
+      for (const item of resp.results) {
+        items[item.id] = { status: item.status, error_code: item.error_code }
+        if (item.proposal) onChange(item.proposal)
+      }
+      setSummary({
+        succeeded: 0,
+        executing: 0,
+        failed: resp.failed_count,
+        rejected: resp.rejected_count,
+        items,
+      })
+      toast.success(t('ai.actions.batch.rejectedToast', { count: resp.rejected_count }))
+    } catch (error: unknown) {
+      toast.error(error instanceof SanitizedApiError ? error.message : t('ai.actions.error'))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <article
+      className={`border-l-2 border-y border-r rounded-r-xl pl-3 pr-3 py-3 space-y-3 transition-colors ${
+        hasIrreversible
+          ? 'border-l-status-destructive border-status-destructive/25 bg-status-destructive/5'
+          : 'border-l-primary border-outline-variant/25 bg-surface-container/60'
+      }`}
+      aria-label={t('ai.actions.batch.heading', { count: proposals.length })}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="min-w-0 flex flex-wrap items-center gap-2">
+          {hasIrreversible ? (
+            <AlertTriangle className="h-4 w-4 shrink-0 text-status-destructive" aria-hidden="true" />
+          ) : (
+            <ShieldCheck className="h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
+          )}
+          <h3 className="text-sm font-semibold text-on-surface">
+            {t('ai.actions.batch.heading', { count: proposals.length })}
+          </h3>
+          {hasCritical && (
+            <span className="rounded-full border border-status-warning/40 bg-status-warning/10 px-2 py-0.5 text-label-sm font-medium text-status-warning">
+              {t('ai.actions.batch.criticalBadge')}
+            </span>
+          )}
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button variant="secondary" size="sm" type="button" disabled={busy} onClick={() => void rejectAll()}>
+            {t('ai.actions.batch.rejectAll')}
+          </Button>
+          <Button
+            variant={hasIrreversible ? 'destructive' : 'primary'}
+            size="sm"
+            type="button"
+            disabled={busy}
+            onClick={() => void executeAll()}
+          >
+            {busy ? t('common.loading') : t('ai.actions.batch.approveAll')}
+          </Button>
+        </div>
+      </div>
+
+      {summary && (
+        <div className="rounded-lg border border-outline-variant/30 bg-surface-container-low/60 px-3 py-2 text-xs text-on-surface">
+          {summary.rejected > 0
+            ? t('ai.actions.batch.rejectedToast', { count: summary.rejected })
+            : t('ai.actions.batch.partialToast', {
+                succeeded: summary.succeeded + summary.executing,
+                failed: summary.failed,
+                total: proposals.length,
+              })}
+        </div>
+      )}
+
+      <ul className="space-y-2">
+        {proposals.map((p) => {
+          const Icon = TOOL_ICONS[p.tool_name] ?? Power
+          const target = summarizeProposalTarget(p)
+          const diffRows = extractProposalDiffRows(p)
+          const critical =
+            UNUMKEHRBAR.includes(p.tool_name) ||
+            p.preview.destructive === true ||
+            p.preview.always_confirm === true
+          const outcome = summary?.items[p.id]
+          return (
+            <li
+              key={p.id}
+              className="min-w-0 rounded-lg border border-outline-variant/25 bg-surface-container-lowest/50 p-2.5 text-xs"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="min-w-0 flex flex-wrap items-center gap-2">
+                  <Icon className="h-3.5 w-3.5 shrink-0 text-on-surface-variant" aria-hidden="true" />
+                  <span className="font-semibold text-on-surface">
+                    {t(`ai.actions.tools.${p.tool_name}`, p.tool_name)}
+                  </span>
+                  {target && (
+                    <span className="truncate font-mono text-label-sm text-on-surface-variant">
+                      {target}
+                    </span>
+                  )}
+                  {critical && (
+                    <span className="rounded border border-status-warning/40 bg-status-warning/10 px-1.5 py-0.5 text-label-sm font-medium text-status-warning">
+                      {t('ai.actions.batch.criticalBadge')}
+                    </span>
+                  )}
+                </div>
+                {outcome && (
+                  <span className="text-label-sm font-medium text-on-surface-variant">
+                    {outcome.status === 'failed'
+                      ? `${t('common.error')}${outcome.error_code ? `: ${outcome.error_code}` : ''}`
+                      : outcome.status}
+                  </span>
+                )}
+              </div>
+              {diffRows.length > 0 && (
+                <div className="mt-1.5 space-y-0.5 font-mono text-label-sm text-on-surface-variant">
+                  {diffRows.map((line, i) => (
+                    <div key={i} className="truncate">{line}</div>
+                  ))}
+                </div>
+              )}
+              {p.reason && (
+                <p className="mt-1 text-label-sm text-on-surface-variant">{p.reason}</p>
+              )}
+            </li>
+          )
+        })}
+      </ul>
+
+      {geheimnisse.map((geheimnis) => (
+        <div key={geheimnis.label} className="mt-2 pl-5">
+          <SecretOnce
+            label={geheimnis.label}
+            value={geheimnis.value}
+            onDismiss={() =>
+              setGeheimnisse((rest) =>
+                rest.filter((eintrag) => eintrag.label !== geheimnis.label),
+              )
+            }
+          />
+        </div>
+      ))}
+    </article>
+  )
+}

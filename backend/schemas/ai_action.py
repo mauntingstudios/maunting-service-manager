@@ -44,3 +44,24 @@ class AiActionExecuteRequest(BaseModel):
 class AiActionExecuteResponse(BaseModel):
     proposal: AiActionProposalResponse
     result: dict
+
+
+class AiActionBatchRequest(BaseModel):
+    proposal_ids: list[str] = Field(min_length=1, max_length=50)
+
+
+class AiActionBatchItemResult(BaseModel):
+    id: str
+    tool_name: str
+    status: str  # "succeeded" | "executing" | "failed" | "rejected" | "skipped"
+    proposal: AiActionProposalResponse | None = None
+    result: dict | None = None
+    error_code: str | None = None
+
+
+class AiActionBatchResponse(BaseModel):
+    results: list[AiActionBatchItemResult]
+    succeeded_count: int = 0
+    executing_count: int = 0
+    rejected_count: int = 0
+    failed_count: int = 0

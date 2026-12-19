@@ -3,7 +3,8 @@ import { ShieldAlert } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import { aiApi, type AiActionProposal } from '@/api/ai'
-import { AiActionProposalCard } from '../AiActionProposalCard'
+import { AiActionBatchProposalCard, AiActionProposalCard } from '../AiActionProposalCard'
+import { groupOpenProposalList } from '../proposalGrouping'
 
 /** Wie oft die Sprachansicht nach wartenden Karten fragt. */
 const ABFRAGE_MS = 3000
@@ -88,9 +89,13 @@ export function OffeneKarten({
         </h3>
       </div>
       <p className="text-xs text-on-surface-variant/70">{t('ai.voice.vorschlag.hint')}</p>
-      {karten.map((karte) => (
-        <AiActionProposalCard key={karte.id} proposal={karte} onChange={geaendert} />
-      ))}
+      {groupOpenProposalList(karten).map((slot) =>
+        slot.kind === 'batch' ? (
+          <AiActionBatchProposalCard key={slot.id} proposals={slot.proposals} onChange={geaendert} />
+        ) : (
+          <AiActionProposalCard key={slot.proposal.id} proposal={slot.proposal} onChange={geaendert} />
+        ),
+      )}
     </section>
   )
 }

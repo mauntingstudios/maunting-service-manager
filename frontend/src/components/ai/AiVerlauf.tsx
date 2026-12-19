@@ -10,7 +10,8 @@ import type {
   AiToolPlanAufruf,
   AiToolUse,
 } from '@/api/ai'
-import { AiActionProposalCard } from './AiActionProposalCard'
+import { AiActionBatchProposalCard, AiActionProposalCard } from './AiActionProposalCard'
+import { groupPendingProposalsByRun } from './proposalGrouping'
 import { AiMarkdown } from './AiMarkdown'
 import { AiQuestionCard } from './AiQuestionCard'
 import { AiReasoningBlock } from './AiReasoningBlock'
@@ -852,7 +853,17 @@ export function AiVerlauf({ entries, laufendeWerkzeuge, onProposalChange }: {
   const { t } = useTranslation()
   return (
     <div className="space-y-4">
-      {entries.map((entry) => {
+      {groupPendingProposalsByRun(entries).map((slot) => {
+        if (slot.kind === 'batch') {
+          return (
+            <AiActionBatchProposalCard
+              key={slot.id}
+              proposals={slot.proposals}
+              onChange={onProposalChange}
+            />
+          )
+        }
+        const entry = slot.entry
         if (entry.kind === 'compacted') {
           return (
             <div key={entry.id} className="flex items-center gap-3 py-2">

@@ -205,6 +205,41 @@ export const chatApi = {
     body: JSON.stringify({ confirmation_token: confirmationToken }),
     timeoutMs: 0,
   }),
+  executeActionsBatch: (proposalIds: string[]) => api<{
+    results: Array<{
+      id: string
+      tool_name: string
+      status: 'succeeded' | 'executing' | 'failed' | 'rejected' | 'skipped'
+      proposal?: AiActionProposal | null
+      result?: Record<string, unknown> | null
+      error_code?: string | null
+    }>
+    succeeded_count: number
+    executing_count: number
+    rejected_count: number
+    failed_count: number
+  }>('/ai/actions/batch/execute', {
+    method: 'POST',
+    body: JSON.stringify({ proposal_ids: proposalIds }),
+    timeoutMs: 0,
+  }),
+  rejectActionsBatch: (proposalIds: string[]) => api<{
+    results: Array<{
+      id: string
+      tool_name: string
+      status: 'succeeded' | 'executing' | 'failed' | 'rejected' | 'skipped'
+      proposal?: AiActionProposal | null
+      result?: Record<string, unknown> | null
+      error_code?: string | null
+    }>
+    succeeded_count: number
+    executing_count: number
+    rejected_count: number
+    failed_count: number
+  }>('/ai/actions/batch/reject', {
+    method: 'POST',
+    body: JSON.stringify({ proposal_ids: proposalIds }),
+  }),
   listAutonomyGrants: () => api<AiAutonomyGrant[]>('/ai/autonomy'),
   /**
    * Freigabe anlegen oder ändern. Es gibt bewusst kein Löschen: abgeschaltet

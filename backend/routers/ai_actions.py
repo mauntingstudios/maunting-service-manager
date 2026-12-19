@@ -14,6 +14,9 @@ from models.ai_conversation import ARTEN
 from models.ai_run import BEENDET
 from models.dis_text import vorab_entschluesselt
 from schemas.ai_action import (
+    AiActionBatchItemResult,
+    AiActionBatchRequest,
+    AiActionBatchResponse,
     AiActionConfirmationResponse,
     AiActionExecuteRequest,
     AiActionExecuteResponse,
@@ -382,4 +385,207 @@ def reject_action(
         db.rollback()
         _lauf_wecken(db, run_id)
         raise _state_error(exc) from exc
+
+
+def _dedupe_ids(ids: list[str]) -> list[str]:
+    seen: set[str] = set()
+    out: list[str] = []
+    for raw in ids:
+        pid = str(raw).strip()
+        if pid and pid not in seen:
+            seen.add(pid)
+            out.append(pid)
+    return out
+
+
+@router.post(
+    "/actions/batch/execute",
+    response_model=AiActionBatchResponse,
+)
+def execute_actions_batch(
+    payload: AiActionBatchRequest,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_global("ai.chat.use")),
+    _: None = Depends(verify_csrf),
+) -> AiActionBatchResponse:
+    """Bestaetigt und fuehrt mehrere offene Vorschlaege gesammelt aus.
+
+    Jeder Eintrag laeuft durch dieselben Einzelpruefungen (`confirm_proposal` +
+    `execute_proposal`): Besitz, Berechtigung, Einmal-Token, Mutex, Audit und
+    Transaktionssicherheit. Ein einzelner Fehler bricht die restlichen Punkte
+    nicht ab und wird je Eintrag zurueckgegeben.
+    """
+    results: list[AiActionBatchItemResult] = []
+    run_ids: set[str] = set()
+    succeeded = 0
+    executing = 0
+    failed = 0
+
+    for proposal_id in _dedupe_ids(payload.proposal_ids):
+        tool_name = ""
+        try:
+            vorab = ai_proposal_service.owned_proposal(db, proposal_id, user)
+            if vorab is None:
+                failed += 1
+                results.append(
+                    AiActionBatchItemResult(
+                        id=proposal_id,
+                        tool_name="",
+                        status="failed",
+                        error_code="AI_ACTION_NOT_FOUND",
+                    )
+                )
+                continue
+            tool_name = vorab.tool_name
+            if vorab.run_id:
+                run_ids.add(vorab.run_id)
+            if vorab.status != "proposed":
+                failed += 1
+                results.append(
+                    AiActionBatchItemResult(
+                        id=proposal_id,
+                        tool_name=tool_name,
+                        status="skipped",
+                        proposal=proposal_response(vorab),
+                        error_code="AI_ACTION_NOT_PROPOSED",
+                    )
+                )
+                continue
+            _, confirmation_token = ai_proposal_service.confirm_proposal(
+                db, proposal_id=proposal_id, user=user
+            )
+            proposal, res = ai_proposal_service.execute_proposal(
+                db,
+                proposal_id=proposal_id,
+                user=user,
+                confirmation_token=confirmation_token,
+            )
+            if proposal.run_id:
+                run_ids.add(proposal.run_id)
+            if proposal.status == "executing":
+                executing += 1
+                item_status = "executing"
+            else:
+                succeeded += 1
+                item_status = "succeeded"
+            results.append(
+                AiActionBatchItemResult(
+                    id=proposal_id,
+                    tool_name=proposal.tool_name,
+                    status=item_status,
+                    proposal=proposal_response(proposal),
+                    result=res,
+                )
+            )
+        except ai_action_errors.AiActionStateError as exc:
+            db.rollback()
+            failed += 1
+            aktuell = None
+            try:
+                refreshed = ai_proposal_service.owned_proposal(db, proposal_id, user)
+                if refreshed is not None:
+                    aktuell = proposal_response(refreshed)
+                    tool_name = tool_name or refreshed.tool_name
+            except Exception:
+                aktuell = None
+            results.append(
+                AiActionBatchItemResult(
+                    id=proposal_id,
+                    tool_name=tool_name,
+                    status="failed",
+                    proposal=aktuell,
+                    error_code=exc.code,
+                )
+            )
+        except DisSidecarError:
+            db.rollback()
+            failed += 1
+            results.append(
+                AiActionBatchItemResult(
+                    id=proposal_id,
+                    tool_name=tool_name,
+                    status="failed",
+                    error_code="AI_ACTION_STORE_UNAVAILABLE",
+                )
+            )
+
+    for run_id in run_ids:
+        _lauf_wecken(db, run_id)
+
+    return AiActionBatchResponse(
+        results=results,
+        succeeded_count=succeeded,
+        executing_count=executing,
+        failed_count=failed,
+    )
+
+
+@router.post(
+    "/actions/batch/reject",
+    response_model=AiActionBatchResponse,
+)
+def reject_actions_batch(
+    payload: AiActionBatchRequest,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_global("ai.chat.use")),
+    _: None = Depends(verify_csrf),
+) -> AiActionBatchResponse:
+    """Lehnt mehrere offene Vorschlaege gesammelt ab."""
+    results: list[AiActionBatchItemResult] = []
+    run_ids: set[str] = set()
+    rejected = 0
+    failed = 0
+
+    for proposal_id in _dedupe_ids(payload.proposal_ids):
+        tool_name = ""
+        try:
+            vorab = ai_proposal_service.owned_proposal(db, proposal_id, user)
+            if vorab is None:
+                failed += 1
+                results.append(
+                    AiActionBatchItemResult(
+                        id=proposal_id,
+                        tool_name="",
+                        status="failed",
+                        error_code="AI_ACTION_NOT_FOUND",
+                    )
+                )
+                continue
+            tool_name = vorab.tool_name
+            if vorab.run_id:
+                run_ids.add(vorab.run_id)
+            proposal = ai_proposal_service.reject_proposal(
+                db, proposal_id=proposal_id, user=user
+            )
+            if proposal.run_id:
+                run_ids.add(proposal.run_id)
+            rejected += 1
+            results.append(
+                AiActionBatchItemResult(
+                    id=proposal_id,
+                    tool_name=proposal.tool_name,
+                    status="rejected",
+                    proposal=proposal_response(proposal),
+                )
+            )
+        except ai_action_errors.AiActionStateError as exc:
+            db.rollback()
+            failed += 1
+            results.append(
+                AiActionBatchItemResult(
+                    id=proposal_id,
+                    tool_name=tool_name,
+                    status="failed",
+                    error_code=exc.code,
+                )
+            )
+
+    for run_id in run_ids:
+        _lauf_wecken(db, run_id)
+
+    return AiActionBatchResponse(
+        results=results,
+        rejected_count=rejected,
+        failed_count=failed,
+    )
 
