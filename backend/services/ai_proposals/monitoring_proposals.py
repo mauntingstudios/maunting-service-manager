@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session
 from models import (
     MonitoringAlertChannel,
     MonitoringStatusIncident,
+    MonitoringStatusPage,
     MonitoringTarget,
     Server,
     User,
@@ -205,6 +206,52 @@ def _http_to_state(exc: HTTPException) -> AiActionStateError:
     return AiActionStateError("AI_ACTION_EXECUTION_FAILED")
 
 
+def _find_status_page(
+    db: Session, *, scope: str, user: User
+) -> MonitoringStatusPage | None:
+    """Liest die vorhandene Statusseite strikt schreibfrei (kein DB-Insert beim Vorschlagsbau)."""
+    if scope == "operator":
+        return (
+            db.query(MonitoringStatusPage)
+            .filter(MonitoringStatusPage.scope == "operator")
+            .first()
+        )
+    return (
+        db.query(MonitoringStatusPage)
+        .filter(
+            MonitoringStatusPage.scope == "customer",
+            MonitoringStatusPage.owner_user_id == user.id,
+        )
+        .first()
+    )
+
+
+def _preview_scalar(field: str, value: Any) -> Any:
+    """Redigiert Textfelder fuer die Vorschau-Karte; andere Typen bleiben unveraendert."""
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    text = redact_sensitive_text(str(value))
+    limit = 240 if field in ("description", "summary") else 160
+    return text[:limit]
+
+
+def _build_changes(
+    fields: list[str],
+    before_values: dict[str, Any],
+    after_values: dict[str, Any],
+) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    for field in fields:
+        rows.append(
+            {
+                "field": field,
+                "before": _preview_scalar(field, before_values.get(field)),
+                "after": _preview_scalar(field, after_values.get(field)),
+            }
+        )
+    return rows
+
+
 def require_scope_access(db: Session, user: User, scope: str) -> None:
     """Prueft KI-Recht + Modulschalter + Fachrecht fuer Statusseite/Vorfall/Alarmkanal."""
     if not permission_service.has_global_permission(db, user, "ai.monitoring.manage"):
@@ -240,15 +287,15 @@ def require_target_access(
         if not monitoring_customer_enabled(db=db):
             raise AiActionValidationError("Kunden-Monitoring ist deaktiviert")
         sid = _positive_int(server_id, "server_id")
-        server = db.get(Server, sid)
-        if server is None or not permission_service.has_server_permission(
-            db, user, sid, "server.view"
-        ):
-            raise AiActionValidationError("Server nicht gefunden")
+        # Exakt dasselbe Recht wie die REST-Endpunkte in routers/monitoring.py
+        # (kein zusaetzliches server.view erzwingen).
         if not permission_service.has_server_permission(
             db, user, sid, "server.monitoring.manage"
         ):
             raise AiActionValidationError("AI-Aktion ist nicht erlaubt")
+        server = db.get(Server, sid)
+        if server is None:
+            raise AiActionValidationError("Server nicht gefunden")
         return server
     raise AiActionValidationError("'scope' muss 'operator' oder 'customer' sein")
 
@@ -405,6 +452,11 @@ def propose_monitoring_status_page_payload(
                 )
             except HTTPException as exc:
                 raise _http_to_validation(exc) from exc
+        existing_page = _find_status_page(db, scope=scope, user=user)
+        before_map = {
+            field: (getattr(existing_page, field, None) if existing_page is not None else None)
+            for field in fields_set
+        }
         updates = {field: getattr(req, field) for field in fields_set}
         payload: dict[str, Any] = {
             "action": "update",
@@ -417,12 +469,12 @@ def propose_monitoring_status_page_payload(
             "action": "update",
             "scope": scope,
             "target": "Betreiber-Statusseite" if scope == "operator" else "Kunden-Statusseite",
+            "changes": _build_changes(fields_set, before_map, updates),
             "restart_required": False,
         }
-        if "title" in updates and updates["title"] is not None:
-            preview["title"] = redact_sensitive_text(str(updates["title"]))[:160]
-        if "published" in updates and updates["published"] is not None:
-            preview["published"] = bool(updates["published"])
+        for field in _STATUS_PAGE_UPDATE_FIELDS:
+            if field in updates and updates[field] is not None:
+                preview[field] = _preview_scalar(field, updates[field])
         return payload, preview
 
     if action == "set_domain":
@@ -441,6 +493,8 @@ def propose_monitoring_status_page_payload(
             raise _http_to_validation(exc) from exc
         if not normalized:
             raise AiActionValidationError("'domain' ist ungueltig")
+        existing_page = _find_status_page(db, scope=scope, user=user)
+        old_domain = existing_page.custom_domain if existing_page is not None else None
         payload = {"action": "set_domain", "scope": scope, "domain": normalized}
         preview = {
             "operation": "monitoring_status_page",
@@ -448,6 +502,7 @@ def propose_monitoring_status_page_payload(
             "scope": scope,
             "domain": normalized,
             "target": normalized,
+            "changes": [{"field": "domain", "before": old_domain, "after": normalized}],
             "restart_required": False,
         }
         return payload, preview
@@ -459,12 +514,8 @@ def propose_monitoring_status_page_payload(
                 raise AiActionValidationError(
                     "Eigene Domains sind in deiner aktuellen Stufe nicht freigeschaltet."
                 )
-        page = (
-            status_page_service.ensure_operator_page(db)
-            if scope == "operator"
-            else status_page_service.ensure_customer_page(db, user)
-        )
-        if not page.custom_domain:
+        page = _find_status_page(db, scope=scope, user=user)
+        if page is None or not page.custom_domain:
             raise AiActionValidationError("Keine eigene Domain fuer diese Statusseite konfiguriert.")
         payload = {"action": "verify_domain", "scope": scope}
         preview = {
@@ -478,15 +529,21 @@ def propose_monitoring_status_page_payload(
         return payload, preview
 
     # remove_domain
+    existing_page = _find_status_page(db, scope=scope, user=user)
+    old_domain = existing_page.custom_domain if existing_page is not None else None
     payload = {"action": "remove_domain", "scope": scope}
     preview = {
         "operation": "monitoring_status_page",
         "action": "remove_domain",
         "scope": scope,
-        "target": "Betreiber-Statusseite" if scope == "operator" else "Kunden-Statusseite",
+        "target": old_domain
+        or ("Betreiber-Statusseite" if scope == "operator" else "Kunden-Statusseite"),
         "destructive": True,
         "restart_required": False,
     }
+    if old_domain:
+        preview["domain"] = old_domain
+        preview["changes"] = [{"field": "domain", "before": old_domain, "after": None}]
     return payload, preview
 
 
@@ -687,6 +744,7 @@ def propose_monitoring_incident_payload(
         "incident_id": incident.id,
         "title": redact_sensitive_text(incident.title)[:160],
         "status": req_upd.status,
+        "changes": [{"field": "status", "before": incident.status, "after": req_upd.status}],
         "restart_required": False,
     }
     if req_upd.message:
@@ -824,7 +882,7 @@ def propose_monitoring_target_payload(
             monitoring_target_service._clean_text(
                 req.name, field="Name", max_length=120, required=True
             )
-            probe_type, _, _ = monitoring_target_service._validate_target_fields(
+            probe_type, norm_host, norm_url = monitoring_target_service._validate_target_fields(
                 req.probe_type,
                 allowed_probe_types=allowed_probes,
                 target_url=req.target_url,
@@ -847,10 +905,26 @@ def propose_monitoring_target_payload(
             "scope": scope,
             "name": redact_sensitive_text(req.name)[:120],
             "probe_type": probe_type,
+            "check_interval_seconds": req.check_interval_seconds,
+            "timeout_seconds": req.timeout_seconds,
             "public_visible": bool(req.public_visible),
             "enabled": bool(req.enabled),
             "restart_required": False,
         }
+        if norm_url:
+            preview["target_url"] = _preview_scalar("target_url", norm_url)
+        if norm_host:
+            preview["target_host"] = norm_host
+        if req.target_port is not None:
+            preview["target_port"] = req.target_port
+        for thresh in (
+            "alert_failure_threshold",
+            "alert_recovery_threshold",
+            "alert_cooldown_seconds",
+        ):
+            val = getattr(req, thresh, None)
+            if val is not None:
+                preview[thresh] = val
         if server is not None:
             preview["server_name"] = server.name
         return payload, preview
@@ -914,24 +988,46 @@ def propose_monitoring_target_payload(
         except HTTPException as exc:
             raise _http_to_validation(exc) from exc
 
+        after_data = {k: getattr(req_upd, k) for k in fields_set}
+        before_data = {k: getattr(target, k, None) for k in fields_set}
         payload = {
             "action": "update",
             "scope": scope,
             "target_id": target.id,
             "fields_set": fields_set,
-            "data": {k: getattr(req_upd, k) for k in fields_set},
+            "data": after_data,
         }
         if server is not None:
             payload["server_id"] = server.id
+        display_name = (
+            after_data["name"]
+            if "name" in after_data and after_data["name"] is not None
+            else target.name
+        )
         preview = {
             "operation": "monitoring_target",
             "action": "update",
             "scope": scope,
             "target_id": target.id,
-            "name": redact_sensitive_text(req_upd.name or target.name)[:120],
-            "probe_type": req_upd.probe_type or target.probe_type,
+            "name": redact_sensitive_text(str(display_name))[:120],
+            "probe_type": candidate_type,
+            "changes": _build_changes(fields_set, before_data, after_data),
             "restart_required": False,
         }
+        for field in (
+            "target_url",
+            "target_host",
+            "target_port",
+            "check_interval_seconds",
+            "timeout_seconds",
+            "enabled",
+            "public_visible",
+            "alert_failure_threshold",
+            "alert_recovery_threshold",
+            "alert_cooldown_seconds",
+        ):
+            if field in after_data and after_data[field] is not None:
+                preview[field] = _preview_scalar(field, after_data[field])
         if server is not None:
             preview["server_name"] = server.name
         return payload, preview
@@ -954,6 +1050,12 @@ def propose_monitoring_target_payload(
         "destructive": True,
         "restart_required": False,
     }
+    if target.target_url:
+        preview["target_url"] = _preview_scalar("target_url", target.target_url)
+    if target.target_host:
+        preview["target_host"] = target.target_host
+    if target.target_port is not None:
+        preview["target_port"] = target.target_port
     if server is not None:
         preview["server_name"] = server.name
     return payload, preview
@@ -1207,6 +1309,21 @@ def propose_monitoring_alert_channel_payload(
                 except DiscordWebhookValidationError as exc:
                     raise AiActionValidationError(str(exc)) from None
 
+        channel_changes: list[dict[str, Any]] = []
+        for field in updates:
+            if field == "webhook_url":
+                # Webhook-URL niemals ungeschuetzt in der Vorschau ausgeben.
+                channel_changes.append(
+                    {"field": "webhook_url", "before": "••••", "after": "•••• (neu)"}
+                )
+            else:
+                channel_changes.append(
+                    {
+                        "field": field,
+                        "before": _preview_scalar(field, getattr(channel, field, None)),
+                        "after": _preview_scalar(field, updates[field]),
+                    }
+                )
         payload = {
             "action": "update",
             "scope": channel.scope,
@@ -1224,6 +1341,7 @@ def propose_monitoring_alert_channel_payload(
                 str(updates.get("label") if "label" in updates else (channel.label or ""))
             )[:120]
             or None,
+            "changes": channel_changes,
             "restart_required": False,
         }
         if "enabled" in updates:

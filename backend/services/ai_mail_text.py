@@ -435,11 +435,29 @@ async def verfassen(
         if eigener is not None:
             await eigener.aclose()
 
+    kaputter_aufruf = next(
+        (ruf for ruf in usage.tool_calls if getattr(ruf, "parse_error", None)),
+        None,
+    )
+    aufruf = next(
+        (
+            ruf
+            for ruf in usage.tool_calls
+            if ruf.name == WERKZEUG_NAME and not getattr(ruf, "parse_error", None)
+        ),
+        None,
+    )
+    if aufruf is None and kaputter_aufruf is not None:
+        logger.info(
+            "KI-Mailtext unparsebarer Werkzeugaufruf (%s) parse_error=%s",
+            anlass,
+            kaputter_aufruf.parse_error,
+        )
+        _abrechnen(request_id, provider, usage, geschaetzt, gescheitert=True)
+        return None
+
     _abrechnen(request_id, provider, usage, geschaetzt, gescheitert=False)
 
-    aufruf = next(
-        (ruf for ruf in usage.tool_calls if ruf.name == WERKZEUG_NAME), None
-    )
     if aufruf is None:
         logger.info("KI-Mailtext ohne Werkzeugaufruf, fester Text (%s)", anlass)
         return None

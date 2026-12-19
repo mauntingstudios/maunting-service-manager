@@ -37,7 +37,6 @@ from services.ai_tools.base import (
     _RATIONALE_REQUIRED,
     _RATIONALE_SCHEMA,
     _function,
-    _visible_servers,
 )
 from services.panel_settings_service import (
     monitoring_customer_enabled,
@@ -154,15 +153,14 @@ def lies_monitoring_uebersicht(
             raise AiActionValidationError("'server_id' ist ungueltig")
         if req_scope == "operator":
             raise AiActionValidationError("'server_id' ist nur fuer scope=customer zulaessig")
-        server = db.get(Server, req_server_id)
-        if server is None or not permission_service.has_server_permission(
-            db, user, req_server_id, "server.view"
-        ):
-            raise AiActionValidationError("Server nicht gefunden")
+        # Exakt dasselbe Recht wie die REST-Endpunkte in routers/monitoring.py
+        # (kein zusaetzliches server.view erzwingen).
         if not permission_service.has_server_permission(
             db, user, req_server_id, "server.monitoring.manage"
         ):
             raise AiActionValidationError("Monitoring-Einsicht fuer diesen Server ist nicht erlaubt")
+        if db.get(Server, req_server_id) is None:
+            raise AiActionValidationError("Server nicht gefunden")
 
     if req_scope == "operator":
         if not has_op:
@@ -321,11 +319,14 @@ def lies_monitoring_uebersicht(
             if req_server_id is not None:
                 allowed_server_ids = [req_server_id]
             else:
+                # Server mit server.monitoring.manage auflisten, auch ohne server.view
+                # (entspricht den REST-Routen in routers/monitoring.py).
+                all_server_ids = [sid for (sid,) in db.query(Server.id).all()]
                 allowed_server_ids = [
-                    s.id
-                    for s in _visible_servers(db, user)
+                    sid
+                    for sid in all_server_ids
                     if permission_service.has_server_permission(
-                        db, user, s.id, "server.monitoring.manage"
+                        db, user, sid, "server.monitoring.manage"
                     )
                 ]
             if allowed_server_ids:

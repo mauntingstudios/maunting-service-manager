@@ -416,3 +416,316 @@ async def test_engine_recovers_from_unknown_and_malformed_tool_calls(
     )
     assert last_msg is not None
     assert "Alles klar, ich antworte direkt im Text." in (last_msg.content or "")
+
+
+# ── 6. Obergrenze bei wiederholten kaputten Tool-Runden (Fund 5) ─────────────
+
+
+@pytest.mark.asyncio
+async def test_engine_stops_after_repeated_malformed_tool_rounds_at_round_budget(
+    db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Wiederholte kaputte Tool-Runden muessen am Rundenbudget sauber enden."""
+    user, provider, conv = _setup_engine_user(db)
+    seen_choices: list[object] = []
+
+    async def fake_stream(
+        _client, *, provider, api_key, messages, usage: StreamUsage, tool_choice=None, **kwargs
+    ):
+        del provider, api_key, messages, kwargs
+        seen_choices.append(tool_choice)
+        usage.total_tokens = 10
+        if tool_choice == "none":
+            yield StreamChunk("content", "Schlussantwort nach Rundenlimit.")
+            return
+        usage.tool_calls = [
+            ProviderToolCall(
+                id=f"c_bad_{len(seen_choices)}",
+                name="propose_monitoring_incident",
+                arguments={},
+                parse_error="invalid_json",
+            )
+        ]
+
+    monkeypatch.setattr(ai_stream_service, "stream_chat_completion", fake_stream)
+    monkeypatch.setattr("services.ai_stream.engine.MAX_TOOL_ROUNDS", 3, raising=False)
+    monkeypatch.setattr("services.ai_stream.types.MAX_TOOL_ROUNDS", 3, raising=False)
+
+    run, fehler = ai_stream_service.lauf_beginnen(
+        db,
+        user=user,
+        conversation=conv,
+        provider=provider,
+        request_id=uuid4(),
+        content="Bitte lege einen Vorfall an.",
+        reasoning=False,
+    )
+    assert fehler is None and run is not None
+    ai_run_broker.eroeffnen(run.id)
+    await ai_stream_service.segment_ausfuehren(run.id, client=object())
+
+    db.expire_all()
+    refreshed_run = db.get(AiRun, run.id)
+    assert refreshed_run is not None
+    assert refreshed_run.status == "completed"
+    # Nach Erreichen des Budgets wird die Schlussrunde mit tool_choice="none" erzwungen.
+    assert seen_choices[-1] == "none"
+    assert len(seen_choices) <= 25
+
+
+# ── 7. Ueberschreiten von MAX_CORRUPT_SSE_FRAMES (Fund 5) ────────────────────
+
+
+@pytest.mark.asyncio
+async def test_adapters_fail_when_exceeding_max_corrupt_sse_frames() -> None:
+    """Mehr als MAX_CORRUPT_SSE_FRAMES kaputte Frames brechen auch mit gueltigen Frames ab."""
+    from services.openai_compatible_adapter import MAX_CORRUPT_SSE_FRAMES
+
+    bad = ["{kaputt"] * (MAX_CORRUPT_SSE_FRAMES + 1)
+
+    # OpenAI-kompatibel
+    compat_body = _sse_lines(
+        json.dumps({"choices": [{"delta": {"content": "ok"}, "finish_reason": None}]}),
+        *bad,
+        "[DONE]",
+    )
+    with pytest.raises(AiProviderRequestError) as err1:
+        async for _ in stream_chat_completion(
+            _FakeHttpClient(compat_body),
+            provider=_provider("openrouter"),
+            api_key="sk-test",
+            messages=[{"role": "user", "content": "hi"}],
+            usage=StreamUsage(),
+        ):
+            pass
+    assert err1.value.code == "AI_PROVIDER_PROTOCOL_ERROR"
+
+    # OpenAI Responses HTTP
+    resp_body = _sse_lines(
+        json.dumps({"type": "response.output_text.delta", "delta": "ok"}),
+        *bad,
+        json.dumps({"type": "response.completed", "response": {"usage": {}}}),
+    )
+    with pytest.raises(AiProviderRequestError) as err2:
+        async for _ in stream_responses_http(
+            _FakeHttpClient(resp_body),
+            provider=_provider("openai", "gpt-5"),
+            api_key="sk-test",
+            messages=[{"role": "user", "content": "hi"}],
+            usage=StreamUsage(),
+        ):
+            pass
+    assert err2.value.code == "AI_PROVIDER_PROTOCOL_ERROR"
+
+    # Anthropic Messages
+    anth_body = _sse_lines(
+        json.dumps({"type": "message_start", "message": {"usage": {"input_tokens": 5}}}),
+        *bad,
+        json.dumps({"type": "message_stop"}),
+    )
+    with pytest.raises(AiProviderRequestError) as err3:
+        async for _ in stream_messages(
+            _FakeHttpClient(anth_body),
+            provider=_provider("anthropic", "claude-sonnet-4-6"),
+            api_key="sk-test",
+            messages=[{"role": "user", "content": "hi"}],
+            usage=StreamUsage(),
+        ):
+            pass
+    assert err3.value.code == "AI_PROVIDER_PROTOCOL_ERROR"
+
+    # OpenAI Responses WebSocket
+    session = OpenAiResponsesWsSession("https://api.openai.com/v1", "sk-test")
+    session._ws = _FakeWs([
+        json.dumps({"type": "response.output_text.delta", "delta": "ok"}),
+        *bad,
+        json.dumps({"type": "response.completed", "response": {"id": "resp_1", "usage": {}}}),
+    ])
+
+    async def _noop_connect():
+        return None
+
+    session.connect = _noop_connect  # type: ignore[method-assign]
+    with pytest.raises(AiProviderRequestError) as err4:
+        async for _ in session.stream_turn({"model": "gpt-5"}, StreamUsage()):
+            pass
+    assert err4.value.code == "AI_PROVIDER_PROTOCOL_ERROR"
+
+
+# ── 8. Direkte Nutzer von stream_chat_completion/_formular (Fund 1) ──────────
+
+
+@pytest.mark.asyncio
+async def test_gedaechtnis_schreiber_treats_parse_error_as_failure_and_keeps_mark(
+    db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Kaputtes Tool-JSON im Gedächtnis-Schreiber: kein Erfolg, Marke bleibt, gescheitert=True."""
+    from services import ai_gedaechtnis_schreiber
+
+    user, provider, _ = _setup_engine_user(db)
+    billed: list[bool] = []
+    mark_advanced = {"called": False}
+
+    vorb = SimpleNamespace(
+        request_id=uuid4(),
+        provider=provider,
+        api_key=None,
+        modell=provider.default_model,
+        messages=[{"role": "user", "content": "Test"}],
+        preise=(None, None, None),
+        eingabe=10,
+        bereiche={},
+        kandidaten={},
+    )
+
+    async def fake_stream(
+        _client, *, provider, api_key, messages, usage: StreamUsage, **kwargs
+    ):
+        del provider, api_key, messages, kwargs
+        usage.tool_calls = [
+            ProviderToolCall(
+                id="call_mem_bad",
+                name=ai_gedaechtnis_schreiber.WERKZEUG_NAME,
+                arguments={},
+                parse_error="invalid_json",
+            )
+        ]
+        if False:
+            yield StreamChunk("content", "")
+
+    def fake_abrechnen(
+        _db, _request_id, _usage, _aufruf, *, gescheitert: bool, **kwargs
+    ) -> None:
+        del kwargs
+        billed.append(gescheitert)
+
+    monkeypatch.setattr(ai_gedaechtnis_schreiber, "_vorbereiten", lambda *_a, **_kw: vorb)
+    monkeypatch.setattr(ai_gedaechtnis_schreiber, "stream_chat_completion", fake_stream)
+    monkeypatch.setattr(ai_gedaechtnis_schreiber, "_abrechnen", fake_abrechnen)
+
+    from datetime import datetime, timezone
+
+    auftrag = ai_gedaechtnis_schreiber.Auftrag(
+        user_id=user.id,
+        provider_id=provider.id,
+        zeilen=(),
+        seit=datetime.now(timezone.utc),
+    )
+    ergebnis = await ai_gedaechtnis_schreiber.schreiben(
+        auftrag,
+        abschluss=lambda _db, _erg: mark_advanced.__setitem__("called", True),
+    )
+    assert ergebnis.status == "fehler"
+    assert billed == [True]
+    assert mark_advanced["called"] is False
+
+
+@pytest.mark.asyncio
+async def test_gedaechtnis_pflege_treats_parse_error_as_failure(
+    db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Kaputtes Tool-JSON in der Gedächtnis-Pflege zaehlt als Fehler ohne Abschluss."""
+    from services import ai_gedaechtnis_pflege, ai_gedaechtnis_schreiber
+
+    user, provider, _ = _setup_engine_user(db)
+    billed: list[bool] = []
+    closed = {"called": False}
+
+    vorb = SimpleNamespace(
+        request_id=uuid4(),
+        zahler_id=user.id,
+        provider=provider,
+        api_key=None,
+        modell=provider.default_model,
+        messages=[{"role": "user", "content": "Pflege"}],
+        preise=(None, None, None),
+        eingabe=10,
+        posten=[],
+        bis=None,
+    )
+
+    async def fake_stream(
+        _client, *, provider, api_key, messages, usage: StreamUsage, **kwargs
+    ):
+        del provider, api_key, messages, kwargs
+        usage.tool_calls = [
+            ProviderToolCall(
+                id="call_pflege_bad",
+                name=ai_gedaechtnis_pflege.WERKZEUG["function"]["name"],
+                arguments={},
+                parse_error="invalid_json",
+            )
+        ]
+        if False:
+            yield StreamChunk("content", "")
+
+    def fake_abrechnen(
+        _db, _request_id, _usage, _aufruf, *, gescheitert: bool, **kwargs
+    ) -> None:
+        del kwargs
+        billed.append(gescheitert)
+
+    monkeypatch.setattr(ai_gedaechtnis_pflege, "_vorbereiten", lambda *_a, **_kw: vorb)
+    monkeypatch.setattr(ai_gedaechtnis_schreiber, "stream_chat_completion", fake_stream)
+    monkeypatch.setattr(ai_gedaechtnis_schreiber, "_abrechnen", fake_abrechnen)
+    monkeypatch.setattr(
+        ai_gedaechtnis_pflege,
+        "_abschliessen",
+        lambda *_a, **_kw: closed.__setitem__("called", True),
+    )
+
+    res = await ai_gedaechtnis_pflege._lauf(f"user:{user.id}", 0)
+    assert res.status == "fehler"
+    assert billed == [True]
+    assert closed["called"] is False
+
+
+@pytest.mark.asyncio
+async def test_ai_mail_text_treats_parse_error_as_failure(
+    db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Kaputtes Tool-JSON in ai_mail_text rechnet als Fehler ab und gibt None zurueck."""
+    from services import ai_mail_text
+
+    user, provider, _ = _setup_engine_user(db)
+    billed: list[bool] = []
+
+    async def fake_stream(
+        _client, *, provider, api_key, messages, usage: StreamUsage, **kwargs
+    ):
+        del provider, api_key, messages, kwargs
+        usage.tool_calls = [
+            ProviderToolCall(
+                id="call_mail_bad",
+                name=ai_mail_text.WERKZEUG_NAME,
+                arguments={},
+                parse_error="invalid_json",
+            )
+        ]
+        if False:
+            yield StreamChunk("content", "")
+
+    monkeypatch.setattr(ai_mail_text, "stream_chat_completion", fake_stream)
+    monkeypatch.setattr(
+        ai_mail_text,
+        "_vorbereiten",
+        lambda *_a, **_kw: (provider, None, [{"role": "user", "content": "Test"}], uuid4(), 10),
+    )
+    monkeypatch.setattr(
+        ai_mail_text,
+        "_abrechnen",
+        lambda _rid, _prov, _usage, _est, *, gescheitert: billed.append(gescheitert),
+    )
+
+    res = await ai_mail_text.verfassen(
+        user_id=user.id,
+        anlass="test",
+        fakten="Server laeuft.",
+        client=object(),
+    )
+    assert res is None
+    assert billed == [True]

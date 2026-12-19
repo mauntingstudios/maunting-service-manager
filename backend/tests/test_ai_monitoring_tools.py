@@ -35,7 +35,7 @@ from services import (
     monitoring_alert_channel_service,
     permission_catalog,
 )
-from services.ai_action_errors import AiActionValidationError
+from services.ai_action_errors import AiActionStateError, AiActionValidationError
 from services.auth_service import AuthService
 from services.panel_settings_service import PanelSettingsService
 from services.role_service import set_user_roles
@@ -929,4 +929,429 @@ def test_role_ai_tools_cover_ai_monitoring_manage_and_respect_pass_rule(db: Sess
             conv,
             "propose_role_set",
             {"role_id": role.id, "monitoring_max_endpoints": 10},
+        )
+
+
+# ── Review-Funde 2, 3, 4 & 5 ────────────────────────────────────────────────
+
+
+def test_monitoring_previews_show_real_target_data_and_before_after_changes(
+    db: Session,
+) -> None:
+    """Fund 2: Bestaetigungskarte zeigt echte Zieldaten und Aenderungen alt -> neu, Webhooks maskiert."""
+    import json
+
+    operator = _make_user(
+        db,
+        prefix="prev_op",
+        global_perms=("ai.monitoring.manage", "monitoring.operator.manage"),
+    )
+    conv = _conversation(db, operator)
+
+    # 1) Statusseite update: Beschreibung + Schwellwerte + changes alt -> neu
+    _, sp_exec, _ = _propose_confirm_execute(
+        db,
+        operator,
+        conv,
+        "propose_monitoring_status_page",
+        {
+            "action": "update",
+            "scope": "operator",
+            "title": "Alt-Titel",
+            "description": "Alte Beschreibung",
+            "alert_failure_threshold": 3,
+        },
+    )
+    assert sp_exec.status == "succeeded"
+
+    sp_upd_prop = _create_proposal(
+        db,
+        operator,
+        conv,
+        "propose_monitoring_status_page",
+        {
+            "action": "update",
+            "scope": "operator",
+            "title": "Neu-Titel",
+            "description": "Neue Beschreibung",
+            "alert_failure_threshold": 5,
+            "alert_recovery_threshold": 2,
+            "alert_cooldown_seconds": 600,
+        },
+    )
+    sp_preview = json.loads(sp_upd_prop.preview_json)
+    assert sp_preview["description"] == "Neue Beschreibung"
+    assert sp_preview["alert_failure_threshold"] == 5
+    assert sp_preview["alert_recovery_threshold"] == 2
+    assert sp_preview["alert_cooldown_seconds"] == 600
+    sp_changes = {c["field"]: c for c in sp_preview["changes"]}
+    assert sp_changes["title"] == {"field": "title", "before": "Alt-Titel", "after": "Neu-Titel"}
+    assert sp_changes["description"] == {
+        "field": "description",
+        "before": "Alte Beschreibung",
+        "after": "Neue Beschreibung",
+    }
+    assert sp_changes["alert_failure_threshold"] == {
+        "field": "alert_failure_threshold",
+        "before": 3,
+        "after": 5,
+    }
+
+    # 2) Pruefziel create (HTTP) + create (TCP): echte Zieldaten und Schwellwerte
+    t_http_prop = _create_proposal(
+        db,
+        operator,
+        conv,
+        "propose_monitoring_target",
+        {
+            "action": "create",
+            "scope": "operator",
+            "name": "API Check",
+            "probe_type": "http",
+            "target_url": "https://api.example.com/health",
+            "check_interval_seconds": 60,
+            "timeout_seconds": 5,
+            "alert_failure_threshold": 4,
+            "alert_recovery_threshold": 2,
+            "alert_cooldown_seconds": 300,
+        },
+    )
+    t_http_preview = json.loads(t_http_prop.preview_json)
+    assert t_http_preview["target_url"] == "https://api.example.com/health"
+    assert t_http_preview["check_interval_seconds"] == 60
+    assert t_http_preview["timeout_seconds"] == 5
+    assert t_http_preview["alert_failure_threshold"] == 4
+    assert t_http_preview["alert_recovery_threshold"] == 2
+    assert t_http_preview["alert_cooldown_seconds"] == 300
+
+    _, tok = ai_proposal_service.confirm_proposal(db, user=operator, proposal_id=t_http_prop.id)
+    ai_proposal_service.execute_proposal(
+        db, user=operator, proposal_id=t_http_prop.id, confirmation_token=tok
+    )
+    target = (
+        db.query(MonitoringTarget)
+        .filter(MonitoringTarget.name == "API Check")
+        .first()
+    )
+    assert target is not None
+
+    t_tcp_prop = _create_proposal(
+        db,
+        operator,
+        conv,
+        "propose_monitoring_target",
+        {
+            "action": "create",
+            "scope": "operator",
+            "name": "TCP Check",
+            "probe_type": "tcp",
+            "target_host": "status.example.com",
+            "target_port": 443,
+        },
+    )
+    t_tcp_preview = json.loads(t_tcp_prop.preview_json)
+    assert t_tcp_preview["target_host"] == "status.example.com"
+    assert t_tcp_preview["target_port"] == 443
+
+    # 3) Pruefziel update: neuer Name + changes alt -> neu
+    t_upd_prop = _create_proposal(
+        db,
+        operator,
+        conv,
+        "propose_monitoring_target",
+        {
+            "action": "update",
+            "scope": "operator",
+            "target_id": target.id,
+            "name": "API Check Neu",
+            "target_url": "https://api.example.com/v2/health",
+            "alert_failure_threshold": 6,
+            "enabled": False,
+        },
+    )
+    t_upd_preview = json.loads(t_upd_prop.preview_json)
+    assert t_upd_preview["name"] == "API Check Neu"
+    t_changes = {c["field"]: c for c in t_upd_preview["changes"]}
+    assert t_changes["name"] == {"field": "name", "before": "API Check", "after": "API Check Neu"}
+    assert t_changes["target_url"] == {
+        "field": "target_url",
+        "before": "https://api.example.com/health",
+        "after": "https://api.example.com/v2/health",
+    }
+    assert t_changes["alert_failure_threshold"] == {
+        "field": "alert_failure_threshold",
+        "before": 4,
+        "after": 6,
+    }
+    assert t_changes["enabled"] == {"field": "enabled", "before": True, "after": False}
+
+    # 4) Alarmkanal Discord update: changes maskiert Webhook, niemals Klartext-Token
+    secret_old = "https://discord.com/api/webhooks/111/OldSecretTokenABC"
+    secret_new = "https://discord.com/api/webhooks/222/NewSecretTokenXYZ"
+    with patch(
+        "services.ai_proposals.monitoring_proposals.validate_discord_webhook_url",
+        side_effect=lambda u: u,
+    ), patch(
+        "services.monitoring_alert_channel_service.validate_discord_webhook_url",
+        side_effect=lambda u: u,
+    ):
+        _, _, _ = _propose_confirm_execute(
+            db,
+            operator,
+            conv,
+            "propose_monitoring_alert_channel",
+            {
+                "action": "create",
+                "scope": "operator",
+                "channel_type": "discord_webhook",
+                "label": "Ops Alt",
+                "webhook_url": secret_old,
+            },
+        )
+        ch = db.query(MonitoringAlertChannel).filter(MonitoringAlertChannel.label == "Ops Alt").first()
+        assert ch is not None
+        ch_upd_prop = _create_proposal(
+            db,
+            operator,
+            conv,
+            "propose_monitoring_alert_channel",
+            {
+                "action": "update",
+                "scope": "operator",
+                "channel_id": ch.id,
+                "label": "Ops Neu",
+                "webhook_url": secret_new,
+            },
+        )
+    ch_preview_raw = ch_upd_prop.preview_json
+    assert "OldSecretTokenABC" not in ch_preview_raw
+    assert "NewSecretTokenXYZ" not in ch_preview_raw
+    ch_preview = json.loads(ch_preview_raw)
+    ch_changes = {c["field"]: c for c in ch_preview["changes"]}
+    assert ch_changes["label"] == {"field": "label", "before": "Ops Alt", "after": "Ops Neu"}
+    assert ch_changes["webhook_url"]["before"] == "••••"
+    assert "••••" in ch_changes["webhook_url"]["after"]
+
+
+def test_customer_target_tools_work_with_server_monitoring_manage_without_server_view(
+    db: Session,
+) -> None:
+    """Fund 3: Kunde mit server.monitoring.manage (OHNE server.view) kann Ziele lesen und anlegen."""
+    customer = _make_user(
+        db,
+        prefix="noview_cust",
+        global_perms=("ai.chat.use", "ai.monitoring.manage"),
+    )
+    srv = _make_server(db, name="only-monitoring-srv")
+    # Explizit NUR server.monitoring.manage, KEIN server.view!
+    _grant_server_perms(db, customer, srv, "server.monitoring.manage")
+    conv = _conversation(db, customer)
+
+    _, created, _ = _propose_confirm_execute(
+        db,
+        customer,
+        conv,
+        "propose_monitoring_target",
+        {
+            "action": "create",
+            "scope": "customer",
+            "server_id": srv.id,
+            "name": "Ohne View Ziel",
+            "probe_type": "process",
+        },
+    )
+    assert created.status == "succeeded"
+
+    overview_all = ai_action_service.execute_read_tool(
+        db,
+        user=customer,
+        tool_name="read_monitoring_overview",
+        arguments={"scope": "customer", "section": "targets"},
+    )
+    assert any(t["name"] == "Ohne View Ziel" for t in overview_all["customer"]["targets"])
+
+    overview_srv = ai_action_service.execute_read_tool(
+        db,
+        user=customer,
+        tool_name="read_monitoring_overview",
+        arguments={"scope": "customer", "section": "targets", "server_id": srv.id},
+    )
+    assert len(overview_srv["customer"]["targets"]) == 1
+
+
+def test_status_page_verify_and_rejected_proposals_create_no_db_row(db: Session) -> None:
+    """Fund 4: Vorschlagsbau (insb. verify_domain) erzeugt keine Statusseiten-Zeile in der DB."""
+    customer = _make_user(
+        db,
+        prefix="noside_cust",
+        global_perms=("ai.chat.use", "ai.monitoring.manage", "monitoring.status_page.manage"),
+    )
+    conv = _conversation(db, customer)
+
+    def _cust_pages_count() -> int:
+        return (
+            db.query(MonitoringStatusPage)
+            .filter(
+                MonitoringStatusPage.scope == "customer",
+                MonitoringStatusPage.owner_user_id == customer.id,
+            )
+            .count()
+        )
+
+    assert _cust_pages_count() == 0
+
+    with pytest.raises(AiActionValidationError):
+        _create_proposal(
+            db,
+            customer,
+            conv,
+            "propose_monitoring_status_page",
+            {"action": "verify_domain", "scope": "customer"},
+        )
+    assert _cust_pages_count() == 0
+
+    prop = _create_proposal(
+        db,
+        customer,
+        conv,
+        "propose_monitoring_status_page",
+        {"action": "update", "scope": "customer", "title": "Abgelehnter Entwurf"},
+    )
+    assert _cust_pages_count() == 0
+    ai_proposal_service.reject_proposal(db, proposal_id=prop.id, user=customer)
+    assert _cust_pages_count() == 0
+
+
+def test_permission_revoked_and_switch_disabled_after_proposal_block_execution(
+    db: Session,
+) -> None:
+    """Fund 5: Rechteentzug oder deaktivierter Modulschalter nach Vorschlagsbau blockt mit AI_ACTION_ACCESS_REVOKED."""
+    operator = _make_user(
+        db,
+        prefix="rev_op",
+        global_perms=("ai.chat.use", "ai.monitoring.manage", "monitoring.operator.manage"),
+    )
+    conv = _conversation(db, operator)
+
+    # 1) Rechteentzug zwischen Vorschlag und Bestaetigung
+    prop1 = _create_proposal(
+        db,
+        operator,
+        conv,
+        "propose_monitoring_incident",
+        {
+            "action": "create",
+            "scope": "operator",
+            "title": "Nach Entzug",
+            "impact": "minor",
+            "status": "investigating",
+        },
+    )
+    set_user_roles(db, operator, [])
+    db.commit()
+    with pytest.raises(AiActionStateError) as err1:
+        ai_proposal_service.confirm_proposal(db, proposal_id=prop1.id, user=operator)
+    assert err1.value.code == "AI_ACTION_ACCESS_REVOKED"
+
+    # 2) Modulschalter nach Vorschlag und Bestaetigung abgeschaltet -> Ausfuehrung geblockt
+    operator2 = _make_user(
+        db,
+        prefix="sw_op",
+        global_perms=("ai.chat.use", "ai.monitoring.manage", "monitoring.operator.manage"),
+    )
+    conv2 = _conversation(db, operator2)
+    prop2 = _create_proposal(
+        db,
+        operator2,
+        conv2,
+        "propose_monitoring_status_page",
+        {"action": "update", "scope": "operator", "title": "Nach Abschalten"},
+    )
+    _, token2 = ai_proposal_service.confirm_proposal(db, proposal_id=prop2.id, user=operator2)
+    _set_switch(db, "monitoring_operator_enabled", False)
+    with pytest.raises(AiActionStateError) as err2:
+        ai_proposal_service.execute_proposal(
+            db, proposal_id=prop2.id, user=operator2, confirmation_token=token2
+        )
+    assert err2.value.code == "AI_ACTION_ACCESS_REVOKED"
+
+
+def test_domain_permission_without_ai_monitoring_manage_rejected_for_each_write_tool(
+    db: Session,
+) -> None:
+    """Fund 5: Fachrecht ohne ai.monitoring.manage wird fuer jedes Schreibwerkzeug einzeln abgewiesen."""
+    op_no_ai = _make_user(
+        db,
+        prefix="dom_only_op",
+        global_perms=("ai.chat.use", "monitoring.operator.manage"),
+    )
+    cust_no_ai = _make_user(
+        db,
+        prefix="dom_only_cust",
+        global_perms=("ai.chat.use", "monitoring.status_page.manage"),
+    )
+    srv = _make_server(db, name="dom-only-srv")
+    _grant_server_perms(db, cust_no_ai, srv, "server.monitoring.manage")
+
+    op_conv = _conversation(db, op_no_ai)
+    cust_conv = _conversation(db, cust_no_ai)
+
+    # Vorfall ohne ai.monitoring.manage
+    with pytest.raises(AiActionValidationError):
+        _create_proposal(
+            db,
+            op_no_ai,
+            op_conv,
+            "propose_monitoring_incident",
+            {
+                "action": "create",
+                "scope": "operator",
+                "title": "Unzulaessig",
+                "impact": "minor",
+                "status": "investigating",
+            },
+        )
+    # Pruefziel (Betreiber & Kunde) ohne ai.monitoring.manage
+    with pytest.raises(AiActionValidationError):
+        _create_proposal(
+            db,
+            op_no_ai,
+            op_conv,
+            "propose_monitoring_target",
+            {
+                "action": "create",
+                "scope": "operator",
+                "name": "Unzulaessig",
+                "probe_type": "http",
+                "target_url": "https://example.com",
+            },
+        )
+    with pytest.raises(AiActionValidationError):
+        _create_proposal(
+            db,
+            cust_no_ai,
+            cust_conv,
+            "propose_monitoring_target",
+            {
+                "action": "create",
+                "scope": "customer",
+                "server_id": srv.id,
+                "name": "Unzulaessig",
+                "probe_type": "process",
+            },
+        )
+    # Alarmkanal ohne ai.monitoring.manage
+    with pytest.raises(AiActionValidationError):
+        _create_proposal(
+            db,
+            op_no_ai,
+            op_conv,
+            "propose_monitoring_alert_channel",
+            {
+                "action": "create",
+                "scope": "operator",
+                "channel_type": "email",
+                "label": "Unzulaessig",
+                "email_address": "ops@example.com",
+            },
         )

@@ -149,6 +149,16 @@ export interface AiToolPlanAufruf {
  * erwartete Wirkung aus einer bereits gerenderten Karte — ausgerechnet auf der,
  * mit der ein Schreibvorgang freigegeben wird.
  */
+export interface AiActionProposalChange {
+  field: string
+  before?: unknown
+  after?: unknown
+}
+
+export interface AiActionProposalPreview extends Record<string, unknown> {
+  changes?: AiActionProposalChange[]
+}
+
 export interface AiActionProposal {
   id: string
   conversation_id: string
@@ -156,7 +166,7 @@ export interface AiActionProposal {
   server_id: number | null
   tool_name: AiWriteTool | (string & {})
   proposal_type?: 'read' | 'worker' | 'write'
-  preview: Record<string, unknown>
+  preview: AiActionProposalPreview
   expected_revision: string | null
   requires_confirmation: boolean
   /** True heisst: kein Mensch hat zugestimmt. Muss sichtbar anders aussehen. */
