@@ -23,6 +23,11 @@ import {
   type CheckoutAdressePayload,
 } from '@/components/passes/CheckoutBillingFields'
 
+import {
+  CheckoutWiderrufCheckboxen,
+  type CheckoutWiderrufState,
+} from '@/components/passes/CheckoutWiderrufCheckboxen'
+
 export const APP_DEEPLINK_MUSTER = /^(maunting|msm):\/\/\S+$/i
 
 export type KassenAdresse = CheckoutAdressePayload
@@ -31,6 +36,7 @@ export interface KassenZahlungsdaten {
   adresse: KassenAdresse
   gutscheinCode?: string
   idempotencyKey: string
+  widerruf: CheckoutWiderrufState
 }
 
 export type KassenZahlungErgebnis = { orderNumber: string } | { weitergeleitet: true }
@@ -107,6 +113,8 @@ export function ShopKasseRahmen({
   const [gutscheinBusy, setGutscheinBusy] = useState(false)
   const [fehler, setFehler] = useState('')
   const [busy, setBusy] = useState(false)
+  const [immediateExecution, setImmediateExecution] = useState(false)
+  const [withdrawalLoss, setWithdrawalLoss] = useState(false)
   const submittingRef = useRef(false)
   const orderIdempotencyKeyRef = useRef<string | null>(null)
   const [erfolg, setErfolg] = useState<string | null>(null)
@@ -168,6 +176,13 @@ export function ShopKasseRahmen({
     orderIdempotencyKeyRef.current = null
   }, [resetKey, adresse, gutscheinVorschau?.code])
 
+  useEffect(() => {
+    setImmediateExecution(false)
+    setWithdrawalLoss(false)
+  }, [resetKey])
+
+  const widerrufOk = immediateExecution && withdrawalLoss
+
   const gutscheinAbzug = gutscheinVorschau?.valid ? gutscheinVorschau.discount_cents : 0
   const endSumme = Math.max(0, basisSumme - gutscheinAbzug)
   const redirectZiel = encodeURIComponent(`${location.pathname}${location.search}`)
@@ -189,6 +204,10 @@ export function ShopKasseRahmen({
       setFehler(t(`shop.kasse.${problem}`))
       return
     }
+    if (!widerrufOk) {
+      setFehler(t('shop.kasse.widerruf.fehler'))
+      return
+    }
     const extraFehler = vorAbsenden?.() ?? null
     if (extraFehler) {
       setFehler(extraFehler)
@@ -206,6 +225,10 @@ export function ShopKasseRahmen({
         adresse: checkoutAdresseZuPayload(adresse),
         ...(gutscheinVorschau?.valid ? { gutscheinCode: gutscheinVorschau.code } : {}),
         idempotencyKey,
+        widerruf: {
+          confirm_immediate_execution: true,
+          confirm_withdrawal_loss: true,
+        },
       })
       if ('weitergeleitet' in ergebnis) {
         weitergeleitet = true
@@ -349,13 +372,28 @@ export function ShopKasseRahmen({
                 </div>
               )}
 
+              <CheckoutWiderrufCheckboxen
+                idPrefix="kasse"
+                immediateExecution={immediateExecution}
+                withdrawalLoss={withdrawalLoss}
+                onImmediateExecutionChange={setImmediateExecution}
+                onWithdrawalLossChange={setWithdrawalLoss}
+                disabled={busy}
+              />
+
               {fehler && (
                 <p role="alert" className="text-sm font-medium text-status-destructive">
                   {fehler}
                 </p>
               )}
 
-              <Button type="submit" variant="primary" size="lg" className="w-full" disabled={busy}>
+              <Button
+                type="submit"
+                variant="primary"
+                size="lg"
+                className="w-full"
+                disabled={busy || !widerrufOk}
+              >
                 {busy ? t('shop.kasse.laeuft') : t('shop.kasse.zahlen')}
               </Button>
             </form>

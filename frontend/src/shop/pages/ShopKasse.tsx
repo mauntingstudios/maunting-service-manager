@@ -401,10 +401,10 @@ export function ShopKasse() {
         )
 
         try {
-          const stripe = await shopOrderApi.checkout(
-            order.id,
-            APP_DEEPLINK_MUSTER.test(appReturn) ? { return_url: appReturn } : undefined,
-          )
+          const stripe = await shopOrderApi.checkout(order.id, {
+            ...(APP_DEEPLINK_MUSTER.test(appReturn) ? { return_url: appReturn } : {}),
+            ...daten.widerruf,
+          })
           if (!isSafeHttpUrl(stripe.checkout_url)) {
             throw new SanitizedApiError(t('shop.kasse.fehler'), { status: 502 })
           }

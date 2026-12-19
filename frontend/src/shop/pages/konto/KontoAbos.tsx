@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import {
@@ -14,6 +14,7 @@ import {
   Zustandsflaeche,
 } from '@maunting/ui'
 import { SanitizedApiError } from '@/api/client'
+import { getPassesOverview, type PassesOverviewResponse } from '@/api/passes'
 import {
   createIdempotencyKey,
   shopCatalogApi,
@@ -21,7 +22,13 @@ import {
   type ShopPublicPolicyDto,
   shopOrderApi,
 } from '@/api/shop'
+import {
+  formatPassSubscriptionStatus,
+  usePassSubscriptionActions,
+} from '@/components/passes/passSubscriptionActions'
 import { still } from '@/lib/still'
+import { usePublicSettingsStore } from '@/stores/publicSettingsStore'
+import { usePassSummaryStore } from '@/stores/passSummaryStore'
 import { shopFehlerText } from '../../fehler'
 import { shopApi } from '../../api/shopApi'
 import type {
@@ -35,8 +42,11 @@ import { isSafeHttpUrl } from '../../safeUrl'
 import { KONTO_WEGE } from '../../kontoWege'
 
 export function KontoAbos() {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const locale = i18n.language || 'de-DE'
+  const passesEnabled = usePublicSettingsStore((s) => s.passes_enabled)
   const [abos, setAbos] = useState<{ subscriptions: Subscription[]; entitlements: Entitlement[] } | null>(null)
+  const [passOverview, setPassOverview] = useState<PassesOverviewResponse | null>(null)
   const [bestaetigeAboId, setBestaetigeAboId] = useState<string | null>(null)
   const [deletionMode, setDeletionMode] = useState<SubscriptionDeletionMode>('grace_period')
   const [confirmServerName, setConfirmServerName] = useState('')
@@ -98,13 +108,24 @@ export function KontoAbos() {
     }
   }
 
-  const neuladen = async () => {
+  const neuladen = useCallback(async () => {
     const [subscriptions, entitlements] = await Promise.all([
       shopApi.listSubscriptions(),
       shopApi.listEntitlements(),
     ])
     setAbos({ subscriptions, entitlements })
-  }
+    if (passesEnabled && typeof getPassesOverview === 'function') {
+      try {
+        const ov = await getPassesOverview()
+        setPassOverview(ov)
+        if (ov) usePassSummaryStore.getState().setFromOverview(ov)
+      } catch (err: unknown) {
+        still(err, 'kontoAbos.passOverview')
+      }
+    }
+  }, [passesEnabled])
+
+  const passActions = usePassSubscriptionActions(neuladen)
 
   async function verlaengernAusfuehren(
     abo: Subscription,
@@ -186,6 +207,22 @@ export function KontoAbos() {
       .catch(() => {
         if (aktiv) setAbos({ subscriptions: [], entitlements: [] })
       })
+    if (passesEnabled && typeof getPassesOverview === 'function') {
+      const overviewPromise = getPassesOverview()
+      if (overviewPromise && typeof overviewPromise.then === 'function') {
+        void overviewPromise
+          .then((ov) => {
+            if (!aktiv || !ov) return
+            setPassOverview(ov)
+            usePassSummaryStore.getState().setFromOverview(ov)
+          })
+          .catch(() => {
+            if (aktiv) setPassOverview(null)
+          })
+      }
+    } else {
+      setPassOverview(null)
+    }
     shopCatalogApi
       .getPublicPolicy?.()
       .then((policy) => {
@@ -195,7 +232,7 @@ export function KontoAbos() {
     return () => {
       aktiv = false
     }
-  }, [])
+  }, [passesEnabled])
 
   async function kuendigenAusfuehren(abo: Subscription) {
     setFehler(null)
@@ -280,7 +317,16 @@ export function KontoAbos() {
     return <p className="text-sm text-on-surface-variant">{t('shop.konto.laedt')}</p>
   }
 
-  if (abos.subscriptions.length === 0 && abos.entitlements.length === 0) {
+  const passSub = passOverview?.subscription ?? null
+  const sichtbareSubscriptions = passSub
+    ? abos.subscriptions.filter((s) => !(s.gameType ?? '').startsWith('pass:'))
+    : abos.subscriptions
+
+  if (
+    !passSub &&
+    sichtbareSubscriptions.length === 0 &&
+    abos.entitlements.length === 0
+  ) {
     return (
       <Zustandsflaeche
         art="leer"
@@ -325,7 +371,99 @@ export function KontoAbos() {
             {fehler}
           </p>
         )}
-        {abos.subscriptions.map((abo) => {
+        {passSub && (
+          <div
+            data-testid="konto-pass-subscription-card"
+            className="msm-card space-y-3 rounded-2xl border border-outline-variant/30 bg-surface-container-low/80 p-4"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex min-w-0 items-start gap-2.5">
+                <span
+                  aria-hidden="true"
+                  className={`mt-1.5 h-2.5 w-2.5 shrink-0 rounded-full ${
+                    passSub.status === 'active'
+                      ? 'bg-status-success'
+                      : passSub.status === 'past_due'
+                        ? 'bg-status-warning'
+                        : 'bg-outline'
+                  }`}
+                />
+                <div className="min-w-0">
+                  <p className="font-headline text-sm font-semibold text-on-surface">
+                    {passOverview?.brand_name} · {passSub.plan_name}
+                  </p>
+                  <p
+                    className={`mt-1 text-xs ${
+                      passSub.cancel_at_period_end
+                        ? 'text-status-warning'
+                        : 'text-on-surface-variant'
+                    }`}
+                  >
+                    {formatPassSubscriptionStatus(passSub, t, locale)}
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2.5">
+                <Badge variant="default">
+                  {passSub.billing_interval === 'year'
+                    ? t('passes.interval.yearly')
+                    : t('passes.interval.monthly')}
+                </Badge>
+                {passSub.cancel_at_period_end && passSub.status !== 'cancelled' && (
+                  <Badge variant="warning">
+                    {t('shop.konto.abos.kuendigungVorgemerkt')}
+                  </Badge>
+                )}
+                <Badge
+                  variant={
+                    passSub.status === 'active'
+                      ? 'success'
+                      : passSub.status === 'past_due'
+                        ? 'warning'
+                        : 'default'
+                  }
+                >
+                  {passSub.status === 'active'
+                    ? t('shop.konto.status.aboActive')
+                    : passSub.status === 'past_due'
+                      ? t('shop.konto.status.aboPastDue')
+                      : t('shop.konto.status.aboCancelled')}
+                </Badge>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-outline-variant/25 pt-3">
+              <Link to="/pass" className="text-xs font-medium text-primary hover:underline">
+                {t('dashboard.passesOpen')}
+              </Link>
+              <div className="flex flex-wrap items-center gap-2">
+                {passSub.can_reactivate && (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    disabled={passActions.subBusy}
+                    onClick={() => void passActions.handleReactivateSubscription()}
+                  >
+                    {t('passes.subscription.reactivateButton')}
+                  </Button>
+                )}
+                {passSub.can_cancel && (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    disabled={passActions.subBusy}
+                    onClick={() => void passActions.handleCancelSubscription(passSub)}
+                  >
+                    {t('passes.subscription.cancelButton')}
+                  </Button>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+        {sichtbareSubscriptions.map((abo) => {
           const kannVerlaengern =
             abo.status !== 'cancelled' &&
             abo.billingMode !== 'lifetime' &&

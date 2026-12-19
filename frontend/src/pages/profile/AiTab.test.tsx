@@ -224,7 +224,7 @@ describe('Profil → KI', () => {
       const passLink = screen.getByRole('link', {
         name: i18n.t('ai.usage.viewPassAction', { brand: 'CloudForge Pass' }),
       })
-      expect(passLink).toHaveAttribute('href', '/passes')
+      expect(passLink).toHaveAttribute('href', '/pass')
     } finally {
       usePublicSettingsStore.setState(DEFAULT_PUBLIC_SETTINGS)
     }

@@ -165,7 +165,7 @@ export function ProfileAppearanceDialog({
               {t('profile.appearance.emptySlot')}{' '}
               {passesEnabled && (
                 <Link
-                  to="/passes"
+                  to="/pass"
                   onClick={() => onOpenChange(false)}
                   className="font-medium text-primary hover:underline"
                 >

@@ -256,7 +256,7 @@ describe('Topbar', () => {
       expect(screen.queryByRole('button', { name: i18n.t('shop.kopf.shopLink') })).toBeNull()
 
       fireEvent.click(passButton)
-      expect(screen.getByTestId('standort')).toHaveTextContent('/passes')
+      expect(screen.getByTestId('standort')).toHaveTextContent('/pass')
 
       fireEvent.click(screen.getByRole('button', { name: i18n.t('mss.app.menueOeffnen') }))
       const blatt = screen.getByRole('dialog', { name: i18n.t('shell.mainNavigation') })

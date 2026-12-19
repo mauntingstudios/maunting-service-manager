@@ -205,7 +205,11 @@ def test_checkout_stripe_promotion_code_and_redirect_validation(
             f"/api/shop/orders/{order_c['id']}/checkout",
             cookies=user_cookies,
             headers={"X-CSRF-Token": user_csrf_token},
-            json={"return_url": "https://evil.example/steal"},
+            json={
+                "return_url": "https://evil.example/steal",
+                "confirm_immediate_execution": True,
+                "confirm_withdrawal_loss": True,
+            },
         )
         assert bad1.status_code == 422
 
@@ -213,7 +217,11 @@ def test_checkout_stripe_promotion_code_and_redirect_validation(
             f"/api/shop/orders/{order_c['id']}/checkout",
             cookies=user_cookies,
             headers={"X-CSRF-Token": user_csrf_token},
-            json={"cancel_url": "javascript:alert(1)"},
+            json={
+                "cancel_url": "javascript:alert(1)",
+                "confirm_immediate_execution": True,
+                "confirm_withdrawal_loss": True,
+            },
         )
         assert bad2.status_code == 422
 
@@ -222,7 +230,11 @@ def test_checkout_stripe_promotion_code_and_redirect_validation(
             f"/api/shop/orders/{order_c['id']}/checkout",
             cookies=user_cookies,
             headers={"X-CSRF-Token": user_csrf_token},
-            json={"return_url": "maunting://checkout/done"},
+            json={
+                "return_url": "maunting://checkout/done",
+                "confirm_immediate_execution": True,
+                "confirm_withdrawal_loss": True,
+            },
         )
         assert ok.status_code == 200, ok.text
         form_map = dict(captured_with_coupon)
@@ -249,6 +261,7 @@ def test_checkout_stripe_promotion_code_and_redirect_validation(
             f"/api/shop/orders/{order_plain['id']}/checkout",
             cookies=user_cookies,
             headers={"X-CSRF-Token": user_csrf_token},
+            json={"confirm_immediate_execution": True, "confirm_withdrawal_loss": True},
         )
         assert ok_plain.status_code == 200, ok_plain.text
         plain_map = dict(captured_with_coupon)

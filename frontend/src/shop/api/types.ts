@@ -62,6 +62,7 @@ export type SubscriptionDeletionMode =
 export interface Subscription {
   id: string
   addonId?: number | null
+  gameType?: string | null
   bezeichnung: string
   status: 'active' | 'past_due' | 'cancelled'
   intervall: 'month'

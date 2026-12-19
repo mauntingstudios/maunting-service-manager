@@ -132,6 +132,8 @@ def create_pass_checkout(
             buyer_email=payload.buyer_email,
             return_url=payload.return_url,
             cancel_url=payload.cancel_url,
+            confirm_immediate_execution=payload.confirm_immediate_execution,
+            confirm_withdrawal_loss=payload.confirm_withdrawal_loss,
         )
     except pass_service.PassServiceError as exc:
         raise _handle_pass_error(exc) from exc

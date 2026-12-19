@@ -40,6 +40,7 @@ import { KontoBestellungDetail } from '@/shop/pages/konto/KontoBestellungDetail'
 import { KontoRechnungen } from '@/shop/pages/konto/KontoRechnungen'
 import { KontoZahlungsmethoden } from '@/shop/pages/konto/KontoZahlungsmethoden'
 import { KontoAbos } from '@/shop/pages/konto/KontoAbos'
+import { getPassesOverview } from '@/api/passes'
 import { shopInvoiceApi, shopOrderApi } from '@/api/shop'
 import { useHasPermission } from '@/hooks/useHasPermission'
 import { useAuthStore } from '@/stores/authStore'
@@ -98,8 +99,8 @@ export function Profile() {
   const canAccessAudio = canUseAi || social
   const [hatShopDaten, setHatShopDaten] = useState(false)
 
-  // Kunden mit bestehenden Belegen sollen ihre Bestellungen auch dann sehen,
-  // wenn der Shop später abgeschaltet wurde.
+  // Kunden mit bestehenden Belegen oder Pass-Abo sollen ihre Abos auch dann sehen,
+  // wenn der Shop abgeschaltet wurde.
   useEffect(() => {
     if (publicSettings.shop_enabled || !kontoId) {
       setHatShopDaten(false)
@@ -110,18 +111,21 @@ export function Profile() {
       shopOrderApi.listOrders(),
       shopOrderApi.listSubscriptions(),
       shopInvoiceApi.list(),
+      ...(publicSettings.passes_enabled && canUsePasses ? [getPassesOverview()] : []),
     ]).then((ergebnisse) => {
       if (!aktiv) return
       setHatShopDaten(
-        ergebnisse.some(
-          (res) => res.status === 'fulfilled' && Array.isArray(res.value) && res.value.length > 0,
-        ),
+        ergebnisse.some((res) => {
+          if (res.status !== 'fulfilled') return false
+          if (Array.isArray(res.value)) return res.value.length > 0
+          return Boolean(res.value && typeof res.value === 'object' && 'subscription' in res.value && res.value.subscription)
+        }),
       )
     })
     return () => {
       aktiv = false
     }
-  }, [publicSettings.shop_enabled, kontoId])
+  }, [publicSettings.shop_enabled, publicSettings.passes_enabled, canUsePasses, kontoId])
 
   const showShop = publicSettings.shop_enabled || hatShopDaten
 

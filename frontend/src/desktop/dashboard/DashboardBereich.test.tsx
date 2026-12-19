@@ -38,7 +38,7 @@ vi.mock('@/pages/Settings', () => ({ Settings: () => <div data-testid="panel-ein
 vi.mock('@/pages/settings/AiTab', () => ({ AiTab: () => <div data-testid="ai-settings-seite" /> }))
 vi.mock('@/pages/PanelBackups', () => ({ PanelBackups: () => <div data-testid="panel-backups-seite" /> }))
 vi.mock('@/pages/PanelDatabase', () => ({ PanelDatabase: () => <div data-testid="panel-datenbank-seite" /> }))
-vi.mock('@/pages/Passes', () => ({ Passes: () => <div data-testid="paesse-seite" /> }))
+vi.mock('@/shop/pages/ShopPass', () => ({ ShopPass: () => <div data-testid="paesse-seite" /> }))
 vi.mock('@/pages/Monitoring', () => ({ Monitoring: () => <div data-testid="monitoring-seite" /> }))
 
 import { DEFAULT_PUBLIC_SETTINGS, usePublicSettingsStore } from '@/stores/publicSettingsStore'
@@ -144,6 +144,7 @@ describe('DashboardBereich', () => {
     ['/servers/7', 'server-detail-seite'],
     ['/settings', 'panel-einstellungen-seite'],
     ['/blueprints', 'blueprints-seite'],
+    ['/pass', 'paesse-seite'],
     ['/passes', 'paesse-seite'],
     ['/paesse', 'paesse-seite'],
     ['/monitoring', 'monitoring-seite'],

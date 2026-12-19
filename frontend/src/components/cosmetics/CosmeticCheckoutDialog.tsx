@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   Button,
@@ -16,6 +16,7 @@ import {
   CheckoutBillingFields,
   useCheckoutBillingState,
 } from '@/components/passes/CheckoutBillingFields'
+import { CheckoutWiderrufCheckboxen } from '@/components/passes/CheckoutWiderrufCheckboxen'
 import {
   formatPassCurrency,
   isSafeCheckoutRedirectUrl,
@@ -46,12 +47,21 @@ export function CosmeticCheckoutDialog({
   const user = useAuthStore((s) => s.user)
   const canOpenShopSettings = useHasPermission('panel.settings.write')
   const [submitting, setSubmitting] = useState(false)
+  const [immediateExecution, setImmediateExecution] = useState(false)
+  const [withdrawalLoss, setWithdrawalLoss] = useState(false)
   const billing = useCheckoutBillingState(open, billingDefaults, item?.id ?? null)
+
+  useEffect(() => {
+    if (!open) return
+    setImmediateExecution(false)
+    setWithdrawalLoss(false)
+  }, [open, item?.id])
 
   if (!item) return null
 
   const paymentBlocked = paymentMode === 'unconfigured'
-  const canSubmit = !submitting && !paymentBlocked && !billing.billingIncomplete
+  const widerrufOk = immediateExecution && withdrawalLoss
+  const canSubmit = !submitting && !paymentBlocked && !billing.billingIncomplete && widerrufOk
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -61,6 +71,8 @@ export function CosmeticCheckoutDialog({
       const res = await checkoutCosmetic(item.id, {
         use_demo: paymentMode === 'demo',
         ...billing.buildPayloadFields(),
+        confirm_immediate_execution: true,
+        confirm_withdrawal_loss: true,
         return_url: '/shop?checkout=erfolg',
         cancel_url: '/shop?checkout=abgebrochen',
       })
@@ -112,6 +124,15 @@ export function CosmeticCheckoutDialog({
               paymentMode={paymentMode}
               canOpenShopSettings={canOpenShopSettings}
               onCloseDialog={() => onOpenChange(false)}
+            />
+
+            <CheckoutWiderrufCheckboxen
+              idPrefix="cosmetic-checkout"
+              immediateExecution={immediateExecution}
+              withdrawalLoss={withdrawalLoss}
+              onImmediateExecutionChange={setImmediateExecution}
+              onWithdrawalLossChange={setWithdrawalLoss}
+              disabled={submitting}
             />
           </div>
 

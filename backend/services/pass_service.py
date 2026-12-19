@@ -532,9 +532,19 @@ def create_pass_checkout(
     buyer_email: str | None = None,
     return_url: str | None = None,
     cancel_url: str | None = None,
+    confirm_immediate_execution: bool = False,
+    confirm_withdrawal_loss: bool = False,
 ) -> dict[str, Any]:
     _require_passes_enabled(db)
     pass_entitlement_service.ensure_default_pass_plans(db)
+
+    try:
+        consent_at, consent_version = _billing_helpers.record_withdrawal_consent(
+            confirm_immediate_execution=confirm_immediate_execution,
+            confirm_withdrawal_loss=confirm_withdrawal_loss,
+        )
+    except _billing_helpers.BillingValidationError as exc:
+        raise PassValidationError(str(exc)) from exc
 
     plan = db.query(PassPlan).filter(PassPlan.id == plan_id).first()
     if plan is None or not plan.active:
@@ -640,6 +650,8 @@ def create_pass_checkout(
         payment_provider=(
             "demo" if use_demo else ("coupon" if gross_cents == 0 else "stripe")
         ),
+        withdrawal_immediate_consent_at=consent_at,
+        withdrawal_consent_text_version=consent_version,
     )
     db.add(order)
     db.flush()

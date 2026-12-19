@@ -2,6 +2,9 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { SanitizedApiError } from '@/api/client'
+import i18n from '@/i18n'
+import { ConfirmDialog } from '@/components/app/ConfirmDialog'
+import { DEFAULT_PUBLIC_SETTINGS, usePublicSettingsStore } from '@/stores/publicSettingsStore'
 
 const {
   cancelSubscriptionMock,
@@ -14,6 +17,9 @@ const {
   checkoutMock,
   payDemoMock,
   listEntitlementBackupsMock,
+  getPassesOverviewMock,
+  cancelMyPassSubscriptionMock,
+  reactivateMyPassSubscriptionMock,
 } = vi.hoisted(() => ({
   cancelSubscriptionMock: vi.fn(),
   listSubscriptionsMock: vi.fn(),
@@ -25,7 +31,20 @@ const {
   checkoutMock: vi.fn(),
   payDemoMock: vi.fn(),
   listEntitlementBackupsMock: vi.fn(),
+  getPassesOverviewMock: vi.fn(),
+  cancelMyPassSubscriptionMock: vi.fn(),
+  reactivateMyPassSubscriptionMock: vi.fn(),
 }))
+
+vi.mock('@/api/passes', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/api/passes')>()
+  return {
+    ...actual,
+    getPassesOverview: getPassesOverviewMock,
+    cancelMyPassSubscription: cancelMyPassSubscriptionMock,
+    reactivateMyPassSubscription: reactivateMyPassSubscriptionMock,
+  }
+})
 
 vi.mock('@/api/shop', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/api/shop')>()
@@ -579,5 +598,89 @@ describe('KontoAbos', () => {
         value: origLocation,
       })
     }
+  })
+
+  it('zeigt Pass-Abos im Profil unter Konto/Abos und nutzt denselben 2-Klick-Kündigungsdialog wie /pass', async () => {
+    const endDateIso = '2027-02-01T12:00:00Z'
+    const formattedEnd = new Date(endDateIso).toLocaleDateString('de')
+    await i18n.changeLanguage('de')
+    usePublicSettingsStore.setState({ ...DEFAULT_PUBLIC_SETTINGS, passes_enabled: true })
+    listSubscriptionsMock.mockResolvedValueOnce([
+      {
+        id: 99,
+        game_type: 'pass:3',
+        name: 'Maunting Pass · Pro',
+        status: 'active',
+        billing_interval: 'month',
+        monthly_gross_cents: 999,
+        tax_rate_percent: 19,
+        started_at: '2026-12-01T12:00:00+00:00',
+        current_period_end: endDateIso,
+        cancel_at_period_end: false,
+      },
+    ])
+    listEntitlementsMock.mockResolvedValueOnce([])
+    const makePassOv = (cancelled: boolean) => ({
+      enabled: true,
+      brand_name: 'Maunting Pass',
+      is_owner: false,
+      active_modules: {},
+      current_plan: null,
+      subscription: {
+        id: 7,
+        plan_id: 3,
+        plan_slug: 'pro',
+        plan_name: 'Pro',
+        status: 'active',
+        source: 'stripe',
+        billing_interval: 'month',
+        started_at: '2026-12-01T12:00:00Z',
+        current_period_end: endDateIso,
+        cancel_at_period_end: cancelled,
+        can_cancel: !cancelled,
+        can_reactivate: cancelled,
+      },
+      usage: {
+        ai_monthly_tokens_used: 0,
+        vault_used_bytes: 0,
+        ai_projects_count: 0,
+        ai_project_used_bytes: 0,
+        lifetime_servers_active: 0,
+        custom_cosmetics_count: 0,
+        custom_cosmetics_limit: 0,
+      },
+      plans: [],
+      payment_mode: 'stripe',
+    })
+    getPassesOverviewMock.mockResolvedValueOnce(makePassOv(false))
+    listSubscriptionsMock.mockResolvedValueOnce([])
+    listEntitlementsMock.mockResolvedValueOnce([])
+    getPassesOverviewMock.mockResolvedValueOnce(makePassOv(true))
+    cancelMyPassSubscriptionMock.mockResolvedValueOnce(makePassOv(true).subscription)
+
+    render(
+      <MemoryRouter>
+        <KontoAbos />
+        <ConfirmDialog />
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByTestId('konto-pass-subscription-card')).toBeInTheDocument()
+    // Keine doppelte Shop-Abo-Zeile für denselben Pass
+    expect(screen.getAllByText('Maunting Pass · Pro')).toHaveLength(1)
+
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('passes.subscription.cancelButton') }))
+    expect(await screen.findByRole('heading', { name: i18n.t('passes.subscription.cancelConfirmTitle') })).toBeInTheDocument()
+    expect(
+      screen.getByText(i18n.t('passes.subscription.cancelConfirmMessageWithDate', { date: formattedEnd })),
+    ).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('passes.subscription.cancelConfirmButton') }))
+    await waitFor(() => {
+      expect(cancelMyPassSubscriptionMock).toHaveBeenCalledTimes(1)
+    })
+    expect(
+      await screen.findByText(i18n.t('passes.subscription.cancelledUntil', { date: formattedEnd })),
+    ).toBeInTheDocument()
   })
 })

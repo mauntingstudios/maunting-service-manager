@@ -186,7 +186,7 @@ export function AvatarFrameDialog({
                 {t('profile.appearance.emptyFrames')}{' '}
                 {passesEnabled && (
                   <Link
-                    to="/passes"
+                    to="/pass"
                     onClick={() => onOpenChange(false)}
                     className="font-medium text-primary hover:underline"
                   >

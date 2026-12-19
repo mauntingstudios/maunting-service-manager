@@ -27,6 +27,8 @@ class BuyerBillingCheckoutBase(BaseModel):
     buyer_email: str | None = Field(default=None, max_length=254)
     return_url: str | None = Field(default=None, max_length=512)
     cancel_url: str | None = Field(default=None, max_length=512)
+    confirm_immediate_execution: StrictBool = False
+    confirm_withdrawal_loss: StrictBool = False
 
     @model_validator(mode="after")
     def _validate_billing(self) -> Self:

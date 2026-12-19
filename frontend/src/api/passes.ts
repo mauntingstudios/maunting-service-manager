@@ -223,6 +223,8 @@ export interface PassCheckoutRequest {
   buyer_email?: string | null
   return_url?: string | null
   cancel_url?: string | null
+  confirm_immediate_execution: boolean
+  confirm_withdrawal_loss: boolean
 }
 
 export interface PassCheckoutResponse {

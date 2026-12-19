@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
+
 from sqlalchemy.orm import Session
 
 from models import ShopCoupon, ShopOrder, ShopOrderItem, User
@@ -11,6 +13,12 @@ from services import (
     shop_seller_settings_service,
     stripe_service,
     stripe_settings_service,
+)
+
+WITHDRAWAL_CONSENT_TEXT_VERSION = "2026-12-v1"
+WITHDRAWAL_CONSENT_ERROR = (
+    "Bitte bestätige vor dem Kauf den sofortigen Leistungsbeginn und den "
+    "Verlust des 14-tägigen Widerrufsrechts (§ 356 Abs. 5 BGB)."
 )
 
 
@@ -24,6 +32,17 @@ class BillingConflictError(ValueError):
 
 class BillingServiceError(ValueError):
     """Stripe-Integration meldet einen vorgelagerten Fehler."""
+
+
+def record_withdrawal_consent(
+    *,
+    confirm_immediate_execution: bool,
+    confirm_withdrawal_loss: bool,
+) -> tuple[datetime, str]:
+    """Prüft beide Bestätigungen nach § 356 Abs. 5 BGB und liefert (Zeitpunkt, Textversion)."""
+    if confirm_immediate_execution is not True or confirm_withdrawal_loss is not True:
+        raise BillingValidationError(WITHDRAWAL_CONSENT_ERROR)
+    return datetime.now(timezone.utc), WITHDRAWAL_CONSENT_TEXT_VERSION
 
 
 def resolve_payment_mode(*, debug_mode: bool) -> str:

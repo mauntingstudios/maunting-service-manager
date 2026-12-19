@@ -130,6 +130,7 @@ def test_demo_pay_disabled_in_prod_and_when_stripe_configured(
         f"/api/shop/orders/{order['id']}/checkout",
         cookies=user_cookies,
         headers={"X-CSRF-Token": user_csrf_token},
+        json={"confirm_immediate_execution": True, "confirm_withdrawal_loss": True},
     )
     assert checkout_unconf.status_code == 409
     assert checkout_unconf.json()["detail"]["code"] == "stripe_not_configured"

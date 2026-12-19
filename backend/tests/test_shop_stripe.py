@@ -175,6 +175,7 @@ class TestStripeCheckout:
             f"/api/shop/orders/{order['id']}/checkout",
             cookies=user_cookies,
             headers={"X-CSRF-Token": user_csrf_token},
+            json={"confirm_immediate_execution": True, "confirm_withdrawal_loss": True},
         )
         assert res.status_code == 409
 
@@ -200,6 +201,7 @@ class TestStripeCheckout:
             f"/api/shop/orders/{order['id']}/checkout",
             cookies=user_cookies,
             headers={"X-CSRF-Token": user_csrf_token},
+            json={"confirm_immediate_execution": True, "confirm_withdrawal_loss": True},
         )
         assert res.status_code == 200, res.text
         assert res.json()["checkout_url"] == "https://checkout.stripe.test/999"
@@ -255,6 +257,7 @@ class TestStripeCheckout:
                 f"/api/shop/orders/{order['id']}/checkout",
                 cookies=user_cookies,
                 headers={"X-CSRF-Token": user_csrf_token},
+                json={"confirm_immediate_execution": True, "confirm_withdrawal_loss": True},
             )
         finally:
             real_client.close()
@@ -284,6 +287,7 @@ class TestStripeCheckout:
             f"/api/shop/orders/{order['id']}/checkout",
             cookies=owner_cookies,
             headers={"X-CSRF-Token": csrf_token},
+            json={"confirm_immediate_execution": True, "confirm_withdrawal_loss": True},
         )
         assert res.status_code == 404
 
@@ -417,6 +421,7 @@ class TestStripeBilling:
             f"/api/shop/orders/{order['id']}/checkout",
             cookies=user_cookies,
             headers={"X-CSRF-Token": user_csrf_token},
+            json={"confirm_immediate_execution": True, "confirm_withdrawal_loss": True},
         )
         assert res.status_code == 200, res.text
         return order, dict(aufrufe[0])
@@ -572,11 +577,13 @@ class TestStripeHardening:
             f"/api/shop/orders/{r1.json()['id']}/checkout",
             cookies=user_cookies,
             headers={"X-CSRF-Token": user_csrf_token},
+            json={"confirm_immediate_execution": True, "confirm_withdrawal_loss": True},
         )
         c2 = client.post(
             f"/api/shop/orders/{r1.json()['id']}/checkout",
             cookies=user_cookies,
             headers={"X-CSRF-Token": user_csrf_token},
+            json={"confirm_immediate_execution": True, "confirm_withdrawal_loss": True},
         )
         assert c1.status_code == 200 and c2.status_code == 200
         assert c1.json()["checkout_url"] == c2.json()["checkout_url"]
@@ -786,6 +793,7 @@ class TestStripeHardening:
             f"/api/shop/orders/{order_id}/checkout",
             cookies=user_cookies,
             headers={"X-CSRF-Token": user_csrf_token},
+            json={"confirm_immediate_execution": True, "confirm_withdrawal_loss": True},
         )
         assert r_fail.status_code == 502
 
@@ -799,6 +807,7 @@ class TestStripeHardening:
             f"/api/shop/orders/{order_id}/checkout",
             cookies=user_cookies,
             headers={"X-CSRF-Token": user_csrf_token},
+            json={"confirm_immediate_execution": True, "confirm_withdrawal_loss": True},
         )
         assert r_drift.status_code == 409
 
@@ -977,7 +986,12 @@ class TestStripeHardening:
             "create_checkout_session",
             lambda order, _item, **_kw: created.append(order.id) or ("cs_fresh_new", "https://checkout.stripe.com/c/pay/cs_fresh_new"),
         )
-        chk = client.post(f"/api/shop/orders/{oid}/checkout", cookies=user_cookies, headers={"X-CSRF-Token": user_csrf_token})
+        chk = client.post(
+            f"/api/shop/orders/{oid}/checkout",
+            cookies=user_cookies,
+            headers={"X-CSRF-Token": user_csrf_token},
+            json={"confirm_immediate_execution": True, "confirm_withdrawal_loss": True},
+        )
         assert chk.status_code == 200
         assert chk.json()["checkout_url"].endswith("cs_fresh_new") and created == [oid]
 
@@ -1093,6 +1107,7 @@ class TestStripeHardening:
             f"/api/shop/orders/{o_cup.json()['id']}/checkout",
             cookies=user_cookies,
             headers={"X-CSRF-Token": user_csrf_token},
+            json={"confirm_immediate_execution": True, "confirm_withdrawal_loss": True},
         )
         assert chk_res.status_code == 200, chk_res.text
 

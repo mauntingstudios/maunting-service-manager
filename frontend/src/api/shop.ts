@@ -771,11 +771,16 @@ export const shopOrderApi = {
     api<ShopOrderDto>(`/shop/orders/${id}/demo-pay`, { method: 'POST' }),
   checkout: (
     id: number | string,
-    body?: { return_url?: string; cancel_url?: string },
+    body?: {
+      return_url?: string
+      cancel_url?: string
+      confirm_immediate_execution?: boolean
+      confirm_withdrawal_loss?: boolean
+    },
   ) =>
     api<{ checkout_url: string }>(`/shop/orders/${id}/checkout`, {
       method: 'POST',
-      ...(body && (body.return_url || body.cancel_url)
+      ...(body && Object.keys(body).length > 0
         ? { body: JSON.stringify(body) }
         : {}),
     }),

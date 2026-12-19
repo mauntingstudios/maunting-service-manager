@@ -1,21 +1,29 @@
 import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useNavigate, useSearchParams } from 'react-router-dom'
-import { ArrowRight, Check, Layers, ShieldCheck, Zap } from 'lucide-react'
+import { ArrowRight, Check, Layers, ShieldCheck, Sparkles, Zap } from 'lucide-react'
 import { Badge, Button, Spinner, Zustandsflaeche } from '@maunting/ui'
 import {
   getPassesOverview,
   getPublicPassCatalog,
   type PassBillingInterval,
   type PassPlanDto,
+  type PassSubscriptionDto,
 } from '@/api/passes'
 import { SanitizedApiError } from '@/api/client'
 import { shopCatalogApi, type ShopPublicBadgePromo } from '@/api/shop'
+import { TageszeitHintergrund } from '@/components/layout/TageszeitHintergrund'
 import {
   PassFaqSection,
   PassFeatureExplorer,
   PassPricingSection,
 } from '@/components/passes/PassShowcase'
+import {
+  formatPassSubscriptionStatus,
+  usePassSubscriptionActions,
+} from '@/components/passes/passSubscriptionActions'
+import { useHasPermission } from '@/hooks/useHasPermission'
+import { useTageszeitMotiv } from '@/lib/tageszeit'
 import { still } from '@/lib/still'
 import { findePassRabattLabel } from '@/shop/preis'
 import { useShopReveal } from '@/shop/useShopReveal'
@@ -23,18 +31,23 @@ import { useAuthStore } from '@/stores/authStore'
 import { getPassBrandName, usePassSummaryStore } from '@/stores/passSummaryStore'
 import { usePublicSettingsStore } from '@/stores/publicSettingsStore'
 
-export function ShopPass() {
-  const { t } = useTranslation()
+export function ShopPass({ ohneHintergrund = false }: { ohneHintergrund?: boolean } = {}) {
+  const { t, i18n } = useTranslation()
+  const locale = i18n.language || 'de-DE'
   const navigate = useNavigate()
   const [searchParams] = useSearchParams()
+  const headerMotiv = useTageszeitMotiv('dashboard')
   const passesEnabled = usePublicSettingsStore((s) => s.passes_enabled)
   const shopEnabled = usePublicSettingsStore((s) => s.shop_enabled)
   const customName = usePublicSettingsStore((s) => s.branding?.custom_name)
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated)
+  const canManagePasses = useHasPermission('passes.manage')
 
   const [brandName, setBrandName] = useState(() => getPassBrandName(customName))
   const [plans, setPlans] = useState<PassPlanDto[]>([])
   const [currentPlan, setCurrentPlan] = useState<PassPlanDto | null>(null)
+  const [subscription, setSubscription] = useState<PassSubscriptionDto | null>(null)
+  const [isOwner, setIsOwner] = useState(false)
   const [activeModules, setActiveModules] = useState<Record<string, boolean>>({})
   const [badges, setBadges] = useState<ShopPublicBadgePromo[]>([])
   const [loading, setLoading] = useState(true)
@@ -54,12 +67,16 @@ export function ShopPass() {
         setBrandName(ov.brand_name || getPassBrandName(customName))
         setPlans(ov.plans)
         setCurrentPlan(ov.current_plan ?? null)
+        setSubscription(ov.subscription ?? null)
+        setIsOwner(Boolean(ov.is_owner))
         setActiveModules(ov.active_modules ?? {})
       } else {
         const cat = await getPublicPassCatalog()
         setBrandName(cat.brand_name || getPassBrandName(customName))
         setPlans(cat.plans)
         setCurrentPlan(null)
+        setSubscription(null)
+        setIsOwner(false)
         setActiveModules(cat.active_modules ?? {})
       }
     } catch (err: unknown) {
@@ -109,6 +126,9 @@ export function ShopPass() {
 
   const passRabattLabel = findePassRabattLabel(badges)
 
+  const { subBusy, handleCancelSubscription, handleReactivateSubscription } =
+    usePassSubscriptionActions(loadCatalog)
+
   const handleSelectPlan = (plan: PassPlanDto) => {
     if (!isAuthenticated) {
       navigate('/login?redirect=/pass')
@@ -157,21 +177,43 @@ export function ShopPass() {
   }
 
   return (
-    <div className="pb-16">
+    <div className="relative isolate pb-16">
+      {!ohneHintergrund && (
+        <TageszeitHintergrund
+          motiv={headerMotiv}
+          hoehe="h-[520px] sm:h-[580px] lg:h-[640px]"
+          deckkraft="opacity-55"
+          ebene="-z-10"
+        />
+      )}
       {/* 1. Zentrierter Hero */}
       <section className="msm-pass-hero-aura border-b border-outline-variant/20">
         <div className="mx-auto flex max-w-3xl flex-col items-center gap-5 px-4 py-14 text-center sm:px-6 lg:py-20">
           <div className="flex flex-wrap items-center justify-center gap-2">
             <Badge variant="success">{brandName}</Badge>
             {currentPlan && (
-              <Badge variant="default">
+              <Badge variant={currentPlan.is_default_free ? 'default' : 'success'}>
                 {t('passes.currentTierPill', { plan: currentPlan.name })}
               </Badge>
             )}
+            {isOwner && <Badge variant="info">Owner</Badge>}
             {passRabattLabel && (
               <Badge variant="warning">{passRabattLabel}</Badge>
             )}
           </div>
+
+          {subscription && (
+            <p
+              data-testid="pass-subscription-status"
+              className={`max-w-xl text-xs leading-relaxed ${
+                subscription.cancel_at_period_end
+                  ? 'text-status-warning'
+                  : 'text-on-surface-variant'
+              }`}
+            >
+              {formatPassSubscriptionStatus(subscription, t, locale)}
+            </p>
+          )}
 
           <div className="space-y-3">
             <h1 className="font-headline text-4xl font-bold tracking-tight text-on-surface sm:text-5xl">
@@ -199,6 +241,53 @@ export function ShopPass() {
               {t('passes.storefront.heroSecondaryCta')}
             </Button>
           </div>
+
+          {isAuthenticated && (
+            <div className="flex flex-wrap items-center justify-center gap-2 pt-0.5">
+              {subscription?.can_cancel && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  disabled={subBusy}
+                  onClick={() => void handleCancelSubscription(subscription)}
+                >
+                  {t('passes.subscription.cancelButton')}
+                </Button>
+              )}
+              {subscription?.can_reactivate && (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  disabled={subBusy}
+                  onClick={() => void handleReactivateSubscription()}
+                >
+                  {t('passes.subscription.reactivateButton')}
+                </Button>
+              )}
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                className="gap-1.5"
+                onClick={() => navigate('/profile?tab=collection')}
+              >
+                <Sparkles className="h-4 w-4 text-primary" aria-hidden="true" />
+                <span>{t('passes.openCosmetics')}</span>
+              </Button>
+              {canManagePasses && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => navigate('/settings?tab=passes')}
+                >
+                  {t('passes.openAdminSettings')}
+                </Button>
+              )}
+            </div>
+          )}
 
           <ul className="flex flex-wrap items-center justify-center gap-x-5 gap-y-2 pt-1 text-xs text-on-surface-variant">
             <li className="inline-flex items-center gap-1.5">

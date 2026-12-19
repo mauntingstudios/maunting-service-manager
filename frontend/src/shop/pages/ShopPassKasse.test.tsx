@@ -209,7 +209,21 @@ describe('ShopPassKasse', () => {
     expect(screen.getByLabelText(i18n.t('shop.kasse.stadt'))).toBeInTheDocument()
     expect(screen.getByLabelText(i18n.t('shop.kasse.email'))).toHaveValue('kunde@example.com')
 
-    fireEvent.click(screen.getByRole('button', { name: i18n.t('shop.kasse.zahlen') }))
+    // Beide Widerrufs-Checkboxen sind standardmäßig abgewählt und der Button gesperrt.
+    const sofortCheckbox = screen.getByLabelText(i18n.t('shop.kasse.widerruf.sofortBeginn'))
+    const verlustCheckbox = screen.getByLabelText(i18n.t('shop.kasse.widerruf.verlustWiderruf'))
+    const zahlenBtn = screen.getByRole('button', { name: i18n.t('shop.kasse.zahlen') })
+    expect(sofortCheckbox).not.toBeChecked()
+    expect(verlustCheckbox).not.toBeChecked()
+    expect(zahlenBtn).toBeDisabled()
+
+    // Nur eine Checkbox reicht nicht.
+    fireEvent.click(sofortCheckbox)
+    expect(zahlenBtn).toBeDisabled()
+    fireEvent.click(verlustCheckbox)
+    expect(zahlenBtn).not.toBeDisabled()
+
+    fireEvent.click(zahlenBtn)
     expect(await screen.findByText('ORD-PASS-90')).toBeInTheDocument()
     expect(passesApi.checkoutPassPlan).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -218,6 +232,8 @@ describe('ShopPassKasse', () => {
         use_demo: true,
         coupon_code: 'PASS20',
         buyer_email: 'kunde@example.com',
+        confirm_immediate_execution: true,
+        confirm_withdrawal_loss: true,
       }),
     )
     const payload = vi.mocked(passesApi.checkoutPassPlan).mock.calls[0][0] as Record<string, unknown>
@@ -251,6 +267,8 @@ describe('ShopPassKasse', () => {
     fireEvent.change(screen.getByLabelText(i18n.t('passes.checkout.recipientLabel')), {
       target: { value: 'kunde' },
     })
+    fireEvent.click(screen.getByLabelText(i18n.t('shop.kasse.widerruf.sofortBeginn')))
+    fireEvent.click(screen.getByLabelText(i18n.t('shop.kasse.widerruf.verlustWiderruf')))
     fireEvent.click(screen.getByRole('button', { name: i18n.t('shop.kasse.zahlen') }))
     expect(
       await screen.findByText(i18n.t('passes.checkout.selfGiftError')),
@@ -260,6 +278,9 @@ describe('ShopPassKasse', () => {
     fireEvent.change(screen.getByLabelText(i18n.t('passes.checkout.recipientLabel')), {
       target: { value: 'mara' },
     })
+    // Durch geänderten Empfänger (resetKey) werden die Bestätigungen zurückgesetzt.
+    fireEvent.click(screen.getByLabelText(i18n.t('shop.kasse.widerruf.sofortBeginn')))
+    fireEvent.click(screen.getByLabelText(i18n.t('shop.kasse.widerruf.verlustWiderruf')))
     fireEvent.click(screen.getByRole('button', { name: i18n.t('shop.kasse.zahlen') }))
     expect(await screen.findByText('ORD-PASS-91')).toBeInTheDocument()
     expect(passesApi.checkoutPassPlan).toHaveBeenCalledWith(

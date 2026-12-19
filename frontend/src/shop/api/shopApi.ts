@@ -43,6 +43,7 @@ function subscriptionAusApi(dto: ShopSubscriptionDto): Subscription {
   return {
     id: String(dto.id),
     addonId: dto.addon_id ?? null,
+    gameType: dto.game_type ?? null,
     bezeichnung: dto.name,
     status: dto.status,
     intervall: 'month',

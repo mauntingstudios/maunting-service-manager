@@ -158,7 +158,7 @@ export function SammlungTab() {
               size="sm"
               variant="secondary"
               className="gap-1.5"
-              onClick={() => navigate('/passes')}
+              onClick={() => navigate('/pass')}
             >
               <Award className="h-4 w-4" aria-hidden="true" />
               <span>{passBrandName}</span>

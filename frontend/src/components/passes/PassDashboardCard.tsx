@@ -93,7 +93,7 @@ export function PassDashboardCard() {
         </div>
 
         <Link
-          to="/passes"
+          to="/pass"
           className="inline-flex min-h-[44px] md:min-h-[32px] shrink-0 items-center gap-1 rounded-lg px-2.5 text-xs font-medium text-primary hover:bg-surface-container-high/60 transition-colors"
         >
           <span>{t('dashboard.passesOpen')}</span>

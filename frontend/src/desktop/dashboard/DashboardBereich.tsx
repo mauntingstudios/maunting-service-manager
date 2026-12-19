@@ -34,7 +34,7 @@ const Settings = lazy(() => import('@/pages/Settings').then((modul) => ({ defaul
 const AiSettings = lazy(() => import('@/pages/settings/AiTab').then((modul) => ({ default: modul.AiTab })))
 const PanelBackups = lazy(() => import('@/pages/PanelBackups').then((modul) => ({ default: modul.PanelBackups })))
 const PanelDatabase = lazy(() => import('@/pages/PanelDatabase').then((modul) => ({ default: modul.PanelDatabase })))
-const Passes = lazy(() => import('@/pages/Passes').then((modul) => ({ default: modul.Passes })))
+const ShopPass = lazy(() => import('@/shop/pages/ShopPass').then((modul) => ({ default: modul.ShopPass })))
 const Monitoring = lazy(() => import('@/pages/Monitoring').then((modul) => ({ default: modul.Monitoring })))
 
 export function DashboardBereich() {
@@ -170,29 +170,19 @@ export function DashboardBereich() {
               />
               <Route path="/monitoring" element={<Monitoring />} />
               <Route
-                path="/passes"
+                path="/pass"
                 element={
                   passesEnabled ? (
                     <RequirePermission routeKey="passes">
-                      <Passes />
+                      <ShopPass ohneHintergrund />
                     </RequirePermission>
                   ) : (
                     <Navigate to="/" replace />
                   )
                 }
               />
-              <Route
-                path="/paesse"
-                element={
-                  passesEnabled ? (
-                    <RequirePermission routeKey="passes">
-                      <Passes />
-                    </RequirePermission>
-                  ) : (
-                    <Navigate to="/" replace />
-                  )
-                }
-              />
+              <Route path="/passes" element={<Navigate to="/pass" replace />} />
+              <Route path="/paesse" element={<Navigate to="/pass" replace />} />
               <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>
           </Suspense>

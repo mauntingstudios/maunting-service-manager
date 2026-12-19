@@ -295,12 +295,13 @@ def test_checkout_monthly_yearly_gifting_cancel_reactivate_and_double_sub_guard(
     r_cookies, _ = _login(client, recipient.username, r_pw)
 
     # Negativtests Checkout
+    consent = {"confirm_immediate_execution": True, "confirm_withdrawal_loss": True}
     assert (
         client.post(
             "/api/passes/checkout",
             cookies=b_cookies,
             headers={"X-CSRF-Token": b_csrf},
-            json={"plan_id": free.id, "billing_interval": "month", "use_demo": True},
+            json={"plan_id": free.id, "billing_interval": "month", "use_demo": True, **consent},
         ).status_code
         == 422
     )
@@ -314,6 +315,7 @@ def test_checkout_monthly_yearly_gifting_cancel_reactivate_and_double_sub_guard(
                 "billing_interval": "month",
                 "target_username": buyer.username,
                 "use_demo": True,
+                **consent,
             },
         ).status_code
         == 422
@@ -328,6 +330,7 @@ def test_checkout_monthly_yearly_gifting_cancel_reactivate_and_double_sub_guard(
                 "billing_interval": "month",
                 "target_username": "gibts_nicht_999",
                 "use_demo": True,
+                **consent,
             },
         ).status_code
         == 404
@@ -343,6 +346,7 @@ def test_checkout_monthly_yearly_gifting_cancel_reactivate_and_double_sub_guard(
             "billing_interval": "year",
             "coupon_code": "YEAR25",
             "use_demo": True,
+            **consent,
         },
     )
     assert yearly_res.status_code == 200, yearly_res.text
@@ -388,6 +392,7 @@ def test_checkout_monthly_yearly_gifting_cancel_reactivate_and_double_sub_guard(
             "billing_interval": "month",
             "target_username": recipient.username,
             "use_demo": True,
+            **consent,
         },
     )
     assert gift_res.status_code == 200, gift_res.text
@@ -444,6 +449,7 @@ def test_pass_checkout_coupon_scope_and_optional_invoice_address(
     b_cookies, b_csrf = _login(client, buyer.username, b_pw)
 
     # Tarif-Gutschein funktioniert nicht fuer den Pass.
+    consent = {"confirm_immediate_execution": True, "confirm_withdrawal_loss": True}
     wrong_scope = client.post(
         "/api/passes/checkout",
         cookies=b_cookies,
@@ -454,6 +460,7 @@ def test_pass_checkout_coupon_scope_and_optional_invoice_address(
             "coupon_code": "PLAN20",
             "use_demo": True,
             "buyer_email": "kunde@example.de",
+            **consent,
         },
     )
     assert wrong_scope.status_code == 422
@@ -470,6 +477,7 @@ def test_pass_checkout_coupon_scope_and_optional_invoice_address(
             "use_demo": True,
             "buyer_email": "kunde@example.de",
             "buyer_name": "Nur Name",
+            **consent,
         },
     )
     assert partial.status_code == 422
@@ -486,6 +494,7 @@ def test_pass_checkout_coupon_scope_and_optional_invoice_address(
             "coupon_code": "PASS20",
             "use_demo": True,
             "buyer_email": "kunde@example.de",
+            **consent,
         },
     )
     assert ok.status_code == 200, ok.text
@@ -517,7 +526,13 @@ def test_stripe_sync_refund_expiry_and_profile_privacy(
         "/api/passes/checkout",
         cookies=u_cookies,
         headers={"X-CSRF-Token": u_csrf},
-        json={"plan_id": pro.id, "billing_interval": "month", "use_demo": True},
+        json={
+            "plan_id": pro.id,
+            "billing_interval": "month",
+            "use_demo": True,
+            "confirm_immediate_execution": True,
+            "confirm_withdrawal_loss": True,
+        },
     )
     assert checkout.status_code == 200, checkout.text
     order_id = checkout.json()["order_id"]

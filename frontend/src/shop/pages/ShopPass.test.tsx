@@ -1,10 +1,12 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import i18n from '@/i18n'
 import * as passesApi from '@/api/passes'
-import type { PassPlanDto, PublicPassesCatalogResponse } from '@/api/passes'
+import type { PassPlanDto, PassesOverviewResponse, PublicPassesCatalogResponse } from '@/api/passes'
+import { ConfirmDialog } from '@/components/app/ConfirmDialog'
 import { useAuthStore } from '@/stores/authStore'
+import { usePermissionsStore } from '@/stores/permissionsStore'
 import { DEFAULT_PUBLIC_SETTINGS, usePublicSettingsStore } from '@/stores/publicSettingsStore'
 import { ShopPass } from './ShopPass'
 
@@ -30,6 +32,8 @@ vi.mock('@/api/passes', async (importOriginal) => {
     getPublicPassCatalog: vi.fn(),
     getPassesOverview: vi.fn(),
     checkoutPassPlan: vi.fn(),
+    cancelMyPassSubscription: vi.fn(),
+    reactivateMyPassSubscription: vi.fn(),
   }
 })
 
@@ -266,5 +270,121 @@ describe('ShopPass (Öffentliche Pass-Storefront)', () => {
 
     expect(screen.getByText(i18n.t('passes.disabledMessage'))).toBeInTheDocument()
     expect(passesApi.getPublicPassCatalog).not.toHaveBeenCalled()
+  })
+
+  it('rendert Dashboard-Tageszeit-Hintergrund, Kontoaktionen und kündigt/reaktiviert in max. 2 Klicks (auch bei shop_enabled: false)', async () => {
+    const endDateIso = '2027-01-15T12:00:00Z'
+    const formattedEnd = new Date(endDateIso).toLocaleDateString('de')
+    const catalog = makeCatalog()
+    const proPlan = catalog.plans[1]
+
+    const makeOv = (cancelAtPeriodEnd: boolean): PassesOverviewResponse => ({
+      enabled: true,
+      brand_name: 'CloudForge Pass',
+      is_owner: false,
+      active_modules: { ai: true, vault: true, server: true },
+      current_plan: proPlan,
+      subscription: {
+        id: 42,
+        plan_id: proPlan.id,
+        plan_slug: proPlan.slug,
+        plan_name: proPlan.name,
+        status: 'active',
+        source: 'stripe',
+        billing_interval: 'month',
+        started_at: '2026-12-15T12:00:00Z',
+        current_period_end: endDateIso,
+        cancel_at_period_end: cancelAtPeriodEnd,
+        can_cancel: !cancelAtPeriodEnd,
+        can_reactivate: cancelAtPeriodEnd,
+      },
+      usage: {
+        ai_monthly_tokens_used: 0,
+        ai_monthly_tokens_limit: null,
+        vault_used_bytes: 0,
+        vault_quota_bytes: null,
+        ai_projects_count: 0,
+        ai_projects_limit: null,
+        ai_project_used_bytes: 0,
+        ai_project_quota_bytes: null,
+        lifetime_servers_active: 0,
+        lifetime_servers_limit: null,
+        custom_cosmetics_count: 0,
+        custom_cosmetics_limit: 10,
+      },
+      plans: catalog.plans,
+      payment_mode: 'stripe',
+      billing_defaults: null,
+    })
+
+    usePublicSettingsStore.setState({
+      ...DEFAULT_PUBLIC_SETTINGS,
+      shop_enabled: false,
+      passes_enabled: true,
+    })
+    useAuthStore.setState({
+      isAuthenticated: true,
+      user: { id: 1, username: 'admin', is_owner: false } as never,
+    })
+    usePermissionsStore.setState({
+      isLoading: false,
+      error: null,
+      me: {
+        is_owner: false,
+        role_id: 2,
+        role_name: 'Pass-Admin',
+        global_keys: ['passes.use', 'passes.manage'],
+        server_keys: {},
+      },
+    })
+
+    vi.mocked(passesApi.getPassesOverview)
+      .mockResolvedValueOnce(makeOv(false))
+      .mockResolvedValueOnce(makeOv(true))
+      .mockResolvedValueOnce(makeOv(false))
+    vi.mocked(passesApi.cancelMyPassSubscription).mockResolvedValue(makeOv(true).subscription!)
+    vi.mocked(passesApi.reactivateMyPassSubscription).mockResolvedValue(makeOv(false).subscription!)
+
+    const { container } = render(
+      <MemoryRouter initialEntries={['/pass']}>
+        <ShopPass />
+        <ConfirmDialog />
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByRole('heading', { name: 'CloudForge Pass' })).toBeInTheDocument()
+    // Hintergrund nutzt das dynamische Tageszeit-/Saison-Motiv
+    const bgLayer = container.querySelector('[style*="background-image"]')
+    expect(bgLayer).toBeInTheDocument()
+
+    // Admin- und Kosmetik-Kontoaktionen sichtbar
+    expect(
+      screen.getByRole('button', { name: i18n.t('passes.openCosmetics') }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('button', { name: i18n.t('passes.openAdminSettings') }),
+    ).toBeInTheDocument()
+
+    // Klick 1: "Abo kündigen" öffnet den gemeinsamen Bestätigungsdialog mit Datum
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('passes.subscription.cancelButton') }))
+    expect(await screen.findByRole('heading', { name: i18n.t('passes.subscription.cancelConfirmTitle') })).toBeInTheDocument()
+    expect(
+      screen.getByText(i18n.t('passes.subscription.cancelConfirmMessageWithDate', { date: formattedEnd })),
+    ).toBeInTheDocument()
+
+    // Klick 2: Bestätigen ruft cancelMyPassSubscription auf
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('passes.subscription.cancelConfirmButton') }))
+    await waitFor(() => {
+      expect(passesApi.cancelMyPassSubscription).toHaveBeenCalledTimes(1)
+    })
+
+    // Klare Restlaufzeit-Anzeige + Reaktivieren
+    expect(
+      await screen.findByText(i18n.t('passes.subscription.cancelledUntil', { date: formattedEnd })),
+    ).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('passes.subscription.reactivateButton') }))
+    await waitFor(() => {
+      expect(passesApi.reactivateMyPassSubscription).toHaveBeenCalledTimes(1)
+    })
   })
 })

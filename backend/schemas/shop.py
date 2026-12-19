@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, StrictBool, model_validator
 
 ArtworkMode = Literal["steam", "custom", "none"]
 BillingInterval = Literal["month"]
@@ -709,6 +709,8 @@ class ShopNodePingResponse(BaseModel):
 class ShopCheckoutRequest(BaseModel):
     return_url: str | None = Field(None, max_length=512)
     cancel_url: str | None = Field(None, max_length=512)
+    confirm_immediate_execution: StrictBool = False
+    confirm_withdrawal_loss: StrictBool = False
 
 
 class ShopCheckoutResponse(BaseModel):

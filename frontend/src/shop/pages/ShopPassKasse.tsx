@@ -260,6 +260,7 @@ export function ShopPassKasse() {
           use_demo: paymentMode === 'demo',
           ...(daten.gutscheinCode ? { coupon_code: daten.gutscheinCode } : {}),
           ...daten.adresse,
+          ...daten.widerruf,
           return_url: '/pass?checkout=success',
           cancel_url: '/pass?checkout=cancel',
         })
