@@ -1,0 +1,176 @@
+{
+  "schema_version": 1,
+  "task_id": "msm-code-mode-baseline-v1",
+  "timestamp_utc": "2026-12-19T15:06:54.254363+00:00",
+  "provider": {
+    "kind": "google",
+    "label": "Google AI Studio",
+    "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+    "model": {
+      "model_id": "gemini-4-helium",
+      "name": "Gemini 4 Helium",
+      "thinking": true,
+      "levels": [
+        "none",
+        "low",
+        "medium",
+        "high"
+      ],
+      "context_tokens": 1048576,
+      "max_output_tokens": 65536
+    },
+    "reasoning_effort": "medium"
+  },
+  "catalog_metrics": {
+    "registered_tools_total": 154,
+    "provider_tool_definitions_total": 147,
+    "provider_tool_definitions_json_chars": 125109,
+    "routed_initial_tools_count": 38,
+    "routed_initial_tools_names": [
+      "analyze_region",
+      "ask_user",
+      "calendar_read",
+      "control_region_camera",
+      "execute_server_action",
+      "learn_skill",
+      "list_my_servers",
+      "list_server_files",
+      "notes_read",
+      "project_create",
+      "project_workspace",
+      "propose_config_patch",
+      "propose_config_set",
+      "propose_config_update",
+      "read_config",
+      "read_docs",
+      "read_server_logs",
+      "read_server_status",
+      "search_docs",
+      "search_memory",
+      "search_server_files",
+      "worker_start",
+      "propose_cloudflare_dns_record",
+      "propose_mod_batch_install",
+      "propose_mod_delete",
+      "propose_mod_install",
+      "propose_mod_toggle",
+      "propose_modpack_install",
+      "propose_server_delete",
+      "read_mod_details",
+      "read_mod_updates",
+      "read_server_backups",
+      "read_server_mods",
+      "read_server_ports",
+      "read_steam_collection",
+      "search_curseforge_modpacks",
+      "search_curseforge_mods",
+      "search_workshop_mods"
+    ],
+    "system_prompt_chars": 31651
+  },
+  "single_turn_token_comparison": {
+    "full_catalog_147_tools_tokens": 18005,
+    "current_msm_routed_tokens": 11345,
+    "code_mode_2_tools_stub_tokens": 8904
+  },
+  "multi_turn_baseline_run": {
+    "rounds_completed": 4,
+    "total_tool_calls": 22,
+    "unique_tools_called": [
+      "calendar_read",
+      "execute_server_action",
+      "list_my_servers",
+      "notes_read",
+      "project_workspace",
+      "propose_config_set",
+      "read_config",
+      "read_docs",
+      "read_server_logs",
+      "read_server_ports",
+      "read_server_status",
+      "search_docs"
+    ],
+    "unique_tools_called_count": 12,
+    "prompt_tokens_total": 82898,
+    "completion_tokens_total": 4070,
+    "reasoning_tokens_derived_total": 3285,
+    "total_tokens": 90253,
+    "elapsed_seconds": 54.857,
+    "final_answer_chars": 5322,
+    "rounds": [
+      {
+        "round": 1,
+        "tools_offered": 38,
+        "tools_offered_chars": 33222,
+        "tool_calls": [
+          "list_my_servers",
+          "project_workspace",
+          "search_docs",
+          "notes_read",
+          "calendar_read"
+        ],
+        "prompt_tokens": 17651,
+        "completion_tokens": 112,
+        "reasoning_tokens_derived": 573,
+        "total_tokens": 18336,
+        "latency_seconds": 18.753,
+        "finish_reason": "tool_calls"
+      },
+      {
+        "round": 2,
+        "tools_offered": 38,
+        "tools_offered_chars": 33222,
+        "tool_calls": [
+          "read_server_status",
+          "read_server_logs",
+          "read_server_ports",
+          "read_config",
+          "read_server_status",
+          "read_server_logs",
+          "read_server_ports",
+          "project_workspace",
+          "project_workspace",
+          "project_workspace",
+          "read_docs",
+          "read_docs",
+          "execute_server_action"
+        ],
+        "prompt_tokens": 18932,
+        "completion_tokens": 347,
+        "reasoning_tokens_derived": 365,
+        "total_tokens": 19644,
+        "latency_seconds": 7.313,
+        "finish_reason": "tool_calls"
+      },
+      {
+        "round": 3,
+        "tools_offered": 38,
+        "tools_offered_chars": 33222,
+        "tool_calls": [
+          "project_workspace",
+          "project_workspace",
+          "propose_config_set",
+          "execute_server_action"
+        ],
+        "prompt_tokens": 21055,
+        "completion_tokens": 1892,
+        "reasoning_tokens_derived": 2076,
+        "total_tokens": 25023,
+        "latency_seconds": 16.031,
+        "finish_reason": "tool_calls"
+      },
+      {
+        "round": 4,
+        "tools_offered": 38,
+        "tools_offered_chars": 33222,
+        "tool_calls": [],
+        "prompt_tokens": 25260,
+        "completion_tokens": 1719,
+        "reasoning_tokens_derived": 271,
+        "total_tokens": 27250,
+        "latency_seconds": 12.644,
+        "finish_reason": "stop"
+      }
+    ]
+  }
+}
