@@ -481,6 +481,7 @@ def get_my_order(
 @router.post("/orders/{order_id}/demo-pay", response_model=ShopOrderResponse)
 def pay_my_order_demo(
     order_id: int,
+    body: ShopCheckoutRequest | None = None,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
     _: None = Depends(verify_csrf),
@@ -505,6 +506,18 @@ def pay_my_order_demo(
     order = shop_order_service.get_order(db, user.id, order_id)
     if order is None:
         raise HTTPException(status_code=404, detail="Bestellung nicht gefunden")
+    if order.status == "pending_payment" and order.withdrawal_immediate_consent_at is None:
+        from services import _billing_helpers
+
+        try:
+            consent_at, consent_version = _billing_helpers.record_withdrawal_consent(
+                confirm_immediate_execution=bool(body and body.confirm_immediate_execution),
+                confirm_withdrawal_loss=bool(body and body.confirm_withdrawal_loss),
+            )
+        except _billing_helpers.BillingValidationError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        order.withdrawal_immediate_consent_at = consent_at
+        order.withdrawal_consent_text_version = consent_version
     try:
         order = shop_order_service.mark_demo_paid(db, order)
     except shop_order_service.ShopOrderError as exc:
@@ -532,6 +545,33 @@ def start_my_order_checkout(
     if order.status != "pending_payment":
         raise HTTPException(status_code=409, detail="Bestellung ist nicht zahlbar")
 
+    from services import _billing_helpers
+
+    try:
+        consent_at, consent_version = _billing_helpers.record_withdrawal_consent(
+            confirm_immediate_execution=bool(body and body.confirm_immediate_execution),
+            confirm_withdrawal_loss=bool(body and body.confirm_withdrawal_loss),
+        )
+    except _billing_helpers.BillingValidationError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    if order.withdrawal_immediate_consent_at is None:
+        order.withdrawal_immediate_consent_at = consent_at
+        order.withdrawal_consent_text_version = consent_version
+        # Nachweis vor dem Stripe-Aufruf dauerhaft speichern, damit er bei
+        # 409 stripe_not_configured (Demo-Fallback) nicht durch Rollback verloren geht.
+        db.commit()
+        order = (
+            db.query(ShopOrder)
+            .filter(ShopOrder.id == order_id, ShopOrder.user_id == user.id)
+            .with_for_update()
+            .first()
+        )
+        if order is None:
+            raise HTTPException(status_code=404, detail="Bestellung nicht gefunden")
+        if order.status != "pending_payment":
+            raise HTTPException(status_code=409, detail="Bestellung ist nicht zahlbar")
+
     stripe_idem_key = f"shop-checkout-{order.id}"
     if (
         order.payment_provider == "stripe"
@@ -554,6 +594,7 @@ def start_my_order_checkout(
                 status_code=409, detail="Bestellung wurde bereits bezahlt"
             )
         if existing_session.get("status") == "open" and existing_session.get("url"):
+            db.commit()
             return ShopCheckoutResponse(checkout_url=str(existing_session["url"]))
         stripe_idem_key = (
             f"shop-checkout-{order.id}-after-{order.payment_reference}"[:200]

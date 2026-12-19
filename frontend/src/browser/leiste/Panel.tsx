@@ -34,7 +34,7 @@ const Notes = lazy(() => import('@/pages/Notes').then((m) => ({ default: m.Notes
 const DocsEmbedded = lazy(() => import('@/docs/DocsEmbedded').then((m) => ({ default: m.DocsEmbedded })))
 const Calendar = lazy(() => import('@/pages/Calendar').then((m) => ({ default: m.Calendar })))
 const VaultView = lazy(() => import('@/desktop/vault/VaultView').then((m) => ({ default: m.VaultView })))
-const Passes = lazy(() => import('@/pages/Passes').then((m) => ({ default: m.Passes })))
+const ShopPass = lazy(() => import('@/shop/pages/ShopPass').then((m) => ({ default: m.ShopPass })))
 const Teams = lazy(() => import('@/pages/Teams').then((m) => ({ default: m.Teams })))
 const LesezeichenPanel = lazy(() => import('../panels/Lesezeichen').then((m) => ({ default: m.LesezeichenPanel })))
 const VerlaufPanel = lazy(() => import('../panels/Verlauf').then((m) => ({ default: m.VerlaufPanel })))
@@ -118,11 +118,8 @@ function Inhalt({
     case 'paesse':
       return (
         <MitKopplung id={id}>
-          <div className="relative isolate h-full overflow-hidden bg-background">
-            <SeitenTageszeitHintergrund />
-            <div className="relative z-10 h-full overflow-y-auto p-4">
-              <Passes />
-            </div>
+          <div className="h-full overflow-y-auto bg-background">
+            <ShopPass />
           </div>
         </MitKopplung>
       )

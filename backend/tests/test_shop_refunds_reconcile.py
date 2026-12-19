@@ -218,6 +218,7 @@ class TestShopSubscriptionCancel:
                     f"/api/shop/orders/{order['id']}/demo-pay",
                     cookies=user_cookies,
                     headers={"X-CSRF-Token": user_csrf_token},
+                    json={"confirm_immediate_execution": True, "confirm_withdrawal_loss": True},
                 ).status_code
                 == 200
             )
@@ -328,6 +329,7 @@ class TestShopSubscriptionCancel:
                     f"/api/shop/orders/{order['id']}/demo-pay",
                     cookies=user_cookies,
                     headers={"X-CSRF-Token": user_csrf_token},
+                    json={"confirm_immediate_execution": True, "confirm_withdrawal_loss": True},
                 ).status_code
                 == 200
             )
@@ -434,6 +436,7 @@ class TestShopRefunds:
                     f"/api/shop/orders/{order['id']}/demo-pay",
                     cookies=user_cookies,
                     headers={"X-CSRF-Token": user_csrf_token},
+                    json={"confirm_immediate_execution": True, "confirm_withdrawal_loss": True},
                 ).status_code
                 == 200
             )
@@ -892,6 +895,7 @@ class TestShopReconciliation:
                     f"/api/shop/orders/{o_fix['id']}/demo-pay",
                     cookies=user_cookies,
                     headers={"X-CSRF-Token": user_csrf_token},
+                    json={"confirm_immediate_execution": True, "confirm_withdrawal_loss": True},
                 ).status_code
                 == 200
             )
@@ -1085,6 +1089,7 @@ class TestShopReconciliation:
                     f"/api/shop/orders/{base_order['id']}/demo-pay",
                     cookies=user_cookies,
                     headers={"X-CSRF-Token": user_csrf_token},
+                    json={"confirm_immediate_execution": True, "confirm_withdrawal_loss": True},
                 ).status_code
                 == 200
             )
@@ -1109,6 +1114,7 @@ class TestShopReconciliation:
                 f"/api/shop/orders/{ext_order_id}/demo-pay",
                 cookies=user_cookies,
                 headers={"X-CSRF-Token": user_csrf_token},
+                json={"confirm_immediate_execution": True, "confirm_withdrawal_loss": True},
             ).status_code
             == 200
         )
@@ -1195,6 +1201,7 @@ class TestShopReconciliation:
                     f"/api/shop/orders/{o1['id']}/demo-pay",
                     cookies=user_cookies,
                     headers={"X-CSRF-Token": user_csrf_token},
+                    json={"confirm_immediate_execution": True, "confirm_withdrawal_loss": True},
                 ).status_code
                 == 200
             )
@@ -1203,6 +1210,7 @@ class TestShopReconciliation:
                     f"/api/shop/orders/{o2['id']}/demo-pay",
                     cookies=user_cookies,
                     headers={"X-CSRF-Token": user_csrf_token},
+                    json={"confirm_immediate_execution": True, "confirm_withdrawal_loss": True},
                 ).status_code
                 == 200
             )
@@ -1327,6 +1335,7 @@ class TestShopReconciliation:
                     f"/api/shop/orders/{o_base['id']}/demo-pay",
                     cookies=user_cookies,
                     headers={"X-CSRF-Token": user_csrf_token},
+                    json={"confirm_immediate_execution": True, "confirm_withdrawal_loss": True},
                 ).status_code
                 == 200
             )
@@ -1384,6 +1393,7 @@ class TestShopReconciliation:
                     f"/api/shop/orders/{base_order['id']}/demo-pay",
                     cookies=user_cookies,
                     headers={"X-CSRF-Token": user_csrf_token},
+                    json={"confirm_immediate_execution": True, "confirm_withdrawal_loss": True},
                 ).status_code
                 == 200
             )

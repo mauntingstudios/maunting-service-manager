@@ -155,6 +155,7 @@ class TestShopOrders:
             f"/api/shop/orders/{order['id']}/demo-pay",
             cookies=user_cookies,
             headers={"X-CSRF-Token": user_csrf_token},
+            json={"confirm_immediate_execution": True, "confirm_withdrawal_loss": True},
         )
         assert paid.status_code == 200, paid.text
         assert paid.json()["status"] == "paid"
@@ -270,6 +271,7 @@ class TestShopOrders:
             f"/api/shop/orders/{order.json()['id']}/demo-pay",
             cookies=user_cookies,
             headers={"X-CSRF-Token": user_csrf_token},
+            json={"confirm_immediate_execution": True, "confirm_withdrawal_loss": True},
         )
         assert paid.status_code == 200
         assert "provisioning_status" in paid.json()
@@ -435,6 +437,7 @@ class TestShopOrders:
             f"/api/shop/orders/{r_u.json()['id']}/demo-pay",
             cookies=user_cookies,
             headers={"X-CSRF-Token": user_csrf_token},
+            json={"confirm_immediate_execution": True, "confirm_withdrawal_loss": True},
         )
         assert paid_sub.status_code == 200
         sub_id = client.get("/api/shop/subscriptions", cookies=user_cookies).json()[0]["id"]

@@ -449,6 +449,7 @@ def test_lifetime_order_grant_extend_block_and_purge_immunity(
         f"/api/shop/orders/{order_data['id']}/demo-pay",
         cookies=c_cookies,
         headers={"X-CSRF-Token": c_csrf},
+        json={"confirm_immediate_execution": True, "confirm_withdrawal_loss": True},
     )
     assert pay_resp.status_code == 200
 

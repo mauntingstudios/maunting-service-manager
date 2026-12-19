@@ -116,6 +116,13 @@ function zeige(start = '/shop/palworld/kasse') {
   )
 }
 
+function bestaetigeWiderruf() {
+  const sofort = screen.getByLabelText(i18n.t('shop.kasse.widerruf.sofortBeginn'))
+  const verlust = screen.getByLabelText(i18n.t('shop.kasse.widerruf.verlustWiderruf'))
+  if (!(sofort as HTMLInputElement).checked) fireEvent.click(sofort)
+  if (!(verlust as HTMLInputElement).checked) fireEvent.click(verlust)
+}
+
 function fuelleFormular() {
   fireEvent.change(screen.getByLabelText(i18n.t('shop.kasse.email')), {
     target: { value: 'kunde@example.com' },
@@ -132,6 +139,7 @@ function fuelleFormular() {
   fireEvent.change(screen.getByLabelText(i18n.t('shop.kasse.stadt')), {
     target: { value: 'Kundenstadt' },
   })
+  bestaetigeWiderruf()
   fireEvent.click(screen.getByRole('button', { name: i18n.t('shop.kasse.zahlen') }))
 }
 
@@ -177,6 +185,7 @@ describe('ShopKasse', () => {
     fireEvent.change(screen.getByLabelText(i18n.t('shop.kasse.email')), {
       target: { value: 'keine-mail' },
     })
+    bestaetigeWiderruf()
     fireEvent.click(screen.getByRole('button', { name: i18n.t('shop.kasse.zahlen') }))
     expect(screen.getByRole('alert')).toHaveTextContent(i18n.t('shop.kasse.emailUngueltig'))
   })
@@ -232,6 +241,8 @@ describe('ShopKasse', () => {
     )
     expect(hoisted.checkout).toHaveBeenCalledWith(42, {
       return_url: 'maunting://checkout/done',
+      confirm_immediate_execution: true,
+      confirm_withdrawal_loss: true,
     })
     expect(hoisted.payDemo).toHaveBeenCalledWith(42)
     expect(
@@ -499,6 +510,13 @@ describe('ShopKasse', () => {
       })
 
       const submitBtn = screen.getByRole('button', { name: i18n.t('shop.kasse.zahlen') })
+      expect(submitBtn).toBeDisabled()
+      expect(screen.getByLabelText(i18n.t('shop.kasse.widerruf.sofortBeginn'))).not.toBeChecked()
+      expect(screen.getByLabelText(i18n.t('shop.kasse.widerruf.verlustWiderruf'))).not.toBeChecked()
+      fireEvent.click(screen.getByLabelText(i18n.t('shop.kasse.widerruf.sofortBeginn')))
+      expect(submitBtn).toBeDisabled()
+      fireEvent.click(screen.getByLabelText(i18n.t('shop.kasse.widerruf.verlustWiderruf')))
+      expect(submitBtn).not.toBeDisabled()
       fireEvent.click(submitBtn)
       fireEvent.click(submitBtn)
 
@@ -598,6 +616,7 @@ describe('ShopKasse', () => {
     fireEvent.change(screen.getByLabelText(i18n.t('shop.kasse.email')), {
       target: { value: 'keine-mail' },
     })
+    bestaetigeWiderruf()
     fireEvent.click(screen.getByRole('button', { name: i18n.t('shop.kasse.zahlen') }))
     expect(await screen.findByText(i18n.t('shop.kasse.emailUngueltig'))).toBeInTheDocument()
     expect(hoisted.createOrder).not.toHaveBeenCalled()
@@ -634,6 +653,7 @@ describe('ShopKasse', () => {
     fireEvent.change(screen.getByLabelText(i18n.t('shop.kasse.email')), {
       target: { value: 'kunde@example.com' },
     })
+    bestaetigeWiderruf()
     fireEvent.click(screen.getByRole('button', { name: i18n.t('shop.kasse.zahlen') }))
 
     expect(await screen.findByText('MSM-2026-000121')).toBeInTheDocument()
@@ -676,7 +696,12 @@ describe('ShopKasse', () => {
       hoisted.createOrder.mockResolvedValueOnce({ id: 201, number: 'MSM-2026-000201' })
       hoisted.checkout.mockResolvedValueOnce({ checkout_url: 'javascript:alert(1)' })
       fireEvent.click(submitBtn)
-      await waitFor(() => expect(hoisted.checkout).toHaveBeenCalledWith(201, undefined))
+      await waitFor(() =>
+        expect(hoisted.checkout).toHaveBeenCalledWith(201, {
+          confirm_immediate_execution: true,
+          confirm_withdrawal_loss: true,
+        }),
+      )
       expect(assignMock).not.toHaveBeenCalled()
       expect(await screen.findByText(i18n.t('shop.kasse.fehler'))).toBeInTheDocument()
       expect(submitBtn).not.toBeDisabled()

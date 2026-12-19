@@ -145,6 +145,7 @@ def _create_paid_order(
             f"/api/shop/orders/{order.json()['id']}/demo-pay",
             cookies=user_cookies,
             headers={"X-CSRF-Token": user_csrf_token},
+            json={"confirm_immediate_execution": True, "confirm_withdrawal_loss": True},
         )
     assert paid.status_code == 200, paid.text
     return paid.json()

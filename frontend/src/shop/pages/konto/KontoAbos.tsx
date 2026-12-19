@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import {
@@ -14,6 +14,7 @@ import {
   Zustandsflaeche,
 } from '@maunting/ui'
 import { SanitizedApiError } from '@/api/client'
+import { getPassesOverview, type PassesOverviewResponse } from '@/api/passes'
 import {
   createIdempotencyKey,
   shopCatalogApi,
@@ -21,7 +22,17 @@ import {
   type ShopPublicPolicyDto,
   shopOrderApi,
 } from '@/api/shop'
+import {
+  CheckoutWiderrufCheckboxen,
+  type CheckoutWiderrufState,
+} from '@/components/passes/CheckoutWiderrufCheckboxen'
+import {
+  formatPassSubscriptionStatus,
+  usePassSubscriptionActions,
+} from '@/components/passes/passSubscriptionActions'
 import { still } from '@/lib/still'
+import { usePublicSettingsStore } from '@/stores/publicSettingsStore'
+import { usePassSummaryStore } from '@/stores/passSummaryStore'
 import { shopFehlerText } from '../../fehler'
 import { shopApi } from '../../api/shopApi'
 import type {
@@ -35,8 +46,11 @@ import { isSafeHttpUrl } from '../../safeUrl'
 import { KONTO_WEGE } from '../../kontoWege'
 
 export function KontoAbos() {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const locale = i18n.language || 'de-DE'
+  const passesEnabled = usePublicSettingsStore((s) => s.passes_enabled)
   const [abos, setAbos] = useState<{ subscriptions: Subscription[]; entitlements: Entitlement[] } | null>(null)
+  const [passOverview, setPassOverview] = useState<PassesOverviewResponse | null>(null)
   const [bestaetigeAboId, setBestaetigeAboId] = useState<string | null>(null)
   const [deletionMode, setDeletionMode] = useState<SubscriptionDeletionMode>('grace_period')
   const [confirmServerName, setConfirmServerName] = useState('')
@@ -48,6 +62,8 @@ export function KontoAbos() {
   const extendingRef = useRef(false)
   const extendKeyRef = useRef<{ sig: string; key: string } | null>(null)
   const [extendDialogAboId, setExtendDialogAboId] = useState<string | null>(null)
+  const [extendImmediateExecution, setExtendImmediateExecution] = useState(false)
+  const [extendWithdrawalLoss, setExtendWithdrawalLoss] = useState(false)
   const [publicPolicy, setPublicPolicy] = useState<ShopPublicPolicyDto | null>(null)
   const [verlaengertInfo, setVerlaengertInfo] = useState<string | null>(null)
   const [openBackupsEntId, setOpenBackupsEntId] = useState<string | null>(null)
@@ -98,20 +114,47 @@ export function KontoAbos() {
     }
   }
 
-  const neuladen = async () => {
+  const neuladen = useCallback(async () => {
     const [subscriptions, entitlements] = await Promise.all([
       shopApi.listSubscriptions(),
       shopApi.listEntitlements(),
     ])
     setAbos({ subscriptions, entitlements })
+    if (passesEnabled && typeof getPassesOverview === 'function') {
+      try {
+        const ov = await getPassesOverview()
+        setPassOverview(ov)
+        if (ov) usePassSummaryStore.getState().setFromOverview(ov)
+      } catch (err: unknown) {
+        still(err, 'kontoAbos.passOverview')
+      }
+    }
+  }, [passesEnabled])
+
+  const passActions = usePassSubscriptionActions(neuladen)
+
+  function schliesseExtendDialog() {
+    setExtendDialogAboId(null)
+    setExtendImmediateExecution(false)
+    setExtendWithdrawalLoss(false)
+    setFehler(null)
   }
 
   async function verlaengernAusfuehren(
     abo: Subscription,
+    widerruf: CheckoutWiderrufState,
     months: 1 | 3 | 12 = 1,
     durationDays?: ShortDurationDays | null,
   ) {
-    if (!shopApi.extendSubscription || extendingRef.current || extendingAboId) return
+    if (
+      !shopApi.extendSubscription ||
+      extendingRef.current ||
+      extendingAboId ||
+      !widerruf.confirm_immediate_execution ||
+      !widerruf.confirm_withdrawal_loss
+    ) {
+      return
+    }
     extendingRef.current = true
     setFehler(null)
     setVerlaengertInfo(null)
@@ -129,6 +172,7 @@ export function KontoAbos() {
         effectiveMonths,
         durationDays ?? undefined,
         { idempotencyKey },
+        widerruf,
       )
       if (ergebnis.checkoutUrl) {
         if (!isSafeHttpUrl(ergebnis.checkoutUrl)) {
@@ -140,7 +184,7 @@ export function KontoAbos() {
       }
       extendKeyRef.current = null
       await neuladen()
-      setExtendDialogAboId(null)
+      schliesseExtendDialog()
       setVerlaengertInfo(
         durationDays != null
           ? t('shop.konto.abos.verlaengertErfolgTage', { tage: durationDays })
@@ -186,6 +230,22 @@ export function KontoAbos() {
       .catch(() => {
         if (aktiv) setAbos({ subscriptions: [], entitlements: [] })
       })
+    if (passesEnabled && typeof getPassesOverview === 'function') {
+      const overviewPromise = getPassesOverview()
+      if (overviewPromise && typeof overviewPromise.then === 'function') {
+        void overviewPromise
+          .then((ov) => {
+            if (!aktiv || !ov) return
+            setPassOverview(ov)
+            usePassSummaryStore.getState().setFromOverview(ov)
+          })
+          .catch(() => {
+            if (aktiv) setPassOverview(null)
+          })
+      }
+    } else {
+      setPassOverview(null)
+    }
     shopCatalogApi
       .getPublicPolicy?.()
       .then((policy) => {
@@ -195,7 +255,7 @@ export function KontoAbos() {
     return () => {
       aktiv = false
     }
-  }, [])
+  }, [passesEnabled])
 
   async function kuendigenAusfuehren(abo: Subscription) {
     setFehler(null)
@@ -280,7 +340,16 @@ export function KontoAbos() {
     return <p className="text-sm text-on-surface-variant">{t('shop.konto.laedt')}</p>
   }
 
-  if (abos.subscriptions.length === 0 && abos.entitlements.length === 0) {
+  const passSub = passOverview?.subscription ?? null
+  const sichtbareSubscriptions = passSub
+    ? abos.subscriptions.filter((s) => !(s.gameType ?? '').startsWith('pass:'))
+    : abos.subscriptions
+
+  if (
+    !passSub &&
+    sichtbareSubscriptions.length === 0 &&
+    abos.entitlements.length === 0
+  ) {
     return (
       <Zustandsflaeche
         art="leer"
@@ -325,7 +394,99 @@ export function KontoAbos() {
             {fehler}
           </p>
         )}
-        {abos.subscriptions.map((abo) => {
+        {passSub && (
+          <div
+            data-testid="konto-pass-subscription-card"
+            className="msm-card space-y-3 rounded-2xl border border-outline-variant/30 bg-surface-container-low/80 p-4"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex min-w-0 items-start gap-2.5">
+                <span
+                  aria-hidden="true"
+                  className={`mt-1.5 h-2.5 w-2.5 shrink-0 rounded-full ${
+                    passSub.status === 'active'
+                      ? 'bg-status-success'
+                      : passSub.status === 'past_due'
+                        ? 'bg-status-warning'
+                        : 'bg-outline'
+                  }`}
+                />
+                <div className="min-w-0">
+                  <p className="font-headline text-sm font-semibold text-on-surface">
+                    {passOverview?.brand_name} · {passSub.plan_name}
+                  </p>
+                  <p
+                    className={`mt-1 text-xs ${
+                      passSub.cancel_at_period_end
+                        ? 'text-status-warning'
+                        : 'text-on-surface-variant'
+                    }`}
+                  >
+                    {formatPassSubscriptionStatus(passSub, t, locale)}
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2.5">
+                <Badge variant="default">
+                  {passSub.billing_interval === 'year'
+                    ? t('passes.interval.yearly')
+                    : t('passes.interval.monthly')}
+                </Badge>
+                {passSub.cancel_at_period_end && passSub.status !== 'cancelled' && (
+                  <Badge variant="warning">
+                    {t('shop.konto.abos.kuendigungVorgemerkt')}
+                  </Badge>
+                )}
+                <Badge
+                  variant={
+                    passSub.status === 'active'
+                      ? 'success'
+                      : passSub.status === 'past_due'
+                        ? 'warning'
+                        : 'default'
+                  }
+                >
+                  {passSub.status === 'active'
+                    ? t('shop.konto.status.aboActive')
+                    : passSub.status === 'past_due'
+                      ? t('shop.konto.status.aboPastDue')
+                      : t('shop.konto.status.aboCancelled')}
+                </Badge>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-outline-variant/25 pt-3">
+              <Link to="/pass" className="text-xs font-medium text-primary hover:underline">
+                {t('dashboard.passesOpen')}
+              </Link>
+              <div className="flex flex-wrap items-center gap-2">
+                {passSub.can_reactivate && (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    disabled={passActions.subBusy}
+                    onClick={() => void passActions.handleReactivateSubscription()}
+                  >
+                    {t('passes.subscription.reactivateButton')}
+                  </Button>
+                )}
+                {passSub.can_cancel && (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    disabled={passActions.subBusy}
+                    onClick={() => void passActions.handleCancelSubscription(passSub)}
+                  >
+                    {t('passes.subscription.cancelButton')}
+                  </Button>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+        {sichtbareSubscriptions.map((abo) => {
           const kannVerlaengern =
             abo.status !== 'cancelled' &&
             abo.billingMode !== 'lifetime' &&
@@ -394,30 +555,23 @@ export function KontoAbos() {
               {(kannVerlaengern || kannKuendigen) && (
                 <div className="flex flex-wrap items-center justify-between gap-2 border-t border-outline-variant/25 pt-3">
                   <div className="flex flex-wrap items-center gap-2">
-                    {kannVerlaengern && (() => {
-                      const mitAuswahl = aktiveKurzzeitStufen.length > 0 && abo.addonId == null
-                      return (
-                        <Button
-                          variant="secondary"
-                          size="sm"
-                          disabled={extendingAboId === abo.id}
-                          onClick={() => {
-                            if (mitAuswahl) {
-                              setFehler(null)
-                              setExtendDialogAboId(abo.id)
-                            } else {
-                              void verlaengernAusfuehren(abo)
-                            }
-                          }}
-                        >
-                          {extendingAboId === abo.id
-                            ? t('shop.konto.abos.verlaengernLaeuft')
-                            : mitAuswahl
-                              ? t('shop.konto.abos.verlaengernAuswahl')
-                              : t('shop.konto.abos.verlaengern')}
-                        </Button>
-                      )
-                    })()}
+                    {kannVerlaengern && (
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        disabled={extendingAboId === abo.id}
+                        onClick={() => {
+                          setFehler(null)
+                          setExtendImmediateExecution(false)
+                          setExtendWithdrawalLoss(false)
+                          setExtendDialogAboId(abo.id)
+                        }}
+                      >
+                        {extendingAboId === abo.id
+                          ? t('shop.konto.abos.verlaengernLaeuft')
+                          : t('shop.konto.abos.verlaengernAuswahl')}
+                      </Button>
+                    )}
                   </div>
                   {kannKuendigen && (
                     <Button
@@ -927,8 +1081,7 @@ export function KontoAbos() {
         open={Boolean(extendDialogAbo)}
         onOpenChange={(open) => {
           if (!open && extendingAboId !== extendDialogAbo?.id) {
-            setExtendDialogAboId(null)
-            setFehler(null)
+            schliesseExtendDialog()
           }
         }}
       >
@@ -942,78 +1095,99 @@ export function KontoAbos() {
             </DialogTitle>
             <DialogDescription>{extendDialogAbo?.bezeichnung || ''}</DialogDescription>
           </DialogHeader>
-          {extendDialogAbo && (
-            <div className="space-y-4 overflow-y-auto px-6 py-5 text-sm">
-              <p className="text-xs text-on-surface-variant">
-                {t('shop.konto.abos.verlaengernDialogText')}
-              </p>
-              {fehler && (
-                <p role="alert" className="text-sm text-status-destructive">
-                  {fehler}
+          {extendDialogAbo && (() => {
+            const extendWiderruf: CheckoutWiderrufState = {
+              confirm_immediate_execution: extendImmediateExecution,
+              confirm_withdrawal_loss: extendWithdrawalLoss,
+            }
+            const extendButtonsDisabled =
+              extendingAboId === extendDialogAbo.id ||
+              !extendImmediateExecution ||
+              !extendWithdrawalLoss
+            const zeigeKurzzeit =
+              aktiveKurzzeitStufen.length > 0 && extendDialogAbo.addonId == null
+            return (
+              <div className="space-y-4 overflow-y-auto px-6 py-5 text-sm">
+                <p className="text-xs text-on-surface-variant">
+                  {t('shop.konto.abos.verlaengernDialogText')}
                 </p>
-              )}
-              {aktiveKurzzeitStufen.length > 0 && (
+                <CheckoutWiderrufCheckboxen
+                  idPrefix="konto-extend"
+                  immediateExecution={extendImmediateExecution}
+                  withdrawalLoss={extendWithdrawalLoss}
+                  onImmediateExecutionChange={setExtendImmediateExecution}
+                  onWithdrawalLossChange={setExtendWithdrawalLoss}
+                  disabled={extendingAboId === extendDialogAbo.id}
+                />
+                {fehler && (
+                  <p role="alert" className="text-sm text-status-destructive">
+                    {fehler}
+                  </p>
+                )}
+                {zeigeKurzzeit && (
+                  <div className="grid gap-2 sm:grid-cols-3">
+                    {aktiveKurzzeitStufen.map((tier) => (
+                      <Button
+                        key={`extend-${tier.days}`}
+                        variant="secondary"
+                        size="sm"
+                        disabled={extendButtonsDisabled}
+                        onClick={() =>
+                          void verlaengernAusfuehren(extendDialogAbo, extendWiderruf, 1, tier.days)
+                        }
+                        className="flex h-auto flex-col items-start gap-0.5 py-2.5 text-left"
+                      >
+                        <span className="font-semibold text-on-surface">
+                          {t('shop.spiel.tage', { count: tier.days })}
+                        </span>
+                        {extendDialogAbo.preisCent > 0 && (
+                          <span className="text-xs tabular-nums text-primary">
+                            {formatEuro(kurzzeitPreisCent(extendDialogAbo.preisCent, tier))}
+                          </span>
+                        )}
+                      </Button>
+                    ))}
+                  </div>
+                )}
                 <div className="grid gap-2 sm:grid-cols-3">
-                  {aktiveKurzzeitStufen.map((tier) => (
-                    <Button
-                      key={`extend-${tier.days}`}
-                      variant="secondary"
-                      size="sm"
-                      disabled={extendingAboId === extendDialogAbo.id}
-                      onClick={() => void verlaengernAusfuehren(extendDialogAbo, 1, tier.days)}
-                      className="flex h-auto flex-col items-start gap-0.5 py-2.5 text-left"
-                    >
-                      <span className="font-semibold text-on-surface">
-                        {t('shop.spiel.tage', { count: tier.days })}
-                      </span>
-                      {extendDialogAbo.preisCent > 0 && (
-                        <span className="text-xs tabular-nums text-primary">
-                          {formatEuro(kurzzeitPreisCent(extendDialogAbo.preisCent, tier))}
+                  {([1, 3, 12] as const).map((monate) => {
+                    const rabatt = RABATT_PROZENT[monate]
+                    const preisCent =
+                      extendDialogAbo.preisCent > 0
+                        ? Math.round(extendDialogAbo.preisCent * monate * (1 - rabatt / 100))
+                        : 0
+                    return (
+                      <Button
+                        key={`extend-m-${monate}`}
+                        variant="secondary"
+                        size="sm"
+                        disabled={extendButtonsDisabled}
+                        onClick={() =>
+                          void verlaengernAusfuehren(extendDialogAbo, extendWiderruf, monate)
+                        }
+                        className="flex h-auto flex-col items-start gap-0.5 py-2.5 text-left"
+                      >
+                        <span className="font-semibold text-on-surface">
+                          {t('shop.spiel.monate', { count: monate })}
                         </span>
-                      )}
-                    </Button>
-                  ))}
+                        {preisCent > 0 && (
+                          <span className="text-xs tabular-nums text-primary">
+                            {formatEuro(preisCent)}
+                          </span>
+                        )}
+                      </Button>
+                    )
+                  })}
                 </div>
-              )}
-              <div className="grid gap-2 sm:grid-cols-3">
-                {([1, 3, 12] as const).map((monate) => {
-                  const rabatt = RABATT_PROZENT[monate]
-                  const preisCent =
-                    extendDialogAbo.preisCent > 0
-                      ? Math.round(extendDialogAbo.preisCent * monate * (1 - rabatt / 100))
-                      : 0
-                  return (
-                    <Button
-                      key={`extend-m-${monate}`}
-                      variant="secondary"
-                      size="sm"
-                      disabled={extendingAboId === extendDialogAbo.id}
-                      onClick={() => void verlaengernAusfuehren(extendDialogAbo, monate)}
-                      className="flex h-auto flex-col items-start gap-0.5 py-2.5 text-left"
-                    >
-                      <span className="font-semibold text-on-surface">
-                        {t('shop.spiel.monate', { count: monate })}
-                      </span>
-                      {preisCent > 0 && (
-                        <span className="text-xs tabular-nums text-primary">
-                          {formatEuro(preisCent)}
-                        </span>
-                      )}
-                    </Button>
-                  )
-                })}
               </div>
-            </div>
-          )}
+            )
+          })()}
           <DialogFooter>
             <Button
               variant="ghost"
               size="sm"
               disabled={extendingAboId === extendDialogAbo?.id}
-              onClick={() => {
-                setExtendDialogAboId(null)
-                setFehler(null)
-              }}
+              onClick={schliesseExtendDialog}
             >
               {t('shop.konto.abos.abbrechen')}
             </Button>

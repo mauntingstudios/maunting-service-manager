@@ -66,7 +66,6 @@ const Calendar = lazy(() => import('./pages/Calendar').then(module => ({ default
 const Notes = lazy(() => import('./pages/Notes').then(module => ({ default: module.Notes })))
 const Messenger = lazy(() => import('./pages/Messenger').then(module => ({ default: module.Messenger })))
 const Documents = lazy(() => import('./pages/Documents').then(module => ({ default: module.Documents })))
-const Passes = lazy(() => import('./pages/Passes').then(module => ({ default: module.Passes })))
 const DocumentShareClaim = lazy(() => import('./pages/DocumentShareClaim').then(module => ({ default: module.DocumentShareClaim })))
 const Benutzerprofil = lazy(() => import('./pages/Benutzerprofil').then(module => ({ default: module.Benutzerprofil })))
 const ShopWeiche = lazy(() => import('./shop/ShopWeiche').then(module => ({ default: module.ShopWeiche })))
@@ -113,7 +112,6 @@ function App() {
   const notesEnabled = usePublicSettingsStore((s) => s.notes_enabled)
   const docsEnabled = usePublicSettingsStore((s) => s.docs_enabled)
   const socialEnabled = usePublicSettingsStore((s) => s.social_enabled)
-  const passesEnabled = usePublicSettingsStore((s) => s.passes_enabled)
   const wartungAktiv = usePanelWartungStore((s) => s.aktiv)
   const wartungBetreiber = useWartungBetreiberZugriff(wartungAktiv)
   const zeigeVollbildWartung = wartungAktiv && !wartungBetreiber
@@ -237,6 +235,8 @@ function App() {
           <Route path="pass" element={<ShopPass />} />
           <Route path="pass/kasse" element={<ShopPassKasse />} />
         </Route>
+        <Route path="/passes" element={<Navigate to="/pass" replace />} />
+        <Route path="/paesse" element={<Navigate to="/pass" replace />} />
 
         {/* Integriertes News-System für Storefront und Self-Hosted-Community */}
         <Route element={<NewsWeiche />}>
@@ -388,30 +388,6 @@ function App() {
             }
           />
           <Route path="messenger" element={<Navigate to={socialEnabled ? '/chat' : PANEL_HOME} replace />} />
-          <Route
-            path="passes"
-            element={
-              passesEnabled ? (
-                <RequirePermission routeKey="passes">
-                  <Passes />
-                </RequirePermission>
-              ) : (
-                <Navigate to={PANEL_HOME} replace />
-              )
-            }
-          />
-          <Route
-            path="paesse"
-            element={
-              passesEnabled ? (
-                <RequirePermission routeKey="passes">
-                  <Passes />
-                </RequirePermission>
-              ) : (
-                <Navigate to={PANEL_HOME} replace />
-              )
-            }
-          />
           <Route
             path="user/:userId"
             element={

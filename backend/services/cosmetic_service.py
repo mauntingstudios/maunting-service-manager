@@ -1372,7 +1372,16 @@ def create_cosmetic_checkout(
     buyer_email: str | None = None,
     return_url: str | None = None,
     cancel_url: str | None = None,
+    confirm_immediate_execution: bool = False,
+    confirm_withdrawal_loss: bool = False,
 ) -> dict[str, Any]:
+    try:
+        consent_at, consent_version = _billing_helpers.record_withdrawal_consent(
+            confirm_immediate_execution=confirm_immediate_execution,
+            confirm_withdrawal_loss=confirm_withdrawal_loss,
+        )
+    except _billing_helpers.BillingValidationError as exc:
+        raise CosmeticValidationError(str(exc)) from exc
     cosmetic = (
         db.query(CosmeticItem)
         .filter(CosmeticItem.id == cosmetic_id, CosmeticItem.owner_user_id.is_(None))
@@ -1450,6 +1459,8 @@ def create_cosmetic_checkout(
         tax_cents=tax_cents,
         gross_cents=gross_cents,
         payment_provider="demo" if use_demo else ("coupon" if gross_cents == 0 else "stripe"),
+        withdrawal_immediate_consent_at=consent_at,
+        withdrawal_consent_text_version=consent_version,
     )
     db.add(order)
     db.flush()

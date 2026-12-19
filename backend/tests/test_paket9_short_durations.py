@@ -195,6 +195,7 @@ def test_short_duration_orders_floor_billing_modes_and_invoice(
         f"/api/shop/orders/{order_data['id']}/demo-pay",
         cookies=user_cookies,
         headers={"X-CSRF-Token": user_csrf_token},
+        json={"confirm_immediate_execution": True, "confirm_withdrawal_loss": True},
     )
     assert paid_res.status_code == 200, paid_res.text
 
@@ -233,6 +234,7 @@ def test_short_duration_extension_adds_exact_days_and_blocks_addons(
         f"/api/shop/orders/{order_id}/demo-pay",
         cookies=user_cookies,
         headers={"X-CSRF-Token": user_csrf_token},
+        json={"confirm_immediate_execution": True, "confirm_withdrawal_loss": True},
     )
     assert pay_res.status_code == 200
 
@@ -258,6 +260,7 @@ def test_short_duration_extension_adds_exact_days_and_blocks_addons(
         f"/api/shop/orders/{ext_order['id']}/demo-pay",
         cookies=user_cookies,
         headers={"X-CSRF-Token": user_csrf_token},
+        json={"confirm_immediate_execution": True, "confirm_withdrawal_loss": True},
     )
     assert ext_pay.status_code == 200
 
@@ -295,6 +298,7 @@ def test_short_duration_extension_adds_exact_days_and_blocks_addons(
         f"/api/shop/orders/{addon_order.json()['id']}/demo-pay",
         cookies=user_cookies,
         headers={"X-CSRF-Token": user_csrf_token},
+        json={"confirm_immediate_execution": True, "confirm_withdrawal_loss": True},
     )
     assert addon_pay.status_code == 200
     addon_sub = (

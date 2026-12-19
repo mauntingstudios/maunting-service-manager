@@ -146,7 +146,7 @@ export function CustomCosmeticUploadSection({
           {t('profile.appearance.customUploadLocked', { brand: brandName })}{' '}
           {passesEnabled && (
             <Link
-              to="/passes"
+              to="/pass"
               onClick={onNavigateAway}
               className="font-medium text-primary hover:underline"
             >

@@ -214,6 +214,8 @@ def test_geschenk_meldet_unbekanntes_und_deaktiviertes_ziel_gleich(
             billing_interval="month",
             target_username="gibt_es_nicht_xyz",
             use_demo=True,
+            confirm_immediate_execution=True,
+            confirm_withdrawal_loss=True,
         )
     with pytest.raises(pass_service.PassNotFoundError) as inactive_exc:
         pass_service.create_pass_checkout(
@@ -223,6 +225,8 @@ def test_geschenk_meldet_unbekanntes_und_deaktiviertes_ziel_gleich(
             billing_interval="month",
             target_username=inactive.username,
             use_demo=True,
+            confirm_immediate_execution=True,
+            confirm_withdrawal_loss=True,
         )
     assert str(unknown_exc.value) == str(inactive_exc.value)
 

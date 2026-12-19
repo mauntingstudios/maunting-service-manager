@@ -132,6 +132,7 @@ def test_percent_cpu_plan_150_available_and_provisioned_as_150_percent(
         f"/api/shop/orders/{order.json()['id']}/demo-pay",
         cookies=user_cookies,
         headers=_csrf_headers(user_cookies),
+        json={"confirm_immediate_execution": True, "confirm_withdrawal_loss": True},
     )
     assert paid.status_code == 200, paid.text
 

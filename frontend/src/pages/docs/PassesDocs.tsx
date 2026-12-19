@@ -129,7 +129,7 @@ export function PassesDocs() {
           <ArrowLeft className="h-4 w-4" />
           {t('docsPasses.backToDocs')}
         </Link>
-        <Link to="/passes" className={buttonClasses('secondary', 'md')}>
+        <Link to="/pass" className={buttonClasses('secondary', 'md')}>
           <Award className="h-4 w-4" />
           {t('docsPasses.openPassesLink')}
         </Link>

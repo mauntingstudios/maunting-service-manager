@@ -457,6 +457,7 @@ class TestShopCouponsAndPromos:
             f"/api/shop/orders/{order_data['id']}/demo-pay",
             cookies=user_cookies,
             headers={"X-CSRF-Token": user_csrf_token},
+            json={"confirm_immediate_execution": True, "confirm_withdrawal_loss": True},
         )
         assert pay_res.status_code == 200, pay_res.text
 

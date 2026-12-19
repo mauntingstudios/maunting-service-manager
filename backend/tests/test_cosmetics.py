@@ -643,6 +643,8 @@ def test_shop_cosmetic_checkout_invoice_coupon_duplicate_and_refund(
             "buyer_city": "Berlin",
             "buyer_country": "DE",
             "buyer_email": "klara@example.test",
+            "confirm_immediate_execution": True,
+            "confirm_withdrawal_loss": True,
         },
     )
     assert checkout.status_code == 200, checkout.text
@@ -664,7 +666,11 @@ def test_shop_cosmetic_checkout_invoice_coupon_duplicate_and_refund(
         f"/api/cosmetics/{cos_id}/checkout",
         cookies=b_cookies,
         headers={"X-CSRF-Token": b_csrf},
-        json={"use_demo": True},
+        json={
+            "use_demo": True,
+            "confirm_immediate_execution": True,
+            "confirm_withdrawal_loss": True,
+        },
     )
     assert dup.status_code == 409
 
@@ -694,7 +700,11 @@ def test_shop_cosmetic_checkout_invoice_coupon_duplicate_and_refund(
         f"/api/cosmetics/{cos_id}/checkout",
         cookies=b_cookies,
         headers={"X-CSRF-Token": b_csrf},
-        json={"use_demo": True},
+        json={
+            "use_demo": True,
+            "confirm_immediate_execution": True,
+            "confirm_withdrawal_loss": True,
+        },
     )
     assert order2.status_code == 409  # bereits via Admin besessen -> blockiert Doppelkauf
 

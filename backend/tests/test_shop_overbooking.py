@@ -264,6 +264,7 @@ def test_sync_order_entitlements_provisions_server_with_overbooking_enabled(
         f"/api/shop/orders/{order_id}/demo-pay",
         cookies=user_cookies,
         headers=_csrf_headers(user_cookies),
+        json={"confirm_immediate_execution": True, "confirm_withdrawal_loss": True},
     )
     assert pay_res.status_code == 200, pay_res.text
 
@@ -547,6 +548,7 @@ def test_checkout_excludes_own_reservation_and_guards_multinode_unpinned_pool(
         f"/api/shop/orders/{o1.json()['id']}/checkout",
         cookies=user_cookies,
         headers=_csrf_headers(user_cookies),
+        json={"confirm_immediate_execution": True, "confirm_withdrawal_loss": True},
     )
     assert r1.status_code == 200, r1.text
 
@@ -563,6 +565,7 @@ def test_checkout_excludes_own_reservation_and_guards_multinode_unpinned_pool(
         f"/api/shop/orders/{o2_id}/checkout",
         cookies=user_cookies,
         headers=_csrf_headers(user_cookies),
+        json={"confirm_immediate_execution": True, "confirm_withdrawal_loss": True},
     )
     assert r2.status_code == 200, r2.text
 
@@ -583,6 +586,7 @@ def test_checkout_excludes_own_reservation_and_guards_multinode_unpinned_pool(
         f"/api/shop/orders/{o2_id}/checkout",
         cookies=user_cookies,
         headers=_csrf_headers(user_cookies),
+        json={"confirm_immediate_execution": True, "confirm_withdrawal_loss": True},
     )
     assert r_chk.status_code == 200, r_chk.text
 
@@ -662,6 +666,7 @@ def test_overbooking_negative_origins_refund_error_non_capacity_and_cpu_exhausti
             f"/api/shop/orders/{o1.json()['id']}/checkout",
             cookies=user_cookies,
             headers=_csrf_headers(user_cookies),
+            json={"confirm_immediate_execution": True, "confirm_withdrawal_loss": True},
         ).status_code
         == 200
     )
@@ -803,6 +808,7 @@ def test_unpinned_shop_reservations_not_double_counted_with_offline_free_node(
             f"/api/shop/orders/{o1.json()['id']}/checkout",
             cookies=user_cookies,
             headers=_csrf_headers(user_cookies),
+            json={"confirm_immediate_execution": True, "confirm_withdrawal_loss": True},
         ).status_code
         == 200
     )
@@ -824,6 +830,7 @@ def test_unpinned_shop_reservations_not_double_counted_with_offline_free_node(
             f"/api/shop/orders/{o2.json()['id']}/checkout",
             cookies=user_cookies,
             headers=_csrf_headers(user_cookies),
+            json={"confirm_immediate_execution": True, "confirm_withdrawal_loss": True},
         ).status_code
         == 200
     )

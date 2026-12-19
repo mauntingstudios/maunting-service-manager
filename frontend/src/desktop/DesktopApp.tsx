@@ -54,7 +54,7 @@ import { SeitenTageszeitHintergrund } from '@/components/layout/TageszeitHinterg
 import { Calendar } from '@/pages/Calendar'
 import { DocsEmbedded } from '@/docs/DocsEmbedded'
 import { Notes } from '@/pages/Notes'
-import { Passes } from '@/pages/Passes'
+import { ShopPass } from '@/shop/pages/ShopPass'
 import { Teams } from '@/pages/Teams'
 import { Privacy } from '@/pages/Privacy'
 import { useAuthStore } from '@/stores/authStore'
@@ -121,7 +121,7 @@ type Phase = 'laedt' | 'einrichtung' | 'kopplung' | 'sandbox' | 'bereit'
 const isAndroid = typeof navigator !== 'undefined' && /android/i.test(navigator.userAgent)
 const SPLASH_GESEHEN_KEY = 'mss:splash_gesehen'
 const LETZTE_ROUTE_KEY = 'mss:letzte_route'
-const ERLAUBTE_ROUTEN = ['/ai', '/chat', '/kalender', '/notizen', '/dokumente', '/gedaechtnis', '/tresor', '/passes', '/paesse', '/teams', '/einstellungen']
+const ERLAUBTE_ROUTEN = ['/ai', '/chat', '/kalender', '/notizen', '/dokumente', '/gedaechtnis', '/tresor', '/pass', '/passes', '/paesse', '/teams', '/einstellungen']
 
 /** Bereiche, die die App als letzte Ansicht merkt und beim Start wieder öffnet. */
 function istMerkbareRoute(pathname: string): boolean {
@@ -164,7 +164,7 @@ function getInitialRoute(offline = false): string {
       if (pfad === '/notizen' && !settings.notes_enabled) return offline ? getFallbackOfflineRoute(settings) : '/'
       if (pfad === '/dokumente' && !settings.docs_enabled) return offline ? getFallbackOfflineRoute(settings) : '/'
       if (pfad === '/tresor' && !settings.vault_enabled) return offline ? getFallbackOfflineRoute(settings) : '/'
-      if ((pfad === '/passes' || pfad === '/paesse') && (!settings.passes_enabled || offline)) return offline ? getFallbackOfflineRoute(settings) : '/'
+      if ((pfad === '/pass' || pfad === '/passes' || pfad === '/paesse') && (!settings.passes_enabled || offline)) return offline ? getFallbackOfflineRoute(settings) : '/'
       if (pfad === '/teams' && offline) return getFallbackOfflineRoute(settings)
       return gespeichert
     }
@@ -710,7 +710,7 @@ export function DesktopApp() {
         />
         <Route path="/vault" element={<Navigate to={publicSettings.vault_enabled ? '/tresor' : fallbackRoute} replace />} />
         <Route
-          path="/passes"
+          path="/pass"
           element={
             publicSettings.passes_enabled && !isOffline ? (
               <Hauptseite
@@ -725,22 +725,8 @@ export function DesktopApp() {
             )
           }
         />
-        <Route
-          path="/paesse"
-          element={
-            publicSettings.passes_enabled && !isOffline ? (
-              <Hauptseite
-                bereich="paesse"
-                konfig={konfig}
-                offeneUebernahme={offeneUebernahme}
-                onKonfigAenderung={ladeKonfigNeu}
-                isOffline={isOffline}
-              />
-            ) : (
-              <Navigate to={fallbackRoute} replace />
-            )
-          }
-        />
+        <Route path="/passes" element={<Navigate to="/pass" replace />} />
+        <Route path="/paesse" element={<Navigate to="/pass" replace />} />
         <Route
           path="/teams"
           element={
@@ -924,7 +910,7 @@ function NavigationEmpfaenger({ isOffline }: { isOffline: boolean }) {
         if (ziel.startsWith('/notizen') && !publicSettings.notes_enabled) return
         if (ziel.startsWith('/dokumente') && !publicSettings.docs_enabled) return
         if (ziel.startsWith('/tresor') && !publicSettings.vault_enabled) return
-        if ((ziel.startsWith('/passes') || ziel.startsWith('/paesse')) && (!publicSettings.passes_enabled || isOffline || !(canUsePasses || canManagePasses))) return
+        if ((ziel.startsWith('/pass') || ziel.startsWith('/paesse')) && (!publicSettings.passes_enabled || isOffline || !(canUsePasses || canManagePasses))) return
         if (ziel.startsWith('/teams') && isOffline) return
 
         // Eine ausdrückliche Navigation bleibt eine Navigation, auch offline.
@@ -1405,7 +1391,7 @@ function Hauptseite({
             {zeigePaesseReiter && (
               <Reiter
                 aktiv={bereich === 'paesse'}
-                onClick={() => navigate('/paesse')}
+                onClick={() => navigate('/pass')}
                 icon={<Award className="h-4 w-4 shrink-0" />}
                 label={t('nav.passes')}
               />
@@ -1668,7 +1654,7 @@ function Hauptseite({
                 {zeigePaesseReiter && (
                   <button
                     type="button"
-                    onClick={() => { navigate('/paesse'); setMobileMenuOffen(false); }}
+                    onClick={() => { navigate('/pass'); setMobileMenuOffen(false); }}
                     className={`flex items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-medium transition-colors border ${
                       bereich === 'paesse'
                         ? 'bg-primary/15 text-primary border-primary/30'
@@ -1739,8 +1725,8 @@ function Hauptseite({
       )}
       {/* Hauptinhalt — Dashboard, KI, Tresor, Chat, Dokumente, Kalender, Notizen und Teams füllen den Raum vollflächig (p-0).
           Jede Seite bindet ihren atmosphärischen Hintergrund nahtlos bis zum oberen Rand ein. */}
-      <main className={`isolate relative flex flex-1 min-h-0 flex-col overflow-hidden ${bereich === 'ki' || bereich === 'chat' || bereich === 'dokumente' || bereich === 'tresor' || bereich === 'teams' || bereich === 'kalender' || bereich === 'notizen' || bereich === 'dashboard' ? 'p-0' : 'p-margin-mobile md:p-margin-desktop'}`}>
-        {(bereich === 'profil' || bereich === 'einstellungen' || bereich === 'gedaechtnis' || bereich === 'paesse') && (
+      <main className={`isolate relative flex flex-1 min-h-0 flex-col overflow-hidden ${bereich === 'ki' || bereich === 'chat' || bereich === 'dokumente' || bereich === 'tresor' || bereich === 'teams' || bereich === 'kalender' || bereich === 'notizen' || bereich === 'dashboard' || bereich === 'paesse' ? 'p-0' : 'p-margin-mobile md:p-margin-desktop'}`}>
+        {(bereich === 'profil' || bereich === 'einstellungen' || bereich === 'gedaechtnis') && (
           <SeitenTageszeitHintergrund />
         )}
         <div className="relative z-10 flex h-full w-full flex-1 min-h-0 flex-col overflow-hidden">
@@ -1795,8 +1781,8 @@ function Hauptseite({
               <VaultView />
             </div>
           ) : bereich === 'paesse' ? (
-            <div className="mx-auto w-full max-w-6xl flex-1 min-h-0 overflow-y-auto px-4 py-5 pb-8 sm:px-6 lg:px-8">
-              <Passes />
+            <div className="flex-1 min-h-0 w-full overflow-y-auto">
+              <ShopPass />
             </div>
           ) : bereich === 'teams' ? (
             <div className="flex h-full w-full flex-1 min-h-0 flex-col overflow-hidden">

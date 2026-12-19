@@ -109,8 +109,8 @@ vi.mock('@/pages/Notes', () => ({
 vi.mock('@/pages/Teams', () => ({
   Teams: () => <div data-testid="teams-seite" />,
 }))
-vi.mock('@/pages/Passes', () => ({
-  Passes: () => <div data-testid="paesse-seite" />,
+vi.mock('@/shop/pages/ShopPass', () => ({
+  ShopPass: () => <div data-testid="paesse-seite" />,
 }))
 vi.mock('./Einstellungen', () => ({
   Einstellungen: ({ offline }: { offline?: boolean }) => (

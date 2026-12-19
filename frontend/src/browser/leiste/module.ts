@@ -75,7 +75,7 @@ export const ENTWICKLER_EINTRAG: Leisteneintrag = { id: 'entwickler', symbol: Co
 export function panelAusPfad(pfad: string): PanelId | null {
   const erstes = pfad.split('/')[1] ?? ''
   if (erstes === 'user') return 'chat'
-  if (erstes === 'passes') return 'paesse'
+  if (erstes === 'pass' || erstes === 'passes') return 'paesse'
   const alle: string[] = [...MSM_EINTRAEGE, ...BROWSER_EINTRAEGE].map((e) => e.id)
   if (erstes === 'koppeln' || erstes === 'entwickler' || alle.includes(erstes)) return erstes as PanelId
   return null

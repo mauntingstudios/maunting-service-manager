@@ -101,7 +101,7 @@ export function AiUsageCard() {
         </div>
         {passesEnabled && inRouter && (
           <Link
-            to="/passes"
+            to="/pass"
             className="text-xs font-medium text-primary underline-offset-4 hover:underline"
           >
             {t('ai.usage.viewPassAction', { brand: passBrandName })}

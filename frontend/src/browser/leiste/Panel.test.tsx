@@ -8,8 +8,8 @@ import { DEFAULT_PUBLIC_SETTINGS, usePublicSettingsStore } from '@/stores/public
 import { useSitzung } from '../services/sitzung'
 import { Panel } from './Panel'
 
-vi.mock('@/pages/Passes', () => ({
-  Passes: () => <div data-testid="pontis-paesse-seite" />,
+vi.mock('@/shop/pages/ShopPass', () => ({
+  ShopPass: () => <div data-testid="pontis-paesse-seite" />,
 }))
 
 describe('Pontis Panel — Pässe', () => {
@@ -30,14 +30,22 @@ describe('Pontis Panel — Pässe', () => {
     })
   })
 
-  it('rendert das Pass-Panel bei /passes und /paesse, wenn passes_enabled und passes.use aktiv sind', async () => {
+  it('rendert das Pass-Panel bei /pass, /passes und /paesse, wenn passes_enabled und passes.use aktiv sind', async () => {
     const { unmount } = render(
-      <MemoryRouter initialEntries={['/passes']}>
+      <MemoryRouter initialEntries={['/pass']}>
         <Panel seite="rechts" />
       </MemoryRouter>,
     )
     expect(await screen.findByTestId('pontis-paesse-seite')).toBeInTheDocument()
     unmount()
+
+    const { unmount: unmountLegacy } = render(
+      <MemoryRouter initialEntries={['/passes']}>
+        <Panel seite="rechts" />
+      </MemoryRouter>,
+    )
+    expect(await screen.findByTestId('pontis-paesse-seite')).toBeInTheDocument()
+    unmountLegacy()
 
     render(
       <MemoryRouter initialEntries={['/paesse']}>

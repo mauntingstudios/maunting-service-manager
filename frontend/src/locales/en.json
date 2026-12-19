@@ -8716,7 +8716,15 @@
       "aboHinweis": "Subscription: monthly renewal, cancel anytime in your account.",
       "lifetimeHinweis": "Lifetime: one-time payment with no recurring renewals.",
       "captchaFehlt": "Please complete the verification check first.",
-      "erstattungHinweis": "Refund policy: within {{tage}} days directly to your original payment method."
+      "erstattungHinweis": "Refund policy: within {{tage}} days directly to your original payment method.",
+      "widerruf": {
+        "titel": "Immediate performance & right of withdrawal (§ 356(5) BGB)",
+        "hinweis": "For digital content and services provided immediately, your 14-day right of withdrawal expires once execution starts immediately with your express consent. Details on data processing are available in our",
+        "datenschutzLink": "Privacy Policy",
+        "sofortBeginn": "I expressly agree that performance of the service starts immediately before the 14-day withdrawal period expires.",
+        "verlustWiderruf": "I acknowledge that by consenting to immediate performance I lose my 14-day right of withdrawal.",
+        "fehler": "Please confirm both statements regarding immediate performance and the right of withdrawal before continuing."
+      }
     },
     "promo": {
       "aktionBadge": "Promo",
@@ -15339,6 +15347,7 @@
     "unlimited": "Unlimited",
     "locked": "Not included",
     "currentTierPill": "Your plan: {{plan}}",
+    "ownerBadge": "Owner",
     "perMonthEquivalent": "{{price}} / month equivalent",
     "reassurance": "Cancel anytime at period end. Switching plans never deletes your files or servers.",
     "capabilities": {
@@ -15358,13 +15367,17 @@
     },
     "subscription": {
       "endsAt": "Ends on {{date}}",
+      "cancelledUntil": "Runs until {{date}}. After that, there will be no further charge and pass benefits will end.",
       "renewsAt": "Renews on {{date}}",
       "assignedUnlimited": "Permanently assigned by staff",
-      "cancelButton": "Cancel at period end",
-      "cancelConfirmTitle": "Cancel subscription at period end?",
-      "cancelConfirmMessage": "Your paid tier stays active until the current billing period finishes, then safely falls back to the free tier.",
-      "cancelSuccess": "Cancellation scheduled.",
-      "reactivateButton": "Keep subscription active",
+      "cancelButton": "Cancel subscription",
+      "cancelConfirmTitle": "Cancel subscription?",
+      "cancelConfirmButton": "Cancel now",
+      "cancelConfirmMessage": "Your subscription remains active until the end of the current billing period. After that, there will be no further charge and your pass benefits will end.",
+      "cancelConfirmMessageWithDate": "Your subscription remains active until {{date}}. After that, there will be no further charge and your pass benefits will end.",
+      "cancelSuccess": "Subscription cancelled. No further charge will be made.",
+      "cancelSuccessWithDate": "Subscription cancelled. Runs until {{date}}, with no further charge after that.",
+      "reactivateButton": "Reactivate subscription",
       "reactivateSuccess": "Subscription reactivated."
     },
     "highlights": {
@@ -15757,7 +15770,7 @@
       "namingItems": {
         "passes_enabled": {
           "badge": "Default: true",
-          "body": "Toggles the module across Web (/passes), Maunting Smart System (MSS), and the Maunting Pontis sidebar."
+          "body": "Toggles the module at /pass across Web, Maunting Smart System (MSS), and the Maunting Pontis sidebar."
         },
         "branding.custom_name": {
           "badge": "Whitelabel",
@@ -15830,7 +15843,7 @@
         },
         "PassShowcase": {
           "badge": "Shared",
-          "body": "Pricing cards, feature explorer, and FAQ live in one place, so /passes and /pass show the same prices, perks, and answers."
+          "body": "There is a single pass page at /pass. Pricing cards, feature explorer, and FAQ live in one place; /passes and /paesse redirect to /pass."
         }
       }
     },

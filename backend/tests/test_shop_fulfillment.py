@@ -211,6 +211,7 @@ class TestShopProvisioningAndIsolation:
                 f"/api/shop/orders/{order['id']}/demo-pay",
                 cookies=user_cookies,
                 headers={"X-CSRF-Token": user_csrf_token},
+                json={"confirm_immediate_execution": True, "confirm_withdrawal_loss": True},
             )
             assert paid.status_code == 200, paid.text
             # Idempotenz: zweiter Aufruf darf keinen zweiten Server anlegen.
@@ -218,6 +219,7 @@ class TestShopProvisioningAndIsolation:
                 f"/api/shop/orders/{order['id']}/demo-pay",
                 cookies=user_cookies,
                 headers={"X-CSRF-Token": user_csrf_token},
+                json={"confirm_immediate_execution": True, "confirm_withdrawal_loss": True},
             )
             assert again.status_code == 200
 
@@ -351,6 +353,7 @@ class TestShopRolesAndEscalation:
                     f"/api/shop/orders/{order1['id']}/demo-pay",
                     cookies=user_cookies,
                     headers={"X-CSRF-Token": user_csrf_token},
+                    json={"confirm_immediate_execution": True, "confirm_withdrawal_loss": True},
                 ).status_code
                 == 200
             )
@@ -359,6 +362,7 @@ class TestShopRolesAndEscalation:
                     f"/api/shop/orders/{order2['id']}/demo-pay",
                     cookies=user_cookies,
                     headers={"X-CSRF-Token": user_csrf_token},
+                    json={"confirm_immediate_execution": True, "confirm_withdrawal_loss": True},
                 ).status_code
                 == 200
             )
@@ -444,6 +448,7 @@ class TestShopRolesAndEscalation:
                 f"/api/shop/orders/{order['id']}/demo-pay",
                 cookies=user_cookies,
                 headers={"X-CSRF-Token": user_csrf_token},
+                json={"confirm_immediate_execution": True, "confirm_withdrawal_loss": True},
             )
             assert paid.status_code == 200
 
@@ -683,6 +688,7 @@ class TestShopStripeLifecycleAndRetry:
                 f"/api/shop/orders/{order['id']}/demo-pay",
                 cookies=user_cookies,
                 headers={"X-CSRF-Token": user_csrf_token},
+                json={"confirm_immediate_execution": True, "confirm_withdrawal_loss": True},
             )
             assert paid.status_code == 200
             assert paid.json()["status"] == "paid"

@@ -388,6 +388,7 @@ class TestStandaloneAddonLifecycleAndRoles:
                 f"/api/shop/orders/{order['id']}/demo-pay",
                 cookies=user_cookies,
                 headers={"X-CSRF-Token": user_csrf_token},
+                json={"confirm_immediate_execution": True, "confirm_withdrawal_loss": True},
             )
             assert paid_res.status_code == 200, paid_res.text
 
@@ -551,6 +552,7 @@ class TestStandaloneAddonLifecycleAndRoles:
                     f"/api/shop/orders/{plan_order['id']}/demo-pay",
                     cookies=user_cookies,
                     headers={"X-CSRF-Token": user_csrf_token},
+                    json={"confirm_immediate_execution": True, "confirm_withdrawal_loss": True},
                 ).status_code
                 == 200
             )
@@ -577,6 +579,7 @@ class TestStandaloneAddonLifecycleAndRoles:
                 f"/api/shop/orders/{addon_order['id']}/demo-pay",
                 cookies=user_cookies,
                 headers={"X-CSRF-Token": user_csrf_token},
+                json={"confirm_immediate_execution": True, "confirm_withdrawal_loss": True},
             ).status_code
             == 200
         )

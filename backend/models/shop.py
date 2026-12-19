@@ -249,6 +249,14 @@ class ShopOrder(Base):
     payment_reference: Mapped[str | None] = mapped_column(String(255), nullable=True)
     idempotency_key: Mapped[str | None] = mapped_column(String(128), nullable=True)
 
+    # Nachweis nach § 356 Abs. 5 BGB (datensparsam: Zeitpunkt und Textversion).
+    withdrawal_immediate_consent_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    withdrawal_consent_text_version: Mapped[str | None] = mapped_column(
+        String(32), nullable=True
+    )
+
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_now, nullable=False
     )

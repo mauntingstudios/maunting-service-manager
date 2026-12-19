@@ -228,6 +228,7 @@ def test_prepaid_vs_subscription_discount_stripe_mode_and_extend(
             f"/api/shop/orders/{prepaid_order.id}/demo-pay",
             cookies=c_cookies,
             headers={"X-CSRF-Token": c_csrf},
+            json={"confirm_immediate_execution": True, "confirm_withdrawal_loss": True},
         )
     assert pay_resp.status_code == 200
     sub = (
@@ -268,6 +269,7 @@ def test_prepaid_vs_subscription_discount_stripe_mode_and_extend(
             f"/api/shop/orders/{ext_data['id']}/demo-pay",
             cookies=c_cookies,
             headers={"X-CSRF-Token": c_csrf},
+            json={"confirm_immediate_execution": True, "confirm_withdrawal_loss": True},
         )
     assert ext_pay.status_code == 200
     db.refresh(sub)

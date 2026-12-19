@@ -88,7 +88,7 @@ function KontingentBanner({ sperre }: { sperre: ChatKontingentSperre }) {
         type="button"
         size="sm"
         variant="secondary"
-        onClick={() => navigate(passesEnabled ? '/passes' : '/profile?tab=ai')}
+        onClick={() => navigate(passesEnabled ? '/pass' : '/profile?tab=ai')}
       >
         {passesEnabled
           ? t('ai.chat.quotaBlock.openPass', { brand: brandName })

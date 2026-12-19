@@ -2,6 +2,9 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { SanitizedApiError } from '@/api/client'
+import i18n from '@/i18n'
+import { ConfirmDialog } from '@/components/app/ConfirmDialog'
+import { DEFAULT_PUBLIC_SETTINGS, usePublicSettingsStore } from '@/stores/publicSettingsStore'
 
 const {
   cancelSubscriptionMock,
@@ -14,6 +17,9 @@ const {
   checkoutMock,
   payDemoMock,
   listEntitlementBackupsMock,
+  getPassesOverviewMock,
+  cancelMyPassSubscriptionMock,
+  reactivateMyPassSubscriptionMock,
 } = vi.hoisted(() => ({
   cancelSubscriptionMock: vi.fn(),
   listSubscriptionsMock: vi.fn(),
@@ -25,7 +31,20 @@ const {
   checkoutMock: vi.fn(),
   payDemoMock: vi.fn(),
   listEntitlementBackupsMock: vi.fn(),
+  getPassesOverviewMock: vi.fn(),
+  cancelMyPassSubscriptionMock: vi.fn(),
+  reactivateMyPassSubscriptionMock: vi.fn(),
 }))
+
+vi.mock('@/api/passes', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/api/passes')>()
+  return {
+    ...actual,
+    getPassesOverview: getPassesOverviewMock,
+    cancelMyPassSubscription: cancelMyPassSubscriptionMock,
+    reactivateMyPassSubscription: reactivateMyPassSubscriptionMock,
+  }
+})
 
 vi.mock('@/api/shop', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/api/shop')>()
@@ -333,9 +352,27 @@ describe('KontoAbos', () => {
     )
 
     expect(await screen.findByText('Prepaid')).toBeInTheDocument()
-    const extendBtn = screen.getByRole('button', { name: 'Um 1 Monat verlängern' })
+    const extendBtn = screen.getByRole('button', { name: 'Laufzeit verlängern' })
     fireEvent.click(extendBtn)
-    fireEvent.click(extendBtn)
+
+    const immediateBox = await screen.findByRole('checkbox', {
+      name: i18n.t('shop.kasse.widerruf.sofortBeginn'),
+    })
+    const lossBox = screen.getByRole('checkbox', {
+      name: i18n.t('shop.kasse.widerruf.verlustWiderruf'),
+    })
+    const oneMonthBtn = screen.getByRole('button', { name: /1 Monat/ })
+    expect(immediateBox).not.toBeChecked()
+    expect(lossBox).not.toBeChecked()
+    expect(oneMonthBtn).toBeDisabled()
+
+    fireEvent.click(immediateBox)
+    expect(oneMonthBtn).toBeDisabled()
+    fireEvent.click(lossBox)
+    expect(oneMonthBtn).not.toBeDisabled()
+
+    fireEvent.click(oneMonthBtn)
+    fireEvent.click(oneMonthBtn)
 
     await waitFor(() => {
       expect(extendSubscriptionMock).toHaveBeenCalledTimes(1)
@@ -345,6 +382,14 @@ describe('KontoAbos', () => {
         undefined,
         expect.objectContaining({ idempotencyKey: expect.any(String) }),
       )
+      expect(checkoutMock).toHaveBeenCalledWith(99, {
+        confirm_immediate_execution: true,
+        confirm_withdrawal_loss: true,
+      })
+      expect(payDemoMock).toHaveBeenCalledWith(99, {
+        confirm_immediate_execution: true,
+        confirm_withdrawal_loss: true,
+      })
     })
     expect(await screen.findByText('Laufzeit erfolgreich um 1 Monat verlängert.')).toBeInTheDocument()
 
@@ -553,31 +598,139 @@ describe('KontoAbos', () => {
         </MemoryRouter>,
       )
 
-      const extendBtns = await screen.findAllByRole('button', { name: 'Um 1 Monat verlängern' })
+      const extendBtns = await screen.findAllByRole('button', { name: 'Laufzeit verlängern' })
       expect(extendBtns).toHaveLength(2)
-      fireEvent.click(extendBtns[0])
-      expect(await screen.findByText('Extend temporaer fehlgeschlagen')).toBeInTheDocument()
-      expect(extendBtns[0]).not.toBeDisabled()
+      const bestaetigeUndKlicke1Monat = async (openBtn: HTMLElement) => {
+        fireEvent.click(openBtn)
+        const immediate = await screen.findByRole('checkbox', {
+          name: i18n.t('shop.kasse.widerruf.sofortBeginn'),
+        })
+        const loss = screen.getByRole('checkbox', {
+          name: i18n.t('shop.kasse.widerruf.verlustWiderruf'),
+        })
+        expect(immediate).not.toBeChecked()
+        expect(loss).not.toBeChecked()
+        const monthBtn = screen.getByRole('button', { name: /1 Monat/ })
+        expect(monthBtn).toBeDisabled()
+        fireEvent.click(immediate)
+        fireEvent.click(loss)
+        expect(monthBtn).not.toBeDisabled()
+        fireEvent.click(monthBtn)
+        return monthBtn
+      }
 
-      fireEvent.click(extendBtns[0])
+      const monthBtn1 = await bestaetigeUndKlicke1Monat(extendBtns[0])
+      expect(await screen.findByText('Extend temporaer fehlgeschlagen')).toBeInTheDocument()
+      expect(monthBtn1).not.toBeDisabled()
+
+      fireEvent.click(monthBtn1)
       await waitFor(() => expect(extendSubscriptionMock).toHaveBeenCalledTimes(2))
       expect(assignMock).not.toHaveBeenCalled()
       expect(await screen.findByText('Ungueltige Checkout-Adresse')).toBeInTheDocument()
-      expect(extendBtns[0]).not.toBeDisabled()
+      expect(monthBtn1).not.toBeDisabled()
       const k1 = (extendSubscriptionMock.mock.calls[0][3] as { idempotencyKey: string }).idempotencyKey
       const k2 = (extendSubscriptionMock.mock.calls[1][3] as { idempotencyKey: string }).idempotencyKey
       expect(k1).toBe(k2)
+      expect(checkoutMock).toHaveBeenCalledWith(501, {
+        confirm_immediate_execution: true,
+        confirm_withdrawal_loss: true,
+      })
 
-      fireEvent.click(extendBtns[1])
+      fireEvent.click(screen.getByRole('button', { name: 'Abbrechen' }))
+      const monthBtn2 = await bestaetigeUndKlicke1Monat(extendBtns[1])
       await waitFor(() => expect(assignMock).toHaveBeenCalledWith('https://checkout.stripe.test/ext-6'))
       const k3 = (extendSubscriptionMock.mock.calls[2][3] as { idempotencyKey: string }).idempotencyKey
       expect(k3).not.toBe(k1)
-      expect(extendBtns[1]).toBeDisabled()
+      expect(monthBtn2).toBeDisabled()
     } finally {
       Object.defineProperty(window, 'location', {
         configurable: true,
         value: origLocation,
       })
     }
+  })
+
+  it('zeigt Pass-Abos im Profil unter Konto/Abos und nutzt denselben 2-Klick-Kündigungsdialog wie /pass', async () => {
+    const endDateIso = '2027-02-01T12:00:00Z'
+    const formattedEnd = new Date(endDateIso).toLocaleDateString('de')
+    await i18n.changeLanguage('de')
+    usePublicSettingsStore.setState({ ...DEFAULT_PUBLIC_SETTINGS, passes_enabled: true })
+    listSubscriptionsMock.mockResolvedValueOnce([
+      {
+        id: 99,
+        game_type: 'pass:3',
+        name: 'Maunting Pass · Pro',
+        status: 'active',
+        billing_interval: 'month',
+        monthly_gross_cents: 999,
+        tax_rate_percent: 19,
+        started_at: '2026-12-01T12:00:00+00:00',
+        current_period_end: endDateIso,
+        cancel_at_period_end: false,
+      },
+    ])
+    listEntitlementsMock.mockResolvedValueOnce([])
+    const makePassOv = (cancelled: boolean) => ({
+      enabled: true,
+      brand_name: 'Maunting Pass',
+      is_owner: false,
+      active_modules: {},
+      current_plan: null,
+      subscription: {
+        id: 7,
+        plan_id: 3,
+        plan_slug: 'pro',
+        plan_name: 'Pro',
+        status: 'active',
+        source: 'stripe',
+        billing_interval: 'month',
+        started_at: '2026-12-01T12:00:00Z',
+        current_period_end: endDateIso,
+        cancel_at_period_end: cancelled,
+        can_cancel: !cancelled,
+        can_reactivate: cancelled,
+      },
+      usage: {
+        ai_monthly_tokens_used: 0,
+        vault_used_bytes: 0,
+        ai_projects_count: 0,
+        ai_project_used_bytes: 0,
+        lifetime_servers_active: 0,
+        custom_cosmetics_count: 0,
+        custom_cosmetics_limit: 0,
+      },
+      plans: [],
+      payment_mode: 'stripe',
+    })
+    getPassesOverviewMock.mockResolvedValueOnce(makePassOv(false))
+    listSubscriptionsMock.mockResolvedValueOnce([])
+    listEntitlementsMock.mockResolvedValueOnce([])
+    getPassesOverviewMock.mockResolvedValueOnce(makePassOv(true))
+    cancelMyPassSubscriptionMock.mockResolvedValueOnce(makePassOv(true).subscription)
+
+    render(
+      <MemoryRouter>
+        <KontoAbos />
+        <ConfirmDialog />
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByTestId('konto-pass-subscription-card')).toBeInTheDocument()
+    // Keine doppelte Shop-Abo-Zeile für denselben Pass
+    expect(screen.getAllByText('Maunting Pass · Pro')).toHaveLength(1)
+
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('passes.subscription.cancelButton') }))
+    expect(await screen.findByRole('heading', { name: i18n.t('passes.subscription.cancelConfirmTitle') })).toBeInTheDocument()
+    expect(
+      screen.getByText(i18n.t('passes.subscription.cancelConfirmMessageWithDate', { date: formattedEnd })),
+    ).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('passes.subscription.cancelConfirmButton') }))
+    await waitFor(() => {
+      expect(cancelMyPassSubscriptionMock).toHaveBeenCalledTimes(1)
+    })
+    expect(
+      await screen.findByText(i18n.t('passes.subscription.cancelledUntil', { date: formattedEnd })),
+    ).toBeInTheDocument()
   })
 })

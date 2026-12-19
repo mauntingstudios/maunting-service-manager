@@ -8716,7 +8716,15 @@
       "aboHinweis": "Abo: monatliche Verlängerung, jederzeit im Konto kündbar.",
       "lifetimeHinweis": "Lifetime: Einmalzahlung ohne wiederkehrende Kosten.",
       "captchaFehlt": "Bitte zuerst die Sicherheitsprüfung abschließen.",
-      "erstattungHinweis": "Erstattungsregel: Innerhalb von {{tage}} Tagen direkt auf deine ursprüngliche Zahlungsmethode."
+      "erstattungHinweis": "Erstattungsregel: Innerhalb von {{tage}} Tagen direkt auf deine ursprüngliche Zahlungsmethode.",
+      "widerruf": {
+        "titel": "Sofortiger Leistungsbeginn & Widerrufsrecht (§ 356 Abs. 5 BGB)",
+        "hinweis": "Bei digitalen Inhalten und unmittelbar bereitgestellten Diensten erlischt das 14-tägige Widerrufsrecht, sobald wir mit deiner ausdrücklichen Zustimmung sofort mit der Ausführung beginnen. Hinweise zur Datenverarbeitung findest du in unserer",
+        "datenschutzLink": "Datenschutzerklärung",
+        "sofortBeginn": "Ich stimme ausdrücklich zu, dass die Ausführung der Leistung sofort vor Ablauf der 14-tägigen Widerrufsfrist beginnt.",
+        "verlustWiderruf": "Ich bestätige, dass mir bekannt ist, dass ich durch meine Zustimmung zum sofortigen Beginn der Ausführung mein 14-tägiges Widerrufsrecht verliere.",
+        "fehler": "Bitte bestätige vor der Weiterleitung beide Hinweise zum sofortigen Leistungsbeginn und zum Widerrufsrecht."
+      }
     },
     "promo": {
       "aktionBadge": "Aktion",
@@ -15339,6 +15347,7 @@
     "unlimited": "Unbegrenzt",
     "locked": "Nicht enthalten",
     "currentTierPill": "Dein Tarif: {{plan}}",
+    "ownerBadge": "Besitzer",
     "perMonthEquivalent": "entspr. {{price}} / Monat",
     "reassurance": "Jederzeit zum Laufzeitende kündbar. Beim Wechsel bleiben Dateien und Server erhalten.",
     "capabilities": {
@@ -15358,13 +15367,17 @@
     },
     "subscription": {
       "endsAt": "Läuft aus am {{date}}",
+      "cancelledUntil": "Läuft bis {{date}} weiter. Danach erfolgt keine weitere Abbuchung und die Pass-Leistungen enden dann.",
       "renewsAt": "Verlängert sich am {{date}}",
       "assignedUnlimited": "Vom Team dauerhaft zugewiesen",
-      "cancelButton": "Zum Laufzeitende kündigen",
-      "cancelConfirmTitle": "Abo zum Laufzeitende kündigen?",
-      "cancelConfirmMessage": "Dein bezahlter Tarif bleibt bis zum Ende des aktuellen Abrechnungszeitraums aktiv und wechselt danach automatisch zurück auf den Gratis-Tarif.",
-      "cancelSuccess": "Kündigung vorgemerkt.",
-      "reactivateButton": "Kündigung zurücknehmen",
+      "cancelButton": "Abo kündigen",
+      "cancelConfirmTitle": "Abo kündigen?",
+      "cancelConfirmButton": "Jetzt kündigen",
+      "cancelConfirmMessage": "Dein Abo läuft bis zum Ende des aktuellen Abrechnungszeitraums weiter. Danach erfolgt keine weitere Abbuchung und deine Pass-Leistungen enden dann.",
+      "cancelConfirmMessageWithDate": "Dein Abo läuft bis {{date}} weiter. Danach erfolgt keine weitere Abbuchung und deine Pass-Leistungen enden dann.",
+      "cancelSuccess": "Abo gekündigt. Es erfolgt keine weitere Abbuchung.",
+      "cancelSuccessWithDate": "Abo gekündigt. Läuft bis {{date}} weiter, danach erfolgt keine weitere Abbuchung.",
+      "reactivateButton": "Abo reaktivieren",
       "reactivateSuccess": "Abonnement bleibt aktiv."
     },
     "highlights": {
@@ -15757,7 +15770,7 @@
       "namingItems": {
         "passes_enabled": {
           "badge": "Standard: true",
-          "body": "Schaltet das Modul im Web-Panel (/passes), in Maunting Smart System (MSS) und in Maunting Pontis um."
+          "body": "Schaltet das Modul unter /pass, in Maunting Smart System (MSS) und in Maunting Pontis um."
         },
         "branding.custom_name": {
           "badge": "Whitelabel",
@@ -15830,7 +15843,7 @@
         },
         "PassShowcase": {
           "badge": "Gemeinsam genutzt",
-          "body": "Preiskarten, Modul-Explorer und FAQ liegen zentral. /passes und /pass zeigen dadurch dieselben Preise, Vorteile und Antworten."
+          "body": "Es gibt eine gemeinsame Pass-Seite unter /pass. Preiskarten, Modul-Explorer und FAQ liegen zentral; /passes und /paesse leiten auf /pass um."
         }
       }
     },

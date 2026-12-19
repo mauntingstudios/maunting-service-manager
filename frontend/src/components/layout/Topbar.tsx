@@ -162,8 +162,10 @@ export function Topbar({ onOpenWallet, presenceStatus: propPresenceStatus, effec
   const bereiche = BEREICH_REIHENFOLGE.map((pfad) => navItems.find((eintrag) => eintrag.to === pfad)).filter((eintrag) => eintrag !== undefined)
   const aktiverBereich = bereiche.find((eintrag) => bereichAktiv(eintrag.to, location.pathname))
   const istPassPfad =
+    location.pathname === '/pass' ||
     location.pathname === '/passes' ||
     location.pathname === '/paesse' ||
+    location.pathname.startsWith('/pass/') ||
     location.pathname.startsWith('/passes/') ||
     location.pathname.startsWith('/paesse/')
   const kopfTitel = istDashboardRoute(location.pathname)
@@ -258,7 +260,7 @@ export function Topbar({ onOpenWallet, presenceStatus: propPresenceStatus, effec
           {showStandalonePassLink && (
             <button
               type="button"
-              onClick={() => navigate('/passes')}
+              onClick={() => navigate('/pass')}
               className="hidden h-8 items-center gap-1.5 rounded-lg border border-outline-variant/40 bg-surface-container-low/80 px-2.5 text-xs font-semibold text-on-surface transition-colors hover:border-primary/40 hover:text-primary sm:inline-flex"
             >
               <Award className="h-3.5 w-3.5" aria-hidden="true" />
@@ -378,7 +380,7 @@ export function Topbar({ onOpenWallet, presenceStatus: propPresenceStatus, effec
               <Blatteintrag
                 icon={<Award className="h-4 w-4" aria-hidden="true" />}
                 label={passBrandLabel}
-                onClick={() => { setBlattOffen(false); navigate('/passes') }}
+                onClick={() => { setBlattOffen(false); navigate('/pass') }}
               />
             )}
             <BrowserDownloadBadge variante="zeile" />
