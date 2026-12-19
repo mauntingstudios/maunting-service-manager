@@ -8,6 +8,7 @@ from .role_ai_project_quota import RoleAiProjectQuota
 from .role_resource_quota import RoleResourceQuota
 from .role_monitoring_quota import RoleMonitoringQuota
 from .role_domain_quota import RoleDomainQuota
+from .role_docs_quota import RoleDocsQuota
 from .domain import (
     DOMAIN_ASSIGNMENT_STATES,
     DOMAIN_PURPOSES,
@@ -198,7 +199,7 @@ from .cosmetics import (
 )
 
 __all__ = [
-    "User", "UserRole", "RoleAiLimit", "RoleAiModelAccess", "RoleVaultQuota", "RoleFrontendBuildQuota", "RoleAiProjectQuota", "RoleResourceQuota", "RoleMonitoringQuota", "RoleDomainQuota", "AiUsageEvent", "OperationTask",
+    "User", "UserRole", "RoleAiLimit", "RoleAiModelAccess", "RoleVaultQuota", "RoleFrontendBuildQuota", "RoleAiProjectQuota", "RoleResourceQuota", "RoleMonitoringQuota", "RoleDomainQuota", "RoleDocsQuota", "AiUsageEvent", "OperationTask",
     "UserDomain", "DomainAssignment", "DOMAIN_PURPOSES", "DOMAIN_TARGET_TYPES", "DOMAIN_ASSIGNMENT_STATES",
     "MonitoringAlertChannel", "MonitoringAlertDelivery", "MonitoringAlertState",
     "MonitoringMaintenanceWindow", "MonitoringProbeSample",

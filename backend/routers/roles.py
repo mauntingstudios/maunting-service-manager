@@ -8,6 +8,7 @@ from models import RoleFrontendBuildQuota, User
 from schemas import RoleCreate, RoleResponse, RoleUpdate
 from services import (
     ai_project_quota_service,
+    docs_quota_service,
     domain_quota_service,
     monitoring_quota_service,
     rechtevergabe_service,
@@ -394,3 +395,49 @@ def set_role_domain_quota(
         domains_enabled=row.domains_enabled,
         max_domains=row.max_domains,
     )
+
+
+class RoleDocsQuotaPayload(BaseModel):
+    """Mounting-Docs-Speicherlimit einer Rolle in MiB (Fallback bei Pass = aus)."""
+
+    docs_storage_mb: int | None = Field(
+        default=None, ge=0, le=docs_quota_service.MAX_DOCS_STORAGE_MB
+    )
+
+
+@router.get("/{role_id}/docs-quota", response_model=RoleDocsQuotaPayload)
+def get_role_docs_quota(
+    role_id: int,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> RoleDocsQuotaPayload:
+    role = role_service.get_role(db, role_id)
+    if not role:
+        raise HTTPException(status_code=404, detail="Rolle nicht gefunden")
+    quota = docs_quota_service.get_role_quota(db, role_id)
+    return RoleDocsQuotaPayload(**quota)
+
+
+@router.put("/{role_id}/docs-quota", response_model=RoleDocsQuotaPayload)
+def set_role_docs_quota(
+    role_id: int,
+    req: RoleDocsQuotaPayload,
+    db: Session = Depends(get_db),
+    _actor: User = Depends(require_global("roles.manage")),
+    __: None = Depends(verify_csrf),
+) -> RoleDocsQuotaPayload:
+    if passes_enabled(db=db):
+        raise HTTPException(
+            status_code=409,
+            detail="Das Pass-System ist aktiv. Kontingente werden in den Pass-Stufen verwaltet; Rollen legen nur Berechtigungen fest.",
+        )
+    role = role_service.get_role(db, role_id)
+    if not role:
+        raise HTTPException(status_code=404, detail="Rolle nicht gefunden")
+    row = docs_quota_service.upsert_role_quota(
+        db,
+        role_id,
+        docs_storage_mb=req.docs_storage_mb,
+    )
+    db.commit()
+    return RoleDocsQuotaPayload(docs_storage_mb=row.docs_storage_mb)

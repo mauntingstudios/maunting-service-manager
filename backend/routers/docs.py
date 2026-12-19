@@ -68,6 +68,19 @@ def _docs_user(
     return user
 
 
+def _docs_edit_user(
+    db: Session = Depends(get_db), user: User = Depends(_docs_user)
+) -> User:
+    if not user.is_owner and not has_global_permission(db, user, "docs.edit"):
+        _audit_modul_verweigert(db, user)
+        raise fehler(
+            403,
+            "DOCS_READ_ONLY",
+            "Fehlendes Recht: Dokumente anlegen und bearbeiten (docs.edit)",
+        )
+    return user
+
+
 def _session_claims(request: Request) -> tuple[str | None, str | None]:
     token = None
     auth = request.headers.get("authorization", "")
@@ -83,12 +96,19 @@ def _session_claims(request: Request) -> tuple[str | None, str | None]:
 
 
 @router.get("/status")
-def get_status(_: User = Depends(_docs_user)) -> dict[str, Any]:
+def get_status(
+    db: Session = Depends(get_db),
+    user: User = Depends(_docs_user),
+) -> dict[str, Any]:
+    from services import docs_quota_service
+
     gesundheit = DocsCollabService.health()
     return {
         "enabled": True,
         "sidecar_ok": bool(gesundheit.get("sidecar_ok")),
         "sidecar_version": gesundheit.get("version"),
+        "can_edit": bool(user.is_owner or has_global_permission(db, user, "docs.edit")),
+        "storage": docs_quota_service.usage_summary(db, user),
         "limits": {
             "state_bytes": 4 * 1024 * 1024,
             "title_chars": 200,
@@ -117,7 +137,7 @@ def list_folders(
 def create_folder(
     req: DocFolderCreate,
     db: Session = Depends(get_db),
-    user: User = Depends(_docs_user),
+    user: User = Depends(_docs_edit_user),
     __=Depends(verify_csrf),
 ) -> dict:
     return DocsService.create_folder(
@@ -130,7 +150,7 @@ def update_folder(
     folder_uid: str,
     req: DocFolderPatch,
     db: Session = Depends(get_db),
-    user: User = Depends(_docs_user),
+    user: User = Depends(_docs_edit_user),
     __=Depends(verify_csrf),
 ) -> dict:
     # Ein fehlendes Feld aendert nichts; ein explizites `null` beim Elter
@@ -150,7 +170,7 @@ def update_folder(
 def delete_folder(
     folder_uid: str,
     db: Session = Depends(get_db),
-    user: User = Depends(_docs_user),
+    user: User = Depends(_docs_edit_user),
     __=Depends(verify_csrf),
 ) -> dict:
     return DocsService.delete_folder(db, user, folder_uid)
@@ -230,7 +250,7 @@ def list_documents(
 def create_document(
     req: DocCreate,
     db: Session = Depends(get_db),
-    user: User = Depends(_docs_user),
+    user: User = Depends(_docs_edit_user),
     __=Depends(verify_csrf),
 ) -> dict:
     return DocsService.create_document(
@@ -252,7 +272,7 @@ def update_document(
     doc_uid: str,
     req: DocUpdate,
     db: Session = Depends(get_db),
-    user: User = Depends(_docs_user),
+    user: User = Depends(_docs_edit_user),
     __=Depends(verify_csrf),
 ) -> dict:
     return DocsService.update_document(db, user, doc_uid, req.model_dump(exclude_unset=True))
@@ -262,7 +282,7 @@ def update_document(
 def trash_document(
     doc_uid: str,
     db: Session = Depends(get_db),
-    user: User = Depends(_docs_user),
+    user: User = Depends(_docs_edit_user),
     __=Depends(verify_csrf),
 ) -> dict:
     return DocsService.trash_document(db, user, doc_uid)
@@ -272,7 +292,7 @@ def trash_document(
 def restore_document(
     doc_uid: str,
     db: Session = Depends(get_db),
-    user: User = Depends(_docs_user),
+    user: User = Depends(_docs_edit_user),
     __=Depends(verify_csrf),
 ) -> dict:
     return DocsService.restore_document(db, user, doc_uid)
@@ -282,7 +302,7 @@ def restore_document(
 def delete_permanent(
     doc_uid: str,
     db: Session = Depends(get_db),
-    user: User = Depends(_docs_user),
+    user: User = Depends(_docs_edit_user),
     __=Depends(verify_csrf),
 ) -> dict:
     return DocsService.delete_permanent(db, user, doc_uid)
@@ -292,7 +312,7 @@ def delete_permanent(
 def duplicate_document(
     doc_uid: str,
     db: Session = Depends(get_db),
-    user: User = Depends(_docs_user),
+    user: User = Depends(_docs_edit_user),
     __=Depends(verify_csrf),
 ) -> dict:
     return DocsService.duplicate_document(db, user, doc_uid)
@@ -316,7 +336,7 @@ def put_member(
     target_user_id: int,
     req: MemberPut,
     db: Session = Depends(get_db),
-    user: User = Depends(_docs_user),
+    user: User = Depends(_docs_edit_user),
     __=Depends(verify_csrf),
 ) -> dict:
     return DocsService.put_member(db, user, doc_uid, target_user_id, req.role)
@@ -327,7 +347,7 @@ def delete_member(
     doc_uid: str,
     target_user_id: int,
     db: Session = Depends(get_db),
-    user: User = Depends(_docs_user),
+    user: User = Depends(_docs_edit_user),
     __=Depends(verify_csrf),
 ) -> dict:
     return DocsService.delete_member(db, user, doc_uid, target_user_id)
@@ -338,7 +358,7 @@ def create_share(
     doc_uid: str,
     req: ShareCreate,
     db: Session = Depends(get_db),
-    user: User = Depends(_docs_user),
+    user: User = Depends(_docs_edit_user),
     __=Depends(verify_csrf),
 ) -> dict:
     return DocsService.create_share(
@@ -350,7 +370,7 @@ def create_share(
 def delete_share(
     doc_uid: str,
     db: Session = Depends(get_db),
-    user: User = Depends(_docs_user),
+    user: User = Depends(_docs_edit_user),
     __=Depends(verify_csrf),
 ) -> dict:
     return DocsService.delete_share(db, user, doc_uid)
@@ -374,7 +394,7 @@ def create_comment(
     doc_uid: str,
     req: CommentCreate,
     db: Session = Depends(get_db),
-    user: User = Depends(_docs_user),
+    user: User = Depends(_docs_edit_user),
     __=Depends(verify_csrf),
 ) -> dict:
     return DocsService.create_comment(
@@ -388,7 +408,7 @@ def update_comment(
     comment_uid: str,
     req: CommentUpdate,
     db: Session = Depends(get_db),
-    user: User = Depends(_docs_user),
+    user: User = Depends(_docs_edit_user),
     __=Depends(verify_csrf),
 ) -> dict:
     return DocsService.update_comment(
@@ -401,7 +421,7 @@ def delete_comment(
     doc_uid: str,
     comment_uid: str,
     db: Session = Depends(get_db),
-    user: User = Depends(_docs_user),
+    user: User = Depends(_docs_edit_user),
     __=Depends(verify_csrf),
 ) -> dict:
     return DocsService.delete_comment(db, user, doc_uid, comment_uid)
@@ -435,7 +455,7 @@ def apply_pending_edit(
     doc_uid: str,
     pending_uid: str,
     db: Session = Depends(get_db),
-    user: User = Depends(_docs_user),
+    user: User = Depends(_docs_edit_user),
     __=Depends(verify_csrf),
 ) -> dict:
     return DocsPendingEditService.apply(db, user, doc_uid, pending_uid)
@@ -446,7 +466,7 @@ def reject_pending_edit(
     doc_uid: str,
     pending_uid: str,
     db: Session = Depends(get_db),
-    user: User = Depends(_docs_user),
+    user: User = Depends(_docs_edit_user),
     __=Depends(verify_csrf),
 ) -> dict:
     return DocsPendingEditService.reject(db, user, doc_uid, pending_uid)
@@ -469,7 +489,7 @@ def create_revision(
     doc_uid: str,
     req: RevisionCreate,
     db: Session = Depends(get_db),
-    user: User = Depends(_docs_user),
+    user: User = Depends(_docs_edit_user),
     __=Depends(verify_csrf),
 ) -> dict:
     return DocsCollabService.create_checkpoint(db, user, doc_uid, label=req.label)
@@ -490,7 +510,7 @@ def restore_revision(
     doc_uid: str,
     rev: int,
     db: Session = Depends(get_db),
-    user: User = Depends(_docs_user),
+    user: User = Depends(_docs_edit_user),
     __=Depends(verify_csrf),
 ) -> dict:
     return DocsCollabService.restore(db, user, doc_uid, rev)
@@ -500,7 +520,7 @@ def restore_revision(
 def undo_ai_edit(
     doc_uid: str,
     db: Session = Depends(get_db),
-    user: User = Depends(_docs_user),
+    user: User = Depends(_docs_edit_user),
     __=Depends(verify_csrf),
 ) -> dict:
     return DocsCollabService.undo_ai(db, user, doc_uid)
@@ -529,7 +549,7 @@ def upload_asset(
     doc_uid: str,
     req: AssetUpload,
     db: Session = Depends(get_db),
-    user: User = Depends(_docs_user),
+    user: User = Depends(_docs_edit_user),
     __=Depends(verify_csrf),
 ) -> dict:
     return DocsService.upload_asset(
@@ -560,7 +580,7 @@ def delete_asset(
     doc_uid: str,
     asset_uid: str,
     db: Session = Depends(get_db),
-    user: User = Depends(_docs_user),
+    user: User = Depends(_docs_edit_user),
     __=Depends(verify_csrf),
 ) -> dict:
     return DocsService.delete_asset(db, user, doc_uid, asset_uid)

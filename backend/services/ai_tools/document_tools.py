@@ -76,6 +76,10 @@ def _doc_uid(kontext: ToolKontext | None) -> str:
 
 def _zugriff(db: Session, user: User, kontext: ToolKontext | None, minimum: str = "viewer"):
     _rechte(db, user)
+    if minimum != "viewer" and not user.is_owner and not permission_service.has_global_permission(db, user, "docs.edit"):
+        raise AiActionValidationError(
+            "Dokumente anlegen und bearbeiten ist nicht freigegeben (docs.edit fehlt)"
+        )
     doc_uid = _doc_uid(kontext)
     zugriff = DocsService.access(db, user, doc_uid)
     if ROLE_RANG[zugriff.role] < ROLE_RANG[minimum]:

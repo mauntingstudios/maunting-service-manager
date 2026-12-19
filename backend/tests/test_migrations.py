@@ -1682,7 +1682,7 @@ def test_pass_code_pools_and_webhooks_migration_roundtrip(pg_wegwerf):
     }
     try:
         script = ScriptDirectory.from_config(config)
-        assert script.get_heads() == ["20261219_01"]
+        assert script.get_heads() == ["20261219_02"]
 
         Base.metadata.create_all(engine)
         command.stamp(config, "head")

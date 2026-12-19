@@ -129,6 +129,7 @@ class PassPlanBase(BaseModel):
     monitoring_uptime_history_days: StrictInt = Field(default=7, ge=1, le=3650)
     monitoring_discord_alerts_enabled: StrictBool = False
     max_domains: StrictInt | None = Field(default=None, ge=0, le=10_000)
+    docs_storage_mb: StrictInt | None = Field(default=None, ge=0, le=1_048_576)
     assigned_cosmetics: list[PassPlanCosmeticAssignment] | None = None
     role_ids: list[StrictInt] = Field(default_factory=list, max_length=32)
 
@@ -199,6 +200,7 @@ class PassPlanUpdateRequest(BaseModel):
     monitoring_uptime_history_days: StrictInt | None = Field(default=None, ge=1, le=3650)
     monitoring_discord_alerts_enabled: StrictBool | None = None
     max_domains: StrictInt | None = Field(default=None, ge=0, le=10_000)
+    docs_storage_mb: StrictInt | None = Field(default=None, ge=0, le=1_048_576)
     assigned_cosmetics: list[PassPlanCosmeticAssignment] | None = None
     role_ids: list[StrictInt] | None = Field(default=None, max_length=32)
 
@@ -265,6 +267,7 @@ class PassPlanResponse(BaseModel):
     monitoring_uptime_history_days: int = 7
     monitoring_discord_alerts_enabled: bool = False
     max_domains: int | None = None
+    docs_storage_mb: int | None = None
     assigned_cosmetics: list[PassPlanCosmeticAssignmentResponse] = Field(default_factory=list)
     role_ids: list[int] = Field(default_factory=list)
     roles: list[PassPlanRoleInfo] = Field(default_factory=list)
@@ -297,6 +300,8 @@ class PassUsageSummary(BaseModel):
     ai_monthly_tokens_limit: int | None = None
     vault_used_bytes: int = 0
     vault_quota_bytes: int | None = None
+    docs_used_bytes: int = 0
+    docs_quota_bytes: int | None = None
     ai_projects_count: int = 0
     ai_projects_limit: int | None = None
     ai_project_used_bytes: int = 0

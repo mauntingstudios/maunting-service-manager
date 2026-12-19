@@ -21,8 +21,9 @@ from sqlalchemy.orm import Session
 from config import settings
 from models.doc import DocRevision, Document
 from models.refresh_token import RefreshToken
+from models.team import Team
 from models.user import User
-from services import docs_access
+from services import docs_access, docs_quota_service
 from services.docs_crypto import (
     DocCryptoError,
     aad_asset,
@@ -276,6 +277,15 @@ class DocsCollabService:
 
     @staticmethod
     def store(db: Session, doc_uid: str, daten: dict) -> dict:
+        # Owner-Quota-Sperre vor Dokument-Zeilensperre (keine Deadlocks).
+        owner_id = (
+            db.query(Team.owner_user_id)
+            .join(Document, Document.team_id == Team.id)
+            .filter(Document.doc_uid == doc_uid)
+            .scalar()
+        )
+        if owner_id is not None:
+            docs_quota_service.sperre_owner_quota(db, owner_id)
         # Zeilensperre: Zwei Stores laufen nacheinander, nie ineinander —
         # sonst gingen Updates verloren und `uq_doc_revisions_doc_rev`
         # krachte (Befund 9).
@@ -331,6 +341,7 @@ class DocsCollabService:
         if doc.state_sha256 == neuer_hash and doc.state_encrypted:
             revision_rev = None
             if daten.get("force_revision"):
+                vorher_rev_bytes = int(doc.revision_bytes or 0)
                 revision_rev = DocsCollabService._revision_anlegen(
                     db,
                     doc,
@@ -343,9 +354,24 @@ class DocsCollabService:
                     content_text=str(daten.get("content_text") or ""),
                     ist_ki=ist_ki,
                 )
+                delta = int(doc.revision_bytes or 0) - vorher_rev_bytes
+                if delta > 0 and owner_id is not None:
+                    db.flush()
+                    try:
+                        docs_quota_service.ensure_space(
+                            db, owner_id, 0, require_below_limit=True, lock=False
+                        )
+                    except HTTPException:
+                        db.rollback()
+                        raise
                 db.commit()
             return {"stored": False, "rev": doc.rev, "revision_rev": revision_rev}
 
+        vorher_doc_bytes = (
+            int(doc.state_bytes or 0)
+            + int(doc.asset_bytes or 0)
+            + int(doc.revision_bytes or 0)
+        )
         inhalt = str(daten.get("content_text") or "")
         abgeschnitten = bool(daten.get("content_truncated"))
         if len(inhalt) > 1_000_000:
@@ -401,6 +427,26 @@ class DocsCollabService:
                 ist_ki=ist_ki,
             )
 
+        nachher_doc_bytes = (
+            int(doc.state_bytes or 0)
+            + int(doc.asset_bytes or 0)
+            + int(doc.revision_bytes or 0)
+        )
+        if nachher_doc_bytes > vorher_doc_bytes and owner_id is not None:
+            db.flush()
+            owner = db.get(User, owner_id)
+            quota = docs_quota_service.resolve(db, owner)
+            if not quota.unlimited and quota.quota_bytes is not None:
+                used = docs_quota_service.owner_belegt_gesamt(db, owner_id)
+                if used > quota.quota_bytes:
+                    delta = nachher_doc_bytes - vorher_doc_bytes
+                    db.rollback()
+                    docs_quota_service._raise_voll(
+                        used_bytes=max(0, used - delta),
+                        limit_bytes=quota.quota_bytes,
+                        delta_bytes=delta,
+                    )
+
         db.commit()
         db.refresh(doc)
         _publish(
@@ -435,6 +481,15 @@ class DocsCollabService:
         entweder eine Revision ohne Aenderung zurueck oder eine Aenderung ohne
         Revision. Hier gilt: entweder beides oder nichts.
         """
+        # Owner-Quota-Sperre vor Dokument-Zeilensperre (keine Deadlocks).
+        owner_id = (
+            db.query(Team.owner_user_id)
+            .join(Document, Document.team_id == Team.id)
+            .filter(Document.doc_uid == doc_uid)
+            .scalar()
+        )
+        if owner_id is not None:
+            docs_quota_service.sperre_owner_quota(db, owner_id)
         # Dieselbe Zeilensperre wie `store`: Sonst laege ein KI-Store neben
         # einem Autosave und eine der beiden Revs ginge verloren (Befund 9).
         doc = (
@@ -482,6 +537,11 @@ class DocsCollabService:
         pre_inhalt = str(daten.get("pre_content_text") or "")
 
         try:
+            vorher_doc_bytes = (
+                int(doc.state_bytes or 0)
+                + int(doc.asset_bytes or 0)
+                + int(doc.revision_bytes or 0)
+            )
             neuer_state = _enc(encrypt_state, post_roh, doc.doc_uid)
             neuer_text = _enc(encrypt_text, inhalt, aad_text(doc.doc_uid))
             pre_rev = DocsCollabService._revision_anlegen(
@@ -519,6 +579,25 @@ class DocsCollabService:
                 content_text=inhalt,
                 ist_ki=True,
             )
+            nachher_doc_bytes = (
+                int(doc.state_bytes or 0)
+                + int(doc.asset_bytes or 0)
+                + int(doc.revision_bytes or 0)
+            )
+            if nachher_doc_bytes > vorher_doc_bytes and owner_id is not None:
+                db.flush()
+                owner = db.get(User, owner_id)
+                quota = docs_quota_service.resolve(db, owner)
+                if not quota.unlimited and quota.quota_bytes is not None:
+                    used = docs_quota_service.owner_belegt_gesamt(db, owner_id)
+                    if used > quota.quota_bytes:
+                        delta = nachher_doc_bytes - vorher_doc_bytes
+                        db.rollback()
+                        docs_quota_service._raise_voll(
+                            used_bytes=max(0, used - delta),
+                            limit_bytes=quota.quota_bytes,
+                            delta_bytes=delta,
+                        )
             db.commit()
         except HTTPException:
             db.rollback()
@@ -606,6 +685,10 @@ class DocsCollabService:
         if doc is None:
             raise fehler(404, "DOCUMENT_NOT_FOUND", "Dokument nicht gefunden")
         docs_access.require_role(db, user, doc, "editor")
+        owner_id = docs_quota_service.owner_id_for_team(db, doc.team_id)
+        docs_quota_service.ensure_space(
+            db, owner_id, int(doc.state_bytes or 0), require_below_limit=True, lock=True
+        )
         ergebnis = _call_sidecar(
             f"/internal/docs/{doc_uid}/checkpoint",
             {
@@ -638,6 +721,14 @@ class DocsCollabService:
             roh = decrypt_revision_state(ziel.state_encrypted, doc.doc_uid, ziel.rev)
         except DocCryptoError as exc:
             raise fehler(409, "DOC_RESTORE_CONFLICT", "Revision nicht entschluesselbar") from exc
+        owner_id = docs_quota_service.owner_id_for_team(db, doc.team_id)
+        docs_quota_service.ensure_space(
+            db,
+            owner_id,
+            max(0, len(roh) - int(doc.state_bytes or 0)),
+            require_below_limit=True,
+            lock=True,
+        )
         ergebnis = _call_sidecar(
             f"/internal/docs/{doc_uid}/restore",
             {

@@ -33,7 +33,7 @@ from models.doc import (
 )
 from models.team import Team, TeamMember
 from models.user import User
-from services import audit_service, docs_access, team_service
+from services import audit_service, docs_access, docs_quota_service, team_service
 from services.docs_access import DocAccess
 from services.dis_client import DisSidecarError
 from services.panel_settings_service import docs_enabled
@@ -378,7 +378,11 @@ class DocsService:
         else:
             team = team_service.get_team_for_member(db, team_id, user)
 
+        docs_quota_service.sperre_owner_quota(db, team.owner_user_id)
         _team_sperren(db, team.id)
+        docs_quota_service.ensure_space(
+            db, team.owner_user_id, 0, require_below_limit=True, lock=False
+        )
         anzahl = db.query(func.count(Document.id)).filter(Document.team_id == team.id).scalar() or 0
         if anzahl >= MAX_DOCUMENTS_PER_TEAM:
             raise fehler(413, "DOC_QUOTA_EXCEEDED", "Team hat die Dokumentgrenze erreicht")
@@ -593,7 +597,22 @@ class DocsService:
         if umzug:
             ziel_team = team_service.get_team_for_member(db, int(daten["team_id"]), user)
             ziel_team_id = ziel_team.id
+            alter_owner_id = docs_quota_service.owner_id_for_team(db, doc.team_id)
+            docs_quota_service.sperre_owner_quota(db, ziel_team.owner_user_id)
             _team_sperren(db, ziel_team.id)
+            if ziel_team.owner_user_id != alter_owner_id:
+                doc_bytes = (
+                    int(doc.state_bytes or 0)
+                    + int(doc.asset_bytes or 0)
+                    + int(doc.revision_bytes or 0)
+                )
+                docs_quota_service.ensure_space(
+                    db,
+                    ziel_team.owner_user_id,
+                    doc_bytes,
+                    require_below_limit=True,
+                    lock=False,
+                )
             anzahl = (
                 db.query(func.count(Document.id))
                 .filter(Document.team_id == ziel_team.id, Document.id != doc.id)
@@ -740,10 +759,18 @@ class DocsService:
     def duplicate_document(db: Session, user: User, doc_uid: str) -> dict:
         doc = _doc(db, doc_uid)
         docs_access.require_role(db, user, doc, "editor")
+        owner_id = docs_quota_service.owner_id_for_team(db, doc.team_id)
+        if owner_id is not None:
+            docs_quota_service.sperre_owner_quota(db, owner_id)
         _team_sperren(db, doc.team_id)
+        db.query(Document).filter(Document.id == doc.id).with_for_update().one()
+        db.refresh(doc)
         anzahl = db.query(func.count(Document.id)).filter(Document.team_id == doc.team_id).scalar() or 0
         if anzahl >= MAX_DOCUMENTS_PER_TEAM:
             raise fehler(413, "DOC_QUOTA_EXCEEDED", "Team hat die Dokumentgrenze erreicht")
+        docs_quota_service.ensure_space(
+            db, owner_id, int(doc.state_bytes or 0), require_below_limit=True, lock=False
+        )
 
         kopie = Document(
             doc_uid=_uid(),
@@ -1519,12 +1546,16 @@ class DocsService:
         if sha256_hex(roh) != sha256.lower():
             raise fehler(422, "DOC_INVALID_TARGET", "Pruefsumme passt nicht zur Datei")
 
-        # Team- vor Dokumentzeile: Zaehler, Dokument- und Team-Bytes werden
-        # darunter je einmal vergeben; danach ist der Dokumentstand frisch
-        # zu lesen, nicht aus dem Sitzungs-Cache (Befund 43).
+        # Owner- vor Team- vor Dokumentzeile (gleiche Sperren-Hierarchie wie
+        # Vault): Konto-Limit, Zaehler, Dokument- und Team-Bytes werden je
+        # einmal geprueft (Befund 43).
+        owner_id = docs_quota_service.owner_id_for_team(db, doc.team_id)
+        if owner_id is not None:
+            docs_quota_service.sperre_owner_quota(db, owner_id)
         _team_sperren(db, doc.team_id)
         db.query(Document).filter(Document.id == doc.id).with_for_update().one()
         db.refresh(doc)
+        docs_quota_service.ensure_space(db, owner_id, len(roh), lock=False)
         anzahl = db.query(func.count(DocAsset.id)).filter(
             DocAsset.document_id == doc.id, DocAsset.deleted_at.is_(None)
         ).scalar() or 0

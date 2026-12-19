@@ -55,6 +55,7 @@ OHNE_KONTOBEZUG: dict[str, str] = {
     "game_store_metadata": "Panel-Bestand: zwischengespeicherte Store-Metadaten je Spiel",
     "game_wallpapers": "Panel-Bestand: Galerie der Server-Titelbilder je Spiel",
     "role_ai_project_quotas": "Panel-Einstellung: KI-Projekt-Kontingente je Rolle",
+    "role_docs_quotas": "Panel-Einstellung: Docs-Speicherkontingente je Rolle",
     "role_domain_quotas": "Panel-Einstellung: Domain-Kontingente je Rolle",
     "role_frontend_build_quotas": "Panel-Einstellung: Build-Kontingente je Rolle",
     "role_monitoring_quotas": "Panel-Einstellung: Monitoring-Kontingente je Rolle",

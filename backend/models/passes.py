@@ -73,6 +73,10 @@ class PassPlan(Base):
             "max_domains IS NULL OR max_domains >= 0",
             name="ck_pass_plans_max_domains",
         ),
+        CheckConstraint(
+            "docs_storage_mb IS NULL OR docs_storage_mb >= 0",
+            name="ck_pass_plans_docs_storage_mb",
+        ),
         Index("ix_pass_plans_active_sort", "active", "sort_order"),
         # Genau eine Standard-Stufe, wie in Migration 20261214_01 angelegt.
         Index(
@@ -201,6 +205,8 @@ class PassPlan(Base):
     )
     # Eigene Domains (zentrale Domain-Verwaltung): None = unbegrenzt.
     max_domains: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Mounting Docs Speicherlimit je Konto in MiB: None = unbegrenzt, 0 = nur lesen/export.
+    docs_storage_mb: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
     # Erweiterungsfeld fuer spaetere Phasen (MCP/Maker)
     feature_flags_json: Mapped[str | None] = mapped_column(Text, nullable=True)
