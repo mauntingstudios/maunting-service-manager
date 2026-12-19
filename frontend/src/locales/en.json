@@ -1512,6 +1512,11 @@
         "propose_server_delete": "Delete server",
         "propose_server_maintenance": "Start or end server maintenance",
         "propose_operator_maintenance": "Start or end operator maintenance",
+        "propose_monitoring_status_page": "Update status page or domain",
+        "propose_monitoring_incident": "Create or update monitoring incident",
+        "propose_monitoring_target": "Manage monitoring target",
+        "propose_monitoring_alert_channel": "Manage or test alert channel",
+        "read_monitoring_overview": "Read monitoring overview",
         "propose_server_lifecycle": "Change server state",
         "propose_frontend_action": "Run frontend action",
         "propose_frontend_settings": "Change frontend settings",
@@ -1596,6 +1601,10 @@
         "propose_server_delete": "Permanently delete this server? Container, game files, and database record will be removed. This cannot be undone. Backups are the only remaining copy.",
         "propose_server_maintenance": "Change maintenance mode for this server? The server will be stopped, Guardian will not heal or open incidents during maintenance. Execution always requires confirmation.",
         "propose_operator_maintenance": "Change operator maintenance? Depending on scope, servers, node, component, or the whole panel enter maintenance. Execution always requires confirmation.",
+        "propose_monitoring_status_page": "Apply this change to the status page or its custom domain? Title, description, visibility, alert thresholds, and domain are validated just like in the panel. Execution always requires confirmation.",
+        "propose_monitoring_incident": "Create or update this monitoring incident? Status and message appear on the corresponding status page. Execution always requires confirmation.",
+        "propose_monitoring_target": "Apply this change to the monitoring target? Probe type, thresholds, and quotas are validated just like in the panel. Execution always requires confirmation.",
+        "propose_monitoring_alert_channel": "Apply this alert channel change or send a test notification? Webhook URLs are stored encrypted and never displayed. Execution always requires confirmation.",
         "propose_backup_restore": "Restore backup “{{path}}”? Current game files will be overwritten. Changes made since this backup will be lost.",
         "propose_bind_ip_update": "Change the host bind IP for this server? The server will restart and players must connect using the new address.",
         "propose_blueprint_change": "Derive a new blueprint from this server? The blueprint will be available to all users with server creation rights.",
@@ -1706,7 +1715,21 @@
         "server_name": "Server",
         "mod_count": "Mod count",
         "mods": "Mods",
-        "name": "Name"
+        "name": "Name",
+        "action": "Action",
+        "scope": "Scope",
+        "title": "Title",
+        "status": "Status",
+        "impact": "Impact",
+        "incident_id": "Incident ID",
+        "target_id": "Target ID",
+        "probe_type": "Probe type",
+        "channel_type": "Channel type",
+        "channel_id": "Channel ID",
+        "domain": "Domain",
+        "published": "Published",
+        "public_visible": "Visible on status page",
+        "email_address": "Email address"
       },
       "reasonLabel": "AI reasoning",
       "effectLabel": "Expected effect",
@@ -1790,6 +1813,7 @@
       "read_hoster_integration_guide": "Read integration details",
       "read_hoster_setup": "Read shop integration",
       "read_maintenance_windows": "Read maintenance windows",
+      "read_monitoring_overview": "Read monitoring overview",
       "read_mod_updates": "Check mod updates",
       "read_node_capacity": "Read host capacity",
       "read_node_health": "Read node health",
@@ -1832,6 +1856,10 @@
       "propose_server_delete": "Server deletion prepared",
       "propose_server_maintenance": "Server maintenance prepared",
       "propose_operator_maintenance": "Operator maintenance prepared",
+      "propose_monitoring_status_page": "Status page change prepared",
+      "propose_monitoring_incident": "Monitoring incident prepared",
+      "propose_monitoring_target": "Monitoring target change prepared",
+      "propose_monitoring_alert_channel": "Alert channel prepared",
       "propose_server_repair": "Server repair prepared",
       "propose_backup": "Backup prepared",
       "propose_backup_restore": "Backup restore prepared",
@@ -1950,6 +1978,10 @@
       "propose_server_delete": "Preparing to delete the server",
       "propose_server_maintenance": "Preparing server maintenance",
       "propose_operator_maintenance": "Preparing operator maintenance",
+      "propose_monitoring_status_page": "Preparing status page change",
+      "propose_monitoring_incident": "Preparing monitoring incident",
+      "propose_monitoring_target": "Preparing monitoring target",
+      "propose_monitoring_alert_channel": "Preparing alert channel",
       "propose_server_lifecycle": "Preparing the change to the server state",
       "frontend_read": "Checking the frontend deployments",
       "propose_frontend_action": "Preparing the frontend action",
@@ -1982,6 +2014,7 @@
       "read_hoster_integration_guide": "Looking at the integration details",
       "read_hoster_setup": "Looking at the shop integration",
       "read_maintenance_windows": "Looking at the maintenance windows",
+      "read_monitoring_overview": "Reading the monitoring overview",
       "read_mod_updates": "Checking for mod updates",
       "read_node_capacity": "Looking at the available host capacity",
       "read_node_health": "Looking at the node health",
@@ -4075,6 +4108,10 @@
     "ai_maintenance_manage": {
       "title": "Use AI maintenance tools",
       "desc": "Lets Singra propose maintenance mode and operator maintenance. Only works together with the matching domain permission and always requires human confirmation."
+    },
+    "ai_monitoring_manage": {
+      "title": "Use AI monitoring tools",
+      "desc": "Lets Singra read monitoring status and propose incidents, targets, alert channels, and status page changes. Only works together with the matching domain permission and always requires confirmation."
     },
     "ai_tasks_manage": {
       "title": "Manage AI tasks",
@@ -16005,6 +16042,7 @@
       "maintenance": "Maintenance",
       "statusPages": "Status pages",
       "quotas": "Quotas",
+      "ai": "AI in monitoring",
       "glossary": "Glossary"
     },
     "sections": {
@@ -16035,6 +16073,10 @@
       "quotas": {
         "title": "Quotas and role fallback",
         "body": "When passes are enabled, pass tiers set intervals, target counts, history, custom domains, and Discord alerts. When disabled, RoleMonitoringQuota applies centrally in Roles (/roles → Monitoring tab); owners are unlimited."
+      },
+      "ai": {
+        "title": "AI in monitoring",
+        "body": "With the AI permission “Use AI monitoring tools” (ai.monitoring.manage) plus the matching domain permission, Singra can inspect status pages, incidents, targets, and alert channels and propose changes. Every change runs through the same checks as the panel and always requires confirmation."
       },
       "glossary": {
         "title": "Glossary",

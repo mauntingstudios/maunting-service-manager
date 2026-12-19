@@ -123,6 +123,26 @@ def _permission_for(tool_name: str, payload: dict) -> tuple[str, ...]:
         if scope == "panel" and action in ("end", "cancel"):
             return ("ai.maintenance.manage", "panel.maintenance.access")
         return ("ai.maintenance.manage", "monitoring.operator.manage")
+    if tool_name in {
+        "propose_monitoring_status_page",
+        "propose_monitoring_incident",
+        "propose_monitoring_alert_channel",
+    }:
+        scope = str(payload.get("scope") or "").strip().lower()
+        domain_perm = (
+            "monitoring.operator.manage"
+            if scope == "operator"
+            else "monitoring.status_page.manage"
+        )
+        return ("ai.monitoring.manage", domain_perm)
+    if tool_name == "propose_monitoring_target":
+        scope = str(payload.get("scope") or "").strip().lower()
+        domain_perm = (
+            "monitoring.operator.manage"
+            if scope == "operator"
+            else "server.monitoring.manage"
+        )
+        return ("ai.monitoring.manage", domain_perm)
     if tool_name in WORKER_STEUERUNG:
         return ("ai.background.use",)
     if tool_name in SERVER_READ_TOOLS:
@@ -215,6 +235,19 @@ def _require_tool_permission(
 
         if not monitoring_operator_enabled(db=db):
             raise AiActionValidationError("Betreiber-Monitoring ist deaktiviert")
+        return
+
+    if tool_name in {
+        "propose_monitoring_status_page",
+        "propose_monitoring_incident",
+        "propose_monitoring_target",
+        "propose_monitoring_alert_channel",
+    }:
+        from services.ai_proposals.monitoring_proposals import (
+            require_monitoring_tool_permission,
+        )
+
+        require_monitoring_tool_permission(db, user, tool_name, payload)
         return
 
     if tool_name in SERVER_READ_TOOLS:

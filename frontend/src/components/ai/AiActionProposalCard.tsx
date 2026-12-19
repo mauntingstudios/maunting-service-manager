@@ -2,6 +2,7 @@ import {
   Activity,
   AlertTriangle,
   Award,
+  Bell,
   Blocks,
   BookOpen,
   Bot,
@@ -136,6 +137,17 @@ const TATSACHEN: readonly string[] = [
   'destructive',
   'category',
   'summary',
+  'title',
+  'status',
+  'impact',
+  'incident_id',
+  'probe_type',
+  'channel_type',
+  'channel_id',
+  'domain',
+  'published',
+  'public_visible',
+  'email_address',
   'related_game_type',
   'sources_count',
   'is_published',
@@ -228,6 +240,13 @@ const TOOL_ICONS: Record<string, ComponentType<{ className?: string }>> = {
   propose_team_member_remove: Trash2,
   propose_team_server_grants: ShieldCheck,
   propose_pass_plan_upsert: Award,
+  propose_server_maintenance: Wrench,
+  propose_operator_maintenance: Wrench,
+  propose_monitoring_status_page: Globe,
+  propose_monitoring_incident: AlertTriangle,
+  propose_monitoring_target: Activity,
+  propose_monitoring_alert_channel: Bell,
+  read_monitoring_overview: Activity,
 }
 
 function stripTone(
@@ -530,6 +549,7 @@ function summarizeProposalTarget(proposal: AiActionProposal): string {
   const preview = proposal.preview as Record<string, unknown>
   const parts = [
     previewText(preview.name),
+    previewText(preview.title),
     previewText(preview.server_name),
     previewText(preview.path),
     previewText(preview.username),

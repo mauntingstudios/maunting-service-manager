@@ -58,7 +58,7 @@ MENGEN = {
         "notes_read", "popups_read", "project_create", "project_workspace", "read_audit_summary",
         "read_blueprint", "read_chat_attachment", "read_docs", "read_document",
         "read_document_selection", "read_document_skill", "read_document_structure",
-        "read_hoster_integration_guide", "read_hoster_setup", "read_maintenance_windows", "read_node_capacity",
+        "read_hoster_integration_guide", "read_hoster_setup", "read_maintenance_windows", "read_monitoring_overview", "read_node_capacity",
         "read_node_health", "read_pass_planning_context", "read_shop_catalog", "read_skill", "read_team_calendar", "read_team_notes",
         "read_team_overview", "read_user_permissions", "read_web_page", "search_audit_log",
         "search_chat_attachments", "search_curseforge_modpacks", "search_curseforge_mods",
@@ -80,7 +80,7 @@ MENGEN = {
         "read_database", "read_docs", "read_document", "read_document_selection",
         "read_document_skill", "read_document_structure", "read_guardian_incidents",
         "read_hoster_integration_guide", "read_hoster_setup", "read_maintenance_windows", "read_mod_details", "read_mod_updates",
-        "read_node_capacity", "read_node_health", "read_pass_planning_context", "read_server_backups",
+        "read_monitoring_overview", "read_node_capacity", "read_node_health", "read_pass_planning_context", "read_server_backups",
         "read_server_capacity", "read_server_logs", "read_server_mods",
         "read_server_network", "read_server_ports", "read_server_status", "read_shop_catalog", "read_skill",
         "read_steam_collection", "read_team_calendar", "read_team_notes", "read_team_overview", "read_user_permissions", "read_web_page",
@@ -101,6 +101,7 @@ MENGEN = {
         "propose_frontend_action", "propose_frontend_settings",
         "propose_guardian_tuning", "propose_hoster_integration", "propose_hoster_product",
         "propose_mod_batch_install", "propose_mod_delete", "propose_mod_install", "propose_mod_toggle", "propose_modpack_install",
+        "propose_monitoring_alert_channel", "propose_monitoring_incident", "propose_monitoring_status_page", "propose_monitoring_target",
         "propose_news_upsert", "propose_note_create", "propose_note_delete", "propose_note_update",
         "propose_operator_maintenance", "propose_pass_plan_upsert", "propose_popup_set", "propose_restart_schedule_set", "propose_role_delete",
         "propose_role_set", "propose_server_blueprint_switch", "propose_server_create",
@@ -115,6 +116,7 @@ MENGEN = {
     "ALWAYS_CONFIRM_TOOLS": [
         "propose_ai_tarif_role", "propose_backup_restore", "propose_blueprint_delete",
         "propose_file_delete", "propose_hoster_integration", "propose_hoster_product",
+        "propose_monitoring_alert_channel", "propose_monitoring_incident", "propose_monitoring_status_page", "propose_monitoring_target",
         "propose_operator_maintenance", "propose_pass_plan_upsert", "propose_role_delete", "propose_secret_rotation", "propose_server_delete",
         "propose_server_maintenance", "propose_server_reinstall", "propose_server_wipe", "propose_shop_addon_upsert",
         "propose_shop_coupon_upsert", "propose_shop_plan_upsert", "propose_skill_import",
@@ -231,18 +233,18 @@ MENGEN = {
     ],
 }
 
-# Stand 19.12.2026: `list_roles`/`propose_role_set` um alle Rollen-Kontingente
-# erweitert (KI-Limits, KI-Projekte, Backups, Monitoring, Domains, Frontend-Builds,
-# Docs-Speicher). Zaehlung unveraendert.
+# Stand 20.12.2026: Monitoring-KI-Werkzeuge ergaenzt (`read_monitoring_overview`,
+# `propose_monitoring_status_page`, `propose_monitoring_incident`,
+# `propose_monitoring_target`, `propose_monitoring_alert_channel`).
 KATALOG = [
-    (False, False, "off", 147, "4097e62cde2debdafbf509fbe43beebb63c72f430f3b9192affeceb64ef39fa3"),
-    (False, False, "review", 147, "7ccbfebfc4b9a9edb2bbeabe638b3b0ff25fd031380a608da006ef0b8ee9442c"),
-    (False, True, "off", 149, "d1b64b776c1ad5215b51f669de72ad2f29299ad0300fa7840e9f0eb27b8088b3"),
-    (False, True, "review", 149, "3c087e189aea2727e38d5b89c52ba85b1090247661d37df3bdb7bd08522f6467"),
-    (True, False, "off", 149, "ae1ed6152ec3284ac8911a8f3bc3533ad84163cecd4159c77f50e1d63cf1411d"),
-    (True, False, "review", 149, "dff62ee5ba1ba07825bc81f08f34a970d4323cffb52f2944049f4dd6c56928c6"),
-    (True, True, "off", 151, "93803c1527b4568f8b3097e4e73cf48e8f768d0df2166469aa6ceec258a8721d"),
-    (True, True, "review", 151, "562b31c2b0cec57a500903ca019df7533d3b5751f02a38186b82a4d3b3761e1e"),
+    (False, False, "off", 152, "0aed2a8e1608f50b92eb6ad740ec08a29ab5bb9003684eb99fee2d86d5f422ac"),
+    (False, False, "review", 152, "554f184f36505d1d9ab5df11ba421a8282550e150c80703fe1e7271570355c5b"),
+    (False, True, "off", 154, "bc59d84a9970bdb48abc212758ebcce88e70279121e7c3e3a0875f8c6ad485e2"),
+    (False, True, "review", 154, "6f7aa2585581472dd18dfdbd883f4ce8cebe387a99daa277a8bd8d2e7ba4606f"),
+    (True, False, "off", 154, "55213218aa60a4763bfb48a97ce4cbc4061446d3baeeeedf3caf024fd76fa2de"),
+    (True, False, "review", 154, "6577b3d6e69768eceff434c7bc683f211916d7714dda7f7cc5b8f9f5f478b265"),
+    (True, True, "off", 156, "75318e283b6e9bd00ef23298eb1902033d34f884a0ac2575ca48d6df76fb0da7"),
+    (True, True, "review", 156, "e81d3e478d8ccfc3c3986dd1dcf5fa5e2a8d9a5ed24b0648ccc29774add741e5"),
 ]
 
 SPRACHE_KATALOG_HASH = "d616c67eee2793c462ef37b9540cffa53dc445688fbd8a890aa3e82bc41cf266"
@@ -352,4 +354,4 @@ def test_der_import_der_ki_schicht_bleibt_moeglich() -> None:
         "services.ai_tool_compat",
     ):
         importlib.import_module(modul)
-    assert len(registry.WERKZEUGE) == 154
+    assert len(registry.WERKZEUGE) == 159

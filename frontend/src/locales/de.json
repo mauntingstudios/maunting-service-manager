@@ -1512,6 +1512,11 @@
         "propose_server_delete": "Server löschen",
         "propose_server_maintenance": "Server-Wartung starten oder beenden",
         "propose_operator_maintenance": "Betreiber-Wartung starten oder beenden",
+        "propose_monitoring_status_page": "Statusseite oder Domain ändern",
+        "propose_monitoring_incident": "Monitoring-Vorfall anlegen oder aktualisieren",
+        "propose_monitoring_target": "Monitoring-Prüfziel verwalten",
+        "propose_monitoring_alert_channel": "Alarmkanal verwalten oder testen",
+        "read_monitoring_overview": "Monitoring-Übersicht lesen",
         "propose_server_lifecycle": "Serverstatus ändern",
         "propose_frontend_action": "Frontend-Aktion ausführen",
         "propose_frontend_settings": "Frontend-Einstellungen ändern",
@@ -1596,6 +1601,10 @@
         "propose_server_delete": "Diesen Server endgültig löschen? Container, Spieldateien und Datenbankeintrag werden entfernt. Das lässt sich nicht rückgängig machen. Backups sind danach die einzige Quelle.",
         "propose_server_maintenance": "Wartungsmodus für diesen Server ändern? Der Server wird gestoppt, Guardian heilt währenddessen nicht und legt keine Vorfälle an. Die Ausführung verlangt immer eine Bestätigung.",
         "propose_operator_maintenance": "Betreiber-Wartung ändern? Je nach Bereich werden Server, Node, Komponente oder das ganze Panel in Wartung versetzt. Die Ausführung verlangt immer eine Bestätigung.",
+        "propose_monitoring_status_page": "Änderung an der Statusseite oder ihrer Domain übernehmen? Titel, Beschreibung, Sichtbarkeit, Alarmschwellen oder Domain werden wie im Panel geprüft. Die Ausführung verlangt immer eine Bestätigung.",
+        "propose_monitoring_incident": "Diesen Monitoring-Vorfall anlegen oder aktualisieren? Status und Meldung erscheinen auf der jeweiligen Statusseite. Die Ausführung verlangt immer eine Bestätigung.",
+        "propose_monitoring_target": "Änderung an diesem Prüfziel übernehmen? Prüfart, Grenzwerte und Kontingent werden wie im Panel geprüft. Die Ausführung verlangt immer eine Bestätigung.",
+        "propose_monitoring_alert_channel": "Änderung an diesem Alarmkanal übernehmen oder Testnachricht senden? Webhook-Adressen werden verschlüsselt gespeichert und nie angezeigt. Die Ausführung verlangt immer eine Bestätigung.",
         "propose_backup_restore": "Das Backup „{{path}}“ wiederherstellen? Der aktuelle Stand der Spieldateien wird überschrieben. Alles seit diesem Backup ist danach weg.",
         "propose_bind_ip_update": "Host-Bind-IP dieses Servers ändern? Der Server wird neu gestartet und Spieler müssen die neue Adresse verwenden.",
         "propose_blueprint_change": "Neuen Blueprint aus diesem Server ableiten? Der Blueprint steht anschließend allen berechtigten Benutzern zur Verfügung.",
@@ -1706,7 +1715,21 @@
         "server_name": "Server",
         "mod_count": "Anzahl Mods",
         "mods": "Mods",
-        "name": "Name"
+        "name": "Name",
+        "action": "Aktion",
+        "scope": "Bereich",
+        "title": "Titel",
+        "status": "Status",
+        "impact": "Auswirkung",
+        "incident_id": "Vorfall-ID",
+        "target_id": "Prüfziel-ID",
+        "probe_type": "Prüfart",
+        "channel_type": "Kanaltyp",
+        "channel_id": "Kanal-ID",
+        "domain": "Domain",
+        "published": "Veröffentlicht",
+        "public_visible": "Auf Statusseite sichtbar",
+        "email_address": "E-Mail-Adresse"
       },
       "reasonLabel": "Begründung der KI",
       "effectLabel": "Erwartete Wirkung",
@@ -1786,6 +1809,7 @@
       "read_hoster_integration_guide": "Einbindungsdaten gelesen",
       "read_hoster_setup": "Shop-Anbindung gelesen",
       "read_maintenance_windows": "Wartungsfenster gelesen",
+      "read_monitoring_overview": "Monitoring-Übersicht gelesen",
       "read_mod_updates": "Mod-Updates geprüft",
       "read_node_capacity": "Hostkapazität gelesen",
       "read_node_health": "Node-Zustand gelesen",
@@ -1835,6 +1859,10 @@
       "propose_server_delete": "Serverlöschung vorbereitet",
       "propose_server_maintenance": "Server-Wartung vorbereitet",
       "propose_operator_maintenance": "Betreiber-Wartung vorbereitet",
+      "propose_monitoring_status_page": "Statusseiten-Änderung vorbereitet",
+      "propose_monitoring_incident": "Monitoring-Vorfall vorbereitet",
+      "propose_monitoring_target": "Prüfziel-Änderung vorbereitet",
+      "propose_monitoring_alert_channel": "Alarmkanal vorbereitet",
       "propose_server_repair": "Server-Reparatur vorbereitet",
       "propose_backup": "Backup vorbereitet",
       "propose_backup_restore": "Backup-Wiederherstellung vorbereitet",
@@ -1950,6 +1978,10 @@
       "propose_server_delete": "Ich bereite das Löschen des Servers vor",
       "propose_server_maintenance": "Ich bereite die Server-Wartung vor",
       "propose_operator_maintenance": "Ich bereite die Betreiber-Wartung vor",
+      "propose_monitoring_status_page": "Ich bereite die Statusseiten-Änderung vor",
+      "propose_monitoring_incident": "Ich bereite den Monitoring-Vorfall vor",
+      "propose_monitoring_target": "Ich bereite das Monitoring-Prüfziel vor",
+      "propose_monitoring_alert_channel": "Ich bereite den Alarmkanal vor",
       "propose_server_lifecycle": "Ich bereite die Änderung am Serverbetrieb vor",
       "frontend_read": "Ich sehe mir die Frontend-Deployments an",
       "propose_frontend_action": "Ich bereite die Frontend-Aktion vor",
@@ -1982,6 +2014,7 @@
       "read_hoster_integration_guide": "Ich sehe mir die Einbindungsdaten an",
       "read_hoster_setup": "Ich sehe mir die Shop-Anbindung an",
       "read_maintenance_windows": "Ich sehe mir die Wartungsfenster an",
+      "read_monitoring_overview": "Ich lese die Monitoring-Übersicht",
       "read_mod_updates": "Ich prüfe, ob es Updates für die Mods gibt",
       "read_node_capacity": "Ich sehe mir die freie Hostkapazität an",
       "read_node_health": "Ich sehe mir den Zustand der Nodes an",
@@ -4075,6 +4108,10 @@
     "ai_maintenance_manage": {
       "title": "KI-Wartungswerkzeuge nutzen",
       "desc": "Erlaubt Singra, Wartungsmodus und Betreiber-Wartung vorzuschlagen. Wirkt nur zusammen mit dem jeweiligen Fachrecht und verlangt immer eine Bestätigung durch den Menschen."
+    },
+    "ai_monitoring_manage": {
+      "title": "Monitoring-Werkzeuge verwenden",
+      "desc": "Erlaubt Singra, den Monitoring-Stand zu lesen sowie Vorfälle, Prüfziele, Alarmkanäle und die Statusseite vorzuschlagen. Wirkt nur zusammen mit dem jeweiligen Fachrecht und verlangt bei jeder Änderung eine Bestätigung."
     },
     "ai_tasks_manage": {
       "title": "KI-Aufgaben verwalten",
@@ -16005,6 +16042,7 @@
       "maintenance": "Wartung",
       "statusPages": "Statusseiten",
       "quotas": "Kontingente",
+      "ai": "KI im Monitoring",
       "glossary": "Glossar"
     },
     "sections": {
@@ -16035,6 +16073,10 @@
       "quotas": {
         "title": "Kontingente und Rollen-Fallback",
         "body": "Bei aktivem Pass bestimmen die Pass-Stufen Intervalle, Zielanzahl, Historie, eigene Domains und Discord-Alarme. Bei deaktiviertem Pass greift RoleMonitoringQuota zentral in der Rollenverwaltung (/roles → Reiter Monitoring); Owner bleiben unbegrenzt."
+      },
+      "ai": {
+        "title": "KI im Monitoring",
+        "body": "Mit dem KI-Recht „Monitoring-Werkzeuge verwenden“ (ai.monitoring.manage) und dem jeweiligen Fachrecht kann Singra Statusseiten, Vorfälle, Prüfziele und Alarmkanäle lesen und Änderungen vorschlagen. Jede Änderung nutzt dieselben Prüfungen wie das Panel und verlangt immer eine Bestätigung per Klick."
       },
       "glossary": {
         "title": "Glossar",

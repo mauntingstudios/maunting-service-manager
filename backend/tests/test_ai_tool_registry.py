@@ -222,6 +222,11 @@ def test_die_sperre_ist_ausgeschrieben() -> None:
         "propose_skill_import",
         # Pass-Planung (immer Bestaetigung erforderlich)
         "propose_pass_plan_upsert",
+        # Monitoring (Statusseite, Vorfaelle, Pruefziele, Alarmkanaele — immer Bestaetigung)
+        "propose_monitoring_status_page",
+        "propose_monitoring_incident",
+        "propose_monitoring_target",
+        "propose_monitoring_alert_channel",
     }
     assert ai_tool_registry.GEPLANT_IMMER_BESTAETIGEN == {
         "propose_server_wipe",

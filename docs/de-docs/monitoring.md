@@ -126,6 +126,7 @@ oder Absagen eines Fensters. Der andere Bereich bleibt unabhängig erreichbar.
 | `server.monitoring.manage` | serverbezogen | Überwachungsziele eines Servers verwalten |
 | `server.maintenance.manage` | serverbezogen | Kunden-Wartungsfenster für einen Server starten, planen und beenden |
 | `ai.maintenance.manage` | global | KI-Wartungswerkzeuge nutzen (zusätzlich zum jeweiligen Fachrecht) |
+| `ai.monitoring.manage` | global | KI-Monitoring-Werkzeuge nutzen (Vorfälle, Prüfziele, Alarmkanäle und Statusseite, zusätzlich zum jeweiligen Fachrecht) |
 
 Owner umgehen die Rechteprüfung. Team-Weitergaben laufen über
 `team_server_grants` und bleiben durch die direkten Rechte des Gründers
@@ -332,6 +333,18 @@ Die KI arbeitet über drei Werkzeuge (`read_maintenance_windows` lesend; die bei
 Beide Schreibwerkzeuge stehen in `ALWAYS_CONFIRM_TOOLS` und verlangen immer einen Klick des Benutzers, auch bei aktivem Autonomiemodus oder im Sprachmodus. Aus Guardian-Heilungswerkzeugen und geplanten KI-Aufgaben sind sie ausgeschlossen. Die Bestätigungskarte zeigt Aktion, Bereich, Ziel sowie `starts_at`/`ends_at`.
 
 Beim Starten oder Planen können optional `create_calendar_event` (`event_type` `server`/`node`, sonst `personal`) und `create_note` über die bestehenden Kalender- und Notizdienste mit ihren Rechten (`calendar.use`, `notes.use`) mitausgelöst werden. Fehlt das Recht oder schlägt der Nebenschritt fehl, bleibt die Wartung davon unberührt und die Antwort nennt eine klare Warnung. Wiederholungen gibt es im Wartungsmodell (`MonitoringMaintenanceWindow`) nicht.
+
+### Monitoring durch die KI
+
+Für den übrigen Monitoring-Bereich gelten dieselben Regeln wie im Panel: Die KI erbt ausschließlich die Rechte des angemeldeten Kontos und darf nur handeln, wenn sowohl `ai.monitoring.manage` als auch das jeweilige Fachrecht (`monitoring.operator.manage`, `monitoring.status_page.manage` oder `server.monitoring.manage`) sowie der zugehörige Bereichsschalter aktiv sind:
+
+- `read_monitoring_overview` (`global_read`): liest Statusseite, Vorfälle, Prüfziele, Alarmkanäle, Zustellungen und Kontingente im erlaubten Bereich (Betreiber und/oder Kunde).
+- `propose_monitoring_status_page`: schlägt Änderungen an Statusseiten-Einstellungen (Titel, Beschreibung, Sichtbarkeit, Alarmschwellen) sowie Setzen, Prüfen oder Entfernen einer eigenen Domain vor.
+- `propose_monitoring_incident`: legt manuelle Vorfälle an oder aktualisiert bzw. löst sie (`investigating`, `identified`, `monitoring`, `resolved`).
+- `propose_monitoring_target`: legt Prüfziele an, ändert sie oder löscht sie (freie Betreiber-Ziele `http`/`tcp` oder Kunden-Server-Ziele; automatisch verwaltete Betreiber-Ziele bleiben schreibgeschützt).
+- `propose_monitoring_alert_channel`: richtet E-Mail- oder Discord-Alarmkanäle ein, ändert oder löscht sie und sendet Testnachrichten (Discord-Webhook-URLs werden nie in Vorschau, Logs oder Antworten ausgegeben).
+
+Alle vier schreibenden Werkzeuge tragen `immer_bestaetigen=True` (Bestätigungskarte bzw. Sammel-Bestätigung, nie autonom) und führen nach Freigabe dieselben Service-Funktionen wie die REST-Endpunkte in `routers/monitoring.py` aus.
 
 ## Alarmkanäle und Zustellung
 

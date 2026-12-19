@@ -111,6 +111,7 @@ const SUBGROUPS = [
       'ai.shop.manage',
       'ai.passes.manage',
       'ai.maintenance.manage',
+      'ai.monitoring.manage',
       'ai.usage.read.all',
     ],
   },
