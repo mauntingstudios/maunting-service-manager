@@ -17,11 +17,22 @@ export const RABATT_PROZENT: Record<LaufzeitMonate, number> = {
   12: 20,
 }
 
+/** Kaufmaennische Half-Up-Rundung fuer Prozentbetraege (identisch zu `round_half_up_percent` im Backend). */
+export function roundHalfUpPercent(amountCents: number, percent: number): number {
+  return Math.floor((Math.round(amountCents) * Math.round(percent) + 50) / 100)
+}
+
+/** Gesamtbetrag nach prozentualem Rabatt (identisch zu `shop_order_service`). */
+export function preisNachRabattCent(basisCent: number, rabattProzent: number): number {
+  const sicherBasis = Math.round(basisCent)
+  return sicherBasis - roundHalfUpPercent(sicherBasis, rabattProzent)
+}
+
 export function kurzzeitPreisCent(
   monatCent: number,
   tier: Pick<ShopShortDurationTierDto, 'price_factor_percent' | 'min_price_cents'>,
 ): number {
-  const anteil = Math.floor((Math.round(monatCent) * tier.price_factor_percent + 50) / 100)
+  const anteil = roundHalfUpPercent(monatCent, tier.price_factor_percent)
   return Math.max(tier.min_price_cents, anteil)
 }
 
@@ -157,8 +168,9 @@ export function preisAufschluesselung(
   if (modus === 'subscription' && konfiguration.laufzeitMonate === 1 && aboRabattProzent > 0) {
     rabattProzent = Math.min(50, rabattProzent + aboRabattProzent)
   }
-  const gesamtCent = Math.round(
-    monatCent * konfiguration.laufzeitMonate * (1 - rabattProzent / 100),
+  const gesamtCent = preisNachRabattCent(
+    monatCent * konfiguration.laufzeitMonate,
+    rabattProzent,
   )
   return {
     grundpreisCent: spiel.grundpreisCent,

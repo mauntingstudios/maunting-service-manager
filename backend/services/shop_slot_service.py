@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 import re
+from dataclasses import dataclass
 
 from sqlalchemy.orm import Session
 
@@ -95,23 +96,54 @@ def _applied_slots(db: Session, server: Server) -> int | None:
     return None
 
 
-def read_configured_slots(db: Session, server: Server) -> int | None:
-    """Spieler-Slots des Servers: Basiswert plus gekaufte Extra-Slots.
+@dataclass(frozen=True)
+class EffektiveSlots:
+    """Einheitliche Slot-Berechnung mit klarer Trennung von Basis und Extras.
 
-    Basis ist der im Server-Vertrag gebuchte Wert; fehlt er (Server ohne
-    Shop-Vertrag), gilt der zuletzt ins Blueprint-Ziel geschriebene Wert.
-    Extra-Slots aus servergebundenen Add-ons zaehlen immer mit, auch wenn ein
-    Config-Wunsch gesetzt ist.
+    - ``basis``: Im aktiven Server-Vertrag gebuchte Basis-Slots (``None`` ohne Vertrag).
+    - ``extra``: Summe aktiver servergebundener Slot-Add-ons.
+    - ``applied``: Zuletzt in das Blueprint-Ziel (config_wishes / Runtime-Env) geschriebener Wert.
+    - ``gesamt``: Wirksame Gesamt-Slots. Mit Vertrag gilt ``basis + extra``; ohne
+      Vertrag enthaelt ``applied`` bereits den konfigurierten Zielwert und wird
+      nicht erneut mit ``extra`` addiert.
     """
-    base = _entitlement_slots(db, server.id)
-    if base is None:
-        base = _applied_slots(db, server)
+
+    basis: int | None
+    extra: int
+    applied: int | None
+    gesamt: int | None
+
+
+def effektive_slots(
+    db: Session,
+    server: Server,
+    *,
+    basis_override: int | None = None,
+) -> EffektiveSlots:
+    """Zentrale Slot-Berechnung fuer Lesen, Abgleich und Setzen."""
     from services import storage_quota_service
 
-    extra = storage_quota_service.resolve_server(db, server.id).slots
-    if base is None:
-        return extra if extra > 0 else None
-    return int(base) + int(extra)
+    basis = (
+        int(basis_override)
+        if basis_override is not None
+        else _entitlement_slots(db, server.id)
+    )
+    applied = _applied_slots(db, server)
+    extra = max(0, int(storage_quota_service.resolve_server(db, server.id).slots or 0))
+    if basis is not None:
+        gesamt: int | None = int(basis) + extra
+    elif applied is not None:
+        gesamt = int(applied)
+    elif extra > 0:
+        gesamt = extra
+    else:
+        gesamt = None
+    return EffektiveSlots(basis=basis, extra=extra, applied=applied, gesamt=gesamt)
+
+
+def read_configured_slots(db: Session, server: Server) -> int | None:
+    """Spieler-Slots des Servers ueber ``effektive_slots`` (Basis plus Extras)."""
+    return effektive_slots(db, server).gesamt
 
 
 def apply_server_slots(
@@ -182,15 +214,10 @@ def _reconcile_slots(
     players = get_blueprint_players(server.game_type)
     if players is None:
         return {"changed": False, "reason": "unsupported"}
-    base = _entitlement_slots(db, server.id)
-    if base is None:
-        base = _applied_slots(db, server)
-    from services import storage_quota_service
-
-    extra = storage_quota_service.resolve_server(db, server.id).slots
-    if base is None and extra <= 0:
+    stand = effektive_slots(db, server)
+    if stand.gesamt is None:
         return {"changed": False, "slots": None}
-    ziel = int(base or 0) + int(extra)
+    ziel = stand.gesamt
     if not (players.min <= ziel <= players.max):
         logger.warning(
             "Slot-Abgleich fuer Server %s ausserhalb der Blueprint-Grenzen (%s..%s): %s",
@@ -200,7 +227,7 @@ def _reconcile_slots(
             ziel,
         )
         return {"changed": False, "pending": True, "slots": ziel}
-    if _applied_slots(db, server) == ziel:
+    if stand.applied == ziel:
         return {"changed": False, "slots": ziel}
     try:
         apply_server_slots(db, server, ziel, commit_env=False)

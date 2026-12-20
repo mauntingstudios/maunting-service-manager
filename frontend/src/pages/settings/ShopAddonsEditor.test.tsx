@@ -240,6 +240,59 @@ describe('ShopAddonsEditor', () => {
     expect(
       optionen.some((option) => option.textContent === i18n.t('settings.shop.addons.katVault')),
     ).toBe(true)
+    expect(
+      optionen.some((option) => option.textContent === i18n.t('settings.shop.addons.katMonitoring')),
+    ).toBe(true)
+  })
+
+  it('legt ein Monitoring-Add-on mit Konto-Umfang und Extra-Servern/Endpunkten an', async () => {
+    render(<ShopAddonsEditor />)
+    fireEvent.click(
+      await screen.findByRole('button', { name: i18n.t('settings.shop.addons.neu') }),
+    )
+    const dialog = await screen.findByRole('dialog')
+    fireEvent.change(within(dialog).getByLabelText(i18n.t('settings.shop.addons.name')), {
+      target: { value: 'Monitoring Plus' },
+    })
+    fireEvent.click(
+      within(dialog).getByRole('button', { name: i18n.t('settings.shop.addons.kategorie') }),
+    )
+    fireEvent.click(
+      await screen.findByRole('option', {
+        name: i18n.t('settings.shop.addons.katMonitoring'),
+      }),
+    )
+    // Rolle abwaehlen, damit die Monitoring-Mengen geprueft und gesendet werden
+    fireEvent.click(
+      within(dialog).getByRole('button', { name: i18n.t('settings.shop.addons.rolle') }),
+    )
+    fireEvent.click(
+      await screen.findByRole('option', {
+        name: i18n.t('settings.shop.addons.keineRolle'),
+      }),
+    )
+    fireEvent.change(
+      within(dialog).getByLabelText(i18n.t('settings.shop.addons.extraMonitoredServers')),
+      { target: { value: '4' } },
+    )
+    fireEvent.change(
+      within(dialog).getByLabelText(i18n.t('settings.shop.addons.extraMonitoringEndpoints')),
+      { target: { value: '6' } },
+    )
+    fireEvent.click(
+      within(dialog).getByRole('button', { name: i18n.t('settings.shop.addons.speichern') }),
+    )
+
+    await waitFor(() => {
+      expect(createAddonMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          category: 'monitoring',
+          scope: 'account',
+          extra_monitored_servers: 4,
+          extra_monitoring_endpoints: 6,
+        }),
+      )
+    })
   })
 
   it('meldet bestehende Add-ons mit falschem Umfang, ohne sie zu loeschen', async () => {

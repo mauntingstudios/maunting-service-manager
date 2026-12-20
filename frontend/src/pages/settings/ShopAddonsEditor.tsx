@@ -31,6 +31,7 @@ import { usePublicSettingsStore } from '@/stores/publicSettingsStore'
 import { still } from '@/lib/still'
 import { formatAddonBenefits, mbInGb } from '@/shop/addonBenefits'
 import {
+  addonKategorieLabelKey,
   addonUmfangPasst,
   istServerKategorie,
   umfangFuerKategorie,
@@ -72,6 +73,8 @@ interface AddonDraft {
   extraVaultMb: string
   extraBackups: string
   extraAiTokens: string
+  extraMonitoredServers: string
+  extraMonitoringEndpoints: string
   roleId: string
   sortOrder: string
   active: boolean
@@ -92,6 +95,8 @@ const LEER: AddonDraft = {
   extraVaultMb: '',
   extraBackups: '',
   extraAiTokens: '',
+  extraMonitoredServers: '',
+  extraMonitoringEndpoints: '',
   roleId: '',
   sortOrder: '0',
   active: true,
@@ -106,6 +111,7 @@ const KATEGORIE_REIHENFOLGE: ShopAddonCategory[] = [
   'backups',
   'disk',
   'vault',
+  'monitoring',
 ]
 
 function nameZuSlug(text: string): string {
@@ -149,6 +155,14 @@ function addonZuDraft(addon: ShopAddon): AddonDraft {
     extraBackups: addon.extra_backups === null ? '' : String(addon.extra_backups),
     extraAiTokens:
       addon.extra_ai_tokens === null ? '' : String(addon.extra_ai_tokens),
+    extraMonitoredServers:
+      addon.extra_monitored_servers == null
+        ? ''
+        : String(addon.extra_monitored_servers),
+    extraMonitoringEndpoints:
+      addon.extra_monitoring_endpoints == null
+        ? ''
+        : String(addon.extra_monitoring_endpoints),
     roleId:
       addon.role_id === null || istServerKategorie(addon.category)
         ? ''
@@ -185,6 +199,14 @@ function draftZuPayload(draft: AddonDraft): ShopAddonWrite {
       draft.category === 'backups' ? intOderNull(draft.extraBackups) : null,
     extra_ai_tokens:
       draft.category === 'ai_quota' ? intOderNull(draft.extraAiTokens) : null,
+    extra_monitored_servers:
+      draft.category === 'monitoring'
+        ? intOderNull(draft.extraMonitoredServers)
+        : null,
+    extra_monitoring_endpoints:
+      draft.category === 'monitoring'
+        ? intOderNull(draft.extraMonitoringEndpoints)
+        : null,
     ai_period: draft.aiPeriod,
     scope: umfangFuerKategorie(draft.category),
     role_id:
@@ -222,6 +244,13 @@ function pruefeDraft(draft: AddonDraft): string | null {
     return 'quota'
   }
   if (draft.category === 'vault' && (zahl(draft.extraVaultMb) ?? 0) <= 0) {
+    return 'quota'
+  }
+  if (
+    draft.category === 'monitoring' &&
+    (zahl(draft.extraMonitoredServers) ?? 0) <= 0 &&
+    (zahl(draft.extraMonitoringEndpoints) ?? 0) <= 0
+  ) {
     return 'quota'
   }
   return null
@@ -311,24 +340,8 @@ export function ShopAddonsEditor() {
     return map
   }, [roles, vaultQuotas, aiLimits])
 
-  const kategorieLabel = (category: ShopAddonCategory) => {
-    switch (category) {
-      case 'ai_quota':
-        return t('settings.shop.addons.katAiQuota')
-      case 'slots':
-        return t('settings.shop.addons.katSlots')
-      case 'backups':
-        return t('settings.shop.addons.katBackups')
-      case 'disk':
-        return t('settings.shop.addons.katDisk')
-      case 'vault':
-        return t('settings.shop.addons.katVault')
-      case 'storage':
-        return t('settings.shop.addons.katStorage')
-      case 'role':
-        return t('settings.shop.addons.katRole')
-    }
-  }
+  const kategorieLabel = (category: ShopAddonCategory) =>
+    t(addonKategorieLabelKey(category))
 
   const kategorieHinweis = (category: ShopAddonCategory) =>
     t(`settings.shop.addons.katHinweis.${category}`)
@@ -839,6 +852,30 @@ export function ShopAddonsEditor() {
                             })
                           : t('settings.shop.addons.gbHilfe')}
                       </span>
+                    </div>
+                  )}
+                  {draft.category === 'monitoring' && (
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <Input
+                        label={t('settings.shop.addons.extraMonitoredServers')}
+                        type="number"
+                        min="0"
+                        inputMode="numeric"
+                        value={draft.extraMonitoredServers}
+                        onChange={(event) =>
+                          setze('extraMonitoredServers', event.target.value)
+                        }
+                      />
+                      <Input
+                        label={t('settings.shop.addons.extraMonitoringEndpoints')}
+                        type="number"
+                        min="0"
+                        inputMode="numeric"
+                        value={draft.extraMonitoringEndpoints}
+                        onChange={(event) =>
+                          setze('extraMonitoringEndpoints', event.target.value)
+                        }
+                      />
                     </div>
                   )}
                 </div>

@@ -203,4 +203,16 @@ describe('Shop-Preislogik', () => {
     expect(preis.diskCent).toBe(300)
     expect(preis.monatCent).toBe(tarif.grundpreisCent + 300)
   })
+
+  it('rundet Laufzeitrabatt kaufmaennisch identisch zum Backend (round_half_up_percent)', () => {
+    // 990 Cent * 3 Monate = 2970 Cent; 5 % Rabatt = (2970 * 5 + 50) // 100 = 149 Cent -> 2821 Cent
+    // (Math.round(2970 * 0.95) wuerde faelschlich 2822 Cent liefern)
+    const tarif = { ...palworld, grundpreisCent: 990 }
+    const preis = preisAufschluesselung(tarif, {
+      ...standardKonfiguration(tarif),
+      laufzeitMonate: 3,
+    })
+    expect(preis.rabattProzent).toBe(5)
+    expect(preis.gesamtCent).toBe(2821)
+  })
 })

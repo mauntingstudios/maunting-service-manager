@@ -14,10 +14,26 @@ const UMFANG: Record<ShopAddonCategory, AddonScope | null> = {
   role: 'account',
   ai_quota: 'account',
   vault: 'account',
+  monitoring: 'account',
   slots: 'server',
   backups: 'server',
   disk: 'server',
   storage: null,
+}
+
+const KATEGORIE_LABEL_KEY: Record<ShopAddonCategory, string> = {
+  ai_quota: 'settings.shop.addons.katAiQuota',
+  slots: 'settings.shop.addons.katSlots',
+  backups: 'settings.shop.addons.katBackups',
+  disk: 'settings.shop.addons.katDisk',
+  vault: 'settings.shop.addons.katVault',
+  monitoring: 'settings.shop.addons.katMonitoring',
+  storage: 'settings.shop.addons.katStorage',
+  role: 'settings.shop.addons.katRole',
+}
+
+export function addonKategorieLabelKey(category: ShopAddonCategory): string {
+  return KATEGORIE_LABEL_KEY[category] ?? 'settings.shop.addons.katRole'
 }
 
 export function umfangFuerKategorie(category: ShopAddonCategory): AddonScope | null {

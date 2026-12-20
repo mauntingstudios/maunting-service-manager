@@ -17,7 +17,6 @@ import { listCosmeticsShop, type CosmeticShopItemDto } from '@/api/cosmetics'
 import type { PassBillingDefaults, PassPaymentMode } from '@/api/passes'
 import {
   shopCatalogApi,
-  type ShopAddonCategory,
   type ShopCatalogAddon,
   type ShopPublicBadgePromo,
   type ShopPublicNodeStatusDto,
@@ -39,6 +38,7 @@ import { PreisAuszeichnung } from '../components/PreisAuszeichnung'
 import { ShopNewsTeaser } from '../components/ShopNewsTeaser'
 import { SpielKarte } from '../components/SpielKarte'
 import { TrustSection } from '../components/TrustSection'
+import { addonKategorieLabelKey } from '../addonUmfang'
 import { findeAddonRabattLabel, findeSpielRabattLabel } from '../preis'
 import { useShopReveal } from '../useShopReveal'
 import { useShopKatalog } from '../useShopKatalog'
@@ -51,26 +51,6 @@ type KatalogFilter =
   | 'verfuegbar'
   | 'mods'
 type PlattformFilter = 'alle' | 'pc' | 'ps5' | 'xbox' | 'crossplay'
-
-function addonKategorieLabelKey(category: ShopAddonCategory): string {
-  switch (category) {
-    case 'ai_quota':
-      return 'settings.shop.addons.katAiQuota'
-    case 'slots':
-      return 'settings.shop.addons.katSlots'
-    case 'backups':
-      return 'settings.shop.addons.katBackups'
-    case 'disk':
-      return 'settings.shop.addons.katDisk'
-    case 'vault':
-      return 'settings.shop.addons.katVault'
-    case 'storage':
-      return 'settings.shop.addons.katStorage'
-    case 'role':
-    default:
-      return 'settings.shop.addons.katRole'
-  }
-}
 
 export function ShopStart() {
   const { t, i18n } = useTranslation()

@@ -1778,8 +1778,12 @@ def update_server_slots(
     if server is None:
         raise HTTPException(status_code=404, detail="Server nicht gefunden")
 
+    stand = shop_slot_service.effektive_slots(
+        db, server, basis_override=payload.slots
+    )
+    ziel_slots = int(stand.gesamt if stand.gesamt is not None else payload.slots)
     try:
-        result = shop_slot_service.apply_server_slots(db, server, payload.slots)
+        result = shop_slot_service.apply_server_slots(db, server, ziel_slots)
     except shop_slot_service.SlotConfigurationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -1798,7 +1802,7 @@ def update_server_slots(
 
     live = player_query_service.query_server_players(db, server)
     downgrade_warning = bool(result["downgrade_warning"]) or bool(
-        live.online and live.players is not None and payload.slots < live.players
+        live.online and live.players is not None and ziel_slots < live.players
     )
     audit_service.record_privileged_action(
         db,
@@ -1807,7 +1811,9 @@ def update_server_slots(
         target_type="server",
         target_id=server.id,
         details={
-            "slots": payload.slots,
+            "slots": ziel_slots,
+            "base_slots": payload.slots,
+            "extra_slots": stand.extra,
             "previous_slots": result["previous_slots"],
             "target_type": result["target_type"],
             "downgrade_warning": downgrade_warning,

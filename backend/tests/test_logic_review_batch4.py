@@ -1,0 +1,361 @@
+"""Reproduktions- und Regressionstests fuer Logik-Review Block 4 (#5, #9, #12)."""
+
+from __future__ import annotations
+
+from uuid import uuid4
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy.orm import Session
+
+from models import (
+    Server,
+    ShopAddon,
+    ShopEntitlement,
+    ShopOrder,
+    ShopOrderItem,
+    User,
+)
+from services import (
+    domain_quota_service,
+    monitoring_quota_service,
+    role_service,
+    shop_slot_service,
+)
+from services.ai_action_errors import AiActionStateError
+from services.ai_proposals import user_proposals
+from services.ai_proposals.base import _AusfuehrungsRahmen
+from services.panel_settings_service import PanelSettingsService
+
+
+def _csrf(cookies: dict) -> dict[str, str]:
+    return {"X-CSRF-Token": cookies.get("__Secure-csrf_token", "")}
+
+
+def _set_setting(db: Session, key: str, value: str) -> None:
+    PanelSettingsService.set(key, value, db=db)
+    db.commit()
+    PanelSettingsService.invalidate_cache()
+
+
+@pytest.fixture(autouse=True)
+def _reset_settings(db: Session):
+    yield
+    _set_setting(db, "passes_enabled", "true")
+
+
+def _make_order_and_item(
+    db: Session,
+    user: User,
+    *,
+    kind: str,
+    name: str,
+    slots: int | None = None,
+    addon_id: int | None = None,
+    server_id: int | None = None,
+) -> tuple[ShopOrder, ShopOrderItem]:
+    order = ShopOrder(
+        number=f"ORD-{uuid4().hex[:8]}",
+        user_id=user.id,
+        status="paid",
+        currency="EUR",
+        billing_interval="month",
+        months=1,
+        net_cents=100,
+        tax_cents=19,
+        gross_cents=119,
+        payment_provider="demo",
+    )
+    db.add(order)
+    db.flush()
+    item = ShopOrderItem(
+        order_id=order.id,
+        kind=kind,
+        game_type="palworld" if kind == "server" else "addon",
+        addon_id=addon_id,
+        server_id=server_id,
+        name=name,
+        quantity=1,
+        unit_price_cents=119,
+        tax_rate_percent=19,
+        net_cents=100,
+        tax_cents=19,
+        gross_cents=119,
+        slots=slots,
+    )
+    db.add(item)
+    db.flush()
+    return order, item
+
+
+def _attach_addon_entitlement(
+    db: Session,
+    user: User,
+    addon: ShopAddon,
+    *,
+    server_id: int | None = None,
+) -> ShopEntitlement:
+    order, item = _make_order_and_item(
+        db,
+        user,
+        kind="addon",
+        name=addon.name,
+        addon_id=addon.id,
+        server_id=server_id,
+    )
+    ent = ShopEntitlement(
+        user_id=user.id,
+        order_id=order.id,
+        order_item_id=item.id,
+        kind="addon",
+        addon_id=addon.id,
+        server_id=server_id,
+        label=addon.name,
+        status="active",
+    )
+    db.add(ent)
+    db.commit()
+    db.refresh(ent)
+    return ent
+
+
+# ── Fund 5: Slot-Add-ons nicht doppelt zaehlen ─────────────────────────────
+
+
+def test_reconcile_slots_without_server_entitlement_does_not_grow(
+    db: Session, regular_user: User
+) -> None:
+    server = Server(
+        name=f"slot-no-ent-{uuid4().hex[:6]}",
+        game_type="palworld",
+        install_dir=f"/tmp/slot-no-ent-{uuid4().hex[:6]}",
+        status="stopped",
+    )
+    db.add(server)
+    db.commit()
+    db.refresh(server)
+
+    # 20 Slots direkt konfiguriert (ohne Server-Entitlement), dazu +5 Slot-Add-on
+    shop_slot_service.apply_server_slots(db, server, 20)
+    db.commit()
+
+    addon = ShopAddon(
+        slug=f"slots-{uuid4().hex[:8]}",
+        name="+5 Slots",
+        category="slots",
+        scope="server",
+        price_cents=199,
+        currency="EUR",
+        billing_interval="month",
+        tax_rate_percent=19,
+        extra_slots=5,
+        active=True,
+    )
+    db.add(addon)
+    db.commit()
+    _attach_addon_entitlement(db, regular_user, addon, server_id=server.id)
+
+    # Mehrfacher Abgleich darf NICHT 20 -> 25 -> 30 hochzaehlen!
+    r1 = shop_slot_service.reconcile_server_slots(db, server.id)
+    r2 = shop_slot_service.reconcile_server_slots(db, server.id)
+    db.refresh(server)
+
+    assert r1["changed"] is False
+    assert r2["changed"] is False
+    assert shop_slot_service._applied_slots(db, server) == 20
+    assert shop_slot_service.read_configured_slots(db, server) == 20
+
+
+def test_update_server_slots_writes_base_plus_extra_and_keeps_base_on_entitlement(
+    client: TestClient,
+    owner_cookies: dict,
+    regular_user: User,
+    db: Session,
+) -> None:
+    server = Server(
+        name=f"slot-with-ent-{uuid4().hex[:6]}",
+        game_type="palworld",
+        install_dir=f"/tmp/slot-with-ent-{uuid4().hex[:6]}",
+        status="stopped",
+    )
+    db.add(server)
+    db.flush()
+    order, item = _make_order_and_item(
+        db, regular_user, kind="plan", name="Palworld", slots=10, server_id=server.id
+    )
+    srv_ent = ShopEntitlement(
+        user_id=regular_user.id,
+        order_id=order.id,
+        order_item_id=item.id,
+        kind="server",
+        server_id=server.id,
+        label="Palworld",
+        slots=10,
+        status="active",
+        provisioning_status="ready",
+    )
+    db.add(srv_ent)
+    db.commit()
+
+    addon = ShopAddon(
+        slug=f"slots-ent-{uuid4().hex[:8]}",
+        name="+5 Slots",
+        category="slots",
+        scope="server",
+        price_cents=199,
+        currency="EUR",
+        billing_interval="month",
+        tax_rate_percent=19,
+        extra_slots=5,
+        active=True,
+    )
+    db.add(addon)
+    db.commit()
+    _attach_addon_entitlement(db, regular_user, addon, server_id=server.id)
+
+    res = client.post(
+        f"/api/shop/servers/{server.id}/slots",
+        cookies=owner_cookies,
+        headers=_csrf(owner_cookies),
+        json={"slots": 20},
+    )
+    assert res.status_code == 200, res.text
+    assert res.json()["slots"] == 25
+
+    db.expire_all()
+    fresh_server = db.get(Server, server.id)
+    fresh_ent = db.get(ShopEntitlement, srv_ent.id)
+    assert fresh_server is not None and fresh_ent is not None
+    # Vertrag behaelt Basis 20, Spielconfig + Effektive Slots sind 25 (Basis + Extra)
+    assert fresh_ent.slots == 20
+    assert shop_slot_service._applied_slots(db, fresh_server) == 25
+    assert shop_slot_service.read_configured_slots(db, fresh_server) == 25
+    reconcile = shop_slot_service.reconcile_server_slots(db, server.id)
+    assert reconcile["changed"] is False
+    assert reconcile["slots"] == 25
+
+
+# ── Fund 9: Monitoring-Add-ons wirken auch bei Pass AUS ────────────────────
+
+
+def test_monitoring_addons_apply_when_passes_disabled(
+    db: Session, regular_user: User
+) -> None:
+    _set_setting(db, "passes_enabled", "false")
+    role = role_service.create_role(
+        db, f"mon-role-{uuid4().hex[:6]}", None, ["monitoring.view"], commit=True
+    )
+    monitoring_quota_service.upsert_role_quota(
+        db,
+        role.id,
+        monitoring_min_interval_seconds=120,
+        monitoring_max_servers=2,
+        monitoring_max_endpoints=3,
+        monitoring_custom_domain_enabled=False,
+        monitoring_uptime_history_days=7,
+        monitoring_discord_alerts_enabled=False,
+    )
+    role_service.set_user_roles(db, regular_user, [role.id])
+    db.commit()
+
+    addon = ShopAddon(
+        slug=f"mon-extra-{uuid4().hex[:8]}",
+        name="Monitoring Plus",
+        category="monitoring",
+        scope="account",
+        price_cents=499,
+        currency="EUR",
+        billing_interval="month",
+        tax_rate_percent=19,
+        extra_monitored_servers=4,
+        extra_monitoring_endpoints=5,
+        active=True,
+    )
+    db.add(addon)
+    db.commit()
+    _attach_addon_entitlement(db, regular_user, addon)
+
+    quota = monitoring_quota_service.resolve(db, regular_user)
+    assert quota.monitoring_max_servers == 6
+    assert quota.monitoring_max_endpoints == 8
+
+
+# ── Fund 12: KI-Rollenquota-Vorschlaege erkennen konkurrierende Aenderungen ─
+
+
+def test_ai_role_set_rejects_concurrent_quota_change_with_revision_conflict(
+    db: Session, owner_user: User
+) -> None:
+    _set_setting(db, "passes_enabled", "false")
+    role = role_service.create_role(
+        db, f"ai-quota-{uuid4().hex[:6]}", None, ["domains.manage"], commit=True
+    )
+    domain_quota_service.upsert_role_quota(
+        db, role.id, domains_enabled=True, max_domains=2
+    )
+    db.commit()
+
+    payload, _preview = user_proposals._role_set_payload(
+        db,
+        owner_user,
+        {
+            "role_id": role.id,
+            "domain_quota": {"domains_enabled": True, "max_domains": 5},
+        },
+    )
+
+    # Konkurrierende Aenderung durch anderen Admin zwischen Vorschlag und Ausfuehrung
+    domain_quota_service.upsert_role_quota(
+        db, role.id, domains_enabled=True, max_domains=4
+    )
+    db.commit()
+
+    rahmen = _AusfuehrungsRahmen(
+        payload=payload,
+        server_id=None,
+        active_user=owner_user,
+        correlation_id=None,
+        expected_revision=None,
+        row_id=1,
+        guardian=None,
+        tool_name="propose_role_set",
+    )
+    with pytest.raises(AiActionStateError) as exc:
+        user_proposals._ausfuehren_role_set(db, rahmen)
+    assert str(exc.value) == "AI_ACTION_REVISION_CONFLICT"
+    assert domain_quota_service.get_role_quota(db, role.id)["max_domains"] == 4
+
+
+def test_ai_role_set_applies_quota_when_snapshot_unchanged(
+    db: Session, owner_user: User
+) -> None:
+    _set_setting(db, "passes_enabled", "false")
+    role = role_service.create_role(
+        db, f"ai-quota-ok-{uuid4().hex[:6]}", None, ["domains.manage"], commit=True
+    )
+    domain_quota_service.upsert_role_quota(
+        db, role.id, domains_enabled=True, max_domains=2
+    )
+    db.commit()
+
+    payload, _preview = user_proposals._role_set_payload(
+        db,
+        owner_user,
+        {
+            "role_id": role.id,
+            "domain_quota": {"domains_enabled": True, "max_domains": 5},
+        },
+    )
+
+    rahmen = _AusfuehrungsRahmen(
+        payload=payload,
+        server_id=None,
+        active_user=owner_user,
+        correlation_id=None,
+        expected_revision=None,
+        row_id=1,
+        guardian=None,
+        tool_name="propose_role_set",
+    )
+    user_proposals._ausfuehren_role_set(db, rahmen)
+    assert domain_quota_service.get_role_quota(db, role.id)["max_domains"] == 5

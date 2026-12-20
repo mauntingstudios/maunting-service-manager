@@ -6097,6 +6097,7 @@
         "rolleFehler": "A role add-on requires selecting a valid role.",
         "katDisk": "Extra disk",
         "katVault": "Extra vault",
+        "katMonitoring": "Monitoring",
         "katHinweis": {
           "role": "The customer gets a ready role with vault and AI quotas. You keep the values on the role.",
           "ai_quota": "The customer gets more AI tokens. Day means the quota renews every day.",
@@ -6104,6 +6105,7 @@
           "backups": "The server keeps more backups. Applies to exactly one server.",
           "disk": "The server gets more disk space. Applies to exactly one server.",
           "vault": "The customer gets more vault space. Applies to the whole account.",
+          "monitoring": "The customer can monitor more servers or external endpoints. Applies to the whole account.",
           "storage": "Old add-on: disk and vault were mixed here. Please assign it again in the legacy list."
         },
         "umfang": "Applies to",
@@ -6117,6 +6119,8 @@
         "zeitraumTag": "Per day",
         "zeitraumMonat": "Per month",
         "extraVaultMb": "Extra vault (MB)",
+        "extraMonitoredServers": "Extra monitored servers",
+        "extraMonitoringEndpoints": "Extra external endpoints",
         "gbHilfe": "1 GB is 1024 MB. Example: 2048 MB is 2 GB.",
         "gbHinweis": "That is {{gb}}.",
         "legacyHinweis": "Old storage add-ons are no longer sold. Assign them as disk or vault in the legacy list.",
@@ -8640,6 +8644,8 @@
       "gesamtProTag": "per day",
       "gesamtProMonat": "per month",
       "extraVault": "+{{gb}} GB extra vault storage",
+      "extraMonitoredServers": "+{{count}} monitored servers",
+      "extraMonitoringEndpoints": "+{{count}} external endpoints",
       "grantsRole": "Unlocks the assigned panel role right away"
     },
     "cosmetics": {

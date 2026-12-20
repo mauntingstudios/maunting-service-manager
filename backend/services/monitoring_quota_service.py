@@ -145,6 +145,31 @@ def resolve_role_for_user(db: Session, user: User | None) -> MonitoringQuota:
     )
 
 
+def _apply_addons(
+    quota: MonitoringQuota,
+    *,
+    extra_servers: int = 0,
+    extra_endpoints: int = 0,
+) -> MonitoringQuota:
+    """Addiert Konto-Add-on-Mengen auf ein Basis-Kontingent (``None`` bleibt unbegrenzt)."""
+    return MonitoringQuota(
+        monitoring_min_interval_seconds=int(quota.monitoring_min_interval_seconds),
+        monitoring_max_servers=(
+            None
+            if quota.monitoring_max_servers is None
+            else max(0, int(quota.monitoring_max_servers)) + max(0, int(extra_servers))
+        ),
+        monitoring_max_endpoints=(
+            None
+            if quota.monitoring_max_endpoints is None
+            else max(0, int(quota.monitoring_max_endpoints)) + max(0, int(extra_endpoints))
+        ),
+        monitoring_custom_domain_enabled=bool(quota.monitoring_custom_domain_enabled),
+        monitoring_uptime_history_days=int(quota.monitoring_uptime_history_days),
+        monitoring_discord_alerts_enabled=bool(quota.monitoring_discord_alerts_enabled),
+    )
+
+
 def _plan_quota(
     plan: PassPlan,
     *,
@@ -152,23 +177,22 @@ def _plan_quota(
     extra_endpoints: int = 0,
 ) -> MonitoringQuota:
     """Werte einer Pass-Stufe plus additive Add-on-Mengen (``None`` bleibt unbegrenzt)."""
-    max_servers = plan.monitoring_max_servers
-    max_endpoints = plan.monitoring_max_endpoints
-    return MonitoringQuota(
+    base = MonitoringQuota(
         monitoring_min_interval_seconds=int(plan.monitoring_min_interval_seconds),
         monitoring_max_servers=(
-            None
-            if max_servers is None
-            else max(0, int(max_servers)) + max(0, int(extra_servers))
+            None if plan.monitoring_max_servers is None else max(0, int(plan.monitoring_max_servers))
         ),
         monitoring_max_endpoints=(
             None
-            if max_endpoints is None
-            else max(0, int(max_endpoints)) + max(0, int(extra_endpoints))
+            if plan.monitoring_max_endpoints is None
+            else max(0, int(plan.monitoring_max_endpoints))
         ),
         monitoring_custom_domain_enabled=bool(plan.monitoring_custom_domain_enabled),
         monitoring_uptime_history_days=int(plan.monitoring_uptime_history_days),
         monitoring_discord_alerts_enabled=bool(plan.monitoring_discord_alerts_enabled),
+    )
+    return _apply_addons(
+        base, extra_servers=extra_servers, extra_endpoints=extra_endpoints
     )
 
 
@@ -179,10 +203,12 @@ def resolve(db: Session, user: User | None) -> MonitoringQuota:
     if getattr(user, "is_owner", False):
         return _UNBEGRENZT
     if not passes_enabled(db=db):
-        return resolve_role_for_user(db, user)
-    plan = pass_entitlement_service.get_effective_pass_plan(db, user)
-    if plan is None:
-        return _UNBEGRENZT
+        base = resolve_role_for_user(db, user)
+    else:
+        plan = pass_entitlement_service.get_effective_pass_plan(db, user)
+        if plan is None:
+            return _UNBEGRENZT
+        base = _plan_quota(plan)
     addon_rows = addon_quota_service.account_rows(db, user.id)
     extra_servers = sum(
         int(getattr(row, "extra_monitored_servers", 0) or 0) for row in addon_rows
@@ -190,8 +216,8 @@ def resolve(db: Session, user: User | None) -> MonitoringQuota:
     extra_endpoints = sum(
         int(getattr(row, "extra_monitoring_endpoints", 0) or 0) for row in addon_rows
     )
-    return _plan_quota(
-        plan, extra_servers=extra_servers, extra_endpoints=extra_endpoints
+    return _apply_addons(
+        base, extra_servers=extra_servers, extra_endpoints=extra_endpoints
     )
 
 

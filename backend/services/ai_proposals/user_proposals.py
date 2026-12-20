@@ -571,6 +571,8 @@ def _role_set_payload(db: Session, user: User, rest: dict) -> tuple[dict, dict]:
     if weitere_quotas:
         snap = _lese_role_quotas_snapshot(db, payload.get("role_id"))
         payload["quotas"] = quotas_input
+        if payload.get("role_id") is not None:
+            payload["quotas_before"] = {k: snap.get(k) for k in quotas_input}
         changes = list(preview.get("changes") or [])
         if "docs_storage_mb" in quotas_input:
             changes.append({
@@ -697,6 +699,11 @@ def _ausfuehren_role_set(db: Session, rahmen: _AusfuehrungsRahmen) -> _Ausgefueh
                 raise AiActionStateError("AI_ACTION_REVISION_CONFLICT")
             if speicher_setzen and vault_blob_service.rolle_speicher(db, role_id) != p.get("vault_before"):
                 raise AiActionStateError("AI_ACTION_REVISION_CONFLICT")
+            if quotas and "quotas_before" in p:
+                aktuell_snap = _lese_role_quotas_snapshot(db, role_id)
+                for gruppe, erwartet in (p.get("quotas_before") or {}).items():
+                    if aktuell_snap.get(gruppe) != erwartet:
+                        raise AiActionStateError("AI_ACTION_REVISION_CONFLICT")
             if speicher_setzen:
                 vault_blob_service.rolle_speicher_aendern(db, actor.id, role_id, p.get("vault_quota_bytes"))
             if quotas:

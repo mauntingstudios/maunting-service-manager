@@ -8,6 +8,8 @@ export interface AddonBenefitSource {
   extra_backups?: number | null
   extra_storage_mb?: number | null
   extra_vault_mb?: number | null
+  extra_monitored_servers?: number | null
+  extra_monitoring_endpoints?: number | null
   ai_period?: AiPeriod
   grants_role?: boolean
   role_benefits?: ShopRoleBenefits | null
@@ -124,6 +126,18 @@ export function formatAddonBenefits(
   const tresorGb = ganzeGB(addon.extra_vault_mb)
   if (tresorGb > 0) {
     zeilen.push(t('shop.addons.extraVault', { gb: tresorGb }))
+  }
+  if (addon.extra_monitored_servers) {
+    zeilen.push(
+      t('shop.addons.extraMonitoredServers', { count: addon.extra_monitored_servers }),
+    )
+  }
+  if (addon.extra_monitoring_endpoints) {
+    zeilen.push(
+      t('shop.addons.extraMonitoringEndpoints', {
+        count: addon.extra_monitoring_endpoints,
+      }),
+    )
   }
   if (addon.grants_role || rb) {
     zeilen.push(t('shop.addons.grantsRole'))

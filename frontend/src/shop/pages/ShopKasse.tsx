@@ -15,6 +15,7 @@ import {
   formatCpuLabel,
   formatEuro,
   preisAufschluesselung,
+  preisNachRabattCent,
   RABATT_PROZENT,
 } from '../preis'
 import { standardKonfiguration, type KassenEntwurf, type LaufzeitMonate } from '../typen'
@@ -107,7 +108,7 @@ export function ShopKasse() {
   const basisSumme = (() => {
     if (istAddon && addon) {
       const rabatt = RABATT_PROZENT[addonMonate]
-      return Math.round(addon.price_cents * addonMonate * (1 - rabatt / 100))
+      return preisNachRabattCent(addon.price_cents * addonMonate, rabatt)
     }
     if (spiel && konfiguration) {
       return preisAufschluesselung(

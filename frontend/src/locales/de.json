@@ -6097,6 +6097,7 @@
         "rolleFehler": "Für ein Rollen-Add-on muss eine gültige Rolle gewählt werden.",
         "katDisk": "Extra-Platte",
         "katVault": "Extra-Tresor",
+        "katMonitoring": "Monitoring",
         "katHinweis": {
           "role": "Der Kunde bekommt eine fertige Rolle mit Tresor- und KI-Kontingent. Die Werte pflegst du bei der Rolle.",
           "ai_quota": "Der Kunde bekommt mehr KI-Tokens. Tag heißt: das Kontingent gilt jeden Tag neu.",
@@ -6104,6 +6105,7 @@
           "backups": "Der Server behält mehr Sicherungen. Gilt für genau einen Server.",
           "disk": "Der Server bekommt mehr Plattenplatz. Gilt für genau einen Server.",
           "vault": "Der Kunde bekommt mehr Platz im Tresor. Gilt für das ganze Konto.",
+          "monitoring": "Der Kunde darf mehr Server oder externe Endpunkte überwachen. Gilt für das ganze Konto.",
           "storage": "Altes Add-on: Platte und Tresor waren hier gemischt. Bitte auf der Legacy-Liste neu zuordnen."
         },
         "umfang": "Gilt für",
@@ -6117,6 +6119,8 @@
         "zeitraumTag": "Pro Tag",
         "zeitraumMonat": "Pro Monat",
         "extraVaultMb": "Zusätzlicher Tresor (MB)",
+        "extraMonitoredServers": "Zusätzliche überwachte Server",
+        "extraMonitoringEndpoints": "Zusätzliche externe Endpunkte",
         "gbHilfe": "1 GB sind 1024 MB. Beispiel: 2048 MB sind 2 GB.",
         "gbHinweis": "Das sind {{gb}}.",
         "legacyHinweis": "Alte Speicher-Add-ons werden nicht mehr verkauft. Ordne sie auf der Legacy-Liste als Platte oder Tresor zu.",
@@ -8640,6 +8644,8 @@
       "gesamtProTag": "pro Tag",
       "gesamtProMonat": "pro Monat",
       "extraVault": "+{{gb}} GB Tresor inklusive",
+      "extraMonitoredServers": "+{{count}} überwachte Server",
+      "extraMonitoringEndpoints": "+{{count}} externe Endpunkte",
       "grantsRole": "Schaltet zugehörige Panel-Rolle sofort frei"
     },
     "cosmetics": {

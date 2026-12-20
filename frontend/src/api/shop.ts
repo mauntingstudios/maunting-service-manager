@@ -258,6 +258,7 @@ export type ShopAddonCategory =
   | 'backups'
   | 'disk'
   | 'vault'
+  | 'monitoring'
   | 'storage'
   | 'role'
 /** Konto-Add-on gilt fuer den Kunden, Server-Add-on fuer genau einen Server. */
@@ -290,6 +291,8 @@ export interface ShopAddon {
   extra_backups: number | null
   extra_ai_tokens: number | null
   extra_vault_mb: number | null
+  extra_monitored_servers?: number | null
+  extra_monitoring_endpoints?: number | null
   ai_period: AiPeriod
   scope: AddonScope | null
   role_id: number | null
@@ -332,6 +335,8 @@ export interface ShopAddonWrite {
   extra_backups: number | null
   extra_ai_tokens: number | null
   extra_vault_mb: number | null
+  extra_monitored_servers?: number | null
+  extra_monitoring_endpoints?: number | null
   ai_period: AiPeriod
   scope: AddonScope | null
   role_id: number | null
@@ -354,6 +359,8 @@ export interface ShopCatalogAddon {
   extra_backups: number | null
   extra_ai_tokens: number | null
   extra_vault_mb?: number | null
+  extra_monitored_servers?: number | null
+  extra_monitoring_endpoints?: number | null
   ai_period?: AiPeriod
   scope?: AddonScope | null
   grants_role: boolean

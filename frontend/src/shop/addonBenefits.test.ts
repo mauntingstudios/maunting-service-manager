@@ -51,4 +51,18 @@ describe('formatAddonBenefits', () => {
     expect(mbInGb(1536, 'de')).toBe('1 GB')
     expect(mbInGb(1023, 'de')).toBe('0 GB')
   })
+
+  it('nennt Monitoring-Extras fuer Server und externe Endpunkte', () => {
+    const zeilen = formatAddonBenefits(
+      {
+        category: 'monitoring',
+        extra_monitored_servers: 3,
+        extra_monitoring_endpoints: 5,
+      },
+      t,
+      'de',
+    )
+    expect(zeilen).toContain('+3 überwachte Server')
+    expect(zeilen).toContain('+5 externe Endpunkte')
+  })
 })
