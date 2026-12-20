@@ -262,6 +262,7 @@ def test_native_enshrouded_builds_wine_command_with_query_port_runtime() -> None
         "WINEDEBUG": "-all",
         "WINEESYNC": "1",
         "WINEFSYNC": "1",
+        "XDG_RUNTIME_DIR": "/tmp",
     }
 
 

@@ -19,7 +19,7 @@
       "WINEESYNC": "1",
       "WINEFSYNC": "1"
     },
-    "startup": "./IcarusServer.exe -Port={GAME_PORT} -QueryPort={QUERY_PORT} -SteamServerName=\"{SERVER_NAME}\" -Log -nullrhi",
+    "startup": "xvfb-run -a wine ./IcarusServer.exe -Port={GAME_PORT} -QueryPort={QUERY_PORT} -SteamServerName=\"{SERVER_NAME}\" -Log -nullrhi",
     "ensureDirs": [
       "Icarus/Saved"
     ],

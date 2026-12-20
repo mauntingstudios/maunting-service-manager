@@ -766,6 +766,8 @@ class BlueprintPlugin(GamePlugin):
             ports=self._server_ports(server),
             bind_ip=server.public_bind_ip or None,
         )
+        if self._uses_windows_compat_runtime():
+            base_env.setdefault("XDG_RUNTIME_DIR", "/tmp")
         try:
             from services.server_runtime_env import get_runtime_env
             runtime_env = get_runtime_env(server.id)
