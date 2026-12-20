@@ -408,8 +408,9 @@ export function DomainsTab() {
   }, [loadAll])
 
   const reloadDomains = useCallback(async () => {
-    const list = await domainsApi.list()
+    const [list, q] = await Promise.all([domainsApi.list(), domainsApi.quota()])
     setDomains(list)
+    setQuota(q)
   }, [])
 
   const handleCreate = async (event: React.FormEvent) => {

@@ -152,4 +152,34 @@ describe('DomainsTab', () => {
     })
     expect(await screen.findByText('DNS ausstehend')).toBeInTheDocument()
   })
+
+  it('lädt das Domain-Kontingent nach dem Löschen neu und hebt die 1/1-Sperre auf', async () => {
+    let domains: UserDomain[] = [makeDomain()]
+    mockApi((path, method) => {
+      if (path === '/domains/quota' && method === 'GET') {
+        return {
+          ...quotaEnabled,
+          used_domains: domains.length,
+          quota: { domains_enabled: true, max_domains: 1 },
+        } satisfies DomainQuotaResponse
+      }
+      if (path === '/domains' && method === 'GET') return domains
+      if (path === '/domains/targets' && method === 'GET') return targets
+      if (path === '/domains/1' && method === 'DELETE') {
+        domains = []
+        return undefined
+      }
+      throw new Error(`Unerwarteter Aufruf ${method} ${path}`)
+    })
+
+    render(<DomainsTab />)
+
+    expect(await screen.findByText('1 von 1 Domains')).toBeInTheDocument()
+    expect(screen.getByLabelText('Domain hinzufügen')).toBeDisabled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Entfernen' }))
+
+    expect(await screen.findByText('0 von 1 Domains')).toBeInTheDocument()
+    expect(screen.getByLabelText('Domain hinzufügen')).not.toBeDisabled()
+  })
 })

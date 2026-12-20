@@ -112,29 +112,69 @@ def operator_domains(db: Session | None = None) -> list[str]:
     return sorted({value for value in values if value})
 
 
+def _projected_legacy_keys(
+    db: Session,
+) -> tuple[set[tuple[str, str]], set[tuple[str, str]]]:
+    """Liefert (server_web, monitoring_status)-Schluessel zentraler Zuordnungen.
+
+    Jeder Eintrag ``(target_id, hostname)`` identifiziert Altspalten-Zeilen,
+    die per ``_sync_legacy_projection`` aus einer ``DomainAssignment`` stammen.
+    """
+    server_web: set[tuple[str, str]] = set()
+    monitoring_status: set[tuple[str, str]] = set()
+    rows = (
+        db.query(
+            DomainAssignment.purpose,
+            DomainAssignment.target_id,
+            DomainAssignment.hostname,
+        )
+        .filter(DomainAssignment.purpose.in_(("server_web", "monitoring_status")))
+        .all()
+    )
+    for purpose, target_id, hostname in rows:
+        cleaned = _clean(hostname)
+        target = str(target_id or "").strip()
+        if not cleaned or not target:
+            continue
+        if purpose == "server_web":
+            server_web.add((target, cleaned))
+        elif purpose == "monitoring_status":
+            monitoring_status.add((target, cleaned))
+    return server_web, monitoring_status
+
+
 def _legacy_domains(db: Session) -> list[str]:
     """Altspalten-Werte, die noch keiner zentralen UserDomain zugeordnet sind.
 
-    Migrierte/als Kompatibilitaetsprojektion gespiegelte Eintraege tragen exakt
-    dieselbe Domain wie ihr zentraler Datensatz und blockieren diesen nicht.
+    Migrierte sowie per ``_sync_legacy_projection`` aus einer ``DomainAssignment``
+    gespiegelte Eintraege (inkl. Subdomains) gelten nicht als fremder Altbestand.
     """
     zentral = {_clean(domain) for (domain,) in db.query(UserDomain.domain).all()}
+    server_web_keys, status_page_keys = _projected_legacy_keys(db)
     values: list[str] = []
-    for (value,) in (
-        db.query(FrontendSettings.domain)
+    for server_id, value in (
+        db.query(FrontendSettings.server_id, FrontendSettings.domain)
         .filter(FrontendSettings.domain.isnot(None))
         .all()
     ):
         cleaned = _clean(value)
-        if cleaned and cleaned not in zentral:
+        if (
+            cleaned
+            and cleaned not in zentral
+            and (str(server_id), cleaned) not in server_web_keys
+        ):
             values.append(cleaned)
-    for (value,) in (
-        db.query(MonitoringStatusPage.custom_domain)
+    for page_id, value in (
+        db.query(MonitoringStatusPage.id, MonitoringStatusPage.custom_domain)
         .filter(MonitoringStatusPage.custom_domain.isnot(None))
         .all()
     ):
         cleaned = _clean(value)
-        if cleaned and cleaned not in zentral:
+        if (
+            cleaned
+            and cleaned not in zentral
+            and (str(page_id), cleaned) not in status_page_keys
+        ):
             values.append(cleaned)
     return values
 
@@ -621,6 +661,9 @@ def verify_user_domain(
         domain.last_error = str(exc.detail)
         _mark_assignments_unverified(db, domain, now)
         db.flush()
+        # Externes Routing/Cloudflare wurde bereits abgebaut; Zustand committen,
+        # damit get_db() beim HTTPException-Rollback keinen veralteten Stand belaesst.
+        db.commit()
         raise
     txt_fn = lookup_txt or frontend_domain_service._default_lookup_txt
     expected_txt = f"msm-verify={domain.verify_token}"

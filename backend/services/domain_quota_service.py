@@ -103,9 +103,12 @@ def resolve_role_for_user(db: Session, user: User | None) -> DomainQuota:
     )
     if not rows:
         return _UNBEGRENZT
+    enabled_rows = [row for row in rows if bool(row.domains_enabled)]
+    if not enabled_rows:
+        return DomainQuota(domains_enabled=False, max_domains=0)
     return DomainQuota(
-        domains_enabled=any(bool(row.domains_enabled) for row in rows),
-        max_domains=_merge_optional_max([row.max_domains for row in rows]),
+        domains_enabled=True,
+        max_domains=_merge_optional_max([row.max_domains for row in enabled_rows]),
     )
 
 
